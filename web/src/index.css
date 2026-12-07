@@ -49,6 +49,15 @@
   --success-soft: #e6f4ea;
   --destructive-soft: #fdecea;
   --stage: #17171a;
+
+  /* P図鑑 rarity edges: the frame colours the game uses, muted to sit quietly under icons. */
+  --rarity-n: #c8b896;
+  --rarity-r: #7fb4e0;
+  --rarity-sr: #d9a92e;
+  --rarity-ssr: #e2609e;
+  --rarity-ssr-2: #4fb8e6;
+  --rarity-legend: #8a5cd6;
+  --rarity-trouble: #55555c;
 }
 
 .dark {
@@ -85,6 +94,14 @@
   --success-soft: #1d3326;
   --destructive-soft: #3a2321;
   --stage: #0e0e10;
+
+  --rarity-n: #a8987a;
+  --rarity-r: #6aa3d4;
+  --rarity-sr: #d6a42a;
+  --rarity-ssr: #e46ba6;
+  --rarity-ssr-2: #5cc2ee;
+  --rarity-legend: #a47ae8;
+  --rarity-trouble: #8a8a92;
 }
 
 @theme inline {
@@ -128,6 +145,13 @@
   --color-success-soft: var(--success-soft);
   --color-destructive-soft: var(--destructive-soft);
   --color-stage: var(--stage);
+  --color-rarity-n: var(--rarity-n);
+  --color-rarity-r: var(--rarity-r);
+  --color-rarity-sr: var(--rarity-sr);
+  --color-rarity-ssr: var(--rarity-ssr);
+  --color-rarity-ssr-2: var(--rarity-ssr-2);
+  --color-rarity-legend: var(--rarity-legend);
+  --color-rarity-trouble: var(--rarity-trouble);
   --radius-sm: calc(var(--radius) * 0.6);
   --radius-md: calc(var(--radius) * 0.8);
   --radius-lg: var(--radius);
