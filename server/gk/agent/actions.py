@@ -128,7 +128,7 @@ class Run:
         await self.poke(x, y, "move")
         for _ in range(abs(notches)):
             await self.poke(x, y, "wheel", dy=1 if notches > 0 else -1)
-            await asyncio.sleep(0.005)
+            await asyncio.sleep(0.012 if abs(notches) < 50 else 0.004)
 
     async def still(self, region: tuple[int, int, int, int], hold: float = 0.12, timeout: float = 3.0,
                     moved_from: np.ndarray | None = None) -> np.ndarray:
@@ -209,8 +209,8 @@ class Run:
                     # The bracket is only good to ~10 px (the tile may still be bouncing); the wheel moves an
                     # exact amount per notch, so a reading near it confirms it, and a short one is the end.
                     seen = mark.box[1] - moved
-                    expect = notches * px_per_notch
-                    dy = round(expect) if abs(seen - expect) < 20 else (seen if seen < expect else None)
+                    k = round(seen / px_per_notch)  # notches the game took (it can drop some)
+                    dy = round(k * px_per_notch) if 0 <= k <= notches and abs(seen - k * px_per_notch) < 15 else None
             if dy is None:
                 if mark:
                     miss = self.service.cfg.logs / f"sweep-miss-{len(trace)}"
