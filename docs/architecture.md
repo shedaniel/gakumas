@@ -158,7 +158,7 @@ A procedure acts only on recognised elements. After each tap it asks perception 
 
 - **Claiming** taps primary buttons whose text is a claim word (`一括受取` first, then `受取`, `受け取る`), each at most once per tab. Then it taps tabs with a badge. It closes result dialogs in between.
 - **Dialogs** close with `閉じる`, or `OK` when there is no `キャンセル`. Any other dialog fails the run.
-- **Going home** taps the `home` icon, else the ホーム tab of the bottom bar (the tab screens have no home icon), else `back`. A scene with nothing readable is a transition or the home screen with its UI hidden. After one wait, it taps empty space near the top to bring the UI back.
+- **Going home** taps the `home` icon, else the ホーム tab of the bottom bar (the tab screens have no home icon), else `back`, else `close`. Two fallbacks by position: an overlay with a round white × at the bottom centre (the event list; found by its white disc with dark strokes) gets that ×, and a sub-screen whose nav pill is restyled (event pages, white on colour, so the icon goes unmatched) gets the pill's home spot at bottom left, if the ≡ menu icon is seen. A scene with nothing readable is a transition or the home screen with its UI hidden. After one wait, it taps empty space near the top to bring the UI back.
 - A run needs the game running. It refuses to start otherwise. It fails at once if the game stops or restarts (new pid) mid-run. The gateway forwards the game host's `status` to `gk-actions` for this, and sends the last one when it connects.
 - Claim words act as the allowlist. Buttons like 中止 or 短縮 on the お仕事 screen are never tapped. Purchase and gacha guards are not built yet.
 

@@ -310,6 +310,17 @@ class Run:
         await self.tap(close, f"close 「{d.text}」")
         return True
 
+    async def round_close(self) -> bool:
+        """Whether a round white × button sits at the bottom centre: mostly white, with dark strokes."""
+        f = await self.frame()
+        h, w = f.shape[:2]
+        cx, cy, r = int(0.5 * w), int(0.93 * h), int(0.045 * w)
+        g = cv2.cvtColor(f[cy - r:cy + r, cx - r:cx + r], cv2.COLOR_BGR2GRAY)
+        inside = np.zeros_like(g)
+        cv2.circle(inside, (r, r), int(r * 0.85), 1, -1)
+        vals = g[inside > 0]
+        return bool((vals > 235).mean() > 0.6 and (vals < 120).mean() > 0.08)
+
     async def home(self) -> View:
         bare = 0
         for _ in range(12):
@@ -338,6 +349,13 @@ class Run:
             tab = next((e for e in v.elements if norm(e.text) == norm("ホーム") and e.centre[1] > 0.85), None)
             target = (v.find("home", ("icon",)) or tab or v.find("back", ("icon",))
                       or v.find("close", ("icon",)))
+            if not target and await self.round_close():
+                # An overlay (the event list) closed by a round × at the bottom centre.
+                target = El("icon", (0.455, 0.905, 0.09, 0.05), "×")
+            elif not target and v.find("menu", ("icon",)):
+                # Event screens restyle the nav pill (white on colour) and the home icon goes unmatched;
+                # the pill and its home button sit in the same place on every sub-screen with the menu.
+                target = El("icon", (0.08, 0.925, 0.08, 0.046), "home (by position)")
             if not target:
                 raise Failed(f"no way home from {v.name}")
             await self.tap(target, f"leave {v.name}")
