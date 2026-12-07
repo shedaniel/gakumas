@@ -62,25 +62,16 @@ export function SceneOverlay({
   scene,
   highlight,
   hover,
-  point,
 }: {
   scene: Scene;
   /** Picked from the Scene list: others dim. */
   highlight: SceneElement | null;
   /** Under the pointer: labelled, others stay. */
   hover?: SceneElement | null;
-  /** Where a running action is about to tap. */
-  point?: [number, number];
 }) {
   const hotEl = highlight ?? hover ?? null;
   return (
     <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-md">
-      {point && (
-        <div
-          style={{ left: `${point[0] * 100}%`, top: `${point[1] * 100}%` }}
-          className="absolute z-10 size-7 -translate-1/2 animate-in rounded-full border-[3px] border-primary bg-primary/25 ring-2 ring-white duration-150 zoom-in-50 motion-reduce:animate-none"
-        />
-      )}
       {scene.elements.map((e, i) => {
         const [x, y, w, h] = e.box;
         const hot = e === hotEl;
