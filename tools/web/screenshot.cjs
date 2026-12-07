@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-// Screenshots the console at desktop size (light and dark) and at phone width.
-// Only loads and waits: it never clicks or presses, so nothing reaches the game.
-//   node tools/web/screenshot.cjs [url] [outdir]
-// Needs Playwright (local or `npm i -g playwright`) and a Chromium (CHROMIUM, default /usr/bin/chromium).
 const path = require("node:path");
 const { execSync } = require("node:child_process");
 

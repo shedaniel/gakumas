@@ -65,7 +65,6 @@ export function Inspector({
       (s.codec !== "jpeg" ? own.effective.bitrateKbps < s.bitrateKbps : own.effective.jpegQuality > s.jpegQuality));
 
   return (
-    // Radix wraps content in a `display: table` div that grows to its widest child; block keeps it to the panel width.
     <ScrollArea className={cn("min-h-0 bg-background [&_[data-slot=scroll-area-viewport]>div]:!block", className)}>
       <Panel
         id="game"
