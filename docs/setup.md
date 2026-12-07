@@ -2,6 +2,8 @@
 
 These steps take a bare headless Arch box with an Intel iGPU to a running game and a console on `:7000`. Every step was run on the reference box. Steps marked **user** need the person who owns the DMM account or root.
 
+The code lives in the private repo `github.com/shedaniel/gakumas`. Clone it to `~/.t3/projects/gakumas`, the path the unit files expect (§6 covers other paths). `<repo>` below means that clone.
+
 Paths below use the reference layout. Big data sits on a second disk and is symlinked back:
 
 | Path used by the code | Real location | What |
