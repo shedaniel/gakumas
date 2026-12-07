@@ -178,6 +178,7 @@ class Run:
         done: list[tuple[float, float]] = []
         trace: list[list] = []  # every visit at its position down the list, written out for checking gaps
         offset, px_per_notch, visits = 0.0, 40.0, 0
+        final = False  # the list's end is reached: the bottom row is clear of overlays now, visit it too
         while True:
             tiles = sorted(tiles_at(f), key=lambda t: (t.box[1], t.box[0]))
             size = tiles[0].box[2] if tiles else gw / 4
@@ -186,8 +187,10 @@ class Run:
                 cx, cy = t.box[0] + t.box[2] / 2, t.box[1] + t.box[3] / 2 + offset
                 if any(abs(cx - x) < size / 3 and abs(cy - y) < size / 3 for x, y in done):
                     continue
-                if t.state == "inferred" and t.box[1] == bottom:
-                    continue  # likely under an overlay (toggles, tab bar); it comes up with the next scroll
+                if t.box[1] == bottom and not final:
+                    # Overlays (filter and sort pills, toggles) cover parts of the bottom row, and a tap there
+                    # can land on the wrong thing; the row comes up with the next scroll, or at the end.
+                    continue
                 if t.state == "selected":
                     done.append((cx, cy))
                     if on_selected:
@@ -228,6 +231,9 @@ class Run:
                     cv2.imwrite(str(miss / "before.png"), before)
                     cv2.imwrite(str(miss / "after.png"), f)
                 dy = scroll_shift(before, f, grid, expect=notches * px_per_notch)
+            if dy == 0 and not final:
+                final = True
+                continue
             if dy == 0:
                 logs = self.service.cfg.logs
                 (logs / "sweep-trace.json").write_text(json.dumps(trace))

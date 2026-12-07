@@ -24,8 +24,8 @@ import cv2
 import numpy as np
 
 from gk.agent.cards import card_fields, rarity
-from gk.agent.scene import fix_ocr, like
-from gk.agent.vision import Element, tile_dimmed, tile_selected
+from gk.agent.scene import fix_ocr, like, norm
+from gk.agent.vision import Element, tile_dimmed
 from gk.config import CONFIG
 
 if TYPE_CHECKING:
@@ -111,11 +111,20 @@ async def read_more(r: Run, at: tuple[int, int]) -> np.ndarray:
 
 
 TAP_HOLD = 0.03  # s; the game runs near 60 fps here, so two frames is enough for Unity to see the press
-NEW_PANEL = 1.0  # % of pixels changing strongly between grabs: a new panel is >= 3, its fade-in < 0.3
+TEXT_X = 125  # the panel's text (name, effects, tags) is right of this; the icon is left of it
 
 
-def new_panel(a: np.ndarray, b: np.ndarray) -> bool:
-    return (np.abs(a.astype(np.int16) - b.astype(np.int16)).max(2) > 60).mean() * 100 > NEW_PANEL
+def text(p: np.ndarray) -> np.ndarray:
+    return p[:, TEXT_X:]
+
+
+def other(a: np.ndarray, b: np.ndarray) -> bool:
+    """Whether panel `a` shows a different entry than `b`: its grey text changed in more than a few strokes.
+    Only unsaturated pixels count. The inline effect icons are saturated and shimmer (hundreds of pixels
+    change between two grabs of one panel), and the icon on the left changes as its art fades in."""
+    ha, hb = (cv2.cvtColor(text(x), cv2.COLOR_BGR2HSV) for x in (a, b))
+    grey = (ha[:, :, 1] < 70) & (hb[:, :, 1] < 70)
+    return int(((np.abs(ha[:, :, 2].astype(np.int16) - hb[:, :, 2]) > 60) & grey).sum()) > 40
 
 
 async def scrape_tab(r: Run, name: str, out: Path) -> int:
@@ -135,7 +144,7 @@ async def scrape_tab(r: Run, name: str, out: Path) -> int:
         n = len(seen) - 1
         cv2.imwrite(str(out / f"{n:04d}.png"), p)
         if tile is not None:
-            # The panel's art often has not loaded when the pipeline moves on; the tile's always has.
+            # The panel's art often has not loaded yet; the tile's always has.
             cv2.imwrite(str(out / f"{n:04d}-tile.png"), tile)
         return n
 
@@ -159,70 +168,70 @@ async def scrape_tab(r: Run, name: str, out: Path) -> int:
         waits.append([None if changed_at is None else round(changed_at, 2), round(time.time() - started, 2),
                       round(diff(first, last), 1)])
 
-    # Pipelined: tap the next tile as soon as this one's panel starts drawing, and keep each panel from
-    # the last grab before the next one replaces it, by when its ~100 ms fade-in is over.
-    prev = await r.frame(PANEL)
-    pending, pending_tile = False, None
+    # Each tap is confirmed by identity, not timing: the panel counts as this tile's only once its text
+    # differs from the last kept panel's and has stopped fading. A bracket that moved or a late redraw of
+    # the previous panel proves nothing (keeping on those lost about one card in ten).
+    last = await r.frame(PANEL)
+    misses = retaps = 0
 
-    async def showing(tile_img: np.ndarray) -> None:
-        """The panel of the tile `tile_img` has started drawing: keep it now, or leave it pending."""
-        nonlocal prev, pending, pending_tile
+    async def arrived(since: np.ndarray, budget: float = 0.6) -> np.ndarray | None:
+        """The panel once its text differs from `since` and has held for 50 ms; None if that does not happen
+        within `budget` s. The held frame itself must differ: a tap first re-fades the old panel, and that
+        dip alone differs from `since` long enough to be mistaken for the new one."""
+        end = time.time() + budget
+        prev, steady = None, None
+        while (now := time.time()) < end:
+            cur = await r.frame(PANEL)
+            if not other(cur, since):
+                prev, steady = None, None
+            elif prev is None or diff(text(cur), text(prev)) > 0.3:
+                prev, steady = cur, now
+            elif now - steady >= 0.05:
+                return cur
+            else:
+                prev = cur
+        return None
+
+    async def keep(panel_now: np.ndarray, tile_img: np.ndarray) -> None:
+        nonlocal last
         dimmed = tile_dimmed(tile_img)
-        prev, pending, pending_tile = await r.frame(PANEL), True, (None if dimmed else tile_img)
         if dimmed:
             await art_loaded()
-            prev = await r.still(PANEL, hold=0.05, timeout=0.5)
-        if dimmed or more_at(prev):
-            if more_at(prev):  # rare: settle, keep the panel and the full text now, before moving on
-                prev = await r.still(PANEL, hold=0.06, timeout=0.5)
-            n = save(prev, pending_tile)
-            pending = False
-            if n is not None and (at := more_at(prev)):
-                cv2.imwrite(str(out / f"{n:04d}-more.png"), await read_more(r, at))
+            panel_now = await r.still(PANEL, hold=0.05, timeout=0.5)
+        if more_at(panel_now):  # rare: settle, keep the panel and the full text
+            panel_now = await r.still(PANEL, hold=0.06, timeout=0.5)
+        n = save(panel_now, None if dimmed else tile_img)
+        if n is not None and (at := more_at(panel_now)):
+            cv2.imwrite(str(out / f"{n:04d}-more.png"), await read_more(r, at))
+        last = panel_now
         if len(seen) % 40 == 0:
             await r.step(f"{name}: {len(seen)} so far")
 
     async def selected(tile: Element) -> None:
         """The tile selected on arrival (its panel is already up): keep it in its place in the order."""
-        nonlocal prev, pending
-        if pending:
-            save(prev, pending_tile)
-            pending = False
-        await r.still(PANEL, hold=0.05, timeout=0.5)
-        await showing(await r.frame(tile.box))
+        await keep(await r.still(PANEL, hold=0.05, timeout=0.5), await r.frame(tile.box))
 
     async def visit(tile: Element) -> None:
-        nonlocal prev, pending
+        nonlocal misses, retaps
         x, y, w, h = tile.box
-        m = 8
-        ring = (x - m, y - m, w + 2 * m, h + 2 * m)
-        inner = (m, m, w, h)
         tile_img = await r.frame(tile.box)
-        await r.poke(x + w / 2, y + h / 2, hold=TAP_HOLD)
-        end = time.time() + 0.3
-        while time.time() < end:
-            cur = await r.frame(PANEL)
-            if new_panel(cur, prev) or tile_selected(await r.frame(ring), inner):
-                if pending:
-                    save(prev, pending_tile)
-                    pending = False
-                # The bracket can show before the panel redraws, and a near-identical panel (an item
-                # and its locked "+" version) changes only a little: wait for any change, then a frame.
-                changed_by = time.time() + 0.15
-                while time.time() < changed_by and diff(await r.frame(PANEL), prev) < 0.05:
-                    pass
-                await asyncio.sleep(0.02)
-                await showing(tile_img)
+        # The first tap after a scroll is usually swallowed (the list is still settling): a tap that shows
+        # nothing new in 0.35 s gets one more.
+        for budget in (0.35, 0.6):
+            await r.poke(x + w / 2, y + h / 2, hold=TAP_HOLD)
+            if (panel_now := await arrived(last, budget)) is not None:
+                await keep(panel_now, tile_img)
                 return
-            prev = cur
-        # No new panel and no bracket: an empty cell.
+            retaps += 1
+        retaps -= 1
+        misses += 1
+        cv2.imwrite(str(r.service.cfg.logs / f"zukan-miss-{name}-{misses}.png"), await r.frame())
 
     tiles = await r.sweep_grid(visit, on_selected=selected)
-    await asyncio.sleep(0.15)
-    if pending:
-        save(await r.frame(PANEL), pending_tile)
     (r.service.cfg.logs / f"zukan-art-{name}.json").write_text(json.dumps(waits))
-    await r.step(f"{name}: {tiles} tiles visited, {len(waits)} waited for art")
+    await r.step(f"{name}: {tiles} tiles visited, {len(waits)} waited for art, {retaps} tapped twice, "
+                 f"{misses} gave no new panel",
+                 "warn" if misses else "info")
     return len(seen)
 
 
@@ -241,8 +250,16 @@ def owned_total(v) -> int | None:
 
 
 async def tap_text(r: Run, word: str) -> None:
+    """Tap `word`. When OCR merged it with its neighbours into one reading (a segmented control read as
+    「スキルカード+ Pアイテム」), tap the word's own share of the box, by its place in the text."""
     v = await r.scene(lambda v: bool(v.find(word)), f"「{word}」")
-    await r.tap(v.find(word), f"open {word}")
+    el = v.find(word)
+    point = None
+    if (at := norm(el.text).find(norm(word))) >= 0 and len(norm(el.text)) > len(norm(word)):
+        x, y, w, h = el.box
+        n = len(norm(el.text))
+        point = (x + w * (at + len(norm(word)) / 2) / n, y + h / 2)
+    await r.tap(el, f"open {word}", point)
 
 
 async def open_tab(r: Run, label: str, before: int | None) -> int:
