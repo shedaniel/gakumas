@@ -97,3 +97,4 @@ These hold for every agent version.
 2. The safety layer. Forbidden screens and buttons (purchase, gacha pull, jewel use) fail any procedure, whatever it was asked to do.
 3. `gk-recorder` with sessions under data/sessions, then the labeller as a tab under the live view.
 4. More chores: login bonus popups, the event and contest screens, each from recognised elements.
+5. Retrain the icon detector on the corrected dataset (every grid tile labelled), with memory-ability icons from a second memories page as distractors (`mem.png` stays the test frame). About 25 Colab units for 20 epochs (`tools/detector/train.ipynb`).
