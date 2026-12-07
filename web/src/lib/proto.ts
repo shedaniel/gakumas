@@ -149,7 +149,7 @@ const hostStatus = z.object({
 });
 
 const sceneElement = z.object({
-  kind: z.enum(["text", "timer", "button", "icon", "badge", "dialog"]),
+  kind: z.enum(["text", "timer", "button", "icon", "badge", "dialog", "tile"]),
   /** x, y, w, h normalised to the game frame (0..1). */
   box: z.tuple([num, num, num, num]),
   text: z.string().default(""),

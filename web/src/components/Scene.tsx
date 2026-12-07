@@ -1,4 +1,4 @@
-import { Bell, Clock, ScanSearch, MousePointerClick, PanelTop, CircleDot, Type, type LucideIcon } from "lucide-react";
+import { Bell, Clock, ScanSearch, MousePointerClick, PanelTop, CircleDot, Square, Type, type LucideIcon } from "lucide-react";
 import { Empty } from "@/components/common";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import type { ElementKind, Scene, SceneElement } from "@/lib/proto";
@@ -10,10 +10,11 @@ const KIND: Record<ElementKind, { icon: LucideIcon; box: string; label: string }
   icon: { icon: CircleDot, box: "border-2 border-success", label: "Icon" },
   badge: { icon: Bell, box: "rounded-full border-2 border-destructive", label: "Badge" },
   timer: { icon: Clock, box: "border-2 border-chart-2", label: "Timer" },
+  tile: { icon: Square, box: "rounded-md border-2 border-chart-5", label: "Tile" },
   text: { icon: Type, box: "border border-dashed border-white/45", label: "Text" },
 };
 
-const ORDER: ElementKind[] = ["dialog", "button", "icon", "timer", "badge", "text"];
+const ORDER: ElementKind[] = ["dialog", "button", "icon", "tile", "timer", "badge", "text"];
 
 /** Elements in reading order of importance: what can be acted on first, plain text last. */
 export function sortedElements(scene: Scene): SceneElement[] {

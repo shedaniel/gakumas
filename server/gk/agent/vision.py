@@ -28,7 +28,7 @@ TIMER = re.compile(r"^\d{1,2}:\d{2}(:\d{2})?$")
 
 @dataclass
 class Element:
-    kind: str  # text | button | icon | badge | dialog
+    kind: str  # text | timer | button | icon | badge | dialog | tile
     box: Box
     text: str = ""
     score: float = 1.0
@@ -228,6 +228,72 @@ def find_icon(f: Frame, t: Element) -> Element | None:
     return Element("icon", (x0, y0, x1 - x0, y1 - y0), t.text, t.score)
 
 
+def _cluster(values: list[float], reach: float) -> list[tuple[float, int]]:
+    """Runs of nearby values: (mean, count) per run."""
+    runs: list[list[float]] = []
+    for v in sorted(values):
+        if runs and v - runs[-1][-1] <= reach:
+            runs[-1].append(v)
+        else:
+            runs.append([v])
+    return [(sum(r) / len(r), len(r)) for r in runs]
+
+
+def find_tiles(f: Frame) -> list[Element]:
+    """Square tiles laid out in a grid: P図鑑 cards and items, idols, inventories.
+
+    A tile is a solid square set off from the light background by its frame. One or two tiles in view may
+    not look square (a selection bracket merges with it, or it is still bouncing from a tap), so the grid
+    is completed: every row with a tile gets a cell in every column, and gaps between evenly spaced
+    columns are filled. A lone square, such as a detail panel's big icon, is not a grid and is dropped."""
+    hsv = f.hsv
+    mask = ((hsv[:, :, 2] < 215) | (hsv[:, :, 1] > 40)).astype(np.uint8) * 255
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    squares = []
+    for c in contours:
+        x, y, w, h = cv2.boundingRect(c)
+        if 0.85 < w / h < 1.18 and 0.12 * f.w < w < 0.3 * f.w and cv2.contourArea(c) > 0.85 * w * h:
+            squares.append((x, y, w, h))
+    if len(squares) < 2:
+        return []
+    size = float(np.median([b[2] for b in squares]))
+    squares = [b for b in squares if abs(b[2] - size) < 0.12 * size]
+    rows = [y for y, n in _cluster([b[1] + b[3] / 2 for b in squares], 0.2 * size) if n >= 2]
+    cols = [x for x, _ in _cluster([b[0] + b[2] / 2 for b in squares], 0.2 * size)]
+    if not rows or len(cols) < 2:
+        return []
+    pitch = min(b - a for a, b in zip(cols, cols[1:]))
+    filled = [cols[0]]
+    for c in cols[1:]:
+        steps = round((c - filled[-1]) / pitch)
+        filled += [filled[-1] + (c - filled[-1]) * i / steps for i in range(1, steps)] + [c]
+    half = size / 2
+    return [Element("tile", (int(cx - half), int(cy - half), int(size), int(size))) for cy in rows for cx in filled]
+
+
+def scroll_shift(before: np.ndarray, after: np.ndarray, region: Box, slices: int = 6) -> int | None:
+    """How many pixels the content in `region` (x, y, w, h) moved up between two frames, or None if unsure.
+
+    A strip from the lower part of `before` is found again in `after`, in several vertical slices that
+    vote, so one changing spot (a tile bouncing from a tap) does not throw the answer off."""
+    x, y, w, h = region
+    g0 = cv2.cvtColor(before, cv2.COLOR_BGR2GRAY)
+    g1 = cv2.cvtColor(after, cv2.COLOR_BGR2GRAY)
+    top, strip_h = y + h // 2, h // 3
+    votes = []
+    for i in range(slices):
+        x0, x1 = x + w * i // slices, x + w * (i + 1) // slices
+        strip = g0[top:top + strip_h, x0:x1]
+        if strip.std() < 3:
+            continue  # blank background matches anywhere
+        _, score, _, loc = cv2.minMaxLoc(cv2.matchTemplate(g1[y:y + h, x0:x1], strip, cv2.TM_CCOEFF_NORMED))
+        if score >= 0.7:
+            votes.append(top - (y + loc[1]))
+    agreed = [v for v in votes if sum(abs(v - u) <= 2 for u in votes) >= max(2, len(votes) // 2)]
+    return int(np.median(agreed)) if agreed else None
+
+
 def find_badges(f: Frame) -> list[Element]:
     """Small saturated red discs: the notification dots and counters."""
     hsv = f.hsv
@@ -306,6 +372,21 @@ def _nearest(box: Box, cands: list[Element], reach: int) -> Element | None:
     return best if best and gap(best) <= reach else None
 
 
+def _segments(el: Element, texts: list[Element]) -> list[Element]:
+    """One element per label when its labels sit far apart side by side (a segmented control such as
+    スキルカード | Pアイテム | Pドリンク), else the element with its labels joined in reading order, e.g. "× 閉じる"."""
+    texts = sorted(texts, key=lambda t: t.box[0])
+    height = max(t.box[3] for t in texts)
+    gaps = [b.box[0] - (a.box[0] + a.box[2]) for a, b in zip(texts, texts[1:])]
+    if not gaps or min(gaps) < 0.9 * height:
+        el.text = " ".join(t.text for t in texts)
+        return [el]
+    x, y, w, h = el.box
+    edges = [x] + [round(a.box[0] + a.box[2] + g / 2) for a, g in zip(texts, gaps)] + [x + w]
+    return [Element(el.kind, (x0, y, x1 - x0, h), t.text, t.score, el.fill, el.state, el.badge)
+            for t, x0, x1 in zip(texts, edges, edges[1:])]
+
+
 class Recogniser:
     def __init__(self):
         self.ocr = Ocr()
@@ -316,16 +397,19 @@ class Recogniser:
         texts = self.ocr(bgr)
         out: list[Element] = []
         used: set[int] = set()
+        labels: dict[int, list[Element]] = {}  # the texts each found element was built from
         for i, t in enumerate(texts):
             el = find_button(f, t) or find_icon(f, t)
             if el is None:
                 continue
             used.add(i)
             same = next((o for o in out if o.kind == el.kind and _overlap(el.box, o.box) > 0.8), None)
-            if same:  # two text lines on one button, e.g. an "×" glyph and its label
-                same.text = f"{same.text} {el.text}" if same.box[0] <= el.box[0] else f"{el.text} {same.text}"
+            if same:
+                labels[id(same)].append(t)
                 continue
             out.append(el)
+            labels[id(el)] = [t]
+        out = [seg for el in out for seg in _segments(el, labels[id(el)])]
         for i, t in enumerate(texts):
             if i not in used:
                 t.kind = "timer" if TIMER.match(t.text) else "text"
@@ -341,6 +425,9 @@ class Recogniser:
             if owner:
                 owner.badge = True
         out.extend(badges)
+        tiles = find_tiles(f)
+        out = [o for o in out if not any(_inside(o.box, t.box) for t in tiles) or o.kind in ("text", "timer")]
+        out.extend(tiles)
         if d := find_dialog(f, texts):
             out.insert(0, d)
         return out

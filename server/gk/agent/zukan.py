@@ -21,6 +21,7 @@ import cv2
 import numpy as np
 
 from gk.agent.scene import like
+from gk.agent.vision import Element
 from gk.config import CONFIG
 
 if TYPE_CHECKING:
@@ -29,21 +30,7 @@ if TYPE_CHECKING:
 ROOT = CONFIG.data / "zukan"
 PANEL = (14, 88, 512, 220)  # x, y, w, h of the detail panel on the 540x960 frame
 ICON = (11, 12, 110, 108)  # the icon inside the panel
-GRID = (30, 340, 480, 360)  # the tile grid, for waiting until a scroll has stopped
-WHEEL_AT = (270, 560)
-NOTCHES = 4  # per scroll step, about 41 px each
-UPGRADE_BOX = (75, 740)  # 強化 toggle on the skill card tab
-
-
-class Tab:
-    def __init__(self, kind: str, button: tuple[int, int], cols: tuple[int, ...], row0: float, pitch: float,
-                 band: tuple[int, int]):
-        self.kind, self.button, self.cols, self.row0, self.pitch, self.band = kind, button, cols, row0, pitch, band
-
-
-CARD = Tab("card", (103, 810), (88, 209, 330, 451), 414, 120.5, (395, 690))
-ITEM = Tab("item", (270, 810), (96, 212, 328, 444), 412, 116, (395, 700))
-DRINK = Tab("drink", (437, 810), (96, 212, 328, 444), 412, 116, (395, 700))
+TABS = (("card", "スキルカード"), ("item", "Pアイテム"), ("drink", "Pドリンク"))
 
 
 def panel(frame: np.ndarray) -> np.ndarray:
@@ -57,19 +44,6 @@ def diff(a: np.ndarray, b: np.ndarray) -> float:
 
 def key(p: np.ndarray) -> bytes:
     return hashlib.blake2b(p.tobytes(), digest_size=16).digest()
-
-
-def scroll_dy(before: np.ndarray, after: np.ndarray, band: tuple[int, int]) -> int:
-    """How far the grid moved up between two frames: a strip of the old grid matched in the new one."""
-    g0 = cv2.cvtColor(before, cv2.COLOR_BGR2GRAY)
-    g1 = cv2.cvtColor(after, cv2.COLOR_BGR2GRAY)
-    top = band[1] - 130
-    strip = g0[top:top + 110, 30:510]
-    area = g1[340:band[1] + 20, 30:510]
-    _, score, _, loc = cv2.minMaxLoc(cv2.matchTemplate(area, strip, cv2.TM_CCOEFF_NORMED))
-    if score < 0.8:
-        raise RuntimeError(f"lost track of the scroll (match {score:.2f})")
-    return top - (340 + loc[1])
 
 
 async def open_zukan(r: Run) -> None:
@@ -87,52 +61,43 @@ async def open_zukan(r: Run) -> None:
     await r.scene(lambda v: like(v.title, "P図鑑"), "P図鑑")
 
 
-async def settle(r: Run, before: np.ndarray, timeout: float = 1.0) -> tuple[np.ndarray, bool]:
-    """The panel once it has changed from `before` and held still, and whether it changed at all."""
-    end = time.time() + timeout
-    prev = None
-    changed = False
-    while time.time() < end:
-        p = panel(await r.frame())
-        if not changed:
-            changed = diff(p, before) > 0.5
-        elif diff(p, prev) < 0.05:
-            return p, True
-        prev = p
-    return (prev if prev is not None else before), changed
+async def settle(r: Run, before: np.ndarray) -> np.ndarray:
+    """The panel after a tap: changed and then still, or unchanged after a second (already selected, or no tile)."""
+    x, y, w, h = PANEL
+    frame = np.zeros((y + h, x + w, 3), np.uint8)
+    frame[y:y + h, x:x + w] = before
+    return panel(await r.still(PANEL, hold=0.06, timeout=1.0, moved_from=frame))
 
 
-async def scrape_tab(r: Run, tab: Tab, name: str) -> int:
-    """Tap every tile of the open tab, top to bottom; save each distinct panel under raw/<name>/."""
+async def scrape_tab(r: Run, name: str) -> int:
+    """Tap every tile of the open tab and save each distinct detail panel under raw/<name>/."""
     out = ROOT / "raw" / name
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
     seen: set[bytes] = set()
-    await r.wheel(*WHEEL_AT, -300)
-    frame = await r.still(GRID)
-    offset, row, n = 0.0, 0, 0
-    lo, hi = tab.band
-    while True:
-        while (cy := tab.row0 + row * tab.pitch - offset) <= hi:
-            if cy >= lo:
-                for cx in tab.cols:
-                    before = panel(await r.frame())
-                    await r.poke(cx, cy)
-                    # No change: the tile was already selected (save it), or an empty cell (already seen).
-                    p, _ = await settle(r, before)
-                    if (k := key(p)) not in seen:
-                        seen.add(k)
-                        cv2.imwrite(str(out / f"{n:04d}.png"), p)
-                        n += 1
-            row += 1
-        await r.step(f"{name}: {n} so far, row {row}")
-        await r.wheel(*WHEEL_AT, NOTCHES)
-        after = await r.still(GRID)
-        dy = scroll_dy(frame, after, tab.band)
-        frame = after
-        if dy < 5:  # the list is at its end
-            return n
-        offset += dy
+
+    def save(p: np.ndarray) -> None:
+        if (k := key(p)) not in seen:
+            seen.add(k)
+            cv2.imwrite(str(out / f"{len(seen) - 1:04d}.png"), p)
+
+    async def visit(tile: Element) -> None:
+        before = panel(await r.frame())
+        x, y, w, h = tile.box
+        await r.poke(x + w / 2, y + h / 2)
+        # Unchanged: the tile was already selected, or an empty cell past the end (its panel is a repeat).
+        save(await settle(r, before))
+        if len(seen) % 40 == 0:
+            await r.step(f"{name}: {len(seen)} so far")
+
+    save(panel(await r.frame()))  # the tile selected on arrival
+    await r.sweep_grid(visit)
+    return len(seen)
+
+
+async def tap_text(r: Run, word: str) -> None:
+    v = await r.scene(lambda v: bool(v.find(word)), f"「{word}」")
+    await r.tap(v.find(word), f"open {word}")
 
 
 def parse(elements: list[dict]) -> dict:
@@ -186,18 +151,17 @@ async def read_all(r: Run) -> dict[str, int]:
 
 async def scrape(r: Run) -> str:
     await open_zukan(r)
-    for tab, passes in ((CARD, ("card", "card2")), (ITEM, ("item",)), (DRINK, ("drink",))):
-        await r.poke(*tab.button)
-        await r.still(GRID)
+    for kind, label in TABS:
+        await tap_text(r, label)
+        passes = ("card", "card2") if kind == "card" else (kind,)
         for i, name in enumerate(passes):
             if i:  # the second card pass flips 強化, so it covers the other (upgraded or base) version
-                await r.poke(*UPGRADE_BOX)
-                await r.still(GRID)
+                await tap_text(r, "強化")
             started = time.time()
-            n = await scrape_tab(r, tab, name)
+            n = await scrape_tab(r, name)
             await r.step(f"{name}: {n} panels in {time.time() - started:.0f} s")
         if len(passes) > 1:
-            await r.poke(*UPGRADE_BOX)  # put 強化 back as it was
+            await tap_text(r, "強化")
     counts = await read_all(r)
     return ", ".join(f"{v} {k}s" for k, v in counts.items())
 

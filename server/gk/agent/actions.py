@@ -21,6 +21,7 @@ import websockets
 from gk.agent import zukan
 from gk.agent.frames import Grabber
 from gk.agent.reader import Reader
+from gk.agent.vision import Element, Frame, find_tiles, scroll_shift
 from gk.agent.scene import El, Home, View, like, norm
 from gk.config import Config
 from gk.proto import envelope
@@ -124,20 +125,72 @@ class Run:
         await self.poke(x, y, "move")
         for _ in range(abs(notches)):
             await self.poke(x, y, "wheel", dy=1 if notches > 0 else -1)
-            await asyncio.sleep(0.03)
+            await asyncio.sleep(0.005)
 
-    async def still(self, region: tuple[int, int, int, int], timeout: float = 2.0) -> np.ndarray:
-        """A frame once `region` (x, y, w, h) has stopped changing between two grabs."""
+    async def still(self, region: tuple[int, int, int, int], hold: float = 0.12, timeout: float = 3.0,
+                    moved_from: np.ndarray | None = None) -> np.ndarray:
+        """A frame once `region` (x, y, w, h) has not changed for `hold` seconds. With `moved_from`, the
+        region must first differ from that frame: the game draws an input's effect a frame or two later."""
         x, y, w, h = region
-        prev = f = None
-        end = time.time() + timeout
+        cut = lambda f: f[y:y + h, x:x + w].astype(np.int16)
+        moved = moved_from is None
+        ref = None if moved_from is None else cut(moved_from)
+        since = time.time()
+        end = since + timeout
+        f = await self.frame()
+        prev = cut(f)
         while time.time() < end:
             f = await self.frame()
-            cur = f[y:y + h, x:x + w].astype(np.int16)
-            if prev is not None and np.abs(cur - prev).mean() < 0.05:
-                break
+            cur = cut(f)
+            if not moved:
+                moved = np.abs(cur - ref).mean() > 0.5
+                since = time.time()
+            elif np.abs(cur - prev).mean() >= 0.05:
+                since = time.time()
+            elif time.time() - since >= hold:
+                return f
             prev = cur
         return f
+
+    async def sweep_grid(self, visit: Callable[[Element], Awaitable[None]], max_rows: int = 2000) -> int:
+        """Call `visit` once for every tile of the scrolling grid on screen, top to bottom.
+
+        Tiles come from the recogniser's grid finder on raw frames (milliseconds, no OCR). After the
+        visible tiles, it scrolls by the span of the rows it saw and measures how far the grid moved, so
+        each tile is visited once. It stops when a scroll no longer moves the grid."""
+        f = await self.frame()
+        tiles = find_tiles(Frame(f))
+        if not tiles:
+            raise Failed("no grid of tiles on screen")
+        gx, gy = min(t.box[0] for t in tiles), min(t.box[1] for t in tiles)
+        gw = max(t.box[0] + t.box[2] for t in tiles) - gx
+        gh = max(t.box[1] + t.box[3] for t in tiles) - gy
+        grid, at = (gx, gy, gw, gh), (gx + gw / 2, gy + gh / 2)
+        await self.wheel(*at, -max_rows)
+        f = await self.still(grid)
+        done: list[tuple[float, float]] = []
+        offset, px_per_notch = 0.0, 40.0
+        while True:
+            tiles = sorted(find_tiles(Frame(f)), key=lambda t: (t.box[1], t.box[0]))
+            reach = tiles[0].box[2] / 3 if tiles else 0
+            for t in tiles:
+                cx, cy = t.box[0] + t.box[2] / 2, t.box[1] + t.box[3] / 2 + offset
+                if any(abs(cx - x) < reach and abs(cy - y) < reach for x, y in done):
+                    continue
+                await visit(t)
+                done.append((cx, cy))
+            rows = sorted({t.box[1] for t in tiles})
+            notches = max(1, round(((rows[-1] - rows[0]) if len(rows) > 1 else gh / 2) / px_per_notch))
+            before = await self.frame()
+            await self.wheel(*at, notches)
+            f = await self.still(grid, moved_from=before, timeout=1.0)
+            dy = scroll_shift(before, f, grid)
+            if dy is None:
+                raise Failed("lost track of the grid while scrolling")
+            if dy < 3:
+                return len(done)
+            px_per_notch = dy / notches
+            offset += dy
 
     # --- building blocks ---
 
