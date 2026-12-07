@@ -69,7 +69,7 @@ def main() -> None:
         for kind, (x, y, w, h), conf in found:
             cv2.rectangle(boxed, (x, y), (x + w, y + h), (0, 0, 255), 2)
             if not name.startswith("real-"):
-                m = cat.match(img[y:y + w, x:x + w], min(1.0, h / w), least=0.4)
+                m = cat.match(img[y:y + w, x:x + w], min(1.0, h / w), least=0.45 if kind == "card" else 0.55)
                 print(f"    {kind:5} {conf:.2f} ({x},{y},{w},{h}) {m[0]['name'] + f' {m[1]:.2f}' if m else '?'}")
         cv2.imwrite(str(OUT / f"{name}.png"), boxed)
     tp, fp, fn = total

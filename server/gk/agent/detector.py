@@ -21,7 +21,7 @@ CLASSES = ("card", "item", "drink")
 
 
 class Detector:
-    def __init__(self, path: Path = MODEL, conf: float = 0.35, iou: float = 0.5):
+    def __init__(self, path: Path = MODEL, conf: float = 0.5, iou: float = 0.5):
         self.conf, self.iou = conf, iou
         self.model = None
         if not path.exists():
@@ -31,8 +31,8 @@ class Detector:
 
         core = ov.Core()
         self.model = core.compile_model(core.read_model(path), "CPU")
-        self.size = int(self.model.inputs[0].shape[2])
-        log.info("icon model %s, input %d", path, self.size)
+        _, _, self.h, self.w = (int(d) for d in self.model.inputs[0].shape)  # a portrait export fits frames best
+        log.info("icon model %s, input %dx%d", path, self.w, self.h)
 
     def __bool__(self) -> bool:
         return self.model is not None
@@ -42,10 +42,10 @@ class Detector:
         if self.model is None:
             return []
         h, w = bgr.shape[:2]
-        scale = self.size / max(h, w)
+        scale = min(self.h / h, self.w / w)
         nh, nw = round(h * scale), round(w * scale)
-        canvas = np.full((self.size, self.size, 3), 114, np.uint8)
-        top, left = (self.size - nh) // 2, (self.size - nw) // 2
+        canvas = np.full((self.h, self.w, 3), 114, np.uint8)
+        top, left = (self.h - nh) // 2, (self.w - nw) // 2
         canvas[top:top + nh, left:left + nw] = cv2.resize(bgr, (nw, nh), interpolation=cv2.INTER_AREA)
         x = canvas[:, :, ::-1].transpose(2, 0, 1)[None].astype(np.float32) / 255.0
         out = self.model(x)[self.model.outputs[0]][0]  # (4 + classes, anchors): cx, cy, w, h, scores

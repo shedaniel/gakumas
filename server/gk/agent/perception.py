@@ -87,8 +87,10 @@ class Perception:
             if not settled or (not self.force and diff(read, t) < CHANGED and now - read_at < REREAD_AFTER):
                 continue
             read, read_at, self.force = t, now, False
-            scene = await asyncio.to_thread(self.reader, frame)
-            await asyncio.to_thread(self.name_tiles, frame, scene)
+            # The read is usually remote, so detect icons here meanwhile.
+            scene, found = await asyncio.gather(asyncio.to_thread(self.reader, frame),
+                                                asyncio.to_thread(self.detector, frame))
+            await asyncio.to_thread(self.name_tiles, frame, scene, found)
             scene["ts"] = now
             if self.ws:
                 try:
@@ -96,7 +98,7 @@ class Perception:
                 except websockets.WebSocketException:
                     pass
 
-    def name_tiles(self, frame: np.ndarray, scene: dict) -> None:
+    def name_tiles(self, frame: np.ndarray, scene: dict, found: list) -> None:
         """Name every tile from the P図鑑 catalogue (`text` the name, `ref` {kind, id}, `score` the match), and
         add the icons the detector finds that the grid finder did not (`detected`: its confidence)."""
         self.catalogue.refresh()
@@ -108,14 +110,16 @@ class Perception:
             box = (round(x * fw), round(y * fh), round(w * fw), round(h * fh))
             boxes.append(box)
             self.name(frame, e, box, 1.0)
-        for kind, box, conf in self.detector(frame):
+        for kind, box, conf in found:
             if any(_iou(box, b) > 0.3 for b in boxes):
                 continue
             x, y, w, h = box
             e = {"kind": "tile", "box": [round(x / fw, 4), round(y / fh, 4), round(w / fw, 4), round(h / fh, 4)],
                  "detected": round(conf, 3), "class": kind}
             # A box shorter than it is wide is an icon with its foot covered: compare the part in view.
-            self.name(frame, e, (x, y, w, w), min(1.0, h / max(1, w)), least=0.4)
+            # Memory-card icons are drawn without their frame and score 0.45-0.6 when right; small
+            # non-catalogue icons (memory abilities) pass for items, so those need more.
+            self.name(frame, e, (x, y, w, w), min(1.0, h / max(1, w)), least=0.45 if kind == "card" else 0.55)
             scene["elements"].append(e)
 
     def name(self, frame: np.ndarray, e: dict, box: tuple[int, int, int, int], visible: float,

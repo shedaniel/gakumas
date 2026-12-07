@@ -279,7 +279,8 @@ def tile_dimmed(tile: np.ndarray) -> bool:
     """Whether a tile's art is covered: a lock, or a dark overlay such as 強化なし (centre brightness under
     ~155, where plain tiles sit at 170 and up). Some dark art also counts; that only costs a wait."""
     h, w = tile.shape[:2]
-    v = cv2.cvtColor(tile[20:h - 20, 20:w - 20], cv2.COLOR_BGR2HSV)[:, :, 2].mean()
+    m = min(20, h // 5, w // 5)  # the middle, clear of the frame
+    v = cv2.cvtColor(tile[m:h - m, m:w - m], cv2.COLOR_BGR2HSV)[:, :, 2].mean()
     return v < 155 or tile_locked(tile)
 
 
