@@ -280,10 +280,16 @@ def find_tiles(f: Frame) -> list[Element]:
         steps = round((c - filled[-1]) / pitch)
         filled += [filled[-1] + (c - filled[-1]) * i / steps for i in range(1, steps)] + [c]
     half = size / 2
-    tiles = [Element("tile", (int(cx - half), int(cy - half), int(size), int(size))) for cy in rows for cx in filled]
-    for t in tiles:
-        if tile_selected(f.bgr, t.box):
-            t.state = "selected"
+    seen = [(b[0] + b[2] / 2, b[1] + b[3] / 2) for b in squares]
+    tiles = []
+    for cy in rows:
+        for cx in filled:
+            t = Element("tile", (int(cx - half), int(cy - half), int(size), int(size)))
+            if tile_selected(f.bgr, t.box):
+                t.state = "selected"
+            elif not any(abs(cx - x) < size / 4 and abs(cy - y) < size / 4 for x, y in seen):
+                t.state = "inferred"  # not seen as a square: selected, mid-bounce, or under an overlay
+            tiles.append(t)
     return tiles
 
 

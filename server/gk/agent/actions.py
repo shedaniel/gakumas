@@ -170,17 +170,22 @@ class Run:
         await self.still(grid, hold=0.08)
         f = await self.frame()
         done: list[tuple[float, float]] = []
+        trace: list[list] = []  # every visit at its position down the list, written out for checking gaps
         offset, px_per_notch, visits = 0.0, 40.0, 0
         while True:
             tiles = sorted(find_tiles(Frame(f)), key=lambda t: (t.box[1], t.box[0]))
             size = tiles[0].box[2] if tiles else gw / 4
+            bottom = max((t.box[1] for t in tiles), default=0)
             for t in tiles:
                 cx, cy = t.box[0] + t.box[2] / 2, t.box[1] + t.box[3] / 2 + offset
                 if any(abs(cx - x) < size / 3 and abs(cy - y) < size / 3 for x, y in done):
                     continue
+                if t.state == "inferred" and t.box[1] == bottom:
+                    continue  # likely under an overlay (toggles, tab bar); it comes up with the next scroll
                 await visit(t)
                 visits += 1
                 done.append((cx, cy))
+                trace.append([round(cx), round(cy), t.state])
             rows = sorted({t.box[1] for t in tiles})
             pitch = (rows[-1] - rows[0]) / (len(rows) - 1) if len(rows) > 1 else size
             notches = max(1, round(1.5 * pitch / px_per_notch))
@@ -192,8 +197,10 @@ class Run:
             f = await self.frame()
             dy = scroll_shift(before, f, grid, expect=notches * px_per_notch)
             if dy == 0:
+                (self.service.cfg.logs / "sweep-trace.json").write_text(json.dumps(trace))
                 return visits
             if dy is None:
+                trace.append(["re-anchor", round(offset)])
                 offset, done = 0.0, []
                 continue
             px_per_notch = dy / notches
