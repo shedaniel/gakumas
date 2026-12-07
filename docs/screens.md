@@ -49,3 +49,44 @@ A free practice mode: no stamina or items. Contest tab → アイドルへの道
 First try (2026-12-08, Saki stage 11, preset memories, naive play): 不合格, 6th, 2,9xx against 28,384
 for 1st. Clearing needs memories that fit the stage and real card choices: the playground for the
 card-playing agent.
+
+## Home entries
+
+Left: 親愛度 (52,340; idol picker sheet with each idol's affection N/37, 閉じる), 活動費 (52,425),
+お仕事 (52,505; flow in architecture.md), イベント (63,690; the 開催中イベント overlay listing events
+with dates, closed by the round × at the bottom). Right: プレゼント (488,340), ミッション (488,425),
+アチーブ (488,515; per-idol achievement ranks, アイドル / プロデュース / その他), パス (475,592;
+ミッションパス with **パス購入 (a purchase: never tap)**), ショップ (475,690; purchases: never go
+inside). Top: PLv badge (60,60; next PLv and its unlocks), the banner carousel (430,135; e.g. a
+パネルミッション sheet). Bottom: ≡ menu (489,911): プロフィール, フレンド, 名刺, サークル, 持ち物,
+ショップ, P図鑑, パネルミッション, 一括DL, データ連携, お問い合わせ, キャッシュクリア, タイトル, その他.
+
+Event pages restyle the nav pill (white on colour); `home()` taps its home spot by position.
+
+## プロデュース
+
+Home → プロデュース (270,750) → the scenario carousel (‹ 30,447 / › 510,447):
+
+| Scenario | Difficulties (stamina) |
+|---|---|
+| 定期公演『初』 HAJIME | レギュラー (94,679; 15), プロ (270,679; 20), マスター (446,679; 20) |
+| NIA (NEXT IDOL AUDITION) | プロ (169,679; 20), マスター (371,679; 20) |
+| HIF | 選抜試験 (136,679; 20), 本戦 (404,679; 20, 推奨PLv70) |
+
+Also there: 研修 (training, N/25), 編成, スキルカードスイッチ, P評価ランク実績, アチーブ, ランキング.
+
+Picking a difficulty opens a 4-step setup (progress chips top left; True End条件 top right):
+
+1. **アイドル選択**: a carousel of produce idol cards (each with plan, unique card, stats Vo/Da/Vi
+   with growth %, stamina, おすすめ効果), filters プラン / 特訓段階 / sort, 一覧, Pアイドル設定.
+   次へ (270,818).
+2. **サポート選択**: 5 support cards from a saved set (N/20, ‹ › to switch sets) plus a
+   **レンタルのみ** slot that must be filled before 次へ works: it opens a list of friends' cards with
+   their effects (キャンセル / 決定). おまかせ asks to auto-build and warns the current set is not
+   saved: never use it (it overwrites the player's formation).
+3. **メモリー選択**: 4 memories from a saved set (named, e.g. 好印象), flagged プラン不一致 when they
+   do not fit the idol's plan. 次へ asks 「レンタル可能」 when memory rentals remain today (3/3):
+   キャンセル or 次へ (continue without).
+4. **開始確認**: the whole formation, event bonus, costumes, and 獲得量上昇アイテム ticked **使う** by
+   default (starting spends them), then **プロデュース開始** with the stamina cost (100 → 85). Not
+   pressed yet: a produce is long and spends stamina and items, so it waits for the produce agent.

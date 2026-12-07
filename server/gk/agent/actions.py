@@ -332,7 +332,7 @@ class Run:
             if any("LOADING" in norm(e.text).upper() for e in v.elements):
                 self.tapped_at = v.ts  # a loading screen between screens: wait for the next one
                 continue
-            if v.find("タップで表示") or v.find("ログインボーナス"):
+            if any(w in norm(e.text) for e in v.elements for w in ("タップで表示", "ログインボーナス", "LOGINBONUS")):
                 # The title screen (after a restart or the daily reset) and the login bonus: a tap moves on.
                 await self.tap(El("icon", (0.4, 0.17, 0.2, 0.04), "empty space"), f"move on from {v.name}")
                 continue
