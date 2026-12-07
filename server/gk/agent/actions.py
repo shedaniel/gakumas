@@ -182,6 +182,9 @@ class Run:
                     continue
                 if t.state == "inferred" and t.box[1] == bottom:
                     continue  # likely under an overlay (toggles, tab bar); it comes up with the next scroll
+                if t.state == "selected":
+                    done.append((cx, cy))  # already the current one; tapping it again can open something else
+                    continue
                 await visit(t)
                 visits += 1
                 done.append((cx, cy))
@@ -197,7 +200,10 @@ class Run:
             f = await self.frame()
             dy = scroll_shift(before, f, grid, expect=notches * px_per_notch)
             if dy == 0:
-                (self.service.cfg.logs / "sweep-trace.json").write_text(json.dumps(trace))
+                logs = self.service.cfg.logs
+                (logs / "sweep-trace.json").write_text(json.dumps(trace))
+                cv2.imwrite(str(logs / "sweep-end-before.png"), before)  # the scroll that did not move
+                cv2.imwrite(str(logs / "sweep-end-after.png"), f)
                 return visits
             if dy is None:
                 trace.append(["re-anchor", round(offset)])
@@ -212,7 +218,11 @@ class Run:
         """Close a dialog with 閉じる, or OK when there is nothing to cancel. False if there is no dialog."""
         d = v.dialog
         if not d:
-            return False
+            # Overlays without a recognised dialog frame (a card's art, a detail sheet) still close with 閉じる.
+            close = v.find("閉じる", ("button",))
+            if close:
+                await self.tap(close, "close the overlay")
+            return bool(close)
         buttons = v.dialog_buttons()
         close = next((b for b in buttons if like(b.text, "閉じる")), None)
         if not close and not any(like(b.text, "キャンセル") for b in buttons):

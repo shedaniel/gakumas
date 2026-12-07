@@ -52,6 +52,8 @@ def key(p: np.ndarray) -> bytes:
 
 async def open_zukan(r: Run) -> None:
     v = await r.scene()
+    if await r.close_dialog(v):
+        v = await r.scene()
     if like(v.title, "P図鑑"):
         return
     v = await r.home()
