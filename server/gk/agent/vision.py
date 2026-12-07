@@ -10,6 +10,8 @@ Everything is found from generic cues, not per-screen templates:
 from __future__ import annotations
 
 import hashlib
+import os
+import platform
 import re
 from collections import OrderedDict
 from dataclasses import asdict, dataclass, field
@@ -71,7 +73,10 @@ class Ocr:
     def __init__(self):
         from rapidocr import EngineType, ModelType, OCRVersion, RapidOCR
 
-        common = {"engine_type": EngineType.OPENVINO, "ocr_version": OCRVersion.PPOCRV5, "model_type": ModelType.MOBILE}
+        # OpenVINO is fastest on the x86 box; elsewhere (the Mac helper) plain ONNX Runtime. GK_OCR_ENGINE overrides.
+        default = "openvino" if platform.machine() in ("x86_64", "AMD64") else "onnxruntime"
+        engine = EngineType(os.environ.get("GK_OCR_ENGINE", default))
+        common = {"engine_type": engine, "ocr_version": OCRVersion.PPOCRV5, "model_type": ModelType.MOBILE}
         params = {"Global.log_level": "error", "Global.use_cls": False, "Rec.lang_type": "ch",
                   # The frame is already 540x960: detect at that size instead of upscaling it.
                   "Det.limit_type": "max", "Det.limit_side_len": 960, "Rec.rec_batch_num": 16}

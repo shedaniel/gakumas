@@ -25,6 +25,7 @@ All are systemd **user** units, symlinked from `ops/`:
 | `gk-gateway` | `server/.venv/bin/gk-gateway` (Starlette/uvicorn) | `0.0.0.0:7000`, no auth by design (tailnet only) |
 | `gk-gamehost` | `server/.venv/bin/gk-gamehost` | Supervises the game, captures, injects input |
 | `gk-perception` | `server/.venv/bin/gk-perception` | Grabs game frames from X, publishes `scene` messages. Runs at `Nice=10` so OCR bursts yield to the game |
+| `com.gakumas.ocr` (Mac, launchd) | `server/.venv/bin/gk-ocr` | Optional. Does perception's reads over HTTP on :7001 when `GK_OCR_URL` points at it |
 | `gk-actions` | `server/.venv/bin/gk-actions` | Runs procedures (collect 活動費, claim missions…) when the console asks |
 | `gk-game` | transient, made by the game host with `systemd-run` | DGPFL `cli.py launch gakumas --no-update`. It is a separate unit so the game survives game-host restarts. Output goes to `data/logs/game.log` |
 
@@ -45,6 +46,7 @@ Restarting `gk-gamehost` adopts a running game. Restarting `gk-display` kills it
   - `refs/*.png` are icons OCR cannot name, matched by template. The file name is the element's text.
   - `scene.py` reads a scene: OCR-tolerant text matching, the screen name, what the home screen shows.
   - `perception.py` and `actions.py` are the two services.
+  - `ocrserver.py` is `gk-ocr`, the recogniser over HTTP for the Mac helper (see Remote reads below).
 - [app.py](../server/gk/gateway/app.py) is the hub, websockets, HTTP API and the built web UI from `web/dist`.
 - `web/` is the React console. Its own rules are in [web/AGENTS.md](../web/AGENTS.md).
 
@@ -88,7 +90,18 @@ Perception grabs the game every 0.25 s. It reads a frame once the picture has se
 
 OCR is almost all of a read. Text detection runs on every read, at the frame's own size (about 0.3 s). Recognition only runs on crops not seen before, cached by the crop's exact pixels (5000 entries). The game redraws labels pixel for pixel, so a known screen reads in about 0.5 s. A new screen takes 1.5–4 s, depending on how busy the CPU is. The game and other apps on the box leave it little.
 
-The Iris Xe was tried for OCR through OpenVINO and was slower (5 s or more). The recognition model takes variable input widths, and the GPU recompiles for each new shape. Each read becomes one `scene` message on the bus: `{"ts", "size", "ms", "elements": [...]}`.
+The Iris Xe was tried for OCR through OpenVINO and was slower (5 s or more). The recognition model takes variable input widths, and the GPU recompiles for each new shape. Each read becomes one `scene` message on the bus: `{"ts", "size", "ms", "by", "elements": [...]}`. `by` is `local` or `remote`. A remote scene also has `ocr_ms` (time on the Mac) and `misses` (crops not in its text cache), and `ms` is the whole round trip.
+
+### Remote reads
+
+With `GK_OCR_URL` set (from `~/.config/gk/perception.env`), perception still grabs and settles frames itself, but sends each frame to read to `gk-ocr` on the Mac helper.
+
+| Endpoint | Does |
+|---|---|
+| `POST /recognise` | Body: one frame as PNG. Returns `{"ms", "size", "misses", "elements"}`, elements as in a scene. Reads run one at a time, and the text cache lives on the Mac |
+| `GET /health` | `{"ok": true, "engine"}` |
+
+A failed or slower-than-8 s remote read is redone locally, and perception stays local for 60 s. The local recogniser only loads on the first local read, so with a working Mac this box never loads the OCR models.
 
 Every element has a `kind`, a `box` normalised to the frame (x, y, w, h) and usually `text`. The kinds come from generic cues, never per-screen templates:
 

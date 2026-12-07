@@ -137,4 +137,32 @@ The unit files hard-code the repo at `%h/.t3/projects/gakumas`. On another check
 | Recogniser | `server/.venv/bin/python tools/agent/recognise.py live` | element list, and a boxed copy in `data/shots/boxed/live.png` |
 | Actions | `server/.venv/bin/python tools/agent/run.py home` | steps ending in `done`, the game on its home screen |
 
+| Mac OCR helper | `curl -s localhost:7000/api/scene \| grep -o '"by": *"[a-z]*"'` | `"by": "remote"` once §8 is set up |
+
 The game's first run downloads assets on the title screen ("セットアップ中") and again after the first tap ("データダウンロード中"). Do not restart it during those downloads.
+
+## 8. Mac OCR helper (optional)
+
+OCR is almost all of a perception read, and this box's CPU is shared with the game. An Apple Silicon Mac on the tailnet can do the reads instead. The game, the display, frame grabs and actions all stay on this box. Only a lossless PNG of each frame to read goes over the tailnet, and the elements come back.
+
+On the Mac (needs Homebrew's `uv` and `git`, and `gh` logged in for the private repo):
+
+```sh
+gh repo clone shedaniel/gakumas ~/gakumas
+~/gakumas/tools/setup/mac-ocr.sh          # uv sync, launchd agent com.gakumas.ocr on :7001, waits for /health
+```
+
+- `gk-ocr` (`server/gk/agent/ocrserver.py`) loads the same recogniser as `gk-perception`. On a non-x86 machine it uses ONNX Runtime, since OpenVINO is only installed on x86 (`GK_OCR_ENGINE` overrides).
+- It runs from the user's launchd domain, so the Mac must have that user logged in. Logs go to `~/Library/Logs/gakumas/ocr.log`. Port: `GK_OCR_PORT` (default 7001).
+- `mac-ocr.sh remove` uninstalls it. After a `git pull`, run `mac-ocr.sh` again to restart it.
+- No auth, like the gateway. Keep the port off the public internet (macOS's firewall may ask once to allow incoming connections for Python).
+
+On this box, point perception at it and restart perception (safe; it does not touch the game):
+
+```sh
+mkdir -p ~/.config/gk
+echo 'GK_OCR_URL=http://<mac-tailscale-ip>:7001' > ~/.config/gk/perception.env
+systemctl --user restart gk-perception
+```
+
+If the Mac does not answer within 8 s, perception logs it, loads the local recogniser and reads locally for 60 s before trying the Mac again. Delete `perception.env` to go back to local reads.
