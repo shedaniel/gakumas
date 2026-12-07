@@ -270,15 +270,36 @@ def find_tiles(f: Frame) -> list[Element]:
         return []
     size = float(np.median([b[2] for b in squares]))
     squares = [b for b in squares if abs(b[2] - size) < 0.12 * size]
-    rows = [y for y, n in _cluster([b[1] + b[3] / 2 for b in squares], 0.2 * size) if n >= 2]
-    cols = [x for x, _ in _cluster([b[0] + b[2] / 2 for b in squares], 0.2 * size)]
-    if not rows or len(cols) < 2:
+    col_runs = _cluster([b[0] + b[2] / 2 for b in squares], 0.2 * size)
+    strong = [x for x, n in col_runs if n >= 2]
+    if len(strong) < 2:
+        strong = [x for x, _ in col_runs]
+    if len(strong) < 2:
         return []
-    pitch = min(b - a for a, b in zip(cols, cols[1:]))
-    filled = [cols[0]]
-    for c in cols[1:]:
-        steps = round((c - filled[-1]) / pitch)
-        filled += [filled[-1] + (c - filled[-1]) * i / steps for i in range(1, steps)] + [c]
+    col_pitch = min(b - a for a, b in zip(strong, strong[1:]))
+    on_pitch = lambda x: any(abs((x - c) / col_pitch - round((x - c) / col_pitch)) < 0.15 for c in strong)
+    cols = sorted(set(strong) | {x for x, n in col_runs if n == 1 and on_pitch(x)})
+    # A row needs two squares. A row of shimmering locked tiles may show only one: that counts when it sits
+    # in a known column one pitch from an accepted row (not, say, a detail panel's big icon further up).
+    runs = _cluster([b[1] + b[3] / 2 for b in squares], 0.2 * size)
+    rows = [y for y, n in runs if n >= 2]
+    if not rows:
+        return []
+    weak = [y for y, n in runs if n == 1 and any(abs(b[1] + b[3] / 2 - y) < 0.2 * size and any(
+        abs(b[0] + b[2] / 2 - c) < 0.2 * size for c in cols) for b in squares)]
+    while add := [y for y in weak if y not in rows and any(0.8 < abs(y - r) / col_pitch < 1.25 for r in rows)]:
+        rows = sorted(rows + add)
+
+    def fill(xs: list[float], pitch: float) -> list[float]:
+        out = [xs[0]]
+        for v in xs[1:]:
+            steps = max(1, round((v - out[-1]) / pitch))
+            out += [out[-1] + (v - out[-1]) * i / steps for i in range(1, steps)] + [v]
+        return out
+
+    filled = fill(cols, col_pitch)
+    row_gaps = [b - a for a, b in zip(rows, rows[1:])]
+    rows = fill(rows, min(row_gaps) if row_gaps and min(row_gaps) > 0.8 * size else col_pitch)
     half = size / 2
     seen = [(b[0] + b[2] / 2, b[1] + b[3] / 2) for b in squares]
     tiles = []
