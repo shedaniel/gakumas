@@ -270,8 +270,17 @@ def tile_locked(tile: np.ndarray) -> bool:
     centre = _white(tile[h // 2 - 40:h // 2 + 40, w // 2 - 40:w // 2 + 40])
     if centre.mean() > 0.6 * 255:  # a white card face, not a glyph
         return False
-    _, score, _, _ = cv2.minMaxLoc(cv2.matchTemplate(centre, LOCK, cv2.TM_CCOEFF_NORMED))
-    return score > 0.6
+    lock = LOCK if w == 108 else cv2.resize(LOCK, None, fx=w / 108, fy=w / 108, interpolation=cv2.INTER_AREA)
+    _, score, _, _ = cv2.minMaxLoc(cv2.matchTemplate(centre, lock, cv2.TM_CCOEFF_NORMED))
+    return score > 0.45
+
+
+def tile_dimmed(tile: np.ndarray) -> bool:
+    """Whether a tile's art is covered: a lock, or a dark overlay such as 強化なし (centre brightness under
+    ~155, where plain tiles sit at 170 and up). Some dark art also counts; that only costs a wait."""
+    h, w = tile.shape[:2]
+    v = cv2.cvtColor(tile[20:h - 20, 20:w - 20], cv2.COLOR_BGR2HSV)[:, :, 2].mean()
+    return v < 155 or tile_locked(tile)
 
 
 def find_selected(bgr: np.ndarray, x: int, size: int, y_range: tuple[int, int]) -> int | None:

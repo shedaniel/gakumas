@@ -150,8 +150,11 @@ class Run:
             prev = cur
         return prev
 
-    async def sweep_grid(self, visit: Callable[[Element], Awaitable[None]], max_rows: int = 600) -> int:
+    async def sweep_grid(self, visit: Callable[[Element], Awaitable[None]], max_rows: int = 600,
+                         on_selected: Callable[[Element], Awaitable[None]] | None = None) -> int:
         """Call `visit` for every tile of the scrolling grid on screen, top to bottom; returns how many.
+        The tile already selected when the sweep reaches it is not tapped (that can open something else):
+        it goes to `on_selected` instead, in its place in the order.
 
         Tiles come from the recogniser's grid finder on raw frames (milliseconds, no OCR). After the
         visible tiles it scrolls the last visited tile up to the top row. That tile is the selected one, and
@@ -186,7 +189,9 @@ class Run:
                 if t.state == "inferred" and t.box[1] == bottom:
                     continue  # likely under an overlay (toggles, tab bar); it comes up with the next scroll
                 if t.state == "selected":
-                    done.append((cx, cy))  # already the current one; tapping it again can open something else
+                    done.append((cx, cy))
+                    if on_selected:
+                        await on_selected(t)
                     continue
                 await visit(t)
                 visits += 1

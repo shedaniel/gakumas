@@ -11,6 +11,7 @@ afterwards, over all panels, through the shared reader (the Mac helper when it i
 from __future__ import annotations
 
 import asyncio
+import difflib
 import hashlib
 import json
 import re
@@ -24,7 +25,7 @@ import numpy as np
 
 from gk.agent.cards import card_fields, rarity
 from gk.agent.scene import fix_ocr, like
-from gk.agent.vision import Element, tile_locked, tile_selected
+from gk.agent.vision import Element, tile_dimmed, tile_selected
 from gk.config import CONFIG
 
 if TYPE_CHECKING:
@@ -60,12 +61,6 @@ def panel(frame: np.ndarray) -> np.ndarray:
 
 def diff(a: np.ndarray, b: np.ndarray) -> float:
     return float(np.abs(a.astype(np.int16) - b.astype(np.int16)).mean())
-
-
-def pale(icon: np.ndarray) -> bool:
-    """An icon whose art texture had not loaded yet: a washed-out placeholder."""
-    hsv = cv2.cvtColor(icon[8:-8, 8:-8], cv2.COLOR_BGR2HSV)
-    return hsv[:, :, 1].mean() < 45 and hsv[:, :, 2].mean() > 215
 
 
 def key(p: np.ndarray) -> bytes:
@@ -124,12 +119,13 @@ def new_panel(a: np.ndarray, b: np.ndarray) -> bool:
 
 
 async def scrape_tab(r: Run, name: str, out: Path) -> int:
-    """Tap every tile of the open tab and save each distinct detail panel in `out`, with the grid tile's
-    image for unlocked tiles. A locked tile's grid image is dimmed under a lock, so for those it waits
-    for the panel's own art to load (the art texture arrives after the text) and keeps that instead."""
+    """Tap every tile of the open tab and save each distinct detail panel in `out`, numbered in grid order,
+    with the grid tile's image for plain tiles. A dimmed tile (locked, or 強化なし) has no usable grid
+    image, so for those it waits for the panel's own art to finish loading and keeps that instead."""
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
     seen: set[bytes] = set()
+    waits: list[list] = []  # per dimmed tile: s until the art first changed, s until it was kept
 
     def save(p: np.ndarray, tile: np.ndarray | None) -> int | None:
         """Keep a panel (and the grid tile it came from) unless it is a repeat; its number if kept."""
@@ -143,19 +139,65 @@ async def scrape_tab(r: Run, name: str, out: Path) -> int:
             cv2.imwrite(str(out / f"{n:04d}-tile.png"), tile)
         return n
 
+    async def art_loaded() -> None:
+        """Wait until the panel art has stopped changing for a moment after its texture arrived (a fade in
+        from a washed-out placeholder). Art that was already cached never changes; that is let go at 0.6 s."""
+        ix, iy, iw, ih = ICON
+        art = (PANEL[0] + ix, PANEL[1] + iy, iw, ih)
+        started = time.time()
+        first = last = await r.frame(art)
+        changed_at, still_since = None, started
+        while (now := time.time()) - started < 1.5:
+            cur = await r.frame(art)
+            if diff(cur, last) > 0.3:
+                still_since = now
+                if changed_at is None:
+                    changed_at = now - started
+            elif now - still_since >= 0.12 and (changed_at is not None or now - started >= 0.6):
+                break
+            last = cur
+        waits.append([None if changed_at is None else round(changed_at, 2), round(time.time() - started, 2),
+                      round(diff(first, last), 1)])
+
     # Pipelined: tap the next tile as soon as this one's panel starts drawing, and keep each panel from
     # the last grab before the next one replaces it, by when its ~100 ms fade-in is over.
     prev = await r.frame(PANEL)
-    pending, pending_tile = True, None  # the tile selected on arrival
+    pending, pending_tile = False, None
+
+    async def showing(tile_img: np.ndarray) -> None:
+        """The panel of the tile `tile_img` has started drawing: keep it now, or leave it pending."""
+        nonlocal prev, pending, pending_tile
+        dimmed = tile_dimmed(tile_img)
+        prev, pending, pending_tile = await r.frame(PANEL), True, (None if dimmed else tile_img)
+        if dimmed:
+            await art_loaded()
+            prev = await r.still(PANEL, hold=0.05, timeout=0.5)
+        if dimmed or more_at(prev):
+            if more_at(prev):  # rare: settle, keep the panel and the full text now, before moving on
+                prev = await r.still(PANEL, hold=0.06, timeout=0.5)
+            n = save(prev, pending_tile)
+            pending = False
+            if n is not None and (at := more_at(prev)):
+                cv2.imwrite(str(out / f"{n:04d}-more.png"), await read_more(r, at))
+        if len(seen) % 40 == 0:
+            await r.step(f"{name}: {len(seen)} so far")
+
+    async def selected(tile: Element) -> None:
+        """The tile selected on arrival (its panel is already up): keep it in its place in the order."""
+        nonlocal prev, pending
+        if pending:
+            save(prev, pending_tile)
+            pending = False
+        await r.still(PANEL, hold=0.05, timeout=0.5)
+        await showing(await r.frame(tile.box))
 
     async def visit(tile: Element) -> None:
-        nonlocal prev, pending, pending_tile
+        nonlocal prev, pending
         x, y, w, h = tile.box
         m = 8
         ring = (x - m, y - m, w + 2 * m, h + 2 * m)
         inner = (m, m, w, h)
         tile_img = await r.frame(tile.box)
-        locked = tile_locked(tile_img)
         await r.poke(x + w / 2, y + h / 2, hold=TAP_HOLD)
         end = time.time() + 0.3
         while time.time() < end:
@@ -163,40 +205,24 @@ async def scrape_tab(r: Run, name: str, out: Path) -> int:
             if new_panel(cur, prev) or tile_selected(await r.frame(ring), inner):
                 if pending:
                     save(prev, pending_tile)
+                    pending = False
                 # The bracket can show before the panel redraws, and a near-identical panel (an item
                 # and its locked "+" version) changes only a little: wait for any change, then a frame.
                 changed_by = time.time() + 0.15
                 while time.time() < changed_by and diff(await r.frame(PANEL), prev) < 0.05:
                     pass
                 await asyncio.sleep(0.02)
-                prev, pending, pending_tile = await r.frame(PANEL), True, (None if locked else tile_img)
-                if locked:  # wait for the art, then keep this panel now
-                    ix, iy, iw, ih = ICON
-                    art = (PANEL[0] + ix, PANEL[1] + iy, iw, ih)
-                    shown = await r.frame(art)
-                    if pale(shown):  # still the placeholder: wait for the texture to arrive (light art stays pale)
-                        await r.still(art, hold=0.05, timeout=0.8, moved_from=shown)
-                    prev = await r.still(PANEL, hold=0.05, timeout=0.5)
-                    if not more_at(prev):
-                        save(prev, None)
-                        pending = False
-                if more_at(prev):  # rare: settle, keep the panel and the full text now, before moving on
-                    prev = await r.still(PANEL, hold=0.06, timeout=0.5)
-                    n = save(prev, None if locked else tile_img)
-                    pending = False
-                    if n is not None and (at := more_at(prev)):
-                        cv2.imwrite(str(out / f"{n:04d}-more.png"), await read_more(r, at))
-                if len(seen) % 40 == 0:
-                    await r.step(f"{name}: {len(seen)} so far")
+                await showing(tile_img)
                 return
             prev = cur
-        # No new panel and no bracket: the tile was already the selected one, or an empty cell.
+        # No new panel and no bracket: an empty cell.
 
-    tiles = await r.sweep_grid(visit)
+    tiles = await r.sweep_grid(visit, on_selected=selected)
     await asyncio.sleep(0.15)
     if pending:
         save(await r.frame(PANEL), pending_tile)
-    await r.step(f"{name}: {tiles} tiles visited")
+    (r.service.cfg.logs / f"zukan-art-{name}.json").write_text(json.dumps(waits))
+    await r.step(f"{name}: {tiles} tiles visited, {len(waits)} waited for art")
     return len(seen)
 
 
@@ -244,8 +270,14 @@ TAG = re.compile(r"重複不可|(?:レッスン|試験)中\d+回")
 ICON_LETTER = re.compile(r"(?<![A-Za-z])[A-Z]\s+(?=[^\x00-\x7F])")  # an inline effect icon OCR read as a letter
 
 
+# An inline effect icon OCR read as a lone glyph between spaces: a symbol, an emoji, or a kanji it looks like.
+ICON_GLYPH = re.compile(r"(?:^|(?<=\s))(?:[口日心鸭]|[^\w\s+\-－()（）【】「」・、。％%×])\s+")
+
+
 def tidy(text: str) -> str:
-    return re.sub(r"(\d)タン", r"\1ターン", ICON_LETTER.sub("", fix_ocr(text))).strip()
+    text = re.sub(r"[■□]\s*", " ", fix_ocr(text))  # these are never text
+    text = ICON_GLYPH.sub("", ICON_LETTER.sub("", text))
+    return re.sub(r"\s{2,}", " ", re.sub(r"(\d)タン", r"\1ターン", text)).strip()
 
 
 def parse(elements: list[dict], column: float = 0.24, wrap: float = CONTINUATION_X) -> dict:
@@ -285,9 +317,21 @@ def parse(elements: list[dict], column: float = 0.24, wrap: float = CONTINUATION
             "truncated": more}
 
 
+def repeat(kind: str, fields: dict, known: dict[str, list[str]]) -> bool:
+    """Whether an entry was already kept; records it if not. Skill card names are unique, and the 強化 pass
+    shows cards that have no upgrade again (under 強化なし), so a card repeats by name. Items and drinks
+    can share a name (ポーチ(赤) comes in several), so those also need the same text, give or take OCR."""
+    text = re.sub(r"\W", "", "".join(fields["effects"]))
+    kept = known.setdefault(fields["name"], [])
+    if kept and (kind == "card" or any(difflib.SequenceMatcher(None, text, t).ratio() > 0.9 for t in kept)):
+        return True
+    kept.append(text)
+    return False
+
+
 async def read_kind(r: Run, kind: str, out: Path) -> list[dict]:
     """OCR a kind's scraped panels (READERS at a time) into entries; icons and panels go to `out`/icons
-    and `out`/panels. Repeats (same name and text, e.g. a panel saved twice mid-fade) are dropped."""
+    and `out`/panels. Repeats (see `repeat`) are dropped."""
     files = [p for name in KINDS[kind][1] for p in sorted((RAW / name).glob("*.png")) if "-" not in p.stem]
     limit = asyncio.Semaphore(READERS)
     done = 0
@@ -315,14 +359,12 @@ async def read_kind(r: Run, kind: str, out: Path) -> list[dict]:
         return p, img, fields
 
     entries: list[dict] = []
-    known: set = set()
+    known: dict[str, list[str]] = {}  # name -> the text of each entry kept under it
     for d in ("icons", "panels"):
         (out / d / kind).mkdir(parents=True, exist_ok=True)
     for p, img, fields in await asyncio.gather(*(read(p) for p in files)):
-        ident = (fields["name"], tuple(fields["effects"]))
-        if not fields["name"] or ident in known:
+        if not fields["name"] or repeat(kind, fields, known):
             continue
-        known.add(ident)
         n = len(entries)
         tile = p.with_name(f"{p.stem}-tile.png")
         x, y, w, h = ICON
@@ -361,6 +403,8 @@ async def read(r: Run, kind: str) -> str:
 
 async def scrape_kind(r: Run, kind: str) -> str:
     """Scrape one P図鑑 tab into zukan-raw/; run the read action afterwards to update the catalogue."""
+    from gk.agent.actions import Failed
+
     label, passes = KINDS[kind]
     await open_zukan(r)
     total = await open_tab(r, label, owned_total(await r.scene()))
@@ -368,6 +412,9 @@ async def scrape_kind(r: Run, kind: str) -> str:
     for i, name in enumerate(passes):
         if len(passes) > 1:  # skill cards: base versions with 強化 unticked, then upgraded ones with it ticked
             await r.set_toggle("強化", on=bool(i))
+            if await r.checked((await r.scene()).find("強化")) != bool(i):
+                raise Failed(f"{name}: 強化 should be {'on' if i else 'off'}")
+            await r.step(f"{name}: 強化 {'on' if i else 'off'} confirmed")
         started = time.time()
         built = RAW / f".{name}.next"
         n = await scrape_tab(r, name, built)

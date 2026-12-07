@@ -70,7 +70,7 @@ def cost_value(icon: np.ndarray) -> int | None:
             return None
         out += best
     return int(out) if re.fullmatch(r"\d{1,2}", out) else None
-COST = re.compile(r"^(.+?)消費(\d+)")
+COST = re.compile(r"^(.+?)消費(\d+)(ターン)?")
 PARAMETER = re.compile(r"^パラメータ\+(\d+)(?:[（(](\d+)回[)）])?")
 GENKI = re.compile(r"^元気\+(\d+)")
 
@@ -141,7 +141,10 @@ def card_fields(panel: np.ndarray, icon_box: tuple[int, int, int, int], elements
     nums = icon_numbers(elements)
     cost = {"kind": cost_kind(icon), "value": cost_value(icon)}
     if cost["kind"] in ("resource", None) and fields["effects"] and (m := COST.match(fields["effects"][0])):
-        cost.update(kind="resource", resource=m.group(1), value=int(m.group(2)))
+        digits = m.group(2)
+        if m.group(3) and len(digits) > 1:  # the next line ("3ターン目以降…") ran into the number
+            digits = digits[:-1]
+        cost.update(kind="resource", resource=m.group(1), value=cost["value"] or int(digits))
     texts = " ".join(e.get("text", "") for e in elements)
     p = next((m for e in fields["effects"] if (m := PARAMETER.match(e))), None)
     g = next((m for e in fields["effects"] if (m := GENKI.match(e))), None)
