@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   parseInMessage,
   type ActionRun,
+  type BusInput,
   type ControlAction,
   type HostStatus,
   type InputEvent,
@@ -26,6 +27,8 @@ export type Gateway = {
   dismissLink: () => void;
   sendInput: (ev: InputEvent) => void;
   sendControl: (c: ControlAction) => void;
+  /** Calls `fn` with every input a procedure sends; returns the unsubscribe. */
+  onActionInput: (fn: (p: BusInput) => void) => () => void;
 };
 
 function wsUrl(path: string) {
@@ -34,6 +37,17 @@ function wsUrl(path: string) {
 }
 
 const MAX_LOG = 200;
+/** Action input further apart than this starts a new Audit log row. */
+const ACTION_ROW_GAP = 5;
+const ACTION_KINDS = ["tap", "down", "up", "wheel", "key"] as const;
+
+/** One Audit log row standing for a run of consecutive action input. */
+type ActionRow = { id: number; at: number; counts: Partial<Record<BusInput["kind"], number>>; last: string };
+
+function actionDetail(a: ActionRow) {
+  const counts = ACTION_KINDS.filter((k) => a.counts[k]).map((k) => `${k} ×${a.counts[k]}`);
+  return [...counts, a.last].filter(Boolean).join(" · ");
+}
 
 type OutTopic = "input" | "control" | "action";
 type OutPayload = InputEvent | ControlAction | { run: string } | { cancel: true };
@@ -52,10 +66,24 @@ export function useGateway(): Gateway {
   const wsRef = useRef<WebSocket | null>(null);
   const logId = useRef(0);
   const lastGameState = useRef<string | null>(null);
+  const actionRow = useRef<ActionRow | null>(null);
+  const actionListeners = useRef(new Set<(p: BusInput) => void>());
 
   const addLog = useCallback((topic: string, detail: string, source = "", ts = Date.now() / 1000) => {
     const row = { id: ++logId.current, ts, topic, detail, source };
     setLog((prev) => [row, ...prev].slice(0, MAX_LOG));
+  }, []);
+
+  /** Folds action input into one row that moves to the top and counts up, so a scrape doesn't flood the log. */
+  const logActionInput = useCallback((p: BusInput, ts: number) => {
+    let a = actionRow.current;
+    if (!a || ts - a.at > ACTION_ROW_GAP) a = actionRow.current = { id: ++logId.current, at: ts, counts: {}, last: "" };
+    a.at = ts;
+    a.counts[p.kind] = (a.counts[p.kind] ?? 0) + 1;
+    if (p.kind === "key") a.last = p.key;
+    else if (p.x !== undefined && p.y !== undefined) a.last = `${p.x.toFixed(3)}, ${p.y.toFixed(3)}`;
+    const row = { id: a.id, ts, topic: "input", detail: actionDetail(a), source: "action" };
+    setLog((prev) => [row, ...prev.filter((r) => r.id !== row.id)].slice(0, MAX_LOG));
   }, []);
 
   useEffect(() => {
@@ -93,6 +121,7 @@ export function useGateway(): Gateway {
           case "action-run": {
             const r = env.payload;
             setRun(r);
+            if (r.state !== "running") actionRow.current = null;
             // Each report repeats the run's recent steps; log only the ones not seen yet.
             for (const s of r.steps) {
               if (s.ts <= loggedUntil.current) continue;
@@ -115,6 +144,12 @@ export function useGateway(): Gateway {
           }
           case "input": {
             const p = env.payload;
+            if (p.source === "action") {
+              for (const fn of actionListeners.current) fn(p);
+              if (p.kind !== "move") logActionInput(p, env.ts);
+              break;
+            }
+            actionRow.current = null;
             if (p.kind === "move") break;
             const where =
               p.kind === "key" ? p.key : p.kind === "wheel" ? String(p.dy) : `${p.x.toFixed(3)}, ${p.y.toFixed(3)}`;
@@ -143,7 +178,7 @@ export function useGateway(): Gateway {
       window.clearInterval(pinger);
       wsRef.current?.close();
     };
-  }, [addLog]);
+  }, [addLog, logActionInput]);
 
   const send = useCallback((topic: OutTopic, payload: OutPayload) => {
     const ws = wsRef.current;
@@ -162,6 +197,10 @@ export function useGateway(): Gateway {
   );
 
   const dismissLink = useCallback(() => setLink(null), []);
+  const onActionInput = useCallback((fn: (p: BusInput) => void) => {
+    actionListeners.current.add(fn);
+    return () => void actionListeners.current.delete(fn);
+  }, []);
 
-  return { connected, status, layers, scene, procedures, run, runAction, cancelAction, log, clockOffset, link, dismissLink, sendInput, sendControl };
+  return { connected, status, layers, scene, procedures, run, runAction, cancelAction, log, clockOffset, link, dismissLink, sendInput, sendControl, onActionInput };
 }

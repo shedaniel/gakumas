@@ -1,6 +1,7 @@
 import { PanelRight, ScanSearch } from "lucide-react";
 import { useState } from "react";
 import { usePanelRef, type PanelImperativeHandle } from "react-resizable-panels";
+import { ActionCursor } from "@/components/ActionCursor";
 import { ActionsPanel } from "@/components/Actions";
 import { ActivityTable } from "@/components/ActivityTable";
 import { Inspector } from "@/components/Inspector";
@@ -96,14 +97,16 @@ export function LivePage({ gw }: ViewProps) {
           interactive={hostUp}
           onHover={(p) => setHover(p && overlayOn && scene ? hitTest(scene, p) : null)}
           overlay={
-            overlayOn && scene ? (
-              <SceneOverlay
-                scene={scene}
-                highlight={highlight}
-                hover={hover && scene.elements.includes(hover) ? hover : null}
-                point={running ? gw.run?.point : undefined}
-              />
-            ) : null
+            <>
+              {overlayOn && scene && (
+                <SceneOverlay
+                  scene={scene}
+                  highlight={highlight}
+                  hover={hover && scene.elements.includes(hover) ? hover : null}
+                />
+              )}
+              <ActionCursor subscribe={gw.onActionInput} target={running ? gw.run?.point : undefined} />
+            </>
           }
         />
         {gw.link && <OpenedLink url={gw.link} onDismiss={gw.dismissLink} />}

@@ -91,7 +91,13 @@ export function parseMediaHeader(buf: ArrayBuffer): MediaHeader {
   };
 }
 
-export type BusInput = InputEvent & { source?: "human" | "action" };
+/** An input as the bus reports it. Action taps carry their hold (s); action wheels the position they scroll at. */
+export type BusInput = (
+  | { kind: "down" | "move" | "up"; x: number; y: number }
+  | { kind: "tap"; x: number; y: number; hold?: number }
+  | { kind: "wheel"; dy: number; x?: number; y?: number }
+  | { kind: "key"; key: string }
+) & { source?: "human" | "action" };
 
 /** Messages the gateway sends on /ws/rpc. */
 export type InMessage =
@@ -110,8 +116,9 @@ const num = z.number();
 const point = z.object({ x: num, y: num });
 const busInput = z
   .discriminatedUnion("kind", [
-    point.extend({ kind: z.enum(["down", "move", "up", "tap"]) }),
-    z.object({ kind: z.literal("wheel"), dy: num }),
+    point.extend({ kind: z.enum(["down", "move", "up"]) }),
+    point.extend({ kind: z.literal("tap"), hold: num.optional() }),
+    z.object({ kind: z.literal("wheel"), dy: num, x: num.optional(), y: num.optional() }),
     z.object({ kind: z.literal("key"), key: z.string() }),
   ])
   .and(z.object({ source: z.enum(["human", "action"]).optional() }));
