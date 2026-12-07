@@ -245,7 +245,7 @@ def selection_score(bgr: np.ndarray, box: Box, margin: int = 7) -> float:
     x, y, w, h = box
     x0, y0 = max(0, x - margin), max(0, y - margin)
     hsv = cv2.cvtColor(bgr[y0:y + h + margin, x0:x + w + margin], cv2.COLOR_BGR2HSV)
-    orange = (hsv[:, :, 0] >= 8) & (hsv[:, :, 0] <= 19) & (hsv[:, :, 1] > 150) & (hsv[:, :, 2] > 200)
+    orange = (hsv[:, :, 0] >= 11) & (hsv[:, :, 0] <= 17) & (hsv[:, :, 1] > 150) & (hsv[:, :, 2] > 200)
     orange[y - y0:y - y0 + h, x - x0:x - x0 + w] = False
     return float(orange.mean()) if orange.size else 0.0
 

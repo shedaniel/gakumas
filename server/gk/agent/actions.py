@@ -196,8 +196,10 @@ class Run:
             before = await self.frame()
             now = tiles_at(before)
             mark = next((t for t in now if t.state == "selected"), None)
-            top = min((t.box[1] for t in now), default=gy)
-            span = (mark.box[1] - top) if mark and mark.box[1] > top else 1.5 * size
+            rows_now = sorted({t.box[1] for t in now})
+            second = rows_now[1] if len(rows_now) > 2 else (rows_now[0] if rows_now else gy)
+            # Bring the selected tile up to the second row: well inside the view, so its bracket is not clipped.
+            span = (mark.box[1] - second) if mark and mark.box[1] > second else 1.5 * size
             notches = max(1, round(span / px_per_notch))
             await self.wheel(*at, notches)
             await self.still(grid, hold=0.05, moved_from=before[gy:gy + gh, gx:gx + gw], timeout=1.0)
