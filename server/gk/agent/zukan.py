@@ -170,11 +170,12 @@ async def scrape_tab(r: Run, name: str, out: Path) -> int:
                 await asyncio.sleep(0.02)
                 prev, pending, pending_tile = await r.frame(PANEL), True, (None if locked else tile_img)
                 if locked:  # wait for the art, then keep this panel now
-                    end_art = time.time() + 1.5
-                    while time.time() < end_art and pale(prev[ICON[1]:ICON[1] + ICON[3], ICON[0]:ICON[0] + ICON[2]]):
-                        await asyncio.sleep(0.03)
-                        prev = await r.frame(PANEL)
-                    prev = await r.still(PANEL, hold=0.06, timeout=0.5)
+                    ix, iy, iw, ih = ICON
+                    art = (PANEL[0] + ix, PANEL[1] + iy, iw, ih)
+                    shown = await r.frame(art)
+                    if pale(shown):  # still the placeholder: wait for the texture to arrive (light art stays pale)
+                        await r.still(art, hold=0.05, timeout=0.8, moved_from=shown)
+                    prev = await r.still(PANEL, hold=0.05, timeout=0.5)
                     if not more_at(prev):
                         save(prev, None)
                         pending = False
@@ -323,20 +324,29 @@ async def read_kind(r: Run, kind: str, out: Path) -> list[dict]:
     return entries
 
 
-async def read_all(r: Run) -> str:
-    """Build the served catalogue from the latest scrape of each kind, all kinds read in parallel."""
-    built = ROOT.with_name(f".{ROOT.name}.next")
-    shutil.rmtree(built, ignore_errors=True)
-    kinds = [k for k in KINDS if all((RAW / p).is_dir() for p in KINDS[k][1])]
-    if not kinds:
-        from gk.agent.actions import Failed
-        raise Failed("nothing scraped yet: run a P図鑑 scrape first")
+async def read(r: Run, kind: str) -> str:
+    """Rebuild one kind of the served catalogue from its latest scrape: its icons and panels are swapped in
+    whole, then its entries replace that kind's in zukan.json (written to a temp file, then renamed)."""
+    from gk.agent.actions import Failed
+
+    if not all((RAW / p).is_dir() for p in KINDS[kind][1]):
+        raise Failed(f"no {kind} scrape yet: run Scrape P図鑑 {kind}s first")
     started = time.time()
-    results = await asyncio.gather(*(read_kind(r, k, built) for k in kinds))
-    data = {"updated": time.time(), "kinds": {k: [] for k in KINDS} | dict(zip(kinds, results))}
-    (built / "zukan.json").write_text(json.dumps(data, ensure_ascii=False, indent=1))
-    swap_in(built, ROOT)
-    return ", ".join(f"{len(v)} {k}s" for k, v in zip(kinds, results)) + f" in {time.time() - started:.0f} s"
+    built = ROOT.with_name(f".{ROOT.name}.{kind}.next")
+    shutil.rmtree(built, ignore_errors=True)
+    entries = await read_kind(r, kind, built)
+    for sub in ("icons", "panels"):
+        (ROOT / sub).mkdir(parents=True, exist_ok=True)
+        swap_in(built / sub / kind, ROOT / sub / kind)
+    shutil.rmtree(built, ignore_errors=True)
+    path = ROOT / "zukan.json"
+    data = json.loads(path.read_text()) if path.exists() else {"kinds": {}}
+    data["kinds"] = {k: data["kinds"].get(k, []) for k in KINDS} | {kind: entries}
+    data["updated"] = time.time()
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1))
+    tmp.rename(path)
+    return f"{len(entries)} {kind}s in {time.time() - started:.0f} s"
 
 
 async def scrape_kind(r: Run, kind: str) -> str:
@@ -356,16 +366,14 @@ async def scrape_kind(r: Run, kind: str) -> str:
         await r.step(f"{name}: {n} panels in {time.time() - started:.0f} s (tab has {total})")
     if len(passes) > 1:
         await tap_text(r, "強化")  # put it back as it was
-    return f"{sum(counts)} {kind} panels scraped; run Read P図鑑 to update the catalogue"
+    return f"{sum(counts)} {kind} panels scraped; run Read P図鑑 {kind}s to update the catalogue"
 
 
-async def scrape_cards(r: Run) -> str:
-    return await scrape_kind(r, "card")
-
-
-async def scrape_items(r: Run) -> str:
-    return await scrape_kind(r, "item")
-
-
-async def scrape_drinks(r: Run) -> str:
-    return await scrape_kind(r, "drink")
+def procedures(make):
+    """The P図鑑 procedures, one scrape and one read per kind, built with the actions service's `make`."""
+    names = {"card": "skill cards", "item": "P items", "drink": "P drinks"}
+    out = []
+    for kind, label in names.items():
+        out.append(make(f"zukan-{kind}", f"Scrape P図鑑 {label}", lambda r, k=kind: scrape_kind(r, k)))
+        out.append(make(f"zukan-read-{kind}", f"Read P図鑑 {label}", lambda r, k=kind: read(r, k)))
+    return out

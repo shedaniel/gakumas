@@ -139,6 +139,7 @@ The unit files hard-code the repo at `%h/.t3/projects/gakumas`. On another check
 
 | Console UI (dev) | `cd web && pnpm dev`, then `node tools/web/screenshot.cjs http://127.0.0.1:5173/#/live <outdir>` | Vite on :5173 proxies `/ws`, `/api` and `/zukan` to the gateway (`GK_GATEWAY`, default `http://127.0.0.1:7000`). The script writes `desktop.png`, `desktop-dark.png` and `phone.png` (390 px). It never clicks. To try the console against a different data dir without touching the live gateway, run a second one: `cd server && GK_PORT=7010 GK_DATA=<dir> .venv/bin/gk-gateway`, then `GK_GATEWAY=http://127.0.0.1:7010 pnpm dev`. It needs Playwright and `/usr/bin/chromium` (`CHROMIUM` overrides) |
 | Mac OCR helper | `curl -s localhost:7000/api/scene \| grep -o '"by": *"[a-z]*"'` | `"by": "remote"` once §8 is set up |
+| P図鑑 | in the Actions tab, run **Scrape P図鑑 skill cards** then **Read P図鑑 skill cards**, and the same for P items and P drinks (or `tools/agent/run.py zukan-card`, `zukan-read-card`, …) | the P図鑑 view fills; `curl -s localhost:7000/api/zukan \| head -c 200` |
 
 The game's first run downloads assets on the title screen ("セットアップ中") and again after the first tap ("データダウンロード中"). Do not restart it during those downloads.
 
@@ -161,12 +162,12 @@ gh repo clone shedaniel/gakumas ~/gakumas
 - Workers: `mac-ocr.sh` sets `GK_OCR_WORKERS=2` (override with `GK_OCR_WORKERS=n mac-ocr.sh`). Each recogniser's ONNX Runtime uses every core, so more workers oversubscribe the CPU. On an M2 Pro, 8 distinct uncached frames took 2.4 s sequentially with any worker count, and 8 sent at once took 2.3 s with 1 worker, 1.9 s with 2, 3.1 s with 4 and 6. Capping each worker's threads (`intra_op_num_threads` = cores / workers) brought 3–4 workers to ~1.6 s in parallel, but made single reads 10–50% slower, so it is not used.
 - No auth, like the gateway. Keep the port off the public internet (macOS's firewall may ask once to allow incoming connections for Python).
 
-On this box, point perception at it and restart perception (safe; it does not touch the game):
+On this box, point perception and actions at it and restart them (safe; neither touches the game):
 
 ```sh
 mkdir -p ~/.config/gk
-echo 'GK_OCR_URL=http://<mac-tailscale-ip>:7001' > ~/.config/gk/perception.env
-systemctl --user restart gk-perception
+echo 'GK_OCR_URL=http://<mac-tailscale-ip>:<port>' > ~/.config/gk/gk.env
+systemctl --user restart gk-perception gk-actions
 ```
 
-If the Mac does not answer within 8 s, perception logs it, loads the local recogniser and reads locally for 60 s before trying the Mac again. Delete `perception.env` to go back to local reads.
+Both units read `~/.config/gk/gk.env` (`EnvironmentFile=-`, so it is optional). The reference box uses `http://100.104.135.48:7002`. If the Mac does not answer within 8 s, the reader logs it, loads the local recogniser and reads locally for 60 s before trying the Mac again. Delete `gk.env` to go back to local reads.

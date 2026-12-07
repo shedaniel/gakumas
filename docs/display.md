@@ -67,7 +67,11 @@ Other suspects for the 7 s exit were ruled out. They were DRM tokens, Xvfb serve
 
 ## Input
 
-- A tap needs the button held for at least one game frame. A press and release in the same instant are often lost, because Unity reads the button once per frame. The game host holds taps for 60 ms (`Injector.TAP_HOLD`).
+- A tap needs the button held for at least one game frame. A press and release in the same instant are often lost, because Unity reads the button once per frame. The game host holds taps for 60 ms (`Injector.TAP_HOLD`); a tap input can ask for its own `hold`. On P図鑑 the game runs near 60 fps and 30 ms is reliable.
+- From sending a tap to the first changed pixel takes about 90–100 ms (including a 60 ms hold). A P図鑑 detail panel then draws over two frames and fades in for another ~100 ms; card and item art textures arrive later still (a pale placeholder until then).
+- The mouse wheel scrolls Unity lists by exactly 40 px a notch, with no fling. Notches sent less than ~5 ms apart are sometimes dropped; 12 ms apart is safe.
+- Tapping the already-selected P図鑑 tile opens that card's art full size (~300 px) under a 閉じる button. Its header is not recognised as a dialog; `close_dialog` closes any lone 閉じる button.
+- The P図鑑 filter (通常 pill) opens a フィルタ sheet whose ticks change what the list shows. Close it with キャンセル.
 - Taps during a transition or reward animation are dropped. The agent waits for perception to report a settled screen before each tap.
 - XTest key presses (Escape for back) do nothing. The game window never gets keyboard focus on this display. Navigate with on-screen buttons instead.
 

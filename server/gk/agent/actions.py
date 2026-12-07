@@ -379,10 +379,7 @@ PROCEDURES = [
     Procedure("missions", "Claim ミッション", claim_missions),
     Procedure("work", "Collect お仕事", collect_work),
     Procedure("home", "Go home", go_home),
-    Procedure("zukan-card", "Scrape P図鑑 skill cards", zukan.scrape_cards),
-    Procedure("zukan-item", "Scrape P図鑑 P items", zukan.scrape_items),
-    Procedure("zukan-drink", "Scrape P図鑑 P drinks", zukan.scrape_drinks),
-    Procedure("zukan-read", "Read P図鑑 scrapes", zukan.read_all),
+    *zukan.procedures(Procedure),
 ]
 
 

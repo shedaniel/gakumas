@@ -68,8 +68,8 @@ The source of truth is [proto.py](../server/gk/proto.py), mirrored in `web/src/l
 | `GET /api/status` | anyone | latest game, display and capture status |
 | `GET /api/scene` | anyone | latest `scene` from perception |
 | `POST /api/open-url` | `tools/game-bin/xdg-open` (local only) | body is a URL. Browsers receive `{"topic": "open-url", "payload": {"url"}}` and show it as a card over the live view with an Open button |
-| `GET /api/zukan` | P図鑑 view | the last P図鑑 scrape's `zukan.json`, or 404 before the first one. `{"updated": <unix s>, "kinds": {"card", "item", "drink": [{id, name, effects[], type, unlock, upgraded, icon, panel}]}}`. `type` is the plan type under the icon (フリー/センス/ロジック/アノマリー) as OCR read it, `unlock` the 解放PLv or null, `upgraded` true for 強化 cards |
-| `GET /zukan/<path>` | P図鑑 view | the PNGs an entry's `icon` (≈110 px cut of the art) and `panel` (the game's whole 512×220 detail panel) name |
+| `GET /api/zukan` | P図鑑 view | the catalogue the `zukan-read-*` actions built, or 404 before the first one. `{"updated": <unix s>, "kinds": {"card", "item", "drink": [{id, name, effects[], tags[], type, unlock, truncated, upgraded, icon, panel}]}}`. `type` is the plan type (フリー/センス/ロジック/アノマリー or empty), `unlock` the 解放PLv or null, `tags` limits such as 重複不可 and レッスン中1回, `upgraded` true for 強化 cards |
+| `GET /zukan/<path>` | P図鑑 view | the PNGs an entry's `icon` (`icons/<kind>/<n>.png`, ~108 px art) and `panel` (`panels/<kind>/<n>.png`, the game's 512×220 detail panel) name |
 
 "Local only" means a loopback peer with no `X-Forwarded-For` or `Tailscale-User-Login` header. `tailscale serve` also connects from loopback, so the address alone is not enough.
 
@@ -96,7 +96,7 @@ The Iris Xe was tried for OCR through OpenVINO and was slower (5 s or more). The
 
 ### Remote reads
 
-With `GK_OCR_URL` set (from `~/.config/gk/perception.env`), perception still grabs and settles frames itself, but sends each frame to read to `gk-ocr` on the Mac helper.
+With `GK_OCR_URL` set (from `~/.config/gk/gk.env`), perception still grabs and settles frames itself, but sends each frame to read to `gk-ocr` on the Mac helper. Reads go through `reader.py` (`Reader`), which perception and actions share: remote when set, else (or on failure) a local recogniser behind a lock.
 
 | Endpoint | Does |
 |---|---|
@@ -115,8 +115,11 @@ Every element has a `kind`, a `box` normalised to the frame (x, y, w, h) and usu
 | `icon` | a round shape (Hough circle) right above a short label, or a match against `refs/` (home, back) |
 | `badge` | a small saturated red disc. The nearest button, icon or text within 30 px gets `badge: true` |
 | `dialog` | a wide flat white panel right under a saturated header band. `text` is the header title |
+| `tile` | square tiles in a grid (P図鑑 cards and items, any inventory). See below |
 
-Two text lines on one button merge, e.g. "× 閉じる". OCR confuses a few kanji (费 for 費, 爱 for 愛). `scene.py` normalises those before matching.
+Labels close together on one button merge, e.g. "× 閉じる". Labels far apart side by side (gap over 0.9 × text height) split the button into one per label: a segmented control such as スキルカード ✦ Pアイテム ✦ Pドリンク becomes three buttons, and separator glyphs (+ ✦ ・ |) are dropped. OCR confuses a few kanji and returns Chinese forms (费 値 增 强 for 費 値 増 強 …) and 夕 for タ; `scene.fix_ocr` undoes those, `scene.norm` also folds width for matching. `View.find` prefers an exact reading over an OCR-tolerant one, so 強化 does not match 強化なし.
+
+**Tiles** (`vision.find_tiles`): squares set off from the light background by their frame (a "not background" mask, outer contours, aspect 0.85–1.18, 12–30% of the frame width). One square is not a grid. Columns are clusters of squares, a row needs two squares (or one in a known column one pitch from an accepted row), and the grid is completed: gaps between evenly spaced columns and rows get cells. `state` is `selected` when the game's orange selection bracket (hue 11–17; gold card frames are 19–24) rings it, and `inferred` for a completed cell that was not seen as a square (selected, mid-bounce, shimmering, or under an overlay). `find_tiles(f, cols)` takes columns already known from an earlier frame. Helpers: `selection_score`/`find_selected` (find the bracket in a column without needing the grid), `tile_locked` (the white lock glyph, matched as a white-pixel mask against `refs/tile/lock.png`), `scroll_shift` (did the content move by 0 or by an expected amount, by strips matched in voting slices).
 
 `tools/agent/recognise.py [shots…|live]` prints the elements and writes boxed copies to `data/shots/boxed/`. `tools/agent/gk.py` grabs shots, taps by pixel and cuts new `refs/` icons. Shots live in `data/shots/`.
 
@@ -130,6 +133,8 @@ There is no autonomous agent yet. `gk-actions` runs named procedures when the co
 | `fee` | collects 活動費 unless it reads 0% (the game ignores the tap then), and reports the amount |
 | `presents`, `missions`, `work` | opens the screen from home, claims everything, goes home |
 | `home` | closes dialogs and taps home or back until the home screen shows |
+| `zukan-card`, `zukan-item`, `zukan-drink` | scrape one P図鑑 tab into `data/zukan-raw/` (see P図鑑 below) |
+| `zukan-read-card`, `zukan-read-item`, `zukan-read-drink` | OCR that kind's latest scrape and publish it into the catalogue the gateway serves |
 
 A procedure acts only on recognised elements. After each tap it asks perception for a read and waits for a scene taken at least 0.6 s after the tap. A step that does not see what it expects within 12 s fails the run with what it saw.
 
@@ -146,6 +151,20 @@ Bus messages from `gk-actions`, all forwarded to browsers and cached by the gate
 - Its taps are `input` with `source: "action"`.
 
 `tools/agent/run.py <id>` runs a procedure through the gateway and prints its steps.
+
+**Fast path.** Bulk procedures don't wait on perception for every tap. `Run.frame(part)` grabs the game (or a part of it) straight from X: about 9 ms whole, 1.5 ms for a 512×220 panel. `Run.poke(x, y, kind, **extra)` sends one input at once (no step, no ring delay); taps can carry `hold` (seconds, 0.02–0.5; the game host's default is 60 ms). `Run.wheel` scrolls by notches. `Run.still(region, hold, moved_from)` waits until a region stops changing, optionally after it first differs from an earlier grab. `Run.scene` waits until 0.6 s after the last tap before asking perception for a read, so the first scene it gets is already usable.
+
+**`Run.sweep_grid(visit)`** calls `visit(tile)` once for every tile of a scrolling grid, top to bottom. It finds tiles with `find_tiles` on raw frames, scrolls to the top (wheel), visits what is new, then scrolls the last visited tile (the selected one) up to the top row that is wholly in view. The selection bracket is unique on screen, so where it went is the exact scroll distance; look-alike locked tiles cannot fool it the way image matching can. A reading is snapped to whole wheel notches (40 px each; the game drops some notches sent too fast), except at the list's end where the scroll stops short. Without a bracket to follow it falls back to `scroll_shift`, and if that fails it re-anchors (forgets positions and revisits what is on screen: a repeat is cheaper than a gap). It never taps a `selected` tile (tapping the selected P図鑑 tile opens its art), nor an `inferred` cell in the bottom row (likely under the toggles or tab bar). A sweep writes `data/logs/sweep-trace.json` (every visit at its position down the list) and the last scroll's frames (`sweep-end-*.png`) for checking.
+
+### P図鑑
+
+P図鑑 is opened from home through the ≡ menu (`refs/menu.png`) and its P図鑑 icon. Its tabs are スキルカード, Pアイテム and Pドリンク; a tab switch is confirmed by the 所持数 `owned/total` total changing. The skill card grid holds 464 tiles (116 rows of 4; 所持数 says 477), items about 530, drinks 28.
+
+A scrape (`zukan.scrape_tab`) sweeps the grid and pipelines the taps: it taps the next tile as soon as the current one's panel starts drawing (a new panel changes ≥ 3% of the panel's pixels strongly in its first frame, its fade-in < 0.3%), or as soon as the bracket moves to it (near-identical panels, such as an item and its locked "+" version, change little). Each panel is kept from the last grab before the next one replaces it. Taps hold 30 ms. A panel with a もっとみる link (`refs/more.png`) is cut short; the scrape taps it, grabs the full-text sheet between its "…詳細" title and its 閉じる button, and closes it. About 0.15 s per tile on cards.
+
+Images: a panel's art texture loads after its text, so with the pipeline most panel icons are still a pale placeholder. Unlocked tiles keep the grid tile's own image (`<n>-tile.png`, ~108 px, always loaded). Locked tiles show the art dimmed under a lock, so for those the scrape waits for the panel's art to load (up to 0.8 s while it is pale) and keeps the panel icon.
+
+Layout. Scrapes write `data/zukan-raw/<pass>/` (passes `card` and `card2`, the second with 強化 flipped, then `item`, `drink`): `<n>.png` panels, `<n>-tile.png`, `<n>-more.png`. A pass is built in `.<pass>.next` and swapped in when complete. A read (`zukan-read-<kind>`) OCRs that kind's panels four at a time (the Mac's `gk-ocr` pool) and parses each into `{name, effects[], tags[], type, unlock, truncated}`: name is the top line right of the icon, effect lines start after a ✦ bullet and wrapped lines (starting at the column edge) are joined, purple tag lines (重複不可, レッスン中N回, 試験中N回) go to `tags`, the plan type is snapped to フリー/センス/ロジック/アノマリー, and a full-text sheet replaces cut-short effects. Repeats (same name and effects) are dropped. It builds that kind's `icons/<kind>/` and `panels/<kind>/` beside `data/zukan/` (which the gateway serves), swaps each in with two renames, then replaces the kind's entries in `zukan.json` through a temp file. Scrape and read are separate so a parser change only needs a read, and one kind can be redone alone.
 
 ### Console
 
