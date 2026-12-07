@@ -231,7 +231,7 @@ async def scrape_tab(r: Run, name: str, out: Path) -> int:
     (r.service.cfg.logs / f"zukan-art-{name}.json").write_text(json.dumps(waits))
     await r.step(f"{name}: {tiles} tiles visited, {len(waits)} waited for art, {retaps} tapped twice, "
                  f"{misses} gave no new panel",
-                 "warn" if misses else "info")
+                 "info")
     return len(seen)
 
 

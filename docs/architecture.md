@@ -94,6 +94,14 @@ OCR is almost all of a read. Text detection runs on every read, at the frame's o
 
 The Iris Xe was tried for OCR through OpenVINO and was slower (5 s or more). The recognition model takes variable input widths, and the GPU recompiles for each new shape. Each read becomes one `scene` message on the bus: `{"ts", "size", "ms", "by", "elements": [...]}`. `by` is `local` or `remote`. A remote scene also has `ocr_ms` (time on the Mac) and `misses` (crops not in its text cache), and `ms` is the whole round trip.
 
+### Tile names
+
+`gk-perception` names every `tile` element from the P図鑑 catalogue (`gk/agent/catalogue.py`, reloaded when `data/zukan/zukan.json` changes): `text` becomes the entry's name, `ref` is `{kind, id}` and `score` the match. This runs locally after the (possibly remote) read, about 13 ms a tile. Two stages: a 16×16 blurred, per-channel normalised descriptor ranks all ~1,460 icons in one matrix product, then the best 8 are compared at 48×48 by normalised correlation over ±3 px shifts. A dimmed tile (`tile_dimmed`: locked or 強化なし) leaves its middle out of both stages, since the lock or label covers it. A base card and its + version share art, so the orange + badge at the top right picks between them; a locked tile hides it, so a locked + card names as its base card. Below a fine score of 0.6 a tile stays unnamed (2 of 7 locked tiles in one test frame).
+
+Checked on P図鑑 grids, where ids must run consecutively in reading order: `tools/agent/tiles.py [shot]` prints each tile's state, kind, id, score and name. Plain tiles match at 0.99–1.00.
+
+Only grid tiles are named so far. Other screens (the memory list shows ~60 px skill-card icons, cut off at the bottom, over photo backgrounds) are not found by `find_tiles`. Tried and failed: edge contours (miss icons that merge with the card's border), the A/M letter bubble as an anchor (too small at that scale, thousands of false peaks), and taking any window that matches the catalogue (arbitrary windows still score 0.6–0.8). The enclosed-by-dark-outline test finds the memory ability icons, which are not in the catalogue, but not the card icons.
+
 ### Remote reads
 
 With `GK_OCR_URL` set (from `~/.config/gk/gk.env`), perception still grabs and settles frames itself, but sends each frame to read to `gk-ocr` on the Mac helper. Reads go through `reader.py` (`Reader`), which perception and actions share: remote when set, else (or on failure) a local recogniser behind a lock.
