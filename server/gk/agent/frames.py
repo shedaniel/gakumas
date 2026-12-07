@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import urllib.request
 from dataclasses import dataclass
 
@@ -24,6 +25,9 @@ class Grabber:
         self.cfg = cfg
         self._d = display.Display(cfg.display_name)
         self.region: Region | None = None
+        # One X request at a time: python-xlib's connection is not thread-safe, and overlapping grabs from
+        # executor threads deadlocked the actions service (every later grab blocked on Xlib's own lock).
+        self._lock = threading.Lock()
 
     def refresh_region(self) -> Region | None:
         """The game window's place on the display, as the game host reports it."""
@@ -41,5 +45,6 @@ class Grabber:
         if r is None:
             return None
         x, y, w, h = part or (0, 0, r.w, r.h)
-        img = self._d.screen().root.get_image(r.x + x, r.y + y, w, h, X.ZPixmap, 0xFFFFFFFF)
+        with self._lock:
+            img = self._d.screen().root.get_image(r.x + x, r.y + y, w, h, X.ZPixmap, 0xFFFFFFFF)
         return np.frombuffer(img.data, np.uint8).reshape(h, w, 4)[:, :, :3].copy()

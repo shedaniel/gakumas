@@ -125,7 +125,10 @@ class Run:
 
     async def frame(self, part: tuple[int, int, int, int] | None = None) -> np.ndarray:
         """The game window, or `part` (x, y, w, h) of it, now: lossless BGR, a few ms."""
-        f = await asyncio.to_thread(self.service.grabber.grab, part)
+        try:  # a grab takes milliseconds; a stuck one must fail the run, not freeze it
+            f = await asyncio.wait_for(asyncio.to_thread(self.service.grabber.grab, part), 5)
+        except TimeoutError:
+            raise Failed("grabbing the screen hung for 5 s") from None
         if f is None:
             raise Failed("no game window")
         return f
@@ -331,7 +334,10 @@ class Run:
                     continue
                 await self.tap(El("icon", (0.45, 0.12, 0.1, 0.06), "empty space"), "show the hidden UI")
                 continue
-            target = v.find("home", ("icon",)) or v.find("back", ("icon",)) or v.find("close", ("icon",))
+            # The bottom-bar tabs (コミュ, アイドル, コンテスト, ガシャ) have no home icon: tap the ホーム tab.
+            tab = next((e for e in v.elements if norm(e.text) == norm("ホーム") and e.centre[1] > 0.85), None)
+            target = (v.find("home", ("icon",)) or tab or v.find("back", ("icon",))
+                      or v.find("close", ("icon",)))
             if not target:
                 raise Failed(f"no way home from {v.name}")
             await self.tap(target, f"leave {v.name}")

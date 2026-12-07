@@ -178,9 +178,11 @@ async def battle(r: Run) -> str | None:
             await r.tap(skip_button(v), "skip all the battles (全対戦スキップ ticked)")
             skipped = time.time()
             continue
-        if not outcome and (w := next((e.text for e in v.elements if norm(e.text) in ("WIN", "LOSE")
-                                       and e.centre[1] < 0.15), None)):
-            outcome = w
+        # The overall result is the big banner at the top centre; the small WIN/LOSE beside each stage
+        # (at the left or right edge) is only that stage's.
+        if w := next((e.text for e in v.elements if norm(e.text).upper() in ("WIN", "LOSE")
+                      and e.box[1] < 0.03 and e.box[3] > 0.06 and 0.3 < e.centre[0] < 0.7), None):
+            outcome = norm(w).upper()
         if b := exact(v, "終了", ("button",)):
             await r.tap(b, "close the rewards")
             closed = True

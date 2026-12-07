@@ -6,12 +6,14 @@
 import asyncio
 import json
 import sys
+import time
 
 import websockets
 
 
 async def main(proc: str, args: dict) -> None:
     async with websockets.connect("ws://127.0.0.1:7000/ws/rpc", max_size=None) as ws:
+        sent = time.time() - 1  # the gateway replays its cached last run on connect: skip any older one
         await ws.send(json.dumps({"topic": "action", "payload": {"run": proc, "args": args}}))
         seen, run_id = 0, None
         async for raw in ws:
@@ -21,7 +23,7 @@ async def main(proc: str, args: dict) -> None:
             if env["topic"] != "action-run" or env["payload"]["proc"] != proc:
                 continue
             r = env["payload"]
-            if run_id is None and r["state"] == "running":
+            if run_id is None and r["state"] == "running" and r["started"] >= sent:
                 run_id = r["id"]
             if r["id"] != run_id:
                 continue
