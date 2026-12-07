@@ -4,8 +4,8 @@
 Two sources, written as a YOLO dataset under data/detector/ (images/{train,val}, labels/{train,val},
 data.yaml; classes 0 card, 1 item, 2 drink):
 
-- real frames: P図鑑 shots under data/shots/, labelled by find_tiles and the catalogue matcher (every
-  grid tile wholly in view, plus the detail panel's big icon);
+- real frames: P図鑑 shots under data/shots/, every grid tile labelled (the catalogue gives the tab's
+  kind), plus the detail panel's big icon;
 - synthetic frames: catalogue icons pasted onto shots that show no catalogue icons (home, お仕事, menus,
   dialogs), in three layouts: a grid on a light sheet, memory-style cards (an icon at the bottom left of a
   photo card, cut off at the bottom, with small non-catalogue icons beside it), and scattered icons.
@@ -249,31 +249,39 @@ class Synth:
 
 
 def real_frames() -> list[tuple[str, np.ndarray, list]]:
-    """P図鑑 shots labelled by the grid finder and the catalogue: the frames the game really draws."""
+    """P図鑑 shots labelled by the grid finder: every tile in the grid, the frames the game really draws.
+
+    The catalogue gives the tab's kind (the kind most tiles in the frame match). Every tile is labelled
+    with it, matched or not: locked tiles often fail to match, and leaving them out taught the model they
+    were background. Tiles partly under the panel or the pills are labelled by the part in view; empty
+    cells at the list's end (plain sheet) are not labelled."""
     cat = Catalogue()
     cat.refresh()
     out = []
+    top, bottom = PANEL[1] + PANEL[3] + 30, 720  # the grid is visible between the panel and the pills
     for p in sorted(SHOTS.glob("*.png")):
         if p.stem in HELD_OUT or p.stem in BACKGROUNDS:
             continue
         f = cv2.imread(str(p))
         if f is None or f.shape[:2] != (H, W):
             continue
+        tiles = [t.box for t in find_tiles(Frame(f))]
+        if len({x for x, _, _, _ in tiles}) < 3:  # the grid finder missed columns: its labels would be wrong
+            continue
+        kinds = [m[0]["kind"] for x, y, w, h in tiles if (m := cat.match(f[y:y + h, x:x + w]))]
+        if len(kinds) < 2:
+            continue
+        cls = CLASSES.index(max(set(kinds), key=kinds.count))
         labels = []
-        for t in find_tiles(Frame(f)):
-            x, y, w, h = t.box
-            if y < PANEL[1] + PANEL[3] + 30 or y + h > 720:  # partly under the panel or the pills
+        for x, y, w, h in tiles:
+            y0, y1 = max(y, top), min(y + h, bottom)
+            if y1 - y0 < 0.4 * h or f[y0:y1, x:x + w].std() < 12:
                 continue
-            m = cat.match(f[y:y + h, x:x + w])
-            if m:
-                labels.append((CLASSES.index(m[0]["kind"]), x, y, w, h))
+            labels.append((cls, x, y0, w, y1 - y0))
         ix, iy, iw, ih = ICON
         box = (PANEL[0] + ix, PANEL[1] + iy, iw, ih)
-        m = cat.match(f[box[1]:box[1] + ih, box[0]:box[0] + iw])
-        if m and labels:
-            labels.append((CLASSES.index(m[0]["kind"]), *box))
-        if len(labels) >= 4:
-            out.append((p.stem, f, labels))
+        labels.append((cls, *box))
+        out.append((p.stem, f, labels))
     return out
 
 
