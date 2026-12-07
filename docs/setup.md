@@ -137,7 +137,7 @@ The unit files hard-code the repo at `%h/.t3/projects/gakumas`. On another check
 | Recogniser | `server/.venv/bin/python tools/agent/recognise.py live` | element list, and a boxed copy in `data/shots/boxed/live.png` |
 | Actions | `server/.venv/bin/python tools/agent/run.py home` | steps ending in `done`, the game on its home screen |
 
-| Console UI (dev) | `cd web && pnpm dev`, then `node tools/web/screenshot.cjs http://127.0.0.1:5173/#/live <outdir>` | Vite on :5173 proxies `/ws` and `/api` to the gateway (`GK_GATEWAY`, default `http://127.0.0.1:7000`). The script writes `desktop.png`, `desktop-dark.png` and `phone.png` (390 px). It never clicks. It needs Playwright and `/usr/bin/chromium` (`CHROMIUM` overrides) |
+| Console UI (dev) | `cd web && pnpm dev`, then `node tools/web/screenshot.cjs http://127.0.0.1:5173/#/live <outdir>` | Vite on :5173 proxies `/ws`, `/api` and `/zukan` to the gateway (`GK_GATEWAY`, default `http://127.0.0.1:7000`). The script writes `desktop.png`, `desktop-dark.png` and `phone.png` (390 px). It never clicks. To try the console against a different data dir without touching the live gateway, run a second one: `cd server && GK_PORT=7010 GK_DATA=<dir> .venv/bin/gk-gateway`, then `GK_GATEWAY=http://127.0.0.1:7010 pnpm dev`. It needs Playwright and `/usr/bin/chromium` (`CHROMIUM` overrides) |
 | Mac OCR helper | `curl -s localhost:7000/api/scene \| grep -o '"by": *"[a-z]*"'` | `"by": "remote"` once §8 is set up |
 
 The game's first run downloads assets on the title screen ("セットアップ中") and again after the first tap ("データダウンロード中"). Do not restart it during those downloads.

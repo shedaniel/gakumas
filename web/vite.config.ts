@@ -13,6 +13,7 @@ export default defineConfig({
     proxy: {
       "/ws": { target: gateway.replace(/^http/, "ws"), ws: true },
       "/api": gateway,
+      "/zukan": gateway,
     },
   },
 });

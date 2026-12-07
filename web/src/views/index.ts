@@ -1,7 +1,8 @@
-import { MonitorPlay, type LucideIcon } from "lucide-react";
+import { BookOpen, MonitorPlay, type LucideIcon } from "lucide-react";
 import type { ComponentType } from "react";
 import type { Gateway } from "@/lib/gateway";
 import { LivePage } from "./Live";
+import { ZukanPage } from "./Zukan";
 
 /** What every top-level view gets. Views own their whole content area, below nothing. */
 export type ViewProps = { gw: Gateway };
@@ -18,7 +19,6 @@ export type ViewDef = {
 
 /**
  * Top-level views, in sidebar order. Adding one is one entry here plus its page in `src/views/`.
- * Next: `{ id: "dex", label: "P図鑑", icon: BookOpen, component: DexPage }`.
  */
 export const VIEWS: ViewDef[] = [
   {
@@ -33,4 +33,5 @@ export const VIEWS: ViewDef[] = [
       return { on: state === "running" ? true : state === "exited" || state === "failed" ? false : null, label: `Game ${state}` };
     },
   },
+  { id: "zukan", label: "P図鑑", icon: BookOpen, component: ZukanPage },
 ];

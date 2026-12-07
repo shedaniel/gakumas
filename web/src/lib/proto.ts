@@ -217,3 +217,25 @@ export function parseMediaHello(text: string): number | null {
     return null;
   }
 }
+
+/** One P図鑑 entry from `GET /api/zukan` (written by `server/gk/agent/zukan.py`). Every text field comes from OCR. */
+export const ZukanEntry = z.object({
+  id: z.number(),
+  name: z.string(),
+  effects: z.array(z.string()),
+  /** Plan type under the icon: フリー / センス / ロジック / アノマリー, or "" when OCR missed it. */
+  type: z.string(),
+  unlock: z.string().nullable(),
+  /** 強化 skill card (name ends in "+"). */
+  upgraded: z.boolean(),
+  /** Paths under `/zukan/`. */
+  icon: z.string(),
+  panel: z.string(),
+});
+export type ZukanEntry = z.infer<typeof ZukanEntry>;
+
+export const Zukan = z.object({
+  updated: z.number(),
+  kinds: z.object({ card: z.array(ZukanEntry), item: z.array(ZukanEntry), drink: z.array(ZukanEntry) }),
+});
+export type Zukan = z.infer<typeof Zukan>;
