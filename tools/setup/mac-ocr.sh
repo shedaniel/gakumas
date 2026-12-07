@@ -7,8 +7,12 @@ LABEL=com.gakumas.ocr
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 LOGS="$HOME/Library/Logs/gakumas"
+# Port: GK_OCR_PORT, else the one the installed agent already uses, else 7001.
+PORT="${GK_OCR_PORT:-$(/usr/libexec/PlistBuddy -c "Print :EnvironmentVariables:GK_OCR_PORT" "$PLIST" 2>/dev/null || echo 7001)}"
 
 launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+# bootout returns before the old agent is gone, and bootstrapping over it fails.
+for _ in $(seq 30); do launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1 || break; sleep 0.5; done
 if [ "${1:-}" = remove ]; then rm -f "$PLIST"; echo "removed"; exit 0; fi
 
 (cd "$REPO/server" && uv sync)
@@ -20,7 +24,7 @@ cat > "$PLIST" <<PL
   <key>Label</key><string>$LABEL</string>
   <key>ProgramArguments</key><array><string>$REPO/server/.venv/bin/gk-ocr</string></array>
   <key>WorkingDirectory</key><string>$REPO/server</string>
-  <key>EnvironmentVariables</key><dict><key>GK_OCR_PORT</key><string>${GK_OCR_PORT:-7001}</string></dict>
+  <key>EnvironmentVariables</key><dict><key>GK_OCR_PORT</key><string>$PORT</string></dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ProcessType</key><string>Interactive</string>
@@ -29,5 +33,5 @@ cat > "$PLIST" <<PL
 </dict></plist>
 PL
 launchctl bootstrap "gui/$(id -u)" "$PLIST"
-for _ in $(seq 60); do curl -sf "localhost:${GK_OCR_PORT:-7001}/health" && echo && exit 0; sleep 1; done
+for _ in $(seq 60); do curl -sf "localhost:$PORT/health" && echo && exit 0; sleep 1; done
 echo "gk-ocr did not answer; see $LOGS/ocr.log" >&2; exit 1

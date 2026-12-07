@@ -155,6 +155,8 @@ gh repo clone shedaniel/gakumas ~/gakumas
 - `gk-ocr` (`server/gk/agent/ocrserver.py`) loads the same recogniser as `gk-perception`. On a non-x86 machine it uses ONNX Runtime, since OpenVINO is only installed on x86 (`GK_OCR_ENGINE` overrides).
 - It runs from the user's launchd domain, so the Mac must have that user logged in. Logs go to `~/Library/Logs/gakumas/ocr.log`. Port: `GK_OCR_PORT` (default 7001).
 - `mac-ocr.sh remove` uninstalls it. After a `git pull`, run `mac-ocr.sh` again to restart it.
+- If 7001 is taken (AirServer listens on 7001; check `lsof -nP -iTCP:7001 -sTCP:LISTEN`), install with `GK_OCR_PORT=7002 mac-ocr.sh`. Later runs keep the installed port, and `GK_OCR_URL` must use it.
+- Engine: plain ONNX Runtime CPU. On an M2 Pro an uncached read of a home screen (~45 text lines) takes ~450 ms, a fully cached one ~90 ms. The first read after a start takes ~5 s while ONNX Runtime warms up. The CoreML execution provider (`EngineConfig.onnxruntime.use_coreml`) was tried and is ~5x slower (~2.3 s), because CoreML rejects the models' unbounded dimensions and splits the graph.
 - No auth, like the gateway. Keep the port off the public internet (macOS's firewall may ask once to allow incoming connections for Python).
 
 On this box, point perception at it and restart perception (safe; it does not touch the game):
