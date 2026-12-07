@@ -68,7 +68,7 @@ The source of truth is [proto.py](../server/gk/proto.py), mirrored in `web/src/l
 | `GET /api/status` | anyone | latest game, display and capture status |
 | `GET /api/scene` | anyone | latest `scene` from perception |
 | `POST /api/open-url` | `tools/game-bin/xdg-open` (local only) | body is a URL. Browsers receive `{"topic": "open-url", "payload": {"url"}}` and show it as a card over the live view with an Open button |
-| `GET /api/zukan` | P図鑑 view | the catalogue the `zukan-read-*` actions built, or 404 before the first one. `{"updated": <unix s>, "kinds": {"card", "item", "drink": [{id, name, effects[], tags[], type, unlock, truncated, upgraded, icon, panel}]}}`. `type` is the plan type (フリー/センス/ロジック/アノマリー or empty), `unlock` the 解放PLv or null, `tags` limits such as 重複不可 and レッスン中1回, `upgraded` true for 強化 cards |
+| `GET /api/zukan` | P図鑑 view | the catalogue the `zukan-read-*` actions built, or 404 before the first one. `{"updated": <unix s>, "kinds": {"card", "item", "drink": [{id, name, effects[], tags[], type, unlock, truncated, upgraded, icon, panel, card? , rarity?}]}}` (`card` on skill cards, `rarity` on items and drinks; see Card fields). `type` is the plan type (フリー/センス/ロジック/アノマリー or empty), `unlock` the 解放PLv or null, `tags` limits such as 重複不可 and レッスン中1回, `upgraded` true for 強化 cards |
 | `GET /zukan/<path>` | P図鑑 view | the PNGs an entry's `icon` (`icons/<kind>/<n>.png`, ~108 px art) and `panel` (`panels/<kind>/<n>.png`, the game's 512×220 detail panel) name |
 
 "Local only" means a loopback peer with no `X-Forwarded-For` or `Tailscale-User-Login` header. `tailscale serve` also connects from loopback, so the address alone is not enough.
@@ -165,6 +165,23 @@ A scrape (`zukan.scrape_tab`) sweeps the grid and pipelines the taps: it taps th
 Images: a panel's art texture loads after its text, so with the pipeline most panel icons are still a pale placeholder. Unlocked tiles keep the grid tile's own image (`<n>-tile.png`, ~108 px, always loaded). Locked tiles show the art dimmed under a lock, so for those the scrape waits for the panel's art to load (up to 0.8 s while it is pale) and keeps the panel icon.
 
 Layout. Scrapes write `data/zukan-raw/<pass>/` (passes `card` with 強化 unticked and `card2` with it ticked, set by `Run.set_toggle`, which reads the orange checkbox; then `item`, `drink`): `<n>.png` panels, `<n>-tile.png`, `<n>-more.png`. A pass is built in `.<pass>.next` and swapped in when complete. A read (`zukan-read-<kind>`) OCRs that kind's panels four at a time (the Mac's `gk-ocr` pool) and parses each into `{name, effects[], tags[], type, unlock, truncated}`: name is the top line right of the icon, effect lines start after a ✦ bullet and wrapped lines (starting at the column edge) are joined, purple tag lines (重複不可, レッスン中N回, 試験中N回) go to `tags`, the plan type is snapped to フリー/センス/ロジック/アノマリー, and a full-text sheet replaces cut-short effects. Repeats (same name and effects) are dropped. It builds that kind's `icons/<kind>/` and `panels/<kind>/` beside `data/zukan/` (which the gateway serves), swaps each in with two renames, then replaces the kind's entries in `zukan.json` through a temp file. Scrape and read are separate so a parser change only needs a read, and one kind can be redone alone.
+
+**Card fields** (`cards.py`, under each card entry's `card` key; items and drinks get `rarity` only). They come from the icon in the panel and the parsed text, never per-card data:
+
+| Field | From |
+|---|---|
+| `rarity` | the frame colour on the icon's right edge below the 元気 shield (no badge or "+" sits there): beige `N`, light blue `R`, gold `SR`, bright rainbow `SSR`, a purple tier on the top cards (トップクオリティ, スーパーノヴァ…) called `legend` here, dark stripes `trouble` |
+| `card_type` | the letter at the bottom centre, matched as grey strokes against `refs/card/{A,M,T}.png`: `active`, `mental`, `trouble` |
+| `plan` | the panel's plan line (フリー/センス/ロジック/アノマリー) |
+| `upgraded` | the name ends in `+` |
+| `cost` | `{kind, value, resource?}`. `kind` is the badge colour with most pixels: green heart `stamina`, red heart `stamina_direct`, blue diamond `resource`. `value` is read digit by digit against `refs/card/digit-N.png`. A resource cost also names it from the first effect (`やる気消費2` → `resource: "やる気", value: 2`) |
+| `parameter`, `times` | the first `パラメータ+N` effect, `(N回)` repeats |
+| `genki` | the first `元気+N` effect |
+| `once_per_lesson`, `unique` | the tags レッスン中1回 and 重複不可 |
+| `customizable` | the panel has a カスタマイズ確認 button |
+| `unlock_plv` | the 解放PLv number |
+
+`tools/agent/digits.py` builds the digit templates: it OCRs every heart badge as white-on-black, keeps clean `-N` readings and averages each digit's glyphs. Rerun it if a game update changes the font. No card costs 9, so there is no `digit-9.png`.
 
 ### Console
 

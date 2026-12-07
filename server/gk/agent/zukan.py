@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 import cv2
 import numpy as np
 
+from gk.agent.cards import card_fields, rarity
 from gk.agent.scene import fix_ocr, like
 from gk.agent.vision import Element, tile_locked, tile_selected
 from gk.config import CONFIG
@@ -240,8 +241,11 @@ CONTINUATION_X = 0.27  # effect lines start after a ✦ bullet; wrapped lines st
 TAG = re.compile(r"重複不可|(?:レッスン|試験)中\d+回")
 
 
+ICON_LETTER = re.compile(r"(?<![A-Za-z])[A-Z]\s+(?=[^\x00-\x7F])")  # an inline effect icon OCR read as a letter
+
+
 def tidy(text: str) -> str:
-    return re.sub(r"(\d)タン", r"\1ターン", fix_ocr(text))
+    return re.sub(r"(\d)タン", r"\1ターン", ICON_LETTER.sub("", fix_ocr(text))).strip()
 
 
 def parse(elements: list[dict], column: float = 0.24, wrap: float = CONTINUATION_X) -> dict:
@@ -288,17 +292,23 @@ async def read_kind(r: Run, kind: str, out: Path) -> list[dict]:
     limit = asyncio.Semaphore(READERS)
     done = 0
 
-    async def ocr(img: np.ndarray, **layout) -> dict:
+    async def ocr(img: np.ndarray) -> list[dict]:
         async with limit:
-            return parse((await asyncio.to_thread(r.service.reader, img))["elements"], **layout)
+            return (await asyncio.to_thread(r.service.reader, img))["elements"]
 
     async def read(p: Path) -> tuple[Path, np.ndarray, dict]:
         nonlocal done
         img = cv2.imread(str(p))
-        fields = await ocr(img)
+        elements = await ocr(img)
+        fields = parse(elements)
         if (full := p.with_name(f"{p.stem}-more.png")).exists():
-            more = await ocr(cv2.imread(str(full)), column=0.26, wrap=0.3)
+            more = parse(await ocr(cv2.imread(str(full))), column=0.26, wrap=0.3)
             fields.update(effects=more["effects"], tags=more["tags"] or fields["tags"], truncated=False)
+        x, y, w, h = ICON
+        if kind == "card":
+            fields["card"] = card_fields(img, ICON, elements, fields)
+        else:
+            fields["rarity"] = rarity(img[y:y + h, x:x + w])
         done += 1
         if done % 100 == 0:
             await r.step(f"read {kind}: {done}/{len(files)}")
