@@ -196,10 +196,10 @@ class Run:
             before = await self.frame()
             now = tiles_at(before)
             mark = next((t for t in now if t.state == "selected"), None)
-            rows_now = sorted({t.box[1] for t in now})
-            second = rows_now[1] if len(rows_now) > 2 else (rows_now[0] if rows_now else gy)
-            # Bring the selected tile up to the second row: well inside the view, so its bracket is not clipped.
-            span = (mark.box[1] - second) if mark and mark.box[1] > second else 1.5 * size
+            # Bring the selected tile up to the top row that is wholly in view (where the grid began), so
+            # its bracket stays whole; a row cut off at the top edge would clip it.
+            target = min((t.box[1] for t in now if t.box[1] >= gy - 3), default=gy)
+            span = (mark.box[1] - target) if mark and mark.box[1] > target else 1.5 * size
             notches = max(1, round(span / px_per_notch))
             await self.wheel(*at, notches)
             await self.still(grid, hold=0.05, moved_from=before[gy:gy + gh, gx:gx + gw], timeout=1.0)
@@ -379,8 +379,10 @@ PROCEDURES = [
     Procedure("missions", "Claim ミッション", claim_missions),
     Procedure("work", "Collect お仕事", collect_work),
     Procedure("home", "Go home", go_home),
-    Procedure("zukan", "Scrape P図鑑", zukan.scrape),
-    Procedure("zukan-read", "Re-read P図鑑 scrape", zukan.read_only),
+    Procedure("zukan-card", "Scrape P図鑑 skill cards", zukan.scrape_cards),
+    Procedure("zukan-item", "Scrape P図鑑 P items", zukan.scrape_items),
+    Procedure("zukan-drink", "Scrape P図鑑 P drinks", zukan.scrape_drinks),
+    Procedure("zukan-read", "Read P図鑑 scrapes", zukan.read_all),
 ]
 
 

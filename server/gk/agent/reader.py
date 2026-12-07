@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import threading
 import time
 import urllib.request
 
@@ -26,6 +27,7 @@ class Reader:
         self.remote = (url if url is not None else os.environ.get("GK_OCR_URL", "")).rstrip("/")
         self.remote_down_until = 0.0
         self.recogniser: Recogniser | None = None  # loaded on the first local read
+        self.local = threading.Lock()  # reads may come from several threads; the recogniser is not thread-safe
 
     def __call__(self, frame: np.ndarray) -> dict:
         """`{"size", "ms", "by", "elements"}`, boxes normalised to the frame; remote reads add `ocr_ms`, `misses`."""
@@ -45,9 +47,10 @@ class Reader:
             except Exception as e:
                 log.warning("remote ocr %s failed (%s); reading locally for %.0f s", self.remote, e, REMOTE_RETRY)
                 self.remote_down_until = time.time() + REMOTE_RETRY
-        if self.recogniser is None:
-            self.recogniser = Recogniser()
-        started = time.perf_counter()
-        elements = self.recogniser(frame)
+        with self.local:
+            if self.recogniser is None:
+                self.recogniser = Recogniser()
+            started = time.perf_counter()
+            elements = self.recogniser(frame)
         return {"size": [w, h], "ms": round((time.perf_counter() - started) * 1000), "by": "local",
                 "elements": [e.as_dict((w, h)) for e in elements]}

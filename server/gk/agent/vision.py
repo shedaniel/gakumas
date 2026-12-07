@@ -254,6 +254,26 @@ def tile_selected(bgr: np.ndarray, box: Box, margin: int = 7) -> bool:
     return selection_score(bgr, box, margin) > 0.04
 
 
+def _white(bgr: np.ndarray) -> np.ndarray:
+    hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+    return ((hsv[:, :, 2] > 220) & (hsv[:, :, 1] < 40)).astype(np.uint8) * 255
+
+
+LOCK = _white(cv2.imread(str(Path(__file__).with_name("refs") / "tile" / "lock.png")))
+
+
+def tile_locked(tile: np.ndarray) -> bool:
+    """Whether a tile (its own crop, ~108 px) shows the game's white lock glyph over dimmed art."""
+    if tile.shape[0] < LOCK.shape[0] + 8 or tile.shape[1] < LOCK.shape[1] + 8:
+        return False
+    h, w = tile.shape[:2]
+    centre = _white(tile[h // 2 - 40:h // 2 + 40, w // 2 - 40:w // 2 + 40])
+    if centre.mean() > 0.6 * 255:  # a white card face, not a glyph
+        return False
+    _, score, _, _ = cv2.minMaxLoc(cv2.matchTemplate(centre, LOCK, cv2.TM_CCOEFF_NORMED))
+    return score > 0.6
+
+
 def find_selected(bgr: np.ndarray, x: int, size: int, y_range: tuple[int, int]) -> int | None:
     """The top y of the selection bracket's tile in the column at `x` (tile left edge), searching `y_range`:
     a scrolled grid's selected tile, found without needing the grid itself to be detected."""

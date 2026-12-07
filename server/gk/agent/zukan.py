@@ -23,18 +23,33 @@ import cv2
 import numpy as np
 
 from gk.agent.scene import fix_ocr, like
-from gk.agent.vision import Element, tile_selected
+from gk.agent.vision import Element, tile_locked, tile_selected
 from gk.config import CONFIG
 
 if TYPE_CHECKING:
     from gk.agent.actions import Run
 
 
-ROOT = CONFIG.data / "zukan"  # what the gateway serves; replaced whole when a scrape or re-read finishes
-NEXT = CONFIG.data / "zukan.next"  # where the next one is built
+ROOT = CONFIG.data / "zukan"  # what the gateway serves: zukan.json, icons/<kind>/, panels/<kind>/ (built by a read)
+RAW = CONFIG.data / "zukan-raw"  # what scrapes save: <pass>/<n>.png panels (+ -tile, -more); not served
+READERS = 4  # panels OCR'd at once; gk-ocr runs a pool of recognisers
 PANEL = (14, 88, 512, 220)  # x, y, w, h of the detail panel on the 540x960 frame
 ICON = (11, 12, 110, 108)  # the icon inside the panel
-TABS = (("card", "スキルカード"), ("item", "Pアイテム"), ("drink", "Pドリンク"))
+KINDS = {  # kind: (its P図鑑 tab, its scrape passes; skill cards are scraped with 強化 off and on)
+    "card": ("スキルカード", ("card", "card2")),
+    "item": ("Pアイテム", ("item",)),
+    "drink": ("Pドリンク", ("drink",)),
+}
+
+
+def swap_in(built: Path, target: Path) -> None:
+    """Replace `target` with `built` (a sibling directory) in two renames."""
+    old = target.with_name(f".{target.name}.old")
+    shutil.rmtree(old, ignore_errors=True)
+    if target.exists():
+        target.rename(old)
+    built.rename(target)
+    shutil.rmtree(old, ignore_errors=True)
 
 
 def panel(frame: np.ndarray) -> np.ndarray:
@@ -44,6 +59,12 @@ def panel(frame: np.ndarray) -> np.ndarray:
 
 def diff(a: np.ndarray, b: np.ndarray) -> float:
     return float(np.abs(a.astype(np.int16) - b.astype(np.int16)).mean())
+
+
+def pale(icon: np.ndarray) -> bool:
+    """An icon whose art texture had not loaded yet: a washed-out placeholder."""
+    hsv = cv2.cvtColor(icon[8:-8, 8:-8], cv2.COLOR_BGR2HSV)
+    return hsv[:, :, 1].mean() < 45 and hsv[:, :, 2].mean() > 215
 
 
 def key(p: np.ndarray) -> bytes:
@@ -101,49 +122,68 @@ def new_panel(a: np.ndarray, b: np.ndarray) -> bool:
     return (np.abs(a.astype(np.int16) - b.astype(np.int16)).max(2) > 60).mean() * 100 > NEW_PANEL
 
 
-async def scrape_tab(r: Run, name: str) -> int:
-    """Tap every tile of the open tab and save each distinct detail panel under raw/<name>/."""
-    out = NEXT / "raw" / name
+async def scrape_tab(r: Run, name: str, out: Path) -> int:
+    """Tap every tile of the open tab and save each distinct detail panel in `out`, with the grid tile's
+    image for unlocked tiles. A locked tile's grid image is dimmed under a lock, so for those it waits
+    for the panel's own art to load (the art texture arrives after the text) and keeps that instead."""
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
     seen: set[bytes] = set()
 
-    def save(p: np.ndarray) -> None:
-        if (k := key(p)) not in seen:
-            seen.add(k)
-            cv2.imwrite(str(out / f"{len(seen) - 1:04d}.png"), p)
+    def save(p: np.ndarray, tile: np.ndarray | None) -> int | None:
+        """Keep a panel (and the grid tile it came from) unless it is a repeat; its number if kept."""
+        if (k := key(p)) in seen:
+            return None
+        seen.add(k)
+        n = len(seen) - 1
+        cv2.imwrite(str(out / f"{n:04d}.png"), p)
+        if tile is not None:
+            # The panel's art often has not loaded when the pipeline moves on; the tile's always has.
+            cv2.imwrite(str(out / f"{n:04d}-tile.png"), tile)
+        return n
 
     # Pipelined: tap the next tile as soon as this one's panel starts drawing, and keep each panel from
     # the last grab before the next one replaces it, by when its ~100 ms fade-in is over.
     prev = await r.frame(PANEL)
-    pending = True  # the tile selected on arrival
+    pending, pending_tile = True, None  # the tile selected on arrival
 
     async def visit(tile: Element) -> None:
-        nonlocal prev, pending
+        nonlocal prev, pending, pending_tile
         x, y, w, h = tile.box
         m = 8
         ring = (x - m, y - m, w + 2 * m, h + 2 * m)
         inner = (m, m, w, h)
+        tile_img = await r.frame(tile.box)
+        locked = tile_locked(tile_img)
         await r.poke(x + w / 2, y + h / 2, hold=TAP_HOLD)
         end = time.time() + 0.3
         while time.time() < end:
             cur = await r.frame(PANEL)
             if new_panel(cur, prev) or tile_selected(await r.frame(ring), inner):
                 if pending:
-                    save(prev)
+                    save(prev, pending_tile)
                 # The bracket can show before the panel redraws, and a near-identical panel (an item
                 # and its locked "+" version) changes only a little: wait for any change, then a frame.
                 changed_by = time.time() + 0.15
                 while time.time() < changed_by and diff(await r.frame(PANEL), prev) < 0.05:
                     pass
                 await asyncio.sleep(0.02)
-                prev, pending = await r.frame(PANEL), True
+                prev, pending, pending_tile = await r.frame(PANEL), True, (None if locked else tile_img)
+                if locked:  # wait for the art, then keep this panel now
+                    end_art = time.time() + 1.5
+                    while time.time() < end_art and pale(prev[ICON[1]:ICON[1] + ICON[3], ICON[0]:ICON[0] + ICON[2]]):
+                        await asyncio.sleep(0.03)
+                        prev = await r.frame(PANEL)
+                    prev = await r.still(PANEL, hold=0.06, timeout=0.5)
+                    if not more_at(prev):
+                        save(prev, None)
+                        pending = False
                 if more_at(prev):  # rare: settle, keep the panel and the full text now, before moving on
                     prev = await r.still(PANEL, hold=0.06, timeout=0.5)
-                    save(prev)
+                    n = save(prev, None if locked else tile_img)
                     pending = False
-                    if at := more_at(prev):
-                        cv2.imwrite(str(out / f"{len(seen) - 1:04d}-more.png"), await read_more(r, at))
+                    if n is not None and (at := more_at(prev)):
+                        cv2.imwrite(str(out / f"{n:04d}-more.png"), await read_more(r, at))
                 if len(seen) % 40 == 0:
                     await r.step(f"{name}: {len(seen)} so far")
                 return
@@ -152,7 +192,8 @@ async def scrape_tab(r: Run, name: str) -> int:
 
     tiles = await r.sweep_grid(visit)
     await asyncio.sleep(0.15)
-    save(await r.frame(PANEL))
+    if pending:
+        save(await r.frame(PANEL), pending_tile)
     await r.step(f"{name}: {tiles} tiles visited")
     return len(seen)
 
@@ -177,7 +218,8 @@ async def tap_text(r: Run, word: str) -> None:
 
 
 async def open_tab(r: Run, label: str, before: int | None) -> int:
-    """Switch P図鑑 tab, confirmed by its 所持数 total changing (each tab has its own); tap again once if not."""
+    """Switch P図鑑 tab, confirmed by its 所持数 total changing (each tab has its own); tap again once if
+    not. Still the same total after that means the tab was already open."""
     from gk.agent.actions import Failed
 
     for _ in range(2):
@@ -187,7 +229,9 @@ async def open_tab(r: Run, label: str, before: int | None) -> int:
             return owned_total(v)
         except Failed:
             continue
-    raise Failed(f"could not switch to the {label} tab")
+    if before is None:
+        raise Failed(f"could not switch to the {label} tab")
+    return before
 
 
 PLAN_TYPES = ("フリー", "センス", "ロジック", "アノマリー")
@@ -236,69 +280,92 @@ def parse(elements: list[dict], column: float = 0.24, wrap: float = CONTINUATION
             "truncated": more}
 
 
-async def read_all(r: Run) -> dict[str, int]:
-    """OCR every saved panel, cut the icons, and write zukan.json."""
-    kinds: dict[str, list[dict]] = {"card": [], "item": [], "drink": []}
-    names: dict[str, set] = {k: set() for k in kinds}
-    if not (NEXT / "raw").is_dir():  # a re-read: start from the current scrape's panels
-        shutil.rmtree(NEXT, ignore_errors=True)
-        shutil.copytree(ROOT / "raw", NEXT / "raw")
-    shutil.rmtree(NEXT / "icons", ignore_errors=True)
-    for pass_dir in sorted((NEXT / "raw").iterdir()):
-        kind = "card" if pass_dir.name.startswith("card") else pass_dir.name
-        (NEXT / "icons" / kind).mkdir(parents=True, exist_ok=True)
-        files = sorted(pass_dir.glob("*.png"))
-        for i, p in enumerate(files):
-            img = cv2.imread(str(p))
-            if p.stem.endswith("-more"):
-                continue
-            fields = parse((await asyncio.to_thread(r.service.reader, img))["elements"])
-            if (full := p.with_name(f"{p.stem}-more.png")).exists():
-                more = parse((await asyncio.to_thread(r.service.reader, cv2.imread(str(full))))["elements"],
-                             column=0.26, wrap=0.3)
-                fields.update(effects=more["effects"], tags=more["tags"] or fields["tags"], truncated=False)
-            ident = (fields["name"], tuple(fields["effects"]))
-            if not fields["name"] or ident in names[kind]:
-                continue
-            names[kind].add(ident)
-            n = len(kinds[kind])
-            x, y, w, h = ICON
-            icon = f"icons/{kind}/{n:04d}.png"
-            cv2.imwrite(str(NEXT / icon), img[y:y + h, x:x + w])
-            kinds[kind].append({"id": n, **fields, "upgraded": fields["name"].endswith("+"), "icon": icon,
-                                "panel": f"raw/{pass_dir.name}/{p.name}"})
-            if i % 50 == 49:
-                await r.step(f"read {pass_dir.name}: {i + 1}/{len(files)}")
-    (NEXT / "zukan.json").write_text(json.dumps({"updated": time.time(), "kinds": kinds}, ensure_ascii=False,
-                                                indent=1))
-    old = CONFIG.data / "zukan.old"
-    shutil.rmtree(old, ignore_errors=True)
-    if ROOT.exists():
-        ROOT.rename(old)
-    NEXT.rename(ROOT)
-    shutil.rmtree(old, ignore_errors=True)
-    return {k: len(v) for k, v in kinds.items()}
+async def read_kind(r: Run, kind: str, out: Path) -> list[dict]:
+    """OCR a kind's scraped panels (READERS at a time) into entries; icons and panels go to `out`/icons
+    and `out`/panels. Repeats (same name and text, e.g. a panel saved twice mid-fade) are dropped."""
+    files = [p for name in KINDS[kind][1] for p in sorted((RAW / name).glob("*.png")) if "-" not in p.stem]
+    limit = asyncio.Semaphore(READERS)
+    done = 0
+
+    async def ocr(img: np.ndarray, **layout) -> dict:
+        async with limit:
+            return parse((await asyncio.to_thread(r.service.reader, img))["elements"], **layout)
+
+    async def read(p: Path) -> tuple[Path, np.ndarray, dict]:
+        nonlocal done
+        img = cv2.imread(str(p))
+        fields = await ocr(img)
+        if (full := p.with_name(f"{p.stem}-more.png")).exists():
+            more = await ocr(cv2.imread(str(full)), column=0.26, wrap=0.3)
+            fields.update(effects=more["effects"], tags=more["tags"] or fields["tags"], truncated=False)
+        done += 1
+        if done % 100 == 0:
+            await r.step(f"read {kind}: {done}/{len(files)}")
+        return p, img, fields
+
+    entries: list[dict] = []
+    known: set = set()
+    for d in ("icons", "panels"):
+        (out / d / kind).mkdir(parents=True, exist_ok=True)
+    for p, img, fields in await asyncio.gather(*(read(p) for p in files)):
+        ident = (fields["name"], tuple(fields["effects"]))
+        if not fields["name"] or ident in known:
+            continue
+        known.add(ident)
+        n = len(entries)
+        tile = p.with_name(f"{p.stem}-tile.png")
+        x, y, w, h = ICON
+        cv2.imwrite(str(out / "icons" / kind / f"{n:04d}.png"),
+                    cv2.imread(str(tile)) if tile.exists() else img[y:y + h, x:x + w])
+        shutil.copyfile(p, out / "panels" / kind / f"{n:04d}.png")
+        entries.append({"id": n, **fields, "upgraded": fields["name"].endswith("+"),
+                        "icon": f"icons/{kind}/{n:04d}.png", "panel": f"panels/{kind}/{n:04d}.png"})
+    return entries
 
 
-async def scrape(r: Run) -> str:
+async def read_all(r: Run) -> str:
+    """Build the served catalogue from the latest scrape of each kind, all kinds read in parallel."""
+    built = ROOT.with_name(f".{ROOT.name}.next")
+    shutil.rmtree(built, ignore_errors=True)
+    kinds = [k for k in KINDS if all((RAW / p).is_dir() for p in KINDS[k][1])]
+    if not kinds:
+        from gk.agent.actions import Failed
+        raise Failed("nothing scraped yet: run a P図鑑 scrape first")
+    started = time.time()
+    results = await asyncio.gather(*(read_kind(r, k, built) for k in kinds))
+    data = {"updated": time.time(), "kinds": {k: [] for k in KINDS} | dict(zip(kinds, results))}
+    (built / "zukan.json").write_text(json.dumps(data, ensure_ascii=False, indent=1))
+    swap_in(built, ROOT)
+    return ", ".join(f"{len(v)} {k}s" for k, v in zip(kinds, results)) + f" in {time.time() - started:.0f} s"
+
+
+async def scrape_kind(r: Run, kind: str) -> str:
+    """Scrape one P図鑑 tab into zukan-raw/; run the read action afterwards to update the catalogue."""
+    label, passes = KINDS[kind]
     await open_zukan(r)
-    shutil.rmtree(NEXT, ignore_errors=True)
-    total = None
-    for kind, label in TABS:
-        total = await open_tab(r, label, total)
-        passes = ("card", "card2") if kind == "card" else (kind,)
-        for i, name in enumerate(passes):
-            if i:  # the second card pass flips 強化, so it covers the other (upgraded or base) version
-                await tap_text(r, "強化")
-            started = time.time()
-            n = await scrape_tab(r, name)
-            await r.step(f"{name}: {n} panels in {time.time() - started:.0f} s (tab has {total})")
-        if len(passes) > 1:
+    total = await open_tab(r, label, owned_total(await r.scene()))
+    counts = []
+    for i, name in enumerate(passes):
+        if i:  # the second card pass flips 強化, so it covers the other (upgraded or base) version
             await tap_text(r, "強化")
-    counts = await read_all(r)
-    return ", ".join(f"{v} {k}s" for k, v in counts.items())
+        started = time.time()
+        built = RAW / f".{name}.next"
+        n = await scrape_tab(r, name, built)
+        swap_in(built, RAW / name)
+        counts.append(n)
+        await r.step(f"{name}: {n} panels in {time.time() - started:.0f} s (tab has {total})")
+    if len(passes) > 1:
+        await tap_text(r, "強化")  # put it back as it was
+    return f"{sum(counts)} {kind} panels scraped; run Read P図鑑 to update the catalogue"
 
 
-async def read_only(r: Run) -> str:
-    counts = await read_all(r)
-    return ", ".join(f"{v} {k}s" for k, v in counts.items())
+async def scrape_cards(r: Run) -> str:
+    return await scrape_kind(r, "card")
+
+
+async def scrape_items(r: Run) -> str:
+    return await scrape_kind(r, "item")
+
+
+async def scrape_drinks(r: Run) -> str:
+    return await scrape_kind(r, "drink")
