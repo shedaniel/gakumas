@@ -93,7 +93,7 @@ These hold for every agent version.
 
 ## Next steps
 
-1. Watch a finished お仕事 job (the first ends about 3 h after 19:45 on 2026-12-07). Then teach the `work` procedure the collect and re-dispatch flow it has not seen.
+1. Run the rewritten `work` procedure on the next finished お仕事 (both were sent out again by hand at 23:55 on 2026-12-07, for 4 h) and fix what it trips on.
 2. The safety layer. Forbidden screens and buttons (purchase, gacha pull, jewel use) fail any procedure, whatever it was asked to do.
 3. `gk-recorder` with sessions under data/sessions, then the labeller as a tab under the live view.
 4. More chores: login bonus popups, the event and contest screens, each from recognised elements.

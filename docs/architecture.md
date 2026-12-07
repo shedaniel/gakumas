@@ -131,7 +131,8 @@ There is no autonomous agent yet. `gk-actions` runs named procedures when the co
 |---|---|
 | `daily` | the four below in turn |
 | `fee` | collects 活動費 unless it reads 0% (the game ignores the tap then), and reports the amount |
-| `presents`, `missions`, `work` | opens the screen from home, claims everything, goes home |
+| `presents`, `missions` | opens the screen from home, claims everything, goes home |
+| `work` | collects finished お仕事 and sends every free slot out again (see お仕事 below), goes home |
 | `home` | closes dialogs and taps home or back until the home screen shows |
 | `zukan-card`, `zukan-item`, `zukan-drink` | scrape one P図鑑 tab into `data/zukan-raw/` (see P図鑑 below) |
 | `zukan-read-card`, `zukan-read-item`, `zukan-read-drink` | OCR that kind's latest scrape and publish it into the catalogue the gateway serves |
@@ -143,6 +144,8 @@ A procedure acts only on recognised elements. After each tap it asks perception 
 - **Going home** taps the `home` icon, else `back`. A scene with nothing readable is a transition or the home screen with its UI hidden. After one wait, it taps empty space near the top to bring the UI back.
 - A run needs the game running. It refuses to start otherwise. It fails at once if the game stops or restarts (new pid) mid-run. The gateway forwards the game host's `status` to `gk-actions` for this, and sends the last one when it connects.
 - Claim words act as the allowlist. Buttons like 中止 or 短縮 on the お仕事 screen are never tapped. Purchase and gacha guards are not built yet.
+
+**お仕事** (seen by hand on 2026-12-07, shots `data/shots/work*.png`). Opening it from home with jobs finished shows, per finished job, a 「お仕事完了」 dialog (job and level, hours, idol, fans gained, 獲得報酬) whose only button is a primary **完了**. 完了 plays a short idol scene (a few seconds; the header reads お仕事, nothing else is readable), then the next dialog or the slot screen. The screen has two slots, ミニライブ and ライブ配信, each Lv-tagged. A free slot reads お仕事を選択 above a big + (the + is about 0.05 of the height below the words). A running one shows the idol, お仕事中, a timer (`03:59:56`), **中止** (secondary) and **短縮** (primary; never tap). Filling a slot: + → idol picker (preselects the idol used last, and shows 好調：大成功確定 when that idol's mood is good; busy idols carry an お仕事中 tag) → **選択する** → duration picker (4/8/12 時間, 4 preselected) → **決定する** → 「お仕事開始確認」 sheet (not read as a dialog) with キャンセル and **開始する** → a short idol scene → the slot screen. The `work` procedure follows this with the preselections. It matches 完了, お仕事を選択 and お仕事中 exactly, since the お仕事 header alone passes for お仕事中 under OCR tolerance. Perception reads the light-blue 報酬 labels as primary buttons; nothing taps them.
 
 Bus messages from `gk-actions`, all forwarded to browsers and cached by the gateway for new consoles:
 

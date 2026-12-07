@@ -384,11 +384,47 @@ async def claim_presents(r: Run) -> str:
     return f"{n} claim taps" if n else "nothing to claim"
 
 
+async def tap_button(r: Run, word: str, why: str) -> None:
+    v = await r.scene(lambda v: bool(v.find(word, ("button",))), f"「{word}」")
+    await r.tap(v.find(word, ("button",)), why)
+
+
 async def collect_work(r: Run) -> str:
+    """Collect finished お仕事 and send every free slot out again (docs/architecture.md, お仕事).
+
+    Opening the screen shows one お仕事完了 dialog per finished job, each closed with 完了 and followed
+    by a short idol scene. Then each empty slot (お仕事を選択 over a +) is filled with what the game
+    preselects: the idol used last and the shortest duration. 中止 and 短縮 are never tapped."""
     await r.open_from_home("work", "お仕事", "お仕事")
-    n = await r.claim_all("お仕事")
+    collected = started = 0
+    exact = lambda v, word, kinds=("button", "text"): next(
+        (e for e in v.elements if e.kind in kinds and norm(e.text) == norm(word)), None)
+    for _ in range(10):
+        # Exact readings: the お仕事 header alone would pass for お仕事中 under OCR tolerance.
+        v = await r.scene(lambda v: any(exact(v, w) for w in ("完了", "お仕事を選択", "お仕事中")),
+                          "the お仕事 slots")
+        if (done := exact(v, "完了", ("button",))) and done.state == "primary":
+            await r.tap(done, "collect the finished お仕事")
+            collected += 1
+            continue
+        if v.dialog and like(v.dialog.text, "お仕事完了"):
+            r.tapped_at = v.ts  # its 完了 button is still fading in: read again
+            continue
+        if await r.close_dialog(v):
+            continue
+        slot = exact(v, "お仕事を選択")
+        if not slot:
+            break
+        x, y = slot.centre
+        await r.tap(slot, "fill the empty slot", (x, y + 0.052))  # the + under the words
+        await tap_button(r, "選択する", "keep the preselected idol")
+        await tap_button(r, "決定する", "keep the preselected duration")
+        await tap_button(r, "開始する", "start the お仕事")
+        started += 1
     await r.home()
-    return f"{n} claim taps" if n else "nothing finished"
+    if not collected and not started:
+        return "nothing finished, no free slot"
+    return f"{collected} collected, {started} started"
 
 
 async def daily(r: Run) -> str:
