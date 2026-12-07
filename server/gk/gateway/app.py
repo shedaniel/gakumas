@@ -365,6 +365,25 @@ async def scene_json(_req: Request):
     return JSONResponse(hub.last_scene)
 
 
+ZUKAN = CONFIG.data / "zukan"
+
+
+async def zukan_json(_req: Request):
+    """The P図鑑 catalogue from the last scrape (`zukan` action), or 404 before the first one."""
+    f = ZUKAN / "zukan.json"
+    if not f.is_file():
+        return PlainTextResponse("no P図鑑 scrape yet", status_code=404)
+    return FileResponse(f, media_type="application/json", headers={"Cache-Control": "no-cache"})
+
+
+async def zukan_file(request: Request):
+    """Icons and detail panels the catalogue points at, e.g. /zukan/icons/card/0001.png."""
+    target = (ZUKAN / request.path_params["path"]).resolve()
+    if target.suffix != ".png" or not target.is_file() or ZUKAN.resolve() not in target.parents:
+        return PlainTextResponse("not found", status_code=404)
+    return FileResponse(target, headers={"Cache-Control": "no-cache"})
+
+
 async def status_json(request: Request):
     return JSONResponse({"layers": hub.layer_status(), "status": hub.last_status})
 
@@ -397,6 +416,8 @@ app = Starlette(
         Route("/api/status", status_json),
         Route("/api/scene", scene_json),
         Route("/api/open-url", open_url, methods=["POST"]),
+        Route("/api/zukan", zukan_json),
+        Route("/zukan/{path:path}", zukan_file),
         Route("/{path:path}", spa),
     ]
 )
