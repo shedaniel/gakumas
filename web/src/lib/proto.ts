@@ -225,19 +225,58 @@ export function parseMediaHello(text: string): number | null {
   }
 }
 
+/** Rarity scale for skill cards, P items and P drinks. `legend` is the purple top tier, `trouble` the dark-striped curse cards. */
+export const RARITIES = ["N", "R", "SR", "SSR", "legend", "trouble"] as const;
+export const Rarity = z.enum(RARITIES);
+export type Rarity = z.infer<typeof Rarity>;
+
+/** Structured fields of a skill card (`server/gk/agent/cards.py`). Every field is optional so older catalogues still load. */
+export const ZukanCard = z
+  .object({
+    rarity: Rarity.nullable().catch(null),
+    card_type: z.enum(["active", "mental", "trouble"]).nullable().catch(null),
+    plan: z.string().nullable(),
+    upgraded: z.boolean(),
+    /** `stamina` (green heart), `stamina_direct` (red heart) or `resource` (blue diamond, e.g. やる気). */
+    cost: z
+      .object({
+        kind: z.enum(["stamina", "stamina_direct", "resource"]).nullable().catch(null),
+        value: z.number().nullable(),
+        resource: z.string().nullable(),
+      })
+      .partial(),
+    parameter: z.number().nullable(),
+    times: z.number().nullable(),
+    genki: z.number().nullable(),
+    once_per_lesson: z.boolean(),
+    unique: z.boolean(),
+    customizable: z.boolean(),
+    unlock_plv: z.number().nullable(),
+  })
+  .partial();
+export type ZukanCard = z.infer<typeof ZukanCard>;
+
 /** One P図鑑 entry from `GET /api/zukan` (written by `server/gk/agent/zukan.py`). Every text field comes from OCR. */
 export const ZukanEntry = z.object({
   id: z.number(),
   name: z.string(),
   effects: z.array(z.string()),
+  /** Limits such as 重複不可 and レッスン中1回. */
+  tags: z.array(z.string()).optional(),
   /** Plan type under the icon: フリー / センス / ロジック / アノマリー, or "" when OCR missed it. */
   type: z.string(),
   unlock: z.string().nullable(),
+  /** Effects were cut short and no full-text sheet replaced them. */
+  truncated: z.boolean().optional(),
   /** 強化 skill card (name ends in "+"). */
   upgraded: z.boolean(),
   /** Paths under `/zukan/`. */
   icon: z.string(),
   panel: z.string(),
+  /** Skill cards only. */
+  card: ZukanCard.optional(),
+  /** P items and P drinks only. */
+  rarity: Rarity.nullable().optional().catch(null),
 });
 export type ZukanEntry = z.infer<typeof ZukanEntry>;
 
