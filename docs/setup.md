@@ -173,3 +173,13 @@ systemctl --user restart gk-perception gk-actions
 ```
 
 Both units read `~/.config/gk/gk.env` (`EnvironmentFile=-`, so it is optional). The reference box uses `http://100.104.135.48:7002`. If the Mac does not answer within 8 s, the reader logs it, loads the local recogniser and reads locally for 60 s before trying the Mac again. Delete `gk.env` to go back to local reads.
+
+## 9. Icon detector (optional)
+
+Perception finds P図鑑 icons outside grids with a YOLO model in `data/models/icons/` (`model.xml`, `model.bin`, OpenVINO IR). Without it, only grid tiles are found and named. To build one:
+
+1. Generate the dataset on this box: `server/.venv/bin/python tools/detector/synth.py 6000` writes `data/detector/` (about 700 MB; needs the P図鑑 catalogue and the shots under `data/shots/`).
+2. Train where there is a GPU. The Mac (M2 Pro) did it: tar `data/detector`, serve it on the tailnet (`python3 -m http.server 7010 --bind <tailnet-ip>`), and on the Mac, in a uv venv outside the repo with `ultralytics` and `openvino`: fix `path:` in `data.yaml` to the absolute dir, then `yolo train model=yolo11s.pt data=.../data.yaml device=mps imgsz=960 epochs=80 batch=16 fliplr=0.0 hsv_h=0.01 patience=20`, and `yolo export model=.../weights/best.pt format=openvino imgsz=960`.
+3. Copy the export's `best.xml` and `best.bin` to `data/models/icons/model.xml` and `model.bin`, then `systemctl --user restart gk-perception`.
+4. Check it: `server/.venv/bin/python tools/detector/eval.py` prints precision and recall and the names it gives the memory-list icons; boxed frames go to `data/detector/eval/`.
+

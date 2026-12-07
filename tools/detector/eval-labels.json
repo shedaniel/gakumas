@@ -1,0 +1,6 @@
+{
+  "_": "Hand-labelled frames from data/shots/ that are never trained on: [x, y, w, h, class] in 540x960 pixels. Memory card icons are cut off at the bottom by the card's edge; their box is the part in view.",
+  "mem": [[22, 228, 62, 62, "card"], [26, 361, 61, 52, "card"], [191, 361, 61, 52, "card"], [356, 361, 61, 52, "card"],
+          [26, 456, 61, 52, "card"], [191, 456, 61, 52, "card"], [356, 456, 61, 52, "card"],
+          [26, 551, 61, 52, "card"], [191, 551, 61, 52, "card"], [356, 551, 61, 52, "card"]]
+}

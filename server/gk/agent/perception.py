@@ -15,6 +15,7 @@ import numpy as np
 import websockets
 
 from gk.agent.catalogue import Catalogue
+from gk.agent.detector import Detector
 from gk.agent.frames import Grabber
 from gk.agent.reader import Reader
 from gk.config import Config
@@ -42,6 +43,7 @@ class Perception:
         self.grabber = Grabber(cfg)
         self.reader = Reader()
         self.catalogue = Catalogue()
+        self.detector = Detector()
         self.ws: websockets.ClientConnection | None = None
         self.force = False  # read the next settled frame even if it looks unchanged
 
@@ -95,19 +97,46 @@ class Perception:
                     pass
 
     def name_tiles(self, frame: np.ndarray, scene: dict) -> None:
-        """Give each tile its P図鑑 entry: `text` the name, `ref` {kind, id}, `score` the match."""
+        """Name every tile from the P図鑑 catalogue (`text` the name, `ref` {kind, id}, `score` the match), and
+        add the icons the detector finds that the grid finder did not (`detected`: its confidence)."""
         self.catalogue.refresh()
         fh, fw = frame.shape[:2]
-        for e in scene.get("elements", []):
-            if e["kind"] != "tile":
-                continue
+        tiles = [e for e in scene.get("elements", []) if e["kind"] == "tile"]
+        boxes = []
+        for e in tiles:
             x, y, w, h = e["box"]
-            x0, y0 = max(0, round(x * fw)), max(0, round(y * fh))
-            m = self.catalogue.match(frame[y0:round((y + h) * fh), x0:round((x + w) * fw)])
-            if m:
-                entry, score = m
-                e.update(text=entry["name"], ref={"kind": entry["kind"], "id": entry["id"]}, score=round(score, 3))
+            box = (round(x * fw), round(y * fh), round(w * fw), round(h * fh))
+            boxes.append(box)
+            self.name(frame, e, box, 1.0)
+        for kind, box, conf in self.detector(frame):
+            if any(_iou(box, b) > 0.3 for b in boxes):
+                continue
+            x, y, w, h = box
+            e = {"kind": "tile", "box": [round(x / fw, 4), round(y / fh, 4), round(w / fw, 4), round(h / fh, 4)],
+                 "detected": round(conf, 3), "class": kind}
+            # A box shorter than it is wide is an icon with its foot covered: compare the part in view.
+            self.name(frame, e, (x, y, w, w), min(1.0, h / max(1, w)), least=0.4)
+            scene["elements"].append(e)
 
+    def name(self, frame: np.ndarray, e: dict, box: tuple[int, int, int, int], visible: float,
+             least: float | None = None) -> None:
+        x, y, w, h = box
+        crop = frame[max(0, y):y + h, max(0, x):x + w]
+        if crop.shape[0] < h:  # runs off the frame
+            crop = cv2.copyMakeBorder(crop, 0, h - crop.shape[0], 0, 0, cv2.BORDER_REPLICATE)
+        m = self.catalogue.match(crop, visible, **({"least": least} if least else {}))
+        if m:
+            entry, score = m
+            e.update(text=entry["name"], ref={"kind": entry["kind"], "id": entry["id"]}, score=round(score, 3))
+
+
+def _iou(a: tuple, b: tuple) -> float:
+    ax, ay, aw, ah = a
+    bx, by, bw, bh = b
+    ix = max(0, min(ax + aw, bx + bw) - max(ax, bx))
+    iy = max(0, min(ay + ah, by + bh) - max(ay, by))
+    inter = ix * iy
+    return inter / max(1, aw * ah + bw * bh - inter)
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
