@@ -151,11 +151,13 @@ class Run:
         return prev
 
     async def sweep_grid(self, visit: Callable[[Element], Awaitable[None]], max_rows: int = 600) -> int:
-        """Call `visit` once for every tile of the scrolling grid on screen, top to bottom.
+        """Call `visit` for every tile of the scrolling grid on screen, top to bottom; returns how many.
 
         Tiles come from the recogniser's grid finder on raw frames (milliseconds, no OCR). After the
-        visible tiles, it scrolls by the span of the rows it saw and measures how far the grid moved, so
-        each tile is visited once. It stops when a scroll no longer moves the grid."""
+        visible tiles it scrolls about a row and a half and checks the grid moved by that much, so each
+        tile is visited once. If the move cannot be confirmed (the list ended part way, or look-alike tiles),
+        it re-anchors on what is on screen and visits it again: a repeat visit is cheaper than a missed
+        tile. It stops when a scroll no longer moves the grid."""
         f = await self.frame()
         tiles = find_tiles(Frame(f))
         if not tiles:
@@ -168,19 +170,20 @@ class Run:
         await self.still(grid, hold=0.08)
         f = await self.frame()
         done: list[tuple[float, float]] = []
-        offset, px_per_notch = 0.0, 40.0
+        offset, px_per_notch, visits = 0.0, 40.0, 0
         while True:
             tiles = sorted(find_tiles(Frame(f)), key=lambda t: (t.box[1], t.box[0]))
-            reach = tiles[0].box[2] / 3 if tiles else 0
+            size = tiles[0].box[2] if tiles else gw / 4
             for t in tiles:
                 cx, cy = t.box[0] + t.box[2] / 2, t.box[1] + t.box[3] / 2 + offset
-                if any(abs(cx - x) < reach and abs(cy - y) < reach for x, y in done):
+                if any(abs(cx - x) < size / 3 and abs(cy - y) < size / 3 for x, y in done):
                     continue
                 await visit(t)
+                visits += 1
                 done.append((cx, cy))
             rows = sorted({t.box[1] for t in tiles})
-            span = min((rows[-1] - rows[0]) if len(rows) > 1 else gh / 2, 0.7 * gh)
-            notches = max(1, round(span / px_per_notch))
+            pitch = (rows[-1] - rows[0]) / (len(rows) - 1) if len(rows) > 1 else size
+            notches = max(1, round(1.5 * pitch / px_per_notch))
             await self.still(grid, hold=0.05, timeout=0.5)  # the last tap's selection may still be moving
             before = await self.frame()
             await self.wheel(*at, notches)
@@ -188,16 +191,12 @@ class Run:
             await self.still(grid, hold=0.05, moved_from=before[gy:gy + gh, gx:gx + gw], timeout=1.0)
             f = await self.frame()
             dy = scroll_shift(before, f, grid, expect=notches * px_per_notch)
+            if dy == 0:
+                return visits
             if dy is None:
-                lost = self.service.cfg.logs / "sweep-lost"
-                lost.mkdir(parents=True, exist_ok=True)
-                cv2.imwrite(str(lost / "before.png"), before)
-                cv2.imwrite(str(lost / "after.png"), f)
-                raise Failed(f"lost track of the grid while scrolling (frames in {lost})")
-            if dy < 3:
-                return len(done)
-            if abs(dy - notches * px_per_notch) <= 8:
-                px_per_notch = dy / notches
+                offset, done = 0.0, []
+                continue
+            px_per_notch = dy / notches
             offset += dy
 
     # --- building blocks ---

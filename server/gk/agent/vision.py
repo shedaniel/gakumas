@@ -287,41 +287,40 @@ def find_tiles(f: Frame) -> list[Element]:
     return tiles
 
 
-def scroll_shift(before: np.ndarray, after: np.ndarray, region: Box, expect: float | None = None,
-                 slices: int = 6) -> int | None:
-    """How many pixels the content in `region` (x, y, w, h) moved up between two frames, or None if unsure.
+def scroll_shift(before: np.ndarray, after: np.ndarray, region: Box, expect: float, slices: int = 6) -> int | None:
+    """How many pixels the content in `region` (x, y, w, h) moved up between two frames: 0 if it did not
+    move, `expect` (to within 8 px) if that is confirmed, else None (it moved some other amount).
 
-    Strips of `before` are found again in `after`, in vertical slices that vote, so one changing spot (a
-    tile bouncing from a tap) does not decide it. A grid of look-alike tiles (locked cards) matches a row
-    off nearly as well as at the true shift, so with `expect` (what the scroll should give) that shift is
-    tested first; only if it fails is the list taken to have ended early, at a smaller agreed shift."""
+    Only those two shifts are tested, because a grid of look-alike tiles (locked cards) matches a whole row
+    off nearly as well as at the true shift: callers should scroll by a non-whole number of rows. Pixel
+    equality cannot tell "did not move" either, since some tiles shimmer. Strips of `before` are matched in
+    vertical slices that vote, so one changing tile does not decide it."""
     x, y, w, h = region
-    g0 = cv2.cvtColor(before, cv2.COLOR_BGR2GRAY)
-    g1 = cv2.cvtColor(after, cv2.COLOR_BGR2GRAY)
-    if np.abs(g0[y:y + h, x:x + w].astype(np.int16) - g1[y:y + h, x:x + w]).mean() < 0.5:
-        return 0
+    g0 = cv2.cvtColor(before, cv2.COLOR_BGR2GRAY)[y:y + h, x:x + w]
+    g1 = cv2.cvtColor(after, cv2.COLOR_BGR2GRAY)[y:y + h, x:x + w]
     strip_h = h // 4
-    tested: list[tuple[float, int]] = []  # per slice: best score near `expect`, and where
-    votes: list[int] = []
-    for top in (y + h - strip_h, y + h // 2 - strip_h // 2, y + h // 4):
-        for i in range(slices):
-            x0, x1 = x + w * i // slices, x + w * (i + 1) // slices
-            strip = g0[top:top + strip_h, x0:x1]
-            if strip.std() < 3:
-                continue  # blank background matches anywhere
-            r = cv2.matchTemplate(g1[y:y + h, x0:x1], strip, cv2.TM_CCOEFF_NORMED)[:, 0]
-            if expect is not None:
-                lo, hi = max(0, int(top - y - expect - 8)), int(top - y - expect + 9)
-                if hi > 0 and lo < len(r):
+
+    def test(shift: float, reach: int) -> tuple[float, int]:
+        found: list[tuple[float, int]] = []
+        for top in (h - strip_h, h // 2 - strip_h // 2, h // 4):
+            lo, hi = max(0, int(top - shift - reach)), int(top - shift + reach + 1)
+            for i in range(slices):
+                x0, x1 = w * i // slices, w * (i + 1) // slices
+                strip = g0[top:top + strip_h, x0:x1]
+                if hi <= 0 or strip.std() < 3:
+                    continue
+                r = cv2.matchTemplate(g1[:, x0:x1], strip, cv2.TM_CCOEFF_NORMED)[:, 0]
+                if lo < len(r):
                     j = lo + int(np.argmax(r[lo:hi]))
-                    tested.append((float(r[j]), top - (y + j)))
-            j = int(np.argmax(r))
-            if r[j] >= 0.7:
-                votes.append(top - (y + j))
-    if expect is not None and len(tested) >= 3 and np.median([sc for sc, _ in tested]) >= 0.55:
-        return int(np.median([d for _, d in tested]))
-    groups = [(v, n) for v, n in _cluster(votes, 3) if n >= 3 and (expect is None or 3 <= v < expect - 8)]
-    return round(max(groups, key=lambda g: g[1])[0]) if groups else None
+                    found.append((float(r[j]), top - j))
+        if len(found) < 3:
+            return 0.0, 0
+        return float(np.median([sc for sc, _ in found])), int(np.median([d for _, d in found]))
+
+    if test(0, 2)[0] >= 0.7:
+        return 0
+    score, dy = test(expect, 8)
+    return dy if score >= 0.55 else None
 
 
 def find_badges(f: Frame) -> list[Element]:
