@@ -15,6 +15,7 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
+import cv2
 import numpy as np
 import websockets
 
@@ -80,6 +81,8 @@ class Run:
                     timeout: float = WAIT) -> View:
         """The first scene taken after the last tap that satisfies `want`."""
         deadline = time.time() + timeout
+        if (early := self.tapped_at + SETTLE_AFTER_TAP - time.time()) > 0:
+            await asyncio.sleep(early)  # a read requested sooner would show the screen before the tap
         await self.service.request_read()
         while True:
             v = self.service.view
@@ -90,7 +93,7 @@ class Run:
                 seen = v.name if v else "nothing"
                 raise Failed(f"waited {timeout:.0f} s for {what}, saw {seen}")
             try:
-                await asyncio.wait_for(self.service.scene_event.wait(), min(left, 3.0))
+                await asyncio.wait_for(self.service.scene_event.wait(), min(left, 1.5))
             except TimeoutError:
                 await self.service.request_read()
             self.service.scene_event.clear()
@@ -178,17 +181,23 @@ class Run:
             rows = sorted({t.box[1] for t in tiles})
             span = min((rows[-1] - rows[0]) if len(rows) > 1 else gh / 2, 0.7 * gh)
             notches = max(1, round(span / px_per_notch))
+            await self.still(grid, hold=0.05, timeout=0.5)  # the last tap's selection may still be moving
             before = await self.frame()
             await self.wheel(*at, notches)
             gx, gy, gw, gh = grid
             await self.still(grid, hold=0.05, moved_from=before[gy:gy + gh, gx:gx + gw], timeout=1.0)
             f = await self.frame()
-            dy = scroll_shift(before, f, grid)
+            dy = scroll_shift(before, f, grid, expect=notches * px_per_notch)
             if dy is None:
-                raise Failed("lost track of the grid while scrolling")
+                lost = self.service.cfg.logs / "sweep-lost"
+                lost.mkdir(parents=True, exist_ok=True)
+                cv2.imwrite(str(lost / "before.png"), before)
+                cv2.imwrite(str(lost / "after.png"), f)
+                raise Failed(f"lost track of the grid while scrolling (frames in {lost})")
             if dy < 3:
                 return len(done)
-            px_per_notch = dy / notches
+            if abs(dy - notches * px_per_notch) <= 8:
+                px_per_notch = dy / notches
             offset += dy
 
     # --- building blocks ---

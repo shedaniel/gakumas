@@ -140,16 +140,18 @@ async def scrape_tab(r: Run, name: str) -> int:
                     prev = await r.still(PANEL, hold=0.06, timeout=0.5)
                     save(prev)
                     pending = False
-                    cv2.imwrite(str(out / f"{len(seen) - 1:04d}-more.png"), await read_more(r, more_at(prev)))
+                    if at := more_at(prev):
+                        cv2.imwrite(str(out / f"{len(seen) - 1:04d}-more.png"), await read_more(r, at))
                 if len(seen) % 40 == 0:
                     await r.step(f"{name}: {len(seen)} so far")
                 return
             prev = cur
         # No new panel and no bracket: the tile was already the selected one, or an empty cell.
 
-    await r.sweep_grid(visit)
+    tiles = await r.sweep_grid(visit)
     await asyncio.sleep(0.15)
     save(await r.frame(PANEL))
+    await r.step(f"{name}: {tiles} tiles visited")
     return len(seen)
 
 

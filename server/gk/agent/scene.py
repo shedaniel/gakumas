@@ -61,7 +61,9 @@ class View:
         return cls(els, scene["ts"])
 
     def find(self, word: str, kinds: tuple[str, ...] = ("icon", "button", "text")) -> El | None:
-        return next((e for e in self.elements if e.kind in kinds and like(e.text, word)), None)
+        """The element reading `word`: an exact reading first, else the first OCR-tolerant match."""
+        found = [e for e in self.elements if e.kind in kinds and like(e.text, word)]
+        return next((e for e in found if norm(e.text) == norm(word)), found[0] if found else None)
 
     def all(self, kind: str) -> list[El]:
         return [e for e in self.elements if e.kind == kind]
