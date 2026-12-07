@@ -147,7 +147,13 @@ Bus messages from `gk-actions`, all forwarded to browsers and cached by the gate
 
 ### Console
 
-The Live view's bottom panel has tabs. **Audit log** lists game state changes, every input with its source, and every action tap, result and failure. **Actions** lists the procedures with their hints and Run buttons, and the current or last run's steps with Cancel. **Scene** lists the latest scene's elements. Hovering a row picks out its box on the game. The **Overlay** toggle draws every element over the live picture, and a ring marks a running action's next tap. The overlay never takes the pointer, so taps still reach the game.
+The console has no header bar. A narrow sidebar switches between top-level views. It collapses to icons, and below 768 px it becomes a strip across the top. Each view has a nav item with an optional status dot: Live's dot is green while the game runs, red when it exited or failed or the game host is offline, and grey otherwise. The sidebar's foot has the connection dot and gateway host. If the `/ws/rpc` socket stays down for more than 1.5 s, a "Reconnecting" pill also shows over the content.
+
+The current view is in the URL hash (`#/live`). Views are listed in `web/src/views/index.ts`. Live is the only view so far. P図鑑, a catalogue of cards and items, comes next. Switching views unmounts the old one, so leaving Live closes its stream.
+
+The Live view is three resizable panels: the game, the bottom panel under it, and the Inspector on the right. Dragging a handle resizes. Dragging a panel below its minimum collapses it, and double-clicking its handle toggles it. The bottom panel collapses to its tab strip, and clicking a tab opens it again. The Inspector collapses to nothing, and the strip's panel button toggles it. Sizes, the open tab and the Overlay toggle are kept per browser in localStorage (`gk.layout.*`, `gk.live.*`, `gk.nav.collapsed`). Below 1024 px the Inspector moves into a sheet opened from that same button.
+
+The bottom panel has tabs. **Audit log** lists game state changes, every input with its source, and every action tap, result and failure. **Actions** lists the procedures with their hints and Run buttons, and the current or last run's steps with Cancel. **Scene** lists the latest scene's elements. Hovering or focusing a row picks out its box on the game and dims the others. The **Overlay** toggle draws every element over the live picture, and a ring marks a running action's next tap. With the overlay on, a mouse over a box shows a label with the element's text, kind and state. The overlay never takes the pointer, so taps still reach the game. Instead, LiveView reports the pointer position and the page hit-tests it against the boxes, picking the smallest box that contains it. Hovering sends nothing to the game. Only a press does.
 
 ## Streaming
 
@@ -208,7 +214,7 @@ In the browser, the WebCodecs renderer counts frames inside the decoder. Over 6 
 
 Browsers decode with WebCodecs in a secure context (https or localhost). Otherwise they use MSE through jmuxer. jmuxer only creates its SourceBuffer if the MediaSource is already open at the first frame. So the client holds frames from the last keyframe until `onReady`.
 
-On screens below 1024 px wide, the Inspector moves into a sheet opened from the header's sliders button.
+On screens below 1024 px wide, the Inspector moves into a sheet opened from the panel button in the bottom panel's tab strip.
 
 ## Latency
 

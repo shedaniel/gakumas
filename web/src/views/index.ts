@@ -1,0 +1,36 @@
+import { MonitorPlay, type LucideIcon } from "lucide-react";
+import type { ComponentType } from "react";
+import type { Gateway } from "@/lib/gateway";
+import { LivePage } from "./Live";
+
+/** What every top-level view gets. Views own their whole content area, below nothing. */
+export type ViewProps = { gw: Gateway };
+
+export type ViewDef = {
+  /** Also the URL hash: `#/live`. */
+  id: string;
+  label: string;
+  icon: LucideIcon;
+  component: ComponentType<ViewProps>;
+  /** Small dot beside the nav item: true ok, false bad, null idle, undefined none. */
+  status?: (gw: Gateway) => { on: boolean | null; label: string } | undefined;
+};
+
+/**
+ * Top-level views, in sidebar order. Adding one is one entry here plus its page in `src/views/`.
+ * Next: `{ id: "dex", label: "P図鑑", icon: BookOpen, component: DexPage }`.
+ */
+export const VIEWS: ViewDef[] = [
+  {
+    id: "live",
+    label: "Live",
+    icon: MonitorPlay,
+    component: LivePage,
+    status: (gw) => {
+      if (!gw.layers.gamehost) return { on: false, label: "Game host offline" };
+      const state = gw.status?.game.state;
+      if (!state) return undefined;
+      return { on: state === "running" ? true : state === "exited" || state === "failed" ? false : null, label: `Game ${state}` };
+    },
+  },
+];

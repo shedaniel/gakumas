@@ -65,7 +65,7 @@ export function Inspector({
       (s.codec !== "jpeg" ? own.effective.bitrateKbps < s.bitrateKbps : own.effective.jpegQuality > s.jpegQuality));
 
   return (
-    <ScrollArea className={cn("min-h-0 bg-background", className)}>
+    <ScrollArea className={cn("min-h-0 bg-background [&_[data-slot=scroll-area-viewport]>div]:!block", className)}>
       <Panel
         id="game"
         title="Game"
@@ -84,7 +84,7 @@ export function Inspector({
             ["Last exit", g?.lastExit ?? "—"],
           ]}
         />
-        <div className="mt-3 grid grid-cols-3 gap-2">
+        <div className="mt-3 grid grid-cols-[repeat(auto-fit,minmax(5.25rem,1fr))] gap-2">
           <Button size="sm" disabled={!hostUp || running || busy} onClick={() => onControl({ action: "start" })}>
             <Play data-icon="inline-start" /> Start
           </Button>

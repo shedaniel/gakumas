@@ -1,4 +1,5 @@
-import { Bell, Clock, Inbox, MousePointerClick, PanelTop, CircleDot, Type, type LucideIcon } from "lucide-react";
+import { Bell, Clock, ScanSearch, MousePointerClick, PanelTop, CircleDot, Type, type LucideIcon } from "lucide-react";
+import { Empty } from "@/components/common";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import type { ElementKind, Scene, SceneElement } from "@/lib/proto";
 import { cn } from "@/lib/utils";
@@ -19,17 +20,58 @@ export function sortedElements(scene: Scene): SceneElement[] {
   return [...scene.elements].sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind) || a.box[1] - b.box[1]);
 }
 
-/** Boxes over the live game for everything perception recognised. Never takes the pointer. */
+/** The smallest element whose box contains the point (normalised 0..1), or null. */
+export function hitTest(scene: Scene, p: { x: number; y: number }): SceneElement | null {
+  let best: SceneElement | null = null;
+  let bestArea = Infinity;
+  for (const e of scene.elements) {
+    const [x, y, w, h] = e.box;
+    if (p.x < x || p.x > x + w || p.y < y || p.y > y + h) continue;
+    if (w * h < bestArea) [best, bestArea] = [e, w * h];
+  }
+  return best;
+}
+
+/** Kind, text and state of the hot element, pinned above its box (below it near the top edge). */
+function BoxLabel({ e }: { e: SceneElement }) {
+  const k = KIND[e.kind];
+  const [x, y] = e.box;
+  const state = [e.state, e.badge && "badge"].filter(Boolean).join(" · ");
+  return (
+    <span
+      className={cn(
+        "absolute z-10 flex max-w-[16rem] items-center gap-1 rounded bg-black/80 px-1.5 py-0.5 text-[11px] whitespace-nowrap text-white shadow-sm",
+        y < 0.05 ? "top-full mt-0.5" : "bottom-full mb-0.5",
+        x > 0.6 ? "right-0" : "left-0",
+      )}
+    >
+      <k.icon className="size-3 shrink-0 opacity-75" />
+      <span className="min-w-0 truncate">{e.text || k.label}</span>
+      {e.text && <span className="shrink-0 opacity-60">{k.label}</span>}
+      {state && <span className="shrink-0 opacity-60">· {state}</span>}
+    </span>
+  );
+}
+
+/**
+ * Boxes over the live game for everything perception recognised. Never takes the pointer, so taps reach the game:
+ * `hover` comes from LiveView's pointer position through `hitTest`.
+ */
 export function SceneOverlay({
   scene,
   highlight,
+  hover,
   point,
 }: {
   scene: Scene;
+  /** Picked from the Scene list: others dim. */
   highlight: SceneElement | null;
+  /** Under the pointer: labelled, others stay. */
+  hover?: SceneElement | null;
   /** Where a running action is about to tap. */
   point?: [number, number];
 }) {
+  const hotEl = highlight ?? hover ?? null;
   return (
     <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-md">
       {point && (
@@ -40,7 +82,7 @@ export function SceneOverlay({
       )}
       {scene.elements.map((e, i) => {
         const [x, y, w, h] = e.box;
-        const hot = e === highlight;
+        const hot = e === hotEl;
         return (
           <div
             key={i}
@@ -54,11 +96,7 @@ export function SceneOverlay({
             )}
           >
             {e.badge && <span className="absolute -top-1 -right-1 size-2 rounded-full bg-destructive ring-1 ring-white" />}
-            {hot && e.text && (
-              <span className="absolute bottom-full left-0 mb-0.5 rounded bg-black/75 px-1 text-[11px] whitespace-nowrap text-white">
-                {e.text}
-              </span>
-            )}
+            {hot && <BoxLabel e={e} />}
           </div>
         );
       })}
@@ -81,12 +119,7 @@ export function SceneTable({
   onHighlight: (e: SceneElement | null) => void;
 }) {
   if (!scene) {
-    return (
-      <div className="px-3 py-6 text-center text-[13px] text-muted-foreground">
-        <Inbox className="mx-auto mb-1 size-5 opacity-60" />
-        No scene
-      </div>
-    );
+    return <Empty icon={ScanSearch}>No scene</Empty>;
   }
   const age = Date.now() / 1000 + clockOffset - scene.ts;
   return (
@@ -107,8 +140,14 @@ export function SceneTable({
           return (
             <TableRow
               key={i}
-              className={cn("border-0 even:bg-stripe hover:bg-accent", e.kind === "text" && "text-muted-foreground")}
+              tabIndex={0}
+              className={cn(
+                "border-0 outline-none even:bg-stripe hover:bg-accent focus-visible:bg-primary-soft focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset",
+                e.kind === "text" && "text-muted-foreground",
+              )}
               onMouseEnter={() => onHighlight(e)}
+              onFocus={() => onHighlight(e)}
+              onBlur={() => onHighlight(null)}
             >
               <TableCell className="px-3 py-1">
                 <span className="inline-flex items-center gap-1.5">
