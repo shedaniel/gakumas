@@ -5,6 +5,7 @@ After=gk-gateway.service gk-perception.service
 [Service]
 WorkingDirectory=%h/.t3/projects/gakumas/server
 ExecStart=%h/.t3/projects/gakumas/server/.venv/bin/gk-actions
+EnvironmentFile=-%h/.config/gk/gk.env
 Restart=on-failure
 RestartSec=5
 

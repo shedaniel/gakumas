@@ -8,16 +8,14 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import time
-import urllib.request
 
 import cv2
 import numpy as np
 import websockets
 
 from gk.agent.frames import Grabber
-from gk.agent.vision import Recogniser
+from gk.agent.reader import Reader
 from gk.config import Config
 from gk.proto import envelope
 
@@ -27,8 +25,6 @@ GRAB_EVERY = 0.25
 SETTLED = 1.5  # mean grey-level change between grabs below which the screen counts as still
 CHANGED = 2.5  # change from the last read frame that makes it worth reading again
 REREAD_AFTER = 15.0  # seconds; timers and badges change without the picture moving much
-REMOTE_TIMEOUT = 8.0  # seconds for one remote read before falling back to the local recogniser
-REMOTE_RETRY = 60.0  # seconds to stay local after a remote failure
 
 
 def thumb(bgr: np.ndarray) -> np.ndarray:
@@ -43,11 +39,7 @@ class Perception:
     def __init__(self, cfg: Config):
         self.cfg = cfg
         self.grabber = Grabber(cfg)
-        # GK_OCR_URL points at a gk-ocr service (the Mac helper). Reads go there, and fall back to a local
-        # recogniser, loaded on first need, when it is unreachable or slow.
-        self.remote = os.environ.get("GK_OCR_URL", "").rstrip("/")
-        self.remote_down_until = 0.0
-        self.recogniser: Recogniser | None = None
+        self.reader = Reader()
         self.ws: websockets.ClientConnection | None = None
         self.force = False  # read the next settled frame even if it looks unchanged
 
@@ -91,38 +83,13 @@ class Perception:
             if not settled or (not self.force and diff(read, t) < CHANGED and now - read_at < REREAD_AFTER):
                 continue
             read, read_at, self.force = t, now, False
-            scene = await asyncio.to_thread(self._read, frame)
+            scene = await asyncio.to_thread(self.reader, frame)
             scene["ts"] = now
             if self.ws:
                 try:
                     await self.ws.send(envelope("scene", scene))
                 except websockets.WebSocketException:
                     pass
-
-
-    def _read(self, frame: np.ndarray) -> dict:
-        h, w = frame.shape[:2]
-        if self.remote and time.time() >= self.remote_down_until:
-            started = time.perf_counter()
-            try:
-                png = cv2.imencode(".png", frame, [cv2.IMWRITE_PNG_COMPRESSION, 1])[1].tobytes()
-                req = urllib.request.Request(f"{self.remote}/recognise", data=png, method="POST",
-                                             headers={"Content-Type": "image/png"})
-                with urllib.request.urlopen(req, timeout=REMOTE_TIMEOUT) as r:
-                    scene = json.load(r)
-                scene["ocr_ms"] = scene["ms"]
-                scene["ms"] = round((time.perf_counter() - started) * 1000)
-                scene["by"] = "remote"
-                return scene
-            except Exception as e:
-                log.warning("remote ocr %s failed (%s); reading locally for %.0f s", self.remote, e, REMOTE_RETRY)
-                self.remote_down_until = time.time() + REMOTE_RETRY
-        if self.recogniser is None:
-            self.recogniser = Recogniser()
-        started = time.perf_counter()
-        elements = self.recogniser(frame)
-        return {"size": [w, h], "ms": round((time.perf_counter() - started) * 1000), "by": "local",
-                "elements": [e.as_dict((w, h)) for e in elements]}
 
 
 def main() -> None:

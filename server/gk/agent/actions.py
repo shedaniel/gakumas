@@ -15,8 +15,12 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
+import numpy as np
 import websockets
 
+from gk.agent import zukan
+from gk.agent.frames import Grabber
+from gk.agent.reader import Reader
 from gk.agent.scene import El, Home, View, like, norm
 from gk.config import Config
 from gk.proto import envelope
@@ -56,6 +60,8 @@ class Run:
         self.pid = service.game.get("pid")  # a different pid later means the game restarted mid-run
         self.abort: str | None = None
         self.tapped_at = self.started - SETTLE_AFTER_TAP  # the first scene must be read after the start
+        if service._grabber:
+            service._grabber.region = None
 
     def report(self) -> dict:
         d = {"id": self.id, "proc": self.proc.id, "label": self.proc.label, "state": self.state,
@@ -95,6 +101,43 @@ class Run:
         self.tapped_at = time.time()
         x, y = self.point
         await self.service.send(envelope("input", {"kind": "tap", "x": x, "y": y, "source": "action"}))
+
+    # --- fast path, for bulk work such as scraping: raw frames and taps, no perception round trip ---
+
+    async def frame(self) -> np.ndarray:
+        """The game window now, lossless BGR (about 30 ms)."""
+        f = await asyncio.to_thread(self.service.grabber.grab)
+        if f is None:
+            raise Failed("no game window")
+        return f
+
+    async def poke(self, x: float, y: float, kind: str = "tap", **extra) -> None:
+        """Send one input at frame pixel x, y straight away: no step logged, no ring delay."""
+        r = self.service.grabber.region
+        self.point = (x / (r.w - 1), y / (r.h - 1))
+        self.tapped_at = time.time()
+        await self.service.send(envelope("input", {"kind": kind, "x": self.point[0], "y": self.point[1],
+                                                   "source": "action", **extra}))
+
+    async def wheel(self, x: float, y: float, notches: int) -> None:
+        """Scroll at x, y; positive notches scroll the content up (towards later items)."""
+        await self.poke(x, y, "move")
+        for _ in range(abs(notches)):
+            await self.poke(x, y, "wheel", dy=1 if notches > 0 else -1)
+            await asyncio.sleep(0.03)
+
+    async def still(self, region: tuple[int, int, int, int], timeout: float = 2.0) -> np.ndarray:
+        """A frame once `region` (x, y, w, h) has stopped changing between two grabs."""
+        x, y, w, h = region
+        prev = f = None
+        end = time.time() + timeout
+        while time.time() < end:
+            f = await self.frame()
+            cur = f[y:y + h, x:x + w].astype(np.int16)
+            if prev is not None and np.abs(cur - prev).mean() < 0.05:
+                break
+            prev = cur
+        return f
 
     # --- building blocks ---
 
@@ -236,6 +279,8 @@ PROCEDURES = [
     Procedure("missions", "Claim ミッション", claim_missions),
     Procedure("work", "Collect お仕事", collect_work),
     Procedure("home", "Go home", go_home),
+    Procedure("zukan", "Scrape P図鑑", zukan.scrape),
+    Procedure("zukan-read", "Re-read P図鑑 scrape", zukan.read_only),
 ]
 
 
@@ -249,6 +294,16 @@ class Actions:
         self.current: Run | None = None
         self.game: dict = {}  # the game host's latest game status: state, pid
         self.task: asyncio.Task | None = None
+        self._grabber: Grabber | None = None
+        self.reader = Reader()  # OCR for procedures that read their own frames
+
+    @property
+    def grabber(self) -> Grabber:
+        if self._grabber is None:
+            self._grabber = Grabber(self.cfg)
+        if self._grabber.region is None:
+            self._grabber.refresh_region()
+        return self._grabber
 
     async def run(self) -> None:
         while True:
