@@ -24,19 +24,23 @@ from gk.agent.scene import El, View, norm
 if TYPE_CHECKING:
     from gk.agent.actions import Run
 
-POWER = re.compile(r"^\d{5,7}$")
+POWER = re.compile(r"(?<!\d)(\d{5,7})(?!\d)")  # 総合力合計; OCR sometimes runs the name into it
 ATTEMPTS = re.compile(r"(\d)\s*[/1lI|｜]\s*5$")  # "3/5"; OCR often reads the slash as 1 (".315")
 GAIN = re.compile(r"^\+\s*(\d+)\s*[Pp]t$")
-SPEED_UP = El("icon", (0.42, 0.93, 0.16, 0.03), "TAP")  # empty space at the bottom: speeds animations up
+SPEED_UP = El("icon", (0.42, 0.04, 0.16, 0.03), "TAP")  # the top edge, clear of every button: speeds animations up
 
 
 def exact(v: View, word: str, kinds=("button", "text")) -> El | None:
     return next((e for e in v.elements if e.kind in kinds and norm(e.text) == norm(word)), None)
 
 
+def power(e: El) -> int:
+    return int(POWER.search(norm(e.text)).group(1))
+
+
 def opponents(v: View) -> list[El]:
     """The opponent cards on the contest screen, by their 総合力合計 (below the player's own, at y≈0.40)."""
-    return [e for e in v.elements if POWER.match(norm(e.text)) and e.centre[1] > 0.44 and e.centre[0] < 0.5]
+    return [e for e in v.elements if POWER.search(norm(e.text)) and e.centre[1] > 0.44 and e.centre[0] < 0.5]
 
 
 def on_contest(v: View) -> bool:
@@ -51,7 +55,7 @@ def attempts(v: View) -> int | None:
 
 async def open_contest(r: Run) -> View:
     v = await r.scene()
-    if on_contest(v):
+    if on_contest(v) or in_battle(v) or v.find("リハーサル"):
         return v
     v = await r.home()
     tab = next((e for e in v.elements if norm(e.text) == norm("コンテスト") and e.centre[1] > 0.85), None)
@@ -64,21 +68,22 @@ async def open_contest(r: Run) -> View:
     button = next(e for e in v.elements if norm(e.text) == norm("コンテスト") and 0.6 < e.centre[1] < 0.8)
     await r.tap(button, "open the contest")
     # A battle cut off (by the daily reset, say) resumes here instead of the contest screen.
-    return await r.scene(lambda v: on_contest(v) or in_battle(v), "the contest screen", timeout=30)
+    return await r.scene(lambda v: on_contest(v) or in_battle(v) or bool(v.find("リハーサル")),
+                         "the contest screen", timeout=30)
 
 
 async def fight(r: Run, rank: int) -> str:
     """One contest battle against the opponent ranked `rank` by power (1 strongest); its result line."""
     v = await r.scene(on_contest, "the contest screen", timeout=30)
-    ranked = sorted(opponents(v), key=lambda e: -int(norm(e.text)))
+    ranked = sorted(opponents(v), key=lambda e: -power(e))
     target = ranked[min(rank, len(ranked)) - 1]
-    power = int(norm(target.text))
-    await r.tap(target, f"pick the opponent ranked {rank} of {len(ranked)} ({power:,})")
+    strength = power(target)
+    await r.tap(target, f"pick the opponent ranked {rank} of {len(ranked)} ({strength:,})")
     v = await r.scene(lambda v: bool(exact(v, "挑戦開始", ("button",))), "the match screen")
     gain = next((m.group(1) for e in v.elements if (m := GAIN.match(norm(e.text).replace("勝利", "")))), None)
     await r.tap(exact(v, "挑戦開始", ("button",)), "start the challenge (1 attempt)")
     outcome = await battle(r)
-    return f"{outcome or '?'} against {power:,}" + (f" (+{gain} Pt on a win)" if gain else "")
+    return f"{outcome or '?'} against {strength:,}" + (f" (+{gain} Pt on a win)" if gain else "")
 
 
 def skip_label(v: View) -> El | None:
@@ -146,6 +151,8 @@ async def battle(r: Run) -> str | None:
         v = await r.scene(timeout=20)
         if on_contest(v) and (skipped or outcome or closed):
             return outcome
+        if closed and not in_battle(v) and not exact(v, "挑戦開始", ("button",)):
+            return outcome  # after 終了 (a resumed battle returns to home, not the contest screen)
         if exact(v, "挑戦開始", ("button",)):  # still the match screen: the battle screen is loading
             r.tapped_at = v.ts
             continue
@@ -187,39 +194,45 @@ async def battle(r: Run) -> str | None:
                     continue
             except Failed:
                 pass
+        if any("対戦開始" in norm(e.text) for e in v.elements):  # the battle screen, read badly: look again
+            r.tapped_at = v.ts
+            continue
         # OCR misses 次へ (and sometimes 終了) over the animated idol: find the button by its orange.
-        if not any("対戦開始" in norm(e.text) for e in v.elements):
-            if box := orange_button(await r.frame()):
-                await r.tap(El("button", box, "次へ/終了"), "the orange button (次へ or 終了)")
-                closed = closed or bool(v.find("ファン数"))  # the rewards screen's button is 終了
-                continue
+        if box := orange_button(await r.frame()):
+            await r.tap(El("button", box, "次へ/終了"), "the orange button (次へ or 終了)")
+            closed = closed or bool(v.find("ファン数"))  # the rewards screen's button is 終了
+            continue
         await r.tap(SPEED_UP, "speed the animation up")
     raise Failed("the battle did not end in 150 s")
 
 
 async def contest(r: Run) -> str:
+    """Fight until `fights` battles are done or the contest offers no more opponents (no attempts left).
+    A battle left half way (a cancelled run, the daily reset) is finished first and counts as one."""
     rank = int(r.args["opponent"])
-    wanted = r.args["fights"]
-    results = []
-    v = await r.scene()
-    if in_battle(v):  # a battle left half way (a failed or cancelled run): finish it first; it counts
-        results.append(f"{await battle(r) or '?'} (a battle already under way)")
-        await r.step(f"battle 1: {results[-1]}")
-    v = await open_contest(r)
-    if in_battle(v):
-        results.append(f"{await battle(r) or '?'} (a battle already under way)")
+    limit = 5 if r.args["fights"] == "all" else int(r.args["fights"])
+    results: list[str] = []
+    logged = False
+    while len(results) < limit:
+        v = await open_contest(r)  # from home, the contest screen, or wherever a battle left off
+        if in_battle(v):
+            results.append(f"{await battle(r) or '?'} (a battle already under way)")
+        elif on_contest(v):
+            if not logged:
+                left = attempts(v)  # for the log only: with none left, no opponents are offered
+                await r.step(f"{left if left is not None else '?'} of 5 attempts left")
+                logged = True
+            results.append(await fight(r, rank))
+        else:  # the contest screen without three opponents: read a few more times before believing it
+            for _ in range(4):
+                r.tapped_at = v.ts
+                v = await r.scene(timeout=20)
+                if on_contest(v):
+                    break
+            if not on_contest(v):
+                break  # no opponents offered: no attempts left
+            continue
         await r.step(f"battle {len(results)}: {results[-1]}")
-        v = await r.scene(on_contest, "the contest screen", timeout=30)
-    left = attempts(v)  # only for the log: with none left, the screen offers no opponents at all
-    await r.step(f"{left if left is not None else '?'} of 5 attempts left")
-    n = 5 if wanted == "all" else int(wanted) - len(results)
-    for i in range(max(0, n)):
-        v = await r.scene(lambda v: on_contest(v) or bool(v.find("リハーサル")), "the contest screen", timeout=30)
-        if not on_contest(v):
-            break  # no opponents offered: no attempts left
-        line = await fight(r, rank)
-        results.append(line)
-        await r.step(f"battle {len(results)}: {line}")
     await r.home()
     return "; ".join(results) or "no contest attempts left"
 
