@@ -1,0 +1,225 @@
+import { PanelRight, ScanSearch } from "lucide-react";
+import { useState } from "react";
+import { usePanelRef, type PanelImperativeHandle } from "react-resizable-panels";
+import { ActionsPanel } from "@/components/Actions";
+import { ActivityTable } from "@/components/ActivityTable";
+import { Inspector } from "@/components/Inspector";
+import { LiveView, type StreamStats } from "@/components/LiveView";
+import { OpenedLink } from "@/components/OpenedLink";
+import { hitTest, SceneOverlay, SceneTable } from "@/components/Scene";
+import { Button } from "@/components/ui/button";
+import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Toggle } from "@/components/ui/toggle";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import type { SceneElement } from "@/lib/proto";
+import { useStored, useStoredLayout } from "@/lib/storage";
+import { useStreamPrefs } from "@/lib/streamPrefs";
+import { useMedia } from "@/lib/useMedia";
+import type { ViewProps } from "./index";
+
+/** Height of the bottom panel's tab strip; the panel collapses down to it. */
+const STRIP = 36;
+
+type Tab = "audit" | "actions" | "scene";
+
+function toggle(panel: PanelImperativeHandle | null) {
+  if (!panel) return;
+  if (panel.isCollapsed()) panel.expand();
+  else panel.collapse();
+}
+
+/**
+ * The game, with the bottom panel (Audit log / Actions / Scene) under it and the Inspector on the right.
+ * Every split is resizable and remembered per browser. Dragging a panel small collapses it; double-clicking
+ * its handle toggles it. Below 1024 px the Inspector moves into a sheet.
+ */
+export function LivePage({ gw }: ViewProps) {
+  const [stats, setStats] = useState<StreamStats | null>(null);
+  const [settings, setSettings] = useStreamPrefs();
+  const [streamId, setStreamId] = useState<number | null>(null);
+  const wide = useMedia("(min-width: 1024px)");
+  const [showOverlay, setShowOverlay] = useStored("live.overlay", true);
+  const [tab, setTab] = useStored<Tab>("live.tab", "audit");
+  const [highlight, setHighlight] = useState<SceneElement | null>(null);
+  const [hover, setHover] = useState<SceneElement | null>(null);
+  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const bottomRef = usePanelRef();
+  const inspectorRef = usePanelRef();
+  const mainLayout = useStoredLayout(wide ? "live.main" : "live.main.narrow");
+  const sideLayout = useStoredLayout("live.side");
+
+  const scene = gw.layers.perception ? gw.scene : null;
+  const hostUp = !!gw.layers.gamehost;
+  const ownStream = streamId === null ? null : (gw.status?.capture.streams[String(streamId)] ?? null);
+  const running = gw.run?.state === "running";
+  const overlayOn = !!scene && (showOverlay || !!highlight);
+
+  const inspector = (className: string) => (
+    <Inspector
+      className={className}
+      status={gw.status}
+      stats={stats}
+      hostUp={hostUp}
+      clockOffset={gw.clockOffset}
+      onControl={gw.sendControl}
+      stream={ownStream}
+      settings={settings}
+      onSettings={setSettings}
+    />
+  );
+
+  const inspectorButton = (
+    <Button
+      size="icon"
+      variant="ghost"
+      aria-label="Inspector"
+      aria-pressed={wide ? inspectorOpen : undefined}
+      className="size-7 text-muted-foreground aria-pressed:text-foreground"
+      onClick={wide ? () => toggle(inspectorRef.current) : undefined}
+    >
+      <PanelRight />
+    </Button>
+  );
+
+  const main = (
+    <ResizablePanelGroup orientation="vertical" id={wide ? "live.main" : "live.main.narrow"} {...mainLayout}>
+      <ResizablePanel id="stage" minSize={120} collapsible className="relative flex flex-col">
+        <LiveView
+          clockOffset={gw.clockOffset}
+          settings={settings}
+          onStreamId={setStreamId}
+          onInput={gw.sendInput}
+          onStats={setStats}
+          interactive={hostUp}
+          onHover={(p) => setHover(p && overlayOn && scene ? hitTest(scene, p) : null)}
+          overlay={
+            overlayOn && scene ? (
+              <SceneOverlay
+                scene={scene}
+                highlight={highlight}
+                hover={hover && scene.elements.includes(hover) ? hover : null}
+                point={running ? gw.run?.point : undefined}
+              />
+            ) : null
+          }
+        />
+        {gw.link && <OpenedLink url={gw.link} onDismiss={gw.dismissLink} />}
+      </ResizablePanel>
+      <ResizableHandle disableDoubleClick onDoubleClick={() => toggle(bottomRef.current)} />
+      <ResizablePanel
+        id="bottom"
+        panelRef={bottomRef}
+        defaultSize={wide ? 220 : 180}
+        minSize={STRIP + 84}
+        maxSize="85%"
+        collapsible
+        collapsedSize={STRIP}
+        groupResizeBehavior="preserve-pixel-size"
+      >
+        <Tabs value={tab} onValueChange={(v) => setTab(v as Tab)} className="flex h-full flex-col gap-0">
+          <div className="flex h-9 shrink-0 items-center gap-1 border-b px-2">
+            <TabsList
+              variant="line"
+              className="h-7"
+              onClick={() => bottomRef.current?.isCollapsed() && bottomRef.current.expand()}
+            >
+              <TabsTrigger value="audit" className="text-[13px]">
+                Audit log
+              </TabsTrigger>
+              <TabsTrigger value="actions" className="text-[13px]">
+                Actions
+                {running && <span className="size-1.5 rounded-full bg-primary" />}
+              </TabsTrigger>
+              <TabsTrigger value="scene" className="text-[13px]">
+                Scene
+                {scene && <span className="text-xs text-muted-foreground tabular-nums">{scene.elements.length}</span>}
+              </TabsTrigger>
+            </TabsList>
+            <div className="flex-1" />
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Toggle
+                  size="sm"
+                  pressed={showOverlay}
+                  onPressedChange={setShowOverlay}
+                  disabled={!scene}
+                  aria-label="Overlay"
+                  className="h-7 gap-1.5 px-2 text-[13px]"
+                >
+                  <ScanSearch data-icon="inline-start" /> Overlay
+                </Toggle>
+              </TooltipTrigger>
+              <TooltipContent>Boxes over the game for what perception sees</TooltipContent>
+            </Tooltip>
+            {wide ? (
+              <Tooltip>
+                <TooltipTrigger asChild>{inspectorButton}</TooltipTrigger>
+                <TooltipContent>{inspectorOpen ? "Hide Inspector" : "Show Inspector"}</TooltipContent>
+              </Tooltip>
+            ) : (
+              <Sheet>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <SheetTrigger asChild>{inspectorButton}</SheetTrigger>
+                  </TooltipTrigger>
+                  <TooltipContent>Inspector</TooltipContent>
+                </Tooltip>
+                <SheetContent side="right" className="w-[300px] gap-0 p-0 sm:max-w-[300px]">
+                  <SheetTitle className="sr-only">Inspector</SheetTitle>
+                  {inspector("h-full pt-10")}
+                </SheetContent>
+              </Sheet>
+            )}
+          </div>
+          <TabsContent value="audit" className="min-h-0">
+            <ScrollArea className="h-full">
+              <ActivityTable rows={gw.log} limit={50} />
+            </ScrollArea>
+          </TabsContent>
+          <TabsContent value="actions" className="min-h-0">
+            <ScrollArea className="h-full">
+              <ActionsPanel
+                procedures={gw.procedures}
+                run={gw.run}
+                up={!!gw.layers.actions}
+                onRun={gw.runAction}
+                onCancel={gw.cancelAction}
+              />
+            </ScrollArea>
+          </TabsContent>
+          <TabsContent value="scene" className="min-h-0">
+            <ScrollArea className="h-full">
+              <SceneTable scene={scene} clockOffset={gw.clockOffset} onHighlight={setHighlight} />
+            </ScrollArea>
+          </TabsContent>
+        </Tabs>
+      </ResizablePanel>
+    </ResizablePanelGroup>
+  );
+
+  if (!wide) return main;
+
+  return (
+    <ResizablePanelGroup orientation="horizontal" id="live.side" {...sideLayout}>
+      <ResizablePanel id="main" minSize={320}>
+        {main}
+      </ResizablePanel>
+      <ResizableHandle disableDoubleClick onDoubleClick={() => toggle(inspectorRef.current)} />
+      <ResizablePanel
+        id="inspector"
+        panelRef={inspectorRef}
+        defaultSize={280}
+        minSize={220}
+        maxSize={560}
+        collapsible
+        groupResizeBehavior="preserve-pixel-size"
+        onResize={(s) => setInspectorOpen(s.inPixels > 0)}
+      >
+        {inspector("h-full")}
+      </ResizablePanel>
+    </ResizablePanelGroup>
+  );
+}

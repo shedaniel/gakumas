@@ -13,8 +13,16 @@ React + Vite + TypeScript, shadcn/ui on Radix, Tailwind v4. Built files are serv
 
 Finder-like: quiet grey sidebar, white content, thin rules, one blue accent, dense key/value lists. All colours are shadcn tokens in `src/index.css` (Finder palette, light and dark); extra tokens there are `stripe`, `primary-soft`, `success(-soft)`, `destructive-soft`, `stage`. Use tokens, never raw hex in components. Dark mode follows the system via the `.dark` class set in `src/main.tsx`.
 
+## Layout
+
+- **No header bar.** `App.tsx` is the sidebar (`components/Sidebar.tsx`) plus the current view. Connection state is the sidebar's foot dot and a "Reconnecting" pill over the content.
+- **Views** are top-level pages, listed in `src/views/index.ts` as `{id, label, icon, component, status?}`. To add one, write `src/views/<Name>.tsx` that exports a component taking `{gw}`, then add an entry. The sidebar, hash routing (`#/<id>`) and status dot come with the entry. A view fills the content area and lays out its own panels.
+- **Panels** inside a view are `ResizablePanelGroup`/`ResizablePanel`/`ResizableHandle` from `components/ui/resizable.tsx`. Give every group an `id` and spread `useStoredLayout(id)` on it. Give side panels pixel sizes (`defaultSize={280}`, `minSize`, `maxSize`), `groupResizeBehavior="preserve-pixel-size"`, and `collapsible`. Put `disableDoubleClick` on the handle with an `onDoubleClick` that toggles the panel through its `panelRef`. A panel that collapses to a strip, such as the tab strip, sets `collapsedSize` to the strip height. Narrow layouts use a separate layout id.
+- Panel headers are 36 px (`h-9`) strips with a bottom rule. Inspector sections are 40 px. List rows are 28–32 px. Empty lists use `Empty` with an icon and a short noun.
+
 ## Components
 
 - Add shadcn components with `pnpm dlx shadcn@latest add <name>`; they land in `src/components/ui/` and are ours to edit. Compose them in `src/components/` rather than hand-rolling primitives.
-- Shared pieces live in `src/components/common.tsx`: `StatusBadge` (tones), `Dot`, `PropList`, `Segmented`, `SwitchRow`, `Panel` (collapsible inspector section). Reach for these before writing a new variant.
+- Shared pieces live in `src/components/common.tsx`: `StatusBadge` (tones), `Dot`, `Empty` (icon + noun for empty lists), `PropList`, `Segmented`, `SwitchRow`, `Panel` (collapsible inspector section). Reach for these before writing a new variant.
+- `src/lib/storage.ts` holds per-browser state: `useStored(key, initial)` for small values and `useStoredLayout(id)` for panel sizes. Both use `gk.*` keys and never throw when storage is blocked. Don't call `localStorage` directly.
 - Wire types live in `src/lib/proto.ts` (mirrors `server/gk/proto.py`); incoming messages are parsed with zod there. Change both sides together.

@@ -1,5 +1,5 @@
-import { CircleAlert, CircleCheck, Inbox, Loader2, MousePointerClick, Play, Square } from "lucide-react";
-import { StatusBadge, type Tone } from "@/components/common";
+import { CircleAlert, CircleCheck, History, Loader2, MousePointerClick, Play, PlugZap, Square } from "lucide-react";
+import { Empty, StatusBadge, type Tone } from "@/components/common";
 import { Button } from "@/components/ui/button";
 import type { ActionRun, Procedure } from "@/lib/proto";
 import { cn } from "@/lib/utils";
@@ -39,10 +39,7 @@ export function ActionsPanel({
   const busy = run?.state === "running";
   if (!up) {
     return (
-      <div className="px-3 py-6 text-center text-[13px] text-muted-foreground">
-        <Inbox className="mx-auto mb-1 size-5 opacity-60" />
-        Actions service down
-      </div>
+      <Empty icon={PlugZap}>Actions service down</Empty>
     );
   }
   return (
@@ -51,7 +48,7 @@ export function ActionsPanel({
         {procedures.map((p) => {
           const active = busy && run?.proc === p.id;
           return (
-            <li key={p.id} className="flex items-center gap-2 px-3 py-1 hover:bg-accent">
+            <li key={p.id} className="flex h-8 items-center gap-2 px-3 transition-colors hover:bg-accent">
               <span className="min-w-0 flex-1 truncate text-[13px]">{p.label}</span>
               {p.hint && <span className="text-xs text-muted-foreground tabular-nums">{p.hint}</span>}
               <Button
@@ -71,7 +68,7 @@ export function ActionsPanel({
       <div className="min-w-0">
         {run ? (
           <>
-            <div className="flex items-center gap-2 px-3 pt-1.5 pb-1">
+            <div className="flex h-8 items-center gap-2 border-b px-3">
               <span className="text-[13px] font-medium">{run.label}</span>
               <StatusBadge tone={STATE_TONE[run.state]}>{run.state}</StatusBadge>
               <div className="flex-1" />
@@ -81,12 +78,12 @@ export function ActionsPanel({
                 </Button>
               )}
             </div>
-            <ol className="pb-1">
+            <ol>
               {[...run.steps].reverse().map((s, i) => (
                 <li
                   key={`${s.ts}-${i}`}
                   className={cn(
-                    "flex items-center gap-2 px-3 py-0.5 text-[13px] even:bg-stripe",
+                    "flex h-7 items-center gap-2 px-3 text-[13px] even:bg-stripe",
                     s.kind === "info" && "text-muted-foreground",
                   )}
                 >
@@ -98,7 +95,7 @@ export function ActionsPanel({
             </ol>
           </>
         ) : (
-          <div className="px-3 py-6 text-center text-[13px] text-muted-foreground">No runs yet</div>
+          <Empty icon={History}>No runs yet</Empty>
         )}
       </div>
     </div>

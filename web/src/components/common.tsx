@@ -1,4 +1,4 @@
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, type LucideIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -19,6 +19,16 @@ const toneClass: Record<Tone, string> = {
 /** A Badge in one of the four status tones used across the console. */
 export function StatusBadge({ tone, children }: { tone: Tone; children: ReactNode }) {
   return <Badge className={cn("border-transparent font-medium", toneClass[tone])}>{children}</Badge>;
+}
+
+/** Centred icon and short noun for an empty list, panel or table. */
+export function Empty({ icon: Icon, children }: { icon: LucideIcon; children: ReactNode }) {
+  return (
+    <div className="flex flex-col items-center justify-center gap-1.5 px-3 py-6 text-[13px] text-muted-foreground">
+      <Icon className="size-5 opacity-60" />
+      {children}
+    </div>
+  );
 }
 
 export function Dot({ on }: { on: boolean | null }) {

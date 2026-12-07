@@ -86,6 +86,8 @@ type Props = {
   interactive: boolean;
   /** Drawn over the game picture, in its coordinates. */
   overlay?: ReactNode;
+  /** Pointer position over the picture (0..1), null when it leaves. Never sent to the game. */
+  onHover?: (p: { x: number; y: number } | null) => void;
 };
 
 /** Pauses the stream after a while in a background tab or without any interaction. */
@@ -115,7 +117,7 @@ function useAutoPause(paused: boolean, pause: () => void) {
 }
 
 /** Plays this viewer's media socket and turns pointer gestures into normalised input events. */
-export function LiveView({ clockOffset, settings, onStreamId, onInput, onStats, interactive, overlay }: Props) {
+export function LiveView({ clockOffset, settings, onStreamId, onInput, onStats, interactive, overlay, onHover }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
@@ -293,12 +295,14 @@ export function LiveView({ clockOffset, settings, onStreamId, onInput, onStats, 
           onInput({ kind: "down", ...norm(e) });
         }}
         onPointerMove={(e) => {
+          if (e.pointerType === "mouse") onHover?.(norm(e));
           if (!down.current) return;
           const now = performance.now();
           if (now - lastMove.current < 16) return;
           lastMove.current = now;
           onInput({ kind: "move", ...norm(e) });
         }}
+        onPointerLeave={() => onHover?.(null)}
         onPointerUp={release}
         onPointerCancel={release}
         onWheel={(e) => {
