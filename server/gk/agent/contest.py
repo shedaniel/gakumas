@@ -1,0 +1,230 @@
+"""The コンテスト procedure: fight contest opponents, skipping the battles.
+
+Flow (docs/architecture.md, Contest): home → the コンテスト tab → its コンテスト button → the contest screen
+(three opponents, each a card with its 総合力合計 and the rate Pt a win gives; attempts as N/5 at the top)
+→ tap an opponent → the match screen (both units, 挑戦開始 "1消費") → the battle screen, where
+全対戦スキップ must be ticked (orange) before スキップ, or each stage plays as its own battle → WIN/LOSE
+bars, TAP → the stage results (次へ) → the rewards (rate Pt, medals, fans; 終了) → the contest screen
+again, with three new opponents. Tapping anywhere speeds the animations up.
+
+Opponents are ranked by their 総合力合計, strongest first: `opponent=3` (the default) is the weakest of
+the three, wherever its card is on screen.
+"""
+from __future__ import annotations
+
+import re
+import time
+from typing import TYPE_CHECKING
+
+import cv2
+import numpy as np
+
+from gk.agent.scene import El, View, norm
+
+if TYPE_CHECKING:
+    from gk.agent.actions import Run
+
+POWER = re.compile(r"^\d{5,7}$")
+ATTEMPTS = re.compile(r"(\d)\s*[/1lI|｜]\s*5$")  # "3/5"; OCR often reads the slash as 1 (".315")
+GAIN = re.compile(r"^\+\s*(\d+)\s*[Pp]t$")
+SPEED_UP = El("icon", (0.42, 0.93, 0.16, 0.03), "TAP")  # empty space at the bottom: speeds animations up
+
+
+def exact(v: View, word: str, kinds=("button", "text")) -> El | None:
+    return next((e for e in v.elements if e.kind in kinds and norm(e.text) == norm(word)), None)
+
+
+def opponents(v: View) -> list[El]:
+    """The opponent cards on the contest screen, by their 総合力合計 (below the player's own, at y≈0.40)."""
+    return [e for e in v.elements if POWER.match(norm(e.text)) and e.centre[1] > 0.44 and e.centre[0] < 0.5]
+
+
+def on_contest(v: View) -> bool:
+    return len(opponents(v)) == 3 and bool(v.find("リハーサル"))
+
+
+def attempts(v: View) -> int | None:
+    m = next((m for e in v.elements if e.centre[1] < 0.06 and e.centre[0] > 0.6
+              and (m := ATTEMPTS.search(norm(e.text)))), None)
+    return int(m.group(1)) if m else None
+
+
+async def open_contest(r: Run) -> View:
+    v = await r.scene()
+    if on_contest(v):
+        return v
+    v = await r.home()
+    tab = next((e for e in v.elements if norm(e.text) == norm("コンテスト") and e.centre[1] > 0.85), None)
+    if not tab:
+        from gk.agent.actions import Failed
+        raise Failed("no コンテスト tab on home")
+    await r.tap(tab, "open the コンテスト tab")
+    v = await r.scene(lambda v: any(norm(e.text) == norm("コンテスト") and 0.6 < e.centre[1] < 0.8
+                                     for e in v.elements), "the コンテスト tab")
+    button = next(e for e in v.elements if norm(e.text) == norm("コンテスト") and 0.6 < e.centre[1] < 0.8)
+    await r.tap(button, "open the contest")
+    # A battle cut off (by the daily reset, say) resumes here instead of the contest screen.
+    return await r.scene(lambda v: on_contest(v) or in_battle(v), "the contest screen", timeout=30)
+
+
+async def fight(r: Run, rank: int) -> str:
+    """One contest battle against the opponent ranked `rank` by power (1 strongest); its result line."""
+    v = await r.scene(on_contest, "the contest screen", timeout=30)
+    ranked = sorted(opponents(v), key=lambda e: -int(norm(e.text)))
+    target = ranked[min(rank, len(ranked)) - 1]
+    power = int(norm(target.text))
+    await r.tap(target, f"pick the opponent ranked {rank} of {len(ranked)} ({power:,})")
+    v = await r.scene(lambda v: bool(exact(v, "挑戦開始", ("button",))), "the match screen")
+    gain = next((m.group(1) for e in v.elements if (m := GAIN.match(norm(e.text).replace("勝利", "")))), None)
+    await r.tap(exact(v, "挑戦開始", ("button",)), "start the challenge (1 attempt)")
+    outcome = await battle(r)
+    return f"{outcome or '?'} against {power:,}" + (f" (+{gain} Pt on a win)" if gain else "")
+
+
+def skip_label(v: View) -> El | None:
+    """The 全対戦スキップ checkbox's label; OCR over the animated stage often reads only its start."""
+    return next((e for e in v.elements if norm(e.text).startswith(norm("全対戦"))), None)
+
+
+def orange_button(frame: np.ndarray) -> tuple[float, float, float, float] | None:
+    """The wide vivid-orange button at the bottom of a result screen (次へ, 終了), as a normalised box."""
+    h, w = frame.shape[:2]
+    y0 = int(h * 0.8)
+    hsv = cv2.cvtColor(frame[y0:], cv2.COLOR_BGR2HSV)
+    mask = ((hsv[:, :, 0] >= 4) & (hsv[:, :, 0] <= 18) & (hsv[:, :, 1] > 170) & (hsv[:, :, 2] > 220))
+    n, _, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8))
+    wide = [stats[i] for i in range(1, n) if stats[i][2] > 0.3 * w and stats[i][3] > 0.035 * h]
+    if not wide:
+        return None
+    x, y, bw, bh, _ = max(wide, key=lambda st: st[4])
+    return x / w, (y + y0) / h, bw / w, bh / h
+
+
+async def box_ticked(r: Run, label: El) -> bool | None:
+    """Whether the checkbox left of `label` is ticked: an orange box (about 2/3 orange) or a white one
+    (none). None when it is neither, e.g. a stage effect passing over it."""
+    f = await r.frame()
+    fh, fw = f.shape[:2]
+    x, y, w, h = label.box
+    cy, size = (y + h / 2) * fh, max(14, h * fh)
+    box = f[int(cy - size / 2):int(cy + size / 2), int((x - 0.055) * fw):int((x - 0.008) * fw)]
+    if box.size == 0:
+        return None
+    hsv = cv2.cvtColor(box, cv2.COLOR_BGR2HSV)
+    orange = float(((hsv[:, :, 0] >= 8) & (hsv[:, :, 0] <= 22) & (hsv[:, :, 1] > 120) & (hsv[:, :, 2] > 180)).mean())
+    return True if orange > 0.3 else False if orange < 0.05 else None
+
+
+def skip_button(v: View) -> El:
+    """スキップ, right of the 全対戦スキップ checkbox. OCR over the animated stage sometimes misses its
+    text: then the button on that row right of the checkbox, else the spot it always sits on."""
+    if b := exact(v, "スキップ", ("button",)):
+        return b
+    label = skip_label(v)
+    lx, ly, lw, lh = label.box
+    cy = ly + lh / 2
+    row = [e for e in v.elements if e.kind == "button" and e.centre[0] > lx + lw and abs(e.centre[1] - cy) < 0.03]
+    if row:
+        return min(row, key=lambda e: e.centre[0])
+    return El("button", (0.67, cy - 0.02, 0.28, 0.04), "スキップ")
+
+
+def in_battle(v: View) -> bool:
+    return bool(skip_label(v) or exact(v, "次へ", ("button",)) or exact(v, "終了", ("button",))
+                or any(norm(e.text) in ("WIN", "LOSE") for e in v.elements))
+
+
+async def battle(r: Run) -> str | None:
+    """From the match screen's 挑戦開始 (or any later screen of a battle) back to the contest screen;
+    WIN or LOSE. Each pass acts on what is showing, so a slow screen or a missed read only costs a pass:
+    the battle screen 全対戦スキップ confirmed ticked and スキップ (never 対戦開始, which plays a stage live),
+    the result screens 次へ and 終了, anything else a tap that speeds the animation up."""
+    from gk.agent.actions import Failed
+
+    outcome, skipped, closed, end = None, 0.0, False, time.time() + 150
+    while time.time() < end:
+        v = await r.scene(timeout=20)
+        if on_contest(v) and (skipped or outcome or closed):
+            return outcome
+        if exact(v, "挑戦開始", ("button",)):  # still the match screen: the battle screen is loading
+            r.tapped_at = v.ts
+            continue
+        if label := skip_label(v):
+            # The battle screen. Never 対戦開始: that plays a stage live. While コンテスト準備中… shows, taps
+            # are ignored. 全対戦スキップ must be ticked (it stays ticked from the last contest) so スキップ
+            # skips every stage; it is tapped only when clearly unticked, and confirmed before スキップ.
+            if v.find("準備中"):
+                r.tapped_at = v.ts
+                continue
+            tick = await box_ticked(r, label)
+            if tick is None:  # can't tell (an effect over it): look again
+                r.tapped_at = v.ts
+                continue
+            if not tick:
+                x, y, w, h = label.box
+                await r.tap(label, "tick 全対戦スキップ", (x - 0.03, y + h / 2))
+                skipped = 0.0
+                continue
+            if skipped and time.time() - skipped < 4:  # sent; give the screen a moment to move
+                r.tapped_at = v.ts
+                continue
+            await r.tap(skip_button(v), "skip all the battles (全対戦スキップ ticked)")
+            skipped = time.time()
+            continue
+        if not outcome and (w := next((e.text for e in v.elements if norm(e.text) in ("WIN", "LOSE")
+                                       and e.centre[1] < 0.15), None)):
+            outcome = w
+        if b := exact(v, "終了", ("button",)):
+            await r.tap(b, "close the rewards")
+            closed = True
+            continue
+        if b := exact(v, "次へ", ("button",)):
+            await r.tap(b, "next")
+            continue
+        if v.dialog:  # a notice (grade up, rewards): close it if it has 閉じる or OK
+            try:
+                if await r.close_dialog(v):
+                    continue
+            except Failed:
+                pass
+        # OCR misses 次へ (and sometimes 終了) over the animated idol: find the button by its orange.
+        if not any("対戦開始" in norm(e.text) for e in v.elements):
+            if box := orange_button(await r.frame()):
+                await r.tap(El("button", box, "次へ/終了"), "the orange button (次へ or 終了)")
+                closed = closed or bool(v.find("ファン数"))  # the rewards screen's button is 終了
+                continue
+        await r.tap(SPEED_UP, "speed the animation up")
+    raise Failed("the battle did not end in 150 s")
+
+
+async def contest(r: Run) -> str:
+    rank = int(r.args["opponent"])
+    wanted = r.args["fights"]
+    results = []
+    v = await r.scene()
+    if in_battle(v):  # a battle left half way (a failed or cancelled run): finish it first; it counts
+        results.append(f"{await battle(r) or '?'} (a battle already under way)")
+        await r.step(f"battle 1: {results[-1]}")
+    v = await open_contest(r)
+    if in_battle(v):
+        results.append(f"{await battle(r) or '?'} (a battle already under way)")
+        await r.step(f"battle {len(results)}: {results[-1]}")
+        v = await r.scene(on_contest, "the contest screen", timeout=30)
+    left = attempts(v)  # only for the log: with none left, the screen offers no opponents at all
+    await r.step(f"{left if left is not None else '?'} of 5 attempts left")
+    n = 5 if wanted == "all" else int(wanted) - len(results)
+    for i in range(max(0, n)):
+        v = await r.scene(lambda v: on_contest(v) or bool(v.find("リハーサル")), "the contest screen", timeout=30)
+        if not on_contest(v):
+            break  # no opponents offered: no attempts left
+        line = await fight(r, rank)
+        results.append(line)
+        await r.step(f"battle {len(results)}: {line}")
+    await r.home()
+    return "; ".join(results) or "no contest attempts left"
+
+
+def procedures(make, param):
+    return [make("contest", "Fight コンテスト", contest,
+                 (param("opponent", "Opponent by power (1 strongest, 3 weakest)", "3", ("1", "2", "3")),
+                  param("fights", "Battles", "all", ("1", "2", "3", "4", "5", "all"))))]

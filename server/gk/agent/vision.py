@@ -211,9 +211,10 @@ def find_icon(f: Frame, t: Element) -> Element | None:
         return None
     cx = x + w // 2
     top = max(0, y - 80)
-    roi = cv2.cvtColor(f.bgr[top:y, max(0, cx - 45): cx + 45], cv2.COLOR_BGR2GRAY)
-    if roi.size == 0:
+    crop = f.bgr[top:y, max(0, cx - 45): cx + 45]
+    if crop.size == 0:  # a label at the very top or edge: nothing above it
         return None
+    roi = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
     circles = cv2.HoughCircles(cv2.medianBlur(roi, 5), cv2.HOUGH_GRADIENT, 1.2, 40,
                                param1=80, param2=28, minRadius=18, maxRadius=36)
     if circles is None:

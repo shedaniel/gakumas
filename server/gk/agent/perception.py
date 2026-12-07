@@ -25,6 +25,10 @@ log = logging.getLogger("gk.perception")
 
 GRAB_EVERY = 0.25
 SETTLED = 1.5  # mean grey-level change between grabs below which the screen counts as still
+CALM = 5.0  # below this for CALM_FOR seconds also counts: screens with a moving 3D idol or effects never
+CALM_FOR = 1.5  # get under SETTLED (the gacha and contest tabs sit around 2.5); a transition is far above
+RESTLESS = 3.0  # seconds a screen may stay unreadable before it is read anyway: the contest battle screen
+# has a 3D stage and crowd behind its buttons and never calms down
 CHANGED = 2.5  # change from the last read frame that makes it worth reading again
 REREAD_AFTER = 15.0  # seconds; timers and badges change without the picture moving much
 
@@ -65,7 +69,8 @@ class Perception:
 
     async def _watch(self) -> None:
         prev = read = None
-        read_at = 0.0
+        read_at = calm_since = 0.0
+        moving_since: float | None = None
         region_at = 0.0
         while True:
             await asyncio.sleep(GRAB_EVERY)
@@ -82,14 +87,28 @@ class Perception:
             if frame is None:
                 continue
             t = thumb(frame)
-            settled = diff(prev, t) < SETTLED
+            change = diff(prev, t)
+            if change >= CALM:
+                calm_since = now
+            settled = change < SETTLED or now - calm_since >= CALM_FOR
+            if settled:
+                moving_since = None
+            else:
+                moving_since = moving_since or now
+                if now - moving_since >= RESTLESS and diff(read, t) >= CHANGED:
+                    settled, moving_since = True, None
             prev = t
             if not settled or (not self.force and diff(read, t) < CHANGED and now - read_at < REREAD_AFTER):
                 continue
             read, read_at, self.force = t, now, False
             # The read is usually remote, so detect icons here meanwhile.
-            scene, found = await asyncio.gather(asyncio.to_thread(self.reader, frame),
-                                                asyncio.to_thread(self.detector, frame))
+            try:
+                scene, found = await asyncio.gather(asyncio.to_thread(self.reader, frame),
+                                                    asyncio.to_thread(self.detector, frame))
+            except Exception:  # one bad frame must not stop the reads for good
+                log.exception("reading a frame")
+                cv2.imwrite(str(self.cfg.logs / "perception-failed.png"), frame)
+                continue
             try:
                 await asyncio.to_thread(self.name_tiles, frame, scene, found)
             except Exception:  # naming is extra: a bug in it must not stop the reads

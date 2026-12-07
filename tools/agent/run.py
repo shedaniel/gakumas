@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run an action procedure through the gateway, as the console does, and print its steps.
 
-  run.py <procedure id>    e.g. daily, fee, presents, missions, work, home
+  run.py <procedure id> [name=value ...]    e.g. daily, work, home; contest opponent=3 fights=1
 """
 import asyncio
 import json
@@ -10,9 +10,9 @@ import sys
 import websockets
 
 
-async def main(proc: str) -> None:
+async def main(proc: str, args: dict) -> None:
     async with websockets.connect("ws://127.0.0.1:7000/ws/rpc", max_size=None) as ws:
-        await ws.send(json.dumps({"topic": "action", "payload": {"run": proc}}))
+        await ws.send(json.dumps({"topic": "action", "payload": {"run": proc, "args": args}}))
         seen, run_id = 0, None
         async for raw in ws:
             env = json.loads(raw)
@@ -33,4 +33,4 @@ async def main(proc: str) -> None:
                 return
 
 
-asyncio.run(main(sys.argv[1]))
+asyncio.run(main(sys.argv[1], dict(a.split("=", 1) for a in sys.argv[2:])))

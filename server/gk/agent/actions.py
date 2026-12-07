@@ -19,7 +19,7 @@ import cv2
 import numpy as np
 import websockets
 
-from gk.agent import zukan
+from gk.agent import contest, zukan
 from gk.agent.frames import Grabber
 from gk.agent.reader import Reader
 from gk.agent.vision import Element, Frame, find_selected, find_tiles, scroll_shift
@@ -40,10 +40,20 @@ class Failed(Exception):
 
 
 @dataclass
+class Param:
+    """A setting a procedure takes, chosen when it is started (the run message's `args`)."""
+    name: str
+    label: str
+    default: str
+    choices: tuple[str, ...] = ()  # empty: any value
+
+
+@dataclass
 class Procedure:
     id: str
     label: str
     run: Callable[[Run], Awaitable[str]]
+    params: tuple[Param, ...] = ()
 
 
 class Run:
@@ -51,9 +61,14 @@ class Run:
 
     ids = itertools.count(1)
 
-    def __init__(self, service: Actions, proc: Procedure):
+    def __init__(self, service: Actions, proc: Procedure, args: dict | None = None):
         self.service = service
         self.proc = proc
+        given = args or {}
+        self.args = {}
+        for prm in proc.params:
+            value = str(given.get(prm.name, prm.default))
+            self.args[prm.name] = value if not prm.choices or value in prm.choices else prm.default
         self.id = next(self.ids)
         self.state = "running"
         self.steps: list[dict] = []
@@ -67,7 +82,7 @@ class Run:
 
     def report(self) -> dict:
         d = {"id": self.id, "proc": self.proc.id, "label": self.proc.label, "state": self.state,
-             "started": self.started, "steps": self.steps[-40:]}
+             "started": self.started, "steps": self.steps[-40:], "args": self.args}
         if self.point and self.state == "running":
             d["point"] = list(self.point)
         return d
@@ -273,6 +288,10 @@ class Run:
     async def close_dialog(self, v: View) -> bool:
         """Close a dialog with 閉じる, or OK when there is nothing to cancel. False if there is no dialog."""
         d = v.dialog
+        if v.find("日付変更") and (title := v.find("タイトルへ", ("button",))):
+            # The daily reset (05:00) interrupts whatever is on screen; the only way on is the title.
+            await self.tap(title, "the day changed: back to the title")
+            return True
         if not d:
             # Overlays without a recognised dialog frame (a card's art, a detail sheet) still close with 閉じる.
             close = v.find("閉じる", ("button",))
@@ -290,11 +309,18 @@ class Run:
 
     async def home(self) -> View:
         bare = 0
-        for _ in range(8):
+        for _ in range(12):
             v = await self.scene()
             if v.is_home:
                 return v
             if await self.close_dialog(v):
+                continue
+            if any("LOADING" in norm(e.text).upper() for e in v.elements):
+                self.tapped_at = v.ts  # a loading screen between screens: wait for the next one
+                continue
+            if v.find("タップで表示") or v.find("ログインボーナス"):
+                # The title screen (after a restart or the daily reset) and the login bonus: a tap moves on.
+                await self.tap(El("icon", (0.4, 0.17, 0.2, 0.04), "empty space"), f"move on from {v.name}")
                 continue
             if not any(e.kind != "badge" for e in v.elements):
                 # Nothing readable: mid-transition, or home with its UI hidden. Wait once, then tap
@@ -309,7 +335,7 @@ class Run:
             if not target:
                 raise Failed(f"no way home from {v.name}")
             await self.tap(target, f"leave {v.name}")
-        raise Failed("could not reach home in 8 steps")
+        raise Failed("could not reach home in 12 steps")
 
     async def open_from_home(self, key: str, word: str, title: str) -> View:
         v = await self.home()
@@ -449,6 +475,7 @@ PROCEDURES = [
     Procedure("work", "Collect お仕事", collect_work),
     Procedure("home", "Go home", go_home),
     *zukan.procedures(Procedure),
+    *contest.procedures(Procedure, Param),
 ]
 
 
@@ -497,7 +524,9 @@ class Actions:
         await self.send(envelope("perceive", {}))
 
     async def publish_catalogue(self) -> None:
-        procs = [{"id": p.id, "label": p.label, "hint": self.hints.get(p.id)} for p in PROCEDURES]
+        procs = [{"id": p.id, "label": p.label, "hint": self.hints.get(p.id),
+                  "params": [{"name": a.name, "label": a.label, "default": a.default, "choices": list(a.choices)}
+                             for a in p.params]} for p in PROCEDURES]
         await self.send(envelope("actions", {"procedures": procs}))
 
     async def publish_run(self, r: Run) -> None:
@@ -527,7 +556,7 @@ class Actions:
             elif proc := next((x for x in PROCEDURES if x.id == p.get("run")), None):
                 if self.task and not self.task.done():
                     return
-                self.current = Run(self, proc)
+                self.current = Run(self, proc, p.get("args"))
                 if self.game.get("state") != "running":
                     self.current.state = "failed"
                     await self.current.step(f"the game is {self.game.get('state', 'not running')}", "error")
@@ -535,7 +564,7 @@ class Actions:
                 self.task = asyncio.create_task(self._execute(self.current))
 
     async def _execute(self, r: Run) -> None:
-        await r.step(f"start {r.proc.label}")
+        await r.step(f"start {r.proc.label}" + "".join(f", {k}={v}" for k, v in r.args.items()))
         try:
             result = await r.proc.run(r)
             r.state = "done"
