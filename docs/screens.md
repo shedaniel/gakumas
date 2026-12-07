@@ -10,8 +10,12 @@ coordinates; they are here to find things again.
 Home has a curved bar: コミュ (72,835), アイドル (165,865), ホーム (270,880), コンテスト (378,865),
 ガシャ (465,835). Tab screens have no home icon; the ホーム tab leaves them.
 
-- **コミュ**: story buttons over a 3D room (no readable layout yet).
-- **アイドル**: プロデュース編成・スキルカード, サポートカード, メモリー.
+- **コミュ**: 初星コミュ (166,600), アイドルコミュ (374,607), サポートコミュ (166,695), イベントコミュ
+  (374,696) over a 3D room. Story scenes have SKIP (165,900) → スキップ確認 → 決定.
+- **アイドル**: Pアイドル育成 (the big button), and three buttons that open bubble menus rather than
+  screens: プロデュース編成・スキルカード (182,620: 編成 / スキルカードスイッチ …), メモリー (106,700:
+  memory sets per scenario, e.g. HIF 選抜試験), サポートカード (258,698: the owned card list with
+  詳細を見る and **サポート変換 (conversion: never tap)**).
 - **コンテスト**: attempts N/5 top, Pランキング, アイドルへの道 (110,663), コンテスト (380,668; rate Pt
   and rank). The contest flow is in architecture.md (Contest).
 - **ガシャ**: banners with 1回引く / 10回引く (jewels). Never tapped.
