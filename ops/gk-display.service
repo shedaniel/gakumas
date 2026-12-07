@@ -1,0 +1,13 @@
+[Unit]
+Description=学マス virtual display (rootful Xwayland :101 on weston: DRI3, glamor on the iGPU)
+Requires=gk-compositor.service
+After=gk-compositor.service
+Conflicts=gk-display-dummy.service
+
+[Service]
+Environment=WAYLAND_DISPLAY=gk-wl
+ExecStartPre=-/usr/bin/rm -f /tmp/.X101-lock
+ExecStartPre=/usr/bin/bash -c 'for i in $(seq 50); do [ -S "$XDG_RUNTIME_DIR/gk-wl" ] && exit 0; sleep 0.1; done; exit 1'
+ExecStart=/usr/bin/Xwayland :101 -geometry 1920x1080 -noreset -nolisten tcp
+Restart=on-failure
+RestartSec=2

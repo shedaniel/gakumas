@@ -1,0 +1,7 @@
+[Unit]
+Description=学マス headless Wayland compositor (weston, GL renderer on the iGPU)
+
+[Service]
+ExecStart=/usr/bin/weston --backend=headless --renderer=gl --width=1920 --height=1080 --socket=gk-wl --idle-time=0 --shell=kiosk-shell.so --log=%h/.t3/projects/gakumas/data/logs/weston.log
+Restart=on-failure
+RestartSec=2

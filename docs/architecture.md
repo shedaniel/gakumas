@@ -1,0 +1,241 @@
+# Architecture
+
+The goal is an ML agent that plays 学マス (Gakuen Idolmaster, DMM PC version) on this headless box. It recognises each game screen and decides what to tap.
+
+## Milestones
+
+| | Milestone | State |
+|---|---|---|
+| M0 | Game running on a virtual display | done, GPU-rendered |
+| M1 | Game host, gateway, web console | done (audio missing) |
+| M2 | Recorder and labeller (frames + inputs to `data/`) | next, planned in [roadmap.md](roadmap.md) |
+| M3 | Screen recogniser and rule agent | started: generic recogniser, procedures run from the console |
+| M4 | CNN recogniser, shadow mode against the rules | planned |
+| M5 | Learned policy | planned |
+
+## Processes
+
+All are systemd **user** units, symlinked from `ops/`:
+
+| Unit | Runs | Notes |
+|---|---|---|
+| `gk-compositor` | `weston --backend=headless --renderer=gl` | Wayland socket `gk-wl` |
+| `gk-display` | rootful `Xwayland :101` | Requires the compositor. See [display.md](display.md) |
+| `gk-display-dummy` | rootless Xorg dummy `:101` | Software fallback. Conflicts with the two above |
+| `gk-gateway` | `server/.venv/bin/gk-gateway` (Starlette/uvicorn) | `0.0.0.0:7000`, no auth by design (tailnet only) |
+| `gk-gamehost` | `server/.venv/bin/gk-gamehost` | Supervises the game, captures, injects input |
+| `gk-perception` | `server/.venv/bin/gk-perception` | Grabs game frames from X, publishes `scene` messages. Runs at `Nice=10` so OCR bursts yield to the game |
+| `gk-actions` | `server/.venv/bin/gk-actions` | Runs procedures (collect 活動費, claim missions…) when the console asks |
+| `gk-game` | transient, made by the game host with `systemd-run` | DGPFL `cli.py launch gakumas --no-update`. It is a separate unit so the game survives game-host restarts. Output goes to `data/logs/game.log` |
+
+Restarting `gk-gamehost` adopts a running game. Restarting `gk-display` kills it.
+
+## Code
+
+- [config.py](../server/gk/config.py) holds all settings. Each one can be overridden by env: `GK_DATA`, `GK_DISPLAY`, `DGP_PROTON`, `STEAM_COMPAT_DATA_PATH`, `GK_HOST`, `GK_PORT`, `GK_FPS`, `GK_JPEG_Q`.
+- [server/gk/gamehost/](../server/gk/gamehost):
+  - `display.py` starts `gk-display` and waits for the socket.
+  - `game.py` launches, adopts, kills and auto-restarts the game, with backoff after quick deaths. Extra game env comes from `GK_GAME_ENV="K=V;K2=V2"`.
+  - `capture.py` finds the game window (an X root child with "gakumas" in its name/class) and runs ffmpeg on that region. It also handles stream settings and adaptive bitrate.
+  - `inputs.py` injects XTest mouse and keys. The mouse stands in for touch.
+  - `main.py` connects to the gateway bus.
+- [server/gk/agent/](../server/gk/agent)
+  - `frames.py` grabs the game window straight from X (about 28 ms) as a lossless BGR array.
+  - `vision.py` is the recogniser. It turns one frame into elements (see below).
+  - `refs/*.png` are icons OCR cannot name, matched by template. The file name is the element's text.
+  - `scene.py` reads a scene: OCR-tolerant text matching, the screen name, what the home screen shows.
+  - `perception.py` and `actions.py` are the two services.
+- [app.py](../server/gk/gateway/app.py) is the hub, websockets, HTTP API and the built web UI from `web/dist`.
+- `web/` is the React console. Its own rules are in [web/AGENTS.md](../web/AGENTS.md).
+
+## Wire protocol
+
+The source of truth is [proto.py](../server/gk/proto.py), mirrored in `web/src/lib/proto.ts`.
+
+- **Text** messages are JSON envelopes `{"topic", "seq", "ts", "payload"}`.
+- **Binary** (media) messages have a 14-byte header `struct "<BBHHd"` (kind, flags, width, height, capture time), then the payload.
+  - kind 1 is JPEG. Kind 2 is an H.264 access unit, Annex B. Kind 3 is one VP9 frame, as IVF carries it. Kind 4 is an HEVC access unit, Annex B.
+  - flags bit0 marks a keyframe. Bit1 marks a snapshot, a low-rate JPEG kept for `/api/frame.jpg` and never sent to browsers.
+
+| Endpoint | Who | What |
+|---|---|---|
+| `/ws/bus?role=gamehost` | game host (local only) | status and media out (media prefixed with a `<I` stream id); input, control, `stream-open`/`stream-settings`/`stream-close` and congestion in |
+| `/ws/rpc` | browsers, agents | `ping`, `input`, `control`, `action` (`{"run": id}` or `{"cancel": true}`); receives `status`, `scene`, `actions`, `action-run` and logs |
+| `/ws/media?s=<settings json>` | browsers | One encoder per socket. First a text hello `{"stream": id}`, then media frames. In: `{"ack": <frame ts>}` per frame received, and `{"settings": {...}}` to change this viewer's stream. Closed with code 4000 after 20 s without acks |
+| `GET /api/frame.jpg` | anyone | latest snapshot |
+| `GET /api/status` | anyone | latest game, display and capture status |
+| `GET /api/scene` | anyone | latest `scene` from perception |
+| `POST /api/open-url` | `tools/game-bin/xdg-open` (local only) | body is a URL. Browsers receive `{"topic": "open-url", "payload": {"url"}}` and show it as a card over the live view with an Open button |
+
+"Local only" means a loopback peer with no `X-Forwarded-For` or `Tailscale-User-Login` header. `tailscale serve` also connects from loopback, so the address alone is not enough.
+
+Input payloads use coordinates normalised to the captured game region (0..1):
+
+- `{"kind": "tap"|"down"|"move"|"up", "x", "y"}`
+- `{"kind": "wheel", "dy"}`
+- `{"kind": "key", "key": "Escape"}` (X keysym names)
+
+Control actions are:
+
+- `start`, `stop`, `restart`
+- `autorestart` with `value`
+
+## Perception and actions
+
+### Scenes
+
+Perception grabs the game every 0.25 s. It reads a frame once the picture has settled and differs from the last frame read. Settled means a mean grey-level change under 1.5 on a 54×96 thumbnail. The home screen's idle animation stays under 1. It also rereads a still screen every 15 s, because timers and badges change without much movement. A `perceive` message on the bus makes it read the next settled frame regardless. Actions send one after every tap.
+
+OCR is almost all of a read. Text detection runs on every read, at the frame's own size (about 0.3 s). Recognition only runs on crops not seen before, cached by the crop's exact pixels (5000 entries). The game redraws labels pixel for pixel, so a known screen reads in about 0.5 s. A new screen takes 1.5–4 s, depending on how busy the CPU is. The game and other apps on the box leave it little.
+
+The Iris Xe was tried for OCR through OpenVINO and was slower (5 s or more). The recognition model takes variable input widths, and the GPU recompiles for each new shape. Each read becomes one `scene` message on the bus: `{"ts", "size", "ms", "elements": [...]}`.
+
+Every element has a `kind`, a `box` normalised to the frame (x, y, w, h) and usually `text`. The kinds come from generic cues, never per-screen templates:
+
+| Kind | Found by |
+|---|---|
+| `text` | OCR. PP-OCRv5 mobile through RapidOCR on OpenVINO (CPU), Chinese model, which reads the game's Japanese well |
+| `timer` | text that looks like `3:11:26` |
+| `button` | the flat-filled shape around a text line, or a closed outline around it (white pills on white cards). `state` is `primary` (bright saturated face), `dim` (a used-up primary, or grey) or `secondary` |
+| `icon` | a round shape (Hough circle) right above a short label, or a match against `refs/` (home, back) |
+| `badge` | a small saturated red disc. The nearest button, icon or text within 30 px gets `badge: true` |
+| `dialog` | a wide flat white panel right under a saturated header band. `text` is the header title |
+
+Two text lines on one button merge, e.g. "× 閉じる". OCR confuses a few kanji (费 for 費, 爱 for 愛). `scene.py` normalises those before matching.
+
+`tools/agent/recognise.py [shots…|live]` prints the elements and writes boxed copies to `data/shots/boxed/`. `tools/agent/gk.py` grabs shots, taps by pixel and cuts new `refs/` icons. Shots live in `data/shots/`.
+
+### Actions
+
+There is no autonomous agent yet. `gk-actions` runs named procedures when the console asks:
+
+| Id | Does |
+|---|---|
+| `daily` | the four below in turn |
+| `fee` | collects 活動費 unless it reads 0% (the game ignores the tap then), and reports the amount |
+| `presents`, `missions`, `work` | opens the screen from home, claims everything, goes home |
+| `home` | closes dialogs and taps home or back until the home screen shows |
+
+A procedure acts only on recognised elements. After each tap it asks perception for a read and waits for a scene taken at least 0.6 s after the tap. A step that does not see what it expects within 12 s fails the run with what it saw.
+
+- **Claiming** taps primary buttons whose text is a claim word (`一括受取` first, then `受取`, `受け取る`), each at most once per tab. Then it taps tabs with a badge. It closes result dialogs in between.
+- **Dialogs** close with `閉じる`, or `OK` when there is no `キャンセル`. Any other dialog fails the run.
+- **Going home** taps the `home` icon, else `back`. A scene with nothing readable is a transition or the home screen with its UI hidden. After one wait, it taps empty space near the top to bring the UI back.
+- A run needs the game running. It refuses to start otherwise. It fails at once if the game stops or restarts (new pid) mid-run. The gateway forwards the game host's `status` to `gk-actions` for this, and sends the last one when it connects.
+- Claim words act as the allowlist. Buttons like 中止 or 短縮 on the お仕事 screen are never tapped. Purchase and gacha guards are not built yet.
+
+Bus messages from `gk-actions`, all forwarded to browsers and cached by the gateway for new consoles:
+
+- `actions` is `{procedures: [{id, label, hint}]}`. `hint` is a status read off the last home screen, such as `12%` for the fee or the お仕事 timer.
+- `action-run` is `{id, proc, label, state, started, steps: [{ts, text, kind}], point?}` on every step. `state` is `running`, `done`, `failed` or `cancelled`. `point` is the next tap, while running.
+- Its taps are `input` with `source: "action"`.
+
+`tools/agent/run.py <id>` runs a procedure through the gateway and prints its steps.
+
+### Console
+
+The Live view's bottom panel has tabs. **Audit log** lists game state changes, every input with its source, and every action tap, result and failure. **Actions** lists the procedures with their hints and Run buttons, and the current or last run's steps with Cancel. **Scene** lists the latest scene's elements. Hovering a row picks out its box on the game. The **Overlay** toggle draws every element over the live picture, and a ring marks a running action's next tap. The overlay never takes the pointer, so taps still reach the game.
+
+## Streaming
+
+ffmpeg `x11grab` feeds the VAAPI encoder (`h264_vaapi` High, `hevc_vaapi` or `vp9_vaapi`; no B-frames, GOP = 4 s).
+
+### One stream per viewer
+
+Every `/ws/media` socket gets its own encoder, so a slow viewer never lowers anyone else's picture. One encode costs a few percent of a CPU core.
+
+- The gateway numbers each socket and sends the game host `stream-open` with that id and the settings from `?s=`.
+- A `{"settings"}` message becomes `stream-settings`. Closing the socket sends `stream-close`.
+- Settings are `codec` (`h264`/`hevc`/`vp9`/`jpeg`), `fps`, `scale`, `bitrateKbps`, `jpegQuality` and `auto`.
+- Each browser keeps its own settings in localStorage under `gk.stream`. The Stream panel edits only this browser's stream.
+- The game host closes every stream when the bus connects. The gateway then reopens one for each connected viewer.
+- Stream id 0 is the game host's own snapshot stream behind `/api/frame.jpg`.
+- `status.capture.streams` lists every open stream with its settings, effective settings, size, fps and kbps. The Inspector shows the viewer count and its own stream.
+
+Idle viewers are disconnected. The gateway closes a socket with code 4000 after 20 s without acks. The browser pauses itself after 60 s hidden or 15 min without input. A paused view shows a Reconnect button.
+
+### Congestion
+
+**Congestion comes from acks, not socket backpressure.** `tailscale serve` (the HTTPS URL) accepts data at loopback speed and buffers it. So the gateway never sees a slow link through it. Before acks, a 500 kbps viewer of a 1 Mbps stream fell behind by about 0.5 s every second.
+
+The browser acks every frame. The gateway tracks the lag, which is how long the oldest unacked frame has been in flight.
+
+- Over 0.5 s, it drops delta frames and waits for a keyframe.
+- Keyframes are held back until the lag is under 1.5 s.
+
+Every second the gateway sends the game host a `congestion` report per stream. It carries `id`, `drops`, `lagMs` (the worst lag in that second) and `goodputKbps` (bytes acked in that second).
+
+### Adaptation
+
+With `auto` on, each stream adapts to its own reports. It keeps frame rate and latency first and gives up picture quality to do it.
+
+- New streams start at 1000 kbps or the setting, whichever is lower. They probe upward ×1.5 every 8 s until the link first pushes back.
+- Only lag counts as pressure. Lag over 300 ms steps down, at most every 3 s.
+- A step down sets the bitrate to 80% of the measured goodput, and never above 90% of the current bitrate. Without a goodput figure it takes ×0.7.
+- At the 150 kbps floor, the picture shrinks to 75%, then 50% of the set size. Then the bitrate may fall to 80 kbps.
+- After 10 s without pressure, it steps back up in reverse order. Bitrate rises ×1.3 per step up to the setting.
+- JPEG steps its quality instead of the bitrate, then shrinks the picture the same way.
+- Every change restarts the encoder, so the viewer gets a keyframe straight away.
+
+Drops do not count as pressure. The gateway drops frames only once lag is high. The frames it skips while waiting for a keyframe are a consequence. Counting them made the bitrate fall step after step with no lag at all.
+
+Measured with `slow_viewer.py` behind the HTTPS proxy, on the home screen:
+
+| Link | Result |
+|---|---|
+| 400 kbps | settles near 200–240 kbps at full size. 30 fps, frame age mostly under 350 ms |
+| 150 kbps | settles at 80–104 kbps and 50% size. 30 fps, frame age under 400 ms after the first 15 s |
+| unthrottled, next to the 150 kbps viewer | 30 fps, 1–10 ms frame age. Probes up to the 2500 kbps setting in 16 s |
+
+A link slower than the 1000 kbps start buffers a few seconds during the first 10–15 s. The Inspector's Adapted row shows the effective bitrate and any shrunk size.
+
+### Decoding
+
+In the browser, the WebCodecs renderer counts frames inside the decoder. Over 6 frames, it drops the decoder and restarts from the next keyframe. VP9 asks for software decoding (`hardwareAcceleration: "prefer-software"`). The Advanced panel shows the backlog and reset count. The HUD's ms figure is capture to drawn on screen (arrival time on the MSE path).
+
+Browsers decode with WebCodecs in a secure context (https or localhost). Otherwise they use MSE through jmuxer. jmuxer only creates its SourceBuffer if the MediaSource is already open at the first frame. So the client holds frames from the last keyframe until `onReady`.
+
+On screens below 1024 px wide, the Inspector moves into a sheet opened from the header's sliders button.
+
+## Latency
+
+Each choice below removes a measured delay. Keep them when changing the pipeline.
+
+| Stage | Choice | Measured effect |
+|---|---|---|
+| Encoder | `-async_depth 1 -low_power 1` (VDENC) | capture→packet 46 ms → 3–13 ms median |
+| Framing | ffmpeg writes FLV for H.264 and HEVC (enhanced FLV `hvc1` tags), and IVF for VP9. The game host reads each length-prefixed frame. H.264/HEVC are rewritten to Annex B, with parameter sets on every keyframe | Each frame leaves as soon as it is encoded. Raw Annex B split at AUD held every frame until the next one began (+1 frame) |
+| Websockets | `compression=None` on the bus and `ws_per_message_deflate=False` in uvicorn | No CPU spent deflating H.264 that cannot shrink |
+| Input | The bus loop puts input on a queue drained by one `xtest` thread. Control messages run as their own tasks | rpc→X pointer moved: median 5.3 → 0.8 ms, p90 16.8 → 1.1 ms |
+| MSE | jmuxer `flushingTime: 0`. A 100 ms loop sets `playbackRate` to 1.15 or 1.5 when behind, and jumps when over 0.5 s behind | Playback sits about one frame (30–55 ms) behind the newest data |
+| Browser | Use the HTTPS URL (`tailscale serve`, see [setup.md](setup.md) §6) so WebCodecs is used | Frames are drawn on decode, without a video element buffer |
+
+Hardware codecs on the Iris Xe (RPL-U, iHD driver, from `vainfo`):
+
+- Encode: H.264, HEVC (8/10-bit, also 4:4:4 and screen-content coding), VP9 (low-power mode only) and MPEG-2.
+- Decode only: AV1. `av1_vaapi` exists in ffmpeg but produces no packets.
+- No hardware JPEG encode. JPEG mode uses ffmpeg's CPU `mjpeg`.
+- Capture→packet median with `-async_depth 1 -low_power 1` on the game window: H.264 6.7 ms, HEVC 7.5 ms, VP9 10.6 ms.
+
+Picture quality at 1 Mbps on an animated screen (the gacha page), full 540×960, scored against a lossless capture. Run `tools/latency/quality.sh [kbps] [seconds]` to repeat it:
+
+| Codec | VMAF | SSIM |
+|---|---|---|
+| H.264 Constrained Baseline (the old setting) | 56.2 | 0.855 |
+| H.264 High, no B-frames (the H.264 setting now) | 63.9 | 0.873 |
+| HEVC Main | 67.3 | 0.885 |
+| VP9 profile 0 | 75.0 | 0.882 |
+
+Encoding at 75% or 50% size and upscaling scored lower than full size for every codec at 1 Mbps.
+
+Codec choice is per viewer, in the Stream panel:
+
+- **H.264** is the default. Every browser decodes it, over WebCodecs or, on plain http, MSE through jmuxer.
+- **VP9** gives the best picture on a slow link (tailnet over Wi-Fi manages about 1 Mbps). It needs WebCodecs, so open the HTTPS URL.
+- **HEVC** needs WebCodecs and a browser with HEVC decoding: Safari, or Chrome/Edge on a device with hardware HEVC decode. Linux Chromium without it reports "HEVC unsupported here".
+- The Stream panel greys out codecs this browser cannot decode (`VideoDecoder.isConfigSupported`). A stored setting the browser cannot decode shows "VP9 needs HTTPS" or "HEVC unsupported here" over the live view.
+- The client derives the WebCodecs codec string from the stream: `avc1.PPCCLL` from the H.264 SPS, `hev1.…` from the HEVC SPS profile_tier_level, and a fixed `vp09.00.31.08`.
+
+Capture runs at 30 fps by default. At 60 fps a new game frame waits half as long to be grabbed (about 8 ms instead of 16 ms on average). That costs about 0.3 instead of 0.2 CPU cores and twice the bytes. Change it in the Stream panel.
+
+The measurement scripts are in `tools/latency/`. `slow_viewer.py <kbps> <seconds> ack|noack <tailscale-ip>` plays a viewer on a slow link behind the HTTPS proxy and prints frame age. `encoder.py` reports capture→packet latency. `input.py` reports rpc→X pointer latency. `distinct.sh [seconds]` counts distinct game frames straight from the display. Extra encoder flags go after `encoder.py`, e.g. `encoder.py -async_depth 1 -low_power 1`.

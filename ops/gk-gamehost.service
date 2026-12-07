@@ -1,0 +1,16 @@
+[Unit]
+Description=学マス game host (game supervisor, capture, input)
+Requires=gk-display.service
+After=gk-gateway.service gk-display.service
+
+[Service]
+WorkingDirectory=%h/.t3/projects/gakumas/server
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.t3/projects/gakumas/server/.venv/bin/gk-gamehost
+Restart=on-failure
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=20
+
+[Install]
+WantedBy=default.target

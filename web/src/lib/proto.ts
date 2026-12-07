@@ -1,0 +1,219 @@
+import { z } from "zod";
+
+// Mirrors server/gk/proto.py.
+
+export type Envelope<T = unknown> = {
+  topic: string;
+  seq: number;
+  ts: number;
+  payload: T;
+};
+
+export type GameState = "stopped" | "launching" | "running" | "exited" | "failed";
+
+export type Region = { x: number; y: number; w: number; h: number; full: boolean };
+
+export type Codec = "h264" | "hevc" | "vp9" | "jpeg";
+
+export const CODEC_LABEL: Record<Codec, string> = { h264: "H.264", hevc: "HEVC", vp9: "VP9", jpeg: "JPEG" };
+
+export type StreamSettings = {
+  codec: Codec;
+  fps: number;
+  scale: number;
+  bitrateKbps: number;
+  jpegQuality: number;
+  auto: boolean;
+};
+
+/** One viewer's encoder, as the game host runs it. */
+export type StreamStatus = {
+  settings: StreamSettings;
+  effective: { bitrateKbps: number; jpegQuality: number; scale: number };
+  size: [number, number];
+  fps: number;
+  kbps: number;
+};
+
+export const DEFAULT_STREAM: StreamSettings = {
+  codec: "h264",
+  fps: 30,
+  scale: 1,
+  bitrateKbps: 2500,
+  jpegQuality: 5,
+  auto: true,
+};
+
+export type HostStatus = {
+  game: {
+    state: GameState;
+    pid: number | null;
+    uptime: number | null;
+    lastExit: string | null;
+    restarts: number;
+    autorestart: boolean;
+  };
+  display: { name: string; alive: boolean };
+  capture: {
+    region: Region | null;
+    streams: Record<string, StreamStatus>;
+  };
+};
+
+export type InputEvent =
+  | { kind: "down" | "move" | "up" | "tap"; x: number; y: number }
+  | { kind: "wheel"; dy: number }
+  | { kind: "key"; key: string };
+
+export type ControlAction =
+  | { action: "start"; update?: boolean }
+  | { action: "stop" }
+  | { action: "restart" }
+  | { action: "autorestart"; value: boolean };
+
+export const KIND_JPEG = 1;
+export const KIND_H264 = 2;
+export const KIND_VP9 = 3;
+export const KIND_HEVC = 4;
+export const FLAG_KEY = 1;
+export const MEDIA_HEADER_BYTES = 14;
+
+export type MediaHeader = { kind: number; key: boolean; width: number; height: number; ts: number };
+
+export function parseMediaHeader(buf: ArrayBuffer): MediaHeader {
+  const v = new DataView(buf);
+  return {
+    kind: v.getUint8(0),
+    key: (v.getUint8(1) & FLAG_KEY) !== 0,
+    width: v.getUint16(2, true),
+    height: v.getUint16(4, true),
+    ts: v.getFloat64(6, true),
+  };
+}
+
+export type BusInput = InputEvent & { source?: "human" | "action" };
+
+/** Messages the gateway sends on /ws/rpc. */
+export type InMessage =
+  | { topic: "scene"; ts: number; payload: Scene }
+  | { topic: "actions"; ts: number; payload: { procedures: Procedure[] } }
+  | { topic: "action-run"; ts: number; payload: ActionRun }
+  | { topic: "hello"; ts: number; payload: { serverTime: number } }
+  | { topic: "status"; ts: number; payload: HostStatus }
+  | { topic: "layers"; ts: number; payload: Record<string, boolean> }
+  | { topic: "pong"; ts: number; payload: { t: number; serverTime: number } }
+  | { topic: "input"; ts: number; payload: BusInput }
+  | { topic: "error"; ts: number; payload: { message: string } }
+  | { topic: "open-url"; ts: number; payload: { url: string } };
+
+const num = z.number();
+const point = z.object({ x: num, y: num });
+const busInput = z
+  .discriminatedUnion("kind", [
+    point.extend({ kind: z.enum(["down", "move", "up", "tap"]) }),
+    z.object({ kind: z.literal("wheel"), dy: num }),
+    z.object({ kind: z.literal("key"), key: z.string() }),
+  ])
+  .and(z.object({ source: z.enum(["human", "action"]).optional() }));
+
+const hostStatus = z.object({
+  game: z.object({
+    state: z.enum(["stopped", "launching", "running", "exited", "failed"]),
+    pid: num.nullable(),
+    uptime: num.nullable(),
+    lastExit: z.string().nullable(),
+    restarts: num,
+    autorestart: z.boolean(),
+  }),
+  display: z.object({ name: z.string(), alive: z.boolean() }),
+  capture: z.object({
+    region: z.object({ x: num, y: num, w: num, h: num, full: z.boolean() }).nullable(),
+    streams: z.record(
+      z.string(),
+      z.object({
+        settings: z.object({
+          codec: z.enum(["h264", "hevc", "vp9", "jpeg"]),
+          fps: num,
+          scale: num,
+          bitrateKbps: num,
+          jpegQuality: num,
+          auto: z.boolean(),
+        }),
+        effective: z.object({ bitrateKbps: num, jpegQuality: num, scale: num }),
+        size: z.tuple([num, num]),
+        fps: num,
+        kbps: num,
+      }),
+    ),
+  }),
+});
+
+const sceneElement = z.object({
+  kind: z.enum(["text", "timer", "button", "icon", "badge", "dialog"]),
+  /** x, y, w, h normalised to the game frame (0..1). */
+  box: z.tuple([num, num, num, num]),
+  text: z.string().default(""),
+  score: num.default(1),
+  fill: z.tuple([num, num, num]).optional(),
+  state: z.enum(["primary", "secondary", "dim"]).optional(),
+  badge: z.boolean().default(false),
+});
+export type SceneElement = z.infer<typeof sceneElement>;
+export type ElementKind = SceneElement["kind"];
+
+const scene = z.object({ ts: num, size: z.tuple([num, num]), ms: num, elements: z.array(sceneElement) });
+/** What perception recognised on one settled frame. */
+export type Scene = z.infer<typeof scene>;
+
+const procedure = z.object({ id: z.string(), label: z.string(), hint: z.string().nullish() });
+/** A procedure gk-actions can run; `hint` is its status as the home screen last showed it. */
+export type Procedure = z.infer<typeof procedure>;
+
+const actionRun = z.object({
+  id: num,
+  proc: z.string(),
+  label: z.string(),
+  state: z.enum(["running", "done", "failed", "cancelled"]),
+  started: num,
+  steps: z.array(z.object({ ts: num, text: z.string(), kind: z.enum(["info", "tap", "done", "error"]) })),
+  point: z.tuple([num, num]).optional(),
+});
+/** Progress of one procedure run: its steps so far and, while running, where it is about to tap. */
+export type ActionRun = z.infer<typeof actionRun>;
+
+const inMessage = z.discriminatedUnion("topic", [
+  z.object({ topic: z.literal("actions"), ts: num, payload: z.object({ procedures: z.array(procedure) }) }),
+  z.object({ topic: z.literal("action-run"), ts: num, payload: actionRun }),
+  z.object({ topic: z.literal("scene"), ts: num, payload: scene }),
+  z.object({ topic: z.literal("hello"), ts: num, payload: z.object({ serverTime: num }) }),
+  z.object({ topic: z.literal("status"), ts: num, payload: hostStatus }),
+  z.object({ topic: z.literal("layers"), ts: num, payload: z.record(z.string(), z.boolean()) }),
+  z.object({ topic: z.literal("pong"), ts: num, payload: z.object({ t: num, serverTime: num }) }),
+  z.object({ topic: z.literal("input"), ts: num, payload: busInput }),
+  z.object({ topic: z.literal("error"), ts: num, payload: z.object({ message: z.string() }) }),
+  z.object({ topic: z.literal("open-url"), ts: num, payload: z.object({ url: z.string() }) }),
+]);
+
+/** Parses one /ws/rpc text frame. Unknown topics and malformed frames return null. */
+export function parseInMessage(text: string): InMessage | null {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const r = inMessage.safeParse(raw);
+  return r.success ? r.data : null;
+}
+
+const mediaHello = z.object({ stream: z.number() });
+
+/** The stream id the gateway assigns on /ws/media, or null for any other text frame. */
+export function parseMediaHello(text: string): number | null {
+  try {
+    const r = mediaHello.safeParse(JSON.parse(text));
+    return r.success ? r.data.stream : null;
+  } catch {
+    return null;
+  }
+}

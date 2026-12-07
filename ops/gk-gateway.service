@@ -1,0 +1,11 @@
+[Unit]
+Description=学マス gateway (hub + web UI on :7000)
+
+[Service]
+WorkingDirectory=%h/.t3/projects/gakumas/server
+ExecStart=%h/.t3/projects/gakumas/server/.venv/bin/gk-gateway
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

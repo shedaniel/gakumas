@@ -1,0 +1,356 @@
+"""The recogniser: turns one game frame into the things on it a player could read or tap.
+
+Everything is found from generic cues, not per-screen templates:
+- text lines come from OCR (PP-OCRv5 through RapidOCR on OpenVINO);
+- a button is the flat-filled shape around a text line (a pill or a panel);
+- an icon button is a round shape directly above a short label;
+- a badge is a small saturated red disc;
+- a dialog is a wide flat panel under a coloured header band.
+"""
+from __future__ import annotations
+
+import hashlib
+import re
+from collections import OrderedDict
+from dataclasses import asdict, dataclass, field
+from functools import cached_property
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+Box = tuple[int, int, int, int]  # x, y, w, h in frame pixels
+
+TIMER = re.compile(r"^\d{1,2}:\d{2}(:\d{2})?$")
+
+
+@dataclass
+class Element:
+    kind: str  # text | button | icon | badge | dialog
+    box: Box
+    text: str = ""
+    score: float = 1.0
+    fill: tuple[int, int, int] | None = None  # RGB of a button's face
+    state: str = ""  # button: primary | secondary | dim
+    badge: bool = False
+    children: list[int] = field(default_factory=list)
+
+    def as_dict(self, size: tuple[int, int]) -> dict:
+        """With the box normalised to the frame (0..1), as it goes on the wire."""
+        w, h = size
+        d = asdict(self)
+        x, y, bw, bh = self.box
+        d["box"] = [round(x / w, 4), round(y / h, 4), round(bw / w, 4), round(bh / h, 4)]
+        return {k: v for k, v in d.items() if v not in ("", None, [], False)}
+
+
+def _inside(inner: Box, outer: Box, slack: int = 2) -> bool:
+    x, y, w, h = inner
+    X, Y, W, H = outer
+    return x >= X - slack and y >= Y - slack and x + w <= X + W + slack and y + h <= Y + H + slack
+
+
+def _overlap(a: Box, b: Box) -> float:
+    ax, ay, aw, ah = a
+    bx, by, bw, bh = b
+    ix = max(0, min(ax + aw, bx + bw) - max(ax, bx))
+    iy = max(0, min(ay + ah, by + bh) - max(ay, by))
+    return ix * iy / max(1, min(aw * ah, bw * bh))
+
+
+class Ocr:
+    """PP-OCRv5 mobile: reads the game's Japanese, digits and Latin.
+
+    Detection runs on every frame (about 0.3 s). Recognition, the expensive part, runs only on text
+    crops it has not seen: the game redraws the same labels pixel for pixel, so a return to a known
+    screen or a ticking timer costs a few crops instead of the whole screen."""
+
+    CACHE_SIZE = 5000
+    MIN_SCORE = 0.5
+
+    def __init__(self):
+        from rapidocr import EngineType, ModelType, OCRVersion, RapidOCR
+
+        common = {"engine_type": EngineType.OPENVINO, "ocr_version": OCRVersion.PPOCRV5, "model_type": ModelType.MOBILE}
+        params = {"Global.log_level": "error", "Global.use_cls": False, "Rec.lang_type": "ch",
+                  # The frame is already 540x960: detect at that size instead of upscaling it.
+                  "Det.limit_type": "max", "Det.limit_side_len": 960, "Rec.rec_batch_num": 16}
+        for stage in ("Det", "Rec"):
+            params.update({f"{stage}.{k}": v for k, v in common.items()})
+        self.engine = RapidOCR(params=params)
+        self.cache: OrderedDict[bytes, tuple[str, float]] = OrderedDict()
+        self.last_misses = 0
+
+    @staticmethod
+    def _key(crop: np.ndarray) -> bytes:
+        h, w = crop.shape[:2]
+        return hashlib.blake2b(crop.tobytes(), digest_size=16, person=f"{w}x{h}".encode()[:16]).digest()
+
+    def __call__(self, bgr: np.ndarray) -> list[Element]:
+        from rapidocr.ch_ppocr_rec import TextRecInput
+
+        det = self.engine._load_det_model()(bgr)
+        if det.boxes is None:
+            return []
+        crops = self.engine.crop_text_regions(bgr, det.boxes)
+        keys = [self._key(c) for c in crops]
+        misses = [i for i, k in enumerate(keys) if k not in self.cache]
+        self.last_misses = len(misses)
+        if misses:
+            rec = self.engine._load_rec_model()(TextRecInput(img=[crops[i] for i in misses]))
+            for i, text, score in zip(misses, rec.txts, rec.scores):
+                self.cache[keys[i]] = (text, float(score))
+            while len(self.cache) > self.CACHE_SIZE:
+                self.cache.popitem(last=False)
+        out = []
+        for quad, key in zip(det.boxes, keys):
+            self.cache.move_to_end(key)
+            text, score = self.cache[key]
+            if score < self.MIN_SCORE or not text.strip():
+                continue
+            xs, ys = quad[:, 0], quad[:, 1]
+            x0, y0, x1, y1 = int(xs.min()), int(ys.min()), int(np.ceil(xs.max())), int(np.ceil(ys.max()))
+            out.append(Element("text", (x0, y0, x1 - x0, y1 - y0), text.strip(), round(score, 3)))
+        return out
+
+
+class Frame:
+    """One frame and the cheap image measures the recogniser shares."""
+
+    def __init__(self, bgr: np.ndarray):
+        self.bgr = bgr
+        self.h, self.w = bgr.shape[:2]
+
+    @cached_property
+    def smooth(self) -> np.ndarray:
+        return cv2.bilateralFilter(self.bgr, 5, 20, 5)
+
+    @cached_property
+    def half(self) -> np.ndarray:
+        return cv2.resize(self.bgr, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
+
+    @cached_property
+    def hsv(self) -> np.ndarray:
+        return cv2.cvtColor(self.bgr, cv2.COLOR_BGR2HSV)
+
+    @cached_property
+    def outlines(self) -> list[Box]:
+        """Bounding boxes of closed outlines: catches white pills on white cards, where flat fill leaks."""
+        gray = cv2.cvtColor(self.smooth, cv2.COLOR_BGR2GRAY)
+        edges = cv2.dilate(cv2.Canny(gray, 18, 50), np.ones((2, 2), np.uint8))
+        contours, _ = cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+        out = []
+        for c in contours:
+            x, y, w, h = cv2.boundingRect(c)
+            if w >= 24 and h >= 18 and w * h < 0.12 * self.w * self.h and cv2.contourArea(c) > 0.6 * w * h:
+                out.append((x, y, w, h))
+        return out
+
+    def flat_region(self, seed: tuple[int, int], tol: int = 10) -> tuple[Box, float] | None:
+        """The flat-coloured area around `seed`: its bounding box and how much of that box it fills."""
+        x, y = seed
+        if not (0 <= x < self.w and 0 <= y < self.h):
+            return None
+        mask = np.zeros((self.h + 2, self.w + 2), np.uint8)
+        flags = 4 | cv2.FLOODFILL_MASK_ONLY | (255 << 8)
+        area, _, _, rect = cv2.floodFill(self.smooth, mask, (x, y), 0, (tol,) * 3, (tol,) * 3, flags)
+        if rect[2] * rect[3] == 0:
+            return None
+        return tuple(int(v) for v in rect), area / (rect[2] * rect[3])
+
+
+def _button_sized(t: Box, rect: Box, f: Frame) -> bool:
+    x, y, w, h = t
+    rx, ry, rw, rh = rect
+    return _inside(t, rect, slack=1) and rw * rh <= 0.12 * f.w * f.h and rh <= 4 * h + 30 and rw >= w + 8
+
+
+def find_button(f: Frame, t: Element) -> Element | None:
+    """The flat shape or closed outline a text line sits on, if it is button-sized."""
+    x, y, w, h = t.box
+    seeds = [(x - 4, y + h // 2), (x + w + 3, y + h // 2), (x + w // 2, y - 3), (x + w // 2, y + h + 3)]
+    best = None
+    for s in seeds:
+        found = f.flat_region(s)
+        if not found:
+            continue
+        rect, fill = found
+        if fill < 0.55 or not _button_sized(t.box, rect, f):
+            continue
+        if best is None or rect[2] * rect[3] < best[2] * best[3]:
+            best = rect
+    if best is None:
+        fits = [r for r in f.outlines if _button_sized(t.box, r, f) and r[1] + r[3] > y + h + 3 and r[1] < y - 3]
+        best = min(fits, key=lambda r: r[2] * r[3], default=None)
+    if best is None:
+        return None
+    bx, by, bw, bh = best
+    face = f.bgr[by + bh // 2 - 2: by + bh // 2 + 2, bx + 3: bx + 8].reshape(-1, 3).mean(0)
+    b, g, r = (int(v) for v in face)
+    hsv = cv2.cvtColor(np.uint8([[[b, g, r]]]), cv2.COLOR_BGR2HSV)[0, 0]
+    if hsv[1] > 120 and hsv[2] > 220:
+        state = "primary"
+    elif hsv[1] > 120:  # the game dims a used-up primary button rather than greying it
+        state = "dim"
+    elif hsv[2] > 200:
+        state = "secondary"
+    else:
+        state = "dim"
+    return Element("button", best, t.text, t.score, (r, g, b), state)
+
+
+def find_icon(f: Frame, t: Element) -> Element | None:
+    """A round icon directly above a short label (the home screen's side buttons)."""
+    x, y, w, h = t.box
+    if len(t.text) > 8:
+        return None
+    cx = x + w // 2
+    top = max(0, y - 80)
+    roi = cv2.cvtColor(f.bgr[top:y, max(0, cx - 45): cx + 45], cv2.COLOR_BGR2GRAY)
+    if roi.size == 0:
+        return None
+    circles = cv2.HoughCircles(cv2.medianBlur(roi, 5), cv2.HOUGH_GRADIENT, 1.2, 40,
+                               param1=80, param2=28, minRadius=18, maxRadius=36)
+    if circles is None:
+        return None
+    ox = max(0, cx - 45)
+    c = min(circles[0], key=lambda c: abs(c[0] + ox - cx))
+    ccx, ccy, r = int(c[0] + ox), int(c[1] + top), int(c[2])
+    if abs(ccx - cx) > 15 or ccy + r < y - 25:
+        return None
+    x0, y0 = min(x, ccx - r), ccy - r
+    x1, y1 = max(x + w, ccx + r), y + h
+    return Element("icon", (x0, y0, x1 - x0, y1 - y0), t.text, t.score)
+
+
+def find_badges(f: Frame) -> list[Element]:
+    """Small saturated red discs: the notification dots and counters."""
+    hsv = f.hsv
+    red = (((hsv[..., 0] < 6) | (hsv[..., 0] > 172)) & (hsv[..., 1] > 150) & (hsv[..., 2] > 170)).astype(np.uint8)
+    n, _, stats, _ = cv2.connectedComponentsWithStats(red, connectivity=8)
+    out = []
+    for i in range(1, n):
+        x, y, w, h, area = (int(v) for v in stats[i])
+        if not (8 <= w <= 30 and 8 <= h <= 30 and 0.7 < w / h < 1.4):
+            continue
+        if area < 0.5 * w * h:  # a disc fills ~0.78 of its box; a counter digit cuts into it
+            continue
+        out.append(Element("badge", (x, y, w, h)))
+    return out
+
+
+def find_dialog(f: Frame, texts: list[Element]) -> Element | None:
+    """A wide white panel directly under a saturated header band, spanning most of the width."""
+    hsv = f.hsv
+    sat = (hsv[..., 1] > 110) & (hsv[..., 2] > 180)
+    rows = sat[:, int(f.w * 0.1): int(f.w * 0.6)].mean(1) > 0.7  # the band fades out to the right, and its title cuts into it
+    y = 0
+    while y < f.h:
+        if not rows[y]:
+            y += 1
+            continue
+        y0 = y
+        while y < f.h and rows[y]:
+            y += 1
+        band = y - y0
+        if 30 <= band <= 80:
+            found = f.flat_region((f.w // 2, min(f.h - 1, y + 12)), tol=6)
+            if found:
+                (px, py, pw, ph), fill = found
+                bright = f.bgr[py + 2: py + 6, f.w // 2].mean() > 225
+                if pw > 0.8 * f.w and ph > 60 and bright:
+                    title = next((t.text for t in texts if _inside(t.box, (0, y0, f.w, band))), "")
+                    return Element("dialog", (px, y0, pw, py + ph - y0), title)
+    return None
+
+
+REFS = Path(__file__).with_name("refs")
+
+
+class KnownIcons:
+    """Icon-only controls OCR cannot name (home, back), found by template match against refs/<name>.png."""
+
+    THRESHOLD = 0.8
+
+    def __init__(self, refs: Path = REFS):
+        self.refs = {p.stem: cv2.imread(str(p)) for p in sorted(refs.glob("*.png"))}
+        # Matched at half size: a quarter of the work, and these icons stay distinct.
+        self.small = {k: cv2.resize(v, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA) for k, v in self.refs.items()}
+
+    def __call__(self, f: Frame) -> list[Element]:
+        out = []
+        small = f.half
+        for name, ref in self.refs.items():
+            r = cv2.matchTemplate(small, self.small[name], cv2.TM_CCOEFF_NORMED)
+            _, score, _, (x, y) = cv2.minMaxLoc(r)
+            if score >= self.THRESHOLD:
+                h, w = ref.shape[:2]
+                out.append(Element("icon", (x * 2, y * 2, w, h), name, round(float(score), 3)))
+        return out
+
+
+def _nearest(box: Box, cands: list[Element], reach: int) -> Element | None:
+    """The element whose box is closest to `box`'s centre, within `reach` pixels."""
+    cx, cy = box[0] + box[2] / 2, box[1] + box[3] / 2
+
+    def gap(e: Element) -> float:
+        x, y, w, h = e.box
+        return float(np.hypot(max(x - cx, 0, cx - x - w), max(y - cy, 0, cy - y - h)))
+
+    best = min(cands, key=gap, default=None)
+    return best if best and gap(best) <= reach else None
+
+
+class Recogniser:
+    def __init__(self):
+        self.ocr = Ocr()
+        self.icons = KnownIcons()
+
+    def __call__(self, bgr: np.ndarray) -> list[Element]:
+        f = Frame(bgr)
+        texts = self.ocr(bgr)
+        out: list[Element] = []
+        used: set[int] = set()
+        for i, t in enumerate(texts):
+            el = find_button(f, t) or find_icon(f, t)
+            if el is None:
+                continue
+            used.add(i)
+            same = next((o for o in out if o.kind == el.kind and _overlap(el.box, o.box) > 0.8), None)
+            if same:  # two text lines on one button, e.g. an "×" glyph and its label
+                same.text = f"{same.text} {el.text}" if same.box[0] <= el.box[0] else f"{el.text} {same.text}"
+                continue
+            out.append(el)
+        for i, t in enumerate(texts):
+            if i not in used:
+                t.kind = "timer" if TIMER.match(t.text) else "text"
+                out.append(t)
+        for icon in self.icons(f):
+            # A known icon is surer than OCR's reading of it; drop element boxes of about its size there.
+            size = icon.box[2] * icon.box[3]
+            out = [o for o in out if not (_overlap(icon.box, o.box) > 0.5 and o.box[2] * o.box[3] < 3 * size)]
+            out.append(icon)
+        badges = find_badges(f)
+        for b in badges:
+            owner = _nearest(b.box, [o for o in out if o.kind in ("button", "icon", "text")], 30)
+            if owner:
+                owner.badge = True
+        out.extend(badges)
+        if d := find_dialog(f, texts):
+            out.insert(0, d)
+        return out
+
+
+def draw(bgr: np.ndarray, elements: list[Element]) -> np.ndarray:
+    """The frame with every element boxed, for checking the recogniser by eye."""
+    colours = {"button": (255, 140, 0), "icon": (0, 200, 0), "badge": (0, 0, 255), "dialog": (255, 0, 255),
+               "timer": (0, 200, 255), "text": (160, 160, 160)}
+    img = bgr.copy()
+    for e in elements:
+        x, y, w, h = e.box
+        c = colours[e.kind]
+        cv2.rectangle(img, (x, y), (x + w, y + h), c, 2 if e.kind != "text" else 1)
+        if e.kind in ("button", "icon") and (e.state or e.badge):
+            tag = e.state[:3] + ("*" if e.badge else "")
+            cv2.putText(img, tag, (x + 2, y + h - 3), cv2.FONT_HERSHEY_SIMPLEX, 0.4, c, 1, cv2.LINE_AA)
+    return img

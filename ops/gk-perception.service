@@ -1,0 +1,15 @@
+[Unit]
+Description=学マス perception (recognises what is on screen, publishes scenes)
+After=gk-gateway.service gk-display.service
+
+[Service]
+WorkingDirectory=%h/.t3/projects/gakumas/server
+ExecStart=%h/.t3/projects/gakumas/server/.venv/bin/gk-perception
+Restart=on-failure
+RestartSec=5
+# OCR bursts use every core for about a second; the game comes first.
+Nice=10
+CPUWeight=50
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,128 @@
+"""Reading a `scene` message: finding elements by OCR-tolerant text, and what the home screen shows."""
+from __future__ import annotations
+
+import re
+import unicodedata
+from dataclasses import dataclass, field
+from difflib import SequenceMatcher
+
+OCR_FIXES = str.maketrans({"费": "費", "爱": "愛", "联": "取"})
+TIMER = re.compile(r"\d{1,2}:\d{2}(:\d{2})?")
+PERCENT = re.compile(r"(\d{1,3})\s*%")
+
+
+def norm(text: str) -> str:
+    return unicodedata.normalize("NFKC", text).translate(OCR_FIXES).replace(" ", "")
+
+
+def like(text: str, word: str) -> bool:
+    """OCR-tolerant match: `word` appears in `text`, or the two are close."""
+    t, w = norm(text), norm(word)
+    return bool(t) and (w in t or SequenceMatcher(None, t, w).ratio() >= 0.7)
+
+
+@dataclass
+class El:
+    kind: str
+    box: tuple[float, float, float, float]  # normalised x, y, w, h
+    text: str = ""
+    state: str = ""
+    badge: bool = False
+
+    @property
+    def centre(self) -> tuple[float, float]:
+        x, y, w, h = self.box
+        return x + w / 2, y + h / 2
+
+    def near(self, other: El, reach: float) -> bool:
+        (ax, ay), (bx, by) = self.centre, other.centre
+        return abs(ax - bx) <= reach and abs(ay - by) <= reach * 1.6
+
+
+@dataclass
+class View:
+    """One scene, with the questions procedures ask of it."""
+
+    elements: list[El]
+    ts: float
+
+    @classmethod
+    def parse(cls, scene: dict) -> View:
+        els = [El(e["kind"], tuple(e["box"]), e.get("text", ""), e.get("state", ""), e.get("badge", False))
+               for e in scene.get("elements", [])]
+        return cls(els, scene["ts"])
+
+    def find(self, word: str, kinds: tuple[str, ...] = ("icon", "button", "text")) -> El | None:
+        return next((e for e in self.elements if e.kind in kinds and like(e.text, word)), None)
+
+    def all(self, kind: str) -> list[El]:
+        return [e for e in self.elements if e.kind == kind]
+
+    @property
+    def dialog(self) -> El | None:
+        return next((e for e in self.elements if e.kind == "dialog"), None)
+
+    @property
+    def title(self) -> str:
+        """The screen-name pill at the top left of every sub-screen."""
+        return "".join(e.text for e in self.elements if e.kind in ("button", "text") and e.box[1] < 0.07
+                       and e.box[0] < 0.45)
+
+    @property
+    def is_home(self) -> bool:
+        return not self.dialog and bool(self.find("プロデュース")) and bool(self.find("ミッション") or self.find("プレゼント"))
+
+    @property
+    def name(self) -> str:
+        if self.dialog:
+            return f"dialog 「{self.dialog.text}」"
+        return "home" if self.is_home else f"「{self.title or '?'}」"
+
+    def badged(self, label: El) -> bool:
+        return label.badge or any(e.badge and e.near(label, 0.08) for e in self.elements)
+
+    def dialog_buttons(self) -> list[El]:
+        d = self.dialog
+        return [e for e in self.elements if d and e.kind in ("button", "icon") and e.box[1] >= d.box[1]]
+
+
+@dataclass
+class Home:
+    """What the home screen's side buttons say: badges, the 活動費 fill and the お仕事 timer."""
+
+    labels: dict[str, El] = field(default_factory=dict)
+    presents: bool = False
+    missions: bool = False
+    work_timer: str | None = None
+    work_badge: bool = False
+    fee: int | None = None
+
+    @classmethod
+    def read(cls, v: View) -> Home:
+        h = cls()
+        for word, key in (("プレゼント", "presents"), ("ミッション", "missions"), ("お仕事", "work"), ("活動費", "fee")):
+            if label := v.find(word):
+                h.labels[key] = label
+        if p := h.labels.get("presents"):
+            h.presents = v.badged(p)
+        if m := h.labels.get("missions"):
+            h.missions = v.badged(m)
+        if w := h.labels.get("work"):
+            h.work_badge = v.badged(w)
+            timer = next((e for e in v.elements if e.near(w, 0.1) and TIMER.search(e.text)), None)
+            h.work_timer = TIMER.search(timer.text).group(0) if timer else None
+        if f := h.labels.get("fee"):
+            for e in v.elements:
+                if e.near(f, 0.1) and (m := PERCENT.search(norm(e.text))):
+                    h.fee = int(m.group(1))
+        return h
+
+    def hints(self) -> dict[str, str]:
+        """One short status per procedure, for the Actions tab."""
+        out = {"presents": "waiting" if self.presents else "none",
+               "missions": "rewards" if self.missions else "none",
+               "work": "done" if self.work_badge or ("work" in self.labels and not self.work_timer)
+               else (self.work_timer or "—")}
+        if self.fee is not None:
+            out["fee"] = f"{self.fee}%"
+        return out

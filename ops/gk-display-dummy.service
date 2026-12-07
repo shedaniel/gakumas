@@ -1,0 +1,9 @@
+[Unit]
+Description=学マス virtual display, software fallback (rootless Xorg, dummy driver, :101)
+Conflicts=gk-display.service gk-compositor.service
+
+[Service]
+ExecStartPre=-/usr/bin/rm -f /tmp/.X101-lock
+ExecStart=/usr/lib/Xorg :101 -config %h/.t3/projects/gakumas/ops/xorg-dummy.conf -configdir /nonexistent -noreset -nolisten tcp -novtswitch -logfile %h/.t3/projects/gakumas/data/logs/xorg.log
+Restart=on-failure
+RestartSec=2

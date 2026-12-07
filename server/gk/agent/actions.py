@@ -1,0 +1,334 @@
+"""gk-actions: runs named procedures on request from the console, such as collecting 活動費.
+
+A procedure only acts on what perception recognised: it waits for a scene taken after its last tap,
+finds the element it needs by text or kind, and taps it. When the element does not show up in time,
+the run fails with what it saw instead.
+"""
+from __future__ import annotations
+
+import asyncio
+import itertools
+import json
+import logging
+import re
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+
+import websockets
+
+from gk.agent.scene import El, Home, View, like, norm
+from gk.config import Config
+from gk.proto import envelope
+
+log = logging.getLogger("gk.actions")
+
+CLAIM_WORDS = ("一括受取", "受取", "受け取る")
+TABS = ("デイリー", "ウィークリー", "ノーマル", "期間限定", "アイドル")
+SETTLE_AFTER_TAP = 0.6  # seconds; scenes captured earlier still show the screen before the tap
+WAIT = 12.0  # seconds a step waits for the screen it expects
+
+
+class Failed(Exception):
+    pass
+
+
+@dataclass
+class Procedure:
+    id: str
+    label: str
+    run: Callable[[Run], Awaitable[str]]
+
+
+class Run:
+    """One running procedure: waits for scenes, taps elements, and reports each step."""
+
+    ids = itertools.count(1)
+
+    def __init__(self, service: Actions, proc: Procedure):
+        self.service = service
+        self.proc = proc
+        self.id = next(self.ids)
+        self.state = "running"
+        self.steps: list[dict] = []
+        self.point: tuple[float, float] | None = None
+        self.started = time.time()
+        self.pid = service.game.get("pid")  # a different pid later means the game restarted mid-run
+        self.abort: str | None = None
+        self.tapped_at = self.started - SETTLE_AFTER_TAP  # the first scene must be read after the start
+
+    def report(self) -> dict:
+        d = {"id": self.id, "proc": self.proc.id, "label": self.proc.label, "state": self.state,
+             "started": self.started, "steps": self.steps[-40:]}
+        if self.point and self.state == "running":
+            d["point"] = list(self.point)
+        return d
+
+    async def step(self, text: str, kind: str = "info") -> None:
+        self.steps.append({"ts": time.time(), "text": text, "kind": kind})
+        log.info("run %d %s: %s", self.id, self.proc.id, text)
+        await self.service.publish_run(self)
+
+    async def scene(self, want: Callable[[View], bool] = lambda v: True, what: str = "the screen",
+                    timeout: float = WAIT) -> View:
+        """The first scene taken after the last tap that satisfies `want`."""
+        deadline = time.time() + timeout
+        await self.service.request_read()
+        while True:
+            v = self.service.view
+            if v and v.ts >= self.tapped_at + SETTLE_AFTER_TAP and want(v):
+                return v
+            left = deadline - time.time()
+            if left <= 0:
+                seen = v.name if v else "nothing"
+                raise Failed(f"waited {timeout:.0f} s for {what}, saw {seen}")
+            try:
+                await asyncio.wait_for(self.service.scene_event.wait(), min(left, 3.0))
+            except TimeoutError:
+                await self.service.request_read()
+            self.service.scene_event.clear()
+
+    async def tap(self, el: El, why: str, point: tuple[float, float] | None = None) -> None:
+        self.point = point or el.centre
+        await self.step(f"tap 「{el.text}」 · {why}", "tap")
+        await asyncio.sleep(0.3)  # let the console show the ring before the screen changes
+        self.tapped_at = time.time()
+        x, y = self.point
+        await self.service.send(envelope("input", {"kind": "tap", "x": x, "y": y, "source": "action"}))
+
+    # --- building blocks ---
+
+    async def close_dialog(self, v: View) -> bool:
+        """Close a dialog with 閉じる, or OK when there is nothing to cancel. False if there is no dialog."""
+        d = v.dialog
+        if not d:
+            return False
+        buttons = v.dialog_buttons()
+        close = next((b for b in buttons if like(b.text, "閉じる")), None)
+        if not close and not any(like(b.text, "キャンセル") for b in buttons):
+            close = next((b for b in buttons if norm(b.text).upper() == "OK"), None)
+        if not close:
+            raise Failed(f"dialog 「{d.text}」 has no 閉じる or OK")
+        await self.tap(close, f"close 「{d.text}」")
+        return True
+
+    async def home(self) -> View:
+        bare = 0
+        for _ in range(8):
+            v = await self.scene()
+            if v.is_home:
+                return v
+            if await self.close_dialog(v):
+                continue
+            if not any(e.kind != "badge" for e in v.elements):
+                # Nothing readable: mid-transition, or home with its UI hidden. Wait once, then tap
+                # empty space above the character, which brings the UI back.
+                bare += 1
+                if bare == 1:
+                    self.tapped_at = v.ts
+                    continue
+                await self.tap(El("icon", (0.45, 0.12, 0.1, 0.06), "empty space"), "show the hidden UI")
+                continue
+            target = v.find("home", ("icon",)) or v.find("back", ("icon",))
+            if not target:
+                raise Failed(f"no way home from {v.name}")
+            await self.tap(target, f"leave {v.name}")
+        raise Failed("could not reach home in 8 steps")
+
+    async def open_from_home(self, key: str, word: str, title: str) -> View:
+        v = await self.home()
+        h = Home.read(v)
+        label = h.labels.get(key)
+        if not label:
+            raise Failed(f"no 「{word}」 on home")
+        await self.tap(label, f"open {word}")
+        return await self.scene(lambda v: like(v.title, title) or bool(v.dialog), f"the {title} screen")
+
+    async def claim_all(self, where: str) -> int:
+        """Claim everything on the current sub-screen: primary claim buttons, then tabs with badges."""
+        claims = 0
+        tried: set[str] = set()
+        for _ in range(12):
+            v = await self.scene()
+            if await self.close_dialog(v):
+                continue
+            button = next((e for e in sorted(v.all("button"), key=lambda e: not like(e.text, "一括"))
+                           if e.state == "primary" and any(like(e.text, w) for w in CLAIM_WORDS)
+                           and f"b:{e.text}" not in tried), None)
+            if button:
+                tried.add(f"b:{button.text}")
+                await self.tap(button, f"claim on {where}")
+                claims += 1
+                continue
+            tab = next((b for b in v.all("badge") if f"t:{b.box[0]:.2f}" not in tried and any(
+                e.near(b, 0.12) and any(like(e.text, t) for t in TABS) for e in v.elements)), None)
+            if tab:
+                tried.add(f"t:{tab.box[0]:.2f}")
+                bx, by = tab.centre
+                # The dot sits on the tab's top-right corner: tap just below and left of it.
+                await self.tap(El("badge", tab.box, "tab"), "tab with a badge", (bx - 0.02, by + 0.015))
+                tried = {t for t in tried if t.startswith("t:")}  # a new tab has its own claim button
+                continue
+            break
+        return claims
+
+
+# --- procedures ---
+
+async def go_home(r: Run) -> str:
+    await r.home()
+    return "home"
+
+
+async def collect_fee(r: Run) -> str:
+    if Home.read(await r.home()).fee == 0:
+        return "活動費 is empty"  # the game ignores the tap at 0%
+    v = await r.open_from_home("fee", "活動費", "活動費")
+    d = v.dialog
+    if not d or not like(d.text, "活動費"):
+        raise Failed(f"expected the 活動費 dialog, saw {v.name}")
+    amount = None
+    if unit := v.find("マニー", ("text", "button")):
+        # OCR often splits "419 マニー" into two lines: take the number just left of the unit.
+        same_row = [e for e in v.elements if abs(e.centre[1] - unit.centre[1]) < 0.02 and e.box[0] < unit.box[0]]
+        digits = [m.group(0) for e in sorted(same_row, key=lambda e: -e.box[0])
+                  if (m := re.fullmatch(r"[\d,]+", norm(e.text)))]
+        inline = re.search(r"([\d,]+)マニー", norm(unit.text))
+        amount = inline.group(1) if inline else (digits[0] if digits else None)
+    await r.close_dialog(v)
+    await r.home()
+    return f"collected {amount} マニー" if amount else "collected"
+
+
+async def claim_missions(r: Run) -> str:
+    await r.open_from_home("missions", "ミッション", "ミッション")
+    n = await r.claim_all("ミッション")
+    await r.home()
+    return f"{n} claim taps" if n else "nothing to claim"
+
+
+async def claim_presents(r: Run) -> str:
+    await r.open_from_home("presents", "プレゼント", "プレゼント")
+    n = await r.claim_all("プレゼント")
+    await r.home()
+    return f"{n} claim taps" if n else "nothing to claim"
+
+
+async def collect_work(r: Run) -> str:
+    await r.open_from_home("work", "お仕事", "お仕事")
+    n = await r.claim_all("お仕事")
+    await r.home()
+    return f"{n} claim taps" if n else "nothing finished"
+
+
+async def daily(r: Run) -> str:
+    out = []
+    for proc in (collect_fee, claim_presents, claim_missions, collect_work):
+        await r.step(f"— {proc.__name__.replace('_', ' ')}")
+        out.append(await proc(r))
+    return "; ".join(out)
+
+
+PROCEDURES = [
+    Procedure("daily", "All daily chores", daily),
+    Procedure("fee", "Collect 活動費", collect_fee),
+    Procedure("presents", "Claim プレゼント", claim_presents),
+    Procedure("missions", "Claim ミッション", claim_missions),
+    Procedure("work", "Collect お仕事", collect_work),
+    Procedure("home", "Go home", go_home),
+]
+
+
+class Actions:
+    def __init__(self, cfg: Config):
+        self.cfg = cfg
+        self.ws: websockets.ClientConnection | None = None
+        self.view: View | None = None
+        self.scene_event = asyncio.Event()
+        self.hints: dict[str, str] = {}
+        self.current: Run | None = None
+        self.game: dict = {}  # the game host's latest game status: state, pid
+        self.task: asyncio.Task | None = None
+
+    async def run(self) -> None:
+        while True:
+            try:
+                async with websockets.connect(f"{self.cfg.bus_url}?role=actions", compression=None,
+                                              max_size=None) as ws:
+                    self.ws = ws
+                    log.info("connected to gateway")
+                    await self.publish_catalogue()
+                    async for raw in ws:
+                        if isinstance(raw, str):
+                            await self._on(json.loads(raw))
+            except (OSError, websockets.WebSocketException) as e:
+                log.warning("bus: %s", e)
+            self.ws = None
+            await asyncio.sleep(1)
+
+    async def send(self, text: str) -> None:
+        if self.ws:
+            await self.ws.send(text)
+
+    async def request_read(self) -> None:
+        await self.send(envelope("perceive", {}))
+
+    async def publish_catalogue(self) -> None:
+        procs = [{"id": p.id, "label": p.label, "hint": self.hints.get(p.id)} for p in PROCEDURES]
+        await self.send(envelope("actions", {"procedures": procs}))
+
+    async def publish_run(self, r: Run) -> None:
+        await self.send(envelope("action-run", r.report()))
+
+    async def _on(self, env: dict) -> None:
+        topic, p = env.get("topic"), env.get("payload") or {}
+        if topic == "status":
+            self.game = p.get("game") or {}
+            r = self.current
+            if r and self.task and not self.task.done() and (
+                    self.game.get("state") != "running" or self.game.get("pid") != r.pid):
+                r.abort = f"the game {self.game.get('state', 'stopped')} during the run"
+                self.task.cancel()
+        elif topic == "scene":
+            self.view = View.parse(p)
+            self.scene_event.set()
+            if self.view.is_home:
+                hints = Home.read(self.view).hints()
+                if hints != self.hints:
+                    self.hints = hints
+                    await self.publish_catalogue()
+        elif topic == "action":
+            if p.get("cancel"):
+                if self.task and not self.task.done():
+                    self.task.cancel()
+            elif proc := next((x for x in PROCEDURES if x.id == p.get("run")), None):
+                if self.task and not self.task.done():
+                    return
+                self.current = Run(self, proc)
+                if self.game.get("state") != "running":
+                    self.current.state = "failed"
+                    await self.current.step(f"the game is {self.game.get('state', 'not running')}", "error")
+                    return
+                self.task = asyncio.create_task(self._execute(self.current))
+
+    async def _execute(self, r: Run) -> None:
+        await r.step(f"start {r.proc.label}")
+        try:
+            result = await r.proc.run(r)
+            r.state = "done"
+            await r.step(result, "done")
+        except Failed as e:
+            r.state = "failed"
+            await r.step(str(e), "error")
+        except asyncio.CancelledError:
+            r.state = "failed" if r.abort else "cancelled"
+            await r.step(r.abort or "cancelled", "error")
+        except Exception as e:
+            log.exception("run %d crashed", r.id)
+            r.state = "failed"
+            await r.step(f"crashed: {e}", "error")
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    asyncio.run(Actions(Config()).run())

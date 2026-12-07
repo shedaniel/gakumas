@@ -1,0 +1,415 @@
+"""Gateway: the message hub on loopback plus the web server for the UI.
+
+Endpoints
+  /ws/bus    loopback only; layers (gamehost, later perception/agent/recorder) connect here
+  /ws/rpc    browser, JSON envelopes both ways
+  /ws/media  browser, binary media frames (see gk.proto); one encoder per connected viewer
+  /api/frame.jpg  latest frame, handy for scripts
+No auth: the gateway is meant for a trusted network (tailnet). /ws/bus only accepts loopback peers.
+"""
+
+import asyncio
+import collections
+from contextlib import asynccontextmanager
+import json
+import logging
+import time
+
+from starlette.applications import Starlette
+from starlette.requests import HTTPConnection, Request
+from starlette.responses import FileResponse, JSONResponse, PlainTextResponse, Response
+from starlette.routing import Route, WebSocketRoute
+from starlette.websockets import WebSocket, WebSocketDisconnect
+
+from gk.config import CONFIG
+from gk.proto import BUS_STREAM, FLAG_KEY, KIND_JPEG, MEDIA_HEADER, SNAPSHOT_STREAM, envelope, unpack_media_header
+
+log = logging.getLogger("gk.gateway")
+
+WEB_DIST = CONFIG.root / "web" / "dist"
+LOOPBACK = {"127.0.0.1", "::1"}
+
+
+def _clear(q: asyncio.Queue) -> None:
+    while True:
+        try:
+            q.get_nowait()
+        except asyncio.QueueEmpty:
+            return
+
+
+class MediaClient:
+    """One browser's media socket. JPEG: latest frame wins. Video: frames depend on each other,
+    so a congested client skips ahead to the next keyframe instead of dropping single frames.
+
+    Congestion is judged from the browser's acks ({"ack": <frame ts>} per frame), because a
+    proxy in between (tailscale serve) accepts data at loopback speed and hides a slow link.
+    `lag` is how long the oldest unacknowledged frame has been in flight."""
+
+    H264_BACKLOG = 45
+    JUMP_AT_KEY = 6
+    LAG_DROP = 0.5  # in flight this long: drop delta frames and wait for a keyframe
+    LAG_KEY = 1.5  # even keyframes wait until the link has drained this far
+
+    IDLE_AFTER = 20.0  # a viewer that acks but has not acked for this long is gone or frozen
+
+    def __init__(self, ws: WebSocket, sid: int, settings: dict):
+        self.ws = ws
+        self.id = sid
+        self.settings = settings
+        self.kind: int | None = None
+        self.q: asyncio.Queue[bytes] = asyncio.Queue()
+        self.need_key = True
+        self.skipping = False  # waiting for a keyframe because of congestion: skipped frames count as drops
+        self.drops = 0
+        self.acks = False
+        self.last_ack = time.monotonic()
+        # (frame ts, sent at, bytes) for frames sent but not acked yet
+        self.in_flight: collections.deque[tuple[float, float, int]] = collections.deque()
+        self.acked_bytes = 0  # since the last report: what actually got through
+        self.max_lag = 0.0  # since the last report
+
+    def lag(self) -> float:
+        return time.monotonic() - self.in_flight[0][1] if self.acks and self.in_flight else 0.0
+
+    def sent(self, data: bytes) -> None:
+        self.in_flight.append((unpack_media_header(data)[4], time.monotonic(), len(data)))
+        while len(self.in_flight) > 2000:
+            self.in_flight.popleft()
+
+    def ack(self, ts: float) -> None:
+        self.acks = True
+        self.last_ack = time.monotonic()
+        while self.in_flight and self.in_flight[0][0] <= ts:
+            self.acked_bytes += self.in_flight.popleft()[2]
+
+    def report(self, interval: float) -> dict:
+        """Congestion report for the game host; resets the window."""
+        r = {
+            "id": self.id,
+            "drops": self.drops,
+            "lagMs": round(max(self.max_lag, self.lag()) * 1000),
+            "goodputKbps": round(self.acked_bytes * 8 / interval / 1000) if self.acks else None,
+        }
+        self.drops = 0
+        self.acked_bytes = 0
+        self.max_lag = 0.0
+        return r
+
+    def idle(self) -> bool:
+        return self.acks and time.monotonic() - self.last_ack > self.IDLE_AFTER
+
+    def offer(self, data: bytes, kind: int, flags: int) -> None:
+        key = bool(flags & FLAG_KEY)
+        if kind != self.kind:
+            self.kind = kind
+            _clear(self.q)
+            self.need_key = True
+        lag = self.lag()
+        self.max_lag = max(self.max_lag, lag)
+        if kind == KIND_JPEG:
+            if self.q.qsize() >= 2 or lag > self.LAG_DROP:
+                _clear(self.q)
+                self.drops += 1
+                if lag > self.LAG_DROP:
+                    return
+            self.q.put_nowait(data)
+            return
+        if lag > (self.LAG_KEY if key else self.LAG_DROP):
+            self.drops += 1
+            self.need_key = self.skipping = True
+            return
+        if key:
+            if self.q.qsize() > self.JUMP_AT_KEY:
+                self.drops += self.q.qsize()
+                _clear(self.q)
+            self.need_key = self.skipping = False
+        if self.need_key:
+            self.drops += self.skipping
+            return
+        if self.q.qsize() >= self.H264_BACKLOG:
+            self.drops += self.q.qsize()
+            _clear(self.q)
+            self.need_key = self.skipping = True
+            return
+        self.q.put_nowait(data)
+
+
+class Hub:
+    def __init__(self):
+        self.rpc: set[WebSocket] = set()
+        self.media: dict[int, MediaClient] = {}
+        self.next_stream = 1
+        self.layers: dict[str, WebSocket] = {}
+        self.last_status: dict | None = None
+        self.last_snapshot: bytes | None = None
+        self.last_scene: dict | None = None
+        self.last_actions: dict | None = None  # the procedure list from gk-actions
+        self.last_run: dict | None = None  # the latest action-run report
+
+    async def to_browsers(self, text: str) -> None:
+        dead = []
+        for ws in list(self.rpc):
+            try:
+                await ws.send_text(text)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            self.rpc.discard(ws)
+
+    async def to_layer(self, role: str, text: str) -> bool:
+        ws = self.layers.get(role)
+        if ws is None:
+            return False
+        try:
+            await ws.send_text(text)
+            return True
+        except Exception:
+            return False
+
+    REPORT_EVERY = 1.0
+
+    async def congestion_loop(self) -> None:
+        while True:
+            await asyncio.sleep(self.REPORT_EVERY)
+            for c in list(self.media.values()):
+                if c.idle():
+                    log.info("stream %d: no acks for %.0f s, closing", c.id, MediaClient.IDLE_AFTER)
+                    await c.ws.close(code=4000, reason="idle")
+                    continue
+                await self.to_layer("gamehost", envelope("congestion", c.report(self.REPORT_EVERY)))
+
+    def layer_status(self) -> dict:
+        return {role: True for role in self.layers}
+
+
+hub = Hub()
+
+
+def is_local(conn: HTTPConnection) -> bool:
+    """A loopback peer that is not a proxy (tailscale serve also connects from loopback)."""
+    return (conn.client is not None and conn.client.host in LOOPBACK
+            and "x-forwarded-for" not in conn.headers and "tailscale-user-login" not in conn.headers)
+
+
+async def bus_endpoint(ws: WebSocket):
+    if not is_local(ws):
+        await ws.close(code=1008)
+        return
+    role = ws.query_params.get("role", "anon")
+    await ws.accept()
+    hub.layers[role] = ws
+    log.info("layer connected: %s", role)
+    if role == "actions" and hub.last_status:
+        await ws.send_text(json.dumps(hub.last_status))
+    if role == "gamehost":
+        for c in hub.media.values():
+            await hub.to_layer("gamehost", envelope("stream-open", {"id": c.id, "settings": c.settings}))
+    await hub.to_browsers(envelope("layers", hub.layer_status()))
+    try:
+        while True:
+            msg = await ws.receive()
+            if msg["type"] == "websocket.disconnect":
+                break
+            if msg.get("bytes") is not None:
+                sid = BUS_STREAM.unpack_from(msg["bytes"])[0]
+                data = msg["bytes"][BUS_STREAM.size:]
+                if sid == SNAPSHOT_STREAM:
+                    hub.last_snapshot = data
+                elif client := hub.media.get(sid):
+                    kind, flags, _w, _h, _ts = unpack_media_header(data)
+                    client.offer(data, kind, flags)
+            elif msg.get("text") is not None:
+                text = msg["text"]
+                try:
+                    env = json.loads(text)
+                except ValueError:
+                    continue
+                if env.get("topic") == "status" and role == "gamehost":
+                    hub.last_status = env
+                    await hub.to_layer("actions", text)
+                if env.get("topic") == "scene" and role == "perception":
+                    hub.last_scene = env
+                    await hub.to_layer("actions", text)
+                if env.get("topic") == "perceive":
+                    await hub.to_layer("perception", text)
+                    continue
+                if env.get("topic") == "actions" and role == "actions":
+                    hub.last_actions = env
+                if env.get("topic") == "action-run" and role == "actions":
+                    hub.last_run = env
+                if env.get("topic") == "input" and role != "gamehost":
+                    await hub.to_layer("gamehost", text)
+                await hub.to_browsers(text)
+    finally:
+        if hub.layers.get(role) is ws:
+            del hub.layers[role]
+        log.info("layer disconnected: %s", role)
+        await hub.to_browsers(envelope("layers", hub.layer_status()))
+
+
+async def rpc_endpoint(ws: WebSocket):
+    await ws.accept()
+    hub.rpc.add(ws)
+    await ws.send_text(envelope("hello", {"serverTime": time.time()}))
+    await ws.send_text(envelope("layers", hub.layer_status()))
+    if hub.last_status:
+        await ws.send_text(json.dumps(hub.last_status))
+    if hub.last_scene:
+        await ws.send_text(json.dumps(hub.last_scene))
+    for cached in (hub.last_actions, hub.last_run):
+        if cached:
+            await ws.send_text(json.dumps(cached))
+    try:
+        while True:
+            text = await ws.receive_text()
+            try:
+                env = json.loads(text)
+            except ValueError:
+                continue
+            topic, payload = env.get("topic"), env.get("payload") or {}
+            if topic == "ping":
+                await ws.send_text(envelope("pong", {"t": payload.get("t"), "serverTime": time.time()}))
+            elif topic == "input":
+                payload["source"] = "human"
+                out = envelope("input", payload)
+                await hub.to_layer("gamehost", out)
+                await hub.to_browsers(out)
+            elif topic == "action":
+                if not await hub.to_layer("actions", envelope("action", payload)):
+                    await ws.send_text(envelope("error", {"message": "actions service is not connected"}))
+            elif topic == "control":
+                if not await hub.to_layer("gamehost", envelope("control", payload)):
+                    await ws.send_text(envelope("error", {"message": "game host is not connected"}))
+    except WebSocketDisconnect:
+        pass
+    finally:
+        hub.rpc.discard(ws)
+
+
+def _settings_param(raw: str | None) -> dict:
+    try:
+        v = json.loads(raw or "{}")
+    except ValueError:
+        return {}
+    return v if isinstance(v, dict) else {}
+
+
+async def media_endpoint(ws: WebSocket):
+    """One viewer, one stream: the game host runs an encoder with this viewer's settings.
+
+    In: ?s=<settings json> on connect; text {"settings": {...}} to change them; {"ack": ts} per frame.
+    Out: text {"stream": id} first, then media frames. Close code 4000 means idle."""
+    await ws.accept()
+    sid = hub.next_stream
+    hub.next_stream += 1
+    client = MediaClient(ws, sid, _settings_param(ws.query_params.get("s")))
+    hub.media[sid] = client
+    await ws.send_text(json.dumps({"stream": sid}))
+    await hub.to_layer("gamehost", envelope("stream-open", {"id": sid, "settings": client.settings}))
+
+    async def pump():
+        while True:
+            data = await client.q.get()
+            await ws.send_bytes(data)
+            client.sent(data)
+
+    task = asyncio.create_task(pump())
+    try:
+        while True:
+            msg = await ws.receive()
+            if msg["type"] == "websocket.disconnect":
+                break
+            if not msg.get("text"):
+                continue
+            try:
+                body = json.loads(msg["text"])
+            except ValueError:
+                continue
+            if not isinstance(body, dict):
+                continue
+            if "ack" in body:
+                try:
+                    client.ack(float(body["ack"]))
+                except (TypeError, ValueError):
+                    pass
+            if isinstance(body.get("settings"), dict):
+                client.settings.update(body["settings"])
+                await hub.to_layer("gamehost", envelope("stream-settings", {"id": sid, "settings": body["settings"]}))
+    finally:
+        task.cancel()
+        hub.media.pop(sid, None)
+        await hub.to_layer("gamehost", envelope("stream-close", {"id": sid}))
+
+
+async def frame_jpg(request: Request):
+    if not hub.last_snapshot:
+        return PlainTextResponse("no frame yet", status_code=404)
+    return Response(hub.last_snapshot[MEDIA_HEADER.size:], media_type="image/jpeg")
+
+
+async def open_url(request: Request):
+    """The game's xdg-open shim posts here; browsers get the link instead of a window on the display."""
+    if not is_local(request):
+        return PlainTextResponse("forbidden", status_code=403)
+    url = (await request.body()).decode(errors="replace").strip()
+    if not url.startswith(("http://", "https://")):
+        return PlainTextResponse("bad url", status_code=400)
+    log.info("game opened %s", url)
+    await hub.to_browsers(envelope("open-url", {"url": url}))
+    return PlainTextResponse("ok")
+
+
+async def scene_json(_req: Request):
+    """The latest scene from perception: every element it recognised on screen."""
+    return JSONResponse(hub.last_scene)
+
+
+async def status_json(request: Request):
+    return JSONResponse({"layers": hub.layer_status(), "status": hub.last_status})
+
+
+async def spa(request: Request):
+    rel = request.path_params.get("path", "")
+    target = (WEB_DIST / rel).resolve()
+    if rel and target.is_file() and WEB_DIST.resolve() in target.parents:
+        return FileResponse(target)
+    index = WEB_DIST / "index.html"
+    if not index.exists():
+        return PlainTextResponse("web UI not built: run `pnpm build` in web/", status_code=503)
+    return FileResponse(index, headers={"Cache-Control": "no-cache"})
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    task = asyncio.create_task(hub.congestion_loop())
+    yield
+    task.cancel()
+
+
+app = Starlette(
+    lifespan=lifespan,
+    routes=[
+        WebSocketRoute("/ws/bus", bus_endpoint),
+        WebSocketRoute("/ws/rpc", rpc_endpoint),
+        WebSocketRoute("/ws/media", media_endpoint),
+        Route("/api/frame.jpg", frame_jpg),
+        Route("/api/status", status_json),
+        Route("/api/scene", scene_json),
+        Route("/api/open-url", open_url, methods=["POST"]),
+        Route("/{path:path}", spa),
+    ]
+)
+
+
+def main() -> None:
+    import uvicorn
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    log.info("gateway on http://%s:%d", CONFIG.gateway_host, CONFIG.gateway_port)
+    uvicorn.run(app, host=CONFIG.gateway_host, port=CONFIG.gateway_port, log_level="warning",
+                ws_max_size=64 * 1024 * 1024, ws_per_message_deflate=False)
+
+
+if __name__ == "__main__":
+    main()

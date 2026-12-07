@@ -1,0 +1,138 @@
+# Setup from scratch
+
+These steps take a bare headless Arch box with an Intel iGPU to a running game and a console on `:7000`. Every step was run on the reference box. Steps marked **user** need the person who owns the DMM account or root.
+
+Paths below use the reference layout. Big data sits on a second disk and is symlinked back:
+
+| Path used by the code | Real location | What |
+|---|---|---|
+| `~/games/gakumas` | `/media/gakumas/game` | Game files (`gakumas.exe`, v3.6.1+) |
+| `~/.dmmgameplayerfastlauncher` | `/media/gakumas/dgpfl` | Launcher data: token, DW-Proton, Proton prefixes |
+| `<repo>/data` | `/media/gakumas/data` | Logs (`data/logs/`), later recordings and labels |
+| `<repo>/DMMGamePlayerFastLauncher` | (in repo, git-ignored) | Launcher clone |
+
+On one disk, use plain directories at the left-hand paths. To move later, stop everything, `mv` the directory, and `ln -s` it back. The game finds its files through DMM's own config, so a move does not need a reinstall.
+
+## 1. Packages (**user**, root)
+
+```sh
+pacman -S --needed vulkan-intel lib32-vulkan-intel vulkan-icd-loader lib32-vulkan-icd-loader \
+  mesa lib32-mesa libva-intel-driver intel-media-driver \
+  xorg-xwayland weston xorg-server xf86-video-dummy \
+  ffmpeg gst-libav gst-plugins-good gst-plugins-bad gst-plugins-ugly lib32-gst-plugins-base \
+  winetricks cabextract lib32-freetype2 imagemagick chromium
+```
+
+- multilib must be enabled in `/etc/pacman.conf` for the `lib32-*` packages.
+- `intel-media-driver` provides VAAPI H.264 encoding (`/dev/dri/renderD128`). Without it, the stream falls back to JPEG.
+- `xorg-server` with `xf86-video-dummy` is only needed for the software fallback display (see [display.md](display.md)).
+- Also install `uv` for Python, `pnpm` and Node for the web UI, and `gh` to fetch DW-Proton.
+- The user must be able to open `/dev/dri/renderD128`. It is world-accessible on Arch. Check with `ls -l /dev/dri`.
+
+## 2. Launcher (DGPFL) and DW-Proton
+
+```sh
+cd <repo>
+git clone --depth 1 https://github.com/fa0311/DMMGamePlayerFastLauncher.git
+(cd DMMGamePlayerFastLauncher && uv sync --no-default-groups)
+
+mkdir -p ~/.dmmgameplayerfastlauncher && cd ~/.dmmgameplayerfastlauncher
+gh release download dwproton-11.0-18 -R dawn-winery/dwproton-mirror \
+  -p 'dwproton-11.0-18-x86_64.tar.xz' -p 'dwproton-11.0-18-x86_64.sha512sum'
+sha512sum -c dwproton-11.0-18-x86_64.sha512sum && tar xf dwproton-11.0-18-x86_64.tar.xz
+```
+
+- The reference clone is at commit `fe42d3d` ("feat/proton-launch"). Its `docker/proton/dgp-proton` wrapper is what makes CrackProof games start under Proton.
+- Plain Wine does not start the game. Use DW-Proton, plus the DXVK pair from step 5.
+
+All launcher commands run from the clone directory with:
+
+```sh
+cd <repo>/DMMGamePlayerFastLauncher
+export DGP_PROTON=~/.dmmgameplayerfastlauncher/dwproton-11.0-18-x86_64
+export DGP_LAUNCH_PREFIX=$PWD/docker/proton/dgp-proton
+```
+
+The CLI is `uv run --no-sync python DMMGamePlayerFastLauncher/cli.py <cmd>`.
+
+## 3. Login (**user**)
+
+The box has no browser display, so the login uses a pasted code:
+
+1. Run `uv run --no-sync python ../tools/login_url.py` and give the URL to the user.
+2. The user opens it on their own machine, logs in, and pastes back the final `…/login/success?code=…` URL.
+3. Run `uv run --no-sync python ../tools/login_code.py '<that URL>'`. It prints `result_code: 100` on success and writes `~/.dmmgameplayerfastlauncher/token.json`.
+
+Credentials never pass through the agent. Only the one-time code does. The box's IP is in Japan, so no VPN is needed. Elsewhere, DMM needs a JP exit.
+
+## 4. Install the game
+
+A display must be running for the installer windows, so start the services in step 6 first (`systemctl --user start gk-display`) or use any X server.
+
+```sh
+DISPLAY=:101 uv run --no-sync python DMMGamePlayerFastLauncher/cli.py add gakumas
+DISPLAY=:101 uv run --no-sync python DMMGamePlayerFastLauncher/cli.py install gakumas --agree
+```
+
+This downloads about 10 GB into `~/games/gakumas`.
+
+## 5. Proton prefix
+
+The game runs in `~/.dmmgameplayerfastlauncher/proton-fork` (the default in [config.py](../server/gk/config.py)), not in the launcher's default `proton` prefix:
+
+```sh
+DISPLAY=:101 tools/setup/prefix.sh
+```
+
+The script runs `wineboot`, then `winetricks corefonts powershell`, then the game's own `VC_redist.x64.exe`. `winetricks vcrun2022` aborts in its 32-bit step, and WebView2's installer hangs under Wine. The game does not need either.
+
+The first launch is slower, because `launch.cmd` captures CrackProof's `usrdrv*.sys` driver into `C:\dgpfl-drivers` and registers it as a service.
+
+Then install the DXVK pair that the in-game web views need. Without it, the game freezes entering the home screen:
+
+```sh
+tools/setup/dxvk.sh
+```
+
+It downloads `d3d11.dll` and `dxgi.dll` from gakumas-launcher-fork (pinned commit, GE-Proton10-31 build) and checks their SHA-256. It copies them into the game folder and its `VuplexWebViewChromium` folder. Run it again after a game update replaces those folders.
+
+## 6. Services
+
+```sh
+cd <repo>/server && uv sync
+cd <repo>/web && pnpm install && pnpm build
+ln -s <repo>/ops/gk-*.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now gk-gateway gk-gamehost gk-perception gk-actions
+loginctl enable-linger $USER        # **user**: keeps user units running without a login session
+```
+
+`gk-gamehost` pulls in `gk-display`, which pulls in `gk-compositor`. It then launches the game in the transient unit `gk-game`. [architecture.md](architecture.md) has what each unit does.
+
+`uv sync` also installs perception's packages: numpy, OpenCV (headless), RapidOCR, ONNX Runtime and OpenVINO. The first start of `gk-perception` downloads the PP-OCRv5 mobile models (about 20 MB) into the RapidOCR package folder.
+
+For the fastest decoder, browsers need a secure context. Serve the console over HTTPS on the tailnet (port 443 was already taken on the reference box):
+
+```sh
+tailscale serve --bg --https=7443 http://127.0.0.1:7000
+```
+
+Then open `https://<machine>.<tailnet>.ts.net:7443`. Plain `http://<ip>:7000` keeps working with the MSE decoder.
+
+The unit files hard-code the repo at `%h/.t3/projects/gakumas`. On another checkout path, edit `WorkingDirectory`/`ExecStart` in every `ops/gk-*.service` that has them, and the `--log=` path in `ops/gk-compositor.service`.
+
+## 7. Check it works
+
+| Check | Command | Expect |
+|---|---|---|
+| Units up | `systemctl --user list-units 'gk-*'` | gateway, gamehost, display, compositor running; gk-game `active (exited)` |
+| GPU display | `ls -l /proc/$(pgrep -x Xwayland)/fd \| grep renderD` | a `renderD128` fd |
+| Game on GPU | `grep -A3 'Direct3D:' "<prefix>/pfx/drive_c/users/steamuser/AppData/LocalLow/BANDAI NAMCO Entertainment Inc_/gakumas/Player.log"` | `Renderer: Intel(R) Iris(R) Xe Graphics`, not llvmpipe |
+| Frame | `curl -o f.jpg localhost:7000/api/frame.jpg` | the game screen |
+| Frame rate | `ffmpeg -f x11grab -framerate 30 -video_size WxH -i :101+X,Y -t 10 -f framemd5 - \| grep -v '^#' \| cut -d, -f6 \| sort -u \| wc -l` (region from `/api/status`) | about 180 distinct frames in 10 s on an animated screen (GPU). Software rendering gave 0 |
+| Console | open `http://<tailnet-ip>:7000` | live view, Game panel shows `running` |
+| Perception | `curl -s localhost:7000/api/scene \| head -c 300` | a scene with `elements`, a few seconds after the screen settles |
+| Recogniser | `server/.venv/bin/python tools/agent/recognise.py live` | element list, and a boxed copy in `data/shots/boxed/live.png` |
+| Actions | `server/.venv/bin/python tools/agent/run.py home` | steps ending in `done`, the game on its home screen |
+
+The game's first run downloads assets on the title screen ("セットアップ中") and again after the first tap ("データダウンロード中"). Do not restart it during those downloads.
