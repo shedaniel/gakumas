@@ -100,8 +100,8 @@ With `GK_OCR_URL` set (from `~/.config/gk/perception.env`), perception still gra
 
 | Endpoint | Does |
 |---|---|
-| `POST /recognise` | Body: one frame as PNG. Returns `{"ms", "size", "misses", "elements"}`, elements as in a scene. Reads run one at a time, and the text cache lives on the Mac |
-| `GET /health` | `{"ok": true, "engine"}` |
+| `POST /recognise` | Body: one frame as PNG. Returns `{"ms", "size", "misses", "elements"}`, elements as in a scene. A pool of `GK_OCR_WORKERS` recognisers (2 on the Mac) reads in parallel, each with its own text cache on the Mac |
+| `GET /health` | `{"ok": true, "engine", "workers"}` |
 
 A failed or slower-than-8 s remote read is redone locally, and perception stays local for 60 s. The local recogniser only loads on the first local read, so with a working Mac this box never loads the OCR models.
 

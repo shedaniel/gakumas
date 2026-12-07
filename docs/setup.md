@@ -158,6 +158,7 @@ gh repo clone shedaniel/gakumas ~/gakumas
 - `mac-ocr.sh remove` uninstalls it. After a `git pull`, run `mac-ocr.sh` again to restart it.
 - If 7001 is taken (AirServer listens on 7001; check `lsof -nP -iTCP:7001 -sTCP:LISTEN`), install with `GK_OCR_PORT=7002 mac-ocr.sh`. Later runs keep the installed port, and `GK_OCR_URL` must use it.
 - Engine: plain ONNX Runtime CPU. On an M2 Pro an uncached read of a home screen (~45 text lines) takes ~450 ms, a fully cached one ~90 ms. The first read after a start takes ~5 s while ONNX Runtime warms up. The CoreML execution provider (`EngineConfig.onnxruntime.use_coreml`) was tried and is ~5x slower (~2.3 s), because CoreML rejects the models' unbounded dimensions and splits the graph.
+- Workers: `mac-ocr.sh` sets `GK_OCR_WORKERS=2` (override with `GK_OCR_WORKERS=n mac-ocr.sh`). Each recogniser's ONNX Runtime uses every core, so more workers oversubscribe the CPU. On an M2 Pro, 8 distinct uncached frames took 2.4 s sequentially with any worker count, and 8 sent at once took 2.3 s with 1 worker, 1.9 s with 2, 3.1 s with 4 and 6. Capping each worker's threads (`intra_op_num_threads` = cores / workers) brought 3–4 workers to ~1.6 s in parallel, but made single reads 10–50% slower, so it is not used.
 - No auth, like the gateway. Keep the port off the public internet (macOS's firewall may ask once to allow incoming connections for Python).
 
 On this box, point perception at it and restart perception (safe; it does not touch the game):

@@ -24,7 +24,8 @@ cat > "$PLIST" <<PL
   <key>Label</key><string>$LABEL</string>
   <key>ProgramArguments</key><array><string>$REPO/server/.venv/bin/gk-ocr</string></array>
   <key>WorkingDirectory</key><string>$REPO/server</string>
-  <key>EnvironmentVariables</key><dict><key>GK_OCR_PORT</key><string>$PORT</string></dict>
+  <key>EnvironmentVariables</key><dict><key>GK_OCR_PORT</key><string>$PORT</string>
+    <key>GK_OCR_WORKERS</key><string>${GK_OCR_WORKERS:-2}</string></dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ProcessType</key><string>Interactive</string>
