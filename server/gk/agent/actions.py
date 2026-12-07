@@ -294,7 +294,7 @@ class Run:
                     continue
                 await self.tap(El("icon", (0.45, 0.12, 0.1, 0.06), "empty space"), "show the hidden UI")
                 continue
-            target = v.find("home", ("icon",)) or v.find("back", ("icon",))
+            target = v.find("home", ("icon",)) or v.find("back", ("icon",)) or v.find("close", ("icon",))
             if not target:
                 raise Failed(f"no way home from {v.name}")
             await self.tap(target, f"leave {v.name}")
