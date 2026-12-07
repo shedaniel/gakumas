@@ -45,7 +45,7 @@ const ACTION_KINDS = ["tap", "down", "up", "wheel", "key"] as const;
 type ActionRow = { id: number; at: number; counts: Partial<Record<BusInput["kind"], number>>; last: string };
 
 function actionDetail(a: ActionRow) {
-  const counts = ACTION_KINDS.filter((k) => a.counts[k]).map((k) => `${k} ×${a.counts[k]}`);
+  const counts = ACTION_KINDS.flatMap((k) => (a.counts[k] ? [`${k} ×${a.counts[k]}`] : []));
   return [...counts, a.last].filter(Boolean).join(" · ");
 }
 
