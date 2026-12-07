@@ -22,7 +22,7 @@ import websockets
 from gk.agent import zukan
 from gk.agent.frames import Grabber
 from gk.agent.reader import Reader
-from gk.agent.vision import Element, Frame, find_tiles, scroll_shift
+from gk.agent.vision import Element, Frame, find_selected, find_tiles, scroll_shift
 from gk.agent.scene import El, Home, View, like, norm
 from gk.config import Config
 from gk.proto import envelope
@@ -154,10 +154,11 @@ class Run:
         """Call `visit` for every tile of the scrolling grid on screen, top to bottom; returns how many.
 
         Tiles come from the recogniser's grid finder on raw frames (milliseconds, no OCR). After the
-        visible tiles it scrolls about a row and a half and checks the grid moved by that much, so each
-        tile is visited once. If the move cannot be confirmed (the list ended part way, or look-alike tiles),
-        it re-anchors on what is on screen and visits it again: a repeat visit is cheaper than a missed
-        tile. It stops when a scroll no longer moves the grid."""
+        visible tiles it scrolls the last visited tile up to the top row. That tile is the selected one, and
+        its selection bracket is unique on screen, so where the bracket went is exactly how far the grid
+        moved: look-alike tiles cannot fool it. Without a bracket to follow it falls back to matching
+        (`scroll_shift`), and if that fails too it re-anchors on what is on screen and visits it again. It
+        stops when a scroll no longer moves the grid."""
         f = await self.frame()
         tiles = find_tiles(Frame(f))
         if not tiles:
@@ -166,6 +167,8 @@ class Run:
         gw = max(t.box[0] + t.box[2] for t in tiles) - gx
         gh = max(t.box[1] + t.box[3] for t in tiles) - gy
         grid, at = (gx, gy, gw, gh), (gx + gw / 2, gy + gh / 2)
+        cols = sorted({t.box[0] + t.box[2] / 2 for t in tiles})
+        tiles_at = lambda frame: find_tiles(Frame(frame), cols)
         await self.wheel(*at, -max_rows)
         await self.still(grid, hold=0.08)
         f = await self.frame()
@@ -173,7 +176,7 @@ class Run:
         trace: list[list] = []  # every visit at its position down the list, written out for checking gaps
         offset, px_per_notch, visits = 0.0, 40.0, 0
         while True:
-            tiles = sorted(find_tiles(Frame(f)), key=lambda t: (t.box[1], t.box[0]))
+            tiles = sorted(tiles_at(f), key=lambda t: (t.box[1], t.box[0]))
             size = tiles[0].box[2] if tiles else gw / 4
             bottom = max((t.box[1] for t in tiles), default=0)
             for t in tiles:
@@ -189,16 +192,32 @@ class Run:
                 visits += 1
                 done.append((cx, cy))
                 trace.append([round(cx), round(cy), t.state])
-            rows = sorted({t.box[1] for t in tiles})
-            pitch = (rows[-1] - rows[0]) / (len(rows) - 1) if len(rows) > 1 else size
-            notches = max(1, round(1.5 * pitch / px_per_notch))
             await self.still(grid, hold=0.05, timeout=0.5)  # the last tap's selection may still be moving
             before = await self.frame()
+            now = tiles_at(before)
+            mark = next((t for t in now if t.state == "selected"), None)
+            top = min((t.box[1] for t in now), default=gy)
+            span = (mark.box[1] - top) if mark and mark.box[1] > top else 1.5 * size
+            notches = max(1, round(span / px_per_notch))
             await self.wheel(*at, notches)
-            gx, gy, gw, gh = grid
             await self.still(grid, hold=0.05, moved_from=before[gy:gy + gh, gx:gx + gw], timeout=1.0)
             f = await self.frame()
-            dy = scroll_shift(before, f, grid, expect=notches * px_per_notch)
+            dy = None
+            if mark:
+                moved = find_selected(f, mark.box[0], mark.box[2], (gy - mark.box[3], mark.box[1] + 4))
+                if moved is not None:
+                    # The bracket is only good to ~10 px (the tile may still be bouncing); the wheel moves an
+                    # exact amount per notch, so a reading near it confirms it, and a short one is the end.
+                    seen = mark.box[1] - moved
+                    expect = notches * px_per_notch
+                    dy = round(expect) if abs(seen - expect) < 20 else (seen if seen < expect else None)
+            if dy is None:
+                if mark:
+                    miss = self.service.cfg.logs / f"sweep-miss-{len(trace)}"
+                    miss.mkdir(parents=True, exist_ok=True)
+                    cv2.imwrite(str(miss / "before.png"), before)
+                    cv2.imwrite(str(miss / "after.png"), f)
+                dy = scroll_shift(before, f, grid, expect=notches * px_per_notch)
             if dy == 0:
                 logs = self.service.cfg.logs
                 (logs / "sweep-trace.json").write_text(json.dumps(trace))
@@ -209,7 +228,6 @@ class Run:
                 trace.append(["re-anchor", round(offset)])
                 offset, done = 0.0, []
                 continue
-            px_per_notch = dy / notches
             offset += dy
 
     # --- building blocks ---

@@ -239,18 +239,47 @@ def _cluster(values: list[float], reach: float) -> list[tuple[float, int]]:
     return [(sum(r) / len(r), len(r)) for r in runs]
 
 
-def tile_selected(bgr: np.ndarray, box: Box, margin: int = 7) -> bool:
-    """Whether the game's orange selection bracket surrounds `box` in `bgr` (a frame, or any crop that
-    holds the box plus `margin` around it, with the box given in that crop's coordinates)."""
+def selection_score(bgr: np.ndarray, box: Box, margin: int = 7) -> float:
+    """How much of the ring around `box` is the game's orange selection bracket (0..1; selected > 0.04).
+    `bgr` is a frame, or any crop holding the box plus `margin`, with the box in that crop's coordinates."""
     x, y, w, h = box
     x0, y0 = max(0, x - margin), max(0, y - margin)
     hsv = cv2.cvtColor(bgr[y0:y + h + margin, x0:x + w + margin], cv2.COLOR_BGR2HSV)
-    orange = (hsv[:, :, 0] >= 8) & (hsv[:, :, 0] <= 22) & (hsv[:, :, 1] > 150) & (hsv[:, :, 2] > 200)
+    orange = (hsv[:, :, 0] >= 8) & (hsv[:, :, 0] <= 19) & (hsv[:, :, 1] > 150) & (hsv[:, :, 2] > 200)
     orange[y - y0:y - y0 + h, x - x0:x - x0 + w] = False
-    return orange.mean() > 0.04
+    return float(orange.mean()) if orange.size else 0.0
 
 
-def find_tiles(f: Frame) -> list[Element]:
+def tile_selected(bgr: np.ndarray, box: Box, margin: int = 7) -> bool:
+    return selection_score(bgr, box, margin) > 0.04
+
+
+def find_selected(bgr: np.ndarray, x: int, size: int, y_range: tuple[int, int]) -> int | None:
+    """The top y of the selection bracket's tile in the column at `x` (tile left edge), searching `y_range`:
+    a scrolled grid's selected tile, found without needing the grid itself to be detected."""
+    best, at = 0.0, None
+    for y in range(max(8, y_range[0]), min(bgr.shape[0] - size - 8, y_range[1]), 2):
+        if (sc := selection_score(bgr, (x, y, size, size))) > best:
+            best, at = sc, y
+    if at is None or best <= 0.04:
+        return None
+    for y in range(at - 2, at + 3):  # refine to the pixel
+        if (sc := selection_score(bgr, (x, y, size, size))) > best:
+            best, at = sc, y
+    return at
+
+
+def _group(runs: list[tuple[float, int]], reach: float) -> list[list[tuple[float, int]]]:
+    groups: list[list[tuple[float, int]]] = []
+    for r in sorted(runs):
+        if groups and r[0] - groups[-1][-1][0] <= reach:
+            groups[-1].append(r)
+        else:
+            groups.append([r])
+    return groups
+
+
+def find_tiles(f: Frame, cols: list[float] | None = None) -> list[Element]:
     """Square tiles laid out in a grid: P図鑑 cards and items, idols, inventories.
 
     A tile is a solid square set off from the light background by its frame. One or two tiles in view may
@@ -270,7 +299,8 @@ def find_tiles(f: Frame) -> list[Element]:
         return []
     size = float(np.median([b[2] for b in squares]))
     squares = [b for b in squares if abs(b[2] - size) < 0.12 * size]
-    col_runs = _cluster([b[0] + b[2] / 2 for b in squares], 0.2 * size)
+    col_runs = _cluster([b[0] + b[2] / 2 for b in squares], 0.2 * size) + [(c, 2) for c in cols or []]
+    col_runs = [(sum(x for x, _ in g) / len(g), sum(n for _, n in g)) for g in _group(col_runs, 0.2 * size)]
     strong = [x for x, n in col_runs if n >= 2]
     if len(strong) < 2:
         strong = [x for x, _ in col_runs]
