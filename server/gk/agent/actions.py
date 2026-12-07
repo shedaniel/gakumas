@@ -105,9 +105,9 @@ class Run:
 
     # --- fast path, for bulk work such as scraping: raw frames and taps, no perception round trip ---
 
-    async def frame(self) -> np.ndarray:
-        """The game window now, lossless BGR (about 30 ms)."""
-        f = await asyncio.to_thread(self.service.grabber.grab)
+    async def frame(self, part: tuple[int, int, int, int] | None = None) -> np.ndarray:
+        """The game window, or `part` (x, y, w, h) of it, now: lossless BGR, a few ms."""
+        f = await asyncio.to_thread(self.service.grabber.grab, part)
         if f is None:
             raise Failed("no game window")
         return f
@@ -129,30 +129,25 @@ class Run:
 
     async def still(self, region: tuple[int, int, int, int], hold: float = 0.12, timeout: float = 3.0,
                     moved_from: np.ndarray | None = None) -> np.ndarray:
-        """A frame once `region` (x, y, w, h) has not changed for `hold` seconds. With `moved_from`, the
-        region must first differ from that frame: the game draws an input's effect a frame or two later."""
-        x, y, w, h = region
-        cut = lambda f: f[y:y + h, x:x + w].astype(np.int16)
-        moved = moved_from is None
-        ref = None if moved_from is None else cut(moved_from)
-        since = time.time()
-        end = since + timeout
-        f = await self.frame()
-        prev = cut(f)
+        """`region` (x, y, w, h) once it has not changed for `hold` seconds, as grabbed. With `moved_from` (an
+        earlier grab of the region), it must first differ from that: the game draws an input a frame later."""
+        changed = lambda a, b: np.abs(a.astype(np.int16) - b.astype(np.int16)).mean() > 0.05
+        moved = moved_from is None or changed(await self.frame(region), moved_from)
+        prev = await self.frame(region)
+        since, end = time.time(), time.time() + timeout
         while time.time() < end:
-            f = await self.frame()
-            cur = cut(f)
+            cur = await self.frame(region)
             if not moved:
-                moved = np.abs(cur - ref).mean() > 0.5
+                moved = changed(cur, moved_from)
                 since = time.time()
-            elif np.abs(cur - prev).mean() >= 0.05:
+            elif changed(cur, prev):
                 since = time.time()
             elif time.time() - since >= hold:
-                return f
+                return cur
             prev = cur
-        return f
+        return prev
 
-    async def sweep_grid(self, visit: Callable[[Element], Awaitable[None]], max_rows: int = 2000) -> int:
+    async def sweep_grid(self, visit: Callable[[Element], Awaitable[None]], max_rows: int = 600) -> int:
         """Call `visit` once for every tile of the scrolling grid on screen, top to bottom.
 
         Tiles come from the recogniser's grid finder on raw frames (milliseconds, no OCR). After the
@@ -167,7 +162,8 @@ class Run:
         gh = max(t.box[1] + t.box[3] for t in tiles) - gy
         grid, at = (gx, gy, gw, gh), (gx + gw / 2, gy + gh / 2)
         await self.wheel(*at, -max_rows)
-        f = await self.still(grid)
+        await self.still(grid, hold=0.08)
+        f = await self.frame()
         done: list[tuple[float, float]] = []
         offset, px_per_notch = 0.0, 40.0
         while True:
@@ -180,10 +176,13 @@ class Run:
                 await visit(t)
                 done.append((cx, cy))
             rows = sorted({t.box[1] for t in tiles})
-            notches = max(1, round(((rows[-1] - rows[0]) if len(rows) > 1 else gh / 2) / px_per_notch))
+            span = min((rows[-1] - rows[0]) if len(rows) > 1 else gh / 2, 0.7 * gh)
+            notches = max(1, round(span / px_per_notch))
             before = await self.frame()
             await self.wheel(*at, notches)
-            f = await self.still(grid, moved_from=before, timeout=1.0)
+            gx, gy, gw, gh = grid
+            await self.still(grid, hold=0.05, moved_from=before[gy:gy + gh, gx:gx + gw], timeout=1.0)
+            f = await self.frame()
             dy = scroll_shift(before, f, grid)
             if dy is None:
                 raise Failed("lost track of the grid while scrolling")

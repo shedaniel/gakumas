@@ -6,7 +6,15 @@ import unicodedata
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 
-OCR_FIXES = str.maketrans({"费": "費", "爱": "愛", "联": "取"})
+# Simplified-Chinese forms PP-OCR (trained mostly on Chinese) returns for Japanese kanji.
+OCR_FIXES = str.maketrans({"费": "費", "爱": "愛", "联": "取", "值": "値", "增": "増", "强": "強", "气": "気",
+                           "择": "択", "续": "続", "选": "選", "动": "動", "复": "複"})
+KATA_TA = re.compile(r"(?<=[\u30A0-\u30FF])夕|夕(?=[\u30A0-\u30FF])")
+
+
+def fix_ocr(text: str) -> str:
+    """Undo PP-OCR's usual confusions in Japanese text, keeping spacing (unlike `norm`)."""
+    return KATA_TA.sub("タ", text.translate(OCR_FIXES))
 TIMER = re.compile(r"\d{1,2}:\d{2}(:\d{2})?")
 PERCENT = re.compile(r"(\d{1,3})\s*%")
 

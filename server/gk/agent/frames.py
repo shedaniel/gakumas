@@ -34,11 +34,12 @@ class Grabber:
         self.region = Region(reg["x"], reg["y"], reg["w"], reg["h"]) if reg else None
         return self.region
 
-    def grab(self) -> np.ndarray | None:
-        """The game window as a BGR array (OpenCV order), or None when there is no game window."""
+    def grab(self, part: tuple[int, int, int, int] | None = None) -> np.ndarray | None:
+        """The game window, or `part` (x, y, w, h) of it, as a BGR array (OpenCV order); None without a
+        window. A small part is much cheaper: polling a 512x220 panel takes a few ms instead of ~28."""
         r = self.region or self.refresh_region()
         if r is None:
             return None
-        root = self._d.screen().root
-        img = root.get_image(r.x, r.y, r.w, r.h, X.ZPixmap, 0xFFFFFFFF)
-        return np.frombuffer(img.data, np.uint8).reshape(r.h, r.w, 4)[:, :, :3].copy()
+        x, y, w, h = part or (0, 0, r.w, r.h)
+        img = self._d.screen().root.get_image(r.x + x, r.y + y, w, h, X.ZPixmap, 0xFFFFFFFF)
+        return np.frombuffer(img.data, np.uint8).reshape(h, w, 4)[:, :, :3].copy()

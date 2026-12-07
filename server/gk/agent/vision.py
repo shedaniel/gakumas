@@ -239,6 +239,17 @@ def _cluster(values: list[float], reach: float) -> list[tuple[float, int]]:
     return [(sum(r) / len(r), len(r)) for r in runs]
 
 
+def tile_selected(bgr: np.ndarray, box: Box, margin: int = 7) -> bool:
+    """Whether the game's orange selection bracket surrounds `box` in `bgr` (a frame, or any crop that
+    holds the box plus `margin` around it, with the box given in that crop's coordinates)."""
+    x, y, w, h = box
+    x0, y0 = max(0, x - margin), max(0, y - margin)
+    hsv = cv2.cvtColor(bgr[y0:y + h + margin, x0:x + w + margin], cv2.COLOR_BGR2HSV)
+    orange = (hsv[:, :, 0] >= 8) & (hsv[:, :, 0] <= 22) & (hsv[:, :, 1] > 150) & (hsv[:, :, 2] > 200)
+    orange[y - y0:y - y0 + h, x - x0:x - x0 + w] = False
+    return orange.mean() > 0.04
+
+
 def find_tiles(f: Frame) -> list[Element]:
     """Square tiles laid out in a grid: P図鑑 cards and items, idols, inventories.
 
@@ -269,18 +280,23 @@ def find_tiles(f: Frame) -> list[Element]:
         steps = round((c - filled[-1]) / pitch)
         filled += [filled[-1] + (c - filled[-1]) * i / steps for i in range(1, steps)] + [c]
     half = size / 2
-    return [Element("tile", (int(cx - half), int(cy - half), int(size), int(size))) for cy in rows for cx in filled]
+    tiles = [Element("tile", (int(cx - half), int(cy - half), int(size), int(size))) for cy in rows for cx in filled]
+    for t in tiles:
+        if tile_selected(f.bgr, t.box):
+            t.state = "selected"
+    return tiles
 
 
 def scroll_shift(before: np.ndarray, after: np.ndarray, region: Box, slices: int = 6) -> int | None:
     """How many pixels the content in `region` (x, y, w, h) moved up between two frames, or None if unsure.
 
-    A strip from the lower part of `before` is found again in `after`, in several vertical slices that
+    A strip from the bottom of `before` is found again in `after` (so shifts up to 3/4 of `region` show), in several vertical slices that
     vote, so one changing spot (a tile bouncing from a tap) does not throw the answer off."""
     x, y, w, h = region
     g0 = cv2.cvtColor(before, cv2.COLOR_BGR2GRAY)
     g1 = cv2.cvtColor(after, cv2.COLOR_BGR2GRAY)
-    top, strip_h = y + h // 2, h // 3
+    strip_h = h // 4
+    top = y + h - strip_h
     votes = []
     for i in range(slices):
         x0, x1 = x + w * i // slices, x + w * (i + 1) // slices
@@ -372,19 +388,30 @@ def _nearest(box: Box, cands: list[Element], reach: int) -> Element | None:
     return best if best and gap(best) <= reach else None
 
 
+SEPARATORS = set("+＋✦◆・|｜/")
+
+
 def _segments(el: Element, texts: list[Element]) -> list[Element]:
-    """One element per label when its labels sit far apart side by side (a segmented control such as
-    スキルカード | Pアイテム | Pドリンク), else the element with its labels joined in reading order, e.g. "× 閉じる"."""
+    """One element per group of labels, splitting where labels sit far apart side by side (a segmented
+    control such as スキルカード ✦ Pアイテム ✦ Pドリンク); labels close together join in reading order, e.g.
+    "× 閉じる". Separator glyphs between segments are dropped."""
     texts = sorted(texts, key=lambda t: t.box[0])
     height = max(t.box[3] for t in texts)
-    gaps = [b.box[0] - (a.box[0] + a.box[2]) for a, b in zip(texts, texts[1:])]
-    if not gaps or min(gaps) < 0.9 * height:
+    words = [t for t in texts if not set(t.text.replace(" ", "")) <= SEPARATORS] or texts
+    groups = [[words[0]]]
+    for a, b in zip(words, words[1:]):
+        if b.box[0] - (a.box[0] + a.box[2]) < 0.9 * height:
+            groups[-1].append(b)
+        else:
+            groups.append([b])
+    if len(groups) == 1:
         el.text = " ".join(t.text for t in texts)
         return [el]
     x, y, w, h = el.box
-    edges = [x] + [round(a.box[0] + a.box[2] + g / 2) for a, g in zip(texts, gaps)] + [x + w]
-    return [Element(el.kind, (x0, y, x1 - x0, h), t.text, t.score, el.fill, el.state, el.badge)
-            for t, x0, x1 in zip(texts, edges, edges[1:])]
+    ends = [(g[0].box[0], g[-1].box[0] + g[-1].box[2]) for g in groups]
+    edges = [x] + [round((e1 + s2) / 2) for (_, e1), (s2, _) in zip(ends, ends[1:])] + [x + w]
+    return [Element(el.kind, (x0, y, x1 - x0, h), " ".join(t.text for t in g), g[0].score, el.fill, el.state,
+                    el.badge) for g, x0, x1 in zip(groups, edges, edges[1:])]
 
 
 class Recogniser:

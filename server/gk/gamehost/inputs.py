@@ -71,7 +71,8 @@ class Injector:
                 if kind == "tap":
                     # Unity reads the button once per frame: a press and release in the same frame is lost.
                     d.sync()
-                    time.sleep(self.TAP_HOLD)
+                    hold = ev.get("hold")
+                    time.sleep(min(max(float(hold), 0.02), 0.5) if hold is not None else self.TAP_HOLD)
                 xtest.fake_input(d, X.ButtonRelease, 1)
                 self.down = False
         elif kind == "wheel":
