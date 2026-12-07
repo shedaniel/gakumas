@@ -90,7 +90,10 @@ class Perception:
             # The read is usually remote, so detect icons here meanwhile.
             scene, found = await asyncio.gather(asyncio.to_thread(self.reader, frame),
                                                 asyncio.to_thread(self.detector, frame))
-            await asyncio.to_thread(self.name_tiles, frame, scene, found)
+            try:
+                await asyncio.to_thread(self.name_tiles, frame, scene, found)
+            except Exception:  # naming is extra: a bug in it must not stop the reads
+                log.exception("naming tiles")
             scene["ts"] = now
             if self.ws:
                 try:

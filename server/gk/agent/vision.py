@@ -263,14 +263,18 @@ LOCK = _white(cv2.imread(str(Path(__file__).with_name("refs") / "tile" / "lock.p
 
 
 def tile_locked(tile: np.ndarray) -> bool:
-    """Whether a tile (its own crop, ~108 px) shows the game's white lock glyph over dimmed art."""
-    if tile.shape[0] < LOCK.shape[0] + 8 or tile.shape[1] < LOCK.shape[1] + 8:
-        return False
+    """Whether a tile (its own crop, ~108 px, or any size) shows the game's white lock glyph over dimmed art."""
     h, w = tile.shape[:2]
-    centre = _white(tile[h // 2 - 40:h // 2 + 40, w // 2 - 40:w // 2 + 40])
+    side = min(h, w)
+    if side < 24:
+        return False
+    r = int(side * 0.37)  # the middle, where the lock sits (80 px of a 108 px tile)
+    centre = _white(tile[max(0, h // 2 - r):h // 2 + r, max(0, w // 2 - r):w // 2 + r])
     if centre.mean() > 0.6 * 255:  # a white card face, not a glyph
         return False
-    lock = LOCK if w == 108 else cv2.resize(LOCK, None, fx=w / 108, fy=w / 108, interpolation=cv2.INTER_AREA)
+    lock = LOCK if side == 108 else cv2.resize(LOCK, None, fx=side / 108, fy=side / 108, interpolation=cv2.INTER_AREA)
+    if centre.shape[0] < lock.shape[0] or centre.shape[1] < lock.shape[1]:
+        return False
     _, score, _, _ = cv2.minMaxLoc(cv2.matchTemplate(centre, lock, cv2.TM_CCOEFF_NORMED))
     return score > 0.45
 
