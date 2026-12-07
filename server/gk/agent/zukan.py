@@ -36,7 +36,7 @@ READERS = 4  # panels OCR'd at once; gk-ocr runs a pool of recognisers
 PANEL = (14, 88, 512, 220)  # x, y, w, h of the detail panel on the 540x960 frame
 ICON = (11, 12, 110, 108)  # the icon inside the panel
 KINDS = {  # kind: (its P図鑑 tab, its scrape passes; skill cards are scraped with 強化 off and on)
-    "card": ("スキルカード", ("card", "card2")),
+    "card": ("スキルカード", ("card", "card2")),  # card: 強化 unticked (base), card2: ticked (upgraded)
     "item": ("Pアイテム", ("item",)),
     "drink": ("Pドリンク", ("drink",)),
 }
@@ -356,16 +356,14 @@ async def scrape_kind(r: Run, kind: str) -> str:
     total = await open_tab(r, label, owned_total(await r.scene()))
     counts = []
     for i, name in enumerate(passes):
-        if i:  # the second card pass flips 強化, so it covers the other (upgraded or base) version
-            await tap_text(r, "強化")
+        if len(passes) > 1:  # skill cards: base versions with 強化 unticked, then upgraded ones with it ticked
+            await r.set_toggle("強化", on=bool(i))
         started = time.time()
         built = RAW / f".{name}.next"
         n = await scrape_tab(r, name, built)
         swap_in(built, RAW / name)
         counts.append(n)
         await r.step(f"{name}: {n} panels in {time.time() - started:.0f} s (tab has {total})")
-    if len(passes) > 1:
-        await tap_text(r, "強化")  # put it back as it was
     return f"{sum(counts)} {kind} panels scraped; run Read P図鑑 {kind}s to update the catalogue"
 
 

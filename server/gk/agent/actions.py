@@ -235,6 +235,28 @@ class Run:
                 continue
             offset += dy
 
+    async def checked(self, label: El) -> bool:
+        """Whether the checkbox next to `label` is ticked: the game fills a ticked box orange. The box sits
+        inside the label's pill, or just left of a bare label."""
+        f = await self.frame()
+        fh, fw = f.shape[:2]
+        x, y, w, h = label.box
+        x0, x1 = int((x - 2 * h * fh / fw) * fw), int((x + w) * fw)
+        area = cv2.cvtColor(f[int(y * fh):int((y + h) * fh), max(0, x0):x1], cv2.COLOR_BGR2HSV)
+        orange = (area[:, :, 0] >= 8) & (area[:, :, 0] <= 22) & (area[:, :, 1] > 120) & (area[:, :, 2] > 180)
+        return orange.mean() > 0.04
+
+    async def set_toggle(self, word: str, on: bool) -> None:
+        """Make the checkbox labelled `word` ticked (`on`) or not, tapping only if it is wrong, and confirm."""
+        for _ in range(3):
+            v = await self.scene(lambda v: bool(v.find(word)), f"「{word}」")
+            label = v.find(word)
+            if await self.checked(label) == on:
+                return
+            await self.tap(label, f"{'tick' if on else 'untick'} {word}")
+            await asyncio.sleep(0.4)
+        raise Failed(f"could not {'tick' if on else 'untick'} 「{word}」")
+
     # --- building blocks ---
 
     async def close_dialog(self, v: View) -> bool:
