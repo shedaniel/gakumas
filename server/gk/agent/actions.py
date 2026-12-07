@@ -212,7 +212,10 @@ class Run:
                     # exact amount per notch, so a reading near it confirms it, and a short one is the end.
                     seen = mark.box[1] - moved
                     k = round(seen / px_per_notch)  # notches the game took (it can drop some)
-                    dy = round(k * px_per_notch) if 0 <= k <= notches and abs(seen - k * px_per_notch) < 15 else None
+                    if 0 <= k <= notches and abs(seen - k * px_per_notch) < 15:
+                        dy = round(k * px_per_notch)
+                    elif 0 < seen < notches * px_per_notch:
+                        dy = seen  # the list's end stopped the scroll part way: the bracket is the only measure
             if dy is None:
                 if mark:
                     miss = self.service.cfg.logs / f"sweep-miss-{len(trace)}"
