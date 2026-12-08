@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
 
@@ -26,6 +26,7 @@ RES = {
 RES_RE = "絶好調|好調|好印象|集中|やる気|全力値|元気|体力|熱意"
 STANCES = {"強気": "strength", "温存": "preserve", "全力": "fullpower", "のんびり": "leisure"}
 STANCE_RE = "強気|温存|全力|のんびり"
+TURN_TYPES = {"ボーカル": "vo", "ダンス": "da", "ビジュアル": "vi"}
 N = r"(\d+(?:\.\d+)?)"
 
 
@@ -196,8 +197,9 @@ class Cond:
     """A test on the state. kind is one of:
     res (res op value; for good/perfect `value` is turns), active (res > 0), inactive,
     stamina_pct (op value), stance (name, level or 0 any, negate), any_stance, turn_ge, turns_left_le,
-    last_turn, trouble_ge, removed_ge, pile_ge, stance_count (name, op value), stance_changes,
-    clear_pct_le, fullpower_total_ge, hand_named_ge (name, value)."""
+    last_turn, turn_eq, trouble_ge, removed_ge, pile_ge, stance_count (name, op value), stance_changes,
+    clear_pct_le, fullpower_total_ge, hand_named_ge (name, value), last_type (name active/mental: the card
+    played before this one), turn_type (name vo/da/vi). res also takes 'score'; op is >= <= == < >."""
     kind: str
     res: str = ""
     op: str = ">="
@@ -225,7 +227,8 @@ class Delayed(Effect):
 class Trigger(Effect):
     """以降、<event>、<then>. event: turn_start, turn_end, use (filter), used (filter), every_use (n,
     filter), gain (res, min), skip, cost_stamina, removed, stance_enter (name), fullpower_end,
-    stance_change, move (where). limit: 以降N回まで. turns: 以降のNターンの間. cond: checked when it fires."""
+    stance_change, move (where). limit: 以降N回まで. turns: 以降のNターンの間. cond: checked when it fires.
+    until: the last turn it is active, counted from the stage start (P items' 開始Nターンの間有効)."""
     event: str
     then: tuple[Effect, ...]
     filter: str = ""
@@ -233,6 +236,13 @@ class Trigger(Effect):
     limit: int | None = None
     turns: int | None = None
     cond: Cond | None = None
+    until: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class StageStart(Effect):
+    """試験・ステージ開始時、<then> (P items): runs at the start of turn 1."""
+    then: tuple[Effect, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -287,7 +297,7 @@ _FIXES = [
     ("スルード", "スキルカード"), ("スカード", "スキルカード"), ("スカド", "スキルカード"), ("スルカ", "スキルカード"),
     ("スド", "スキルカード"), ("スキル力ード", "スキルカード"), ("アクティブスキルカドの", "アクティブスキルカードの"),
     ("カドの", "カードの"), ("ァクティブ", "アクティブ"), ("Aアクティブ", "アクティブ"), ("Mメンタル", "メンタル"),
-    ("引<", "引く"), ("ロスキル", "スキル"),
+    ("引<", "引く"), ("ロスキル", "スキル"), ("レッス内", "レッスン内"),
 ]
 
 
@@ -301,6 +311,9 @@ def normalise(line: str) -> str:
     for a, b in _FIXES:
         s = s.replace(a, b)
     s = re.sub(r"パラメー夕|パラメタ|パメータ|パメタ|パータ|パラメータ", "パラメータ", s)
+    # the battle screen says スコア where P図鑑 says パラメータ (but スコアがN以上 is a test on the score)
+    s = s.replace("スコア上昇量", "パラメータ上昇量").replace("分スコア上昇", "分パラメータ上昇").replace("スコア+", "パラメータ+")
+    s = s.replace("ァクティブ", "アクティブ")
     s = re.sub(r"[夕タ][一\-ー]ン|夕[一\-ー]|夕-|ター(?!ン)|夕(?=[)）])", "ターン", s)
     s = s.replace("ターンン", "ターン").replace("分分", "分").replace("、口", "、")
     s = re.sub(r"^[-\d](?=好印象強化|元気\+)", "", s)
@@ -347,10 +360,16 @@ class _P:
 
 def _cond(text: str) -> Cond | None:
     t = text
-    m = re.fullmatch(rf"({RES_RE})が{N}(ターン)?(以上|以下)?", t)
+    m = re.fullmatch(rf"({RES_RE}|スコア)が{N}(ターン)?(以上|以下|未満)?", t)
     if m:
-        op = {"以上": ">=", "以下": "<=", None: "=="}[m.group(4)]
-        return Cond("res", RES[m.group(1)], op, _num(m.group(2)))
+        op = {"以上": ">=", "以下": "<=", "未満": "<", None: "=="}[m.group(4)]
+        return Cond("res", RES.get(m.group(1), "score"), op, _num(m.group(2)))
+    m = re.fullmatch(r"直前に(アクティブ|メンタル)スキルカードを使用した状態", t)
+    if m:
+        return Cond("last_type", name={"アクティブ": "active", "メンタル": "mental"}[m.group(1)])
+    m = re.fullmatch(r"(ボーカル|ダンス|ビジュアル)ターン", t)
+    if m:
+        return Cond("turn_type", name=TURN_TYPES[m.group(1)])
     m = re.fullmatch(r"体力が(\d+)%(以上|以下)?", t)
     if m:
         return Cond("stamina_pct", op={"以上": ">=", "以下": "<=", None: "=="}[m.group(2)], value=int(m.group(1)))
@@ -456,7 +475,8 @@ def _event(p: _P) -> dict | None:
     """Read a trigger event ending in 、. Returns kwargs for Trigger."""
     pats = [
         (r"ターン開始[時後]、", lambda m: {"event": "turn_start"}),
-        (r"最終ターンのターン開始後、", lambda m: {"event": "turn_start", "cond": Cond("last_turn")}),
+        (r"最終ターンのターン開始[時後]、", lambda m: {"event": "turn_start", "cond": Cond("last_turn")}),
+        (r"残り(\d+)ターン以内のターン開始[時後]、", lambda m: {"event": "turn_start", "cond": Cond("turns_left_le", value=int(m.group(1)))}),
         (r"残り(\d+)ターン以内のターン終了時、", lambda m: {"event": "turn_end", "cond": Cond("turns_left_le", value=int(m.group(1)))}),
         (r"ターン終了時、", lambda m: {"event": "turn_end"}),
         (rf"{_EVENT_FILTER}スキルカード使用時、", lambda m: {"event": "use", "filter": _filt(m)}),
@@ -479,6 +499,9 @@ def _event(p: _P) -> dict | None:
         (r"(\d+)ターンごとに、", lambda m: {"event": "every_turns", "n": int(m.group(1))}),
         (r"燃え盛る青い炎使用後、", lambda m: {"event": "used", "filter": "name:燃え盛る青い炎"}),
         (r"スキルカード使用後、", lambda m: {"event": "used"}),
+        (r"(\d+)ターン目(?:の)?(?:ターン)?開始[時後]、", lambda m: {"event": "turn_start", "cond": Cond("turn_eq", value=int(m.group(1)))}),
+        (r"([^、・()]+?)使用時、", lambda m: {"event": "use", "filter": "name:" + m.group(1)}),
+        (r"([^、・()]+?)使用後、", lambda m: {"event": "used", "filter": "name:" + m.group(1)}),
     ]
     for pat, f in pats:
         mm = p.m(pat)
@@ -503,7 +526,7 @@ def _trigger(p: _P, **kw) -> Effect | None:
         ev = _event(p)
         if ev:
             break
-        mm = p.m(r"(.+?)の場合、")
+        mm = p.m(r"(.+?)(?:の場合|なら)、")
         if not mm or not (c := _cond(mm.group(1))):
             p.i = save
             return None
@@ -521,8 +544,8 @@ def _trigger(p: _P, **kw) -> Effect | None:
     if ev.get("cond"):
         conds.append(ev.pop("cond"))
     body = _seq(p)
-    if len(conds) > 1:  # two tests: nest the second as an If
-        body = [If(conds[1], tuple(body))]
+    for c in reversed(conds[1:]):  # more tests: nest them as Ifs
+        body = [If(c, tuple(body))]
     return Trigger(then=tuple(body), cond=conds[0] if conds else None, **ev, **kw)
 
 
@@ -577,7 +600,7 @@ def _item(p: _P) -> list[Effect] | None:
         return [Replay(Trigger(then=(), cond=conds[0] if conds else None, **ev), int(mm.group(1)), int(mm.group(2)))]
     if mm := p.m(r"移動時効果:(手札|保留)に移動した時、?"):
         return [Trigger("move", tuple(_seq(p)), filter={"手札": "hand", "保留": "held"}[mm.group(1)])]
-    if mm := p.m(r"(.+?)の場合、"):
+    if mm := p.m(r"(.+?)(?:の場合|なら)、"):
         c = _cond(mm.group(1))
         if c is None:
             p.i -= len(mm.group(0))
@@ -594,6 +617,8 @@ def _item(p: _P) -> list[Effect] | None:
         return [OnceLine()]
     if p.m(r"重複不可"):
         return []
+    if mm := p.m(r"固定体力消費(\d+)"):
+        return [Consume("stamina", int(mm.group(1)))]
     if mm := p.m(r"最大体力の(\d+)%分固定体力消費"):
         return [LoseStamina(int(mm.group(1)))]
     if mm := p.m(r"体力消費(\d+)"):
@@ -650,8 +675,11 @@ def _item(p: _P) -> list[Effect] | None:
         return [Buff("half_cost" if mm.group(1) == "減少" else "double_cost", 0, int(mm.group(2)))]
     if mm := p.m(r"消費体力削減(\d+)"):
         return [Buff("cost_cut", int(mm.group(1)))]
-    if mm := p.m(r"パラメータ上昇量増加(\d+)%(?:\((\d+)ターン\))?"):
-        return [Buff("score_boost", int(mm.group(1)), int(mm.group(2)) if mm.group(2) else None)]
+    if mm := p.m(r"パラメータ上昇量(増加|減少)(\d+)%(?:\((\d+)ターン\))?"):
+        kind = "score_boost" if mm.group(1) == "増加" else "score_down"
+        return [Buff(kind, int(mm.group(2)), int(mm.group(3)) if mm.group(3) else None)]
+    if mm := p.m(r"(不調|不安)\+?(\d+)ターン") or p.m(r"(不調|不安)\((\d+)ターン\)"):
+        return [Buff({"不調": "bad", "不安": "anxiety"}[mm.group(1)], 0, int(mm.group(2)))]
     if mm := p.m(r"低下状態無効(\d+)回"):
         return [Buff("debuff_immune", int(mm.group(1)))]
     if mm := p.m(r"低下状態回復(\d+)"):
@@ -747,6 +775,50 @@ def _seq(p: _P) -> list[Effect]:
         p.m(r"\(\d+回\)")
 
 
+_LIMIT = re.compile(r"\((?:試験・ステージ|レッスン|プロデュース中?)内?(\d+)回\)|\(開始(\d+)ターンの間有効\)")
+
+
+def parse_stage_text(text: str | list[str] | tuple[str, ...]) -> list[Effect]:
+    """A P item's whole description, or a stage event, as effects. Forms:
+    `試験・ステージ開始時、<body>` → StageStart (its `Nターン後、…` parts become Delayed inside it);
+    `[<cond>(の場合|なら)、]<event>、[<cond>の場合、]<body>` (no 以降 needed) → a permanent Trigger;
+    anything else (`以降、…`, `<cond>の場合、…`, plain effects) → as card text. `(試験・ステージ内N回)` /
+    `(レッスン内N回)` limit the trigger; `(開始Nターンの間有効)` sets its `until`. A list is one line each."""
+    lines = [text] if isinstance(text, str) else list(text)
+    # a space before 'Nターン後' (or OCR gluing '+1' to '6ターン後') separates two parts
+    lines = [re.sub(r"\s+(?=\d+ターン後)", "、", x) for x in lines]
+    s = "・".join(n for x in lines if (n := normalise(x)))
+    s = re.sub(r"(使用数追加\+\d)(?=\d+ターン後)", r"\1、", s)
+    s = s.replace("、・", "、")
+    s = re.sub(r"【[^】]*?(ボーカル|ダンス|ビジュアル)ターンのみ】", r"\1ターンなら、", s)
+    limit = until = None
+    for m in _LIMIT.finditer(s):
+        if m.group(1):
+            limit = int(m.group(1))
+        else:
+            until = int(m.group(2))
+    s = _LIMIT.sub("", s).strip("・,、")
+    if not s or _junk(s):
+        return []
+    p = _P(s)
+    if p.m(r"(?:試験・ステージ|試験・オーディション|試験|レッスン)開始[時後]、"):
+        # each 'Nターン後、' counts from the stage start, so read the parts one by one (not nested)
+        body: list[Effect] = []
+        for part in re.split(r"[・、](?=\d+ターン後、)", p.rest()):
+            body.extend(_seq(_P(part)))
+        return [StageStart(tuple(body))]
+    if not s.startswith("以降"):
+        t = _trigger(p, limit=limit, until=until)
+        if t is not None:
+            return [t]
+    p.i = 0
+    out = _seq(p)
+    if limit is not None or until is not None:   # 以降、… with a stage limit
+        out = [replace(e, limit=limit if limit is not None else e.limit, until=until)
+               if isinstance(e, Trigger) else e for e in out]
+    return out
+
+
 def parse_line(line: str) -> list[Effect]:
     s = normalise(line)
     if not s or _junk(s):
@@ -816,7 +888,7 @@ def _effect_tags(effects) -> set[str]:
 def _walk(effects):
     for e in effects:
         yield e
-        if isinstance(e, (If, Delayed, Trigger)):
+        if isinstance(e, (If, Delayed, Trigger, StageStart)):
             yield from _walk(e.then)
 
 

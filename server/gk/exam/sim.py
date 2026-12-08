@@ -20,7 +20,7 @@ import random
 from .effects import (
     Buff, Card, CardMod, Cond, Consume, Convert, Delayed, Draw, ExtraPlay, ExtraTurn, Gain,
     Growth, Heal, If, LoseStamina, MulRes, NextCost, RepeatNext, ResCost, Score, ScorePct, SetRes, Stance,
-    Trigger, Zone,
+    StageStart, Trigger, Zone, parse_stage_text,
 )
 
 REST = -1
@@ -36,12 +36,18 @@ STANCE_SCORE = {("strength", 1): 2.0, ("strength", 2): 2.5, ("preserve", 1): 0.5
 # ASSUMPTION: leaving 温存 gives 熱意 (+5 at level 1, +8 and one extra play at level 2).
 PRESERVE_RELEASE = {1: (5, 0), 2: (8, 1)}
 FULLPOWER_AT = 10
+# ASSUMPTION: 不調 is the mirror of 好調: card score ×1/1.5 (−33%); it does not touch 好印象's turn-end score.
+BAD_MULT = 1 / 1.5
+# ASSUMPTION: 不安 halves 好印象's turn-end score.
+ANXIETY_MULT = 0.5
+# 低下状態 that 低下状態無効 blocks
+DEBUFFS = ("score_down", "bad", "anxiety", "double_cost", "no_genki")
 
 SLEEPY = Card(name="眠気", plan="", card_type="trouble", rarity="", upgraded=False, cost=0, direct=False,
               res_costs=(), conds=(Cond("never"),), effects=(), once=False, unique=False, start_in_hand=False)
 
 _TURN_BUFFS = ("half_cost", "double_cost", "no_genki", "stance_lock", "pride", "enthusiasm_extend",
-               "no_active", "no_mental", "no_card")
+               "no_active", "no_mental", "no_card", "bad", "anxiety")
 
 
 
@@ -54,7 +60,7 @@ class State:
         "stance", "stance_level", "stance_counts", "stance_changes",
         "tbuff", "cost_cut", "debuff_immune", "pct", "fresh",
         "plays_left", "cards_used", "turn_uses", "delayed", "triggers", "repeat", "next_cost",
-        "turn_over", "done", "skipped", "trouble",
+        "turn_over", "done", "skipped", "trouble", "last_type", "turn_types", "extra_draw",
     )
 
     def copy(self) -> "State":
@@ -125,6 +131,9 @@ def new_state(deck: list[Card], turns: list[float], stamina: int, rng: random.Ra
     s.turn_over = s.done = False
     s.skipped = {}
     s.trouble = 0
+    s.last_type = ""      # card type of the last card played (直前に…を使用した状態)
+    s.turn_types = []     # per turn 'vo'/'da'/'vi' (add_stage), empty when unknown
+    s.extra_draw = 0      # cards drawn each turn start on top of DRAW_PER_TURN (応援)
     for i, c in enumerate(deck):   # 成長 effects watch from the start
         for e in c.effects:
             if isinstance(e, Growth):
@@ -154,6 +163,16 @@ def _turn_mult(s: State) -> float:
     return s.mults[min(s.turn, s.max_turns) - 1]
 
 
+def turn_type(s: State, turn: int | None = None) -> str:
+    t = (turn or s.turn) - 1
+    return s.turn_types[t] if 0 <= t < len(s.turn_types) else ""
+
+
+def _down(s: State) -> float:
+    """パラメータ上昇量減少: (1 − sum of %), floored at 0."""
+    return max(0.0, 1 - _pct(s, "score_down") / 100)
+
+
 def _stance_mult(s: State) -> float:
     return STANCE_SCORE.get((s.stance, s.stance_level), 1.0) if s.stance else 1.0
 
@@ -165,7 +184,9 @@ def _hit(s: State, base: float, focus_mult: float = 1.0, good_mult: float = 1.0,
     if s.good > 0:
         bonus = GOOD_MULT - 1 + (PERFECT_PER_TURN * s.good if s.perfect > 0 else 0)
         m *= 1 + bonus * good_mult * (1 + _pct(s, "boost_good") / 100)
-    m *= 1 + _pct(s, "score_boost") / 100
+    m *= (1 + _pct(s, "score_boost") / 100) * _down(s)
+    if s.tbuff.get("bad"):
+        m *= BAD_MULT
     m *= _stance_mult(s)
     pts = math.ceil(v * m * _turn_mult(s) - 1e-9) if v > 0 else 0
     s.score += pts
@@ -182,7 +203,13 @@ def check(s: State, c: Cond) -> bool:
     k = c.kind
     if k == "res":
         v = _value(s, c.res)
-        return v >= c.value if c.op == ">=" else v <= c.value if c.op == "<=" else v == c.value
+        op = c.op
+        return (v >= c.value if op == ">=" else v <= c.value if op == "<=" else v < c.value if op == "<"
+                else v > c.value if op == ">" else v == c.value)
+    if k == "last_type":
+        return s.last_type == c.name
+    if k == "turn_type":
+        return turn_type(s) == c.name
     if k == "active":
         return _value(s, c.res) > 0
     if k == "inactive":
@@ -199,6 +226,8 @@ def check(s: State, c: Cond) -> bool:
         return s.turn >= c.value
     if k == "turns_left_le":
         return s.turns_left <= c.value
+    if k == "turn_eq":
+        return s.turn == c.value
     if k == "last_turn":
         return s.turn == s.max_turns
     if k == "trouble_ge":
@@ -528,10 +557,9 @@ def run(s: State, effects, rng: random.Random, inst: int | None = None, depth: i
             at = s.max_turns if e.turns < 0 else s.turn + e.turns
             s.delayed.append((at, e.at_end, e.then))
         elif t is Trigger:
-            expiry = s.turn + e.turns - 1 if e.turns else None
-            if e.event == "turn_start" and e.turns:
-                expiry += 1   # 以降のNターンの間、ターン開始時 starts next turn
-            s.triggers.append((e, e.limit, expiry, 0, inst))
+            _install(s, e, inst, s.turn)
+        elif t is StageStart:
+            run(s, e.then, rng, inst, depth)
         elif t is Consume or t is ResCost:
             _consume(s, e.res, e.amount)
         elif t is SetRes:
@@ -556,15 +584,33 @@ def run(s: State, effects, rng: random.Random, inst: int | None = None, depth: i
             s.next_cost = (e.value, e.uses)
         elif t is ExtraTurn:
             s.max_turns += e.n
-            s.mults.extend([s.mults[-1]] * e.n)   # ASSUMPTION: an added turn keeps the last turn's multiplier
+            s.mults = s.mults + [s.mults[-1]] * e.n   # ASSUMPTION: an added turn keeps the last turn's multiplier
+            if s.turn_types:
+                s.turn_types = s.turn_types + [s.turn_types[-1]] * e.n
         elif t is Growth:
             continue
         else:
             _skip(s, t.__name__)
 
 
+def _install(s: State, e: Trigger, inst: int | None, at: int) -> None:
+    """Register trigger `e` as installed at the start of (or during) turn `at`."""
+    if e.until is not None:
+        expiry = e.until
+    elif e.turns:
+        expiry = at + e.turns - 1
+        if e.event == "turn_start":
+            expiry += 1   # 以降のNターンの間、ターン開始時 starts next turn
+    else:
+        expiry = None
+    s.triggers.append((e, e.limit, expiry, 0, inst))
+
+
 def _buff(s: State, e: Buff) -> None:
     k = e.kind
+    if k in DEBUFFS and s.debuff_immune > 0:
+        s.debuff_immune -= 1
+        return
     if k in _TURN_BUFFS:
         s.tbuff[k] = s.tbuff.get(k, 0) + (e.turns or 1)
         s.fresh.add(k)
@@ -572,7 +618,7 @@ def _buff(s: State, e: Buff) -> None:
         s.cost_cut += int(e.value)
     elif k == "debuff_immune":
         s.debuff_immune += int(e.value)
-    elif k.startswith(("boost_", "gain_", "add_")) or k == "score_boost":
+    elif k.startswith(("boost_", "gain_", "add_")) or k in ("score_boost", "score_down", "impression_extra"):
         _add_pct(s, k, e.value, e.turns)
     else:
         _skip(s, "Buff:" + k)
@@ -658,6 +704,8 @@ def _start_turn(s: State, rng: random.Random, first: bool = False) -> None:
     s.turn_uses = 0
     s.turn_over = False
     s.fresh = set()
+    if not first and s.impression > 0:
+        s.impression -= 1   # 好印象: ターン開始時、好印象が1減少 (before the turn's events are checked)
     # ASSUMPTION: 保留 cards come back to hand at the next turn start
     while s.held and len(s.hand) < HAND_MAX:
         s.hand.append(s.held.pop(0))
@@ -667,7 +715,7 @@ def _start_turn(s: State, rng: random.Random, first: bool = False) -> None:
         for _, _, eff in due:
             run(s, eff, rng)
     _fire(s, rng, "turn_start")
-    n = DRAW_PER_TURN
+    n = DRAW_PER_TURN + s.extra_draw
     if first:
         n = max(n, sum(1 for i in s.deck if s.cards[i].start_in_hand))
     _draw(s, rng, n)
@@ -715,6 +763,7 @@ def apply(s: State, action: int, rng: random.Random) -> None:
             _fire(s, rng, "removed")
     _fire(s, rng, "used", card=c, owner=action)
     _fire(s, rng, "every_use", card=c, owner=action)
+    s.last_type = c.card_type   # after every trigger: 直前に… means the card before the one being played
     if s.plays_left <= 0:
         s.turn_over = True
 
@@ -728,9 +777,12 @@ def end_turn(s: State, rng: random.Random) -> None:
             run(s, eff, rng)
     _fire(s, rng, "turn_end")
     if s.impression > 0:
-        v = s.impression * (1 + _pct(s, "boost_impression") / 100) * (1 + _pct(s, "score_boost") / 100)
-        s.score += math.ceil(v * _turn_mult(s) - 1e-9)
-        s.impression -= 1
+        v = s.impression * (1 + _pct(s, "boost_impression") / 100) * (1 + _pct(s, "score_boost") / 100) * _down(s)
+        if s.tbuff.get("anxiety"):
+            v *= ANXIETY_MULT
+        # ASSUMPTION: 好印象追加発動+N scores 好印象 N more times at this turn end
+        for _ in range(1 + int(_pct(s, "impression_extra"))):
+            s.score += math.ceil(v * _turn_mult(s) - 1e-9)
     s.discard.extend(s.hand)
     s.hand = []
     # ASSUMPTION: turn-count statuses gained this turn do not tick down at its end
@@ -762,6 +814,52 @@ def end_turn(s: State, rng: random.Random) -> None:
         s.turn_over = True
         return
     _start_turn(s, rng)
+
+
+def begin(s: State, rng: random.Random) -> None:
+    """Start turn 1 of a state made with `new_state(..., start=False)` (after `add_stage`)."""
+    _start_turn(s, rng, first=True)
+
+
+# ───────────────────────────── stage ─────────────────────────────
+
+def add_stage(s: State, events: dict[int, str] | None = None, items: list | tuple = (),
+              turn_types: list[str] | None = None, *, extra_draw: int = 0, now: int = 0) -> None:
+    """Put a stage's schedule into the state.
+
+    events: absolute turn → event text, run at that turn's start (after 好印象's decrement, before the
+    draw); its conditions are checked then, and an `以降、…` event installs a trigger from then on.
+    items: P item descriptions (`parse_stage_text`: a string, or the item's lines). Event-led items are
+    triggers from the stage start; `試験・ステージ開始時、…` runs at turn 1's start and each `Nターン後、`
+    part at turn 1+N. turn_types: 'vo'/'da'/'vi' per turn (ダンスターンなら). extra_draw: a permanent
+    応援 drawing that many more cards each turn start.
+    now: the last turn whose start has already happened (0: none, so build the state with start=False and
+    call `begin` after this). Anything scheduled at or before `now` is dropped as already applied, except
+    triggers, which are installed as of their turn."""
+    if turn_types is not None:
+        s.turn_types = list(turn_types)
+    s.extra_draw += extra_draw
+    for t, text in sorted((events or {}).items()):
+        _schedule(s, parse_stage_text(text), t, now)
+    for text in items:
+        _schedule(s, parse_stage_text(text), 1, now)
+
+
+def _schedule(s: State, effects, at: int, now: int) -> None:
+    for e in effects:
+        if isinstance(e, StageStart):
+            _schedule(s, e.then, 1, now)
+        elif isinstance(e, Delayed) and e.turns >= 0:
+            when = at + e.turns
+            if e.at_end:
+                if when >= now:
+                    s.delayed.append((when, True, e.then))
+            else:
+                _schedule(s, e.then, when, now)
+        elif isinstance(e, Trigger) and at <= now:
+            _install(s, e, None, at)
+        elif at > now:
+            s.delayed.append((at, False, (e,)))
 
 
 def step(s: State, action: int, rng: random.Random) -> None:

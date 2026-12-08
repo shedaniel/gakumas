@@ -1,0 +1,209 @@
+"""Stage battle (アイドルへの道) wording, events, P items and troubles."""
+import math
+import random
+
+from gk.exam.effects import (
+    Buff, Cond, Delayed, ExtraPlay, Gain, If, MulRes, ScorePct, StageStart, Trigger, parse_card, parse_line,
+    parse_stage_text,
+)
+from gk.exam.search import evaluate
+from gk.exam.sim import add_stage, apply, begin, end_turn, new_state, REST
+
+
+def mk(name, lines, cost=0, card_type="active"):
+    return parse_card({
+        "name": name, "effects": list(lines), "tags": [], "type": "センス", "upgraded": False,
+        "card": {"card_type": card_type, "cost": {"kind": "stamina", "value": cost}, "rarity": "R"},
+    })
+
+
+FILLER = mk("filler", ["パラメータ+1"])
+
+
+def state(hand, turns=(1.0,) * 8, filler=12):
+    rng = random.Random(0)
+    s = new_state(list(hand) + [FILLER] * filler, list(turns), 30, rng, start=False)
+    s.deck = list(range(len(hand), len(hand) + filler))
+    s.hand = list(range(len(hand)))
+    return s, rng
+
+
+def next_turn(s, rng, hand=()):
+    """End the turn, then make the new hand exactly `hand` (instance ids)."""
+    end_turn(s, rng)
+    s.deck += [i for i in s.hand if i not in hand]
+    s.hand = list(hand)
+    for i in hand:
+        for pile in (s.deck, s.discard):
+            if i in pile:
+                pile.remove(i)
+
+
+# ── parsing ──
+
+def test_battle_wording_parses_like_zukan():
+    assert parse_line("好印象の30%分スコア上昇") == parse_line("好印象の30%分パラメータ上昇") == [ScorePct("impression", 30)]
+    assert parse_line("スコア上昇量減少20%(4ターン)") == parse_line("パラメータ上昇量減少20%(4ターン)") \
+        == [Buff("score_down", 20, 4)]
+
+
+def test_conditions_on_score_and_previous_card():
+    assert parse_line("スコアが5000未満の場合、好印象+3") == [If(Cond("res", "score", "<", 5000), (Gain("impression", 3),))]
+    assert parse_line("スコアが5000以上の場合、好印象+3")[0].cond == Cond("res", "score", ">=", 5000)
+    assert parse_line("直前にアクティブスキルカードを使用した状態の場合、好印象+3")[0].cond == Cond("last_type", name="active")
+    assert parse_line("好印象2倍") == [MulRes("impression", 2)]
+
+
+def test_troubles():
+    assert parse_line("不調3ターン") == [Buff("bad", 0, 3)]
+    assert parse_line("不安2ターン") == [Buff("anxiety", 0, 2)]
+
+
+def test_item_trigger_with_period():
+    t, = parse_stage_text("メンタルスキルカード使用時、直前にメンタルスキルカードを使用した状態の場合、好印象+4（開始7ターンの間有効）")
+    assert t == Trigger("use", (Gain("impression", 4),), filter="mental", cond=Cond("last_type", name="mental"), until=7)
+
+
+def test_item_stage_start_parts_count_from_turn_1():
+    e, = parse_stage_text("試験・ステージ開始時、スコア上昇量減少20%（4ターン）3ターン後、やる気+2・スキルカード使用数追加+1 "
+                          "6ターン後、好印象+4（試験・ステージ内1回）")
+    assert e == StageStart((Buff("score_down", 20, 4), Delayed(3, (Gain("motivation", 2), ExtraPlay(1))),
+                            Delayed(6, (Gain("impression", 4),))))
+    # the P図鑑 OCR glues '+1' to '6ターン後'
+    z, = parse_stage_text(["レッスン開始時、", "パラメータ上昇量減少20%(4ター)",
+                           "3ター後、 やる気+2・スキルカード使用数追加+16ターン後、 好印象+4", "(レッスン内1回)"])
+    assert z == e
+
+
+def test_item_turn_type():
+    t, = parse_stage_text("ダンスターンなら、ターン開始時、スキルカード使用数追加+1（試験・ステージ内1回）")
+    assert t == Trigger("turn_start", (ExtraPlay(1),), cond=Cond("turn_type", name="da"), limit=1)
+    t2, = parse_stage_text(["【ダンスレッスン・ダンスターンのみ】ター開始時、", "固定元気+4", "(レッスン内1回)"])
+    assert t2.cond == Cond("turn_type", name="da") and t2.limit == 1
+
+
+def test_event_later_trigger():
+    t, = parse_stage_text("以降、アクティブスキルカード使用時、直前にアクティブスキルカードを使用した状態の場合、好印象の100%分スコア上昇")
+    assert t == Trigger("use", (ScorePct("impression", 100),), filter="active", cond=Cond("last_type", name="active"))
+
+
+# ── simulation ──
+
+def test_score_down_multiplies():
+    # live check: Vi 1905%, スコア上昇量減少20%, 好印象 33, 好印象の260%分 → previewed 1315
+    s, rng = state([mk("POW", ["好印象の260%分スコア上昇"])], turns=(19.05,) * 4)
+    s.impression = 33
+    add_stage(s, items=["試験・ステージ開始時、スコア上昇量減少20%（4ターン）"])
+    begin(s, rng)
+    apply(s, 0, rng)
+    assert s.score == math.ceil(33 * 2.6 * 19.05 * 0.8 - 1e-9)
+
+
+def test_impression_scores_at_end_and_drops_at_next_start():
+    s, rng = state([mk("a", ["好印象+9"])], turns=(2.0,) * 4)
+    add_stage(s, events={2: "好印象が9以上の場合、好印象+5", 3: "好印象が7以上の場合、好印象+100"}, now=1)
+    apply(s, 0, rng)
+    end_turn(s, rng)
+    assert s.score == 18            # 9 × 2 at turn 1's end
+    assert s.impression == 8        # −1 at turn 2's start, before its event (9 or more: no)
+    end_turn(s, rng)                # turn 2 end scores 8, turn 3 start: 7 → event fires
+    assert s.impression == 107
+
+
+def test_last_type_item_and_expiry():
+    m = mk("m", ["好印象+1"], card_type="mental")
+    s, rng = state([m, m, m, m])
+    add_stage(s, items=["メンタルスキルカード使用時、直前にメンタルスキルカードを使用した状態の場合、好印象+4（開始2ターンの間有効）"],
+              now=1)
+    s.plays_left = 3
+    apply(s, 0, rng)
+    assert s.impression == 1        # nothing played before
+    apply(s, 1, rng)
+    assert s.impression == 1 + 4 + 1
+    s.turn = 3                      # past 開始2ターン
+    apply(s, 2, rng)
+    assert s.impression == 6 + 1
+
+
+def test_stage_item_parts_already_past_are_dropped():
+    s, rng = state([])
+    add_stage(s, items=["試験・ステージ開始時、スコア上昇量減少20%（4ターン）3ターン後、やる気+2・スキルカード使用数追加+1 "
+                        "6ターン後、好印象+4（試験・ステージ内1回）"], now=4)
+    assert [(t, e) for t, _, e in s.delayed] == [(7, (Gain("impression", 4),))]
+    assert "score_down" not in s.pct
+    s2, rng = state([])
+    add_stage(s2, items=["試験・ステージ開始時、スコア上昇量減少20%（4ターン）3ターン後、やる気+2・スキルカード使用数追加+1"])
+    begin(s2, rng)
+    assert s2.pct["score_down"] == ((20, 4),)
+    for _ in range(3):
+        end_turn(s2, rng)
+    assert s2.turn == 4 and s2.motivation == 2 and s2.plays_left == 2
+
+
+def test_dance_turn_item_once():
+    s, rng = state([])
+    add_stage(s, items=["ダンスターンなら、ターン開始時、スキルカード使用数追加+1（試験・ステージ内1回）"],
+              turn_types=["vo", "da", "da", "vi"])
+    begin(s, rng)
+    assert s.plays_left == 1
+    end_turn(s, rng)
+    assert s.plays_left == 2
+    end_turn(s, rng)
+    assert s.plays_left == 1        # 1回 only
+
+
+def test_later_event_installs_trigger():
+    a = mk("a", ["好印象+10"])
+    s, rng = state([a, a, a])
+    s.plays_left = 3
+    add_stage(s, events={1: "以降、アクティブスキルカード使用時、直前にアクティブスキルカードを使用した状態の場合、好印象の100%分スコア上昇"},
+              now=1)
+    apply(s, 0, rng)
+    assert s.score == 0
+    apply(s, 1, rng)
+    assert s.score == 10
+
+
+def test_extra_draw():
+    s, rng = state([])
+    add_stage(s, extra_draw=1)
+    begin(s, rng)
+    assert len(s.hand) == 4
+
+
+def test_impression_extra_scores_again():
+    s, rng = state([mk("a", ["好印象追加発動+1(2ターン)"])])
+    s.impression = 10
+    apply(s, 0, rng)
+    end_turn(s, rng)
+    assert s.score == 20
+
+
+def test_troubles_and_immunity():
+    s, rng = state([mk("a", ["パラメータ+30"])])
+    add_stage(s, events={2: "スコアが100未満の場合、不調3ターン"}, now=1)
+    end_turn(s, rng)
+    assert s.tbuff.get("bad") == 3
+    s.hand = [0]
+    s.plays_left = 1
+    apply(s, 0, rng)
+    assert s.score == 20
+    s2, rng = state([])
+    s2.impression = 10
+    add_stage(s2, events={1: "不安2ターン"})
+    begin(s2, rng)
+    end_turn(s2, rng)
+    assert s2.score == 5
+    s3, rng = state([])
+    s3.debuff_immune = 1
+    add_stage(s3, events={1: "不調2ターン"})
+    begin(s3, rng)
+    assert "bad" not in s3.tbuff and s3.debuff_immune == 0
+
+
+def test_search_sees_event_thresholds():
+    imp, hit = mk("imp", ["好印象+5"]), mk("hit", ["パラメータ+40"])
+    s, rng = state([imp, hit], turns=(1.0, 1.0), filler=6)
+    add_stage(s, events={2: "好印象が4以上の場合、スコア+500"}, now=1)
+    stats = evaluate(s, rng=random.Random(1), max_rollouts=40)
+    assert stats[0][0] > stats[1][0] and stats[0][0] > stats[REST][0]

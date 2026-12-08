@@ -238,7 +238,7 @@ The **P図鑑** view browses the last scrape from `GET /api/zukan`. Tabs pick th
 | File | Holds |
 |---|---|
 | `effects.py` | OCR clean-up, the effect model (frozen dataclasses), the line parser, `Card`, `load_cards()` → `{name: Card}` |
-| `sim.py` | `State`, `new_state`, `legal_actions`, `apply`, `end_turn`, `step`, `playable`, `stamina_cost` |
+| `sim.py` | `State`, `new_state`, `begin`, `add_stage`, `legal_actions`, `apply`, `end_turn`, `step`, `playable`, `stamina_cost` |
 | `search.py` | `heuristic`, `greedy`, `rollout`, `evaluate`, `choose` |
 | `tools/exam/coverage.py` | % of lines and cards fully parsed (overall and per plan), top unparsed fragments (`--plan`, `--cards`) |
 | `tools/exam/play.py` | plays simulated exams with random / greedy / mc policies and prints mean scores (`--verbose` prints each mc decision) |
@@ -252,7 +252,11 @@ The **P図鑑** view browses the last scrape from `GET /api/zukan`. Tabs pick th
 
 Each line is read left to right as a sequence of items, so merged lines (`体力消費6レッスン開始時手札に入る`) split themselves. Prefixes take the rest of the line as their body: `<cond>の場合、` (then `使用可` makes it a usage condition), `次のターン、`, `Nターン後(のターン終了時)、`, `最終ターンのターン終了時、`, `以降(N回まで|のNターンの間)、[<cond>の場合、]<event>、[<cond>の場合、]`, `成長：<event>、自身の<mods>`, `再演：…自身を再使用(N回まで・ターン内N回まで)`, `移動時効果：…`. Anything no rule reads stays `Unknown(text)`.
 
-Effect types: `Score` (value, times, 集中/好調/熱意 multipliers, % of 累積全力値, per cards used), `ScorePct` (XのN%分パラメータ上昇; also 消費した元気 and 累積全力値), `Gain` (元気 with やる気 multiplier or 固定, 好印象, 集中, やる気, 好調/絶好調 turns, 全力値, 熱意, 体力), `Consume`, `SetRes` (元気を0/半分にする), `MulRes` (好印象N倍), `Convert` (好調のN%分集中増加, 消費した元気のN%分元気増加), `Heal`, `LoseStamina`, `Buff` (half_cost, double_cost, cost_cut, boost_X = X強化 %, gain_X = X増加量増加 %, add_X = 増加量追加 flat, score_boost, debuff_immune, no_genki, stance_lock, pride, …), `Draw`, `ExtraPlay`, `ExtraTurn`, `Stance` (strength/preserve/fullpower/leisure, level), `Zone` (upgrade_hand, replace_hand, hold_pick, hold_self, gen_sleepy, …), `CardMod` (scope × field × delta), `RepeatNext`, `NextCost`, `If`, `Delayed`, `Trigger`, `Growth`, `Replay`, `Unknown`. `Card` lifts the card-level lines out: `conds` (使用可), `res_costs` (XX消費N), `start_in_hand`, `once` (レッスン中1回 tag or line), `unique`. Its 体力 cost and red/direct flag come from the icon (`card.cost`), not the `体力消費N` line. `Card.tags` are the effect families it gains (genki, impression, strength, …) for "好印象効果のスキルカード" style filters. The exam-only wording 試験・ステージ開始時手札に入る / 試験・ステージ中1回 parses like the レッスン wording.
+Effect types: `Score` (value, times, 集中/好調/熱意 multipliers, % of 累積全力値, per cards used), `ScorePct` (XのN%分パラメータ上昇; also 消費した元気 and 累積全力値), `Gain` (元気 with やる気 multiplier or 固定, 好印象, 集中, やる気, 好調/絶好調 turns, 全力値, 熱意, 体力), `Consume`, `SetRes` (元気を0/半分にする), `MulRes` (好印象N倍), `Convert` (好調のN%分集中増加, 消費した元気のN%分元気増加), `Heal`, `LoseStamina`, `Buff` (half_cost, double_cost, cost_cut, boost_X = X強化 %, gain_X = X増加量増加 %, add_X = 増加量追加 flat, score_boost, debuff_immune, no_genki, stance_lock, pride, …), `Draw`, `ExtraPlay`, `ExtraTurn`, `Stance` (strength/preserve/fullpower/leisure, level), `Zone` (upgrade_hand, replace_hand, hold_pick, hold_self, gen_sleepy, …), `CardMod` (scope × field × delta), `RepeatNext`, `NextCost`, `If`, `Delayed`, `Trigger`, `Growth`, `Replay`, `Unknown`. `Card` lifts the card-level lines out: `conds` (使用可), `res_costs` (XX消費N), `start_in_hand`, `once` (レッスン中1回 tag or line), `unique`. Its 体力 cost and red/direct flag come from the icon (`card.cost`), not the `体力消費N` line. `Card.tags` are the effect families it gains (genki, impression, strength, …) for "好印象効果のスキルカード" style filters. The exam-only wording 試験・ステージ開始時手札に入る / 試験・ステージ中1回 parses like the レッスン wording. The battle screen says スコア where P図鑑 says パラメータ (`好印象の30%分スコア上昇`, `スコア上昇量減少20%(4ターン)`, `スコア+N`); `normalise` maps those to the P図鑑 wording, while `スコアがN以上/未満` stays a condition on the score.
+
+Conditions also read `スコアがN以上/以下/未満`, `直前にアクティブ/メンタルスキルカードを使用した状態` (`last_type`: the type of the card played before the one now being played; it carries over turns), `ボーカル/ダンス/ビジュアルターン(なら)` (`turn_type`), `Nターン目開始時` (`turn_eq`). Statuses added: `score_down` (パラメータ/スコア上昇量減少 N%), `bad` (不調 N ターン), `anxiety` (不安 N ターン); `固定体力消費N` is a `Consume` of 体力.
+
+`parse_stage_text(text or lines)` reads a P item's whole description or a stage event. `試験・ステージ開始時、…` (also `試験開始時`, and P図鑑's `レッスン開始時`) becomes `StageStart`, each `Nターン後、…` part inside it counted from turn 1 (not nested); an event-led text (`[<cond>なら、]<event>、[<cond>の場合、]…`, no 以降 needed) becomes a permanent `Trigger`; anything else parses as card text. `(試験・ステージ内N回)` / `(レッスン内N回)` / `(プロデュース中N回)` set the trigger's limit and `(開始Nターンの間有効)` its `until` (last active turn from the stage start). `【ダンスレッスン・ダンスターンのみ】` reads as `ダンスターンなら、`, and `<card name>使用時/後、` is an event on that card. The P図鑑 OCR glues `+1` to `6ターン後`; the parser splits them. On the 2026-12-08 catalogue 305 of 522 P items parse fully; most of the rest are produce-only (獲得時, おでかけ) or OCR damage.
 
 Coverage on the 2026-12-08 catalogue (912 cards, 2,585 lines): 98.4% of lines, 97.6% of cards fully parsed; センス 99.3%, ロジック 97.7%, アノマリー 95.3%, フリー 100%. What is left is mostly text the scrape cut or scrambled (`アクティブスキルカードのパラ`, `成長：直接効果で強気になった`), not grammar.
 
@@ -262,17 +266,36 @@ Coverage on the 2026-12-08 catalogue (912 cards, 2,585 lines): 98.4% of lines, 9
 
 Rules modelled:
 
-- Turn start: 保留 cards back to hand, due `Delayed` effects, `turn_start` triggers, then draw 3 (turn 1 draws at least every レッスン/試験開始時手札に入る card, which sit on top of the deck). Hand max 5; a draw over that goes to the discard. An empty deck reshuffles the discard.
+- Turn start: 好印象 −1 (the game: 「ターン終了時、スコアを上昇。ターン開始時、好印象が1減少」), 保留 cards back to hand, due `Delayed` effects, `turn_start` triggers, then draw 3 (+ `extra_draw`) (turn 1 draws at least every レッスン/試験開始時手札に入る card, which sit on top of the deck). Hand max 5; a draw over that goes to the discard. An empty deck reshuffles the discard.
 - One card per turn; `スキルカード使用数追加` adds plays. REST heals 2 and ends the turn.
 - A card is playable when its 使用可 conditions hold, its resource costs are there, and its 体力 cost ≤ 体力 + 元気 (direct/red cost: ≤ 体力). Cost order: base + mods (or `NextCost`), 全力 → 0, 消費体力減少 → ceil(½), 消費体力増加 → ×2, minus 消費体力削減. Normal cost takes 元気 first, then 体力; direct cost only 体力.
 - Played cards go to the discard, or to the removed pile when once (レッスン中1回).
-- Hit = ceil((base + 集中×mult×(1+集中強化) + 熱意×mult) × (1 + (0.5 + 0.1×好調turns if 絶好調) × 好調mult) × (1+パラメータ上昇量増加) × 指針 × turn multiplier).
+- Hit = ceil((base + 集中×mult×(1+集中強化) + 熱意×mult) × (1 + (0.5 + 0.1×好調turns if 絶好調) × 好調mult) × (1+パラメータ上昇量増加) × (1−パラメータ上昇量減少) [× 1/1.5 under 不調] × 指針 × turn multiplier).
 - 元気 gain = (amount + やる気×mult, unless 固定) × (1+元気増加量増加) + 追加, rounded up; 元気増加無効 blocks it. Other gains use their own 増加量 buffs the same way.
-- Turn end: due end-of-turn `Delayed`, `turn_end` triggers, 好印象 scores ceil(stacks × (1+好印象強化) × (1+パラメータ上昇量増加) × turn multiplier) then −1, the hand is discarded, 好調/絶好調 and turn buffs tick down, 熱意 resets, 全力 ends. The exam ends after the last turn.
+- Turn end: due end-of-turn `Delayed`, `turn_end` triggers, 好印象 scores ceil(stacks × (1+好印象強化) × (1+パラメータ上昇量増加) × (1−パラメータ上昇量減少) [× ½ under 不安] × turn multiplier), once more per 好印象追加発動 stack; the hand is discarded, 好調/絶好調 and turn buffs tick down, 熱意 resets, 全力 ends. The exam ends after the last turn.
 - Triggers (`以降…`) fire on turn_start, turn_end, use/used (any, active, mental, effect family, self), every N uses, direct gains of a resource (≥N), stance entered/changed, 全力 ended, card removed, REST, 体力 paid for a cost, card moved to hand/保留. `N回まで` and `のNターンの間` limit them. 成長 is a trigger registered at exam start that changes its own card.
 - 指針 (アノマリー): 強気 / 温存 at levels 1-2, 全力 at 10 全力値, のんびり; see assumptions.
 
-Not modelled yet (counted in `state.skipped`): 再演 (`Replay`), `Unknown` lines, Zone ops gen_named / play_held / play_random_hand, 低下状態回復, 好印象追加発動, triggers on "N回増加時" and "Nターンごとに", 応援/トラブル events, P items and P drinks, and stance effects on 体力 cost.
+Not modelled yet (counted in `state.skipped`): 再演 (`Replay`), `Unknown` lines, Zone ops gen_named / play_held / play_random_hand, 低下状態回復, triggers on "N回増加時" and "Nターンごとに", P drinks, and stance effects on 体力 cost.
+
+### Stages: events, P items, 応援
+
+```python
+s = new_state(cards, mults, stamina, rng, lib=lib, start=False)
+add_stage(s, events={3: "好印象が10以上の場合、好印象+5", 5: "以降、…"}, items=[item_text, …],
+          turn_types=["vo", "da", "vi", …], extra_draw=1, now=0)
+begin(s, rng)            # turn 1's start; skip when now ≥ 1 (a mirror of a battle already running)
+```
+
+- `events`: absolute turn → event text, run at that turn's start after 好印象's −1 and before `turn_start` triggers and the draw; conditions are checked then. `以降、…` events install a permanent trigger.
+- `items`: P item texts (`parse_stage_text`). Event-led items are triggers from the stage start; `試験・ステージ開始時` runs at turn 1's start and each `Nターン後` part at turn 1+N.
+- `turn_types` feeds `ダンスターンなら` (`sim.turn_type(s)`); ターン追加 extends it with the last type.
+- `extra_draw`: a permanent 応援 drawing that many more cards every turn start.
+- `now`: the last turn whose start already happened. Scheduled parts at or before it are dropped as already applied (the mirror syncs those statuses from the screen); triggers are installed as of their turn. Item trigger limits already used up cannot be told from the text, so a caller that knows should leave that item out.
+
+Everything lands in `state.delayed` / `state.triggers`, so `search.evaluate` rollouts play the events out and value resources near an event threshold without special cases (`tests/exam/test_stage.py::test_search_sees_event_thresholds`).
+
+Statuses for a mirror: put パラメータ上昇量減少 in `pct["score_down"]` as `((20, turns),)`. Reductions sum and multiply as (1 − Σ%), separate from パラメータ上昇量増加's (1 + Σ%); the live check (Vi 1905%, 減少20%, 好印象 33: 好印象の260%分 previewed 1315 ≈ 33×2.6×19.05×0.8) fits.
 
 ### Search
 
@@ -282,7 +305,7 @@ Not modelled yet (counted in `state.skipped`): 再演 (`Replay`), `Unknown` line
 
 1. 好調 is ×1.5; 絶好調 adds +10% per remaining 好調 turn; 好調効果をN倍適用 scales the 0.5 (+絶好調) bonus. One rounding (ceil) per hit, after the turn multiplier.
 2. %-of-resource score (元気の120%分…) goes through the same 集中/好調/指針 modifiers as パラメータ+N.
-3. 好印象's turn-end score uses 好印象強化, パラメータ上昇量増加 and the turn multiplier, but not 集中, 好調 or 指針. It scores before the −1.
+3. 好印象's turn-end score uses 好印象強化, パラメータ上昇量増加 (and 減少), and the turn multiplier, but not 集中, 好調 or 指針. It scores with the stacks at turn end; the −1 comes at the next turn start (seen in the game).
 4. 消費体力減少 halves (rounding up), 消費体力増加 doubles, then 消費体力削減 subtracts; 全力 makes cost 0. 消費体力削減 lasts the whole exam and stacks.
 5. やる気 adds to every non-固定 元気 gain; 増加量増加 % and 追加 apply to the gained amount, rounded up.
 6. Turn-count statuses (好調, 絶好調, 消費体力減少/増加, % buffs with turns) do not tick at the end of the turn they were gained.
@@ -292,6 +315,9 @@ Not modelled yet (counted in `state.skipped`): 再演 (`Replay`), `Unknown` line
 10. 眠気 is an unplayable trouble card; 低下状態無効 blocks one.
 11. A turn from ターン追加 keeps the last turn's multiplier.
 12. "以降のNターンの間、ターン開始時…" starts on the next turn; "レッスンCLEARのN%以下" is always true in an exam.
+13. 不調 is the mirror of 好調: card score ×1/1.5 (−33%), not on 好印象's turn-end score. 不安 halves 好印象's turn-end score. 不調, 不安, パラメータ上昇量減少, 消費体力増加 and 元気増加無効 are 低下状態 that 低下状態無効 blocks (`BAD_MULT`, `ANXIETY_MULT`, `DEBUFFS` in `sim.py`).
+14. 好印象追加発動+N: 好印象's turn-end score happens N more times while it lasts.
+15. `直前に…を使用した状態` is the last card played, whatever the turn; REST does not clear it.
 
 ## Streaming
 
