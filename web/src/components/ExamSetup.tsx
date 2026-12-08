@@ -8,16 +8,23 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { TURN_TYPES, type ExamCard, type StageConfig, type StageSummary, type TurnType } from "@/lib/exam";
+import {
+  MULT_TYPES,
+  TURN_TYPES,
+  multOf,
+  type ExamCard,
+  type Mults,
+  type MultType,
+  type StageConfig,
+  type StageSummary,
+  type TurnType,
+} from "@/lib/exam";
 import { cn } from "@/lib/utils";
 
 export const TYPE_LABEL: Record<TurnType, string> = { vo: "Vo", da: "Da", vi: "Vi", "?": "?" };
 /** Solid fill for a turn of each type; "?" (unknown) stays grey. */
 export const TYPE_BG: Record<TurnType, string> = { vo: "bg-vo", da: "bg-da", vi: "bg-vi", "?": "bg-muted-foreground/50" };
 export const TYPE_TEXT: Record<TurnType, string> = { vo: "text-vo", da: "text-da", vi: "text-vi", "?": "text-muted-foreground" };
-
-/** A wire turn type as one of ours; anything unknown reads as "?". */
-export const turnType = (s: string | null | undefined): TurnType => TURN_TYPES.find((t) => t === s?.toLowerCase()) ?? "?";
 
 const fold = (s: string) => s.normalize("NFKC").toLowerCase();
 
@@ -29,7 +36,8 @@ export const EMPTY_STAGE: StageConfig = {
   stage: "",
   stamina: 30,
   pass_rank: null,
-  turns: Array.from({ length: 6 }, () => ({ type: "?", mult: 1 })),
+  mults: { vo: 1, da: 1, vi: 1 },
+  turns: Array.from({ length: 6 }, (): TurnType => "?"),
   events: {},
   items: [],
   extra_draw: 0,
@@ -48,6 +56,87 @@ export function CardIcon({ src, name, className }: { src?: string | null; name: 
     >
       {name.slice(0, 1)}
     </span>
+  );
+}
+
+/**
+ * A multiplier field that keeps the raw text while typing. Valid positive numbers go out on every
+ * change, or only on blur / Enter with `lazy` (for edits that hit the server).
+ */
+export function MultInput({
+  value,
+  onChange,
+  lazy,
+  className,
+  ...rest
+}: { value: number; onChange: (n: number) => void; lazy?: boolean; className?: string } & Pick<
+  React.ComponentProps<"input">,
+  "aria-label" | "disabled"
+>) {
+  const [raw, setRaw] = useState<string | null>(null);
+  const commit = (text: string) => {
+    const n = Number(text);
+    if (text.trim() !== "" && Number.isFinite(n) && n > 0 && n !== value) onChange(n);
+  };
+  return (
+    <Input
+      type="number"
+      step={0.01}
+      min={0}
+      inputMode="decimal"
+      value={raw ?? String(+value.toFixed(4))}
+      onChange={(e) => {
+        setRaw(e.target.value);
+        if (!lazy) commit(e.target.value);
+      }}
+      onBlur={() => {
+        if (lazy && raw !== null) commit(raw);
+        setRaw(null);
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") e.currentTarget.blur();
+        else if (e.key === "Escape") {
+          setRaw(null);
+          requestAnimationFrame(() => (e.target as HTMLInputElement).blur());
+        }
+      }}
+      className={cn("h-7 px-1.5 text-xs md:text-xs tabular-nums", className)}
+      {...rest}
+    />
+  );
+}
+
+/** Vo / Da / Vi multiplier fields, labelled in the type's colour. */
+export function MultFields({
+  mults,
+  onChange,
+  lazy,
+  disabled,
+  className,
+}: {
+  mults: Mults;
+  onChange: (m: Partial<Mults>) => void;
+  lazy?: boolean;
+  disabled?: boolean;
+  className?: string;
+}) {
+  return (
+    <div className={cn("grid grid-cols-3 gap-2", className)}>
+      {MULT_TYPES.map((ty: MultType) => (
+        <label key={ty} className="flex min-w-0 items-center gap-1">
+          <span className={cn("w-5 shrink-0 text-xs font-semibold", TYPE_TEXT[ty])}>{TYPE_LABEL[ty]}</span>
+          <span className="text-xs text-muted-foreground">×</span>
+          <MultInput
+            aria-label={`${TYPE_LABEL[ty]} multiplier`}
+            value={mults[ty]}
+            lazy={lazy}
+            disabled={disabled}
+            onChange={(n) => onChange({ [ty]: n })}
+            className="min-w-0 flex-1"
+          />
+        </label>
+      ))}
+    </div>
   );
 }
 
@@ -96,11 +185,10 @@ export function ExamSetup({
 
   const setTurnCount = (n: number) => {
     const turns = draft.turns.slice(0, n);
-    while (turns.length < n) turns.push({ type: "?", mult: 1 });
+    while (turns.length < n) turns.push("?");
     set({ turns });
   };
-  const setTurn = (i: number, patch: Partial<StageConfig["turns"][number]>) =>
-    set({ turns: draft.turns.map((t, j) => (j === i ? { ...t, ...patch } : t)) });
+  const setTurn = (i: number, ty: TurnType) => set({ turns: draft.turns.map((t, j) => (j === i ? ty : t)) });
 
   return (
     <div className="flex h-full flex-col">
@@ -156,6 +244,11 @@ export function ExamSetup({
           </div>
 
           <div className="flex flex-col gap-1">
+            <Label className="text-xs text-muted-foreground">Multipliers</Label>
+            <MultFields mults={draft.mults} onChange={(m) => set({ mults: { ...draft.mults, ...m } })} />
+          </div>
+
+          <div className="flex flex-col gap-1">
             <Label className="text-xs text-muted-foreground">Turn track</Label>
             <div className="flex flex-col">
               {draft.turns.map((t, i) => (
@@ -163,13 +256,13 @@ export function ExamSetup({
                   <span className="w-5 text-right text-xs text-muted-foreground tabular-nums">{i + 1}</span>
                   <div className="flex overflow-hidden rounded-md border" role="radiogroup" aria-label={`Turn ${i + 1} type`}>
                     {TURN_TYPES.map((ty) => {
-                      const on = turnType(t.type) === ty;
+                      const on = t === ty;
                       return (
                         <button
                           key={ty}
                           role="radio"
                           aria-checked={on}
-                          onClick={() => setTurn(i, { type: ty })}
+                          onClick={() => setTurn(i, ty)}
                           className={cn(
                             "h-6 w-8 border-r text-[11px] font-semibold transition-colors duration-150 last:border-r-0 hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none",
                             on ? cn(TYPE_BG[ty], "text-white hover:opacity-90", ty === "?" && "hover:bg-muted-foreground/60") : "text-muted-foreground",
@@ -180,16 +273,7 @@ export function ExamSetup({
                       );
                     })}
                   </div>
-                  <span className="text-xs text-muted-foreground">×</span>
-                  <Input
-                    type="number"
-                    step={0.1}
-                    min={0}
-                    aria-label={`Turn ${i + 1} multiplier`}
-                    value={t.mult}
-                    onChange={(e) => setTurn(i, { mult: Number(e.target.value) || 0 })}
-                    className="h-6 w-20 px-1.5 text-xs md:text-xs tabular-nums"
-                  />
+                  <span className="text-xs text-muted-foreground tabular-nums">×{+multOf(draft.mults, t).toFixed(2)}</span>
                 </div>
               ))}
             </div>

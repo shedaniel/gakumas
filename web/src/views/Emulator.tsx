@@ -8,7 +8,17 @@ import { Button } from "@/components/ui/button";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { StageConfig, examApi, type Action, type ExamCard, type ExamView, type Ranking, type StageSummary } from "@/lib/exam";
+import {
+  StageConfig,
+  examApi,
+  turnType,
+  type Action,
+  type ExamCard,
+  type ExamView,
+  type Ranking,
+  type StagePatch,
+  type StageSummary,
+} from "@/lib/exam";
 import { useStored, useStoredLayout } from "@/lib/storage";
 import { useMedia } from "@/lib/useMedia";
 
@@ -104,6 +114,13 @@ export function EmulatorPage() {
   const play = useCallback((a: Action) => void run(() => examApi.play(id, a)).then(show), [run, id, show]);
   const undo = useCallback(() => void run(() => examApi.undo(id)).then(show), [run, id, show]);
   const setHand = (names: string[]) => void run(() => examApi.hand(id, names)).then(show);
+  /** Live stage edits; mirrored into the draft when it is the same track, so a restart keeps them. */
+  const setStage = (patch: StagePatch) =>
+    void run(() => examApi.setStage(id, patch)).then((v) => {
+      show(v);
+      if (v && v.turns.length === draft.turns.length)
+        setDraft({ ...draft, mults: v.mults, turns: v.turns.map((t) => turnType(t.type)) });
+    });
   const autoplay = () => void run(() => examApi.autoplay(id, Number(budget))).then(show);
   const recommend = () => {
     setThinking(true);
@@ -203,6 +220,7 @@ export function EmulatorPage() {
                   onSetHand={setHand}
                   onRecommend={recommend}
                   onAutoplay={autoplay}
+                  onStage={setStage}
                 />
               ) : (
                 <div className="flex h-full min-h-48 items-center justify-center">

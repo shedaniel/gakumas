@@ -1,15 +1,16 @@
 import { Crown, FastForward, Flag, Hand, Heart, Layers, ScrollText, Sparkles, SkipForward, Undo2, Zap } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Empty, Panel } from "@/components/common";
-import { CardIcon, TYPE_BG, TYPE_LABEL, TYPE_TEXT, turnType, unparsed } from "@/components/ExamSetup";
+import { CardIcon, MultFields, TYPE_BG, TYPE_LABEL, TYPE_TEXT, unparsed } from "@/components/ExamSetup";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { Input } from "@/components/ui/input";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import type { Action, ExamCard, ExamView, HandCard, Ranking, Scalar } from "@/lib/exam";
+import { TURN_TYPES, turnType, type Action, type ExamCard, type ExamView, type HandCard, type Ranking, type Scalar, type StagePatch } from "@/lib/exam";
 import { cn } from "@/lib/utils";
 
 export const BUDGETS = ["0.5", "1", "2", "4"] as const;
@@ -17,47 +18,80 @@ export type Budget = (typeof BUDGETS)[number];
 
 const fmt = (n: number) => Math.round(n).toLocaleString();
 
-/** Turn chips: type colour and multiplier, current one raised, events flagged. */
-function TurnTrack({ view }: { view: ExamView }) {
+/**
+ * Turn chips: type colour and multiplier, current one raised, events flagged. A chip opens a type
+ * picker, and the Vo/Da/Vi fields below set each type's multiplier; both edit the running session.
+ */
+function TurnTrack({ view, busy, onStage }: { view: ExamView; busy: boolean; onStage: (p: StagePatch) => void }) {
+  const [open, setOpen] = useState<number | null>(null);
   const events = new Map<number, string[]>();
   for (const e of view.events_ahead) events.set(e.turn, [...(events.get(e.turn) ?? []), e.text]);
+  const setType = (i: number, ty: (typeof TURN_TYPES)[number]) => {
+    setOpen(null);
+    if (turnType(view.turns[i]?.type) !== ty) onStage({ turns: view.turns.map((t, j) => (j === i ? ty : turnType(t.type))) });
+  };
   return (
-    <div className="flex gap-1 overflow-x-auto pb-1" role="list" aria-label="Turns">
-      {view.turns.map((t, i) => {
-        const n = i + 1;
-        const ty = turnType(t.type);
-        const past = n < view.turn || view.done;
-        const now = n === view.turn && !view.done;
-        const ev = events.get(n);
-        const chip = (
-          <div
-            role="listitem"
-            aria-current={now ? "step" : undefined}
-            className={cn(
-              "relative flex h-11 min-w-11 flex-1 flex-col items-center justify-center rounded-md text-white tabular-nums",
-              TYPE_BG[ty],
-              past && "opacity-35",
-              now && "ring-2 ring-foreground ring-offset-2 ring-offset-background",
-            )}
-          >
-            <span className="text-[10px] leading-none opacity-85">
-              {n}·{TYPE_LABEL[ty]}
-            </span>
-            <span className="text-[13px] leading-tight font-semibold">×{+t.mult.toFixed(2)}</span>
-            {ev && <Flag className="absolute -top-1 -right-1 size-3.5 rounded-full bg-background p-[2px] text-foreground" />}
-          </div>
-        );
-        return ev ? (
-          <Tooltip key={i}>
-            <TooltipTrigger asChild>{chip}</TooltipTrigger>
-            <TooltipContent className="max-w-64">{ev.join(" / ")}</TooltipContent>
-          </Tooltip>
-        ) : (
-          <div key={i} className="contents">
-            {chip}
-          </div>
-        );
-      })}
+    <div className="flex flex-col gap-2">
+      <div className="flex gap-1 overflow-x-auto p-1 pb-1.5" role="list" aria-label="Turns">
+        {view.turns.map((t, i) => {
+          const n = i + 1;
+          const ty = turnType(t.type);
+          const past = n < view.turn || view.done;
+          const now = n === view.turn && !view.done;
+          const ev = events.get(n);
+          const chip = (
+            <PopoverTrigger asChild>
+              <button
+                role="listitem"
+                aria-current={now ? "step" : undefined}
+                aria-label={`Turn ${n} ${TYPE_LABEL[ty]} ×${+t.mult.toFixed(2)}`}
+                disabled={busy}
+                className={cn(
+                  "relative flex h-11 min-w-11 flex-1 flex-col items-center justify-center rounded-md text-white tabular-nums transition-[opacity,filter] duration-150 ease-out hover:brightness-110 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-default motion-reduce:transition-none",
+                  TYPE_BG[ty],
+                  past && "opacity-35 hover:opacity-60",
+                  now && "ring-2 ring-foreground ring-offset-2 ring-offset-background focus-visible:ring-foreground",
+                  open === i && "brightness-110",
+                )}
+              >
+                <span className="text-[10px] leading-none opacity-85">
+                  {n}·{TYPE_LABEL[ty]}
+                </span>
+                <span className="text-[13px] leading-tight font-semibold">×{+t.mult.toFixed(2)}</span>
+                {ev && <Flag className="absolute -top-1 -right-1 size-3.5 rounded-full bg-background p-[2px] text-foreground" />}
+              </button>
+            </PopoverTrigger>
+          );
+          return (
+            <Popover key={i} open={open === i} onOpenChange={(o) => setOpen(o ? i : null)}>
+              {ev ? (
+                <Tooltip>
+                  <TooltipTrigger asChild>{chip}</TooltipTrigger>
+                  <TooltipContent className="max-w-64">{ev.join(" / ")}</TooltipContent>
+                </Tooltip>
+              ) : (
+                chip
+              )}
+              <PopoverContent side="bottom" className="w-auto flex-row gap-0 p-1" aria-label={`Turn ${n} type`}>
+                {TURN_TYPES.map((x) => (
+                  <button
+                    key={x}
+                    onClick={() => setType(i, x)}
+                    aria-pressed={x === ty}
+                    className={cn(
+                      "flex h-7 w-9 items-center justify-center rounded-sm text-xs font-semibold transition-colors duration-150 hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none",
+                      x === ty ? cn(TYPE_BG[x], "text-white hover:opacity-90", x === "?" && "hover:bg-muted-foreground/60") : TYPE_TEXT[x],
+                    )}
+                  >
+                    {TYPE_LABEL[x]}
+                  </button>
+                ))}
+              </PopoverContent>
+            </Popover>
+          );
+        })}
+      </div>
+      <MultFields mults={view.mults} lazy disabled={busy} onChange={(mults) => onStage({ mults })} className="max-w-sm" />
     </div>
   );
 }
@@ -254,6 +288,7 @@ export function ExamBattle({
   onSetHand,
   onRecommend,
   onAutoplay,
+  onStage,
 }: {
   view: ExamView;
   cards: Map<string, ExamCard>;
@@ -267,6 +302,7 @@ export function ExamBattle({
   onSetHand: (names: string[]) => void;
   onRecommend: () => void;
   onAutoplay: () => void;
+  onStage: (p: StagePatch) => void;
 }) {
   const rankOf = (a: Action) => {
     const i = ranking?.ranked.findIndex((r) => r.action === a) ?? -1;
@@ -293,7 +329,7 @@ export function ExamBattle({
 
   return (
     <div className="flex flex-col gap-4 p-4">
-      <TurnTrack view={view} />
+      <TurnTrack view={view} busy={busy} onStage={onStage} />
 
       <div className="flex flex-wrap items-end gap-x-6 gap-y-2">
         <div className="flex flex-col">

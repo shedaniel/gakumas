@@ -9,6 +9,12 @@ import { z } from "zod";
 
 export const TURN_TYPES = ["vo", "da", "vi", "?"] as const;
 export type TurnType = (typeof TURN_TYPES)[number];
+/** Types that carry their own multiplier; "?" uses the average of the three. */
+export const MULT_TYPES = ["vo", "da", "vi"] as const;
+export type MultType = (typeof MULT_TYPES)[number];
+
+/** A wire turn type as one of ours; anything unknown reads as "?". */
+export const turnType = (s: string | null | undefined): TurnType => TURN_TYPES.find((t) => t === s?.toLowerCase()) ?? "?";
 
 const num = z.number().catch(0);
 
@@ -54,18 +60,49 @@ export type StageSummary = z.infer<typeof StageSummary>;
 const Turn = z.looseObject({ type: z.string().catch("?"), mult: z.number().catch(1) });
 export type Turn = z.infer<typeof Turn>;
 
-export const StageConfig = z.looseObject({
+const multNum = z.number().positive().catch(1);
+export const Mults = z.object({ vo: multNum, da: multNum, vi: multNum }).catch({ vo: 1, da: 1, vi: 1 });
+export type Mults = z.infer<typeof Mults>;
+
+/** The multiplier a turn of this type scores at; "?" is the average of the three. */
+export const multOf = (m: Mults, t: TurnType) => (t === "?" ? (m.vo + m.da + m.vi) / 3 : m[t]);
+
+/**
+ * Old stage configs carried `turns: [{type, mult}]`. Migrate them to per-type `mults` (the most
+ * common mult among each type's turns) and `turns` as bare types.
+ */
+function migrateStage(raw: unknown) {
+  if (!(raw instanceof Object) || !Array.isArray((raw as { turns?: unknown }).turns)) return raw;
+  const r = raw as { turns: unknown[]; mults?: unknown };
+  if (!r.turns.some((t) => t instanceof Object)) return raw;
+  const old = r.turns.map((t) =>
+    t instanceof Object ? (t as { type?: unknown; mult?: unknown }) : { type: t, mult: undefined },
+  );
+  const types = old.map((t) => turnType(typeof t.type === "string" ? t.type : null));
+  const mults: Record<string, number> = {};
+  for (const ty of MULT_TYPES) {
+    const seen = new Map<number, number>();
+    old.forEach((t, i) => {
+      if (types[i] === ty && typeof t.mult === "number" && t.mult > 0) seen.set(t.mult, (seen.get(t.mult) ?? 0) + 1);
+    });
+    mults[ty] = [...seen].sort((a, b) => b[1] - a[1])[0]?.[0] ?? 1;
+  }
+  return { ...r, turns: types, mults: r.mults ?? mults };
+}
+
+export const StageConfig = z.preprocess(migrateStage, z.looseObject({
   idol: z.string().nullish(),
   stage: z.union([z.string(), z.number()]).nullish(),
   stamina: num,
   pass_rank: z.union([z.number(), z.string()]).nullish(),
-  turns: z.array(Turn).catch([]),
+  mults: Mults,
+  turns: z.array(z.string().catch("?").transform(turnType)).catch([]),
   events: z.record(z.string(), z.string()).catch({}),
   items: z.array(z.string()).catch([]),
   extra_draw: z.number().nullish(),
   deck: z.array(z.string()).catch([]),
   custom: z.record(z.string(), z.array(z.string())).catch({}),
-});
+}));
 export type StageConfig = z.infer<typeof StageConfig>;
 
 const HandCard = z.looseObject({
@@ -102,6 +139,7 @@ export const ExamView = z.looseObject({
   max_stamina: num,
   genki: num,
   plays_left: num,
+  mults: Mults,
   turns: z.array(Turn).catch([]),
   current_type: z.string().nullish(),
   statuses: z.record(z.string(), Scalar).catch({}),
@@ -142,7 +180,10 @@ export class ExamError extends Error {}
 
 class Missing extends Error {}
 
-type Body = { [k: string]: StageConfig | Action | string[] | number | undefined };
+/** A live edit to a running session's stage: per-type mults and/or every turn's type. */
+export type StagePatch = { mults?: Partial<Mults>; turns?: TurnType[] };
+
+type Body = { [k: string]: StageConfig | Action | string[] | Partial<Mults> | number | undefined };
 
 async function call<T>(schema: z.ZodType<T>, path: string, body?: Body): Promise<T> {
   const res = await fetch(`/api/exam${path}`, {
@@ -175,6 +216,7 @@ type Api = {
   play(id: string, action: Action): Promise<ExamView>;
   undo(id: string): Promise<ExamView>;
   hand(id: string, names: string[]): Promise<ExamView>;
+  setStage(id: string, patch: StagePatch): Promise<ExamView>;
   recommend(id: string, budget: number): Promise<Ranking>;
   autoplay(id: string, budget: number): Promise<ExamView>;
 };
@@ -205,6 +247,7 @@ function withFallback(): Api {
     play: route((s: string, action: Action) => call(ExamView, `/sessions/${id(s)}/play`, { action }), mock.play),
     undo: route((s: string) => call(ExamView, `/sessions/${id(s)}/undo`, {}), mock.undo),
     hand: route((s: string, names: string[]) => call(ExamView, `/sessions/${id(s)}/hand`, { names }), mock.hand),
+    setStage: route((s: string, patch: StagePatch) => call(ExamView, `/sessions/${id(s)}/stage`, patch), mock.setStage),
     recommend: route((s: string, budget: number) => call(Ranking, `/sessions/${id(s)}/recommend`, { budget }), mock.recommend),
     autoplay: route((s: string, budget: number) => call(ExamView, `/sessions/${id(s)}/autoplay`, { budget }), mock.autoplay),
   });
@@ -235,14 +278,8 @@ const MOCK_STAGE: StageConfig = {
   stage: "1",
   stamina: 30,
   pass_rank: 1200,
-  turns: [
-    { type: "vo", mult: 1 },
-    { type: "da", mult: 1.2 },
-    { type: "vi", mult: 1.5 },
-    { type: "vo", mult: 2 },
-    { type: "da", mult: 2.5 },
-    { type: "vi", mult: 3 },
-  ],
+  mults: { vo: 1, da: 1.5, vi: 2.5 },
+  turns: ["vo", "da", "vi", "?", "da", "vi"],
   events: { "3": "手札をすべて強化" },
   items: [],
   extra_draw: 0,
@@ -279,7 +316,7 @@ function draw(s: MockState, n: number) {
     s.hand.push(s.deck.splice(Math.floor(rand(s) * s.deck.length), 1)[0]);
   }
 }
-const mult = (s: MockState) => s.config.turns[s.turn - 1]?.mult ?? 1;
+const mult = (s: MockState) => multOf(s.config.mults, s.config.turns[s.turn - 1] ?? "?");
 const gainOf = (s: MockState, c: MockCard) => Math.round(c.gain * mult(s));
 const canPlay = (s: MockState, c: MockCard) => c.type !== "trouble" && c.cost <= s.genki + s.stamina;
 
@@ -305,8 +342,9 @@ function view(id: string, s: MockState): ExamView {
     max_stamina: s.config.stamina,
     genki: s.genki,
     plays_left: done ? 0 : 1,
-    turns: s.config.turns,
-    current_type: s.config.turns[s.turn - 1]?.type ?? null,
+    mults: s.config.mults,
+    turns: s.config.turns.map((t) => ({ type: t, mult: multOf(s.config.mults, t) })),
+    current_type: s.config.turns[s.turn - 1] ?? null,
     statuses: {},
     hand: s.hand.map((name, inst) => {
       const c = mockCard(name);
@@ -442,6 +480,18 @@ const mock = {
     }
     x.now = s;
     return delay(view(id, s));
+  },
+  setStage: (id: string, patch: StagePatch) => {
+    const x = get(id);
+    const mults = { ...x.now.config.mults, ...patch.mults };
+    if (MULT_TYPES.some((t) => !(mults[t] > 0))) throw new ExamError("mults must be positive");
+    if (patch.turns && patch.turns.length !== x.now.config.turns.length) throw new ExamError("turns: wrong length");
+    // In place, undo steps too, like the server.
+    for (const s of [...x.past, x.now]) {
+      s.config.mults = mults;
+      if (patch.turns) s.config.turns = [...patch.turns];
+    }
+    return delay(view(id, x.now));
   },
   recommend: (id: string, budget: number) => {
     const s = get(id).now;
