@@ -355,6 +355,10 @@ def normalise(line: str) -> str:
     # the condition read into the middle of the effect (「スコア上昇量集中が25以上の場合、増加300%」)
     s = re.sub(r"^(?:ボーカル|ダンス|ビジュ?ア?ル)?((?:スコア|パラメータ)上昇量)((?:集中|好調|好印象|やる気|元気|体力)が\d+以上の場合、)((?:増加|減少)\d+%)",
                r"\2\1\3", s)
+    # a condition read into the middle of a word (「スキルカー好印象が24以上の場合、ド使用数追加+1」)
+    if m := re.fullmatch(r"([^、,]{2,}?)((?:集中|好調|好印象|やる気|元気|体力)が\d+(?:以上|以下)の場合、)([^、,]+)", s):
+        if len(m.group(3)) >= 3 and not re.search(r"(?:時|後|なら|場合)$", m.group(1)):
+            s = m.group(2) + m.group(1) + m.group(3)
     # 「パラメータ+34(集中効果を1.5倍適用)」 read with its two numbers swapped: the factor is the decimal one
     s = re.sub(r"パラメータ\+?(\d+\.\d+)\((集中|好調)効果を(\d+)倍適用\)", r"パラメータ+\3(\2効果を\1倍適用)", s)  # the next row's type word (不調19ターンボーカル)
     s = re.sub(r"使用した状態の(?=ターン追加|スキルカード使用数|スコア|パラメータ|集中|好調|好印象|やる気|元気)", "使用した状態の場合、", s)
