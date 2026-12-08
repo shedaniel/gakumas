@@ -133,7 +133,7 @@ function meta(rule: NonNullable<HandCard["rule"]>): string {
 }
 
 const COLS =
-  "grid grid-cols-[1.25rem_minmax(8rem,1.6fr)_6rem_4.5rem_minmax(7rem,2fr)_4.5rem_1.75rem] max-sm:grid-cols-[1.25rem_minmax(7rem,1fr)_4rem_4.5rem_1.75rem] items-center gap-x-3";
+  "grid grid-cols-[1.25rem_minmax(10rem,1.6fr)_6rem_4.5rem_minmax(7rem,2fr)_4.5rem_1.75rem] max-sm:grid-cols-[1.25rem_minmax(7rem,1fr)_4rem_4.5rem_1.75rem] items-center gap-x-3";
 
 /**
  * The hand as a Finder list view. Click selects a playable row (the preview pane shows its rule); double-click or the
@@ -187,7 +187,7 @@ export function HandList({
             onDoubleClick={() => playable && !busy && onPlay(key)}
             className={cn(
               COLS,
-              "min-h-8 cursor-default px-2 py-1 select-none even:bg-stripe",
+              "min-h-12 cursor-default px-2 py-1.5 select-none even:bg-stripe",
               on && "!bg-primary text-primary-foreground",
               !playable && !on && "text-muted-foreground",
             )}
@@ -203,9 +203,9 @@ export function HandList({
             </span>
             <span className="flex min-w-0 items-center gap-2">
               {card ? (
-                <CardIcon src={card.icon} name={card.name} className={cn("size-6", !playable && "opacity-50 grayscale")} />
+                <CardIcon src={card.icon} name={card.name} className={cn("size-10 max-sm:size-9", !playable && "opacity-50 grayscale")} />
               ) : (
-                <span className="size-6 shrink-0" />
+                <span className="size-10 shrink-0 max-sm:size-9" />
               )}
               <span className="flex min-w-0 flex-col leading-tight">
                 <span className={cn("truncate", r?.rank === 0 && "font-semibold")}>{card ? card.name : "スキップ"}</span>

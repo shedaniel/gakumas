@@ -138,6 +138,9 @@ const Note = z.looseObject({
   rules: RuleList.optional(),
   rule_text: z.string().nullish(),
   diff: z.record(z.string(), z.union([z.number(), z.string()])).nullish().catch(null),
+  /** Play rows: the card played and its icon. */
+  name: z.string().nullish(),
+  icon: z.string().nullish(),
 });
 
 export const ExamView = z.looseObject({

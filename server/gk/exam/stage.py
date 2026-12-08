@@ -385,7 +385,8 @@ class Session:
         apply(s, a, self.rng)
         d = _diff(before, _snap(s))
         name = "スキップ" if a == REST else s.cards[a].name
-        self._note(f"{name}: {_diff_text(d)}", "rest" if a == REST else "play", diff=d)
+        card = {} if a == REST else {"name": name, "icon": icon_url(self._entries.get(name))}
+        self._note(f"{name}: {_diff_text(d)}", "rest" if a == REST else "play", diff=d, **card)
         if s.turn_over and not s.done:
             self._end_turn()
         elif s.turn_over:

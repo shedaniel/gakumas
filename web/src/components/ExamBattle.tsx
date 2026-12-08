@@ -17,6 +17,14 @@ import { TURN_TYPES, turnType, type Action, type ExamView, type Ranking, type St
 import { loadRuleDb, type RuleDb } from "@/lib/rules";
 import { cn } from "@/lib/utils";
 
+/** Soft type-tinted turn tiles: Vo pink, Da blue, Vi orange, "?" grey (the current turn is solid). */
+const TYPE_TILE: Record<string, string> = {
+  vo: "border-vo/35 bg-vo/12 text-vo",
+  da: "border-da/35 bg-da/12 text-da",
+  vi: "border-vi/40 bg-vi/14 text-vi",
+  "?": "border-border bg-secondary text-muted-foreground",
+};
+
 export const BUDGETS = ["0.5", "1", "2", "4"] as const;
 export type Budget = (typeof BUDGETS)[number];
 
@@ -49,18 +57,16 @@ function TurnTrack({ view, busy, onStage }: { view: ExamView; busy: boolean; onS
                 aria-label={`Turn ${n} ${TYPE_LABEL[ty]} ×${+t.mult.toFixed(2)}`}
                 disabled={busy}
                 className={cn(
-                  "relative flex h-10 min-w-12 flex-1 flex-col items-center justify-center gap-0.5 rounded-[5px] border bg-background tabular-nums transition-colors duration-150 ease-out hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none disabled:cursor-default motion-reduce:transition-none",
-                  past && "text-muted-foreground opacity-55",
-                  now && "border-primary bg-primary text-primary-foreground hover:bg-primary/90",
-                  open === i && !now && "bg-accent",
+                  "relative flex h-10 min-w-12 flex-1 flex-col items-center justify-center gap-0.5 rounded-[5px] border tabular-nums transition-[filter,opacity] duration-150 ease-out hover:brightness-95 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none disabled:cursor-default motion-reduce:transition-none dark:hover:brightness-125",
+                  TYPE_TILE[ty],
+                  past && "opacity-45",
+                  now && cn(TYPE_BG[ty], "border-transparent text-white ring-2 ring-foreground/70 ring-offset-1 ring-offset-background"),
+                  open === i && !now && "brightness-95",
                 )}
               >
-                <span className={cn("flex items-center gap-1 text-[10px] leading-none", now ? "text-primary-foreground/85" : "text-muted-foreground")}>
-                  <span aria-hidden className={cn("size-[7px] rounded-full", TYPE_BG[ty], now && "ring-1 ring-primary-foreground/70")} />
-                  {n}
-                </span>
-                <span className="text-xs leading-none font-medium">×{+t.mult.toFixed(2)}</span>
-                {ev && <Flag className={cn("absolute top-1 right-1 size-2.5", now ? "text-primary-foreground" : "text-muted-foreground")} />}
+                <span className={cn("text-[10px] leading-none", now ? "text-white/85" : "opacity-75")}>{n}</span>
+                <span className="text-xs leading-none font-semibold">×{+t.mult.toFixed(2)}</span>
+                {ev && <Flag className="absolute top-1 right-1 size-2.5 opacity-70" />}
               </button>
             </PopoverTrigger>
           );
@@ -423,6 +429,7 @@ export function ExamSide({ view }: { view: ExamView }) {
                   {l.kind === "turn" && <span className={cn("size-1.5 rounded-full", TURN_DOT[typeOf(l.turn)] ?? "bg-muted-foreground")} />}
                   {l.turn}
                 </span>
+                {l.kind === "play" && <CardIcon src={l.icon} name={l.name ?? ""} className="mt-px size-4" />}
                 <span className="min-w-0 wrap-anywhere">{l.text}</span>
               </li>
             ))}
