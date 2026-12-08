@@ -64,7 +64,7 @@ def test_a_battle_through_the_feed():
     assert all(m["topic"] == "exam-live" for m in sent)
     first, mid, last = sent[0]["payload"], sent[1]["payload"], sent[-1]["payload"]
     assert first["active"] and first["source"] == "road" and first["recommend"] is None and first["history"] == []
-    assert first["view"].keys() == stage.Session(config, seed=1).view().keys()
+    assert first["view"].keys() == stage.Session(config, seed=1).view().keys() | {"turn_over"}  # live only
     assert first["idol"] == "テスト" and first["stage"] == 1
     assert mid["recommend"]["ranked"] and mid["recommend"]["took"] == 0.01
     assert mid["played"]["action"] == mid["recommend"]["ranked"][0]["action"] and mid["played"]["best"]
