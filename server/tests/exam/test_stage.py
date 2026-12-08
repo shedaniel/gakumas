@@ -260,6 +260,8 @@ def test_more_stage_event_wording():
     assert parse_stage_text("集中が2以下の場合、手札减少1(3タ-)")[0].then == (Buff("hand_down", 1, 3),)
     assert parse_stage_text("集中が2以下の場合、弱気2")[0].then == (Buff("timid", 2),)
     assert parse_stage_text("体力が20%以上の場合、絶好調9タン三")[0].then == (Gain("perfect", 9),)
+    assert parse_stage_text("ビジュアルターンなら、ターン開始時、C固定元気+2") == \
+        parse_stage_text("ビジュアルターンなら、ターン開始時、固定元気+2")
 
 
 def test_timid_hand_down_and_buff_condition():

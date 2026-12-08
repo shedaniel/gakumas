@@ -219,9 +219,16 @@ def same_hud(a: dict, b: dict) -> bool:
     return all(a.get(k) is None or b.get(k) is None or a[k] == b[k] for k in ("hp", "genki", "score"))
 
 
-def _no_effect(base: dict, obs: dict, gained: int) -> bool:
-    """The score did not move across a turn end although the card played before it scores by itself."""
-    return gained > 0 and base.get("score") is not None and obs.get("score") == base["score"]
+def agreement(s: sim.State, row: dict) -> int:
+    """How many of the row's reads (HUD, statuses) the engine state matches."""
+    hud = row["hud"]
+    n = sum(hud.get(k) is not None and hud[k] == v for k, v in (("score", s.score), ("hp", s.stamina), ("genki", s.genki)))
+    st = row.get("statuses")
+    if st is not None:
+        for name, (key, which) in STATUS.items():
+            obs = read_value(st[name], which) if name in st else 0
+            n += obs is not None and obs == status_value(s, key)
+    return n
 
 
 def played(row: dict, nxt: dict | None) -> str | None:
@@ -282,12 +289,24 @@ def replay(path: Path, stages: Path, rep: Report) -> None:
         new_turn = row["turn"] != s.turn or i == 0
         if row["turn"] > s.turn:
             m.observe_turn(row, row["turn"])   # before its start runs (ビジュアルターンなら、ターン開始時…)
-            for _ in range(row["turn"] - s.turn):
+            steps = row["turn"] - s.turn
+            alt = pending[3].copy() if pending and pending[1] != "SKIP" else None
+            for _ in range(steps):
                 m.end_turn()
-            if pending and pending[1] != "SKIP" and _no_effect(pending[0], row["hud"], pending[3]):
-                rep.notes.append(f"{path.name} T{pending[2]}: {pending[1]} scored nothing on screen though it scores "
-                                 f"(missed tap; the turn ended anyway), not compared")
-                pending = None
+            if alt is not None:
+                # the same turn end without the last play: when that fits the screen better, the tap missed
+                # and the turn ended anyway
+                main_s = m.s
+                m.s = alt
+                for _ in range(steps):
+                    m.end_turn()
+                if agreement(alt, row) > agreement(main_s, row):
+                    rep.notes.append(f"{path.name} T{pending[2]}: {pending[1]} did not land (the next turn fits the "
+                                     f"engine without it), not compared")
+                    s = m.s
+                    pending = None
+                else:
+                    m.s = s = main_s
             if pending:
                 base, card, turn, _ = pending
                 compare_hud(rep, "turn", path.name, turn, card, s, base, row["hud"])
@@ -341,7 +360,7 @@ def replay(path: Path, stages: Path, rep: Report) -> None:
             if not s.turn_over:
                 rep.notes.append(f"{path.name} T{row['turn']}: the game ended the turn after {p}, the engine had "
                                  f"{s.plays_left} plays left")
-            pending = (base, p, row["turn"], s.score - before.score)
+            pending = (base, p, row["turn"], before)
 
 
 def pct(a: int, b: int) -> str:
