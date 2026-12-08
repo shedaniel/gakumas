@@ -763,7 +763,9 @@ and plays to the end:
    to the P図鑑 catalogue) and section headers are joined where pages overlap. Each card's in-battle
    text is compared with its P図鑑 text: when they match but for numbers, the card is rebuilt with the
    battle's numbers (`customised`). The Pアイテム tab gives the item texts (names not in the catalogue
-   are taken by shape).
+   are taken by shape). A pile read past its header count drops, from its end, cards another pile already holds:
+   on the page where 山札's tail and an empty 除外 header both show, the tail was read again under 除外 (five of the
+   twelve 2026-12-09 scouts had 2–3 phantom cards this way).
 2. **Schedule**: the dial's popup: the current turn, the pass rank, the Vo/Da/Vi multipliers, each later
    turn's parameter, and the events by absolute turn. The popup scrolls a few rows at a time and a row
    at a page's foot is cut off, so an event keeps its longest reading over the pages; a turn-type word
@@ -839,6 +841,24 @@ opened on, `selected_stage`, since the map keeps the picked node selected) → t
 A stage's 3 stars on the map are its best rank (3 = 1st). Errors inside a battle resume from whatever is on screen,
 up to 6 times. Note a 3rd place is a pass (most stages need 3位以上) and unlocks the next stage, so a restarted run
 goes on from there; use `stage` to go back.
+
+**`road-scout`** (params `idols`: comma separated, blank for every unlocked one; `stage`: open that stage instead of
+the current one; `master_check`) reads each idol's deck without playing: `read_road_list` scrolls the アイドルへの道
+top to its head, reads every idol card (`road_cards`: name by `idol_name`, which takes OCR fragments such as 「麻央」;
+the header's STAGE N is the highest stage cleared; 「N/81」 stars; 「STAGE -」 locked) and saves it as
+`$GK_DATA/road/scout/list.json` (`{read, idols: {name: {cleared, stars, locked}}}`). Then for each unlocked idol:
+`road_top` (the map's back chevron at (224,910), else home → コンテスト → アイドルへの道; a cut-off battle's
+「再開」 dialog is answered リタイア) → `open_idol` → 挑戦する on the stage the map selected (the current one, cleared + 1)
+→ the setup: memories formed by `form_deck` only when the slots are empty (as road-clear), `setup_numbers` reads the
+multipliers, turn count, memory powers and おすすめ効果, and the frame is kept as `road/scout/<idol>-setup.png` → 挑戦する
+→ `scout_battle` (what `play_battle` reads before its first play: `read_piles` with in-battle texts and customised cards,
+`complete_items`, `read_schedule` for the multipliers, every turn's type and the events, `master_check` for the schedule
+key) → `retire_battle` (menu (489,900) → リタイア → OK; free, lands on the map). One idol failing is logged and skipped.
+Each idol's read is `road/scout/<idol>.json`: the stage config fields (`idol`, `stage`, `stamina`, `pass_rank`, `mults`,
+`turns`, `events`, `items`, `item_names`, `deck`, `custom`, `rules`, `reference`) plus `piles`, `counts` (the pile header
+counts: a deck shorter than their sum lost cards to the read), `texts` (each card's in-battle text), `progress` (its
+list entry) and `setup` (`setup_numbers`, with the raw `texts`). `tools/exam/road_estimate.py` builds stage configs
+for every stage from these (docs/research/road-idol-estimates.md).
 
 Popups close with the round × found by its shape (`find_round_x`: a white disc with dark diagonals).
 Offline tests: `server/tests/agent/test_road.py`.

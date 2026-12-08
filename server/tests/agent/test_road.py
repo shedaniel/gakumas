@@ -200,3 +200,36 @@ def test_loose_name_rejects_effect_lines():
     assert loose_name("初星オブジェ(銀)")
     assert not loose_name("眠気を捨札に生成")
     assert not loose_name("トラブルカードを除外に移動")
+
+
+def test_idol_name_takes_ocr_fragments():
+    assert road.idol_name("麻央") == "有村麻央"
+    assert road.idol_name("葛城リ") == "葛城リーリヤ"
+    assert road.idol_name("永渡香名江") == "氷渡香名江"
+    assert road.idol_name("花海") is None  # 咲季 or 佑芽
+    assert road.idol_name("29/81") is None
+
+
+def test_road_cards_reads_cleared_stage_and_stars():
+    from gk.agent.scene import View
+
+    px = lambda t, x, y, w=80, h=24, kind="text": {"kind": kind, "text": t,  # noqa: E731
+                                                  "box": ((x - w / 2) / 540, (y - h / 2) / 960, w / 540, h / 960)}
+    v = View.parse({"ts": 0, "elements": [
+        px("STAGE10", 102, 497, kind="button"), px("花海咲季", 102, 655), px("29/81", 130, 700),
+        px("STAGE -", 271, 544, kind="button"), px("紫雲清夏", 271, 703), px("0/81", 290, 748),
+        px("STAGE 24", 439, 622, kind="button"), px("氷渡香名江", 439, 780)]})
+    got = road.road_cards(v)
+    assert got["花海咲季"] == {"cleared": 10, "stars": 29, "locked": False}
+    assert got["紫雲清夏"]["locked"] and got["紫雲清夏"]["cleared"] is None
+    assert got["氷渡香名江"] == {"cleared": 24, "stars": None, "locked": False}
+
+
+def test_parse_piles_drops_an_empty_piles_copy_of_the_tail_above():
+    names = ["私がスター", "イメトレ", "リズミカル", "手拍子+"]
+    page1 = [el("山札(4)", 40, 100), el("手拍子+", 140, 160), el("私がスター", 140, 260), el("イメトレ", 140, 360),
+             el("リズミカル", 140, 460)]
+    page2 = [el("除外(0)", 40, 100), el("私がスター", 140, 160), el("イメトレ", 140, 260), el("リズミカル", 140, 360)]
+    got = road.parse_piles([page1, page2], names)
+    assert got["山札"] == ["手拍子+", "私がスター", "イメトレ", "リズミカル"]
+    assert got["除外"] == []

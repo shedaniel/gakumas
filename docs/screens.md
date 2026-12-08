@@ -30,9 +30,12 @@ marker on the next day's reward; several taps) → home. `home()` handles all of
 A free practice mode: no stamina or items. Contest tab → アイドルへの道.
 
 1. First visit plays a short story (SKIP at 165,900 → スキップ確認 → 決定).
-2. **Top** (`road-1`): IDOLROAD header, プロローグ / 報酬一覧 / 総合ランキング, 合計★獲得数報酬 (a
-   claim at N/340), then a card per idol: its current STAGE number and stars N/81. Locked idols say
-   "True End 達成で解放".
+2. **Top** (`road-1`, `scout-top*`): IDOLROAD header, プロローグ / 報酬一覧 / 総合ランキング, 合計★獲得数報酬 (a
+   claim at N/340), then a card per idol, three a row (header STAGE N at x 102 / 271 / 439, the name ~158 px
+   below, the stars 「N/81」 ~205 px below): N is the **highest stage cleared** (the map opens on N+1; 3 stars a
+   stage, so N/81 ≤ 3N), 「STAGE -」 when locked. Locked idols say "True End 達成で解放" or show a lock. The list
+   scrolls (wheel at 270,600) and keeps its scroll when left and reopened. On 2026-12-09: 14 cards, 雨夜燕 and
+   紫雲清夏 locked.
 3. **Idol map** (`road-saki`): stages along a path, each with 3 stars and two rewards (50 jewels each,
    one needs 3 stars). The left column shows stars, achievement rank-up progress (報酬受取), the next
    costume reward, ステージ別ランキング, Pランキング. The current stage has 挑戦する.
@@ -61,6 +64,10 @@ A free practice mode: no stamina or items. Contest tab → アイドルへの道
    preview on the bars; tap it again to play. SKIP (498,586) rests for +2 体力. A 「スキルカード使用確認」
    popup warns when part of a card would do nothing (決定 plays it anyway; 次回以降表示しない is ticked).
    Bottom right: 345,900 the battle log, 416,900 所持スキルカード, 489,900 the menu.
+   - **Menu** (`scout-menu`): クリア条件 (270,731), ヘルプ (91,829), リタイア (219,829), 再挑戦 (398,829).
+     **Retire** (`scout-retire`): リタイア asks 「リタイアしてステージ一覧に戻りますか？ ※リタイアすると進行中のデータは
+     破棄されます」 with キャンセル / OK (375,870). OK drops the battle (free, nothing kept) and lands on the idol's
+     map with the same stage selected. `retire_battle` does this (the `road-scout` action).
    - **Retry** (`再挑戦確認`): 再挑戦 on the result asks 「ステージを再挑戦しますか？」 with two options,
      編成して再挑戦 (to the stage setup) and 同じ編成で再挑戦 (straight to the battle), then OK / キャンセル.
      `confirm_retry` picks 編成して on every second miss (the memories change there), else 同じ編成で.

@@ -539,6 +539,12 @@ def parse_piles(pages: list[list[dict]], names: list[str]) -> dict:
             if dup is None:
                 break
             lst.pop(dup)
+        # A pile past its header count drops, from the end, cards another pile already holds: the pile above's
+        # tail read again under this header (除外 0 taking 山札's last three on the page where both show).
+        others = [c for q in ("手札", "山札", "捨札", "除外") if q != p for c in piles[q]]
+        while len(lst) > n and (i := next((i for i in range(len(lst) - 1, -1, -1)
+                                            if others.count(lst[i]) >= lst.count(lst[i])), None)) is not None:
+            lst.pop(i)
     return piles
 
 
@@ -1568,6 +1574,287 @@ async def road_clear(r: Run) -> str:
     return "; ".join(done) or "nothing cleared"
 
 
+# ───────────────────────────── scouting each idol's deck ─────────────────────────────
+
+IDOLS = ("花海咲季", "月村手毬", "藤田ことね", "有村麻央", "葛城リーリヤ", "倉本千奈", "紫雲清夏", "篠澤広",
+         "姫崎莉波", "花海佑芽", "秦谷美鈴", "十王星南", "雨夜燕", "氷渡香名江")
+MENU_AT = (489, 900)  # the battle's menu (bottom right): クリア条件, ヘルプ, リタイア, 再挑戦
+BACK_AT = (224, 910)  # the back chevron of the map's nav pill: to the アイドルへの道 top
+
+
+def idol_name(text: str) -> str | None:
+    """The idol an OCR'd card name is (「麻央」, 「葛城リ」, 「永渡香名江」): a unique name holding it, else the
+    closest at ratio ≥ 0.6."""
+    t = norm(text)
+    if len(t) < 2 or not re.search(r"[一-龯ぁ-んァ-ヶ]", t):
+        return None
+    holds = [n for n in IDOLS if t in n]
+    if len(holds) == 1:
+        return holds[0]
+    best = max(IDOLS, key=lambda n: SequenceMatcher(None, t, n).ratio())
+    return best if SequenceMatcher(None, t, best).ratio() >= 0.6 and not holds else None
+
+
+def road_cards(v: View) -> dict[str, dict]:
+    """The idol cards on the アイドルへの道 top: name → {cleared, stars, locked}. A card's header reads STAGE N,
+    N being the highest stage cleared (「STAGE -」 on a locked idol); its name sits ~155 px below and the stars
+    (「29/81」) ~200 px below."""
+    out: dict[str, dict] = {}
+    for st in v.elements:
+        m = re.fullmatch(r"STAGE(\d{1,2}|-)?", norm(st.text).upper())
+        if not m:
+            continue
+        sx, sy = st.centre
+        col = [e for e in v.elements if abs(e.centre[0] - sx) < 0.13 and 0.12 < e.centre[1] - sy < 0.25]
+        name = next((n for e in sorted(col, key=lambda e: e.centre[1]) if e.centre[1] - sy < 0.2
+                     and (n := idol_name(e.text))), None)
+        if not name:
+            continue
+        stars = next((int(m2.group(1)) for e in col if (m2 := re.search(r"(\d{1,2})/81", norm(e.text)))), None)
+        num = m.group(1)
+        out[name] = {"cleared": int(num) if num and num.isdigit() else None, "stars": stars,
+                     "locked": not (num and num.isdigit())}
+    return out
+
+
+async def road_top(r: Run) -> View:
+    """The アイドルへの道 top (the idol list), from the map by its back chevron or else from home. A battle cut
+    off earlier (「アイドルへの道再開」) is retired, not resumed."""
+    from gk.agent.actions import Failed
+
+    v = await r.scene()
+    if on_map(v):
+        await r.poke(*BACK_AT)
+        await asyncio.sleep(1.5)
+        v = await r.scene()
+    for _ in range(3):
+        if v.find("合計") or v.find("IDOLROAD"):
+            return v
+        if v.find("再開する"):
+            await r.tap(v.find("リタイア", ("button",)) or v.find("リタイア"), "retire the cut-off stage")
+            await asyncio.sleep(1.0)
+            v = await r.scene()
+            if ok := v.find("OK", ("button",)):
+                await r.tap(ok, "confirm the retire")
+            await asyncio.sleep(1.5)
+            v = await r.scene()
+            continue
+        v = await r.home()
+        tab = next((e for e in v.elements if norm(e.text) == norm("コンテスト") and e.centre[1] > 0.85), None)
+        if not tab:
+            raise Failed("no コンテスト tab on home")
+        await r.tap(tab, "open the コンテスト tab")
+        v = await r.scene(lambda v: bool(v.find("への道")), "アイドルへの道 on the コンテスト tab")
+        await r.tap(v.find("への道"), "open アイドルへの道")
+        v = await r.scene(lambda v: bool(v.find("合計")) or bool(v.find("再開する")), "the アイドルへの道 top",
+                          timeout=30)
+    raise Failed(f"not on the アイドルへの道 top: {v.name}")
+
+
+async def read_road_list(r: Run) -> dict[str, dict]:
+    """Every idol card on the top, scrolling the list down until no new card shows (wheel at 270,600)."""
+    await road_top(r)
+    for _ in range(3):  # the list keeps its scroll: start from its top
+        await r.wheel(270, 600, -12)
+        await asyncio.sleep(0.4)
+    await asyncio.sleep(0.6)
+    v = await r.scene()
+    cards: dict[str, dict] = {}
+    still = 0
+    for _ in range(8):
+        got = road_cards(v)
+        new = {k: c for k, c in got.items() if k not in cards}
+        cards.update(new)
+        for k, c in got.items():  # a card cut off at the screen's foot: its stars show after the scroll
+            cards[k].update({f: x for f, x in c.items() if cards[k].get(f) is None and x is not None})
+        still = 0 if new else still + 1
+        if still >= 2 or len(cards) == len(IDOLS):
+            break
+        await r.wheel(270, 600, 6)
+        await asyncio.sleep(0.8)
+        v = await r.scene()
+    for _ in range(3):  # back to the list's top, where open_idol starts scrolling
+        await r.wheel(270, 600, -12)
+        await asyncio.sleep(0.4)
+    return cards
+
+
+async def retire_battle(r: Run) -> View:
+    """Drop the battle on screen: the menu (489,900) → リタイア → 「リタイアしてステージ一覧に戻りますか？」 OK.
+    It costs nothing and lands on the idol's map."""
+    from gk.agent.actions import Failed
+
+    for _ in range(3):
+        await r.poke(*MENU_AT)
+        await asyncio.sleep(1.0)
+        v = await r.scene()
+        if not (b := v.find("リタイア", ("button",))):
+            if find_round_x(await r.frame()):
+                await close_popup(r)
+            continue
+        await r.tap(b, "retire")
+        v = await r.scene(lambda v: bool(v.find("破棄")) or bool(v.find("戻りますか")) or bool(v.find("OK", ("button",))),
+                          "the retire confirm", timeout=10)
+        if ok := v.find("OK", ("button",)):
+            await r.tap(ok, "confirm the retire")
+        else:
+            await r.poke(375, 870)  # OK, right of キャンセル
+        return await r.scene(lambda v: on_map(v) or on_setup(v), "the map after retiring", timeout=30)
+    raise Failed("no リタイア in the battle menu")
+
+
+def setup_numbers(v: View) -> dict:
+    """What the stage setup shows as text: the Vo/Da/Vi multipliers (the three 「N%」 right of the stats, top to
+    bottom), the turn count (「18」 over 「ターン」), the memories' powers (4–5 digit numbers on the Main/Sub tiles)
+    and the main memory's おすすめ効果 (the word under it)."""
+    pcts = sorted((e.centre[1], int(m.group(1))) for e in v.elements if e.centre[0] > 0.7 and 0.25 < e.centre[1] < 0.45
+                  for m in [re.fullmatch(r"(\d{2,5})%", norm(e.text))] if m)
+    out: dict = {}
+    if len(pcts) == 3:
+        out["mults"] = {k: p / 100 for k, (_, p) in zip(("vo", "da", "vi"), pcts)}
+    turns = [int(norm(e.text)) for e in v.elements if e.centre[1] < 0.08 and 0.3 < e.centre[0] < 0.5
+             and re.fullmatch(r"\d{1,2}", norm(e.text))]
+    if turns:
+        out["turns"] = turns[0]
+    out["memory_power"] = [int(norm(e.text)) for e in sorted(v.elements, key=lambda e: (round(e.centre[1], 1), e.centre[0]))
+                           if 0.6 < e.centre[1] < 0.75 and re.fullmatch(r"\d{4,6}", norm(e.text))]
+    if rec := v.find("おすすめ効果"):
+        x, y = rec.centre
+        near = [norm(e.text) for e in v.elements if abs(e.centre[1] - y - 0.03) < 0.02 and abs(e.centre[0] - x) < 0.15
+                and e is not rec and norm(e.text)]
+        out["recommended"] = near[0] if near else None
+    out["texts"] = [norm(e.text) for e in v.elements if norm(e.text)]
+    return out
+
+
+async def scout_battle(r: Run, idol: str, stage: int | None) -> dict:
+    """Read the battle on screen as play_battle does before its first play: the deck with each card's in-battle text
+    (customised memory cards), the P items, the schedule (multipliers, every turn's type, events) and 体力; the
+    master check names the schedule. Plays nothing."""
+    from gk.exam.compiler import compile_stage
+
+    lib = load_cards()
+    catalogue = sorted(lib)
+    CATALOGUE[:] = catalogue
+    zukan = json.loads((r.service.cfg.data / "zukan" / "zukan.json").read_text())
+    item_names = sorted({e["name"] for e in zukan["kinds"]["item"]})
+    hud = await wait_ready(r, catalogue)
+    piles = await read_piles(r, catalogue, item_names)
+    deck = [n for p in ("手札", "山札", "捨札", "除外") for n in piles[p]]
+    want = sum(piles["counts"].values()) if piles["counts"] else None
+    by_name = {e["name"]: e for e in zukan["kinds"]["card"]}
+    custom_lines = {}
+    for n in set(deck):
+        if n in by_name:
+            e = customised(by_name[n], piles["texts"].get(n, ""))
+            if e is not by_name[n]:
+                custom_lines[n] = e["effects"]
+    await r.step(f"{idol}: deck {len(deck)}/{want}: {', '.join(deck)}")
+    items = piles.get("items", {})
+    for name, note in complete_items(items, r.service.cfg.data / "master" / "items.json"):
+        await r.step(f"P item {name}: cut off on screen, completed from master data: {note}", "warn")
+    await r.step(f"{idol}: P items: " + "; ".join(f"{k}: {v}" for k, v in items.items()))
+    hud = await wait_ready(r, sorted(set(deck) | {"眠気"}))
+    sched = await read_schedule(r, hud["turns_left"] or 18)
+    now = sched["current"] or 1
+    total = now + (hud["turns_left"] or max(sched["later"], default=0) + 1) - 1
+    types = ["?"] * total
+    pct = sched["pct"]
+    types[now - 1] = next((TYPES[n] for n in TYPES if hud["mult"] and pct.get(TYPES[n]) == hud["mult"]), None) \
+        or hud["type"] or "?"
+    for k, typ in sched["later"].items():
+        if now + k <= total and typ in TYPES.values():
+            types[now + k - 1] = typ
+    config = {"idol": idol, "stage": stage, "saved": time.time(), "stamina": hud["hp"], "pass_rank": sched["pass_rank"],
+              "from_turn": now, "mults": {k: v / 100 for k, v in pct.items()}, "turns": types,
+              "events": {str(now + k): v for k, v in sched["events"].items() if now + k <= total},
+              "items": list(items.values()), "item_names": list(items), "extra_draw": 0, "deck": deck,
+              "custom": custom_lines, "piles": {p: piles[p] for p in ("手札", "山札", "捨札", "除外")},
+              "counts": piles["counts"], "texts": piles["texts"]}
+    config = compile_stage(await master_check(r, config))
+    await r.step(f"{idol}: stage {stage}, {total} turns, mults {config['mults']}, types {' '.join(types)}, "
+                 f"schedule {(config.get('reference') or {}).get('schedule')}")
+    return config
+
+
+async def road_scout(r: Run) -> str:
+    """For each idol on the アイドルへの道 list (or `idols`), open its current stage (or `stage`), let the memories be
+    picked as road-clear would, start the battle, read the deck, P items and schedule, and retire. Each idol's read
+    goes to $GK_DATA/road/scout/<idol>.json, the list (stage cleared, stars, locked) to road/scout/list.json."""
+    from gk.agent.actions import Failed
+
+    root = r.service.cfg.data / "road" / "scout"
+    root.mkdir(parents=True, exist_ok=True)
+    cards = await read_road_list(r)
+    (root / "list.json").write_text(json.dumps({"read": time.time(), "idols": cards}, ensure_ascii=False, indent=1))
+    await r.step("list: " + ", ".join(f"{k} {'locked' if c['locked'] else c['cleared']} ({c['stars']}★)"
+                                      for k, c in cards.items()))
+    want = [norm(x) for x in (r.args.get("idols") or "").split(",") if x.strip()]
+    pick = int(r.args["stage"]) if r.args.get("stage") else None
+    todo = [k for k, c in cards.items() if not c["locked"] and (not want or any(w in k or k in w for w in want))]
+    done, skipped = [], []
+    for idol in todo:
+        try:
+            await road_top(r)
+            v = await open_idol(r, idol)
+            if in_battle(v):  # open_idol resumed a cut-off battle: drop it and start over from the map
+                v = await retire_battle(r)
+            if on_map(v):
+                await asyncio.sleep(1.0)
+                current = selected_stage(v)
+                if pick:
+                    v = await select_stage(r, pick)
+                await r.tap(v.find("挑戦する", ("button",)), f"{idol}: stage {pick or current}")
+                for _ in range(3):
+                    v = await r.scene(lambda v: on_setup(v) or in_battle(v) or bool(v.find("SKIP")), "the setup",
+                                      timeout=20)
+                    if on_setup(v) or in_battle(v):
+                        break
+                    await r.tap(v.find("SKIP"), "skip the story")
+                    v = await r.scene(timeout=15)
+                    if b := v.find("決定", ("button",)):
+                        await r.tap(b, "confirm skipping")
+            if not on_setup(v):
+                raise Failed(f"expected the stage setup, saw {v.name}")
+            stage = await setup_stage(r)
+            if v.find("メインメモリーのおすすめ効果"):
+                await form_deck(r)
+                v = await r.scene(on_setup, "the setup with memories")
+            await asyncio.sleep(1.0)
+            v = await r.scene(on_setup, "the setup")
+            setup = setup_numbers(v)
+            cv2.imwrite(str(root / f"{idol}-setup.png"), await r.frame())
+            await r.step(f"{idol}: stage {stage} setup: mults {setup.get('mults')}, turns {setup.get('turns')}, "
+                         f"memories {setup.get('memory_power')}, おすすめ {setup.get('recommended')}")
+            r.road_stage = stage
+            await r.tap(v.find("挑戦する", ("button",)), f"start stage {stage}")
+            for _ in range(3):
+                v = await r.scene(lambda v: in_battle(v) or bool(v.find("SKIP")), "the battle", timeout=40)
+                if in_battle(v):
+                    break
+                await r.tap(v.find("SKIP"), "skip the story")
+                v = await r.scene(timeout=15)
+                if b := v.find("決定", ("button",)):
+                    await r.tap(b, "confirm skipping")
+            config = await scout_battle(r, idol, stage)
+            config["progress"] = cards[idol]
+            config["setup"] = setup
+            (root / f"{idol}.json").write_text(json.dumps(config, ensure_ascii=False, indent=1))
+            await retire_battle(r)
+            done.append(f"{idol} {stage}")
+        except Exception as e:  # noqa: BLE001 - one idol failing must not stop the others
+            await r.step(f"{idol}: {e}", "warn")
+            skipped.append(idol)
+            try:
+                v = await r.scene()
+                if in_battle(v):
+                    await retire_battle(r)
+            except Exception as e2:  # noqa: BLE001
+                await r.step(f"{idol}: could not retire: {e2}", "warn")
+    await road_top(r)
+    return f"scouted {', '.join(done) or 'nothing'}" + (f"; failed {', '.join(skipped)}" if skipped else "")
+
+
 def procedures(make, param):
     return [make("road-play", "Play アイドルへの道 battle", road_play,
                  (param("think", "Seconds of search per play", "2", ("0.5", "1", "2", "4")),
@@ -1579,4 +1866,8 @@ def procedures(make, param):
                   param("rank", "Required rank", "1", ("1", "2", "3")),
                   param("think", "Seconds of search per play", "2", ("1", "2", "4")),
                   param("setup_events", "Read the stage's events off the setup's 応援/トラブル icons", "1", ("1", "0")),
-                  param("master_check", "Check the read against master data (log only)", "1", ("1", "0"))))]
+                  param("master_check", "Check the read against master data (log only)", "1", ("1", "0")))),
+            make("road-scout", "Scout アイドルへの道 decks", road_scout,
+                 (param("idols", "Idols, comma separated (blank: every unlocked one)", ""),
+                  param("stage", "Stage to open (blank: each idol's current one)", ""),
+                  param("master_check", "Name the schedule from master data (log only)", "1", ("1", "0"))))]
