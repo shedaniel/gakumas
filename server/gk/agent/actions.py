@@ -291,7 +291,8 @@ class Run:
     async def close_dialog(self, v: View) -> bool:
         """Close a dialog with 閉じる, or OK when there is nothing to cancel. False if there is no dialog."""
         d = v.dialog
-        if v.find("日付変更") and (title := v.find("タイトルへ", ("button",))):
+        if (v.find("日付変更") or v.find("通信エラー")) and (title := v.find("タイトルへ", ("button",))):
+            # 通信エラー: a login on another device (the user playing elsewhere) or an expired token.
             # The daily reset (05:00) interrupts whatever is on screen; the only way on is the title.
             await self.tap(title, "the day changed: back to the title")
             return True

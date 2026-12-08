@@ -113,3 +113,8 @@ Older entries:
 - 2026-12-07 20:21, the game quit after 2544 s on the home screen. There was no OOM, no kernel message, and no error at the end of `Player-prev.log`. The window went full-screen black for 5 s until the game host relaunched it to the title screen. Box load at the time is unknown.
 
 To watch for exits, run `python3 -I tools/debug/gamewatch.py --every 10 --out data/logs/gamewatch.jsonl` in the background. It writes one JSON line per sample: load, box and game CPU/memory pressure, the game's RSS, swap, threads and CPU, the busiest cgroups and processes, and `"exit": true` when the game pid goes away. On an exit it also copies `Player.log` and `Player-prev.log` to `data/logs/player-<time>-{cur,prev}.log`, because the next launch overwrites them. It writes nothing else and only reads `/proc`, `/sys/fs/cgroup` and the prefix (`GK_PREFIX`, default `~/.dmmgameplayerfastlauncher/proton-fork`). To list exits: `journalctl --user -u gk-gamehost | grep -E "exited after|launching"`.
+
+
+### Capture froze while the game ran (2026-12-08)
+
+`/api/frame.jpg` returned byte-identical frames for over half an hour while gakumas.exe kept running (about 200% CPU); the agent tapped a frozen picture and every wait timed out. Restarting `gk-gamehost` (safe: it adopts the game) brought live frames back. To check, fetch the frame twice and compare `md5sum`: an animated screen always differs.
