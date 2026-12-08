@@ -293,10 +293,31 @@ def _follow(c: State, plan: tuple[int, ...], rng: random.Random) -> None:
         apply(c, a, rng)
 
 
+def _unread_turns(s: State) -> tuple[list[int], dict[str, float]] | None:
+    """Future turns whose type was not read ('' in turn_types, at the average multiplier), and each type's
+    multiplier from the turns that were read; None when there are none or a type was never read."""
+    per: dict[str, float] = {}
+    for i, ty in enumerate(s.turn_types[:s.max_turns]):
+        if ty:
+            per.setdefault(ty, s.mults[i])
+    idx = [i for i in range(s.turn, min(s.max_turns, len(s.turn_types))) if not s.turn_types[i]]
+    return (idx, per) if idx and len(per) == 3 else None
+
+
+def _sample_types(c: State, r: random.Random, idx: list[int], per: dict[str, float]) -> None:
+    """One world's guess at the unread turns: each a type drawn uniformly (the average they stand for is the
+    mean of the three), with its multiplier."""
+    kinds = sorted(per)
+    c.mults, c.turn_types = list(c.mults), list(c.turn_types)
+    for i in idx:
+        ty = r.choice(kinds)
+        c.turn_types[i], c.mults[i] = ty, per[ty]
+
+
 def _race(s: State, budget: float, rng: random.Random, max_rollouts: int | None, target: float | None,
           eps: float = 0.15, z: float = 2.5, min_rounds: int = 2, tuned: bool = False,
           weights: str | None = None, plans: bool = False, depth: int = 1,
-          zf: float = 0.0) -> dict[int, tuple]:
+          zf: float = 0.0, types: bool = False) -> dict[int, tuple]:
     """Racing with common random numbers: each round samples one world (a shuffle of the draw pile, whose
     order is unknown, and a rollout seed) and plays every candidate still in the race in it; a candidate
     whose paired difference to the leader is below zero by `z` standard errors drops out. Candidates are
@@ -304,6 +325,7 @@ def _race(s: State, budget: float, rng: random.Random, max_rollouts: int | None,
     acts = legal_actions(s)
     w = WEIGHTS[weights] if weights else weights_for(s) if tuned else None
     cands = turn_plans(s) if plans and s.plays_left > 1 else [(a,) for a in acts]
+    unread = _unread_turns(s) if types else None
     vals: dict[tuple, list[float]] = {p: [] for p in cands}
     traces: dict[tuple, list[tuple]] = {p: [] for p in cands}
     util: dict[tuple, list[float]] = {p: [] for p in cands}
@@ -322,6 +344,8 @@ def _race(s: State, budget: float, rng: random.Random, max_rollouts: int | None,
             r = random.Random(seed)
             c = s.copy()
             r.shuffle(c.deck)
+            if unread:
+                _sample_types(c, r, *unread)
             if len(p) == 1:
                 apply(c, p[0], r)
             else:

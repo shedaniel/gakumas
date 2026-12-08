@@ -141,3 +141,17 @@ def test_calibrated_mean_shrinks_to_the_raw_mean_at_the_end():
     assert search.calibrated(s, 1000.0, solver="race-untuned") == 1000.0
     rows = search.evaluate_spread(s, rng=random.Random(1), max_rollouts=20, workers=1)
     assert all(r["calibrated"] >= r["mean"] for r in rows.values())
+
+
+def test_unread_turn_types_are_sampled_per_world():
+    s, _ = game_state(turns=6)
+    s.turn_types = ["vo", "da", "vi", "", "", "vi"]
+    s.mults = [10.0, 5.0, 30.0, 15.0, 15.0, 30.0]
+    idx, per = search._unread_turns(s)
+    assert idx == [3, 4] and per == {"vo": 10.0, "da": 5.0, "vi": 30.0}
+    c = s.copy()
+    search._sample_types(c, random.Random(0), idx, per)
+    assert all(c.turn_types[i] in per and c.mults[i] == per[c.turn_types[i]] for i in idx)
+    assert s.turn_types[3] == "" and s.mults[3] == 15.0
+    a = search.evaluate(s.copy(), rng=random.Random(5), max_rollouts=40, solver="race:types=True")
+    assert a == search.evaluate(s.copy(), rng=random.Random(5), max_rollouts=40, solver="race:types=True")
