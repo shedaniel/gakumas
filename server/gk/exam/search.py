@@ -369,6 +369,11 @@ def _merge(parts: list[dict[int, tuple]], target: float | None) -> dict[int, tup
     return Stats(out, samples={a: [v for sm in samples for v in sm.get(a, ())] for a in out})
 
 
+def pool(parts: list[dict[int, tuple]]) -> Stats:
+    """Pool the stats of several evaluate() calls on the same state (no target) as one, samples included."""
+    return _merge(parts, None)
+
+
 _CALLS = iter(range(1, 1 << 62))
 
 

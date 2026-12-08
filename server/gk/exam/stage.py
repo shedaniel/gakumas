@@ -22,8 +22,10 @@ from pathlib import Path
 from .effects import Card
 from .rulelang import (RuleError, card_db, card_to_rule, effects_of, is_compiled, item_db, load_cards, render_card,
                        rules_of, stage_rules)
-from .search import evaluate_spread, spread
-from .sim import HAND_MAX, REST, State, add_stage, apply, begin, end_turn, new_state, playable, stamina_cost
+from .search import evaluate, evaluate_spread, spread
+from .speculate import MAX_CACHE, SPECULATOR, Spec, decision_key, next_decision
+from .sim import (HAND_MAX, REST, State, add_stage, apply, begin, end_turn, legal_actions, new_state, playable,
+                  stamina_cost)
 
 TYPES = ("vo", "da", "vi")
 LABELS = {
@@ -386,6 +388,7 @@ class Session:
         self.id = sid or secrets.token_hex(6)
         self.history: list[tuple[State, tuple, int]] = []
         self.preds: dict[int, dict] = {}   # move (len(history) when searched) → the best action's prediction
+        self.specs: dict[tuple, Spec] = {}   # decision_key → its search (speculative or asked for), oldest first
         self.log: list[dict] = []
         self._log_start()
         self._unparsed = unparsed(self.state, config)
@@ -427,6 +430,8 @@ class Session:
         for s in [self.state, *(h[0] for h in self.history)]:
             restage(s, st)
         self.preds.clear()   # searched under the old multipliers
+        SPECULATOR.retarget(self, None)
+        self.specs.clear()
 
     def _push(self) -> None:
         self.history.append((self.state.copy(), self.rng.getstate(), len(self.log)))
@@ -456,6 +461,7 @@ class Session:
             self._end_turn()
         elif s.turn_over:
             self._note(f"終了: スコア {s.score}", "end")
+        self._moved()
 
     def _end_turn(self) -> None:
         s = self.state
@@ -479,6 +485,7 @@ class Session:
         del self.log[n:]
         k = len(self.history)
         self.preds = {m: p for m, p in self.preds.items() if m <= k}
+        self._moved()
 
     def set_hand(self, names: list[str]) -> None:
         """Make the hand exactly these cards, taken from the hand, the deck, then the discard. Cards
@@ -503,16 +510,85 @@ class Session:
         s.hand, s.deck, s.discard = hand, deck + old, disc
         self.rng.shuffle(s.deck)
         self._note("手札を変更: " + "、".join(names), "hand")
+        self._moved()
 
-    def recommend(self, budget: float = 1.0) -> dict:
+    # ── search, with speculation ──
+
+    def _moved(self) -> None:
+        """The state changed: queued speculation for any other state stops (finished results stay cached)."""
+        SPECULATOR.retarget(self, None if self.state.done else decision_key(self.state))
+
+    def _remember(self, sp: Spec) -> None:
+        self.specs.pop(sp.key, None)
+        self.specs[sp.key] = sp
+        while len(self.specs) > MAX_CACHE:
+            del self.specs[next(iter(self.specs))]
+
+    def _cached(self, key: tuple, budget: float) -> Spec | None:
+        """A search of this state with at least `budget` seconds: finished, or finished now if one is queued."""
+        sp = self.specs.get(key)
+        if sp is None or sp.cancelled:
+            return None
+        if sp.searched < budget - 1e-6 and SPECULATOR.queued(sp):
+            sp.target = max(sp.target, budget)
+            SPECULATOR.submit(sp, first=True)
+            sp.done.wait(timeout=2 * budget + 2)
+        return sp if sp.ready and sp.searched >= budget - 1e-6 else None
+
+    def _speculate(self, ranked: list[dict], budget: float, refine: Spec | None) -> None:
+        """Queue searches for the deterministic next decisions after the best and second-best plays, and
+        between them `refine` (the state just served from the cache) up to twice the budget."""
+        s = self.state
+        jobs: list[Spec] = []
+        for r in ranked[:2]:
+            nxt = next_decision(s, REST if r["action"] == "skip" else r["action"])
+            if nxt is None:
+                continue
+            k = decision_key(nxt)
+            if (old := self.specs.get(k)) is not None and old.ready and old.searched >= budget - 1e-6:
+                continue
+            sp = Spec(self, k, nxt, budget)
+            self._remember(sp)
+            jobs.append(sp)
+        if refine is not None:
+            refine.target = 2 * budget
+            jobs.insert(1, refine)
+        for sp in jobs:
+            SPECULATOR.submit(sp)
+
+    def recommend(self, budget: float = 1.0, speculate: bool = True) -> dict:
+        """The ranked plays. Served from the speculation cache when this exact decision (decision_key) was
+        searched ahead for at least `budget`; `precomputed` then says how long ago and how long it searched,
+        and `refining` that it keeps searching (to twice the budget) for a later call. Afterwards the next
+        decisions that do not depend on luck are queued for speculation."""
         s = self.state
         if s.done:
-            return {"ranked": [], "took": 0.0}
+            return {"ranked": [], "took": 0.0, "precomputed": None}
+        budget = max(0.05, min(5.0, budget))
         t0 = time.perf_counter()
-        out = rank_rows(s, evaluate_spread(s.copy(), max(0.05, min(5.0, budget)), random.Random()))
+        key = decision_key(s)
+        sp = self._cached(key, budget)
+        pre = None
+        if sp is not None:
+            refine = sp if speculate and sp.rows is None and sp.searched < 2 * budget - 1e-6 else None
+            pre = {"age": round(max(0.0, time.time() - sp.at), 2), "searched": round(sp.searched, 2),
+                   "refining": refine is not None}
+        else:
+            refine = None
+            sp = Spec(self, key, s.copy(), budget)
+            with SPECULATOR.user_search():
+                if len(legal_actions(s)) <= 1:
+                    sp.rows = evaluate_spread(s.copy(), budget, random.Random())
+                else:
+                    sp.parts.append(evaluate(s.copy(), budget, random.Random()))
+            sp.searched, sp.at = budget, time.time()
+            self._remember(sp)
+        out = rank_rows(s, sp.stats())
         if pred := prediction(out[0] if out else None):
             self.preds[len(self.history)] = pred
-        return {"ranked": out, "took": round(time.perf_counter() - t0, 3)}
+        if speculate:
+            self._speculate(out, budget, refine)
+        return {"ranked": out, "took": round(time.perf_counter() - t0, 3), "precomputed": pre}
 
     def autoplay(self, budget: float = 1.0, cap: float = MAX_AUTOPLAY) -> None:
         """Play the best action until the battle ends or `cap` seconds pass."""

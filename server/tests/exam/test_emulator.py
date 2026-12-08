@@ -1,5 +1,6 @@
 """Exam emulator (gk.exam.stage) and its gateway routes, on a small fake P図鑑 catalogue compiled to rules."""
 import json
+import time
 
 import pytest
 
@@ -197,3 +198,43 @@ def test_recommend_records_timeline_predictions():
     assert len(tl) == 1 and tl[0]["pred"] is not None
     s.set_stage({"vo": 2.0})
     assert s.view()["timeline"][0]["pred"] is None
+
+
+def _settled(s, key, budget, timeout=15.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        sp = s.specs.get(key)
+        if sp is not None and sp.ready and sp.searched >= budget - 1e-6:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_speculation_serves_the_next_decision():
+    from gk.exam.speculate import SPECULATOR, decision_key, next_decision
+    s = stage.Session(cfg(deck=["hit", "imp", "genki"]), seed=1)   # the whole deck is drawn every turn
+    r = s.recommend(0.1)
+    assert r["precomputed"] is None
+    top = r["ranked"][0]["action"]
+    nxt = next_decision(s.state, stage.REST if top == "skip" else top)
+    assert nxt is not None and _settled(s, decision_key(nxt), 0.1)
+    s.play(top)   # speculation for any other state stops
+    assert all(sp.key == decision_key(s.state) for sp in SPECULATOR.queue if sp.owner is s)
+    r = s.recommend(0.1)
+    assert r["precomputed"] is not None and r["precomputed"]["searched"] >= 0.1
+    assert s.view()["timeline"][-1]["pred"]["mean"] == r["ranked"][0]["mean"]
+    s.undo()   # finished searches stay cached: back at the first decision, it is served again
+    assert s.recommend(0.1)["precomputed"] is not None
+    s.set_stage({"vo": 9.0})   # a stage edit drops the cache
+    assert not s.specs and s.recommend(0.1)["precomputed"] is None
+
+
+def test_speculation_misses_on_a_bigger_budget_or_another_hand():
+    s = stage.Session(cfg(deck=["hit", "imp", "genki"]), seed=1)
+    s.recommend(0.1)
+    pre = s.recommend(0.5)["precomputed"]   # never a hit searched for less than asked
+    assert pre is None or pre["searched"] >= 0.5
+    r = s.recommend(0.1)
+    assert r["precomputed"] is not None
+    s.set_hand(["hit", "imp"])
+    assert s.recommend(0.1)["precomputed"] is None
