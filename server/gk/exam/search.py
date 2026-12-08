@@ -717,8 +717,6 @@ def _parallel(s: State, budget: float, rng: random.Random, max_rollouts: int | N
     return _merge(parts, target)
 
 
-# What a search maximises, over each action's rollout finals: the mean; P(final ≥ target); a high quantile
-# (upside: hope for the best, for max-score stages); a low one (safe).
 OBJECTIVES = {"mean": None, "target": None, "upside": 0.9, "safe": 0.1}
 
 

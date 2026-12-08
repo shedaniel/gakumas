@@ -407,6 +407,17 @@ History: a first version (2026-12-08, `apply_master`) put master events, `rivals
 
 `evaluate(state, budget=1.0, rng=None, max_rollouts=None, target=None, solver=None, workers=None)` → `{action: (mean final score, rollouts)}`, or `(mean, rollouts, P(final ≥ target))` with a `target` (e.g. the pass line, or the 1st-place rival's score); `choose(...)` returns `best(stats)`: highest P(reach) with a target, else highest mean. Actions are hand card instance ids or `REST`; only `legal_actions` (one per identical copy) are returned. `solver` is a `SOLVERS` name, optionally with parameter overrides for experiments (`"race:z=3.5,eps=0.05"`); `DEFAULT = "race"`. A seeded `rng` with `max_rollouts` and one worker gives the same result every time (`tests/exam/test_search.py`).
 
+**Objectives.** `evaluate(…, objective=)` and `choose` take what to maximise over each action's rollout finals (`OBJECTIVES`): `mean` (the default, and the only one before), `target` (P(final ≥ `target`); the default when a target is given; needs one), `upside` (the 90th percentile: hope for the best, for stages scored on the highest score, not the rank) and `safe` (the 10th percentile). The stats get `objective` and `value` (action → that objective's value) and `best` ranks by `value`, then mean. For the percentiles racing drops nothing early (`z` = 10⁹ for race / plan), so every action is rolled in the same worlds and the quantiles compare paired; they use the whole budget. With a target the tuples carry P(reach) for any objective (from the samples when the solver did not race on it). The rollouts are the same `playout` for every objective: the real later moves follow the objective through the search at each decision, the rollouts only estimate each action's distribution. Bench (`bench.py --solvers "race;race@upside;race@safe;race@target" --targets FILE`, 2 s, seeds 100–111, the 20 stages saved on 2026-12-09; each stage's target the p75 of `race` in the earlier 2 s run), per-stage ratios to `race` averaged:
+
+| Objective | Mean | p10 | p90 | max | P(≥T) | Think / decision |
+|---|---|---|---|---|---|---|
+| `mean` (`race`) | 1.000 | 1.000 | 1.000 | 1.000 | 0.388 | 0.92 s |
+| `upside` | 0.926 | 0.899 | 0.937 | 0.952 | 0.312 | 1.82 s |
+| `safe` | 0.905 | 0.918 | 0.890 | 0.924 | 0.283 | 1.77 s |
+| `target` | 0.982 | 0.990 | 0.973 | 0.997 | 0.338 | 1.02 s |
+
+Each objective loses to the mean even on its own statistic (`upside` lowers p90, `safe` lowers p10, `target` lowers P(≥T)), so `mean` stays the default and the others are opt-in. Likely why: a per-decision quantile (or hit rate) of the rollout policy's finals is a much noisier signal than the mean (the percentiles also give up early elimination, so the good actions get fewer rollouts), and choosing by the rollouts' p90 at each turn does not compose into a higher p90 of the real game. Not tried yet: a risk-seeking utility (a convex function of the score) raced like the mean, and rollouts that follow the objective.
+
 **Spread.** `evaluate` returns a `Stats` dict: the same action → tuple map, plus `stats.samples`, action → the final score of each of that action's rollouts (pooled across helper processes by `_merge`; empty for a single legal action, which is not searched). `spread(stats)` → action → `{p10, p50, p90, sd, se}` or None; `evaluate_spread(state, budget, rng, max_rollouts, solver, workers)` → action → `{mean, calibrated, rollouts, p10, p50, p90, sd, se}`, and gives a forced move (one legal action) its own `playout`s (≤ 0.3 s, at most 200) so every position has a prediction. Two kinds of uncertainty, not to be mixed up:
 
 - *Outcome spread* (p10–p90, sd): draw luck. Where the final score lands, 80% of the time, if this action is played and the rest is played by the rollout policy. It does not shrink with more rollouts; a safe card shows a narrow band, a gamble a wide one, even at the same mean. The quantiles are shifted by (reported mean − sample mean) so they sit around the reported mean, which racing anchors on the leader for actions that dropped out.
@@ -449,6 +460,17 @@ The timed value shrinks the early bias by about a quarter but does not raise the
 - `depth=2` (`race:depth=2`): the rollout policy scores each play after the turn end, the next draw (one fixed draw for all candidates) and the best next play. With the depth-1 weights the greedy policy lost 21% (`センス-timed` at depth 2: −17%), so it was not taken further.
 
 Bench (`race` = 1.000): 0.5 s, 24 seeds (200–223) × 10 stages: `race` with `センス-timed` 1.010, `plan` with `センス-timed` 1.010. 2 s, 16 seeds (300–315) × 11 stages: `plan` with `センス-timed` 1.004, `race:zf=4` (the last runner-up needs 4 standard errors) 0.989. 4 s, 16 seeds (400–415) × 12 stages: `plan` with `センス-timed` 1.002 (think 1.37 s vs 1.33 s a decision). All within the bench's noise, so `race` stays the default: the rollouts already carry the timing (the per-type multipliers are in the state), and the gain from more rollouts (+10% per 4×) is larger than from any of these. `bench.py --trace` prints a game's decisions; on 氷渡香名江-11 (Vi ×28.66, Vo ×12.95, Da ×6.7) `race` builds 集中 from 2 to 84 over the game, plays build cards on the Da turns (T11: 存在感+ then 覚醒, T18 the same) and its score cards on the Vi turns (T9, T12, T14: シュプレヒコール+ first), though not always (T15, a Da turn, opens with シュプレヒコール+).
+
+**GNRPA (trial, not the default).** `gnrpa`: hiro-gakumas-hero's search idea (docs/research/hiro-gakumas-hero.md §4), written from the paper (Cazenave 2020, generalized nested rollout policy adaptation), not their code. Each sampled world (draw pile order and seed) is solved by nested levels: level 0 a softmax playout over move codes (turn, play of the turn, card) plus a bias (REST −1, or with `prior_temp` the tuned `value` after the move over that temperature), level l runs `iters` level l−1 searches and adapts the policy toward the best line so far; each world votes for its best line's first move. Python affords far less than hiro's 2 levels × 60 iterations (about 230 uniform playouts a second here, ×2.6 a greedy one), so the defaults are 2 × 6. Bench, seeds 100–111, all stages, `race` = 1.000:
+
+| Budget | Solver | Mean ratio | Think / decision | Early bias (≥75% left) |
+|---|---|---|---|---|
+| 2 s (16 stages) | `gnrpa` (2 × 6) | 0.885 | 2.08 s | −28.4% |
+| | `gnrpa:level=1,iters=30` | 0.797 | 2.07 s | −22.2% |
+| | `gnrpa:prior_temp=3000` | 0.862 | 2.32 s | +30.0% |
+| 4 s (17 stages) | `gnrpa` (2 × 6) | 0.960 | 4.08 s (`race` 1.51 s) | −32.4% |
+
+It closes in with time but loses at both budgets while `race` stops early, so it stays a trial. A world's best line knows that world's draws: with the value prior that shows as over-prediction (+30%); with the plain prior the lines are weak (under-prediction worse than `race`'s). The idea may pay in a compiled engine, where hiro's iteration counts are affordable.
 
 **Processes.** `workers` (default `WORKERS`: `GK_SEARCH_WORKERS`, else min(4, CPUs ÷ 3)) processes in all: the caller plus spawned helper processes (`spawn`, never `fork`, as the gateway has threads), started on first use and kept. Each helper gets the state (the card library is sent once per library and cached, keyed by its `id()`; `_LIB_REFS` keeps each sent library alive so a later session's library cannot reuse that id and be mistaken for it), a seed and the deadline on `CLOCK_MONOTONIC`, races its own worlds and returns its stats; they are pooled by rollout count. A helper later than 0.3 s past the caller's own search is left out, and its late answer is dropped by call id. One parallel search runs at a time; a concurrent caller (another emulator session) searches alone in its thread. The first call pays the helpers' start (about 0.4 s).
 
@@ -567,8 +589,8 @@ Still guesses:
 | `POST /api/exam/sessions/{id}/undo` | | view; 400 when there is nothing to undo |
 | `POST /api/exam/sessions/{id}/stage` | `{mults?: {vo?, da?, vi?}, turns?: [type × turn count]}` | view: the type multipliers and/or turn types change in place (`Session.set_stage`), so every turn of a type rescores; the undo steps are rescored too. 400 on a non-positive multiplier, an unknown type or a wrong-length list |
 | `POST /api/exam/sessions/{id}/hand` | `{names: [...]}` | view: the hand becomes exactly these cards, taken from the hand, then the deck, then the discard; the cards dropped go back into the deck, which is reshuffled. Undoable |
-| `POST /api/exam/sessions/{id}/recommend` | `{budget: s ≤ 5}` | `{ranked: [{action, name, mean, rollouts, p10, p50, p90, sd, se}], took, precomputed, projection}`: the search on a copy, in a thread, best mean final score first; `action` is an inst or `"skip"`. The best row's `{mean, p10, p50, p90, se, name}` is kept as the prediction for the current move (`timeline`). `projection` is `stage.project` of the best row (`search.projection` plus `action`, `name`), also kept for the current move as the view's `projection`. `precomputed` is null for a fresh search, or `{age: s since its last slice, searched: s of search in all, refining}` when served from speculation (below) |
-| `POST /api/exam/sessions/{id}/autoplay` | `{budget}` | view after playing the best action (that much search each) to the end, capped at 120 s in all. Each play is its own undo step |
+| `POST /api/exam/sessions/{id}/recommend` | `{budget: s ≤ 5, objective?: mean \| target \| upside \| safe, target?: score}` | `{ranked: [{action, name, mean, rollouts, p10, p50, p90, sd, se}], took, precomputed, projection}`: the search on a copy, in a thread, best mean final score first; with an objective other than mean (or a target) a fresh search for it, not the speculation cache, ranked by it: rows add `value` (the objective's) and `p_reach` with a target, and the reply `objective`; 400 for an unknown objective or `target` without a score; `action` is an inst or `"skip"`. The best row's `{mean, p10, p50, p90, se, name}` is kept as the prediction for the current move (`timeline`). `projection` is `stage.project` of the best row (`search.projection` plus `action`, `name`), also kept for the current move as the view's `projection`. `precomputed` is null for a fresh search, or `{age: s since its last slice, searched: s of search in all, refining}` when served from speculation (below) |
+| `POST /api/exam/sessions/{id}/autoplay` | `{budget, objective?, target?}` | view after playing the best action (that much search each) to the end, capped at 120 s in all. Each play is its own undo step |
 
 Unknown session: 404. Operations on one session run one at a time (an `asyncio.Lock`), so a `GET` during an autoplay waits for it.
 
@@ -755,7 +777,9 @@ The end message is the same with `active: false`, `recommend`/`played` the last 
 
 ## アイドルへの道 battles
 
-`server/gk/agent/road.py`, the `road-play` action (param `think`: seconds of search per play). Started on a
+`server/gk/agent/road.py`, the `road-play` action (params `think`: seconds of search per play; `objective`: what
+the search maximises, `mean` (default), `target` (P(final ≥ the stage's `target`); without one yet it falls back to
+mean with a warning step), `upside` (p90) or `safe` (p10), see Search, Objectives). Started on a
 battle screen (docs/screens.md, アイドルへの道 → Battle), it reads the battle, mirrors it in the exam engine
 and plays to the end:
 
@@ -831,7 +855,7 @@ read (scrolled until it stops changing) and logged, and it is closed (the round 
 popup is seen (2026-12-08: added, not yet run on the live game). The result is kept for that stage's tries
 (`r.road_setup_events`) and saved as `events_setup`.
 
-**`road-clear`** (params `idol`, `upto`, `rank`, `think`, `stage`) clears an idol's stages in order: home →
+**`road-clear`** (params `idol`, `upto`, `rank`, `think`, `objective`, `stage`) clears an idol's stages in order: home →
 コンテスト tab → アイドルへの道 → the idol (matched loosely: OCR reads 氷 as 永) → the map, 挑戦する on the current
 stage (or, with `stage`, that stage's node first: `select_stage` taps the node's number and scrolls the map until it
 shows; the selected node reads STAGE n above its 挑戦する; after it reaches `rank` the run selects the stage the map
