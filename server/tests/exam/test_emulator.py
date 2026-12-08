@@ -88,7 +88,7 @@ def test_event_fires_and_illegal_play():
     s = stage.Session(cfg(), seed=2)
     s.set_hand(["imp"])
     s.play(s.state.hand[0])
-    assert s.state.impression == 3 + 5                       # −1 at turn 2's start, then the event
+    assert s.state.impression == 4 + 5                       # newly applied 4: no tick, then the event
     assert any(e["kind"] == "event" for e in s.log)
     with pytest.raises(ValueError):
         s.play(999)

@@ -54,6 +54,30 @@ def test_battle_wording_parses_like_zukan():
         == [Buff("score_down", 20, 4)]
 
 
+def test_event_icon_noise():
+    """Stage events and items as the road agent read them (氷渡香名江 stages 10, 11)."""
+    assert parse_stage_text("`集中+10") == [Gain("focus", 10)]
+    assert parse_stage_text("ビジアル集中が25以上の場合、スコア+5(4回)") == parse_stage_text("集中が25以上の場合、スコア+5(4回)")
+    t, = parse_stage_text("ターン開始時、M集中が25以上の場合、スコア上昇量増加100%(1ターン)")
+    assert t.cond == Cond("res", "focus", ">=", 25) and t.then == (Buff("score_boost", 100, 1),)
+    assert parse_stage_text("好調状態でない場合、気まぐれ1ターン三") == [If(Cond("inactive", "good"), (Buff("whim", 0, 1),))]
+    assert parse_stage_text("試験・ステージ開始後、メタモルフォーゼ(支度)M集中+1(試験・ステージ内1回)") == \
+        [StageStart((Buff("metamorphosis", 1), Gain("focus", 1)))]
+
+
+def test_slump_and_fixed_genki_under_no_genki():
+    assert parse_stage_text("集中が19以下の場合、スランプ1ターン三") == [If(Cond("res", "focus", "<=", 19), (Buff("slump", 0, 1),))]
+    s, rng = state([mk("a", ["パラメータ+30"]), mk("b", ["元気+3"])])
+    s.tbuff["slump"] = 1
+    apply(s, 0, rng)
+    assert s.score == 0
+    s, rng = state([mk("a", ["元気+3"])])
+    s.tbuff["no_genki"] = 2
+    add_stage(s, items=["ターン開始時、固定元気+2"], now=1)
+    end_turn(s, rng)
+    assert s.genki == 2
+
+
 def test_conditions_on_score_and_previous_card():
     assert parse_line("スコアが5000未満の場合、好印象+3") == [If(Cond("res", "score", "<", 5000), (Gain("impression", 3),))]
     assert parse_line("スコアが5000以上の場合、好印象+3")[0].cond == Cond("res", "score", ">=", 5000)
@@ -103,7 +127,8 @@ def test_score_down_multiplies():
     add_stage(s, items=["試験・ステージ開始時、スコア上昇量減少20%（4ターン）"])
     begin(s, rng)
     apply(s, 0, rng)
-    assert s.score == math.ceil(33 * 2.6 * 19.05 * 0.8 - 1e-9)
+    # rounded up three times: ceil(33 × 2.6) = 86 → ceil(86 × 0.8) = 69 → ceil(69 × 19.05) = 1315
+    assert s.score == 1315
 
 
 def test_impression_scores_at_end_and_drops_at_next_start():
@@ -112,9 +137,9 @@ def test_impression_scores_at_end_and_drops_at_next_start():
     apply(s, 0, rng)
     end_turn(s, rng)
     assert s.score == 18            # 9 × 2 at turn 1's end
-    assert s.impression == 8        # −1 at turn 2's start, before its event (9 or more: no)
-    end_turn(s, rng)                # turn 2 end scores 8, turn 3 start: 7 → event fires
-    assert s.impression == 107
+    assert s.impression == 14       # newly applied: no tick at turn 1's end, so turn 2's event (9 or more) fires
+    end_turn(s, rng)                # turn 2 end scores 14 and ticks (the event's +5 came at the turn start)
+    assert s.score == 18 + 28 and s.impression == 113
 
 
 def test_last_type_item_and_expiry():
@@ -194,13 +219,13 @@ def test_troubles_and_immunity():
     s.hand = [0]
     s.plays_left = 1
     apply(s, 0, rng)
-    assert s.score == 20
-    s2, rng = state([])
-    s2.impression = 10
+    assert s.score == 21            # ceil(30 × 0.668)
+    s2, rng = state([mk("g", ["元気+10"])])
     add_stage(s2, events={1: "不安2ターン"})
     begin(s2, rng)
-    end_turn(s2, rng)
-    assert s2.score == 5
+    s2.hand = [0]
+    apply(s2, 0, rng)
+    assert s2.genki == 7            # 不安: 元気 gains ×0.67, rounded up
     s3, rng = state([])
     s3.debuff_immune = 1
     add_stage(s3, events={1: "不調2ターン"})

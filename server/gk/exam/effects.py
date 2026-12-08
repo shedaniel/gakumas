@@ -124,7 +124,8 @@ class Buff(Effect):
     """A status. kind: half_cost / double_cost (turns), cost_cut (flat 消費体力削減, permanent),
     boost_<x> (X強化 %, multiplies X's score effect), gain_<x> (X増加量増加 %), add_<x> (X増加量追加 flat),
     score_boost (パラメータ上昇量増加 %), debuff_immune (回), debuff_cure, no_genki (turns),
-    stance_lock (turns), pride (turns), enthusiasm_extend (turns), impression_extra (turns)."""
+    stance_lock (turns), pride (turns), enthusiasm_extend (turns), impression_extra (turns), whim (気まぐれ,
+    turns), slump (スランプ, turns: no score), metamorphosis (value 1 = メタモルフォーゼ(支度), 2 = (披露))."""
     kind: str
     value: float = 0
     turns: int | None = None
@@ -319,7 +320,10 @@ def normalise(line: str) -> str:
     s = re.sub(r"(?<!や)る気効果", "やる気効果", s)
     s = re.sub(r"\(\(", "(", s)
     # stray icon glyphs OCR'd as symbols
-    s = re.sub(r"[🌸😊🌳®@?*?şû〜~]", "", s)
+    s = re.sub(r"[🌸😊🌳®@?*?şû〜~`]", "", s)
+    # an inline resource icon read as letters/katakana right before the resource name
+    s = re.sub(r"(^|[、,)])(?:M|ビジア?ル)(?=集中|好調|好印象|やる気|元気)", r"\1", s)
+    s = re.sub(r"(?<=ターン)[三二一]$", "", s)
     s = re.sub(r"^(国|回|M\)|M\]|M)(?=[぀-ヿ一-鿿])", "", s)
     s = re.sub(r"(?<=\S)[A-Z]$", "", s)
     s = s.replace("、回スキル", "、スキル").replace("再演:夕開始", "再演:ターン開始")
@@ -372,10 +376,10 @@ def _cond(text: str) -> Cond | None:
     m = re.fullmatch(r"体力が(\d+)%(以上|以下)?", t)
     if m:
         return Cond("stamina_pct", op={"以上": ">=", "以下": "<=", None: "=="}[m.group(2)], value=int(m.group(1)))
-    m = re.fullmatch(r"(非)?(絶好調|好調|強気|温存|全力)状態", t)
+    m = re.fullmatch(r"(非)?(絶好調|好調|強気|温存|全力)状態(でない)?", t)
     if m:
         if m.group(2) in ("絶好調", "好調"):
-            return Cond("inactive" if m.group(1) else "active", RES[m.group(2)])
+            return Cond("inactive" if bool(m.group(1)) != bool(m.group(3)) else "active", RES[m.group(2)])
         return Cond("stance", name=STANCES[m.group(2)], negate=bool(m.group(1)))
     m = re.fullmatch(r"(非)?(強気|温存|全力|のんびり)(\d)?(段階目)?", t)
     if m:
@@ -599,7 +603,7 @@ def _item(p: _P) -> list[Effect] | None:
         return [Replay(Trigger(then=(), cond=conds[0] if conds else None, **ev), int(mm.group(1)), int(mm.group(2)))]
     if mm := p.m(r"移動時効果:(手札|保留)に移動した時、?"):
         return [Trigger("move", tuple(_seq(p)), filter={"手札": "hand", "保留": "held"}[mm.group(1)])]
-    if mm := p.m(r"(.+?)(?:の場合|なら)、"):
+    if mm := p.m(r"(.+?状態でない)場合、") or p.m(r"(.+?)(?:の場合|なら)、"):
         c = _cond(mm.group(1))
         if c is None:
             p.i -= len(mm.group(0))
@@ -677,8 +681,11 @@ def _item(p: _P) -> list[Effect] | None:
     if mm := p.m(r"パラメータ上昇量(増加|減少)(\d+)%(?:\((\d+)ターン\))?"):
         kind = "score_boost" if mm.group(1) == "増加" else "score_down"
         return [Buff(kind, int(mm.group(2)), int(mm.group(3)) if mm.group(3) else None)]
-    if mm := p.m(r"(不調|不安)\+?(\d+)ターン") or p.m(r"(不調|不安)\((\d+)ターン\)"):
-        return [Buff({"不調": "bad", "不安": "anxiety"}[mm.group(1)], 0, int(mm.group(2)))]
+    if mm := p.m(r"(不調|不安|気まぐれ|スランプ)\+?(\d+)ターン") or p.m(r"(不調|不安|気まぐれ|スランプ)\((\d+)ターン\)"):
+        kind = {"不調": "bad", "不安": "anxiety", "気まぐれ": "whim", "スランプ": "slump"}[mm.group(1)]
+        return [Buff(kind, 0, int(mm.group(2)))]
+    if mm := p.m(r"メタモルフォーゼ\((支度|披露)\)"):
+        return [Buff("metamorphosis", 1 if mm.group(1) == "支度" else 2)]
     if mm := p.m(r"低下状態無効(\d+)回"):
         return [Buff("debuff_immune", int(mm.group(1)))]
     if mm := p.m(r"低下状態回復(\d+)"):

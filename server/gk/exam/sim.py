@@ -29,26 +29,35 @@ HAND_MAX = 5
 DRAW_PER_TURN = 3
 REST_HEAL = 2
 
+# Score, cost and status rules follow the replay-calibrated gakumas-tools engine (github.com/surisuririsu/
+# gakumas-tools, packages/gakumas-engine, resolvers.js / TurnManager.js / constants.js) and the wikis; see
+# docs/architecture.md (Exam engine) for what is confirmed by road traces and what is still taken on trust.
 GOOD_MULT = 1.5          # 好調: ×1.5
-PERFECT_PER_TURN = 0.1   # 絶好調: +10% per remaining 好調 turn
-# ASSUMPTION: 指針 score multipliers (and 全力 makes cards cost nothing).
+PERFECT_PER_TURN = 0.1   # 絶好調: +10% of 好調's bonus per remaining 好調 turn
+# 指針 score multipliers (wiki: 強気 +100% / +150%, 温存 −50% / −75%, 全力 +200%, のんびり −100%)
 STANCE_SCORE = {("strength", 1): 2.0, ("strength", 2): 2.5, ("preserve", 1): 0.5, ("preserve", 2): 0.25,
-                ("fullpower", 1): 3.0, ("leisure", 1): 0.5}
-# ASSUMPTION: leaving 温存 gives 熱意 (+5 at level 1, +8 and one extra play at level 2).
-PRESERVE_RELEASE = {1: (5, 0), 2: (8, 1)}
+                ("fullpower", 1): 3.0, ("leisure", 1): 0.0}
+# 指針 体力 cost multipliers (強気 ×2, 温存 ×0.5 / ×0.25, のんびり ×0)
+STANCE_COST = {("strength", 1): 2.0, ("strength", 2): 2.0, ("preserve", 1): 0.5, ("preserve", 2): 0.25,
+               ("leisure", 1): 0.0}
+# leaving 温存: (熱意, 固定元気, plays) at level 1 / 2; leaving のんびり: 固定元気+5, one play, 熱意+10 (not into 全力)
+PRESERVE_RELEASE = {1: (5, 0, 1), 2: (8, 5, 1)}
 FULLPOWER_AT = 10
-# ASSUMPTION: 不調 is the mirror of 好調: card score ×1/1.5 (−33%); it does not touch 好印象's turn-end score.
-BAD_MULT = 1 / 1.5
-# ASSUMPTION: 不安 halves 好印象's turn-end score.
-ANXIETY_MULT = 0.5
+# 不調: card score ×0.668 (wiki: スコア上昇量33%減少; gakumas-tools fitted 0.668 to replays)
+BAD_MULT = 0.668
+# 不安: 元気 gains ×0.67 (wiki: 元気増加量33%減少)
+ANXIETY_MULT = 0.67
+# メタモルフォーゼ (氷渡香名江): (支度) the first half of the turns: 集中/好調/絶好調 gains +1, score ×(0.75 − 減少%);
+# (披露) after: gains −1, パラメータ上昇量 +25% (added to 増加%). Road trace 氷渡香名江-11 (20 turns) switched after T10.
+META_PREP, META_SHOW = 1, 2
 # 低下状態 that 低下状態無効 blocks
-DEBUFFS = ("score_down", "bad", "anxiety", "double_cost", "no_genki")
+DEBUFFS = ("score_down", "bad", "anxiety", "double_cost", "no_genki", "whim", "slump")
 
 SLEEPY = Card(name="眠気", plan="", card_type="trouble", rarity="", upgraded=False, cost=0, direct=False,
               res_costs=(), conds=(Cond("never"),), effects=(), once=False, unique=False, start_in_hand=False)
 
 _TURN_BUFFS = ("half_cost", "double_cost", "no_genki", "stance_lock", "pride", "enthusiasm_extend",
-               "no_active", "no_mental", "no_card", "bad", "anxiety")
+               "no_active", "no_mental", "no_card", "bad", "anxiety", "whim", "slump")
 
 
 
@@ -62,6 +71,7 @@ class State:
         "tbuff", "cost_cut", "debuff_immune", "pct", "fresh",
         "plays_left", "cards_used", "turn_uses", "delayed", "triggers", "repeat", "next_cost",
         "turn_over", "done", "skipped", "trouble", "last_type", "turn_types", "extra_draw",
+        "meta", "meta_half", "unfresh",
     )
 
     def copy(self) -> "State":
@@ -135,6 +145,9 @@ def new_state(deck: list[Card], turns: list[float], stamina: int, rng: random.Ra
     s.last_type = ""      # card type of the last card played (直前に…を使用した状態)
     s.turn_types = []     # per turn 'vo'/'da'/'vi' (add_stage), empty when unknown
     s.extra_draw = 0      # cards drawn each turn start on top of DRAW_PER_TURN (応援)
+    s.meta = 0            # メタモルフォーゼ: 0 none, META_PREP (支度), META_SHOW (披露)
+    s.meta_half = 0       # 支度 becomes 披露 once this many turns have ended
+    s.unfresh = False     # in the turn-start phase: statuses gained now tick at this turn's end
     for i, c in enumerate(deck):   # 成長 effects watch from the start
         for e in c.effects:
             if isinstance(e, Growth):
@@ -156,8 +169,10 @@ def _pct(s: State, key: str) -> float:
 
 
 def _add_pct(s: State, key: str, value: float, turns: int | None) -> None:
-    s.pct[key] = s.pct.get(key, ()) + ((value, turns),)
-    s.fresh.add("pct:" + key)
+    have = s.pct.get(key, ())
+    if not s.unfresh and not any(f.startswith(f"pct:{key}:") for f in s.fresh):
+        s.fresh.add(f"pct:{key}:{len(have)}")   # entries from this index on were gained this turn
+    s.pct[key] = have + ((value, turns),)
 
 
 def _turn_mult(s: State) -> float:
@@ -178,18 +193,26 @@ def _stance_mult(s: State) -> float:
     return STANCE_SCORE.get((s.stance, s.stance_level), 1.0) if s.stance else 1.0
 
 
+def _ceil(x: float) -> int:
+    return math.ceil(x - 1e-9)
+
+
 def _hit(s: State, base: float, focus_mult: float = 1.0, good_mult: float = 1.0, enth_mult: float = 1.0) -> int:
-    """One parameter hit: (base + 集中 + 熱意) × 好調/絶好調 × パラメータ上昇量 × 指針 × turn multiplier, rounded up."""
-    v = base + s.focus * focus_mult * (1 + _pct(s, "boost_focus") / 100) + s.enthusiasm * enth_mult
+    """One parameter hit, rounded up three times: v = ceil(base + 集中 + 熱意); v = ceil(v × 好調/絶好調 × 指針 ×
+    (1 + 増加%) × (1 − 減少%) [× 不調]); points = ceil(v × turn multiplier). Nothing when base ≤ 0."""
+    if base <= 0 or s.tbuff.get("slump"):   # スランプ: スコアが上昇しない
+        return 0
+    v = _ceil(base + s.focus * focus_mult * (1 + _pct(s, "boost_focus") / 100) + s.enthusiasm * enth_mult)
     m = 1.0
     if s.good > 0:
         bonus = GOOD_MULT - 1 + (PERFECT_PER_TURN * s.good if s.perfect > 0 else 0)
         m *= 1 + bonus * good_mult * (1 + _pct(s, "boost_good") / 100)
-    m *= (1 + _pct(s, "score_boost") / 100) * _down(s)
+    m *= _stance_mult(s)
+    m *= 1 + _pct(s, "score_boost") / 100 + (0.25 if s.meta == META_SHOW else 0)
+    m *= max(0.0, (0.75 if s.meta == META_PREP else 1.0) - _pct(s, "score_down") / 100)
     if s.tbuff.get("bad"):
         m *= BAD_MULT
-    m *= _stance_mult(s)
-    pts = math.ceil(v * m * _turn_mult(s) - 1e-9) if v > 0 else 0
+    pts = _ceil(_ceil(v * m) * _turn_mult(s))
     s.score += pts
     return pts
 
@@ -253,17 +276,17 @@ def check(s: State, c: Cond) -> bool:
 
 
 def stamina_cost(s: State, inst: int) -> int:
+    """ceil(cost × 指針 × (½ under 消費体力減少) × (2 under 消費体力増加)) − 消費体力削減, at least 0."""
     c = s.cards[inst]
     cost = max(0, c.cost + s.mods[inst][2])
     if s.next_cost is not None:
         cost = s.next_cost[0]
-    if s.stance == "fullpower":
-        return 0
+    m = STANCE_COST.get((s.stance, s.stance_level), 1.0) if s.stance else 1.0
     if s.tbuff.get("half_cost"):
-        cost = math.ceil(cost / 2)   # ASSUMPTION: 消費体力減少 halves, rounding up
+        m *= 0.5
     if s.tbuff.get("double_cost"):
-        cost *= 2                    # ASSUMPTION: 消費体力増加 doubles
-    return max(0, cost - s.cost_cut)
+        m *= 2
+    return max(0, _ceil(cost * m) - s.cost_cut)
 
 
 def playable(s: State, inst: int) -> bool:
@@ -468,14 +491,18 @@ def _gain(s: State, rng: random.Random, g: Gain, inst: int | None, depth: int) -
         else:   # 山札か捨札にあるスキルカードN枚につき
             amt = inc * ((len(s.deck) + len(s.discard)) // -n)
     if res == "genki":
-        if s.tbuff.get("no_genki"):
-            return
+        if s.tbuff.get("no_genki") and not g.fixed:
+            return   # 元気増加無効 does not block 固定元気 (road trace 氷渡香名江-11 T9)
         if inst is not None and g is _first_genki(s.cards[inst]):
             amt += s.mods[inst][3]
         if not g.fixed:
             amt += s.motivation * g.mot_mult    # やる気 adds to every 元気 gain
+            if s.tbuff.get("anxiety"):
+                amt *= ANXIETY_MULT
         amt = amt * (1 + _pct(s, "gain_genki") / 100) + _pct(s, "add_genki")
     elif res in ("impression", "focus", "motivation", "good", "perfect", "fullpower", "enthusiasm"):
+        if s.meta and amt > 0 and res in ("focus", "good", "perfect"):
+            amt += 1 if s.meta == META_PREP else -1   # メタモルフォーゼ
         amt = amt * (1 + _pct(s, "gain_" + res) / 100) + _pct(s, "add_" + res)
     amt = math.ceil(amt - 1e-9)
     if res == "stamina":
@@ -485,11 +512,8 @@ def _gain(s: State, rng: random.Random, g: Gain, inst: int | None, depth: int) -
         s.fullpower_total += amt
     had = getattr(s, res)
     setattr(s, res, had + amt)
-    if res in ("good", "perfect") and had <= 0:
+    if res in ("good", "perfect", "impression") and had <= 0 < amt and not s.unfresh:
         s.fresh.add(res)   # newly applied: no tick at this turn's end (added to a running one: ticks)
-    if res == "fullpower" and s.fullpower >= FULLPOWER_AT and s.stance != "fullpower":
-        s.fullpower -= FULLPOWER_AT   # ASSUMPTION: 全力 starts as soon as 全力値 reaches 10
-        _stance(s, rng, "fullpower", 1, depth)
     if depth < 3 and amt > 0:
         _fire(s, rng, "gain", filt=res, n=amt, depth=depth + 1)
 
@@ -502,17 +526,24 @@ def _first_genki(c: Card):
 
 
 def _stance(s: State, rng: random.Random, kind: str, level: int, depth: int = 0) -> None:
-    if s.tbuff.get("stance_lock"):
-        return
+    if s.tbuff.get("stance_lock") or (s.stance == "fullpower" and kind) or (s.stance == "leisure" and kind == "preserve"):
+        return   # 全力 holds until the next turn start; のんびり cannot go to 温存
     old, old_level = s.stance, s.stance_level
     if kind == old and kind in ("strength", "preserve"):
-        level = min(2, max(level, old_level + 1))   # ASSUMPTION: the same 指針 again steps up a level
-    if old == "preserve" and kind != "preserve":
-        enth, plays = PRESERVE_RELEASE.get(old_level, (0, 0))
+        level = min(2, max(level, old_level + 1))   # the same 指針 again steps up a level
+    if old == "preserve" and kind != "preserve" and kind != "leisure":
+        enth, genki, plays = PRESERVE_RELEASE.get(old_level, (0, 0, 0))
         s.enthusiasm += enth
+        s.genki += genki
         s.plays_left += plays
-    if kind == "fullpower":
-        s.plays_left += 1   # ASSUMPTION: entering 全力 gives one extra play this turn
+    if old == "leisure" and kind != "leisure":
+        s.genki += 5
+        s.plays_left += 1
+        if kind != "fullpower":
+            s.enthusiasm += 10
+    if not kind:
+        s.stance, s.stance_level = "", 0
+        return
     s.stance, s.stance_level = kind, (1 if kind in ("fullpower", "leisure") else level)
     s.stance_changes += 1
     s.stance_counts[kind] = s.stance_counts.get(kind, 0) + 1
@@ -614,7 +645,7 @@ def _buff(s: State, e: Buff) -> None:
         s.debuff_immune -= 1
         return
     if k in _TURN_BUFFS:
-        if not s.tbuff.get(k):
+        if not s.tbuff.get(k) and not s.unfresh:
             s.fresh.add(k)
         s.tbuff[k] = s.tbuff.get(k, 0) + (e.turns or 1)
     elif k == "cost_cut":
@@ -623,6 +654,9 @@ def _buff(s: State, e: Buff) -> None:
         s.debuff_immune += int(e.value)
     elif k.startswith(("boost_", "gain_", "add_")) or k in ("score_boost", "score_down", "impression_extra"):
         _add_pct(s, k, e.value, e.turns)
+    elif k == "metamorphosis":
+        s.meta = int(e.value) or META_PREP
+        s.meta_half = len(s.mults) // 2
     else:
         _skip(s, "Buff:" + k)
 
@@ -707,11 +741,16 @@ def _start_turn(s: State, rng: random.Random, first: bool = False) -> None:
     s.turn_uses = 0
     s.turn_over = False
     s.fresh = set()
-    if not first and s.impression > 0:
-        s.impression -= 1   # 好印象: ターン開始時、好印象が1減少 (before the turn's events are checked)
-    # ASSUMPTION: 保留 cards come back to hand at the next turn start
-    while s.held and len(s.hand) < HAND_MAX:
-        s.hand.append(s.held.pop(0))
+    s.unfresh = True   # statuses gained while the turn starts tick at its end like any other
+    # 全力 lasts until the next turn start; 全力値 ≥ 10 enters it here (not the moment it reaches 10)
+    entered = False
+    if s.stance == "fullpower":
+        s.stance, s.stance_level = "", 0
+        _fire(s, rng, "fullpower_end")
+    if s.fullpower >= FULLPOWER_AT and not s.tbuff.get("stance_lock"):
+        s.fullpower -= FULLPOWER_AT
+        _stance(s, rng, "fullpower", 1)
+        entered = True
     due = [d for d in s.delayed if d[0] == s.turn and not d[1]]
     if due:
         s.delayed = [d for d in s.delayed if not (d[0] == s.turn and not d[1])]
@@ -722,6 +761,11 @@ def _start_turn(s: State, rng: random.Random, first: bool = False) -> None:
     if first:
         n = max(n, sum(1 for i in s.deck if s.cards[i].start_in_hand))
     _draw(s, rng, n)
+    if entered:   # 全力: one more play, and the 保留 cards come to hand
+        s.plays_left += 1
+        while s.held and len(s.hand) < HAND_MAX:
+            s.hand.append(s.held.pop(0))
+    s.unfresh = False
 
 
 def apply(s: State, action: int, rng: random.Random) -> None:
@@ -747,6 +791,8 @@ def apply(s: State, action: int, rng: random.Random) -> None:
             _fire(s, rng, "cost_stamina")
     for res, amt in c.res_costs:
         _consume(s, res, amt)
+    if s.stance == "strength" and s.stance_level == 2:
+        s.stamina = max(0, s.stamina - 1)   # 強気2: 固定体力 −1 for every card used
     s.hand.remove(action)
     s.plays_left -= 1
     s.cards_used += 1
@@ -779,40 +825,37 @@ def end_turn(s: State, rng: random.Random) -> None:
         for _, _, eff in due:
             run(s, eff, rng)
     _fire(s, rng, "turn_end")
-    if s.impression > 0:
-        v = s.impression * (1 + _pct(s, "boost_impression") / 100) * (1 + _pct(s, "score_boost") / 100) * _down(s)
-        if s.tbuff.get("anxiety"):
-            v *= ANXIETY_MULT
-        # ASSUMPTION: 好印象追加発動+N scores 好印象 N more times at this turn end
-        for _ in range(1 + int(_pct(s, "impression_extra"))):
-            s.score += math.ceil(v * _turn_mult(s) - 1e-9)
+    # 好印象 scores like a card hit of 好印象 × (1 + 好印象強化) (so 集中, 好調, 指針 and the rounding apply too),
+    # once more per 好印象追加発動 stack
+    for _ in range(1 + int(_pct(s, "impression_extra"))):
+        if s.impression > 0:
+            _hit(s, s.impression * (1 + _pct(s, "boost_impression") / 100))
     s.discard.extend(s.hand)
     s.hand = []
-    # turn-count statuses newly applied this turn (from 0) do not tick down at its end; turns added to one
-    # already running do (seen in road traces: 好調 1 + 8 + 4 at turn 5 showed 12 at turn 6)
-    if s.good > 0 and "good" not in s.fresh:
-        s.good -= 1
-    if s.perfect > 0 and "perfect" not in s.fresh:
-        s.perfect -= 1
+    # turn-count statuses (好印象 too) tick down after scoring, except one newly applied (from 0) this turn
+    # outside the turn-start phase; turns added to a running one do tick (road trace: 好調 1 + 8 + 4 at
+    # turn 5 showed 12 at turn 6)
+    for k in ("good", "perfect", "impression"):
+        if getattr(s, k) > 0 and k not in s.fresh:
+            setattr(s, k, getattr(s, k) - 1)
     for k in list(s.tbuff):
         if k not in s.fresh:
             s.tbuff[k] -= 1
             if s.tbuff[k] <= 0:
                 del s.tbuff[k]
     for key, lst in list(s.pct.items()):
-        if "pct:" + key in s.fresh:
-            continue
-        nl = tuple((v, None if t is None else t - 1) for v, t in lst if t is None or t > 1)
+        new_from = next((int(f.rsplit(":", 1)[1]) for f in s.fresh if f.startswith(f"pct:{key}:")), len(lst))
+        nl = tuple((v, t) if i >= new_from or t is None else (v, t - 1) for i, (v, t) in enumerate(lst))
+        nl = tuple((v, t) for v, t in nl if t is None or t > 0)
         if nl:
             s.pct[key] = nl
         else:
             del s.pct[key]
     if not s.tbuff.get("enthusiasm_extend"):
         s.enthusiasm = 0     # 熱意 lasts the turn it was gained
-    if s.stance == "fullpower":
-        s.stance, s.stance_level = "", 0
-        _fire(s, rng, "fullpower_end")
     s.turn += 1
+    if s.meta == META_PREP and s.turn - 1 >= s.meta_half:
+        s.meta = META_SHOW   # メタモルフォーゼ(支度) → (披露) once the first half of the turns has ended
     if s.turn > s.max_turns:
         s.done = True
         s.turn_over = True
@@ -869,6 +912,11 @@ def _schedule(s: State, effects, at: int, now: int) -> None:
                 _schedule(s, e.then, when, now)
         elif isinstance(e, Trigger) and at <= now:
             _install(s, e, None, at)
+        elif isinstance(e, Buff) and e.kind == "metamorphosis" and at <= now:
+            # a mode the status list does not show, so a mirror started later still needs it
+            _buff(s, e)
+            if s.meta == META_PREP and now > s.meta_half:
+                s.meta = META_SHOW
         elif at > now:
             s.delayed.append((at, False, (e,)))
 

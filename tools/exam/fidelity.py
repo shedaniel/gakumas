@@ -31,7 +31,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "server"))
 
 from gk.exam import sim  # noqa: E402
-from gk.exam.compiler import ensure_compiled  # noqa: E402
+from gk.exam.compiler import compile_stage  # noqa: E402
 from gk.exam.rulelang import stage_rules  # noqa: E402
 from gk.exam.stage import TYPES, _cards  # noqa: E402
 
@@ -111,11 +111,11 @@ class Mirror:
         sim.add_stage(s, events, items, types,
                       extra_draw=int(config.get("extra_draw") or 0), now=first_turn)
 
-    def observe_turn(self, row: dict) -> None:
+    def observe_turn(self, row: dict, turn: int | None = None) -> None:
         """This turn's type and multiplier as the HUD shows them (the schedule read can miss a turn). The
         schedule's % for that type wins over the HUD's (a misread digit), when the schedule has it."""
         s = self.s
-        t = s.turn - 1
+        t = (turn or s.turn) - 1
         mult = self.known.get(row.get("type")) or (row.get("mult") or 0) / 100
         if mult and 0 <= t < len(s.mults):
             s.mults[t] = mult
@@ -213,7 +213,15 @@ def clean(rows: list[dict], max_hp: int) -> None:
 
 
 def same_hud(a: dict, b: dict) -> bool:
+    """Both reads show the same 体力 and score (and 元気 when both read it)."""
+    if any(a.get(k) is None or b.get(k) is None for k in ("hp", "score")):
+        return False
     return all(a.get(k) is None or b.get(k) is None or a[k] == b[k] for k in ("hp", "genki", "score"))
+
+
+def _no_effect(base: dict, obs: dict, gained: int) -> bool:
+    """The score did not move across a turn end although the card played before it scores by itself."""
+    return gained > 0 and base.get("score") is not None and obs.get("score") == base["score"]
 
 
 def played(row: dict, nxt: dict | None) -> str | None:
@@ -262,7 +270,7 @@ def replay(path: Path, stages: Path, rep: Report) -> None:
     if not cfg_path.exists():
         rep.notes.append(f"{path.name}: no stage config {cfg_path.name}")
         return
-    config = ensure_compiled(json.loads(cfg_path.read_text()))
+    config = compile_stage(json.loads(cfg_path.read_text()))   # always with the current parser
     clean(rows, max(int(config.get("stamina") or 30), max((r["hud"].get("hp") or 0 for r in rows[:1]), default=0)))
     m = Mirror(config, rows[0]["turn"])
     s = m.s
@@ -273,10 +281,15 @@ def replay(path: Path, stages: Path, rep: Report) -> None:
         nxt = rows[i + 1] if i + 1 < len(rows) else None
         new_turn = row["turn"] != s.turn or i == 0
         if row["turn"] > s.turn:
+            m.observe_turn(row, row["turn"])   # before its start runs (ビジュアルターンなら、ターン開始時…)
             for _ in range(row["turn"] - s.turn):
                 m.end_turn()
+            if pending and pending[1] != "SKIP" and _no_effect(pending[0], row["hud"], pending[3]):
+                rep.notes.append(f"{path.name} T{pending[2]}: {pending[1]} scored nothing on screen though it scores "
+                                 f"(missed tap; the turn ended anyway), not compared")
+                pending = None
             if pending:
-                base, card, turn = pending
+                base, card, turn, _ = pending
                 compare_hud(rep, "turn", path.name, turn, card, s, base, row["hud"])
                 if row.get("statuses") is not None:
                     compare_status(rep, path.name, turn, card, s, row["statuses"])
@@ -295,6 +308,9 @@ def replay(path: Path, stages: Path, rep: Report) -> None:
             act = sim.REST
         else:
             act = next((x for x in hand if s.cards[x].name == p), None)
+            if act is None:   # a short read of the name, as sync_hand matched it
+                act = next((x for x in hand if s.cards[x].name.startswith(p)), None)
+                p = s.cards[act].name if act is not None else p
             if act is None:
                 rep.notes.append(f"{path.name} T{row['turn']}: {p} not in the synced hand")
                 continue
@@ -303,13 +319,14 @@ def replay(path: Path, stages: Path, rep: Report) -> None:
             for ln in s.cards[act].unknown:
                 rep.unparsed[f"{p}: {ln}"] += 1
             rep.texts[p] = card_text(s, p)
-        base = dict(score=s.score, hp=s.stamina, genki=s.genki)
+        # deltas are only compared from a value the screen showed
+        base = dict(score=s.score if row["hud"].get("score") is not None else None, hp=s.stamina, genki=s.genki)
         before = s.copy()
         sim.apply(s, act, m.rng)
         if nxt is None:
             break
         if (nxt["turn"] == row["turn"] and same_hud(row["hud"], nxt["hud"])
-                and (s.stamina, s.score) != (base["hp"], base["score"])):
+                and (s.stamina, s.score) != (before.stamina, before.score)):
             # the hand read lost the card (a selected card rises out of the label row) but nothing changed
             rep.notes.append(f"{path.name} T{row['turn']}: {p} changed nothing on screen (missed tap), undone")
             m.s = s = before
@@ -324,7 +341,7 @@ def replay(path: Path, stages: Path, rep: Report) -> None:
             if not s.turn_over:
                 rep.notes.append(f"{path.name} T{row['turn']}: the game ended the turn after {p}, the engine had "
                                  f"{s.plays_left} plays left")
-            pending = (base, p, row["turn"])
+            pending = (base, p, row["turn"], s.score - before.score)
 
 
 def pct(a: int, b: int) -> str:

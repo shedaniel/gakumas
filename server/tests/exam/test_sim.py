@@ -126,13 +126,16 @@ def test_motivation_adds_to_genki():
 
 
 def test_impression_scores_at_turn_end_then_decays():
+    """好印象 scores at turn end, then ticks down like a turn status: not on the turn it was newly applied."""
     s, rng = state([mk("a", ["好印象+5"])], turns=(2.0,) * 4)
     play(s, 0, rng)
     assert s.turn_over
     end_turn(s, rng)
-    assert s.score == 10 and s.impression == 4
+    assert s.score == 10 and s.impression == 5
     step(s, REST, rng)
-    assert s.score == 18 and s.impression == 3
+    assert s.score == 20 and s.impression == 4
+    step(s, REST, rng)
+    assert s.score == 28 and s.impression == 3
 
 
 def test_impression_boost():
@@ -232,10 +235,10 @@ def test_next_turn_and_n_turns_later():
 def test_persistent_turn_end_trigger():
     s, rng = state([mk("a", ["以降、ターン終了時、 好印象+2"])], turns=(1.0,) * 4)
     play(s, 0, rng)
-    end_turn(s, rng)            # +2 then scores 2 and decays to 1
-    assert s.score == 2 and s.impression == 1
-    step(s, REST, rng)          # +2 → 3, scores 3, → 2
-    assert s.score == 5 and s.impression == 2
+    end_turn(s, rng)            # +2 (newly applied: no decay) then scores 2
+    assert s.score == 2 and s.impression == 2
+    step(s, REST, rng)          # +2 → 4, scores 4, → 3
+    assert s.score == 6 and s.impression == 3
 
 
 def test_conditional_effect():

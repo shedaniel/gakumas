@@ -3280,11 +3280,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "stage_start", "then": [{"do": "unknown", "text": "メタモルフォーゼ(支度)・集中+1"}]}
+   {"do": "stage_start", "then": [{"do": "buff", "kind": "metamorphosis", "value": 1}, {"do": "gain", "res": "focus", "amount": 1}]}
   ],
-  "rule_text": "at stage start: ?「メタモルフォーゼ(支度)・集中+1」",
+  "rule_text": "at stage start: [buff metamorphosis 1; gain focus +1]",
   "source_text": ["レッスン開始後、", "メタモルフォーゼ (支度)", "集中+1", "(レッスン内1回)"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0273.png"
  },
  "なにかが変わる予感+": {
@@ -3292,11 +3292,11 @@
   "rarity": "SSR",
   "upgraded": true,
   "rules": [
-   {"do": "stage_start", "then": [{"do": "unknown", "text": "メタモルフォーゼ(支度)・集中+1・好調1ターン"}]}
+   {"do": "stage_start", "then": [{"do": "buff", "kind": "metamorphosis", "value": 1}, {"do": "gain", "res": "focus", "amount": 1}, {"do": "gain", "res": "good", "amount": 1}]}
   ],
-  "rule_text": "at stage start: ?「メタモルフォーゼ(支度)・集中+1・好調1ターン」",
+  "rule_text": "at stage start: [buff metamorphosis 1; gain focus +1; gain good +1]",
   "source_text": ["レッスン開始後、", "メタモルフォーゼ(支度)", "集中+1", "好調1ターン", "(レッスン内1回)"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0274.png"
  },
  "乖離する美学": {
