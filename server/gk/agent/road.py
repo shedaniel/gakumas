@@ -212,7 +212,7 @@ async def read_hud(r: Run, names: list[str]) -> dict:
     f = await r.frame()
     regions = dict(HUD)
     if col := our_column(f):
-        regions["score"] = (col[0] + 3, 94, col[1] - col[0] - 6, 32)
+        regions["score"] = (col[0] + 3, 94, col[1] - col[0] + 3, 32)  # 6 digits run ~4 px past the frame line
     digit_regions = dict(DIGITS)
     if sb := shield_box(f):
         digit_regions["genki"] = (*sb, 3)
@@ -653,11 +653,15 @@ class Mirror:
         if st is None:
             return
         val = lambda k, f="n": st.get(k, {}).get(f, st.get(k, {}).get("n", 0)) if k in st else 0
-        s.impression = val("好印象")
-        s.motivation = val("やる気")
-        s.focus = val("集中")
-        s.good = val("好調", "turns")
-        s.perfect = val("絶好調", "turns")
+        # a status missing from the list is more often a row the read lost (stage 18: 集中 98 → absent → 0 sank the
+        # prediction to a third) than one that ran out: the mirror spends and ticks these itself, so keep its own
+        s.impression = val("好印象") if "好印象" in st else s.impression
+        s.motivation = val("やる気") if "やる気" in st else s.motivation
+        s.focus = val("集中") if "集中" in st else s.focus
+        s.good = val("好調", "turns") if "好調" in st else s.good
+        s.perfect = val("絶好調", "turns") if "絶好調" in st else s.perfect
+        if "スランプ" in st:
+            s.tbuff["slump"] = st["スランプ"].get("turns", 0) or 1
         for k, b in (("消費体力減少", "half_cost"), ("消費体力増加", "double_cost")):
             if k in st:
                 s.tbuff[b] = val(k, "turns")
@@ -772,6 +776,8 @@ async def wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty:
             return None
         if b := v.find("決定", ("button",)) or (v.find("ターン終了") and v.find("はい", ("button",))):
             await r.tap(b, "confirm")
+        elif hud["skip"] and not hud["hand"] and v.find("SELECT"):  # a lone selected card: SELECT hides its label
+            await r.poke(270, 250)  # the stage, away from the cards: deselects
         await asyncio.sleep(0.6)
     from gk.agent.actions import Failed
 

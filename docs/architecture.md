@@ -664,6 +664,10 @@ and plays to the end:
    type fills in a `?` turn, and its % replaces that type's multiplier only when within ±20% of the known one
    (`stage.plausible`: OCR turns 670% into 1670%; the game never changes it mid-battle); either change is
    put into the mirror (`stage.restage`) and saved to the stage file.
+   Our score's crop runs 3 px past our column's right frame line: a 6-digit score overflows it, and the old
+   crop dropped the last digit (188,119 read as 18,811). A status the list read misses keeps the mirror's own
+   value (集中 98 missing once read as 0 and sank the prediction); スランプ is synced. A lone selected card hides
+   its label under SELECT: `wait_ready` taps the stage (270, 250) to deselect it.
    **ターン追加**: a turn can be added mid-battle (stage 20's P item: an active card right after a mental one,
    9 times); the dial then stays at 1. A new hand with the dial unchanged, after the mirror's turn was over, counts as
    an added turn: the total grows by one, the mirror's turns (and multipliers, the last turn's) are extended if its
