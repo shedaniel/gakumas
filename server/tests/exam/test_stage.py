@@ -422,3 +422,11 @@ def test_stage22_texts():
     assert compile_text("集中がない場合、集中効果のスキルカド使用不可(3タ)")[1] == "if focus=0: buff no_tag:focus for 3 turns"
     assert compile_text("集中が7以上の場合、スキルカード使`用数追加+1×国")[1] == "if focus>=7: plays +1"
     assert compile_text("集中が10以上の場合、除外にあるスキルカード(SR,SSR)を山札の一番下に移動")[2] == "ok"
+
+
+def test_stage24_texts():
+    from gk.exam.compiler import compile_text
+    assert compile_text("■アクティブスキルカード使用時、手札を1枚まで選択し、山札の一番下に複製(試験・ステージ内5回)")[1] == \
+        "whenever card use [active] (max 5): zone copy_hand_bottom"
+    assert compile_text("M集中が18以上の場合、スキルカード使用数追加+1二")[1] == "if focus>=18: plays +1"
+    assert compile_text("M集中が25以上の場合、şスキルカード使用数追加+1")[1] == "if focus>=25: plays +1"

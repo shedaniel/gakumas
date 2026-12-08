@@ -445,6 +445,12 @@ def _zone(s: State, z: Zone, rng: random.Random, owner: int | None) -> None:
                 s.deck.insert(rng.randrange(len(s.deck) + 1), i)
         else:
             s.deck[:0] = moved
+    elif op == "copy_hand_bottom":
+        # choice: copy the strongest hand card (by raw parameter) to the deck's bottom. ASSUMPTION, as hold_pick;
+        # the road agent picks the card showing the highest score in the 選択 popup
+        pool = [i for i in s.hand if s.cards[i].card_type != "trouble"]
+        for i in sorted(pool, key=lambda i: -_card_value(s, i))[:z.n]:
+            s.deck.insert(0, _new_card(s, s.cards[i]))
     elif op == "remove_trouble":  # every trouble card in the deck and discard to 除外
         for pile in (s.deck, s.discard):
             gone = [i for i in pile if s.cards[i].card_type == "trouble"]

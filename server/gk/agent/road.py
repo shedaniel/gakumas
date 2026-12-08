@@ -820,6 +820,23 @@ async def landed(r: Run, names: list[str], sig: tuple) -> bool:
     return False
 
 
+async def pick_choice(r: Run, v: View) -> None:
+    """A card-choice popup (選択: 「手札を1枚まで選択し、山札の一番下に複製」): pick the card showing the
+    highest score (the number at its top left; the engine assumes the strongest card too), then 決定."""
+    nums = [(int(m.group(1)), e) for e in v.elements
+            if 0.45 < e.centre[1] < 0.85 and (m := re.fullmatch(r"\D?(\d{2,7})", norm(e.text).replace(",", "")))]
+    if nums:
+        _, e = max(nums, key=lambda t: t[0])
+        await r.poke(int(e.centre[0] * W), int(e.centre[1] * H) + 60)  # the card's art, below its number
+    else:
+        await r.poke(270, 560)  # the first card's art
+    await asyncio.sleep(0.8)
+    v = await r.scene()
+    if b := v.find("決定", ("button",)) or v.find("決定"):
+        await r.tap(b, "confirm the choice")
+    await asyncio.sleep(1.0)
+
+
 async def wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty: bool = False) -> dict | None:
     """The HUD once the battle waits for a play (SKIP showing, hand read); None when the battle is over."""
     end = time.time() + timeout
@@ -844,7 +861,9 @@ async def wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty:
         v = await r.scene(timeout=10)
         if battle_over(v):
             return None
-        if b := v.find("決定", ("button",)) or (v.find("ターン終了") and v.find("はい", ("button",))):
+        if v.find("選択されていません") or (v.find("選択") and v.find("キャンセル") and v.find("決定")):
+            await pick_choice(r, v)  # a 「手札を1枚まで選択し…」 popup: 決定 does nothing until a card is picked
+        elif b := v.find("決定", ("button",)) or (v.find("ターン終了") and v.find("はい", ("button",))):
             await r.tap(b, "confirm")
         elif hud["skip"] and not hud["hand"] and v.find("SELECT"):  # a lone selected card: SELECT hides its label
             await r.poke(270, 250)  # the stage, away from the cards: deselects

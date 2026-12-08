@@ -3016,9 +3016,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "gain", "then": [{"do": "convert", "src": "focus", "pct": 75, "dst": "good"}, {"do": "unknown", "text": "させ、集中を半分にする・č絶好調1ターン・元気+2"}], "filter": "good", "n": 7, "cond": {"test": "res", "res": "focus", "value": 13}}
+   {"do": "trigger", "event": "gain", "then": [{"do": "convert", "src": "focus", "pct": 75, "dst": "good"}, {"do": "unknown", "text": "させ、集中を半分にする・絶好調1ターン・元気+2"}], "filter": "good", "n": 7, "cond": {"test": "res", "res": "focus", "value": 13}}
   ],
-  "rule_text": "whenever good gained (>=7), if focus>=13: [gain good +75% of focus; ?「させ、集中を半分にする・č絶好調1ターン・元気+2」]",
+  "rule_text": "whenever good gained (>=7), if focus>=13: [gain good +75% of focus; ?「させ、集中を半分にする・絶好調1ターン・元気+2」]",
   "source_text": ["直接効果で好調が7以上増加後、 集中が13以上の場合、", "集中の75%分好調増加させ、 集中を半分にする", "č 絶好調1ターン", "元気+2"],
   "status": "partial",
   "icon": "icons/item/0251.png"
@@ -3028,9 +3028,9 @@
   "rarity": "SSR",
   "upgraded": true,
   "rules": [
-   {"do": "trigger", "event": "gain", "then": [{"do": "convert", "src": "focus", "pct": 75, "dst": "good"}, {"do": "unknown", "text": "させ、集中を半分にする・č絶好調2ターン・元気+2"}], "filter": "good", "n": 7, "cond": {"test": "res", "res": "focus", "value": 13}}
+   {"do": "trigger", "event": "gain", "then": [{"do": "convert", "src": "focus", "pct": 75, "dst": "good"}, {"do": "unknown", "text": "させ、集中を半分にする・絶好調2ターン・元気+2"}], "filter": "good", "n": 7, "cond": {"test": "res", "res": "focus", "value": 13}}
   ],
-  "rule_text": "whenever good gained (>=7), if focus>=13: [gain good +75% of focus; ?「させ、集中を半分にする・č絶好調2ターン・元気+2」]",
+  "rule_text": "whenever good gained (>=7), if focus>=13: [gain good +75% of focus; ?「させ、集中を半分にする・絶好調2ターン・元気+2」]",
   "source_text": ["直接効果で好調が7以上増加後、 集中が13以上の場合、", "集中の75%分好調増加させ、 集中を半分にする", "č 絶好調2ターン", "元気+2"],
   "status": "partial",
   "icon": "icons/item/0252.png"

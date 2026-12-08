@@ -333,7 +333,9 @@ def normalise(line: str) -> str:
     s = re.sub(r"(?<=\d)タン|(?<=\d)タ-?(?=\))|(?<=[、,])[夕タ]ン(?=開始|終了)", "ターン", s)
     s = re.sub(r"(?<=[ぁ-んァ-ヶー一-龯])`(?=[ぁ-んァ-ヶー一-龯])", "", s)
     s = re.sub(r"^((?:集中|好調|好印象|やる気|元気|絶好調)がない)場合、", r"\1の場合、", s)  # the condition parser wants 「…の場合、」  # an icon read as ` inside a word (使`用数)
-    s = re.sub(r"(?<=\+\d)×[一-龯]$|(?<=\d)×[一-龯]$", "", s)  # a trailing ×国 (an icon)
+    s = re.sub(r"(?<=\+\d)×[一-龯]$|(?<=\d)×[一-龯]$", "", s)
+    s = re.sub(r"(?<=\+\d)[三二一]$", "", s)  # a trailing 三/二/一 after +N (追加+1二)
+    s = re.sub(r"[\u00c0-\u024f]", "", s)  # Latin letters with marks (ş): icon noise  # a trailing ×国 (an icon)
     s = re.sub(r"^試験・ステ(?=メタモルフォーゼ)", "試験・ステージ開始後、", s)
     s = re.sub(r"(?<=ターン)[三二一]$", "", s)
     s = re.sub(r"^(国|回|M\)|M\]|M)(?=[぀-ヿ一-鿿])", "", s)
@@ -788,6 +790,8 @@ def _item(p: _P) -> list[Effect] | None:
         return [Zone("gen_sleepy", int(mm.group(2) or 1) or 1, where="random" if "ランダム" in mm.group(1) else "top")]
     if mm := p.m(r"眠気を捨札に(?:(\d+)枚?)?生成"):
         return [Zone("gen_sleepy", int(mm.group(1) or 1) or 1, where="discard")]
+    if mm := p.m(r"手札を(\d+)枚まで選択し、山札の一番下に複製"):
+        return [Zone("copy_hand_bottom", int(mm.group(1)))]
     if p.m(r"トラブルカードを除外に移動"):
         return [Zone("remove_trouble")]
     if mm := p.m(r"除外にあるスキルカード\(([A-Z,、]+)\)を山札の一番下に移動"):
