@@ -218,7 +218,8 @@ class Session:
     # ── log ──
 
     def _note(self, text: str, kind: str, **extra) -> None:
-        self.log.append({"turn": self.state.turn, "text": text, "kind": kind, **extra})
+        s = self.state
+        self.log.append({"turn": min(s.turn, s.max_turns), "text": text, "kind": kind, **extra})
 
     def _log_start(self) -> None:
         s = self.state

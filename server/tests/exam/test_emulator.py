@@ -105,7 +105,7 @@ def test_recommend_and_autoplay():
     assert {"action", "name", "mean", "rollouts"} <= r["ranked"][0].keys()
     s.autoplay(0.05)
     v = s.view()
-    assert v["done"] and v["score"] > 0 and v["log"][-1]["kind"] == "end"
+    assert v["done"] and v["score"] > 0 and v["log"][-1]["kind"] == "end" and v["log"][-1]["turn"] == 3
 
 
 def test_routes():
