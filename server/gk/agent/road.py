@@ -1286,6 +1286,9 @@ async def open_idol(r: Run, idol: str) -> View:
         await asyncio.sleep(1.5)
         r.tapped_at = time.time() - 1
         v = await r.scene()
+    if b := v.find("一覧に戻る", ("button",)):  # a stage's result screen: back to the map
+        await r.tap(b, "back to the map")
+        v = await r.scene(lambda v: bool(v.find("IDOLROAD")) or bool(v.find("合計")), "the map", timeout=20)
     if not v.find("IDOLROAD") and not v.find("合計") and not v.find("再開する") and not retry_dialog(v):
         v = await r.home()
         tab = next((e for e in v.elements if norm(e.text) == norm("コンテスト") and e.centre[1] > 0.85), None)
@@ -1386,7 +1389,8 @@ async def select_stage(r: Run, n: int) -> View:
 
 
 def retry_dialog(v: View) -> bool:
-    return bool(v.find("再挑戦確認") or v.find("同じ編成で再挑戦"))
+    # The result screen's 再挑戦 button reads close enough to 同じ編成で再挑戦: 一覧に戻る rules it out
+    return bool(v.find("再挑戦確認") or v.find("同じ編成で再挑戦")) and not v.find("一覧に戻る")
 
 
 async def confirm_retry(r: Run, v: View, reform: bool) -> View:
