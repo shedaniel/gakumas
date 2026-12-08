@@ -269,14 +269,18 @@ async def close_popup(r: Run) -> None:
         await asyncio.sleep(0.5)
 
 
-async def read_popup_texts(r: Run, scrolls: int, at: tuple[int, int], notches: int = 6) -> list[list[dict]]:
-    """The popup's OCR elements on each of `scrolls` + 1 screens, scrolling with the wheel in between."""
+async def read_popup_texts(r: Run, scrolls: int, at: tuple[int, int], notches: int = 6,
+                           to_end: bool = False) -> list[list[dict]]:
+    """The popup's OCR elements on each of `scrolls` + 1 screens, scrolling with the wheel in between.
+    `to_end`: stop early once a scroll no longer changes the text (the list's foot is on screen)."""
     pages = []
     for i in range(scrolls + 1):
         f = await r.frame()
         scene = await asyncio.to_thread(r.service.reader, f)
         pages.append([{"text": e["text"], "box": tuple(v * s for v, s in zip(e["box"], (W, H, W, H)))}
                       for e in scene["elements"] if e.get("text")])
+        if to_end and i and [e["text"] for e in pages[-1]] == [e["text"] for e in pages[-2]]:
+            break
         if i < scrolls:
             await r.wheel(*at, notches)
             await asyncio.sleep(0.5)
@@ -329,7 +333,9 @@ async def read_statuses(r: Run) -> dict[str, dict] | None:
     f = await r.frame()
     if not find_round_x(f):
         return None
-    pages = await read_popup_texts(r, 2, (270, 300))
+    # scroll to the list's foot: on stage 19 (T19–20, ~7 statuses) a fixed 2 scrolls never read 絶好調 or
+    # 消費体力減少, which the score shows were on, and the mirror was synced to 0 of each
+    pages = await read_popup_texts(r, 5, (270, 300), to_end=True)
     await close_popup(r)
     return parse_statuses(pages)
 
@@ -680,6 +686,45 @@ class Mirror:
         s.hand = []
 
 
+def which_landed(pre: sim.State, meant: int, hud: dict, st: dict[str, dict] | None, steps: int) -> int:
+    """The hand card whose play best explains the next read. A tap can play the card beside the one meant
+    (stage 19: twice, both the turn's last play, so the hand cannot tell). `pre` is the mirror before the
+    play, `hud` / `st` the next read, `steps` the turns ended since. Each playable hand card is played on a
+    copy (then those turn ends) and compared on score, 体力, 元気 and, with a status read, 集中 and 好調;
+    `meant` is kept unless another card fits clearly better (under half its error)."""
+    def err(x: int) -> float:
+        s = pre.copy()
+        rng = random.Random(0)
+        sim.apply(s, x, rng)
+        for _ in range(steps):
+            sim.end_turn(s, rng)
+        e = 0.0
+        if hud.get("score") is not None and hud["score"] >= pre.score:   # a score never drops: else a misread
+            e += 4 * abs(s.score - hud["score"]) / max(100, abs(hud["score"] - pre.score))
+        if hud.get("hp") is not None:
+            e += abs(s.stamina - hud["hp"])
+        if hud.get("genki") is not None:
+            e += abs(s.genki - hud["genki"]) / 2
+        if st is not None:
+            e += abs(s.focus - (st.get("集中", {}).get("n") or 0)) / 2
+            e += abs(s.good - (st.get("好調", {}).get("turns") or st.get("好調", {}).get("n") or 0))
+        return e
+
+    if meant == sim.REST:
+        return meant
+    names = {pre.cards[meant].name}
+    cands = []
+    for x in pre.hand:
+        if pre.cards[x].name not in names and sim.playable(pre, x):
+            names.add(pre.cards[x].name)
+            cands.append(x)
+    if not cands:
+        return meant
+    base = err(meant)
+    best = min(cands, key=err)
+    return best if err(best) < 0.5 * base else meant
+
+
 # ───────────────────────────── playing ─────────────────────────────
 
 def battle_over(v: View) -> bool:
@@ -734,6 +779,21 @@ async def wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty:
     cv2.imwrite(str(r.service.cfg.logs / "road-wait.png"), f)
     log.warning("wait_ready gave up; last hud %s", {k: v for k, v in (hud or {}).items() if k != "frame"})
     raise Failed("the battle did not come back to a play in time")
+
+
+async def follow_landed(r: Run, m: Mirror, check: tuple, hud: dict, st: dict[str, dict] | None,
+                        steps: int) -> dict | None:
+    """When the next read says the last tap played another card than meant, redo the mirror's play with
+    that card (its once / delayed / trigger effects, which no status read restores) and say so."""
+    pre, meant = check
+    got = which_landed(pre, meant, hud, st, steps)
+    if got == meant:
+        return None
+    m.s = pre
+    sim.apply(m.s, got, m.rng)
+    out = {"meant": pre.cards[meant].name, "played": pre.cards[got].name}
+    await r.step(f"the tap played {out['played']}, not {out['meant']}: the mirror follows", "warn")
+    return out
 
 
 async def play_battle(r: Run, budget: float = 2.0) -> str:
@@ -813,6 +873,8 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
     played = False  # a card already played this turn: only then can the hand really be empty
     fresh_status = True  # `st` was read this turn (for the trace)
     misses = 0  # rounds of taps in a row that did not land
+    check = None  # (mirror before the last play, the card meant): which card landed is checked on the next read
+    misplay = None  # {"meant", "played"} when that check found the tap played another card (for the trace)
     while True:
         hud = await wait_ready(r, names, timeout=60, allow_empty=played)
         if hud is None:
@@ -820,19 +882,24 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         if not hud["turns_left"] or hud["turns_left"] > turn_seen:  # a missed (or misread) dial: keep the last
             hud["turns_left"] = turn_seen
         if hud["turns_left"] < turn_seen:
+            st = await read_statuses(r)
+            fresh_status = True
+            if check:
+                misplay = await follow_landed(r, m, check, hud, st, turn_seen - hud["turns_left"])
             for _ in range(turn_seen - hud["turns_left"]):
                 m.end_turn()
             turn_seen = hud["turns_left"]
             played = False
             m.s.plays_left = 1
-            st = await read_statuses(r)
-            fresh_status = True
             if st and "スキルカード使用数追加" in st:
                 m.s.plays_left = 1 + st["スキルカード使用数追加"].get("n", 0)
             m.sync_status(st, hud["hp"], hud["genki"])
             hud = await wait_ready(r, names) or hud
         elif not fresh:
+            if check:
+                misplay = await follow_landed(r, m, check, hud, None, 0)
             m.sync_status(None, hud["hp"], hud["genki"])
+        check = None
         fresh = False
         if hud["score"] is not None and hud["score"] >= m.s.score * 0.9:  # a score never drops; a short read does
             m.s.score = hud["score"]
@@ -898,13 +965,15 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         misses = 0
         before = trace_state(m.s)
         await feed.emit(feed.played, m.s, a)
+        check = (m.s.copy(), a)
         sim.apply(m.s, a, m.rng)
         trace(r, {"t": time.time(), "turn": m.s.turn, "turns_left": hud["turns_left"], "type": hud["type"],
                   "mult": hud["mult"], "hud": {k: hud[k] for k in ("hp", "genki", "score")},
                   "statuses": st if fresh_status else None, "hand": [n for n, _ in hand],
                   "play": "SKIP" if a == sim.REST else m.s.cards[a].name,
                   "ranked": [[("SKIP" if x == sim.REST else m.s.cards[x].name), round(v)] for x, (v, _) in ranked[:5]],
-                  "sim_before": before, "sim_after": trace_state(m.s)})
+                  "sim_before": before, "sim_after": trace_state(m.s), **({"misplay": misplay} if misplay else {})})
+        misplay = None
         fresh_status = False
         played = a != sim.REST
         await asyncio.sleep(1.2)

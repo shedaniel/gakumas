@@ -266,6 +266,8 @@ The inspector on the right has Pアイテム (each stage item's icon, name, 残�
 | `stage.py` | the exam emulator: stage config → `Session` (play, undo, hand override, recommend, autoplay, `view()`); see Exam emulator |
 | `tools/exam/coverage.py` | % of lines and cards the parser fully reads (before overrides) (overall and per plan), top unparsed fragments (`--plan`, `--cards`) |
 | `tools/exam/fidelity.py` | replays the road agent's play traces against the engine and prints how often it matches the game (see Fidelity against real battles) |
+| `tools/exam/blind.py` | paired games on saved stages with the solver seeing the whole hand vs at most N cards of it: what a short hand read costs |
+| `tools/exam/replay.py` | replays one trace's whole battle free-running from turn 1 (only the hands and plays from the trace) and prints engine vs HUD per turn; `--think S` adds the search's ranking at each decision (see Fidelity against real battles) |
 | `tools/exam/bench.py` | plays whole stages from `data/road/stages` with each solver over many seeds and prints mean / median / p10 final score, the paired difference to the first solver and think time (see Search) |
 | `tools/exam/tune.py` | fits a plan's `search.WEIGHTS` by self-play of the greedy policy on the saved stages (see Search) |
 | `tools/exam/play.py` | plays simulated exams with random / greedy / mc policies and prints mean scores (`--verbose` prints each mc decision) |
@@ -346,7 +348,7 @@ Rules modelled. The score, cost and status rules follow the replay-calibrated op
 - One card per turn; `スキルカード使用数追加` adds plays. REST heals 2 and ends the turn.
 - A card is playable when its 使用可 conditions hold, its resource costs are there, and its 体力 cost ≤ 体力 + 元気 (direct/red cost: ≤ 体力). Cost = max(0, ceil((base + mods, or `NextCost`) × 指針 (強気 ×2, 温存 ×0.5 / ×0.25, のんびり ×0) × ½ under 消費体力減少 × 2 under 消費体力増加) − 消費体力削減). Normal cost takes 元気 first, then 体力; direct cost only 体力. 強気2 also takes 1 体力 for every card used.
 - Played cards go to the discard, or to the removed pile when once (レッスン中1回).
-- Hit (nothing when the base ≤ 0, or under スランプ), rounded up three times: `v = ceil(base + 集中×mult×(1+集中強化) + 熱意×mult)`; `v = ceil(v × (1 + (0.5 + 0.1×好調turns if 絶好調) × 好調mult) × 指針 × (1 + Σ増加% [+25% in メタモルフォーゼ(披露)]) × max(0, 1 [0.75 in (支度)] − Σ減少%) [× 0.668 under 不調])`; points = `ceil(v × turn multiplier)`.
+- Hit (nothing when the base ≤ 0, or under スランプ), rounded up: `v = ceil(base + ceil(集中×(1+集中強化))×mult + 熱意×mult)`; `v = ceil(v × (1 + (0.5 + 0.1×好調turns if 絶好調) × 好調mult) × 指針 × (1 + Σ増加%) × max(0, 1 − Σ減少%) [× 0.75 in メタモルフォーゼ(支度) / × 1.25 in (披露)] [× 0.668 under 不調])`; points = `ceil(v × turn multiplier)`.
 - 元気 gain = (amount + やる気×mult [× 0.67 under 不安], unless 固定) × (1+元気増加量増加) + 追加, rounded up; 元気増加無効 blocks it, but not 固定元気. Other gains use their own 増加量 buffs the same way. メタモルフォーゼ: 集中/好調/絶好調 gains (> 0) get +1 in (支度) and −1 in (披露), before the buffs.
 - Turn end: due end-of-turn `Delayed`, `turn_end` triggers, then 好印象 scores as a hit of 好印象 × (1+好印象強化) (so 集中, 好調, 指針 and the rounding apply), once more per 好印象追加発動 stack; the hand is discarded; turn statuses tick down: 好調, 絶好調, 好印象, the turn buffs and each % buff with turns go down 1, except one newly applied (from 0) during the turn outside the turn-start phase. Turns added to a running status tick the same turn. 熱意 resets. メタモルフォーゼ(支度) becomes (披露) once ⌊turns/2⌋ turns have ended. The exam ends after the last turn.
 - Triggers (`以降…`) fire on turn_start, turn_end, use/used (any, active, mental, effect family, self), every N uses, direct gains of a resource (≥N), stance entered/changed, 全力 ended, card removed, REST, 体力 paid for a cost, card moved to hand/保留. `N回まで` and `のNターンの間` limit them. 成長 is a trigger registered at exam start that changes its own card.
@@ -417,6 +419,21 @@ What made the difference, in order: tuned rollout weights (the greedy policy alo
 
 `tools/exam/fidelity.py` (`GK_DATA=… server/.venv/bin/python tools/exam/fidelity.py [--trace GLOB] [--worst N] [--rows]`) replays every `data/road/traces/*.jsonl` in a fresh mirror built from its stage config (compiled with the current parser), synced to each row's HUD (体力, 元気, score), the status list at a turn's start, the hand, and the turn's type (the schedule's % for that type, else the HUD's). It applies the card that really left the hand and compares the engine with the next row: a "play" when the next row is in the same turn (score delta, 体力, 元気), a "turn" when the play ended the turn (the same after turn end and the next start, plus every status the road agent reads). It prints exact / within-5% rates, the worst mismatches with card texts, unparsed text in played cards, items and events, and notes. OCR noise is handled: a score off the longest non-decreasing run of scores, or 体力 above the maximum, is dropped; a card still in the next hand, or a play that changed nothing on screen, is a missed tap (undone); a turn-ending play is also replayed without the play, and when that fits the next turn's reads better (the tap missed and the turn ended anyway: twice so far, 覚醒 as the last card next to 眠気) it is noted and not compared.
 
+**Stage 19 study** (氷渡香名江-19, 2026-12-08, `tools/exam/replay.py`). The road agent took 1st with 388,462 while its mirror predicted 540–620k from turn 10. Replayed free from turn 1 (`replay.py` keeps the engine's own score and statuses; only hands and plays come from the trace), the engine now ends on 388,462, the game's exact final, once four things are right:
+
+| Cause | Kind | Effect on the same plays |
+|---|---|---|
+| T15 and T17 held copies of the T16 / T18 events (the schedule doubling fixed in 9230194; the saved stage file was edited to drop them) | stage parse | the T17 copy of 「以降、ターン終了時、スコア+15(3回)」 adds 3 hits at 集中 ~146 to every turn end from T17: +177k (565k instead of 388k). This is most of the predicted-vs-real gap |
+| メタモルフォーゼ(披露) ×1.25 was added to スコア上昇量増加 100% (×2.25) instead of multiplying it (×2.5) | engine | −37k (351,615 with the old engine) |
+| two taps played the card beside the one meant: T2 立ち位置チェック+ for ひと呼吸+, T11 コール&レスポンス+ for リアクションの基本, each the turn's last play | mirror desync | the mirror kept the wrong card's once, delayed and trigger effects (now `which_landed`) |
+| 集中強化 rounds the boosted 集中 up before ×1.5 | engine | 104 points (T11) |
+
+The other reads: the HUD score's few misreads (20415 for 20413, 2041, 8500, 19849 for 198,496) were rejected or harmless; 絶好調 and 消費体力減少 never showed in the status list at T19–T20 though the score shows them on (the mirror zeroed them, so it predicted low there; the list is now read to its foot). Two road-agent problems are left open: the hand read gives 2–3 cards when the game holds 4–5 (in all traces, 30 of 211 same-turn hand changes show cards that cannot have been drawn), and the cause of the taps that played a neighbour is not known.
+
+What it cost: the race solver (1 s a decision) self-plays the corrected stage to a mean of 603k (median 568k, p10 473k, 12 seeds; `bench.py`). In paired games (12 seeds, `tools/exam/blind.py` plus a variant with the T17 copy in the solver's view only), seeing at most 3 hand cards cost −110k ± 27k (528k → 418k), the spurious event in the solver's view alone −19k ± 38k (noise), both together −136k ± 41k (392k, about what the game gave). So the hand read, not the model, cost the most score; the model errors are what made the prediction wrong.
+
+Under the corrected model (`replay.py --think 2` from the real states, one run each, so a few % is noise) the search would have played differently in a few places: 魅惑の視線 at T9 instead of 精神統一 (+47k: 絶好調 4 turns over T9–T12 while 好調 is 14–15 roughly doubles the T10–T11 Vi hits); 精神統一+ at T16 and T18 rather than 覚醒 / 魅惑の視線 (+45k / +28k: 集中強化 20% on the 集中-heavy hits into the T20 Vi turn); シュプレヒコール+ before 存在感+ at T20 (+5k). The marginal values on the real line (`replay.py` with a status bumped at one turn start): +1 集中 before T12 (集中2倍) ≈ +4.5–5k against +1.0–1.9k after; +1 好調 turn ≈ +9–15k (it raises 絶好調's bonus at T19–T20); +1 絶好調 at T11 ≈ +24k but 0 where no hit follows. About half the final came from T20, the only Vi (×34.83) turn after the 集中 doubling (T20's turn end alone: +99k).
+
 Run on 2026-12-08 (2 traces, 氷渡香名江 stages 11 and 12, 20 turns): play score 25/25 exact, play 体力 34/34, play 元気 23/23; turn score 16/16, turn 体力 25/26, turn 元気 18/19 (both misses one misread 元気 at turn 1), statuses 63/63. Before the fixes: play score 46%, turn score 11%, statuses 48%.
 
 ### Assumptions to check against the live game
@@ -424,11 +441,12 @@ Run on 2026-12-08 (2 traces, 氷渡香名江 stages 11 and 12, 20 turns): play s
 Confirmed by the road traces (tools/exam/fidelity.py, 氷渡香名江 stages 11–12, センス/集中):
 
 1. 好調 ×1.5; 絶好調 adds 0.1 × 好調 turns to 好調's bonus; 集中 adds once per hit; 好調効果を2倍適用 doubles the bonus; 集中効果を1.5倍適用 adds 1.5×集中.
-2. The rounding: ceil after adding 集中, ceil after the multipliers, ceil after the turn % (one rounding at the end was off by up to 15% on small hits; 柔らかな光の中で+ at 集中 5 in 支度: ceil(7×0.75)=6 → 172). The earlier live preview (Vi 1905%, 減少20%, 好印象 33, 好印象の260%分 → 1315) also fits only this way: ceil(85.8)=86 → ceil(68.8)=69 → 1315.
-3. メタモルフォーゼ: (支度) the first 10 of 20 turns, 集中/好調/絶好調 gains +1, score ×0.75; then (披露) score ×1.25 and gains −1. (In-game text from [skypenguin](https://skypenguin.net/2026/11/15/post-176914/): 「前半ターンの間、集中・好調・絶好調の増加値を＋1、パラメータ上昇を25％減少」, 「パラメータ上昇量を25％増加、集中と好調、絶好調の増加量を-1」.) It is a mode the status list does not show, so `_schedule` applies it even when a mirror starts later.
+2. The rounding: ceil after adding 集中, ceil after the multipliers, ceil after the turn % (one rounding at the end was off by up to 15% on small hits; 柔らかな光の中で+ at 集中 5 in 支度: ceil(7×0.75)=6 → 172). The earlier live preview (Vi 1905%, 減少20%, 好印象 33, 好印象の260%分 → 1315) also fits only this way: ceil(85.8)=86 → ceil(68.8)=69 → 1315. 集中強化 rounds the boosted 集中 up before 集中効果を1.5倍適用 (stage 19 T11, 集中 67 + 20%: コール&レスポンス+ `ceil(34 + 81×1.5)` = 156 gave the game's 32,915; unrounded 155 gave 32,811). Whether it is ceil(集中×1.2)×1.5 or ceil(集中×1.5)×1.2 the data cannot tell (both 156).
+3. メタモルフォーゼ: (支度) the first 10 of 20 turns, 集中/好調/絶好調 gains +1, score ×0.75; then (披露) score ×1.25 and gains −1. The ×1.25 is a factor of its own, not one more 増加 %: with スコア上昇量増加 100% the hit is ×2 × 1.25 = ×2.5, not ×2.25 (stage 19 T13: リアクションの基本 9,270 exact; the additive model gave 8,350, and over the battle it lost 37k of 388k). The ×0.75 of (支度) is modelled the same way (separate from 減少 %), unconfirmed against a 減少 status. (In-game text from [skypenguin](https://skypenguin.net/2026/11/15/post-176914/): 「前半ターンの間、集中・好調・絶好調の増加値を＋1、パラメータ上昇を25％減少」, 「パラメータ上昇量を25％増加、集中と好調、絶好調の増加量を-1」.) It is a mode the status list does not show, so `_schedule` applies it even when a mirror starts later.
 4. Turn statuses newly applied (from 0) during a turn do not tick at its end; turns added to a running status do (好調 1 + 8 + 4 at turn 5 showed 12 at turn 6; 絶好調 newly 5, −1 used, showed 4).
 5. 元気 is spent before 体力; 元気増加無効 does not block 固定元気 (the P item's ビジュアルターン 固定元気+2 still came under it).
 6. 1-turn % buffs from a card (パラメータ上昇量増加30%(1ターン)) still show at the next turn start.
+6a. From stage 19 (氷渡香名江, 20 turns, replayed to the exact final, below): an event's 「スコア上昇量増加100%」 with no turns is permanent (the list showed 100% with no turn count from T8 to T20); 「集中2倍」 doubles the 集中 held at that turn's start (67 → 134); 「以降、ターン終了時、スコア+15(3回)」 is three hits of 15 at every later turn end, with 集中, 好調/絶好調, the boost and 披露 (T18 end, with 柔らかな光の中で+'s delayed 2×2: 28,020 exact); 絶好調's +0.1 × 好調 turns again matched at T19–T20.
 
 Taken from gakumas-tools / the wikis, not yet seen in a trace (no trace has used them):
 
@@ -610,12 +628,20 @@ and plays to the end:
 4. **Each play**: the HUD read in one OCR call (`ocr_regions` pastes the regions onto a blank canvas, one
    row each, so nothing merges): turns left, this turn's type and %, 体力, 元気, our score (our framed
    column), SKIP, and the hand labels (a box with two names run together is split by known names). On a new
-   turn, the mirror runs `end_turn` (its random draws are put back) and takes the status list. The hand is
+   turn, the mirror runs `end_turn` (its random draws are put back) and takes the status list (scrolled until a
+   page no longer changes, at most 5 scrolls: a fixed 2 scrolls never read 絶好調 or 消費体力減少 at stage 19's
+   turns 19–20, where the score shows they were on, so the mirror zeroed them). The hand is
    synced by name from the deck (or the discard after a reshuffle), `search.evaluate` ranks the plays (sent to the console as `exam-live`, see Exam live feed),
    and the card is tapped twice at its label's x (y 740) or SKIP is. A 決定 confirm is accepted. A play counts as
    landed when the hand or turn changes, or SKIP goes, within ~4 s (`landed`); after three tries that did not, the
    mirror does not apply it: the frame is kept as `data/logs/road-noland-<ts>.png`, the hand is re-read and tried
-   again, and a second such round ends the turn with SKIP instead. The HUD's
+   again, and a second such round ends the turn with SKIP instead. A tap can play the card beside the one
+   meant (stage 19: twice, both the turn's last play, so the hand read cannot show it), so on the next read
+   `which_landed` plays each playable card of the hand before the play on a copy of the mirror (with the
+   turn ends since) and compares score, 体力, 元気, 集中 and 好調 with the read; when another card fits clearly
+   better (under half the error), the mirror's play is redone with it (`follow_landed`: its once, delayed
+   and trigger effects are not in any status read) and the next trace row carries
+   `"misplay": {"meant", "played"}`, which `fidelity.py` and `replay.py` follow. The HUD's
    type fills in a `?` turn, and its % replaces that type's multiplier only when within ±20% of the known one
    (`stage.plausible`: OCR turns 670% into 1670%; the game never changes it mid-battle); either change is
    put into the mirror (`stage.restage`) and saved to the stage file.

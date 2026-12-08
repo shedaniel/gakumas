@@ -234,8 +234,12 @@ def agreement(s: sim.State, row: dict) -> int:
 
 def played(row: dict, nxt: dict | None) -> str | None:
     """The card the trace says was played at `row` ("SKIP" for a rest), or None when it stayed in the
-    next hand (a missed tap)."""
+    next hand (a missed tap); the next row's `misplay` (the road agent found the tap played another card)
+    wins."""
     p = row["play"]
+    mis = (nxt or {}).get("misplay")
+    if mis and mis.get("meant") == p:   # the road agent saw that the tap played another card
+        return mis["played"]
     if p == "SKIP" or nxt is None or nxt["turn"] != row["turn"]:
         return p
     if collections.Counter(nxt["hand"])[p] < collections.Counter(row["hand"])[p]:

@@ -89,3 +89,27 @@ def test_parse_schedule_keeps_an_event_on_its_own_row():
     page2 = [el("15ターン後", 48, 200), el("ボーカル", 190, 200), el("集中が12以下の場合、不調5ターン", 200, 248, 260),
              el("16ターン後", 48, 356), el("ボーカル", 190, 356)]
     assert road.parse_schedule([page1, page2])["events"] == {15: "集中が12以下の場合、不調5ターン"}
+
+
+def test_which_landed_follows_the_card_the_tap_played():
+    """Stage 19 T11: the agent meant リアクションの基本, the game played コール&レスポンス+ beside it (the
+    turn's last play, so the next read is turn 12's start: score 53328 from 20413)."""
+    import random
+
+    from gk.exam import sim
+    from gk.exam.effects import load_cards
+
+    lib = load_cards()
+    names = ["表情の基本", "リアクションの基本", "コール&レスポンス+"]
+    s = sim.new_state([lib[n] for n in names] + [lib["表情の基本"]] * 6, [34.83] * 11 + [12.73] * 9, 36,
+                      random.Random(0), lib=lib, start=False)
+    s.turn, s.hand, s.deck = 11, [0, 1, 2], list(range(3, 9))
+    s.score, s.focus, s.good, s.genki, s.stamina, s.meta = 20413, 67, 11, 36, 29, sim.META_SHOW
+    s.pct = {"score_boost": ((100, None),), "boost_focus": ((20, 2),)}
+    hud = {"score": 53328, "hp": 29, "genki": None}
+    st = {"集中": {"n": 67}, "好調": {"turns": 10}}
+    assert road.which_landed(s, 1, hud, st, 1) == 2
+    # the read agrees with the card meant: it stays
+    meant = s.copy()
+    sim.apply(meant, 1, random.Random(0))
+    assert road.which_landed(s, 1, {"score": meant.score, "hp": meant.stamina, "genki": None}, None, 0) == 1
