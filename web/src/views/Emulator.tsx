@@ -1,8 +1,9 @@
-import { Loader2, PanelLeft, Swords, X } from "lucide-react";
+import { Loader2, PanelLeft, Swords, Trophy, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePanelRef, type PanelImperativeHandle } from "react-resizable-panels";
 import { Empty, StatusBadge } from "@/components/common";
 import { BattleSide } from "@/components/BattleBoard";
+import { BenchBrowser, ConvHover, ConvTag } from "@/components/BenchBrowser";
 import { BUDGETS, ExamBattle, type AutoRun, type Budget } from "@/components/ExamBattle";
 import { EMPTY_STAGE, ExamSetup } from "@/components/ExamSetup";
 import { Button } from "@/components/ui/button";
@@ -21,6 +22,7 @@ import {
   type StagePatch,
   type StageSummary,
 } from "@/lib/exam";
+import { GbenchTag } from "@/lib/gbench";
 import { useStored, useStoredLayout } from "@/lib/storage";
 import { useMedia } from "@/lib/useMedia";
 
@@ -127,6 +129,24 @@ export function EmulatorPage() {
       show(await examApi.start(draft, seed ? Number(seed) : undefined));
       fold.current = true;
     });
+  /** A gakumas-bench problem: its config becomes the draft and starts at once, seeded by the slot like a bench run. */
+  const [benchOpen, setBenchOpen] = useState(false);
+  const bench = useMemo(() => {
+    const r = GbenchTag.safeParse((draft as { gbench?: unknown }).gbench);
+    return r.success ? r.data : null;
+  }, [draft]);
+  const openBench = async (config: StageConfig, slot: number) => {
+    const v = await examApi.start(config, slot);
+    stopAuto.current = true;
+    autoGen.current++;
+    setStageKey("");
+    setDraft(config);
+    setSeed(String(slot));
+    show(v);
+    setMocked(examApi.mocked);
+    setBenchOpen(false);
+    fold.current = true;
+  };
   // After the side panel mounts (it resets the group's layout), so one frame later.
   const fold = useRef(false);
   useEffect(() => {
@@ -247,6 +267,30 @@ export function EmulatorPage() {
           {view.seed != null && ` · seed ${view.seed}`}
         </span>
       )}
+      {view && bench && (
+        <ConvHover status={bench.status} reasons={bench.reasons}>
+          <button
+            onClick={() => setBenchOpen(true)}
+            aria-label="gakumas-bench"
+            className="flex min-w-0 shrink-0 items-center gap-1.5 rounded-sm px-1 text-xs text-muted-foreground hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+          >
+            <Trophy className="size-3.5" />
+            <span className="tabular-nums">
+              {bench.id} · slot {bench.slot}
+              {bench.best_known != null && ` · best ${bench.best_known.toLocaleString()}`}
+            </span>
+            {bench.status !== "ok" && <ConvTag status={bench.status} className="text-warning" />}
+          </button>
+        </ConvHover>
+      )}
+      {!(view && bench) && <Tooltip>
+        <TooltipTrigger asChild>
+          <Button size="icon-xs" variant="ghost" aria-label="gakumas-bench" onClick={() => setBenchOpen(true)}>
+            <Trophy />
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>gakumas-bench</TooltipContent>
+      </Tooltip>}
       {mocked && (
         <Tooltip>
           <TooltipTrigger asChild>
@@ -337,7 +381,13 @@ export function EmulatorPage() {
                 </div>
               ) : (
                 <div className="flex h-full min-h-48 items-center justify-center">
-                  <Empty icon={Swords}>No battle</Empty>
+                  <div className="flex flex-col items-center gap-2">
+                    <Empty icon={Swords}>No battle</Empty>
+                    <Button size="sm" variant="outline" onClick={() => setBenchOpen(true)}>
+                      <Trophy data-icon="inline-start" />
+                      gakumas-bench
+                    </Button>
+                  </div>
                 </div>
               )}
             </ScrollArea>
@@ -361,6 +411,7 @@ export function EmulatorPage() {
           </>
         )}
       </ResizablePanelGroup>
+      <BenchBrowser open={benchOpen} onOpenChange={setBenchOpen} onOpen={openBench} busy={busy || !!autoRun} />
     </div>
   );
 }
