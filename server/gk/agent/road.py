@@ -455,6 +455,13 @@ def parse_piles(pages: list[list[dict]], names: list[str]) -> dict:
             piles[cur].append(o[1])
             if o[3] or o[1] not in piles["texts"]:
                 piles["texts"][o[1]] = o[2]
+    for p, n in piles["counts"].items():  # overlapping pages read twice: drop repeats beyond the header count
+        lst = piles[p]
+        while len(lst) > n:
+            dup = next((i for i in range(len(lst) - 1, -1, -1) if lst.count(lst[i]) > 1), None)
+            if dup is None:
+                break
+            lst.pop(dup)
     return piles
 
 
@@ -632,13 +639,13 @@ async def empty_hand(r: Run) -> bool:
     return any("手札" in norm(e["text"]) and "0枚" in norm(e["text"]) for e in got["note"])
 
 
-async def wait_ready(r: Run, names: list[str], timeout: float = 30) -> dict | None:
+async def wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty: bool = False) -> dict | None:
     """The HUD once the battle waits for a play (SKIP showing, hand read); None when the battle is over."""
     end = time.time() + timeout
     last, hud = None, None
     while time.time() < end:
         hud = await read_hud(r, names)
-        if hud["skip"] and not hud["hand"] and await empty_hand(r):
+        if allow_empty and hud["skip"] and not hud["hand"] and await empty_hand(r):
             return hud  # another play allowed but no cards: the only move is SKIP
         if hud["skip"] and hud["hand"]:
             sig = (hud["turns_left"], tuple(n for n, _ in hud["hand"]), hud["hp"])
@@ -725,8 +732,9 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
     m.sync_status(st, hud["hp"], hud["genki"])
     turn_seen = hud["turns_left"]
     fresh = True
+    played = False  # a card already played this turn: only then can the hand really be empty
     while True:
-        hud = await wait_ready(r, names, timeout=60)
+        hud = await wait_ready(r, names, timeout=60, allow_empty=played)
         if hud is None:
             break
         if not hud["turns_left"] or hud["turns_left"] > turn_seen:  # a missed (or misread) dial: keep the last
@@ -735,6 +743,7 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
             for _ in range(turn_seen - hud["turns_left"]):
                 m.end_turn()
             turn_seen = hud["turns_left"]
+            played = False
             m.s.plays_left = 1
             st = await read_statuses(r)
             if st and "スキルカード使用数追加" in st:
@@ -767,6 +776,7 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
             await asyncio.sleep(0.7)
             await r.poke(x, CARD_Y)
         sim.apply(m.s, a, m.rng)
+        played = a != sim.REST
         await asyncio.sleep(1.2)
     from gk.agent.actions import Failed
 
