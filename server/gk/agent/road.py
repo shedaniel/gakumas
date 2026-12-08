@@ -800,8 +800,14 @@ async def wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty:
     last, hud = None, None
     while time.time() < end:
         hud = await read_hud(r, names)
-        if allow_empty and hud["skip"] and not hud["hand"] and await empty_hand(r):
-            return hud  # another play allowed but no cards: the only move is SKIP
+        if hud["skip"] and not hud["hand"] and await empty_hand(r):
+            if allow_empty:
+                return hud  # another play allowed but no cards: the only move is SKIP
+            await r.poke(*SKIP_AT)  # e.g. resumed onto an empty hand: SKIP is the only move, twice confirms
+            await asyncio.sleep(0.4)
+            await r.poke(*SKIP_AT)
+            await asyncio.sleep(1.5)
+            continue
         if hud["skip"] and hud["hand"]:
             sig = (hud["turns_left"], tuple(n for n, _ in hud["hand"]), hud["hp"])
             if sig == last:  # the same twice in a row: settled
