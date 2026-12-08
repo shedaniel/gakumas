@@ -239,3 +239,12 @@ def test_search_sees_event_thresholds():
     add_stage(s, events={2: "好印象が4以上の場合、スコア+500"}, now=1)
     stats = evaluate(s, rng=random.Random(1), max_rollouts=40)
     assert stats[0][0] > stats[1][0] and stats[0][0] > stats[REST][0]
+
+
+def test_stage_rules_recompile_after_a_parser_change(monkeypatch):
+    from gk.exam import rulelang
+    from gk.exam.compiler import compile_stage
+    c = compile_stage({"events": {"3": "集中+10"}, "items": [], "deck": ["x"], "turns": [{"mult": 1}]})
+    assert rulelang.is_compiled(c)
+    monkeypatch.setattr(rulelang, "_PARSER", "changed")
+    assert not rulelang.is_compiled(c)

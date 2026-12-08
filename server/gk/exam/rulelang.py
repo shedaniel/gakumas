@@ -410,10 +410,22 @@ def item_db(root: str | Path | None = None) -> dict[str, dict]:
 
 # ───────────────────────────── stage configs ─────────────────────────────
 
+def _parser_hash() -> str:
+    """The text parser's source: a stage compiled by an older parser is compiled again."""
+    global _PARSER
+    if _PARSER is None:
+        _PARSER = hashlib.sha1((Path(__file__).parent / "effects.py").read_bytes()).hexdigest()[:8]
+    return _PARSER
+
+
+_PARSER: str | None = None
+
+
 def stage_source(config: dict) -> str:
-    """A hash of the text a stage's `rules` section was compiled from (events, items, custom)."""
+    """A hash of the text a stage's `rules` section was compiled from (events, items, custom) and of the
+    parser that compiled it."""
     src = {"events": {str(k): v for k, v in (config.get("events") or {}).items()},
-           "items": list(config.get("items") or []), "custom": config.get("custom") or {}}
+           "items": list(config.get("items") or []), "custom": config.get("custom") or {}, "parser": _parser_hash()}
     return hashlib.sha1(json.dumps(src, ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:16]
 
 
