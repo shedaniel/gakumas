@@ -97,25 +97,28 @@ def compare(read: dict[int, str], master: dict[int, str], from_turn: int = 1) ->
 
 def match_stage(config: dict, road: dict | None = None, prefer: str | None = None) -> dict | None:
     """The master schedule for a saved or live stage config: {key, stage, score, notes, events}. Every family and
-    variant with this stage number is compared with the events read (`events_ocr` when the config was already
-    back-filled); the best must score ≥ 0.6 and beat the next by 0.1. With nothing read, `prefer` (the schedule
-    the idol's other stages matched) is taken as it is."""
+    variant with this stage number (every stage, when the number is not known) is compared with the events read
+    (`events_ocr` when the config was already back-filled); the best must score ≥ 0.6 and beat the next by 0.1.
+    With nothing read, `prefer` (the schedule the idol's other stages matched) is taken as it is."""
     road = road or load_road()
-    try:
-        stage = int(config.get("stage"))
-    except (TypeError, ValueError):
-        return None
     if not road:
         return None
+    try:
+        stages = [int(config.get("stage"))]
+    except (TypeError, ValueError):   # the stage number was not known (a replay picked on the map): try them all
+        stages = sorted({int(n) for st in road["schedules"].values() for n in st})
     read = {int(t): v for t, v in (config.get("events_ocr", config.get("events")) or {}).items()}
+    if len(stages) > 1 and not read:
+        return None
     start = int(config.get("from_turn") or 1)
     scored = []
     for key in road["schedules"]:
-        master = schedule(road, key, stage)
-        if not master:
-            continue
-        score, notes = compare(read, master, start)
-        scored.append((score + (0.05 if key == prefer else 0), score, key, notes, master))
+        for stage in stages:
+            master = schedule(road, key, stage)
+            if not master:
+                continue
+            score, notes = compare(read, master, start)
+            scored.append((score + (0.05 if key == prefer else 0), score, key, notes, master, stage))
     scored.sort(key=lambda x: -x[0])
     if not scored:
         return None
@@ -127,7 +130,7 @@ def match_stage(config: dict, road: dict | None = None, prefer: str | None = Non
         top = pick
     elif top[1] < 0.6 or (len(scored) > 1 and top[0] - scored[1][0] < 0.1):
         return None
-    return {"key": top[2], "stage": stage, "score": round(top[1], 3), "notes": top[3], "events": top[4]}
+    return {"key": top[2], "stage": top[5], "score": round(top[1], 3), "notes": top[3], "events": top[4]}
 
 
 def rivals(road: dict, idol: str | None, key: str, stage: int) -> list[dict]:

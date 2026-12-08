@@ -67,7 +67,7 @@ def test_rematch_uses_the_kept_read():
 
 def test_no_match_without_a_clear_winner():
     assert master.match_stage({**READ, "events": {"6": "スキルカード使用数追加+1"}}, ROAD) is None
-    assert master.match_stage({**READ, "stage": "x"}, ROAD) is None
+    assert master.match_stage({**READ, "stage": "x", "events": {}}, ROAD) is None
     assert master.match_stage({**READ, "events": {}}, ROAD) is None
     assert master.match_stage({**READ, "events": {}}, ROAD, prefer="exam_review-0002")["key"] == "exam_review-0002"
 
@@ -75,3 +75,9 @@ def test_no_match_without_a_clear_winner():
 def test_idol_id_tolerates_ocr():
     assert master.idol_id(ROAD, "永渡香名江") == "hkne"
     assert master.idol_id(ROAD, "花海咲季") is None
+
+
+def test_unknown_stage_number_is_found():
+    road = {**ROAD, "schedules": {k: {**v, "3": [EV(2, "好調3ターン")]} for k, v in ROAD["schedules"].items()}}
+    m = master.match_stage({**READ, "stage": "x"}, road)
+    assert m["key"] == "exam_lesson_buff-0002" and m["stage"] == 18
