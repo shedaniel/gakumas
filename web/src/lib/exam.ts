@@ -100,7 +100,10 @@ export const StageConfig = z.preprocess(migrateStage, z.looseObject({
   mults: Mults,
   turns: z.array(z.string().catch("?").transform(turnType)).catch([]),
   events: z.record(z.string(), z.string()).catch({}),
-  items: z.array(z.string()).catch([]),
+  /** One string per P item. gakumas-bench configs send each item as its lines; they join without a break. */
+  items: z
+    .array(z.union([z.string(), z.array(z.string()).transform((lines) => lines.join(""))]))
+    .catch([]),
   extra_draw: z.number().nullish(),
   deck: z.array(z.string()).catch([]),
   custom: z.record(z.string(), z.array(z.string())).catch({}),
