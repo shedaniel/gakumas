@@ -284,7 +284,7 @@ def test_tile_answers_reads_the_taps_for_the_card_that_played():
     s.hand = [0, 1, 2]
     k = choice_tile(s, 0, sim.option_key(s, 1))   # meant x, copy y: tile 0 of [y, z]
     assert tile_answers(s, 0, [k]) == (sim.option_key(s, 1),)
-    assert tile_answers(s, 2, [k]) == (sim.option_key(s, 0),)   # z played instead: tile 0 of [x, y] is x
+    assert tile_answers(s, 2, [k]) == (sim.option_key(s, 0),)
     assert tile_answers(s, 0, [None]) == (None,)
     assert tile_answers(s, 0, [5])[0] not in (None, sim.option_key(s, 1), sim.option_key(s, 2))
 
@@ -301,7 +301,7 @@ def test_trace_replays_take_a_misplays_popup_answers():
     assert answers({"play": "x", "choices": [["copy_hand_bottom", "なし"]]}, None) == (None,)
     mis = {"misplay": {"meant": "x", "played": "z", "choices": [["copy_hand_bottom", "x"]]}}
     assert answers(row, mis) == ("x",)
-    assert answers(row, {"misplay": {"meant": "x", "played": "z"}}) == ("y",)   # a trace from before
+    assert answers(row, {"misplay": {"meant": "x", "played": "z"}}) == ("y",)
 
 
 def test_customised_rejects_glued_digits():

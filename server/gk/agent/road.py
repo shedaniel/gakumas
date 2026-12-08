@@ -935,7 +935,7 @@ async def pick_choice(r: Run, v: View) -> None:
             sim.apply(m.s, action, m.rng)
             m.s.forced = ()
             r.road_choices, r.road_taken = list(m.s.chosen[1:]), tuple(m.s.chosen)
-    r.road_tapped = getattr(r, "road_tapped", []) + [k]  # follow_landed maps them if another card played
+    r.road_tapped = getattr(r, "road_tapped", []) + [k]
     await r.poke(105 + 110 * k, 342)
     await asyncio.sleep(0.8)
     v = await r.scene()
