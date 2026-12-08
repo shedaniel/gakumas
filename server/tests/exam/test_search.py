@@ -62,3 +62,33 @@ def test_workers_pool_results():
     assert set(stats) == set(legal_actions(s))
     assert search.best(stats) in legal_actions(s)
     assert sum(v[1] for v in stats.values()) > 0
+
+
+@pytest.mark.parametrize("solver", SOLVERS)
+def test_samples_and_spread(solver):
+    s, _ = game_state()
+    stats = search.evaluate(s.copy(), rng=random.Random(3), max_rollouts=60, solver=solver, workers=1)
+    assert all(len(stats.samples[a]) == v[1] for a, v in stats.items())
+    sp = search.spread(stats)
+    for a, v in stats.items():
+        q = sp[a]
+        assert q["p10"] <= q["p50"] <= q["p90"]
+        assert q["p10"] - 1e-6 <= v[0] <= q["p90"] + 1e-6 or q["sd"] > 0
+        assert q["se"] <= q["sd"]
+
+
+def test_pooled_samples_match_rollouts():
+    s, _ = game_state()
+    stats = search.evaluate(s, budget=0.3, rng=random.Random(2), workers=2)
+    assert all(len(stats.samples[a]) == v[1] for a, v in stats.items())
+
+
+def test_evaluate_spread_rows_and_forced_move():
+    s, _ = game_state()
+    rows = search.evaluate_spread(s.copy(), rng=random.Random(4), max_rollouts=40, workers=1)
+    assert set(rows) == set(legal_actions(s))
+    assert all({"mean", "rollouts", "p10", "p50", "p90", "sd", "se"} <= set(r) for r in rows.values())
+    s.hand = []   # only REST is legal: evaluate does not search it, evaluate_spread still predicts
+    rows = search.evaluate_spread(s, rng=random.Random(4), max_rollouts=20, workers=1)
+    (r,) = rows.values()
+    assert r["rollouts"] == 20 and r["p10"] <= r["mean"] + r["sd"] and r["p90"] >= s.score

@@ -22,7 +22,7 @@ from pathlib import Path
 from .effects import Card
 from .rulelang import (RuleError, card_db, card_to_rule, effects_of, is_compiled, item_db, load_cards, render_card,
                        rules_of, stage_rules)
-from .search import evaluate
+from .search import evaluate_spread
 from .sim import HAND_MAX, REST, State, add_stage, apply, begin, end_turn, new_state, playable, stamina_cost
 
 TYPES = ("vo", "da", "vi")
@@ -322,6 +322,7 @@ class Session:
         self.state, self.rng = build(config, self.seed)
         self.id = sid or secrets.token_hex(6)
         self.history: list[tuple[State, tuple, int]] = []
+        self.preds: dict[int, dict] = {}   # move (len(history) when searched) → the best action's prediction
         self.log: list[dict] = []
         self._log_start()
         self._unparsed = unparsed(self.state, config)
@@ -362,6 +363,7 @@ class Session:
         self.config = {**self.config, "mults": st["mults"], "turns": st["turns"]}
         for s in [self.state, *(h[0] for h in self.history)]:
             restage(s, st)
+        self.preds.clear()   # searched under the old multipliers
 
     def _push(self) -> None:
         self.history.append((self.state.copy(), self.rng.getstate(), len(self.log)))
@@ -412,6 +414,8 @@ class Session:
         self.state = st
         self.rng.setstate(rs)
         del self.log[n:]
+        k = len(self.history)
+        self.preds = {m: p for m, p in self.preds.items() if m <= k}
 
     def set_hand(self, names: list[str]) -> None:
         """Make the hand exactly these cards, taken from the hand, the deck, then the discard. Cards
@@ -442,13 +446,13 @@ class Session:
         if s.done:
             return {"ranked": [], "took": 0.0}
         t0 = time.perf_counter()
-        stats = evaluate(s.copy(), max(0.05, min(5.0, budget)), random.Random())
-        ranked = sorted(stats.items(), key=lambda kv: (kv[1][0], kv[1][1]), reverse=True)
-        return {
-            "ranked": [{"action": "skip" if a == REST else a, "name": "スキップ" if a == REST else s.cards[a].name,
-                        "mean": round(m, 1), "rollouts": n} for a, (m, n) in ranked],
-            "took": round(time.perf_counter() - t0, 3),
-        }
+        rows = evaluate_spread(s.copy(), max(0.05, min(5.0, budget)), random.Random())
+        ranked = sorted(rows.items(), key=lambda kv: (kv[1]["mean"], kv[1]["rollouts"]), reverse=True)
+        out = [{"action": "skip" if a == REST else a, "name": "スキップ" if a == REST else s.cards[a].name,
+                **{k: (v if k == "rollouts" else round(v, 1)) for k, v in r.items()}} for a, r in ranked]
+        if out and "p10" in out[0]:
+            self.preds[len(self.history)] = {k: out[0][k] for k in ("mean", "p10", "p50", "p90", "se", "name")}
+        return {"ranked": out, "took": round(time.perf_counter() - t0, 3)}
 
     def autoplay(self, budget: float = 1.0, cap: float = MAX_AUTOPLAY) -> None:
         """Play the best action until the battle ends or `cap` seconds pass."""
@@ -459,6 +463,17 @@ class Session:
             self.play(r["ranked"][0]["action"])
 
     # ── view ──
+
+    def timeline(self) -> list[dict]:
+        """One point per move so far and the current position: turn, its type, the score at that point and
+        the solver's prediction of the final score if one was searched there (see `recommend`)."""
+        states = [h[0] for h in self.history] + [self.state]
+        out = []
+        for m, st in enumerate(states):
+            t = min(st.turn, st.max_turns)
+            ty = st.turn_types[t - 1] if t - 1 < len(st.turn_types) else ""
+            out.append({"move": m, "turn": t, "type": ty or "?", "score": st.score, "pred": self.preds.get(m)})
+        return out
 
     def view(self) -> dict:
         s = self.state
@@ -492,7 +507,7 @@ class Session:
                               "rule_text": ev_rules["event_text"].get(str(t), "")}
                              for t in sorted(ev, key=int) if int(t) > s.turn],
             "log": self.log, "pass_rank": self.config.get("pass_rank"), "unparsed": self._unparsed,
-            "can_undo": bool(self.history),
+            "can_undo": bool(self.history), "timeline": self.timeline(),
             "items": [{**it, "uses_left": left} for it, left in zip(self._items, item_uses(s, self._items))],
         }
 

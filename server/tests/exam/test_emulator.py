@@ -179,3 +179,21 @@ def test_set_stage_rescores_every_turn_of_a_type():
 def test_plausible_rejects_a_misread_digit():
     assert stage.plausible(6.7, 6.68) and stage.plausible(28.0, None)
     assert not stage.plausible(16.7, 6.7)
+
+
+def test_recommend_records_timeline_predictions():
+    s = stage.Session(cfg(), seed=3)
+    r = s.recommend(0.2)
+    top = r["ranked"][0]
+    assert top["p10"] <= top["p50"] <= top["p90"] and "se" in top
+    s.play(top["action"])
+    s.recommend(0.2)
+    tl = s.view()["timeline"]
+    assert [p["move"] for p in tl] == [0, 1]
+    assert tl[0]["pred"]["mean"] == top["mean"] and tl[1]["pred"] is not None
+    assert tl[0]["turn"] == 1 and tl[0]["score"] == 0
+    s.undo()
+    tl = s.view()["timeline"]
+    assert len(tl) == 1 and tl[0]["pred"] is not None
+    s.set_stage({"vo": 2.0})
+    assert s.view()["timeline"][0]["pred"] is None

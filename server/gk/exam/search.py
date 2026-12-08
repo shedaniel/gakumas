@@ -2,6 +2,7 @@
 
     stats = evaluate(state, budget=2.0)              # action → (mean final score, rollouts)
     stats = evaluate(state, 2.0, target=80000)       # action → (mean, rollouts, P(final ≥ target))
+    rows = evaluate_spread(state, 2.0)               # action → {mean, rollouts, p10, p50, p90, sd, se}
     a = choose(state, budget=2.0)                     # card instance id or sim.REST
 
 Solvers (SOLVERS, `solver=`; DEFAULT is "race"):
@@ -148,6 +149,7 @@ def _ucb(s: State, budget: float, rng: random.Random, max_rollouts: int | None, 
     total = {a: 0.0 for a in acts}
     count = {a: 0 for a in acts}
     hits = {a: 0 for a in acts}
+    vals: dict[int, list[int]] = {a: [] for a in acts}
     deadline = time.perf_counter() + budget
     n = 0
     while True:
@@ -170,8 +172,9 @@ def _ucb(s: State, budget: float, rng: random.Random, max_rollouts: int | None, 
         v = rollout(c, rng, eps)
         total[a] += v
         count[a] += 1
+        vals[a].append(v)
         hits[a] += target is not None and v >= target
-    return {a: _stat(total[a] / count[a], count[a], hits[a], target) for a in acts}
+    return _with_samples({a: _stat(total[a] / count[a], count[a], hits[a], target) for a in acts}, vals)
 
 
 def _race(s: State, budget: float, rng: random.Random, max_rollouts: int | None, target: float | None,
@@ -236,11 +239,55 @@ def _race(s: State, budget: float, rng: random.Random, max_rollouts: int | None,
     if target is not None:   # the leader ranks first: never let a P(reach) tie put another action above it
         p = out[lead][2]
         out = {a: (v if a == lead else v[:2] + (min(v[2], p),)) for a, v in out.items()}
-    return out
+    return _with_samples(out, vals)
 
 
 def _stat(mean: float, n: int, hits: int, target: float | None) -> tuple:
     return (mean, n) if target is None else (mean, n, hits / n if n else 0.0)
+
+
+class Stats(dict):
+    """What evaluate() returns: action → tuple as documented, plus `samples`, action → the final scores of
+    that action's rollouts (pooled across helper processes), for `spread`. Empty when nothing was rolled."""
+    samples: dict
+
+    def __init__(self, *a, samples: dict | None = None, **kw):
+        super().__init__(*a, **kw)
+        self.samples = samples or {}
+
+
+def _with_samples(out: dict, vals: dict) -> Stats:
+    return Stats(out, samples={a: list(vals.get(a, ())) for a in out})
+
+
+def _quantile(xs: list[float], q: float) -> float:
+    """Linear-interpolated quantile of sorted `xs`."""
+    k = (len(xs) - 1) * q
+    i = int(k)
+    return xs[i] + (xs[min(i + 1, len(xs) - 1)] - xs[i]) * (k - i)
+
+
+def spread(stats: dict[int, tuple]) -> dict[int, dict | None]:
+    """action → {p10, p50, p90, sd, se} of its rollouts' final scores, or None without samples.
+
+    Two different uncertainties: p10–p90 is the outcome spread (draw luck: where 80% of finals land if
+    this action is played and the rest played by the rollout policy); se = sd/√n is how sure the reported
+    mean itself is. The quantiles are shifted by (reported mean − sample mean), so they sit around the
+    reported mean, which racing anchors on the leader's worlds for actions that dropped out."""
+    out: dict[int, dict | None] = {}
+    samples = getattr(stats, "samples", {})
+    for a, st in stats.items():
+        xs = sorted(samples.get(a) or ())
+        if not xs:
+            out[a] = None
+            continue
+        n = len(xs)
+        mu = sum(xs) / n
+        shift = st[0] - mu
+        sd = math.sqrt(sum((x - mu) ** 2 for x in xs) / (n - 1)) if n > 1 else 0.0
+        out[a] = {"p10": _quantile(xs, 0.1) + shift, "p50": _quantile(xs, 0.5) + shift,
+                  "p90": _quantile(xs, 0.9) + shift, "sd": sd, "se": sd / math.sqrt(n)}
+    return out
 
 
 SOLVERS = {"ucb": _ucb, "race": functools.partial(_race, eps=0.0, tuned=True),
@@ -318,7 +365,8 @@ def _merge(parts: list[dict[int, tuple]], target: float | None) -> dict[int, tup
         mean = sum(g[0] * g[1] for g in got) / n if n else got[0][0]
         hits = round(sum(g[2] * g[1] for g in got)) if target is not None else 0
         out[a] = _stat(mean, n, hits, target)
-    return out
+    samples = [getattr(p, "samples", {}) for p in parts]
+    return Stats(out, samples={a: [v for sm in samples for v in sm.get(a, ())] for a in out})
 
 
 _CALLS = iter(range(1, 1 << 62))
@@ -375,7 +423,7 @@ def evaluate(s: State, budget: float = 1.0, rng: random.Random | None = None, ma
     rng = rng or random.Random()
     acts = legal_actions(s)
     if len(acts) <= 1:
-        return {a: _stat(float(s.score), 0, 0, target) for a in acts}
+        return Stats({a: _stat(float(s.score), 0, 0, target) for a in acts})
     workers = WORKERS if workers is None else workers
     if workers > 1 and _HELPERS_LOCK.acquire(blocking=False):
         try:
@@ -383,6 +431,32 @@ def evaluate(s: State, budget: float = 1.0, rng: random.Random | None = None, ma
         finally:
             _HELPERS_LOCK.release()
     return solver_fn(solver or DEFAULT)(s, budget, rng, max_rollouts, target)
+
+
+def evaluate_spread(s: State, budget: float = 1.0, rng: random.Random | None = None,
+                    max_rollouts: int | None = None, solver: str | None = None,
+                    workers: int | None = None) -> dict[int, dict]:
+    """evaluate() with the outcome spread: action → {mean, rollouts, p10, p50, p90, sd, se} (see `spread`).
+    A forced move (one legal action) is not searched by evaluate, so here it gets its own playouts with
+    the tuned policy (a share of the budget, at most 200), so a prediction exists for every position."""
+    rng = rng or random.Random()
+    acts = legal_actions(s)
+    if len(acts) == 1:
+        a, w = acts[0], weights_for(s)
+        vals: list[int] = []
+        cap = max_rollouts or 200
+        end = time.perf_counter() + min(budget, 0.3)
+        while len(vals) < cap and (max_rollouts or not vals or time.perf_counter() < end):
+            r = random.Random(rng.getrandbits(64))
+            c = s.copy()
+            r.shuffle(c.deck)
+            apply(c, a, r)
+            vals.append(playout(c, r, w))
+        stats: dict = _with_samples({a: _stat(sum(vals) / len(vals), len(vals), 0, None)}, {a: vals})
+    else:
+        stats = evaluate(s, budget, rng, max_rollouts, None, solver, workers)
+    sp = spread(stats)
+    return {a: {"mean": st[0], "rollouts": st[1], **(sp[a] or {})} for a, st in stats.items()}
 
 
 def best(stats: dict[int, tuple]) -> int:
