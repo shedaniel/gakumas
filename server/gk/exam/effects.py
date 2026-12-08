@@ -335,6 +335,8 @@ def normalise(line: str) -> str:
     s = re.sub(r"^((?:集中|好調|好印象|やる気|元気|絶好調)がない)場合、", r"\1の場合、", s)  # the condition parser wants 「…の場合、」  # an icon read as ` inside a word (使`用数)
     s = re.sub(r"(?<=\+\d)×[一-龯]$|(?<=\d)×[一-龯]$", "", s)
     s = re.sub(r"(?<=\+\d)[三二一]?[A-Za-z]?$", "", s)
+    s = re.sub(r"(?<=\+\d)[^\d%)）回枚倍]$|(?<=\+\d\d)[^\d%)）回枚倍]$", "", s)  # one icon glyph after +N (+1国)
+    s = re.sub(r"\(A\)(?=アクティブ)|\(M\)(?=メンタル)|@|＠", "", s)  # icons read as (A), (M), @ (not a rarity like (R))
     s = re.sub(r"\dタ[-ー]目(?!以降).*$", "", s)  # the next row's 「Nターン目」 header glued on (やる気+105タ-目好印象が…)  # a trailing 三/二/一 after +N (追加+1二)
     s = re.sub(r"[\u00c0-\u024f]", "", s)  # Latin letters with marks (ş): icon noise  # a trailing ×国 (an icon)
     s = re.sub(r"^試験・ステ(?=メタモルフォーゼ)", "試験・ステージ開始後、", s)
