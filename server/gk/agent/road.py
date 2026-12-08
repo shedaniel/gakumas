@@ -1326,6 +1326,8 @@ async def open_idol(r: Run, idol: str) -> View:
             return v
         if v.find("ターン終了") and (b := v.find("はい", ("button",))):  # SKIP with plays left
             await r.tap(b, "end the turn")
+        elif v.find("選択されていません") or (v.find("選択") and v.find("キャンセル") and v.find("決定")):
+            await pick_choice(r, v)  # a card-choice popup mid-battle
         elif b := v.find("閉じる", ("button",)):  # a viewer or popup over the battle (所持スキルカード, …)
             await r.tap(b, "close the overlay")
         elif find_round_x(await r.frame()):
