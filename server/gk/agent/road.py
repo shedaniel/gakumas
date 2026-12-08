@@ -920,8 +920,8 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         fresh = False
         if hud["score"] is not None and hud["score"] >= m.s.score * 0.9:  # a score never drops; a short read does
             m.s.score = hud["score"]
-        if not hud["turns_left"]:  # the re-read after a turn change can miss the dial too
-            hud["turns_left"] = turn_seen
+        if not hud["turns_left"] or hud["turns_left"] > turn_seen:  # the re-read after a turn change can miss
+            hud["turns_left"] = turn_seen  # the dial or misread it too (「1」 as 8 after an added turn)
         m.s.turn = total - hud["turns_left"] + 1
         if hud["type"] in TYPES.values() and m.s.turn <= len(stg["turns"]):  # the HUD knows this turn's type
             new = {"mults": dict(stg["mults"]), "turns": list(stg["turns"])}  # for sure; the schedule may not
