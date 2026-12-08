@@ -74,25 +74,11 @@ class State:
         "meta", "meta_half", "unfresh",
     )
 
-    def copy(self) -> "State":
+    def copy(self) -> "State":   # replaced below by a generated, unrolled version (the hot path of search)
         n = State.__new__(State)
         for k in State.__slots__:
-            setattr(n, k, getattr(self, k))
-        n.mods = self.mods.copy()
-        n.cards = self.cards.copy()
-        n.deck = self.deck.copy()
-        n.hand = self.hand.copy()
-        n.discard = self.discard.copy()
-        n.removed = self.removed.copy()
-        n.held = self.held.copy()
-        n.stance_counts = self.stance_counts.copy()
-        n.tbuff = self.tbuff.copy()
-        n.pct = self.pct.copy()
-        n.fresh = self.fresh.copy()
-        n.delayed = self.delayed.copy()
-        n.triggers = self.triggers.copy()
-        n.repeat = self.repeat.copy()
-        n.skipped = self.skipped  # shared tally, informational only
+            v = getattr(self, k)
+            setattr(n, k, v.copy() if k in _COPIED else v)
         return n
 
     # convenience views
@@ -108,6 +94,23 @@ class State:
                 f"元気={self.genki} 好印象={self.impression} 集中={self.focus} やる気={self.motivation} "
                 f"好調={self.good} 絶好調={self.perfect} 全力値={self.fullpower} 指針={self.stance}{self.stance_level} "
                 f"hand={[self.cards[i].name for i in self.hand]}")
+
+
+# State fields that copy() duplicates; the rest are immutable or shared (`skipped` is a shared tally,
+# informational only; `lib`, `mults`, `turn_types` are never mutated in place)
+_COPIED = frozenset(("mods", "cards", "deck", "hand", "discard", "removed", "held", "stance_counts", "tbuff", "pct",
+                     "fresh", "delayed", "triggers", "repeat"))
+
+
+def _gen_copy():
+    body = "".join(f"    n.{k} = self.{k}{'.copy()' if k in _COPIED else ''}\n" for k in State.__slots__)
+    ns = {"State": State}
+    exec(f"def copy(self):\n    n = State.__new__(State)\n{body}    return n\n", ns)
+    ns["copy"].__doc__ = "A copy that shares nothing mutable with this state (the rng is never in it)."
+    return ns["copy"]
+
+
+State.copy = _gen_copy()
 
 
 def new_state(deck: list[Card], turns: list[float], stamina: int, rng: random.Random, *, max_stamina: int | None = None,
