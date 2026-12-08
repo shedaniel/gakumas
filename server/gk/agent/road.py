@@ -1541,8 +1541,11 @@ async def open_idol(r: Run, idol: str) -> View:
         r.tapped_at = time.time() - 1
         v = await r.scene()
     if b := v.find("一覧に戻る", ("button",)):  # a stage's result screen: back to the map
-        await r.tap(b, "back to the map")
-        v = await r.scene(lambda v: bool(v.find("IDOLROAD")) or bool(v.find("合計")), "the map", timeout=20)
+        await r.tap(b, "back to the map")  # the stage's idol's own map
+        v = await r.scene(lambda v: on_map(v) or bool(v.find("IDOLROAD")) or bool(v.find("合計")), "the map",
+                          timeout=20)
+        if on_map(v) and shows_idol(v, idol):
+            return v  # another idol's map: home, below
     if not v.find("IDOLROAD") and not v.find("合計") and not v.find("再開する") and not retry_dialog(v):
         v = await r.home()
         tab = next((e for e in v.elements if norm(e.text) == norm("コンテスト") and e.centre[1] > 0.85), None)
