@@ -409,11 +409,15 @@ class Stats(dict):
     that action's rollouts (pooled across helper processes), for `spread`. Empty when nothing was rolled."""
     samples: dict
     traces: dict   # action → per rollout, the score at each future turn end (playout's `trace`); race only
+    objective: str          # what `value` holds (OBJECTIVES); set by evaluate
+    value: dict             # action → the objective's value, what `best` ranks by
 
     def __init__(self, *a, samples: dict | None = None, traces: dict | None = None, **kw):
         super().__init__(*a, **kw)
         self.samples = samples or {}
         self.traces = traces or {}
+        self.objective = "mean"
+        self.value = {}
 
 
 def _with_samples(out: dict, vals: dict, traces: dict | None = None) -> Stats:
@@ -713,25 +717,65 @@ def _parallel(s: State, budget: float, rng: random.Random, max_rollouts: int | N
     return _merge(parts, target)
 
 
+# What a search maximises, over each action's rollout finals: the mean; P(final ≥ target); a high quantile
+# (upside: hope for the best, for max-score stages); a low one (safe).
+OBJECTIVES = {"mean": None, "target": None, "upside": 0.9, "safe": 0.1}
+
+
 def evaluate(s: State, budget: float = 1.0, rng: random.Random | None = None, max_rollouts: int | None = None,
-             target: float | None = None, solver: str | None = None, workers: int | None = None) -> dict[int, tuple]:
+             target: float | None = None, solver: str | None = None, workers: int | None = None,
+             objective: str | None = None) -> dict[int, tuple]:
     """action → (mean final score, rollouts), or (mean, rollouts, P(final ≥ target)) with a target.
 
     `solver` picks one of SOLVERS (default DEFAULT; "name:key=value,…" overrides its parameters);
     `max_rollouts` replaces the time budget (per process); `workers` processes in all (default WORKERS,
     GK_SEARCH_WORKERS). A seeded rng with max_rollouts and one worker gives the same result every time.
-    The best action is the one `choose` returns: the highest P(reach) with a target, else mean."""
+    `objective` (OBJECTIVES; default "target" with a target, else "mean") is what `best` maximises, in
+    `stats.value`: the mean, P(final ≥ target), or the 90th / 10th percentile of the rollouts' finals. For
+    the percentiles racing drops nothing early, so every action is rolled in the same worlds."""
     rng = rng or random.Random()
+    obj = objective or ("target" if target is not None else "mean")
+    if obj not in OBJECTIVES:
+        raise ValueError(f"objective: one of {', '.join(OBJECTIVES)}")
+    if obj == "target" and target is None:
+        raise ValueError("objective target needs a target score")
+    name = solver or DEFAULT
+    if OBJECTIVES[obj] is not None and name.partition(":")[0] in ("race", "plan", "race-untuned"):
+        name += ("," if ":" in name else ":") + "z=1e9"
     acts = legal_actions(s)
     if len(acts) <= 1:
-        return Stats({a: _stat(float(s.score), 0, 0, target) for a in acts})
+        return _score(Stats({a: _stat(float(s.score), 0, 0, target) for a in acts}), obj, target)
     workers = WORKERS if workers is None else workers
+    solver_target = target if obj == "target" else None
     if workers > 1 and _HELPERS_LOCK.acquire(blocking=False):
         try:
-            return _parallel(s, budget, rng, max_rollouts, target, solver or DEFAULT, workers)
+            stats = _parallel(s, budget, rng, max_rollouts, solver_target, name, workers)
         finally:
             _HELPERS_LOCK.release()
-    return solver_fn(solver or DEFAULT)(s, budget, rng, max_rollouts, target)
+    else:
+        stats = solver_fn(name)(s, budget, rng, max_rollouts, solver_target)
+    return _score(stats, obj, target)
+
+
+def _score(stats: dict, obj: str, target: float | None) -> Stats:
+    """Set `objective` / `value` on evaluate's stats; with a target the tuples carry P(final ≥ target)."""
+    if not isinstance(stats, Stats):
+        stats = Stats(stats)
+    samples = stats.samples
+    if target is not None:
+        for a, st in list(stats.items()):
+            if len(st) < 3:
+                xs = samples.get(a) or ()
+                stats[a] = (st[0], st[1], sum(x >= target for x in xs) / len(xs) if xs else 0.0)
+    q = OBJECTIVES[obj]
+    stats.objective = obj
+    if q is not None:
+        stats.value = {a: _quantile(sorted(samples[a]), q) if samples.get(a) else -math.inf for a in stats}
+    elif obj == "target":
+        stats.value = {a: st[2] for a, st in stats.items()}
+    else:
+        stats.value = {a: st[0] for a, st in stats.items()}
+    return stats
 
 
 # Predicted final (the chosen action's mean) vs the game's real final, by fraction of turns left: the
@@ -792,10 +836,15 @@ def evaluate_spread(s: State, budget: float = 1.0, rng: random.Random | None = N
 
 
 def best(stats: dict[int, tuple]) -> int:
-    """The action evaluate() ranks first: highest P(reach target) when given, then mean, then rollouts."""
+    """The action evaluate() ranks first: the highest objective value (`stats.value`), then mean, then
+    rollouts; for plain stats without one, the highest P(reach target) when given, then mean."""
+    v = getattr(stats, "value", None)
+    if v:
+        return max(stats, key=lambda a: (v.get(a, -math.inf), stats[a][0], stats[a][1]))
     return max(stats, key=lambda a: (stats[a][2] if len(stats[a]) > 2 else 0.0, stats[a][0], stats[a][1]))
 
 
 def choose(s: State, budget: float = 1.0, rng: random.Random | None = None, max_rollouts: int | None = None,
-           target: float | None = None, solver: str | None = None, workers: int | None = None) -> int:
-    return best(evaluate(s, budget, rng, max_rollouts, target, solver, workers))
+           target: float | None = None, solver: str | None = None, workers: int | None = None,
+           objective: str | None = None) -> int:
+    return best(evaluate(s, budget, rng, max_rollouts, target, solver, workers, objective))

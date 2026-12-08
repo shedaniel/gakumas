@@ -321,15 +321,19 @@ PRED_KEYS = ("mean", "p10", "p50", "p90", "se", "name")
 
 
 def rank_rows(s: State, rows: dict) -> list[dict]:
-    """The `ranked` list of a recommend: best mean final score first, `action` an inst or "skip".
+    """The `ranked` list of a recommend: best first, `action` an inst or "skip".
 
     `rows` is search.evaluate_spread's (action → {mean, rollouts, p10, p50, p90, sd, se}) or plain
     search.evaluate stats (action → (mean, rollouts[, p_reach])); the spread fields come from the stats'
-    rollout samples then, and are left out without any (a forced move)."""
+    rollout samples then, and are left out without any (a forced move). Stats searched for an objective
+    other than the mean rank by it and add `value` (and `p_reach` with a target)."""
+    value = {} if getattr(rows, "objective", "mean") == "mean" else getattr(rows, "value", {})
     if rows and not isinstance(next(iter(rows.values())), dict):
         sp = spread(rows)
-        rows = {a: {"mean": st[0], "rollouts": st[1], **(sp[a] or {})} for a, st in rows.items()}
-    ranked = sorted(rows.items(), key=lambda kv: (kv[1]["mean"], kv[1]["rollouts"]), reverse=True)
+        rows = {a: {"mean": st[0], "rollouts": st[1], **({"p_reach": st[2]} if len(st) > 2 else {}),
+                    **({"value": value[a]} if a in value else {}), **(sp[a] or {})} for a, st in rows.items()}
+    ranked = sorted(rows.items(), key=lambda kv: (kv[1].get("value", 0), kv[1]["mean"], kv[1]["rollouts"]),
+                    reverse=True)
     return [{"action": "skip" if a == REST else a, "name": "スキップ" if a == REST else s.cards[a].name,
              **{k: (v if k == "rollouts" else round(v, 1)) for k, v in r.items()}} for a, r in ranked]
 
@@ -570,7 +574,8 @@ class Session:
         for sp in jobs:
             SPECULATOR.submit(sp)
 
-    def recommend(self, budget: float = 1.0, speculate: bool = True) -> dict:
+    def recommend(self, budget: float = 1.0, speculate: bool = True, objective: str | None = None,
+                  target: float | None = None) -> dict:
         """The ranked plays. Served from the speculation cache when this exact decision (decision_key) was
         searched ahead for at least `budget`; `precomputed` then says how long ago and how long it searched,
         and `refining` that it keeps searching (to twice the budget) for a later call. Afterwards the next
@@ -580,6 +585,13 @@ class Session:
             return {"ranked": [], "took": 0.0, "precomputed": None, "projection": None}
         budget = max(0.05, min(5.0, budget))
         t0 = time.perf_counter()
+        if (objective or "mean") != "mean" or target is not None:   # not what the speculation cache holds
+            with SPECULATOR.user_search():
+                stats = evaluate(s.copy(), budget, random.Random(), target=target, objective=objective)
+            out = rank_rows(s, stats)
+            return {"ranked": out, "took": round(time.perf_counter() - t0, 3), "precomputed": None,
+                    "projection": project(s, stats, out[0]["action"]) if out else None,
+                    "objective": stats.objective}
         key = decision_key(s)
         sp = self._cached(key, budget)
         pre = None
@@ -608,12 +620,13 @@ class Session:
             self._speculate(out, budget, refine)
         return {"ranked": out, "took": round(time.perf_counter() - t0, 3), "precomputed": pre, "projection": proj}
 
-    def autoplay(self, budget: float = 1.0, cap: float = MAX_AUTOPLAY) -> None:
+    def autoplay(self, budget: float = 1.0, cap: float = MAX_AUTOPLAY, objective: str | None = None,
+                 target: float | None = None) -> None:
         """Play the best action until the battle ends or `cap` seconds pass."""
         end = time.monotonic() + cap
         while not self.state.done and time.monotonic() < end:
             left = end - time.monotonic()
-            r = self.recommend(min(budget, max(0.05, left)))
+            r = self.recommend(min(budget, max(0.05, left)), objective=objective, target=target)
             self.play(r["ranked"][0]["action"])
 
     # ── view ──

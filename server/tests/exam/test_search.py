@@ -156,3 +156,25 @@ def test_unread_turn_types_are_sampled_per_world():
     assert s.turn_types[3] == "" and s.mults[3] == 15.0
     a = search.evaluate(s.copy(), rng=random.Random(5), max_rollouts=40, solver="race:types=True")
     assert a == search.evaluate(s.copy(), rng=random.Random(5), max_rollouts=40, solver="race:types=True")
+
+
+@pytest.mark.parametrize("objective", ["mean", "upside", "safe"])
+def test_objectives_rank_by_their_value(objective):
+    s, _ = game_state()
+    stats = search.evaluate(s.copy(), rng=random.Random(2), max_rollouts=120, objective=objective)
+    assert stats.objective == objective and set(stats.value) == set(stats)
+    a = search.best(stats)
+    assert stats.value[a] == max(stats.value.values())
+    if objective != "mean":   # percentiles: no early drop-out, every action rolled in the same worlds
+        assert len({v[1] for v in stats.values()}) == 1
+    assert a == search.choose(s.copy(), rng=random.Random(2), max_rollouts=120, objective=objective)
+
+
+def test_target_objective_needs_a_target_and_reports_p_reach():
+    s, _ = game_state()
+    with pytest.raises(ValueError):
+        search.evaluate(s.copy(), max_rollouts=10, objective="target")
+    with pytest.raises(ValueError):
+        search.evaluate(s.copy(), max_rollouts=10, objective="best")
+    stats = search.evaluate(s.copy(), rng=random.Random(1), max_rollouts=60, target=10 ** 9, objective="mean")
+    assert stats.objective == "mean" and all(len(v) == 3 and v[2] == 0.0 for v in stats.values())

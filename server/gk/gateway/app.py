@@ -507,6 +507,17 @@ async def exam_get(request: Request):
         return JSONResponse(s.view())
 
 
+def _objective(b: dict) -> tuple[str | None, float | None]:
+    """recommend / autoplay's optional {objective: mean | target | upside | safe, target: score}."""
+    from gk.exam.search import OBJECTIVES
+    obj, target = b.get("objective"), b.get("target")
+    if obj is not None and obj not in OBJECTIVES:
+        raise ValueError(f"objective: one of {', '.join(OBJECTIVES)}")
+    if target is not None and (isinstance(target, bool) or not isinstance(target, (int, float))):
+        raise ValueError("target: a score")
+    return obj, target
+
+
 def _budget(b: dict, default: float = 1.0) -> float:
     try:
         return max(0.05, min(5.0, float(b.get("budget", default))))
@@ -539,9 +550,11 @@ async def exam_op(request: Request):
                     return _bad("mults: {vo, da, vi}")
                 s.set_stage(mults, turns)
             elif op == "recommend":
-                return JSONResponse(await asyncio.to_thread(s.recommend, _budget(b)))
+                obj, target = _objective(b)
+                return JSONResponse(await asyncio.to_thread(s.recommend, _budget(b), True, obj, target))
             elif op == "autoplay":
-                await asyncio.to_thread(s.autoplay, _budget(b))
+                obj, target = _objective(b)
+                await asyncio.to_thread(s.autoplay, _budget(b), objective=obj, target=target)
             else:
                 return _bad("unknown operation", 404)
         except ValueError as e:

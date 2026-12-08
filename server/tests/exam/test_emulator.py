@@ -139,6 +139,12 @@ def test_routes():
     assert c.post(f"/api/exam/sessions/{sid}/stage", json={"mults": {"vi": -1}}).status_code == 400
     r = c.post(f"/api/exam/sessions/{sid}/recommend", json={"budget": 0.1}).json()
     assert r["ranked"] and "took" in r
+    r = c.post(f"/api/exam/sessions/{sid}/recommend", json={"budget": 0.1, "objective": "upside"}).json()
+    assert r["objective"] == "upside" and r["ranked"][0]["value"] >= r["ranked"][-1]["value"]
+    r = c.post(f"/api/exam/sessions/{sid}/recommend", json={"budget": 0.1, "target": 50}).json()
+    assert r["objective"] == "target" and 0 <= r["ranked"][0]["p_reach"] <= 1
+    assert c.post(f"/api/exam/sessions/{sid}/recommend", json={"objective": "best"}).status_code == 400
+    assert c.post(f"/api/exam/sessions/{sid}/recommend", json={"objective": "target"}).status_code == 400
     assert c.post(f"/api/exam/sessions/{sid}/autoplay", json={"budget": 0.05}).json()["done"]
     assert c.post("/api/exam/sessions", json={"config": {**cfg, "deck": ["nope"]}}).status_code == 400
     assert c.get("/api/exam/sessions/nope").status_code == 404
