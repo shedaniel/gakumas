@@ -67,6 +67,8 @@ A free practice mode: no stamina or items. Contest tab → アイドルへの道
      Every later turn has a row, in order. OCR often drops the lone 「1」 of 「1ターン後」 (which once left
      turn 2's type unknown, saved as `?`), so `sequence_heads` numbers a header with a lost or misread digit
      from its neighbours.
+     A row whose header OCR misses lets the row above run on and take its event; the same event at k and
+     k+1 is kept at k+1 only (stage 19: 不調 at 「15ターン後」 also read under 14).
    - **Status list** (`buffs`): every status by name with its value — 好印象 shows its stacks as
      「33ターン」 and says it scores its stacks at turn end and drops by 1 at turn start;
      パラメータ上昇量減少 「20% | 1ターン」; 発動予約 (an item's pending part); 応援 (a permanent extra draw).

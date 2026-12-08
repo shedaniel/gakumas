@@ -80,3 +80,12 @@ def test_parse_schedule_keeps_the_whole_event_and_drops_the_type_word():
     ev = road.parse_schedule([top, whole])["events"]
     assert ev[1] == "集中が17以上の場合、除外にあるスキルカードを山札の一番下に移動"
     assert ev[2] == "ビジュアルターンなら、固定元気+2"
+
+
+def test_parse_schedule_keeps_an_event_on_its_own_row():
+    page1 = [el("14ターン後", 48, 314), el("ボーカル", 190, 314),
+             el("集中が12以下の場合、不調5ターン", 200, 424, 260),  # 15ターン後 (y 376) unseen on this page
+             el("16ターン後", 48, 532), el("ボーカル", 190, 532)]
+    page2 = [el("15ターン後", 48, 200), el("ボーカル", 190, 200), el("集中が12以下の場合、不調5ターン", 200, 248, 260),
+             el("16ターン後", 48, 356), el("ボーカル", 190, 356)]
+    assert road.parse_schedule([page1, page2])["events"] == {15: "集中が12以下の場合、不調5ターン"}

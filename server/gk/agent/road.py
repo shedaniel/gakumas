@@ -384,6 +384,9 @@ def parse_schedule(pages: list[list[dict]]) -> dict:
             # a row at a page's foot is cut off; the next page shows it whole, so keep the longest reading
             if _legible(text) >= max(4, _legible(out["events"].get(k, "")) + 1):
                 out["events"][k] = text
+    for k in sorted(out["events"]):  # the same event at k and k+1: the row above took it (its header unseen)
+        if out["events"].get(k + 1) == out["events"][k]:
+            del out["events"][k]
     return out
 
 
