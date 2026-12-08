@@ -289,6 +289,8 @@ STATUS_NAMES = {
     "パラメータ上昇量減少": "score_down", "パラメータ上昇量増加": "score_up",
     "スキルカード使用数追加": "plays", "好印象強化": "boost_impression", "全力値": "fullpower",
     "不調": "bad", "不安": "anxiety", "低下状態無効": "debuff_immune", "応援": "support",
+    "メタモルフォーゼ": "metamorphose", "元気増加無効": "no_genki", "気まぐれ": "whim", "スランプ": "slump",
+    "弱気": "weak", "手札減少": "hand_down",
 }
 
 
@@ -660,6 +662,20 @@ async def empty_hand(r: Run) -> bool:
     return any("手札" in norm(e["text"]) and "0枚" in norm(e["text"]) for e in got["note"])
 
 
+async def landed(r: Run, names: list[str], sig: tuple) -> bool:
+    """Whether a play went through: within ~4 s the hand or the turn differs from `sig`, a confirm popup
+    shows, or the battle has ended."""
+    end = time.time() + 4
+    while time.time() < end:
+        await asyncio.sleep(0.8)
+        hud = await read_hud(r, names)
+        if not hud["skip"]:
+            return True  # an animation, a popup or the result: something happened
+        if ([n for n, _ in hud["hand"]], hud["turns_left"] or sig[1]) != sig:
+            return True
+    return False
+
+
 async def wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty: bool = False) -> dict | None:
     """The HUD once the battle waits for a play (SKIP showing, hand read); None when the battle is over."""
     end = time.time() + timeout
@@ -784,6 +800,10 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         if not hud["turns_left"]:  # the re-read after a turn change can miss the dial too
             hud["turns_left"] = turn_seen
         m.s.turn = total - hud["turns_left"] + 1
+        if hud["type"] in pct:  # the HUD knows this turn for sure; the schedule may have missed it
+            m.s.mults[m.s.turn - 1] = pct[hud["type"]] / 100
+            if getattr(m.s, "turn_types", None) and len(m.s.turn_types) >= m.s.turn:
+                m.s.turn_types[m.s.turn - 1] = hud["type"]
         hand = hud["hand"]
         inst = m.sync_hand([n for n, _ in hand])
         m.s.turn_over, m.s.done = False, False  # the game is asking for a play
@@ -794,15 +814,21 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         desc = ", ".join(f"{'SKIP' if x == sim.REST else m.s.cards[x].name}={v:.0f}" for x, (v, _) in ranked[:4])
         await r.step(f"T{m.s.turn} hp {hud['hp']} 元気 {hud['genki']} 好印象 {m.s.impression} "
                      f"やる気 {m.s.motivation} score {hud['score']}: {desc}")
-        if a == sim.REST:
-            await r.poke(*SKIP_AT)
-            await asyncio.sleep(0.6)
-            await r.poke(*SKIP_AT)
-        else:
-            x = hand[inst.index(a)][1]
-            await r.poke(x, CARD_Y)
-            await asyncio.sleep(0.7)
-            await r.poke(x, CARD_Y)
+        sig = ([n for n, _ in hand], hud["turns_left"])
+        for attempt in range(3):  # a tap can be swallowed (an animation, the selected card lifting): check it landed
+            if a == sim.REST:
+                await r.poke(*SKIP_AT)
+                await asyncio.sleep(0.6)
+                await r.poke(*SKIP_AT)
+            else:
+                x = hand[inst.index(a)][1]
+                await r.poke(x, CARD_Y)
+                if attempt == 0:  # once to select, once to play; a retry finds it selected already (or not: then
+                    await asyncio.sleep(0.7)  # the next retry plays it)
+                    await r.poke(x, CARD_Y)
+            if await landed(r, names, sig):
+                break
+            await r.step(f"the play did not land; again ({attempt + 1})", "warn")
         before = trace_state(m.s)
         sim.apply(m.s, a, m.rng)
         trace(r, {"t": time.time(), "turn": m.s.turn, "turns_left": hud["turns_left"], "type": hud["type"],
