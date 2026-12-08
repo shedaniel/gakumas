@@ -802,6 +802,30 @@ async def follow_landed(r: Run, m: Mirror, check: tuple, hud: dict, st: dict[str
     return out
 
 
+async def master_events(r: Run, config: dict) -> dict:
+    """The stage's events from master data (gk.exam.master) when the schedule read matches one: the popup never
+    shows turn 1's or the current turn's event, and OCR can misnumber a row. The read is kept as `events_ocr`
+    and each disagreement is logged. Without master data or a match, the read stands."""
+    from gk.exam import master
+
+    road = master.load_road(r.service.cfg.data / "master" / "road.json")
+    if not road:
+        return config
+    prefer = master.idol_binding(r.service.cfg.data / "road" / "stages", norm(config.get("idol") or ""))
+    m = master.match_stage(config, road, prefer)
+    if not m:
+        await r.step("schedule: no master data match, events as read", "warn")
+        return config
+    out = master.apply_master(config, m, road)
+    now = int(config.get("from_turn") or 1)
+    gained = {t: e for t, e in m["events"].items() if t <= now and str(t) not in (config.get("events") or {})}
+    await r.step(f"schedule: master {m['key']} stage {m['stage']} (fit {m['score']}), target {out.get('target')}"
+                 + (f"; adds {json.dumps(gained, ensure_ascii=False)}" if gained else ""))
+    for n in m["notes"]:
+        await r.step(f"schedule read vs master: {n}", "warn")
+    return out
+
+
 async def play_battle(r: Run, budget: float = 2.0) -> str:
     from gk.exam.compiler import compile_stage
     from gk.exam.live import LiveFeed
@@ -853,7 +877,7 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
     await r.step(f"stage: turn {now}/{total}, pass at rank {sched['pass_rank']}, "
                  f"mults {' '.join(f'{k} {v:g}' for k, v in stg['mults'].items())}, turns {' '.join(types)}; "
                  f"events {json.dumps(events, ensure_ascii=False)}")
-    config = compile_stage({  # the text as read plus its compiled rules, which the mirror runs from
+    config = {  # the text as read; its compiled rules (below) are what the mirror runs from
         "idol": r.args.get("idol"), "stage": getattr(r, "road_stage", None), "saved": time.time(),
         "stamina": hud["hp"], "pass_rank": sched["pass_rank"], "from_turn": now,
         "mults": stg["mults"], "turns": types,
@@ -861,7 +885,8 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         "extra_draw": None,  # filled below once the status list says whether 応援 is on
         "deck": deck,  # customised cards: their effect lines with the battle's numbers
         "custom": custom_lines,
-    })
+    }
+    config = compile_stage(await master_events(r, config))
     save_stage(r, config)
     ev_rules, item_rules, cards = stage_rules(config)
     m = Mirror(deck, mults, hud["hp"] or 30, lib, cards)
