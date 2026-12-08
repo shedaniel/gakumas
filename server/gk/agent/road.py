@@ -1573,7 +1573,7 @@ async def form_deck(r: Run, offset: int = 0) -> None:
 
     v = await r.scene(on_setup, "the stage setup")
     if not (v.find("メインメモリーのおすすめ効果") or v.find("編成")):
-        if b := v.find("リセット", ("button",)):
+        if b := v.find("リセット", ("button",)) or v.find("リセット"):  # read as a button or as plain text
             await r.tap(b, "clear the memories")
             for _ in range(5):  # 「リセット確認」: a tap while it slides in is lost, so tap until it is gone
                 await asyncio.sleep(0.8)
