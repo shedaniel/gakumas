@@ -1,4 +1,4 @@
-import { Crown, Package, Play, Zap } from "lucide-react";
+import { Crown, LoaderCircle, Package, Play, Zap } from "lucide-react";
 import type { ReactNode } from "react";
 import { CardIcon } from "@/components/ExamSetup";
 import { CostPill, LimitPill, RuleBody, RuleCard, StatusChip, WithSource } from "@/components/RuleView";
@@ -14,7 +14,10 @@ import { cn } from "@/lib/utils";
  * the selected card's rule. Game-facing words are the game's; rules render through RuleView.
  */
 
-export const fmt = (v: number) => Math.round(v).toLocaleString();
+const compactNum = new Intl.NumberFormat("ja-JP", { notation: "compact", maximumFractionDigits: 1 });
+/** A score for display: grouped digits, compact (978億) from 10 digits on so a misread fits its column, — when not finite. */
+export const fmt = (v: number) =>
+  !Number.isFinite(v) ? "—" : Math.abs(v) >= 1e9 ? compactNum.format(v) : Math.round(v).toLocaleString();
 
 const TYPE_DOT: Record<string, string> = { vo: "bg-vo", da: "bg-da", vi: "bg-vi" };
 
@@ -161,14 +164,14 @@ function RangeBar({ lo, mean, hi, se, scale, on }: { lo: number; mean: number; h
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <span className="relative mt-1 block h-2 w-full" aria-label={`p10 ${fmt(lo)} – p90 ${fmt(hi)}`}>
+        <span className="relative mt-0.5 block h-1.5 w-full" aria-label={`p10 ${fmt(lo)} – p90 ${fmt(hi)}`}>
           <span className={cn("absolute inset-x-0 top-1/2 h-px -translate-y-1/2", on ? "bg-primary-foreground/25" : "bg-border")} />
           <span
-            className={cn("absolute top-1/2 h-1 -translate-y-1/2 rounded-full", on ? "bg-primary-foreground/60" : "bg-primary/35")}
+            className={cn("absolute top-1/2 h-[3px] -translate-y-1/2 rounded-full", on ? "bg-primary-foreground/60" : "bg-primary/35")}
             style={{ left: at(lo), width: `calc(${at(hi)} - ${at(lo)})` }}
           />
           <span
-            className={cn("absolute top-0 h-2 w-0.5 -translate-x-1/2 rounded-full", on ? "bg-primary-foreground" : "bg-primary")}
+            className={cn("absolute top-0 h-1.5 w-0.5 -translate-x-1/2 rounded-full", on ? "bg-primary-foreground" : "bg-primary")}
             style={{ left: at(mean) }}
           />
         </span>
@@ -195,6 +198,7 @@ export function HandList({
   onSelect,
   onPlay,
   played,
+  waiting,
 }: {
   view: ExamView;
   ranking: Ranking | null;
@@ -203,6 +207,7 @@ export function HandList({
   onSelect: (a: number | "skip") => void;
   onPlay?: (a: Action) => void;
   played?: Action | null;
+  waiting?: string;
 }) {
   const stat = new Map(ranking?.ranked.map((r, i) => [r.action, { ...r, rank: i }]));
   const best = ranking?.ranked[0]?.mean ?? null;
@@ -240,7 +245,7 @@ export function HandList({
             onDoubleClick={() => playable && !busy && onPlay?.(key)}
             className={cn(
               COLS,
-              "min-h-12 cursor-default px-2 py-1.5 select-none even:bg-stripe",
+              "min-h-12 cursor-default px-2 py-1 select-none even:bg-stripe",
               on && "!bg-primary text-primary-foreground",
               !playable && !on && "text-muted-foreground",
             )}
@@ -282,16 +287,16 @@ export function HandList({
             <span className={cn("text-xs @max-[41rem]:hidden", on && "[&_*]:!text-primary-foreground")}>
               {card?.rule ? <CostPill cost={card.rule.cost} current={Number.isFinite(Number(card.cost)) ? Number(card.cost) : null} /> : null}
             </span>
-            <span className="text-right tabular-nums">{card ? (card.playable ? `+${fmt(gain)}` : "不可") : ""}</span>
+            <span className="min-w-0 truncate text-right tabular-nums">{card ? (card.playable ? `+${fmt(gain)}` : "不可") : ""}</span>
             <span className={cn("text-xs @max-[41rem]:hidden", on && "[&_*]:!text-primary-foreground")}>
               {card?.playable && <Deltas preview={card.preview} />}
             </span>
-            <span className="text-right tabular-nums">
+            <span className="min-w-0 text-right tabular-nums">
               {r && (
-                <span className="flex flex-col leading-tight">
-                  <span className={cn(r.rank === 0 && "font-semibold")}>{fmt(r.mean)}</span>
+                <span className="flex min-w-0 flex-col leading-tight">
+                  <span className={cn("truncate", r.rank === 0 && "font-semibold")}>{fmt(r.mean)}</span>
                   {best != null && r.rank > 0 && (
-                    <span className={cn("text-[11px]", on ? "text-primary-foreground/80" : "text-destructive")}>{fmt(r.mean - best)}</span>
+                    <span className={cn("truncate text-[11px]", on ? "text-primary-foreground/80" : "text-destructive")}>{fmt(r.mean - best)}</span>
                   )}
                   {scale && r.p10 != null && r.p90 != null && (
                     <RangeBar lo={r.p10} mean={r.mean} hi={r.p90} se={r.se} scale={scale} on={on} />
@@ -319,9 +324,16 @@ export function HandList({
           </div>
         );
       })}
+      {!ranking && waiting && (
+        <div className="flex h-6 items-center gap-1.5 border-t px-2 text-[11px] text-muted-foreground" role="status">
+          <LoaderCircle className="size-3 animate-spin motion-reduce:animate-none" />
+          {waiting}
+        </div>
+      )}
       {ranking && (
         <div className="flex h-6 items-center border-t px-2 text-[11px] text-muted-foreground tabular-nums">
-          {ranking.ranked.reduce((a, r) => a + r.rollouts, 0).toLocaleString()} rollouts · {ranking.took.toFixed(2)} s
+          {ranking.ranked.reduce((a, r) => a + (Number.isFinite(r.rollouts) ? r.rollouts : 0), 0).toLocaleString()} rollouts
+          {ranking.took > 0 && ` · ${ranking.took.toFixed(2)} s`}
           {ranking.precomputed && (
             <Tooltip>
               <TooltipTrigger asChild>

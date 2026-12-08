@@ -169,6 +169,9 @@ export function BattleBoard({
   onStage,
   played,
   timeline = false,
+  predicted,
+  waiting,
+  yFloor,
 }: {
   view: ExamView;
   ranking: Ranking | null;
@@ -179,13 +182,18 @@ export function BattleBoard({
   onStage?: (p: StagePatch) => void;
   played?: Action | null;
   timeline?: boolean;
+  /** 予測 in the status strip when it is not the ranking's best (undefined: the best). */
+  predicted?: { mean: number; p10?: number | null; p90?: number | null } | null;
+  /** The hand's footer while no ranking applies to it (a live battle between decisions). */
+  waiting?: string;
+  yFloor?: number;
 }) {
-  const best = ranking?.ranked[0] ?? null;
+  const best = predicted === undefined ? (ranking?.ranked[0] ?? null) : predicted;
   const card = view.hand.find((c) => c.inst === selected);
   return (
     <div className="flex flex-col gap-4 p-3 sm:p-4">
       <TurnTrack view={view} busy={busy} onStage={onStage} />
-      {(timeline || view.projection || view.timeline.some((p) => p.pred)) && <ScoreTimeline view={view} />}
+      {(timeline || view.projection || view.timeline.some((p) => p.pred)) && <ScoreTimeline view={view} yFloor={yFloor} />}
       <div className="flex flex-col gap-2 border-y py-3">
         <StatusStrip view={view} predicted={best} />
         <StatusTags statuses={view.statuses} />
@@ -197,7 +205,7 @@ export function BattleBoard({
         </div>
       ) : (
         <>
-          <HandList view={view} ranking={ranking} selected={selected} busy={busy} onSelect={onSelect} onPlay={onPlay} played={played} />
+          <HandList view={view} ranking={ranking} selected={selected} busy={busy} onSelect={onSelect} onPlay={onPlay} played={played} waiting={waiting} />
           {card && <CardPreview card={card} />}
         </>
       )}

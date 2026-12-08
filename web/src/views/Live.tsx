@@ -217,7 +217,7 @@ export function LivePage({ gw }: ViewProps) {
                   aria-label="Overlay"
                   className="h-7 gap-1.5 px-2 text-[13px]"
                 >
-                  <ScanSearch data-icon="inline-start" /> Overlay
+                  <ScanSearch data-icon="inline-start" /> <span className="max-sm:sr-only">Overlay</span>
                 </Toggle>
               </TooltipTrigger>
               <TooltipContent>Boxes over the game for what perception sees</TooltipContent>

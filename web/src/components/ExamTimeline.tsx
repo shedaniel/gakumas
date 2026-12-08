@@ -5,7 +5,7 @@ import { TURN_SHORT } from "@/lib/rules";
 import { useStored } from "@/lib/storage";
 
 const H = 140;
-const PAD = { top: 8, right: 8, bottom: 16, left: 34 };
+const PAD = { top: 8, right: 8, bottom: 16 };
 /** A turn type's token colour; "?" and anything else is muted. */
 const typeFill = (t: string) => (t === "vo" || t === "da" || t === "vi" ? `var(--${t})` : "var(--muted-foreground)");
 const compact = new Intl.NumberFormat("ja-JP", { notation: "compact", maximumFractionDigits: 1 });
@@ -64,10 +64,10 @@ function Row({ k, children }: { k: string; children: ReactNode }) {
  * toggled from its legend entry (kept per browser). It is a calibration check: it rises over a battle because the
  * rollouts play weaker than the search. Each turn's type runs along the bottom; hover or tap for numbers.
  */
-export function ScoreTimeline({ view }: { view: ExamView }) {
+export function ScoreTimeline({ view, yFloor = 0 }: { view: ExamView; yFloor?: number }) {
   const box = useRef<HTMLDivElement>(null);
   const [w, setW] = useState(0);
-  const [hover, setHover] = useState<Hit | null>(null);
+  const [hoverX, setHoverX] = useState<number | null>(null);
   const [calib, setCalib] = useStored("exam.chart.calib", true);
   useLayoutEffect(() => {
     const el = box.current;
@@ -90,13 +90,20 @@ export function ScoreTimeline({ view }: { view: ExamView }) {
     : [];
   const final = proj?.turns[proj.turns.length - 1] ?? null;
   const latest = [...pts].reverse().find((p) => p.pred)?.pred ?? null;
-  const top = Math.max(1, ...pts.map((p) => Math.max(p.score, calib ? (p.pred?.p90 ?? 0) : 0)), ...fan.map((f) => f.p90));
+  const top = Math.max(
+    1,
+    Number.isFinite(yFloor) ? yFloor : 0,
+    ...pts.map((p) => Math.max(p.score, calib ? (p.pred?.p90 ?? 0) : 0)),
+    ...fan.map((f) => f.p90),
+  );
   const step = niceStep(top * 1.04);
   const yMax = Math.ceil((top * 1.04) / step) * step;
   const turns = Math.max(1, view.max_turns);
-  const pw = Math.max(1, w - PAD.left - PAD.right);
+  const ticks = Array.from({ length: Math.round(yMax / step) + 1 }, (_, i) => i * step);
+  const left = Math.max(34, 10 + 7 * Math.max(...ticks.map((t) => compact.format(t).length)));
+  const pw = Math.max(1, w - left - PAD.right);
   const ph = H - PAD.top - PAD.bottom;
-  const X = (x: number) => PAD.left + (x / turns) * pw;
+  const X = (x: number) => left + (x / turns) * pw;
   const Y = (y: number) => PAD.top + ph - (y / yMax) * ph;
   const path = <T extends { x: number }>(ps: T[], f: (p: T) => number) =>
     ps.map((p, i) => `${i ? "L" : "M"}${X(p.x).toFixed(1)},${Y(f(p)).toFixed(1)}`).join("");
@@ -109,15 +116,14 @@ export function ScoreTimeline({ view }: { view: ExamView }) {
     if (i > 0 && pts[i - 1].pred && runs.length) runs[runs.length - 1].push(p);
     else runs.push([p]);
   });
-  const ticks = Array.from({ length: Math.round(yMax / step) + 1 }, (_, i) => i * step);
 
   const onMove = (e: React.PointerEvent<SVGSVGElement>) => {
     const r = e.currentTarget.getBoundingClientRect();
-    const x = ((e.clientX - r.left - PAD.left) / pw) * turns;
-    const hits: Hit[] = [...pts.map((p) => ({ kind: "past", p }) as Hit), ...fan.slice(1).map((f) => ({ kind: "future", f }) as Hit)];
-    const at = (h: Hit) => (h.kind === "past" ? h.p.x : h.f.x);
-    setHover(hits.reduce<Hit | null>((b, h) => (!b || Math.abs(at(h) - x) < Math.abs(at(b) - x) ? h : b), null));
+    setHoverX(((e.clientX - r.left - left) / pw) * turns);
   };
+  const hits: Hit[] = [...pts.map((p) => ({ kind: "past", p }) as Hit), ...fan.slice(1).map((f) => ({ kind: "future", f }) as Hit)];
+  const at = (h: Hit) => (h.kind === "past" ? h.p.x : h.f.x);
+  const hover = hoverX == null ? null : hits.reduce<Hit | null>((b, h) => (!b || Math.abs(at(h) - hoverX) < Math.abs(at(b) - hoverX) ? h : b), null);
   const hx = hover ? X(hover.kind === "past" ? hover.p.x : hover.f.x) : 0;
 
   return (
@@ -174,12 +180,12 @@ export function ScoreTimeline({ view }: { view: ExamView }) {
             aria-label="スコアと予測"
             onPointerMove={onMove}
             onPointerDown={onMove}
-            onPointerLeave={() => setHover(null)}
+            onPointerLeave={() => setHoverX(null)}
           >
             {ticks.map((t) => (
               <g key={t}>
-                <line x1={PAD.left} x2={w - PAD.right} y1={Y(t)} y2={Y(t)} stroke="var(--border)" strokeWidth="1" />
-                <text x={PAD.left - 6} y={Y(t)} dy="0.32em" textAnchor="end" className="fill-muted-foreground text-[10px] tabular-nums">
+                <line x1={left} x2={w - PAD.right} y1={Y(t)} y2={Y(t)} stroke="var(--border)" strokeWidth="1" />
+                <text x={left - 6} y={Y(t)} dy="0.32em" textAnchor="end" className="fill-muted-foreground text-[10px] tabular-nums">
                   {compact.format(t)}
                 </text>
               </g>
