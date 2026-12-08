@@ -1,21 +1,24 @@
 """Exam emulator: a stage config → a playable `Session` with undo, previews and a JSON view.
 
-    s = Session(config, seed=1)     # config as written by the road agent (data/road/stages/<key>.json)
+    s = Session(config, seed=1)     # a compiled stage config (data/road/stages/<key>.json, or
+                                    # gk.exam.compiler.ensure_compiled(config) for a hand-built one)
     s.play(inst) / s.play("skip")   # end_turn runs by itself once the turn is over
     s.undo(); s.set_hand(["名前", …]); s.recommend(1.0); s.autoplay(1.0)
     s.view()                        # the dict the gateway serves (docs/architecture.md, Exam emulator)
 
-The emulator always starts at turn 1, even when the config was read mid-battle (`from_turn` > 1).
+The emulator always starts at turn 1, even when the config was read mid-battle (`from_turn` > 1). It runs
+from rules only: cards from the rule DB (gk.exam.rulelang), events, P items and customised cards from the
+config's `rules` section. No text is parsed here.
 """
 from __future__ import annotations
 
 import random
 import secrets
 import time
-from functools import lru_cache
 from pathlib import Path
 
-from .effects import Card, Unknown, _walk, load_entries, parse_card, parse_stage_text, zukan_path
+from .effects import Card
+from .rulelang import RuleError, card_db, is_compiled, load_cards, render_card, rules_of, stage_rules
 from .search import evaluate
 from .sim import HAND_MAX, REST, State, add_stage, apply, begin, end_turn, new_state, playable, stamina_cost
 
@@ -36,21 +39,9 @@ class ConfigError(ValueError):
     pass
 
 
-@lru_cache(maxsize=2)
-def _catalogue(path: str, mtime: float) -> tuple[dict[str, Card], dict[str, dict]]:
-    lib: dict[str, Card] = {}
-    entries: dict[str, dict] = {}
-    for e in load_entries(path):
-        if e["name"] not in entries:
-            entries[e["name"]] = e
-            lib[e["name"]] = parse_card(e)
-    return lib, entries
-
-
 def catalogue() -> tuple[dict[str, Card], dict[str, dict]]:
-    """(name → Card, name → P図鑑 entry), re-read when zukan.json changes."""
-    p = zukan_path()
-    return _catalogue(str(p), p.stat().st_mtime)
+    """(name → Card, name → card rule entry) from the rule DB, re-read when its files change."""
+    return load_cards(), card_db()
 
 
 def icon_url(entry: dict | None) -> str | None:
@@ -58,36 +49,45 @@ def icon_url(entry: dict | None) -> str | None:
 
 
 def card_list() -> list[dict]:
-    """Every catalogue card for a deck builder."""
-    lib, entries = catalogue()
+    """Every catalogue card for a deck builder, with its rules next to its source text."""
+    lib, db = catalogue()
     out = []
-    for name, e in entries.items():
+    for name, e in db.items():
         c = lib[name]
-        cost = (e.get("card") or {}).get("cost") or {"kind": "stamina", "value": 0}
+        cost = e.get("cost") or {}
+        res = cost.get("resources") or {}
         out.append({
             "name": name, "plan": c.plan, "type": c.card_type, "rarity": c.rarity, "upgraded": c.upgraded,
-            "cost": cost.get("value") or 0, "cost_kind": cost.get("kind"), "icon": icon_url(e),
-            "effects": list(e.get("effects", [])), "parsed": c.parsed,
+            "cost": next(iter(res.values())) if res and not c.cost else c.cost,
+            "cost_kind": "resource" if res and not c.cost else "stamina_direct" if c.direct else "stamina",
+            "icon": icon_url(e), "effects": list(e.get("source_text") or []), "parsed": c.parsed,
+            "status": e.get("status", "ok"), "rules": e.get("rules", []), "use_if": e.get("use_if", []),
+            "rule_text": e.get("rule_text", ""),
         })
     return out
 
 
+def card_rules(c: Card) -> dict:
+    """{rules, rule_text} of a card (its effects as JSON rules and their readable rendering)."""
+    return {"rules": rules_of(c.effects), "rule_text": render_card(c)}
+
+
 def _cards(config: dict) -> tuple[list[Card], dict[str, Card]]:
-    lib, entries = catalogue()
-    custom = config.get("custom") or {}
-    made: dict[str, Card] = {}
+    lib, _ = catalogue()
+    try:
+        _, _, custom = stage_rules(config)
+    except RuleError as e:
+        raise ConfigError(str(e)) from None
     deck = []
     missing = []
     for name in config["deck"]:
-        if name not in made:
-            e = entries.get(name)
-            if e is None:
-                missing.append(name)
-                continue
-            made[name] = parse_card({**e, "effects": list(custom[name])}) if name in custom else lib[name]
-        deck.append(made[name])
+        c = custom.get(name) or lib.get(name)
+        if c is None:
+            missing.append(name)
+            continue
+        deck.append(c)
     if missing:
-        raise ConfigError("not in the P図鑑 catalogue: " + ", ".join(dict.fromkeys(missing)))
+        raise ConfigError("not in the card rule DB: " + ", ".join(dict.fromkeys(missing)))
     return deck, lib
 
 
@@ -106,15 +106,17 @@ def build(config: dict, seed: int | None = None) -> tuple[State, random.Random]:
     """A fresh battle at turn 1 from a stage config."""
     if not isinstance(config.get("deck"), list) or not config["deck"]:
         raise ConfigError("deck: a non-empty list of card names")
+    if not is_compiled(config):
+        raise ConfigError("the config has no up-to-date `rules` section: compile it (gk.exam.compiler.ensure_compiled)")
     deck, lib = _cards(config)
     mults, types = _turns(config)
     rng = random.Random(seed)
     s = new_state(deck, mults, int(config.get("stamina") or 30), rng, lib=lib, start=False)
     try:
-        events = {int(k): v for k, v in (config.get("events") or {}).items()}
-    except ValueError:
-        raise ConfigError("events: keys must be turn numbers") from None
-    add_stage(s, events=events, items=list(config.get("items") or []), turn_types=types,
+        events, items, _ = stage_rules(config)
+    except RuleError as e:
+        raise ConfigError(str(e)) from None
+    add_stage(s, events=events, items=items, turn_types=types,
               extra_draw=int(config.get("extra_draw") or 0), now=0)
     begin(s, rng)
     return s, rng
@@ -185,6 +187,7 @@ def preview(s: State, inst: int) -> dict:
 
 
 def unparsed(s: State, config: dict) -> list[str]:
+    """Card lines and event / P item text the compiler could not read (kept as `unknown` rules)."""
     out = []
     seen = set()
     for c in s.cards:
@@ -192,14 +195,7 @@ def unparsed(s: State, config: dict) -> list[str]:
             if (c.name, line) not in seen:
                 seen.add((c.name, line))
                 out.append(f"{c.name}: {line}")
-    for t, text in sorted((config.get("events") or {}).items(), key=lambda kv: int(kv[0])):
-        for e in _walk(parse_stage_text(text)):
-            if isinstance(e, Unknown):
-                out.append(f"イベント T{t}: {e.text}")
-    for text in config.get("items") or []:
-        for e in _walk(parse_stage_text(text)):
-            if isinstance(e, Unknown):
-                out.append(f"Pアイテム: {e.text}")
+    out += [p for p in (config.get("rules") or {}).get("partial", []) if "(custom)" not in p]
     return out
 
 
@@ -214,6 +210,7 @@ class Session:
         self._log_start()
         self._unparsed = unparsed(self.state, config)
         _, self._entries = catalogue()
+        self._rules: dict[int, dict] = {}
 
     # ── log ──
 
@@ -334,12 +331,16 @@ class Session:
             c = s.cards[i]
             ok = not s.done and not s.turn_over and playable(s, i)
             e = self._entries.get(c.name)
+            if id(c) not in self._rules:
+                self._rules[id(c)] = card_rules(c)
             hand.append({
                 "inst": i, "name": c.name, "playable": ok, "cost": stamina_cost(s, i),
                 "preview": preview(s, i) if ok else None, "icon": icon_url(e),
-                "effects": list(c.lines) if c.lines else list((e or {}).get("effects", [])),
+                "effects": list(c.lines) if c.lines else list((e or {}).get("source_text", [])),
+                **self._rules[id(c)],
             })
         ev = self.config.get("events") or {}
+        ev_rules = self.config["rules"]
         cur = s.turn_types[s.turn - 1] if not s.done and s.turn - 1 < len(s.turn_types) else ""
         return {
             "id": self.id, "seed": self.seed, "turn": min(s.turn, s.max_turns), "max_turns": s.max_turns,
@@ -349,7 +350,9 @@ class Session:
                       for i, m in enumerate(s.mults)],
             "current_type": cur, "statuses": statuses(s), "hand": hand,
             "deck": names(s.deck), "discard": names(s.discard), "removed": names(s.removed), "held": names(s.held),
-            "events_ahead": [{"turn": int(t), "text": ev[t]} for t in sorted(ev, key=int) if int(t) > s.turn],
+            "events_ahead": [{"turn": int(t), "text": ev[t], "rules": ev_rules["events"].get(str(t), []),
+                              "rule_text": ev_rules["event_text"].get(str(t), "")}
+                             for t in sorted(ev, key=int) if int(t) > s.turn],
             "log": self.log, "pass_rank": self.config.get("pass_rank"), "unparsed": self._unparsed,
             "can_undo": bool(self.history),
         }

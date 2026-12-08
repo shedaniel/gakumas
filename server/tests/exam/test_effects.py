@@ -55,16 +55,16 @@ ZUKAN = zukan_path()
 
 @pytest.mark.skipif(not ZUKAN.exists(), reason="no P図鑑 catalogue (data/zukan/zukan.json; set GK_DATA)")
 def test_parse_whole_catalogue():
+    from gk.exam.compiler import parse_catalogue
     entries = load_entries()
-    cards = load_cards()
+    cards = parse_catalogue()
     assert len(entries) >= 900 and len(cards) >= 900
     for plan in ("センス", "ロジック"):
         sel = [c for c in cards.values() if c.plan == plan]
         assert sum(c.parsed for c in sel) / len(sel) >= 0.95, plan
 
 
-@pytest.mark.skipif(not ZUKAN.exists(), reason="no P図鑑 catalogue")
-def test_every_card_simulates():
+def test_every_card_simulates():   # from the rule DB (rules/cards.json), so no scrape needed
     from gk.exam.sim import legal_actions, new_state, step
     lib = load_cards()
     rng = random.Random(0)

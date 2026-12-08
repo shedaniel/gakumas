@@ -7,7 +7,8 @@ from gk.exam.effects import (
     parse_stage_text,
 )
 from gk.exam.search import evaluate
-from gk.exam.sim import add_stage, apply, begin, end_turn, new_state, REST
+from gk.exam import sim
+from gk.exam.sim import apply, begin, end_turn, new_state, REST
 
 
 def mk(name, lines, cost=0, card_type="active"):
@@ -15,6 +16,12 @@ def mk(name, lines, cost=0, card_type="active"):
         "name": name, "effects": list(lines), "tags": [], "type": "センス", "upgraded": False,
         "card": {"card_type": card_type, "cost": {"kind": "stamina", "value": cost}, "rarity": "R"},
     })
+
+
+def add_stage(s, events=None, items=(), *args, **kw):
+    """These tests write stage text: compile it (as compile_stage does) and load the effects."""
+    sim.add_stage(s, {t: parse_stage_text(x) for t, x in (events or {}).items()},
+                  [parse_stage_text(x) for x in items], *args, **kw)
 
 
 FILLER = mk("filler", ["パラメータ+1"])

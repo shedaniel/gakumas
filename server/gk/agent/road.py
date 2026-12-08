@@ -690,7 +690,8 @@ async def wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty:
 
 
 async def play_battle(r: Run, budget: float = 2.0) -> str:
-    from gk.exam.effects import parse_card
+    from gk.exam.compiler import compile_stage
+    from gk.exam.rulelang import stage_rules
 
     lib = load_cards()
     catalogue = sorted(lib)
@@ -701,14 +702,14 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
     piles = await read_piles(r, catalogue, item_names)
     deck = [n for p in ("手札", "山札", "捨札", "除外") for n in piles[p]]
     want = sum(piles["counts"].values()) if piles["counts"] else None
-    cards, custom = {}, []
+    custom_lines, custom = {}, []
     by_name = {e["name"]: e for e in zukan["kinds"]["card"]}
     for n in set(deck):
         if n in by_name:
             e = customised(by_name[n], piles["texts"].get(n, ""))
             if e is not by_name[n]:
                 custom.append(f"{n}: {' / '.join(e['effects'])}")
-                cards[n] = parse_card(e)
+                custom_lines[n] = e["effects"]
     await r.step(f"deck {len(deck)}/{want}: {', '.join(deck)}")
     if custom:
         await r.step("customised: " + "; ".join(custom))
@@ -736,19 +737,21 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
     await r.step(f"stage: turn {now}/{total}, pass at rank {sched['pass_rank']}, "
                  f"turns {' '.join(f'{t}{m:.1f}' for t, m in zip(types, mults))}; "
                  f"events {json.dumps(events, ensure_ascii=False)}")
-    save_stage(r, {
+    config = compile_stage({  # the text as read plus its compiled rules, which the mirror runs from
         "idol": r.args.get("idol"), "stage": getattr(r, "road_stage", None), "saved": time.time(),
         "stamina": hud["hp"], "pass_rank": sched["pass_rank"], "from_turn": now,
         "turns": [{"type": t, "mult": round(x, 4)} for t, x in zip(types, mults)],
         "events": {str(k): v for k, v in events.items()}, "items": list(items.values()),
         "extra_draw": None,  # filled below once the status list says whether 応援 is on
         "deck": deck,  # customised cards: their effect lines with the battle's numbers
-        "custom": {n: customised(by_name[n], piles["texts"].get(n, ""))["effects"] for n in cards},
+        "custom": custom_lines,
     })
+    save_stage(r, config)
+    ev_rules, item_rules, cards = stage_rules(config)
     m = Mirror(deck, mults, hud["hp"] or 30, lib, cards)
     m.s.turn = now
     st = await read_statuses(r)
-    sim.add_stage(m.s, events, list(items.values()), types, extra_draw=1 if st and "応援" in st else 0, now=now)
+    sim.add_stage(m.s, ev_rules, item_rules, types, extra_draw=1 if st and "応援" in st else 0, now=now)
     save_stage(r, {"extra_draw": 1 if st and "応援" in st else 0})
     m.sync_status(st, hud["hp"], hud["genki"])
     turn_seen = hud["turns_left"]

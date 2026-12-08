@@ -1,9 +1,10 @@
-"""Exam emulator (gk.exam.stage) and its gateway routes, on a small fake P図鑑 catalogue."""
+"""Exam emulator (gk.exam.stage) and its gateway routes, on a small fake P図鑑 catalogue compiled to rules."""
 import json
 
 import pytest
 
 from gk.exam import stage
+from gk.exam.compiler import compile_catalogue, ensure_compiled, write_json
 
 
 def entry(i, name, lines, cost=2, card_type="active"):
@@ -32,35 +33,41 @@ CONFIG = {
 
 @pytest.fixture(autouse=True)
 def zukan(tmp_path, monkeypatch):
-    f = tmp_path / "zukan.json"
-    f.write_text(json.dumps({"kinds": {"card": CARDS}}, ensure_ascii=False))
-    monkeypatch.setenv("GK_ZUKAN", str(f))
+    cards, items = compile_catalogue({"kinds": {"card": CARDS}})
+    write_json(tmp_path / "rules" / "cards.json", cards)
+    monkeypatch.setenv("GK_RULES", str(tmp_path / "rules"))
     stages = tmp_path / "stages"
     stages.mkdir()
-    (stages / "テスト-1.json").write_text(json.dumps(CONFIG, ensure_ascii=False))
+    (stages / "テスト-1.json").write_text(json.dumps(CONFIG, ensure_ascii=False))   # text only: the gateway compiles
     monkeypatch.setattr(stage, "stages_dir", lambda: stages)
-    return f
+
+
+def cfg(**kw):
+    return ensure_compiled({**CONFIG, **kw})
 
 
 def test_build_and_view():
-    s = stage.Session(CONFIG, seed=1)
+    s = stage.Session(cfg(), seed=1)
     v = s.view()
     assert v["turn"] == 1 and v["max_turns"] == 3 and v["current_type"] == "vi" and v["stamina"] == 30
     assert len(v["hand"]) == 3 and len(v["deck"]) == 5
-    assert v["events_ahead"] == [{"turn": 2, "text": CONFIG["events"]["2"]}]
+    assert v["events_ahead"] == [{"turn": 2, "text": CONFIG["events"]["2"], "rule_text": "if impression>=3: gain impression +5",
+                                   "rules": [{"do": "if", "cond": {"test": "res", "res": "impression", "value": 3},
+                                              "then": [{"do": "gain", "res": "impression", "amount": 5}]}]}]
     big = [c for c in s.state.cards if c.name == "big"][0]
     assert big.lines == ("パラメータ+60",)                 # custom lines replace the P図鑑 text
     h = v["hand"][0]
     assert h["icon"].startswith("/zukan/icons/card/") and h["preview"] is not None
+    assert h["rules"] and h["rule_text"].startswith("cost ")       # the logic next to the source text
 
 
 def test_unknown_card_is_a_config_error():
     with pytest.raises(stage.ConfigError):
-        stage.Session({**CONFIG, "deck": ["nope"]})
+        stage.Session(cfg(deck=["nope"]))
 
 
 def test_play_logs_and_undo():
-    s = stage.Session(CONFIG, seed=1)
+    s = stage.Session(cfg(), seed=1)
     s.set_hand(["hit", "imp", "genki"])
     hit = next(c for c in s.view()["hand"] if c["name"] == "hit")
     assert hit["preview"]["score_gain"] == 20                 # 10 × 2.0
@@ -78,7 +85,7 @@ def test_play_logs_and_undo():
 
 
 def test_event_fires_and_illegal_play():
-    s = stage.Session(CONFIG, seed=2)
+    s = stage.Session(cfg(), seed=2)
     s.set_hand(["imp"])
     s.play(s.state.hand[0])
     assert s.state.impression == 3 + 5                       # −1 at turn 2's start, then the event
@@ -90,7 +97,7 @@ def test_event_fires_and_illegal_play():
 
 
 def test_hand_override_errors():
-    s = stage.Session(CONFIG, seed=1)
+    s = stage.Session(cfg(), seed=1)
     with pytest.raises(ValueError):
         s.set_hand(["hit", "hit", "hit"])                    # only two in the deck
     s.set_hand(["big", "hit+"])
@@ -99,7 +106,7 @@ def test_hand_override_errors():
 
 
 def test_recommend_and_autoplay():
-    s = stage.Session(CONFIG, seed=3)
+    s = stage.Session(cfg(), seed=3)
     r = s.recommend(0.2)
     assert r["ranked"] and r["ranked"][-1]["mean"] <= r["ranked"][0]["mean"]
     assert {"action", "name", "mean", "rollouts"} <= r["ranked"][0].keys()

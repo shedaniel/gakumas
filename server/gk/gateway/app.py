@@ -24,6 +24,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from gk.config import CONFIG
 from gk.exam import stage as exam
+from gk.exam.compiler import ensure_compiled
 from gk.proto import BUS_STREAM, FLAG_KEY, KIND_JPEG, MEDIA_HEADER, SNAPSHOT_STREAM, envelope, unpack_media_header
 
 log = logging.getLogger("gk.gateway")
@@ -417,7 +418,7 @@ async def exam_cards(_req: Request):
     try:
         return JSONResponse(await asyncio.to_thread(exam.card_list))
     except FileNotFoundError:
-        return PlainTextResponse("no P図鑑 scrape yet", status_code=404)
+        return PlainTextResponse("no card rule DB (tools/exam/compile_rules.py)", status_code=404)
 
 
 async def exam_stages(_req: Request):
@@ -449,9 +450,10 @@ async def exam_new(request: Request):
     if seed is not None and not isinstance(seed, int):
         return _bad("seed: an integer")
     try:
+        config = await asyncio.to_thread(ensure_compiled, config)  # a hand-built or stale config
         s = await asyncio.to_thread(exam.Session, config, seed)
     except FileNotFoundError:
-        return _bad("no P図鑑 catalogue", 404)
+        return _bad("no card rule DB", 404)
     except (ValueError, TypeError, KeyError) as e:
         return _bad(f"bad config: {e}")
     EXAM_SESSIONS[s.id] = (asyncio.Lock(), s)

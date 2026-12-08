@@ -31,7 +31,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "server"))
 
 from gk.exam import sim  # noqa: E402
-from gk.exam.effects import Unknown, _walk, parse_stage_text  # noqa: E402
+from gk.exam.compiler import ensure_compiled  # noqa: E402
+from gk.exam.rulelang import stage_rules  # noqa: E402
 from gk.exam.stage import TYPES, _cards  # noqa: E402
 
 # status list name → (engine attribute or buff key, which number to compare); only the statuses the road
@@ -106,8 +107,8 @@ class Mirror:
         self.s = s = sim.new_state(deck, mults, int(config.get("stamina") or 30), self.rng, lib=lib, start=False)
         s.deck, s.hand = list(range(len(deck))), []
         s.turn = first_turn
-        events = {int(k): v for k, v in (config.get("events") or {}).items()}
-        sim.add_stage(s, events, list(config.get("items") or []), types,
+        events, items, _ = stage_rules(config)
+        sim.add_stage(s, events, items, types,
                       extra_draw=int(config.get("extra_draw") or 0), now=first_turn)
 
     def observe_turn(self, row: dict) -> None:
@@ -261,14 +262,12 @@ def replay(path: Path, stages: Path, rep: Report) -> None:
     if not cfg_path.exists():
         rep.notes.append(f"{path.name}: no stage config {cfg_path.name}")
         return
-    config = json.loads(cfg_path.read_text())
+    config = ensure_compiled(json.loads(cfg_path.read_text()))
     clean(rows, max(int(config.get("stamina") or 30), max((r["hud"].get("hp") or 0 for r in rows[:1]), default=0)))
     m = Mirror(config, rows[0]["turn"])
     s = m.s
-    for text in list(config.get("items") or []) + list((config.get("events") or {}).values()):
-        for e in _walk(parse_stage_text(text)):
-            if isinstance(e, Unknown):
-                rep.unparsed[f"item/event: {e.text}"] += 1
+    for part in config["rules"]["partial"]:
+        rep.unparsed[f"item/event: {part}"] += 1
     pending = None   # (base hud, card, turn) of the play that ended the last turn
     for i, row in enumerate(rows):
         nxt = rows[i + 1] if i + 1 < len(rows) else None

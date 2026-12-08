@@ -3,7 +3,8 @@
 
     server/.venv/bin/python tools/exam/coverage.py [--zukan data/zukan/zukan.json] [--top 40] [--plan センス]
 
-Prints % of lines and cards fully parsed (overall and per plan) and the most common unparsed fragments
+Measures the parser itself (straight from zukan.json, before overrides; tools/exam/compile_rules.py reports
+the rule DB's ok / partial / override counts). Prints % of lines and cards fully parsed (overall and per plan) and the most common unparsed fragments
 (digits shown as N). GK_ZUKAN or GK_DATA pick the catalogue when --zukan is not given.
 """
 import argparse
@@ -14,7 +15,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "server"))
 
-from gk.exam.effects import load_cards, load_entries, parse_line, Unknown, _walk  # noqa: E402
+from gk.exam.compiler import parse_catalogue  # noqa: E402
+from gk.exam.effects import load_entries, parse_line, Unknown, _walk  # noqa: E402
 
 
 def main() -> None:
@@ -25,7 +27,7 @@ def main() -> None:
     ap.add_argument("--cards", action="store_true", help="list unparsed cards")
     a = ap.parse_args()
     entries = load_entries(a.zukan)
-    cards = load_cards(a.zukan)
+    cards = parse_catalogue(a.zukan)
     lines = ok_lines = 0
     for e in entries:
         for ln in e["effects"]:

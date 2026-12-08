@@ -20,8 +20,9 @@ import random
 from .effects import (
     Buff, Card, CardMod, Cond, Consume, Convert, Delayed, Draw, ExtraPlay, ExtraTurn, Gain,
     Growth, Heal, If, LoseStamina, MulRes, NextCost, RepeatNext, ResCost, Score, ScorePct, SetRes, Stance,
-    StageStart, Trigger, Zone, parse_stage_text,
+    StageStart, Trigger, Zone,
 )
+from .rulelang import effects_of
 
 REST = -1
 HAND_MAX = 5
@@ -826,26 +827,33 @@ def begin(s: State, rng: random.Random) -> None:
 
 # ───────────────────────────── stage ─────────────────────────────
 
-def add_stage(s: State, events: dict[int, str] | None = None, items: list | tuple = (),
+def add_stage(s: State, events: dict | None = None, items: list | tuple = (),
               turn_types: list[str] | None = None, *, extra_draw: int = 0, now: int = 0) -> None:
-    """Put a stage's schedule into the state.
+    """Put a stage's schedule into the state. Everything comes in as compiled rules (effects, or their JSON
+    rules), never text: `gk.exam.rulelang.stage_rules(config)` reads them from a compiled stage config, and
+    `gk.exam.compiler.compile_stage` / `compile_text` make them.
 
-    events: absolute turn → event text, run at that turn's start (after 好印象's decrement, before the
-    draw); its conditions are checked then, and an `以降、…` event installs a trigger from then on.
-    items: P item descriptions (`parse_stage_text`: a string, or the item's lines). Event-led items are
-    triggers from the stage start; `試験・ステージ開始時、…` runs at turn 1's start and each `Nターン後、`
-    part at turn 1+N. turn_types: 'vo'/'da'/'vi' per turn (ダンスターンなら). extra_draw: a permanent
-    応援 drawing that many more cards each turn start.
+    events: absolute turn → that event's effects, run at that turn's start (after 好印象's decrement, before
+    the draw); its conditions are checked then, and an `以降、…` event installs a trigger from then on.
+    items: each P item's effects. Event-led items are triggers from the stage start; `試験・ステージ開始時、…`
+    (StageStart) runs at turn 1's start and each `Nターン後、` part at turn 1+N. turn_types: 'vo'/'da'/'vi'
+    per turn (ダンスターンなら). extra_draw: a permanent 応援 drawing that many more cards each turn start.
     now: the last turn whose start has already happened (0: none, so build the state with start=False and
     call `begin` after this). Anything scheduled at or before `now` is dropped as already applied, except
     triggers, which are installed as of their turn."""
     if turn_types is not None:
         s.turn_types = list(turn_types)
     s.extra_draw += extra_draw
-    for t, text in sorted((events or {}).items()):
-        _schedule(s, parse_stage_text(text), t, now)
-    for text in items:
-        _schedule(s, parse_stage_text(text), 1, now)
+    for t, eff in sorted((events or {}).items()):
+        _schedule(s, _compiled(eff), int(t), now)
+    for eff in items:
+        _schedule(s, _compiled(eff), 1, now)
+
+
+def _compiled(eff) -> tuple:
+    if isinstance(eff, str) or any(isinstance(x, str) for x in eff):
+        raise TypeError("add_stage takes compiled effects, not text (gk.exam.compiler.compile_text)")
+    return tuple(effects_of([x])[0] if isinstance(x, dict) else x for x in eff)
 
 
 def _schedule(s: State, effects, at: int, now: int) -> None:

@@ -16,7 +16,6 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field, replace
-from functools import lru_cache
 from pathlib import Path
 
 RES = {
@@ -941,14 +940,11 @@ def zukan_path() -> Path:
     return DEFAULT_ZUKAN
 
 
-@lru_cache(maxsize=4)
-def load_cards(path: str | Path | None = None) -> dict[str, Card]:
-    """name → Card for every P図鑑 skill card. A later duplicate name keeps the first entry."""
-    d = json.loads(Path(path or zukan_path()).read_text())
-    out: dict[str, Card] = {}
-    for e in d["kinds"]["card"]:
-        out.setdefault(e["name"], parse_card(e))
-    return out
+def load_cards(rules: str | Path | None = None) -> dict[str, Card]:
+    """name → Card from the compiled rule DB (gk.exam.rulelang.load_cards: rules/cards.json + overrides.json).
+    No text is parsed; gk.exam.compiler.parse_catalogue is the parse straight from zukan.json."""
+    from .rulelang import load_cards as _load
+    return _load(rules)
 
 
 def load_entries(path: str | Path | None = None) -> list[dict]:
