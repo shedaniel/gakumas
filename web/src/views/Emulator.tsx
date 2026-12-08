@@ -182,7 +182,18 @@ export function EmulatorPage() {
     setThinking(true);
     void run(() => examApi.recommend(id, Number(budget))).then((r) => {
       setThinking(false);
-      if (r) setRanking(r);
+      if (!r) return;
+      setRanking(r);
+      // The server stored this search as the current move's prediction; mirror it so the chart needn't refetch.
+      const top = r.ranked[0];
+      const p10 = top?.p10;
+      const p90 = top?.p90;
+      if (top && p10 != null && p90 != null)
+        setView((v) => {
+          if (!v || v.id !== id || !v.timeline.length) return v;
+          const pred = { mean: top.mean, p10, p50: top.p50, p90, se: top.se, name: top.name };
+          return { ...v, timeline: [...v.timeline.slice(0, -1), { ...v.timeline[v.timeline.length - 1], pred }] };
+        });
     });
   }, [run, id, budget]);
   // 毎手おすすめ: rank the plays again whenever the battle moves on.

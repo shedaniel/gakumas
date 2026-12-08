@@ -144,6 +144,27 @@ const Note = z.looseObject({
   icon: z.string().nullish(),
 });
 
+/** The solver's predicted final score at a move: the best play's mean and p10–p90 of its rollouts. */
+const Prediction = z.looseObject({
+  mean: z.number(),
+  p10: z.number(),
+  p50: z.number().nullish(),
+  p90: z.number(),
+  se: z.number().nullish(),
+  name: z.string().nullish(),
+});
+export type Prediction = z.infer<typeof Prediction>;
+
+/** One point per move so far plus the current position (server `Session.timeline`). */
+const TimelinePoint = z.looseObject({
+  move: num,
+  turn: num,
+  type: z.string().catch("?"),
+  score: num,
+  pred: Prediction.nullish().catch(null),
+});
+export type TimelinePoint = z.infer<typeof TimelinePoint>;
+
 export const ExamView = z.looseObject({
   id: z.string(),
   seed: z.number().nullish().catch(null),
@@ -170,6 +191,7 @@ export const ExamView = z.looseObject({
   unparsed: z.array(z.string()).catch([]),
   can_undo: z.boolean().catch(true),
   items: z.array(StageItem).catch([]),
+  timeline: z.array(TimelinePoint).catch([]),
 });
 export type ExamView = z.infer<typeof ExamView>;
 
@@ -181,6 +203,11 @@ export const Ranking = z.looseObject({
         name: z.string().catch(""),
         mean: z.number().catch(0),
         rollouts: z.number().catch(0),
+        /** Outcome spread of this play's rollouts (draw luck), and the standard error of `mean`. */
+        p10: z.number().nullish().catch(null),
+        p50: z.number().nullish().catch(null),
+        p90: z.number().nullish().catch(null),
+        se: z.number().nullish().catch(null),
       }),
     )
     .catch([]),
@@ -388,6 +415,7 @@ function view(id: string, s: MockState): ExamView {
     unparsed: [],
     can_undo: true,
     items: [],
+    timeline: [],
   };
 }
 

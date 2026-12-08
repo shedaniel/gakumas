@@ -2,6 +2,7 @@ import { CircleAlert, FastForward, Flag, Hand, Layers, Package, ScrollText, Spar
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Empty, Panel } from "@/components/common";
 import { CardPreview, HandList, ItemList, StatusStrip, StatusTags, fmt } from "@/components/ExamBoard";
+import { ScoreTimeline } from "@/components/ExamTimeline";
 import { CardIcon, MultFields, TYPE_BG, TYPE_LABEL, TYPE_TEXT } from "@/components/ExamSetup";
 import { RuleBody, RuleCard, WithSource } from "@/components/RuleView";
 import { Button } from "@/components/ui/button";
@@ -261,7 +262,7 @@ export function ExamBattle({
   onStop: () => void;
   onStage: (p: StagePatch) => void;
 }) {
-  const best = ranking?.ranked[0]?.mean ?? null;
+  const best = ranking?.ranked[0] ?? null;
   const [picked, setPicked] = useState<number | "skip" | null>(null);
   // Only playable rows can be selected. Until the user picks one, the selection is the solver's best
   // play in auto mode (once ranked), else the first playable card, else スキップ. A new hand clears it.
@@ -381,6 +382,7 @@ export function ExamBattle({
 
       <div className="flex flex-col gap-4 p-3 sm:p-4">
         <TurnTrack view={view} busy={busy} onStage={onStage} />
+        {(auto || view.timeline.some((p) => p.pred)) && <ScoreTimeline view={view} />}
         <div className="flex flex-col gap-2 border-y py-3">
           <StatusStrip view={view} predicted={best} />
           <StatusTags statuses={view.statuses} />

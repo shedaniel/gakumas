@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { CardIcon } from "@/components/ExamSetup";
 import { CostPill, LimitPill, RuleBody, RuleCard, StatusChip, WithSource } from "@/components/RuleView";
 import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { Action, ExamView, HandCard, Ranking } from "@/lib/exam";
 import { CARD_TYPE, FLAG, STANCE, type StageItem, TURN_SHORT, TURN_STATUS, buffInfo, isStatus, n, statusLabel } from "@/lib/rules";
 import { cn } from "@/lib/utils";
@@ -27,7 +28,7 @@ function KV({ k, children }: { k: string; children: ReactNode }) {
 }
 
 /** Score, turn and multiplier, 体力 and 元気, plays left, pass rank: one line of key/values. */
-export function StatusStrip({ view, predicted }: { view: ExamView; predicted: number | null }) {
+export function StatusStrip({ view, predicted }: { view: ExamView; predicted: { mean: number; p10?: number | null; p90?: number | null } | null }) {
   const cur = view.current_type ?? "";
   const mult = view.turns[view.turn - 1]?.mult;
   const pct = view.max_stamina ? Math.max(0, Math.min(100, (view.stamina / view.max_stamina) * 100)) : 0;
@@ -36,7 +37,17 @@ export function StatusStrip({ view, predicted }: { view: ExamView; predicted: nu
       <KV k="スコア">
         <span className="text-base font-semibold">{fmt(view.score)}</span>
       </KV>
-      {predicted != null && <KV k="予測">{fmt(predicted)}</KV>}
+      {predicted != null && (
+        <KV k="予測">
+          {fmt(predicted.mean)}
+          {predicted.p10 != null && predicted.p90 != null && (
+            <span className="text-xs text-muted-foreground">
+              {" "}
+              {fmt(predicted.p10)}–{fmt(predicted.p90)}
+            </span>
+          )}
+        </KV>
+      )}
       <KV k="ターン">
         {view.done ? (
           "終了"
@@ -133,7 +144,37 @@ function meta(rule: NonNullable<HandCard["rule"]>): string {
 }
 
 const COLS =
-  "grid grid-cols-[1.25rem_minmax(10rem,1.6fr)_6rem_4.5rem_minmax(7rem,2fr)_4.5rem_1.75rem] max-sm:grid-cols-[1.25rem_minmax(7rem,1fr)_4rem_4.5rem_1.75rem] items-center gap-x-3";
+  "grid grid-cols-[1.25rem_minmax(10rem,1.6fr)_6rem_4.5rem_minmax(7rem,2fr)_5.5rem_1.75rem] @max-[41rem]:grid-cols-[1.25rem_minmax(7rem,1fr)_4rem_5rem_1.75rem] items-center gap-x-3";
+
+/**
+ * A play's outcome spread on the hand's shared scale: a track from p10 to p90 of its rollouts' final
+ * scores with the mean as a tick, so two plays with the same mean but different risk look different.
+ */
+function RangeBar({ lo, mean, hi, se, scale, on }: { lo: number; mean: number; hi: number; se?: number | null; scale: { lo: number; hi: number }; on: boolean }) {
+  const span = Math.max(1, scale.hi - scale.lo);
+  const at = (v: number) => `${Math.max(0, Math.min(100, ((v - scale.lo) / span) * 100))}%`;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span className="relative mt-1 block h-2 w-full" aria-label={`p10 ${fmt(lo)} – p90 ${fmt(hi)}`}>
+          <span className={cn("absolute inset-x-0 top-1/2 h-px -translate-y-1/2", on ? "bg-primary-foreground/25" : "bg-border")} />
+          <span
+            className={cn("absolute top-1/2 h-1 -translate-y-1/2 rounded-full", on ? "bg-primary-foreground/60" : "bg-primary/35")}
+            style={{ left: at(lo), width: `calc(${at(hi)} - ${at(lo)})` }}
+          />
+          <span
+            className={cn("absolute top-0 h-2 w-0.5 -translate-x-1/2 rounded-full", on ? "bg-primary-foreground" : "bg-primary")}
+            style={{ left: at(mean) }}
+          />
+        </span>
+      </TooltipTrigger>
+      <TooltipContent className="tabular-nums">
+        p10–p90 {fmt(lo)}–{fmt(hi)}
+        {se != null && ` · 平均 ±${fmt(se)}`}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
 
 /**
  * The hand as a Finder list view. Click selects a playable row (the preview pane shows its rule); double-click or the
@@ -155,20 +196,24 @@ export function HandList({
   onSelect: (a: number | "skip") => void;
   onPlay: (a: Action) => void;
 }) {
-  const stat = new Map(ranking?.ranked.map((r, i) => [r.action, { mean: r.mean, rank: i }]));
+  const stat = new Map(ranking?.ranked.map((r, i) => [r.action, { ...r, rank: i }]));
   const best = ranking?.ranked[0]?.mean ?? null;
+  // One scale for every row's range bar, so rows compare by position and width.
+  const lows = ranking?.ranked.flatMap((r) => (r.p10 != null ? [r.p10] : [])) ?? [];
+  const highs = ranking?.ranked.flatMap((r) => (r.p90 != null ? [r.p90] : [])) ?? [];
+  const scale = lows.length ? { lo: Math.min(...lows), hi: Math.max(...highs) } : null;
   const rows: { key: number | "skip"; card: HandCard | null }[] = [
     ...view.hand.map((c) => ({ key: c.inst, card: c })),
     { key: "skip", card: null },
   ];
   return (
-    <div role="listbox" aria-label="手札" className="flex flex-col overflow-hidden rounded-md border text-[13px]">
+    <div role="listbox" aria-label="手札" className="@container flex flex-col overflow-hidden rounded-md border text-[13px]">
       <div className={cn(COLS, "h-7 border-b bg-secondary/60 px-2 text-[11px] text-muted-foreground")}>
         <span />
         <span>名前</span>
-        <span className="max-sm:hidden">コスト</span>
+        <span className="@max-[41rem]:hidden">コスト</span>
         <span className="text-right">スコア</span>
-        <span className="max-sm:hidden">変化</span>
+        <span className="@max-[41rem]:hidden">変化</span>
         <span className="text-right">期待</span>
         <span />
       </div>
@@ -203,9 +248,9 @@ export function HandList({
             </span>
             <span className="flex min-w-0 items-center gap-2">
               {card ? (
-                <CardIcon src={card.icon} name={card.name} className={cn("size-10 max-sm:size-9", !playable && "opacity-50 grayscale")} />
+                <CardIcon src={card.icon} name={card.name} className={cn("size-10 @max-[41rem]:size-9", !playable && "opacity-50 grayscale")} />
               ) : (
-                <span className="size-10 shrink-0 max-sm:size-9" />
+                <span className="size-10 shrink-0 @max-[41rem]:size-9" />
               )}
               <span className="flex min-w-0 flex-col leading-tight">
                 <span className={cn("truncate", r?.rank === 0 && "font-semibold")}>{card ? card.name : "スキップ"}</span>
@@ -214,11 +259,11 @@ export function HandList({
                 )}
               </span>
             </span>
-            <span className={cn("text-xs max-sm:hidden", on && "[&_*]:!text-primary-foreground")}>
+            <span className={cn("text-xs @max-[41rem]:hidden", on && "[&_*]:!text-primary-foreground")}>
               {card?.rule ? <CostPill cost={card.rule.cost} current={Number.isFinite(Number(card.cost)) ? Number(card.cost) : null} /> : null}
             </span>
             <span className="text-right tabular-nums">{card ? (card.playable ? `+${fmt(gain)}` : "不可") : ""}</span>
-            <span className={cn("text-xs max-sm:hidden", on && "[&_*]:!text-primary-foreground")}>
+            <span className={cn("text-xs @max-[41rem]:hidden", on && "[&_*]:!text-primary-foreground")}>
               {card?.playable && <Deltas preview={card.preview} />}
             </span>
             <span className="text-right tabular-nums">
@@ -227,6 +272,9 @@ export function HandList({
                   <span className={cn(r.rank === 0 && "font-semibold")}>{fmt(r.mean)}</span>
                   {best != null && r.rank > 0 && (
                     <span className={cn("text-[11px]", on ? "text-primary-foreground/80" : "text-destructive")}>{fmt(r.mean - best)}</span>
+                  )}
+                  {scale && r.p10 != null && r.p90 != null && (
+                    <RangeBar lo={r.p10} mean={r.mean} hi={r.p90} se={r.se} scale={scale} on={on} />
                   )}
                 </span>
               )}
