@@ -735,12 +735,12 @@ def evaluate(s: State, budget: float = 1.0, rng: random.Random | None = None, ma
 
 
 # Predicted final (the chosen action's mean) vs the game's real final, by fraction of turns left: the
-# greedy rollouts under-predict early (race −16% with ≥75% of the turns left). Factors 1 / mean(pred/final)
-# per bucket from tools/exam/bench.py (0.5 s, 16 seeds × 14 stages), as (fraction left, factor) points
+# greedy rollouts under-predict early (race −20% with ≥75% of the turns left). Factors 1 / mean(pred/final)
+# per bucket from tools/exam/bench.py (2 s, 12 seeds × 16 stages), as (fraction left, factor) points
 # interpolated linearly; flat past the last. Display only: decisions never use it.
 CALIBRATION = {
-    "race": ((0.0, 1.0), (0.125, 1.004), (0.375, 1.011), (0.625, 1.074), (0.875, 1.195)),
-    "ucb": ((0.0, 1.0), (0.125, 1.032), (0.375, 1.110), (0.625, 1.341), (0.875, 1.759)),
+    "race": ((0.0, 1.0), (0.125, 1.007), (0.375, 1.041), (0.625, 1.132), (0.875, 1.248)),
+    "ucb": ((0.0, 1.0), (0.125, 1.061), (0.375, 1.208), (0.625, 1.533), (0.875, 2.098)),
 }
 
 

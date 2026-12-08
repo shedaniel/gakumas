@@ -418,7 +418,16 @@ Both describe the rollout policy's play from here, not perfect play: the real ou
 
 `playout` is the rollout policy: one-step greedy on `value` (each legal action applied to a copy and scored; the chosen copy becomes the next state), no random moves (ε = 0 tested best: 0.05 lost 3%, 0.15 lost 6%). `value` = score + the turn multiplier average × (好印象 triangle over the turns left, 集中 × min(turns left, `focus_h`), 好調 / 絶好調 turns, 好調 × 集中, スコア上昇量増加 % × turns × (10 + 集中), やる気, 元気, 体力, 全力値), weights `WEIGHTS[plan]` (the deck's majority plan; `""` for a plan without its own). `tools/exam/tune.py` fits them: a coordinate search (each weight ×step / ÷step, horizons ±1, a zero weight tried at ±its `INIT`) on the greedy policy's own mean final score over the saved stages, seeds 10000+, checked on seeds 20000+. The センス entry came from four runs (held-out greedy score ×1.26, ×1.10, ×1.14, ×1.07 over the previous entry); each step also raised the search's bench score (below).
 
-**Calibration.** The predicted final (the chosen action's mean) is biased low early in a battle, because the rollouts are played by the greedy `playout`, weaker than the search that really plays them; so it rises over a battle instead of staying flat. `bench.py` measures it: predicted − actual final, as % of the actual, by fraction of turns left (bias / RMSE), and fits the per-bucket factor 1 / mean(predicted / final). At 0.5 s, 16 seeds (500–515) × 14 stages:
+**Calibration.** The predicted final (the chosen action's mean) is biased low early in a battle, because the rollouts are played by the greedy `playout`, weaker than the search that really plays them; so it rises over a battle instead of staying flat. `bench.py` measures it: predicted − actual final, as % of the actual, by fraction of turns left (bias / RMSE), and fits the per-bucket factor 1 / mean(predicted / final). At 2 s, 12 seeds (100–111) × 16 stages, main 2026-12-08 (the run above):
+
+| Rollout policy | ≥75% left | 50–75% | 25–50% | <25% | factors |
+|---|---|---|---|---|---|
+| `ucb` | −52.3 / 54.9 | −34.8 / 38.8 | −17.2 / 21.7 | −5.8 / 10.3 | 2.098 1.533 1.208 1.061 |
+| `race` | −19.9 / 29.5 | −11.7 / 20.7 | −4.0 / 11.4 | −0.7 / 6.0 | 1.248 1.132 1.041 1.007 |
+| `race`, `センス-timed` | −13.1 / 27.4 | −7.6 / 17.7 | −3.2 / 12.0 | −0.6 / 5.3 | 1.151 1.083 1.033 1.006 |
+| `race:types=True` | −18.3 / 29.2 | −10.9 / 19.9 | −3.8 / 12.6 | −0.9 / 6.4 | 1.224 1.122 1.040 1.009 |
+
+Earlier, at 0.5 s, 16 seeds (500–515) × 14 stages, on the engine before dc160cc:
 
 | Rollout policy | ≥75% left | 50–75% | 25–50% | <25% | Mean final vs `race` |
 |---|---|---|---|---|---|
@@ -428,7 +437,7 @@ Both describe the rollout policy's play from here, not perfect play: the real ou
 | `plan`, `センス-timed` weights | −11.7 / 22.8 | −4.7 / 13.8 | −1.0 / 7.4 | +0.2 / 4.0 | 0.963 |
 | `race:depth=2` | −18.7 / 29.6 | −12.8 / 19.9 | −4.7 / 9.6 | −0.9 / 4.9 | 0.849 |
 
-The timed value shrinks the early bias by about a quarter but does not raise the score (this run 0.97, others +1%: noise), depth 2 is worse on both. RMSE stays large because it is mostly draw luck, which no correction removes. `calibrated(state, mean, solver)` multiplies a mean by the factor for the turns left (`CALIBRATION`: points at 87.5 / 62.5 / 37.5 / 12.5 / 0% left, linear between, flat past the ends; `race` 1.195 / 1.074 / 1.011 / 1.004 / 1, `ucb` 1.759 / 1.341 / 1.110 / 1.032 / 1). Fitted on even seeds and checked on odd ones it took `race`'s bias from −14.8 / −6.4 / −1.3 / −0.7% to +3.6 / +1.0 / −0.5 / −0.6%. It is display only (`evaluate_spread`'s `calibrated`); decisions use the raw means. Refit after a change to the rollout policy (the factors line of `bench.py`'s calibration table).
+The timed value shrinks the early bias by about a quarter but does not raise the score (this run 0.97, others +1%: noise), depth 2 is worse on both. RMSE stays large because it is mostly draw luck, which no correction removes. `calibrated(state, mean, solver)` multiplies a mean by the factor for the turns left (`CALIBRATION`: points at 87.5 / 62.5 / 37.5 / 12.5 / 0% left, linear between, flat past the ends; from the 2 s run: `race` 1.248 / 1.132 / 1.041 / 1.007 / 1, `ucb` 2.098 / 1.533 / 1.208 / 1.061 / 1). On the 0.5 s run, fitted on even seeds and checked on odd ones, it took `race`'s bias from −14.8 / −6.4 / −1.3 / −0.7% to +3.6 / +1.0 / −0.5 / −0.6%. It is display only (`evaluate_spread`'s `calibrated`); decisions use the raw means. Refit after a change to the rollout policy (the factors line of `bench.py`'s calibration table).
 
 **ucb**: the first solver, kept for comparison: UCB1 over the root actions, each rollout plays the action and finishes with `rollout` (one-step greedy on the hand-set `heuristic`, 15% random moves), with the stored draw order taken as known. `race-untuned` is race with that rollout.
 
@@ -441,7 +450,7 @@ Bench (`race` = 1.000): 0.5 s, 24 seeds (200–223) × 10 stages: `race` with `�
 
 **Processes.** `workers` (default `WORKERS`: `GK_SEARCH_WORKERS`, else min(4, CPUs ÷ 3)) processes in all: the caller plus spawned helper processes (`spawn`, never `fork`, as the gateway has threads), started on first use and kept. Each helper gets the state (the card library is sent once per library and cached, keyed by its `id()`; `_LIB_REFS` keeps each sent library alive so a later session's library cannot reuse that id and be mistaken for it), a seed and the deadline on `CLOCK_MONOTONIC`, races its own worlds and returns its stats; they are pooled by rollout count. A helper later than 0.3 s past the caller's own search is left out, and its late answer is dropped by call id. One parallel search runs at a time; a concurrent caller (another emulator session) searches alone in its thread. The first call pays the helpers' start (about 0.4 s).
 
-**Bench** (`tools/exam/bench.py`, docs/setup.md §7): each game is `stage.build(config, seed)` played to the end; at each decision with more than one legal action the solver gets a copy whose draw pile is reshuffled by a hidden rng and the budget; its action is checked legal and played on the real state. Paired by seed (the same draws until the plays differ). Results on the 10 saved 氷渡香名江 stages (4–12, x; センス, 8–25 turns), this box (12 cores, with the game running), all `race` numbers with the final weights unless noted:
+**Bench** (`tools/exam/bench.py`, docs/setup.md §7): each game is `stage.build(config, seed)` played to the end; at each decision with more than one legal action the solver gets a copy whose draw pile is reshuffled by a hidden rng and the budget; its action is checked legal and played on the real state. Paired by seed (the same draws until the plays differ). Results on the saved 氷渡香名江 stages (10 at first: 4–12, x; 16 in the latest run: 4–12, 14, 16–20, x; センス, 8–25 turns), this box (12 cores, with the game running), all `race` numbers with the final weights unless noted:
 
 | Run (seeds × 10 stages) | Solver | Mean ratio to the run's first | Think per decision (mean / max) |
 |---|---|---|---|
@@ -451,10 +460,14 @@ Bench (`race` = 1.000): 0.5 s, 24 seeds (200–223) × 10 stages: `race` with `�
 | | `race`, budget 1 s | 1.295 | 0.466 / 1.15 s |
 | | `race`, 4 processes, 0.25 s | 1.302 | 0.165 / 0.54 s |
 | 0.25 s, 30 × 10 (first version) | `race-untuned` vs `ucb` | 1.066 | 0.19 / 0.41 s |
-| 2 s, 16 × 10 (held-out seeds 100–115) | `ucb` | 1.000 | 2.005 / 2.24 s |
+| 2 s, 16 × 10 (held-out seeds 100–115; engine before 眠気 / dc160cc) | `ucb` | 1.000 | 2.005 / 2.24 s |
 | | `race` | 1.083 | 0.746 / 2.45 s |
+| **2 s, 12 × 16 (seeds 100–111; main 2026-12-08 21:40: back-filled stages, engine fixes)** | `race` | 1.000 | 1.077 / 3.03 s |
+| | `ucb` | 0.876 | 2.016 / 2.42 s |
+| | `race`, `センス-timed` | 0.967 | 1.083 / 3.35 s |
+| | `race:types=True` (unread turn types sampled per world) | 0.982 | 1.100 / 2.93 s |
 
-At 2 s (`race` vs `ucb`, paired Δ ± s.e.): stage 4 −838 ± 3344, 5 +11850 ± 5004, 6 +8708 ± 3078, 7 +3905 ± 6226, 8 +906 ± 3829, 9 +7334 ± 9268, x +9273 ± 3882, 10 +7122 ± 10755, 11 +3153 ± 5729, 12 −1489 ± 7833; mean final score per stage: `ucb` 66955 / 75929 / 29635 / 54003 / 62977 / 105676 / 56367 / 124512 / 116405 / 86188, `race` 66118 / 87780 / 38344 / 57909 / 63883 / 113009 / 65640 / 131634 / 119558 / 84699; p10 `race` ≥ `ucb` on 7 of 10. `race` stops when one action is left, so at 2 s it used 0.75 s a decision on average.
+Latest 2 s run, mean final per stage `race` / `ucb` (paired Δ ± s.e.): 4: 79757 / 71590 (−8166 ± 10030), 5: 96679 / 75619 (−21060 ± 5997), 6: 38672 / 39732 (+1060 ± 2502), 7: 90215 / 83058 (−7157 ± 4003), 8: 82067 / 73255 (−8812 ± 7165), 9: 151424 / 133471 (−17953 ± 13181), x: 342416 / 314985 (−27431 ± 25126), 10: 136464 / 116504 (−19961 ± 12458), 11: 125873 / 115370 (−10503 ± 4753), 12: 86959 / 84530 (−2429 ± 8347), 14: 117854 / 124662 (+6808 ± 15779), 16: 118516 / 97159 (−21357 ± 17179), 17: 194489 / 157282 (−37206 ± 29645), 18: 376897 / 232049 (−144848 ± 38893), 19: 351168 / 284777 (−66391 ± 28111), 20: 123580 / 103244 (−20335 ± 5889). `race` p10 ≥ `ucb` p10 on 14 of 16. The earlier 2 s run (pre-fix engine, 10 stages) had `race` +8.3%; the fixed engine and the harder late stages (18–20) widen the gap. `race` stops when one action is left, so it used about half its budget.
 
 What made the difference, in order: tuned rollout weights (the greedy policy alone scores ×1.7 of the hand-set weights' greedy), more rollouts (1 s vs 0.25 s: +10%, 4 processes at 0.25 s: +11%), not trusting the stored deck order and pairing actions on common worlds (`race-untuned` vs `ucb`: +7–8%), no random rollout moves. Tried and dropped: truncated rollouts scored by `value` after 3 or 6 turns (−5% / ±0 at less time), other elimination thresholds (z 3.5 / 5 / none: within noise). The bench has about ±3% noise on its mean ratio at 24 seeds × 10 stages. The weights were fitted on these stages (other seeds), so the gain on another idol's deck is untested; `tune.py --stages` on that idol's saved stages refits them.
 

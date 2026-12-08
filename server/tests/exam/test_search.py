@@ -17,7 +17,7 @@ CARDS = [
     mk("cheap", ["パラメータ+4"], cost=1),
 ]
 SOLVERS = sorted(search.SOLVERS)
-SAMPLED = [s for s in SOLVERS if s != "gnrpa"]   # gnrpa: an action no world voted for has no samples
+SAMPLED = [s for s in SOLVERS if s != "gnrpa"]
 
 
 def game_state(seed=0, turns=6):
