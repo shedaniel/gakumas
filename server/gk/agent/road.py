@@ -1552,6 +1552,7 @@ async def road_clear(r: Run) -> str:
     from gk.agent.actions import Failed
 
     idol, upto, want = r.args["idol"], int(r.args["upto"]), int(r.args["rank"])
+    max_tries = int(r.args.get("tries") or 8)  # per stage
     budget = float(r.args.get("think", "2"))
     done: list[str] = []
     tries: dict[int, int] = {}
@@ -1639,7 +1640,10 @@ async def road_clear(r: Run) -> str:
                     await r.poke(270, 870)
                     await asyncio.sleep(1)
         else:
-            if tries[stage] >= 8:
+            if tries[stage] >= max_tries:
+                if r.args.get("tries"):  # a set budget (e.g. rotating idols overnight): stop cleanly, not as a failure
+                    await r.step(f"stage {stage}: rank {rank} after {tries[stage]} tries; try budget spent")
+                    return f"stage {stage}: rank {rank}, budget of {max_tries} tries spent"
                 raise Failed(f"stage {stage}: rank {rank} after {tries[stage]} tries")
             b = v.find("再挑戦", ("button",))
             if not b:
@@ -1956,6 +1960,7 @@ def procedures(make, param):
                   param("upto", "Last stage", "10"),
                   param("stage", "Replay this stage first (blank: the current one)", ""),
                   param("rank", "Required rank", "1", ("1", "2", "3")),
+                  param("tries", "Tries per stage before giving up (blank: 8, a failure; set: stop cleanly)", ""),
                   param("think", "Seconds of search per play", "2", ("1", "2", "4")),
                   objective,
                   param("setup_events", "Read the stage's events off the setup's 応援/トラブル icons", "1", ("1", "0")),
