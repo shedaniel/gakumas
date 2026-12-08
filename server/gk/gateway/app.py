@@ -421,6 +421,13 @@ async def exam_cards(_req: Request):
         return PlainTextResponse("no card rule DB (tools/exam/compile_rules.py)", status_code=404)
 
 
+async def exam_rules(_req: Request):
+    try:
+        return JSONResponse(await asyncio.to_thread(exam.rule_db), headers={"Cache-Control": "no-cache"})
+    except FileNotFoundError:
+        return PlainTextResponse("no card rule DB (tools/exam/compile_rules.py)", status_code=404)
+
+
 async def exam_stages(_req: Request):
     out = []
     d = exam.stages_dir()
@@ -543,6 +550,7 @@ app = Starlette(
         Route("/api/zukan", zukan_json),
         Route("/zukan/{path:path}", zukan_file),
         Route("/api/exam/cards", exam_cards),
+        Route("/api/exam/rules", exam_rules),
         Route("/api/exam/stages", exam_stages),
         Route("/api/exam/stages/{key}", exam_stage),
         Route("/api/exam/sessions", exam_new, methods=["POST"]),

@@ -12,13 +12,15 @@ config's `rules` section. No text is parsed here.
 """
 from __future__ import annotations
 
+import json
 import random
 import secrets
 import time
 from pathlib import Path
 
 from .effects import Card
-from .rulelang import RuleError, card_db, is_compiled, load_cards, render_card, rules_of, stage_rules
+from .rulelang import (RuleError, card_db, card_to_rule, effects_of, is_compiled, item_db, load_cards, render_card,
+                       rules_of, stage_rules)
 from .search import evaluate
 from .sim import HAND_MAX, REST, State, add_stage, apply, begin, end_turn, new_state, playable, stamina_cost
 
@@ -68,8 +70,52 @@ def card_list() -> list[dict]:
 
 
 def card_rules(c: Card) -> dict:
-    """{rules, rule_text} of a card (its effects as JSON rules and their readable rendering)."""
-    return {"rules": rules_of(c.effects), "rule_text": render_card(c)}
+    """{rules, rule_text, rule} of a card: its effects as JSON rules, their readable rendering, and its
+    whole DB entry (type, cost, flags, use_if, rules, source_text) for the web's rule renderer."""
+    return {"rules": rules_of(c.effects), "rule_text": render_card(c), "rule": card_to_rule(c)}
+
+
+def rule_db() -> dict:
+    """{cards: name → card rule entry, items: name → P item rule entry}, for the console's rule views."""
+    return {"cards": card_db(), "items": item_db()}
+
+
+def _rule_key(rules) -> str:
+    return json.dumps(rules, ensure_ascii=False, sort_keys=True)
+
+
+def stage_items(config: dict) -> list[dict]:
+    """A stage's P items: {text, rules, rule_text, name, icon}. `name`/`icon` are the P図鑑 item whose
+    compiled rules are the same (the stage text is the item's effect, not its name), else null."""
+    r = config.get("rules") or {}
+    by_rules: dict[str, str] = {}
+    db = item_db()
+    for name, e in db.items():
+        by_rules.setdefault(_rule_key(e.get("rules") or []), name)
+    out = []
+    for i, text in enumerate(config.get("items") or []):
+        rules = (r.get("items") or [])[i] if i < len(r.get("items") or []) else []
+        name = by_rules.get(_rule_key(rules)) if rules and not any(x.get("do") == "unknown" for x in rules) else None
+        out.append({"text": text, "rules": rules, "rule_text": (r.get("item_text") or [""] * (i + 1))[i],
+                    "name": name, "icon": icon_url(db.get(name)) if name else None})
+    return out
+
+
+def item_uses(s: State, items: list[dict]) -> list[list[int | None]]:
+    """Per stage item, the uses left of each top-level trigger with a limit (in rule order): the count
+    on its installed trigger, 0 once it is used up or expired, the full limit before it is installed."""
+    pool = [(t, left) for t, left, _, _, inst in s.triggers if inst is None]
+    out = []
+    for it in items:
+        lefts = []
+        for e in effects_of([x for x in it["rules"] if x.get("do") == "trigger" and x.get("limit") is not None]):
+            k = next((j for j, (t, _) in enumerate(pool) if t == e), None)
+            if k is not None:
+                lefts.append(pool.pop(k)[1])
+            else:
+                lefts.append(e.limit if s.turn < 1 else 0)
+        out.append(lefts)
+    return out
 
 
 def _cards(config: dict) -> tuple[list[Card], dict[str, Card]]:
@@ -209,6 +255,7 @@ class Session:
         self.log: list[dict] = []
         self._log_start()
         self._unparsed = unparsed(self.state, config)
+        self._items = stage_items(config)
         _, self._entries = catalogue()
         self._rules: dict[int, dict] = {}
 
@@ -355,6 +402,7 @@ class Session:
                              for t in sorted(ev, key=int) if int(t) > s.turn],
             "log": self.log, "pass_rank": self.config.get("pass_rank"), "unparsed": self._unparsed,
             "can_undo": bool(self.history),
+            "items": [{**it, "uses_left": left} for it, left in zip(self._items, item_uses(s, self._items))],
         }
 
 
