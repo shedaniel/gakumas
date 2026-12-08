@@ -245,10 +245,12 @@ The **Emulator** view plays stage battles against the Exam emulator routes (see 
 | `rules/` | the compiled DB, checked into git: `cards.json`, `items.json`, hand-written `overrides.json` |
 | `tools/exam/compile_rules.py` | zukan.json → `rules/cards.json` + `items.json` (overrides applied), prints ok / partial / override counts; `--stages DIR` recompiles saved stage configs |
 | `sim.py` | `State`, `new_state`, `begin`, `add_stage`, `legal_actions`, `apply`, `end_turn`, `step`, `playable`, `stamina_cost` |
-| `search.py` | `heuristic`, `greedy`, `rollout`, `evaluate`, `choose` |
+| `search.py` | `evaluate`, `choose`, `best`; solvers `race` (default) and `ucb`; rollout policies `playout` + `value` (weights `WEIGHTS` per plan) and `rollout` + `heuristic`; helper processes (see Search) |
 | `stage.py` | the exam emulator: stage config → `Session` (play, undo, hand override, recommend, autoplay, `view()`); see Exam emulator |
 | `tools/exam/coverage.py` | % of lines and cards the parser fully reads (before overrides) (overall and per plan), top unparsed fragments (`--plan`, `--cards`) |
 | `tools/exam/fidelity.py` | replays the road agent's play traces against the engine and prints how often it matches the game (see Fidelity against real battles) |
+| `tools/exam/bench.py` | plays whole stages from `data/road/stages` with each solver over many seeds and prints mean / median / p10 final score, the paired difference to the first solver and think time (see Search) |
+| `tools/exam/tune.py` | fits a plan's `search.WEIGHTS` by self-play of the greedy policy on the saved stages (see Search) |
 | `tools/exam/play.py` | plays simulated exams with random / greedy / mc policies and prints mean scores (`--verbose` prints each mc decision) |
 | `server/tests/exam/` | pytest: parser cases, one test per rule below, the whole catalogue parses and simulates; `test_rules.py`: every DB card round-trips, the DB matches the parser, overrides apply, rules play identically to the old parse on seeded battles, a compiled stage plays with every parser entry point broken |
 
@@ -356,7 +358,32 @@ Statuses for a mirror: put パラメータ上昇量減少 in `pct["score_down"]`
 
 ### Search
 
-`choose(state, budget=1.0)` runs UCB1 over the legal root actions; each rollout copies the state, plays the action, then finishes the exam with `greedy` (one-step lookahead on `heuristic`, 15% random) under fresh random draws, and the action with the best mean final score wins. `heuristic` is score plus a rough payout of what is banked (好印象 triangle over the turns left, 集中, 好調/絶好調 turns, やる気, 元気, 体力, 全力値), weights `W_*` in `search.py`. About 900 rollouts per second from turn 1 of a 12-turn exam. In `tools/exam/play.py` with 0.1 s a decision on random 14-card decks, mean scores were センス random 1,284 / greedy 3,045 / mc 6,337 and ロジック 1,390 / 3,428 / 4,916.
+`evaluate(state, budget=1.0, rng=None, max_rollouts=None, target=None, solver=None, workers=None)` → `{action: (mean final score, rollouts)}`, or `(mean, rollouts, P(final ≥ target))` with a `target` (e.g. the pass line, or the 1st-place rival's score); `choose(...)` returns `best(stats)`: highest P(reach) with a target, else highest mean. Actions are hand card instance ids or `REST`; only `legal_actions` (one per identical copy) are returned. `solver` is a `SOLVERS` name, optionally with parameter overrides for experiments (`"race:z=3.5,eps=0.05"`); `DEFAULT = "race"`. A seeded `rng` with `max_rollouts` and one worker gives the same result every time (`tests/exam/test_search.py`).
+
+**race** (default): racing with common random numbers. Each round samples one world: a shuffle of the draw pile (the pile's contents are known, its order is not: the state's stored order, which in the road mirror is arbitrary, is never trusted) and a seed; every action still in the race is played in that same world and finished with `playout`. After 8 rounds, every 2 rounds, an action whose paired difference to the leader is below zero by more than `z` = 2.5 standard errors drops out. It stops at the budget, or as soon as one action is left (so it often uses less than the budget). Means are reported anchored on the leader by the paired difference (lower variance than raw means). With a target, the race runs on reaching it (ties broken by score) and rollouts always go to the end.
+
+`playout` is the rollout policy: one-step greedy on `value` (each legal action applied to a copy and scored; the chosen copy becomes the next state), no random moves (ε = 0 tested best: 0.05 lost 3%, 0.15 lost 6%). `value` = score + the turn multiplier average × (好印象 triangle over the turns left, 集中 × min(turns left, `focus_h`), 好調 / 絶好調 turns, 好調 × 集中, スコア上昇量増加 % × turns × (10 + 集中), やる気, 元気, 体力, 全力値), weights `WEIGHTS[plan]` (the deck's majority plan; `""` for a plan without its own). `tools/exam/tune.py` fits them: a coordinate search (each weight ×step / ÷step, horizons ±1, a zero weight tried at ±its `INIT`) on the greedy policy's own mean final score over the saved stages, seeds 10000+, checked on seeds 20000+. The センス entry came from four runs (held-out greedy score ×1.26, ×1.10, ×1.14, ×1.07 over the previous entry); each step also raised the search's bench score (below).
+
+**ucb**: the first solver, kept for comparison: UCB1 over the root actions, each rollout plays the action and finishes with `rollout` (one-step greedy on the hand-set `heuristic`, 15% random moves), with the stored draw order taken as known. `race-untuned` is race with that rollout.
+
+**Processes.** `workers` (default `WORKERS`: `GK_SEARCH_WORKERS`, else min(4, CPUs ÷ 3)) processes in all: the caller plus spawned helper processes (`spawn`, never `fork`, as the gateway has threads), started on first use and kept. Each helper gets the state (the card library is sent once per library and cached), a seed and the deadline on `CLOCK_MONOTONIC`, races its own worlds and returns its stats; they are pooled by rollout count. A helper later than 0.3 s past the caller's own search is left out, and its late answer is dropped by call id. One parallel search runs at a time; a concurrent caller (another emulator session) searches alone in its thread. The first call pays the helpers' start (about 0.4 s).
+
+**Bench** (`tools/exam/bench.py`, docs/setup.md §7): each game is `stage.build(config, seed)` played to the end; at each decision with more than one legal action the solver gets a copy whose draw pile is reshuffled by a hidden rng and the budget; its action is checked legal and played on the real state. Paired by seed (the same draws until the plays differ). Results on the 10 saved 氷渡香名江 stages (4–12, x; センス, 8–25 turns), this box (12 cores, with the game running), all `race` numbers with the final weights unless noted:
+
+| Run (seeds × 10 stages) | Solver | Mean ratio to the run's first | Think per decision (mean / max) |
+|---|---|---|---|
+| 0.25 s, 24 × 10 (seeds 0–23) | `ucb` | 1.000 | 0.255 / 0.46 s |
+| | `race` with the 2nd / 3rd weight fits | 1.131 / 1.159 | 0.17 / 0.53 s |
+| | `race` | 1.174 | 0.173 / 0.51 s |
+| | `race`, budget 1 s | 1.295 | 0.466 / 1.15 s |
+| | `race`, 4 processes, 0.25 s | 1.302 | 0.165 / 0.54 s |
+| 0.25 s, 30 × 10 (first version) | `race-untuned` vs `ucb` | 1.066 | 0.19 / 0.41 s |
+| 2 s, 16 × 10 (held-out seeds 100–115) | `ucb` | 1.000 | 2.005 / 2.24 s |
+| | `race` | 1.083 | 0.746 / 2.45 s |
+
+At 2 s (`race` vs `ucb`, paired Δ ± s.e.): stage 4 −838 ± 3344, 5 +11850 ± 5004, 6 +8708 ± 3078, 7 +3905 ± 6226, 8 +906 ± 3829, 9 +7334 ± 9268, x +9273 ± 3882, 10 +7122 ± 10755, 11 +3153 ± 5729, 12 −1489 ± 7833; mean final score per stage: `ucb` 66955 / 75929 / 29635 / 54003 / 62977 / 105676 / 56367 / 124512 / 116405 / 86188, `race` 66118 / 87780 / 38344 / 57909 / 63883 / 113009 / 65640 / 131634 / 119558 / 84699; p10 `race` ≥ `ucb` on 7 of 10. `race` stops when one action is left, so at 2 s it used 0.75 s a decision on average.
+
+What made the difference, in order: tuned rollout weights (the greedy policy alone scores ×1.7 of the hand-set weights' greedy), more rollouts (1 s vs 0.25 s: +10%, 4 processes at 0.25 s: +11%), not trusting the stored deck order and pairing actions on common worlds (`race-untuned` vs `ucb`: +7–8%), no random rollout moves. Tried and dropped: truncated rollouts scored by `value` after 3 or 6 turns (−5% / ±0 at less time), other elimination thresholds (z 3.5 / 5 / none: within noise). The bench has about ±3% noise on its mean ratio at 24 seeds × 10 stages. The weights were fitted on these stages (other seeds), so the gain on another idol's deck is untested; `tune.py --stages` on that idol's saved stages refits them.
 
 ### Fidelity against real battles
 
