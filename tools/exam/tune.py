@@ -31,13 +31,13 @@ STAGES: dict[str, dict] = {}
 HORIZONS = ("focus_h", "mot_h")
 FIXED = ("timed",)
 # a weight at 0 starts from this value (its sign is the direction tried first), then scales like the rest
-INIT = {"good_focus": 0.3, "boost": 0.5, "low": -2.0}
+INIT = {"good_focus": 0.3, "boost": 0.5, "low": -2.0, "perfect_good": 0.5}
 
 
 def game(job: tuple) -> tuple[str, int]:
     key, seed, w, eps, depth = job
     s, rng = build(STAGES[key], seed)
-    return key, search.playout(s, rng, w, eps, depth)
+    return key, search.playout(s, rng, w, eps, depth=depth)
 
 
 def scores(pool, w: dict, seeds: range, eps: float, depth: int = 1) -> dict[str, float]:

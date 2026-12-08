@@ -126,6 +126,8 @@ def value(s: State, w: dict) -> float:
         v += w["boost"] * sum(x * min(t or left, left) for x, t in b) / 100 * (10 + s.focus)
     if w.get("low"):
         v += w["low"] * max(0, 8 - s.stamina - s.genki) * min(left, 4)
+    if w.get("perfect_good"):   # 絶好調 adds 10% per remaining 好調 turn to every hit it covers
+        v += w["perfect_good"] * min(s.perfect, s.good, left) * min(s.good, left)
     return s.score + m * v
 
 
@@ -161,6 +163,8 @@ def value_timed(s: State, w: dict) -> float:
         v += w["boost"] * sum(x * S(t or n) for x, t in b) / 100 * (10 + s.focus)
     if w.get("low"):
         v += w["low"] * max(0, 8 - s.stamina - s.genki) * S(4)
+    if w.get("perfect_good"):
+        v += w["perfect_good"] * S(min(s.perfect, s.good)) * min(s.good, n)
     return s.score + v
 
 
