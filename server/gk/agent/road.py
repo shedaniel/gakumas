@@ -523,6 +523,22 @@ async def read_piles(r: Run, names: list[str], item_names: list[str]) -> dict:
 
 # ───────────────────────────── the mirror ─────────────────────────────
 
+def save_stage(r: Run, fields: dict) -> None:
+    """Keep the stage as read (turns, events, items, deck, customised cards) under data/road/stages/, for the
+    emulator (gk.exam.stage) to rebuild it without the game. Called twice: the read, then 応援."""
+    root = r.service.cfg.data / "road" / "stages"
+    root.mkdir(parents=True, exist_ok=True)
+    cur = getattr(r, "road_saved", None)
+    if cur is None or "deck" in fields:
+        cur = dict(fields)
+    else:
+        cur.update(fields)
+    r.road_saved = cur
+    idol = norm(cur.get("idol") or "unknown")
+    stage = cur.get("stage") or "x"
+    (root / f"{idol}-{stage}.json").write_text(json.dumps(cur, ensure_ascii=False, indent=1))
+
+
 class Mirror:
     """The exam engine's state kept in step with the battle on screen."""
 
@@ -692,10 +708,20 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
     await r.step(f"stage: turn {now}/{total}, pass at rank {sched['pass_rank']}, "
                  f"turns {' '.join(f'{t}{m:.1f}' for t, m in zip(types, mults))}; "
                  f"events {json.dumps(events, ensure_ascii=False)}")
+    save_stage(r, {
+        "idol": r.args.get("idol"), "stage": getattr(r, "road_stage", None), "saved": time.time(),
+        "stamina": hud["hp"], "pass_rank": sched["pass_rank"], "from_turn": now,
+        "turns": [{"type": t, "mult": round(x, 4)} for t, x in zip(types, mults)],
+        "events": {str(k): v for k, v in events.items()}, "items": list(items.values()),
+        "extra_draw": None,  # filled below once the status list says whether 応援 is on
+        "deck": deck,  # customised cards: their effect lines with the battle's numbers
+        "custom": {n: customised(by_name[n], piles["texts"].get(n, ""))["effects"] for n in cards},
+    })
     m = Mirror(deck, mults, hud["hp"] or 30, lib, cards)
     m.s.turn = now
     st = await read_statuses(r)
     sim.add_stage(m.s, events, list(items.values()), types, extra_draw=1 if st and "応援" in st else 0, now=now)
+    save_stage(r, {"extra_draw": 1 if st and "応援" in st else 0})
     m.sync_status(st, hud["hp"], hud["genki"])
     turn_seen = hud["turns_left"]
     fresh = True
@@ -906,6 +932,7 @@ async def road_clear(r: Run) -> str:
             if v.find("メインメモリーのおすすめ効果") or (n and n % 2 == 0):
                 await form_deck(r, offset=(n // 2) * 2 % 6)
                 v = await r.scene(on_setup, "the setup with memories")
+            r.road_stage = stage
             await r.step(f"stage {stage}: try {n + 1}")
             await r.tap(v.find("挑戦する", ("button",)), f"start stage {stage}")
             v = await r.scene(lambda v: in_battle(v) or bool(v.find("SKIP")), "the battle", timeout=40)
