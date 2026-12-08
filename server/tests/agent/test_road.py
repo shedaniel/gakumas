@@ -241,3 +241,28 @@ def test_selected_stage_with_unread_number():
     els = [El("text", (0.5, 0.32, 0.09, 0.04), "25"), El("text", (0.6, 0.51, 0.1, 0.02), "STAGE"),
            El("button", (0.48, 0.74, 0.35, 0.06), "挑戦する"), El("text", (0.51, 0.85, 0.1, 0.04), "23")]
     assert selected_stage(View(els, 0)) == 24
+
+
+def test_status_check_due():
+    from gk.agent.road import status_check_due
+    from gk.exam import sim
+
+    s = sim.State.__new__(sim.State)
+    s.stamina, s.genki, s.score = 30, 5, 1000
+    hud = {"hp": 30, "genki": 5, "score": 1010}
+    assert status_check_due(s, hud, 6, set(), 4, None) == ""
+    assert status_check_due(s, hud, 6, {6}, 4, None) == "stage event"
+    assert status_check_due(s, hud, 7, {6}, 4, None) == "stage event"
+    assert status_check_due(s, hud, 8, set(), 4, None) == "periodic check"
+    assert status_check_due(s, {**hud, "hp": 28}, 6, set(), 4, None).startswith("体力")
+    assert status_check_due(s, hud, 6, set(), 4, {"meant": "a"}) == "misplay"
+
+
+def test_choice_tile_follows_engine_copy():
+    from types import SimpleNamespace as NS
+
+    from gk.agent.road import choice_tile
+
+    s = NS(cards=[NS(name="a"), NS(name="b"), NS(name="b")], hand=[0, 1], deck=[2])  # the engine copied b
+    assert choice_tile(NS(s=s)) == 1
+    assert choice_tile(None) == 0

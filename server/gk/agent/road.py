@@ -354,6 +354,26 @@ def parse_statuses(pages: list[list[dict]]) -> dict[str, dict]:
     return found
 
 
+def status_check_due(s: sim.State, hud: dict, turn: int, ev_turns: set[int], last: int, misplay) -> str:
+    """Fast mode (road `fast=1`): why the status list must be read at the start of `turn`, or "" to trust the
+    mirror. Read on a stage event's turn and the one after (events apply statuses the mirror may get wrong),
+    after a misplay, every 4 turns as a check, and whenever the HUD's 体力 / 元気 / score disagree with the
+    mirror's prediction."""
+    if turn in ev_turns or turn - 1 in ev_turns:
+        return "stage event"
+    if misplay:
+        return "misplay"
+    if turn - last >= 4:
+        return "periodic check"
+    if hud.get("hp") is not None and hud["hp"] != s.stamina:
+        return f"体力 {hud['hp']} vs mirror {s.stamina}"
+    if hud.get("genki") is not None and hud["genki"] != s.genki:
+        return f"元気 {hud['genki']} vs mirror {s.genki}"
+    if hud.get("score") is not None and s.score and abs(hud["score"] - s.score) > max(50, 0.02 * s.score):
+        return f"score {hud['score']} vs mirror {round(s.score)}"
+    return ""
+
+
 async def read_statuses(r: Run) -> dict[str, dict] | None:
     """The status list; None when it does not open (no statuses yet)."""
     await r.poke(*STATUS_AT)
@@ -826,16 +846,28 @@ async def landed(r: Run, names: list[str], sig: tuple) -> bool:
     return False
 
 
+def choice_tile(m) -> int:
+    """Which tile of the 選択 popup to pick: the card the mirror's engine copied (copy_hand_bottom puts it at
+    the deck's bottom, s.deck[0], when the play is applied, before the popup shows). The tiles are the hand
+    left after the play, in the hand's order, which is the mirror's hand order. 0 when unknown."""
+    s = m.s if m else None
+    if not s or not s.deck or not s.hand:
+        return 0
+    name = s.cards[s.deck[0]].name
+    return next((k for k, i in enumerate(s.hand) if s.cards[i].name == name), 0)
+
+
 async def pick_choice(r: Run, v: View) -> None:
     """A card-choice popup (選択: 「手札を1枚まで選択し、山札の一番下に複製」): the choices are the small card
-    tiles in a row under the popup's message (x 60, 170, 280… at y ~340; the big dimmed cards below are the
-    battle's hand and do not respond). Picks the first tile, then 決定. The engine's copy assumes the strongest
-    card instead (a known mismatch; the tiles show no names)."""
-    await r.poke(105, 342)
+    tiles in a row under the popup's message (x 105, 215, 325… at y ~342; the big dimmed cards below are the
+    battle's hand and ignore taps). Picks the card the engine copied (`choice_tile`), so the game and the
+    mirror agree, then 決定."""
+    k = choice_tile(getattr(r, "road_mirror", None))
+    await r.poke(105 + 110 * k, 342)
     await asyncio.sleep(0.8)
     v = await r.scene()
     if b := v.find("決定", ("button",)) or v.find("決定"):
-        await r.tap(b, "confirm the choice")
+        await r.tap(b, f"confirm the choice (tile {k + 1})")
     await asyncio.sleep(1.0)
 
 
@@ -1055,8 +1087,12 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
     feed = LiveFeed("road", config, stg, idol=r.args.get("idol"), stage_no=getattr(r, "road_stage", None),
                     send=r.service.send)  # the console's live assist (docs/architecture.md, Exam live feed)
     r.road_feed = feed
+    r.road_mirror = m  # pick_choice reads which card the engine copied
     await feed.emit(feed.start, m.s)
     turn_seen = hud["turns_left"]
+    fast = str(r.args.get("fast", "0")) == "1"  # skip the status list while the mirror and the HUD agree
+    ev_turns = {int(k) for k in (config.get("events") or {})}
+    status_turn, status_reads, status_skips = now, 1, 0
     fresh = True
     played = False  # a card already played this turn: only then can the hand really be empty
     fresh_status = True  # `st` was read this turn (for the trace)
@@ -1066,6 +1102,8 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
     while True:
         hud = await wait_ready(r, names, timeout=60, allow_empty=played)
         if hud is None:
+            if fast:
+                await r.step(f"fast: status list read {status_reads}x, skipped {status_skips} turn changes")
             break
         if not hud["turns_left"] or hud["turns_left"] > turn_seen:  # a missed (or misread) dial: keep the last
             hud["turns_left"] = turn_seen
@@ -1076,8 +1114,8 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
             total += 1
             await r.step(f"a turn was added (now {total})")
         if hud["turns_left"] < turn_seen or added:
-            st = await read_statuses(r)
-            fresh_status = True
+            st = None if fast else await read_statuses(r)
+            fresh_status = st is not None
             if check:
                 misplay = await follow_landed(r, m, check, hud, st, max(added, turn_seen - hud["turns_left"]))
             if added and m.s.max_turns < total:  # the engine did not see it coming: add the turn to it too
@@ -1087,11 +1125,23 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
                     m.s.turn_types = m.s.turn_types + [m.s.turn_types[-1]] * (total - len(m.s.turn_types))
             for _ in range(max(added, turn_seen - hud["turns_left"])):
                 m.end_turn()
+            if fast:
+                now_turn = total - hud["turns_left"] + 1
+                why = status_check_due(m.s, hud, now_turn, ev_turns, status_turn, misplay)
+                if why:
+                    st = await read_statuses(r)
+                    fresh_status = True
+                    status_turn = now_turn
+                    status_reads += 1
+                    await r.step(f"fast: statuses read at T{now_turn} ({why})")
+                else:
+                    status_skips += 1
             turn_seen = hud["turns_left"]
             played = False
-            m.s.plays_left = 1
-            if st and "スキルカード使用数追加" in st:
-                m.s.plays_left = 1 + st["スキルカード使用数追加"].get("n", 0)
+            if st is not None or not fast:
+                m.s.plays_left = 1
+                if st and "スキルカード使用数追加" in st:
+                    m.s.plays_left = 1 + st["スキルカード使用数追加"].get("n", 0)
             m.sync_status(st, hud["hp"], hud["genki"])
             hud = await wait_ready(r, names) or hud
         elif not fresh:
@@ -1892,6 +1942,7 @@ def procedures(make, param):
     return [make("road-play", "Play アイドルへの道 battle", road_play,
                  (param("think", "Seconds of search per play", "2", ("0.5", "1", "2", "4")),
                   objective,
+                  param("fast", "Skip the status list while the mirror and the HUD agree", "0", ("0", "1")),
                   param("master_check", "Check the read against master data (log only)", "1", ("1", "0")))),
             make("road-clear", "Clear アイドルへの道 stages", road_clear,
                  (param("idol", "Idol (as on the list)", "氷渡香名江"),
@@ -1901,6 +1952,7 @@ def procedures(make, param):
                   param("think", "Seconds of search per play", "2", ("1", "2", "4")),
                   objective,
                   param("setup_events", "Read the stage's events off the setup's 応援/トラブル icons", "1", ("1", "0")),
+                  param("fast", "Skip the status list while the mirror and the HUD agree", "0", ("0", "1")),
                   param("master_check", "Check the read against master data (log only)", "1", ("1", "0")))),
             make("road-scout", "Scout アイドルへの道 decks", road_scout,
                  (param("idols", "Idols, comma separated (blank: every unlocked one)", ""),
