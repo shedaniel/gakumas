@@ -430,3 +430,9 @@ def test_stage24_texts():
         "whenever card use [active] (max 5): zone copy_hand_bottom"
     assert compile_text("M集中が18以上の場合、スキルカード使用数追加+1二")[1] == "if focus>=18: plays +1"
     assert compile_text("M集中が25以上の場合、şスキルカード使用数追加+1")[1] == "if focus>=25: plays +1"
+
+
+def test_glued_turn_header():
+    from gk.exam.compiler import compile_text
+    assert compile_text("好印象が2以上の場合、やる気+105タ-目好印象が6以下の場合、アクティブスキルカード使用不可(5ターン)")[1] == \
+        "if impression>=2: gain motivation +10"

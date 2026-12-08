@@ -141,3 +141,5 @@ Picking a difficulty opens a 4-step setup (progress chips top left; True End条�
 4. **開始確認**: the whole formation, event bonus, costumes, and 獲得量上昇アイテム ticked **使う** by
    default (starting spends them), then **プロデュース開始** with the stamina cost (100 → 85). Not
    pressed yet: a produce is long and spends stamina and items, so it waits for the produce agent.
+
+- Loading screens (NOW LOADING…) can show a comic panel in a white frame that reads as a dialog; `home()` checks for LOADING before trying to close a dialog.

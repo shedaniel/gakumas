@@ -329,10 +329,11 @@ class Run:
             v = await self.scene()
             if v.is_home:
                 return v
-            if await self.close_dialog(v):
-                continue
             if any("LOADING" in norm(e.text).upper() for e in v.elements):
-                self.tapped_at = v.ts  # a loading screen between screens: wait for the next one
+                # a loading screen between screens (its comic panel reads as a dialog): wait for the next one
+                self.tapped_at = v.ts
+                continue
+            if await self.close_dialog(v):
                 continue
             if any(w in norm(e.text) for e in v.elements for w in ("タップで表示", "ログインボーナス", "LOGINBONUS")):
                 # The title screen (after a restart or the daily reset) and the login bonus: a tap moves on.
