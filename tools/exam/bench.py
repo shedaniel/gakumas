@@ -45,6 +45,14 @@ def load_stages(data: Path, pattern: str) -> dict[str, dict]:
     return out
 
 
+TARGETS: dict[str, float] = {}   # --targets: stage key → score
+
+
+def target_of(key: str, config: dict) -> float | None:
+    """The score to reach on a stage: --targets, else the config's target, else master data's (reference)."""
+    return TARGETS.get(key) or config.get("target") or (config.get("reference") or {}).get("target")
+
+
 def play(job: tuple, trace: bool = False) -> dict:
     key, config, seed, solver, budget, workers = job
     s, rng = build(config, seed)
@@ -60,8 +68,10 @@ def play(job: tuple, trace: bool = False) -> dict:
             view = s.copy()
             hidden.shuffle(view.deck)
             t0 = time.perf_counter()
-            stats = search.evaluate(view, budget, random.Random(f"{solver}:{seed}:{k}"), solver=solver,
-                                    workers=workers)
+            name, _, objective = solver.partition("@")
+            goal = target_of(key, config) if objective == "target" else None
+            stats = search.evaluate(view, budget, random.Random(f"{solver}:{seed}:{k}"), solver=name,
+                                    workers=workers, target=goal, objective=objective or None)
             a = search.best(stats)
             times.append(time.perf_counter() - t0)
             preds.append(((s.max_turns - s.turn + 1) / s.max_turns, stats[a][0]))
@@ -71,7 +81,8 @@ def play(job: tuple, trace: bool = False) -> dict:
                 raise RuntimeError(f"{solver} chose illegal {a} at {s.summary()}")
             k += 1
         sim.step(s, a, rng)
-    return {"stage": key, "seed": seed, "solver": solver, "score": s.score, "decisions": len(times),
+    return {"stage": key, "seed": seed, "solver": solver, "score": s.score, "target": target_of(key, config),
+            "decisions": len(times),
             "think": sum(times), "think_max": max(times, default=0.0), "preds": preds}
 
 
@@ -93,6 +104,27 @@ def calibration(results: list[dict], solvers: list[str]) -> str:
         fs = fit_factors(results, sv)
         lines.append(f"{sv:12s} " + " ".join(f"{c:>17s}" for c in cells)
                      + ("   factors " + " ".join(f"{x:.3f}" for x in fs) if fs else ""))
+    return "\n".join(lines)
+
+
+def distribution(results: list[dict], solvers: list[str]) -> str:
+    """Per stage and solver: mean, p10, p90, max final and P(final ≥ the stage's target), to see what each
+    objective trades (the target is the stage config's, from master data: an offline check only)."""
+    lines = [f"{'stage':16s} {'solver':18s} {'mean':>8s} {'p10':>8s} {'p90':>8s} {'max':>8s} {'P≥T':>6s}"]
+    agg: dict[str, list] = {sv: [] for sv in solvers}
+    for st in sorted({r["stage"] for r in results}, key=lambda k: (len(k), k)):
+        for sv in solvers:
+            g = [r for r in results if r["stage"] == st and r["solver"] == sv]
+            if not g:
+                continue
+            sc = [r["score"] for r in g]
+            tg = g[0].get("target")
+            p = sum(x >= tg for x in sc) / len(sc) if tg else float("nan")
+            agg[sv].append(p)
+            lines.append(f"{st:16s} {sv:18s} {statistics.mean(sc):8.0f} {pct(sc, 0.1):8.0f} {pct(sc, 0.9):8.0f} "
+                         f"{max(sc):8.0f} {p:6.2f}")
+    lines.append("mean P≥T: " + ", ".join(f"{sv} {statistics.mean([x for x in v if x == x] or [float('nan')]):.3f}"
+                                         for sv, v in agg.items()))
     return "\n".join(lines)
 
 
@@ -171,6 +203,8 @@ def report(results: list[dict], solvers: list[str]) -> str:
         lines.append(f"{sv:10s} {ratio:10.4f} {think:9.3f}s {mx:5.2f}s {len(rs):6d}")
     lines.append("")
     lines.append(calibration(results, solvers))
+    if any("@" in sv for sv in solvers):
+        lines += ["", distribution(results, solvers)]
     return "\n".join(lines)
 
 
@@ -182,7 +216,8 @@ def split_solvers(text: str) -> list[str]:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--solvers", default="ucb," + search.DEFAULT,
-                    help='comma separated; with overrides that use commas, separate with ";" instead')
+                    help='comma separated; with overrides that use commas, separate with ";" instead. '
+                         '"name@objective" searches for that objective (mean, target: the config\'s target, upside, safe)')
     ap.add_argument("--budget", type=float, default=0.5)
     ap.add_argument("--seeds", type=int, default=16)
     ap.add_argument("--seed0", type=int, default=0)
@@ -191,6 +226,7 @@ def main() -> None:
     ap.add_argument("--workers", type=int, default=1, help="processes per solver call (search.evaluate workers)")
     ap.add_argument("--data", type=Path, default=None)
     ap.add_argument("--out", type=Path)
+    ap.add_argument("--targets", type=Path, help='JSON {stage key: score} for "@target" and P≥T')
     ap.add_argument("--trace", action="store_true", help="play one game per stage and solver, printing every decision")
     ap.add_argument("--report", type=Path, nargs="+", help="print the tables of saved --out files (merged) and exit")
     a = ap.parse_args()
@@ -200,6 +236,8 @@ def main() -> None:
         return
     from gk.config import CONFIG
     data = a.data or CONFIG.data
+    if a.targets:
+        TARGETS.update(json.loads(a.targets.read_text()))
     stages = load_stages(data, a.stages)
     solvers = split_solvers(a.solvers)
     if a.trace:
