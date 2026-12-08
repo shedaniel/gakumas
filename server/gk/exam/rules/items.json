@@ -52,9 +52,9 @@
   "rarity": "R",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "gain", "res": "focus", "amount": 1}], "limit": 2, "cond": {"test": "active", "res": "good"}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "gain", "res": "focus", "amount": 1}], "limit": 2, "cond": {"test": "active", "res": "good"}}
   ],
-  "rule_text": "whenever turn start, if good>0 (max 2): gain focus +1",
+  "rule_text": "whenever turn start after the draw, if good>0 (max 2): gain focus +1",
   "source_text": ["ターン開始後、 好調状態の場合、", "集中+1", "(レッスン内2回)"],
   "status": "ok",
   "icon": "icons/item/0004.png"
@@ -64,9 +64,9 @@
   "rarity": "R",
   "upgraded": true,
   "rules": [
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "gain", "res": "focus", "amount": 2}], "limit": 2, "cond": {"test": "active", "res": "good"}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "gain", "res": "focus", "amount": 2}], "limit": 2, "cond": {"test": "active", "res": "good"}}
   ],
-  "rule_text": "whenever turn start, if good>0 (max 2): gain focus +2",
+  "rule_text": "whenever turn start after the draw, if good>0 (max 2): gain focus +2",
   "source_text": ["ターン開始後、 好調状態の場合、", "集中+2", "(レッスン内2回)"],
   "status": "ok",
   "icon": "icons/item/0005.png"
@@ -196,9 +196,9 @@
   "rarity": "R",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "gain", "res": "focus", "amount": 2}, {"do": "buff", "kind": "cost_cut", "value": 1}, {"do": "unknown", "text": "ランダムな手札1枚をレッスン中強化"}], "limit": 1, "cond": {"test": "stamina_pct", "op": "<=", "value": 50}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "gain", "res": "focus", "amount": 2}, {"do": "buff", "kind": "cost_cut", "value": 1}, {"do": "unknown", "text": "ランダムな手札1枚をレッスン中強化"}], "limit": 1, "cond": {"test": "stamina_pct", "op": "<=", "value": 50}}
   ],
-  "rule_text": "whenever turn start, if stamina<=50% (max 1): [gain focus +2; buff cost_cut 1; ?「ランダムな手札1枚をレッスン中強化」]",
+  "rule_text": "whenever turn start after the draw, if stamina<=50% (max 1): [gain focus +2; buff cost_cut 1; ?「ランダムな手札1枚をレッスン中強化」]",
   "source_text": ["ターン開始後、体力が50％以下の場合、", "集中+2", "消費体力削減1", "ランダな手札1枚を レッスン中強化", "(レッスン内1回)"],
   "status": "partial",
   "icon": "icons/item/0016.png"
@@ -208,9 +208,9 @@
   "rarity": "R",
   "upgraded": true,
   "rules": [
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "gain", "res": "focus", "amount": 4}, {"do": "buff", "kind": "cost_cut", "value": 2}, {"do": "unknown", "text": "ランダムな手札1枚をレッスン中強化"}], "limit": 1, "cond": {"test": "stamina_pct", "op": "<=", "value": 50}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "gain", "res": "focus", "amount": 4}, {"do": "buff", "kind": "cost_cut", "value": 2}, {"do": "unknown", "text": "ランダムな手札1枚をレッスン中強化"}], "limit": 1, "cond": {"test": "stamina_pct", "op": "<=", "value": 50}}
   ],
-  "rule_text": "whenever turn start, if stamina<=50% (max 1): [gain focus +4; buff cost_cut 2; ?「ランダムな手札1枚をレッスン中強化」]",
+  "rule_text": "whenever turn start after the draw, if stamina<=50% (max 1): [gain focus +4; buff cost_cut 2; ?「ランダムな手札1枚をレッスン中強化」]",
   "source_text": ["ターン開始後、体力が50％以下の場合、", "集中+4", "消費体力削減2", "ランダムな手札1枚をレッスン中強化", "(レッスン内1回)"],
   "status": "partial",
   "icon": "icons/item/0017.png"
@@ -1648,9 +1648,9 @@
   "rarity": "SR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "if", "cond": {"test": "stance", "name": "strength"}, "then": [{"do": "card_mod", "scope": "hand", "field": "cost", "delta": -3}]}], "limit": 1, "cond": {"test": "turn_type", "name": "da"}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "if", "cond": {"test": "stance", "name": "strength"}, "then": [{"do": "card_mod", "scope": "hand", "field": "cost", "delta": -3}]}], "limit": 1, "cond": {"test": "turn_type", "name": "da"}}
   ],
-  "rule_text": "whenever turn start, if da turn (max 1): if stance=strength: mod hand cost -3",
+  "rule_text": "whenever turn start after the draw, if da turn (max 1): if stance=strength: mod hand cost -3",
   "source_text": ["【ダンスレッスン・ダンスターンのみ】ター開始後、強気の場合、", "手札のコスト値減少-3", "(レッスン内1回)"],
   "status": "ok",
   "icon": "icons/item/0137.png"
@@ -1936,9 +1936,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "draw"}, {"do": "buff", "kind": "score_boost", "value": 5}, {"do": "gain", "res": "good", "amount": 1}], "limit": 5, "cond": {"test": "pile_ge", "value": 12}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "draw"}, {"do": "buff", "kind": "score_boost", "value": 5}, {"do": "gain", "res": "good", "amount": 1}], "limit": 5, "cond": {"test": "pile_ge", "value": 12}}
   ],
-  "rule_text": "whenever turn start, if deck+discard>=12 (max 5): [draw 1; buff score_boost 5; gain good +1]",
+  "rule_text": "whenever turn start after the draw, if deck+discard>=12 (max 5): [draw 1; buff score_boost 5; gain good +1]",
   "source_text": ["ターン開始後、山札か捨札にあるスキルカードが12枚以上の場合、", "スキルカードを引く", "パラメータ上昇量増加5%", "好調1ターン", "(レッスン内5回)"],
   "status": "ok",
   "icon": "icons/item/0161.png"
@@ -1948,9 +1948,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "draw"}, {"do": "buff", "kind": "score_boost", "value": 5}, {"do": "gain", "res": "focus", "amount": 1}], "limit": 5, "cond": {"test": "pile_ge", "value": 12}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "draw"}, {"do": "buff", "kind": "score_boost", "value": 5}, {"do": "gain", "res": "focus", "amount": 1}], "limit": 5, "cond": {"test": "pile_ge", "value": 12}}
   ],
-  "rule_text": "whenever turn start, if deck+discard>=12 (max 5): [draw 1; buff score_boost 5; gain focus +1]",
+  "rule_text": "whenever turn start after the draw, if deck+discard>=12 (max 5): [draw 1; buff score_boost 5; gain focus +1]",
   "source_text": ["ターン開始後、山札か捨札にあるスキルカードが12枚以上の場合、", "スキルカードを引く", "パラメータ上昇量増加5%", "集中+1", "(レッスン内5回)"],
   "status": "ok",
   "icon": "icons/item/0162.png"
@@ -2056,9 +2056,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "draw"}, {"do": "buff", "kind": "score_boost", "value": 5}, {"do": "gain", "res": "impression", "amount": 1}], "limit": 5, "cond": {"test": "pile_ge", "value": 12}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "draw"}, {"do": "buff", "kind": "score_boost", "value": 5}, {"do": "gain", "res": "impression", "amount": 1}], "limit": 5, "cond": {"test": "pile_ge", "value": 12}}
   ],
-  "rule_text": "whenever turn start, if deck+discard>=12 (max 5): [draw 1; buff score_boost 5; gain impression +1]",
+  "rule_text": "whenever turn start after the draw, if deck+discard>=12 (max 5): [draw 1; buff score_boost 5; gain impression +1]",
   "source_text": ["ターン開始後、山札か捨札にあるスキルカードが12枚以上の場合、", "スキルカードを引く", "パラメータ上昇量増加5%", "好印象+1", "(レッスン内5回)"],
   "status": "ok",
   "icon": "icons/item/0171.png"
@@ -2068,9 +2068,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "draw"}, {"do": "buff", "kind": "score_boost", "value": 5}, {"do": "gain", "res": "motivation", "amount": 1}], "limit": 5, "cond": {"test": "pile_ge", "value": 12}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "draw"}, {"do": "buff", "kind": "score_boost", "value": 5}, {"do": "gain", "res": "motivation", "amount": 1}], "limit": 5, "cond": {"test": "pile_ge", "value": 12}}
   ],
-  "rule_text": "whenever turn start, if deck+discard>=12 (max 5): [draw 1; buff score_boost 5; gain motivation +1]",
+  "rule_text": "whenever turn start after the draw, if deck+discard>=12 (max 5): [draw 1; buff score_boost 5; gain motivation +1]",
   "source_text": ["ターン開始後、山札か捨札にあるスキルカードが12枚以上の場合、", "スキルカードを引く", "パラメータ上昇量増加5％", "やる気+1", "(レッスン内5回)"],
   "status": "ok",
   "icon": "icons/item/0172.png"
@@ -2176,9 +2176,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "buff", "kind": "score_boost", "value": 25}, {"do": "card_mod", "scope": "tag:fullpower", "field": "param", "delta": 10}], "limit": 1, "cond": {"test": "pile_ge", "value": 18}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "buff", "kind": "score_boost", "value": 25}, {"do": "card_mod", "scope": "tag:fullpower", "field": "param", "delta": 10}], "limit": 1, "cond": {"test": "pile_ge", "value": 18}}
   ],
-  "rule_text": "whenever turn start, if deck+discard>=18 (max 1): [buff score_boost 25; mod tag:fullpower param +10]",
+  "rule_text": "whenever turn start after the draw, if deck+discard>=18 (max 1): [buff score_boost 25; mod tag:fullpower param +10]",
   "source_text": ["ターン開始後、山札か捨札にあるスキルカードが18枚以上の場合、", "パラメータ上昇量増加25％", "全カ効果のスキルカードの パラメータ値増加+10", "(レッスン内1回)"],
   "status": "ok",
   "icon": "icons/item/0181.png"
@@ -2188,9 +2188,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "buff", "kind": "score_boost", "value": 25}, {"do": "card_mod", "scope": "tag:strength", "field": "param", "delta": 10}], "limit": 1, "cond": {"test": "pile_ge", "value": 18}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "buff", "kind": "score_boost", "value": 25}, {"do": "card_mod", "scope": "tag:strength", "field": "param", "delta": 10}], "limit": 1, "cond": {"test": "pile_ge", "value": 18}}
   ],
-  "rule_text": "whenever turn start, if deck+discard>=18 (max 1): [buff score_boost 25; mod tag:strength param +10]",
+  "rule_text": "whenever turn start after the draw, if deck+discard>=18 (max 1): [buff score_boost 25; mod tag:strength param +10]",
   "source_text": ["ターン開始後、山札か捨札にあるスキルカードが18枚以上の場合、", "パラメータ上昇量増加25％", "強気効果のスキルカードの パラメータ値増加+10", "(レッスン内1回)"],
   "status": "ok",
   "icon": "icons/item/0182.png"
@@ -2296,9 +2296,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "gain", "res": "focus", "amount": 2}, {"do": "gain", "res": "genki", "amount": 1}], "limit": 2, "cond": {"test": "active", "res": "good"}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "gain", "res": "focus", "amount": 2}, {"do": "gain", "res": "genki", "amount": 1}], "limit": 2, "cond": {"test": "active", "res": "good"}}
   ],
-  "rule_text": "whenever turn start, if good>0 (max 2): [gain focus +2; gain genki +1]",
+  "rule_text": "whenever turn start after the draw, if good>0 (max 2): [gain focus +2; gain genki +1]",
   "source_text": ["ターン開始後、 好調状態の場合、", "集中+2", "元気+1", "(レッスン内2回)"],
   "status": "ok",
   "icon": "icons/item/0191.png"
@@ -2308,9 +2308,9 @@
   "rarity": "SSR",
   "upgraded": true,
   "rules": [
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "gain", "res": "focus", "amount": 3}, {"do": "gain", "res": "genki", "amount": 1}], "limit": 2, "cond": {"test": "active", "res": "good"}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "gain", "res": "focus", "amount": 3}, {"do": "gain", "res": "genki", "amount": 1}], "limit": 2, "cond": {"test": "active", "res": "good"}}
   ],
-  "rule_text": "whenever turn start, if good>0 (max 2): [gain focus +3; gain genki +1]",
+  "rule_text": "whenever turn start after the draw, if good>0 (max 2): [gain focus +3; gain genki +1]",
   "source_text": ["ターン開始後、 好調状態の場合、", "集中+3", "元気+1", "(レッスン内2回)"],
   "status": "ok",
   "icon": "icons/item/0192.png"
@@ -2416,9 +2416,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "gain", "res": "perfect", "amount": 1}, {"do": "draw"}], "limit": 2, "cond": {"test": "buff", "name": "half_cost"}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "gain", "res": "perfect", "amount": 1}, {"do": "draw"}], "limit": 2, "cond": {"test": "buff", "name": "half_cost"}}
   ],
-  "rule_text": "whenever turn start, if half_cost on (max 2): [gain perfect +1; draw 1]",
+  "rule_text": "whenever turn start after the draw, if half_cost on (max 2): [gain perfect +1; draw 1]",
   "source_text": ["ターン開始後、 消費体力減少状態の場合、", "絶好調1ターン", "スキルカードを引く", "(レッスン内2回)"],
   "status": "ok",
   "icon": "icons/item/0201.png"
@@ -2428,9 +2428,9 @@
   "rarity": "SSR",
   "upgraded": true,
   "rules": [
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "gain", "res": "perfect", "amount": 1}, {"do": "draw"}], "limit": 3, "cond": {"test": "buff", "name": "half_cost"}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "gain", "res": "perfect", "amount": 1}, {"do": "draw"}], "limit": 3, "cond": {"test": "buff", "name": "half_cost"}}
   ],
-  "rule_text": "whenever turn start, if half_cost on (max 3): [gain perfect +1; draw 1]",
+  "rule_text": "whenever turn start after the draw, if half_cost on (max 3): [gain perfect +1; draw 1]",
   "source_text": ["ターン開始後、 消費体力減少状態の場合、", "絶好調1ターン", "スキルカードを引く", "(レッスン内3回)"],
   "status": "ok",
   "icon": "icons/item/0202.png"
@@ -2440,9 +2440,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "gain", "res": "focus", "amount": 5}, {"do": "buff", "kind": "cost_cut", "value": 2}, {"do": "zone", "op": "upgrade_hand"}], "limit": 1, "cond": {"test": "stamina_pct", "op": "<=", "value": 50}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "gain", "res": "focus", "amount": 5}, {"do": "buff", "kind": "cost_cut", "value": 2}, {"do": "zone", "op": "upgrade_hand"}], "limit": 1, "cond": {"test": "stamina_pct", "op": "<=", "value": 50}}
   ],
-  "rule_text": "whenever turn start, if stamina<=50% (max 1): [gain focus +5; buff cost_cut 2; zone upgrade_hand]",
+  "rule_text": "whenever turn start after the draw, if stamina<=50% (max 1): [gain focus +5; buff cost_cut 2; zone upgrade_hand]",
   "source_text": ["ターン開始後、体力が50％以下の場合、", "集中+5", "消費体力削減2", "手札をすベてレッスン中強化", "(レッスン内1回)"],
   "status": "ok",
   "icon": "icons/item/0203.png"
@@ -2452,9 +2452,9 @@
   "rarity": "SSR",
   "upgraded": true,
   "rules": [
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "gain", "res": "focus", "amount": 7}, {"do": "buff", "kind": "cost_cut", "value": 3}, {"do": "zone", "op": "upgrade_hand"}], "limit": 1, "cond": {"test": "stamina_pct", "op": "<=", "value": 50}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "gain", "res": "focus", "amount": 7}, {"do": "buff", "kind": "cost_cut", "value": 3}, {"do": "zone", "op": "upgrade_hand"}], "limit": 1, "cond": {"test": "stamina_pct", "op": "<=", "value": 50}}
   ],
-  "rule_text": "whenever turn start, if stamina<=50% (max 1): [gain focus +7; buff cost_cut 3; zone upgrade_hand]",
+  "rule_text": "whenever turn start after the draw, if stamina<=50% (max 1): [gain focus +7; buff cost_cut 3; zone upgrade_hand]",
   "source_text": ["ターン開始後、体力が50％以下の場合、", "集中+7", "消費体力削減3", "手札をすベてレッスン中強化", "(レッスン内1回)"],
   "status": "ok",
   "icon": "icons/item/0204.png"
@@ -2752,9 +2752,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "extra_play"}, {"do": "gain", "res": "genki", "amount": 5}, {"do": "zone", "op": "gen_sleepy", "where": "top"}], "limit": 5}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "extra_play"}, {"do": "gain", "res": "genki", "amount": 5}, {"do": "zone", "op": "gen_sleepy", "where": "top"}], "limit": 5}
   ],
-  "rule_text": "whenever turn start (max 5): [plays +1; gain genki +5; zone gen_sleepy to top]",
+  "rule_text": "whenever turn start after the draw (max 5): [plays +1; gain genki +5; zone gen_sleepy to top]",
   "source_text": ["ターン開始後、", "スルカード使用数追加+1", "元気+5", "眠気を山札の一番上に 生成", "(レッスン内5回)"],
   "status": "ok",
   "icon": "icons/item/0229.png"
@@ -2764,9 +2764,9 @@
   "rarity": "SSR",
   "upgraded": true,
   "rules": [
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "extra_play"}, {"do": "gain", "res": "genki", "amount": 6}, {"do": "zone", "op": "gen_sleepy", "where": "top"}], "limit": 5}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "extra_play"}, {"do": "gain", "res": "genki", "amount": 6}, {"do": "zone", "op": "gen_sleepy", "where": "top"}], "limit": 5}
   ],
-  "rule_text": "whenever turn start (max 5): [plays +1; gain genki +6; zone gen_sleepy to top]",
+  "rule_text": "whenever turn start after the draw (max 5): [plays +1; gain genki +6; zone gen_sleepy to top]",
   "source_text": ["ターン開始後、", "スキルカード使用数追加+1", "元気+6", "眠気を山札の一番上に 生成", "(レッスン内5回)"],
   "status": "ok",
   "icon": "icons/item/0230.png"
@@ -2896,9 +2896,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "unknown", "text": "ランダムな山札か捨札にあるスキルカード(SSR)を手札に移動・好調の20%分集中増加・固定体力消費1"}], "limit": 3, "cond": {"test": "turns_left_le", "value": 3}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "unknown", "text": "ランダムな山札か捨札にあるスキルカード(SSR)を手札に移動・好調の20%分集中増加・固定体力消費1"}], "limit": 3, "cond": {"test": "turns_left_le", "value": 3}}
   ],
-  "rule_text": "whenever turn start, if turns left<=3 (max 3): ?「ランダムな山札か捨札にあるスキルカード(SSR)を手札に移動・好調の20%分集中増加・固定体力消費1」",
+  "rule_text": "whenever turn start after the draw, if turns left<=3 (max 3): ?「ランダムな山札か捨札にあるスキルカード(SSR)を手札に移動・好調の20%分集中増加・固定体力消費1」",
   "source_text": ["残り3ターン以内のターン開始後、", "ランダムな山札か捨札にあるスキルカード（SSR）を手札に移動", "好調の20%分 集中増加", "固定体力消費1", "(レッスン内3回)"],
   "status": "partial",
   "icon": "icons/item/0241.png"
@@ -2908,9 +2908,9 @@
   "rarity": "SSR",
   "upgraded": true,
   "rules": [
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "unknown", "text": "ランダムな山札か捨札にあるスキルカード(SSR)を手札に移動・好調の30%分集中増加・固定体力消費1"}], "limit": 3, "cond": {"test": "turns_left_le", "value": 3}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "unknown", "text": "ランダムな山札か捨札にあるスキルカード(SSR)を手札に移動・好調の30%分集中増加・固定体力消費1"}], "limit": 3, "cond": {"test": "turns_left_le", "value": 3}}
   ],
-  "rule_text": "whenever turn start, if turns left<=3 (max 3): ?「ランダムな山札か捨札にあるスキルカード(SSR)を手札に移動・好調の30%分集中増加・固定体力消費1」",
+  "rule_text": "whenever turn start after the draw, if turns left<=3 (max 3): ?「ランダムな山札か捨札にあるスキルカード(SSR)を手札に移動・好調の30%分集中増加・固定体力消費1」",
   "source_text": ["残り3ターン以内のターン開始後、", "ランダムな山札か捨札にあるスキルカード（SSR）を手札に移動", "好調の30%分 集中増加", "固定体力消費1", "(レッスン内3回)"],
   "status": "partial",
   "icon": "icons/item/0242.png"
@@ -3256,9 +3256,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "gain", "res": "genki", "amount": 1}, {"do": "unknown", "text": "除外にある獲物はあなた1枚を手札に移動・固定体力消費1・強化状態コスト増加1ターン"}], "limit": 4, "cond": {"test": "turns_left_le", "value": 4}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "gain", "res": "genki", "amount": 1}, {"do": "unknown", "text": "除外にある獲物はあなた1枚を手札に移動・固定体力消費1・強化状態コスト増加1ターン"}], "limit": 4, "cond": {"test": "turns_left_le", "value": 4}}
   ],
-  "rule_text": "whenever turn start, if turns left<=4 (max 4): [gain genki +1; ?「除外にある獲物はあなた1枚を手札に移動・固定体力消費1・強化状態コスト増加1ターン」]",
+  "rule_text": "whenever turn start after the draw, if turns left<=4 (max 4): [gain genki +1; ?「除外にある獲物はあなた1枚を手札に移動・固定体力消費1・強化状態コスト増加1ターン」]",
   "source_text": ["残り4ターン以内のターン開始後、", "元気+1", "除外にある獲物はあなた1枚を手札に移動", "固定体力消費1", "強化状態コスト増加1ターン", "(レッスン内4回)"],
   "status": "partial",
   "icon": "icons/item/0271.png"
@@ -3268,9 +3268,9 @@
   "rarity": "SSR",
   "upgraded": true,
   "rules": [
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "gain", "res": "genki", "amount": 2}, {"do": "unknown", "text": "除外にある獲物はあなた1枚を手札に移動・固定体力消費1・強化状態コスト増加1ターン"}], "limit": 5, "cond": {"test": "turns_left_le", "value": 5}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "gain", "res": "genki", "amount": 2}, {"do": "unknown", "text": "除外にある獲物はあなた1枚を手札に移動・固定体力消費1・強化状態コスト増加1ターン"}], "limit": 5, "cond": {"test": "turns_left_le", "value": 5}}
   ],
-  "rule_text": "whenever turn start, if turns left<=5 (max 5): [gain genki +2; ?「除外にある獲物はあなた1枚を手札に移動・固定体力消費1・強化状態コスト増加1ターン」]",
+  "rule_text": "whenever turn start after the draw, if turns left<=5 (max 5): [gain genki +2; ?「除外にある獲物はあなた1枚を手札に移動・固定体力消費1・強化状態コスト増加1ターン」]",
   "source_text": ["残り5ターン以内のターン開始後、", "元気+2", "除外にある獲物はあなた1枚を手札に移動", "固定体力消費1", "強化状態コスト増加1ターン", "(レッスン内5回)"],
   "status": "partial",
   "icon": "icons/item/0272.png"
@@ -3690,9 +3690,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "mul_res", "res": "motivation", "factor": 1.3}, {"do": "draw"}, {"do": "consume", "res": "stamina", "amount": 1}], "limit": 3, "cond": {"test": "res", "res": "motivation", "value": 5}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "mul_res", "res": "motivation", "factor": 1.3}, {"do": "draw"}, {"do": "consume", "res": "stamina", "amount": 1}], "limit": 3, "cond": {"test": "res", "res": "motivation", "value": 5}}
   ],
-  "rule_text": "whenever turn start, if motivation>=5 (max 3): [multiply motivation x1.3; draw 1; consume stamina 1]",
+  "rule_text": "whenever turn start after the draw, if motivation>=5 (max 3): [multiply motivation x1.3; draw 1; consume stamina 1]",
   "source_text": ["ターン開始後、 やる気が5以上の場合、", "やる気1.3倍", "スキルカードを引く", "固定体力消費1", "(レッスン内3回)"],
   "status": "ok",
   "icon": "icons/item/0307.png"
@@ -3702,9 +3702,9 @@
   "rarity": "SSR",
   "upgraded": true,
   "rules": [
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "mul_res", "res": "motivation", "factor": 1.3}, {"do": "draw"}], "limit": 3, "cond": {"test": "res", "res": "motivation", "value": 5}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "mul_res", "res": "motivation", "factor": 1.3}, {"do": "draw"}], "limit": 3, "cond": {"test": "res", "res": "motivation", "value": 5}}
   ],
-  "rule_text": "whenever turn start, if motivation>=5 (max 3): [multiply motivation x1.3; draw 1]",
+  "rule_text": "whenever turn start after the draw, if motivation>=5 (max 3): [multiply motivation x1.3; draw 1]",
   "source_text": ["ターン開始後、 やる気が5以上の場合、", "やる気1.3倍", "スキルカードを引く", "(レッスン内3回)"],
   "status": "ok",
   "icon": "icons/item/0308.png"
@@ -4338,9 +4338,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "gain", "res": "impression", "amount": 5}, {"do": "extra_turn"}, {"do": "res_cost", "res": "impression", "amount": 6}], "limit": 2, "cond": {"test": "last_turn"}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "gain", "res": "impression", "amount": 5}, {"do": "extra_turn"}, {"do": "res_cost", "res": "impression", "amount": 6}], "limit": 2, "cond": {"test": "last_turn"}}
   ],
-  "rule_text": "whenever turn start, if last turn (max 2): [gain impression +5; turns +1; cost impression 6]",
+  "rule_text": "whenever turn start after the draw, if last turn (max 2): [gain impression +5; turns +1; cost impression 6]",
   "source_text": ["最終ターンのターン開始後、", "好印象+5", "ターン追加+1", "好印象消費6", "(レッスン内2回)"],
   "status": "ok",
   "icon": "icons/item/0361.png"
@@ -4350,9 +4350,9 @@
   "rarity": "SSR",
   "upgraded": true,
   "rules": [
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "gain", "res": "impression", "amount": 5}, {"do": "extra_turn"}, {"do": "heal", "amount": 1}, {"do": "res_cost", "res": "impression", "amount": 6}], "limit": 2, "cond": {"test": "last_turn"}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "gain", "res": "impression", "amount": 5}, {"do": "extra_turn"}, {"do": "heal", "amount": 1}, {"do": "res_cost", "res": "impression", "amount": 6}], "limit": 2, "cond": {"test": "last_turn"}}
   ],
-  "rule_text": "whenever turn start, if last turn (max 2): [gain impression +5; turns +1; heal 1; cost impression 6]",
+  "rule_text": "whenever turn start after the draw, if last turn (max 2): [gain impression +5; turns +1; heal 1; cost impression 6]",
   "source_text": ["最終ターンのターン開始後、", "好印象+5", "ターン追加+1", "体力回復1", "好印象消費6", "(レッスン内2回)"],
   "status": "ok",
   "icon": "icons/item/0362.png"
@@ -4578,9 +4578,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "gain", "res": "genki", "amount": 6}], "limit": 2, "cond": {"test": "stance", "name": "strength"}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "gain", "res": "genki", "amount": 6}], "limit": 2, "cond": {"test": "stance", "name": "strength"}}
   ],
-  "rule_text": "whenever turn start, if stance=strength (max 2): gain genki +6",
+  "rule_text": "whenever turn start after the draw, if stance=strength (max 2): gain genki +6",
   "source_text": ["ターン開始後、 強気の場合、", "元気+6", "(レッスン内2回)"],
   "status": "ok",
   "icon": "icons/item/0381.png"
@@ -4590,9 +4590,9 @@
   "rarity": "SSR",
   "upgraded": true,
   "rules": [
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "gain", "res": "genki", "amount": 8}], "limit": 2, "cond": {"test": "stance", "name": "strength"}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "gain", "res": "genki", "amount": 8}], "limit": 2, "cond": {"test": "stance", "name": "strength"}}
   ],
-  "rule_text": "whenever turn start, if stance=strength (max 2): gain genki +8",
+  "rule_text": "whenever turn start after the draw, if stance=strength (max 2): gain genki +8",
   "source_text": ["ターン開始後、 強気の場合、", "元気+8", "(レッスン内2回)"],
   "status": "ok",
   "icon": "icons/item/0382.png"
@@ -4674,9 +4674,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "gain", "res": "genki", "amount": 10}, {"do": "gain", "res": "fullpower", "amount": 3}, {"do": "card_mod", "scope": "hand", "field": "param", "delta": 10}, {"do": "delayed", "turns": 1, "then": [{"do": "stance", "kind": "preserve"}, {"do": "consume", "res": "stamina", "amount": 3}]}], "limit": 1, "cond": {"test": "stance", "name": "fullpower"}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "gain", "res": "genki", "amount": 10}, {"do": "gain", "res": "fullpower", "amount": 3}, {"do": "card_mod", "scope": "hand", "field": "param", "delta": 10}, {"do": "delayed", "turns": 1, "then": [{"do": "stance", "kind": "preserve"}, {"do": "consume", "res": "stamina", "amount": 3}]}], "limit": 1, "cond": {"test": "stance", "name": "fullpower"}}
   ],
-  "rule_text": "whenever turn start, if stance=fullpower (max 1): [gain genki +10; gain fullpower +3; mod hand param +10; next turn: [stance preserve; consume stamina 3]]",
+  "rule_text": "whenever turn start after the draw, if stance=fullpower (max 1): [gain genki +10; gain fullpower +3; mod hand param +10; next turn: [stance preserve; consume stamina 3]]",
   "source_text": ["ターン開始後、 全力の場合、", "元気+10", "全力値+3", "手札のパラメータ値増加+10", "次のターン、温存に変更", "固定体力消費3", "(レッスン内1回)"],
   "status": "ok",
   "icon": "icons/item/0389.png"
@@ -4686,9 +4686,9 @@
   "rarity": "SSR",
   "upgraded": true,
   "rules": [
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "gain", "res": "genki", "amount": 10}, {"do": "gain", "res": "fullpower", "amount": 3}, {"do": "card_mod", "scope": "hand", "field": "param", "delta": 10}, {"do": "delayed", "turns": 1, "then": [{"do": "stance", "kind": "preserve"}]}], "limit": 1, "cond": {"test": "stance", "name": "fullpower"}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "gain", "res": "genki", "amount": 10}, {"do": "gain", "res": "fullpower", "amount": 3}, {"do": "card_mod", "scope": "hand", "field": "param", "delta": 10}, {"do": "delayed", "turns": 1, "then": [{"do": "stance", "kind": "preserve"}]}], "limit": 1, "cond": {"test": "stance", "name": "fullpower"}}
   ],
-  "rule_text": "whenever turn start, if stance=fullpower (max 1): [gain genki +10; gain fullpower +3; mod hand param +10; next turn: stance preserve]",
+  "rule_text": "whenever turn start after the draw, if stance=fullpower (max 1): [gain genki +10; gain fullpower +3; mod hand param +10; next turn: stance preserve]",
   "source_text": ["ターン開始後、 全力の場合、", "元気+10", "全力値+3", "手札のパラメータ値増加+10", "次のターン、 温存に変更", "(レッスン内1回)"],
   "status": "ok",
   "icon": "icons/item/0390.png"
@@ -4866,9 +4866,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "card_mod", "scope": "name:ランダムな山札か捨札の温存効果のスキルカードを手札に移動グーチョパーデポン", "field": "times", "delta": 1}, {"do": "card_mod", "scope": "name:ランダムな山札か捨札の温存効果のスキルカードを手札に移動グーチョパーデポン", "field": "param", "delta": 10}, {"do": "card_mod", "scope": "name:ランダムな山札か捨札の温存効果のスキルカードを手札に移動グーチョパーデポン", "field": "cost", "delta": 4}], "limit": 2, "cond": {"test": "stance_changes", "value": 4}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "card_mod", "scope": "name:ランダムな山札か捨札の温存効果のスキルカードを手札に移動グーチョパーデポン", "field": "times", "delta": 1}, {"do": "card_mod", "scope": "name:ランダムな山札か捨札の温存効果のスキルカードを手札に移動グーチョパーデポン", "field": "param", "delta": 10}, {"do": "card_mod", "scope": "name:ランダムな山札か捨札の温存効果のスキルカードを手札に移動グーチョパーデポン", "field": "cost", "delta": 4}], "limit": 2, "cond": {"test": "stance_changes", "value": 4}}
   ],
-  "rule_text": "whenever turn start, if stance changes>=4 (max 2): [mod name:ランダムな山札か捨札の温存効果のスキルカードを手札に移動グーチョパーデポン times +1; mod name:ランダムな山札か捨札の温存効果のスキルカードを手札に移動グーチョパーデポン param +10; mod name:ランダムな山札か捨札の温存効果のスキルカードを手札に移動グーチョパーデポン cost +4]",
+  "rule_text": "whenever turn start after the draw, if stance changes>=4 (max 2): [mod name:ランダムな山札か捨札の温存効果のスキルカードを手札に移動グーチョパーデポン times +1; mod name:ランダムな山札か捨札の温存効果のスキルカードを手札に移動グーチョパーデポン param +10; mod name:ランダムな山札か捨札の温存効果のスキルカードを手札に移動グーチョパーデポン cost +4]",
   "source_text": ["ターン開始後、指針を変更した回数が4回以上の場合、ランダムな山札か捨札の温存効果のスキルカードを手札に移動グーチョパーデポンのパラメータ上昇回数増加+1・パメタ値増加+10・コスト値増加+4", "(レッスン内2回)"],
   "status": "ok",
   "icon": "icons/item/0405.png"
@@ -4878,9 +4878,9 @@
   "rarity": "SSR",
   "upgraded": true,
   "rules": [
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "card_mod", "scope": "name:ランダムな山札か捨札の温存効果のスキルカードを手札に移動グーチョパーデポン", "field": "times", "delta": 1}, {"do": "card_mod", "scope": "name:ランダムな山札か捨札の温存効果のスキルカードを手札に移動グーチョパーデポン", "field": "param", "delta": 15}, {"do": "card_mod", "scope": "name:ランダムな山札か捨札の温存効果のスキルカードを手札に移動グーチョパーデポン", "field": "cost", "delta": 3}], "limit": 2, "cond": {"test": "stance_changes", "value": 4}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "card_mod", "scope": "name:ランダムな山札か捨札の温存効果のスキルカードを手札に移動グーチョパーデポン", "field": "times", "delta": 1}, {"do": "card_mod", "scope": "name:ランダムな山札か捨札の温存効果のスキルカードを手札に移動グーチョパーデポン", "field": "param", "delta": 15}, {"do": "card_mod", "scope": "name:ランダムな山札か捨札の温存効果のスキルカードを手札に移動グーチョパーデポン", "field": "cost", "delta": 3}], "limit": 2, "cond": {"test": "stance_changes", "value": 4}}
   ],
-  "rule_text": "whenever turn start, if stance changes>=4 (max 2): [mod name:ランダムな山札か捨札の温存効果のスキルカードを手札に移動グーチョパーデポン times +1; mod name:ランダムな山札か捨札の温存効果のスキルカードを手札に移動グーチョパーデポン param +15; mod name:ランダムな山札か捨札の温存効果のスキルカードを手札に移動グーチョパーデポン cost +3]",
+  "rule_text": "whenever turn start after the draw, if stance changes>=4 (max 2): [mod name:ランダムな山札か捨札の温存効果のスキルカードを手札に移動グーチョパーデポン times +1; mod name:ランダムな山札か捨札の温存効果のスキルカードを手札に移動グーチョパーデポン param +15; mod name:ランダムな山札か捨札の温存効果のスキルカードを手札に移動グーチョパーデポン cost +3]",
   "source_text": ["ターン開始後、指針を変更した回数が4回以上の場合、", "ランダムな山札か捨札の温存効果のスキルカードを手札に移動グーチョパーデポンのパラメータ上昇回数増加+1・パメタ値増加+15・コスト値増加+3", "(レッスン内2回)"],
   "status": "ok",
   "icon": "icons/item/0406.png"
@@ -5178,9 +5178,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "gain", "res": "genki", "amount": 4}, {"do": "buff", "kind": "score_boost", "value": 25}, {"do": "zone", "op": "move_named", "src": "pile", "where": "hand", "name": "結果としての今"}], "limit": 1, "cond": {"test": "fullpower_total_ge", "value": 10}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "gain", "res": "genki", "amount": 4}, {"do": "buff", "kind": "score_boost", "value": 25}, {"do": "zone", "op": "move_named", "src": "pile", "where": "hand", "name": "結果としての今"}], "limit": 1, "cond": {"test": "fullpower_total_ge", "value": 10}}
   ],
-  "rule_text": "whenever turn start, if fullpower total>=10 (max 1): [gain genki +4; buff score_boost 25; zone move_named from pile to hand 「結果としての今」]",
+  "rule_text": "whenever turn start after the draw, if fullpower total>=10 (max 1): [gain genki +4; buff score_boost 25; zone move_named from pile to hand 「結果としての今」]",
   "source_text": ["ターン開始後、このレッスン中の累計 全力値が10以上の場合、", "元気+4", "パラメータ上昇量増加25%", "山札か捨札にある結果としての今1枚を手札に移動", "(レッスン内1回)"],
   "status": "ok",
   "icon": "icons/item/0431.png"
@@ -5190,9 +5190,9 @@
   "rarity": "SSR",
   "upgraded": true,
   "rules": [
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "gain", "res": "genki", "amount": 11}, {"do": "buff", "kind": "score_boost", "value": 25}, {"do": "zone", "op": "move_named", "src": "pile", "where": "hand", "name": "結果としての今"}], "limit": 1, "cond": {"test": "fullpower_total_ge", "value": 10}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "gain", "res": "genki", "amount": 11}, {"do": "buff", "kind": "score_boost", "value": 25}, {"do": "zone", "op": "move_named", "src": "pile", "where": "hand", "name": "結果としての今"}], "limit": 1, "cond": {"test": "fullpower_total_ge", "value": 10}}
   ],
-  "rule_text": "whenever turn start, if fullpower total>=10 (max 1): [gain genki +11; buff score_boost 25; zone move_named from pile to hand 「結果としての今」]",
+  "rule_text": "whenever turn start after the draw, if fullpower total>=10 (max 1): [gain genki +11; buff score_boost 25; zone move_named from pile to hand 「結果としての今」]",
   "source_text": ["ターン開始後、このレッスン中の累計 全力値が10以上の場合、", "元気+11", "パラメータ上昇量増加25%", "山札か捨札にある結果としての今1枚を手札に移動", "(レッスン内1回)"],
   "status": "ok",
   "icon": "icons/item/0432.png"
@@ -5298,9 +5298,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "draw"}, {"do": "gain", "res": "genki", "amount": 2, "fixed": true}], "limit": 3, "cond": {"test": "turn_type", "name": "vo"}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "draw"}, {"do": "gain", "res": "genki", "amount": 2, "fixed": true}], "limit": 3, "cond": {"test": "turn_type", "name": "vo"}}
   ],
-  "rule_text": "whenever turn start, if vo turn (max 3): [draw 1; gain genki +2 (fixed)]",
+  "rule_text": "whenever turn start after the draw, if vo turn (max 3): [draw 1; gain genki +2 (fixed)]",
   "source_text": ["【ボーカルレッスン・ボーカルターンのみ】ターン開始後、", "スキルカードを引く", "固定元気+2", "(レッスン内3回)"],
   "status": "ok",
   "icon": "icons/item/0441.png"
@@ -5502,9 +5502,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "zone", "op": "move_named", "src": "pile", "where": "hand", "name": "アイドル固有スキルカード"}, {"do": "unknown", "text": "ランダムな手札1枚をレッスン中強化"}], "limit": 1, "cond": {"test": "last_type", "name": "active"}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "zone", "op": "move_named", "src": "pile", "where": "hand", "name": "アイドル固有スキルカード"}, {"do": "unknown", "text": "ランダムな手札1枚をレッスン中強化"}], "limit": 1, "cond": {"test": "last_type", "name": "active"}}
   ],
-  "rule_text": "whenever turn start, if last card active (max 1): [zone move_named from pile to hand 「アイドル固有スキルカード」; ?「ランダムな手札1枚をレッスン中強化」]",
+  "rule_text": "whenever turn start after the draw, if last card active (max 1): [zone move_named from pile to hand 「アイドル固有スキルカード」; ?「ランダムな手札1枚をレッスン中強化」]",
   "source_text": ["ターン開始後、直前にAァクティブスキルカードを使用した状態の場合、", "山札か捨札にあるアイドル固有スキルカード1枚を手札に移動", "ランダムな手札1枚をレッスン中強化", "(レッスン内1回)"],
   "status": "partial",
   "icon": "icons/item/0458.png"
@@ -5682,9 +5682,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "if", "cond": {"test": "res", "res": "good", "value": 10}, "then": [{"do": "gain", "res": "good", "amount": 3}, {"do": "zone", "op": "move_named", "src": "pile", "where": "hand", "name": "アイドル固有スキルカード"}, {"do": "unknown", "text": "スード使用数追加+1"}]}], "limit": 1, "cond": {"test": "turn_type", "name": "vi"}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "if", "cond": {"test": "res", "res": "good", "value": 10}, "then": [{"do": "gain", "res": "good", "amount": 3}, {"do": "zone", "op": "move_named", "src": "pile", "where": "hand", "name": "アイドル固有スキルカード"}, {"do": "unknown", "text": "スード使用数追加+1"}]}], "limit": 1, "cond": {"test": "turn_type", "name": "vi"}}
   ],
-  "rule_text": "whenever turn start, if vi turn (max 1): if good>=10: [gain good +3; zone move_named from pile to hand 「アイドル固有スキルカード」; ?「スード使用数追加+1」]",
+  "rule_text": "whenever turn start after the draw, if vi turn (max 1): if good>=10: [gain good +3; zone move_named from pile to hand 「アイドル固有スキルカード」; ?「スード使用数追加+1」]",
   "source_text": ["【ビジュアルレッスン・ビジュアルターンのみ】ターン開始後、 好調が10ターン以上の場合、", "好調3ターン", "山札か捨札にあるアイドル固有スキルカード1枚を手札に移動", "スード使用数追加+1", "(レッスン内1回)"],
   "status": "partial",
   "icon": "icons/item/0473.png"
@@ -5886,9 +5886,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "gain", "res": "impression", "amount": 3}, {"do": "unknown", "text": "ランダムな山札か捨札にあるスキルカード(SSR)を手札に移動"}], "limit": 1, "cond": {"test": "turn_type", "name": "vi"}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "gain", "res": "impression", "amount": 3}, {"do": "unknown", "text": "ランダムな山札か捨札にあるスキルカード(SSR)を手札に移動"}], "limit": 1, "cond": {"test": "turn_type", "name": "vi"}}
   ],
-  "rule_text": "whenever turn start, if vi turn (max 1): [gain impression +3; ?「ランダムな山札か捨札にあるスキルカード(SSR)を手札に移動」]",
+  "rule_text": "whenever turn start after the draw, if vi turn (max 1): [gain impression +3; ?「ランダムな山札か捨札にあるスキルカード(SSR)を手札に移動」]",
   "source_text": ["【ビジュアルレッスン・ビジュアルターンのみ】ターン開始後、", "好印象+3", "ランダムな山札か捨札にあるスキルカード（SSR）を手札に移動", "(レッスン内1回)"],
   "status": "partial",
   "icon": "icons/item/0490.png"
@@ -6114,9 +6114,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "if", "cond": {"test": "stance", "name": "preserve"}, "then": [{"do": "gain", "res": "genki", "amount": 3}, {"do": "unknown", "text": "ランダムな山札か捨札の強気効果のスキルカードを手札に移動"}]}], "limit": 3, "cond": {"test": "turn_type", "name": "vi"}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "if", "cond": {"test": "stance", "name": "preserve"}, "then": [{"do": "gain", "res": "genki", "amount": 3}, {"do": "unknown", "text": "ランダムな山札か捨札の強気効果のスキルカードを手札に移動"}]}], "limit": 3, "cond": {"test": "turn_type", "name": "vi"}}
   ],
-  "rule_text": "whenever turn start, if vi turn (max 3): if stance=preserve: [gain genki +3; ?「ランダムな山札か捨札の強気効果のスキルカードを手札に移動」]",
+  "rule_text": "whenever turn start after the draw, if vi turn (max 3): if stance=preserve: [gain genki +3; ?「ランダムな山札か捨札の強気効果のスキルカードを手札に移動」]",
   "source_text": ["【ビジュアルレッスン・ビジュアルターンのみ】ターン開始後、 温存の場合、", "元気+3", "ランダムな山札か捨札の 強気効果のスキルカードを手札に移動", "(レッスン内3回)"],
   "status": "partial",
   "icon": "icons/item/0509.png"

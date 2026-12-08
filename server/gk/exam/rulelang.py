@@ -159,7 +159,7 @@ def render_cond(c: Cond) -> str:
 
 
 _EVENTS = {
-    "turn_start": "turn start", "turn_end": "turn end", "use": "card use", "used": "after card use",
+    "turn_start": "turn start", "turn_drawn": "turn start after the draw", "turn_end": "turn end", "use": "card use", "used": "after card use",
     "skip": "skip", "cost_stamina": "stamina paid for a cost", "removed": "card removed",
     "fullpower_end": "fullpower ends", "stance_change": "stance change",
 }

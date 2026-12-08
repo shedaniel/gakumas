@@ -122,7 +122,7 @@
   "rules": [
    {"do": "gain", "res": "genki", "amount": 6},
    {"do": "buff", "kind": "boost_impression", "value": 100, "turns": 3},
-   {"do": "if", "cond": {"test": "res", "res": "impression", "value": 10}, "then": [{"do": "trigger", "event": "turn_start", "then": [{"do": "draw"}], "turns": 3}]}
+   {"do": "if", "cond": {"test": "res", "res": "impression", "value": 10}, "then": [{"do": "trigger", "event": "turn_drawn", "then": [{"do": "draw"}], "turns": 3}]}
   ]
  },
  "舞台の支配者": {
@@ -145,7 +145,7 @@
   "_why": "OCR cut 温存の場合 (as のんびり屋さん)",
   "rules": [
    {"do": "gain", "res": "fullpower", "amount": 3},
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "stance", "kind": "leisure"}], "cond": {"test": "stance", "name": "preserve"}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "stance", "kind": "leisure"}], "cond": {"test": "stance", "name": "preserve"}}
   ]
  },
  "受け取ってくれる?+": {
@@ -274,7 +274,7 @@
    {"do": "gain", "res": "impression", "amount": 3},
    {"do": "gain", "res": "motivation", "amount": 1},
    {"do": "extra_play"},
-   {"do": "replay", "event": {"do": "trigger", "event": "turn_start", "then": [], "cond": {"test": "last_turn"}}, "limit": 3, "per_turn": 1}
+   {"do": "replay", "event": {"do": "trigger", "event": "turn_drawn", "then": [], "cond": {"test": "last_turn"}}, "limit": 3, "per_turn": 1}
   ]
  },
  "夏風の通り道": {
@@ -316,7 +316,7 @@
    {"do": "stance", "kind": "strength"},
    {"do": "heal", "amount": 4},
    {"do": "delayed", "turns": 1, "then": [{"do": "buff", "kind": "enthusiasm_extend", "turns": 1}], "at_end": true},
-   {"do": "replay", "event": {"do": "trigger", "event": "turn_start", "then": []}, "limit": 1, "per_turn": 1}
+   {"do": "replay", "event": {"do": "trigger", "event": "turn_drawn", "then": []}, "limit": 1, "per_turn": 1}
   ]
  },
  "結果としての今+": {
@@ -325,7 +325,7 @@
    {"do": "stance", "kind": "strength"},
    {"do": "heal", "amount": 7},
    {"do": "delayed", "turns": 1, "then": [{"do": "buff", "kind": "enthusiasm_extend", "turns": 1}], "at_end": true},
-   {"do": "replay", "event": {"do": "trigger", "event": "turn_start", "then": []}, "limit": 1, "per_turn": 1}
+   {"do": "replay", "event": {"do": "trigger", "event": "turn_drawn", "then": []}, "limit": 1, "per_turn": 1}
   ]
  },
  "踊り狂え！": {

@@ -117,6 +117,13 @@ class Mirror:
         schedule's % for that type wins over the HUD's (a misread digit), when the schedule has it."""
         s = self.s
         t = (turn or s.turn) - 1
+        if row.get("turn") and row.get("turns_left"):   # more turns than the config (ターン追加, a short read)
+            total = row["turn"] + row["turns_left"] - 1
+            if total > s.max_turns:
+                s.mults = s.mults + [s.mults[-1]] * (total - s.max_turns)
+                if s.turn_types:
+                    s.turn_types = s.turn_types + [s.turn_types[-1]] * (total - s.max_turns)
+                s.max_turns = total
         mult = self.known.get(row.get("type")) or (row.get("mult") or 0) / 100
         if mult and 0 <= t < len(s.mults):
             s.mults[t] = mult
@@ -130,6 +137,7 @@ class Mirror:
         sim.end_turn(s, self.rng)
         s.deck += s.hand
         s.hand = []
+        s.whim = {}  # 気まぐれ's costs were drawn for the engine's hand; the traces do not record the real ones
 
     def sync_hand(self, names: list[str]) -> list[int]:
         s = self.s

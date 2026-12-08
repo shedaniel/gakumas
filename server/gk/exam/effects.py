@@ -27,6 +27,7 @@ BUFF_STATUS = {"消費体力減少": "half_cost", "消費体力増加": "double_
                "不安": "anxiety", "スランプ": "slump"}
 STANCES = {"強気": "strength", "温存": "preserve", "全力": "fullpower", "のんびり": "leisure"}
 STANCE_RE = "強気|温存|全力|のんびり"
+_START = {"時": "turn_start", "後": "turn_drawn"}  # ターン開始時 / ターン開始後 (after the turn's draw)
 TURN_TYPES = {"ボーカル": "vo", "ダンス": "da", "ビジュアル": "vi"}
 N = r"(\d+(?:\.\d+)?)"
 
@@ -497,9 +498,10 @@ _EVENT_FILTER = r"(?:(アクティブ|メンタル)|(強気|温存|全力|好印
 def _event(p: _P) -> dict | None:
     """Read a trigger event ending in 、. Returns kwargs for Trigger."""
     pats = [
-        (r"ターン開始[時後]、", lambda m: {"event": "turn_start"}),
-        (r"最終ターンのターン開始[時後]、", lambda m: {"event": "turn_start", "cond": Cond("last_turn")}),
-        (r"残り(\d+)ターン以内のターン開始[時後]、", lambda m: {"event": "turn_start", "cond": Cond("turns_left_le", value=int(m.group(1)))}),
+        # 「ターン開始時」 runs before the turn's draw, 「ターン開始後」 after it (turn_drawn)
+        (r"ターン開始([時後])、", lambda m: {"event": _START[m.group(1)]}),
+        (r"最終ターンのターン開始([時後])、", lambda m: {"event": _START[m.group(1)], "cond": Cond("last_turn")}),
+        (r"残り(\d+)ターン以内のターン開始([時後])、", lambda m: {"event": _START[m.group(2)], "cond": Cond("turns_left_le", value=int(m.group(1)))}),
         (r"残り(\d+)ターン以内のターン終了時、", lambda m: {"event": "turn_end", "cond": Cond("turns_left_le", value=int(m.group(1)))}),
         (r"ターン終了時、", lambda m: {"event": "turn_end"}),
         (rf"{_EVENT_FILTER}スキルカード使用時、", lambda m: {"event": "use", "filter": _filt(m)}),
@@ -523,7 +525,7 @@ def _event(p: _P) -> dict | None:
         (r"(\d+)ターンごとに、", lambda m: {"event": "every_turns", "n": int(m.group(1))}),
         (r"燃え盛る青い炎使用後、", lambda m: {"event": "used", "filter": "name:燃え盛る青い炎"}),
         (r"スキルカード使用後、", lambda m: {"event": "used"}),
-        (r"(\d+)ターン目(?:の)?(?:ターン)?開始[時後]、", lambda m: {"event": "turn_start", "cond": Cond("turn_eq", value=int(m.group(1)))}),
+        (r"(\d+)ターン目(?:の)?(?:ターン)?開始([時後])、", lambda m: {"event": _START[m.group(2)], "cond": Cond("turn_eq", value=int(m.group(1)))}),
         (r"([^、・()]+?)使用時、", lambda m: {"event": "use", "filter": "name:" + m.group(1)}),
         (r"([^、・()]+?)使用後、", lambda m: {"event": "used", "filter": "name:" + m.group(1)}),
     ]
@@ -697,6 +699,8 @@ def _item(p: _P) -> list[Effect] | None:
     # buffs
     if mm := p.m(r"消費体力(減少|増加)(\d+)ターン"):
         return [Buff("half_cost" if mm.group(1) == "減少" else "double_cost", 0, int(mm.group(2)))]
+    if mm := p.m(r"消費体力追加(\d+)"):
+        return [Buff("cost_add", int(mm.group(1)))]
     if mm := p.m(r"消費体力削減(\d+)"):
         return [Buff("cost_cut", int(mm.group(1)))]
     if mm := p.m(r"パラメータ上昇量(増加|減少)(\d+)%(?:\((\d+)ターン\))?"):
@@ -723,6 +727,9 @@ def _item(p: _P) -> list[Effect] | None:
         return [Buff("stance_lock", 0, int(mm.group(1)))]
     if mm := p.m(r"プライド\((\d+)ターン\)"):
         return [Buff("pride", 0, int(mm.group(1)))]
+    if mm := p.m(rf"({RES_RE}|{STANCE_RE})効果のスキルカード使用不可\((\d+)ターン\)"):
+        tag = STANCES.get(mm.group(1)) or RES[mm.group(1)]
+        return [Buff("no_tag:" + tag, 0, int(mm.group(2)))]
     if mm := p.m(r"(アクティブ|メンタル)?スキルカード使用不可\((\d+)ターン\)"):
         return [Buff("no_" + ({"アクティブ": "active", "メンタル": "mental"}.get(mm.group(1) or "", "card")), 0, int(mm.group(2)))]
 

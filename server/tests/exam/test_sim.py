@@ -299,3 +299,93 @@ def test_search_respects_budget():
     a = choose(s, budget=0.3, rng=random.Random(0))
     assert time.perf_counter() - t < 0.6
     assert a in legal_actions(s)
+
+
+# ── rules from master data / hiro-gakumas-hero ──
+
+def test_bad_condition_is_667_permil():
+    s, rng = state([mk("a", ["パラメータ+1000"])])
+    s.tbuff["bad"] = 2
+    play(s, 0, rng)
+    assert s.score == 667   # 0.668 gave 668
+
+
+def test_unremove_moves_every_removed_card_to_the_deck_bottom():
+    from gk.exam.effects import Zone
+    from gk.exam.sim import run
+    s, rng = state([mk("a", ["パラメータ+1"])])
+    s.removed = [3, 5, 7]
+    s.deck = [1, 2]
+    run(s, (Zone("unremove"),), rng)
+    assert s.removed == [] and s.deck == [3, 5, 7, 1, 2]
+
+
+def test_debuff_immunity_blocks_by_type_whatever_the_source():
+    from gk.exam.effects import Buff
+    from gk.exam.sim import run
+    own = mk("own", ["元気+15", "元気増加無効2ターン"])
+    s, rng = state([own])
+    s.debuff_immune = 1
+    play(s, 0, rng)
+    assert s.debuff_immune == 0 and not s.tbuff.get("no_genki")   # our own card's debuff spends a stack
+    s.debuff_immune = 3
+    run(s, (Buff("no_active", 0, 1), Buff("cost_add", 2), Buff("no_tag:motivation", 0, 2)), rng)
+    assert s.debuff_immune == 0 and not s.tbuff and s.cost_cut == 0
+    run(s, (Buff("cost_add", 2),), rng)
+    assert s.cost_cut == -2   # 消費体力追加 2
+
+
+def test_family_card_ban():
+    from gk.exam.effects import Buff
+    from gk.exam.sim import run
+    mot = mk("m", ["やる気+3"], card_type="mental")
+    s, rng = state([mot, mk("a", ["パラメータ+1"])])
+    run(s, (Buff("no_tag:motivation", 0, 1),), rng)
+    assert not playable(s, 0) and playable(s, 1)
+
+
+def test_turn_start_after_runs_after_the_draw():
+    from gk.exam.effects import Trigger, Zone
+    from gk.exam.sim import begin
+    lib = {"filler+": mk("filler+", ["パラメータ+2"], cost=1)}
+    for event in ("turn_drawn", "turn_start"):
+        s, rng = state([], filler=10, lib=lib)
+        s.hand = []
+        s.triggers.append((Trigger(event, (Zone("upgrade_hand"),)), None, None, 0, None))
+        begin(s, rng)
+        ups = sum(s.cards[i].upgraded for i in s.hand)
+        assert ups == (3 if event == "turn_drawn" else 0), event
+
+
+def test_whim_draws_each_hand_card_a_cost_from_turn_two():
+    from gk.exam.sim import WHIM_COSTS, begin
+    s, rng = state([], filler=12)
+    s.hand = []
+    s.tbuff["whim"] = 3
+    begin(s, rng)
+    assert s.whim == {}
+    end_turn(s, rng)
+    assert set(s.whim) == set(s.hand) and all(c in WHIM_COSTS for c in s.whim.values())
+    i = s.hand[0]
+    assert stamina_cost(s, i) == s.whim[i]
+    assert sorted(set(WHIM_COSTS)) == list(range(1, 16)) and len(WHIM_COSTS) == 18
+
+
+def test_last_turn_does_not_tick():
+    s, rng = state([], turns=(1.0, 1.0), filler=10)
+    s.hand = []
+    s.good, s.tbuff["half_cost"] = 3, 2
+    end_turn(s, rng)
+    assert s.good == 2 and s.tbuff["half_cost"] == 1
+    end_turn(s, rng)
+    assert s.done and s.good == 2 and s.tbuff["half_cost"] == 1
+
+
+def test_focus_double_skips_gain_buffs_and_metamorphosis():
+    from gk.exam.effects import MulRes
+    from gk.exam.sim import META_PREP, run
+    s, rng = state([])
+    s.focus, s.meta = 10, META_PREP
+    s.pct["gain_focus"] = ((50, None),)
+    run(s, (MulRes("focus", 2),), rng)
+    assert s.focus == 20

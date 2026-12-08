@@ -292,9 +292,9 @@
   ],
   "rules": [
    {"do": "gain", "res": "fullpower", "amount": 3},
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "score", "value": 15}], "limit": 1, "cond": {"test": "stance", "name": "fullpower"}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "score", "value": 15}], "limit": 1, "cond": {"test": "stance", "name": "fullpower"}}
   ],
-  "rule_text": "cost 2\nuse if fullpower>=3\nonce\non use: gain fullpower +3; whenever turn start, if stance=fullpower (max 1): score 15",
+  "rule_text": "cost 2\nuse if fullpower>=3\nonce\non use: gain fullpower +3; whenever turn start after the draw, if stance=fullpower (max 1): score 15",
   "source_text": ["全力値が3以上の場合、使用可", "全力値+3", "以降1回まで、ターン開始後、 *全力の場合、パラメータ+15"],
   "status": "ok",
   "icon": "icons/card/0015.png"
@@ -2141,9 +2141,9 @@
   "flags": ["once", "unique"],
   "rules": [
    {"do": "gain", "res": "fullpower", "amount": 1},
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "stance", "kind": "leisure"}], "cond": {"test": "stance", "name": "preserve"}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "stance", "kind": "leisure"}], "cond": {"test": "stance", "name": "preserve"}}
   ],
-  "rule_text": "cost 5\nonce, unique\non use: gain fullpower +1; whenever turn start, if stance=preserve: stance leisure",
+  "rule_text": "cost 5\nonce, unique\non use: gain fullpower +1; whenever turn start after the draw, if stance=preserve: stance leisure",
   "source_text": ["全力値+1", "以降、ターン開始後、 温存の場合、 のんびりに変更"],
   "status": "ok",
   "icon": "icons/card/0116.png"
@@ -3152,10 +3152,10 @@
   "rules": [
    {"do": "gain", "res": "genki", "amount": 6},
    {"do": "gain", "res": "focus", "amount": 5},
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "draw"}], "turns": 3},
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "draw"}], "turns": 3},
    {"do": "if", "cond": {"test": "res", "res": "good", "op": "<=", "value": 15}, "then": [{"do": "buff", "kind": "boost_focus", "value": 20, "turns": 3}]}
   ],
-  "rule_text": "cost 3 direct\non use: gain genki +6; gain focus +5; whenever turn start (for 3 turns): draw 1; if good<=15: buff boost_focus 20 for 3 turns",
+  "rule_text": "cost 3 direct\non use: gain genki +6; gain focus +5; whenever turn start after the draw (for 3 turns): draw 1; if good<=15: buff boost_focus 20 for 3 turns",
   "source_text": ["体力消費3", "元気+6", "集中+5", "以降の3ターンの間、ターン開始後、スキルカードを引く", "好調が15ターン以下の場合、 集中強化20%(3夕-)"],
   "status": "ok",
   "icon": "icons/card/0168.png"
@@ -3927,9 +3927,9 @@
   "flags": ["once", "unique", "start_in_hand"],
   "rules": [
    {"do": "stance", "kind": "preserve"},
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "stance", "kind": "leisure"}], "cond": {"test": "stance", "name": "preserve"}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "stance", "kind": "leisure"}], "cond": {"test": "stance", "name": "preserve"}}
   ],
-  "rule_text": "cost 6\nonce, unique, starts in hand\non use: stance preserve; whenever turn start, if stance=preserve: stance leisure",
+  "rule_text": "cost 6\nonce, unique, starts in hand\non use: stance preserve; whenever turn start after the draw, if stance=preserve: stance leisure",
   "source_text": ["レッスン開始時手札に入る", "温存に変更", "以降、ターン開始後、 温存の場合、 のんびりに変更"],
   "status": "ok",
   "icon": "icons/card/0209.png"
@@ -6945,9 +6945,9 @@
    {"do": "gain", "res": "impression", "amount": 3},
    {"do": "gain", "res": "motivation", "amount": 1},
    {"do": "extra_play"},
-   {"do": "replay", "event": {"do": "trigger", "event": "turn_start", "then": [], "cond": {"test": "last_turn"}}, "limit": 3, "per_turn": 1}
+   {"do": "replay", "event": {"do": "trigger", "event": "turn_drawn", "then": [], "cond": {"test": "last_turn"}}, "limit": 3, "per_turn": 1}
   ],
-  "rule_text": "cost 0, impression 5\nonce, unique\non use: gain impression +3; gain motivation +1; plays +1\nreplay self, whenever turn start, if last turn (max 3, 1 per turn)",
+  "rule_text": "cost 0, impression 5\nonce, unique\non use: gain impression +3; gain motivation +1; plays +1\nreplay self, whenever turn start after the draw, if last turn (max 3, 1 per turn)",
   "source_text": ["やる気+1", "好印象消費5", "好印象+3", "スキルカード使用数追加+1", "再演：最終ターンのターン開始後、自身を再使用(3回まで・ターン内1回まで)"],
   "status": "override",
   "icon": "icons/card/0363.png"
@@ -7291,9 +7291,9 @@
   "rules": [
    {"do": "gain", "res": "fullpower", "amount": 2},
    {"do": "card_mod", "scope": "tag:fullpower", "field": "param", "delta": 4},
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "stance", "kind": "leisure"}], "cond": {"test": "stance", "name": "preserve"}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "stance", "kind": "leisure"}], "cond": {"test": "stance", "name": "preserve"}}
   ],
-  "rule_text": "cost 7\nonce, unique, starts in hand\non use: gain fullpower +2; mod tag:fullpower param +4; whenever turn start, if stance=preserve: stance leisure",
+  "rule_text": "cost 7\nonce, unique, starts in hand\non use: gain fullpower +2; mod tag:fullpower param +4; whenever turn start after the draw, if stance=preserve: stance leisure",
   "source_text": ["レッスン開始時手札に入る", "全力値+2", "全力効果のスキルカードのパラメータ値増加+4", "以降、ターン開始後、 温存の場合、 のんびりに変更"],
   "status": "ok",
   "icon": "icons/card/0381.png"
@@ -7699,9 +7699,9 @@
    {"do": "stance", "kind": "strength"},
    {"do": "heal", "amount": 4},
    {"do": "delayed", "turns": 1, "then": [{"do": "buff", "kind": "enthusiasm_extend", "turns": 1}], "at_end": true},
-   {"do": "replay", "event": {"do": "trigger", "event": "turn_start", "then": []}, "limit": 1, "per_turn": 1}
+   {"do": "replay", "event": {"do": "trigger", "event": "turn_drawn", "then": []}, "limit": 1, "per_turn": 1}
   ],
-  "rule_text": "cost 0, fullpower 2\nuse if fullpower total>=10\nonce, unique\non use: stance strength; heal 4; next turn at turn end: buff enthusiasm_extend for 1 turns\nreplay self, whenever turn start (max 1, 1 per turn)",
+  "rule_text": "cost 0, fullpower 2\nuse if fullpower total>=10\nonce, unique\non use: stance strength; heal 4; next turn at turn end: buff enthusiasm_extend for 1 turns\nreplay self, whenever turn start after the draw (max 1, 1 per turn)",
   "source_text": ["全力値消費2 +体力回復4このレッスン中の累計全力値が10以上の場合、使用可", "強気に変更このターンのターン終了時、 熱意延長(1ター)", "再演：夕開始後、自身を再使用(1回までターン内1回まで)"],
   "status": "override",
   "icon": "icons/card/0401.png"
@@ -8312,9 +8312,9 @@
   "rules": [
    {"do": "gain", "res": "genki", "amount": 6},
    {"do": "buff", "kind": "boost_impression", "value": 100, "turns": 3},
-   {"do": "if", "cond": {"test": "res", "res": "impression", "value": 10}, "then": [{"do": "trigger", "event": "turn_start", "then": [{"do": "draw"}], "turns": 3}]}
+   {"do": "if", "cond": {"test": "res", "res": "impression", "value": 10}, "then": [{"do": "trigger", "event": "turn_drawn", "then": [{"do": "draw"}], "turns": 3}]}
   ],
-  "rule_text": "cost 4\nonce, unique\non use: gain genki +6; buff boost_impression 100 for 3 turns; if impression>=10: whenever turn start (for 3 turns): draw 1",
+  "rule_text": "cost 4\nonce, unique\non use: gain genki +6; buff boost_impression 100 for 3 turns; if impression>=10: whenever turn start after the draw (for 3 turns): draw 1",
   "source_text": ["元気+6", "好印象強化+100%(3夕一)", "好印象が10以上の場合、以降の3ターンの間、ターン開始後、スキルカードを引"],
   "status": "override",
   "icon": "icons/card/0433.png"
@@ -8826,10 +8826,10 @@
   "flags": ["once", "unique"],
   "rules": [
    {"do": "extra_play"},
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "draw"}], "turns": 5},
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "zone", "op": "play_random_hand", "n": 2, "name": "R"}]}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "draw"}], "turns": 5},
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "zone", "op": "play_random_hand", "n": 2, "name": "R"}]}
   ],
-  "rule_text": "cost 5\nonce, unique\non use: plays +1; whenever turn start (for 5 turns): draw 1; whenever turn start: zone play_random_hand x2 「R」",
+  "rule_text": "cost 5\nonce, unique\non use: plays +1; whenever turn start after the draw (for 5 turns): draw 1; whenever turn start after the draw: zone play_random_hand x2 「R」",
   "source_text": ["スキルカード使用数追加+1", "以降の5ターンの間、ターン開始後、スキルカードを引く", "以降、ターン開始後、ランダムな手札にあるスキルカード(R)2枚をコストを消費せず使用"],
   "status": "ok",
   "icon": "icons/card/0458.png"
@@ -9238,9 +9238,9 @@
   ],
   "rules": [
    {"do": "gain", "res": "fullpower", "amount": 4},
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "score", "value": 20}], "limit": 1, "cond": {"test": "stance", "name": "fullpower"}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "score", "value": 20}], "limit": 1, "cond": {"test": "stance", "name": "fullpower"}}
   ],
-  "rule_text": "cost 2\nuse if fullpower>=3\nonce\non use: gain fullpower +4; whenever turn start, if stance=fullpower (max 1): score 20",
+  "rule_text": "cost 2\nuse if fullpower>=3\nonce\non use: gain fullpower +4; whenever turn start after the draw, if stance=fullpower (max 1): score 20",
   "source_text": ["全力値が3以上の場合、使用可", "全力値+4", "以降1回まで、ターン開始後、 *全力の場合、パラメータ+20"],
   "status": "ok",
   "icon": "icons/card/0479.png"
@@ -11073,9 +11073,9 @@
   "flags": ["once", "unique"],
   "rules": [
    {"do": "gain", "res": "fullpower", "amount": 3},
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "stance", "kind": "leisure"}], "cond": {"test": "stance", "name": "preserve"}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "stance", "kind": "leisure"}], "cond": {"test": "stance", "name": "preserve"}}
   ],
-  "rule_text": "cost 5\nonce, unique\non use: gain fullpower +3; whenever turn start, if stance=preserve: stance leisure",
+  "rule_text": "cost 5\nonce, unique\non use: gain fullpower +3; whenever turn start after the draw, if stance=preserve: stance leisure",
   "source_text": ["全力値+3", "以降、ターン開始後、 温存の場", "のんびりに変更"],
   "status": "override",
   "icon": "icons/card/0579.png"
@@ -12085,10 +12085,10 @@
   "rules": [
    {"do": "gain", "res": "genki", "amount": 8},
    {"do": "gain", "res": "focus", "amount": 6},
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "draw"}], "turns": 3},
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "draw"}], "turns": 3},
    {"do": "if", "cond": {"test": "res", "res": "good", "op": "<=", "value": 15}, "then": [{"do": "buff", "kind": "boost_focus", "value": 20, "turns": 3}]}
   ],
-  "rule_text": "cost 3 direct\non use: gain genki +8; gain focus +6; whenever turn start (for 3 turns): draw 1; if good<=15: buff boost_focus 20 for 3 turns",
+  "rule_text": "cost 3 direct\non use: gain genki +8; gain focus +6; whenever turn start after the draw (for 3 turns): draw 1; if good<=15: buff boost_focus 20 for 3 turns",
   "source_text": ["体力消費3", "元気+8", "集中+6", "以降の3ターンの間、ターン開始後、スキルカードを引く", "好調が15ターン以下の場合、 集中強化20%(3夕-)"],
   "status": "ok",
   "icon": "icons/card/0631.png"
@@ -12861,9 +12861,9 @@
   "flags": ["once", "unique", "start_in_hand"],
   "rules": [
    {"do": "stance", "kind": "preserve"},
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "stance", "kind": "leisure"}], "cond": {"test": "stance", "name": "preserve"}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "stance", "kind": "leisure"}], "cond": {"test": "stance", "name": "preserve"}}
   ],
-  "rule_text": "cost 3\nonce, unique, starts in hand\non use: stance preserve; whenever turn start, if stance=preserve: stance leisure",
+  "rule_text": "cost 3\nonce, unique, starts in hand\non use: stance preserve; whenever turn start after the draw, if stance=preserve: stance leisure",
   "source_text": ["レッスン開始時手札に入る", "温存に変更", "以降、ターン開始後、 温存の場合、 のんびりに変更"],
   "status": "ok",
   "icon": "icons/card/0672.png"
@@ -15891,9 +15891,9 @@
    {"do": "gain", "res": "impression", "amount": 4},
    {"do": "gain", "res": "motivation", "amount": 3},
    {"do": "extra_play"},
-   {"do": "replay", "event": {"do": "trigger", "event": "turn_start", "then": [], "cond": {"test": "last_turn"}}, "limit": 3, "per_turn": 1}
+   {"do": "replay", "event": {"do": "trigger", "event": "turn_drawn", "then": [], "cond": {"test": "last_turn"}}, "limit": 3, "per_turn": 1}
   ],
-  "rule_text": "cost 0, impression 5\nonce, unique\non use: gain impression +4; gain motivation +3; plays +1\nreplay self, whenever turn start, if last turn (max 3, 1 per turn)",
+  "rule_text": "cost 0, impression 5\nonce, unique\non use: gain impression +4; gain motivation +3; plays +1\nreplay self, whenever turn start after the draw, if last turn (max 3, 1 per turn)",
   "source_text": ["好印象消費5", "好印象+4", "やる気+3", "スキルカード使用数追加+1", "再演：最終ターンのターン開始後、自身を再使用(3回まで・ターン内1回まで)"],
   "status": "ok",
   "icon": "icons/card/0826.png"
@@ -16240,9 +16240,9 @@
   "rules": [
    {"do": "gain", "res": "fullpower", "amount": 3},
    {"do": "card_mod", "scope": "tag:fullpower", "field": "param", "delta": 9},
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "stance", "kind": "leisure"}], "cond": {"test": "stance", "name": "preserve"}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "stance", "kind": "leisure"}], "cond": {"test": "stance", "name": "preserve"}}
   ],
-  "rule_text": "cost 7\nonce, unique, starts in hand\non use: gain fullpower +3; mod tag:fullpower param +9; whenever turn start, if stance=preserve: stance leisure",
+  "rule_text": "cost 7\nonce, unique, starts in hand\non use: gain fullpower +3; mod tag:fullpower param +9; whenever turn start after the draw, if stance=preserve: stance leisure",
   "source_text": ["レッスン開始時手札に入る", "全力値+3", "全力効果のスキカードのパラメータ値増加+9", "以降、ターン開始後、 温存の場合、 のんびりに変更"],
   "status": "ok",
   "icon": "icons/card/0844.png"
@@ -16648,9 +16648,9 @@
    {"do": "stance", "kind": "strength"},
    {"do": "heal", "amount": 7},
    {"do": "delayed", "turns": 1, "then": [{"do": "buff", "kind": "enthusiasm_extend", "turns": 1}], "at_end": true},
-   {"do": "replay", "event": {"do": "trigger", "event": "turn_start", "then": []}, "limit": 1, "per_turn": 1}
+   {"do": "replay", "event": {"do": "trigger", "event": "turn_drawn", "then": []}, "limit": 1, "per_turn": 1}
   ],
-  "rule_text": "cost 0, fullpower 2\nuse if fullpower total>=10\nonce, unique\non use: stance strength; heal 7; next turn at turn end: buff enthusiasm_extend for 1 turns\nreplay self, whenever turn start (max 1, 1 per turn)",
+  "rule_text": "cost 0, fullpower 2\nuse if fullpower total>=10\nonce, unique\non use: stance strength; heal 7; next turn at turn end: buff enthusiasm_extend for 1 turns\nreplay self, whenever turn start after the draw (max 1, 1 per turn)",
   "source_text": ["全力値消費2 +体力回復7このレッスン中の累計全力値が10以上の場合、使用可", "強気に変更このターンのターン終了時、 熱意延長(1ター)", "再演：夕開始後、自身を再使用(1回までターン内1回まで)"],
   "status": "override",
   "icon": "icons/card/0864.png"
@@ -17264,9 +17264,9 @@
   "rules": [
    {"do": "gain", "res": "genki", "amount": 6},
    {"do": "buff", "kind": "boost_impression", "value": 100, "turns": 3},
-   {"do": "if", "cond": {"test": "res", "res": "impression", "value": 10}, "then": [{"do": "trigger", "event": "turn_start", "then": [{"do": "draw"}], "turns": 3}]}
+   {"do": "if", "cond": {"test": "res", "res": "impression", "value": 10}, "then": [{"do": "trigger", "event": "turn_drawn", "then": [{"do": "draw"}], "turns": 3}]}
   ],
-  "rule_text": "cost 2\nonce, unique\non use: gain genki +6; buff boost_impression 100 for 3 turns; if impression>=10: whenever turn start (for 3 turns): draw 1",
+  "rule_text": "cost 2\nonce, unique\non use: gain genki +6; buff boost_impression 100 for 3 turns; if impression>=10: whenever turn start after the draw (for 3 turns): draw 1",
   "source_text": ["元気+6", "6 好印象強化+100%(3夕一)", "好印象が10以上の場合、以降の3ターンの間、ターン開始後、スキルカードを引<"],
   "status": "ok",
   "icon": "icons/card/0896.png"
