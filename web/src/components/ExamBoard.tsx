@@ -89,7 +89,7 @@ function StatusTag({ k, v, level }: { k: string; v: number | string | boolean | 
       : ""
     : b.pct
       ? "%"
-      : b.count || k === "cost_cut" || k.startsWith("add_")
+      : b.count || k === "cost_cut" || k.startsWith("add_") || b.ja === k
         ? ""
         : "ターン";
   return (
@@ -233,7 +233,7 @@ export function HandList({
       {rows.map(({ key, card }, i) => {
         const r = stat.get(key);
         const on = selected === key;
-        const playable = card ? card.playable : !view.done;
+        const playable = !view.turn_over && (card ? card.playable : !view.done);
         const gain = card ? Number(card.preview.score_gain ?? 0) : 0;
         return (
           <div
@@ -248,6 +248,7 @@ export function HandList({
               "min-h-12 cursor-default px-2 py-1 select-none even:bg-stripe",
               on && "!bg-primary text-primary-foreground",
               !playable && !on && "text-muted-foreground",
+              view.turn_over && !on && "opacity-60",
             )}
           >
             <span className={cn("text-[11px] tabular-nums", on ? "text-primary-foreground/80" : "text-muted-foreground")}>
@@ -261,7 +262,7 @@ export function HandList({
             </span>
             <span className="flex min-w-0 items-center gap-2">
               {card ? (
-                <CardIcon src={card.icon} name={card.name} className={cn("size-10 @max-[41rem]:size-9", !playable && "opacity-50 grayscale")} />
+                <CardIcon src={card.icon} name={card.name} className={cn("size-10 @max-[41rem]:size-9", !playable && !view.turn_over && "opacity-50 grayscale")} />
               ) : (
                 <span className="size-10 shrink-0 @max-[41rem]:size-9" />
               )}
@@ -287,9 +288,9 @@ export function HandList({
             <span className={cn("text-xs @max-[41rem]:hidden", on && "[&_*]:!text-primary-foreground")}>
               {card?.rule ? <CostPill cost={card.rule.cost} current={Number.isFinite(Number(card.cost)) ? Number(card.cost) : null} /> : null}
             </span>
-            <span className="min-w-0 truncate text-right tabular-nums">{card ? (card.playable ? `+${fmt(gain)}` : "不可") : ""}</span>
+            <span className="min-w-0 truncate text-right tabular-nums">{card && !view.turn_over ? (card.playable ? `+${fmt(gain)}` : "不可") : ""}</span>
             <span className={cn("text-xs @max-[41rem]:hidden", on && "[&_*]:!text-primary-foreground")}>
-              {card?.playable && <Deltas preview={card.preview} />}
+              {card?.playable && !view.turn_over && <Deltas preview={card.preview} />}
             </span>
             <span className="min-w-0 text-right tabular-nums">
               {r && (

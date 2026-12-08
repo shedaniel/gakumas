@@ -86,7 +86,7 @@ export function LiveBattle({ live }: { live: ExamLive | null }) {
             played={played}
             timeline
             predicted={predicted}
-            waiting={view.done ? undefined : FOOTER[phase]}
+            waiting={view.done ? undefined : view.turn_over ? "ターン終了" : FOOTER[phase]}
             yFloor={yFloor}
           />
           <div className="border-t">

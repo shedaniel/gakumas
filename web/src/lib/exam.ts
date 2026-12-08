@@ -189,6 +189,8 @@ export const ExamView = z.looseObject({
   turn: num,
   max_turns: num,
   done: z.boolean().catch(false),
+  /** A live battle's turn just ended: `hand` is its leftover (none playable) until the next hand is read. */
+  turn_over: z.boolean().optional().catch(false),
   score: num,
   stamina: num,
   max_stamina: num,
