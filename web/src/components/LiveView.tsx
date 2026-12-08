@@ -1,7 +1,8 @@
-import { CirclePause, CornerDownLeft, MonitorX, RotateCw, Space, Undo2 } from "lucide-react";
+import { CirclePause, CornerDownLeft, MonitorX, RotateCw, Space, Undo2, Volume2, VolumeX } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { AudioPlayer, canPlayAudio } from "@/lib/audio";
 import {
   canUseWebCodecs,
   JpegRenderer,
@@ -14,6 +15,7 @@ import {
   KIND_H264,
   KIND_HEVC,
   KIND_JPEG,
+  KIND_OPUS,
   KIND_VP9,
   parseMediaHeader,
   parseMediaHello,
@@ -40,6 +42,8 @@ export type StreamStats = {
   ageMs: number | null;
   backlog: number | null;
   resets: number;
+  /** Game sound, while it is on: received kbps and how far ahead of the speaker it is queued. */
+  audio: { kbps: number; queuedMs: number } | null;
 };
 
 const KEYS = [
@@ -61,7 +65,7 @@ function KeyDock({ onKey, disabled }: { onKey: (key: string) => void; disabled: 
               aria-label={k.label}
               disabled={disabled}
               onClick={() => onKey(k.key)}
-              className="size-9 rounded-full bg-black/45 text-white/85 backdrop-blur-md hover:bg-black/65 hover:text-white active:scale-95"
+              className={STAGE_BUTTON}
             >
               {k.icon}
             </Button>
@@ -89,6 +93,41 @@ type Props = {
   /** Pointer position over the picture (0..1), null when it leaves. Never sent to the game. */
   onHover?: (p: { x: number; y: number } | null) => void;
 };
+
+const STAGE_BUTTON =
+  "size-9 rounded-full bg-black/45 text-white/85 backdrop-blur-md hover:bg-black/65 hover:text-white active:scale-95";
+
+/** Speaker toggle in the stage's corner. Sound starts muted: browsers only play it after a click. */
+function SoundButton({ on, onToggle }: { on: boolean; onToggle: () => void }) {
+  const supported = canPlayAudio();
+  const label = !supported
+    ? window.isSecureContext
+      ? "Sound unsupported here"
+      : "Sound needs HTTPS"
+    : on
+      ? "Mute"
+      : "Sound";
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span className="absolute right-3 bottom-2">
+          <Button
+            size="icon"
+            variant="ghost"
+            aria-label={label}
+            aria-pressed={on}
+            disabled={!supported}
+            onClick={onToggle}
+            className={STAGE_BUTTON}
+          >
+            {on ? <Volume2 /> : <VolumeX />}
+          </Button>
+        </span>
+      </TooltipTrigger>
+      <TooltipContent side="left">{label}</TooltipContent>
+    </Tooltip>
+  );
+}
 
 /** Pauses the stream after a while in a background tab or without any interaction. */
 function useAutoPause(paused: boolean, pause: () => void) {
@@ -129,8 +168,10 @@ export function LiveView({ clockOffset, settings, onStreamId, onInput, onStats, 
   const [hud, setHud] = useState<StreamStats | null>(null);
   const [paused, setPaused] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
-  const live = useRef({ clockOffset, settings, onStats, onStreamId });
-  live.current = { clockOffset, settings, onStats, onStreamId };
+  const audioRef = useRef<AudioPlayer | null>(null);
+  const [sound, setSound] = useState(false);
+  const live = useRef({ clockOffset, settings, onStats, onStreamId, sound });
+  live.current = { clockOffset, settings, onStats, onStreamId, sound };
   const pause = useCallback(() => setPaused(true), []);
   useAutoPause(paused, pause);
 
@@ -138,6 +179,24 @@ export function LiveView({ clockOffset, settings, onStreamId, onInput, onStats, 
     const ws = wsRef.current;
     if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ settings }));
   }, [settings]);
+
+  // The game host runs this viewer's Opus encoder only while sound is on.
+  const toggleSound = useCallback(() => {
+    const on = !audioRef.current;
+    audioRef.current?.close();
+    audioRef.current = on ? new AudioPlayer() : null;
+    setSound(on);
+    const ws = wsRef.current;
+    if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ settings: { audio: on } }));
+  }, []);
+
+  useEffect(
+    () => () => {
+      audioRef.current?.close();
+      audioRef.current = null;
+    },
+    [],
+  );
 
   useEffect(() => {
     if (paused) {
@@ -175,6 +234,10 @@ export function LiveView({ clockOffset, settings, onStreamId, onInput, onStats, 
 
     const onFrame = (buf: ArrayBuffer) => {
       const h = parseMediaHeader(buf);
+      if (h.kind === KIND_OPUS) {
+        audioRef.current?.push(h, buf);
+        return h.ts;
+      }
       if (h.kind !== kind) {
         renderer?.close();
         kind = h.kind;
@@ -197,7 +260,7 @@ export function LiveView({ clockOffset, settings, onStreamId, onInput, onStats, 
 
     const connect = () => {
       const proto = location.protocol === "https:" ? "wss:" : "ws:";
-      const prefs = encodeURIComponent(JSON.stringify(live.current.settings));
+      const prefs = encodeURIComponent(JSON.stringify({ ...live.current.settings, audio: live.current.sound }));
       ws = new WebSocket(`${proto}//${location.host}/ws/media?s=${prefs}`);
       wsRef.current = ws;
       ws.binaryType = "arraybuffer";
@@ -235,6 +298,7 @@ export function LiveView({ clockOffset, settings, onStreamId, onInput, onStats, 
         ageMs: shownAge ?? lastAge,
         backlog: renderer?.health?.().backlog ?? null,
         resets: renderer?.health?.().resets ?? 0,
+        audio: audioRef.current?.stats() ?? null,
       };
       setHud(stats);
       live.current.onStats(stats);
@@ -336,6 +400,7 @@ export function LiveView({ clockOffset, settings, onStreamId, onInput, onStats, 
         !hasFrame && <div className="absolute text-[13px] text-white/50">Waiting for frames…</div>
       )}
       <KeyDock disabled={!interactive} onKey={(key) => onInput({ kind: "key", key })} />
+      <SoundButton on={sound} onToggle={toggleSound} />
       {hud && (
         <div className="pointer-events-none absolute bottom-2 left-3 font-mono text-[11px] text-white/70">
           {hud.width}×{hud.height} · {hud.fps.toFixed(0)} fps · {hud.kbps} kbps

@@ -161,6 +161,14 @@ export function Inspector({
                   ],
                 ] as [string, string][])
               : []),
+            [
+              "Sound",
+              stats?.audio
+                ? cap?.audio?.error && !stats.audio.kbps
+                  ? "no source"
+                  : `${rate(stats.audio.kbps)} · ${stats.audio.queuedMs} ms queued`
+                : "off",
+            ],
             ["Viewers", viewers],
             ["Clock offset", `${(clockOffset * 1000).toFixed(0)} ms`],
           ]}

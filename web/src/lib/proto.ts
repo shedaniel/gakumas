@@ -33,6 +33,9 @@ export type StreamStatus = {
   size: [number, number];
   fps: number;
   kbps: number;
+  /** Game sound on for this viewer (its own Opus encoder), and what that encoder sends. */
+  audio?: boolean;
+  audioKbps?: number;
 };
 
 export const DEFAULT_STREAM: StreamSettings = {
@@ -56,6 +59,8 @@ export type HostStatus = {
   display: { name: string; alive: boolean };
   capture: {
     region: Region | null;
+    /** The pulse source sound is recorded from, and why it last failed (null while it works). */
+    audio?: { source: string; error: string | null };
     streams: Record<string, StreamStatus>;
   };
 };
@@ -75,6 +80,8 @@ export const KIND_JPEG = 1;
 export const KIND_H264 = 2;
 export const KIND_VP9 = 3;
 export const KIND_HEVC = 4;
+/** One Opus packet, 48 kHz stereo, 20 ms. Width and height are 0. */
+export const KIND_OPUS = 5;
 export const FLAG_KEY = 1;
 export const MEDIA_HEADER_BYTES = 14;
 
