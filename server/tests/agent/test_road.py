@@ -279,3 +279,12 @@ def test_customised_rejects_glued_digits():
     e = {"name": "表情の基本", "effects": ["元気+1", "集中+2"]}
     assert customised(e, "元気+1集中+217061567") is e
     assert customised(e, "元気+1集中+3")["effects"] == ["元気+1", "集中+3"]
+
+
+def test_results_ranking():
+    from gk.agent.road import results_ranking
+    from gk.agent.scene import El, View
+    els = [El("button", (0.24, 0.24, 0.43, 0.1), "葛城リーリヤ 211,104Pt"), El("button", (0.67, 0.24, 0.29, 0.1), "ログ"),
+           El("text", (0.29, 0.41, 0.2, 0.03), "148,958Pt"), El("text", (0.3, 0.52, 0.2, 0.03), "104,682Pt")]
+    assert results_ranking(View(els, 0))
+    assert not results_ranking(View(els[1:2], 0))

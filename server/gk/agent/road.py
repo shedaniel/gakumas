@@ -1374,6 +1374,11 @@ def on_map(v: View) -> bool:
                                                     or v.find("アチーブメント") or v.find("報酬受取")))
 
 
+def results_ranking(v: View) -> bool:
+    """The results' ranking page: rows of 「1st … NNN,NNNPt」 and our row's ログ button."""
+    return bool(v.find("ログ")) and sum(1 for e in v.elements if re.search(r"\d[\d,]*\s*Pt", e.text)) >= 3
+
+
 def shows_idol(v: View, idol: str) -> bool:
     """The idol's name is on screen (the setup shows 「藤田 ことね」; OCR may read 氷 as 永)."""
     key = norm(idol).replace(" ", "")
@@ -1489,8 +1494,9 @@ async def open_idol(r: Run, idol: str) -> View:
             return v
         if v.find("ターン終了") and (b := v.find("はい", ("button",))):  # SKIP with plays left
             await r.tap(b, "end the turn")
-        elif (b := v.find("次へ", ("button",))) and not v.find("挑戦する"):  # a finished battle's results
-            await r.tap(b, "next (results)")
+        elif ((b := v.find("次へ", ("button",))) and not v.find("挑戦する")) or results_ranking(v):
+            # a finished battle's results; 次へ is not always read on the ranking page: it sits at (270, 870)
+            await (r.tap(b, "next (results)") if b else r.poke(270, 870))
         elif v.find("選択されていません") or (v.find("選択") and v.find("キャンセル") and v.find("決定")):
             await pick_choice(r, v)  # a card-choice popup mid-battle
         elif b := v.find("閉じる", ("button",)):  # a viewer or popup over the battle (所持スキルカード, …)
@@ -1530,8 +1536,8 @@ async def open_idol(r: Run, idol: str) -> View:
             await r.tap(b, "resume the cut-off stage")
             # a battle cut off on its last turn can come back as its results (次へ): open_idol's next call
             # taps through them
-            v = await r.scene(lambda v: in_battle(v) or bool(v.find("次へ", ("button",))), "the resumed battle",
-                              timeout=40)
+            v = await r.scene(lambda v: in_battle(v) or bool(v.find("次へ", ("button",))) or results_ranking(v),
+                              "the resumed battle", timeout=40)
             if in_battle(v):
                 return v
             for _ in range(6):  # its results: 次へ until 一覧に戻る, then the map
@@ -1540,6 +1546,8 @@ async def open_idol(r: Run, idol: str) -> View:
                     break
                 if b := v.find("次へ", ("button",)):
                     await r.tap(b, "next (results)")
+                elif results_ranking(v):
+                    await r.poke(270, 870)
                 await asyncio.sleep(1.5)
                 v = await r.scene()
             v = await r.scene(lambda v: on_map(v) or bool(v.find("合計")), "the map", timeout=20)
