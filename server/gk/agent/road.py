@@ -33,7 +33,7 @@ import numpy as np
 
 from gk.agent.scene import El, View, norm
 from gk.exam import search, sim
-from gk.exam.effects import load_cards
+from gk.exam.effects import load_cards, normalise
 
 if TYPE_CHECKING:
     from gk.agent.actions import Run
@@ -419,8 +419,9 @@ def parse_schedule(pages: list[list[dict]]) -> dict:
             if _legible(text) >= max(4, _legible(out["events"].get(k, "")) + 1):
                 out["events"][k] = text
     for k in sorted(out["events"]):  # the same event at k and k+1 (or a cut-off copy of it): the row above took
-        nxt = out["events"].get(k + 1)  # it while its own header went unseen
-        if nxt and (nxt == out["events"][k] or (len(out["events"][k]) >= 6 and nxt.startswith(out["events"][k]))):
+        nxt = out["events"].get(k + 1)  # it while its own header went unseen; compared as normalised text
+        a, b = (re.sub(r"[^ぁ-んァ-ヶ一-龯\d]", "", normalise(x or "")) for x in (out["events"][k], nxt))
+        if nxt and (a == b or (len(a) >= 6 and b.startswith(a))):
             del out["events"][k]
     return out
 
@@ -444,6 +445,10 @@ async def read_schedule(r: Run, turns_left: int) -> dict:
         raise Failed("the turn schedule did not open")
     pages = await read_popup_texts(r, max(1, (turns_left + 2) // 2), (270, 500), notches=5)
     await close_popup(r)
+    try:  # the raw read, to debug numbering (which 「Nターン後」 a row got)
+        (r.service.cfg.logs / "road-schedule.json").write_text(json.dumps(pages, ensure_ascii=False))
+    except Exception:  # noqa: BLE001
+        pass
     return parse_schedule(pages)
 
 

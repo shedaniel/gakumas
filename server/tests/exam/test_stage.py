@@ -380,3 +380,9 @@ def test_icon_read_as_hi():
 def test_swapped_focus_factor():
     from gk.exam.effects import normalise
     assert normalise("パラメータ1.5(集中効果を34倍適用)") == "パラメータ+34(集中効果を1.5倍適用)"
+
+
+def test_stray_baai_at_item_start():
+    from gk.exam.compiler import compile_text
+    t = "場合、アクティブスキルカード使用時、直前にメンタルスキルカードを使用した状態のターン追加+1(試験・ステージ内9回)"
+    assert compile_text(t)[2] == "ok"

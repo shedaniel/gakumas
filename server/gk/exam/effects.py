@@ -338,6 +338,7 @@ def normalise(line: str) -> str:
     s = s.replace("、回スキル", "、スキル").replace("再演:夕開始", "再演:ターン開始")
     # a P item's 「…の場合、」 can land on the line of the item above (stage 20): put it back
     s = re.sub(r"(?<=\d)場合、$", "", s)
+    s = re.sub(r"^場合、(?=アクティブ|メンタル|スキルカード|ターン)", "", s)  # …or at the start of the item below
     s = re.sub(r"(?:(?<=ターン)|(?<=\d)|(?<=\)))(?:ボーカル|ダンス|ビジュ?ア?ル)$", "", s)
     s = re.sub(r"(^|[、,])日(?=スコア|パラメータ|集中|好調|好印象|やる気|元気)", r"\1", s)  # an icon read as 日
     # 「パラメータ+34(集中効果を1.5倍適用)」 read with its two numbers swapped: the factor is the decimal one

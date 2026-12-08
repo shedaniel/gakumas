@@ -186,3 +186,10 @@ def test_parse_schedule_drops_a_cut_off_copy_above():
             el("10ターン後", 48, 356), el("ビジュアル", 190, 356),
             el("集中が27以上の場合、4ターン後、次に使用するアクティブスキルカードの効果をもう1回発動", 200, 404, 260)]
     assert list(road.parse_schedule([page])["events"]) == [10]
+
+
+def test_parse_schedule_drops_a_noisy_cut_off_copy():
+    page = [el("9ターン後", 48, 200), el("ボーカル", 190, 200), el("`集中が27以上の場合、4夕ーン後、次に", 200, 248, 260),
+            el("10ターン後", 48, 356), el("ビジュアル", 190, 356),
+            el("集中が27以上の場合、4ターン後、次に`使用するアクティブスキルカードの効果をもう1回発動(10回)", 200, 404, 260)]
+    assert list(road.parse_schedule([page])["events"]) == [10]
