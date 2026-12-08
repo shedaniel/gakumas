@@ -580,11 +580,11 @@
   "rarity": "R",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "used", "then": [{"do": "score_pct", "res": "fullpower_total", "pct": 60}, {"do": "unknown", "text": "←"}], "filter": "tag:preserve", "limit": 3, "cond": {"test": "stance", "name": "fullpower"}}
+   {"do": "trigger", "event": "used", "then": [{"do": "score_pct", "res": "fullpower_total", "pct": 60}], "filter": "tag:preserve", "limit": 3, "cond": {"test": "stance", "name": "fullpower"}}
   ],
-  "rule_text": "whenever after card use [tag:preserve], if stance=fullpower (max 3): [score 60% of fullpower_total; ?「←」]",
+  "rule_text": "whenever after card use [tag:preserve], if stance=fullpower (max 3): score 60% of fullpower_total",
   "source_text": ["温存効果のスキルカード使用後、 全力の場合、", "累積全力値の60%分パラメータ上昇", "←(レッスン内3回)"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0048.png"
  },
  "休憩中のおやつ+": {
@@ -5814,9 +5814,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "unknown", "text": "好印象効果のスキルカード獲得時、ダンスが700以上の場合、スキルカードを選択して強化・←"}
+   {"do": "unknown", "text": "好印象効果のスキルカード獲得時、ダンスが700以上の場合、スキルカードを選択して強化"}
   ],
-  "rule_text": "?「好印象効果のスキルカード獲得時、ダンスが700以上の場合、スキルカードを選択して強化・←」",
+  "rule_text": "?「好印象効果のスキルカード獲得時、ダンスが700以上の場合、スキルカードを選択して強化」",
   "source_text": ["好印象効果のスキルカード獲得時、ダンスが700以上の場合、", "スキルカードを選択して強化", "←(プロデュース中2回)"],
   "status": "partial",
   "icon": "icons/item/0484.png"
@@ -6174,9 +6174,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "unknown", "text": "レッスン終了時、Pポイント+30・次の試験開始時、集中+2・好調2ターン・←(プロデース中2回)"}
+   {"do": "unknown", "text": "レッスン終了時、Pポイント+30・次の試験開始時、集中+2・好調2ターン・(プロデース中2回)"}
   ],
-  "rule_text": "?「レッスン終了時、Pポイント+30・次の試験開始時、集中+2・好調2ターン・←(プロデース中2回)」",
+  "rule_text": "?「レッスン終了時、Pポイント+30・次の試験開始時、集中+2・好調2ターン・(プロデース中2回)」",
   "source_text": ["レッスン終了時、", "Pポイント+30", "次の試験開始時、 集中+2· 好調2ターン", "←(プロデース中2回)"],
   "status": "partial",
   "icon": "icons/item/0514.png"

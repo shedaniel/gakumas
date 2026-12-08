@@ -364,3 +364,9 @@ def test_stage_20_item_ocr():
     r, txt, st = compile_text("アクティブスキルカード使用時、直前にメンタルスキルカードを使用した状態のターン追加+1(試験・ステージ内9回)")
     assert st == "ok" and txt == "whenever card use [active], if last card mental (max 9): turns +1"
     assert compile_text("不調19ターンボーカル")[1] == "buff bad for 19 turns"
+
+
+def test_icon_glyphs_dropped():
+    from gk.exam.compiler import compile_text
+    assert compile_text("ターン内にスキルカードを2回使用するごとに、🙌低下状態無効2回")[2] == "ok"
+    assert compile_text("スコアが30000以上の場合、スコア上昇↑量増加300%(4ターン)")[2] == "ok"
