@@ -1,14 +1,25 @@
 import { MousePointer2 } from "lucide-react";
-import { useEffect, useRef } from "react";
+import { useEffect, useId, useRef } from "react";
+import { useMedia } from "@/lib/useMedia";
 import type { BusInput } from "@/lib/proto";
 
 const IDLE_MS = 1500;
 const PRESS_MS = 120;
 const RELEASE_MS = 180;
+/** The scroll fill settles back to solid this long after the last wheel input. */
+const SCROLL_MS = 300;
+/** One gradient band's trip through the arrow, in seconds. */
+const FLOW_S = 0.7;
 /** Where the arrow's tip sits inside the 28 px icon box. */
 const TIP = "5px 5px";
 
 type Api = { goto: (x: number, y: number) => void };
+
+/**
+ * Where the game's pointer last went, kept outside the component: the overlay remounts on stream reconnects and view
+ * switches, and the real pointer stays put through those, so the cursor must too. Null until a real position is seen.
+ */
+let last: [number, number] | null = null;
 
 const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -35,13 +46,18 @@ export function ActionCursor({
   const fadeRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const rippleRef = useRef<HTMLSpanElement>(null);
+  const flowRef = useRef<SVGSVGElement>(null);
   const api = useRef<Api | null>(null);
+  const still = useMedia("(prefers-reduced-motion: reduce)");
+  const gid = `gk-scroll-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
 
   useEffect(() => {
     let shown = false;
     let idle: number | undefined;
+    let settle: number | undefined;
 
     const show = () => {
+      if (!last) return; // never appear at the default spot
       shown = true;
       if (fadeRef.current) fadeRef.current.style.opacity = "1";
       window.clearTimeout(idle);
@@ -54,6 +70,7 @@ export function ActionCursor({
     const goto = (x: number, y: number) => {
       const el = posRef.current;
       if (!el) return;
+      last = [x, y];
       // Appearing from hidden jumps straight to the spot instead of gliding in from the last one.
       const jump = !shown;
       if (jump) el.style.transition = "none";
@@ -118,6 +135,18 @@ export function ActionCursor({
       });
     };
 
+    /** Swap the solid fill for the gradient flowing the way the wheel scrolls; back to solid once wheels stop. */
+    const flow = (dy: number) => {
+      const el = flowRef.current;
+      if (!el) return;
+      el.setAttribute("fill", `url(#${gid}-${dy > 0 ? "down" : "up"})`);
+      el.style.opacity = "1";
+      window.clearTimeout(settle);
+      settle = window.setTimeout(() => {
+        if (flowRef.current) flowRef.current.style.opacity = "0";
+      }, SCROLL_MS);
+    };
+
     api.current = { goto };
     const off = subscribe((p) => {
       switch (p.kind) {
@@ -136,8 +165,10 @@ export function ActionCursor({
           break;
         case "wheel":
           if (p.x !== undefined && p.y !== undefined) goto(p.x, p.y);
-          else show();
+          else if (last) goto(...last);
+          else break;
           nudge(p.dy);
+          if (p.dy) flow(p.dy);
           break;
       }
     });
@@ -145,8 +176,9 @@ export function ActionCursor({
       off();
       api.current = null;
       window.clearTimeout(idle);
+      window.clearTimeout(settle);
     };
-  }, [subscribe]);
+  }, [subscribe, gid]);
 
   const [tx, ty] = target ?? [];
   useEffect(() => {
@@ -155,9 +187,11 @@ export function ActionCursor({
 
   return (
     <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-md" aria-hidden>
+      <ScrollGradients id={gid} still={still} />
       <div
         ref={posRef}
-        className="absolute top-1/2 left-1/2 z-20 transition-[left,top] duration-100 ease-out motion-reduce:transition-none"
+        style={last ? { left: `${last[0] * 100}%`, top: `${last[1] * 100}%` } : undefined}
+        className="absolute z-20 transition-[left,top] duration-100 ease-out motion-reduce:transition-none"
       >
         <div ref={fadeRef} className="opacity-0 transition-opacity duration-200 ease-out motion-reduce:transition-none">
           <div>
@@ -166,8 +200,10 @@ export function ActionCursor({
               className="absolute -top-5 -left-5 size-10 rounded-full border-2 border-primary bg-primary/20 opacity-0"
             />
             <div ref={bodyRef} style={{ transformOrigin: TIP }} className="absolute -top-[5px] -left-[5px]">
+              <MousePointer2 className="size-7 fill-primary text-white drop-shadow-md" strokeWidth={1.5} />
               <MousePointer2
-                className="size-7 fill-primary text-white drop-shadow-md"
+                ref={flowRef}
+                className="absolute inset-0 size-7 text-white opacity-0 transition-opacity duration-150 ease-out motion-reduce:transition-none"
                 strokeWidth={1.5}
               />
             </div>
@@ -175,5 +211,44 @@ export function ActionCursor({
         </div>
       </div>
     </div>
+  );
+}
+
+/**
+ * The scroll fills: blue bands that repeat down (or up) the arrow and slide that way, so the fill flows with the
+ * page. Wheel dy > 0 scrolls the view down to later items, and the bands run down with it. Reduced motion gets a
+ * still gradient that darkens toward the scroll direction instead.
+ */
+function ScrollGradients({ id, still }: { id: string; still: boolean }) {
+  const deep = { stopColor: "var(--primary)" };
+  const light = { stopColor: "color-mix(in oklab, var(--primary) 35%, white)" };
+  const band = (dir: "down" | "up") =>
+    still ? (
+      <linearGradient id={`${id}-${dir}`} x1="0" x2="0" y1={dir === "down" ? 0 : 1} y2={dir === "down" ? 1 : 0}>
+        <stop offset="0" style={light} />
+        <stop offset="1" style={deep} />
+      </linearGradient>
+    ) : (
+      <linearGradient id={`${id}-${dir}`} x1="0" x2="0" y1="0" y2="0.5" spreadMethod="repeat">
+        <stop offset="0" style={deep} />
+        <stop offset="0.5" style={light} />
+        <stop offset="1" style={deep} />
+        <animateTransform
+          attributeName="gradientTransform"
+          type="translate"
+          from={dir === "down" ? "0 0" : "0 0.5"}
+          to={dir === "down" ? "0 0.5" : "0 0"}
+          dur={`${FLOW_S}s`}
+          repeatCount="indefinite"
+        />
+      </linearGradient>
+    );
+  return (
+    <svg className="absolute size-0" focusable="false">
+      <defs>
+        {band("down")}
+        {band("up")}
+      </defs>
+    </svg>
   );
 }
