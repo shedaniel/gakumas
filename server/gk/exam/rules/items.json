@@ -2416,11 +2416,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "unknown", "text": "消費体力減少状態の場合、絶好調1ターン・スキルカードを引く"}], "limit": 2}
+   {"do": "trigger", "event": "turn_start", "then": [{"do": "gain", "res": "perfect", "amount": 1}, {"do": "draw"}], "limit": 2, "cond": {"test": "buff", "name": "half_cost"}}
   ],
-  "rule_text": "whenever turn start (max 2): ?「消費体力減少状態の場合、絶好調1ターン・スキルカードを引く」",
+  "rule_text": "whenever turn start, if half_cost on (max 2): [gain perfect +1; draw 1]",
   "source_text": ["ターン開始後、 消費体力減少状態の場合、", "絶好調1ターン", "スキルカードを引く", "(レッスン内2回)"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0201.png"
  },
  "きみと分け合う夏+": {
@@ -2428,11 +2428,11 @@
   "rarity": "SSR",
   "upgraded": true,
   "rules": [
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "unknown", "text": "消費体力減少状態の場合、絶好調1ターン・スキルカードを引く"}], "limit": 3}
+   {"do": "trigger", "event": "turn_start", "then": [{"do": "gain", "res": "perfect", "amount": 1}, {"do": "draw"}], "limit": 3, "cond": {"test": "buff", "name": "half_cost"}}
   ],
-  "rule_text": "whenever turn start (max 3): ?「消費体力減少状態の場合、絶好調1ターン・スキルカードを引く」",
+  "rule_text": "whenever turn start, if half_cost on (max 3): [gain perfect +1; draw 1]",
   "source_text": ["ターン開始後、 消費体力減少状態の場合、", "絶好調1ターン", "スキルカードを引く", "(レッスン内3回)"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0202.png"
  },
  "まだ見ぬ世界へ": {

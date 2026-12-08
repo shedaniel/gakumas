@@ -23,6 +23,8 @@ RES = {
     "絶好調": "perfect", "好調": "good", "全力値": "fullpower", "体力": "stamina", "熱意": "enthusiasm",
 }
 RES_RE = "絶好調|好調|好印象|集中|やる気|全力値|元気|体力|熱意"
+BUFF_STATUS = {"消費体力減少": "half_cost", "消費体力増加": "double_cost", "元気増加無効": "no_genki", "不調": "bad",
+               "不安": "anxiety", "スランプ": "slump"}
 STANCES = {"強気": "strength", "温存": "preserve", "全力": "fullpower", "のんびり": "leisure"}
 STANCE_RE = "強気|温存|全力|のんびり"
 TURN_TYPES = {"ボーカル": "vo", "ダンス": "da", "ビジュアル": "vi"}
@@ -125,7 +127,8 @@ class Buff(Effect):
     boost_<x> (X強化 %, multiplies X's score effect), gain_<x> (X増加量増加 %), add_<x> (X増加量追加 flat),
     score_boost (パラメータ上昇量増加 %), debuff_immune (回), debuff_cure, no_genki (turns),
     stance_lock (turns), pride (turns), enthusiasm_extend (turns), impression_extra (turns), whim (気まぐれ,
-    turns), slump (スランプ, turns: no score), metamorphosis (value 1 = メタモルフォーゼ(支度), 2 = (披露))."""
+    turns), slump (スランプ, turns: no score), timid (弱気 stacks: 元気 gains −1 each), hand_down (手札減少 N cards,
+    turns), metamorphosis (value 1 = メタモルフォーゼ(支度), 2 = (披露))."""
     kind: str
     value: float = 0
     turns: int | None = None
@@ -198,7 +201,7 @@ class Cond:
     res (res op value; for good/perfect `value` is turns), active (res > 0), inactive,
     stamina_pct (op value), stance (name, level or 0 any, negate), any_stance, turn_ge, turns_left_le,
     last_turn, turn_eq, trouble_ge, removed_ge, pile_ge, stance_count (name, op value), stance_changes,
-    clear_pct_le, fullpower_total_ge, hand_named_ge (name, value), last_type (name active/mental: the card
+    buff (name: a turn status in tbuff is on, negate), clear_pct_le, fullpower_total_ge, hand_named_ge (name, value), last_type (name active/mental: the card
     played before this one), turn_type (name vo/da/vi). res also takes 'score'; op is >= <= == < >."""
     kind: str
     res: str = ""
@@ -322,7 +325,10 @@ def normalise(line: str) -> str:
     # stray icon glyphs OCR'd as symbols
     s = re.sub(r"[🌸😊🌳®@?*?şû〜~`]", "", s)
     # an inline resource icon read as letters/katakana right before the resource name
-    s = re.sub(r"(^|[、,)])(?:M|ビジア?ル)(?=集中|好調|好印象|やる気|元気)", r"\1", s)
+    s = re.sub(r"(^|[、,)])(?:M|G|ビジア?ル|(?:ボーカル)+|(?:ダンス)+)(?=集中|好調|好印象|やる気|元気|消費体力)", r"\1", s)
+    s = s.replace("减", "減").replace("スキカー用数", "スキルカード使用数")
+    s = re.sub(r"(?<=\d)タン|(?<=\d)タ-(?=\))", "ターン", s)
+    s = re.sub(r"^試験・ステ(?=メタモルフォーゼ)", "試験・ステージ開始後、", s)
     s = re.sub(r"(?<=ターン)[三二一]$", "", s)
     s = re.sub(r"^(国|回|M\)|M\]|M)(?=[぀-ヿ一-鿿])", "", s)
     s = re.sub(r"(?<=\S)[A-Z]$", "", s)
@@ -367,7 +373,10 @@ def _cond(text: str) -> Cond | None:
     if m:
         op = {"以上": ">=", "以下": "<=", "未満": "<", None: "=="}[m.group(4)]
         return Cond("res", RES.get(m.group(1), "score"), op, _num(m.group(2)))
-    m = re.fullmatch(r"直前に(アクティブ|メンタル)スキルカードを使用した状態", t)
+    m = re.fullmatch(r"(非)?(消費体力減少|消費体力増加|元気増加無効|不調|不安|スランプ)状態(でない)?", t)
+    if m:
+        return Cond("buff", name=BUFF_STATUS[m.group(2)], negate=bool(m.group(1)) != bool(m.group(3)))
+    m = re.fullmatch(r"直前に(アクティブ|メンタル)スキルカードを使用(?:した状態|していた)", t)
     if m:
         return Cond("last_type", name={"アクティブ": "active", "メンタル": "mental"}[m.group(1)])
     m = re.fullmatch(r"(ボーカル|ダンス|ビジュアル)ターン", t)
@@ -603,7 +612,7 @@ def _item(p: _P) -> list[Effect] | None:
         return [Replay(Trigger(then=(), cond=conds[0] if conds else None, **ev), int(mm.group(1)), int(mm.group(2)))]
     if mm := p.m(r"移動時効果:(手札|保留)に移動した時、?"):
         return [Trigger("move", tuple(_seq(p)), filter={"手札": "hand", "保留": "held"}[mm.group(1)])]
-    if mm := p.m(r"(.+?状態でない)場合、") or p.m(r"(.+?)(?:の場合|なら)、"):
+    if mm := p.m(r"(.+?(?:状態でない|していた))場合、") or p.m(r"(.+?)(?:の場合|なら)、"):
         c = _cond(mm.group(1))
         if c is None:
             p.i -= len(mm.group(0))
@@ -684,6 +693,12 @@ def _item(p: _P) -> list[Effect] | None:
     if mm := p.m(r"(不調|不安|気まぐれ|スランプ)\+?(\d+)ターン") or p.m(r"(不調|不安|気まぐれ|スランプ)\((\d+)ターン\)"):
         kind = {"不調": "bad", "不安": "anxiety", "気まぐれ": "whim", "スランプ": "slump"}[mm.group(1)]
         return [Buff(kind, 0, int(mm.group(2)))]
+    if mm := p.m(r"弱気(\d+)"):
+        return [Buff("timid", int(mm.group(1)))]
+    if mm := p.m(r"手札減少(\d+)\((\d+)ターン\)"):
+        return [Buff("hand_down", int(mm.group(1)), int(mm.group(2)))]
+    if p.m(r"除外にあるスキルカードを山札の一番下に移動"):
+        return [Zone("unremove", where="bottom")]
     if mm := p.m(r"メタモルフォーゼ\((支度|披露)\)"):
         return [Buff("metamorphosis", 1 if mm.group(1) == "支度" else 2)]
     if mm := p.m(r"低下状態無効(\d+)回"):

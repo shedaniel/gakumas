@@ -248,3 +248,29 @@ def test_stage_rules_recompile_after_a_parser_change(monkeypatch):
     assert rulelang.is_compiled(c)
     monkeypatch.setattr(rulelang, "_PARSER", "changed")
     assert not rulelang.is_compiled(c)
+
+
+def test_more_stage_event_wording():
+    """Events as read on 氷渡香名江 stages 4–10 (OCR noise included)."""
+    hc = Cond("buff", name="half_cost")
+    assert parse_stage_text("G消費体力減少状態の場合、消費体力减少4ターン") == [If(hc, (Buff("half_cost", 0, 4),))]
+    assert parse_stage_text("消費体力減少状態の場合、`集中2倍") == [If(hc, (MulRes("focus", 2),))]
+    assert parse_stage_text("直前にMメンタルスキルカードを使用していた場合、好調5ターン") == \
+        [If(Cond("last_type", name="mental"), (Gain("good", 5),))]
+    assert parse_stage_text("集中が2以下の場合、手札减少1(3タ-)")[0].then == (Buff("hand_down", 1, 3),)
+    assert parse_stage_text("集中が2以下の場合、弱気2")[0].then == (Buff("timid", 2),)
+    assert parse_stage_text("体力が20%以上の場合、絶好調9タン三")[0].then == (Gain("perfect", 9),)
+
+
+def test_timid_hand_down_and_buff_condition():
+    s, rng = state([mk("g", ["元気+3"])])
+    s.pct["timid"] = ((2, None),)
+    apply(s, 0, rng)
+    assert s.genki == 1                       # 弱気2: 元気 gains −2
+    s, rng = state([])
+    s.pct["hand_down"] = ((1, 2),)
+    end_turn(s, rng)
+    assert len(s.hand) == 2                   # 手札減少1: draws 3 − 1
+    s, rng = state([mk("a", ["消費体力減少状態の場合、パラメータ+10"])])
+    apply(s, 0, rng)
+    assert s.score == 0

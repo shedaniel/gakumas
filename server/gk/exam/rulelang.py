@@ -151,7 +151,7 @@ def render_cond(c: Cond) -> str:
         "removed_ge": f"removed>={v}", "pile_ge": f"deck+discard>={v}", "stance_count": f"times {c.name}>={v}",
         "stance_changes": f"stance changes>={v}", "clear_pct_le": f"clear<={v}%",
         "fullpower_total_ge": f"fullpower total>={v}", "hand_named_ge": f"hand has {v}x {c.name}",
-        "last_type": f"last card {c.name}", "turn_type": f"{c.name} turn", "never": "never",
+        "last_type": f"last card {c.name}", "turn_type": f"{c.name} turn", "never": "never", "buff": f"{c.name} on",
     }
     if k in simple:
         return ("not " if c.negate else "") + simple[k]

@@ -51,7 +51,7 @@ ANXIETY_MULT = 0.67
 # (披露) after: gains −1, パラメータ上昇量 +25% (added to 増加%). Road trace 氷渡香名江-11 (20 turns) switched after T10.
 META_PREP, META_SHOW = 1, 2
 # 低下状態 that 低下状態無効 blocks
-DEBUFFS = ("score_down", "bad", "anxiety", "double_cost", "no_genki", "whim", "slump")
+DEBUFFS = ("score_down", "bad", "anxiety", "double_cost", "no_genki", "whim", "slump", "timid", "hand_down")
 
 SLEEPY = Card(name="眠気", plan="", card_type="trouble", rarity="", upgraded=False, cost=0, direct=False,
               res_costs=(), conds=(Cond("never"),), effects=(), once=False, unique=False, start_in_hand=False)
@@ -230,6 +230,8 @@ def check(s: State, c: Cond) -> bool:
         op = c.op
         return (v >= c.value if op == ">=" else v <= c.value if op == "<=" else v < c.value if op == "<"
                 else v > c.value if op == ">" else v == c.value)
+    if k == "buff":
+        return bool(s.tbuff.get(c.name)) != c.negate
     if k == "last_type":
         return s.last_type == c.name
     if k == "turn_type":
@@ -410,6 +412,13 @@ def _zone(s: State, z: Zone, rng: random.Random, owner: int | None) -> None:
                 s.deck.append(i)
             else:
                 s.deck.insert(rng.randrange(len(s.deck) + 1), i)
+    elif op == "unremove":
+        # ASSUMPTION: one removed card, the strongest, goes to the bottom of the deck (the game's pick is unknown)
+        pool = [i for i in s.removed if s.cards[i] is not SLEEPY]
+        if pool:
+            best = max(pool, key=lambda i: _card_value(s, i))
+            s.removed.remove(best)
+            s.deck.insert(0, best)
     elif op == "remove_sleepy":
         for pile in (s.deck, s.discard):
             for i in pile:
@@ -499,6 +508,7 @@ def _gain(s: State, rng: random.Random, g: Gain, inst: int | None, depth: int) -
             amt += s.motivation * g.mot_mult    # やる気 adds to every 元気 gain
             if s.tbuff.get("anxiety"):
                 amt *= ANXIETY_MULT
+            amt = max(0, amt - _pct(s, "timid"))   # 弱気: each stack −1 (no turns, no decay)
         amt = amt * (1 + _pct(s, "gain_genki") / 100) + _pct(s, "add_genki")
     elif res in ("impression", "focus", "motivation", "good", "perfect", "fullpower", "enthusiasm"):
         if s.meta and amt > 0 and res in ("focus", "good", "perfect"):
@@ -652,7 +662,8 @@ def _buff(s: State, e: Buff) -> None:
         s.cost_cut += int(e.value)
     elif k == "debuff_immune":
         s.debuff_immune += int(e.value)
-    elif k.startswith(("boost_", "gain_", "add_")) or k in ("score_boost", "score_down", "impression_extra"):
+    elif k.startswith(("boost_", "gain_", "add_")) or k in ("score_boost", "score_down", "impression_extra", "timid",
+                                                             "hand_down"):
         _add_pct(s, k, e.value, e.turns)
     elif k == "metamorphosis":
         s.meta = int(e.value) or META_PREP
@@ -757,7 +768,7 @@ def _start_turn(s: State, rng: random.Random, first: bool = False) -> None:
         for _, _, eff in due:
             run(s, eff, rng)
     _fire(s, rng, "turn_start")
-    n = DRAW_PER_TURN + s.extra_draw
+    n = max(0, DRAW_PER_TURN - int(_pct(s, "hand_down"))) + s.extra_draw   # 手札減少: draw fewer
     if first:
         n = max(n, sum(1 for i in s.deck if s.cards[i].start_in_hand))
     _draw(s, rng, n)
