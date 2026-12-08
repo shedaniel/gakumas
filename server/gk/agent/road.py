@@ -1687,6 +1687,26 @@ def selected_stage(v: View) -> int | None:
     return None
 
 
+async def map_numbers(r: Run, v: View) -> tuple[dict[int, tuple[float, float]], int | None]:
+    """A crop read of the map's stage numbers, for when the full-frame read misses the big digits: number →
+    its centre (frame pixels), and the selected node's number (white digits just above 挑戦する)."""
+    frame = await r.frame()
+    regions = {"map": (165, 0, 375, 880, 1), "map_white": (165, 0, 375, 880, 1, True)}
+    got = await ocr_regions(r, frame, regions)
+    out: dict[int, tuple[float, float]] = {}
+    for e in got["map"] + got["map_white"]:
+        t = norm(e["text"])
+        x, y, w, h = e["box"]
+        if re.fullmatch(r"\d{1,2}", t) and t != "50" and h >= 18:  # 50: the rewards' counts; big digits only
+            out[int(t)] = (x + w / 2, y + h / 2)
+    sel = None
+    if b := v.find("挑戦する", ("button",)):
+        by = b.centre[1] * H
+        near = [k for k, (x, y) in out.items() if 0 < by - y < 0.3 * H]
+        sel = near[0] if len(near) == 1 else None
+    return out, sel
+
+
 async def select_stage(r: Run, n: int) -> View:
     """On the map, tap stage `n`'s node (scrolling to it) so its 挑戦する shows; the selected node reads STAGE n. Waits up to 5 s for the selection to settle before tapping again (a second tap mid-animation undoes it)."""
     from gk.agent.actions import Failed
@@ -1697,6 +1717,25 @@ async def select_stage(r: Run, n: int) -> View:
         nodes = map_stages(v)
         if selected_stage(v) == n:
             return v
+        if n not in nodes:  # the big digits can go unread in the full frame: a crop read
+            crop, sel = await map_numbers(r, v)
+            if sel == n:
+                return v
+            if n in crop:
+                x, y = crop[n]
+                await r.poke(x, y + (12, 26, 40)[tries % 3])  # the star row under the number
+                tries += 1
+                for _ in range(5):
+                    await asyncio.sleep(1.0)
+                    v = await r.scene()
+                    if selected_stage(v) == n or (await map_numbers(r, v))[1] == n:
+                        return v
+                continue
+            if crop and not nodes:  # scroll by the crop's numbers
+                await r.wheel(400, 480, -4 if n > max(crop) else 4)
+                await asyncio.sleep(0.8)
+                v = await r.scene()
+                continue
         if n in nodes:
             x, y = nodes[n].centre
             # the node's star row below its number (the number itself can sit under a P ranking badge)
