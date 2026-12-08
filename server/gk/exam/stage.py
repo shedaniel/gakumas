@@ -22,7 +22,7 @@ from pathlib import Path
 from .effects import Card
 from .rulelang import (RuleError, card_db, card_to_rule, effects_of, is_compiled, item_db, load_cards, render_card,
                        rules_of, stage_rules)
-from .search import evaluate_spread
+from .search import evaluate_spread, spread
 from .sim import HAND_MAX, REST, State, add_stage, apply, begin, end_turn, new_state, playable, stamina_cost
 
 TYPES = ("vo", "da", "vi")
@@ -314,6 +314,69 @@ def unparsed(s: State, config: dict) -> list[str]:
     return out
 
 
+PRED_KEYS = ("mean", "p10", "p50", "p90", "se", "name")
+
+
+def rank_rows(s: State, rows: dict) -> list[dict]:
+    """The `ranked` list of a recommend: best mean final score first, `action` an inst or "skip".
+
+    `rows` is search.evaluate_spread's (action → {mean, rollouts, p10, p50, p90, sd, se}) or plain
+    search.evaluate stats (action → (mean, rollouts[, p_reach])); the spread fields come from the stats'
+    rollout samples then, and are left out without any (a forced move)."""
+    if rows and not isinstance(next(iter(rows.values())), dict):
+        sp = spread(rows)
+        rows = {a: {"mean": st[0], "rollouts": st[1], **(sp[a] or {})} for a, st in rows.items()}
+    ranked = sorted(rows.items(), key=lambda kv: (kv[1]["mean"], kv[1]["rollouts"]), reverse=True)
+    return [{"action": "skip" if a == REST else a, "name": "スキップ" if a == REST else s.cards[a].name,
+             **{k: (v if k == "rollouts" else round(v, 1)) for k, v in r.items()}} for a, r in ranked]
+
+
+def prediction(row: dict | None) -> dict | None:
+    """A ranked row as a timeline prediction {mean, p10, p50, p90, se, name}; None without a spread."""
+    return {k: row[k] for k in PRED_KEYS} if row and "p10" in row else None
+
+
+def battle_view(s: State, config: dict, stage: dict, items: list[dict], entries: dict, unparsed_: list[str],
+                rules_cache: dict | None = None) -> dict:
+    """The battle part of the emulator's view (docs/architecture.md, Exam emulator → View) of any state:
+    an emulator session's or a real battle's mirror. `config` is a compiled stage config, `stage` its
+    `stage_turns`, `items` its `stage_items`, `entries` the card rule DB (`catalogue()[1]`), `unparsed_` its
+    `unparsed`. `rules_cache` (id(card) → card_rules) saves re-rendering a card's rules on every call."""
+    rules_cache = {} if rules_cache is None else rules_cache
+    names = lambda ids: [s.cards[i].name for i in ids]  # noqa: E731
+    hand = []
+    for i in s.hand:
+        c = s.cards[i]
+        ok = not s.done and not s.turn_over and playable(s, i)
+        e = entries.get(c.name)
+        if id(c) not in rules_cache:
+            rules_cache[id(c)] = card_rules(c)
+        hand.append({
+            "inst": i, "name": c.name, "playable": ok, "cost": stamina_cost(s, i),
+            "preview": preview(s, i) if ok else None, "icon": icon_url(e),
+            "effects": list(c.lines) if c.lines else list((e or {}).get("source_text", [])),
+            **rules_cache[id(c)],
+        })
+    ev = config.get("events") or {}
+    ev_rules = config.get("rules") or {}
+    cur = s.turn_types[s.turn - 1] if not s.done and s.turn - 1 < len(s.turn_types) else ""
+    return {
+        "turn": min(s.turn, s.max_turns), "max_turns": s.max_turns,
+        "done": s.done, "score": s.score, "stamina": s.stamina, "max_stamina": s.max_stamina,
+        "genki": s.genki, "plays_left": s.plays_left,
+        "mults": stage["mults"],
+        "turns": [{"type": (s.turn_types[i] if i < len(s.turn_types) else "") or "?", "mult": m}
+                  for i, m in enumerate(s.mults)],
+        "current_type": cur, "statuses": statuses(s), "hand": hand,
+        "deck": names(s.deck), "discard": names(s.discard), "removed": names(s.removed), "held": names(s.held),
+        "events_ahead": [{"turn": int(t), "text": ev[t], "rules": (ev_rules.get("events") or {}).get(str(t), []),
+                          "rule_text": (ev_rules.get("event_text") or {}).get(str(t), "")}
+                         for t in sorted(ev, key=int) if int(t) > s.turn],
+        "pass_rank": config.get("pass_rank"), "unparsed": unparsed_,
+        "items": [{**it, "uses_left": left} for it, left in zip(items, item_uses(s, items))],
+    }
+
+
 class Session:
     def __init__(self, config: dict, seed: int | None = None, sid: str | None = None):
         self.seed = seed if seed is not None else secrets.randbelow(2 ** 31)
@@ -446,12 +509,9 @@ class Session:
         if s.done:
             return {"ranked": [], "took": 0.0}
         t0 = time.perf_counter()
-        rows = evaluate_spread(s.copy(), max(0.05, min(5.0, budget)), random.Random())
-        ranked = sorted(rows.items(), key=lambda kv: (kv[1]["mean"], kv[1]["rollouts"]), reverse=True)
-        out = [{"action": "skip" if a == REST else a, "name": "スキップ" if a == REST else s.cards[a].name,
-                **{k: (v if k == "rollouts" else round(v, 1)) for k, v in r.items()}} for a, r in ranked]
-        if out and "p10" in out[0]:
-            self.preds[len(self.history)] = {k: out[0][k] for k in ("mean", "p10", "p50", "p90", "se", "name")}
+        out = rank_rows(s, evaluate_spread(s.copy(), max(0.05, min(5.0, budget)), random.Random()))
+        if pred := prediction(out[0] if out else None):
+            self.preds[len(self.history)] = pred
         return {"ranked": out, "took": round(time.perf_counter() - t0, 3)}
 
     def autoplay(self, budget: float = 1.0, cap: float = MAX_AUTOPLAY) -> None:
@@ -476,40 +536,10 @@ class Session:
         return out
 
     def view(self) -> dict:
-        s = self.state
-        names = lambda ids: [s.cards[i].name for i in ids]  # noqa: E731
-        hand = []
-        for i in s.hand:
-            c = s.cards[i]
-            ok = not s.done and not s.turn_over and playable(s, i)
-            e = self._entries.get(c.name)
-            if id(c) not in self._rules:
-                self._rules[id(c)] = card_rules(c)
-            hand.append({
-                "inst": i, "name": c.name, "playable": ok, "cost": stamina_cost(s, i),
-                "preview": preview(s, i) if ok else None, "icon": icon_url(e),
-                "effects": list(c.lines) if c.lines else list((e or {}).get("source_text", [])),
-                **self._rules[id(c)],
-            })
-        ev = self.config.get("events") or {}
-        ev_rules = self.config["rules"]
-        cur = s.turn_types[s.turn - 1] if not s.done and s.turn - 1 < len(s.turn_types) else ""
-        return {
-            "id": self.id, "seed": self.seed, "turn": min(s.turn, s.max_turns), "max_turns": s.max_turns,
-            "done": s.done, "score": s.score, "stamina": s.stamina, "max_stamina": s.max_stamina,
-            "genki": s.genki, "plays_left": s.plays_left,
-            "mults": self.stage["mults"],
-            "turns": [{"type": (s.turn_types[i] if i < len(s.turn_types) else "") or "?", "mult": m}
-                      for i, m in enumerate(s.mults)],
-            "current_type": cur, "statuses": statuses(s), "hand": hand,
-            "deck": names(s.deck), "discard": names(s.discard), "removed": names(s.removed), "held": names(s.held),
-            "events_ahead": [{"turn": int(t), "text": ev[t], "rules": ev_rules["events"].get(str(t), []),
-                              "rule_text": ev_rules["event_text"].get(str(t), "")}
-                             for t in sorted(ev, key=int) if int(t) > s.turn],
-            "log": self.log, "pass_rank": self.config.get("pass_rank"), "unparsed": self._unparsed,
-            "can_undo": bool(self.history), "timeline": self.timeline(),
-            "items": [{**it, "uses_left": left} for it, left in zip(self._items, item_uses(s, self._items))],
-        }
+        return {"id": self.id, "seed": self.seed,
+                **battle_view(self.state, self.config, self.stage, self._items, self._entries, self._unparsed,
+                              self._rules),
+                "log": self.log, "can_undo": bool(self.history), "timeline": self.timeline()}
 
 
 # ───────────────────────────── stage configs ─────────────────────────────
