@@ -629,7 +629,7 @@ def battle_over(v: View) -> bool:
 
 async def empty_hand(r: Run) -> bool:
     got = await ocr_regions(r, await r.frame(), {"note": (0, 730, 540, 40)})
-    return any("0枚" in norm(e["text"]) for e in got["note"])
+    return any("手札" in norm(e["text"]) and "0枚" in norm(e["text"]) for e in got["note"])
 
 
 async def wait_ready(r: Run, names: list[str], timeout: float = 30) -> dict | None:
