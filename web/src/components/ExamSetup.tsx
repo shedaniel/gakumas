@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { TURN_TYPES, type ExamCard, type StageConfig, type StageSummary, type TurnType } from "@/lib/exam";
@@ -50,6 +50,20 @@ export function CardIcon({ src, name, className }: { src?: string | null; name: 
     </span>
   );
 }
+
+/** Saved stages by idol, each idol's stages in stage order; unnumbered stages last. */
+function byIdol(stages: StageSummary[]) {
+  const groups = new Map<string, StageSummary[]>();
+  for (const s of stages) {
+    const k = s.idol || "—";
+    groups.set(k, [...(groups.get(k) ?? []), s]);
+  }
+  const num = (s: StageSummary) => (s.stage == null || s.stage === "" || isNaN(Number(s.stage)) ? Infinity : Number(s.stage));
+  return [...groups].map(([idol, list]) => [idol, list.sort((a, b) => num(a) - num(b) || a.key.localeCompare(b.key))] as const);
+}
+
+const savedAt = (t: number | null | undefined) =>
+  t ? new Date(t * 1000).toLocaleDateString([], { month: "numeric", day: "numeric" }) : "";
 
 /** Events as "turn: text" lines, the way they are edited. */
 const eventsText = (e: Record<string, string>) =>
@@ -114,13 +128,23 @@ export function ExamSetup({
             <SelectItem value="custom" className="text-[13px]">
               Custom
             </SelectItem>
-            {stages.map((s) => (
-              <SelectItem key={s.key} value={s.key} className="text-[13px]">
-                {[s.idol, s.stage].filter(Boolean).join(" ") || s.key}
-                <span className="text-xs text-muted-foreground tabular-nums">
-                  {s.turns}T · {s.deck_size}枚
-                </span>
-              </SelectItem>
+            {byIdol(stages).map(([idol, list]) => (
+              <SelectGroup key={idol}>
+                <SelectLabel className="text-xs">{idol}</SelectLabel>
+                {list.map((s) => (
+                  <SelectItem key={s.key} value={s.key} className="text-[13px]">
+                    <span className="flex min-w-0 items-baseline gap-2">
+                      <span className="truncate">
+                        {s.idol ? `${s.idol} ` : ""}
+                        {s.stage ?? s.key.replace(`${s.idol}-`, "")}
+                      </span>
+                      <span className="text-xs text-muted-foreground tabular-nums">
+                        {s.turns}T · {s.deck_size}枚{s.saved ? ` · ${savedAt(s.saved)}` : ""}
+                      </span>
+                    </span>
+                  </SelectItem>
+                ))}
+              </SelectGroup>
             ))}
           </SelectContent>
         </Select>

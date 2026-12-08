@@ -1,14 +1,14 @@
-import { Swords, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Loader2, Swords, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePanelRef, type PanelImperativeHandle } from "react-resizable-panels";
 import { Empty, StatusBadge } from "@/components/common";
-import { BUDGETS, ExamBattle, ExamSide, type Budget } from "@/components/ExamBattle";
+import { BUDGETS, ExamBattle, ExamSide, type AutoRun, type Budget } from "@/components/ExamBattle";
 import { EMPTY_STAGE, ExamSetup } from "@/components/ExamSetup";
 import { Button } from "@/components/ui/button";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { StageConfig, examApi, type Action, type ExamCard, type ExamView, type Ranking, type StageSummary } from "@/lib/exam";
+import { ExamError, StageConfig, examApi, type Action, type ExamCard, type ExamView, type Ranking, type StageSummary } from "@/lib/exam";
 import { useStored, useStoredLayout } from "@/lib/storage";
 import { useMedia } from "@/lib/useMedia";
 
@@ -45,6 +45,10 @@ export function EmulatorPage() {
   const [thinking, setThinking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [mocked, setMocked] = useState(false);
+  const [resuming, setResuming] = useState(() => !!sessionId);
+  const [auto, setAuto] = useState<AutoRun | null>(null);
+  const stopAuto = useRef(false);
+  useEffect(() => () => void (stopAuto.current = true), []);
 
   const catalogue = useMemo(() => new Map(cards.map((c) => [c.name, c])), [cards]);
 
@@ -72,6 +76,11 @@ export function EmulatorPage() {
     },
     [setSessionId],
   );
+  /** On a phone the stacked setup panel crowds out the battle; fold it away once one starts. */
+  const startBattle = (v: ExamView | undefined) => {
+    show(v);
+    if (v && !wide) setupRef.current?.collapse();
+  };
 
   useEffect(() => {
     void run(async () => {
@@ -86,9 +95,16 @@ export function EmulatorPage() {
     if (!sessionId || view) return;
     examApi
       .session(sessionId)
-      .then(show)
-      .catch(() => setSessionId(null))
-      .finally(() => setMocked(examApi.mocked));
+      .then(startBattle)
+      // Forget it only when the server says it is gone, not on a network blip.
+      .catch((e) => {
+        if (e instanceof ExamError) setSessionId(null);
+        else setError(e instanceof Error ? e.message : String(e));
+      })
+      .finally(() => {
+        setMocked(examApi.mocked);
+        setResuming(false);
+      });
   }, []);
 
   const pickStage = (key: string) => {
@@ -98,13 +114,42 @@ export function EmulatorPage() {
   };
 
   const start = () =>
-    run(async () => show(await examApi.start(draft, seed ? Number(seed) : undefined)));
+    run(async () => startBattle(await examApi.start(draft, seed ? Number(seed) : undefined)));
 
   const id = view?.id ?? "";
   const play = useCallback((a: Action) => void run(() => examApi.play(id, a)).then(show), [run, id, show]);
   const undo = useCallback(() => void run(() => examApi.undo(id)).then(show), [run, id, show]);
   const setHand = (names: string[]) => void run(() => examApi.hand(id, names)).then(show);
-  const autoplay = () => void run(() => examApi.autoplay(id, Number(budget))).then(show);
+  /**
+   * Autoplay one search-and-play at a time (recommend, then play the top action), so the battle, ranking and
+   * progress update as it goes and Stop takes effect after the current play.
+   */
+  const autoplay = async () => {
+    if (!view || view.done) return;
+    stopAuto.current = false;
+    const from = view.turn;
+    setAuto({ from, plays: 0 });
+    setError(null);
+    let v = view;
+    let plays = 0;
+    try {
+      while (!v.done && !stopAuto.current) {
+        const r = await examApi.recommend(v.id, Number(budget));
+        const best = r.ranked[0];
+        if (!best || stopAuto.current) break;
+        v = await examApi.play(v.id, best.action === "skip" ? "skip" : Number(best.action));
+        plays += 1;
+        setView(v);
+        setRanking(null);
+        setAuto({ from, plays });
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setMocked(examApi.mocked);
+      setAuto(null);
+    }
+  };
   const recommend = () => {
     setThinking(true);
     void run(() => examApi.recommend(id, Number(budget))).then((r) => {
@@ -113,6 +158,7 @@ export function EmulatorPage() {
     });
   };
   const close = () => {
+    stopAuto.current = true;
     setView(null);
     setRanking(null);
     setSessionId(null);
@@ -122,8 +168,9 @@ export function EmulatorPage() {
     <div className="flex h-9 shrink-0 items-center gap-2 border-b px-3">
       <span className="text-[13px] font-semibold">Battle</span>
       {view && (
-        <span className="truncate text-xs text-muted-foreground">
-          {[draft.idol, draft.stage].filter(Boolean).join(" ")} · {view.id}
+        <span className="min-w-0 truncate text-xs text-muted-foreground tabular-nums">
+          {[draft.idol, draft.stage].filter((x) => x != null && x !== "").join(" ") || "Custom"}
+          {view.seed != null && ` · seed ${view.seed}`}
         </span>
       )}
       {mocked && (
@@ -181,7 +228,7 @@ export function EmulatorPage() {
             seed={seed}
             onSeed={setSeed}
             onStart={start}
-            busy={busy}
+            busy={busy || !!auto}
           />
         </ResizablePanel>
         <ResizableHandle disableDoubleClick onDoubleClick={() => toggle(setupRef.current)} />
@@ -194,7 +241,9 @@ export function EmulatorPage() {
                   view={view}
                   cards={catalogue}
                   ranking={ranking}
-                  busy={busy}
+                  busy={busy || !!auto}
+                  auto={auto}
+                  onStop={() => (stopAuto.current = true)}
                   thinking={thinking}
                   budget={BUDGETS.includes(budget) ? budget : "1"}
                   onBudget={setBudget}
@@ -202,8 +251,12 @@ export function EmulatorPage() {
                   onUndo={undo}
                   onSetHand={setHand}
                   onRecommend={recommend}
-                  onAutoplay={autoplay}
+                  onAutoplay={() => void autoplay()}
                 />
+              ) : resuming ? (
+                <div className="flex h-full min-h-48 items-center justify-center">
+                  <Empty icon={Loader2} spin>Loading</Empty>
+                </div>
               ) : (
                 <div className="flex h-full min-h-48 items-center justify-center">
                   <Empty icon={Swords}>No battle</Empty>
@@ -218,7 +271,7 @@ export function EmulatorPage() {
             <ResizablePanel
               id="side"
               panelRef={sideRef}
-              defaultSize={wide ? 280 : 240}
+              defaultSize={wide ? 280 : 200}
               minSize={wide ? 200 : 100}
               maxSize={wide ? 480 : "60%"}
               collapsible

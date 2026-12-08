@@ -1,5 +1,5 @@
-import { Crown, FastForward, Flag, Hand, Heart, Layers, ScrollText, Sparkles, SkipForward, Undo2, Zap } from "lucide-react";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { Crown, FastForward, Flag, Hand, Heart, Layers, ScrollText, Sparkles, SkipForward, Square, Undo2, Zap } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Empty, Panel } from "@/components/common";
 import { CardIcon, TYPE_BG, TYPE_LABEL, TYPE_TEXT, turnType, unparsed } from "@/components/ExamSetup";
 import { Button } from "@/components/ui/button";
@@ -8,21 +8,41 @@ import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/h
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { Action, ExamCard, ExamView, HandCard, Ranking, Scalar } from "@/lib/exam";
 import { cn } from "@/lib/utils";
 
 export const BUDGETS = ["0.5", "1", "2", "4"] as const;
 export type Budget = (typeof BUDGETS)[number];
 
+/** A running autoplay: the turn it started on and the plays made so far. */
+export type AutoRun = { from: number; plays: number };
+
 const fmt = (n: number) => Math.round(n).toLocaleString();
 
-/** Turn chips: type colour and multiplier, current one raised, events flagged. */
-function TurnTrack({ view }: { view: ExamView }) {
-  const events = new Map<number, string[]>();
-  for (const e of view.events_ahead) events.set(e.turn, [...(events.get(e.turn) ?? []), e.text]);
+/** Rule text in a mono block, as the compiler renders it. */
+function RuleText({ text }: { text?: string | null }) {
+  if (!text) return null;
   return (
-    <div className="flex gap-1 overflow-x-auto pb-1" role="list" aria-label="Turns">
+    <pre className="mt-2 rounded-md bg-muted px-2 py-1.5 font-mono text-[11px] leading-snug whitespace-pre-wrap text-muted-foreground">
+      {text}
+    </pre>
+  );
+}
+
+/**
+ * Turn chips: number, type colour and multiplier, with a bar for the multiplier against the stage's largest.
+ * The current turn is ringed and kept in view, past turns fade, and turns with an event carry a flag.
+ */
+function TurnTrack({ view }: { view: ExamView }) {
+  const events = new Map<number, ExamView["events_ahead"]>();
+  for (const e of view.events_ahead) events.set(e.turn, [...(events.get(e.turn) ?? []), e]);
+  const top = Math.max(...view.turns.map((t) => t.mult), 0) || 1;
+  const nowRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    nowRef.current?.scrollIntoView({ block: "nearest", inline: "center" });
+  }, [view.turn]);
+  return (
+    <div className="-mx-1 flex gap-1 overflow-x-auto px-1 pt-1 pb-2" role="list" aria-label="Turns">
       {view.turns.map((t, i) => {
         const n = i + 1;
         const ty = turnType(t.type);
@@ -31,27 +51,42 @@ function TurnTrack({ view }: { view: ExamView }) {
         const ev = events.get(n);
         const chip = (
           <div
+            ref={now ? nowRef : undefined}
             role="listitem"
             aria-current={now ? "step" : undefined}
+            aria-label={`Turn ${n} ${TYPE_LABEL[ty]} ×${t.mult}`}
             className={cn(
-              "relative flex h-11 min-w-11 flex-1 flex-col items-center justify-center rounded-md text-white tabular-nums",
+              "relative flex h-12 min-w-12 flex-1 flex-col items-center justify-center overflow-hidden rounded-md text-white tabular-nums",
               TYPE_BG[ty],
               past && "opacity-35",
               now && "ring-2 ring-foreground ring-offset-2 ring-offset-background",
             )}
           >
             <span className="text-[10px] leading-none opacity-85">
-              {n}·{TYPE_LABEL[ty]}
+              {n} · {TYPE_LABEL[ty]}
             </span>
             <span className="text-[13px] leading-tight font-semibold">×{+t.mult.toFixed(2)}</span>
-            {ev && <Flag className="absolute -top-1 -right-1 size-3.5 rounded-full bg-background p-[2px] text-foreground" />}
+            <span aria-hidden className="absolute inset-x-0 bottom-0 h-1 bg-black/15">
+              <span className="block h-full bg-white/70" style={{ width: `${(t.mult / top) * 100}%` }} />
+            </span>
+            {ev && <Flag className="absolute top-0.5 right-0.5 size-3 fill-white/80 text-white" />}
           </div>
         );
         return ev ? (
-          <Tooltip key={i}>
-            <TooltipTrigger asChild>{chip}</TooltipTrigger>
-            <TooltipContent className="max-w-64">{ev.join(" / ")}</TooltipContent>
-          </Tooltip>
+          <HoverCard key={i} openDelay={150} closeDelay={50}>
+            <HoverCardTrigger asChild>{chip}</HoverCardTrigger>
+            <HoverCardContent side="bottom" className="w-72 p-3">
+              {ev.map((e, j) => (
+                <div key={j} className="text-xs">
+                  <div className="font-medium">
+                    <span className="mr-1.5 text-muted-foreground tabular-nums">T{e.turn}</span>
+                    {e.text}
+                  </div>
+                  <RuleText text={e.rule_text} />
+                </div>
+              ))}
+            </HoverCardContent>
+          </HoverCard>
         ) : (
           <div key={i} className="contents">
             {chip}
@@ -83,6 +118,16 @@ const PREVIEW_LABEL = new Map([
   ["impression", "好印象"],
   ["fullpower", "全力値"],
   ["enthusiasm", "熱意"],
+  ["stance_level", "指針段階"],
+  ["cost_cut", "消費体力削減"],
+  ["debuff_immune", "低下状態無効"],
+  ["half_cost", "消費体力減少"],
+  ["double_cost", "消費体力増加"],
+  ["score_down", "スコア上昇量減少"],
+  ["score_boost", "スコア上昇量増加"],
+  ["bad", "不調"],
+  ["anxiety", "不安"],
+  ["no_genki", "元気増加無効"],
 ]);
 function previewChips(preview: HandCard["preview"]) {
   const flat: [string, Scalar][] = [];
@@ -102,12 +147,15 @@ function previewChips(preview: HandCard["preview"]) {
 function HandTile({
   card,
   cat,
+  index,
   rank,
   busy,
   onPlay,
 }: {
   card: HandCard;
   cat?: ExamCard;
+  /** 1-based; the digit key that plays it. */
+  index: number;
   rank: number | null;
   busy: boolean;
   onPlay: () => void;
@@ -136,8 +184,14 @@ function HandTile({
               {rank === 0 ? <Crown className="size-3" /> : rank + 1}
             </span>
           )}
-          <span className="absolute top-1.5 right-1.5 rounded bg-secondary px-1 text-[11px] tabular-nums">{card.cost}</span>
-          <CardIcon src={card.icon ?? cat?.icon} name={card.name} className="size-14" />
+          {index <= 9 && (
+            <kbd className="absolute top-1.5 left-1.5 font-sans text-[10px] text-muted-foreground/70 tabular-nums">{index}</kbd>
+          )}
+          <span className="absolute top-1.5 right-1.5 flex items-center gap-0.5 rounded bg-secondary px-1 text-[11px] tabular-nums">
+            <Heart aria-hidden className="size-2.5 text-muted-foreground" />
+            {card.cost}
+          </span>
+          <CardIcon src={card.icon ?? cat?.icon} name={card.name} className="mt-2 size-14" />
           <span className="line-clamp-2 min-h-[2lh] text-[11px] leading-tight wrap-anywhere">{card.name}</span>
           <span className="text-base leading-none font-semibold tabular-nums">
             {gain == null || gain === "" ? "—" : `+${Number.isFinite(Number(gain)) ? fmt(Number(gain)) : gain}`}
@@ -149,7 +203,7 @@ function HandTile({
           </span>
         </button>
       </HoverCardTrigger>
-      <HoverCardContent side="top" className="w-72 p-3">
+      <HoverCardContent side="top" className="w-80 p-3">
         <div className="mb-1.5 flex items-center gap-2 text-[13px] font-semibold">
           {card.name}
           {unparsed(cat) && <span className="text-xs font-normal text-warning">unparsed</span>}
@@ -159,6 +213,7 @@ function HandTile({
             <li key={i}>{x}</li>
           ))}
         </ul>
+        <RuleText text={card.rule_text ?? cat?.rule_text} />
       </HoverCardContent>
     </HoverCard>
   );
@@ -246,6 +301,8 @@ export function ExamBattle({
   cards,
   ranking,
   busy,
+  auto,
+  onStop,
   thinking,
   budget,
   onBudget,
@@ -259,6 +316,8 @@ export function ExamBattle({
   cards: Map<string, ExamCard>;
   ranking: Ranking | null;
   busy: boolean;
+  auto: AutoRun | null;
+  onStop: () => void;
   thinking: boolean;
   budget: Budget;
   onBudget: (b: Budget) => void;
@@ -369,8 +428,16 @@ export function ExamBattle({
       ) : (
         <div className="flex flex-wrap gap-3 pt-2">
           {view.hand.length ? (
-            view.hand.map((c) => (
-              <HandTile key={c.inst} card={c} cat={cards.get(c.name)} rank={rankOf(c.inst)} busy={busy} onPlay={() => onPlay(c.inst)} />
+            view.hand.map((c, i) => (
+              <HandTile
+                key={c.inst}
+                card={c}
+                cat={cards.get(c.name)}
+                index={i + 1}
+                rank={rankOf(c.inst)}
+                busy={busy}
+                onPlay={() => onPlay(c.inst)}
+              />
             ))
           ) : (
             <Empty icon={Hand}>Empty hand</Empty>
@@ -411,11 +478,33 @@ export function ExamBattle({
           <Button size="sm" onClick={onRecommend} disabled={busy || view.done}>
             <Sparkles data-icon="inline-start" className={cn(thinking && "animate-pulse")} /> Best play
           </Button>
-          <Button size="sm" variant="secondary" onClick={onAutoplay} disabled={busy || view.done}>
-            <FastForward data-icon="inline-start" /> Autoplay
-          </Button>
+          {auto ? (
+            <Button size="sm" variant="outline" onClick={onStop}>
+              <Square data-icon="inline-start" /> Stop
+            </Button>
+          ) : (
+            <Button size="sm" variant="secondary" onClick={onAutoplay} disabled={busy || view.done}>
+              <FastForward data-icon="inline-start" /> Autoplay
+            </Button>
+          )}
         </div>
       </div>
+
+      {auto && (
+        <div className="flex animate-in items-center gap-3 rounded-lg border bg-primary-soft/50 px-3 py-2 text-xs duration-150 fade-in-0 motion-reduce:animate-none">
+          <FastForward className="size-3.5 shrink-0 text-primary" />
+          <span className="shrink-0 tabular-nums">
+            T{view.turn}/{view.max_turns}
+          </span>
+          <span className="h-1.5 min-w-16 flex-1 overflow-hidden rounded-full bg-secondary">
+            <span
+              className="block h-full rounded-full bg-primary"
+              style={{ width: `${(Math.max(0, view.turn - auto.from) / Math.max(1, view.max_turns - auto.from + 1)) * 100}%` }}
+            />
+          </span>
+          <span className="shrink-0 text-muted-foreground tabular-nums">{auto.plays} plays</span>
+        </div>
+      )}
 
       {ranking && ranking.ranked.length > 0 && (
         <div className="flex flex-col rounded-lg border">
@@ -426,8 +515,11 @@ export function ExamBattle({
           {ranking.ranked.map((r, i) => {
             // Bars span the spread between the worst and best mean, so close calls still read apart.
             const means = ranking.ranked.map((x) => x.mean);
+            const best = Math.max(...means);
             const lo = Math.min(...means) * 0.95;
-            const span = Math.max(...means) - lo || 1;
+            const span = best - lo || 1;
+            const skip = r.action === "skip";
+            const inHand = skip ? undefined : view.hand.find((c) => c.inst === Number(r.action));
             return (
               <button
                 key={`${r.action}`}
@@ -443,10 +535,18 @@ export function ExamBattle({
                   className={cn("absolute inset-y-1 left-0 rounded-r", i === 0 ? "bg-primary-soft" : "bg-secondary")}
                   style={{ width: `${Math.max(2, ((r.mean - lo) / span) * 100)}%` }}
                 />
-                <span className="relative w-4 text-xs text-muted-foreground tabular-nums">{i + 1}</span>
-                <span className="relative min-w-0 flex-1 truncate">{r.action === "skip" ? "SKIP" : r.name}</span>
+                <span className="relative w-4 text-xs text-muted-foreground tabular-nums">{i === 0 ? <Crown className="size-3 text-primary" /> : i + 1}</span>
+                {skip ? (
+                  <SkipForward className="relative size-5 shrink-0 p-0.5 text-muted-foreground" />
+                ) : (
+                  <CardIcon src={inHand?.icon ?? cards.get(r.name)?.icon} name={r.name} className="relative size-5" />
+                )}
+                <span className="relative min-w-0 flex-1 truncate">{skip ? "SKIP" : r.name}</span>
                 <span className="relative tabular-nums">{fmt(r.mean)}</span>
-                <span className="relative w-14 text-right text-xs font-normal text-muted-foreground tabular-nums">{r.rollouts}×</span>
+                <span className="relative w-16 text-right text-xs font-normal text-muted-foreground tabular-nums">
+                  {i === 0 ? "" : `−${fmt(best - r.mean)}`}
+                </span>
+                <span className="relative w-14 text-right text-xs font-normal text-muted-foreground tabular-nums max-sm:hidden">{r.rollouts}×</span>
               </button>
             );
           })}

@@ -38,6 +38,8 @@ export const ExamCard = z.looseObject({
   icon: z.string().nullish(),
   effects: z.array(z.string()).catch([]),
   parsed: z.json().optional(),
+  /** The compiled rules, rendered readably; absent on older servers. */
+  rule_text: z.string().nullish().catch(null),
 });
 export type ExamCard = z.infer<typeof ExamCard>;
 
@@ -47,7 +49,8 @@ export const StageSummary = z.looseObject({
   stage: z.union([z.string(), z.number()]).nullish(),
   turns: num,
   deck_size: num,
-  saved: z.json().optional(),
+  /** Unix time the stage was saved. */
+  saved: z.number().nullish().catch(null),
 });
 export type StageSummary = z.infer<typeof StageSummary>;
 
@@ -81,6 +84,7 @@ const HandCard = z.looseObject({
     .transform((p) => p ?? {}),
   icon: z.string().nullish(),
   effects: z.array(z.string()).catch([]),
+  rule_text: z.string().nullish().catch(null),
 });
 export type HandCard = z.infer<typeof HandCard>;
 
@@ -90,10 +94,16 @@ const Pile = z
   .catch([]);
 
 
-const Note = z.looseObject({ turn: z.number().catch(0), text: z.string().catch(""), kind: z.string().nullish() });
+const Note = z.looseObject({
+  turn: z.number().catch(0),
+  text: z.string().catch(""),
+  kind: z.string().nullish(),
+  rule_text: z.string().nullish().catch(null),
+});
 
 export const ExamView = z.looseObject({
   id: z.string(),
+  seed: z.number().nullish().catch(null),
   turn: num,
   max_turns: num,
   done: z.boolean().catch(false),
@@ -393,7 +403,7 @@ const mock = {
         parsed: c.name === "可愛い仕草" ? null : {},
       })),
     ),
-  stages: () => delay([{ key: "mock-1", idol: "mock", stage: "1", turns: 6, deck_size: 8, saved: true }]),
+  stages: () => delay([{ key: "mock-1", idol: "mock", stage: "1", turns: 6, deck_size: 8, saved: null }]),
   stage: (_key: string) => delay(structuredClone(MOCK_STAGE)),
   start: (config: StageConfig, seed?: number) => {
     const id = `mock-${Math.random().toString(36).slice(2, 8)}`;
