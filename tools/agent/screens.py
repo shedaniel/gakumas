@@ -4,6 +4,7 @@ perception read, under data/shots/screens/<name>.png and <name>.json. Prints a c
 buttons, the first texts) so a screen can be judged without opening the picture.
 
   screens.py tap X Y NAME      tap at pixel X,Y of the 540x960 game, then capture as NAME
+  screens.py swipe X0 Y0 X1 Y1 NAME   drag from X0,Y0 to X1,Y1, then capture as NAME
   screens.py shot NAME         capture the screen as it is
   screens.py sheet [NAME ...]  a contact sheet of captured screens (default: all) in data/shots/screens/sheet.png
 """
@@ -35,6 +36,20 @@ async def tap(x: float, y: float) -> None:
             payload = {"kind": kind, "x": x / (r.w - 1), "y": y / (r.h - 1)}
             await ws.send(json.dumps({"topic": "input", "payload": payload}))
             await asyncio.sleep(pause)
+
+
+async def swipe(x0: float, y0: float, x1: float, y1: float, steps: int = 12) -> None:
+    r = Grabber(Config()).refresh_region()
+    pt = lambda x, y: {"x": x / (r.w - 1), "y": y / (r.h - 1)}
+    async with websockets.connect(f"ws://127.0.0.1:{Config().gateway_port}/ws/rpc") as ws:
+        send = lambda kind, x, y: ws.send(json.dumps({"topic": "input", "payload": {"kind": kind, **pt(x, y)}}))
+        await send("move", x0, y0)
+        await send("down", x0, y0)
+        for i in range(1, steps + 1):
+            await asyncio.sleep(0.03)
+            await send("move", x0 + (x1 - x0) * i / steps, y0 + (y1 - y0) * i / steps)
+        await asyncio.sleep(0.25)  # hold at the end so the list doesn't fling
+        await send("up", x1, y1)
 
 
 def settle(g: Grabber, timeout: float = 6.0) -> np.ndarray:
@@ -116,6 +131,11 @@ def main() -> None:
         t = time.time() + 0.6  # the game draws a tap's result a few frames later
         time.sleep(0.4)
         capture(args[2], t)
+    elif cmd == "swipe":
+        asyncio.run(swipe(*map(float, args[:4])))
+        t = time.time() + 0.6
+        time.sleep(0.4)
+        capture(args[4], t)
     elif cmd == "shot":
         capture(args[0], time.time() - 20)
     elif cmd == "sheet":

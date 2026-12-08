@@ -1,0 +1,60 @@
+"""アイドルへの道 readers: the pure parsing parts, on OCR elements shaped like the live screens'."""
+from gk.agent import road
+
+DECK = ["本番前夜", "鮮やかに咲く花+", "幸せのおまじない+", "手拍子", "手拍子+", "POW!+", "輝くキミへ"]
+
+
+def el(text, x, y, w=80, h=24):
+    return {"text": text, "box": (x, y, w, h)}
+
+
+def test_split_names_runs_two_labels_together():
+    assert road.split_names("鮮やかに咲く花幸せのおまじない+", DECK) == ["鮮やかに咲く花+", "幸せのおまじない+"]
+
+
+def test_read_hand_splits_a_merged_box_by_length():
+    hand = road.read_hand([el("本番前夜", 45, 824, 68), el("鮮やかに咲く花幸せのおまじない+", 280, 824, 240)], DECK)
+    assert [n for n, _ in hand] == ["本番前夜", "鮮やかに咲く花+", "幸せのおまじない+"]
+    assert hand[1][1] < hand[2][1]
+
+
+def test_customised_takes_the_battle_numbers():
+    entry = {"name": "手拍子+", "effects": ["好印象の200％分パラメータ上昇"]}
+    got = road.customised(entry, "好印象の270%分スコア上昇試験・ステージ中1回")
+    assert got["effects"] == ["好印象の270%分パラメータ上昇"]
+    assert road.customised(entry, "好印象の200%分スコア上昇試験・ステージ中1回") is entry
+
+
+def test_clean_drops_icon_reads():
+    assert road.clean("やる気+2・9スキルカード使用数追加+1") == "やる気+2・スキルカード使用数追加+1"
+    assert road.clean("MM)メンタルスキルカード使用時") == "メンタルスキルカード使用時"
+
+
+def test_parse_statuses():
+    page = [el("好印象", 104, 46), el("おすすめ効果", 175, 50), el("33ターン", 105, 73),
+            el("パラメータ上昇量減少", 106, 213, 214, 26), el("20%", 104, 238, 59, 27), el("1ターン", 167, 241)]
+    st = road.parse_statuses([page])
+    assert st["好印象"]["n"] == 33
+    assert st["パラメータ上昇量減少"]["pct"] == 20 and st["パラメータ上昇量減少"]["turns"] == 1
+
+
+def test_parse_schedule_orders_event_text_by_line():
+    page = [el("現在1ターン目", 40, 100), el("3位以上で合格", 40, 128), el("346% 1129% 1905%", 60, 170, 420, 30),
+            el("9ターン後", 48, 240), el("ビジュアル", 190, 240),
+            el("スコアが6900未満の場合、", 125, 285, 220), el("不調4ターン", 380, 285, 100),
+            el("10ターン後", 48, 395), el("ボーカル", 190, 395)]
+    s = road.parse_schedule([page])
+    assert s["current"] == 1 and s["pass_rank"] == 3
+    assert s["pct"] == {"vo": 346, "da": 1129, "vi": 1905}
+    assert s["later"] == {9: "vi", 10: "vo"}
+    assert s["events"][9] == "スコアが6900未満の場合、不調4ターン"
+
+
+def test_parse_items_with_a_name_not_in_the_catalogue():
+    page = [el("すべてを超えた先へ", 147, 100, 200, 28), el("試験・ステージ開始時、", 147, 130, 200),
+            el("スコア上昇量減少20%(4ターン)", 210, 160, 260),
+            el("初星ライト(オレンジ)", 147, 460, 200, 28), el("MM)メンタルスキルカード使用時、直前に", 150, 490, 300),
+            el("好印象+4", 210, 575)]
+    items = road.parse_items([page], ["すべてを超えた先へ"])
+    assert items["すべてを超えた先へ"] == "試験・ステージ開始時、スコア上昇量減少20%(4ターン)"
+    assert items["初星ライト(オレンジ)"] == "メンタルスキルカード使用時、直前に好印象+4"

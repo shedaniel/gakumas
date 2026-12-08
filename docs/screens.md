@@ -36,23 +36,44 @@ A free practice mode: no stamina or items. Contest tab → アイドルへの道
 3. **Idol map** (`road-saki`): stages along a path, each with 3 stars and two rewards (50 jewels each,
    one needs 3 stars). The left column shows stars, achievement rank-up progress (報酬受取), the next
    costume reward, ステージ別ランキング, Pランキング. The current stage has 挑戦する.
-4. **Stage setup** (`road-s11`): turns (e.g. 12), 応援/トラブル events, Pアイテム, 審査基準 (the
-   Vo/Da/Vi weighting bar), a fixed idol card with its stats and stamina, and the deck: Main memory +
+4. **Stage setup** (`road-s11`, `s10setup`): turns (e.g. 18), 応援/トラブル event icons, Pアイテム (the
+   stage's own item), 審査基準 (the Vo/Da/Vi weighting bar), a fixed idol card with its stats, each
+   stat's multiplier (Vo 346% / Da 1129% / Vi 1905% for Saki) and stamina, and the deck: Main memory +
    two Sub memories (おまかせ fills them, リセット clears; おすすめ効果 hints the plan, e.g. 好印象).
-   ⓘ by the stars: ★ 3rd or better, ★★ 2nd or better, ★★★ 1st.
-5. **Play** (`road-play-*`): an exam-style stage. Top: turns left and that turn's parameter (e.g.
-   ビジュアル 1899%), six competitors ranked live with scores, stamina and 元気. Left: active effects.
-   Bottom: the hand (2–5 cards, centred, so positions shift with hand size). Tap a card once: its text,
-   SELECT, a cost preview and, for scoring cards, the points it would add; tap it again to play.
-   SKIP (498,586) passes the turn for +2 stamina. 「もう一枚使用できます」 means another card this turn.
-   A 「スキルカード使用確認」 popup warns when a card would do nothing (好印象 0, no target), with
-   キャンセル / 決定 and 次回以降表示しない.
-6. **Result**: 合格/不合格 and the final ranking with each competitor's Vo/Da/Vi split; 再挑戦 or
-   一覧に戻る (back to the idol map).
+   ⓘ by the stars: ★ 3rd or better, ★★ 2nd or better, ★★★ 1st. Page 2/2 (› at 343,504) lists the
+   deck as card tiles in rows (idol card + Main, then each Sub); a tap shows a card's text. Tiles
+   marked 制限 are switched off (スイッチ設定がOFF) and 重複 are second copies of 重複不可 cards: neither
+   is in the battle deck (18 tiles → 14 cards here, plus 2 the stage adds). 詳細 (461,149) is
+   Pアイテム詳細: the stage item and the memories' items with their texts.
+5. **Battle** (`b1`, `q*`, `t4b`): exam-style. Top left: the dial with turns left (tap: the schedule)
+   and this turn's parameter and multiplier. Top: six competitors ranked live; ours is the column
+   framed in white, with the biggest digits. Right of it: the stamina bar with 体力 (heart) and 元気
+   (the shield). Left column: the next event (tap it, or the dial, for the schedule), then a status
+   icon per active status (tap any for the status list). Bottom: the hand, each card with its name on a
+   label strip (y≈836; 1–5 cards, centred, so positions shift with hand size) and, for scoring cards,
+   the points it would give now in the turn's colour. Tap a card once: its text, SELECT, the cost
+   preview on the bars; tap it again to play. SKIP (498,586) rests for +2 体力. A 「スキルカード使用確認」
+   popup warns when part of a card would do nothing (決定 plays it anyway; 次回以降表示しない is ticked).
+   Bottom right: 345,900 the battle log, 416,900 所持スキルカード, 489,900 the menu.
+   - **Schedule** (`bev*`): 「現在Nターン目」, 「3位以上で合格」, the three multipliers, then each later turn
+     as 「Nターン後」 with its parameter and any 応援/トラブル event and its condition (「好印象が60以上の
+     場合、好印象2倍」, 「スコアが6900未満の場合、不調4ターン」). Scrolls; closes with the round ×.
+   - **Status list** (`buffs`): every status by name with its value — 好印象 shows its stacks as
+     「33ターン」 and says it scores its stacks at turn end and drops by 1 at turn start;
+     パラメータ上昇量減少 「20% | 1ターン」; 発動予約 (an item's pending part); 応援 (a permanent extra draw).
+   - **所持スキルカード** (`bpile`, `bgrid`, `pitems`): 手札 / 山札 / 捨札 / 除外 with counts. Grid mode or
+     list mode (the toggle at 486,724), list mode showing each card's in-battle text, which can differ from
+     P図鑑 for a customised memory card (手拍子+ 270% where P図鑑 says 200%). The Pアイテム tab lists the
+     items with their texts. 閉じる at 270,870.
+   - **Battle log** (`log*`): per turn, every change with its source: 「スキルカード「…」 好印象 0 → 9」,
+     「持続効果「好印象」 スコア 0 → 153」, item and 応援 draws.
+6. **Result**: the final ranking (each competitor's Pt and Vo/Da/Vi split; ours has ログ). A pass shows
+   「N位」 and 次へ, then CLEAR with the stage's stars; a fail shows 不合格. Then 再挑戦 or 一覧に戻る
+   (back to the idol map). Retrying costs nothing.
 
-First try (2026-12-08, Saki stage 11, preset memories, naive play): 不合格, 6th, 2,9xx against 28,384
-for 1st. Clearing needs memories that fit the stage and real card choices: the playground for the
-card-playing agent.
+The `road-play` action plays a battle on screen to its end (docs/architecture.md, アイドルへの道 battles).
+Saki stage 10 (18 turns, preset memories): a naive first try ended 6th; `road-play` with the stage's events
+and items in the engine cleared it 2nd with 49,454 Pt (3rd needs 33,772; the engine predicted 49.4k).
 
 ## Home entries
 

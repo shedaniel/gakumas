@@ -1,0 +1,699 @@
+"""アイドルへの道: read a stage battle off the screen and play it with the exam engine (gk.exam).
+
+The battle screen (docs/screens.md, アイドルへの道) is read in pieces, each OCR'd in one call by pasting
+the regions onto a blank canvas, spaced apart so neighbours do not merge:
+
+- the HUD: turns left (the dial top left), this turn's multiplier, 体力 and 元気 (by the bar top right),
+  our score (the biggest number in the ranking row), and the hand's name labels along the bottom;
+- the status list, which a tap on any status icon (the left column) opens: every status by name with
+  its value (好印象 33ターン, パラメータ上昇量減少 20% 1ターン, …);
+- the turn schedule, which a tap on the event icon (or the dial) opens: each later turn's parameter
+  (ボーカル/ダンス/ビジュアル), the three multipliers, the 応援/トラブル events, and 「N位以上で合格」;
+- the deck, from 所持スキルカード (the cards button by the menu) in its list mode: every card's name
+  under its pile (手札, 山札, 捨札, 除外).
+
+The exam engine keeps a mirror of the battle: the deck's cards from the P図鑑 catalogue by name, the
+turn multipliers from the schedule. Before each decision the mirror takes what is on screen (hand,
+体力, 元気, statuses, turn), the search picks a card or SKIP, and the card is tapped twice (once shows
+its preview, the second plays it).
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import random
+import re
+import time
+from difflib import SequenceMatcher
+from typing import TYPE_CHECKING
+
+import cv2
+import numpy as np
+
+from gk.agent.scene import El, View, norm
+from gk.exam import search, sim
+from gk.exam.effects import load_cards
+
+if TYPE_CHECKING:
+    from gk.agent.actions import Run
+
+log = logging.getLogger("gk.road")
+
+W, H = 540, 960
+# Regions of the battle HUD (x, y, w, h) in 540x960 frame pixels.
+HUD = {
+    "turn": (18, 42, 50, 50),
+    "mult": (84, 38, 90, 52),
+    "hp": (425, 155, 55, 35),
+    "genki": (500, 128, 40, 32),
+    "score": (160, 96, 380, 30),
+    "hand": (0, 818, 540, 36),
+    "skip": (468, 586, 60, 26),
+}
+CARD_Y = 740  # where a hand card is tapped
+SKIP_AT = (498, 586)
+STATUS_AT = (33, 200)  # the first status icon under the event icon
+EVENT_AT = (40, 135)
+PILES_AT = (416, 900)
+TYPES = {"ボーカル": "vo", "ダンス": "da", "ビジュアル": "vi"}
+NUM = re.compile(r"\d+")
+
+
+# ───────────────────────────── OCR on regions ─────────────────────────────
+
+async def ocr_regions(r: Run, frame: np.ndarray, regions: dict[str, tuple[int, int, int, int]]) -> dict[str, list[dict]]:
+    """OCR several regions of `frame` in one read: each is pasted on a white canvas in its own row, so text
+    from neighbouring regions never merges. Elements come back per region, boxes in frame pixels."""
+    gap = 24
+    height = sum(h for _, _, _, h in regions.values()) + gap * (len(regions) + 1)
+    canvas = np.full((max(height, H), W, 3), 255, np.uint8)
+    placed, y = {}, gap
+    for name, (x, y0, w, h) in regions.items():
+        canvas[y:y + h, x:x + w] = frame[y0:y0 + h, x:x + w]
+        placed[name] = (x, y, w, h, y0)
+        y += h + gap
+    scene = await asyncio.to_thread(r.service.reader, canvas)
+    ch, cw = canvas.shape[:2]
+    out: dict[str, list[dict]] = {k: [] for k in regions}
+    for e in scene["elements"]:
+        if not e.get("text"):
+            continue
+        bx, by, bw, bh = e["box"][0] * cw, e["box"][1] * ch, e["box"][2] * cw, e["box"][3] * ch
+        cy = by + bh / 2
+        for name, (x, py, w, h, y0) in placed.items():
+            if py <= cy <= py + h:
+                out[name].append({"text": e["text"], "box": (bx, by - py + y0, bw, bh)})
+                break
+    for v in out.values():
+        v.sort(key=lambda e: e["box"][0])
+    return out
+
+
+def number(els: list[dict]) -> int | None:
+    m = NUM.findall("".join(norm(e["text"]) for e in els))
+    return int(m[0]) if m else None
+
+
+# ───────────────────────────── card names ─────────────────────────────
+
+def name_key(text: str) -> str:
+    return norm(text).replace("！", "!").replace("＋", "+").upper()
+
+
+def best_name(text: str, names: list[str], least: float = 0.6) -> tuple[str | None, float]:
+    t = name_key(text)
+    best, score = None, 0.0
+    for n in names:
+        k = name_key(n)
+        s = 1.0 if t == k else SequenceMatcher(None, t, k).ratio()
+        if s > score:
+            best, score = n, s
+    return (best, score) if score >= least else (None, score)
+
+
+def split_names(text: str, names: list[str]) -> list[str]:
+    """One OCR box can hold two neighbouring labels run together: split it into known names, greedily
+    taking the best-matching name at the front."""
+    t = name_key(text)
+    out = []
+    while len(t) >= 2:
+        best, score, used = None, 0.0, 0
+        for n in names:
+            k = name_key(n)
+            for cut in range(max(2, len(k) - 2), min(len(t), len(k) + 2) + 1):
+                s = SequenceMatcher(None, t[:cut], k).ratio()
+                if s > score or (s == score and cut > used):
+                    best, score, used = n, s, cut
+        if score < 0.6:
+            break
+        out.append(best)
+        t = t[used:]
+    return out
+
+
+def read_hand(els: list[dict], names: list[str]) -> list[tuple[str, float]]:
+    """The hand from the label row's OCR: (name, x centre) left to right. A box with two names is split
+    in proportion to their lengths."""
+    hand = []
+    for e in els:
+        x, _, w, _ = e["box"]
+        parts = split_names(e["text"], names)
+        if not parts:
+            continue
+        total = sum(len(p) for p in parts)
+        at = x
+        for p in parts:
+            pw = w * len(p) / total
+            hand.append((p, at + pw / 2))
+            at += pw
+    return hand
+
+
+# ───────────────────────────── the HUD ─────────────────────────────
+
+def our_column(frame: np.ndarray) -> tuple[int, int] | None:
+    """Our column in the ranking row: the one framed by two white lines ~90 px apart."""
+    g = cv2.cvtColor(frame[12:118, 160:540], cv2.COLOR_BGR2GRAY)
+    xs = [int(x) + 160 for x in np.where((g > 235).mean(0) > 0.85)[0]]
+    for a in xs:
+        for b in xs:
+            if 84 <= b - a <= 96:
+                return a, b
+    return None
+
+
+async def read_hud(r: Run, names: list[str]) -> dict:
+    f = await r.frame()
+    regions = dict(HUD)
+    if col := our_column(f):
+        regions["score"] = (col[0] + 3, 94, col[1] - col[0] - 6, 32)
+    got = await ocr_regions(r, f, regions)
+    scores = [(e["box"][3], int(m.group())) for e in got["score"] for m in [re.search(r"\d+", norm(e["text"]))] if m]
+    mtext = "".join(norm(e["text"]) for e in got["mult"])
+    mult = re.search(r"(\d{2,5})\s*%", mtext)
+    mtype = next((TYPES[n] for n in TYPES if n in mtext.replace("ピ", "ビ")), None) or next(
+        (TYPES[n] for n in TYPES if SequenceMatcher(None, re.sub(r"[\d%]", "", mtext), n).ratio() > 0.6), None)
+    return {
+        "turns_left": number(got["turn"]),
+        "mult": int(mult.group(1)) if mult else None,
+        "type": mtype,
+        "hp": number(got["hp"]),
+        "genki": number(got["genki"]),
+        "score": number(got["score"]) if our_column(f) else None,
+        "hand": read_hand(got["hand"], names),
+        "skip": any("SKIP" in norm(e["text"]).upper() for e in got["skip"]),
+        "frame": f,
+    }
+
+
+# ───────────────────────────── popups ─────────────────────────────
+
+def find_round_x(frame: np.ndarray, y_from: int = 300, y_to: int = 930) -> tuple[int, int] | None:
+    """The round white × that closes a popup, on the centre line: a white disc with dark strokes."""
+    g = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    r = 22
+    yy, xx = np.ogrid[-r:r, -r:r]
+    disc = xx * xx + yy * yy <= (r * 0.85) ** 2
+    best, at = 0.0, None
+    for cy in range(y_from, y_to - r, 3):
+        patch = g[cy - r:cy + r, W // 2 - r:W // 2 + r]
+        vals = patch[disc]
+        white, dark = (vals > 235).mean(), (vals < 120).mean()
+        if not (white > 0.6 and 0.06 < dark < 0.35):
+            continue
+        # an ×: dark along both diagonals near the middle, white on the axes
+        d = [patch[r + k, r + k] for k in range(-8, 9)] + [patch[r + k, r - k] for k in range(-8, 9)]
+        axes = [patch[r, r + k] for k in (-14, -12, 12, 14)] + [patch[r + k, r] for k in (-14, -12, 12, 14)]
+        if np.mean(np.array(d) < 140) < 0.6 or np.mean(np.array(axes) > 220) < 0.75:
+            continue
+        if white + dark > best:
+            best, at = white + dark, (W // 2, cy)
+    return at
+
+
+async def close_popup(r: Run) -> None:
+    at = find_round_x(await r.frame())
+    if at:
+        await r.poke(*at)
+        await asyncio.sleep(0.5)
+
+
+async def read_popup_texts(r: Run, scrolls: int, at: tuple[int, int], notches: int = 6) -> list[list[dict]]:
+    """The popup's OCR elements on each of `scrolls` + 1 screens, scrolling with the wheel in between."""
+    pages = []
+    for i in range(scrolls + 1):
+        f = await r.frame()
+        scene = await asyncio.to_thread(r.service.reader, f)
+        pages.append([{"text": e["text"], "box": tuple(v * s for v, s in zip(e["box"], (W, H, W, H)))}
+                      for e in scene["elements"] if e.get("text")])
+        if i < scrolls:
+            await r.wheel(*at, notches)
+            await asyncio.sleep(0.5)
+    return pages
+
+
+STATUS_NAMES = {
+    "好印象": "impression", "やる気": "motivation", "集中": "focus", "絶好調": "perfect", "好調": "good",
+    "消費体力減少": "half_cost", "消費体力増加": "double_cost", "消費体力削減": "cost_cut",
+    "パラメータ上昇量減少": "score_down", "パラメータ上昇量増加": "score_up",
+    "スキルカード使用数追加": "plays", "好印象強化": "boost_impression", "全力値": "fullpower",
+    "不調": "bad", "不安": "anxiety", "低下状態無効": "debuff_immune", "応援": "support",
+}
+
+
+def parse_statuses(pages: list[list[dict]]) -> dict[str, dict]:
+    """{status: {"n": first number, "pct": %, "turns": N ターン, "times": N 回}} from the status popup. A
+    title is a known status name at the title column (x ≈ 100–115); its values are on the next line."""
+    found: dict[str, dict] = {}
+    for els in pages:
+        for e in els:
+            x, y, w, h = e["box"]
+            if not 90 <= x <= 125:
+                continue
+            t = norm(e["text"])
+            key = next((k for k in sorted(STATUS_NAMES, key=len, reverse=True) if t.startswith(k)), None)
+            if not key or key in found:
+                continue
+            line = " ".join(norm(o["text"]) for o in sorted(els, key=lambda o: o["box"][0])
+                            if 90 <= o["box"][0] <= 330 and 0 < o["box"][1] - y < 1.6 * h + 8)
+            d: dict = {"line": line}
+            if m := re.search(r"(\d+)\s*%", line):
+                d["pct"] = int(m.group(1))
+            if m := re.search(r"(\d+)\s*タ", line):
+                d["turns"] = int(m.group(1))
+            if m := re.search(r"(\d+)\s*回", line):
+                d["times"] = int(m.group(1))
+            if m := re.search(r"\d+", line):
+                d["n"] = int(m.group())
+            found[key] = d
+    return found
+
+
+async def read_statuses(r: Run) -> dict[str, dict] | None:
+    """The status list; None when it does not open (no statuses yet)."""
+    await r.poke(*STATUS_AT)
+    await asyncio.sleep(0.8)
+    f = await r.frame()
+    if not find_round_x(f):
+        return None
+    pages = await read_popup_texts(r, 2, (270, 300))
+    await close_popup(r)
+    return parse_statuses(pages)
+
+
+def parse_schedule(pages: list[list[dict]]) -> dict:
+    """{"current": turn number now, "pass_rank": N, "pct": {vo, da, vi}, "later": {k: type}, "events": {k: text}}
+    from the turn schedule popup, k being 「kターン後」."""
+    out: dict = {"current": None, "pass_rank": None, "pct": {}, "later": {}, "events": {}}
+    for els in pages:
+        rows = sorted(els, key=lambda e: e["box"][1])
+        pcts = [(e["box"][0] + i, int(m.group(1))) for e in rows if 150 < e["box"][1] < 215
+                for i, m in enumerate(re.finditer(r"(\d{2,5})\s*%", norm(e["text"])))]
+        if len(pcts) == 3 and not out["pct"]:
+            out["pct"] = dict(zip(("vo", "da", "vi"), (p for _, p in sorted(pcts))))
+        for e in rows:
+            t = norm(e["text"])
+            if m := re.search(r"現在(\d+)ターン", t):
+                out["current"] = int(m.group(1))
+            if m := re.search(r"(\d+)位以上で合格", t):
+                out["pass_rank"] = int(m.group(1))
+        heads = [(e["box"][1], int(m.group(1))) for e in rows
+                 for m in [re.match(r"(\d+)\s*タ.?ン後", norm(e["text"]))] if m and e["box"][0] < 120]
+        for i, (y, k) in enumerate(heads):
+            typ = next((TYPES[n] for e in rows if abs(e["box"][1] - y) < 25 and e["box"][0] > 140
+                        for n in TYPES if n in norm(e["text"]).replace("ピ", "ビ").replace("ヒ", "ビ")), None)
+            if typ is None:
+                typ = next((TYPES[n] for e in rows if abs(e["box"][1] - y) < 25 and e["box"][0] > 140
+                            for n in TYPES if SequenceMatcher(None, norm(e["text"]), n).ratio() > 0.6), None)
+            if typ:
+                out["later"][k] = typ
+            nxt = heads[i + 1][0] if i + 1 < len(heads) else y + 160
+            body = sorted((e for e in rows if y + 25 < e["box"][1] < nxt - 10 and e["box"][0] > 100),
+                          key=lambda e: (round(e["box"][1] / 16), e["box"][0]))
+            text = "".join(norm(e["text"]) for e in body)
+            if len(re.findall(r"[ぁ-んァ-ヶ一-龯]", text)) >= 4 and k not in out["events"]:
+                out["events"][k] = text
+    return out
+
+
+async def read_schedule(r: Run, turns_left: int) -> dict:
+    await r.poke(*EVENT_AT)
+    await asyncio.sleep(0.9)
+    if not find_round_x(await r.frame()):
+        from gk.agent.actions import Failed
+
+        raise Failed("the turn schedule did not open")
+    pages = await read_popup_texts(r, max(1, (turns_left + 2) // 2), (270, 500), notches=5)
+    await close_popup(r)
+    return parse_schedule(pages)
+
+
+JUNK = re.compile(r"[→←↓↑口吕囗]")
+
+
+def clean(text: str) -> str:
+    """Effect text without what the icons read as: arrows, boxes, a digit stuck after ・ or 、."""
+    t = re.sub(r"([・、])\d(?=[ァ-ヶ一-龯ぁ-ん])", r"\1", JUNK.sub("", text))
+    t = re.sub(r"[MA]+\)?(?=メンタル|アクティブ)", "", t)  # the M / A card-type badges
+    return t
+
+
+def loose_name(t: str) -> bool:
+    """Shaped like an entry's name rather than effect text: no clause commas or numbers outside brackets."""
+    bare = re.sub(r"[(（].*?[)）]", "", t)
+    return len(bare) >= 3 and "、" not in t and not re.search(r"\d", bare) and not t.endswith(("に", "の", "が"))
+
+
+def page_entries(els: list[dict], names: list[str], loose: bool = False) -> list[tuple]:
+    """One page of a 所持スキルカード / 所持Pアイテム list, in reading order: ("pile", name, count) for a
+    section header, ("entry", name, text, complete) for an entry (its text joined; complete when the next
+    entry or header follows on the same page, so none of it is cut off below)."""
+    rows = sorted(els, key=lambda e: (round(e["box"][1] / 14), e["box"][0]))
+    out: list = []
+    for e in rows:
+        t = norm(e["text"])
+        x, y = e["box"][0], e["box"][1]
+        if y > 705:  # the list ends above the view toggle and the tabs
+            continue
+        if m := re.match(r"\+?(手札|山札|捨札|除外)\((\d+)\)", t.replace("（", "(").replace("）", ")")):
+            out.append(["pile", m.group(1), int(m.group(2))])
+            continue
+        if 130 <= x <= 165:
+            n, _ = best_name(t, names, 0.8)
+            if n and len(t) >= max(2, len(name_key(n)) - 2):
+                out.append(["entry", n, "", False])
+                continue
+            if loose and loose_name(t) and not (out and out[-1][0] == "entry" and not out[-1][2]):
+                out.append(["entry", t, "", False])
+                continue
+        if out and out[-1][0] == "entry" and x >= 120:
+            out[-1][2] += clean(t)
+    for i, o in enumerate(out):
+        if o[0] == "entry":
+            o[3] = i + 1 < len(out)
+    return [tuple(o) for o in out]
+
+
+def join_pages(pages: list[list[tuple]]) -> list[tuple]:  # noqa: C901
+    """Consecutive pages joined where their sequences of headers and names overlap most; an entry seen
+    whole on any page keeps that page's text."""
+    key = lambda o: (o[0], o[1])
+    joined: list = []
+    for seq in pages:
+        best = 0
+        for k in range(min(len(joined), len(seq)), 0, -1):
+            if [key(o) for o in joined[-k:]] == [key(o) for o in seq[:k]]:
+                best = k
+                break
+        for j in range(best):  # the overlap: keep the complete reading
+            a, b = joined[len(joined) - best + j], seq[j]
+            if a[0] == "entry" and not a[3] and b[3]:
+                joined[len(joined) - best + j] = b
+        joined += seq[best:]
+    return joined
+
+
+def parse_piles(pages: list[list[dict]], names: list[str]) -> dict:
+    piles: dict = {"手札": [], "山札": [], "捨札": [], "除外": [], "counts": {}, "texts": {}}
+    cur = None
+    for o in join_pages([page_entries(p, names) for p in pages]):
+        if o[0] == "pile":
+            cur = o[1]
+            piles["counts"][cur] = o[2]
+        elif cur:
+            piles[cur].append(o[1])
+            if o[3] or o[1] not in piles["texts"]:
+                piles["texts"][o[1]] = o[2]
+    return piles
+
+
+def parse_items(pages: list[list[dict]], names: list[str]) -> dict[str, str]:
+    return {o[1]: clean(o[2]) for o in join_pages([page_entries(p, names, loose=True) for p in pages])
+            if o[0] == "entry"}
+
+
+def _skeleton(text: str) -> str:
+    t = norm(text).replace("試験・ステージ", "レッスン").replace("スコア", "パラメータ").replace("％", "%")
+    t = re.sub(r"レッスン中\d回|重複不可|[✦+＋()（）、・,]", "", t)
+    return re.sub(r"\d+(\.\d+)?", "#", t)
+
+
+def customised(entry: dict, battle_text: str) -> dict:
+    """The P図鑑 entry with its numbers taken from the card's in-battle text, when the two say the same
+    thing apart from the numbers (a customised memory card: 好印象の200%分 → 270%)."""
+    lines = entry.get("effects", [])
+    cat = "".join(lines)
+    a, b = _skeleton(cat), _skeleton(battle_text)
+    if not battle_text or SequenceMatcher(None, a, b).ratio() < 0.9:
+        return entry
+    t = norm(battle_text).replace("試験・ステージ", "レッスン")
+    t = re.sub(r"レッスン中\d回", "", t)
+    nb = re.findall(r"\d+(?:\.\d+)?", t)
+    nc = re.findall(r"\d+(?:\.\d+)?", "".join(norm(x) for x in lines))
+    if len(nb) != len(nc) or nb == nc:
+        return entry
+    it = iter(nb)
+    new = [re.sub(r"\d+(?:\.\d+)?", lambda _m: next(it), norm(x)) for x in lines]
+    return {**entry, "effects": new}
+
+
+async def read_piles(r: Run, names: list[str], item_names: list[str]) -> dict:
+    """The piles with each card's in-battle text, and the P items (所持Pアイテム tab) with theirs."""
+    await r.poke(*PILES_AT)
+    await asyncio.sleep(1.0)
+    v = await r.scene(lambda v: bool(v.find("所持スキルカード")), "所持スキルカード", timeout=10)
+    if tab := v.find("スキルカード(", ("button",)):
+        await r.tap(tab, "the スキルカード tab")
+        await asyncio.sleep(0.6)
+        v = await r.scene(timeout=10)
+    await r.wheel(270, 450, -60)
+    await asyncio.sleep(0.5)
+    v = await r.scene(timeout=10)
+    if v.find("スキルカードが選択されていません"):  # the grid mode: switch to the list
+        await r.poke(486, 724)
+        await asyncio.sleep(0.8)
+    pages = await read_popup_texts(r, 8, (270, 450), notches=8)
+    piles = parse_piles(pages, names)
+    v = await r.scene(timeout=10)
+    if tab := v.find("Pアイテム", ("button",)):
+        await r.tap(tab, "the Pアイテム tab")
+        await asyncio.sleep(0.8)
+        piles["items"] = parse_items(await read_popup_texts(r, 2, (270, 400), notches=8), item_names)
+    else:
+        piles["items"] = {}
+    v = await r.scene(lambda v: bool(v.find("閉じる", ("button",))), "閉じる", timeout=10)
+    await r.tap(v.find("閉じる", ("button",)), "close 所持スキルカード")
+    await asyncio.sleep(0.6)
+    return piles
+
+
+# ───────────────────────────── the mirror ─────────────────────────────
+
+class Mirror:
+    """The exam engine's state kept in step with the battle on screen."""
+
+    def __init__(self, deck: list[str], mults: list[float], stamina: int, lib: dict, cards: dict | None = None):
+        self.rng = random.Random()
+        self.names = deck
+        cards = cards or {}
+        self.s = sim.new_state([cards.get(n) or lib[n] for n in deck], mults, stamina, self.rng, lib=lib, start=False)
+        self.s.max_stamina = max(stamina, self.s.max_stamina)
+        self.s.deck = list(range(len(deck)))
+        self.s.hand = []
+
+    def sync_hand(self, names: list[str]) -> list[int]:
+        """Make the mirror's hand the cards seen, moving instances from the deck (or discard: a reshuffle)."""
+        s = self.s
+        s.deck += s.hand
+        s.hand = []
+        out = []
+        for n in names:
+            pool = next((p for p in (s.deck, s.discard, s.removed, s.held)
+                         if any(self.names[i] == n for i in p)), None)
+            if pool is None:
+                log.warning("hand card %s not in the mirror", n)
+                continue
+            i = next(i for i in pool if self.names[i] == n)
+            pool.remove(i)
+            out.append(i)
+        s.hand = out
+        if not s.deck and s.discard:
+            s.deck, s.discard = s.discard, []
+        return out
+
+    def sync_status(self, st: dict[str, dict] | None, hp: int | None, genki: int | None) -> None:
+        s = self.s
+        if hp is not None:
+            s.stamina = hp
+        if genki is not None:
+            s.genki = genki
+        if st is None:
+            return
+        val = lambda k, f="n": st.get(k, {}).get(f, st.get(k, {}).get("n", 0)) if k in st else 0
+        s.impression = val("好印象")
+        s.motivation = val("やる気")
+        s.focus = val("集中")
+        s.good = val("好調", "turns")
+        s.perfect = val("絶好調", "turns")
+        for k, b in (("消費体力減少", "half_cost"), ("消費体力増加", "double_cost")):
+            if k in st:
+                s.tbuff[b] = val(k, "turns")
+            else:
+                s.tbuff.pop(b, None)
+        s.cost_cut = val("消費体力削減")
+        for k, key in (("パラメータ上昇量減少", "score_down"), ("パラメータ上昇量増加", "score_boost")):
+            if k in st:
+                s.pct[key] = ((st[k].get("pct", 0), st[k].get("turns")),)
+            else:
+                s.pct.pop(key, None)
+        for k, attr in (("不調", "bad"), ("不安", "anxiety")):
+            if k in st:
+                s.tbuff[attr] = st[k].get("turns", 0)
+            else:
+                s.tbuff.pop(attr, None)
+        if "好印象強化" in st:
+            s.pct["boost_impression"] = ((st["好印象強化"].get("pct", 0), st["好印象強化"].get("turns")),)
+
+    def end_turn(self) -> None:
+        """The game moved to the next turn: run the engine's turn end, then drop its random draws (the
+        next sync_hand puts in the real ones)."""
+        s = self.s
+        sim.end_turn(s, self.rng)
+        s.deck += s.hand
+        s.hand = []
+
+
+# ───────────────────────────── playing ─────────────────────────────
+
+def battle_over(v: View) -> bool:
+    """The final ranking (a pass shows 「N位」 and 次へ, a fail 不合格), or the CLEAR screen after it."""
+    ranking = sum(bool(re.search(r"\d[\d,]*\s*[Pp]t", norm(e.text))) for e in v.elements) >= 3
+    return bool(ranking or v.find("不合格") or v.find("一覧に戻る") or v.find("再挑戦") or v.find("CLEAR"))
+
+
+async def wait_ready(r: Run, names: list[str], timeout: float = 30) -> dict | None:
+    """The HUD once the battle waits for a play (SKIP showing, hand read); None when the battle is over."""
+    end = time.time() + timeout
+    last = None
+    while time.time() < end:
+        hud = await read_hud(r, names)
+        if hud["skip"] and hud["hand"] and hud["turns_left"]:
+            sig = (hud["turns_left"], tuple(n for n, _ in hud["hand"]), hud["hp"])
+            if sig == last:  # the same twice in a row: settled
+                return hud
+            last = sig
+            await asyncio.sleep(0.3)
+            continue
+        v = await r.scene(timeout=10)
+        if battle_over(v):
+            return None
+        if b := v.find("決定", ("button",)):
+            await r.tap(b, "confirm")
+        await asyncio.sleep(0.6)
+    from gk.agent.actions import Failed
+
+    raise Failed("the battle did not come back to a play in time")
+
+
+async def play_battle(r: Run, budget: float = 2.0) -> str:
+    from gk.exam.effects import parse_card
+
+    lib = load_cards()
+    catalogue = sorted(lib)
+    zukan = json.loads((r.service.cfg.data / "zukan" / "zukan.json").read_text())
+    item_names = sorted({e["name"] for e in zukan["kinds"]["item"]})
+    hud = await wait_ready(r, catalogue)
+    piles = await read_piles(r, catalogue, item_names)
+    deck = [n for p in ("手札", "山札", "捨札", "除外") for n in piles[p]]
+    want = sum(piles["counts"].values()) if piles["counts"] else None
+    cards, custom = {}, []
+    by_name = {e["name"]: e for e in zukan["kinds"]["card"]}
+    for n in set(deck):
+        if n in by_name:
+            e = customised(by_name[n], piles["texts"].get(n, ""))
+            if e is not by_name[n]:
+                custom.append(f"{n}: {' / '.join(e['effects'])}")
+                cards[n] = parse_card(e)
+    await r.step(f"deck {len(deck)}/{want}: {', '.join(deck)}")
+    if custom:
+        await r.step("customised: " + "; ".join(custom))
+    items = piles.get("items", {})
+    await r.step("P items: " + "; ".join(f"{k}: {v}" for k, v in items.items()))
+    names = sorted(set(deck))
+    hud = await wait_ready(r, names)
+    sched = await read_schedule(r, hud["turns_left"])
+    now = sched["current"] or 1
+    total = now + hud["turns_left"] - 1
+    pct = sched["pct"]
+    mean = sum(pct.values()) / len(pct) / 100 if pct else 1.0
+    mults = [mean] * total  # a turn the schedule did not read counts as an average one
+    types = ["?"] * total
+    cur_type = next((TYPES[n] for n in TYPES if hud["mult"] and pct.get(TYPES[n]) == hud["mult"]), None) or hud["type"] or "?"
+    types[now - 1] = cur_type
+    mults[now - 1] = pct[cur_type] / 100 if cur_type in pct else (hud["mult"] or 100) / 100
+    for k, typ in sched["later"].items():
+        if now + k <= total and typ in pct:
+            mults[now + k - 1] = pct[typ] / 100
+            types[now + k - 1] = typ
+    events = {now + k: t for k, t in sched["events"].items() if now + k <= total}
+    await r.step(f"stage: turn {now}/{total}, pass at rank {sched['pass_rank']}, "
+                 f"turns {' '.join(f'{t}{m:.1f}' for t, m in zip(types, mults))}; "
+                 f"events {json.dumps(events, ensure_ascii=False)}")
+    m = Mirror(deck, mults, hud["hp"] or 30, lib, cards)
+    m.s.turn = now
+    st = await read_statuses(r)
+    sim.add_stage(m.s, events, list(items.values()), types, extra_draw=1 if st and "応援" in st else 0, now=now)
+    m.sync_status(st, hud["hp"], hud["genki"])
+    turn_seen = hud["turns_left"]
+    fresh = True
+    while True:
+        hud = await wait_ready(r, names, timeout=60)
+        if hud is None:
+            break
+        if hud["turns_left"] < turn_seen:
+            for _ in range(turn_seen - hud["turns_left"]):
+                m.end_turn()
+            turn_seen = hud["turns_left"]
+            m.s.plays_left = 1
+            st = await read_statuses(r)
+            if st and "スキルカード使用数追加" in st:
+                m.s.plays_left = 1 + st["スキルカード使用数追加"].get("n", 0)
+            m.sync_status(st, hud["hp"], hud["genki"])
+            hud = await wait_ready(r, names) or hud
+        elif not fresh:
+            m.sync_status(None, hud["hp"], hud["genki"])
+        fresh = False
+        if hud["score"] is not None and hud["score"] >= m.s.score * 0.9:  # a score never drops; a short read does
+            m.s.score = hud["score"]
+        m.s.turn = total - hud["turns_left"] + 1
+        hand = hud["hand"]
+        inst = m.sync_hand([n for n, _ in hand])
+        m.s.turn_over, m.s.done = False, False  # the game is asking for a play
+        m.s.plays_left = max(1, m.s.plays_left)
+        stats = await asyncio.to_thread(search.evaluate, m.s, budget)
+        a = max(stats, key=lambda x: (stats[x][0], stats[x][1]))
+        ranked = sorted(stats.items(), key=lambda kv: -kv[1][0])
+        desc = ", ".join(f"{'SKIP' if x == sim.REST else m.names[x]}={v:.0f}" for x, (v, _) in ranked[:4])
+        await r.step(f"T{m.s.turn} hp {hud['hp']} 元気 {hud['genki']} 好印象 {m.s.impression} "
+                     f"やる気 {m.s.motivation} score {hud['score']}: {desc}")
+        if a == sim.REST:
+            await r.poke(*SKIP_AT)
+            await asyncio.sleep(0.6)
+            await r.poke(*SKIP_AT)
+        else:
+            x = hand[inst.index(a)][1]
+            await r.poke(x, CARD_Y)
+            await asyncio.sleep(0.7)
+            await r.poke(x, CARD_Y)
+        sim.apply(m.s, a, m.rng)
+        await asyncio.sleep(1.2)
+    from gk.agent.actions import Failed
+
+    v = await r.scene(timeout=20)
+    rows = [norm(e.text) for e in sorted(v.elements, key=lambda e: e.centre[1])
+            if re.search(r"\d[\d,]*\s*[Pp]t|\d(st|nd|rd|th)|位|合格", norm(e.text))]
+    await r.step("ranking: " + " / ".join(rows)[:300])
+    passed = not v.find("不合格")
+    for _ in range(4):  # 次へ → CLEAR (stars) → 一覧に戻る back to the idol's map
+        if v.find("一覧に戻る") or v.find("CLEAR"):
+            break
+        if b := v.find("次へ", ("button",)):
+            await r.tap(b, "next")
+        else:
+            await r.poke(270, 870)
+        try:
+            v = await r.scene(timeout=15)
+        except Failed:
+            break
+    return f"{'CLEAR' if passed and v.find('CLEAR') else '合格' if passed else '不合格'}: " + " / ".join(rows)[:200]
+
+
+async def road_play(r: Run) -> str:
+    """Play the アイドルへの道 battle on screen to its end."""
+    return await play_battle(r, float(r.args.get("think", "2")))
+
+
+def procedures(make, param):
+    return [make("road-play", "Play アイドルへの道 battle", road_play,
+                 (param("think", "Seconds of search per play", "2", ("0.5", "1", "2", "4")),))]

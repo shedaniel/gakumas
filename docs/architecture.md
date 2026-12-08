@@ -319,6 +319,33 @@ Statuses for a mirror: put パラメータ上昇量減少 in `pct["score_down"]`
 14. 好印象追加発動+N: 好印象's turn-end score happens N more times while it lasts.
 15. `直前に…を使用した状態` is the last card played, whatever the turn; REST does not clear it.
 
+## アイドルへの道 battles
+
+`server/gk/agent/road.py`, the `road-play` action (param `think`: seconds of search per play). Started on a
+battle screen (docs/screens.md, アイドルへの道 → Battle), it reads the battle, mirrors it in the exam engine
+and plays to the end:
+
+1. **Deck and items**: 所持スキルカード in list mode, scrolled with the wheel; each page's names (matched
+   to the P図鑑 catalogue) and section headers are joined where pages overlap. Each card's in-battle
+   text is compared with its P図鑑 text: when they match but for numbers, the card is rebuilt with the
+   battle's numbers (`customised`). The Pアイテム tab gives the item texts (names not in the catalogue
+   are taken by shape).
+2. **Schedule**: the dial's popup: the current turn, the pass rank, the Vo/Da/Vi multipliers, each later
+   turn's parameter, and the events by absolute turn. A turn whose parameter was not read counts as the
+   average multiplier.
+3. **Mirror**: `sim.new_state(start=False)` with those cards and multipliers, `sim.add_stage(events, items,
+   turn types, extra_draw=1 when 応援 is active, now=current turn)`.
+4. **Each play**: the HUD read in one OCR call (`ocr_regions` pastes the regions onto a blank canvas, one
+   row each, so nothing merges): turns left, this turn's type and %, 体力, 元気, our score (our framed
+   column), SKIP, and the hand labels (a box with two names run together is split by known names). On a new
+   turn, the mirror runs `end_turn` (its random draws are put back) and takes the status list. The hand is
+   synced by name from the deck (or the discard after a reshuffle), `search.evaluate` ranks the plays,
+   and the card is tapped twice at its label's x (y 740) or SKIP is. A 決定 confirm is accepted.
+5. **End**: the ranking (≥3 「…Pt」 rows), 不合格, or CLEAR; the result is the ranking, then 次へ to CLEAR.
+
+Popups close with the round × found by its shape (`find_round_x`: a white disc with dark diagonals).
+Offline tests: `server/tests/agent/test_road.py`.
+
 ## Streaming
 
 ffmpeg `x11grab` feeds the VAAPI encoder (`h264_vaapi` High, `hevc_vaapi` or `vp9_vaapi`; no B-frames, GOP = 4 s).
