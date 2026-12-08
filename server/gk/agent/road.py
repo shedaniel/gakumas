@@ -1138,6 +1138,42 @@ async def form_deck(r: Run, offset: int = 0) -> None:
     raise Failed("the memory picker did not close")
 
 
+def map_stages(v: View) -> dict[int, El]:
+    """The stage nodes' numbers on the map (right of the idol panel): number → its element."""
+    out = {}
+    for e in v.elements:
+        t = norm(e.text)
+        if re.fullmatch(r"\d{1,2}", t) and e.centre[0] > 0.3 and t != "50":  # 50: the reward icons' counts
+            out[int(t)] = e
+    return out
+
+
+async def select_stage(r: Run, n: int) -> View:
+    """On the map, tap stage `n`'s node (scrolling to it) so its 挑戦する shows; the selected node reads STAGE n."""
+    from gk.agent.actions import Failed
+
+    v = await r.scene()
+    for _ in range(12):
+        nodes = map_stages(v)
+        if n in nodes:
+            x, y = nodes[n].centre
+            await r.tap(nodes[n], f"stage {n} on the map", (x, y + 0.02))
+            await asyncio.sleep(1.2)
+            v = await r.scene()
+            big = [k for k, e in map_stages(v).items() if (b := v.find("挑戦する", ("button",)))
+                   and 0 < b.centre[1] - e.centre[1] < 0.3]
+            if n in big:
+                return v
+            continue
+        if not nodes:
+            await asyncio.sleep(1)
+        else:  # later stages are higher up the map
+            await r.wheel(400, 480, -4 if n > max(nodes) else 4)
+            await asyncio.sleep(0.8)
+        v = await r.scene()
+    raise Failed(f"stage {n} not found on the map")
+
+
 def retry_dialog(v: View) -> bool:
     return bool(v.find("再挑戦確認") or v.find("同じ編成で再挑戦"))
 
@@ -1162,11 +1198,16 @@ async def road_clear(r: Run) -> str:
     done: list[str] = []
     tries: dict[int, int] = {}
     stage = None
+    pick = int(r.args["stage"]) if r.args.get("stage") else None  # a cleared stage to play again first
     for _ in range(200):
         v = await open_idol(r, idol)
         if on_map(v):
             await asyncio.sleep(1.0)  # the map scrolls to the current stage first; a tap during it is lost
-            await r.tap(v.find("挑戦する", ("button",)), "the current stage")
+            if pick:
+                v = await select_stage(r, pick)
+                await r.tap(v.find("挑戦する", ("button",)), f"stage {pick}")
+            else:
+                await r.tap(v.find("挑戦する", ("button",)), "the current stage")
             try:
                 v = await r.scene(lambda v: on_setup(v) or in_battle(v) or bool(v.find("SKIP")), "the stage setup",
                                   timeout=20)
@@ -1209,6 +1250,7 @@ async def road_clear(r: Run) -> str:
         v = await r.scene(timeout=20)
         if rank is not None and rank <= want:
             done.append(f"{stage}: {rank}位 in {tries[stage]}")
+            pick = None  # then on from the current stage
             if stage and stage >= upto:
                 if b := v.find("一覧に戻る", ("button",)):
                     await r.tap(b, "back to the map")
@@ -1257,5 +1299,6 @@ def procedures(make, param):
             make("road-clear", "Clear アイドルへの道 stages", road_clear,
                  (param("idol", "Idol (as on the list)", "氷渡香名江"),
                   param("upto", "Last stage", "10"),
+                  param("stage", "Replay this stage first (blank: the current one)", ""),
                   param("rank", "Required rank", "1", ("1", "2", "3")),
                   param("think", "Seconds of search per play", "2", ("1", "2", "4"))))]

@@ -670,6 +670,17 @@ and plays to the end:
    own ExtraTurn did not already, and its turn end runs.
 5. **End**: the ranking (≥3 「…Pt」 rows), 不合格, or CLEAR; the result is the ranking, then 次へ to CLEAR.
 
+**`road-clear`** (params `idol`, `upto`, `rank`, `think`, `stage`) clears an idol's stages in order: home →
+コンテスト tab → アイドルへの道 → the idol (matched loosely: OCR reads 氷 as 永) → the map, 挑戦する on the current
+stage (or, with `stage`, that stage's node first: `select_stage` taps the node's number and scrolls the map until it
+shows; the selected node reads STAGE n above its 挑戦する; after it reaches `rank` the run goes on from the current
+stage) → the setup (memories picked by ステージ総合力 when empty, changed every second miss) → `play_battle`. Below
+`rank` it retries through 再挑戦 and the 「再挑戦確認」 dialog (編成して on every second miss, else 同じ編成で), up to
+8 tries; stops after `upto`. A run cut off mid-battle (game exit) resumes through 「アイドルへの道再開」 → 再開する.
+A stage's 3 stars on the map are its best rank (3 = 1st). Errors inside a battle resume from whatever is on screen,
+up to 6 times. Note a 3rd place is a pass (most stages need 3位以上) and unlocks the next stage, so a restarted run
+goes on from there; use `stage` to go back.
+
 Popups close with the round × found by its shape (`find_round_x`: a white disc with dark diagonals).
 Offline tests: `server/tests/agent/test_road.py`.
 
