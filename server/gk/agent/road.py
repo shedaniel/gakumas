@@ -1764,6 +1764,14 @@ async def road_clear(r: Run) -> str:
                 continue  # still the map: tap again
         if on_setup(v):
             stage = await setup_stage(r) or stage
+            if pick and stage and stage != pick:  # another stage's setup (the current one): back to the map for pick
+                b = v.find("back", ("icon",))
+                await (r.tap(b, "back to the map") if b else r.poke(226, 912))
+                try:
+                    await r.scene(on_map, "the map", timeout=20)
+                except Failed:
+                    pass  # open_idol copes with whatever shows
+                continue
             if stage and stage > upto:
                 break
             n = tries.get(stage, 0)
