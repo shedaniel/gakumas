@@ -906,8 +906,6 @@ async def pick_choice(r: Run, v: View) -> None:
     k = choice_tile(pre, action, key) if kind and kind != "hold_pick" else 0
     if k is None:
         # TODO(live): unconfirmed which button answers none. 決定 does nothing with no card picked, so キャンセル
-        # is taken for none (the use is spent when the page opens either way). If the popup stays, take the
-        # search's best card instead and redo the mirror's play with it.
         if b := v.find("キャンセル", ("button",)) or v.find("キャンセル"):
             await r.tap(b, "choose none (キャンセル)")
         await asyncio.sleep(1.0)
@@ -1298,8 +1296,8 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         m.s.forced, m.s.chosen = forced, ()
         sim.apply(m.s, a, m.rng)
         m.s.forced = ()
-        r.road_pre = (check[0].copy(), a)  # pick_choice answers the popup from these (the hand at the popup)
-        r.road_choices = list(m.s.chosen)  # the popups this play opens, answered in order by pick_choice
+        r.road_pre = (check[0].copy(), a)
+        r.road_choices = list(m.s.chosen)
         r.road_taken = tuple(m.s.chosen)
         await feed.emit(feed.played, m.s, a, check[0])  # the view follows the play at once
         trace(r, {"t": time.time(), "turn": m.s.turn, "turns_left": hud["turns_left"], "type": hud["type"],

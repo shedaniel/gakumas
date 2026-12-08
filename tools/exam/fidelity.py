@@ -359,7 +359,7 @@ def replay(path: Path, stages: Path, rep: Report, reference: bool = False) -> No
         # deltas are only compared from a value the screen showed
         base = dict(score=s.score if row["hud"].get("score") is not None else None, hp=s.stamina, genki=s.genki)
         before = s.copy()
-        s.forced = tuple(None if c == "なし" else c for _, c in row.get("choices") or ())  # the popup's answers
+        s.forced = tuple(None if c == "なし" else c for _, c in row.get("choices") or ())
         sim.apply(s, act, m.rng)
         s.forced = ()
         if nxt is None:

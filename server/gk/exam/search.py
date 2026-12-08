@@ -454,8 +454,8 @@ class Stats(dict):
     value: dict             # action → the objective's value, what `best` ranks by
     variants: dict          # (action, forced option keys) → (mean, rollouts): each answer to its choice points
     vsamples: dict          # (action, forced option keys) → its rollouts' final scores
-    choices: dict           # action → the forced option keys of its best answer (set by evaluate; {} if none)
-    choice_values: dict     # (action, forced option keys) → the objective's value (set by evaluate)
+    choices: dict
+    choice_values: dict
 
     def __init__(self, *a, samples: dict | None = None, traces: dict | None = None, **kw):
         super().__init__(*a, **kw)
@@ -716,7 +716,7 @@ def _merge(parts: list[dict[int, tuple]], target: float | None) -> dict[int, tup
     traces = [getattr(p, "traces", {}) for p in parts]
     st = Stats(out, samples={a: [v for sm in samples for v in sm.get(a, ())] for a in out},
                traces={a: [v for tr in traces for v in tr.get(a, ())] for a in out})
-    for p in parts:   # each answer to a play's choice points pooled on its own (`_score` picks per action)
+    for p in parts:
         for k, (m, n) in getattr(p, "variants", {}).items():
             m0, n0 = st.variants.get(k, (0.0, 0))
             st.variants[k] = ((m0 * n0 + m * n) / (n0 + n) if n0 + n else m, n0 + n)

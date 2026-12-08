@@ -156,8 +156,8 @@ def new_state(deck: list[Card], turns: list[float], stamina: int, rng: random.Ra
     s.meta_half = 0       # 支度 becomes 披露 once this many turns have ended
     s.unfresh = False     # in the turn-start phase: statuses gained now tick at this turn's end
     s.whim = {}
-    s.forced = ()         # choice points: option keys to take, in order (search / the road agent); then uniform
-    s.chosen = ()         # choice points met: (kind, option keys, key taken), oldest first
+    s.forced = ()
+    s.chosen = ()
     for i, c in enumerate(deck):   # 成長 effects watch from the start
         for e in c.effects:
             if isinstance(e, Growth):
@@ -474,8 +474,7 @@ def _zone(s: State, z: Zone, rng: random.Random, owner: int | None) -> None:
                     s.trouble -= 1
                     return
     elif op in ("hold_pick", "hold_hand"):
-        # 選択し、保留に移動: a choice among the source's cards, n times. Always a card while there is one
-        # (ASSUMPTION: the parser keeps no 「まで」, and only 本領発揮's 「2枚まで」 has it)
+        # ASSUMPTION: no none option, the parser keeps no 「まで」 (only 本領発揮's 「2枚まで」 has it)
         src = s.hand if op == "hold_hand" else (s.deck if z.src == "deck" else None)
         for _ in range(z.n):
             pool = src if src is not None else s.deck + s.discard
@@ -522,12 +521,7 @@ def _zone(s: State, z: Zone, rng: random.Random, owner: int | None) -> None:
         _skip(s, "Zone:" + op)
 
 
-# ───────────────────────────── choice points ─────────────────────────────
-# Every effect where the player picks (「…を選択し…」) asks `choose`. The engine has no policy of its own: an
-# option in `s.forced` is taken (search and the road agent decide them), otherwise one is drawn uniformly
-# (inside rollouts: no heuristic for a choice the rollouts cannot judge). Each choice point is logged in
-# `s.chosen`. Options are keyed by `option_key` (card name and mods; None is "choose none"), so a forced
-# option means the same card in any world.
+# ───────────────────────────── choice points (docs/architecture.md, Choice points) ─────────────────────────────
 
 def option_key(s: State, i: int | None):
     return None if i is None else (s.cards[i].name, s.mods[i])
@@ -555,7 +549,7 @@ def choose(s: State, rng: random.Random, kind: str, opts: list) -> int | None:
         want, s.forced = s.forced[0], s.forced[1:]
         if want in keys:
             k = keys.index(want)
-        elif isinstance(want, str):   # a card name (the emulator's API): its first option
+        elif isinstance(want, str):
             k = next((j for j, x in enumerate(keys) if x and x[0] == want), None)
     if k is None:
         k = rng.randrange(len(opts)) if len(opts) > 1 else 0

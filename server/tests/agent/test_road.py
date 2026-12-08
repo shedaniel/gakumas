@@ -266,12 +266,12 @@ def test_choice_tile_maps_an_option_to_the_popup_tile():
     a, b = mk("a", ["パラメータ+1"]), mk("b", ["パラメータ+2"])
     s, _ = state((a, b, a, b))
     s.hand = [1, 0, 3]   # the hud's order; playing 0 leaves tiles [1, 3]
-    assert choice_tile(s, 0, sim.option_key(s, 3)) == 0   # the first b (inst 1) has the same key
+    assert choice_tile(s, 0, sim.option_key(s, 3)) == 0
     s.mods[3] = (5, 0, 0, 0)
     assert choice_tile(s, 0, sim.option_key(s, 3)) == 1
-    assert choice_tile(s, 0, None) is None   # none: キャンセル
+    assert choice_tile(s, 0, None) is None
     assert choice_tile(s, 0, ("missing", (0, 0, 0, 0))) == 0
-    assert choice_tile(None, None, ("b", (0, 0, 0, 0))) == 0   # nothing known (a resume): the first tile
+    assert choice_tile(None, None, ("b", (0, 0, 0, 0))) == 0
 
 
 def test_customised_rejects_glued_digits():
