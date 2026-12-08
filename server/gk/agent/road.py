@@ -334,6 +334,23 @@ async def read_statuses(r: Run) -> dict[str, dict] | None:
     return parse_statuses(pages)
 
 
+def sequence_heads(heads: list[tuple[float, int | None]]) -> list[tuple[float, int]]:
+    """The 「kターン後」 headers of one schedule page, top to bottom, with k filled in where OCR lost or
+    misread it. Every later turn has a row, so the rows count up by one; a lone 「1」 is often dropped."""
+    ks = [k for _, k in heads]
+    for _ in range(2):  # a gap two rows wide fills from both ends
+        for i, k in enumerate(ks):
+            prev = ks[i - 1] if i > 0 else None
+            nxt = ks[i + 1] if i + 1 < len(ks) else None
+            if prev is not None and nxt is not None and nxt - prev == 2:
+                ks[i] = prev + 1  # both neighbours agree, even over a misread digit
+            elif k is None and prev is not None:
+                ks[i] = prev + 1
+            elif k is None and nxt is not None and nxt > 1:
+                ks[i] = nxt - 1
+    return [(y, k) for (y, _), k in zip(heads, ks) if k is not None]
+
+
 def parse_schedule(pages: list[list[dict]]) -> dict:
     """{"current": turn number now, "pass_rank": N, "pct": {vo, da, vi}, "later": {k: type}, "events": {k: text}}
     from the turn schedule popup, k being 「kターン後」."""
@@ -350,8 +367,8 @@ def parse_schedule(pages: list[list[dict]]) -> dict:
                 out["current"] = int(m.group(1))
             if m := re.search(r"(\d+)位以上で合格", t):
                 out["pass_rank"] = int(m.group(1))
-        heads = [(e["box"][1], int(m.group(1))) for e in rows
-                 for m in [re.match(r"(\d+)\s*タ.?ン後", norm(e["text"]))] if m and e["box"][0] < 120]
+        heads = sequence_heads([(e["box"][1], int(m.group(1)) if m.group(1) else None) for e in rows
+                                for m in [re.match(r"(\d*)\s*タ.?ン後", norm(e["text"]))] if m and e["box"][0] < 120])
         for i, (y, k) in enumerate(heads):
             typ = next((TYPES[n] for e in rows if abs(e["box"][1] - y) < 25 and e["box"][0] > 140
                         for n in TYPES if n in norm(e["text"]).replace("ピ", "ビ").replace("ヒ", "ビ")), None)

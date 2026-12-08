@@ -58,6 +58,9 @@ A free practice mode: no stamina or items. Contest tab → アイドルへの道
    - **Schedule** (`bev*`): 「現在Nターン目」, 「3位以上で合格」, the three multipliers, then each later turn
      as 「Nターン後」 with its parameter and any 応援/トラブル event and its condition (「好印象が60以上の
      場合、好印象2倍」, 「スコアが6900未満の場合、不調4ターン」). Scrolls; closes with the round ×.
+     Every later turn has a row, in order. OCR often drops the lone 「1」 of 「1ターン後」 (which once left
+     turn 2's type unknown, saved as `?`), so `sequence_heads` numbers a header with a lost or misread digit
+     from its neighbours.
    - **Status list** (`buffs`): every status by name with its value — 好印象 shows its stacks as
      「33ターン」 and says it scores its stacks at turn end and drops by 1 at turn start;
      パラメータ上昇量減少 「20% | 1ターン」; 発動予約 (an item's pending part); 応援 (a permanent extra draw).

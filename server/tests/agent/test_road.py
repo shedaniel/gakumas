@@ -50,6 +50,14 @@ def test_parse_schedule_orders_event_text_by_line():
     assert s["events"][9] == "スコアが6900未満の場合、不調4ターン"
 
 
+def test_parse_schedule_infers_a_lost_turn_number():
+    page = [el("ターン後", 48, 240), el("ボーカル", 190, 240),
+            el("2ターン後", 48, 395), el("ビジュアル", 190, 395),
+            el("8ターン後", 48, 550), el("ダンス", 190, 550),  # misread 「3」
+            el("4ターン後", 48, 705), el("ボーカル", 190, 705)]
+    assert road.parse_schedule([page])["later"] == {1: "vo", 2: "vi", 3: "da", 4: "vo"}
+
+
 def test_parse_items_with_a_name_not_in_the_catalogue():
     page = [el("すべてを超えた先へ", 147, 100, 200, 28), el("試験・ステージ開始時、", 147, 130, 200),
             el("スコア上昇量減少20%(4ターン)", 210, 160, 260),
