@@ -66,3 +66,17 @@ def test_parse_items_with_a_name_not_in_the_catalogue():
     items = road.parse_items([page], ["すべてを超えた先へ"])
     assert items["すべてを超えた先へ"] == "試験・ステージ開始時、スコア上昇量減少20%(4ターン)"
     assert items["初星ライト(オレンジ)"] == "メンタルスキルカード使用時、直前に好印象+4"
+
+
+def test_parse_schedule_keeps_the_whole_event_and_drops_the_type_word():
+    """A row at the foot of one page is cut off; the next page (scrolled) shows it whole."""
+    top = [el("1ターン後", 48, 240), el("ボーカル", 190, 240),
+           el("ボーカルボーカル集中が17以上の場合、除外にあるスキル", 125, 285, 300)]
+    whole = [el("1ターン後", 48, 100), el("ボーカル", 190, 100),
+             el("ボーカル集中が17以上の場合、除外にあるスキル", 125, 145, 300),
+             el("カードを山札の一番下に移動", 125, 170, 200),
+             el("2ターン後", 48, 255), el("ビジュアル", 190, 255),
+             el("ビジュアルターンなら、固定元気+2", 125, 300, 300)]
+    ev = road.parse_schedule([top, whole])["events"]
+    assert ev[1] == "集中が17以上の場合、除外にあるスキルカードを山札の一番下に移動"
+    assert ev[2] == "ビジュアルターンなら、固定元気+2"

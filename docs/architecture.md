@@ -264,6 +264,8 @@ Effect types: `Score` (value, times, 集中/好調/熱意 multipliers, % of 累�
 
 Conditions also read `スコアがN以上/以下/未満`, `直前にアクティブ/メンタルスキルカードを使用した状態` (`last_type`: the type of the card played before the one now being played; it carries over turns), `ボーカル/ダンス/ビジュアルターン(なら)` (`turn_type`), `Nターン目開始時` (`turn_eq`). Statuses added: `score_down` (パラメータ/スコア上昇量減少 N%), `bad` (不調 N ターン), `anxiety` (不安 N ターン), `slump` (スランプ), `whim` (気まぐれ), `metamorphosis` (メタモルフォーゼ(支度) value 1 / (披露) value 2); `<cond>状態でない場合、` reads as `非<cond>状態`; `固定体力消費N` is a `Consume` of 体力.
 
+**Stage event text.** Events are read off the schedule popup by OCR, so they go through `normalise` like card text, at compile time (a stage saved with older noise compiles cleanly once `compile_rules.py --stages` or `ensure_compiled` runs it again). The noise it removes: the 集中 icon read as a backtick (`` `集中+10``), a turn-type word or letter glued in front of a resource (「ボーカルボーカル集中が…」, 「ビジアル集中が…」, `G消費体力減少`, `M集中`), a trailing 三/二/一 after ターン, simplified glyphs (减→減, 调→調, 状能→状態), `Nタン` / `(Nタ-)` for ターン, 「スキカー用数」 for スキルカード使用数. Event-only wording: 弱気N (`timid`), 手札減少N(Nターン) (`hand_down`), 気まぐれ/スランプ Nターン, 元気増加無効 Nターン, 消費体力削減N (`cost_cut`), 消費体力減少 Nターン (`half_cost`), `<status>状態の場合 / でない場合` (`buff` / `active` / `inactive`), 「直前に<メンタル|アクティブ>スキルカードを使用していた場合」 (`last_type`), 「体力がN%以上の場合」 (`stamina_pct`), 「集中2倍」 (`MulRes`), 「スキルカード使用数追加+1」 (`ExtraPlay`), 「除外にあるスキルカードを山札の一番下に移動」 (`Zone unremove`), 「スコア+N(M回)」 (= パラメータ+N(M回)). On the 氷渡香名江 stages 4–12 (49 events) this took the unknown events from 28 to 5; the 5 left are cut off or garbled on screen and stay `Unknown` (listed in each stage's `rules.partial`): 「…除外にあるスキル」 (stage 10 T12, cut), 「…消費体力減少三」 (7 T12, no turns), 「…スコア」 (8 T12, cut), 「好调状能了合スランプ」 (12 T17), 「以咚勺级了二」 (7 T14). `tests/exam/test_stage.py::test_kanae_stage_events_compile` holds them all.
+
 `parse_stage_text(text or lines)` reads a P item's whole description or a stage event. `試験・ステージ開始時、…` (also `試験開始時`, and P図鑑's `レッスン開始時`) becomes `StageStart`, each `Nターン後、…` part inside it counted from turn 1 (not nested); an event-led text (`[<cond>なら、]<event>、[<cond>の場合、]…`, no 以降 needed) becomes a permanent `Trigger`; anything else parses as card text. `(試験・ステージ内N回)` / `(レッスン内N回)` / `(プロデュース中N回)` set the trigger's limit and `(開始Nターンの間有効)` its `until` (last active turn from the stage start). `【ダンスレッスン・ダンスターンのみ】` reads as `ダンスターンなら、`, and `<card name>使用時/後、` is an event on that card. The P図鑑 OCR glues `+1` to `6ターン後`; the parser splits them. On the 2026-12-08 catalogue 305 of 522 P items parse fully; most of the rest are produce-only (獲得時, おでかけ) or OCR damage.
 
 Coverage on the 2026-12-08 catalogue (912 cards, 2,585 lines): 98.4% of lines, 97.6% of cards fully parsed; センス 99.3%, ロジック 97.7%, アノマリー 95.3%, フリー 100%. What is left is mostly text the scrape cut or scrambled (`アクティブスキルカードのパラ`, `成長：直接効果で強気になった`), not grammar.
@@ -332,7 +334,7 @@ Rules modelled. The score, cost and status rules follow the replay-calibrated op
 - 指針 (アノマリー): 強気 / 温存 at levels 1-2 (the same 指針 again steps up), 全力, のんびり. Leaving 温存 gives 熱意 +5 and a play (level 2: 熱意 +8, 固定元気 +5, a play); leaving のんびり gives 固定元気 +5, a play and 熱意 +10 (not when going to 全力). 全力 holds until the next turn start; のんびり cannot go to 温存.
 - Statuses parsed but not simulated: 気まぐれ (`whim`, 「手札の消費体力がランダムに変化」, range unknown).
 
-Not modelled yet (counted in `state.skipped`): 再演 (`Replay`), `Unknown` lines, Zone ops gen_named / play_held / play_random_hand, 低下状態回復, triggers on "N回増加時" and "Nターンごとに", P drinks, 気まぐれ, 手札減少.
+Not modelled yet (counted in `state.skipped`): 再演 (`Replay`), `Unknown` lines, Zone ops gen_named / play_held / play_random_hand, 低下状態回復, triggers on "N回増加時" and "Nターンごとに", P drinks, 気まぐれ.
 
 ### Stages: events, P items, 応援
 
@@ -393,6 +395,8 @@ Still guesses:
 17. 不調, 不安, スランプ, 気まぐれ, パラメータ上昇量減少, 消費体力増加 and 元気増加無効 are 低下状態 that 低下状態無効 blocks (`DEBUFFS` in `sim.py`). 気まぐれ (「手札の消費体力がランダムに変化」) is parsed but not simulated.
 18. 好印象追加発動+N: 好印象's turn-end score happens N more times while it lasts.
 19. `直前に…を使用した状態` is the last card played, whatever the turn; REST does not clear it.
+20. Stage-event statuses, from the wikiwiki 強化/低下状態一覧 (gakumas-tools has none of them): 弱気N takes N off every 元気 gain after やる気 is added, and does not tick down; 手札減少N draws N fewer cards at turn start for its turns; スランプ: no score at all; 元気増加無効 does not block 固定元気. 気まぐれ (「手札の消費体力がランダムに変化」) is not simulated: no source gives the range, and the traces do not record hand costs.
+21. 「除外にあるスキルカードを山札の一番下に移動」 moves one removed card, the most valuable, to the bottom of the deck (how many cards move and which one the game picks are unknown). 「集中2倍」 doubles the 集中 held now (a direct `MulRes`, not a 増加量 buff).
 
 ## Exam emulator
 
@@ -463,7 +467,9 @@ and plays to the end:
    battle's numbers (`customised`). The Pアイテム tab gives the item texts (names not in the catalogue
    are taken by shape).
 2. **Schedule**: the dial's popup: the current turn, the pass rank, the Vo/Da/Vi multipliers, each later
-   turn's parameter, and the events by absolute turn. The stage is saved as the three type multipliers
+   turn's parameter, and the events by absolute turn. The popup scrolls a few rows at a time and a row
+   at a page's foot is cut off, so an event keeps its longest reading over the pages; a turn-type word
+   the event icon reads as (「ボーカルボーカル集中が…」) is dropped (`event_text`), but not 「ビジュアルターンなら」. The stage is saved as the three type multipliers
    and each turn's type; a turn whose parameter was not read is `?` (the average multiplier), and a type
    the schedule missed takes the HUD's % on a turn of that type.
 3. **Mirror**: the stage config is compiled (`compile_stage`: events, items and customised cards as rules) and

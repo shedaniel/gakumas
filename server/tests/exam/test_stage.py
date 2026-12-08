@@ -276,3 +276,49 @@ def test_timid_hand_down_and_buff_condition():
     s, rng = state([mk("a", ["消費体力減少状態の場合、パラメータ+10"])])
     apply(s, 0, rng)
     assert s.score == 0
+
+
+# The events of 氷渡香名江 stages 4–12 that compiled to unknown text before the stage-event normaliser,
+# as the road agent saved them. Each legible one must compile in full.
+KANAE_EVENTS = [
+    "ボーカルボーカル集中が17以上の場合、除外にあるスキルカードを山札の一番下に移動",
+    "集中が17以上の場合、除外にあるスキルカドを山札の一番下に移動",
+    "体力が20%以上の場合、絶好調9タン三",
+    "集中が3以上の場合、`集中+10",
+    "`集中が20以上の場合、スコア+5(3回)",
+    "好調状態でない場合、気まぐれ1ターン三",
+    "ビジアル集中が25以上の場合、スコア+5(4回)",
+    "好調状態でない場合、気まぐれ1ターン",
+    "集中が4以上の場合、`集中+10",
+    "集中が19以下の場合、スランプ1ターン三",
+    "集中が2以下の場合、弱気2",
+    "消費体力減少状態の場合、消費体力减少5ターン",
+    "`集中が8以下の場合、元気増加無効3ターン",
+    "`集中が2以下の場合、不調5ターン",
+    "G消費体力減少状態の場合、消費体力减少4ターン",
+    "消費体力減少状態の場合、`集中+7",
+    "消費体力減少状態の場合、`集中2倍",
+    "集中が2以下の場合、手札减少1(3タ-)",
+    "スキカー用数追加+1",
+    "直前にMメンタルスキルカードを使用していた場合、好調5ターン",
+    "直前にァクティブスキルカードを使用していた場合、体力回復15",
+    "`集中が3以上の場合、消費体力削減1",
+    "集中が13以上の場合、`集中2倍",
+]
+# cut off or garbled on screen: these stay unknown (and are listed in the stage's `partial`)
+KANAE_UNREADABLE = [
+    "ボーカル集中が17以上の場合、除外にあるスキル", "集中が12以上の場合、消費体力減少三", "集中が30以上の場合、スコア",
+    "好调状能了合スランプ", "以咚勺级了二",
+]
+
+
+def test_kanae_stage_events_compile():
+    from gk.exam.compiler import compile_text
+    for text in KANAE_EVENTS:
+        rules, shown, status = compile_text(text)
+        assert status == "ok" and "?" not in shown, (text, shown)
+    for text in KANAE_UNREADABLE:
+        assert compile_text(text)[2] == "partial", text
+    assert parse_stage_text("集中が17以上の場合、除外にあるスキルカドを山札の一番下に移動")[0].then[0].op == "unremove"
+    assert parse_stage_text("スキカー用数追加+1") == [ExtraPlay(1)]
+    assert parse_stage_text("`集中が20以上の場合、スコア+5(3回)")[0].then == tuple(parse_line("パラメータ+5(3回)"))

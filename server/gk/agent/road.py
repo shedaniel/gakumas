@@ -380,10 +380,21 @@ def parse_schedule(pages: list[list[dict]]) -> dict:
             nxt = heads[i + 1][0] if i + 1 < len(heads) else y + 160
             body = sorted((e for e in rows if y + 25 < e["box"][1] < nxt - 10 and e["box"][0] > 100),
                           key=lambda e: (round(e["box"][1] / 16), e["box"][0]))
-            text = "".join(norm(e["text"]) for e in body)
-            if len(re.findall(r"[ぁ-んァ-ヶ一-龯]", text)) >= 4 and k not in out["events"]:
+            text = event_text("".join(norm(e["text"]) for e in body))
+            # a row at a page's foot is cut off; the next page shows it whole, so keep the longest reading
+            if _legible(text) >= max(4, _legible(out["events"].get(k, "")) + 1):
                 out["events"][k] = text
     return out
+
+
+def _legible(text: str) -> int:
+    return len(re.findall(r"[ぁ-んァ-ヶ一-龯]", text))
+
+
+def event_text(text: str) -> str:
+    """A schedule event's text without the turn-type word its icon reads as (「ボーカルボーカル集中が…」,
+    「ビジアル集中が…」); a real 「ビジュアルターンなら」 keeps it."""
+    return re.sub(r"^(?:ボーカル|ダンス|ビジュ?ア?ル)+(?!ターン)", "", text)
 
 
 async def read_schedule(r: Run, turns_left: int) -> dict:
