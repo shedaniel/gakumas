@@ -109,8 +109,6 @@ class MediaClient:
     def offer(self, data: bytes, kind: int, flags: int) -> None:
         key = bool(flags & FLAG_KEY)
         if kind == KIND_OPUS:
-            # Audio packets stand alone and are tiny: send them unless the link is already behind,
-            # where late sound is worse than a gap. They never touch the video's keyframe state.
             if self.lag() > self.LAG_DROP:
                 return
             self.q.put_nowait(data)

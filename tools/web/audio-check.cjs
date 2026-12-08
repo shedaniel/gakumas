@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-// Plays the console's game sound in headless Chromium and reports what reaches the speaker.
-// Usage: node tools/web/audio-check.cjs [url] [seconds]   (default http://127.0.0.1:7000/#/live, 8 s)
-// Clicks the stage's Sound button (a real click, so the AudioContext may start), then counts the
-// decoded chunks the page schedules, their loudness, and how far ahead of the playhead they start.
-// It never clicks the game picture. Needs Playwright and /usr/bin/chromium (CHROMIUM overrides).
 const path = require("node:path");
 const { execSync } = require("node:child_process");
 
