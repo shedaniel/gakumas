@@ -307,8 +307,10 @@ class Run:
         close = next((b for b in buttons if like(b.text, "閉じる")), None)
         if not close and not any(like(b.text, "キャンセル") for b in buttons):
             close = next((b for b in buttons if norm(b.text).upper() == "OK"), None)
+        if not close:  # a confirm left open (リセット確認…): backing out with キャンセル changes nothing
+            close = next((b for b in buttons if like(b.text, "キャンセル") or like(b.text, "いいえ")), None)
         if not close:
-            raise Failed(f"dialog 「{d.text}」 has no 閉じる or OK")
+            raise Failed(f"dialog 「{d.text}」 has no 閉じる, OK or キャンセル")
         await self.tap(close, f"close 「{d.text}」")
         return True
 
