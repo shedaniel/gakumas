@@ -335,6 +335,8 @@ def normalise(line: str) -> str:
     s = re.sub(r"^((?:集中|好調|好印象|やる気|元気|絶好調)がない)場合、", r"\1の場合、", s)  # the condition parser wants 「…の場合、」  # an icon read as ` inside a word (使`用数)
     s = re.sub(r"(?<=\+\d)×[一-龯]$|(?<=\d)×[一-龯]$", "", s)
     s = re.sub(r"(?<=\+\d)[三二一]?[A-Za-z]?$", "", s)
+    s = re.sub(r"(?<=上昇|増加|回復|生成|移動)[三二一]$", "", s)  # …and after a closing verb (スコア上昇三)
+    s = re.sub(r"(ターン(?:開始|終了)[時後])(?=[^、,）)])", r"\1、", s)  # a lost 、 after ターン終了時
     s = re.sub(r"(?<=\+\d)[^\d%)）回枚倍]$|(?<=\+\d\d)[^\d%)）回枚倍]$", "", s)  # one icon glyph after +N (+1国)
     s = re.sub(r"(?<=\d%)[^)）(（\d]$", "", s)  # …and after N% (増加80%国)
     s = re.sub(r"\(A\)(?=アクティブ)|\(M\)(?=メンタル)|@|＠", "", s)  # icons read as (A), (M), @ (not a rarity like (R))

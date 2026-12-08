@@ -450,3 +450,9 @@ def test_icon_glyph_junk():
     assert compile_text("好印象が6以下の場合、(A)アクティブスキルカード使用不可(5ターン)")[2] == "ok"
     assert compile_text("好印象が24以上の場合、@スキルカード使用数追加+1国")[1] == "if impression>=24: plays +1"
     assert compile_text("好印象が43以上の場合、←スコア上昇量増加80%国")[2] == "ok"
+
+
+def test_lost_comma_after_turn_end():
+    from gk.exam.compiler import compile_text
+    assert compile_text("好印象が41以上の場合、以降、夕ン終了時好印象の200%分スコア上昇三")[1] == \
+        "if impression>=41: whenever turn end: score 200% of impression"
