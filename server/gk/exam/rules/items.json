@@ -5922,9 +5922,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "use", "then": [{"do": "gain", "res": "impression", "amount": 2}, {"do": "buff", "kind": "boost_impression", "value": 25}], "filter": "name:ターン内にスキルカードを2回", "limit": 1}
+   {"do": "trigger", "event": "every_use", "then": [{"do": "gain", "res": "impression", "amount": 2}, {"do": "buff", "kind": "boost_impression", "value": 25}], "filter": "turn", "n": 2, "limit": 1}
   ],
-  "rule_text": "whenever card use [name:ターン内にスキルカードを2回] (max 1): [gain impression +2; buff boost_impression 25]",
+  "rule_text": "whenever every 2 card uses in a turn (max 1): [gain impression +2; buff boost_impression 25]",
   "source_text": ["ターン内にスキルカードを2回使用時、", "好印象+2", "好印象強化+25%", "(レッスン内1回)"],
   "status": "ok",
   "icon": "icons/item/0493.png"
