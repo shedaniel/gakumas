@@ -956,6 +956,7 @@ async def wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty:
     """The HUD once the battle waits for a play (SKIP showing, hand read); None when the battle is over."""
     end = time.time() + timeout
     last, hud = None, None
+    loose: list[dict] = []  # reads that agree with the previous one on every card both saw
     while time.time() < end:
         hud = await read_hud(r, names)
         if hud["skip"] and not hud["hand"] and await empty_hand(r):
@@ -972,6 +973,15 @@ async def wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty:
             sig = (hud["turns_left"], tuple((n, round(x / 12)) for n, x in hud["hand"]), hud["hp"])
             if sig == last:  # the same twice in a row: settled
                 return hud
+            # A crowded hand (5 overlapping cards) can read a different subset each time, so the same
+            # read never comes twice: settled too when the cards both reads saw sit still, three times running
+            if last and last[0] == sig[0] and last[2] == sig[2] and set(dict(last[1])) & set(dict(sig[1])) and all(
+                    dict(last[1])[n] == x for n, x in sig[1] if n in dict(last[1])):
+                loose.append(hud)
+                if len(loose) >= 3:
+                    return max(loose, key=lambda h: len(h["hand"]))
+            else:
+                loose = []
             last = sig
             await asyncio.sleep(0.3)
             continue
