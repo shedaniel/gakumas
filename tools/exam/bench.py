@@ -46,6 +46,7 @@ def load_stages(data: Path, pattern: str) -> dict[str, dict]:
 
 
 TARGETS: dict[str, float] = {}   # --targets: stage key → score
+CHOICE_BUDGET = 0.0
 
 
 def target_of(key: str, config: dict) -> float | None:
@@ -62,6 +63,7 @@ def play(job: tuple, trace: bool = False) -> dict:
     k = 0
     while not s.done:
         acts = sim.legal_actions(s)
+        forced = ()
         if len(acts) == 1:
             a = acts[0]
         else:
@@ -73,6 +75,11 @@ def play(job: tuple, trace: bool = False) -> dict:
             stats = search.evaluate(view, budget, random.Random(f"{solver}:{seed}:{k}"), solver=name,
                                     workers=workers, target=goal, objective=objective or None)
             a = search.best(stats)
+            forced = stats.choices.get(a, ())
+            if CHOICE_BUDGET and forced:
+                rows = search.evaluate_choices(view, a, CHOICE_BUDGET, random.Random(f"{solver}:{seed}:{k}:c"),
+                                               workers=workers, target=goal, objective=objective or None)
+                forced = rows[0][0] if rows else forced
             times.append(time.perf_counter() - t0)
             preds.append(((s.max_turns - s.turn + 1) / s.max_turns, stats[a][0]))
             if trace:
@@ -80,7 +87,9 @@ def play(job: tuple, trace: bool = False) -> dict:
             if a not in acts and not (a in s.hand and sim.playable(s, a)):
                 raise RuntimeError(f"{solver} chose illegal {a} at {s.summary()}")
             k += 1
+        s.forced = forced
         sim.step(s, a, rng)
+        s.forced = ()
     return {"stage": key, "seed": seed, "solver": solver, "score": s.score, "target": target_of(key, config),
             "decisions": len(times),
             "think": sum(times), "think_max": max(times, default=0.0), "preds": preds}
@@ -228,6 +237,9 @@ def main() -> None:
     ap.add_argument("--out", type=Path)
     ap.add_argument("--targets", type=Path, help='JSON {stage key: score} for "@target" and P≥T')
     ap.add_argument("--trace", action="store_true", help="play one game per stage and solver, printing every decision")
+    ap.add_argument("--choice-budget", type=float, default=0.0,
+                    help="seconds per answer to race a play's choice points before playing it (the road agent's "
+                         "decide_choice); 0: the play search's own best answer")
     ap.add_argument("--report", type=Path, nargs="+", help="print the tables of saved --out files (merged) and exit")
     a = ap.parse_args()
     if a.report:
@@ -236,6 +248,8 @@ def main() -> None:
         return
     from gk.config import CONFIG
     data = a.data or CONFIG.data
+    global CHOICE_BUDGET
+    CHOICE_BUDGET = a.choice_budget
     if a.targets:
         TARGETS.update(json.loads(a.targets.read_text()))
     stages = load_stages(data, a.stages)
