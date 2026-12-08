@@ -1221,7 +1221,11 @@ async def confirm_retry(r: Run, v: View, reform: bool) -> View:
     if c := v.find(choice):
         await r.tap(c, choice)
         await asyncio.sleep(0.6)
-    await r.tap(v.find("OK", ("button",)) or v.find("OK"), "confirm the retry")
+    v = await r.scene()
+    if ok := v.find("OK", ("button",)) or v.find("OK"):
+        await r.tap(ok, "confirm the retry")
+    else:
+        await r.poke(375, 870)  # OK, bottom right of the 「再挑戦確認」 sheet
     return await r.scene(lambda v: in_battle(v) or on_setup(v), "the retry", timeout=40)
 
 
