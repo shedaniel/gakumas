@@ -804,6 +804,7 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
     fresh = True
     played = False  # a card already played this turn: only then can the hand really be empty
     fresh_status = True  # `st` was read this turn (for the trace)
+    misses = 0  # rounds of taps in a row that did not land
     while True:
         hud = await wait_ready(r, names, timeout=60, allow_empty=played)
         if hud is None:
@@ -865,8 +866,24 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
                     await asyncio.sleep(0.7)  # the next retry plays it)
                     await r.poke(x, CARD_Y)
             if await landed(r, names, sig):
+                ok = True
                 break
             await r.step(f"the play did not land; again ({attempt + 1})", "warn")
+        else:
+            ok = False
+        if not ok:  # the mirror must not play what the game did not: keep the frame, re-read, then give up
+            misses += 1
+            shot = r.service.cfg.data / "logs" / f"road-noland-{int(time.time())}.png"
+            cv2.imwrite(str(shot), await r.frame())
+            await r.step(f"{'SKIP' if a == sim.REST else m.s.cards[a].name} never landed (hand read "
+                         f"{[(n, round(x)) for n, x in hand]}); frame {shot.name}", "warn")
+            if misses < 2:
+                continue
+            await r.poke(*SKIP_AT)  # this card will not play: end the turn instead
+            await asyncio.sleep(0.6)
+            await r.poke(*SKIP_AT)
+            a = sim.REST
+        misses = 0
         before = trace_state(m.s)
         sim.apply(m.s, a, m.rng)
         trace(r, {"t": time.time(), "turn": m.s.turn, "turns_left": hud["turns_left"], "type": hud["type"],

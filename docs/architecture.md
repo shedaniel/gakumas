@@ -523,7 +523,10 @@ and plays to the end:
    column), SKIP, and the hand labels (a box with two names run together is split by known names). On a new
    turn, the mirror runs `end_turn` (its random draws are put back) and takes the status list. The hand is
    synced by name from the deck (or the discard after a reshuffle), `search.evaluate` ranks the plays,
-   and the card is tapped twice at its label's x (y 740) or SKIP is. A 決定 confirm is accepted. The HUD's
+   and the card is tapped twice at its label's x (y 740) or SKIP is. A 決定 confirm is accepted. A play counts as
+   landed when the hand or turn changes, or SKIP goes, within ~4 s (`landed`); after three tries that did not, the
+   mirror does not apply it: the frame is kept as `data/logs/road-noland-<ts>.png`, the hand is re-read and tried
+   again, and a second such round ends the turn with SKIP instead. The HUD's
    type fills in a `?` turn, and its % replaces that type's multiplier only when within ±20% of the known one
    (`stage.plausible`: OCR turns 670% into 1670%; the game never changes it mid-battle); either change is
    put into the mirror (`stage.restage`) and saved to the stage file.
