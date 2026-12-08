@@ -3,7 +3,7 @@
 Text messages are JSON envelopes: {"topic", "seq", "ts", "payload"}.
 Binary messages are media: a 14-byte little-endian header, then the payload.
   u8 kind (1 = JPEG frame, 2 = H.264 access unit in Annex B, 3 = VP9 frame as IVF carries it,
-          4 = HEVC access unit in Annex B),
+          4 = HEVC access unit in Annex B, 5 = one Opus packet, 48 kHz stereo, 20 ms; width and height 0),
   u8 flags (bit0 keyframe, bit1 snapshot: a low-rate JPEG for /api/frame.jpg, never sent to browsers),
   u16 width, u16 height, f64 capture time (unix seconds)
 """
@@ -22,6 +22,7 @@ KIND_JPEG = 1
 KIND_H264 = 2
 KIND_VP9 = 3
 KIND_HEVC = 4
+KIND_OPUS = 5
 FLAG_KEY = 1
 FLAG_SNAPSHOT = 2
 

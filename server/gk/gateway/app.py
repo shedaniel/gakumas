@@ -27,7 +27,8 @@ from gk.config import CONFIG
 from gk.exam import gbench, live
 from gk.exam import stage as exam
 from gk.exam.compiler import ensure_compiled
-from gk.proto import BUS_STREAM, FLAG_KEY, KIND_JPEG, MEDIA_HEADER, SNAPSHOT_STREAM, envelope, unpack_media_header
+from gk.proto import (BUS_STREAM, FLAG_KEY, KIND_JPEG, KIND_OPUS, MEDIA_HEADER, SNAPSHOT_STREAM, envelope,
+                      unpack_media_header)
 
 log = logging.getLogger("gk.gateway")
 
@@ -46,6 +47,7 @@ def _clear(q: asyncio.Queue) -> None:
 class MediaClient:
     """One browser's media socket. JPEG: latest frame wins. Video: frames depend on each other,
     so a congested client skips ahead to the next keyframe instead of dropping single frames.
+    Audio (Opus) packets ride the same socket and are dropped while the link is behind.
 
     Congestion is judged from the browser's acks ({"ack": <frame ts>} per frame), because a
     proxy in between (tailscale serve) accepts data at loopback speed and hides a slow link.
@@ -106,6 +108,13 @@ class MediaClient:
 
     def offer(self, data: bytes, kind: int, flags: int) -> None:
         key = bool(flags & FLAG_KEY)
+        if kind == KIND_OPUS:
+            # Audio packets stand alone and are tiny: send them unless the link is already behind,
+            # where late sound is worse than a gap. They never touch the video's keyframe state.
+            if self.lag() > self.LAG_DROP:
+                return
+            self.q.put_nowait(data)
+            return
         if kind != self.kind:
             self.kind = kind
             _clear(self.q)

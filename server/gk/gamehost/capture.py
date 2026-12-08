@@ -8,6 +8,9 @@ Two outputs run side by side:
   HEVC are rewritten to Annex B for the browsers;
 - a low-rate JPEG snapshot for /api/frame.jpg and scripts.
 
+Each stream with audio on also runs its own Opus encoder of the game's sound (see audio.py), so a
+viewer turning audio on or off never restarts its video.
+
 Wine runs without a window manager, so the game's top-level window is a direct child of the
 root. When no game window is mapped the whole screen is captured at half size.
 """
@@ -22,7 +25,8 @@ from Xlib import X, display as xdisplay
 from Xlib.error import XError
 
 from gk.config import Config
-from gk.proto import FLAG_KEY, FLAG_SNAPSHOT, KIND_H264, KIND_HEVC, KIND_JPEG, KIND_VP9, SNAPSHOT_STREAM
+from gk.gamehost import audio
+from gk.proto import FLAG_KEY, FLAG_SNAPSHOT, KIND_H264, KIND_HEVC, KIND_JPEG, KIND_OPUS, KIND_VP9, SNAPSHOT_STREAM
 
 log = logging.getLogger(__name__)
 
@@ -238,7 +242,8 @@ def is_vp9_keyframe(frame: bytes) -> bool:
 
 
 async def run_ffmpeg(cmd: list[str], units: Callable[[asyncio.StreamReader], AsyncIterator[Unit]],
-                     emit: Callable[[bytes, bool], Awaitable[None]]) -> None:
+                     emit: Callable[[bytes, bool], Awaitable[None]]) -> str:
+    """Runs one encoder until it exits; returns what it wrote to stderr."""
     proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
     assert proc.stdout and proc.stderr
     try:
@@ -250,6 +255,7 @@ async def run_ffmpeg(cmd: list[str], units: Callable[[asyncio.StreamReader], Asy
         err = (await proc.stderr.read()).decode(errors="replace").strip()
         if err:
             log.warning("ffmpeg: %s", err[-500:])
+        return err
     finally:
         if proc.returncode is None:
             proc.terminate()
@@ -276,9 +282,15 @@ class Stream:
     SMALL_FLOOR = 80  # once the picture is at its smallest
     SHRINK = (1.0, 0.75, 0.5)  # extra scale factors once the bitrate is at the floor
 
-    def __init__(self, sid: int, settings: StreamSettings):
+    AUDIO_RETRY = 5.0  # seconds between attempts while the audio source is missing
+
+    def __init__(self, sid: int, settings: StreamSettings, audio_on: bool = False):
         self.id = sid
         self.settings = settings
+        # Audio has its own encoder, so turning it on or off never restarts the video.
+        self.audio = audio_on
+        self.audio_task: asyncio.Task | None = None
+        self.audio_window: list[tuple[float, int]] = []
         self.bitrate_kbps = min(settings.bitrate_kbps, self.START_KBPS)  # effective, after adaptation
         self.jpeg_quality = settings.jpeg_quality
         self.shrink = 0  # index into SHRINK
@@ -296,6 +308,7 @@ class Stream:
         return replace(self.settings, scale=self.settings.scale * self.SHRINK[self.shrink])
 
     def configure(self, raw: dict) -> None:
+        self.audio = bool(raw.get("audio", self.audio))
         new = StreamSettings.parse(raw, self.settings)
         if new != self.settings:
             self.settings = new
@@ -371,7 +384,10 @@ class Stream:
     def status(self) -> dict:
         now = time.time()
         self._window = [(t, n) for t, n in self._window if now - t < 2.0]
+        self.audio_window = [(t, n) for t, n in self.audio_window if now - t < 2.0]
         return {
+            "audio": self.audio,
+            "audioKbps": round(sum(n for _, n in self.audio_window) * 8 / 2.0 / 1000),
             "settings": self.settings.as_dict(),
             "effective": {"bitrateKbps": self.bitrate_kbps, "jpegQuality": self.jpeg_quality,
                           "scale": self.effective.scale},
@@ -392,19 +408,22 @@ class Capture:
         self.on_change = on_change
         self.region: Region | None = None
         self.streams: dict[int, Stream] = {}
+        self.audio_error: str | None = None
         self._wake = asyncio.Event()
 
     def open(self, sid: int, raw: dict) -> None:
         if sid in self.streams:
             self.streams[sid].configure(raw)
         else:
-            self.streams[sid] = Stream(sid, StreamSettings.parse(raw, StreamSettings()))
+            self.streams[sid] = Stream(sid, StreamSettings.parse(raw, StreamSettings()), bool(raw.get("audio")))
         self._wake.set()
 
     def close(self, sid: int) -> None:
         st = self.streams.pop(sid, None)
         if st and st.task:
             st.task.cancel()
+        if st and st.audio_task:
+            st.audio_task.cancel()
         self._wake.set()
 
     def close_all(self) -> None:
@@ -426,6 +445,7 @@ class Capture:
         r = self.region
         return {
             "region": asdict(r) if r else None,
+            "audio": {"source": self.cfg.audio_source, "error": self.audio_error},
             "streams": {str(sid): st.status() for sid, st in self.streams.items()},
         }
 
@@ -449,6 +469,26 @@ class Capture:
             await run_ffmpeg(cmd(self.cfg, region, s, st.bitrate_kbps), units, emit)
         else:
             await run_ffmpeg(jpeg_cmd(self.cfg, region, s.fps, s.scale, st.jpeg_quality), units, emit)
+
+    async def _audio(self, st: Stream) -> None:
+        """This viewer's Opus encoder, kept running (and retried) while its audio is on."""
+        while True:
+            if not self.cfg.audio_source.startswith("lavfi:"):
+                self.audio_error = await audio.ensure_sink()
+
+            async def emit(packet: bytes, _key: bool) -> None:
+                ts = time.time()
+                st.audio_window.append((ts, len(packet)))
+                self.audio_error = None
+                await self.on_frame(st.id, KIND_OPUS, FLAG_KEY, packet, (0, 0), ts)
+
+            log.info("stream %d: audio from %s", st.id, self.cfg.audio_source)
+            started = time.time()
+            err = await run_ffmpeg(audio.opus_cmd(self.cfg, self.cfg.audio_kbps), audio.ogg_packets, emit)
+            if err:
+                self.audio_error = err[-200:]
+            if time.time() - started < Stream.AUDIO_RETRY:
+                await asyncio.sleep(Stream.AUDIO_RETRY)
 
     async def _snapshots(self, region: Region) -> None:
         size = out_size(region, 1.0)
@@ -485,6 +525,12 @@ class Capture:
                 self.region = region
                 changed = moved
                 for st in self.streams.values():
+                    if st.audio and not st.audio_task:
+                        st.audio_task = asyncio.create_task(self._audio(st))
+                        changed = True
+                    elif not st.audio and st.audio_task:
+                        st.audio_task.cancel()
+                        st.audio_task = None
                     if st.task and (moved or st.restart):
                         st.task.cancel()
                         st.task = None

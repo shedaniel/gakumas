@@ -22,6 +22,8 @@ class Config:
     gateway_port: int = int(os.environ.get("GK_PORT", "7000"))
     fps: int = int(os.environ.get("GK_FPS", "30"))
     jpeg_quality: int = int(os.environ.get("GK_JPEG_Q", "5"))
+    audio_source: str = os.environ.get("GK_AUDIO_SOURCE", "gk-game.monitor")  # pulse source, or lavfi:<graph>
+    audio_kbps: int = int(os.environ.get("GK_AUDIO_KBPS", "64"))
 
     @property
     def display_name(self) -> str:
