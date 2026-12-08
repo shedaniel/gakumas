@@ -234,7 +234,7 @@ def cmd_report(a) -> None:
                 e = results.setdefault(f"{s}/{pid}", {})
                 rt = gbench.geo_ratio([(x[0], x[1]) for x in xs])
                 think_d = statistics.fmean(x[3]["think"] / max(1, x[3]["decisions"]) for x in xs)
-                e[solver] = {"budget": budget, "scores": {str(x[2]): x[0] for x in xs}, "ratio": rt,
+                e[solver if budget == 1 else f"{solver}@{budget:g}"] = {"budget": budget, "scores": {str(x[2]): x[0] for x in xs}, "ratio": rt,
                              "mean": statistics.fmean(x[0] for x in xs), "think": round(think_d, 3)}
                 if solver == "race":
                     e["miss"] = miss_tags(conv[pid], conv[pid]["plan"], rt, think_d)

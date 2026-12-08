@@ -631,6 +631,31 @@ A problem is `ok` when nothing is lost, `approx` when something the game applies
 
 On the road, 142 of 163 problems have a customised card, 129 a stage P item and 102 a stage event our parser reads only in part. Those are the tower's late-stage wordings: 「低下状態がN個以上の場合」, 「スキルカード（SSR）をN回使用するごとに」 / 「除外にあるスキルカード（SR）」 rarity filters, 「手札を1枚まで選択し、山札の一番下に複製」, 「レッスン中に消費した体力のN%分」, 「直接効果で体力が減少した時」, 「…になった回数がN回以下の場合」, 「累計全力値がN以下の場合」, 「すべての低下状態回復」, and 「緊張」 / 「体力回復無効」 in the stage-26 / 23 debuff items. So H.I.F, N.I.A and 初 are not comparable today. アイドルへの道 is, with the caveats per problem.
 
+**Results on アイドルへの道 (2026-12-08).** We played the 142 convertible problems at 1 s a decision, `race` (the default) on slots 0–3 and `ucb` on slot 0, 3 games at a time on this box. The game was running, and another bench held the load near 30 on 12 cores, so a "1 s" decision got well under a core. The first 106 `race` slot-0 games ran at normal CPU weight, the rest at `CPUWeight=idle`. All figures are score ÷ best-known as a geometric mean. hiro's run used 1 s on its own machine.
+
+| Games | `race` | `ucb` | hiro (the same games) |
+|---|---|---|---|
+| hiro's games (slot 0, 140) | 0.284 | 0.230 | 0.555 |
+| clean conversion (`gaps: none`, 11 problems, slot 0) | 0.557 | 0.315 | 0.606 |
+| customised cards only (27) | 0.262 | 0.164 | 0.659 |
+| rules our parser misses only (10) | 0.197 | 0.142 | 0.359 |
+| both (94) | 0.279 | 0.258 | 0.548 |
+| センス / ロジック / アノマリー (slot 0) | 0.271 / 0.187 / 0.569 | 0.198 / 0.151 / 0.537 | 0.497 / 0.603 / 0.571 |
+| stage ≤15 / 16–25 / 26–27 (slot 0) | 0.426 / 0.254 / 0.258 | 0.330 / 0.204 / 0.224 | 0.734 / 0.507 / 0.541 |
+| all 568 `race` games (slots 0–3) | 0.287 | | |
+
+Hiro's 0.555 on these 140 games differs from its published 0.569 only by the 21 problems we cannot convert. `race` beats `ucb` by about 23% overall, the same direction as our own bench. A 4 s budget on the 11 clean problems (slots 0–1, 22 games) gave 0.489, no better than 1 s. The same game (same deck shuffle and turn types) varied 2–4× between runs (有村麻央 tower-20 slot 0: 1,088,476 at 1 s, 292,309 at 4 s), so per-problem figures are noisy, and the budget is not what limits us.
+
+Where we fall short, in order of how much it costs:
+
+1. **Conversion: customised cards** (121 of 142 problems). The DB has no customisation text, so 届いて!+, ゆめみごこち+, イメトレ+, きらきら紙吹雪+ and the like play plain. Every 藤田ことね, 姫崎莉波, 倉本千奈 and 花海佑芽 (ロジック/やる気) deck relies on a customised 元気→score finisher. That is most of ロジック's 0.19 against hiro's 0.60 (藤田ことね tower-11: 0.10 against 0.91). It is a gap in what we feed the engine, not in the engine or the solver. The road agent reads customs off the screen (`custom`).
+2. **Engine: stage text our parser misses** (129 stage items and 102 events, listed above), mostly stages 16–27. Some gaps take away the counter to a debuff. 有村麻央 tower-16: 「直接効果で体力が減少した時、消費体力減少2ターン」 is unknown, so the T1 気まぐれ runs every turn (0.04 against 0.56). Others drop a debuff and flatter us (the stage-23 and stage-26 items).
+3. **Engine rule: what counts as a 直接効果.** Our `gain` triggers fire on any gain, from a P item, a stage event or another trigger too. hiro's engine runs result triggers only when `IsEnchantTriggerActive`: not for P item effects, not for stage gimmicks, and not for non-timer enchants (`exam.py` `EffectContext`, `difftrig.py`). 月村手毬 tower-19: its T1 「直接効果で集中が増加後、スランプ2ターン」 also fires on the T3 event's turn-end 集中+2 and on an item's 集中+1, so we sit in スランプ (0.03 against 0.79). 76 of the 142 problems have a 「直接効果で…増加」 trigger in a card, an item or an event, and the gap cuts both ways.
+4. **Solver** (the clean problems, which are all 有村麻央, センス/好調). Over slots 0–3, stages 8–20 give 0.72 / 0.81 / 0.20 / 0.59 / 0.52 / 0.72 / 0.61 / 0.50 / 0.21 / 0.41 / 0.15. hiro's slot 0 gives 0.88 / 0.90 / 0.56 / 0.65 / 0.62 / 0.77 / 0.72 / 0.55 / 0.47 / 0.59 / 0.26. That is close at 11–15 and behind at 8, 10 and 18–20. Slots 1–3 ran at idle CPU weight and score lower than slot 0 (0.43 against 0.56 on these problems), so the budget under load matters somewhat. The predicted final at turn 1 is about half the played one, so the rollouts undervalue a 好調/絶好調 engine. The weights were fitted on 氷渡香名江's 集中 deck, and ロジック and アノマリー use the untuned default. アノマリー still matches hiro (0.57 against 0.57), so the default weights are not the whole story.
+5. **Hidden information.** The best-known run sees the deck order. Even with everything right, a non-omniscient solver stays below 1: hiro, at 0.55–0.61, is the practical reference.
+
+Per-problem notes are in `server/gk/exam/gbench_notes.json` and appear in the console as `ProblemRow.note`. We did not run H.I.F, N.I.A or 初: every problem there leaves out drinks, support cards and (in H.I.F) lesson-start effects, so a ratio would measure the conversion, not the solver.
+
 **Tool** (`tools/exam/gbench.py`, docs/setup.md §7). `fetch` caches each set as `$GK_DATA/gbench/<set>.json`: `{set, title, server, fetched, problems: [{id, name, family, core, scene, meta, loadout}], best_known: {run, rules, step_seconds, finished, episodes: {id: {slot: [score, types]}}}, hiro: {…the same…}}`. The routes are dropped. `convert` prints the counts and the reasons (`--list`: every `no`). `run` plays each convertible problem per slot and solver with `bench.play` (the solver sees a reshuffled copy of the pile, `--budget` s a decision, one process per game, `--jobs` games at once). It appends each game to `$GK_DATA/gbench/runs/<set>-<solver>-<budget>.jsonl` as `{set, id, slot, solver, budget, score, decisions, think, think_max, wall, status, at}` (or `error`), and a rerun skips the games already there. `report` prints, per solver, the ratio over all games and on the games hiro also played, next to hiro's, broken down by plan, conversion status, stage band, mechanic and `gaps` (custom / rules / both / none), with the worst problems. It also writes `$GK_DATA/gbench/results.json` for the console. Hand-written per-problem miss notes are `server/gk/exam/gbench_notes.json` (`"<set>/<id>": text`, in git).
 
 **Console routes** (gateway; evaluation only). A set that is not cached is fetched once, on the first request that needs it: 4 requests to gakumas.wiki, at most one fetch at a time, User-Agent `gk-exam-bench/1`, nothing about this box. `tools/exam/gbench.py fetch` refreshes it.
@@ -657,7 +682,8 @@ ProblemRow = {id: "AS-…", name: "yz-20261020-amao-3-000-tower-8", stage: "towe
               deck: [our card name] | null, items: [our P item name, or "<master name> (stage)"] | null,
               best_known: {mean, slot0, slots},                     // over its 32 slots
               hiro: {slot0, ratio} | null,
-              results: {"race": {budget, scores: {"<slot>": score}, ratio, mean, think}, "ucb": {…}},  // {} before a run
+              results: {"race": {budget, scores: {"<slot>": score}, ratio, mean, think}, "ucb": {…},
+                        "race@4": {…}},                       // key: solver at 1 s, "<solver>@<budget>" otherwise; {} before a run
               miss: [str],                                          // "conversion: …", "engine: …", "solver: …" tags
               note: str | null}                                     // hand-written analysis (gbench_notes.json)
 config.gbench = {set, id, name, slot, item_names, status, reasons, best_known: score of this slot | null}
