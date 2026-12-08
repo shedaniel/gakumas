@@ -1425,8 +1425,19 @@ def map_stages(v: View) -> dict[int, El]:
 def selected_stage(v: View) -> int | None:
     """The stage whose 挑戦する shows on the map (its number sits just above the button)."""
     b = v.find("挑戦する", ("button",))
-    near = [k for k, e in map_stages(v).items() if b and 0 < b.centre[1] - e.centre[1] < 0.3]
-    return near[0] if len(near) == 1 else None
+    nodes = map_stages(v)
+    near = [k for k, e in nodes.items() if b and 0 < b.centre[1] - e.centre[1] < 0.3]
+    if len(near) == 1:
+        return near[0]
+    # The selected node's big white number can go unread (seen on stage 24): its STAGE label still shows,
+    # and the neighbours above (next stage) and below (previous) give the number.
+    lab = next((e for e in v.elements if norm(e.text).upper() == "STAGE" and b and 0 < b.centre[1] - e.centre[1] < 0.3), None)
+    if lab and not near:
+        above = [k for k, e in nodes.items() if e.centre[1] < lab.centre[1]]
+        below = [k for k, e in nodes.items() if e.centre[1] > b.centre[1]]
+        if above and below and min(above) - max(below) == 2:
+            return max(below) + 1
+    return None
 
 
 async def select_stage(r: Run, n: int) -> View:
@@ -1437,6 +1448,8 @@ async def select_stage(r: Run, n: int) -> View:
     tries = 0
     for _ in range(12):
         nodes = map_stages(v)
+        if selected_stage(v) == n:
+            return v
         if n in nodes:
             x, y = nodes[n].centre
             # the node's star row below its number (the number itself can sit under a P ranking badge)

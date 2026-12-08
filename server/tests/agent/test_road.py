@@ -233,3 +233,11 @@ def test_parse_piles_drops_an_empty_piles_copy_of_the_tail_above():
     got = road.parse_piles([page1, page2], names)
     assert got["山札"] == ["手拍子+", "私がスター", "イメトレ", "リズミカル"]
     assert got["除外"] == []
+
+
+def test_selected_stage_with_unread_number():
+    from gk.agent.road import selected_stage
+    from gk.agent.scene import El, View
+    els = [El("text", (0.5, 0.32, 0.09, 0.04), "25"), El("text", (0.6, 0.51, 0.1, 0.02), "STAGE"),
+           El("button", (0.48, 0.74, 0.35, 0.06), "挑戦する"), El("text", (0.51, 0.85, 0.1, 0.04), "23")]
+    assert selected_stage(View(els, 0)) == 24
