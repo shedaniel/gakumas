@@ -1,22 +1,24 @@
-import { Crown, FastForward, Flag, Hand, Heart, Layers, ScrollText, Sparkles, SkipForward, Undo2, Zap } from "lucide-react";
+import { CircleAlert, FastForward, Flag, Hand, Layers, Package, ScrollText, Sparkles, SkipForward, Undo2, Wand2 } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Empty, Panel } from "@/components/common";
-import { CardIcon, MultFields, TYPE_BG, TYPE_LABEL, TYPE_TEXT, unparsed } from "@/components/ExamSetup";
+import { CardPreview, HandList, ItemList, StatusStrip, StatusTags, fmt } from "@/components/ExamBoard";
+import { CardIcon, MultFields, TYPE_BG, TYPE_LABEL, TYPE_TEXT } from "@/components/ExamSetup";
+import { RuleBody, RuleCard, WithSource } from "@/components/RuleView";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { Toggle } from "@/components/ui/toggle";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { TURN_TYPES, turnType, type Action, type ExamCard, type ExamView, type HandCard, type Ranking, type Scalar, type StagePatch } from "@/lib/exam";
+import { TURN_TYPES, turnType, type Action, type ExamView, type Ranking, type StagePatch } from "@/lib/exam";
+import { loadRuleDb, type RuleDb } from "@/lib/rules";
 import { cn } from "@/lib/utils";
 
 export const BUDGETS = ["0.5", "1", "2", "4"] as const;
 export type Budget = (typeof BUDGETS)[number];
-
-const fmt = (n: number) => Math.round(n).toLocaleString();
 
 /**
  * Turn chips: type colour and multiplier, current one raised, events flagged. A chip opens a type
@@ -47,18 +49,18 @@ function TurnTrack({ view, busy, onStage }: { view: ExamView; busy: boolean; onS
                 aria-label={`Turn ${n} ${TYPE_LABEL[ty]} ×${+t.mult.toFixed(2)}`}
                 disabled={busy}
                 className={cn(
-                  "relative flex h-11 min-w-11 flex-1 flex-col items-center justify-center rounded-md text-white tabular-nums transition-[opacity,filter] duration-150 ease-out hover:brightness-110 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-default motion-reduce:transition-none",
-                  TYPE_BG[ty],
-                  past && "opacity-35 hover:opacity-60",
-                  now && "ring-2 ring-foreground ring-offset-2 ring-offset-background focus-visible:ring-foreground",
-                  open === i && "brightness-110",
+                  "relative flex h-10 min-w-12 flex-1 flex-col items-center justify-center gap-0.5 rounded-[5px] border bg-background tabular-nums transition-colors duration-150 ease-out hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none disabled:cursor-default motion-reduce:transition-none",
+                  past && "text-muted-foreground opacity-55",
+                  now && "border-primary bg-primary text-primary-foreground hover:bg-primary/90",
+                  open === i && !now && "bg-accent",
                 )}
               >
-                <span className="text-[10px] leading-none opacity-85">
-                  {n}·{TYPE_LABEL[ty]}
+                <span className={cn("flex items-center gap-1 text-[10px] leading-none", now ? "text-primary-foreground/85" : "text-muted-foreground")}>
+                  <span aria-hidden className={cn("size-[7px] rounded-full", TYPE_BG[ty], now && "ring-1 ring-primary-foreground/70")} />
+                  {n}
                 </span>
-                <span className="text-[13px] leading-tight font-semibold">×{+t.mult.toFixed(2)}</span>
-                {ev && <Flag className="absolute -top-1 -right-1 size-3.5 rounded-full bg-background p-[2px] text-foreground" />}
+                <span className="text-xs leading-none font-medium">×{+t.mult.toFixed(2)}</span>
+                {ev && <Flag className={cn("absolute top-1 right-1 size-2.5", now ? "text-primary-foreground" : "text-muted-foreground")} />}
               </button>
             </PopoverTrigger>
           );
@@ -96,108 +98,6 @@ function TurnTrack({ view, busy, onStage }: { view: ExamView; busy: boolean; onS
   );
 }
 
-function Stat({ icon, label, children }: { icon: ReactNode; label: string; children: ReactNode }) {
-  return (
-    <div className="flex items-center gap-1.5 text-[13px] tabular-nums" aria-label={label}>
-      <span className="text-muted-foreground [&_svg]:size-3.5">{icon}</span>
-      {children}
-    </div>
-  );
-}
-
-/** Non-score preview entries worth showing on a card: nonzero, labelled in the game's words where known. */
-const PREVIEW_LABEL = new Map([
-  ["stamina", "体力"],
-  ["genki", "元気"],
-  ["score", "スコア"],
-  ["focus", "集中"],
-  ["good", "好調"],
-  ["perfect", "絶好調"],
-  ["motivation", "やる気"],
-  ["impression", "好印象"],
-  ["fullpower", "全力値"],
-  ["enthusiasm", "熱意"],
-]);
-function previewChips(preview: HandCard["preview"]) {
-  const flat: [string, Scalar][] = [];
-  for (const [k, v] of Object.entries(preview)) {
-    if (v instanceof Object) flat.push(...Object.entries(v));
-    else flat.push([k, v]);
-  }
-  return flat
-    .filter(([k, v]) => k !== "score_gain" && v !== 0 && v !== null && v !== false && v !== "")
-    .map(([k, v]) => {
-      const label = PREVIEW_LABEL.get(k) ?? k;
-      if (v === true) return label;
-      return Number.isFinite(Number(v)) ? `${label} ${Number(v) > 0 ? "+" : ""}${v}` : `${label} ${v}`;
-    });
-}
-
-function HandTile({
-  card,
-  cat,
-  rank,
-  busy,
-  onPlay,
-}: {
-  card: HandCard;
-  cat?: ExamCard;
-  rank: number | null;
-  busy: boolean;
-  onPlay: () => void;
-}) {
-  const gain = card.preview.score_gain;
-  const chips = previewChips(card.preview);
-  return (
-    <HoverCard openDelay={350} closeDelay={50}>
-      <HoverCardTrigger asChild>
-        <button
-          onClick={onPlay}
-          disabled={!card.playable || busy}
-          aria-label={`Play ${card.name}`}
-          className={cn(
-            "group/card relative flex w-32 shrink-0 flex-col items-center gap-1 rounded-lg border bg-card p-2 text-center transition-[background-color,transform,box-shadow] duration-150 ease-out hover:-translate-y-0.5 hover:bg-accent/60 hover:shadow-md focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-40 motion-reduce:transition-none motion-reduce:hover:translate-y-0",
-            rank === 0 && "border-primary bg-primary-soft ring-2 ring-primary",
-          )}
-        >
-          {rank !== null && (
-            <span
-              className={cn(
-                "absolute -top-2 -left-2 flex size-5 items-center justify-center rounded-full text-[11px] font-semibold tabular-nums shadow-sm",
-                rank === 0 ? "bg-primary text-primary-foreground" : "bg-secondary text-muted-foreground ring-1 ring-border",
-              )}
-            >
-              {rank === 0 ? <Crown className="size-3" /> : rank + 1}
-            </span>
-          )}
-          <span className="absolute top-1.5 right-1.5 rounded bg-secondary px-1 text-[11px] tabular-nums">{card.cost}</span>
-          <CardIcon src={card.icon ?? cat?.icon} name={card.name} className="size-14" />
-          <span className="line-clamp-2 min-h-[2lh] text-[11px] leading-tight wrap-anywhere">{card.name}</span>
-          <span className="text-base leading-none font-semibold tabular-nums">
-            {gain == null || gain === "" ? "—" : `+${Number.isFinite(Number(gain)) ? fmt(Number(gain)) : gain}`}
-          </span>
-          <span className="flex min-h-4 flex-wrap justify-center gap-x-1.5 text-[10px] text-muted-foreground tabular-nums">
-            {chips.map((c) => (
-              <span key={c}>{c}</span>
-            ))}
-          </span>
-        </button>
-      </HoverCardTrigger>
-      <HoverCardContent side="top" className="w-72 p-3">
-        <div className="mb-1.5 flex items-center gap-2 text-[13px] font-semibold">
-          {card.name}
-          {unparsed(cat) && <span className="text-xs font-normal text-warning">unparsed</span>}
-        </div>
-        <ul className="flex flex-col gap-1 text-xs">
-          {(card.effects.length ? card.effects : (cat?.effects ?? [])).map((x, i) => (
-            <li key={i}>{x}</li>
-          ))}
-        </ul>
-      </HoverCardContent>
-    </HoverCard>
-  );
-}
-
 function SetHandDialog({ view, onSet, busy }: { view: ExamView; onSet: (names: string[]) => void; busy: boolean }) {
   const [open, setOpen] = useState(false);
   const [picked, setPicked] = useState<string[]>([]);
@@ -218,8 +118,8 @@ function SetHandDialog({ view, onSet, busy }: { view: ExamView; onSet: (names: s
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
-        <Button size="sm" variant="outline" disabled={busy || view.done}>
-          <Hand data-icon="inline-start" /> Set hand…
+        <Button size="sm" variant="ghost" className="h-7 gap-1 px-2 text-[13px]" disabled={busy || view.done}>
+          <Hand /> <span className="max-sm:sr-only">手札指定…</span>
         </Button>
       </DialogTrigger>
       <DialogContent className="sm:max-w-lg">
@@ -275,14 +175,33 @@ function SetHandDialog({ view, onSet, busy }: { view: ExamView; onSet: (names: s
   );
 }
 
+/** A key hint inside a button. */
+function Kbd({ children }: { children: string }) {
+  return <kbd className="ml-0.5 hidden font-sans text-[11px] text-muted-foreground sm:inline">{children}</kbd>;
+}
+
+function ToolButton({ tip, children, ...props }: { tip: string; children: ReactNode } & React.ComponentProps<typeof Button>) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button size="sm" variant="ghost" className="h-7 gap-1 px-2 text-[13px]" {...props}>
+          {children}
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent>{tip}</TooltipContent>
+    </Tooltip>
+  );
+}
+
 export function ExamBattle({
   view,
-  cards,
   ranking,
   busy,
   thinking,
   budget,
   onBudget,
+  auto,
+  onAuto,
   onPlay,
   onUndo,
   onSetHand,
@@ -291,12 +210,13 @@ export function ExamBattle({
   onStage,
 }: {
   view: ExamView;
-  cards: Map<string, ExamCard>;
   ranking: Ranking | null;
   busy: boolean;
   thinking: boolean;
   budget: Budget;
   onBudget: (b: Budget) => void;
+  auto: boolean;
+  onAuto: (on: boolean) => void;
   onPlay: (a: Action) => void;
   onUndo: () => void;
   onSetHand: (names: string[]) => void;
@@ -304,131 +224,53 @@ export function ExamBattle({
   onAutoplay: () => void;
   onStage: (p: StagePatch) => void;
 }) {
-  const rankOf = (a: Action) => {
-    const i = ranking?.ranked.findIndex((r) => r.action === a) ?? -1;
-    return i < 0 ? null : i;
-  };
-  const skipRank = rankOf("skip");
-  const staminaPct = view.max_stamina ? Math.max(0, Math.min(100, (view.stamina / view.max_stamina) * 100)) : 0;
-  const statuses = Object.entries(view.statuses).filter(([, v]) => v !== 0 && v !== null && v !== false);
-  const cur = turnType(view.current_type);
+  const best = ranking?.ranked[0]?.mean ?? null;
+  const [picked, setPicked] = useState<number | "skip" | null>(null);
+  // The selection follows the solver's pick until the user picks a row; a new hand clears it.
+  const top = ranking?.ranked[0]?.action;
+  const selected = picked ?? (top === "skip" ? "skip" : typeof top === "number" ? top : (view.hand[0]?.inst ?? null));
+  const handKey = view.hand.map((c) => c.inst).join(",") + `|${view.turn}|${view.log.length}`;
+  useEffect(() => setPicked(null), [handKey]);
+  const card = view.hand.find((c) => c.inst === selected);
 
-  // Digits play the nth card, S skips, Z undoes. Ignored while typing.
+  // Digits play the nth card, S skips, Z undoes, B asks for the best play, ↑↓ move the selection and
+  // Enter plays it. Ignored while typing.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLElement && e.target.closest("input, textarea, [role=dialog]")) return;
       if (e.metaKey || e.ctrlKey || e.altKey || busy) return;
+      const keys: (number | "skip")[] = [...view.hand.map((c) => c.inst), "skip"];
       const n = Number(e.key);
       if (n >= 1 && n <= view.hand.length && view.hand[n - 1].playable) onPlay(view.hand[n - 1].inst);
       else if (e.key === "s" && !view.done) onPlay("skip");
       else if (e.key === "z" && view.can_undo) onUndo();
+      else if (e.key === "b" && !view.done) onRecommend();
+      else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && selected !== null) {
+        e.preventDefault();
+        const i = keys.indexOf(selected);
+        setPicked(keys[Math.max(0, Math.min(keys.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)))]);
+      } else if (e.key === "Enter" && selected !== null && !view.done) {
+        const c = view.hand.find((x) => x.inst === selected);
+        if (selected === "skip" || c?.playable) onPlay(selected);
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [view, busy, onPlay, onUndo]);
+  }, [view, busy, selected, onPlay, onUndo, onRecommend]);
 
   return (
-    <div className="flex flex-col gap-4 p-4">
-      <TurnTrack view={view} busy={busy} onStage={onStage} />
-
-      <div className="flex flex-wrap items-end gap-x-6 gap-y-2">
-        <div className="flex flex-col">
-          <span className="text-xs text-muted-foreground">
-            Turn {view.turn}/{view.max_turns}
-            {!view.done && <span className={cn("ml-1.5 font-semibold", TYPE_TEXT[cur])}>{TYPE_LABEL[cur]}</span>}
-          </span>
-          <span className="text-3xl leading-none font-semibold tabular-nums">{fmt(view.score)}</span>
-        </div>
-        <div className="flex min-w-40 flex-1 flex-col gap-1">
-          <Stat icon={<Heart />} label="体力">
-            <span>
-              {view.stamina}
-              <span className="text-muted-foreground">/{view.max_stamina}</span>
-            </span>
-            <span className="h-1.5 flex-1 overflow-hidden rounded-full bg-secondary">
-              <span
-                className={cn("block h-full rounded-full", staminaPct < 25 ? "bg-destructive" : "bg-success")}
-                style={{ width: `${staminaPct}%` }}
-              />
-            </span>
-          </Stat>
-          <div className="flex gap-4">
-            <Stat icon={<Zap />} label="元気">
-              元気 {view.genki}
-            </Stat>
-            <Stat icon={<Layers />} label="Plays left">
-              {view.plays_left}
-            </Stat>
-          </div>
-        </div>
-        <div className="flex flex-col items-end text-xs text-muted-foreground tabular-nums">
-          <span>Pass {view.pass_rank}</span>
-          {ranking?.ranked[0] && ranking.ranked[0].rollouts > 0 && (
-            <span>
-              Predicted <span className="text-sm font-semibold text-foreground">{fmt(ranking.ranked[0].mean)}</span>
-            </span>
-          )}
-        </div>
-      </div>
-
-      {statuses.length > 0 && (
-        <div className="flex flex-wrap gap-1">
-          {statuses.map(([k, v]) => (
-            <span key={k} className="rounded-full bg-secondary px-2 py-0.5 text-xs tabular-nums">
-              {PREVIEW_LABEL.get(k) ?? k} <span className="font-semibold">{v === true ? "" : String(v)}</span>
-            </span>
-          ))}
-        </div>
-      )}
-
-      {view.unparsed.length > 0 && (
-        <HoverCard openDelay={200}>
-          <HoverCardTrigger asChild>
-            <span className="w-fit cursor-default rounded-md bg-destructive-soft px-2 py-0.5 text-xs text-destructive">
-              {view.unparsed.length} unparsed
-            </span>
-          </HoverCardTrigger>
-          <HoverCardContent className="w-80 p-3">
-            <ul className="flex flex-col gap-1 text-xs">
-              {view.unparsed.map((l, i) => (
-                <li key={i}>{l}</li>
-              ))}
-            </ul>
-          </HoverCardContent>
-        </HoverCard>
-      )}
-
-      {view.done ? (
-        <div className="flex items-center gap-2 rounded-lg border bg-secondary px-3 py-2 text-[13px]">
-          <Flag className="size-4 text-muted-foreground" /> Final {fmt(view.score)}
-        </div>
-      ) : (
-        <div className="flex flex-wrap gap-3 pt-2">
-          {view.hand.length ? (
-            view.hand.map((c) => (
-              <HandTile key={c.inst} card={c} cat={cards.get(c.name)} rank={rankOf(c.inst)} busy={busy} onPlay={() => onPlay(c.inst)} />
-            ))
-          ) : (
-            <Empty icon={Hand}>Empty hand</Empty>
-          )}
-        </div>
-      )}
-
-      <div className="flex flex-wrap items-center gap-2">
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={() => onPlay("skip")}
-          disabled={busy || view.done}
-          className={cn(skipRank === 0 && "border-primary text-primary ring-2 ring-primary")}
-        >
-          <SkipForward data-icon="inline-start" /> SKIP
-        </Button>
-        <Button size="sm" variant="ghost" onClick={onUndo} disabled={busy || !view.can_undo}>
-          <Undo2 data-icon="inline-start" /> Undo
-        </Button>
+    <div className="flex flex-col">
+      <div className="sticky top-0 z-10 flex h-9 items-center gap-0.5 border-b bg-background/95 px-2 backdrop-blur">
+        <ToolButton tip="スキップ (S)" onClick={() => onPlay("skip")} disabled={busy || view.done}>
+          <SkipForward /> <span className="max-sm:sr-only">スキップ</span>
+          <Kbd>S</Kbd>
+        </ToolButton>
+        <ToolButton tip="戻す (Z)" onClick={onUndo} disabled={busy || !view.can_undo}>
+          <Undo2 /> <span className="max-sm:sr-only">戻す</span>
+          <Kbd>Z</Kbd>
+        </ToolButton>
         <SetHandDialog view={view} onSet={onSetHand} busy={busy} />
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex items-center gap-1">
           <ToggleGroup
             type="single"
             variant="outline"
@@ -437,72 +279,133 @@ export function ExamBattle({
             aria-label="Search budget"
             value={budget}
             onValueChange={(v) => v && onBudget(v as Budget)}
+            className="max-sm:hidden"
           >
             {BUDGETS.map((b) => (
-              <ToggleGroupItem key={b} value={b} className="h-7 px-2 text-xs tabular-nums data-[state=on]:bg-accent data-[state=on]:font-semibold">
+              <ToggleGroupItem key={b} value={b} className="h-6 px-1.5 text-[11px] tabular-nums data-[state=on]:bg-accent data-[state=on]:font-semibold">
                 {b}s
               </ToggleGroupItem>
             ))}
           </ToggleGroup>
-          <Button size="sm" onClick={onRecommend} disabled={busy || view.done}>
-            <Sparkles data-icon="inline-start" className={cn(thinking && "animate-pulse")} /> Best play
-          </Button>
-          <Button size="sm" variant="secondary" onClick={onAutoplay} disabled={busy || view.done}>
-            <FastForward data-icon="inline-start" /> Autoplay
-          </Button>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Toggle
+                size="sm"
+                pressed={auto}
+                onPressedChange={onAuto}
+                aria-label="毎手おすすめ"
+                className="h-7 px-2 data-[state=on]:bg-primary-soft data-[state=on]:text-primary"
+              >
+                <Wand2 />
+              </Toggle>
+            </TooltipTrigger>
+            <TooltipContent>毎手おすすめを計算</TooltipContent>
+          </Tooltip>
+          <ToolButton tip="おすすめ (B)" onClick={onRecommend} disabled={busy || view.done}>
+            <Sparkles className={cn(thinking && "animate-pulse text-primary")} /> <span className="max-sm:sr-only">おすすめ</span>
+            <Kbd>B</Kbd>
+          </ToolButton>
+          <ToolButton tip="最後まで自動プレイ" onClick={onAutoplay} disabled={busy || view.done}>
+            <FastForward /> <span className="max-sm:sr-only">自動</span>
+          </ToolButton>
         </div>
       </div>
 
-      {ranking && ranking.ranked.length > 0 && (
-        <div className="flex flex-col rounded-lg border">
-          <div className="flex h-8 items-center border-b px-3 text-xs text-muted-foreground">
-            <span className="flex-1">Ranking</span>
-            <span className="tabular-nums">{ranking.took.toFixed(2)} s</span>
-          </div>
-          {ranking.ranked.map((r, i) => {
-            // Bars span the spread between the worst and best mean, so close calls still read apart.
-            const means = ranking.ranked.map((x) => x.mean);
-            const lo = Math.min(...means) * 0.95;
-            const span = Math.max(...means) - lo || 1;
-            return (
-              <button
-                key={`${r.action}`}
-                onClick={() => onPlay(r.action === "skip" ? "skip" : Number(r.action))}
-                disabled={busy}
-                className={cn(
-                  "relative flex h-8 items-center gap-2 px-3 text-left text-[13px] transition-colors hover:bg-accent/60 focus-visible:bg-accent/60 focus-visible:outline-none disabled:opacity-50",
-                  i === 0 && "font-semibold",
-                )}
-              >
-                <span
-                  aria-hidden
-                  className={cn("absolute inset-y-1 left-0 rounded-r", i === 0 ? "bg-primary-soft" : "bg-secondary")}
-                  style={{ width: `${Math.max(2, ((r.mean - lo) / span) * 100)}%` }}
-                />
-                <span className="relative w-4 text-xs text-muted-foreground tabular-nums">{i + 1}</span>
-                <span className="relative min-w-0 flex-1 truncate">{r.action === "skip" ? "SKIP" : r.name}</span>
-                <span className="relative tabular-nums">{fmt(r.mean)}</span>
-                <span className="relative w-14 text-right text-xs font-normal text-muted-foreground tabular-nums">{r.rollouts}×</span>
-              </button>
-            );
-          })}
+      <div className="flex flex-col gap-4 p-3 sm:p-4">
+        <TurnTrack view={view} busy={busy} onStage={onStage} />
+        <div className="flex flex-col gap-2 border-y py-3">
+          <StatusStrip view={view} predicted={best} />
+          <StatusTags statuses={view.statuses} />
+          {view.unparsed.length > 0 && (
+            <HoverCard openDelay={200}>
+              <HoverCardTrigger asChild>
+                <span className="flex w-fit cursor-default items-center gap-1 text-xs text-warning">
+                  <CircleAlert className="size-3" /> 未対応 {view.unparsed.length}
+                </span>
+              </HoverCardTrigger>
+              <HoverCardContent className="w-80 p-3">
+                <ul className="flex flex-col gap-1 text-xs">
+                  {view.unparsed.map((l, i) => (
+                    <li key={i}>{l}</li>
+                  ))}
+                </ul>
+              </HoverCardContent>
+            </HoverCard>
+          )}
         </div>
-      )}
+
+        {view.done ? (
+          <div className="flex items-baseline gap-2 text-[13px]">
+            <Flag className="size-3.5 self-center text-muted-foreground" /> 最終スコア <b className="text-base tabular-nums">{fmt(view.score)}</b>
+          </div>
+        ) : (
+          <>
+            <HandList view={view} ranking={ranking} selected={selected} busy={busy} onSelect={setPicked} onPlay={onPlay} />
+            {card && <CardPreview card={card} />}
+          </>
+        )}
+      </div>
     </div>
   );
 }
 
-/** Right column: log first, then the piles. */
-export function ExamSide({ view, cards }: { view: ExamView; cards: Map<string, ExamCard> }) {
+/** The rule DB once loaded, for pile hovers. */
+function useRuleDb(): RuleDb | null {
+  const [db, setDb] = useState<RuleDb | null>(null);
+  useEffect(() => {
+    let live = true;
+    void loadRuleDb().then((d) => live && setDb(d));
+    return () => {
+      live = false;
+    };
+  }, []);
+  return db;
+}
+
+const TURN_DOT: Record<string, string> = { vo: "bg-vo", da: "bg-da", vi: "bg-vi" };
+
+/** Right column: events ahead (as rules), the log, then the piles. */
+export function ExamSide({ view }: { view: ExamView }) {
+  const db = useRuleDb();
+  const icons = useMemo(() => new Map(view.hand.map((c) => [c.name, c.icon])), [view.hand]);
   const piles: [string, string[]][] = [
-    ["Deck", view.deck],
-    ["Discard", view.discard],
-    ["Removed", view.removed],
-    ["Held", view.held],
+    ["山札", view.deck],
+    ["捨札", view.discard],
+    ["除外", view.removed],
+    ["保留", view.held],
   ];
+  const typeOf = (t: number) => view.turns[t - 1]?.type ?? "";
   return (
     <ScrollArea className="h-full [&_[data-slot=scroll-area-viewport]>div]:!block">
-      <Panel id="exam.log" title="Log" icon={<ScrollText />} summary={view.log.length || undefined}>
+      {view.items.length > 0 && (
+        <Panel id="exam.items" title="Pアイテム" icon={<Package />} summary={view.items.length}>
+          <ItemList items={view.items} />
+        </Panel>
+      )}
+      {view.events_ahead.length > 0 && (
+        <Panel id="exam.events" title="イベント" icon={<Flag />} summary={view.events_ahead.length}>
+          <ol className="flex flex-col gap-2.5">
+            {view.events_ahead.map((e, i) => (
+              <li key={i} className="flex gap-2">
+                <span className="flex h-5 w-8 shrink-0 items-center gap-1 text-xs text-muted-foreground tabular-nums">
+                  <span aria-hidden className={cn("size-[7px] rounded-full", TURN_DOT[typeOf(e.turn)] ?? "bg-muted-foreground/60")} />
+                  {e.turn}
+                </span>
+                <div className="min-w-0 flex-1">
+                  {e.rules?.length ? (
+                    <WithSource source={[e.text]} ruleText={e.rule_text ?? undefined}>
+                      <RuleBody rules={e.rules} />
+                    </WithSource>
+                  ) : (
+                    <span className="text-xs wrap-anywhere">{e.text}</span>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ol>
+        </Panel>
+      )}
+      <Panel id="exam.log" title="ログ" icon={<ScrollText />} summary={view.log.length || undefined}>
         {view.log.length ? (
           <ol className="flex flex-col text-xs">
             {[...view.log].reverse().map((l, i) => (
@@ -510,10 +413,15 @@ export function ExamSide({ view, cards }: { view: ExamView; cards: Map<string, E
                 key={i}
                 className={cn(
                   "flex gap-2 border-b border-border/50 py-1 last:border-b-0",
-                  l.kind === "turn" && "font-semibold text-muted-foreground",
+                  (l.kind === "turn" || l.kind === "end") && "font-semibold",
+                  l.kind === "event" && "text-primary",
+                  l.kind === "turn_end" && "text-muted-foreground",
                 )}
               >
-                <span className="w-5 shrink-0 text-right text-muted-foreground tabular-nums">{l.turn}</span>
+                <span className="flex w-5 shrink-0 items-center justify-end gap-1 text-muted-foreground tabular-nums">
+                  {l.kind === "turn" && <span className={cn("size-1.5 rounded-full", TURN_DOT[typeOf(l.turn)] ?? "bg-muted-foreground")} />}
+                  {l.turn}
+                </span>
                 <span className="min-w-0 wrap-anywhere">{l.text}</span>
               </li>
             ))}
@@ -522,28 +430,30 @@ export function ExamSide({ view, cards }: { view: ExamView; cards: Map<string, E
           <Empty icon={ScrollText}>No plays</Empty>
         )}
       </Panel>
-      {view.events_ahead.length > 0 && (
-        <Panel id="exam.events" title="Events" icon={<Flag />} summary={view.events_ahead.length}>
-          <ol className="flex flex-col gap-1 text-xs">
-            {view.events_ahead.map((e, i) => (
-              <li key={i} className="flex gap-2">
-                <span className="w-5 shrink-0 text-right text-muted-foreground tabular-nums">{e.turn}</span>
-                <span className="min-w-0 wrap-anywhere">{e.text}</span>
-              </li>
-            ))}
-          </ol>
-        </Panel>
-      )}
       {piles.map(([title, pile]) => (
-        <Panel key={title} id={`exam.pile.${title}`} title={title} icon={<Layers />} summary={pile.length} defaultOpen={title === "Deck"}>
+        <Panel key={title} id={`exam.pile.${title}`} title={title} icon={<Layers />} summary={pile.length} defaultOpen={title === "山札"}>
           {pile.length ? (
             <div className="flex flex-col">
-              {pile.map((n, i) => (
-                <div key={i} className="flex h-7 items-center gap-2 text-xs" title={cards.get(n)?.effects.join("\n")}>
-                  <CardIcon src={cards.get(n)?.icon} name={n} className="size-5" />
-                  <span className="min-w-0 truncate">{n}</span>
-                </div>
-              ))}
+              {pile.map((n, i) => {
+                const rule = db?.cards[n];
+                const row = (
+                  <div className="flex h-7 cursor-default items-center gap-2 rounded px-1 text-xs hover:bg-accent/60">
+                    <CardIcon src={icons.get(n) ?? (rule?.icon ? `/zukan/${rule.icon}` : null)} name={n} className="size-5" />
+                    <span className="min-w-0 truncate">{n}</span>
+                  </div>
+                );
+                return rule ? (
+                  <HoverCard key={i} openDelay={300} closeDelay={50}>
+                    <HoverCardTrigger asChild>{row}</HoverCardTrigger>
+                    <HoverCardContent side="left" className="w-80 p-3">
+                      <div className="mb-2 text-[13px] font-semibold">{n}</div>
+                      <RuleCard card={rule} />
+                    </HoverCardContent>
+                  </HoverCard>
+                ) : (
+                  <div key={i}>{row}</div>
+                );
+              })}
             </div>
           ) : (
             <Empty icon={Layers}>Empty</Empty>

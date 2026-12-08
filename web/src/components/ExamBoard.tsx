@@ -1,0 +1,301 @@
+import { Crown, Package, Play } from "lucide-react";
+import type { ReactNode } from "react";
+import { CardIcon } from "@/components/ExamSetup";
+import { CostPill, LimitPill, RuleBody, RuleCard, StatusChip, WithSource } from "@/components/RuleView";
+import { Button } from "@/components/ui/button";
+import type { Action, ExamView, HandCard, Ranking } from "@/lib/exam";
+import { STANCE, type StageItem, TURN_SHORT, TURN_STATUS, buffInfo, isStatus, n, statusLabel } from "@/lib/rules";
+import { cn } from "@/lib/utils";
+
+/**
+ * The emulator's battle board, Finder-style: a status strip of key/values, statuses as tags (a dot and
+ * a word), the hand as a list view with the solver's ranking in its columns, and a preview pane with
+ * the selected card's rule. Game-facing words are the game's; rules render through RuleView.
+ */
+
+export const fmt = (v: number) => Math.round(v).toLocaleString();
+
+const TYPE_DOT: Record<string, string> = { vo: "bg-vo", da: "bg-da", vi: "bg-vi" };
+
+function KV({ k, children }: { k: string; children: ReactNode }) {
+  return (
+    <span className="inline-flex items-baseline gap-1.5 whitespace-nowrap">
+      <span className="text-muted-foreground">{k}</span>
+      <span className="tabular-nums">{children}</span>
+    </span>
+  );
+}
+
+/** Score, turn and multiplier, 体力 and 元気, plays left, pass rank: one line of key/values. */
+export function StatusStrip({ view, predicted }: { view: ExamView; predicted: number | null }) {
+  const cur = view.current_type ?? "";
+  const mult = view.turns[view.turn - 1]?.mult;
+  const pct = view.max_stamina ? Math.max(0, Math.min(100, (view.stamina / view.max_stamina) * 100)) : 0;
+  return (
+    <div className="flex flex-wrap items-baseline gap-x-5 gap-y-1.5 text-[13px]">
+      <KV k="スコア">
+        <span className="text-base font-semibold">{fmt(view.score)}</span>
+      </KV>
+      {predicted != null && <KV k="予測">{fmt(predicted)}</KV>}
+      <KV k="ターン">
+        {view.done ? (
+          "終了"
+        ) : (
+          <span className="inline-flex items-center gap-1.5">
+            {view.turn}/{view.max_turns}
+            <span aria-hidden className={cn("size-[7px] rounded-full", TYPE_DOT[cur] ?? "bg-muted-foreground")} />
+            {TURN_SHORT[cur] ?? "?"} ×{n(mult)}
+          </span>
+        )}
+      </KV>
+      <KV k="体力">
+        <span className="inline-flex items-center gap-1.5">
+          {view.stamina}
+          <span className="text-muted-foreground">/{view.max_stamina}</span>
+          <span className="h-1 w-14 overflow-hidden rounded-full bg-secondary">
+            <span className={cn("block h-full", pct < 25 ? "bg-destructive" : "bg-st-stamina")} style={{ width: `${pct}%` }} />
+          </span>
+        </span>
+      </KV>
+      <KV k="元気">{view.genki}</KV>
+      {!view.done && <KV k="残り">{view.plays_left}</KV>}
+      <KV k="合格">{view.pass_rank}位</KV>
+    </div>
+  );
+}
+
+/** One status from view.statuses as a tag: amounts, turns (好調, turn buffs), % or 回. */
+function StatusTag({ k, v, level }: { k: string; v: number | string | boolean | null; level: number | null }) {
+  if (k === "stance") return <StatusChip res={String(v)} label={`${STANCE[String(v)] ?? v}${level && level > 1 ? `${level}段階目` : ""}`} />;
+  if (typeof v !== "number") return null;
+  const b = buffInfo(k);
+  const unit = isStatus(k)
+    ? TURN_STATUS.has(k)
+      ? "ターン"
+      : ""
+    : b.pct
+      ? "%"
+      : b.count || k === "cost_cut" || k.startsWith("add_")
+        ? ""
+        : "ターン";
+  return (
+    <StatusChip res={k} tone={isStatus(k) ? k : (b.res ?? (b.bad ? "bad" : "debuff"))} label={statusLabel(k)}>
+      <span className="font-semibold tabular-nums">{n(v)}</span>
+      {unit && <span className="text-muted-foreground">{unit}</span>}
+    </StatusChip>
+  );
+}
+
+export function StatusTags({ statuses }: { statuses: ExamView["statuses"] }) {
+  const entries = Object.entries(statuses).filter(([k, v]) => k !== "stance_level" && v !== 0 && v !== null && v !== false && v !== "");
+  if (!entries.length) return null;
+  const level = typeof statuses.stance_level === "number" ? statuses.stance_level : null;
+  return (
+    <div className="flex flex-wrap gap-x-4 gap-y-1 text-[13px]" aria-label="ステータス">
+      {entries.map(([k, v]) => (
+        <StatusTag key={k} k={k} v={v} level={level} />
+      ))}
+    </div>
+  );
+}
+
+/** Preview deltas other than score, as tags. */
+function Deltas({ preview }: { preview: HandCard["preview"] }) {
+  const out: [string, number | string][] = [];
+  const st = Number(preview.stamina ?? 0);
+  const gk = Number(preview.genki ?? 0);
+  if (st) out.push(["stamina", st]);
+  if (gk) out.push(["genki", gk]);
+  const s = preview.statuses;
+  if (s instanceof Object)
+    for (const [k, v] of Object.entries(s)) if (v !== 0 && v !== null && v !== "" && k !== "stance_level") out.push([k, typeof v === "number" ? v : String(v)]);
+  return (
+    <span className="flex flex-wrap gap-x-2.5 gap-y-0.5">
+      {out.map(([k, v]) =>
+        k === "stance" ? (
+          <StatusChip key={k} res={String(v)} label={`→${STANCE[String(v)] ?? v}`} />
+        ) : (
+          <StatusChip key={k} res={k} tone={isStatus(k) ? k : (buffInfo(k).res ?? "debuff")} label={statusLabel(k)}>
+            <span className={cn("tabular-nums", typeof v === "number" && v < 0 && "text-destructive")}>
+              {typeof v === "number" && v > 0 ? "+" : ""}
+              {typeof v === "number" ? n(v) : v}
+            </span>
+          </StatusChip>
+        ),
+      )}
+    </span>
+  );
+}
+
+const COLS =
+  "grid grid-cols-[1.25rem_minmax(8rem,1.6fr)_6rem_4.5rem_minmax(7rem,2fr)_4.5rem_1.75rem] max-sm:grid-cols-[1.25rem_minmax(7rem,1fr)_4rem_4.5rem_1.75rem] items-center gap-x-3";
+
+/**
+ * The hand as a Finder list view. Click selects (the preview pane shows its rule); double-click or the
+ * row's play button plays it. The solver's expected final score and gap to the best fill the 期待
+ * column; スキップ is the last row.
+ */
+export function HandList({
+  view,
+  ranking,
+  selected,
+  busy,
+  onSelect,
+  onPlay,
+}: {
+  view: ExamView;
+  ranking: Ranking | null;
+  selected: number | "skip" | null;
+  busy: boolean;
+  onSelect: (a: number | "skip") => void;
+  onPlay: (a: Action) => void;
+}) {
+  const stat = new Map(ranking?.ranked.map((r, i) => [r.action, { mean: r.mean, rank: i }]));
+  const best = ranking?.ranked[0]?.mean ?? null;
+  const rows: { key: number | "skip"; card: HandCard | null }[] = [
+    ...view.hand.map((c) => ({ key: c.inst, card: c })),
+    { key: "skip", card: null },
+  ];
+  return (
+    <div role="listbox" aria-label="手札" className="flex flex-col overflow-hidden rounded-md border text-[13px]">
+      <div className={cn(COLS, "h-7 border-b bg-secondary/60 px-2 text-[11px] text-muted-foreground")}>
+        <span />
+        <span>名前</span>
+        <span className="max-sm:hidden">コスト</span>
+        <span className="text-right">スコア</span>
+        <span className="max-sm:hidden">変化</span>
+        <span className="text-right">期待</span>
+        <span />
+      </div>
+      {rows.map(({ key, card }, i) => {
+        const r = stat.get(key);
+        const on = selected === key;
+        const playable = card ? card.playable : !view.done;
+        const gain = card ? Number(card.preview.score_gain ?? 0) : 0;
+        return (
+          <div
+            key={key}
+            role="option"
+            aria-selected={on}
+            onClick={() => onSelect(key)}
+            onDoubleClick={() => playable && !busy && onPlay(key)}
+            className={cn(
+              COLS,
+              "min-h-8 cursor-default px-2 py-1 select-none even:bg-stripe",
+              on && "!bg-primary text-primary-foreground",
+              !playable && !on && "text-muted-foreground",
+            )}
+          >
+            <span className={cn("text-[11px] tabular-nums", on ? "text-primary-foreground/80" : "text-muted-foreground")}>
+              {r?.rank === 0 ? (
+                <Crown className={cn("size-3.5", on ? "text-primary-foreground" : "text-primary")} aria-label="おすすめ" />
+              ) : card ? (
+                i + 1
+              ) : (
+                "S"
+              )}
+            </span>
+            <span className="flex min-w-0 items-center gap-2">
+              {card ? (
+                <CardIcon src={card.icon} name={card.name} className={cn("size-6", !playable && "opacity-50 grayscale")} />
+              ) : (
+                <span className="size-6 shrink-0" />
+              )}
+              <span className={cn("truncate", r?.rank === 0 && "font-semibold")}>{card ? card.name : "スキップ"}</span>
+            </span>
+            <span className={cn("text-xs max-sm:hidden", on && "[&_*]:!text-primary-foreground")}>
+              {card?.rule ? <CostPill cost={card.rule.cost} current={Number.isFinite(Number(card.cost)) ? Number(card.cost) : null} /> : null}
+            </span>
+            <span className="text-right tabular-nums">{card ? (card.playable ? `+${fmt(gain)}` : "不可") : ""}</span>
+            <span className={cn("text-xs max-sm:hidden", on && "[&_*]:!text-primary-foreground")}>
+              {card?.playable && <Deltas preview={card.preview} />}
+            </span>
+            <span className="text-right tabular-nums">
+              {r && (
+                <span className="flex flex-col leading-tight">
+                  <span className={cn(r.rank === 0 && "font-semibold")}>{fmt(r.mean)}</span>
+                  {best != null && r.rank > 0 && (
+                    <span className={cn("text-[11px]", on ? "text-primary-foreground/80" : "text-destructive")}>{fmt(r.mean - best)}</span>
+                  )}
+                </span>
+              )}
+            </span>
+            <span className="flex justify-end">
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                aria-label={card ? `${card.name}を使う` : "スキップ"}
+                disabled={!playable || busy}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onPlay(key);
+                }}
+                className={cn(on && "text-primary-foreground hover:bg-primary-foreground/15 hover:text-primary-foreground")}
+              >
+                <Play />
+              </Button>
+            </span>
+          </div>
+        );
+      })}
+      {ranking && (
+        <div className="flex h-6 items-center border-t px-2 text-[11px] text-muted-foreground tabular-nums">
+          {ranking.ranked.reduce((a, r) => a + r.rollouts, 0).toLocaleString()} rollouts · {ranking.took.toFixed(2)} s
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Finder's preview pane for the selected hand card: icon, name, then its rule. */
+export function CardPreview({ card }: { card: HandCard }) {
+  return (
+    <div className="flex gap-3 rounded-md border p-3">
+      <CardIcon src={card.icon} name={card.name} className="size-12" />
+      <div className="flex min-w-0 flex-1 flex-col gap-2">
+        <span className="text-[13px] font-semibold">{card.name}</span>
+        {card.rule ? (
+          <RuleCard card={card.rule} current={Number.isFinite(Number(card.cost)) ? Number(card.cost) : null} />
+        ) : (
+          <ul className="text-xs">
+            {card.effects.map((l, i) => (
+              <li key={i}>{l}</li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function limits(it: StageItem): (number | null)[] {
+  return it.rules.flatMap((r) => (r.do === "trigger" && r.limit != null ? [r.limit] : []));
+}
+
+/** The stage's P items as inspector rows: icon, name, uses left, then the rule. */
+export function ItemList({ items }: { items: StageItem[] }) {
+  return (
+    <div className="flex flex-col divide-y">
+      {items.map((it, i) => {
+        const lim = limits(it);
+        const spent = it.uses_left.length > 0 && it.uses_left.every((x) => x === 0);
+        return (
+          <div key={i} className={cn("flex flex-col gap-1.5 py-2 first:pt-0 last:pb-0", spent && "opacity-50")}>
+            <div className="flex items-center gap-2">
+              {it.icon ? (
+                <CardIcon src={it.icon} name={it.name ?? ""} className="size-6" />
+              ) : (
+                <Package className="size-5 text-muted-foreground" />
+              )}
+              <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{it.name ?? "Pアイテム"}</span>
+              {it.uses_left.length === 1 && <LimitPill limit={lim[0]} left={it.uses_left[0]} />}
+            </div>
+            <WithSource source={[it.text]} ruleText={it.rule_text}>
+              <RuleBody rules={it.rules} left={it.uses_left.length > 1 ? it.uses_left : undefined} />
+            </WithSource>
+          </div>
+        );
+      })}
+    </div>
+  );
+}

@@ -1,5 +1,5 @@
-import { Swords, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { PanelLeft, Swords, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePanelRef, type PanelImperativeHandle } from "react-resizable-panels";
 import { Empty, StatusBadge } from "@/components/common";
 import { BUDGETS, ExamBattle, ExamSide, type Budget } from "@/components/ExamBattle";
@@ -107,8 +107,20 @@ export function EmulatorPage() {
     void run(async () => setDraft(await examApi.stage(key)));
   };
 
+  /** Starts a battle and folds Setup away so the board gets the room; double-click its edge to reopen. */
   const start = () =>
-    run(async () => show(await examApi.start(draft, seed ? Number(seed) : undefined)));
+    run(async () => {
+      show(await examApi.start(draft, seed ? Number(seed) : undefined));
+      fold.current = true;
+    });
+  // After the side panel mounts (it resets the group's layout), so one frame later.
+  const fold = useRef(false);
+  useEffect(() => {
+    if (!fold.current || !view) return;
+    fold.current = false;
+    const raf = requestAnimationFrame(() => setupRef.current?.collapse());
+    return () => cancelAnimationFrame(raf);
+  }, [view, setupRef]);
 
   const id = view?.id ?? "";
   const play = useCallback((a: Action) => void run(() => examApi.play(id, a)).then(show), [run, id, show]);
@@ -122,13 +134,18 @@ export function EmulatorPage() {
         setDraft({ ...draft, mults: v.mults, turns: v.turns.map((t) => turnType(t.type)) });
     });
   const autoplay = () => void run(() => examApi.autoplay(id, Number(budget))).then(show);
-  const recommend = () => {
+  const recommend = useCallback(() => {
     setThinking(true);
     void run(() => examApi.recommend(id, Number(budget))).then((r) => {
       setThinking(false);
       if (r) setRanking(r);
     });
-  };
+  }, [run, id, budget]);
+  // 毎手おすすめ: rank the plays again whenever the battle moves on.
+  const [auto, setAuto] = useStored("exam.auto", false);
+  useEffect(() => {
+    if (auto && view && !view.done && !ranking && !busy && !thinking && !error) recommend();
+  }, [auto, view, ranking, busy, thinking, error, recommend]);
   const close = () => {
     setView(null);
     setRanking(null);
@@ -137,6 +154,14 @@ export function EmulatorPage() {
 
   const header = (
     <div className="flex h-9 shrink-0 items-center gap-2 border-b px-3">
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button size="icon-xs" variant="ghost" aria-label="Setup" className="-ml-1.5" onClick={() => toggle(setupRef.current)}>
+            <PanelLeft />
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>Setup</TooltipContent>
+      </Tooltip>
       <span className="text-[13px] font-semibold">Battle</span>
       {view && (
         <span className="truncate text-xs text-muted-foreground">
@@ -209,12 +234,13 @@ export function EmulatorPage() {
               {view ? (
                 <ExamBattle
                   view={view}
-                  cards={catalogue}
                   ranking={ranking}
                   busy={busy}
                   thinking={thinking}
                   budget={BUDGETS.includes(budget) ? budget : "1"}
                   onBudget={setBudget}
+                  auto={auto}
+                  onAuto={setAuto}
                   onPlay={play}
                   onUndo={undo}
                   onSetHand={setHand}
@@ -243,7 +269,7 @@ export function EmulatorPage() {
               groupResizeBehavior="preserve-pixel-size"
               className="bg-sidebar/40"
             >
-              <ExamSide view={view} cards={catalogue} />
+              <ExamSide view={view} />
             </ResizablePanel>
           </>
         )}

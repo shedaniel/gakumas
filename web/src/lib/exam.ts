@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { CardRule, RuleList, StageItem } from "@/lib/rules";
 
 /**
  * Client for the exam emulator routes (`/api/exam/*`, server/gk/gateway/app.py), which wrap the
@@ -118,6 +119,8 @@ const HandCard = z.looseObject({
     .transform((p) => p ?? {}),
   icon: z.string().nullish(),
   effects: z.array(z.string()).catch([]),
+  /** The card's compiled entry (cost, flags, use_if, rules, source_text) for RuleView. */
+  rule: CardRule.nullish().catch(null),
 });
 export type HandCard = z.infer<typeof HandCard>;
 
@@ -127,7 +130,15 @@ const Pile = z
   .catch([]);
 
 
-const Note = z.looseObject({ turn: z.number().catch(0), text: z.string().catch(""), kind: z.string().nullish() });
+const Note = z.looseObject({
+  turn: z.number().catch(0),
+  text: z.string().catch(""),
+  kind: z.string().nullish(),
+  /** Events ahead carry their compiled rules; log rows a changes map. */
+  rules: RuleList.optional(),
+  rule_text: z.string().nullish(),
+  diff: z.record(z.string(), z.union([z.number(), z.string()])).nullish().catch(null),
+});
 
 export const ExamView = z.looseObject({
   id: z.string(),
@@ -153,6 +164,7 @@ export const ExamView = z.looseObject({
   pass_rank: Display,
   unparsed: z.array(z.string()).catch([]),
   can_undo: z.boolean().catch(true),
+  items: z.array(StageItem).catch([]),
 });
 export type ExamView = z.infer<typeof ExamView>;
 
@@ -356,6 +368,7 @@ function view(id: string, s: MockState): ExamView {
         preview: { score_gain: gainOf(s, c), stamina: -Math.max(0, c.cost - s.genki), genki: c.genki - Math.min(c.cost, s.genki) },
         icon: null,
         effects: c.effects,
+        rule: null,
       };
     }),
     deck: [...s.deck],
@@ -369,6 +382,7 @@ function view(id: string, s: MockState): ExamView {
     pass_rank: s.config.pass_rank == null ? "—" : String(s.config.pass_rank),
     unparsed: [],
     can_undo: true,
+    items: [],
   };
 }
 

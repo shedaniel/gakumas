@@ -1,25 +1,11 @@
 import {
   ArrowRightLeft,
-  Ban,
-  BicepsFlexed,
   Clock,
-  Coffee,
-  Crosshair,
-  Flame,
-  Flower2,
-  Gauge,
-  Heart,
-  Hourglass,
   Layers,
   type LucideIcon,
   Play,
   Repeat2,
-  Shield,
-  Sparkles,
   Sprout,
-  Sun,
-  TrendingUp,
-  Zap,
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import {
@@ -49,54 +35,55 @@ import { cn } from "@/lib/utils";
  * view keeps the game's own text one click away (原文).
  */
 
-const ST_ICON: Record<StatusKey, LucideIcon> = {
-  score: TrendingUp,
-  stamina: Heart,
-  genki: Shield,
-  impression: Flower2,
-  motivation: Sprout,
-  focus: Crosshair,
-  good: Sun,
-  perfect: Sparkles,
-  fullpower: Gauge,
-  enthusiasm: Flame,
+/** Finder-tag dot per status; literal class names so Tailwind keeps them. */
+const ST_DOT: Record<StatusKey | "stance" | "debuff" | "bad", string> = {
+  score: "bg-st-score",
+  stamina: "bg-st-stamina",
+  genki: "bg-st-genki",
+  impression: "bg-st-impression",
+  motivation: "bg-st-motivation",
+  focus: "bg-st-focus",
+  good: "bg-st-good",
+  perfect: "bg-st-perfect",
+  fullpower: "bg-st-fullpower",
+  enthusiasm: "bg-st-enthusiasm",
+  stance: "bg-st-stance",
+  debuff: "bg-st-debuff",
+  bad: "bg-destructive",
 };
 
-/** Tint and text per status; literal class names so Tailwind keeps them. */
-const ST_TONE: Record<StatusKey | "stance" | "debuff", string> = {
-  score: "bg-st-score/12 text-st-score",
-  stamina: "bg-st-stamina/12 text-st-stamina",
-  genki: "bg-st-genki/12 text-st-genki",
-  impression: "bg-st-impression/12 text-st-impression",
-  motivation: "bg-st-motivation/12 text-st-motivation",
-  focus: "bg-st-focus/12 text-st-focus",
-  good: "bg-st-good/14 text-st-good",
-  perfect: "bg-st-perfect/12 text-st-perfect",
-  fullpower: "bg-st-fullpower/12 text-st-fullpower",
-  enthusiasm: "bg-st-enthusiasm/12 text-st-enthusiasm",
-  stance: "bg-st-stance/12 text-st-stance",
-  debuff: "bg-st-debuff/15 text-muted-foreground",
-};
-
-const STANCE_ICON: Record<string, LucideIcon> = { strength: BicepsFlexed, preserve: Hourglass, fullpower: Zap, leisure: Coffee };
-
-export function statusTone(k: string): string {
-  return k in ST_TONE ? ST_TONE[k as keyof typeof ST_TONE] : ST_TONE.debuff;
-}
-export function statusIcon(k: string): LucideIcon | undefined {
-  return isStatus(k) ? ST_ICON[k] : STANCE_ICON[k];
+/** The dot colour of a status, stance, or "bad" / "debuff". */
+export function statusDot(k: string): string {
+  if (k in ST_DOT) return ST_DOT[k as keyof typeof ST_DOT];
+  return STANCE[k] ? ST_DOT.stance : ST_DOT.debuff;
 }
 
-const chip = "inline-flex h-[18px] shrink-0 items-center gap-0.5 rounded-[5px] px-1 text-[11px] leading-none font-medium whitespace-nowrap";
+const chip = "inline-flex shrink-0 items-center gap-1 whitespace-nowrap";
 
-/** A status as a tinted chip with its icon; `children` follow the word (a number, usually). */
-export function StatusChip({ res, label, children, className }: { res: string; label?: string; children?: ReactNode; className?: string }) {
-  const Icon = statusIcon(res);
+/** A coloured dot, like a Finder tag. */
+export function Dot({ tone, className }: { tone: string; className?: string }) {
+  return <span aria-hidden className={cn("size-[7px] shrink-0 rounded-full", statusDot(tone), className)} />;
+}
+
+/** A status the way Finder shows a tag: its dot, then the word; `children` follow (a number, usually). */
+export function StatusChip({
+  res,
+  label,
+  tone,
+  children,
+  className,
+}: {
+  res: string;
+  label?: string;
+  tone?: string;
+  children?: ReactNode;
+  className?: string;
+}) {
   const word = label ?? (isStatus(res) ? STATUS[res] : STANCE[res] ?? filterLabel(res) ?? res);
   return (
-    <span className={cn(chip, statusTone(isStatus(res) ? res : STANCE[res] ? "stance" : "debuff"), className)}>
-      {Icon && <Icon className="size-3" />}
-      {word}
+    <span className={cn(chip, className)}>
+      <Dot tone={tone ?? res} />
+      <span>{word}</span>
       {children}
     </span>
   );
@@ -104,19 +91,19 @@ export function StatusChip({ res, label, children, className }: { res: string; l
 
 /** A number the eye should land on. */
 function Num({ children, className }: { children: ReactNode; className?: string }) {
-  return <b className={cn("font-semibold text-foreground tabular-nums", className)}>{children}</b>;
+  return <span className={cn("font-semibold text-foreground tabular-nums", className)}>{children}</span>;
 }
 
 function Plain({ children }: { children: ReactNode }) {
   return <span className="text-muted-foreground">{children}</span>;
 }
 
-/** A neutral pill for things that are not statuses (draws, plays, flags). */
+/** Things that are not statuses (draws, plays, flags): plain text, an optional muted icon. */
 function Tag({ icon: Icon, children, className }: { icon?: LucideIcon; children: ReactNode; className?: string }) {
   return (
-    <span className={cn(chip, "bg-secondary text-secondary-foreground ring-1 ring-border/60 ring-inset", className)}>
+    <span className={cn(chip, className)}>
       {Icon && <Icon className="size-3 text-muted-foreground" />}
-      {children}
+      <span>{children}</span>
     </span>
   );
 }
@@ -139,7 +126,7 @@ export function CondView({ c }: { c: Cond }) {
       return (
         <StatusChip res={c.res ?? ""}>
           <span className="opacity-70">{op}</span>
-          <Num className="text-current">{v}</Num>
+          <Num>{v}</Num>
         </StatusChip>
       );
     case "active":
@@ -150,7 +137,7 @@ export function CondView({ c }: { c: Cond }) {
       return (
         <StatusChip res="stamina">
           <span className="opacity-70">{op}</span>
-          <Num className="text-current">{v}%</Num>
+          <Num>{v}%</Num>
         </StatusChip>
       );
     case "stance":
@@ -161,7 +148,8 @@ export function CondView({ c }: { c: Cond }) {
       return <StatusChip res="strength" label="指針あり" />;
     case "turn_type":
       return (
-        <span className={cn(chip, "text-white", c.name === "vo" ? "bg-vo" : c.name === "da" ? "bg-da" : "bg-vi")}>
+        <span className={chip}>
+          <span aria-hidden className={cn("size-[7px] rounded-full", c.name === "vo" ? "bg-vo" : c.name === "da" ? "bg-da" : "bg-vi")} />
           {c.negate ? "非" : ""}
           {TURN_TYPE[c.name ?? ""] ?? c.name}ターン
         </span>
@@ -179,7 +167,7 @@ export function CondView({ c }: { c: Cond }) {
     case "stance_count":
       return (
         <StatusChip res={c.name ?? ""} label={`${STANCE[c.name ?? ""] ?? c.name}に変更`}>
-          <Num className="text-current">{v}</Num>回以上
+          <Num>{v}</Num>回以上
         </StatusChip>
       );
   }
@@ -276,7 +264,7 @@ function eventText(t: Rule): ReactNode {
     case "every_use":
       return (
         <>
-          {f.startsWith("「") ? f : card}を<Num className="text-current">{t.n}</Num>回使用するごと
+          {f.startsWith("「") ? f : card}を<Num>{t.n}</Num>回使用するごと
         </>
       );
     case "gain":
@@ -288,7 +276,7 @@ function eventText(t: Rule): ReactNode {
     case "gain_count":
       return (
         <>
-          {f}を<Num className="text-current">{t.n}</Num>回獲得するごと
+          {f}を<Num>{t.n}</Num>回獲得するごと
         </>
       );
     case "stance_enter":
@@ -296,7 +284,7 @@ function eventText(t: Rule): ReactNode {
     case "stance_change":
       return t.n && t.n > 1 ? (
         <>
-          指針を<Num className="text-current">{t.n}</Num>回変更するごと
+          指針を<Num>{t.n}</Num>回変更するごと
         </>
       ) : (
         "指針変更時"
@@ -306,24 +294,16 @@ function eventText(t: Rule): ReactNode {
     case "every_turns":
       return (
         <>
-          <Num className="text-current">{t.n}</Num>ターンごと
+          <Num>{t.n}</Num>ターンごと
         </>
       );
   }
   return (EVENT[ev] ?? ev) + (f ? `（${f}）` : "");
 }
 
-function Badge({ children, tone = "trigger", icon: Icon }: { children: ReactNode; tone?: "trigger" | "time" | "grow"; icon?: LucideIcon }) {
+function Badge({ children }: { children: ReactNode; tone?: "trigger" | "time" | "grow"; icon?: LucideIcon }) {
   return (
-    <span
-      className={cn(
-        "inline-flex h-5 shrink-0 items-center gap-1 rounded-full px-2 text-[11px] font-semibold whitespace-nowrap",
-        tone === "trigger" && "bg-primary text-primary-foreground",
-        tone === "time" && "bg-foreground/85 text-background",
-        tone === "grow" && "bg-st-motivation text-white",
-      )}
-    >
-      {Icon && <Icon className="size-3" />}
+    <span className="inline-flex h-[18px] shrink-0 items-center rounded-[4px] bg-secondary px-1.5 text-[11px] font-medium whitespace-nowrap text-secondary-foreground ring-1 ring-border ring-inset">
       {children}
     </span>
   );
@@ -332,24 +312,9 @@ function Badge({ children, tone = "trigger", icon: Icon }: { children: ReactNode
 /** A use limit as a pill; `left` (from the emulator) turns it into 残り left/limit. */
 export function LimitPill({ limit, left, children }: { limit?: number | null; left?: number | null; children?: ReactNode }) {
   if (limit == null && !children) return null;
-  const out = left === 0;
   return (
-    <span
-      className={cn(
-        "inline-flex h-5 shrink-0 items-center gap-0.5 rounded-full px-1.5 text-[11px] font-medium tabular-nums ring-1 ring-inset",
-        out ? "text-muted-foreground ring-border line-through" : "text-foreground ring-border",
-      )}
-    >
-      {children ??
-        (left != null ? (
-          <>
-            残り<b className="font-semibold">{left}</b>/{limit}
-          </>
-        ) : (
-          <>
-            <b className="font-semibold">{limit}</b>回
-          </>
-        ))}
+    <span className={cn("shrink-0 text-[11px] whitespace-nowrap text-muted-foreground tabular-nums", left === 0 && "line-through")}>
+      {children ?? (left != null ? `残り ${left}/${limit}` : `${limit}回まで`)}
     </span>
   );
 }
@@ -367,8 +332,8 @@ function Atom({ r }: { r: Rule }) {
       return (
         <>
           <StatusChip res="score" />
-          <Num className="text-[13px]">+{n(r.value)}</Num>
-          {r.times != null && r.times !== 1 && <Num className="text-st-score">×{r.times}</Num>}
+          <Num>+{n(r.value)}</Num>
+          {r.times != null && r.times !== 1 && <Num>×{r.times}</Num>}
           {extra}
         </>
       );
@@ -380,7 +345,7 @@ function Atom({ r }: { r: Rule }) {
         <>
           {src ? <Tag>{src}</Tag> : <StatusChip res={r.res ?? ""} />}
           <Plain>の</Plain>
-          <Num className="text-[13px]">{n(r.pct)}%</Num>
+          <Num>{n(r.pct)}%</Num>
           <Plain>分</Plain>
           <StatusChip res="score" />
         </>
@@ -391,7 +356,7 @@ function Atom({ r }: { r: Rule }) {
       return (
         <>
           <StatusChip res={r.res ?? ""} label={r.fixed ? `固定${STATUS[r.res as StatusKey] ?? r.res}` : undefined} />
-          <Num className="text-[13px]">
+          <Num>
             +{n(r.amount)}
             {turns ? <span className="text-[11px] font-medium">ターン</span> : null}
           </Num>
@@ -429,7 +394,7 @@ function Atom({ r }: { r: Rule }) {
       return (
         <>
           <StatusChip res={r.res ?? ""} />
-          <Num className="text-[13px]">×{n(r.factor)}</Num>
+          <Num>×{n(r.factor)}</Num>
         </>
       );
     case "convert": {
@@ -451,11 +416,11 @@ function Atom({ r }: { r: Rule }) {
       return (
         <>
           <StatusChip res="stamina" label="体力回復" />
-          {r.amount ? <Num className="text-st-stamina">+{n(r.amount)}</Num> : null}
+          {r.amount ? <Num>+{n(r.amount)}</Num> : null}
           {r.pct_max ? (
             <>
               <Plain>最大体力の</Plain>
-              <Num className="text-st-stamina">{n(r.pct_max)}%</Num>
+              <Num>{n(r.pct_max)}%</Num>
             </>
           ) : null}
         </>
@@ -474,13 +439,9 @@ function Atom({ r }: { r: Rule }) {
       const meta = r.kind === "metamorphosis" ? (r.value === 2 ? "（披露）" : "（支度）") : "";
       return (
         <>
-          <span className={cn(chip, statusTone(tone), b.bad && "ring-1 ring-destructive/40 ring-inset")}>
-            {b.res ? (() => { const I = ST_ICON[b.res]; return <I className="size-3" />; })() : b.bad ? <Ban className="size-3" /> : null}
-            {b.ja}
-            {meta}
-          </span>
+          <StatusChip res={r.kind ?? ""} tone={b.bad ? "bad" : tone} label={`${b.ja}${meta}`} />
           {r.value && r.kind !== "metamorphosis" ? (
-            <Num className={cn("text-[13px]", b.bad && "text-destructive")}>
+            <Num className={cn(b.bad && "text-destructive")}>
               {b.pct ? (b.bad ? "" : "+") : "+"}
               {n(r.value)}
               {b.pct ? "%" : b.count ? "回" : ""}
@@ -753,24 +714,18 @@ export function CostPill({ cost, current }: { cost: CardRule["cost"]; current?: 
   const res = Object.entries(cost.resources ?? {});
   const stamina = current ?? cost.stamina;
   return (
-    <span className="inline-flex items-center gap-1">
+    <span className="inline-flex items-center gap-2 tabular-nums">
       {(stamina > 0 || !res.length) && (
-        <span
-          className={cn(
-            chip,
-            "h-5 px-1.5 text-xs",
-            cost.direct ? "bg-destructive text-white" : "bg-st-stamina/12 text-st-stamina",
-          )}
-          title={cost.direct ? "体力直接消費" : "消費体力"}
-        >
-          <Heart className="size-3" />
-          <b className="tabular-nums">{stamina}</b>
-          {current != null && current !== cost.stamina && <s className="text-[10px] opacity-60">{cost.stamina}</s>}
+        <span className={cn(chip, cost.direct && "text-destructive")} title={cost.direct ? "体力直接消費" : "消費体力"}>
+          <Dot tone={cost.direct ? "bad" : "stamina"} />
+          {cost.direct ? "体力(直接)" : "体力"}
+          <Num className={cn(cost.direct && "text-destructive")}>{stamina}</Num>
+          {current != null && current !== cost.stamina && <s className="text-muted-foreground">{cost.stamina}</s>}
         </span>
       )}
       {res.map(([k, v]) => (
-        <StatusChip key={k} res={k} className="h-5 text-xs">
-          <b className="tabular-nums">−{v}</b>
+        <StatusChip key={k} res={k}>
+          <Num>{v}</Num>
         </StatusChip>
       ))}
     </span>
@@ -779,26 +734,12 @@ export function CostPill({ cost, current }: { cost: CardRule["cost"]; current?: 
 
 /** A skill card's whole rule: type, cost, flags, use conditions, then its effects. */
 export function RuleCard({ card, current, source = true }: { card: CardRule; current?: number | null; source?: boolean }) {
+  const meta = [card.type ? CARD_TYPE[card.type] ?? card.type : "", ...card.flags.map((f) => FLAG[f] ?? f)].filter(Boolean);
   const head = (
-    <div className="flex flex-wrap items-center gap-1">
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
       <CostPill cost={card.cost} current={current} />
-      {card.type && (
-        <span
-          className={cn(
-            chip,
-            "h-5",
-            card.type === "active" ? "bg-st-focus/10 text-st-focus" : card.type === "mental" ? "bg-st-genki/10 text-st-genki" : "bg-st-debuff/20",
-          )}
-        >
-          {CARD_TYPE[card.type] ?? card.type}
-        </span>
-      )}
-      {card.flags.map((f) => (
-        <Tag key={f} className="h-5">
-          {FLAG[f] ?? f}
-        </Tag>
-      ))}
-      {card.status === "partial" && <Tag className="h-5 text-warning">一部未対応</Tag>}
+      <span className="text-muted-foreground">{meta.join(" · ")}</span>
+      {card.status === "partial" && <span className="text-warning">一部未対応</span>}
     </div>
   );
   const body = (

@@ -61,6 +61,7 @@ export const CardRule = z.looseObject({
   rule_text: z.string().catch(""),
   source_text: z.array(z.string()).catch([]),
   status: z.string().nullish(),
+  icon: z.string().nullish(),
 });
 export type CardRule = z.infer<typeof CardRule>;
 
@@ -207,3 +208,15 @@ export function loadRuleDb(): Promise<RuleDb> {
     });
   return ruleDb;
 }
+
+/** A stage's P item in an emulator view: its text, compiled rules, the P図鑑 item with the same rules
+ * (name, icon) and the uses left of each limited top-level trigger. */
+export const StageItem = z.looseObject({
+  text: z.string().catch(""),
+  rules: RuleList,
+  rule_text: z.string().catch(""),
+  name: z.string().nullish(),
+  icon: z.string().nullish(),
+  uses_left: z.array(z.number().nullable()).catch([]),
+});
+export type StageItem = z.infer<typeof StageItem>;
