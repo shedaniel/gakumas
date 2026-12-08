@@ -26,7 +26,7 @@ def test_normalise_ocr_noise():
     ("強気2段階目に変更", [Stance("strength", 2)]),
     ("好印象2倍", [MulRes("impression", 2)]),
     ("眠気を山札のランダムな位置に 生成", [Zone("gen_sleepy", where="random")]),
-    ("眠気を山札のランダムな位置に 0 生成", [Zone("gen_sleepy", where="random")]),  # the 0 is an icon
+    ("眠気を山札のランダムな位置に 0 生成", [Zone("gen_sleepy", where="random")]),
     ("集中がN以上の場合、パラメータ+3".replace("N", "4"),
      [If(Cond("res", "focus", ">=", 4), (Score(3),))]),
     ("次のターン、 元気+3", [Delayed(1, (Gain("genki", 3),))]),
@@ -41,7 +41,7 @@ def test_lines_joined_by_a_trailing_dot_and_a_lost_comma():
 
     c = compile_card({"name": "x", "effects": ["手を伸ばした先にの元気値増加+5·", "パラメータ上昇回数増加+2"],
                       "card": {"card_type": "mental"}})
-    assert [r["scope"] for r in c["rules"]] == ["name:手を伸ばした先に"] * 2  # master data: both are the named card's
+    assert [r["scope"] for r in c["rules"]] == ["name:手を伸ばした先に"] * 2
     t = parse_stage_text(["全力になった時、全力値が10以上の場合", "元気+6", "(レッスン内2回)"])
     assert isinstance(t[0], Trigger) and t[0].cond == Cond("res", "fullpower", ">=", 10)
 

@@ -27,7 +27,7 @@ BUFF_STATUS = {"消費体力減少": "half_cost", "消費体力増加": "double_
                "不安": "anxiety", "スランプ": "slump"}
 STANCES = {"強気": "strength", "温存": "preserve", "全力": "fullpower", "のんびり": "leisure"}
 STANCE_RE = "強気|温存|全力|のんびり"
-_START = {"時": "turn_start", "後": "turn_drawn"}  # ターン開始時 / ターン開始後 (after the turn's draw)
+_START = {"時": "turn_start", "後": "turn_drawn"}
 TURN_TYPES = {"ボーカル": "vo", "ダンス": "da", "ビジュアル": "vi"}
 N = r"(\d+(?:\.\d+)?)"
 
@@ -345,7 +345,7 @@ def normalise(line: str) -> str:
                          r"[^、]*の場合、)[三二一]?", s):
         s = m.group(2) + m.group(1)
     s = s.strip("・, ")
-    s = re.sub(r"(?<=[上下満])の場合$", "の場合、", s)  # OCR lost the comma (「全力値が10以上の場合」 then 元気+6)
+    s = re.sub(r"(?<=[上下満])の場合$", "の場合、", s)
     return s
 
 
@@ -498,7 +498,6 @@ _EVENT_FILTER = r"(?:(アクティブ|メンタル)|(強気|温存|全力|好印
 def _event(p: _P) -> dict | None:
     """Read a trigger event ending in 、. Returns kwargs for Trigger."""
     pats = [
-        # 「ターン開始時」 runs before the turn's draw, 「ターン開始後」 after it (turn_drawn)
         (r"ターン開始([時後])、", lambda m: {"event": _START[m.group(1)]}),
         (r"最終ターンのターン開始([時後])、", lambda m: {"event": _START[m.group(1)], "cond": Cond("last_turn")}),
         (r"残り(\d+)ターン以内のターン開始([時後])、", lambda m: {"event": _START[m.group(2)], "cond": Cond("turns_left_le", value=int(m.group(1)))}),
@@ -759,7 +758,6 @@ def _item(p: _P) -> list[Effect] | None:
     if p.m(r"保留にあるスキルカードをコストを消費せず使用"):
         return [Zone("play_held")]
     if mm := p.m(r"眠気を山札の(ランダムな位置|一番上)に(?:(\d+)枚?)?生成"):
-        # 「…位置に 0 生成」: the 0 is an icon OCR read as a digit; the game never generates none
         return [Zone("gen_sleepy", int(mm.group(2) or 1) or 1, where="random" if "ランダム" in mm.group(1) else "top")]
     if p.m(r"ランダムな山札か捨札の眠気を除外に移動"):
         return [Zone("remove_sleepy")]
@@ -895,8 +893,6 @@ class Card:
 
 def _join_fragments(lines: list[str]) -> list[str]:
     """OCR sometimes splits one sentence across lines, and even reorders the halves."""
-    # a line ending in ・ goes on (「…の元気値増加+5・」 / 「パラメータ上昇回数増加+2」: both are the named card's);
-    # normalise strips the ・, so look at the raw line
     raw = [(normalise(x), str(x).rstrip().endswith(("・", "·", "•"))) for x in lines]
     raw = [(x, dot) for x, dot in raw if x and not _junk(x)]
     ls = [x for x, _ in raw]

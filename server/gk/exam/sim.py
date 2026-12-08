@@ -52,13 +52,8 @@ ANXIETY_MULT = 0.67
 # Road trace 氷渡香名江-11 (20 turns) switched after T10.
 META_PREP, META_SHOW = 1, 2
 META_SCORE = {META_PREP: 0.75, META_SHOW: 1.25}
-# 低下状態 that 低下状態無効 blocks, by effect type whatever the source (a card's own 元気増加無効 spends a stack
-# too): hiro-gakumas-hero's debuff list (docs/research/hiro-gakumas-hero.md). Card-use bans include the
-# effect-family ones (`no_tag:<tag>`); reductions of 好調/集中/好印象/やる気/全力値 are not effects here.
 DEBUFFS = ("score_down", "bad", "anxiety", "double_cost", "no_genki", "whim", "slump", "timid", "hand_down",
            "no_active", "no_mental", "no_card", "cost_add")
-# 気まぐれ: after each turn-start draw from turn 2, each hand card's 体力 cost for that turn is one of these
-# (master data ExamSetting.produceExamPanicStaminaCandidates, uniform pick; 7, 8 and 9 appear twice)
 WHIM_COSTS = (1, 2, 3, 4, 5, 6, 7, 7, 8, 8, 9, 9, 10, 11, 12, 13, 14, 15)
 
 # 眠気: cost 0, no effect, レッスン中1回 — playing it spends a play and removes it (the user confirmed it is playable)
@@ -160,7 +155,7 @@ def new_state(deck: list[Card], turns: list[float], stamina: int, rng: random.Ra
     s.meta = 0            # メタモルフォーゼ: 0 none, META_PREP (支度), META_SHOW (披露)
     s.meta_half = 0       # 支度 becomes 披露 once this many turns have ended
     s.unfresh = False     # in the turn-start phase: statuses gained now tick at this turn's end
-    s.whim = {}           # 気まぐれ: hand card → its 体力 cost this turn (a new dict each turn, never changed)
+    s.whim = {}
     for i, c in enumerate(deck):   # 成長 effects watch from the start
         for e in c.effects:
             if isinstance(e, Growth):
@@ -317,7 +312,7 @@ def playable(s: State, inst: int) -> bool:
     if (c.card_type == "active" and s.tbuff.get("no_active")) or (c.card_type == "mental" and s.tbuff.get("no_mental")):
         return False
     if s.tbuff and any(k.startswith("no_tag:") and k[7:] in c.tags for k in s.tbuff):
-        return False   # 「やる気効果のスキルカード使用不可」
+        return False
     for cond in c.conds:
         if not check(s, cond):
             return False
@@ -434,8 +429,6 @@ def _zone(s: State, z: Zone, rng: random.Random, owner: int | None) -> None:
             else:
                 s.deck.insert(rng.randrange(len(s.deck) + 1), i)
     elif op == "unremove":
-        # every removed card goes to the bottom of the deck (master: the move's pick range is All), the first
-        # removed lowest; a 眠気 among them counts as a trouble card again
         moved, s.removed = s.removed, []
         s.trouble += sum(1 for i in moved if s.cards[i].card_type == "trouble")
         s.deck[:0] = moved
@@ -680,7 +673,7 @@ def _buff(s: State, e: Buff) -> None:
         s.tbuff[k] = s.tbuff.get(k, 0) + (e.turns or 1)
     elif k == "cost_cut":
         s.cost_cut += int(e.value)
-    elif k == "cost_add":   # 消費体力追加: the reverse of 消費体力削減 (permanent, stacks)
+    elif k == "cost_add":
         s.cost_cut -= int(e.value)
     elif k == "debuff_immune":
         s.debuff_immune += int(e.value)
@@ -800,9 +793,9 @@ def _start_turn(s: State, rng: random.Random, first: bool = False) -> None:
         s.plays_left += 1
         while s.held and len(s.hand) < HAND_MAX:
             s.hand.append(s.held.pop(0))
-    if s.tbuff.get("whim") and not first:   # 気まぐれ: not on turn 1's deal, nor on effect draws
+    if s.tbuff.get("whim") and not first:
         s.whim = {i: rng.choice(WHIM_COSTS) for i in s.hand}
-    _fire(s, rng, "turn_drawn")   # 「ターン開始後、…」: after the draw (so its draw can overflow the hand)
+    _fire(s, rng, "turn_drawn")
     s.unfresh = False
 
 
@@ -872,7 +865,7 @@ def end_turn(s: State, rng: random.Random) -> None:
             _hit(s, s.impression * (1 + _pct(s, "boost_impression") / 100))
     s.discard.extend(s.hand)
     s.hand = []
-    if s.turn >= s.max_turns:   # the last turn ends the exam without ticking (hiro-gakumas-hero, master flow)
+    if s.turn >= s.max_turns:
         s.turn += 1
         s.done = True
         s.turn_over = True
