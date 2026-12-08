@@ -22,10 +22,10 @@ export function StatusBadge({ tone, children }: { tone: Tone; children: ReactNod
 }
 
 /** Centred icon and short noun for an empty list, panel or table. */
-export function Empty({ icon: Icon, children }: { icon: LucideIcon; children: ReactNode }) {
+export function Empty({ icon: Icon, spin, children }: { icon: LucideIcon; spin?: boolean; children: ReactNode }) {
   return (
     <div className="flex flex-col items-center justify-center gap-1.5 px-3 py-6 text-[13px] text-muted-foreground">
-      <Icon className="size-5 opacity-60" />
+      <Icon className={cn("size-5 opacity-60", spin && "animate-spin motion-reduce:animate-none")} />
       {children}
     </div>
   );
