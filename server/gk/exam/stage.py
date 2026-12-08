@@ -1,0 +1,361 @@
+"""Exam emulator: a stage config → a playable `Session` with undo, previews and a JSON view.
+
+    s = Session(config, seed=1)     # config as written by the road agent (data/road/stages/<key>.json)
+    s.play(inst) / s.play("skip")   # end_turn runs by itself once the turn is over
+    s.undo(); s.set_hand(["名前", …]); s.recommend(1.0); s.autoplay(1.0)
+    s.view()                        # the dict the gateway serves (docs/architecture.md, Exam emulator)
+
+The emulator always starts at turn 1, even when the config was read mid-battle (`from_turn` > 1).
+"""
+from __future__ import annotations
+
+import random
+import secrets
+import time
+from functools import lru_cache
+from pathlib import Path
+
+from .effects import Card, Unknown, _walk, load_entries, parse_card, parse_stage_text, zukan_path
+from .search import evaluate
+from .sim import HAND_MAX, REST, State, add_stage, apply, begin, end_turn, new_state, playable, stamina_cost
+
+TYPES = ("vo", "da", "vi")
+LABELS = {
+    "score": "スコア", "stamina": "体力", "genki": "元気", "impression": "好印象", "motivation": "やる気",
+    "focus": "集中", "good": "好調", "perfect": "絶好調", "fullpower": "全力値", "enthusiasm": "熱意",
+    "stance_level": "指針段階", "cost_cut": "消費体力削減", "debuff_immune": "低下状態無効",
+    "half_cost": "消費体力減少", "double_cost": "消費体力増加", "score_down": "スコア上昇量減少",
+    "score_boost": "スコア上昇量増加", "bad": "不調", "anxiety": "不安", "no_genki": "元気増加無効",
+    "impression_extra": "好印象追加発動",
+}
+STANCE_JA = {"strength": "強気", "preserve": "温存", "fullpower": "全力", "leisure": "のんびり"}
+MAX_AUTOPLAY = 120.0
+
+
+class ConfigError(ValueError):
+    pass
+
+
+@lru_cache(maxsize=2)
+def _catalogue(path: str, mtime: float) -> tuple[dict[str, Card], dict[str, dict]]:
+    lib: dict[str, Card] = {}
+    entries: dict[str, dict] = {}
+    for e in load_entries(path):
+        if e["name"] not in entries:
+            entries[e["name"]] = e
+            lib[e["name"]] = parse_card(e)
+    return lib, entries
+
+
+def catalogue() -> tuple[dict[str, Card], dict[str, dict]]:
+    """(name → Card, name → P図鑑 entry), re-read when zukan.json changes."""
+    p = zukan_path()
+    return _catalogue(str(p), p.stat().st_mtime)
+
+
+def icon_url(entry: dict | None) -> str | None:
+    return "/zukan/" + entry["icon"] if entry and entry.get("icon") else None
+
+
+def card_list() -> list[dict]:
+    """Every catalogue card for a deck builder."""
+    lib, entries = catalogue()
+    out = []
+    for name, e in entries.items():
+        c = lib[name]
+        cost = (e.get("card") or {}).get("cost") or {"kind": "stamina", "value": 0}
+        out.append({
+            "name": name, "plan": c.plan, "type": c.card_type, "rarity": c.rarity, "upgraded": c.upgraded,
+            "cost": cost.get("value") or 0, "cost_kind": cost.get("kind"), "icon": icon_url(e),
+            "effects": list(e.get("effects", [])), "parsed": c.parsed,
+        })
+    return out
+
+
+def _cards(config: dict) -> tuple[list[Card], dict[str, Card]]:
+    lib, entries = catalogue()
+    custom = config.get("custom") or {}
+    made: dict[str, Card] = {}
+    deck = []
+    missing = []
+    for name in config["deck"]:
+        if name not in made:
+            e = entries.get(name)
+            if e is None:
+                missing.append(name)
+                continue
+            made[name] = parse_card({**e, "effects": list(custom[name])}) if name in custom else lib[name]
+        deck.append(made[name])
+    if missing:
+        raise ConfigError("not in the P図鑑 catalogue: " + ", ".join(dict.fromkeys(missing)))
+    return deck, lib
+
+
+def _turns(config: dict) -> tuple[list[float], list[str]]:
+    turns = config.get("turns")
+    if not isinstance(turns, list) or not turns:
+        raise ConfigError("turns: a non-empty list of {type, mult}")
+    try:
+        mults = [float(t["mult"]) for t in turns]
+    except (KeyError, TypeError, ValueError):
+        raise ConfigError("turns: each needs a numeric mult") from None
+    return mults, [t.get("type") if t.get("type") in TYPES else "" for t in turns]
+
+
+def build(config: dict, seed: int | None = None) -> tuple[State, random.Random]:
+    """A fresh battle at turn 1 from a stage config."""
+    if not isinstance(config.get("deck"), list) or not config["deck"]:
+        raise ConfigError("deck: a non-empty list of card names")
+    deck, lib = _cards(config)
+    mults, types = _turns(config)
+    rng = random.Random(seed)
+    s = new_state(deck, mults, int(config.get("stamina") or 30), rng, lib=lib, start=False)
+    try:
+        events = {int(k): v for k, v in (config.get("events") or {}).items()}
+    except ValueError:
+        raise ConfigError("events: keys must be turn numbers") from None
+    add_stage(s, events=events, items=list(config.get("items") or []), turn_types=types,
+              extra_draw=int(config.get("extra_draw") or 0), now=0)
+    begin(s, rng)
+    return s, rng
+
+
+# ───────────────────────────── view ─────────────────────────────
+
+def statuses(s: State) -> dict:
+    """Nonzero statuses: resources, 指針, turn buffs (turns left) and % buffs (summed %)."""
+    d: dict = {}
+    for k in ("impression", "motivation", "focus", "good", "perfect", "fullpower", "enthusiasm"):
+        if v := getattr(s, k):
+            d[k] = v
+    if s.stance:
+        d["stance"] = s.stance
+        d["stance_level"] = s.stance_level
+    for k in ("cost_cut", "debuff_immune"):
+        if v := getattr(s, k):
+            d[k] = v
+    for k, v in s.tbuff.items():
+        if v:
+            d[k] = v
+    for k, lst in s.pct.items():
+        if v := sum(x for x, _ in lst):
+            d[k] = v
+    return d
+
+
+def _snap(s: State) -> dict:
+    return {"score": s.score, "stamina": s.stamina, "genki": s.genki, **statuses(s)}
+
+
+def _diff(a: dict, b: dict) -> dict:
+    out = {}
+    for k in a.keys() | b.keys():
+        x, y = a.get(k, 0), b.get(k, 0)
+        if x == y:
+            continue
+        if isinstance(x, str) or isinstance(y, str):
+            out[k] = y or ""
+        else:
+            out[k] = round(y - x, 2) if isinstance(y - x, float) else y - x
+    return out
+
+
+def _diff_text(d: dict) -> str:
+    parts = []
+    for k in ("score", "stamina", "genki"):
+        if k in d:
+            parts.append(f"{LABELS[k]} {d[k]:+}")
+    for k, v in sorted(d.items()):
+        if k in ("score", "stamina", "genki"):
+            continue
+        if k == "stance":
+            parts.append(f"指針 → {STANCE_JA.get(v, v) or 'なし'}")
+        elif not isinstance(v, str):
+            parts.append(f"{LABELS.get(k, k)} {v:+}")
+    return " · ".join(parts) or "変化なし"
+
+
+def preview(s: State, inst: int) -> dict:
+    """apply() on a copy with a scratch rng: what playing `inst` changes right away."""
+    c = s.copy()
+    apply(c, inst, random.Random(0))
+    d = _diff(_snap(s), _snap(c))
+    return {"score_gain": d.pop("score", 0), "stamina": d.pop("stamina", 0), "genki": d.pop("genki", 0),
+            "statuses": d}
+
+
+def unparsed(s: State, config: dict) -> list[str]:
+    out = []
+    seen = set()
+    for c in s.cards:
+        for line in c.unknown:
+            if (c.name, line) not in seen:
+                seen.add((c.name, line))
+                out.append(f"{c.name}: {line}")
+    for t, text in sorted((config.get("events") or {}).items(), key=lambda kv: int(kv[0])):
+        for e in _walk(parse_stage_text(text)):
+            if isinstance(e, Unknown):
+                out.append(f"イベント T{t}: {e.text}")
+    for text in config.get("items") or []:
+        for e in _walk(parse_stage_text(text)):
+            if isinstance(e, Unknown):
+                out.append(f"Pアイテム: {e.text}")
+    return out
+
+
+class Session:
+    def __init__(self, config: dict, seed: int | None = None, sid: str | None = None):
+        self.seed = seed if seed is not None else secrets.randbelow(2 ** 31)
+        self.config = config
+        self.state, self.rng = build(config, self.seed)
+        self.id = sid or secrets.token_hex(6)
+        self.history: list[tuple[State, tuple, int]] = []
+        self.log: list[dict] = []
+        self._log_start()
+        self._unparsed = unparsed(self.state, config)
+        _, self._entries = catalogue()
+
+    # ── log ──
+
+    def _note(self, text: str, kind: str, **extra) -> None:
+        self.log.append({"turn": self.state.turn, "text": text, "kind": kind, **extra})
+
+    def _log_start(self) -> None:
+        s = self.state
+        t = s.turn_types[s.turn - 1] if s.turn - 1 < len(s.turn_types) else ""
+        self._note(f"ターン {s.turn} 開始 ({t or '?'} ×{s.mults[s.turn - 1]:g})", "turn")
+        if ev := (self.config.get("events") or {}).get(str(s.turn)):
+            self._note(f"イベント: {ev}", "event")
+
+    # ── actions ──
+
+    def _push(self) -> None:
+        self.history.append((self.state.copy(), self.rng.getstate(), len(self.log)))
+
+    def play(self, action: int | str) -> None:
+        s = self.state
+        if s.done:
+            raise ValueError("the battle is over")
+        if action == "skip" or action == REST:
+            a = REST
+        elif isinstance(action, int) and not isinstance(action, bool):
+            a = action
+            if a not in s.hand:
+                raise ValueError(f"card {a} is not in hand")
+            if not playable(s, a):
+                raise ValueError(f"{s.cards[a].name} cannot be played now")
+        else:
+            raise ValueError("action: a hand card's inst or \"skip\"")
+        self._push()
+        before = _snap(s)
+        apply(s, a, self.rng)
+        d = _diff(before, _snap(s))
+        name = "スキップ" if a == REST else s.cards[a].name
+        self._note(f"{name}: {_diff_text(d)}", "rest" if a == REST else "play", diff=d)
+        if s.turn_over and not s.done:
+            self._end_turn()
+        elif s.turn_over:
+            self._note(f"終了: スコア {s.score}", "end")
+
+    def _end_turn(self) -> None:
+        s = self.state
+        before = _snap(s)
+        turn = s.turn
+        end_turn(s, self.rng)
+        d = _diff(before, _snap(s))
+        gain = d.get("score", 0)
+        self.log.append({"turn": turn, "text": f"ターン {turn} 終了: スコア {gain:+}", "kind": "turn_end", "diff": d})
+        if s.done:
+            self._note(f"終了: スコア {s.score}", "end")
+        else:
+            self._log_start()
+
+    def undo(self) -> None:
+        if not self.history:
+            raise ValueError("nothing to undo")
+        st, rs, n = self.history.pop()
+        self.state = st
+        self.rng.setstate(rs)
+        del self.log[n:]
+
+    def set_hand(self, names: list[str]) -> None:
+        """Make the hand exactly these cards, taken from the hand, the deck, then the discard. Cards
+        dropped from the hand go back into the deck, which is reshuffled (the real draws are unknown)."""
+        s = self.state
+        if s.done:
+            raise ValueError("the battle is over")
+        if len(names) > HAND_MAX:
+            raise ValueError(f"at most {HAND_MAX} cards in hand")
+        old, deck, disc = list(s.hand), list(s.deck), list(s.discard)
+        hand = []
+        for n in names:
+            for pile in (old, deck, disc):
+                i = next((i for i in pile if s.cards[i].name == n), None)
+                if i is not None:
+                    pile.remove(i)
+                    hand.append(i)
+                    break
+            else:
+                raise ValueError(f"no {n} left in hand, deck or discard")
+        self._push()
+        s.hand, s.deck, s.discard = hand, deck + old, disc
+        self.rng.shuffle(s.deck)
+        self._note("手札を変更: " + "、".join(names), "hand")
+
+    def recommend(self, budget: float = 1.0) -> dict:
+        s = self.state
+        if s.done:
+            return {"ranked": [], "took": 0.0}
+        t0 = time.perf_counter()
+        stats = evaluate(s.copy(), max(0.05, min(5.0, budget)), random.Random())
+        ranked = sorted(stats.items(), key=lambda kv: (kv[1][0], kv[1][1]), reverse=True)
+        return {
+            "ranked": [{"action": "skip" if a == REST else a, "name": "スキップ" if a == REST else s.cards[a].name,
+                        "mean": round(m, 1), "rollouts": n} for a, (m, n) in ranked],
+            "took": round(time.perf_counter() - t0, 3),
+        }
+
+    def autoplay(self, budget: float = 1.0, cap: float = MAX_AUTOPLAY) -> None:
+        """Play the best action until the battle ends or `cap` seconds pass."""
+        end = time.monotonic() + cap
+        while not self.state.done and time.monotonic() < end:
+            left = end - time.monotonic()
+            r = self.recommend(min(budget, max(0.05, left)))
+            self.play(r["ranked"][0]["action"])
+
+    # ── view ──
+
+    def view(self) -> dict:
+        s = self.state
+        names = lambda ids: [s.cards[i].name for i in ids]  # noqa: E731
+        hand = []
+        for i in s.hand:
+            c = s.cards[i]
+            ok = not s.done and not s.turn_over and playable(s, i)
+            e = self._entries.get(c.name)
+            hand.append({
+                "inst": i, "name": c.name, "playable": ok, "cost": stamina_cost(s, i),
+                "preview": preview(s, i) if ok else None, "icon": icon_url(e),
+                "effects": list(c.lines) if c.lines else list((e or {}).get("effects", [])),
+            })
+        ev = self.config.get("events") or {}
+        cur = s.turn_types[s.turn - 1] if not s.done and s.turn - 1 < len(s.turn_types) else ""
+        return {
+            "id": self.id, "seed": self.seed, "turn": min(s.turn, s.max_turns), "max_turns": s.max_turns,
+            "done": s.done, "score": s.score, "stamina": s.stamina, "max_stamina": s.max_stamina,
+            "genki": s.genki, "plays_left": s.plays_left,
+            "turns": [{"type": s.turn_types[i] if i < len(s.turn_types) else "", "mult": m}
+                      for i, m in enumerate(s.mults)],
+            "current_type": cur, "statuses": statuses(s), "hand": hand,
+            "deck": names(s.deck), "discard": names(s.discard), "removed": names(s.removed), "held": names(s.held),
+            "events_ahead": [{"turn": int(t), "text": ev[t]} for t in sorted(ev, key=int) if int(t) > s.turn],
+            "log": self.log, "pass_rank": self.config.get("pass_rank"), "unparsed": self._unparsed,
+            "can_undo": bool(self.history),
+        }
+
+
+# ───────────────────────────── stage configs ─────────────────────────────
+
+def stages_dir() -> Path:
+    from gk.config import CONFIG
+    return CONFIG.data / "road" / "stages"

@@ -5,6 +5,7 @@ Endpoints
   /ws/rpc    browser, JSON envelopes both ways
   /ws/media  browser, binary media frames (see gk.proto); one encoder per connected viewer
   /api/frame.jpg  latest frame, handy for scripts
+  /api/exam/...   game-free stage battle emulator (gk.exam.stage; docs/architecture.md, Exam emulator)
 No auth: the gateway is meant for a trusted network (tailnet). /ws/bus only accepts loopback peers.
 """
 
@@ -22,6 +23,7 @@ from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from gk.config import CONFIG
+from gk.exam import stage as exam
 from gk.proto import BUS_STREAM, FLAG_KEY, KIND_JPEG, MEDIA_HEADER, SNAPSHOT_STREAM, envelope, unpack_media_header
 
 log = logging.getLogger("gk.gateway")
@@ -384,6 +386,126 @@ async def zukan_file(request: Request):
     return FileResponse(target, headers={"Cache-Control": "no-cache"})
 
 
+# ───────────────────────────── exam emulator ─────────────────────────────
+# Game-free stage battles (gk.exam.stage). Sessions live in memory, least recently used dropped past 50.
+
+EXAM_SESSIONS: collections.OrderedDict[str, tuple[asyncio.Lock, exam.Session]] = collections.OrderedDict()
+EXAM_MAX_SESSIONS = 50
+
+
+def _bad(msg: str, code: int = 400) -> JSONResponse:
+    return JSONResponse({"error": msg}, status_code=code)
+
+
+async def _body(request: Request) -> dict:
+    try:
+        b = await request.json()
+    except ValueError:
+        return {}
+    return b if isinstance(b, dict) else {}
+
+
+def _session(request: Request):
+    sid = request.path_params["sid"]
+    got = EXAM_SESSIONS.get(sid)
+    if got is not None:
+        EXAM_SESSIONS.move_to_end(sid)
+    return got
+
+
+async def exam_cards(_req: Request):
+    try:
+        return JSONResponse(await asyncio.to_thread(exam.card_list))
+    except FileNotFoundError:
+        return PlainTextResponse("no P図鑑 scrape yet", status_code=404)
+
+
+async def exam_stages(_req: Request):
+    out = []
+    d = exam.stages_dir()
+    for f in sorted(d.glob("*.json")) if d.is_dir() else []:
+        try:
+            c = json.loads(f.read_text())
+        except (OSError, ValueError):
+            continue
+        out.append({"key": f.stem, "idol": c.get("idol"), "stage": c.get("stage"), "turns": len(c.get("turns") or []),
+                    "deck_size": len(c.get("deck") or []), "saved": c.get("saved")})
+    return JSONResponse(out)
+
+
+async def exam_stage(request: Request):
+    d = exam.stages_dir().resolve()
+    f = (d / (request.path_params["key"] + ".json")).resolve()
+    if f.parent != d or not f.is_file():
+        return PlainTextResponse("not found", status_code=404)
+    return FileResponse(f, media_type="application/json", headers={"Cache-Control": "no-cache"})
+
+
+async def exam_new(request: Request):
+    b = await _body(request)
+    config, seed = b.get("config"), b.get("seed")
+    if not isinstance(config, dict):
+        return _bad("config: an object")
+    if seed is not None and not isinstance(seed, int):
+        return _bad("seed: an integer")
+    try:
+        s = await asyncio.to_thread(exam.Session, config, seed)
+    except FileNotFoundError:
+        return _bad("no P図鑑 catalogue", 404)
+    except (ValueError, TypeError, KeyError) as e:
+        return _bad(f"bad config: {e}")
+    EXAM_SESSIONS[s.id] = (asyncio.Lock(), s)
+    while len(EXAM_SESSIONS) > EXAM_MAX_SESSIONS:
+        EXAM_SESSIONS.popitem(last=False)
+    return JSONResponse(s.view())
+
+
+async def exam_get(request: Request):
+    got = _session(request)
+    if got is None:
+        return _bad("no such session", 404)
+    lock, s = got
+    async with lock:
+        return JSONResponse(s.view())
+
+
+def _budget(b: dict, default: float = 1.0) -> float:
+    try:
+        return max(0.05, min(5.0, float(b.get("budget", default))))
+    except (TypeError, ValueError):
+        return default
+
+
+async def exam_op(request: Request):
+    """play / undo / hand / recommend / autoplay on one session; one at a time per session."""
+    got = _session(request)
+    if got is None:
+        return _bad("no such session", 404)
+    lock, s = got
+    op = request.path_params["op"]
+    b = await _body(request)
+    async with lock:
+        try:
+            if op == "play":
+                s.play(b.get("action"))
+            elif op == "undo":
+                s.undo()
+            elif op == "hand":
+                names = b.get("names")
+                if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+                    return _bad("names: a list of card names")
+                s.set_hand(names)
+            elif op == "recommend":
+                return JSONResponse(await asyncio.to_thread(s.recommend, _budget(b)))
+            elif op == "autoplay":
+                await asyncio.to_thread(s.autoplay, _budget(b))
+            else:
+                return _bad("unknown operation", 404)
+        except ValueError as e:
+            return _bad(str(e))
+        return JSONResponse(s.view())
+
+
 async def status_json(request: Request):
     return JSONResponse({"layers": hub.layer_status(), "status": hub.last_status})
 
@@ -418,6 +540,12 @@ app = Starlette(
         Route("/api/open-url", open_url, methods=["POST"]),
         Route("/api/zukan", zukan_json),
         Route("/zukan/{path:path}", zukan_file),
+        Route("/api/exam/cards", exam_cards),
+        Route("/api/exam/stages", exam_stages),
+        Route("/api/exam/stages/{key}", exam_stage),
+        Route("/api/exam/sessions", exam_new, methods=["POST"]),
+        Route("/api/exam/sessions/{sid}", exam_get),
+        Route("/api/exam/sessions/{sid}/{op}", exam_op, methods=["POST"]),
         Route("/{path:path}", spa),
     ]
 )

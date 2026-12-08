@@ -1,0 +1,132 @@
+"""Exam emulator (gk.exam.stage) and its gateway routes, on a small fake P図鑑 catalogue."""
+import json
+
+import pytest
+
+from gk.exam import stage
+
+
+def entry(i, name, lines, cost=2, card_type="active"):
+    return {"id": i, "name": name, "effects": lines, "tags": [], "type": "センス", "upgraded": name.endswith("+"),
+            "icon": f"icons/card/{i:04d}.png",
+            "card": {"card_type": card_type, "cost": {"kind": "stamina", "value": cost}, "rarity": "R"}}
+
+
+CARDS = [
+    entry(0, "hit", ["パラメータ+10"]),
+    entry(1, "hit+", ["パラメータ+15"]),
+    entry(2, "imp", ["好印象+4"], card_type="mental"),
+    entry(3, "genki", ["元気+5"], cost=1),
+    entry(4, "big", ["パラメータ+40"], cost=8),
+]
+
+CONFIG = {
+    "idol": "テスト", "stage": 1, "saved": 0, "stamina": 30, "pass_rank": 3, "from_turn": 1,
+    "turns": [{"type": "vi", "mult": 2.0}, {"type": "da", "mult": 3.0}, {"type": "vo", "mult": 4.0}],
+    "events": {"2": "好印象が3以上の場合、好印象+5"},
+    "items": [], "extra_draw": 0,
+    "deck": ["hit", "hit+", "imp", "genki", "big", "hit", "imp", "genki"],
+    "custom": {"big": ["パラメータ+60"]},
+}
+
+
+@pytest.fixture(autouse=True)
+def zukan(tmp_path, monkeypatch):
+    f = tmp_path / "zukan.json"
+    f.write_text(json.dumps({"kinds": {"card": CARDS}}, ensure_ascii=False))
+    monkeypatch.setenv("GK_ZUKAN", str(f))
+    stages = tmp_path / "stages"
+    stages.mkdir()
+    (stages / "テスト-1.json").write_text(json.dumps(CONFIG, ensure_ascii=False))
+    monkeypatch.setattr(stage, "stages_dir", lambda: stages)
+    return f
+
+
+def test_build_and_view():
+    s = stage.Session(CONFIG, seed=1)
+    v = s.view()
+    assert v["turn"] == 1 and v["max_turns"] == 3 and v["current_type"] == "vi" and v["stamina"] == 30
+    assert len(v["hand"]) == 3 and len(v["deck"]) == 5
+    assert v["events_ahead"] == [{"turn": 2, "text": CONFIG["events"]["2"]}]
+    big = [c for c in s.state.cards if c.name == "big"][0]
+    assert big.lines == ("パラメータ+60",)                 # custom lines replace the P図鑑 text
+    h = v["hand"][0]
+    assert h["icon"].startswith("/zukan/icons/card/") and h["preview"] is not None
+
+
+def test_unknown_card_is_a_config_error():
+    with pytest.raises(stage.ConfigError):
+        stage.Session({**CONFIG, "deck": ["nope"]})
+
+
+def test_play_logs_and_undo():
+    s = stage.Session(CONFIG, seed=1)
+    s.set_hand(["hit", "imp", "genki"])
+    hit = next(c for c in s.view()["hand"] if c["name"] == "hit")
+    assert hit["preview"]["score_gain"] == 20                 # 10 × 2.0
+    s.play(hit["inst"])
+    v = s.view()
+    assert v["score"] == 20 and v["turn"] == 2              # one play a turn: the turn ended by itself
+    assert [e["kind"] for e in v["log"]][-4:] == ["play", "turn_end", "turn", "event"]
+    s.undo()
+    v = s.view()
+    assert v["score"] == 0 and v["turn"] == 1 and sorted(c["name"] for c in v["hand"]) == ["genki", "hit", "imp"]
+    s.undo()                                                  # the hand override too
+    assert not s.history
+    with pytest.raises(ValueError):
+        s.undo()
+
+
+def test_event_fires_and_illegal_play():
+    s = stage.Session(CONFIG, seed=2)
+    s.set_hand(["imp"])
+    s.play(s.state.hand[0])
+    assert s.state.impression == 3 + 5                       # −1 at turn 2's start, then the event
+    assert any(e["kind"] == "event" for e in s.log)
+    with pytest.raises(ValueError):
+        s.play(999)
+    s.play("skip")
+    assert s.state.turn == 3
+
+
+def test_hand_override_errors():
+    s = stage.Session(CONFIG, seed=1)
+    with pytest.raises(ValueError):
+        s.set_hand(["hit", "hit", "hit"])                    # only two in the deck
+    s.set_hand(["big", "hit+"])
+    assert [c.name for c in map(s.state.cards.__getitem__, s.state.hand)] == ["big", "hit+"]
+    assert len(s.state.deck) + len(s.state.hand) + len(s.state.discard) == 8
+
+
+def test_recommend_and_autoplay():
+    s = stage.Session(CONFIG, seed=3)
+    r = s.recommend(0.2)
+    assert r["ranked"] and r["ranked"][-1]["mean"] <= r["ranked"][0]["mean"]
+    assert {"action", "name", "mean", "rollouts"} <= r["ranked"][0].keys()
+    s.autoplay(0.05)
+    v = s.view()
+    assert v["done"] and v["score"] > 0 and v["log"][-1]["kind"] == "end"
+
+
+def test_routes():
+    starlette = pytest.importorskip("starlette.testclient")
+    from gk.gateway.app import app
+    c = starlette.TestClient(app)
+    cards = c.get("/api/exam/cards").json()
+    assert {x["name"] for x in cards} >= {"hit", "big"} and cards[0]["icon"] == "/zukan/icons/card/0000.png"
+    assert c.get("/api/exam/stages").json()[0]["key"] == "テスト-1"
+    cfg = c.get("/api/exam/stages/テスト-1").json()
+    assert c.get("/api/exam/stages/nope").status_code == 404
+    v = c.post("/api/exam/sessions", json={"config": cfg, "seed": 1}).json()
+    sid = v["id"]
+    assert c.get(f"/api/exam/sessions/{sid}").json()["turn"] == 1
+    assert c.post(f"/api/exam/sessions/{sid}/play", json={"action": 999}).status_code == 400
+    v = c.post(f"/api/exam/sessions/{sid}/hand", json={"names": ["hit"]}).json()
+    v = c.post(f"/api/exam/sessions/{sid}/play", json={"action": v["hand"][0]["inst"]}).json()
+    assert v["turn"] == 2 and v["score"] == 20
+    assert c.post(f"/api/exam/sessions/{sid}/undo").json()["turn"] == 1
+    r = c.post(f"/api/exam/sessions/{sid}/recommend", json={"budget": 0.1}).json()
+    assert r["ranked"] and "took" in r
+    assert c.post(f"/api/exam/sessions/{sid}/autoplay", json={"budget": 0.05}).json()["done"]
+    assert c.post("/api/exam/sessions", json={"config": {**cfg, "deck": ["nope"]}}).status_code == 400
+    assert c.get("/api/exam/sessions/nope").status_code == 404

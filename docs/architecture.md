@@ -240,6 +240,7 @@ The **P図鑑** view browses the last scrape from `GET /api/zukan`. Tabs pick th
 | `effects.py` | OCR clean-up, the effect model (frozen dataclasses), the line parser, `Card`, `load_cards()` → `{name: Card}` |
 | `sim.py` | `State`, `new_state`, `begin`, `add_stage`, `legal_actions`, `apply`, `end_turn`, `step`, `playable`, `stamina_cost` |
 | `search.py` | `heuristic`, `greedy`, `rollout`, `evaluate`, `choose` |
+| `stage.py` | the exam emulator: stage config → `Session` (play, undo, hand override, recommend, autoplay, `view()`); see Exam emulator |
 | `tools/exam/coverage.py` | % of lines and cards fully parsed (overall and per plan), top unparsed fragments (`--plan`, `--cards`) |
 | `tools/exam/play.py` | plays simulated exams with random / greedy / mc policies and prints mean scores (`--verbose` prints each mc decision) |
 | `server/tests/exam/` | pytest: parser cases, one test per rule below, the whole catalogue parses and simulates |
@@ -318,6 +319,57 @@ Statuses for a mirror: put パラメータ上昇量減少 in `pct["score_down"]`
 13. 不調 is the mirror of 好調: card score ×1/1.5 (−33%), not on 好印象's turn-end score. 不安 halves 好印象's turn-end score. 不調, 不安, パラメータ上昇量減少, 消費体力増加 and 元気増加無効 are 低下状態 that 低下状態無効 blocks (`BAD_MULT`, `ANXIETY_MULT`, `DEBUFFS` in `sim.py`).
 14. 好印象追加発動+N: 好印象's turn-end score happens N more times while it lasts.
 15. `直前に…を使用した状態` is the last card played, whatever the turn; REST does not clear it.
+
+## Exam emulator
+
+`server/gk/exam/stage.py` plays a stage battle without the game, for the web console: build it from a stage config, play cards, undo, mirror the real game's draws, and ask the search for the best play. The gateway serves it under `/api/exam/` (sessions in memory, the 50 most recently used kept; gone on a gateway restart).
+
+**Stage config**, as the road agent writes it to `data/road/stages/<idol>-<stage>.json` (also what `POST /api/exam/sessions` takes):
+
+```json
+{"idol": "氷渡香名江", "stage": 3, "saved": 1765170000, "stamina": 36, "pass_rank": 3, "from_turn": 1,
+ "turns": [{"type": "vi", "mult": 27.0}, …],          // one per turn; type vo/da/vi/"?"; 2700% → 27.0
+ "events": {"3": "集中が2以上の場合、…"},               // absolute turn → event text
+ "items": ["P item text", …], "extra_draw": 0,
+ "deck": ["card name", …],                             // P図鑑 names, "+" for 強化
+ "custom": {"card name": ["effect line", …]}}          // these lines instead of the P図鑑 text
+```
+
+`deck` and `turns` are required; `stamina` defaults to 30. `build(config, seed)` takes each card from the catalogue by name (a `custom` one is `parse_card` of its P図鑑 entry with the custom lines), then `new_state(start=False)`, `add_stage(events, items, turn types, extra_draw, now=0)`, `begin`. The emulator always starts at turn 1, even when the config was read mid-battle (`from_turn` > 1). A name not in the catalogue is a 400.
+
+`Session` holds the state, its rng, the config, an undo stack (state copy + rng state + log length per action) and a log. A play runs `end_turn` by itself once the turn is over, so a session sits at a turn with plays left or is `done`.
+
+| Route | Body | Returns |
+|---|---|---|
+| `GET /api/exam/cards` | | `[{name, plan, type (active/mental/trouble), rarity, upgraded, cost, cost_kind (stamina/stamina_direct/resource), icon, effects: [lines], parsed}]`, one per catalogue name |
+| `GET /api/exam/stages` | | `[{key, idol, stage, turns, deck_size, saved}]` from `data/road/stages/*.json` (`key` is the file stem) |
+| `GET /api/exam/stages/{key}` | | that config |
+| `POST /api/exam/sessions` | `{config, seed?}` | view |
+| `GET /api/exam/sessions/{id}` | | view |
+| `POST /api/exam/sessions/{id}/play` | `{action: <inst> \| "skip"}` | view; 400 `{error}` when the card is not in hand or not playable |
+| `POST /api/exam/sessions/{id}/undo` | | view; 400 when there is nothing to undo |
+| `POST /api/exam/sessions/{id}/hand` | `{names: [...]}` | view: the hand becomes exactly these cards, taken from the hand, then the deck, then the discard; the cards dropped go back into the deck, which is reshuffled. Undoable |
+| `POST /api/exam/sessions/{id}/recommend` | `{budget: s ≤ 5}` | `{ranked: [{action, name, mean, rollouts}], took}`: `search.evaluate` on a copy, in a thread, best mean final score first; `action` is an inst or `"skip"` |
+| `POST /api/exam/sessions/{id}/autoplay` | `{budget}` | view after playing the best action (that much search each) to the end, capped at 120 s in all. Each play is its own undo step |
+
+Unknown session: 404. Operations on one session run one at a time (an `asyncio.Lock`), so a `GET` during an autoplay waits for it.
+
+**View**:
+
+```
+{id, seed, turn, max_turns, done, score, stamina, max_stamina, genki, plays_left, can_undo,
+ turns: [{type, mult}], current_type,
+ statuses: {impression, motivation, focus, good, perfect, fullpower, enthusiasm, stance, stance_level,
+            cost_cut, debuff_immune, <turn buffs: half_cost, double_cost, bad, anxiety, no_genki, …: turns left>,
+            <% buffs: score_down, score_boost, boost_*, gain_*, impression_extra, …: summed %>},   // nonzero only
+ hand: [{inst, name, playable, cost, preview, icon, effects}],
+ deck, discard, removed, held: [names],          // deck order is the draw order reversed (top = last)
+ events_ahead: [{turn, text}],                   // config events after the current turn
+ log: [{turn, text, kind, diff?}],
+ pass_rank, unparsed: ["<card or イベント Tn or Pアイテム>: <text>"]}
+```
+
+`preview` (null when not playable) is `apply()` on a copy with a scratch rng: `{score_gain, stamina, genki, statuses: {name: change}}`, the immediate changes (a stance change shows its new name). `log` kinds: `turn` (turn N starts, with type and multiplier), `event` (that turn's event text; its effect shows in the previous `turn_end` diff), `play`, `rest`, `turn_end` (score from 好印象 and turn-end effects), `hand` (override), `end`. `diff` is the same changes map as a preview. `icon` is a gateway path (`/zukan/icons/card/NNNN.png`), null for generated cards such as 眠気. `unparsed` lists what the engine skips: card lines and event / item text it could not read.
 
 ## アイドルへの道 battles
 
