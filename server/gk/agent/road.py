@@ -997,7 +997,7 @@ async def open_idol(r: Run, idol: str) -> View:
         await asyncio.sleep(1.5)
         r.tapped_at = time.time() - 1
         v = await r.scene()
-    if not v.find("IDOLROAD") and not v.find("合計") and not v.find("再開する"):
+    if not v.find("IDOLROAD") and not v.find("合計") and not v.find("再開する") and not retry_dialog(v):
         v = await r.home()
         tab = next((e for e in v.elements if norm(e.text) == norm("コンテスト") and e.centre[1] > 0.85), None)
         if not tab:
@@ -1007,6 +1007,8 @@ async def open_idol(r: Run, idol: str) -> View:
         await r.tap(v.find("への道"), "open アイドルへの道")
         v = await r.scene(lambda v: bool(v.find("合計")) or bool(v.find("SKIP")) or bool(v.find("再開する")),
                           "the アイドルへの道 top", timeout=30)
+    if retry_dialog(v):  # a run cut off at the retry dialog
+        return await confirm_retry(r, v, reform=False)
     if b := v.find("再開する", ("button",)) or v.find("再開する"):  # 「アイドルへの道再開」: a battle cut off (game exit)
         await r.tap(b, "resume the cut-off stage")
         return await r.scene(in_battle, "the resumed battle", timeout=40)
@@ -1050,6 +1052,20 @@ async def form_deck(r: Run, offset: int = 0) -> None:
         if on_setup(v):
             return
     raise Failed("the memory picker did not close")
+
+
+def retry_dialog(v: View) -> bool:
+    return bool(v.find("再挑戦確認") or v.find("同じ編成で再挑戦"))
+
+
+async def confirm_retry(r: Run, v: View, reform: bool) -> View:
+    """「再挑戦確認」: 編成して再挑戦 (the setup) or 同じ編成で再挑戦 (straight to the battle), then OK."""
+    choice = "編成して再挑戦" if reform else "同じ編成で再挑戦"
+    if c := v.find(choice):
+        await r.tap(c, choice)
+        await asyncio.sleep(0.6)
+    await r.tap(v.find("OK", ("button",)) or v.find("OK"), "confirm the retry")
+    return await r.scene(lambda v: in_battle(v) or on_setup(v), "the retry", timeout=40)
 
 
 async def road_clear(r: Run) -> str:
@@ -1142,7 +1158,10 @@ async def road_clear(r: Run) -> str:
             if not b:
                 raise Failed(f"stage {stage}: no 再挑戦 after rank {rank}")
             await r.tap(b, f"retry stage {stage}")
-            v = await r.scene(lambda v: in_battle(v) or on_setup(v), "the retry", timeout=40)
+            v = await r.scene(lambda v: in_battle(v) or on_setup(v) or retry_dialog(v), "the retry",
+                              timeout=40)
+            if retry_dialog(v):  # 編成して (to the setup, where the memories change every second miss) or 同じ編成で
+                v = await confirm_retry(r, v, reform=tries[stage] % 2 == 0)
             if on_setup(v):
                 continue
     return "; ".join(done) or "nothing cleared"
