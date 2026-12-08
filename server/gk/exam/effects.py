@@ -327,7 +327,7 @@ def normalise(line: str) -> str:
     # stray icon glyphs OCR'd as symbols
     s = re.sub(r"[🌸😊🌳®@?*?şû〜~`■□◆◇]", "", s)
     # an inline resource icon read as letters/katakana right before the resource name
-    s = re.sub(r"(^|[、,)])(?:M|G|C|ビジア?ル|(?:ボーカル)+|(?:ダンス)+)(?=集中|好調|好印象|やる気|元気|消費体力|固定)", r"\1", s)
+    s = re.sub(r"(^|[、,)])(?:M|G|C|ビジア?ル|(?:ボーカル)+|(?:ダンス)+)(?=集中|好調|好印象|やる気|元気|消費体力|固定|ターン追加|スキルカード|パラメータ|スコア)", r"\1", s)
     s = s.replace("体カ", "体力")
     s = s.replace("减", "減").replace("调", "調").replace("状能", "状態").replace("スキカー用数", "スキルカード使用数")
     s = re.sub(r"(?<=\d)タン|(?<=\d)タ-(?=\))|(?<=[、,])[夕タ]ン(?=開始|終了)", "ターン", s)
