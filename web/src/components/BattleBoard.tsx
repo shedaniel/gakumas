@@ -185,7 +185,7 @@ export function BattleBoard({
   return (
     <div className="flex flex-col gap-4 p-3 sm:p-4">
       <TurnTrack view={view} busy={busy} onStage={onStage} />
-      {(timeline || view.timeline.some((p) => p.pred)) && <ScoreTimeline view={view} />}
+      {(timeline || view.projection || view.timeline.some((p) => p.pred)) && <ScoreTimeline view={view} />}
       <div className="flex flex-col gap-2 border-y py-3">
         <StatusStrip view={view} predicted={best} />
         <StatusTags statuses={view.statuses} />

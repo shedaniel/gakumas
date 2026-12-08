@@ -1,13 +1,14 @@
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { fmt } from "@/components/ExamBoard";
-import type { ExamView, TimelinePoint } from "@/lib/exam";
+import type { ExamView, Projection, TimelinePoint } from "@/lib/exam";
 import { TURN_SHORT } from "@/lib/rules";
 
-const H = 132;
+const H = 140;
 const PAD = { top: 8, right: 8, bottom: 16, left: 34 };
 /** A turn type's token colour; "?" and anything else is muted. */
 const typeFill = (t: string) => (t === "vo" || t === "da" || t === "vi" ? `var(--${t})` : "var(--muted-foreground)");
 const compact = new Intl.NumberFormat("ja-JP", { notation: "compact", maximumFractionDigits: 1 });
+const CALIB = "var(--chart-5)";
 
 /** The smallest round tick step (1, 2, 2.5 or 5 × 10ⁿ) that covers `top` in at most 5 steps. */
 function niceStep(top: number) {
@@ -16,6 +17,8 @@ function niceStep(top: number) {
 }
 
 type Placed = TimelinePoint & { x: number; last: boolean };
+type FanPoint = Projection["turns"][number] & { x: number };
+type Hit = { kind: "past"; p: Placed } | { kind: "future"; f: FanPoint };
 
 /**
  * Where each move sits on a turn axis: a turn is one unit wide and its moves share it evenly, so the axis
@@ -35,15 +38,34 @@ function place(view: ExamView): Placed[] {
   });
 }
 
+function Swatch({ children }: { children: ReactNode }) {
+  return (
+    <svg width="16" height="10" aria-hidden className="shrink-0">
+      {children}
+    </svg>
+  );
+}
+
+function Row({ k, children }: { k: string; children: ReactNode }) {
+  return (
+    <div className="flex justify-between gap-4">
+      <span className="text-muted-foreground">{k}</span>
+      <span className="tabular-nums">{children}</span>
+    </div>
+  );
+}
+
 /**
- * The solver's predicted final score after each move (mean line, p10–p90 band of its rollouts: draw luck)
- * against the score so far, on a turn axis with each turn's type along the bottom. Points without a
- * search leave a gap in the band and line; hover (or tap) a move for its numbers.
+ * A fan chart on a turn axis. Left of now, the score so far (solid). Right of now, the projected score at
+ * each turn end for the recommended play (`view.projection`): the median and p25–p75 / p10–p90 bands, which
+ * widen with the turns left and end at the final-score distribution. The thin dashed line is each move's
+ * predicted final score (予測最終スコアの推移), a calibration check: it rises over a battle because the
+ * rollouts play weaker than the search. Each turn's type runs along the bottom; hover or tap for numbers.
  */
 export function ScoreTimeline({ view }: { view: ExamView }) {
   const box = useRef<HTMLDivElement>(null);
   const [w, setW] = useState(0);
-  const [hover, setHover] = useState<number | null>(null);
+  const [hover, setHover] = useState<Hit | null>(null);
   useLayoutEffect(() => {
     const el = box.current;
     if (!el) return;
@@ -54,9 +76,18 @@ export function ScoreTimeline({ view }: { view: ExamView }) {
   }, []);
 
   const pts = useMemo(() => place(view), [view]);
-  const preds = pts.filter((p) => p.pred);
-  const latest = preds[preds.length - 1]?.pred ?? null;
-  const top = Math.max(1, ...pts.map((p) => Math.max(p.score, p.pred?.p90 ?? 0)));
+  const now = pts[pts.length - 1];
+  const proj = !view.done && now ? view.projection : null;
+  // The fan starts at the current score (no spread yet) and has one point per turn end ahead.
+  const fan: FanPoint[] = proj
+    ? [
+        { turn: now.turn, x: now.x, p10: now.score, p25: now.score, p50: now.score, p75: now.score, p90: now.score },
+        ...proj.turns.map((t) => ({ ...t, x: t.turn })),
+      ]
+    : [];
+  const final = proj?.turns[proj.turns.length - 1] ?? null;
+  const latest = [...pts].reverse().find((p) => p.pred)?.pred ?? null;
+  const top = Math.max(1, ...pts.map((p) => Math.max(p.score, p.pred?.mean ?? 0)), ...fan.map((f) => f.p90));
   const step = niceStep(top * 1.04);
   const yMax = Math.ceil((top * 1.04) / step) * step;
   const turns = Math.max(1, view.max_turns);
@@ -64,8 +95,11 @@ export function ScoreTimeline({ view }: { view: ExamView }) {
   const ph = H - PAD.top - PAD.bottom;
   const X = (x: number) => PAD.left + (x / turns) * pw;
   const Y = (y: number) => PAD.top + ph - (y / yMax) * ph;
-  const line = (ps: Placed[], f: (p: Placed) => number) => ps.map((p, i) => `${i ? "L" : "M"}${X(p.x).toFixed(1)},${Y(f(p)).toFixed(1)}`).join("");
-  // Runs of consecutive searched moves: band and mean line break where a move was not searched.
+  const path = <T extends { x: number }>(ps: T[], f: (p: T) => number) =>
+    ps.map((p, i) => `${i ? "L" : "M"}${X(p.x).toFixed(1)},${Y(f(p)).toFixed(1)}`).join("");
+  const band = (lo: (f: FanPoint) => number, hi: (f: FanPoint) => number) =>
+    `${path(fan, hi)}${[...fan].reverse().map((f) => `L${X(f.x).toFixed(1)},${Y(lo(f)).toFixed(1)}`).join("")}Z`;
+  // Runs of consecutive searched moves: the calibration line breaks where a move was not searched.
   const runs: Placed[][] = [];
   pts.forEach((p, i) => {
     if (!p.pred) return;
@@ -73,42 +107,51 @@ export function ScoreTimeline({ view }: { view: ExamView }) {
     else runs.push([p]);
   });
   const ticks = Array.from({ length: Math.round(yMax / step) + 1 }, (_, i) => i * step);
-  const h = hover !== null ? pts[hover] : null;
 
   const onMove = (e: React.PointerEvent<SVGSVGElement>) => {
     const r = e.currentTarget.getBoundingClientRect();
     const x = ((e.clientX - r.left - PAD.left) / pw) * turns;
-    let best = 0;
-    pts.forEach((p, i) => Math.abs(p.x - x) < Math.abs(pts[best].x - x) && (best = i));
-    setHover(pts.length ? best : null);
+    const hits: Hit[] = [...pts.map((p) => ({ kind: "past", p }) as Hit), ...fan.slice(1).map((f) => ({ kind: "future", f }) as Hit)];
+    const at = (h: Hit) => (h.kind === "past" ? h.p.x : h.f.x);
+    setHover(hits.reduce<Hit | null>((b, h) => (!b || Math.abs(at(h) - x) < Math.abs(at(b) - x) ? h : b), null));
   };
+  const hx = hover ? X(hover.kind === "past" ? hover.p.x : hover.f.x) : 0;
 
   return (
     <div className="flex flex-col gap-1.5">
       <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-[13px]">
         <span className="text-muted-foreground">予測スコア</span>
-        {latest && (
+        {final ? (
           <span className="tabular-nums">
-            <b className="font-semibold">{fmt(latest.mean)}</b>
+            <b className="font-semibold">{fmt(final.p50)}</b>
             <span className="text-xs text-muted-foreground">
               {" "}
-              {fmt(latest.p10)}–{fmt(latest.p90)}
+              {fmt(final.p10)}–{fmt(final.p90)}
             </span>
           </span>
+        ) : (
+          latest && <b className="font-semibold tabular-nums">{fmt(latest.mean)}</b>
         )}
-        <span className="ml-auto flex items-center gap-3 text-[11px] text-muted-foreground">
+        <span className="ml-auto flex flex-wrap items-center justify-end gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground">
           <span className="flex items-center gap-1.5">
-            <svg width="16" height="10" aria-hidden>
-              <rect x="0" y="1" width="16" height="8" rx="2" fill="var(--primary)" opacity="0.16" />
+            <Swatch>
+              <line x1="0" y1="5" x2="16" y2="5" stroke="var(--muted-foreground)" strokeWidth="2" />
+            </Swatch>
+            スコア
+          </span>
+          <span className="flex items-center gap-1.5">
+            <Swatch>
+              <rect x="0" y="0" width="16" height="10" rx="2" fill="var(--primary)" opacity="0.12" />
+              <rect x="0" y="2.5" width="16" height="5" fill="var(--primary)" opacity="0.2" />
               <line x1="0" y1="5" x2="16" y2="5" stroke="var(--primary)" strokeWidth="2" />
-            </svg>
+            </Swatch>
             予測 p10–p90
           </span>
           <span className="flex items-center gap-1.5">
-            <svg width="16" height="10" aria-hidden>
-              <line x1="0" y1="5" x2="16" y2="5" stroke="var(--muted-foreground)" strokeWidth="2" />
-            </svg>
-            スコア
+            <Swatch>
+              <line x1="0" y1="5" x2="16" y2="5" stroke={CALIB} strokeWidth="1.5" strokeDasharray="3 2" />
+            </Swatch>
+            予測最終スコアの推移
           </span>
         </span>
       </div>
@@ -119,7 +162,7 @@ export function ScoreTimeline({ view }: { view: ExamView }) {
             height={H}
             className="block touch-pan-y select-none"
             role="img"
-            aria-label="予測スコアの推移"
+            aria-label="スコアと予測"
             onPointerMove={onMove}
             onPointerDown={onMove}
             onPointerLeave={() => setHover(null)}
@@ -148,68 +191,78 @@ export function ScoreTimeline({ view }: { view: ExamView }) {
                 </rect>
               </g>
             ))}
-            {runs.map((r, i) => (
-              <g key={i}>
-                <path
-                  d={`${line(r, (p) => p.pred!.p90)}${[...r].reverse().map((p) => `L${X(p.x).toFixed(1)},${Y(p.pred!.p10).toFixed(1)}`).join("")}Z`}
-                  fill="var(--primary)"
-                  opacity="0.16"
-                />
-                <path d={line(r, (p) => p.pred!.mean)} fill="none" stroke="var(--primary)" strokeWidth="2" strokeLinejoin="round" />
-                {r.length === 1 && <circle cx={X(r[0].x)} cy={Y(r[0].pred!.mean)} r="2.5" fill="var(--primary)" />}
+            {fan.length > 1 && (
+              <g>
+                <path d={band((f) => f.p10, (f) => f.p90)} fill="var(--primary)" opacity="0.12" />
+                <path d={band((f) => f.p25, (f) => f.p75)} fill="var(--primary)" opacity="0.2" />
+                <path d={path(fan, (f) => f.p50)} fill="none" stroke="var(--primary)" strokeWidth="2" strokeLinejoin="round" />
               </g>
-            ))}
-            <path d={line(pts, (p) => p.score)} fill="none" stroke="var(--muted-foreground)" strokeWidth="2" strokeLinejoin="round" />
-            {h && (
+            )}
+            {runs.map((r, i) =>
+              r.length > 1 ? (
+                <path key={i} d={path(r, (p) => p.pred!.mean)} fill="none" stroke={CALIB} strokeWidth="1.5" strokeDasharray="3 2" strokeLinejoin="round" />
+              ) : (
+                <circle key={i} cx={X(r[0].x)} cy={Y(r[0].pred!.mean)} r="2" fill={CALIB} />
+              ),
+            )}
+            <path d={path(pts, (p) => p.score)} fill="none" stroke="var(--muted-foreground)" strokeWidth="2" strokeLinejoin="round" />
+            {now && <circle cx={X(now.x)} cy={Y(now.score)} r="3" fill="var(--muted-foreground)" />}
+            {hover && (
               <g pointerEvents="none">
-                <line x1={X(h.x)} x2={X(h.x)} y1={PAD.top} y2={H - PAD.bottom} stroke="var(--foreground)" strokeOpacity="0.35" strokeWidth="1" />
-                {h.pred && <circle cx={X(h.x)} cy={Y(h.pred.mean)} r="4" fill="var(--primary)" stroke="var(--background)" strokeWidth="2" />}
-                <circle cx={X(h.x)} cy={Y(h.score)} r="4" fill="var(--muted-foreground)" stroke="var(--background)" strokeWidth="2" />
+                <line x1={hx} x2={hx} y1={PAD.top} y2={H - PAD.bottom} stroke="var(--foreground)" strokeOpacity="0.35" strokeWidth="1" />
+                {hover.kind === "past" ? (
+                  <>
+                    {hover.p.pred && <circle cx={hx} cy={Y(hover.p.pred.mean)} r="3.5" fill={CALIB} stroke="var(--background)" strokeWidth="2" />}
+                    <circle cx={hx} cy={Y(hover.p.score)} r="4" fill="var(--muted-foreground)" stroke="var(--background)" strokeWidth="2" />
+                  </>
+                ) : (
+                  <circle cx={hx} cy={Y(hover.f.p50)} r="4" fill="var(--primary)" stroke="var(--background)" strokeWidth="2" />
+                )}
               </g>
             )}
           </svg>
         )}
-        {h && (
+        {hover && (
           <div
             className="pointer-events-none absolute top-1 z-10 w-max rounded-md border bg-popover px-2.5 py-1.5 text-xs text-popover-foreground shadow-md"
-            style={X(h.x) > w / 2 ? { right: w - X(h.x) + 10 } : { left: X(h.x) + 10 }}
+            style={hx > w / 2 ? { right: w - hx + 10 } : { left: hx + 10 }}
           >
-            <div className="mb-0.5 flex items-center gap-1.5 text-muted-foreground">
-              <span className="size-[7px] rounded-full" style={{ background: typeFill(h.type) }} />
-              T{h.turn} {TURN_SHORT[h.type] ?? "?"} · {h.move ? `${h.move}手後` : "開始"}{h.last && (view.done ? " · 終了" : " · 現在")}
-            </div>
-            {h.pred ? (
+            {hover.kind === "past" ? (
               <>
-                <div className="flex justify-between gap-4">
-                  <span className="text-muted-foreground">予測</span>
-                  <span className="font-semibold tabular-nums">{fmt(h.pred.mean)}</span>
+                <div className="mb-0.5 flex items-center gap-1.5 text-muted-foreground">
+                  <span className="size-[7px] rounded-full" style={{ background: typeFill(hover.p.type) }} />
+                  T{hover.p.turn} {TURN_SHORT[hover.p.type] ?? "?"} · {hover.p.move ? `${hover.p.move}手後` : "開始"}
+                  {hover.p.last && (view.done ? " · 終了" : " · 現在")}
                 </div>
-                <div className="flex justify-between gap-4">
-                  <span className="text-muted-foreground">p10–p90</span>
-                  <span className="tabular-nums">
-                    {fmt(h.pred.p10)}–{fmt(h.pred.p90)}
-                  </span>
-                </div>
-                {h.pred.se != null && (
-                  <div className="flex justify-between gap-4">
-                    <span className="text-muted-foreground">平均の誤差</span>
-                    <span className="tabular-nums">±{fmt(h.pred.se)}</span>
-                  </div>
-                )}
-                {h.pred.name && (
-                  <div className="flex justify-between gap-4">
-                    <span className="text-muted-foreground">おすすめ</span>
-                    <span>{h.pred.name}</span>
-                  </div>
+                <Row k="スコア">{fmt(hover.p.score)}</Row>
+                {hover.p.pred ? (
+                  <>
+                    <Row k="予測最終">{fmt(hover.p.pred.mean)}</Row>
+                    <Row k="p10–p90">
+                      {fmt(hover.p.pred.p10)}–{fmt(hover.p.pred.p90)}
+                    </Row>
+                    {hover.p.pred.name && <Row k="おすすめ">{hover.p.pred.name}</Row>}
+                  </>
+                ) : (
+                  <div className="text-muted-foreground">未計算</div>
                 )}
               </>
             ) : (
-              <div className="text-muted-foreground">未計算</div>
+              <>
+                <div className="mb-0.5 flex items-center gap-1.5 text-muted-foreground">
+                  <span className="size-[7px] rounded-full" style={{ background: typeFill(view.turns[hover.f.turn - 1]?.type ?? "?") }} />
+                  T{hover.f.turn} 終了時 · 予測{hover.f.turn === view.max_turns && " (最終)"}
+                </div>
+                <Row k="中央値">{fmt(hover.f.p50)}</Row>
+                <Row k="p25–p75">
+                  {fmt(hover.f.p25)}–{fmt(hover.f.p75)}
+                </Row>
+                <Row k="p10–p90">
+                  {fmt(hover.f.p10)}–{fmt(hover.f.p90)}
+                </Row>
+                {proj?.name && <Row k="この手から">{proj.name}</Row>}
+              </>
             )}
-            <div className="flex justify-between gap-4">
-              <span className="text-muted-foreground">スコア</span>
-              <span className="tabular-nums">{fmt(h.score)}</span>
-            </div>
           </div>
         )}
       </div>

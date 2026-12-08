@@ -155,6 +155,20 @@ const Prediction = z.looseObject({
 });
 export type Prediction = z.infer<typeof Prediction>;
 
+/**
+ * The recommended play's projected score at each turn end from the current turn on (server `stage.project`):
+ * quantiles over the rollouts at each turn end, the last turn's being the final score's.
+ */
+export const Projection = z.looseObject({
+  action: z.union([z.number(), z.string()]).nullish(),
+  name: z.string().nullish(),
+  rollouts: num,
+  turns: z.array(
+    z.looseObject({ turn: z.number(), p10: z.number(), p25: z.number(), p50: z.number(), p75: z.number(), p90: z.number() }),
+  ),
+});
+export type Projection = z.infer<typeof Projection>;
+
 /** One point per move so far plus the current position (server `Session.timeline`). */
 const TimelinePoint = z.looseObject({
   move: num,
@@ -193,6 +207,8 @@ export const ExamView = z.looseObject({
   can_undo: z.boolean().catch(true),
   items: z.array(StageItem).catch([]),
   timeline: z.array(TimelinePoint).catch([]),
+  /** The current move's projection, once searched; null before, after the battle, or from an old server. */
+  projection: Projection.nullish().catch(null),
 });
 export type ExamView = z.infer<typeof ExamView>;
 
@@ -219,6 +235,7 @@ export const Ranking = z.looseObject({
     .looseObject({ age: z.number().catch(0), searched: z.number().catch(0), refining: z.boolean().catch(false) })
     .nullish()
     .catch(null),
+  projection: Projection.nullish().catch(null),
 });
 export type Ranking = z.infer<typeof Ranking>;
 export type Action = number | "skip";

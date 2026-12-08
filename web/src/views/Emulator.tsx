@@ -185,12 +185,13 @@ export function EmulatorPage() {
     const top = r.ranked[0];
     const p10 = top?.p10;
     const p90 = top?.p90;
-    if (top && p10 != null && p90 != null)
-      setView((v) => {
-        if (!v || v.id !== sid || !v.timeline.length) return v;
-        const pred = { mean: top.mean, p10, p50: top.p50, p90, se: top.se, name: top.name };
-        return { ...v, timeline: [...v.timeline.slice(0, -1), { ...v.timeline[v.timeline.length - 1], pred }] };
-      });
+    setView((v) => {
+      if (!v || v.id !== sid || !v.timeline.length) return v;
+      const next = { ...v, projection: r.projection ?? v.projection };
+      if (!top || p10 == null || p90 == null) return next;
+      const pred = { mean: top.mean, p10, p50: top.p50, p90, se: top.se, name: top.name };
+      return { ...next, timeline: [...v.timeline.slice(0, -1), { ...v.timeline[v.timeline.length - 1], pred }] };
+    });
   }, []);
   const recommend = useCallback(() => {
     setThinking(true);
