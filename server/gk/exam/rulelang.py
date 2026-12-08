@@ -170,7 +170,7 @@ def render_event(t) -> str:
     if ev in ("use", "used"):
         s = _EVENTS[ev] + (f" [{f}]" if f else "")
     elif ev == "every_use":
-        s = f"every {n} card uses" + (f" [{f}]" if f else "")
+        s = f"every {n} card uses" + (" in a turn" if f == "turn" else f" [{f}]" if f else "")
     elif ev == "gain":
         s = f"{f} gained" + (f" (>={n})" if n else "")
     elif ev == "gain_count":

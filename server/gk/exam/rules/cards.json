@@ -7737,9 +7737,9 @@
   "rules": [
    {"do": "gain", "res": "fullpower", "amount": 1},
    {"do": "extra_play"},
-   {"do": "replay", "event": {"do": "trigger", "event": "every_use", "then": [], "n": 2, "cond": {"test": "stance", "name": "fullpower"}}, "limit": 3, "per_turn": 1}
+   {"do": "replay", "event": {"do": "trigger", "event": "every_use", "then": [], "filter": "turn", "n": 2, "cond": {"test": "stance", "name": "fullpower"}}, "limit": 3, "per_turn": 1}
   ],
-  "rule_text": "cost 7\nonce, unique\non use: gain fullpower +1; plays +1\nreplay self, whenever every 2 card uses, if stance=fullpower (max 3, 1 per turn)",
+  "rule_text": "cost 7\nonce, unique\non use: gain fullpower +1; plays +1\nreplay self, whenever every 2 card uses in a turn, if stance=fullpower (max 3, 1 per turn)",
   "source_text": ["全力値+1", "スキルカード使用数追加+1", "@再演： 全力の場合、ターン内にスキルカードを2回使用するごとに、自身を再使用(3回まで・ターン内1回まで)"],
   "status": "ok",
   "icon": "icons/card/0403.png"
@@ -16687,9 +16687,9 @@
   "rules": [
    {"do": "gain", "res": "fullpower", "amount": 2},
    {"do": "extra_play"},
-   {"do": "replay", "event": {"do": "trigger", "event": "every_use", "then": [], "n": 2, "cond": {"test": "stance", "name": "fullpower"}}, "limit": 3, "per_turn": 1}
+   {"do": "replay", "event": {"do": "trigger", "event": "every_use", "then": [], "filter": "turn", "n": 2, "cond": {"test": "stance", "name": "fullpower"}}, "limit": 3, "per_turn": 1}
   ],
-  "rule_text": "cost 5\nonce, unique\non use: gain fullpower +2; plays +1\nreplay self, whenever every 2 card uses, if stance=fullpower (max 3, 1 per turn)",
+  "rule_text": "cost 5\nonce, unique\non use: gain fullpower +2; plays +1\nreplay self, whenever every 2 card uses in a turn, if stance=fullpower (max 3, 1 per turn)",
   "source_text": ["全力値+2", "スキルカード使用数追加+1", "@再演： 全力の場合、ターン内にスキルカードを2回使用するごとに、自身を再使用(3回まで・ターン内1回まで)"],
   "status": "ok",
   "icon": "icons/card/0866.png"

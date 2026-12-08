@@ -707,7 +707,8 @@ def _fire(s: State, rng: random.Random, event: str, *, filt: str = "", n: int = 
             continue
         if trig.event == "every_use":
             count += 1
-            if count % max(1, trig.n):
+            # 「ターン内に…N回使用するごとに」 counts this turn's uses only; the rest count the whole battle
+            if (s.turn_uses if trig.filter == "turn" else count) % max(1, trig.n):
                 keep.append((trig, left, expiry, count, inst))
                 changed = True
                 continue
@@ -729,7 +730,7 @@ def _match(s: State, trig: Trigger, filt: str, n: int, card: Card | None, owner:
     f = trig.filter
     ev = trig.event
     if ev in ("use", "used", "every_use"):
-        if not f:
+        if not f or f == "turn":
             return True
         if f == "self":
             return owner == inst

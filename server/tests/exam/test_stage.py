@@ -334,3 +334,25 @@ def test_sleepy_is_playable_and_removed():
     assert i in legal_actions(s)
     apply(s, i, rng)
     assert i in s.removed and s.trouble == 0 and s.score == 0 and s.turn_over
+
+
+def test_stage_18_event_ocr():
+    from gk.exam.compiler import compile_text
+    assert compile_text("集中が6以上の場合、以降、タン開始後、スキルカードを引く")[2] == "ok"           # タン → ターン
+    assert compile_text("集中2倍集中が27以上の場合、`三")[1] == "if focus>=27: multiply focus x2"   # swapped lines
+    assert compile_text("ターン内にスキルカードを2回使用するごとに、■低下状態無効2回")[2] == "ok"     # ■ icon
+
+
+def test_every_uses_in_a_turn_resets_each_turn():
+    s, rng = state([mk("a", ["パラメータ+1"]), mk("b", ["パラメータ+1"]), mk("c", ["パラメータ+1"])])
+    add_stage(s, items=["ターン内にスキルカードを2回使用するごとに、低下状態無効2回"], now=1)
+    begin(s, rng)
+    s.hand, s.plays_left = [0], 1
+    apply(s, 0, rng)                 # 1 use this turn
+    end_turn(s, rng)
+    s.hand, s.plays_left = [1], 2
+    apply(s, 1, rng)                 # 1st use of the new turn: not a pair yet
+    assert s.debuff_immune == 0
+    s.hand = [2]
+    apply(s, 2, rng)                 # 2nd use this turn
+    assert s.debuff_immune == 2

@@ -323,16 +323,20 @@ def normalise(line: str) -> str:
     s = re.sub(r"(?<!や)る気効果", "やる気効果", s)
     s = re.sub(r"\(\(", "(", s)
     # stray icon glyphs OCR'd as symbols
-    s = re.sub(r"[🌸😊🌳®@?*?şû〜~`]", "", s)
+    s = re.sub(r"[🌸😊🌳®@?*?şû〜~`■□◆◇]", "", s)
     # an inline resource icon read as letters/katakana right before the resource name
     s = re.sub(r"(^|[、,)])(?:M|G|C|ビジア?ル|(?:ボーカル)+|(?:ダンス)+)(?=集中|好調|好印象|やる気|元気|消費体力|固定)", r"\1", s)
     s = s.replace("减", "減").replace("调", "調").replace("状能", "状態").replace("スキカー用数", "スキルカード使用数")
-    s = re.sub(r"(?<=\d)タン|(?<=\d)タ-(?=\))", "ターン", s)
+    s = re.sub(r"(?<=\d)タン|(?<=\d)タ-(?=\))|(?<=[、,])[夕タ]ン(?=開始|終了)", "ターン", s)
     s = re.sub(r"^試験・ステ(?=メタモルフォーゼ)", "試験・ステージ開始後、", s)
     s = re.sub(r"(?<=ターン)[三二一]$", "", s)
     s = re.sub(r"^(国|回|M\)|M\]|M)(?=[぀-ヿ一-鿿])", "", s)
     s = re.sub(r"(?<=\S)[A-Z]$", "", s)
     s = s.replace("、回スキル", "、スキル").replace("再演:夕開始", "再演:ターン開始")
+    # a schedule event whose two lines came out swapped: 「集中2倍集中が27以上の場合、」 (plus a junk glyph)
+    if m := re.fullmatch(r"([^、]+?(?:\d+倍|\+\d+|\d+ターン|\d+回))((?:集中|好調|絶好調|好印象|やる気|元気|体力|スコア)"
+                         r"[^、]*の場合、)[三二一]?", s):
+        s = m.group(2) + m.group(1)
     s = s.strip("・, ")
     return s
 
@@ -495,7 +499,7 @@ def _event(p: _P) -> dict | None:
         (rf"{_EVENT_FILTER}スキルカード使用後、", lambda m: {"event": "used", "filter": _filt(m)}),
         (rf"{_EVENT_FILTER}スキルカード(?:を)?(\d+)回使用(?:する)?ごとに、", lambda m: {"event": "every_use", "filter": _filt(m), "n": int(m.group(3))}),
         (rf"{_EVENT_FILTER}スキルカード使用後(\d+)回[ご]?とに、", lambda m: {"event": "every_use", "filter": _filt(m), "n": int(m.group(3))}),
-        (r"ターン内にスキルカードを(\d+)回使用するごとに、", lambda m: {"event": "every_use", "n": int(m.group(1))}),
+        (r"ターン内にスキルカードを(\d+)回使用するごとに、", lambda m: {"event": "every_use", "filter": "turn", "n": int(m.group(1))}),
         (rf"直接効果で({RES_RE})が(\d+)以上増加後、", lambda m: {"event": "gain", "filter": RES[m.group(1)], "n": int(m.group(2))}),
         (rf"直接効果で({RES_RE})が(\d+)回増加時、", lambda m: {"event": "gain_count", "filter": RES[m.group(1)], "n": int(m.group(2))}),
         (rf"直接効果で({RES_RE})(?:\+\d+({RES_RE}))?が増加後、", lambda m: {"event": "gain", "filter": RES[m.group(1)]}),

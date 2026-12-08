@@ -4050,9 +4050,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "every_use", "then": [{"do": "gain", "res": "genki", "amount": 5}, {"do": "unknown", "text": "6好印象増加量増加+50%(1ターン)・固定体力消費1"}], "n": 2, "limit": 2}
+   {"do": "trigger", "event": "every_use", "then": [{"do": "gain", "res": "genki", "amount": 5}, {"do": "unknown", "text": "6好印象増加量増加+50%(1ターン)・固定体力消費1"}], "filter": "turn", "n": 2, "limit": 2}
   ],
-  "rule_text": "whenever every 2 card uses (max 2): [gain genki +5; ?「6好印象増加量増加+50%(1ターン)・固定体力消費1」]",
+  "rule_text": "whenever every 2 card uses in a turn (max 2): [gain genki +5; ?「6好印象増加量増加+50%(1ターン)・固定体力消費1」]",
   "source_text": ["ターン内にスキルカードを2回使用するごとに、", "元気+5", "6 好印象増加量増加+50%(1夕-)", "固定体力消費1", "(レッスン内2回)"],
   "status": "partial",
   "icon": "icons/item/0337.png"
@@ -4062,9 +4062,9 @@
   "rarity": "SSR",
   "upgraded": true,
   "rules": [
-   {"do": "trigger", "event": "every_use", "then": [{"do": "gain", "res": "genki", "amount": 7}, {"do": "buff", "kind": "gain_impression", "value": 50, "turns": 1}], "n": 2, "limit": 2}
+   {"do": "trigger", "event": "every_use", "then": [{"do": "gain", "res": "genki", "amount": 7}, {"do": "buff", "kind": "gain_impression", "value": 50, "turns": 1}], "filter": "turn", "n": 2, "limit": 2}
   ],
-  "rule_text": "whenever every 2 card uses (max 2): [gain genki +7; buff gain_impression 50 for 1 turns]",
+  "rule_text": "whenever every 2 card uses in a turn (max 2): [gain genki +7; buff gain_impression 50 for 1 turns]",
   "source_text": ["ターン内にスキルカードを2回使用するごとに、", "元気+7", "好印象増加量増加+50%(1夕-)", "(レッスン内2回)"],
   "status": "ok",
   "icon": "icons/item/0338.png"
@@ -4794,9 +4794,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "every_use", "then": [{"do": "buff", "kind": "gain_fullpower", "value": 50, "turns": 1}, {"do": "consume", "res": "stamina", "amount": 1}, {"do": "delayed", "turns": 1, "then": [{"do": "stance", "kind": "preserve", "level": 2}]}], "n": 3, "cond": {"test": "stance", "name": "fullpower"}}
+   {"do": "trigger", "event": "every_use", "then": [{"do": "buff", "kind": "gain_fullpower", "value": 50, "turns": 1}, {"do": "consume", "res": "stamina", "amount": 1}, {"do": "delayed", "turns": 1, "then": [{"do": "stance", "kind": "preserve", "level": 2}]}], "filter": "turn", "n": 3, "cond": {"test": "stance", "name": "fullpower"}}
   ],
-  "rule_text": "whenever every 3 card uses, if stance=fullpower: [buff gain_fullpower 50 for 1 turns; consume stamina 1; next turn: stance preserve2]",
+  "rule_text": "whenever every 3 card uses in a turn, if stance=fullpower: [buff gain_fullpower 50 for 1 turns; consume stamina 1; next turn: stance preserve2]",
   "source_text": ["全カの場合、ターン内にスキルカードを3回使用するごとに、", "全力値増加量増加+50%(1夕-)", "固定体力消費1", "次のターン、 温存2段階目に変更"],
   "status": "ok",
   "icon": "icons/item/0399.png"
