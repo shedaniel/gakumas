@@ -336,6 +336,7 @@ def normalise(line: str) -> str:
     s = re.sub(r"(?<=\+\d)×[一-龯]$|(?<=\d)×[一-龯]$", "", s)
     s = re.sub(r"(?<=\+\d)[三二一]?[A-Za-z]?$", "", s)
     s = re.sub(r"(?<=上昇|増加|回復|生成|移動)[三二一]$", "", s)  # …and after a closing verb (スコア上昇三)
+    s = re.sub(r"(?<=[、,])の(?=好印象|集中|好調|やる気|元気|体力|スコア)", "", s)  # a stray の after a comma
     s = re.sub(r"(ターン(?:開始|終了)[時後])(?=[^、,）)])", r"\1、", s)  # a lost 、 after ターン終了時
     s = re.sub(r"(?<=\+\d)[^\d%)）回枚倍]$|(?<=\+\d\d)[^\d%)）回枚倍]$", "", s)  # one icon glyph after +N (+1国)
     s = re.sub(r"(?<=\d%)[^)）(（\d]$", "", s)  # …and after N% (増加80%国)

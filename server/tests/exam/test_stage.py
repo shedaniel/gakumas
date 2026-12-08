@@ -461,3 +461,4 @@ def test_lost_comma_after_turn_end():
 def test_trailing_letter_and_type_word():
     from gk.exam.compiler import compile_text
     assert compile_text("以降、夕ン終了時、好印象が55以上の場合、元気の400%分スコア上昇Cビジュアル")[2] == "ok"
+    assert compile_text("以降、夕ーン終了時、の好印象が55以上の場合、元気の400%分スコア上昇")[2] == "ok"
