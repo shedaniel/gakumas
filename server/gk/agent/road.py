@@ -821,15 +821,11 @@ async def landed(r: Run, names: list[str], sig: tuple) -> bool:
 
 
 async def pick_choice(r: Run, v: View) -> None:
-    """A card-choice popup (選択: 「手札を1枚まで選択し、山札の一番下に複製」): pick the card showing the
-    highest score (the number at its top left; the engine assumes the strongest card too), then 決定."""
-    nums = [(int(m.group(1)), e) for e in v.elements
-            if 0.45 < e.centre[1] < 0.85 and (m := re.fullmatch(r"\D?(\d{2,7})", norm(e.text).replace(",", "")))]
-    if nums:
-        _, e = max(nums, key=lambda t: t[0])
-        await r.poke(int(e.centre[0] * W), int(e.centre[1] * H) + 60)  # the card's art, below its number
-    else:
-        await r.poke(270, 560)  # the first card's art
+    """A card-choice popup (選択: 「手札を1枚まで選択し、山札の一番下に複製」): the choices are the small card
+    tiles in a row under the popup's message (x 60, 170, 280… at y ~340; the big dimmed cards below are the
+    battle's hand and do not respond). Picks the first tile, then 決定. The engine's copy assumes the strongest
+    card instead (a known mismatch; the tiles show no names)."""
+    await r.poke(105, 342)
     await asyncio.sleep(0.8)
     v = await r.scene()
     if b := v.find("決定", ("button",)) or v.find("決定"):
