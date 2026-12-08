@@ -1410,7 +1410,7 @@ async def open_idol(r: Run, idol: str) -> View:
 
     v = await r.scene()
     for _ in range(4):  # a battle or stage screen read badly once must not send us home mid-battle
-        if on_setup(v) and not shows_idol(v, idol):  # another idol's setup (the last run's): start over
+        if (on_setup(v) or on_map(v)) and not shows_idol(v, idol):  # another idol's setup or map: start over
             v = await r.home()
             break
         if on_map(v) or on_setup(v) or in_battle(v):
