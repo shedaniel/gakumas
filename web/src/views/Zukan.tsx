@@ -11,7 +11,9 @@ import { Toggle } from "@/components/ui/toggle";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { RuleBody, RuleCard, WithSource } from "@/components/RuleView";
 import { Zukan, type Rarity, type ZukanEntry } from "@/lib/proto";
+import { loadRuleDb, type RuleDb } from "@/lib/rules";
 import { useStored, useStoredLayout } from "@/lib/storage";
 import { useMedia } from "@/lib/useMedia";
 import { cn } from "@/lib/utils";
@@ -448,6 +450,19 @@ function Grid({
   );
 }
 
+/** The compiled rule DB, once loaded; null before (or when the exam routes are missing). */
+function useRuleDb(): RuleDb | null {
+  const [db, setDb] = useState<RuleDb | null>(null);
+  useEffect(() => {
+    let live = true;
+    void loadRuleDb().then((d) => live && setDb(d));
+    return () => {
+      live = false;
+    };
+  }, []);
+  return db;
+}
+
 function Detail({
   entry,
   twin,
@@ -463,6 +478,13 @@ function Detail({
 }) {
   const r = rarityOf(entry);
   const c = entry.card;
+  const db = useRuleDb();
+  const rule =
+    kind === "card" && db?.cards[entry.name]
+      ? ({ kind: "card", card: db.cards[entry.name] } as const)
+      : kind === "item" && db?.items[entry.name]
+        ? ({ kind: "item", item: db.items[entry.name] } as const)
+        : null;
   const unlock = c?.unlock_plv ?? entry.unlock;
   const rows: [string, ReactNode][] = [];
   if (r)
@@ -497,7 +519,13 @@ function Detail({
         className="aspect-[512/220] w-full rounded-md border bg-background object-contain"
       />
       <h2 className="text-base leading-snug font-semibold wrap-anywhere">{entry.name || "—"}</h2>
-      {entry.effects.length > 0 && (
+      {rule?.kind === "card" ? (
+        <RuleCard card={rule.card} />
+      ) : rule?.kind === "item" ? (
+        <WithSource source={rule.item.source_text} ruleText={rule.item.rule_text}>
+          <RuleBody rules={rule.item.rules} />
+        </WithSource>
+      ) : entry.effects.length > 0 && (
         <ul className="flex flex-col gap-1.5 text-[13px]">
           {entry.effects.map((x, i) => (
             <li key={i} className="flex gap-2">

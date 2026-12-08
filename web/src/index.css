@@ -64,6 +64,20 @@
   --vo: #e0457b;
   --da: #2f7fe0;
   --vi: #e8930c;
+
+  /* Exam statuses (rule chips, status bar): one hue each, used as text and as a 12% tint. */
+  --st-score: #0b62d6;
+  --st-stamina: #1f9d55;
+  --st-genki: #1a8fc4;
+  --st-impression: #d9408a;
+  --st-motivation: #2f9e6e;
+  --st-focus: #d9452b;
+  --st-good: #d98a00;
+  --st-perfect: #e0601a;
+  --st-fullpower: #7c4dd6;
+  --st-enthusiasm: #c2410c;
+  --st-stance: #5b5bd6;
+  --st-debuff: #8a8a92;
 }
 
 .dark {
@@ -113,12 +127,37 @@
   --vo: #f06d9a;
   --da: #5aa2ff;
   --vi: #f5ad3d;
+
+  --st-score: #5aa2ff;
+  --st-stamina: #5fd08a;
+  --st-genki: #5cc2ee;
+  --st-impression: #f37bb5;
+  --st-motivation: #5fd0a0;
+  --st-focus: #ff7a5c;
+  --st-good: #f5b83d;
+  --st-perfect: #ff9a5c;
+  --st-fullpower: #a98bf0;
+  --st-enthusiasm: #fb923c;
+  --st-stance: #9a9af5;
+  --st-debuff: #a0a0a8;
 }
 
 @theme inline {
   --color-vo: var(--vo);
   --color-da: var(--da);
   --color-vi: var(--vi);
+  --color-st-score: var(--st-score);
+  --color-st-stamina: var(--st-stamina);
+  --color-st-genki: var(--st-genki);
+  --color-st-impression: var(--st-impression);
+  --color-st-motivation: var(--st-motivation);
+  --color-st-focus: var(--st-focus);
+  --color-st-good: var(--st-good);
+  --color-st-perfect: var(--st-perfect);
+  --color-st-fullpower: var(--st-fullpower);
+  --color-st-enthusiasm: var(--st-enthusiasm);
+  --color-st-stance: var(--st-stance);
+  --color-st-debuff: var(--st-debuff);
   --font-sans: "Geist Variable", -apple-system, "Hiragino Sans", "Noto Sans JP", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
   --font-heading: var(--font-sans);
