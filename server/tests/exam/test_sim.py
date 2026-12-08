@@ -153,6 +153,18 @@ def test_buff_turns_tick_from_the_next_turn():
     assert s.good == 0 and "half_cost" not in s.tbuff
 
 
+def test_turns_added_to_a_running_status_tick_that_turn():
+    """Road trace 氷渡香名江-11 T5: 好調 1 at the turn start, +8 and +4 → 12 at the next turn."""
+    s, rng = state([mk("a", ["好調3ターン", "消費体力減少2ターン", "スキルカード使用数追加+1"], card_type="mental"),
+                    mk("b", ["好調3ターン"])])
+    s.good = 1
+    s.tbuff["half_cost"] = 1
+    play(s, 0, rng)
+    play(s, 1, rng)
+    end_turn(s, rng)
+    assert s.good == 6 and s.tbuff["half_cost"] == 2
+
+
 # ── turn flow ──
 
 def test_one_play_per_turn_and_extra_play():

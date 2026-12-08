@@ -1,0 +1,141 @@
+"""Text → rules: the only place card, P item and stage text is parsed (with the parser in effects.py).
+
+    compile_card(zukan_entry)      → card rule entry {plan, type, …, rules, rule_text, source_text, status}
+    compile_item(zukan_entry)      → P item rule entry
+    compile_catalogue(zukan)       → ({name: card entry}, {name: item entry}) for rules/cards.json, items.json
+    compile_stage(config)          → the config plus a `rules` section (events, items, custom cards)
+
+`tools/exam/compile_rules.py` writes the DB; the road agent calls `compile_stage` when it saves a stage;
+the gateway compiles a posted config that has no up-to-date `rules`. Nothing on the play path imports this.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from .effects import Effect, Unknown, _walk, load_entries, parse_card, parse_stage_text, zukan_path
+from .rulelang import (
+    apply_override, card_db, card_to_rule, render, rules_of, stage_source,
+)
+
+
+def _status(effects) -> str:
+    return "partial" if any(isinstance(e, Unknown) for e in _walk(effects)) else "ok"
+
+
+def compile_card(entry: dict) -> dict:
+    c = parse_card(entry)
+    d = card_to_rule(c)
+    d["status"] = "partial" if c.unknown else "ok"
+    if entry.get("icon"):
+        d["icon"] = entry["icon"]
+    return d
+
+
+def compile_text(text) -> tuple[list[dict], str, str]:
+    """A P item or stage event text → (rules, rule_text, status)."""
+    eff = parse_stage_text(text)
+    return rules_of(eff), render(eff), _status(eff)
+
+
+def compile_item(entry: dict) -> dict:
+    rules, text, status = compile_text(entry.get("effects") or [])
+    d = {"plan": entry.get("type") or "", "rarity": entry.get("rarity") or "", "upgraded": bool(entry.get("upgraded")),
+         "rules": rules, "rule_text": text, "source_text": list(entry.get("effects") or []),
+         "status": status if rules else "partial"}
+    if entry.get("icon"):
+        d["icon"] = entry["icon"]
+    return d
+
+
+def compile_catalogue(zukan: dict, overrides: dict | None = None) -> tuple[dict[str, dict], dict[str, dict]]:
+    """The P図鑑 scrape → (cards, items) rule DBs. A later duplicate name keeps the first entry."""
+    cards: dict[str, dict] = {}
+    for e in zukan["kinds"].get("card", []):
+        if e["name"] not in cards:
+            cards[e["name"]] = compile_card(e)
+    for name, ov in (overrides or {}).items():
+        if not name.startswith("_"):
+            cards[name] = apply_override(cards.get(name) or {}, ov)
+    items: dict[str, dict] = {}
+    for e in zukan["kinds"].get("item", []):
+        if e["name"] not in items:
+            items[e["name"]] = compile_item(e)
+    return cards, items
+
+
+def parse_catalogue(path: str | Path | None = None):
+    """name → Card parsed straight from zukan.json (the pre-rules path; for coverage and checks)."""
+    out = {}
+    for e in load_entries(path or zukan_path()):
+        out.setdefault(e["name"], parse_card(e))
+    return out
+
+
+def _entry_from_rule(name: str, base: dict, lines: list[str]) -> dict:
+    """A zukan-shaped entry for `parse_card` from a DB entry and replacement effect lines."""
+    cost = base.get("cost") or {}
+    res = cost.get("resources") or {}
+    flags = set(base.get("flags") or ())
+    return {
+        "name": name, "effects": list(lines), "type": base.get("plan") or "", "upgraded": bool(base.get("upgraded")),
+        "tags": (["レッスン中1回"] if "once" in flags else []) + (["重複不可"] if "unique" in flags else []),
+        "card": {"card_type": base.get("type") or "active", "rarity": base.get("rarity") or "",
+                 "cost": {"kind": "stamina_direct" if cost.get("direct") else "stamina",
+                          "value": cost.get("stamina") or 0},
+                 "_res": res},
+    }
+
+
+def compile_custom(name: str, lines: list[str], db: dict | None = None) -> dict:
+    """A customised memory card: the DB entry's metadata with these effect lines compiled."""
+    base = (db if db is not None else card_db()).get(name) or {}
+    d = compile_card(_entry_from_rule(name, base, lines))
+    if not d.get("cost", {}).get("resources") and (base.get("cost") or {}).get("resources"):
+        d["cost"]["resources"] = dict(base["cost"]["resources"])   # a resource cost not written as a line
+    if base.get("icon"):
+        d["icon"] = base["icon"]
+    return d
+
+
+def compile_stage(config: dict, db: dict | None = None) -> dict:
+    """The config with a `rules` section: per-turn events, P items and customised cards as rules.
+
+    rules = {"source": hash of the text, "events": {turn: [rule]}, "event_text": {turn: readable},
+             "items": [[rule]], "item_text": [readable], "custom": {name: card entry}, "partial": [what has
+             unknown text]}"""
+    events, event_text, items, item_text, partial = {}, {}, [], [], []
+    for t, text in sorted((config.get("events") or {}).items(), key=lambda kv: int(kv[0])):
+        r, txt, st = compile_text(text)
+        events[str(t)], event_text[str(t)] = r, txt
+        if st == "partial":
+            partial.append(f"イベント T{t}: {text}")
+    for text in config.get("items") or []:
+        r, txt, st = compile_text(text)
+        items.append(r)
+        item_text.append(txt)
+        if st == "partial":
+            partial.append(f"Pアイテム: {' '.join(text) if isinstance(text, list) else text}")
+    custom = {}
+    for name, lines in (config.get("custom") or {}).items():
+        custom[name] = compile_custom(name, list(lines), db)
+        if custom[name]["status"] == "partial":
+            partial.append(f"{name} (custom): {' / '.join(lines)}")
+    rules = {"source": stage_source(config), "events": events, "event_text": event_text, "items": items,
+             "item_text": item_text, "custom": custom, "partial": partial}
+    return {**config, "rules": rules}
+
+
+def ensure_compiled(config: dict, db: dict | None = None) -> dict:
+    """compile_stage unless the config's `rules` already match its text."""
+    from .rulelang import is_compiled
+    return config if is_compiled(config) else compile_stage(config, db)
+
+
+def write_json(path: Path, data) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=1, sort_keys=False) + "\n")
+
+
+__all__ = ["compile_card", "compile_item", "compile_catalogue", "compile_custom", "compile_stage", "compile_text",
+           "ensure_compiled", "parse_catalogue", "write_json", "Effect"]

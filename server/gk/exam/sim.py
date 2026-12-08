@@ -482,9 +482,10 @@ def _gain(s: State, rng: random.Random, g: Gain, inst: int | None, depth: int) -
         return
     if res == "fullpower":
         s.fullpower_total += amt
-    setattr(s, res, getattr(s, res) + amt)
-    if res in ("good", "perfect"):
-        s.fresh.add(res)
+    had = getattr(s, res)
+    setattr(s, res, had + amt)
+    if res in ("good", "perfect") and had <= 0:
+        s.fresh.add(res)   # newly applied: no tick at this turn's end (added to a running one: ticks)
     if res == "fullpower" and s.fullpower >= FULLPOWER_AT and s.stance != "fullpower":
         s.fullpower -= FULLPOWER_AT   # ASSUMPTION: 全力 starts as soon as 全力値 reaches 10
         _stance(s, rng, "fullpower", 1, depth)
@@ -612,8 +613,9 @@ def _buff(s: State, e: Buff) -> None:
         s.debuff_immune -= 1
         return
     if k in _TURN_BUFFS:
+        if not s.tbuff.get(k):
+            s.fresh.add(k)
         s.tbuff[k] = s.tbuff.get(k, 0) + (e.turns or 1)
-        s.fresh.add(k)
     elif k == "cost_cut":
         s.cost_cut += int(e.value)
     elif k == "debuff_immune":
@@ -785,7 +787,8 @@ def end_turn(s: State, rng: random.Random) -> None:
             s.score += math.ceil(v * _turn_mult(s) - 1e-9)
     s.discard.extend(s.hand)
     s.hand = []
-    # ASSUMPTION: turn-count statuses gained this turn do not tick down at its end
+    # turn-count statuses newly applied this turn (from 0) do not tick down at its end; turns added to one
+    # already running do (seen in road traces: 好調 1 + 8 + 4 at turn 5 showed 12 at turn 6)
     if s.good > 0 and "good" not in s.fresh:
         s.good -= 1
     if s.perfect > 0 and "perfect" not in s.fresh:

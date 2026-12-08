@@ -34,13 +34,14 @@ from gk.exam import sim  # noqa: E402
 from gk.exam.effects import Unknown, _walk, parse_stage_text  # noqa: E402
 from gk.exam.stage import TYPES, _cards  # noqa: E402
 
-# status list name → (engine attribute or buff key, which number to compare)
+# status list name → (engine attribute or buff key, which number to compare); only the statuses the road
+# agent reads (road.STATUS_NAMES), so a status missing from the list really is 0
 STATUS = {
     "集中": ("focus", "n"), "好印象": ("impression", "n"), "やる気": ("motivation", "n"),
     "好調": ("good", "turns"), "絶好調": ("perfect", "turns"), "全力値": ("fullpower", "n"),
     "消費体力減少": ("tbuff:half_cost", "turns"), "消費体力増加": ("tbuff:double_cost", "turns"),
     "消費体力削減": ("cost_cut", "n"), "不調": ("tbuff:bad", "turns"), "不安": ("tbuff:anxiety", "turns"),
-    "元気増加無効": ("tbuff:no_genki", "turns"), "低下状態無効": ("debuff_immune", "n"),
+    "低下状態無効": ("debuff_immune", "n"),
     "パラメータ上昇量増加": ("pct:score_boost", "pct"), "パラメータ上昇量減少": ("pct:score_down", "pct"),
     "好印象強化": ("pct:boost_impression", "pct"),
 }
@@ -101,6 +102,7 @@ class Mirror:
         self.rng = random.Random(0)
         mults = [float(t["mult"]) for t in config["turns"]]
         types = [t.get("type") if t.get("type") in TYPES else "" for t in config["turns"]]
+        self.known = {t["type"]: float(t["mult"]) for t in config["turns"] if t.get("type") in TYPES}
         self.s = s = sim.new_state(deck, mults, int(config.get("stamina") or 30), self.rng, lib=lib, start=False)
         s.deck, s.hand = list(range(len(deck))), []
         s.turn = first_turn
@@ -109,11 +111,13 @@ class Mirror:
                       extra_draw=int(config.get("extra_draw") or 0), now=first_turn)
 
     def observe_turn(self, row: dict) -> None:
-        """This turn's type and multiplier as the HUD shows them (the schedule read can miss a turn)."""
+        """This turn's type and multiplier as the HUD shows them (the schedule read can miss a turn). The
+        schedule's % for that type wins over the HUD's (a misread digit), when the schedule has it."""
         s = self.s
         t = s.turn - 1
-        if row.get("mult") and 0 <= t < len(s.mults):
-            s.mults[t] = row["mult"] / 100
+        mult = self.known.get(row.get("type")) or (row.get("mult") or 0) / 100
+        if mult and 0 <= t < len(s.mults):
+            s.mults[t] = mult
         if row.get("type") in TYPES:
             while len(s.turn_types) <= t:
                 s.turn_types.append("")
@@ -131,8 +135,11 @@ class Mirror:
         s.hand = []
         out = []
         for n in names:
-            pool = next((p for p in (s.deck, s.discard, s.removed, s.held)
-                         if any(s.cards[i].name == n for i in p)), None)
+            piles = (s.deck, s.discard, s.removed, s.held)
+            if not any(s.cards[i].name == n for p in piles for i in p):
+                # a short read ("シュプレヒコール" for "シュプレヒコール+"): the deck card it starts
+                n = next((s.cards[i].name for p in piles for i in p if s.cards[i].name.startswith(n)), n)
+            pool = next((p for p in piles if any(s.cards[i].name == n for i in p)), None)
             if pool is None:
                 card = s.lib.get(n)
                 if card is None:
