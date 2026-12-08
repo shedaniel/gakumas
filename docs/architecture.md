@@ -464,7 +464,7 @@ What made the difference, in order: tuned rollout weights (the greedy policy alo
 |---|---|---|
 | T15 and T17 held copies of the T16 / T18 events (the schedule doubling fixed in 9230194; the saved stage file was edited to drop them) | stage parse | the T17 copy of 「以降、ターン終了時、スコア+15(3回)」 adds 3 hits at 集中 ~146 to every turn end from T17: +177k (565k instead of 388k). This is most of the predicted-vs-real gap |
 | メタモルフォーゼ(披露) ×1.25 was added to スコア上昇量増加 100% (×2.25) instead of multiplying it (×2.5) | engine | −37k (351,615 with the old engine) |
-| two taps played the card beside the one meant: T2 立ち位置チェック+ for ひと呼吸+, T11 コール&レスポンス+ for リアクションの基本, each the turn's last play | mirror desync | the mirror kept the wrong card's once, delayed and trigger effects (now `which_landed`) |
+| two taps played the card beside the one meant: T2 立ち位置チェック+ for ひと呼吸+, T11 コール&レスポンス+ for リアクションの基本, each the turn's last play | mirror desync | the mirror kept the wrong card's once, delayed and trigger effects (now `which_landed`). The trace predates `misplay`, so both rows were annotated by hand (`"by": "hand…"`); without them `replay.py` gives 497,027 |
 | 集中強化 rounds the boosted 集中 up before ×1.5 | engine | 104 points (T11) |
 
 The other reads: the HUD score's few misreads (20415 for 20413, 2041, 8500, 19849 for 198,496) were rejected or harmless; 絶好調 and 消費体力減少 never showed in the status list at T19–T20 though the score shows them on (the mirror zeroed them, so it predicted low there; the list is now read to its foot). Two road-agent problems are left open: the hand read gives 2–3 cards when the game holds 4–5 (in all traces, 30 of 211 same-turn hand changes show cards that cannot have been drawn), and the cause of the taps that played a neighbour is not known.
