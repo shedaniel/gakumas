@@ -317,7 +317,7 @@ STATUS_NAMES = {
     "スキルカード使用数追加": "plays", "好印象強化": "boost_impression", "全力値": "fullpower",
     "不調": "bad", "不安": "anxiety", "低下状態無効": "debuff_immune", "応援": "support",
     "メタモルフォーゼ": "metamorphose", "元気増加無効": "no_genki", "気まぐれ": "whim", "スランプ": "slump",
-    "弱気": "weak", "手札減少": "hand_down", "発動予約": "reserved",
+    "弱気": "weak", "手札減少": "hand_down", "発動予約": "reserved", "スキルカード追加発動": "repeat",
 }
 STATUS_ALIASES = {"絕好調": "絶好調"}  # OCR's traditional 絕
 
