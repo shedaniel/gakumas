@@ -1258,7 +1258,8 @@ async def road_clear(r: Run) -> str:
         v = await r.scene(timeout=20)
         if rank is not None and rank <= want:
             done.append(f"{stage}: {rank}位 in {tries[stage]}")
-            pick = current if pick and current and current != pick else None  # back to where the map was
+            if pick and stage == pick:  # back to where the map was (not after some other battle, e.g. a resumed one)
+                pick = current if current and current != pick else None
             if stage and stage >= upto:
                 if b := v.find("一覧に戻る", ("button",)):
                     await r.tap(b, "back to the map")
