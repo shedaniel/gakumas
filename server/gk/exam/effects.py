@@ -344,7 +344,11 @@ def normalise(line: str) -> str:
     s = s.replace("∞ターン", "99ターン")  # for the rest of the stage
     s = re.sub(r"(発動|移動|生成|強化)[一-龯]{1,2}[三二一]?$", r"\1", s)  # icon junk after a closing verb (発動司三)
     s = re.sub(r"(?<=[^、,の])(?:ボーカル|ダンス|ビジュ?ア?ル)$", "", s)
-    s = re.sub(r"(^|[、,])日(?=スコア|パラメータ|集中|好調|好印象|やる気|元気)", r"\1", s)  # an icon read as 日
+    s = re.sub(r"(^|[、,])日[MGC]?(?=スコア|パラメータ|集中|好調|好印象|やる気|元気)", r"\1", s)  # an icon read as 日
+    s = re.sub(r"(?<=上昇量)[MGC日](?=増加|減少)", "", s)  # …and inside the status name (スコア上昇量M増加)
+    # the condition read into the middle of the effect (「スコア上昇量集中が25以上の場合、増加300%」)
+    s = re.sub(r"^(?:ボーカル|ダンス|ビジュ?ア?ル)?((?:スコア|パラメータ)上昇量)((?:集中|好調|好印象|やる気|元気|体力)が\d+以上の場合、)((?:増加|減少)\d+%)",
+               r"\2\1\3", s)
     # 「パラメータ+34(集中効果を1.5倍適用)」 read with its two numbers swapped: the factor is the decimal one
     s = re.sub(r"パラメータ\+?(\d+\.\d+)\((集中|好調)効果を(\d+)倍適用\)", r"パラメータ+\3(\2効果を\1倍適用)", s)  # the next row's type word (不調19ターンボーカル)
     s = re.sub(r"使用した状態の(?=ターン追加|スキルカード使用数|スコア|パラメータ|集中|好調|好印象|やる気|元気)", "使用した状態の場合、", s)

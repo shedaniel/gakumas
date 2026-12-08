@@ -394,3 +394,21 @@ def test_stage21_texts():
     assert compile_text("試験・ステージ開始時、消費体力増加∞ターン(試験・ステージ内1回)")[1] == "at stage start: buff double_cost for 99 turns"
     assert compile_text("最終ターンのターン終了時、試験・ステージ中に消費した体力の500%分パラメータ上昇(試験・ステージ内1回)")[1] == \
         "last turn at turn end: score 500% of consumed_stamina"
+
+
+def test_stage21_garbled_events():
+    from gk.exam.compiler import compile_text
+    assert compile_text("日M集中が11以上の場合、スコア上昇量増加100%")[1] == "if focus>=11: buff score_boost 100"
+    assert compile_text("🌸ビジュアルスコア上昇量集中が25以上の場合、増加300%")[1] == "if focus>=25: buff score_boost 300"
+    assert compile_text("集中が25以上の場合、日スコア上昇量M増加300%ボーカル")[1] == "if focus>=25: buff score_boost 300"
+
+
+def test_complete_cut_items(tmp_path):
+    import json
+    from gk.agent.road import complete_items
+    p = tmp_path / "items.json"
+    p.write_text(json.dumps([{"name": "初星オブジェ（金）", "lines": ["最終ターンのターン終了時、",
+                 "レッスン中に消費した体力の500%分パラメータ上昇", "（レッスン内1回）"]}], ensure_ascii=False))
+    items = {"初星オブジェ(金)": "最終ターンのターン終了時、試験・ステージ中に消費した体カの", "x": "体力回復6"}
+    assert [n for n, _ in complete_items(items, p)] == ["初星オブジェ(金)"]
+    assert "500%" in items["初星オブジェ(金)"] and items["x"] == "体力回復6"

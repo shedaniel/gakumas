@@ -541,6 +541,31 @@ def parse_piles(pages: list[list[dict]], names: list[str]) -> dict:
     return piles
 
 
+def complete_items(items: dict[str, str], master_items: Path) -> list[tuple[str, str]]:
+    """Items whose text the screen cut off (it no longer compiles in full) take the master data's text for the
+    same name when that text starts with what was read and every master entry of that name agrees. Changes
+    `items` in place; returns (name, new text) for each. Without data/master nothing changes."""
+    from gk.exam.compiler import compile_text
+
+    try:
+        table = json.loads(master_items.read_text())
+    except (OSError, ValueError):
+        return []
+    rows = table if isinstance(table, list) else list(table.values())
+    key = lambda t: re.sub(r"[()（）、,・\s]", "", norm(t).replace("試験・ステージ", "レッスン").replace("体カ", "体力"))
+    out = []
+    for name, text in items.items():
+        if compile_text(text)[2] == "ok":
+            continue
+        texts = {"".join(e["lines"]) for e in rows if key(e.get("name", "")) == key(name)}
+        full = {t for t in texts if key(t).startswith(key(text)) and len(key(t)) > len(key(text))}
+        if len(full) == 1:
+            new = full.pop().replace("レッスン", "試験・ステージ")
+            items[name] = new
+            out.append((name, new))
+    return out
+
+
 def parse_items(pages: list[list[dict]], names: list[str]) -> dict[str, str]:
     return {o[1]: clean(o[2]) for o in join_pages([page_entries(p, names, loose=True, bottom=640) for p in pages])
             if o[0] == "entry"}
@@ -942,6 +967,8 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
     if custom:
         await r.step("customised: " + "; ".join(custom))
     items = piles.get("items", {})
+    for name, note in complete_items(items, r.service.cfg.data / "master" / "items.json"):
+        await r.step(f"P item {name}: cut off on screen, completed from master data: {note}", "warn")
     await r.step("P items: " + "; ".join(f"{k}: {v}" for k, v in items.items()))
     names = sorted(set(deck) | {"眠気"})  # cards a battle can add
     hud = await wait_ready(r, names)
