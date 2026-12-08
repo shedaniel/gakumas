@@ -777,16 +777,16 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
     for k, typ in sched["later"].items():
         if now + k <= total and typ in TYPES.values():
             types[now + k - 1] = typ
-    st = stage_turns({"mults": known, "turns": types})
-    mults = turn_mults(st)
+    stg = stage_turns({"mults": known, "turns": types})
+    mults = turn_mults(stg)
     events = {now + k: t for k, t in sched["events"].items() if now + k <= total}
     await r.step(f"stage: turn {now}/{total}, pass at rank {sched['pass_rank']}, "
-                 f"mults {' '.join(f'{k} {v:g}' for k, v in st['mults'].items())}, turns {' '.join(types)}; "
+                 f"mults {' '.join(f'{k} {v:g}' for k, v in stg['mults'].items())}, turns {' '.join(types)}; "
                  f"events {json.dumps(events, ensure_ascii=False)}")
     config = compile_stage({  # the text as read plus its compiled rules, which the mirror runs from
         "idol": r.args.get("idol"), "stage": getattr(r, "road_stage", None), "saved": time.time(),
         "stamina": hud["hp"], "pass_rank": sched["pass_rank"], "from_turn": now,
-        "mults": st["mults"], "turns": types,
+        "mults": stg["mults"], "turns": types,
         "events": {str(k): v for k, v in events.items()}, "items": list(items.values()),
         "extra_draw": None,  # filled below once the status list says whether 応援 is on
         "deck": deck,  # customised cards: their effect lines with the battle's numbers
@@ -830,18 +830,18 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         if not hud["turns_left"]:  # the re-read after a turn change can miss the dial too
             hud["turns_left"] = turn_seen
         m.s.turn = total - hud["turns_left"] + 1
-        if hud["type"] in TYPES.values() and m.s.turn <= len(st["turns"]):  # the HUD knows this turn's type
-            new = {"mults": dict(st["mults"]), "turns": list(st["turns"])}  # for sure; the schedule may not
+        if hud["type"] in TYPES.values() and m.s.turn <= len(stg["turns"]):  # the HUD knows this turn's type
+            new = {"mults": dict(stg["mults"]), "turns": list(stg["turns"])}  # for sure; the schedule may not
             new["turns"][m.s.turn - 1] = hud["type"]
             read = hud["mult"] / 100 if hud["mult"] else None
             if read and plausible(read, known.get(hud["type"])):  # not a misread (670% as 1670%)
                 new["mults"][hud["type"]] = known[hud["type"]] = read
             elif read:
                 await r.step(f"HUD {hud['type']} ×{read:g} far from ×{known[hud['type']]:g}: kept", "warn")
-            if new != st:
-                st = new
-                restage(m.s, st)
-                save_stage(r, {"mults": st["mults"], "turns": st["turns"]})
+            if new != stg:
+                stg = new
+                restage(m.s, stg)
+                save_stage(r, {"mults": stg["mults"], "turns": stg["turns"]})
         hand = hud["hand"]
         inst = m.sync_hand([n for n, _ in hand])
         m.s.turn_over, m.s.done = False, False  # the game is asking for a play
