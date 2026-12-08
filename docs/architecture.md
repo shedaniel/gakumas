@@ -861,7 +861,7 @@ stage (or, with `stage`, that stage's node first: `select_stage` taps the node's
 shows; the selected node reads STAGE n above its 挑戦する; after it reaches `rank` the run selects the stage the map
 opened on, `selected_stage`, since the map keeps the picked node selected) → the setup (memories picked by ステージ総合力 when empty, changed every second miss) → `play_battle`. Below
 `rank` it retries through 再挑戦 and the 「再挑戦確認」 dialog (編成して on every second miss, else 同じ編成で), up to
-8 tries; stops after `upto`. A run cut off mid-battle (game exit) resumes through 「アイドルへの道再開」 → 再開する.
+8 tries; stops after `upto`. A run that starts on another idol's stage setup (the last run's) goes home first (`shows_idol`). A run cut off mid-battle (game exit) resumes through 「アイドルへの道再開」 → 再開する.
 A stage's 3 stars on the map are its best rank (3 = 1st). Errors inside a battle resume from whatever is on screen,
 up to 6 times. Note a 3rd place is a pass (most stages need 3位以上) and unlocks the next stage, so a restarted run
 goes on from there; use `stage` to go back.

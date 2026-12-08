@@ -1235,6 +1235,12 @@ def on_map(v: View) -> bool:
                                                     or v.find("アチーブメント") or v.find("報酬受取")))
 
 
+def shows_idol(v: View, idol: str) -> bool:
+    """The idol's name is on screen (the setup shows 「藤田 ことね」; OCR may read 氷 as 永)."""
+    key = norm(idol).replace(" ", "")
+    return any(SequenceMatcher(None, key, norm(e.text).replace(" ", "")).ratio() >= 0.75 for e in v.elements)
+
+
 def on_setup(v: View) -> bool:
     return bool(v.find("挑戦する", ("button",)) and v.find("審査基準") and (v.find("リセット") or v.find("おまかせ")))
 
@@ -1329,6 +1335,9 @@ async def open_idol(r: Run, idol: str) -> View:
 
     v = await r.scene()
     for _ in range(4):  # a battle or stage screen read badly once must not send us home mid-battle
+        if on_setup(v) and not shows_idol(v, idol):  # another idol's setup (the last run's): start over
+            v = await r.home()
+            break
         if on_map(v) or on_setup(v) or in_battle(v):
             return v
         if v.find("ターン終了") and (b := v.find("はい", ("button",))):  # SKIP with plays left
