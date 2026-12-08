@@ -307,7 +307,7 @@ _FIXES = [
 
 def normalise(line: str) -> str:
     s = line.translate(str.maketrans("（）％：＋－・，、", "()%:+-・,、"))
-    s = re.sub(r"[\u2190-\u21ff\u2b00-\u2bff\U0001f000-\U0001faff\u2600-\u2669\u266b-\u27bf]", "", s)  # arrows, emoji: icons (not ♪, which card names use)
+    s = re.sub(r"[\u2190-\u21ff\u2b00-\u2bff\U0001f000-\U0001faff\u2600-\u2669\u266b-\u27bf\u0370-\u04ff]", "", s)  # arrows, emoji: icons (not ♪, which card names use)
     s = s.replace("·", "・").replace("•", "・")
     s = re.sub(r"^\s*(国|回|口|の|に|以|C|M\)|M\]|M|N)\s+", "", s)
     s = re.sub(r"^口(?=好印象)", "", s)
