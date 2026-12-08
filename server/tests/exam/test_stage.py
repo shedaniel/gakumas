@@ -448,3 +448,4 @@ def test_icon_glyph_junk():
     from gk.exam.compiler import compile_text
     assert compile_text("好印象が6以下の場合、(A)アクティブスキルカード使用不可(5ターン)")[2] == "ok"
     assert compile_text("好印象が24以上の場合、@スキルカード使用数追加+1国")[1] == "if impression>=24: plays +1"
+    assert compile_text("好印象が43以上の場合、←スコア上昇量増加80%国")[2] == "ok"
