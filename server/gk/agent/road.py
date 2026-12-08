@@ -1014,7 +1014,8 @@ async def open_idol(r: Run, idol: str) -> View:
         return await r.scene(in_battle, "the resumed battle", timeout=40)
     key = norm(idol)
     for _ in range(8):
-        if name := next((e for e in v.elements if key in norm(e.text) or (len(norm(e.text)) >= 3 and norm(e.text) in key)), None):
+        if name := next((e for e in v.elements if key in norm(e.text) or (len(norm(e.text)) >= 3 and norm(e.text) in key)
+                         or SequenceMatcher(None, norm(e.text), key).ratio() >= 0.75), None):  # 氷 read as 永
             x, y = name.centre
             await r.tap(name, f"open {idol}'s road", (x, y - 0.08))
             return await r.scene(lambda v: on_map(v) or on_setup(v), f"{idol}'s map", timeout=20)
