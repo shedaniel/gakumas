@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""Benchmark exam solvers: play whole stage battles from saved stage configs, many seeds, per solver.
+
+    server/.venv/bin/python tools/exam/bench.py [--solvers ucb,mcts] [--budget 0.5] [--seeds 16]
+        [--stages GLOB] [--jobs N] [--workers 1] [--out results.json] [--data DIR]
+
+Each game is `stage.build(config, seed)` (the emulator's turn 1, the same draws for every solver until
+their plays differ) played to the end: at every decision with more than one legal action the solver
+gets a copy of the state whose draw pile is reshuffled by a hidden rng (the real game's order is unknown;
+the pile contents are known) and `budget` seconds; the action is checked legal and played on the real
+state. Games run in `--jobs` processes (default: CPUs − 1), each solver on one core unless `--workers`.
+
+Prints, per stage and solver: mean / median / p10 final score and the mean paired difference to the
+first solver (same stage and seed) ± its standard error, then the overall mean ratio to the first
+solver and the think time per decision (mean, max). `--out` keeps every game's result as JSON.
+GK_DATA picks the data directory when --data is not given.
+"""
+from __future__ import annotations
+
+import argparse
+import fnmatch
+import json
+import math
+import multiprocessing as mp
+import os
+import random
+import statistics
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "server"))
+
+from gk.exam import search, sim  # noqa: E402
+from gk.exam.compiler import ensure_compiled  # noqa: E402
+from gk.exam.stage import build  # noqa: E402
+
+
+def load_stages(data: Path, pattern: str) -> dict[str, dict]:
+    out = {}
+    for p in sorted((data / "road" / "stages").glob("*.json")):
+        if fnmatch.fnmatch(p.stem, pattern):
+            out[p.stem] = ensure_compiled(json.loads(p.read_text()))
+    return out
+
+
+def play(job: tuple) -> dict:
+    key, config, seed, solver, budget, workers = job
+    s, rng = build(config, seed)
+    hidden = random.Random(f"hide:{seed}")
+    times = []
+    k = 0
+    while not s.done:
+        acts = sim.legal_actions(s)
+        if len(acts) == 1:
+            a = acts[0]
+        else:
+            view = s.copy()
+            hidden.shuffle(view.deck)
+            t0 = time.perf_counter()
+            a = search.choose(view, budget, random.Random(f"{solver}:{seed}:{k}"), solver=solver, workers=workers)
+            times.append(time.perf_counter() - t0)
+            if a not in acts and not (a in s.hand and sim.playable(s, a)):
+                raise RuntimeError(f"{solver} chose illegal {a} at {s.summary()}")
+            k += 1
+        sim.step(s, a, rng)
+    return {"stage": key, "seed": seed, "solver": solver, "score": s.score, "decisions": len(times),
+            "think": sum(times), "think_max": max(times, default=0.0)}
+
+
+def pct(xs: list[float], q: float) -> float:
+    xs = sorted(xs)
+    return xs[min(len(xs) - 1, max(0, int(math.floor(q * (len(xs) - 1) + 0.5))))]
+
+
+def report(results: list[dict], solvers: list[str]) -> str:
+    by = {}
+    for r in results:
+        by.setdefault((r["stage"], r["solver"]), {})[r["seed"]] = r
+    stages = sorted({r["stage"] for r in results}, key=lambda k: (len(k), k))
+    base = solvers[0]
+    lines = [f"{'stage':16s} {'solver':10s} {'n':>3s} {'mean':>8s} {'median':>8s} {'p10':>8s} {'Δ vs ' + base:>18s}"]
+    ratios = {s: [] for s in solvers}
+    for st in stages:
+        b = by.get((st, base), {})
+        bmean = statistics.mean(r["score"] for r in b.values()) if b else None
+        for sv in solvers:
+            g = by.get((st, sv), {})
+            if not g:
+                continue
+            sc = [r["score"] for r in g.values()]
+            d = [g[x]["score"] - b[x]["score"] for x in g if x in b]
+            dtxt = ""
+            if sv != base and len(d) > 1:
+                dtxt = f"{statistics.mean(d):+8.0f} ±{statistics.stdev(d) / math.sqrt(len(d)):6.0f}"
+            if bmean:
+                ratios[sv].append(statistics.mean(sc) / bmean)
+            lines.append(f"{st:16s} {sv:10s} {len(sc):3d} {statistics.mean(sc):8.0f} {statistics.median(sc):8.0f} "
+                         f"{pct(sc, 0.1):8.0f} {dtxt:>18s}")
+    lines.append("")
+    lines.append(f"{'solver':10s} {'mean ratio':>10s} {'think/dec':>10s} {'max':>6s} {'games':>6s}")
+    for sv in solvers:
+        rs = [r for r in results if r["solver"] == sv]
+        dec = sum(r["decisions"] for r in rs)
+        think = sum(r["think"] for r in rs) / dec if dec else 0.0
+        mx = max((r["think_max"] for r in rs), default=0.0)
+        ratio = statistics.mean(ratios[sv]) if ratios[sv] else float("nan")
+        lines.append(f"{sv:10s} {ratio:10.4f} {think:9.3f}s {mx:5.2f}s {len(rs):6d}")
+    return "\n".join(lines)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--solvers", default="ucb," + search.DEFAULT)
+    ap.add_argument("--budget", type=float, default=0.5)
+    ap.add_argument("--seeds", type=int, default=16)
+    ap.add_argument("--seed0", type=int, default=0)
+    ap.add_argument("--stages", default="*")
+    ap.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) - 1))
+    ap.add_argument("--workers", type=int, default=1, help="processes per solver call (search.evaluate workers)")
+    ap.add_argument("--data", type=Path, default=None)
+    ap.add_argument("--out", type=Path)
+    ap.add_argument("--report", type=Path, nargs="+", help="print the tables of saved --out files (merged) and exit")
+    a = ap.parse_args()
+    if a.report:
+        res = [r for p in a.report for r in json.loads(p.read_text())["results"]]
+        print(report(res, list(dict.fromkeys(a.solvers.split(",") + [r["solver"] for r in res]))))
+        return
+    from gk.config import CONFIG
+    data = a.data or CONFIG.data
+    stages = load_stages(data, a.stages)
+    solvers = a.solvers.split(",")
+    jobs = [(k, c, a.seed0 + i, sv, a.budget, a.workers) for k, c in stages.items()
+            for i in range(a.seeds) for sv in solvers]
+    jobs.sort(key=lambda j: -len(j[1]["turns"]))   # long games first, for a tidy finish
+    t0 = time.time()
+    results = []
+    with mp.get_context("fork").Pool(a.jobs) as pool:
+        for i, r in enumerate(pool.imap_unordered(play, jobs), 1):
+            results.append(r)
+            if i % max(1, len(jobs) // 10) == 0:
+                print(f"{i}/{len(jobs)} games, {time.time() - t0:.0f}s", file=sys.stderr, flush=True)
+    print(f"budget {a.budget}s, {a.seeds} seeds from {a.seed0}, {len(stages)} stages, workers {a.workers}")
+    print(report(results, solvers))
+    if a.out:
+        a.out.write_text(json.dumps({"budget": a.budget, "workers": a.workers, "results": results}, indent=1))
+
+
+if __name__ == "__main__":
+    main()
