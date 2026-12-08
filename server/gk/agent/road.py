@@ -634,7 +634,7 @@ async def wait_ready(r: Run, names: list[str], timeout: float = 30) -> dict | No
         v = await r.scene(timeout=10)
         if battle_over(v):
             return None
-        if b := v.find("決定", ("button",)):
+        if b := v.find("決定", ("button",)) or (v.find("ターン終了") and v.find("はい", ("button",))):
             await r.tap(b, "confirm")
         await asyncio.sleep(0.6)
     from gk.agent.actions import Failed
@@ -823,7 +823,9 @@ async def open_idol(r: Run, idol: str) -> View:
     for _ in range(4):  # a battle or stage screen read badly once must not send us home mid-battle
         if on_map(v) or on_setup(v) or in_battle(v):
             return v
-        if b := v.find("閉じる", ("button",)):  # a viewer or popup over the battle (所持スキルカード, …)
+        if v.find("ターン終了") and (b := v.find("はい", ("button",))):  # SKIP with plays left
+            await r.tap(b, "end the turn")
+        elif b := v.find("閉じる", ("button",)):  # a viewer or popup over the battle (所持スキルカード, …)
             await r.tap(b, "close the overlay")
         elif find_round_x(await r.frame()):
             await close_popup(r)
