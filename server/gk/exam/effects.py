@@ -339,6 +339,7 @@ def normalise(line: str) -> str:
     # a P item's 「…の場合、」 can land on the line of the item above (stage 20): put it back
     s = re.sub(r"(?<=\d)場合、$", "", s)
     s = re.sub(r"^場合、(?=アクティブ|メンタル|スキルカード|ターン)", "", s)  # …or at the start of the item below
+    s = re.sub(r"(^|[、,])[A-Za-z一-龯](?=ターン追加)", r"\1", s)  # an icon read as one letter/kanji (Gターン追加, 心ターン追加)
     s = re.sub(r"(発動|移動|生成|強化)[一-龯]{1,2}[三二一]?$", r"\1", s)  # icon junk after a closing verb (発動司三)
     s = re.sub(r"(?:(?<=ターン)|(?<=\d)|(?<=\)))(?:ボーカル|ダンス|ビジュ?ア?ル)$", "", s)
     s = re.sub(r"(^|[、,])日(?=スコア|パラメータ|集中|好調|好印象|やる気|元気)", r"\1", s)  # an icon read as 日

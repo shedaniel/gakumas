@@ -317,8 +317,9 @@ STATUS_NAMES = {
     "スキルカード使用数追加": "plays", "好印象強化": "boost_impression", "全力値": "fullpower",
     "不調": "bad", "不安": "anxiety", "低下状態無効": "debuff_immune", "応援": "support",
     "メタモルフォーゼ": "metamorphose", "元気増加無効": "no_genki", "気まぐれ": "whim", "スランプ": "slump",
-    "弱気": "weak", "手札減少": "hand_down",
+    "弱気": "weak", "手札減少": "hand_down", "発動予約": "reserved",
 }
+STATUS_ALIASES = {"絕好調": "絶好調"}  # OCR's traditional 絕
 
 
 def parse_statuses(pages: list[list[dict]]) -> dict[str, dict]:
@@ -331,6 +332,8 @@ def parse_statuses(pages: list[list[dict]]) -> dict[str, dict]:
             if not 90 <= x <= 125:
                 continue
             t = norm(e["text"])
+            for a, b in STATUS_ALIASES.items():
+                t = t.replace(a, b)
             key = next((k for k in sorted(STATUS_NAMES, key=len, reverse=True) if t.startswith(k)), None)
             if not key and len(t) >= 3 and not re.search(r"\d", t) and re.fullmatch(r"[ぁ-んァ-ヶー一-龯・（）()]+", t):
                 key = "?" + t  # a title we have no name for: kept (and warned about) so its name can be learnt
