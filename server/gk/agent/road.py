@@ -1223,7 +1223,11 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         check = None
         fresh = False
         if hud["score"] is not None and hud["score"] >= m.s.score * 0.9:  # a score never drops; a short read does
-            m.s.score = hud["score"]
+            if m.s.score > 2000 and hud["score"] > m.s.score * 2.5 + 20000:
+                # an extra digit read (stage 19: 1,201,177 for 120,117) would stick, since scores never drop
+                await r.step(f"HUD score {hud['score']} vs mirror {round(m.s.score)}: misread, kept", "warn")
+            else:
+                m.s.score = hud["score"]
         if not hud["turns_left"] or hud["turns_left"] > turn_seen:  # the re-read after a turn change can miss
             hud["turns_left"] = turn_seen  # the dial or misread it too (「1」 as 8 after an added turn)
         m.s.turn = total - hud["turns_left"] + 1
