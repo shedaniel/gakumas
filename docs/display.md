@@ -66,6 +66,30 @@ Other suspects for the 7 s exit were ruled out. They were DRM tokens, Xvfb serve
 - In a Bash tool call, `pgrep -f 'cli.py …'` matches its own shell. Use `ps -eo args | grep '[c]li.py'`.
 - Stop the game cleanly with `wineserver -k` in the prefix, then `systemctl --user stop gk-game`. The game host's Stop button does both.
 
+## Sound
+
+Found on 2026-12-09, before game sound was wired up:
+
+- The user session runs `pipewire` (socket-activated user unit) and nothing else: no WirePlumber, no pipewire-pulse, no PulseAudio. `$XDG_RUNTIME_DIR/pulse` exists but has no socket.
+- DW-Proton ships `winepulse.so` and `winealsa.so`, but the game plays through Wine's native PipeWire driver (`node.loop.name = winepipewire`). `pw-cli ls Client` shows clients `wine64-preloader` and `gakumas.exe`, and the game opens two `Stream/Output/Audio` nodes named `gakumas.exe` (`node.autoconnect = true`, `node.latency = 480/48000`).
+- Without a session manager those nodes stay `suspended` with **0 output ports**: setting the adapter's PortConfig (dsp mode) is WirePlumber's job. So nothing can link them, and the game ran silent into nowhere. It never cared: the game runs the same with its streams unlinked.
+- The box has an HDA card (`/proc/asound/cards`), but the agent user is not in `audio` and the `/dev/snd` ACL only grants the seat user (`lightdm`). WirePlumber therefore sees no ALSA sink, and `gk-game` is the only sink.
+- `pw-cli create-node adapter '{ factory.name=support.null-audio-sink … object.linger=true }'` creates a sink inside the daemon that outlives `pw-cli`; without WirePlumber it also has no ports. `pw-cli destroy <id>` removes it.
+- Installing `wireplumber` and `pipewire-pulse` needs root. It cannot be done from an agent session (`sudo -n` asks for a password).
+
+Dead ends:
+
+| Tried | Result | Why |
+|---|---|---|
+| A separate `pipewire -c <conf>` client process with the null sink in `context.objects` | No node appears in the daemon | `context.objects` creates local objects; a client-mode pipewire does not export them. Only modules that make their own streams (pipe-tunnel, loopback) export anything |
+| `libpipewire-module-pipe-tunnel` (`tunnel.mode = sink`, FIFO) in such a process | The sink node appears, but with no ports | Same PortConfig problem; it would also need hand-made links to the game's port-less nodes |
+| `pw-record` / `pw-cat` | Not installed | Arch ships them in `pipewire-audio`, not `pipewire` |
+| ffmpeg PipeWire input | None | ffmpeg has `pulse` and `alsa` inputs only, so recording goes through pipewire-pulse |
+
+What runs now is in architecture.md, Streaming, Audio.
+
+Restarting `pipewire` drops every client's connection, the game's included. That was not tried with the game running, and nothing here needs it. Starting WirePlumber or pipewire-pulse does not restart PipeWire.
+
 ## Input
 
 - A tap needs the button held for at least one game frame. A press and release in the same instant are often lost, because Unity reads the button once per frame. The game host holds taps for 60 ms (`Injector.TAP_HOLD`); a tap input can ask for its own `hold`. On P図鑑 the game runs near 60 fps and 30 ms is reliable.

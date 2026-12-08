@@ -7,7 +7,7 @@ The goal is an ML agent that plays 学マス (Gakuen Idolmaster, DMM PC version)
 | | Milestone | State |
 |---|---|---|
 | M0 | Game running on a virtual display | done, GPU-rendered |
-| M1 | Game host, gateway, web console | done (audio missing) |
+| M1 | Game host, gateway, web console | done, with game sound (needs WirePlumber and pipewire-pulse, [setup.md](setup.md) §1) |
 | M2 | Recorder and labeller (frames + inputs to `data/`) | next, planned in [roadmap.md](roadmap.md) |
 | M3 | Screen recogniser and rule agent | started: generic recogniser, procedures run from the console |
 | M4 | CNN recogniser, shadow mode against the rules | planned |
@@ -27,17 +27,19 @@ All are systemd **user** units, symlinked from `ops/`:
 | `gk-perception` | `server/.venv/bin/gk-perception` | Grabs game frames from X, publishes `scene` messages. Runs at `Nice=10` so OCR bursts yield to the game |
 | `com.gakumas.ocr` (Mac, launchd) | `server/.venv/bin/gk-ocr` | Optional. Does perception's reads over HTTP on :7001 when `GK_OCR_URL` points at it |
 | `gk-actions` | `server/.venv/bin/gk-actions` | Runs procedures (collect 活動費, claim missions…) when the console asks |
+| `pipewire`, `wireplumber`, `pipewire-pulse` | the distro's user units | Game sound. WirePlumber links the game's streams to the `gk-game` null sink; ffmpeg records its monitor through pipewire-pulse. See Streaming, Audio |
 | `gk-game` | transient, made by the game host with `systemd-run` | DGPFL `cli.py launch gakumas --no-update`. It is a separate unit so the game survives game-host restarts. Output goes to `data/logs/game.log` |
 
 Restarting `gk-gamehost` adopts a running game. Restarting `gk-display` kills it.
 
 ## Code
 
-- [config.py](../server/gk/config.py) holds all settings. Each one can be overridden by env: `GK_DATA`, `GK_DISPLAY`, `DGP_PROTON`, `STEAM_COMPAT_DATA_PATH`, `GK_HOST`, `GK_PORT`, `GK_FPS`, `GK_JPEG_Q`.
+- [config.py](../server/gk/config.py) holds all settings. Each one can be overridden by env: `GK_DATA`, `GK_DISPLAY`, `DGP_PROTON`, `STEAM_COMPAT_DATA_PATH`, `GK_HOST`, `GK_PORT`, `GK_FPS`, `GK_JPEG_Q`, `GK_AUDIO_SOURCE` (pulse source for game sound, default `gk-game.monitor`; `lavfi:<graph>` such as `lavfi:sine=440` plays a test tone instead) and `GK_AUDIO_KBPS` (Opus bitrate, default 64).
 - [server/gk/gamehost/](../server/gk/gamehost):
   - `display.py` starts `gk-display` and waits for the socket.
   - `game.py` launches, adopts, kills and auto-restarts the game, with backoff after quick deaths. Extra game env comes from `GK_GAME_ENV="K=V;K2=V2"`.
-  - `capture.py` finds the game window (an X root child with "gakumas" in its name/class) and runs ffmpeg on that region. It also handles stream settings and adaptive bitrate.
+  - `capture.py` finds the game window (an X root child with "gakumas" in its name/class) and runs ffmpeg on that region. It also handles stream settings and adaptive bitrate, and starts each stream's audio encoder while that viewer has sound on.
+  - `audio.py` creates the `gk-game` PipeWire null sink and builds the Opus encoder command (see Streaming, Audio).
   - `inputs.py` injects XTest mouse and keys. The mouse stands in for touch.
   - `main.py` connects to the gateway bus.
 - [server/gk/agent/](../server/gk/agent)
@@ -57,14 +59,14 @@ The source of truth is [proto.py](../server/gk/proto.py), mirrored in `web/src/l
 
 - **Text** messages are JSON envelopes `{"topic", "seq", "ts", "payload"}`.
 - **Binary** (media) messages have a 14-byte header `struct "<BBHHd"` (kind, flags, width, height, capture time), then the payload.
-  - kind 1 is JPEG. Kind 2 is an H.264 access unit, Annex B. Kind 3 is one VP9 frame, as IVF carries it. Kind 4 is an HEVC access unit, Annex B.
+  - kind 1 is JPEG. Kind 2 is an H.264 access unit, Annex B. Kind 3 is one VP9 frame, as IVF carries it. Kind 4 is an HEVC access unit, Annex B. Kind 5 is one Opus packet (48 kHz stereo, 20 ms; width and height 0, always flagged key).
   - flags bit0 marks a keyframe. Bit1 marks a snapshot, a low-rate JPEG kept for `/api/frame.jpg` and never sent to browsers.
 
 | Endpoint | Who | What |
 |---|---|---|
 | `/ws/bus?role=gamehost` | game host (local only) | status and media out (media prefixed with a `<I` stream id); input, control, `stream-open`/`stream-settings`/`stream-close` and congestion in |
 | `/ws/rpc` | browsers, agents | `ping`, `input`, `control`, `action` (`{"run": id}` or `{"cancel": true}`); receives `status`, `scene`, `actions`, `action-run`, `exam-live` and logs (the latest `actions`, `action-run` and `exam-live` are replayed on connect) |
-| `/ws/media?s=<settings json>` | browsers | One encoder per socket. First a text hello `{"stream": id}`, then media frames. In: `{"ack": <frame ts>}` per frame received, and `{"settings": {...}}` to change this viewer's stream. Closed with code 4000 after 20 s without acks |
+| `/ws/media?s=<settings json>` | browsers | One encoder per socket. First a text hello `{"stream": id}`, then media frames (video, and Opus packets while `audio` is on). In: `{"ack": <frame ts>}` per frame received (audio packets too), and `{"settings": {...}}` to change this viewer's stream; `{"settings": {"audio": true}}` turns this viewer's sound on without touching its video. Closed with code 4000 after 20 s without acks |
 | `GET /api/frame.jpg` | anyone | latest snapshot |
 | `GET /api/status` | anyone | latest game, display and capture status |
 | `GET /api/scene` | anyone | latest `scene` from perception |
@@ -898,11 +900,11 @@ Every `/ws/media` socket gets its own encoder, so a slow viewer never lowers any
 
 - The gateway numbers each socket and sends the game host `stream-open` with that id and the settings from `?s=`.
 - A `{"settings"}` message becomes `stream-settings`. Closing the socket sends `stream-close`.
-- Settings are `codec` (`h264`/`hevc`/`vp9`/`jpeg`), `fps`, `scale`, `bitrateKbps`, `jpegQuality` and `auto`.
+- Settings are `codec` (`h264`/`hevc`/`vp9`/`jpeg`), `fps`, `scale`, `bitrateKbps`, `jpegQuality` and `auto`, plus `audio` (bool, default false; see Audio below).
 - Each browser keeps its own settings in localStorage under `gk.stream`. The Stream panel edits only this browser's stream.
 - The game host closes every stream when the bus connects. The gateway then reopens one for each connected viewer.
 - Stream id 0 is the game host's own snapshot stream behind `/api/frame.jpg`.
-- `status.capture.streams` lists every open stream with its settings, effective settings, size, fps and kbps. The Inspector shows the viewer count and its own stream.
+- `status.capture.streams` lists every open stream with its settings, effective settings, size, fps and kbps, and `audio` (on or off) and `audioKbps`. `status.capture.audio` is `{source, error}`: the pulse source and why the last audio encoder failed (null once packets flow). The Inspector shows the viewer count and its own stream.
 
 Idle viewers are disconnected. The gateway closes a socket with code 4000 after 20 s without acks. The browser pauses itself after 60 s hidden or 15 min without input. A paused view shows a Reconnect button.
 
@@ -940,6 +942,36 @@ Measured with `slow_viewer.py` behind the HTTPS proxy, on the home screen:
 | unthrottled, next to the 150 kbps viewer | 30 fps, 1–10 ms frame age. Probes up to the 2500 kbps setting in 16 s |
 
 A link slower than the 1000 kbps start buffers a few seconds during the first 10–15 s. The Inspector's Adapted row shows the effective bitrate and any shrunk size.
+
+### Audio
+
+Viewers can hear the game. Sound is off by default, because browsers only start audio after a click; the speaker button in the stage's bottom-right corner turns it on for this viewer (tooltip "Sound"/"Mute"). The Inspector's Advanced section shows the received audio kbps and how far ahead of the speaker it is queued.
+
+How the sound gets out ([display.md](display.md), Sound, has the findings):
+
+```
+gakumas.exe → winepipewire (DW-Proton's native PipeWire driver) → 2 Stream/Output/Audio nodes
+  → WirePlumber links them to the default sink: gk-game (null sink, priority 2000)
+  → per viewer with sound on: ffmpeg -f pulse -i gk-game.monitor → libopus 64 kbps, 20 ms, lowdelay → Ogg, one packet per page
+  → game host → bus (kind 5, same stream id) → gateway → that viewer's /ws/media
+  → browser: WebCodecs AudioDecoder → AudioBufferSourceNodes scheduled back to back
+```
+
+- The game host creates `gk-game` itself (`pw-cli create-node adapter … object.linger=true`) whenever an audio encoder starts and the sink is missing, so it survives game-host restarts and comes back after a PipeWire restart. It is the only sink on the reference box (the user has no access to `/dev/snd`), and its `priority.session` of 2000 beats any ALSA sink, so WirePlumber makes it the default.
+- **One encoder per viewer, like the video.** Each stream with `audio` on runs its own ffmpeg (a pulse record stream on the monitor plus Opus). Audio has its own task, so turning sound on or off never restarts the video encoder. Nothing records while every viewer is muted. One encoder costs a few percent of a core (5.5% for a 64 kbps stereo encode of a noise source, generating the noise included).
+- If the source is missing (no pipewire-pulse, no sink) the encoder exits, `capture.audio.error` says why, and it retries every 5 s while sound is on.
+- **Same socket as the video.** Audio shares the viewer's acks and lag. The gateway sends Opus packets straight through while lag is under 0.5 s and drops them above it (late sound is worse than a gap); they never touch the video's keyframe wait. Acks for audio packets keep lag measured even if video stalls.
+- **Playback.** Each decoded 20 ms chunk is scheduled right after the previous one, a lead ahead of the playhead (starting at 60 ms). An underrun widens the lead by 20 ms (up to 250 ms); 10 s without one shrinks it by 10 ms (down to 30 ms); a chunk that would sit more than 60 ms past the lead is dropped so the queue catches up. Video is drawn on decode, so sound plays about the lead (plus output latency) after the picture.
+- **Why this design.** Opus over the existing socket reuses the per-viewer stream, acks and close handling, needs no second connection, and costs ~64 kbps. WebCodecs' AudioDecoder handles Opus in Chromium browsers and Firefox; a browser without AudioDecoder gets a greyed-out speaker. MSE would add a media element buffer of hundreds of ms; raw PCM would be 1.5 Mbps. ffmpeg's pulse input was the only PipeWire capture available with the installed tools (no `pw-record`, no PipeWire input in ffmpeg).
+- AudioDecoder exists only in secure contexts, like the WebCodecs video path: on plain `http://<ip>:7000` the speaker is greyed out ("Sound needs HTTPS"). Use the HTTPS URL.
+
+Measured on 2026-12-09 with a 440 Hz test tone (`GK_AUDIO_SOURCE=lavfi:sine=…`) through a second gateway on :7010 and `tools/latency/audio.py host`: capture→arrival at a local viewer median 1.3 ms, p90 2.7 ms; packet gaps median 21 ms; the decoded file's level matched the source (−24.1 dB). In headless Chromium (`tools/web/audio-check.cjs`) the page scheduled 48 chunks/s at the source level and none after Mute; its queue sat at 110–150 ms ahead because headless Chromium's fake audio clock moves in ~70 ms steps, which reads as underruns. A real browser's clock advances every 2.7 ms.
+
+Checks:
+
+- `server/.venv/bin/python tools/latency/audio.py viewer ws://127.0.0.1:7000/ws/media 10 /tmp/game.opus` joins as a viewer with sound on, prints packet rate, age and gaps, and writes what it heard. `ffmpeg -i /tmp/game.opus -af volumedetect -f null -` tells sound from silence.
+- `node tools/web/audio-check.cjs [url] [seconds]` clicks Sound in headless Chromium and prints chunks per second, level and how far ahead they are scheduled, then that Mute stops them.
+- `tools/latency/audio.py host` is a capture-only game host for a test gateway (`GK_PORT=7010`), so the pipeline can be tried without restarting `gk-gamehost`.
 
 ### Decoding
 

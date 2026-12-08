@@ -22,11 +22,13 @@ pacman -S --needed vulkan-intel lib32-vulkan-intel vulkan-icd-loader lib32-vulka
   mesa lib32-mesa libva-intel-driver intel-media-driver \
   xorg-xwayland weston xorg-server xf86-video-dummy \
   ffmpeg gst-libav gst-plugins-good gst-plugins-bad gst-plugins-ugly lib32-gst-plugins-base \
-  winetricks cabextract lib32-freetype2 imagemagick chromium
+  winetricks cabextract lib32-freetype2 imagemagick chromium \
+  pipewire wireplumber pipewire-pulse
 ```
 
 - multilib must be enabled in `/etc/pacman.conf` for the `lib32-*` packages.
 - `intel-media-driver` provides VAAPI H.264 encoding (`/dev/dri/renderD128`). Without it, the stream falls back to JPEG.
+- `wireplumber` and `pipewire-pulse` carry the game's sound to the console (architecture.md, Streaming, Audio). DW-Proton plays through PipeWire, but without a session manager its streams get no ports and are never linked, and ffmpeg records PipeWire only through pipewire-pulse. Without them everything else works and the console's speaker shows no sound. Their user units are enabled in §6.
 - `xorg-server` with `xf86-video-dummy` is only needed for the software fallback display (see [display.md](display.md)).
 - Also install `uv` for Python, `pnpm` and Node for the web UI, and `gh` to fetch DW-Proton.
 - The user must be able to open `/dev/dri/renderD128`. It is world-accessible on Arch. Check with `ls -l /dev/dri`.
@@ -106,10 +108,11 @@ cd <repo>/web && pnpm install && pnpm build
 ln -s <repo>/ops/gk-*.service ~/.config/systemd/user/
 systemctl --user daemon-reload
 systemctl --user enable --now gk-gateway gk-gamehost gk-perception gk-actions
+systemctl --user enable --now wireplumber pipewire-pulse.socket   # game sound
 loginctl enable-linger $USER        # **user**: keeps user units running without a login session
 ```
 
-`gk-gamehost` pulls in `gk-display`, which pulls in `gk-compositor`. It then launches the game in the transient unit `gk-game`. [architecture.md](architecture.md) has what each unit does.
+`gk-gamehost` pulls in `gk-display`, which pulls in `gk-compositor`. It then launches the game in the transient unit `gk-game`. The first viewer to turn sound on makes the game host create the PipeWire null sink `gk-game` (`pw-cli create-node`, lingering in the PipeWire daemon); WirePlumber then routes the game into it. Nothing to configure by hand. [architecture.md](architecture.md) has what each unit does.
 
 `uv sync` also installs perception's packages: numpy, OpenCV (headless), RapidOCR, ONNX Runtime and OpenVINO. The first start of `gk-perception` downloads the PP-OCRv5 mobile models (about 20 MB) into the RapidOCR package folder.
 
@@ -133,6 +136,8 @@ The unit files hard-code the repo at `%h/.t3/projects/gakumas`. On another check
 | Frame | `curl -o f.jpg localhost:7000/api/frame.jpg` | the game screen |
 | Frame rate | `ffmpeg -f x11grab -framerate 30 -video_size WxH -i :101+X,Y -t 10 -f framemd5 - \| grep -v '^#' \| cut -d, -f6 \| sort -u \| wc -l` (region from `/api/status`) | about 180 distinct frames in 10 s on an animated screen (GPU). Software rendering gave 0 |
 | Console | open `http://<tailnet-ip>:7000` | live view, Game panel shows `running` |
+| Sound path | `pw-link -l \| grep -A2 gakumas` and `pactl list short sources \| grep gk-game` (pactl is in `libpulse`) | the game's `output_FL`/`output_FR` linked to `gk-game:playback_FL`/`FR`; a `gk-game.monitor` source. Before any viewer turned sound on, the sink may not exist yet |
+| Sound | `server/.venv/bin/python tools/latency/audio.py viewer ws://127.0.0.1:7000/ws/media 10 /tmp/game.opus`, then `ffmpeg -i /tmp/game.opus -af volumedetect -f null - 2>&1 \| grep volume` | about 50 packets/s, age a few ms; a mean volume well above −91 dB while the game plays sound (BGM, unless muted in its own settings). In the console (HTTPS URL), the speaker button turns sound on; Advanced → Sound shows kbps and the queue |
 | Perception | `curl -s localhost:7000/api/scene \| head -c 300` | a scene with `elements`, a few seconds after the screen settles |
 | Recogniser | `server/.venv/bin/python tools/agent/recognise.py live` | element list, and a boxed copy in `data/shots/boxed/live.png` |
 | Actions | `server/.venv/bin/python tools/agent/run.py home` | steps ending in `done`, the game on its home screen |
