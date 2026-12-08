@@ -180,6 +180,7 @@ Bus messages from `gk-actions`, all forwarded to browsers and cached by the gate
 
 - `actions` is `{procedures: [{id, label, hint, params}]}`. `hint` is a status read off the last home screen, such as `12%` for the fee or the お仕事 timer.
 - `action-run` is `{id, proc, label, state, started, steps: [{ts, text, kind}], point?, args}` on every step. `state` is `running`, `done`, `failed` or `cancelled`. Step `kind` is `info`, `tap`, `done`, `warn` or `error`; the console reads any other kind as `info`. `point` is the next tap, while running.
+- Every envelope is strict JSON: NaN and ±inf go out as null (`proto.envelope`), since a browser drops a message with bare NaN.
 - `exam-live` is a real battle's assist feed, sent at its start, as soon as each screen read synced the mirror (new hand; `recommend` null while the search runs), after each decision, right after each play that landed (the mirror's state after it), and at its end (see Exam live feed). So the console's view moves with the agent's own actions instead of trailing them by a search.
 - Its taps are `input` with `source: "action"`.
 
@@ -735,6 +736,7 @@ No search runs for the feed: it shows the ranking the player acted on. Sources: 
 
 ```
 {active: bool,                      // true from start to end; false after end (the last battle stays readable)
+ event: "start"|"synced"|"decide"|"played"|"end", // which call sent it (absent in GET's idle answer)
  source: "road" | "produce" | null, // null only before any battle (GET's idle answer)
  idol: str | null, stage: int | null,
  updated: <unix s> | null,

@@ -10,6 +10,7 @@ Binary messages are media: a 14-byte little-endian header, then the payload.
 
 import itertools
 import json
+import math
 import struct
 import time
 from typing import Any
@@ -29,8 +30,24 @@ FLAG_SNAPSHOT = 2
 _seq = itertools.count(1)
 
 
+def _finite(x: Any) -> Any:
+    """NaN / ±inf as null: json.dumps would write bare NaN, which a browser's JSON.parse rejects (the whole
+    message is lost)."""
+    if isinstance(x, float):
+        return x if math.isfinite(x) else None
+    if isinstance(x, dict):
+        return {k: _finite(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [_finite(v) for v in x]
+    return x
+
+
 def envelope(topic: str, payload: Any, **extra: Any) -> str:
-    return json.dumps({"topic": topic, "seq": next(_seq), "ts": time.time(), "payload": payload, **extra})
+    msg = {"topic": topic, "seq": next(_seq), "ts": time.time(), "payload": payload, **extra}
+    try:
+        return json.dumps(msg, allow_nan=False)
+    except ValueError:
+        return json.dumps(_finite(msg), allow_nan=False)
 
 
 def pack_media(kind: int, flags: int, width: int, height: int, ts: float, data: bytes) -> bytes:

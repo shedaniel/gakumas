@@ -107,7 +107,7 @@ class LiveFeed:
     def start(self, s: State) -> dict:
         """The battle was read and the mirror built: no ranking yet."""
         self.recommend, self.last_played, self.active, self.projection = None, None, True, None
-        return self._payload(s, True)
+        return self._payload(s, True, event="start")
 
     def decide(self, s: State, stats: dict, action: int, took: float | None = None) -> dict:
         """The player ranked the plays (search.evaluate or evaluate_spread output, on `s` before the play)
@@ -136,13 +136,13 @@ class LiveFeed:
             "predicted": row["mean"] if row else None, "p10": (row or {}).get("p10"), "p90": (row or {}).get("p90"),
             "pending": True, "pred": prediction(row),
         })
-        return self._payload(s, True)
+        return self._payload(s, True, event="decide")
 
     def synced(self, s: State) -> dict:
         """The player read the screen and synced the mirror (new hand, statuses), before it searches: the
         view updates at once; the last ranking no longer applies, so it is dropped until `decide`."""
         self.recommend, self.projection = None, None
-        return self._payload(s, True)
+        return self._payload(s, True, event="synced")
 
     def played(self, s: State, action: int, before: State | None = None) -> dict:
         """The play landed (`action` may differ from the decision: a fallback SKIP). Call after the
@@ -159,7 +159,7 @@ class LiveFeed:
         card = {} if action == REST else {"name": name, "icon": icon_url(self._entries.get(name))}
         self.log.append({"turn": min((before or s).turn, s.max_turns), "text": name,
                          "kind": "rest" if action == REST else "play", **card})
-        return self._payload(s, True)
+        return self._payload(s, True, event="played")
 
     def end(self, s: State | None, result: str | None = None, rank: int | None = None) -> dict:
         """The battle is over: `result` as the player reports it (合格 / 不合格, or why it stopped: failed,
@@ -168,7 +168,7 @@ class LiveFeed:
         if self.history and self.history[-1]["pending"]:
             self.history.pop()
         score = s.score if s is not None else (self._last_view or {}).get("score")
-        return self._payload(s, False, result=result, rank=rank, score=score)
+        return self._payload(s, False, result=result, rank=rank, score=score, event="end")
 
     async def emit(self, fn: Callable[..., dict | None], *args, **kw) -> None:
         """`await feed.emit(feed.decide, s, stats, a, took)`: call one of the methods above and publish what

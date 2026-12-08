@@ -136,3 +136,11 @@ def test_decide_carries_the_projection():
     assert p["action"] == ("skip" if a == REST else a) and p["turns"][0]["turn"] == s.turn
     assert p["turns"][-1]["turn"] == s.max_turns
     assert f.end(s, result="合格")["view"]["projection"] is None
+
+
+def test_envelope_drops_nan():
+    import json
+
+    from gk.proto import envelope
+    msg = json.loads(envelope("t", {"a": float("nan"), "b": [1.0, float("inf")], "c": 2}))
+    assert msg["payload"] == {"a": None, "b": [1.0, None], "c": 2}
