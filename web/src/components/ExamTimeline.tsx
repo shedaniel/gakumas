@@ -2,6 +2,7 @@ import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "reac
 import { fmt } from "@/components/ExamBoard";
 import type { ExamView, Projection, TimelinePoint } from "@/lib/exam";
 import { TURN_SHORT } from "@/lib/rules";
+import { useStored } from "@/lib/storage";
 
 const H = 140;
 const PAD = { top: 8, right: 8, bottom: 16, left: 34 };
@@ -59,13 +60,15 @@ function Row({ k, children }: { k: string; children: ReactNode }) {
  * A fan chart on a turn axis. Left of now, the score so far (solid). Right of now, the projected score at
  * each turn end for the recommended play (`view.projection`): the median and p25–p75 / p10–p90 bands, which
  * widen with the turns left and end at the final-score distribution. The thin dashed line is each move's
- * predicted final score (予測最終スコアの推移), a calibration check: it rises over a battle because the
+ * predicted final score (予測最終スコアの推移) inside a light outlined band of that prediction's p10–p90,
+ * toggled from its legend entry (kept per browser). It is a calibration check: it rises over a battle because the
  * rollouts play weaker than the search. Each turn's type runs along the bottom; hover or tap for numbers.
  */
 export function ScoreTimeline({ view }: { view: ExamView }) {
   const box = useRef<HTMLDivElement>(null);
   const [w, setW] = useState(0);
   const [hover, setHover] = useState<Hit | null>(null);
+  const [calib, setCalib] = useStored("exam.chart.calib", true);
   useLayoutEffect(() => {
     const el = box.current;
     if (!el) return;
@@ -87,7 +90,7 @@ export function ScoreTimeline({ view }: { view: ExamView }) {
     : [];
   const final = proj?.turns[proj.turns.length - 1] ?? null;
   const latest = [...pts].reverse().find((p) => p.pred)?.pred ?? null;
-  const top = Math.max(1, ...pts.map((p) => Math.max(p.score, p.pred?.mean ?? 0)), ...fan.map((f) => f.p90));
+  const top = Math.max(1, ...pts.map((p) => Math.max(p.score, calib ? (p.pred?.p90 ?? 0) : 0)), ...fan.map((f) => f.p90));
   const step = niceStep(top * 1.04);
   const yMax = Math.ceil((top * 1.04) / step) * step;
   const turns = Math.max(1, view.max_turns);
@@ -147,12 +150,18 @@ export function ScoreTimeline({ view }: { view: ExamView }) {
             </Swatch>
             予測 p10–p90
           </span>
-          <span className="flex items-center gap-1.5">
+          <button
+            type="button"
+            aria-pressed={calib}
+            onClick={() => setCalib(!calib)}
+            className="-mx-1 flex items-center gap-1.5 rounded px-1 transition-opacity duration-150 hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none aria-[pressed=false]:opacity-45 aria-[pressed=false]:line-through motion-reduce:transition-none"
+          >
             <Swatch>
+              <rect x="0.5" y="1.5" width="15" height="7" rx="1.5" fill={CALIB} fillOpacity="0.08" stroke={CALIB} strokeOpacity="0.5" strokeDasharray="1.5 1.5" />
               <line x1="0" y1="5" x2="16" y2="5" stroke={CALIB} strokeWidth="1.5" strokeDasharray="3 2" />
             </Swatch>
             予測最終スコアの推移
-          </span>
+          </button>
         </span>
       </div>
       <div ref={box} className="relative" style={{ height: H }}>
@@ -198,13 +207,29 @@ export function ScoreTimeline({ view }: { view: ExamView }) {
                 <path d={path(fan, (f) => f.p50)} fill="none" stroke="var(--primary)" strokeWidth="2" strokeLinejoin="round" />
               </g>
             )}
-            {runs.map((r, i) =>
-              r.length > 1 ? (
-                <path key={i} d={path(r, (p) => p.pred!.mean)} fill="none" stroke={CALIB} strokeWidth="1.5" strokeDasharray="3 2" strokeLinejoin="round" />
-              ) : (
-                <circle key={i} cx={X(r[0].x)} cy={Y(r[0].pred!.mean)} r="2" fill={CALIB} />
-              ),
-            )}
+            {calib &&
+              runs.map((r, i) =>
+                r.length > 1 ? (
+                  <g key={i}>
+                    <path
+                      d={`${path(r, (p) => p.pred!.p90)}${[...r].reverse().map((p) => `L${X(p.x).toFixed(1)},${Y(p.pred!.p10).toFixed(1)}`).join("")}Z`}
+                      fill={CALIB}
+                      fillOpacity="0.07"
+                      stroke={CALIB}
+                      strokeOpacity="0.45"
+                      strokeWidth="1"
+                      strokeDasharray="1.5 2"
+                      strokeLinejoin="round"
+                    />
+                    <path d={path(r, (p) => p.pred!.mean)} fill="none" stroke={CALIB} strokeWidth="1.5" strokeDasharray="3 2" strokeLinejoin="round" />
+                  </g>
+                ) : (
+                  <g key={i}>
+                    <line x1={X(r[0].x)} x2={X(r[0].x)} y1={Y(r[0].pred!.p10)} y2={Y(r[0].pred!.p90)} stroke={CALIB} strokeOpacity="0.45" strokeWidth="1" />
+                    <circle cx={X(r[0].x)} cy={Y(r[0].pred!.mean)} r="2" fill={CALIB} />
+                  </g>
+                ),
+              )}
             <path d={path(pts, (p) => p.score)} fill="none" stroke="var(--muted-foreground)" strokeWidth="2" strokeLinejoin="round" />
             {now && <circle cx={X(now.x)} cy={Y(now.score)} r="3" fill="var(--muted-foreground)" />}
             {hover && (
@@ -212,7 +237,7 @@ export function ScoreTimeline({ view }: { view: ExamView }) {
                 <line x1={hx} x2={hx} y1={PAD.top} y2={H - PAD.bottom} stroke="var(--foreground)" strokeOpacity="0.35" strokeWidth="1" />
                 {hover.kind === "past" ? (
                   <>
-                    {hover.p.pred && <circle cx={hx} cy={Y(hover.p.pred.mean)} r="3.5" fill={CALIB} stroke="var(--background)" strokeWidth="2" />}
+                    {calib && hover.p.pred && <circle cx={hx} cy={Y(hover.p.pred.mean)} r="3.5" fill={CALIB} stroke="var(--background)" strokeWidth="2" />}
                     <circle cx={hx} cy={Y(hover.p.score)} r="4" fill="var(--muted-foreground)" stroke="var(--background)" strokeWidth="2" />
                   </>
                 ) : (
