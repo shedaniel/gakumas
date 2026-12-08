@@ -57,6 +57,29 @@ def test_score_focus_multiplier_and_times():
     assert s.score == 2 * (4 + 4) + (6 + 6)
 
 
+def test_metamorphosis_multiplies_on_top_of_score_boost():
+    """氷渡香名江 stage 19 T13 (Da 6.98, 集中 143, 集中強化 20%, 好調, スコア上昇量増加 100%, 披露):
+    リアクションの基本 scored 9270 = 2 × ceil(ceil(177 × 1.5 × 2 × 1.25) × 6.98); 1 + 100% + 25% gave 8350."""
+    from gk.exam.sim import META_SHOW
+    s, rng = state([mk("a", ["パラメータ+5(2回)"])], turns=(6.98,) * 3)
+    s.focus, s.good, s.meta = 143, 8, META_SHOW
+    s.pct = {"score_boost": ((100, None),), "boost_focus": ((20, 3),)}
+    play(s, 0, rng)
+    assert s.score == 9270
+
+
+def test_focus_boost_rounds_up_before_the_focus_multiplier():
+    """Stage 19 T11 (Vi 34.83, 集中 67, 集中強化 20%): コール&レスポンス+'s 集中効果を1.5倍適用 hit was
+    ceil(34 + ceil(67 × 1.2) × 1.5) = 156 before the multipliers (the two hits gave 32915 with T11's 好調,
+    100% boost and 披露); 34 + 67 × 1.2 × 1.5 = 154.6 → 155 gave 32811."""
+    from gk.exam.sim import META_SHOW
+    s, rng = state([mk("a", ["パラメータ+15", "集中が3以上の場合、パラメータ34 (集中効果を1.5倍適用）"])], turns=(34.83,) * 3)
+    s.focus, s.good, s.meta = 67, 11, META_SHOW
+    s.pct = {"score_boost": ((100, None),), "boost_focus": ((20, 2),)}
+    play(s, 0, rng)
+    assert s.score == 32915
+
+
 def test_score_pct_of_genki_and_reset():
     s, rng = state([mk("a", ["元気の400％分パラメータ上昇させ、 元気を0にする"], cost=1, kind="stamina_direct")])
     s.genki = 7

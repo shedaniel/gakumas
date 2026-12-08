@@ -47,9 +47,11 @@ FULLPOWER_AT = 10
 BAD_MULT = 0.668
 # 不安: 元気 gains ×0.67 (wiki: 元気増加量33%減少)
 ANXIETY_MULT = 0.67
-# メタモルフォーゼ (氷渡香名江): (支度) the first half of the turns: 集中/好調/絶好調 gains +1, score ×(0.75 − 減少%);
-# (披露) after: gains −1, パラメータ上昇量 +25% (added to 増加%). Road trace 氷渡香名江-11 (20 turns) switched after T10.
+# メタモルフォーゼ (氷渡香名江): (支度) the first half of the turns: 集中/好調/絶好調 gains +1, score ×0.75;
+# (披露) after: gains −1, score ×1.25, a factor of its own (stage 19: with 増加100% a hit is ×2.5, not ×2.25).
+# Road trace 氷渡香名江-11 (20 turns) switched after T10.
 META_PREP, META_SHOW = 1, 2
+META_SCORE = {META_PREP: 0.75, META_SHOW: 1.25}
 # 低下状態 that 低下状態無効 blocks
 DEBUFFS = ("score_down", "bad", "anxiety", "double_cost", "no_genki", "whim", "slump", "timid", "hand_down")
 
@@ -202,18 +204,22 @@ def _ceil(x: float) -> int:
 
 
 def _hit(s: State, base: float, focus_mult: float = 1.0, good_mult: float = 1.0, enth_mult: float = 1.0) -> int:
-    """One parameter hit, rounded up three times: v = ceil(base + 集中 + 熱意); v = ceil(v × 好調/絶好調 × 指針 ×
-    (1 + 増加%) × (1 − 減少%) [× 不調]); points = ceil(v × turn multiplier). Nothing when base ≤ 0."""
+    """One parameter hit, rounded up: v = ceil(base + ceil(集中 × (1 + 集中強化)) × mult + 熱意);
+    v = ceil(v × 好調/絶好調 × 指針 × (1 + 増加%) × (1 − 減少%) [× メタモルフォーゼ 0.75 / 1.25] [× 不調]);
+    points = ceil(v × turn multiplier). Nothing when base ≤ 0."""
     if base <= 0 or s.tbuff.get("slump"):   # スランプ: スコアが上昇しない
         return 0
-    v = _ceil(base + s.focus * focus_mult * (1 + _pct(s, "boost_focus") / 100) + s.enthusiasm * enth_mult)
+    focus = _ceil(s.focus * (1 + _pct(s, "boost_focus") / 100))   # 集中強化 rounds up first (stage 19 T11)
+    v = _ceil(base + focus * focus_mult + s.enthusiasm * enth_mult)
     m = 1.0
     if s.good > 0:
         bonus = GOOD_MULT - 1 + (PERFECT_PER_TURN * s.good if s.perfect > 0 else 0)
         m *= 1 + bonus * good_mult * (1 + _pct(s, "boost_good") / 100)
     m *= _stance_mult(s)
-    m *= 1 + _pct(s, "score_boost") / 100 + (0.25 if s.meta == META_SHOW else 0)
-    m *= max(0.0, (0.75 if s.meta == META_PREP else 1.0) - _pct(s, "score_down") / 100)
+    m *= 1 + _pct(s, "score_boost") / 100
+    m *= max(0.0, 1 - _pct(s, "score_down") / 100)
+    if s.meta:   # メタモルフォーゼ: its own factor, not one more 増加/減少 % (stage 19: ×2 boost × 1.25 披露)
+        m *= META_SCORE[s.meta]
     if s.tbuff.get("bad"):
         m *= BAD_MULT
     pts = _ceil(_ceil(v * m) * _turn_mult(s))
