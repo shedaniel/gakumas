@@ -2545,11 +2545,11 @@
   },
   "flags": ["once"],
   "rules": [
+   {"do": "gain", "res": "genki", "amount": 4},
    {"do": "gain", "res": "impression", "amount": 4},
-   {"do": "if", "cond": {"test": "trouble_ge", "value": 2}, "then": [{"do": "gain", "res": "genki", "amount": 4}]},
-   {"do": "score_pct", "res": "impression", "pct": 70}
+   {"do": "if", "cond": {"test": "trouble_ge", "value": 2}, "then": [{"do": "score_pct", "res": "impression", "pct": 70}]}
   ],
-  "rule_text": "cost 5\nonce\non use: gain impression +4; if troubles>=2: gain genki +4; score 70% of impression",
+  "rule_text": "cost 5\nonce\non use: gain genki +4; gain impression +4; if troubles>=2: score 70% of impression",
   "source_text": ["2枚以上の場合、 元気+4", "好印象+4", "除外以外にあるトラブルカードが", "好印象の70％分パラメータ上昇"],
   "status": "override",
   "icon": "icons/card/0137.png"
@@ -3418,9 +3418,9 @@
    {"do": "gain", "res": "motivation", "amount": 5},
    {"do": "extra_play"},
    {"do": "draw"},
-   {"do": "zone", "op": "gen_sleepy", "n": 0, "where": "random"}
+   {"do": "zone", "op": "gen_sleepy", "where": "random"}
   ],
-  "rule_text": "cost 2\nonce, unique\non use: gain genki +3; gain motivation +5; plays +1; draw 1; zone gen_sleepy x0 to random",
+  "rule_text": "cost 2\nonce, unique\non use: gain genki +3; gain motivation +5; plays +1; draw 1; zone gen_sleepy to random",
   "source_text": ["元気+3", "やる気+5", "回 スキルカード使用数追加+1", "スキルカードを引く", "眠気を山札のランダムな位置に 0 生成"],
   "status": "ok",
   "icon": "icons/card/0182.png"
@@ -3612,9 +3612,9 @@
    {"do": "buff", "kind": "gain_enthusiasm", "value": 100, "turns": 3},
    {"do": "extra_play"},
    {"do": "draw", "n": 3},
-   {"do": "zone", "op": "gen_sleepy", "n": 0, "where": "random"}
+   {"do": "zone", "op": "gen_sleepy", "where": "random"}
   ],
-  "rule_text": "cost 2\nonce, unique\non use: stance preserve; buff gain_enthusiasm 100 for 3 turns; plays +1; draw 3; zone gen_sleepy x0 to random",
+  "rule_text": "cost 2\nonce, unique\non use: stance preserve; buff gain_enthusiasm 100 for 3 turns; plays +1; draw 3; zone gen_sleepy to random",
   "source_text": ["温存に変更", "熱意増加+100%(3夕-)", "スキルカード使用数追加+1", "スキルカードを3枚引く", "眠気を山札のランダムな位置に 0 生成"],
   "status": "ok",
   "icon": "icons/card/0192.png"
@@ -3746,12 +3746,12 @@
   },
   "flags": ["once", "unique"],
   "rules": [
-   {"do": "gain", "res": "focus", "amount": 4},
-   {"do": "gain", "res": "genki", "amount": 10}
+   {"do": "gain", "res": "genki", "amount": 10},
+   {"do": "gain", "res": "focus", "amount": 4}
   ],
-  "rule_text": "cost 6\nonce, unique\non use: gain focus +4; gain genki +10",
+  "rule_text": "cost 6\nonce, unique\non use: gain genki +10; gain focus +4",
   "source_text": ["集中+4", "元気+10"],
-  "status": "ok",
+  "status": "override",
   "icon": "icons/card/0199.png"
  },
  "勇気の一歩": {
@@ -5044,16 +5044,16 @@
   "rarity": "SSR",
   "upgraded": false,
   "cost": {
-   "stamina": 0
+   "stamina": 9
   },
   "flags": ["once", "unique"],
   "rules": [
    {"do": "gain", "res": "impression", "amount": 1},
    {"do": "trigger", "event": "turn_end", "then": [{"do": "gain", "res": "impression", "amount": 3}], "cond": {"test": "res", "res": "impression", "value": 3}}
   ],
-  "rule_text": "cost 0\nonce, unique\non use: gain impression +1; whenever turn end, if impression>=3: gain impression +3",
+  "rule_text": "cost 9\nonce, unique\non use: gain impression +1; whenever turn end, if impression>=3: gain impression +3",
   "source_text": ["好印象+1", "以降、ターン終了時、 好印象が3以上の場合、 好印象+3"],
-  "status": "ok",
+  "status": "override",
   "icon": "icons/card/0265.png"
  },
  "夢色リップ": {
@@ -5125,15 +5125,15 @@
   "rarity": "SSR",
   "upgraded": false,
   "cost": {
-   "stamina": 0
+   "stamina": 9
   },
   "flags": ["once", "unique"],
   "rules": [
    {"do": "trigger", "event": "turn_start", "then": [{"do": "card_mod", "scope": "all", "field": "param", "delta": 4}], "cond": {"test": "any_stance"}}
   ],
-  "rule_text": "cost 0\nonce, unique\non use: whenever turn start, if any stance: mod all param +4",
+  "rule_text": "cost 9\nonce, unique\non use: whenever turn start, if any stance: mod all param +4",
   "source_text": ["以降、ターン開始時、いずれかの指針の場合、すベてのスキルカードのパラメー夕値増加+4"],
-  "status": "ok",
+  "status": "override",
   "icon": "icons/card/0269.png"
  },
  "覚悟": {
@@ -5985,7 +5985,7 @@
   "rarity": "SSR",
   "upgraded": false,
   "cost": {
-   "stamina": 0
+   "stamina": 9
   },
   "flags": ["once", "unique"],
   "use_if": [
@@ -5994,9 +5994,9 @@
   "rules": [
    {"do": "score", "value": 100}
   ],
-  "rule_text": "cost 0\nuse if good>=8\nonce, unique\non use: score 100",
+  "rule_text": "cost 9\nuse if good>=8\nonce, unique\non use: score 100",
   "source_text": ["好調が8ターン以上の場合、使用可", "パラメータ+100"],
-  "status": "ok",
+  "status": "override",
   "icon": "icons/card/0314.png"
  },
  "無自覚チャーム": {
@@ -6942,14 +6942,14 @@
   },
   "flags": ["once", "unique"],
   "rules": [
-   {"do": "gain", "res": "motivation", "amount": 1},
    {"do": "gain", "res": "impression", "amount": 3},
+   {"do": "gain", "res": "motivation", "amount": 1},
    {"do": "extra_play"},
    {"do": "replay", "event": {"do": "trigger", "event": "turn_start", "then": [], "cond": {"test": "last_turn"}}, "limit": 3, "per_turn": 1}
   ],
-  "rule_text": "cost 0, impression 5\nonce, unique\non use: gain motivation +1; gain impression +3; plays +1\nreplay self, whenever turn start, if last turn (max 3, 1 per turn)",
+  "rule_text": "cost 0, impression 5\nonce, unique\non use: gain impression +3; gain motivation +1; plays +1\nreplay self, whenever turn start, if last turn (max 3, 1 per turn)",
   "source_text": ["やる気+1", "好印象消費5", "好印象+3", "スキルカード使用数追加+1", "再演：最終ターンのターン開始後、自身を再使用(3回まで・ターン内1回まで)"],
-  "status": "ok",
+  "status": "override",
   "icon": "icons/card/0363.png"
  },
  "先へ進む姿": {
@@ -7331,15 +7331,15 @@
    {"test": "stance", "name": "strength"}
   ],
   "rules": [
-   {"do": "gain", "res": "enthusiasm", "amount": 8},
    {"do": "stance", "kind": "preserve"},
    {"do": "gain", "res": "genki", "amount": 5},
+   {"do": "gain", "res": "enthusiasm", "amount": 8},
    {"do": "card_mod", "scope": "mental", "field": "cost", "delta": 1},
-   {"do": "card_mod", "scope": "tag:all", "field": "stamina_cost", "delta": 1}
+   {"do": "card_mod", "scope": "mental", "field": "stamina_cost", "delta": 1}
   ],
-  "rule_text": "cost 1 direct\nuse if stance=strength\nunique\non use: gain enthusiasm +8; stance preserve; gain genki +5; mod mental cost +1; mod tag:all stamina_cost +1",
+  "rule_text": "cost 1 direct\nuse if stance=strength\nunique\non use: stance preserve; gain genki +5; gain enthusiasm +8; mod mental cost +1; mod mental stamina_cost +1",
   "source_text": ["体力消費1", "強気の場合、使用可 熟意追加+8", "温存に変更", "元気+5", "🌸", "Mメンタルスキルカードのコスト値増加+1・", "体力消費コスト値増加+1"],
-  "status": "ok",
+  "status": "override",
   "icon": "icons/card/0383.png"
  },
  "待ち望んだ瞬間": {
@@ -7353,11 +7353,11 @@
   "flags": ["once", "unique"],
   "rules": [
    {"do": "stance", "kind": "preserve", "level": 2},
-   {"do": "trigger", "event": "gain", "then": [], "filter": "fullpower", "cond": {"test": "stance", "name": "preserve"}}
+   {"do": "trigger", "event": "gain", "then": [{"do": "gain", "res": "fullpower", "amount": 1}], "filter": "fullpower", "cond": {"test": "stance", "name": "preserve"}}
   ],
-  "rule_text": "cost 4\nonce, unique\non use: stance preserve2; whenever fullpower gained, if stance=preserve: ",
+  "rule_text": "cost 4\nonce, unique\non use: stance preserve2; whenever fullpower gained, if stance=preserve: gain fullpower +1",
   "source_text": ["温存2段階目に変更", "以降、直接効果で 全力値+1 全力値が増加後、 温存の場合、"],
-  "status": "ok",
+  "status": "override",
   "icon": "icons/card/0384.png"
  },
  "でこれーとまじっく": {
@@ -7390,15 +7390,15 @@
   },
   "flags": ["once", "unique"],
   "rules": [
-   {"do": "delayed", "turns": 1, "then": [{"do": "stance", "kind": "strength"}]},
+   {"do": "stance", "kind": "strength"},
    {"do": "score", "value": 10},
    {"do": "gain", "res": "genki", "amount": 5},
-   {"do": "stance", "kind": "preserve"},
+   {"do": "delayed", "turns": 1, "then": [{"do": "stance", "kind": "preserve"}]},
    {"do": "growth", "event": {"do": "trigger", "event": "stance_enter", "then": [], "filter": "strength"}, "mods": [{"do": "card_mod", "scope": "self", "field": "param", "delta": 4, "limit": 4}]}
   ],
-  "rule_text": "cost 8\nonce, unique\non use: next turn: stance strength; score 10; gain genki +5; stance preserve\ngrowth, whenever enter strength: mod self param +4 (max 4)",
+  "rule_text": "cost 8\nonce, unique\non use: stance strength; score 10; gain genki +5; next turn: stance preserve\ngrowth, whenever enter strength: mod self param +4 (max 4)",
   "source_text": ["次のターン、 強気に変更", "パラメータ+10", "元気+5", "温存に変更", "成長：直接効果で 強気になった時、自身のパラメータ値増加+4(4回まで)"],
-  "status": "ok",
+  "status": "override",
   "icon": "icons/card/0386.png"
  },
  "グーチョキパーデポン": {
@@ -7413,11 +7413,11 @@
   "rules": [
    {"do": "stance", "kind": "strength"},
    {"do": "score", "value": 8},
-   {"do": "unknown", "text": "成長:直接効果で強気になった"}
+   {"do": "growth", "event": {"do": "trigger", "event": "stance_enter", "then": [], "filter": "strength"}, "mods": [{"do": "card_mod", "scope": "self", "field": "param", "delta": 5}]}
   ],
-  "rule_text": "cost 5\nonce, unique\non use: stance strength; score 8; ?「成長:直接効果で強気になった」",
+  "rule_text": "cost 5\nonce, unique\non use: stance strength; score 8\ngrowth, whenever enter strength: mod self param +5",
   "source_text": ["強気に変更", "パラメータ+8", "成長：直接効果で強気になった"],
-  "status": "partial",
+  "status": "override",
   "icon": "icons/card/0387.png"
  },
  "あふれ出る想い": {
@@ -7473,14 +7473,14 @@
   "flags": ["unique"],
   "rules": [
    {"do": "stance", "kind": "strength"},
-   {"do": "gain", "res": "fullpower", "amount": 2},
    {"do": "score", "value": 2},
    {"do": "gain", "res": "genki", "amount": 2},
+   {"do": "gain", "res": "fullpower", "amount": 2},
    {"do": "growth", "event": {"do": "trigger", "event": "stance_enter", "then": [], "filter": "strength"}, "mods": [{"do": "card_mod", "scope": "self", "field": "param", "delta": 2}, {"do": "card_mod", "scope": "self", "field": "genki", "delta": 1}]}
   ],
-  "rule_text": "cost 5\nunique\non use: stance strength; gain fullpower +2; score 2; gain genki +2\ngrowth, whenever enter strength: [mod self param +2; mod self genki +1]",
+  "rule_text": "cost 5\nunique\non use: stance strength; score 2; gain genki +2; gain fullpower +2\ngrowth, whenever enter strength: [mod self param +2; mod self genki +1]",
   "source_text": ["強気に変更 全力値+2", "パラメータ+2", "元気+2", "成長：直接効果で強気になった時、自身の パメータ値増加+2・元気値増加+1"],
-  "status": "ok",
+  "status": "override",
   "icon": "icons/card/0390.png"
  },
  "いつもあなたの隣で": {
@@ -7595,10 +7595,10 @@
   "rules": [
    {"do": "stance", "kind": "strength"},
    {"do": "card_mod", "scope": "name:手を伸ばした先に", "field": "genki", "delta": 5},
-   {"do": "card_mod", "scope": "tag:all", "field": "times", "delta": 2},
+   {"do": "card_mod", "scope": "name:手を伸ばした先に", "field": "times", "delta": 2},
    {"do": "delayed", "turns": 1, "then": [{"do": "stance", "kind": "preserve"}]}
   ],
-  "rule_text": "cost 7\nonce, unique\non use: stance strength; mod name:手を伸ばした先に genki +5; mod tag:all times +2; next turn: stance preserve",
+  "rule_text": "cost 7\nonce, unique\non use: stance strength; mod name:手を伸ばした先に genki +5; mod name:手を伸ばした先に times +2; next turn: stance preserve",
   "source_text": ["強気に変更", "手を伸ばした先にの元気値増加+5·", "パラメータ上昇回数増加+2", "次のターン、 ®温存に変更"],
   "status": "ok",
   "icon": "icons/card/0396.png"
@@ -7631,14 +7631,14 @@
   },
   "flags": ["once", "unique"],
   "rules": [
-   {"do": "gain", "res": "genki", "amount": 5},
    {"do": "stance", "kind": "preserve"},
+   {"do": "gain", "res": "genki", "amount": 5},
    {"do": "if", "cond": {"test": "stance", "name": "strength"}, "then": [{"do": "delayed", "turns": 1, "then": [{"do": "stance", "kind": "strength", "level": 2}]}]},
    {"do": "trigger", "event": "stance_enter", "then": [{"do": "next_cost", "value": 0}], "filter": "strength", "n": 2, "limit": 2}
   ],
-  "rule_text": "cost 5\nonce, unique\non use: gain genki +5; stance preserve; if stance=strength: next turn: stance strength2; whenever enter strength2 (max 2): next card costs 0",
+  "rule_text": "cost 5\nonce, unique\non use: stance preserve; gain genki +5; if stance=strength: next turn: stance strength2; whenever enter strength2 (max 2): next card costs 0",
   "source_text": ["元気+5", "温存に変更", "強気の場合、次のターン、 強気2段階目に変更", "以降2回まで、直接効果で強気2段階目になった時、次に使用したスキルカードの消費体力を0にする(1回）"],
-  "status": "ok",
+  "status": "override",
   "icon": "icons/card/0398.png"
  },
  "わたしは、風!": {
@@ -7696,14 +7696,14 @@
    {"test": "fullpower_total_ge", "value": 10}
   ],
   "rules": [
-   {"do": "heal", "amount": 4},
    {"do": "stance", "kind": "strength"},
+   {"do": "heal", "amount": 4},
    {"do": "delayed", "turns": 1, "then": [{"do": "buff", "kind": "enthusiasm_extend", "turns": 1}], "at_end": true},
    {"do": "replay", "event": {"do": "trigger", "event": "turn_start", "then": []}, "limit": 1, "per_turn": 1}
   ],
-  "rule_text": "cost 0, fullpower 2\nuse if fullpower total>=10\nonce, unique\non use: heal 4; stance strength; next turn at turn end: buff enthusiasm_extend for 1 turns\nreplay self, whenever turn start (max 1, 1 per turn)",
+  "rule_text": "cost 0, fullpower 2\nuse if fullpower total>=10\nonce, unique\non use: stance strength; heal 4; next turn at turn end: buff enthusiasm_extend for 1 turns\nreplay self, whenever turn start (max 1, 1 per turn)",
   "source_text": ["全力値消費2 +体力回復4このレッスン中の累計全力値が10以上の場合、使用可", "強気に変更このターンのターン終了時、 熱意延長(1ター)", "再演：夕開始後、自身を再使用(1回までターン内1回まで)"],
-  "status": "ok",
+  "status": "override",
   "icon": "icons/card/0401.png"
  },
  "ファンが望むこと": {
@@ -11478,11 +11478,11 @@
   },
   "flags": ["once"],
   "rules": [
+   {"do": "gain", "res": "genki", "amount": 6},
    {"do": "gain", "res": "impression", "amount": 5},
-   {"do": "if", "cond": {"test": "trouble_ge", "value": 2}, "then": [{"do": "gain", "res": "genki", "amount": 6}]},
-   {"do": "score_pct", "res": "impression", "pct": 100}
+   {"do": "if", "cond": {"test": "trouble_ge", "value": 2}, "then": [{"do": "score_pct", "res": "impression", "pct": 100}]}
   ],
-  "rule_text": "cost 5\nonce\non use: gain impression +5; if troubles>=2: gain genki +6; score 100% of impression",
+  "rule_text": "cost 5\nonce\non use: gain genki +6; gain impression +5; if troubles>=2: score 100% of impression",
   "source_text": ["2枚以上の場合、 元気+6", "好印象+5", "除外以外にあるトラブルカードが", "好印象の100%分パラメータ上昇"],
   "status": "override",
   "icon": "icons/card/0600.png"
@@ -11611,13 +11611,13 @@
   },
   "flags": ["once"],
   "rules": [
-   {"do": "score", "value": 14},
    {"do": "stance", "kind": "strength"},
+   {"do": "score", "value": 14},
    {"do": "gain", "res": "fullpower", "amount": 3}
   ],
-  "rule_text": "cost 4\nonce\non use: score 14; stance strength; gain fullpower +3",
+  "rule_text": "cost 4\nonce\non use: stance strength; score 14; gain fullpower +3",
   "source_text": ["パラメータ+14", "強気に変更", "全力値+3"],
-  "status": "ok",
+  "status": "override",
   "icon": "icons/card/0607.png"
  },
  "始まりの笑顔+": {
@@ -12025,9 +12025,9 @@
    {"do": "gain", "res": "focus", "amount": 8},
    {"do": "extra_play"},
    {"do": "draw"},
-   {"do": "zone", "op": "gen_sleepy", "n": 0, "where": "random"}
+   {"do": "zone", "op": "gen_sleepy", "where": "random"}
   ],
-  "rule_text": "cost 4\nonce, unique\non use: gain focus +8; plays +1; draw 1; zone gen_sleepy x0 to random",
+  "rule_text": "cost 4\nonce, unique\non use: gain focus +8; plays +1; draw 1; zone gen_sleepy to random",
   "source_text": ["集中+8", "スキルカード使用数追加+1", "スキルカードを引く", "眠気を山札のランダムな位置に 0 生成"],
   "status": "ok",
   "icon": "icons/card/0628.png"
@@ -12352,9 +12352,9 @@
    {"do": "gain", "res": "motivation", "amount": 6},
    {"do": "extra_play"},
    {"do": "draw"},
-   {"do": "zone", "op": "gen_sleepy", "n": 0, "where": "random"}
+   {"do": "zone", "op": "gen_sleepy", "where": "random"}
   ],
-  "rule_text": "cost 1\nonce, unique\non use: gain genki +3; gain motivation +6; plays +1; draw 1; zone gen_sleepy x0 to random",
+  "rule_text": "cost 1\nonce, unique\non use: gain genki +3; gain motivation +6; plays +1; draw 1; zone gen_sleepy to random",
   "source_text": ["元気+3", "やる気+6", "回 スキルカード使用数追加+1", "スキルカードを引く", "眠気を山札のランダムな位置に 0 生成"],
   "status": "ok",
   "icon": "icons/card/0645.png"
@@ -12567,9 +12567,9 @@
    {"do": "buff", "kind": "gain_fullpower", "value": 50, "turns": 4},
    {"do": "extra_play"},
    {"do": "draw", "n": 2},
-   {"do": "zone", "op": "gen_sleepy", "n": 0, "where": "random"}
+   {"do": "zone", "op": "gen_sleepy", "where": "random"}
   ],
-  "rule_text": "cost 3\nonce, unique\non use: gain fullpower +3; buff gain_fullpower 50 for 4 turns; plays +1; draw 2; zone gen_sleepy x0 to random",
+  "rule_text": "cost 3\nonce, unique\non use: gain fullpower +3; buff gain_fullpower 50 for 4 turns; plays +1; draw 2; zone gen_sleepy to random",
   "source_text": ["全力値+3", "全力値増加量増加+50%(4夕-ン)", "スキルカード使用数追加+1", "スキルカードを2枚引く", "眠気を山札のランダムな位置に 0 生成"],
   "status": "ok",
   "icon": "icons/card/0656.png"
@@ -12680,12 +12680,12 @@
   },
   "flags": ["once", "unique"],
   "rules": [
-   {"do": "gain", "res": "focus", "amount": 5},
-   {"do": "gain", "res": "genki", "amount": 12}
+   {"do": "gain", "res": "genki", "amount": 12},
+   {"do": "gain", "res": "focus", "amount": 5}
   ],
-  "rule_text": "cost 5\nonce, unique\non use: gain focus +5; gain genki +12",
+  "rule_text": "cost 5\nonce, unique\non use: gain genki +12; gain focus +5",
   "source_text": ["集中+5", "元気+12"],
-  "status": "ok",
+  "status": "override",
   "icon": "icons/card/0662.png"
  },
  "勇気の一歩+": {
@@ -13965,16 +13965,16 @@
   "rarity": "SSR",
   "upgraded": true,
   "cost": {
-   "stamina": 0
+   "stamina": 9
   },
   "flags": ["once", "unique"],
   "rules": [
    {"do": "gain", "res": "impression", "amount": 10},
    {"do": "gain", "res": "motivation", "amount": 6}
   ],
-  "rule_text": "cost 0\nonce, unique\non use: gain impression +10; gain motivation +6",
+  "rule_text": "cost 9\nonce, unique\non use: gain impression +10; gain motivation +6",
   "source_text": ["好印象+10", "やる気+6"],
-  "status": "ok",
+  "status": "override",
   "icon": "icons/card/0727.png"
  },
  "虹色ドリーマー+": {
@@ -13983,16 +13983,16 @@
   "rarity": "SSR",
   "upgraded": true,
   "cost": {
-   "stamina": 0
+   "stamina": 9
   },
   "flags": ["once", "unique"],
   "rules": [
    {"do": "gain", "res": "impression", "amount": 4},
    {"do": "trigger", "event": "turn_end", "then": [{"do": "gain", "res": "impression", "amount": 3}], "cond": {"test": "res", "res": "impression", "value": 3}}
   ],
-  "rule_text": "cost 0\nonce, unique\non use: gain impression +4; whenever turn end, if impression>=3: gain impression +3",
+  "rule_text": "cost 9\nonce, unique\non use: gain impression +4; whenever turn end, if impression>=3: gain impression +3",
   "source_text": ["好印象+4", "以降、ターン終了時、 好印象が3以上の場合、 好印象+3"],
-  "status": "ok",
+  "status": "override",
   "icon": "icons/card/0728.png"
  },
  "夢色リップ+": {
@@ -14066,16 +14066,16 @@
   "rarity": "SSR",
   "upgraded": true,
   "cost": {
-   "stamina": 0
+   "stamina": 9
   },
   "flags": ["once", "unique"],
   "rules": [
    {"do": "card_mod", "scope": "all", "field": "param", "delta": 6},
    {"do": "trigger", "event": "turn_start", "then": [{"do": "card_mod", "scope": "all", "field": "param", "delta": 4}], "cond": {"test": "any_stance"}}
   ],
-  "rule_text": "cost 0\nonce, unique\non use: mod all param +6; whenever turn start, if any stance: mod all param +4",
+  "rule_text": "cost 9\nonce, unique\non use: mod all param +6; whenever turn start, if any stance: mod all param +4",
   "source_text": ["すベてのスキルカードの パラメータ値増加+6", "以降、ターン開始時、いずれかの指針の場合、すベてのスキルカードのパラメー夕値増加+4"],
-  "status": "ok",
+  "status": "override",
   "icon": "icons/card/0732.png"
  },
  "覚悟+": {
@@ -14929,7 +14929,7 @@
   "rarity": "SSR",
   "upgraded": true,
   "cost": {
-   "stamina": 0
+   "stamina": 9
   },
   "flags": ["once", "unique"],
   "use_if": [
@@ -14938,9 +14938,9 @@
   "rules": [
    {"do": "score", "value": 140}
   ],
-  "rule_text": "cost 0\nuse if good>=8\nonce, unique\non use: score 140",
+  "rule_text": "cost 9\nuse if good>=8\nonce, unique\non use: score 140",
   "source_text": ["好調が8ターン以上の場合、使用可", "パラメータ+140"],
-  "status": "ok",
+  "status": "override",
   "icon": "icons/card/0777.png"
  },
  "無自覚チャーム+": {
@@ -16284,9 +16284,9 @@
    {"do": "gain", "res": "genki", "amount": 8},
    {"do": "gain", "res": "enthusiasm", "amount": 10},
    {"do": "card_mod", "scope": "mental", "field": "cost", "delta": 1},
-   {"do": "card_mod", "scope": "tag:all", "field": "stamina_cost", "delta": 1}
+   {"do": "card_mod", "scope": "mental", "field": "stamina_cost", "delta": 1}
   ],
-  "rule_text": "cost 1 direct\nuse if stance=strength\nunique\non use: stance preserve; gain genki +8; gain enthusiasm +10; mod mental cost +1; mod tag:all stamina_cost +1",
+  "rule_text": "cost 1 direct\nuse if stance=strength\nunique\non use: stance preserve; gain genki +8; gain enthusiasm +10; mod mental cost +1; mod mental stamina_cost +1",
   "source_text": ["体力消費1", "強気の場合、使用可", "温存に変更", "元気+8", "熱意追加+10", "Mメンタルスキルカードのコスト値増加+1・", "体力消費コスト値増加+1"],
   "status": "ok",
   "icon": "icons/card/0846.png"
@@ -16302,11 +16302,11 @@
   "flags": ["once", "unique"],
   "rules": [
    {"do": "stance", "kind": "preserve", "level": 2},
-   {"do": "trigger", "event": "gain", "then": [], "filter": "fullpower", "cond": {"test": "stance", "name": "preserve"}}
+   {"do": "trigger", "event": "gain", "then": [{"do": "gain", "res": "fullpower", "amount": 1}], "filter": "fullpower", "cond": {"test": "stance", "name": "preserve"}}
   ],
-  "rule_text": "cost 1\nonce, unique\non use: stance preserve2; whenever fullpower gained, if stance=preserve: ",
+  "rule_text": "cost 1\nonce, unique\non use: stance preserve2; whenever fullpower gained, if stance=preserve: gain fullpower +1",
   "source_text": ["温存2段階目に変更", "以降、直接効果で 全力値+1 全力値が増加後、 温存の場合、"],
-  "status": "ok",
+  "status": "override",
   "icon": "icons/card/0847.png"
  },
  "でこれーとまじっく+": {
@@ -16362,11 +16362,11 @@
   "rules": [
    {"do": "stance", "kind": "strength"},
    {"do": "score", "value": 10},
-   {"do": "unknown", "text": "成長:直接効果で強気になった"}
+   {"do": "growth", "event": {"do": "trigger", "event": "stance_enter", "then": [], "filter": "strength"}, "mods": [{"do": "card_mod", "scope": "self", "field": "param", "delta": 5}]}
   ],
-  "rule_text": "cost 3\nonce, unique\non use: stance strength; score 10; ?「成長:直接効果で強気になった」",
+  "rule_text": "cost 3\nonce, unique\non use: stance strength; score 10\ngrowth, whenever enter strength: mod self param +5",
   "source_text": ["強気に変更", "パラメータ+10", "成長：直接効果で強気になった"],
-  "status": "partial",
+  "status": "override",
   "icon": "icons/card/0850.png"
  },
  "あふれ出る想い+": {
@@ -16422,14 +16422,14 @@
   "flags": ["unique"],
   "rules": [
    {"do": "stance", "kind": "strength"},
-   {"do": "gain", "res": "fullpower", "amount": 2},
    {"do": "score", "value": 2, "times": 2},
    {"do": "gain", "res": "genki", "amount": 2},
+   {"do": "gain", "res": "fullpower", "amount": 2},
    {"do": "growth", "event": {"do": "trigger", "event": "stance_enter", "then": [], "filter": "strength"}, "mods": [{"do": "card_mod", "scope": "self", "field": "param", "delta": 2}, {"do": "card_mod", "scope": "self", "field": "genki", "delta": 1}]}
   ],
-  "rule_text": "cost 5\nunique\non use: stance strength; gain fullpower +2; score 2x2; gain genki +2\ngrowth, whenever enter strength: [mod self param +2; mod self genki +1]",
+  "rule_text": "cost 5\nunique\non use: stance strength; score 2x2; gain genki +2; gain fullpower +2\ngrowth, whenever enter strength: [mod self param +2; mod self genki +1]",
   "source_text": ["強気に変更 全力値+2", "パラメータ+2(2回)", "元気+2", "成長：直接効果で強気になった時、自身の パメータ値増加+2・元気値増加+1"],
-  "status": "ok",
+  "status": "override",
   "icon": "icons/card/0853.png"
  },
  "いつもあなたの隣で+": {
@@ -16502,12 +16502,11 @@
   "flags": ["once", "unique"],
   "rules": [
    {"do": "extra_play"},
-   {"do": "gain", "res": "fullpower", "amount": 10},
-   {"do": "trigger", "event": "fullpower_end", "then": [], "limit": 2, "cond": {"test": "stance", "name": "fullpower", "negate": true}}
+   {"do": "trigger", "event": "fullpower_end", "then": [{"do": "gain", "res": "fullpower", "amount": 10}], "limit": 2, "cond": {"test": "stance", "name": "fullpower", "negate": true}}
   ],
-  "rule_text": "cost 6\nonce, unique\non use: plays +1; gain fullpower +10; whenever fullpower ends, if not stance=fullpower (max 2): ",
+  "rule_text": "cost 6\nonce, unique\non use: plays +1; whenever fullpower ends, if not stance=fullpower (max 2): gain fullpower +10",
   "source_text": ["スキルカード使用数追加+1 全力値+10", "以降2回まで、 全力を解除後、非全力状態の場合、"],
-  "status": "ok",
+  "status": "override",
   "icon": "icons/card/0857.png"
  },
  "手を伸ばした先に+": {
@@ -16545,10 +16544,10 @@
   "rules": [
    {"do": "stance", "kind": "strength"},
    {"do": "card_mod", "scope": "name:手を伸ばした先に", "field": "genki", "delta": 5},
-   {"do": "card_mod", "scope": "tag:all", "field": "times", "delta": 2},
+   {"do": "card_mod", "scope": "name:手を伸ばした先に", "field": "times", "delta": 2},
    {"do": "delayed", "turns": 1, "then": [{"do": "stance", "kind": "preserve"}]}
   ],
-  "rule_text": "cost 4\nonce, unique\non use: stance strength; mod name:手を伸ばした先に genki +5; mod tag:all times +2; next turn: stance preserve",
+  "rule_text": "cost 4\nonce, unique\non use: stance strength; mod name:手を伸ばした先に genki +5; mod name:手を伸ばした先に times +2; next turn: stance preserve",
   "source_text": ["強気に変更", "手を伸ばした先にの元気値増加+5·", "パラメータ上昇回数増加+2", "次のターン、 温存に変更"],
   "status": "ok",
   "icon": "icons/card/0859.png"
@@ -16646,14 +16645,14 @@
    {"test": "fullpower_total_ge", "value": 10}
   ],
   "rules": [
-   {"do": "heal", "amount": 7},
    {"do": "stance", "kind": "strength"},
+   {"do": "heal", "amount": 7},
    {"do": "delayed", "turns": 1, "then": [{"do": "buff", "kind": "enthusiasm_extend", "turns": 1}], "at_end": true},
    {"do": "replay", "event": {"do": "trigger", "event": "turn_start", "then": []}, "limit": 1, "per_turn": 1}
   ],
-  "rule_text": "cost 0, fullpower 2\nuse if fullpower total>=10\nonce, unique\non use: heal 7; stance strength; next turn at turn end: buff enthusiasm_extend for 1 turns\nreplay self, whenever turn start (max 1, 1 per turn)",
+  "rule_text": "cost 0, fullpower 2\nuse if fullpower total>=10\nonce, unique\non use: stance strength; heal 7; next turn at turn end: buff enthusiasm_extend for 1 turns\nreplay self, whenever turn start (max 1, 1 per turn)",
   "source_text": ["全力値消費2 +体力回復7このレッスン中の累計全力値が10以上の場合、使用可", "強気に変更このターンのターン終了時、 熱意延長(1ター)", "再演：夕開始後、自身を再使用(1回までターン内1回まで)"],
-  "status": "ok",
+  "status": "override",
   "icon": "icons/card/0864.png"
  },
  "ファンが望むこと+": {

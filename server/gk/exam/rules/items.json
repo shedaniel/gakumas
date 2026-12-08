@@ -1564,9 +1564,9 @@
   "rarity": "SR",
   "upgraded": false,
   "rules": [
-   {"do": "unknown", "text": "SPレッスン終了時、ダンスが700以上の場合・ダス上昇+20・体力回復2"}
+   {"do": "unknown", "text": "SPレッスン終了時、ダンスが700以上の場合、ダス上昇+20・体力回復2"}
   ],
-  "rule_text": "?「SPレッスン終了時、ダンスが700以上の場合・ダス上昇+20・体力回復2」",
+  "rule_text": "?「SPレッスン終了時、ダンスが700以上の場合、ダス上昇+20・体力回復2」",
   "source_text": ["SPレッスン終了時、ダンスが700以上の場合", "ダス上昇+20", "体力回復2", "(プロデュース中3回)"],
   "status": "partial",
   "icon": "icons/item/0130.png"
@@ -1732,9 +1732,9 @@
   "rarity": "SR",
   "upgraded": false,
   "rules": [
-   {"do": "unknown", "text": "おでかけ終了時、ビジュアルが700以上の場合・スキルカードを選択して異なるスキル・ビル上昇+40"}
+   {"do": "unknown", "text": "おでかけ終了時、ビジュアルが700以上の場合、スキルカードを選択して異なるスキル・ビル上昇+40"}
   ],
-  "rule_text": "?「おでかけ終了時、ビジュアルが700以上の場合・スキルカードを選択して異なるスキル・ビル上昇+40」",
+  "rule_text": "?「おでかけ終了時、ビジュアルが700以上の場合、スキルカードを選択して異なるスキル・ビル上昇+40」",
   "source_text": ["おでかけ終了時、ビジュアルが700以上の場合", "スキルカードを選択して異なるスキル", "ビル上昇+40", "(プロデュース中1回)"],
   "status": "partial",
   "icon": "icons/item/0144.png"
@@ -2848,9 +2848,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "used", "then": [{"do": "unknown", "text": "集中が13以上の場合・元気+2次に使用するメンタルスキルカードの効果をもう1回発動(1回・1ターン)・スキルカードを引く・スキルカード使用数追加+1"}], "filter": "name:メンタルスキルード", "limit": 1}
+   {"do": "trigger", "event": "used", "then": [{"do": "gain", "res": "genki", "amount": 2}, {"do": "unknown", "text": "次に使用するメンタルスキルカードの効果をもう1回発動(1回・1ターン)・スキルカードを引く・スキルカード使用数追加+1"}], "filter": "name:メンタルスキルード", "limit": 1, "cond": {"test": "res", "res": "focus", "value": 13}}
   ],
-  "rule_text": "whenever after card use [name:メンタルスキルード] (max 1): ?「集中が13以上の場合・元気+2次に使用するメンタルスキルカードの効果をもう1回発動(1回・1ターン)・スキルカードを引く・スキルカード使用数追加+1」",
+  "rule_text": "whenever after card use [name:メンタルスキルード], if focus>=13 (max 1): [gain genki +2; ?「次に使用するメンタルスキルカードの効果をもう1回発動(1回・1ターン)・スキルカードを引く・スキルカード使用数追加+1」]",
   "source_text": ["Mメンタルスキルード使用後、 集中が13以上の場合", "元気+2次に使用するメンタルスキルカードの効果をもう1回発動（1回·1ターン）", "スルカードを引く", "スルカード使用数追加+1", "(レッス内1回)"],
   "status": "partial",
   "icon": "icons/item/0237.png"
@@ -2860,9 +2860,9 @@
   "rarity": "SSR",
   "upgraded": true,
   "rules": [
-   {"do": "trigger", "event": "used", "then": [{"do": "unknown", "text": "集中が13以上の場合・元気+10次に使用するメンタルスキルカードの効果をもう1回発動(1回・1ターン)・スキルカードを2枚引く・スキルカード使用数追加+1"}], "filter": "mental", "limit": 1}
+   {"do": "trigger", "event": "used", "then": [{"do": "gain", "res": "genki", "amount": 10}, {"do": "unknown", "text": "次に使用するメンタルスキルカードの効果をもう1回発動(1回・1ターン)・スキルカードを2枚引く・スキルカード使用数追加+1"}], "filter": "mental", "limit": 1, "cond": {"test": "res", "res": "focus", "value": 13}}
   ],
-  "rule_text": "whenever after card use [mental] (max 1): ?「集中が13以上の場合・元気+10次に使用するメンタルスキルカードの効果をもう1回発動(1回・1ターン)・スキルカードを2枚引く・スキルカード使用数追加+1」",
+  "rule_text": "whenever after card use [mental], if focus>=13 (max 1): [gain genki +10; ?「次に使用するメンタルスキルカードの効果をもう1回発動(1回・1ターン)・スキルカードを2枚引く・スキルカード使用数追加+1」]",
   "source_text": ["Mメンタルスキルカード使用後、 集中が13以上の場合", "元気+10次に使用するMメンタルスキルカードの効果をもう1回発動（1回・1ターン)", "スキルカードを2枚引く", "スルカード使用数追加+1", "(レッス内1回)"],
   "status": "partial",
   "icon": "icons/item/0238.png"
@@ -3762,11 +3762,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "use", "then": [{"do": "unknown", "text": "体力が50%以上の場合・やる気+2・スキルカード使用数追加+1・最大体力の15%分固定体力消費"}], "filter": "name:えいえいお一", "limit": 5}
+   {"do": "trigger", "event": "use", "then": [{"do": "gain", "res": "motivation", "amount": 2}, {"do": "extra_play"}, {"do": "lose_stamina", "pct_max": 15}], "filter": "name:えいえいお一", "limit": 5, "cond": {"test": "stamina_pct", "value": 50}}
   ],
-  "rule_text": "whenever card use [name:えいえいお一] (max 5): ?「体力が50%以上の場合・やる気+2・スキルカード使用数追加+1・最大体力の15%分固定体力消費」",
+  "rule_text": "whenever card use [name:えいえいお一], if stamina>=50% (max 5): [gain motivation +2; plays +1; lose 15% of max stamina]",
   "source_text": ["えいえいお一使用時、体力が50％以上の場合", "やる気+2", "スキルカード使用数追加+1", "最大体力の15%分 固定体力消費", "(レッスン内5回)"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0313.png"
  },
  "選びとった熱+": {
@@ -5082,9 +5082,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "stance_enter", "then": [{"do": "card_mod", "scope": "name:全力値が10以上の場合・元気+6・全力値+6・すべてのスキルカード", "field": "param", "delta": 3}], "filter": "fullpower", "limit": 2}
+   {"do": "trigger", "event": "stance_enter", "then": [{"do": "gain", "res": "genki", "amount": 6}, {"do": "gain", "res": "fullpower", "amount": 6}, {"do": "card_mod", "scope": "all", "field": "param", "delta": 3}], "filter": "fullpower", "limit": 2, "cond": {"test": "res", "res": "fullpower", "value": 10}}
   ],
-  "rule_text": "whenever enter fullpower (max 2): mod name:全力値が10以上の場合・元気+6・全力値+6・すべてのスキルカード param +3",
+  "rule_text": "whenever enter fullpower, if fullpower>=10 (max 2): [gain genki +6; gain fullpower +6; mod all param +3]",
   "source_text": ["全力になった時、 全力値が10以上の場合", "元気+6", "全力値+6", "すベてのスキルカードのパラメータ値増加3", "(レッス内2回)"],
   "status": "ok",
   "icon": "icons/item/0423.png"
@@ -5094,9 +5094,9 @@
   "rarity": "SSR",
   "upgraded": true,
   "rules": [
-   {"do": "trigger", "event": "stance_enter", "then": [{"do": "card_mod", "scope": "name:全力値が10以上の場合・元気+6・全力値+6・すべてのスキルカード", "field": "param", "delta": 3}], "filter": "fullpower", "limit": 3}
+   {"do": "trigger", "event": "stance_enter", "then": [{"do": "gain", "res": "genki", "amount": 6}, {"do": "gain", "res": "fullpower", "amount": 6}, {"do": "card_mod", "scope": "all", "field": "param", "delta": 3}], "filter": "fullpower", "limit": 3, "cond": {"test": "res", "res": "fullpower", "value": 10}}
   ],
-  "rule_text": "whenever enter fullpower (max 3): mod name:全力値が10以上の場合・元気+6・全力値+6・すべてのスキルカード param +3",
+  "rule_text": "whenever enter fullpower, if fullpower>=10 (max 3): [gain genki +6; gain fullpower +6; mod all param +3]",
   "source_text": ["全力になった時、 全力値が10以上の場合", "元気+6", "全力値+6", "すベてのスキルカードのパラメータ値増加3", "(レッスン内3回)"],
   "status": "ok",
   "icon": "icons/item/0424.png"
@@ -5622,9 +5622,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "unknown", "text": "特別指導開始時、ボーカルが400以上の場合・ボーカル上昇+30・Pポイント+20・体力回復10"}
+   {"do": "unknown", "text": "特別指導開始時、ボーカルが400以上の場合、ボーカル上昇+30・Pポイント+20・体力回復10"}
   ],
-  "rule_text": "?「特別指導開始時、ボーカルが400以上の場合・ボーカル上昇+30・Pポイント+20・体力回復10」",
+  "rule_text": "?「特別指導開始時、ボーカルが400以上の場合、ボーカル上昇+30・Pポイント+20・体力回復10」",
   "source_text": ["特別指導開始時、ボーカルが400以上の場合", "ボーカル上昇+30", "Pポイント+20", "体力回復10", "(プロデュース中1回)"],
   "status": "partial",
   "icon": "icons/item/0468.png"
@@ -5634,9 +5634,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "unknown", "text": "授業・営業終了時、ダンスが700以上の場合・初星ホエイプロテインを獲得・Pポイント+40"}
+   {"do": "unknown", "text": "授業・営業終了時、ダンスが700以上の場合、初星ホエイプロテインを獲得・Pポイント+40"}
   ],
-  "rule_text": "?「授業・営業終了時、ダンスが700以上の場合・初星ホエイプロテインを獲得・Pポイント+40」",
+  "rule_text": "?「授業・営業終了時、ダンスが700以上の場合、初星ホエイプロテインを獲得・Pポイント+40」",
   "source_text": ["授業・営業終了時、ダンスが700以上の場合", "初星ホエイプロテインを獲得", "Pポイント+40", "(プロデュース中2回)"],
   "status": "partial",
   "icon": "icons/item/0469.png"
@@ -6018,9 +6018,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "unknown", "text": "おでかけ終了時、ビジュアルが400以上の場合・ビジアル上昇+15・スキルカードを選択して異なるスキルカードにチェンジ"}
+   {"do": "unknown", "text": "おでかけ終了時、ビジュアルが400以上の場合、ビジアル上昇+15・スキルカードを選択して異なるスキルカードにチェンジ"}
   ],
-  "rule_text": "?「おでかけ終了時、ビジュアルが400以上の場合・ビジアル上昇+15・スキルカードを選択して異なるスキルカードにチェンジ」",
+  "rule_text": "?「おでかけ終了時、ビジュアルが400以上の場合、ビジアル上昇+15・スキルカードを選択して異なるスキルカードにチェンジ」",
   "source_text": ["おでかけ終了時、ビジュアルが400以上の場合", "ビジアル上昇+15", "スキルカードを選択して異なるスキルカードにチェンジ"],
   "status": "partial",
   "icon": "icons/item/0501.png"

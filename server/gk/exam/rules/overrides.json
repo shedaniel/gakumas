@@ -17,19 +17,19 @@
   ]
  },
  "天使の微笑み": {
-  "_why": "OCR split 除外以外にあるトラブルカードが2枚以上の場合 across lines",
+  "_why": "master data (gakumasu-diff): 元気+4 / 好印象+4 / 除外以外にあるトラブルカードが2枚以上の場合、好印象の70%分パラメータ上昇 — the OCR lines are cut or reordered",
   "rules": [
+   {"do": "gain", "res": "genki", "amount": 4},
    {"do": "gain", "res": "impression", "amount": 4},
-   {"do": "if", "cond": {"test": "trouble_ge", "value": 2}, "then": [{"do": "gain", "res": "genki", "amount": 4}]},
-   {"do": "score_pct", "res": "impression", "pct": 70}
+   {"do": "if", "cond": {"test": "trouble_ge", "value": 2}, "then": [{"do": "score_pct", "res": "impression", "pct": 70}]}
   ]
  },
  "天使の微笑み+": {
-  "_why": "OCR split the condition across lines",
+  "_why": "master data (gakumasu-diff): 元気+6 / 好印象+5 / 除外以外にあるトラブルカードが2枚以上の場合、好印象の100%分パラメータ上昇 — the OCR lines are cut or reordered",
   "rules": [
+   {"do": "gain", "res": "genki", "amount": 6},
    {"do": "gain", "res": "impression", "amount": 5},
-   {"do": "if", "cond": {"test": "trouble_ge", "value": 2}, "then": [{"do": "gain", "res": "genki", "amount": 6}]},
-   {"do": "score_pct", "res": "impression", "pct": 100}
+   {"do": "if", "cond": {"test": "trouble_ge", "value": 2}, "then": [{"do": "score_pct", "res": "impression", "pct": 100}]}
   ]
  },
  "ごきげんスキップ": {
@@ -169,6 +169,183 @@
   "rules": [
    {"do": "stance", "kind": "preserve"},
    {"do": "trigger", "event": "stance_enter", "then": [{"do": "gain", "res": "fullpower", "amount": 2}], "filter": "strength"}
+  ]
+ },
+ "弱気じゃいられない!+": {
+  "_why": "master data (gakumasu-diff): スキルカード使用数追加+1 / 以降2回まで、全力を解除後、非全力状態の場合、全力値+10 — the OCR lines are cut or reordered",
+  "rules": [
+   {"do": "extra_play"},
+   {"do": "trigger", "event": "fullpower_end", "then": [{"do": "gain", "res": "fullpower", "amount": 10}], "limit": 2, "cond": {"test": "stance", "name": "fullpower", "negate": true}}
+  ]
+ },
+ "待ち望んだ瞬間": {
+  "_why": "master data (gakumasu-diff): 温存2段階目に変更 / 以降、直接効果で全力値が増加後、温存の場合、全力値+1 — the OCR lines are cut or reordered",
+  "rules": [
+   {"do": "stance", "kind": "preserve", "level": 2},
+   {"do": "trigger", "event": "gain", "then": [{"do": "gain", "res": "fullpower", "amount": 1}], "filter": "fullpower", "cond": {"test": "stance", "name": "preserve"}}
+  ]
+ },
+ "待ち望んだ瞬間+": {
+  "_why": "master data (gakumasu-diff): 温存2段階目に変更 / 以降、直接効果で全力値が増加後、温存の場合、全力値+1 — the OCR lines are cut or reordered",
+  "rules": [
+   {"do": "stance", "kind": "preserve", "level": 2},
+   {"do": "trigger", "event": "gain", "then": [{"do": "gain", "res": "fullpower", "amount": 1}], "filter": "fullpower", "cond": {"test": "stance", "name": "preserve"}}
+  ]
+ },
+ "泥臭くあれ!": {
+  "_why": "master data (gakumasu-diff): 強気に変更 / パラメータ+10 / 元気+5 / 次のターン、温存に変更 / 成長：直接効果で強気になった時、自身のパラメータ値増加+4（4回まで） — the OCR lines are cut or reordered",
+  "rules": [
+   {"do": "stance", "kind": "strength"},
+   {"do": "score", "value": 10},
+   {"do": "gain", "res": "genki", "amount": 5},
+   {"do": "delayed", "turns": 1, "then": [{"do": "stance", "kind": "preserve"}]},
+   {"do": "growth", "event": {"do": "trigger", "event": "stance_enter", "then": [], "filter": "strength"}, "mods": [{"do": "card_mod", "scope": "self", "field": "param", "delta": 4, "limit": 4}]}
+  ]
+ },
+ "グーチョキパーデポン": {
+  "_why": "master data (gakumasu-diff): 強気に変更 / パラメータ+8 / 成長：直接効果で強気になった時、自身のパラメータ値増加+5 — the OCR lines are cut or reordered",
+  "rules": [
+   {"do": "stance", "kind": "strength"},
+   {"do": "score", "value": 8},
+   {"do": "growth", "event": {"do": "trigger", "event": "stance_enter", "then": [], "filter": "strength"}, "mods": [{"do": "card_mod", "scope": "self", "field": "param", "delta": 5}]}
+  ]
+ },
+ "グーチョキパーデポン+": {
+  "_why": "master data (gakumasu-diff): 強気に変更 / パラメータ+10 / 成長：直接効果で強気になった時、自身のパラメータ値増加+5 — the OCR lines are cut or reordered",
+  "rules": [
+   {"do": "stance", "kind": "strength"},
+   {"do": "score", "value": 10},
+   {"do": "growth", "event": {"do": "trigger", "event": "stance_enter", "then": [], "filter": "strength"}, "mods": [{"do": "card_mod", "scope": "self", "field": "param", "delta": 5}]}
+  ]
+ },
+ "トキメキ+": {
+  "_why": "master data (gakumasu-diff): 体力 cost 9; the P図鑑 icon read gave 0",
+  "cost": {
+   "stamina": 9
+  }
+ },
+ "受け止める光": {
+  "_why": "master data (gakumasu-diff): 体力 cost 9; the P図鑑 icon read gave 0",
+  "cost": {
+   "stamina": 9
+  }
+ },
+ "受け止める光+": {
+  "_why": "master data (gakumasu-diff): 体力 cost 9; the P図鑑 icon read gave 0",
+  "cost": {
+   "stamina": 9
+  }
+ },
+ "虹色ドリーマー+": {
+  "_why": "master data (gakumasu-diff): 体力 cost 9; the P図鑑 icon read gave 0",
+  "cost": {
+   "stamina": 9
+  }
+ },
+ "虹色ドリーマ一": {
+  "_why": "master data (gakumasu-diff): 体力 cost 9; the P図鑑 icon read gave 0",
+  "cost": {
+   "stamina": 9
+  }
+ },
+ "頂点へ": {
+  "_why": "master data (gakumasu-diff): 体力 cost 9; the P図鑑 icon read gave 0",
+  "cost": {
+   "stamina": 9
+  }
+ },
+ "頂点へ+": {
+  "_why": "master data (gakumasu-diff): 体力 cost 9; the P図鑑 icon read gave 0",
+  "cost": {
+   "stamina": 9
+  }
+ },
+ "オープニングアクト+": {
+  "_why": "master data (gakumasu-diff) order: 強気に変更 / パラメータ+14 / 全力値+3 — OCR reordered the lines, and the order matters (a stance before a score)",
+  "rules": [
+   {"do": "stance", "kind": "strength"},
+   {"do": "score", "value": 14},
+   {"do": "gain", "res": "fullpower", "amount": 3}
+  ]
+ },
+ "光り輝く道しるべ": {
+  "_why": "master data (gakumasu-diff) order: 好印象消費5 / 好印象+3 / やる気+1 / スキルカード使用数追加+1 / 再演：最終ターンのターン開始後、自身を再使用（3回まで・ターン内1回まで） — OCR reordered the lines, and the order matters (a stance before a score)",
+  "rules": [
+   {"do": "gain", "res": "impression", "amount": 3},
+   {"do": "gain", "res": "motivation", "amount": 1},
+   {"do": "extra_play"},
+   {"do": "replay", "event": {"do": "trigger", "event": "turn_start", "then": [], "cond": {"test": "last_turn"}}, "limit": 3, "per_turn": 1}
+  ]
+ },
+ "夏風の通り道": {
+  "_why": "master data (gakumasu-diff) order: 温存に変更 / 元気+5 / 強気の場合、次のターン、強気2段階目に変更 / 以降2回まで、直接効果で強気2段階目になった時、次に使用したスキルカードの消費体力を0にする（1回） — OCR reordered the lines, and the order matters (a stance before a score)",
+  "rules": [
+   {"do": "stance", "kind": "preserve"},
+   {"do": "gain", "res": "genki", "amount": 5},
+   {"do": "if", "cond": {"test": "stance", "name": "strength"}, "then": [{"do": "delayed", "turns": 1, "then": [{"do": "stance", "kind": "strength", "level": 2}]}]},
+   {"do": "trigger", "event": "stance_enter", "then": [{"do": "next_cost", "value": 0}], "filter": "strength", "n": 2, "limit": 2}
+  ]
+ },
+ "寄り添う気持ち": {
+  "_why": "master data (gakumasu-diff) order: 元気+10 / 集中+4 — OCR reordered the lines, and the order matters (a stance before a score)",
+  "rules": [
+   {"do": "gain", "res": "genki", "amount": 10},
+   {"do": "gain", "res": "focus", "amount": 4}
+  ]
+ },
+ "寄り添う気持ち+": {
+  "_why": "master data (gakumasu-diff) order: 元気+12 / 集中+5 — OCR reordered the lines, and the order matters (a stance before a score)",
+  "rules": [
+   {"do": "gain", "res": "genki", "amount": 12},
+   {"do": "gain", "res": "focus", "amount": 5}
+  ]
+ },
+ "日が差す方へ": {
+  "_why": "master data (gakumasu-diff) order: 体力消費1強気の場合、使用可 / 温存に変更 / 元気+5 / 熱意追加+8 / メンタルスキルカードのコスト値増加+1・体力消費コスト値増加+1 — OCR reordered the lines, and the order matters (a stance before a score)",
+  "rules": [
+   {"do": "stance", "kind": "preserve"},
+   {"do": "gain", "res": "genki", "amount": 5},
+   {"do": "gain", "res": "enthusiasm", "amount": 8},
+   {"do": "card_mod", "scope": "mental", "field": "cost", "delta": 1},
+   {"do": "card_mod", "scope": "mental", "field": "stamina_cost", "delta": 1}
+  ]
+ },
+ "結果としての今": {
+  "_why": "master data (gakumasu-diff) order: 全力値消費2このレッスン中の累計全力値が10以上の場合、使用可 / 強気に変更 / 体力回復4 / このターンのターン終了時、熱意延長（1ターン） / 再演：ターン開始後、自身を再使用（1回まで・ターン内1回まで） — OCR reordered the lines, and the order matters (a stance before a score)",
+  "rules": [
+   {"do": "stance", "kind": "strength"},
+   {"do": "heal", "amount": 4},
+   {"do": "delayed", "turns": 1, "then": [{"do": "buff", "kind": "enthusiasm_extend", "turns": 1}], "at_end": true},
+   {"do": "replay", "event": {"do": "trigger", "event": "turn_start", "then": []}, "limit": 1, "per_turn": 1}
+  ]
+ },
+ "結果としての今+": {
+  "_why": "master data (gakumasu-diff) order: 全力値消費2このレッスン中の累計全力値が10以上の場合、使用可 / 強気に変更 / 体力回復7 / このターンのターン終了時、熱意延長（1ターン） / 再演：ターン開始後、自身を再使用（1回まで・ターン内1回まで） — OCR reordered the lines, and the order matters (a stance before a score)",
+  "rules": [
+   {"do": "stance", "kind": "strength"},
+   {"do": "heal", "amount": 7},
+   {"do": "delayed", "turns": 1, "then": [{"do": "buff", "kind": "enthusiasm_extend", "turns": 1}], "at_end": true},
+   {"do": "replay", "event": {"do": "trigger", "event": "turn_start", "then": []}, "limit": 1, "per_turn": 1}
+  ]
+ },
+ "踊り狂え！": {
+  "_why": "master data (gakumasu-diff) order: 強気に変更 / パラメータ+2 / 元気+2 / 全力値+2 / 成長：直接効果で強気になった時、自身のパラメータ値増加+2・元気値増加+1 — OCR reordered the lines, and the order matters (a stance before a score)",
+  "rules": [
+   {"do": "stance", "kind": "strength"},
+   {"do": "score", "value": 2},
+   {"do": "gain", "res": "genki", "amount": 2},
+   {"do": "gain", "res": "fullpower", "amount": 2},
+   {"do": "growth", "event": {"do": "trigger", "event": "stance_enter", "then": [], "filter": "strength"}, "mods": [{"do": "card_mod", "scope": "self", "field": "param", "delta": 2}, {"do": "card_mod", "scope": "self", "field": "genki", "delta": 1}]}
+  ]
+ },
+ "踊り狂え！+": {
+  "_why": "master data (gakumasu-diff) order: 強気に変更 / パラメータ+2（2回） / 元気+2 / 全力値+2 / 成長：直接効果で強気になった時、自身のパラメータ値増加+2・元気値増加+1 — OCR reordered the lines, and the order matters (a stance before a score)",
+  "rules": [
+   {"do": "stance", "kind": "strength"},
+   {"do": "score", "value": 2, "times": 2},
+   {"do": "gain", "res": "genki", "amount": 2},
+   {"do": "gain", "res": "fullpower", "amount": 2},
+   {"do": "growth", "event": {"do": "trigger", "event": "stance_enter", "then": [], "filter": "strength"}, "mods": [{"do": "card_mod", "scope": "self", "field": "param", "delta": 2}, {"do": "card_mod", "scope": "self", "field": "genki", "delta": 1}]}
   ]
  }
 }

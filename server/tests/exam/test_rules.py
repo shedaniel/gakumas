@@ -100,9 +100,11 @@ def test_overrides_are_applied():
     for name, ov in OVERRIDES.items():
         if name.startswith("_"):
             continue
-        rules = ov if isinstance(ov, list) else ov["rules"]
         assert DB[name]["status"] == "override"
-        assert [to_rule(e) for e in lib[name].effects] == rules
+        if isinstance(ov, list) or "rules" in ov:
+            assert [to_rule(e) for e in lib[name].effects] == (ov if isinstance(ov, list) else ov["rules"])
+        if isinstance(ov, dict) and "cost" in ov:
+            assert lib[name].cost == ov["cost"]["stamina"]
         assert lib[name].parsed
     # applied at load too: a fresh override in another rules dir wins without a recompile
     assert lib["ハッスル"].effects[0] == effects.Stance("strength")

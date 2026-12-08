@@ -344,6 +344,7 @@ def normalise(line: str) -> str:
                          r"[^、]*の場合、)[三二一]?", s):
         s = m.group(2) + m.group(1)
     s = s.strip("・, ")
+    s = re.sub(r"(?<=[上下満])の場合$", "の場合、", s)  # OCR lost the comma (「全力値が10以上の場合」 then 元気+6)
     return s
 
 
@@ -751,7 +752,8 @@ def _item(p: _P) -> list[Effect] | None:
     if p.m(r"保留にあるスキルカードをコストを消費せず使用"):
         return [Zone("play_held")]
     if mm := p.m(r"眠気を山札の(ランダムな位置|一番上)に(?:(\d+)枚?)?生成"):
-        return [Zone("gen_sleepy", int(mm.group(2) or 1), where="random" if "ランダム" in mm.group(1) else "top")]
+        # 「…位置に 0 生成」: the 0 is an icon OCR read as a digit; the game never generates none
+        return [Zone("gen_sleepy", int(mm.group(2) or 1) or 1, where="random" if "ランダム" in mm.group(1) else "top")]
     if p.m(r"ランダムな山札か捨札の眠気を除外に移動"):
         return [Zone("remove_sleepy")]
     if p.m(r"ランダムな強化済みスキルカードを、手札に生成"):
@@ -886,15 +888,21 @@ class Card:
 
 def _join_fragments(lines: list[str]) -> list[str]:
     """OCR sometimes splits one sentence across lines, and even reorders the halves."""
-    ls = [normalise(x) for x in lines]
-    ls = [x for x in ls if x and not _junk(x)]
+    # a line ending in ・ goes on (「…の元気値増加+5・」 / 「パラメータ上昇回数増加+2」: both are the named card's);
+    # normalise strips the ・, so look at the raw line
+    raw = [(normalise(x), str(x).rstrip().endswith(("・", "·", "•"))) for x in lines]
+    raw = [(x, dot) for x, dot in raw if x and not _junk(x)]
+    ls = [x for x, _ in raw]
     out: list[str] = []
     i = 0
     used = set()
     for i, x in enumerate(ls):
         if i in used:
             continue
-        if x.endswith(("が", "、", "の", "に", "時", "パラ", "温", "非", "やる気", "次のターン")) or x.endswith("自身の"):
+        if raw[i][1] and i + 1 < len(ls) and i + 1 not in used:
+            used.add(i + 1)
+            x = x + "・" + ls[i + 1]
+        elif x.endswith(("が", "、", "の", "に", "時", "パラ", "温", "非", "やる気", "次のターン")) or x.endswith("自身の"):
             # find the continuation: the next line, or a later one that starts with a bare count
             j = next((k for k in range(len(ls)) if k not in used and k != i and re.match(r"\d+枚以上の場合", ls[k])), None)
             if j is None and i + 1 < len(ls):
