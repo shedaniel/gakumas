@@ -47,8 +47,6 @@ export function LiveBattle({ live }: { live: ExamLive | null }) {
   const selected = picked ?? played ?? toAction(ranking?.ranked[0]?.action);
   const result = live && !live.active ? live.result : null;
 
-  // Between decisions the last landed decision's forecast still stands for the state on screen (the play it
-  // ranked has been made), so 予測 keeps it instead of blinking out.
   const predicted = useMemo(() => {
     if (decided || !live) return undefined;
     const h = [...live.history].reverse().find((r) => !r.pending && r.predicted != null);
