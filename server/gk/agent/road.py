@@ -890,7 +890,9 @@ async def wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty:
             await asyncio.sleep(1.5)
             continue
         if hud["skip"] and hud["hand"]:
-            sig = (hud["turns_left"], tuple(n for n, _ in hud["hand"]), hud["hp"])
+            # positions too: right after a draw the cards still slide into place, and a tap at a read taken
+            # mid-slide lands on the neighbour (stage 24: 覚醒 tapped for スリリング+, the turn looped)
+            sig = (hud["turns_left"], tuple((n, round(x / 12)) for n, x in hud["hand"]), hud["hp"])
             if sig == last:  # the same twice in a row: settled
                 return hud
             last = sig
