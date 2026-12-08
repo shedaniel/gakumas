@@ -392,6 +392,25 @@ async def zukan_file(request: Request):
     return FileResponse(target, headers={"Cache-Control": "no-cache"})
 
 
+STATUS = CONFIG.data / "status"
+
+
+async def statuses_json(_req: Request):
+    """Exam statuses: official explanation segments and icon paths (tools/exam/status_icons.py); 404 before its first run."""
+    f = STATUS / "status.json"
+    if not f.is_file():
+        return PlainTextResponse("no status catalogue yet", status_code=404)
+    return FileResponse(f, media_type="application/json", headers={"Cache-Control": "no-cache"})
+
+
+async def status_icon(request: Request):
+    """A status icon the catalogue points at, e.g. /status/icons/ExamParameterBuff.png."""
+    target = (STATUS / request.path_params["path"]).resolve()
+    if target.suffix != ".png" or not target.is_file() or (STATUS / "icons").resolve() not in target.parents:
+        return PlainTextResponse("not found", status_code=404)
+    return FileResponse(target, headers={"Cache-Control": "no-cache"})
+
+
 # ───────────────────────────── exam emulator ─────────────────────────────
 # Game-free stage battles (gk.exam.stage). Sessions live in memory, least recently used dropped past 50.
 
@@ -570,6 +589,8 @@ app = Starlette(
         Route("/api/open-url", open_url, methods=["POST"]),
         Route("/api/zukan", zukan_json),
         Route("/zukan/{path:path}", zukan_file),
+        Route("/api/statuses", statuses_json),
+        Route("/status/{path:path}", status_icon),
         Route("/api/exam/cards", exam_cards),
         Route("/api/exam/rules", exam_rules),
         Route("/api/exam/stages", exam_stages),

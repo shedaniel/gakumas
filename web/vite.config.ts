@@ -14,6 +14,7 @@ export default defineConfig({
       "/ws": { target: gateway.replace(/^http/, "ws"), ws: true },
       "/api": gateway,
       "/zukan": gateway,
+      "/status": gateway,
     },
   },
 });

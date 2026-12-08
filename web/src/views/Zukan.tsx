@@ -77,11 +77,11 @@ const planOf = (e: Entry) => e.card?.plan ?? planType(e.type);
 /** The resource word in an OCR'd cost such as "■ やる気" or "レッスン中1回 やる気". */
 const resourceName = (raw: string | null | undefined) => raw?.trim().split(/\s+/).pop() || "消費";
 
-/** "体力 4", "体力(直接) 3", "やる気 2", or null when the card has no cost read. */
+/** "体力 −4", "体力(直接) −3", "やる気 −2", or null when the card has no cost read. */
 function costLabel(e: Entry): string | null {
   const c = e.card?.cost;
   if (!c?.kind) return null;
-  const v = c.value ?? "?";
+  const v = c.value == null ? "?" : c.value > 0 ? `−${c.value}` : "0";
   if (c.kind === "stamina") return `体力 ${v}`;
   if (c.kind === "stamina_direct") return `体力(直接) ${v}`;
   return `${resourceName(c.resource)} ${v}`;

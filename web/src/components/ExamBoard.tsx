@@ -90,7 +90,12 @@ function StatusTag({ k, v, level }: { k: string; v: number | string | boolean | 
         ? ""
         : "ターン";
   return (
-    <StatusChip res={k} tone={isStatus(k) ? k : (b.res ?? (b.bad ? "bad" : "debuff"))} label={statusLabel(k)}>
+    <StatusChip
+      res={k}
+      tone={isStatus(k) ? k : (b.res ?? (b.bad ? "bad" : "debuff"))}
+      label={statusLabel(k)}
+      vals={unit === "ターン" ? { turns: v } : b.count ? { count: v } : { value: v, pct: unit === "%" }}
+    >
       <span className="font-semibold tabular-nums">{n(v)}</span>
       {unit && <span className="text-muted-foreground">{unit}</span>}
     </StatusChip>

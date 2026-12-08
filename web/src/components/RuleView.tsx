@@ -28,7 +28,9 @@ import {
   isStatus,
   n,
 } from "@/lib/rules";
+import { type StatusVals, statusName, useStatusCatalogue } from "@/lib/statuses";
 import { cn } from "@/lib/utils";
+import { StatusHover, StatusIcon } from "@/components/StatusInfo";
 
 /**
  * Draws compiled exam rules (lib/rules.ts) the way the game words them: a status chip per resource,
@@ -67,27 +69,38 @@ export function Dot({ tone, className }: { tone: string; className?: string }) {
   return <span aria-hidden className={cn("size-[7px] shrink-0 rounded-full", statusDot(tone), className)} />;
 }
 
-/** A status the way Finder shows a tag: its dot, then the word; `children` follow (a number, usually). */
+/**
+ * A status the way Finder shows a tag: its official icon (a coloured dot when the game has none we know),
+ * then the word; `children` follow (a number, usually). Hovering or tapping it explains the status
+ * (StatusHover); `vals` fill the explanation's numbers.
+ */
 export function StatusChip({
   res,
   label,
   tone,
+  vals,
   children,
   className,
 }: {
   res: string;
   label?: string;
   tone?: string;
+  vals?: StatusVals;
   children?: ReactNode;
   className?: string;
 }) {
   const word = label ?? (isStatus(res) ? STATUS[res] : STANCE[res] ?? filterLabel(res) ?? res);
+  const c = useStatusCatalogue();
+  const name = statusName(c, res, word);
+  const entry = name ? c.byName.get(name) : undefined;
   return (
-    <span className={cn(chip, className)}>
-      <Dot tone={tone ?? res} />
-      <span>{word}</span>
-      {children}
-    </span>
+    <StatusHover name={name} vals={vals} detail={children}>
+      <span className={cn(chip, className)}>
+        <StatusIcon entry={entry} fallback={<Dot tone={tone ?? res} />} />
+        <span>{word}</span>
+        {children}
+      </span>
+    </StatusHover>
   );
 }
 
@@ -384,8 +397,7 @@ function Atom({ r }: { r: Rule }) {
       return (
         <>
           <StatusChip res={r.res ?? ""} />
-          <Plain>消費</Plain>
-          <Num>{n(r.amount)}</Num>
+          <Num>−{n(r.amount)}</Num>
         </>
       );
     case "set_res":
@@ -716,23 +728,21 @@ export function WithSource({ source, ruleText, children }: { source: string[]; r
   );
 }
 
-/** The cost of a card: 体力 (red when direct), or the resource it consumes. */
+/** The cost of a card as deductions: 体力 −n (体力(直接), red, for a direct cost), or the resource it consumes (集中 −2). */
 export function CostPill({ cost, current }: { cost: CardRule["cost"]; current?: number | null }) {
   const res = Object.entries(cost.resources ?? {});
   const stamina = current ?? cost.stamina;
   return (
     <span className="inline-flex items-center gap-2 tabular-nums">
       {(stamina > 0 || !res.length) && (
-        <span className={cn(chip, cost.direct && "text-destructive")} title={cost.direct ? "体力直接消費" : "消費体力"}>
-          <Dot tone={cost.direct ? "bad" : "stamina"} />
-          {cost.direct ? "体力(直接)" : "体力"}
-          <Num className={cn(cost.direct && "text-destructive")}>{stamina}</Num>
-          {current != null && current !== cost.stamina && <s className="text-muted-foreground">{cost.stamina}</s>}
-        </span>
+        <StatusChip res="stamina" tone={cost.direct ? "bad" : "stamina"} label={cost.direct ? "体力(直接)" : "体力"} className={cn(cost.direct && "text-destructive")}>
+          <Num className={cn(cost.direct && "text-destructive")}>{stamina > 0 ? `−${stamina}` : "0"}</Num>
+          {current != null && current !== cost.stamina && <s className="text-muted-foreground">−{cost.stamina}</s>}
+        </StatusChip>
       )}
       {res.map(([k, v]) => (
         <StatusChip key={k} res={k}>
-          <Num>{v}</Num>
+          <Num>−{n(v)}</Num>
         </StatusChip>
       ))}
     </span>

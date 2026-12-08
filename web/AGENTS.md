@@ -11,7 +11,7 @@ React + Vite + TypeScript, shadcn/ui on Radix, Tailwind v4. Built files are serv
 
 ## Look
 
-Finder-like: quiet grey sidebar, white content, thin rules, one blue accent, dense key/value lists. All colours are shadcn tokens in `src/index.css` (Finder palette, light and dark); extra tokens there are `stripe`, `primary-soft`, `success(-soft)`, `warning`, `destructive-soft`, `stage`, the `rarity-*` edges, `vo`/`da`/`vi` and the exam status dots `st-*`. Game statuses are Finder-style tags (a dot and the word, `StatusChip` in `components/RuleView.tsx`), not tinted pills. Use tokens, never raw hex in components. Dark mode follows the system via the `.dark` class set in `src/main.tsx`.
+Finder-like: quiet grey sidebar, white content, thin rules, one blue accent, dense key/value lists. All colours are shadcn tokens in `src/index.css` (Finder palette, light and dark); extra tokens there are `stripe`, `primary-soft`, `success(-soft)`, `warning`, `destructive-soft`, `stage`, the `rarity-*` edges, `vo`/`da`/`vi` and the exam status dots `st-*`. Game statuses are Finder-style tags (the game's status icon, or a dot when it has none, and the word: `StatusChip` in `components/RuleView.tsx`), not tinted pills; every status chip explains itself on hover or tap (`StatusHover`, `components/StatusInfo.tsx`), so render statuses through `StatusChip` rather than plain text. Costs read as deductions (体力 −4, 集中 −2). Use tokens, never raw hex in components. Dark mode follows the system via the `.dark` class set in `src/main.tsx`.
 
 ## Layout
 
