@@ -27,6 +27,7 @@ from .stage import (
     catalogue,
     icon_url,
     prediction,
+    project,
     rank_rows,
     stage_items,
     unparsed,
@@ -57,6 +58,7 @@ class LiveFeed:
         self.log: list[dict] = []
         self.recommend: dict | None = None
         self.last_played: dict | None = None
+        self.projection: dict | None = None   # the decided play's per-turn score projection (stage.project)
         self._rules: dict = {}
         self._last_view: dict | None = None
         self._items: list[dict] = []
@@ -74,7 +76,8 @@ class LiveFeed:
         if not self._unparsed:
             self._unparsed = unparsed(s, self.config)
         v = battle_view(s, self.config, self.stage, self._items, self._entries, self._unparsed, self._rules)
-        return {"id": None, "seed": None, **v, "log": self.log, "can_undo": False, "timeline": self.timeline(s)}
+        return {"id": None, "seed": None, **v, "log": self.log, "can_undo": False, "timeline": self.timeline(s),
+                "projection": None if s.done else self.projection}
 
     def timeline(self, s: State) -> list[dict]:
         """The emulator's timeline shape: one point per play so far, then the current position."""
@@ -99,7 +102,7 @@ class LiveFeed:
 
     def start(self, s: State) -> dict:
         """The battle was read and the mirror built: no ranking yet."""
-        self.recommend, self.last_played, self.active = None, None, True
+        self.recommend, self.last_played, self.active, self.projection = None, None, True, None
         return self._payload(s, True)
 
     def decide(self, s: State, stats: dict, action: int, took: float | None = None) -> dict:
@@ -112,6 +115,11 @@ class LiveFeed:
             log.exception("live feed: ranking")
             ranked = []
         self.recommend = {"ranked": ranked, "took": round(took, 3) if took is not None else None}
+        try:
+            self.projection = project(s, stats, action)
+        except Exception:
+            log.exception("live feed: projection")
+            self.projection = None
         key = "skip" if action == REST else action
         row = next((r for r in ranked if r["action"] == key), None)
         name = "スキップ" if action == REST else s.cards[action].name
@@ -144,7 +152,7 @@ class LiveFeed:
     def end(self, s: State | None, result: str | None = None, rank: int | None = None) -> dict:
         """The battle is over: `result` as the player reports it (合格 / 不合格, or why it stopped: failed,
         cancelled), our final rank when known. `s` None (no state at hand) repeats the last view."""
-        self.active = False
+        self.active, self.projection = False, None
         if self.history and self.history[-1]["pending"]:
             self.history.pop()
         score = s.score if s is not None else (self._last_view or {}).get("score")

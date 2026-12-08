@@ -3,6 +3,7 @@
     stats = evaluate(state, budget=2.0)              # action → (mean final score, rollouts)
     stats = evaluate(state, 2.0, target=80000)       # action → (mean, rollouts, P(final ≥ target))
     rows = evaluate_spread(state, 2.0)               # action → {mean, rollouts, p10, p50, p90, sd, se}
+    proj = projection(rows, action, state.turn)       # per future turn end: score p10/p25/p50/p75/p90
     a = choose(state, budget=2.0)                     # card instance id or sim.REST
 
 Solvers (SOLVERS, `solver=`; DEFAULT is "race"):
@@ -120,12 +121,16 @@ def value(s: State, w: dict) -> float:
     return s.score + m * v
 
 
-def playout(s: State, rng: random.Random, w: dict, eps: float = 0.0) -> int:
+def playout(s: State, rng: random.Random, w: dict, eps: float = 0.0, trace: list | None = None) -> int:
     """Finish the exam from `s` (changed in place, or dropped) with the one-step greedy policy on `value`,
-    ε-random; the lookahead copy of the chosen action becomes the next state. Returns the final score."""
+    ε-random; the lookahead copy of the chosen action becomes the next state. Returns the final score.
+    `trace` gets the score after each turn end, so trace[i] is the score at the end of the (i+1)-th turn
+    from here (the current one first when it is not over yet)."""
     while not s.done:
         if s.turn_over:
             end_turn(s, rng)
+            if trace is not None:
+                trace.append(s.score)
             continue
         acts = legal_actions(s)
         if len(acts) == 1 or (eps and rng.random() < eps):
@@ -186,6 +191,7 @@ def _race(s: State, budget: float, rng: random.Random, max_rollouts: int | None,
     acts = legal_actions(s)
     w = WEIGHTS[weights] if weights else weights_for(s) if tuned else None
     vals: dict[int, list[float]] = {a: [] for a in acts}
+    traces: dict[int, list[tuple]] = {a: [] for a in acts}
     util: dict[int, list[float]] = {a: [] for a in acts}
     alive = list(acts)
     deadline = time.perf_counter() + budget
@@ -203,8 +209,11 @@ def _race(s: State, budget: float, rng: random.Random, max_rollouts: int | None,
             c = s.copy()
             r.shuffle(c.deck)
             apply(c, a, r)
-            v = playout(c, r, w, eps) if w else rollout(c, r, eps)
+            tr: list[int] = []
+            v = playout(c, r, w, eps, tr) if w else rollout(c, r, eps)
             vals[a].append(v)
+            if tr:
+                traces[a].append(tuple(tr))
             util[a].append(v if target is None else (v >= target) + 1e-4 * v / max(target, 1.0))
         done_n += len(alive)
         rounds += 1
@@ -239,7 +248,7 @@ def _race(s: State, budget: float, rng: random.Random, max_rollouts: int | None,
     if target is not None:   # the leader ranks first: never let a P(reach) tie put another action above it
         p = out[lead][2]
         out = {a: (v if a == lead else v[:2] + (min(v[2], p),)) for a, v in out.items()}
-    return _with_samples(out, vals)
+    return _with_samples(out, vals, traces)
 
 
 def _stat(mean: float, n: int, hits: int, target: float | None) -> tuple:
@@ -250,14 +259,35 @@ class Stats(dict):
     """What evaluate() returns: action → tuple as documented, plus `samples`, action → the final scores of
     that action's rollouts (pooled across helper processes), for `spread`. Empty when nothing was rolled."""
     samples: dict
+    traces: dict   # action → per rollout, the score at each future turn end (playout's `trace`); race only
 
-    def __init__(self, *a, samples: dict | None = None, **kw):
+    def __init__(self, *a, samples: dict | None = None, traces: dict | None = None, **kw):
         super().__init__(*a, **kw)
         self.samples = samples or {}
+        self.traces = traces or {}
 
 
-def _with_samples(out: dict, vals: dict) -> Stats:
-    return Stats(out, samples={a: list(vals.get(a, ())) for a in out})
+def _with_samples(out: dict, vals: dict, traces: dict | None = None) -> Stats:
+    return Stats(out, samples={a: list(vals.get(a, ())) for a in out},
+                 traces={a: list((traces or {}).get(a, ())) for a in out})
+
+
+PROJ_Q = (("p10", 0.1), ("p25", 0.25), ("p50", 0.5), ("p75", 0.75), ("p90", 0.9))
+
+
+def projection(stats: dict, action: int, turn: int) -> dict | None:
+    """The score trajectory after playing `action` from a state on `turn` (not over): per future turn end,
+    the p10/p25/p50/p75/p90 of the rollouts' scores then (`Stats.traces`), the last being the final score.
+    {rollouts, turns: [{turn, p10, …, p90}]}, or None without traces. A rollout that ended early keeps its
+    final score for the turns after. This is the rollout policy's play, like `spread`."""
+    rows = getattr(stats, "traces", {}).get(action) or []
+    if not rows:
+        return None
+    n = max(len(r) for r in rows)
+    cols = [sorted(r[i] if i < len(r) else r[-1] for r in rows) for i in range(n)]
+    return {"rollouts": len(rows),
+            "turns": [{"turn": turn + i, **{k: round(_quantile(c, q), 1) for k, q in PROJ_Q}}
+                      for i, c in enumerate(cols)]}
 
 
 def _quantile(xs: list[float], q: float) -> float:
@@ -366,7 +396,9 @@ def _merge(parts: list[dict[int, tuple]], target: float | None) -> dict[int, tup
         hits = round(sum(g[2] * g[1] for g in got)) if target is not None else 0
         out[a] = _stat(mean, n, hits, target)
     samples = [getattr(p, "samples", {}) for p in parts]
-    return Stats(out, samples={a: [v for sm in samples for v in sm.get(a, ())] for a in out})
+    traces = [getattr(p, "traces", {}) for p in parts]
+    return Stats(out, samples={a: [v for sm in samples for v in sm.get(a, ())] for a in out},
+                 traces={a: [v for tr in traces for v in tr.get(a, ())] for a in out})
 
 
 def pool(parts: list[dict[int, tuple]]) -> Stats:
@@ -449,6 +481,7 @@ def evaluate_spread(s: State, budget: float = 1.0, rng: random.Random | None = N
     if len(acts) == 1:
         a, w = acts[0], weights_for(s)
         vals: list[int] = []
+        trs: list[tuple] = []
         cap = max_rollouts or 200
         end = time.perf_counter() + min(budget, 0.3)
         while len(vals) < cap and (max_rollouts or not vals or time.perf_counter() < end):
@@ -456,12 +489,16 @@ def evaluate_spread(s: State, budget: float = 1.0, rng: random.Random | None = N
             c = s.copy()
             r.shuffle(c.deck)
             apply(c, a, r)
-            vals.append(playout(c, r, w))
-        stats: dict = _with_samples({a: _stat(sum(vals) / len(vals), len(vals), 0, None)}, {a: vals})
+            tr: list[int] = []
+            vals.append(playout(c, r, w, trace=tr))
+            if tr:
+                trs.append(tuple(tr))
+        stats: dict = _with_samples({a: _stat(sum(vals) / len(vals), len(vals), 0, None)}, {a: vals}, {a: trs})
     else:
         stats = evaluate(s, budget, rng, max_rollouts, None, solver, workers)
     sp = spread(stats)
-    return {a: {"mean": st[0], "rollouts": st[1], **(sp[a] or {})} for a, st in stats.items()}
+    return Stats({a: {"mean": st[0], "rollouts": st[1], **(sp[a] or {})} for a, st in stats.items()},
+                 traces=getattr(stats, "traces", {}))
 
 
 def best(stats: dict[int, tuple]) -> int:

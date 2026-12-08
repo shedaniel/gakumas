@@ -386,6 +386,8 @@ Statuses for a mirror: put パラメータ上昇量減少 in `pct["score_down"]`
 
 Both describe the rollout policy's play from here, not perfect play: the real outcome with a stronger player is higher.
 
+**Per-turn projection.** `playout(..., trace=list)` appends the score after every turn end, and race keeps each rollout's trace per action in `stats.traces` (pooled like `samples`; `evaluate_spread` keeps them too, a forced move included; `ucb` and `race-untuned` record none). `projection(stats, action, turn)` → `{rollouts, turns: [{turn, p10, p25, p50, p75, p90}]}`: for each turn end from the current turn to the last, the quantiles of the rollouts' score then; the last is the final-score distribution. Quantiles are per turn (a fan), not one rollout's path. Like the spread, this is the rollout policy's play; it is biased low against the real search, more so early in a battle, which is why the predicted final rises over a played battle (the console plots that history as a calibration line).
+
 **race** (default): racing with common random numbers. Each round samples one world: a shuffle of the draw pile (the pile's contents are known, its order is not: the state's stored order, which in the road mirror is arbitrary, is never trusted) and a seed; every action still in the race is played in that same world and finished with `playout`. After 8 rounds, every 2 rounds, an action whose paired difference to the leader is below zero by more than `z` = 2.5 standard errors drops out. It stops at the budget, or as soon as one action is left (so it often uses less than the budget). Means are reported anchored on the leader by the paired difference (lower variance than raw means). With a target, the race runs on reaching it (ties broken by score) and rollouts always go to the end.
 
 `playout` is the rollout policy: one-step greedy on `value` (each legal action applied to a copy and scored; the chosen copy becomes the next state), no random moves (ε = 0 tested best: 0.05 lost 3%, 0.15 lost 6%). `value` = score + the turn multiplier average × (好印象 triangle over the turns left, 集中 × min(turns left, `focus_h`), 好調 / 絶好調 turns, 好調 × 集中, スコア上昇量増加 % × turns × (10 + 集中), やる気, 元気, 体力, 全力値), weights `WEIGHTS[plan]` (the deck's majority plan; `""` for a plan without its own). `tools/exam/tune.py` fits them: a coordinate search (each weight ×step / ÷step, horizons ±1, a zero weight tried at ±its `INIT`) on the greedy policy's own mean final score over the saved stages, seeds 10000+, checked on seeds 20000+. The センス entry came from four runs (held-out greedy score ×1.26, ×1.10, ×1.14, ×1.07 over the previous entry); each step also raised the search's bench score (below).
@@ -485,7 +487,7 @@ Still guesses:
 | `POST /api/exam/sessions/{id}/undo` | | view; 400 when there is nothing to undo |
 | `POST /api/exam/sessions/{id}/stage` | `{mults?: {vo?, da?, vi?}, turns?: [type × turn count]}` | view: the type multipliers and/or turn types change in place (`Session.set_stage`), so every turn of a type rescores; the undo steps are rescored too. 400 on a non-positive multiplier, an unknown type or a wrong-length list |
 | `POST /api/exam/sessions/{id}/hand` | `{names: [...]}` | view: the hand becomes exactly these cards, taken from the hand, then the deck, then the discard; the cards dropped go back into the deck, which is reshuffled. Undoable |
-| `POST /api/exam/sessions/{id}/recommend` | `{budget: s ≤ 5}` | `{ranked: [{action, name, mean, rollouts, p10, p50, p90, sd, se}], took, precomputed}`: the search on a copy, in a thread, best mean final score first; `action` is an inst or `"skip"`. The best row's `{mean, p10, p50, p90, se, name}` is kept as the prediction for the current move (`timeline`). `precomputed` is null for a fresh search, or `{age: s since its last slice, searched: s of search in all, refining}` when served from speculation (below) |
+| `POST /api/exam/sessions/{id}/recommend` | `{budget: s ≤ 5}` | `{ranked: [{action, name, mean, rollouts, p10, p50, p90, sd, se}], took, precomputed, projection}`: the search on a copy, in a thread, best mean final score first; `action` is an inst or `"skip"`. The best row's `{mean, p10, p50, p90, se, name}` is kept as the prediction for the current move (`timeline`). `projection` is `stage.project` of the best row (`search.projection` plus `action`, `name`), also kept for the current move as the view's `projection`. `precomputed` is null for a fresh search, or `{age: s since its last slice, searched: s of search in all, refining}` when served from speculation (below) |
 | `POST /api/exam/sessions/{id}/autoplay` | `{budget}` | view after playing the best action (that much search each) to the end, capped at 120 s in all. Each play is its own undo step |
 
 Unknown session: 404. Operations on one session run one at a time (an `asyncio.Lock`), so a `GET` during an autoplay waits for it.
@@ -515,6 +517,8 @@ The view and the ranking are built by two module functions any battle can use (t
  log: [{turn, text, kind, diff?, name?, icon?}],   // play rows carry the card's name and icon
  pass_rank, unparsed: ["<card or イベント Tn or Pアイテム>: <text>"],
  timeline: [{move, turn, type, score, pred: {mean, p10, p50, p90, se, name} | null}],   // one per move so far + now
+ projection: {action, name, rollouts, turns: [{turn, p10, p25, p50, p75, p90}]} | null,   // the current move's best play:
+                                                 // score at each turn end from now on (search.projection); null until searched
  items: [{text, rules, rule_text, name, icon, uses_left: [n, …]}]}   // the stage's P items
 ```
 
@@ -547,6 +551,8 @@ No search runs for the feed: it shows the ranking the player acted on. Sources: 
                                     // log: [{turn, text, kind: "play"|"rest", name?, icon?}] (plays that landed, no diffs),
                                     // timeline: [{move, turn, type, score, pred: {mean, p10, p50, p90, se, name} | null}]
                                     //   one per landed play + the current position (whose pred is the pending decision's)
+                                    // projection: the decided play's per-turn score projection (stage.project of the
+                                    //   stats passed to decide), null after end or with stats without traces
  recommend: {ranked: [{action, name, mean, rollouts, p10?, p50?, p90?, sd?, se?}], took: s | null} | null,
                                     // the emulator's recommend; the spread fields are missing on a forced move (no rollouts)
  played: {action: inst | "skip", name, best: bool} | null,   // the decision's play; best: it was the top ranked row

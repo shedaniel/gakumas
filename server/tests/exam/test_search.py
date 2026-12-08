@@ -92,3 +92,28 @@ def test_evaluate_spread_rows_and_forced_move():
     rows = search.evaluate_spread(s, rng=random.Random(4), max_rollouts=20, workers=1)
     (r,) = rows.values()
     assert r["rollouts"] == 20 and r["p10"] <= r["mean"] + r["sd"] and r["p90"] >= s.score
+
+
+def test_traces_and_projection():
+    s, _ = game_state(turns=6)
+    stats = search.evaluate(s.copy(), rng=random.Random(3), max_rollouts=60, solver="race", workers=1)
+    a = search.best(stats)
+    assert all(len(tr) == s.max_turns - s.turn + 1 for tr in stats.traces[a])
+    assert [tr[-1] for tr in stats.traces[a]] == stats.samples[a]
+    p = search.projection(stats, a, s.turn)
+    assert p["rollouts"] == stats[a][1] and [t["turn"] for t in p["turns"]] == list(range(s.turn, s.max_turns + 1))
+    for t in p["turns"]:
+        assert t["p10"] <= t["p25"] <= t["p50"] <= t["p75"] <= t["p90"]
+    assert all(x["p50"] <= y["p50"] for x, y in zip(p["turns"], p["turns"][1:]))   # scores only grow
+    assert search.projection(search.Stats({a: (0.0, 0)}), a, 1) is None
+
+
+def test_pooled_traces_and_forced_move_projection():
+    s, _ = game_state()
+    stats = search.evaluate(s, budget=0.3, rng=random.Random(2), workers=2)
+    assert all(len(stats.traces[a]) == v[1] for a, v in stats.items())
+    s, _ = game_state()
+    s.hand = []
+    rows = search.evaluate_spread(s, rng=random.Random(4), max_rollouts=20, workers=1)
+    (a,) = rows
+    assert search.projection(rows, a, s.turn)["rollouts"] == 20

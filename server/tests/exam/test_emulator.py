@@ -238,3 +238,16 @@ def test_speculation_misses_on_a_bigger_budget_or_another_hand():
     assert r["precomputed"] is not None
     s.set_hand(["hit", "imp"])
     assert s.recommend(0.1)["precomputed"] is None
+
+
+def test_view_carries_the_projection_of_the_current_move():
+    s = stage.Session(cfg(), seed=3)
+    assert s.view()["projection"] is None
+    r = s.recommend(0.1, speculate=False)
+    p = s.view()["projection"]
+    assert p == r["projection"] and p["action"] == r["ranked"][0]["action"]
+    assert p["turns"][-1]["turn"] == s.state.max_turns
+    s.play(r["ranked"][0]["action"])
+    assert s.view()["projection"] is None   # a new move: not searched yet
+    s.undo()
+    assert s.view()["projection"] == p

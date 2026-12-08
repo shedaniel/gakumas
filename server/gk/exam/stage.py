@@ -22,7 +22,7 @@ from pathlib import Path
 from .effects import Card
 from .rulelang import (RuleError, card_db, card_to_rule, effects_of, is_compiled, item_db, load_cards, render_card,
                        rules_of, stage_rules)
-from .search import evaluate, evaluate_spread, spread
+from .search import evaluate, evaluate_spread, projection, spread
 from .speculate import MAX_CACHE, SPECULATOR, Spec, decision_key, next_decision
 from .sim import (HAND_MAX, REST, State, add_stage, apply, begin, end_turn, legal_actions, new_state, playable,
                   stamina_cost)
@@ -333,6 +333,16 @@ def rank_rows(s: State, rows: dict) -> list[dict]:
              **{k: (v if k == "rollouts" else round(v, 1)) for k, v in r.items()}} for a, r in ranked]
 
 
+def project(s: State, stats: dict, action) -> dict | None:
+    """`search.projection` of `action` (an inst, REST or "skip") from `s`, with its name: the view's
+    `projection` {action, name, rollouts, turns: [{turn, p10, p25, p50, p75, p90}]}; None without traces."""
+    a = REST if action in ("skip", REST) else action
+    p = projection(stats, a, min(s.turn, s.max_turns))
+    if p is None:
+        return None
+    return {"action": "skip" if a == REST else a, "name": "スキップ" if a == REST else s.cards[a].name, **p}
+
+
 def prediction(row: dict | None) -> dict | None:
     """A ranked row as a timeline prediction {mean, p10, p50, p90, se, name}; None without a spread."""
     return {k: row[k] for k in PRED_KEYS} if row and "p10" in row else None
@@ -388,6 +398,7 @@ class Session:
         self.id = sid or secrets.token_hex(6)
         self.history: list[tuple[State, tuple, int]] = []
         self.preds: dict[int, dict] = {}   # move (len(history) when searched) → the best action's prediction
+        self.projs: dict[int, dict] = {}   # move → the best action's per-turn score projection (`project`)
         self.specs: dict[tuple, Spec] = {}   # decision_key → its search (speculative or asked for), oldest first
         self.log: list[dict] = []
         self._log_start()
@@ -430,6 +441,7 @@ class Session:
         for s in [self.state, *(h[0] for h in self.history)]:
             restage(s, st)
         self.preds.clear()   # searched under the old multipliers
+        self.projs.clear()
         SPECULATOR.retarget(self, None)
         self.specs.clear()
 
@@ -485,6 +497,7 @@ class Session:
         del self.log[n:]
         k = len(self.history)
         self.preds = {m: p for m, p in self.preds.items() if m <= k}
+        self.projs = {m: p for m, p in self.projs.items() if m <= k}
         self._moved()
 
     def set_hand(self, names: list[str]) -> None:
@@ -563,7 +576,7 @@ class Session:
         decisions that do not depend on luck are queued for speculation."""
         s = self.state
         if s.done:
-            return {"ranked": [], "took": 0.0, "precomputed": None}
+            return {"ranked": [], "took": 0.0, "precomputed": None, "projection": None}
         budget = max(0.05, min(5.0, budget))
         t0 = time.perf_counter()
         key = decision_key(s)
@@ -583,12 +596,16 @@ class Session:
                     sp.parts.append(evaluate(s.copy(), budget, random.Random()))
             sp.searched, sp.at = budget, time.time()
             self._remember(sp)
-        out = rank_rows(s, sp.stats())
+        stats = sp.stats()
+        out = rank_rows(s, stats)
         if pred := prediction(out[0] if out else None):
             self.preds[len(self.history)] = pred
+        proj = project(s, stats, out[0]["action"]) if out else None
+        if proj:
+            self.projs[len(self.history)] = proj
         if speculate:
             self._speculate(out, budget, refine)
-        return {"ranked": out, "took": round(time.perf_counter() - t0, 3), "precomputed": pre}
+        return {"ranked": out, "took": round(time.perf_counter() - t0, 3), "precomputed": pre, "projection": proj}
 
     def autoplay(self, budget: float = 1.0, cap: float = MAX_AUTOPLAY) -> None:
         """Play the best action until the battle ends or `cap` seconds pass."""
@@ -615,7 +632,8 @@ class Session:
         return {"id": self.id, "seed": self.seed,
                 **battle_view(self.state, self.config, self.stage, self._items, self._entries, self._unparsed,
                               self._rules),
-                "log": self.log, "can_undo": bool(self.history), "timeline": self.timeline()}
+                "log": self.log, "can_undo": bool(self.history), "timeline": self.timeline(),
+                "projection": None if self.state.done else self.projs.get(len(self.history))}
 
 
 # ───────────────────────────── stage configs ─────────────────────────────

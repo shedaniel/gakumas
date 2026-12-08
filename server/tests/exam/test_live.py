@@ -9,7 +9,7 @@ from test_emulator import cfg, zukan  # noqa: F401  (zukan: the fake rule DB, au
 from gk.exam import live, search, stage
 from gk.exam.sim import REST, apply
 
-SESSION_ONLY = {"id", "seed", "log", "can_undo", "timeline"}
+SESSION_ONLY = {"id", "seed", "log", "can_undo", "timeline", "projection"}
 
 
 def feed_for(config, sent):
@@ -124,3 +124,15 @@ def test_gateway_serves_and_replays_the_feed():
             assert topics[:2] == ["hello", "layers"] and topics[2] == "exam-live"
     finally:
         gw.hub.last_exam_live = None
+
+
+def test_decide_carries_the_projection():
+    config = cfg()
+    s, _ = stage.build(config, seed=4)
+    f = feed_for(config, [])
+    stats = search.evaluate(s.copy(), 1.0, random.Random(2), max_rollouts=40, workers=1)
+    a = search.best(stats)
+    p = f.decide(s, stats, a)["view"]["projection"]
+    assert p["action"] == ("skip" if a == REST else a) and p["turns"][0]["turn"] == s.turn
+    assert p["turns"][-1]["turn"] == s.max_turns
+    assert f.end(s, result="合格")["view"]["projection"] is None
