@@ -123,6 +123,7 @@ def test_routes():
     assert {x["name"] for x in cards} >= {"hit", "big"} and cards[0]["icon"] == "/zukan/icons/card/0000.png"
     assert c.get("/api/exam/stages").json()[0]["key"] == "テスト-1"
     cfg = c.get("/api/exam/stages/テスト-1").json()
+    assert cfg["mults"] == {"vo": 4.0, "da": 3.0, "vi": 2.0} and cfg["turns"] == ["vi", "da", "vo"]  # old file
     assert c.get("/api/exam/stages/nope").status_code == 404
     v = c.post("/api/exam/sessions", json={"config": cfg, "seed": 1}).json()
     sid = v["id"]
@@ -132,8 +133,49 @@ def test_routes():
     v = c.post(f"/api/exam/sessions/{sid}/play", json={"action": v["hand"][0]["inst"]}).json()
     assert v["turn"] == 2 and v["score"] == 20
     assert c.post(f"/api/exam/sessions/{sid}/undo").json()["turn"] == 1
+    v = c.post(f"/api/exam/sessions/{sid}/stage", json={"mults": {"vi": 5}, "turns": ["vi", "?", "vo"]}).json()
+    assert v["mults"]["vi"] == 5 and [t["type"] for t in v["turns"]] == ["vi", "?", "vo"]
+    assert c.post(f"/api/exam/sessions/{sid}/stage", json={"mults": {"vi": -1}}).status_code == 400
     r = c.post(f"/api/exam/sessions/{sid}/recommend", json={"budget": 0.1}).json()
     assert r["ranked"] and "took" in r
     assert c.post(f"/api/exam/sessions/{sid}/autoplay", json={"budget": 0.05}).json()["done"]
     assert c.post("/api/exam/sessions", json={"config": {**cfg, "deck": ["nope"]}}).status_code == 400
     assert c.get("/api/exam/sessions/nope").status_code == 404
+
+
+def test_stage_turns_from_old_files():
+    """Old per-turn files: each type's multiplier is the most common of its turns, "?" turns skipped."""
+    old = {"turns": [{"type": "vi", "mult": 28.52}, {"type": "?", "mult": 16.04}, {"type": "da", "mult": 6.68},
+                     {"type": "da", "mult": 16.7}, {"type": "da", "mult": 6.68}, {"type": "vo", "mult": 12.92}]}
+    st = stage.stage_turns(old)
+    assert st == {"mults": {"vo": 12.92, "da": 6.68, "vi": 28.52}, "turns": ["vi", "?", "da", "da", "da", "vo"]}
+    assert stage.turn_mults(st)[1] == pytest.approx(16.04)            # "?": the average of the three
+    # a type no turn shows comes back from the "?" turns' average
+    st = stage.stage_turns({"turns": [{"type": "vi", "mult": 28.52}, {"type": "?", "mult": 16.04},
+                                      {"type": "vo", "mult": 12.92}]})
+    assert st["mults"]["da"] == pytest.approx(6.68)
+    new = {"mults": {"vo": 1, "da": 2, "vi": 3}, "turns": ["vo", "x", "vi"]}
+    assert stage.stage_turns(new) == {"mults": {"vo": 1, "da": 2, "vi": 3}, "turns": ["vo", "?", "vi"]}
+
+
+def test_set_stage_rescores_every_turn_of_a_type():
+    s = stage.Session(cfg(mults={"vo": 4.0, "da": 3.0, "vi": 2.0}, turns=["vi", "?", "vi"]), seed=1)
+    assert [t["mult"] for t in s.view()["turns"]] == [2.0, 3.0, 2.0]
+    s.set_hand(["hit"])
+    s.play(s.state.hand[0])                                      # 10 × 2
+    s.set_stage({"vi": 10.0}, ["vi", "da", "vi"])
+    v = s.view()
+    assert v["mults"]["vi"] == 10.0 and [t["mult"] for t in v["turns"]] == [10.0, 3.0, 10.0]
+    assert s.state.turn_types[:3] == ["vi", "da", "vi"]
+    s.undo()                                                     # the undo steps are rescored too
+    assert s.state.mults[:3] == [10.0, 3.0, 10.0]
+    s.set_hand(["hit"])
+    s.play(s.state.hand[0])
+    assert s.state.score == 100
+    with pytest.raises(ValueError):
+        s.set_stage(turns=["vi"])
+
+
+def test_plausible_rejects_a_misread_digit():
+    assert stage.plausible(6.7, 6.68) and stage.plausible(28.0, None)
+    assert not stage.plausible(16.7, 6.7)

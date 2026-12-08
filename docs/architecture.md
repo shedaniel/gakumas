@@ -231,7 +231,7 @@ Input with `"source":"action"` is shown differently:
 
 The **P図鑑** view browses the last scrape from `GET /api/zukan`. Tabs pick the kind (スキルカード, Pアイテム, Pドリンク) and show counts; the card count is base cards only. The toolbar has a search over name and effects (NFKC and case folded), then compact segmented filters, each with an All option: plan (フリー/センス/ロジック/アノマリー), rarity (N, R, SR, SSR, L for `legend`; each option has a thin rarity-coloured underline), and for cards only card type (A/M/T) and cost kind (体力 = `stamina`, 直接 = `stamina_direct`, 他 = any `resource`). A sort menu orders the grid by 図鑑順 (id), rarity (highest first), cost (lowest first, unread last) or name (Japanese collation). For cards a **強化** toggle shows the upgraded versions instead of the base ones. The plan filter uses `card.plan` when present, else a known plan type inside the OCR'd string, so `」フリー` counts as フリー and `アノマリ` as アノマリー. The grid is Finder-style icons with names and a thin rarity-coloured edge under each icon (rarity colours are the `--rarity-*` tokens in `web/src/index.css`; SSR is a two-stop gradient); arrow keys move the selection. A status bar under it shows the item count, the scrape time and a Reload button. The detail panel on the right shows the game's own panel image, the name, the effects as a list, then a key/value list: rarity, and for cards card type (アクティブ/メンタル/トラブル), plan, cost (`体力 4`, `体力(直接) 3`, `やる気 2`; OCR junk before the resource word is dropped), parameter (`12 ×2` when it repeats), 元気, tags, 強化, カスタマイズ, unlock PLv (`card.unlock_plv`, else `unlock`) and ID. Items and drinks show rarity, type, unlock and ID. Rows whose field is missing are left out, so an older catalogue without `card`/`rarity` still loads and shows what it has (the zod schema in `web/src/lib/proto.ts` makes every new field optional and maps unknown enum values to null). Cards also get a link to their base or 強化 twin (same name with or without the trailing `+`). The detail panel is resizable and collapsible like Live's panels (`gk.layout.zukan.main`). Below 1024 px it stacks under the grid (`gk.layout.zukan.main.narrow`). The kind, 強化, filters and sort are kept in `gk.zukan.*` (`kind`, `upgraded`, `type`, `rarity`, `cardType`, `cost`, `sort`). Before the first scrape the view shows an empty "No scrape yet" state. Image URLs carry `?v=<updated>` so a rescrape is not served from cache.
 
-The **Emulator** view plays stage battles against the Exam emulator routes (see below), no game needed. Three panels: Setup on the left (a saved stage from `/api/exam/stages`, or a hand-built one: turn count, each turn's type Vo/Da/Vi/? and multiplier, 体力, pass rank, events as `turn: text` lines, P items one per line, and a deck built from a search over `/api/exam/cards` with a warning on cards whose `parsed` is false; a seed, then Start), the battle in the middle, and log, events ahead and the deck/discard/removed/held piles on the right. The battle shows the turn track (Vo pink, Da blue, Vi orange, `?` grey: the `--vo`/`--da`/`--vi` tokens; the current turn ringed, event turns flagged with the text in a tooltip), score, 体力 bar, 元気, plays left, nonzero statuses as chips, and the hand as cards with cost and the preview's score gain and other changes (unplayable cards dimmed). Clicking a card plays it; SKIP, Undo (off when `can_undo` is false) and Set hand… (pick the real game's draw) sit under the hand. Best play runs `recommend` with a 0.5/1/2/4 s budget, ranks the actions with their mean final score and rollouts (click a row to play it), crowns the top card in the hand and shows it as Predicted next to the pass rank; Autoplay plays to the end. Keys: 1–9 play the nth card, S skips, Z undoes. The session id, stage draft, seed and budget are kept in `gk.exam.*`, so a reload resumes the session (forgotten if the gateway no longer has it). If `/api/exam/*` is missing (404 or the SPA's HTML), `web/src/lib/exam.ts` falls back to a toy in-browser sim with the same shapes and the header shows a Mock badge.
+The **Emulator** view plays stage battles against the Exam emulator routes (see below), no game needed. Three panels: Setup on the left (a saved stage from `/api/exam/stages`, or a hand-built one: turn count, the three type multipliers Vo/Da/Vi, each turn's type Vo/Da/Vi/?, 体力, pass rank, events as `turn: text` lines, P items one per line, and a deck built from a search over `/api/exam/cards` with a warning on cards whose `parsed` is false; a seed, then Start), the battle in the middle, and log, events ahead and the deck/discard/removed/held piles on the right. The battle shows the turn track (Vo pink, Da blue, Vi orange, `?` grey: the `--vo`/`--da`/`--vi` tokens; the current turn ringed, event turns flagged with the text in a tooltip; clicking a chip sets that turn's type, and Vo/Da/Vi multiplier fields under the track change the running session through the `stage` route (sent on Enter or blur), and the Setup draft follows when its turn count matches), score, 体力 bar, 元気, plays left, nonzero statuses as chips, and the hand as cards with cost and the preview's score gain and other changes (unplayable cards dimmed). Clicking a card plays it; SKIP, Undo (off when `can_undo` is false) and Set hand… (pick the real game's draw) sit under the hand. Best play runs `recommend` with a 0.5/1/2/4 s budget, ranks the actions with their mean final score and rollouts (click a row to play it), crowns the top card in the hand and shows it as Predicted next to the pass rank; Autoplay plays to the end. Keys: 1–9 play the nth card, S skips, Z undoes. The session id, stage draft, seed and budget are kept in `gk.exam.*`, so a reload resumes the session (forgotten if the gateway no longer has it). If `/api/exam/*` is missing (404 or the SPA's HTML), `web/src/lib/exam.ts` falls back to a toy in-browser sim with the same shapes and the header shows a Mock badge.
 
 ## Exam engine
 
@@ -402,7 +402,8 @@ Still guesses:
 
 ```json
 {"idol": "氷渡香名江", "stage": 3, "saved": 1765170000, "stamina": 36, "pass_rank": 3, "from_turn": 1,
- "turns": [{"type": "vi", "mult": 27.0}, …],          // one per turn; type vo/da/vi/"?"; 2700% → 27.0
+ "mults": {"vo": 12.92, "da": 6.68, "vi": 28.52},      // one per turn type for the whole battle; 1292% → 12.92
+ "turns": ["vi", "?", "vo", …],                         // each turn's type; "?" = not read: the average of the three
  "events": {"3": "集中が2以上の場合、…"},               // absolute turn → event text
  "items": ["P item text", …], "extra_draw": 0,
  "deck": ["card name", …],                             // P図鑑 names, "+" for 強化
@@ -413,7 +414,7 @@ Still guesses:
            "custom": {"card name": <card DB entry>}, "partial": ["イベント T3: <text with unknown parts>", …]}}
 ```
 
-`deck` and `turns` are required; `stamina` defaults to 30. `Session` / `build(config, seed)` need a compiled config (a `ConfigError` otherwise; `POST /api/exam/sessions` compiles one first). Each card comes from the rule DB by name (a `custom` one from `rules.custom`), then `new_state(start=False)`, `add_stage(events, items, turn types, extra_draw, now=0)`, `begin`. The emulator always starts at turn 1, even when the config was read mid-battle (`from_turn` > 1). A name not in the rule DB is a 400.
+`deck` and `turns` are required; `stamina` defaults to 30. The game uses one multiplier per turn type for a whole battle, so a stage stores three and each turn only its type (`stage.stage_turns(config)` → `{mults, turns}`, `turn_mults` → each turn's). Older files hold `turns: [{type, mult}]`; they still load: each type's multiplier is the most common value among its turns (a misread turn does not count), `?` turns are skipped, and a type with no turn is solved from the `?` turns' average (else the average of the known ones). `Session` / `build(config, seed)` need a compiled config (a `ConfigError` otherwise; `POST /api/exam/sessions` compiles one first). Each card comes from the rule DB by name (a `custom` one from `rules.custom`), then `new_state(start=False)`, `add_stage(events, items, turn types, extra_draw, now=0)`, `begin`. The emulator always starts at turn 1, even when the config was read mid-battle (`from_turn` > 1). A name not in the rule DB is a 400.
 
 `Session` holds the state, its rng, the config, an undo stack (state copy + rng state + log length per action) and a log. A play runs `end_turn` by itself once the turn is over, so a session sits at a turn with plays left or is `done`.
 
@@ -421,11 +422,12 @@ Still guesses:
 |---|---|---|
 | `GET /api/exam/cards` | | `[{name, plan, type (active/mental/trouble), rarity, upgraded, cost, cost_kind (stamina/stamina_direct/resource), icon, effects: [source lines], parsed, status (ok/partial/override), rules: [JSON rules], use_if: [JSON conditions], rule_text}]`, one per rule DB name |
 | `GET /api/exam/stages` | | `[{key, idol, stage, turns, deck_size, saved}]` from `data/road/stages/*.json` (`key` is the file stem) |
-| `GET /api/exam/stages/{key}` | | that config |
+| `GET /api/exam/stages/{key}` | | that config, always in the `{mults, turns: [type]}` form (an old file is converted) |
 | `POST /api/exam/sessions` | `{config, seed?}` | view; a config without up-to-date `rules` is compiled first (`ensure_compiled`) |
 | `GET /api/exam/sessions/{id}` | | view |
 | `POST /api/exam/sessions/{id}/play` | `{action: <inst> \| "skip"}` | view; 400 `{error}` when the card is not in hand or not playable |
 | `POST /api/exam/sessions/{id}/undo` | | view; 400 when there is nothing to undo |
+| `POST /api/exam/sessions/{id}/stage` | `{mults?: {vo?, da?, vi?}, turns?: [type × turn count]}` | view: the type multipliers and/or turn types change in place (`Session.set_stage`), so every turn of a type rescores; the undo steps are rescored too. 400 on a non-positive multiplier, an unknown type or a wrong-length list |
 | `POST /api/exam/sessions/{id}/hand` | `{names: [...]}` | view: the hand becomes exactly these cards, taken from the hand, then the deck, then the discard; the cards dropped go back into the deck, which is reshuffled. Undoable |
 | `POST /api/exam/sessions/{id}/recommend` | `{budget: s ≤ 5}` | `{ranked: [{action, name, mean, rollouts}], took}`: `search.evaluate` on a copy, in a thread, best mean final score first; `action` is an inst or `"skip"` |
 | `POST /api/exam/sessions/{id}/autoplay` | `{budget}` | view after playing the best action (that much search each) to the end, capped at 120 s in all. Each play is its own undo step |
@@ -436,7 +438,7 @@ Unknown session: 404. Operations on one session run one at a time (an `asyncio.L
 
 ```
 {id, seed, turn, max_turns, done, score, stamina, max_stamina, genki, plays_left, can_undo,
- turns: [{type, mult}], current_type,
+ mults: {vo, da, vi}, turns: [{type, mult}], current_type,   // turns: derived, type "?" when unknown
  statuses: {impression, motivation, focus, good, perfect, fullpower, enthusiasm, stance, stance_level,
             cost_cut, debuff_immune, <turn buffs: half_cost, double_cost, bad, anxiety, no_genki, …: turns left>,
             <% buffs: score_down, score_boost, boost_*, gain_*, impression_extra, …: summed %>},   // nonzero only
@@ -461,8 +463,9 @@ and plays to the end:
    battle's numbers (`customised`). The Pアイテム tab gives the item texts (names not in the catalogue
    are taken by shape).
 2. **Schedule**: the dial's popup: the current turn, the pass rank, the Vo/Da/Vi multipliers, each later
-   turn's parameter, and the events by absolute turn. A turn whose parameter was not read counts as the
-   average multiplier.
+   turn's parameter, and the events by absolute turn. The stage is saved as the three type multipliers
+   and each turn's type; a turn whose parameter was not read is `?` (the average multiplier), and a type
+   the schedule missed takes the HUD's % on a turn of that type.
 3. **Mirror**: the stage config is compiled (`compile_stage`: events, items and customised cards as rules) and
    saved; `sim.new_state(start=False)` with the rule DB's cards (customised ones from the compiled config) and
    the multipliers, `sim.add_stage(compiled events, compiled items, turn types, extra_draw=1 when 応援 is
@@ -472,7 +475,10 @@ and plays to the end:
    column), SKIP, and the hand labels (a box with two names run together is split by known names). On a new
    turn, the mirror runs `end_turn` (its random draws are put back) and takes the status list. The hand is
    synced by name from the deck (or the discard after a reshuffle), `search.evaluate` ranks the plays,
-   and the card is tapped twice at its label's x (y 740) or SKIP is. A 決定 confirm is accepted.
+   and the card is tapped twice at its label's x (y 740) or SKIP is. A 決定 confirm is accepted. The HUD's
+   type fills in a `?` turn, and its % replaces that type's multiplier only when within ±20% of the known one
+   (`stage.plausible`: OCR turns 670% into 1670%; the game never changes it mid-battle); either change is
+   put into the mirror (`stage.restage`) and saved to the stage file.
 5. **End**: the ranking (≥3 「…Pt」 rows), 不合格, or CLEAR; the result is the ranking, then 次へ to CLEAR.
 
 Popups close with the round × found by its shape (`find_round_x`: a white disc with dark diagonals).

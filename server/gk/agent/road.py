@@ -725,6 +725,7 @@ async def wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty:
 async def play_battle(r: Run, budget: float = 2.0) -> str:
     from gk.exam.compiler import compile_stage
     from gk.exam.rulelang import stage_rules
+    from gk.exam.stage import plausible, restage, stage_turns, turn_mults
 
     lib = load_cards()
     catalogue = sorted(lib)
@@ -755,25 +756,26 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
     if not hud["turns_left"]:  # the dial missed: the schedule's last 「Nターン後」 says how many are left
         hud["turns_left"] = max(sched["later"], default=0) + 1
     total = now + hud["turns_left"] - 1
-    pct = sched["pct"]
-    mean = sum(pct.values()) / len(pct) / 100 if pct else 1.0
-    mults = [mean] * total  # a turn the schedule did not read counts as an average one
-    types = ["?"] * total
+    pct = sched["pct"]  # one multiplier per turn type for the whole battle, in %
+    known = {k: v / 100 for k, v in pct.items()}  # the ones read (stage_turns fills the rest)
+    types = ["?"] * total  # a turn the schedule did not read: "?", which counts as an average one
     cur_type = next((TYPES[n] for n in TYPES if hud["mult"] and pct.get(TYPES[n]) == hud["mult"]), None) or hud["type"] or "?"
     types[now - 1] = cur_type
-    mults[now - 1] = pct[cur_type] / 100 if cur_type in pct else (hud["mult"] or 100) / 100
+    if cur_type in TYPES.values() and hud["mult"] and cur_type not in known:
+        known[cur_type] = hud["mult"] / 100
     for k, typ in sched["later"].items():
-        if now + k <= total and typ in pct:
-            mults[now + k - 1] = pct[typ] / 100
+        if now + k <= total and typ in TYPES.values():
             types[now + k - 1] = typ
+    st = stage_turns({"mults": known, "turns": types})
+    mults = turn_mults(st)
     events = {now + k: t for k, t in sched["events"].items() if now + k <= total}
     await r.step(f"stage: turn {now}/{total}, pass at rank {sched['pass_rank']}, "
-                 f"turns {' '.join(f'{t}{m:.1f}' for t, m in zip(types, mults))}; "
+                 f"mults {' '.join(f'{k} {v:g}' for k, v in st['mults'].items())}, turns {' '.join(types)}; "
                  f"events {json.dumps(events, ensure_ascii=False)}")
     config = compile_stage({  # the text as read plus its compiled rules, which the mirror runs from
         "idol": r.args.get("idol"), "stage": getattr(r, "road_stage", None), "saved": time.time(),
         "stamina": hud["hp"], "pass_rank": sched["pass_rank"], "from_turn": now,
-        "turns": [{"type": t, "mult": round(x, 4)} for t, x in zip(types, mults)],
+        "mults": st["mults"], "turns": types,
         "events": {str(k): v for k, v in events.items()}, "items": list(items.values()),
         "extra_draw": None,  # filled below once the status list says whether 応援 is on
         "deck": deck,  # customised cards: their effect lines with the battle's numbers
@@ -817,10 +819,18 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         if not hud["turns_left"]:  # the re-read after a turn change can miss the dial too
             hud["turns_left"] = turn_seen
         m.s.turn = total - hud["turns_left"] + 1
-        if hud["type"] in pct:  # the HUD knows this turn for sure; the schedule may have missed it
-            m.s.mults[m.s.turn - 1] = pct[hud["type"]] / 100
-            if getattr(m.s, "turn_types", None) and len(m.s.turn_types) >= m.s.turn:
-                m.s.turn_types[m.s.turn - 1] = hud["type"]
+        if hud["type"] in TYPES.values() and m.s.turn <= len(st["turns"]):  # the HUD knows this turn's type
+            new = {"mults": dict(st["mults"]), "turns": list(st["turns"])}  # for sure; the schedule may not
+            new["turns"][m.s.turn - 1] = hud["type"]
+            read = hud["mult"] / 100 if hud["mult"] else None
+            if read and plausible(read, known.get(hud["type"])):  # not a misread (670% as 1670%)
+                new["mults"][hud["type"]] = known[hud["type"]] = read
+            elif read:
+                await r.step(f"HUD {hud['type']} ×{read:g} far from ×{known[hud['type']]:g}: kept", "warn")
+            if new != st:
+                st = new
+                restage(m.s, st)
+                save_stage(r, {"mults": st["mults"], "turns": st["turns"]})
         hand = hud["hand"]
         inst = m.sync_hand([n for n, _ in hand])
         m.s.turn_over, m.s.done = False, False  # the game is asking for a play

@@ -446,7 +446,12 @@ async def exam_stage(request: Request):
     f = (d / (request.path_params["key"] + ".json")).resolve()
     if f.parent != d or not f.is_file():
         return PlainTextResponse("not found", status_code=404)
-    return FileResponse(f, media_type="application/json", headers={"Cache-Control": "no-cache"})
+    try:
+        c = json.loads(f.read_text())
+        c.update(exam.stage_turns(c))  # an old per-turn file comes back as {mults, turns: [type]}
+    except (OSError, ValueError) as e:
+        return _bad(f"bad stage file: {e}")
+    return JSONResponse(c, headers={"Cache-Control": "no-cache"})
 
 
 async def exam_new(request: Request):
@@ -486,7 +491,7 @@ def _budget(b: dict, default: float = 1.0) -> float:
 
 
 async def exam_op(request: Request):
-    """play / undo / hand / recommend / autoplay on one session; one at a time per session."""
+    """play / undo / hand / stage / recommend / autoplay on one session; one at a time per session."""
     got = _session(request)
     if got is None:
         return _bad("no such session", 404)
@@ -504,6 +509,11 @@ async def exam_op(request: Request):
                 if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
                     return _bad("names: a list of card names")
                 s.set_hand(names)
+            elif op == "stage":
+                mults, turns = b.get("mults"), b.get("turns")
+                if mults is not None and not isinstance(mults, dict):
+                    return _bad("mults: {vo, da, vi}")
+                s.set_stage(mults, turns)
             elif op == "recommend":
                 return JSONResponse(await asyncio.to_thread(s.recommend, _budget(b)))
             elif op == "autoplay":

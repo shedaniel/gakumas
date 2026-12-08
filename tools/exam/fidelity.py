@@ -33,7 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "server"))
 from gk.exam import sim  # noqa: E402
 from gk.exam.compiler import compile_stage  # noqa: E402
 from gk.exam.rulelang import stage_rules  # noqa: E402
-from gk.exam.stage import TYPES, _cards  # noqa: E402
+from gk.exam.stage import TYPES, _cards, stage_turns, turn_mults  # noqa: E402
 
 # status list name → (engine attribute or buff key, which number to compare); only the statuses the road
 # agent reads (road.STATUS_NAMES), so a status missing from the list really is 0
@@ -101,9 +101,10 @@ class Mirror:
     def __init__(self, config: dict, first_turn: int):
         deck, lib = _cards(config)
         self.rng = random.Random(0)
-        mults = [float(t["mult"]) for t in config["turns"]]
-        types = [t.get("type") if t.get("type") in TYPES else "" for t in config["turns"]]
-        self.known = {t["type"]: float(t["mult"]) for t in config["turns"] if t.get("type") in TYPES}
+        st = stage_turns(config)  # {mults: per type, turns: [type]}; old per-turn files too
+        mults = turn_mults(st)
+        types = [t if t in TYPES else "" for t in st["turns"]]
+        self.known = dict(st["mults"])
         self.s = s = sim.new_state(deck, mults, int(config.get("stamina") or 30), self.rng, lib=lib, start=False)
         s.deck, s.hand = list(range(len(deck))), []
         s.turn = first_turn

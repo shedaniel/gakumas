@@ -16,6 +16,7 @@ import json
 import random
 import secrets
 import time
+from collections import Counter
 from pathlib import Path
 
 from .effects import Card
@@ -137,15 +138,83 @@ def _cards(config: dict) -> tuple[list[Card], dict[str, Card]]:
     return deck, lib
 
 
-def _turns(config: dict) -> tuple[list[float], list[str]]:
+def _num(x) -> float | None:
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return None
+    return v if v > 0 else None
+
+
+def stage_turns(config: dict) -> dict:
+    """{mults: {vo, da, vi}, turns: [type, …]} of a stage config. A stage has one multiplier per turn
+    type for the whole battle; each turn is a type, "?" when the schedule did not read it.
+
+    Old configs (`turns: [{type, mult}]`) still load: each type's multiplier is the most common value
+    among its turns ("?" turns are skipped), so one misread turn does not count. A type with no turn
+    left is solved from a "?" turn (which was written as the average of the three), else the average
+    of the known ones."""
     turns = config.get("turns")
     if not isinstance(turns, list) or not turns:
-        raise ConfigError("turns: a non-empty list of {type, mult}")
-    try:
-        mults = [float(t["mult"]) for t in turns]
-    except (KeyError, TypeError, ValueError):
-        raise ConfigError("turns: each needs a numeric mult") from None
-    return mults, [t.get("type") if t.get("type") in TYPES else "" for t in turns]
+        raise ConfigError("turns: a non-empty list of turn types")
+    types, seen = [], {k: [] for k in TYPES}
+    unknown = []
+    for t in turns:
+        typ = t.get("type") if isinstance(t, dict) else t
+        typ = typ if typ in TYPES else "?"
+        types.append(typ)
+        if isinstance(t, dict) and (m := _num(t.get("mult"))) is not None:
+            (seen[typ] if typ in TYPES else unknown).append(round(m, 4))
+    given = config.get("mults") if isinstance(config.get("mults"), dict) else {}
+    mults: dict[str, float | None] = {}
+    for k in TYPES:
+        m = _num(given.get(k))
+        if m is None and seen[k]:
+            m = Counter(seen[k]).most_common(1)[0][0]
+        mults[k] = m
+    missing = [k for k in TYPES if mults[k] is None]
+    if len(missing) == 1 and unknown:
+        rest = 3 * Counter(unknown).most_common(1)[0][0] - sum(mults[k] for k in TYPES if k not in missing)
+        if rest > 0:
+            mults[missing[0]] = round(rest, 4)
+    known = [v for v in mults.values() if v is not None]
+    for k in TYPES:
+        if mults[k] is None:
+            mults[k] = round(sum(known) / len(known), 4) if known else 1.0
+    return {"mults": mults, "turns": types}
+
+
+def turn_mults(st: dict) -> list[float]:
+    """Each turn's multiplier from `stage_turns`: its type's, the average of the three for a "?" turn."""
+    m = st["mults"]
+    mean = sum(m.values()) / 3
+    return [m[t] if t in TYPES else mean for t in st["turns"]]
+
+
+def plausible(read: float, known: float | None, tol: float = 0.2) -> bool:
+    """A multiplier read off the HUD is believable next to the one already known for its type (or when
+    none is): OCR adds or drops digits (670% read as 1670%), the game never changes it mid-battle."""
+    return known is None or abs(read / known - 1) <= tol
+
+
+def restage(s: State, st: dict) -> None:
+    """Put `stage_turns` multipliers and types into a running state. Turns an event added past the
+    schedule keep the last turn's."""
+    mults, types = turn_mults(st), [t if t in TYPES else "" for t in st["turns"]]
+    n = min(len(mults), len(s.mults))
+    s.mults[:n] = mults[:n]
+    for i in range(n, len(s.mults)):
+        s.mults[i] = s.mults[n - 1]
+    if s.turn_types:
+        k = min(len(types), len(s.turn_types))
+        s.turn_types[:k] = types[:k]
+        for i in range(k, len(s.turn_types)):
+            s.turn_types[i] = s.turn_types[k - 1]
+
+
+def _turns(config: dict) -> tuple[list[float], list[str]]:
+    st = stage_turns(config)
+    return turn_mults(st), [t if t in TYPES else "" for t in st["turns"]]
 
 
 def build(config: dict, seed: int | None = None) -> tuple[State, random.Random]:
@@ -249,6 +318,7 @@ class Session:
     def __init__(self, config: dict, seed: int | None = None, sid: str | None = None):
         self.seed = seed if seed is not None else secrets.randbelow(2 ** 31)
         self.config = config
+        self.stage = stage_turns(config)
         self.state, self.rng = build(config, self.seed)
         self.id = sid or secrets.token_hex(6)
         self.history: list[tuple[State, tuple, int]] = []
@@ -273,6 +343,25 @@ class Session:
             self._note(f"イベント: {ev}", "event")
 
     # ── actions ──
+
+    def set_stage(self, mults: dict | None = None, turns: list | None = None) -> None:
+        """Change the type multipliers ({vo, da, vi}, any subset) and/or each turn's type ("?" for
+        unknown) in place: the current state and every undo step are rescored from here on."""
+        st = {"mults": dict(self.stage["mults"]), "turns": list(self.stage["turns"])}
+        for k, v in (mults or {}).items():
+            if k not in TYPES or _num(v) is None:
+                raise ValueError(f"mults.{k}: a positive number for vo, da or vi")
+            st["mults"][k] = round(float(v), 4)
+        if turns is not None:
+            if not isinstance(turns, list) or len(turns) != len(st["turns"]):
+                raise ValueError(f"turns: a list of {len(st['turns'])} types")
+            if any(t not in (*TYPES, "?") for t in turns):
+                raise ValueError('turns: each vo, da, vi or "?"')
+            st["turns"] = list(turns)
+        self.stage = st
+        self.config = {**self.config, "mults": st["mults"], "turns": st["turns"]}
+        for s in [self.state, *(h[0] for h in self.history)]:
+            restage(s, st)
 
     def _push(self) -> None:
         self.history.append((self.state.copy(), self.rng.getstate(), len(self.log)))
@@ -393,7 +482,8 @@ class Session:
             "id": self.id, "seed": self.seed, "turn": min(s.turn, s.max_turns), "max_turns": s.max_turns,
             "done": s.done, "score": s.score, "stamina": s.stamina, "max_stamina": s.max_stamina,
             "genki": s.genki, "plays_left": s.plays_left,
-            "turns": [{"type": s.turn_types[i] if i < len(s.turn_types) else "", "mult": m}
+            "mults": self.stage["mults"],
+            "turns": [{"type": (s.turn_types[i] if i < len(s.turn_types) else "") or "?", "mult": m}
                       for i, m in enumerate(s.mults)],
             "current_type": cur, "statuses": statuses(s), "hand": hand,
             "deck": names(s.deck), "discard": names(s.discard), "removed": names(s.removed), "held": names(s.held),
