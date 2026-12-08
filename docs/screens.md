@@ -65,8 +65,8 @@ A free practice mode: no stamina or items. Contest tab → アイドルへの道
      as 「Nターン後」 with its parameter and any 応援/トラブル event and its condition (「好印象が60以上の
      場合、好印象2倍」, 「スコアが6900未満の場合、不調4ターン」). Scrolls; closes with the round ×.
      Every later turn has a row, in order. OCR often drops the lone 「1」 of 「1ターン後」 (which once left
-     turn 2's type unknown, saved as `?`), so `sequence_heads` numbers a header with a lost or misread digit
-     from its neighbours.
+     turn 2's type unknown, saved as `?`) or reads a 2 as 1, so `sequence_heads` numbers each page's headers
+     as row index + the offset most read numbers agree on.
      A row whose header OCR misses lets the row above run on and take its event; the same event at k and
      k+1 is kept at k+1 only (stage 19: 不調 at 「15ターン後」 also read under 14).
    - **Status list** (`buffs`): every status by name with its value — 好印象 shows its stacks as

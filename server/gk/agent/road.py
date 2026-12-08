@@ -341,20 +341,20 @@ async def read_statuses(r: Run) -> dict[str, dict] | None:
 
 
 def sequence_heads(heads: list[tuple[float, int | None]]) -> list[tuple[float, int]]:
-    """The 「kターン後」 headers of one schedule page, top to bottom, with k filled in where OCR lost or
-    misread it. Every later turn has a row, so the rows count up by one; a lone 「1」 is often dropped."""
-    ks = [k for _, k in heads]
-    for _ in range(2):  # a gap two rows wide fills from both ends
-        for i, k in enumerate(ks):
-            prev = ks[i - 1] if i > 0 else None
-            nxt = ks[i + 1] if i + 1 < len(ks) else None
-            if prev is not None and nxt is not None and nxt - prev == 2:
-                ks[i] = prev + 1  # both neighbours agree, even over a misread digit
-            elif k is None and prev is not None:
-                ks[i] = prev + 1
-            elif k is None and nxt is not None and nxt > 1:
-                ks[i] = nxt - 1
-    return [(y, k) for (y, _), k in zip(heads, ks) if k is not None]
+    """The 「kターン後」 headers of one schedule page, top to bottom, with k fixed where OCR lost or misread it.
+    Every later turn has a row, so a page's rows count up by one: each k is the row's index plus the offset most
+    of the read numbers agree on (a lone 「1」 is often dropped, and a 2 can read as 1)."""
+    from collections import Counter
+
+    offsets = Counter(k - i for i, (_, k) in enumerate(heads) if k is not None)
+    if not offsets:
+        return []
+    top = offsets.most_common()
+    if len(top) > 1 and top[0][1] == top[1][1]:  # a tie: keep the reads, fill gaps from the first offset
+        off = next(k - i for i, (_, k) in enumerate(heads) if k is not None)
+    else:
+        off = top[0][0]
+    return [(y, i + off) for i, (y, _) in enumerate(heads) if i + off >= 1]
 
 
 def parse_schedule(pages: list[list[dict]]) -> dict:
@@ -1148,6 +1148,13 @@ def map_stages(v: View) -> dict[int, El]:
     return out
 
 
+def selected_stage(v: View) -> int | None:
+    """The stage whose 挑戦する shows on the map (its number sits just above the button)."""
+    b = v.find("挑戦する", ("button",))
+    near = [k for k, e in map_stages(v).items() if b and 0 < b.centre[1] - e.centre[1] < 0.3]
+    return near[0] if len(near) == 1 else None
+
+
 async def select_stage(r: Run, n: int) -> View:
     """On the map, tap stage `n`'s node (scrolling to it) so its 挑戦する shows; the selected node reads STAGE n."""
     from gk.agent.actions import Failed
@@ -1160,9 +1167,7 @@ async def select_stage(r: Run, n: int) -> View:
             await r.tap(nodes[n], f"stage {n} on the map", (x, y + 0.02))
             await asyncio.sleep(1.2)
             v = await r.scene()
-            big = [k for k, e in map_stages(v).items() if (b := v.find("挑戦する", ("button",)))
-                   and 0 < b.centre[1] - e.centre[1] < 0.3]
-            if n in big:
+            if selected_stage(v) == n:
                 return v
             continue
         if not nodes:
@@ -1199,10 +1204,13 @@ async def road_clear(r: Run) -> str:
     tries: dict[int, int] = {}
     stage = None
     pick = int(r.args["stage"]) if r.args.get("stage") else None  # a cleared stage to play again first
+    current = None
     for _ in range(200):
         v = await open_idol(r, idol)
         if on_map(v):
             await asyncio.sleep(1.0)  # the map scrolls to the current stage first; a tap during it is lost
+            if pick and current is None:  # where the map opened: the stage to go back to afterwards
+                current = selected_stage(v) or 0
             if pick:
                 v = await select_stage(r, pick)
                 await r.tap(v.find("挑戦する", ("button",)), f"stage {pick}")
@@ -1250,7 +1258,7 @@ async def road_clear(r: Run) -> str:
         v = await r.scene(timeout=20)
         if rank is not None and rank <= want:
             done.append(f"{stage}: {rank}位 in {tries[stage]}")
-            pick = None  # then on from the current stage
+            pick = current if pick and current and current != pick else None  # back to where the map was
             if stage and stage >= upto:
                 if b := v.find("一覧に戻る", ("button",)):
                     await r.tap(b, "back to the map")

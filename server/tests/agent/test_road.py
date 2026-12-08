@@ -113,3 +113,8 @@ def test_which_landed_follows_the_card_the_tap_played():
     meant = s.copy()
     sim.apply(meant, 1, random.Random(0))
     assert road.which_landed(s, 1, {"score": meant.score, "hp": meant.stamina, "genki": None}, None, 0) == 1
+
+
+def test_sequence_heads_fixes_a_misread_first_header():
+    assert [k for _, k in road.sequence_heads([(100, 1), (200, 3), (300, 4)])] == [2, 3, 4]
+    assert [k for _, k in road.sequence_heads([(100, None), (200, None), (300, 3)])] == [1, 2, 3]
