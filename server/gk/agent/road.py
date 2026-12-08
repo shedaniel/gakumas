@@ -43,13 +43,15 @@ log = logging.getLogger("gk.road")
 W, H = 540, 960
 # Regions of the battle HUD (x, y, w, h) in 540x960 frame pixels.
 HUD = {
-    "turn": (18, 42, 50, 50),
     "mult": (84, 38, 90, 52),
-    "hp": (425, 155, 55, 35),
-    "genki": (500, 128, 40, 32),
     "score": (160, 96, 380, 30),
     "hand": (0, 818, 540, 36),
     "skip": (468, 586, 60, 26),
+}
+# Lone digits get lost on a busy canvas: these go in a read of their own, enlarged (the dial inverted).
+DIGITS = {
+    "turn": (18, 42, 50, 50, 3, 1),
+    "hp": (425, 155, 55, 35, 2),
 }
 CARD_Y = 740  # where a hand card is tapped
 SKIP_AT = (498, 586)
@@ -62,17 +64,30 @@ NUM = re.compile(r"\d+")
 
 # ───────────────────────────── OCR on regions ─────────────────────────────
 
-async def ocr_regions(r: Run, frame: np.ndarray, regions: dict[str, tuple[int, int, int, int]]) -> dict[str, list[dict]]:
+async def ocr_regions(r: Run, frame: np.ndarray, regions: dict[str, tuple[int, ...]]) -> dict[str, list[dict]]:
     """OCR several regions of `frame` in one read: each is pasted on a white canvas in its own row, so text
-    from neighbouring regions never merges. Elements come back per region, boxes in frame pixels."""
+    from neighbouring regions never merges. A fifth number in a region enlarges it by that factor (a lone
+    digit is often missed at its own size). Elements come back per region, boxes in frame pixels."""
     gap = 24
-    height = sum(h for _, _, _, h in regions.values()) + gap * (len(regions) + 1)
-    canvas = np.full((max(height, H), W, 3), 255, np.uint8)
+    crops = {}
+    for name, reg in regions.items():
+        x, y0, w, h = reg[:4]
+        k = reg[4] if len(reg) > 4 else 1
+        c = frame[y0:y0 + h, x:x + w]
+        if len(reg) > 5 and reg[5]:  # white digits on colour: make them black on white
+            g = cv2.cvtColor(c, cv2.COLOR_BGR2GRAY)
+            c = cv2.cvtColor(np.where(g > 200, 0, 255).astype(np.uint8), cv2.COLOR_GRAY2BGR)
+        crops[name] = (cv2.resize(c, (w * k, h * k), interpolation=cv2.INTER_CUBIC) if k != 1 else c, x, y0, k)
+    height = sum(c.shape[0] for c, *_ in crops.values()) + gap * (len(crops) + 1)
+    width = max(W, max(c.shape[1] + 10 for c, *_ in crops.values()))
+    canvas = np.full((max(height, H), width, 3), 255, np.uint8)
     placed, y = {}, gap
-    for name, (x, y0, w, h) in regions.items():
-        canvas[y:y + h, x:x + w] = frame[y0:y0 + h, x:x + w]
-        placed[name] = (x, y, w, h, y0)
-        y += h + gap
+    for name, (c, x, y0, k) in crops.items():
+        ch_, cw_ = c.shape[:2]
+        px = x if k == 1 else 10
+        canvas[y:y + ch_, px:px + cw_] = c
+        placed[name] = (px, y, cw_, ch_, x, y0, k)
+        y += ch_ + gap
     scene = await asyncio.to_thread(r.service.reader, canvas)
     ch, cw = canvas.shape[:2]
     out: dict[str, list[dict]] = {k: [] for k in regions}
@@ -81,9 +96,9 @@ async def ocr_regions(r: Run, frame: np.ndarray, regions: dict[str, tuple[int, i
             continue
         bx, by, bw, bh = e["box"][0] * cw, e["box"][1] * ch, e["box"][2] * cw, e["box"][3] * ch
         cy = by + bh / 2
-        for name, (x, py, w, h, y0) in placed.items():
+        for name, (px, py, w, h, x, y0, k) in placed.items():
             if py <= cy <= py + h:
-                out[name].append({"text": e["text"], "box": (bx, by - py + y0, bw, bh)})
+                out[name].append({"text": e["text"], "box": ((bx - px) / k + x, (by - py) / k + y0, bw / k, bh / k)})
                 break
     for v in out.values():
         v.sort(key=lambda e: e["box"][0])
@@ -132,13 +147,19 @@ def split_names(text: str, names: list[str]) -> list[str]:
     return out
 
 
+CATALOGUE: list[str] = []  # every card name, for a hand card the deck read missed
+
+
 def read_hand(els: list[dict], names: list[str]) -> list[tuple[str, float]]:
     """The hand from the label row's OCR: (name, x centre) left to right. A box with two names is split
-    in proportion to their lengths."""
+    in proportion to their lengths. A label matching no deck card is looked up in the whole catalogue."""
     hand = []
     for e in els:
         x, _, w, _ = e["box"]
         parts = split_names(e["text"], names)
+        if not parts and CATALOGUE:
+            n, _ = best_name(e["text"], CATALOGUE, 0.75)
+            parts = [n] if n else []
         if not parts:
             continue
         total = sum(len(p) for p in parts)
@@ -163,12 +184,41 @@ def our_column(frame: np.ndarray) -> tuple[int, int] | None:
     return None
 
 
+def shield_box(frame: np.ndarray) -> tuple[int, int, int, int] | None:
+    """The 元気 shield (cyan, at the stamina bar's right end; where depends on the bar's length)."""
+    x0, y0 = 460, 122
+    hsv = cv2.cvtColor(frame[y0:168, x0:540], cv2.COLOR_BGR2HSV)
+    m = ((hsv[:, :, 0] >= 80) & (hsv[:, :, 0] <= 100) & (hsv[:, :, 1] > 80) & (hsv[:, :, 2] > 170)).astype(np.uint8)
+    n, _, st, _ = cv2.connectedComponentsWithStats(m)
+    shields = [st[i] for i in range(1, n) if 16 <= st[i][2] <= 40 and 14 <= st[i][3] <= 40]
+    if not shields:
+        return None
+    x, y, w, h, _ = max(shields, key=lambda b: b[4])
+    return int(x0 + x - 2), int(y0 + y - 2), int(w + 4), int(h + 4)
+
+
+def type_by_colour(frame: np.ndarray) -> str | None:
+    """This turn's parameter from the colour of its multiplier: Vo pink, Da blue, Vi orange."""
+    x, y, w, h = 84, 62, 86, 26
+    hsv = cv2.cvtColor(frame[y:y + h, x:x + w], cv2.COLOR_BGR2HSV)
+    m = (hsv[:, :, 1] > 120) & (hsv[:, :, 2] > 150)
+    if m.sum() < 30:
+        return None
+    hue = np.median(hsv[:, :, 0][m])
+    return "vi" if 8 <= hue <= 30 else "da" if 90 <= hue <= 125 else "vo" if hue >= 140 or hue < 8 else None
+
+
 async def read_hud(r: Run, names: list[str]) -> dict:
     f = await r.frame()
     regions = dict(HUD)
     if col := our_column(f):
         regions["score"] = (col[0] + 3, 94, col[1] - col[0] - 6, 32)
-    got = await ocr_regions(r, f, regions)
+    digit_regions = dict(DIGITS)
+    if sb := shield_box(f):
+        digit_regions["genki"] = (*sb, 3)
+    got, digits = await asyncio.gather(ocr_regions(r, f, regions), ocr_regions(r, f, digit_regions))
+    digits.setdefault("genki", [])
+    got.update(digits)
     scores = [(e["box"][3], int(m.group())) for e in got["score"] for m in [re.search(r"\d+", norm(e["text"]))] if m]
     mtext = "".join(norm(e["text"]) for e in got["mult"])
     mult = re.search(r"(\d{2,5})\s*%", mtext)
@@ -177,7 +227,7 @@ async def read_hud(r: Run, names: list[str]) -> dict:
     return {
         "turns_left": number(got["turn"]),
         "mult": int(mult.group(1)) if mult else None,
-        "type": mtype,
+        "type": type_by_colour(f) or mtype,
         "hp": number(got["hp"]),
         "genki": number(got["genki"]),
         "score": number(got["score"]) if our_column(f) else None,
@@ -345,7 +395,7 @@ def loose_name(t: str) -> bool:
     return len(bare) >= 3 and "、" not in t and not re.search(r"\d", bare) and not t.endswith(("に", "の", "が"))
 
 
-def page_entries(els: list[dict], names: list[str], loose: bool = False) -> list[tuple]:
+def page_entries(els: list[dict], names: list[str], loose: bool = False, bottom: int = 705) -> list[tuple]:
     """One page of a 所持スキルカード / 所持Pアイテム list, in reading order: ("pile", name, count) for a
     section header, ("entry", name, text, complete) for an entry (its text joined; complete when the next
     entry or header follows on the same page, so none of it is cut off below)."""
@@ -354,7 +404,7 @@ def page_entries(els: list[dict], names: list[str], loose: bool = False) -> list
     for e in rows:
         t = norm(e["text"])
         x, y = e["box"][0], e["box"][1]
-        if y > 705:  # the list ends above the view toggle and the tabs
+        if y > bottom:  # the list ends above the view toggle and the tabs
             continue
         if m := re.match(r"\+?(手札|山札|捨札|除外)\((\d+)\)", t.replace("（", "(").replace("）", ")")):
             out.append(["pile", m.group(1), int(m.group(2))])
@@ -409,7 +459,7 @@ def parse_piles(pages: list[list[dict]], names: list[str]) -> dict:
 
 
 def parse_items(pages: list[list[dict]], names: list[str]) -> dict[str, str]:
-    return {o[1]: clean(o[2]) for o in join_pages([page_entries(p, names, loose=True) for p in pages])
+    return {o[1]: clean(o[2]) for o in join_pages([page_entries(p, names, loose=True, bottom=640) for p in pages])
             if o[0] == "entry"}
 
 
@@ -462,9 +512,12 @@ async def read_piles(r: Run, names: list[str], item_names: list[str]) -> dict:
         piles["items"] = parse_items(await read_popup_texts(r, 2, (270, 400), notches=8), item_names)
     else:
         piles["items"] = {}
-    v = await r.scene(lambda v: bool(v.find("閉じる", ("button",))), "閉じる", timeout=10)
-    await r.tap(v.find("閉じる", ("button",)), "close 所持スキルカード")
-    await asyncio.sleep(0.6)
+    for _ in range(5):  # closing can be swallowed while a tab is still animating: check it went
+        v = await r.scene(timeout=10)
+        if not (b := v.find("閉じる", ("button",))):
+            break
+        await r.tap(b, "close 所持スキルカード")
+        await asyncio.sleep(0.8)
     return piles
 
 
@@ -490,11 +543,17 @@ class Mirror:
         out = []
         for n in names:
             pool = next((p for p in (s.deck, s.discard, s.removed, s.held)
-                         if any(self.names[i] == n for i in p)), None)
+                         if any(s.cards[i].name == n for i in p)), None)
             if pool is None:
-                log.warning("hand card %s not in the mirror", n)
+                card = s.lib.get(n)
+                if card is None:
+                    log.warning("hand card %s not in the mirror or the catalogue", n)
+                    continue
+                out.append(sim._new_card(s, card))  # a card the deck read missed, or one the battle made
+                if out[-1] in s.hand:
+                    s.hand.remove(out[-1])
                 continue
-            i = next(i for i in pool if self.names[i] == n)
+            i = next(i for i in pool if s.cards[i].name == n)
             pool.remove(i)
             out.append(i)
         s.hand = out
@@ -552,13 +611,20 @@ def battle_over(v: View) -> bool:
     return bool(ranking or v.find("不合格") or v.find("一覧に戻る") or v.find("再挑戦") or v.find("CLEAR"))
 
 
+async def empty_hand(r: Run) -> bool:
+    got = await ocr_regions(r, await r.frame(), {"note": (0, 730, 540, 40)})
+    return any("0枚" in norm(e["text"]) for e in got["note"])
+
+
 async def wait_ready(r: Run, names: list[str], timeout: float = 30) -> dict | None:
     """The HUD once the battle waits for a play (SKIP showing, hand read); None when the battle is over."""
     end = time.time() + timeout
-    last = None
+    last, hud = None, None
     while time.time() < end:
         hud = await read_hud(r, names)
-        if hud["skip"] and hud["hand"] and hud["turns_left"]:
+        if hud["skip"] and not hud["hand"] and await empty_hand(r):
+            return hud  # another play allowed but no cards: the only move is SKIP
+        if hud["skip"] and hud["hand"]:
             sig = (hud["turns_left"], tuple(n for n, _ in hud["hand"]), hud["hp"])
             if sig == last:  # the same twice in a row: settled
                 return hud
@@ -573,6 +639,9 @@ async def wait_ready(r: Run, names: list[str], timeout: float = 30) -> dict | No
         await asyncio.sleep(0.6)
     from gk.agent.actions import Failed
 
+    f = await r.frame()
+    cv2.imwrite(str(r.service.cfg.logs / "road-wait.png"), f)
+    log.warning("wait_ready gave up; last hud %s", {k: v for k, v in (hud or {}).items() if k != "frame"})
     raise Failed("the battle did not come back to a play in time")
 
 
@@ -581,6 +650,7 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
 
     lib = load_cards()
     catalogue = sorted(lib)
+    CATALOGUE[:] = catalogue
     zukan = json.loads((r.service.cfg.data / "zukan" / "zukan.json").read_text())
     item_names = sorted({e["name"] for e in zukan["kinds"]["item"]})
     hud = await wait_ready(r, catalogue)
@@ -600,10 +670,12 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         await r.step("customised: " + "; ".join(custom))
     items = piles.get("items", {})
     await r.step("P items: " + "; ".join(f"{k}: {v}" for k, v in items.items()))
-    names = sorted(set(deck))
+    names = sorted(set(deck) | {"眠気"})  # cards a battle can add
     hud = await wait_ready(r, names)
-    sched = await read_schedule(r, hud["turns_left"])
+    sched = await read_schedule(r, hud["turns_left"] or 18)
     now = sched["current"] or 1
+    if not hud["turns_left"]:  # the dial missed: the schedule's last 「Nターン後」 says how many are left
+        hud["turns_left"] = max(sched["later"], default=0) + 1
     total = now + hud["turns_left"] - 1
     pct = sched["pct"]
     mean = sum(pct.values()) / len(pct) / 100 if pct else 1.0
@@ -631,6 +703,8 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         hud = await wait_ready(r, names, timeout=60)
         if hud is None:
             break
+        if not hud["turns_left"] or hud["turns_left"] > turn_seen:  # a missed (or misread) dial: keep the last
+            hud["turns_left"] = turn_seen
         if hud["turns_left"] < turn_seen:
             for _ in range(turn_seen - hud["turns_left"]):
                 m.end_turn()
@@ -654,7 +728,7 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         stats = await asyncio.to_thread(search.evaluate, m.s, budget)
         a = max(stats, key=lambda x: (stats[x][0], stats[x][1]))
         ranked = sorted(stats.items(), key=lambda kv: -kv[1][0])
-        desc = ", ".join(f"{'SKIP' if x == sim.REST else m.names[x]}={v:.0f}" for x, (v, _) in ranked[:4])
+        desc = ", ".join(f"{'SKIP' if x == sim.REST else m.s.cards[x].name}={v:.0f}" for x, (v, _) in ranked[:4])
         await r.step(f"T{m.s.turn} hp {hud['hp']} 元気 {hud['genki']} 好印象 {m.s.impression} "
                      f"やる気 {m.s.motivation} score {hud['score']}: {desc}")
         if a == sim.REST:
@@ -675,6 +749,7 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
             if re.search(r"\d[\d,]*\s*[Pp]t|\d(st|nd|rd|th)|位|合格", norm(e.text))]
     await r.step("ranking: " + " / ".join(rows)[:300])
     passed = not v.find("不合格")
+    r.road_rank = our_rank(v) if passed else None
     for _ in range(4):  # 次へ → CLEAR (stars) → 一覧に戻る back to the idol's map
         if v.find("一覧に戻る") or v.find("CLEAR"):
             break
@@ -689,11 +764,214 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
     return f"{'CLEAR' if passed and v.find('CLEAR') else '合格' if passed else '不合格'}: " + " / ".join(rows)[:200]
 
 
+PT = re.compile(r"(\d{1,3}(?:,\d{3})+|\d+)\s*[Pp]t")
+
+
+def our_rank(v: View) -> int | None:
+    """Our place on the final ranking: our row has the ログ button; 1 + the scores above ours."""
+    log_btn = v.find("ログ")
+    pts = [(e.centre[1], int(m.group(1).replace(",", ""))) for e in v.elements
+           for m in [PT.search(norm(e.text))] if m]
+    if not log_btn or not pts:
+        return None
+    y = log_btn.centre[1]
+    ours = min(pts, key=lambda p: abs(p[0] - y))
+    if abs(ours[0] - y) > 0.04:
+        return None
+    return 1 + sum(1 for _, p in pts if p > ours[1])
+
+
 async def road_play(r: Run) -> str:
     """Play the アイドルへの道 battle on screen to its end."""
     return await play_battle(r, float(r.args.get("think", "2")))
 
 
+# ───────────────────────────── stages, one after another ─────────────────────────────
+
+MEMORY_TILES = [(103, 555), (271, 555), (439, 555), (103, 655), (271, 655), (439, 655)]  # the picker, by power
+
+
+def on_map(v: View) -> bool:
+    return bool(v.find("挑戦する", ("button",)) and v.find("ステージ別ランキング"))
+
+
+def on_setup(v: View) -> bool:
+    return bool(v.find("挑戦する", ("button",)) and v.find("審査基準") and (v.find("リセット") or v.find("おまかせ")))
+
+
+def on_picker(v: View) -> bool:
+    return bool(v.find("メイン決定", ("button",)) or v.find("サブ決定", ("button",)))
+
+
+def in_battle(v: View) -> bool:
+    text = "".join(norm(e.text) for e in v.elements)
+    return bool(v.find("SKIP") and ("残りター" in text or re.search(r"\d(st|nd|rd|th)", text)))
+
+
+async def setup_stage(r: Run) -> int | None:
+    """The stage number on the setup screen (STAGE N, top left; the big digits read only from a crop)."""
+    got = await ocr_regions(r, await r.frame(), {"stage": (10, 26, 120, 40)})
+    m = re.search(r"(\d+)", "".join(norm(e["text"]) for e in got["stage"]))
+    return int(m.group(1)) if m else None
+
+
+async def open_idol(r: Run, idol: str) -> View:
+    """Home → コンテスト tab → アイドルへの道 → the idol's map."""
+    from gk.agent.actions import Failed
+
+    v = await r.scene()
+    for _ in range(4):  # a battle or stage screen read badly once must not send us home mid-battle
+        if on_map(v) or on_setup(v) or in_battle(v):
+            return v
+        if b := v.find("閉じる", ("button",)):  # a viewer or popup over the battle (所持スキルカード, …)
+            await r.tap(b, "close the overlay")
+        elif find_round_x(await r.frame()):
+            await close_popup(r)
+        await asyncio.sleep(1.5)
+        r.tapped_at = time.time() - 1
+        v = await r.scene()
+    if not v.find("IDOLROAD") and not v.find("合計"):
+        v = await r.home()
+        tab = next((e for e in v.elements if norm(e.text) == norm("コンテスト") and e.centre[1] > 0.85), None)
+        if not tab:
+            raise Failed("no コンテスト tab on home")
+        await r.tap(tab, "open the コンテスト tab")
+        v = await r.scene(lambda v: bool(v.find("への道")), "アイドルへの道 on the コンテスト tab")
+        await r.tap(v.find("への道"), "open アイドルへの道")
+        v = await r.scene(lambda v: bool(v.find("合計")) or bool(v.find("SKIP")), "the アイドルへの道 top", timeout=30)
+    key = norm(idol)
+    for _ in range(8):
+        if name := next((e for e in v.elements if key in norm(e.text) or (len(norm(e.text)) >= 3 and norm(e.text) in key)), None):
+            x, y = name.centre
+            await r.tap(name, f"open {idol}'s road", (x, y - 0.08))
+            return await r.scene(lambda v: on_map(v) or on_setup(v), f"{idol}'s map", timeout=20)
+        await r.wheel(270, 600, 6)
+        await asyncio.sleep(0.6)
+        v = await r.scene()
+    raise Failed(f"no {idol} on the アイドルへの道 list")
+
+
+async def form_deck(r: Run, offset: int = 0) -> None:
+    """Fill the stage's memories from the picker (sorted by ステージ総合力): the strongest as Main, the next
+    as Subs, from `offset` on (a retry tries other memories)."""
+    from gk.agent.actions import Failed
+
+    v = await r.scene(on_setup, "the stage setup")
+    if not (v.find("メインメモリーのおすすめ効果") or v.find("編成")):
+        if b := v.find("リセット", ("button",)):
+            await r.tap(b, "clear the memories")
+            v = await r.scene(timeout=10)
+            if d := v.find("決定", ("button",)) or v.find("OK", ("button",)):
+                await r.tap(d, "confirm the reset")
+    await r.poke(270, 655)  # 編成, in the middle of the empty slots
+    v = await r.scene(on_picker, "the memory picker", timeout=15)
+    used = 0
+    for _ in range(6):
+        b = v.find("メイン決定", ("button",)) or v.find("サブ決定", ("button",))
+        if not b:
+            return
+        x, y = MEMORY_TILES[(offset + used) % len(MEMORY_TILES)]
+        await r.poke(x, y)
+        used += 1
+        await asyncio.sleep(0.8)
+        await r.tap(b, f"{norm(b.text)} with memory {offset + used}")
+        v = await r.scene(lambda v: on_picker(v) or on_setup(v), "the picker or the setup", timeout=15)
+        if on_setup(v):
+            return
+    raise Failed("the memory picker did not close")
+
+
+async def road_clear(r: Run) -> str:
+    """Clear an idol's stages in order up to `upto`, each at `rank` or better: play, retry while short of it
+    (changing the memories after two misses), then on to the next stage."""
+    from gk.agent.actions import Failed
+
+    idol, upto, want = r.args["idol"], int(r.args["upto"]), int(r.args["rank"])
+    budget = float(r.args.get("think", "2"))
+    done: list[str] = []
+    tries: dict[int, int] = {}
+    stage = None
+    for _ in range(200):
+        v = await open_idol(r, idol)
+        if on_map(v):
+            await r.tap(v.find("挑戦する", ("button",)), "the current stage")
+            v = await r.scene(lambda v: on_setup(v) or in_battle(v) or bool(v.find("SKIP")), "the stage setup", timeout=20)
+        if on_setup(v):
+            stage = await setup_stage(r) or stage
+            if stage and stage > upto:
+                break
+            n = tries.get(stage, 0)
+            if v.find("メインメモリーのおすすめ効果") or (n and n % 2 == 0):
+                await form_deck(r, offset=(n // 2) * 2 % 6)
+                v = await r.scene(on_setup, "the setup with memories")
+            await r.step(f"stage {stage}: try {n + 1}")
+            await r.tap(v.find("挑戦する", ("button",)), f"start stage {stage}")
+            v = await r.scene(lambda v: in_battle(v) or bool(v.find("SKIP")), "the battle", timeout=40)
+        if not in_battle(v) and v.find("SKIP"):  # a story first
+            await r.tap(v.find("SKIP"), "skip the story")
+            v = await r.scene(timeout=15)
+            if b := v.find("決定", ("button",)):
+                await r.tap(b, "confirm skipping")
+            continue
+        if not in_battle(v):
+            raise Failed(f"expected a battle, saw {v.name}")
+        r.road_rank = None
+        try:
+            result = await play_battle(r, budget)
+        except Failed as e:  # a misread battle: start over on whatever is on screen
+            errors = getattr(r, "road_errors", 0) + 1
+            r.road_errors = errors
+            await r.step(f"stage {stage}: {e}; resuming ({errors})", "warn")
+            if errors > 6:
+                raise
+            continue
+        rank = getattr(r, "road_rank", None)
+        tries[stage] = tries.get(stage, 0) + 1
+        await r.step(f"stage {stage} try {tries[stage]}: rank {rank or '-'} ({result[:60]})")
+        v = await r.scene(timeout=20)
+        if rank is not None and rank <= want:
+            done.append(f"{stage}: {rank}位 in {tries[stage]}")
+            if stage and stage >= upto:
+                if b := v.find("一覧に戻る", ("button",)):
+                    await r.tap(b, "back to the map")
+                break
+            b = v.find("一覧に戻る", ("button",))
+            if b:
+                await r.tap(b, "back to the map")
+            await r.scene(lambda v: on_map(v) or bool(v.dialog) or bool(v.find("閉じる")), "the map", timeout=30)
+            for _ in range(5):  # rewards and notices pop up on the map
+                v = await r.scene(timeout=10)
+                if on_map(v):
+                    break
+                if not await r.close_dialog(v):
+                    await r.poke(270, 870)
+                    await asyncio.sleep(1)
+        else:
+            if tries[stage] >= 8:
+                raise Failed(f"stage {stage}: rank {rank} after {tries[stage]} tries")
+            b = v.find("再挑戦", ("button",))
+            if not b:
+                for _ in range(3):
+                    if b := v.find("次へ", ("button",)):
+                        await r.tap(b, "next")
+                    v = await r.scene(timeout=15)
+                    if b := v.find("再挑戦", ("button",)):
+                        break
+            # Always 再挑戦: a pass below `want` has opened the next stage, so the map would move on.
+            if not b:
+                raise Failed(f"stage {stage}: no 再挑戦 after rank {rank}")
+            await r.tap(b, f"retry stage {stage}")
+            v = await r.scene(lambda v: in_battle(v) or on_setup(v), "the retry", timeout=40)
+            if on_setup(v):
+                continue
+    return "; ".join(done) or "nothing cleared"
+
+
 def procedures(make, param):
     return [make("road-play", "Play アイドルへの道 battle", road_play,
-                 (param("think", "Seconds of search per play", "2", ("0.5", "1", "2", "4")),))]
+                 (param("think", "Seconds of search per play", "2", ("0.5", "1", "2", "4")),)),
+            make("road-clear", "Clear アイドルへの道 stages", road_clear,
+                 (param("idol", "Idol (as on the list)", "氷渡香名江"),
+                  param("upto", "Last stage", "10"),
+                  param("rank", "Required rank", "1", ("1", "2", "3")),
+                  param("think", "Seconds of search per play", "2", ("1", "2", "4"))))]
