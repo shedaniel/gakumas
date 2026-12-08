@@ -851,23 +851,83 @@ async def landed(r: Run, names: list[str], sig: tuple) -> bool:
     return False
 
 
-def choice_tile(m) -> int:
-    """Which tile of the 選択 popup to pick: the card the mirror's engine copied (copy_hand_bottom puts it at
-    the deck's bottom, s.deck[0], when the play is applied, before the popup shows). The tiles are the hand
-    left after the play, in the hand's order, which is the mirror's hand order. 0 when unknown."""
-    s = m.s if m else None
-    if not s or not s.deck or not s.hand:
+def choice_label(key) -> str:
+    """An option key (sim.option_key) for the log: the card's name, or なし for none."""
+    return "なし" if key is None else key[0]
+
+
+def choice_tile(pre: sim.State | None, action: int | None, key) -> int | None:
+    """Which tile of the 選択 popup is option `key` (sim.option_key) of playing `action` from `pre`: the
+    tiles are the hand left after the play, in the hand's order (the mirror's hand order is the HUD's).
+    None for "choose none"; 0 when the card is not there (or nothing is known)."""
+    if key is None:
+        return None
+    if pre is None:
         return 0
-    name = s.cards[s.deck[0]].name
-    return next((k for k, i in enumerate(s.hand) if s.cards[i].name == name), 0)
+    tiles = [i for i in pre.hand if i != action]
+    return next((k for k, i in enumerate(tiles) if sim.option_key(pre, i) == key), 0)
+
+
+async def decide_choice(r: Run, m: "Mirror", a: int, stats: dict, budget: float, goal: float | None,
+                        objective: str) -> tuple:
+    """Before the mirror plays `a`: if the play meets a choice point with more than one answer (e.g. the P
+    item 「アクティブスキルカード使用時、手札を1枚まで選択し、山札の一番下に複製」), race every answer from the
+    pre-play state with `budget` seconds each (search.evaluate_choices) and log 「copy: X (values …)」. The
+    keys to force on the mirror (the play search's own best answer when there is nothing to race)."""
+    forced = getattr(stats, "choices", {}).get(a, ())
+    r.road_choice_rows = []
+    if a == sim.REST:
+        return forced
+    pre = m.s.copy()
+    rows = await asyncio.to_thread(lambda: search.evaluate_choices(pre, a, budget, target=goal, objective=objective))
+    if not rows:
+        return forced
+    r.road_choice_rows = [f for f, *_ in rows]  # best first: pick_choice's fallback when none cannot be answered
+    pts = sim.choice_points(pre, a, rows[0][0])
+    what = {"copy_hand_bottom": "copy", "hold_pick": "hold", "hold_hand": "hold"}.get(pts[0][0] if pts else "", "choice")
+    vals = ", ".join(f"{'/'.join(choice_label(k) for k in f) or '-'}={v:.0f}" for f, _, _, v in rows[:6])
+    await r.step(f"{what}: {'/'.join(choice_label(k) for k in rows[0][0])} ({vals})")
+    return rows[0][0]
 
 
 async def pick_choice(r: Run, v: View) -> None:
     """A card-choice popup (選択: 「手札を1枚まで選択し、山札の一番下に複製」): the choices are the small card
     tiles in a row under the popup's message (x 105, 215, 325… at y ~342; the big dimmed cards below are the
-    battle's hand and ignore taps). Picks the card the engine copied (`choice_tile`), so the game and the
-    mirror agree, then 決定."""
-    k = choice_tile(getattr(r, "road_mirror", None))
+    battle's hand and ignore taps). Answers it as the mirror did when it played the card (`r.road_choices`,
+    the choice points the play met, searched by `decide_choice`), so the game and the mirror agree: the
+    card's tile then 決定, or キャンセル for none. Without a pending choice (a resume) it takes the first tile."""
+    pending = getattr(r, "road_choices", None) or []
+    pre, action = getattr(r, "road_pre", (None, None))
+    kind, key = (pending.pop(0)[0::2] if pending else ("", 0))
+    if kind and kind != "copy_hand_bottom":
+        # TODO(live): the 保留 pickers' layout is unseen; hold_hand is assumed to show the hand like the copy
+        # popup, hold_pick (山札か捨札) an unknown order, so the mirror may hold another card than the game
+        await r.step(f"choice {kind}: popup layout not confirmed live; tapping as for the copy popup", "warn")
+    k = choice_tile(pre, action, key) if kind and kind != "hold_pick" else 0
+    if k is None:
+        # TODO(live): unconfirmed which button answers none. 決定 does nothing with no card picked, so キャンセル
+        # is taken for none (the use is spent when the page opens either way). If the popup stays, take the
+        # search's best card instead and redo the mirror's play with it.
+        if b := v.find("キャンセル", ("button",)) or v.find("キャンセル"):
+            await r.tap(b, "choose none (キャンセル)")
+        await asyncio.sleep(1.0)
+        v = await r.scene()
+        if not v.find("選択されていません"):
+            if not v.find("SKIP") and (b := v.find("はい", ("button",)) or v.find("OK", ("button",))):
+                await r.tap(b, "confirm choosing none")  # TODO(live): unseen whether none asks to confirm
+            return
+        alt = next((f for f in getattr(r, "road_choice_rows", []) if f and f[0] is not None), None)
+        await r.step("キャンセル left the choice popup up: taking the best card instead", "warn")
+        m = getattr(r, "road_mirror", None)
+        if alt is None or m is None or pre is None:
+            k = 0
+        else:
+            k = choice_tile(pre, action, alt[0])
+            m.s = pre.copy()
+            m.s.forced, m.s.chosen = alt, ()
+            sim.apply(m.s, action, m.rng)
+            m.s.forced = ()
+            r.road_choices, r.road_taken = list(m.s.chosen[1:]), tuple(m.s.chosen)
     await r.poke(105 + 110 * k, 342)
     await asyncio.sleep(0.8)
     v = await r.scene()
@@ -926,7 +986,9 @@ async def follow_landed(r: Run, m: Mirror, check: tuple, hud: dict, st: dict[str
     if got == meant:
         return None
     m.s = pre
+    m.s.forced = tuple(key for _, _, key in getattr(r, "road_taken", ()))  # what the popup was answered with
     sim.apply(m.s, got, m.rng)
+    m.s.forced = ()
     out = {"meant": pre.cards[meant].name, "played": pre.cards[got].name}
     await r.step(f"the tap played {out['played']}, not {out['meant']}: the mirror follows", "warn")
     return out
@@ -1094,7 +1156,8 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
     feed = LiveFeed("road", config, stg, idol=r.args.get("idol"), stage_no=getattr(r, "road_stage", None),
                     send=r.service.send)  # the console's live assist (docs/architecture.md, Exam live feed)
     r.road_feed = feed
-    r.road_mirror = m  # pick_choice reads which card the engine copied
+    r.road_mirror = m  # pick_choice reads the choices the mirror made (and may redo its play)
+    r.road_choices, r.road_pre = [], (None, None)
     try:  # which idol is mid-battle, for a later run that finds the 再開 dialog (cut_idol)
         (r.service.cfg.data / "road" / "current.json").write_text(json.dumps({"idol": r.args.get("idol"), "t": time.time()}))
     except OSError:
@@ -1230,15 +1293,22 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
             a = sim.REST
         misses = 0
         before = trace_state(m.s)
+        forced = await decide_choice(r, m, a, stats, budget, goal, objective)
         check = (m.s.copy(), a)
+        m.s.forced, m.s.chosen = forced, ()
         sim.apply(m.s, a, m.rng)
+        m.s.forced = ()
+        r.road_pre = (check[0].copy(), a)  # pick_choice answers the popup from these (the hand at the popup)
+        r.road_choices = list(m.s.chosen)  # the popups this play opens, answered in order by pick_choice
+        r.road_taken = tuple(m.s.chosen)
         await feed.emit(feed.played, m.s, a, check[0])  # the view follows the play at once
         trace(r, {"t": time.time(), "turn": m.s.turn, "turns_left": hud["turns_left"], "type": hud["type"],
                   "mult": hud["mult"], "hud": {k: hud[k] for k in ("hp", "genki", "score", "rivals")},
                   "statuses": st if fresh_status else None, "hand": [n for n, _ in hand],
                   "play": "SKIP" if a == sim.REST else m.s.cards[a].name,
                   "ranked": [[("SKIP" if x == sim.REST else m.s.cards[x].name), round(v)] for x, (v, _) in ranked[:5]],
-                  "sim_before": before, "sim_after": trace_state(m.s), **({"misplay": misplay} if misplay else {})})
+                  "sim_before": before, "sim_after": trace_state(m.s), **({"misplay": misplay} if misplay else {}),
+                  **({"choices": [[k, choice_label(got)] for k, _, got in r.road_taken]} if r.road_taken else {})})
         misplay = None
         fresh_status = False
         played = a != sim.REST

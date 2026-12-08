@@ -80,7 +80,9 @@ def run(rows: list[dict], config: dict, skips: dict[tuple[int, str], str], sync_
                             ranked=[(name(x), round(v[0])) for x, v in ranked[:4]]))
         before = s.score
         ok = act == sim.REST or sim.playable(s, act)
+        s.forced = tuple(None if c == "なし" else c for _, c in row.get("choices") or ())  # the popup's answers
         sim.apply(s, act, m.rng)
+        s.forced = ()
         out.append(dict(turn=row["turn"], at="play", card=p, ok=ok, gain=s.score - before, engine=s.score,
                         hud_next=nxt["hud"].get("score") if nxt else None))
         if nxt is not None and nxt["turn"] == row["turn"]:

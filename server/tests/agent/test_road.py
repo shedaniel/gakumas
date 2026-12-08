@@ -258,14 +258,20 @@ def test_status_check_due():
     assert status_check_due(s, hud, 6, set(), 4, {"meant": "a"}) == "misplay"
 
 
-def test_choice_tile_follows_engine_copy():
-    from types import SimpleNamespace as NS
-
+def test_choice_tile_maps_an_option_to_the_popup_tile():
     from gk.agent.road import choice_tile
+    from gk.exam import sim
+    from tests.exam.test_sim import mk, state
 
-    s = NS(cards=[NS(name="a"), NS(name="b"), NS(name="b")], hand=[0, 1], deck=[2])  # the engine copied b
-    assert choice_tile(NS(s=s)) == 1
-    assert choice_tile(None) == 0
+    a, b = mk("a", ["パラメータ+1"]), mk("b", ["パラメータ+2"])
+    s, _ = state((a, b, a, b))
+    s.hand = [1, 0, 3]   # the hud's order; playing 0 leaves tiles [1, 3]
+    assert choice_tile(s, 0, sim.option_key(s, 3)) == 0   # the first b (inst 1) has the same key
+    s.mods[3] = (5, 0, 0, 0)
+    assert choice_tile(s, 0, sim.option_key(s, 3)) == 1
+    assert choice_tile(s, 0, None) is None   # none: キャンセル
+    assert choice_tile(s, 0, ("missing", (0, 0, 0, 0))) == 0
+    assert choice_tile(None, None, ("b", (0, 0, 0, 0))) == 0   # nothing known (a resume): the first tile
 
 
 def test_customised_rejects_glued_digits():
