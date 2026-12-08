@@ -413,8 +413,9 @@ def parse_schedule(pages: list[list[dict]]) -> dict:
             # a row at a page's foot is cut off; the next page shows it whole, so keep the longest reading
             if _legible(text) >= max(4, _legible(out["events"].get(k, "")) + 1):
                 out["events"][k] = text
-    for k in sorted(out["events"]):  # the same event at k and k+1: the row above took it (its header unseen)
-        if out["events"].get(k + 1) == out["events"][k]:
+    for k in sorted(out["events"]):  # the same event at k and k+1 (or a cut-off copy of it): the row above took
+        nxt = out["events"].get(k + 1)  # it while its own header went unseen
+        if nxt and (nxt == out["events"][k] or (len(out["events"][k]) >= 6 and nxt.startswith(out["events"][k]))):
             del out["events"][k]
     return out
 
@@ -969,6 +970,8 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         await r.step(f"target {target:,} (the rival at rank {r.args.get('rank') or 1} over {len(seen)} results)")
     config = compile_stage(await master_check(r, config))
     save_stage(r, config)
+    for what in (config.get("rules") or {}).get("partial") or []:  # 未対応: the engine skips it, so plans ignore it
+        await r.step(f"未対応 (the engine can't run it): {what}", "warn")
     ev_rules, item_rules, cards = stage_rules(config)
     m = Mirror(deck, mults, hud["hp"] or 30, lib, cards)
     m.s.turn = now

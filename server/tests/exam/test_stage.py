@@ -370,3 +370,13 @@ def test_icon_glyphs_dropped():
     from gk.exam.compiler import compile_text
     assert compile_text("ターン内にスキルカードを2回使用するごとに、🙌低下状態無効2回")[2] == "ok"
     assert compile_text("スコアが30000以上の場合、スコア上昇↑量増加300%(4ターン)")[2] == "ok"
+
+
+def test_icon_read_as_hi():
+    from gk.exam.compiler import compile_text
+    assert compile_text("集中が20以上の場合、日パラメータ上昇量増加200%")[2] == "ok"
+
+
+def test_swapped_focus_factor():
+    from gk.exam.effects import normalise
+    assert normalise("パラメータ1.5(集中効果を34倍適用)") == "パラメータ+34(集中効果を1.5倍適用)"

@@ -179,3 +179,10 @@ def test_result_scores_finds_our_row():
     assert ours == 12000 and len(others) == 5
     ours, others = road.result_scores(View(els[:5], 0))  # our row under the buttons
     assert ours is None and others[0] == 64495
+
+
+def test_parse_schedule_drops_a_cut_off_copy_above():
+    page = [el("9ターン後", 48, 200), el("ボーカル", 190, 200), el("集中が27以上の場合、4ターン後、次に", 200, 248, 260),
+            el("10ターン後", 48, 356), el("ビジュアル", 190, 356),
+            el("集中が27以上の場合、4ターン後、次に使用するアクティブスキルカードの効果をもう1回発動", 200, 404, 260)]
+    assert list(road.parse_schedule([page])["events"]) == [10]
