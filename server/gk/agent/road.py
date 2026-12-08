@@ -735,6 +735,7 @@ async def wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty:
 
 async def play_battle(r: Run, budget: float = 2.0) -> str:
     from gk.exam.compiler import compile_stage
+    from gk.exam.live import LiveFeed
     from gk.exam.rulelang import stage_rules
     from gk.exam.stage import plausible, restage, stage_turns, turn_mults
 
@@ -800,6 +801,10 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
     sim.add_stage(m.s, ev_rules, item_rules, types, extra_draw=1 if st and "応援" in st else 0, now=now)
     save_stage(r, {"extra_draw": 1 if st and "応援" in st else 0})
     m.sync_status(st, hud["hp"], hud["genki"])
+    feed = LiveFeed("road", config, stg, idol=r.args.get("idol"), stage_no=getattr(r, "road_stage", None),
+                    send=r.service.send)  # the console's live assist (docs/architecture.md, Exam live feed)
+    r.road_feed = feed
+    await feed.emit(feed.start, m.s)
     turn_seen = hud["turns_left"]
     fresh = True
     played = False  # a card already played this turn: only then can the hand really be empty
@@ -841,14 +846,18 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
                 await r.step(f"HUD {hud['type']} ×{read:g} far from ×{known[hud['type']]:g}: kept", "warn")
             if new != stg:
                 stg = new
+                feed.stage = stg
                 restage(m.s, stg)
                 save_stage(r, {"mults": stg["mults"], "turns": stg["turns"]})
         hand = hud["hand"]
         inst = m.sync_hand([n for n, _ in hand])
         m.s.turn_over, m.s.done = False, False  # the game is asking for a play
         m.s.plays_left = max(1, m.s.plays_left)
+        t0 = time.perf_counter()
         stats = await asyncio.to_thread(search.evaluate, m.s, budget)
+        took = time.perf_counter() - t0
         a = max(stats, key=lambda x: (stats[x][0], stats[x][1]))
+        await feed.emit(feed.decide, m.s, stats, a, took)
         ranked = sorted(stats.items(), key=lambda kv: -kv[1][0])
         desc = ", ".join(f"{'SKIP' if x == sim.REST else m.s.cards[x].name}={v:.0f}" for x, (v, _) in ranked[:4])
         await r.step(f"T{m.s.turn} hp {hud['hp']} 元気 {hud['genki']} 好印象 {m.s.impression} "
@@ -885,6 +894,7 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
             a = sim.REST
         misses = 0
         before = trace_state(m.s)
+        await feed.emit(feed.played, m.s, a)
         sim.apply(m.s, a, m.rng)
         trace(r, {"t": time.time(), "turn": m.s.turn, "turns_left": hud["turns_left"], "type": hud["type"],
                   "mult": hud["mult"], "hud": {k: hud[k] for k in ("hp", "genki", "score")},
@@ -903,6 +913,7 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
     await r.step("ranking: " + " / ".join(rows)[:300])
     passed = not v.find("不合格")
     r.road_rank = our_rank(v) if passed else None
+    await feed.emit(feed.end, m.s, result="合格" if passed else "不合格", rank=r.road_rank)
     for _ in range(4):  # 次へ → CLEAR (stars) → 一覧に戻る back to the idol's map
         if v.find("一覧に戻る") or v.find("CLEAR"):
             break

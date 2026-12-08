@@ -604,6 +604,9 @@ class Actions:
             log.exception("run %d crashed", r.id)
             r.state = "failed"
             await r.step(f"crashed: {e}", "error")
+        feed = getattr(r, "road_feed", None)
+        if feed is not None and feed.active:  # a battle cut off mid-way: the console's live view ends too
+            await feed.emit(feed.end, None, result=r.state)
 
 
 def main() -> None:

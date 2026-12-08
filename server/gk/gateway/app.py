@@ -6,6 +6,7 @@ Endpoints
   /ws/media  browser, binary media frames (see gk.proto); one encoder per connected viewer
   /api/frame.jpg  latest frame, handy for scripts
   /api/exam/...   game-free stage battle emulator (gk.exam.stage; docs/architecture.md, Exam emulator)
+  /api/exam/live  the battle the agent is playing, in the emulator's shapes (gk.exam.live; Exam live feed)
 No auth: the gateway is meant for a trusted network (tailnet). /ws/bus only accepts loopback peers.
 """
 
@@ -23,6 +24,7 @@ from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from gk.config import CONFIG
+from gk.exam import live
 from gk.exam import stage as exam
 from gk.exam.compiler import ensure_compiled
 from gk.proto import BUS_STREAM, FLAG_KEY, KIND_JPEG, MEDIA_HEADER, SNAPSHOT_STREAM, envelope, unpack_media_header
@@ -149,6 +151,7 @@ class Hub:
         self.last_scene: dict | None = None
         self.last_actions: dict | None = None  # the procedure list from gk-actions
         self.last_run: dict | None = None  # the latest action-run report
+        self.last_exam_live: dict | None = None  # the latest exam-live message (a real battle's assist feed)
 
     async def to_browsers(self, text: str) -> None:
         dead = []
@@ -241,6 +244,8 @@ async def bus_endpoint(ws: WebSocket):
                     hub.last_actions = env
                 if env.get("topic") == "action-run" and role == "actions":
                     hub.last_run = env
+                if env.get("topic") == "exam-live" and role == "actions":
+                    hub.last_exam_live = env
                 if env.get("topic") == "input" and role != "gamehost":
                     await hub.to_layer("gamehost", text)
                 await hub.to_browsers(text)
@@ -260,7 +265,7 @@ async def rpc_endpoint(ws: WebSocket):
         await ws.send_text(json.dumps(hub.last_status))
     if hub.last_scene:
         await ws.send_text(json.dumps(hub.last_scene))
-    for cached in (hub.last_actions, hub.last_run):
+    for cached in (hub.last_actions, hub.last_run, hub.last_exam_live):
         if cached:
             await ws.send_text(json.dumps(cached))
     try:
@@ -525,6 +530,12 @@ async def exam_op(request: Request):
         return JSONResponse(s.view())
 
 
+async def exam_live(_req: Request):
+    """The real battle the agent is playing (or last played), in the emulator's shapes (gk.exam.live)."""
+    env = hub.last_exam_live
+    return JSONResponse(env["payload"] if env else live.idle(), headers={"Cache-Control": "no-cache"})
+
+
 async def status_json(request: Request):
     return JSONResponse({"layers": hub.layer_status(), "status": hub.last_status})
 
@@ -563,6 +574,7 @@ app = Starlette(
         Route("/api/exam/rules", exam_rules),
         Route("/api/exam/stages", exam_stages),
         Route("/api/exam/stages/{key}", exam_stage),
+        Route("/api/exam/live", exam_live),
         Route("/api/exam/sessions", exam_new, methods=["POST"]),
         Route("/api/exam/sessions/{sid}", exam_get),
         Route("/api/exam/sessions/{sid}/{op}", exam_op, methods=["POST"]),

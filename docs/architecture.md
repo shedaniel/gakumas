@@ -63,12 +63,13 @@ The source of truth is [proto.py](../server/gk/proto.py), mirrored in `web/src/l
 | Endpoint | Who | What |
 |---|---|---|
 | `/ws/bus?role=gamehost` | game host (local only) | status and media out (media prefixed with a `<I` stream id); input, control, `stream-open`/`stream-settings`/`stream-close` and congestion in |
-| `/ws/rpc` | browsers, agents | `ping`, `input`, `control`, `action` (`{"run": id}` or `{"cancel": true}`); receives `status`, `scene`, `actions`, `action-run` and logs |
+| `/ws/rpc` | browsers, agents | `ping`, `input`, `control`, `action` (`{"run": id}` or `{"cancel": true}`); receives `status`, `scene`, `actions`, `action-run`, `exam-live` and logs (the latest `actions`, `action-run` and `exam-live` are replayed on connect) |
 | `/ws/media?s=<settings json>` | browsers | One encoder per socket. First a text hello `{"stream": id}`, then media frames. In: `{"ack": <frame ts>}` per frame received, and `{"settings": {...}}` to change this viewer's stream. Closed with code 4000 after 20 s without acks |
 | `GET /api/frame.jpg` | anyone | latest snapshot |
 | `GET /api/status` | anyone | latest game, display and capture status |
 | `GET /api/scene` | anyone | latest `scene` from perception |
 | `POST /api/open-url` | `tools/game-bin/xdg-open` (local only) | body is a URL. Browsers receive `{"topic": "open-url", "payload": {"url"}}` and show it as a card over the live view with an Open button |
+| `GET /api/exam/live` | live assist view | the latest `exam-live` payload (see Exam live feed), or `{active: false, source: null, …}` before any |
 | `GET /api/zukan` | P図鑑 view | the catalogue the `zukan-read-*` actions built, or 404 before the first one. `{"updated": <unix s>, "kinds": {"card", "item", "drink": [{id, name, effects[], tags[], type, unlock, truncated, upgraded, icon, panel, card? , rarity?}]}}` (`card` on skill cards, `rarity` on items and drinks; see Card fields). `type` is the plan type (フリー/センス/ロジック/アノマリー or empty), `unlock` the 解放PLv or null, `tags` limits such as 重複不可 and レッスン中1回, `upgraded` true for 強化 cards |
 | `GET /zukan/<path>` | P図鑑 view | the PNGs an entry's `icon` (`icons/<kind>/<n>.png`, ~108 px art) and `panel` (`panels/<kind>/<n>.png`, the game's 512×220 detail panel) name |
 
@@ -175,6 +176,7 @@ Bus messages from `gk-actions`, all forwarded to browsers and cached by the gate
 
 - `actions` is `{procedures: [{id, label, hint, params}]}`. `hint` is a status read off the last home screen, such as `12%` for the fee or the お仕事 timer.
 - `action-run` is `{id, proc, label, state, started, steps: [{ts, text, kind}], point?, args}` on every step. `state` is `running`, `done`, `failed` or `cancelled`. Step `kind` is `info`, `tap`, `done`, `warn` or `error`; the console reads any other kind as `info`. `point` is the next tap, while running.
+- `exam-live` is a real battle's assist feed, sent at its start, after each decision, after each play that landed, and at its end (see Exam live feed).
 - Its taps are `input` with `source: "action"`.
 
 `tools/agent/run.py <id>` runs a procedure through the gateway and prints its steps (it ignores the run the gateway replays on connect, which may be a stale one left "running" by a restart). `tools/agent/screens.py tap X Y NAME` maps screens by hand: it taps, waits for the screen to settle (and for any NOW LOADING to pass), and keeps the frame and perception's scene as `data/shots/screens/NAME.png` and `.json`, printing the buttons and texts; `screens.py sheet` builds a contact sheet.
@@ -483,6 +485,8 @@ Still guesses:
 
 Unknown session: 404. Operations on one session run one at a time (an `asyncio.Lock`), so a `GET` during an autoplay waits for it.
 
+The view and the ranking are built by two module functions any battle can use (the live feed does): `stage.battle_view(state, config, stage_turns, stage_items, card entries, unparsed, rules_cache)` is the view minus the session's own fields (`id`, `seed`, `log`, `can_undo`, `timeline`), and `stage.rank_rows(state, stats)` is the `ranked` list from either `search.evaluate_spread` rows or plain `search.evaluate` stats (the spread then comes from the stats' rollout samples, `search.spread`). `stage.prediction(row)` is a row as a timeline `pred`.
+
 **View**:
 
 ```
@@ -504,6 +508,64 @@ Unknown session: 404. Operations on one session run one at a time (an `asyncio.L
 `items` (`stage.stage_items` + `item_uses`): each stage P item's text and compiled rules. `name`/`icon` are the P図鑑 item in `rules/items.json` whose compiled `rules` are identical (the stage stores the effect text, not the item name), null when none matches or the rules have an `unknown` part. `uses_left` has one entry per top-level `trigger` with a `limit`, in rule order: the count left on its installed trigger in `state.triggers` (matched by value, owner `None`), 0 once it is used up or expired.
 
 `preview` (null when not playable) is `apply()` on a copy with a scratch rng: `{score_gain, stamina, genki, statuses: {name: change}}`, the immediate changes (a stance change shows its new name). `log` kinds: `turn` (turn N starts, with type and multiplier), `event` (that turn's event text; its effect shows in the previous `turn_end` diff), `play`, `rest`, `turn_end` (score from 好印象 and turn-end effects), `hand` (override), `end`. `diff` is the same changes map as a preview. `icon` is a gateway path (`/zukan/icons/card/NNNN.png`), null for generated cards such as 眠気. `unparsed` lists what the engine skips: card lines and event / item text the compiler could not read (`unknown` rules; the stage's from `rules.partial`).
+
+## Exam live feed
+
+`server/gk/exam/live.py`: a real battle the agent plays, shown in the console in the emulator's shapes, as an assist (what the solver ranked, what it played, how its predictions went). The player keeps a `LiveFeed(source, config, stage_turns, idol, stage_no, send)` next to its mirror state and calls, each through `await feed.emit(method, …)`, which never raises (a failure to build or send is logged, the battle goes on):
+
+| Call | When | Message |
+|---|---|---|
+| `start(state)` | the battle was read and the mirror built | `active: true`, `recommend: null` |
+| `decide(state, stats, action, took)` | the search ranked the plays (`stats` straight from `search.evaluate` or `evaluate_spread`, on the state before the play) and `action` is about to be tapped | the ranking, `played`, a `pending` history row. A second `decide` with no `played` in between (the tap did not land) replaces that row |
+| `played(state, action)` | the play landed and the mirror applies it | none sent; the row stops being `pending`. An `action` other than the decided one (the fallback SKIP) drops the row's prediction |
+| `end(state \| None, result, rank)` | the result screen, or the run stopped mid-battle (`Actions._execute` ends a still-active `r.road_feed` with `result` = the run's state, `failed`/`cancelled`) | `active: false`, `result`, `rank`, `score`; `state` None repeats the last view |
+
+No search runs for the feed: it shows the ranking the player acted on. Sources: `road` (`road.play_battle`, wired); `produce` is reserved for a produce-exam player, which sends the same calls. The bus topic is `exam-live` from `gk-actions`; the gateway forwards it to every `/ws/rpc` browser (push, no polling needed), keeps the latest, replays it to a new console, and serves its payload at `GET /api/exam/live`.
+
+**Payload** (`exam-live` envelope `payload`, and `GET /api/exam/live`):
+
+```
+{active: bool,                      // true from start to end; false after end (the last battle stays readable)
+ source: "road" | "produce" | null, // null only before any battle (GET's idle answer)
+ idol: str | null, stage: int | null,
+ updated: <unix s> | null,
+ view: <emulator View> | null,      // the mirror's state as it was when sent (before the play on a decide):
+                                    // the emulator's View (Exam emulator → View) with id: null, seed: null, can_undo: false,
+                                    // log: [{turn, text, kind: "play"|"rest", name?, icon?}] (plays that landed, no diffs),
+                                    // timeline: [{move, turn, type, score, pred: {mean, p10, p50, p90, se, name} | null}]
+                                    //   one per landed play + the current position (whose pred is the pending decision's)
+ recommend: {ranked: [{action, name, mean, rollouts, p10?, p50?, p90?, sd?, se?}], took: s | null} | null,
+                                    // the emulator's recommend; the spread fields are missing on a forced move (no rollouts)
+ played: {action: inst | "skip", name, best: bool} | null,   // the decision's play; best: it was the top ranked row
+ history: [{move, turn, type, action, name, score, predicted, p10, p90, pending}],
+                                    // one per decision: score = our score when decided, predicted = that action's mean
+                                    // final score (null when not ranked), p10/p90 its spread (null without one);
+                                    // pending: decided, not landed yet (at most the last row)
+ result?: str, rank?: int | null, score?: int}   // on the end message only: 合格 / 不合格 / failed / cancelled
+```
+
+Example, mid-battle (trimmed):
+
+```json
+{"active": true, "source": "road", "idol": "氷渡香名江", "stage": 3, "updated": 1765170123.4,
+ "view": {"id": null, "seed": null, "turn": 4, "max_turns": 12, "done": false, "score": 41230, "stamina": 22,
+          "max_stamina": 36, "genki": 9, "plays_left": 1, "mults": {"vo": 12.92, "da": 6.68, "vi": 28.52},
+          "turns": [{"type": "vi", "mult": 28.52}, "…"], "current_type": "vo", "statuses": {"impression": 14},
+          "hand": [{"inst": 7, "name": "手拍子+", "playable": true, "cost": 3, "preview": {"score_gain": 3640, "stamina": -3, "genki": 0, "statuses": {}}, "icon": "/zukan/icons/card/0123.png", "effects": ["…"], "rules": [], "rule_text": "…", "rule": {}}],
+          "deck": ["…"], "discard": [], "removed": [], "held": [], "events_ahead": [], "pass_rank": 3, "unparsed": [],
+          "items": [], "log": [{"turn": 3, "text": "本番前夜", "kind": "play", "name": "本番前夜", "icon": "/zukan/icons/card/0042.png"}],
+          "can_undo": false,
+          "timeline": [{"move": 0, "turn": 1, "type": "vi", "score": 0, "pred": {"mean": 152000.0, "p10": 131000.0, "p50": 151800.0, "p90": 171500.0, "se": 820.0, "name": "本番前夜"}},
+                       {"move": 5, "turn": 4, "type": "vo", "score": 41230, "pred": {"mean": 158400.0, "p10": 140100.0, "p50": 158000.0, "p90": 176900.0, "se": 610.0, "name": "手拍子+"}}]},
+ "recommend": {"ranked": [{"action": 7, "name": "手拍子+", "mean": 158400.0, "rollouts": 2210, "p10": 140100.0, "p50": 158000.0, "p90": 176900.0, "sd": 14200.0, "se": 610.0},
+                          {"action": "skip", "name": "スキップ", "mean": 151200.0, "rollouts": 640, "p10": 133000.0, "p50": 151000.0, "p90": 169800.0, "sd": 14100.0, "se": 1200.0}],
+               "took": 2.004},
+ "played": {"action": 7, "name": "手拍子+", "best": true},
+ "history": [{"move": 0, "turn": 1, "type": "vi", "action": 3, "name": "本番前夜", "score": 0, "predicted": 152000.0, "p10": 131000.0, "p90": 171500.0, "pending": false},
+             {"move": 5, "turn": 4, "type": "vo", "action": 7, "name": "手拍子+", "score": 41230, "predicted": 158400.0, "p10": 140100.0, "p90": 176900.0, "pending": true}]}
+```
+
+The end message is the same with `active: false`, `recommend`/`played` the last decision's, no pending row, and `result`, `rank`, `score`.
 
 ## アイドルへの道 battles
 
@@ -530,7 +592,7 @@ and plays to the end:
    row each, so nothing merges): turns left, this turn's type and %, 体力, 元気, our score (our framed
    column), SKIP, and the hand labels (a box with two names run together is split by known names). On a new
    turn, the mirror runs `end_turn` (its random draws are put back) and takes the status list. The hand is
-   synced by name from the deck (or the discard after a reshuffle), `search.evaluate` ranks the plays,
+   synced by name from the deck (or the discard after a reshuffle), `search.evaluate` ranks the plays (sent to the console as `exam-live`, see Exam live feed),
    and the card is tapped twice at its label's x (y 740) or SKIP is. A 決定 confirm is accepted. A play counts as
    landed when the hand or turn changes, or SKIP goes, within ~4 s (`landed`); after three tries that did not, the
    mirror does not apply it: the frame is kept as `data/logs/road-noland-<ts>.png`, the hand is re-read and tried
