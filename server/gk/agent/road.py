@@ -1489,6 +1489,8 @@ async def open_idol(r: Run, idol: str) -> View:
             return v
         if v.find("ターン終了") and (b := v.find("はい", ("button",))):  # SKIP with plays left
             await r.tap(b, "end the turn")
+        elif (b := v.find("次へ", ("button",))) and not v.find("挑戦する"):  # a finished battle's results
+            await r.tap(b, "next (results)")
         elif v.find("選択されていません") or (v.find("選択") and v.find("キャンセル") and v.find("決定")):
             await pick_choice(r, v)  # a card-choice popup mid-battle
         elif b := v.find("閉じる", ("button",)):  # a viewer or popup over the battle (所持スキルカード, …)
@@ -1526,7 +1528,23 @@ async def open_idol(r: Run, idol: str) -> View:
             v = await r.scene(lambda v: bool(v.find("合計")) or bool(v.find("IDOLROAD")), "the アイドルへの道 top", timeout=20)
         else:
             await r.tap(b, "resume the cut-off stage")
-            return await r.scene(in_battle, "the resumed battle", timeout=40)
+            # a battle cut off on its last turn can come back as its results (次へ): open_idol's next call
+            # taps through them
+            v = await r.scene(lambda v: in_battle(v) or bool(v.find("次へ", ("button",))), "the resumed battle",
+                              timeout=40)
+            if in_battle(v):
+                return v
+            for _ in range(6):  # its results: 次へ until 一覧に戻る, then the map
+                if b := v.find("一覧に戻る", ("button",)):
+                    await r.tap(b, "back to the map")
+                    break
+                if b := v.find("次へ", ("button",)):
+                    await r.tap(b, "next (results)")
+                await asyncio.sleep(1.5)
+                v = await r.scene()
+            v = await r.scene(lambda v: on_map(v) or bool(v.find("合計")), "the map", timeout=20)
+            if on_map(v) and shows_idol(v, idol):
+                return v
     key = norm(idol)
     for _ in range(8):
         if name := next((e for e in v.elements if key in norm(e.text) or (len(norm(e.text)) >= 3 and norm(e.text) in key)
