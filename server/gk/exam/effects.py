@@ -354,7 +354,7 @@ def normalise(line: str) -> str:
     s = re.sub(r"(?<=[)）\d])[A-Za-z]+$", "", s)  # icon junk read as letters after the closing (…回) (WAIAIN)
     s = s.replace("∞ターン", "99ターン")  # for the rest of the stage
     s = re.sub(r"(発動|移動|生成|強化)[一-龯]{1,2}[三二一]?$", r"\1", s)  # icon junk after a closing verb (発動司三)
-    s = re.sub(r"(?<=[^、,の])(?:ボーカル|ダンス|ビジュ?ア?ル)$", "", s)
+    s = re.sub(r"(?<=[^、,の])[A-Za-z]?(?:ボーカル|ダンス|ビジュ?ア?ル)$", "", s)  # …with an icon letter (上昇Cビジュアル)
     s = re.sub(r"(^|[、,])日[MGC]?(?=スコア|パラメータ|集中|好調|好印象|やる気|元気)", r"\1", s)  # an icon read as 日
     s = re.sub(r"(?<=上昇量)[MGC日](?=増加|減少)", "", s)  # …and inside the status name (スコア上昇量M増加)
     # the condition read into the middle of the effect (「スコア上昇量集中が25以上の場合、増加300%」)
