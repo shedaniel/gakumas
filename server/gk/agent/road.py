@@ -54,6 +54,7 @@ DIGITS = {
     "hp": (425, 155, 55, 35, 2),
 }
 CARD_Y = 740  # where a hand card is tapped
+MAX_SCORE_STAGES = {24}  # stages scored for points, not rank (docs/roadmap: road solver objectives)
 SKIP_AT = (498, 586)
 STATUS_AT = (33, 200)  # the first status icon under the event icon
 EVENT_AT = (40, 135)
@@ -1608,8 +1609,11 @@ async def road_clear(r: Run) -> str:
             if stage and stage > upto:
                 break
             n = tries.get(stage, 0)
-            if v.find("メインメモリーのおすすめ効果") or (n and n % 2 == 0):
-                await form_deck(r, offset=(n // 2) * 2 % 6)
+            # The game keeps the last formation, which may be a rotated (weaker) set from an earlier run: the
+            # first try of a run starts from the strongest memories. Later misses rotate to others every second
+            # try, except on max-score stages (24), where a weaker set cannot help.
+            if v.find("メインメモリーのおすすめ効果") or n == 0 or (n % 2 == 0 and stage not in MAX_SCORE_STAGES):
+                await form_deck(r, offset=0 if n == 0 or stage in MAX_SCORE_STAGES else (n // 2) * 2 % 6)
                 v = await r.scene(on_setup, "the setup with memories")
             r.road_stage = stage
             if str(r.args.get("setup_events", "1")) != "0":
