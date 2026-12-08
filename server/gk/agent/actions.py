@@ -325,7 +325,7 @@ class Run:
 
     async def home(self) -> View:
         bare = 0
-        for _ in range(12):
+        for _ in range(24):  # a fresh launch: title, download check, login bonus, news can take 15+
             v = await self.scene()
             if v.is_home:
                 return v
@@ -361,7 +361,7 @@ class Run:
             if not target:
                 raise Failed(f"no way home from {v.name}")
             await self.tap(target, f"leave {v.name}")
-        raise Failed("could not reach home in 12 steps")
+        raise Failed("could not reach home in 24 steps")
 
     async def open_from_home(self, key: str, word: str, title: str) -> View:
         v = await self.home()
