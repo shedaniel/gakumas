@@ -1,8 +1,10 @@
-import { CirclePause, CornerDownLeft, MonitorX, RotateCw, Space, Undo2, Volume2, VolumeX } from "lucide-react";
+import { CirclePause, CornerDownLeft, MonitorX, RotateCw, Space, Undo2, Volume, Volume1, Volume2, VolumeX } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
+import { Slider } from "@/components/ui/slider";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AudioPlayer, canPlayAudio } from "@/lib/audio";
+import { useStored } from "@/lib/storage";
 import {
   canUseWebCodecs,
   JpegRenderer,
@@ -97,9 +99,35 @@ type Props = {
 const STAGE_BUTTON =
   "size-9 rounded-full bg-black/45 text-white/85 backdrop-blur-md hover:bg-black/65 hover:text-white active:scale-95";
 
-/** Speaker toggle in the stage's corner. Sound starts muted: browsers only play it after a click. */
-function SoundButton({ on, onToggle }: { on: boolean; onToggle: () => void }) {
+const REVEAL_MS = 3000;
+
+/**
+ * Speaker toggle in the stage's corner, with a volume slider that slides out to its left on hover,
+ * keyboard focus, or a tap. Sound starts muted: browsers only play it after a click. On touch, the
+ * first tap on a playing speaker reveals the slider instead of muting.
+ */
+function SoundButton({
+  on,
+  onToggle,
+  volume,
+  onVolume,
+}: {
+  on: boolean;
+  onToggle: () => void;
+  volume: number;
+  onVolume: (v: number) => void;
+}) {
   const supported = canPlayAudio();
+  const [open, setOpen] = useState(false);
+  const timer = useRef<number | undefined>(undefined);
+  const touch = useRef(false);
+  const reveal = useCallback(() => {
+    setOpen(true);
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setOpen(false), REVEAL_MS);
+  }, []);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+
   const label = !supported
     ? window.isSecureContext
       ? "Sound unsupported here"
@@ -107,25 +135,59 @@ function SoundButton({ on, onToggle }: { on: boolean; onToggle: () => void }) {
     : on
       ? "Mute"
       : "Sound";
+  const Icon = !on ? VolumeX : volume === 0 ? Volume : volume < 50 ? Volume1 : Volume2;
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <span className="absolute right-3 bottom-2">
-          <Button
-            size="icon"
-            variant="ghost"
-            aria-label={label}
-            aria-pressed={on}
-            disabled={!supported}
-            onClick={onToggle}
-            className={STAGE_BUTTON}
-          >
-            {on ? <Volume2 /> : <VolumeX />}
-          </Button>
-        </span>
-      </TooltipTrigger>
-      <TooltipContent side="left">{label}</TooltipContent>
-    </Tooltip>
+    <div
+      data-open={open}
+      className="group/vol absolute right-3 bottom-2 flex flex-row-reverse items-center rounded-full bg-black/45 backdrop-blur-md"
+    >
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <span>
+            <Button
+              size="icon"
+              variant="ghost"
+              aria-label={label}
+              aria-pressed={on}
+              disabled={!supported}
+              onPointerDown={(e) => (touch.current = e.pointerType !== "mouse")}
+              onClick={() => {
+                const revealOnly = touch.current && on && !open;
+                if (touch.current) reveal();
+                touch.current = false;
+                if (!revealOnly) onToggle();
+              }}
+              className="size-9 rounded-full text-white/85 hover:bg-black/35 hover:text-white active:scale-95"
+            >
+              <Icon />
+            </Button>
+          </span>
+        </TooltipTrigger>
+        <TooltipContent side="top">{label}</TooltipContent>
+      </Tooltip>
+      {supported && (
+        <div className="w-0 overflow-hidden opacity-0 transition-[width,opacity] duration-200 ease-out group-hover/vol:w-24 group-hover/vol:opacity-100 group-has-[:focus-visible]/vol:w-24 group-has-[:focus-visible]/vol:opacity-100 group-data-[open=true]/vol:w-24 group-data-[open=true]/vol:opacity-100 motion-reduce:transition-none">
+          <div className="flex h-9 w-24 items-center pr-1 pl-3.5">
+            <Slider
+              aria-label="Volume"
+              min={0}
+              max={100}
+              step={1}
+              value={[volume]}
+              onValueChange={([v]) => {
+                onVolume(v);
+                if (open) reveal();
+              }}
+              onValueCommit={() => open && reveal()}
+              onPointerDown={(e) => {
+                if (e.pointerType !== "mouse") reveal();
+              }}
+              className="[&_[data-slot=slider-range]]:bg-white [&_[data-slot=slider-thumb]]:border-white [&_[data-slot=slider-track]]:bg-white/25"
+            />
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -170,6 +232,9 @@ export function LiveView({ clockOffset, settings, onStreamId, onInput, onStats, 
   const wsRef = useRef<WebSocket | null>(null);
   const audioRef = useRef<AudioPlayer | null>(null);
   const [sound, setSound] = useState(false);
+  const [volume, setVolume] = useStored("sound.volume", 70);
+  const volumeRef = useRef(volume);
+  volumeRef.current = volume;
   const live = useRef({ clockOffset, settings, onStats, onStreamId, sound });
   live.current = { clockOffset, settings, onStats, onStreamId, sound };
   const pause = useCallback(() => setPaused(true), []);
@@ -184,11 +249,22 @@ export function LiveView({ clockOffset, settings, onStreamId, onInput, onStats, 
   const toggleSound = useCallback(() => {
     const on = !audioRef.current;
     audioRef.current?.close();
-    audioRef.current = on ? new AudioPlayer() : null;
+    audioRef.current = on ? new AudioPlayer(volumeRef.current / 100) : null;
     setSound(on);
     const ws = wsRef.current;
     if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ settings: { audio: on } }));
   }, []);
+
+  // Volume is applied in the browser; 0 keeps the stream and plays it silently.
+  const changeVolume = useCallback(
+    (v: number) => {
+      setVolume(v);
+      volumeRef.current = v;
+      if (audioRef.current) audioRef.current.setVolume(v / 100);
+      else if (v > 0) toggleSound();
+    },
+    [setVolume, toggleSound],
+  );
 
   useEffect(
     () => () => {
@@ -400,7 +476,7 @@ export function LiveView({ clockOffset, settings, onStreamId, onInput, onStats, 
         !hasFrame && <div className="absolute text-[13px] text-white/50">Waiting for frames…</div>
       )}
       <KeyDock disabled={!interactive} onKey={(key) => onInput({ kind: "key", key })} />
-      <SoundButton on={sound} onToggle={toggleSound} />
+      <SoundButton on={sound} onToggle={toggleSound} volume={volume} onVolume={changeVolume} />
       {hud && (
         <div className="pointer-events-none absolute bottom-2 left-3 font-mono text-[11px] text-white/70">
           {hud.width}×{hud.height} · {hud.fps.toFixed(0)} fps · {hud.kbps} kbps

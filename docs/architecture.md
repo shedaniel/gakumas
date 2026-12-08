@@ -945,7 +945,7 @@ A link slower than the 1000 kbps start buffers a few seconds during the first 10
 
 ### Audio
 
-Viewers can hear the game. Sound is off by default, because browsers only start audio after a click; the speaker button in the stage's bottom-right corner turns it on for this viewer (tooltip "Sound"/"Mute"). The Inspector's Advanced section shows the received audio kbps and how far ahead of the speaker it is queued.
+Viewers can hear the game. Sound is off by default, because browsers only start audio after a click; the speaker button in the stage's bottom-right corner turns it on for this viewer (tooltip "Sound"/"Mute"). A volume slider slides out to the button's left on hover, keyboard focus (Tab from the button, then arrows/Home/End) or a tap; on touch the first tap on a playing speaker only reveals it, and it hides 3 s after the last touch. Volume is applied in the browser only, through the player's GainNode (gain = slider², each change glides with a 15 ms time constant so dragging doesn't click); the server stream and bitrate never change, and 0 keeps the stream running silently. Moving the slider above 0 while muted turns sound on. The level is remembered per browser as `gk.sound.volume` (0–100, default 70). The Inspector's Advanced section shows the received audio kbps and how far ahead of the speaker it is queued.
 
 How the sound gets out ([display.md](display.md), Sound, has the findings):
 

@@ -5,6 +5,10 @@ const MIN_LEAD = 0.03; // s of sound queued ahead of the playhead
 const MAX_LEAD = 0.25;
 const SLACK = 0.06; // queued this far past the lead: drop packets to catch up
 const SHRINK_AFTER = 10; // s without an underrun before the lead shrinks again
+const RAMP = 0.015; // s time constant of volume changes, so a drag doesn't click
+
+/** Slider position (0–1) to gain: squared, so the slider's middle sounds like the middle. */
+const gainOf = (volume: number) => Math.min(1, Math.max(0, volume)) ** 2;
 
 /** WebCodecs audio is only exposed in secure contexts (https or localhost). */
 export function canPlayAudio(): boolean {
@@ -26,7 +30,8 @@ export class AudioPlayer {
   private calmSince = 0;
   private bytes: [number, number][] = [];
 
-  constructor() {
+  constructor(volume: number) {
+    this.gain.gain.value = gainOf(volume);
     this.gain.connect(this.ctx.destination);
     this.decoder = new AudioDecoder({ output: (d) => this.play(d), error: () => this.reset() });
     this.reset();
@@ -85,6 +90,15 @@ export class AudioPlayer {
     src.connect(this.gain);
     src.start(this.next);
     this.next += buffer.duration;
+  }
+
+  /** Glides to a new volume (0–1). At 0 packets still decode and play, silently. */
+  setVolume(volume: number) {
+    const g = this.gain.gain;
+    const t = this.ctx.currentTime;
+    g.cancelScheduledValues(t);
+    g.setValueAtTime(g.value, t);
+    g.setTargetAtTime(gainOf(volume), t, RAMP);
   }
 
   /** Received kbps over the last 2 s, and how far ahead of the playhead sound is queued (ms). */
