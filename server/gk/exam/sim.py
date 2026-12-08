@@ -70,7 +70,7 @@ class State:
         "lib", "cards", "mods", "deck", "hand", "discard", "removed", "held",
         "turn", "max_turns", "mults", "score", "stamina", "max_stamina",
         "genki", "impression", "focus", "motivation", "good", "perfect", "fullpower", "fullpower_total",
-        "enthusiasm", "consumed_genki", "consumed_impression",
+        "enthusiasm", "consumed_genki", "consumed_impression", "consumed_stamina",
         "stance", "stance_level", "stance_counts", "stance_changes",
         "tbuff", "cost_cut", "debuff_immune", "pct", "fresh",
         "plays_left", "cards_used", "turn_uses", "delayed", "triggers", "repeat", "next_cost",
@@ -134,7 +134,7 @@ def new_state(deck: list[Card], turns: list[float], stamina: int, rng: random.Ra
     s.score = 0
     s.stamina, s.max_stamina = stamina, max_stamina or stamina
     s.genki = s.impression = s.focus = s.motivation = s.good = s.perfect = 0
-    s.fullpower = s.fullpower_total = s.enthusiasm = s.consumed_genki = s.consumed_impression = 0
+    s.fullpower = s.fullpower_total = s.enthusiasm = s.consumed_genki = s.consumed_impression = s.consumed_stamina = 0
     s.stance, s.stance_level, s.stance_counts, s.stance_changes = "", 0, {}, 0
     s.tbuff = {}          # name → remaining turns
     s.cost_cut = s.debuff_immune = 0
@@ -429,9 +429,17 @@ def _zone(s: State, z: Zone, rng: random.Random, owner: int | None) -> None:
             else:
                 s.deck.insert(rng.randrange(len(s.deck) + 1), i)
     elif op == "unremove":
-        moved, s.removed = s.removed, []
+        if z.src == "cost":  # only cards costing at least n (消費体力がN以上), each to a random place
+            moved = [i for i in s.removed if s.cards[i].cost >= z.n]
+            s.removed = [i for i in s.removed if s.cards[i].cost < z.n]
+        else:
+            moved, s.removed = s.removed, []
         s.trouble += sum(1 for i in moved if s.cards[i].card_type == "trouble")
-        s.deck[:0] = moved
+        if z.where == "random":
+            for i in moved:
+                s.deck.insert(rng.randrange(len(s.deck) + 1), i)
+        else:
+            s.deck[:0] = moved
     elif op == "remove_sleepy":
         for pile in (s.deck, s.discard):
             for i in pile:
@@ -590,8 +598,8 @@ def run(s: State, effects, rng: random.Random, inst: int | None = None, depth: i
         elif t is Gain:
             _gain(s, rng, e, inst, depth)
         elif t is ScorePct:
-            if e.res == "consumed_genki":
-                v = s.consumed_genki
+            if e.res in ("consumed_genki", "consumed_stamina"):
+                v = getattr(s, e.res)
             elif e.res == "fullpower_total":
                 v = s.fullpower_total
             else:
@@ -813,11 +821,13 @@ def apply(s: State, action: int, rng: random.Random) -> None:
         s.next_cost = (v, uses - 1) if uses > 1 else None
     if c.direct:
         s.stamina -= cost
+        s.consumed_stamina += cost  # ASSUMPTION: 消費した体力 counts what came off 体力, not what 元気 absorbed
     else:
         g = min(s.genki, cost)
         s.genki -= g
         s.consumed_genki += g
         s.stamina -= cost - g
+        s.consumed_stamina += cost - g
         if cost - g > 0:
             _fire(s, rng, "cost_stamina")
     for res, amt in c.res_costs:

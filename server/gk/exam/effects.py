@@ -339,10 +339,11 @@ def normalise(line: str) -> str:
     # a P item's 「…の場合、」 can land on the line of the item above (stage 20): put it back
     s = re.sub(r"(?<=\d)場合、$", "", s)
     s = re.sub(r"^場合、(?=アクティブ|メンタル|スキルカード|ターン)", "", s)  # …or at the start of the item below
-    s = re.sub(r"(^|[、,])[A-Za-z一-龯](?=ターン追加)", r"\1", s)
-    s = re.sub(r"(?<=[)）\d])[A-Za-z]+$", "", s)  # icon junk read as letters after the closing (…回) (WAIAIN)  # an icon read as one letter/kanji (Gターン追加, 心ターン追加)
+    s = re.sub(r"(^|[、,])[A-Za-z一-龯](?=ターン追加)", r"\1", s)  # an icon read as one letter/kanji (Gターン追加, 心ターン追加)
+    s = re.sub(r"(?<=[)）\d])[A-Za-z]+$", "", s)  # icon junk read as letters after the closing (…回) (WAIAIN)
+    s = s.replace("∞ターン", "99ターン")  # for the rest of the stage
     s = re.sub(r"(発動|移動|生成|強化)[一-龯]{1,2}[三二一]?$", r"\1", s)  # icon junk after a closing verb (発動司三)
-    s = re.sub(r"(?:(?<=ターン)|(?<=\d)|(?<=\)))(?:ボーカル|ダンス|ビジュ?ア?ル)$", "", s)
+    s = re.sub(r"(?<=[^、,の])(?:ボーカル|ダンス|ビジュ?ア?ル)$", "", s)
     s = re.sub(r"(^|[、,])日(?=スコア|パラメータ|集中|好調|好印象|やる気|元気)", r"\1", s)  # an icon read as 日
     # 「パラメータ+34(集中効果を1.5倍適用)」 read with its two numbers swapped: the factor is the decimal one
     s = re.sub(r"パラメータ\+?(\d+\.\d+)\((集中|好調)効果を(\d+)倍適用\)", r"パラメータ+\3(\2効果を\1倍適用)", s)  # the next row's type word (不調19ターンボーカル)
@@ -664,8 +665,10 @@ def _item(p: _P) -> list[Effect] | None:
         d.pop("turns", None)
         d.pop("mot_mult", None)
         return [Score(int(mm.group(1)), **d)]
-    if mm := p.m(rf"(累積全力値|レッスン中に消費した元気|{RES_RE})の(\d+)%分パラメータ上昇"):
-        src = {"累積全力値": "fullpower_total", "レッスン中に消費した元気": "consumed_genki"}.get(mm.group(1)) or RES[mm.group(1)]
+    if mm := p.m(rf"(累積全力値|(?:レッスン|試験・ステージ)中に消費した(?:元気|体力)|{RES_RE})の(\d+)%分パラメータ上昇"):
+        w = mm.group(1)
+        src = ("fullpower_total" if w == "累積全力値" else "consumed_genki" if w.endswith("消費した元気")
+               else "consumed_stamina" if w.endswith("消費した体力") else RES[w])
         out: list[Effect] = [ScorePct(src, int(mm.group(2)))]
         if m2 := p.m(rf"させ、({RES_RE})を(\d+|半分)にする"):
             out.append(SetRes(RES[m2.group(1)], 0 if m2.group(2) == "半分" else int(m2.group(2)), m2.group(2) == "半分"))
@@ -721,6 +724,8 @@ def _item(p: _P) -> list[Effect] | None:
         return [Buff("hand_down", int(mm.group(1)), int(mm.group(2)))]
     if p.m(r"除外にあるスキルカードを山札の一番下に移動"):
         return [Zone("unremove", where="bottom")]
+    if mm := p.m(r"除外にある消費体力が(\d+)以上のスキルカードを山札のランダムな位置に移動"):
+        return [Zone("unremove", n=int(mm.group(1)), src="cost", where="random")]
     if mm := p.m(r"メタモルフォーゼ\((支度|披露)\)"):
         return [Buff("metamorphosis", 1 if mm.group(1) == "支度" else 2)]
     if mm := p.m(r"低下状態無効(\d+)回"):

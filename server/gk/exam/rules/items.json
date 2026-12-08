@@ -2560,11 +2560,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "use", "then": [{"do": "unknown", "text": "レッスン中に消費した体力の180%分パラメータ上昇・体力回復5・元気増加無効2ターン"}], "filter": "active", "limit": 2, "cond": {"test": "stamina_pct", "op": "<=", "value": 50}}
+   {"do": "trigger", "event": "use", "then": [{"do": "score_pct", "res": "consumed_stamina", "pct": 180}, {"do": "heal", "amount": 5}, {"do": "buff", "kind": "no_genki", "turns": 2}], "filter": "active", "limit": 2, "cond": {"test": "stamina_pct", "op": "<=", "value": 50}}
   ],
-  "rule_text": "whenever card use [active], if stamina<=50% (max 2): ?「レッスン中に消費した体力の180%分パラメータ上昇・体力回復5・元気増加無効2ターン」",
+  "rule_text": "whenever card use [active], if stamina<=50% (max 2): [score 180% of consumed_stamina; heal 5; buff no_genki for 2 turns]",
   "source_text": ["Aアクティブスキルカード使用時、体カが50%以下の場合、レッスン中に消費した体カの180％分パラメー夕上昇", "体力回復5", "元気増加無効2ター", "(レッスン内2回)"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0213.png"
  },
  "いたずらパペット+": {
@@ -2572,11 +2572,11 @@
   "rarity": "SSR",
   "upgraded": true,
   "rules": [
-   {"do": "trigger", "event": "use", "then": [{"do": "unknown", "text": "レッスン中に消費した体力の220%分パラメータ上昇・体力回復6・元気増加無効2ターン"}], "filter": "active", "limit": 2, "cond": {"test": "stamina_pct", "op": "<=", "value": 50}}
+   {"do": "trigger", "event": "use", "then": [{"do": "score_pct", "res": "consumed_stamina", "pct": 220}, {"do": "heal", "amount": 6}, {"do": "buff", "kind": "no_genki", "turns": 2}], "filter": "active", "limit": 2, "cond": {"test": "stamina_pct", "op": "<=", "value": 50}}
   ],
-  "rule_text": "whenever card use [active], if stamina<=50% (max 2): ?「レッスン中に消費した体力の220%分パラメータ上昇・体力回復6・元気増加無効2ターン」",
+  "rule_text": "whenever card use [active], if stamina<=50% (max 2): [score 220% of consumed_stamina; heal 6; buff no_genki for 2 turns]",
   "source_text": ["Aアクティブスキルカード使用時、体カが50%以下の場合、", "レッスン中に消費した体カの220％分パラメー夕上昇", "体力回復6", "元気増加無効2ター", "(レッスン内2回)"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0214.png"
  },
  "アニメイト装備": {

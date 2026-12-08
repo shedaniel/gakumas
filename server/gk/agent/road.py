@@ -592,7 +592,7 @@ async def read_piles(r: Run, names: list[str], item_names: list[str]) -> dict:
     if tab := v.find("Pアイテム", ("button",)):
         await r.tap(tab, "the Pアイテム tab")
         await asyncio.sleep(0.8)
-        piles["items"] = parse_items(await read_popup_texts(r, 2, (270, 400), notches=8), item_names)
+        piles["items"] = parse_items(await read_popup_texts(r, 4, (270, 400), notches=8, to_end=True), item_names)
     else:
         piles["items"] = {}
     for _ in range(5):  # closing can be swallowed while a tab is still animating: check it went

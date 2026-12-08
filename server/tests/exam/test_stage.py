@@ -386,3 +386,11 @@ def test_stray_baai_at_item_start():
     from gk.exam.compiler import compile_text
     t = "場合、アクティブスキルカード使用時、直前にメンタルスキルカードを使用した状態のターン追加+1(試験・ステージ内9回)"
     assert compile_text(t)[2] == "ok"
+
+
+def test_stage21_texts():
+    from gk.exam.compiler import compile_text
+    assert compile_text("集中が20以上の場合、除外にある消費体カが4以上のスキルカードを山札のランダムな位置に移動ダンス")[2] == "ok"
+    assert compile_text("試験・ステージ開始時、消費体力増加∞ターン(試験・ステージ内1回)")[1] == "at stage start: buff double_cost for 99 turns"
+    assert compile_text("最終ターンのターン終了時、試験・ステージ中に消費した体力の500%分パラメータ上昇(試験・ステージ内1回)")[1] == \
+        "last turn at turn end: score 500% of consumed_stamina"
