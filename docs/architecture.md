@@ -399,7 +399,7 @@ Still guesses:
 11. %-of-resource score (元気の120%分…) goes through the same 集中/好調/指針 modifiers as パラメータ+N (gakumas-tools does the same).
 12. 消費体力削減 lasts the whole exam and stacks; やる気 adds to every non-固定 元気 gain; 増加量増加 % and 追加 apply to the gained amount, rounded up.
 13. 熱意 lasts until turn end (unless 熱意延長).
-14. 眠気 is an unplayable trouble card; 低下状態無効 blocks one.
+14. 眠気 is playable: cost 0, no effect, レッスン中1回, so playing it spends a play and moves it to 除外 (no longer counted by 除外以外にあるトラブルカード). It was modelled as unplayable until the user pointed out the game allows it (2026-12-08). 低下状態無効 blocks one.
 15. A turn from ターン追加 keeps the last turn's multiplier.
 16. "以降のNターンの間、ターン開始時…" starts on the next turn; "レッスンCLEARのN%以下" is always true in an exam.
 17. 不調, 不安, スランプ, 気まぐれ, パラメータ上昇量減少, 消費体力増加 and 元気増加無効 are 低下状態 that 低下状態無効 blocks (`DEBUFFS` in `sim.py`). 気まぐれ (「手札の消費体力がランダムに変化」) is parsed but not simulated.

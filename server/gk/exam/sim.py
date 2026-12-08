@@ -53,8 +53,9 @@ META_PREP, META_SHOW = 1, 2
 # 低下状態 that 低下状態無効 blocks
 DEBUFFS = ("score_down", "bad", "anxiety", "double_cost", "no_genki", "whim", "slump", "timid", "hand_down")
 
+# 眠気: cost 0, no effect, レッスン中1回 — playing it spends a play and removes it (the user confirmed it is playable)
 SLEEPY = Card(name="眠気", plan="", card_type="trouble", rarity="", upgraded=False, cost=0, direct=False,
-              res_costs=(), conds=(Cond("never"),), effects=(), once=False, unique=False, start_in_hand=False)
+              res_costs=(), conds=(), effects=(), once=True, unique=False, start_in_hand=False)
 
 _TURN_BUFFS = ("half_cost", "double_cost", "no_genki", "stance_lock", "pride", "enthusiasm_extend",
                "no_active", "no_mental", "no_card", "bad", "anxiety", "whim", "slump")
@@ -293,7 +294,7 @@ def stamina_cost(s: State, inst: int) -> int:
 
 def playable(s: State, inst: int) -> bool:
     c = s.cards[inst]
-    if c.card_type == "trouble" or s.tbuff.get("no_card"):
+    if s.tbuff.get("no_card"):
         return False
     if (c.card_type == "active" and s.tbuff.get("no_active")) or (c.card_type == "mental" and s.tbuff.get("no_mental")):
         return False
@@ -820,6 +821,8 @@ def apply(s: State, action: int, rng: random.Random) -> None:
     if action not in s.held:
         (s.removed if c.once else s.discard).append(action)
         if c.once:
+            if c.card_type == "trouble":
+                s.trouble -= 1   # 除外以外にあるトラブルカード counts it no more
             _fire(s, rng, "removed")
     _fire(s, rng, "used", card=c, owner=action)
     _fire(s, rng, "every_use", card=c, owner=action)

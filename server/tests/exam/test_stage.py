@@ -322,3 +322,15 @@ def test_kanae_stage_events_compile():
     assert parse_stage_text("集中が17以上の場合、除外にあるスキルカドを山札の一番下に移動")[0].then[0].op == "unremove"
     assert parse_stage_text("スキカー用数追加+1") == [ExtraPlay(1)]
     assert parse_stage_text("`集中が20以上の場合、スコア+5(3回)")[0].then == tuple(parse_line("パラメータ+5(3回)"))
+
+
+def test_sleepy_is_playable_and_removed():
+    from gk.exam.sim import SLEEPY, _new_card, legal_actions
+    s, rng = state([mk("a", ["パラメータ+30"])])
+    i = _new_card(s, SLEEPY)
+    s.trouble = 1
+    s.hand = [i]
+    s.plays_left = 1
+    assert i in legal_actions(s)
+    apply(s, i, rng)
+    assert i in s.removed and s.trouble == 0 and s.score == 0 and s.turn_over
