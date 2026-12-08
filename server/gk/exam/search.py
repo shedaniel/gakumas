@@ -1,16 +1,26 @@
-"""Pick a card to play: Monte-Carlo rollouts over random draws, with a greedy heuristic as rollout policy.
+"""Pick a card to play: Monte-Carlo search over random draws, with a tuned greedy policy as rollout.
 
-    a = choose(state, budget=1.0)     # card instance id or sim.REST
+    stats = evaluate(state, budget=2.0)              # action → (mean final score, rollouts)
+    stats = evaluate(state, 2.0, target=80000)       # action → (mean, rollouts, P(final ≥ target))
+    a = choose(state, budget=2.0)                     # card instance id or sim.REST
 
-Each root action (playable card or REST) is tried by UCB1; one rollout copies the state, plays the
-action, then finishes the exam with `greedy` (one-step lookahead on `heuristic`, ε-random) under fresh
-random draws, and scores the final total. The action with the best mean final score wins.
+Solvers (SOLVERS, `solver=`; DEFAULT is "race"):
+- "race": racing with common random numbers. Each round samples one world (a shuffle of the draw pile,
+  whose order is unknown, and a seed) and plays every action still in the race in it to the end with
+  `playout` (one-step greedy on `value`, weights fitted per plan by tools/exam/tune.py); an action whose
+  paired difference to the leader is significantly below zero drops out; it stops at the budget or when one
+  action is left. With `workers` > 1, helper processes race their own worlds and the results are pooled.
+- "ucb": the first solver, kept for comparison: UCB1 over the root actions with `rollout` (greedy on
+  `heuristic`, 15% random), the stored draw order taken as known.
+tools/exam/bench.py compares them on saved stages (docs/architecture.md, Search).
 """
 from __future__ import annotations
 
 import functools
 import math
+import os
 import random
+import threading
 import time
 
 from .sim import REST, State, apply, end_turn, legal_actions
@@ -72,8 +82,8 @@ def rollout(s: State, rng: random.Random, eps: float = 0.15) -> int:
 WEIGHTS = {
     "": {"imp": 1.0, "focus": 1.0, "focus_h": 6, "good": 4.0, "perfect": 3.0, "motivation": 0.6, "mot_h": 6,
          "genki": 0.35, "stamina": 0.15, "fullpower": 1.0},
-    "センス": {"imp": 1.0, "focus": 3.5162, "focus_h": 11, "good": 17.6816, "perfect": 6.5236, "motivation": 0.6,
-              "mot_h": 6, "genki": 0.2187, "stamina": 0.15, "fullpower": 1.0},
+    "センス": {"imp": 1.0, "focus": 8.1874, "focus_h": 17, "good": 63.4036, "perfect": 15.3434, "motivation": 0.6,
+              "mot_h": 6, "genki": 0.2187, "stamina": 0.15, "fullpower": 1.0, "good_focus": 0.42, "boost": 0.5},
 }
 
 
@@ -165,12 +175,13 @@ def _ucb(s: State, budget: float, rng: random.Random, max_rollouts: int | None, 
 
 
 def _race(s: State, budget: float, rng: random.Random, max_rollouts: int | None, target: float | None,
-          eps: float = 0.15, z: float = 2.5, min_rounds: int = 2, tuned: bool = False) -> dict[int, tuple]:
+          eps: float = 0.15, z: float = 2.5, min_rounds: int = 2, tuned: bool = False,
+          weights: str | None = None) -> dict[int, tuple]:
     """Racing with common random numbers: each round samples one world (a shuffle of the draw pile, whose
     order is unknown, and a rollout seed) and plays every action still in the race in it; an action whose
     paired difference to the leader is below zero by `z` standard errors drops out."""
     acts = legal_actions(s)
-    w = weights_for(s) if tuned else None
+    w = WEIGHTS[weights] if weights else weights_for(s) if tuned else None
     vals: dict[int, list[float]] = {a: [] for a in acts}
     util: dict[int, list[float]] = {a: [] for a in acts}
     alive = list(acts)
@@ -232,32 +243,55 @@ def _stat(mean: float, n: int, hits: int, target: float | None) -> tuple:
     return (mean, n) if target is None else (mean, n, hits / n if n else 0.0)
 
 
-SOLVERS = {"ucb": _ucb, "race": _race}
-for _e in (0.0, 0.05, 0.1, 0.15):
-    SOLVERS[f"racew{int(_e * 100)}"] = functools.partial(_race, eps=_e, tuned=True)
-DEFAULT = "ucb"
+SOLVERS = {"ucb": _ucb, "race": functools.partial(_race, eps=0.0, tuned=True),
+           "race-untuned": _race}
+
+
+def solver_fn(name: str):
+    """A SOLVERS name, optionally with keyword overrides for experiments: "race:z=1.5,eps=0.05"."""
+    base, _, args = name.partition(":")
+    fn = SOLVERS[base]
+    if args:
+        def val(v: str):
+            if v in ("True", "False"):
+                return v == "True"
+            try:
+                return float(v)
+            except ValueError:
+                return v
+        kw = {k: val(v) for k, v in (x.split("=") for x in args.split(","))}
+        fn = functools.partial(fn, **kw)
+    return fn
+
+
+DEFAULT = "race"
 
 
 # ── parallel: helper processes each run the solver on their own worlds; results are pooled ──
 
 _HELPERS: list = []   # [process, connection, id of the card library it holds]
+_HELPERS_LOCK = threading.Lock()   # one parallel search at a time; a concurrent caller runs alone
+WORKERS = int(os.environ.get("GK_SEARCH_WORKERS") or max(1, min(4, (os.cpu_count() or 1) // 3)))
 
 
 def _helper_main(conn) -> None:
     libs: dict = {}
     while True:
         try:
-            msg = conn.recv()
+            cid, token, lib, st, deadline, seed, max_rollouts, target, solver = conn.recv()
         except EOFError:
             return
-        token, lib, st, budget, seed, max_rollouts, target, solver = msg
         if lib is not None:
             libs = {token: lib}
         st.lib = libs.get(token, {})
+        budget = deadline - time.monotonic()   # CLOCK_MONOTONIC is system-wide: a late start gets less
+        if max_rollouts is None and budget < 0.05:
+            conn.send((cid, None))
+            continue
         try:
-            conn.send(SOLVERS[solver](st, budget, random.Random(seed), max_rollouts, target))
-        except Exception as e:   # noqa: BLE001 (the parent falls back to its own result)
-            conn.send(e)
+            conn.send((cid, solver_fn(solver)(st, budget, random.Random(seed), max_rollouts, target)))
+        except Exception:   # noqa: BLE001 (the parent pools what it gets)
+            conn.send((cid, None))
 
 
 def _helpers(n: int) -> list:
@@ -284,50 +318,62 @@ def _merge(parts: list[dict[int, tuple]], target: float | None) -> dict[int, tup
     return out
 
 
+_CALLS = iter(range(1, 1 << 62))
+
+
 def _parallel(s: State, budget: float, rng: random.Random, max_rollouts: int | None, target: float | None,
               solver: str, workers: int) -> dict[int, tuple]:
     hs = _helpers(workers - 1)
+    cid = next(_CALLS)
+    deadline = time.monotonic() + budget
     lib, s.lib = s.lib, None
+    token = id(lib)
     sent = []
     try:
         for h in hs:
-            token = id(lib)
             try:
-                h[1].send((token, lib if h[2] != token else None, s, budget, rng.getrandbits(64), max_rollouts,
-                           target, solver))
+                h[1].send((cid, token, lib if h[2] != token else None, s, deadline, rng.getrandbits(64),
+                           max_rollouts, target, solver))
                 h[2] = token
                 sent.append(h)
             except (OSError, ValueError):
                 h[0].kill()
     finally:
         s.lib = lib
-    parts = [SOLVERS[solver](s, budget, rng, max_rollouts, target)]
+    parts = [solver_fn(solver)(s, budget, rng, max_rollouts, target)]
+    until = time.monotonic() + (0.3 if max_rollouts is None else 60.0)   # a helper later than this is left out
     for h in sent:
         try:
-            if h[1].poll(budget + 5.0):
-                r = h[1].recv()
-                if isinstance(r, dict):
-                    parts.append(r)
-                continue
-        except (OSError, EOFError):
-            pass
-        h[0].kill()
+            while h[1].poll(max(0.0, until - time.monotonic())):
+                got, r = h[1].recv()
+                if got == cid:   # an older call's late answer is dropped
+                    if r:
+                        parts.append(r)
+                    break
+        except (OSError, EOFError, TypeError, ValueError):
+            h[0].kill()
     return _merge(parts, target)
 
 
 def evaluate(s: State, budget: float = 1.0, rng: random.Random | None = None, max_rollouts: int | None = None,
-             target: float | None = None, solver: str | None = None, workers: int = 1) -> dict[int, tuple]:
+             target: float | None = None, solver: str | None = None, workers: int | None = None) -> dict[int, tuple]:
     """action → (mean final score, rollouts), or (mean, rollouts, P(final ≥ target)) with a target.
 
-    `solver` picks one of SOLVERS (default DEFAULT); `max_rollouts` replaces the time budget (for tests).
+    `solver` picks one of SOLVERS (default DEFAULT; "name:key=value,…" overrides its parameters);
+    `max_rollouts` replaces the time budget (per process); `workers` processes in all (default WORKERS,
+    GK_SEARCH_WORKERS). A seeded rng with max_rollouts and one worker gives the same result every time.
     The best action is the one `choose` returns: the highest P(reach) with a target, else mean."""
     rng = rng or random.Random()
     acts = legal_actions(s)
     if len(acts) <= 1:
         return {a: _stat(float(s.score), 0, 0, target) for a in acts}
-    if workers > 1:
-        return _parallel(s, budget, rng, max_rollouts, target, solver or DEFAULT, workers)
-    return SOLVERS[solver or DEFAULT](s, budget, rng, max_rollouts, target)
+    workers = WORKERS if workers is None else workers
+    if workers > 1 and _HELPERS_LOCK.acquire(blocking=False):
+        try:
+            return _parallel(s, budget, rng, max_rollouts, target, solver or DEFAULT, workers)
+        finally:
+            _HELPERS_LOCK.release()
+    return solver_fn(solver or DEFAULT)(s, budget, rng, max_rollouts, target)
 
 
 def best(stats: dict[int, tuple]) -> int:
@@ -336,5 +382,5 @@ def best(stats: dict[int, tuple]) -> int:
 
 
 def choose(s: State, budget: float = 1.0, rng: random.Random | None = None, max_rollouts: int | None = None,
-           target: float | None = None, solver: str | None = None, workers: int = 1) -> int:
+           target: float | None = None, solver: str | None = None, workers: int | None = None) -> int:
     return best(evaluate(s, budget, rng, max_rollouts, target, solver, workers))

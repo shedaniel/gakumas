@@ -27,6 +27,7 @@ import random
 import statistics
 import sys
 import time
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "server"))
@@ -135,8 +136,8 @@ def main() -> None:
     jobs.sort(key=lambda j: -len(j[1]["turns"]))   # long games first, for a tidy finish
     t0 = time.time()
     results = []
-    with mp.get_context("fork").Pool(a.jobs) as pool:
-        for i, r in enumerate(pool.imap_unordered(play, jobs), 1):
+    with ProcessPoolExecutor(a.jobs, mp_context=mp.get_context("fork")) as pool:
+        for i, r in enumerate(pool.map(play, jobs), 1):
             results.append(r)
             if i % max(1, len(jobs) // 10) == 0:
                 print(f"{i}/{len(jobs)} games, {time.time() - t0:.0f}s", file=sys.stderr, flush=True)
