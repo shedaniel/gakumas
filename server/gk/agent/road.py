@@ -332,6 +332,8 @@ def parse_statuses(pages: list[list[dict]]) -> dict[str, dict]:
                 continue
             t = norm(e["text"])
             key = next((k for k in sorted(STATUS_NAMES, key=len, reverse=True) if t.startswith(k)), None)
+            if not key and len(t) >= 3 and not re.search(r"\d", t) and re.fullmatch(r"[ぁ-んァ-ヶー一-龯・（）()]+", t):
+                key = "?" + t  # a title we have no name for: kept (and warned about) so its name can be learnt
             if not key or key in found:
                 continue
             line = " ".join(norm(o["text"]) for o in sorted(els, key=lambda o: o["box"][0])
@@ -360,7 +362,10 @@ async def read_statuses(r: Run) -> dict[str, dict] | None:
     # 消費体力減少, which the score shows were on, and the mirror was synced to 0 of each
     pages = await read_popup_texts(r, 5, (270, 300), to_end=True)
     await close_popup(r)
-    return parse_statuses(pages)
+    found = parse_statuses(pages)
+    for k in [k for k in found if k.startswith("?")]:
+        await r.step(f"unknown status 「{k[1:]}」: {found[k].get('line', '')}", "warn")
+    return found
 
 
 def sequence_heads(heads: list[tuple[float, int | None]]) -> list[tuple[float, int]]:

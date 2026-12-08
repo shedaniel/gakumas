@@ -762,7 +762,7 @@ and plays to the end:
    Our score's crop runs 3 px past our column's right frame line: a 6-digit score overflows it, and the old
    crop dropped the last digit (188,119 read as 18,811). A status the list read misses keeps the mirror's own
    value (集中 98 missing once read as 0 and sank the prediction); スランプ is synced. A lone selected card hides
-   its label under SELECT: `wait_ready` taps the stage (270, 250) to deselect it.
+   its label under SELECT: `wait_ready` taps the stage (270, 250) to deselect it. A status-list title with no known name (kana/kanji, no digits) is kept as `?<title>` with its value line and logged as 「unknown status …」, so a new status's name can be learnt from the run log (e.g. stage 20's looped-arrow 「N回」 status from 「次に使用するアクティブスキルカードの効果をもう1回発動」); the mirror ignores it until it is mapped.
    **ターン追加**: a turn can be added mid-battle (stage 20's P item: an active card right after a mental one,
    9 times); the dial then stays at 1. A new hand with the dial unchanged, after the mirror's turn was over, counts as
    an added turn: the total grows by one, the mirror's turns (and multipliers, the last turn's) are extended if its
