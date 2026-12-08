@@ -13,6 +13,7 @@ dependencies = [
     "rapidocr>=3.10.0",
     "onnxruntime>=1.32.0",
     "openvino>=2026.5.0; platform_machine == 'x86_64'",
+    "pyyaml>=6",  # tools/exam/masterdata.py parses the master data (YAML)
 ]
 
 [project.scripts]

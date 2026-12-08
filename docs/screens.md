@@ -64,6 +64,8 @@ A free practice mode: no stamina or items. Contest tab → アイドルへの道
    - **Schedule** (`bev*`): 「現在Nターン目」, 「3位以上で合格」, the three multipliers, then each later turn
      as 「Nターン後」 with its parameter and any 応援/トラブル event and its condition (「好印象が60以上の
      場合、好印象2倍」, 「スコアが6900未満の場合、不調4ターン」). Scrolls; closes with the round ×.
+     The current turn's event (turn 1's at the start) is not listed: the road agent takes it from master
+     data (docs/architecture.md, Master data).
      Every later turn has a row, in order. OCR often drops the lone 「1」 of 「1ターン後」 (which once left
      turn 2's type unknown, saved as `?`) or reads a 2 as 1, so `sequence_heads` numbers each page's headers
      as row index + the offset most read numbers agree on.
