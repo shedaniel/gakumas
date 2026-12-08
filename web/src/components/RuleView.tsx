@@ -245,6 +245,7 @@ function Conds({ conds, label = "条件" }: { conds: Cond[]; label?: string }) {
 
 const EVENT: Record<string, string> = {
   turn_start: "ターン開始時",
+  turn_drawn: "ターン開始後",
   turn_end: "ターン終了時",
   skip: "スキップ時",
   cost_stamina: "体力消費時",
