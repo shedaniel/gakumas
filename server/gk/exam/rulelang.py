@@ -4,12 +4,12 @@ Card, P item and stage text is parsed once, by the compiler (`compiler.py`, `too
 into the effect dataclasses of `effects.py`; this module writes those as JSON rules and reads them back.
 The runtime (sim, search, the emulator, the road mirror) only ever loads rules, never text.
 
-    to_rule(Score(5, times=2))          → {"op": "score", "value": 5, "times": 2}
-    from_rule({"op": "score", ...})     → Score(5, times=2)
+    to_rule(Score(5, times=2))          → {"do": "score", "value": 5, "times": 2}
+    from_rule({"do": "score", ...})     → Score(5, times=2)
     render([If(Cond("res", "focus", ">=", 3), (Score(2, 3),)), Gain("focus", 4)])
                                         → "if focus>=3: score 2x3; gain focus +4"
 
-An effect is an object with `op` (the dataclass name in snake_case: score, score_pct, gain, if, delayed,
+An effect is an object with `do` (the dataclass name in snake_case: score, score_pct, gain, if, delayed,
 trigger, …) and its non-default fields; a condition is an object with `test` (the `Cond.kind`) and its
 fields. Nested effects (`then`, `mods`, a growth's `event`) are lists / objects of the same shape. The
 mapping is generic over the dataclasses, so a field added in effects.py needs no change here, and the
@@ -53,6 +53,8 @@ def _effect_classes() -> dict[str, type]:
 
 OPS: dict[str, type] = _effect_classes()
 OP_OF: dict[type, str] = {v: k for k, v in OPS.items()}
+assert not any(f.name == "do" for c in OPS.values() for f in dataclasses.fields(c)), "`do` is the rule key"
+assert not any(f.name == "test" for f in dataclasses.fields(Cond)), "`test` is the condition key"
 
 
 # ───────────────────────────── JSON ⇄ dataclasses ─────────────────────────────
@@ -84,7 +86,7 @@ def to_rule(x: Effect | Cond) -> dict:
     op = OP_OF.get(type(x))
     if op is None:
         raise RuleError(f"not a rule type: {type(x).__name__}")
-    return {"op": op, **_fields(x)}
+    return {"do": op, **_fields(x)}
 
 
 def _dec(v):
@@ -102,8 +104,8 @@ def from_rule(d: dict) -> Effect | Cond:
     try:
         if "test" in d:
             return Cond(kind=d["test"], **{k: _dec(v) for k, v in d.items() if k != "test"})
-        cls = OPS[d["op"]]
-        return cls(**{k: _dec(v) for k, v in d.items() if k != "op"})
+        cls = OPS[d["do"]]
+        return cls(**{k: _dec(v) for k, v in d.items() if k != "do"})
     except KeyError as e:
         raise RuleError(f"unknown rule op {e} in {d}") from None
     except TypeError as e:
@@ -280,7 +282,7 @@ def render_effect(e: Effect) -> str:
     if t == "Unknown":
         return f"?「{e.text}」"
     d = to_rule(e)
-    op = d.pop("op")
+    op = d.pop("do")
     return op + "(" + ", ".join(f"{k}={v}" for k, v in d.items()) + ")"
 
 

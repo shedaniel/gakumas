@@ -1,0 +1,174 @@
+{
+ "_about": "Hand-written card rules applied over the compiled cards.json (gk.exam.rulelang.apply_override). A value is a rule list (replaces `rules`) or an object of fields to replace; keys starting with _ are notes.",
+ "ハッスル": {
+  "_why": "OCR reordered the lines (アクティブスキルカードのパラメータ値増加+4)",
+  "rules": [
+   {"do": "stance", "kind": "strength"},
+   {"do": "gain", "res": "fullpower", "amount": 2},
+   {"do": "card_mod", "scope": "active", "field": "param", "delta": 4}
+  ]
+ },
+ "ハッスル+": {
+  "_why": "OCR reordered the lines",
+  "rules": [
+   {"do": "stance", "kind": "strength"},
+   {"do": "gain", "res": "fullpower", "amount": 3},
+   {"do": "card_mod", "scope": "active", "field": "param", "delta": 6}
+  ]
+ },
+ "天使の微笑み": {
+  "_why": "OCR split 除外以外にあるトラブルカードが2枚以上の場合 across lines",
+  "rules": [
+   {"do": "gain", "res": "impression", "amount": 4},
+   {"do": "if", "cond": {"test": "trouble_ge", "value": 2}, "then": [{"do": "gain", "res": "genki", "amount": 4}]},
+   {"do": "score_pct", "res": "impression", "pct": 70}
+  ]
+ },
+ "天使の微笑み+": {
+  "_why": "OCR split the condition across lines",
+  "rules": [
+   {"do": "gain", "res": "impression", "amount": 5},
+   {"do": "if", "cond": {"test": "trouble_ge", "value": 2}, "then": [{"do": "gain", "res": "genki", "amount": 6}]},
+   {"do": "score_pct", "res": "impression", "pct": 100}
+  ]
+ },
+ "ごきげんスキップ": {
+  "_why": "OCR merged lines (元気+4除外以外にある…)",
+  "rules": [
+   {"do": "gain", "res": "genki", "amount": 4},
+   {"do": "score_pct", "res": "genki", "pct": 60},
+   {"do": "if", "cond": {"test": "trouble_ge", "value": 2}, "then": [{"do": "heal", "amount": 4}]}
+  ]
+ },
+ "ごきげんスキップ+": {
+  "_why": "OCR merged lines",
+  "rules": [
+   {"do": "gain", "res": "genki", "amount": 4},
+   {"do": "score_pct", "res": "genki", "pct": 80},
+   {"do": "if", "cond": {"test": "trouble_ge", "value": 2}, "then": [{"do": "heal", "amount": 4}]}
+  ]
+ },
+ "トレンドリーダー": {
+  "_why": "OCR cut パラメータ上昇量増加・2回 across lines; the 成長 line continues",
+  "rules": [
+   {"do": "zone", "op": "hold_self"},
+   {"do": "if", "cond": {"test": "stance", "name": "fullpower", "negate": true}, "then": [{"do": "extra_play"}]},
+   {"do": "if", "cond": {"test": "stance", "name": "fullpower"}, "then": [{"do": "score", "value": 3, "times": 2, "fp_pct": 50}]},
+   {"do": "growth", "event": {"do": "trigger", "event": "used", "then": [], "filter": "self", "cond": {"test": "stance", "name": "fullpower"}}, "mods": [{"do": "card_mod", "scope": "self", "field": "param", "delta": 5}, {"do": "card_mod", "scope": "self", "field": "fullpower_cost", "delta": 1, "limit": 4}]}
+  ]
+ },
+ "トレンドリーダー+": {
+  "_why": "the 成長 line continues on the next (全力値コスト値増加+1(4回まで) belongs to it)",
+  "rules": [
+   {"do": "zone", "op": "hold_self"},
+   {"do": "if", "cond": {"test": "stance", "name": "fullpower", "negate": true}, "then": [{"do": "extra_play"}]},
+   {"do": "if", "cond": {"test": "stance", "name": "fullpower"}, "then": [{"do": "score", "value": 10, "times": 2, "fp_pct": 100}]},
+   {"do": "growth", "event": {"do": "trigger", "event": "used", "then": [], "filter": "self", "cond": {"test": "stance", "name": "fullpower"}}, "mods": [{"do": "card_mod", "scope": "self", "field": "param", "delta": 5}, {"do": "card_mod", "scope": "self", "field": "fullpower_cost", "delta": 1, "limit": 4}]}
+  ]
+ },
+ "トレーニングの成果": {
+  "_why": "OCR moved 以降1回まで、 onto the 全力値 line",
+  "rules": [
+   {"do": "gain", "res": "fullpower", "amount": 3},
+   {"do": "score", "value": 28, "fp_pct": 100},
+   {"do": "trigger", "event": "fullpower_end", "then": [{"do": "stance", "kind": "preserve", "level": 2}], "limit": 1, "cond": {"test": "stance", "name": "fullpower", "negate": true}}
+  ]
+ },
+ "トレーニングの成果+": {
+  "_why": "OCR moved 以降1回まで、 onto the 全力値 line",
+  "rules": [
+   {"do": "gain", "res": "fullpower", "amount": 4},
+   {"do": "score", "value": 28, "fp_pct": 200},
+   {"do": "trigger", "event": "fullpower_end", "then": [{"do": "stance", "kind": "preserve", "level": 2}], "limit": 1, "cond": {"test": "stance", "name": "fullpower", "negate": true}}
+  ]
+ },
+ "紫電一閃": {
+  "_why": "OCR reordered やる気が6以上の場合 (as 紫電一閃+)",
+  "rules": [
+   {"do": "gain", "res": "impression", "amount": 2},
+   {"do": "trigger", "event": "turn_end", "then": [{"do": "score_pct", "res": "impression", "pct": 80}], "limit": 4, "cond": {"test": "res", "res": "motivation", "value": 6}}
+  ]
+ },
+ "柔らかな光の中で": {
+  "_why": "OCR lost the numbers' order; as 柔らかな光の中で+ without its own パラメータ+2",
+  "use_if": [
+   {"test": "res", "res": "focus", "value": 3}
+  ],
+  "rules": [
+   {"do": "extra_play"},
+   {"do": "delayed", "turns": 1, "then": [{"do": "score", "value": 2, "times": 2}], "at_end": true},
+   {"do": "delayed", "turns": 2, "then": [{"do": "score", "value": 2, "times": 3}], "at_end": true}
+  ]
+ },
+ "認めてくれるひと": {
+  "_why": "missing 、 after の場合",
+  "rules": [
+   {"do": "gain", "res": "impression", "amount": 3},
+   {"do": "if", "cond": {"test": "removed_ge", "value": 7}, "then": [{"do": "gain", "res": "impression", "amount": 5}]},
+   {"do": "if", "cond": {"test": "removed_ge", "value": 11}, "then": [{"do": "score_pct", "res": "impression", "pct": 170}]}
+  ]
+ },
+ "置き去りな自分": {
+  "_why": "OCR moved 全力効果の onto the 全力値 line (as 置き去りな自分+)",
+  "rules": [
+   {"do": "stance", "kind": "preserve"},
+   {"do": "gain", "res": "fullpower", "amount": 2},
+   {"do": "card_mod", "scope": "tag:fullpower+active", "field": "param", "delta": 40},
+   {"do": "card_mod", "scope": "tag:fullpower+active", "field": "cost", "delta": 8}
+  ]
+ },
+ "対象、ロックオン": {
+  "_why": "OCR cut スキルカードを引く (as 対象、ロックオン+)",
+  "rules": [
+   {"do": "gain", "res": "genki", "amount": 6},
+   {"do": "buff", "kind": "boost_impression", "value": 100, "turns": 3},
+   {"do": "if", "cond": {"test": "res", "res": "impression", "value": 10}, "then": [{"do": "trigger", "event": "turn_start", "then": [{"do": "draw"}], "turns": 3}]}
+  ]
+ },
+ "舞台の支配者": {
+  "_why": "OCR interleaved two conditional lines",
+  "rules": [
+   {"do": "score_pct", "res": "good", "pct": 450},
+   {"do": "if", "cond": {"test": "res", "res": "focus", "value": 6}, "then": [{"do": "score", "value": 40, "good_mult": 3}]},
+   {"do": "if", "cond": {"test": "res", "res": "focus", "value": 10}, "then": [{"do": "delayed", "turns": 1, "then": [{"do": "draw", "n": 2}]}]}
+  ]
+ },
+ "グランドフィナーレ": {
+  "_why": "OCR merged three lines; 回数増加+1 belongs to the 移動時効果",
+  "rules": [
+   {"do": "score", "value": 50, "fp_pct": 350},
+   {"do": "lose_stamina", "pct_max": 100},
+   {"do": "trigger", "event": "move", "then": [{"do": "card_mod", "scope": "held", "field": "times", "delta": 1}], "filter": "held"}
+  ]
+ },
+ "のんびり屋さん+": {
+  "_why": "OCR cut 温存の場合 (as のんびり屋さん)",
+  "rules": [
+   {"do": "gain", "res": "fullpower", "amount": 3},
+   {"do": "trigger", "event": "turn_start", "then": [{"do": "stance", "kind": "leisure"}], "cond": {"test": "stance", "name": "preserve"}}
+  ]
+ },
+ "受け取ってくれる?+": {
+  "_why": "OCR reordered the lines (as 受け取ってくれる?)",
+  "rules": [
+   {"do": "stance", "kind": "preserve"},
+   {"do": "trigger", "event": "used", "then": [{"do": "card_mod", "scope": "tag:strength", "field": "param", "delta": 3}], "filter": "tag:strength"}
+  ]
+ },
+ "甘く溶ける心+": {
+  "_why": "OCR reordered the lines (温存2段階目に変更 ends the trigger)",
+  "rules": [
+   {"do": "stance", "kind": "strength"},
+   {"do": "draw"},
+   {"do": "trigger", "event": "used", "then": [{"do": "stance", "kind": "preserve", "level": 2}], "filter": "active", "limit": 3, "cond": {"test": "stance", "value": 2, "name": "strength"}}
+  ]
+ },
+ "ファンが望むこと+": {
+  "_why": "OCR glued レッスン開始時手札に入る into the trigger line (as ファンが望むこと)",
+  "flags": ["once", "unique", "start_in_hand"],
+  "rules": [
+   {"do": "stance", "kind": "preserve"},
+   {"do": "trigger", "event": "stance_enter", "then": [{"do": "gain", "res": "fullpower", "amount": 2}], "filter": "strength"}
+  ]
+ }
+}

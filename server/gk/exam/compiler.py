@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from .effects import Effect, Unknown, _walk, load_entries, parse_card, parse_stage_text, zukan_path
+from .effects import Unknown, _walk, load_entries, parse_card, parse_stage_text, zukan_path
 from .rulelang import (
     apply_override, card_db, card_to_rule, render, rules_of, stage_source,
 )
@@ -75,15 +75,13 @@ def parse_catalogue(path: str | Path | None = None):
 def _entry_from_rule(name: str, base: dict, lines: list[str]) -> dict:
     """A zukan-shaped entry for `parse_card` from a DB entry and replacement effect lines."""
     cost = base.get("cost") or {}
-    res = cost.get("resources") or {}
     flags = set(base.get("flags") or ())
     return {
         "name": name, "effects": list(lines), "type": base.get("plan") or "", "upgraded": bool(base.get("upgraded")),
         "tags": (["レッスン中1回"] if "once" in flags else []) + (["重複不可"] if "unique" in flags else []),
         "card": {"card_type": base.get("type") or "active", "rarity": base.get("rarity") or "",
                  "cost": {"kind": "stamina_direct" if cost.get("direct") else "stamina",
-                          "value": cost.get("stamina") or 0},
-                 "_res": res},
+                          "value": cost.get("stamina") or 0}},
     }
 
 
@@ -132,10 +130,17 @@ def ensure_compiled(config: dict, db: dict | None = None) -> dict:
     return config if is_compiled(config) else compile_stage(config, db)
 
 
+def dumps(data, level: int = 0) -> str:
+    """JSON with one rule (an object with `do` or `test`) per line, for readable diffs."""
+    pad, inner = " " * level, " " * (level + 1)
+    if isinstance(data, dict) and data and not ("do" in data or "test" in data):
+        body = ",\n".join(f"{inner}{json.dumps(k, ensure_ascii=False)}: {dumps(v, level + 1)}" for k, v in data.items())
+        return "{\n" + body + "\n" + pad + "}"
+    if isinstance(data, list) and any(isinstance(x, (dict, list)) for x in data):
+        return "[\n" + ",\n".join(inner + dumps(x, level + 1) for x in data) + "\n" + pad + "]"
+    return json.dumps(data, ensure_ascii=False, separators=(", ", ": "))
+
+
 def write_json(path: Path, data) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=1, sort_keys=False) + "\n")
-
-
-__all__ = ["compile_card", "compile_item", "compile_catalogue", "compile_custom", "compile_stage", "compile_text",
-           "ensure_compiled", "parse_catalogue", "write_json", "Effect"]
+    path.write_text(dumps(data) + "\n")
