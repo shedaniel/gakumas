@@ -226,9 +226,13 @@ export function ExamBattle({
 }) {
   const best = ranking?.ranked[0]?.mean ?? null;
   const [picked, setPicked] = useState<number | "skip" | null>(null);
-  // The selection follows the solver's pick until the user picks a row; a new hand clears it.
+  // Only playable rows can be selected. Until the user picks one, the selection is the solver's best
+  // play in auto mode (once ranked), else the first playable card, else スキップ. A new hand clears it.
+  const choices: (number | "skip")[] = view.done ? [] : [...view.hand.filter((c) => c.playable).map((c) => c.inst), "skip"];
   const top = ranking?.ranked[0]?.action;
-  const selected = picked ?? (top === "skip" ? "skip" : typeof top === "number" ? top : (view.hand[0]?.inst ?? null));
+  const best_ = top === "skip" ? "skip" : typeof top === "number" ? top : null;
+  const fallback = auto && best_ !== null && choices.includes(best_) ? best_ : (choices[0] ?? null);
+  const selected = picked !== null && choices.includes(picked) ? picked : fallback;
   const handKey = view.hand.map((c) => c.inst).join(",") + `|${view.turn}|${view.log.length}`;
   useEffect(() => setPicked(null), [handKey]);
   const card = view.hand.find((c) => c.inst === selected);
@@ -239,7 +243,7 @@ export function ExamBattle({
     const onKey = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLElement && e.target.closest("input, textarea, [role=dialog]")) return;
       if (e.metaKey || e.ctrlKey || e.altKey || busy) return;
-      const keys: (number | "skip")[] = [...view.hand.map((c) => c.inst), "skip"];
+      const keys = choices;
       const n = Number(e.key);
       if (n >= 1 && n <= view.hand.length && view.hand[n - 1].playable) onPlay(view.hand[n - 1].inst);
       else if (e.key === "s" && !view.done) onPlay("skip");
@@ -249,14 +253,11 @@ export function ExamBattle({
         e.preventDefault();
         const i = keys.indexOf(selected);
         setPicked(keys[Math.max(0, Math.min(keys.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)))]);
-      } else if (e.key === "Enter" && selected !== null && !view.done) {
-        const c = view.hand.find((x) => x.inst === selected);
-        if (selected === "skip" || c?.playable) onPlay(selected);
-      }
+      } else if (e.key === "Enter" && selected !== null && !view.done) onPlay(selected);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [view, busy, selected, onPlay, onUndo, onRecommend]);
+  }, [view, busy, selected, choices, onPlay, onUndo, onRecommend]);
 
   return (
     <div className="flex flex-col">

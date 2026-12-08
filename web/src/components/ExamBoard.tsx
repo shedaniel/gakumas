@@ -4,7 +4,7 @@ import { CardIcon } from "@/components/ExamSetup";
 import { CostPill, LimitPill, RuleBody, RuleCard, StatusChip, WithSource } from "@/components/RuleView";
 import { Button } from "@/components/ui/button";
 import type { Action, ExamView, HandCard, Ranking } from "@/lib/exam";
-import { STANCE, type StageItem, TURN_SHORT, TURN_STATUS, buffInfo, isStatus, n, statusLabel } from "@/lib/rules";
+import { CARD_TYPE, FLAG, STANCE, type StageItem, TURN_SHORT, TURN_STATUS, buffInfo, isStatus, n, statusLabel } from "@/lib/rules";
 import { cn } from "@/lib/utils";
 
 /**
@@ -127,11 +127,16 @@ function Deltas({ preview }: { preview: HandCard["preview"] }) {
   );
 }
 
+/** A card's type and flags as one muted line: アクティブ · レッスン中1回 · 重複不可. */
+function meta(rule: NonNullable<HandCard["rule"]>): string {
+  return [rule.type ? (CARD_TYPE[rule.type] ?? rule.type) : "", ...rule.flags.map((f) => FLAG[f] ?? f)].filter(Boolean).join(" · ");
+}
+
 const COLS =
   "grid grid-cols-[1.25rem_minmax(8rem,1.6fr)_6rem_4.5rem_minmax(7rem,2fr)_4.5rem_1.75rem] max-sm:grid-cols-[1.25rem_minmax(7rem,1fr)_4rem_4.5rem_1.75rem] items-center gap-x-3";
 
 /**
- * The hand as a Finder list view. Click selects (the preview pane shows its rule); double-click or the
+ * The hand as a Finder list view. Click selects a playable row (the preview pane shows its rule); double-click or the
  * row's play button plays it. The solver's expected final score and gap to the best fill the 期待
  * column; スキップ is the last row.
  */
@@ -177,7 +182,8 @@ export function HandList({
             key={key}
             role="option"
             aria-selected={on}
-            onClick={() => onSelect(key)}
+            aria-disabled={!playable}
+            onClick={() => playable && onSelect(key)}
             onDoubleClick={() => playable && !busy && onPlay(key)}
             className={cn(
               COLS,
@@ -201,7 +207,12 @@ export function HandList({
               ) : (
                 <span className="size-6 shrink-0" />
               )}
-              <span className={cn("truncate", r?.rank === 0 && "font-semibold")}>{card ? card.name : "スキップ"}</span>
+              <span className="flex min-w-0 flex-col leading-tight">
+                <span className={cn("truncate", r?.rank === 0 && "font-semibold")}>{card ? card.name : "スキップ"}</span>
+                {card?.rule && meta(card.rule) && (
+                  <span className={cn("truncate text-[11px]", on ? "text-primary-foreground/80" : "text-muted-foreground")}>{meta(card.rule)}</span>
+                )}
+              </span>
             </span>
             <span className={cn("text-xs max-sm:hidden", on && "[&_*]:!text-primary-foreground")}>
               {card?.rule ? <CostPill cost={card.rule.cost} current={Number.isFinite(Number(card.cost)) ? Number(card.cost) : null} /> : null}
