@@ -337,7 +337,8 @@ class Run:
                 continue
             if await self.close_dialog(v):
                 continue
-            if any(w in norm(e.text) for e in v.elements for w in ("タップで表示", "ログインボーナス", "LOGINBONUS")):
+            if any(w in norm(e.text) for e in v.elements for w in ("タップで表示", "ログインボーナス", "LOGINBONUS",
+                                                                     "開催期間")):  # 開催期間: a campaign bonus (学マス水曜日)
                 # The title screen (after a restart or the daily reset) and the login bonus: a tap moves on.
                 await self.tap(El("icon", (0.4, 0.17, 0.2, 0.04), "empty space"), f"move on from {v.name}")
                 continue
