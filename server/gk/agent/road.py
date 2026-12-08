@@ -1430,7 +1430,7 @@ def selected_stage(v: View) -> int | None:
 
 
 async def select_stage(r: Run, n: int) -> View:
-    """On the map, tap stage `n`'s node (scrolling to it) so its 挑戦する shows; the selected node reads STAGE n."""
+    """On the map, tap stage `n`'s node (scrolling to it) so its 挑戦する shows; the selected node reads STAGE n. Waits up to 5 s for the selection to settle before tapping again (a second tap mid-animation undoes it)."""
     from gk.agent.actions import Failed
 
     v = await r.scene()
@@ -1442,10 +1442,11 @@ async def select_stage(r: Run, n: int) -> View:
             # the node's star row below its number (the number itself can sit under a P ranking badge)
             await r.tap(nodes[n], f"stage {n} on the map", (x, y + (0.02, 0.05, 0.08)[tries % 3]))
             tries += 1
-            await asyncio.sleep(1.2)
-            v = await r.scene()
-            if selected_stage(v) == n:
-                return v
+            for _ in range(5):  # the node grows and 挑戦する slides under it over ~2 s; a tap meanwhile undoes it
+                await asyncio.sleep(1.0)
+                v = await r.scene()
+                if selected_stage(v) == n:
+                    return v
             continue
         if not nodes:
             await asyncio.sleep(1)
