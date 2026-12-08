@@ -3990,11 +3990,11 @@
   "rarity": "SSR",
   "upgraded": true,
   "rules": [
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "buff", "kind": "gain_motivation", "value": 50}, {"do": "unknown", "text": "(3タ)・次のターン、元気+2"}], "limit": 1}
+   {"do": "trigger", "event": "turn_start", "then": [{"do": "buff", "kind": "gain_motivation", "value": 50, "turns": 3}, {"do": "delayed", "turns": 1, "then": [{"do": "gain", "res": "genki", "amount": 2}]}], "limit": 1}
   ],
-  "rule_text": "whenever turn start (max 1): [buff gain_motivation 50; ?「(3タ)・次のターン、元気+2」]",
+  "rule_text": "whenever turn start (max 1): [buff gain_motivation 50 for 3 turns; next turn: gain genki +2]",
   "source_text": ["ターン開始時、", "やる気増加量増加+50%(3タ)", "次のターン、元気+2", "(レッスン内1回)"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0332.png"
  },
  "シェアハピ缶バッジ": {

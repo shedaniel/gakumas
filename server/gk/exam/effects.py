@@ -330,7 +330,10 @@ def normalise(line: str) -> str:
     s = re.sub(r"(^|[、,)])(?:M|G|C|ビジア?ル|(?:ボーカル)+|(?:ダンス)+)(?=集中|好調|好印象|やる気|元気|消費体力|固定|ターン追加|スキルカード|パラメータ|スコア)", r"\1", s)
     s = s.replace("体カ", "体力")
     s = s.replace("减", "減").replace("调", "調").replace("状能", "状態").replace("スキカー用数", "スキルカード使用数")
-    s = re.sub(r"(?<=\d)タン|(?<=\d)タ-(?=\))|(?<=[、,])[夕タ]ン(?=開始|終了)", "ターン", s)
+    s = re.sub(r"(?<=\d)タン|(?<=\d)タ-?(?=\))|(?<=[、,])[夕タ]ン(?=開始|終了)", "ターン", s)
+    s = re.sub(r"(?<=[ぁ-んァ-ヶー一-龯])`(?=[ぁ-んァ-ヶー一-龯])", "", s)
+    s = re.sub(r"^((?:集中|好調|好印象|やる気|元気|絶好調)がない)場合、", r"\1の場合、", s)  # the condition parser wants 「…の場合、」  # an icon read as ` inside a word (使`用数)
+    s = re.sub(r"(?<=\+\d)×[一-龯]$|(?<=\d)×[一-龯]$", "", s)  # a trailing ×国 (an icon)
     s = re.sub(r"^試験・ステ(?=メタモルフォーゼ)", "試験・ステージ開始後、", s)
     s = re.sub(r"(?<=ターン)[三二一]$", "", s)
     s = re.sub(r"^(国|回|M\)|M\]|M)(?=[぀-ヿ一-鿿])", "", s)
@@ -427,6 +430,12 @@ def _cond(text: str) -> Cond | None:
         return Cond("turns_left_le", value=int(m.group(1)))
     if t == "最終ターン":
         return Cond("last_turn")
+    m = re.fullmatch(r"山札か捨札にあるトラブルカードが(\d+)枚以上", t)
+    if m:
+        return Cond("pile_trouble_ge", value=int(m.group(1)))
+    m = re.fullmatch(rf"({RES_RE})がない", t)  # 集中がない場合
+    if m:
+        return Cond("inactive", RES[m.group(1)])
     m = re.fullmatch(r"除外以外にあるトラブルカードが(\d+)枚以上", t)
     if m:
         return Cond("trouble_ge", value=int(m.group(1)))
@@ -654,6 +663,8 @@ def _item(p: _P) -> list[Effect] | None:
         return [OnceLine()]
     if p.m(r"重複不可"):
         return []
+    if p.m(r"アイドル固有Pアイテムの発動回数\+\d+"):
+        return []  # ASSUMPTION: a no-op for the engine (the idol's own item fires at stage start only)
     if mm := p.m(r"固定体力消費(\d+)"):
         return [Consume("stamina", int(mm.group(1)))]
     if mm := p.m(r"最大体力の(\d+)%分固定体力消費"):
@@ -775,6 +786,12 @@ def _item(p: _P) -> list[Effect] | None:
         return [Zone("play_held")]
     if mm := p.m(r"眠気を山札の(ランダムな位置|一番上)に(?:(\d+)枚?)?生成"):
         return [Zone("gen_sleepy", int(mm.group(2) or 1) or 1, where="random" if "ランダム" in mm.group(1) else "top")]
+    if mm := p.m(r"眠気を捨札に(?:(\d+)枚?)?生成"):
+        return [Zone("gen_sleepy", int(mm.group(1) or 1) or 1, where="discard")]
+    if p.m(r"トラブルカードを除外に移動"):
+        return [Zone("remove_trouble")]
+    if mm := p.m(r"除外にあるスキルカード\(([A-Z,、]+)\)を山札の一番下に移動"):
+        return [Zone("unremove", src="rarity", name=mm.group(1).replace("、", ","), where="bottom")]
     if p.m(r"ランダムな山札か捨札の眠気を除外に移動"):
         return [Zone("remove_sleepy")]
     if p.m(r"ランダムな強化済みスキルカードを、手札に生成"):

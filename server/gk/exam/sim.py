@@ -270,6 +270,8 @@ def check(s: State, c: Cond) -> bool:
         return s.turn == s.max_turns
     if k == "trouble_ge":
         return s.trouble >= c.value
+    if k == "pile_trouble_ge":
+        return sum(1 for i in s.deck + s.discard if s.cards[i].card_type == "trouble") >= c.value
     if k == "removed_ge":
         return len(s.removed) >= c.value
     if k == "pile_ge":
@@ -426,12 +428,15 @@ def _zone(s: State, z: Zone, rng: random.Random, owner: int | None) -> None:
             s.trouble += 1
             if z.where == "top":
                 s.deck.append(i)
+            elif z.where == "discard":
+                s.discard.append(i)
             else:
                 s.deck.insert(rng.randrange(len(s.deck) + 1), i)
     elif op == "unremove":
-        if z.src == "cost":  # only cards costing at least n (消費体力がN以上), each to a random place
-            moved = [i for i in s.removed if s.cards[i].cost >= z.n]
-            s.removed = [i for i in s.removed if s.cards[i].cost < z.n]
+        if z.src in ("cost", "rarity"):  # only cards costing at least n (消費体力がN以上) / of these rarities
+            ok = ((lambda c: c.cost >= z.n) if z.src == "cost" else (lambda c: c.rarity.upper() in z.name.split(",")))
+            moved = [i for i in s.removed if ok(s.cards[i])]
+            s.removed = [i for i in s.removed if not ok(s.cards[i])]
         else:
             moved, s.removed = s.removed, []
         s.trouble += sum(1 for i in moved if s.cards[i].card_type == "trouble")
@@ -440,6 +445,13 @@ def _zone(s: State, z: Zone, rng: random.Random, owner: int | None) -> None:
                 s.deck.insert(rng.randrange(len(s.deck) + 1), i)
         else:
             s.deck[:0] = moved
+    elif op == "remove_trouble":  # every trouble card in the deck and discard to 除外
+        for pile in (s.deck, s.discard):
+            gone = [i for i in pile if s.cards[i].card_type == "trouble"]
+            for i in gone:
+                pile.remove(i)
+                s.removed.append(i)
+            s.trouble -= len(gone)
     elif op == "remove_sleepy":
         for pile in (s.deck, s.discard):
             for i in pile:

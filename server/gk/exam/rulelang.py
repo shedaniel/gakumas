@@ -148,7 +148,7 @@ def render_cond(c: Cond) -> str:
     simple = {
         "any_stance": "any stance", "turn_ge": f"turn>={v}", "turns_left_le": f"turns left<={v}",
         "last_turn": "last turn", "turn_eq": f"turn={v}", "trouble_ge": f"troubles>={v}",
-        "removed_ge": f"removed>={v}", "pile_ge": f"deck+discard>={v}", "stance_count": f"times {c.name}>={v}",
+        "removed_ge": f"removed>={v}", "pile_ge": f"deck+discard>={v}", "pile_trouble_ge": f"trouble in deck+discard>={v}", "stance_count": f"times {c.name}>={v}",
         "stance_changes": f"stance changes>={v}", "clear_pct_le": f"clear<={v}%",
         "fullpower_total_ge": f"fullpower total>={v}", "hand_named_ge": f"hand has {v}x {c.name}",
         "last_type": f"last card {c.name}", "turn_type": f"{c.name} turn", "never": "never", "buff": f"{c.name} on",

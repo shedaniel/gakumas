@@ -412,3 +412,13 @@ def test_complete_cut_items(tmp_path):
     items = {"初星オブジェ(金)": "最終ターンのターン終了時、試験・ステージ中に消費した体カの", "x": "体力回復6"}
     assert [n for n, _ in complete_items(items, p)] == ["初星オブジェ(金)"]
     assert "500%" in items["初星オブジェ(金)"] and items["x"] == "体力回復6"
+
+
+def test_stage22_texts():
+    from gk.exam.compiler import compile_text
+    assert compile_text("直接効果で集中が増加後、眠気を捨札に生成")[1] == "whenever focus gained: zone gen_sleepy to discard"
+    assert compile_text("ターン開始時、山札か捨札にあるトラブルカードが7枚以上の場合、アイドル固有Pアイテムの発動回数+1、"
+                        "トラブルカードを除外に移動(試験・ステージ内10回)")[2] == "ok"
+    assert compile_text("集中がない場合、集中効果のスキルカド使用不可(3タ)")[1] == "if focus=0: buff no_tag:focus for 3 turns"
+    assert compile_text("集中が7以上の場合、スキルカード使`用数追加+1×国")[1] == "if focus>=7: plays +1"
+    assert compile_text("集中が10以上の場合、除外にあるスキルカード(SR,SSR)を山札の一番下に移動")[2] == "ok"

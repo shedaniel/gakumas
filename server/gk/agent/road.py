@@ -468,7 +468,8 @@ def clean(text: str) -> str:
 def loose_name(t: str) -> bool:
     """Shaped like an entry's name rather than effect text: no clause commas or numbers outside brackets."""
     bare = re.sub(r"[(（].*?[)）]", "", t)
-    return len(bare) >= 3 and "、" not in t and not re.search(r"\d", bare) and not t.endswith(("に", "の", "が"))
+    return (len(bare) >= 3 and "、" not in t and not re.search(r"\d", bare) and not t.endswith(("に", "の", "が"))
+            and not re.search(r"を.*に(生成|移動)$|(生成|移動|上昇|回復|増加|減少|無効|発動|獲得)$", bare))
 
 
 def page_entries(els: list[dict], names: list[str], loose: bool = False, bottom: int = 705) -> list[tuple]:

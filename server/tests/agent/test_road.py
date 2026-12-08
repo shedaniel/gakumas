@@ -193,3 +193,10 @@ def test_parse_schedule_drops_a_noisy_cut_off_copy():
             el("10ターン後", 48, 356), el("ビジュアル", 190, 356),
             el("集中が27以上の場合、4ターン後、次に`使用するアクティブスキルカードの効果をもう1回発動(10回)", 200, 404, 260)]
     assert list(road.parse_schedule([page])["events"]) == [10]
+
+
+def test_loose_name_rejects_effect_lines():
+    from gk.agent.road import loose_name
+    assert loose_name("初星オブジェ(銀)")
+    assert not loose_name("眠気を捨札に生成")
+    assert not loose_name("トラブルカードを除外に移動")
