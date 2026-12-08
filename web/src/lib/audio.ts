@@ -5,7 +5,7 @@ const MIN_LEAD = 0.03; // s of sound queued ahead of the playhead
 const MAX_LEAD = 0.25;
 const SLACK = 0.06; // queued this far past the lead: drop packets to catch up
 const SHRINK_AFTER = 10; // s without an underrun before the lead shrinks again
-const RAMP = 0.015; // s time constant of volume changes, so a drag doesn't click
+const RAMP = 0.015;
 
 /** Slider position (0–1) to gain: squared, so the slider's middle sounds like the middle. */
 const gainOf = (volume: number) => Math.min(1, Math.max(0, volume)) ** 2;
