@@ -1036,6 +1036,11 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
     }
     if target:
         await r.step(f"target {target:,} (the rival at rank {r.args.get('rank') or 1} over {len(seen)} results)")
+    objective = r.args.get("objective") or "mean"
+    if objective == "target" and not target:
+        await r.step("objective target: no target yet (no result of this stage seen), searching for the mean", "warn")
+        objective = "mean"
+    goal = target if objective == "target" else None
     config = compile_stage(await master_check(r, config))
     save_stage(r, config)
     for what in (config.get("rules") or {}).get("partial") or []:  # 未対応: the engine skips it, so plans ignore it
@@ -1118,9 +1123,9 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         m.s.turn_over, m.s.done = False, False  # the game is asking for a play
         m.s.plays_left = max(1, m.s.plays_left)
         t0 = time.perf_counter()
-        stats = await asyncio.to_thread(search.evaluate, m.s, budget)
+        stats = await asyncio.to_thread(lambda: search.evaluate(m.s, budget, target=goal, objective=objective))
         took = time.perf_counter() - t0
-        a = max(stats, key=lambda x: (stats[x][0], stats[x][1]))
+        a = search.best(stats)
         await feed.emit(feed.decide, m.s, stats, a, took)
         ranked = sorted(stats.items(), key=lambda kv: -kv[1][0])
         desc = ", ".join(f"{'SKIP' if x == sim.REST else m.s.cards[x].name}={v:.0f}" for x, (v, _) in ranked[:4])
@@ -1856,8 +1861,11 @@ async def road_scout(r: Run) -> str:
 
 
 def procedures(make, param):
+    objective = param("objective", "What the search maximises: mean, P(beat target), p90 (upside), p10 (safe)",
+                      "mean", ("mean", "target", "upside", "safe"))
     return [make("road-play", "Play アイドルへの道 battle", road_play,
                  (param("think", "Seconds of search per play", "2", ("0.5", "1", "2", "4")),
+                  objective,
                   param("master_check", "Check the read against master data (log only)", "1", ("1", "0")))),
             make("road-clear", "Clear アイドルへの道 stages", road_clear,
                  (param("idol", "Idol (as on the list)", "氷渡香名江"),
@@ -1865,6 +1873,7 @@ def procedures(make, param):
                   param("stage", "Replay this stage first (blank: the current one)", ""),
                   param("rank", "Required rank", "1", ("1", "2", "3")),
                   param("think", "Seconds of search per play", "2", ("1", "2", "4")),
+                  objective,
                   param("setup_events", "Read the stage's events off the setup's 応援/トラブル icons", "1", ("1", "0")),
                   param("master_check", "Check the read against master data (log only)", "1", ("1", "0")))),
             make("road-scout", "Scout アイドルへの道 decks", road_scout,
