@@ -294,6 +294,9 @@ def _helper_main(conn) -> None:
             conn.send((cid, None))
 
 
+_LIB_REFS: dict[int, dict] = {}   # libraries sent to helpers, kept alive so their ids stay theirs
+
+
 def _helpers(n: int) -> list:
     import multiprocessing as mp
     alive = [h for h in _HELPERS if h[0].is_alive()]
@@ -328,6 +331,12 @@ def _parallel(s: State, budget: float, rng: random.Random, max_rollouts: int | N
     deadline = time.monotonic() + budget
     lib, s.lib = s.lib, None
     token = id(lib)
+    if _LIB_REFS.get(token) is not lib:   # hold the library: a freed one's id is reused by the next session's
+        if len(_LIB_REFS) >= 8:
+            _LIB_REFS.clear()
+            for h in _HELPERS:
+                h[2] = None               # what a helper holds may now share an id with a new library
+        _LIB_REFS[token] = lib
     sent = []
     try:
         for h in hs:
