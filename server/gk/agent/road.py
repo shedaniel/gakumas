@@ -1094,6 +1094,10 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
                     send=r.service.send)  # the console's live assist (docs/architecture.md, Exam live feed)
     r.road_feed = feed
     r.road_mirror = m  # pick_choice reads which card the engine copied
+    try:  # which idol is mid-battle, for a later run that finds the 再開 dialog (cut_idol)
+        (r.service.cfg.data / "road" / "current.json").write_text(json.dumps({"idol": r.args.get("idol"), "t": time.time()}))
+    except OSError:
+        pass
     await feed.emit(feed.start, m.s)
     turn_seen = hud["turns_left"]
     fast = str(r.args.get("fast", "0")) == "1"  # skip the status list while the mirror and the HUD agree
@@ -1386,6 +1390,14 @@ async def setup_stage(r: Run) -> int | None:
     return int(m.group(1)) if m else None
 
 
+def cut_idol(r: Run) -> str | None:
+    """The idol whose road battle started last (data/road/current.json, written at each battle start)."""
+    try:
+        return json.loads((r.service.cfg.data / "road" / "current.json").read_text()).get("idol")
+    except (OSError, ValueError):
+        return None
+
+
 async def open_idol(r: Run, idol: str) -> View:
     """Home → コンテスト tab → アイドルへの道 → the idol's map."""
     from gk.agent.actions import Failed
@@ -1424,8 +1436,19 @@ async def open_idol(r: Run, idol: str) -> View:
     if retry_dialog(v):  # a run cut off at the retry dialog
         return await confirm_retry(r, v, reform=False)
     if b := v.find("再開する", ("button",)) or v.find("再開する"):  # 「アイドルへの道再開」: a battle cut off (game exit)
-        await r.tap(b, "resume the cut-off stage")
-        return await r.scene(in_battle, "the resumed battle", timeout=40)
+        cut = cut_idol(r)  # the dialog names no idol: the last battle's, as play_battle recorded it
+        if cut and SequenceMatcher(None, norm(cut), norm(idol)).ratio() < 0.75:
+            # another idol's battle (an earlier run's): retiring is free, and resuming would play it under this run
+            await r.tap(v.find("リタイア", ("button",)) or v.find("リタイア"), f"retire {cut}'s cut-off stage")
+            await asyncio.sleep(1.0)
+            v = await r.scene()
+            if ok := v.find("OK", ("button",)):
+                await r.tap(ok, "confirm the retire")
+            await asyncio.sleep(1.5)
+            v = await r.scene(lambda v: bool(v.find("合計")) or bool(v.find("IDOLROAD")), "the アイドルへの道 top", timeout=20)
+        else:
+            await r.tap(b, "resume the cut-off stage")
+            return await r.scene(in_battle, "the resumed battle", timeout=40)
     key = norm(idol)
     for _ in range(8):
         if name := next((e for e in v.elements if key in norm(e.text) or (len(norm(e.text)) >= 3 and norm(e.text) in key)

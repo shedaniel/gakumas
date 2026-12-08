@@ -73,7 +73,7 @@ A free practice mode: no stamina or items. Contest tab → アイドルへの道
      `confirm_retry` picks 編成して on every second miss (the memories change there), else 同じ編成で.
    - **Resume** (`アイドルへの道再開`): after the game exits mid-battle, opening アイドルへの道 shows
      「挑戦中のステージ情報があります。ステージを再開しますか？」 with リタイア (drops the battle), キャンセル
-     and 再開する. `open_idol` taps 再開する and the battle continues where it was cut off.
+     and 再開する. `open_idol` taps 再開する and the battle continues where it was cut off. The dialog names no idol, so each battle start writes `data/road/current.json` (`{idol}`); a run for another idol taps リタイア (then OK) instead, since resuming would play that idol's battle under this run.
    - **Schedule** (`bev*`): 「現在Nターン目」, 「3位以上で合格」, the three multipliers, then each later turn
      as 「Nターン後」 with its parameter and any 応援/トラブル event and its condition (「好印象が60以上の
      場合、好印象2倍」, 「スコアが6900未満の場合、不調4ターン」). Scrolls; closes with the round ×.
