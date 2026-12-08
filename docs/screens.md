@@ -55,6 +55,9 @@ A free practice mode: no stamina or items. Contest tab → アイドルへの道
    preview on the bars; tap it again to play. SKIP (498,586) rests for +2 体力. A 「スキルカード使用確認」
    popup warns when part of a card would do nothing (決定 plays it anyway; 次回以降表示しない is ticked).
    Bottom right: 345,900 the battle log, 416,900 所持スキルカード, 489,900 the menu.
+   - **Resume** (`アイドルへの道再開`): after the game exits mid-battle, opening アイドルへの道 shows
+     「挑戦中のステージ情報があります。ステージを再開しますか？」 with リタイア (drops the battle), キャンセル
+     and 再開する. `open_idol` taps 再開する and the battle continues where it was cut off.
    - **Schedule** (`bev*`): 「現在Nターン目」, 「3位以上で合格」, the three multipliers, then each later turn
      as 「Nターン後」 with its parameter and any 応援/トラブル event and its condition (「好印象が60以上の
      場合、好印象2倍」, 「スコアが6900未満の場合、不調4ターン」). Scrolls; closes with the round ×.

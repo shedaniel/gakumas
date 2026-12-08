@@ -958,7 +958,7 @@ async def open_idol(r: Run, idol: str) -> View:
         await asyncio.sleep(1.5)
         r.tapped_at = time.time() - 1
         v = await r.scene()
-    if not v.find("IDOLROAD") and not v.find("合計"):
+    if not v.find("IDOLROAD") and not v.find("合計") and not v.find("再開する"):
         v = await r.home()
         tab = next((e for e in v.elements if norm(e.text) == norm("コンテスト") and e.centre[1] > 0.85), None)
         if not tab:
@@ -966,7 +966,11 @@ async def open_idol(r: Run, idol: str) -> View:
         await r.tap(tab, "open the コンテスト tab")
         v = await r.scene(lambda v: bool(v.find("への道")), "アイドルへの道 on the コンテスト tab")
         await r.tap(v.find("への道"), "open アイドルへの道")
-        v = await r.scene(lambda v: bool(v.find("合計")) or bool(v.find("SKIP")), "the アイドルへの道 top", timeout=30)
+        v = await r.scene(lambda v: bool(v.find("合計")) or bool(v.find("SKIP")) or bool(v.find("再開する")),
+                          "the アイドルへの道 top", timeout=30)
+    if b := v.find("再開する", ("button",)) or v.find("再開する"):  # 「アイドルへの道再開」: a battle cut off (game exit)
+        await r.tap(b, "resume the cut-off stage")
+        return await r.scene(in_battle, "the resumed battle", timeout=40)
     key = norm(idol)
     for _ in range(8):
         if name := next((e for e in v.elements if key in norm(e.text) or (len(norm(e.text)) >= 3 and norm(e.text) in key)), None):
