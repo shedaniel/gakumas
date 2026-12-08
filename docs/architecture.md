@@ -178,7 +178,7 @@ Bus messages from `gk-actions`, all forwarded to browsers and cached by the gate
 
 - `actions` is `{procedures: [{id, label, hint, params}]}`. `hint` is a status read off the last home screen, such as `12%` for the fee or the お仕事 timer.
 - `action-run` is `{id, proc, label, state, started, steps: [{ts, text, kind}], point?, args}` on every step. `state` is `running`, `done`, `failed` or `cancelled`. Step `kind` is `info`, `tap`, `done`, `warn` or `error`; the console reads any other kind as `info`. `point` is the next tap, while running.
-- `exam-live` is a real battle's assist feed, sent at its start, after each decision, after each play that landed, and at its end (see Exam live feed).
+- `exam-live` is a real battle's assist feed, sent at its start, as soon as each screen read synced the mirror (new hand; `recommend` null while the search runs), after each decision, right after each play that landed (the mirror's state after it), and at its end (see Exam live feed). So the console's view moves with the agent's own actions instead of trailing them by a search.
 - Its taps are `input` with `source: "action"`.
 
 `tools/agent/run.py <id>` runs a procedure through the gateway and prints its steps (it ignores the run the gateway replays on connect, which may be a stale one left "running" by a restart). `tools/agent/screens.py tap X Y NAME` maps screens by hand: it taps, waits for the screen to settle (and for any NOW LOADING to pass), and keeps the frame and perception's scene as `data/shots/screens/NAME.png` and `.json`, printing the buttons and texts; `screens.py sheet` builds a contact sheet.
@@ -723,7 +723,8 @@ The converted config also has `idol`, `stage` (tower layer or null), `stamina`, 
 |---|---|---|
 | `start(state)` | the battle was read and the mirror built | `active: true`, `recommend: null` |
 | `decide(state, stats, action, took)` | the search ranked the plays (`stats` straight from `search.evaluate` or `evaluate_spread`, on the state before the play) and `action` is about to be tapped | the ranking, `played`, a `pending` history row. A second `decide` with no `played` in between (the tap did not land) replaces that row |
-| `played(state, action)` | the play landed and the mirror applies it | none sent; the row stops being `pending`. An `action` other than the decided one (the fallback SKIP) drops the row's prediction |
+| `synced(state)` | the screen was read and the mirror synced (new hand, statuses), before the search | the view at once, `recommend: null` and no projection until `decide` |
+| `played(state, action, before)` | the play landed and the mirror applied it (`state` after, `before` the state before, for the card's name) | the view after the play, at once; the row stops being `pending`. An `action` other than the decided one (the fallback SKIP) drops the row's prediction |
 | `end(state \| None, result, rank)` | the result screen, or the run stopped mid-battle (`Actions._execute` ends a still-active `r.road_feed` with `result` = the run's state, `failed`/`cancelled`) | `active: false`, `result`, `rank`, `score`; `state` None repeats the last view |
 
 No search runs for the feed: it shows the ranking the player acted on. Sources: `road` (`road.play_battle`, wired); `produce` is reserved for a produce-exam player, which sends the same calls. The bus topic is `exam-live` from `gk-actions`; the gateway forwards it to every `/ws/rpc` browser (push, no polling needed), keeps the latest, replays it to a new console, and serves its payload at `GET /api/exam/live`.

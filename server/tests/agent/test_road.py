@@ -266,3 +266,10 @@ def test_choice_tile_follows_engine_copy():
     s = NS(cards=[NS(name="a"), NS(name="b"), NS(name="b")], hand=[0, 1], deck=[2])  # the engine copied b
     assert choice_tile(NS(s=s)) == 1
     assert choice_tile(None) == 0
+
+
+def test_customised_rejects_glued_digits():
+    from gk.agent.road import customised
+    e = {"name": "表情の基本", "effects": ["元気+1", "集中+2"]}
+    assert customised(e, "元気+1集中+217061567") is e
+    assert customised(e, "元気+1集中+3")["effects"] == ["元気+1", "集中+3"]

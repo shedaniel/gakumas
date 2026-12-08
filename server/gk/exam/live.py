@@ -7,8 +7,9 @@ computed.
 
     feed = LiveFeed("road", config, stage_turns(config), idol=…, stage=3, send=service.send)
     await feed.emit(feed.start, m.s)
+    await feed.emit(feed.synced, m.s)                   # the screen was read: new hand, before the search
     await feed.emit(feed.decide, m.s, stats, a, took)   # stats: search.evaluate's, before the play
-    await feed.emit(feed.played, m.s, a)                # once the play landed and the mirror applied it
+    await feed.emit(feed.played, m.s, a, before)        # once the play landed and the mirror applied it
     await feed.emit(feed.end, m.s, result="合格", rank=2)
 
 `emit` never raises: a failure to build or send a message is logged and the battle goes on.
@@ -134,11 +135,18 @@ class LiveFeed:
         })
         return self._payload(s, True)
 
-    def played(self, s: State, action: int) -> None:
+    def synced(self, s: State) -> dict:
+        """The player read the screen and synced the mirror (new hand, statuses), before it searches: the
+        view updates at once; the last ranking no longer applies, so it is dropped until `decide`."""
+        self.recommend, self.projection = None, None
+        return self._payload(s, True)
+
+    def played(self, s: State, action: int, before: State | None = None) -> dict:
         """The play landed (`action` may differ from the decision: a fallback SKIP). Call after the
-        mirror applied it; `s` is the state before or after, only its card names are read."""
+        mirror applied it, with `s` the state after (published at once, so the view follows the game) and
+        `before` the state before when `action` indexes a card that left the hand."""
         key = "skip" if action == REST else action
-        name = "スキップ" if action == REST else s.cards[action].name
+        name = "スキップ" if action == REST else (before or s).cards[action].name
         if self.history and self.history[-1]["pending"]:
             h = self.history[-1]
             if h["action"] != key:  # not what was ranked: its prediction does not apply
@@ -146,8 +154,9 @@ class LiveFeed:
                 self.last_played = {"action": key, "name": name, "best": False}
             h["pending"] = False
         card = {} if action == REST else {"name": name, "icon": icon_url(self._entries.get(name))}
-        self.log.append({"turn": min(s.turn, s.max_turns), "text": name,
+        self.log.append({"turn": min((before or s).turn, s.max_turns), "text": name,
                          "kind": "rest" if action == REST else "play", **card})
+        return self._payload(s, True)
 
     def end(self, s: State | None, result: str | None = None, rank: int | None = None) -> dict:
         """The battle is over: `result` as the player reports it (合格 / 不合格, or why it stopped: failed,

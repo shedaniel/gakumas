@@ -618,6 +618,10 @@ def customised(entry: dict, battle_text: str) -> dict:
     nc = re.findall(r"\d+(?:\.\d+)?", "".join(norm(x) for x in lines))
     if len(nb) != len(nc) or nb == nc:
         return entry
+    # A customisation raises a number modestly (好印象の200% → 270%, +2 → +3); OCR gluing other digits on
+    # (集中+2 → 集中+217061567) would wreck the mirror, so an implausible number keeps the catalogue entry.
+    if any(float(b) > max(3 * float(c), float(c) + 20) for b, c in zip(nb, nc)):
+        return entry
     it = iter(nb)
     new = [re.sub(r"\d+(?:\.\d+)?", lambda _m: next(it), norm(x)) for x in lines]
     return {**entry, "effects": new}
@@ -1172,6 +1176,7 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         inst = m.sync_hand([n for n, _ in hand])
         m.s.turn_over, m.s.done = False, False  # the game is asking for a play
         m.s.plays_left = max(1, m.s.plays_left)
+        await feed.emit(feed.synced, m.s)  # the new hand shows while the search runs
         t0 = time.perf_counter()
         stats = await asyncio.to_thread(lambda: search.evaluate(m.s, budget, target=goal, objective=objective))
         took = time.perf_counter() - t0
@@ -1213,9 +1218,9 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
             a = sim.REST
         misses = 0
         before = trace_state(m.s)
-        await feed.emit(feed.played, m.s, a)
         check = (m.s.copy(), a)
         sim.apply(m.s, a, m.rng)
+        await feed.emit(feed.played, m.s, a, check[0])  # the view follows the play at once
         trace(r, {"t": time.time(), "turn": m.s.turn, "turns_left": hud["turns_left"], "type": hud["type"],
                   "mult": hud["mult"], "hud": {k: hud[k] for k in ("hp", "genki", "score", "rivals")},
                   "statuses": st if fresh_status else None, "hand": [n for n, _ in hand],
