@@ -923,8 +923,13 @@ async def road_clear(r: Run) -> str:
     for _ in range(200):
         v = await open_idol(r, idol)
         if on_map(v):
+            await asyncio.sleep(1.0)  # the map scrolls to the current stage first; a tap during it is lost
             await r.tap(v.find("挑戦する", ("button",)), "the current stage")
-            v = await r.scene(lambda v: on_setup(v) or in_battle(v) or bool(v.find("SKIP")), "the stage setup", timeout=20)
+            try:
+                v = await r.scene(lambda v: on_setup(v) or in_battle(v) or bool(v.find("SKIP")), "the stage setup",
+                                  timeout=20)
+            except Failed:
+                continue  # still the map: tap again
         if on_setup(v):
             stage = await setup_stage(r) or stage
             if stage and stage > upto:
