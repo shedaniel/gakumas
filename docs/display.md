@@ -118,3 +118,32 @@ To watch for exits, run `python3 -I tools/debug/gamewatch.py --every 10 --out da
 ### Capture froze while the game ran (2026-12-08)
 
 `/api/frame.jpg` returned byte-identical frames for over half an hour while gakumas.exe kept running (about 200% CPU); the agent tapped a frozen picture and every wait timed out. Restarting `gk-gamehost` (safe: it adopts the game) brought live frames back. To check, fetch the frame twice and compare `md5sum`: an animated screen always differs.
+
+## Master data in the client cache
+
+Goal (2026-12-09): read cards, P items and exam rules from the client's own cache instead of [gakumasu-diff](https://github.com/vertesan/gakumasu-diff). **Not feasible offline**: the master tables are on disk but their keys are not. What does work is [tools/exam/mastercache.py](../tools/exam/mastercache.py), which tells which gakumasu-diff commit the client runs (docs/setup.md). Everything below was read from copies; nothing under `/media/gakumas` was written.
+
+Layout, under the install (`/media/gakumas/game`) and the prefix (`<prefix>/pfx/drive_c/users/steamuser/AppData/LocalLow/BANDAI NAMCO Entertainment Inc_/gakumas`, `<save>` below):
+
+| Path | What it is |
+|---|---|
+| `game/octo/pdb/400/<revision>/octocacheevai` | Octo asset catalogue (revision 705100 on 2026-12-07), encrypted. Assets only, no master data |
+| `game/octo/v1/400/<0-9>/<hex>/<md5>[.mp3]` | Octo asset cache: 5,666 entries, ~8.7 GB. Directory names are hex of ASCII names: `A…` asset bundles (4,652), `R…` raw resources (1,014) |
+| `<save>/<MD5("master")>/<MD5(table)>_<md5>` | **The master DB**: one SQLCipher file per table, 309 files, ~60 MB. Every gakumasu-diff table name hashes to exactly one file and no file is left over |
+| `<save>/<MD5("save")>/<MD5("app")>/*`, `…/<MD5("user")>/*` | Client save data (settings, deck filters, the produce exam state). `08 00 00 00 00 00 00 00`, a little-endian uint32 length, then AES-128-CBC ciphertext of JSON |
+
+How the client gets master data (from IL2CPP metadata names and [vertesan/campus](https://github.com/vertesan/campus), AGPL, read only): each launch calls the `MasterGet` API. Its `MasterTagPack`s carry `FileName`, `FileSize`, `DownloadUrl` and `CryptoKey`. `MasterManagerBase` downloads changed tables, `CreateCryptKey` turns `CryptoKey` into a raw SQLCipher key (`PRAGMA key = x'…'`), and each table's rows are protobuf blobs (`select data from <Table>`). The keys live only in that API response and in memory.
+
+Version: the client rewrites only the tables that changed. On 2026-12-09, 267 files dated 2026-12-07 18:10 JST and 42 dated 2026-12-08 12:15 JST. The 42 are exactly the 42 tables gakumasu-diff changed between `928da0de` (2026-11-27) and the pinned `1d29cc81` (2026-12-08 03:04Z), with no extra or missing tables. So the client ran master version `2d0c01b8…` (the commit message) = the pin. The client's own save records `_masterRevisionOnSaved` (a 40-hex id in a different scheme, `4ba8c354…` on 2026-12-08). Row contents could not be compared.
+
+Tried, and why it failed:
+
+| Attempt | Result |
+|---|---|
+| Static analysis of `GameAssembly.dll` (Cpp2IL 2022.1.0-pre-release.21, metadata v31, Unity 6000.0.77f1) | `.text` is 4 KB on disk and the rest is entropy 8.0: the code is packed (CrackProof) and only decrypted in the running process. Cpp2IL cannot find the code registration. Dumping the running process is off limits |
+| Every metadata string literal and identifier (52k + 268k), raw and as MD5 / SHA-256 / MD5-hex, as a raw SQLCipher key on page 1 (expects `10 00 01 01` after decrypting, any reserve size) | No hit. The key is server-issued per table, not a constant |
+| The same candidates as the save-file AES key (PKCS#7 padding test on the last block) | **Hit**: the key is the MD5 of a short ASCII string literal in `global-metadata.dat`. The IV differs per file (probably derived from the name), so the first 16 bytes stay garbled. Not kept as a script: no master keys are in there |
+| Searching the decrypted save data, Unity PlayerPrefs (`user.reg`, `Software\BANDAI NAMCO Entertainment Inc.\gakumas`) and the rest of the prefix for `CryptoKey` / `DownloadMasterFileInfo` | Not persisted. Only `_masterRevisionOnSaved` and `_clientVersionOnSaved` (3.6.1) |
+| Calling `MasterGet` ourselves, or reading the keys off the network or out of memory | Ruled out by policy (no interception, never touch the game process), not tried |
+
+Side finding: the `user` save holds the current produce exam as JSON (deck, turn, play log), which could feed the live agent one day. Nothing reads it yet.
