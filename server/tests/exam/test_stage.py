@@ -441,6 +441,7 @@ def test_glued_turn_header():
 def test_condition_mid_word():
     from gk.exam.compiler import compile_text
     assert compile_text("スキルカー好印象が24以上の場合、ド使用数追加+1")[1] == "if impression>=24: plays +1"
+    assert compile_text("スキルカ好印象が24以上の場合、ド使用数追加+1")[1] == "if impression>=24: plays +1"
     assert compile_text("好印象が24以上の場合、スキルカード使用数追加+1三X")[1] == "if impression>=24: plays +1"
 
 
