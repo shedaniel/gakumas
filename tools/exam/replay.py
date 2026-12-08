@@ -26,7 +26,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "server"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from fidelity import STATUS, Mirror, played, read_value, status_value  # noqa: E402
+from fidelity import STATUS, Mirror, answers, played, read_value, status_value  # noqa: E402
 from gk.exam import search, sim  # noqa: E402
 from gk.exam.compiler import compile_stage  # noqa: E402
 
@@ -80,7 +80,7 @@ def run(rows: list[dict], config: dict, skips: dict[tuple[int, str], str], sync_
                             ranked=[(name(x), round(v[0])) for x, v in ranked[:4]]))
         before = s.score
         ok = act == sim.REST or sim.playable(s, act)
-        s.forced = tuple(None if c == "なし" else c for _, c in row.get("choices") or ())
+        s.forced = answers(row, nxt)
         sim.apply(s, act, m.rng)
         s.forced = ()
         out.append(dict(turn=row["turn"], at="play", card=p, ok=ok, gain=s.score - before, engine=s.score,

@@ -255,6 +255,15 @@ def played(row: dict, nxt: dict | None) -> str | None:
     return None
 
 
+def answers(row: dict, nxt: dict | None) -> tuple:
+    """The popup answers to force on the play at `row` (sim.State.forced; card names, None for none): the
+    row's `choices`, or the next row's `misplay` ones when the tap played another card (the same tiles
+    named other cards then)."""
+    mis = (nxt or {}).get("misplay")
+    got = mis.get("choices") if mis and mis.get("meant") == row["play"] and "choices" in mis else row.get("choices")
+    return tuple(None if c == "なし" else c for _, c in got or ())
+
+
 def card_text(s: sim.State, name: str) -> tuple:
     c = next((c for c in s.cards if c.name == name), None) or s.lib.get(name)
     return (c.lines, c.unknown) if c else ((), ())
@@ -359,7 +368,7 @@ def replay(path: Path, stages: Path, rep: Report, reference: bool = False) -> No
         # deltas are only compared from a value the screen showed
         base = dict(score=s.score if row["hud"].get("score") is not None else None, hp=s.stamina, genki=s.genki)
         before = s.copy()
-        s.forced = tuple(None if c == "なし" else c for _, c in row.get("choices") or ())
+        s.forced = answers(row, nxt)
         sim.apply(s, act, m.rng)
         s.forced = ()
         if nxt is None:

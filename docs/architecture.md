@@ -849,8 +849,10 @@ and plays to the end:
    turn ends since) and compares score, 体力, 元気, 集中 and 好調 with the read; when another card fits clearly
    better (under half the error), the mirror's play is redone with it (`follow_landed`: its once, delayed
    and trigger effects are not in any status read) and the next trace row carries
-   `"misplay": {"meant", "played"}`, which `fidelity.py` and `replay.py` follow (redone with the same popup
-   answers). **Choices**: once a play has landed and before the mirror plays it, `decide_choice` checks whether
+   `"misplay": {"meant", "played", "choices"?}`, which `fidelity.py` and `replay.py` follow. The popup
+   taps (`r.road_tapped`, tile index or None for キャンセル) are read again against the hand left after the card
+   that did play (`tile_answers`, the inverse of `choice_tile`): the same tile is another card then. The
+   misplay's `choices` are those answers, and the replays force them instead of the row's (`fidelity.answers`). **Choices**: once a play has landed and before the mirror plays it, `decide_choice` checks whether
    it meets a choice point with more than one answer (`search.variants`: the copy item on an active card, a 保留
    card); if so, every answer is raced from the pre-play mirror with `think` seconds each
    (`search.evaluate_choices`, the run's objective and target), logged as 「copy: X (なし=…, X=…, …)」 (「hold:
