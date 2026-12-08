@@ -166,7 +166,8 @@ const TimelinePoint = z.looseObject({
 export type TimelinePoint = z.infer<typeof TimelinePoint>;
 
 export const ExamView = z.looseObject({
-  id: z.string(),
+  /** Empty for a live battle's view (no emulator session). */
+  id: z.string().catch(""),
   seed: z.number().nullish().catch(null),
   turn: num,
   max_turns: num,
@@ -221,6 +222,49 @@ export const Ranking = z.looseObject({
 });
 export type Ranking = z.infer<typeof Ranking>;
 export type Action = number | "skip";
+/** A wire action (an inst or "skip") as ours; anything else is null. */
+export const toAction = (v: unknown): Action | null => (v === "skip" ? "skip" : typeof v === "number" ? v : null);
+
+const nullNum = z.number().nullish().catch(null);
+
+/**
+ * The battle the agent is playing (or last played) in the emulator's shapes: `GET /api/exam/live` and the
+ * `exam-live` push (docs/architecture.md, Exam live feed). `view` and `recommend` are the emulator's; `played`
+ * is the play made on this ranking, `history` one row per decision with that play's predicted final score.
+ */
+export const ExamLive = z.looseObject({
+  active: z.boolean().catch(false),
+  source: z.string().nullish().catch(null),
+  idol: z.string().nullish().catch(null),
+  stage: z.union([z.number(), z.string()]).nullish().catch(null),
+  updated: nullNum,
+  view: ExamView.nullish().catch(null),
+  recommend: Ranking.nullish().catch(null),
+  played: z
+    .looseObject({ action: z.union([z.number(), z.string()]), name: z.string().catch(""), best: z.boolean().catch(false) })
+    .nullish()
+    .catch(null),
+  history: z
+    .array(
+      z.looseObject({
+        move: num,
+        turn: num,
+        type: z.string().catch("?"),
+        action: z.union([z.number(), z.string()]).nullish(),
+        name: z.string().catch(""),
+        score: num,
+        predicted: nullNum,
+        p10: nullNum,
+        p90: nullNum,
+        pending: z.boolean().catch(false),
+      }),
+    )
+    .catch([]),
+  result: z.string().nullish().catch(null),
+  rank: nullNum,
+  score: nullNum,
+});
+export type ExamLive = z.infer<typeof ExamLive>;
 
 const ErrorBody = z
   .looseObject({ message: z.string().optional(), detail: z.string().optional(), error: z.string().optional() })

@@ -2,7 +2,8 @@ import { Loader2, PanelLeft, Swords, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePanelRef, type PanelImperativeHandle } from "react-resizable-panels";
 import { Empty, StatusBadge } from "@/components/common";
-import { BUDGETS, ExamBattle, ExamSide, type AutoRun, type Budget } from "@/components/ExamBattle";
+import { BattleSide } from "@/components/BattleBoard";
+import { BUDGETS, ExamBattle, type AutoRun, type Budget } from "@/components/ExamBattle";
 import { EMPTY_STAGE, ExamSetup } from "@/components/ExamSetup";
 import { Button } from "@/components/ui/button";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
@@ -354,7 +355,7 @@ export function EmulatorPage() {
               groupResizeBehavior="preserve-pixel-size"
               className="bg-sidebar/40"
             >
-              <ExamSide view={view} />
+              <BattleSide view={view} />
             </ResizablePanel>
           </>
         )}

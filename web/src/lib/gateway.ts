@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { ExamLive } from "./exam";
 import {
   parseInMessage,
   type ActionRun,
@@ -29,6 +30,9 @@ export type Gateway = {
   sendControl: (c: ControlAction) => void;
   /** Calls `fn` with every input a procedure sends; returns the unsubscribe. */
   onActionInput: (fn: (p: BusInput) => void) => () => void;
+  /** The real battle the agent is playing or last played (the `exam-live` push, replayed on connect). */
+  examLive: ExamLive | null;
+  setExamLive: (v: ExamLive) => void;
 };
 
 function wsUrl(path: string) {
@@ -62,6 +66,7 @@ export function useGateway(): Gateway {
   const [scene, setScene] = useState<Scene | null>(null);
   const [procedures, setProcedures] = useState<Procedure[]>([]);
   const [run, setRun] = useState<ActionRun | null>(null);
+  const [examLive, setExamLive] = useState<ExamLive | null>(null);
   const loggedUntil = useRef(0);
   const wsRef = useRef<WebSocket | null>(null);
   const logId = useRef(0);
@@ -133,6 +138,11 @@ export function useGateway(): Gateway {
           case "scene":
             setScene(env.payload);
             break;
+          case "exam-live": {
+            const r = ExamLive.safeParse(env.payload);
+            if (r.success) setExamLive(r.data);
+            break;
+          }
           case "layers":
             setLayers(env.payload);
             break;
@@ -205,5 +215,5 @@ export function useGateway(): Gateway {
     return () => void actionListeners.current.delete(fn);
   }, []);
 
-  return { connected, status, layers, scene, procedures, run, runAction, cancelAction, log, clockOffset, link, dismissLink, sendInput, sendControl, onActionInput };
+  return { connected, status, layers, scene, procedures, run, runAction, cancelAction, log, clockOffset, link, dismissLink, sendInput, sendControl, onActionInput, examLive, setExamLive };
 }

@@ -1,10 +1,11 @@
-import { PanelRight, ScanSearch } from "lucide-react";
-import { useState } from "react";
+import { PanelRight, ScanSearch, Swords } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { usePanelRef, type PanelImperativeHandle } from "react-resizable-panels";
 import { ActionCursor } from "@/components/ActionCursor";
 import { ActionsPanel } from "@/components/Actions";
 import { ActivityTable } from "@/components/ActivityTable";
 import { Inspector } from "@/components/Inspector";
+import { LiveBattle } from "@/components/LiveBattle";
 import { LiveView, type StreamStats } from "@/components/LiveView";
 import { OpenedLink } from "@/components/OpenedLink";
 import { hitTest, SceneOverlay, SceneTable } from "@/components/Scene";
@@ -15,6 +16,7 @@ import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/s
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Toggle } from "@/components/ui/toggle";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { ExamLive } from "@/lib/exam";
 import type { SceneElement } from "@/lib/proto";
 import { useStored, useStoredLayout } from "@/lib/storage";
 import { useStreamPrefs } from "@/lib/streamPrefs";
@@ -24,7 +26,7 @@ import type { ViewProps } from "./index";
 /** Height of the bottom panel's tab strip; the panel collapses down to it. */
 const STRIP = 36;
 
-type Tab = "audit" | "actions" | "scene";
+type Tab = "audit" | "actions" | "scene" | "battle";
 
 function toggle(panel: PanelImperativeHandle | null) {
   if (!panel) return;
@@ -36,6 +38,10 @@ function toggle(panel: PanelImperativeHandle | null) {
  * The game, with the bottom panel (Audit log / Actions / Scene) under it and the Inspector on the right.
  * Every split is resizable and remembered per browser. Dragging a panel small collapses it; double-clicking
  * its handle toggles it. Below 1024 px the Inspector moves into a sheet.
+ *
+ * Once the agent has played a battle (the `exam-live` feed), a Battle assist joins: a panel between the game
+ * and the Inspector, or a Battle tab in the bottom panel below 1024 px. It opens when a battle starts and
+ * folds away when it ends; the Battle toggle in the bottom strip (or the handle) brings it back.
  */
 export function LivePage({ gw }: ViewProps) {
   const [stats, setStats] = useState<StreamStats | null>(null);
@@ -49,6 +55,8 @@ export function LivePage({ gw }: ViewProps) {
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const bottomRef = usePanelRef();
   const inspectorRef = usePanelRef();
+  const battleRef = usePanelRef();
+  const [battleOpen, setBattleOpen] = useState(true);
   const mainLayout = useStoredLayout(wide ? "live.main" : "live.main.narrow");
   const sideLayout = useStoredLayout("live.side");
 
@@ -57,6 +65,40 @@ export function LivePage({ gw }: ViewProps) {
   const ownStream = streamId === null ? null : (gw.status?.capture.streams[String(streamId)] ?? null);
   const running = gw.run?.state === "running";
   const overlayOn = !!scene && (showOverlay || !!highlight);
+
+  const live = gw.examLive;
+  const hasBattle = !!live?.view;
+  const { setExamLive } = gw;
+  useEffect(() => {
+    if (live) return;
+    fetch("/api/exam/live", { cache: "no-cache" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        const r = ExamLive.safeParse(d);
+        if (r.success && r.data.view) setExamLive(r.data);
+      })
+      .catch(() => {});
+  }, []);
+  // Open the assist when a battle starts, fold it when none is running (on load and on each change, so a manual
+  // toggle sticks in between).
+  const wasActive = useRef<boolean | null>(null);
+  const active = !!live?.active;
+  useEffect(() => {
+    if (!hasBattle || wasActive.current === active) return;
+    wasActive.current = active;
+    const raf = requestAnimationFrame(() => {
+      if (wide) {
+        if (active) battleRef.current?.expand();
+        else battleRef.current?.collapse();
+      } else if (active) {
+        setTab("battle");
+        const b = bottomRef.current;
+        if (b && b.getSize().asPercentage < 45) b.resize("50%");
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [active, hasBattle, wide, battleRef, bottomRef, setTab]);
+  const battleTab = tab === "battle" && !hasBattle ? "audit" : tab;
 
   const inspector = (className: string) => (
     <Inspector
@@ -122,7 +164,7 @@ export function LivePage({ gw }: ViewProps) {
         collapsedSize={STRIP}
         groupResizeBehavior="preserve-pixel-size"
       >
-        <Tabs value={tab} onValueChange={(v) => setTab(v as Tab)} className="flex h-full flex-col gap-0">
+        <Tabs value={battleTab} onValueChange={(v) => setTab(v as Tab)} className="flex h-full flex-col gap-0">
           <div className="flex h-9 shrink-0 items-center gap-1 border-b px-2">
             <TabsList
               variant="line"
@@ -140,8 +182,31 @@ export function LivePage({ gw }: ViewProps) {
                 Scene
                 {scene && <span className="text-xs text-muted-foreground tabular-nums">{scene.elements.length}</span>}
               </TabsTrigger>
+              {!wide && hasBattle && (
+                <TabsTrigger value="battle" className="text-[13px]">
+                  Battle
+                  {active && <span className="size-1.5 rounded-full bg-primary" />}
+                </TabsTrigger>
+              )}
             </TabsList>
             <div className="flex-1" />
+            {wide && hasBattle && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Toggle
+                    size="sm"
+                    pressed={battleOpen}
+                    onPressedChange={() => toggle(battleRef.current)}
+                    aria-label="Battle"
+                    className="h-7 gap-1.5 px-2 text-[13px]"
+                  >
+                    <Swords data-icon="inline-start" /> Battle
+                    {active && <span className="size-1.5 rounded-full bg-primary" />}
+                  </Toggle>
+                </TooltipTrigger>
+                <TooltipContent>The battle the agent is playing: the solver's ranking and predictions</TooltipContent>
+              </Tooltip>
+            )}
             <Tooltip>
               <TooltipTrigger asChild>
                 <Toggle
@@ -191,6 +256,11 @@ export function LivePage({ gw }: ViewProps) {
               onCancel={gw.cancelAction}
             />
           </TabsContent>
+          {!wide && hasBattle && (
+            <TabsContent value="battle" className="min-h-0">
+              <LiveBattle live={live} />
+            </TabsContent>
+          )}
           <TabsContent value="scene" className="min-h-0">
             <ScrollArea className="h-full">
               <SceneTable scene={scene} clockOffset={gw.clockOffset} onHighlight={setHighlight} />
@@ -208,6 +278,23 @@ export function LivePage({ gw }: ViewProps) {
       <ResizablePanel id="main" minSize={320}>
         {main}
       </ResizablePanel>
+      {hasBattle && (
+        <>
+          <ResizableHandle disableDoubleClick onDoubleClick={() => toggle(battleRef.current)} />
+          <ResizablePanel
+            id="battle"
+            panelRef={battleRef}
+            defaultSize={440}
+            minSize={340}
+            maxSize={760}
+            collapsible
+            groupResizeBehavior="preserve-pixel-size"
+            onResize={(s) => setBattleOpen(s.inPixels > 0)}
+          >
+            <LiveBattle live={live} />
+          </ResizablePanel>
+        </>
+      )}
       <ResizableHandle disableDoubleClick onDoubleClick={() => toggle(inspectorRef.current)} />
       <ResizablePanel
         id="inspector"

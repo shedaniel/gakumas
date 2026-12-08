@@ -177,24 +177,27 @@ function RangeBar({ lo, mean, hi, se, scale, on }: { lo: number; mean: number; h
 }
 
 /**
- * The hand as a Finder list view. Click selects a playable row (the preview pane shows its rule); double-click or the
- * row's play button plays it. The solver's expected final score and gap to the best fill the 期待
- * column; スキップ is the last row.
+ * The hand as a Finder list view. Click selects a playable row (the preview pane shows its rule); with `onPlay`,
+ * double-click or the row's play button plays it, and without it the list is read-only and any row can be
+ * selected. The solver's expected final score and gap to the best fill the 期待 column; スキップ is the last
+ * row. `played` tags the play the player made (an assist showing a real battle).
  */
 export function HandList({
   view,
   ranking,
   selected,
-  busy,
+  busy = false,
   onSelect,
   onPlay,
+  played,
 }: {
   view: ExamView;
   ranking: Ranking | null;
   selected: number | "skip" | null;
-  busy: boolean;
+  busy?: boolean;
   onSelect: (a: number | "skip") => void;
-  onPlay: (a: Action) => void;
+  onPlay?: (a: Action) => void;
+  played?: Action | null;
 }) {
   const stat = new Map(ranking?.ranked.map((r, i) => [r.action, { ...r, rank: i }]));
   const best = ranking?.ranked[0]?.mean ?? null;
@@ -228,8 +231,8 @@ export function HandList({
             role="option"
             aria-selected={on}
             aria-disabled={!playable}
-            onClick={() => playable && onSelect(key)}
-            onDoubleClick={() => playable && !busy && onPlay(key)}
+            onClick={() => (playable || !onPlay) && onSelect(key)}
+            onDoubleClick={() => playable && !busy && onPlay?.(key)}
             className={cn(
               COLS,
               "min-h-12 cursor-default px-2 py-1.5 select-none even:bg-stripe",
@@ -253,7 +256,19 @@ export function HandList({
                 <span className="size-10 shrink-0 @max-[41rem]:size-9" />
               )}
               <span className="flex min-w-0 flex-col leading-tight">
-                <span className={cn("truncate", r?.rank === 0 && "font-semibold")}>{card ? card.name : "スキップ"}</span>
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <span className={cn("truncate", r?.rank === 0 && "font-semibold")}>{card ? card.name : "スキップ"}</span>
+                  {played === key && (
+                    <span
+                      className={cn(
+                        "shrink-0 rounded-sm border px-1 text-[10px] leading-4",
+                        on ? "border-primary-foreground/50 text-primary-foreground" : "border-primary/40 text-primary",
+                      )}
+                    >
+                      実行
+                    </span>
+                  )}
+                </span>
                 {card?.rule && meta(card.rule) && (
                   <span className={cn("truncate text-[11px]", on ? "text-primary-foreground/80" : "text-muted-foreground")}>{meta(card.rule)}</span>
                 )}
@@ -280,6 +295,7 @@ export function HandList({
               )}
             </span>
             <span className="flex justify-end">
+              {onPlay && (
               <Button
                 size="icon-xs"
                 variant="ghost"
@@ -293,6 +309,7 @@ export function HandList({
               >
                 <Play />
               </Button>
+              )}
             </span>
           </div>
         );

@@ -110,7 +110,9 @@ export type InMessage =
   | { topic: "pong"; ts: number; payload: { t: number; serverTime: number } }
   | { topic: "input"; ts: number; payload: BusInput }
   | { topic: "error"; ts: number; payload: { message: string } }
-  | { topic: "open-url"; ts: number; payload: { url: string } };
+  | { topic: "open-url"; ts: number; payload: { url: string } }
+  /** A real battle's assist feed (docs/architecture.md, Exam live feed); parsed by `ExamLive` in lib/exam.ts. */
+  | { topic: "exam-live"; ts: number; payload: unknown };
 
 const num = z.number();
 const point = z.object({ x: num, y: num });
@@ -217,6 +219,7 @@ const inMessage = z.discriminatedUnion("topic", [
   z.object({ topic: z.literal("input"), ts: num, payload: busInput }),
   z.object({ topic: z.literal("error"), ts: num, payload: z.object({ message: z.string() }) }),
   z.object({ topic: z.literal("open-url"), ts: num, payload: z.object({ url: z.string() }) }),
+  z.object({ topic: z.literal("exam-live"), ts: z.number().catch(0), payload: z.unknown() }),
 ]);
 
 /** Parses one /ws/rpc text frame. Unknown topics and malformed frames return null. */
