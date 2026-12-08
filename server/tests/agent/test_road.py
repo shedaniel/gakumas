@@ -118,3 +118,64 @@ def test_which_landed_follows_the_card_the_tap_played():
 def test_sequence_heads_fixes_a_misread_first_header():
     assert [k for _, k in road.sequence_heads([(100, 1), (200, 3), (300, 4)])] == [2, 3, 4]
     assert [k for _, k in road.sequence_heads([(100, None), (200, None), (300, 3)])] == [1, 2, 3]
+
+
+def test_rival_columns_skip_ours_and_the_divider():
+    import numpy as np
+
+    f = np.zeros((960, 540, 3), np.uint8)
+    for x in (328, 329, 330, 443, 533):  # the 3rd/4th divider, then our frame as 6th
+        f[12:118, x] = 255
+    assert road.rival_columns(f) == [(166, 219), (219, 272), (272, 325), (332, 386), (386, 441)]
+    f = np.zeros((960, 540, 3), np.uint8)
+    for x in (166, 257, 371):  # ours 1st: the divider moves right
+        f[12:118, x] = 255
+    assert len(road.rival_columns(f)) == 5 and road.rival_columns(f)[0][0] >= 259
+
+
+def test_setup_event_icons():
+    import cv2
+    import numpy as np
+
+    f = np.full((960, 540, 3), 255, np.uint8)
+    for x in (306, 362):
+        cv2.circle(f, (x, 57), 20, (230, 160, 30), -1)
+    assert road.setup_event_icons(f) == [(306, 57), (362, 57)]
+
+
+def test_parse_setup_events_by_turn_header():
+    page = [el("応援", 40, 200), el("1ターン目", 60, 240), el("以降、アクティブスキルカード使用後、", 60, 270, 300),
+            el("スランプ2ターン", 60, 296, 200), el("3ターン目", 60, 340),
+            el("集中が6以上の場合、以降、ターン開始後、スキルカードを引く", 60, 370, 400)]
+    got = road.parse_setup_events([page])
+    assert got == {1: "以降、アクティブスキルカード使用後、スランプ2ターン",
+                   3: "集中が6以上の場合、以降、ターン開始後、スキルカードを引く"}
+
+
+def test_merge_setup_events_fills_turn_one_and_keeps_the_schedule():
+    events = {3: "集中が6以上の場合、以降、ターン開始後、スキルカードを引く"}
+    setup = {1: "以降、アクティブスキルカード使用後、スランプ2ターン", 3: "全然違うイベントのテキスト"}
+    got, notes = road.merge_setup_events(events, setup, 1)
+    assert got[1].startswith("以降") and got[3] == events[3]
+    assert any("T1 from the setup" in n for n in notes) and any("T3 schedule" in n for n in notes)
+
+
+def test_rivals_target_beats_every_result_seen():
+    seen = [{"rivals": [64495, 48919, 33772, 16947, 16935]}, {"rivals": [64800, 48000, 33000, 16000, 15000]}]
+    assert road.rivals_target(seen) == 64801
+    assert road.rivals_target(seen, 3) == 33773
+    assert road.rivals_target([]) is None
+
+
+def test_result_scores_finds_our_row():
+    from gk.agent.scene import El, View
+
+    rows = [("64,495Pt", 0.30), ("48,919pt", 0.41), ("33,772Pt", 0.52), ("16,947Pt", 0.63), ("16,935Pt", 0.75),
+            ("12,000Pt", 0.86)]
+    els = [El("text", (0.3, y, 0.17, 0.028), t) for t, y in rows]
+    ours, others = road.result_scores(View(els + [El("button", (0.85, 0.858, 0.1, 0.03), "ログ")], 0))
+    assert ours == 12000 and others == [64495, 48919, 33772, 16947, 16935]
+    ours, others = road.result_scores(View(els, 0), hint=11800)  # ログ not read: the mirror's score picks ours
+    assert ours == 12000 and len(others) == 5
+    ours, others = road.result_scores(View(els[:5], 0))  # our row under the buttons
+    assert ours is None and others[0] == 64495

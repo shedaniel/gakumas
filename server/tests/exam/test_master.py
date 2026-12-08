@@ -45,24 +45,39 @@ def test_one_event_a_turn_lowest_priority_wins():
     assert master.schedule(road, "k", 1) == {2: "a"}
 
 
-def test_match_picks_the_family_and_fills_turn_one():
+def test_match_picks_the_family_and_keeps_master_aside():
     m = master.match_stage(READ, ROAD)
     assert m and m["key"] == "exam_lesson_buff-0002" and m["stage"] == 18
     assert any("T2" in n and "master T3" in n for n in m["notes"])
-    out = master.apply_master(READ, m, ROAD)
-    assert out["events"]["1"].startswith("以降、アクティブスキルカード使用後、スランプ")
-    assert "2" not in out["events"] and "3" in out["events"]
-    assert out["events_ocr"] == READ["events"]
-    assert out["rivals"][0]["max"] == 154237 and out["target"] == 154238
-    assert out["master"]["schedule"] == "exam_lesson_buff-0002"
-    events, _, _ = stage_rules(compile_stage(out))
+    ref = master.reference(READ, m, ROAD)
+    assert ref["missing"] == {"1": "以降、アクティブスキルカード使用後、スランプ2ターン"}
+    assert ref["rivals"][0]["max"] == 154237 and ref["target"] == 154238
+    assert ref["schedule"] == "exam_lesson_buff-0002"
+    saved = {**READ, "reference": ref}
+    events, _, _ = stage_rules(compile_stage(saved))  # the read is what the mirror plays: no turn 1
+    assert set(events) == {2, 6, 12, 15}
+    events, _, _ = stage_rules(compile_stage(master.with_reference(saved)))  # offline studies only
     assert set(events) == {1, 3, 6, 12, 15}
 
 
-def test_rematch_uses_the_kept_read():
-    once = master.apply_master(READ, master.match_stage(READ, ROAD), ROAD)
-    again = master.match_stage(once, ROAD)
+def test_rematch_from_a_saved_config():
+    saved = {**READ, "reference": master.reference(READ, master.match_stage(READ, ROAD), ROAD)}
+    again = master.match_stage(saved, ROAD)
     assert again["key"] == "exam_lesson_buff-0002" and again["notes"]
+
+
+def test_old_backfilled_files_migrate(tmp_path):
+    import importlib.util
+    from pathlib import Path
+
+    spec = importlib.util.spec_from_file_location(
+        "master_stages", Path(__file__).resolve().parents[3] / "tools" / "exam" / "master_stages.py")
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    old = {**READ, "events": {"1": "x"}, "events_ocr": READ["events"], "master": {"schedule": "k"},
+           "rivals": [], "target": 5, "rules": {}}
+    new = tool.migrate(old)
+    assert new["events"] == READ["events"] and not {"events_ocr", "master", "rivals", "target", "rules"} & set(new)
 
 
 def test_no_match_without_a_clear_winner():

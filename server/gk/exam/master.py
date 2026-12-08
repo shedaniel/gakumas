@@ -1,14 +1,17 @@
 """The game's master data (gakumasu-diff, fetched by tools/exam/masterdata.py into $GK_DATA/master/) as a check on
 what the road agent reads: the アイドルへの道 stage schedules and the rivals' scores.
 
+Master data is a check only. The live agent plays from what it reads on screen; with data/master absent nothing
+changes but the missing check. Offline tools may use it to find parser and engine faults.
+
     load_road()                          → the extract (road.json), or None when it was never fetched
     schedule(road, key, stage)           → {turn: event text}: the master events of one schedule, one per turn
     match_stage(config, road, prefer=)   → the schedule that fits the events read, or None
-    apply_master(config, match, road)    → the config with its events from master data (the read kept aside)
+    reference(config, match, road)       → the `reference` block: what master data says about the stage
+    with_reference(config)               → a saved config with its reference events (offline studies only)
 
 The schedules are keyed by plan family and variant ("exam_lesson_buff-0002"), not by idol, and the public dump
-does not say which one an idol's stage uses, so the events read off the schedule popup pick it. The popup only
-lists later turns (「Nターン後」), so turn 1's event (and the current turn's) is never read; master data fills it.
+does not say which one an idol's stage uses, so the events read off the schedule popup pick it.
 """
 from __future__ import annotations
 
@@ -107,7 +110,7 @@ def match_stage(config: dict, road: dict | None = None, prefer: str | None = Non
         stages = [int(config.get("stage"))]
     except (TypeError, ValueError):   # the stage number was not known (a replay picked on the map): try them all
         stages = sorted({int(n) for st in road["schedules"].values() for n in st})
-    read = {int(t): v for t, v in (config.get("events_ocr", config.get("events")) or {}).items()}
+    read = {int(t): v for t, v in (config.get("events_ocr", config.get("events")) or {}).items()}  # events_ocr: old files
     if len(stages) > 1 and not read:
         return None
     start = int(config.get("from_turn") or 1)
@@ -140,21 +143,35 @@ def rivals(road: dict, idol: str | None, key: str, stage: int) -> list[dict]:
     return list(road["rivals"].get(iid or "", {}).get(fam, {}).get(str(stage), []))
 
 
-def apply_master(config: dict, match: dict, road: dict | None = None) -> dict:
-    """The config with its events taken from master data: `events_ocr` keeps the read, `master` says where the
-    events came from and how the read differed, `rivals` the rivals' score ranges, and `target` 1st place's
-    maximum + 1 (what 3★ needs). The `rules` section is stale afterwards; compile again."""
+def reference(config: dict, match: dict, road: dict | None = None) -> dict:
+    """What master data says about a stage, to keep beside the read as `config["reference"]`: `source`
+    (gakumasu-diff commit), `schedule`, `stage`, `score` (the fit), `notes` (each disagreement with the read),
+    `missing` (master events on turns the read cannot hold: turn 1 and the current turn), `events` (master text,
+    absolute turns), `items` (the stage's P item lines), `rivals` ([{place, min, max}], 1st first) and `target`
+    (1st's maximum + 1). Nothing the live agent plays from."""
     road = road or load_road() or {}
-    out = {k: v for k, v in config.items() if k != "rules"}
-    out.setdefault("events_ocr", dict(config.get("events") or {}))
-    out["events"] = {str(t): v for t, v in match["events"].items()}
-    out["master"] = {"source": f"gakumasu-diff {road.get('commit', '')[:8]}", "schedule": match["key"],
-                     "stage": match["stage"], "score": match["score"], "notes": match["notes"]}
+    read = config.get("events_ocr", config.get("events")) or {}
+    now = int(config.get("from_turn") or 1)
+    out = {"source": f"gakumasu-diff {road.get('commit', '')[:8]}", "schedule": match["key"],
+           "stage": match["stage"], "score": match["score"], "notes": match["notes"],
+           "missing": {str(t): e for t, e in match["events"].items() if t <= now and str(t) not in read},
+           "events": {str(t): v for t, v in match["events"].items()}}
     if items := road.get("stage_items", {}).get(match["key"], {}).get(str(match["stage"])):
-        out["master"]["items"] = items
+        out["items"] = items
     if rv := rivals(road, config.get("idol"), match["key"], match["stage"]):
         out["rivals"] = rv
         out["target"] = rv[0]["max"] + 1
+    return out
+
+
+def with_reference(config: dict) -> dict:
+    """A saved config with the events of its `reference` block (offline studies: replay, fidelity). The
+    `rules` section is dropped; compile again."""
+    ref = config.get("reference") or {}
+    if not ref.get("events"):
+        return config
+    out = {k: v for k, v in config.items() if k != "rules"}
+    out["events"] = dict(ref["events"])
     return out
 
 
@@ -165,7 +182,8 @@ def idol_binding(stages: Path, idol: str | None) -> str | None:
     keys = Counter()
     for p in Path(stages).glob(f"{idol}-*.json") if idol else ():
         try:
-            k = (json.loads(p.read_text()).get("master") or {}).get("schedule")
+            d = json.loads(p.read_text())
+            k = (d.get("reference") or d.get("master") or {}).get("schedule")
         except (OSError, ValueError):
             continue
         if k:

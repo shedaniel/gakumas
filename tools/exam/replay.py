@@ -103,6 +103,8 @@ def main() -> None:
     ap.add_argument("--skip", action="append", default=[],
                     help="T:card, a play that did not land; T:card=other, the tap played another card")
     ap.add_argument("--sync-status", action="store_true")
+    ap.add_argument("--reference", action="store_true",
+                    help="use the stage's master data events (its `reference` block) instead of the read")
     ap.add_argument("--think", type=float, default=0.0,
                     help="seconds of search at each decision: the engine's best play and the real play's mean")
     a = ap.parse_args()
@@ -111,6 +113,10 @@ def main() -> None:
     path = sorted((data / "road" / "traces").glob(a.trace + ("" if a.trace.endswith(".jsonl") else ".jsonl")))[0]
     rows = [json.loads(x) for x in path.read_text().splitlines() if x.strip()]
     cfg = json.loads((data / "road" / "stages" / f"{path.stem.rsplit('-', 1)[0]}.json").read_text())
+    if a.reference:
+        from gk.exam.master import with_reference
+
+        cfg = with_reference(cfg)
     for t in a.drop_event:
         cfg["events"].pop(str(t), None)
     cfg.pop("rules", None)

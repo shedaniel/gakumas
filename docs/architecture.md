@@ -263,7 +263,7 @@ The inspector on the right has Pアイテム (each stage item's icon, name, 残�
 | `tools/exam/compile_rules.py` | zukan.json → `rules/cards.json` + `items.json` (overrides applied), prints ok / partial / override counts; `--stages DIR` recompiles saved stage configs |
 | `sim.py` | `State`, `new_state`, `begin`, `add_stage`, `legal_actions`, `apply`, `end_turn`, `step`, `playable`, `stamina_cost` |
 | `search.py` | `evaluate`, `choose`, `best`; solvers `race` (default), `plan` and `ucb`; `turn_plans`; rollout policies `playout` + `value` / `value_timed` (weights `WEIGHTS` per plan) and `rollout` + `heuristic`; helper processes (see Search) |
-| `master.py` | the game's master data as a check on what the road agent reads: `load_road`, `schedule`, `match_stage`, `apply_master`, `rivals`, `idol_binding` (Master data below) |
+| `master.py` | the game's master data as a check on what the road agent reads (never a source for it): `load_road`, `schedule`, `match_stage`, `reference`, `with_reference`, `rivals`, `idol_binding` (Master data below) |
 | `stage.py` | the exam emulator: stage config → `Session` (play, undo, hand override, recommend, autoplay, `view()`); see Exam emulator |
 | `tools/exam/coverage.py` | % of lines and cards the parser fully reads (before overrides) (overall and per plan), top unparsed fragments (`--plan`, `--cards`) |
 | `tools/exam/fidelity.py` | replays the road agent's play traces against the engine and prints how often it matches the game (see Fidelity against real battles) |
@@ -389,7 +389,13 @@ Statuses for a mirror: put パラメータ上昇量減少 in `pct["score_down"]`
 - Rivals are per idol and family (`p_npc_group-tower_001-<idol>-<family>-stage_<N>`): place, scoreMin, scoreMax. 3★ needs 1st place, so the target is 1st's scoreMax + 1.
 - Stage P items are `pitem_tower_001-<family>-<slot>-stage_<N>`, the slot being the variant.
 
-`apply_master` gives a stage config its master events and keeps the read beside them: `events` (master text, absolute turns), `events_ocr` (as read), `master` (`source` gakumasu-diff commit, `schedule`, `stage`, `score`, `notes`: each disagreement, `items`: the stage's P item lines), `rivals` ([{place, min, max}], 1st first) and `target`. The schedule popup never shows turn 1's event or the current turn's (the screen has 「現在Nターン目」 and then only 「Nターン後」 rows; the battle's left column shows only the next event), so before this none of the 16 saved stages had a turn-1 event. The back-fill (`tools/exam/master_stages.py --write`, 2026-12-08) added turn 1 to stages 4, 5, 6, 7, 9, 10, 16, 17, 18 and 19 (stage 16 気まぐれ, 17 眠気, 18 スランプ after each active card, 19 手札減少 on each removal, 10 固定体力消費3 under 好調), turn 2 to stage 6, moved stage 18's 「ターン開始後、スキルカードを引く」 from T2 to T3, and dropped stage 10's T11 / T12 and stage 11's T11 (copies of the next row). A turn-1 event shows on screen only through its effect in the status list (stage 16's 気まぐれ at T1, stage 18's スランプ from T2), which the mirror syncs anyway.
+**Master data is a check only.** It may be used offline to find and fix parser and engine faults (as in docs/research/master-vs-ocr.md); the live agent plays from what it reads on screen and loses nothing but the check when `<data dir>/master` is absent. At battle start the road agent's `master_check` matches the read schedule, logs the fit and each disagreement as `master check:` steps (turns the screen did not show, such as turn 1, as warnings), and saves what master data says under the stage file's `reference` block. Nothing in `reference` is read by the mirror, the search or the emulator. The action param `master_check` = 0 turns the check off.
+
+`reference(config, match, road)` builds the block: `source` (gakumasu-diff commit), `schedule`, `stage`, `score` (the fit), `notes` (each disagreement), `missing` (master events on turns the read cannot hold: turn 1 and the current turn), `events` (master text, absolute turns), `items` (the stage's P item lines), `rivals` ([{place, min, max}], 1st first) and `target` (1st's max + 1). `with_reference(config)` gives a saved config its reference events, for offline studies only: `tools/exam/replay.py --reference` and `tools/exam/fidelity.py --reference`. The stage 19 study below ran on the back-filled events, so to repeat it use `--reference` (its turn-1 手札減少 trigger is not on screen yet). On 2026-12-08 after this change both ways end on 497,027, not the study's 388,462: something since the study moved it, the events did not.
+
+The schedule popup never shows turn 1's event or the current turn's (the screen has 「現在Nターン目」 and then only 「Nターン後」 rows; the battle's left column shows only the next event), so none of the 16 saved stages has a turn-1 event in `events`. Master data has one for stages 4, 5, 6, 7, 9, 10, 16, 17, 18 and 19 (stage 16 気まぐれ, 17 眠気, 18 スランプ after each active card, 19 手札減少 on each removal, 10 固定体力消費3 under 好調), and a turn 2 for stage 6; the read also had stage 18's 「ターン開始後、スキルカードを引く」 at T2 for T3, and stage 10's T11 / T12 and stage 11's T11 as copies of the next row. A turn-1 event shows on a battle screen only through its effect in the status list (stage 16's 気まぐれ at T1, stage 18's スランプ from T2), which the mirror syncs anyway. The screen path for it is the stage setup's 応援/トラブル icons (アイドルへの道 battles, Setup events).
+
+History: a first version (2026-12-08, `apply_master`) put master events, `rivals` and `target` into the live config. That broke the rule above; `tools/exam/master_stages.py --write` moves such files back (the read from `events_ocr` into `events`, the rest under `reference`).
 
 ### Search
 
@@ -656,10 +662,12 @@ and plays to the end:
    the event icon reads as (「ボーカルボーカル集中が…」) is dropped (`event_text`), but not 「ビジュアルターンなら」. The stage is saved as the three type multipliers
    and each turn's type; a turn whose parameter was not read is `?` (the average multiplier), and a type
    the schedule missed takes the HUD's % on a turn of that type.
-3. **Master events** (`master_events`): when `<data dir>/master/road.json` exists, the read schedule is matched
-   to a master schedule (Exam engine, Master data) and the config takes its events (turn 1's included), `rivals`
-   and `target`; the read stays in `events_ocr` and each disagreement is logged as a warning step. No match: the
-   events as read.
+3. **Setup events, target and master check**: the events the setup's 応援/トラブル icons gave (Setup events below)
+   fill the turns the schedule cannot show (turn 1, the current turn) and any it missed; where both read a turn
+   the schedule's stands and a disagreement is logged. `target` is the score that beats the rival at the run's
+   `rank` (default 1) in every result of this stage seen so far (`rivals_seen`, kept in the stage file across
+   tries; `rivals_target`), or null before the first result. Then `master_check` (Exam engine, Master data) logs
+   how the read compares with master data and saves that under `reference`; it changes nothing the mirror uses.
 4. **Mirror**: the stage config is compiled (`compile_stage`: events, items and customised cards as rules) and
    saved; `sim.new_state(start=False)` with the rule DB's cards (customised ones from the compiled config) and
    the multipliers, `sim.add_stage(compiled events, compiled items, turn types, extra_draw=1 when 応援 is
@@ -693,6 +701,25 @@ and plays to the end:
    an added turn: the total grows by one, the mirror's turns (and multipliers, the last turn's) are extended if its
    own ExtraTurn did not already, and its turn end runs.
 6. **End**: the ranking (≥3 「…Pt」 rows), 不合格, or CLEAR; the result is the ranking, then 次へ to CLEAR.
+   `result_scores` splits the 「…Pt」 rows into ours (the row with ログ; without ログ but all six rows, the one
+   nearest the mirror's final score) and the others', best first; with at least three others they are appended to
+   the stage file's `rivals_seen` as `{t, ours, rivals}`, which sets the next try's `target`.
+
+**Rival columns**: `rival_columns` finds the other five columns of the ranking row (our column is framed by two white
+lines ~90 px apart, and a lone white line divides 1st–3rd from 4th–6th; each stretch between holds as many ~54 px
+columns as fit), and `read_hud` reads each column's score (y 96–124) in its own OCR region: `hud["rivals"]`, 1st place
+first, logged in every trace row's `hud`. On the saved battle frames it read all five exactly. The rivals' scores
+climb turn by turn, so mid-battle they are only a lower bound on their finals; the traces keep them to fit that curve.
+
+**Setup events** (`read_setup_events`, road-clear only, param `setup_events`, default 1): on the stage setup, after
+the memories are formed (the main memory's おすすめ効果 decides the events) and before 挑戦する, each 応援/トラブル
+icon (`setup_event_icons`: the blue/red diamonds right of the turn count, (306, 57) and (362, 57) on stages 1, 10
+and 11) is tapped. If the frame changes, what opened is kept as `data/logs/road-setup-<stage>-<i>.png`, its text is
+read (scrolled until it stops changing) and logged, and it is closed (the round ×, else 閉じる, else a tap at
+(30, 560)). If the screen is not the setup afterwards, the probe gives up with a warning and the run goes on.
+`parse_setup_events` takes 「Nターン目」 headers and the text under each; that layout is a guess until a frame of the
+popup is seen (2026-12-08: added, not yet run on the live game). The result is kept for that stage's tries
+(`r.road_setup_events`) and saved as `events_setup`.
 
 **`road-clear`** (params `idol`, `upto`, `rank`, `think`, `stage`) clears an idol's stages in order: home →
 コンテスト tab → アイドルへの道 → the idol (matched loosely: OCR reads 氷 as 永) → the map, 挑戦する on the current

@@ -281,7 +281,7 @@ def compare_status(rep: Report, trace: str, turn: int, card: str, s: sim.State, 
             rep.checks.append(Check("turn", trace, turn, card, "status:" + name, pred, obs))
 
 
-def replay(path: Path, stages: Path, rep: Report) -> None:
+def replay(path: Path, stages: Path, rep: Report, reference: bool = False) -> None:
     rows = [json.loads(x) for x in path.read_text().splitlines() if x.strip()]
     if not rows:
         return
@@ -290,7 +290,12 @@ def replay(path: Path, stages: Path, rep: Report) -> None:
     if not cfg_path.exists():
         rep.notes.append(f"{path.name}: no stage config {cfg_path.name}")
         return
-    config = compile_stage(json.loads(cfg_path.read_text()))   # always with the current parser
+    config = json.loads(cfg_path.read_text())
+    if reference:   # master data's events in place of the read (a check; the live agent never has them)
+        from gk.exam.master import with_reference
+
+        config = with_reference(config)
+    config = compile_stage(config)   # always with the current parser
     clean(rows, max(int(config.get("stamina") or 30), max((r["hud"].get("hp") or 0 for r in rows[:1]), default=0)))
     m = Mirror(config, rows[0]["turn"])
     s = m.s
@@ -386,13 +391,15 @@ def main() -> None:
     ap.add_argument("--trace", default="*", help="glob over trace file names")
     ap.add_argument("--worst", type=int, default=15)
     ap.add_argument("--rows", action="store_true", help="print every check")
+    ap.add_argument("--reference", action="store_true",
+                    help="use each stage's master data events (its `reference` block) instead of the read")
     a = ap.parse_args()
     data = Path(a.data)
     os.environ.setdefault("GK_DATA", str(data))
     rep = Report()
     files = sorted(p for p in (data / "road" / "traces").glob("*.jsonl") if fnmatch.fnmatch(p.name, a.trace))
     for p in files:
-        replay(p, data / "road" / "stages", rep)
+        replay(p, data / "road" / "stages", rep, a.reference)
     print(f"{len(files)} traces")
     by = collections.defaultdict(list)
     for c in rep.checks:

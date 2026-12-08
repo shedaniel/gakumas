@@ -184,6 +184,25 @@ def our_column(frame: np.ndarray) -> tuple[int, int] | None:
     return None
 
 
+def rival_columns(frame: np.ndarray) -> list[tuple[int, int]]:
+    """The other five columns of the ranking row, left to right (1st place first): (x0, x1). Ours is framed by
+    two white lines; a lone white line splits 1st–3rd from 4th–6th. Each stretch between them holds as many
+    ~54 px columns as fit."""
+    g = cv2.cvtColor(frame[12:118, 160:540], cv2.COLOR_BGR2GRAY)
+    xs = [int(x) + 160 for x in np.where((g > 235).mean(0) > 0.85)[0]]
+    ours = our_column(frame)
+    cuts = [(ours[0] - 2, ours[1] + 3)] if ours else []
+    for x in xs:
+        if (not ours or not ours[0] - 3 <= x <= ours[1] + 3) and not any(a - 4 <= x <= b + 4 for a, b in cuts):
+            cuts.append((x - 3, x + 4))
+    out, at = [], 166
+    for a, b in sorted(cuts) + [(538, 538)]:
+        n = round((a - at) / 53.5)
+        out += [(round(at + i * (a - at) / n), round(at + (i + 1) * (a - at) / n)) for i in range(n)] if n > 0 else []
+        at = max(at, b)
+    return out
+
+
 def shield_box(frame: np.ndarray) -> tuple[int, int, int, int] | None:
     """The 元気 shield (cyan, at the stamina bar's right end; where depends on the bar's length)."""
     x0, y0 = 460, 122
@@ -213,6 +232,9 @@ async def read_hud(r: Run, names: list[str]) -> dict:
     regions = dict(HUD)
     if col := our_column(f):
         regions["score"] = (col[0] + 3, 94, col[1] - col[0] + 3, 32)  # 6 digits run ~4 px past the frame line
+    rivals = rival_columns(f)
+    for i, (a, b) in enumerate(rivals):
+        regions[f"rival{i}"] = (a, 96, b - a, 28)
     digit_regions = dict(DIGITS)
     if sb := shield_box(f):
         digit_regions["genki"] = (*sb, 3)
@@ -233,6 +255,7 @@ async def read_hud(r: Run, names: list[str]) -> dict:
         "score": number(got["score"]) if our_column(f) else None,
         "hand": read_hand(got["hand"], names),
         "skip": any("SKIP" in norm(e["text"]).upper() for e in got["skip"]),
+        "rivals": [number(got[f"rival{i}"]) for i in range(len(rivals))],  # their scores now, 1st place first
         "frame": f,
     }
 
@@ -803,28 +826,73 @@ async def follow_landed(r: Run, m: Mirror, check: tuple, hud: dict, st: dict[str
     return out
 
 
-async def master_events(r: Run, config: dict) -> dict:
-    """The stage's events from master data (gk.exam.master) when the schedule read matches one: the popup never
-    shows turn 1's or the current turn's event, and OCR can misnumber a row. The read is kept as `events_ocr`
-    and each disagreement is logged. Without master data or a match, the read stands."""
+async def master_check(r: Run, config: dict) -> dict:
+    """Master data as a check on the stage read (gk.exam.master): the schedule it fits is kept as the config's
+    `reference` block and each disagreement is logged. The events, target and everything the mirror plays from
+    stay as read; without data/master, or with the action's `master_check` 0, nothing happens."""
     from gk.exam import master
 
+    if str(r.args.get("master_check", "1")) == "0":
+        return config
     road = master.load_road(r.service.cfg.data / "master" / "road.json")
     if not road:
         return config
     prefer = master.idol_binding(r.service.cfg.data / "road" / "stages", norm(config.get("idol") or ""))
     m = master.match_stage(config, road, prefer)
     if not m:
-        await r.step("schedule: no master data match, events as read", "warn")
+        await r.step("master check: no schedule fits the read")
         return config
-    out = master.apply_master(config, m, road)
-    now = int(config.get("from_turn") or 1)
-    gained = {t: e for t, e in m["events"].items() if t <= now and str(t) not in (config.get("events") or {})}
-    await r.step(f"schedule: master {m['key']} stage {m['stage']} (fit {m['score']}), target {out.get('target')}"
-                 + (f"; adds {json.dumps(gained, ensure_ascii=False)}" if gained else ""))
+    ref = master.reference(config, m, road)
+    await r.step(f"master check: {m['key']} stage {m['stage']} (fit {m['score']}), master target {ref.get('target')}")
     for n in m["notes"]:
-        await r.step(f"schedule read vs master: {n}", "warn")
-    return out
+        await r.step(f"master check: {n}", "warn")
+    for t, e in ref["missing"].items():
+        await r.step(f"master check: T{t} 「{e}」 not read on screen", "warn")
+    return {**config, "reference": ref}
+
+
+def merge_setup_events(events: dict[int, str], setup: dict[int, str], now: int) -> tuple[dict[int, str], list[str]]:
+    """The schedule popup's events plus the setup screen's (read_setup_events): the setup's fill the turns the
+    popup cannot show (turn 1 and the current turn) and any it missed; where both read a turn, the popup's
+    stands. Returns the events and a note per turn taken or disagreeing."""
+    out, notes = dict(events), []
+    for t, e in sorted(setup.items()):
+        if t not in out:
+            out[t] = e
+            notes.append(f"T{t} from the setup: {e}")
+        elif t > now and SequenceMatcher(None, norm(out[t]), norm(e)).ratio() < 0.8:
+            notes.append(f"T{t} schedule 「{out[t]}」, setup 「{e}」")
+    return out, notes
+
+
+def rivals_target(seen: list[dict], rank: int = 1) -> int | None:
+    """The score that beats the rival at `rank` (the one to pass for that place) in every result seen: each
+    entry's `rivals` is the other competitors' final Pt, best first."""
+    finals = [sorted(e["rivals"], reverse=True)[rank - 1] for e in seen if len(e.get("rivals") or []) >= rank]
+    return max(finals) + 1 if finals else None
+
+
+def result_scores(v: View, hint: int | None = None) -> tuple[int | None, list[int]]:
+    """Our final Pt and the others' (best first) from the result ranking; ours is the row with ログ. Without
+    ログ in view but all six rows, ours is the one nearest `hint` (the mirror's final score)."""
+    pts = sorted(((e.centre[1], int(m.group(1).replace(",", ""))) for e in v.elements
+                  for m in [PT.search(norm(e.text))] if m), key=lambda p: p[0])
+    log_btn = v.find("ログ")
+    ours = min(pts, key=lambda p: abs(p[0] - log_btn.centre[1])) if log_btn and pts else None
+    if ours and abs(ours[0] - log_btn.centre[1]) > 0.04:
+        ours = None
+    if not ours and hint and len(pts) >= 6:
+        ours = min(pts, key=lambda p: abs(p[1] - hint))
+    return (ours[1] if ours else None), sorted((p for y, p in pts if not ours or y != ours[0]), reverse=True)
+
+
+def previous_stage(r: Run) -> dict:
+    """The stage's saved file from an earlier try (rivals seen on its results), or {}."""
+    p = r.service.cfg.data / "road" / "stages" / f"{norm(r.args.get('idol') or 'unknown')}-{getattr(r, 'road_stage', None) or 'x'}.json"
+    try:
+        return json.loads(p.read_text())
+    except (OSError, ValueError):
+        return {}
 
 
 async def play_battle(r: Run, budget: float = 2.0) -> str:
@@ -875,6 +943,13 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
     stg = stage_turns({"mults": known, "turns": types})
     mults = turn_mults(stg)
     events = {now + k: t for k, t in sched["events"].items() if now + k <= total}
+    setup = getattr(r, "road_setup_events", None)
+    setup = setup[1] if setup and setup[0] == getattr(r, "road_stage", None) else {}
+    events, notes = merge_setup_events(events, setup, now)
+    for n in notes:
+        await r.step(f"schedule: {n}")
+    seen = previous_stage(r).get("rivals_seen") or []
+    target = rivals_target(seen, int(r.args.get("rank") or 1))
     await r.step(f"stage: turn {now}/{total}, pass at rank {sched['pass_rank']}, "
                  f"mults {' '.join(f'{k} {v:g}' for k, v in stg['mults'].items())}, turns {' '.join(types)}; "
                  f"events {json.dumps(events, ensure_ascii=False)}")
@@ -883,11 +958,16 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         "stamina": hud["hp"], "pass_rank": sched["pass_rank"], "from_turn": now,
         "mults": stg["mults"], "turns": types,
         "events": {str(k): v for k, v in events.items()}, "items": list(items.values()),
+        "events_setup": {str(k): v for k, v in setup.items()},  # read off the setup's 応援/トラブル icons
+        "rivals_seen": seen,  # the others' final Pt on each result of this stage (result_scores)
+        "target": target,  # beats the rival at the wanted rank in every result seen; None before one
         "extra_draw": None,  # filled below once the status list says whether 応援 is on
         "deck": deck,  # customised cards: their effect lines with the battle's numbers
         "custom": custom_lines,
     }
-    config = compile_stage(await master_events(r, config))
+    if target:
+        await r.step(f"target {target:,} (the rival at rank {r.args.get('rank') or 1} over {len(seen)} results)")
+    config = compile_stage(await master_check(r, config))
     save_stage(r, config)
     ev_rules, item_rules, cards = stage_rules(config)
     m = Mirror(deck, mults, hud["hp"] or 30, lib, cards)
@@ -1011,7 +1091,7 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         check = (m.s.copy(), a)
         sim.apply(m.s, a, m.rng)
         trace(r, {"t": time.time(), "turn": m.s.turn, "turns_left": hud["turns_left"], "type": hud["type"],
-                  "mult": hud["mult"], "hud": {k: hud[k] for k in ("hp", "genki", "score")},
+                  "mult": hud["mult"], "hud": {k: hud[k] for k in ("hp", "genki", "score", "rivals")},
                   "statuses": st if fresh_status else None, "hand": [n for n, _ in hand],
                   "play": "SKIP" if a == sim.REST else m.s.cards[a].name,
                   "ranked": [[("SKIP" if x == sim.REST else m.s.cards[x].name), round(v)] for x, (v, _) in ranked[:5]],
@@ -1028,6 +1108,10 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
     await r.step("ranking: " + " / ".join(rows)[:300])
     passed = not v.find("不合格")
     r.road_rank = our_rank(v) if passed else None
+    ours, others = result_scores(v, m.s.score)
+    if len(others) >= 3:  # the others' finals: the next try's target (rivals_target)
+        seen = (getattr(r, "road_saved", None) or {}).get("rivals_seen") or []
+        save_stage(r, {"rivals_seen": seen + [{"t": time.time(), "ours": ours, "rivals": others}]})
     await feed.emit(feed.end, m.s, result="合格" if passed else "不合格", rank=r.road_rank)
     for _ in range(4):  # 次へ → CLEAR (stars) → 一覧に戻る back to the idol's map
         if v.find("一覧に戻る") or v.find("CLEAR"):
@@ -1086,6 +1170,74 @@ def on_picker(v: View) -> bool:
 def in_battle(v: View) -> bool:
     text = "".join(norm(e.text) for e in v.elements)
     return bool(v.find("SKIP") and ("残りター" in text or re.search(r"\d(st|nd|rd|th)", text)))
+
+
+def setup_event_icons(frame: np.ndarray) -> list[tuple[int, int]]:
+    """The 応援/トラブル icons on the stage setup's header (blue/red diamonds right of the turn count; two at
+    (306, 57) and (362, 57) on stages 1, 10 and 11), left to right."""
+    x0, y0 = 270, 28
+    hsv = cv2.cvtColor(frame[y0:95, x0:415], cv2.COLOR_BGR2HSV)
+    m = ((hsv[:, :, 1] > 110) & (hsv[:, :, 2] > 120)).astype(np.uint8)
+    n, _, st, _ = cv2.connectedComponentsWithStats(m)
+    return sorted((int(x0 + s[0] + s[2] / 2), int(y0 + s[1] + s[3] / 2)) for s in st[1:n] if s[2] >= 18 and s[3] >= 18)
+
+
+def parse_setup_events(pages: list[list[dict]]) -> dict[int, str]:
+    """{turn: event text} from what a setup 応援/トラブル icon opens: a 「Nターン目」 header (or 「Nターン」 at a
+    row's start) and the event text under it, up to the next header. A guess at the layout until a frame of it
+    is seen (docs/screens.md, Stage setup); unmatched pages give nothing."""
+    out: dict[int, str] = {}
+    for els in pages:
+        rows = sorted(els, key=lambda e: (e["box"][1], e["box"][0]))
+        heads = [(e["box"][1], e["box"][3], int(m.group(1))) for e in rows
+                 for m in [re.match(r"(\d+)\s*タ.?ン目", norm(e["text"]))] if m]
+        for i, (y, h, t) in enumerate(heads):
+            nxt = heads[i + 1][0] if i + 1 < len(heads) else y + 200
+            body = [e for e in rows if y + h * 0.6 < e["box"][1] + e["box"][3] / 2 < nxt - 2
+                    and not re.fullmatch(r"(応援|トラブル|閉じる|OK|×)", norm(e["text"]))]
+            text = event_text("".join(norm(e["text"]) for e in sorted(body, key=lambda e: (round(e["box"][1] / 16), e["box"][0]))))
+            if _legible(text) >= max(4, _legible(out.get(t, "")) + 1):
+                out[t] = text
+    return out
+
+
+async def read_setup_events(r: Run, stage: int | None) -> dict[int, str]:
+    """Tap each 応援/トラブル icon on the stage setup, OCR what opens, close it: the stage's events by turn,
+    turn 1's included, which the battle's schedule popup never lists. Each opened frame is kept as
+    data/logs/road-setup-<stage>-<i>.png and its text logged, so the layout can be checked. Back on the setup
+    after each, or it gives up (an Exception: the caller goes on without)."""
+    from gk.agent.actions import Failed
+
+    icons = setup_event_icons(await r.frame())
+    await r.step(f"setup events: {len(icons)} 応援/トラブル icons at {icons}")
+    pages, before = [], await r.frame()
+    for i, (x, y) in enumerate(icons[:8]):
+        await r.poke(x, y)
+        await asyncio.sleep(1.0)
+        f = await r.frame()
+        shot = r.service.cfg.data / "logs" / f"road-setup-{stage or 'x'}-{i}.png"
+        cv2.imwrite(str(shot), f)
+        if float(np.abs(f.astype(np.int16) - before.astype(np.int16)).mean()) < 2:
+            await r.step(f"setup events: icon {i} opened nothing ({shot.name})", "warn")
+            continue
+        got = await read_popup_texts(r, 3, (270, 480), notches=5, to_end=True)
+        pages += got
+        await r.step(f"setup events: icon {i} ({shot.name}): " + " | ".join(norm(e["text"]) for e in got[0])[:400])
+        if at := find_round_x(await r.frame()):
+            await r.poke(*at)
+        else:
+            v = await r.scene(timeout=5)
+            if b := v.find("閉じる", ("button",)) or v.find("閉じる"):
+                await r.tap(b, "close the event info")
+            elif not await r.close_dialog(v):
+                await r.poke(30, 560)  # outside a popup: the dark band above Main on the setup
+        await asyncio.sleep(0.8)
+        v = await r.scene(timeout=10)
+        if not on_setup(v):
+            raise Failed("not back on the setup after an event icon")
+    got = parse_setup_events(pages)
+    await r.step(f"setup events read: {json.dumps(got, ensure_ascii=False)}")
+    return got
 
 
 async def setup_stage(r: Run) -> int | None:
@@ -1266,6 +1418,13 @@ async def road_clear(r: Run) -> str:
                 await form_deck(r, offset=(n // 2) * 2 % 6)
                 v = await r.scene(on_setup, "the setup with memories")
             r.road_stage = stage
+            if str(r.args.get("setup_events", "1")) != "0":
+                try:  # turn 1's event, which no battle screen lists (docs/screens.md, Stage setup)
+                    r.road_setup_events = (stage, await read_setup_events(r, stage))
+                except Exception as e:  # noqa: BLE001 - a probe that fails must not stop the run
+                    await r.step(f"setup events: {e}; going on without", "warn")
+                    r.road_setup_events = None
+                v = await r.scene(on_setup, "the setup", timeout=15)
             await r.step(f"stage {stage}: try {n + 1}")
             await r.tap(v.find("挑戦する", ("button",)), f"start stage {stage}")
             v = await r.scene(lambda v: in_battle(v) or bool(v.find("SKIP")), "the battle", timeout=40)
@@ -1340,10 +1499,13 @@ async def road_clear(r: Run) -> str:
 
 def procedures(make, param):
     return [make("road-play", "Play アイドルへの道 battle", road_play,
-                 (param("think", "Seconds of search per play", "2", ("0.5", "1", "2", "4")),)),
+                 (param("think", "Seconds of search per play", "2", ("0.5", "1", "2", "4")),
+                  param("master_check", "Check the read against master data (log only)", "1", ("1", "0")))),
             make("road-clear", "Clear アイドルへの道 stages", road_clear,
                  (param("idol", "Idol (as on the list)", "氷渡香名江"),
                   param("upto", "Last stage", "10"),
                   param("stage", "Replay this stage first (blank: the current one)", ""),
                   param("rank", "Required rank", "1", ("1", "2", "3")),
-                  param("think", "Seconds of search per play", "2", ("1", "2", "4"))))]
+                  param("think", "Seconds of search per play", "2", ("1", "2", "4")),
+                  param("setup_events", "Read the stage's events off the setup's 応援/トラブル icons", "1", ("1", "0")),
+                  param("master_check", "Check the read against master data (log only)", "1", ("1", "0"))))]

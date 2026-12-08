@@ -40,14 +40,20 @@ A free practice mode: no stamina or items. Contest tab → アイドルへの道
    stage's own item), 審査基準 (the Vo/Da/Vi weighting bar), a fixed idol card with its stats, each
    stat's multiplier (Vo 346% / Da 1129% / Vi 1905% for Saki) and stamina, and the deck: Main memory +
    two Sub memories (おまかせ fills them, リセット clears; おすすめ効果 hints the plan, e.g. 好印象).
-   ⓘ by the stars: ★ 3rd or better, ★★ 2nd or better, ★★★ 1st. Page 2/2 (› at 343,504) lists the
+   ⓘ by the stars: ★ 3rd or better, ★★ 2nd or better, ★★★ 1st (the map's stage node has the same ⓘ
+   beside its stars). 応援/トラブル shows one icon per event (blue 応援, red トラブル; two at (306,57) and
+   (362,57) on stages 1, 10 and 11); the road agent taps each to read the stage's events by turn, turn 1's
+   included, since the battle never lists turn 1's. What the icon opens has not been seen yet: its frames go
+   to `data/logs/road-setup-<stage>-<i>.png`. Before memories are set the header shows ? for turns and events
+   (「メインメモリーのおすすめ効果に応じてターン数、応援/トラブル、Pアイテムが決まります」). Page 2/2 (› at 343,504) lists the
    deck as card tiles in rows (idol card + Main, then each Sub); a tap shows a card's text. Tiles
    marked 制限 are switched off (スイッチ設定がOFF) and 重複 are second copies of 重複不可 cards: neither
    is in the battle deck (18 tiles → 14 cards here, plus 2 the stage adds). 詳細 (461,149) is
    Pアイテム詳細: the stage item and the memories' items with their texts.
 5. **Battle** (`b1`, `q*`, `t4b`): exam-style. Top left: the dial with turns left (tap: the schedule)
-   and this turn's parameter and multiplier. Top: six competitors ranked live; ours is the column
-   framed in white, with the biggest digits. Right of it: the stamina bar with 体力 (heart) and 元気
+   and this turn's parameter and multiplier. Top: six competitors ranked live, each with its score at the
+   column's foot (y≈110); ours is the column framed in white, with the biggest digits, and a white line
+   divides 1st–3rd from 4th–6th. The rivals' scores climb each turn toward their final. Right of it: the stamina bar with 体力 (heart) and 元気
    (the shield). Left column: the next event (tap it, or the dial, for the schedule), then a status
    icon per active status (tap any for the status list). Bottom: the hand, each card with its name on a
    label strip (y≈836; 1–5 cards, centred, so positions shift with hand size) and, for scoring cards,
@@ -64,8 +70,8 @@ A free practice mode: no stamina or items. Contest tab → アイドルへの道
    - **Schedule** (`bev*`): 「現在Nターン目」, 「3位以上で合格」, the three multipliers, then each later turn
      as 「Nターン後」 with its parameter and any 応援/トラブル event and its condition (「好印象が60以上の
      場合、好印象2倍」, 「スコアが6900未満の場合、不調4ターン」). Scrolls; closes with the round ×.
-     The current turn's event (turn 1's at the start) is not listed: the road agent takes it from master
-     data (docs/architecture.md, Master data).
+     The current turn's event (turn 1's at the start) is not listed. The road agent tries the stage setup's
+     応援/トラブル icons for it (step 4 above; docs/architecture.md, Setup events); master data only checks it.
      Every later turn has a row, in order. OCR often drops the lone 「1」 of 「1ターン後」 (which once left
      turn 2's type unknown, saved as `?`) or reads a 2 as 1, so `sequence_heads` numbers each page's headers
      as row index + the offset most read numbers agree on.
