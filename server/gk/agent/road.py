@@ -530,6 +530,27 @@ async def read_piles(r: Run, names: list[str], item_names: list[str]) -> dict:
 
 # ───────────────────────────── the mirror ─────────────────────────────
 
+def trace_state(s) -> dict:
+    """What the engine believes, for comparing with the next screen read (data/road/traces)."""
+    return {"score": s.score, "stamina": s.stamina, "genki": s.genki, "impression": s.impression,
+            "motivation": s.motivation, "focus": s.focus, "good": s.good, "perfect": s.perfect,
+            "plays_left": s.plays_left, "tbuff": dict(s.tbuff), "pct": {k: list(v) for k, v in s.pct.items()}}
+
+
+def trace(r: Run, row: dict) -> None:
+    """One line per play under data/road/traces/<idol>-<stage>-<start>.jsonl: the screen before (HUD,
+    statuses at the turn's start), the play, and the engine's state before and after it. The next row's
+    HUD is what the game actually did: the emulator's fidelity checks diff the two."""
+    root = r.service.cfg.data / "road" / "traces"
+    root.mkdir(parents=True, exist_ok=True)
+    name = getattr(r, "road_trace", None)
+    if name is None:
+        name = f"{norm(r.args.get('idol') or 'unknown')}-{getattr(r, 'road_stage', None) or 'x'}-{int(time.time())}.jsonl"
+        r.road_trace = name
+    with open(root / name, "a") as f:
+        f.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
+
+
 def save_stage(r: Run, fields: dict) -> None:
     """Keep the stage as read (turns, events, items, deck, customised cards) under data/road/stages/, for the
     emulator (gk.exam.stage) to rebuild it without the game. Called twice: the read, then 応援."""
@@ -733,6 +754,7 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
     turn_seen = hud["turns_left"]
     fresh = True
     played = False  # a card already played this turn: only then can the hand really be empty
+    fresh_status = True  # `st` was read this turn (for the trace)
     while True:
         hud = await wait_ready(r, names, timeout=60, allow_empty=played)
         if hud is None:
@@ -746,6 +768,7 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
             played = False
             m.s.plays_left = 1
             st = await read_statuses(r)
+            fresh_status = True
             if st and "スキルカード使用数追加" in st:
                 m.s.plays_left = 1 + st["スキルカード使用数追加"].get("n", 0)
             m.sync_status(st, hud["hp"], hud["genki"])
@@ -777,7 +800,15 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
             await r.poke(x, CARD_Y)
             await asyncio.sleep(0.7)
             await r.poke(x, CARD_Y)
+        before = trace_state(m.s)
         sim.apply(m.s, a, m.rng)
+        trace(r, {"t": time.time(), "turn": m.s.turn, "turns_left": hud["turns_left"], "type": hud["type"],
+                  "mult": hud["mult"], "hud": {k: hud[k] for k in ("hp", "genki", "score")},
+                  "statuses": st if fresh_status else None, "hand": [n for n, _ in hand],
+                  "play": "SKIP" if a == sim.REST else m.s.cards[a].name,
+                  "ranked": [[("SKIP" if x == sim.REST else m.s.cards[x].name), round(v)] for x, (v, _) in ranked[:5]],
+                  "sim_before": before, "sim_after": trace_state(m.s)})
+        fresh_status = False
         played = a != sim.REST
         await asyncio.sleep(1.2)
     from gk.agent.actions import Failed
@@ -963,6 +994,7 @@ async def road_clear(r: Run) -> str:
         if not in_battle(v):
             raise Failed(f"expected a battle, saw {v.name}")
         r.road_rank = None
+        r.road_trace = None
         try:
             result = await play_battle(r, budget)
         except (Failed, Exception) as e:  # a misread battle: start over on whatever is on screen
