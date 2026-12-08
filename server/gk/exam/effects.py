@@ -339,6 +339,7 @@ def normalise(line: str) -> str:
     # a P item's 「…の場合、」 can land on the line of the item above (stage 20): put it back
     s = re.sub(r"(?<=\d)場合、$", "", s)
     s = re.sub(r"^場合、(?=アクティブ|メンタル|スキルカード|ターン)", "", s)  # …or at the start of the item below
+    s = re.sub(r"(発動|移動|生成|強化)[一-龯]{1,2}[三二一]?$", r"\1", s)  # icon junk after a closing verb (発動司三)
     s = re.sub(r"(?:(?<=ターン)|(?<=\d)|(?<=\)))(?:ボーカル|ダンス|ビジュ?ア?ル)$", "", s)
     s = re.sub(r"(^|[、,])日(?=スコア|パラメータ|集中|好調|好印象|やる気|元気)", r"\1", s)  # an icon read as 日
     # 「パラメータ+34(集中効果を1.5倍適用)」 read with its two numbers swapped: the factor is the decimal one
@@ -775,8 +776,9 @@ def _item(p: _P) -> list[Effect] | None:
         return [Zone("move_named", int(mm.group(2) or 1), src="pile", where="hand", name=mm.group(1))]
     if mm := p.m(r"(.+?)を山札の一番上に(生成|移動)"):
         return [Zone("gen_named" if mm.group(2) == "生成" else "move_named", where="top", name=mm.group(1))]
-    if mm := p.m(r"次に使用する(アクティブ)?スキルカードの効果をもう(\d+)回発動\((\d+)回(?:・(\d+)ターン)?\)"):
-        return [RepeatNext(int(mm.group(2)), bool(mm.group(1)), int(mm.group(3)), int(mm.group(4)) if mm.group(4) else None)]
+    if mm := p.m(r"次に使用する(アクティブ)?スキルカードの効果をもう(\d+)回発動(?:\((\d+)回(?:・(\d+)ターン)?\))?"):
+        # the (N回) can be cut off by the schedule read: then one use, the least the text promises
+        return [RepeatNext(int(mm.group(2)), bool(mm.group(1)), int(mm.group(3) or 1), int(mm.group(4)) if mm.group(4) else None)]
     if mm := p.m(r"次に使用したスキルカードの消費体力を(\d+)にする\((\d+)回\)"):
         return [NextCost(int(mm.group(1)), int(mm.group(2)))]
     if mm := p.m(rf"山札か捨札にあるスキルカード(\d+)枚につき、({RES_RE})\+(\d+)"):
