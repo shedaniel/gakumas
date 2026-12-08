@@ -1477,9 +1477,14 @@ async def form_deck(r: Run, offset: int = 0) -> None:
     if not (v.find("メインメモリーのおすすめ効果") or v.find("編成")):
         if b := v.find("リセット", ("button",)):
             await r.tap(b, "clear the memories")
-            v = await r.scene(timeout=10)
-            if d := v.find("決定", ("button",)) or v.find("OK", ("button",)):
-                await r.tap(d, "confirm the reset")
+            for _ in range(5):  # 「リセット確認」: a tap while it slides in is lost, so tap until it is gone
+                await asyncio.sleep(0.8)
+                v = await r.scene(timeout=10)
+                if not v.find("リセット確認"):
+                    break
+                if d := v.find("決定", ("button",)) or v.find("OK", ("button",)):
+                    await r.tap(d, "confirm the reset")
+    await asyncio.sleep(0.5)
     await r.poke(270, 655)  # 編成, in the middle of the empty slots
     v = await r.scene(on_picker, "the memory picker", timeout=15)
     used = 0
