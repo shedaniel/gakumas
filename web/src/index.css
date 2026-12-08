@@ -59,6 +59,11 @@
   --rarity-ssr-2: #4fb8e6;
   --rarity-legend: #8a5cd6;
   --rarity-trouble: #55555c;
+
+  /* Lesson/exam parameter colours: Vo pink, Da blue, Vi orange. */
+  --vo: #e0457b;
+  --da: #2f7fe0;
+  --vi: #e8930c;
 }
 
 .dark {
@@ -104,9 +109,16 @@
   --rarity-ssr-2: #5cc2ee;
   --rarity-legend: #a47ae8;
   --rarity-trouble: #8a8a92;
+
+  --vo: #f06d9a;
+  --da: #5aa2ff;
+  --vi: #f5ad3d;
 }
 
 @theme inline {
+  --color-vo: var(--vo);
+  --color-da: var(--da);
+  --color-vi: var(--vi);
   --font-sans: "Geist Variable", -apple-system, "Hiragino Sans", "Noto Sans JP", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
   --font-heading: var(--font-sans);

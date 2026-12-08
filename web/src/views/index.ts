@@ -1,6 +1,7 @@
-import { BookOpen, MonitorPlay, type LucideIcon } from "lucide-react";
+import { BookOpen, MonitorPlay, Swords, type LucideIcon } from "lucide-react";
 import type { ComponentType } from "react";
 import type { Gateway } from "@/lib/gateway";
+import { EmulatorPage } from "./Emulator";
 import { LivePage } from "./Live";
 import { ZukanPage } from "./Zukan";
 
@@ -34,4 +35,5 @@ export const VIEWS: ViewDef[] = [
     },
   },
   { id: "zukan", label: "P図鑑", icon: BookOpen, component: ZukanPage },
+  { id: "emulator", label: "Emulator", icon: Swords, component: EmulatorPage },
 ];
