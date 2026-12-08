@@ -20,8 +20,10 @@ import {
   type StatusKey,
   TURN_STATUS,
   TURN_TYPE,
+  PLACE,
   ZONE_WHERE,
   buffInfo,
+  cardsLabel,
   filterLabel,
   isStatus,
   n,
@@ -255,16 +257,18 @@ const EVENT: Record<string, string> = {
 function eventText(t: Rule): ReactNode {
   const ev = typeof t.event === "string" ? t.event : "";
   const f = filterLabel(t.filter);
-  const card = f ? `${f}${f.endsWith("の") || f.startsWith("「") ? "" : ""}スキルカード` : "スキルカード";
+  const card = cardsLabel(t.filter);
+  const of = t.filter === "self" ? "の" : "";
   switch (ev) {
     case "use":
-      return t.filter === "self" ? "自身の使用時" : `${f.startsWith("「") ? f : card}使用時`;
+      return `${card}${of}使用時`;
     case "used":
-      return t.filter === "self" ? "自身の使用後" : `${f.startsWith("「") ? f : card}使用後`;
+      return `${card}${of}使用後`;
     case "every_use":
       return (
         <>
-          {f.startsWith("「") ? f : card}を<Num>{t.n}</Num>回使用するごと
+          {t.filter === "turn" ? "ターン内に" : ""}
+          {card}を<Num>{t.n}</Num>回使用するごと
         </>
       );
     case "gain":
@@ -290,7 +294,7 @@ function eventText(t: Rule): ReactNode {
         "指針変更時"
       );
     case "move":
-      return `${f}に移動した時`;
+      return `${PLACE[t.filter ?? ""] ?? f}に移動した時`;
     case "every_turns":
       return (
         <>
@@ -485,8 +489,8 @@ function Atom({ r }: { r: Rule }) {
     case "card_mod":
       return (
         <>
-          <Tag>{r.scope === "self" ? "自身" : filterLabel(r.scope)}</Tag>
-          <Plain>{CARD_FIELD[r.field ?? ""] ?? r.field}</Plain>
+          <Tag>{cardsLabel(r.scope)}</Tag>
+          <Plain>の{CARD_FIELD[r.field ?? ""] ?? r.field}</Plain>
           <Num className={(r.delta ?? 0) < 0 ? "text-destructive" : ""}>
             {(r.delta ?? 0) > 0 ? "+" : ""}
             {r.delta}
@@ -542,15 +546,17 @@ function zoneText(r: Rule): ReactNode {
     case "replace_hand":
       return "手札をすべて入れ替える";
     case "move_random":
-      return `ランダムな${src}スキルカード${r.name ? `(${r.name})` : ""}${r.n ?? 1}枚を${where}に移動`;
+      return `ランダムな${src}スキルカード${r.name ? `(${CARD_TYPE[r.name] ?? r.name})` : ""}${r.n ?? 1}枚を${where}に移動`;
     case "move_named":
-      return `「${r.name}」を${where}に移動`;
+      return `${src}「${r.name}」を${where}に移動`;
+    case "unremove":
+      return `除外にあるスキルカード${r.n && r.n > 1 ? `${r.n}枚` : ""}を${where}に移動`;
     case "gen_named":
       return `「${r.name}」を${where}に生成`;
     case "gen_upgraded_to_hand":
       return "ランダムな強化済みスキルカードを手札に生成";
     case "play_random_hand":
-      return `ランダムな手札${r.name ? `(${r.name})` : ""}${r.n ?? 1}枚をコストなしで使用`;
+      return `ランダムな手札${r.name ? `(${CARD_TYPE[r.name] ?? r.name})` : ""}${r.n ?? 1}枚をコストなしで使用`;
     case "play_held":
       return "保留のスキルカードをコストなしで使用";
   }

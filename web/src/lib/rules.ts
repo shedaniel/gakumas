@@ -109,6 +109,9 @@ export const BUFF: Readonly<Record<string, BuffInfo>> = {
   impression_extra: { ja: "好印象追加発動", count: true },
   enthusiasm_extend: { ja: "熱意延長" },
   no_active: { ja: "アクティブ使用不可", bad: true },
+  no_mental: { ja: "メンタル使用不可", bad: true },
+  no_card: { ja: "スキルカード使用不可", bad: true },
+  whim: { ja: "気まぐれ", bad: true },
   timid: { ja: "弱気", bad: true, pct: true },
   hand_down: { ja: "手札減少", bad: true },
   metamorphosis: { ja: "メタモルフォーゼ" },
@@ -145,19 +148,36 @@ const FILTER_WORD: Readonly<Record<string, string>> = {
   held: "保留の",
   self: "自身",
   all: "すべての",
+  turn: "ターン内に",
 };
 
 /** A trigger / card-mod filter or scope in the game's words. */
 export function filterLabel(f: string | undefined): string {
   if (!f) return "";
   if (f.startsWith("name:")) return `「${f.slice(5)}」`;
-  if (f.startsWith("tag:")) return filterLabel(f.slice(4)).replace(/(.+)/, "$1効果の");
+  if (f.startsWith("tag:")) {
+    // tag:X or tag:X+active (X効果のアクティブ); tag:all is every card
+    const [tag, only] = f.slice(4).split("+");
+    if (tag === "all") return FILTER_WORD.all;
+    return `${STANCE[tag] ?? filterLabel(tag)}効果の${only ? filterLabel(only) : ""}`;
+  }
   if (f.includes("+")) return f.split("+").map(filterLabel).join("・");
   if (FILTER_WORD[f]) return FILTER_WORD[f];
   if (isStatus(f)) return STATUS[f];
   if (STANCE[f]) return STANCE[f];
   return f;
 }
+
+/** The skill cards a filter or card-mod scope picks, as a noun: アクティブスキルカード, 集中効果のスキルカード,
+ * 「名前」, 自身. `turn` (every_use: within one turn) counts every card. */
+export function cardsLabel(f: string | undefined): string {
+  if (!f || f === "turn") return "スキルカード";
+  if (f === "self" || f.startsWith("name:")) return filterLabel(f);
+  return `${filterLabel(f)}スキルカード`;
+}
+
+/** Where a card moved to (the `move` trigger's filter). */
+export const PLACE: Readonly<Record<string, string>> = { hand: "手札", held: "保留", deck: "山札", discard: "捨札", removed: "除外" };
 
 export const CARD_FIELD: Readonly<Record<string, string>> = {
   param: "パラメータ値",
@@ -170,7 +190,12 @@ export const CARD_FIELD: Readonly<Record<string, string>> = {
   cost_value: "コスト値",
 };
 
-export const ZONE_WHERE: Readonly<Record<string, string>> = { random: "山札のランダムな位置", top: "山札の一番上", hand: "手札" };
+export const ZONE_WHERE: Readonly<Record<string, string>> = {
+  random: "山札のランダムな位置",
+  top: "山札の一番上",
+  bottom: "山札の一番下",
+  hand: "手札",
+};
 
 export function n(v: number | undefined | null): string {
   if (v == null || !Number.isFinite(v)) return "";
