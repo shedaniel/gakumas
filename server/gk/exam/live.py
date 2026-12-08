@@ -77,6 +77,9 @@ class LiveFeed:
         if not self._unparsed:
             self._unparsed = unparsed(s, self.config)
         v = battle_view(s, self.config, self.stage, self._items, self._entries, self._unparsed, self._rules)
+        # The turn ended (a SKIP, or the last play): the hand shown is what is left of it, not 不可 cards;
+        # the console says so until the next screen read (`synced`) brings the new hand.
+        v["turn_over"] = bool(s.turn_over and not s.done)
         return {"id": None, "seed": None, **v, "log": self.log, "can_undo": False, "timeline": self.timeline(s),
                 "projection": None if s.done else self.projection}
 
