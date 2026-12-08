@@ -178,24 +178,43 @@ export function EmulatorPage() {
       setAutoRun(null);
     }
   };
+  /** Shows a ranking. The server stored it as the current move's prediction; mirror that so the chart needn't refetch. */
+  const take = useCallback((r: Ranking, sid: string) => {
+    setRanking(r);
+    const top = r.ranked[0];
+    const p10 = top?.p10;
+    const p90 = top?.p90;
+    if (top && p10 != null && p90 != null)
+      setView((v) => {
+        if (!v || v.id !== sid || !v.timeline.length) return v;
+        const pred = { mean: top.mean, p10, p50: top.p50, p90, se: top.se, name: top.name };
+        return { ...v, timeline: [...v.timeline.slice(0, -1), { ...v.timeline[v.timeline.length - 1], pred }] };
+      });
+  }, []);
   const recommend = useCallback(() => {
     setThinking(true);
     void run(() => examApi.recommend(id, Number(budget))).then((r) => {
       setThinking(false);
-      if (!r) return;
-      setRanking(r);
-      // The server stored this search as the current move's prediction; mirror it so the chart needn't refetch.
-      const top = r.ranked[0];
-      const p10 = top?.p10;
-      const p90 = top?.p90;
-      if (top && p10 != null && p90 != null)
-        setView((v) => {
-          if (!v || v.id !== id || !v.timeline.length) return v;
-          const pred = { mean: top.mean, p10, p50: top.p50, p90, se: top.se, name: top.name };
-          return { ...v, timeline: [...v.timeline.slice(0, -1), { ...v.timeline[v.timeline.length - 1], pred }] };
-        });
+      if (r) take(r, id);
     });
-  }, [run, id, budget]);
+  }, [run, id, budget, take]);
+  // A precomputed ranking that the server keeps refining: fetch it once more when the refinement is done,
+  // unless the battle has moved on (a new view clears the ranking, which cancels this).
+  useEffect(() => {
+    if (!ranking?.precomputed?.refining || !view) return;
+    const at = view;
+    let stale = false;
+    const t = setTimeout(() => {
+      void examApi
+        .recommend(at.id, Number(budget))
+        .then((r) => !stale && take(r, at.id))
+        .catch(() => {});
+    }, Number(budget) * 1000 + 250);
+    return () => {
+      stale = true;
+      clearTimeout(t);
+    };
+  }, [ranking, view, budget, take]);
   // 毎手おすすめ: rank the plays again whenever the battle moves on.
   const [auto, setAuto] = useStored("exam.auto", false);
   useEffect(() => {

@@ -212,6 +212,12 @@ export const Ranking = z.looseObject({
     )
     .catch([]),
   took: z.number().catch(0),
+  /** Served from the server's speculative search: seconds since it last searched, seconds searched, and
+   * whether it keeps searching (a later recommend gets the refined ranking). Null for a fresh search. */
+  precomputed: z
+    .looseObject({ age: z.number().catch(0), searched: z.number().catch(0), refining: z.boolean().catch(false) })
+    .nullish()
+    .catch(null),
 });
 export type Ranking = z.infer<typeof Ranking>;
 export type Action = number | "skip";

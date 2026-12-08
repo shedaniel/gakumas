@@ -1,4 +1,4 @@
-import { Crown, Package, Play } from "lucide-react";
+import { Crown, Package, Play, Zap } from "lucide-react";
 import type { ReactNode } from "react";
 import { CardIcon } from "@/components/ExamSetup";
 import { CostPill, LimitPill, RuleBody, RuleCard, StatusChip, WithSource } from "@/components/RuleView";
@@ -300,6 +300,20 @@ export function HandList({
       {ranking && (
         <div className="flex h-6 items-center border-t px-2 text-[11px] text-muted-foreground tabular-nums">
           {ranking.ranked.reduce((a, r) => a + r.rollouts, 0).toLocaleString()} rollouts · {ranking.took.toFixed(2)} s
+          {ranking.precomputed && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <span className="ml-auto flex items-center gap-1 text-primary">
+                  <Zap className={cn("size-3", ranking.precomputed.refining && "animate-pulse motion-reduce:animate-none")} />
+                  事前計算
+                </span>
+              </TooltipTrigger>
+              <TooltipContent className="tabular-nums">
+                {ranking.precomputed.searched.toFixed(1)} s 探索 · {ranking.precomputed.age.toFixed(1)} s 前
+                {ranking.precomputed.refining && " · 追加探索中"}
+              </TooltipContent>
+            </Tooltip>
+          )}
         </div>
       )}
     </div>
