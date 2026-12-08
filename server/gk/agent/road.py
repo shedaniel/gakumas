@@ -1200,6 +1200,11 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
                 await r.poke(*SKIP_AT)
             else:
                 x = hand[inst.index(a)][1]
+                if attempt or (await r.scene()).find("SELECT"):
+                    # another card left selected (stage 24: 覚醒 with 好調 short) keeps taps on the others from
+                    # going through, and the turn looped; the stage, away from the cards, deselects it
+                    await r.poke(270, 250)
+                    await asyncio.sleep(0.6)
                 await r.poke(x, CARD_Y)
                 if attempt == 0:  # once to select, once to play; a retry finds it selected already (or not: then
                     await asyncio.sleep(0.7)  # the next retry plays it)
