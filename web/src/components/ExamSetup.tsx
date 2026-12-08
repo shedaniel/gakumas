@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
@@ -140,6 +140,19 @@ export function MultFields({
   );
 }
 
+/** Saved stages by idol, each idol's stages in stage-number order; unnumbered ones last. */
+function byIdol(stages: StageSummary[]) {
+  const groups = new Map<string, StageSummary[]>();
+  for (const s of stages) {
+    const k = s.idol || "—";
+    groups.set(k, [...(groups.get(k) ?? []), s]);
+  }
+  const num = (s: StageSummary) => (s.stage == null || s.stage === "" || isNaN(Number(s.stage)) ? Infinity : Number(s.stage));
+  return [...groups].map(([idol, list]) => [idol, list.sort((a, b) => num(a) - num(b) || a.key.localeCompare(b.key))] as const);
+}
+
+const savedAt = (t: number) => new Date(t * 1000).toLocaleDateString([], { month: "numeric", day: "numeric" });
+
 /** Events as "turn: text" lines, the way they are edited. */
 const eventsText = (e: Record<string, string>) =>
   Object.entries(e)
@@ -202,13 +215,18 @@ export function ExamSetup({
             <SelectItem value="custom" className="text-[13px]">
               Custom
             </SelectItem>
-            {stages.map((s) => (
-              <SelectItem key={s.key} value={s.key} className="text-[13px]">
-                {[s.idol, s.stage].filter(Boolean).join(" ") || s.key}
-                <span className="text-xs text-muted-foreground tabular-nums">
-                  {s.turns}T · {s.deck_size}枚
-                </span>
-              </SelectItem>
+            {byIdol(stages).map(([idol, list]) => (
+              <SelectGroup key={idol}>
+                <SelectLabel className="text-xs">{idol}</SelectLabel>
+                {list.map((s) => (
+                  <SelectItem key={s.key} value={s.key} className="text-[13px]">
+                    {[s.idol, s.stage].filter((x) => x != null && x !== "").join(" ") || s.key}
+                    <span className="text-xs text-muted-foreground tabular-nums">
+                      {s.turns}T · {s.deck_size}枚{s.saved ? ` · ${savedAt(s.saved)}` : ""}
+                    </span>
+                  </SelectItem>
+                ))}
+              </SelectGroup>
             ))}
           </SelectContent>
         </Select>

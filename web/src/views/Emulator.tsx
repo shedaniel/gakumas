@@ -1,14 +1,15 @@
-import { PanelLeft, Swords, X } from "lucide-react";
+import { Loader2, PanelLeft, Swords, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePanelRef, type PanelImperativeHandle } from "react-resizable-panels";
 import { Empty, StatusBadge } from "@/components/common";
-import { BUDGETS, ExamBattle, ExamSide, type Budget } from "@/components/ExamBattle";
+import { BUDGETS, ExamBattle, ExamSide, type AutoRun, type Budget } from "@/components/ExamBattle";
 import { EMPTY_STAGE, ExamSetup } from "@/components/ExamSetup";
 import { Button } from "@/components/ui/button";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
+  ExamError,
   StageConfig,
   examApi,
   turnType,
@@ -55,6 +56,12 @@ export function EmulatorPage() {
   const [thinking, setThinking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [mocked, setMocked] = useState(false);
+  const [resuming, setResuming] = useState(() => !!sessionId);
+  const [autoRun, setAutoRun] = useState<AutoRun | null>(null);
+  const stopAuto = useRef(false);
+  /** Bumped when the battle is closed or the page unmounts, so a running autoplay drops its last result. */
+  const autoGen = useRef(0);
+  useEffect(() => () => void (stopAuto.current = true, autoGen.current++), []);
 
   const catalogue = useMemo(() => new Map(cards.map((c) => [c.name, c])), [cards]);
 
@@ -91,14 +98,20 @@ export function EmulatorPage() {
     });
   }, [run]);
 
-  // Resume the remembered session once; forget it if the server no longer has it.
+  // Resume the remembered session once. Forget it only when the server says it is gone, not on a network blip.
   useEffect(() => {
     if (!sessionId || view) return;
     examApi
       .session(sessionId)
       .then(show)
-      .catch(() => setSessionId(null))
-      .finally(() => setMocked(examApi.mocked));
+      .catch((e) => {
+        if (e instanceof ExamError) setSessionId(null);
+        else setError(e instanceof Error ? e.message : String(e));
+      })
+      .finally(() => {
+        setMocked(examApi.mocked);
+        setResuming(false);
+      });
   }, []);
 
   const pickStage = (key: string) => {
@@ -133,7 +146,38 @@ export function EmulatorPage() {
       if (v && v.turns.length === draft.turns.length)
         setDraft({ ...draft, mults: v.mults, turns: v.turns.map((t) => turnType(t.type)) });
     });
-  const autoplay = () => void run(() => examApi.autoplay(id, Number(budget))).then(show);
+  /**
+   * Autoplay from the browser one search-and-play at a time (recommend, then play the top action), so the
+   * board and progress update each play and Stop takes effect after the current one.
+   */
+  const autoplay = async () => {
+    if (!view || view.done || autoRun) return;
+    stopAuto.current = false;
+    const gen = autoGen.current;
+    const from = view.turn;
+    setAutoRun({ from, plays: 0 });
+    setError(null);
+    let v = view;
+    let plays = 0;
+    try {
+      while (!v.done && !stopAuto.current) {
+        const r = await examApi.recommend(v.id, Number(budget));
+        const top = r.ranked[0];
+        if (!top || stopAuto.current) break;
+        v = await examApi.play(v.id, top.action === "skip" ? "skip" : Number(top.action));
+        plays += 1;
+        if (gen !== autoGen.current) return;
+        setView(v);
+        setRanking(null);
+        setAutoRun({ from, plays });
+      }
+    } catch (e) {
+      if (gen === autoGen.current) setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setMocked(examApi.mocked);
+      setAutoRun(null);
+    }
+  };
   const recommend = useCallback(() => {
     setThinking(true);
     void run(() => examApi.recommend(id, Number(budget))).then((r) => {
@@ -144,9 +188,11 @@ export function EmulatorPage() {
   // 毎手おすすめ: rank the plays again whenever the battle moves on.
   const [auto, setAuto] = useStored("exam.auto", false);
   useEffect(() => {
-    if (auto && view && !view.done && !ranking && !busy && !thinking && !error) recommend();
-  }, [auto, view, ranking, busy, thinking, error, recommend]);
+    if (auto && !autoRun && view && !view.done && !ranking && !busy && !thinking && !error) recommend();
+  }, [auto, autoRun, view, ranking, busy, thinking, error, recommend]);
   const close = () => {
+    stopAuto.current = true;
+    autoGen.current++;
     setView(null);
     setRanking(null);
     setSessionId(null);
@@ -165,7 +211,8 @@ export function EmulatorPage() {
       <span className="text-[13px] font-semibold">Battle</span>
       {view && (
         <span className="truncate text-xs text-muted-foreground">
-          {[draft.idol, draft.stage].filter(Boolean).join(" ")} · {view.id}
+          {[draft.idol, draft.stage].filter((x) => x != null && x !== "").join(" ") || "Custom"}
+          {view.seed != null && ` · seed ${view.seed}`}
         </span>
       )}
       {mocked && (
@@ -223,7 +270,7 @@ export function EmulatorPage() {
             seed={seed}
             onSeed={setSeed}
             onStart={start}
-            busy={busy}
+            busy={busy || !!autoRun}
           />
         </ResizablePanel>
         <ResizableHandle disableDoubleClick onDoubleClick={() => toggle(setupRef.current)} />
@@ -235,7 +282,7 @@ export function EmulatorPage() {
                 <ExamBattle
                   view={view}
                   ranking={ranking}
-                  busy={busy}
+                  busy={busy || !!autoRun}
                   thinking={thinking}
                   budget={BUDGETS.includes(budget) ? budget : "1"}
                   onBudget={setBudget}
@@ -245,9 +292,17 @@ export function EmulatorPage() {
                   onUndo={undo}
                   onSetHand={setHand}
                   onRecommend={recommend}
-                  onAutoplay={autoplay}
+                  onAutoplay={() => void autoplay()}
+                  autoRun={autoRun}
+                  onStop={() => (stopAuto.current = true)}
                   onStage={setStage}
                 />
+              ) : resuming ? (
+                <div className="flex h-full min-h-48 items-center justify-center">
+                  <Empty icon={Loader2} spin>
+                    Loading
+                  </Empty>
+                </div>
               ) : (
                 <div className="flex h-full min-h-48 items-center justify-center">
                   <Empty icon={Swords}>No battle</Empty>

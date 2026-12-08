@@ -1,5 +1,5 @@
-import { CircleAlert, FastForward, Flag, Hand, Layers, Package, ScrollText, Sparkles, SkipForward, Undo2, Wand2 } from "lucide-react";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { CircleAlert, FastForward, Flag, Hand, Layers, Package, ScrollText, Sparkles, SkipForward, Square, Undo2, Wand2 } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Empty, Panel } from "@/components/common";
 import { CardPreview, HandList, ItemList, StatusStrip, StatusTags, fmt } from "@/components/ExamBoard";
 import { CardIcon, MultFields, TYPE_BG, TYPE_LABEL, TYPE_TEXT } from "@/components/ExamSetup";
@@ -28,21 +28,36 @@ const TYPE_TILE: Record<string, string> = {
 export const BUDGETS = ["0.5", "1", "2", "4"] as const;
 export type Budget = (typeof BUDGETS)[number];
 
+/** A running autoplay: the turn it started on and the plays made so far. */
+export type AutoRun = { from: number; plays: number };
+
 /**
- * Turn chips: type colour and multiplier, current one raised, events flagged. A chip opens a type
- * picker, and the Vo/Da/Vi fields below set each type's multiplier; both edit the running session.
+ * Turn chips: type colour and multiplier, current one raised and kept in view, events flagged with
+ * their text and rule on hover. A chip opens a type picker, and the Vo/Da/Vi fields below set each
+ * type's multiplier; both edit the running session.
  */
 function TurnTrack({ view, busy, onStage }: { view: ExamView; busy: boolean; onStage: (p: StagePatch) => void }) {
   const [open, setOpen] = useState<number | null>(null);
-  const events = new Map<number, string[]>();
-  for (const e of view.events_ahead) events.set(e.turn, [...(events.get(e.turn) ?? []), e.text]);
+  const [hover, setHover] = useState<number | null>(null);
+  const events = new Map<number, ExamView["events_ahead"]>();
+  for (const e of view.events_ahead) events.set(e.turn, [...(events.get(e.turn) ?? []), e]);
+  // Centre the current turn in the track by scrolling the track only, so the page never jumps.
+  const trackRef = useRef<HTMLDivElement>(null);
+  const nowRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const track = trackRef.current;
+    const el = nowRef.current;
+    if (!track || !el) return;
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    track.scrollTo({ left: el.offsetLeft - (track.clientWidth - el.offsetWidth) / 2, behavior: reduce ? "auto" : "smooth" });
+  }, [view.turn, view.done]);
   const setType = (i: number, ty: (typeof TURN_TYPES)[number]) => {
     setOpen(null);
     if (turnType(view.turns[i]?.type) !== ty) onStage({ turns: view.turns.map((t, j) => (j === i ? ty : turnType(t.type))) });
   };
   return (
     <div className="flex flex-col gap-2">
-      <div className="flex gap-1 overflow-x-auto p-1 pb-1.5" role="list" aria-label="Turns">
+      <div ref={trackRef} className="relative flex gap-1 overflow-x-auto p-1 pb-1.5" role="list" aria-label="Turns">
         {view.turns.map((t, i) => {
           const n = i + 1;
           const ty = turnType(t.type);
@@ -52,6 +67,7 @@ function TurnTrack({ view, busy, onStage }: { view: ExamView; busy: boolean; onS
           const chip = (
             <PopoverTrigger asChild>
               <button
+                ref={now ? nowRef : undefined}
                 role="listitem"
                 aria-current={now ? "step" : undefined}
                 aria-label={`Turn ${n} ${TYPE_LABEL[ty]} ×${+t.mult.toFixed(2)}`}
@@ -73,10 +89,20 @@ function TurnTrack({ view, busy, onStage }: { view: ExamView; busy: boolean; onS
           return (
             <Popover key={i} open={open === i} onOpenChange={(o) => setOpen(o ? i : null)}>
               {ev ? (
-                <Tooltip>
-                  <TooltipTrigger asChild>{chip}</TooltipTrigger>
-                  <TooltipContent className="max-w-64">{ev.join(" / ")}</TooltipContent>
-                </Tooltip>
+                <HoverCard open={hover === i && open !== i} onOpenChange={(o) => setHover(o ? i : hover === i ? null : hover)} openDelay={200} closeDelay={50}>
+                  <HoverCardTrigger asChild>{chip}</HoverCardTrigger>
+                  <HoverCardContent side="bottom" className="flex w-80 flex-col gap-3 p-3">
+                    {ev.map((e, j) => (
+                      <div key={j} className="flex flex-col gap-1.5">
+                        <div className="flex items-baseline gap-1.5 text-xs font-medium">
+                          <Flag className="size-3 shrink-0 self-center text-muted-foreground" />
+                          <span className="wrap-anywhere">{e.text}</span>
+                        </div>
+                        {e.rules?.length ? <RuleBody rules={e.rules} /> : null}
+                      </div>
+                    ))}
+                  </HoverCardContent>
+                </HoverCard>
               ) : (
                 chip
               )}
@@ -213,6 +239,8 @@ export function ExamBattle({
   onSetHand,
   onRecommend,
   onAutoplay,
+  autoRun,
+  onStop,
   onStage,
 }: {
   view: ExamView;
@@ -228,6 +256,9 @@ export function ExamBattle({
   onSetHand: (names: string[]) => void;
   onRecommend: () => void;
   onAutoplay: () => void;
+  /** The browser-side autoplay in progress, if any. */
+  autoRun: AutoRun | null;
+  onStop: () => void;
   onStage: (p: StagePatch) => void;
 }) {
   const best = ranking?.ranked[0]?.mean ?? null;
@@ -267,55 +298,85 @@ export function ExamBattle({
 
   return (
     <div className="flex flex-col">
-      <div className="sticky top-0 z-10 flex h-9 items-center gap-0.5 border-b bg-background/95 px-2 backdrop-blur">
-        <ToolButton tip="スキップ (S)" onClick={() => onPlay("skip")} disabled={busy || view.done}>
-          <SkipForward /> <span className="max-sm:sr-only">スキップ</span>
-          <Kbd>S</Kbd>
-        </ToolButton>
-        <ToolButton tip="戻す (Z)" onClick={onUndo} disabled={busy || !view.can_undo}>
-          <Undo2 /> <span className="max-sm:sr-only">戻す</span>
-          <Kbd>Z</Kbd>
-        </ToolButton>
-        <SetHandDialog view={view} onSet={onSetHand} busy={busy} />
-        <div className="ml-auto flex items-center gap-1">
-          <ToggleGroup
-            type="single"
-            variant="outline"
-            size="sm"
-            spacing={0}
-            aria-label="Search budget"
-            value={budget}
-            onValueChange={(v) => v && onBudget(v as Budget)}
-            className="max-sm:hidden"
-          >
-            {BUDGETS.map((b) => (
-              <ToggleGroupItem key={b} value={b} className="h-6 px-1.5 text-[11px] tabular-nums data-[state=on]:bg-accent data-[state=on]:font-semibold">
-                {b}s
-              </ToggleGroupItem>
-            ))}
-          </ToggleGroup>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Toggle
-                size="sm"
-                pressed={auto}
-                onPressedChange={onAuto}
-                aria-label="毎手おすすめ"
-                className="h-7 px-2 data-[state=on]:bg-primary-soft data-[state=on]:text-primary"
-              >
-                <Wand2 />
-              </Toggle>
-            </TooltipTrigger>
-            <TooltipContent>毎手おすすめを計算</TooltipContent>
-          </Tooltip>
-          <ToolButton tip="おすすめ (B)" onClick={onRecommend} disabled={busy || view.done}>
-            <Sparkles className={cn(thinking && "animate-pulse text-primary")} /> <span className="max-sm:sr-only">おすすめ</span>
-            <Kbd>B</Kbd>
+      <div className="sticky top-0 z-10 bg-background/95 backdrop-blur">
+        <div className="flex h-9 items-center gap-0.5 border-b px-2">
+          <ToolButton tip="スキップ (S)" onClick={() => onPlay("skip")} disabled={busy || view.done}>
+            <SkipForward /> <span className="max-sm:sr-only">スキップ</span>
+            <Kbd>S</Kbd>
           </ToolButton>
-          <ToolButton tip="最後まで自動プレイ" onClick={onAutoplay} disabled={busy || view.done}>
-            <FastForward /> <span className="max-sm:sr-only">自動</span>
+          <ToolButton tip="戻す (Z)" onClick={onUndo} disabled={busy || !view.can_undo}>
+            <Undo2 /> <span className="max-sm:sr-only">戻す</span>
+            <Kbd>Z</Kbd>
           </ToolButton>
+          <SetHandDialog view={view} onSet={onSetHand} busy={busy} />
+          <div className="ml-auto flex items-center gap-1">
+            <ToggleGroup
+              type="single"
+              variant="outline"
+              size="sm"
+              spacing={0}
+              aria-label="Search budget"
+              value={budget}
+              onValueChange={(v) => v && onBudget(v as Budget)}
+              className="max-sm:hidden"
+            >
+              {BUDGETS.map((b) => (
+                <ToggleGroupItem key={b} value={b} className="h-6 px-1.5 text-[11px] tabular-nums data-[state=on]:bg-accent data-[state=on]:font-semibold">
+                  {b}s
+                </ToggleGroupItem>
+              ))}
+            </ToggleGroup>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Toggle
+                  size="sm"
+                  pressed={auto}
+                  onPressedChange={onAuto}
+                  aria-label="毎手おすすめ"
+                  className="h-7 px-2 data-[state=on]:bg-primary-soft data-[state=on]:text-primary"
+                >
+                  <Wand2 />
+                </Toggle>
+              </TooltipTrigger>
+              <TooltipContent>毎手おすすめを計算</TooltipContent>
+            </Tooltip>
+            <ToolButton tip="おすすめ (B)" onClick={onRecommend} disabled={busy || view.done}>
+              <Sparkles className={cn(thinking && "animate-pulse text-primary")} /> <span className="max-sm:sr-only">おすすめ</span>
+              <Kbd>B</Kbd>
+            </ToolButton>
+            {autoRun ? (
+              <ToolButton tip="この手で停止" onClick={onStop} className="h-7 gap-1 px-2 text-[13px] text-primary">
+                <Square className="fill-current" /> <span className="max-sm:sr-only">停止</span>
+              </ToolButton>
+            ) : (
+              <ToolButton tip="最後まで自動プレイ" onClick={onAutoplay} disabled={busy || view.done}>
+                <FastForward /> <span className="max-sm:sr-only">自動</span>
+              </ToolButton>
+            )}
+          </div>
         </div>
+        {autoRun && (
+          <div
+            role="progressbar"
+            aria-label="自動プレイ"
+            aria-valuemin={0}
+            aria-valuemax={view.max_turns - autoRun.from + 1}
+            aria-valuenow={Math.max(0, view.turn - autoRun.from)}
+            className="flex h-8 animate-in items-center gap-3 border-b bg-primary-soft/40 px-3 text-xs duration-150 fade-in-0 motion-reduce:animate-none"
+          >
+            <FastForward className="size-3.5 shrink-0 text-primary" />
+            <span className="shrink-0 tabular-nums">
+              {Math.min(view.turn, view.max_turns)}/{view.max_turns}
+            </span>
+            <span className="h-1 min-w-16 flex-1 overflow-hidden rounded-full bg-secondary">
+              <span
+                className="block h-full rounded-full bg-primary transition-[width] duration-200 ease-out motion-reduce:transition-none"
+                style={{ width: `${(Math.max(0, view.turn - autoRun.from) / Math.max(1, view.max_turns - autoRun.from + 1)) * 100}%` }}
+              />
+            </span>
+            <span className="shrink-0 text-muted-foreground tabular-nums">{autoRun.plays}手</span>
+          </div>
+        )}
       </div>
 
       <div className="flex flex-col gap-4 p-3 sm:p-4">
