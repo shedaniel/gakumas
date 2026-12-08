@@ -338,7 +338,7 @@ def normalise(line: str) -> str:
     s = s.replace("、回スキル", "、スキル").replace("再演:夕開始", "再演:ターン開始")
     # a P item's 「…の場合、」 can land on the line of the item above (stage 20): put it back
     s = re.sub(r"(?<=\d)場合、$", "", s)
-    s = re.sub(r"(?<=ターン)(?:ボーカル|ダンス|ビジュ?ア?ル)$", "", s)  # the next row's type word (不調19ターンボーカル)
+    s = re.sub(r"(?:(?<=ターン)|(?<=\d)|(?<=\)))(?:ボーカル|ダンス|ビジュ?ア?ル)$", "", s)  # the next row's type word (不調19ターンボーカル)
     s = re.sub(r"使用した状態の(?=ターン追加|スキルカード使用数|スコア|パラメータ|集中|好調|好印象|やる気|元気)", "使用した状態の場合、", s)
     # a schedule event whose two lines came out swapped: 「集中2倍集中が27以上の場合、」 (plus a junk glyph)
     if m := re.fullmatch(r"([^、]+?(?:\d+倍|\+\d+|\d+ターン|\d+回))((?:集中|好調|絶好調|好印象|やる気|元気|体力|スコア)"
