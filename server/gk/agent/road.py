@@ -1402,8 +1402,10 @@ MEMORY_TILES = [(103, 555), (271, 555), (439, 555), (103, 655), (271, 655), (439
 
 
 def on_map(v: View) -> bool:
+    """The setup's ランキング button reads close to Pランキング, so a setup screen is never the map."""
     return bool(v.find("挑戦する", ("button",)) and (v.find("ステージ別ランキング") or v.find("Pランキング")
-                                                    or v.find("アチーブメント") or v.find("報酬受取")))
+                                                    or v.find("アチーブメント") or v.find("報酬受取"))
+                and not on_setup(v))
 
 
 def results_ranking(v: View) -> bool:
