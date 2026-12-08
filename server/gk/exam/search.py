@@ -874,7 +874,7 @@ def evaluate_choices(s: State, a: int, budget: float = 1.0, rng: random.Random |
     return sorted(rows, key=lambda x: (-x[3], -x[2]))
 
 
-# Predicted final (the chosen action# Predicted final (the chosen action's mean) vs the game's real final, by fraction of turns left: the
+# Predicted final (the chosen action's mean) vs the game's real final, by fraction of turns left: the
 # greedy rollouts under-predict early (race −20% with ≥75% of the turns left). Factors 1 / mean(pred/final)
 # per bucket from tools/exam/bench.py (2 s, 12 seeds × 16 stages), as (fraction left, factor) points
 # interpolated linearly; flat past the last. Display only: decisions never use it.
