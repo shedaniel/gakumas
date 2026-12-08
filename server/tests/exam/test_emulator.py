@@ -257,3 +257,17 @@ def test_view_carries_the_projection_of_the_current_move():
     assert s.view()["projection"] is None   # a new move: not searched yet
     s.undo()
     assert s.view()["projection"] == p
+
+
+def test_play_with_a_choice_and_recommend_rows_carry_it():
+    copy = "アクティブスキルカード使用時、手札を1枚まで選択し、山札の一番下に複製(試験・ステージ内5回)"
+    s = stage.Session(cfg(items=[copy]), seed=1)
+    st = s.state
+    act = next(i for i in st.hand if st.cards[i].card_type == "active")
+    other = next(st.cards[i].name for i in st.hand if i != act and st.cards[i].card_type != "trouble")
+    r = s.recommend(0.2, speculate=False)
+    row = next(x for x in r["ranked"] if x["action"] == act)
+    assert len(row["choice"]) == 1 and (row["choice"][0] is None or isinstance(row["choice"][0], str))
+    n = len(st.cards)
+    s.play(act, [other])
+    assert s.state.cards[-1].name == other and len(s.state.cards) == n + 1 and s.state.forced == ()

@@ -5,6 +5,8 @@
     rows = evaluate_spread(state, 2.0)               # action → {mean, rollouts, p10, p50, p90, sd, se}
     proj = projection(rows, action, state.turn)       # per future turn end: score p10/p25/p50/p75/p90
     a = choose(state, budget=2.0)                     # card instance id or sim.REST
+    stats.choices[a]                                  # its best answer to the play's choice points (sim.choose)
+    rows = evaluate_choices(state, a, 1.0)            # every answer raced, 1 s each: [(keys, mean, n, value)]
 
 Solvers (SOLVERS, `solver=`; DEFAULT is "race"):
 - "race": racing with common random numbers. Each round samples one world (a shuffle of the draw pile,
@@ -12,6 +14,7 @@ Solvers (SOLVERS, `solver=`; DEFAULT is "race"):
   `playout` (one-step greedy on `value`, weights fitted per plan by tools/exam/tune.py); an action whose
   paired difference to the leader is significantly below zero drops out; it stops at the budget or when one
   action is left. With `workers` > 1, helper processes race their own worlds and the results are pooled.
+  A play that meets choice points is one candidate per answer (`variants`): the answer is searched with it.
 - "plan": race over whole turn plans (`turn_plans`), reported per first play; with `weights="センス-timed"`
   the rollouts value resources by the multipliers of the turns that pay them out (`value_timed`). Not
   better than "race" on the bench (docs/architecture.md, Search), kept for experiments.
@@ -28,7 +31,7 @@ import random
 import threading
 import time
 
-from .sim import REST, State, apply, end_turn, legal_actions, playable
+from .sim import REST, State, apply, choice_points, end_turn, legal_actions, playable
 
 W_FOCUS = 1.0
 W_GOOD = 4.0
@@ -314,17 +317,48 @@ def _sample_types(c: State, r: random.Random, idx: list[int], per: dict[str, flo
         c.turn_types[i], c.mults[i] = ty, per[ty]
 
 
+MAX_VARIANTS = 24   # root candidates per play from its later choice points (the first one is always all)
+
+
+def variants(s: State, a: int) -> list[tuple]:
+    """The ways to answer the choice points playing `a` meets (`sim.choice_points`), each a tuple of option
+    keys to force: every option of the first point, and of each later one while that keeps the count within
+    MAX_VARIANTS (past it the later points are left to the rollout's uniform draw). [()] when it meets none."""
+    frontier: list[tuple] = [()]
+    for _ in range(4):
+        nxt, grew = [], False
+        for p in frontier:
+            pts = choice_points(s, a, p)
+            if len(pts) > len(p):
+                nxt.append([p + (k,) for k in pts[len(p)][1]])
+                grew = True
+            else:
+                nxt.append([p])
+        n = sum(len(x) for x in nxt)
+        if not grew or (n > MAX_VARIANTS and len(frontier) > 1):
+            break
+        frontier = [q for x in nxt for q in x]
+    return frontier
+
+
 def _race(s: State, budget: float, rng: random.Random, max_rollouts: int | None, target: float | None,
           eps: float = 0.15, z: float = 2.5, min_rounds: int = 2, tuned: bool = False,
           weights: str | None = None, plans: bool = False, depth: int = 1,
-          zf: float = 0.0, types: bool = False) -> dict[int, tuple]:
+          zf: float = 0.0, types: bool = False, expand: bool = True, only: float | None = None) -> dict[int, tuple]:
     """Racing with common random numbers: each round samples one world (a shuffle of the draw pile, whose
     order is unknown, and a rollout seed) and plays every candidate still in the race in it; a candidate
     whose paired difference to the leader is below zero by `z` standard errors drops out. Candidates are
-    the legal actions, or with `plans` whole turn plans (`turn_plans`), reported per first action."""
+    the legal actions, or with `plans` whole turn plans (`turn_plans`), reported per first action. With
+    `expand`, a play that meets choice points (sim.choose) is one candidate per answer (`variants`), so the
+    choice is searched like the play; an action reports its best answer's stats and `Stats.variants` keeps
+    each. `only`: race just that action's answers."""
     acts = legal_actions(s)
     w = WEIGHTS[weights] if weights else weights_for(s) if tuned else None
-    cands = turn_plans(s) if plans and s.plays_left > 1 else [(a,) for a in acts]
+    if plans and s.plays_left > 1:
+        cands = [(p, ()) for p in turn_plans(s)]
+    else:
+        cands = [((a,), f) for a in acts if only is None or a == int(only)
+                 for f in (variants(s, a) if expand else [()])]
     unread = _unread_turns(s) if types else None
     vals: dict[tuple, list[float]] = {p: [] for p in cands}
     traces: dict[tuple, list[tuple]] = {p: [] for p in cands}
@@ -341,15 +375,18 @@ def _race(s: State, budget: float, rng: random.Random, max_rollouts: int | None,
                 break
         seed = rng.getrandbits(64)
         for p in alive:
+            plan, forced = p
             r = random.Random(seed)
             c = s.copy()
             r.shuffle(c.deck)
             if unread:
                 _sample_types(c, r, *unread)
-            if len(p) == 1:
-                apply(c, p[0], r)
+            if len(plan) == 1:
+                c.forced = forced
+                apply(c, plan[0], r)
+                c.forced = ()
             else:
-                _follow(c, p, r)
+                _follow(c, plan, r)
             tr: list[int] = []
             v = playout(c, r, w, eps, tr, int(depth)) if w else rollout(c, r, eps)
             vals[p].append(v)
@@ -387,17 +424,21 @@ def _race(s: State, budget: float, rng: random.Random, max_rollouts: int | None,
     out = {}
     tops: dict[int, tuple] = {}
     for a in acts:
-        mine = [p for p in cands if p[0] == a]
-        if not mine:   # a duplicate of another plan's result: the same as its best twin is unknown, so least
+        mine = [p for p in cands if p[0][0] == a]
+        if not mine:   # a duplicate of another plan's result, or not raced (`only`): least
             out[a] = _stat(min(m for m, _, _ in per.values()) - 1e-6, 0, 0, target)
             continue
         top = tops[a] = lead if lead in mine else max(mine, key=lambda p: per[p][0])
         m, n, hits = per[top]
         out[a] = _stat(m, n, hits, target)
     if target is not None:   # the leader ranks first: never let a P(reach) tie put another action above it
-        p = out[lead[0]][2]
-        out = {a: (v if a == lead[0] else v[:2] + (min(v[2], p),)) for a, v in out.items()}
-    return _with_samples(out, {a: vals[p] for a, p in tops.items()}, {a: traces[p] for a, p in tops.items()})
+        p = out[lead[0][0]][2]
+        out = {a: (v if a == lead[0][0] else v[:2] + (min(v[2], p),)) for a, v in out.items()}
+    st = _with_samples(out, {a: vals[p] for a, p in tops.items()}, {a: traces[p] for a, p in tops.items()})
+    if any(f for _, f in cands):
+        st.variants = {(p[0][0], p[1]): per[p][:2] for p in cands if len(p[0]) == 1}
+        st.vsamples = {(p[0][0], p[1]): vals[p] for p in cands if len(p[0]) == 1}
+    return st
 
 
 def _stat(mean: float, n: int, hits: int, target: float | None) -> tuple:
@@ -411,6 +452,10 @@ class Stats(dict):
     traces: dict   # action → per rollout, the score at each future turn end (playout's `trace`); race only
     objective: str          # what `value` holds (OBJECTIVES); set by evaluate
     value: dict             # action → the objective's value, what `best` ranks by
+    variants: dict          # (action, forced option keys) → (mean, rollouts): each answer to its choice points
+    vsamples: dict          # (action, forced option keys) → its rollouts' final scores
+    choices: dict           # action → the forced option keys of its best answer (set by evaluate; {} if none)
+    choice_values: dict     # (action, forced option keys) → the objective's value (set by evaluate)
 
     def __init__(self, *a, samples: dict | None = None, traces: dict | None = None, **kw):
         super().__init__(*a, **kw)
@@ -418,6 +463,10 @@ class Stats(dict):
         self.traces = traces or {}
         self.objective = "mean"
         self.value = {}
+        self.variants = {}
+        self.vsamples = {}
+        self.choices = {}
+        self.choice_values = {}
 
 
 def _with_samples(out: dict, vals: dict, traces: dict | None = None) -> Stats:
@@ -665,13 +714,19 @@ def _merge(parts: list[dict[int, tuple]], target: float | None) -> dict[int, tup
         out[a] = _stat(mean, n, hits, target)
     samples = [getattr(p, "samples", {}) for p in parts]
     traces = [getattr(p, "traces", {}) for p in parts]
-    return Stats(out, samples={a: [v for sm in samples for v in sm.get(a, ())] for a in out},
-                 traces={a: [v for tr in traces for v in tr.get(a, ())] for a in out})
+    st = Stats(out, samples={a: [v for sm in samples for v in sm.get(a, ())] for a in out},
+               traces={a: [v for tr in traces for v in tr.get(a, ())] for a in out})
+    for p in parts:   # each answer to a play's choice points pooled on its own (`_score` picks per action)
+        for k, (m, n) in getattr(p, "variants", {}).items():
+            m0, n0 = st.variants.get(k, (0.0, 0))
+            st.variants[k] = ((m0 * n0 + m * n) / (n0 + n) if n0 + n else m, n0 + n)
+            st.vsamples.setdefault(k, []).extend(p.vsamples.get(k, ()))
+    return st
 
 
 def pool(parts: list[dict[int, tuple]]) -> Stats:
     """Pool the stats of several evaluate() calls on the same state (no target) as one, samples included."""
-    return _merge(parts, None)
+    return _score(_merge(parts, None), "mean", None)
 
 
 _CALLS = iter(range(1, 1 << 62))
@@ -767,6 +822,7 @@ def _score(stats: dict, obj: str, target: float | None) -> Stats:
                 stats[a] = (st[0], st[1], sum(x >= target for x in xs) / len(xs) if xs else 0.0)
     q = OBJECTIVES[obj]
     stats.objective = obj
+    _pick_variants(stats, q, obj, target)
     if q is not None:
         stats.value = {a: _quantile(sorted(samples[a]), q) if samples.get(a) else -math.inf for a in stats}
     elif obj == "target":
@@ -776,7 +832,49 @@ def _score(stats: dict, obj: str, target: float | None) -> Stats:
     return stats
 
 
-# Predicted final (the chosen action's mean) vs the game's real final, by fraction of turns left: the
+def _variant_value(stats: Stats, k: tuple, q: float | None, obj: str, target: float | None) -> float:
+    xs = stats.vsamples.get(k) or ()
+    if q is not None:
+        return _quantile(sorted(xs), q) if xs else -math.inf
+    if obj == "target":
+        return sum(x >= target for x in xs) / len(xs) if xs else -math.inf
+    return stats.variants[k][0] if stats.variants[k][1] else -math.inf
+
+
+def _pick_variants(stats: Stats, q: float | None, obj: str, target: float | None) -> None:
+    """Per action searched with answers to its choice points (`Stats.variants`): the best answer by the
+    objective goes to `stats.choices`, and its numbers and samples become the action's."""
+    by: dict[int, list] = {}
+    for k in stats.variants:
+        by.setdefault(k[0], []).append(k)
+    stats.choice_values = {k: _variant_value(stats, k, q, obj, target) for k in stats.variants}
+    for a, ks in by.items():
+        if a not in stats or not any(f for _, f in ks):
+            continue
+        top = max(ks, key=lambda k: (stats.choice_values[k], stats.variants[k][1]))
+        stats.choices[a] = top[1]
+        m, n = stats.variants[top]
+        xs = stats.vsamples.get(top) or []
+        stats[a] = (m, n) if target is None else (m, n, sum(x >= target for x in xs) / len(xs) if xs else 0.0)
+        stats.samples[a] = list(xs)
+
+
+def evaluate_choices(s: State, a: int, budget: float = 1.0, rng: random.Random | None = None,
+                     max_rollouts: int | None = None, target: float | None = None, workers: int | None = None,
+                     objective: str | None = None) -> list[tuple]:
+    """Every answer to the choice points of playing `a` (`variants`), raced against each other from `s` with
+    `budget` seconds (or `max_rollouts`) per answer: [(forced option keys, mean, rollouts, objective value)],
+    best first. [] when the play meets no choice with more than one answer."""
+    vs = variants(s, a)
+    if len(vs) < 2:
+        return []
+    stats = evaluate(s, budget * len(vs), rng, None if max_rollouts is None else max_rollouts * len(vs), target,
+                     f"race:only={a}", workers, objective)
+    rows = [(k[1], *stats.variants[k], stats.choice_values[k]) for k in stats.variants if k[0] == a]
+    return sorted(rows, key=lambda x: (-x[3], -x[2]))
+
+
+# Predicted final (the chosen action# Predicted final (the chosen action's mean) vs the game's real final, by fraction of turns left: the
 # greedy rollouts under-predict early (race −20% with ≥75% of the turns left). Factors 1 / mean(pred/final)
 # per bucket from tools/exam/bench.py (2 s, 12 seeds × 16 stages), as (fraction left, factor) points
 # interpolated linearly; flat past the last. Display only: decisions never use it.

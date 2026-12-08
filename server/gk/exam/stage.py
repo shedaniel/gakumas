@@ -328,6 +328,7 @@ def rank_rows(s: State, rows: dict) -> list[dict]:
     rollout samples then, and are left out without any (a forced move). Stats searched for an objective
     other than the mean rank by it and add `value` (and `p_reach` with a target)."""
     value = {} if getattr(rows, "objective", "mean") == "mean" else getattr(rows, "value", {})
+    choices = getattr(rows, "choices", {})
     if rows and not isinstance(next(iter(rows.values())), dict):
         sp = spread(rows)
         rows = {a: {"mean": st[0], "rollouts": st[1], **({"p_reach": st[2]} if len(st) > 2 else {}),
@@ -335,7 +336,9 @@ def rank_rows(s: State, rows: dict) -> list[dict]:
     ranked = sorted(rows.items(), key=lambda kv: (kv[1].get("value", 0), kv[1]["mean"], kv[1]["rollouts"]),
                     reverse=True)
     return [{"action": "skip" if a == REST else a, "name": "スキップ" if a == REST else s.cards[a].name,
-             **{k: (v if k == "rollouts" else round(v, 1)) for k, v in r.items()}} for a, r in ranked]
+             **{k: (v if k == "rollouts" else round(v, 1)) for k, v in r.items()},
+             **({"choice": [None if k is None else k[0] for k in choices[a]]} if choices.get(a) else {})}
+            for a, r in ranked]
 
 
 def project(s: State, stats: dict, action) -> dict | None:
@@ -453,7 +456,9 @@ class Session:
     def _push(self) -> None:
         self.history.append((self.state.copy(), self.rng.getstate(), len(self.log)))
 
-    def play(self, action: int | str) -> None:
+    def play(self, action: int | str, choice: list | None = None) -> None:
+        """Play `action`; `choice` answers the choice points it meets in order (card names, None for none;
+        a recommend row's `choice`), the rest drawn uniformly."""
         s = self.state
         if s.done:
             raise ValueError("the battle is over")
@@ -469,7 +474,9 @@ class Session:
             raise ValueError("action: a hand card's inst or \"skip\"")
         self._push()
         before = _snap(s)
+        s.forced = tuple(choice or ())
         apply(s, a, self.rng)
+        s.forced = ()
         d = _diff(before, _snap(s))
         name = "スキップ" if a == REST else s.cards[a].name
         card = {} if a == REST else {"name": name, "icon": icon_url(self._entries.get(name))}
@@ -627,7 +634,7 @@ class Session:
         while not self.state.done and time.monotonic() < end:
             left = end - time.monotonic()
             r = self.recommend(min(budget, max(0.05, left)), objective=objective, target=target)
-            self.play(r["ranked"][0]["action"])
+            self.play(r["ranked"][0]["action"], r["ranked"][0].get("choice"))
 
     # ── view ──
 

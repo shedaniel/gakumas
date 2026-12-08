@@ -75,7 +75,7 @@ class State:
         "tbuff", "cost_cut", "debuff_immune", "pct", "fresh",
         "plays_left", "cards_used", "turn_uses", "delayed", "triggers", "repeat", "next_cost",
         "turn_over", "done", "skipped", "trouble", "last_type", "turn_types", "extra_draw",
-        "meta", "meta_half", "unfresh", "whim",
+        "meta", "meta_half", "unfresh", "whim", "forced", "chosen",
     )
 
     def copy(self) -> "State":   # replaced below by a generated, unrolled version (the hot path of search)
@@ -156,6 +156,8 @@ def new_state(deck: list[Card], turns: list[float], stamina: int, rng: random.Ra
     s.meta_half = 0       # 支度 becomes 披露 once this many turns have ended
     s.unfresh = False     # in the turn-start phase: statuses gained now tick at this turn's end
     s.whim = {}
+    s.forced = ()         # choice points: option keys to take, in order (search / the road agent); then uniform
+    s.chosen = ()         # choice points met: (kind, option keys, key taken), oldest first
     for i, c in enumerate(deck):   # 成長 effects watch from the start
         for e in c.effects:
             if isinstance(e, Growth):
@@ -446,10 +448,15 @@ def _zone(s: State, z: Zone, rng: random.Random, owner: int | None) -> None:
         else:
             s.deck[:0] = moved
     elif op == "copy_hand_bottom":
-        # choice: copy the strongest hand card (by raw parameter) to the deck's bottom. ASSUMPTION, as hold_pick;
-        # the road agent picks the card showing the highest score in the 選択 popup
-        pool = [i for i in s.hand if s.cards[i].card_type != "trouble"]
-        for i in sorted(pool, key=lambda i: -_card_value(s, i))[:z.n]:
+        # 手札をN枚まで選択し、山札の一番下に複製: a choice of none or one hand card (trouble cards excluded:
+        # ASSUMPTION), N times; the trigger's use is spent whatever is chosen (the 選択 page opening spends it)
+        taken: set[int] = set()
+        for _ in range(z.n):
+            pool = [i for i in s.hand if s.cards[i].card_type != "trouble" and i not in taken]
+            i = choose(s, rng, op, [None] + distinct(s, pool))
+            if i is None:
+                break
+            taken.add(i)
             s.deck.insert(0, _new_card(s, s.cards[i]))
     elif op == "remove_trouble":  # every trouble card in the deck and discard to 除外
         for pile in (s.deck, s.discard):
@@ -467,14 +474,15 @@ def _zone(s: State, z: Zone, rng: random.Random, owner: int | None) -> None:
                     s.trouble -= 1
                     return
     elif op in ("hold_pick", "hold_hand"):
-        # choice: the strongest card (by raw parameter) from the source. ASSUMPTION for a policy-free sim.
+        # 選択し、保留に移動: a choice among the source's cards, n times. Always a card while there is one
+        # (ASSUMPTION: the parser keeps no 「まで」, and only 本領発揮's 「2枚まで」 has it)
         src = s.hand if op == "hold_hand" else (s.deck if z.src == "deck" else None)
         for _ in range(z.n):
             pool = src if src is not None else s.deck + s.discard
             pool = [i for i in pool if s.cards[i] is not SLEEPY and i != owner]
             if not pool:
                 break
-            best = max(pool, key=lambda i: _card_value(s, i))
+            best = choose(s, rng, op, distinct(s, pool))
             for pile in (s.hand, s.deck, s.discard):
                 if best in pile:
                     pile.remove(best)
@@ -514,17 +522,54 @@ def _zone(s: State, z: Zone, rng: random.Random, owner: int | None) -> None:
         _skip(s, "Zone:" + op)
 
 
-def _card_value(s: State, i: int) -> float:
-    c = s.cards[i]
-    v = 0.0
-    for e in c.effects:
-        if isinstance(e, Score):
-            v += (e.value + s.mods[i][0]) * (e.times + s.mods[i][1])
-        elif isinstance(e, ScorePct):
-            v += e.pct / 10
-        elif isinstance(e, Gain):
-            v += e.amount
-    return v
+# ───────────────────────────── choice points ─────────────────────────────
+# Every effect where the player picks (「…を選択し…」) asks `choose`. The engine has no policy of its own: an
+# option in `s.forced` is taken (search and the road agent decide them), otherwise one is drawn uniformly
+# (inside rollouts: no heuristic for a choice the rollouts cannot judge). Each choice point is logged in
+# `s.chosen`. Options are keyed by `option_key` (card name and mods; None is "choose none"), so a forced
+# option means the same card in any world.
+
+def option_key(s: State, i: int | None):
+    return None if i is None else (s.cards[i].name, s.mods[i])
+
+
+def distinct(s: State, pool: list[int]) -> list[int]:
+    """`pool` without the instances identical to an earlier one (the same option)."""
+    seen = set()
+    out = []
+    for i in pool:
+        k = (s.cards[i].name, s.mods[i])
+        if k not in seen:
+            seen.add(k)
+            out.append(i)
+    return out
+
+
+def choose(s: State, rng: random.Random, kind: str, opts: list) -> int | None:
+    """A choice point among `opts` (card instances, None for none): the next `s.forced` key if it is one of
+    them (or a card name naming one; a forced key is used up either way), else a uniform draw. Logged in
+    `s.chosen`."""
+    keys = tuple(option_key(s, i) for i in opts)
+    k = None
+    if s.forced:
+        want, s.forced = s.forced[0], s.forced[1:]
+        if want in keys:
+            k = keys.index(want)
+        elif isinstance(want, str):   # a card name (the emulator's API): its first option
+            k = next((j for j, x in enumerate(keys) if x and x[0] == want), None)
+    if k is None:
+        k = rng.randrange(len(opts)) if len(opts) > 1 else 0
+    s.chosen = s.chosen + ((kind, keys, keys[k]),)
+    return opts[k]
+
+
+def choice_points(s: State, action: int, forced: tuple = ()) -> tuple:
+    """The choice points (kind, option keys, key taken) that playing `action` from `s` meets, on a copy with a
+    fixed rng, taking the `forced` keys at the first ones."""
+    c = s.copy()
+    c.forced, c.chosen = tuple(forced), ()
+    apply(c, action, random.Random(0))
+    return c.chosen
 
 
 # ───────────────────────────── effects ─────────────────────────────

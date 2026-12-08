@@ -23,7 +23,7 @@ from .search import evaluate, evaluate_spread, pool
 from .sim import State, apply, end_turn, legal_actions
 
 _UNORDERED = frozenset(("deck", "hand", "discard", "removed", "held"))
-_SKIP = frozenset(("lib", "skipped"))
+_SKIP = frozenset(("lib", "skipped", "forced", "chosen"))
 SEEDS = 6          # rngs the determinism test tries
 CHUNK = 0.2        # seconds per speculative search slice: the longest a player's search waits for one
 MAX_CACHE = 16     # specs kept per session
@@ -44,7 +44,8 @@ def _canon(v):
 
 
 def decision_key(s: State) -> tuple:
-    """Everything a search depends on, hashable: every State slot but `lib` and `skipped`, the piles as
+    """Everything a search depends on, hashable: every State slot but `lib`, `skipped` and the choice log
+    (`forced`, `chosen`), the piles as
     sorted instance ids (the same card instances, any order). Card instances keep their ids, so a ranking
     (actions are instance ids) cached under a key is valid for any state with that key."""
     return tuple(tuple(sorted(getattr(s, k))) if k in _UNORDERED else _canon(getattr(s, k))

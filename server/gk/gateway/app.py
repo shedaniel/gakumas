@@ -543,7 +543,11 @@ async def exam_op(request: Request):
     async with lock:
         try:
             if op == "play":
-                s.play(b.get("action"))
+                choice = b.get("choice")
+                if choice is not None and (not isinstance(choice, list)
+                                           or not all(c is None or isinstance(c, str) for c in choice)):
+                    return _bad("choice: a list of card names (null for none)")
+                s.play(b.get("action"), choice)
             elif op == "undo":
                 s.undo()
             elif op == "hand":
