@@ -295,6 +295,7 @@ class Run:
             # 通信エラー: a login on another device (the user playing elsewhere) or an expired token.
             # The daily reset (05:00) interrupts whatever is on screen; the only way on is the title.
             await self.tap(title, "the day changed: back to the title")
+            await asyncio.sleep(4)  # the popup lingers a moment; a re-read would find it again
             return True
         if not d:
             # Overlays without a recognised dialog frame (a card's art, a detail sheet) still close with 閉じる.
