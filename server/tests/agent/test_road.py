@@ -330,3 +330,8 @@ def test_items_limit_moves_back():
     finally:
         road.join_pages = orig
     assert out["A"].endswith("(試験・ステージ内1回)") and out["B"].startswith("ダンスターンなら")
+
+
+def test_picker_slot():
+    from gk.agent.road import picker_slot
+    assert [picker_slot(x) for x in ("メイン決定", "イン決定", "サブ1決定", "サブ2決定", "サブ3決定")] == [0, 0, 1, 2, 3]

@@ -1624,20 +1624,34 @@ async def form_deck(r: Run, offset: int = 0) -> None:
     await asyncio.sleep(0.5)
     await r.poke(270, 655)  # 編成, in the middle of the empty slots
     v = await r.scene(on_picker, "the memory picker", timeout=15)
-    used = 0
-    for _ in range(6):
+    for _ in range(8):
         b = v.find("メイン決定", ("button",)) or v.find("サブ決定", ("button",))
         if not b:
             return
-        x, y = MEMORY_TILES[(offset + used) % len(MEMORY_TILES)]
+        label = norm(b.text)
+        slot = picker_slot(label)
+        # by slot, not by taps made: a 決定 that had not registered yet was read again and the next memory went
+        # into the same slot (メイン決定 twice), leaving the formation with the wrong memories
+        x, y = MEMORY_TILES[(offset + slot) % len(MEMORY_TILES)]
         await r.poke(x, y)
-        used += 1
         await asyncio.sleep(0.8)
-        await r.tap(b, f"{norm(b.text)} with memory {offset + used}")
-        v = await r.scene(lambda v: on_picker(v) or on_setup(v), "the picker or the setup", timeout=15)
-        if on_setup(v):
-            return
+        await r.tap(b, f"{label} with memory {offset + slot + 1}")
+        for _ in range(10):  # wait for the next slot's label (or the setup) before picking again
+            await asyncio.sleep(0.6)
+            v = await r.scene(timeout=15)
+            if on_setup(v):
+                return
+            nb = v.find("メイン決定", ("button",)) or v.find("サブ決定", ("button",))
+            if nb and picker_slot(norm(nb.text)) != slot:
+                break
     raise Failed("the memory picker did not close")
+
+
+def picker_slot(label: str) -> int:
+    """メイン決定 → 0, サブ1決定 → 1, サブ2決定 → 2, サブ3決定 → 3 (OCR may drop a character: イン決定)."""
+    if m := re.search(r"サブ\s*(\d)", label):
+        return int(m.group(1))
+    return 0
 
 
 def map_stages(v: View) -> dict[int, El]:
