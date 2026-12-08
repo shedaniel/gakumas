@@ -469,9 +469,123 @@ def spread(stats: dict[int, tuple]) -> dict[int, dict | None]:
     return out
 
 
+def _gcode(s: State, a: int) -> tuple:
+    return (s.turn, s.turn_uses, "REST" if a == REST else s.cards[a].name)
+
+
+def _gplay(world: State, seed: int, w: dict, prng: random.Random, rest_bias: float,
+           prior: dict | None) -> tuple[int, list, int | None]:
+    """One GNRPA playout in a fixed world: moves drawn from softmax(w[code] + bias). Returns the final
+    score, the steps (codes, biases, chosen index) and the first move."""
+    s = world.copy()
+    r = random.Random(seed)
+    steps = []
+    first = None
+    while not s.done:
+        if s.turn_over:
+            end_turn(s, r)
+            continue
+        acts = legal_actions(s)
+        if len(acts) == 1:
+            k = 0
+            codes = biases = None
+        else:
+            codes = [_gcode(s, a) for a in acts]
+            if prior is not None:
+                vals = []
+                for a in acts:
+                    c = s.copy()
+                    apply(c, a, random.Random(0))
+                    vals.append(value(c, prior["w"]))
+                top = max(vals)
+                biases = [(v - top) / prior["temp"] for v in vals]
+            else:
+                biases = [rest_bias if a == REST else 0.0 for a in acts]
+            logits = [w.get(c, 0.0) + b for c, b in zip(codes, biases)]
+            mx = max(logits)
+            ex = [math.exp(x - mx) for x in logits]
+            u = prng.random() * sum(ex)
+            k = 0
+            while k < len(ex) - 1 and u > ex[k]:
+                u -= ex[k]
+                k += 1
+            steps.append((codes, biases, k))
+        if first is None:
+            first = acts[k]
+        apply(s, acts[k], r)
+    return s.score, steps, first
+
+
+def _gadapt(w: dict, steps: list, alpha: float) -> dict:
+    """NRPA adaptation: raise the best line's moves, lower every legal move by its probability under `w`."""
+    nw = dict(w)
+    for codes, biases, k in steps:
+        logits = [w.get(c, 0.0) + b for c, b in zip(codes, biases)]
+        mx = max(logits)
+        ex = [math.exp(x - mx) for x in logits]
+        z = sum(ex)
+        nw[codes[k]] = nw.get(codes[k], 0.0) + alpha
+        for c, e in zip(codes, ex):
+            nw[c] = nw.get(c, 0.0) - alpha * e / z
+    return nw
+
+
+def _gnrpa(s: State, budget: float, rng: random.Random, max_rollouts: int | None, target: float | None,
+           level: int = 2, iters: int = 6, alpha: float = 1.0, rest_bias: float = -1.0,
+           prior_temp: float = 0.0) -> dict[int, tuple]:
+    """Sampled worlds (draw pile order and seed) each solved by GNRPA (Cazenave 2020, generalized nested
+    rollout policy adaptation): level 0 is a softmax playout over move codes (turn, play of the turn,
+    card) with a bias (REST `rest_bias`, or with `prior_temp` > 0 the tuned `value` after the move over
+    that temperature); level l runs `iters` level l−1 searches, adapting the policy toward the best line
+    so far. Each world votes for the first move of its best line; the most votes win. A world's line
+    knows that world's draws, so means are optimistic (docs/architecture.md, Search)."""
+    acts = legal_actions(s)
+    level, iters = int(level), int(iters)
+    prior = {"w": weights_for(s), "temp": prior_temp} if prior_temp else None
+    votes: dict[int, list[float]] = {a: [] for a in acts}
+    deadline = time.perf_counter() + budget
+    played = 0
+    prng = random.Random(rng.getrandbits(64))
+
+    def nested(world: State, seed: int, lvl: int, w: dict) -> tuple:
+        nonlocal played
+        if lvl == 0:
+            played += 1
+            return _gplay(world, seed, w, prng, rest_bias, prior)
+        best = None
+        for _ in range(iters):
+            got = nested(world, seed, lvl - 1, w)
+            if best is None or got[0] >= best[0]:
+                best = got
+            w = _gadapt(w, best[1], alpha)
+        return best
+
+    worlds = 0
+    while worlds < 2 or (time.perf_counter() < deadline if max_rollouts is None else played < max_rollouts):
+        world = s.copy()
+        seed = rng.getrandbits(64)
+        random.Random(seed ^ 0x5DEECE66D).shuffle(world.deck)
+        score, _, first = nested(world, seed, level, {})
+        if first in votes:
+            votes[first].append(float(score))
+        worlds += 1
+    lead = max(acts, key=lambda a: (len(votes[a]), sum(votes[a]) / max(1, len(votes[a]))))
+    lm = sum(votes[lead]) / len(votes[lead])
+    out = {}
+    for a in acts:
+        v = votes[a]
+        m = lm if a == lead else min(sum(v) / len(v), lm - 1e-6) if v else lm - 1e-6 - (len(acts) - len(v))
+        hits = sum(x >= target for x in v) if target is not None else 0
+        out[a] = _stat(m, len(v), hits, target)
+    if target is not None:
+        p = out[lead][2]
+        out = {a: (v if a == lead else v[:2] + (min(v[2], p),)) for a, v in out.items()}
+    return _with_samples(out, votes)
+
+
 SOLVERS = {"ucb": _ucb, "race": functools.partial(_race, eps=0.0, tuned=True),
            "plan": functools.partial(_race, eps=0.0, tuned=True, plans=True),
-           "race-untuned": _race}
+           "race-untuned": _race, "gnrpa": _gnrpa}
 
 
 def solver_fn(name: str):

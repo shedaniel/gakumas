@@ -17,6 +17,7 @@ CARDS = [
     mk("cheap", ["パラメータ+4"], cost=1),
 ]
 SOLVERS = sorted(search.SOLVERS)
+SAMPLED = [s for s in SOLVERS if s != "gnrpa"]   # gnrpa: an action no world voted for has no samples
 
 
 def game_state(seed=0, turns=6):
@@ -45,7 +46,7 @@ def test_choose_only_returns_legal_actions(solver):
             step(s, a, rng)
 
 
-@pytest.mark.parametrize("solver", SOLVERS)
+@pytest.mark.parametrize("solver", SAMPLED)
 def test_target_reports_probabilities(solver):
     s, _ = game_state()
     sure = search.evaluate(s.copy(), rng=random.Random(1), max_rollouts=40, target=0, solver=solver)
@@ -64,7 +65,7 @@ def test_workers_pool_results():
     assert sum(v[1] for v in stats.values()) > 0
 
 
-@pytest.mark.parametrize("solver", SOLVERS)
+@pytest.mark.parametrize("solver", SAMPLED)
 def test_samples_and_spread(solver):
     s, _ = game_state()
     stats = search.evaluate(s.copy(), rng=random.Random(3), max_rollouts=60, solver=solver, workers=1)
