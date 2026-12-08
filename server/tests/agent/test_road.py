@@ -318,3 +318,15 @@ def test_results_ranking():
            El("text", (0.29, 0.41, 0.2, 0.03), "148,958Pt"), El("text", (0.3, 0.52, 0.2, 0.03), "104,682Pt")]
     assert results_ranking(View(els, 0))
     assert not results_ranking(View(els[1:2], 0))
+
+
+def test_items_limit_moves_back():
+    from gk.agent import road
+    orig = road.join_pages
+    road.join_pages = lambda _: [("entry", "A", "ターン終了時、好印象1.5倍", True),
+                                 ("entry", "B", "(試験・ステージ内1回)ダンスターンなら、ターン開始時、固定元気+2", True)]
+    try:
+        out = road.parse_items([[]], [])
+    finally:
+        road.join_pages = orig
+    assert out["A"].endswith("(試験・ステージ内1回)") and out["B"].startswith("ダンスターンなら")

@@ -595,8 +595,16 @@ def complete_items(items: dict[str, str], master_items: Path) -> list[tuple[str,
 
 
 def parse_items(pages: list[list[dict]], names: list[str]) -> dict[str, str]:
-    return {o[1]: clean(o[2]) for o in join_pages([page_entries(p, names, loose=True, bottom=640) for p in pages])
-            if o[0] == "entry"}
+    out = {o[1]: clean(o[2]) for o in join_pages([page_entries(p, names, loose=True, bottom=640) for p in pages])
+           if o[0] == "entry"}
+    # An item's last line 「(試験・ステージ内N回)」 can be read as the first line of the next item; leaving it there
+    # makes the item fire without its limit (夢へのライフログ+: every turn end instead of once)
+    keys = list(out)
+    for prev, k in zip(keys, keys[1:]):
+        if m := re.match(r"\((?:試験・ステージ|レッスン)内\d+回\)", out[k]):
+            out[prev] += m.group(0)
+            out[k] = out[k][m.end():]
+    return out
 
 
 def _skeleton(text: str) -> str:
@@ -1178,6 +1186,7 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
     fast = str(r.args.get("fast", "0")) == "1"  # skip the status list while the mirror and the HUD agree
     ev_turns = {int(k) for k in (config.get("events") or {})}
     status_turn, status_reads, status_skips = now, 1, 0
+    low_reads = 0  # HUD score reads in a row below the mirror's
     fresh = True
     played = False  # a card already played this turn: only then can the hand really be empty
     fresh_status = True  # `st` was read this turn (for the trace)
@@ -1235,6 +1244,15 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
             m.sync_status(None, hud["hp"], hud["genki"])
         check = None
         fresh = False
+        if hud["score"] is not None and hud["score"] < m.s.score * 0.9:
+            # a score never drops, so one low read is a short read; two in a row mean the mirror over-scores
+            # (a rule read wrong): take the game's
+            low_reads += 1
+            if low_reads >= 2:
+                await r.step(f"HUD score {hud['score']} below mirror {round(m.s.score)} twice: mirror resynced", "warn")
+                m.s.score, low_reads = hud["score"], 0
+        elif hud["score"] is not None:
+            low_reads = 0
         if hud["score"] is not None and hud["score"] >= m.s.score * 0.9:  # a score never drops; a short read does
             if m.s.score > 2000 and hud["score"] > m.s.score * 2.5 + 20000:
                 # an extra digit read (stage 19: 1,201,177 for 120,117) would stick, since scores never drop
