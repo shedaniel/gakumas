@@ -33,12 +33,12 @@ export function Sidebar({
       className={cn(
         "group/nav flex flex-col gap-0.5 border-r border-sidebar-border bg-sidebar px-2 py-3 text-sidebar-foreground transition-[width] duration-200 ease-out motion-reduce:transition-none",
         collapsed ? "w-[52px]" : "w-[168px]",
-        "max-md:w-auto max-md:flex-row max-md:items-center max-md:border-r-0 max-md:border-b max-md:py-1.5",
+        "max-md:w-auto max-md:min-w-0 max-md:flex-row max-md:items-center max-md:overflow-x-auto max-md:border-r-0 max-md:border-b max-md:py-1.5",
       )}
     >
       <div className="mb-3 flex h-7 items-center gap-2 px-2 max-md:mr-1 max-md:mb-0">
         <img src="/icon.svg" alt="" className="size-5 shrink-0 rounded" />
-        <span className="text-[15px] font-semibold whitespace-nowrap group-data-collapsed/nav:hidden max-md:inline">
+        <span className="text-[15px] font-semibold whitespace-nowrap group-data-collapsed/nav:hidden max-md:inline max-sm:hidden">
           学マス
         </span>
       </div>

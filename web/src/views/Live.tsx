@@ -183,15 +183,13 @@ export function LivePage({ gw }: ViewProps) {
             </ScrollArea>
           </TabsContent>
           <TabsContent value="actions" className="min-h-0">
-            <ScrollArea className="h-full">
-              <ActionsPanel
-                procedures={gw.procedures}
-                run={gw.run}
-                up={!!gw.layers.actions}
-                onRun={gw.runAction}
-                onCancel={gw.cancelAction}
-              />
-            </ScrollArea>
+            <ActionsPanel
+              procedures={gw.procedures}
+              run={gw.run}
+              up={!!gw.layers.actions}
+              onRun={gw.runAction}
+              onCancel={gw.cancelAction}
+            />
           </TabsContent>
           <TabsContent value="scene" className="min-h-0">
             <ScrollArea className="h-full">

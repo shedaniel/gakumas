@@ -9,9 +9,11 @@ import {
   Square,
   TriangleAlert,
 } from "lucide-react";
+import { useState } from "react";
 import { Empty, StatusBadge, type Tone } from "@/components/common";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -182,51 +184,74 @@ export function ActionsPanel({
     );
   }
   return (
-    <div className="grid min-h-full grid-cols-[minmax(0,260px)_minmax(0,1fr)] max-md:grid-cols-1">
-      <ul className="border-r py-1 max-md:border-r-0 max-md:border-b">
-        {procedures.map((p) => (
-          <ProcedureRow key={p.id} proc={p} busy={busy} active={busy && run?.proc === p.id} onRun={onRun} />
-        ))}
-      </ul>
-      <div className="min-w-0">
+    <div className="flex h-full min-h-0 max-md:flex-col max-md:overflow-y-auto">
+      <ScrollArea className="shrink-0 border-r md:w-[260px] max-md:border-r-0 max-md:border-b [&_[data-slot=scroll-area-viewport]>div]:!block">
+        <ul className="py-1">
+          {procedures.map((p) => (
+            <ProcedureRow key={p.id} proc={p} busy={busy} active={busy && run?.proc === p.id} onRun={onRun} />
+          ))}
+        </ul>
+      </ScrollArea>
+      <div className="flex min-w-0 flex-1 flex-col md:min-h-0">
         {run ? (
           <>
-            <div className="flex h-8 items-center gap-2 border-b px-3">
-              <span className="text-[13px] font-medium">{run.label}</span>
+            <div className="flex h-8 shrink-0 items-center gap-2 border-b px-3 max-md:sticky max-md:top-0 max-md:z-10 max-md:bg-background">
+              <span className="min-w-0 truncate text-[13px] font-medium">{run.label}</span>
               <StatusBadge tone={STATE_TONE[run.state]}>{run.state}</StatusBadge>
-              {Object.entries(run.args).map(([k, v]) => (
-                <span key={k} className="truncate text-xs text-muted-foreground">
-                  <span className="capitalize">{k}</span> <span className="text-foreground tabular-nums">{v}</span>
-                </span>
-              ))}
-              <div className="flex-1" />
+              <span className="flex min-w-0 flex-1 gap-2 overflow-hidden">
+                {Object.entries(run.args).map(([k, v]) => (
+                  <span key={k} className="shrink-0 text-xs text-muted-foreground max-sm:hidden">
+                    <span className="capitalize">{k}</span> <span className="text-foreground tabular-nums">{v}</span>
+                  </span>
+                ))}
+              </span>
+              <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{run.steps.length}</span>
               {busy && (
-                <Button size="sm" variant="outline" className="h-6 px-2 text-xs" onClick={onCancel}>
+                <Button size="sm" variant="outline" className="h-6 shrink-0 px-2 text-xs" onClick={onCancel}>
                   <Square data-icon="inline-start" /> Cancel
                 </Button>
               )}
             </div>
-            <ol>
-              {[...run.steps].reverse().map((s, i) => (
-                <li
-                  key={`${s.ts}-${i}`}
-                  className={cn(
-                    "flex h-7 items-center gap-2 px-3 text-[13px] even:bg-stripe",
-                    s.kind === "info" && "text-muted-foreground",
-                    s.kind === "warn" && "text-warning",
-                  )}
-                >
-                  <span className="w-16 shrink-0 text-xs text-muted-foreground tabular-nums">{fmtTime(s.ts)}</span>
-                  <StepIcon kind={s.kind} />
-                  <span className="min-w-0 truncate">{s.text}</span>
-                </li>
-              ))}
-            </ol>
+            <ScrollArea className="min-h-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:!block">
+              {run.steps.length ? (
+                <ol>
+                  {[...run.steps].reverse().map((s, i) => (
+                    <StepRow key={`${s.ts}-${i}`} step={s} />
+                  ))}
+                </ol>
+              ) : (
+                <Empty icon={Loader2} spin>Starting</Empty>
+              )}
+            </ScrollArea>
           </>
         ) : (
           <Empty icon={History}>No runs yet</Empty>
         )}
       </div>
     </div>
+  );
+}
+
+/** One run step: one line, clipped; a click opens the full text. */
+function StepRow({ step }: { step: ActionRun["steps"][number] }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <li className="even:bg-stripe">
+      <button
+        onClick={() => setOpen(!open)}
+        aria-expanded={open}
+        className={cn(
+          "flex min-h-7 w-full items-start gap-2 px-3 py-1 text-left text-[13px] transition-colors hover:bg-accent/60 focus-visible:bg-accent/60 focus-visible:outline-none",
+          step.kind === "info" && "text-muted-foreground",
+          step.kind === "warn" && "text-warning",
+        )}
+      >
+        <span className="w-16 shrink-0 pt-px text-xs text-muted-foreground tabular-nums">{fmtTime(step.ts)}</span>
+        <span className="flex h-5 shrink-0 items-center">
+          <StepIcon kind={step.kind} />
+        </span>
+        <span className={cn("min-w-0 flex-1", open ? "wrap-anywhere whitespace-pre-wrap" : "truncate")}>{step.text}</span>
+      </button>
+    </li>
   );
 }
