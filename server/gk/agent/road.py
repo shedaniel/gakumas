@@ -818,7 +818,8 @@ MEMORY_TILES = [(103, 555), (271, 555), (439, 555), (103, 655), (271, 655), (439
 
 
 def on_map(v: View) -> bool:
-    return bool(v.find("挑戦する", ("button",)) and v.find("ステージ別ランキング"))
+    return bool(v.find("挑戦する", ("button",)) and (v.find("ステージ別ランキング") or v.find("Pランキング")
+                                                    or v.find("アチーブメント") or v.find("報酬受取")))
 
 
 def on_setup(v: View) -> bool:
@@ -967,7 +968,10 @@ async def road_clear(r: Run) -> str:
             b = v.find("一覧に戻る", ("button",))
             if b:
                 await r.tap(b, "back to the map")
-            await r.scene(lambda v: on_map(v) or bool(v.dialog) or bool(v.find("閉じる")), "the map", timeout=30)
+            try:
+                await r.scene(lambda v: on_map(v) or bool(v.dialog) or bool(v.find("閉じる")), "the map", timeout=30)
+            except Failed:
+                pass  # the loop below and open_idol cope with whatever is showing
             for _ in range(5):  # rewards and notices pop up on the map
                 v = await r.scene(timeout=10)
                 if on_map(v):
