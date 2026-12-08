@@ -86,6 +86,7 @@ What an exit looks like:
 - Some exits come mid-battle and some 30–40 s after launch, while CrackProof re-execs and the game loads. Exits do not need the bot. From 17:35 to 18:22 `gk-actions` logged nothing at all, yet the game exited 8 times while idle at the title or home screen.
 - A resumed アイドルへの道 battle (「再開する」) is not the cause, although later exits came 1.5–13 min after a resume. Loading that save logs `Serialization depth limit 10 exceeded at 'Campus.InGame.Card::ExamCardData._fusionChildren'` (from `ExamTowerSaveData`) six times in `Player.log`. That is Unity capping a nested card list, not an error. The game then went on into the battle, and its last log line came 83 s before the exit.
 - Caught live with [gamewatch.py](../tools/debug/gamewatch.py) at 21:54:46. In the 30 s before the exit, the load average was 47–51 on 12 cores and box CPU pressure (`/proc/pressure/cpu` some avg10) was 65–67%. The game's own cgroup (`gk-game.service/cpu.pressure`) was some 32–37% and full 11–14%. The game still got 1.5–1.8 cores. RSS was flat at 1.78 GB, swap barely used (under 1 MB) and memory pressure about 0.
+- Caught again at 21:58:16 with the bot paused and the game idle on the home screen (`gk-actions` logged nothing). It exited after 196 s, with load 38–43, box CPU pressure 56–59% and game pressure some 22–27%. RSS was flat at 1.40 GB. `Player.log` had stopped at the screen load 3 min earlier.
 
 Ruled out on 2026-12-08:
 
