@@ -235,17 +235,21 @@ The **Emulator** view plays stage battles against the Exam emulator routes (see 
 
 ## Exam engine
 
-`server/gk/exam/` turns the P図鑑 skill cards into data a program can play, and simulates the turn-based exam / stage battle (produce exams, アイドルへの道 stages) so a policy can search over card plays. It is plain Python (stdlib only), reads `data/zukan/zukan.json` (`GK_ZUKAN`, else `GK_DATA/zukan/zukan.json`), and never touches the game.
+`server/gk/exam/` turns the P図鑑 skill cards into data a program can play, and simulates the turn-based exam / stage battle (produce exams, アイドルへの道 stages) so a policy can search over card plays. It is plain Python (stdlib only) and never touches the game. Card and stage text is parsed once, by a compiler, into typed rules (Exam rules below); the engine runs from those rules only and never parses text at runtime.
 
 | File | Holds |
 |---|---|
-| `effects.py` | OCR clean-up, the effect model (frozen dataclasses), the line parser, `Card`, `load_cards()` → `{name: Card}` |
+| `effects.py` | OCR clean-up, the effect model (frozen dataclasses), the line parser (used only by the compiler), `Card`, `load_cards()` → `{name: Card}` from the rule DB |
+| `rulelang.py` | the rule language: `to_rule` / `from_rule` (dataclasses ⇄ JSON), `render` / `render_card` (readable text), the card DB (`card_db`, `load_cards`, overrides), `stage_rules(config)` |
+| `compiler.py` | text → rules: `compile_card`, `compile_item`, `compile_catalogue`, `compile_text`, `compile_custom`, `compile_stage`, `ensure_compiled`, `parse_catalogue` (straight parse, for coverage) |
+| `rules/` | the compiled DB, checked into git: `cards.json`, `items.json`, hand-written `overrides.json` |
+| `tools/exam/compile_rules.py` | zukan.json → `rules/cards.json` + `items.json` (overrides applied), prints ok / partial / override counts; `--stages DIR` recompiles saved stage configs |
 | `sim.py` | `State`, `new_state`, `begin`, `add_stage`, `legal_actions`, `apply`, `end_turn`, `step`, `playable`, `stamina_cost` |
 | `search.py` | `heuristic`, `greedy`, `rollout`, `evaluate`, `choose` |
 | `stage.py` | the exam emulator: stage config → `Session` (play, undo, hand override, recommend, autoplay, `view()`); see Exam emulator |
-| `tools/exam/coverage.py` | % of lines and cards fully parsed (overall and per plan), top unparsed fragments (`--plan`, `--cards`) |
+| `tools/exam/coverage.py` | % of lines and cards the parser fully reads (before overrides) (overall and per plan), top unparsed fragments (`--plan`, `--cards`) |
 | `tools/exam/play.py` | plays simulated exams with random / greedy / mc policies and prints mean scores (`--verbose` prints each mc decision) |
-| `server/tests/exam/` | pytest: parser cases, one test per rule below, the whole catalogue parses and simulates |
+| `server/tests/exam/` | pytest: parser cases, one test per rule below, the whole catalogue parses and simulates; `test_rules.py`: every DB card round-trips, the DB matches the parser, overrides apply, rules play identically to the old parse on seeded battles, a compiled stage plays with every parser entry point broken |
 
 ### Card text → effects
 
@@ -262,6 +266,53 @@ Conditions also read `スコアがN以上/以下/未満`, `直前にアクティ
 `parse_stage_text(text or lines)` reads a P item's whole description or a stage event. `試験・ステージ開始時、…` (also `試験開始時`, and P図鑑's `レッスン開始時`) becomes `StageStart`, each `Nターン後、…` part inside it counted from turn 1 (not nested); an event-led text (`[<cond>なら、]<event>、[<cond>の場合、]…`, no 以降 needed) becomes a permanent `Trigger`; anything else parses as card text. `(試験・ステージ内N回)` / `(レッスン内N回)` / `(プロデュース中N回)` set the trigger's limit and `(開始Nターンの間有効)` its `until` (last active turn from the stage start). `【ダンスレッスン・ダンスターンのみ】` reads as `ダンスターンなら、`, and `<card name>使用時/後、` is an event on that card. The P図鑑 OCR glues `+1` to `6ターン後`; the parser splits them. On the 2026-12-08 catalogue 305 of 522 P items parse fully; most of the rest are produce-only (獲得時, おでかけ) or OCR damage.
 
 Coverage on the 2026-12-08 catalogue (912 cards, 2,585 lines): 98.4% of lines, 97.6% of cards fully parsed; センス 99.3%, ロジック 97.7%, アノマリー 95.3%, フリー 100%. What is left is mostly text the scrape cut or scrambled (`アクティブスキルカードのパラ`, `成長：直接効果で強気になった`), not grammar.
+
+### Exam rules: the compiled rule language
+
+The user-facing rule: cards and stage text are not kept as Japanese that is regex-parsed at runtime. The parser above runs once, in the compiler; its dataclasses are written down as JSON rules, and the engine loads those.
+
+**Schema.** An effect is an object with `do` (the dataclass name in snake_case) and its non-default fields; a condition is an object with `test` (`Cond.kind`) and its fields. Nested effects (`then`, a growth's `event` and `mods`) are the same shapes, lists for tuples. The mapping is generic over the dataclasses in `effects.py`, so a new field or effect class needs no change in `rulelang.py` (a field may not be called `do`). `from_rule(to_rule(x)) == x` for every rule.
+
+| `do` | fields (defaults omitted) | readable |
+|---|---|---|
+| `score` | value, times, focus_mult, good_mult, enth_mult, fp_pct (% of 累積全力値), per_used [n, inc] | `score 5x2 (focus x1.5)` |
+| `score_pct` | res (or consumed_genki / fullpower_total), pct | `score 120% of impression` |
+| `gain` / `consume` / `set_res` / `mul_res` / `convert` | res, amount, mot_mult, fixed, per_used, turns / res, amount / res, value, half / res, factor / src, pct, dst | `gain genki +5 (fixed)`, `consume focus 2`, `halve genki`, `multiply impression x2`, `gain focus +50% of good` |
+| `heal` / `lose_stamina` | amount, pct_max / pct_max | `heal 4`, `lose 10% of max stamina` |
+| `buff` | kind (half_cost, cost_cut, boost_X, gain_X, add_X, score_boost, score_down, bad, anxiety, …), value, turns | `buff boost_impression 100 for 3 turns` |
+| `draw` / `extra_play` / `extra_turn` / `stance` | n / n / n / kind, level | `draw 2`, `plays +1`, `turns +1`, `stance strength2` |
+| `zone` / `card_mod` / `repeat_next` / `next_cost` | op, n, src, where, name / scope, field, delta, limit / n, active_only, uses, turns / value, uses | `zone hold_self`, `mod active param +4 (max 3)` |
+| `if` | cond, then | `if focus>=3: [score 2x3; gain focus +4]` |
+| `delayed` | turns (1 = next, −1 = last turn), then, at_end | `in 2 turns at turn end: score 2x3` |
+| `trigger` | event (turn_start, turn_end, use, used, every_use, gain, stance_enter, move, …), then, filter, n, limit, turns, cond, until | `whenever turn start, if good>0 (max 1): score 6` |
+| `stage_start` / `growth` / `replay` | then / event (a trigger), mods / event, limit, per_turn | `at stage start: …`, `growth, whenever …: mod self param +5` |
+| `unknown` | text: what the parser could not read | `?「…」` |
+
+Conditions (`test`): `res` (res, op, value; also `score`), `active` / `inactive` (res), `stamina_pct`, `stance` (name, value = level or 0, negate), `turn_type`, `last_type`, `turn_ge`, `turn_eq`, `turns_left_le`, `last_turn`, `trouble_ge`, `removed_ge`, `pile_ge`, `stance_count`, `stance_changes`, `fullpower_total_ge`, `hand_named_ge`, `clear_pct_le`, `never`. Readable: `focus>=3`, `good>0`, `not stance=fullpower`, `vi turn`.
+
+**Card DB** `server/gk/exam/rules/cards.json`, one entry per P図鑑 name (a rule per line, for readable diffs):
+
+```json
+"リアクションの基本": {
+ "plan": "センス", "type": "active", "rarity": "N", "upgraded": false,
+ "cost": {"stamina": 2},                      // also "direct": true (red cost), "resources": {"focus": 1}
+ "flags": ["once"],                            // once, unique, start_in_hand
+ "use_if": [{"test": "res", "res": "focus", "value": 3}],
+ "rules": [{"do": "score", "value": 5, "times": 2}],
+ "rule_text": "cost 2\nuse if focus>=3\nonce\non use: score 5x2",
+ "source_text": ["集中が3以上の場合、使用可", "パラメータ+5(2回)"],
+ "status": "ok", "icon": "icons/card/0005.png"}
+```
+
+`status`: `ok` (the parser read every line), `partial` (some text stays as `unknown` rules; the engine skips them), `override` (hand-written). `rules/items.json` holds the P items the same way (`plan`, `rarity`, `upgraded`, `rules`, `rule_text`, `source_text`, `status`, `icon`). On the 2026-12-08 catalogue: cards 912 = ok 889, override 21, partial 2 (グーチョキパーデポン(+): the scrape cut the 成長 line); items 517 = ok 306, partial 211 (mostly produce-only text).
+
+**Overrides** `rules/overrides.json`: name → a rule list (replaces `rules`) or an object of fields to replace (`rules`, `use_if`, `cost`, `flags`, …); keys starting with `_` are notes (`_why`). They are applied by the compiler (the entry gets `status: "override"` and a fresh `rule_text`) and again by `load_cards()`, so an edit takes effect without a recompile. Today's overrides fix OCR damage (lines reordered, merged or cut), usually by mirroring the `+` card.
+
+**Compile step.** `tools/exam/compile_rules.py` (docs/setup.md, Exam rule DB) runs the parser over zukan.json and writes the DB. `test_db_matches_the_parser` fails while `cards.json` is stale, so a parser change ships with its recompiled DB.
+
+**Stage configs** are compiled when saved or loaded: `compile_stage(config)` adds a `rules` section (below, Exam emulator); the road agent calls it before `save_stage`, the gateway calls `ensure_compiled` on a posted config whose `rules` are missing or stale (`rules.source` is a hash of `events`, `items` and `custom`), and `compile_rules.py --stages` recompiles saved ones. `rulelang.stage_rules(config)` reads the section back as (turn → effects, [item effects], name → customised `Card`); it refuses a config whose text no longer matches its rules.
+
+**Runtime never parses text**: `sim`, `search`, `stage` (the emulator), the road mirror and `tools/exam/fidelity.py` load cards with `load_cards()` (rule DB) and stages with `stage_rules`; `sim.add_stage` takes effects (or JSON rules) and raises `TypeError` on text. `test_compile_stage_and_play` breaks every parser entry point and plays a compiled stage to the end.
 
 ### Simulator
 
@@ -285,13 +336,14 @@ Not modelled yet (counted in `state.skipped`): 再演 (`Replay`), `Unknown` line
 
 ```python
 s = new_state(cards, mults, stamina, rng, lib=lib, start=False)
-add_stage(s, events={3: "好印象が10以上の場合、好印象+5", 5: "以降、…"}, items=[item_text, …],
+events, items, custom = rulelang.stage_rules(compiled_config)     # or compiler.compile_text(text) per text
+add_stage(s, events={3: (If(...),), 5: (Trigger(...),)}, items=[item_effects, …],
           turn_types=["vo", "da", "vi", …], extra_draw=1, now=0)
 begin(s, rng)            # turn 1's start; skip when now ≥ 1 (a mirror of a battle already running)
 ```
 
-- `events`: absolute turn → event text, run at that turn's start after 好印象's −1 and before `turn_start` triggers and the draw; conditions are checked then. `以降、…` events install a permanent trigger.
-- `items`: P item texts (`parse_stage_text`). Event-led items are triggers from the stage start; `試験・ステージ開始時` runs at turn 1's start and each `Nターン後` part at turn 1+N.
+- `events`: absolute turn → that event's compiled effects (never text), run at that turn's start after 好印象's −1 and before `turn_start` triggers and the draw; conditions are checked then. `以降、…` events install a permanent trigger.
+- `items`: each P item's compiled effects (`compile_text` → `parse_stage_text` at compile time). Event-led items are triggers from the stage start; `試験・ステージ開始時` runs at turn 1's start and each `Nターン後` part at turn 1+N.
 - `turn_types` feeds `ダンスターンなら` (`sim.turn_type(s)`); ターン追加 extends it with the last type.
 - `extra_draw`: a permanent 応援 drawing that many more cards every turn start.
 - `now`: the last turn whose start already happened. Scheduled parts at or before it are dropped as already applied (the mirror syncs those statuses from the screen); triggers are installed as of their turn. Item trigger limits already used up cannot be told from the text, so a caller that knows should leave that item out.
@@ -334,19 +386,23 @@ Statuses for a mirror: put パラメータ上昇量減少 in `pct["score_down"]`
  "events": {"3": "集中が2以上の場合、…"},               // absolute turn → event text
  "items": ["P item text", …], "extra_draw": 0,
  "deck": ["card name", …],                             // P図鑑 names, "+" for 強化
- "custom": {"card name": ["effect line", …]}}          // these lines instead of the P図鑑 text
+ "custom": {"card name": ["effect line", …]},         // these lines instead of the P図鑑 text
+ "rules": {"source": "<hash of events, items, custom>",   // compile_stage; the text above stays for people
+           "events": {"3": [rule, …]}, "event_text": {"3": "if focus>=2: …"},
+           "items": [[rule, …], …], "item_text": ["whenever turn start, if vi turn: gain genki +2 (fixed)", …],
+           "custom": {"card name": <card DB entry>}, "partial": ["イベント T3: <text with unknown parts>", …]}}
 ```
 
-`deck` and `turns` are required; `stamina` defaults to 30. `build(config, seed)` takes each card from the catalogue by name (a `custom` one is `parse_card` of its P図鑑 entry with the custom lines), then `new_state(start=False)`, `add_stage(events, items, turn types, extra_draw, now=0)`, `begin`. The emulator always starts at turn 1, even when the config was read mid-battle (`from_turn` > 1). A name not in the catalogue is a 400.
+`deck` and `turns` are required; `stamina` defaults to 30. `Session` / `build(config, seed)` need a compiled config (a `ConfigError` otherwise; `POST /api/exam/sessions` compiles one first). Each card comes from the rule DB by name (a `custom` one from `rules.custom`), then `new_state(start=False)`, `add_stage(events, items, turn types, extra_draw, now=0)`, `begin`. The emulator always starts at turn 1, even when the config was read mid-battle (`from_turn` > 1). A name not in the rule DB is a 400.
 
 `Session` holds the state, its rng, the config, an undo stack (state copy + rng state + log length per action) and a log. A play runs `end_turn` by itself once the turn is over, so a session sits at a turn with plays left or is `done`.
 
 | Route | Body | Returns |
 |---|---|---|
-| `GET /api/exam/cards` | | `[{name, plan, type (active/mental/trouble), rarity, upgraded, cost, cost_kind (stamina/stamina_direct/resource), icon, effects: [lines], parsed}]`, one per catalogue name |
+| `GET /api/exam/cards` | | `[{name, plan, type (active/mental/trouble), rarity, upgraded, cost, cost_kind (stamina/stamina_direct/resource), icon, effects: [source lines], parsed, status (ok/partial/override), rules: [JSON rules], use_if: [JSON conditions], rule_text}]`, one per rule DB name |
 | `GET /api/exam/stages` | | `[{key, idol, stage, turns, deck_size, saved}]` from `data/road/stages/*.json` (`key` is the file stem) |
 | `GET /api/exam/stages/{key}` | | that config |
-| `POST /api/exam/sessions` | `{config, seed?}` | view |
+| `POST /api/exam/sessions` | `{config, seed?}` | view; a config without up-to-date `rules` is compiled first (`ensure_compiled`) |
 | `GET /api/exam/sessions/{id}` | | view |
 | `POST /api/exam/sessions/{id}/play` | `{action: <inst> \| "skip"}` | view; 400 `{error}` when the card is not in hand or not playable |
 | `POST /api/exam/sessions/{id}/undo` | | view; 400 when there is nothing to undo |
@@ -364,14 +420,14 @@ Unknown session: 404. Operations on one session run one at a time (an `asyncio.L
  statuses: {impression, motivation, focus, good, perfect, fullpower, enthusiasm, stance, stance_level,
             cost_cut, debuff_immune, <turn buffs: half_cost, double_cost, bad, anxiety, no_genki, …: turns left>,
             <% buffs: score_down, score_boost, boost_*, gain_*, impression_extra, …: summed %>},   // nonzero only
- hand: [{inst, name, playable, cost, preview, icon, effects}],
+ hand: [{inst, name, playable, cost, preview, icon, effects, rules, rule_text}],   // effects: source lines; rules: JSON; rule_text: readable
  deck, discard, removed, held: [names],          // deck order is the draw order reversed (top = last)
- events_ahead: [{turn, text}],                   // config events after the current turn
+ events_ahead: [{turn, text, rules, rule_text}], // config events after the current turn, with their compiled rules
  log: [{turn, text, kind, diff?}],
  pass_rank, unparsed: ["<card or イベント Tn or Pアイテム>: <text>"]}
 ```
 
-`preview` (null when not playable) is `apply()` on a copy with a scratch rng: `{score_gain, stamina, genki, statuses: {name: change}}`, the immediate changes (a stance change shows its new name). `log` kinds: `turn` (turn N starts, with type and multiplier), `event` (that turn's event text; its effect shows in the previous `turn_end` diff), `play`, `rest`, `turn_end` (score from 好印象 and turn-end effects), `hand` (override), `end`. `diff` is the same changes map as a preview. `icon` is a gateway path (`/zukan/icons/card/NNNN.png`), null for generated cards such as 眠気. `unparsed` lists what the engine skips: card lines and event / item text it could not read.
+`preview` (null when not playable) is `apply()` on a copy with a scratch rng: `{score_gain, stamina, genki, statuses: {name: change}}`, the immediate changes (a stance change shows its new name). `log` kinds: `turn` (turn N starts, with type and multiplier), `event` (that turn's event text; its effect shows in the previous `turn_end` diff), `play`, `rest`, `turn_end` (score from 好印象 and turn-end effects), `hand` (override), `end`. `diff` is the same changes map as a preview. `icon` is a gateway path (`/zukan/icons/card/NNNN.png`), null for generated cards such as 眠気. `unparsed` lists what the engine skips: card lines and event / item text the compiler could not read (`unknown` rules; the stage's from `rules.partial`).
 
 ## アイドルへの道 battles
 
@@ -387,8 +443,10 @@ and plays to the end:
 2. **Schedule**: the dial's popup: the current turn, the pass rank, the Vo/Da/Vi multipliers, each later
    turn's parameter, and the events by absolute turn. A turn whose parameter was not read counts as the
    average multiplier.
-3. **Mirror**: `sim.new_state(start=False)` with those cards and multipliers, `sim.add_stage(events, items,
-   turn types, extra_draw=1 when 応援 is active, now=current turn)`.
+3. **Mirror**: the stage config is compiled (`compile_stage`: events, items and customised cards as rules) and
+   saved; `sim.new_state(start=False)` with the rule DB's cards (customised ones from the compiled config) and
+   the multipliers, `sim.add_stage(compiled events, compiled items, turn types, extra_draw=1 when 応援 is
+   active, now=current turn)`.
 4. **Each play**: the HUD read in one OCR call (`ocr_regions` pastes the regions onto a blank canvas, one
    row each, so nothing merges): turns left, this turn's type and %, 体力, 元気, our score (our framed
    column), SKIP, and the hand labels (a box with two names run together is split by known names). On a new
