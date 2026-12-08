@@ -45,11 +45,12 @@ def load_stages(data: Path, pattern: str) -> dict[str, dict]:
     return out
 
 
-def play(job: tuple) -> dict:
+def play(job: tuple, trace: bool = False) -> dict:
     key, config, seed, solver, budget, workers = job
     s, rng = build(config, seed)
     hidden = random.Random(f"hide:{seed}")
     times = []
+    preds = []   # (fraction of turns left, predicted final of the chosen action)
     k = 0
     while not s.done:
         acts = sim.legal_actions(s)
@@ -59,14 +60,63 @@ def play(job: tuple) -> dict:
             view = s.copy()
             hidden.shuffle(view.deck)
             t0 = time.perf_counter()
-            a = search.choose(view, budget, random.Random(f"{solver}:{seed}:{k}"), solver=solver, workers=workers)
+            stats = search.evaluate(view, budget, random.Random(f"{solver}:{seed}:{k}"), solver=solver,
+                                    workers=workers)
+            a = search.best(stats)
             times.append(time.perf_counter() - t0)
+            preds.append(((s.max_turns - s.turn + 1) / s.max_turns, stats[a][0]))
+            if trace:
+                print(describe(s, stats, a))
             if a not in acts and not (a in s.hand and sim.playable(s, a)):
                 raise RuntimeError(f"{solver} chose illegal {a} at {s.summary()}")
             k += 1
         sim.step(s, a, rng)
     return {"stage": key, "seed": seed, "solver": solver, "score": s.score, "decisions": len(times),
-            "think": sum(times), "think_max": max(times, default=0.0)}
+            "think": sum(times), "think_max": max(times, default=0.0), "preds": preds}
+
+
+BUCKETS = ((0.75, 1.01, "≥75%"), (0.5, 0.75, "50–75%"), (0.25, 0.5, "25–50%"), (0.0, 0.25, "<25%"))
+
+
+def calibration(results: list[dict], solvers: list[str]) -> str:
+    """Predicted final (the chosen action's mean) − actual final, as % of the actual, by turns left."""
+    lines = [f"{'calibration':12s} " + " ".join(f"{b[2]:>17s}" for b in BUCKETS) + "   (bias % / RMSE % of final)"]
+    for sv in solvers:
+        cells = []
+        for lo, hi, _ in BUCKETS:
+            errs = [(p - r["score"]) / r["score"] * 100 for r in results if r["solver"] == sv and r["score"]
+                    for f, p in r.get("preds", ()) if lo <= f < hi]
+            if errs:
+                cells.append(f"{statistics.mean(errs):+7.1f} / {math.sqrt(statistics.mean(e * e for e in errs)):5.1f}")
+            else:
+                cells.append(" " * 15)
+        fs = fit_factors(results, sv)
+        lines.append(f"{sv:12s} " + " ".join(f"{c:>17s}" for c in cells)
+                     + ("   factors " + " ".join(f"{x:.3f}" for x in fs) if fs else ""))
+    return "\n".join(lines)
+
+
+def fit_factors(results: list[dict], solver: str) -> list[float] | None:
+    """Per bucket 1 / mean(predicted / final): the factors of search.CALIBRATION."""
+    out = []
+    for lo, hi, _ in BUCKETS:
+        xs = [p / r["score"] for r in results if r["solver"] == solver and r["score"]
+              for f, p in r.get("preds", ()) if lo <= f < hi]
+        if not xs:
+            return None
+        out.append(1 / statistics.mean(xs))
+    return out
+
+
+def describe(s: sim.State, stats: dict, a: int) -> str:
+    """One decision: turn, type and multiplier, the next turns' types, resources, and the ranked plays."""
+    name = lambda x: "SKIP" if x == sim.REST else s.cards[x].name  # noqa: E731
+    nxt = " ".join(f"{sim.turn_type(s, t) or '?'}{s.mults[t - 1]:g}"
+                   for t in range(s.turn + 1, min(s.max_turns, s.turn + 3) + 1))
+    ranked = sorted(stats, key=lambda x: -stats[x][0])
+    return (f"T{s.turn} {sim.turn_type(s) or '?'}×{s.mults[s.turn - 1]:g} (next {nxt}) score {s.score} 体力 {s.stamina} "
+            f"元気 {s.genki} 集中 {s.focus} 好調 {s.good} 絶好調 {s.perfect} 好印象 {s.impression} → {name(a)}   "
+            + ", ".join(f"{name(x)} {stats[x][0]:.0f}" for x in ranked))
 
 
 def pct(xs: list[float], q: float) -> float:
@@ -107,6 +157,8 @@ def report(results: list[dict], solvers: list[str]) -> str:
         mx = max((r["think_max"] for r in rs), default=0.0)
         ratio = statistics.mean(ratios[sv]) if ratios[sv] else float("nan")
         lines.append(f"{sv:10s} {ratio:10.4f} {think:9.3f}s {mx:5.2f}s {len(rs):6d}")
+    lines.append("")
+    lines.append(calibration(results, solvers))
     return "\n".join(lines)
 
 
@@ -121,6 +173,7 @@ def main() -> None:
     ap.add_argument("--workers", type=int, default=1, help="processes per solver call (search.evaluate workers)")
     ap.add_argument("--data", type=Path, default=None)
     ap.add_argument("--out", type=Path)
+    ap.add_argument("--trace", action="store_true", help="play one game per stage and solver, printing every decision")
     ap.add_argument("--report", type=Path, nargs="+", help="print the tables of saved --out files (merged) and exit")
     a = ap.parse_args()
     if a.report:
@@ -131,6 +184,12 @@ def main() -> None:
     data = a.data or CONFIG.data
     stages = load_stages(data, a.stages)
     solvers = a.solvers.split(",")
+    if a.trace:
+        for k, c in stages.items():
+            for sv in solvers:
+                print(f"== {k} seed {a.seed0} {sv}")
+                print("final", play((k, c, a.seed0, sv, a.budget, a.workers), trace=True)["score"])
+        return
     jobs = [(k, c, a.seed0 + i, sv, a.budget, a.workers) for k, c in stages.items()
             for i in range(a.seeds) for sv in solvers]
     jobs.sort(key=lambda j: -len(j[1]["turns"]))   # long games first, for a tidy finish

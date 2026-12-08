@@ -12,6 +12,9 @@ Solvers (SOLVERS, `solver=`; DEFAULT is "race"):
   `playout` (one-step greedy on `value`, weights fitted per plan by tools/exam/tune.py); an action whose
   paired difference to the leader is significantly below zero drops out; it stops at the budget or when one
   action is left. With `workers` > 1, helper processes race their own worlds and the results are pooled.
+- "plan": race over whole turn plans (`turn_plans`), reported per first play; with `weights="センス-timed"`
+  the rollouts value resources by the multipliers of the turns that pay them out (`value_timed`). Not
+  better than "race" on the bench (docs/architecture.md, Search), kept for experiments.
 - "ucb": the first solver, kept for comparison: UCB1 over the root actions with `rollout` (greedy on
   `heuristic`, 15% random), the stored draw order taken as known.
 tools/exam/bench.py compares them on saved stages (docs/architecture.md, Search).
@@ -25,7 +28,7 @@ import random
 import threading
 import time
 
-from .sim import REST, State, apply, end_turn, legal_actions
+from .sim import REST, State, apply, end_turn, legal_actions, playable
 
 W_FOCUS = 1.0
 W_GOOD = 4.0
@@ -86,6 +89,9 @@ WEIGHTS = {
          "genki": 0.35, "stamina": 0.15, "fullpower": 1.0},
     "センス": {"imp": 1.0, "focus": 8.1874, "focus_h": 17, "good": 63.4036, "perfect": 15.3434, "motivation": 0.6,
               "mot_h": 6, "genki": 0.2187, "stamina": 0.15, "fullpower": 1.0, "good_focus": 0.42, "boost": 0.5},
+    "センス-timed": {"imp": 1.0, "focus": 8.1874, "focus_h": 18, "good": 118.8818, "perfect": 20.4579,
+                    "motivation": 0.6, "mot_h": 6, "genki": 0.3281, "stamina": 0.15, "fullpower": 1.0,
+                    "good_focus": 0.6694, "boost": 0.5, "timed": 1},
 }
 
 
@@ -100,6 +106,8 @@ def weights_for(s: State) -> dict:
 
 def value(s: State, w: dict) -> float:
     """`heuristic` with weights `w`: score so far plus a value of the resources still to pay out."""
+    if w.get("timed"):
+        return value_timed(s, w)
     left = s.max_turns - s.turn + (0 if s.turn_over else 1)
     if left <= 0 or s.done:
         return float(s.score)
@@ -121,11 +129,65 @@ def value(s: State, w: dict) -> float:
     return s.score + m * v
 
 
-def playout(s: State, rng: random.Random, w: dict, eps: float = 0.0, trace: list | None = None) -> int:
+def value_timed(s: State, w: dict) -> float:
+    """`value` that knows the schedule: a resource is worth the multipliers of the turns that will pay it
+    out (集中 the next `focus_h` turns, 好調 its remaining turns, 好印象 each turn end while it lasts), not
+    the average, so building on a weak turn type and cashing out on a strong one can show."""
+    start = s.turn - (0 if s.turn_over else 1)   # index of the first turn still to play or end
+    fut = s.mults[start:s.max_turns]
+    n = len(fut)
+    if n <= 0 or s.done:
+        return float(s.score)
+    pre = [0.0]
+    for x in fut:
+        pre.append(pre[-1] + x)
+
+    def S(k) -> float:
+        return pre[max(0, min(n, int(k)))]
+
+    imp = s.impression
+    v = 0.0
+    if imp > 0:   # 好印象 scores at each turn end, one less each turn; the current turn's end comes first
+        end_fut = s.mults[s.turn - 1:s.max_turns] if not s.turn_over else fut
+        v += w["imp"] * sum((imp - i) * end_fut[i] for i in range(min(imp, len(end_fut))))
+    g = S(s.good)
+    v += w["focus"] * s.focus * S(w["focus_h"])
+    v += w["good"] * g + w["perfect"] * S(s.perfect)
+    v += w["motivation"] * s.motivation * S(w["mot_h"])
+    v += (w["genki"] * s.genki + w["stamina"] * s.stamina + w["fullpower"] * s.fullpower) * pre[n] / n
+    if w.get("good_focus"):
+        v += w["good_focus"] * g * s.focus
+    if w.get("boost") and (b := s.pct.get("score_boost")):
+        v += w["boost"] * sum(x * S(t or n) for x, t in b) / 100 * (10 + s.focus)
+    if w.get("low"):
+        v += w["low"] * max(0, 8 - s.stamina - s.genki) * S(4)
+    return s.score + v
+
+
+def _lookahead(c: State, w: dict, seed: int) -> float:
+    """value after `c`'s turn ends (with the draw a fixed seed gives) and the best next play."""
+    if not c.turn_over or c.done:
+        return value(c, w)
+    c = c.copy()
+    r = random.Random(seed)
+    end_turn(c, r)
+    if c.done:
+        return float(c.score)
+    best = -math.inf
+    for b in legal_actions(c):
+        d = c.copy()
+        apply(d, b, r)
+        best = max(best, value(d, w))
+    return best
+
+
+def playout(s: State, rng: random.Random, w: dict, eps: float = 0.0, trace: list | None = None,
+            depth: int = 1) -> int:
     """Finish the exam from `s` (changed in place, or dropped) with the one-step greedy policy on `value`,
     ε-random; the lookahead copy of the chosen action becomes the next state. Returns the final score.
     `trace` gets the score after each turn end, so trace[i] is the score at the end of the (i+1)-th turn
-    from here (the current one first when it is not over yet)."""
+    from here (the current one first when it is not over yet). depth 2 scores each play after the turn
+    end, the next draw (the same for every candidate) and the best next play, not right after it."""
     while not s.done:
         if s.turn_over:
             end_turn(s, rng)
@@ -137,10 +199,11 @@ def playout(s: State, rng: random.Random, w: dict, eps: float = 0.0, trace: list
             apply(s, acts[0] if len(acts) == 1 else rng.choice(acts), rng)
             continue
         nxt, bv = s, -math.inf
+        seed = rng.getrandbits(32) if depth > 1 else 0
         for a in acts:
             c = s.copy()
             apply(c, a, rng)
-            v = value(c, w)
+            v = _lookahead(c, w, seed) if depth > 1 else value(c, w)
             if v > bv:
                 nxt, bv = c, v
         s = nxt
@@ -182,18 +245,65 @@ def _ucb(s: State, budget: float, rng: random.Random, max_rollouts: int | None, 
     return _with_samples({a: _stat(total[a] / count[a], count[a], hits[a], target) for a in acts}, vals)
 
 
+def _signature(c: State) -> tuple:
+    return (c.score, c.stamina, c.genki, c.impression, c.focus, c.motivation, c.good, c.perfect, c.fullpower,
+            c.enthusiasm, c.stance, c.stance_level, c.turn_over, c.plays_left, tuple(sorted(c.hand)),
+            tuple(sorted(c.removed)), tuple(sorted(c.tbuff.items())), tuple(sorted(c.pct.items())),
+            len(c.triggers), len(c.delayed), c.next_cost, len(c.repeat), tuple(c.mods))
+
+
+def turn_plans(s: State, limit: int = 48) -> list[tuple[int, ...]]:
+    """The ways to play out this turn: ordered plays ending in the turn's end (a REST, or no plays left),
+    one per distinct result in a scratch world (so the order of two independent cards counts once).
+    Plans that would end the turn early by REST are kept; past `limit`, the rest are cut to one play."""
+    plans: list[tuple[int, ...]] = []
+    seen: set = set()
+    scratch = random.Random(0)
+
+    def walk(c: State, seq: tuple[int, ...]) -> None:
+        for a in legal_actions(c):
+            if len(plans) >= limit and seq:
+                return
+            n = c.copy()
+            apply(n, a, scratch)
+            sig = _signature(n)
+            if sig in seen:
+                continue
+            seen.add(sig)
+            if n.turn_over or len(plans) >= limit:
+                plans.append(seq + (a,))
+            else:
+                walk(n, seq + (a,))
+
+    walk(s, ())
+    return plans or [(a,) for a in legal_actions(s)]
+
+
+def _follow(c: State, plan: tuple[int, ...], rng: random.Random) -> None:
+    """Play `plan` in this world; a step that is not playable here (a draw went otherwise) ends the plan."""
+    for k, a in enumerate(plan):
+        if c.turn_over or c.done:
+            return
+        if k and a != REST and not (a in c.hand and playable(c, a)):
+            return
+        apply(c, a, rng)
+
+
 def _race(s: State, budget: float, rng: random.Random, max_rollouts: int | None, target: float | None,
           eps: float = 0.15, z: float = 2.5, min_rounds: int = 2, tuned: bool = False,
-          weights: str | None = None) -> dict[int, tuple]:
+          weights: str | None = None, plans: bool = False, depth: int = 1,
+          zf: float = 0.0) -> dict[int, tuple]:
     """Racing with common random numbers: each round samples one world (a shuffle of the draw pile, whose
-    order is unknown, and a rollout seed) and plays every action still in the race in it; an action whose
-    paired difference to the leader is below zero by `z` standard errors drops out."""
+    order is unknown, and a rollout seed) and plays every candidate still in the race in it; a candidate
+    whose paired difference to the leader is below zero by `z` standard errors drops out. Candidates are
+    the legal actions, or with `plans` whole turn plans (`turn_plans`), reported per first action."""
     acts = legal_actions(s)
     w = WEIGHTS[weights] if weights else weights_for(s) if tuned else None
-    vals: dict[int, list[float]] = {a: [] for a in acts}
-    traces: dict[int, list[tuple]] = {a: [] for a in acts}
-    util: dict[int, list[float]] = {a: [] for a in acts}
-    alive = list(acts)
+    cands = turn_plans(s) if plans and s.plays_left > 1 else [(a,) for a in acts]
+    vals: dict[tuple, list[float]] = {p: [] for p in cands}
+    traces: dict[tuple, list[tuple]] = {p: [] for p in cands}
+    util: dict[tuple, list[float]] = {p: [] for p in cands}
+    alive = list(cands)
     deadline = time.perf_counter() + budget
     done_n = 0
     rounds = 0
@@ -204,51 +314,62 @@ def _race(s: State, budget: float, rng: random.Random, max_rollouts: int | None,
             if max_rollouts is None and time.perf_counter() > deadline:
                 break
         seed = rng.getrandbits(64)
-        for a in alive:
+        for p in alive:
             r = random.Random(seed)
             c = s.copy()
             r.shuffle(c.deck)
-            apply(c, a, r)
+            if len(p) == 1:
+                apply(c, p[0], r)
+            else:
+                _follow(c, p, r)
             tr: list[int] = []
-            v = playout(c, r, w, eps, tr) if w else rollout(c, r, eps)
-            vals[a].append(v)
+            v = playout(c, r, w, eps, tr, int(depth)) if w else rollout(c, r, eps)
+            vals[p].append(v)
             if tr:
-                traces[a].append(tuple(tr))
-            util[a].append(v if target is None else (v >= target) + 1e-4 * v / max(target, 1.0))
+                traces[p].append(tuple(tr))
+            util[p].append(v if target is None else (v >= target) + 1e-4 * v / max(target, 1.0))
         done_n += len(alive)
         rounds += 1
         if rounds >= 8 and rounds % 2 == 0:
-            lead = max(alive, key=lambda a: sum(util[a]))
+            lead = max(alive, key=lambda p: sum(util[p]))
             ul = util[lead]
             keep = []
-            for a in alive:
-                if a != lead:
-                    d = [x - y for x, y in zip(ul, util[a])]
+            for p in alive:
+                if p != lead:
+                    d = [x - y for x, y in zip(ul, util[p])]
                     m = sum(d) / len(d)
                     var = sum((x - m) ** 2 for x in d) / (len(d) - 1)
-                    if m > 0 and m * m * len(d) > z * z * var:
+                    zz = zf if zf and len(alive) == 2 else z   # the last runner-up can need more evidence
+                    if m > 0 and m * m * len(d) > zz * zz * var:
                         continue
-                keep.append(a)
+                keep.append(p)
             alive = keep
-    lead = max(alive, key=lambda a: (sum(util[a]) / max(1, len(util[a])), len(util[a])))
+    lead = max(alive, key=lambda p: (sum(util[p]) / max(1, len(util[p])), len(util[p])))
     lv = vals[lead]
     lm = sum(lv) / len(lv) if lv else float(s.score)
-    out = {}
-    for a in acts:
-        n = len(vals[a])
-        if a == lead or not n:
-            m = sum(vals[a]) / n if n else float(s.score)
+    per: dict[tuple, tuple] = {}
+    for p in cands:
+        n = len(vals[p])
+        if p == lead or not n:
+            m = sum(vals[p]) / n if n else float(s.score)
         else:   # anchored on the leader by the paired difference over the worlds both played
-            d = sum(x - y for x, y in zip(lv, vals[a])) / n
-            m = min(lm - d, lm - 1e-6) if a not in alive else lm - d
-            if a in alive:
-                m = min(m, lm)
-        hits = sum(v >= target for v in vals[a]) if target is not None else 0
+            m = min(lm - sum(x - y for x, y in zip(lv, vals[p])) / n, lm - 1e-6)
+        hits = sum(v >= target for v in vals[p]) if target is not None else 0
+        per[p] = (m, n, hits)
+    out = {}
+    tops: dict[int, tuple] = {}
+    for a in acts:
+        mine = [p for p in cands if p[0] == a]
+        if not mine:   # a duplicate of another plan's result: the same as its best twin is unknown, so least
+            out[a] = _stat(min(m for m, _, _ in per.values()) - 1e-6, 0, 0, target)
+            continue
+        top = tops[a] = lead if lead in mine else max(mine, key=lambda p: per[p][0])
+        m, n, hits = per[top]
         out[a] = _stat(m, n, hits, target)
     if target is not None:   # the leader ranks first: never let a P(reach) tie put another action above it
-        p = out[lead][2]
-        out = {a: (v if a == lead else v[:2] + (min(v[2], p),)) for a, v in out.items()}
-    return _with_samples(out, vals, traces)
+        p = out[lead[0]][2]
+        out = {a: (v if a == lead[0] else v[:2] + (min(v[2], p),)) for a, v in out.items()}
+    return _with_samples(out, {a: vals[p] for a, p in tops.items()}, {a: traces[p] for a, p in tops.items()})
 
 
 def _stat(mean: float, n: int, hits: int, target: float | None) -> tuple:
@@ -321,6 +442,7 @@ def spread(stats: dict[int, tuple]) -> dict[int, dict | None]:
 
 
 SOLVERS = {"ucb": _ucb, "race": functools.partial(_race, eps=0.0, tuned=True),
+           "plan": functools.partial(_race, eps=0.0, tuned=True, plans=True),
            "race-untuned": _race}
 
 
@@ -470,10 +592,35 @@ def evaluate(s: State, budget: float = 1.0, rng: random.Random | None = None, ma
     return solver_fn(solver or DEFAULT)(s, budget, rng, max_rollouts, target)
 
 
+# Predicted final (the chosen action's mean) vs the game's real final, by fraction of turns left: the
+# greedy rollouts under-predict early (race −16% with ≥75% of the turns left). Factors 1 / mean(pred/final)
+# per bucket from tools/exam/bench.py (0.5 s, 16 seeds × 14 stages), as (fraction left, factor) points
+# interpolated linearly; flat past the last. Display only: decisions never use it.
+CALIBRATION = {
+    "race": ((0.0, 1.0), (0.125, 1.004), (0.375, 1.011), (0.625, 1.074), (0.875, 1.195)),
+    "ucb": ((0.0, 1.0), (0.125, 1.032), (0.375, 1.110), (0.625, 1.341), (0.875, 1.759)),
+}
+
+
+def calibrated(s: State, mean: float, solver: str | None = None) -> float:
+    """`mean` (a predicted final from evaluate) corrected for the rollout policy's bias at this turn."""
+    pts = CALIBRATION.get((solver or DEFAULT).partition(":")[0])
+    if not pts or s.max_turns <= 0:
+        return mean
+    f = max(0.0, (s.max_turns - s.turn + 1) / s.max_turns)
+    x0, y0 = pts[0]
+    for x1, y1 in pts[1:]:
+        if f <= x1:
+            return mean * (y0 + (y1 - y0) * (f - x0) / (x1 - x0))
+        x0, y0 = x1, y1
+    return mean * y0
+
+
 def evaluate_spread(s: State, budget: float = 1.0, rng: random.Random | None = None,
                     max_rollouts: int | None = None, solver: str | None = None,
                     workers: int | None = None) -> dict[int, dict]:
-    """evaluate() with the outcome spread: action → {mean, rollouts, p10, p50, p90, sd, se} (see `spread`).
+    """evaluate() with the outcome spread: action → {mean, calibrated, rollouts, p10, p50, p90, sd, se} (see
+    `spread`; `calibrated` is the mean corrected by `calibrated`, for display).
     A forced move (one legal action) is not searched by evaluate, so here it gets its own playouts with
     the tuned policy (a share of the budget, at most 200), so a prediction exists for every position."""
     rng = rng or random.Random()
@@ -497,7 +644,8 @@ def evaluate_spread(s: State, budget: float = 1.0, rng: random.Random | None = N
     else:
         stats = evaluate(s, budget, rng, max_rollouts, None, solver, workers)
     sp = spread(stats)
-    return Stats({a: {"mean": st[0], "rollouts": st[1], **(sp[a] or {})} for a, st in stats.items()},
+    return Stats({a: {"mean": st[0], "calibrated": calibrated(s, st[0], solver), "rollouts": st[1], **(sp[a] or {})}
+                  for a, st in stats.items()},
                  traces=getattr(stats, "traces", {}))
 
 

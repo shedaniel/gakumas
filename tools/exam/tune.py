@@ -29,19 +29,20 @@ from gk.exam.stage import build  # noqa: E402
 
 STAGES: dict[str, dict] = {}
 HORIZONS = ("focus_h", "mot_h")
+FIXED = ("timed",)
 # a weight at 0 starts from this value (its sign is the direction tried first), then scales like the rest
 INIT = {"good_focus": 0.3, "boost": 0.5, "low": -2.0}
 
 
 def game(job: tuple) -> tuple[str, int]:
-    key, seed, w, eps = job
+    key, seed, w, eps, depth = job
     s, rng = build(STAGES[key], seed)
-    return key, search.playout(s, rng, w, eps)
+    return key, search.playout(s, rng, w, eps, depth)
 
 
-def scores(pool, w: dict, seeds: range, eps: float) -> dict[str, float]:
+def scores(pool, w: dict, seeds: range, eps: float, depth: int = 1) -> dict[str, float]:
     out: dict[str, list[int]] = {}
-    for k, v in pool.map(game, [(k, sd, w, eps) for k in STAGES for sd in seeds], chunksize=4):
+    for k, v in pool.map(game, [(k, sd, w, eps, depth) for k in STAGES for sd in seeds], chunksize=4):
         out.setdefault(k, []).append(v)
     return {k: statistics.mean(v) for k, v in out.items()}
 
@@ -57,20 +58,23 @@ def main() -> None:
     ap.add_argument("--rounds", type=int, default=4)
     ap.add_argument("--step", type=float, default=1.6)
     ap.add_argument("--eps", type=float, default=0.0)
+    ap.add_argument("--depth", type=int, default=1, help="search.playout lookahead depth")
     ap.add_argument("--start", default="", help="the WEIGHTS entry to start from")
+    ap.add_argument("--set", default="", help="weights to set before starting, k=v,… (e.g. timed=1)")
     ap.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) - 1))
     ap.add_argument("--data", type=Path)
     a = ap.parse_args()
     from gk.config import CONFIG
     STAGES.update(load_stages(a.data or CONFIG.data, a.stages))
     w = {**{k: 0.0 for k in INIT}, **search.WEIGHTS.get(a.start, search.WEIGHTS[""])}
+    w.update({k: float(v) for k, v in (x.split("=") for x in a.set.split(",") if x)})
     train, test = range(10000, 10000 + a.seeds), range(20000, 20000 + a.seeds)
     with mp.get_context("fork").Pool(a.jobs) as pool:
-        ref = scores(pool, w, train, a.eps)
+        ref = scores(pool, w, train, a.eps, a.depth)
         best = 1.0
         step = a.step
         for rnd in range(a.rounds):
-            for k in list(w):
+            for k in [k for k in w if k not in FIXED]:
                 if k in HORIZONS:
                     cands = (w[k] + 1, max(1, w[k] - 1))
                 elif not w[k]:
@@ -79,14 +83,14 @@ def main() -> None:
                     cands = (w[k] * step, w[k] / step, 0.0) if k in INIT else (w[k] * step, w[k] / step)
                 for cand in cands:
                     t = dict(w, **{k: round(cand, 4)})
-                    r = ratio(scores(pool, t, train, a.eps), ref)
+                    r = ratio(scores(pool, t, train, a.eps, a.depth), ref)
                     if r > best + 0.002:
                         best, w = r, t
                         print(f"round {rnd} {k} = {t[k]}: {r:.4f}", flush=True)
                         break
             step = 1 + (step - 1) / 2
         start = dict(search.WEIGHTS.get(a.start, search.WEIGHTS[""]))
-        held = ratio(scores(pool, w, test, a.eps), scores(pool, start, test, a.eps))
+        held = ratio(scores(pool, w, test, a.eps, a.depth), scores(pool, start, test, a.eps, a.depth))
     print(f"train ratio {best:.4f}, held-out seeds ratio {held:.4f}")
     print(repr(w))
 

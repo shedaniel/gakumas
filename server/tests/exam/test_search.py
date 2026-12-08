@@ -117,3 +117,27 @@ def test_pooled_traces_and_forced_move_projection():
     rows = search.evaluate_spread(s, rng=random.Random(4), max_rollouts=20, workers=1)
     (a,) = rows
     assert search.projection(rows, a, s.turn)["rollouts"] == 20
+
+
+def test_turn_plans_cover_orders_once():
+    s, _ = game_state()
+    s.plays_left = 2
+    s.hand = [0, 2, 5]
+    plans = search.turn_plans(s)
+    assert all(p[-1] == search.REST or len(p) == 2 for p in plans)
+    assert (0, 5) in plans or (5, 0) in plans
+    assert not ((0, 5) in plans and (5, 0) in plans)
+    assert (2, 0) in plans
+    a = search.choose(s.copy(), rng=random.Random(3), max_rollouts=200, solver="plan")
+    assert a in legal_actions(s)
+
+
+def test_calibrated_mean_shrinks_to_the_raw_mean_at_the_end():
+    s, _ = game_state(turns=8)
+    early = search.calibrated(s, 1000.0)
+    s.turn = s.max_turns
+    late = search.calibrated(s, 1000.0)
+    assert early > late >= 1000.0
+    assert search.calibrated(s, 1000.0, solver="race-untuned") == 1000.0
+    rows = search.evaluate_spread(s, rng=random.Random(1), max_rollouts=20, workers=1)
+    assert all(r["calibrated"] >= r["mean"] for r in rows.values())
