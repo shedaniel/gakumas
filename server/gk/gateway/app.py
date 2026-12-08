@@ -24,7 +24,7 @@ from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from gk.config import CONFIG
-from gk.exam import live
+from gk.exam import gbench, live
 from gk.exam import stage as exam
 from gk.exam.compiler import ensure_compiled
 from gk.proto import BUS_STREAM, FLAG_KEY, KIND_JPEG, MEDIA_HEADER, SNAPSHOT_STREAM, envelope, unpack_media_header
@@ -549,6 +549,55 @@ async def exam_op(request: Request):
         return JSONResponse(s.view())
 
 
+# gakumas-bench problems (gk.exam.gbench): fetched from gakumas.wiki once, on the first request for a set (or by
+# tools/exam/gbench.py fetch), then served from $GK_DATA/gbench/. Evaluation only; the road agent never reads it.
+GBENCH_LOCK = asyncio.Lock()
+
+
+async def gbench_sets(_req: Request):
+    return JSONResponse(await asyncio.to_thread(gbench.sets), headers={"Cache-Control": "no-cache"})
+
+
+async def _gbench_cached(set_name: str) -> JSONResponse | None:
+    """Fetch a set that is not cached yet (one fetch at a time); a JSON error response when that fails."""
+    if set_name not in gbench.SETS:
+        return _bad(f"unknown set {set_name!r}", 404)
+    if gbench.load(set_name) is not None:
+        return None
+    async with GBENCH_LOCK:
+        if gbench.load(set_name) is None:
+            try:
+                await asyncio.to_thread(gbench.fetch, set_name, log.info)
+            except (OSError, ValueError) as e:
+                return _bad(f"fetching {set_name} from {gbench.SERVER} failed: {e}", 502)
+    return None
+
+
+async def gbench_set(request: Request):
+    set_name = request.path_params["set"]
+    if (err := await _gbench_cached(set_name)) is not None:
+        return err
+    return JSONResponse(await asyncio.to_thread(gbench.summary, set_name), headers={"Cache-Control": "no-cache"})
+
+
+async def gbench_problem(request: Request):
+    set_name, pid = request.path_params["set"], request.path_params["id"]
+    try:
+        slot = int(request.query_params.get("slot", "0"))
+    except ValueError:
+        return _bad("slot: an integer 0–31")
+    if (err := await _gbench_cached(set_name)) is not None:
+        return err
+    conv = await asyncio.to_thread(gbench.problem, set_name, pid, slot)
+    if conv is None:
+        return _bad(f"no problem {pid} in {set_name}", 404)
+    if conv["config"] is None:
+        return JSONResponse({"error": "not convertible", "reasons": conv["reasons"]}, status_code=409)
+    c = conv["config"]
+    c.update(exam.stage_turns(c))
+    return JSONResponse(c, headers={"Cache-Control": "no-cache"})
+
+
 async def exam_live(_req: Request):
     """The real battle the agent is playing (or last played), in the emulator's shapes (gk.exam.live)."""
     env = hub.last_exam_live
@@ -596,6 +645,9 @@ app = Starlette(
         Route("/api/exam/stages", exam_stages),
         Route("/api/exam/stages/{key}", exam_stage),
         Route("/api/exam/live", exam_live),
+        Route("/api/exam/gbench", gbench_sets),
+        Route("/api/exam/gbench/{set}", gbench_set),
+        Route("/api/exam/gbench/{set}/{id}", gbench_problem),
         Route("/api/exam/sessions", exam_new, methods=["POST"]),
         Route("/api/exam/sessions/{sid}", exam_get),
         Route("/api/exam/sessions/{sid}/{op}", exam_op, methods=["POST"]),

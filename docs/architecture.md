@@ -266,6 +266,8 @@ The inspector on the right has Pアイテム (each stage item's icon, name, 残�
 | `sim.py` | `State`, `new_state`, `begin`, `add_stage`, `legal_actions`, `apply`, `end_turn`, `step`, `playable`, `stamina_cost` |
 | `search.py` | `evaluate`, `choose`, `best`; solvers `race` (default), `plan` and `ucb`; `turn_plans`; rollout policies `playout` + `value` / `value_timed` (weights `WEIGHTS` per plan) and `rollout` + `heuristic`; helper processes (see Search) |
 | `master.py` | the game's master data as a check on what the road agent reads (never a source for it): `load_road`, `schedule`, `match_stage`, `reference`, `with_reference`, `rivals`, `idol_binding` (Master data below) |
+| `gbench.py` | gakumas-bench problems: `fetch`, `load`, `convert` (a problem → a stage config by name through the rule DB), `summary` / `sets` / `problem` for the console (see gakumas-bench) |
+| `tools/exam/gbench.py` | fetch / convert / run / report on gakumas-bench (see gakumas-bench) |
 | `stage.py` | the exam emulator: stage config → `Session` (play, undo, hand override, recommend, autoplay, `view()`); see Exam emulator |
 | `tools/exam/coverage.py` | % of lines and cards the parser fully reads (before overrides) (overall and per plan), top unparsed fragments (`--plan`, `--cards`) |
 | `tools/exam/fidelity.py` | replays the road agent's play traces against the engine and prints how often it matches the game (see Fidelity against real battles) |
@@ -456,6 +458,8 @@ At 2 s (`race` vs `ucb`, paired Δ ± s.e.): stage 4 −838 ± 3344, 5 +11850 ±
 
 What made the difference, in order: tuned rollout weights (the greedy policy alone scores ×1.7 of the hand-set weights' greedy), more rollouts (1 s vs 0.25 s: +10%, 4 processes at 0.25 s: +11%), not trusting the stored deck order and pairing actions on common worlds (`race-untuned` vs `ucb`: +7–8%), no random rollout moves. Tried and dropped: truncated rollouts scored by `value` after 3 or 6 turns (−5% / ±0 at less time), other elimination thresholds (z 3.5 / 5 / none: within noise). The bench has about ±3% noise on its mean ratio at 24 seeds × 10 stages. The weights were fitted on these stages (other seeds), so the gain on another idol's deck is untested; `tune.py --stages` on that idol's saved stages refits them.
 
+**gakumas-bench** (the public problem set hiro-gakumas-hero reports on): `tools/exam/gbench.py` converts its problems onto our rules and scores the solver as a share of the best-known score. See the gakumas-bench section below.
+
 ### Fidelity against real battles
 
 `tools/exam/fidelity.py` (`GK_DATA=… server/.venv/bin/python tools/exam/fidelity.py [--trace GLOB] [--worst N] [--rows]`) replays every `data/road/traces/*.jsonl` in a fresh mirror built from its stage config (compiled with the current parser), synced to each row's HUD (体力, 元気, score), the status list at a turn's start, the hand, and the turn's type (the schedule's % for that type, else the HUD's). It applies the card that really left the hand and compares the engine with the next row: a "play" when the next row is in the same turn (score delta, 体力, 元気), a "turn" when the play ended the turn (the same after turn end and the next start, plus every status the road agent reads). It prints exact / within-5% rates, the worst mismatches with card texts, unparsed text in played cards, items and events, and notes. OCR noise is handled: a score off the longest non-decreasing run of scores, or 体力 above the maximum, is dropped; a card still in the next hand, or a play that changed nothing on screen, is a missed tap (undone); a turn-ending play is also replayed without the play, and when that fits the next turn's reads better (the tap missed and the turn ended anyway: twice so far, 覚醒 as the last card next to 眠気) it is noted and not compared.
@@ -532,7 +536,7 @@ Still guesses:
            "custom": {"card name": <card DB entry>}, "partial": ["イベント T3: <text with unknown parts>", …]}}
 ```
 
-`deck` and `turns` are required; `stamina` defaults to 30. The game uses one multiplier per turn type for a whole battle, so a stage stores three and each turn only its type (`stage.stage_turns(config)` → `{mults, turns}`, `turn_mults` → each turn's). Older files hold `turns: [{type, mult}]`; they still load: each type's multiplier is the most common value among its turns (a misread turn does not count), `?` turns are skipped, and a type with no turn is solved from the `?` turns' average (else the average of the known ones). `Session` / `build(config, seed)` need a compiled config (a `ConfigError` otherwise; `POST /api/exam/sessions` compiles one first). Each card comes from the rule DB by name (a `custom` one from `rules.custom`), then `new_state(start=False)`, `add_stage(events, items, turn types, extra_draw, now=0)`, `begin`. The emulator always starts at turn 1, even when the config was read mid-battle (`from_turn` > 1). A name not in the rule DB is a 400.
+`deck` and `turns` are required; `stamina` defaults to 30, and `max_stamina` (optional) is the 体力 maximum when the battle starts below it (default `stamina`). The game uses one multiplier per turn type for a whole battle, so a stage stores three and each turn only its type (`stage.stage_turns(config)` → `{mults, turns}`, `turn_mults` → each turn's). Older files hold `turns: [{type, mult}]`; they still load: each type's multiplier is the most common value among its turns (a misread turn does not count), `?` turns are skipped, and a type with no turn is solved from the `?` turns' average (else the average of the known ones). `Session` / `build(config, seed)` need a compiled config (a `ConfigError` otherwise; `POST /api/exam/sessions` compiles one first). Each card comes from the rule DB by name (a `custom` one from `rules.custom`), then `new_state(start=False)`, `add_stage(events, items, turn types, extra_draw, now=0)`, `begin`. The emulator always starts at turn 1, even when the config was read mid-battle (`from_turn` > 1). A name not in the rule DB is a 400.
 
 `Session` holds the state, its rng, the config, an undo stack (state copy + rng state + log length per action), a log and `preds`: move number (the undo stack's length when searched) → the solver's prediction there. A `recommend` (おすすめ, the console's 毎手おすすめ toggle, the browser autoplay) stores one against the current move, replacing an older one; `undo` drops the predictions past the move it returns to, `stage` drops all (they used the old multipliers). A play runs `end_turn` by itself once the turn is over, so a session sits at a turn with plays left or is `done`.
 
@@ -586,6 +590,67 @@ The view and the ranking are built by two module functions any battle can use (t
 `items` (`stage.stage_items` + `item_uses`): each stage P item's text and compiled rules. `name`/`icon` are the P図鑑 item in `rules/items.json` whose compiled `rules` are identical (the stage stores the effect text, not the item name), null when none matches or the rules have an `unknown` part. `uses_left` has one entry per top-level `trigger` with a `limit`, in rule order: the count left on its installed trigger in `state.triggers` (matched by value, owner `None`), 0 once it is used up or expired.
 
 `preview` (null when not playable) is `apply()` on a copy with a scratch rng: `{score_gain, stamina, genki, statuses: {name: change}}`, the immediate changes (a stance change shows its new name). `log` kinds: `turn` (turn N starts, with type and multiplier), `event` (that turn's event text; its effect shows in the previous `turn_end` diff), `play`, `rest`, `turn_end` (score from 好印象 and turn-end effects), `hand` (override), `end`. `diff` is the same changes map as a preview. `icon` is a gateway path (`/zukan/icons/card/NNNN.png`), null for generated cards such as 眠気. `unparsed` lists what the engine skips: card lines and event / item text the compiler could not read (`unknown` rules; the stage's from `rules.partial`).
+
+## gakumas-bench
+
+[gakumas-bench](https://github.com/matto49/gakumas-bench) (gakumas.wiki, by hiro-gakumas-hero's author) is a public set of exam problems with a best-known score per seed. It is the yardstick hiro-gakumas-hero quotes (56.9% on アイドルへの道, 37.1% on H.I.F). We use it for evaluation only. The road agent never reads it.
+
+**What the bench is.** The repo (AGPL-3.0-or-later; read on 2026-12-08 at `7e649cac`, nothing from it run) holds the site, the referee and the client, not the problems. The problems, seeds and runs live on its server:
+
+| Endpoint (public, no token) | Holds |
+|---|---|
+| `GET https://gakumas.wiki/api/sets` | the sets: `idolroad` (アイドルへの道, 163 problems), `hif` (H.I.F, 505), `nia` (N.I.A, 39), `hajime` (初, 48), plus community sets |
+| `GET /api/sets/<set>/problems` | each problem's `archive.loadout` (`gkms.exam_loadout.v1` / `gkms.hif_loadout.v1`): master ids of the deck (`p_card-…+<upgrades>/<customisation>`), P items, drinks, support cards, stamina, the Vo/Da/Vi multipliers in ‰, and for the road the gimmick, rival and battle config ids; `meta.turns`, `meta.stage`, `scene.plan` |
+| `GET /api/runs?set=<set>`, `GET /api/runs/<run>` | every run with its episodes: problem `id`, `seed_index` (0–31), `score`, and the `route` (hand positions). The best-known run (`algo: external:best-known`, `privileged`) also gives each slot's turn types (`types`: 1 Vo, 2 Da, 3 Vi) |
+
+Each problem is scored on 32 fixed seeds whose deck orders are private. The metric (the site's 相对上限, `server/leaderboard.go` `ratioStats`) is the geometric mean over (problem, slot) of score ÷ best-known. The best-known score is the highest of many GNRPA searches that see the deck order. hiro's published numbers are its `baseline-livechain-b1` run (1 s a step) on slot 0 only: recomputed from the public episodes, アイドルへの道 0.5686 over 161 games, H.I.F 0.3713 over 239, N.I.A 0.373, 初 0.734.
+
+**Conversion** (`server/gk/exam/gbench.py` `convert(problem, slot, data)`). Cards and P items go master id → master name (the master extract, docs/setup.md, Exam master data) → our rule DB name, so the engine plays our compiled rules, never the bench's or the master's. A master name matches a DB name equal after NFKC (OCR wrote ！ as !, へ as ヘ, a space before +), or else the closest DB name with the same + mark, at ratio ≥ 0.8. The match must be mutual, and the DB name must have no exact master twin of its own (`Pairing`): 41 of the 903 master card names need the fuzzy match (願いの力+ → 願いのカ+, 一発勝負 → 発勝負). The card type must agree. The stage events (the gimmick id names the road schedule and stage) and the tower's own P items (`pitem_tower_001-…`) exist only as master text for stages we never played. They are compiled with our parser, as `with_reference` does for offline studies (Master data above). This is the offline-study use of master data, never a source for the road agent. The slot's turn types come from the best-known run. The multipliers are the ‰ ÷ 1000, `stamina` is the starting 体力 and `max_stamina` the maximum (`stage.build` now passes it to `new_state`), and `rivals` / `target` come from master data. Our deck shuffle is our own (seed = slot), so a game shares the slot's turn types but not its draws.
+
+A problem is `ok` when nothing is lost, `approx` when something the game applies is left out or not simulated (each one is listed in `reasons`), and `no` when a deck card is not in our rule DB or the problem has no multipliers (`fatal`). What is left out: customised cards (`/p_card_custom-…`), which are played uncustomised because the DB has no customisation text, and taking the master's would break the check-only rule. Also P drinks, support cards, memory abilities, customised P item effects, lesson-start effects, research cards, produce-exam gimmicks and a lesson score cap. A P item, stage event or stage item whose rules are partial is listed too, and so is a card with `unknown` or `replay` rules. On 2026-12-08:
+
+| Set | ok | approx | no | Why `no` |
+|---|---|---|---|---|
+| アイドルへの道 | 11 | 131 | 21 | 心・技・体 / 心・技・体+ are not in our P図鑑 DB (篠澤広 3-012, 紫雲清夏 3-002 decks) |
+| H.I.F | 0 | 437 | 68 | 心・技・体(+), 奇跡を起こした一番星, 夢を追い続ける一番星, 飛躍. Every H.I.F problem has support cards, nearly all have drinks (498) and lesson-start effects (478) |
+| N.I.A | 0 | 28 | 11 | 気分転換, 心・技・体(+) |
+| 初 | 0 | 12 | 36 | 33 lesson problems have no score multipliers, plus 一歩 and 心・技・体 |
+
+On the road, 142 of 163 problems have a customised card, 129 a stage P item and 102 a stage event our parser reads only in part. Those are the tower's late-stage wordings: 「低下状態がN個以上の場合」, 「スキルカード（SSR）をN回使用するごとに」 / 「除外にあるスキルカード（SR）」 rarity filters, 「手札を1枚まで選択し、山札の一番下に複製」, 「レッスン中に消費した体力のN%分」, 「直接効果で体力が減少した時」, 「…になった回数がN回以下の場合」, 「累計全力値がN以下の場合」, 「すべての低下状態回復」, and 「緊張」 / 「体力回復無効」 in the stage-26 / 23 debuff items. So H.I.F, N.I.A and 初 are not comparable today. アイドルへの道 is, with the caveats per problem.
+
+**Tool** (`tools/exam/gbench.py`, docs/setup.md §7). `fetch` caches each set as `$GK_DATA/gbench/<set>.json`: `{set, title, server, fetched, problems: [{id, name, family, core, scene, meta, loadout}], best_known: {run, rules, step_seconds, finished, episodes: {id: {slot: [score, types]}}}, hiro: {…the same…}}`. The routes are dropped. `convert` prints the counts and the reasons (`--list`: every `no`). `run` plays each convertible problem per slot and solver with `bench.play` (the solver sees a reshuffled copy of the pile, `--budget` s a decision, one process per game, `--jobs` games at once). It appends each game to `$GK_DATA/gbench/runs/<set>-<solver>-<budget>.jsonl` as `{set, id, slot, solver, budget, score, decisions, think, think_max, wall, status, at}` (or `error`), and a rerun skips the games already there. `report` prints, per solver, the ratio over all games and on the games hiro also played, next to hiro's, broken down by plan, conversion status, stage band, mechanic and `gaps` (custom / rules / both / none), with the worst problems. It also writes `$GK_DATA/gbench/results.json` for the console. Hand-written per-problem miss notes are `server/gk/exam/gbench_notes.json` (`"<set>/<id>": text`, in git).
+
+**Console routes** (gateway; evaluation only). A set that is not cached is fetched once, on the first request that needs it: 4 requests to gakumas.wiki, at most one fetch at a time, User-Agent `gk-exam-bench/1`, nothing about this box. `tools/exam/gbench.py fetch` refreshes it.
+
+| Route | Returns |
+|---|---|
+| `GET /api/exam/gbench` | `[SetRow]` for `idolroad`, `hif`, `nia`, `hajime`. Never fetches |
+| `GET /api/exam/gbench/{set}` | `SetRow` plus `problems: [ProblemRow]`. Unknown set: 404. Fetch failure: 502 `{error}` |
+| `GET /api/exam/gbench/{set}/{id}?slot=0` | the converted stage config for that slot's turn types, in the same shape as `GET /api/exam/stages/{key}` (`{mults, turns: [type]}`), plus a `gbench` object. `POST /api/exam/sessions {config}` starts an emulator session from it. Unknown id: 404. Bad slot: 400. Not convertible: 409 `{error: "not convertible", reasons: [str]}` |
+
+```
+SetRow = {set: "idolroad", title: "アイドルへの道", cached: bool,
+          // the rest only when cached:
+          fetched: unix s, problems: int, convertible: {ok, approx, no},
+          best_known_run: str, hiro_run: str | null,
+          hiro: {games, ratio, step_seconds} | null,                // hiro's run vs best-known over all its games
+          solvers: {"race": {games, budget, ratio,                  // ours vs best-known over all our games
+                             shared_games, ratio_shared, hiro_shared}}}  // on the (problem, slot)s hiro also played
+ProblemRow = {id: "AS-…", name: "yz-20261020-amao-3-000-tower-8", stage: "tower.8" | "hif.main1" | …,
+              idol: "有村麻央" | null, idol_card: "i_card-amao-3-000", plan: "センス" | "ロジック" | "アノマリー",
+              mechanic: "parameter_buff" | "lesson_buff" | "aggressive" | "stance" | "full_power" | "review" | …,
+              turns: int, deck_size: int, core: bool | null,
+              convertible: "ok" | "approx" | "no", reasons: [str],  // why approx / no, human-readable, English
+              deck: [our card name] | null, items: [our P item name, or "<master name> (stage)"] | null,
+              best_known: {mean, slot0, slots},                     // over its 32 slots
+              hiro: {slot0, ratio} | null,
+              results: {"race": {budget, scores: {"<slot>": score}, ratio, mean, think}, "ucb": {…}},  // {} before a run
+              miss: [str],                                          // "conversion: …", "engine: …", "solver: …" tags
+              note: str | null}                                     // hand-written analysis (gbench_notes.json)
+config.gbench = {set, id, name, slot, item_names, status, reasons, best_known: score of this slot | null}
+```
+
+The converted config also has `idol`, `stage` (tower layer or null), `stamina`, `max_stamina`, `events` (turn → master text), `items` (each a list of text lines), `deck`, `custom: {}`, `extra_draw: 0`, and for the road `rivals` / `target`. Ratios are 0–1 floats (null when nothing was played). Scores are game points.
 
 ## Exam live feed
 

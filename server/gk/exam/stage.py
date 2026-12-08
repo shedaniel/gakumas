@@ -228,7 +228,8 @@ def build(config: dict, seed: int | None = None) -> tuple[State, random.Random]:
     deck, lib = _cards(config)
     mults, types = _turns(config)
     rng = random.Random(seed)
-    s = new_state(deck, mults, int(config.get("stamina") or 30), rng, lib=lib, start=False)
+    s = new_state(deck, mults, int(config.get("stamina") or 30), rng, lib=lib, start=False,
+                  max_stamina=int(config.get("max_stamina") or 0) or None)
     try:
         events, items, _ = stage_rules(config)
     except RuleError as e:
