@@ -174,9 +174,15 @@ def report(results: list[dict], solvers: list[str]) -> str:
     return "\n".join(lines)
 
 
+def split_solvers(text: str) -> list[str]:
+    """--solvers: names split on ";" when there is one (a name's overrides use commas), else on ","."""
+    return [x for x in text.split(";" if ";" in text else ",") if x]
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--solvers", default="ucb," + search.DEFAULT)
+    ap.add_argument("--solvers", default="ucb," + search.DEFAULT,
+                    help='comma separated; with overrides that use commas, separate with ";" instead')
     ap.add_argument("--budget", type=float, default=0.5)
     ap.add_argument("--seeds", type=int, default=16)
     ap.add_argument("--seed0", type=int, default=0)
@@ -190,12 +196,12 @@ def main() -> None:
     a = ap.parse_args()
     if a.report:
         res = [r for p in a.report for r in json.loads(p.read_text())["results"]]
-        print(report(res, list(dict.fromkeys(a.solvers.split(",") + [r["solver"] for r in res]))))
+        print(report(res, list(dict.fromkeys(split_solvers(a.solvers) + [r["solver"] for r in res]))))
         return
     from gk.config import CONFIG
     data = a.data or CONFIG.data
     stages = load_stages(data, a.stages)
-    solvers = a.solvers.split(",")
+    solvers = split_solvers(a.solvers)
     if a.trace:
         for k, c in stages.items():
             for sv in solvers:
