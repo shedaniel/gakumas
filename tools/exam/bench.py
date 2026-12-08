@@ -108,6 +108,18 @@ def fit_factors(results: list[dict], solver: str) -> list[float] | None:
     return out
 
 
+def play_retry(job: tuple) -> dict:
+    """play(), again up to twice when a data file was read mid-write (other processes rewrite the rule DB)."""
+    for k in range(3):
+        try:
+            return play(job)
+        except (ValueError, OSError):
+            if k == 2:
+                raise
+            time.sleep(1.0)
+    raise AssertionError
+
+
 def describe(s: sim.State, stats: dict, a: int) -> str:
     """One decision: turn, type and multiplier, the next turns' types, resources, and the ranked plays."""
     name = lambda x: "SKIP" if x == sim.REST else s.cards[x].name  # noqa: E731
@@ -196,7 +208,7 @@ def main() -> None:
     t0 = time.time()
     results = []
     with ProcessPoolExecutor(a.jobs, mp_context=mp.get_context("fork")) as pool:
-        for i, r in enumerate(pool.map(play, jobs), 1):
+        for i, r in enumerate(pool.map(play_retry, jobs), 1):
             results.append(r)
             if i % max(1, len(jobs) // 10) == 0:
                 print(f"{i}/{len(jobs)} games, {time.time() - t0:.0f}s", file=sys.stderr, flush=True)
