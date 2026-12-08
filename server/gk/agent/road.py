@@ -755,6 +755,8 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         fresh = False
         if hud["score"] is not None and hud["score"] >= m.s.score * 0.9:  # a score never drops; a short read does
             m.s.score = hud["score"]
+        if not hud["turns_left"]:  # the re-read after a turn change can miss the dial too
+            hud["turns_left"] = turn_seen
         m.s.turn = total - hud["turns_left"] + 1
         hand = hud["hand"]
         inst = m.sync_hand([n for n, _ in hand])
@@ -963,7 +965,7 @@ async def road_clear(r: Run) -> str:
         r.road_rank = None
         try:
             result = await play_battle(r, budget)
-        except Failed as e:  # a misread battle: start over on whatever is on screen
+        except (Failed, Exception) as e:  # a misread battle: start over on whatever is on screen
             errors = getattr(r, "road_errors", 0) + 1
             r.road_errors = errors
             await r.step(f"stage {stage}: {e}; resuming ({errors})", "warn")
