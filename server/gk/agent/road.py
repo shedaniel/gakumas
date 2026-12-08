@@ -881,12 +881,23 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
             break
         if not hud["turns_left"] or hud["turns_left"] > turn_seen:  # a missed (or misread) dial: keep the last
             hud["turns_left"] = turn_seen
-        if hud["turns_left"] < turn_seen:
+        added = 0  # ターン追加: the turn ended, a new hand is up, but the dial did not drop
+        if (hud["turns_left"] == turn_seen and not fresh and m.s.turn_over
+                and sorted(n for n, _ in hud["hand"]) != sorted(m.s.cards[i].name for i in m.s.hand)):
+            added = 1
+            total += 1
+            await r.step(f"a turn was added (now {total})")
+        if hud["turns_left"] < turn_seen or added:
             st = await read_statuses(r)
             fresh_status = True
             if check:
-                misplay = await follow_landed(r, m, check, hud, st, turn_seen - hud["turns_left"])
-            for _ in range(turn_seen - hud["turns_left"]):
+                misplay = await follow_landed(r, m, check, hud, st, max(added, turn_seen - hud["turns_left"]))
+            if added and m.s.max_turns < total:  # the engine did not see it coming: add the turn to it too
+                m.s.max_turns = total
+                m.s.mults = m.s.mults + [m.s.mults[-1]] * (total - len(m.s.mults))
+                if m.s.turn_types:
+                    m.s.turn_types = m.s.turn_types + [m.s.turn_types[-1]] * (total - len(m.s.turn_types))
+            for _ in range(max(added, turn_seen - hud["turns_left"])):
                 m.end_turn()
             turn_seen = hud["turns_left"]
             played = False

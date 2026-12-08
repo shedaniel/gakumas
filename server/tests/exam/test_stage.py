@@ -356,3 +356,11 @@ def test_every_uses_in_a_turn_resets_each_turn():
     s.hand = [2]
     apply(s, 2, rng)                 # 2nd use this turn
     assert s.debuff_immune == 2
+
+
+def test_stage_20_item_ocr():
+    from gk.exam.compiler import compile_text
+    assert compile_text("ビジュアルターンなら、ターン開始時、固定元気+2場合、")[2] == "ok"
+    r, txt, st = compile_text("アクティブスキルカード使用時、直前にメンタルスキルカードを使用した状態のターン追加+1(試験・ステージ内9回)")
+    assert st == "ok" and txt == "whenever card use [active], if last card mental (max 9): turns +1"
+    assert compile_text("不調19ターンボーカル")[1] == "buff bad for 19 turns"
