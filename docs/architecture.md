@@ -47,6 +47,7 @@ Restarting `gk-gamehost` adopts a running game. Restarting `gk-display` kills it
   - `scene.py` reads a scene: OCR-tolerant text matching, the screen name, what the home screen shows.
   - `perception.py` and `actions.py` are the two services.
   - `ocrserver.py` is `gk-ocr`, the recogniser over HTTP for the Mac helper (see Remote reads below).
+- [server/gk/exam/](../server/gk/exam) is the exam/stage battle engine: card text → effects, a simulator and a search policy. See Exam engine below.
 - [app.py](../server/gk/gateway/app.py) is the hub, websockets, HTTP API and the built web UI from `web/dist`.
 - `web/` is the React console. Its own rules are in [web/AGENTS.md](../web/AGENTS.md).
 
@@ -229,6 +230,68 @@ Input with `"source":"action"` is shown differently:
 - **One Audit log row per burst.** Consecutive action input folds into one `input` row that moves to the top and counts by kind, with the last position, e.g. `tap ×124 · wheel ×31 · 0.500, 0.558`. Action `move`s are not counted. A human input, a gap over 5 s or the end of the run starts a new row.
 
 The **P図鑑** view browses the last scrape from `GET /api/zukan`. Tabs pick the kind (スキルカード, Pアイテム, Pドリンク) and show counts; the card count is base cards only. The toolbar has a search over name and effects (NFKC and case folded), then compact segmented filters, each with an All option: plan (フリー/センス/ロジック/アノマリー), rarity (N, R, SR, SSR, L for `legend`; each option has a thin rarity-coloured underline), and for cards only card type (A/M/T) and cost kind (体力 = `stamina`, 直接 = `stamina_direct`, 他 = any `resource`). A sort menu orders the grid by 図鑑順 (id), rarity (highest first), cost (lowest first, unread last) or name (Japanese collation). For cards a **強化** toggle shows the upgraded versions instead of the base ones. The plan filter uses `card.plan` when present, else a known plan type inside the OCR'd string, so `」フリー` counts as フリー and `アノマリ` as アノマリー. The grid is Finder-style icons with names and a thin rarity-coloured edge under each icon (rarity colours are the `--rarity-*` tokens in `web/src/index.css`; SSR is a two-stop gradient); arrow keys move the selection. A status bar under it shows the item count, the scrape time and a Reload button. The detail panel on the right shows the game's own panel image, the name, the effects as a list, then a key/value list: rarity, and for cards card type (アクティブ/メンタル/トラブル), plan, cost (`体力 4`, `体力(直接) 3`, `やる気 2`; OCR junk before the resource word is dropped), parameter (`12 ×2` when it repeats), 元気, tags, 強化, カスタマイズ, unlock PLv (`card.unlock_plv`, else `unlock`) and ID. Items and drinks show rarity, type, unlock and ID. Rows whose field is missing are left out, so an older catalogue without `card`/`rarity` still loads and shows what it has (the zod schema in `web/src/lib/proto.ts` makes every new field optional and maps unknown enum values to null). Cards also get a link to their base or 強化 twin (same name with or without the trailing `+`). The detail panel is resizable and collapsible like Live's panels (`gk.layout.zukan.main`). Below 1024 px it stacks under the grid (`gk.layout.zukan.main.narrow`). The kind, 強化, filters and sort are kept in `gk.zukan.*` (`kind`, `upgraded`, `type`, `rarity`, `cardType`, `cost`, `sort`). Before the first scrape the view shows an empty "No scrape yet" state. Image URLs carry `?v=<updated>` so a rescrape is not served from cache.
+
+## Exam engine
+
+`server/gk/exam/` turns the P図鑑 skill cards into data a program can play, and simulates the turn-based exam / stage battle (produce exams, アイドルへの道 stages) so a policy can search over card plays. It is plain Python (stdlib only), reads `data/zukan/zukan.json` (`GK_ZUKAN`, else `GK_DATA/zukan/zukan.json`), and never touches the game.
+
+| File | Holds |
+|---|---|
+| `effects.py` | OCR clean-up, the effect model (frozen dataclasses), the line parser, `Card`, `load_cards()` → `{name: Card}` |
+| `sim.py` | `State`, `new_state`, `legal_actions`, `apply`, `end_turn`, `step`, `playable`, `stamina_cost` |
+| `search.py` | `heuristic`, `greedy`, `rollout`, `evaluate`, `choose` |
+| `tools/exam/coverage.py` | % of lines and cards fully parsed (overall and per plan), top unparsed fragments (`--plan`, `--cards`) |
+| `tools/exam/play.py` | plays simulated exams with random / greedy / mc policies and prints mean scores (`--verbose` prints each mc decision) |
+| `server/tests/exam/` | pytest: parser cases, one test per rule below, the whole catalogue parses and simulates |
+
+### Card text → effects
+
+`normalise` fixes OCR noise before parsing: full-width brackets and ％, spaces removed, すベ→すべ, 削减→削減, 变更→変更, 絕→絶, 全カ/体カ→全力/体力, パラメー夕/パラメタ/パータ…→パラメータ, 夕-ン/夕一/ター→ターン, スルカード/スキカード/スカド…→スキルカード, ァクティブ/Aアクティブ→アクティブ, Mメンタル→メンタル, 引<→引く, 熟意→熱意, and drops stray icon glyphs (国, 回, 口, ®, @, emoji) that OCR reads off the inline icons. A line with no Japanese is noise (`-`, `C`).
+
+`_join_fragments` re-joins one sentence that OCR split across lines: a line ending in が/、/の/に/時 is joined to the next, or to a later line starting with "N枚以上の場合" (OCR sometimes reorders the two halves).
+
+Each line is read left to right as a sequence of items, so merged lines (`体力消費6レッスン開始時手札に入る`) split themselves. Prefixes take the rest of the line as their body: `<cond>の場合、` (then `使用可` makes it a usage condition), `次のターン、`, `Nターン後(のターン終了時)、`, `最終ターンのターン終了時、`, `以降(N回まで|のNターンの間)、[<cond>の場合、]<event>、[<cond>の場合、]`, `成長：<event>、自身の<mods>`, `再演：…自身を再使用(N回まで・ターン内N回まで)`, `移動時効果：…`. Anything no rule reads stays `Unknown(text)`.
+
+Effect types: `Score` (value, times, 集中/好調/熱意 multipliers, % of 累積全力値, per cards used), `ScorePct` (XのN%分パラメータ上昇; also 消費した元気 and 累積全力値), `Gain` (元気 with やる気 multiplier or 固定, 好印象, 集中, やる気, 好調/絶好調 turns, 全力値, 熱意, 体力), `Consume`, `SetRes` (元気を0/半分にする), `MulRes` (好印象N倍), `Convert` (好調のN%分集中増加, 消費した元気のN%分元気増加), `Heal`, `LoseStamina`, `Buff` (half_cost, double_cost, cost_cut, boost_X = X強化 %, gain_X = X増加量増加 %, add_X = 増加量追加 flat, score_boost, debuff_immune, no_genki, stance_lock, pride, …), `Draw`, `ExtraPlay`, `ExtraTurn`, `Stance` (strength/preserve/fullpower/leisure, level), `Zone` (upgrade_hand, replace_hand, hold_pick, hold_self, gen_sleepy, …), `CardMod` (scope × field × delta), `RepeatNext`, `NextCost`, `If`, `Delayed`, `Trigger`, `Growth`, `Replay`, `Unknown`. `Card` lifts the card-level lines out: `conds` (使用可), `res_costs` (XX消費N), `start_in_hand`, `once` (レッスン中1回 tag or line), `unique`. Its 体力 cost and red/direct flag come from the icon (`card.cost`), not the `体力消費N` line. `Card.tags` are the effect families it gains (genki, impression, strength, …) for "好印象効果のスキルカード" style filters. The exam-only wording 試験・ステージ開始時手札に入る / 試験・ステージ中1回 parses like the レッスン wording.
+
+Coverage on the 2026-12-08 catalogue (912 cards, 2,585 lines): 98.4% of lines, 97.6% of cards fully parsed; センス 99.3%, ロジック 97.7%, アノマリー 95.3%, フリー 100%. What is left is mostly text the scrape cut or scrambled (`アクティブスキルカードのパラ`, `成長：直接効果で強気になった`), not grammar.
+
+### Simulator
+
+`new_state(deck, turns, stamina, rng, lib=)`: `turns` is each turn's parameter multiplier (a stage turn showing 1899% → 18.99), so `len(turns)` turns. Card instances are ids into `state.cards`; per-instance changes live in `state.mods` (param, times, cost, genki) and 強化 swaps the instance to the `+` card from `lib`. Actions are a hand card's instance id or `REST` (−1). `apply` plays or rests and sets `turn_over` once no plays are left; `end_turn` runs the turn end and the next turn's start; `step` does both. The rng is passed in, never stored, so `State.copy()` is cheap (about 35 µs per step all in).
+
+Rules modelled:
+
+- Turn start: 保留 cards back to hand, due `Delayed` effects, `turn_start` triggers, then draw 3 (turn 1 draws at least every レッスン/試験開始時手札に入る card, which sit on top of the deck). Hand max 5; a draw over that goes to the discard. An empty deck reshuffles the discard.
+- One card per turn; `スキルカード使用数追加` adds plays. REST heals 2 and ends the turn.
+- A card is playable when its 使用可 conditions hold, its resource costs are there, and its 体力 cost ≤ 体力 + 元気 (direct/red cost: ≤ 体力). Cost order: base + mods (or `NextCost`), 全力 → 0, 消費体力減少 → ceil(½), 消費体力増加 → ×2, minus 消費体力削減. Normal cost takes 元気 first, then 体力; direct cost only 体力.
+- Played cards go to the discard, or to the removed pile when once (レッスン中1回).
+- Hit = ceil((base + 集中×mult×(1+集中強化) + 熱意×mult) × (1 + (0.5 + 0.1×好調turns if 絶好調) × 好調mult) × (1+パラメータ上昇量増加) × 指針 × turn multiplier).
+- 元気 gain = (amount + やる気×mult, unless 固定) × (1+元気増加量増加) + 追加, rounded up; 元気増加無効 blocks it. Other gains use their own 増加量 buffs the same way.
+- Turn end: due end-of-turn `Delayed`, `turn_end` triggers, 好印象 scores ceil(stacks × (1+好印象強化) × (1+パラメータ上昇量増加) × turn multiplier) then −1, the hand is discarded, 好調/絶好調 and turn buffs tick down, 熱意 resets, 全力 ends. The exam ends after the last turn.
+- Triggers (`以降…`) fire on turn_start, turn_end, use/used (any, active, mental, effect family, self), every N uses, direct gains of a resource (≥N), stance entered/changed, 全力 ended, card removed, REST, 体力 paid for a cost, card moved to hand/保留. `N回まで` and `のNターンの間` limit them. 成長 is a trigger registered at exam start that changes its own card.
+- 指針 (アノマリー): 強気 / 温存 at levels 1-2, 全力 at 10 全力値, のんびり; see assumptions.
+
+Not modelled yet (counted in `state.skipped`): 再演 (`Replay`), `Unknown` lines, Zone ops gen_named / play_held / play_random_hand, 低下状態回復, 好印象追加発動, triggers on "N回増加時" and "Nターンごとに", 応援/トラブル events, P items and P drinks, and stance effects on 体力 cost.
+
+### Search
+
+`choose(state, budget=1.0)` runs UCB1 over the legal root actions; each rollout copies the state, plays the action, then finishes the exam with `greedy` (one-step lookahead on `heuristic`, 15% random) under fresh random draws, and the action with the best mean final score wins. `heuristic` is score plus a rough payout of what is banked (好印象 triangle over the turns left, 集中, 好調/絶好調 turns, やる気, 元気, 体力, 全力値), weights `W_*` in `search.py`. About 900 rollouts per second from turn 1 of a 12-turn exam. In `tools/exam/play.py` with 0.1 s a decision on random 14-card decks, mean scores were センス random 1,284 / greedy 3,045 / mc 6,337 and ロジック 1,390 / 3,428 / 4,916.
+
+### Assumptions to check against the live game
+
+1. 好調 is ×1.5; 絶好調 adds +10% per remaining 好調 turn; 好調効果をN倍適用 scales the 0.5 (+絶好調) bonus. One rounding (ceil) per hit, after the turn multiplier.
+2. %-of-resource score (元気の120%分…) goes through the same 集中/好調/指針 modifiers as パラメータ+N.
+3. 好印象's turn-end score uses 好印象強化, パラメータ上昇量増加 and the turn multiplier, but not 集中, 好調 or 指針. It scores before the −1.
+4. 消費体力減少 halves (rounding up), 消費体力増加 doubles, then 消費体力削減 subtracts; 全力 makes cost 0. 消費体力削減 lasts the whole exam and stacks.
+5. やる気 adds to every non-固定 元気 gain; 増加量増加 % and 追加 apply to the gained amount, rounded up.
+6. Turn-count statuses (好調, 絶好調, 消費体力減少/増加, % buffs with turns) do not tick at the end of the turn they were gained.
+7. 熱意 lasts until turn end (unless 熱意延長).
+8. 指針 score multipliers: 強気 ×2 / ×2.5, 温存 ×0.5 / ×0.25, 全力 ×3, のんびり ×0.5. The same 指針 again steps up to level 2. Leaving 温存 gives 熱意 +5 (level 1) or +8 and one play (level 2). 全力 starts as soon as 全力値 reaches 10 (−10), gives one extra play and ends at turn end.
+9. 保留 cards return to hand at the next turn start. "選択し、保留に移動" picks the card with the most raw parameter value (the real choice is the player's).
+10. 眠気 is an unplayable trouble card; 低下状態無効 blocks one.
+11. A turn from ターン追加 keeps the last turn's multiplier.
+12. "以降のNターンの間、ターン開始時…" starts on the next turn; "レッスンCLEARのN%以下" is always true in an exam.
 
 ## Streaming
 

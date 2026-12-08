@@ -1,0 +1,263 @@
+import random
+
+
+from gk.exam.effects import parse_card
+from gk.exam.sim import REST, apply, end_turn, legal_actions, new_state, playable, stamina_cost, step
+from gk.exam.search import choose
+
+
+def mk(name, lines, cost=0, kind="stamina", card_type="active", tags=(), plan="センス"):
+    return parse_card({
+        "name": name, "effects": list(lines), "tags": list(tags), "type": plan, "upgraded": name.endswith("+"),
+        "card": {"card_type": card_type, "cost": {"kind": kind, "value": cost}, "rarity": "R"},
+    })
+
+
+FILLER = mk("filler", ["パラメータ+1"], cost=1)
+
+
+def state(hand, turns=(1.0,) * 6, stamina=30, filler=10, **kw):
+    """A state on turn 1 whose hand is exactly `hand` (cards) and whose deck is filler."""
+    rng = random.Random(0)
+    s = new_state(list(hand) + [FILLER] * filler, list(turns), stamina, rng, start=False, **kw)
+    s.deck = [i for i in range(len(hand), len(hand) + filler)]
+    s.hand = list(range(len(hand)))
+    return s, rng
+
+
+def play(s, i, rng):
+    assert i in legal_actions(s) or playable(s, i)
+    apply(s, i, rng)
+
+
+# ── score ──
+
+def test_score_plain_and_focus():
+    s, rng = state([mk("a", ["パラメータ+10"])])
+    s.focus = 5
+    play(s, 0, rng)
+    assert s.score == 15
+
+
+def test_score_good_perfect_and_turn_multiplier():
+    s, rng = state([mk("a", ["パラメータ+10"])], turns=(18.99,) * 3)
+    s.good = 3
+    play(s, 0, rng)
+    assert s.score == 285   # ceil(10 × 1.5 × 18.99) = ceil(284.85)
+    s2, rng = state([mk("a", ["パラメータ+10"])])
+    s2.good, s2.perfect = 3, 1
+    play(s2, 0, rng)
+    assert s2.score == 18   # 10 × (1.5 + 0.3)
+
+
+def test_score_focus_multiplier_and_times():
+    s, rng = state([mk("a", ["パラメータ+4 (2回)", "パラメータ+6 集中効果を1.5倍適用）"])])
+    s.focus = 4
+    play(s, 0, rng)
+    assert s.score == 2 * (4 + 4) + (6 + 6)
+
+
+def test_score_pct_of_genki_and_reset():
+    s, rng = state([mk("a", ["元気の400％分パラメータ上昇させ、 元気を0にする"], cost=1, kind="stamina_direct")])
+    s.genki = 7
+    play(s, 0, rng)
+    assert s.score == 28 and s.genki == 0 and s.stamina == 29
+
+
+# ── costs ──
+
+def test_cost_takes_genki_first():
+    s, rng = state([mk("a", ["パラメータ+1"], cost=5)])
+    s.genki = 3
+    play(s, 0, rng)
+    assert (s.genki, s.stamina) == (0, 28)
+
+
+def test_direct_cost_ignores_genki_and_blocks_play():
+    c = mk("a", ["体力消費6", "パラメータ+1"], cost=6, kind="stamina_direct")
+    s, rng = state([c], stamina=5)
+    s.genki = 50
+    assert not playable(s, 0)
+    s.stamina = 6
+    play(s, 0, rng)
+    assert (s.genki, s.stamina) == (50, 0)
+
+
+def test_cost_exceeding_stamina_plus_genki_is_illegal():
+    s, rng = state([mk("a", ["パラメータ+1"], cost=8)], stamina=5)
+    s.genki = 2
+    assert 0 not in legal_actions(s)
+    assert legal_actions(s) == [REST]
+
+
+def test_half_double_and_flat_cost():
+    s, rng = state([mk("a", ["パラメータ+1"], cost=5)])
+    s.tbuff["half_cost"] = 2
+    assert stamina_cost(s, 0) == 3
+    s.cost_cut = 1
+    assert stamina_cost(s, 0) == 2
+    s.tbuff = {"double_cost": 1}
+    s.cost_cut = 0
+    assert stamina_cost(s, 0) == 10
+
+
+def test_resource_cost_and_condition():
+    c = mk("a", ["やる気消費3", "好印象+5"], cost=3, kind="resource")
+    s, rng = state([c])
+    assert c.res_costs == (("motivation", 3),)
+    assert not playable(s, 0)
+    s.motivation = 3
+    play(s, 0, rng)
+    assert (s.motivation, s.impression) == (0, 5)
+    c2 = mk("b", ["好調状態の場合、使用可", "パラメータ+2"])
+    s, rng = state([c2])
+    assert not playable(s, 0)
+    s.good = 1
+    assert playable(s, 0)
+
+
+# ── resources ──
+
+def test_motivation_adds_to_genki():
+    s, rng = state([mk("a", ["元気+4", "元気+3（ やる気効果を2倍適用）"])])
+    s.motivation = 3
+    play(s, 0, rng)
+    assert s.genki == (4 + 3) + (3 + 6)
+
+
+def test_impression_scores_at_turn_end_then_decays():
+    s, rng = state([mk("a", ["好印象+5"])], turns=(2.0,) * 4)
+    play(s, 0, rng)
+    assert s.turn_over
+    end_turn(s, rng)
+    assert s.score == 10 and s.impression == 4
+    step(s, REST, rng)
+    assert s.score == 18 and s.impression == 3
+
+
+def test_impression_boost():
+    s, rng = state([mk("a", ["好印象+4", "好印象強化+50%"])])
+    play(s, 0, rng)
+    end_turn(s, rng)
+    assert s.score == 6
+
+
+def test_buff_turns_tick_from_the_next_turn():
+    s, rng = state([mk("a", ["好調2ターン", "消費体力減少2ターン"])])
+    play(s, 0, rng)
+    end_turn(s, rng)
+    assert s.good == 2 and s.tbuff["half_cost"] == 2
+    step(s, REST, rng)
+    assert s.good == 1 and s.tbuff["half_cost"] == 1
+    step(s, REST, rng)
+    assert s.good == 0 and "half_cost" not in s.tbuff
+
+
+# ── turn flow ──
+
+def test_one_play_per_turn_and_extra_play():
+    s, rng = state([mk("a", ["パラメータ+1"]), mk("b", ["スキルカード使用数追加+1"], card_type="mental")])
+    play(s, 1, rng)
+    assert not s.turn_over and s.plays_left == 1
+    play(s, 0, rng)
+    assert s.turn_over
+
+
+def test_rest_heals_two_and_ends_turn():
+    s, rng = state([mk("a", ["パラメータ+1"])], stamina=30)
+    s.stamina = 20
+    apply(s, REST, rng)
+    assert s.stamina == 22 and s.turn_over
+
+
+def test_draw_discard_and_hand_limit():
+    s, rng = state([mk("a", ["スキルカードを3枚引く"]), FILLER, FILLER, FILLER], filler=6)
+    play(s, 0, rng)
+    assert len(s.hand) == 5 and len(s.discard) == 2   # the played card + one overflow draw
+    end_turn(s, rng)
+    assert len(s.hand) == 3 and s.turn == 2
+
+
+def test_reshuffle_when_deck_runs_out():
+    s, rng = state([FILLER], filler=2)
+    step(s, REST, rng)   # hand (1) discarded; draw 3 from a deck of 2 → reshuffles the discard
+    assert len(s.hand) == 3 and not s.deck
+
+
+def test_once_cards_are_removed():
+    s, rng = state([mk("a", ["パラメータ+1"], tags=["レッスン中1回"]), mk("b", ["パラメータ+1"])])
+    assert s.cards[0].once and not s.cards[1].once
+    play(s, 0, rng)
+    assert 0 in s.removed
+
+
+def test_start_in_hand_cards_are_drawn_first():
+    innate = mk("x", ["体力消費2レッスン開始時手札に入る", "パラメータ+1"], cost=2, kind="stamina_direct")
+    for seed in range(5):
+        s = new_state([innate] + [FILLER] * 10, [1.0] * 6, 30, random.Random(seed))
+        assert 0 in s.hand and len(s.hand) == 3
+
+
+def test_exam_ends_after_last_turn():
+    s, rng = state([FILLER], turns=(1.0, 1.0))
+    step(s, REST, rng)
+    step(s, REST, rng)
+    assert s.done and legal_actions(s) == []
+
+
+# ── delayed and persistent ──
+
+def test_next_turn_and_n_turns_later():
+    s, rng = state([mk("a", ["次のターン、 元気+5", "2ターン後、パラメータ+7"])])
+    play(s, 0, rng)
+    assert s.genki == 0
+    end_turn(s, rng)
+    assert s.genki == 5 and s.score == 0
+    step(s, REST, rng)
+    assert s.score == 7
+
+
+def test_persistent_turn_end_trigger():
+    s, rng = state([mk("a", ["以降、ターン終了時、 好印象+2"])], turns=(1.0,) * 4)
+    play(s, 0, rng)
+    end_turn(s, rng)            # +2 then scores 2 and decays to 1
+    assert s.score == 2 and s.impression == 1
+    step(s, REST, rng)          # +2 → 3, scores 3, → 2
+    assert s.score == 5 and s.impression == 2
+
+
+def test_conditional_effect():
+    s, rng = state([mk("a", ["集中が3以上の場合、パラメータ+10", "パラメータ+1"])])
+    play(s, 0, rng)
+    assert s.score == 1
+    s, rng = state([mk("a", ["集中が3以上の場合、パラメータ+10", "パラメータ+1"])])
+    s.focus = 3
+    play(s, 0, rng)
+    assert s.score == 13 + 4
+
+
+def test_upgrade_hand_uses_plus_version():
+    base, plus = mk("c", ["パラメータ+5"]), mk("c+", ["パラメータ+9"])
+    s, rng = state([mk("a", ["手札をすべてレッスン中強化"], card_type="mental"), base], lib={"c": base, "c+": plus})
+    s.plays_left = 2
+    play(s, 0, rng)
+    play(s, 1, rng)
+    assert s.score == 9
+
+
+# ── search ──
+
+def test_search_prefers_the_obvious_card():
+    big, small = mk("big", ["パラメータ+30"], cost=2), mk("small", ["パラメータ+2"], cost=2)
+    s, rng = state([small, big], turns=(1.0,))
+    assert choose(s, budget=0.2, rng=random.Random(1)) == 1
+
+
+def test_search_respects_budget():
+    import time
+    cards = [mk(f"c{i}", [f"パラメータ+{i + 2}", "好調2ターン"], cost=3) for i in range(5)]
+    s, rng = state(cards, turns=(5.0,) * 10, filler=10)
+    t = time.perf_counter()
+    a = choose(s, budget=0.3, rng=random.Random(0))
+    assert time.perf_counter() - t < 0.6
+    assert a in legal_actions(s)

@@ -1,0 +1,77 @@
+import random
+
+import pytest
+
+from gk.exam.effects import (
+    Cond, Delayed, Draw, ExtraPlay, Gain, If, MulRes, Score, ScorePct, Stance, Trigger, Unknown, Zone,
+    load_cards, load_entries, normalise, parse_line, zukan_path,
+)
+
+
+def test_normalise_ocr_noise():
+    assert normalise("手札をすベてレッスン中強化") == "手札をすべてレッスン中強化"
+    assert normalise("消費体力削减 2") == "消費体力削減2"
+    assert normalise("好印象強化+50%(3夕-)") == "好印象強化+50%(3ターン)"
+    assert normalise("国 スキルカード使用数追加+1") == "スキルカード使用数追加+1"
+
+
+@pytest.mark.parametrize("line,want", [
+    ("元気+5", [Gain("genki", 5)]),
+    ("パラメータ+4 (2回)", [Score(4, times=2)]),
+    ("パラメータ+6 集中効果を1.5倍適用）", [Score(6, focus_mult=1.5)]),
+    ("好調3ターン", [Gain("good", 3)]),
+    ("好印象の120%分パラメータ上昇", [ScorePct("impression", 120)]),
+    ("スキルカードを2枚引く", [Draw(2)]),
+    ("スキルカード使用数追加+1", [ExtraPlay(1)]),
+    ("強気2段階目に変更", [Stance("strength", 2)]),
+    ("好印象2倍", [MulRes("impression", 2)]),
+    ("眠気を山札のランダムな位置に 生成", [Zone("gen_sleepy", where="random")]),
+    ("集中がN以上の場合、パラメータ+3".replace("N", "4"),
+     [If(Cond("res", "focus", ">=", 4), (Score(3),))]),
+    ("次のターン、 元気+3", [Delayed(1, (Gain("genki", 3),))]),
+])
+def test_parse_lines(line, want):
+    assert parse_line(line) == want
+
+
+def test_merged_line_splits():
+    got = parse_line("体力消費6レッスン開始時手札に入る")
+    assert [type(e).__name__ for e in got] == ["StaminaCostLine", "StartInHand"]
+
+
+def test_trigger():
+    (t,) = parse_line("以降、ターン終了時、 好印象+2")
+    assert isinstance(t, Trigger) and t.event == "turn_end" and t.then == (Gain("impression", 2),)
+    (t,) = parse_line("以降のNターンの間、ターン開始時、パラメータ+5".replace("N", "3"))
+    assert t.turns == 3 and t.event == "turn_start"
+
+
+def test_unknown_is_kept():
+    assert parse_line("ふしぎな効果+3") == [Unknown("ふしぎな効果+3")]
+
+
+ZUKAN = zukan_path()
+
+
+@pytest.mark.skipif(not ZUKAN.exists(), reason="no P図鑑 catalogue (data/zukan/zukan.json; set GK_DATA)")
+def test_parse_whole_catalogue():
+    entries = load_entries()
+    cards = load_cards()
+    assert len(entries) >= 900 and len(cards) >= 900
+    for plan in ("センス", "ロジック"):
+        sel = [c for c in cards.values() if c.plan == plan]
+        assert sum(c.parsed for c in sel) / len(sel) >= 0.95, plan
+
+
+@pytest.mark.skipif(not ZUKAN.exists(), reason="no P図鑑 catalogue")
+def test_every_card_simulates():
+    from gk.exam.sim import legal_actions, new_state, step
+    lib = load_cards()
+    rng = random.Random(0)
+    cards = list(lib.values())
+    for k in range(0, len(cards), 12):
+        deck = cards[k:k + 12]
+        s = new_state(deck, [3.0] * 8, 40, rng, lib=lib)
+        while not s.done:
+            step(s, rng.choice(legal_actions(s)), rng)
+        assert s.score >= 0
