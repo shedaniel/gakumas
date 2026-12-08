@@ -688,6 +688,7 @@ class Mirror:
         sim.end_turn(s, self.rng)
         s.deck += s.hand
         s.hand = []
+        s.whim = {}  # 気まぐれ's costs were drawn for the engine's hand; the real ones are not read (normal costs)
 
 
 def which_landed(pre: sim.State, meant: int, hud: dict, st: dict[str, dict] | None, steps: int) -> int:
