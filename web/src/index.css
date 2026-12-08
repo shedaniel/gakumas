@@ -47,6 +47,7 @@
   --primary-soft: #e8f0fc;
   --success: #1b7a43;
   --success-soft: #e6f4ea;
+  --warning: #a15c00;
   --destructive-soft: #fdecea;
   --stage: #17171a;
 
@@ -92,6 +93,7 @@
   --primary-soft: #1b2b45;
   --success: #5fd08a;
   --success-soft: #1d3326;
+  --warning: #f0b35a;
   --destructive-soft: #3a2321;
   --stage: #0e0e10;
 
@@ -143,6 +145,7 @@
   --color-primary-soft: var(--primary-soft);
   --color-success: var(--success);
   --color-success-soft: var(--success-soft);
+  --color-warning: var(--warning);
   --color-destructive-soft: var(--destructive-soft);
   --color-stage: var(--stage);
   --color-rarity-n: var(--rarity-n);

@@ -19,7 +19,7 @@ export type Gateway = {
   scene: Scene | null;
   procedures: Procedure[];
   run: ActionRun | null;
-  runAction: (id: string) => void;
+  runAction: (id: string, args: Record<string, string>) => void;
   cancelAction: () => void;
   log: LogRow[];
   clockOffset: number; // server time minus local time, seconds
@@ -50,7 +50,7 @@ function actionDetail(a: ActionRow) {
 }
 
 type OutTopic = "input" | "control" | "action";
-type OutPayload = InputEvent | ControlAction | { run: string } | { cancel: true };
+type OutPayload = InputEvent | ControlAction | { run: string; args: Record<string, string> } | { cancel: true };
 
 export function useGateway(): Gateway {
   const [connected, setConnected] = useState(false);
@@ -186,7 +186,10 @@ export function useGateway(): Gateway {
   }, []);
 
   const sendInput = useCallback((ev: InputEvent) => send("input", ev), [send]);
-  const runAction = useCallback((id: string) => send("action", { run: id }), [send]);
+  const runAction = useCallback(
+    (id: string, args: Record<string, string>) => send("action", { run: id, args }),
+    [send],
+  );
   const cancelAction = useCallback(() => send("action", { cancel: true }), [send]);
   const sendControl = useCallback(
     (c: ControlAction) => {

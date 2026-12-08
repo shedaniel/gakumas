@@ -11,7 +11,7 @@ React + Vite + TypeScript, shadcn/ui on Radix, Tailwind v4. Built files are serv
 
 ## Look
 
-Finder-like: quiet grey sidebar, white content, thin rules, one blue accent, dense key/value lists. All colours are shadcn tokens in `src/index.css` (Finder palette, light and dark); extra tokens there are `stripe`, `primary-soft`, `success(-soft)`, `destructive-soft`, `stage`. Use tokens, never raw hex in components. Dark mode follows the system via the `.dark` class set in `src/main.tsx`.
+Finder-like: quiet grey sidebar, white content, thin rules, one blue accent, dense key/value lists. All colours are shadcn tokens in `src/index.css` (Finder palette, light and dark); extra tokens there are `stripe`, `primary-soft`, `success(-soft)`, `warning`, `destructive-soft`, `stage`. Use tokens, never raw hex in components. Dark mode follows the system via the `.dark` class set in `src/main.tsx`.
 
 ## Layout
 

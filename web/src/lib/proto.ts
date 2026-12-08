@@ -172,9 +172,26 @@ const scene = z.object({ ts: num, size: z.tuple([num, num]), ms: num, elements: 
 /** What perception recognised on one settled frame. */
 export type Scene = z.infer<typeof scene>;
 
-const procedure = z.object({ id: z.string(), label: z.string(), hint: z.string().nullish() });
+const procParam = z.object({
+  name: z.string(),
+  label: z.string(),
+  default: z.coerce.string(),
+  choices: z.array(z.coerce.string()).default([]),
+});
+/** A setting chosen when a procedure starts; no `choices` means free text. */
+export type ProcParam = z.infer<typeof procParam>;
+
+const procedure = z.object({
+  id: z.string(),
+  label: z.string(),
+  hint: z.string().nullish(),
+  params: z.array(procParam).default([]),
+});
 /** A procedure gk-actions can run; `hint` is its status as the home screen last showed it. */
 export type Procedure = z.infer<typeof procedure>;
+
+/** Unknown step kinds read as "info", so a new kind on the server never breaks parsing. */
+const stepKind = z.enum(["info", "tap", "done", "warn", "error"]).catch("info");
 
 const actionRun = z.object({
   id: num,
@@ -182,8 +199,9 @@ const actionRun = z.object({
   label: z.string(),
   state: z.enum(["running", "done", "failed", "cancelled"]),
   started: num,
-  steps: z.array(z.object({ ts: num, text: z.string(), kind: z.enum(["info", "tap", "done", "error"]) })),
+  steps: z.array(z.object({ ts: num, text: z.string(), kind: stepKind })),
   point: z.tuple([num, num]).optional(),
+  args: z.record(z.string(), z.coerce.string()).default({}),
 });
 /** Progress of one procedure run: its steps so far and, while running, where it is about to tap. */
 export type ActionRun = z.infer<typeof actionRun>;
