@@ -1434,11 +1434,14 @@ async def select_stage(r: Run, n: int) -> View:
     from gk.agent.actions import Failed
 
     v = await r.scene()
+    tries = 0
     for _ in range(12):
         nodes = map_stages(v)
         if n in nodes:
             x, y = nodes[n].centre
-            await r.tap(nodes[n], f"stage {n} on the map", (x, y + 0.02))
+            # the node's star row below its number (the number itself can sit under a P ranking badge)
+            await r.tap(nodes[n], f"stage {n} on the map", (x, y + (0.02, 0.05, 0.08)[tries % 3]))
+            tries += 1
             await asyncio.sleep(1.2)
             v = await r.scene()
             if selected_stage(v) == n:
