@@ -11,7 +11,9 @@ loading, 所持スキルカード, the schedule, the first statuses), plays (a �
 same turn), turn changes (to the next turn's first line; split by whether the status list was read), and the
 result (the last play to 「ranking:」). The gk.road 「timing …」 lines (gk/agent/timing.py, from 2026-12-10)
 add the exclusive time per kind (ocr, scene, sleep, think, tap, still, other) and the inclusive phases
-(settle, landed, statuses, choice) of every play. docs/architecture.md, Battle timing.
+(settle, landed, statuses, choice) of every play. Its 「ahead: …」 and 「statuses T…」 lines (from 2026-12-10) count the
+searches ahead used and dropped, the turn-change guesses that held, and the status lists that changed the mirror.
+docs/architecture.md, Battle timing.
 """
 from __future__ import annotations
 
@@ -59,6 +61,9 @@ class Battle:
         self.timings: list[tuple[str, dict]] = []
         self.end: float | None = None
         self.memform: list[float] = []  # each memory commit's time
+        self.ahead = ""  # 「searched ahead: N used, M dropped」 (road.py, from 2026-12-10)
+        self.dry: dict[str, int] = defaultdict(int)  # turn changes without the list: the guess held / missed
+        self.lists: dict[str, int] = defaultdict(int)  # status lists: as the mirror / changed it
 
     def phases(self) -> dict[str, float]:
         m, out = self.marks, {}
@@ -101,6 +106,10 @@ def battles(rows) -> list[Battle]:
             m = TIMING.match(text)
             if m and cur:
                 cur.timings.append((m.group(1), timing_fields(m.group(3))))
+            elif cur and (m := re.match(r"ahead: T\d+ turn change without the list: the guess (\w+)", text)):
+                cur.dry[m.group(1)] += 1
+            elif cur and re.match(r"statuses T\d+: ", text):
+                cur.lists["as the mirror" if text.endswith("as the mirror") else "changed it"] += 1
             continue
         s = STEP.match(text)
         if not s or not s.group(2).startswith("road"):
@@ -138,6 +147,8 @@ def battles(rows) -> list[Battle]:
             cur.status_turns.add(int(m.group(1)))
         elif m := PLAY.match(msg):
             cur.plays.append((t, int(m.group(1)), msg))
+        elif msg.startswith("searched ahead:"):
+            cur.ahead = msg.split(": ", 1)[1]
         elif msg.startswith("ranking:"):
             cur.end = t
             start = t  # the next try's navigation starts here
@@ -169,6 +180,12 @@ def report(bs: list[Battle], per_play: bool) -> None:
         print(f"  play             {fmt(same)}")
         print(f"  turn, statuses   {fmt(read)}")
         print(f"  turn, no read    {fmt(skip)}")
+        if b.ahead:
+            print(f"  searched ahead   {b.ahead}")
+        if b.dry:
+            print("  turn, no read: guess " + ", ".join(f"{k} {v}" for k, v in sorted(b.dry.items())))
+        if b.lists:
+            print("  status lists     " + ", ".join(f"{k} {v}" for k, v in sorted(b.lists.items())))
         if b.timings:
             tot: dict[str, float] = defaultdict(float)
             plays = [f for what, f in b.timings if what.startswith("T")]
