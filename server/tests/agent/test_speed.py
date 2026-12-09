@@ -161,3 +161,30 @@ def test_clock_counts_exclusive_time():
     assert float(f["total"]) >= 0.06
     r = SimpleNamespace()
     assert clock(r) is clock(r)
+
+
+def test_settle_task_lets_a_stop_through():
+    async def main():
+        side = asyncio.create_task(asyncio.to_thread(time.sleep, 0.3))
+        outer = asyncio.create_task(road.settle_task(side, wait=True))
+        await asyncio.sleep(0.05)
+        outer.cancel()
+        try:
+            await outer
+        except asyncio.CancelledError:
+            return True
+        return False
+    assert asyncio.run(main())
+
+
+def test_settle_task_swallows_the_side_task_error():
+    async def boom():
+        raise RuntimeError("x")
+
+    async def main():
+        t = asyncio.create_task(boom())
+        await road.settle_task(t, wait=True)
+        t2 = asyncio.create_task(asyncio.sleep(5))
+        await road.settle_task(t2)
+        return t2.cancelled()
+    assert asyncio.run(main())

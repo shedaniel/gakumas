@@ -20,7 +20,6 @@ its preview, the second plays it).
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import logging
 import random
@@ -1078,8 +1077,9 @@ async def settle_task(task: asyncio.Task | None, wait: bool = False) -> None:
         return
     if not wait:
         task.cancel()
-    with contextlib.suppress(BaseException):  # its result is not wanted
-        await task
+    await asyncio.wait([task])  # unlike `await task`, a cancel of the caller (Stop) still propagates
+    if not task.cancelled():
+        task.exception()  # retrieved: its result is not wanted
 
 
 async def decide_choice(r: Run, m: "Mirror", a: int, stats: dict, budget: float, goal: float | None,
