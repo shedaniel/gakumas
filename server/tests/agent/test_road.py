@@ -366,3 +366,18 @@ def test_best_name_base_card_spelt_with_kanji_one():
     assert road.best_name("スタンドプレー", names)[0] == "スタンドプレ一"
     assert road.best_name("スタンドプレー+", names)[0] == "スタンドプレー+"
     assert road.best_name("虹色ドリーマー", names)[0] == "虹色ドリーマ一"
+
+
+def test_known_idols_lists_unlocked_scouted_idols_then_other_road_data(tmp_path):
+    import json
+    road_dir = tmp_path / "road"
+    for sub in ("scout", "stages", "traces", "memories"):
+        (road_dir / sub).mkdir(parents=True)
+    (road_dir / "scout" / "list.json").write_text(json.dumps({"idols": {
+        "藤田ことね": {"locked": False}, "雨夜燕": {"locked": True}, "氷渡香名江": {"locked": False}}}))
+    (road_dir / "stages" / "永渡香名江-24.json").write_text("{}")
+    (road_dir / "stages" / "篠澤広-x.json").write_text("{}")
+    (road_dir / "traces" / "有村麻央-10-1796778364.jsonl").write_text("")
+    (road_dir / "memories" / "葛城リーリヤ.json").write_text("{}")
+    assert road.known_idols(tmp_path) == ["藤田ことね", "氷渡香名江", "篠澤広", "葛城リーリヤ", "有村麻央"]
+    assert road.known_idols(tmp_path / "none") == []
