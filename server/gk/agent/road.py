@@ -165,6 +165,39 @@ def split_labels(text: str, names: list[str]) -> list[tuple[str, int]]:
 CATALOGUE: list[str] = []  # every card name, for a hand card the deck read missed
 
 
+def card_bands(frame: np.ndarray, y0: int = 824, y1: int = 852) -> list[float]:
+    """The hand's card centres from the label strips: columns of the label row that are mostly light with some
+    dark (the label's text and the strip's frame), in runs at least 60 px wide. Overlapping cards (a crowded
+    hand) run into one band, and a selected card sits higher, out of the row."""
+    g = cv2.cvtColor(frame[y0:y1], cv2.COLOR_BGR2GRAY)
+    cols = np.where((g < 120).any(0) & ((g > 200).mean(0) > 0.45))[0]
+    out, start, prev = [], None, None
+    for c in cols:
+        if start is None:
+            start = prev = c
+        elif c - prev > 14:
+            out.append((start, prev))
+            start = c
+        prev = c
+    if start is not None:
+        out.append((start, prev))
+    return [float(a + b) / 2 for a, b in out if 60 <= b - a <= 170]  # wider: overlapping cards run together
+
+
+def snap_hand(hand: list[tuple[str, float]], bands: list[float]) -> list[tuple[str, float]]:
+    """Each card at its label strip: in order when the counts match (labels' boxes can run into neighbours or
+    blank space), else to the nearest strip within 80 px."""
+    if not bands:
+        return hand
+    if len(bands) == len(hand):
+        return [(n, b) for (n, _), b in zip(hand, bands)]
+    out = []
+    for n, x in hand:
+        b = min(bands, key=lambda b: abs(b - x))
+        out.append((n, b if abs(b - x) <= 80 else x))
+    return out
+
+
 def read_hand(els: list[dict], names: list[str]) -> list[tuple[str, float]]:
     """The hand from the label row's OCR: (name, x centre) left to right. A box with two names is split
     in proportion to their lengths. A label matching no deck card is looked up in the whole catalogue."""
@@ -273,7 +306,7 @@ async def read_hud(r: Run, names: list[str]) -> dict:
         "hp": number(got["hp"]),
         "genki": number(got["genki"]),
         "score": number(got["score"]) if our_column(f) else None,
-        "hand": read_hand(got["hand"], names),
+        "hand": snap_hand(read_hand(got["hand"], names), card_bands(f)),
         "select": any("SELECT" in norm(e["text"]).upper() for e in got["hand"]),  # a card left selected
         "skip": any("SKIP" in norm(e["text"]).upper() for e in got["skip"]),
         "rivals": [number(got[f"rival{i}"]) for i in range(len(rivals))],  # their scores now, 1st place first

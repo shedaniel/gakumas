@@ -349,3 +349,10 @@ def test_items_limit_moves_back():
 def test_picker_slot():
     from gk.agent.road import picker_slot
     assert [picker_slot(x) for x in ("メイン決定", "イン決定", "サブ1決定", "サブ2決定", "サブ3決定")] == [0, 0, 1, 2, 3]
+
+
+def test_snap_hand_puts_cards_on_their_label_strips():
+    assert road.snap_hand([("a", 211), ("b", 469)], [188.5, 351.5]) == [("a", 188.5), ("b", 351.5)]
+    assert road.snap_hand([("b", 270)], [350.5]) == [("b", 350.5)]
+    assert road.snap_hand([("a", 60), ("b", 155)], []) == [("a", 60), ("b", 155)]
+    assert road.snap_hand([("a", 60), ("b", 455)], [440.0]) == [("a", 60), ("b", 440.0)]
