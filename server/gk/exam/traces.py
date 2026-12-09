@@ -9,6 +9,7 @@ traces), and newer ones a `<same name>.config.json` stage config snapshot. Trace
     config_for(path, stages)    # (config, info): the snapshot, else the stage file, else a guess for an -x- trace
     run(rows, config)           # the whole battle free-running in the engine (tools/exam/replay.py's rules)
     replay(rows, config)        # run() as the console's step list (GET /api/road/traces/{name}/replay)
+    resume_state(rows, config)  # the road agent's mirror after the last row, for a battle resumed in this trace
 
 The trace-reading helpers tools/exam/fidelity.py uses (Mirror, played, answers, clean, STATUS) live here too, so
 the console, fidelity.py and replay.py read a trace the same way. Nothing here writes.
@@ -214,9 +215,15 @@ def traces_dir() -> Path:
     return CONFIG.data / "road" / "traces"
 
 
-def read_rows(p: Path) -> list[dict]:
-    """The rows of a trace; a line that does not parse (the one being written) is left out."""
-    out = []
+MARKS = ("resume", "final")  # the `kind`s of the rows that are not plays
+
+
+def read_file(p: Path) -> tuple[list[dict], list[dict]]:
+    """(play rows, marks) of a trace. A mark is a non-play row (`kind` resume or final, written since
+    2026-12-10) with `at` added: the number of play rows before it. A line that does not parse (the one being
+    written) is left out."""
+    out: list[dict] = []
+    marks: list[dict] = []
     for line in p.read_text().splitlines():
         if not line.strip():
             continue
@@ -224,24 +231,49 @@ def read_rows(p: Path) -> list[dict]:
             r = json.loads(line)
         except ValueError:
             continue
-        if isinstance(r, dict) and isinstance(r.get("hud"), dict) and isinstance(r.get("turn"), int):
+        if not isinstance(r, dict):
+            continue
+        if r.get("kind") in MARKS:
+            marks.append({**r, "at": len(out)})
+        elif isinstance(r.get("hud"), dict) and isinstance(r.get("turn"), int):
             out.append(r)
-    return out
+    return out, marks
+
+
+def read_rows(p: Path) -> list[dict]:
+    """The play rows of a trace (read_file without the marks)."""
+    return read_file(p)[0]
+
+
+def after(rows: list[dict], marks: list[dict], i: int) -> dict | None:
+    """The record written right after play row `i`: a mark at i + 1, else row i + 1, else None."""
+    return next((k for k in marks if k["at"] == i + 1), None) or (rows[i + 1] if i + 1 < len(rows) else None)
+
+
+def landed(rows: list[dict], marks: list[dict], i: int) -> bool | None:
+    """Whether row i's tap played the card meant, as the next read confirmed: the next record's `prev_landed`.
+    None when not recorded (a trace before 2026-12-10, the last play before a cut or the battle's end)."""
+    nxt = after(rows, marks, i)
+    return None if nxt is None else nxt.get("prev_landed")
+
+
+def final_mark(marks: list[dict]) -> dict | None:
+    return next((k for k in reversed(marks) if k.get("kind") == "final"), None)
 
 
 def snapshot_path(p: Path) -> Path:
     return p.with_name(p.name[: -len(".jsonl")] + ".config.json")
 
 
-def resumes(rows: list[dict]) -> list[int]:
-    """Row indexes where the battle went on after a cut (game exit, a restart): a gap of RESUME_GAP s or more
-    since the last row, or the turn going back."""
-    out = []
+def resumes(rows: list[dict], marks: list[dict] = ()) -> list[int]:
+    """Row indexes where the battle went on after a cut (game exit, a restart): a resume mark before the row,
+    or, for traces without marks, a gap of RESUME_GAP s or more since the last row, or the turn going back."""
+    out = {k["at"] for k in marks if k.get("kind") == "resume" and 0 < k["at"] < len(rows)}
     for i in range(1, len(rows)):
         a, b = rows[i - 1], rows[i]
         if (b.get("t") or 0) - (a.get("t") or 0) >= RESUME_GAP or b["turn"] < a["turn"]:
-            out.append(i)
-    return out
+            out.add(i)
+    return sorted(out)
 
 
 def total_turns(rows: list[dict]) -> int | None:
@@ -251,7 +283,7 @@ def total_turns(rows: list[dict]) -> int | None:
     return None
 
 
-def summarize(p: Path, rows: list[dict]) -> dict:
+def summarize(p: Path, rows: list[dict], marks: list[dict] = ()) -> dict:
     m = NAME.match(p.name)
     last = rows[-1] if rows else {}
     first = rows[0] if rows else {}
@@ -268,9 +300,17 @@ def summarize(p: Path, rows: list[dict]) -> dict:
         "first_turn": first.get("turn"), "last_turn": last.get("turn"), "total_turns": total_turns(rows),
         "turns": len({r["turn"] for r in rows}), "last_hud": hud, "last_mirror": mirror,
         "config": snapshot_path(p).is_file(), "memset": (memset or {}).get("key"), "complete": complete,
-        "resumes": len(resumes(rows)), "misplays": sum(1 for r in rows if r.get("misplay")),
+        "resumes": len(resumes(rows, marks)), "misplays": sum(1 for r in rows if r.get("misplay")),
         "choices": sum(1 for r in rows if r.get("choices")),
+        "missed": sum(1 for i in range(len(rows)) if landed(rows, marks, i) is False),
+        "partial_hands": sum(1 for r in rows if r.get("hand_partial")),
+        "final": _final_out(final_mark(marks)),
     }
+
+
+def _final_out(k: dict | None) -> dict | None:
+    """A final mark as the API gives it: {result, score, rank, rivals, mirror, t}, or None without one."""
+    return None if k is None else {f: k.get(f) for f in ("result", "score", "rank", "rivals", "mirror", "t")}
 
 
 _summaries: dict[Path, tuple[tuple, dict]] = {}
@@ -287,7 +327,7 @@ def listing(d: Path) -> list[dict]:
         hit = _summaries.get(p)
         if hit is None or hit[0] != sig:
             try:
-                hit = (sig, summarize(p, read_rows(p)))
+                hit = (sig, summarize(p, *read_file(p)))
             except (OSError, ValueError):
                 continue
             _summaries[p] = hit
@@ -421,7 +461,7 @@ def _status_pairs(s: sim.State, st: dict) -> dict:
 
 
 def run(rows: list[dict], config: dict, skips: dict[tuple[int, str], str] | None = None, sync_status: bool = False,
-        think: float = 0.0, on_play=None, upto: int | None = None) -> list[dict]:
+        think: float = 0.0, on_play=None, upto: int | None = None, follow: bool = False) -> list[dict]:
     """Replay a whole road battle in the engine, free-running: the engine keeps its own 体力 / 元気 / score /
     statuses from the start and takes only each row's hand (the draws are luck), the card that really left the
     hand (`played`) and the popup answers (`answers`). A trace that starts mid-battle (a resume filed as its own
@@ -432,7 +472,9 @@ def run(rows: list[dict], config: dict, skips: dict[tuple[int, str], str] | None
     hand), {at: "end"} for the turn ends after the last row, {at: "final"}. `skips` {(turn, card): other}
     marks a play that did not land ("") or played another card; `sync_status` re-syncs 集中 / 好調 / 絶好調 at
     each turn start. `on_play(i, s, act, event)` is called before each play is applied (act None when none);
-    `upto` stops before row `upto` is played and returns with the state in the last event's `state`."""
+    `upto` stops before row `upto` is played and returns with the state in the last event's `state` (`upto` =
+    len(rows): after the last row's play, before any turn end). `follow` syncs the engine to each row's HUD
+    (体力, 元気, score) and status list before its play, as the road agent's mirror did live (resume_state)."""
     skips = skips or {}
     first = rows[0]["turn"]
     if first > 1:
@@ -466,6 +508,8 @@ def run(rows: list[dict], config: dict, skips: dict[tuple[int, str], str] | None
                     if pairs.get(n) is not None:
                         setattr(s, attr, pairs[n][1])
         m.observe_turn(row)
+        if follow:
+            m.sync(row, statuses=True)
         hand = m.sync_hand(row["hand"])
         s.turn_over = s.done = False
         s.plays_left = max(1, s.plays_left)
@@ -507,6 +551,9 @@ def run(rows: list[dict], config: dict, skips: dict[tuple[int, str], str] | None
         out.append(ev)
         if nxt is not None and nxt["turn"] == row["turn"]:
             s.turn_over = False
+    if upto is not None and upto >= len(rows):
+        out.append(dict(at="stop", row=len(rows), state=s, rng=m.rng))
+        return out
     if (rows[-1].get("turns_left") or 99) <= 1:   # the trace reached the last turn: finish it
         while not s.done and s.turn <= len(s.mults):
             before = s.score
@@ -526,8 +573,9 @@ def _ranking(s: sim.State, hand: list[int], ranked: list) -> list[dict]:
         if not isinstance(item, (list, tuple)) or len(item) < 2:
             continue
         name, mean = item[0], item[1]
+        q = {"p10": item[2] if len(item) > 2 else None, "p90": item[3] if len(item) > 3 else None}
         if name == "SKIP":
-            out.append({"action": "skip", "name": "スキップ", "mean": mean, "rollouts": 0})
+            out.append({"action": "skip", "name": "スキップ", "mean": mean, "rollouts": 0, **q})
             continue
         x = next((x for x in left if s.cards[x].name == name), None)
         if x is None:
@@ -535,16 +583,16 @@ def _ranking(s: sim.State, hand: list[int], ranked: list) -> list[dict]:
         if x is None:
             continue
         left.remove(x)
-        out.append({"action": x, "name": s.cards[x].name, "mean": mean, "rollouts": 0})
+        out.append({"action": x, "name": s.cards[x].name, "mean": mean, "rollouts": 0, **q})
     return out
 
 
-def replay(rows: list[dict], config: dict) -> dict:
+def replay(rows: list[dict], config: dict, marks: list[dict] = ()) -> dict:
     """`run` as the console's step list: per trace row the engine's view before the play (the hand synced, in
     the emulator's view shape, without log or timeline), the agent's ranking on it, the play, the engine after
     it next to the HUD after (the next row's), statuses at a turn start read vs engine, and notes. `config` is
-    compiled. Plus `log` (emulator log rows; `step` is the first step whose view comes after it) and the final
-    engine score."""
+    compiled. Plus `log` (emulator log rows; `step` is the first step whose view comes after it), the final
+    engine score and the game's result when the trace has a final mark (`marks`, read_file)."""
     rows = copy.deepcopy(rows)
     raw_scores = [r["hud"].get("score") for r in rows]
     clean(rows, max(int(config.get("stamina") or 30), max((r["hud"].get("hp") or 0 for r in rows[:1]), default=0)))
@@ -553,7 +601,8 @@ def replay(rows: list[dict], config: dict) -> dict:
     _, entries = catalogue()
     rules_cache: dict = {}
     unparsed_: list[str] | None = None
-    cuts = set(resumes(rows))
+    cuts = set(resumes(rows, marks))
+    resume_marks = {k["at"]: k for k in marks if k.get("kind") == "resume"}
     steps: list[dict] = []
     log: list[dict] = []
     views: dict[int, dict] = {}
@@ -590,16 +639,28 @@ def replay(rows: list[dict], config: dict) -> dict:
         e = plays[i]
         v = views[i]
         notes = []
-        if i in cuts:
+        if i in resume_marks:
+            k = resume_marks[i]
+            gap = (k.get("t") or 0) - (rows[i - 1].get("t") or 0) if i else 0
+            notes.append({"kind": "resume", "text": f"resumed at turn {k.get('turn')}"
+                          + (f" after {gap / 60:.0f} min" if i else "")
+                          + f": {k['replayed']} rows replayed into the mirror" if k.get("replayed")
+                          else f"resumed at turn {k.get('turn')}: the mirror was rebuilt from the reads"})
+        elif i in cuts:
             gap = (row.get("t") or 0) - (rows[i - 1].get("t") or 0)
             notes.append({"kind": "resume", "text": f"resumed after {gap / 60:.0f} min"})
-        if i == 0 and row["turn"] > 1:
+        if i == 0 and row["turn"] > 1 and i not in resume_marks:
             notes.append({"kind": "resume", "text": f"starts at turn {row['turn']}: the engine is synced to this row"})
         mis = (nxt or {}).get("misplay")
         if mis and mis.get("meant") == row["play"]:
             notes.append({"kind": "misplay", "text": f"tapped {mis.get('meant')}, played {mis.get('played')}"})
         if row.get("choices"):
             notes.append({"kind": "choice", "text": " · ".join(f"{k}: {c}" for k, c in row["choices"])})
+        land = landed(rows, marks, i)
+        if land is False:
+            notes.append({"kind": "landed", "text": f"the next read did not confirm {row['play']}"})
+        if row.get("hand_partial"):
+            notes.append({"kind": "read", "text": f"hand read {len(row['hand'])} of {row.get('hand_count')} cards"})
         if e["card"] is None and e.get("missing"):
             notes.append({"kind": "warn", "text": f"{e['missing']} is not in the engine's hand"})
         elif e["card"] is None:
@@ -634,6 +695,7 @@ def replay(rows: list[dict], config: dict) -> dict:
             "statuses_read": row.get("statuses"),
             "status_cmp": None if st is None else [{"name": n, "engine": a, "game": b} for n, (a, b) in st["status"].items()],
             "ranked": row.get("ranked") or [],
+            "landed": land, "hand_count": row.get("hand_count"), "hand_partial": row.get("hand_partial"),
             "notes": notes,
         })
     for e in events:
@@ -642,7 +704,24 @@ def replay(rows: list[dict], config: dict) -> dict:
                         "kind": "turn_end"})
     final = next(e for e in events if e["at"] == "final")
     log.append({"step": len(rows), "turn": rows[-1]["turn"], "text": f"終了: スコア {final['engine']}", "kind": "end"})
-    return {"steps": steps, "log": log, "final": {"engine": final["engine"], "done": final["done"]}}
+    game = _final_out(final_mark(marks))
+    if game is not None:
+        rank = f" {game['rank']}位" if game.get("rank") else ""
+        log.append({"step": len(rows), "turn": rows[-1]["turn"],
+                    "text": f"結果: {game.get('result') or '?'}{rank} スコア {game.get('score')}", "kind": "result"})
+    return {"steps": steps, "log": log, "final": {"engine": final["engine"], "done": final["done"], "game": game},
+            "marks": list(marks)}
+
+
+def resume_state(rows: list[dict], config: dict) -> tuple[sim.State, random.Random]:
+    """The engine after the last row's play, replayed as the road agent's mirror ran it (`run` with `follow`:
+    each row's HUD and status list synced before its play, the card that really left the hand, the popup
+    answers). For a battle resumed in this trace: the state the status list cannot show (delayed effects,
+    「以降…」 triggers, once-per-battle uses, the piles) comes back from the plays. `config` is compiled."""
+    rows = copy.deepcopy(rows)
+    clean(rows, max(int(config.get("stamina") or 30), max((r["hud"].get("hp") or 0 for r in rows[:1]), default=0)))
+    ev = run(rows, config, upto=len(rows), follow=True)[-1]
+    return ev["state"], ev["rng"]
 
 
 def state_at(rows: list[dict], config: dict, step: int) -> tuple[sim.State, random.Random]:
@@ -664,12 +743,12 @@ class TraceError(Exception):
         self.info = info
 
 
-def open_trace(d: Path, stages: Path, name: str, key: str | None = None) -> tuple[Path, list[dict], dict, dict]:
-    """(file, rows, compiled config, config info) of trace `name`, or a TraceError with the HTTP status."""
+def open_trace(d: Path, stages: Path, name: str, key: str | None = None) -> tuple[Path, list[dict], dict, dict, list]:
+    """(file, rows, compiled config, config info, marks) of trace `name`, or a TraceError with the HTTP status."""
     p = find(d, name)
     if p is None:
         raise TraceError("no such trace", 404)
-    rows = read_rows(p)
+    rows, marks = read_file(p)
     if not rows:
         raise TraceError("the trace has no rows", 409)
     try:
@@ -679,26 +758,26 @@ def open_trace(d: Path, stages: Path, name: str, key: str | None = None) -> tupl
     if cfg is None:
         raise TraceError(info["note"], 409, info)
     try:
-        return p, rows, compiled(cfg), info
+        return p, rows, compiled(cfg), info, marks
     except (ValueError, TypeError, KeyError, AttributeError) as e:
         raise TraceError(f"bad stage config: {e}", 400, info) from None
 
 
 def replay_trace(d: Path, stages: Path, name: str, key: str | None = None) -> dict:
     """POST /api/road/traces/{name}/replay: the trace's summary, its config info and `replay`."""
-    p, rows, config, info = open_trace(d, stages, name, key)
+    p, rows, config, info, marks = open_trace(d, stages, name, key)
     try:
-        r = replay(rows, config)
+        r = replay(rows, config, marks)
     except ValueError as e:   # a deck card the rule DB lacks (stage.ConfigError)
         raise TraceError(str(e), 400, info) from None
-    return {"name": p.name, "summary": summarize(p, rows), "config": info, **r}
+    return {"name": p.name, "summary": summarize(p, rows, marks), "config": info, **r}
 
 
 def session_at(d: Path, stages: Path, name: str, step: int, key: str | None = None):
     """An emulator session (gk.exam.stage.Session) holding the replayed engine at row `step` before its play."""
     from .stage import Session
 
-    _, rows, config, _ = open_trace(d, stages, name, key)
+    _, rows, config, _, _ = open_trace(d, stages, name, key)
     if not 0 <= step < len(rows):
         raise TraceError(f"step: 0 to {len(rows) - 1}")
     try:

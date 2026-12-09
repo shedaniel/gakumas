@@ -631,8 +631,8 @@ async def road_trace(request: Request):
     p = traces.find(d, request.path_params["name"])
     if p is None:
         return _bad("no such trace", 404)
-    rows = await asyncio.to_thread(traces.read_rows, p)
-    return JSONResponse({"name": p.name, "summary": traces.summarize(p, rows), "rows": rows},
+    rows, marks = await asyncio.to_thread(traces.read_file, p)
+    return JSONResponse({"name": p.name, "summary": traces.summarize(p, rows, marks), "rows": rows, "marks": marks},
                         headers={"Cache-Control": "no-cache"})
 
 

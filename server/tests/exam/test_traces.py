@@ -100,7 +100,8 @@ def test_replay_follows_the_trace_and_is_deterministic(data):
     steps = a["steps"]
     assert len(steps) == 4 and [s["card"] for s in steps] == ["hit", None, "big", "hit"]
     assert [s["engine"]["after"] for s in steps] == [20, 20, 200, 240]   # 10×2, missed tap, 60×3, 10×4
-    assert a["final"] == {"engine": 240, "done": True}
+    assert a["final"] == {"engine": 240, "done": True, "game": None} and a["marks"] == []
+    assert all(s["landed"] is None and s["hand_partial"] is None for s in steps)   # an old trace: not recorded
     first = steps[0]
     assert sorted(c["name"] for c in first["view"]["hand"]) == ["genki", "hit", "imp"]
     assert first["played"] == next(c["inst"] for c in first["view"]["hand"] if c["name"] == "hit")
@@ -145,3 +146,53 @@ def test_routes(data):
     assert v["turn"] == 2 and v["config"]["deck"]
     assert c.get(f"/api/exam/sessions/{v['id']}").json()["score"] == 20
     assert c.post(f"/api/road/traces/{name}/session", json={"step": "2"}).status_code == 400
+
+
+NEW = [   # a trace with the 2026-12-10 fields: hand_count / hand_partial, prev_landed, ranked p10 / p90, marks
+    row(1000, 1, ["hit", "imp", "genki"], "hit", 0, statuses={}, hand_count=3, hand_partial=False),
+    row(1010, 2, ["hit+", "genki"], "genki", 20, "da", 300, statuses={}, hand_count=3, hand_partial=True,
+        prev_landed=True, ranked=[["genki", 230, 200, 260], ["SKIP", 210, None, None]]),
+    {"kind": "resume", "t": 1400, "turn": 3, "turns_left": 1, "replayed": 2, "config": "snapshot", "note": None,
+     "prev_landed": None},
+    row(1500, 3, ["imp", "hit", "genki"], "hit", 200, "vo", 400, statuses={}, hand_count=3, hand_partial=False),
+    {"kind": "final", "t": 1600, "turn": 3, "result": "合格", "score": 241, "rank": 1, "rivals": [200, 150],
+     "mirror": 240, "prev_landed": None},
+]
+
+
+def test_marks_and_new_fields(data):
+    d, st = data / "traces", data / "stages"
+    name = f"{IDOL}-1-1796700300.jsonl"
+    write(d, name, NEW)
+    rows, marks = traces.read_file(d / name)
+    assert len(rows) == 3 and traces.read_rows(d / name) == rows
+    assert [(k["kind"], k["at"]) for k in marks] == [("resume", 2), ("final", 3)]
+    assert [traces.landed(rows, marks, i) for i in range(3)] == [True, None, None]
+    assert traces.resumes(rows, marks) == [2]
+    summ = traces.summarize(d / name, rows, marks)
+    assert summ["resumes"] == 1 and summ["partial_hands"] == 1 and summ["missed"] == 0
+    assert summ["final"] == {"result": "合格", "score": 241, "rank": 1, "rivals": [200, 150], "mirror": 240, "t": 1600}
+    a = traces.replay_trace(d, st, name)
+    steps = a["steps"]
+    assert [s["landed"] for s in steps] == [True, None, None]
+    assert [s["hand_count"] for s in steps] == [3, 3, 3] and steps[1]["hand_partial"] is True
+    assert steps[1]["ranking"][0] | {"action": 0} == {"action": 0, "name": "genki", "mean": 230, "rollouts": 0,
+                                                       "p10": 200, "p90": 260}
+    assert steps[1]["ranking"][1]["p10"] is None and steps[0]["ranking"][0]["p10"] is None   # old 2-item rows
+    assert any(n["kind"] == "read" and "2 of 3" in n["text"] for n in steps[1]["notes"])
+    assert any(n["kind"] == "resume" and "2 rows replayed" in n["text"] for n in steps[2]["notes"])
+    assert a["final"]["game"]["score"] == 241 and a["log"][-1]["kind"] == "result"
+    assert [k["kind"] for k in a["marks"]] == ["resume", "final"]
+    starlette = pytest.importorskip("starlette.testclient")
+    from gk.gateway.app import app
+    r = starlette.TestClient(app).get(f"/api/road/traces/{name}").json()
+    assert len(r["rows"]) == 3 and [k["at"] for k in r["marks"]] == [2, 3] and r["summary"]["final"]["rank"] == 1
+
+
+def test_a_tap_the_next_read_did_not_confirm(data):
+    d, st = data / "traces", data / "stages"
+    name = f"{IDOL}-1-1796700400.jsonl"
+    write(d, name, [NEW[0], {**NEW[1], "prev_landed": False}])
+    a = traces.replay_trace(d, st, name)
+    assert a["steps"][0]["landed"] is False and a["summary"]["missed"] == 1
+    assert any(n["kind"] == "landed" for n in a["steps"][0]["notes"])

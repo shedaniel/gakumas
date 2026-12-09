@@ -32,7 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "server"))
 from gk.exam import sim  # noqa: E402
 from gk.exam.compiler import compile_stage  # noqa: E402
 from gk.exam.traces import (STATUS, Mirror, answers, clean, played, read_value,  # noqa: E402,F401
-                            snapshot_path, status_value)
+                            read_rows, snapshot_path, status_value)
 
 
 @dataclass
@@ -115,7 +115,7 @@ def compare_status(rep: Report, trace: str, turn: int, card: str, s: sim.State, 
 
 
 def replay(path: Path, stages: Path, rep: Report, reference: bool = False) -> None:
-    rows = [json.loads(x) for x in path.read_text().splitlines() if x.strip()]
+    rows = read_rows(path)   # play rows only: resume / final marks left out
     if not rows:
         return
     stem = path.stem.rsplit("-", 1)[0]

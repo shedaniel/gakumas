@@ -33,7 +33,7 @@ import cv2
 import numpy as np
 
 from gk.agent.scene import El, View, norm
-from gk.exam import search, sim
+from gk.exam import search, sim, traces
 from gk.exam.effects import load_cards, normalise
 
 if TYPE_CHECKING:
@@ -864,6 +864,69 @@ class Mirror:
         s.whim = {}  # 気まぐれ's costs were drawn for the engine's hand; the real ones are not read (normal costs)
 
 
+def resume_mirror(m: Mirror, rows: list[dict], config: dict, now: int) -> int:
+    """Rebuild `m` for a battle resumed at turn `now` in a trace holding `rows` (the plays before the cut):
+    the engine replays them as the mirror ran them (traces.resume_state, with the compiled `config` the battle
+    started from), so what no status read shows (delayed effects, 「以降…」 triggers such as 輝くキミへ+'s,
+    once-per-battle uses, the piles) comes back. The turns between the last row and `now` are ended, and the
+    turn count, multipliers and types are the resume's own read (m.s as built). The caller then syncs the
+    statuses and HUD as at any battle start. The rows replayed; 0 (m untouched) when there are none or they
+    run past `now` (another battle's trace)."""
+    if not rows or rows[-1]["turn"] > now:
+        return 0
+    read = m.s
+    s, _ = traces.resume_state(rows, config)
+    m.s = s
+    while s.turn < now and not s.done:
+        m.end_turn()
+    s.mults, s.turn_types, s.max_turns = list(read.mults), list(read.turn_types), read.max_turns
+    s.turn, s.done, s.turn_over = now, False, False
+    s.deck += s.hand
+    s.hand = []
+    return len(rows)
+
+
+async def resume_from_trace(r: Run, m: Mirror, config: dict, now: int, hud: dict) -> None:
+    """A battle resumed in trace r.road_trace: replay its rows into the mirror (resume_mirror, from the trace's
+    config snapshot, else this read's `config`) and write the trace's resume mark."""
+    p = r.service.cfg.data / "road" / "traces" / r.road_trace
+    rows, n, source, note = [], 0, None, None
+    try:
+        rows = traces.read_rows(p) if p.is_file() else []
+        snap = traces.snapshot_path(p)
+        source = "snapshot" if snap.is_file() else "read"
+        cfg = traces.compiled(json.loads(snap.read_text())) if snap.is_file() else config
+        n = resume_mirror(m, rows, cfg, now)
+        if rows and not n:
+            note = f"the trace runs to turn {rows[-1]['turn']}, past turn {now}: not replayed"
+    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError) as e:
+        note = f"replay failed: {e}"
+    if n:
+        await r.step(f"resume: {n} rows of {r.road_trace} replayed into the mirror ({source} config; "
+                     f"{len(m.s.triggers)} triggers, {len(m.s.delayed)} delayed effects)")
+    else:
+        await r.step(f"resume: mirror rebuilt from the reads only ({note or 'the trace has no rows'})",
+                     "warn" if note else "info")
+    trace(r, {"kind": "resume", "t": time.time(), "turn": now, "turns_left": hud.get("turns_left"),
+              "replayed": n, "config": source if n else None, "note": note, "prev_landed": None})
+
+
+def tap_landed(tapped: tuple[str, list[str]] | None, misplay: dict | None, hand: list[str] | None) -> bool | None:
+    """Whether the last tap played the card meant, by the next read: `tapped` (the card or "SKIP", the hand
+    read before), `misplay` (follow_landed's answer on that read) and `hand` (that read's hand when the turn
+    went on, None when the turn changed). None with nothing tapped. Not when the tap played another card; on a
+    new turn, yes (the game moved on and which_landed kept the card meant); in the same turn, when the card
+    left the hand (fewer of its name than before; a SKIP always ends the turn, so never)."""
+    if tapped is None:
+        return None
+    if misplay:
+        return False
+    name, before = tapped
+    if hand is None:
+        return True
+    return name != "SKIP" and hand.count(name) < before.count(name)
+
+
 def which_landed(pre: sim.State, meant: int, hud: dict, st: dict[str, dict] | None, steps: int) -> int:
     """The hand card whose play best explains the next read. A tap can play the card beside the one meant
     (stage 19: twice, both the turn's last play, so the hand cannot tell). `pre` is the mirror before the
@@ -1023,8 +1086,23 @@ async def pick_choice(r: Run, v: View) -> None:
     await asyncio.sleep(1.0)
 
 
+def hand_count(reads: list[dict]) -> int:
+    """How many cards the settling reads of one hand saw between them: their card positions (x / 12, as in
+    wait_ready's signature) pooled, positions one step apart counted as one card."""
+    xs = sorted({round(x / 12) for h in reads for _, x in h["hand"]})
+    return sum(1 for k, x in enumerate(xs) if k == 0 or x - xs[k - 1] > 1)
+
+
+def counted(hud: dict, reads: list[dict]) -> dict:
+    """`hud` with `hand_count` (hand_count over `reads`, at least the cards it holds) and `hand_partial` (the
+    reads saw more cards than it holds)."""
+    n = max(len(hud["hand"]), hand_count(reads))
+    return {**hud, "hand_count": n, "hand_partial": n > len(hud["hand"])}
+
+
 async def wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty: bool = False) -> dict | None:
-    """The HUD once the battle waits for a play (SKIP showing, hand read); None when the battle is over."""
+    """The HUD once the battle waits for a play (SKIP showing, hand read); None when the battle is over. The
+    HUD carries `hand_count` and `hand_partial` (counted)."""
     end = time.time() + timeout
     last, hud = None, None
     loose: list[dict] = []  # reads that agree with the previous one on every card both saw
@@ -1032,7 +1110,7 @@ async def wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty:
         hud = await read_hud(r, names)
         if hud["skip"] and not hud["hand"] and await empty_hand(r):
             if allow_empty:
-                return hud  # another play allowed but no cards: the only move is SKIP
+                return counted(hud, [])  # another play allowed but no cards: the only move is SKIP
             await r.poke(*SKIP_AT)  # e.g. resumed onto an empty hand: SKIP is the only move, twice confirms
             await asyncio.sleep(0.4)
             await r.poke(*SKIP_AT)
@@ -1050,14 +1128,14 @@ async def wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty:
             # mid-slide lands on the neighbour (stage 24: 覚醒 tapped for スリリング+, the turn looped)
             sig = (hud["turns_left"], tuple((n, round(x / 12)) for n, x in hud["hand"]), hud["hp"])
             if sig == last:  # the same twice in a row: settled
-                return hud
+                return counted(hud, [hud])
             # A crowded hand (5 overlapping cards) can read a different subset each time, so the same
             # read never comes twice: settled too when the cards both reads saw sit still, three times running
             if last and last[0] == sig[0] and last[2] == sig[2] and set(dict(last[1])) & set(dict(sig[1])) and all(
                     dict(last[1])[n] == x for n, x in sig[1] if n in dict(last[1])):
                 loose.append(hud)
                 if len(loose) >= 3:
-                    return max(loose, key=lambda h: len(h["hand"]))
+                    return counted(max(loose, key=lambda h: len(h["hand"])), loose)
             else:
                 loose = []
             last = sig
@@ -1221,13 +1299,14 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
     mults = turn_mults(stg)
     events = {now + k: t for k, t in sched["events"].items() if now + k <= total}
     cur = current_battle(r)
+    resumed = None  # the trace a resumed battle goes on in
     if now > 1 and cur and SequenceMatcher(None, norm(cur.get("idol") or ""), norm(r.args.get("idol") or "")).ratio() >= 0.75:
         # a battle resumed mid-way (game exit, a restart): the setup never showed, so the stage and the trace
         # come from current.json, written when it started; the trace goes on in the same file
         if getattr(r, "road_stage", None) is None and cur.get("stage"):
             r.road_stage = cur["stage"]
         if cur.get("trace") and cur.get("stage") == getattr(r, "road_stage", None):
-            r.road_trace = cur["trace"]
+            r.road_trace = resumed = cur["trace"]
     setup = getattr(r, "road_setup_events", None)
     setup = setup[1] if setup and setup[0] == getattr(r, "road_stage", None) else {}
     events, notes = merge_setup_events(events, setup, now)
@@ -1267,6 +1346,8 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
     st = await read_statuses(r)
     sim.add_stage(m.s, ev_rules, item_rules, types, extra_draw=1 if st and "応援" in st else 0, now=now)
     save_stage(r, {"extra_draw": 1 if st and "応援" in st else 0})
+    if resumed:
+        await resume_from_trace(r, m, config, now, hud)
     m.sync_status(st, hud["hp"], hud["genki"])
     feed = LiveFeed("road", config, stg, idol=r.args.get("idol"), stage_no=getattr(r, "road_stage", None),
                     send=r.service.send)  # the console's live assist (docs/architecture.md, Exam live feed)
@@ -1293,6 +1374,8 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
     misses = 0  # rounds of taps in a row that did not land
     check = None  # (mirror before the last play, the card meant): which card landed is checked on the next read
     misplay = None  # {"meant", "played"} when that check found the tap played another card (for the trace)
+    tapped = None  # (the card tapped or "SKIP", the hand read before it): checked on the next read (tap_landed)
+    prev_landed = None  # that check's answer, for the next trace row
     while True:
         hud = await wait_ready(r, names, timeout=60, allow_empty=played)
         if hud is None:
@@ -1312,6 +1395,7 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
             fresh_status = st is not None
             if check:
                 misplay = await follow_landed(r, m, check, hud, st, max(added, turn_seen - hud["turns_left"]))
+            prev_landed = tap_landed(tapped, misplay, None)
             if added and m.s.max_turns < total:  # the engine did not see it coming: add the turn to it too
                 m.s.max_turns = total
                 m.s.mults = m.s.mults + [m.s.mults[-1]] * (total - len(m.s.mults))
@@ -1341,8 +1425,9 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         elif not fresh:
             if check:
                 misplay = await follow_landed(r, m, check, hud, None, 0)
+            prev_landed = tap_landed(tapped, misplay, [n for n, _ in hud["hand"]])
             m.sync_status(None, hud["hp"], hud["genki"])
-        check = None
+        check = tapped = None
         fresh = False
         if hud["score"] is not None and hud["score"] < m.s.score * 0.9:
             # a score never drops, so one low read is a short read; two in a row mean the mirror over-scores
@@ -1386,6 +1471,7 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         a = search.best(stats)
         await feed.emit(feed.decide, m.s, stats, a, took)
         ranked = sorted(stats.items(), key=lambda kv: -kv[1][0])
+        spread = search.spread(stats)  # p10 / p90 of each action's simulated finals, for the trace
         desc = ", ".join(f"{'SKIP' if x == sim.REST else m.s.cards[x].name}={v:.0f}" for x, (v, _) in ranked[:4])
         await r.step(f"T{m.s.turn} hp {hud['hp']} 元気 {hud['genki']} 好印象 {m.s.impression} "
                      f"やる気 {m.s.motivation} score {hud['score']}: {desc}")
@@ -1439,11 +1525,16 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         trace(r, {"t": time.time(), "turn": m.s.turn, "turns_left": hud["turns_left"], "type": hud["type"],
                   "mult": hud["mult"], "hud": {k: hud[k] for k in ("hp", "genki", "score", "rivals")},
                   "statuses": st if fresh_status else None, "hand": [n for n, _ in hand],
+                  "hand_count": hud.get("hand_count", len(hand)), "hand_partial": bool(hud.get("hand_partial")),
                   "play": "SKIP" if a == sim.REST else m.s.cards[a].name,
-                  "ranked": [[("SKIP" if x == sim.REST else m.s.cards[x].name), round(v)] for x, (v, _) in ranked[:5]],
+                  "ranked": [[("SKIP" if x == sim.REST else m.s.cards[x].name), round(v),
+                              *((round(sp["p10"]), round(sp["p90"])) if (sp := spread.get(x)) else (None, None))]
+                             for x, (v, _) in ranked[:5]],
+                  "prev_landed": prev_landed,
                   "sim_before": before, "sim_after": trace_state(m.s), **({"misplay": misplay} if misplay else {}),
                   **({"choices": [[k, choice_label(got)] for k, _, got in r.road_taken]} if r.road_taken else {})})
-        misplay = None
+        tapped = ("SKIP" if a == sim.REST else check[0].cards[a].name, [n for n, _ in hand])
+        misplay = prev_landed = None
         fresh_status = False
         played = a != sim.REST
         await asyncio.sleep(1.2)
@@ -1459,6 +1550,9 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
     if len(others) >= 3:  # the others' finals: the next try's target (rivals_target)
         seen = (getattr(r, "road_saved", None) or {}).get("rivals_seen") or []
         save_stage(r, {"rivals_seen": seen + [{"t": time.time(), "ours": ours, "rivals": others}]})
+    trace(r, {"kind": "final", "t": time.time(), "turn": m.s.turn, "result": "合格" if passed else "不合格",
+              "score": ours, "rank": r.road_rank, "rivals": others or None, "mirror": round(m.s.score),
+              "prev_landed": None})  # the battle's last play: no read after it
     await feed.emit(feed.end, m.s, result="合格" if passed else "不合格", rank=r.road_rank)
     for _ in range(4):  # 次へ → CLEAR (stars) → 一覧に戻る back to the idol's map
         if v.find("一覧に戻る") or v.find("CLEAR"):
