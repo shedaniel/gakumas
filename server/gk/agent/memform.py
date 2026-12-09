@@ -3,10 +3,10 @@
 For an (idol, stage): the memory catalogue (road-memories; scraped first when missing) is ranked by
 tools/exam/memsets.py in a subprocess (3–22 min on 4 cores of the loaded box at 128 rollouts), cached under
 $GK_DATA/road/memsets/ per (idol, stage, catalogue mtime, race depth): a cache whose `rollouts` is not the
-ranker's ROLLOUTS is ranked again (its preview reads are kept). Every finalist, and the ステージ総合力 top set as a baseline, is formed in the picker and
-its preview read (the set's Vo/Da/Vi %, 体力); the finalists are re-ranked with those reads (`--rerank`), and the
-winner is formed. Tiles are picked by key (group + index under the picker's ステージ総合力 sort), checked against
-the catalogue's power or thumb. docs/architecture.md, アイドルへの道 battles: Memory sets in road-clear.
+ranker's ROLLOUTS is ranked again (its preview reads are kept). Every finalist, and the ステージ総合力 top set as a
+baseline, is formed in the picker and its preview read (the set's Vo/Da/Vi %, 体力); the finalists are re-ranked
+with those reads (`--rerank`), and the winner is formed. Tiles are picked by key (group + index under the
+picker's ステージ総合力 sort), checked against the catalogue's power or thumb. docs/architecture.md, アイドルへの道 battles: Memory sets in road-clear.
 """
 from __future__ import annotations
 
