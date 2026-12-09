@@ -80,60 +80,45 @@ def test_resume_leaves_another_battles_trace_alone(config):
     m = fresh_mirror(config, 2)
     s = m.s
     assert road.resume_mirror(m, ROWS[1:], config, 1) == 0 and m.s is s      # no dial read: by turn number
-    assert road.resume_mirror(m, ROWS, config, 2, left=5) == 0 and m.s is s   # every row past the resume
+    assert road.resume_mirror(m, ROWS[1:], config, 1, left=4) == 0 and m.s is s  # every row past the resume
     assert road.resume_mirror(m, [], config, 2, left=3) == 0 and m.s is s
 
 
-ADDED = [ROWS[0], ROWS[1], {**row(1020, 3, ["hit", "imp", "big"], "hit", 40, "vi", 200), "turns_left": 3}]
-EVENT = {**CONFIG, "events": {"4": "パラメータ+7"}}
-
-
-@pytest.fixture
-def config_event(config):
-    return ensure_compiled(EVENT)
-
-
-def test_resume_aligns_the_trace_by_turns_left_after_an_added_turn(config_event):
-    config = config_event
-    m = fresh_mirror(config, 2)
-    stage_event = [d for d in m.s.delayed if d[0] == 4]
-    assert len(stage_event) == 1
-    assert road.resume_rows(ADDED, 2, 3) == (ADDED, 3)
-    assert road.resume_mirror(m, ADDED, config, 2, left=3) == 3
-    s = m.s
-    assert s.turn == 2 and s.max_turns == 4 and not s.done and s.hand == []
-    assert any(t[4] is not None and s.cards[t[4]].name == "shine" for t in s.triggers)
-    later = [d for d in s.delayed if d not in stage_event]
-    assert [d[0] for d in later] == [3]
-    assert stage_event[0] in s.delayed
+# the game's numbering: T3 and T4 (dial 2, 1), then T5, a turn a ターン追加 added after the schedule (dial held at 1)
+TAIL = [row(1020, 3, ["hit", "imp", "big"], "hit", 40, "vo", 400),
+        row(1030, 4, ["later", "hit", "big"], "later", 60, "vi", 200),
+        {**row(1040, 5, ["hit", "imp"], "hit", 80, "vi", 200), "turns_left": 1}]
 
 
 def test_resume_drops_rows_past_the_resume(config):
-    rows = ADDED + [{**row(1030, 4, ["hit", "big"], "hit", 60, "da", 300), "turns_left": 2}]
-    assert road.resume_rows(rows, 2, 3) == (ADDED, 3)
-    assert road.resume_rows(rows, 2, 4) == (ROWS[:1], 1 + 4 - 4)
+    rows = ROWS + TAIL[:1]
+    assert road.resume_rows(rows, 2, 3) == (ROWS, 2)
+    assert road.resume_rows(rows, 1, 4) == (ROWS[:1], 1)
     m = fresh_mirror(config, 2)
-    assert road.resume_mirror(m, rows, config, 2, left=3) == 3 and m.s.turn == 2
+    assert road.resume_mirror(m, rows, config, 2, left=3) == 2 and m.s.turn == 2
 
 
-def test_resume_from_trace_replays_after_an_added_turn(config, tmp_path):
-    r, p = resume_run(tmp_path, ADDED)
-    m = fresh_mirror(config, 2)
-    asyncio.run(road.resume_from_trace(r, m, config, 2, {"turns_left": 3, "score": 70}))
-    assert m.s.score == 70 and m.s.turn == 2 and r.steps[-1][1] == "info"
-    assert json.loads(p.read_text().splitlines()[-1])["replayed"] == 3
+def test_resume_in_an_added_turn_keeps_the_games_turn(config):
+    # cut in T5 (added: the schedule has 4); the resume reads turn 4 with 1 left. later's +30 (played at T4)
+    # lands at T6 in the trace's count, the mirror's too: one count, nothing shifted
+    rows = ROWS + TAIL
+    assert road.resume_rows(rows, 4, 1) == (rows, 5)
+    m = fresh_mirror(config, 4)
+    assert road.resume_mirror(m, rows, config, 4, left=1) == 5
+    s = m.s
+    assert s.turn == 5 and s.max_turns == 5 and not s.done and len(s.mults) == len(s.turn_types) == 5
+    assert s.mults[4] == s.mults[3] and s.turn_types[4] == s.turn_types[3]
+    assert [when for when, _, _ in s.delayed if when > 4] == [6]
 
 
-def test_trace_turns_counts_the_rows_after_a_resume_as_before_it():
-    # cut in T3 (the added turn) with 3 left, resumed as the schedule's turn 2; then T3 there is the trace's T4
-    after = [{**row(1040, 2, ["hit", "big"], "hit", 50, "da", 300), "turns_left": 3},
-             {**row(1050, 3, ["hit", "imp"], "hit", 60, "vo", 400), "turns_left": 2}]
-    mark = {"kind": "resume", "turn": 2, "turns_left": 3, "at": 3}
-    got = road.trace_turns(ADDED + after, [mark])
-    assert [r["turn"] for r in got] == [1, 2, 3, 3, 4]
-    assert road.resume_rows(got, 4, 1) == (got, 5)
-    assert road.trace_turns(ADDED + after, []) == ADDED + after
-    assert road.trace_turns(ADDED, [{**mark, "at": 0}]) == ADDED
+def test_resume_from_trace_reads_the_rows_in_the_games_turns(config, tmp_path):
+    # written before 2026-12-10: a false added turn at T2 (the dial held at 3) ran the agent's count one ahead
+    old = [ROWS[0], ROWS[1], {**ROWS[1], "t": 1015, "turn": 3}, {**TAIL[0], "turn": 4}]
+    r, p = resume_run(tmp_path, old)
+    m = fresh_mirror(config, 3)
+    asyncio.run(road.resume_from_trace(r, m, config, 3, {"turns_left": 2, "score": 70}))
+    assert m.s.score == 70 and m.s.turn == 3 and r.steps[-1][1] == "info"
+    assert json.loads(p.read_text().splitlines()[-1])["replayed"] == 4
 
 
 def test_battle_stage_takes_the_resumed_stage():

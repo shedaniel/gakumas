@@ -1002,69 +1002,30 @@ def turn_change_guess(s: sim.State, hud: dict, total: int, statuses: bool) -> si
 
 def resume_rows(rows: list[dict], now: int, left: int | None) -> tuple[list[dict], int]:
     """The rows of a trace that lead up to a battle resumed at turn `now` with `left` turns left (the HUD's
-    dial), and where in the trace's own turn count the resume sits. The trace counts each turn change, a
-    ターン追加 included (turn = total − turns_left + 1, the total growing by the added turn), while the
-    resume's turn is the schedule's, which does not count it: 藤田ことね stage 26 (2026-12-10) added a turn at
-    T2→T3, was cut at trace T13 with 5 turns left and resumed as turn 12 with 5 left, the same turn. So the
-    rows line up by turns left: those with at least `left` left (a prefix: the dial only drops), and the resume
-    is the last of them plus the turns ended since. Without a dial read, by the turn number as before."""
-    if left is None or any(r.get("turns_left") is None for r in rows):
-        kept = [r for r in rows if r["turn"] <= now]
-        return kept, now
+    dial), and the game's turn at the resume. The rows are in the game's numbering (traces.game_turns), the
+    same as `now` = N − dial + 1, so those up to `now` lead up to it (a prefix: the game's turn only grows).
+    Except at dial 1: a ターン追加's turns are played after turn N with the dial held at 1 (docs/architecture.md,
+    Added turns), so a resume there reads turn N while the rows may be past it; they all lead up to it, and
+    the last of them says which added turn it is."""
+    if left == 1:
+        return rows, max([now] + [r["turn"] for r in rows[-1:]])
     n = 0
-    while n < len(rows) and rows[n]["turns_left"] >= left:
+    while n < len(rows) and rows[n]["turn"] <= now:
         n += 1
-    kept = rows[:n]
-    return kept, (kept[-1]["turn"] + kept[-1]["turns_left"] - left if kept else now)
-
-
-def trace_turns(rows: list[dict], marks: list[dict]) -> list[dict]:
-    """`rows` in one turn count, the first segment's. A resume restarts the count at the schedule's turn,
-    without the turns added before it, so the rows after a resume mark can run a turn or more behind the ones
-    before it; traces.run ends a turn only when the row's turn goes up, so it would merge the turns across the
-    mark. Each row after a resume mark moves by where the mark sits in the earlier count (the last row's turn
-    plus the turns ended since) less the mark's own turn."""
-    out: list[dict] = []
-    off = 0
-    for i, r in enumerate(rows):
-        for k in marks:
-            if (k.get("kind") == "resume" and k.get("at") == i and out and k.get("turn") is not None
-                    and k.get("turns_left") is not None and out[-1].get("turns_left") is not None):
-                off = out[-1]["turn"] + out[-1]["turns_left"] - k["turns_left"] - k["turn"]
-        out.append({**r, "turn": r["turn"] + off} if off else r)
-    return out
-
-
-def shift_turns(s: sim.State, by: int, stage: list[tuple]) -> None:
-    """Move what the replay scheduled by absolute turn (delayed effects, trigger expiries) `by` turns, from
-    the trace's turn count into the resume's. The stage's own scheduled events (`stage`: the delayed entries
-    the stage config puts in, already in the schedule's count) and expiries set by a turn number (`until`)
-    stay."""
-    if not by:
-        return
-    left = list(stage)
-    out = []
-    for d in s.delayed:
-        if d in left:
-            left.remove(d)
-            out.append(d)
-        else:
-            out.append((d[0] + by, d[1], d[2]))
-    s.delayed = out
-    s.triggers = [(t, lim, exp + by if exp is not None and t.until is None else exp, c, inst)
-                  for t, lim, exp, c, inst in s.triggers]
+    return rows[:n], now
 
 
 def resume_mirror(m: Mirror, rows: list[dict], config: dict, now: int, left: int | None = None) -> int:
     """Rebuild `m` for a battle resumed at turn `now` with `left` turns left in a trace holding `rows` (the
-    plays before the cut): the engine replays them as the mirror ran them (traces.resume_state, with the
-    compiled `config` the battle started from), so what no status read shows (delayed effects, 「以降…」
-    triggers such as 輝くキミへ+'s, once-per-battle uses, the piles) comes back. Only the rows up to the resume
-    are replayed (resume_rows: aligned by turns left, since the trace's turn count includes added turns); the
-    turns between the last of them and the resume are ended, what the replay scheduled by turn moves into the
-    resume's count (shift_turns), and the turn count, multipliers and types are the resume's own read (m.s as
-    built). The caller then syncs the statuses and HUD as at any battle start. The rows replayed; 0 (m
-    untouched) when none lead up to the resume (another battle's trace)."""
+    plays before the cut, in the game's numbering): the engine replays them as the mirror ran them
+    (traces.resume_state, with the compiled `config` the battle started from), so what no status read shows
+    (delayed effects, 「以降…」 triggers such as 輝くキミへ+'s, once-per-battle uses, the piles, the turns a
+    played ターン追加 still owes) comes back. Only the rows up to the resume are replayed (resume_rows); the
+    turns between the last of them and the resume are ended. The multipliers and types are the resume's own
+    read (m.s as built), with the turns the replay added after them (the last turn's), and the mirror's turn is
+    the resume's (resume_rows: past `now` only in an added turn; the caller takes it as the battle's turn).
+    The caller then syncs the statuses and HUD as at any battle start. The rows replayed; 0 (m untouched) when
+    none lead up to the resume (another battle's trace)."""
     rows, at = resume_rows(rows, now, left)
     if not rows:
         return 0
@@ -1077,9 +1038,12 @@ def resume_mirror(m: Mirror, rows: list[dict], config: dict, now: int, left: int
     except Exception:
         m.s = read  # untouched on a failure, as documented
         raise
-    shift_turns(s, now - at, traces.Mirror(config, 0).s.delayed)
-    s.mults, s.turn_types, s.max_turns = list(read.mults), list(read.turn_types), read.max_turns
-    s.turn, s.done, s.turn_over = now, False, False
+    added = max(0, s.max_turns - len(traces.Mirror(config, 0).s.mults))  # the replay's ExtraTurns
+    total = max(read.max_turns + added, at)
+    s.mults = list(read.mults) + [read.mults[-1]] * (total - len(read.mults))
+    s.turn_types = list(read.turn_types) + ([read.turn_types[-1]] * (total - len(read.turn_types))
+                                            if read.turn_types else [])
+    s.max_turns, s.turn, s.done, s.turn_over = total, at, False, False
     s.deck += s.hand
     s.hand = []
     return len(rows)
@@ -1099,7 +1063,7 @@ async def resume_from_trace(r: Run, m: Mirror, config: dict, now: int, hud: dict
             note = "the trace has a final mark (a finished battle): not replayed"
         else:
             cfg = traces.compiled(json.loads(snap.read_text())) if snap.is_file() else config
-            n = resume_mirror(m, trace_turns(rows, marks), cfg, now, hud.get("turns_left"))
+            n = resume_mirror(m, rows, cfg, now, hud.get("turns_left"))
             if rows and not n:
                 note = (f"the trace starts at turn {rows[0]['turn']} ({rows[0].get('turns_left')} left), "
                         f"past turn {now} ({hud.get('turns_left')} left): not replayed")
@@ -1616,6 +1580,8 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
     save_stage(r, {"extra_draw": 1 if st and "応援" in st else 0})
     if resumed:
         await resume_from_trace(r, m, config, now, hud)
+        if m.s.turn > now:  # resumed in a turn a ターン追加 added (dial 1): the trace's rows know which one
+            now, total = m.s.turn, m.s.turn + hud["turns_left"] - 1
     m.sync_status(st, hud["hp"], hud["genki"])
     feed = LiveFeed("road", config, stg, idol=r.args.get("idol"), stage_no=getattr(r, "road_stage", None),
                     send=r.service.send)  # the console's live assist (docs/architecture.md, Exam live feed)
