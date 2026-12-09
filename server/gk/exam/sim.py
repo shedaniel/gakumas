@@ -30,6 +30,8 @@ HAND_MAX = 5
 DRAW_PER_TURN = 3
 REST_HEAL = 2
 
+# Constants that are also in master data (ExamSetting) are listed in gk.exam.master_values, which checks them against
+# each new extract: change one here and its registry entry together.
 # Score, cost and status rules follow the replay-calibrated gakumas-tools engine (github.com/surisuririsu/
 # gakumas-tools, packages/gakumas-engine, resolvers.js / TurnManager.js / constants.js) and the wikis; see
 # docs/architecture.md (Exam engine) for what is confirmed by road traces and what is still taken on trust.
@@ -43,6 +45,9 @@ STANCE_COST = {("strength", 1): 2.0, ("strength", 2): 2.0, ("preserve", 1): 0.5,
                ("leisure", 1): 0.0}
 # leaving 温存: (熱意, 固定元気, plays) at level 1 / 2; leaving のんびり: 固定元気+5, one play, 熱意+10 (not into 全力)
 PRESERVE_RELEASE = {1: (5, 0, 1), 2: (8, 5, 1)}
+LEISURE_RELEASE = (10, 5, 1)   # (熱意, 固定元気, plays) leaving のんびり; no 熱意 when going into 全力
+# 消費体力減少 ×0.5 / 消費体力増加 ×2
+HALF_COST_MULT, DOUBLE_COST_MULT = 0.5, 2
 FULLPOWER_AT = 10
 # 不調: card score ×0.667 (master data ExamSetting.examGimmickParameterDebuffPermil = 667)
 BAD_MULT = 0.667
@@ -53,6 +58,7 @@ ANXIETY_MULT = 0.67
 # Road trace 氷渡香名江-11 (20 turns) switched after T10.
 META_PREP, META_SHOW = 1, 2
 META_SCORE = {META_PREP: 0.75, META_SHOW: 1.25}
+META_GAIN = {META_PREP: 1, META_SHOW: -1}   # added to each 集中/好調/絶好調 gain
 DEBUFFS = ("score_down", "bad", "anxiety", "double_cost", "no_genki", "whim", "slump", "timid", "hand_down",
            "no_active", "no_mental", "no_card", "cost_add")
 WHIM_COSTS = (1, 2, 3, 4, 5, 6, 7, 7, 8, 8, 9, 9, 10, 11, 12, 13, 14, 15)
@@ -304,9 +310,9 @@ def stamina_cost(s: State, inst: int) -> int:
         cost = s.next_cost[0]
     m = STANCE_COST.get((s.stance, s.stance_level), 1.0) if s.stance else 1.0
     if s.tbuff.get("half_cost"):
-        m *= 0.5
+        m *= HALF_COST_MULT
     if s.tbuff.get("double_cost"):
-        m *= 2
+        m *= DOUBLE_COST_MULT
     return max(0, _ceil(cost * m) - s.cost_cut)
 
 
@@ -592,7 +598,7 @@ def _gain(s: State, rng: random.Random, g: Gain, inst: int | None, depth: int) -
         amt = amt * (1 + _pct(s, "gain_genki") / 100) + _pct(s, "add_genki")
     elif res in ("impression", "focus", "motivation", "good", "perfect", "fullpower", "enthusiasm"):
         if s.meta and amt > 0 and res in ("focus", "good", "perfect"):
-            amt += 1 if s.meta == META_PREP else -1   # メタモルフォーゼ
+            amt += META_GAIN[META_PREP if s.meta == META_PREP else META_SHOW]   # メタモルフォーゼ
         amt = amt * (1 + _pct(s, "gain_" + res) / 100) + _pct(s, "add_" + res)
     amt = math.ceil(amt - 1e-9)
     if res == "stamina":
@@ -627,10 +633,11 @@ def _stance(s: State, rng: random.Random, kind: str, level: int, depth: int = 0)
         s.genki += genki
         s.plays_left += plays
     if old == "leisure" and kind != "leisure":
-        s.genki += 5
-        s.plays_left += 1
+        enth, genki, plays = LEISURE_RELEASE
+        s.genki += genki
+        s.plays_left += plays
         if kind != "fullpower":
-            s.enthusiasm += 10
+            s.enthusiasm += enth
     if not kind:
         s.stance, s.stance_level = "", 0
         return

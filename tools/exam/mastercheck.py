@@ -2,6 +2,11 @@
 """Check the rule DB (P図鑑 OCR, compiled) against the game's master data.
 
     GK_DATA=<data dir> server/.venv/bin/python tools/exam/mastercheck.py [--cards] [--items] [--out report.json] [--show N]
+    GK_DATA=<data dir> server/.venv/bin/python tools/exam/mastercheck.py --overrides
+
+--overrides checks only the hand-copied master values in rules/overrides.json (the entries whose `_why` cites master
+data): each one's rules and cost against its master card's text compiled now. Exit 1 when one differs, so a master
+update that changes such a card says to edit the override.
 
 Each card / P item in server/gk/exam/rules/{cards,items}.json is paired with its master entry (by name; an OCR'd
 name by its closest master name, ratio ≥ 0.8, same + / no +), and the master text is compiled with the same parser.
@@ -127,17 +132,45 @@ def check_items(db: dict, master: list[dict]) -> list[dict]:
     return out
 
 
+def check_overrides(overrides: dict, master: list[dict]) -> list[dict]:
+    """The overrides copied from master data (`_why` cites it) that its current text no longer gives."""
+    by_name = {m["name"]: m for m in master}
+    out = []
+    for name, ov in sorted(overrides.items()):
+        if name.startswith("_") or not isinstance(ov, dict) or "master data" not in (ov.get("_why") or ""):
+            continue
+        mname = pair([name], sorted(by_name)).get(name)
+        if not mname:
+            out.append({"name": name, "kind": "no master card"})
+            continue
+        mc = compile_card(master_entry(by_name[mname]))
+        if "rules" in ov and ov["rules"] != mc.get("rules"):
+            out.append({"name": name, "kind": "rules", "detail": rule_diff(ov["rules"], mc.get("rules") or []),
+                        "master_text": by_name[mname]["lines"]})
+        if "stamina" in (ov.get("cost") or {}) and ov["cost"]["stamina"] != (mc.get("cost") or {}).get("stamina", 0):
+            out.append({"name": name, "kind": "cost", "detail": f"override {ov['cost']} / master {mc.get('cost')}"})
+    return out
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--cards", action="store_true")
     ap.add_argument("--items", action="store_true")
     ap.add_argument("--out")
     ap.add_argument("--show", type=int, default=5)
+    ap.add_argument("--overrides", action="store_true")
     a = ap.parse_args()
     both = not a.cards and not a.items
     md = master_dir()
     if not (md / "cards.json").is_file():
         sys.exit("no master data: run tools/exam/masterdata.py first")
+    if a.overrides:
+        diffs = check_overrides(json.loads((RULES_DIR / "overrides.json").read_text()),
+                                json.loads((md / "cards.json").read_text()))
+        for d in diffs:
+            print(f"  [{d['kind']}] {d['name']}: {d.get('detail', '')} {d.get('master_text', '')}")
+        print(f"overrides from master data: {len(diffs)} differ")
+        sys.exit(1 if diffs else 0)
     report = {}
     if a.cards or both:
         report["cards"] = check_cards(json.loads((RULES_DIR / "cards.json").read_text()),
