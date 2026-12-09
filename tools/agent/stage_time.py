@@ -67,7 +67,7 @@ class Battle:
         self.dry: dict[str, int] = defaultdict(int)
         self.lists: dict[str, int] = defaultdict(int)
         self.second: dict[str, int] = defaultdict(int)  # turn changes: the second read as the first, or not
-        self.checks: dict[str, int] = defaultdict(int)  # wrong lifts, misplays followed, retires
+        self.checks: dict[str, int] = defaultdict(int)
 
     def phases(self) -> dict[str, float]:
         m, out = self.marks, {}

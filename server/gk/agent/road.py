@@ -1985,7 +1985,7 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
                     verdict, title = await select_card(r, x, meant, catalogue)
                     lifts.append([round(x), title, verdict])
                     if verdict == "wrong" and wrong_lifts < 2:
-                        await r.poke(270, 250)  # the stage: deselects the card that lifted
+                        await r.poke(270, 250)
                         await nap(r, 0.6)
                         found = None
                         for x2 in probe_xs(hand, card_bands(hud["frame"]), x, title, catalogue):
@@ -2019,7 +2019,7 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
             await settle_task(choice, wait=True)
             raise
         await settle_task(screen)
-        if ok is None:  # the card meant was not found under the taps: nothing played, read the hand again
+        if ok is None:
             await settle_task(choice, wait=True)
             continue
         wrong_lifts = 0
@@ -2041,7 +2041,7 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         before = trace_state(m.s)
         forced = await decide_choice(r, m, a, stats, budget, goal, objective, choice)
         check = (m.s.copy(), a)
-        sure = verified  # the title read showed the card meant lifted, so the playing tap played it
+        sure = verified
         m.s.forced, m.s.chosen = forced, ()
         sim.apply(m.s, a, m.rng)
         m.s.forced = ()
@@ -2682,7 +2682,7 @@ async def road_clear(r: Run) -> str:
             if (state is not None and not state.get("failed") and "chosen" in state and "doom" not in state
                     and stage not in MAX_SCORE_STAGES and r.args.get("retire", "1") != "0"):
                 state["doom"] = await stage_doomed(r, idol, stage, want, state["chosen"])
-            if state and state.get("doom"):  # no set can make it: every try would be a 15-minute loss
+            if state and state.get("doom"):
                 await r.step(f"stage {stage}: {state['doom']}; not playing it", "warn")
                 return "; ".join([*done, f"stage {stage}: {state['doom']}"])
             await r.step(f"stage {stage}: try {n + 1}")
@@ -2714,7 +2714,7 @@ async def road_clear(r: Run) -> str:
         rank = getattr(r, "road_rank", None)
         tries[stage] = tries.get(stage, 0) + 1
         await r.step(f"stage {stage} try {tries[stage]}: rank {rank or '-'} ({result[:60]})")
-        if r.road_retired:  # retired mid-battle (play_battle): on the map, so no 再挑戦; the next try starts there
+        if r.road_retired:
             if tries[stage] >= max_tries:
                 if r.args.get("tries"):
                     await r.step(f"stage {stage}: {tries[stage]} tries, the last retired; try budget spent")
@@ -2724,7 +2724,7 @@ async def road_clear(r: Run) -> str:
             if state is not None and not state.get("failed") and "chosen" in state:
                 from gk.agent import memform
                 state["change"] = memform.next_set(state, state["chosen"]["order"], stage in MAX_SCORE_STAGES)
-            continue  # a pinned stage is selected again (pick), else the map opens on the current one
+            continue
         v = await r.scene(timeout=20)
         if rank is not None and rank <= want:
             done.append(f"{stage}: {rank}位 in {tries[stage]}")

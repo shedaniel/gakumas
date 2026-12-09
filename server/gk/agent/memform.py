@@ -180,8 +180,6 @@ async def choose(r: Run, idol: str, stage: int) -> dict:
         chosen = json.loads(done.read_text())
         if all(doom.set_finals(x) for x in chosen["order"]):
             return chosen
-        # chosen before the ranker kept its samples: race the sets again from the cached reads (no taps), so the
-        # doomed-stage check (road_clear) has them
         await r.step("the chosen sets have no final-score samples (an older ranking): re-ranking from the cached reads")
     base = (result.get("baseline") or {}).get("key")
     keys = list(result["finalists"]) + ([base] if base and base not in result["finalists"] else [])

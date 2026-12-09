@@ -14,7 +14,7 @@ one-sided: it never makes a try play differently, it only drops tries that the s
 from __future__ import annotations
 
 FIDELITY = 1.75  # the worst real ÷ predicted seen (1.60) and some room; a max sample is above p90, so safer still
-MIN_SAMPLES = 32  # fewer samples than the ranker's race games say too little to give up on
+MIN_SAMPLES = 32
 
 
 def reach(finals: list[float], target: float, allowance: float = FIDELITY) -> float:
