@@ -2381,8 +2381,6 @@ async def read_setup_events(r: Run, stage: int | None) -> dict[int, str]:
     pages, before = [], await r.frame()
     for i, (x, y) in enumerate(icons[:8]):
         await r.poke(x, y)
-        # The popup can take over a second to show (stage 16, 2026-12-10: a 1 s look saw nothing, it opened
-        # after, and covered 挑戦する): watch for up to 4 s, then let it finish sliding in.
         end, changed = time.time() + 4.0, False
         while time.time() < end:
             await nap(r, 0.4)
@@ -2419,7 +2417,7 @@ async def read_setup_events(r: Run, stage: int | None) -> dict[int, str]:
             v = await close_events_popup(r, v)
         if not on_setup(v):
             raise Failed("not back on the setup after an event icon")
-    await nap(r, 1.0)  # a late popup from the last icon must not stay over 挑戦する
+    await nap(r, 1.0)
     if events_popup(v := await r.scene(timeout=10)):
         await close_events_popup(r, v)
     got = parse_setup_events(pages)

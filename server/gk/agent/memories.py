@@ -786,7 +786,7 @@ async def scrape(r: Run, idol: str, subs: bool = True) -> str:
                 await open_all(r)
                 await commit(r, tiles, ref["key"], "メイン決定")
                 v = await r.scene(lambda v: road.on_picker(v) or road.main_only(v), "the Sub 1 slot")
-                if road.main_only(v):  # no Sub for this plan's Mains on this stage
+                if road.main_only(v):
                     await road.close_main_only(r, v)
                     answers.setdefault("sub_groups", {})[plan] = []
                     await r.step(f"{plan}: {ref['key']} as Main forms the Main only; no Subs for the plan", "warn")
@@ -823,7 +823,7 @@ async def scrape(r: Run, idol: str, subs: bool = True) -> str:
     await reset_setup(r)
     subs_filled = await form_top(r, idol, names)
     main_only: list[str] = []
-    if subs_filled is None:  # the top memory's plan forms the Main only: the ranker gives that plan no Subs
+    if subs_filled is None:
         top = mem.get(tiles[0]["key"]) if tiles else None
         if top and top.get("plan"):
             answers.setdefault("sub_groups", {})[top["plan"]] = []
@@ -851,7 +851,7 @@ async def start_battle(r: Run) -> None:
                           "the battle", timeout=40)
         if road.in_battle(v):
             return
-        if road.events_popup(v):  # a setup icon's popup over 挑戦する: close it and start again
+        if road.events_popup(v):
             await road.close_events_popup(r, v)
             v = await r.scene(road.on_setup, "the setup", timeout=15)
             await r.tap(v.find("挑戦する", ("button",)), "start the stage")
