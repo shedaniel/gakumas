@@ -70,9 +70,6 @@ PLAN_FAMILY = {"集中": "exam_lesson_buff", "好調": "exam_parameter_buff", "�
 # 強気 / 全力 have no scout; the catalogue's `basics` overrides (memory-catalogue.md, Ranker needs).
 BASICS = {"好印象": ("目線の基本", "盛り上げの基本"), "やる気": ("意識の基本", "アイコンタクトの基本"),
           "集中": ("表情の基本", "リアクションの基本"), "好調": ("ステージングの基本", "振る舞いの基本")}
-# Race depth: rollouts a decision when the finalists are raced. The greedy screen plays no rollouts. 32 scored
-# 集中 decks far below the live agent (氷渡香名江 stage 24's top set: 211k at 32, 325k at 128, real 204–367k);
-# docs/architecture.md, Memory sets. memform keeps a cached ranking only when its `rollouts` is this.
 ROLLOUTS = 128
 WEAK_SCORE = 0.5          # a catalogue match score below this is flagged as a weak read
 
