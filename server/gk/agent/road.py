@@ -1659,6 +1659,8 @@ async def form_deck(r: Run, offset: int = 0) -> None:
             return
         label = norm(b.text)
         slot = picker_slot(label)
+        if "サブ" in label and not re.search(r"\d", label):  # 「サブ決定」, its number unread: count the formed
+            slot = max(1, formed_tiles(v))
         # by slot, not by taps made: a 決定 that had not registered yet was read again and the next memory went
         # into the same slot (メイン決定 twice), leaving the formation with the wrong memories
         x, y = MEMORY_TILES[(offset + slot) % len(MEMORY_TILES)]
@@ -1671,9 +1673,14 @@ async def form_deck(r: Run, offset: int = 0) -> None:
             if on_setup(v):
                 return
             nb = v.find("メイン決定", ("button",)) or v.find("サブ決定", ("button",))
-            if nb and picker_slot(norm(nb.text)) != slot:
+            if nb and (picker_slot(norm(nb.text)) != slot or formed_tiles(v) > slot):
                 break
     raise Failed("the memory picker did not close")
+
+
+def formed_tiles(v: View) -> int:
+    """Memory tiles marked 「メイン編成中」/「サブN編成中」 in the picker (編 can read as 编 or 福)."""
+    return sum(1 for e in v.elements if "成中" in norm(e.text) and e.centre[1] > 0.53)
 
 
 def picker_slot(label: str) -> int:
