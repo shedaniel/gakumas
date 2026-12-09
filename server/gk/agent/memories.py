@@ -595,13 +595,30 @@ async def read_stats(r: Run, f: np.ndarray, extra: dict | None = None) -> tuple[
     return out, got
 
 
-async def commit(r: Run, tiles: list[dict], key: str, slot_word: str) -> None:
-    """Select the tile `key` and press メイン決定 / サブN決定."""
+async def select(r: Run, tiles: list[dict], key: str,
+                 on_read: Callable[[dict, np.ndarray], Awaitable[None]] | None = None) -> None:
+    """Tap the tile `key` so the preview shows it (`on_read(tile, frame)` then), without committing."""
     from gk.agent.actions import Failed
 
+    if not any(t["key"] == key for t in tiles):
+        raise Failed(f"{key} is not in the picker")
+    got = []
+
     async def read(t, f):
-        pass
+        got.append(t)
+        if on_read:
+            await on_read(t, f)
     await visit_tiles(r, tiles, lambda t: t["key"] == key, read)
+    if not got:
+        raise Failed(f"could not select {key}")
+
+
+async def commit(r: Run, tiles: list[dict], key: str, slot_word: str,
+                 on_read: Callable[[dict, np.ndarray], Awaitable[None]] | None = None) -> None:
+    """Select the tile `key` (`on_read(tile, frame)` with the preview of it) and press メイン決定 / サブN決定."""
+    from gk.agent.actions import Failed
+
+    await select(r, tiles, key, on_read)
     v = await r.scene(road.on_picker, "the picker")
     b = v.find(slot_word, ("button",)) or v.find("決定", ("button",)) or v.find("決定")
     if not b:
@@ -637,7 +654,7 @@ async def form_top(r: Run, idol: str, names: list[str]) -> int:
 
 
 async def back_to_setup(r: Run) -> View:
-    for _ in range(3):
+    for _ in range(6):  # « steps back a slot at a time (Sub 3 → … → Main → the setup), keeping what was committed
         v = await r.scene()
         if road.on_setup(v) and not road.on_picker(v):
             return v
@@ -649,7 +666,11 @@ async def back_to_setup(r: Run) -> View:
 # ───────────────────────────── the procedure ─────────────────────────────
 
 async def road_memories(r: Run) -> str:
-    idol = r.args["idol"]
+    return await scrape(r, r.args["idol"], str(r.args.get("subs", "1")) != "0")
+
+
+async def scrape(r: Run, idol: str, subs: bool = True) -> str:
+    """The catalogue of `idol`'s memories (road-memories); leaves the setup formed top by power."""
     root = r.service.cfg.data / "road" / "memories"
     thumbs_dir = root / idol
     thumbs_dir.mkdir(parents=True, exist_ok=True)
@@ -740,7 +761,7 @@ async def road_memories(r: Run) -> str:
         if t["plan"] and t["plan"] not in plans:
             plans.append(t["plan"])
     answers: dict = {}
-    if str(r.args.get("subs", "1")) != "0":
+    if subs:
         for plan in plans:
             own = [t for t in tiles if t["plan"] == plan]  # list order: groups by their best, then by power
             if len(own) < 2:

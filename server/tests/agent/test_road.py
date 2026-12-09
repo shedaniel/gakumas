@@ -359,3 +359,10 @@ def test_snap_hand_puts_cards_on_their_label_strips():
     assert road.snap_hand([("a", 60), ("b", 155), ("c", 300), ("d", 455)], [440.0]) == [
         ("a", 60), ("b", 155), ("c", 300), ("d", 440.0)]
     assert road.snap_hand([("a", 188), ("眠気", 523)], [188.5]) == [("a", 188.5), ("眠気", 351.5)]  # dark strip
+
+
+def test_best_name_base_card_spelt_with_kanji_one():
+    names = ["スタンドプレ一", "スタンドプレー+", "虹色ドリーマ一", "虹色ドリーマー+"]
+    assert road.best_name("スタンドプレー", names)[0] == "スタンドプレ一"
+    assert road.best_name("スタンドプレー+", names)[0] == "スタンドプレー+"
+    assert road.best_name("虹色ドリーマー", names)[0] == "虹色ドリーマ一"

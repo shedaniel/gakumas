@@ -945,7 +945,9 @@ and plays to the end:
    to the P図鑑 catalogue) and section headers are joined where pages overlap. Each card's in-battle
    text is compared with its P図鑑 text: when they match but for numbers, the card is rebuilt with the
    battle's numbers (`customised`). The Pアイテム tab gives the item texts (names not in the catalogue
-   are taken by shape). A pile read past its header count drops, from its end, cards another pile already holds:
+   are taken by shape). Names compare with a kanji 一 after katakana read as ー (`name_key`): P図鑑 spells the base
+   cards スタンドプレ一 and 虹色ドリーマ一 that way, and the battle's 「スタンドプレー」 matched the + card and was
+   then taken as customised. A pile read past its header count drops, from its end, cards another pile already holds:
    on the page where 山札's tail and an empty 除外 header both show, the tail was read again under 除外 (five of the
    twelve 2026-12-09 scouts had 2–3 phantom cards this way).
 2. **Schedule**: the dial's popup: the current turn, the pass rank, the Vo/Da/Vi multipliers, each later
@@ -1028,13 +1030,38 @@ read (scrolled until it stops changing) and logged, and it is closed (the round 
 popup is seen (2026-12-08: added, not yet run on the live game). The result is kept for that stage's tries
 (`r.road_setup_events`) and saved as `events_setup`.
 
-**`road-clear`** (params `idol`, `upto`, `rank`, `think`, `objective`, `stage`) clears an idol's stages in order: home →
+**`road-clear`** (params `idol`, `upto`, `rank`, `think`, `objective`, `stage`, `memsets`) clears an idol's stages in order: home →
 コンテスト tab → アイドルへの道 → the idol (matched loosely: OCR reads 氷 as 永) → the map, 挑戦する on the current
 stage (or, with `stage`, that stage's node first: `select_stage` taps the node's number and scrolls the map until it
 shows; the selected node reads STAGE n above its 挑戦する (its big white number can go unread, as on stage 24; then the neighbours above and below give it. On some maps the full-frame read misses every node number: `map_numbers` then reads a crop of the map, once as is and once with white digits inverted, and taps by the crop's positions). A pinned run that lands on another stage's setup (the current one) goes back to the map first, and a stage's results exit (一覧に戻る) lands on that idol's own map, not the アイドルへの道 top; after it reaches `rank` the run selects the stage the map
 opened on, `selected_stage`, since the map keeps the picked node selected) → the setup (memories picked by ステージ総合力, slot by slot: each pick waits for the picker to move to the next slot, メイン → サブ1–3; when the button reads plain サブ決定, its number unread, the slot is the count of tiles marked …編成中; the setup shows through behind the picker, so only a setup without メイン/サブ決定 ends the formation, and a setup still showing the empty-state hint gets a second formation; 「メモリー未編成」 (挑戦する with no memories, which would auto-fill defaults) is cancelled. Early stages have fewer Sub slots. Formed on every run's first try, since the game keeps the last formation, which may be an earlier run's rotated set; changed every second miss, except on max-score stages, `MAX_SCORE_STAGES` = {24}, which keep the strongest) → `play_battle`. Below
 `rank` it retries through 再挑戦 and the 「再挑戦確認」 dialog (編成して on every second miss, else 同じ編成で), up to
 8 tries (param `tries`: a per-stage budget; when set, running out of it ends the run cleanly instead of failing, for rotating idols); stops after `upto`. **Fast mode** (`fast=1` on road-play and road-clear): the status list (the side panel popup, several scrolls, ~3–5 s) is read at battle start and then only when `status_check_due` says so: on a stage event's turn and the one after, after a misplay, every 4 turns, or when the HUD's 体力 / 元気 / score at a turn change disagree with the mirror's prediction (score by more than 2% or 50). Otherwise the mirror's own statuses stand and its plays-left is kept. Each forced read logs 「fast: statuses read at Tn (why)」 and the battle ends with the read/skip counts. The deck and P items are only read once per battle anyway. Before tapping a card the player clears a leftover selection (a SELECT label on screen, or any retry) with a tap on the stage at (270, 250): a selected card that cannot be played (覚醒 without 好調) kept the taps on other cards from landing and the turn looped. Two HUD score reads in a row below 90% of the mirror's resync the mirror down (one is a short read; two mean the mirror over-scores, e.g. an item read without its use limit). On the P item tab a 「(試験・ステージ内N回)」 read at the head of the next item moves back to the item above (`parse_items`). A HUD score more than 2.5× (+20,000) the mirror's is taken as a misread (an extra digit) and not synced, since a synced score never drops again. `wait_ready` counts the hand as settled only when two reads 0.3 s apart agree on the names and their x positions (to 12 px): a read taken while the drawn cards still slide in put taps on the neighbouring card. A run that starts on another idol's stage setup or map (the last run's) goes home first (`shows_idol`). A run cut off mid-battle (game exit) resumes through 「アイドルへの道再開」 → 再開する. Hand reading and taps (2026-12-09): a crowded hand cuts each label off at the next card (「シプレヒリクションスリリン花萌季…」), so `split_labels` also matches name prefixes (4+ characters) and places cards by the matched lengths; a lone label whose OCR box ran into a neighbour or blank space is placed by its right edge; then `snap_hand` moves each card onto its label strip, found by `card_bands` (columns of the label row y 824–852 that are mostly light with some dark, in runs 60–170 px wide). Up to 3 cards sit 163 px apart around x 270 (1: 270; 2: 188.5, 351.5), so a card with a dark strip (眠気) still gets its place when the strips found agree with that layout. When strips and names have the same count they pair in order, else each name moves to a strip within 80 px. A SELECT in the hand row (a card left selected) makes `wait_ready` deselect first. When the hand reads a different subset each time (overlapping cards), it is taken as settled after three reads in a row agree on the positions of the cards they share. A run that finds another idol's battle on screen (`data/road/current.json` names another idol; e.g. a run stopped mid-battle) retires it before going on.
+**Memory sets in road-clear** (param `memsets`, default 1; `server/gk/agent/memform.py`). On a stage's first try
+the setup is formed with the set the ranker picks (Memory sets, under Exam engine), not by ステージ総合力:
+
+1. The idol's catalogue (`road/memories/<idol>.json`) is scraped first if it is missing (road-memories).
+2. `tools/exam/memsets.py --idol --stage --jobs 4` runs as a subprocess (nice 10, about 2 min). Its result is
+   cached as `road/memsets/<idol>-<stage>-<catalogue mtime>.json`, so tries and runs reuse it.
+3. Each `finalists` set and the ステージ総合力 top set (`baseline`) is formed in the picker by key (`form_set`).
+   Every tile is found by its catalogue key (group + index under the picker's sort, as road-memories maps it) and
+   checked: its power must equal the catalogue's, or its art must match the catalogue's thumb. As the last
+   memory is selected, the preview gives the whole set's Vo/Da/Vi %, 体力 and stats. The reads are cached in
+   `…-reads.json` as they come.
+4. Those sets are played again with the read % (`--rerank` on a copy of the result whose `finalists` include the
+   baseline, `--race-seeds 32 --race-z 99`, so every set gets 32 race games). `decide` orders them by race mean.
+   The baseline stays first unless a set beats it under race: greedy alone misjudged 香名江's stage 24 (the
+   baseline raced 390k against the greedy top's 326–344k). The order is cached in `…-chosen.json`.
+5. The first set is formed and committed. The setup's memory powers are compared with the set's, and the run
+   logs 「memory set #k: <key>: predicted mean …; read …%」. `r.road_memset` (key, rank, race/greedy mean,
+   P(target), the % read) goes into the battle trace's first row as `memset`.
+
+**Retries** (`next_set`): a miss keeps the set, always on `MAX_SCORE_STAGES`. Elsewhere, after 2 misses at the
+same set, the run moves to the next set in the order if its mean (race, else greedy) is within 5% (`NOISE`) of
+the first's. Only then does it take 編成して at the 「再挑戦確認」 dialog, else 同じ編成で. Anything that fails
+(the ranker, a key the picker does not show, a read) logs 「memory sets: …; forming by ステージ総合力 instead」,
+empties the setup and falls back to `form_deck` and its rotation for the rest of the run on that stage.
+
 A stage's 3 stars on the map are its best rank (3 = 1st). Errors inside a battle resume from whatever is on screen,
 up to 6 times. Note a 3rd place is a pass (most stages need 3位以上) and unlocks the next stage, so a restarted run
 goes on from there; use `stage` to go back.

@@ -114,7 +114,10 @@ def number(els: list[dict]) -> int | None:
 # ───────────────────────────── card names ─────────────────────────────
 
 def name_key(text: str) -> str:
-    return norm(text).replace("！", "!").replace("＋", "+").upper()
+    """A name to compare: the kanji 一 after katakana is the long-vowel ー (P図鑑's OCR named the base cards
+    スタンドプレ一 and 虹色ドリーマ一, so the battle's 「スタンドプレー」 matched the + card closer)."""
+    t = norm(text).replace("！", "!").replace("＋", "+").upper()
+    return re.sub(r"(?<=[ァ-ヶ])[一—―−]", "ー", t)
 
 
 def best_name(text: str, names: list[str], least: float = 0.6) -> tuple[str | None, float]:
@@ -746,6 +749,8 @@ def trace(r: Run, row: dict) -> None:
     if name is None:
         name = f"{norm(r.args.get('idol') or 'unknown')}-{getattr(r, 'road_stage', None) or 'x'}-{int(time.time())}.jsonl"
         r.road_trace = name
+        if getattr(r, "road_memset", None):  # the set road-clear formed (memform), on the battle's first row
+            row = {**row, "memset": r.road_memset}
     with open(root / name, "a") as f:
         f.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
 
@@ -1853,6 +1858,16 @@ async def select_stage(r: Run, n: int) -> View:
     raise Failed(f"stage {n} not found on the map")
 
 
+async def reset_quietly(r: Run) -> None:
+    """Back to the setup and empty it, for form_deck after a failed ranked formation (errors ignored)."""
+    from gk.agent import memories
+    try:
+        await memories.back_to_setup(r)
+        await memories.reset_setup(r)
+    except Exception as e:  # noqa: BLE001
+        await r.step(f"could not empty the setup: {e}", "warn")
+
+
 def retry_dialog(v: View) -> bool:
     # The result screen's 再挑戦 button reads close enough to 同じ編成で再挑戦: 一覧に戻る rules it out
     return bool(v.find("再挑戦確認") or v.find("同じ編成で再挑戦")) and not v.find("一覧に戻る")
@@ -1885,6 +1900,9 @@ async def road_clear(r: Run) -> str:
     stage = None
     pick = int(r.args["stage"]) if r.args.get("stage") else None  # a cleared stage to play again first
     current = None
+    use_sets = str(r.args.get("memsets", "1")) != "0"
+    plans: dict[int, dict] = {}  # stage → the ranked memory sets and the retry state (memform)
+    r.road_memset = None
     for _ in range(200):
         v = await open_idol(r, idol)
         if on_map(v):
@@ -1917,7 +1935,22 @@ async def road_clear(r: Run) -> str:
             # The game keeps the last formation, which may be a rotated (weaker) set from an earlier run: the
             # first try of a run starts from the strongest memories. Later misses rotate to others every second
             # try, except on max-score stages (24), where a weaker set cannot help.
-            if v.find("メインメモリーのおすすめ効果") or n == 0 or (n % 2 == 0 and stage not in MAX_SCORE_STAGES):
+            state = plans.setdefault(stage, {}) if use_sets else None
+            change = bool(state and state.pop("change", False))
+            if v.find("メインメモリーのおすすめ効果") or n == 0 or change or (
+                    state is None and n % 2 == 0 and stage not in MAX_SCORE_STAGES):
+                if state is not None and not state.get("failed"):
+                    try:
+                        from gk.agent import memform
+                        await memform.form_ranked(r, idol, stage, state)
+                        v = await r.scene(on_setup, "the setup with memories")
+                    except Exception as e:  # noqa: BLE001 - any failure falls back to the old formation
+                        await r.step(f"memory sets: {e}; forming by ステージ総合力 instead", "warn")
+                        state["failed"] = True
+                        r.road_memset = None
+                        await reset_quietly(r)
+            if v.find("メインメモリーのおすすめ効果") or (
+                    (n == 0 or (n % 2 == 0 and stage not in MAX_SCORE_STAGES)) and (state is None or state.get("failed"))):
                 for _ in range(2):  # a formation left empty (the picker closed early) shows the empty-state hint
                     await form_deck(r, offset=0 if n == 0 or stage in MAX_SCORE_STAGES else (n // 2) * 2 % 6)
                     v = await r.scene(on_setup, "the setup with memories")
@@ -2001,8 +2034,17 @@ async def road_clear(r: Run) -> str:
             await r.tap(b, f"retry stage {stage}")
             v = await r.scene(lambda v: in_battle(v) or on_setup(v) or retry_dialog(v), "the retry",
                               timeout=40)
-            if retry_dialog(v):  # 編成して (to the setup, where the memories change every second miss) or 同じ編成で
-                v = await confirm_retry(r, v, reform=tries[stage] % 2 == 0)
+            state = plans.get(stage)
+            if state is not None and not state.get("failed") and "chosen" in state:
+                from gk.agent import memform
+                state["change"] = memform.next_set(state, state["chosen"]["order"], stage in MAX_SCORE_STAGES)
+                reform = state["change"]
+                if reform:
+                    await r.step(f"stage {stage}: two misses with set #{state['idx']}; next set (within noise)")
+            else:
+                reform = tries[stage] % 2 == 0
+            if retry_dialog(v):  # 編成して (to the setup, where the memories may change) or 同じ編成で
+                v = await confirm_retry(r, v, reform=reform)
             if on_setup(v):
                 continue
     return "; ".join(done) or "nothing cleared"
@@ -2306,6 +2348,7 @@ def procedures(make, param):
                   param("think", "Seconds of search per play", "2", ("1", "2", "4")),
                   objective,
                   param("setup_events", "Read the stage's events off the setup's 応援/トラブル icons", "1", ("1", "0")),
+                  param("memsets", "Form the set the memory-set ranker picks (else by ステージ総合力)", "1", ("1", "0")),
                   param("fast", "Skip the status list while the mirror and the HUD agree", "0", ("0", "1")),
                   param("master_check", "Check the read against master data (log only)", "1", ("1", "0")))),
             make("road-scout", "Scout アイドルへの道 decks", road_scout,
