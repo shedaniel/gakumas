@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import math
 import random
+import re
 
 from .effects import (
     Buff, Card, CardMod, Cond, Consume, Convert, Delayed, Draw, ExtraPlay, ExtraTurn, Gain,
@@ -371,7 +372,8 @@ def _new_card(s: State, card: Card) -> int:
 
 def _upgrade(s: State, i: int) -> None:
     c = s.cards[i]
-    if not c.upgraded and (u := s.lib.get(c.name + "+")):
+    # P図鑑 spells some base cards with a kanji 一 (虹色ドリーマ一) but their + card with ー
+    if not c.upgraded and (u := s.lib.get(c.name + "+") or s.lib.get(re.sub(r"(?<=[ァ-ヶ])一", "ー", c.name) + "+")):
         s.cards[i] = u
 
 

@@ -416,3 +416,11 @@ def test_every_n_uses_skips_its_card_when_another_trigger_runs_out():
         assert s.score == 4 and len(s.triggers) == 1
         play(s, 1, rng)
         assert s.score == 4
+
+
+def test_upgrade_finds_the_plus_card_of_a_base_spelt_with_kanji_one():
+    from gk.exam.sim import _upgrade
+    base, plus = mk("ドリーマ一", ["好印象+1"]), mk("ドリーマー+", ["好印象+4"])
+    s, _ = state([base], lib={"ドリーマ一": base, "ドリーマー+": plus})
+    _upgrade(s, 0)
+    assert s.cards[0].name == "ドリーマー+"
