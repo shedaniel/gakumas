@@ -739,6 +739,10 @@ def trace_state(s) -> dict:
             "plays_left": s.plays_left, "tbuff": dict(s.tbuff), "pct": {k: list(v) for k, v in s.pct.items()}}
 
 
+def trace_name(r: Run) -> str:
+    return f"{norm(r.args.get('idol') or 'unknown')}-{getattr(r, 'road_stage', None) or 'x'}-{int(time.time())}.jsonl"
+
+
 def trace(r: Run, row: dict) -> None:
     """One line per play under data/road/traces/<idol>-<stage>-<start>.jsonl: the screen before (HUD,
     statuses at the turn's start), the play, and the engine's state before and after it. The next row's
@@ -747,10 +751,13 @@ def trace(r: Run, row: dict) -> None:
     root.mkdir(parents=True, exist_ok=True)
     name = getattr(r, "road_trace", None)
     if name is None:
-        name = f"{norm(r.args.get('idol') or 'unknown')}-{getattr(r, 'road_stage', None) or 'x'}-{int(time.time())}.jsonl"
-        r.road_trace = name
-        if getattr(r, "road_memset", None):  # the set road-clear formed (memform), on the battle's first row
+        name = r.road_trace = trace_name(r)
+    if not (root / name).is_file():  # the battle's first row
+        if getattr(r, "road_memset", None):  # the set road-clear formed (memform)
             row = {**row, "memset": r.road_memset}
+        if getattr(r, "road_saved", None):  # the stage as this battle read it: data/road/stages is overwritten
+            (root / name.replace(".jsonl", ".config.json")).write_text(
+                json.dumps(r.road_saved, ensure_ascii=False, indent=1))
     with open(root / name, "a") as f:
         f.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
 
@@ -1212,6 +1219,14 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
     stg = stage_turns({"mults": known, "turns": types})
     mults = turn_mults(stg)
     events = {now + k: t for k, t in sched["events"].items() if now + k <= total}
+    cur = current_battle(r)
+    if now > 1 and cur and SequenceMatcher(None, norm(cur.get("idol") or ""), norm(r.args.get("idol") or "")).ratio() >= 0.75:
+        # a battle resumed mid-way (game exit, a restart): the setup never showed, so the stage and the trace
+        # come from current.json, written when it started; the trace goes on in the same file
+        if getattr(r, "road_stage", None) is None and cur.get("stage"):
+            r.road_stage = cur["stage"]
+        if cur.get("trace") and cur.get("stage") == getattr(r, "road_stage", None):
+            r.road_trace = cur["trace"]
     setup = getattr(r, "road_setup_events", None)
     setup = setup[1] if setup and setup[0] == getattr(r, "road_stage", None) else {}
     events, notes = merge_setup_events(events, setup, now)
@@ -1258,12 +1273,16 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
     r.road_mirror = m  # pick_choice reads the choices the mirror made (and may redo its play)
     r.road_choices, r.road_pre, r.road_tapped = [], (None, None), []
     try:  # which idol is mid-battle, for a later run that finds the 再開 dialog (cut_idol)
-        (r.service.cfg.data / "road" / "current.json").write_text(json.dumps({"idol": r.args.get("idol"), "t": time.time()}))
+        if getattr(r, "road_trace", None) is None:  # name the trace now, so a resume can carry on in it
+            r.road_trace = trace_name(r)
+        (r.service.cfg.data / "road" / "current.json").write_text(json.dumps(
+            {"idol": r.args.get("idol"), "stage": getattr(r, "road_stage", None), "trace": r.road_trace,
+             "t": time.time()}, ensure_ascii=False))
     except OSError:
         pass
     await feed.emit(feed.start, m.s)
     turn_seen = hud["turns_left"]
-    fast = str(r.args.get("fast", "0")) == "1"  # skip the status list while the mirror and the HUD agree
+    fast = str(r.args.get("fast", "1")) == "1"  # skip the status list while the mirror and the HUD agree
     ev_turns = {int(k) for k in (config.get("events") or {})}
     status_turn, status_reads, status_skips = now, 1, 0
     low_reads = 0  # HUD score reads in a row below the mirror's
@@ -1587,12 +1606,18 @@ async def setup_stage(r: Run) -> int | None:
     return int(m.group(1)) if m else None
 
 
-def cut_idol(r: Run) -> str | None:
-    """The idol whose road battle started last (data/road/current.json, written at each battle start)."""
+def current_battle(r: Run) -> dict:
+    """The road battle that started last: {idol, stage, trace, t} (data/road/current.json, written at each battle
+    start; stage and trace since 2026-12-09)."""
     try:
-        return json.loads((r.service.cfg.data / "road" / "current.json").read_text()).get("idol")
+        return json.loads((r.service.cfg.data / "road" / "current.json").read_text())
     except (OSError, ValueError):
-        return None
+        return {}
+
+
+def cut_idol(r: Run) -> str | None:
+    """The idol whose road battle started last."""
+    return current_battle(r).get("idol")
 
 
 async def open_idol(r: Run, idol: str) -> View:
