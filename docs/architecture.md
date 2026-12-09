@@ -1593,7 +1593,7 @@ search's p90 for the best play (香名江 stage 25, 619,709 against p90 388k at 
 a try is doomed when P(reach) = 0: the best sample × 1.75 is still short, with at least 32 samples. Without the
 allowance the rule would have retired that winning try at T14 (no rollout near 492k).
 
-- Before a stage (road-clear, memory sets on): the target for the run's `rank` (`rank_target`: the stage file's
+- Before a stage (road-clear with memory sets on and `retire` not 0; not on `MAX_SCORE_STAGES`): the target for the run's `rank` (`rank_target`: the stage file's
   results and master reference when there is one, else master data's rivals for the set's schedule) against every
   ranked set's race and greedy games. The step 「stage N: rank R needs T; #1: P(reach) … over n games, best …」 shows
   each set; when every set is doomed the run ends there (「…; not playing it」), as a spent try budget does. 香名江's

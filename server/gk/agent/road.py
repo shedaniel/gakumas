@@ -2679,7 +2679,8 @@ async def road_clear(r: Run) -> str:
                     await r.step(f"setup events: {e}; going on without", "warn")
                     r.road_setup_events = None
                 v = await r.scene(on_setup, "the setup", timeout=15)
-            if state is not None and not state.get("failed") and "chosen" in state and "doom" not in state:
+            if (state is not None and not state.get("failed") and "chosen" in state and "doom" not in state
+                    and stage not in MAX_SCORE_STAGES and r.args.get("retire", "1") != "0"):
                 state["doom"] = await stage_doomed(r, idol, stage, want, state["chosen"])
             if state and state.get("doom"):  # no set can make it: every try would be a 15-minute loss
                 await r.step(f"stage {stage}: {state['doom']}; not playing it", "warn")
