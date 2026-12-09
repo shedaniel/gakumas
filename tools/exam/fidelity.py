@@ -4,7 +4,7 @@
     server/.venv/bin/python tools/exam/fidelity.py [--data DIR] [--worst 15] [--trace GLOB] [--rows]
 
 Each `data/road/traces/<idol>-<stage>-<start>.jsonl` (one row per play, docs/architecture.md, アイドルへの道
-battles) is replayed in a fresh engine mirror built from `data/road/stages/<idol>-<stage>.json`, with the
+battles) is replayed in a fresh engine mirror built from its `<trace>.config.json` snapshot (else `data/road/stages/<idol>-<stage>.json`), with the
 current rules: at each row the mirror is synced to what the screen showed (体力, 元気, score, the status
 list at a turn's start, the hand, this turn's type and %), the card that was really played is applied,
 and the result is compared with the next row's HUD. A play whose next row is in the same turn is a
@@ -23,7 +23,6 @@ import collections
 import fnmatch
 import json
 import os
-import random
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -32,33 +31,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "server"))
 
 from gk.exam import sim  # noqa: E402
 from gk.exam.compiler import compile_stage  # noqa: E402
-from gk.exam.rulelang import stage_rules  # noqa: E402
-from gk.exam.stage import TYPES, _cards, stage_turns, turn_mults  # noqa: E402
-
-# status list name → (engine attribute or buff key, which number to compare); only the statuses the road
-# agent reads (road.STATUS_NAMES), so a status missing from the list really is 0
-STATUS = {
-    "集中": ("focus", "n"), "好印象": ("impression", "n"), "やる気": ("motivation", "n"),
-    "好調": ("good", "turns"), "絶好調": ("perfect", "turns"), "全力値": ("fullpower", "n"),
-    "消費体力減少": ("tbuff:half_cost", "turns"), "消費体力増加": ("tbuff:double_cost", "turns"),
-    "消費体力削減": ("cost_cut", "n"), "不調": ("tbuff:bad", "turns"), "不安": ("tbuff:anxiety", "turns"),
-    "低下状態無効": ("debuff_immune", "n"),
-    "パラメータ上昇量増加": ("pct:score_boost", "pct"), "パラメータ上昇量減少": ("pct:score_down", "pct"),
-    "好印象強化": ("pct:boost_impression", "pct"),
-}
-
-
-def status_value(s: sim.State, key: str) -> float:
-    if key.startswith("tbuff:"):
-        return s.tbuff.get(key[6:], 0)
-    if key.startswith("pct:"):
-        return sum(v for v, _ in s.pct.get(key[4:], ()))
-    return getattr(s, key)
-
-
-def read_value(d: dict, which: str) -> int | None:
-    v = d.get(which)
-    return d.get("n") if v is None else v
+from gk.exam.traces import (STATUS, Mirror, answers, clean, played, read_value,  # noqa: E402,F401
+                            snapshot_path, status_value)
 
 
 @dataclass
@@ -95,132 +69,6 @@ class Report:
     texts: dict[str, tuple] = field(default_factory=dict)
 
 
-class Mirror:
-    """The engine state kept in step with a trace, as the road agent's mirror does."""
-
-    def __init__(self, config: dict, first_turn: int):
-        deck, lib = _cards(config)
-        self.rng = random.Random(0)
-        st = stage_turns(config)  # {mults: per type, turns: [type]}; old per-turn files too
-        mults = turn_mults(st)
-        types = [t if t in TYPES else "" for t in st["turns"]]
-        self.known = dict(st["mults"])
-        self.s = s = sim.new_state(deck, mults, int(config.get("stamina") or 30), self.rng, lib=lib, start=False)
-        s.deck, s.hand = list(range(len(deck))), []
-        s.turn = first_turn
-        events, items, _ = stage_rules(config)
-        sim.add_stage(s, events, items, types,
-                      extra_draw=int(config.get("extra_draw") or 0), now=first_turn)
-
-    def observe_turn(self, row: dict, turn: int | None = None) -> None:
-        """This turn's type and multiplier as the HUD shows them (the schedule read can miss a turn). The
-        schedule's % for that type wins over the HUD's (a misread digit), when the schedule has it."""
-        s = self.s
-        t = (turn or s.turn) - 1
-        if row.get("turn") and row.get("turns_left"):
-            total = row["turn"] + row["turns_left"] - 1
-            if total > s.max_turns:
-                s.mults = s.mults + [s.mults[-1]] * (total - s.max_turns)
-                if s.turn_types:
-                    s.turn_types = s.turn_types + [s.turn_types[-1]] * (total - s.max_turns)
-                s.max_turns = total
-        mult = self.known.get(row.get("type")) or (row.get("mult") or 0) / 100
-        if mult and 0 <= t < len(s.mults):
-            s.mults[t] = mult
-        if row.get("type") in TYPES:
-            while len(s.turn_types) <= t:
-                s.turn_types.append("")
-            s.turn_types[t] = row["type"]
-
-    def end_turn(self) -> None:
-        s = self.s
-        sim.end_turn(s, self.rng)
-        s.deck += s.hand
-        s.hand = []
-        s.whim = {}
-
-    def sync_hand(self, names: list[str]) -> list[int]:
-        s = self.s
-        s.deck += s.hand
-        s.hand = []
-        out = []
-        for n in names:
-            piles = (s.deck, s.discard, s.removed, s.held)
-            if not any(s.cards[i].name == n for p in piles for i in p):
-                # a short read ("シュプレヒコール" for "シュプレヒコール+"): the deck card it starts
-                n = next((s.cards[i].name for p in piles for i in p if s.cards[i].name.startswith(n)), n)
-            pool = next((p for p in piles if any(s.cards[i].name == n for i in p)), None)
-            if pool is None:
-                card = s.lib.get(n)
-                if card is None:
-                    continue
-                out.append(sim._new_card(s, card))
-                continue
-            i = next(i for i in pool if s.cards[i].name == n)
-            pool.remove(i)
-            out.append(i)
-        s.hand = out
-        return out
-
-    def sync(self, row: dict, statuses: bool) -> None:
-        s = self.s
-        hud = row["hud"]
-        if hud.get("hp") is not None:
-            s.stamina = hud["hp"]
-            s.max_stamina = max(s.max_stamina, s.stamina)
-        if hud.get("genki") is not None:
-            s.genki = hud["genki"]
-        if hud.get("score") is not None:
-            s.score = hud["score"]
-        st = row.get("statuses")
-        if not statuses or st is None:
-            return
-        for name, (key, which) in STATUS.items():
-            v = read_value(st[name], which) if name in st else 0
-            if v is None:
-                continue
-            if key.startswith("tbuff:"):
-                if v:
-                    s.tbuff[key[6:]] = v
-                else:
-                    s.tbuff.pop(key[6:], None)
-            elif key.startswith("pct:"):
-                if v:
-                    s.pct[key[4:]] = ((v, st[name].get("turns")),)
-                else:
-                    s.pct.pop(key[4:], None)
-            else:
-                setattr(s, key, v)
-        if "スキルカード使用数追加" in st:
-            s.plays_left = 1 + (st["スキルカード使用数追加"].get("n") or 0)
-
-
-def clean(rows: list[dict], max_hp: int) -> None:
-    """Drop HUD reads that cannot be right: a score off the longest non-decreasing run of scores (a score
-    never drops, so a misread digit shows up as a dip or a spike), 体力 above the maximum."""
-    idx = [i for i, r in enumerate(rows) if r["hud"].get("score") is not None]
-    vals = [rows[i]["hud"]["score"] for i in idx]
-    best: list[int] = []   # longest non-decreasing subsequence, O(n²) is fine for a battle
-    prev = [-1] * len(vals)
-    length = [1] * len(vals)
-    for j in range(len(vals)):
-        for k in range(j):
-            if vals[k] <= vals[j] and length[k] + 1 > length[j]:
-                length[j], prev[j] = length[k] + 1, k
-    if vals:
-        j = max(range(len(vals)), key=lambda x: length[x])
-        while j >= 0:
-            best.append(j)
-            j = prev[j]
-    keep = {idx[j] for j in best}
-    for i in idx:
-        if i not in keep:
-            rows[i]["hud"]["score"] = None
-    for r in rows:
-        if r["hud"].get("hp") is not None and not 0 <= r["hud"]["hp"] <= max_hp:
-            r["hud"]["hp"] = None
-
-
 def same_hud(a: dict, b: dict) -> bool:
     """Both reads show the same 体力 and score (and 元気 when both read it)."""
     if any(a.get(k) is None or b.get(k) is None for k in ("hp", "score")):
@@ -238,30 +86,6 @@ def agreement(s: sim.State, row: dict) -> int:
             obs = read_value(st[name], which) if name in st else 0
             n += obs is not None and obs == status_value(s, key)
     return n
-
-
-def played(row: dict, nxt: dict | None) -> str | None:
-    """The card the trace says was played at `row` ("SKIP" for a rest), or None when it stayed in the
-    next hand (a missed tap); the next row's `misplay` (the road agent found the tap played another card)
-    wins."""
-    p = row["play"]
-    mis = (nxt or {}).get("misplay")
-    if mis and mis.get("meant") == p:   # the road agent saw that the tap played another card
-        return mis["played"]
-    if p == "SKIP" or nxt is None or nxt["turn"] != row["turn"]:
-        return p
-    if collections.Counter(nxt["hand"])[p] < collections.Counter(row["hand"])[p]:
-        return p
-    return None
-
-
-def answers(row: dict, nxt: dict | None) -> tuple:
-    """The popup answers to force on the play at `row` (sim.State.forced; card names, None for none): the
-    row's `choices`, or the next row's `misplay` ones when the tap played another card (the same tiles
-    named other cards then)."""
-    mis = (nxt or {}).get("misplay")
-    got = mis.get("choices") if mis and mis.get("meant") == row["play"] and "choices" in mis else row.get("choices")
-    return tuple(None if c == "なし" else c for _, c in got or ())
 
 
 def card_text(s: sim.State, name: str) -> tuple:
@@ -295,7 +119,7 @@ def replay(path: Path, stages: Path, rep: Report, reference: bool = False) -> No
     if not rows:
         return
     stem = path.stem.rsplit("-", 1)[0]
-    cfg_path = stages / f"{stem}.json"
+    cfg_path = snapshot_path(path) if snapshot_path(path).is_file() else stages / f"{stem}.json"
     if not cfg_path.exists():
         rep.notes.append(f"{path.name}: no stage config {cfg_path.name}")
         return
