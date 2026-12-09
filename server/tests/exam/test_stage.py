@@ -462,3 +462,23 @@ def test_trailing_letter_and_type_word():
     from gk.exam.compiler import compile_text
     assert compile_text("以降、夕ン終了時、好印象が55以上の場合、元気の400%分スコア上昇Cビジュアル")[2] == "ok"
     assert compile_text("以降、夕ーン終了時、の好印象が55以上の場合、元気の400%分スコア上昇")[2] == "ok"
+
+
+def test_an_added_turn_goes_after_the_schedule():
+    s, rng = state([mk("extra", ["ターン追加+1"]), mk("later", ["2ターン後、パラメータ+7"])],
+                   turns=(1.0, 1.0, 3.0), filler=12)
+    add_stage(s, {2: "パラメータ+100", 3: "パラメータ+1000"}, (), ["vo", "da", "vi"])
+    sim.begin(s, rng)
+    s.hand = [0, 1]
+    sim.apply(s, 0, rng)
+    assert (s.max_turns, s.mults, s.turn_types) == (4, [1.0, 1.0, 3.0, 3.0], ["vo", "da", "vi", "vi"])
+    sim.end_turn(s, rng)
+    assert s.turn == 2 and s.score == 100       # turn 2's event on turn 2, not one early or late
+    s.hand = [1]
+    sim.apply(s, 1, rng)
+    sim.end_turn(s, rng)
+    assert s.turn == 3 and s.score == 3100
+    sim.end_turn(s, rng)
+    assert s.turn == 4 and not s.done and sim.turn_type(s) == "vi" and s.score == 3121   # 2ターン後 counts it
+    sim.end_turn(s, rng)
+    assert s.done
