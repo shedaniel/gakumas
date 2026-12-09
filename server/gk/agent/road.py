@@ -57,8 +57,6 @@ DIGITS = {
     "hp": (425, 155, 55, 35, 2),
 }
 CARD_Y = 740  # where a hand card is tapped
-# A search ahead after a play has ~2 s (the play's animation and the next settle) before the loop searches; a
-# longer one that misses (about 6 in 10: the HUD score differs from the mirror's) makes the loop wait the rest
 AHEAD_AFTER_PLAY = 3.0
 MAX_SCORE_STAGES = {24}  # stages scored for points, not rank (docs/roadmap: road solver objectives)
 SKIP_AT = (498, 586)
@@ -1665,9 +1663,9 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
                 now_turn = total - hud["turns_left"] + 1
                 why = status_check_due(m.s, hud, now_turn, ev_turns, status_turn, misplay)
                 guess = turn_change_guess(m.s, hud, total, bool(why))
-                if why:  # the list takes ~5 s: the search ahead ends before the loop searches
+                if why:
                     ahead.start(guess, params)
-                else:  # the second read comes ~1 s later: a miss would make the loop wait; only count
+                else:
                     dry = search_key(guess) if guess is not None else None
                 if why:
                     st = await read_statuses(r)
@@ -1686,7 +1684,7 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
             if st is not None:
                 was = {k: v for k, v in trace_state(m.s).items() if k not in ("score", "stamina", "genki")}
             m.sync_status(st, hud["hp"], hud["genki"])
-            if st is not None:  # what the list told the mirror it did not know (docs: Battle timing, status reads)
+            if st is not None:
                 now_st = {k: v for k, v in trace_state(m.s).items() if k not in ("score", "stamina", "genki")}
                 log.info("statuses T%d: %s", total - hud["turns_left"] + 1, "; ".join(
                     f"{k} {was[k]} → {now_st[k]}" for k in now_st if now_st[k] != was[k]) or "as the mirror")
@@ -1814,8 +1812,8 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         r.road_choices = list(m.s.chosen)
         r.road_taken = tuple(m.s.chosen)
         r.road_tapped = []
-        if a != sim.REST and budget <= AHEAD_AFTER_PLAY:  # the next search, on the mirror's guess, while the
-            ahead.start(after_play_guess(check[0], m.s, total, turn_seen), params)  # play animates
+        if a != sim.REST and budget <= AHEAD_AFTER_PLAY:
+            ahead.start(after_play_guess(check[0], m.s, total, turn_seen), params)
         await feed.emit(feed.played, m.s, a, check[0])  # the view follows the play at once
         trace(r, {"t": time.time(), "turn": m.s.turn, "turns_left": hud["turns_left"], "type": hud["type"],
                   "mult": hud["mult"], "hud": {k: hud[k] for k in ("hp", "genki", "score", "rivals")},

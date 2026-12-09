@@ -61,9 +61,9 @@ class Battle:
         self.timings: list[tuple[str, dict]] = []
         self.end: float | None = None
         self.memform: list[float] = []  # each memory commit's time
-        self.ahead = ""  # 「searched ahead: N used, M dropped」 (road.py, from 2026-12-10)
-        self.dry: dict[str, int] = defaultdict(int)  # turn changes without the list: the guess held / missed
-        self.lists: dict[str, int] = defaultdict(int)  # status lists: as the mirror / changed it
+        self.ahead = ""
+        self.dry: dict[str, int] = defaultdict(int)
+        self.lists: dict[str, int] = defaultdict(int)
 
     def phases(self) -> dict[str, float]:
         m, out = self.marks, {}
