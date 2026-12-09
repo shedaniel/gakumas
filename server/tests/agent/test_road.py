@@ -181,6 +181,22 @@ def test_rivals_target_beats_every_result_seen():
     assert road.rivals_target([]) is None
 
 
+STAGE25_REF = {"rivals": [{"place": 1, "min": 490267, "max": 492267}, {"place": 2, "min": 349905, "max": 351905},
+                          {"place": 3, "min": 209543, "max": 211543}, {"place": 4, "min": 104272, "max": 106272},
+                          {"place": 5, "min": 104272, "max": 106272}], "target": 492268}
+
+
+def test_stage_target_takes_the_read_only_when_master_agrees():
+    # 氷渡香名江 stage 25 (2026-12-10): a result read 491,263 / 350,818 / 550 made the rank-3 target 551
+    seen = [{"ours": None, "rivals": [491263, 350818, 550]}]
+    assert road.stage_target(road.rivals_target(seen, 3), STAGE25_REF, 3) == (211544, "master")
+    assert road.stage_target(road.rivals_target(seen, 1), STAGE25_REF, 1) == (491264, "read")
+    assert road.stage_target(None, STAGE25_REF, 1) == (492268, "master")  # no result seen yet
+    assert road.stage_target(492269, STAGE25_REF, 1) == (492268, "master")  # above every 1st master allows
+    assert road.stage_target(551, None, 3) == (551, "read")  # no master data: the read stands
+    assert road.stage_target(None, None, 1) == (None, "none")
+
+
 def test_result_scores_finds_our_row():
     from gk.agent.scene import El, View
 

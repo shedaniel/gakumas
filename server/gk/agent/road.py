@@ -1363,6 +1363,19 @@ def rivals_target(seen: list[dict], rank: int = 1) -> int | None:
     return max(finals) + 1 if finals else None
 
 
+def stage_target(read: int | None, ref: dict | None, rank: int = 1) -> tuple[int | None, str]:
+    """The battle's target and where it came from: the read (`rivals_target`) when it agrees with master data
+    (it beats the rival at `rank` by at most one point over that place's master range, so min + 1 ≤ read ≤ max + 1),
+    else master's (that place's max + 1). Without master rivals for the place the read stands as it is."""
+    rv = (ref or {}).get("rivals") or []
+    if len(rv) < rank:
+        return read, "read" if read else "none"
+    lo, hi = rv[rank - 1]["min"], rv[rank - 1]["max"]
+    if read is not None and lo + 1 <= read <= hi + 1:
+        return read, "read"
+    return hi + 1, "master"
+
+
 def result_scores(v: View, hint: int | None = None) -> tuple[int | None, list[int]]:
     """Our final Pt and the others' (best first) from the result ranking; ours is the row with ログ. Without
     ログ in view but all six rows, ours is the one nearest `hint` (the mirror's final score)."""
@@ -1452,7 +1465,8 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
     for n in notes:
         await r.step(f"schedule: {n}")
     seen = previous_stage(r).get("rivals_seen") or []
-    target = rivals_target(seen, int(r.args.get("rank") or 1))
+    rank = int(r.args.get("rank") or 1)
+    read_target = rivals_target(seen, rank)
     await r.step(f"stage: turn {now}/{total}, pass at rank {sched['pass_rank']}, "
                  f"mults {' '.join(f'{k} {v:g}' for k, v in stg['mults'].items())}, turns {' '.join(types)}; "
                  f"events {json.dumps(events, ensure_ascii=False)}")
@@ -1463,19 +1477,28 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         "events": {str(k): v for k, v in events.items()}, "items": list(items.values()),
         "events_setup": {str(k): v for k, v in setup.items()},  # read off the setup's 応援/トラブル icons
         "rivals_seen": seen,  # the others' final Pt on each result of this stage (result_scores)
-        "target": target,  # beats the rival at the wanted rank in every result seen; None before one
+        "target": read_target,  # beats the rival at the wanted rank in every result seen; None before one
         "extra_draw": None,  # filled below once the status list says whether 応援 is on
         "deck": deck,  # customised cards: their effect lines with the battle's numbers
         "custom": custom_lines,
     }
-    if target:
-        await r.step(f"target {target:,} (the rival at rank {r.args.get('rank') or 1} over {len(seen)} results)")
+    config = await master_check(r, config)
+    # the read target only when master data agrees with it (a misread rival can't set it), else master's
+    target, source = stage_target(read_target, config.get("reference"), rank)
+    config["target"] = target
+    if source == "master" and read_target:
+        await r.step(f"target {target:,} from master data (rank {rank}'s max + 1): the read {read_target:,} "
+                     f"over {len(seen)} results is out of its range", "warn")
+    elif source == "master":
+        await r.step(f"target {target:,} from master data (rank {rank}'s max + 1; no result of this stage seen)")
+    elif target:
+        await r.step(f"target {target:,} (the rival at rank {rank} over {len(seen)} results)")
     objective = r.args.get("objective") or "mean"
     if objective == "target" and not target:
         await r.step("objective target: no target yet (no result of this stage seen), searching for the mean", "warn")
         objective = "mean"
     goal = target if objective == "target" else None
-    config = compile_stage(await master_check(r, config))
+    config = compile_stage(config)
     save_stage(r, config)
     for what in (config.get("rules") or {}).get("partial") or []:  # 未対応: the engine skips it, so plans ignore it
         await r.step(f"未対応 (the engine can't run it): {what}", "warn")
