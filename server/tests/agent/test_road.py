@@ -525,7 +525,7 @@ def test_card_ban_statuses_sync_the_mirror():
     assert st["スキルカード使用不可"]["turns"] == 2  # a known status now, not 「unknown」
     m = road.Mirror(["私がスター"], [10.0] * 10, 30, load_cards())
     m.sync_status(st, 25, 5)
-    assert not m.s.tbuff  # the kind is not in the title: no ban guessed
+    assert not m.s.tbuff
     m.s.tbuff["no_mental"] = 1
     m.sync_status(st, 25, 5)
     assert m.s.tbuff["no_mental"] == 2

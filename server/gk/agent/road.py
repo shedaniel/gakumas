@@ -1320,7 +1320,7 @@ async def read_refusal(r: Run) -> str | None:
     """A refusal message on the frame now (the middle of the screen, where the game's notices show)."""
     try:
         got = await ocr_regions(r, await r.frame(), {"msg": (0, 150, 540, 520)})
-    except Exception:  # a failed read only loses the reason
+    except Exception:
         return None
     return refusal_reason([e["text"] for e in got["msg"]])
 
@@ -1847,8 +1847,8 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
     prev_landed = None  # that check's answer, for the next trace row
     wrong_lifts = 0  # plays in a row whose select tap lifted another card and whose card was not found
     sure = False  # the last play's card was read lifted before its playing tap: which_landed is not asked
-    refused: dict[str, str] = {}  # card → why, for the cards the game would not play at this decision
-    refused_at = None  # the decision they belong to: (turn, the hand read)
+    refused: dict[str, str] = {}
+    refused_at = None
     while True:
         hud = await wait_ready(r, names, timeout=60, allow_empty=played)
         if hud is None:
@@ -2000,7 +2000,7 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         if refused and (gone := drop_refused(m.s, stats, refused)):
             await r.step("refused by the game, searched without: " + ", ".join(
                 f"{n} ({refused[n]})" for n in gone), "warn")
-        if len(refused) >= MAX_REFUSED:  # bounded: past this many refusals the turn ends
+        if len(refused) >= MAX_REFUSED:
             for x in [x for x in stats if x != sim.REST]:
                 del stats[x]
         if sim.REST not in stats and not any(x != sim.REST for x in stats):
@@ -2069,7 +2069,7 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
                         x, verdict = found, "ok"
                     verified = verdict == "ok"
                     await r.poke(x, CARD_Y)
-                    if attempt:  # a retry: the game may say why the card does not play (a brief notice)
+                    if attempt:
                         await nap(r, 0.4)
                         if why := await read_refusal(r):
                             refused[m.s.cards[a].name] = why
@@ -2097,7 +2097,7 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
             misses += 1
             shot = r.service.cfg.data / "logs" / f"road-noland-{int(time.time())}.png"
             cv2.imwrite(str(shot), await r.frame())
-            if a != sim.REST:  # the observation is real: this decision is searched again without the card
+            if a != sim.REST:
                 refused.setdefault(m.s.cards[a].name, "the tap did not land")
             await r.step(f"{'SKIP' if a == sim.REST else m.s.cards[a].name} never landed (hand read "
                          f"{[(n, round(x)) for n, x in hand]}); frame {shot.name}", "warn")
