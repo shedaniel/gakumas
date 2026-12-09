@@ -25,6 +25,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from gk.config import CONFIG
 from gk.exam import gbench, live
+from gk.gateway import memweb
 from gk.exam import stage as exam
 from gk.exam.compiler import ensure_compiled
 from gk.proto import (BUS_STREAM, FLAG_KEY, KIND_JPEG, KIND_OPUS, MEDIA_HEADER, SNAPSHOT_STREAM, envelope,
@@ -418,6 +419,40 @@ async def status_icon(request: Request):
     return FileResponse(target, headers={"Cache-Control": "no-cache"})
 
 
+ROAD = CONFIG.data / "road"
+
+
+async def memories_list(_req: Request):
+    """Idols with a memory catalogue (gk.gateway.memweb.idols)."""
+    return JSONResponse(await asyncio.to_thread(memweb.idols, ROAD), headers={"Cache-Control": "no-cache"})
+
+
+async def memories_idol(request: Request):
+    c = await asyncio.to_thread(memweb.catalogue, ROAD, request.path_params["idol"])
+    if c is None:
+        return PlainTextResponse("no catalogue for that idol", status_code=404)
+    return JSONResponse(c, headers={"Cache-Control": "no-cache"})
+
+
+async def memories_rankings(request: Request):
+    try:
+        top = max(1, min(500, int(request.query_params.get("top", memweb.TOP))))
+    except ValueError:
+        return _bad("top: an integer")
+    r = await asyncio.to_thread(memweb.rankings, ROAD, request.path_params["idol"], top)
+    if r is None:
+        return PlainTextResponse("no catalogue for that idol", status_code=404)
+    return JSONResponse(r, headers={"Cache-Control": "no-cache"})
+
+
+async def memories_image(request: Request):
+    """Memory thumbs and preview panels: /road/memories/<idol>/<key>.png, /road/memories/<idol>/preview/<key>.png."""
+    target = memweb.image(ROAD, request.path_params["path"])
+    if target is None:
+        return PlainTextResponse("not found", status_code=404)
+    return FileResponse(target, headers={"Cache-Control": "no-cache"})
+
+
 # ───────────────────────────── exam emulator ─────────────────────────────
 # Game-free stage battles (gk.exam.stage). Sessions live in memory, least recently used dropped past 50.
 
@@ -664,6 +699,10 @@ app = Starlette(
         Route("/zukan/{path:path}", zukan_file),
         Route("/api/statuses", statuses_json),
         Route("/status/{path:path}", status_icon),
+        Route("/api/memories", memories_list),
+        Route("/api/memories/{idol}", memories_idol),
+        Route("/api/memories/{idol}/rankings", memories_rankings),
+        Route("/road/memories/{path:path}", memories_image),
         Route("/api/exam/cards", exam_cards),
         Route("/api/exam/rules", exam_rules),
         Route("/api/exam/stages", exam_stages),
