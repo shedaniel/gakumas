@@ -1,8 +1,9 @@
 """Form アイドルへの道 memory sets by the set ranker (gk.exam.memsets) instead of by ステージ総合力.
 
 For an (idol, stage): the memory catalogue (road-memories; scraped first when missing) is ranked by
-tools/exam/memsets.py in a subprocess (1–3 min on 4 cores), cached under $GK_DATA/road/memsets/ per (idol,
-stage, catalogue mtime). Every finalist, and the ステージ総合力 top set as a baseline, is formed in the picker and
+tools/exam/memsets.py in a subprocess (3–22 min on 4 cores of the loaded box at 128 rollouts), cached under
+$GK_DATA/road/memsets/ per (idol, stage, catalogue mtime, race depth): a cache whose `rollouts` is not the
+ranker's ROLLOUTS is ranked again (its preview reads are kept). Every finalist, and the ステージ総合力 top set as a baseline, is formed in the picker and
 its preview read (the set's Vo/Da/Vi %, 体力); the finalists are re-ranked with those reads (`--rerank`), and the
 winner is formed. Tiles are picked by key (group + index under the picker's ステージ総合力 sort), checked against
 the catalogue's power or thumb. docs/architecture.md, アイドルへの道 battles: Memory sets in road-clear.
@@ -21,12 +22,14 @@ import numpy as np
 
 from gk.agent import doom, road
 from gk.agent import memories as M
+from gk.exam.memsets import ROLLOUTS
 
 if TYPE_CHECKING:
     from gk.agent.actions import Run
 
 ROOT = Path(__file__).resolve().parents[3]
 RANKER = ROOT / "tools" / "exam" / "memsets.py"
+RANK_TIMEOUT = 5400  # s, one ranking or re-ranking run: up to about 22 min at 128 rollouts on the loaded box
 NOISE = 0.05  # a set within this share of the top's mean is "within noise" of it (greedy, 200 seeds: SE 2–3%)
 
 
@@ -70,7 +73,13 @@ def next_set(state: dict, rows: list[dict], max_score: bool) -> bool:
     return True
 
 
-async def run_ranker(r: Run, args: list[str], timeout: float = 1800) -> None:
+def current(result: dict) -> bool:
+    """Whether a cached ranking (or re-ranking) was raced at the ranker's depth: one from an older default (32
+    rollouts) scored 集中 decks far too low, so it is ranked again."""
+    return result.get("rollouts") == ROLLOUTS
+
+
+async def run_ranker(r: Run, args: list[str], timeout: float = RANK_TIMEOUT) -> None:
     from gk.agent.actions import Failed
 
     env = {"GK_DATA": str(r.service.cfg.data), "PATH": "/usr/bin:/bin"}
@@ -96,10 +105,14 @@ async def ranked(r: Run, idol: str, stage: int) -> tuple[dict, Path]:
     root = r.service.cfg.data / "road" / "memsets"
     root.mkdir(parents=True, exist_ok=True)
     path = root / f"{idol}-{stage}-{mtime}.json"
-    if not path.is_file():
-        await r.step(f"{idol} stage {stage}: ranking the memory sets (1–3 min)")
+    stale = path.is_file() and not current(json.loads(path.read_text()))
+    if stale:
+        await r.step(f"{idol} stage {stage}: the cached ranking was raced at another depth; ranking again")
+    if stale or not path.is_file():
+        await r.step(f"{idol} stage {stage}: ranking the memory sets (3–22 min)")
         t0 = time.time()
-        await run_ranker(r, ["--idol", idol, "--stage", str(stage), "--jobs", "4", "--out", str(path)])
+        await run_ranker(r, ["--idol", idol, "--stage", str(stage), "--jobs", "4", "--rollouts", str(ROLLOUTS),
+                             "--out", str(path)])
         await r.step(f"ranked in {time.time() - t0:.0f} s")
     return json.loads(path.read_text()), path
 
@@ -178,9 +191,9 @@ async def choose(r: Run, idol: str, stage: int) -> dict:
     done = path.with_name(path.stem + "-chosen.json")
     if done.is_file():
         chosen = json.loads(done.read_text())
-        if all(doom.set_finals(x) for x in chosen["order"]):
+        if current(chosen.get("result") or {}) and all(doom.set_finals(x) for x in chosen["order"]):
             return chosen
-        await r.step("the chosen sets have no final-score samples (an older ranking): re-ranking from the cached reads")
+        await r.step("the chosen sets are from another race depth or have no final-score samples: re-ranking from the cached reads")
     base = (result.get("baseline") or {}).get("key")
     keys = list(result["finalists"]) + ([base] if base and base not in result["finalists"] else [])
     mpath = path.with_name(path.stem + "-reads.json")
@@ -207,7 +220,8 @@ async def choose(r: Run, idol: str, stage: int) -> dict:
     out = path.with_name(path.stem + "-rerank.json")
     await r.step(f"re-ranking {len(reads)} sets with the read % (greedy + race)")
     await run_ranker(r, ["--idol", idol, "--stage", str(stage), "--jobs", "4", "--rerank", str(src),
-                         "--measured", str(rjson), "--race-seeds", "32", "--race-z", "99", "--out", str(out)])
+                         "--measured", str(rjson), "--race-seeds", "32", "--race-z", "99",
+                         "--rollouts", str(ROLLOUTS), "--out", str(out)])
     rer = json.loads(out.read_text())
     order = decide(rer["sets"], base)
     for i, x in enumerate(order):

@@ -705,7 +705,12 @@ score. Every set plays the same seeds.
 4. Successive halving to `seeds` (200). Each round doubles the seeds and keeps the better half, plus any set within
    2 paired SE of the leader, up to ¾. The `finalists` (3) are then played again on `seeds` held-out greedy seeds
    (`HELD_OUT_OFFSET`). Their z and bootstrap are not biased by the selection.
-5. Race the finalists, and the ステージ総合力 top set for reference, with `race` at `rollouts` (32) a decision. That race plays much weaker than the live agent's 2 s a play for 集中 decks (氷渡香名江 stage 24: 211k at 32 rollouts, 325k at 128, real finals 204–367k; Fidelity against real battles, Divergence report), so its absolute means run low; 好印象 decks gain little from depth.
+5. Race the finalists, and the ステージ総合力 top set for reference, with `race` at `rollouts` a decision
+   (`memsets.ROLLOUTS`, 128 since 2026-12-10; CLI `--rollouts`). Until then it was 32, which plays 集中 decks much
+   weaker than the live agent's 2 s a play (氷渡香名江 stage 24: 211k at 32 rollouts, 325k at 128, real finals
+   204–367k; Fidelity against real battles, Divergence report); 好印象 decks gain only about 5% from the depth.
+   Only the race takes rollouts: the greedy screen, local search and halving play `search.playout`, so the depth
+   costs only race time. Depth study below (Race depth).
    That is deterministic: `max_rollouts`, one worker, seeded. Its seeds are fresh (`RACE_SEED_OFFSET`), in blocks
    of 8, up to `race_seeds` (32).
    - Race reorders the finalists only once its top leads the runner-up by `race_z` (2) paired SE.
@@ -723,6 +728,30 @@ ratio test had flagged it.
 - the share of sets played and the probe;
 - the held-out greedy z, bootstrap and whether it keeps the order;
 - race's z, bootstrap, seeds played, and whether it agrees with greedy.
+
+**Race depth** (2026-12-10, `ROLLOUTS` 32 → 128). Only the race takes rollouts, so the question was whether the
+greedy screen still picks the right finalists for a 128-rollout player. Three runs per stage on a frozen copy of
+the live data (the box rewrote road.json and the catalogues mid-run): `--rollouts 32`, `--rollouts 128` (the new
+default: greedy screen + 128 race), and an all-128 reference (`--rollouts 128 --finalists 10 --race-z 99`: greedy's
+top 10 all raced on all 32 seeds). Race-best is the finalist with the highest race mean, which is what memform's
+`decide` forms; the ranker's own top stays greedy's unless race resolves (z ≥ 2). 4 jobs (8 for all-128), with the
+game and the live agent running:
+
+| Stage | 32: top / race-best (mean) | 128: top / race-best (mean) | all-128: best of 10 (mean) | s at 32 / 128 / all-128 |
+|---|---|---|---|---|
+| 氷渡香名江 24 (集中) | #3+0,2,5 224k / #2+0,3,5 236k | #0+2,3,5 422k (n 8, resolved) = race-best; 394k at 32 seeds | #0+2,3,5 394k; the 7 sets below greedy's 3 ≤ 321k | 244 / 208 / 1768 |
+| 葛城リーリヤ 24 (好印象) | #4+0,1,11 92k / #4+0,1,7 105k | #4+0,1,11 108k / #4+0,1,7 131k | #4+1,7,11 134k (greedy's 9th; +3.6k ≈ 0.5 SE over #7: noise) | 258 / 635 / 1297 |
+| 藤田ことね 26 (好印象) | #1+0,3,6 49.2k = race-best | #1+0,3,6 49.1k / #0+2,4,6 49.3k (a tie) | #0+2,4,6 49.3k | 236 / 392 / 569 |
+
+The race is deterministic, so a set raced in both the 128 run and the all-128 run scores the same (香名江's
+top 394,218 / ことね's 49,324 in both). So the 128 race over greedy's 3 finalists finds the all-128 best (within
+noise for リーリヤ), and the greedy screen stays. Depth changes the pick only for the 集中 deck (香名江: Main #0
+instead of #3, 394k against 333k at 128). 32 rollouts put her at 224–236k, against real finals of 204–367k. Time:
+a ranking whose race resolves early is no slower (香名江 208 s), while one that plays all 4 blocks takes 4–5 times as
+long. On the live data at 03:01 香名江 went from 113 s to 1310 s, because the race ran all 32 seeds. memform's
+re-ranking always does (`--race-z 99`), so allow about 20 min for each of its two runs. To repeat, run the
+three `tools/exam/memsets.py --idol … --stage … --out …` commands above per stage, with `GK_DATA` on a copy of
+the data dir (master/, gbench/, zukan/, road/stages, road/scout, road/memories/*.json).
 
 `finalists` lists the finalists' keys (`Main + Sub + …`) for the agent's preview read.
 `rerank(cat, bases, result, measured)` (CLI `--rerank result.json --measured reads.json`) plays just those sets
@@ -942,7 +971,7 @@ Without `--custom` this change also rewrites each config's older line-list custo
 藤田ことね-24 memory-set battles replayed free from turn 1 went from −7%…−30% off the result screen to +2%…+18%
 (six of ten within 4%); 葛城リーリヤ-24's from −31%…−59% to −20%…−50%.
 
-**氷渡香名江 stage 24** (ranker 209–257k, real 204,549 / 278,528 / 280,419 / 367,281). The engine is not the cause: replayed free from turn 1 on the real plays it ends on 367,281 and 204,549 exactly and within 3.4% on the third. `set_vs_real.py` on the ranker's top set (36 seeds each): race at 32 rollouts a decision (the ranker's default) 211k mean (p10 104k, p90 375k); at 128 rollouts 325k (p10 198k, p90 484k). The live agent searches 2 s a play, far more than 32 rollouts, so the ranker scores her sets with a much weaker player than the one that plays them. 集中 decks need the depth (sequencing 集中 before the Vi turns and メタモルフォーゼ(披露)); 葛城リーリヤ's 好印象 deck gains only 5% from 32 to 128 (90k → 94k), so a 32-rollout race also biases a comparison across plans. Dead ends: the real turn-type order instead of the per-seed draw (204k at 32 rollouts, 330k at 128: no change; an earlier 12-seed run that said +55k was noise); the stage's second master P item 「ターンスキップ時、次のターン、スキルカードを引く」 (road.json kept one P item per stage before masterdata.py's PITEM fix; adding it gave 179k vs 195k at 12 seeds, noise). The turn-type order is fixed per (stage, memory set): every battle of one set saw the same order, other sets of the same stage other orders with the same counts, always ending lowest → middle → highest as `memsets.seeded` draws; a ターン追加 shifts it by one.
+**氷渡香名江 stage 24** (ranker 209–257k, real 204,549 / 278,528 / 280,419 / 367,281). The engine is not the cause: replayed free from turn 1 on the real plays it ends on 367,281 and 204,549 exactly and within 3.4% on the third. `set_vs_real.py` on the ranker's top set (36 seeds each): race at 32 rollouts a decision (the ranker's default until 2026-12-10, now 128: Race depth) 211k mean (p10 104k, p90 375k); at 128 rollouts 325k (p10 198k, p90 484k). The live agent searches 2 s a play, far more than 32 rollouts, so the ranker scores her sets with a much weaker player than the one that plays them. 集中 decks need the depth (sequencing 集中 before the Vi turns and メタモルフォーゼ(披露)); 葛城リーリヤ's 好印象 deck gains only 5% from 32 to 128 (90k → 94k), so a 32-rollout race also biases a comparison across plans. Dead ends: the real turn-type order instead of the per-seed draw (204k at 32 rollouts, 330k at 128: no change; an earlier 12-seed run that said +55k was noise); the stage's second master P item 「ターンスキップ時、次のターン、スキルカードを引く」 (road.json kept one P item per stage before masterdata.py's PITEM fix; adding it gave 179k vs 195k at 12 seeds, noise). The turn-type order is fixed per (stage, memory set): every battle of one set saw the same order, other sets of the same stage other orders with the same counts, always ending lowest → middle → highest as `memsets.seeded` draws; a ターン追加 shifts it by one.
 
 Still unexplained: 藤田ことね's T2 オトメゴコロ+ at 好印象 5 gives the game 2 好印象 less than the engine (5 + 5 + 2 + ピッグドリーム貯金箱+'s 5 = 17; the game shows 15, from the next turn's 27). Either the Main's item is the non-+ (+3) or 「好印象が10以上の場合」 is checked before the card's own +5; no trace separates the two. 夏夜に咲く思い出+'s +4 still lands one card off in a few 藤田ことね-24-1796796257 plays (+81, +161). Score deltas of 0 in the game where the engine scores (氷渡香名江-21 T17–T18, the last turns) are stale HUD reads. The 篠澤広-5 and 秦谷美鈴 stage files lack hand cards (another set's), and their finals are 10–440% off: those configs, not the rules, until a snapshot exists. 葛城リーリヤ-24 free-running finals are still 20–50% low with the custom; 葛城リーリヤ-22 is −42%.
 
@@ -1388,15 +1417,20 @@ opened on, `selected_stage`, since the map keeps the picked node selected) → t
 the setup is formed with the set the ranker picks (Memory sets, under Exam engine), not by ステージ総合力:
 
 1. The idol's catalogue (`road/memories/<idol>.json`) is scraped first if it is missing (road-memories).
-2. `tools/exam/memsets.py --idol --stage --jobs 4` runs as a subprocess (nice 10, about 2 min). Its result is
-   cached as `road/memsets/<idol>-<stage>-<catalogue mtime>.json`, so tries and runs reuse it.
+2. `tools/exam/memsets.py --idol --stage --jobs 4 --rollouts 128` runs as a subprocess (nice 10, 3–22 min on the
+   loaded box: Race depth; `RANK_TIMEOUT` 90 min). Its result is cached as
+   `road/memsets/<idol>-<stage>-<catalogue mtime>.json`, so tries and runs reuse it while its `rollouts` is
+   `memsets.ROLLOUTS` (`memform.current`). A cache raced at another depth (the 32-rollout ones before 2026-12-10)
+   is ranked again in place, and so is its `…-chosen.json`. The preview reads in `…-reads.json` are kept, because
+   they do not depend on the depth.
 3. Each `finalists` set and the ステージ総合力 top set (`baseline`) is formed in the picker by key (`form_set`).
    Every tile is found by its catalogue key (group + index under the picker's sort, as road-memories maps it) and
    checked: its power must equal the catalogue's, or its art must match the catalogue's thumb. As the last
    memory is selected, the preview gives the whole set's Vo/Da/Vi %, 体力 and stats. The reads are cached in
    `…-reads.json` as they come.
 4. Those sets are played again with the read % (`--rerank` on a copy of the result whose `finalists` include the
-   baseline, `--race-seeds 32 --race-z 99`, so every set gets 32 race games). `decide` orders them by race mean.
+   baseline, `--race-seeds 32 --race-z 99 --rollouts 128`, so every set gets 32 race games at the ranker's depth:
+   up to about 20 min). `decide` orders them by race mean.
    The baseline stays first unless a set beats it under race: greedy alone misjudged 香名江's stage 24 (the
    baseline raced 390k against the greedy top's 326–344k). The order is cached in `…-chosen.json`.
 5. The first set is formed and committed. The setup's memory powers are compared with the set's, and the run
