@@ -475,3 +475,9 @@ def test_settled_result_falls_back_when_the_ranking_never_settles():
     title = View([El("text", (0.2, 0.7, 0.6, 0.08), "CLEAR")], 1)
     r = ResultRun([title])
     assert asyncio.run(road.settled_result(r)).find("CLEAR")
+
+
+def test_only_a_held_dial_at_one_is_an_added_turn():
+    assert road.held_dial_is_added_turn(1, 1)
+    assert not road.held_dial_is_added_turn(5, 5)
+    assert not road.held_dial_is_added_turn(2, 2)

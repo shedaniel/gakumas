@@ -437,6 +437,16 @@ def parse_statuses(pages: list[list[dict]]) -> dict[str, dict]:
     return found
 
 
+def held_dial_is_added_turn(turn_seen: int, left: int) -> bool:
+    """Whether a new hand under a dial (turns left) that did not drop is a turn added by ターン追加. The game's
+    dial counts the schedule's turns only: an added turn never raises it, and the added turns are played after
+    the last scheduled one with the dial at 1 (docs/architecture.md, Added turns). So only a held 1 is an
+    added turn; a held dial above 1 is the same turn (a missed tap, a redraw, an extra play) or a dial read
+    that missed the drop, never a turn the schedule does not count. Before 2026-12-10 any held dial counted,
+    and the mirror's turn ran one ahead of the game's from there (stage events a turn early)."""
+    return turn_seen == 1 and left == 1
+
+
 def status_check_due(s: sim.State, hud: dict, turn: int, ev_turns: set[int], last: int, misplay) -> str:
     """Fast mode (road `fast=1`): why the status list must be read at the start of `turn`, or "" to trust the
     mirror. Read on a stage event's turn and the one after (events apply statuses the mirror may get wrong),
@@ -1652,12 +1662,17 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
             break
         if not hud["turns_left"] or hud["turns_left"] > turn_seen:  # a missed (or misread) dial: keep the last
             hud["turns_left"] = turn_seen
-        added = 0  # ターン追加: the turn ended, a new hand is up, but the dial did not drop
+        added = 0
         if (hud["turns_left"] == turn_seen and not fresh and m.s.turn_over
                 and sorted(n for n, _ in hud["hand"]) != sorted(m.s.cards[i].name for i in m.s.hand)):
-            added = 1
-            total += 1
-            await r.step(f"a turn was added (now {total})")
+            if turn_seen > 1:
+                again = await wait_ready(r, names, timeout=10, allow_empty=played)
+                if again and again["turns_left"] and again["turns_left"] < turn_seen:
+                    hud = again
+            if held_dial_is_added_turn(turn_seen, hud["turns_left"]):
+                added = 1
+                total += 1
+                await r.step(f"a turn was added (now {total})")
         if hud["turns_left"] < turn_seen or added:
             st = None if fast else await read_statuses(r)
             fresh_status = st is not None
