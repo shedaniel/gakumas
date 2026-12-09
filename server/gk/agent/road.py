@@ -905,6 +905,23 @@ def resume_rows(rows: list[dict], now: int, left: int | None) -> tuple[list[dict
     return kept, (kept[-1]["turn"] + kept[-1]["turns_left"] - left if kept else now)
 
 
+def trace_turns(rows: list[dict], marks: list[dict]) -> list[dict]:
+    """`rows` in one turn count, the first segment's. A resume restarts the count at the schedule's turn,
+    without the turns added before it, so the rows after a resume mark can run a turn or more behind the ones
+    before it; traces.run ends a turn only when the row's turn goes up, so it would merge the turns across the
+    mark. Each row after a resume mark moves by where the mark sits in the earlier count (the last row's turn
+    plus the turns ended since) less the mark's own turn."""
+    out: list[dict] = []
+    off = 0
+    for i, r in enumerate(rows):
+        for k in marks:
+            if (k.get("kind") == "resume" and k.get("at") == i and out and k.get("turn") is not None
+                    and k.get("turns_left") is not None and out[-1].get("turns_left") is not None):
+                off = out[-1]["turn"] + out[-1]["turns_left"] - k["turns_left"] - k["turn"]
+        out.append({**r, "turn": r["turn"] + off} if off else r)
+    return out
+
+
 def shift_turns(s: sim.State, by: int, stage: list[tuple]) -> None:
     """Move what the replay scheduled by absolute turn (delayed effects, trigger expiries) `by` turns, from
     the trace's turn count into the resume's. The stage's own scheduled events (`stage`: the delayed entries
@@ -969,7 +986,7 @@ async def resume_from_trace(r: Run, m: Mirror, config: dict, now: int, hud: dict
             note = "the trace has a final mark (a finished battle): not replayed"
         else:
             cfg = traces.compiled(json.loads(snap.read_text())) if snap.is_file() else config
-            n = resume_mirror(m, rows, cfg, now, hud.get("turns_left"))
+            n = resume_mirror(m, trace_turns(rows, marks), cfg, now, hud.get("turns_left"))
             if rows and not n:
                 note = (f"the trace starts at turn {rows[0]['turn']} ({rows[0].get('turns_left')} left), "
                         f"past turn {now} ({hud.get('turns_left')} left): not replayed")

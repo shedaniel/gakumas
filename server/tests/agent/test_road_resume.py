@@ -124,6 +124,18 @@ def test_resume_from_trace_replays_after_an_added_turn(config, tmp_path):
     assert json.loads(p.read_text().splitlines()[-1])["replayed"] == 3
 
 
+def test_trace_turns_counts_the_rows_after_a_resume_as_before_it():
+    # cut in T3 (the added turn) with 3 left, resumed as the schedule's turn 2; then T3 there is the trace's T4
+    after = [{**row(1040, 2, ["hit", "big"], "hit", 50, "da", 300), "turns_left": 3},
+             {**row(1050, 3, ["hit", "imp"], "hit", 60, "vo", 400), "turns_left": 2}]
+    mark = {"kind": "resume", "turn": 2, "turns_left": 3, "at": 3}
+    got = road.trace_turns(ADDED + after, [mark])
+    assert [r["turn"] for r in got] == [1, 2, 3, 3, 4]
+    assert road.resume_rows(got, 4, 1) == (got, 5)
+    assert road.trace_turns(ADDED + after, []) == ADDED + after
+    assert road.trace_turns(ADDED, [{**mark, "at": 0}]) == ADDED
+
+
 def test_battle_stage_takes_the_resumed_stage():
     assert road.battle_stage(SimpleNamespace(road_stage=26), None) == 26
     assert road.battle_stage(SimpleNamespace(road_stage=None), 5) == 5
