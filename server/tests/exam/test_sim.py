@@ -401,3 +401,18 @@ def test_every_n_uses_counts_after_the_card_that_installs_it():
         assert s.score == 0, i
     play(s, 5, rng)
     assert s.score == 4
+
+
+def test_every_n_uses_skips_its_card_when_another_trigger_runs_out():
+    # a one-use trigger fires and is dropped while the card runs; the card's new trigger must not pass for it
+    import dataclasses
+    for _ in range(20):
+        cards = [mk("夏夜", ["元気+1", "以降、スキルカードを2回使用するごとに、パラメータ+4"]), mk("c", ["元気+1"])]
+        s, rng = state(cards)
+        s.plays_left = 2
+        base = mk("x", ["以降、スキルカードを2回使用するごとに、パラメータ+4"]).effects[0]
+        s.triggers.append((dataclasses.replace(base, event="gain", filter="genki", n=1), 1, None, 0, None))
+        play(s, 0, rng)
+        assert s.score == 4 and len(s.triggers) == 1
+        play(s, 1, rng)
+        assert s.score == 4

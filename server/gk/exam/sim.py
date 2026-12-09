@@ -906,10 +906,11 @@ def apply(s: State, action: int, rng: random.Random) -> None:
         if not r.active_only or c.card_type == "active":
             reps += r.n
             s.repeat = s.repeat[1:] if r.uses <= 1 else [RepeatNext(r.n, r.active_only, r.uses - 1, r.turns)] + s.repeat[1:]
-    had = {id(e) for e in s.triggers}
+    had = list(s.triggers)   # held, not just their id()s: a dropped entry's id can be reused by a new one
     for _ in range(reps):
         run(s, c.effects, rng, action)
-    fresh = frozenset(id(e) for e in s.triggers if id(e) not in had and e[0].event == "every_use"
+    old = {id(e) for e in had}
+    fresh = frozenset(id(e) for e in s.triggers if id(e) not in old and e[0].event == "every_use"
                       and e[0].filter != "turn")
     if action not in s.held:
         (s.removed if c.once else s.discard).append(action)
