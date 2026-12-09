@@ -246,3 +246,46 @@ def test_session_sends_custom_records_as_lines(data):
         json.dumps(ensure_compiled({**CONFIG, "custom": {"big": rec}}), ensure_ascii=False))
     v = starlette.TestClient(app).post(f"/api/road/traces/{name}.jsonl/session", json={"step": 1}).json()
     assert v["config"]["custom"] == {"big": ["パラメータ+60"]} and v["config"]["custom_effects"] == {"big": rec}
+
+
+def dial(agent, left, type_="vi", play="hit"):
+    return {"turn": agent, "turns_left": left, "type": type_, "hud": {"score": 0}, "hand": [play], "play": play}
+
+
+def placed(rows):
+    return [r["turn"] for r in traces.game_turns(rows)]
+
+
+def test_game_turns_ignore_a_hand_change_under_a_held_dial():
+    # a missed tap read as an added turn at T2: the agent ran one ahead from there; the dial did not
+    rows = [dial(1, 5), dial(2, 4), dial(3, 4), dial(4, 3), dial(5, 2), dial(6, 1)]
+    assert placed(rows) == [1, 2, 2, 3, 4, 5]
+    assert [r["turn_agent"] for r in traces.game_turns(rows)] == [1, 2, 3, 4, 5, 6]
+
+
+def test_game_turns_take_the_agents_changes_when_the_dial_agrees():
+    # a stale dial at T3 (read 4 for 3): the dial then moved two turns and the agent saw two changes
+    assert placed([dial(1, 5), dial(2, 4), dial(3, 4), dial(4, 2)]) == [1, 2, 3, 4]
+
+
+def test_game_turns_take_a_new_turn_type_as_a_new_turn():
+    rows = [dial(1, 5, "vo"), dial(2, 4, "vo"), dial(3, 4, "da"), dial(3, 4, "da"), dial(4, 3, "da")]
+    assert placed(rows) == [1, 2, 3, 3, 3]
+
+
+def test_game_turns_count_the_added_turns_after_the_schedule():
+    rows = [dial(1, 3), dial(2, 2), dial(3, 1), dial(4, 1), dial(5, 1)]
+    assert placed(rows) == [1, 2, 3, 4, 5]
+    assert traces.scheduled_turns(traces.game_turns(rows)) == 3
+    assert traces.total_turns(traces.game_turns(rows)) == 5
+
+
+def test_game_turns_keep_a_resumed_trace_in_the_schedules_count():
+    rows = [dial(1, 16), dial(2, 15), dial(3, 15, play="redraw"), dial(4, 14), dial(13, 5), dial(12, 5), dial(13, 4)]
+    assert placed(rows) == [1, 2, 2, 3, 12, 12, 13]
+
+
+def test_read_file_gives_the_games_turns(tmp_path):
+    write(tmp_path, "t.jsonl", [dial(1, 3), dial(2, 3), dial(3, 2)])
+    rows, _ = traces.read_file(tmp_path / "t.jsonl")
+    assert [r["turn"] for r in rows] == [1, 1, 2]

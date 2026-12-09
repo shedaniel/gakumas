@@ -285,7 +285,50 @@ def read_file(p: Path) -> tuple[list[dict], list[dict]]:
             marks.append({**r, "at": len(out)})
         elif isinstance(r.get("hud"), dict) and isinstance(r.get("turn"), int):
             out.append(r)
-    return out, marks
+    return game_turns(out), marks
+
+
+def game_turns(rows: list[dict]) -> list[dict]:
+    """The rows with `turn` in the game's own numbering, the one its schedule, stage events and turn types
+    use; the road agent's count is kept as `turn_agent`. The game's turn is N − dial + 1, N the scheduled
+    turn count: a ターン追加 never moves the dial (turns left) or the schedule, and the added turns are played
+    after turn N, the dial staying at 1 (docs/architecture.md, Added turns). Before 2026-12-10 the agent took
+    any hand change under a dial that did not drop for an added turn (a missed tap, a redraw within the turn,
+    a stale dial read) and counted one more turn from there on, so its `turn` ran ahead of the game's.
+
+    Rows whose dial read lower than the row before are placed by it. Rows in between (the dial held, or not
+    read) are placed by the agent's own turn changes only when their count from one drop to the next equals
+    the turns the dial moved (then a stale read hid a real turn change); otherwise they stay at the last
+    drop's turn. A held row whose HUD turn type differs from the row before's is a new turn whatever the
+    count (up to the next drop's turn). Rows at dial 1 count the agent's turn changes from N on (the added
+    turns)."""
+    out = [dict(r, turn_agent=r.get("turn_agent", r["turn"])) for r in rows]
+    if not out:
+        return out
+    known = [r["turn_agent"] + r["turns_left"] - 1 for r in out if r.get("turns_left")]
+    if not known:
+        return out
+    n = min(known)
+    dial = [n - r["turns_left"] + 1 if r.get("turns_left") else None for r in out]
+    moved = [i > 0 and out[i]["turn_agent"] > out[i - 1]["turn_agent"] for i in range(len(out))]
+    out[0]["turn"] = dial[0] if dial[0] is not None else out[0]["turn_agent"]
+    p = 0  # the last row placed by its dial
+    for i in range(1, len(out) + 1):
+        if i < len(out) and (dial[i] is None or dial[i] <= out[p]["turn"]):
+            continue  # held: placed once the next drop (or the end) is known
+        held = range(p + 1, i)
+        if i < len(out):
+            out[i]["turn"] = last = dial[i]
+            agree = sum(moved[j] for j in range(p + 1, i + 1)) == dial[i] - out[p]["turn"]
+        else:
+            agree, last = out[p].get("turns_left") == 1, None
+        t = out[p]["turn"]
+        for j in held:
+            retyped = out[j].get("type") in TYPES and out[j - 1].get("type") in TYPES and out[j]["type"] != out[j - 1]["type"]
+            t += retyped or (agree and moved[j])
+            out[j]["turn"] = t = t if last is None else min(t, last)
+        p = i
+    return out
 
 
 def read_rows(p: Path) -> list[dict]:
@@ -319,9 +362,15 @@ def resumes(rows: list[dict], marks: list[dict] = ()) -> list[int]:
     out = {k["at"] for k in marks if k.get("kind") == "resume" and 0 < k["at"] < len(rows)}
     for i in range(1, len(rows)):
         a, b = rows[i - 1], rows[i]
-        if (b.get("t") or 0) - (a.get("t") or 0) >= RESUME_GAP or b["turn"] < a["turn"]:
+        if ((b.get("t") or 0) - (a.get("t") or 0) >= RESUME_GAP
+                or b.get("turn_agent", b["turn"]) < a.get("turn_agent", a["turn"])):
             out.add(i)
     return sorted(out)
+
+
+def scheduled_turns(rows: list[dict]) -> int | None:
+    """The stage's scheduled turn count N, without the added turns (rows in the game's numbering)."""
+    return min((r["turn"] + r["turns_left"] - 1 for r in rows if r.get("turns_left")), default=None)
 
 
 def total_turns(rows: list[dict]) -> int | None:
@@ -419,12 +468,12 @@ def _fit(rows: list[dict], config: dict) -> tuple[int, int, int, int] | None:
         st = stage_turns(config)
     except (TypeError, ValueError, KeyError, AttributeError):
         return None
-    total = total_turns(rows)
+    total = scheduled_turns(rows)
     wrong = int(total is not None and len(st["turns"]) != total)
     unknown = 0
     mults: dict[str, float] = {}
     for r in rows:
-        t = r["turn"] - 1
+        t = min(r["turn"], total or r["turn"]) - 1
         have = st["turns"][t] if 0 <= t < len(st["turns"]) else None
         if have is None:
             wrong += 1
