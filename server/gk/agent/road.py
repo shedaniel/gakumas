@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING
 import cv2
 import numpy as np
 
+from gk.agent.ahead import Ahead, search_key
 from gk.agent.scene import El, View, norm
 from gk.agent.timing import clock, nap
 from gk.exam import search, sim, traces
@@ -56,6 +57,9 @@ DIGITS = {
     "hp": (425, 155, 55, 35, 2),
 }
 CARD_Y = 740  # where a hand card is tapped
+# A search ahead after a play has ~2 s (the play's animation and the next settle) before the loop searches; a
+# longer one that misses (about 6 in 10: the HUD score differs from the mirror's) makes the loop wait the rest
+AHEAD_AFTER_PLAY = 3.0
 MAX_SCORE_STAGES = {24}  # stages scored for points, not rank (docs/roadmap: road solver objectives)
 SKIP_AT = (498, 586)
 STATUS_AT = (33, 200)  # the first status icon under the event icon
@@ -930,6 +934,53 @@ class Mirror:
         s.whim = {}  # 気まぐれ's costs were drawn for the engine's hand; the real ones are not read (normal costs)
 
 
+def ready_guess(s: sim.State, hud: dict, total: int, turn_seen: int) -> sim.State | None:
+    """The state play_battle searches after a read `hud`, built on a copy of `s` the way the loop builds
+    it (the score, the turn, the hand, a play asked for), for a search ahead (ahead.py). None when the read
+    would take a branch the guess does not follow (a score below the mirror's, which counts toward a
+    resync). A wrong guess only misses: the loop compares the state it really builds (ahead.search_key)."""
+    g = s.copy()
+    if hud.get("score") is not None:
+        if hud["score"] < g.score * 0.9:
+            return None
+        if not (g.score > 2000 and hud["score"] > g.score * 2.5 + 20000):  # else a misread: the mirror's kept
+            g.score = hud["score"]
+    left = hud.get("turns_left")
+    if not left or left > turn_seen:
+        left = turn_seen
+    g.turn = total - left + 1
+    shim = Mirror.__new__(Mirror)
+    shim.s = g
+    shim.sync_hand([n for n, _ in hud["hand"]])
+    g.turn_over, g.done = False, False
+    g.plays_left = max(1, g.plays_left)
+    return g
+
+
+def after_play_guess(pre: sim.State, s: sim.State, total: int, turn_seen: int) -> sim.State | None:
+    """After the mirror played a card (`pre` → `s`) with the turn still open: the state the loop searches
+    next if the game's next read shows the mirror's own score, 体力, 元気 and the cards left, in their order.
+    None when the turn or battle is over or the play put a card in the hand (a draw: luck)."""
+    if s.turn_over or s.done or set(s.hand) - set(pre.hand):
+        return None
+    hud = {"score": s.score, "turns_left": turn_seen, "hand": [(s.cards[i].name, 0) for i in s.hand]}
+    return ready_guess(s, hud, total, turn_seen)
+
+
+def turn_change_guess(s: sim.State, hud: dict, total: int, statuses: bool) -> sim.State | None:
+    """At a turn change, after the mirror's turn end and before the status list (`statuses`: it will be
+    read) and the second wait_ready: the state the loop searches if the list shows the mirror's own
+    statuses and the second read equals `hud` (the first)."""
+    g = s.copy()
+    if hud.get("hp") is not None:
+        g.stamina = hud["hp"]
+    if hud.get("genki") is not None:
+        g.genki = hud["genki"]
+    if statuses:
+        g.plays_left = 1
+    return ready_guess(g, hud, total, hud["turns_left"])
+
+
 def resume_rows(rows: list[dict], now: int, left: int | None) -> tuple[list[dict], int]:
     """The rows of a trace that lead up to a battle resumed at turn `now` with `left` turns left (the HUD's
     dial), and where in the trace's own turn count the resume sits. The trace counts each turn change, a
@@ -1562,6 +1613,11 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         pass
     await feed.emit(feed.start, m.s)
     log.info("timing battle setup: %s", clock(r).line())
+    if old := getattr(r, "road_ahead", None):  # a search ahead left by a battle that failed mid-way
+        await old.drop()
+    ahead = r.road_ahead = Ahead(lambda st_, b, g, o: search.evaluate(st_, b, target=g, objective=o))
+    params = (budget, goal, objective)
+    dry = None  # the guess's key at a turn change without the list: counted, not searched
     turn_seen = hud["turns_left"]
     fast = str(r.args.get("fast", "1")) == "1"  # skip the status list while the mirror and the HUD agree
     ev_turns = {int(k) for k in (config.get("events") or {})}
@@ -1578,8 +1634,10 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
     while True:
         hud = await wait_ready(r, names, timeout=60, allow_empty=played)
         if hud is None:
+            await ahead.drop()
             if fast:
                 await r.step(f"fast: status list read {status_reads}x, skipped {status_skips} turn changes")
+            await r.step(f"searched ahead: {ahead.hits} used, {ahead.misses} dropped")
             break
         if not hud["turns_left"] or hud["turns_left"] > turn_seen:  # a missed (or misread) dial: keep the last
             hud["turns_left"] = turn_seen
@@ -1606,6 +1664,11 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
             if fast:
                 now_turn = total - hud["turns_left"] + 1
                 why = status_check_due(m.s, hud, now_turn, ev_turns, status_turn, misplay)
+                guess = turn_change_guess(m.s, hud, total, bool(why))
+                if why:  # the list takes ~5 s: the search ahead ends before the loop searches
+                    ahead.start(guess, params)
+                else:  # the second read comes ~1 s later: a miss would make the loop wait; only count
+                    dry = search_key(guess) if guess is not None else None
                 if why:
                     st = await read_statuses(r)
                     fresh_status = True
@@ -1620,7 +1683,13 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
                 m.s.plays_left = 1
                 if st and "スキルカード使用数追加" in st:
                     m.s.plays_left = 1 + st["スキルカード使用数追加"].get("n", 0)
+            if st is not None:
+                was = {k: v for k, v in trace_state(m.s).items() if k not in ("score", "stamina", "genki")}
             m.sync_status(st, hud["hp"], hud["genki"])
+            if st is not None:  # what the list told the mirror it did not know (docs: Battle timing, status reads)
+                now_st = {k: v for k, v in trace_state(m.s).items() if k not in ("score", "stamina", "genki")}
+                log.info("statuses T%d: %s", total - hud["turns_left"] + 1, "; ".join(
+                    f"{k} {was[k]} → {now_st[k]}" for k in now_st if now_st[k] != was[k]) or "as the mirror")
             hud = await wait_ready(r, names) or hud
         elif not fresh:
             if check:
@@ -1666,11 +1735,19 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         m.s.turn_over, m.s.done = False, False  # the game is asking for a play
         m.s.plays_left = max(1, m.s.plays_left)
         await feed.emit(feed.synced, m.s)  # the new hand shows while the search runs
+        if dry is not None:
+            log.info("ahead: T%d turn change without the list: the guess %s", m.s.turn,
+                     "held" if dry == search_key(m.s) else "missed")
+            dry = None
         screen = asyncio.create_task(r._scene(lambda v: True, "the screen", 12.0))
         t0 = time.perf_counter()
         try:
             with clock(r).span("think"):
-                stats = await asyncio.to_thread(lambda: search.evaluate(m.s, budget, target=goal, objective=objective))
+                stats = await ahead.take(m.s, params)
+                if stats is None:
+                    stats = await asyncio.to_thread(lambda: search.evaluate(m.s, budget, target=goal, objective=objective))
+                else:
+                    log.info("ahead: T%d searched ahead, used", m.s.turn)
         except BaseException:
             await settle_task(screen)
             raise
@@ -1737,6 +1814,8 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         r.road_choices = list(m.s.chosen)
         r.road_taken = tuple(m.s.chosen)
         r.road_tapped = []
+        if a != sim.REST and budget <= AHEAD_AFTER_PLAY:  # the next search, on the mirror's guess, while the
+            ahead.start(after_play_guess(check[0], m.s, total, turn_seen), params)  # play animates
         await feed.emit(feed.played, m.s, a, check[0])  # the view follows the play at once
         trace(r, {"t": time.time(), "turn": m.s.turn, "turns_left": hud["turns_left"], "type": hud["type"],
                   "mult": hud["mult"], "hud": {k: hud[k] for k in ("hp", "genki", "score", "rivals")},
