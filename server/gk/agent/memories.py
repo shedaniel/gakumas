@@ -893,9 +893,10 @@ async def road_memories_check(r: Run) -> str:
 
 
 def procedures(make, param):
+    idol = param("idol", "Idol (as on the list)", "藤田ことね", options=road.known_idols)
     return [make("road-memories", "Read an idol's road memories", road_memories,
-                 (param("idol", "Idol (as on the list)", "藤田ことね"),
+                 (idol,
                   param("subs", "Also read each memory as a Sub (deltas)", "1", ("1", "0")))),
             make("road-memories-check", "Check road memories in battle", road_memories_check,
-                 (param("idol", "Idol (as on the list)", "藤田ことね"),
+                 (idol,
                   param("keys", "Memory keys, comma separated", "")))]

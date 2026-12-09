@@ -26,6 +26,7 @@ import random
 import re
 import time
 from difflib import SequenceMatcher
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import cv2
@@ -2356,7 +2357,38 @@ async def road_scout(r: Run) -> str:
     return f"scouted {', '.join(done) or 'nothing'}" + (f"; failed {', '.join(skipped)}" if skipped else "")
 
 
+ROAD_STAGES = 27  # stages per idol (master road.json schedules and rivals run to 27)
+STAGES = tuple(str(n) for n in range(1, ROAD_STAGES + 1))
+RUN_NAME = re.compile(r"-(\d+|x)(-\d+)?$")  # 氷渡香名江-24 (a stage config), 氷渡香名江-24-1796744689 (a trace)
+
+
+def known_idols(data: Path) -> list[str]:
+    """The user's アイドルへの道 idols, for the console's idol dropdowns: the unlocked ones on the last scouted list
+    (road/scout/list.json, in the game's order), then any other name the road data holds (stage configs,
+    memories, traces). A name within OCR distance of one already listed (永渡 for 氷渡) is the same idol."""
+    root = data / "road"
+    names: list[str] = []
+
+    def add(name: str) -> None:
+        n = norm(name or "").strip()
+        if n and not any(SequenceMatcher(None, n, m).ratio() >= 0.75 for m in names):
+            names.append(n)
+
+    try:
+        listed = json.loads((root / "scout" / "list.json").read_text()).get("idols") or {}
+    except (OSError, ValueError):
+        listed = {}
+    for name, card in listed.items():
+        if not (card or {}).get("locked"):
+            add(name)
+    for sub, pattern in (("stages", "*.json"), ("memories", "*.json"), ("traces", "*.jsonl")):
+        for f in sorted((root / sub).glob(pattern)):
+            add(RUN_NAME.sub("", f.stem))
+    return names
+
+
 def procedures(make, param):
+    idol = lambda default: param("idol", "Idol (as on the list)", default, options=known_idols)
     objective = param("objective", "What the search maximises: mean, P(beat target), p90 (upside), p10 (safe)",
                       "mean", ("mean", "target", "upside", "safe"))
     return [make("road-play", "Play アイドルへの道 battle", road_play,
@@ -2365,9 +2397,9 @@ def procedures(make, param):
                   param("fast", "Skip the status list while the mirror and the HUD agree", "1", ("1", "0")),
                   param("master_check", "Check the read against master data (log only)", "1", ("1", "0")))),
             make("road-clear", "Clear アイドルへの道 stages", road_clear,
-                 (param("idol", "Idol (as on the list)", "氷渡香名江"),
-                  param("upto", "Last stage", "10"),
-                  param("stage", "Replay this stage first (blank: the current one)", ""),
+                 (idol("氷渡香名江"),
+                  param("upto", "Last stage", "10", STAGES),
+                  param("stage", "Replay this stage first (blank: the current one)", "", ("", *STAGES)),
                   param("rank", "Required rank", "1", ("1", "2", "3")),
                   param("tries", "Tries per stage before giving up (blank: 8, a failure; set: stop cleanly)", ""),
                   param("think", "Seconds of search per play", "2", ("1", "2", "4")),
@@ -2377,6 +2409,6 @@ def procedures(make, param):
                   param("fast", "Skip the status list while the mirror and the HUD agree", "1", ("1", "0")),
                   param("master_check", "Check the read against master data (log only)", "1", ("1", "0")))),
             make("road-scout", "Scout アイドルへの道 decks", road_scout,
-                 (param("idols", "Idols, comma separated (blank: every unlocked one)", ""),
-                  param("stage", "Stage to open (blank: each idol's current one)", ""),
+                 (param("idols", "Idols (none picked: every unlocked one)", "", options=known_idols, many=True),
+                  param("stage", "Stage to open (blank: each idol's current one)", "", ("", *STAGES)),
                   param("master_check", "Name the schedule from master data (log only)", "1", ("1", "0"))))]

@@ -14,6 +14,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -46,6 +47,8 @@ class Param:
     label: str
     default: str
     choices: tuple[str, ...] = ()  # empty: any value
+    options: Callable[[Path], list[str]] | None = None  # suggested values from the data dir; not enforced
+    many: bool = False  # a comma separated list of values (of `options`, when it has them)
 
 
 @dataclass
@@ -559,11 +562,28 @@ class Actions:
     async def request_read(self) -> None:
         await self.send(envelope("perceive", {}))
 
+    def catalogue(self) -> list[dict]:
+        """The procedures as the console lists them. Each param's `options` are read from the data dir now,
+        so the list follows the latest scrape (road-scout rewrites the idol list)."""
+        cache: dict = {}
+
+        def options(a: Param) -> list[str]:
+            if a.options is None:
+                return []
+            if a.options not in cache:
+                try:
+                    cache[a.options] = list(a.options(self.cfg.data))
+                except Exception:  # a broken data file must not take the catalogue down
+                    log.exception("options for %s", a.name)
+                    cache[a.options] = []
+            return cache[a.options]
+
+        return [{"id": p.id, "label": p.label, "hint": self.hints.get(p.id),
+                 "params": [{"name": a.name, "label": a.label, "default": a.default, "choices": list(a.choices),
+                             "options": options(a), "many": a.many} for a in p.params]} for p in PROCEDURES]
+
     async def publish_catalogue(self) -> None:
-        procs = [{"id": p.id, "label": p.label, "hint": self.hints.get(p.id),
-                  "params": [{"name": a.name, "label": a.label, "default": a.default, "choices": list(a.choices)}
-                             for a in p.params]} for p in PROCEDURES]
-        await self.send(envelope("actions", {"procedures": procs}))
+        await self.send(envelope("actions", {"procedures": self.catalogue()}))
 
     async def publish_run(self, r: Run) -> None:
         await self.send(envelope("action-run", r.report()))
@@ -618,6 +638,7 @@ class Actions:
         feed = getattr(r, "road_feed", None)
         if feed is not None and feed.active:  # a battle cut off mid-way: the console's live view ends too
             await feed.emit(feed.end, None, result=r.state)
+        await self.publish_catalogue()  # a run may have scraped new options (the idol list)
 
 
 def main() -> None:

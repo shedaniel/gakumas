@@ -186,8 +186,14 @@ const procParam = z.object({
   label: z.string(),
   default: z.coerce.string(),
   choices: z.array(z.coerce.string()).default([]),
+  options: z.array(z.coerce.string()).default([]),
+  many: z.boolean().default(false),
 });
-/** A setting chosen when a procedure starts; no `choices` means free text. */
+/**
+ * A setting chosen when a procedure starts. `choices` are the only values the server takes; `options` are
+ * values it suggests from its data (the idols), not enforced. `many`: a comma separated list of them.
+ * Neither list means free text.
+ */
 export type ProcParam = z.infer<typeof procParam>;
 
 const procedure = z.object({
