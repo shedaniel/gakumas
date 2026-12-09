@@ -6,7 +6,7 @@
 
 Games are played on saved stages (decks perturbed with probability `--perturb`, as learn_value.py). At a
 share `--sample` of the decisions with more than one legal action, every action gets its paired Q: the
-mean final of `--worlds` tuned-greedy rollouts, each world (pile shuffle and seed) shared by all actions,
+mean final of `--worlds` tuned-greedy rollouts (or greedy on `--rollout`, a previous round's model), each world (pile shuffle and seed) shared by all actions,
 as `race` does. The game then follows the best action. Each action's state after the play (in a scratch
 world) is a sample, with target (Q − mean Q of the decision) / M_left; the model is trained on group-
 centred outputs (learn_value.adam_train with groups), so it learns only which play is better. Greedy on it
@@ -35,8 +35,14 @@ from gk.exam.stage import build, catalogue  # noqa: E402
 from learn_value import adam_train, load_stages, perturb, play_check  # noqa: E402
 
 
-def paired_q(s: sim.State, acts: list[int], worlds: int, seed: int) -> list[float]:
+_ROLL: dict = {}
+
+
+def paired_q(s: sim.State, acts: list[int], worlds: int, seed: int, rollout: str | None = None) -> list[float]:
     w = search.weights_for(s)
+    m = None
+    if rollout:
+        m = _ROLL.get(rollout) or _ROLL.setdefault(rollout, learned.Model.load(rollout))
     tot = [0.0] * len(acts)
     for k in range(worlds):
         ws = hash((seed, k)) & (2 ** 63 - 1)
@@ -45,12 +51,12 @@ def paired_q(s: sim.State, acts: list[int], worlds: int, seed: int) -> list[floa
             c = s.copy()
             r.shuffle(c.deck)
             sim.apply(c, a, r)
-            tot[j] += search.playout(c, r, w)
+            tot[j] += learned.playout(c, r, m) if m else search.playout(c, r, w)
     return [x / worlds for x in tot]
 
 
 def gen(job: tuple) -> list:
-    cfg, seed, worlds, sample, pert = job
+    cfg, seed, worlds, sample, pert, rollout = job
     r = random.Random(f"pert:{seed}")
     if r.random() < pert:
         cfg = perturb(cfg, r)
@@ -65,7 +71,7 @@ def gen(job: tuple) -> list:
             continue
         acts = sim.legal_actions(s)
         if len(acts) > 1 and pick.random() < sample:
-            q = paired_q(s, acts, worlds, seed * 1000 + k)
+            q = paired_q(s, acts, worlds, seed * 1000 + k, rollout)
             k += 1
             mq = sum(q) / len(q)
             ml = learned.m_left(s)
@@ -106,6 +112,8 @@ def main() -> None:
     ap.add_argument("--dim", type=int, default=16)
     ap.add_argument("--check", type=int, default=8)
     ap.add_argument("--data", type=Path)
+    ap.add_argument("--rollout", help="a distilled model whose greedy plays the Q rollouts (the next round of "
+                    "expert iteration); default the tuned greedy")
     ap.add_argument("--save-data", type=Path)
     ap.add_argument("--load-data", type=Path, nargs="+")
     a = ap.parse_args()
@@ -116,7 +124,8 @@ def main() -> None:
     if a.load_data:
         dec = [d for f in a.load_data for d in json.loads(f.read_text())]
     else:
-        jobs = [(stages[keys[i % len(keys)]], a.seed0 + i, a.worlds, a.sample, a.perturb) for i in range(a.games)]
+        jobs = [(stages[keys[i % len(keys)]], a.seed0 + i, a.worlds, a.sample, a.perturb, a.rollout)
+                for i in range(a.games)]
         t0 = time.time()
         dec = []
         with ProcessPoolExecutor(a.jobs, mp_context=mp.get_context("fork")) as pool:
