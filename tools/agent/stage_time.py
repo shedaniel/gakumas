@@ -12,7 +12,9 @@ same turn), turn changes (to the next turn's first line; split by whether the st
 result (the last play to 「ranking:」). The gk.road 「timing …」 lines (gk/agent/timing.py, from 2026-12-10)
 add the exclusive time per kind (ocr, scene, sleep, think, tap, still, other) and the inclusive phases
 (settle, landed, statuses, choice) of every play. Its 「ahead: …」 and 「statuses T…」 lines (from 2026-12-10) count the
-searches ahead used and dropped, the turn-change guesses that held, and the status lists that changed the mirror.
+searches ahead used and dropped, the turn-change guesses that held, and the status lists that changed the mirror;
+「second read T…」 (gk.road), 「the tap at x … lifted …」, 「the tap played …」 and 「retire: …」 (steps, from the
+third pass) count the turn changes whose second read differed, the selected-card checks, misplays and retires.
 docs/architecture.md, Battle timing.
 """
 from __future__ import annotations
@@ -64,6 +66,8 @@ class Battle:
         self.ahead = ""
         self.dry: dict[str, int] = defaultdict(int)
         self.lists: dict[str, int] = defaultdict(int)
+        self.second: dict[str, int] = defaultdict(int)  # turn changes: the second read as the first, or not
+        self.checks: dict[str, int] = defaultdict(int)  # wrong lifts, misplays followed, retires
 
     def phases(self) -> dict[str, float]:
         m, out = self.marks, {}
@@ -110,6 +114,9 @@ def battles(rows) -> list[Battle]:
                 cur.dry[m.group(1)] += 1
             elif cur and re.match(r"statuses T\d+: ", text):
                 cur.lists["as the mirror" if text.endswith("as the mirror") else "changed it"] += 1
+            elif cur and (m := re.match(r"second read T\d+( \(no list\))?: (.*)", text)):
+                cur.second[("no list, " if m.group(1) else "list, ") + ("same" if m.group(2) == "as the first"
+                                                                        else "changed")] += 1
             continue
         s = STEP.match(text)
         if not s or not s.group(2).startswith("road"):
@@ -149,6 +156,14 @@ def battles(rows) -> list[Battle]:
             cur.plays.append((t, int(m.group(1)), msg))
         elif msg.startswith("searched ahead:"):
             cur.ahead = msg.split(": ", 1)[1]
+        elif re.match(r"the tap at x \d+ lifted ", msg):
+            cur.checks["wrong lift, found" if " is at x " in msg else "wrong lift, re-read"] += 1
+        elif msg.startswith("the tap played "):
+            cur.checks["misplay followed"] += 1
+        elif msg.startswith("retire: "):
+            cur.checks["retired"] += 1
+            cur.end = t
+            start = t
         elif msg.startswith("ranking:"):
             cur.end = t
             start = t  # the next try's navigation starts here
@@ -186,6 +201,10 @@ def report(bs: list[Battle], per_play: bool) -> None:
             print("  turn, no read: guess " + ", ".join(f"{k} {v}" for k, v in sorted(b.dry.items())))
         if b.lists:
             print("  status lists     " + ", ".join(f"{k} {v}" for k, v in sorted(b.lists.items())))
+        if b.second:
+            print("  second read      " + ", ".join(f"{k} {v}" for k, v in sorted(b.second.items())))
+        if b.checks:
+            print("  checks           " + ", ".join(f"{k} {v}" for k, v in sorted(b.checks.items())))
         if b.timings:
             tot: dict[str, float] = defaultdict(float)
             plays = [f for what, f in b.timings if what.startswith("T")]
