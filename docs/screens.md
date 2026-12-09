@@ -42,12 +42,19 @@ A free practice mode: no stamina or items. Contest tab → アイドルへの道
 4. **Stage setup** (`road-s11`, `s10setup`): turns (e.g. 18), 応援/トラブル event icons, Pアイテム (the
    stage's own item), 審査基準 (the Vo/Da/Vi weighting bar), a fixed idol card with its stats, each
    stat's multiplier (Vo 346% / Da 1129% / Vi 1905% for Saki) and stamina, and the deck: Main memory +
-   two Sub memories (おまかせ fills them, リセット clears; おすすめ効果 hints the plan, e.g. 好印象).
+   two Sub memories (おまかせ fills them, リセット clears; おすすめ効果 hints the plan, e.g. 好印象). A Sub must be
+   of the Main's plan: with a Main whose plan has no other memory (月村手毬's アイヴイ, 好印象), メイン決定 leaves the
+   picker open with 「このステージに編成可能な「月村 手毬」のメモリーが複数枚ないため、メイン設定のみの編成になります」 above
+   OK (270, 813) and no Sub slot; OK closes it onto the setup with the Main alone. The picker's 「すべて閉じる」
+   collapses its groups and closes nothing.
    ⓘ by the stars: ★ 3rd or better, ★★ 2nd or better, ★★★ 1st (the map's stage node has the same ⓘ
    beside its stars). 応援/トラブル shows one icon per event (blue 応援, red トラブル; two at (306,57) and
    (362,57) on stages 1, 10 and 11); the road agent taps each to read the stage's events by turn, turn 1's
-   included, since the battle never lists turn 1's. What the icon opens has not been seen yet: its frames go
-   to `data/logs/road-setup-<stage>-<i>.png`. Before memories are set the header shows ? for turns and events
+   included, since the battle never lists turn 1's. An icon opens **応援/トラブル詳細** (`road-setup-16-1`): the
+   orange title bar, 「ステージN」, a card per event turn (「Nターン目」, the event's icon and its condition and
+   effect, turn 1's first), scrolling, and 「× 閉じる」 at the bottom centre (270, 845). It can take over a second
+   to open, and left open it covers 挑戦する and eats its tap (2026-12-10). Its frames go to
+   `data/logs/road-setup-<stage>-<i>.png`. A 「+1」 icon (stage 16: (362, 57)) has a white cross in its diamond. Before memories are set the header shows ? for turns and events
    (「メインメモリーのおすすめ効果に応じてターン数、応援/トラブル、Pアイテムが決まります」). Page 2/2 (› at 343,504) lists the
    deck as card tiles in rows (idol card + Main, then each Sub); a tap shows a card's text. Tiles
    marked 制限 are switched off (スイッチ設定がOFF) and 重複 are second copies of 重複不可 cards: neither

@@ -688,7 +688,8 @@ score. Every set plays the same seeds.
 
 1. Enumerate every set. A Main takes `sub_slots` Subs: `--subs`, else the catalogue's `subs_by_stage`, else 3.
    The Subs come from the groups `answers.sub_groups` lists for the Main's plan, else the Main's plan, or from any
-   group with `cross_plan`. Group names compare by `group_key`: `_key`, small kana as large (がむしゃら / OCR
+   group with `cross_plan`. An empty list (`[]`, written when the picker showed the main-only notice) means
+   that plan's Mains take no Sub. Group names compare by `group_key`: `_key`, small kana as large (がむしゃら / OCR
    がむしやら) and no spaces (Yellow Big Bang! / YellowBigBang!). A name matching no catalogue group is logged
    and listed in `unknown_sub_groups`. With fewer allowed memories than slots, a slot stays empty. Sets with the same battle
    config merge.
@@ -1451,10 +1452,19 @@ climb turn by turn, so mid-battle they are only a lower bound on their finals; t
 
 **Setup events** (`read_setup_events`, road-clear only, param `setup_events`, default 1): on the stage setup, after
 the memories are formed (the main memory's おすすめ効果 decides the events) and before 挑戦する, each 応援/トラブル
-icon (`setup_event_icons`: the blue/red diamonds right of the turn count, (306, 57) and (362, 57) on stages 1, 10
-and 11) is tapped. If the frame changes, what opened is kept as `data/logs/road-setup-<stage>-<i>.png`, its text is
-read (scrolled until it stops changing) and logged, and it is closed (the round ×, else 閉じる, else a tap at
-(30, 560)). If the screen is not the setup afterwards, the probe gives up with a warning and the run goes on.
+icon (`setup_event_icons`: the blue/red diamonds right of the turn count, (306, 57) and (362, 57) on stages 1, 10,
+11 and 16; the mask is closed with an 11 px kernel first, since a 「+1」 icon's white cross split it into pieces under
+the 18 px floor and stage 16 found 1 icon of 2) is tapped. The probe watches up to 4 s for the frame to change (the
+popup can take over a second: on 2026-12-10 a single look after 1 s saw nothing on stage 16, the popup opened
+afterwards, covered 挑戦する and ate its tap). What opened is kept as `data/logs/road-setup-<stage>-<i>.png`, its text is
+read (scrolled until it stops changing) and logged, and it is closed (応援/トラブル詳細 with its 閉じる, `close_events_popup`;
+else the round ×, else 閉じる, else a tap at (30, 560)). After an icon that opened nothing in 4 s, and once more 1 s
+after the last icon, a 応援/トラブル詳細 that opened late is closed. If the screen is not the setup afterwards, the
+probe gives up with a warning and the run goes on. **Starting the stage** (`start_stage`): 挑戦する, then up to 40 s
+for the battle or a story's SKIP. 応援/トラブル詳細 over the setup (before the tap, or eating it) is closed with 閉じる
+(by position (270, 845) when unread), logged as a warning, and 挑戦する tapped again, 3 times at most; then the run
+fails with 「応援/トラブル詳細 kept the battle from starting」. `on_setup` is false while that popup or the main-only
+notice is up.
 `parse_setup_events` takes 「Nターン目」 headers and the text under each; that layout is a guess until a frame of the
 popup is seen (2026-12-08: added, not yet run on the live game). The result is kept for that stage's tries
 (`r.road_setup_events`) and saved as `events_setup`.
@@ -1487,6 +1497,16 @@ the setup is formed with the set the ranker picks (Memory sets, under Exam engin
    up to about 20 min). `decide` orders them by race mean.
    The baseline stays first unless a set beats it under race: greedy alone misjudged 香名江's stage 24 (the
    baseline raced 390k against the greedy top's 326–344k). The order is cached in `…-chosen.json`.
+   **Main-only stages**: a Main whose plan has no other memory on the stage (月村手毬's アイヴイ, the only 好印象
+   memory) makes the picker show 「このステージに編成可能な「…」のメモリーが複数枚ないため、メイン設定のみの編成になります」
+   above OK instead of the Sub slot (`road.main_only`). OK (0.5, 0.847; `close_main_only`) closes the picker with the
+   Main alone. When `form_set` meets the notice after a Main it raises `MainOnly`; `form_ranked` writes the plan as
+   Main-only into the catalogue (`mark_main_only`: `answers.sub_groups[plan] = []` and the key in `main_only`), which
+   changes its mtime, so the ranker runs again and enumerates only Main-only sets for that plan, and the run forms
+   from the new order (up to 4 times). road-memories records the same when its own formations meet the notice
+   (`form_top` returns None, and `subs_by_stage` is then left out, since the stage's Sub slot count is unknown).
+   `form_deck`, `back_to_setup`, `open_setup` and `home()` all close the notice with OK; `home()` used to tap the
+   picker's 「すべて閉じる」 (it collapses the groups, `close_button` now skips it) 24 times and fail.
 5. The first set is formed and committed. The setup's memory powers are compared with the set's, and the run
    logs 「memory set #k: <key>: predicted mean …; read …%」. `r.road_memset` (key, rank, race/greedy mean,
    P(target), the % read) goes into the battle trace's first row as `memset`.
