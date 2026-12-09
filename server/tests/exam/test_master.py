@@ -96,3 +96,26 @@ def test_unknown_stage_number_is_found():
     road = {**ROAD, "schedules": {k: {**v, "3": [EV(2, "好調3ターン")]} for k, v in ROAD["schedules"].items()}}
     m = master.match_stage({**READ, "stage": "x"}, road)
     assert m["key"] == "exam_lesson_buff-0002" and m["stage"] == 18
+
+
+def test_masterdata_keeps_every_stage_item():
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools" / "exam"))
+    from masterdata import PITEM
+    first = PITEM.match("pitem_tower_001-exam_lesson_buff-1-stage_024")
+    second = PITEM.match("pitem_tower_001-exam_lesson_buff-1-stage_024-1")
+    assert first and second and (second["fam"], second["slot"], second["n"]) == ("exam_lesson_buff", "1", "024")
+    assert not PITEM.match("pitem_00-3-011-0")
+
+
+def test_divergence_adds_known_customisations():
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools" / "exam"))
+    from divergence import with_custom
+    cfg = {"deck": ["カードA+", "カードB"], "custom": {"カードB": ["x"]}}
+    customs = {"アイドル": {"カードA+": ["好印象+5"], "カードB": ["y"], "カードC": ["z"]}}
+    got, added = with_custom(cfg, "アイドル", customs)
+    assert added == ["カードA+"] and got["custom"] == {"カードB": ["x"], "カードA+": ["好印象+5"]}
+    assert with_custom(cfg, "other", customs) == (cfg, [])

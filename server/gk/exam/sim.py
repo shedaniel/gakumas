@@ -765,13 +765,17 @@ def _consume(s: State, res: str, amount: int) -> None:
 
 
 def _fire(s: State, rng: random.Random, event: str, *, filt: str = "", n: int = 0, card: Card | None = None,
-          owner: int | None = None, depth: int = 0) -> None:
+          owner: int | None = None, depth: int = 0, skip: frozenset = frozenset()) -> None:
+    """Run the triggers for `event`; entries whose id() is in `skip` sit this one out."""
     if not s.triggers or depth > 3:
         return
     keep = []
     changed = False
     for entry in s.triggers:
         trig, left, expiry, count, inst = entry
+        if skip and id(entry) in skip:
+            keep.append(entry)
+            continue
         if trig.event != event or (expiry is not None and s.turn > expiry):
             if expiry is not None and s.turn > expiry:
                 changed = True
@@ -902,8 +906,14 @@ def apply(s: State, action: int, rng: random.Random) -> None:
         if not r.active_only or c.card_type == "active":
             reps += r.n
             s.repeat = s.repeat[1:] if r.uses <= 1 else [RepeatNext(r.n, r.active_only, r.uses - 1, r.turns)] + s.repeat[1:]
+    had = {id(e) for e in s.triggers}
     for _ in range(reps):
         run(s, c.effects, rng, action)
+    # 「以降、スキルカードをN回使用するごとに」 counts the uses after the card that installs it, not that card itself
+    # (road trace 葛城リーリヤ-24-1796763946: 夏夜に咲く思い出+ at T2 r2, its +4 came on the 5th card after it, r7,
+    # then r12; counting itself fired one card early both times)
+    fresh = frozenset(id(e) for e in s.triggers if id(e) not in had and e[0].event == "every_use"
+                      and e[0].filter != "turn")
     if action not in s.held:
         (s.removed if c.once else s.discard).append(action)
         if c.once:
@@ -911,7 +921,7 @@ def apply(s: State, action: int, rng: random.Random) -> None:
                 s.trouble -= 1   # 除外以外にあるトラブルカード counts it no more
             _fire(s, rng, "removed")
     _fire(s, rng, "used", card=c, owner=action)
-    _fire(s, rng, "every_use", card=c, owner=action)
+    _fire(s, rng, "every_use", card=c, owner=action, skip=fresh)
     s.last_type = c.card_type   # after every trigger: 直前に… means the card before the one being played
     if s.plays_left <= 0:
         s.turn_over = True

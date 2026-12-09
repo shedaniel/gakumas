@@ -45,6 +45,35 @@ STATUS = {
 }
 
 
+def fold(name: str) -> str:
+    """A card name with the kanji 一 after katakana read as the long vowel ー and spaces dropped (P図鑑 spells
+    the base cards 虹色ドリーマ一 and スタンドプレ一 so; road.name_key does the same)."""
+    return re.sub(r"(?<=[ァ-ヶ])[一—―−]", "ー", name).replace(" ", "").replace("＋", "+")
+
+
+def _pile_name(n: str, held: set[str]) -> str:
+    """The name of the pile card a hand read `n` means, when no pile card has that exact name: the same name
+    folded (虹色ドリーマー for 虹色ドリーマ一); a base card P図鑑 spells with 一 that the hand read gave as the
+    + card (the road agent matches the battle's 「虹色ドリーマー」 to the catalogue, where 「虹色ドリーマー+」 is the
+    closer spelling: 藤田ことね-24 traces, whose memory holds 虹色ドリーマ一, 好印象+1, read as 虹色ドリーマー+, 好印象+4);
+    a short read (シュプレヒコール for シュプレヒコール+): the card it starts. Else `n`."""
+    f = fold(n)
+    for h in sorted(held):
+        if fold(h) == f:
+            return h
+    if f.endswith("+"):
+        for h in sorted(held):
+            if fold(h) == f[:-1] and fold(h) != h.replace(" ", "") and fold(h + "+") not in {fold(x) for x in held}:
+                return h
+    return next((h for h in sorted(held) if h.startswith(n)), n)
+
+
+def in_hand(s: sim.State, hand: list[int], name: str) -> int | None:
+    """The hand card a trace's play name means (the same matching as `Mirror.sync_hand`), or None."""
+    want = _pile_name(name, {s.cards[x].name for x in hand}) if all(s.cards[x].name != name for x in hand) else name
+    return next((x for x in hand if s.cards[x].name == want), None)
+
+
 def status_value(s: sim.State, key: str) -> float:
     if key.startswith("tbuff:"):
         return s.tbuff.get(key[6:], 0)
@@ -110,8 +139,7 @@ class Mirror:
         for n in names:
             piles = (s.deck, s.discard, s.removed, s.held)
             if not any(s.cards[i].name == n for p in piles for i in p):
-                # a short read ("シュプレヒコール" for "シュプレヒコール+"): the deck card it starts
-                n = next((s.cards[i].name for p in piles for i in p if s.cards[i].name.startswith(n)), n)
+                n = _pile_name(n, {s.cards[i].name for p in piles for i in p})
             pool = next((p for p in piles if any(s.cards[i].name == n for i in p)), None)
             if pool is None:
                 card = s.lib.get(n)
@@ -184,13 +212,32 @@ def clean(rows: list[dict], max_hp: int) -> None:
             r["hud"]["hp"] = None
 
 
+def misplay(row: dict, nxt: dict | None) -> dict | None:
+    """The next row's `misplay` for the play at `row` (the road agent found the tap played another card),
+    unless the hands contradict it: in the same turn, the card it says was played is still in the next hand
+    as often as before while the card meant left it. The agent's check (`which_landed`) compares its mirror
+    with a HUD read, so a mirror already off, or a HUD read before the animation ends, can blame the wrong
+    card: 16 of the 22 same-turn misplays in the 2026-12-09 traces are contradicted this way (氷渡香名江-24
+    T1, five battles: 大胆不敵+ left the hand and the next turn showed its 集中+6 / 好調+4, but the misplay
+    named 表情の基本, still in hand)."""
+    mis = (nxt or {}).get("misplay")
+    if not mis or mis.get("meant") != row["play"]:
+        return None
+    if nxt.get("turn") is not None and nxt.get("turn") == row.get("turn") and "hand" in row and "hand" in nxt:
+        had, has = collections.Counter(row["hand"]), collections.Counter(nxt["hand"])
+        other, meant = mis.get("played"), row["play"]
+        if had[other] and has[other] >= had[other] and has[meant] < had[meant]:
+            return None
+    return mis
+
+
 def played(row: dict, nxt: dict | None) -> str | None:
     """The card the trace says was played at `row` ("SKIP" for a rest), or None when it stayed in the
     next hand (a missed tap); the next row's `misplay` (the road agent found the tap played another card)
-    wins."""
+    wins unless the hands contradict it (`misplay`)."""
     p = row["play"]
-    mis = (nxt or {}).get("misplay")
-    if mis and mis.get("meant") == p:   # the road agent saw that the tap played another card
+    mis = misplay(row, nxt)
+    if mis:
         return mis["played"]
     if p == "SKIP" or nxt is None or nxt["turn"] != row["turn"]:
         return p
@@ -203,8 +250,8 @@ def answers(row: dict, nxt: dict | None) -> tuple:
     """The popup answers to force on the play at `row` (sim.State.forced; card names, None for none): the
     row's `choices`, or the next row's `misplay` ones when the tap played another card (the same tiles
     named other cards then)."""
-    mis = (nxt or {}).get("misplay")
-    got = mis.get("choices") if mis and mis.get("meant") == row["play"] and "choices" in mis else row.get("choices")
+    mis = misplay(row, nxt)
+    got = mis.get("choices") if mis and "choices" in mis else row.get("choices")
     return tuple(None if c == "なし" else c for _, c in got or ())
 
 
@@ -523,8 +570,7 @@ def run(rows: list[dict], config: dict, skips: dict[tuple[int, str], str] | None
                 hand = m.sync_hand(row["hand"] + [p])
         act = None
         if p:
-            act = sim.REST if p == "SKIP" else next(
-                (x for x in hand if s.cards[x].name == p or s.cards[x].name.startswith(p)), None)
+            act = sim.REST if p == "SKIP" else in_hand(s, hand, p)
         ev = dict(turn=row["turn"], at="play", row=i, card=p if act is not None else None, meant=row["play"],
                   ok=False, gain=0, engine=s.score, hud_next=nxt["hud"].get("score") if nxt else None)
         if p and act is None:
@@ -651,9 +697,12 @@ def replay(rows: list[dict], config: dict, marks: list[dict] = ()) -> dict:
             notes.append({"kind": "resume", "text": f"resumed after {gap / 60:.0f} min"})
         if i == 0 and row["turn"] > 1 and i not in resume_marks:
             notes.append({"kind": "resume", "text": f"starts at turn {row['turn']}: the engine is synced to this row"})
-        mis = (nxt or {}).get("misplay")
-        if mis and mis.get("meant") == row["play"]:
-            notes.append({"kind": "misplay", "text": f"tapped {mis.get('meant')}, played {mis.get('played')}"})
+        raw = (nxt or {}).get("misplay")
+        if misplay(row, nxt):
+            notes.append({"kind": "misplay", "text": f"tapped {raw.get('meant')}, played {raw.get('played')}"})
+        elif raw and raw.get("meant") == row["play"]:
+            notes.append({"kind": "misplay", "text": f"the agent said the tap played {raw.get('played')}, but the "
+                                                     f"hands say {row['play']} left the hand: taken as played"})
         if row.get("choices"):
             notes.append({"kind": "choice", "text": " · ".join(f"{k}: {c}" for k, c in row["choices"])})
         land = landed(rows, marks, i)

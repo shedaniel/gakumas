@@ -196,3 +196,41 @@ def test_a_tap_the_next_read_did_not_confirm(data):
     a = traces.replay_trace(d, st, name)
     assert a["steps"][0]["landed"] is False and a["summary"]["missed"] == 1
     assert any(n["kind"] == "landed" for n in a["steps"][0]["notes"])
+
+
+def test_misplay_contradicted_by_the_hands_is_ignored():
+    row = {"turn": 1, "hand": ["表情の基本", "スポットライト+", "大胆不敵+"], "play": "大胆不敵+",
+           "choices": [["copy_hand_bottom", "なし"]]}
+    nxt = {"turn": 1, "hand": ["表情の基本", "スポットライト+"],
+           "misplay": {"meant": "大胆不敵+", "played": "表情の基本", "choices": [["copy_hand_bottom", "x"]]}}
+    assert traces.played(row, nxt) == "大胆不敵+"
+    assert traces.answers(row, nxt) == (None,)
+    nxt2 = {**nxt, "hand": ["スポットライト+", "大胆不敵+"]}
+    assert traces.played(row, nxt2) == "表情の基本"
+    assert traces.answers(row, nxt2) == ("x",)
+    assert traces.played(row, {**nxt, "turn": 2}) == "表情の基本"
+
+
+def test_hand_read_of_a_base_card_spelt_with_kanji_one(tmp_path, monkeypatch):
+    # P図鑑 spells the base card ドリーマ一 (kanji 一); the hand read matched the battle's 「ドリーマー」 to the + card
+    from tests.exam.test_emulator import entry
+    cards, _ = compile_catalogue({"kinds": {"card": [entry(0, "ドリーマ一", ["好印象+1"], card_type="mental"),
+                                                     entry(1, "ドリーマー+", ["好印象+4"], card_type="mental"),
+                                                     entry(2, "hit", ["パラメータ+10"])]}})
+    write_json(tmp_path / "rules" / "cards.json", cards)
+    monkeypatch.setenv("GK_RULES", str(tmp_path / "rules"))
+    m = traces.Mirror(ensure_compiled({**CONFIG, "deck": ["ドリーマ一", "hit"], "custom": {}, "events": {}}), 1)
+    hand = m.sync_hand(["ドリーマー+", "hit"])
+    assert [m.s.cards[x].name for x in hand] == ["ドリーマ一", "hit"]
+    assert m.s.cards[traces.in_hand(m.s, hand, "ドリーマー+")].name == "ドリーマ一"
+    # with the + card in the deck, the read is the + card
+    m = traces.Mirror(ensure_compiled({**CONFIG, "deck": ["ドリーマ一", "ドリーマー+"], "custom": {}, "events": {}}), 1)
+    assert [m.s.cards[x].name for x in m.sync_hand(["ドリーマー+"])] == ["ドリーマー+"]
+
+
+def test_pile_name():
+    held = {"虹色ドリーマ一", "シュプレヒコール+", "hit"}
+    assert traces._pile_name("虹色ドリーマー", held) == "虹色ドリーマ一"
+    assert traces._pile_name("虹色ドリーマー+", held) == "虹色ドリーマ一"
+    assert traces._pile_name("シュプレヒコール", held) == "シュプレヒコール+"
+    assert traces._pile_name("hit+", held) == "hit+"    # no 一 spelling: an upgraded copy, not the base card

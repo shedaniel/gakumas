@@ -389,3 +389,15 @@ def test_focus_double_skips_gain_buffs_and_metamorphosis():
     s.pct["gain_focus"] = ((50, None),)
     run(s, (MulRes("focus", 2),), rng)
     assert s.focus == 20
+
+
+def test_every_n_uses_counts_after_the_card_that_installs_it():
+    cards = [mk("夏夜", ["以降、スキルカードを5回使用するごとに、パラメータ+4"])] + [mk(f"c{i}", ["元気+1"]) for i in range(5)]
+    s, rng = state(cards)
+    s.plays_left = 6
+    play(s, 0, rng)
+    for i in range(1, 5):
+        play(s, i, rng)
+        assert s.score == 0, i
+    play(s, 5, rng)
+    assert s.score == 4
