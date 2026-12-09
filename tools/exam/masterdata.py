@@ -15,6 +15,9 @@ $GK_DATA/master/:
     cards.json  [{id, name (with + for upgrade 1), upgrade, plan, type, rarity, stamina, force_stamina, cost,
                  flags, lines}]  (upgrade 0 and 1 only; the ++ / +++ customisations are left out)
     items.json  [{id, name, plan, rarity, lines}]
+    customs.json {card name: {id, upgrade, max, lines, flags, stamina, force_stamina, cost, options, variants, gaps}}
+                 every カスタマイズ option of a card and every pick of them rendered as card text (card_customs);
+                 a card without options is {id, upgrade, options: []}
 
 `gk.exam.master` reads road.json at runtime (the road agent's schedule check); tools/exam/mastercheck.py compares
 cards.json / items.json with the rule DB. The YAML is about 170 MB and takes ~2 minutes to parse; it is deleted
@@ -33,7 +36,9 @@ from pathlib import Path
 COMMIT = "1d29cc81e23515c1c78a525de4c7b5ef0909e92a"  # gakumasu-diff main on 2026-12-08 (氷渡香名江's road)
 REPO = "https://raw.githubusercontent.com/vertesan/gakumasu-diff"
 TABLES = ("ExamSetting", "Tower", "ProduceExamGimmickEffectGroup", "ProduceExamBattleNpcGroup", "ProduceCard",
-          "ProduceItem", "ProduceExamBattleConfig", "ProduceExamBattleScoreConfig")
+          "ProduceItem", "ProduceExamBattleConfig", "ProduceExamBattleScoreConfig", "ProduceCardCustomize",
+          "ProduceCardGrowEffect", "ProduceExamEffect", "ProduceExamTrigger", "ProduceCardStatusEnchant",
+          "ProduceDescriptionProduceCardGrowEffect")
 PLANS = {"ProducePlanType_Common": "フリー", "ProducePlanType_Plan1": "センス", "ProducePlanType_Plan2": "ロジック",
          "ProducePlanType_Plan3": "アノマリー"}
 TYPES = {"ProduceCardCategory_ActiveSkill": "active", "ProduceCardCategory_MentalSkill": "mental",
@@ -138,7 +143,270 @@ def extract(tables: dict[str, list]) -> dict[str, object]:
     constants = {k: v for k, v in tables["ExamSetting"][0].items() if k != "id"}
     road = {"towers": towers, "schedules": schedules, "stage_items": stage_items, "rivals": rivals,
             "constants": constants, "exam_configs": exam_configs(tables)}
-    return {"road": road, "cards": cards, "items": items}
+    return {"road": road, "cards": cards, "items": items, "customs": card_customs(tables)}
+
+
+
+E_ = "ProduceExamEffectType_"
+VALUE_GROW = {  # grow type → (placeholder, label effect type, sign): the number after that label
+    "LessonAdd": ("CustomizeEffectValue1", "ExamLesson", 1), "LessonReduce": ("CustomizeEffectValue1", "ExamLesson", -1),
+    "BlockAdd": ("CustomizeEffectValue1", "ExamBlock", 1), "BlockReduce": ("CustomizeEffectValue1", "ExamBlock", -1),
+    "ReviewAdd": ("CustomizeEffectValue1", "ExamReview", 1),
+    "AggressiveAdd": ("CustomizeEffectValue1", "ExamCardPlayAggressive", 1),
+    "LessonBuffAdd": ("CustomizeEffectValue1", "ExamLessonBuff", 1),
+    "FullPowerPointAdd": ("CustomizeEffectValue1", "ExamFullPowerPoint", 1),
+    "FullPowerPointReduce": ("CustomizeEffectValue1", "ExamFullPowerPoint", -1),
+    "ParameterBuffTurnAdd": ("CustomizeTurn", "ExamParameterBuff", 1),
+    "ParameterBuffMultiplePerTurnAdd": ("CustomizeTurn", "ExamParameterBuffMultiplePerTurn", 1),
+    "StaminaConsumptionDownTurnAdd": ("CustomizeTurn", "ExamStaminaConsumptionDown", 1),
+}
+PCT_GROW = {  # grow type → the effect type whose 「XのN%分」 percentage (‰ in the data) it raises
+    "LessonDependExamReviewAdd": "ExamLessonDependExamReview", "LessonDependBlockAdd": "ExamLessonDependBlock",
+    "LessonDependExamCardPlayAggressiveAdd": "ExamLessonDependExamCardPlayAggressive",
+}
+COST_GROW = {  # grow type → the card's costType it lowers / raises (the XX消費N number)
+    "CostAggressiveReduce": ("ExamCostType_ExamCardPlayAggressive", -1),
+    "CostAggressiveAdd": ("ExamCostType_ExamCardPlayAggressive", 1),
+    "CostReviewReduce": ("ExamCostType_ExamReview", -1), "CostReviewAdd": ("ExamCostType_ExamReview", 1),
+    "CostLessonBuffReduce": ("ExamCostType_ExamLessonBuff", -1), "CostLessonBuffAdd": ("ExamCostType_ExamLessonBuff", 1),
+    "CostParameterBuffReduce": ("ExamCostType_ExamParameterBuff", -1),
+    "CostParameterBuffAdd": ("ExamCostType_ExamParameterBuff", 1),
+    "CostFullPowerPointReduce": ("ExamCostType_ExamFullPowerPoint", -1),
+    "CostFullPowerPointAdd": ("ExamCostType_ExamFullPowerPoint", 1),
+    "CostParameterBuffMultiplePerTurnReduce": ("ExamCostType_ExamParameterBuffMultiplePerTurn", -1),
+}
+INITIAL_TEXT = "レッスン開始時手札に入る"  # P図鑑's wording; the parser reads it as start_in_hand
+
+
+def _num(v: float) -> str:
+    return str(int(v)) if float(v).is_integer() else f"{v:g}"
+
+
+def _desc(text: str, origin: str = "") -> dict:
+    return {"produceDescriptionType": "ProduceDescriptionType_PlainText", "text": text,
+            "originProduceExamEffectId": origin}
+
+
+DOT = {"produceDescriptionType": "ProduceDescriptionType_ProduceDescriptionName", "targetId": "Label_StyleDot"}
+
+
+def _with_dot(descs: list[dict]) -> list[dict]:
+    """An added effect's pieces, starting a line of their own."""
+    descs = list(descs or [])
+    if not descs or descs[0].get("targetId") != "Label_StyleDot":
+        descs.insert(0, DOT)
+    return descs
+
+
+def render_custom(card: dict, grows: list[dict], effects: dict, triggers: dict, enchants: dict) -> dict:
+    """The card with these grow effects applied: {lines, flags, stamina, force_stamina, cost, gaps}. `gaps` lists
+    each grow effect the text has no place for (the variant is then left out by card_customs)."""
+    descs = list(card.get("produceDescriptions") or [])
+    stamina, force = card.get("stamina", 0), card.get("forceStamina", 0)
+    cost_type, cost = card.get("costType") or "", card.get("costValue", 0)
+    value: dict[tuple[str, str], int] = {}     # (placeholder, label type) → delta
+    pct: dict[str, int] = {}                   # origin effect type → ‰ delta
+    count, cost_delta, gaps, used = 0, 0, [], set()
+    initial = drop_once = False
+    replace_e: dict[str, list] = {}            # origin effect id → new pieces
+    replace_t: dict[str, list] = {}            # origin trigger id → new pieces
+    added: list[list] = []
+    for g in grows:
+        t = g["effectType"].replace("ProduceCardGrowEffectType_", "")
+        v = g.get("value", 0)
+        if t in VALUE_GROW:
+            ph, lab, sign = VALUE_GROW[t]
+            value[(ph, lab)] = value.get((ph, lab), 0) + sign * v
+        elif t in PCT_GROW:
+            pct[PCT_GROW[t]] = pct.get(PCT_GROW[t], 0) + v
+        elif t in ("LessonCountAdd", "LessonCountReduce"):
+            count += v if t.endswith("Add") else -v
+        elif t in COST_GROW:
+            ct, sign = COST_GROW[t]
+            if ct != cost_type:
+                gaps.append(f"{t}: the card's cost is {cost_type or 'none'}")
+            cost_delta += sign * v
+        elif t == "CostReduce":
+            stamina = max(0, stamina - v)
+        elif t == "CostAdd":
+            stamina += v
+        elif t == "CostPenetrateReduce":
+            force = max(0, force - v)
+        elif t == "CostPenetrateAdd":
+            force += v
+        elif t == "InitialAdd":
+            initial = True
+        elif t == "PlayMovePositionTypeChange":
+            drop_once = g.get("playMovePositionType", "").endswith("Grave") or "grave" in g["id"]
+            if not drop_once:
+                gaps.append(f"{t}: {g.get('playMovePositionType')}")
+        elif t == "EffectAdd":
+            e = effects.get(g.get("playProduceExamEffectId"))
+            if e is None:
+                gaps.append(f"{t}: no effect {g.get('playProduceExamEffectId')}")
+            else:
+                added.append(_with_dot(e.get("customizeProduceDescriptions") or e.get("produceDescriptions")))
+        elif t == "EffectChange":
+            e = effects.get(g.get("playProduceExamEffectId"))
+            if e is None or not g.get("targetPlayProduceExamEffectIds"):
+                gaps.append(f"{t}: {g['id']}")
+            else:
+                for old in g["targetPlayProduceExamEffectIds"]:
+                    replace_e[old] = _with_dot(e.get("customizeProduceDescriptions") or e.get("produceDescriptions"))
+        elif t in ("PlayTriggerChange", "PlayEffectTriggerChange"):
+            new = triggers.get(g.get("playProduceExamTriggerId") or g.get("playEffectProduceExamTriggerId"))
+            olds = g.get("targetPlayEffectProduceExamTriggerIds") or []
+            if t == "PlayTriggerChange" and not olds and card.get("playProduceExamTriggerId"):
+                olds = [card["playProduceExamTriggerId"]]
+            key = "playProduceDescriptions" if t == "PlayTriggerChange" else "playEffectProduceDescriptions"
+            if new is None or not olds:
+                gaps.append(f"{t}: {g['id']}")
+            else:
+                for old in olds:
+                    replace_t[old] = list(new.get(key) or new.get("produceDescriptions") or [])
+        elif t == "CardStatusEnchantChange":
+            en = enchants.get(g.get("produceCardStatusEnchantId"))
+            if en is None:
+                gaps.append(f"{t}: {g['id']}")
+            else:
+                added.append(_with_dot(en.get("produceDescriptions")))
+        else:
+            gaps.append(f"{t}: not modelled")
+    out: list[dict] = []
+    label, label_origin, done_e, done_t = "", None, set(), set()
+    for d in descs:
+        o_e, o_t = d.get("originProduceExamEffectId") or "", d.get("originProduceExamTriggerId") or ""
+        if o_e in replace_e:
+            if o_e not in done_e:
+                out += replace_e[o_e]
+                done_e.add(o_e)
+                used.add(("E", o_e))
+            continue
+        if o_t in replace_t:
+            if o_t not in done_t:
+                out += replace_t[o_t]
+                done_t.add(o_t)
+                used.add(("T", o_t))
+            continue
+        if o_e != label_origin:
+            label, label_origin = "", o_e
+        kind = d.get("produceDescriptionType", "")
+        if kind == "ProduceDescriptionType_ProduceExamEffectType":
+            label = (d.get("examEffectType") or "").replace(E_, "")
+        et = (d.get("examDescriptionType") or "").replace("ExamDescriptionType_", "")
+        if et in ("CustomizeEffectValue1", "CustomizeTurn") and (et, label) in value and d.get("text"):
+            used.add((et, label))
+            d = {**d, "text": _num(int(d["text"]) + value[(et, label)])}
+        elif et == "CustomizeEffectValuePercent1" and o_e:
+            etype = ((effects.get(o_e) or {}).get("effectType") or "").replace(E_, "")
+            if etype in pct:
+                used.add(("pct", etype))
+                d = {**d, "text": _num((d.get("effectValue1", 0) + pct[etype]) / 10)}
+        elif et == "CustomizeLessonCountAdd" and count and label == "ExamLesson":
+            used.add(("count",))
+            n = max(1, (effects.get(o_e) or {}).get("effectCount") or 1) + count
+            d = {**d, "text": f"({n}回)" if n > 1 else ""}
+        elif et == "CustomizeCostValue" and cost_delta:
+            used.add(("cost",))
+            d = {**d, "text": _num(max(0, int(d.get("text") or cost) + cost_delta))}
+        elif et == "CustomizeInitialAdd" and initial:
+            d = _desc(INITIAL_TEXT)
+        elif et == "CustomizeEffectAdd" and added:
+            for a in added:
+                out += a
+            added = []
+        elif kind == "ProduceDescriptionType_ProduceDescription" and d.get("targetId") == \
+                "Label_ProduceCardMovePositionType_Lost" and drop_once:
+            continue
+        out.append(d)
+    for a in added:   # a card with no CustomizeEffectAdd piece: at the end
+        out += a
+    for k in value:
+        if k not in used:
+            gaps.append(f"{k[0]} after {k[1]}: no such number")
+    for k in pct:
+        if ("pct", k) not in used:
+            gaps.append(f"{k} %: no such number")
+    if count and ("count",) not in used:
+        gaps.append("LessonCount: no パラメータ effect")
+    if cost_delta and ("cost",) not in used:
+        gaps.append("cost: no cost number")
+    lines, flags = text_lines(out)
+    flags = set(flags) | ({"start_in_hand"} if card.get("isInitial") or initial else set())
+    return {"lines": lines, "flags": sorted(flags), "stamina": stamina, "force_stamina": force,
+            "cost": [cost_type.replace("ExamCostType_", ""), max(0, cost + cost_delta)]
+            if cost_type and not cost_type.endswith("Unknown") else None, "gaps": gaps}
+
+
+def _picks(levels: list[int], most: int):
+    """Every pick of levels (0 = option not taken), at least one taken, at most `most` levels in all."""
+    def rec(i, left):
+        if i == len(levels):
+            yield []
+            return
+        for k in range(0, min(levels[i], left) + 1):
+            for rest in rec(i + 1, left - k):
+                yield [k] + rest
+    for p in rec(0, most):
+        if any(p):
+            yield p
+
+
+def card_customs(tables: dict[str, list]) -> dict[str, dict]:
+    """name → the card's customisation options and every pick rendered (upgrade 0 and 1; a card without options
+    is {id, upgrade, options: []}, which says it cannot be customised):
+    {id, upgrade, max, lines (the plain card), flags, stamina, force_stamina, cost,
+     options: [{id, label, points: [per level], grow: [[grow type, value] per level]}],
+     variants: [{picks: [level per option], lines, flags, stamina, force_stamina, cost}],
+     gaps: ["<picks>: <what the renderer could not place>"]}"""
+    need = ("ProduceCardCustomize", "ProduceCardGrowEffect", "ProduceExamEffect", "ProduceExamTrigger",
+            "ProduceCardStatusEnchant", "ProduceDescriptionProduceCardGrowEffect")
+    if any(t not in tables for t in need):
+        return {}
+    rows: dict[str, list] = {}
+    for r in tables["ProduceCardCustomize"]:
+        rows.setdefault(r["id"], []).append(r)
+    grow = {g["id"]: g for g in tables["ProduceCardGrowEffect"]}
+    effects = {e["id"]: e for e in tables["ProduceExamEffect"]}
+    triggers = {t["id"]: t for t in tables["ProduceExamTrigger"]}
+    enchants = {c["id"]: c for c in tables["ProduceCardStatusEnchant"]}
+    names = {d["type"].replace("ProduceCardGrowEffectType_", ""): (d.get("produceCardCustomizeDescription") or
+             d.get("name") or "").replace("\\n", "") for d in tables["ProduceDescriptionProduceCardGrowEffect"]}
+    out: dict[str, dict] = {}
+    for c in tables["ProduceCard"]:
+        if c.get("upgradeCount", 0) > 1 or c["name"] in out:
+            continue
+        if not c.get("produceCardCustomizeIds"):
+            out[c["name"]] = {"id": c["id"], "upgrade": c.get("upgradeCount", 0), "options": []}
+            continue
+        options = []
+        for cid in c["produceCardCustomizeIds"]:
+            lv = sorted(rows.get(cid, []), key=lambda r: r["customizeCount"])
+            if not lv:
+                continue
+            gl = [[grow[g] for g in r.get("produceCardGrowEffectIds") or [] if g in grow] for r in lv]
+            label = lv[0].get("description") or "・".join(
+                names.get(g["effectType"].replace("ProduceCardGrowEffectType_", ""), "") for g in gl[0])
+            options.append({"id": cid, "label": label.replace("\\n", ""), "points": [r.get("producePoint", 0) for r in lv],
+                            "grow": [[[g["effectType"].replace("ProduceCardGrowEffectType_", ""), g.get("value", 0)]
+                                      for g in x] for x in gl], "_grow": gl})
+        if not options:
+            continue
+        plain = render_custom(c, [], effects, triggers, enchants)
+        variants, gaps = [], []
+        for p in _picks([len(o["points"]) for o in options], max(1, c.get("maxCustomizeCount") or 1)):
+            gs = [g for o, k in zip(options, p) if k for g in o["_grow"][k - 1]]
+            v = render_custom(c, gs, effects, triggers, enchants)
+            if v.pop("gaps"):
+                gaps.append(f"{p}: {'; '.join(render_custom(c, gs, effects, triggers, enchants)['gaps'])}")
+                continue
+            variants.append({"picks": p, **v})
+        for o in options:
+            o.pop("_grow")
+        plain.pop("gaps")
+        out[c["name"]] = {"id": c["id"], "upgrade": c.get("upgradeCount", 0), "max": c.get("maxCustomizeCount") or 1,
+                          **plain, "options": options, "variants": variants, "gaps": gaps}
+    return out
 
 
 def exam_configs(tables: dict[str, list]) -> dict[str, dict]:
@@ -180,7 +448,10 @@ def main() -> None:
     road = ext["road"]
     print(f"master {a.commit[:8]} → {out}: {len(road['schedules'])} road schedules, "
           f"{sum(len(s) for s in road['schedules'].values())} stages, {len(road['rivals'])} idols' rivals, "
-          f"{len(road['exam_configs'])} exam configs, {len(ext['cards'])} cards, {len(ext['items'])} items")
+          f"{len(road['exam_configs'])} exam configs, {len(ext['cards'])} cards, {len(ext['items'])} items, "
+          f"{sum(bool(c['options']) for c in ext['customs'].values())} customisable cards "
+          f"({sum(len(c.get('variants') or []) for c in ext['customs'].values())} picks rendered, "
+          f"{sum(len(c.get('gaps') or []) for c in ext['customs'].values())} left out)")
 
 
 if __name__ == "__main__":

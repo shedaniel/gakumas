@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from .customs import describe
 from .effects import Unknown, _walk, load_entries, parse_card, parse_stage_text, zukan_path
 from .rulelang import (
     apply_override, card_db, card_to_rule, render, rules_of, stage_source,
@@ -72,10 +73,17 @@ def parse_catalogue(path: str | Path | None = None):
     return out
 
 
-def _entry_from_rule(name: str, base: dict, lines: list[str]) -> dict:
-    """A zukan-shaped entry for `parse_card` from a DB entry and replacement effect lines."""
-    cost = base.get("cost") or {}
+def _entry_from_rule(name: str, base: dict, lines: list[str], meta: dict | None = None) -> dict:
+    """A zukan-shaped entry for `parse_card` from a DB entry and replacement effect lines; `meta` (customs.meta)
+    changes the 体力 cost and the once flag."""
+    cost = dict(base.get("cost") or {})
     flags = set(base.get("flags") or ())
+    meta = meta or {}
+    if meta.get("force_stamina") is not None and cost.get("direct"):
+        cost["stamina"] = meta["force_stamina"]
+    elif meta.get("stamina") is not None and not cost.get("direct"):
+        cost["stamina"] = meta["stamina"]
+    flags = (flags - set(meta.get("drop") or ())) | {f for f in meta.get("add") or () if f in ("once", "unique")}
     return {
         "name": name, "effects": list(lines), "type": base.get("plan") or "", "upgraded": bool(base.get("upgraded")),
         "tags": (["レッスン中1回"] if "once" in flags else []) + (["重複不可"] if "unique" in flags else []),
@@ -85,10 +93,17 @@ def _entry_from_rule(name: str, base: dict, lines: list[str]) -> dict:
     }
 
 
-def compile_custom(name: str, lines: list[str], db: dict | None = None) -> dict:
-    """A customised memory card: the DB entry's metadata with these effect lines compiled."""
+def compile_custom(name: str, lines, db: dict | None = None) -> dict:
+    """A customised memory card: the DB entry's metadata with the customised lines compiled. `lines` is a
+    customisation record (gk.exam.customs: effects applied to the DB entry's text) or the older list of lines."""
+    from .customs import lines_of
+
     base = (db if db is not None else card_db()).get(name) or {}
-    d = compile_card(_entry_from_rule(name, base, lines))
+    lines, meta, missing = lines_of(lines, list(base.get("source_text") or []))
+    d = compile_card(_entry_from_rule(name, base, lines, meta))
+    if missing:
+        d["status"] = "partial"
+        d["custom_missing"] = missing
     if not d.get("cost", {}).get("resources") and (base.get("cost") or {}).get("resources"):
         d["cost"]["resources"] = dict(base["cost"]["resources"])   # a resource cost not written as a line
     if base.get("icon"):
@@ -115,10 +130,10 @@ def compile_stage(config: dict, db: dict | None = None) -> dict:
         if st == "partial":
             partial.append(f"Pアイテム: {' '.join(text) if isinstance(text, list) else text}")
     custom = {}
-    for name, lines in (config.get("custom") or {}).items():
-        custom[name] = compile_custom(name, list(lines), db)
+    for name, value in (config.get("custom") or {}).items():
+        custom[name] = compile_custom(name, value, db)
         if custom[name]["status"] == "partial":
-            partial.append(f"{name} (custom): {' / '.join(lines)}")
+            partial.append(f"{name} (custom): {describe(value)}")
     rules = {"source": stage_source(config), "events": events, "event_text": event_text, "items": items,
              "item_text": item_text, "custom": custom, "partial": partial}
     return {**config, "rules": rules}
