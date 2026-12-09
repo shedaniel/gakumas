@@ -18,7 +18,7 @@ ITEMS = [
      "lines": ["ビジュアルターンなら、ターン開始時、", "固定元気+2"]},
 ]
 ROAD = {
-    "commit": "1d29cc81e23515c1c78a525de4c7b5ef0909e92a", "towers": {"hkne": "氷渡香名江"},
+    "commit": "0123456789abcdef0123456789abcdef01234567", "towers": {"hkne": "氷渡香名江"},
     "schedules": {"exam_lesson_buff-0001": {"16": [
         {"turn": 3, "priority": 3, "positive": True, "cond": None, "text": "集中が4以上の場合、集中+10"}]}},
     "stage_items": {}, "constants": {},

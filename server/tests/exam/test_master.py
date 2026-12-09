@@ -6,7 +6,7 @@ from gk.exam.rulelang import stage_rules
 EV = lambda t, text, p=None: {"turn": t, "priority": p or t, "positive": True, "cond": None, "text": text}  # noqa: E731
 
 ROAD = {
-    "commit": "1d29cc81e23515c1c78a525de4c7b5ef0909e92a",
+    "commit": "0123456789abcdef0123456789abcdef01234567",
     "towers": {"hkne": "氷渡香名江"},
     "schedules": {
         "exam_lesson_buff-0002": {"18": [

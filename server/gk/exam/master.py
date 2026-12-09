@@ -4,6 +4,8 @@ what the road agent reads: the アイドルへの道 stage schedules and the riv
 Master data is a check only. The live agent plays from what it reads on screen; with data/master absent nothing
 changes but the missing check. Offline tools may use it to find parser and engine faults.
 
+    pin()                                → the pinned gakumasu-diff commit (master_pin.json, the one place it is set)
+    stale(road)                          → why the extract is not the pin's, or None
     load_road()                          → the extract (road.json), or None when it was never fetched
     schedule(road, key, stage)           → {turn: event text}: the master events of one schedule, one per turn
     match_stage(config, road, prefer=)   → the schedule that fits the events read, or None
@@ -22,6 +24,26 @@ from functools import lru_cache
 from pathlib import Path
 
 from .effects import normalise
+
+
+PIN_FILE = Path(__file__).with_name("master_pin.json")
+
+
+def pin() -> dict:
+    """{repo, commit, date, note}: the gakumasu-diff commit every fetcher reads. tools/exam/masterdata.py --update
+    bumps it; nothing else may hard-code a SHA."""
+    return json.loads(PIN_FILE.read_text())
+
+
+def stale(road: dict | None) -> str | None:
+    """None when the extract is the pinned commit's; else what to run."""
+    want = pin()["commit"]
+    if not road:
+        return f"no master extract: run tools/exam/masterdata.py (pin {want[:8]})"
+    if road.get("commit") != want:
+        return (f"master extract is gakumasu-diff {str(road.get('commit'))[:8]}, the pin is {want[:8]}: "
+                "rerun tools/exam/masterdata.py")
+    return None
 
 
 def master_dir() -> Path:

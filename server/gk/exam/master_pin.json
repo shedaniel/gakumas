@@ -1,0 +1,7 @@
+{
+ "_about": "The one pin of the game's master data (github.com/vertesan/gakumasu-diff). tools/exam/masterdata.py fetches this commit and `--update` bumps it; nothing else may hard-code a gakumasu-diff SHA (docs/architecture.md, Master data).",
+ "repo": "vertesan/gakumasu-diff",
+ "commit": "1d29cc81e23515c1c78a525de4c7b5ef0909e92a",
+ "date": "2026-12-08",
+ "note": "main on 2026-12-08 (氷渡香名江's road)"
+}

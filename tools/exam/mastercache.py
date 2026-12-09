@@ -11,7 +11,7 @@ rewrote and when: this matches that against the tables each gakumasu-diff commit
 tables were all rewritten after the commit before it is the one the client runs.
 
 Read only: the cache is never opened for writing. Exit 0 if the pin is the client's version, 1 if the client is past
-it (re-pin COMMIT in masterdata.py), 2 if the pin is ahead of the client or the cache is unreadable.
+it (`masterdata.py --update --commit <sha>` moves the pin), 2 if the pin is ahead of the client or the cache is unreadable.
 """
 import argparse
 import hashlib
@@ -99,7 +99,7 @@ def main() -> int:
     when = next(t for s, t, _ in commits if s == sha)
     order = [s for s, _, _ in commits]
     rel = ("is the pin" if sha == a.commit else
-           "is newer than the pin: re-pin COMMIT" if a.commit not in order or order.index(sha) < order.index(a.commit)
+           "is newer than the pin: run masterdata.py --update --commit <sha>" if a.commit not in order or order.index(sha) < order.index(a.commit)
            else "is older than the pin: the client has not updated")
     print(f"client master = gakumasu-diff {sha[:10]} ({when:%Y-%m-%d %H:%M}Z), {rel} ({a.commit[:10]})")
     return 0 if sha == a.commit else 1 if "newer" in rel else 2
