@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from gk.exam import memsets as M
+from gk.exam import stagepct
 from gk.exam.stage import build
 
 FIXTURE = Path(__file__).parent / "fixtures" / "memories-fixture.json"
@@ -378,3 +379,91 @@ def test_reads_from_another_stage_are_unresolved(cat):
     same = M.rank(cat, {p: {**b, "stage": 24} for p, b in BASES.items()}, only=[M.MemSet("世界一可愛い私#0", ())],
                   seeds=4, n0=4, race_seeds=0)
     assert same["sets"][0]["pct_source"]["vo"] == "read" and not same["sets"][0]["pct_unresolved"]
+
+
+FAKE = json.loads((Path(__file__).parent / "fixtures" / "stagepct-fake.json").read_text())
+CAPS = {(k.split("@")[0], int(k.split("@")[1])): v for k, v in FAKE["captures"].items()}
+PCT_KEYS = tuple(f"{k}_pct" for k in ("vo", "da", "vi"))
+
+
+def table_for(cat, stage, measured=None):
+    t, warn = stagepct.resolve(FAKE["road"], cat["idol"], stage, M.pct_samples(cat, measured, stage), CAPS)
+    assert t is not None, warn
+    return t
+
+
+def as_pct(st) -> tuple:
+    return tuple(round(st["mults"][k] * 100) for k in ("vo", "da", "vi"))
+
+
+def test_pct_samples_take_main_and_ref_sub_reads_and_measured_sets(real):
+    smp = M.pct_samples(real)
+    assert list(smp) == [26] and ((945, 2600, 1265), (328, 1528, 650)) in smp[26]
+    assert ((812 + 189, 2232 + 520, 1709 + 253), (413, 1952, 1082)) in smp[26]
+    chk = real["_check"]
+    key = " + ".join([chk["main"], *chk["subs"]])
+    got = M.pct_samples(real, {key: {f"{k}_pct": chk["pct"][k] for k in ("vo", "da", "vi")}}, 26)
+    assert ((1419, 3995, 2138), (588, 3765, 1318)) in got[26]
+
+
+def test_computed_pct_resolves_the_set_and_says_how(real):
+    """The made-up stage 24 config, not the game's; the catalogue was read on stage 26."""
+    mems = M.memories(real)
+    chk = real["_check"]
+    t = table_for({"idol": real["idol"]}, 24)
+    st = M.set_stats(mems, M.MemSet(chk["main"], tuple(chk["subs"])), M.StatModel.fit(mems), read_stage=26,
+                     table=t)
+    assert as_pct(st) == t.pct((1419, 3995, 2138))
+    assert set(st["source"].values()) == {"computed"} and st["how"] == "capture"
+    assert not st["unresolved"] and not st["extrapolated"]
+
+
+def test_measured_still_overrides_the_computed_pct(real):
+    mems = M.memories(real)
+    chk = real["_check"]
+    t = table_for({"idol": real["idol"]}, 24)
+    m = dict(zip(PCT_KEYS, (600, 3765, 1318)))
+    st = M.set_stats(mems, M.MemSet(chk["main"], tuple(chk["subs"])), M.StatModel.fit(mems), measured=m, table=t)
+    assert as_pct(st) == (600, 3765, 1318) and set(st["source"].values()) == {"measured"} and st["how"] is None
+    assert tuple(st["computed"].values()) == t.pct((1419, 3995, 2138))
+
+
+def test_rank_reports_its_stage_table_and_each_rows_how(cat):
+    logs = []
+    t = table_for({"idol": cat["idol"]}, 24)
+    one = M.MemSet("世界一可愛い私#0", ())
+    r = M.rank(cat, {p: {**b, "stage": 24} for p, b in BASES.items()}, only=[one], seeds=4, n0=4, race_seeds=0,
+               stage_table=t, log=logs.append)
+    assert r["stage_table"]["config"] == t.config.key and r["stage_table"]["how"] == "capture"
+    row = r["sets"][0]
+    assert row["pct_source"] == {k: "computed" for k in ("vo", "da", "vi")} and row["pct_how"] == "capture"
+    a = next(m for m in cat["memories"] if m["key"] == "世界一可愛い私#0")["as_main"]
+    assert as_pct(row) == t.pct([a[k] for k in ("vo", "da", "vi")]) and not row["pct_unresolved"]
+
+
+def test_measured_unlike_computed_is_a_warning(cat):
+    logs = []
+    t = table_for({"idol": cat["idol"]}, 24)
+    key = "世界一可愛い私#0"
+    a = next(m for m in cat["memories"] if m["key"] == key)["as_main"]
+    right = t.pct([a[k] for k in ("vo", "da", "vi")])
+    base24 = {p: {**b, "stage": 24} for p, b in BASES.items()}
+    M.rank(cat, base24, only=[M.MemSet(key, ())], measured={key: dict(zip(PCT_KEYS, right))}, seeds=4, n0=4,
+           race_seeds=0, stage_table=t, log=logs.append)
+    assert not any(x.startswith(f"warning: {key}:") for x in logs)
+    off = (right[0] + 3,) + right[1:]
+    r = M.rank(cat, base24, only=[M.MemSet(key, ())], measured={key: dict(zip(PCT_KEYS, off))}, seeds=4, n0=4,
+               race_seeds=0, stage_table=t, log=logs.append)
+    assert any(x.startswith(f"warning: {key}: read {list(off)}% but computed {list(right)}%") for x in logs)
+    assert as_pct(r["sets"][0]) == off
+
+
+def test_fitting_on_purpose_is_not_a_warning(cat):
+    logs = []
+    kw = {"only": [M.MemSet("世界一可愛い私#0", ())], "seeds": 4, "n0": 4, "race_seeds": 0, "log": logs.append}
+    plain = M.rank(cat, BASES, **kw)
+    assert plain["stage_table"] is None and plain["sets"][0]["pct_how"] is None
+    assert any(x.startswith("warning: no exam config") for x in logs)
+    logs.clear()
+    M.rank(cat, BASES, fit_pct=True, **kw)
+    assert not any("no exam config" in x for x in logs) and any("fitted" in x for x in logs)

@@ -10,7 +10,7 @@ $GK_DATA/master/:
 
     road.json   {commit, towers {idol id: name}, schedules {"<family>-<variant>": {stage: [event]}},
                  stage_items {"<family>-<variant>": {stage: [[line]]}}, rivals {idol id: {family: {stage: [rival]}}},
-                 constants (ExamSetting)}
+                 constants (ExamSetting), exam_configs {"<criteria>-<excellent>": {criteria, curve}}}
                 event = {turn, priority, positive, cond: [field type, value], text}; rival = {place, min, max}
     cards.json  [{id, name (with + for upgrade 1), upgrade, plan, type, rarity, stamina, force_stamina, cost,
                  flags, lines}]  (upgrade 0 and 1 only; the ++ / +++ customisations are left out)
@@ -33,7 +33,7 @@ from pathlib import Path
 COMMIT = "1d29cc81e23515c1c78a525de4c7b5ef0909e92a"  # gakumasu-diff main on 2026-12-08 (氷渡香名江's road)
 REPO = "https://raw.githubusercontent.com/vertesan/gakumasu-diff"
 TABLES = ("ExamSetting", "Tower", "ProduceExamGimmickEffectGroup", "ProduceExamBattleNpcGroup", "ProduceCard",
-          "ProduceItem")
+          "ProduceItem", "ProduceExamBattleConfig", "ProduceExamBattleScoreConfig")
 PLANS = {"ProducePlanType_Common": "フリー", "ProducePlanType_Plan1": "センス", "ProducePlanType_Plan2": "ロジック",
          "ProducePlanType_Plan3": "アノマリー"}
 TYPES = {"ProduceCardCategory_ActiveSkill": "active", "ProduceCardCategory_MentalSkill": "mental",
@@ -42,6 +42,8 @@ FLAGS = {"Label_ProduceCardMovePositionType_Lost": "once", "Label_NoDeckDuplicat
 GIMMICK = re.compile(r"p_exam_gimmick-tower_001-(?P<fam>[a-z_]+)-(?P<var>\d{4})-stage_(?P<n>\d+)$")
 NPC = re.compile(r"p_npc_group-tower_001-(?P<idol>[a-z]+)-(?P<fam>[a-z_]+)-stage_(?P<n>\d+)$")
 PITEM = re.compile(r"pitem_tower_001-(?P<fam>[a-z_]+)-(?P<slot>\d+)-stage_(?P<n>\d+)$")
+BATTLE = re.compile(r"p_exam_battle_config-tower_001-(?P<key>\d+_\d+_\d+-\d+_\d+_\d+)-turn_\d+$")
+STATS = ("vocal", "dance", "visual")
 
 
 def data_dir() -> Path:
@@ -135,8 +137,27 @@ def extract(tables: dict[str, list]) -> dict[str, object]:
                       "flags": sorted(set(flags)), "lines": lines})
     constants = {k: v for k, v in tables["ExamSetting"][0].items() if k != "id"}
     road = {"towers": towers, "schedules": schedules, "stage_items": stage_items, "rivals": rivals,
-            "constants": constants}
+            "constants": constants, "exam_configs": exam_configs(tables)}
     return {"road": road, "cards": cards, "items": items}
+
+
+def exam_configs(tables: dict[str, list]) -> dict[str, dict]:
+    """The road's exam configs (gk.exam.stagepct), keyed "<Vo>_<Da>_<Vi>-<VoEx>_<DaEx>_<ViEx>": the battle config
+    id without its tower prefix and turn count, since the turn variants share criteria and curve. Each is
+    {criteria [Vo, Da, Vi], curve [[parameter, Vo‰, Da‰, Vi‰], …] by parameter}."""
+    curves: dict[str, list] = {}
+    for r in tables["ProduceExamBattleScoreConfig"]:
+        curves.setdefault(r["id"], []).append([r.get("parameter", 0)] + [r.get(f"{s}Permil", 0) for s in STATS])
+    out: dict[str, dict] = {}
+    for c in tables["ProduceExamBattleConfig"]:
+        m = BATTLE.match(c["id"])
+        if not m:
+            continue
+        cfg = {"criteria": [c.get(s, 0) for s in STATS],
+               "curve": sorted(curves.get(c["produceExamBattleScoreConfigId"], []))}
+        if out.setdefault(m["key"], cfg) != cfg:
+            raise ValueError(f"{c['id']}: criteria or curve differ from another turn count's")
+    return out
 
 
 def main() -> None:
@@ -159,7 +180,7 @@ def main() -> None:
     road = ext["road"]
     print(f"master {a.commit[:8]} → {out}: {len(road['schedules'])} road schedules, "
           f"{sum(len(s) for s in road['schedules'].values())} stages, {len(road['rivals'])} idols' rivals, "
-          f"{len(ext['cards'])} cards, {len(ext['items'])} items")
+          f"{len(road['exam_configs'])} exam configs, {len(ext['cards'])} cards, {len(ext['items'])} items")
 
 
 if __name__ == "__main__":

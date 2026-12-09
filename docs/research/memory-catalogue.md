@@ -117,7 +117,9 @@ deck.
 集中 表情の基本 + リアクションの基本, 強気 イメージの基本 + ブランディングの基本.
 
 **The % depends on the stage.** The same set (ことね 世界一可愛い私#0 with #1–#3 as Subs, Vo/Da/Vi 1414/4001/2179)
-showed 561/2962/1705% on stage 24 and 588/3774/1341% on stage 26.
+showed 561/2962/1705% on stage 24 and 588/3774/1341% on stage 26. Since 2026-12-09 the ranker computes the %
+from the stats and the stage's exam config (docs/architecture.md, Memory sets, The stage %). Every % in the three
+catalogues fits it exactly, so the catalogue's % now serve to identify a stage's config and to check the formula.
 
 ## Open questions for the scraper
 
@@ -163,9 +165,13 @@ How the ranker reads each field:
   matches the battle read exactly.
   - A null `as_main` stat or 体力 means the memory cannot be Main. A missing `as_sub` means it cannot be Sub.
     Both are listed in the result.
-  - The stage % comes from the agent's read when given, else a catalogue read (the Main alone, or the Main + a
-    Sub whose `ref_main` is that Main), else a robust fit of every `as_main` and `as_sub` (stat, %) sample.
-  - Each set says how far its stats lie past the samples. Past 10% its % is `unresolved`.
+  - A Sub's `as_sub` stats are floor(its `as_main` stats / 5). All 195 such pairs in the three catalogues agree.
+  - The stage % comes from the agent's read when given. Else it is computed from the set's stats and the stage's
+    exam config (`gk.exam.stagepct`), which is exact. The catalogue's own previews help find that config.
+    On their stage exactly one config must fit them.
+  - Without a config the ranker falls back to a catalogue read. That is the Main alone, or the Main + a Sub
+    whose `ref_main` is that Main. Else it fits every `as_main` and `as_sub` (stat, %) sample. Each fitted set
+    says how far its stats lie past the samples. Past 10% its % is `unresolved`.
 - `power`: picks the reference set, the one the game's ステージ総合力 order would form. A power far off a robust
   line of power on Vo + Da + Vi is ignored as an OCR error: 716506, 52921, 17017 and 194 in the real catalogue.
 - `answers.sub_groups`: the groups a Main's plan may take Subs from. Names compare with OCR variants, small kana
@@ -175,19 +181,21 @@ How the ranker reads each field:
 
 ## Ranker needs
 
-1. **The % of whole sets.** The % is not a function of the stats: Vi 1962 reads 1082% with one Sub on 世界一可愛い私#1
-   and 929% with another. A full 3-Sub set lies 35–46% past every sample on Vo and Da, and the fit misses the stage
-   26 battle read by −2%, −18% and −11%. The live agent must read the preview % of the ranker's `finalists` and
-   call `rerank` (CLI `--rerank … --measured …`) before it commits. More whole-set previews in the catalogue
-   (Main + 2 or 3 Subs) would shrink the gap.
+1. **The % of whole sets (resolved 2026-12-09).** The % is not a function of one stat. Vi 1962 reads 1082% with
+   one Sub on 世界一可愛い私#1 and 929% with another, because any stat under its 審査基準 criterion lowers all three.
+   The ranker now computes the % from master data (docs/architecture.md, Memory sets, The stage %). It fits every
+   read, the stage 26 battle read too, where the fit missed by −2%, −18% and −11%. The preview read of the
+   `finalists` (`rerank`) is now a check. It is needed only on a stage whose config cannot be found.
 2. **Customised card numbers.** Please add `cards[].custom`: the effect lines, as the setup page 2 card text or
    the battle list shows them. The ranker compiles them when present.
-3. **The stage of the %.** The % is read on the scraped `stage`. Ranking another stage marks every read and
-   fitted % `…@stage N` and unresolved.
+3. **The stage of the %.** The % is read on the scraped `stage`. A computed % is for the ranked stage, so this
+   matters only for the fallback. There, ranking another stage marks every read and fitted % `…@stage N` and
+   unresolved.
 4. **Basic cards.** The table is keyed by the Main's plan. The scouts cannot tell whether it is keyed by the plan
    or by the idol, and nothing covers 強気 or 全力. An optional top-level `basics: {plan: [name, name]}`
    overrides it.
 5. **The stage 26 deck check (resolved).** The scout's pile read left out the 2-card opening hand (a 手札減少1
    item; 本番前夜 starts in hand): 16 in 山札 + 2 = 18 = the ranker's deck. Its 虹色ドリーマー+ is the base card
    misnamed, because the rule DB spells the base 虹色ドリーマ一 (kanji 一). The catalogue was right.
-6. **審査基準.** The turn-type counts come from the idol's scout, else 45/33/22 with a warning.
+6. **審査基準.** The turn-type counts come from the idol's scout, else 45/33/22 with a warning. The exam config's
+   criteria are a separate thing. They are the stats under which the % drops, not the turn-type shares.

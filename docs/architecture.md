@@ -78,7 +78,7 @@ The source of truth is [proto.py](../server/gk/proto.py), mirrored in `web/src/l
 | `GET /status/icons/<file>.png` | console | a status icon the catalogue names (96×96 RGBA) |
 | `GET /api/memories` | Memories view | idols with a memory catalogue (`<data>/road/memories/<idol>.json`): `[{idol, file, memories, groups: [{p_idol, plan}], scraped, stage, mtime, ranked_stages}]`. `file` is the name the other routes take; `ranked_stages` the stages with a cached ranking under `road/memsets/`. Read-only (`server/gk/gateway/memweb.py`) |
 | `GET /api/memories/<idol>` | Memories view | that catalogue as stored (format: [research/memory-catalogue.md](research/memory-catalogue.md)) plus `mtime` and, per memory, `preview` (the preview panel the scraper kept, `memories/<idol>/preview/<key>.png`, or null; older catalogues have none). A `thumb` whose file is missing reads null. 404 for an idol without a catalogue |
-| `GET /api/memories/<idol>/rankings?top=30` | Memories view | the set ranker's caches (`road/memsets/<idol>-<stage>-<catalogue mtime>[-rerank\|-chosen\|-reads].json`, written by `memform`), per stage the newest catalogue mtime (the current catalogue's when there is one): `{idol, catalogue_mtime, stages: [{stage, mtime, current, older, files, meta, baseline, finalists, sets, rerank, measured, chosen}]}` or `{stage, …, error}` for a file that does not parse (still being written). `sets` is the top `top` (1–500) ranked sets plus any finalist below them, each `{key, main, subs, plan, power, deck, mults, stats, stamina, pct_source, pct_beyond, extrapolated, pct_unresolved, pct_other_stage, missing_pct, greedy, greedy_held_out, race, notes, items, same_battle, rank, deck_vs_baseline}`; `rank` is 0-based in the full ranking. `deck_vs_baseline` `{in, out}` is computed here against the ranking's ステージ総合力 set (the rerank file has no baseline of its own, so its stored diff is useless). `pct_other_stage` is true when a % came from another stage's read (`…@stage N`). `meta` holds the run's settings, `stability`, `bases`, `warnings` and `total_sets`. `rerank` `{sets, stability, warnings, finalists}` is the re-rank with the read %, `measured` the preview reads per key, `chosen` `{order, baseline, at}` the order live runs try (the first is formed first). 404 for an idol without a catalogue |
+| `GET /api/memories/<idol>/rankings?top=30` | Memories view | the set ranker's caches (`road/memsets/<idol>-<stage>-<catalogue mtime>[-rerank\|-chosen\|-reads].json`, written by `memform`), per stage the newest catalogue mtime (the current catalogue's when there is one): `{idol, catalogue_mtime, stages: [{stage, mtime, current, older, files, meta, baseline, finalists, sets, rerank, measured, chosen}]}` or `{stage, …, error}` for a file that does not parse (still being written). `sets` is the top `top` (1–500) ranked sets plus any finalist below them, each `{key, main, subs, plan, power, deck, mults, stats, stamina, pct_source, pct_how, pct_beyond, extrapolated, pct_unresolved, pct_other_stage, missing_pct, greedy, greedy_held_out, race, notes, items, same_battle, rank, deck_vs_baseline}`; `rank` is 0-based in the full ranking. `deck_vs_baseline` `{in, out}` is computed here against the ranking's ステージ総合力 set (the rerank file has no baseline of its own, so its stored diff is useless). `pct_other_stage` is true when a % came from another stage's read (`…@stage N`). `meta` holds the run's settings, `stability`, `bases`, `warnings`, `stage_table` (the ranker's exam config: `{stage, config, how, basis, notes}` or null when the % was fitted) and `total_sets`. `pct_source` is `computed` for a % computed from that config, and `pct_how` says how the config was found (identified / capture / derived). `rerank` `{sets, stability, warnings, finalists}` is the re-rank with the read %, `measured` the preview reads per key, `chosen` `{order, baseline, at}` the order live runs try (the first is formed first). 404 for an idol without a catalogue |
 | `GET /api/road/traces`, `GET /api/road/traces/<name>`, `POST /api/road/traces/<name>/replay`, `POST /api/road/traces/<name>/session` | Replays view | the road agent's battle traces and their replay in the engine (see Road trace replays) |
 | `GET /road/memories/<path>` | Memories view | memory thumbs and preview panels a catalogue names (`thumb`, `preview` are paths under `/road/`); PNG only, resolved inside `road/memories` (anything else 404). Keys hold `#` and `?`, so clients escape each path segment |
 
@@ -295,6 +295,8 @@ The **Replays** view (`web/src/views/Replays.tsx`, client `web/src/lib/replays.t
 | `master.py` | the game's master data as a check on what the road agent reads (never a source for it): `load_road`, `schedule`, `match_stage`, `reference`, `with_reference`, `rivals`, `idol_binding` (Master data below) |
 | `memsets.py` | the memory-set ranker, offline: catalogue → memories (`memories`, `resolve_card`), `enumerate_sets`, `sub_pool`, `build_deck`, `StatModel` (stat → stage %), `set_stats`, `set_config`, `dominated`, `implausible_power`, `rank`, `rerank` (see Memory sets below) |
 | `tools/exam/memsets.py` | ranks an idol's memory sets for one stage from the catalogue and master data, prints the top sets and writes JSON (see Memory sets) |
+| `stagepct.py` | a road set's stage % from its stats and the stage's exam config, as the game computes it: `ExamConfig.pct`, `configs`, `captures`, `identify`, `derive`, `resolve` → `StageTable` (Memory sets, The stage %) |
+| `tools/exam/stagepct_check.py` | checks `stagepct` against every saved read (catalogue previews, set reads, saved stages' setup `mults`) and prints the residuals per source |
 | `gbench.py` | gakumas-bench problems: `fetch`, `load`, `convert` (a problem → a stage config by name through the rule DB), `summary` / `sets` / `problem` for the console (see gakumas-bench) |
 | `tools/exam/gbench.py` | fetch / convert / run / report on gakumas-bench (see gakumas-bench) |
 | `stage.py` | the exam emulator: stage config → `Session` (play, undo, hand override, recommend, autoplay, `view()`); see Exam emulator |
@@ -416,12 +418,13 @@ Statuses for a mirror: put パラメータ上昇量減少 in `pct["score_down"]`
 
 ### Master data
 
-`tools/exam/masterdata.py` fetches the game's master data ([gakumasu-diff](https://github.com/vertesan/gakumasu-diff), pinned commit, docs/setup.md) and extracts `<data dir>/master/road.json` (the アイドルへの道 schedules, stage P items, rivals and ExamSetting constants), `cards.json` and `items.json` (each card / P item with its text rendered from the typed descriptions, one line per ・). Nothing in git holds the data. Facts about it: `tools/exam/mastercache.py` checks that the pin is what the client runs: the client keeps each master table as `<MD5(table)>_<hash>` in its LocalLow save directory, rewrites only the tables that changed, and the newest gakumasu-diff commit whose changed tables were all rewritten after the commit before it is the client's version. The rows stay unreadable (keys come from the MasterGet API only; docs/display.md).
+`tools/exam/masterdata.py` fetches the game's master data ([gakumasu-diff](https://github.com/vertesan/gakumasu-diff), pinned commit, docs/setup.md) and extracts `<data dir>/master/road.json` (the アイドルへの道 schedules, stage P items, rivals, ExamSetting constants and the road's exam configs), `cards.json` and `items.json` (each card / P item with its text rendered from the typed descriptions, one line per ・). Nothing in git holds the data. Facts about it: `tools/exam/mastercache.py` checks that the pin is what the client runs: the client keeps each master table as `<MD5(table)>_<hash>` in its LocalLow save directory, rewrites only the tables that changed, and the newest gakumasu-diff commit whose changed tables were all rewritten after the commit before it is the client's version. The rows stay unreadable (keys come from the MasterGet API only; docs/display.md).
 
 - Road schedules are keyed by plan family and variant, not idol: `exam_lesson_buff` (集中), `exam_parameter_buff` (好調), `exam_review` (好印象), `exam_card_play_aggressive` (やる気), `exam_concentration` (強気) and `exam_full_power` (全力), variants `0001` / `0002` (10 of the 12 exist on 1d29cc81). Rows are `p_exam_gimmick-tower_001-<family>-<variant>-stage_<N>` in ProduceExamGimmickEffectGroup: start turn, priority (at most one event a turn, the lowest priority), field condition and the text. 氷渡香名江 (センス/集中) is `exam_lesson_buff-0002` on every stage we saved.
 - The dump does not say which schedule an idol's stage uses (TowerLayer / TowerLayerExam are empty), so `match_stage` compares the events read with every schedule of that stage number: each read event against the master event on its turn or a neighbour (difflib ratio after `normalise`, to the 4th power, since the families differ by one word: 集中 / 好印象 / やる気), and each master event after `from_turn` by whether a read matched it. The best needs ≥ 0.6 and a lead of 0.1; on the 15 saved stages it scores 0.77–1.0 with a lead of 0.15 or more. With no events read, the idol's binding (the schedule most of its other saved stages matched) is taken. A config without a stage number (a replay picked on the map, saved as `<idol>-x.json`) is compared with every stage of every schedule.
 - Rivals are per idol and family (`p_npc_group-tower_001-<idol>-<family>-stage_<N>`): place, scoreMin, scoreMax. 3★ needs 1st place, so the target is 1st's scoreMax + 1.
 - Stage P items are `pitem_tower_001-<family>-<slot>-stage_<N>`, the slot being the variant.
+- Exam configs (`exam_configs`, 165 on 1d29cc81). Each ProduceExamBattleConfig row `p_exam_battle_config-tower_001-<Vo>_<Da>_<Vi>-<VoEx>_<DaEx>_<ViEx>-turn_<T>` gives the 審査基準 criteria (vocal, dance, visual). It also names a ProduceExamBattleScoreConfig curve of 16 points, each a parameter with its vocal, dance and visual ‰. The turn variants share both, so the key drops `-turn_<T>`. The dump does not say which config a stage uses. `gk.exam.stagepct` finds it (Memory sets, The stage %). The offline memory-set ranker computes every set's % from these configs. The user approved this use on 2026-12-09.
 
 **Master data is a check only.** It may be used offline to find and fix parser and engine faults (as in docs/research/master-vs-ocr.md); the live agent plays from what it reads on screen and loses nothing but the check when `<data dir>/master` is absent. At battle start the road agent's `master_check` matches the read schedule, logs the fit and each disagreement as `master check:` steps (turns the screen did not show, such as turn 1, as warnings), and saves what master data says under the stage file's `reference` block. Nothing in `reference` is read by the mirror, the search or the emulator. The action param `master_check` = 0 turns the check off.
 
@@ -470,13 +473,17 @@ Background and effect sizes: docs/research/memory-sets.md.
   - A Main whose stats or 体力 are null cannot be Main. A memory without `as_sub` cannot be Sub. Both are listed in
     the result (`memories_not_main`, `memories_not_sub`).
 - **The stage %**, by priority:
-  1. `measured`: the agent's preview read, passed through `rerank`.
-  2. A catalogue read: the Main alone (`as_main`), or the Main + one Sub whose `ref_main` is this Main (`as_sub`).
-  3. `StatModel`, one fit per plan and stat over every (stat, %) sample: each `as_main`, and each `as_sub` at
-     ref_main's stat + the Sub's.
-- **The fit.** It is the pool-adjacent-violators monotone fit of the per-stat medians, piecewise linear between the
-  samples. Past the samples it is a power law from the end point, with the Theil–Sen slope of log % on log stat over
-  all the samples.
+  1. `measured`, the agent's preview read, passed through `rerank`. When a stage table exists too, the stats
+     keep the computed % as `computed`, and `rank` logs a warning if the two differ.
+  2. `computed`, from the set's stats and the stage's exam config (`stage_table`, The stage % below). It is
+     exact, so such a set is never `pct_unresolved`.
+  3. Without a stage table only, a catalogue read. That is the Main alone (`as_main`), or the Main + one Sub
+     whose `ref_main` is this Main (`as_sub`).
+  4. Without a stage table only, `StatModel`. It fits each plan and stat over every (stat, %) sample. The samples
+     are each `as_main`, and each `as_sub` at ref_main's stat + the Sub's. `rank` logs that the % is fitted.
+- **The fit** (the fallback). It is the pool-adjacent-violators monotone fit of the per-stat medians, piecewise
+  linear between the samples. Past the samples it is a power law from the end point, with the Theil–Sen slope of
+  log % on log stat over all the samples.
   - The first version extended the end segment's slope. That sent 好印象 Vi 2527 to 7560% and picked the top set.
   - The % is not a function of the stat alone: Vi 1962 read 1082% and 929% with two different Subs on one Main.
     The fitted % is therefore an estimate.
@@ -484,10 +491,59 @@ Background and effect sizes: docs/research/memory-sets.md.
     −11%). Those stats lie 42%, 45% and 6% past the samples.
   - Each set reports `pct_source` and `pct_beyond` (the fraction past the samples). A stat more than
     `beyond_limit` (0.1) past them makes the set `pct_unresolved`.
-  - Full 3-Sub sets are nearly always past the samples. The agent must read the finalists' preview % and call
-    `rerank` before it commits.
+  - Full 3-Sub sets are nearly always past the samples. Without a stage table the agent must read the
+    finalists' preview % and call `rerank` before it commits.
 - **Turn types** (`seeded`): with `type_counts` (hi, mid, lo) the types are drawn per seed as road_estimate does,
   with the set's own stat order. Only the seed drives the draw, so sets stay paired.
+
+**The stage %** (`stagepct.py`, found 2026-12-09). The game computes a set's Vo, Da and Vi % from its stats and
+the stage's exam config (Master data, exam configs), in integers:
+
+- The stats are the Main's + floor(each Sub's / 5). All 195 `as_sub` stats of the three catalogues agree.
+- `base` = the curve's ‰ for that type at the stat, interpolated linearly and rounded up. Below the first point
+  and above the last point the curve is flat.
+- `short` = the sum, over each type whose stat is under its criterion, of floor(250 − 150 × stat / criterion).
+  One stat under its 審査基準 criterion so lowers all three %.
+- `factor` = 1000 − `short`.
+- % = ceil((floor(`base` × `factor` / 1000) + 1000) / 10).
+
+Every read the agent has fits exactly (`tools/exam/stagepct_check.py`, 0 misses):
+
+| Reads | Stage | Samples | Exact |
+|---|---|---|---|
+| 藤田ことね catalogue (as_main, ref_main + Sub) | 26 | 54 | 54 |
+| 葛城リーリヤ catalogue | 25 | 64 | 64 |
+| 氷渡香名江 catalogue (its config is identified from these) | 25 | 12 | 12 |
+| ことね whole-set previews (`memsets/*-reads.json`) | 24 | 4 | 4 |
+| ことね stage 26 battle read (1419 / 3995 / 2138 → 588 / 3765 / 1318%) | 26 | 1 | 1 |
+| saved stages' setup `mults`: some catalogue set gives each exactly (香名江 14, 16–24; リーリヤ 19, 21–24; ことね 24) | | 16 | 16 |
+
+hiro's version of the formula (docs/research/hiro-gakumas-hero.md) has no rounding inside. It is 1–4% low on
+115 of the 130 catalogue samples.
+
+Which config a stage uses is not in the public master data. `resolve(road, idol, stage, samples)` finds it and
+returns a `StageTable` (`config`, `how`, `basis`, `notes`). `how` is one of:
+
+1. `identified`. Exactly one config fits the samples taken on that stage. `memsets.pct_samples` gives them. They are
+   the catalogue's previews on its stage, and the `measured` reads on the ranked stage. Up to 10% may miss, as OCR
+   slips. Each miss becomes a note.
+2. `capture`. gakumas-bench's captured road problems (`<data dir>/gbench/idolroad.json`) name the config per
+   `tower_001-<idol>` and layer. On 2026-12-09 they cover 13 idols, mostly stages 11–27. If reads on the stage
+   contradict the capture, the identified config wins with a warning. If the reads fit no config at all, the
+   capture is used, and every read on the stage that it does not reproduce becomes a note.
+3. `derived`. The configs come in 4 ladders that several idols share, each idol with its own Vo/Da/Vi order. Each
+   stage of a ladder holds one criteria set. No idol in the captures breaks this. An idol's known config on one
+   stage names its ladder and its order. The ladder's config on the wanted stage comes from a captured idol of the
+   same ladder, put in this idol's order. 香名江 is on 雨夜燕's ladder. Her stages 14–24 derived this way give the
+   setup reads of her saved stages exactly. Her stages 26 and 27 come from one ladder mate (雨夜燕) and no
+   read confirms them yet.
+
+Without a config, `resolve` returns None and warnings. That happens before `masterdata.py` is rerun (no
+`exam_configs`), or when no ladder mate was captured on the stage. The ranker then falls back to the fit.
+`tools/exam/memsets.py` resolves the table for `--stage` and passes it to `rank` (`stage_table`). `--fit-pct`
+forces the fit. The result carries `stage_table` (config, how, basis, notes). Each row's `pct_source` is `computed` per stat, and
+its `pct_how` is the table's `how` (null when no stat is computed). `rank(fit_pct=True)` (the CLI's `--fit-pct`)
+logs the fit as asked for, not as a missing config. The % does not depend on the plan, since ことね's 好印象 and 好調 Mains fit one config.
 
 **Ranking** (`rank`). It uses simulation only. The utility of a game is its score on `MAX_SCORE_STAGES` ({24}),
 else `BIG`·[score ≥ target] + score. The mean of the utility therefore ranks by P(rank wanted), then by mean
@@ -535,9 +591,10 @@ ratio test had flagged it.
 
 `finalists` lists the finalists' keys (`Main + Sub + …`) for the agent's preview read.
 `rerank(cat, bases, result, measured)` (CLI `--rerank result.json --measured reads.json`) plays just those sets
-again with the read %. A measured key is parsed (`parse_set_key`: any Sub order), and a key that matches no ranked
-set raises. When the catalogue's `stage` is not the ranked stage, every read and fit % is marked `…@stage N` and
-unresolved (`pct_read_stage`). Each row has its key, deck, the deck diff against the ステージ総合力 top set, items,
+again with the read %. With a stage table the read is a check of the computed %. A measured key is parsed
+(`parse_set_key`: any Sub order), and a key that matches no ranked set raises. When the catalogue's `stage` is not
+the ranked stage, every read and fit % is marked `…@stage N` and unresolved (`pct_read_stage`). A computed % is
+not marked, because it is computed for the ranked stage. Each row has its key, deck, the deck diff against the ステージ総合力 top set, items,
 multipliers with `pct_source` / `pct_beyond`, 体力, greedy, held-out and race mean / p10 / p50 / p90 /
 P(target), and notes.
 
@@ -559,6 +616,21 @@ The synthetic and fixture runs predate the 2026-12-09 fixes. On the real catalog
   0.97.
 - Race does not separate them: z −0.32 after 32 seeds. So the top is greedy's, marked unresolved.
 - Every finalist's % lies 35–46% past the samples on Vo and Da. The agent's preview read decides.
+
+Computed against fitted % on stage 24, run on 2026-12-09. The catalogues were read on stages 26 and 25.
+`--fit-pct` gives the old way. A run takes 80 s (ことね) or 52 s (香名江).
+
+- ことね. The fit gave the top sets Da 3900–4200% and Vi 1100–1300%. The computed values are Da 3281% and Vi
+  2000–2200%, with every set resolved. The ステージ総合力 top set (#0 + #1, #2, #3) computes to 561 / 2962 / 1705%,
+  as the game showed. Its Vi 2179 is just under the 2188 criterion, so all three % drop by 10%. The new first is
+  Main #1 + #0, #4, #6 (573 / 3281 / 2203%). The second is Main #3 + #0, #4, #6 (546 / 3281 / 2007%, as the
+  game read that set). The third is Main #1 + #0, #2, #6. The fitted run's top was Main #0 + #3, #4, #6. Race
+  still does not separate them (z 0.33).
+- 香名江 (config derived from 雨夜燕's ladder). The fit gave Vo 2300–2700% and Vi 5900–6800%. The computed values
+  are Vo 1640–1750% and Vi 3737%. Every 3-Sub set lies past Vi's last curve point, so Vi is flat, and the order
+  rests on Vo, Da and the deck. The baseline computes to 1737 / 832 / 3737%, the saved stage's setup read. The
+  finalists are Main #3 + #0, #2, #5, Main #0 + #2, #3, #5 and Main #3 + #0, #1, #5. The fitted run's top was
+  Main #0 + #1, #3, #5.
 
 ### Choice points
 

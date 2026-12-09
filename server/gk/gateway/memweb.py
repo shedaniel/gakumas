@@ -14,11 +14,13 @@ from pathlib import Path
 TOP = 30  # ranked sets per stage sent to the console (the cache holds ~1000)
 CACHE_SUFFIXES = ("asked", "chosen", "reads", "reads-only", "rerank")
 NAME = re.compile(r"^(?P<idol>.+)-(?P<stage>\d+)-(?P<mtime>\d+)(?:-(?P<kind>" + "|".join(CACHE_SUFFIXES) + r"))?\.json$")
-ROW_KEYS = ("key", "main", "subs", "plan", "power", "deck", "mults", "stamina", "stats", "pct_source", "pct_beyond",
+ROW_KEYS = ("key", "main", "subs", "plan", "power", "deck", "mults", "stamina", "stats", "pct_source", "pct_how",
+            "pct_beyond",
             "extrapolated", "pct_unresolved", "missing_pct", "greedy", "greedy_held_out", "race", "notes", "items",
             "same_battle")
 META_KEYS = ("max_score", "target", "subs", "cross_plan", "sub_groups", "seeds", "n0", "race_seeds", "rollouts",
-             "solver", "objective", "play_objective", "beyond_limit", "pct_read_stage", "stability", "bases",
+             "solver", "objective", "play_objective", "beyond_limit", "pct_read_stage", "stage_table", "stability",
+             "bases",
              "warnings", "memories_not_main", "memories_not_sub", "implausible_power", "unknown_sub_groups")
 
 _json_cache: dict[Path, tuple[tuple[int, int], object]] = {}

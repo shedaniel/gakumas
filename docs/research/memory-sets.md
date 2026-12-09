@@ -21,7 +21,7 @@ commit the choice. Nothing in the picker costs anything.
 
 | Part | From the Main | From each Sub | Readable from |
 |---|---|---|---|
-| Vo / Da / Vi and the stage multipliers (%) | its parameters | about +20% of its parameters (`k6`: +309 / +164 / +499; hiro uses ×0.2, rounded down) | picker preview and setup page 1, by OCR. The value and the % sit side by side |
+| Vo / Da / Vi and the stage multipliers (%) | its parameters | floor(its parameters / 5), exactly (`k6`: +309 / +164 / +499; all 195 `as_sub` stats agree) | picker preview and setup page 1, by OCR. The value and the % sit side by side |
 | 体力 | its stamina | a few points (`k6`: +6) | the same |
 | Skill cards | its 6 cards | its 6 cards, except tiles marked 重複 or 制限 | picker preview (rows under the idol) and setup page 2/2 (rows Main, Sub 1, Sub 2), as icons |
 | P items | its items (2 slots beside the stage's 固定 item) | none | icons in the preview. Texts are in 詳細 (Pアイテム詳細) on the setup |
@@ -34,6 +34,16 @@ The multiplier is not a fixed function of the parameter. In `k5` → `k6`, Vi ro
 stayed at 2815. In the same step, Vo rose from 1449 to 1758 and its % rose from 1303 to 1465. So the agent must
 read the % of the actual set. Computing it would need master data (hiro's `score_bonus_permils`), and the agent
 must not rely on master data.
+
+**Correction (2026-12-09).** The % is now computed from master data, which the user approved that day
+(docs/architecture.md, Memory sets, The stage %). Each type's % comes from the stage's curve at that stat. One
+factor cuts all three types for every stat under its 審査基準 criterion. A Sub adds exactly floor(stat / 5).
+hiro's formula has the right shape but no rounding inside, so it reads 1–4% low. With the rounding, every read
+fits exactly. That is 130 catalogue previews, 4 set previews, a battle read and 16 setup reads. Both `k5` and
+`k6` above fit as well, on one config (`319_214_533-985_657_1642`, a low stage whose number we do not know). Vi
+2510 and 3009 both lie past the curve's last point (1942), so the Vi % stays flat. Vo 1449 and 1758 lie on the
+curve. The Sub deltas +309 / +164 / +499 are floor(1547 / 5), floor(824 / 5) and floor(2497 / 5) of
+メタモルフォーゼ#1's stats.
 
 **ステージ総合力** is the number on each picker tile. For 氷渡香名江 the tiles read 17019, 16734, 15975, 15960,
 11619 and 11028. The picker sorts by it. It is the game's own rating, and we do not know its formula. It does not

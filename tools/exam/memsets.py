@@ -6,6 +6,7 @@
         [--exhaustive 256] [--beam 8] [--pool 32] [--max-sets 2000] [--probe 64] [--finalists 3]
         [--race-seeds 32] [--race-block 8] [--race-z 2] [--rollouts 32] [--solver race]
         [--play-objective mean] [--beyond-limit 0.1] [--jobs 4] [--top 10] [--out result.json] [--configs DIR]
+        [--fit-pct]
     … --rerank result.json --measured reads.json   re-rank a result's finalists with the agent's preview reads
         (reads.json: {"<Main> + <Sub> + …": {"vo_pct": 588, "da_pct": 3765, "vi_pct": 1318, "stamina": 54}})
 
@@ -15,7 +16,10 @@ Mains, a base stage config is built the way road_estimate.py builds one: the pla
 (memsets.PLAN_FAMILY), the variant the idol's saved stages matched on stages ≤ 20, else the scouted one, else
 0001; that schedule's events and stage P items; the turn count (road_estimate.TURNS_*); the turn-type counts
 from the idol's 審査基準 as recognised from the scout (else 45/33/22, flagged); the rivals; and `target` = the
-score that beats the rival at place `--rank`. This is the offline-study use of master data.
+score that beats the rival at place `--rank`. This is the offline-study use of master data. Every set's stage %
+is computed with the stage's exam config (gk.exam.stagepct.resolve: identified from the catalogue's and
+--measured reads, else gakumas-bench's capture, else derived from the idol's ladder); without one, or with
+--fit-pct, it is fitted from the catalogue reads.
 
 Prints the top sets (keys, multipliers, 体力, the deck against the ステージ総合力 top set, greedy and race
 mean / p10 / p90 / P(target)) and how stable the top is; `--out` writes the whole result as JSON.
@@ -33,7 +37,7 @@ sys.path.insert(0, str(ROOT / "server"))
 sys.path.insert(0, str(ROOT / "tools" / "exam"))
 
 import road_estimate as re_  # noqa: E402
-from gk.exam import master, memsets  # noqa: E402
+from gk.exam import master, memsets, stagepct  # noqa: E402
 
 
 def data_dir() -> Path:
@@ -125,6 +129,8 @@ def main() -> None:
                     help="a set whose fitted %% lies this far past the samples is marked pct_unresolved")
     ap.add_argument("--rerank", type=Path, help="a saved result: rank its finalists again with --measured")
     ap.add_argument("--measured", type=Path, help="JSON: set key → the preview's {vo_pct, da_pct, vi_pct, stamina}")
+    ap.add_argument("--fit-pct", action="store_true",
+                    help="fit the %% from the catalogue reads instead of computing it from the stage's exam config")
     a = ap.parse_args()
     cat_p = a.catalogue or memsets.memories_dir() / f"{a.idol}.json"
     cat = memsets.load_catalogue(cat_p)
@@ -141,14 +147,21 @@ def main() -> None:
         for plan, c in b.items():
             (a.configs / f"{a.idol}-{a.stage}-{plan}.json").write_text(json.dumps(c, ensure_ascii=False, indent=1))
     subs = memsets.sub_slots(cat, a.stage, a.subs)
+    if a.rerank and not a.measured:
+        sys.exit("--rerank needs --measured")
+    measured = json.loads(a.measured.read_text()) if a.measured else None
+    table = None
+    if not a.fit_pct:
+        table, tw = stagepct.resolve(road, a.idol, a.stage, memsets.pct_samples(cat, measured, a.stage))
+        warn += tw
+        for w in tw:
+            print("warning:", w)
     kw = {"subs": subs, "cross_plan": a.cross_plan, "seeds": a.seeds, "n0": a.n0, "seed0": a.seed0,
           "race_seeds": a.race_seeds, "race_block": a.race_block, "race_z": a.race_z, "rollouts": a.rollouts,
           "solver": a.solver, "play_objective": a.play_objective, "beyond_limit": a.beyond_limit, "jobs": a.jobs,
-          "log": lambda *x: print(*x, flush=True)}
+          "log": lambda *x: print(*x, flush=True), "stage_table": table, "fit_pct": a.fit_pct}
     if a.rerank:
-        if not a.measured:
-            sys.exit("--rerank needs --measured")
-        res = memsets.rerank(cat, b, json.loads(a.rerank.read_text()), json.loads(a.measured.read_text()), **kw)
+        res = memsets.rerank(cat, b, json.loads(a.rerank.read_text()), measured, **kw)
     else:
         res = memsets.rank(cat, b, exhaustive=a.exhaustive, beam=a.beam, pool_size=a.pool, max_sets=a.max_sets,
                            probe=a.probe, finalists=a.finalists, **kw)
@@ -158,12 +171,14 @@ def main() -> None:
         if res[what]:
             print(f"warning: {what}: {', '.join(res[what])}")
     print(f"\n{a.idol} stage {a.stage}: objective {res['objective']}, target {res['target']}")
+    t = res.get("stage_table")
+    print(f"stage %: {'exam config ' + t['config'] + ' (' + t['how'] + ': ' + t['basis'] + ')' if t else 'fitted'}")
     rows = [("baseline (ステージ総合力 top)", res["baseline"])] if res["baseline"] else []
     rows += [(f"#{i + 1}", r) for i, r in enumerate(res["sets"][:a.top])]
     for tag, r in rows:
         mult = " ".join(f"{k} {r['mults'][k] * 100:.0f}%" for k in memsets.TYPES)
         flag = "".join(f"  {k} {r['pct_source'][k]}" + (f" +{r['pct_beyond'][k]:.0%}" if r["pct_beyond"][k] else "")
-                       for k in memsets.TYPES if r["pct_source"][k] != "read")
+                       for k in memsets.TYPES if r["pct_source"][k] not in ("read", "computed"))
         flag += "  % UNRESOLVED" if r["pct_unresolved"] else ""
         subs = ", ".join(r["subs"]) or "-"
         print(f"\n{tag}: Main {r['main']} + {subs}  [{r['plan']}]  {mult}  体力 {r['stamina']}{flag}")

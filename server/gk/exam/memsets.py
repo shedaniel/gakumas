@@ -5,15 +5,18 @@ per plan family, a base stage config (events, the stage's own P items, turns, ri
 caller builds (tools/exam/memsets.py does it from master data, as road_estimate.py does).
 
     mems = memories(catalogue)                      # cards resolved to rule DB names
-    model = StatModel.fit(mems)                     # stat → stage % per plan, monotone
-    result = rank(catalogue, bases, subs=3, ...)    # the search below; result["sets"][0] is the best
+    table, warn = stagepct.resolve(road, idol, stage, pct_samples(catalogue))   # the stage's exam config
+    model = StatModel.fit(mems)                     # fallback without a table: stat → stage % per plan
+    result = rank(catalogue, bases, subs=3, stage_table=table, ...)   # result["sets"][0] is the best
 
 A set's battle config: deck = the Main's cards + the Subs' cards + the Main plan's basic cards, minus
 `restricted` cards, with one copy of each 重複不可 card (the most upgraded, as the game keeps; the Sub order does
 not matter); items = the Main's items + the stage's items of the Main's plan family; Vo/Da/Vi and 体力 = the Main's
-`as_main` + the Subs' `as_sub`. The stage %: the agent's read (`measured`), else a read in the catalogue (the
-Main alone, or the Main + its ref Sub), else a robust monotone fit of every (stat, %) sample of that plan, with
-how far the set lies beyond the samples; past `beyond_limit` the set's % is `unresolved`.
+`as_main` + the Subs' `as_sub` (a Sub adds floor(stat / 5)). The stage %: the agent's read (`measured`), else
+computed from the stats with the stage's exam config (`stage_table`, gk.exam.stagepct: exact, from master
+data). Only without a config: a read in the catalogue (the Main alone, or the Main + its ref Sub), else a robust
+monotone fit of every (stat, %) sample of that plan, with how far the set lies beyond the samples; past
+`beyond_limit` the set's % is `unresolved`.
 
 Evaluation is simulation only. `utility` per game = score on a max-score stage (MAX_SCORE_STAGES), else
 BIG × [score ≥ target] + score, so a mean of it ranks by P(rank wanted), then the mean. Every set plays the same
@@ -50,7 +53,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 
-from . import search, sim
+from . import search, sim, stagepct
 from .compiler import compile_stage
 from .rulelang import card_db, item_db, stage_source
 from .stage import build
@@ -238,9 +241,10 @@ class Fit:
 @dataclass
 class StatModel:
     """Per plan and stat, the fit of every (stat, %) sample: each `as_main`, and each `as_sub` that carries the
-    preview's % (ref_main + that Sub: a whole-set read). Per plan, because the same stage gives another % under
-    another family. The % is not a function of the stat alone (Vi 1962 read 1082% and 929% with two Subs on one
-    Main), so a fitted % is an estimate; the agent re-ranks the finalists with the % it reads (`rank(measured=)`)."""
+    preview's % (ref_main + that Sub: a whole-set read). The fallback when the stage has no exam config
+    (gk.exam.stagepct). The % is not a function of the stat alone: every stat under its 審査基準 criterion cuts
+    all three (stagepct), so a fitted % is an estimate; the agent re-ranks the finalists with the % it reads
+    (`rank(measured=)`)."""
     fits: dict[tuple[str, str], Fit]
 
     @classmethod
@@ -400,28 +404,71 @@ def build_deck(mems: dict[str, Memory], s: MemSet, basics: dict | None = None) -
     return deck + list(bas or ()), notes
 
 
-def set_stats(mems: dict[str, Memory], s: MemSet, model: StatModel, measured: dict | None = None,
-              beyond_limit: float = 0.1, read_stage: int | None = None) -> dict:
-    """{vo, da, vi, stamina, mults, source: {stat: read|measured|fit}, beyond: {stat: fraction}, extrapolated,
-    unresolved, missing}. Stats and 体力: the Main's `as_main` + each Sub's `as_sub`. The %: `measured`
-    (`{vo_pct, da_pct, vi_pct, stamina}`, the agent's preview read) when given; else a read: the Main alone (`as_main`), or the Main + one Sub whose
-    `ref_main` is this Main (`as_sub`); else the fit, with how far it lies beyond the samples. A set with any
-    stat more than `beyond_limit` past them is `unresolved`: its % is a guess. `read_stage`: the catalogue's
-    stage when it is not the stage ranked; then every read and fit source is marked `…@stage N` and unresolved."""
+def set_sums(mems: dict[str, Memory], s: MemSet) -> dict:
+    """{vo, da, vi, stamina}: the Main's `as_main` + each Sub's `as_sub` (None where one is unread)."""
     a = mems[s.main].as_main or {}
-    plan = mems[s.main].plan
-    out: dict = {"mults": {}, "source": {}, "beyond": {}, "extrapolated": [], "missing": []}
+    out = {}
     for k in TYPES + ("stamina",):
         v = a.get(k)
         for sub in s.subs:
             v = None if v is None else v + ((mems[sub].as_sub or {}).get(k) or 0)
         out[k] = v
+    return out
+
+
+def pct_samples(cat: dict, measured: dict[str, dict] | None = None, stage: int | None = None) -> dict:
+    """stage → [(stats, %)]: every catalogue preview with all three % (the Main alone; ref_main + one Sub), on the
+    catalogue's stage, and each `measured` read (set key → {vo_pct, …}) on `stage`, with the set's summed stats.
+    `stagepct.resolve` identifies the stage's exam config from them."""
+    mems = memories(cat)
+    out: dict[int, list] = {}
+
+    def add(st, stats: dict, pcts: dict) -> None:
+        if st is None or any(stats.get(k) is None or pcts.get(f"{k}_pct") is None for k in TYPES):
+            return
+        out.setdefault(int(st), []).append((tuple(int(stats[k]) for k in TYPES),
+                                            tuple(int(pcts[f"{k}_pct"]) for k in TYPES)))
+    for m in mems.values():
+        a = m.as_main or {}
+        add(cat.get("stage"), a, a)
+        b = m.as_sub or {}
+        ref = mems.get(b.get("ref_main") or "")
+        if ref and ref.as_main:
+            add(cat.get("stage"), {k: None if ref.as_main.get(k) is None or b.get(k) is None
+                                   else ref.as_main[k] + b[k] for k in TYPES}, b)
+    for key, read in (measured or {}).items():
+        s = parse_set_key(key)
+        if all(k in mems for k in s.members()):
+            add(stage, set_sums(mems, s), read)
+    return out
+
+
+def set_stats(mems: dict[str, Memory], s: MemSet, model: StatModel, measured: dict | None = None,
+              beyond_limit: float = 0.1, read_stage: int | None = None,
+              table: stagepct.StageTable | None = None) -> dict:
+    """{vo, da, vi, stamina, mults, source: {stat: measured|computed|read|fit}, beyond: {stat: fraction},
+    extrapolated, unresolved, missing}. Stats and 体力: the Main's `as_main` + each Sub's `as_sub`. The %:
+    `measured` (`{vo_pct, da_pct, vi_pct, stamina}`, the agent's preview read) when given; else computed from the
+    stats with the stage's exam config (`table`, gk.exam.stagepct: exact); without a table, a read: the Main alone
+    (`as_main`), or the Main + one Sub whose `ref_main` is this Main (`as_sub`); else the fit, with how far it lies
+    beyond the samples. A fitted stat more than `beyond_limit` past them makes the set `unresolved`: its % is a
+    guess. `read_stage`: the catalogue's stage when it is not the stage ranked; then every read and fit source is
+    marked `…@stage N` and unresolved."""
+    plan = mems[s.main].plan
+    out: dict = {"mults": {}, "source": {}, "beyond": {}, "extrapolated": [], "missing": []}
+    out.update(set_sums(mems, s))
+    a = mems[s.main].as_main or {}
     one = (mems[s.subs[0]].as_sub or {}) if len(s.subs) == 1 else None
     read = a if not s.subs else one if one and one.get("ref_main") == s.main else {}
+    computed = None
+    if table is not None and all(out[k] is not None for k in TYPES):
+        computed = dict(zip(TYPES, table.pct([out[k] for k in TYPES])))
     for k in TYPES:
         m = (measured or {}).get(f"{k}_pct")
         if m is not None:
             pct, src, beyond = float(m), "measured", 0.0
+        elif computed is not None:
+            pct, src, beyond = float(computed[k]), "computed", 0.0
         elif read.get(f"{k}_pct") is not None:
             pct, src, beyond = float(read[f"{k}_pct"]), "read", 0.0
         else:
@@ -432,7 +479,7 @@ def set_stats(mems: dict[str, Memory], s: MemSet, model: StatModel, measured: di
             pct = 100.0
         if beyond > 0:
             out["extrapolated"].append(k)
-        if read_stage is not None and src != "measured":
+        if read_stage is not None and src not in ("measured", "computed"):
             src = f"{src}@stage {read_stage}"
         out["source"][k] = src
         out["beyond"][k] = round(beyond, 3) if beyond != math.inf else None
@@ -440,6 +487,9 @@ def set_stats(mems: dict[str, Memory], s: MemSet, model: StatModel, measured: di
     out["unresolved"] = bool(out["missing"]) or any(
         b is None or b > beyond_limit for b in out["beyond"].values()) or any(
         "@stage" in x for x in out["source"].values())
+    if computed is not None and measured:
+        out["computed"] = computed
+    out["how"] = table.how if "computed" in out["source"].values() else None
     return out
 
 
@@ -459,7 +509,7 @@ _COMPILED: dict[str, dict] = {}
 
 def set_config(mems: dict[str, Memory], s: MemSet, bases: dict[str, dict], model: StatModel,
                basics: dict | None = None, measured: dict | None = None, beyond_limit: float = 0.1,
-               read_stage: int | None = None) -> dict | None:
+               read_stage: int | None = None, table: stagepct.StageTable | None = None) -> dict | None:
     """The set's battle config: the base config of the Main's plan with this deck, items, multipliers, 体力
     and customised cards, compiled (cached by its text: events, items, custom). None without a base."""
     m = mems[s.main]
@@ -467,7 +517,7 @@ def set_config(mems: dict[str, Memory], s: MemSet, bases: dict[str, dict], model
     if base is None:
         return None
     deck, notes = build_deck(mems, s, basics)
-    st = set_stats(mems, s, model, measured, beyond_limit, read_stage)
+    st = set_stats(mems, s, model, measured, beyond_limit, read_stage, table)
     custom, cn = _custom(mems, s)
     items = [list(t) for t in m.item_texts] + list(base.get("items") or [])
     cfg = {k: v for k, v in base.items() if k not in ("rules",)}
@@ -656,10 +706,13 @@ def rank(cat: dict, bases: dict[str, dict], *, subs: int = 3, cross_plan: bool =
          max_sets: int = 2000, finalists: int = 3, race_seeds: int = 32, race_block: int = 8,
          race_z: float = 2.0, probe: int = 64, rollouts: int = 32, solver: str = "race",
          play_objective: str = "mean", beyond_limit: float = 0.1, only: list[MemSet] | None = None,
-         measured: dict[str, dict] | None = None, jobs: int = 1, log=None) -> dict:
+         measured: dict[str, dict] | None = None, jobs: int = 1, log=None,
+         stage_table: stagepct.StageTable | None = None, fit_pct: bool = False) -> dict:
     """Rank the catalogue's sets on a stage (`bases`: plan → base config, all of one stage). See the module
     docstring for the method. `race_seeds` = 0 skips the race. `only` ranks just these sets (all played);
-    `measured` maps `set_key(set)` → the agent's read {vo_pct, da_pct, vi_pct, stamina?} (`rerank`). Returns a
+    `measured` maps `set_key(set)` → the agent's read {vo_pct, da_pct, vi_pct, stamina?} (`rerank`).
+    `stage_table` (stagepct.resolve) computes every set's % exactly; without it the % is fitted (`fit_pct`: on
+    purpose, so no warning). Each row's `pct_how` says how the table's config was found. Returns a
     JSON-able dict, best set first."""
     t0 = time.time()
     log = log or (lambda *_: None)
@@ -683,8 +736,16 @@ def rank(cat: dict, bases: dict[str, dict], *, subs: int = 3, cross_plan: bool =
     if bad_groups:
         log(f"warning: answers.sub_groups names no catalogue group: {', '.join(bad_groups)}")
     read_stage = cat.get("stage") if cat.get("stage") not in (None, stage) else None
-    if read_stage is not None:
-        log(f"warning: the catalogue's % were read on stage {read_stage}, not {stage}: every % is unresolved")
+    if stage_table is not None:
+        t = stage_table.describe()
+        log(f"stage %: computed with exam config {t['config']} ({t['how']}: {t['basis']})")
+        for n in t["notes"]:
+            log(f"warning: stage %: {n}")
+    else:
+        log("stage %: fitted from the catalogue reads (asked for)" if fit_pct else
+            "warning: no exam config for this stage: the % is fitted from the catalogue reads, not computed")
+        if read_stage is not None:
+            log(f"warning: the catalogue's % were read on stage {read_stage}, not {stage}: every % is unresolved")
     all_sets = list(only) if only is not None else enumerate_sets(mems, subs, cross_plan, sub_groups)
     reads = {parse_set_key(k): v for k, v in (measured or {}).items()}
     stray = sorted(set_key(x) for x in set(reads) - set(all_sets))
@@ -694,10 +755,14 @@ def rank(cat: dict, bases: dict[str, dict], *, subs: int = 3, cross_plan: bool =
     of_set: dict[MemSet, str] = {}
     skipped = []
     for s in all_sets:
-        cfg = set_config(mems, s, bases, model, basics, reads.get(s), beyond_limit, read_stage)
+        cfg = set_config(mems, s, bases, model, basics, reads.get(s), beyond_limit, read_stage, stage_table)
         if cfg is None:
             skipped.append(s)
             continue
+        st = cfg["memset"]["stats"]
+        if st.get("computed") and any(st["computed"][k] != round(st["mults"][k] * 100) for k in TYPES):
+            log(f"warning: {set_key(s)}: read {[round(st['mults'][k] * 100) for k in TYPES]}% but computed "
+                f"{[st['computed'][k] for k in TYPES]}%: the read is used")
         sig = signature(cfg)
         if sig not in classes:
             classes[sig] = Cls(f"c{len(classes)}", cfg, [])
@@ -891,13 +956,14 @@ def rank(cat: dict, bases: dict[str, dict], *, subs: int = 3, cross_plan: bool =
             "finalists": [set_key(classes[sig].sets[0]) for sig in final],
             "memories_not_main": no_main, "memories_not_sub": no_sub, "implausible_power": bad_power,
             "unknown_sub_groups": bad_groups, "pct_read_stage": read_stage,
+            "stage_table": stage_table.describe() if stage_table else None,
             "stability": stab, "sets": rows}
 
 
 def rerank(cat: dict, bases: dict[str, dict], result: dict, measured: dict[str, dict], **kw) -> dict:
     """Rank a result's finalists again with the stats the agent read on the preview: `measured` maps each
     finalist's key (`result["finalists"]`) → {vo_pct, da_pct, vi_pct, stamina?}. A finalist without a read
-    keeps its fitted %."""
+    keeps its computed (or fitted) %."""
     sets = [parse_set_key(k) for k in result["finalists"]]
     kw.setdefault("finalists", len(sets))
     return rank(cat, bases, only=sets, measured=measured, **kw)
@@ -947,7 +1013,8 @@ def row(c: Cls, mems: dict[str, Memory], base_deck: list[str], target, max_score
             "deck": c.cfg["deck"], "deck_vs_power_top": {"in": sorted(diff_in.elements()),
                                                          "out": sorted(diff_out.elements())},
             "items": c.cfg["items"][:len(mems[s0.main].items)], "mults": c.cfg["mults"], "stamina": c.cfg["stamina"],
-            "stats": {k: st[k] for k in TYPES}, "pct_source": st["source"], "pct_beyond": st["beyond"],
+            "stats": {k: st[k] for k in TYPES}, "pct_source": st["source"], "pct_how": st.get("how"),
+            "pct_beyond": st["beyond"],
             "extrapolated": st["extrapolated"], "pct_unresolved": st["unresolved"], "missing_pct": st["missing"],
             "greedy": _summ(c.scores, target, max_score), "greedy_held_out": _summ(held or [], target, max_score),
             "race": _summ(c.race, target, max_score),
