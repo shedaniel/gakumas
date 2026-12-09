@@ -41,7 +41,7 @@ TYPES = {"ProduceCardCategory_ActiveSkill": "active", "ProduceCardCategory_Menta
 FLAGS = {"Label_ProduceCardMovePositionType_Lost": "once", "Label_NoDeckDuplication": "unique"}
 GIMMICK = re.compile(r"p_exam_gimmick-tower_001-(?P<fam>[a-z_]+)-(?P<var>\d{4})-stage_(?P<n>\d+)$")
 NPC = re.compile(r"p_npc_group-tower_001-(?P<idol>[a-z]+)-(?P<fam>[a-z_]+)-stage_(?P<n>\d+)$")
-PITEM = re.compile(r"pitem_tower_001-(?P<fam>[a-z_]+)-(?P<slot>\d+)-stage_(?P<n>\d+)(?:-\d+)?$")  # -1, -2: a stage's 2nd, 3rd item
+PITEM = re.compile(r"pitem_tower_001-(?P<fam>[a-z_]+)-(?P<slot>\d+)-stage_(?P<n>\d+)(?:-\d+)?$")
 BATTLE = re.compile(r"p_exam_battle_config-tower_001-(?P<key>\d+_\d+_\d+-\d+_\d+_\d+)-turn_\d+$")
 STATS = ("vocal", "dance", "visual")
 

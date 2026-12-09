@@ -909,9 +909,6 @@ def apply(s: State, action: int, rng: random.Random) -> None:
     had = {id(e) for e in s.triggers}
     for _ in range(reps):
         run(s, c.effects, rng, action)
-    # 「以降、スキルカードをN回使用するごとに」 counts the uses after the card that installs it, not that card itself
-    # (road trace 葛城リーリヤ-24-1796763946: 夏夜に咲く思い出+ at T2 r2, its +4 came on the 5th card after it, r7,
-    # then r12; counting itself fired one card early both times)
     fresh = frozenset(id(e) for e in s.triggers if id(e) not in had and e[0].event == "every_use"
                       and e[0].filter != "turn")
     if action not in s.held:

@@ -223,7 +223,6 @@ def test_hand_read_of_a_base_card_spelt_with_kanji_one(tmp_path, monkeypatch):
     hand = m.sync_hand(["ドリーマー+", "hit"])
     assert [m.s.cards[x].name for x in hand] == ["ドリーマ一", "hit"]
     assert m.s.cards[traces.in_hand(m.s, hand, "ドリーマー+")].name == "ドリーマ一"
-    # with the + card in the deck, the read is the + card
     m = traces.Mirror(ensure_compiled({**CONFIG, "deck": ["ドリーマ一", "ドリーマー+"], "custom": {}, "events": {}}), 1)
     assert [m.s.cards[x].name for x in m.sync_hand(["ドリーマー+"])] == ["ドリーマー+"]
 
@@ -233,4 +232,4 @@ def test_pile_name():
     assert traces._pile_name("虹色ドリーマー", held) == "虹色ドリーマ一"
     assert traces._pile_name("虹色ドリーマー+", held) == "虹色ドリーマ一"
     assert traces._pile_name("シュプレヒコール", held) == "シュプレヒコール+"
-    assert traces._pile_name("hit+", held) == "hit+"    # no 一 spelling: an upgraded copy, not the base card
+    assert traces._pile_name("hit+", held) == "hit+"
