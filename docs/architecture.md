@@ -49,7 +49,7 @@ Restarting `gk-gamehost` adopts a running game. Restarting `gk-display` kills it
   - `scene.py` reads a scene: OCR-tolerant text matching, the screen name, what the home screen shows.
   - `perception.py` and `actions.py` are the two services.
   - `ocrserver.py` is `gk-ocr`, the recogniser over HTTP for the Mac helper (see Remote reads below).
-  - `road.py` plays アイドルへの道 battles (see アイドルへの道 battles below). `ahead.py` runs a battle's next search before the read that confirms its state, and `timing.py` keeps the per-play clock (Battle timing).
+  - `road.py` plays アイドルへの道 battles (see アイドルへの道 battles below). `ahead.py` runs a battle's next search before the read that confirms its state, `timing.py` keeps the per-play clock, and `doom.py` says when a try cannot reach its target (Battle timing).
 - [server/gk/exam/](../server/gk/exam) is the exam/stage battle engine: card text → effects, a simulator and a search policy. See Exam engine below.
 - [app.py](../server/gk/gateway/app.py) is the hub, websockets, HTTP API and the built web UI from `web/dist`.
 - `web/` is the React console. Its own rules are in [web/AGENTS.md](../web/AGENTS.md).
@@ -1056,13 +1056,16 @@ The view and the ranking are built by two module functions any battle can use (t
 | `hand_partial` | bool | `hand_count > len(hand)`: the hand read missed cards another read of the same hand saw (a crowded hand) |
 | `ranked` | `[[name, mean, p10, p90], …]` | the top 5 of the search, best first; `p10` / `p90` are `search.spread`'s quantiles of that action's simulated finals (shifted onto the mean), null without samples. Older rows are `[name, mean]` |
 | `prev_landed` | bool or null | whether the previous play row's tap played the card meant, by this read (`road.tap_landed`): false when `which_landed` found another card played (`misplay`) or, in the same turn, the card is still in the hand as often as before (a SKIP that left the turn going); true when the turn moved on with no misplay, or the card left the hand; null with no previous tap |
+| `lifts` | `[[x, title, verdict], …]` or absent | each select tap of this play (Battle timing, third pass): the x tapped, the detail box's title as read (null when no box or no read in time) and `lift_verdict` (`ok`, `wrong`, `unknown`). Absent for SKIP and in rows before the third pass |
+| `best_final` | int or null | the highest final score of any rollout of this play's search (`doom.search_finals`), what the retire rule compares with the target |
+| `target` | int or null | the battle's target when the row was written (as in the stage config) |
 
 Mark rows carry `kind` and no `hud`, so play-row readers skip them (`traces.read_file` splits them out and adds `at`, the number of play rows before):
 
 | `kind` | Fields | Written |
 |---|---|---|
 | `resume` | `{t, turn, turns_left, replayed (rows replayed into the mirror, 0 for none), config ("snapshot" / "read" / null), note (why nothing was replayed, or how many rows past the resume were left out, or null), prev_landed: null}` | when a battle resumes in this trace, before its next play row |
-| `final` | `{t, turn, result ("合格" / "不合格"), score (our final Pt from the result screen, null when not read), rank (null when not read or failed), rivals (the others' final Pt best first, null when not read), mirror (the mirror's final score), prev_landed: null}` | when the battle ends, after the result read |
+| `final` | `{t, turn, result ("合格" / "不合格"), score (our final Pt from the result screen, null when not read), rank (null when not read or failed), rivals (the others' final Pt best first, null when not read), mirror (the mirror's final score), prev_landed: null}`; a retired try has `result: "retire"`, score, rank and rivals null, and `why` (the retire step's text) | when the battle ends, after the result read, or before a retire (Early retire) |
 
 `prev_landed` on a mark is null: there is no read after the last play before a cut or before the result. Not in a trace: the hand beyond what the reads saw (`hand_partial` marks it).
 
@@ -1265,14 +1268,17 @@ and plays to the end:
    page no longer changes, at most 5 scrolls: a fixed 2 scrolls never read 絶好調 or 消費体力減少 at stage 19's
    turns 19–20, where the score shows they were on, so the mirror zeroed them). The hand is
    synced by name from the deck (or the discard after a reshuffle), `search.evaluate` ranks the plays (sent to the console as `exam-live`, see Exam live feed),
-   and the card is tapped twice at its label's x (y 740) or SKIP is. A 決定 confirm is accepted. A play counts as
+   and the card is tapped twice at its label's x (y 740) or SKIP is: the first tap selects it, its detail box's title
+   is read and checked against the card meant before the second tap plays it (`select_card`, Battle timing,
+   third pass). A 決定 confirm is accepted. A play counts as
    landed when the hand or turn changes, or SKIP goes, within ~4 s (`landed`); after three tries that did not, the
    mirror does not apply it: the frame is kept as `data/logs/road-noland-<ts>.png`, the hand is re-read and tried
    again, and a second such round ends the turn with SKIP instead. A tap can play the card beside the one
    meant (stage 19: twice, both the turn's last play, so the hand read cannot show it), so on the next read
    `which_landed` plays each playable card of the hand before the play on a copy of the mirror (with the
    turn ends since) and compares score, 体力, 元気, 集中 and 好調 with the read; when another card fits clearly
-   better (under half the error), the mirror's play is redone with it (`follow_landed`: its once, delayed
+   better (under half the error; within a turn only a card that left the hand, and none when the card meant left it;
+   not asked at all when the selected card's title read as the card meant, Battle timing, third pass), the mirror's play is redone with it (`follow_landed`: its once, delayed
    and trigger effects are not in any status read) and the next trace row carries
    `"misplay": {"meant", "played", "choices"?}`, which `fidelity.py` and `replay.py` follow. The read after that also gives the row `prev_landed` (Trace rows). The popup
    taps (`r.road_tapped`, tile index or None for キャンセル) are read again against the hand left after the card
@@ -1333,7 +1339,8 @@ read (scrolled until it stops changing) and logged, and it is closed (the round 
 popup is seen (2026-12-08: added, not yet run on the live game). The result is kept for that stage's tries
 (`r.road_setup_events`) and saved as `events_setup`.
 
-**`road-clear`** (params `idol`, `upto`, `rank`, `think`, `objective`, `stage`, `memsets`) clears an idol's stages in order: home →
+**`road-clear`** (params `idol`, `upto`, `rank`, `think`, `objective`, `stage`, `memsets`, `retire`: give up doomed
+tries, default 1, see Early retire) clears an idol's stages in order: home →
 コンテスト tab → アイドルへの道 → the idol (matched loosely: OCR reads 氷 as 永) → the map, 挑戦する on the current
 stage (or, with `stage`, that stage's node first: `select_stage` taps the node's number and scrolls the map until it
 shows; the selected node reads STAGE n above its 挑戦する (its big white number can go unread, as on stage 24; then the neighbours above and below give it. On some maps the full-frame read misses every node number: `map_numbers` then reads a crop of the map, once as is and once with white digits inverted, and taps by the crop's positions). A pinned run that lands on another stage's setup (the current one) goes back to the map first, and a stage's results exit (一覧に戻る) lands on that idol's own map, not the アイドルへの道 top; after it reaches `rank` the run selects the stage the map
@@ -1366,7 +1373,9 @@ the season best before was 196,938.
 
 **Retries** (`next_set`): a miss keeps the set, always on `MAX_SCORE_STAGES`. Elsewhere, after 2 misses at the
 same set, the run moves to the next set in the order if its mean (race, else greedy) is within 5% (`NOISE`) of
-the first's. Only then does it take 編成して at the 「再挑戦確認」 dialog, else 同じ編成で. Anything that fails
+the first's. Only then does it take 編成して at the 「再挑戦確認」 dialog, else 同じ編成で. The ranker keeps every game's final score with each set (`finals` in its `greedy` and `race` stats, from
+2026-12-10); a `-chosen.json` cached without them is re-ranked once from the cached reads (no taps, a few minutes),
+so the doomed-stage check (Early retire) has them. Anything that fails
 (the ranker, a key the picker does not show, a read) logs 「memory sets: …; forming by ステージ総合力 instead」,
 empties the setup and falls back to `form_deck` and its rotation for the rest of the run on that stage.
 
@@ -1516,6 +1525,101 @@ The offline checks are in [test_speed.py](../server/tests/agent/test_speed.py):
 - *Before the battle (83 s).* Memory forming (32 s with a cached set) and setup events (14 s) were cut in the first pass. What is left is navigation taps and their scene reads.
 
 **What to watch live.** 「searched ahead: N used, M dropped」 at each battle's end, and stage_time's per-play `think` (it should drop by about 0.75 s on average). There should be no new 「wait_ready gave up」 or 「never landed」 lines. On a miss, `think` should stay within about 0.3 s of the budget. The 「statuses T…」 lines show how often each kind of status read changed the mirror. The rollouts of used searches ahead should match those of `searched now` at the same budget; fewer would mean the search ahead lost CPU to the settle.
+
+**Third pass (2026-12-10).** An ideas agent's report (PoC scripts, read-only) was checked against the code, against
+the traces and against frames captured at 10 Hz from `/api/frame.jpg` through 葛城リーリヤ's stage 25 (2,247 distinct
+frames; `tools/agent/live_signals.py` reruns the checks on any capture). The endpoint gives a new image every 0.5 s, so
+it can show what a frame looks like but not how fast it changes.
+
+*Change: select, check, play* (`select_card`, `lift_verdict`, `probe_xs`, `tooltip_box`). The first tap on a card only
+selects it: the card lifts, SELECT shows under it and a white detail box opens above the hand (x 68–470, bottom at
+y ≈ 607, its height following the card's text; the title is its first line). The second tap plays it. The live run
+showed why the check pays: at T1 the tap meant for アイドル宣言+ (x ≈ 433) lifted ノートの端の決意 at x ≈ 107, the
+second tap played it, and `which_landed` only noticed afterwards. Now the loop polls the frame (a few ms a grab)
+after the first tap until `tooltip_box` finds the box, reads the title strip (80, top + 4, 345×40) in one OCR call and
+compares it with the card meant (`lift_verdict`: the catalogue name it matches best; `wrong` only for a clear other
+card, `unknown` for no read, no name, or a name only a + apart). On `ok` or `unknown` the second tap comes as
+before; on `wrong` the stage tap deselects, and the other positions are tried, first where the hand read put the card
+that lifted (the read swapped the two), then the other read positions and label strips by distance; the first that
+reads as the card meant is played. If none does, nothing is played and the loop reads the hand again (twice in a
+row at most; then it plays blind as before). The second tap still comes `TAP_GAP` = 0.7 s after the first, the old
+wait, and the title read must land within `LIFT_WAIT` = 1.2 s or it is ignored, so the happy path is as fast as
+before (the box shows and the remote read takes about 0.2–0.3 s). Each select tap is in the trace row's `lifts`, and
+the 「the tap at x … lifted …」 steps are counted by stage_time. On the capture, `tooltip_box` found a box on 326
+frames, every one a card's detail box (tops 362–444; 499–507 where the 「体力が不足しています」 toast crossed the box
+and cut it short, which only costs that title read), and none on the other frames: the pile sheet's rows are white
+but under 90 px tall. The title reads of the first 62 (the local recogniser on JPEG,
+worse than live) all named the right card (「ノトの端の決意」 → ノートの端の決意, 「虹ドリマ」 → 虹色ドリーマ一). A
+retry after a play that did not land also does both taps now: it starts by deselecting, so its single tap only
+selected the card again (the 「did not land; again (1) (2) (3)」 runs in the journal).
+
+*Change: the hand says which card played* (`which_landed(…, gone)`). Of the 25 in-turn misplays the traces logged
+before this pass, 21 named a card that was still in the next hand while the card meant had left it, and only 2 agreed
+with the hand: the score, 体力 and 元気 alone pick the wrong card when the mirror is a little off. Within a turn the
+names that left the hand now decide: the card meant left, so it was played; otherwise only a card that left can be
+the one played. At a turn change (63 of the logged misplays) the hand is new, and the old rule stands, unless the
+title check confirmed the card, which skips `which_landed` altogether.
+
+*Change: a tap that played nothing is taken back* (`played_nothing`). At T19 of the same run, その本、おもしろい？+
+could not be played (the game showed 「体力が不足しています」; the HUD read 体力 20 where the game had 0). The tap only
+selected it, the SELECT label changed the hand read, so `landed` took the play as landed, and `which_landed` put
+叶えたい夢+ on the mirror 14 times in 2.5 min. Now `landed` does not count a read with SELECT in the hand row, and a
+read in the same turn with the hand whole and unchanged and score, 体力 and 元気 as before the play takes the play
+back off the mirror. A card that will not play then ends in 「never landed」 and SKIP, as designed.
+
+*Change: the SKIP button's pixels say when to read* (`skip_shown`, `skip_changes`). While the button shows, its text
+row (x 476–523, y 592–611, inside the white button) is the same in every frame: 75% white, 9% dark on every one of
+55 frames where the OCR read SKIP, against at most 58% white (and the wrong dark share) on the 73 where it did not:
+128 of 128 agree. The earlier stillness check (second pass) measured the HUD's SKIP read region, which takes in the
+stage left of the button and the 体力 badge above it, hence its changes. The PoC's check (green pixels in the button)
+fails on the plain button: that green is the 体力 badge SKIP shows only sometimes. The signal only decides when to
+read, never what: `landed` reads as soon as the button goes (instead of after a fixed 0.8 s; once a read disagrees
+with the pixels it goes back to 0.8 s), the 1.2 s after a play ends when the button is back, and in `wait_ready`,
+when a read finds no SKIP, the full scene read waits until the button has stayed away 1 s (`SKIP_BACK`; 3 s,
+`SKIP_ANIMATION`, after a scene read found nothing to answer), so most of an animation costs no reads. Three quick
+reads in a row at most before a scene read. A popup (a confirm, a choice) is answered up to 1 s later than before;
+those come on about 7% of plays each.
+
+*Measured, kept: the second read at a turn change without the status list.* The settle rule compares the dial, the
+hand and 体力, not the score or 元気, so the first settled read can still show them mid-count, and the mirror takes
+the score, hand and turn type from the second. It stays; each turn change now logs 「second read T…: score a → b; …」
+or 「as the first」 (gk.road), and stage_time counts them, which says how often it matters.
+
+*Early retire* (`gk/agent/doom.py`). Retiring a road stage is free; a try that cannot reach its target only costs
+time (up to 15 min). The estimate is the simulator's own: the ranker's games of the set before a try, the search's
+rollouts during one. The engine under-predicts: over the traces with a read final, the real final was up to 1.60× the
+search's p90 for the best play (香名江 stage 25, 619,709 against p90 388k at T14 of 18), and the ranker's mean up to
+1.7× under. So a sample reaches the target when `FIDELITY` (1.75) times it does, P(reach) is the share that do, and
+a try is doomed when P(reach) = 0: the best sample × 1.75 is still short, with at least 32 samples. Without the
+allowance the rule would have retired that winning try at T14 (no rollout near 492k).
+
+- Before a stage (road-clear, memory sets on): the target for the run's `rank` (`rank_target`: the stage file's
+  results and master reference when there is one, else master data's rivals for the set's schedule) against every
+  ranked set's race and greedy games. The step 「stage N: rank R needs T; #1: P(reach) … over n games, best …」 shows
+  each set; when every set is doomed the run ends there (「…; not playing it」), as a spent try budget does. 香名江's
+  stage 26 at rank 3 (target 211,544; the sets raced 71k mean, p90 98.7k; the two tries scored 127,958 and 125,015)
+  would not have been played.
+- During a battle (road-clear, param `retire`, default 1; never on `MAX_SCORE_STAGES`, where every point counts):
+  after each search, when no rollout of any play reaches the target × 1/1.75, the step 「retire: T… no rollout of N
+  reaches …」, a final mark with `result: "retire"`, then `retire_battle`. The try counts against the stage's budget,
+  and a retire counts as a miss for the memory-set rotation; the run starts the next try from the map.
+
+Not done: the linear rival-score predictor (the ideas agent's PoC 3a) for a missing target. Road stages always have
+master data or a result read; without either there is no target and nothing is retired, since a wrong predicted
+target would give up winnable tries.
+
+*Rejected.*
+
+- *The tooltip in place of the SELECT scene read before a tap.* That read already runs during the search, so a faster
+  check saves nothing.
+- *An earlier second tap once the title reads right.* The game may ignore a tap during the lift; a lost tap costs a
+  4 s `landed` round. TAP_GAP stays 0.7 s until a live check shows the game takes an earlier one.
+- *Dropping the second read at a turn change* (the ideas agent's fix 3): above.
+
+**What to watch live (third pass).** stage_time's 「checks」 line: wrong lifts found and re-read, misplays followed
+(should fall to the turn-change ones), retires. 「the tap played nothing」 steps (each is a card the mirror thought
+playable and the game did not). Per-play `landed` should drop from about 1.2 s to about 0.5 s and `scene` per play
+should fall. Retires: the 「retire: …」 step's turn and best final against the try's eventual result on later tries.
 
 ## Streaming
 
