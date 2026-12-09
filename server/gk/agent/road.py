@@ -1226,8 +1226,6 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
             await r.poke(270, 250)  # the stage, away from the cards: deselects
         else:
             tapped = False
-        # after a tap the screen needs a moment; during an animation (nothing tapped) the next read can come
-        # sooner, so the hand is seen sooner once it settles (the two agreeing reads still decide)
         await nap(r, 0.6 if tapped else 0.2)
     from gk.agent.actions import Failed
 
@@ -1547,8 +1545,6 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         m.s.turn_over, m.s.done = False, False  # the game is asking for a play
         m.s.plays_left = max(1, m.s.plays_left)
         await feed.emit(feed.synced, m.s)  # the new hand shows while the search runs
-        # the full read the tap checks for a card left selected, taken while the search runs: the game waits
-        # for a play, so the screen is the one it would show after the search (r._scene: off the run's clock)
         screen = asyncio.create_task(r._scene(lambda v: True, "the screen", 12.0))
         t0 = time.perf_counter()
         try:
@@ -1594,9 +1590,9 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
             await settle_task(screen)
             await settle_task(choice, wait=True)
             raise
-        await settle_task(screen)  # SKIP never looked at it
+        await settle_task(screen)
         if not ok:  # the mirror must not play what the game did not: keep the frame, re-read, then give up
-            await settle_task(choice, wait=True)  # its search holds the helpers: the next one must not run alone
+            await settle_task(choice, wait=True)
             choice = None
             misses += 1
             shot = r.service.cfg.data / "logs" / f"road-noland-{int(time.time())}.png"
