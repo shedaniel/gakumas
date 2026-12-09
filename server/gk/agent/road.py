@@ -1598,6 +1598,13 @@ async def open_idol(r: Run, idol: str) -> View:
         if (on_setup(v) or on_map(v)) and not shows_idol(v, idol):  # another idol's setup or map: start over
             v = await r.home()
             break
+        if in_battle(v) and (cut := cut_idol(r)) and SequenceMatcher(None, norm(cut), norm(idol)).ratio() < 0.75:
+            # another idol's battle left running (a run stopped mid-battle): retiring is free; playing it here
+            # would retry that idol's stage under this run
+            await r.step(f"retire {cut}'s battle left on screen")
+            v = await retire_battle(r)
+            v = await r.home()
+            break
         if on_map(v) or on_setup(v) or in_battle(v):
             return v
         if v.find("ターン終了") and (b := v.find("はい", ("button",))):  # SKIP with plays left
