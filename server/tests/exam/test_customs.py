@@ -138,3 +138,12 @@ def test_live_record_keeps_only_master_records(tmp_path):
     assert notes == ["テストカード+: recorded on A#0"]
     assert got[0]["custom"]["source"] == "master" and "custom" not in got[1]
 
+
+def test_compile_stage_takes_the_record_behind_console_lines():
+    rec = customs.master_variant(MASTER, MASTER["variants"][1])   # 115% and 体力 3
+    lines, records = customs.as_lines({"テストカード+": rec}, DB)
+    cfg = compile_stage({"custom": lines, "custom_effects": records}, DB)
+    assert cfg["rules"]["custom"]["テストカード+"]["cost"]["stamina"] == 3
+    edited = compile_stage({"custom": {"テストカード+": ["好印象+5", "好印象の80％分パラメータ上昇"]},
+                            "custom_effects": records}, DB)
+    assert edited["rules"]["custom"]["テストカード+"]["cost"]["stamina"] == 5   # lines edited: the record no longer applies

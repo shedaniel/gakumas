@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from .customs import describe
+from .customs import card_lines, describe
 from .effects import Unknown, _walk, load_entries, parse_card, parse_stage_text, zukan_path
 from .rulelang import (
     apply_override, card_db, card_to_rule, render, rules_of, stage_source,
@@ -130,7 +130,11 @@ def compile_stage(config: dict, db: dict | None = None) -> dict:
         if st == "partial":
             partial.append(f"Pアイテム: {' '.join(text) if isinstance(text, list) else text}")
     custom = {}
+    records = config.get("custom_effects") or {}   # the records behind lines the console sends back (as_lines)
     for name, value in (config.get("custom") or {}).items():
+        rec = records.get(name)
+        if isinstance(value, list) and isinstance(rec, dict) and card_lines(name, rec, db) == value:
+            value = rec   # keeps the 体力 cost and flag edits the lines cannot carry
         custom[name] = compile_custom(name, value, db)
         if custom[name]["status"] == "partial":
             partial.append(f"{name} (custom): {describe(value)}")
