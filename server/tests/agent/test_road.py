@@ -375,7 +375,7 @@ def test_known_idols_lists_unlocked_scouted_idols_then_other_road_data(tmp_path)
         (road_dir / sub).mkdir(parents=True)
     (road_dir / "scout" / "list.json").write_text(json.dumps({"idols": {
         "藤田ことね": {"locked": False}, "雨夜燕": {"locked": True}, "氷渡香名江": {"locked": False}}}))
-    (road_dir / "stages" / "永渡香名江-24.json").write_text("{}")  # an OCR variant of a listed idol
+    (road_dir / "stages" / "永渡香名江-24.json").write_text("{}")
     (road_dir / "stages" / "篠澤広-x.json").write_text("{}")
     (road_dir / "traces" / "有村麻央-10-1796778364.jsonl").write_text("")
     (road_dir / "memories" / "葛城リーリヤ.json").write_text("{}")

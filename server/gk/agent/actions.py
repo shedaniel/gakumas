@@ -48,7 +48,7 @@ class Param:
     default: str
     choices: tuple[str, ...] = ()  # empty: any value
     options: Callable[[Path], list[str]] | None = None  # suggested values from the data dir; not enforced
-    many: bool = False  # a comma separated list of values (of `options`, when it has them)
+    many: bool = False
 
 
 @dataclass
@@ -573,7 +573,7 @@ class Actions:
             if a.options not in cache:
                 try:
                     cache[a.options] = list(a.options(self.cfg.data))
-                except Exception:  # a broken data file must not take the catalogue down
+                except Exception:
                     log.exception("options for %s", a.name)
                     cache[a.options] = []
             return cache[a.options]
@@ -638,7 +638,7 @@ class Actions:
         feed = getattr(r, "road_feed", None)
         if feed is not None and feed.active:  # a battle cut off mid-way: the console's live view ends too
             await feed.emit(feed.end, None, result=r.state)
-        await self.publish_catalogue()  # a run may have scraped new options (the idol list)
+        await self.publish_catalogue()
 
 
 def main() -> None:

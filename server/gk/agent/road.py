@@ -2359,7 +2359,7 @@ async def road_scout(r: Run) -> str:
 
 ROAD_STAGES = 27  # stages per idol (master road.json schedules and rivals run to 27)
 STAGES = tuple(str(n) for n in range(1, ROAD_STAGES + 1))
-RUN_NAME = re.compile(r"-(\d+|x)(-\d+)?$")  # 氷渡香名江-24 (a stage config), 氷渡香名江-24-1796744689 (a trace)
+RUN_NAME = re.compile(r"-(\d+|x)(-\d+)?$")
 
 
 def known_idols(data: Path) -> list[str]:
