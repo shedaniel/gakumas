@@ -20,6 +20,12 @@ def test_read_hand_splits_cut_off_labels_of_a_crowded_hand():
         assert abs(x - want) < 30
 
 
+def test_read_hand_places_a_label_whose_box_ran_left_by_its_right_edge():
+    hand = road.read_hand([{"text": "SELECT", "box": (153, 824, 74, 29)},
+                           {"text": "振る舞いの基本", "box": (230, 815, 185, 40)}], ["覚醒", "振る舞いの基本"])
+    assert [n for n, _ in hand] == ["振る舞いの基本"] and abs(hand[0][1] - 350) < 15
+
+
 def test_read_hand_splits_a_merged_box_by_length():
     hand = road.read_hand([el("本番前夜", 45, 824, 68), el("鮮やかに咲く花幸せのおまじない+", 280, 824, 240)], DECK)
     assert [n for n, _ in hand] == ["本番前夜", "鮮やかに咲く花+", "幸せのおまじない+"]

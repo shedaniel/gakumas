@@ -177,6 +177,11 @@ def read_hand(els: list[dict], names: list[str]) -> list[tuple[str, float]]:
             parts = [(n, len(n))] if n else []
         if not parts:
             continue
+        if len(parts) == 1:  # a lone label whose box ran left into the neighbour (SELECT, a cut-off label):
+            est = 18 * len(name_key(parts[0][0]))  # its right edge holds; ~18 px a character
+            if w > est + 20:
+                hand.append((parts[0][0], x + w - est / 2))
+                continue
         total = sum(k for _, k in parts)
         at = x
         for p, k in parts:
