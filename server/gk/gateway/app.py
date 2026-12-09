@@ -25,7 +25,7 @@ from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from gk.config import CONFIG
-from gk.exam import gbench, live, traces
+from gk.exam import customs, gbench, live, traces
 from gk.gateway import memweb
 from gk.exam import stage as exam
 from gk.exam.compiler import ensure_compiled
@@ -516,6 +516,7 @@ async def exam_stage(request: Request):
     try:
         c = json.loads(f.read_text())
         c.update(exam.stage_turns(c))  # an old per-turn file comes back as {mults, turns: [type]}
+        c["custom"], c["custom_effects"] = customs.as_lines(c.get("custom") or {})
     except (OSError, ValueError) as e:
         return _bad(f"bad stage file: {e}")
     return JSONResponse(c, headers={"Cache-Control": "no-cache"})

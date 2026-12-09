@@ -11,6 +11,9 @@ import re
 from collections import Counter
 from pathlib import Path
 
+from gk.exam import customs
+from gk.exam.memsets import resolve_card
+
 TOP = 30  # ranked sets per stage sent to the console (the cache holds ~1000)
 CACHE_SUFFIXES = ("asked", "chosen", "reads", "reads-only", "rerank")
 NAME = re.compile(r"^(?P<idol>.+)-(?P<stage>\d+)-(?P<mtime>\d+)(?:-(?P<kind>" + "|".join(CACHE_SUFFIXES) + r"))?\.json$")
@@ -83,6 +86,13 @@ def catalogue(road: Path, idol: str) -> dict | None:
             if not (road / t).is_file():
                 m["thumb"] = None
         m["preview"] = pv
+        cards = []
+        for card in m.get("cards") or []:
+            if isinstance(card.get("custom"), dict):
+                card = {**card, "custom_effects": card["custom"],
+                        "custom": customs.card_lines(resolve_card(card)[0] or card.get("name") or "", card["custom"])}
+            cards.append(card)
+        m["cards"] = cards
         mems.append(m)
     c["memories"] = mems
     return c

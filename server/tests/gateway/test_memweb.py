@@ -117,3 +117,14 @@ def test_routes(road, monkeypatch):
     assert c.get("/road/memories/..%2f..%2fsecret.png").status_code == 404
     assert c.get("/road/memories/%2e%2e/secret.png").status_code != 200
     assert c.get(f"/road/memories/{IDOL}.json").status_code == 404
+
+
+def test_catalogue_sends_customisation_records_as_lines(road):
+    p = road / "memories" / f"{IDOL}.json"
+    cat = json.loads(p.read_text())
+    rec = {"effects": [{"kind": "value", "line": "好印象+4", "to": "好印象+9"}], "source": "read"}
+    cat["memories"][0]["cards"] = [{"name": "成長痛", "upgraded": False, "custom": rec}, {"name": "仕切り直し"}]
+    p.write_text(json.dumps(cat, ensure_ascii=False))
+    c = memweb.catalogue(road, IDOL)["memories"][0]["cards"]
+    assert c[0]["custom_effects"] == rec and "好印象+9" in c[0]["custom"]
+    assert "custom" not in c[1]

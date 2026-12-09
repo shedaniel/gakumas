@@ -467,3 +467,14 @@ def test_fitting_on_purpose_is_not_a_warning(cat):
     logs.clear()
     M.rank(cat, BASES, fit_pct=True, **kw)
     assert not any("no exam config" in x for x in logs) and any("fitted" in x for x in logs)
+
+
+def test_set_config_applies_a_catalogue_customisation_record(cat):
+    rec = {"effects": [{"kind": "value", "line": "好印象+4", "to": "好印象+9"}], "source": "master"}
+    m0 = next(m for m in cat["memories"] if m["key"] == "世界一可愛い私#0")
+    next(c for c in m0["cards"] if c["name"] == "成長痛")["custom"] = rec
+    mems = M.memories(cat)
+    cfg = M.set_config(mems, M.MemSet("世界一可愛い私#0", ()), BASES, M.StatModel.fit(mems))
+    assert cfg["custom"] == {"成長痛": rec}
+    rules = cfg["rules"]["custom"]["成長痛"]["rules"]
+    assert {"do": "gain", "res": "impression", "amount": 9} in rules

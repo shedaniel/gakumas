@@ -141,7 +141,7 @@ class Memory:
     as_main: dict | None
     as_sub: dict | None
     dup_marks: tuple[str, ...] = ()        # cards the picker marked 重複 with this memory as Sub on its ref_main
-    custom: tuple[tuple[str, tuple[str, ...]], ...] = ()   # (card name, customised lines), when given
+    custom: tuple[tuple[str, str], ...] = ()   # (card name, JSON of its customisation: gk.exam.customs), when given
     notes: tuple[str, ...] = ()
 
 
@@ -167,7 +167,7 @@ def memories(cat: dict) -> dict[str, Memory]:
                 if i in set(sub.get("duplicate") or []):
                     dups.append(name)
                 if c.get("custom"):
-                    custom.append((name, tuple(c["custom"])))
+                    custom.append((name, json.dumps(c["custom"], ensure_ascii=False, sort_keys=True)))
         names, texts = [], []
         for it in m.get("items") or []:
             raw = it.get("name") or ""
@@ -496,11 +496,12 @@ def set_stats(mems: dict[str, Memory], s: MemSet, model: StatModel, measured: di
 def _custom(mems: dict[str, Memory], s: MemSet) -> tuple[dict, list[str]]:
     out, notes = {}, []
     for k in s.members():
-        for name, lines in mems[k].custom:
-            if name in out and list(lines) != out[name]:
+        for name, value in mems[k].custom:
+            value = json.loads(value)
+            if name in out and value != out[name]:
                 notes.append(f"{name}: two customised versions, kept {s.members()[0]}'s")
                 continue
-            out.setdefault(name, list(lines))
+            out.setdefault(name, value)
     return out, notes
 
 
