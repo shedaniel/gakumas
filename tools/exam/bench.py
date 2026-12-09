@@ -55,10 +55,12 @@ def target_of(key: str, config: dict) -> float | None:
 
 
 def play(job: tuple, trace: bool = False) -> dict:
-    key, config, seed, solver, budget, workers = job
+    key, config, seed, solver, budget, workers = job[:6]
+    rollouts = job[6] if len(job) > 6 else None
     s, rng = build(config, seed)
     hidden = random.Random(f"hide:{seed}")
     times = []
+    cpu = 0.0
     preds = []   # (fraction of turns left, predicted final of the chosen action)
     k = 0
     while not s.done:
@@ -70,10 +72,12 @@ def play(job: tuple, trace: bool = False) -> dict:
             view = s.copy()
             hidden.shuffle(view.deck)
             t0 = time.perf_counter()
-            name, _, objective = solver.partition("@")
+            c0 = time.process_time()
+            name, _, objective = solver.partition("#")[0].partition("@")
             goal = target_of(key, config) if objective == "target" else None
-            stats = search.evaluate(view, budget, random.Random(f"{solver}:{seed}:{k}"), solver=name,
-                                    workers=workers, target=goal, objective=objective or None)
+            stats = search.evaluate(view, 600.0 if rollouts else budget, random.Random(f"{solver}:{seed}:{k}"),
+                                    max_rollouts=rollouts, solver=name, workers=workers, target=goal,
+                                    objective=objective or None)
             a = search.best(stats)
             forced = stats.choices.get(a, ())
             if CHOICE_BUDGET and forced:
@@ -81,6 +85,7 @@ def play(job: tuple, trace: bool = False) -> dict:
                                                workers=workers, target=goal, objective=objective or None)
                 forced = rows[0][0] if rows else forced
             times.append(time.perf_counter() - t0)
+            cpu += time.process_time() - c0
             preds.append(((s.max_turns - s.turn + 1) / s.max_turns, stats[a][0]))
             if trace:
                 print(describe(s, stats, a))
@@ -92,7 +97,7 @@ def play(job: tuple, trace: bool = False) -> dict:
         s.forced = ()
     return {"stage": key, "seed": seed, "solver": solver, "score": s.score, "target": target_of(key, config),
             "decisions": len(times),
-            "think": sum(times), "think_max": max(times, default=0.0), "preds": preds}
+            "think": sum(times), "think_max": max(times, default=0.0), "cpu": cpu, "preds": preds}
 
 
 BUCKETS = ((0.75, 1.01, "≥75%"), (0.5, 0.75, "50–75%"), (0.25, 0.5, "25–50%"), (0.0, 0.25, "<25%"))
@@ -202,19 +207,26 @@ def report(results: list[dict], solvers: list[str]) -> str:
             lines.append(f"{st:16s} {sv:10s} {len(sc):3d} {statistics.mean(sc):8.0f} {statistics.median(sc):8.0f} "
                          f"{pct(sc, 0.1):8.0f} {dtxt:>18s}")
     lines.append("")
-    lines.append(f"{'solver':10s} {'mean ratio':>10s} {'think/dec':>10s} {'max':>6s} {'games':>6s}")
+    lines.append(f"{'solver':10s} {'mean ratio':>10s} {'think/dec':>10s} {'max':>6s} {'games':>6s} {'CPU/dec':>8s}")
     for sv in solvers:
         rs = [r for r in results if r["solver"] == sv]
         dec = sum(r["decisions"] for r in rs)
         think = sum(r["think"] for r in rs) / dec if dec else 0.0
         mx = max((r["think_max"] for r in rs), default=0.0)
         ratio = statistics.mean(ratios[sv]) if ratios[sv] else float("nan")
-        lines.append(f"{sv:10s} {ratio:10.4f} {think:9.3f}s {mx:5.2f}s {len(rs):6d}")
+        cpu = sum(r.get("cpu", 0.0) for r in rs) / dec if dec else 0.0
+        lines.append(f"{sv:10s} {ratio:10.4f} {think:9.3f}s {mx:5.2f}s {len(rs):6d} {cpu:7.3f}s")
     lines.append("")
     lines.append(calibration(results, solvers))
     if any("@" in sv for sv in solvers):
         lines += ["", distribution(results, solvers)]
     return "\n".join(lines)
+
+
+def sims(solver: str, default: int | None) -> int | None:
+    """Rollouts a decision for this solver: "name#N" gives N, else --rollouts (None: the time budget)."""
+    _, _, n = solver.partition("#")
+    return int(n) if n else default
 
 
 def split_solvers(text: str) -> list[str]:
@@ -228,6 +240,9 @@ def main() -> None:
                     help='comma separated; with overrides that use commas, separate with ";" instead. '
                          '"name@objective" searches for that objective (mean, target: the config\'s target, upside, safe)')
     ap.add_argument("--budget", type=float, default=0.5)
+    ap.add_argument("--rollouts", type=int, help="a fixed number of rollouts a decision (max_rollouts) instead of "
+                    "the time budget: equal simulations, independent of the box's load; a solver named "
+                    "\"name#N\" gets N")
     ap.add_argument("--seeds", type=int, default=16)
     ap.add_argument("--seed0", type=int, default=0)
     ap.add_argument("--stages", default="*")
@@ -260,7 +275,7 @@ def main() -> None:
                 print(f"== {k} seed {a.seed0} {sv}")
                 print("final", play((k, c, a.seed0, sv, a.budget, a.workers), trace=True)["score"])
         return
-    jobs = [(k, c, a.seed0 + i, sv, a.budget, a.workers) for k, c in stages.items()
+    jobs = [(k, c, a.seed0 + i, sv, a.budget, a.workers, sims(sv, a.rollouts)) for k, c in stages.items()
             for i in range(a.seeds) for sv in solvers]
     jobs.sort(key=lambda j: -len(j[1]["turns"]))   # long games first, for a tidy finish
     t0 = time.time()
