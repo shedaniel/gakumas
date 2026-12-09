@@ -475,9 +475,12 @@ async def walk(r: Run, on_screen: Callable[[np.ndarray, float], Awaitable[bool]]
     raise Failed("the picker list never ended")
 
 
-async def map_list(r: Run, idol: str, thumbs: bool, stop_after: int = 0) -> tuple[list[dict], list[dict], dict[str, np.ndarray]]:
+async def map_list(r: Run, idol: str, thumbs: bool, stop_after: int = 0,
+                   until: Callable[[list[dict], list[dict]], bool] | None = None,
+                   ) -> tuple[list[dict], list[dict], dict[str, np.ndarray]]:
     """Every group header and memory tile (or the first `stop_after`), without tapping. Tiles: {cx, top (content),
-    power, crop key}."""
+    power, crop key}. `until(headers, tiles)`: stop at the first screen where it holds (the walk goes top down,
+    so what is mapped by then is what a whole walk maps above that point)."""
     headers: list[dict] = []
     tiles: list[dict] = []
     crops: dict[str, np.ndarray] = {}
@@ -518,7 +521,7 @@ async def map_list(r: Run, idol: str, thumbs: bool, stop_after: int = 0) -> tupl
             if thumbs:
                 crops[ckey] = f[y:y + h, x:x + w].copy()
             tiles.append(t)
-        return bool(stop_after) and len(tiles) >= stop_after
+        return (bool(stop_after) and len(tiles) >= stop_after) or (until is not None and until(headers, tiles))
 
     await walk(r, on_screen)
     return headers, tiles, crops

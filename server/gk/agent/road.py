@@ -20,6 +20,7 @@ its preview, the second plays it).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import random
@@ -33,6 +34,7 @@ import cv2
 import numpy as np
 
 from gk.agent.scene import El, View, norm
+from gk.agent.timing import clock, nap
 from gk.exam import search, sim, traces
 from gk.exam.effects import load_cards, normalise
 
@@ -90,7 +92,8 @@ async def ocr_regions(r: Run, frame: np.ndarray, regions: dict[str, tuple[int, .
         canvas[y:y + ch_, px:px + cw_] = c
         placed[name] = (px, y, cw_, ch_, x, y0, k)
         y += ch_ + gap
-    scene = await asyncio.to_thread(r.service.reader, canvas)
+    with clock(r).span("ocr"):
+        scene = await asyncio.to_thread(r.service.reader, canvas)
     ch, cw = canvas.shape[:2]
     out: dict[str, list[dict]] = {k: [] for k in regions}
     for e in scene["elements"]:
@@ -352,24 +355,40 @@ async def close_popup(r: Run) -> None:
     at = find_round_x(await r.frame())
     if at:
         await r.poke(*at)
-        await asyncio.sleep(0.5)
+        await nap(r, 0.5)
 
 
 async def read_popup_texts(r: Run, scrolls: int, at: tuple[int, int], notches: int = 6,
                            to_end: bool = False) -> list[list[dict]]:
     """The popup's OCR elements on each of `scrolls` + 1 screens, scrolling with the wheel in between.
-    `to_end`: stop early once a scroll no longer changes the text (the list's foot is on screen)."""
-    pages = []
-    for i in range(scrolls + 1):
-        f = await r.frame()
-        scene = await asyncio.to_thread(r.service.reader, f)
-        pages.append([{"text": e["text"], "box": tuple(v * s for v, s in zip(e["box"], (W, H, W, H)))}
-                      for e in scene["elements"] if e.get("text")])
-        if to_end and i and [e["text"] for e in pages[-1]] == [e["text"] for e in pages[-2]]:
-            break
-        if i < scrolls:
-            await r.wheel(*at, notches)
-            await asyncio.sleep(0.5)
+    `to_end`: stop early once a scroll no longer changes the text (the list's foot is on screen).
+
+    Pipelined: a page's OCR runs while the list scrolls to the next one and settles. Each page is still grabbed
+    0.5 s after its scroll, as when the read came first, so the pages are the same; a page costs the longer of
+    the OCR (~0.35–0.6 s remote) and the scroll's wait instead of both. With `to_end` the scroll after the last
+    page is spent (the list is at its foot, so it moves nothing)."""
+    def elements(scene: dict) -> list[dict]:
+        return [{"text": e["text"], "box": tuple(v * s for v, s in zip(e["box"], (W, H, W, H)))}
+                for e in scene["elements"] if e.get("text")]
+
+    pages: list[list[dict]] = []
+    f = await r.frame()
+    job = None
+    try:
+        for i in range(scrolls + 1):
+            job = asyncio.create_task(asyncio.to_thread(r.service.reader, f))
+            if i < scrolls:
+                await r.wheel(*at, notches)
+                await nap(r, 0.5)
+                f = await r.frame()
+            with clock(r).span("ocr"):  # only the part of the read the scroll did not hide
+                pages.append(elements(await job))
+            job = None
+            if to_end and i and [e["text"] for e in pages[-1]] == [e["text"] for e in pages[-2]]:
+                break
+    finally:
+        if job is not None:
+            job.cancel()
     return pages
 
 
@@ -439,8 +458,13 @@ def status_check_due(s: sim.State, hud: dict, turn: int, ev_turns: set[int], las
 
 async def read_statuses(r: Run) -> dict[str, dict] | None:
     """The status list; None when it does not open (no statuses yet)."""
+    with clock(r).phase("statuses"):
+        return await _read_statuses(r)
+
+
+async def _read_statuses(r: Run) -> dict[str, dict] | None:
     await r.poke(*STATUS_AT)
-    await asyncio.sleep(0.8)
+    await nap(r, 0.8)
     f = await r.frame()
     if not find_round_x(f):
         return None
@@ -524,7 +548,7 @@ def event_text(text: str) -> str:
 
 async def read_schedule(r: Run, turns_left: int) -> dict:
     await r.poke(*EVENT_AT)
-    await asyncio.sleep(0.9)
+    await nap(r, 0.9)
     if not find_round_x(await r.frame()):
         from gk.agent.actions import Failed
 
@@ -701,24 +725,24 @@ def customised(entry: dict, battle_text: str) -> dict:
 async def read_piles(r: Run, names: list[str], item_names: list[str]) -> dict:
     """The piles with each card's in-battle text, and the P items (所持Pアイテム tab) with theirs."""
     await r.poke(*PILES_AT)
-    await asyncio.sleep(1.0)
+    await nap(r, 1.0)
     v = await r.scene(lambda v: bool(v.find("所持スキルカード")), "所持スキルカード", timeout=10)
     if tab := v.find("スキルカード(", ("button",)):
         await r.tap(tab, "the スキルカード tab")
-        await asyncio.sleep(0.6)
+        await nap(r, 0.6)
         v = await r.scene(timeout=10)
     await r.wheel(270, 450, -60)
-    await asyncio.sleep(0.5)
+    await nap(r, 0.5)
     v = await r.scene(timeout=10)
     if v.find("スキルカードが選択されていません"):  # the grid mode: switch to the list
         await r.poke(486, 724)
-        await asyncio.sleep(0.8)
+        await nap(r, 0.8)
     pages = await read_popup_texts(r, 8, (270, 450), notches=8)
     piles = parse_piles(pages, names)
     v = await r.scene(timeout=10)
     if tab := v.find("Pアイテム", ("button",)):
         await r.tap(tab, "the Pアイテム tab")
-        await asyncio.sleep(0.8)
+        await nap(r, 0.8)
         piles["items"] = parse_items(await read_popup_texts(r, 4, (270, 400), notches=8, to_end=True), item_names)
     else:
         piles["items"] = {}
@@ -727,7 +751,7 @@ async def read_piles(r: Run, names: list[str], item_names: list[str]) -> dict:
         if not (b := v.find("閉じる", ("button",))):
             break
         await r.tap(b, "close 所持スキルカード")
-        await asyncio.sleep(0.8)
+        await nap(r, 0.8)
     return piles
 
 
@@ -995,9 +1019,14 @@ async def empty_hand(r: Run) -> bool:
 async def landed(r: Run, names: list[str], sig: tuple) -> bool:
     """Whether a play went through: within ~4 s the hand or the turn differs from `sig`, a confirm popup
     shows, or the battle has ended."""
+    with clock(r).phase("landed"):
+        return await _landed(r, names, sig)
+
+
+async def _landed(r: Run, names: list[str], sig: tuple) -> bool:
     end = time.time() + 4
     while time.time() < end:
-        await asyncio.sleep(0.8)
+        await nap(r, 0.8)
         hud = await read_hud(r, names)
         if not hud["skip"]:
             return True  # an animation, a popup or the result: something happened
@@ -1031,8 +1060,30 @@ def tile_answers(pre: sim.State, action: int, tapped: list) -> tuple:
                  for k in tapped)
 
 
+def start_choice(m: Mirror, a: int, budget: float, goal: float | None, objective: str) -> asyncio.Task | None:
+    """decide_choice's race, started from the mirror before the play is tapped: the mirror does not change
+    until the play has landed, so the race is the one decide_choice would run then, and it runs while the
+    taps land (~1.5–2.5 s) instead of after. None for SKIP."""
+    if a == sim.REST:
+        return None
+    pre = m.s.copy()
+    return asyncio.create_task(asyncio.to_thread(
+        lambda: search.evaluate_choices(pre, a, budget, target=goal, objective=objective)))
+
+
+async def settle_task(task: asyncio.Task | None, wait: bool = False) -> None:
+    """Drop a side task: cancel it (`wait`: let it finish instead, e.g. a search in a thread, which cannot
+    be cancelled and holds the search helpers) and swallow what it raised."""
+    if task is None:
+        return
+    if not wait:
+        task.cancel()
+    with contextlib.suppress(BaseException):  # its result is not wanted
+        await task
+
+
 async def decide_choice(r: Run, m: "Mirror", a: int, stats: dict, budget: float, goal: float | None,
-                        objective: str) -> tuple:
+                        objective: str, job: asyncio.Task | None = None) -> tuple:
     """Before the mirror plays `a`: if the play meets a choice point with more than one answer (e.g. the P
     item 「アクティブスキルカード使用時、手札を1枚まで選択し、山札の一番下に複製」), race every answer from the
     pre-play state with `budget` seconds each (search.evaluate_choices) and log 「copy: X (values …)」. The
@@ -1040,9 +1091,13 @@ async def decide_choice(r: Run, m: "Mirror", a: int, stats: dict, budget: float,
     forced = getattr(stats, "choices", {}).get(a, ())
     r.road_choice_rows = []
     if a == sim.REST:
+        await settle_task(job, wait=True)
         return forced
     pre = m.s.copy()
-    rows = await asyncio.to_thread(lambda: search.evaluate_choices(pre, a, budget, target=goal, objective=objective))
+    with clock(r).span("think"), clock(r).phase("choice"):
+        if job is None:
+            job = start_choice(m, a, budget, goal, objective)
+        rows = await job
     if not rows:
         return forced
     r.road_choice_rows = [f for f, *_ in rows]  # best first: pick_choice's fallback when none cannot be answered
@@ -1071,7 +1126,7 @@ async def pick_choice(r: Run, v: View) -> None:
         # TODO(live): unconfirmed which button answers none. 決定 does nothing with no card picked, so キャンセル
         if b := v.find("キャンセル", ("button",)) or v.find("キャンセル"):
             await r.tap(b, "choose none (キャンセル)")
-        await asyncio.sleep(1.0)
+        await nap(r, 1.0)
         v = await r.scene()
         if not v.find("選択されていません"):
             if not v.find("SKIP") and (b := v.find("はい", ("button",)) or v.find("OK", ("button",))):
@@ -1092,11 +1147,11 @@ async def pick_choice(r: Run, v: View) -> None:
             r.road_choices, r.road_taken = list(m.s.chosen[1:]), tuple(m.s.chosen)
     r.road_tapped = getattr(r, "road_tapped", []) + [k]
     await r.poke(105 + 110 * k, 342)
-    await asyncio.sleep(0.8)
+    await nap(r, 0.8)
     v = await r.scene()
     if b := v.find("決定", ("button",)) or v.find("決定"):
         await r.tap(b, f"confirm the choice (tile {k + 1})")
-    await asyncio.sleep(1.0)
+    await nap(r, 1.0)
 
 
 def hand_count(reads: list[dict]) -> int:
@@ -1116,6 +1171,11 @@ def counted(hud: dict, reads: list[dict]) -> dict:
 async def wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty: bool = False) -> dict | None:
     """The HUD once the battle waits for a play (SKIP showing, hand read); None when the battle is over. The
     HUD carries `hand_count` and `hand_partial` (counted)."""
+    with clock(r).phase("settle"):
+        return await _wait_ready(r, names, timeout, allow_empty)
+
+
+async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty: bool = False) -> dict | None:
     end = time.time() + timeout
     last, hud = None, None
     loose: list[dict] = []  # reads that agree with the previous one on every card both saw
@@ -1125,15 +1185,15 @@ async def wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty:
             if allow_empty:
                 return counted(hud, [])  # another play allowed but no cards: the only move is SKIP
             await r.poke(*SKIP_AT)  # e.g. resumed onto an empty hand: SKIP is the only move, twice confirms
-            await asyncio.sleep(0.4)
+            await nap(r, 0.4)
             await r.poke(*SKIP_AT)
-            await asyncio.sleep(1.5)
+            await nap(r, 1.5)
             continue
         if hud["skip"] and hud["hand"] and hud.get("select"):
             # a card left selected: SELECT replaces its label and runs into the next one's, so the read puts
             # that neighbour on the selected card (stage 9: 振る舞いの基本 read at 覚醒's x, never landed)
             await r.poke(270, 250)  # the stage, away from the cards: deselects
-            await asyncio.sleep(0.8)
+            await nap(r, 0.8)
             last, loose = None, []
             continue
         if hud["skip"] and hud["hand"]:
@@ -1152,18 +1212,23 @@ async def wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty:
             else:
                 loose = []
             last = sig
-            await asyncio.sleep(0.3)
+            await nap(r, 0.3)
             continue
         v = await r.scene(timeout=10)
         if battle_over(v):
             return None
+        tapped = True
         if v.find("選択されていません") or (v.find("選択") and v.find("キャンセル") and v.find("決定")):
             await pick_choice(r, v)  # a 「手札を1枚まで選択し…」 popup: 決定 does nothing until a card is picked
         elif b := v.find("決定", ("button",)) or (v.find("ターン終了") and v.find("はい", ("button",))):
             await r.tap(b, "confirm")
         elif hud["skip"] and not hud["hand"] and v.find("SELECT"):  # a lone selected card: SELECT hides its label
             await r.poke(270, 250)  # the stage, away from the cards: deselects
-        await asyncio.sleep(0.6)
+        else:
+            tapped = False
+        # after a tap the screen needs a moment; during an animation (nothing tapped) the next read can come
+        # sooner, so the hand is seen sooner once it settles (the two agreeing reads still decide)
+        await nap(r, 0.6 if tapped else 0.2)
     from gk.agent.actions import Failed
 
     f = await r.frame()
@@ -1267,6 +1332,7 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
     from gk.exam.rulelang import stage_rules
     from gk.exam.stage import plausible, restage, stage_turns, turn_mults
 
+    log.info("timing before the battle: %s", clock(r).line())
     lib = load_cards()
     catalogue = sorted(lib)
     CATALOGUE[:] = catalogue
@@ -1376,6 +1442,7 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
     except OSError:
         pass
     await feed.emit(feed.start, m.s)
+    log.info("timing battle setup: %s", clock(r).line())
     turn_seen = hud["turns_left"]
     fast = str(r.args.get("fast", "1")) == "1"  # skip the status list while the mirror and the HUD agree
     ev_turns = {int(k) for k in (config.get("events") or {})}
@@ -1480,8 +1547,16 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         m.s.turn_over, m.s.done = False, False  # the game is asking for a play
         m.s.plays_left = max(1, m.s.plays_left)
         await feed.emit(feed.synced, m.s)  # the new hand shows while the search runs
+        # the full read the tap checks for a card left selected, taken while the search runs: the game waits
+        # for a play, so the screen is the one it would show after the search (r._scene: off the run's clock)
+        screen = asyncio.create_task(r._scene(lambda v: True, "the screen", 12.0))
         t0 = time.perf_counter()
-        stats = await asyncio.to_thread(lambda: search.evaluate(m.s, budget, target=goal, objective=objective))
+        try:
+            with clock(r).span("think"):
+                stats = await asyncio.to_thread(lambda: search.evaluate(m.s, budget, target=goal, objective=objective))
+        except BaseException:
+            await settle_task(screen)
+            raise
         took = time.perf_counter() - t0
         a = search.best(stats)
         await feed.emit(feed.decide, m.s, stats, a, took)
@@ -1491,29 +1566,38 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         await r.step(f"T{m.s.turn} hp {hud['hp']} 元気 {hud['genki']} 好印象 {m.s.impression} "
                      f"やる気 {m.s.motivation} score {hud['score']}: {desc}")
         sig = ([n for n, _ in hand], hud["turns_left"])
-        for attempt in range(3):  # a tap can be swallowed (an animation, the selected card lifting): check it landed
-            if a == sim.REST:
-                await r.poke(*SKIP_AT)
-                await asyncio.sleep(0.6)
-                await r.poke(*SKIP_AT)
-            else:
-                x = hand[inst.index(a)][1]
-                if attempt or (await r.scene()).find("SELECT"):
-                    # another card left selected (stage 24: 覚醒 with 好調 short) keeps taps on the others from
-                    # going through, and the turn looped; the stage, away from the cards, deselects it
-                    await r.poke(270, 250)
-                    await asyncio.sleep(0.6)
-                await r.poke(x, CARD_Y)
-                if attempt == 0:  # once to select, once to play; a retry finds it selected already (or not: then
-                    await asyncio.sleep(0.7)  # the next retry plays it)
+        choice = start_choice(m, a, budget, goal, objective)  # raced while the taps land (decide_choice)
+        try:
+            for attempt in range(3):  # a tap can be swallowed (an animation, the selected card lifting): check it landed
+                if a == sim.REST:
+                    await r.poke(*SKIP_AT)
+                    await nap(r, 0.6)
+                    await r.poke(*SKIP_AT)
+                else:
+                    x = hand[inst.index(a)][1]
+                    if attempt or (await screen).find("SELECT"):
+                        # another card left selected (stage 24: 覚醒 with 好調 short) keeps taps on the others from
+                        # going through, and the turn looped; the stage, away from the cards, deselects it
+                        await r.poke(270, 250)
+                        await nap(r, 0.6)
                     await r.poke(x, CARD_Y)
-            if await landed(r, names, sig):
-                ok = True
-                break
-            await r.step(f"the play did not land; again ({attempt + 1})", "warn")
-        else:
-            ok = False
+                    if attempt == 0:  # once to select, once to play; a retry finds it selected already (or not: then
+                        await nap(r, 0.7)  # the next retry plays it)
+                        await r.poke(x, CARD_Y)
+                if await landed(r, names, sig):
+                    ok = True
+                    break
+                await r.step(f"the play did not land; again ({attempt + 1})", "warn")
+            else:
+                ok = False
+        except BaseException:
+            await settle_task(screen)
+            await settle_task(choice, wait=True)
+            raise
+        await settle_task(screen)  # SKIP never looked at it
         if not ok:  # the mirror must not play what the game did not: keep the frame, re-read, then give up
+            await settle_task(choice, wait=True)  # its search holds the helpers: the next one must not run alone
+            choice = None
             misses += 1
             shot = r.service.cfg.data / "logs" / f"road-noland-{int(time.time())}.png"
             cv2.imwrite(str(shot), await r.frame())
@@ -1522,12 +1606,12 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
             if misses < 2:
                 continue
             await r.poke(*SKIP_AT)  # this card will not play: end the turn instead
-            await asyncio.sleep(0.6)
+            await nap(r, 0.6)
             await r.poke(*SKIP_AT)
             a = sim.REST
         misses = 0
         before = trace_state(m.s)
-        forced = await decide_choice(r, m, a, stats, budget, goal, objective)
+        forced = await decide_choice(r, m, a, stats, budget, goal, objective, choice)
         check = (m.s.copy(), a)
         m.s.forced, m.s.chosen = forced, ()
         sim.apply(m.s, a, m.rng)
@@ -1548,11 +1632,12 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
                   "prev_landed": prev_landed,
                   "sim_before": before, "sim_after": trace_state(m.s), **({"misplay": misplay} if misplay else {}),
                   **({"choices": [[k, choice_label(got)] for k, _, got in r.road_taken]} if r.road_taken else {})})
+        log.info("timing T%d %s: %s", m.s.turn, "SKIP" if a == sim.REST else m.s.cards[a].name, clock(r).line())
         tapped = ("SKIP" if a == sim.REST else check[0].cards[a].name, [n for n, _ in hand])
         misplay = prev_landed = None
         fresh_status = False
         played = a != sim.REST
-        await asyncio.sleep(1.2)
+        await nap(r, 1.2)
     from gk.agent.actions import Failed
 
     v = await r.scene(timeout=20)
@@ -1682,7 +1767,7 @@ async def read_setup_events(r: Run, stage: int | None) -> dict[int, str]:
     pages, before = [], await r.frame()
     for i, (x, y) in enumerate(icons[:8]):
         await r.poke(x, y)
-        await asyncio.sleep(1.0)
+        await nap(r, 1.0)
         f = await r.frame()
         shot = r.service.cfg.data / "logs" / f"road-setup-{stage or 'x'}-{i}.png"
         cv2.imwrite(str(shot), f)
@@ -1700,7 +1785,7 @@ async def read_setup_events(r: Run, stage: int | None) -> dict[int, str]:
                 await r.tap(b, "close the event info")
             elif not await r.close_dialog(v):
                 await r.poke(30, 560)  # outside a popup: the dark band above Main on the setup
-        await asyncio.sleep(0.8)
+        await nap(r, 0.8)
         v = await r.scene(timeout=10)
         if not on_setup(v):
             raise Failed("not back on the setup after an event icon")
@@ -1737,7 +1822,7 @@ async def open_idol(r: Run, idol: str) -> View:
     v = await r.scene()
     if v.find("メモリー未編成") and (b := v.find("キャンセル", ("button",))):  # 「メモリー未編成」: never the defaults
         await r.tap(b, "cancel starting without memories")
-        await asyncio.sleep(1.0)
+        await nap(r, 1.0)
         v = await r.scene()
     for _ in range(4):  # a battle or stage screen read badly once must not send us home mid-battle
         if (on_setup(v) or on_map(v)) and not shows_idol(v, idol):  # another idol's setup or map: start over
@@ -1763,7 +1848,7 @@ async def open_idol(r: Run, idol: str) -> View:
             await r.tap(b, "close the overlay")
         elif find_round_x(await r.frame()):
             await close_popup(r)
-        await asyncio.sleep(1.5)
+        await nap(r, 1.5)
         r.tapped_at = time.time() - 1
         v = await r.scene()
     if b := v.find("一覧に戻る", ("button",)):  # a stage's result screen: back to the map
@@ -1789,11 +1874,11 @@ async def open_idol(r: Run, idol: str) -> View:
         if cut and SequenceMatcher(None, norm(cut), norm(idol)).ratio() < 0.75:
             # another idol's battle (an earlier run's): retiring is free, and resuming would play it under this run
             await r.tap(v.find("リタイア", ("button",)) or v.find("リタイア"), f"retire {cut}'s cut-off stage")
-            await asyncio.sleep(1.0)
+            await nap(r, 1.0)
             v = await r.scene()
             if ok := v.find("OK", ("button",)):
                 await r.tap(ok, "confirm the retire")
-            await asyncio.sleep(1.5)
+            await nap(r, 1.5)
             try:
                 v = await r.scene(lambda v: bool(v.find("合計")) or bool(v.find("IDOLROAD")), "the アイドルへの道 top",
                                   timeout=20)
@@ -1815,7 +1900,7 @@ async def open_idol(r: Run, idol: str) -> View:
                     await r.tap(b, "next (results)")
                 elif results_ranking(v):
                     await r.poke(270, 870)
-                await asyncio.sleep(1.5)
+                await nap(r, 1.5)
                 v = await r.scene()
             v = await r.scene(lambda v: on_map(v) or bool(v.find("合計")), "the map", timeout=20)
             if on_map(v) and shows_idol(v, idol):
@@ -1828,7 +1913,7 @@ async def open_idol(r: Run, idol: str) -> View:
             await r.tap(name, f"open {idol}'s road", (x, y - 0.08))
             return await r.scene(lambda v: on_map(v) or on_setup(v), f"{idol}'s map", timeout=20)
         await r.wheel(270, 600, 6)
-        await asyncio.sleep(0.6)
+        await nap(r, 0.6)
         v = await r.scene()
     raise Failed(f"no {idol} on the アイドルへの道 list")
 
@@ -1844,7 +1929,7 @@ async def form_deck(r: Run, offset: int = 0) -> None:
             await r.tap(b, "clear the memories")
             seen = False
             for _ in range(8):  # 「リセット確認」: wait for it to show, then tap 決定 until it is gone (a tap
-                await asyncio.sleep(0.8)  # while it slides in is lost)
+                await nap(r, 0.8)  # while it slides in is lost)
                 v = await r.scene(timeout=10)
                 if not v.find("リセット確認"):
                     if seen:
@@ -1856,7 +1941,7 @@ async def form_deck(r: Run, offset: int = 0) -> None:
             if not seen:
                 raise Failed("the リセット確認 dialog never showed")
             v = await r.scene(on_setup, "the emptied setup", timeout=10)
-    await asyncio.sleep(0.5)
+    await nap(r, 0.5)
     await r.poke(270, 655)  # 編成, in the middle of the empty slots
     v = await r.scene(on_picker, "the memory picker", timeout=15)
     for _ in range(8):
@@ -1871,10 +1956,10 @@ async def form_deck(r: Run, offset: int = 0) -> None:
         # into the same slot (メイン決定 twice), leaving the formation with the wrong memories
         x, y = MEMORY_TILES[(offset + slot) % len(MEMORY_TILES)]
         await r.poke(x, y)
-        await asyncio.sleep(0.8)
+        await nap(r, 0.8)
         await r.tap(b, f"{label} with memory {offset + slot + 1}")
         for _ in range(10):  # wait for the next slot's label (or the setup) before picking again
-            await asyncio.sleep(0.6)
+            await nap(r, 0.6)
             v = await r.scene(timeout=15)
             if on_setup(v) and not on_picker(v):  # the setup shows behind the picker too
                 return
@@ -1963,14 +2048,14 @@ async def select_stage(r: Run, n: int) -> View:
                 await r.poke(x, y + (12, 26, 40)[tries % 3])  # the star row under the number
                 tries += 1
                 for _ in range(5):
-                    await asyncio.sleep(1.0)
+                    await nap(r, 1.0)
                     v = await r.scene()
                     if selected_stage(v) == n or (await map_numbers(r, v))[1] == n:
                         return v
                 continue
             if crop and not nodes:  # scroll by the crop's numbers
                 await r.wheel(400, 480, -4 if n > max(crop) else 4)
-                await asyncio.sleep(0.8)
+                await nap(r, 0.8)
                 v = await r.scene()
                 continue
         if n in nodes:
@@ -1979,16 +2064,16 @@ async def select_stage(r: Run, n: int) -> View:
             await r.tap(nodes[n], f"stage {n} on the map", (x, y + (0.02, 0.05, 0.08)[tries % 3]))
             tries += 1
             for _ in range(5):  # the node grows and 挑戦する slides under it over ~2 s; a tap meanwhile undoes it
-                await asyncio.sleep(1.0)
+                await nap(r, 1.0)
                 v = await r.scene()
                 if selected_stage(v) == n:
                     return v
             continue
         if not nodes:
-            await asyncio.sleep(1)
+            await nap(r, 1)
         else:  # later stages are higher up the map
             await r.wheel(400, 480, -4 if n > max(nodes) else 4)
-            await asyncio.sleep(0.8)
+            await nap(r, 0.8)
         v = await r.scene()
     raise Failed(f"stage {n} not found on the map")
 
@@ -2013,7 +2098,7 @@ async def confirm_retry(r: Run, v: View, reform: bool) -> View:
     choice = "編成して再挑戦" if reform else "同じ編成で再挑戦"
     if c := v.find(choice):
         await r.tap(c, choice)
-        await asyncio.sleep(0.6)
+        await nap(r, 0.6)
     v = await r.scene()
     if ok := v.find("OK", ("button",)) or v.find("OK"):
         await r.tap(ok, "confirm the retry")
@@ -2041,7 +2126,7 @@ async def road_clear(r: Run) -> str:
     for _ in range(200):
         v = await open_idol(r, idol)
         if on_map(v):
-            await asyncio.sleep(1.0)  # the map scrolls to the current stage first; a tap during it is lost
+            await nap(r, 1.0)  # the map scrolls to the current stage first; a tap during it is lost
             if pick and current is None:  # where the map opened: the stage to go back to afterwards
                 current = selected_stage(v) or 0
             if pick:
@@ -2089,7 +2174,7 @@ async def road_clear(r: Run) -> str:
                 for _ in range(2):  # a formation left empty (the picker closed early) shows the empty-state hint
                     await form_deck(r, offset=0 if n == 0 or stage in MAX_SCORE_STAGES else (n // 2) * 2 % 6)
                     v = await r.scene(on_setup, "the setup with memories")
-                    await asyncio.sleep(1.0)
+                    await nap(r, 1.0)
                     v = await r.scene(on_setup, "the setup with memories")
                     if not v.find("メインメモリーのおすすめ効果"):
                         break
@@ -2148,7 +2233,7 @@ async def road_clear(r: Run) -> str:
                     break
                 if not await r.close_dialog(v):
                     await r.poke(270, 870)
-                    await asyncio.sleep(1)
+                    await nap(r, 1)
         else:
             if tries[stage] >= max_tries:
                 if r.args.get("tries"):  # a set budget (e.g. rotating idols overnight): stop cleanly, not as a failure
@@ -2236,18 +2321,18 @@ async def road_top(r: Run) -> View:
     v = await r.scene()
     if on_map(v):
         await r.poke(*BACK_AT)
-        await asyncio.sleep(1.5)
+        await nap(r, 1.5)
         v = await r.scene()
     for _ in range(3):
         if v.find("合計") or v.find("IDOLROAD"):
             return v
         if v.find("再開する"):
             await r.tap(v.find("リタイア", ("button",)) or v.find("リタイア"), "retire the cut-off stage")
-            await asyncio.sleep(1.0)
+            await nap(r, 1.0)
             v = await r.scene()
             if ok := v.find("OK", ("button",)):
                 await r.tap(ok, "confirm the retire")
-            await asyncio.sleep(1.5)
+            await nap(r, 1.5)
             v = await r.scene()
             continue
         v = await r.home()
@@ -2267,8 +2352,8 @@ async def read_road_list(r: Run) -> dict[str, dict]:
     await road_top(r)
     for _ in range(3):  # the list keeps its scroll: start from its top
         await r.wheel(270, 600, -12)
-        await asyncio.sleep(0.4)
-    await asyncio.sleep(0.6)
+        await nap(r, 0.4)
+    await nap(r, 0.6)
     v = await r.scene()
     cards: dict[str, dict] = {}
     still = 0
@@ -2282,11 +2367,11 @@ async def read_road_list(r: Run) -> dict[str, dict]:
         if still >= 2 or len(cards) == len(IDOLS):
             break
         await r.wheel(270, 600, 6)
-        await asyncio.sleep(0.8)
+        await nap(r, 0.8)
         v = await r.scene()
     for _ in range(3):  # back to the list's top, where open_idol starts scrolling
         await r.wheel(270, 600, -12)
-        await asyncio.sleep(0.4)
+        await nap(r, 0.4)
     return cards
 
 
@@ -2297,7 +2382,7 @@ async def retire_battle(r: Run) -> View:
 
     for _ in range(3):
         await r.poke(*MENU_AT)
-        await asyncio.sleep(1.0)
+        await nap(r, 1.0)
         v = await r.scene()
         if not (b := v.find("リタイア", ("button",))):
             if find_round_x(await r.frame()):
@@ -2411,7 +2496,7 @@ async def road_scout(r: Run) -> str:
             if in_battle(v):  # open_idol resumed a cut-off battle: drop it and start over from the map
                 v = await retire_battle(r)
             if on_map(v):
-                await asyncio.sleep(1.0)
+                await nap(r, 1.0)
                 current = selected_stage(v)
                 if pick:
                     v = await select_stage(r, pick)
@@ -2431,7 +2516,7 @@ async def road_scout(r: Run) -> str:
             if v.find("メインメモリーのおすすめ効果"):
                 await form_deck(r)
                 v = await r.scene(on_setup, "the setup with memories")
-            await asyncio.sleep(1.0)
+            await nap(r, 1.0)
             v = await r.scene(on_setup, "the setup")
             setup = setup_numbers(v)
             cv2.imwrite(str(root / f"{idol}-setup.png"), await r.frame())

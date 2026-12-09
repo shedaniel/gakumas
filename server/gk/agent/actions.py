@@ -23,8 +23,9 @@ import websockets
 from gk.agent import contest, memories, road, zukan
 from gk.agent.frames import Grabber
 from gk.agent.reader import Reader
-from gk.agent.vision import Element, Frame, find_selected, find_tiles, scroll_shift
 from gk.agent.scene import El, Home, View, like, norm
+from gk.agent.timing import clock
+from gk.agent.vision import Element, Frame, find_selected, find_tiles, scroll_shift
 from gk.config import Config
 from gk.proto import envelope
 
@@ -98,6 +99,10 @@ class Run:
     async def scene(self, want: Callable[[View], bool] = lambda v: True, what: str = "the screen",
                     timeout: float = WAIT) -> View:
         """The first scene taken after the last tap that satisfies `want`."""
+        with clock(self).span("scene"):
+            return await self._scene(want, what, timeout)
+
+    async def _scene(self, want: Callable[[View], bool], what: str, timeout: float) -> View:
         deadline = time.time() + timeout
         if (early := self.tapped_at + SETTLE_AFTER_TAP - time.time()) > 0:
             await asyncio.sleep(early)  # a read requested sooner would show the screen before the tap
@@ -119,7 +124,8 @@ class Run:
     async def tap(self, el: El, why: str, point: tuple[float, float] | None = None) -> None:
         self.point = point or el.centre
         await self.step(f"tap 「{el.text}」 · {why}", "tap")
-        await asyncio.sleep(0.3)  # let the console show the ring before the screen changes
+        with clock(self).span("tap"):
+            await asyncio.sleep(0.3)  # let the console show the ring before the screen changes
         self.tapped_at = time.time()
         x, y = self.point
         await self.service.send(envelope("input", {"kind": "tap", "x": x, "y": y, "source": "action"}))

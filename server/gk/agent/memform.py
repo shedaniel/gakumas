@@ -30,6 +30,14 @@ RANKER = ROOT / "tools" / "exam" / "memsets.py"
 NOISE = 0.05  # a set within this share of the top's mean is "within noise" of it (greedy, 200 seeds: SE 2–3%)
 
 
+def keyed(headers: list[dict], tiles: list[dict], names: list[str], key: str) -> bool:
+    """Whether the tiles mapped so far include `key`. A tile's key (group + index) depends only on the headers
+    above it and the tiles before it in its group, which a walk from the top has all mapped by the screen that
+    shows it whole (each row shows whole once, a header on a screen before its tiles): so it is final then,
+    and form_set's map can stop there. Works on copies (assign_keys writes into what it is given)."""
+    return any(t["key"] == key for t in M.assign_keys([dict(h) for h in headers], [dict(t) for t in tiles], names))
+
+
 def split_key(key: str) -> list[str]:
     """`Main + Sub + …` → [Main, Sub, …]."""
     return [x.strip() for x in key.split(" + ") if x.strip()]
@@ -112,7 +120,7 @@ async def form_set(r: Run, idol: str, cat: dict, key: str, commit_last: bool = T
     read: dict = {}
     for i, k in enumerate(order):
         await M.open_all(r)
-        h, t, crops = await M.map_list(r, idol, thumbs=True)
+        h, t, crops = await M.map_list(r, idol, thumbs=True, until=lambda hs, ts, k=k: keyed(hs, ts, names, k))
         t = M.assign_keys(h, t, names)
         tile = next((x for x in t if x["key"] == k), None)
         want = by_key.get(k)

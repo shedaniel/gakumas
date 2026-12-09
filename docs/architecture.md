@@ -1263,6 +1263,62 @@ setup again with `form_top` at the end.
 Popups close with the round × found by its shape (`find_round_x`: a white disc with dark diagonals).
 Offline tests: `server/tests/agent/test_road.py`.
 
+### Battle timing
+
+**Measuring.** [timing.py](../server/gk/agent/timing.py) keeps a clock on each run, `clock(r)`. The clock counts exclusive seconds per kind of wait:
+
+- `ocr`: an `ocr_regions` call, or the read of a popup page.
+- `scene`: waiting for perception's full-frame read (`Run.scene`).
+- `sleep`: a fixed sleep. road.py sleeps only through `nap(r, s)`.
+- `think`: search.
+- `tap`: the 0.3 s ring delay in `Run.tap`.
+- `other`: frame grabs, image work, the mirror and logging.
+
+It also adds up inclusive phases: `settle` (`wait_ready`), `landed`, `statuses` and `choice`. `play_battle` logs one gk.road line per play, such as `timing T5 成長痛: total 7.12 think 2.01/1 ocr 1.20/6 … | settle 1.9 landed 1.1`. It logs one more line for the time before the battle and one for the battle setup.
+
+[stage_time.py](../tools/agent/stage_time.py) reads the gk-actions journal (`tools/agent/stage_time.py --since -6h [--plays]`). For each battle it prints the phases and the seconds per play. It splits turn changes into those with a status read and those without. When a run has timing lines, it also prints their means.
+
+**Before (2026-12-10).** These are 藤田ことね's stages 24 and 26, with remote OCR on the Mac helper. A stage took about 13–15 min.
+
+| Phase | Seconds | What is in it |
+|---|---|---|
+| Navigation | 20–60 | Home → コンテスト → アイドルへの道 → idol → 挑戦する, or from the result back to the setup |
+| Memory forming | 55 with a cached set, 290 on a stage's first try (each finalist is formed and read) | 10–18 s per slot: すべて開く, a walk over the whole picker list, a second walk from the top to the tile, 決定. Each screen of a walk is a scroll, a settle and one OCR, about 0.8 s |
+| Setup events | 8–9 | 2 icons. Each is opened, read and closed |
+| Battle setup | 70–82 | Loading, 所持スキルカード (9 pages), Pアイテム (up to 5 pages), the schedule (about 9 pages), the first status list |
+| Play within a turn | 7–9 each, about 30 per battle | Settle (2 or more HUD reads 0.3 s apart, about 1 s), think 2 s, a full scene read for SELECT (about 0.5 s), two taps 0.7 s apart, `landed` (0.8 s and a HUD read, once or twice), then 1.2 s |
+| Turn change with a status read | 19–20 each, 13–15 per battle | The game's turn-end and draw animations (about 5–7 s), `wait_ready` rounds (a HUD read, a scene read, 0.6 s), the status list (about 6.5 s), a second `wait_ready`, think |
+| Turn change without a status read | 10.5–11 | The same without the list |
+
+A HUD read is two `ocr_regions` calls in parallel. It takes 0.15–0.27 s. A full-frame read takes 0.35–0.6 s. The Mac's OCR is 0.17–0.38 s of that. The rest is PNG encoding and the tailnet.
+
+The status list took 0.8 s to open. Then came six pages, each a read (about 0.45 s), a scroll and 0.5 s. Then it closed. The `to_end` stop almost never fired. The full-frame text around the popup (the HUD behind it) changes between pages, even at the foot of the list.
+
+**Changes (2026-12-10).** Each change keeps the same reads and the same decisions.
+
+1. **Popup pages are pipelined** (`read_popup_texts`). The OCR of a page runs while the list scrolls to the next page and settles. Each page is still grabbed 0.5 s after its scroll, as before, so the frames are the same. A page now costs the longer of the two, not their sum. With `to_end`, one extra scroll happens at the foot of the list, where it moves nothing. This saves about 0.45 s per page. That is about 2.2 s per status list, or about 30 s per battle with 13–15 reads. It also saves about 10 s of battle setup and about 1 s of setup events.
+2. **The SELECT check reads the scene during the search.** Before it taps a card, `play_battle` takes a full read to find a card left selected. This read now starts with the search. The game waits for a play in the meantime, so the screen is the same. The search runs in helper processes, and the read runs in gk-perception and on the Mac, so the search keeps its CPU. This saves about 0.5 s per card play, or 8–15 s per battle.
+3. **Choice races start with the tap** (`start_choice`). The race in `decide_choice` (the copy item, 保留) starts from the mirror before the play. The mirror does not change until the play has landed, so the race and its budget are the same. It now runs while the taps land (about 1.5–2.5 s). If the play does not land, the race is awaited and dropped before the next search. A search that finds the helpers busy runs alone and is weaker. This saves about 2 s per choice, or 5–10 s per battle on decks with the copy item.
+4. **`wait_ready` polls an animation every 0.2 s.** This applies only when the round tapped nothing. After a tap it still waits 0.6 s. The settle rule still decides: two agreeing reads 0.3 s apart, or three loose ones. So the hand is seen sooner, but only once it has settled. This saves about 0.2 s per animation wait, or about 6 s per battle.
+5. **The memory picker map stops at the wanted tile** (`map_list(until=…)`, `memform.keyed`). A tile's key (group and index) depends only on the headers above it and the tiles before it in its group. A walk from the top has mapped all of those by the screen that first shows the tile whole. So the map stops there, not at the foot of the list. The test walks synthetic lists and checks every key against a whole walk. This saves 3–5 s per slot, because the ranked sets mostly sit in the first group. That is about 15 s per formed set, and about 1 min on a stage's first try.
+
+The expected total is 60–90 s off a 13–15 min stage. Of that, status lists give about 30 s, card plays 10–15 s, the battle setup about 10 s, animation polling about 6 s and choices 5–10 s. Memory forming gives about 15 s per formed set.
+
+The offline checks are in [test_speed.py](../server/tests/agent/test_speed.py):
+
+- Pipelined pages equal serial ones, and each is grabbed after the settle wait.
+- The keys of an early-stopped map equal those of a whole walk.
+- `decide_choice` uses the race started before the tap.
+- The clock counts exclusive time.
+
+**Not done, and why.**
+
+- *Ending waits on a still frame.* This would replace the 1.2 s after a play, the 0.8 s in `landed` and the 0.8 s before the status popup. The battle screen is never still, so it cannot work. See docs/display.md, Battle frames never hold still.
+- *Stopping the status list at its foot by comparing frames.* It would read fewer pages. A later page can add a status that the earlier pages misread, because `parse_statuses` keeps the first reading of each status and adds new ones. So the read could change.
+- *OCR of the popup's crop instead of the full frame.* The recogniser detects differently on another canvas, so the read could change. This is not measured.
+- *Skipping the second `wait_ready` at a turn change with no status read.* It would save about 1 s per turn. But its read comes about 1 s later. It can see a score or 元気 that the first read caught mid-animation, and the mirror syncs to it.
+- *Less think time.* The run's `think` is unchanged.
+
 ## Streaming
 
 ffmpeg `x11grab` feeds the VAAPI encoder (`h264_vaapi` High, `hevc_vaapi` or `vp9_vaapi`; no B-frames, GOP = 4 s).

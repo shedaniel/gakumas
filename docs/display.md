@@ -64,6 +64,7 @@ Other suspects for the 7 s exit were ruled out. They were DRM tokens, Xvfb serve
 - To list a display's X extensions, use python-xlib. Run `python -c "from Xlib import display; print(display.Display(':101').list_extensions())"`. `xdpyinfo` and `xrandr` are not installed.
 - `gakumas.exe` re-execs itself several times on start (CrackProof). Wait for the PID to settle before measuring anything. The game host waits for 6 stable polls.
 - In a Bash tool call, `pgrep -f 'cli.py …'` matches its own shell. Use `ps -eo args | grep '[c]li.py'`.
+- **Battle frames never hold still** (2026-12-10). `/api/frame.jpg` was sampled every 0.2 s through a stage 26 battle. It gave a new image about every 0.4–0.5 s, the endpoint's own rate. Consecutive distinct images differed by a mean of 10–90 grey levels. This held over the whole frame, in the hand strip (y 700–860) and inside the open status popup. It held while the game waited for a play, too. The idol and the stage animate behind the cards and the popup. So a frame-difference test cannot tell a settled battle screen from an animating one, and the road agent's waits stay on reads (docs/architecture.md, Battle timing). The memory picker's list is different. It stands still once a scroll ends, and `settle_list` relies on that.
 - Stop the game cleanly with `wineserver -k` in the prefix, then `systemctl --user stop gk-game`. The game host's Stop button does both.
 
 ## Sound
