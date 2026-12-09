@@ -909,6 +909,21 @@ Without `--custom` this change also rewrites each config's older line-list custo
 
 Still unexplained: 藤田ことね's T2 オトメゴコロ+ at 好印象 5 gives the game 2 好印象 less than the engine (5 + 5 + 2 + ピッグドリーム貯金箱+'s 5 = 17; the game shows 15, from the next turn's 27). Either the Main's item is the non-+ (+3) or 「好印象が10以上の場合」 is checked before the card's own +5; no trace separates the two. 夏夜に咲く思い出+'s +4 still lands one card off in a few 藤田ことね-24-1796796257 plays (+81, +161). Score deltas of 0 in the game where the engine scores (氷渡香名江-21 T17–T18, the last turns) are stale HUD reads. The 篠澤広-5 and 秦谷美鈴 stage files lack hand cards (another set's), and their finals are 10–440% off: those configs, not the rules, until a snapshot exists. 葛城リーリヤ-24 free-running finals are still 20–50% low with the custom; 葛城リーリヤ-22 is −42%.
 
+### Added turns
+
+The game's rule for ターン追加 (2026-12-10, from the road traces). **The schedule never moves**: the HUD's turns-left dial counts the scheduled turns only, so the game's turn is always N − dial + 1 (N the scheduled count), and stage events and turn types follow that turn, which before turn N is also the count of turns played. **The added turns are played after turn N**, one per ターン追加, each with the dial held at 1, the last scheduled turn's type and multiplier, and no stage event. **「Nターン後」 counts turns played**, so it can land in an added turn (gakumas-tools decrements each delay at every turn end, `EffectManager.decrementDelay`; its `TurnManager` also takes an added turn's type from the last scheduled turn). The engine already ran this way (`ExtraTurn` grows `max_turns` and appends the last multiplier and type; events and delays are keyed by the absolute turn).
+
+Evidence:
+
+- 葛城リーリヤ-24-1796763946 played 私がスター+ at T2 and T6 (each ターン追加+1): the dial went 17 → 16 at T3 as usual, all 32 rows' HUD types match the schedule at N − dial + 1, and T18, T19 and T20 were all at dial 1, type vi (the last). 秦谷美鈴-13 (私がスター at T10: T12 and the added T13 at dial 1, vo) and 篠澤広-5-1796784700 (私がスター at T12: T13 at dial 1, vo, the last type) the same.
+- The メタモルフォーゼ countdown (the turns of (支度) left, a clock of its own) gives the same N − dial + 1 in every trace that shows it, and never the agent's own count where they differ (氷渡香名江-18, -20, -22, -23; up to 7 apparent adds in one trace).
+- Stage events land on N − dial + 1: 秦谷美鈴-12's T14 event 「スコア上昇量増加50%(5ターン)」 first shows at dial 5 (18 − 5 + 1), and 氷渡香名江-20's T2 「不調19ターン」 first shows at dial 10 (11 − 10 + 1) and its T8 「スコア上昇量増加200%」 on the turn after T7 (dial 5), whose dial read missed the drop (T9 read 3 = 11 − 9 + 1).
+- 藤田ことね-26-1796835875, the resume that looked like "the schedule does not count an added turn" (cut at the agent's T13 with 5 left, resumed as turn 12 with 5 left): that deck, its items and the stage's events hold no ターン追加 at all. The agent's T13 came from a false add at T3: the dial read stayed 15 at the T2 → T3 change, and after 仕切り直し+ redrew the hand the next read gave 14, a second "turn change" within T3. The game's 12 with 5 left is 16 − 5 + 1.
+
+So the apparent added turns above dial 1 (43 traces before 2026-12-10 show some apparent add) were the live agent's misreads (a held dial above 1 under a changed hand: a missed tap, a redraw, a stale dial), not the game's; the agent's `turn` in those rows runs ahead of the game's from the first one, which put the mirror's stage events and turn types a turn early. The live agent now counts a held dial only at 1 (アイドルへの道 battles, ターン追加), and the trace reader puts old rows back in the game's numbering (`traces.game_turns`, Road trace replays).
+
+Divergence on a frozen copy of the 116 traces of 2026-12-10 (`divergence.py`, exact), main → `game_turns`, with `--custom`: play score 554/616 = 90% → 571/621 = 92%, turn score 591/721 = 82% → 603/714 = 84%, statuses 1813/2034 = 89% → 1827/2005 = 91%; on the 43 traces with an apparent added turn: play score 90% → 95%, turn score 283/350 = 81% → 294/342 = 86%, statuses 859/991 = 87% → 873/962 = 91%. Without `--custom`: turn score 53% → 54%, statuses 79% → 80% (43 traces: 49% → 50%, 74% → 77%). The check counts move because rows now group into the game's turns. Two cases stay wrong in old traces, since a row records the dial after the agent's clamp, not whether it was read: a stale dial at a real turn change whose agent changes do not add up (left at the turn before), and repeated taps at dial 1 counted as more added turns (秦谷美鈴-12's last row).
+
 ### Assumptions to check against the live game
 
 Confirmed by the road traces (tools/exam/fidelity.py, 氷渡香名江 stages 11–12, センス/集中):
@@ -934,7 +949,7 @@ Still guesses:
 12. 消費体力削減 lasts the whole exam and stacks; やる気 adds to every non-固定 元気 gain; 増加量増加 % and 追加 apply to the gained amount, rounded up.
 13. 熱意 lasts until turn end (unless 熱意延長).
 14. 眠気 is playable: cost 0, no effect, レッスン中1回, so playing it spends a play and moves it to 除外 (no longer counted by 除外以外にあるトラブルカード). It was modelled as unplayable until the user pointed out the game allows it (2026-12-08). 低下状態無効 blocks one.
-15. A turn from ターン追加 keeps the last turn's multiplier.
+15. A turn from ターン追加 keeps the last turn's multiplier and type (confirmed: Added turns above).
 16. "以降のNターンの間、ターン開始時…" starts on the next turn; "レッスンCLEARのN%以下" is always true in an exam.
 17. 低下状態無効 blocks by effect type whatever the source (Simulator above; hiro-gakumas-hero's `IsBlockAddStatus`). Whether it blocks 眠気 (a card, not a status add) is still a guess.
 18. 好印象追加発動+N: 好印象's turn-end score happens N more times while it lasts.
@@ -1022,7 +1037,7 @@ The view and the ranking are built by two module functions any battle can use (t
 
 ### Road trace replays
 
-`server/gk/exam/traces.py` lists the road agent's battle traces (`data/road/traces/<idol>-<stage>-<start>.jsonl`, アイドルへの道 battles, Battle traces) and replays one in the engine for the console's Replays view; read-only. The replay is `run`, the same one `tools/exam/replay.py` prints: free-running from turn 1 (the engine keeps its own 体力, 元気, score and statuses), taking from each row only the hand (draws are luck), the card that really left the hand (the next row's `misplay` when the tap played another card; nothing for a missed tap, a card still in the next hand of the same turn) and the popup answers (`choices`). A trace that starts mid-battle (a resume filed as its own trace before 2026-12-09) starts the engine at its first row's turn, synced to its HUD and status list. Turn ends after the last row are run only when the trace reached the last turn. HUD score misreads are dropped as in fidelity.py (`clean`).
+`server/gk/exam/traces.py` lists the road agent's battle traces (`data/road/traces/<idol>-<stage>-<start>.jsonl`, アイドルへの道 battles, Battle traces) and replays one in the engine for the console's Replays view; read-only. The replay is `run`, the same one `tools/exam/replay.py` prints: free-running from turn 1 (the engine keeps its own 体力, 元気, score and statuses), taking from each row only the hand (draws are luck), the card that really left the hand (the next row's `misplay` when the tap played another card; nothing for a missed tap, a card still in the next hand of the same turn) and the popup answers (`choices`). A trace that starts mid-battle (a resume filed as its own trace before 2026-12-09) starts the engine at its first row's turn, synced to its HUD and status list. Turn ends after the last row are run only when the trace reached the last turn. HUD score misreads are dropped as in fidelity.py (`clean`). Rows are read in the game's turn numbering (`game_turns`, applied by `read_file`, so fidelity.py, divergence.py, replay.py and the resume replay get it too): `turn` becomes N − dial + 1 (Added turns), the agent's own count kept as `turn_agent`. A row whose dial did not drop is placed by the agent's turn changes only when their count up to the next drop equals the turns the dial moved, or as a new turn when its HUD turn type differs from the row before's (up to the next drop's turn); else it stays in the last drop's turn. Rows at dial 1 count the agent's turn changes from N on (the added turns). `scheduled_turns(rows)` is N; `total_turns` includes the added turns; `resumes` still reads the agent's count for "the turn went back".
 
 **Stage config** (`config_for`), in order: a `config` key the caller names (`chosen`, any of `data/road/stages/*.json`); the trace's `<name>.config.json` snapshot (`snapshot`, the config as that battle read it; written since 2026-12-09); `data/road/stages/<idol>-<stage>.json` (`stage`: overwritten by every later battle of that stage, so the deck may be another memory set's); for an `-x-` trace (stage unknown), the idol's stage file whose turn count, turn types and type multipliers match every row's HUD, the one whose deck holds the most of the trace's hand cards (`guess`; `<idol>-x.json`, the last unknown-stage battle's config, is a candidate too); else `none` (409). Every answer carries `deck_missing`, the hand cards the deck lacks (眠気 aside). On the 2026-12-09 data: 58 traces replay from their stage file, 13 `-x-` traces are guessed, 41 `-x-` traces fit no saved stage (their configs were overwritten) and replay only with a chosen file. The config is compiled with the current parser.
 
@@ -1283,9 +1298,14 @@ and plays to the end:
    value (集中 98 missing once read as 0 and sank the prediction); スランプ is synced. A lone selected card hides
    its label under SELECT: `wait_ready` taps the stage (270, 250) to deselect it. A status-list title with no known name (kana/kanji, no digits) is kept as `?<title>` with its value line and logged as 「unknown status …」, so a new status's name can be learnt from the run log (e.g. stage 20's looped-arrow 「N回」 status from 「次に使用するアクティブスキルカードの効果をもう1回発動」); the mirror ignores it until it is mapped.
    **ターン追加**: a turn can be added mid-battle (stage 20's P item: an active card right after a mental one,
-   9 times); the dial then stays at 1. A new hand with the dial unchanged, after the mirror's turn was over, counts as
-   an added turn: the total grows by one, the mirror's turns (and multipliers, the last turn's) are extended if its
-   own ExtraTurn did not already, and its turn end runs.
+   9 times; 私がスター; a stage event). The game plays it after the last scheduled turn and the dial stays at 1
+   (Added turns, under Exam engine). A new hand with the dial unchanged, after the mirror's turn was over, counts as
+   an added turn only when the dial is at 1 (`held_dial_is_added_turn`): the total grows by one, the mirror's turns
+   (and multipliers, the last turn's) are extended if its own ExtraTurn did not already, and its turn end runs.
+   With the dial above 1 the HUD is read once more (`wait_ready`): a lower dial is an ordinary turn change (the
+   first read missed the drop), the same dial is the same turn (a missed tap, a redraw such as 仕切り直し+, an
+   extra play). Before 2026-12-10 any held dial counted as an added turn, so the mirror's turn (total − dial + 1)
+   ran one ahead of the game's from there and fired stage events and took turn types a turn early.
 6. **End**: `settled_result` waits (up to 30 s) for the result ranking (`results_ranking`: ログ and ≥3 「…Pt」
    rows) to read the same Pt rows twice running, and reads the result from that; without a steady read it takes
    the last ranking seen, or the screen as it is, with a warning step. A battle ends on a 不合格 / CLEAR title card
