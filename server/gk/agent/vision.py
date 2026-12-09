@@ -99,18 +99,23 @@ class Ocr:
             return []
         crops = self.engine.crop_text_regions(bgr, det.boxes)
         keys = [self._key(c) for c in crops]
-        misses = [i for i, k in enumerate(keys) if k not in self.cache]
+        # Resolve this frame's texts locally: trimming a full cache below can evict this frame's own hits.
+        found: dict[bytes, tuple[str, float]] = {}
+        for k in keys:
+            if k in self.cache:
+                self.cache.move_to_end(k)
+                found[k] = self.cache[k]
+        misses = [i for i, k in enumerate(keys) if k not in found]
         self.last_misses = len(misses)
         if misses:
             rec = self.engine._load_rec_model()(TextRecInput(img=[crops[i] for i in misses]))
             for i, text, score in zip(misses, rec.txts, rec.scores):
-                self.cache[keys[i]] = (text, float(score))
+                found[keys[i]] = self.cache[keys[i]] = (text, float(score))
             while len(self.cache) > self.CACHE_SIZE:
                 self.cache.popitem(last=False)
         out = []
         for quad, key in zip(det.boxes, keys):
-            self.cache.move_to_end(key)
-            text, score = self.cache[key]
+            text, score = found[key]
             if score < self.MIN_SCORE or not text.strip():
                 continue
             xs, ys = quad[:, 0], quad[:, 1]
