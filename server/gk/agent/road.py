@@ -2326,6 +2326,7 @@ async def road_clear(r: Run) -> str:
                         await reset_quietly(r)
             if v.find("メインメモリーのおすすめ効果") or (
                     (n == 0 or (n % 2 == 0 and stage not in MAX_SCORE_STAGES)) and (state is None or state.get("failed"))):
+                r.road_memset = None  # form_deck replaces the ranked set: its customs must not go to that set
                 for _ in range(2):  # a formation left empty (the picker closed early) shows the empty-state hint
                     await form_deck(r, offset=0 if n == 0 or stage in MAX_SCORE_STAGES else (n // 2) * 2 % 6)
                     v = await r.scene(on_setup, "the setup with memories")
