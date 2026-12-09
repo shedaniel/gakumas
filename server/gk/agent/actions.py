@@ -19,7 +19,7 @@ import cv2
 import numpy as np
 import websockets
 
-from gk.agent import contest, road, zukan
+from gk.agent import contest, memories, road, zukan
 from gk.agent.frames import Grabber
 from gk.agent.reader import Reader
 from gk.agent.vision import Element, Frame, find_selected, find_tiles, scroll_shift
@@ -511,6 +511,7 @@ PROCEDURES = [
     *zukan.procedures(Procedure),
     *contest.procedures(Procedure, Param),
     *road.procedures(Procedure, Param),
+    *memories.procedures(Procedure, Param),
 ]
 
 

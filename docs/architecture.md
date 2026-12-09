@@ -926,6 +926,51 @@ counts: a deck shorter than their sum lost cards to the read), `texts` (each car
 list entry) and `setup` (`setup_numbers`, with the raw `texts`). `tools/exam/road_estimate.py` builds stage configs
 for every stage from these (docs/research/road-idol-estimates.md).
 
+**`road-memories`** (param `idol`, `subs`: also read each memory as a Sub, default 1; `server/gk/agent/memories.py`)
+reads every memory the idol has off the stage setup's memory picker into `<data dir>/road/memories/<idol>.json`, the
+memory catalogue that the offline set ranker reads (format and findings: docs/research/memory-catalogue.md). It opens
+the idol's current stage setup (`open_idol` → 挑戦する; a picker left open is backed out of with «), empties it
+(リセット → 「リセット確認」 決定), opens the picker on Main (編成 at (270, 655)) and taps すべて開く. Then:
+
+1. **Map** (no taps): the list is walked from its top (wheel −40) down, 4 notches (160 px, 40 px a notch) at a time.
+   Only the clear band y 432–695 is used (above it the 審査基準 bar, below it the すべて開く / メモリー検索 / sort pills).
+   Each move is measured (`list_shift`: the vertical shift with the least mean difference between the two frames'
+   bands), so every tile and header has a content y; the walk ends when a scroll no longer moves. Tiles are found
+   by their power bar (`find_bars`: a 3–6 px strip of saturated pink/blue/orange 82 px under the tile top, darker
+   rows right above and below; columns x 103/271/439, tile 160×92), group headers by their ∨/∧ pill
+   (`find_headers`: flat grey 20–34 rows at x 475 and 505 on the dark background at x 525). One `ocr_regions` call
+   per stop reads each header's title (205, y−34) and plan word (395, y−4), and each tile's ステージ総合力 from a tight
+   crop of its number (x+82, top+52, 74×28, ×3; a wider crop took art in as digits). A tile belongs to the header
+   above it and is keyed `<group>#<index>` in list order. A power above its predecessor's in a group is a misread:
+   one digit too many drops the first (15604 → 5604), else null (`fix_powers`). The tile crops are the thumbs.
+2. **As Main**: each tile in the band is tapped at (column, top + 30). The read waits until the upper panel
+   (20, 24, 500×320) changes and holds still, and the orange selection bracket must be on that tile's corners. The
+   panel: title (88, 25), the Vo/Da/Vi rows at y 57/101/146 (the value and its signed delta left of the % pill,
+   which `pill_span` finds as the longest run of pale tinted columns; the pill is read on its own), 体力 at y 190,
+   the 固定 items (y 163) and the other items (y 221) at x 49 + 53k, and the 6 cards at (53 + 68k, 300), size 63.
+   Cards are named by `match_icon`: the P図鑑 catalogue's coarse + fine match restricted to cards of the memory's
+   plan type (好調/集中 センス, 好印象/やる気 ロジック, 全力/強気/温存 アノマリー) plus フリー, and to the upgrade
+   state the icon shows (`has_plus`: the red-orange + at the icon's right edge, mid height; P図鑑's own check
+   looks at the top right, where memory icons carry other badges). Items use P図鑑's top-right + check. A 制限 or
+   重複 tag is read per card in its own OCR region (one strip runs them together: 「重複重複重複」). The group
+   names are then taken from the preview titles (larger type) by majority and the keys renamed. The panel of
+   each read is kept as `road/memories/<idol>/preview/<key>.png`.
+3. **As Sub** (per plan, in list order): リセット, commit the plan's first memory as Main (メイン決定), map the Sub 1
+   list again (it holds only that plan's groups) and tap every other memory of the plan: the deltas, the set's %,
+   体力's delta, the 重複/制限 tags on the Sub card row (148 + 68k, label at y 340) and whether the item row changed.
+   The reference itself is read as a Sub under the plan's second memory.
+4. **Leave**: リセット, then the setup is formed as `form_deck` would (`form_top`: the list's first memory as Main,
+   then the first uncommitted memories of the Sub list until the picker closes, which counts the Sub slots).
+
+About 1.5 s a memory as Main (0.5–0.8 s of it reading), 3–4.5 min an idol with the Sub passes.
+
+**`road-memories-check`** (params `idol`, `keys`: memory keys, comma separated) checks the catalogue against the
+battle: for each key it forms that memory alone as Main, starts the stage, reads the deck with road-scout's
+`scout_battle` (所持スキルカード with in-battle texts and customised cards), retires (free) and compares. The deck
+less the memory's cards is the idol's basic cards for that plan (`basics`); customised cards' lines go into the
+memory's `cards[].custom`; each check is kept in `checks` (deck, texts, `not_in_deck`, `left_over`). It forms the
+setup again with `form_top` at the end.
+
 Popups close with the round × found by its shape (`find_round_x`: a white disc with dark diagonals).
 Offline tests: `server/tests/agent/test_road.py`.
 
