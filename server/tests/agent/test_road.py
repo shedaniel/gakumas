@@ -354,6 +354,7 @@ def test_picker_slot():
 def test_snap_hand_puts_cards_on_their_label_strips():
     assert road.snap_hand([("a", 211), ("b", 469)], [188.5, 351.5]) == [("a", 188.5), ("b", 351.5)]
     assert road.snap_hand([("b", 270)], [350.5]) == [("b", 350.5)]
+    assert road.snap_hand([], [188.5]) == []
     assert road.snap_hand([("a", 60), ("b", 155)], []) == [("a", 60), ("b", 155)]
     assert road.snap_hand([("a", 60), ("b", 155), ("c", 300), ("d", 455)], [440.0]) == [
         ("a", 60), ("b", 155), ("c", 300), ("d", 440.0)]

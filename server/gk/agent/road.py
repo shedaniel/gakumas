@@ -187,7 +187,7 @@ def card_bands(frame: np.ndarray, y0: int = 824, y1: int = 852) -> list[float]:
 def snap_hand(hand: list[tuple[str, float]], bands: list[float]) -> list[tuple[str, float]]:
     """Each card at its label strip: in order when the counts match (labels' boxes can run into neighbours or
     blank space), else to the nearest strip within 80 px."""
-    if not bands:
+    if not bands or not hand:
         return hand
     n = len(hand)
     if n <= 3:  # up to 3 cards sit 163 px apart around the centre; a dark strip (眠気) finds no band
