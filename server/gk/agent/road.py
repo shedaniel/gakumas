@@ -877,8 +877,12 @@ def resume_mirror(m: Mirror, rows: list[dict], config: dict, now: int) -> int:
     read = m.s
     s, _ = traces.resume_state(rows, config)
     m.s = s
-    while s.turn < now and not s.done:
-        m.end_turn()
+    try:
+        while s.turn < now and not s.done:
+            m.end_turn()
+    except Exception:
+        m.s = read  # untouched on a failure, as documented
+        raise
     s.mults, s.turn_types, s.max_turns = list(read.mults), list(read.turn_types), read.max_turns
     s.turn, s.done, s.turn_over = now, False, False
     s.deck += s.hand
@@ -891,16 +895,25 @@ async def resume_from_trace(r: Run, m: Mirror, config: dict, now: int, hud: dict
     config snapshot, else this read's `config`) and write the trace's resume mark."""
     p = r.service.cfg.data / "road" / "traces" / r.road_trace
     rows, n, source, note = [], 0, None, None
+    read = m.s
     try:
-        rows = traces.read_rows(p) if p.is_file() else []
+        rows, marks = traces.read_file(p) if p.is_file() else ([], [])
         snap = traces.snapshot_path(p)
         source = "snapshot" if snap.is_file() else "read"
-        cfg = traces.compiled(json.loads(snap.read_text())) if snap.is_file() else config
-        n = resume_mirror(m, rows, cfg, now)
-        if rows and not n:
-            note = f"the trace runs to turn {rows[-1]['turn']}, past turn {now}: not replayed"
-    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError) as e:
-        note = f"replay failed: {e}"
+        if traces.final_mark(marks):
+            note = "the trace has a final mark (a finished battle): not replayed"
+        else:
+            cfg = traces.compiled(json.loads(snap.read_text())) if snap.is_file() else config
+            n = resume_mirror(m, rows, cfg, now)
+            if rows and not n:
+                note = f"the trace runs to turn {rows[-1]['turn']}, past turn {now}: not replayed"
+    except Exception as e:  # never stops the battle: the mirror stays as read
+        m.s, n = read, 0
+        note = f"replay failed: {type(e).__name__}: {e}"
+    if n and hud.get("score") is not None:
+        # the score as read, as a fresh mirror takes it on the first read (play_battle keeps a mirror score
+        # more than 10% above the HUD's, and the replay can be off by more: a misplay, a turn not traced)
+        m.s.score = hud["score"]
     if n:
         await r.step(f"resume: {n} rows of {r.road_trace} replayed into the mirror ({source} config; "
                      f"{len(m.s.triggers)} triggers, {len(m.s.delayed)} delayed effects)")
@@ -1395,7 +1408,8 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
             fresh_status = st is not None
             if check:
                 misplay = await follow_landed(r, m, check, hud, st, max(added, turn_seen - hud["turns_left"]))
-            prev_landed = tap_landed(tapped, misplay, None)
+            if tapped is not None:  # a retry round after a tap that did not land keeps the last answer
+                prev_landed = tap_landed(tapped, misplay, None)
             if added and m.s.max_turns < total:  # the engine did not see it coming: add the turn to it too
                 m.s.max_turns = total
                 m.s.mults = m.s.mults + [m.s.mults[-1]] * (total - len(m.s.mults))
@@ -1425,7 +1439,8 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         elif not fresh:
             if check:
                 misplay = await follow_landed(r, m, check, hud, None, 0)
-            prev_landed = tap_landed(tapped, misplay, [n for n, _ in hud["hand"]])
+            if tapped is not None:
+                prev_landed = tap_landed(tapped, misplay, [n for n, _ in hud["hand"]])
             m.sync_status(None, hud["hp"], hud["genki"])
         check = tapped = None
         fresh = False

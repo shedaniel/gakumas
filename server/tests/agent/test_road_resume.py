@@ -1,6 +1,9 @@
 """A road battle resumed mid-way: the trace's rows replayed into the mirror (road.resume_mirror,
 gk.exam.traces.resume_state) bring back what no status read shows, here a 「以降…」 trigger and a delayed effect."""
+import asyncio
+import json
 import random
+from types import SimpleNamespace
 
 import pytest
 
@@ -78,6 +81,53 @@ def test_resume_leaves_another_battles_trace_alone(config):
     s = m.s
     assert road.resume_mirror(m, ROWS, config, 1) == 0 and m.s is s
     assert road.resume_mirror(m, [], config, 2) == 0 and m.s is s
+
+
+def resume_run(tmp_path, rows: list[dict], marks: list[dict] = ()):
+    """A Run as resume_from_trace sees it, its trace holding `rows` and `marks`; steps land in `.steps`."""
+    d = tmp_path / "data" / "road" / "traces"
+    d.mkdir(parents=True)
+    name = "テスト-1-1000.jsonl"
+    (d / name).write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in [*rows, *marks]))
+    steps: list[tuple] = []
+
+    async def step(text, level="info"):
+        steps.append((text, level))
+
+    r = SimpleNamespace(service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path / "data")), road_trace=name,
+                        step=step, steps=steps)
+    return r, d / name
+
+
+def test_resume_from_trace_takes_the_hud_score(config, tmp_path):
+    r, p = resume_run(tmp_path, ROWS)
+    m = fresh_mirror(config, 3)
+    asyncio.run(road.resume_from_trace(r, m, config, 3, {"turns_left": 2, "score": 55}))
+    assert m.s.score == 55 and any(t[4] is not None and m.s.cards[t[4]].name == "shine" for t in m.s.triggers)
+    mark = json.loads(p.read_text().splitlines()[-1])
+    assert mark["kind"] == "resume" and mark["replayed"] == 2
+
+
+def test_resume_from_trace_falls_back_on_any_error(config, tmp_path, monkeypatch):
+    r, p = resume_run(tmp_path, ROWS)
+    m = fresh_mirror(config, 3)
+    s = m.s
+
+    def boom(*_):
+        raise RuntimeError("engine")
+
+    monkeypatch.setattr(road.Mirror, "end_turn", boom)   # fails after the replay took the mirror
+    asyncio.run(road.resume_from_trace(r, m, config, 3, {"turns_left": 2, "score": 55}))
+    assert m.s is s and r.steps[-1][1] == "warn" and "RuntimeError" in r.steps[-1][0]
+    assert json.loads(p.read_text().splitlines()[-1])["replayed"] == 0
+
+
+def test_resume_from_trace_skips_a_finished_battle(config, tmp_path):
+    r, _ = resume_run(tmp_path, ROWS, [{"kind": "final", "t": 1100, "turn": 4, "result": "合格"}])
+    m = fresh_mirror(config, 3)
+    s = m.s
+    asyncio.run(road.resume_from_trace(r, m, config, 3, {"turns_left": 2, "score": 55}))
+    assert m.s is s and "final mark" in r.steps[-1][0]
 
 
 def test_tap_landed():
