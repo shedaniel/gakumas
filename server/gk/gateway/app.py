@@ -664,7 +664,9 @@ async def road_trace_session(request: Request):
     EXAM_SESSIONS[s.id] = (asyncio.Lock(), s)
     while len(EXAM_SESSIONS) > EXAM_MAX_SESSIONS:
         EXAM_SESSIONS.popitem(last=False)
-    return JSONResponse({**s.view(), "config": s.config})
+    config = dict(s.config)   # the web console reads `custom` as lines (exam_stage)
+    config["custom"], config["custom_effects"] = customs.as_lines(config.get("custom") or {})
+    return JSONResponse({**s.view(), "config": config})
 
 
 # gakumas-bench problems (gk.exam.gbench): fetched from gakumas.wiki once, on the first request for a set (or by

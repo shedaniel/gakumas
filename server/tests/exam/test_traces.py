@@ -234,3 +234,15 @@ def test_pile_name():
     assert traces._pile_name("虹色ドリーマー+", held) == "虹色ドリーマ一"
     assert traces._pile_name("シュプレヒコール", held) == "シュプレヒコール+"
     assert traces._pile_name("hit+", held) == "hit+"
+
+
+def test_session_sends_custom_records_as_lines(data):
+    starlette = pytest.importorskip("starlette.testclient")
+    from gk.gateway.app import app
+    rec = {"effects": [{"kind": "value", "line": "パラメータ+40", "to": "パラメータ+60"}], "source": "master"}
+    name = f"{IDOL}-1-1796700300"
+    write(data / "traces", f"{name}.jsonl", ROWS[:2])
+    (data / "traces" / f"{name}.config.json").write_text(
+        json.dumps(ensure_compiled({**CONFIG, "custom": {"big": rec}}), ensure_ascii=False))
+    v = starlette.TestClient(app).post(f"/api/road/traces/{name}.jsonl/session", json={"step": 1}).json()
+    assert v["config"]["custom"] == {"big": ["パラメータ+60"]} and v["config"]["custom_effects"] == {"big": rec}
