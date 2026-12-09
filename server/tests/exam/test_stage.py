@@ -479,6 +479,6 @@ def test_an_added_turn_goes_after_the_schedule():
     sim.end_turn(s, rng)
     assert s.turn == 3 and s.score == 3100
     sim.end_turn(s, rng)
-    assert s.turn == 4 and not s.done and sim.turn_type(s) == "vi" and s.score == 3121   # 2ターン後 counts it
+    assert s.turn == 4 and not s.done and sim.turn_type(s) == "vi" and s.score == 3121
     sim.end_turn(s, rng)
     assert s.done
