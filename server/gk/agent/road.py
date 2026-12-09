@@ -887,25 +887,67 @@ class Mirror:
         s.whim = {}  # 気まぐれ's costs were drawn for the engine's hand; the real ones are not read (normal costs)
 
 
-def resume_mirror(m: Mirror, rows: list[dict], config: dict, now: int) -> int:
-    """Rebuild `m` for a battle resumed at turn `now` in a trace holding `rows` (the plays before the cut):
-    the engine replays them as the mirror ran them (traces.resume_state, with the compiled `config` the battle
-    started from), so what no status read shows (delayed effects, 「以降…」 triggers such as 輝くキミへ+'s,
-    once-per-battle uses, the piles) comes back. The turns between the last row and `now` are ended, and the
-    turn count, multipliers and types are the resume's own read (m.s as built). The caller then syncs the
-    statuses and HUD as at any battle start. The rows replayed; 0 (m untouched) when there are none or they
-    run past `now` (another battle's trace)."""
-    if not rows or rows[-1]["turn"] > now:
+def resume_rows(rows: list[dict], now: int, left: int | None) -> tuple[list[dict], int]:
+    """The rows of a trace that lead up to a battle resumed at turn `now` with `left` turns left (the HUD's
+    dial), and where in the trace's own turn count the resume sits. The trace counts each turn change, a
+    ターン追加 included (turn = total − turns_left + 1, the total growing by the added turn), while the
+    resume's turn is the schedule's, which does not count it: 藤田ことね stage 26 (2026-12-10) added a turn at
+    T2→T3, was cut at trace T13 with 5 turns left and resumed as turn 12 with 5 left, the same turn. So the
+    rows line up by turns left: those with at least `left` left (a prefix: the dial only drops), and the resume
+    is the last of them plus the turns ended since. Without a dial read, by the turn number as before."""
+    if left is None or any(r.get("turns_left") is None for r in rows):
+        kept = [r for r in rows if r["turn"] <= now]
+        return kept, now
+    n = 0
+    while n < len(rows) and rows[n]["turns_left"] >= left:
+        n += 1
+    kept = rows[:n]
+    return kept, (kept[-1]["turn"] + kept[-1]["turns_left"] - left if kept else now)
+
+
+def shift_turns(s: sim.State, by: int, stage: list[tuple]) -> None:
+    """Move what the replay scheduled by absolute turn (delayed effects, trigger expiries) `by` turns, from
+    the trace's turn count into the resume's. The stage's own scheduled events (`stage`: the delayed entries
+    the stage config puts in, already in the schedule's count) and expiries set by a turn number (`until`)
+    stay."""
+    if not by:
+        return
+    left = list(stage)
+    out = []
+    for d in s.delayed:
+        if d in left:
+            left.remove(d)
+            out.append(d)
+        else:
+            out.append((d[0] + by, d[1], d[2]))
+    s.delayed = out
+    s.triggers = [(t, lim, exp + by if exp is not None and t.until is None else exp, c, inst)
+                  for t, lim, exp, c, inst in s.triggers]
+
+
+def resume_mirror(m: Mirror, rows: list[dict], config: dict, now: int, left: int | None = None) -> int:
+    """Rebuild `m` for a battle resumed at turn `now` with `left` turns left in a trace holding `rows` (the
+    plays before the cut): the engine replays them as the mirror ran them (traces.resume_state, with the
+    compiled `config` the battle started from), so what no status read shows (delayed effects, 「以降…」
+    triggers such as 輝くキミへ+'s, once-per-battle uses, the piles) comes back. Only the rows up to the resume
+    are replayed (resume_rows: aligned by turns left, since the trace's turn count includes added turns); the
+    turns between the last of them and the resume are ended, what the replay scheduled by turn moves into the
+    resume's count (shift_turns), and the turn count, multipliers and types are the resume's own read (m.s as
+    built). The caller then syncs the statuses and HUD as at any battle start. The rows replayed; 0 (m
+    untouched) when none lead up to the resume (another battle's trace)."""
+    rows, at = resume_rows(rows, now, left)
+    if not rows:
         return 0
     read = m.s
     s, _ = traces.resume_state(rows, config)
     m.s = s
     try:
-        while s.turn < now and not s.done:
+        while s.turn < at and not s.done:
             m.end_turn()
     except Exception:
         m.s = read  # untouched on a failure, as documented
         raise
+    shift_turns(s, now - at, traces.Mirror(config, 0).s.delayed)
     s.mults, s.turn_types, s.max_turns = list(read.mults), list(read.turn_types), read.max_turns
     s.turn, s.done, s.turn_over = now, False, False
     s.deck += s.hand
@@ -927,9 +969,12 @@ async def resume_from_trace(r: Run, m: Mirror, config: dict, now: int, hud: dict
             note = "the trace has a final mark (a finished battle): not replayed"
         else:
             cfg = traces.compiled(json.loads(snap.read_text())) if snap.is_file() else config
-            n = resume_mirror(m, rows, cfg, now)
+            n = resume_mirror(m, rows, cfg, now, hud.get("turns_left"))
             if rows and not n:
-                note = f"the trace runs to turn {rows[-1]['turn']}, past turn {now}: not replayed"
+                note = (f"the trace starts at turn {rows[0]['turn']} ({rows[0].get('turns_left')} left), "
+                        f"past turn {now} ({hud.get('turns_left')} left): not replayed")
+            elif n < len(rows):
+                note = f"{len(rows) - n} rows past the resume not replayed"
     except Exception as e:  # never stops the battle: the mirror stays as read
         m.s, n = read, 0
         note = f"replay failed: {type(e).__name__}: {e}"
@@ -939,7 +984,7 @@ async def resume_from_trace(r: Run, m: Mirror, config: dict, now: int, hud: dict
         m.s.score = hud["score"]
     if n:
         await r.step(f"resume: {n} rows of {r.road_trace} replayed into the mirror ({source} config; "
-                     f"{len(m.s.triggers)} triggers, {len(m.s.delayed)} delayed effects)")
+                     f"{len(m.s.triggers)} triggers, {len(m.s.delayed)} delayed effects)" + (f"; {note}" if note else ""))
     else:
         await r.step(f"resume: mirror rebuilt from the reads only ({note or 'the trace has no rows'})",
                      "warn" if note else "info")
@@ -2103,6 +2148,14 @@ async def confirm_retry(r: Run, v: View, reform: bool) -> View:
     return await r.scene(lambda v: in_battle(v) or on_setup(v), "the retry", timeout=40)
 
 
+def battle_stage(r: Run, stage: int | None) -> int | None:
+    """The stage of the battle play_battle just played: `stage` as road_clear's loop knows it (from the
+    setup), unless play_battle knows better. A run that starts on 「アイドルへの道再開」 → 再開する goes straight
+    into the battle without a setup, so the loop has none; play_battle then took it from current.json
+    (r.road_stage). Without it the retry and the try count went to stage None (2026-12-10, 藤田ことね 26)."""
+    return getattr(r, "road_stage", None) or stage
+
+
 async def road_clear(r: Run) -> str:
     """Clear an idol's stages in order up to `upto`, each at `rank` or better: play, retry while short of it
     (changing the memories after two misses), then on to the next stage."""
@@ -2198,12 +2251,14 @@ async def road_clear(r: Run) -> str:
         try:
             result = await play_battle(r, budget)
         except (Failed, Exception) as e:  # a misread battle: start over on whatever is on screen
+            stage = battle_stage(r, stage)
             errors = getattr(r, "road_errors", 0) + 1
             r.road_errors = errors
             await r.step(f"stage {stage}: {e}; resuming ({errors})", "warn")
             if errors > 6:
                 raise
             continue
+        stage = battle_stage(r, stage)
         rank = getattr(r, "road_rank", None)
         tries[stage] = tries.get(stage, 0) + 1
         await r.step(f"stage {stage} try {tries[stage]}: rank {rank or '-'} ({result[:60]})")
@@ -2241,7 +2296,11 @@ async def road_clear(r: Run) -> str:
                 for _ in range(3):
                     if b := v.find("次へ", ("button",)):
                         await r.tap(b, "next")
-                    v = await r.scene(timeout=15)
+                    try:  # without a tap the screen read is the one already taken: wait for the buttons
+                        v = await r.scene(lambda v: bool(v.find("再挑戦", ("button",)) or v.find("次へ", ("button",))),
+                                          "再挑戦 or 次へ", timeout=15)
+                    except Failed:
+                        break
                     if b := v.find("再挑戦", ("button",)):
                         break
             # Always 再挑戦: a pass below `want` has opened the next stage, so the map would move on.

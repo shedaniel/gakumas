@@ -79,8 +79,60 @@ def test_resume_replays_a_trigger_and_a_delayed_effect(config):
 def test_resume_leaves_another_battles_trace_alone(config):
     m = fresh_mirror(config, 2)
     s = m.s
-    assert road.resume_mirror(m, ROWS, config, 1) == 0 and m.s is s
-    assert road.resume_mirror(m, [], config, 2) == 0 and m.s is s
+    assert road.resume_mirror(m, ROWS[1:], config, 1) == 0 and m.s is s      # no dial read: by turn number
+    assert road.resume_mirror(m, ROWS, config, 2, left=5) == 0 and m.s is s   # every row past the resume
+    assert road.resume_mirror(m, [], config, 2, left=3) == 0 and m.s is s
+
+
+# 藤田ことね stage 26 (2026-12-10): a ターン追加 at T2→T3 left the dial at 15, so the trace's turn count ran one
+# ahead of the game's schedule; cut at trace T13 with 5 left, the game resumed as turn 12 with 5 left (the
+# same turn, after the last play) and the replay was skipped as "past turn 12". Here: 4 turns, `later` at T2
+# (+30 two turns on), a turn added after T2 (trace T3, still 3 left), cut in it; the game resumes as turn 2.
+ADDED = [ROWS[0], ROWS[1], {**row(1020, 3, ["hit", "imp", "big"], "hit", 40, "vi", 200), "turns_left": 3}]
+EVENT = {**CONFIG, "events": {"4": "パラメータ+7"}}
+
+
+@pytest.fixture
+def config_event(config):
+    return ensure_compiled(EVENT)
+
+
+def test_resume_aligns_the_trace_by_turns_left_after_an_added_turn(config_event):
+    config = config_event
+    m = fresh_mirror(config, 2)
+    stage_event = [d for d in m.s.delayed if d[0] == 4]
+    assert len(stage_event) == 1
+    assert road.resume_rows(ADDED, 2, 3) == (ADDED, 3)
+    assert road.resume_mirror(m, ADDED, config, 2, left=3) == 3   # the turn-3 row is the resumed turn's
+    s = m.s
+    assert s.turn == 2 and s.max_turns == 4 and not s.done and s.hand == []
+    assert any(t[4] is not None and s.cards[t[4]].name == "shine" for t in s.triggers)
+    later = [d for d in s.delayed if d not in stage_event]
+    assert [d[0] for d in later] == [3]     # trace T4 is the game's T3: moved into the resume's count
+    assert stage_event[0] in s.delayed       # the stage's own event stays at the schedule's turn 4
+
+
+def test_resume_drops_rows_past_the_resume(config):
+    rows = ADDED + [{**row(1030, 4, ["hit", "big"], "hit", 60, "da", 300), "turns_left": 2}]
+    assert road.resume_rows(rows, 2, 3) == (ADDED, 3)
+    assert road.resume_rows(rows, 2, 4) == (ROWS[:1], 1 + 4 - 4)
+    m = fresh_mirror(config, 2)
+    assert road.resume_mirror(m, rows, config, 2, left=3) == 3 and m.s.turn == 2
+
+
+def test_resume_from_trace_replays_after_an_added_turn(config, tmp_path):
+    r, p = resume_run(tmp_path, ADDED)
+    m = fresh_mirror(config, 2)
+    asyncio.run(road.resume_from_trace(r, m, config, 2, {"turns_left": 3, "score": 70}))
+    assert m.s.score == 70 and m.s.turn == 2 and r.steps[-1][1] == "info"
+    assert json.loads(p.read_text().splitlines()[-1])["replayed"] == 3
+
+
+def test_battle_stage_takes_the_resumed_stage():
+    # a run that starts on 再開する has no setup: play_battle took the stage from current.json
+    assert road.battle_stage(SimpleNamespace(road_stage=26), None) == 26
+    assert road.battle_stage(SimpleNamespace(road_stage=None), 5) == 5
+    assert road.battle_stage(SimpleNamespace(), 5) == 5
 
 
 def resume_run(tmp_path, rows: list[dict], marks: list[dict] = ()):
