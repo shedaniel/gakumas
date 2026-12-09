@@ -1,0 +1,147 @@
+"""Road battle traces (gk.exam.traces) and their gateway routes: listing, safe lookup, config choice, replay."""
+import json
+
+import pytest
+
+from gk.exam import stage, traces
+from gk.exam.compiler import compile_catalogue, ensure_compiled, write_json
+
+from tests.exam.test_emulator import CARDS, CONFIG
+
+IDOL = "テスト"
+
+
+def row(t, turn, hand, play, score, type_="vi", mult=200, statuses=None, **kw):
+    return {"t": t, "turn": turn, "turns_left": 4 - turn, "type": type_, "mult": mult,
+            "hud": {"hp": 30, "genki": 0, "score": score, "rivals": []}, "statuses": statuses, "hand": hand,
+            "play": play, "ranked": [[play, 100.0], ["SKIP", 50.0]], "sim_before": {"score": score},
+            "sim_after": {"score": score}, **kw}
+
+
+ROWS = [
+    row(1000, 1, ["hit", "imp", "genki"], "hit", 0, statuses={}, memset={"key": "A#0 + B#1"}),
+    row(1010, 2, ["hit+", "genki", "big"], "genki", 20, "da", 300, statuses={}),
+    row(1020, 2, ["hit+", "genki", "big"], "big", 20, "da", 300),          # the genki tap missed
+    row(1500, 3, ["imp", "hit", "genki"], "hit", 200, "vo", 400, statuses={}),   # resumed after a cut
+]
+
+
+def write(d, name, rows):
+    (d / name).write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
+
+
+@pytest.fixture
+def data(tmp_path, monkeypatch):
+    cards, _ = compile_catalogue({"kinds": {"card": CARDS}})
+    write_json(tmp_path / "rules" / "cards.json", cards)
+    monkeypatch.setenv("GK_RULES", str(tmp_path / "rules"))
+    stages = tmp_path / "stages"
+    stages.mkdir()
+    (stages / f"{IDOL}-1.json").write_text(json.dumps(CONFIG, ensure_ascii=False))
+    other = {**CONFIG, "turns": [{"type": "vo", "mult": 2.0}] * 3}   # the turn types do not fit
+    (stages / f"{IDOL}-2.json").write_text(json.dumps(other, ensure_ascii=False))
+    d = tmp_path / "traces"
+    d.mkdir()
+    write(d, f"{IDOL}-1-1796700000.jsonl", ROWS)
+    write(d, f"{IDOL}-x-1796700100.jsonl", ROWS)
+    write(d, f"{IDOL}-1-1796700200.jsonl", ROWS[:2])
+    (d / f"{IDOL}-1-1796700200.config.json").write_text(json.dumps(ensure_compiled(CONFIG), ensure_ascii=False))
+    (d / "stray.jsonl").write_text("{}\n")
+    (tmp_path / "secret.jsonl").write_text(json.dumps(ROWS[0]) + "\n")
+    monkeypatch.setattr(traces, "traces_dir", lambda: d)
+    monkeypatch.setattr(stage, "stages_dir", lambda: stages)
+    return tmp_path
+
+
+def test_listing(data):
+    got = traces.listing(data / "traces")
+    assert [x["name"] for x in got] == [f"{IDOL}-1-1796700200.jsonl", f"{IDOL}-x-1796700100.jsonl",
+                                        f"{IDOL}-1-1796700000.jsonl"]   # newest first, stray.jsonl left out
+    full, x, cut = got[2], got[1], got[0]
+    assert full["stage"] == 1 and x["stage"] is None and full["complete"] and not cut["complete"]
+    assert (full["rows"], full["turns"], full["total_turns"], full["last_turn"]) == (4, 3, 3, 3)
+    assert full["last_hud"] == 200 and full["memset"] == "A#0 + B#1" and full["resumes"] == 1
+    assert cut["config"] and not full["config"]
+
+
+def test_find_is_safe(data):
+    d = data / "traces"
+    assert traces.find(d, f"{IDOL}-1-1796700000") == traces.find(d, f"{IDOL}-1-1796700000.jsonl") is not None
+    for bad in ("../secret.jsonl", "../secret", "stray", f"../traces/{IDOL}-1-1796700000.jsonl",
+                f"{IDOL}-1-9.jsonl", "", "/etc/passwd"):
+        assert traces.find(d, bad) is None
+
+
+def test_config_choice(data):
+    d, st = data / "traces", data / "stages"
+    for name, source, key in ((f"{IDOL}-1-1796700200.jsonl", "snapshot", None),
+                              (f"{IDOL}-1-1796700000.jsonl", "stage", f"{IDOL}-1"),
+                              (f"{IDOL}-x-1796700100.jsonl", "guess", f"{IDOL}-1")):
+        p = traces.find(d, name)
+        cfg, info = traces.config_for(p, traces.read_rows(p), st)
+        assert (info["source"], info["key"]) == (source, key) and cfg["deck"]
+        assert [c["key"] for c in info["candidates"]] == [f"{IDOL}-1", f"{IDOL}-2"]
+        assert [c["fit"] for c in info["candidates"]] == [True, False]
+    p = traces.find(d, f"{IDOL}-x-1796700100.jsonl")
+    _, info = traces.config_for(p, traces.read_rows(p), st, f"{IDOL}-2")
+    assert info["source"] == "chosen" and info["note"]
+    with pytest.raises(KeyError):
+        traces.config_for(p, traces.read_rows(p), st, "../secret")
+    (st / f"{IDOL}-1.json").unlink()
+    cfg, info = traces.config_for(p, traces.read_rows(p), st)
+    assert cfg is None and info["source"] == "none"
+
+
+def test_replay_follows_the_trace_and_is_deterministic(data):
+    d, st = data / "traces", data / "stages"
+    a = traces.replay_trace(d, st, f"{IDOL}-1-1796700000")
+    b = traces.replay_trace(d, st, f"{IDOL}-1-1796700000")
+    assert json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
+    steps = a["steps"]
+    assert len(steps) == 4 and [s["card"] for s in steps] == ["hit", None, "big", "hit"]
+    assert [s["engine"]["after"] for s in steps] == [20, 20, 200, 240]   # 10×2, missed tap, 60×3, 10×4
+    assert a["final"] == {"engine": 240, "done": True}
+    first = steps[0]
+    assert sorted(c["name"] for c in first["view"]["hand"]) == ["genki", "hit", "imp"]
+    assert first["played"] == next(c["inst"] for c in first["view"]["hand"] if c["name"] == "hit")
+    assert first["ranking"][0]["action"] == first["played"] and first["ranking"][1]["action"] == "skip"
+    assert any("missed tap" in n["text"] for n in steps[1]["notes"])
+    assert any(n["kind"] == "resume" for n in steps[3]["notes"])
+    assert steps[3]["status_cmp"] == [] and steps[2]["status_cmp"] is None
+    assert [e["kind"] for e in a["log"]][-2:] == ["turn_end", "end"]
+    assert a["config"]["source"] == "stage" and a["summary"]["complete"]
+
+
+def test_session_at_a_step(data):
+    s = traces.session_at(data / "traces", data / "stages", f"{IDOL}-1-1796700000", 2)
+    v = s.view()
+    assert v["turn"] == 2 and v["score"] == 20 and sorted(c["name"] for c in v["hand"]) == ["big", "genki", "hit+"]
+    big = next(c for c in v["hand"] if c["name"] == "big")
+    s.play(big["inst"])
+    assert s.view()["score"] == 200
+    with pytest.raises(traces.TraceError):
+        traces.session_at(data / "traces", data / "stages", f"{IDOL}-1-1796700000", 9)
+
+
+def test_routes(data):
+    starlette = pytest.importorskip("starlette.testclient")
+    from gk.gateway.app import app
+    c = starlette.TestClient(app)
+    got = c.get("/api/road/traces").json()
+    assert len(got) == 3 and got[0]["config"]
+    name = f"{IDOL}-1-1796700000.jsonl"
+    r = c.get(f"/api/road/traces/{name}").json()
+    assert r["name"] == name and len(r["rows"]) == 4
+    assert c.get("/api/road/traces/..%2Fsecret.jsonl").status_code != 200
+    for bad in ("..secret.jsonl", "stray", "nope"):
+        assert c.get(f"/api/road/traces/{bad}").status_code == 404
+        assert c.post(f"/api/road/traces/{bad}/replay", json={}).status_code == 404
+    r = c.post(f"/api/road/traces/{name}/replay", json={}).json()
+    assert r["final"]["engine"] == 240 and len(r["steps"]) == 4
+    r = c.post(f"/api/road/traces/{IDOL}-x-1796700100/replay", json={"config": f"{IDOL}-2"}).json()
+    assert r["config"]["source"] == "chosen"
+    assert c.post(f"/api/road/traces/{name}/replay", json={"config": "nope"}).status_code == 404
+    v = c.post(f"/api/road/traces/{name}/session", json={"step": 2}).json()
+    assert v["turn"] == 2 and v["config"]["deck"]
+    assert c.get(f"/api/exam/sessions/{v['id']}").json()["score"] == 20
+    assert c.post(f"/api/road/traces/{name}/session", json={"step": "2"}).status_code == 400

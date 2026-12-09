@@ -7,6 +7,7 @@ Endpoints
   /api/frame.jpg  latest frame, handy for scripts
   /api/exam/...   game-free stage battle emulator (gk.exam.stage; docs/architecture.md, Exam emulator)
   /api/exam/live  the battle the agent is playing, in the emulator's shapes (gk.exam.live; Exam live feed)
+  /api/road/traces...  the road agent's battle traces and their replay in the engine (gk.exam.traces)
 No auth: the gateway is meant for a trusted network (tailnet). /ws/bus only accepts loopback peers.
 """
 
@@ -24,7 +25,7 @@ from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from gk.config import CONFIG
-from gk.exam import gbench, live
+from gk.exam import gbench, live, traces
 from gk.gateway import memweb
 from gk.exam import stage as exam
 from gk.exam.compiler import ensure_compiled
@@ -608,6 +609,63 @@ async def exam_op(request: Request):
         return JSONResponse(s.view())
 
 
+# ───────────────────────────── road traces ─────────────────────────────
+# The road agent's battle traces (gk.exam.traces), read-only: the list, the rows, and a replay in the engine.
+
+def _trace_error(e: traces.TraceError) -> JSONResponse:
+    return JSONResponse({"error": str(e), **({"config": e.info} if e.info else {})}, status_code=e.code)
+
+
+def _trace_key(b: dict) -> str | None:
+    k = b.get("config")
+    return k if isinstance(k, str) and k else None
+
+
+async def road_traces(_req: Request):
+    return JSONResponse(await asyncio.to_thread(traces.listing, traces.traces_dir()),
+                        headers={"Cache-Control": "no-cache"})
+
+
+async def road_trace(request: Request):
+    d = traces.traces_dir()
+    p = traces.find(d, request.path_params["name"])
+    if p is None:
+        return _bad("no such trace", 404)
+    rows = await asyncio.to_thread(traces.read_rows, p)
+    return JSONResponse({"name": p.name, "summary": traces.summarize(p, rows), "rows": rows},
+                        headers={"Cache-Control": "no-cache"})
+
+
+async def road_trace_replay(request: Request):
+    b = await _body(request)
+    try:
+        r = await asyncio.to_thread(traces.replay_trace, traces.traces_dir(), exam.stages_dir(),
+                                    request.path_params["name"], _trace_key(b))
+    except traces.TraceError as e:
+        return _trace_error(e)
+    except FileNotFoundError:
+        return _bad("no card rule DB", 404)
+    return JSONResponse(r)
+
+
+async def road_trace_session(request: Request):
+    b = await _body(request)
+    step = b.get("step")
+    if not isinstance(step, int) or isinstance(step, bool):
+        return _bad("step: an integer")
+    try:
+        s = await asyncio.to_thread(traces.session_at, traces.traces_dir(), exam.stages_dir(),
+                                    request.path_params["name"], step, _trace_key(b))
+    except traces.TraceError as e:
+        return _trace_error(e)
+    except FileNotFoundError:
+        return _bad("no card rule DB", 404)
+    EXAM_SESSIONS[s.id] = (asyncio.Lock(), s)
+    while len(EXAM_SESSIONS) > EXAM_MAX_SESSIONS:
+        EXAM_SESSIONS.popitem(last=False)
+    return JSONResponse({**s.view(), "config": s.config})
+
+
 # gakumas-bench problems (gk.exam.gbench): fetched from gakumas.wiki once, on the first request for a set (or by
 # tools/exam/gbench.py fetch), then served from $GK_DATA/gbench/. Evaluation only; the road agent never reads it.
 GBENCH_LOCK = asyncio.Lock()
@@ -714,6 +772,10 @@ app = Starlette(
         Route("/api/exam/sessions", exam_new, methods=["POST"]),
         Route("/api/exam/sessions/{sid}", exam_get),
         Route("/api/exam/sessions/{sid}/{op}", exam_op, methods=["POST"]),
+        Route("/api/road/traces", road_traces),
+        Route("/api/road/traces/{name}", road_trace),
+        Route("/api/road/traces/{name}/replay", road_trace_replay, methods=["POST"]),
+        Route("/api/road/traces/{name}/session", road_trace_session, methods=["POST"]),
         Route("/{path:path}", spa),
     ]
 )
