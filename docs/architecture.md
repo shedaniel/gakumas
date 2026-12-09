@@ -1692,6 +1692,26 @@ selected it, the SELECT label changed the hand read, so `landed` took the play a
 read in the same turn with the hand whole and unchanged and score, 体力 and 元気 as before the play takes the play
 back off the mirror. A card that will not play then ends in 「never landed」 and SKIP, as designed.
 
+*Change: a card the game refuses leaves the decision.* The code is `refused`, `drop_refused`, `refusal_reason`,
+`read_refusal` and `MAX_REFUSED`. The case was 姫崎莉波 stage 16 T7 on 2026-12-10. The stage event was 「体力が20%以下の
+場合、メンタルスキルカード使用不可(2ターン)」. OCR read it as 「…、M)メンタルスキルカード使用不可(2ター)」. `normalise` kept the
+「M)」 icon read, so the rule was 未対応 and the mirror never banned mental cards. The status list showed
+「スキルカード使用不可 2ターン」 as an unknown status. The search picked 私がスター (Mental), and the tap played nothing.
+The mirror took the play back, and the same search picked the card again. This went on for 6 minutes, with one play
+taking 61 s. The fixes:
+- `normalise` drops 「M)」 and 「A)」 before メンタル and アクティブ, as it did 「(M)」 and 「(A)」. The event now parses
+  as `If(stamina_pct <= 20, no_mental 2)`.
+- The status list knows 「メンタルスキルカード使用不可」 and 「アクティブスキルカード使用不可」. They set the turns of
+  `no_mental` and `no_active`. The game also shows a bare 「スキルカード使用不可」 without the kind. It only re-syncs
+  the length of a ban the mirror already has.
+- The loop keeps `refused`, a map from card to reason, for one decision. The decision key is the turn and the hand
+  read. A tap that played nothing adds its card, and so does a play that never landed. On a retry tap, the loop
+  reads the middle of the screen once. A game notice there refuses the card at once and becomes the reason.
+  `refusal_reason` knows 「体力が不足しています」, 「使用できません」 and 条件 texts.
+- Before the pick, `drop_refused` removes the refused cards from the search's root actions, `value` and `samples`.
+  The rollouts below the root still model them. The log says 「refused by the game, searched without」 with each
+  card and its reason. After 3 refusals in one decision (`MAX_REFUSED`), or 5 misses, the turn ends with SKIP.
+
 *Change: the SKIP button's pixels say when to read* (`skip_shown`, `skip_changes`). While the button shows, its text
 row (x 476–523, y 592–611, inside the white button) is the same in every frame: 75% white, 9% dark on every one of
 55 frames where the OCR read SKIP, against at most 58% white (and the wrong dark share) on the 73 where it did not:

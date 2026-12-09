@@ -403,7 +403,10 @@ STATUS_NAMES = {
     "不調": "bad", "不安": "anxiety", "低下状態無効": "debuff_immune", "応援": "support",
     "メタモルフォーゼ": "metamorphose", "元気増加無効": "no_genki", "気まぐれ": "whim", "スランプ": "slump",
     "弱気": "weak", "手札減少": "hand_down", "発動予約": "reserved", "スキルカード追加発動": "repeat",
+    "メンタルスキルカード使用不可": "no_mental", "アクティブスキルカード使用不可": "no_active",
+    "スキルカード使用不可": "no_card",  # the title as read (2026-12-10, stage 16 T7): which kind is not in it
 }
+CARD_BANS = {"メンタルスキルカード使用不可": "no_mental", "アクティブスキルカード使用不可": "no_active"}
 STATUS_ALIASES = {"絕好調": "絶好調"}  # OCR's traditional 絕
 
 
@@ -942,6 +945,13 @@ class Mirror:
                 s.tbuff.pop(attr, None)
         if "好印象強化" in st:
             s.pct["boost_impression"] = ((st["好印象強化"].get("pct", 0), st["好印象強化"].get("turns")),)
+        for k, b in CARD_BANS.items():
+            if k in st:
+                s.tbuff[b] = st[k].get("turns", 0) or 1
+        if "スキルカード使用不可" in st:  # the kind is not in the title: keep the mirror's ban, synced in length
+            for b in ("no_mental", "no_active", "no_card"):
+                if s.tbuff.get(b):
+                    s.tbuff[b] = st["スキルカード使用不可"].get("turns", 0) or s.tbuff[b]
 
     def end_turn(self) -> None:
         """The game moved to the next turn: run the engine's turn end, then drop its random draws (the
@@ -1291,6 +1301,42 @@ def played_nothing(tapped: tuple[str, list[str]] | None, hud: dict, pre: sim.Sta
     same_hand = Counter(n for n, _ in hud["hand"]) == Counter(tapped[1])
     return same_hand and all(hud.get(k) is None or hud[k] == v for k, v in
                              (("score", round(pre.score)), ("hp", pre.stamina), ("genki", pre.genki)))
+
+
+REFUSALS = re.compile(r"体力が不足|不足しています|使用できません|使用条件|条件を満たしていません")
+MAX_REFUSED = 3  # cards the game refused in one decision before the turn is ended with SKIP
+
+
+def refusal_reason(texts: list[str]) -> str | None:
+    """The game's message why a card did not play (「体力が不足しています」, a condition text), from the
+    texts read off the frame after the playing tap, or None."""
+    for t in texts:
+        if REFUSALS.search(norm(t)):
+            return norm(t)
+    return None
+
+
+async def read_refusal(r: Run) -> str | None:
+    """A refusal message on the frame now (the middle of the screen, where the game's notices show)."""
+    try:
+        got = await ocr_regions(r, await r.frame(), {"msg": (0, 150, 540, 520)})
+    except Exception:  # a failed read only loses the reason
+        return None
+    return refusal_reason([e["text"] for e in got["msg"]])
+
+
+def drop_refused(s: sim.State, stats: dict, refused: dict[str, str]) -> list[str]:
+    """Take the cards the game refused this decision out of the search's root actions (`stats`, in place),
+    so the best is picked among the others; the names dropped. The rollouts below the root still model the
+    card as the engine sees it: the refusal is only known for this decision."""
+    out = []
+    for x in [x for x in stats if x != sim.REST and s.cards[x].name in refused]:
+        del stats[x]
+        for extra in (getattr(stats, "value", None), getattr(stats, "samples", None)):
+            if extra and x in extra:
+                del extra[x]
+        out.append(s.cards[x].name)
+    return out
 
 
 def skip_shown(frame: np.ndarray) -> bool:
@@ -1801,6 +1847,8 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
     prev_landed = None  # that check's answer, for the next trace row
     wrong_lifts = 0  # plays in a row whose select tap lifted another card and whose card was not found
     sure = False  # the last play's card was read lifted before its playing tap: which_landed is not asked
+    refused: dict[str, str] = {}  # card → why, for the cards the game would not play at this decision
+    refused_at = None  # the decision they belong to: (turn, the hand read)
     while True:
         hud = await wait_ready(r, names, timeout=60, allow_empty=played)
         if hud is None:
@@ -1880,8 +1928,10 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         elif not fresh:
             if check and played_nothing(tapped, hud, check[0]):
                 m.s = check[0]
+                refused[tapped[0]] = refused.get(tapped[0]) or "the tap played nothing"
                 await r.step(f"the tap played nothing ({tapped[0]} still in hand, the numbers as before): "
-                             "the mirror takes the play back", "warn")
+                             f"the mirror takes the play back; {tapped[0]} is out of this decision "
+                             f"({refused[tapped[0]]})", "warn")
             elif check and not sure:
                 gone = Counter(tapped[1]) - Counter(n for n, _ in hud["hand"]) if tapped else None
                 misplay = await follow_landed(r, m, check, hud, None, 0, gone)
@@ -1944,6 +1994,17 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
             await settle_task(screen)
             raise
         took = time.perf_counter() - t0
+        at = (m.s.turn, sorted(n for n, _ in hand))
+        if at != refused_at:
+            refused, refused_at = {}, at
+        if refused and (gone := drop_refused(m.s, stats, refused)):
+            await r.step("refused by the game, searched without: " + ", ".join(
+                f"{n} ({refused[n]})" for n in gone), "warn")
+        if len(refused) >= MAX_REFUSED:  # bounded: past this many refusals the turn ends
+            for x in [x for x in stats if x != sim.REST]:
+                del stats[x]
+        if sim.REST not in stats and not any(x != sim.REST for x in stats):
+            stats[sim.REST] = (m.s.score, 0)
         a = search.best(stats)
         await feed.emit(feed.decide, m.s, stats, a, took)
         ranked = sorted(stats.items(), key=lambda kv: -kv[1][0])
@@ -2008,6 +2069,13 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
                         x, verdict = found, "ok"
                     verified = verdict == "ok"
                     await r.poke(x, CARD_Y)
+                    if attempt:  # a retry: the game may say why the card does not play (a brief notice)
+                        await nap(r, 0.4)
+                        if why := await read_refusal(r):
+                            refused[m.s.cards[a].name] = why
+                            await r.step(f"the game refused {m.s.cards[a].name}: 「{why}」", "warn")
+                            ok = False
+                            break
                 if await landed(r, names, sig):
                     ok = True
                     break
@@ -2029,9 +2097,11 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
             misses += 1
             shot = r.service.cfg.data / "logs" / f"road-noland-{int(time.time())}.png"
             cv2.imwrite(str(shot), await r.frame())
+            if a != sim.REST:  # the observation is real: this decision is searched again without the card
+                refused.setdefault(m.s.cards[a].name, "the tap did not land")
             await r.step(f"{'SKIP' if a == sim.REST else m.s.cards[a].name} never landed (hand read "
                          f"{[(n, round(x)) for n, x in hand]}); frame {shot.name}", "warn")
-            if misses < 2:
+            if misses < 2 or (a != sim.REST and len(refused) < MAX_REFUSED and misses < 2 + MAX_REFUSED):
                 continue
             await r.poke(*SKIP_AT)  # this card will not play: end the turn instead
             await nap(r, 0.6)

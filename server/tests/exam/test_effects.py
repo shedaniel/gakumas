@@ -87,3 +87,10 @@ def test_every_card_simulates():   # from the rule DB (rules/cards.json), so no 
         while not s.done:
             step(s, rng.choice(legal_actions(s)), rng)
         assert s.score >= 0
+
+
+def test_mental_ban_event_with_an_icon_read():
+    """Stage 16's T7 event as read (2026-12-10): the M icon before メンタル read as 「M)」, 「ターン」 as 「ター」."""
+    got = parse_line("体力が20%以下の場合、M)メンタルスキルカード使用不可(2ター)")
+    assert not any(isinstance(e, Unknown) for e in got[0].then)
+    assert got[0].then[0].kind == "no_mental" and got[0].then[0].turns == 2

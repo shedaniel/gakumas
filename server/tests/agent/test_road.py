@@ -494,3 +494,40 @@ def test_a_held_dial_with_the_next_turns_type_is_a_turn_change():
     assert not road.held_dial_shows_next_turn(s, None)
     s.turn = 3
     assert not road.held_dial_shows_next_turn(s, "vi")     # the next turn has the same type: no evidence
+
+
+def test_refused_card_is_dropped_from_the_decision():
+    """2026-12-10, 姫崎莉波 stage 16 T7: メンタルスキルカード使用不可 kept 私がスター from playing; the tap
+    played nothing and the loop searched, picked and tapped it again for six minutes."""
+    from gk.exam import search
+    from gk.exam.effects import load_cards
+
+    lib = load_cards()
+    m = road.Mirror(["私がスター", "目線の基本", "ラブリーウインク"], [10.0] * 10, 30, lib)
+    m.sync_hand(["私がスター", "目線の基本", "ラブリーウインク"])
+    stats = search.Stats({0: (900.0, 10), 1: (800.0, 10), 2: (700.0, 10), sim.REST: (500.0, 10)})
+    stats.value, stats.samples = {0: 900.0, 1: 800.0, 2: 700.0, sim.REST: 500.0}, {0: [900.0], 1: [800.0]}
+    assert road.drop_refused(m.s, stats, {"私がスター": "the tap played nothing"}) == ["私がスター"]
+    assert 0 not in stats and 0 not in stats.value and 0 not in stats.samples
+    assert m.s.cards[search.best(stats)].name == "目線の基本"
+
+
+def test_refusal_reason_reads_the_game_notice():
+    assert road.refusal_reason(["SKIP", "体力が不足しています"]) == "体力が不足しています"
+    assert road.refusal_reason(["私がスター", "スキルカード使用数追加+1"]) is None
+
+
+def test_card_ban_statuses_sync_the_mirror():
+    from gk.exam.effects import load_cards
+
+    page = [el("スキルカード使用不可", 104, 46), el("2ターン", 105, 73)]
+    st = road.parse_statuses([page])
+    assert st["スキルカード使用不可"]["turns"] == 2  # a known status now, not 「unknown」
+    m = road.Mirror(["私がスター"], [10.0] * 10, 30, load_cards())
+    m.sync_status(st, 25, 5)
+    assert not m.s.tbuff  # the kind is not in the title: no ban guessed
+    m.s.tbuff["no_mental"] = 1
+    m.sync_status(st, 25, 5)
+    assert m.s.tbuff["no_mental"] == 2
+    m.sync_status({"メンタルスキルカード使用不可": {"turns": 1}}, 25, 5)
+    assert m.s.tbuff["no_mental"] == 1
