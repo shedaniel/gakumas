@@ -296,7 +296,9 @@ The **Replays** view (`web/src/views/Replays.tsx`, client `web/src/lib/replays.t
 | `tools/exam/compile_rules.py` | zukan.json → `rules/cards.json` + `items.json` (overrides applied), prints ok / partial / override counts; `--stages DIR` recompiles saved stage configs |
 | `sim.py` | `State`, `new_state`, `begin`, `add_stage`, `legal_actions`, `apply`, `end_turn`, `close_turn`, `step`, `playable`, `stamina_cost` |
 | `search.py` | `evaluate`, `choose`, `best`; solvers `race` (default), `plan` and `ucb`; `turn_plans`; rollout policies `playout` + `value` / `value_timed` (weights `WEIGHTS` per plan) and `rollout` + `heuristic`; helper processes (see Search) |
-| `master.py` | the game's master data as a check on what the road agent reads (never a source for it): `load_road`, `schedule`, `match_stage`, `reference`, `with_reference`, `rivals`, `idol_binding` (Master data below) |
+| `master.py` | the game's master data as a check on what the road agent reads (never a source for it): `pin`, `stale`, `load_road`, `schedule`, `match_stage`, `reference`, `with_reference`, `rivals`, `idol_binding` (Master data below) |
+| `master_pin.json` | the one gakumasu-diff pin: `repo`, `commit`, `date`, `note` (Master data, Pin and updates) |
+| `master_values.py` | the registry of values copied from master data into code, `check(road)` / `problems(road)` against an extract (Master data, Pin and updates) |
 | `memsets.py` | the memory-set ranker, offline: catalogue → memories (`memories`, `resolve_card`), `enumerate_sets`, `sub_pool`, `build_deck`, `StatModel` (stat → stage %), `set_stats`, `set_config`, `dominated`, `implausible_power`, `rank`, `rerank` (see Memory sets below) |
 | `tools/exam/memsets.py` | ranks an idol's memory sets for one stage from the catalogue and master data, prints the top sets and writes JSON (see Memory sets) |
 | `stagepct.py` | a road set's stage % from its stats and the stage's exam config, as the game computes it: `ExamConfig.pct`, `configs`, `captures`, `identify`, `derive`, `resolve` → `StageTable` (Memory sets, The stage %) |
@@ -422,7 +424,7 @@ Statuses for a mirror: put パラメータ上昇量減少 in `pct["score_down"]`
 
 ### Master data
 
-`tools/exam/masterdata.py` fetches the game's master data ([gakumasu-diff](https://github.com/vertesan/gakumasu-diff), pinned commit, docs/setup.md) and extracts `<data dir>/master/road.json` (the アイドルへの道 schedules, stage P items, rivals, ExamSetting constants and the road's exam configs), `cards.json` and `items.json` (each card / P item with its text rendered from the typed descriptions, one line per ・). Nothing in git holds the data. Facts about it: `tools/exam/mastercache.py` checks that the pin is what the client runs: the client keeps each master table as `<MD5(table)>_<hash>` in its LocalLow save directory, rewrites only the tables that changed, and the newest gakumasu-diff commit whose changed tables were all rewritten after the commit before it is the client's version. The rows stay unreadable (keys come from the MasterGet API only; docs/display.md).
+`tools/exam/masterdata.py` fetches the game's master data ([gakumasu-diff](https://github.com/vertesan/gakumasu-diff), pinned commit, below) and extracts `<data dir>/master/road.json` (the アイドルへの道 schedules, stage P items, rivals, ExamSetting constants and the road's exam configs), `cards.json` and `items.json` (each card / P item with its text rendered from the typed descriptions, one line per ・). Nothing in git holds the data. Facts about it: `tools/exam/mastercache.py` checks that the pin is what the client runs: the client keeps each master table as `<MD5(table)>_<hash>` in its LocalLow save directory, rewrites only the tables that changed, and the newest gakumasu-diff commit whose changed tables were all rewritten after the commit before it is the client's version. The rows stay unreadable (keys come from the MasterGet API only; docs/display.md).
 
 - Road schedules are keyed by plan family and variant, not idol: `exam_lesson_buff` (集中), `exam_parameter_buff` (好調), `exam_review` (好印象), `exam_card_play_aggressive` (やる気), `exam_concentration` (強気) and `exam_full_power` (全力), variants `0001` / `0002` (10 of the 12 exist on 1d29cc81). Rows are `p_exam_gimmick-tower_001-<family>-<variant>-stage_<N>` in ProduceExamGimmickEffectGroup: start turn, priority (at most one event a turn, the lowest priority), field condition and the text. 氷渡香名江 (センス/集中) is `exam_lesson_buff-0002` on every stage we saved.
 - The dump does not say which schedule an idol's stage uses (TowerLayer / TowerLayerExam are empty), so `match_stage` compares the events read with every schedule of that stage number: each read event against the master event on its turn or a neighbour (difflib ratio after `normalise`, to the 4th power, since the families differ by one word: 集中 / 好印象 / やる気), and each master event after `from_turn` by whether a read matched it. The best needs ≥ 0.6 and a lead of 0.1; on the 15 saved stages it scores 0.77–1.0 with a lead of 0.15 or more. With no events read, the idol's binding (the schedule most of its other saved stages matched) is taken. A config without a stage number (a replay picked on the map, saved as `<idol>-x.json`) is compared with every stage of every schedule.
@@ -437,6 +439,41 @@ Statuses for a mirror: put パラメータ上昇量減少 in `pct["score_down"]`
 The schedule popup never shows turn 1's event or the current turn's (the screen has 「現在Nターン目」 and then only 「Nターン後」 rows; the battle's left column shows only the next event), so none of the 16 saved stages has a turn-1 event in `events`. Master data has one for stages 4, 5, 6, 7, 9, 10, 16, 17, 18 and 19 (stage 16 気まぐれ, 17 眠気, 18 スランプ after each active card, 19 手札減少 on each removal, 10 固定体力消費3 under 好調), and a turn 2 for stage 6; the read also had stage 18's 「ターン開始後、スキルカードを引く」 at T2 for T3, and stage 10's T11 / T12 and stage 11's T11 as copies of the next row. A turn-1 event shows on a battle screen only through its effect in the status list (stage 16's 気まぐれ at T1, stage 18's スランプ from T2), which the mirror syncs anyway. The screen path for it is the stage setup's 応援/トラブル icons (アイドルへの道 battles, Setup events).
 
 History: a first version (2026-12-08, `apply_master`) put master events, `rivals` and `target` into the live config. That broke the rule above; `tools/exam/master_stages.py --write` moves such files back (the read from `events_ocr` into `events`, the rest under `reference`).
+
+#### Pin and updates
+
+**The pin** is `server/gk/exam/master_pin.json` (`repo`, `commit`, `date`, `note`), and nothing else sets a gakumasu-diff SHA: `masterdata.py` (`COMMIT`, `REPO`) and `mastercache.py` read it, `gk.exam.master.pin()` reads it at runtime, and `gk.exam.master.stale(road)` tells when the extract on disk is another commit's (road.json keeps its `commit`). `server/tests/exam/test_master_pin.py` fails if the pinned SHA appears in any `.py` / `.ts` / `.sh` under `server/gk`, `server/tests`, `tools` or `web/src`. Docs and research notes name commits only as the record of what was observed on them.
+
+**Consumers.** Everything reads the extract under `<data dir>/master/` at run time, so a new extract flows through by itself, except the rows marked manual.
+
+| Consumer | Reads | On an update |
+|---|---|---|
+| `tools/exam/masterdata.py` | the pin → 14 tables at that commit → `road.json`, `cards.json`, `items.json`, `customs.json` | it is the update |
+| `tools/exam/mastercache.py` | the pin, GitHub's commit list, the client's cache file times | auto |
+| `gk.exam.master` (road agent `master_check`, rival range → battle `target`; gk-actions) | `road.json` (schedules, stage P items, rivals, towers), cached by mtime | auto; restart gk-actions |
+| `gk.exam.customs` (road agent battle text → customisation; gk-actions, gateway card lines, `gk.agent.memories`) | `customs.json`, cached by mtime | auto; restart gk-actions and gk-gateway |
+| `gk.exam.stagepct` + `gk.exam.memsets` (memory-set ranker's stage %) | `road.json` `exam_configs`, towers, plus `<data dir>/gbench/idolroad.json` captures | auto |
+| `gk.exam.gbench` (gateway `/api/exam/gbench`, `tools/exam/gbench.py`) | `cards.json`, `items.json`, `road.json` (schedules, items, rivals), cached by mtime | auto; saved runs and `results.json` predate it: rerun `convert`, `run`, `report` |
+| saved stages' `reference` blocks (`<data dir>/road/stages/*.json`, `source` = commit) | a snapshot of `road.json` taken by `master_check` / `master_stages.py --write` | manual: `master_stages.py --write` |
+| offline tools: `mastercheck.py`, `master_stages.py`, `stagepct_check.py`, `customs_check.py`, `customs_from_reads.py`, `road_estimate.py`, `set_vs_real.py`, `divergence.py`, `bench.py` targets, `replay.py` / `fidelity.py --reference` | the extract files | auto (read per run) |
+| `gk.exam.sim` constants: HAND_MAX, DRAW_PER_TURN, REST_HEAL, GOOD_MULT, PERFECT_PER_TURN, STANCE_SCORE, STANCE_COST, PRESERVE_RELEASE, LEISURE_RELEASE, HALF_COST_MULT, DOUBLE_COST_MULT, BAD_MULT, ANXIETY_MULT, META_SCORE, META_GAIN, the メタモルフォーゼ half split, WHIM_COSTS | copies of ExamSetting fields | manual: registry `gk.exam.master_values`, checked by `master_values_check.py` |
+| `gk.exam.memsets.PLAN_FAMILY` | copies of the schedule family ids | manual: same registry |
+| `server/gk/exam/rules/overrides.json` entries whose `_why` cites master data | copies of card text order and 体力 cost | manual: `mastercheck.py --overrides` |
+| id patterns: `masterdata.py` `GIMMICK` / `NPC` / `PITEM` / `BATTLE`, the `tower_001` prefixes in `stagepct.py`, `gbench.py`, `divergence.py` | the master id formats | manual: a format change shows in the update's diff as stages, rivals or exam configs removed |
+| test fixtures (`server/tests/exam`) | made-up data with a made-up commit | never master data |
+
+The engine keeps its own copies rather than loading ExamSetting: it must run without `<data dir>/master` (tests, a fresh box), and a change to one of these is a rule change that wants a trace check, not a silent switch. `master_values.check(road)` reads each value from the live module and compares it with its field(s) in the units the code uses (‰ ÷ 1000, 1 − ‰, tuples); an entry may carry a `known` difference that holds only at the master value it was `accepted` at. On 1d29cc81 the one known difference is `ANXIETY_MULT` 0.67 against examBlockAddDownPermil 667 (the engine keeps the wiki's value until a road trace separates them).
+
+**Update** (`masterdata.py --update`, docs/setup.md, Exam master data):
+
+1. It asks GitHub for gakumasu-diff's newest commit (or takes `--commit`, e.g. the client's version from `mastercache.py`). Pin, extract and target all equal: nothing to do.
+2. It extracts that commit into `<data dir>/master/.next/`, so the live services keep reading the old extract.
+3. It prints what changed against the current extract: towers, schedule stages, stage P items, rivals (idol/family/stage), exam configs, ExamSetting constants (old → new), cards (by id and upgrade), P items and card customisations, each as +added −removed ~changed with names.
+4. It runs the checks on the new extract through a temporary data dir (`<data dir>/.master-check-*`: symlinks to everything, with `master` swapped for `.next`): `master_values_check.py`, `mastercheck.py --overrides`, `stagepct_check.py`, `master_stages.py` (fails only on a saved stage the current extract matched and the new one does not) and, with `--customs-csv`, `customs_check.py`.
+5. All pass (or `--force`): it moves the four files into `<data dir>/master/` and writes the new commit and date into the pin. A failure, or `--dry-run`, installs nothing and keeps the pin.
+6. It prints the next steps: commit `master_pin.json`, `systemctl --user restart gk-actions gk-gateway`, `master_stages.py --write`, the full `mastercheck.py`, the gakumas-bench rerun, and each registry value whose master field moved (edit the code, then check it against a road trace).
+
+Another box that pulls the bumped pin runs plain `masterdata.py` to fetch it; `master_values_check.py` warns while the extract is not the pin's.
 
 ### Card customisations
 
