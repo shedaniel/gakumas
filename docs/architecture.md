@@ -501,8 +501,11 @@ battle text is cut along the P図鑑 lines (`split_read`: each line found in ord
 nowhere joins the line before it) and diffed; a number past max(3×, +20) of the stock one is OCR glue and dropped.
 
 **Where records go.** The road agent detects them on every 所持スキルカード read (play_battle, scout_battle) and saves
-them in the stage config; a battle whose set road-clear formed writes each into the memory catalogue on the one
-member that holds the card (`record_in_catalogue`; held by two members: not recorded, logged). road-memories-check
+them in the stage config. A read of a card that has a master entry counts only when a master pick renders it (a
+`read` record there is an OCR slip: logged as 「no master pick renders …, not used」 and dropped), as in
+customs_from_reads.py; without `customs.json` the battle uses the read's own edits. A battle whose set road-clear
+formed writes each master record (never a `read` one) into the memory catalogue on the one member that holds the
+card; a formation by ステージ総合力 (form_deck) clears `r.road_memset`, so nothing is written for it (`record_in_catalogue`; held by two members: not recorded, logged). road-memories-check
 records on the memory it checked. The set ranker (`memsets.set_config`) and divergence.py's memset configs take a
 set's records from the catalogue. The picker draws customised cards as stock cards, so the catalogue scrape cannot
 fill them. `tools/exam/customs_from_reads.py` recovers records from every recorded read (scout texts, memory checks,
@@ -521,8 +524,10 @@ stage files, trace snapshots, the action log) and `--write-catalogue` writes tho
 | 氷渡香名江 | シュプレヒコール+ | 集中消費1 | メタモルフォーゼ#1 |
 | 花海咲季 | 手拍子+ | 好印象の270%分 (体力 cost unresolved) | no catalogue |
 
-The web console still reads lines: `GET /api/exam/stages/{key}` and `GET /api/memories/<idol>` send each record as
-its lines (`customs.as_lines` / `card_lines`) and the record under `custom_effects`.
+The web console still reads lines: `GET /api/exam/stages/{key}`, `POST /api/road/traces/{name}/session` and
+`GET /api/memories/<idol>` send each record as its lines (`customs.as_lines` / `card_lines`) and the record under
+`custom_effects`. A config sent back with both (the Emulator's draft) compiles from the record while the card's
+lines still equal the record's (`compile_stage`), so 体力 cost and flag edits, which no line carries, survive.
 
 ### Memory sets
 
@@ -1025,7 +1030,7 @@ The view and the ranking are built by two module functions any battle can use (t
 | `GET /api/road/traces` | | one summary per trace, newest first, cached on the file's (mtime, size): `{name, idol, stage (int or null for -x-), started (unix s from the name), mtime, rows, first_turn, last_turn, total_turns (turn + turns_left − 1 of the last row), turns (distinct), last_hud (the last HUD score with misreads dropped: the score before the last play), last_mirror (the agent's mirror after the last play), config (has a snapshot), memset (the formed set's key, first row), complete (starts at turn 1 and reaches the last turn), resumes (rows after a resume mark, or for older traces ≥ 120 s after the one before, or the turn going back), misplays, choices, missed (plays whose `prev_landed` is false), partial_hands (rows with `hand_partial`), final (the final mark as `{result, score, rank, rivals, mirror, t}`, or null)}` |
 | `GET /api/road/traces/{name}` | | `{name, summary, rows, marks}`: the play rows as stored, and the mark rows (Trace rows) with `at`. `name` with or without `.jsonl`; only a file listed in the traces directory (no path is built from it), else 404 |
 | `POST /api/road/traces/{name}/replay` | `{config?: stage file key}` | `{name, summary, config: {source, key, note, candidates: [{key, fit}], deck_missing}, steps, log, final: {engine, done, game}, marks}`. One step per row: `{i, turn, turns_left, type, mult, t, view (the engine before the play, hand synced, in the emulator's view shape without log or timeline), ranking ({ranked: [{action (inst or "skip"), name, mean, p10, p90, rollouts: 0}]}, the row's `ranked` on the view's hand; p10 / p90 null for older rows), played (inst, "skip" or null), card (the card that left the hand, "SKIP", or null), meant (the row's play), ok (the engine found it playable), gain, forced (popup answers), engine {before, after, stamina, genki, stamina_after, genki_after}, hud (the row's HUD, `score` cleaned, `score_raw` as read), hud_next (the next row's HUD), mirror {before, after} (the agent's mirror scores), statuses_read, status_cmp ([{name, engine, game}] at a turn start with a status read, else null), ranked (as stored), landed (the next record's `prev_landed`: true, false or null), hand_count, hand_partial (as stored, null for older rows), notes [{kind: resume / misplay / choice / landed / warn / read, text}]}`. `final` is `{engine, done, game}`, `game` the final mark (as in the summary) or null; `marks` the mark rows with `at`. `log` is emulator log rows with `step`, the first step whose view comes after them, ending with a `result` row when there is a final mark. 404 for an unknown trace or config key, 409 `{error, config}` when no config fits, 400 for a deck card the rule DB lacks. Takes 10–100 ms; the body is 100–300 KB |
-| `POST /api/road/traces/{name}/session` | `{step, config?}` | an emulator session (`Session`, seed 0) holding the replayed engine at `step` before its play, registered like `POST /api/exam/sessions`: its view plus `config` (the compiled config, for the Emulator's draft). 400 for a step out of range |
+| `POST /api/road/traces/{name}/session` | `{step, config?}` | an emulator session (`Session`, seed 0) holding the replayed engine at `step` before its play, registered like `POST /api/exam/sessions`: its view plus `config` (the compiled config, for the Emulator's draft; `custom` as lines and the records under `custom_effects`, as `GET /api/exam/stages/{key}`). 400 for a step out of range |
 
 **Trace rows** (`gk.agent.road.trace`, one JSON object a line). A play row: `{t, turn, turns_left, type, mult, hud: {hp, genki, score, rivals}, statuses (the status list when read this turn, else null), hand (names read), play (card or "SKIP"), ranked, sim_before, sim_after, misplay?, choices?, memset? (first row)}`. Added 2026-12-10, absent in older traces (readers treat absent as unknown):
 
