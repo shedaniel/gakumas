@@ -269,6 +269,7 @@ async def read_hud(r: Run, names: list[str]) -> dict:
         "genki": number(got["genki"]),
         "score": number(got["score"]) if our_column(f) else None,
         "hand": read_hand(got["hand"], names),
+        "select": any("SELECT" in norm(e["text"]).upper() for e in got["hand"]),  # a card left selected
         "skip": any("SKIP" in norm(e["text"]).upper() for e in got["skip"]),
         "rivals": [number(got[f"rival{i}"]) for i in range(len(rivals))],  # their scores now, 1st place first
         "frame": f,
@@ -980,6 +981,13 @@ async def wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty:
             await asyncio.sleep(0.4)
             await r.poke(*SKIP_AT)
             await asyncio.sleep(1.5)
+            continue
+        if hud["skip"] and hud["hand"] and hud.get("select"):
+            # a card left selected: SELECT replaces its label and runs into the next one's, so the read puts
+            # that neighbour on the selected card (stage 9: 振る舞いの基本 read at 覚醒's x, never landed)
+            await r.poke(270, 250)  # the stage, away from the cards: deselects
+            await asyncio.sleep(0.8)
+            last, loose = None, []
             continue
         if hud["skip"] and hud["hand"]:
             # positions too: right after a draw the cards still slide into place, and a tap at a read taken
