@@ -19,8 +19,8 @@ from typing import TYPE_CHECKING
 import cv2
 import numpy as np
 
+from gk.agent import doom, road
 from gk.agent import memories as M
-from gk.agent import road
 
 if TYPE_CHECKING:
     from gk.agent.actions import Run
@@ -177,7 +177,12 @@ async def choose(r: Run, idol: str, stage: int) -> dict:
     cat = json.loads((r.service.cfg.data / "road" / "memories" / f"{idol}.json").read_text())
     done = path.with_name(path.stem + "-chosen.json")
     if done.is_file():
-        return json.loads(done.read_text())
+        chosen = json.loads(done.read_text())
+        if all(doom.set_finals(x) for x in chosen["order"]):
+            return chosen
+        # chosen before the ranker kept its samples: race the sets again from the cached reads (no taps), so the
+        # doomed-stage check (road_clear) has them
+        await r.step("the chosen sets have no final-score samples (an older ranking): re-ranking from the cached reads")
     base = (result.get("baseline") or {}).get("key")
     keys = list(result["finalists"]) + ([base] if base and base not in result["finalists"] else [])
     mpath = path.with_name(path.stem + "-reads.json")

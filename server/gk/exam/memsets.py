@@ -677,7 +677,7 @@ def _summ(xs: list[float], target, max_score) -> dict:
     u = [utility(x, target, max_score) for x in xs]
     return {"n": len(xs), "mean": statistics.mean(xs), "p10": q(0.1), "p50": q(0.5), "p90": q(0.9),
             "p_target": (sum(x >= target for x in xs) / len(xs)) if target else None,
-            "utility": statistics.mean(u)}
+            "utility": statistics.mean(u), "finals": [round(x) for x in srt]}
 
 
 def _paired(a: list[float], b: list[float], target, max_score) -> tuple[float, float]:
