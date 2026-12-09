@@ -33,6 +33,29 @@ RANK_TIMEOUT = 5400  # s, one ranking or re-ranking run: up to about 22 min at 1
 NOISE = 0.05  # a set within this share of the top's mean is "within noise" of it (greedy, 200 seeds: SE 2–3%)
 
 
+class MainOnly(Exception):
+    """The picker showed the main-only notice under `main`: its plan gets no Subs on this stage."""
+
+    def __init__(self, main: str):
+        super().__init__(f"{main} as Main forms the Main only")
+        self.main = main
+
+
+def mark_main_only(cat: dict, main: str) -> bool:
+    """Record in the catalogue that `main`'s plan forms the Main only (no Sub slot), so the ranker enumerates
+    only Main-only sets for it (`answers.sub_groups[plan] = []`). Returns whether anything changed."""
+    plan = next((m.get("plan") for m in cat.get("memories", []) if m.get("key") == main), None)
+    if not plan:
+        return False
+    groups = cat.setdefault("answers", {}).setdefault("sub_groups", {})
+    seen = cat.setdefault("main_only", [])
+    changed = groups.get(plan) != [] or main not in seen
+    groups[plan] = []
+    if main not in seen:
+        seen.append(main)
+    return changed
+
+
 def keyed(headers: list[dict], tiles: list[dict], names: list[str], key: str) -> bool:
     """Whether the tiles mapped so far include `key`. A tile's key (group + index) depends only on the headers
     above it and the tiles before it in its group, which a walk from the top has all mapped by the screen that
@@ -132,6 +155,11 @@ async def form_set(r: Run, idol: str, cat: dict, key: str, commit_last: bool = T
     await M.open_picker(r)
     read: dict = {}
     for i, k in enumerate(order):
+        if i:
+            v = await r.scene(lambda v: road.on_picker(v) or road.main_only(v), "the Sub slot")
+            if road.main_only(v):
+                await road.close_main_only(r, v)
+                raise MainOnly(order[0])
         await M.open_all(r)
         h, t, crops = await M.map_list(r, idol, thumbs=True, until=lambda hs, ts, k=k: keyed(hs, ts, names, k))
         t = M.assign_keys(h, t, names)
@@ -153,6 +181,9 @@ async def form_set(r: Run, idol: str, cat: dict, key: str, commit_last: bool = T
         await M.commit(r, t, k, "メイン決定" if i == 0 else "決定", on_read if last else None)
     for _ in range(10):  # the picker closes once the last Sub slot is filled; with free slots left, back out
         v = await r.scene()
+        if road.main_only(v):  # a lone Main: OK closes the picker
+            await road.close_main_only(r, v)
+            continue
         if road.on_setup(v) and not road.on_picker(v):
             break
         await asyncio.sleep(0.6)
@@ -238,15 +269,29 @@ async def form_ranked(r: Run, idol: str, stage: int, state: dict) -> dict:
     {key, mean, p_target, measured, source}; also kept as r.road_memset for the battle trace."""
     from gk.agent.actions import Failed
 
-    if "chosen" not in state:
-        state["chosen"] = await choose(r, idol, stage)
-        state["idx"], state["misses"] = 0, 0
-    rows = state["chosen"]["order"]
-    if not rows:
-        raise Failed("the ranker returned no set")
-    row = rows[min(state.get("idx", 0), len(rows) - 1)]
-    cat = json.loads((r.service.cfg.data / "road" / "memories" / f"{idol}.json").read_text())
-    read = await form_set(r, idol, cat, row["key"])
+    cat_p = r.service.cfg.data / "road" / "memories" / f"{idol}.json"
+    for _ in range(4):  # each main-only notice restricts the catalogue and ranks again
+        try:
+            if "chosen" not in state:
+                state["chosen"] = await choose(r, idol, stage)
+                state["idx"], state["misses"] = 0, 0
+            rows = state["chosen"]["order"]
+            if not rows:
+                raise Failed("the ranker returned no set")
+            row = rows[min(state.get("idx", 0), len(rows) - 1)]
+            cat = json.loads(cat_p.read_text())
+            read = await form_set(r, idol, cat, row["key"])
+            break
+        except MainOnly as e:
+            cat = json.loads(cat_p.read_text())
+            if not mark_main_only(cat, e.main):
+                raise Failed(f"{e}, though the catalogue already says so") from None
+            cat_p.write_text(json.dumps(cat, ensure_ascii=False, indent=1))
+            await r.step(f"{e} on stage {stage}: ranking again with Main-only sets for its plan", "warn")
+            state.pop("chosen", None)
+            await M.back_to_setup(r)
+    else:
+        raise Failed("the main-only notice kept coming back")
     v = await r.scene(road.on_setup, "the setup with the set", timeout=20)
     await asyncio.sleep(1.0)
     v = await r.scene(road.on_setup, "the setup with the set", timeout=20)

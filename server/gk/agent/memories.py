@@ -367,6 +367,8 @@ async def open_setup(r: Run, idol: str) -> tuple[View, int | None]:
 
     v = await r.scene()
     for _ in range(2):  # the picker over a setup (Sub slot, then Main): « backs out without committing more
+        if road.main_only(v):
+            v = await road.close_main_only(r, v)
         if not road.on_picker(v):
             break
         await r.poke(*road.BACK_AT)
@@ -631,9 +633,10 @@ async def commit(r: Run, tiles: list[dict], key: str, slot_word: str,
     await asyncio.sleep(1.2)
 
 
-async def form_top(r: Run, idol: str, names: list[str]) -> int:
+async def form_top(r: Run, idol: str, names: list[str]) -> int | None:
     """Form the setup as form_deck does: the list's first memory as Main (the strongest group's strongest), then
-    the next ones of the Sub list into Sub 1, 2, … until the picker closes. Returns the Sub slots filled."""
+    the next ones of the Sub list into Sub 1, 2, … until the picker closes. Returns the Sub slots filled, or None
+    when the Main's plan has no other memory (the main-only notice: OK closes the picker with the Main alone)."""
     from gk.agent.actions import Failed
 
     await open_picker(r)
@@ -644,6 +647,10 @@ async def form_top(r: Run, idol: str, names: list[str]) -> int:
     done = [t[0]["key"]]
     for _ in range(6):
         v = await r.scene()
+        if road.main_only(v):
+            await road.close_main_only(r, v)
+            await r.step(f"formed: {done[0]} (Main only)")
+            return None
         if road.on_setup(v) and not road.on_picker(v):
             await r.step(f"formed: {', '.join(done)}")
             return len(done) - 1
@@ -660,6 +667,8 @@ async def form_top(r: Run, idol: str, names: list[str]) -> int:
 async def back_to_setup(r: Run) -> View:
     for _ in range(6):  # « steps back a slot at a time (Sub 3 → … → Main → the setup), keeping what was committed
         v = await r.scene()
+        if road.main_only(v):  # the Main is set and no Sub can be: OK is the way out
+            v = await road.close_main_only(r, v)
         if road.on_setup(v) and not road.on_picker(v):
             return v
         await r.poke(*road.BACK_AT)
@@ -776,7 +785,12 @@ async def scrape(r: Run, idol: str, subs: bool = True) -> str:
                 await open_picker(r)
                 await open_all(r)
                 await commit(r, tiles, ref["key"], "メイン決定")
-                await r.scene(road.on_picker, "the Sub 1 slot")
+                v = await r.scene(lambda v: road.on_picker(v) or road.main_only(v), "the Sub 1 slot")
+                if road.main_only(v):  # no Sub for this plan's Mains on this stage
+                    await road.close_main_only(r, v)
+                    answers.setdefault("sub_groups", {})[plan] = []
+                    await r.step(f"{plan}: {ref['key']} as Main forms the Main only; no Subs for the plan", "warn")
+                    break
                 await open_all(r)
                 h2, t2, _ = await map_list(r, idol, thumbs=False)
                 t2 = assign_keys(h2, t2, names)
@@ -808,9 +822,16 @@ async def scrape(r: Run, idol: str, subs: bool = True) -> str:
     await back_to_setup(r)
     await reset_setup(r)
     subs_filled = await form_top(r, idol, names)
+    main_only: list[str] = []
+    if subs_filled is None:  # the top memory's plan forms the Main only: the ranker gives that plan no Subs
+        top = mem.get(tiles[0]["key"]) if tiles else None
+        if top and top.get("plan"):
+            answers.setdefault("sub_groups", {})[top["plan"]] = []
+            main_only.append(top["key"])
 
     out = {"idol": idol, "scraped": time.time(), "stage": stage, "sort": "ステージ総合力, descending",
-           "subs_by_stage": {str(stage): subs_filled}, "groups": groups,
+           "subs_by_stage": {str(stage): subs_filled} if subs_filled is not None else {},
+           "main_only": main_only, "groups": groups,
            "memories": [mem[t["key"]] for t in tiles], "answers": answers,
            "read_seconds": {"total": round(time.time() - t0), "as_main_pass": round(t_main),
                             "per_memory": round(t_main / max(1, len(times)), 2),
@@ -826,9 +847,15 @@ async def start_battle(r: Run) -> None:
     v = await r.scene(road.on_setup, "the setup")
     await r.tap(v.find("挑戦する", ("button",)), "start the stage")
     for _ in range(4):
-        v = await r.scene(lambda v: road.in_battle(v) or bool(v.find("SKIP")) or bool(v.dialog), "the battle", timeout=40)
+        v = await r.scene(lambda v: road.in_battle(v) or bool(v.find("SKIP")) or bool(v.dialog) or road.events_popup(v),
+                          "the battle", timeout=40)
         if road.in_battle(v):
             return
+        if road.events_popup(v):  # a setup icon's popup over 挑戦する: close it and start again
+            await road.close_events_popup(r, v)
+            v = await r.scene(road.on_setup, "the setup", timeout=15)
+            await r.tap(v.find("挑戦する", ("button",)), "start the stage")
+            continue
         if v.find("SKIP"):
             await r.tap(v.find("SKIP"), "skip the story")
             v = await r.scene(timeout=15)

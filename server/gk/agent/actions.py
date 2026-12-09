@@ -308,7 +308,7 @@ class Run:
             return True
         if not d:
             # Overlays without a recognised dialog frame (a card's art, a detail sheet) still close with 閉じる.
-            close = v.find("閉じる", ("button",))
+            close = road.close_button(v)  # never the picker's すべて閉じる, which only collapses its groups
             if close:
                 await self.tap(close, "close the overlay")
             return bool(close)
@@ -343,6 +343,9 @@ class Run:
             if any("LOADING" in norm(e.text).upper() for e in v.elements):
                 # a loading screen between screens (its comic panel reads as a dialog): wait for the next one
                 self.tapped_at = v.ts
+                continue
+            if road.main_only(v):  # the memory picker's main-only notice: only OK closes it (2026-12-10)
+                await road.close_main_only(self, v)
                 continue
             if await self.close_dialog(v):
                 continue

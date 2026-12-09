@@ -35,7 +35,7 @@ import numpy as np
 
 from gk.agent import doom
 from gk.agent.ahead import Ahead, search_key
-from gk.agent.scene import El, View, norm
+from gk.agent.scene import El, View, like, norm
 from gk.agent.timing import clock, nap
 from gk.exam import search, sim, traces
 from gk.exam.effects import load_cards, normalise
@@ -2249,7 +2249,9 @@ def shows_idol(v: View, idol: str) -> bool:
 
 
 def on_setup(v: View) -> bool:
-    return bool(v.find("挑戦する", ("button",)) and v.find("審査基準") and (v.find("リセット") or v.find("おまかせ")))
+    """The stage setup, with nothing over it (the main-only notice and 応援/トラブル詳細 leave parts of it readable)."""
+    return bool(v.find("挑戦する", ("button",)) and v.find("審査基準") and (v.find("リセット") or v.find("おまかせ"))
+                and not main_only(v) and not events_popup(v))
 
 
 def on_picker(v: View) -> bool:
@@ -2261,12 +2263,89 @@ def in_battle(v: View) -> bool:
     return bool(v.find("SKIP") and ("残りター" in text or re.search(r"\d(st|nd|rd|th)", text)))
 
 
+MAIN_ONLY_OK = (270, 813)  # the OK under the main-only notice (0.5, 0.847)
+EVENTS_CLOSE = (270, 845)  # 応援/トラブル詳細's 閉じる (bottom centre, y 0.88)
+
+
+def main_only(v: View) -> bool:
+    """The picker's main-only notice: 「このステージに編成可能な「…」のメモリーが複数枚ないため、メイン設定のみの編成に
+    なります」 above OK, shown once a Main whose plan has no other memory is set (no Sub slot to fill)."""
+    text = "".join(norm(e.text) for e in v.elements)
+    return "メイン設定のみ" in text or "複数枚ないため" in text
+
+
+def events_popup(v: View) -> bool:
+    """応援/トラブル詳細: the stage's events by turn, opened by a setup 応援/トラブル icon; closes with 閉じる."""
+    return any("トラブル詳細" in norm(e.text) for e in v.elements)
+
+
+def close_button(v: View) -> El | None:
+    """A 閉じる button, never the picker's 「すべて閉じる」 (which collapses its groups and closes nothing)."""
+    found = [e for e in v.elements if e.kind == "button" and like(e.text, "閉じる") and "べて" not in norm(e.text)]
+    return next((e for e in found if norm(e.text) == "閉じる"), found[0] if found else None)
+
+
+async def close_main_only(r: Run, v: View) -> View:
+    """OK under the main-only notice: the picker closes onto the setup with the Main alone."""
+    from gk.agent.actions import Failed
+
+    for _ in range(3):
+        if b := v.find("OK", ("button",)):
+            await r.tap(b, "OK: this stage forms the Main only")
+        else:
+            await r.step("tap OK (by position) · this stage forms the Main only", "tap")
+            await r.poke(*MAIN_ONLY_OK)
+        await nap(r, 1.0)
+        v = await r.scene(timeout=10)
+        if not main_only(v):
+            return v
+    raise Failed("the main-only notice did not close with OK")
+
+
+async def close_events_popup(r: Run, v: View) -> View:
+    """閉じる on 応援/トラブル詳細 (by position when unread)."""
+    from gk.agent.actions import Failed
+
+    for _ in range(3):
+        if b := close_button(v):
+            await r.tap(b, "close 応援/トラブル詳細")
+        else:
+            await r.step("tap 閉じる (by position) · close 応援/トラブル詳細", "tap")
+            await r.poke(*EVENTS_CLOSE)
+        await nap(r, 1.0)
+        v = await r.scene(timeout=10)
+        if not events_popup(v):
+            return v
+    raise Failed("応援/トラブル詳細 did not close")
+
+
+async def start_stage(r: Run, stage: int | None) -> View:
+    """挑戦する on the setup, then the battle (or a story's SKIP). 応援/トラブル詳細 left open over the setup (a setup
+    icon's popup that opened late) eats the tap: it is closed and 挑戦する tapped again. Every wait has a timeout."""
+    from gk.agent.actions import Failed
+
+    v = await r.scene(lambda v: on_setup(v) or events_popup(v), "the setup", timeout=15)
+    for attempt in range(3):
+        if events_popup(v):
+            v = await close_events_popup(r, v)
+            v = await r.scene(on_setup, "the setup", timeout=15)
+        await r.tap(v.find("挑戦する", ("button",)) or El("button", (0.33, 0.82, 0.34, 0.06), "挑戦する"),
+                    f"start stage {stage}")
+        v = await r.scene(lambda v: in_battle(v) or bool(v.find("SKIP")) or events_popup(v), "the battle", timeout=40)
+        if not events_popup(v):
+            return v
+        await r.step(f"応援/トラブル詳細 over the setup on 挑戦する ({attempt + 1}); closing it", "warn")
+    raise Failed("応援/トラブル詳細 kept the battle from starting")
+
+
 def setup_event_icons(frame: np.ndarray) -> list[tuple[int, int]]:
     """The 応援/トラブル icons on the stage setup's header (blue/red diamonds right of the turn count; two at
-    (306, 57) and (362, 57) on stages 1, 10 and 11), left to right."""
+    (306, 57) and (362, 57) on stages 1, 10, 11 and 16), left to right. The mask is closed first: a 「+1」 icon's
+    white cross splits it into pieces too small to count."""
     x0, y0 = 270, 28
     hsv = cv2.cvtColor(frame[y0:95, x0:415], cv2.COLOR_BGR2HSV)
     m = ((hsv[:, :, 1] > 110) & (hsv[:, :, 2] > 120)).astype(np.uint8)
+    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((11, 11), np.uint8))
     n, _, st, _ = cv2.connectedComponentsWithStats(m)
     return sorted((int(x0 + s[0] + s[2] / 2), int(y0 + s[1] + s[3] / 2)) for s in st[1:n] if s[2] >= 18 and s[3] >= 18)
 
@@ -2302,28 +2381,47 @@ async def read_setup_events(r: Run, stage: int | None) -> dict[int, str]:
     pages, before = [], await r.frame()
     for i, (x, y) in enumerate(icons[:8]):
         await r.poke(x, y)
-        await nap(r, 1.0)
-        f = await r.frame()
+        # The popup can take over a second to show (stage 16, 2026-12-10: a 1 s look saw nothing, it opened
+        # after, and covered 挑戦する): watch for up to 4 s, then let it finish sliding in.
+        end, changed = time.time() + 4.0, False
+        while time.time() < end:
+            await nap(r, 0.4)
+            f = await r.frame()
+            if float(np.abs(f.astype(np.int16) - before.astype(np.int16)).mean()) >= 2:
+                changed = True
+                break
+        if changed:
+            await nap(r, 0.6)
+            f = await r.frame()
         shot = r.service.cfg.data / "logs" / f"road-setup-{stage or 'x'}-{i}.png"
         cv2.imwrite(str(shot), f)
-        if float(np.abs(f.astype(np.int16) - before.astype(np.int16)).mean()) < 2:
-            await r.step(f"setup events: icon {i} opened nothing ({shot.name})", "warn")
+        if not changed:
+            await r.step(f"setup events: icon {i} opened nothing in 4 s ({shot.name})", "warn")
+            v = await r.scene(timeout=10)
+            if events_popup(v):  # it opened as the wait ended
+                await close_events_popup(r, v)
             continue
         got = await read_popup_texts(r, 3, (270, 480), notches=5, to_end=True)
         pages += got
         await r.step(f"setup events: icon {i} ({shot.name}): " + " | ".join(norm(e["text"]) for e in got[0])[:400])
-        if at := find_round_x(await r.frame()):
+        v = await r.scene(timeout=5)
+        if events_popup(v):
+            v = await close_events_popup(r, v)
+        elif at := find_round_x(await r.frame()):
             await r.poke(*at)
-        else:
-            v = await r.scene(timeout=5)
-            if b := v.find("閉じる", ("button",)) or v.find("閉じる"):
-                await r.tap(b, "close the event info")
-            elif not await r.close_dialog(v):
-                await r.poke(30, 560)  # outside a popup: the dark band above Main on the setup
+        elif b := close_button(v) or v.find("閉じる"):
+            await r.tap(b, "close the event info")
+        elif not await r.close_dialog(v):
+            await r.poke(30, 560)  # outside a popup: the dark band above Main on the setup
         await nap(r, 0.8)
         v = await r.scene(timeout=10)
+        if events_popup(v):
+            v = await close_events_popup(r, v)
         if not on_setup(v):
             raise Failed("not back on the setup after an event icon")
+    await nap(r, 1.0)  # a late popup from the last icon must not stay over 挑戦する
+    if events_popup(v := await r.scene(timeout=10)):
+        await close_events_popup(r, v)
     got = parse_setup_events(pages)
     await r.step(f"setup events read: {json.dumps(got, ensure_ascii=False)}")
     return got
@@ -2480,6 +2578,9 @@ async def form_deck(r: Run, offset: int = 0) -> None:
     await r.poke(270, 655)  # 編成, in the middle of the empty slots
     v = await r.scene(on_picker, "the memory picker", timeout=15)
     for _ in range(8):
+        if main_only(v):
+            await close_main_only(r, v)
+            return
         b = v.find("メイン決定", ("button",)) or v.find("サブ決定", ("button",))
         if not b:
             return
@@ -2496,8 +2597,10 @@ async def form_deck(r: Run, offset: int = 0) -> None:
         for _ in range(10):  # wait for the next slot's label (or the setup) before picking again
             await nap(r, 0.6)
             v = await r.scene(timeout=15)
-            if on_setup(v) and not on_picker(v):  # the setup shows behind the picker too
+            if on_setup(v) and not on_picker(v) and not main_only(v):  # the setup shows behind the picker too
                 return
+            if main_only(v):
+                break
             nb = v.find("メイン決定", ("button",)) or v.find("サブ決定", ("button",))
             if nb and (picker_slot(norm(nb.text)) != slot or formed_tiles(v) > slot):
                 break
@@ -2756,8 +2859,7 @@ async def road_clear(r: Run) -> str:
                 await r.step(f"stage {stage}: {state['doom']}; not playing it", "warn")
                 return "; ".join([*done, f"stage {stage}: {state['doom']}"])
             await r.step(f"stage {stage}: try {n + 1}")
-            await r.tap(v.find("挑戦する", ("button",)), f"start stage {stage}")
-            v = await r.scene(lambda v: in_battle(v) or bool(v.find("SKIP")), "the battle", timeout=40)
+            v = await start_stage(r, stage)
         if not in_battle(v) and v.find("SKIP"):  # a story first
             await r.tap(v.find("SKIP"), "skip the story")
             v = await r.scene(timeout=15)
