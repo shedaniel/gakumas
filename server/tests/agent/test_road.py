@@ -12,6 +12,14 @@ def test_split_names_runs_two_labels_together():
     assert road.split_names("鮮やかに咲く花幸せのおまじない+", DECK) == ["鮮やかに咲く花+", "幸せのおまじない+"]
 
 
+def test_read_hand_splits_cut_off_labels_of_a_crowded_hand():
+    deck = ["シュプレヒコール+", "立ち位置チェック+", "リアクションの基本", "スリリング+", "花萌ゆ季節+", "存在感+", "眠気"]
+    hand = road.read_hand([{"text": "シプレヒリクションスリリン花萌季立ち位置チェック", "box": (13, 818, 520, 30)}], deck)
+    assert [n for n, _ in hand] == ["シュプレヒコール+", "リアクションの基本", "スリリング+", "花萌ゆ季節+", "立ち位置チェック+"]
+    for (_, x), want in zip(hand, (60, 155, 245, 340, 455)):  # the cards' centres on screen
+        assert abs(x - want) < 30
+
+
 def test_read_hand_splits_a_merged_box_by_length():
     hand = road.read_hand([el("本番前夜", 45, 824, 68), el("鮮やかに咲く花幸せのおまじない+", 280, 824, 240)], DECK)
     assert [n for n, _ in hand] == ["本番前夜", "鮮やかに咲く花+", "幸せのおまじない+"]

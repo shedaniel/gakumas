@@ -129,8 +129,15 @@ def best_name(text: str, names: list[str], least: float = 0.6) -> tuple[str | No
 
 
 def split_names(text: str, names: list[str]) -> list[str]:
-    """One OCR box can hold two neighbouring labels run together: split it into known names, greedily
-    taking the best-matching name at the front."""
+    """One OCR box can hold neighbouring labels run together: split it into known names, greedily taking the
+    best-matching name at the front."""
+    return [n for n, _ in split_labels(text, names)]
+
+
+def split_labels(text: str, names: list[str]) -> list[tuple[str, int]]:
+    """split_names with each label's length in the box. A crowded hand cuts each label off at the next card
+    (「シプレヒリクションスリリン花萌季…」), so a name's prefix (4+ characters, or 3 for a short name) counts
+    too; the lengths then give the labels' widths."""
     t = name_key(text)
     out = []
     while len(t) >= 2:
@@ -141,9 +148,16 @@ def split_names(text: str, names: list[str]) -> list[str]:
                 s = SequenceMatcher(None, t[:cut], k).ratio()
                 if s > score or (s == score and cut > used):
                     best, score, used = n, s, cut
+            for size in range(min(4, len(k) - 1), len(k)):  # a cut-off label: the name's first `size` characters
+                if size < 3:
+                    continue
+                for cut in range(max(2, size - 2), min(len(t), size + 1) + 1):
+                    s = SequenceMatcher(None, t[:cut], k[:size]).ratio()
+                    if s >= 0.75 and (s > score or (s == score and cut > used)):
+                        best, score, used = n, s, cut
         if score < 0.6:
             break
-        out.append(best)
+        out.append((best, used))
         t = t[used:]
     return out
 
@@ -157,16 +171,16 @@ def read_hand(els: list[dict], names: list[str]) -> list[tuple[str, float]]:
     hand = []
     for e in els:
         x, _, w, _ = e["box"]
-        parts = split_names(e["text"], names)
+        parts = split_labels(e["text"], names)
         if not parts and CATALOGUE:
             n, _ = best_name(e["text"], CATALOGUE, 0.75)
-            parts = [n] if n else []
+            parts = [(n, len(n))] if n else []
         if not parts:
             continue
-        total = sum(len(p) for p in parts)
+        total = sum(k for _, k in parts)
         at = x
-        for p in parts:
-            pw = w * len(p) / total
+        for p, k in parts:
+            pw = w * k / total
             hand.append((p, at + pw / 2))
             at += pw
     return hand
