@@ -5,10 +5,10 @@ import { useGateway } from "@/lib/gateway";
 import { useStored } from "@/lib/storage";
 import { VIEWS } from "@/views";
 
-/** The current view, kept in the URL hash (`#/live`) so reloads and links land on it. */
+/** The current view, kept in the URL hash (`#/live`; a view may add its own path after it) so reloads and links land on it. */
 function useHashView(): [string, (id: string) => void] {
   const read = () => {
-    const id = location.hash.replace(/^#\/?/, "");
+    const id = location.hash.replace(/^#\/?/, "").split("/")[0];
     return VIEWS.some((v) => v.id === id) ? id : VIEWS[0].id;
   };
   const [view, setView] = useState(read);
