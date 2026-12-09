@@ -1,6 +1,7 @@
 """The memory-set ranker (gk.exam.memsets) on the hand fixture fixtures/memories-fixture.json."""
 import copy
 import json
+import math
 from collections import Counter
 from pathlib import Path
 
@@ -75,7 +76,7 @@ def test_deck_drops_restricted_and_duplicates_and_adds_basics(mems):
     # a 好調 Main brings the 好調 basics
     deck, _ = M.build_deck(mems, M.MemSet("がむしゃらに行こう！#0", ("Yellow Big Bang!#0",)))
     assert deck[-2:] == ["ステージングの基本", "振る舞いの基本"]
-    assert Counter(deck)["鳴り止まない拍手"] == 1 and "鳴り止まない拍手+" not in deck
+    assert Counter(deck)["鳴り止まない拍手+"] == 1 and "鳴り止まない拍手" not in deck
 
 
 def test_catalogue_basics_override(mems):
@@ -100,23 +101,24 @@ def test_stat_model_is_monotone_per_plan_and_flags_extrapolation(mems):
     f = M.Fit.of([(1000, 500), (2000, 900), (3000, 800), (4000, 1500)])
     ys = [f(x)[0] for x in range(1000, 4001, 250)]
     assert ys == sorted(ys)
-    assert f(2500) == (850.0, False)
-    assert f(4000) == (1500.0, False)
-    v, extra = f(5000)
-    assert extra and v > 1500
+    assert f(2500) == (850.0, 0.0)
+    assert f(4000) == (1500.0, 0.0)
+    v, beyond = f(5000)
+    assert beyond == 0.25 and v > 1500
     model = M.StatModel.fit(mems)
     a = mems["世界一可愛い私#0"].as_main
-    assert model.pct("好印象", "da", a["da"]) == (a["da_pct"], False)
+    assert model.pct("好印象", "da", a["da"]) == (a["da_pct"], 0.0)
     lo, hi = mems["世界一可愛い私#2"].as_main, mems["世界一可愛い私#1"].as_main
     mid = (lo["da"] + hi["da"]) / 2
-    assert model.pct("好印象", "da", mid) == ((lo["da_pct"] + hi["da_pct"]) / 2, False)
+    assert model.pct("好印象", "da", mid) == ((lo["da_pct"] + hi["da_pct"]) / 2, 0.0)
     g = mems["がむしゃらに行こう！#0"].as_main
     assert model.pct("好調", "da", g["da"])[0] == g["da_pct"] != model.pct("好印象", "da", g["da"])[0]
     st = M.set_stats(mems, M.MemSet("世界一可愛い私#0", ()), model)
     assert st["mults"] == {"vo": 5.61, "da": 29.62, "vi": 17.05} and not st["extrapolated"]
     st = M.set_stats(mems, M.MemSet("世界一可愛い私#0", ("世界一可愛い私#1", "世界一可愛い私#2")), model)
     assert st["da"] == a["da"] + 3850 // 5 + 3700 // 5 and st["stamina"] == 54 + 3 + 2
-    assert set(st["extrapolated"]) == {"vo", "da", "vi"}
+    assert set(st["extrapolated"]) == {"vo", "da", "vi"} and st["unresolved"]
+    assert st["source"] == {"vo": "fit", "da": "fit", "vi": "fit"} and st["beyond"]["da"] > 0.3
     assert st["mults"]["da"] > 29.62
 
 
@@ -127,7 +129,7 @@ def test_sub_preview_pct_is_a_sample(cat):
     mems = M.memories(cat)
     model = M.StatModel.fit(mems)
     x = 4001 + sub["as_sub"]["da"]
-    assert model.pct("好印象", "da", x) == (3300, False)
+    assert model.pct("好印象", "da", x) == (3300, 0.0)
 
 
 def test_dominance_needs_the_same_deck_and_order():
@@ -185,3 +187,149 @@ def test_local_search_and_probe(cat):
     st = r["stability"]
     assert st["mode"] == "local" and st["local_search_converged"] is not None
     assert st["probe"]["n"] <= 3 and 0 < st["fraction_played"] <= 1
+
+
+REAL = Path(__file__).parent / "fixtures" / "memories-real-subset.json"
+
+
+@pytest.fixture
+def real():
+    return json.loads(REAL.read_text())
+
+
+def test_name_folding_covers_ocr_kanji():
+    assert M._key("草笛八一モ二一") == M._key("草笛ハーモニー")
+    assert M._key("輝くキ三へ+") == M._key("輝くキミへ")
+
+
+def test_fit_never_extends_the_end_segment():
+    f = M.Fit.of([(1000, 100), (1500, 150), (2000, 200), (2100, 400)])
+    v, beyond = f(2527)
+    assert beyond == pytest.approx(2527 / 2100 - 1)
+    assert 400 < v < 600
+
+
+def test_fit_on_the_real_catalogue_tracks_the_battle_read_and_says_it_is_beyond(real):
+    mems = M.memories(real)
+    model = M.StatModel.fit(mems)
+    chk = real["_check"]
+    st = M.set_stats(mems, M.MemSet(chk["main"], tuple(chk["subs"])), model)
+    assert {k: st[k] for k in ("vo", "da", "vi")} == chk["stats"] and st["stamina"] == 54
+    for k in ("vo", "da", "vi"):
+        assert abs(st["mults"][k] * 100 / chk["pct"][k] - 1) < 0.2
+    assert st["beyond"]["vo"] > 0.4 and st["beyond"]["da"] > 0.4 and st["unresolved"]
+
+
+def test_a_main_with_its_ref_sub_takes_the_read(real):
+    mems = M.memories(real)
+    st = M.set_stats(mems, M.MemSet("世界一可愛い私#1", ("世界一可愛い私#0",)), M.StatModel.fit(mems))
+    assert st["source"] == {"vo": "read", "da": "read", "vi": "read"}
+    assert st["mults"] == {"vo": 4.13, "da": 19.52, "vi": 10.82} and not st["unresolved"]
+    other = M.set_stats(mems, M.MemSet("世界一可愛い私#1", ("世界一可愛い私#10",)), M.StatModel.fit(mems))
+    assert other["mults"]["vi"] == 9.29
+
+
+def test_measured_pct_overrides_the_fit(real):
+    mems = M.memories(real)
+    chk = real["_check"]
+    m = {"vo_pct": 588, "da_pct": 3765, "vi_pct": 1318, "stamina": 54}
+    st = M.set_stats(mems, M.MemSet(chk["main"], tuple(chk["subs"])), M.StatModel.fit(mems), measured=m)
+    assert st["mults"] == {"vo": 5.88, "da": 37.65, "vi": 13.18} and not st["unresolved"]
+    assert set(st["source"].values()) == {"measured"}
+
+
+def test_dedupe_matches_the_games_marks(real):
+    """A Sub's 重複不可 card is marked 重複 iff its ref Main already has it at the same or a higher upgrade, and
+    the deck keeps one copy, the most upgraded."""
+    from gk.exam.rulelang import card_db
+    db = card_db()
+    mems = M.memories(real)
+    checked = 0
+    for k, m in mems.items():
+        ref = (m.as_sub or {}).get("ref_main")
+        if ref not in mems:
+            continue
+        deck, _ = M.build_deck(mems, M.MemSet(ref, (k,)))
+        main_up = {M.base_name(n): bool(db[n].get("upgraded")) for n, _ in mems[ref].cards}
+        for n, _ in m.cards:
+            if "unique" not in db[n]["flags"]:
+                continue
+            b = M.base_name(n)
+            marked_rule = b in main_up and main_up[b] >= bool(db[n].get("upgraded"))
+            assert (n in m.dup_marks) == marked_rule, (k, n)
+            assert sum(M.base_name(x) == b for x in deck) == 1
+            assert (n in deck) == (not marked_rule or n in [c for c, _ in mems[ref].cards])
+            checked += 1
+    assert checked >= 10
+
+
+def test_dedupe_keeps_the_upgraded_copy_from_a_sub(real):
+    mems = M.memories(real)
+    chk = real["_check"]
+    deck, _ = M.build_deck(mems, M.MemSet(chk["main"], tuple(chk["subs"])))
+    assert "みんな大好き+" in deck and "みんな大好き" not in deck
+    assert Counter(deck)["オトメゴコロ+"] == 1
+    diff = (Counter(deck) - Counter(chk["deck"])) + (Counter(chk["deck"]) - Counter(deck))
+    assert set(diff) <= {"本番前夜", "オトメゴコロ+", "虹色ドリーマ一", "虹色ドリーマー+"}
+
+
+def test_sub_groups_and_implausible_power(real):
+    mems = M.memories(real)
+    groups = real["answers"]["sub_groups"]
+    pool = M.sub_pool(mems, "世界一可愛い私#0", False, groups)
+    assert pool and all(mems[k].plan == "好印象" for k in pool)
+    wider = {**groups, "好印象": groups["好印象"] + ["YellowBigBang!"]}
+    assert "YellowBigBang!#0" in M.sub_pool(mems, "世界一可愛い私#0", False, wider)
+    assert M.implausible_power(mems) == {"世界一可愛い私#1", "世界一可愛い私#15"}
+    top = M.power_top(mems, 3, sub_groups=groups)
+    assert top.main == "世界一可愛い私#0" and "世界一可愛い私#1" not in top.subs
+
+
+def test_missing_stamina_or_as_sub_is_flagged_not_summed(cat):
+    cat = copy.deepcopy(cat)
+    for m in cat["memories"]:
+        if m["key"] == "世界一可愛い私#3" or m["key"] == "世界一可愛い私#2":
+            m["as_main"]["stamina"] = None
+        if m["key"] == "学園生活#0":
+            m["as_sub"] = None
+    r = small(cat, race_seeds=0)
+    assert r["memories_not_main"] == ["世界一可愛い私#2"]
+    assert r["memories_not_sub"] == ["学園生活#0"]
+    assert all(x["main"] != "世界一可愛い私#2" and "学園生活#0" not in x["subs"] for x in r["sets"])
+    assert all(x["stamina"] >= 49 for x in r["sets"])
+
+
+def test_no_base_config_is_a_clear_error(cat):
+    with pytest.raises(ValueError, match="no set has a base stage config"):
+        M.rank(cat, {"集中": BASES["好印象"]}, subs=1, seeds=4, n0=4, race_seeds=0)
+    with pytest.raises(ValueError, match="no base stage config"):
+        M.rank(cat, {}, subs=1)
+
+
+def test_race_reorders_only_when_resolved(cat):
+    loose = small(cat, finalists=3, race_seeds=2, race_block=2, race_z=1e9)
+    st = loose["stability"]
+    assert st["top_from"] == "greedy" and not st["top_resolved"]
+    greedy = [x["greedy"]["utility"] for x in loose["sets"][:3]]
+    assert greedy == sorted(greedy, reverse=True)
+    assert loose["finalists"] == [x["key"] for x in loose["sets"][:3]]
+    eager = small(cat, finalists=3, race_seeds=2, race_block=2, race_z=-math.inf)
+    assert eager["stability"]["top_from"] == "race" and eager["stability"]["top_resolved"]
+    races = [x["race"]["utility"] for x in eager["sets"][:3]]
+    assert races == sorted(races, reverse=True)
+    assert "held_out_greedy_z" in st and loose["sets"][0]["greedy_held_out"]["n"] == 16
+
+
+def test_rerank_with_measured_reads(cat):
+    r = small(cat, finalists=3, race_seeds=0)
+    last = r["finalists"][-1]
+    reads = {last: {"vo_pct": 5000, "da_pct": 30000, "vi_pct": 20000}}
+    again = M.rerank(cat, BASES, r, reads, seeds=16, n0=8, race_seeds=0)
+    assert again["stability"]["mode"] == "given" and again["sets"][0]["key"] == last
+    assert again["sets"][0]["pct_source"] == {"vo": "measured", "da": "measured", "vi": "measured"}
+
+
+def test_sub_slots():
+    assert M.sub_slots({"subs_by_stage": {"26": 3}}, 26) == 3
+    assert M.sub_slots({"subs_by_stage": {"26": 3}}, 26, 0) == 0
+    assert M.sub_slots({}, 12) == 3

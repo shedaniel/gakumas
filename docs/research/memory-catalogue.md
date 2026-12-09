@@ -91,52 +91,53 @@ Record the answers here.
 ## The set ranker
 
 `server/gk/exam/memsets.py` and the CLI `tools/exam/memsets.py`. The full method and cost are in
-docs/architecture.md, Memory sets. The command is in docs/setup.md, row アイドルへの道 memory sets. A hand
-fixture in this format is `server/tests/exam/fixtures/memories-fixture.json`. It is not a real read: two of its
-memories come from the shots `mp-main` and `mp-gam-tile`, and the rest are made up.
+docs/architecture.md, Memory sets. The command is in docs/setup.md, row アイドルへの道 memory sets. The tests use
+two fixtures in this format, both in `server/tests/exam/fixtures/`:
+
+- `memories-fixture.json` is hand-made.
+- `memories-real-subset.json` holds 8 memories of the real ことね catalogue of 2026-12-09, plus `_check`: the
+  stage 26 battle read of 世界一可愛い私#0 + #1, #2, #4 (stats, %, 山札).
 
 How the ranker reads each field:
 
-- `cards[]`: `name` and `upgraded` resolve to the rule DB card. The `id` is the fallback, through the P図鑑 when
-  the zukan is on the box. OCR variants are folded (♪/』, 一/ー, 三/ミ). A `restricted` card stays out of the
-  deck. A `restricted: null` card goes in and gets a note. A `score` under 0.5 gets a note.
-- 重複: the ranker computes it from the rule DB's 重複不可 flag. The Main's copy wins. Among the Subs the
-  upgraded copy wins, because the Sub order is ours to pick.
+- `cards[]`: `name` and `upgraded` resolve to the rule DB card, and the `id` is the fallback (through the P図鑑 when
+  the zukan is on the box). OCR variants are folded (♪/』, 一/ー, 三/ミ, 八/ハ, 二/ニ).
+- 制限: a card listed in `restricted`, or in `as_sub.restricted`, stays out of the deck. A `restricted: null`
+  card goes in and gets a note. A match `score` under 0.5 gets a note.
+- 重複: the ranker computes it from the rule DB's 重複不可 flag and keeps one copy, the most upgraded.
+  `as_sub.duplicate` agrees: every mark in the real catalogue fits this rule (`test_dedupe_matches_the_games_marks`).
+  So the Sub order does not change the deck.
 - Basic cards: the 2 cards of the Main's plan are added (`BASICS`).
 - `items`: the Main's items only. The stage's 固定 items come from master data for the Main's plan family.
-  `as_main.fixed_items` is not used: the tower items are not in the P図鑑, so perception names them after the
-  nearest icon (mp-main reads はばたくブローチ twice).
-- `as_main` and `as_sub`: a set's stats are the Main's `as_main` plus each Sub's `as_sub`, 体力 included. The
-  stage % is a monotone fit, per plan and stat, of every (stat, %) sample. Sets past the samples are marked
-  `extrapolated`.
-- `power`: picks the baseline, the set the game's ステージ総合力 order would form. Each result row shows its deck
-  against that set.
-- `plan`: picks the Sub pool (the Main's plan only, unless `--cross-plan`) and the stage family.
+  `as_main.fixed_items` is not used.
+- `as_main` and `as_sub`: a set's stats and 体力 are the Main's `as_main` plus each Sub's `as_sub`. The sum
+  matches the battle read exactly.
+  - A null `as_main` stat or 体力 means the memory cannot be Main. A missing `as_sub` means it cannot be Sub.
+    Both are listed in the result.
+  - The stage % comes from the agent's read when given, else a catalogue read (the Main alone, or the Main + a
+    Sub whose `ref_main` is that Main), else a robust fit of every `as_main` and `as_sub` (stat, %) sample.
+  - Each set says how far its stats lie past the samples. Past 10% its % is `unresolved`.
+- `power`: picks the reference set, the one the game's ステージ総合力 order would form. A power whose ratio to
+  Vo + Da + Vi is far off the others' ratio is ignored as an OCR error: 716506, 52921, 17017 and 194 in the
+  real catalogue.
+- `answers.sub_groups`: the groups a Main's plan may take Subs from. Without it, the Main's plan only, unless
+  `--cross-plan`.
+- `subs_by_stage`: the Sub slots. `--subs` overrides, and 0 is a valid answer.
 
 ## Ranker needs
 
-The ranker runs without these, but each one is a guess or a gap until the scraper fills it:
-
-1. **The % of a set, not only of a lone Main.** Every set's stats lie above every `as_main` sample, because
-   the Subs add to them, so every set's % is extrapolated. Please add `vo_pct`, `da_pct` and `vi_pct` to `as_sub`,
-   as the preview shows them with `ref_main` + this Sub. The ranker already reads them as samples at
-   ref_main's stat + the delta. Better still, add a few whole-set previews, such as the committed set on the setup
-   page.
-2. **Customised card numbers.** A customised memory card looks like the stock card on the picker. The
-   ranker plays the stock numbers, and on 氷渡香名江 one customised card carried 50–90% of the score
-   (memory-sets.md §2). Please add `cards[].custom`, the effect lines as the setup page 2 card text or the battle
-   list shows them. The ranker compiles them when present. Two different customisations of one card name in a set
-   cannot both be kept; the ranker keeps the Main's and notes it.
-3. **Sub slots per stage.** Please add `subs_by_stage`, `{"24": 3, …}`, for the stages seen. Without it the CLI
-   takes `--subs`, default 3.
-4. **The stage of the %.** The % is read on the scraped `stage`. Ranking another stage with it is flagged. Does
-   the % change by stage? If it does, the catalogue needs `as_main` per stage, or the ranker should rank only the
-   scraped stage.
-5. **Basic cards.** The table is read from the scouts and keyed by the Main's plan. The scouts cannot tell
-   whether it is keyed by the plan or by the idol, since each idol played one plan. Nothing covers 強気 or 全力.
-   An optional top-level `basics: {plan: [name, name]}` overrides the table.
-6. **Cross-plan Subs and 重複.** See the open questions above. Until they are answered, `--cross-plan` is off by
-   default, and 重複 follows the rule above. If the game marks 重複 by slot order and not by upgrade, the
-   ranker must order the Subs instead of picking the upgraded copy.
-7. **審査基準.** The turn-type counts come from the idol's scout (road/scout), else 45/33/22 with a warning.
-   The setup's 審査基準 button would give them per stage.
+1. **The % of whole sets.** The % is not a function of the stats: Vi 1962 reads 1082% with one Sub on 世界一可愛い私#1
+   and 929% with another. A full 3-Sub set lies 35–46% past every sample on Vo and Da, and the fit misses the stage
+   26 battle read by −2%, −18% and −11%. The live agent must read the preview % of the ranker's `finalists` and
+   call `rerank` (CLI `--rerank … --measured …`) before it commits. More whole-set previews in the catalogue
+   (Main + 2 or 3 Subs) would shrink the gap.
+2. **Customised card numbers.** Please add `cards[].custom`: the effect lines, as the setup page 2 card text or
+   the battle list shows them. The ranker compiles them when present.
+3. **The stage of the %.** The % is read on the scraped `stage`, and ranking another stage with it is flagged.
+4. **Basic cards.** The table is keyed by the Main's plan. The scouts cannot tell whether it is keyed by the plan
+   or by the idol, and nothing covers 強気 or 全力. An optional top-level `basics: {plan: [name, name]}`
+   overrides it.
+5. **Two cards the deck model cannot explain.** The stage 26 battle deck lacks 本番前夜 and オトメゴコロ+. The
+   model has them, from #1 and from #2 / #4. It shows 虹色ドリーマー+, where the catalogue read the base card.
+   Check the scout's pile read, or the tiles' + marks and 制限.
+6. **審査基準.** The turn-type counts come from the idol's scout, else 45/33/22 with a warning.

@@ -4,8 +4,10 @@
     GK_DATA=<data dir> nice -n 19 python3 tools/exam/memsets.py --idol 藤田ことね --stage 24 \
         [--catalogue FILE] [--subs 3] [--cross-plan] [--rank 1] [--seeds 200] [--n0 16] [--seed0 0]
         [--exhaustive 256] [--beam 8] [--pool 32] [--max-sets 2000] [--probe 64] [--finalists 3]
-        [--race-seeds 32] [--race-block 8] [--race-z 2] [--rollouts 32] [--jobs 4] [--top 10]
-        [--out result.json] [--configs DIR]
+        [--race-seeds 32] [--race-block 8] [--race-z 2] [--rollouts 32] [--solver race]
+        [--play-objective mean] [--beyond-limit 0.1] [--jobs 4] [--top 10] [--out result.json] [--configs DIR]
+    … --rerank result.json --measured reads.json   re-rank a result's finalists with the agent's preview reads
+        (reads.json: {"<Main> + <Sub> + …": {"vo_pct": 588, "da_pct": 3765, "vi_pct": 1318, "stamina": 54}})
 
 Inputs: the catalogue (default $GK_DATA/road/memories/<idol>.json, docs/research/memory-catalogue.md) and the
 master extract ($GK_DATA/master/road.json, tools/exam/masterdata.py). For each plan among the catalogue's
@@ -119,6 +121,10 @@ def main() -> None:
     ap.add_argument("--top", type=int, default=10)
     ap.add_argument("--out", type=Path)
     ap.add_argument("--configs", type=Path, help="write the base stage configs here")
+    ap.add_argument("--beyond-limit", type=float, default=0.1,
+                    help="a set whose fitted %% lies this far past the samples is marked pct_unresolved")
+    ap.add_argument("--rerank", type=Path, help="a saved result: rank its finalists again with --measured")
+    ap.add_argument("--measured", type=Path, help="JSON: set key → the preview's {vo_pct, da_pct, vi_pct, stamina}")
     a = ap.parse_args()
     cat_p = a.catalogue or memsets.memories_dir() / f"{a.idol}.json"
     cat = memsets.load_catalogue(cat_p)
@@ -134,34 +140,49 @@ def main() -> None:
         a.configs.mkdir(parents=True, exist_ok=True)
         for plan, c in b.items():
             (a.configs / f"{a.idol}-{a.stage}-{plan}.json").write_text(json.dumps(c, ensure_ascii=False, indent=1))
-    subs = a.subs or (cat.get("subs_by_stage") or {}).get(str(a.stage)) or 3
+    subs = memsets.sub_slots(cat, a.stage, a.subs)
     if cat.get("stage") not in (None, a.stage):
         warn.append(f"the catalogue's % were read on stage {cat['stage']}, not {a.stage}: the stat model may be off")
         print("warning:", warn[-1])
-    res = memsets.rank(cat, b, subs=subs, cross_plan=a.cross_plan, seeds=a.seeds, n0=a.n0, seed0=a.seed0,
-                       exhaustive=a.exhaustive, beam=a.beam, pool_size=a.pool, max_sets=a.max_sets, probe=a.probe,
-                       finalists=a.finalists, race_seeds=a.race_seeds, race_block=a.race_block,
-                       race_z=a.race_z, rollouts=a.rollouts, solver=a.solver,
-                       play_objective=a.play_objective, jobs=a.jobs, log=lambda *x: print(*x, flush=True))
+    kw = {"subs": subs, "cross_plan": a.cross_plan, "seeds": a.seeds, "n0": a.n0, "seed0": a.seed0,
+          "race_seeds": a.race_seeds, "race_block": a.race_block, "race_z": a.race_z, "rollouts": a.rollouts,
+          "solver": a.solver, "play_objective": a.play_objective, "beyond_limit": a.beyond_limit, "jobs": a.jobs,
+          "log": lambda *x: print(*x, flush=True)}
+    if a.rerank:
+        if not a.measured:
+            sys.exit("--rerank needs --measured")
+        res = memsets.rerank(cat, b, json.loads(a.rerank.read_text()), json.loads(a.measured.read_text()), **kw)
+    else:
+        res = memsets.rank(cat, b, exhaustive=a.exhaustive, beam=a.beam, pool_size=a.pool, max_sets=a.max_sets,
+                           probe=a.probe, finalists=a.finalists, **kw)
     res["bases"] = {p: c["estimate"] for p, c in b.items()}
     res["warnings"] = warn
+    for what in ("memories_not_main", "memories_not_sub", "implausible_power"):
+        if res[what]:
+            print(f"warning: {what}: {', '.join(res[what])}")
     print(f"\n{a.idol} stage {a.stage}: objective {res['objective']}, target {res['target']}")
     rows = [("baseline (ステージ総合力 top)", res["baseline"])] if res["baseline"] else []
     rows += [(f"#{i + 1}", r) for i, r in enumerate(res["sets"][:a.top])]
     for tag, r in rows:
         mult = " ".join(f"{k} {r['mults'][k] * 100:.0f}%" for k in memsets.TYPES)
-        flag = f"  extrapolated {','.join(r['extrapolated'])}" if r["extrapolated"] else ""
+        flag = "".join(f"  {k} {r['pct_source'][k]}" + (f" +{r['pct_beyond'][k]:.0%}" if r["pct_beyond"][k] else "")
+                       for k in memsets.TYPES if r["pct_source"][k] != "read")
+        flag += "  % UNRESOLVED" if r["pct_unresolved"] else ""
         subs = ", ".join(r["subs"]) or "-"
         print(f"\n{tag}: Main {r['main']} + {subs}  [{r['plan']}]  {mult}  体力 {r['stamina']}{flag}")
         if r["deck_vs_power_top"]["in"] or r["deck_vs_power_top"]["out"]:
             print(f"  deck vs top: +{' +'.join(r['deck_vs_power_top']['in']) or ' -'}  "
                   f"-{' -'.join(r['deck_vs_power_top']['out']) or ' -'}")
         print(f"  greedy {fmt(r['greedy'])}")
+        if r["greedy_held_out"]:
+            print(f"  held   {fmt(r['greedy_held_out'])}")
         if r["race"]:
             print(f"  race   {fmt(r['race'])}")
         for n in r["notes"]:
             print(f"  note: {n}")
-    print("\nstability:", json.dumps(res["stability"], ensure_ascii=False))
+    print("\nfinalists (read their preview % and pass them to --rerank):",
+          json.dumps(res["finalists"], ensure_ascii=False))
+    print("stability:", json.dumps(res["stability"], ensure_ascii=False))
     if a.out:
         a.out.write_text(json.dumps(res, ensure_ascii=False, indent=1))
 

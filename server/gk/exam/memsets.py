@@ -9,30 +9,29 @@ caller builds (tools/exam/memsets.py does it from master data, as road_estimate.
     result = rank(catalogue, bases, subs=3, ...)    # the search below; result["sets"][0] is the best
 
 A set's battle config: deck = the Main's cards + the Subs' cards + the Main plan's basic cards, minus
-`restricted` cards and minus a second copy of a 重複不可 card; items = the Main's items + the stage's items of the
-Main's plan family; Vo/Da/Vi = the Main's `as_main` + the Subs' `as_sub` deltas, turned into the stage % by the
-monotone fit of the catalogue's (stat, %) samples for that plan; 体力 likewise summed.
+`restricted` cards, with one copy of each 重複不可 card (the most upgraded, as the game keeps; the Sub order does
+not matter); items = the Main's items + the stage's items of the Main's plan family; Vo/Da/Vi and 体力 = the Main's
+`as_main` + the Subs' `as_sub`. The stage %: the agent's read (`measured`), else a read in the catalogue (the
+Main alone, or the Main + its ref Sub), else a robust monotone fit of every (stat, %) sample of that plan, with
+how far the set lies beyond the samples; past `beyond_limit` the set's % is `unresolved`.
 
 Evaluation is simulation only. `utility` per game = score on a max-score stage (MAX_SCORE_STAGES), else
 BIG × [score ≥ target] + score, so a mean of it ranks by P(rank wanted), then the mean. Every set plays the same
-seeds (paired: `stage.build(config, seed)` and the turn-type draw use only the seed), so differences between sets
-are tight. The search over sets (`rank`):
+seeds (paired: `stage.build(config, seed)` and the turn-type draw use only the seed). The search (`rank`):
 
-1. enumerate every set, build each one's battle config, merge sets with the same config, and drop a set when
-   another with the same deck, items, plan and 体力 has every multiplier ≥ (the same turn-type order): exact
-   dominance, since a higher multiplier never lowers a score the same plays reach (skipped when a rule tests
-   the score);
-2. screen with greedy self-play (`search.playout`): every class when there are at most `exhaustive` of them,
-   else a beam local search (neighbours swap one Sub or the Main) from each Main's ステージ総合力-top set, then
-   `probe` random unplayed sets as a check on what the local search missed;
+1. enumerate every set (Subs from `answers.sub_groups`, else the Main's plan), merge sets with the same config,
+   and drop a set when another with the same deck, items, plan and 体力 has every multiplier ≥ (same turn-type
+   order; skipped when a rule tests the score);
+2. screen with greedy self-play (`search.playout`): every class when there are at most `exhaustive`, else a beam
+   local search (neighbours swap one Sub or the Main) from each Main's ステージ総合力-top set, then `probe` random
+   unplayed sets as a check;
 3. successive halving on paired seeds (n0, 2·n0, … up to `seeds`), keeping the better half and anything within
-   2 SE of the leader;
-4. the `finalists` best (and the ステージ総合力 top set, for reference) are played by the real search (`race`,
-   `rollouts` a decision, deterministic) on fresh seeds, `race_block` at a time, until the top leads the
-   runner-up by `race_z` paired SE or `race_seeds` are played, and ranked by the same utility.
+   2 SE of the leader; the `finalists` are played again on held-out seeds;
+4. the finalists (and the ステージ総合力 top set, for reference) are played by `race` (`rollouts` a decision,
+   deterministic) on fresh seeds, `race_block` at a time. Race reorders them only once its top leads the runner-up
+   by `race_z` paired SE; else greedy's order stands and the top is marked unresolved.
 
-The result says what fraction of sets was played, whether the local search converged, the greedy paired z of
-the top over the runner-up, a seed-bootstrap P(top stays top), and whether race kept greedy's order.
+`rerank` plays a result's finalists again with the % the agent read on the preview.
 """
 from __future__ import annotations
 
@@ -74,10 +73,10 @@ WEAK_SCORE = 0.5          # a catalogue match score below this is flagged as a w
 # ───────────────────────────── catalogue → memories ─────────────────────────────
 
 def _key(name: str) -> str:
-    """A name with OCR variants folded: spaces, +, ♪/』, !/！ dropped; 一 → ー, 三 → ミ (the rule DB's names
-    are OCR'd: 輝くキ三へ, 虹色ドリーマ一, かましちゃえ』 / かましちゃえ♪ +)."""
+    """A name with OCR variants folded: spaces, +, ♪/』, !/！ dropped; 一 → ー, 三 → ミ, 八 → ハ, 二 → ニ (the rule
+    DB's names are OCR'd: 輝くキ三へ, 虹色ドリーマ一, かましちゃえ』 / かましちゃえ♪ +, 草笛八一モ二一)."""
     s = re.sub(r"[\s+＋』『♪!！]", "", name or "")
-    return s.replace("一", "ー").replace("三", "ミ")
+    return s.translate(str.maketrans("一三八二", "ーミハニ"))
 
 
 @lru_cache(maxsize=4)
@@ -138,6 +137,7 @@ class Memory:
     item_texts: tuple[tuple[str, ...], ...]
     as_main: dict | None
     as_sub: dict | None
+    dup_marks: tuple[str, ...] = ()        # cards the picker marked 重複 with this memory as Sub on its ref_main
     custom: tuple[tuple[str, tuple[str, ...]], ...] = ()   # (card name, customised lines), when given
     notes: tuple[str, ...] = ()
 
@@ -148,17 +148,21 @@ def memories(cat: dict) -> dict[str, Memory]:
     items = {re.sub(r"\s", "", k): (k, v) for k, v in item_db().items()}
     out = {}
     for m in cat.get("memories") or []:
-        notes, cards, custom = [], [], []
-        for c in m.get("cards") or []:
+        notes, cards, custom, dups = [], [], [], []
+        sub = m.get("as_sub") or {}
+        off = set(sub.get("restricted") or [])
+        for i, c in enumerate(m.get("cards") or []):
             name, note = resolve_card(c)
             if note:
                 notes.append(note)
             if c.get("score") is not None and c["score"] < WEAK_SCORE:
                 notes.append(f"{c.get('name')}: weak read ({c['score']:.2f})")
-            if c.get("restricted") is None:
+            if c.get("restricted") is None and i not in off:
                 notes.append(f"{c.get('name')}: 制限 unread, taken as not restricted")
             if name:
-                cards.append((name, bool(c.get("restricted"))))
+                cards.append((name, bool(c.get("restricted")) or i in off))
+                if i in set(sub.get("duplicate") or []):
+                    dups.append(name)
                 if c.get("custom"):
                     custom.append((name, tuple(c["custom"])))
         names, texts = [], []
@@ -174,7 +178,7 @@ def memories(cat: dict) -> dict[str, Memory]:
         out[m["key"]] = Memory(key=m["key"], group=m.get("group") or "", plan=m.get("plan") or "",
                                power=m.get("power"), cards=tuple(cards), items=tuple(names),
                                item_texts=tuple(texts), as_main=m.get("as_main"), as_sub=m.get("as_sub"),
-                               custom=tuple(custom), notes=tuple(notes))
+                               dup_marks=tuple(dups), custom=tuple(custom), notes=tuple(notes))
     return out
 
 
@@ -197,10 +201,13 @@ def _pav(xs: list[float], ys: list[float]) -> list[float]:
 
 @dataclass
 class Fit:
-    """A monotone (non-decreasing) map stat → %, piecewise linear through the PAV fit of the samples.
-    Outside the samples it extends the end segment's slope (one sample: proportional) and says so."""
+    """A monotone map stat → %: piecewise linear through the PAV fit of the per-stat medians of the samples.
+    Outside the samples it follows a power law from the end point, with the Theil–Sen slope of log % on log stat
+    over all the samples (robust; never the end segment's slope, which sent 好印象 Vi 2527 to 7560%). The call
+    returns (%, beyond): how far x lies outside the samples, as a fraction of the end stat (0 inside)."""
     xs: list[float]
     ys: list[float]
+    power: float
 
     @classmethod
     def of(cls, points: list[tuple[float, float]]) -> Fit | None:
@@ -210,28 +217,30 @@ class Fit:
         xs = sorted(by)
         if not xs:
             return None
-        return cls(xs, _pav(xs, [statistics.mean(by[x]) for x in xs]))
+        lp = sorted((math.log(x), math.log(y)) for x, y in points if x > 0 and y > 0)
+        slopes = [(q[1] - p[1]) / (q[0] - p[0]) for p, q in itertools.combinations(lp, 2) if q[0] > p[0]]
+        power = max(0.0, statistics.median(slopes)) if slopes else 1.0
+        return cls(xs, _pav(xs, [statistics.median(by[x]) for x in xs]), power)
 
-    def __call__(self, x: float) -> tuple[float, bool]:
+    def __call__(self, x: float) -> tuple[float, float]:
         xs, ys = self.xs, self.ys
-        if len(xs) == 1:
-            return (ys[0] if x == xs[0] else ys[0] * x / xs[0] if xs[0] else ys[0]), x != xs[0]
-        if x < xs[0] or x > xs[-1]:
-            i = 0 if x < xs[0] else len(xs) - 2
-            slope = max(0.0, (ys[i + 1] - ys[i]) / (xs[i + 1] - xs[i]))
-            end = 0 if x < xs[0] else -1
-            return max(0.0, ys[end] + slope * (x - xs[end])), True
+        if x > xs[-1]:
+            return ys[-1] * (x / xs[-1]) ** self.power, x / xs[-1] - 1
+        if x < xs[0]:
+            return (ys[0] * (x / xs[0]) ** self.power if x > 0 else ys[0]), 1 - x / xs[0]
         for i in range(len(xs) - 1):
             if xs[i] <= x <= xs[i + 1]:
                 t = (x - xs[i]) / (xs[i + 1] - xs[i])
-                return ys[i] + t * (ys[i + 1] - ys[i]), False
-        return ys[-1], False
+                return ys[i] + t * (ys[i + 1] - ys[i]), 0.0
+        return ys[-1], 0.0
 
 
 @dataclass
 class StatModel:
-    """Per plan and stat, the fit of the `as_main` samples (the % differs by the Main's plan family on the
-    same stage: mp-gam-tile Da 2957 → 3262% under 好調, mp-main Da 4001 → 2962% under 好印象)."""
+    """Per plan and stat, the fit of every (stat, %) sample: each `as_main`, and each `as_sub` that carries the
+    preview's % (ref_main + that Sub: a whole-set read). Per plan, because the same stage gives another % under
+    another family. The % is not a function of the stat alone (Vi 1962 read 1082% and 929% with two Subs on one
+    Main), so a fitted % is an estimate; the agent re-ranks the finalists with the % it reads (`rank(measured=)`)."""
     fits: dict[tuple[str, str], Fit]
 
     @classmethod
@@ -250,9 +259,9 @@ class StatModel:
                     pts.setdefault((ref.plan, k), []).append((ra[k] + b[k], b[f"{k}_pct"]))
         return cls({k: f for k, v in pts.items() if (f := Fit.of(v))})
 
-    def pct(self, plan: str, k: str, x: float) -> tuple[float | None, bool]:
+    def pct(self, plan: str, k: str, x: float) -> tuple[float | None, float]:
         f = self.fits.get((plan, k))
-        return f(x) if f else (None, True)
+        return f(x) if f else (None, math.inf)
 
 
 # ───────────────────────────── sets ─────────────────────────────
@@ -260,45 +269,84 @@ class StatModel:
 @dataclass(frozen=True)
 class MemSet:
     main: str
-    subs: tuple[str, ...]     # sorted: the Sub order is ours to pick (see build_deck)
+    subs: tuple[str, ...]     # sorted: the Sub order does not change the deck (see build_deck)
 
     def members(self) -> list[str]:
         return [self.main, *self.subs]
 
 
 def can_main(m: Memory) -> bool:
+    """It has its own stats and 体力 as Main (a null 体力 is unknown, never 0) and a known plan."""
     a = m.as_main or {}
-    return all(a.get(k) is not None for k in TYPES) and m.plan in PLAN_FAMILY
+    return all(a.get(k) is not None for k in TYPES + ("stamina",)) and m.plan in PLAN_FAMILY
 
 
 def can_sub(m: Memory) -> bool:
-    return m.as_sub is not None
+    b = m.as_sub or {}
+    return all(b.get(k) is not None for k in TYPES + ("stamina",))
 
 
-def sub_pool(mems: dict[str, Memory], main: str, cross_plan: bool) -> list[str]:
+def sub_pool(mems: dict[str, Memory], main: str, cross_plan: bool, sub_groups: dict | None = None) -> list[str]:
+    """The memories that may be the Main's Subs: any with `cross_plan`; else the groups the catalogue's
+    `answers.sub_groups` lists for the Main's plan; else the Main's plan."""
     p = mems[main].plan
-    return sorted(k for k, m in mems.items() if k != main and can_sub(m) and (cross_plan or m.plan == p))
+    groups = (sub_groups or {}).get(p)
+
+    def ok(m: Memory) -> bool:
+        if cross_plan:
+            return True
+        return m.group in groups if groups is not None else m.plan == p
+    return sorted(k for k, m in mems.items() if k != main and can_sub(m) and ok(m))
 
 
-def enumerate_sets(mems: dict[str, Memory], subs: int, cross_plan: bool = False) -> list[MemSet]:
-    """Every set: any memory with `as_main` as Main, `subs` Subs from the rest (the Main's plan only unless
-    `cross_plan`). When fewer than `subs` are allowed, all of them (a slot stays empty)."""
+def enumerate_sets(mems: dict[str, Memory], subs: int, cross_plan: bool = False,
+                   sub_groups: dict | None = None) -> list[MemSet]:
+    """Every set: any memory that can be Main, `subs` Subs from its `sub_pool`. When fewer than `subs` are
+    allowed, all of them (a slot stays empty)."""
     out = []
     for main in sorted(k for k, m in mems.items() if can_main(m)):
-        pool = sub_pool(mems, main, cross_plan)
+        pool = sub_pool(mems, main, cross_plan, sub_groups)
         for c in itertools.combinations(pool, min(subs, len(pool))):
             out.append(MemSet(main, tuple(c)))
     return out
 
 
-def power_top(mems: dict[str, Memory], subs: int, cross_plan: bool = False, main: str | None = None) -> MemSet | None:
-    """The set the game's ステージ総合力 picks (form_deck): the highest-power Main, then the highest-power Subs."""
+def implausible_power(mems: dict[str, Memory]) -> set[str]:
+    """Memories whose ステージ総合力 read is not believable: missing, or its ratio to Vo + Da + Vi (`as_main`)
+    off the catalogue's median ratio by more than 1.5× (the real ことね catalogue: 3.5–4.2 for most, and
+    716506, 52921, 17017 and 194 read where 4753, 1290, 1861 and 2554 stats give about 17k, 4.5k, 6.5k and 9k);
+    without stats, over twice the median power."""
+    def total(m: Memory) -> float:
+        a = m.as_main or {}
+        return sum(a.get(k) or 0 for k in TYPES)
+    ratios = [m.power / total(m) for m in mems.values() if m.power and total(m) > 0]
+    med_r = statistics.median(ratios) if ratios else 0
+    vals = [m.power for m in mems.values() if m.power]
+    med = statistics.median(vals) if vals else 0
+    bad = set()
+    for k, m in mems.items():
+        if not m.power:
+            bad.add(k)
+        elif total(m) > 0 and med_r:
+            if not med_r / 1.5 <= m.power / total(m) <= med_r * 1.5:
+                bad.add(k)
+        elif m.power > 2 * med:
+            bad.add(k)
+    return bad
+
+
+def power_top(mems: dict[str, Memory], subs: int, cross_plan: bool = False, main: str | None = None,
+              sub_groups: dict | None = None) -> MemSet | None:
+    """The set the game's ステージ総合力 picks (form_deck): the highest-power Main, then the highest-power Subs.
+    Implausible powers (`implausible_power`) rank last."""
+    bad = implausible_power(mems)
+
     def pw(k):
-        return (-(mems[k].power or 0), k)
+        return (k in bad, -(mems[k].power or 0), k)
     mains = [main] if main else sorted((k for k, m in mems.items() if can_main(m)), key=pw)
     if not mains:
         return None
-    pool = sorted(sub_pool(mems, mains[0], cross_plan), key=pw)
+    pool = sorted(sub_pool(mems, mains[0], cross_plan, sub_groups), key=pw)
     return MemSet(mains[0], tuple(sorted(pool[:subs])))
 
 
@@ -307,54 +355,65 @@ def base_name(name: str) -> str:
 
 
 def build_deck(mems: dict[str, Memory], s: MemSet, basics: dict | None = None) -> tuple[list[str], list[str]]:
-    """(deck, notes): the Main's cards, the Subs' cards, the Main plan's 2 basics; `restricted` cards left out
-    and a 重複不可 card (rule flag `unique`, upgraded or not) kept once. The Main's copy wins; among Subs the
-    upgraded copy wins, since the Sub order is ours to choose (ASSUMPTION: the game marks the later slot's copy
-    重複)."""
+    """(deck, notes): the Main's cards, the Subs' cards, the Main plan's 2 basics; `restricted` cards left out;
+    a 重複不可 card (rule flag `unique`) kept once, as its most upgraded copy. That is the game's deck in the
+    real ことね catalogue: a Sub's copy is marked 重複 when an earlier copy is the same or upgraded (21/21 and
+    4/4) and not when it is the upgraded one (0/4), and the stage 26 battle deck of 世界一可愛い私#0 + #1, #2,
+    #4 holds one みんな大好き+ (base in #1, + in #2). So the slot order of the Subs does not change the deck."""
     db = card_db()
     notes = []
     plan = mems[s.main].plan
     bas = (basics or {}).get(plan) or BASICS.get(plan)
     if bas is None:
         notes.append(f"no basic cards known for {plan}")
-    deck = [n for n, r in mems[s.main].cards if not r]
-    seen = {base_name(n) for n in deck if "unique" in (db.get(n, {}).get("flags") or [])}
-    sub_cards = [n for k in s.subs for n, r in mems[k].cards if not r]
-    # upgraded first among the Subs' unique cards, stable otherwise
-    order = sorted(range(len(sub_cards)), key=lambda i: (not db.get(sub_cards[i], {}).get("upgraded"), i))
-    keep = [False] * len(sub_cards)
-    for i in order:
-        n = sub_cards[i]
+    cards = [n for k in s.members() for n, r in mems[k].cards if not r]
+    best: dict[str, int] = {}
+    for i, n in enumerate(cards):
         if "unique" in (db.get(n, {}).get("flags") or []):
             b = base_name(n)
-            if b in seen:
-                continue
-            seen.add(b)
-        keep[i] = True
-    deck += [n for n, k in zip(sub_cards, keep) if k]
-    deck += list(bas or ())
-    return deck, notes
+            if b not in best or (db.get(n, {}).get("upgraded") and not db.get(cards[best[b]], {}).get("upgraded")):
+                best[b] = i
+    keep = set(best.values())
+    deck = [n for i, n in enumerate(cards) if i in keep or "unique" not in (db.get(n, {}).get("flags") or [])]
+    return deck + list(bas or ()), notes
 
 
-def set_stats(mems: dict[str, Memory], s: MemSet, model: StatModel) -> dict:
-    """{vo, da, vi, stamina, mults: {vo, da, vi}, extrapolated: [stat …], missing: [stat …]}."""
+def set_stats(mems: dict[str, Memory], s: MemSet, model: StatModel, measured: dict | None = None,
+              beyond_limit: float = 0.1) -> dict:
+    """{vo, da, vi, stamina, mults, source: {stat: read|measured|fit}, beyond: {stat: fraction}, extrapolated,
+    unresolved, missing}. Stats and 体力: the Main's `as_main` + each Sub's `as_sub`. The %: `measured`
+    (`{vo_pct, da_pct, vi_pct, stamina}`, the agent's preview read) when given; else a read: the Main alone (`as_main`), or the Main + one Sub whose
+    `ref_main` is this Main (`as_sub`); else the fit, with how far it lies beyond the samples. A set with any
+    stat more than `beyond_limit` past them is `unresolved`: its % is a guess."""
     a = mems[s.main].as_main or {}
     plan = mems[s.main].plan
-    out: dict = {"mults": {}, "extrapolated": [], "missing": []}
+    out: dict = {"mults": {}, "source": {}, "beyond": {}, "extrapolated": [], "missing": []}
     for k in TYPES + ("stamina",):
-        v = a.get(k) or 0
+        v = a.get(k)
         for sub in s.subs:
-            v += (mems[sub].as_sub or {}).get(k) or 0
+            v = None if v is None else v + ((mems[sub].as_sub or {}).get(k) or 0)
         out[k] = v
+    one = (mems[s.subs[0]].as_sub or {}) if len(s.subs) == 1 else None
+    read = a if not s.subs else one if one and one.get("ref_main") == s.main else {}
     for k in TYPES:
-        exact = a.get(f"{k}_pct") if not s.subs and a.get(f"{k}_pct") is not None else None
-        pct, extra = (exact, False) if exact is not None else model.pct(plan, k, out[k])
+        m = (measured or {}).get(f"{k}_pct")
+        if m is not None:
+            pct, src, beyond = float(m), "measured", 0.0
+        elif read.get(f"{k}_pct") is not None:
+            pct, src, beyond = float(read[f"{k}_pct"]), "read", 0.0
+        else:
+            pct, beyond = model.pct(plan, k, out[k])
+            src = "fit"
         if pct is None:
             out["missing"].append(k)
             pct = 100.0
-        if extra:
+        if beyond > 0:
             out["extrapolated"].append(k)
+        out["source"][k] = src
+        out["beyond"][k] = round(beyond, 3) if beyond != math.inf else None
         out["mults"][k] = round(pct / 100, 4)
+    out["unresolved"] = bool(out["missing"]) or any(
+        b is None or b > beyond_limit for b in out["beyond"].values())
     return out
 
 
@@ -373,7 +432,7 @@ _COMPILED: dict[str, dict] = {}
 
 
 def set_config(mems: dict[str, Memory], s: MemSet, bases: dict[str, dict], model: StatModel,
-               basics: dict | None = None) -> dict | None:
+               basics: dict | None = None, measured: dict | None = None, beyond_limit: float = 0.1) -> dict | None:
     """The set's battle config: the base config of the Main's plan with this deck, items, multipliers, 体力
     and customised cards, compiled (cached by its text: events, items, custom). None without a base."""
     m = mems[s.main]
@@ -381,12 +440,12 @@ def set_config(mems: dict[str, Memory], s: MemSet, bases: dict[str, dict], model
     if base is None:
         return None
     deck, notes = build_deck(mems, s, basics)
-    st = set_stats(mems, s, model)
+    st = set_stats(mems, s, model, measured, beyond_limit)
     custom, cn = _custom(mems, s)
     items = [list(t) for t in m.item_texts] + list(base.get("items") or [])
     cfg = {k: v for k, v in base.items() if k not in ("rules",)}
-    cfg.update(deck=deck, items=items, custom=custom, mults=st["mults"],
-               stamina=int(st["stamina"] or 30), max_stamina=int(st["stamina"] or 30))
+    stamina = int((measured or {}).get("stamina") or st["stamina"])
+    cfg.update(deck=deck, items=items, custom=custom, mults=st["mults"], stamina=stamina, max_stamina=stamina)
     src = stage_source(cfg)
     if src not in _COMPILED:
         _COMPILED[src] = compile_stage(cfg)["rules"]
@@ -552,26 +611,47 @@ def _paired(a: list[float], b: list[float], target, max_score) -> tuple[float, f
     return statistics.mean(d), statistics.stdev(d) / math.sqrt(n)
 
 
+HELD_OUT_OFFSET = 200000   # greedy check seeds for the finalists, apart from the ones that picked them
+
+
+def set_key(s: MemSet) -> str:
+    return " + ".join(s.members())
+
+
 def rank(cat: dict, bases: dict[str, dict], *, subs: int = 3, cross_plan: bool = False, seeds: int = 200,
          n0: int = 16, seed0: int = 0, exhaustive: int = 256, beam: int = 8, pool_size: int = 32,
          max_sets: int = 2000, finalists: int = 3, race_seeds: int = 32, race_block: int = 8,
          race_z: float = 2.0, probe: int = 64, rollouts: int = 32, solver: str = "race",
-         play_objective: str = "mean", jobs: int = 1, log=None) -> dict:
+         play_objective: str = "mean", beyond_limit: float = 0.1, only: list[MemSet] | None = None,
+         measured: dict[str, dict] | None = None, jobs: int = 1, log=None) -> dict:
     """Rank the catalogue's sets on a stage (`bases`: plan → base config, all of one stage). See the module
-    docstring for the method. `race_seeds` = 0 skips the race. Returns a JSON-able dict, best set first."""
+    docstring for the method. `race_seeds` = 0 skips the race. `only` ranks just these sets (all played);
+    `measured` maps `set_key(set)` → the agent's read {vo_pct, da_pct, vi_pct, stamina?} (`rerank`). Returns a
+    JSON-able dict, best set first."""
     t0 = time.time()
     log = log or (lambda *_: None)
+    if not bases:
+        raise ValueError("no base stage config: nothing to play the sets on")
     mems = memories(cat)
     model = StatModel.fit(mems)
     basics = cat.get("basics")
-    stage = next(iter(bases.values())).get("stage") if bases else None
+    sub_groups = (cat.get("answers") or {}).get("sub_groups")
+    stage = next(iter(bases.values())).get("stage")
     max_score = stage in MAX_SCORE_STAGES
-    all_sets = enumerate_sets(mems, subs, cross_plan)
+    target = next(iter(bases.values())).get("target")
+    no_main = sorted(k for k, m in mems.items() if not can_main(m))
+    no_sub = sorted(k for k, m in mems.items() if not can_sub(m))
+    bad_power = sorted(implausible_power(mems))
+    for what, keys in (("cannot be Main (stats or 体力 unread)", no_main), ("cannot be Sub (no as_sub)", no_sub),
+                       ("implausible ステージ総合力", bad_power)):
+        if keys:
+            log(f"warning: {len(keys)} {what}: {', '.join(keys)}")
+    all_sets = list(only) if only is not None else enumerate_sets(mems, subs, cross_plan, sub_groups)
     classes: dict[str, Cls] = {}
     of_set: dict[MemSet, str] = {}
     skipped = []
     for s in all_sets:
-        cfg = set_config(mems, s, bases, model, basics)
+        cfg = set_config(mems, s, bases, model, basics, (measured or {}).get(set_key(s)), beyond_limit)
         if cfg is None:
             skipped.append(s)
             continue
@@ -580,26 +660,28 @@ def rank(cat: dict, bases: dict[str, dict], *, subs: int = 3, cross_plan: bool =
             classes[sig] = Cls(f"c{len(classes)}", cfg, [])
         classes[sig].sets.append(s)
         of_set[s] = sig
-    # exact dominance
+    if not classes:
+        raise ValueError(f"no set has a base stage config: bases for {sorted(bases)}, Mains' plans "
+                         f"{sorted({mems[s.main].plan for s in all_sets}) or 'none (no memory can be Main)'}")
     by_shape: dict[str, list[str]] = {}
     for sig, c in classes.items():
         shape = json.dumps([sorted(Counter(c.cfg["deck"]).items()), c.cfg["items"], c.cfg["custom"],
                             c.cfg["stamina"], _order(c.cfg["mults"])], ensure_ascii=False)
         by_shape.setdefault(shape, []).append(sig)
     dom: dict[str, str] = {}
-    for sigs in by_shape.values():
-        for a in sigs:
-            for b in sigs:
-                if a != b and dominated(classes[a].cfg, classes[b].cfg):
-                    dom[a] = b
-                    break
+    if only is None:
+        for sigs in by_shape.values():
+            for a in sigs:
+                for b in sigs:
+                    if a != b and dominated(classes[a].cfg, classes[b].cfg):
+                        dom[a] = b
+                        break
     live = [sig for sig in classes if sig not in dom]
 
     def rep(sig: str | None) -> str | None:
         while sig in dom:
             sig = dom[sig]
         return sig
-    target = next(iter(bases.values())).get("target") if bases else None
     log(f"{len(all_sets)} sets, {len(classes)} distinct configs, {len(dom)} dominated, {len(live)} to rank"
         f"{'' if not skipped else f', {len(skipped)} without a base config'}")
 
@@ -617,13 +699,16 @@ def rank(cat: dict, bases: dict[str, dict], *, subs: int = 3, cross_plan: bool =
         return statistics.mean(utility(x, target, max_score) for x in sc) if sc else -math.inf
 
     n0 = min(n0, seeds)
-    base_set = power_top(mems, subs, cross_plan)
+    base_set = power_top(mems, subs, cross_plan, sub_groups=sub_groups) if only is None else None
     base_sig = of_set.get(base_set) if base_set else None   # played as is, dominated or not: the reference
     converged = None
     probe_info = None
+    held: dict[str, list[float]] = {}
+    race_order = None
+    race_resolved = False
     try:
-        if len(live) <= exhaustive:
-            mode = "exhaustive"
+        if len(live) <= exhaustive or only is not None:
+            mode = "exhaustive" if only is None else "given"
             pool = list(live)
             evaluate(pool, n0)
         else:
@@ -634,7 +719,8 @@ def rank(cat: dict, bases: dict[str, dict], *, subs: int = 3, cross_plan: bool =
                 sig = rep(of_set.get(s)) if s else None
                 return sig if sig in liveset else None
 
-            starts = {norm(power_top(mems, subs, cross_plan, main=k)) for k, m in mems.items() if can_main(m)}
+            starts = {norm(power_top(mems, subs, cross_plan, main=k, sub_groups=sub_groups))
+                      for k, m in mems.items() if can_main(m)}
             starts.discard(None)
             seen = set(starts)
             evaluate(list(starts), n0)
@@ -644,7 +730,7 @@ def rank(cat: dict, bases: dict[str, dict], *, subs: int = 3, cross_plan: bool =
                 nb = set()
                 for sig in cur:
                     for s in classes[sig].sets[:1]:
-                        for t in neighbours(mems, s, subs, cross_plan):
+                        for t in neighbours(mems, s, subs, cross_plan, sub_groups):
                             x = norm(t)
                             if x and x not in seen:
                                 nb.add(x)
@@ -670,7 +756,6 @@ def rank(cat: dict, bases: dict[str, dict], *, subs: int = 3, cross_plan: bool =
             seen.update(sample)
             log(f"  probe: {probe_info}")
             pool = sorted(seen, key=u, reverse=True)[:pool_size]
-        # successive halving on paired seeds
         n = n0
         while True:
             pool.sort(key=u, reverse=True)
@@ -690,7 +775,10 @@ def rank(cat: dict, bases: dict[str, dict], *, subs: int = 3, cross_plan: bool =
             evaluate([base_sig], seeds)
         final = pool[:finalists]
         greedy_order = list(final)
-        # the real search on the finalists (+ the ステージ総合力 top set, for reference)
+        if len(final) > 1:
+            ho = list(range(seed0 + HELD_OUT_OFFSET, seed0 + HELD_OUT_OFFSET + seeds))
+            res = runner.greedy([(sig, classes[sig].cfg, ho) for sig in final])
+            held = {sig: res[sig] for sig in final}
         racing = final + ([base_sig] if base_sig and base_sig not in final else [])
         race_list = list(range(seed0 + RACE_SEED_OFFSET, seed0 + RACE_SEED_OFFSET + race_seeds))
         done = 0
@@ -701,15 +789,18 @@ def rank(cat: dict, bases: dict[str, dict], *, subs: int = 3, cross_plan: bool =
             for i, sig in enumerate(racing):
                 classes[sig].race.extend(res[i * len(block):(i + 1) * len(block)])
             done += len(block)
-            final.sort(key=lambda sig: statistics.mean(utility(x, target, max_score) for x in classes[sig].race),
-                       reverse=True)
+            race_order = sorted(final, key=lambda sig: statistics.mean(
+                utility(x, target, max_score) for x in classes[sig].race), reverse=True)
             z = None
-            if len(final) > 1:
-                d, se = _paired(classes[final[0]].race, classes[final[1]].race, target, max_score)
-                z = d / se if 0 < se < float("inf") else None
+            if len(race_order) > 1:
+                d, se = _paired(classes[race_order[0]].race, classes[race_order[1]].race, target, max_score)
+                z = d / se if 0 < se < float("inf") else (math.inf if d > 0 and se == 0 else None)
             log(f"  race: {len(racing)} sets × {done} seeds, top z {z if z is None else round(z, 2)}")
-            if z is not None and z >= race_z:
+            if len(race_order) < 2 or (z is not None and z >= race_z):
+                race_resolved = True
                 break
+        if race_order and race_resolved:
+            final = race_order
     finally:
         runner.close()
 
@@ -717,46 +808,71 @@ def rank(cat: dict, bases: dict[str, dict], *, subs: int = 3, cross_plan: bool =
     rest = sorted((sig for sig in played if sig not in final), key=lambda sig: (len(classes[sig].scores), u(sig)),
                   reverse=True)
     ordered = final + rest
-    # stability
-    top, second = (final + [None, None])[:2]
+    top = final[0] if final else None
+    second = final[1] if len(final) > 1 else None
     stab = {"mode": mode, "sets": len(all_sets), "configs": len(classes), "dominated": len(dom), "live": len(live),
             "played_configs": len(played), "played_sets": sum(len(classes[s].sets) for s in played),
             "fraction_played": round(sum(len(classes[s].sets) for s in played) / max(1, len(all_sets)), 4),
             "local_search_converged": converged, "probe": probe_info, "greedy_games": runner.games,
-            "race_games": runner.race_games,
-            "seconds": round(time.time() - t0, 1)}
-    g1 = greedy_order[0] if greedy_order else None
-    g2 = greedy_order[1] if len(greedy_order) > 1 else None
-    if g1 and g2:
-        d, se = _paired(classes[g1].scores, classes[g2].scores, target, max_score)
-        stab["greedy_top_z"] = round(d / se, 2) if se and se != float("inf") else None
-        stab["greedy_bootstrap_top"] = bootstrap_top([classes[s].scores for s in greedy_order], target, max_score)
-    if race_seeds > 0 and top and second and classes[top].race:
-        d, se = _paired(classes[top].race, classes[second].race, target, max_score)
-        stab["race_top_z"] = round(d / se, 2) if se and se != float("inf") and se > 0 else None
-        stab["race_bootstrap_top"] = bootstrap_top([classes[s].race for s in final], target, max_score)
-        stab["race_kept_greedy_order"] = final == greedy_order
-        stab["race_seeds_played"] = len(classes[top].race)
+            "race_games": runner.race_games, "seconds": round(time.time() - t0, 1),
+            "top_from": "race" if race_order and race_resolved else "greedy"}
+    if top and second:
+        d, se = _paired(held[top], held[second], target, max_score)
+        stab["held_out_greedy_z"] = round(d / se, 2) if 0 < se < float("inf") else None
+        stab["held_out_greedy_bootstrap"] = bootstrap_top([held[s] for s in final], target, max_score)
+        stab["held_out_keeps_order"] = sorted(final, key=lambda s: -statistics.mean(
+            utility(x, target, max_score) for x in held[s])) == final
+        if classes[top].race and classes[second].race:
+            d, se = _paired(classes[top].race, classes[second].race, target, max_score)
+            stab["race_z"] = round(d / se, 2) if 0 < se < float("inf") else None
+            stab["race_bootstrap"] = bootstrap_top([classes[s].race for s in final], target, max_score)
+            stab["race_seeds_played"] = len(classes[top].race)
+            stab["race_agrees_with_greedy"] = race_order == greedy_order
+    if not top:
+        stab["top_resolved"] = False
+    elif second is None:
+        stab["top_resolved"] = True
+    elif race_seeds > 0:
+        stab["top_resolved"] = race_resolved
+    else:
+        stab["top_resolved"] = (stab.get("held_out_greedy_z") or 0) >= race_z
+    stab["top_pct_unresolved"] = bool(top and classes[top].cfg["memset"]["stats"]["unresolved"])
     base_deck = classes[base_sig].cfg["deck"] if base_sig else []
-    rows = [row(classes[sig], mems, base_deck, target, max_score) for sig in ordered]
+    rows = [row(classes[sig], mems, base_deck, target, max_score, held.get(sig)) for sig in ordered]
     return {"idol": cat.get("idol"), "stage": stage, "max_score": max_score, "target": target, "subs": subs,
-            "cross_plan": cross_plan, "seeds": seeds, "seed0": seed0, "n0": n0, "race_seeds": race_seeds,
-            "rollouts": rollouts, "solver": solver, "play_objective": play_objective,
+            "cross_plan": cross_plan, "sub_groups": sub_groups, "seeds": seeds, "seed0": seed0, "n0": n0,
+            "race_seeds": race_seeds, "rollouts": rollouts, "solver": solver, "play_objective": play_objective,
+            "beyond_limit": beyond_limit,
             "objective": "mean" if max_score or not target else "P(score >= target), then mean",
             "baseline": row(classes[base_sig], mems, base_deck, target, max_score) if base_sig else None,
+            "finalists": [set_key(classes[sig].sets[0]) for sig in final],
+            "memories_not_main": no_main, "memories_not_sub": no_sub, "implausible_power": bad_power,
             "stability": stab, "sets": rows}
 
 
-def neighbours(mems: dict[str, Memory], s: MemSet, subs: int, cross_plan: bool) -> list[MemSet]:
+def rerank(cat: dict, bases: dict[str, dict], result: dict, measured: dict[str, dict], **kw) -> dict:
+    """Rank a result's finalists again with the stats the agent read on the preview: `measured` maps each
+    finalist's key (`result["finalists"]`) → {vo_pct, da_pct, vi_pct, stamina?}. A finalist without a read
+    keeps its fitted %."""
+    sets = []
+    for key in result["finalists"]:
+        main, *subs = key.split(" + ")
+        sets.append(MemSet(main, tuple(sorted(subs))))
+    kw.setdefault("finalists", len(sets))
+    return rank(cat, bases, only=sets, measured=measured, **kw)
+
+
+def neighbours(mems: dict[str, Memory], s: MemSet, subs: int, cross_plan: bool,
+               sub_groups: dict | None = None) -> list[MemSet]:
     """Sets one change away: one Sub swapped for another allowed memory, or the Main replaced (by a Sub, which
     then leaves the Subs, or by any other memory)."""
     out = []
-    for i, old in enumerate(s.subs):
-        for new in sub_pool(mems, s.main, cross_plan):
+    for i, _ in enumerate(s.subs):
+        for new in sub_pool(mems, s.main, cross_plan, sub_groups):
             if new not in s.subs:
                 out.append(MemSet(s.main, tuple(sorted(s.subs[:i] + (new,) + s.subs[i + 1:]))))
     for new in sorted(k for k, m in mems.items() if can_main(m) and k != s.main):
-        pool = set(sub_pool(mems, new, cross_plan))
+        pool = set(sub_pool(mems, new, cross_plan, sub_groups))
         rest = [k for k in s.subs if k != new] + ([s.main] if new in s.subs else [])
         rest = [k for k in rest if k in pool]
         if len(rest) == min(subs, len(pool)):
@@ -779,18 +895,21 @@ def bootstrap_top(samples: list[list[float]], target, max_score, n: int = 1000) 
     return round(hits / n, 3)
 
 
-def row(c: Cls, mems: dict[str, Memory], base_deck: list[str], target, max_score) -> dict:
+def row(c: Cls, mems: dict[str, Memory], base_deck: list[str], target, max_score,
+        held: list[float] | None = None) -> dict:
     st = c.cfg["memset"]["stats"]
     diff_in = Counter(c.cfg["deck"]) - Counter(base_deck)
     diff_out = Counter(base_deck) - Counter(c.cfg["deck"])
     s0 = c.sets[0]
-    return {"main": s0.main, "subs": list(s0.subs), "same_battle": [x.members() for x in c.sets[1:]],
+    return {"key": set_key(s0), "main": s0.main, "subs": list(s0.subs), "same_battle": [x.members() for x in c.sets[1:]],
             "plan": mems[s0.main].plan, "power": [mems[k].power for k in s0.members()],
             "deck": c.cfg["deck"], "deck_vs_power_top": {"in": sorted(diff_in.elements()),
                                                          "out": sorted(diff_out.elements())},
             "items": c.cfg["items"][:len(mems[s0.main].items)], "mults": c.cfg["mults"], "stamina": c.cfg["stamina"],
-            "stats": {k: st[k] for k in TYPES}, "extrapolated": st["extrapolated"], "missing_pct": st["missing"],
-            "greedy": _summ(c.scores, target, max_score), "race": _summ(c.race, target, max_score),
+            "stats": {k: st[k] for k in TYPES}, "pct_source": st["source"], "pct_beyond": st["beyond"],
+            "extrapolated": st["extrapolated"], "pct_unresolved": st["unresolved"], "missing_pct": st["missing"],
+            "greedy": _summ(c.scores, target, max_score), "greedy_held_out": _summ(held or [], target, max_score),
+            "race": _summ(c.race, target, max_score),
             "notes": sorted(set(c.cfg["memset"]["notes"]))}
 
 
@@ -801,3 +920,11 @@ def load_catalogue(path: str | Path) -> dict:
 def memories_dir() -> Path:
     root = Path(os.environ["GK_DATA"]) if os.environ.get("GK_DATA") else Path(__file__).resolve().parents[3] / "data"
     return root / "road" / "memories"
+
+
+def sub_slots(cat: dict, stage: int, given: int | None = None) -> int:
+    """Sub slots on a stage: `given` (0 is a real answer), else the catalogue's `subs_by_stage`, else 3."""
+    if given is not None:
+        return given
+    v = (cat.get("subs_by_stage") or {}).get(str(stage))
+    return int(v) if v is not None else 3
