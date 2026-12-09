@@ -11,9 +11,10 @@ given to the idol whose memory key (「メイン決定: <key>」, 「set <key> +
 $GK_DATA/road/memories/*.json. A card read in more than one way keeps its most frequent reading (OCR noise, e.g.
 柔らかな光の中で+ with its (2回) / (3回) swapped, comes up once or twice).
 
-`--add` adds a customisation no log shows, one per flag ('idol|card|line / line'): road.py's `customised` only
-takes a card whose in-battle text differs from P図鑑 in numbers, so a customisation that adds a clause is never
-read (輝くキミへ+ 「持続効果+」, docs/architecture.md, Divergence report). Prints the JSON on stdout.
+`--add` adds a customisation no log shows, one per flag ('idol|card|line / line'): road.py's `customised` took
+only number changes before 2026-12-10, so an older log never shows a clause customisation (輝くキミへ+ 「持続効果+」).
+tools/exam/customs_from_reads.py supersedes this: it reads every recorded battle text against master data and
+needs no hand-entered line. Prints the JSON on stdout.
 
 The log does not say which memory holds a customised card, and divergence.py applies one to every config of the
 idol whose deck has the card, so vet the file with divergence.py: a customisation of one memory shows up as a new

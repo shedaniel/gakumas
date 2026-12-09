@@ -17,8 +17,8 @@ triggers installed before the cut are not on screen, so the engine (one-step or 
 whose stage file's deck lacks some of its hand cards (another memory set's file: the P items may differ too) is
 kept but marked, and the tables say how much of each group comes from such traces.
 
-`--custom` (JSON {idol: {card: [lines]}}, tools/exam/customs_from_log.py) adds customised cards the configs lost
-(a stage file keeps only its last battle's). `--md` writes the report as Markdown. GK_DATA picks the data
+`--custom` (JSON {idol: {card: record}}, tools/exam/customs_from_reads.py; the older {idol: {card: [lines]}} of
+customs_from_log.py works too) adds customised cards the configs lost (a stage file keeps only its last battle's). `--md` writes the report as Markdown. GK_DATA picks the data
 directory when --data is not given. Findings: docs/architecture.md, Fidelity against real battles.
 """
 from __future__ import annotations
@@ -126,13 +126,65 @@ def memset_config(path: Path, rows: list[dict], data: Path) -> tuple[dict | None
     return cfg, s["key"]
 
 
-def with_custom(cfg: dict, idol: str, customs: dict) -> tuple[dict, list[str]]:
-    """The config with the customised cards `customs` ({idol: {card: [lines]}}, `--custom`) names for this idol
-    added, for each deck card the config has no customisation for; and the names added."""
+def with_custom(cfg: dict, idol: str, customs: dict, members: list[str] | None = None) -> tuple[dict, list[str]]:
+    """The config with the customised cards `customs` ({idol: {card: record or [lines]}}, `--custom`) names for
+    this idol added, for each deck card the config has no customisation for; and the names added. A record
+    naming its `memories` is skipped when the battle's set (`members`) is known and holds none of them."""
     have = cfg.get("custom") or {}
     deck = {_fold(n) for n in cfg.get("deck") or []}
-    add = {n: list(v) for n, v in (customs.get(idol) or {}).items() if n not in have and _fold(n) in deck}
+    add = {}
+    for n, v in (customs.get(idol) or {}).items():
+        if n in have or _fold(n) not in deck:
+            continue
+        if isinstance(v, dict) and v.get("memories") and members and not set(v["memories"]) & set(members):
+            continue
+        add[n] = list(v) if isinstance(v, list) else v
     return ({**cfg, "custom": {**have, **add}} if add else cfg), sorted(add)
+
+
+def master_records(cfg: dict, data: Path) -> tuple[dict, list[str]]:
+    """The config with each older `custom` entry (P図鑑 lines with the battle's numbers, OCR noise and all) that a
+    master pick renders replaced by that pick's record (gk.exam.customs.detect), and one that renders the plain
+    card or belongs to a card master lists without options dropped (an OCR slip); and the names changed. Lines
+    that are the other upgrade state's text (a misnamed card) stand. Without <data>/master/customs.json nothing
+    changes."""
+    from gk.exam import customs
+
+    master = customs.master_customs(data)
+    have = cfg.get("custom") or {}
+    if not master or not any(isinstance(v, list) for v in have.values()):
+        return cfg, []
+    try:
+        cards = json.loads((data / "zukan" / "zukan.json").read_text())["kinds"]["card"]
+    except (OSError, ValueError, KeyError):
+        return cfg, []
+    by_fold = {customs.fold(e["name"]): e for e in reversed(cards)}
+    new, done = dict(have), []
+    for n, v in have.items():
+        e = by_fold.get(customs.fold(n))
+        if not isinstance(v, list) or e is None:
+            continue
+        plain = [list(c.get("effects") or []) for c in cards
+                 if c is not e and customs.fold(c["name"]).rstrip("+") == customs.fold(e["name"]).rstrip("+")]
+        m = master.get(customs.fold(e["name"]))
+        if m is None or any(customs.key("".join(p)) == customs.key("".join(v)) for p in plain):
+            continue   # unknown to master, or the other upgrade state's text (a misnamed card): the lines stand
+        rec = customs.detect(e["name"], list(e.get("effects") or []), "".join(v), m, plain)
+        if rec is None:
+            new.pop(n)
+            done.append(f"{n} (none)")
+        elif rec["source"] == "master":
+            new[n] = rec
+            done.append(n)
+    return ({**cfg, "custom": new} if done else cfg), done
+
+
+def set_members(path: Path, rows: list[dict], info: dict) -> list[str] | None:
+    """The memory keys of the trace's set: the ranker set it was matched to, else the set road-clear formed."""
+    from gk.exam.memsets import parse_set_key
+
+    key = info.get("key") if info.get("source") == "memset" else (rows[0].get("memset") or {}).get("key") if rows else None
+    return list(parse_set_key(key).members()) if key else None
 
 
 def usable(path: Path, stages: Path, customs: dict | None = None) -> tuple[list[dict], dict | None, dict]:
@@ -165,8 +217,11 @@ def usable(path: Path, stages: Path, customs: dict | None = None) -> tuple[list[
         info["cut"] = cut[0]
         rows = rows[:cut[0]]
     info["kept"] = len(rows)
+    cfg, upgraded = master_records(cfg, stages.parent.parent)
+    if upgraded:
+        info["custom_master"] = upgraded
     if customs:
-        cfg, added = with_custom(cfg, NAME.match(path.name)["idol"], customs)
+        cfg, added = with_custom(cfg, NAME.match(path.name)["idol"], customs, set_members(path, rows, info))
         if added:
             info["custom_added"] = added
     return rows, compiled(cfg), info
@@ -272,7 +327,7 @@ def main() -> None:
     ap.add_argument("--min", type=int, default=3, help="mismatches a group needs to be ranked")
     ap.add_argument("--top", type=int, default=25)
     ap.add_argument("--worst", type=int, default=30, help="single checks listed")
-    ap.add_argument("--custom", type=Path, help="JSON {idol: {card: [lines]}}: customised cards to add to every "
+    ap.add_argument("--custom", type=Path, help="JSON {idol: {card: record or [lines]}}: customised cards to add to every "
                     "config of that idol whose deck holds the card and has no customisation for it")
     a = ap.parse_args()
     data = Path(a.data)
@@ -369,6 +424,8 @@ def main() -> None:
         note = i.get("skip") or (f"cut at row {i['cut']} (resume)" if "cut" in i else "")
         if i.get("deck_missing"):
             note += (", " if note else "") + "deck lacks " + ", ".join(i["deck_missing"][:4])
+        if i.get("custom_master"):
+            note += (", " if note else "") + "custom from master: " + ", ".join(i["custom_master"])
         if i.get("custom_added"):
             note += (", " if note else "") + "custom added: " + ", ".join(i["custom_added"])
         out.append(f"| {n} | {i.get('source', '')} {i.get('key') or ''} | {i.get('kept', 0)}/{i['rows']} | {note} |")

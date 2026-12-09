@@ -119,3 +119,85 @@ def test_divergence_adds_known_customisations():
     got, added = with_custom(cfg, "アイドル", customs)
     assert added == ["カードA+"] and got["custom"] == {"カードB": ["x"], "カードA+": ["好印象+5"]}
     assert with_custom(cfg, "other", customs) == (cfg, [])
+
+
+def test_divergence_keeps_a_memorys_customisation_to_its_sets():
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools" / "exam"))
+    from divergence import with_custom
+    cfg = {"deck": ["カードA+"], "custom": {}}
+    rec = {"effects": [{"kind": "value", "line": "好印象+5", "to": "好印象+6"}], "memories": ["M#4"]}
+    customs = {"アイドル": {"カードA+": rec}}
+    assert with_custom(cfg, "アイドル", customs, ["M#0", "M#1"])[1] == []
+    assert with_custom(cfg, "アイドル", customs, ["M#0", "M#4"])[1] == ["カードA+"]
+    assert with_custom(cfg, "アイドル", customs, None)[1] == ["カードA+"]   # the set is not known
+
+
+def _desc(kind, text="", et="Unknown", origin="", label="", **kw):
+    d = {"produceDescriptionType": f"ProduceDescriptionType_{kind}", "examDescriptionType": f"ExamDescriptionType_{et}",
+         "text": text, "originProduceExamEffectId": origin, "targetId": label}
+    if kind == "ProduceExamEffectType":
+        d["examEffectType"] = f"ProduceExamEffectType_{label}"
+        d["targetId"] = ""
+    d.update(kw)
+    return d
+
+
+def test_masterdata_renders_customisation_picks():
+    """A made-up card in the master tables' shape: 好印象+5 / 好印象の80%分パラメータ上昇 / a trigger, with a
+    number option (2 levels), a cost option, a clause change and an added effect."""
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools" / "exam"))
+    from masterdata import card_customs
+    dot = lambda o: _desc("ProduceDescriptionName", origin=o, targetId="Label_StyleDot")
+    descs = [_desc("Exam", et="CustomizeInitialAdd"),
+             dot("e1"), _desc("ProduceExamEffectType", "好印象", origin="e1", label="ExamReview"),
+             _desc("PlainText", "<nobr>+", origin="e1"), _desc("Exam", "5", "CustomizeEffectValue1", "e1"),
+             _desc("PlainText", "</nobr>", origin="e1"),
+             dot("e2"), _desc("ProduceExamEffectType", "好印象", origin="e2", label="ExamReview"),
+             _desc("PlainText", "の<nobr>", origin="e2"),
+             _desc("Exam", "80", "CustomizeEffectValuePercent1", "e2", effectValue1=800),
+             _desc("PlainText", "%</nobr>分パラメータ上昇", origin="e2"),
+             dot("e3"), _desc("PlainText", "以降、ターン終了時、好印象+1", origin="e3"),
+             _desc("Exam", et="CustomizeEffectAdd"),
+             _desc("ProduceDescription", "レッスン中1回", targetId="Label_ProduceCardMovePositionType_Lost")]
+    card = {"id": "p_card-t", "name": "テスト+", "upgradeCount": 1, "stamina": 5, "forceStamina": 0,
+            "costType": "ExamCostType_Unknown", "maxCustomizeCount": 2, "produceDescriptions": descs,
+            "produceCardCustomizeIds": ["c-pct", "c-cost", "c-change", "c-add"]}
+    cust = [{"id": "c-pct", "customizeCount": 1, "description": "", "produceCardGrowEffectIds": ["g-pct1"], "producePoint": 40},
+            {"id": "c-pct", "customizeCount": 2, "description": "", "produceCardGrowEffectIds": ["g-pct2"], "producePoint": 70},
+            {"id": "c-cost", "customizeCount": 1, "description": "", "produceCardGrowEffectIds": ["g-cost"], "producePoint": 20},
+            {"id": "c-change", "customizeCount": 1, "description": "持続効果+", "produceCardGrowEffectIds": ["g-ch"],
+             "producePoint": 100},
+            {"id": "c-add", "customizeCount": 1, "description": "好印象追加", "produceCardGrowEffectIds": ["g-add"],
+             "producePoint": 70}]
+    T = "ProduceCardGrowEffectType_"
+    grow = [{"id": "g-pct1", "effectType": T + "LessonDependExamReviewAdd", "value": 350},
+            {"id": "g-pct2", "effectType": T + "LessonDependExamReviewAdd", "value": 1150},
+            {"id": "g-cost", "effectType": T + "CostReduce", "value": 2},
+            {"id": "g-ch", "effectType": T + "EffectChange", "value": 0, "playProduceExamEffectId": "e3b",
+             "targetPlayProduceExamEffectIds": ["e3"]},
+            {"id": "g-add", "effectType": T + "EffectAdd", "value": 0, "playProduceExamEffectId": "e4"}]
+    effects = [{"id": "e1", "effectType": "ProduceExamEffectType_ExamReview"},
+               {"id": "e2", "effectType": "ProduceExamEffectType_ExamLessonDependExamReview"},
+               {"id": "e3b", "effectType": "ProduceExamEffectType_ExamStatusEnchant", "customizeProduceDescriptions":
+                [dot("e3b"), _desc("PlainText", "以降、ターン終了時、好印象+1・パラメータ+3", origin="e3b")]},
+               {"id": "e4", "effectType": "ProduceExamEffectType_ExamReview",
+                "customizeProduceDescriptions": [_desc("PlainText", "好印象<nobr>+2</nobr>", origin="e4")]}]
+    out = card_customs({"ProduceCard": [card], "ProduceCardCustomize": cust, "ProduceCardGrowEffect": grow,
+                        "ProduceExamEffect": effects, "ProduceExamTrigger": [], "ProduceCardStatusEnchant": [],
+                        "ProduceDescriptionProduceCardGrowEffect": [
+                            {"type": T + "LessonDependExamReviewAdd", "produceCardCustomizeDescription": "好印象分パラメータ+"},
+                            {"type": T + "CostReduce", "produceCardCustomizeDescription": "コスト値-"}]})
+    e = out["テスト+"]
+    assert e["lines"] == ["好印象+5", "好印象の80%分パラメータ上昇", "以降、ターン終了時、好印象+1"]
+    assert e["flags"] == ["once"] and e["stamina"] == 5
+    assert [o["label"] for o in e["options"]] == ["好印象分パラメータ+", "コスト値-", "持続効果+", "好印象追加"]
+    v = {tuple(x["picks"]): x for x in e["variants"]}
+    assert v[(2, 0, 0, 0)]["lines"][1] == "好印象の195%分パラメータ上昇"
+    assert v[(1, 1, 0, 0)]["lines"][1] == "好印象の115%分パラメータ上昇" and v[(1, 1, 0, 0)]["stamina"] == 3
+    assert v[(0, 0, 1, 0)]["lines"][2] == "以降、ターン終了時、好印象+1・パラメータ+3"
+    assert v[(0, 0, 0, 1)]["lines"] == e["lines"] + ["好印象+2"]
+    assert (2, 1, 0, 0) not in v   # 3 levels, the card takes 2
