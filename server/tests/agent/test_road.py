@@ -397,3 +397,67 @@ def test_known_idols_lists_unlocked_scouted_idols_then_other_road_data(tmp_path)
     (road_dir / "memories" / "葛城リーリヤ.json").write_text("{}")
     assert road.known_idols(tmp_path) == ["藤田ことね", "氷渡香名江", "篠澤広", "葛城リーリヤ", "有村麻央"]
     assert road.known_idols(tmp_path / "none") == []
+
+
+def stage25_result(rows: int, ts: float, cut_third: bool = False):
+    """The 不合格 ranking of 氷渡香名江 stage 25 (2026-12-10, try 2) as OCR elements, its first `rows` rows in."""
+    from gk.agent.scene import El, View
+
+    pts = [("491,263 Pt", 0.31), ("350,818 Pt", 0.42), ("210,563 Pt", 0.535), ("203,813 Pt", 0.645),
+           ("105,363 Pt", 0.757)]
+    els = [El("text", (0.05, 0.13, 0.15, 0.04), "不合格")]
+    els += [El("text", (0.3, y - 0.014, 0.18, 0.028), "550 Pt" if cut_third and i == 2 else t)
+            for i, (t, y) in enumerate(pts[:rows])]
+    if rows >= 4:
+        els.append(El("button", (0.83, 0.615, 0.1, 0.03), "ログ"))
+    els += [El("button", (0.03, 0.87, 0.25, 0.05), "再挑戦"), El("button", (0.33, 0.87, 0.35, 0.05), "一覧に戻る")]
+    return View(els, ts)
+
+
+class ResultRun:
+    """A Run whose scenes come from a list, in order; the last stays on screen, and a wait that it does not
+    satisfy fails as Run.scene's does."""
+
+    def __init__(self, views):
+        self.views, self.steps = list(views), []
+
+    async def scene(self, want=lambda v: True, what="the screen", timeout=0.0):
+        from gk.agent.actions import Failed
+
+        while self.views:
+            v = self.views.pop(0) if len(self.views) > 1 else self.views[0]
+            if want(v):
+                return v
+            if len(self.views) == 1 and v is self.views[0]:
+                break
+        raise Failed(f"waited for {what}")
+
+    async def step(self, text, level="info"):
+        self.steps.append((level, text))
+
+
+def test_settled_result_waits_for_the_ranking_to_stop_moving():
+    import asyncio
+
+    from gk.agent.scene import El, View
+
+    title = View([El("text", (0.2, 0.7, 0.6, 0.08), "不合格")], 1)  # the title card the battle ends on
+    r = ResultRun([title, stage25_result(4, 2, cut_third=True), stage25_result(5, 3), stage25_result(5, 4)])
+    v = asyncio.run(road.settled_result(r))
+    assert v.ts == 4 and not r.steps
+    assert road.pt_rows(v) == (491263, 350818, 210563, 203813, 105363)
+    assert road.our_rank(v) == 4
+    ours, others = road.result_scores(v)
+    assert ours == 203813 and others == [491263, 350818, 210563, 105363]
+
+
+def test_settled_result_falls_back_when_the_ranking_never_settles():
+    import asyncio
+
+    from gk.agent.scene import El, View
+
+    r = ResultRun([stage25_result(4, 1, cut_third=True), stage25_result(5, 2)])
+    assert asyncio.run(road.settled_result(r)).ts == 2 and r.steps[0][0] == "warn"
+    title = View([El("text", (0.2, 0.7, 0.6, 0.08), "CLEAR")], 1)
+    r = ResultRun([title])  # no ranking at all: the screen as it is
+    assert asyncio.run(road.settled_result(r)).find("CLEAR")

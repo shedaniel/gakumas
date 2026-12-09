@@ -1721,7 +1721,7 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         await nap(r, 1.2)
     from gk.agent.actions import Failed
 
-    v = await r.scene(timeout=20)
+    v = await settled_result(r)
     rows = [norm(e.text) for e in sorted(v.elements, key=lambda e: e.centre[1])
             if re.search(r"\d[\d,]*\s*[Pp]t|\d(st|nd|rd|th)|位|合格", norm(e.text))]
     await r.step("ranking: " + " / ".join(rows)[:300])
@@ -1750,6 +1750,36 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
 
 
 PT = re.compile(r"(\d{1,3}(?:,\d{3})+|\d+)\s*[Pp]t")
+
+
+def pt_rows(v: View) -> tuple[int, ...]:
+    """The 「…Pt」 values on screen, top to bottom."""
+    return tuple(p for _, p in sorted((e.centre[1], int(m.group(1).replace(",", ""))) for e in v.elements
+                                      for m in [PT.search(norm(e.text))] if m))
+
+
+async def settled_result(r: Run, timeout: float = 30.0) -> View:
+    """The result ranking once it has stopped moving: a battle ends on a 不合格 / CLEAR title card, then the
+    ranking rows slide in one by one, so the first scene after the last play is either. Waits for the ranking
+    (results_ranking: ログ and ≥3 Pt rows) to read the same Pt rows twice running; if it never does, the last
+    ranking seen, else whatever the screen shows."""
+    from gk.agent.actions import Failed
+
+    end, last = time.time() + timeout, None
+    while (left := end - time.time()) > 0:
+        try:
+            v = await r.scene(lambda v: results_ranking(v) and (last is None or v.ts > last.ts),
+                              "the result ranking", left)
+        except Failed:
+            break
+        if last is not None and pt_rows(v) == pt_rows(last):
+            return v
+        last = v
+    if last is not None:
+        await r.step("result ranking never read the same twice: taking the last read", "warn")
+        return last
+    await r.step("result ranking not seen: reading the screen as it is", "warn")
+    return await r.scene(timeout=10)
 
 
 def our_rank(v: View) -> int | None:

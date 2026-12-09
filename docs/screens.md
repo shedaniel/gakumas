@@ -93,7 +93,9 @@ A free practice mode: no stamina or items. Contest tab → アイドルへの道
      items with their texts. 閉じる at 270,870.
    - **Battle log** (`log*`): per turn, every change with its source: 「スキルカード「…」 好印象 0 → 9」,
      「持続効果「好印象」 スコア 0 → 153」, item and 応援 draws.
-6. **Result**: the final ranking (each competitor's Pt and Vo/Da/Vi split; ours has ログ). A pass shows
+6. **Result**: the final ranking (each competitor's Pt and Vo/Da/Vi split; ours has ログ). It opens on a full-screen 不合格 (or
+   pass) title card; the ranking rows then slide in one by one, with 再挑戦 and 一覧に戻る under them (stage 25 of
+   氷渡香名江: six rows, 1st 491,263 and 2nd 350,818 on both tries of 2026-12-10, 3rd 210,563). A pass shows
    「N位」 and 次へ, then CLEAR with the stage's stars; a fail shows 不合格. Then 再挑戦 or 一覧に戻る
    (back to the idol map). Retrying costs nothing.
 

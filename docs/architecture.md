@@ -1164,7 +1164,12 @@ and plays to the end:
    9 times); the dial then stays at 1. A new hand with the dial unchanged, after the mirror's turn was over, counts as
    an added turn: the total grows by one, the mirror's turns (and multipliers, the last turn's) are extended if its
    own ExtraTurn did not already, and its turn end runs.
-6. **End**: the ranking (≥3 「…Pt」 rows), 不合格, or CLEAR; the result is the ranking, then 次へ to CLEAR.
+6. **End**: `settled_result` waits (up to 30 s) for the result ranking (`results_ranking`: ログ and ≥3 「…Pt」
+   rows) to read the same Pt rows twice running, and reads the result from that; without a steady read it takes
+   the last ranking seen, or the screen as it is, with a warning step. A battle ends on a 不合格 / CLEAR title card
+   and the rows then slide in one by one, so the first scene after the last play is not the result: on 2026-12-10
+   (氷渡香名江 stage 25) one try read only 「491,263Pt / 350,818Pt / 550Pt」 (no ログ, so no rank, and 3rd's
+   210,563 cut to 550) and the next read only 「不合格」. Then 次へ to CLEAR.
    `result_scores` splits the 「…Pt」 rows into ours (the row with ログ; without ログ but all six rows, the one
    nearest the mirror's final score) and the others', best first; with at least three others they are appended to
    the stage file's `rivals_seen` as `{t, ours, rivals}`, which sets the next try's `target`.
