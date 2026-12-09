@@ -289,3 +289,11 @@ def test_read_file_gives_the_games_turns(tmp_path):
     write(tmp_path, "t.jsonl", [dial(1, 3), dial(2, 3), dial(3, 2)])
     rows, _ = traces.read_file(tmp_path / "t.jsonl")
     assert [r["turn"] for r in rows] == [1, 1, 2]
+
+
+def test_only_a_row_past_the_schedule_at_dial_one_adds_a_turn(data):
+    m = traces.Mirror(ensure_compiled(CONFIG), 1)
+    m.observe_turn({"turn": 2, "turns_left": 3, "type": "da"})   # a stale dial (2 left at T2)
+    assert m.s.max_turns == 3 and len(m.s.mults) == 3
+    m.observe_turn({"turn": 4, "turns_left": 1, "type": "vo"})   # a turn added after the schedule
+    assert m.s.max_turns == 4 and len(m.s.mults) == len(m.s.turn_types) == 4

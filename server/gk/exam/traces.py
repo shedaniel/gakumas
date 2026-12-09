@@ -109,8 +109,8 @@ class Mirror:
         schedule's % for that type wins over the HUD's (a misread digit), when the schedule has it."""
         s = self.s
         t = (turn or s.turn) - 1
-        if row.get("turn") and row.get("turns_left"):
-            total = row["turn"] + row["turns_left"] - 1
+        if row.get("turn") and row.get("turns_left") == 1:  # an added turn: played after N, at dial 1
+            total = row["turn"]
             if total > s.max_turns:
                 s.mults = s.mults + [s.mults[-1]] * (total - s.max_turns)
                 if s.turn_types:
