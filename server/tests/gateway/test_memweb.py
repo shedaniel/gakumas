@@ -112,6 +112,8 @@ def test_routes(road, monkeypatch):
     assert len(c.get(f"/api/memories/{IDOL}/rankings?top=1").json()["stages"][0]["sets"]) == 2
     assert c.get(f"/road/memories/{IDOL}/G%230.png").status_code == 200
     assert c.get(f"/road/memories/{IDOL}/preview/G%230.png").status_code == 200
-    assert c.get("/road/memories/../secret.png").status_code != 200
+    # encoded, so the client does not normalise it away (a plain ../ reaches the SPA fallback as /secret.png)
+    assert c.get("/road/memories/%2e%2e/secret.png").status_code == 404
+    assert c.get("/road/memories/..%2f..%2fsecret.png").status_code == 404
     assert c.get("/road/memories/%2e%2e/secret.png").status_code != 200
     assert c.get(f"/road/memories/{IDOL}.json").status_code == 404
