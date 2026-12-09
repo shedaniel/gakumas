@@ -271,6 +271,8 @@ The inspector on the right has Pアイテム (each stage item's icon, name, 残�
 | `sim.py` | `State`, `new_state`, `begin`, `add_stage`, `legal_actions`, `apply`, `end_turn`, `step`, `playable`, `stamina_cost` |
 | `search.py` | `evaluate`, `choose`, `best`; solvers `race` (default), `plan` and `ucb`; `turn_plans`; rollout policies `playout` + `value` / `value_timed` (weights `WEIGHTS` per plan) and `rollout` + `heuristic`; helper processes (see Search) |
 | `master.py` | the game's master data as a check on what the road agent reads (never a source for it): `load_road`, `schedule`, `match_stage`, `reference`, `with_reference`, `rivals`, `idol_binding` (Master data below) |
+| `memsets.py` | the memory-set ranker, offline: catalogue → memories (`memories`, `resolve_card`), `enumerate_sets`, `build_deck`, `StatModel` (stat → stage %), `set_config`, `dominated`, `rank` (see Memory sets below) |
+| `tools/exam/memsets.py` | ranks an idol's memory sets for one stage from the catalogue and master data, prints the top sets and writes JSON (see Memory sets) |
 | `gbench.py` | gakumas-bench problems: `fetch`, `load`, `convert` (a problem → a stage config by name through the rule DB), `summary` / `sets` / `problem` for the console (see gakumas-bench) |
 | `tools/exam/gbench.py` | fetch / convert / run / report on gakumas-bench (see gakumas-bench) |
 | `stage.py` | the exam emulator: stage config → `Session` (play, undo, hand override, recommend, autoplay, `view()`); see Exam emulator |
@@ -405,6 +407,87 @@ Statuses for a mirror: put パラメータ上昇量減少 in `pct["score_down"]`
 The schedule popup never shows turn 1's event or the current turn's (the screen has 「現在Nターン目」 and then only 「Nターン後」 rows; the battle's left column shows only the next event), so none of the 16 saved stages has a turn-1 event in `events`. Master data has one for stages 4, 5, 6, 7, 9, 10, 16, 17, 18 and 19 (stage 16 気まぐれ, 17 眠気, 18 スランプ after each active card, 19 手札減少 on each removal, 10 固定体力消費3 under 好調), and a turn 2 for stage 6; the read also had stage 18's 「ターン開始後、スキルカードを引く」 at T2 for T3, and stage 10's T11 / T12 and stage 11's T11 as copies of the next row. A turn-1 event shows on a battle screen only through its effect in the status list (stage 16's 気まぐれ at T1, stage 18's スランプ from T2), which the mirror syncs anyway. The screen path for it is the stage setup's 応援/トラブル icons (アイドルへの道 battles, Setup events).
 
 History: a first version (2026-12-08, `apply_master`) put master events, `rivals` and `target` into the live config. That broke the rule above; `tools/exam/master_stages.py --write` moves such files back (the read from `events_ocr` into `events`, the rest under `reference`).
+
+### Memory sets
+
+`memsets.py` ranks the sets an アイドルへの道 stage can be formed with (one Main + the stage's Subs) by simulation,
+offline. Its input is an idol's memory catalogue (`<data dir>/road/memories/<idol>.json`, the contract in
+docs/research/memory-catalogue.md) and one base stage config per plan among the Mains: the stage's events, its own
+P items, turns, rivals and `target`. `tools/exam/memsets.py` builds those bases from master data the way
+road_estimate.py does (plan → family by `PLAN_FAMILY`, the variant the idol's saved stages matched on stages ≤ 20,
+else the scouted one, else 0001; turn count `TURNS_*`; turn-type counts from the scouted 審査基準; `target` = beat
+the rival at place `--rank`). Background and effect sizes: docs/research/memory-sets.md.
+
+**A set's battle config** (`set_config`):
+
+- **Cards.** Catalogue cards resolve to rule DB names (`resolve_card`). The exact name comes first, then the P図鑑
+  `id`'s name when the zukan is on the box, then the name with OCR variants folded (spaces, +, ♪/』, !; 一 → ー,
+  三 → ミ). Each is taken at its `upgraded` state.
+- **Deck** (`build_deck`): the Main's cards, the Subs' cards, then the Main plan's 2 basic cards (`BASICS`, read
+  from the 2026-12-09 scouts; the catalogue's `basics` overrides). `restricted` cards are left out. A 重複不可 card
+  (rule flag `unique`, upgraded or not) is kept once. The Main's copy wins, and among the Subs the upgraded copy
+  wins, because the Sub order is ours to pick. That the game marks the later slot's copy 重複 is an assumption.
+- **Items**: the Main's items (item rule DB text) + the base config's stage items. The Main's plan picks the base,
+  so a 好調 Main gets the 好調 family's events and 固定 items.
+- **Stats** (`set_stats`): the Main's `as_main` + each Sub's `as_sub` deltas, 体力 too.
+  - The stage % comes from `StatModel`, one fit per plan and stat. It is the pool-adjacent-violators monotone fit of
+    the catalogue's (stat, %) samples: every `as_main`, and an `as_sub` that carries `<stat>_pct`. It is piecewise
+    linear between the samples.
+  - Past the samples the end segment's slope is extended (with one sample, proportionally), and the set lists that
+    stat under `extrapolated`. A Main alone takes its read % exactly.
+  - The fit is per plan because the same stage gives another % under another family: Da 2957 gave 3262% under
+    好調 (mp-gam-tile), and Da 4001 gave 2962% under 好印象 (mp-main).
+- **Turn types** (`seeded`): with `type_counts` (hi, mid, lo) the types are drawn per seed as road_estimate does,
+  with the set's own stat order. Only the seed drives the draw, so sets stay paired.
+
+**Ranking** (`rank`). It uses simulation only. The utility of a game is its score on `MAX_SCORE_STAGES` ({24}),
+else `BIG`·[score ≥ target] + score. The mean of the utility therefore ranks by P(rank wanted), then by mean
+score. Every set plays the same seeds.
+
+1. Enumerate every set. Sets of the Main's plan only, unless `cross_plan`. With fewer allowed memories than Sub
+   slots, a slot stays empty. Sets with the same battle config merge.
+2. Drop dominated sets. A set is dominated when another set has the same deck multiset, items, customised cards,
+   stage, 体力 and stat order, and every multiplier ≥. This is exact for the engine: the same plays score at
+   least as much. 体力 must be equal, because rules test it both ways (「体力が50%以下の場合」, 63 item rules). The
+   pruning is skipped when a rule of the battle tests the score (`score_keyed`); the rule DB has none today.
+3. Screen with greedy self-play (`search.playout`, about 5 ms a game) at `n0` seeds.
+   - At most `exhaustive` (256) live configs are all played.
+   - Above that, a beam local search runs (beam 8). A neighbour swaps one Sub, or replaces the Main (a Sub moves
+     up, or another memory comes in). It starts from each Main with its ステージ総合力-top Subs and stops when
+     the beam stops changing (`local_search_converged`), or at `max_sets`.
+   - Then `probe` random unplayed sets are played. The result counts how many beat the top (`probe.beat_top`)
+     and how many would have entered the pool.
+4. Successive halving to `seeds` (200). Each round doubles the seeds and keeps the better half, plus any set within
+   2 paired SE of the leader, up to ¾.
+5. Play the `finalists` (3), and the ステージ総合力 top set for reference, with `race` at `rollouts` (32) a
+   decision. That is deterministic: `max_rollouts`, one worker, seeded. Its seeds are fresh (`RACE_SEED_OFFSET`),
+   in blocks of 8. It stops once the top leads the runner-up by `race_z` (2) paired SE, or at `race_seeds` (32).
+   The finalists are ranked by the race's utility.
+
+`stability` in the result holds:
+
+- the share of sets played (`fraction_played`) and the probe;
+- greedy's paired z of the top over the runner-up, and a seed bootstrap of P(top stays top);
+- the same two for race, and whether race kept greedy's order.
+
+Each set row has its keys, deck, the deck diff against the ステージ総合力 top set, items, multipliers, 体力, the
+greedy and race mean / p10 / p50 / p90 / P(target), `extrapolated` and notes. The notes cover weak card reads,
+unresolved names, 制限 unread and duplicate customised cards.
+
+Cost on this box (12 cores, load 2–5, `--jobs 4`), stage 24 with master bases:
+
+| Catalogue | Sets | Live after dominance | Played | Greedy games | Race games | Wall |
+|---|---|---|---|---|---|---|
+| fixture (6 memories, 2 plans) | 6 | 6 | 100% | 648 | 96 | 39 s |
+| synthetic 20 memories (12 好印象 + 8 好調), same plan | 2,260 | 950 | 11% (249) | 5,288 | 128 | 53 s |
+| the same, `--cross-plan` (no race) | 19,380 | 10,953 | 6% (1,244) | 21,336 | – | 27 s |
+
+On both synthetic runs the local search converged. Of the 64 probe sets, none beat the top. On the same-plan run,
+5 would have entered the 32-set pool at 16 seeds. The synthetic catalogue (made by a scratch script: random SR/SSR
+cards of the plan, stats ×0.85–1.05 of the fixture's) gives every memory of a plan the same items. Many sets then differ only in which memory
+is the Main, so dominance removes more than a real catalogue would. On the fixture the three 好印象 finalists are
+the same four memories with another Main (the same deck). Race scores them within noise (top z 0.16 after 32
+seeds), and the result says so.
 
 ### Choice points
 
