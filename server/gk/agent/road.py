@@ -25,6 +25,7 @@ import logging
 import random
 import re
 import time
+from collections import Counter
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -32,6 +33,7 @@ from typing import TYPE_CHECKING
 import cv2
 import numpy as np
 
+from gk.agent import doom
 from gk.agent.ahead import Ahead, search_key
 from gk.agent.scene import El, View, norm
 from gk.agent.timing import clock, nap
@@ -1111,12 +1113,21 @@ def tap_landed(tapped: tuple[str, list[str]] | None, misplay: dict | None, hand:
     return name != "SKIP" and hand.count(name) < before.count(name)
 
 
-def which_landed(pre: sim.State, meant: int, hud: dict, st: dict[str, dict] | None, steps: int) -> int:
+def which_landed(pre: sim.State, meant: int, hud: dict, st: dict[str, dict] | None, steps: int,
+                 gone: Counter | None = None) -> int:
     """The hand card whose play best explains the next read. A tap can play the card beside the one meant
     (stage 19: twice, both the turn's last play, so the hand cannot tell). `pre` is the mirror before the
     play, `hud` / `st` the next read, `steps` the turns ended since. Each playable hand card is played on a
     copy (then those turn ends) and compared on score, 体力, 元気 and, with a status read, 集中 and 好調;
-    `meant` is kept unless another card fits clearly better (under half its error)."""
+    `meant` is kept unless another card fits clearly better (under half its error).
+
+    `gone`: the names that left the hand, when the turn went on and the hand shows it. The card meant left:
+    it was played, whatever the numbers say (21 of the 25 in-turn misplays the traces logged before
+    2026-12-10 named a card still in the hand while the one meant had left). Otherwise only a card that left
+    is a candidate."""
+    if meant == sim.REST or (gone and pre.cards[meant].name in gone):
+        return meant
+
     def err(x: int) -> float:
         s = pre.copy()
         rng = random.Random(0)
@@ -1135,12 +1146,10 @@ def which_landed(pre: sim.State, meant: int, hud: dict, st: dict[str, dict] | No
             e += abs(s.good - (st.get("好調", {}).get("turns") or st.get("好調", {}).get("n") or 0))
         return e
 
-    if meant == sim.REST:
-        return meant
     names = {pre.cards[meant].name}
     cands = []
     for x in pre.hand:
-        if pre.cards[x].name not in names and sim.playable(pre, x):
+        if pre.cards[x].name not in names and sim.playable(pre, x) and (not gone or pre.cards[x].name in gone):
             names.add(pre.cards[x].name)
             cands.append(x)
     if not cands:
@@ -1163,6 +1172,89 @@ async def empty_hand(r: Run) -> bool:
     return any("手札" in norm(e["text"]) and "0枚" in norm(e["text"]) for e in got["note"])
 
 
+TAP_GAP = 0.7  # from the tap that selects a card to the tap that plays it
+LIFT_WAIT = 1.2  # the most the playing tap waits for the selected card's title read
+SKIP_BACK = 1.0  # wait_ready: how long SKIP may take to come back before the full read looks for a popup
+SKIP_ANIMATION = 3.0  # the same after a full read that found nothing to answer
+
+
+def tooltip_box(frame: np.ndarray) -> tuple[int, int] | None:
+    """(top, bottom) of the white detail box a selected card opens above the hand, or None. The box spans x
+    68–470 and ends at y ≈ 607 over a pointer to the card; its height follows the card's text (165–192 px seen).
+    Found by its left margin (x 72–81, never under text) and the row across it, white from y 560–630 up; a
+    pile sheet or a list row is under 90 px of that, or not there at all."""
+    hsv = cv2.cvtColor(frame[300:631], cv2.COLOR_BGR2HSV)
+    white = (hsv[:, :, 1] < 30) & (hsv[:, :, 2] > 225)
+    margin, across = white[:, 72:82].mean(axis=1), white[:, 80:460].mean(axis=1)
+    y = 630 - 300
+    while y > 260 and not (margin[y] > 0.9 and across[y] > 0.8):
+        y -= 1
+    if y <= 260:
+        return None
+    bottom = y
+    while y > 0 and margin[y - 1] > 0.9:
+        y -= 1
+    return (y + 300, bottom + 300) if bottom - y >= 90 else None
+
+
+def lift_verdict(title: str | None, meant: str, names: list[str]) -> str:
+    """Whether the selected card's title read is the card meant: "ok", "wrong" (clearly another card of the
+    deck) or "unknown" (no read, no deck name, or only a + apart: the two are taken as one, as before)."""
+    if not title:
+        return "unknown"
+    got, score = best_name(title, names)
+    if got is None:
+        return "unknown"
+    if name_key(got) == name_key(meant):
+        return "ok"
+    if name_key(got).rstrip("+") == name_key(meant).rstrip("+"):
+        return "unknown"
+    mine = SequenceMatcher(None, name_key(title), name_key(meant)).ratio()
+    return "wrong" if score >= 0.7 and mine < score - 0.15 else "unknown"
+
+
+async def select_card(r: Run, x: float, meant: str, names: list[str]) -> tuple[str, str | None]:
+    """Tap the card at x once: it lifts and opens its detail box. Read the box's title as soon as the box shows
+    (a crop of the frame, one OCR call) and return (lift_verdict, the title read). Returns no sooner than
+    TAP_GAP after the tap, the old wait between the two taps, so the playing tap comes no earlier than it did;
+    a read still running at LIFT_WAIT is left to finish unused ("unknown")."""
+    await r.poke(x, CARD_Y)
+    t0 = time.monotonic()
+    task, top = None, 0
+    while time.monotonic() - t0 < LIFT_WAIT:
+        f = await r.frame()
+        if (b := tooltip_box(f)) is not None:
+            top = b[0]
+            task = asyncio.create_task(ocr_regions(r, f, {"title": (80, top + 4, 345, 40)}))
+            break
+        await asyncio.sleep(0.05)
+    title = None
+    if task is not None:
+        done, _ = await asyncio.wait({task}, timeout=max(0.0, LIFT_WAIT - (time.monotonic() - t0)))
+        if task in done and task.exception() is None:  # the title line only, not 「Mental」 under it
+            title = "".join(e["text"] for e in task.result()["title"] if e["box"][1] + e["box"][3] / 2 < top + 31)
+        elif task not in done:
+            task.add_done_callback(lambda t: t.cancelled() or t.exception())
+    if (rest := TAP_GAP - (time.monotonic() - t0)) > 0:
+        await nap(r, rest)
+    return lift_verdict(title, meant, names), title
+
+
+def probe_xs(hand: list[tuple[str, float]], bands: list[float], tried: float, lifted: str | None,
+             names: list[str]) -> list[float]:
+    """Where else the card meant may sit after the tap at `tried` lifted another: first where the hand read put
+    the card that lifted (the read swapped the two), then the other read positions and label strips (card_bands)
+    by distance from `tried`; positions within 30 px of one already listed are dropped."""
+    got = best_name(lifted or "", names)[0]
+    swap = [x for n, x in hand if got and name_key(n) == name_key(got)]
+    rest = sorted([x for _, x in hand] + list(bands), key=lambda x: abs(x - tried))
+    out: list[float] = []
+    for x in swap + rest:
+        if abs(x - tried) > 30 and all(abs(x - y) > 30 for y in out):
+            out.append(x)
+    return out
+
+
 async def landed(r: Run, names: list[str], sig: tuple) -> bool:
     """Whether a play went through: within ~4 s the hand or the turn differs from `sig`, a confirm popup
     shows, or the battle has ended."""
@@ -1172,14 +1264,55 @@ async def landed(r: Run, names: list[str], sig: tuple) -> bool:
 
 async def _landed(r: Run, names: list[str], sig: tuple) -> bool:
     end = time.time() + 4
+    local = True  # the button's pixels end the 0.8 s wait early, until a read disagrees with them
     while time.time() < end:
-        await nap(r, 0.8)
+        if local:
+            await skip_changes(r, 0.8, shown=False)
+        else:
+            await nap(r, 0.8)
         hud = await read_hud(r, names)
         if not hud["skip"]:
             return True  # an animation, a popup or the result: something happened
+        local = local and skip_shown(hud["frame"])
+        if hud.get("select"):
+            continue
         if ([n for n, _ in hud["hand"]], hud["turns_left"] or sig[1]) != sig:
             return True
     return False
+
+
+def played_nothing(tapped: tuple[str, list[str]] | None, hud: dict, pre: sim.State) -> bool:
+    """The next read in the same turn shows the tap played no card: the hand read whole and as before, and
+    the score, 体力 and 元気 as before the play (2026-12-10, リーリヤ stage 25 T19: その本、おもしろい？+ with
+    体力 short only lifted; its SELECT label changed the hand read, so the play counted as landed, and
+    which_landed put 叶えたい夢+ on the mirror 14 times in a row)."""
+    if not tapped or tapped[0] == "SKIP" or hud.get("hand_partial"):
+        return False
+    same_hand = Counter(n for n, _ in hud["hand"]) == Counter(tapped[1])
+    return same_hand and all(hud.get(k) is None or hud[k] == v for k, v in
+                             (("score", round(pre.score)), ("hp", pre.stamina), ("genki", pre.genki)))
+
+
+def skip_shown(frame: np.ndarray) -> bool:
+    """The SKIP button, by its text row (x 476–523, y 592–611, inside the white button): while it shows,
+    those pixels are the same in every frame (white 0.75, dark 0.09 on every frame the OCR read SKIP on),
+    gone they are the stage or an animation. Only ever decides when to read, never what was read."""
+    row = frame[592:612, 476:524].astype(np.int16)
+    white = float((row.min(axis=2) > 200).mean())
+    dark = float((row.max(axis=2) < 110).mean())
+    return 0.65 < white < 0.85 and 0.05 < dark < 0.14
+
+
+async def skip_changes(r: Run, limit: float, shown: bool) -> bool:
+    """Wait until skip_shown(frame) is `shown`, at most `limit` s, polling the frame (a few ms) every 0.05 s.
+    Whether it did."""
+    end = time.monotonic() + limit
+    while True:
+        if skip_shown(await r.frame()) == shown:
+            return True
+        if time.monotonic() >= end:
+            return False
+        await nap(r, 0.05)
 
 
 def choice_label(key) -> str:
@@ -1327,6 +1460,8 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
     end = time.time() + timeout
     last, hud = None, None
     loose: list[dict] = []  # reads that agree with the previous one on every card both saw
+    quick = 0  # reads in a row taken as soon as SKIP's pixels came back, without the full read between
+    back = SKIP_BACK  # longer once a full read found no popup to answer: an animation is playing
     while time.time() < end:
         hud = await read_hud(r, names)
         if hud["skip"] and not hud["hand"] and await empty_hand(r):
@@ -1362,6 +1497,10 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
             last = sig
             await nap(r, 0.3)
             continue
+        if not hud["skip"] and quick < 3 and await skip_changes(r, back, shown=True):
+            quick += 1
+            continue
+        quick = 0
         v = await r.scene(timeout=10)
         if battle_over(v):
             return None
@@ -1374,6 +1513,7 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
             await r.poke(270, 250)  # the stage, away from the cards: deselects
         else:
             tapped = False
+        back = SKIP_BACK if tapped else SKIP_ANIMATION
         await nap(r, 0.6 if tapped else 0.2)
     from gk.agent.actions import Failed
 
@@ -1384,11 +1524,11 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
 
 
 async def follow_landed(r: Run, m: Mirror, check: tuple, hud: dict, st: dict[str, dict] | None,
-                        steps: int) -> dict | None:
+                        steps: int, gone: Counter | None = None) -> dict | None:
     """When the next read says the last tap played another card than meant, redo the mirror's play with
     that card (its once / delayed / trigger effects, which no status read restores) and say so."""
     pre, meant = check
-    got = which_landed(pre, meant, hud, st, steps)
+    got = which_landed(pre, meant, hud, st, steps, gone)
     if got == meant:
         return None
     m.s = pre
@@ -1483,6 +1623,37 @@ def previous_stage(r: Run) -> dict:
         return json.loads(p.read_text())
     except (OSError, ValueError):
         return {}
+
+
+def stage_file(r: Run, stage: int | None) -> dict:
+    """A stage's saved file (`previous_stage` for any stage), or {}."""
+    p = r.service.cfg.data / "road" / "stages" / f"{norm(r.args.get('idol') or 'unknown')}-{stage or 'x'}.json"
+    try:
+        return json.loads(p.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def rank_target(saved: dict, master_rivals: list[dict], rank: int) -> int | None:
+    """The score a try needs for `rank` before the battle is read: `stage_target` on the stage file's results
+    seen and its master reference (from an earlier try), else on the master rivals given."""
+    ref = saved.get("reference") if (saved.get("reference") or {}).get("rivals") else {"rivals": master_rivals}
+    return stage_target(rivals_target(saved.get("rivals_seen") or [], rank), ref, rank)[0]
+
+
+def doomed_sets(rows: list[dict], target: int | None) -> tuple[bool, list[str]]:
+    """Whether every ranked memory set is doomed for `target` (gk.agent.doom), and one note per set. Not doomed
+    when any set has no samples (a ranking from before they were kept) or there is no target."""
+    notes, unknown = [], not target
+    for i, row in enumerate(rows):
+        xs = doom.set_finals(row)
+        if not xs:
+            unknown = True
+            notes.append(f"#{i + 1}: no samples")
+            continue
+        notes.append(f"#{i + 1}: P(reach) {doom.reach(xs, target or 0):.2f} over {len(xs)} games, best "
+                     f"{max(xs):,.0f} (×{doom.FIDELITY:g} = {max(xs) * doom.FIDELITY:,.0f})")
+    return (not unknown and all(doom.doomed(doom.set_finals(x), target) for x in rows)), notes
 
 
 async def play_battle(r: Run, budget: float = 2.0) -> str:
@@ -1615,6 +1786,8 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
     local_skips = 0  # searches ahead not started because gk-actions reads locally (ocr_remote)
     turn_seen = hud["turns_left"]
     fast = str(r.args.get("fast", "1")) == "1"  # skip the status list while the mirror and the HUD agree
+    # give up a try that cannot reach the target (road-clear only; not on a max-score stage, where every point counts)
+    retire = bool(getattr(r, "road_retire", False)) and getattr(r, "road_stage", None) not in MAX_SCORE_STAGES
     ev_turns = {int(k) for k in (config.get("events") or {})}
     status_turn, status_reads, status_skips = now, 1, 0
     low_reads = 0  # HUD score reads in a row below the mirror's
@@ -1626,6 +1799,8 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
     misplay = None  # {"meant", "played"} when that check found the tap played another card (for the trace)
     tapped = None  # (the card tapped or "SKIP", the hand read before it): checked on the next read (tap_landed)
     prev_landed = None  # that check's answer, for the next trace row
+    wrong_lifts = 0  # plays in a row whose select tap lifted another card and whose card was not found
+    sure = False  # the last play's card was read lifted before its playing tap: which_landed is not asked
     while True:
         hud = await wait_ready(r, names, timeout=60, allow_empty=played)
         if hud is None:
@@ -1655,7 +1830,7 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         if hud["turns_left"] < turn_seen or added:
             st = None if fast else await read_statuses(r)
             fresh_status = st is not None
-            if check:
+            if check and not sure:
                 misplay = await follow_landed(r, m, check, hud, st, max(added, turn_seen - hud["turns_left"]))
             if tapped is not None:  # a retry round after a tap that did not land keeps the last answer
                 prev_landed = tap_landed(tapped, misplay, None)
@@ -1697,10 +1872,19 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
                 now_st = {k: v for k, v in trace_state(m.s).items() if k not in ("score", "stamina", "genki")}
                 log.info("statuses T%d: %s", total - hud["turns_left"] + 1, "; ".join(
                     f"{k} {was[k]} → {now_st[k]}" for k in now_st if now_st[k] != was[k]) or "as the mirror")
+            first = hud
             hud = await wait_ready(r, names) or hud
+            log.info("second read T%d%s: %s", total - hud["turns_left"] + 1, "" if st is not None else " (no list)", "; ".join(
+                f"{k} {first.get(k)} → {hud.get(k)}" for k in ("score", "hp", "genki", "turns_left")
+                if first.get(k) != hud.get(k)) or "as the first")
         elif not fresh:
-            if check:
-                misplay = await follow_landed(r, m, check, hud, None, 0)
+            if check and played_nothing(tapped, hud, check[0]):
+                m.s = check[0]
+                await r.step(f"the tap played nothing ({tapped[0]} still in hand, the numbers as before): "
+                             "the mirror takes the play back", "warn")
+            elif check and not sure:
+                gone = Counter(tapped[1]) - Counter(n for n, _ in hud["hand"]) if tapped else None
+                misplay = await follow_landed(r, m, check, hud, None, 0, gone)
             if tapped is not None:
                 prev_landed = tap_landed(tapped, misplay, [n for n, _ in hud["hand"]])
             m.sync_status(None, hud["hp"], hud["genki"])
@@ -1764,11 +1948,26 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         await feed.emit(feed.decide, m.s, stats, a, took)
         ranked = sorted(stats.items(), key=lambda kv: -kv[1][0])
         spread = search.spread(stats)  # p10 / p90 of each action's simulated finals, for the trace
+        finals = doom.search_finals(stats)
+        if retire and doom.doomed(finals, target):  # no rollout of any play reaches the target: a lost try
+            await settle_task(screen)
+            await ahead.drop()
+            why = (f"T{m.s.turn}: no rollout of {len(finals)} reaches {target:,} even ×{doom.FIDELITY:g} (best "
+                   f"{max(finals):,.0f}, score {hud['score']})")
+            await r.step(f"retire: {why}", "warn")
+            trace(r, {"kind": "final", "t": time.time(), "turn": m.s.turn, "result": "retire", "score": None,
+                      "rank": None, "rivals": None, "mirror": round(m.s.score), "why": why, "prev_landed": None})
+            await feed.emit(feed.end, m.s, result="retire")
+            await retire_battle(r)
+            r.road_retired = True
+            return f"retired: {why}"
         desc = ", ".join(f"{'SKIP' if x == sim.REST else m.s.cards[x].name}={v:.0f}" for x, (v, _) in ranked[:4])
         await r.step(f"T{m.s.turn} hp {hud['hp']} 元気 {hud['genki']} 好印象 {m.s.impression} "
                      f"やる気 {m.s.motivation} score {hud['score']}: {desc}")
         sig = ([n for n, _ in hand], hud["turns_left"])
         choice = start_choice(m, a, budget, goal, objective)  # raced while the taps land (decide_choice)
+        lifts: list[list] = []  # per select tap: [x, the title read, lift_verdict] (the trace's `lifts`)
+        verified = False  # the selected card's title read as the card meant before the playing tap
         try:
             for attempt in range(3):  # a tap can be swallowed (an animation, the selected card lifting): check it landed
                 if a == sim.REST:
@@ -1782,10 +1981,33 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
                         # going through, and the turn looped; the stage, away from the cards, deselects it
                         await r.poke(270, 250)
                         await nap(r, 0.6)
+                    meant = m.s.cards[a].name
+                    verdict, title = await select_card(r, x, meant, catalogue)
+                    lifts.append([round(x), title, verdict])
+                    if verdict == "wrong" and wrong_lifts < 2:
+                        await r.poke(270, 250)  # the stage: deselects the card that lifted
+                        await nap(r, 0.6)
+                        found = None
+                        for x2 in probe_xs(hand, card_bands(hud["frame"]), x, title, catalogue):
+                            v2, t2 = await select_card(r, x2, meant, catalogue)
+                            lifts.append([round(x2), t2, v2])
+                            if v2 == "ok":
+                                found = x2
+                                break
+                            await r.poke(270, 250)
+                            await nap(r, 0.6)
+                            if v2 != "wrong":
+                                break
+                        await r.step(f"the tap at x {round(x)} lifted {title}, not {meant}: "
+                                     + (f"{meant} is at x {round(found)}" if found is not None else
+                                        "no other card read as it; reading the hand again"), "warn")
+                        if found is None:
+                            wrong_lifts += 1
+                            ok = None
+                            break
+                        x, verdict = found, "ok"
+                    verified = verdict == "ok"
                     await r.poke(x, CARD_Y)
-                    if attempt == 0:  # once to select, once to play; a retry finds it selected already (or not: then
-                        await nap(r, 0.7)  # the next retry plays it)
-                        await r.poke(x, CARD_Y)
                 if await landed(r, names, sig):
                     ok = True
                     break
@@ -1797,6 +2019,10 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
             await settle_task(choice, wait=True)
             raise
         await settle_task(screen)
+        if ok is None:  # the card meant was not found under the taps: nothing played, read the hand again
+            await settle_task(choice, wait=True)
+            continue
+        wrong_lifts = 0
         if not ok:  # the mirror must not play what the game did not: keep the frame, re-read, then give up
             await settle_task(choice, wait=True)
             choice = None
@@ -1815,6 +2041,7 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         before = trace_state(m.s)
         forced = await decide_choice(r, m, a, stats, budget, goal, objective, choice)
         check = (m.s.copy(), a)
+        sure = verified  # the title read showed the card meant lifted, so the playing tap played it
         m.s.forced, m.s.chosen = forced, ()
         sim.apply(m.s, a, m.rng)
         m.s.forced = ()
@@ -1836,7 +2063,8 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
                   "ranked": [[("SKIP" if x == sim.REST else m.s.cards[x].name), round(v),
                               *((round(sp["p10"]), round(sp["p90"])) if (sp := spread.get(x)) else (None, None))]
                              for x, (v, _) in ranked[:5]],
-                  "prev_landed": prev_landed,
+                  "prev_landed": prev_landed, **({"lifts": lifts} if lifts else {}),
+                  "best_final": round(max(finals)) if finals else None, "target": target,
                   "sim_before": before, "sim_after": trace_state(m.s), **({"misplay": misplay} if misplay else {}),
                   **({"choices": [[k, choice_label(got)] for k, _, got in r.road_taken]} if r.road_taken else {})})
         log.info("timing T%d %s: %s", m.s.turn, "SKIP" if a == sim.REST else m.s.cards[a].name, clock(r).line())
@@ -1844,7 +2072,7 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         misplay = prev_landed = None
         fresh_status = False
         played = a != sim.REST
-        await nap(r, 1.2)
+        await skip_changes(r, 1.2, shown=True)
     from gk.agent.actions import Failed
 
     v = await settled_result(r)
@@ -2352,6 +2580,25 @@ def battle_stage(r: Run, stage: int | None) -> int | None:
     return getattr(r, "road_stage", None) or stage
 
 
+async def stage_doomed(r: Run, idol: str, stage: int, rank: int, chosen: dict) -> str | None:
+    """Why no ranked memory set can reach `rank` on this stage (doomed_sets), or None. Logs each set's P(reach)."""
+    from gk.exam import master
+
+    road = master.load_road(r.service.cfg.data / "master" / "road.json") or {}
+    bases = (chosen.get("result") or {}).get("bases") or {}
+    plan = next((x.get("plan") for x in chosen.get("order") or [] if x.get("plan") in bases), None)
+    key = (bases.get(plan) or {}).get("schedule")
+    rivals = master.rivals(road, idol, key, stage) if road and key else []
+    target = rank_target(stage_file(r, stage), rivals, rank)
+    if not target:
+        await r.step(f"stage {stage}: no target for rank {rank} known; no doomed-stage check")
+        return None
+    bad, notes = doomed_sets(chosen.get("order") or [], target)
+    await r.step(f"stage {stage}: rank {rank} needs {target:,}; " + "; ".join(notes))
+    return (f"no memory set reaches rank {rank} ({target:,}) in any simulated game, even ×{doom.FIDELITY:g}"
+            if bad else None)
+
+
 async def road_clear(r: Run) -> str:
     """Clear an idol's stages in order up to `upto`, each at `rank` or better: play, retry while short of it
     (changing the memories after two misses), then on to the next stage."""
@@ -2432,6 +2679,11 @@ async def road_clear(r: Run) -> str:
                     await r.step(f"setup events: {e}; going on without", "warn")
                     r.road_setup_events = None
                 v = await r.scene(on_setup, "the setup", timeout=15)
+            if state is not None and not state.get("failed") and "chosen" in state and "doom" not in state:
+                state["doom"] = await stage_doomed(r, idol, stage, want, state["chosen"])
+            if state and state.get("doom"):  # no set can make it: every try would be a 15-minute loss
+                await r.step(f"stage {stage}: {state['doom']}; not playing it", "warn")
+                return "; ".join([*done, f"stage {stage}: {state['doom']}"])
             await r.step(f"stage {stage}: try {n + 1}")
             await r.tap(v.find("挑戦する", ("button",)), f"start stage {stage}")
             v = await r.scene(lambda v: in_battle(v) or bool(v.find("SKIP")), "the battle", timeout=40)
@@ -2445,6 +2697,8 @@ async def road_clear(r: Run) -> str:
             raise Failed(f"expected a battle, saw {v.name}")
         r.road_rank = None
         r.road_trace = None
+        r.road_retire = str(r.args.get("retire", "1")) != "0"
+        r.road_retired = False
         try:
             result = await play_battle(r, budget)
         except (Failed, Exception) as e:  # a misread battle: start over on whatever is on screen
@@ -2459,6 +2713,17 @@ async def road_clear(r: Run) -> str:
         rank = getattr(r, "road_rank", None)
         tries[stage] = tries.get(stage, 0) + 1
         await r.step(f"stage {stage} try {tries[stage]}: rank {rank or '-'} ({result[:60]})")
+        if r.road_retired:  # retired mid-battle (play_battle): on the map, so no 再挑戦; the next try starts there
+            if tries[stage] >= max_tries:
+                if r.args.get("tries"):
+                    await r.step(f"stage {stage}: {tries[stage]} tries, the last retired; try budget spent")
+                    return f"stage {stage}: retired, budget of {max_tries} tries spent"
+                raise Failed(f"stage {stage}: retired after {tries[stage]} tries")
+            state = plans.get(stage)
+            if state is not None and not state.get("failed") and "chosen" in state:
+                from gk.agent import memform
+                state["change"] = memform.next_set(state, state["chosen"]["order"], stage in MAX_SCORE_STAGES)
+            continue  # a pinned stage is selected again (pick), else the map opens on the current one
         v = await r.scene(timeout=20)
         if rank is not None and rank <= want:
             done.append(f"{stage}: {rank}位 in {tries[stage]}")
