@@ -72,6 +72,8 @@ def test_play_logs_and_undo():
     s.set_hand(["hit", "imp", "genki"])
     hit = next(c for c in s.view()["hand"] if c["name"] == "hit")
     assert hit["preview"]["score_gain"] == 20                 # 10 × 2.0
+    imp = next(c for c in s.view()["hand"] if c["name"] == "imp")
+    assert (imp["preview"]["score_gain"], imp["preview"]["turn_end_gain"]) == (0, 8)
     s.play(hit["inst"])
     v = s.view()
     assert v["score"] == 20 and v["turn"] == 2              # one play a turn: the turn ended by itself

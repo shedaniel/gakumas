@@ -24,7 +24,7 @@ from .rulelang import (RuleError, card_db, card_to_rule, effects_of, is_compiled
                        rules_of, stage_rules)
 from .search import evaluate, evaluate_spread, projection, spread
 from .speculate import MAX_CACHE, SPECULATOR, Spec, decision_key, next_decision
-from .sim import (HAND_MAX, REST, State, add_stage, apply, begin, end_turn, legal_actions, new_state, playable,
+from .sim import (HAND_MAX, REST, State, add_stage, apply, begin, close_turn, end_turn, legal_actions, new_state, playable,
                   stamina_cost)
 
 TYPES = ("vo", "da", "vi")
@@ -295,13 +295,37 @@ def _diff_text(d: dict) -> str:
     return " · ".join(parts) or "変化なし"
 
 
-def preview(s: State, inst: int) -> dict:
-    """apply() on a copy with a scratch rng: what playing `inst` changes right away."""
+PREVIEW_SEED = 0
+
+
+def _turn_end_score(s: State, action: int) -> int:
+    """Score after playing `action` (or REST) on a copy and closing the turn right after it (`close_turn`: the
+    turn end up to its triggers and 好印象 scoring, without the next turn's start or draw), with a scratch rng
+    seeded `PREVIEW_SEED`. Plays the card leaves are not used."""
     c = s.copy()
-    apply(c, inst, random.Random(0))
+    r = random.Random(PREVIEW_SEED)
+    apply(c, action, r)
+    if not c.done:
+        close_turn(c, r)
+    return c.score
+
+
+def skip_turn_end(s: State) -> int:
+    """`_turn_end_score` of スキップ: the baseline every card's `turn_end_gain` is measured against."""
+    return _turn_end_score(s, REST)
+
+
+def preview(s: State, inst: int, base: int | None = None) -> dict:
+    """apply() on a copy with a scratch rng: what playing `inst` changes right away, and `turn_end_gain`: the
+    score by the end of this turn if `inst` is played, less the score by then after スキップ (`base`, from
+    `skip_turn_end(s)`; computed when None). Both branches use the same seed."""
+    c = s.copy()
+    apply(c, inst, random.Random(PREVIEW_SEED))
     d = _diff(_snap(s), _snap(c))
-    return {"score_gain": d.pop("score", 0), "stamina": d.pop("stamina", 0), "genki": d.pop("genki", 0),
-            "statuses": d}
+    if base is None:
+        base = skip_turn_end(s)
+    return {"score_gain": d.pop("score", 0), "turn_end_gain": _turn_end_score(s, inst) - base,
+            "stamina": d.pop("stamina", 0), "genki": d.pop("genki", 0), "statuses": d}
 
 
 def unparsed(s: State, config: dict) -> list[str]:
@@ -365,6 +389,7 @@ def battle_view(s: State, config: dict, stage: dict, items: list[dict], entries:
     rules_cache = {} if rules_cache is None else rules_cache
     names = lambda ids: [s.cards[i].name for i in ids]  # noqa: E731
     hand = []
+    base = skip_turn_end(s) if not s.done and not s.turn_over else None
     for i in s.hand:
         c = s.cards[i]
         ok = not s.done and not s.turn_over and playable(s, i)
@@ -373,7 +398,7 @@ def battle_view(s: State, config: dict, stage: dict, items: list[dict], entries:
             rules_cache[id(c)] = card_rules(c)
         hand.append({
             "inst": i, "name": c.name, "playable": ok, "cost": stamina_cost(s, i),
-            "preview": preview(s, i) if ok else None, "icon": icon_url(e),
+            "preview": preview(s, i, base) if ok else None, "icon": icon_url(e),
             "effects": list(c.lines) if c.lines else list((e or {}).get("source_text", [])),
             **rules_cache[id(c)],
         })

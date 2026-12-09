@@ -110,17 +110,28 @@ export const StageConfig = z.preprocess(migrateStage, z.looseObject({
 }));
 export type StageConfig = z.infer<typeof StageConfig>;
 
+/**
+ * What playing a hand card changes (`stage.preview`). `score_gain`, `stamina`, `genki` and `statuses` (status
+ * deltas) are the immediate changes; `turn_end_gain` is the score by this turn's end if the card is played and
+ * the turn then ends, less the score by then after スキップ (好印象 and turn-end effects; null from older servers).
+ */
+const Preview = z.looseObject({
+  score_gain: z.number().catch(0),
+  turn_end_gain: z.number().nullish().catch(null),
+  stamina: Scalar.optional(),
+  genki: Scalar.optional(),
+  statuses: z.record(z.string(), Scalar).optional().catch(undefined),
+});
+
 const HandCard = z.looseObject({
   inst: z.number(),
   name: z.string(),
   playable: z.boolean().catch(true),
   cost: Display,
-  /** Gains if played now; null when unplayable. `statuses` holds status deltas. */
-  preview: z
-    .record(z.string(), z.union([Scalar, z.record(z.string(), Scalar)]))
-    .nullish()
+  /** Null from the server when unplayable, read as an empty preview. */
+  preview: Preview.nullish()
     .catch(null)
-    .transform((p) => p ?? {}),
+    .transform((p) => p ?? Preview.parse({})),
   icon: z.string().nullish(),
   effects: z.array(z.string()).catch([]),
   /** The card's compiled entry (cost, flags, use_if, rules, source_text) for RuleView. */

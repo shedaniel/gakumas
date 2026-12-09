@@ -146,6 +146,25 @@ function Deltas({ preview }: { preview: HandCard["preview"] }) {
   );
 }
 
+/** A hand row's スコア: the immediate gain, and under it in brackets the gain by this turn's end when that differs. */
+function ScoreGain({ gain, endGain, on }: { gain: number; endGain: number | null; on: boolean }) {
+  const sign = (v: number) => (v < 0 ? fmt(v) : `+${fmt(v)}`);
+  if (endGain == null || endGain === gain) return <span className="block truncate">{sign(gain)}</span>;
+  return (
+    <span className="flex min-w-0 flex-col items-end leading-tight">
+      <span className="max-w-full truncate">{sign(gain)}</span>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <span className={cn("max-w-full truncate text-[11px]", on ? "text-primary-foreground/80" : "text-muted-foreground")}>
+            ({sign(endGain)})
+          </span>
+        </TooltipTrigger>
+        <TooltipContent>ターン終了時まで</TooltipContent>
+      </Tooltip>
+    </span>
+  );
+}
+
 /** A card's type and flags as one muted line: アクティブ · レッスン中1回 · 重複不可. */
 function meta(rule: NonNullable<HandCard["rule"]>): string {
   return [rule.type ? (CARD_TYPE[rule.type] ?? rule.type) : "", ...rule.flags.map((f) => FLAG[f] ?? f)].filter(Boolean).join(" · ");
@@ -234,7 +253,8 @@ export function HandList({
         const r = stat.get(key);
         const on = selected === key;
         const playable = !view.turn_over && (card ? card.playable : !view.done);
-        const gain = card ? Number(card.preview.score_gain ?? 0) : 0;
+        const gain = card ? card.preview.score_gain : 0;
+        const endGain = card?.preview.turn_end_gain ?? null;
         return (
           <div
             key={key}
@@ -288,7 +308,17 @@ export function HandList({
             <span className={cn("text-xs @max-[41rem]:hidden", on && "[&_*]:!text-primary-foreground")}>
               {card?.rule ? <CostPill cost={card.rule.cost} current={Number.isFinite(Number(card.cost)) ? Number(card.cost) : null} /> : null}
             </span>
-            <span className="min-w-0 truncate text-right tabular-nums">{card && !view.turn_over ? (card.playable ? `+${fmt(gain)}` : "不可") : ""}</span>
+            <span className="min-w-0 text-right tabular-nums">
+              {card && !view.turn_over ? (
+                card.playable ? (
+                  <ScoreGain gain={gain} endGain={endGain} on={on} />
+                ) : (
+                  "不可"
+                )
+              ) : (
+                ""
+              )}
+            </span>
             <span className={cn("text-xs @max-[41rem]:hidden", on && "[&_*]:!text-primary-foreground")}>
               {card?.playable && !view.turn_over && <Deltas preview={card.preview} />}
             </span>

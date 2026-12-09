@@ -919,6 +919,14 @@ def apply(s: State, action: int, rng: random.Random) -> None:
 
 def end_turn(s: State, rng: random.Random) -> None:
     """Turn end (delayed end effects, triggers, 好印象, ticks, discard) and the next turn's start."""
+    if close_turn(s, rng):
+        _start_turn(s, rng)
+
+
+def close_turn(s: State, rng: random.Random) -> bool:
+    """Turn end alone: delayed end effects, turn_end triggers, 好印象 scoring, discard, ticks and the turn
+    count; no next-turn start (delayed start effects, turn_start triggers, draw). True when a next turn
+    should start (`end_turn` starts it), False when the battle is over."""
     due = [d for d in s.delayed if d[0] == s.turn and d[1]]
     if due:
         s.delayed = [d for d in s.delayed if not (d[0] == s.turn and d[1])]
@@ -936,7 +944,7 @@ def end_turn(s: State, rng: random.Random) -> None:
         s.turn += 1
         s.done = True
         s.turn_over = True
-        return
+        return False
     # turn-count statuses (好印象 too) tick down after scoring, except one newly applied (from 0) this turn
     # outside the turn-start phase; turns added to a running one do tick (road trace: 好調 1 + 8 + 4 at
     # turn 5 showed 12 at turn 6)
@@ -964,8 +972,8 @@ def end_turn(s: State, rng: random.Random) -> None:
     if s.turn > s.max_turns:
         s.done = True
         s.turn_over = True
-        return
-    _start_turn(s, rng)
+        return False
+    return True
 
 
 def begin(s: State, rng: random.Random) -> None:
