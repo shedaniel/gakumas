@@ -351,6 +351,10 @@ class Run:
                     continue
                 await self.tap(El("icon", (0.45, 0.12, 0.1, 0.06), "empty space"), "show the hidden UI")
                 continue
+            # A notice sheet the dialog read misses (「使用期限確認」: an item about to expire): キャンセル leaves it
+            if (c := v.find("キャンセル", ("button",))) and any("確認" in norm(e.text) for e in v.elements):
+                await self.tap(c, f"close {v.name}")
+                continue
             # The bottom-bar tabs (コミュ, アイドル, コンテスト, ガシャ) have no home icon: tap the ホーム tab.
             tab = next((e for e in v.elements if norm(e.text) == norm("ホーム") and e.centre[1] > 0.85), None)
             target = (v.find("home", ("icon",)) or tab or v.find("back", ("icon",))
