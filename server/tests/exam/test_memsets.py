@@ -333,3 +333,48 @@ def test_sub_slots():
     assert M.sub_slots({"subs_by_stage": {"26": 3}}, 26) == 3
     assert M.sub_slots({"subs_by_stage": {"26": 3}}, 26, 0) == 0
     assert M.sub_slots({}, 12) == 3
+
+
+def test_measured_keys_any_sub_order_and_stray_keys(cat):
+    r = small(cat, finalists=3, race_seeds=0)
+    last = M.parse_set_key(r["finalists"][-1])
+    shuffled = f"{last.main} +  {' + '.join(reversed(last.subs))}".replace("+  ", "+ ")
+    reads = {shuffled: {"vo_pct": 5000, "da_pct": 30000, "vi_pct": 20000}}
+    again = M.rerank(cat, BASES, r, reads, seeds=16, n0=8, race_seeds=0)
+    assert again["sets"][0]["key"] == M.set_key(last)
+    assert again["sets"][0]["pct_source"]["da"] == "measured"
+    with pytest.raises(ValueError, match="not ranked"):
+        M.rerank(cat, BASES, r, {"世界一可愛い私#0 + 学園生活#9": {"vo_pct": 1}}, seeds=4, n0=4, race_seeds=0)
+
+
+def test_sub_group_names_fold_ocr_and_spaces(real):
+    mems = M.memories(real)
+    groups = {"好調": ["がむしゃらに行こう！", "Yellow Big Bang!", "存在しない"]}
+    pool = M.sub_pool(mems, "YellowBigBang!#0", False, groups)
+    assert pool == ["がむしやらに行こう!#0"]
+    assert M.sub_pool(mems, "がむしやらに行こう!#0", False, groups) == ["YellowBigBang!#0"]
+    assert M.unknown_sub_groups(mems, groups) == ["存在しない"]
+    r = M.rank({**real, "answers": {"sub_groups": {**real["answers"]["sub_groups"], **groups}}},
+               {p: {**b, "stage": 26} for p, b in BASES.items()}, subs=1, seeds=4, n0=4, race_seeds=0)
+    assert r["unknown_sub_groups"] == ["存在しない", "学園生活"]
+
+
+def test_power_line_keeps_a_small_but_consistent_power(real):
+    real = copy.deepcopy(real)
+    small_one = copy.deepcopy(next(m for m in real["memories"] if m["key"] == "世界一可愛い私#10"))
+    small_one.update(key="学園生活#4", group="学園生活", power=1653)
+    small_one["as_main"].update(vo=55, da=85, vi=86)
+    real["memories"].append(small_one)
+    bad = M.implausible_power(M.memories(real))
+    assert "学園生活#4" not in bad
+    assert {"世界一可愛い私#1", "世界一可愛い私#15"} <= bad
+
+
+def test_reads_from_another_stage_are_unresolved(cat):
+    r = M.rank(cat, BASES, only=[M.MemSet("世界一可愛い私#0", ())], seeds=4, n0=4, race_seeds=0)
+    row = r["sets"][0]
+    assert r["pct_read_stage"] == 24 and row["pct_unresolved"]
+    assert row["pct_source"] == {k: "read@stage 24" for k in ("vo", "da", "vi")}
+    same = M.rank(cat, {p: {**b, "stage": 24} for p, b in BASES.items()}, only=[M.MemSet("世界一可愛い私#0", ())],
+                  seeds=4, n0=4, race_seeds=0)
+    assert same["sets"][0]["pct_source"]["vo"] == "read" and not same["sets"][0]["pct_unresolved"]

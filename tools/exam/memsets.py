@@ -141,9 +141,6 @@ def main() -> None:
         for plan, c in b.items():
             (a.configs / f"{a.idol}-{a.stage}-{plan}.json").write_text(json.dumps(c, ensure_ascii=False, indent=1))
     subs = memsets.sub_slots(cat, a.stage, a.subs)
-    if cat.get("stage") not in (None, a.stage):
-        warn.append(f"the catalogue's % were read on stage {cat['stage']}, not {a.stage}: the stat model may be off")
-        print("warning:", warn[-1])
     kw = {"subs": subs, "cross_plan": a.cross_plan, "seeds": a.seeds, "n0": a.n0, "seed0": a.seed0,
           "race_seeds": a.race_seeds, "race_block": a.race_block, "race_z": a.race_z, "rollouts": a.rollouts,
           "solver": a.solver, "play_objective": a.play_objective, "beyond_limit": a.beyond_limit, "jobs": a.jobs,
@@ -157,7 +154,7 @@ def main() -> None:
                            probe=a.probe, finalists=a.finalists, **kw)
     res["bases"] = {p: c["estimate"] for p, c in b.items()}
     res["warnings"] = warn
-    for what in ("memories_not_main", "memories_not_sub", "implausible_power"):
+    for what in ("memories_not_main", "memories_not_sub", "implausible_power", "unknown_sub_groups"):
         if res[what]:
             print(f"warning: {what}: {', '.join(res[what])}")
     print(f"\n{a.idol} stage {a.stage}: objective {res['objective']}, target {res['target']}")

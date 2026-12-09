@@ -286,16 +286,32 @@ def can_sub(m: Memory) -> bool:
     return all(b.get(k) is not None for k in TYPES + ("stamina",))
 
 
+_SMALL = str.maketrans("ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮ", "あいうえおつやゆよわアイウエオツヤユヨワ")
+
+
+def group_key(name: str) -> str:
+    """A P idol group name with OCR variants folded: `_key` plus small kana as large (the catalogue reads
+    がむしゃら as がむしやら) and every space dropped (Yellow Big Bang! / YellowBigBang!)."""
+    return _key(name).translate(_SMALL).replace(" ", "").replace("\u3000", "")
+
+
+def unknown_sub_groups(mems: dict[str, Memory], sub_groups: dict | None) -> list[str]:
+    """`answers.sub_groups` names that match no catalogue group, even folded."""
+    have = {group_key(m.group) for m in mems.values()}
+    return sorted({g for gs in (sub_groups or {}).values() for g in gs if group_key(g) not in have})
+
+
 def sub_pool(mems: dict[str, Memory], main: str, cross_plan: bool, sub_groups: dict | None = None) -> list[str]:
     """The memories that may be the Main's Subs: any with `cross_plan`; else the groups the catalogue's
-    `answers.sub_groups` lists for the Main's plan; else the Main's plan."""
+    `answers.sub_groups` lists for the Main's plan (names compared by `group_key`); else the Main's plan."""
     p = mems[main].plan
     groups = (sub_groups or {}).get(p)
+    keys = {group_key(g) for g in groups} if groups is not None else None
 
     def ok(m: Memory) -> bool:
         if cross_plan:
             return True
-        return m.group in groups if groups is not None else m.plan == p
+        return group_key(m.group) in keys if keys is not None else m.plan == p
     return sorted(k for k, m in mems.items() if k != main and can_sub(m) and ok(m))
 
 
@@ -312,23 +328,29 @@ def enumerate_sets(mems: dict[str, Memory], subs: int, cross_plan: bool = False,
 
 
 def implausible_power(mems: dict[str, Memory]) -> set[str]:
-    """Memories whose ステージ総合力 read is not believable: missing, or its ratio to Vo + Da + Vi (`as_main`)
-    off the catalogue's median ratio by more than 1.5× (the real ことね catalogue: 3.5–4.2 for most, and
-    716506, 52921, 17017 and 194 read where 4753, 1290, 1861 and 2554 stats give about 17k, 4.5k, 6.5k and 9k);
-    without stats, over twice the median power."""
+    """Memories whose ステージ総合力 read is not believable: missing, or off a robust line of power on Vo + Da + Vi
+    (`as_main`; Theil–Sen slope, median intercept) by more than 35% of the line and 5 robust SD. On the real
+    ことね catalogue the line is about 610 + 3.39 × stats; 716506, 52921, 17017 and 194 are off it (OCR), and
+    学園生活#4's 1653 at stats 226 is on it. Without two memories with stats: over twice the median power."""
     def total(m: Memory) -> float:
         a = m.as_main or {}
-        return sum(a.get(k) or 0 for k in TYPES)
-    ratios = [m.power / total(m) for m in mems.values() if m.power and total(m) > 0]
-    med_r = statistics.median(ratios) if ratios else 0
+        return sum(a.get(k) or 0 for k in TYPES) if all(a.get(k) is not None for k in TYPES) else 0
+    pts = sorted((total(m), m.power) for m in mems.values() if m.power and total(m) > 0)
+    slopes = [(q[1] - p[1]) / (q[0] - p[0]) for p, q in itertools.combinations(pts, 2) if q[0] > p[0]]
     vals = [m.power for m in mems.values() if m.power]
     med = statistics.median(vals) if vals else 0
+    if len(pts) < 2 or not slopes:
+        return {k for k, m in mems.items() if not m.power or m.power > 2 * med}
+    slope = statistics.median(slopes)
+    icpt = statistics.median(y - slope * x for x, y in pts)
+    mad = statistics.median(abs(y - slope * x - icpt) for x, y in pts) * 1.4826
     bad = set()
     for k, m in mems.items():
         if not m.power:
             bad.add(k)
-        elif total(m) > 0 and med_r:
-            if not med_r / 1.5 <= m.power / total(m) <= med_r * 1.5:
+        elif total(m) > 0:
+            pred = icpt + slope * total(m)
+            if abs(m.power - pred) > max(0.35 * abs(pred), 5 * mad):
                 bad.add(k)
         elif m.power > 2 * med:
             bad.add(k)
@@ -379,12 +401,13 @@ def build_deck(mems: dict[str, Memory], s: MemSet, basics: dict | None = None) -
 
 
 def set_stats(mems: dict[str, Memory], s: MemSet, model: StatModel, measured: dict | None = None,
-              beyond_limit: float = 0.1) -> dict:
+              beyond_limit: float = 0.1, read_stage: int | None = None) -> dict:
     """{vo, da, vi, stamina, mults, source: {stat: read|measured|fit}, beyond: {stat: fraction}, extrapolated,
     unresolved, missing}. Stats and 体力: the Main's `as_main` + each Sub's `as_sub`. The %: `measured`
     (`{vo_pct, da_pct, vi_pct, stamina}`, the agent's preview read) when given; else a read: the Main alone (`as_main`), or the Main + one Sub whose
     `ref_main` is this Main (`as_sub`); else the fit, with how far it lies beyond the samples. A set with any
-    stat more than `beyond_limit` past them is `unresolved`: its % is a guess."""
+    stat more than `beyond_limit` past them is `unresolved`: its % is a guess. `read_stage`: the catalogue's
+    stage when it is not the stage ranked; then every read and fit source is marked `…@stage N` and unresolved."""
     a = mems[s.main].as_main or {}
     plan = mems[s.main].plan
     out: dict = {"mults": {}, "source": {}, "beyond": {}, "extrapolated": [], "missing": []}
@@ -409,11 +432,14 @@ def set_stats(mems: dict[str, Memory], s: MemSet, model: StatModel, measured: di
             pct = 100.0
         if beyond > 0:
             out["extrapolated"].append(k)
+        if read_stage is not None and src != "measured":
+            src = f"{src}@stage {read_stage}"
         out["source"][k] = src
         out["beyond"][k] = round(beyond, 3) if beyond != math.inf else None
         out["mults"][k] = round(pct / 100, 4)
     out["unresolved"] = bool(out["missing"]) or any(
-        b is None or b > beyond_limit for b in out["beyond"].values())
+        b is None or b > beyond_limit for b in out["beyond"].values()) or any(
+        "@stage" in x for x in out["source"].values())
     return out
 
 
@@ -432,7 +458,8 @@ _COMPILED: dict[str, dict] = {}
 
 
 def set_config(mems: dict[str, Memory], s: MemSet, bases: dict[str, dict], model: StatModel,
-               basics: dict | None = None, measured: dict | None = None, beyond_limit: float = 0.1) -> dict | None:
+               basics: dict | None = None, measured: dict | None = None, beyond_limit: float = 0.1,
+               read_stage: int | None = None) -> dict | None:
     """The set's battle config: the base config of the Main's plan with this deck, items, multipliers, 体力
     and customised cards, compiled (cached by its text: events, items, custom). None without a base."""
     m = mems[s.main]
@@ -440,7 +467,7 @@ def set_config(mems: dict[str, Memory], s: MemSet, bases: dict[str, dict], model
     if base is None:
         return None
     deck, notes = build_deck(mems, s, basics)
-    st = set_stats(mems, s, model, measured, beyond_limit)
+    st = set_stats(mems, s, model, measured, beyond_limit, read_stage)
     custom, cn = _custom(mems, s)
     items = [list(t) for t in m.item_texts] + list(base.get("items") or [])
     cfg = {k: v for k, v in base.items() if k not in ("rules",)}
@@ -618,6 +645,12 @@ def set_key(s: MemSet) -> str:
     return " + ".join(s.members())
 
 
+def parse_set_key(key: str) -> MemSet:
+    """`Main + Sub + …` (any Sub order, spaces around + optional) → the MemSet."""
+    main, *subs = [x.strip() for x in key.split(" + ")]
+    return MemSet(main, tuple(sorted(subs)))
+
+
 def rank(cat: dict, bases: dict[str, dict], *, subs: int = 3, cross_plan: bool = False, seeds: int = 200,
          n0: int = 16, seed0: int = 0, exhaustive: int = 256, beam: int = 8, pool_size: int = 32,
          max_sets: int = 2000, finalists: int = 3, race_seeds: int = 32, race_block: int = 8,
@@ -646,12 +679,22 @@ def rank(cat: dict, bases: dict[str, dict], *, subs: int = 3, cross_plan: bool =
                        ("implausible ステージ総合力", bad_power)):
         if keys:
             log(f"warning: {len(keys)} {what}: {', '.join(keys)}")
+    bad_groups = unknown_sub_groups(mems, sub_groups)
+    if bad_groups:
+        log(f"warning: answers.sub_groups names no catalogue group: {', '.join(bad_groups)}")
+    read_stage = cat.get("stage") if cat.get("stage") not in (None, stage) else None
+    if read_stage is not None:
+        log(f"warning: the catalogue's % were read on stage {read_stage}, not {stage}: every % is unresolved")
     all_sets = list(only) if only is not None else enumerate_sets(mems, subs, cross_plan, sub_groups)
+    reads = {parse_set_key(k): v for k, v in (measured or {}).items()}
+    stray = sorted(set_key(x) for x in set(reads) - set(all_sets))
+    if stray:
+        raise ValueError(f"measured reads for sets that are not ranked: {'; '.join(stray)}")
     classes: dict[str, Cls] = {}
     of_set: dict[MemSet, str] = {}
     skipped = []
     for s in all_sets:
-        cfg = set_config(mems, s, bases, model, basics, (measured or {}).get(set_key(s)), beyond_limit)
+        cfg = set_config(mems, s, bases, model, basics, reads.get(s), beyond_limit, read_stage)
         if cfg is None:
             skipped.append(s)
             continue
@@ -847,6 +890,7 @@ def rank(cat: dict, bases: dict[str, dict], *, subs: int = 3, cross_plan: bool =
             "baseline": row(classes[base_sig], mems, base_deck, target, max_score) if base_sig else None,
             "finalists": [set_key(classes[sig].sets[0]) for sig in final],
             "memories_not_main": no_main, "memories_not_sub": no_sub, "implausible_power": bad_power,
+            "unknown_sub_groups": bad_groups, "pct_read_stage": read_stage,
             "stability": stab, "sets": rows}
 
 
@@ -854,10 +898,7 @@ def rerank(cat: dict, bases: dict[str, dict], result: dict, measured: dict[str, 
     """Rank a result's finalists again with the stats the agent read on the preview: `measured` maps each
     finalist's key (`result["finalists"]`) → {vo_pct, da_pct, vi_pct, stamina?}. A finalist without a read
     keeps its fitted %."""
-    sets = []
-    for key in result["finalists"]:
-        main, *subs = key.split(" + ")
-        sets.append(MemSet(main, tuple(sorted(subs))))
+    sets = [parse_set_key(k) for k in result["finalists"]]
     kw.setdefault("finalists", len(sets))
     return rank(cat, bases, only=sets, measured=measured, **kw)
 

@@ -117,10 +117,10 @@ How the ranker reads each field:
   - The stage % comes from the agent's read when given, else a catalogue read (the Main alone, or the Main + a
     Sub whose `ref_main` is that Main), else a robust fit of every `as_main` and `as_sub` (stat, %) sample.
   - Each set says how far its stats lie past the samples. Past 10% its % is `unresolved`.
-- `power`: picks the reference set, the one the game's ステージ総合力 order would form. A power whose ratio to
-  Vo + Da + Vi is far off the others' ratio is ignored as an OCR error: 716506, 52921, 17017 and 194 in the
-  real catalogue.
-- `answers.sub_groups`: the groups a Main's plan may take Subs from. Without it, the Main's plan only, unless
+- `power`: picks the reference set, the one the game's ステージ総合力 order would form. A power far off a robust
+  line of power on Vo + Da + Vi is ignored as an OCR error: 716506, 52921, 17017 and 194 in the real catalogue.
+- `answers.sub_groups`: the groups a Main's plan may take Subs from. Names compare with OCR variants, small kana
+  and spaces folded, and a name that matches no group is warned about. Without it, the Main's plan only, unless
   `--cross-plan`.
 - `subs_by_stage`: the Sub slots. `--subs` overrides, and 0 is a valid answer.
 
@@ -133,11 +133,12 @@ How the ranker reads each field:
    (Main + 2 or 3 Subs) would shrink the gap.
 2. **Customised card numbers.** Please add `cards[].custom`: the effect lines, as the setup page 2 card text or
    the battle list shows them. The ranker compiles them when present.
-3. **The stage of the %.** The % is read on the scraped `stage`, and ranking another stage with it is flagged.
+3. **The stage of the %.** The % is read on the scraped `stage`. Ranking another stage marks every read and
+   fitted % `…@stage N` and unresolved.
 4. **Basic cards.** The table is keyed by the Main's plan. The scouts cannot tell whether it is keyed by the plan
    or by the idol, and nothing covers 強気 or 全力. An optional top-level `basics: {plan: [name, name]}`
    overrides it.
-5. **Two cards the deck model cannot explain.** The stage 26 battle deck lacks 本番前夜 and オトメゴコロ+. The
-   model has them, from #1 and from #2 / #4. It shows 虹色ドリーマー+, where the catalogue read the base card.
-   Check the scout's pile read, or the tiles' + marks and 制限.
+5. **The stage 26 deck check (resolved).** The scout's pile read left out the 2-card opening hand (a 手札減少1
+   item; 本番前夜 starts in hand): 16 in 山札 + 2 = 18 = the ranker's deck. Its 虹色ドリーマー+ is the base card
+   misnamed, because the rule DB spells the base 虹色ドリーマ一 (kanji 一). The catalogue was right.
 6. **審査基準.** The turn-type counts come from the idol's scout, else 45/33/22 with a warning.

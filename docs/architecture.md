@@ -436,8 +436,10 @@ Background and effect sizes: docs/research/memory-sets.md.
     the same (21/21) or upgraded (4/4), and not when the Sub's copy is the upgraded one (0/4).
   - The stage 26 battle deck of 世界一可愛い私#0 + #1, #2, #4 holds one みんな大好き+: the base is in #1, the + in #2.
   - So the Sub slot order does not change the deck, and the result's Subs are sorted.
-  - That battle deck differs from the model only by 本番前夜 and オトメゴコロ+, which the scout did not read
-    (unexplained), and by 虹色ドリーマー+, which the catalogue read without its +.
+  - That battle deck is the model's 18 cards. The scout's pile read shows 16 in 山札 and leaves out the 2-card
+    opening hand (a 手札減少1 item; 本番前夜 starts in hand): 本番前夜 and オトメゴコロ+.
+  - The battle read's 虹色ドリーマー+ is the base card misnamed. The rule DB spells the base 虹色ドリーマ一
+    (kanji 一), and the catalogue read it right.
 - **Items**: the Main's items (item rule DB text) + the base config's stage items. The Main's plan picks the base,
   so a 好調 Main gets the 好調 family's events and 固定 items.
 - **Stats** (`set_stats`): the Main's `as_main` + each Sub's `as_sub`, 体力 too. The sum is exact: the stage 26
@@ -470,7 +472,9 @@ score. Every set plays the same seeds.
 
 1. Enumerate every set. A Main takes `sub_slots` Subs: `--subs`, else the catalogue's `subs_by_stage`, else 3.
    The Subs come from the groups `answers.sub_groups` lists for the Main's plan, else the Main's plan, or from any
-   group with `cross_plan`. With fewer allowed memories than slots, a slot stays empty. Sets with the same battle
+   group with `cross_plan`. Group names compare by `group_key`: `_key`, small kana as large (がむしゃら / OCR
+   がむしやら) and no spaces (Yellow Big Bang! / YellowBigBang!). A name matching no catalogue group is logged
+   and listed in `unknown_sub_groups`. With fewer allowed memories than slots, a slot stays empty. Sets with the same battle
    config merge.
 2. Drop dominated sets. A set is dominated when another set has the same deck multiset, items, customised cards,
    stage, 体力 and stat order, and every multiplier ≥. This is exact for the engine: the same plays score at
@@ -494,9 +498,10 @@ score. Every set plays the same seeds.
    - Otherwise greedy's order stands, and `stability.top_from` = greedy, `top_resolved` = false.
 
 The ステージ総合力 top set (`power_top`) is the reference each row's deck is compared with. ステージ総合力 reads can
-be garbage: the real catalogue has 716506, 52921, 17017 and 194. `implausible_power` flags a power whose ratio to
-Vo + Da + Vi is more than 1.5× off the catalogue's median ratio (3.5–4.2 for most memories), and such memories
-rank last.
+be garbage: the real catalogue has 716506, 52921, 17017 and 194. `implausible_power` fits a robust line of power on Vo + Da + Vi
+(Theil–Sen slope, median intercept; about 610 + 3.39 × stats on ことね). It flags a power off the line by more than
+35% of the line and 5 robust SD, and such memories rank last. 学園生活#4's 1653 at stats 226 lies on the line; a
+ratio test had flagged it.
 
 `stability` describes the returned `sets[0]`:
 
@@ -507,7 +512,9 @@ rank last.
 
 `finalists` lists the finalists' keys (`Main + Sub + …`) for the agent's preview read.
 `rerank(cat, bases, result, measured)` (CLI `--rerank result.json --measured reads.json`) plays just those sets
-again with the read %. Each row has its key, deck, the deck diff against the ステージ総合力 top set, items,
+again with the read %. A measured key is parsed (`parse_set_key`: any Sub order), and a key that matches no ranked
+set raises. When the catalogue's `stage` is not the ranked stage, every read and fit % is marked `…@stage N` and
+unresolved (`pct_read_stage`). Each row has its key, deck, the deck diff against the ステージ総合力 top set, items,
 multipliers with `pct_source` / `pct_beyond`, 体力, greedy, held-out and race mean / p10 / p50 / p90 /
 P(target), and notes.
 
