@@ -1,5 +1,8 @@
 """アイドルへの道 readers: the pure parsing parts, on OCR elements shaped like the live screens'."""
+import random
+
 from gk.agent import road
+from gk.exam import sim
 
 DECK = ["本番前夜", "鮮やかに咲く花+", "幸せのおまじない+", "手拍子", "手拍子+", "POW!+", "輝くキミへ"]
 
@@ -481,3 +484,13 @@ def test_only_a_held_dial_at_one_is_an_added_turn():
     assert road.held_dial_is_added_turn(1, 1)
     assert not road.held_dial_is_added_turn(5, 5)
     assert not road.held_dial_is_added_turn(2, 2)
+
+
+def test_a_held_dial_with_the_next_turns_type_is_a_turn_change():
+    s = sim.new_state([], [1.0] * 4, 30, random.Random(0), start=False)
+    s.turn, s.turn_types = 2, ["vo", "da", "vi", "vi"]
+    assert road.held_dial_shows_next_turn(s, "vi")
+    assert not road.held_dial_shows_next_turn(s, "da")     # this turn's own type: the same turn
+    assert not road.held_dial_shows_next_turn(s, None)
+    s.turn = 3
+    assert not road.held_dial_shows_next_turn(s, "vi")     # the next turn has the same type: no evidence

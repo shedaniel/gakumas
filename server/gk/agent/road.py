@@ -447,6 +447,15 @@ def held_dial_is_added_turn(turn_seen: int, left: int) -> bool:
     return turn_seen == 1 and left == 1
 
 
+def held_dial_shows_next_turn(s: sim.State, hud_type: str | None) -> bool:
+    """Whether a new hand under a dial above 1 that did not drop on a re-read is still the next turn: the HUD
+    shows the schedule's type for the mirror's next turn, which differs from this one's. The dial can read
+    stale for a whole turn (2026-12-10: in 14 old traces the 5 → 4 drop was never read, the turn after reading
+    5 up to 14 s on); a turn change whose type does not change is still missed until the next drop."""
+    have, nxt = sim.turn_type(s), sim.turn_type(s, s.turn + 1)
+    return hud_type in TYPES.values() and nxt == hud_type and have not in ("", "?", hud_type)
+
+
 def status_check_due(s: sim.State, hud: dict, turn: int, ev_turns: set[int], last: int, misplay) -> str:
     """Fast mode (road `fast=1`): why the status list must be read at the start of `turn`, or "" to trust the
     mirror. Read on a stage event's turn and the one after (events apply statuses the mirror may get wrong),
@@ -1635,6 +1644,10 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
                 again = await wait_ready(r, names, timeout=10, allow_empty=played)
                 if again and again["turns_left"] and again["turns_left"] < turn_seen:
                     hud = again
+                elif held_dial_shows_next_turn(m.s, (again or hud)["type"]):
+                    hud = {**(again or hud), "turns_left": turn_seen - 1}
+                    await r.step(f"T{m.s.turn + 1}: the dial still reads {turn_seen}, the HUD shows the next "
+                                 f"turn's type ({hud['type']}): a turn change")
             if held_dial_is_added_turn(turn_seen, hud["turns_left"]):
                 added = 1
                 total += 1
