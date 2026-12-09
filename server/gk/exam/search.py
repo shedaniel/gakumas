@@ -344,16 +344,26 @@ def variants(s: State, a: int) -> list[tuple]:
 def _race(s: State, budget: float, rng: random.Random, max_rollouts: int | None, target: float | None,
           eps: float = 0.15, z: float = 2.5, min_rounds: int = 2, tuned: bool = False,
           weights: str | None = None, plans: bool = False, depth: int = 1,
-          zf: float = 0.0, types: bool = False, expand: bool = True, only: float | None = None) -> dict[int, tuple]:
+          zf: float = 0.0, types: bool = False, expand: bool = True, only: float | None = None,
+          model: str | None = None, horizon: float = 0, elim0: float = 8,
+          leaf: str | None = None) -> dict[int, tuple]:
     """Racing with common random numbers: each round samples one world (a shuffle of the draw pile, whose
     order is unknown, and a rollout seed) and plays every candidate still in the race in it; a candidate
     whose paired difference to the leader is below zero by `z` standard errors drops out. Candidates are
     the legal actions, or with `plans` whole turn plans (`turn_plans`), reported per first action. With
     `expand`, a play that meets choice points (sim.choose) is one candidate per answer (`variants`), so the
     choice is searched like the play; an action reports its best answer's stats and `Stats.variants` keeps
-    each. `only`: race just that action's answers."""
+    each. `only`: race just that action's answers. `model` (research, gk.exam.learned): the rollouts are
+    one-step greedy on that learned value instead, cut after `horizon` turn ends (0: to the end) and scored
+    by the model. `leaf`: the tuned rollouts stop after `horizon` (default 3) turn ends and that learned
+    model values the rest. `elim0`: the first round that may drop a candidate."""
     acts = legal_actions(s)
     w = WEIGHTS[weights] if weights else weights_for(s) if tuned else None
+    lm_ = leaf_ = None
+    if model or leaf:
+        from . import learned
+        lm_ = learned.cached(str(model)) if model else None
+        leaf_ = learned.cached(str(leaf)) if leaf else None
     if plans and s.plays_left > 1:
         cands = [(p, ()) for p in turn_plans(s)]
     else:
@@ -388,14 +398,19 @@ def _race(s: State, budget: float, rng: random.Random, max_rollouts: int | None,
             else:
                 _follow(c, plan, r)
             tr: list[int] = []
-            v = playout(c, r, w, eps, tr, int(depth)) if w else rollout(c, r, eps)
+            if leaf_ is not None:
+                v = learned.leaf_playout(c, r, w, leaf_, int(horizon) or 3, tr)
+            elif lm_ is not None:
+                v = learned.playout(c, r, lm_, int(horizon), tr)
+            else:
+                v = playout(c, r, w, eps, tr, int(depth)) if w else rollout(c, r, eps)
             vals[p].append(v)
             if tr:
                 traces[p].append(tuple(tr))
             util[p].append(v if target is None else (v >= target) + 1e-4 * v / max(target, 1.0))
         done_n += len(alive)
         rounds += 1
-        if rounds >= 8 and rounds % 2 == 0:
+        if rounds >= elim0 and rounds % 2 == 0:
             lead = max(alive, key=lambda p: sum(util[p]))
             ul = util[lead]
             keep = []
@@ -644,6 +659,9 @@ SOLVERS = {"ucb": _ucb, "race": functools.partial(_race, eps=0.0, tuned=True),
 def solver_fn(name: str):
     """A SOLVERS name, optionally with keyword overrides for experiments: "race:z=1.5,eps=0.05"."""
     base, _, args = name.partition(":")
+    if base not in SOLVERS:
+        from .research import SOLVERS as more
+        SOLVERS.update(more)
     fn = SOLVERS[base]
     if args:
         def val(v: str):
