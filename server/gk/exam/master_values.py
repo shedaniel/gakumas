@@ -110,7 +110,7 @@ def check(road: dict) -> list[dict]:
         out.append({"name": v.name, "code": code, "master": want, "field": ", ".join(v.fields), "ok": ok,
                     "known": known, "note": v.note})
     fams = _families(road)
-    for plan, fam in memsets.PLAN_FAMILY.items():   # the schedule family ids, copied from master row ids
+    for plan, fam in memsets.PLAN_FAMILY.items():
         out.append({"name": f"memsets.PLAN_FAMILY[{plan}]", "code": fam, "master": fam if fam in fams else None,
                     "field": "ProduceExamGimmickEffectGroup ids (road.json schedules)", "ok": fam in fams,
                     "known": "", "note": ""})
