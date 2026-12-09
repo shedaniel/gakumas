@@ -271,6 +271,8 @@ The inspector on the right has Pアイテム (each stage item's icon, name, 残�
 | `sim.py` | `State`, `new_state`, `begin`, `add_stage`, `legal_actions`, `apply`, `end_turn`, `step`, `playable`, `stamina_cost` |
 | `search.py` | `evaluate`, `choose`, `best`; solvers `race` (default), `plan` and `ucb`; `turn_plans`; rollout policies `playout` + `value` / `value_timed` (weights `WEIGHTS` per plan) and `rollout` + `heuristic`; helper processes (see Search) |
 | `master.py` | the game's master data as a check on what the road agent reads (never a source for it): `load_road`, `schedule`, `match_stage`, `reference`, `with_reference`, `rivals`, `idol_binding` (Master data below) |
+| `memsets.py` | the memory-set ranker, offline: catalogue → memories (`memories`, `resolve_card`), `enumerate_sets`, `sub_pool`, `build_deck`, `StatModel` (stat → stage %), `set_stats`, `set_config`, `dominated`, `implausible_power`, `rank`, `rerank` (see Memory sets below) |
+| `tools/exam/memsets.py` | ranks an idol's memory sets for one stage from the catalogue and master data, prints the top sets and writes JSON (see Memory sets) |
 | `gbench.py` | gakumas-bench problems: `fetch`, `load`, `convert` (a problem → a stage config by name through the rule DB), `summary` / `sets` / `problem` for the console (see gakumas-bench) |
 | `tools/exam/gbench.py` | fetch / convert / run / report on gakumas-bench (see gakumas-bench) |
 | `stage.py` | the exam emulator: stage config → `Session` (play, undo, hand override, recommend, autoplay, `view()`); see Exam emulator |
@@ -405,6 +407,135 @@ Statuses for a mirror: put パラメータ上昇量減少 in `pct["score_down"]`
 The schedule popup never shows turn 1's event or the current turn's (the screen has 「現在Nターン目」 and then only 「Nターン後」 rows; the battle's left column shows only the next event), so none of the 16 saved stages has a turn-1 event in `events`. Master data has one for stages 4, 5, 6, 7, 9, 10, 16, 17, 18 and 19 (stage 16 気まぐれ, 17 眠気, 18 スランプ after each active card, 19 手札減少 on each removal, 10 固定体力消費3 under 好調), and a turn 2 for stage 6; the read also had stage 18's 「ターン開始後、スキルカードを引く」 at T2 for T3, and stage 10's T11 / T12 and stage 11's T11 as copies of the next row. A turn-1 event shows on a battle screen only through its effect in the status list (stage 16's 気まぐれ at T1, stage 18's スランプ from T2), which the mirror syncs anyway. The screen path for it is the stage setup's 応援/トラブル icons (アイドルへの道 battles, Setup events).
 
 History: a first version (2026-12-08, `apply_master`) put master events, `rivals` and `target` into the live config. That broke the rule above; `tools/exam/master_stages.py --write` moves such files back (the read from `events_ocr` into `events`, the rest under `reference`).
+
+### Memory sets
+
+`memsets.py` ranks the sets an アイドルへの道 stage can be formed with (one Main + the stage's Subs) by simulation,
+offline. Its input is an idol's memory catalogue (`<data dir>/road/memories/<idol>.json`, the contract in
+docs/research/memory-catalogue.md) and one base stage config per plan among the Mains: the stage's events, its own
+P items, turns, rivals and `target`. `tools/exam/memsets.py` builds those bases from master data the way
+road_estimate.py does:
+
+- the plan → family by `PLAN_FAMILY`;
+- the variant: the one the idol's saved stages matched on stages ≤ 20, else the scouted one, else 0001, else 0002;
+- the turn count from `TURNS_*`, and the turn-type counts from the scouted 審査基準;
+- `target` = beat the rival at place `--rank`.
+
+Background and effect sizes: docs/research/memory-sets.md.
+
+**A set's battle config** (`set_config`):
+
+- **Cards.** Catalogue cards resolve to rule DB names (`resolve_card`). The exact name comes first, then the P図鑑
+  `id`'s name when the zukan is on the box, then the name with OCR variants folded (spaces, +, ♪/』, !; 一 → ー,
+  三 → ミ, 八 → ハ, 二 → ニ). Each is taken at its `upgraded` state. A card is `restricted` when its tile says so
+  or `as_sub.restricted` lists it.
+- **Deck** (`build_deck`): the Main's cards, the Subs' cards, then the Main plan's 2 basic cards (`BASICS`, read
+  from the 2026-12-09 scouts; the catalogue's `basics` overrides). `restricted` cards are left out.
+  - A 重複不可 card (rule flag `unique`) is kept once, as its most upgraded copy.
+  - That is what the game does in the real ことね catalogue. A Sub's copy is marked 重複 when the ref Main's copy is
+    the same (21/21) or upgraded (4/4), and not when the Sub's copy is the upgraded one (0/4).
+  - The stage 26 battle deck of 世界一可愛い私#0 + #1, #2, #4 holds one みんな大好き+: the base is in #1, the + in #2.
+  - So the Sub slot order does not change the deck, and the result's Subs are sorted.
+  - That battle deck is the model's 18 cards. The scout's pile read shows 16 in 山札 and leaves out the 2-card
+    opening hand (a 手札減少1 item; 本番前夜 starts in hand): 本番前夜 and オトメゴコロ+.
+  - The battle read's 虹色ドリーマー+ is the base card misnamed. The rule DB spells the base 虹色ドリーマ一
+    (kanji 一), and the catalogue read it right.
+- **Items**: the Main's items (item rule DB text) + the base config's stage items. The Main's plan picks the base,
+  so a 好調 Main gets the 好調 family's events and 固定 items.
+- **Stats** (`set_stats`): the Main's `as_main` + each Sub's `as_sub`, 体力 too. The sum is exact: the stage 26
+  set reads 1419 / 3995 / 2138 and 体力 54, and the catalogue sums to the same.
+  - A Main whose stats or 体力 are null cannot be Main. A memory without `as_sub` cannot be Sub. Both are listed in
+    the result (`memories_not_main`, `memories_not_sub`).
+- **The stage %**, by priority:
+  1. `measured`: the agent's preview read, passed through `rerank`.
+  2. A catalogue read: the Main alone (`as_main`), or the Main + one Sub whose `ref_main` is this Main (`as_sub`).
+  3. `StatModel`, one fit per plan and stat over every (stat, %) sample: each `as_main`, and each `as_sub` at
+     ref_main's stat + the Sub's.
+- **The fit.** It is the pool-adjacent-violators monotone fit of the per-stat medians, piecewise linear between the
+  samples. Past the samples it is a power law from the end point, with the Theil–Sen slope of log % on log stat over
+  all the samples.
+  - The first version extended the end segment's slope. That sent 好印象 Vi 2527 to 7560% and picked the top set.
+  - The % is not a function of the stat alone: Vi 1962 read 1082% and 929% with two different Subs on one Main.
+    The fitted % is therefore an estimate.
+  - On the stage 26 set the fit gives Vo 575 / Da 3076 / Vi 1178% against the read 588 / 3765 / 1318% (−2%, −18%,
+    −11%). Those stats lie 42%, 45% and 6% past the samples.
+  - Each set reports `pct_source` and `pct_beyond` (the fraction past the samples). A stat more than
+    `beyond_limit` (0.1) past them makes the set `pct_unresolved`.
+  - Full 3-Sub sets are nearly always past the samples. The agent must read the finalists' preview % and call
+    `rerank` before it commits.
+- **Turn types** (`seeded`): with `type_counts` (hi, mid, lo) the types are drawn per seed as road_estimate does,
+  with the set's own stat order. Only the seed drives the draw, so sets stay paired.
+
+**Ranking** (`rank`). It uses simulation only. The utility of a game is its score on `MAX_SCORE_STAGES` ({24}),
+else `BIG`·[score ≥ target] + score. The mean of the utility therefore ranks by P(rank wanted), then by mean
+score. Every set plays the same seeds.
+
+1. Enumerate every set. A Main takes `sub_slots` Subs: `--subs`, else the catalogue's `subs_by_stage`, else 3.
+   The Subs come from the groups `answers.sub_groups` lists for the Main's plan, else the Main's plan, or from any
+   group with `cross_plan`. Group names compare by `group_key`: `_key`, small kana as large (がむしゃら / OCR
+   がむしやら) and no spaces (Yellow Big Bang! / YellowBigBang!). A name matching no catalogue group is logged
+   and listed in `unknown_sub_groups`. With fewer allowed memories than slots, a slot stays empty. Sets with the same battle
+   config merge.
+2. Drop dominated sets. A set is dominated when another set has the same deck multiset, items, customised cards,
+   stage, 体力 and stat order, and every multiplier ≥. This is exact for the engine: the same plays score at
+   least as much. 体力 must be equal, because rules test it both ways (「体力が50%以下の場合」, 63 item rules).
+   The pruning is skipped when a rule of the battle tests the score (`score_keyed`), as exam_review-0001's stage
+   26 turn 6 event does.
+3. Screen with greedy self-play (`search.playout`, about 5 ms a game) at `n0` seeds.
+   - At most `exhaustive` (256) live configs are all played.
+   - Above that, a beam local search runs (beam 8). A neighbour swaps one Sub, or replaces the Main (a Sub moves
+     up, or another memory comes in). It starts from each Main with its ステージ総合力-top Subs and stops when the
+     beam stops changing (`local_search_converged`), or at `max_sets`.
+   - Then `probe` random unplayed sets are played. The result counts how many beat the top (`probe.beat_top`)
+     and how many would have entered the pool.
+4. Successive halving to `seeds` (200). Each round doubles the seeds and keeps the better half, plus any set within
+   2 paired SE of the leader, up to ¾. The `finalists` (3) are then played again on `seeds` held-out greedy seeds
+   (`HELD_OUT_OFFSET`). Their z and bootstrap are not biased by the selection.
+5. Race the finalists, and the ステージ総合力 top set for reference, with `race` at `rollouts` (32) a decision.
+   That is deterministic: `max_rollouts`, one worker, seeded. Its seeds are fresh (`RACE_SEED_OFFSET`), in blocks
+   of 8, up to `race_seeds` (32).
+   - Race reorders the finalists only once its top leads the runner-up by `race_z` (2) paired SE.
+   - Otherwise greedy's order stands, and `stability.top_from` = greedy, `top_resolved` = false.
+
+The ステージ総合力 top set (`power_top`) is the reference each row's deck is compared with. ステージ総合力 reads can
+be garbage: the real catalogue has 716506, 52921, 17017 and 194. `implausible_power` fits a robust line of power on Vo + Da + Vi
+(Theil–Sen slope, median intercept; about 610 + 3.39 × stats on ことね). It flags a power off the line by more than
+35% of the line and 5 robust SD, and such memories rank last. 学園生活#4's 1653 at stats 226 lies on the line; a
+ratio test had flagged it.
+
+`stability` describes the returned `sets[0]`:
+
+- `top_from`, `top_resolved`, and `top_pct_unresolved` (its % is a guess);
+- the share of sets played and the probe;
+- the held-out greedy z, bootstrap and whether it keeps the order;
+- race's z, bootstrap, seeds played, and whether it agrees with greedy.
+
+`finalists` lists the finalists' keys (`Main + Sub + …`) for the agent's preview read.
+`rerank(cat, bases, result, measured)` (CLI `--rerank result.json --measured reads.json`) plays just those sets
+again with the read %. A measured key is parsed (`parse_set_key`: any Sub order), and a key that matches no ranked
+set raises. When the catalogue's `stage` is not the ranked stage, every read and fit % is marked `…@stage N` and
+unresolved (`pct_read_stage`). Each row has its key, deck, the deck diff against the ステージ総合力 top set, items,
+multipliers with `pct_source` / `pct_beyond`, 体力, greedy, held-out and race mean / p10 / p50 / p90 /
+P(target), and notes.
+
+Cost on this box (12 cores, load 2–5, `--jobs 4`), with master bases:
+
+| Catalogue | Stage | Sets | Played | Greedy games | Race games | Wall |
+|---|---|---|---|---|---|---|
+| hand fixture (6 memories, 2 plans) | 24 | 6 | 100% | 648 | 96 | 39 s |
+| synthetic 20 memories (12 好印象 + 8 好調), same plan | 24 | 2,260 | 11% | 5,288 | 128 | 53 s |
+| the same, `--cross-plan` (no race) | 24 | 19,380 | 6% | 21,336 | – | 27 s |
+| real ことね catalogue (27 memories, 2026-12-09) | 26 | 29,280 | 3.4% | 15,544 | 96 | 49 s |
+
+The synthetic and fixture runs predate the 2026-12-09 fixes. On the real catalogue:
+
+- The local search converged, and none of the 64 probe sets beat the top.
+- The three finalists are all Main 世界一可愛い私#0 + three of #2, #3, #4, #6. The third finalist is the
+  ステージ総合力 top set.
+- Greedy means are 34.4k, 33.0k and 32.4k. The held-out z of the top over the runner-up is 1.86, with bootstrap
+  0.97.
+- Race does not separate them: z −0.32 after 32 seeds. So the top is greedy's, marked unresolved.
+- Every finalist's % lies 35–46% past the samples on Vo and Da. The agent's preview read decides.
 
 ### Choice points
 

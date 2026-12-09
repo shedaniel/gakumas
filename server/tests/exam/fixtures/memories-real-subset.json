@@ -1,0 +1,883 @@
+{
+ "idol": "藤田ことね",
+ "scraped": 1796792480.5506747,
+ "stage": 26,
+ "sort": "ステージ総合力, descending",
+ "subs_by_stage": {
+  "26": 3
+ },
+ "groups": [
+  {
+   "p_idol": "世界一可愛い私",
+   "plan": "好印象",
+   "card": "よそ見はダメ』 +",
+   "item": "ピッグドリーム貯金箱+",
+   "card_score": 0.671,
+   "item_score": 0.645
+  },
+  {
+   "p_idol": "YellowBigBang!",
+   "plan": "好調",
+   "card": "アドレナリン全開+",
+   "item": "最高にハッピーの源",
+   "card_score": 0.56,
+   "item_score": 0.752
+  },
+  {
+   "p_idol": "がむしやらに行こう!",
+   "plan": "好調",
+   "card": "かましちゃえ♪ +",
+   "item": "フレフレあたし!",
+   "card_score": 0.647,
+   "item_score": 0.741
+  },
+  {
+   "p_idol": "学園生活",
+   "plan": "好印象",
+   "card": "アルバイター",
+   "item": "ちびども手作りメダル",
+   "card_score": 0.784,
+   "item_score": 0.869
+  },
+  {
+   "p_idol": "初声",
+   "plan": "好調",
+   "card": "初めてのご褒美",
+   "item": "初声の証・ことね",
+   "card_score": 0.605,
+   "item_score": 0.819
+  }
+ ],
+ "answers": {
+  "sub_groups": {
+   "好印象": [
+    "世界一可愛い私",
+    "学園生活"
+   ],
+   "好調": [
+    "YellowBigBang!",
+    "がむしやらに行こう!",
+    "初声"
+   ]
+  }
+ },
+ "_fixture": "A subset of the scraper's real 藤田ことね catalogue (stage 26, scraped 2026-12-09), memories kept as read: the stage 26 battle set (世界一可愛い私#0 + #1, #2, #4) and the refs and Subs the tests need. _check is the road-scout read of that set's battle (road/scout/藤田ことね.json): the setup page % and the 山札.",
+ "_check": {
+  "main": "世界一可愛い私#0",
+  "subs": [
+   "世界一可愛い私#1",
+   "世界一可愛い私#2",
+   "世界一可愛い私#4"
+  ],
+  "stats": {
+   "vo": 1419,
+   "da": 3995,
+   "vi": 2138
+  },
+  "pct": {
+   "vo": 588,
+   "da": 3765,
+   "vi": 1318
+  },
+  "deck": [
+   "輝くキ三へ+",
+   "ラブリーウインク+",
+   "ラブリーウインク+",
+   "みんな大好き+",
+   "夏夜に咲く思い出+",
+   "よそ見はダメ』 +",
+   "ノートの端の決意+",
+   "虹色ドリーマー+",
+   "トキメキ",
+   "やる気は満点+",
+   "止められない想い+",
+   "冒険心",
+   "成長痛",
+   "目線の基本",
+   "盛り上げの基本",
+   "仕切り直し+"
+  ]
+ },
+ "memories": [
+  {
+   "key": "世界一可愛い私#0",
+   "group": "世界一可愛い私",
+   "plan": "好印象",
+   "rank": null,
+   "power": 16914,
+   "thumb": null,
+   "cards": [
+    {
+     "name": "よそ見はダメ』 +",
+     "upgraded": true,
+     "id": 782,
+     "score": 0.723,
+     "restricted": false
+    },
+    {
+     "name": "夏夜に咲く思い出+",
+     "upgraded": true,
+     "id": 879,
+     "score": 0.711,
+     "restricted": false
+    },
+    {
+     "name": "成長痛",
+     "upgraded": false,
+     "id": 183,
+     "score": 0.535,
+     "restricted": false
+    },
+    {
+     "name": "輝くキ三へ+",
+     "upgraded": true,
+     "id": 701,
+     "score": 0.521,
+     "restricted": false
+    },
+    {
+     "name": "仕切り直し+",
+     "upgraded": true,
+     "id": 717,
+     "score": 0.644,
+     "restricted": false
+    },
+    {
+     "name": "虹色ドリーマ一",
+     "upgraded": false,
+     "id": 265,
+     "score": 0.704,
+     "restricted": false
+    }
+   ],
+   "items": [
+    {
+     "name": "ピッグドリーム貯金箱+",
+     "upgraded": true,
+     "id": 278,
+     "score": 0.58
+    },
+    {
+     "name": "悔しさの象徴",
+     "upgraded": false,
+     "id": 439,
+     "score": 0.867
+    },
+    {
+     "name": "星のリトルプリンス",
+     "upgraded": false,
+     "id": 438,
+     "score": 0.829
+    }
+   ],
+   "as_main": {
+    "vo": 945,
+    "da": 2600,
+    "vi": 1265,
+    "vo_pct": 328,
+    "da_pct": 1528,
+    "vi_pct": 650,
+    "stamina": 36,
+    "fixed_items": [
+     null,
+     null
+    ]
+   },
+   "as_sub": {
+    "ref_main": "世界一可愛い私#1",
+    "vo": 189,
+    "da": 520,
+    "vi": 253,
+    "stamina": 7,
+    "vo_pct": 413,
+    "da_pct": 1952,
+    "vi_pct": 1082,
+    "duplicate": [
+     0,
+     1
+    ],
+    "restricted": [],
+    "brings_items": []
+   }
+  },
+  {
+   "key": "世界一可愛い私#1",
+   "group": "世界一可愛い私",
+   "plan": "好印象",
+   "rank": null,
+   "power": 716506,
+   "thumb": null,
+   "cards": [
+    {
+     "name": "よそ見はダメ』 +",
+     "upgraded": true,
+     "id": 782,
+     "score": 0.723,
+     "restricted": false
+    },
+    {
+     "name": "夏夜に咲く思い出+",
+     "upgraded": true,
+     "id": 879,
+     "score": 0.711,
+     "restricted": false
+    },
+    {
+     "name": "ラブリーウインク+",
+     "upgraded": true,
+     "id": 594,
+     "score": 0.519,
+     "restricted": false
+    },
+    {
+     "name": "みんな大好き",
+     "upgraded": false,
+     "id": 135,
+     "score": 0.581,
+     "restricted": false
+    },
+    {
+     "name": "本番前夜",
+     "upgraded": false,
+     "id": 174,
+     "score": 0.727,
+     "restricted": false
+    },
+    {
+     "name": "トキメキ",
+     "upgraded": false,
+     "id": 264,
+     "score": 0.615,
+     "restricted": false
+    }
+   ],
+   "items": [
+    {
+     "name": "ピッグドリーム貯金箱+",
+     "upgraded": true,
+     "id": 278,
+     "score": 0.58
+    },
+    {
+     "name": "星のリトルプリンス",
+     "upgraded": false,
+     "id": 438,
+     "score": 0.834
+    },
+    {
+     "name": "悔しさの象徴",
+     "upgraded": false,
+     "id": 439,
+     "score": 0.867
+    }
+   ],
+   "as_main": {
+    "vo": 812,
+    "da": 2232,
+    "vi": 1709,
+    "vo_pct": 202,
+    "da_pct": 1054,
+    "vi_pct": 786,
+    "stamina": 33,
+    "fixed_items": [
+     null,
+     null
+    ]
+   },
+   "as_sub": {
+    "ref_main": "世界一可愛い私#15",
+    "vo": 162,
+    "da": 446,
+    "vi": 341,
+    "stamina": 6,
+    "vo_pct": 139,
+    "da_pct": 451,
+    "vi_pct": 283,
+    "duplicate": [],
+    "restricted": [],
+    "brings_items": []
+   }
+  },
+  {
+   "key": "世界一可愛い私#2",
+   "group": "世界一可愛い私",
+   "plan": "好印象",
+   "rank": null,
+   "power": 16026,
+   "thumb": null,
+   "cards": [
+    {
+     "name": "よそ見はダメ』 +",
+     "upgraded": true,
+     "id": 782,
+     "score": 0.723,
+     "restricted": false
+    },
+    {
+     "name": "夏夜に咲く思い出+",
+     "upgraded": true,
+     "id": 879,
+     "score": 0.711,
+     "restricted": false
+    },
+    {
+     "name": "ラブリーウインク+",
+     "upgraded": true,
+     "id": 594,
+     "score": 0.519,
+     "restricted": false
+    },
+    {
+     "name": "みんな大好き+",
+     "upgraded": true,
+     "id": 598,
+     "score": 0.596,
+     "restricted": false
+    },
+    {
+     "name": "やる気は満点+",
+     "upgraded": true,
+     "id": 640,
+     "score": 0.697,
+     "restricted": false
+    },
+    {
+     "name": "オトメゴコロ+",
+     "upgraded": true,
+     "id": 643,
+     "score": 0.526,
+     "restricted": false
+    }
+   ],
+   "items": [
+    {
+     "name": "ピッグドリーム貯金箱+",
+     "upgraded": true,
+     "id": 278,
+     "score": 0.58
+    },
+    {
+     "name": "星のリトルプリンス",
+     "upgraded": false,
+     "id": 438,
+     "score": 0.834
+    },
+    {
+     "name": "悔しさの象徴",
+     "upgraded": false,
+     "id": 439,
+     "score": 0.867
+    }
+   ],
+   "as_main": {
+    "vo": 826,
+    "da": 2400,
+    "vi": 1354,
+    "vo_pct": 202,
+    "da_pct": 1098,
+    "vi_pct": 656,
+    "stamina": 32,
+    "fixed_items": [
+     null,
+     null
+    ]
+   },
+   "as_sub": {
+    "ref_main": "世界一可愛い私#1",
+    "vo": 165,
+    "da": 480,
+    "vi": 270,
+    "stamina": 6,
+    "vo_pct": 405,
+    "da_pct": 1930,
+    "vi_pct": 1088,
+    "duplicate": [
+     0,
+     1
+    ],
+    "restricted": [],
+    "brings_items": []
+   }
+  },
+  {
+   "key": "世界一可愛い私#4",
+   "group": "世界一可愛い私",
+   "plan": "好印象",
+   "rank": null,
+   "power": 15324,
+   "thumb": null,
+   "cards": [
+    {
+     "name": "よそ見はダメ』 +",
+     "upgraded": true,
+     "id": 782,
+     "score": 0.723,
+     "restricted": false
+    },
+    {
+     "name": "止められない想い+",
+     "upgraded": true,
+     "id": 642,
+     "score": 0.592,
+     "restricted": false
+    },
+    {
+     "name": "オトメゴコロ+",
+     "upgraded": true,
+     "id": 643,
+     "score": 0.43,
+     "restricted": false
+    },
+    {
+     "name": "冒険心",
+     "upgraded": false,
+     "id": 181,
+     "score": 0.587,
+     "restricted": false
+    },
+    {
+     "name": "ノートの端の決意+",
+     "upgraded": true,
+     "id": 725,
+     "score": 0.734,
+     "restricted": false
+    },
+    {
+     "name": "トキメキ",
+     "upgraded": false,
+     "id": 264,
+     "score": 0.615,
+     "restricted": false
+    }
+   ],
+   "items": [
+    {
+     "name": "ピッグドリーム貯金箱+",
+     "upgraded": true,
+     "id": 278,
+     "score": 0.58
+    },
+    {
+     "name": "悔しさの象徴",
+     "upgraded": false,
+     "id": 439,
+     "score": 0.867
+    }
+   ],
+   "as_main": {
+    "vo": 739,
+    "da": 2347,
+    "vi": 1310,
+    "vo_pct": 189,
+    "da_pct": 1050,
+    "vi_pct": 626,
+    "stamina": 31,
+    "fixed_items": [
+     null,
+     null
+    ]
+   },
+   "as_sub": {
+    "ref_main": "世界一可愛い私#1",
+    "vo": 147,
+    "da": 469,
+    "vi": 262,
+    "stamina": 6,
+    "vo_pct": 399,
+    "da_pct": 1922,
+    "vi_pct": 1083,
+    "duplicate": [
+     0,
+     5
+    ],
+    "restricted": [],
+    "brings_items": []
+   }
+  },
+  {
+   "key": "世界一可愛い私#10",
+   "group": "世界一可愛い私",
+   "plan": "好印象",
+   "rank": null,
+   "power": 11484,
+   "thumb": null,
+   "cards": [
+    {
+     "name": "よそ見はダメ』 +",
+     "upgraded": true,
+     "id": 782,
+     "score": 0.723,
+     "restricted": false
+    },
+    {
+     "name": "花萌ゆ季節+",
+     "upgraded": true,
+     "id": 869,
+     "score": 0.728,
+     "restricted": false
+    },
+    {
+     "name": "リスタート+",
+     "upgraded": true,
+     "id": 540,
+     "score": 0.771,
+     "restricted": false
+    },
+    {
+     "name": "えいえいおー",
+     "upgraded": false,
+     "id": 78,
+     "score": 0.821,
+     "restricted": false
+    },
+    {
+     "name": "アイドル宣言+",
+     "upgraded": true,
+     "id": 616,
+     "score": 0.424,
+     "restricted": false
+    },
+    {
+     "name": "200％スマイル+",
+     "upgraded": true,
+     "id": 698,
+     "score": 0.616,
+     "restricted": false
+    }
+   ],
+   "items": [
+    {
+     "name": "ピッグドリーム貯金箱+",
+     "upgraded": true,
+     "id": 278,
+     "score": 0.58
+    },
+    {
+     "name": "負けず嫌いの勲章",
+     "upgraded": false,
+     "id": 478,
+     "score": 0.78
+    }
+   ],
+   "as_main": {
+    "vo": 494,
+    "da": 1432,
+    "vi": 1269,
+    "vo_pct": 150,
+    "da_pct": 624,
+    "vi_pct": 532,
+    "stamina": 31,
+    "fixed_items": [
+     null,
+     null
+    ]
+   },
+   "as_sub": {
+    "ref_main": "世界一可愛い私#1",
+    "vo": 98,
+    "da": 286,
+    "vi": 253,
+    "stamina": 6,
+    "vo_pct": 292,
+    "da_pct": 1495,
+    "vi_pct": 929,
+    "duplicate": [
+     0
+    ],
+    "restricted": [],
+    "brings_items": []
+   }
+  },
+  {
+   "key": "世界一可愛い私#15",
+   "group": "世界一可愛い私",
+   "plan": "好印象",
+   "rank": null,
+   "power": 52921,
+   "thumb": null,
+   "cards": [
+    {
+     "name": "よそ見はダメ』",
+     "upgraded": false,
+     "id": 319,
+     "score": 0.71,
+     "restricted": false
+    },
+    {
+     "name": "心のアルバム",
+     "upgraded": false,
+     "id": 408,
+     "score": 0.635,
+     "restricted": false
+    },
+    {
+     "name": "今日もおはよう",
+     "upgraded": false,
+     "id": 52,
+     "score": 0.628,
+     "restricted": true
+    },
+    {
+     "name": "リスタート+",
+     "upgraded": true,
+     "id": 540,
+     "score": 0.77,
+     "restricted": false
+    },
+    {
+     "name": "リズミカル",
+     "upgraded": false,
+     "id": 79,
+     "score": 0.841,
+     "restricted": false
+    }
+   ],
+   "items": [
+    {
+     "name": "ピッグドリーム貯金箱",
+     "upgraded": false,
+     "id": 277,
+     "score": 0.739
+    },
+    {
+     "name": "夢にあふれた大荷物",
+     "upgraded": false,
+     "id": 445,
+     "score": 0.79
+    }
+   ],
+   "as_main": {
+    "vo": 278,
+    "da": 578,
+    "vi": 434,
+    "vo_pct": 121,
+    "da_pct": 228,
+    "vi_pct": 186,
+    "stamina": 31,
+    "fixed_items": [
+     null,
+     null
+    ]
+   },
+   "as_sub": {
+    "ref_main": "世界一可愛い私#1",
+    "vo": 55,
+    "da": 115,
+    "vi": 86,
+    "stamina": 6,
+    "vo_pct": 228,
+    "da_pct": 1130,
+    "vi_pct": 838,
+    "duplicate": [
+     0
+    ],
+    "restricted": [
+     2
+    ],
+    "brings_items": []
+   }
+  },
+  {
+   "key": "YellowBigBang!#0",
+   "group": "YellowBigBang!",
+   "plan": "好調",
+   "rank": null,
+   "power": 15603,
+   "thumb": null,
+   "cards": [
+    {
+     "name": "アドレナリン全開+",
+     "upgraded": true,
+     "id": 740,
+     "score": 0.665,
+     "restricted": false
+    },
+    {
+     "name": "花萌ゆ季節+",
+     "upgraded": true,
+     "id": 869,
+     "score": 0.728,
+     "restricted": false
+    },
+    {
+     "name": "立ち位置チェック",
+     "upgraded": false,
+     "id": 127,
+     "score": 0.54,
+     "restricted": false
+    },
+    {
+     "name": "スリリング",
+     "upgraded": false,
+     "id": 166,
+     "score": 0.553,
+     "restricted": false
+    },
+    {
+     "name": "大胆不敵+",
+     "upgraded": true,
+     "id": 630,
+     "score": 0.583,
+     "restricted": false
+    },
+    {
+     "name": "アイドル魂",
+     "upgraded": false,
+     "id": 253,
+     "score": 0.557,
+     "restricted": false
+    }
+   ],
+   "items": [
+    {
+     "name": "最高にハッピーの源",
+     "upgraded": false,
+     "id": 197,
+     "score": 0.719
+    },
+    {
+     "name": "夢にあふれた大荷物",
+     "upgraded": false,
+     "id": 445,
+     "score": 0.79
+    },
+    {
+     "name": "信頼の証",
+     "upgraded": false,
+     "id": 442,
+     "score": 0.777
+    }
+   ],
+   "as_main": {
+    "vo": 935,
+    "da": 2341,
+    "vi": 1243,
+    "vo_pct": 309,
+    "da_pct": 1091,
+    "vi_pct": 628,
+    "stamina": 31,
+    "fixed_items": [
+     null,
+     null
+    ]
+   },
+   "as_sub": {
+    "ref_main": "がむしやらに行こう!#0",
+    "vo": 187,
+    "da": 468,
+    "vi": 248,
+    "stamina": 6,
+    "vo_pct": 383,
+    "da_pct": 1132,
+    "vi_pct": 880,
+    "duplicate": [
+     4,
+     5
+    ],
+    "restricted": [],
+    "brings_items": []
+   }
+  },
+  {
+   "key": "がむしやらに行こう!#0",
+   "group": "がむしやらに行こう!",
+   "plan": "好調",
+   "rank": null,
+   "power": 13401,
+   "thumb": null,
+   "cards": [
+    {
+     "name": "かましちゃえ♪ +",
+     "upgraded": true,
+     "id": 761,
+     "score": 0.659,
+     "restricted": false
+    },
+    {
+     "name": "夏夜に咲く思い出+",
+     "upgraded": true,
+     "id": 879,
+     "score": 0.711,
+     "restricted": false
+    },
+    {
+     "name": "大胆不敵+",
+     "upgraded": true,
+     "id": 630,
+     "score": 0.584,
+     "restricted": false
+    },
+    {
+     "name": "覚醒",
+     "upgraded": false,
+     "id": 232,
+     "score": 0.559,
+     "restricted": false
+    },
+    {
+     "name": "アイドル魂",
+     "upgraded": false,
+     "id": 253,
+     "score": 0.558,
+     "restricted": false
+    },
+    {
+     "name": "鳴り止まない拍手",
+     "upgraded": false,
+     "id": 257,
+     "score": 0.803,
+     "restricted": false
+    }
+   ],
+   "items": [
+    {
+     "name": "フレフレあたし!",
+     "upgraded": false,
+     "id": 239,
+     "score": 0.728
+    },
+    {
+     "name": "悔しさの象徴",
+     "upgraded": false,
+     "id": 439,
+     "score": 0.867
+    },
+    {
+     "name": "星のリトルプリンス",
+     "upgraded": false,
+     "id": 438,
+     "score": 0.829
+    }
+   ],
+   "as_main": {
+    "vo": 793,
+    "da": 1556,
+    "vi": 1390,
+    "vo_pct": 190,
+    "da_pct": 733,
+    "vi_pct": 624,
+    "stamina": 33,
+    "fixed_items": [
+     null,
+     null
+    ]
+   },
+   "as_sub": {
+    "ref_main": "YellowBigBang!#0",
+    "vo": 158,
+    "da": 311,
+    "vi": 278,
+    "stamina": 6,
+    "vo_pct": 428,
+    "da_pct": 1830,
+    "vi_pct": 861,
+    "duplicate": [
+     2,
+     4
+    ],
+    "restricted": [],
+    "brings_items": []
+   }
+  }
+ ]
+}
