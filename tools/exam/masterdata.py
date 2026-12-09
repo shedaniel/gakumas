@@ -2,8 +2,19 @@
 """Fetch the game's master data (gakumasu-diff) at a pinned commit and extract what the exam engine checks against.
 
     server/.venv/bin/python -I tools/exam/masterdata.py [--commit SHA] [--refetch] [--keep-yaml]
+    server/.venv/bin/python -I tools/exam/masterdata.py --update [--commit SHA] [--dry-run] [--force]
+                                                        [--customs-csv FILE]
 
-Downloads the tables in TABLES from github.com/vertesan/gakumasu-diff at COMMIT into
+The pin is server/gk/exam/master_pin.json (the only place a gakumasu-diff SHA is set); a plain run extracts it.
+--update moves to gakumasu-diff's newest commit (or --commit): it extracts into <data dir>/master/.next, prints
+what changed against the current extract (tables, stages, rivals, constants, exam configs, cards, items,
+customisations), runs the consistency checks on the new extract (master_values_check.py, mastercheck.py
+--overrides, stagepct_check.py, master_stages.py, and customs_check.py with --customs-csv), and only when they
+pass (or with --force) installs it into <data dir>/master and bumps the pin. --dry-run never installs. It ends
+with what to restart and which hand-copied values (gk.exam.master_values) need a manual update. Exit 0 installed
+or already current, 1 a check failed (nothing installed).
+
+Downloads the tables in TABLES from github.com/<pin repo> at the pinned commit into
 $GK_DATA/master/<commit>/yaml/ (never into git: the repo has no licence and the data is the publisher's), parses
 them as YAML only (safe loader; nothing from the download is executed or imported) and writes the extract to
 $GK_DATA/master/:
@@ -28,13 +39,29 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
+import tempfile
 import urllib.request
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
-COMMIT = "1d29cc81e23515c1c78a525de4c7b5ef0909e92a"  # gakumasu-diff main on 2026-12-08 (氷渡香名江's road)
-REPO = "https://raw.githubusercontent.com/vertesan/gakumasu-diff"
+ROOT = Path(__file__).resolve().parents[2]
+PIN_FILE = ROOT / "server" / "gk" / "exam" / "master_pin.json"   # the one pin (gk.exam.master.pin reads it too)
+
+
+def read_pin() -> dict:
+    return json.loads(PIN_FILE.read_text())
+
+
+def write_pin(commit: str, date: str, note: str) -> None:
+    pin = {**read_pin(), "commit": commit, "date": date, "note": note}
+    PIN_FILE.write_text(json.dumps(pin, ensure_ascii=False, indent=1) + "\n")
+
+
+COMMIT = read_pin()["commit"]
+REPO = f"https://raw.githubusercontent.com/{read_pin()['repo']}"
+API = f"https://api.github.com/repos/{read_pin()['repo']}"
 TABLES = ("ExamSetting", "Tower", "ProduceExamGimmickEffectGroup", "ProduceExamBattleNpcGroup", "ProduceCard",
           "ProduceItem", "ProduceExamBattleConfig", "ProduceExamBattleScoreConfig", "ProduceCardCustomize",
           "ProduceCardGrowEffect", "ProduceExamEffect", "ProduceExamTrigger", "ProduceCardStatusEnchant",
@@ -428,30 +455,246 @@ def exam_configs(tables: dict[str, list]) -> dict[str, dict]:
     return out
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--commit", default=COMMIT)
-    ap.add_argument("--refetch", action="store_true")
-    ap.add_argument("--keep-yaml", action="store_true")
-    a = ap.parse_args()
-    out = data_dir() / "master"
-    raw = out / a.commit / "yaml"
-    fetch(a.commit, raw, a.refetch)
+EXTRACTS = ("road", "cards", "items", "customs")
+
+
+def build(commit: str, out: Path, refetch: bool = False, keep_yaml: bool = False) -> dict:
+    """Fetch commit's tables, extract them and write <out>/{road,cards,items,customs}.json."""
+    out.mkdir(parents=True, exist_ok=True)
+    raw = data_dir() / "master" / commit / "yaml"
+    fetch(commit, raw, refetch)
     with ProcessPoolExecutor(max_workers=min(len(TABLES), os.cpu_count() or 1)) as ex:
         loaded = dict(zip(TABLES, ex.map(load_yaml, [str(raw / f"{t}.yaml") for t in TABLES])))
     ext = extract(loaded)
-    ext["road"] = {"commit": a.commit, **ext["road"]}
+    ext["road"] = {"commit": commit, **ext["road"]}
     for name, data in ext.items():
         (out / f"{name}.json").write_text(json.dumps(data, ensure_ascii=False, indent=None) + "\n")
-    if not a.keep_yaml:
-        shutil.rmtree(out / a.commit)
+    if not keep_yaml:
+        shutil.rmtree(raw.parent)
+    return ext
+
+
+def load_extract(d: Path) -> dict:
+    """{name: data} of an extract directory; a missing file is {} (or [] for cards / items)."""
+    out = {}
+    for n in EXTRACTS:
+        p = d / f"{n}.json"
+        out[n] = json.loads(p.read_text()) if p.is_file() else ([] if n in ("cards", "items") else {})
+    return out
+
+
+# ───────────────────────────── --update ─────────────────────────────
+
+def _diff(old: dict, new: dict) -> tuple[list, list, list]:
+    """(added, removed, changed) keys of two dicts."""
+    return ([k for k in new if k not in old], [k for k in old if k not in new],
+            [k for k in new if k in old and new[k] != old[k]])
+
+
+def _flat(d: dict, depth: int) -> dict:
+    """A nested dict flattened `depth` levels into "a/b/c" keys."""
+    if depth == 0:
+        return {"": d}
+    out = {}
+    for k, v in d.items():
+        for sub, x in (_flat(v, depth - 1) if isinstance(v, dict) else {"": v}).items():
+            out[f"{k}/{sub}" if sub else str(k)] = x
+    return out
+
+
+def _names(keys: list, limit: int = 12) -> str:
+    keys = [str(k) for k in keys]
+    return ", ".join(keys[:limit]) + (f" … (+{len(keys) - limit})" if len(keys) > limit else "")
+
+
+def summarise(old: dict, new: dict) -> list[str]:
+    """What changed between two extracts ({road, cards, items, customs}), one line per table that changed."""
+    lines = []
+    ro, rn = old.get("road") or {}, new.get("road") or {}
+    sections = (("towers (idols)", "towers", 1), ("road schedules: stage", "schedules", 2),
+                ("stage P items: stage", "stage_items", 2), ("rivals: idol/family/stage", "rivals", 3),
+                ("exam configs", "exam_configs", 1))
+    for label, key, depth in sections:
+        a, r, c = _diff(_flat(ro.get(key) or {}, depth), _flat(rn.get(key) or {}, depth))
+        if a or r or c:
+            lines.append(f"{label}: +{len(a)} −{len(r)} ~{len(c)}"
+                         + "".join(f"\n    {w} {_names(x)}" for w, x in (("added", a), ("removed", r), ("changed", c)) if x))
+    co, cn = ro.get("constants") or {}, rn.get("constants") or {}
+    if moved := sorted(set(co) | set(cn), key=str):
+        moved = [k for k in moved if co.get(k) != cn.get(k)]
+        if moved:
+            lines.append("ExamSetting constants: " + "; ".join(f"{k} {co.get(k)!r} → {cn.get(k)!r}" for k in moved))
+    keyed = (("cards", lambda c: f"{c['id']}/{c.get('upgrade', 0)}", "name"), ("items", lambda i: i["id"], "name"))
+    for name, key, label in keyed:
+        o = {key(x): x for x in old.get(name) or []}
+        n = {key(x): x for x in new.get(name) or []}
+        a, r, c = _diff(o, n)
+        if a or r or c:
+            lines.append(f"{name}: +{len(a)} −{len(r)} ~{len(c)}" + "".join(
+                f"\n    {w} {_names([(n.get(k) or o.get(k))[label] for k in x])}"
+                for w, x in (("added", a), ("removed", r), ("changed", c)) if x))
+    a, r, c = _diff(old.get("customs") or {}, new.get("customs") or {})
+    if a or r or c:
+        lines.append(f"card customisations: +{len(a)} −{len(r)} ~{len(c)}" + "".join(
+            f"\n    {w} {_names(x)}" for w, x in (("added", a), ("removed", r), ("changed", c)) if x))
+    return lines or ["no change in the extract"]
+
+
+def latest() -> tuple[str, str]:
+    """(sha, ISO date) of gakumasu-diff's newest commit on its default branch."""
+    req = urllib.request.Request(f"{API}/commits?per_page=1", headers={"Accept": "application/vnd.github+json"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        c = json.load(r)[0]
+    return c["sha"], c["commit"]["committer"]["date"]
+
+
+def commit_date(sha: str) -> str:
+    req = urllib.request.Request(f"{API}/commits/{sha}", headers={"Accept": "application/vnd.github+json"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return json.load(r)["commit"]["committer"]["date"]
+
+
+def check_view(data: Path, staged: Path) -> Path:
+    """A temporary data dir that is <data> with master/ swapped for the staged extract (symlinks), so the checks
+    read the new extract and everything else as it is, while the live services keep the old one."""
+    view = Path(tempfile.mkdtemp(prefix=".master-check-", dir=data))
+    for e in data.iterdir():
+        if e.name not in ("master", view.name) and not e.name.startswith(".master-check-"):
+            (view / e.name).symlink_to(e.resolve())
+    (view / "master").symlink_to(staged.resolve())
+    return view
+
+
+def checks(customs_csv: str | None) -> list[tuple[str, list[str]]]:
+    tools = ROOT / "tools" / "exam"
+    out = [("hand-copied values", [str(tools / "master_values_check.py")]),
+           ("overrides copied from master", [str(tools / "mastercheck.py"), "--overrides"]),
+           ("stage %", [str(tools / "stagepct_check.py")]),
+           ("saved stages' schedules", [str(tools / "master_stages.py")])]
+    if customs_csv:
+        out.append(("customisations vs gakumas-tools", [str(tools / "customs_check.py"), customs_csv]))
+    return out
+
+
+def _run(argv: list[str], data: Path) -> tuple[int, str]:
+    try:
+        p = subprocess.run([sys.executable, "-I", *argv], env={**os.environ, "GK_DATA": str(data)},
+                           capture_output=True, text=True, timeout=1800)
+        return p.returncode, (p.stdout + p.stderr).strip()
+    except subprocess.TimeoutExpired:
+        return 124, "timed out"
+
+
+def unmatched(text: str) -> set[str]:
+    """The saved stage files master_stages.py found no schedule for."""
+    return {ln.split(":", 1)[0] for ln in text.splitlines() if ln.endswith(": no master match")}
+
+
+def run_checks(view: Path, customs_csv: str | None) -> list[tuple[str, int, str]]:
+    out = []
+    for name, argv in checks(customs_csv):
+        rc, text = _run(argv, view)
+        if name == "saved stages' schedules":   # prints every stage; a stage the current extract matched and the
+            if not (data_dir() / "master" / "road.json").is_file():   # new one does not is the failure
+                before = set()
+            else:
+                before = unmatched(_run(argv, data_dir())[1])
+            lost = sorted(unmatched(text) - before)
+            rc = 1 if lost else rc
+            text = (f"no longer matched: {', '.join(lost)}" if lost else "no saved stage lost its match") + (
+                f" (unmatched before too: {', '.join(sorted(before))})" if before else "")
+        out.append((name, rc, text))
+    return out
+
+
+def update(a: argparse.Namespace) -> int:
+    pin = read_pin()
+    if a.commit:
+        sha, date = a.commit, commit_date(a.commit)
+    else:
+        sha, date = latest()
+    master = data_dir() / "master"
+    old = load_extract(master)
+    current = (old["road"] or {}).get("commit")
+    print(f"pin {pin['commit'][:8]} ({pin.get('date')}), extract {str(current)[:8]}, target {sha[:8]} ({date})")
+    if sha == pin["commit"] == current and not a.force:
+        print("already current: nothing to do")
+        return 0
+    staged = master / ".next"
+    shutil.rmtree(staged, ignore_errors=True)
+    build(sha, staged, a.refetch, a.keep_yaml)
+    new = load_extract(staged)
+    print(f"\nchanges {str(current)[:8]} → {sha[:8]}:")
+    for ln in summarise(old, new):
+        print("  " + ln)
+    view = check_view(data_dir(), staged)
+    try:
+        results = run_checks(view, a.customs_csv)
+    finally:
+        shutil.rmtree(view)
+    print("\nchecks on the new extract:")
+    for name, rc, text in results:
+        print(f"  [{'ok' if rc == 0 else 'FAIL'}] {name}")
+        if rc or a.verbose:
+            print("\n".join("      " + ln for ln in text.splitlines()[-25:]))
+    failed = [n for n, rc, _ in results if rc]
+    sys.path.insert(0, str(ROOT / "server"))
+    from gk.exam import master_values  # noqa: E402
+    manual = master_values.problems(new["road"])
+    if a.dry_run or (failed and not a.force):
+        shutil.rmtree(staged)
+        print(f"\nnot installed ({'--dry-run' if a.dry_run else 'checks failed: ' + ', '.join(failed)}); "
+              f"the pin stays {pin['commit'][:8]}")
+        return 1 if failed else 0
+    master.mkdir(parents=True, exist_ok=True)
+    for n in EXTRACTS:
+        os.replace(staged / f"{n}.json", master / f"{n}.json")
+    shutil.rmtree(staged)
+    write_pin(sha, date[:10], f"gakumasu-diff newest on {date[:10]}" if not a.commit else f"set by --commit on {date[:10]}")
+    print(f"\ninstalled {sha[:8]} into {master} and bumped the pin in {PIN_FILE.relative_to(ROOT)}.")
+    print("next:")
+    print(f"  - commit the pin: git add {PIN_FILE.relative_to(ROOT)} && git commit -m 'Update gakumasu-diff pin to {sha[:8]}'")
+    print("  - restart the services that read the extract: systemctl --user restart gk-actions gk-gateway")
+    print("  - refresh saved stages' reference blocks: tools/exam/master_stages.py --write")
+    print("  - check the rule DB against the new text: tools/exam/mastercheck.py (docs/research/master-vs-ocr.md)")
+    print("  - gakumas-bench results predate the update: tools/exam/gbench.py convert, run and report")
+    if manual:
+        print("  - hand-copied values that need a manual update (gk.exam.master_values):")
+        for r in manual:
+            print(f"      {r['name']} = {r['code']!r}, master now {r['master']!r} ({r['field']})")
+    else:
+        print("  - no hand-copied value needs a manual update")
+    if failed:
+        print(f"  - installed with --force despite failed checks: {', '.join(failed)}")
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--commit", default=None, help="gakumasu-diff commit (default: the pin; with --update, the newest)")
+    ap.add_argument("--refetch", action="store_true")
+    ap.add_argument("--keep-yaml", action="store_true")
+    ap.add_argument("--update", action="store_true", help="move the pin to the newest commit (see the docstring)")
+    ap.add_argument("--dry-run", action="store_true", help="--update: extract, diff and check, never install")
+    ap.add_argument("--force", action="store_true", help="--update: install even when a check fails")
+    ap.add_argument("--customs-csv", default=None, help="--update: gakumas-tools customizations.csv for customs_check")
+    ap.add_argument("--verbose", action="store_true", help="--update: print each check's output tail")
+    a = ap.parse_args()
+    if a.update:
+        return update(a)
+    commit = a.commit or COMMIT
+    out = data_dir() / "master"
+    ext = build(commit, out, a.refetch, a.keep_yaml)
     road = ext["road"]
-    print(f"master {a.commit[:8]} → {out}: {len(road['schedules'])} road schedules, "
+    print(f"master {commit[:8]} → {out}: {len(road['schedules'])} road schedules, "
           f"{sum(len(s) for s in road['schedules'].values())} stages, {len(road['rivals'])} idols' rivals, "
           f"{len(road['exam_configs'])} exam configs, {len(ext['cards'])} cards, {len(ext['items'])} items, "
           f"{sum(bool(c['options']) for c in ext['customs'].values())} customisable cards "
           f"({sum(len(c.get('variants') or []) for c in ext['customs'].values())} picks rendered, "
           f"{sum(len(c.get('gaps') or []) for c in ext['customs'].values())} left out)")
+    if commit != COMMIT:
+        print(f"note: {commit[:8]} is not the pin {COMMIT[:8]} ({PIN_FILE.relative_to(ROOT)}); --update moves the pin")
+    return 0
 
 
 if __name__ == "__main__":
