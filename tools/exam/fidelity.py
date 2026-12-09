@@ -115,7 +115,7 @@ def compare_status(rep: Report, trace: str, turn: int, card: str, s: sim.State, 
 
 
 def replay(path: Path, stages: Path, rep: Report, reference: bool = False) -> None:
-    rows = read_rows(path)   # play rows only: resume / final marks left out
+    rows = read_rows(path)
     if not rows:
         return
     stem = path.stem.rsplit("-", 1)[0]

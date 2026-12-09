@@ -178,7 +178,7 @@ def test_marks_and_new_fields(data):
     assert [s["hand_count"] for s in steps] == [3, 3, 3] and steps[1]["hand_partial"] is True
     assert steps[1]["ranking"][0] | {"action": 0} == {"action": 0, "name": "genki", "mean": 230, "rollouts": 0,
                                                        "p10": 200, "p90": 260}
-    assert steps[1]["ranking"][1]["p10"] is None and steps[0]["ranking"][0]["p10"] is None   # old 2-item rows
+    assert steps[1]["ranking"][1]["p10"] is None and steps[0]["ranking"][0]["p10"] is None
     assert any(n["kind"] == "read" and "2 of 3" in n["text"] for n in steps[1]["notes"])
     assert any(n["kind"] == "resume" and "2 rows replayed" in n["text"] for n in steps[2]["notes"])
     assert a["final"]["game"]["score"] == 241 and a["log"][-1]["kind"] == "result"
