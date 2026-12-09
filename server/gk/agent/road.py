@@ -189,6 +189,11 @@ def snap_hand(hand: list[tuple[str, float]], bands: list[float]) -> list[tuple[s
     blank space), else to the nearest strip within 80 px."""
     if not bands:
         return hand
+    n = len(hand)
+    if n <= 3:  # up to 3 cards sit 163 px apart around the centre; a dark strip (眠気) finds no band
+        slots = [270 + (i - (n - 1) / 2) * 163 for i in range(n)]
+        if all(min(abs(b - x) for x in slots) <= 25 for b in bands):
+            return [(name, x) for (name, _), x in zip(hand, slots)]
     if len(bands) == len(hand):
         return [(n, b) for (n, _), b in zip(hand, bands)]
     out = []
