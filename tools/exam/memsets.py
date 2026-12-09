@@ -4,7 +4,7 @@
     GK_DATA=<data dir> nice -n 19 python3 tools/exam/memsets.py --idol 藤田ことね --stage 24 \
         [--catalogue FILE] [--subs 3] [--cross-plan] [--rank 1] [--seeds 200] [--n0 16] [--seed0 0]
         [--exhaustive 256] [--beam 8] [--pool 32] [--max-sets 2000] [--probe 64] [--finalists 3]
-        [--race-seeds 32] [--race-block 8] [--race-z 2] [--rollouts 32] [--solver race]
+        [--race-seeds 32] [--race-block 8] [--race-z 2] [--rollouts 128] [--solver race]
         [--play-objective mean] [--beyond-limit 0.1] [--jobs 4] [--top 10] [--out result.json] [--configs DIR]
         [--fit-pct]
     … --rerank result.json --measured reads.json   re-rank a result's finalists with the agent's preview reads
@@ -118,7 +118,8 @@ def main() -> None:
     ap.add_argument("--race-seeds", type=int, default=32, help="most race games per finalist (0: no race)")
     ap.add_argument("--race-block", type=int, default=8)
     ap.add_argument("--race-z", type=float, default=2.0, help="stop racing once the top leads by this many SE")
-    ap.add_argument("--rollouts", type=int, default=32)
+    ap.add_argument("--rollouts", type=int, default=memsets.ROLLOUTS,
+                    help="race depth: rollouts a decision for the finalists (default %(default)s)")
     ap.add_argument("--solver", default="race")
     ap.add_argument("--play-objective", default="mean")
     ap.add_argument("--jobs", type=int, default=4)

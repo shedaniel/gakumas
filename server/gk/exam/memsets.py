@@ -31,8 +31,8 @@ seeds (paired: `stage.build(config, seed)` and the turn-type draw use only the s
 3. successive halving on paired seeds (n0, 2·n0, … up to `seeds`), keeping the better half and anything within
    2 SE of the leader; the `finalists` are played again on held-out seeds;
 4. the finalists (and the ステージ総合力 top set, for reference) are played by `race` (`rollouts` a decision,
-   deterministic) on fresh seeds, `race_block` at a time. Race reorders them only once its top leads the runner-up
-   by `race_z` paired SE; else greedy's order stands and the top is marked unresolved.
+   ROLLOUTS by default, deterministic) on fresh seeds, `race_block` at a time. Race reorders them only once its
+   top leads the runner-up by `race_z` paired SE; else greedy's order stands and the top is marked unresolved.
 
 `rerank` plays a result's finalists again with the % the agent read on the preview.
 """
@@ -70,6 +70,10 @@ PLAN_FAMILY = {"集中": "exam_lesson_buff", "好調": "exam_parameter_buff", "�
 # 強気 / 全力 have no scout; the catalogue's `basics` overrides (memory-catalogue.md, Ranker needs).
 BASICS = {"好印象": ("目線の基本", "盛り上げの基本"), "やる気": ("意識の基本", "アイコンタクトの基本"),
           "集中": ("表情の基本", "リアクションの基本"), "好調": ("ステージングの基本", "振る舞いの基本")}
+# Race depth: rollouts a decision when the finalists are raced. The greedy screen plays no rollouts. 32 scored
+# 集中 decks far below the live agent (氷渡香名江 stage 24's top set: 211k at 32, 325k at 128, real 204–367k);
+# docs/architecture.md, Memory sets. memform keeps a cached ranking only when its `rollouts` is this.
+ROLLOUTS = 128
 WEAK_SCORE = 0.5          # a catalogue match score below this is flagged as a weak read
 
 
@@ -705,7 +709,7 @@ def parse_set_key(key: str) -> MemSet:
 def rank(cat: dict, bases: dict[str, dict], *, subs: int = 3, cross_plan: bool = False, seeds: int = 200,
          n0: int = 16, seed0: int = 0, exhaustive: int = 256, beam: int = 8, pool_size: int = 32,
          max_sets: int = 2000, finalists: int = 3, race_seeds: int = 32, race_block: int = 8,
-         race_z: float = 2.0, probe: int = 64, rollouts: int = 32, solver: str = "race",
+         race_z: float = 2.0, probe: int = 64, rollouts: int = ROLLOUTS, solver: str = "race",
          play_objective: str = "mean", beyond_limit: float = 0.1, only: list[MemSet] | None = None,
          measured: dict[str, dict] | None = None, jobs: int = 1, log=None,
          stage_table: stagepct.StageTable | None = None, fit_pct: bool = False) -> dict:
