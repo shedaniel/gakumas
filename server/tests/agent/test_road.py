@@ -441,7 +441,7 @@ def test_settled_result_waits_for_the_ranking_to_stop_moving():
 
     from gk.agent.scene import El, View
 
-    title = View([El("text", (0.2, 0.7, 0.6, 0.08), "不合格")], 1)  # the title card the battle ends on
+    title = View([El("text", (0.2, 0.7, 0.6, 0.08), "不合格")], 1)
     r = ResultRun([title, stage25_result(4, 2, cut_third=True), stage25_result(5, 3), stage25_result(5, 4)])
     v = asyncio.run(road.settled_result(r))
     assert v.ts == 4 and not r.steps
@@ -459,5 +459,5 @@ def test_settled_result_falls_back_when_the_ranking_never_settles():
     r = ResultRun([stage25_result(4, 1, cut_third=True), stage25_result(5, 2)])
     assert asyncio.run(road.settled_result(r)).ts == 2 and r.steps[0][0] == "warn"
     title = View([El("text", (0.2, 0.7, 0.6, 0.08), "CLEAR")], 1)
-    r = ResultRun([title])  # no ranking at all: the screen as it is
+    r = ResultRun([title])
     assert asyncio.run(road.settled_result(r)).find("CLEAR")
