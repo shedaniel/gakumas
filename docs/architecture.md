@@ -1056,6 +1056,11 @@ the setup is formed with the set the ranker picks (Memory sets, under Exam engin
    logs 「memory set #k: <key>: predicted mean …; read …%」. `r.road_memset` (key, rank, race/greedy mean,
    P(target), the % read) goes into the battle trace's first row as `memset`.
 
+First live run (2026-12-09, 藤田ことね stage 24, about 3.5 min from the setup to the formed set with the ranking
+cached): the finalists read 542–546% Vo, 2928–3281% Da and 1254–2007% Vi. Re-ranked under race, Main
+世界一可愛い私#3 + #0, #4, #6 raced 194k against the ステージ総合力 top set's 115k. The battle scored 219,575 (1st);
+the season best before was 196,938.
+
 **Retries** (`next_set`): a miss keeps the set, always on `MAX_SCORE_STAGES`. Elsewhere, after 2 misses at the
 same set, the run moves to the next set in the order if its mean (race, else greedy) is within 5% (`NOISE`) of
 the first's. Only then does it take 編成して at the 「再挑戦確認」 dialog, else 同じ編成で. Anything that fails
