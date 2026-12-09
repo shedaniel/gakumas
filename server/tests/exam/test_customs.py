@@ -98,3 +98,43 @@ def test_master_customs_reads_the_extract(tmp_path):
     got = customs.master_customs(tmp_path)
     assert customs.fold("テストキ三へ+") in got
     assert customs.master_customs(tmp_path / "none") == {}
+
+
+def _run(data, idol="テスト", memset=None):
+    from types import SimpleNamespace
+    steps = []
+
+    async def step(msg, level="info"):
+        steps.append((level, msg))
+    return SimpleNamespace(service=SimpleNamespace(cfg=SimpleNamespace(data=data)), args={"idol": idol},
+                           road_memset=memset, step=step, steps=steps)
+
+
+def test_live_read_drops_a_text_no_master_pick_renders(tmp_path):
+    import asyncio
+    from gk.agent import road
+    (tmp_path / "master").mkdir()
+    (tmp_path / "master" / "customs.json").write_text(json.dumps({"テストカード+": MASTER}, ensure_ascii=False))
+    zukan = {"kinds": {"card": [{"name": "テストカード+", "effects": DB["テストカード+"]["source_text"]}]}}
+    r = _run(tmp_path)
+    piles = {"texts": {"テストカード+": "好印象+5好印象の90%分スコア上昇"}}   # 90%: no pick renders it
+    assert asyncio.run(road.read_customs(r, piles, ["テストカード+"], zukan)) == {}
+    assert any("not used" in m for _l, m in r.steps)
+    piles = {"texts": {"テストカード+": "好印象+5好印象の195%分スコア上昇"}}
+    assert asyncio.run(road.read_customs(r, piles, ["テストカード+"], zukan))["テストカード+"]["source"] == "master"
+
+
+def test_live_record_keeps_only_master_records(tmp_path):
+    from gk.agent import road
+    (tmp_path / "road" / "memories").mkdir(parents=True)
+    cat = {"memories": [{"key": "A#0", "cards": [{"name": "テストカード+"}, {"name": "別+"}]}]}
+    path = tmp_path / "road" / "memories" / "テスト.json"
+    path.write_text(json.dumps(cat, ensure_ascii=False))
+    edit = [{"kind": "value", "line": "好印象+5", "to": "好印象+6"}]
+    found = {"テストカード+": {"effects": edit, "source": "master", "picks": ["x"]},
+             "別+": {"effects": edit, "source": "read"}}
+    notes = road.record_customs(_run(tmp_path, memset={"key": "A#0"}), found, [])
+    got = json.loads(path.read_text())["memories"][0]["cards"]
+    assert notes == ["テストカード+: recorded on A#0"]
+    assert got[0]["custom"]["source"] == "master" and "custom" not in got[1]
+

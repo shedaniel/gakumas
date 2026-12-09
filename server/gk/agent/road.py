@@ -722,6 +722,10 @@ def record_customs(r: Run, found: dict[str, dict], deck: list[str]) -> list[str]
         cat = json.loads(path.read_text())
     except (OSError, ValueError):
         return []
+    # only master-rendered records: a battle-text-only one may be an OCR slip (no customs.json to check it)
+    found = {n: rec for n, rec in found.items() if rec.get("source") == "master"}
+    if not found:
+        return []
     notes = customs.record_in_catalogue(cat, list(parse_set_key(info["key"]).members()), found, time.time())
     if any(" recorded on " in n for n in notes):
         path.write_text(json.dumps(cat, ensure_ascii=False, indent=1))
@@ -741,7 +745,13 @@ async def read_customs(r: Run, piles: dict, deck: list[str], zukan: dict, log: b
     for n in sorted(set(deck)):
         if n not in by_name:
             continue
-        rec = customised(by_name[n], piles["texts"].get(n, ""), cards, master)
+        text = piles["texts"].get(n, "")
+        rec = customised(by_name[n], text, cards, master)
+        if rec and master.get(customs.fold(n)) and rec["source"] != "master":
+            # the card has master options and none renders this text: an OCR slip, not a customisation
+            if log:
+                await r.step(f"customisation {n}: no master pick renders 「{text}」, not used", "warn")
+            continue
         if rec:
             out[n] = rec
             lines.append(f"{n}: {' / '.join(customs.lines_of(rec, list(by_name[n].get('effects') or []))[0])}")
