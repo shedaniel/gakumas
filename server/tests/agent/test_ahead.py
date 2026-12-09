@@ -155,3 +155,23 @@ def test_the_guess_does_not_share_the_multipliers_the_loop_restages(config):  # 
 
     asyncio.run(go())
     assert seen[0].mults == before != s.mults
+
+
+def test_no_search_ahead_while_gk_actions_reads_locally():
+    from types import SimpleNamespace
+
+    from gk.agent.reader import Reader
+
+    def run_with(reader):
+        return SimpleNamespace(service=SimpleNamespace(reader=reader))
+
+    remote = Reader("http://ocr")
+    assert road.ocr_remote(run_with(remote))
+    remote.remote_down_until = float("inf")  # a remote read failed: local for a while
+    assert not road.ocr_remote(run_with(remote))
+    assert not road.ocr_remote(run_with(Reader("")))  # no helper: always local
+    assert not road.ocr_remote(SimpleNamespace(service=SimpleNamespace()))
+
+
+def test_rollouts_sums_every_action():
+    assert road.rollouts({1: (10.0, 40), 2: (9.0, 12, 0.5)}) == 52

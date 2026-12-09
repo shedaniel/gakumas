@@ -932,6 +932,17 @@ class Mirror:
         s.whim = {}  # 気まぐれ's costs were drawn for the engine's hand; the real ones are not read (normal costs)
 
 
+def rollouts(stats: dict) -> int:
+    """A search's rollouts in all, to compare used searches ahead with the loop's own (the same budget)."""
+    return sum(int(v[1]) for v in stats.values())
+
+
+def ocr_remote(r: Run) -> bool:
+    """gk-actions' own reads (the HUD digits, the status list) go to the Mac helper: with local OCR they share
+    the CPU with a search ahead, which then gets fewer rollouts than the loop's search would (ahead.py)."""
+    return bool(getattr(getattr(r.service, "reader", None), "remote_up", False))
+
+
 def ready_guess(s: sim.State, hud: dict, total: int, turn_seen: int) -> sim.State | None:
     """The state play_battle searches after a read `hud`, built on a copy of `s` the way the loop builds
     it (the score, the turn, the hand, a play asked for), for a search ahead (ahead.py). None when the read
@@ -1616,6 +1627,7 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
     ahead = r.road_ahead = Ahead(lambda st_, b, g, o: search.evaluate(st_, b, target=g, objective=o))
     params = (budget, goal, objective)
     dry = None  # the guess's key at a turn change without the list: counted, not searched
+    local_skips = 0  # searches ahead not started because gk-actions reads locally (ocr_remote)
     turn_seen = hud["turns_left"]
     fast = str(r.args.get("fast", "1")) == "1"  # skip the status list while the mirror and the HUD agree
     ev_turns = {int(k) for k in (config.get("events") or {})}
@@ -1635,7 +1647,8 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
             await ahead.drop()
             if fast:
                 await r.step(f"fast: status list read {status_reads}x, skipped {status_skips} turn changes")
-            await r.step(f"searched ahead: {ahead.hits} used, {ahead.misses} dropped")
+            await r.step(f"searched ahead: {ahead.hits} used, {ahead.misses} dropped"
+                         + (f", {local_skips} not started on local OCR" if local_skips else ""))
             break
         if not hud["turns_left"] or hud["turns_left"] > turn_seen:  # a missed (or misread) dial: keep the last
             hud["turns_left"] = turn_seen
@@ -1663,8 +1676,10 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
                 now_turn = total - hud["turns_left"] + 1
                 why = status_check_due(m.s, hud, now_turn, ev_turns, status_turn, misplay)
                 guess = turn_change_guess(m.s, hud, total, bool(why))
-                if why:
+                if why and ocr_remote(r):
                     ahead.start(guess, params)
+                elif why:
+                    local_skips += guess is not None
                 else:
                     dry = search_key(guess) if guess is not None else None
                 if why:
@@ -1744,8 +1759,9 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
                 stats = await ahead.take(m.s, params)
                 if stats is None:
                     stats = await asyncio.to_thread(lambda: search.evaluate(m.s, budget, target=goal, objective=objective))
+                    log.info("ahead: T%d searched now, %d rollouts", m.s.turn, rollouts(stats))
                 else:
-                    log.info("ahead: T%d searched ahead, used", m.s.turn)
+                    log.info("ahead: T%d searched ahead, used, %d rollouts", m.s.turn, rollouts(stats))
         except BaseException:
             await settle_task(screen)
             raise
@@ -1813,7 +1829,10 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         r.road_taken = tuple(m.s.chosen)
         r.road_tapped = []
         if a != sim.REST and budget <= AHEAD_AFTER_PLAY:
-            ahead.start(after_play_guess(check[0], m.s, total, turn_seen), params)
+            if ocr_remote(r):
+                ahead.start(after_play_guess(check[0], m.s, total, turn_seen), params)
+            else:
+                local_skips += after_play_guess(check[0], m.s, total, turn_seen) is not None
         await feed.emit(feed.played, m.s, a, check[0])  # the view follows the play at once
         trace(r, {"t": time.time(), "turn": m.s.turn, "turns_left": hud["turns_left"], "type": hud["type"],
                   "mult": hud["mult"], "hud": {k: hud[k] for k in ("hp", "genki", "score", "rivals")},

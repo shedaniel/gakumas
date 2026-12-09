@@ -29,6 +29,11 @@ class Reader:
         self.recogniser: Recogniser | None = None  # loaded on the first local read
         self.local = threading.Lock()  # reads may come from several threads; the recogniser is not thread-safe
 
+    @property
+    def remote_up(self) -> bool:
+        """Reads go to the remote helper now (set, and not inside the 60 s after a failure)."""
+        return bool(self.remote) and time.time() >= self.remote_down_until
+
     def __call__(self, frame: np.ndarray) -> dict:
         """`{"size", "ms", "by", "elements"}`, boxes normalised to the frame; remote reads add `ocr_ms`, `misses`."""
         h, w = frame.shape[:2]
