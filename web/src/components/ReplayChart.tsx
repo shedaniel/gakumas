@@ -7,6 +7,8 @@ const H = 150;
 const PAD = { top: 8, right: 10, bottom: 16 };
 const GAME = "var(--foreground)";
 const ENGINE = "var(--primary)";
+const RESUME = "var(--warning)";
+const MISS = "var(--destructive)";
 const typeFill = (t: string) => (t === "vo" || t === "da" || t === "vi" ? `var(--${t})` : "var(--muted-foreground)");
 const compact = new Intl.NumberFormat("ja-JP", { notation: "compact", maximumFractionDigits: 1 });
 
@@ -15,7 +17,16 @@ function niceStep(top: number) {
   return [1, 2, 2.5, 5, 10, 20].map((m) => m * p).find((s) => Math.ceil(top / s) <= 5) ?? top;
 }
 
-type Point = { step: number; x: number; turn: number; type: string; game: number | null; engine: number; card: string | null };
+type Point = {
+  step: number;
+  x: number;
+  turn: number;
+  type: string;
+  game: number | null;
+  engine: number;
+  card: string | null;
+  missed: boolean;
+};
 
 /** Each step on a turn axis: a turn is one unit wide and its plays share it evenly. */
 function place(steps: ReplayStep[]): Point[] {
@@ -33,6 +44,7 @@ function place(steps: ReplayStep[]): Point[] {
       game: s.hud.score ?? null,
       engine: s.engine.before,
       card: s.card ?? null,
+      missed: s.landed === false,
     };
   });
 }
@@ -59,19 +71,26 @@ const diffPct = (engine: number, game: number | null) => (game ? `${engine >= ga
 /**
  * The real battle against its replay: the HUD score read before each play (solid, a dot per read; misreads
  * dropped) and the engine's score at the same point (dashed), on a turn axis with each turn's type along the
- * bottom. The engine's line ends on its final score at the last turn's end. The current step is a rule; hover
- * for numbers, click to jump there.
+ * bottom. The engine's line ends on its final score at the last turn's end, the game's on the result screen's
+ * score when the trace has one. Resumes are amber rules, taps that did not land red ticks on the axis. The
+ * current step is a rule; hover for numbers, click to jump there.
  */
 export function ReplayChart({
   steps,
   turns,
   final,
+  gameFinal = null,
+  resumes = [],
   current,
   onSeek,
 }: {
   steps: ReplayStep[];
   turns: { type: string }[];
   final: number | null;
+  /** The game's final score from the result screen. */
+  gameFinal?: number | null;
+  /** Steps a resume mark sits before. */
+  resumes?: number[];
   current: number;
   onSeek: (step: number) => void;
 }) {
@@ -91,7 +110,8 @@ export function ReplayChart({
   const nTurns = Math.max(1, turns.length, ...pts.map((p) => p.turn));
   const ends = final != null ? [...pts.map((p) => ({ x: p.x, y: p.engine })), { x: nTurns, y: final }] : pts.map((p) => ({ x: p.x, y: p.engine }));
   const reads = pts.filter((p) => p.game != null);
-  const top = Math.max(1, ...ends.map((e) => (Number.isFinite(e.y) ? e.y : 0)), ...reads.map((p) => p.game ?? 0));
+  const gameLine = [...reads.map((p) => ({ x: p.x, y: p.game! })), ...(gameFinal != null ? [{ x: nTurns, y: gameFinal }] : [])];
+  const top = Math.max(1, ...ends.map((e) => (Number.isFinite(e.y) ? e.y : 0)), ...gameLine.map((p) => p.y));
   const tick = niceStep(top * 1.04);
   const yMax = Math.ceil((top * 1.04) / tick) * tick;
   const ticks = Array.from({ length: Math.round(yMax / tick) + 1 }, (_, i) => i * tick);
@@ -169,7 +189,29 @@ export function ReplayChart({
             ))}
             {cur && <line x1={X(cur.x)} x2={X(cur.x)} y1={PAD.top} y2={H - PAD.bottom} stroke="var(--primary)" strokeOpacity="0.5" strokeWidth="2" />}
             <path d={line(ends)} fill="none" stroke={ENGINE} strokeWidth="2" strokeDasharray="4 2" strokeLinejoin="round" />
-            <path d={line(reads.map((p) => ({ x: p.x, y: p.game! })))} fill="none" stroke={GAME} strokeWidth="2" strokeLinejoin="round" />
+            {resumes.map((i) =>
+              pts[i] ? (
+                <g key={`r${i}`}>
+                  <line x1={X(pts[i].x)} x2={X(pts[i].x)} y1={PAD.top} y2={H - PAD.bottom} stroke={RESUME} strokeWidth="1.5" strokeDasharray="3 2" />
+                  <path d={`M${X(pts[i].x) - 4},${PAD.top - 1}h8l-4,5z`} fill={RESUME}>
+                    <title>{`再開 T${pts[i].turn}`}</title>
+                  </path>
+                </g>
+              ) : null,
+            )}
+            {pts
+              .filter((p) => p.missed)
+              .map((p) => (
+                <path key={`m${p.step}`} d={`M${X(p.x)},${H - PAD.bottom - 1}l-3.5,-6h7z`} fill={MISS}>
+                  <title>{`ミス ${p.step + 1}手目${p.card ? ` ${p.card}` : ""}`}</title>
+                </path>
+              ))}
+            <path d={line(gameLine)} fill="none" stroke={GAME} strokeWidth="2" strokeLinejoin="round" />
+            {gameFinal != null && (
+              <circle cx={X(nTurns)} cy={Y(gameFinal)} r="3.5" fill="var(--background)" stroke={GAME} strokeWidth="2">
+                <title>{`結果 ${fmt(gameFinal)}`}</title>
+              </circle>
+            )}
             {reads.map((p) => (
               <circle key={p.step} cx={X(p.x)} cy={Y(p.game!)} r={p.step === current ? 3.5 : 2} fill={GAME} />
             ))}
@@ -189,6 +231,7 @@ export function ReplayChart({
             <Row k="実際">{hover.game != null ? fmt(hover.game) : "—"}</Row>
             <Row k="エンジン">{fmt(hover.engine)}</Row>
             <Row k="差">{diffPct(hover.engine, hover.game)}</Row>
+            {hover.missed && <div className="mt-0.5 text-destructive">ミス</div>}
           </div>
         )}
       </div>

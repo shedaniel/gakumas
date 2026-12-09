@@ -8,6 +8,19 @@ import { ExamView, Ranking, StageConfig, toAction } from "@/lib/exam";
 
 const nullNum = z.number().nullish().catch(null);
 
+/** The battle's final mark (the result screen): null fields were not read. */
+export const FinalMark = z.looseObject({
+  result: z.string().nullish().catch(null),
+  score: nullNum,
+  rank: nullNum,
+  /** The rivals' final Pt, best first. */
+  rivals: z.array(z.number()).nullish().catch(null),
+  /** The agent's mirror's final score. */
+  mirror: nullNum,
+  t: nullNum,
+});
+export type FinalMark = z.infer<typeof FinalMark>;
+
 export const TraceSummary = z.looseObject({
   name: z.string(),
   idol: z.string().catch(""),
@@ -28,6 +41,12 @@ export const TraceSummary = z.looseObject({
   resumes: z.number().catch(0),
   misplays: z.number().catch(0),
   choices: z.number().catch(0),
+  /** Plays whose tap did not land (`prev_landed` false); 0 for older traces. */
+  missed: z.number().catch(0),
+  /** Rows whose hand read missed cards (`hand_partial`). */
+  partial_hands: z.number().catch(0),
+  /** The result screen; null when the trace has no final mark (cut, or before 2026-12-10). */
+  final: FinalMark.nullish().catch(null),
 });
 export type TraceSummary = z.infer<typeof TraceSummary>;
 
@@ -80,7 +99,20 @@ export const ReplayStep = z.looseObject({
     .array(z.looseObject({ name: z.string(), engine: z.number().catch(0), game: nullNum }))
     .nullish()
     .catch(null),
-  ranked: z.array(z.tuple([z.string(), z.number()]).catch(["", 0])).catch([]),
+  /** As stored: [name, mean] in older rows, [name, mean, p10, p90] since 2026-12-10. */
+  ranked: z
+    .array(
+      z
+        .tuple([z.string(), z.number()], z.number().nullish())
+        .transform(([name, mean, p10, p90]) => ({ name, mean, p10: p10 ?? null, p90: p90 ?? null }))
+        .catch({ name: "", mean: 0, p10: null, p90: null }),
+    )
+    .catch([]),
+  /** Whether the tap played the card meant (the next read's `prev_landed`); null when unknown. */
+  landed: z.boolean().nullish().catch(null),
+  /** Cards the hand reads saw between them, and whether this row's hand misses some. */
+  hand_count: nullNum,
+  hand_partial: z.boolean().nullish().catch(null),
   notes: z.array(z.looseObject({ kind: z.string().catch("note"), text: z.string().catch("") })).catch([]),
 });
 export type ReplayStep = z.infer<typeof ReplayStep>;
@@ -101,7 +133,20 @@ export const Replay = z.looseObject({
   config: ConfigInfo,
   steps: z.array(ReplayStep).catch([]),
   log: z.array(LogRow).catch([]),
-  final: z.looseObject({ engine: z.number().catch(0), done: z.boolean().catch(false) }),
+  final: z.looseObject({ engine: z.number().catch(0), done: z.boolean().catch(false), game: FinalMark.nullish().catch(null) }),
+  /** Resume and final marks; `at` is the number of play rows before the mark. */
+  marks: z
+    .array(
+      z.looseObject({
+        kind: z.string().catch(""),
+        at: z.number().catch(0),
+        turn: nullNum,
+        replayed: nullNum,
+        config: z.string().nullish().catch(null),
+        note: z.string().nullish().catch(null),
+      }),
+    )
+    .catch([]),
 });
 export type Replay = z.infer<typeof Replay>;
 

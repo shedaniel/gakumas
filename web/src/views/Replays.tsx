@@ -3,6 +3,7 @@ import {
   ChevronLast,
   ChevronLeft,
   ChevronRight,
+  Crosshair,
   FileCheck2,
   History,
   ListChecks,
@@ -33,7 +34,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Slider } from "@/components/ui/slider";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { toAction, type Action, type ExamView } from "@/lib/exam";
-import { replayApi, ReplayError, type ConfigInfo, type Replay, type ReplayStep, type TraceSummary } from "@/lib/replays";
+import { replayApi, ReplayError, type ConfigInfo, type FinalMark, type Replay, type ReplayStep, type TraceSummary } from "@/lib/replays";
 import { save, useStored, useStoredLayout } from "@/lib/storage";
 import { useMedia } from "@/lib/useMedia";
 import { cn } from "@/lib/utils";
@@ -78,6 +79,7 @@ const NOTE_ICON = new Map<string, LucideIcon>([
   ["misplay", Shuffle],
   ["choice", ListChecks],
   ["warn", TriangleAlert],
+  ["landed", Crosshair],
   ["read", ScanText],
 ]);
 
@@ -210,6 +212,9 @@ export function ReplaysPage() {
     }
   };
 
+  const resumeAt = useMemo(() => (replay?.marks ?? []).filter((m) => m.kind === "resume" && m.at > 0).map((m) => m.at), [replay]);
+  const missedAt = useMemo(() => steps.flatMap((s, i) => (s.landed === false ? [i] : [])), [steps]);
+
   const view = useMemo<ExamView | null>(() => {
     if (!cur || !replay) return null;
     const log = replay.log.filter((l) => l.step <= at) as ExamView["log"];
@@ -248,7 +253,7 @@ export function ReplaysPage() {
         opening={opening}
       />
       {replay && steps.length > 0 && (
-        <Transport at={at} last={last} step={cur} playing={playing} onPlaying={setPlaying} onGo={go} />
+        <Transport at={at} last={last} step={cur} playing={playing} onPlaying={setPlaying} onGo={go} resumes={resumeAt} missed={missedAt} />
       )}
       <ScrollArea className="min-h-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:!block">
         {!name ? (
@@ -279,7 +284,15 @@ export function ReplaysPage() {
               </button>
             )}
             <div className="flex flex-col gap-4 px-3 pt-3 sm:px-4 sm:pt-4">
-              <ReplayChart steps={steps} turns={cur.view.turns} final={replay.final.engine} current={at} onSeek={go} />
+              <ReplayChart
+                steps={steps}
+                turns={cur.view.turns}
+                final={replay.final.engine}
+                gameFinal={replay.final.game?.score ?? null}
+                resumes={resumeAt}
+                current={at}
+                onSeek={go}
+              />
               <Compare step={cur} isLast={at === last} replay={replay} />
               <Notes step={cur} />
             </div>
@@ -463,32 +476,41 @@ function TraceList({
           <div role="listbox" aria-label="Traces" className="flex flex-col py-1">
             {shown.map((x) => {
               const on = x.name === selected;
+              const score = x.final?.score ?? x.last_hud;
               return (
-                <button
-                  key={x.name}
-                  ref={on ? (el) => void (rowRef.current = el) : undefined}
-                  role="option"
-                  aria-selected={on}
-                  onClick={() => onPick(x.name)}
-                  className={cn(
-                    "mx-1 grid h-8 grid-cols-[2.25rem_minmax(0,1fr)_auto] items-center gap-2 rounded-[5px] px-2 text-left text-[13px] transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none",
-                    on ? "bg-primary text-primary-foreground" : "hover:bg-accent",
-                  )}
-                >
-                  <span className={cn("text-xs font-semibold tabular-nums", !on && (x.stage == null ? "text-muted-foreground" : "text-stage"))}>
-                    {x.stage ?? "?"}
-                  </span>
-                  <span className="flex min-w-0 items-baseline gap-1.5">
-                    <span className="shrink-0 tabular-nums">{when(x.started)}</span>
-                    <span className={cn("truncate text-xs", on ? "text-primary-foreground/75" : "text-muted-foreground")}>
-                      {idol === ALL ? x.idol : x.complete ? "" : `T${x.first_turn ?? "?"}–${x.last_turn ?? "?"}`}
-                    </span>
-                  </span>
-                  <span className="flex items-center gap-1.5 tabular-nums">
-                    {x.config && <FileCheck2 className={cn("size-3", on ? "opacity-80" : "text-muted-foreground")} aria-label="Config snapshot" />}
-                    <span className={cn(!x.complete && !on && "text-muted-foreground")}>{x.last_hud != null ? fmt(x.last_hud) : "—"}</span>
-                  </span>
-                </button>
+                <HoverCard key={x.name} openDelay={400} closeDelay={50}>
+                  <HoverCardTrigger asChild>
+                    <button
+                      ref={on ? (el) => void (rowRef.current = el) : undefined}
+                      role="option"
+                      aria-selected={on}
+                      onClick={() => onPick(x.name)}
+                      className={cn(
+                        "mx-1 grid h-8 grid-cols-[2.25rem_minmax(0,1fr)_auto] items-center gap-2 rounded-[5px] px-2 text-left text-[13px] transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none",
+                        on ? "bg-primary text-primary-foreground" : "hover:bg-accent",
+                      )}
+                    >
+                      <span className={cn("text-xs font-semibold tabular-nums", !on && (x.stage == null ? "text-muted-foreground" : "text-stage"))}>
+                        {x.stage ?? "?"}
+                      </span>
+                      <span className="flex min-w-0 items-baseline gap-1.5">
+                        <span className="shrink-0 tabular-nums">{when(x.started)}</span>
+                        <span className={cn("truncate text-xs", on ? "text-primary-foreground/75" : "text-muted-foreground")}>
+                          {idol === ALL ? x.idol : x.complete ? "" : `T${x.first_turn ?? "?"}–${x.last_turn ?? "?"}`}
+                        </span>
+                      </span>
+                      <span className="flex items-center gap-1.5 tabular-nums">
+                        <Flags summary={x} on={on} />
+                        {x.config && <FileCheck2 className={cn("size-3", on ? "opacity-80" : "text-muted-foreground")} aria-label="Config snapshot" />}
+                        {x.final && <ResultTag game={x.final} on={on} compact />}
+                        <span className={cn(!x.complete && !x.final && !on && "text-muted-foreground")}>{score != null ? fmt(score) : "—"}</span>
+                      </span>
+                    </button>
+                  </HoverCardTrigger>
+                  <HoverCardContent side="right" align="start" className="w-64 p-3">
+                    <SummaryCard summary={x} />
+                  </HoverCardContent>
+                </HoverCard>
               );
             })}
           </div>
@@ -530,14 +552,28 @@ function PlayerHeader({
       </Tooltip>
       {summary ? (
         <span className="flex min-w-0 items-baseline gap-2 text-[13px]">
-          <b className="truncate font-semibold">{summary.idol}</b>
+          <b className="min-w-8 truncate font-semibold">{summary.idol}</b>
           <span className="shrink-0 text-muted-foreground">{summary.stage != null ? `Stage ${summary.stage}` : "Stage ?"}</span>
-          <span className="shrink-0 text-xs text-muted-foreground tabular-nums max-sm:hidden">{when(summary.started)}</span>
+          <span className="min-w-0 truncate text-xs text-muted-foreground tabular-nums max-sm:hidden">{when(summary.started)}</span>
         </span>
       ) : (
         <span className="truncate text-[13px] text-muted-foreground">{name ?? ""}</span>
       )}
       {summary && !summary.complete && <StatusBadge tone="muted">Partial</StatusBadge>}
+      {summary && (summary.final || summary.missed > 0 || summary.partial_hands > 0) && (
+        <HoverCard openDelay={150}>
+          <HoverCardTrigger asChild>
+            <button className="flex shrink-0 cursor-default items-center gap-2 rounded-md px-1 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none">
+              {summary.final && <ResultTag game={summary.final} />}
+              {summary.final?.score != null && <span className="text-[13px] font-semibold tabular-nums">{fmt(summary.final.score)}</span>}
+              <Flags summary={summary} />
+            </button>
+          </HoverCardTrigger>
+          <HoverCardContent align="start" className="w-64 p-3">
+            <SummaryCard summary={summary} />
+          </HoverCardContent>
+        </HoverCard>
+      )}
       {info && src && (
         <HoverCard openDelay={150}>
           <HoverCardTrigger asChild>
@@ -594,6 +630,8 @@ function Transport({
   playing,
   onPlaying,
   onGo,
+  resumes,
+  missed,
 }: {
   at: number;
   last: number;
@@ -601,7 +639,11 @@ function Transport({
   playing: boolean;
   onPlaying: (p: boolean) => void;
   onGo: (i: number) => void;
+  /** Steps a resume mark sits before, and steps whose tap did not land: ticks under the track. */
+  resumes: number[];
+  missed: number[];
 }) {
+  const pos = (i: number) => ({ left: `${(i / Math.max(1, last)) * 100}%` });
   const btn = (label: string, icon: ReactNode, onClick: () => void, disabled: boolean, key?: string) => (
     <Tooltip>
       <TooltipTrigger asChild>
@@ -622,7 +664,19 @@ function Transport({
       {btn(playing ? "Pause" : "Play", playing ? <Pause /> : <Play />, () => onPlaying(!playing && at < last), at >= last && !playing, "Space")}
       {btn("Forward", <ChevronRight />, () => onGo(at + 1), at >= last, "→")}
       {btn("Last", <ChevronLast />, () => onGo(last), at >= last, "End")}
-      <Slider className="mx-2 min-w-16 flex-1" min={0} max={Math.max(1, last)} step={1} value={[at]} onValueChange={([v]) => onGo(v)} aria-label="Step" disabled={last === 0} />
+      <div className="relative mx-2 flex min-w-16 flex-1 items-center self-stretch">
+        <Slider min={0} max={Math.max(1, last)} step={1} value={[at]} onValueChange={([v]) => onGo(v)} aria-label="Step" disabled={last === 0} />
+        {(resumes.length > 0 || missed.length > 0) && (
+          <div className="pointer-events-none absolute inset-x-[6px] bottom-1 h-1.5" aria-hidden>
+            {resumes.map((i) => (
+              <span key={`r${i}`} className="absolute top-0 h-1.5 w-0.5 -translate-x-1/2 rounded-full bg-warning" style={pos(i)} />
+            ))}
+            {missed.map((i) => (
+              <span key={`m${i}`} className="absolute top-0.5 size-1 -translate-x-1/2 rounded-full bg-destructive" style={pos(i)} />
+            ))}
+          </div>
+        )}
+      </div>
       <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
         {at + 1}/{last + 1}
         {step && ` · T${step.turn}`}
@@ -669,9 +723,16 @@ function Compare({ step, isLast, replay }: { step: ReplayStep; isLast: boolean; 
         {isLast && (
           <div className="contents" role="row">
             <span className="font-medium">最終</span>
-            <span className="text-right text-muted-foreground">—</span>
-            <Cell v={replay.final.engine} />
-            <span />
+            <Cell v={replay.final.game?.score} />
+            <Cell v={replay.final.engine} off={!same(replay.final.game?.score, replay.final.engine)} />
+            <span
+              className={cn(
+                "text-right text-[11px] tabular-nums",
+                same(replay.final.game?.score, replay.final.engine) ? "text-muted-foreground" : "text-destructive",
+              )}
+            >
+              {diff(replay.final.game?.score, replay.final.engine)}
+            </span>
           </div>
         )}
       </div>
@@ -680,6 +741,28 @@ function Compare({ step, isLast, replay }: { step: ReplayStep; isLast: boolean; 
           <span className="text-muted-foreground">実行</span>
           {card ? <b className="font-semibold">{card}</b> : <span className="text-muted-foreground">なし ({step.meant})</span>}
           {card && <span className="text-xs text-muted-foreground tabular-nums">スコア {step.gain >= 0 ? "+" : ""}{fmt(step.gain)}</span>}
+          {step.landed === false && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <span className="inline-flex cursor-default items-center gap-1 self-center rounded-full bg-destructive-soft px-1.5 py-px text-[11px] font-medium text-destructive">
+                  <Crosshair className="size-3" />
+                  ミス
+                </span>
+              </TooltipTrigger>
+              <TooltipContent>The next read did not confirm this tap</TooltipContent>
+            </Tooltip>
+          )}
+          {step.hand_partial && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <span className="inline-flex cursor-default items-center gap-1 self-center text-[11px] text-warning tabular-nums">
+                  <ScanText className="size-3" />
+                  hand read {step.view.hand.length}/{step.hand_count ?? "?"}
+                </span>
+              </TooltipTrigger>
+              <TooltipContent>Cards read / cards the hand reads saw</TooltipContent>
+            </Tooltip>
+          )}
           {step.mirror.before != null && step.mirror.after != null && (
             <Tooltip>
               <TooltipTrigger asChild>
@@ -709,6 +792,7 @@ function Compare({ step, isLast, replay }: { step: ReplayStep; isLast: boolean; 
         ) : (
           <span className="text-xs text-muted-foreground">ステータス未読</span>
         )}
+        {isLast && replay.final.game && <Result game={replay.final.game} />}
       </div>
     </div>
   );
@@ -721,12 +805,101 @@ function Notes({ step }: { step: ReplayStep }) {
       {step.notes.map((n, i) => {
         const Icon = NOTE_ICON.get(n.kind) ?? TriangleAlert;
         return (
-          <li key={i} className={cn("flex items-start gap-1.5", n.kind === "warn" ? "text-warning" : "text-muted-foreground")}>
+          <li
+            key={i}
+            className={cn("flex items-start gap-1.5", n.kind === "landed" ? "text-destructive" : n.kind === "warn" ? "text-warning" : "text-muted-foreground")}
+          >
             <Icon className="mt-px size-3.5 shrink-0" />
             <span className="wrap-anywhere">{n.text}</span>
           </li>
         );
       })}
     </ul>
+  );
+}
+
+const passed = (g: FinalMark) => (g.result === "合格" ? true : g.result === "不合格" ? false : null);
+
+/** The result screen as a tag: 合格 (with rank) or 不合格. */
+function ResultTag({ game, on, compact }: { game: FinalMark; on?: boolean; compact?: boolean }) {
+  const ok = passed(game);
+  return (
+    <span
+      className={cn(
+        "inline-flex shrink-0 items-center gap-1 text-xs font-medium tabular-nums",
+        on ? "text-primary-foreground" : ok === true ? "text-success" : ok === false ? "text-destructive" : "text-muted-foreground",
+      )}
+    >
+      <span className={cn("size-[7px] rounded-full", on ? "bg-primary-foreground" : ok === true ? "bg-success" : ok === false ? "bg-destructive" : "bg-muted-foreground/40")} />
+      {compact && game.rank != null ? `${game.rank}位` : (game.result ?? "?")}
+      {!compact && game.rank != null && ` ${game.rank}位`}
+    </span>
+  );
+}
+
+/** The game's final: result, our Pt, the rivals' and the mirror's. */
+function Result({ game }: { game: FinalMark }) {
+  return (
+    <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+      <span className="text-muted-foreground">結果</span>
+      <ResultTag game={game} />
+      {game.score != null && <b className="font-semibold tabular-nums">{fmt(game.score)}</b>}
+      {game.rivals && game.rivals.length > 0 && (
+        <span className="text-xs text-muted-foreground tabular-nums">ライバル {game.rivals.map((r) => fmt(r)).join(" · ")}</span>
+      )}
+      {game.mirror != null && <span className="text-xs text-muted-foreground tabular-nums">ミラー {fmt(game.mirror)}</span>}
+    </div>
+  );
+}
+
+/** Misplays and partial hand reads of a trace, as icon counts. */
+function Flags({ summary, on }: { summary: TraceSummary; on?: boolean }) {
+  if (!summary.missed && !summary.partial_hands) return null;
+  return (
+    <span className="flex shrink-0 items-center gap-1.5 text-[11px] tabular-nums">
+      {summary.missed > 0 && (
+        <span className={cn("flex items-center gap-0.5", on ? "text-primary-foreground" : "text-destructive")} aria-label={`${summary.missed} missed`}>
+          <Crosshair className="size-3" />
+          {summary.missed}
+        </span>
+      )}
+      {summary.partial_hands > 0 && (
+        <span className={cn("flex items-center gap-0.5", on ? "text-primary-foreground/80" : "text-warning")} aria-label={`${summary.partial_hands} partial hands`}>
+          <ScanText className="size-3" />
+          {summary.partial_hands}
+        </span>
+      )}
+    </span>
+  );
+}
+
+/** A trace's summary on hover: the result, rivals, and what went wrong. */
+function SummaryCard({ summary }: { summary: TraceSummary }) {
+  const g = summary.final;
+  const rows: [string, ReactNode][] = [
+    ["スコア", g?.score != null ? fmt(g.score) : summary.last_hud != null ? `${fmt(summary.last_hud)} (HUD)` : "—"],
+    ...(g?.rivals?.length ? ([["ライバル", g.rivals.map((r) => fmt(r)).join(" · ")]] as [string, ReactNode][]) : []),
+    ["ミラー", (g?.mirror ?? summary.last_mirror) != null ? fmt((g?.mirror ?? summary.last_mirror)!) : "—"],
+    ["ターン", `T${summary.first_turn ?? "?"}–${summary.last_turn ?? "?"} / ${summary.total_turns ?? "?"}`],
+    ["ミス", summary.missed],
+    ["誤タップ", summary.misplays],
+    ["手札部分読み", summary.partial_hands],
+    ["再開", summary.resumes],
+  ];
+  return (
+    <div className="flex flex-col gap-2 text-xs">
+      <div className="flex items-center gap-2">
+        {g ? <ResultTag game={g} /> : <span className="text-muted-foreground">結果なし</span>}
+        <span className="ml-auto text-muted-foreground tabular-nums">{when(summary.started)}</span>
+      </div>
+      <div className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5">
+        {rows.map(([k, v]) => (
+          <div key={k} className="contents">
+            <span className="text-muted-foreground">{k}</span>
+            <span className="text-right tabular-nums">{v}</span>
+          </div>
+        ))}
+      </div>
+    </div>
   );
 }
