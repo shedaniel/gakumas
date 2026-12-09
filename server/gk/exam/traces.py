@@ -223,7 +223,8 @@ def misplay(row: dict, nxt: dict | None) -> dict | None:
     mis = (nxt or {}).get("misplay")
     if not mis or mis.get("meant") != row["play"]:
         return None
-    if nxt.get("turn") is not None and nxt.get("turn") == row.get("turn") and "hand" in row and "hand" in nxt:
+    if (nxt.get("turn") is not None and nxt.get("turn") == row.get("turn") and "hand" in row and "hand" in nxt
+            and not nxt.get("hand_partial")):   # a partial read may just have missed the meant card
         had, has = collections.Counter(row["hand"]), collections.Counter(nxt["hand"])
         other, meant = mis.get("played"), row["play"]
         if had[other] and has[other] >= had[other] and has[meant] < had[meant]:

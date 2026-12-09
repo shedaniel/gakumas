@@ -209,6 +209,7 @@ def test_misplay_contradicted_by_the_hands_is_ignored():
     assert traces.played(row, nxt2) == "表情の基本"
     assert traces.answers(row, nxt2) == ("x",)
     assert traces.played(row, {**nxt, "turn": 2}) == "表情の基本"
+    assert traces.played(row, {**nxt, "hand_partial": True}) == "表情の基本"
 
 
 def test_hand_read_of_a_base_card_spelt_with_kanji_one(tmp_path, monkeypatch):
