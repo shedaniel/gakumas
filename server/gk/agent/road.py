@@ -1670,7 +1670,7 @@ async def form_deck(r: Run, offset: int = 0) -> None:
         for _ in range(10):  # wait for the next slot's label (or the setup) before picking again
             await asyncio.sleep(0.6)
             v = await r.scene(timeout=15)
-            if on_setup(v):
+            if on_setup(v) and not on_picker(v):  # the setup shows behind the picker too
                 return
             nb = v.find("メイン決定", ("button",)) or v.find("サブ決定", ("button",))
             if nb and (picker_slot(norm(nb.text)) != slot or formed_tiles(v) > slot):
@@ -1852,8 +1852,13 @@ async def road_clear(r: Run) -> str:
             # first try of a run starts from the strongest memories. Later misses rotate to others every second
             # try, except on max-score stages (24), where a weaker set cannot help.
             if v.find("メインメモリーのおすすめ効果") or n == 0 or (n % 2 == 0 and stage not in MAX_SCORE_STAGES):
-                await form_deck(r, offset=0 if n == 0 or stage in MAX_SCORE_STAGES else (n // 2) * 2 % 6)
-                v = await r.scene(on_setup, "the setup with memories")
+                for _ in range(2):  # a formation left empty (the picker closed early) shows the empty-state hint
+                    await form_deck(r, offset=0 if n == 0 or stage in MAX_SCORE_STAGES else (n // 2) * 2 % 6)
+                    v = await r.scene(on_setup, "the setup with memories")
+                    await asyncio.sleep(1.0)
+                    v = await r.scene(on_setup, "the setup with memories")
+                    if not v.find("メインメモリーのおすすめ効果"):
+                        break
             r.road_stage = stage
             if str(r.args.get("setup_events", "1")) != "0":
                 try:  # turn 1's event, which no battle screen lists (docs/screens.md, Stage setup)
