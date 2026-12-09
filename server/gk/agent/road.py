@@ -1609,7 +1609,11 @@ async def open_idol(r: Run, idol: str) -> View:
             if ok := v.find("OK", ("button",)):
                 await r.tap(ok, "confirm the retire")
             await asyncio.sleep(1.5)
-            v = await r.scene(lambda v: bool(v.find("合計")) or bool(v.find("IDOLROAD")), "the アイドルへの道 top", timeout=20)
+            try:
+                v = await r.scene(lambda v: bool(v.find("合計")) or bool(v.find("IDOLROAD")), "the アイドルへの道 top",
+                                  timeout=20)
+            except Failed:  # the retire can drop back to the コンテスト tab: from the start (no 再開 now)
+                return await open_idol(r, idol)
         else:
             await r.tap(b, "resume the cut-off stage")
             # a battle cut off on its last turn can come back as its results (次へ): open_idol's next call
