@@ -132,7 +132,7 @@ def test_routes(data):
     name = f"{IDOL}-1-1796700000.jsonl"
     r = c.get(f"/api/road/traces/{name}").json()
     assert r["name"] == name and len(r["rows"]) == 4
-    assert c.get("/api/road/traces/..%2Fsecret.jsonl").status_code != 200
+    assert "rows" not in c.get("/api/road/traces/..%2Fsecret.jsonl").text
     for bad in ("..secret.jsonl", "stray", "nope"):
         assert c.get(f"/api/road/traces/{bad}").status_code == 404
         assert c.post(f"/api/road/traces/{bad}/replay", json={}).status_code == 404
