@@ -33,6 +33,7 @@ import numpy as np
 from gk.agent import catalogue as cat_mod
 from gk.agent import road
 from gk.agent.scene import View, norm
+from gk.exam import customs
 
 if TYPE_CHECKING:
     from gk.agent.actions import Run
@@ -874,9 +875,7 @@ async def road_memories_check(r: Run) -> str:
                 rest.remove(c["name"])
             else:
                 wrong.append(c["name"])
-        for c in m["cards"]:
-            if c["name"] in config.get("custom", {}):
-                c["custom"] = config["custom"][c["name"]]
+        customs.record_in_catalogue(data, [key], config.get("custom") or {}, time.time())
         basics = rest if not wrong else None
         if basics and m["plan"]:
             data.setdefault("basics", {})[m["plan"]] = sorted(basics)

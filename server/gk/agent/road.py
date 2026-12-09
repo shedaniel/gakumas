@@ -692,33 +692,66 @@ def parse_items(pages: list[list[dict]], names: list[str]) -> dict[str, str]:
     return out
 
 
-def _skeleton(text: str) -> str:
-    t = norm(text).replace("試験・ステージ", "レッスン").replace("スコア", "パラメータ").replace("％", "%")
-    t = re.sub(r"レッスン中\d回|重複不可|[✦+＋()（）、・,]", "", t)
-    return re.sub(r"\d+(\.\d+)?", "#", t)
+def customised(entry: dict, battle_text: str, cards: list[dict] = (), master: dict | None = None) -> dict | None:
+    """The customisation (gk.exam.customs record) a card's in-battle text shows against its P図鑑 entry, or None.
+    Numbers and clauses both count (持続効果+ adds 「・好印象+1」 to 輝くキミへ+'s trigger). `cards` are the P図鑑
+    entries: the same card at its other upgrade state (or spelt with 一) reading exactly is no customisation but a
+    misnamed card. `master` is customs.master_customs(): with it the text is matched against every pick of the
+    card's options and the record carries master text."""
+    from gk.exam import customs
+
+    name = entry.get("name") or ""
+    f = customs.fold(name).rstrip("+")
+    plain = [list(c.get("effects") or []) for c in cards
+             if c is not entry and customs.fold(c.get("name") or "").rstrip("+") == f]
+    m = (master or {}).get(customs.fold(name))
+    return customs.detect(name, list(entry.get("effects") or []), battle_text, m, plain)
 
 
-def customised(entry: dict, battle_text: str) -> dict:
-    """The P図鑑 entry with its numbers taken from the card's in-battle text, when the two say the same
-    thing apart from the numbers (a customised memory card: 好印象の200%分 → 270%)."""
-    lines = entry.get("effects", [])
-    cat = "".join(lines)
-    a, b = _skeleton(cat), _skeleton(battle_text)
-    if not battle_text or SequenceMatcher(None, a, b).ratio() < 0.9:
-        return entry
-    t = norm(battle_text).replace("試験・ステージ", "レッスン")
-    t = re.sub(r"レッスン中\d回", "", t)
-    nb = re.findall(r"\d+(?:\.\d+)?", t)
-    nc = re.findall(r"\d+(?:\.\d+)?", "".join(norm(x) for x in lines))
-    if len(nb) != len(nc) or nb == nc:
-        return entry
-    # A customisation raises a number modestly (好印象の200% → 270%, +2 → +3); OCR gluing other digits on
-    # (集中+2 → 集中+217061567) would wreck the mirror, so an implausible number keeps the catalogue entry.
-    if any(float(b) > max(3 * float(c), float(c) + 20) for b, c in zip(nb, nc)):
-        return entry
-    it = iter(nb)
-    new = [re.sub(r"\d+(?:\.\d+)?", lambda _m: next(it), norm(x)) for x in lines]
-    return {**entry, "effects": new}
+def record_customs(r: Run, found: dict[str, dict], deck: list[str]) -> list[str]:
+    """The customisations read in this battle into the idol's memory catalogue, per memory and card
+    (customs.record_in_catalogue), when road-clear formed the set (r.road_memset)."""
+    from gk.exam import customs
+    from gk.exam.memsets import parse_set_key
+
+    info = getattr(r, "road_memset", None)
+    if not found or not info or not info.get("key"):
+        return []
+    path = r.service.cfg.data / "road" / "memories" / f"{norm(r.args.get('idol') or '')}.json"
+    try:
+        cat = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return []
+    notes = customs.record_in_catalogue(cat, list(parse_set_key(info["key"]).members()), found, time.time())
+    if any(" recorded on " in n for n in notes):
+        path.write_text(json.dumps(cat, ensure_ascii=False, indent=1))
+    return notes
+
+
+async def read_customs(r: Run, piles: dict, deck: list[str], zukan: dict, log: bool = True) -> dict[str, dict]:
+    """{card: customisation record} for each deck card whose in-battle text shows one (customised), with a
+    「customised: <card>: <lines>」 step (the lines, for tools/exam/customs_from_log.py) and a 「customisation」
+    step per card saying what changed and where the record came from."""
+    from gk.exam import customs
+
+    master = customs.master_customs(r.service.cfg.data)
+    cards = zukan["kinds"]["card"]
+    by_name = {e["name"]: e for e in cards}
+    out, lines = {}, []
+    for n in sorted(set(deck)):
+        if n not in by_name:
+            continue
+        rec = customised(by_name[n], piles["texts"].get(n, ""), cards, master)
+        if rec:
+            out[n] = rec
+            lines.append(f"{n}: {' / '.join(customs.lines_of(rec, list(by_name[n].get('effects') or []))[0])}")
+            if log:
+                src = rec["source"] + (f" ({' | '.join(rec['picks'])})" if rec.get("picks") else "")
+                await r.step(f"customisation {n}: {customs.describe(rec)} [{src}]",
+                             "warn" if rec.get("unresolved") else "info")
+    if lines and log:
+        await r.step("customised: " + "; ".join(lines))
+    return out
 
 
 async def read_piles(r: Run, names: list[str], item_names: list[str]) -> dict:
@@ -1415,17 +1448,10 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
     piles = await read_piles(r, catalogue, item_names)
     deck = [n for p in ("手札", "山札", "捨札", "除外") for n in piles[p]]
     want = sum(piles["counts"].values()) if piles["counts"] else None
-    custom_lines, custom = {}, []
-    by_name = {e["name"]: e for e in zukan["kinds"]["card"]}
-    for n in set(deck):
-        if n in by_name:
-            e = customised(by_name[n], piles["texts"].get(n, ""))
-            if e is not by_name[n]:
-                custom.append(f"{n}: {' / '.join(e['effects'])}")
-                custom_lines[n] = e["effects"]
     await r.step(f"deck {len(deck)}/{want}: {', '.join(deck)}")
-    if custom:
-        await r.step("customised: " + "; ".join(custom))
+    custom_lines = await read_customs(r, piles, deck, zukan)
+    for note in record_customs(r, custom_lines, deck):
+        await r.step(f"memory catalogue: {note}")
     items = piles.get("items", {})
     for name, note in complete_items(items, r.service.cfg.data / "master" / "items.json"):
         await r.step(f"P item {name}: cut off on screen, completed from master data: {note}", "warn")
@@ -1479,8 +1505,8 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         "rivals_seen": seen,  # the others' final Pt on each result of this stage (result_scores)
         "target": read_target,  # beats the rival at the wanted rank in every result seen; None before one
         "extra_draw": None,  # filled below once the status list says whether 応援 is on
-        "deck": deck,  # customised cards: their effect lines with the battle's numbers
-        "custom": custom_lines,
+        "deck": deck,
+        "custom": custom_lines,  # customised cards: {card: gk.exam.customs record}
     }
     config = await master_check(r, config)
     # the read target only when master data agrees with it (a misread rival can't set it), else master's
@@ -2563,14 +2589,8 @@ async def scout_battle(r: Run, idol: str, stage: int | None) -> dict:
     piles = await read_piles(r, catalogue, item_names)
     deck = [n for p in ("手札", "山札", "捨札", "除外") for n in piles[p]]
     want = sum(piles["counts"].values()) if piles["counts"] else None
-    by_name = {e["name"]: e for e in zukan["kinds"]["card"]}
-    custom_lines = {}
-    for n in set(deck):
-        if n in by_name:
-            e = customised(by_name[n], piles["texts"].get(n, ""))
-            if e is not by_name[n]:
-                custom_lines[n] = e["effects"]
     await r.step(f"{idol}: deck {len(deck)}/{want}: {', '.join(deck)}")
+    custom_lines = await read_customs(r, piles, deck, zukan)
     items = piles.get("items", {})
     for name, note in complete_items(items, r.service.cfg.data / "master" / "items.json"):
         await r.step(f"P item {name}: cut off on screen, completed from master data: {note}", "warn")

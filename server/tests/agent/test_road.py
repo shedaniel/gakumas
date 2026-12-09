@@ -35,8 +35,22 @@ def test_read_hand_splits_a_merged_box_by_length():
 def test_customised_takes_the_battle_numbers():
     entry = {"name": "手拍子+", "effects": ["好印象の200％分パラメータ上昇"]}
     got = road.customised(entry, "好印象の270%分スコア上昇試験・ステージ中1回")
-    assert got["effects"] == ["好印象の270%分パラメータ上昇"]
-    assert road.customised(entry, "好印象の200%分スコア上昇試験・ステージ中1回") is entry
+    assert got["source"] == "read"
+    assert got["effects"] == [{"kind": "value", "line": "好印象の200％分パラメータ上昇", "to": "好印象の270%分パラメータ上昇"}]
+    assert road.customised(entry, "好印象の200%分スコア上昇試験・ステージ中1回") is None
+
+
+def test_customised_reads_an_added_clause():
+    entry = {"name": "テスト+", "effects": ["やる気消費4", "以降、スキルカード使用時、好印象の50％分パラメータ上昇"]}
+    got = road.customised(entry, "やる気消費4🌟以降、スキルカード使用時、好印象の50%分スコア上昇・好印象+1試験・ステージ中1回")
+    assert got["effects"] == [{"kind": "change", "line": "以降、スキルカード使用時、好印象の50％分パラメータ上昇",
+                               "to": "以降、スキルカード使用時、好印象の50%分パラメータ上昇・好印象+1"}]
+
+
+def test_customised_base_card_read_as_plus_is_not_custom():
+    base = {"name": "テストドリーマ一", "effects": ["好印象+1"]}
+    plus = {"name": "テストドリーマー+", "effects": ["好印象+4"]}
+    assert road.customised(plus, "好印象+1試験・ステージ中1回", [base, plus]) is None
 
 
 def test_clean_drops_icon_reads():
@@ -337,8 +351,8 @@ def test_trace_replays_take_a_misplays_popup_answers():
 def test_customised_rejects_glued_digits():
     from gk.agent.road import customised
     e = {"name": "表情の基本", "effects": ["元気+1", "集中+2"]}
-    assert customised(e, "元気+1集中+217061567") is e
-    assert customised(e, "元気+1集中+3")["effects"] == ["元気+1", "集中+3"]
+    assert customised(e, "元気+1集中+217061567") is None
+    assert customised(e, "元気+1集中+3")["effects"] == [{"kind": "value", "line": "集中+2", "to": "集中+3"}]
 
 
 def test_results_ranking():
