@@ -1544,6 +1544,10 @@ async def open_idol(r: Run, idol: str) -> View:
     from gk.agent.actions import Failed
 
     v = await r.scene()
+    if v.find("メモリー未編成") and (b := v.find("キャンセル", ("button",))):  # 「メモリー未編成」: never the defaults
+        await r.tap(b, "cancel starting without memories")
+        await asyncio.sleep(1.0)
+        v = await r.scene()
     for _ in range(4):  # a battle or stage screen read badly once must not send us home mid-battle
         if (on_setup(v) or on_map(v)) and not shows_idol(v, idol):  # another idol's setup or map: start over
             v = await r.home()
