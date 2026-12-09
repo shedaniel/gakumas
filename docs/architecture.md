@@ -77,7 +77,7 @@ The source of truth is [proto.py](../server/gk/proto.py), mirrored in `web/src/l
 | `GET /api/statuses` | console (status chips) | the exam status catalogue `tools/exam/status_icons.py` built, or 404 before its first run: `{"updated", "page", "statuses": {name: {text, icon, icon_from, bad}}}`. `name` is the game's (好調, パラメータ上昇量増加, メタモルフォーゼ（支度）…), `text` the game's explanation as quoted on the wiki `page` (null for hand-labelled icons), `icon` a path under `/status/`, `icon_from` `game` (cropped from the battle's status list) or `wiki`, `bad` true for 低下状態 |
 | `GET /status/icons/<file>.png` | console | a status icon the catalogue names (96×96 RGBA) |
 | `GET /api/memories` | Memories view | idols with a memory catalogue (`<data>/road/memories/<idol>.json`): `[{idol, file, memories, groups: [{p_idol, plan}], scraped, stage, mtime, ranked_stages}]`. `file` is the name the other routes take; `ranked_stages` the stages with a cached ranking under `road/memsets/`. Read-only (`server/gk/gateway/memweb.py`) |
-| `GET /api/memories/<idol>` | Memories view | that catalogue as stored (format: [research/memory-catalogue.md](research/memory-catalogue.md)) plus `mtime` and, per memory, `preview` (the preview panel the scraper kept, `memories/<idol>/preview/<key>.png`, or null; older catalogues have none). A `thumb` whose file is missing reads null. 404 for an idol without a catalogue |
+| `GET /api/memories/<idol>` | Memories view | that catalogue as stored (format: [research/memory-catalogue.md](research/memory-catalogue.md)) plus `mtime` and, per memory, `preview` (the preview panel the scraper kept, `memories/<idol>/preview/<key>.png`, or null; older catalogues have none). A `thumb` whose file is missing reads null. A card whose `custom` is a customisation record (Card customisations) is sent with `custom` as its customised lines and the record under `custom_effects`. 404 for an idol without a catalogue |
 | `GET /api/memories/<idol>/rankings?top=30` | Memories view | the set ranker's caches (`road/memsets/<idol>-<stage>-<catalogue mtime>[-rerank\|-chosen\|-reads].json`, written by `memform`), per stage the newest catalogue mtime (the current catalogue's when there is one): `{idol, catalogue_mtime, stages: [{stage, mtime, current, older, files, meta, baseline, finalists, sets, rerank, measured, chosen}]}` or `{stage, …, error}` for a file that does not parse (still being written). `sets` is the top `top` (1–500) ranked sets plus any finalist below them, each `{key, main, subs, plan, power, deck, mults, stats, stamina, pct_source, pct_how, pct_beyond, extrapolated, pct_unresolved, pct_other_stage, missing_pct, greedy, greedy_held_out, race, notes, items, same_battle, rank, deck_vs_baseline}`; `rank` is 0-based in the full ranking. `deck_vs_baseline` `{in, out}` is computed here against the ranking's ステージ総合力 set (the rerank file has no baseline of its own, so its stored diff is useless). `pct_other_stage` is true when a % came from another stage's read (`…@stage N`). `meta` holds the run's settings, `stability`, `bases`, `warnings`, `stage_table` (the ranker's exam config: `{stage, config, how, basis, notes}` or null when the % was fitted) and `total_sets`. `pct_source` is `computed` for a % computed from that config, and `pct_how` says how the config was found (identified / capture / derived). `rerank` `{sets, stability, warnings, finalists}` is the re-rank with the read %, `measured` the preview reads per key, `chosen` `{order, baseline, at}` the order live runs try (the first is formed first). 404 for an idol without a catalogue |
 | `GET /api/road/traces`, `GET /api/road/traces/<name>`, `POST /api/road/traces/<name>/replay`, `POST /api/road/traces/<name>/session` | Replays view | the road agent's battle traces and their replay in the engine (see Road trace replays) |
 | `GET /road/memories/<path>` | Memories view | memory thumbs and preview panels a catalogue names (`thumb`, `preview` are paths under `/road/`); PNG only, resolved inside `road/memories` (anything else 404). Keys hold `#` and `?`, so clients escape each path segment |
@@ -288,6 +288,9 @@ The **Replays** view (`web/src/views/Replays.tsx`, client `web/src/lib/replays.t
 | `effects.py` | OCR clean-up, the effect model (frozen dataclasses), the line parser (used only by the compiler), `Card`, `load_cards()` → `{name: Card}` from the rule DB |
 | `rulelang.py` | the rule language: `to_rule` / `from_rule` (dataclasses ⇄ JSON), `render` / `render_card` (readable text), the card DB (`card_db`, `load_cards`, overrides), `stage_rules(config)` |
 | `compiler.py` | text → rules: `compile_card`, `compile_item`, `compile_catalogue`, `compile_text`, `compile_custom`, `compile_stage`, `ensure_compiled`, `parse_catalogue` (straight parse, for coverage) |
+| `customs.py` | card customisations (カスタマイズ) as a card plus a list of effects: `diff`, `apply`, `lines_of`, `detect` (battle text → record, against master picks), `master_customs`, `record_in_catalogue`, `as_lines` (Card customisations below) |
+| `tools/exam/customs_from_reads.py` | every recorded battle read → `{idol: {card: record}}` matched against master picks; `--write-catalogue` (Card customisations) |
+| `tools/exam/customs_check.py` | the master customisation extract against gakumas-tools' `customizations.csv` |
 | `rules/` | the compiled DB, checked into git: `cards.json`, `items.json`, hand-written `overrides.json` |
 | `tools/exam/compile_rules.py` | zukan.json → `rules/cards.json` + `items.json` (overrides applied), prints ok / partial / override counts; `--stages DIR` recompiles saved stage configs |
 | `sim.py` | `State`, `new_state`, `begin`, `add_stage`, `legal_actions`, `apply`, `end_turn`, `close_turn`, `step`, `playable`, `stamina_cost` |
@@ -434,6 +437,93 @@ The schedule popup never shows turn 1's event or the current turn's (the screen 
 
 History: a first version (2026-12-08, `apply_master`) put master events, `rivals` and `target` into the live config. That broke the rule above; `tools/exam/master_stages.py --write` moves such files back (the read from `events_ocr` into `events`, the rest under `reference`).
 
+### Card customisations
+
+A memory's skill card can carry カスタマイズ: the produce raised a number, cut a cost, added or changed a clause.
+The battle shows the customised text; P図鑑 and the memory picker show the stock card. `customs.py` models a
+customisation as the card plus a list of edits to its lines:
+
+| Edit | Example |
+|---|---|
+| `{"kind": "value", "line", "to"}`: a number changed | ラブリーウインク+ 「好印象の80%分パラメータ上昇」 → 195%分; オトメゴコロ+ やる気消費3 → 2 |
+| `{"kind": "change", "line", "to"}`: a clause changed or extended | 輝くキミへ+ 持続効果+: 「以降、スキルカード使用時、好印象の50%分パラメータ上昇」 → 「…上昇・好印象+1」 |
+| `{"kind": "add", "to", "after"}` / `{"kind": "drop", "line"}` | 手拍子+ 好印象追加: + 「好印象+2」 |
+| `{"kind": "cost", "stamina" \| "force_stamina"}` | コスト値- (the 体力 cost is an icon, not text) |
+| `{"kind": "flag", "drop" \| "add"}` | レッスン中1回の制限削除: drop `once` |
+
+A **record** is `{effects, source, picks?, unresolved?}`: `source` "master" when a master pick renders the battle text
+exactly (the edits are then master text), "read" when they come from the battle text alone; `picks` names the
+master option levels («好印象分パラメータ+ Lv2»); `unresolved` says what the text could not settle (two picks that
+differ only in their 体力 cost: no cost is assumed, the card keeps its stock cost). Stage configs' `custom`, the
+memory catalogue's `cards[].custom` and divergence.py's `--custom` hold records; an older plain list of lines still
+works everywhere. `compile_custom` applies the edits to the rule DB entry's text (`apply`: a line is found by its
+key, then for a value edit by its words alone, then by the closest line at ratio ≥ 0.75, so P図鑑's OCR wording
+takes master wording) and compiles it like any card; an edit no line takes makes the card `partial` (listed in
+`rules.partial`, logged 未対応 in battle).
+
+**Master data.** `masterdata.py` extracts `customs.json` from ProduceCard (`produceCardCustomizeIds`,
+`maxCustomizeCount`), ProduceCardCustomize (an option's levels, each a list of grow effects and a point cost),
+ProduceCardGrowEffect, ProduceExamEffect, ProduceExamTrigger, ProduceCardStatusEnchant and
+ProduceDescriptionProduceCardGrowEffect (an option's label when its row has none). A card's produceDescriptions are its
+text in pieces; each number a customisation can change is a placeholder piece (`ExamDescriptionType_Customize…`) and
+every piece names its exam effect or trigger. `render_custom` applies a pick:
+
+- a number grow (ReviewAdd, LessonAdd, BlockAdd, …, ParameterBuffTurnAdd) adds to the placeholder after its label
+  (the 好印象 / パラメータ / 元気 … piece of the same effect); a % grow (LessonDependExamReviewAdd …) adds ‰ to the
+  「XのN%分」 of that effect type; LessonCountAdd fills 「(N回)」; a Cost…Reduce grow lowers the XX消費N number
+  (CostReduce / CostPenetrateReduce the 体力 cost);
+- EffectChange swaps the pieces of the target effect for the new effect's `customizeProduceDescriptions`, EffectAdd
+  and CardStatusEnchantChange add a line at the CustomizeEffectAdd piece, PlayTriggerChange /
+  PlayEffectTriggerChange swap a condition's pieces, InitialAdd adds 「レッスン開始時手札に入る」,
+  PlayMovePositionTypeChange drops レッスン中1回.
+
+The value at a level is what that level adds to the stock card, not to the level below (好印象分パラメータ+ 350 /
+1150 ‰: 80% → 115% / 195%), and the levels of all options together are at most `maxCustomizeCount`. Every pick is
+rendered; a pick with a grow the text has no place for is left out and listed in the entry's `gaps`. On 1d29cc81:
+249 customisable cards, 1,464 picks, 4 left out (3 LessonCountAdd on a card with no パラメータ effect, 1
+PlayEffectTriggerChange). A card master lists with `options: []` cannot be customised, so a battle text that
+differs from it is an OCR slip. The renderer reproduces every customisation the road agent has read: ラブリーウインク+
+195%, 手拍子+ 270%, オトメゴコロ+ やる気消費2, シュプレヒコール+ 集中消費1, 200％スマイル+ 330%, その本、おもしろい？+
+230%, 幸せのおまじない+ 好印象+10 and 輝くキミへ+ 持続効果+.
+
+Cross-check (`tools/exam/customs_check.py` with gakumas-tools' `customizations.csv`, 2026-12-10): 88 of 92 distinct
+options agree on label, point cost per level and value per level. The 4 misses: 3 options with two grow effects
+(盛装の華形+, 昼下がりのそよ風+, 絶対に負けない+), whose label we build by joining, and 届いて！+ 元気分パラメータ+,
++100% (1000 ‰) in master and +60% in gakumas-tools. Master data wins: no read settles it yet.
+
+**Detection** (`customs.detect(name, P図鑑 lines, battle text, master entry, plain texts)`): `None` when the text is
+the stock card, the other upgrade state's text (a misnamed card: 虹色ドリーマ一 read as 虹色ドリーマー+), or any text
+of a card master lists without options. With a master entry, the picks whose rendered text has the battle text's
+key (`customs.key`: normalised, レッスン for 試験・ステージ, パラメータ for スコア, no punctuation, no trailing
+レッスン中1回 / 重複不可); failing that, the picks with the same numbers in the same order whose words are within 0.9
+(`_by_numbers`: the older records copied P図鑑's OCR words, 「回スキルカード使用数追加」). Without a master match, the
+battle text is cut along the P図鑑 lines (`split_read`: each line found in order with any numbers, a clause found
+nowhere joins the line before it) and diffed; a number past max(3×, +20) of the stock one is OCR glue and dropped.
+
+**Where records go.** The road agent detects them on every 所持スキルカード read (play_battle, scout_battle) and saves
+them in the stage config; a battle whose set road-clear formed writes each into the memory catalogue on the one
+member that holds the card (`record_in_catalogue`; held by two members: not recorded, logged). road-memories-check
+records on the memory it checked. The set ranker (`memsets.set_config`) and divergence.py's memset configs take a
+set's records from the catalogue. The picker draws customised cards as stock cards, so the catalogue scrape cannot
+fill them. `tools/exam/customs_from_reads.py` recovers records from every recorded read (scout texts, memory checks,
+stage files, trace snapshots, the action log) and `--write-catalogue` writes those whose memory is certain. On the
+2026-12-10 data it found 9 cards over 4 idols (each with the reads that agree) and attributed 7 to a memory:
+
+| Idol | Card | Customisation (master pick) | Memory |
+|---|---|---|---|
+| 藤田ことね | ラブリーウインク+ | 好印象の195%分 (好印象分パラメータ+ Lv2) | 世界一可愛い私#1 |
+| 藤田ことね | オトメゴコロ+ | やる気消費2 (やる気コスト値-) | 世界一可愛い私#4 |
+| 藤田ことね | 輝くキミへ+ | 持続効果+ | one of #0, #3, #5, #8: not settled |
+| 葛城リーリヤ | 輝くキミへ+ | 持続効果+ | 白線#1 |
+| 葛城リーリヤ | 200％スマイル+ | 好印象の330%分 | 白線#3 |
+| 葛城リーリヤ | その本、おもしろい？+ | 好印象の230%分 | 白線#7 |
+| 葛城リーリヤ | 幸せのおまじない+ | 好印象+10 (体力 cost unresolved) | 白線#11 |
+| 氷渡香名江 | シュプレヒコール+ | 集中消費1 | メタモルフォーゼ#1 |
+| 花海咲季 | 手拍子+ | 好印象の270%分 (体力 cost unresolved) | no catalogue |
+
+The web console still reads lines: `GET /api/exam/stages/{key}` and `GET /api/memories/<idol>` send each record as
+its lines (`customs.as_lines` / `card_lines`) and the record under `custom_effects`.
+
 ### Memory sets
 
 `memsets.py` ranks the sets an アイドルへの道 stage can be formed with (one Main + the stage's Subs) by simulation,
@@ -466,6 +556,8 @@ Background and effect sizes: docs/research/memory-sets.md.
     opening hand (a 手札減少1 item; 本番前夜 starts in hand): 本番前夜 and オトメゴコロ+.
   - The battle read's 虹色ドリーマー+ is the base card misnamed. The rule DB spells the base 虹色ドリーマ一
     (kanji 一), and the catalogue read it right.
+- **Customised cards**: each member's catalogue `cards[].custom` record (Card customisations), the first member's
+  when two disagree (noted).
 - **Items**: the Main's items (item rule DB text) + the base config's stage items. The Main's plan picks the base,
   so a 好調 Main gets the 好調 family's events and 固定 items.
 - **Stats** (`set_stats`): the Main's `as_main` + each Sub's `as_sub`, 体力 too. The sum is exact: the stage 26
@@ -785,8 +877,27 @@ What the top groups were, and why:
 1. **「以降、スキルカードをN回使用するごとに」 counts from the card after the one that installs it** (engine, `sim.apply`; 葛城リーリヤ-24-1796763946: 夏夜に咲く思い出+ at T2, its +4 came on the 5th card after it, then the 10th). Counting the installing card fired one card early: with it, play score exact 80% → 90% and turn score 71% → 81% on the custom-supplied run; 夏夜に咲く思い出+'s group went from 41 of 44 off to 13 of 46.
 2. **The hand read names a P図鑑 一-spelt base card as the + card** (mirror, `traces._pile_name` / `in_hand`). P図鑑 spells 虹色ドリーマ一 with a kanji 一, so the road agent matched the battle's 「虹色ドリーマー」 to 「虹色ドリーマー+」; the mirror then made a + card (好印象+4) the deck never held (the memory's is the base, +1). Now a + read whose folded name is a 一-spelt pile card, with no + copy in the piles, is that card; `sim._upgrade` likewise finds the + card of an 一-spelt base (an in-battle 強化 left it plain before, and the + read would now map back to the base). 「虹色ドリーマー+」 went from 16 of 17 turn checks engine-high to too few mismatches to rank.
 3. **A misplay the hands contradict is ignored** (mirror, `traces.misplay`; not when the next hand read is partial, `hand_partial`): the road agent's `which_landed` compares its mirror with a HUD read, so a mirror already off (or a read before the animation ends) blamed the wrong card: 16 of the 22 same-turn misplays of 2026-12-09 left the meant card's count down and the named one's unchanged (氷渡香名江-24 T1 in five battles: 大胆不敵+ left the hand and the next turn showed its 集中+6 / 好調+4, but the misplay named 表情の基本, still in hand).
-4. **Customised cards missing from the configs**: not rules, but the largest errors. (a) 藤田ことね's ラブリーウインク+ is customised to 好印象の195%分 (the road agent read it: 「customised: ラブリーウインク+: 好印象+5 / 好印象の195%分」; it fits every play, e.g. T5 at 好印象 48: 94 × 17.05% = 1,603 exact), but the stage file was overwritten by a set without it and the catalogue never had it, so ラブリーウインク+ scored about 0.46–0.66 of the game. (b) **輝くキミへ+ 「持続効果+」**: its trigger becomes 「以降、スキルカード使用時、好印象の50%分パラメータ上昇、好印象+1」. In every 葛城リーリヤ and 藤田ことね trace, 好印象 was exact until 輝くキミへ+ was played and from then on 1 short per later card use (2 under 好印象増加量増加+100%, the installing card itself not counted), and in no trace without it; gakumas-tools' customisation table names exactly this (`kagakimi1`). road.py's `customised` only takes a card whose in-battle text differs from P図鑑 in its numbers, so a customisation that adds a clause is never read, and the live mirror plays it uncustomised too. Open (road agent): take such a card's in-battle lines as its text; the in-battle wording has not been captured yet, so the 好印象+1 clause above is the trace fit, given with `--add`.
-5. **The memory catalogue holds almost no customisations** (one each for 氷渡香名江 and 藤田ことね, none for 葛城リーリヤ: only road-memories-check writes them), so the set ranker plays these idols' decks uncustomised. For 葛城リーリヤ-24 that is most of the gap between the ranker (90k at 32 rollouts, 94k at 128) and the real finals (84–147k, mean 123k); its battles replayed free with the custom end −20% to −50% off the result screen rather than −31% to −59%, the rest still unexplained (below). 藤田ことね-24's ten went from −6%…−28% to +2%…+18% (six within 4%).
+4. **Customised cards missing from the configs**: not rules, but the largest errors. (a) 藤田ことね's ラブリーウインク+ is customised to 好印象の195%分 (the road agent read it: 「customised: ラブリーウインク+: 好印象+5 / 好印象の195%分」; it fits every play, e.g. T5 at 好印象 48: 94 × 17.05% = 1,603 exact), but the stage file was overwritten by a set without it and the catalogue never had it, so ラブリーウインク+ scored about 0.46–0.66 of the game. (b) **輝くキミへ+ 「持続効果+」**: its trigger becomes 「以降、スキルカード使用時、好印象の50%分パラメータ上昇、好印象+1」. In every 葛城リーリヤ and 藤田ことね trace, 好印象 was exact until 輝くキミへ+ was played and from then on 1 short per later card use (2 under 好印象増加量増加+100%, the installing card itself not counted), and in no trace without it; gakumas-tools' customisation table names exactly this (`kagakimi1`). road.py's `customised` only took a card whose in-battle text differs from P図鑑 in its numbers, so a customisation that adds a clause was never read. Fixed by Card customisations: clause edits are read too, and the scouts' recorded in-battle text 「…好印象の50%分スコア上昇・好印象+1」 is master's 持続効果+ pick exactly.
+5. **The memory catalogue holds almost no customisations** (one each for 氷渡香名江 and 藤田ことね, none for 葛城リーリヤ: only road-memories-check wrote them; road-clear battles now write them too, and `customs_from_reads.py --write-catalogue` back-fills: Card customisations), so the set ranker plays these idols' decks uncustomised. For 葛城リーリヤ-24 that is most of the gap between the ranker (90k at 32 rollouts, 94k at 128) and the real finals (84–147k, mean 123k); its battles replayed free with the custom end −20% to −50% off the result screen rather than −31% to −59%, the rest still unexplained (below). 藤田ことね-24's ten went from −6%…−28% to +2%…+18% (six within 4%).
+
+**Customisations from recorded reads** (2026-12-10, Card customisations). The same frozen copy of the data (116
+traces, 70 used), main against this change. "reads" is `--custom` with `customs_from_reads.py`'s records (no
+hand-entered line); "catalogue" is no `--custom` after `--write-catalogue` on the copy, so only the memory-set configs
+(20 traces) gain:
+
+| Check | main | this change | this change, catalogue | main + reads as lines | this change + reads |
+|---|---|---|---|---|---|
+| play score exact | 478/635 = 75% | 480/635 = 76% | 487/635 = 77% | 578/635 = 91% | 580/635 = 91% |
+| turn score exact | 392/735 = 53% | 392/735 = 53% | 404/735 = 55% | 606/735 = 82% | 604/736 = 82% |
+| statuses exact | 1630/2069 = 79% | 1630/2069 = 79% | 1630/2069 = 79% | 1806/2069 = 87% | 1853/2071 = 89% |
+| 好印象 at turn start (engine high / low) | 148/419 (26 / 245) | 148/419 | 148/419 | 360/419 (30 / 29) | 360/420 (31 / 29) |
+
+Without `--custom` this change also rewrites each config's older line-list customs through master picks
+(`divergence.master_records`: 200％スマイル+ and オトメゴコロ+ from the stage files; a non-customisable card's noisy lines,
+柔らかな光の中で+ with its numbers swapped, are dropped). The statuses gain over main + the same lines comes from the
+`memories` filter: オトメゴコロ+'s やる気消費2 is 世界一可愛い私#4's, and a set without #4 now plays it stock. The
+藤田ことね-24 memory-set battles replayed free from turn 1 went from −7%…−30% off the result screen to +2%…+18%
+(six of ten within 4%); 葛城リーリヤ-24's from −31%…−59% to −20%…−50%.
 
 **氷渡香名江 stage 24** (ranker 209–257k, real 204,549 / 278,528 / 280,419 / 367,281). The engine is not the cause: replayed free from turn 1 on the real plays it ends on 367,281 and 204,549 exactly and within 3.4% on the third. `set_vs_real.py` on the ranker's top set (36 seeds each): race at 32 rollouts a decision (the ranker's default) 211k mean (p10 104k, p90 375k); at 128 rollouts 325k (p10 198k, p90 484k). The live agent searches 2 s a play, far more than 32 rollouts, so the ranker scores her sets with a much weaker player than the one that plays them. 集中 decks need the depth (sequencing 集中 before the Vi turns and メタモルフォーゼ(披露)); 葛城リーリヤ's 好印象 deck gains only 5% from 32 to 128 (90k → 94k), so a 32-rollout race also biases a comparison across plans. Dead ends: the real turn-type order instead of the per-seed draw (204k at 32 rollouts, 330k at 128: no change; an earlier 12-seed run that said +55k was noise); the stage's second master P item 「ターンスキップ時、次のターン、スキルカードを引く」 (road.json kept one P item per stage before masterdata.py's PITEM fix; adding it gave 179k vs 195k at 12 seeds, noise). The turn-type order is fixed per (stage, memory set): every battle of one set saw the same order, other sets of the same stage other orders with the same counts, always ending lowest → middle → highest as `memsets.seeded` draws; a ターン追加 shifts it by one.
 
@@ -840,7 +951,8 @@ Still guesses:
  "events": {"3": "集中が2以上の場合、…"},               // absolute turn → event text
  "items": ["P item text", …], "extra_draw": 0,
  "deck": ["card name", …],                             // P図鑑 names, "+" for 強化
- "custom": {"card name": ["effect line", …]},         // these lines instead of the P図鑑 text
+ "custom": {"card name": {"effects": [edit, …], …}},  // a customisation record (Card customisations); an older
+                                                       // file's ["effect line", …] (these lines instead) still works
  "rules": {"source": "<hash of events, items, custom>",   // compile_stage; the text above stays for people
            "events": {"3": [rule, …]}, "event_text": {"3": "if focus>=2: …"},
            "items": [[rule, …], …], "item_text": ["whenever turn start, if vi turn: gain genki +2 (fixed)", …],
@@ -856,7 +968,7 @@ Still guesses:
 | `GET /api/exam/cards` | | `[{name, plan, type (active/mental/trouble), rarity, upgraded, cost, cost_kind (stamina/stamina_direct/resource), icon, effects: [source lines], parsed, status (ok/partial/override), rules: [JSON rules], use_if: [JSON conditions], rule_text}]`, one per rule DB name |
 | `GET /api/exam/rules` | | `{cards: name → card rule entry, items: name → P item rule entry}`: the rule DB as the console's rule views read it (overrides applied; about 1 MB) |
 | `GET /api/exam/stages` | | `[{key, idol, stage, turns, deck_size, saved}]` from `data/road/stages/*.json` (`key` is the file stem) |
-| `GET /api/exam/stages/{key}` | | that config, always in the `{mults, turns: [type]}` form (an old file is converted) |
+| `GET /api/exam/stages/{key}` | | that config, always in the `{mults, turns: [type]}` form (an old file is converted); `custom` as `{card: lines}` (each record's effects applied to the rule DB text) and the records under `custom_effects` |
 | `POST /api/exam/sessions` | `{config, seed?}` | view; a config without up-to-date `rules` is compiled first (`ensure_compiled`) |
 | `GET /api/exam/sessions/{id}` | | view |
 | `POST /api/exam/sessions/{id}/play` | `{action: <inst> \| "skip", choice?: [card name \| null]}` | view; `choice` answers the play's choice points in order (null: none; a recommend row's `choice`), any other is drawn uniformly. 400 `{error}` when the card is not in hand or not playable, or `choice` is not a list of names/null |
@@ -1092,8 +1204,12 @@ and plays to the end:
 
 1. **Deck and items**: 所持スキルカード in list mode, scrolled with the wheel; each page's names (matched
    to the P図鑑 catalogue) and section headers are joined where pages overlap. Each card's in-battle
-   text is compared with its P図鑑 text: when they match but for numbers, the card is rebuilt with the
-   battle's numbers (`customised`). The Pアイテム tab gives the item texts (names not in the catalogue
+   text is compared with its P図鑑 text and, when `<data dir>/master/customs.json` is there, with every pick of
+   the card's master customisation options (`customised` → `customs.detect`; Card customisations): a changed
+   number or an added or changed clause gives the card a customisation record, logged as one
+   「customisation <card>: … [master <pick>]」 step per card and a 「customised: <card>: <lines>」 step. A battle
+   formed by road-clear also writes each record into the idol's memory catalogue, on the one memory of the set
+   holding the card (`record_customs`; a card two members hold is logged as not recorded). The Pアイテム tab gives the item texts (names not in the catalogue
    are taken by shape). Names compare with a kanji 一 after katakana read as ー (`name_key`): P図鑑 spells the base
    cards スタンドプレ一 and 虹色ドリーマ一 that way, and the battle's 「スタンドプレー」 matched the + card and was
    then taken as customised. A pile read past its header count drops, from its end, cards another pile already holds:
@@ -1290,8 +1406,8 @@ About 1.5 s a memory as Main (0.5–0.8 s of it reading), 3–4.5 min an idol wi
 **`road-memories-check`** (params `idol`, `keys`: memory keys, comma separated) checks the catalogue against the
 battle: for each key it forms that memory alone as Main, starts the stage, reads the deck with road-scout's
 `scout_battle` (所持スキルカード with in-battle texts and customised cards), retires (free) and compares. The deck
-less the memory's cards is the idol's basic cards for that plan (`basics`); customised cards' lines go into the
-memory's `cards[].custom`; each check is kept in `checks` (deck, texts, `not_in_deck`, `left_over`). It forms the
+less the memory's cards is the idol's basic cards for that plan (`basics`); customised cards' records go into the
+memory's `cards[].custom` (`customs.record_in_catalogue`); each check is kept in `checks` (deck, texts, `not_in_deck`, `left_over`). It forms the
 setup again with `form_top` at the end.
 
 Popups close with the round × found by its shape (`find_round_x`: a white disc with dark diagonals).

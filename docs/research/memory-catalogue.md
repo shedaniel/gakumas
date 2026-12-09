@@ -93,8 +93,10 @@ What differs from the format above, and why:
 - `as_sub` also holds the set's % (`vo_pct`, `da_pct`, `vi_pct`: the preview with `ref_main` + this Sub), the Sub
   row's tags by card index (`duplicate`, `restricted`) and `brings_items` (the item names the Sub added to the
   preview; always `[]` so far).
-- `cards[].runner_up` is the second-best name and its score. `cards[].custom` holds the in-battle effect lines of
-  a customised card, but only for memories that `road-memories-check` played (the picker draws a customised card
+- `cards[].runner_up` is the second-best name and its score. `cards[].custom` holds a customised card's
+  customisation record (docs/architecture.md, Card customisations; older files hold its in-battle lines), from
+  `road-memories-check`, from road-clear battles of a set where only this memory holds the card, or from
+  `tools/exam/customs_from_reads.py --write-catalogue` (the picker draws a customised card
   like the stock one).
 - `as_main.fixed_items` names are `null` below a match of 0.65. The stage's 固定 items are road-only items that P図鑑
   lacks (the battle calls them 初星ライト(紫), 初星オブジェ(銀) …).
