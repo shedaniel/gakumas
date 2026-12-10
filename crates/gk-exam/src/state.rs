@@ -353,7 +353,7 @@ pub struct State {
     pub turn: usize,
     pub max_turns: usize,
     pub mults: SmallVec<[f64; 32]>,
-    pub turn_types: SmallVec<[TurnType; 32]>,
+    pub turn_types: SmallVec<[Option<TurnType>; 32]>,
 
     pub score: i64,
     pub stamina: i32,
@@ -435,7 +435,7 @@ impl State {
     #[inline]
     pub fn turn_type(&self, turn: Option<usize>) -> Option<TurnType> {
         let t = turn.unwrap_or(self.turn).checked_sub(1)?;
-        self.turn_types.get(t).copied()
+        self.turn_types.get(t).copied().flatten()
     }
 
     #[inline]

@@ -2062,7 +2062,7 @@ pub fn add_stage(
 ) {
     if let Some(tts) = turn_types {
         s.turn_types.clear();
-        s.turn_types.extend_from_slice(tts);
+        s.turn_types.extend(tts.iter().copied().map(Some));
     }
     s.extra_draw += extra_draw;
     for (&turn, effs) in events {

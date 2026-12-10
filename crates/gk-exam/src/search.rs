@@ -1690,6 +1690,35 @@ pub struct StageSetup {
     pub extra_draw: i32,
     pub events: BTreeMap<usize, Vec<Effect>>,
     pub items: Vec<Vec<Effect>>,
+    /// Optional `[hi, mid, lo]` turn-type counts (`memsets.seeded`) and `[vo, da, vi]` multipliers.
+    /// When set, each seed draws a paired turn-type order using only the seed and stat order.
+    pub type_counts: Option<[usize; 3]>,
+    pub mult_by_type: [f64; 3],
+}
+
+fn draw_seeded_turns(tc: [usize; 3], mult_by_type: [f64; 3], seed: u64) -> (Vec<f64>, Vec<TurnType>) {
+    const KINDS: [TurnType; 3] = [TurnType::Vo, TurnType::Da, TurnType::Vi];
+    let mut order = [0usize, 1, 2];
+    order.sort_by(|&a, &b| {
+        mult_by_type[b]
+            .total_cmp(&mult_by_type[a])
+            .then_with(|| a.cmp(&b))
+    });
+    let total = tc[0] + tc[1] + tc[2];
+    let mut pool = Vec::with_capacity(total);
+    for r in 0..3 {
+        for _ in 0..tc[r].saturating_sub(1) {
+            pool.push(order[r]);
+        }
+    }
+    let mut trng = Rng::seed_from_u64(splitmix64(seed ^ 0x74797065735f7364));
+    trng.shuffle(&mut pool);
+    pool.push(order[2]);
+    pool.push(order[1]);
+    pool.push(order[0]);
+    let turn_types: Vec<TurnType> = pool.iter().map(|&idx| KINDS[idx]).collect();
+    let mults: Vec<f64> = pool.iter().map(|&idx| mult_by_type[idx]).collect();
+    (mults, turn_types)
 }
 
 /// Build a turn-1 state for `deck` with an initial deal and reshuffle RNG coupled across deck variants
@@ -1701,11 +1730,18 @@ pub fn build_keyed_state(
     seed: u64,
     coupled: bool,
 ) -> (State, KeyedRng) {
+    let drawn = stage
+        .type_counts
+        .map(|tc| draw_seeded_turns(tc, stage.mult_by_type, seed));
+    let (mults_slice, turn_types_slice): (&[f64], &[TurnType]) = match drawn.as_ref() {
+        Some((m, tt)) => (m.as_slice(), tt.as_slice()),
+        None => (stage.mults.as_slice(), stage.turn_types.as_slice()),
+    };
     let mut init_rng = Rng::seed_from_u64(if coupled { 0 } else { seed });
     let mut s = new_state_with_pool(
         Arc::clone(&pool),
         deck_ids,
-        &stage.mults,
+        mults_slice,
         stage.stamina,
         &mut init_rng,
         stage.max_stamina,
@@ -1732,10 +1768,10 @@ pub fn build_keyed_state(
         &mut s,
         &stage.events,
         &stage.items,
-        if stage.turn_types.is_empty() {
+        if turn_types_slice.is_empty() {
             None
         } else {
-            Some(&stage.turn_types)
+            Some(turn_types_slice)
         },
         stage.extra_draw,
         0,

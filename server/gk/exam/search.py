@@ -25,13 +25,22 @@ tools/exam/bench.py compares them on saved stages (docs/architecture.md, Search)
 from __future__ import annotations
 
 import functools
+import logging
 import math
 import os
 import random
 import threading
 import time
 
+from . import _rust
 from .sim import REST, State, apply, choice_points, end_turn, legal_actions, playable, shuffle_pile
+
+log = logging.getLogger("gk.exam.search")
+_RUST_FALLBACK_LOGGED = False
+_RUST_WEIGHTS = frozenset(("", "センス", "センス-timed", "ロジック", "アノマリー",
+                           "sense", "sense-timed", "logic", "anomaly"))
+_RUST_RACE_KEYS = frozenset(("eps", "z", "zf", "min_rounds", "elim0", "depth", "expand",
+                             "only", "weights", "model", "horizon", "tuned"))
 
 RACE_Z = 2.5
 W_FOCUS = 1.0
@@ -794,14 +803,90 @@ def _parallel(s: State, budget: float, rng: random.Random, max_rollouts: int | N
 OBJECTIVES = {"mean": None, "target": None, "upside": 0.9, "safe": 0.1}
 
 
+def _log_rust_fallback(exc: Exception) -> None:
+    global _RUST_FALLBACK_LOGGED
+    if not _RUST_FALLBACK_LOGGED:
+        _RUST_FALLBACK_LOGGED = True
+        log.warning("Rust search fallback to Python: %s", exc)
+
+
+def _parse_rust_race(name: str) -> dict | None:
+    """Parse a `SOLVERS` name if it can run on the Rust CRN racing core, else return None."""
+    base, _, args = name.partition(":")
+    if base != "race":
+        return None
+    kw: dict = {}
+    if args:
+        def val(v: str):
+            if v in ("True", "False"):
+                return v == "True"
+            try:
+                return float(v)
+            except ValueError:
+                return v
+        try:
+            kw = {k: val(v) for k, v in (x.split("=", 1) for x in args.split(","))}
+        except ValueError:
+            return None
+    if not set(kw) <= _RUST_RACE_KEYS:
+        return None
+    if kw.get("tuned") is False:
+        return None
+    plan_weights = kw.get("weights")
+    if plan_weights is not None:
+        plan_weights = str(plan_weights)
+        if plan_weights not in _RUST_WEIGHTS:
+            return None
+    model = None
+    if kw.get("model"):
+        try:
+            model = _rust.distill_model(str(kw["model"]))
+        except Exception as exc:  # noqa: BLE001
+            _log_rust_fallback(exc)
+            return None
+        if model is None:
+            return None
+    only = kw.get("only")
+    return {
+        "eps": float(kw.get("eps", 0.0)),
+        "z": float(kw.get("z", RACE_Z)),
+        "zf": float(kw.get("zf", 0.0)),
+        "min_rounds": int(kw.get("min_rounds", 2)),
+        "elim0": int(kw.get("elim0", 8)),
+        "depth": max(1, int(kw.get("depth", 1))),
+        "expand": bool(kw.get("expand", True)),
+        "only": None if only is None else int(only),
+        "horizon": int(kw.get("horizon", 0)),
+        "plan_weights": plan_weights,
+        "model": model,
+    }
+
+
+def _rust_stats(res: dict) -> Stats:
+    """Wrap `gk_py.PyExam.evaluate()` output in the exact Python `Stats` shape."""
+    st = Stats(
+        res["stats"],
+        samples={a: list(xs) for a, xs in res["samples"].items()},
+        traces={a: [tuple(tr) for tr in trs] for a, trs in res["traces"].items()},
+    )
+    st.objective = res["objective"]
+    st.value = dict(res["value"])
+    st.choices = dict(res["choices"])
+    st.variants = dict(res["variants"])
+    st.vsamples = {k: list(xs) for k, xs in res.get("vsamples", {}).items()}
+    st.choice_values = dict(res["choice_values"])
+    return st
+
+
 def evaluate(s: State, budget: float = 1.0, rng: random.Random | None = None, max_rollouts: int | None = None,
              target: float | None = None, solver: str | None = None, workers: int | None = None,
              objective: str | None = None) -> dict[int, tuple]:
     """action → (mean final score, rollouts), or (mean, rollouts, P(final ≥ target)) with a target.
 
     `solver` picks one of SOLVERS (default DEFAULT; "name:key=value,…" overrides its parameters);
-    `max_rollouts` replaces the time budget (per process); `workers` processes in all (default WORKERS,
-    GK_SEARCH_WORKERS). A seeded rng with max_rollouts and one worker gives the same result every time.
+    `max_rollouts` replaces the time budget (per process); `workers` threads (Rust) or processes
+    (Python fallback; default `GK_RUST_WORKERS` or `GK_SEARCH_WORKERS`). A seeded rng with
+    max_rollouts and one worker gives the same result every time.
     `objective` (OBJECTIVES; default "target" with a target, else "mean") is what `best` maximises, in
     `stats.value`: the mean, P(final ≥ target), or the 90th / 10th percentile of the rollouts' finals. For
     the percentiles racing drops nothing early, so every action is rolled in the same worlds."""
@@ -817,6 +902,34 @@ def evaluate(s: State, budget: float = 1.0, rng: random.Random | None = None, ma
     acts = legal_actions(s)
     if len(acts) <= 1:
         return _score(Stats({a: _stat(float(s.score), 0, 0, target) for a in acts}), obj, target)
+    if _rust.enabled() and (rcfg := _parse_rust_race(name)) is not None:
+        try:
+            exam = _rust.state_to_exam(s, seed=0)
+        except Exception as exc:  # noqa: BLE001
+            _log_rust_fallback(exc)
+            exam = None
+        if exam is not None:
+            res = exam.evaluate(
+                budget=float(budget),
+                max_rollouts=max_rollouts,
+                target=None if target is None else float(target),
+                objective=obj,
+                workers=_rust.rust_workers(workers),
+                seed=rng.getrandbits(64),
+                model=rcfg["model"],
+                eps=rcfg["eps"],
+                depth=rcfg["depth"],
+                z=rcfg["z"],
+                zf=rcfg["zf"],
+                min_rounds=rcfg["min_rounds"],
+                elim0=rcfg["elim0"],
+                expand=rcfg["expand"],
+                only=rcfg["only"],
+                collect_traces=True,
+                horizon=rcfg["horizon"],
+                plan_weights=rcfg["plan_weights"],
+            )
+            return _rust_stats(res)
     workers = WORKERS if workers is None else workers
     solver_target = target if obj == "target" else None
     if workers > 1 and _HELPERS_LOCK.acquire(blocking=False):
@@ -884,6 +997,28 @@ def evaluate_choices(s: State, a: int, budget: float = 1.0, rng: random.Random |
     """Every answer to the choice points of playing `a` (`variants`), raced against each other from `s` with
     `budget` seconds (or `max_rollouts`) per answer: [(forced option keys, mean, rollouts, objective value)],
     best first. [] when the play meets no choice with more than one answer."""
+    rng = rng or random.Random()
+    obj = objective or ("target" if target is not None else "mean")
+    if obj not in OBJECTIVES:
+        raise ValueError(f"objective: one of {', '.join(OBJECTIVES)}")
+    if obj == "target" and target is None:
+        raise ValueError("objective target needs a target score")
+    if _rust.enabled():
+        try:
+            exam = _rust.state_to_exam(s, seed=0)
+        except Exception as exc:  # noqa: BLE001
+            _log_rust_fallback(exc)
+            exam = None
+        if exam is not None:
+            return list(exam.evaluate_choices(
+                action=int(a),
+                budget=float(budget),
+                max_rollouts=max_rollouts,
+                target=None if target is None else float(target),
+                objective=obj,
+                workers=_rust.rust_workers(workers),
+                seed=rng.getrandbits(64),
+            ))
     vs = variants(s, a)
     if len(vs) < 2:
         return []
@@ -926,7 +1061,32 @@ def evaluate_spread(s: State, budget: float = 1.0, rng: random.Random | None = N
     the tuned policy (a share of the budget, at most 200), so a prediction exists for every position."""
     rng = rng or random.Random()
     acts = legal_actions(s)
+    name = solver or DEFAULT
     if len(acts) == 1:
+        if _rust.enabled() and (rcfg := _parse_rust_race(name)) is not None:
+            try:
+                exam = _rust.state_to_exam(s, seed=0)
+            except Exception as exc:  # noqa: BLE001
+                _log_rust_fallback(exc)
+                exam = None
+            if exam is not None:
+                res = exam.evaluate_spread(
+                    budget=float(budget),
+                    max_rollouts=max_rollouts,
+                    workers=_rust.rust_workers(workers),
+                    seed=rng.getrandbits(64),
+                    model=rcfg["model"],
+                    eps=rcfg["eps"],
+                    depth=rcfg["depth"],
+                    collect_traces=True,
+                    plan_weights=rcfg["plan_weights"],
+                )
+                return Stats(
+                    {a: {"mean": r["mean"], "calibrated": calibrated(s, r["mean"], solver), "rollouts": r["rollouts"],
+                         **{k: r[k] for k in ("p10", "p50", "p90", "sd", "se") if k in r}}
+                     for a, r in res["rows"].items()},
+                    traces={a: [tuple(tr) for tr in trs] for a, trs in res["traces"].items()},
+                )
         a, w = acts[0], weights_for(s)
         vals: list[int] = []
         trs: list[tuple] = []

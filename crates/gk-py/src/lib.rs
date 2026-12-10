@@ -4,12 +4,12 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gk_exam::{
-    Action, CardMods, CardPool, DelayedEntry, DistillModel, ExamRng, ForcedChoice, MetaPhase,
-    Objective, OptionKey, PctEntry, PctKind, PlanWeights, RACE_Z, RepeatEntry, Rng, RolloutPolicy,
-    SearchConfig, StageSetup, State, TriggerEntry, TurnBuff, add_stage, apply, begin,
-    choice_points, end_turn, evaluate, evaluate_choices, evaluate_spread, legal_actions,
-    new_state, new_state_with_pool, playable, playout_with_policy, projection, rollout_decks,
-    shuffle_pile, step, value, variants, weights_for,
+    Action, CardMods, CardPool, DelayedEntry, DistillModel, ExamRng, FRESH_GOOD, FRESH_IMPRESSION,
+    FRESH_PERFECT, ForcedChoice, MetaPhase, Objective, OptionKey, PctEntry, PctKind, PlanWeights,
+    RACE_Z, RepeatEntry, Rng, RolloutPolicy, SearchConfig, StageSetup, State, TriggerEntry,
+    TurnBuff, add_stage, apply, begin, choice_points, end_turn, evaluate, evaluate_choices,
+    evaluate_spread, legal_actions, new_state, new_state_with_pool, playable, playout_with_policy,
+    projection, rollout_decks, shuffle_pile, step, value, variants, weights_for,
 };
 use gk_rules::{
     Card, CardRule, CardType, Effect, ItemRule, StanceKind, TriggerData, TurnType, load_cards,
@@ -109,6 +109,8 @@ struct FlexibleStageConfig {
     #[serde(default)]
     turns: Vec<serde_json::Value>,
     #[serde(default)]
+    type_counts: Option<[usize; 3]>,
+    #[serde(default)]
     rules: Option<FlexibleStageRules>,
 }
 
@@ -129,7 +131,7 @@ fn parse_stage_json(
     let cfg: FlexibleStageConfig = serde_json::from_str(config_json)
         .map_err(|e| PyValueError::new_err(format!("invalid stage config JSON: {e}")))?;
 
-    if cfg.turns.is_empty() {
+    if cfg.turns.is_empty() && cfg.type_counts.is_none() {
         return Err(PyValueError::new_err("stage config has empty `turns`"));
     }
 
@@ -169,7 +171,7 @@ fn parse_stage_json(
     };
     let mut mults = Vec::with_capacity(cfg.turns.len());
     let mut turn_types = Vec::with_capacity(cfg.turns.len());
-    let mut all_typed = true;
+    let mut all_typed = !cfg.turns.is_empty();
     for (tt_opt, em) in raw_types.into_iter().zip(explicit_mults) {
         let mv = match (em, tt_opt) {
             (Some(v), _) => v,
@@ -186,6 +188,12 @@ fn parse_stage_json(
     if !all_typed {
         turn_types.clear();
     }
+    let mult_arr = [
+        *mult_by_type.get("vo").unwrap_or(&mean_known),
+        *mult_by_type.get("da").unwrap_or(&mean_known),
+        *mult_by_type.get("vi").unwrap_or(&mean_known),
+    ];
+    let active_type_counts = if all_typed { None } else { cfg.type_counts };
 
     let mut events = BTreeMap::new();
     let mut items = Vec::new();
@@ -220,6 +228,8 @@ fn parse_stage_json(
         extra_draw: cfg.extra_draw,
         events,
         items,
+        type_counts: active_type_counts,
+        mult_by_type: mult_arr,
     };
     Ok((deck, custom_cards, setup))
 }
@@ -228,6 +238,9 @@ fn parse_stage_json(
 struct StateSnapshot {
     #[serde(default)]
     card_names: Vec<String>,
+    /// Optional per-instance card rule overrides (index in `card_names` -> `CardRule`).
+    #[serde(default)]
+    card_overrides: HashMap<usize, CardRule>,
     #[serde(default)]
     mods: Vec<[i32; 4]>,
     #[serde(default)]
@@ -286,6 +299,12 @@ struct StateSnapshot {
     debuff_order: Vec<String>,
     #[serde(default)]
     pct: HashMap<String, Vec<(f64, Option<i32>)>>,
+    #[serde(default)]
+    fresh: Vec<String>,
+    #[serde(default)]
+    unfresh: bool,
+    #[serde(default)]
+    whim: Vec<(usize, i32)>,
 
     plays_left: i32,
     #[serde(default)]
@@ -300,7 +319,7 @@ struct StateSnapshot {
     #[serde(default)]
     delayed: Vec<(usize, bool, Vec<Effect>)>,
     #[serde(default)]
-    triggers: Vec<TriggerSnapshot>,
+    triggers: Option<Vec<TriggerSnapshot>>,
     #[serde(default)]
     repeat: Vec<(i32, bool, i32, Option<i32>)>,
     #[serde(default)]
@@ -317,7 +336,7 @@ struct StateSnapshot {
     #[serde(default)]
     extra_draw: i32,
     #[serde(default)]
-    meta: String,
+    meta: serde_json::Value,
     #[serde(default)]
     meta_half: usize,
     #[serde(default)]
@@ -334,25 +353,58 @@ struct TriggerSnapshot {
     owner: Option<usize>,
 }
 
+fn parse_meta_phase(v: &serde_json::Value) -> MetaPhase {
+    if let Some(s) = v.as_str() {
+        return match s {
+            "prep" | "1" => MetaPhase::Prep,
+            "show" | "2" => MetaPhase::Show,
+            _ => MetaPhase::None,
+        };
+    }
+    if let Some(n) = v.as_i64() {
+        return match n {
+            1 => MetaPhase::Prep,
+            2 => MetaPhase::Show,
+            _ => MetaPhase::None,
+        };
+    }
+    MetaPhase::None
+}
+
 fn build_state_from_snapshot(
     lib: &BTreeMap<String, Card>,
     custom: &BTreeMap<String, Card>,
     snap: StateSnapshot,
 ) -> PyResult<State> {
     let mut deck_cards = Vec::with_capacity(snap.card_names.len());
-    for name in &snap.card_names {
-        let c = if name == "眠気" {
+    for (idx, name) in snap.card_names.iter().enumerate() {
+        let c = if let Some(rule) = snap.card_overrides.get(&idx) {
+            rule.clone().to_card(name.clone())
+        } else if let Some(c) = custom.get(name) {
+            c.clone()
+        } else if name == "眠気" {
             gk_exam::sleepy_card()
         } else {
-            custom
-                .get(name)
-                .or_else(|| lib.get(name))
+            lib.get(name)
                 .ok_or_else(|| PyValueError::new_err(format!("unknown card in snapshot: `{name}`")))?
                 .clone()
         };
         deck_cards.push(c);
     }
-    let (pool, card_ids) = CardPool::build(&deck_cards, lib);
+    let effective_lib;
+    let pool_lib = if custom.is_empty() {
+        lib
+    } else {
+        effective_lib = {
+            let mut m = lib.clone();
+            for (k, v) in custom {
+                m.insert(k.clone(), v.clone());
+            }
+            m
+        };
+        &effective_lib
+    };
+    let (pool, card_ids) = CardPool::build(&deck_cards, pool_lib);
     let mut rng = Rng::seed_from_u64(0);
     let mut s = new_state_with_pool(
         Arc::new(pool),
@@ -384,7 +436,7 @@ fn build_state_from_snapshot(
     s.turn_types = snap
         .turn_types
         .iter()
-        .filter_map(|t| parse_turn_type(t))
+        .map(|t| parse_turn_type(t))
         .collect();
     s.score = snap.score;
     s.stamina = snap.stamina;
@@ -430,19 +482,51 @@ fn build_state_from_snapshot(
     s.debuff_immune = snap.debuff_immune;
     s.debuff_order = SmallVec::from_vec(snap.debuff_order);
 
+    // Parse Python `s.fresh` entries: "good" / "perfect" / "impression", tbuff names, "no_tag:<t>", "pct:<key>:<idx>".
+    s.fresh_res = 0;
+    s.fresh_tbuff = 0;
+    s.fresh_no_tag.clear();
+    let mut fresh_pct_from: HashMap<String, usize> = HashMap::new();
+    for f in &snap.fresh {
+        match f.as_str() {
+            "good" => s.fresh_res |= FRESH_GOOD,
+            "perfect" => s.fresh_res |= FRESH_PERFECT,
+            "impression" => s.fresh_res |= FRESH_IMPRESSION,
+            other => {
+                if let Some(rest) = other.strip_prefix("pct:") {
+                    if let Some((key, idx_str)) = rest.rsplit_once(':') {
+                        if let Ok(idx) = idx_str.parse::<usize>() {
+                            fresh_pct_from
+                                .entry(key.to_string())
+                                .and_modify(|cur| *cur = (*cur).min(idx))
+                                .or_insert(idx);
+                        }
+                    }
+                } else if let Some(tb) = TurnBuff::from_name(other) {
+                    s.fresh_tbuff |= 1u16 << (tb as usize);
+                } else if let Some(tag) = other.strip_prefix("no_tag:") {
+                    s.fresh_no_tag.push(tag.to_string());
+                }
+            }
+        }
+    }
+
     s.pct.clear();
     for (k, entries) in snap.pct {
         if let Some(kind) = PctKind::from_name(&k) {
-            for (val, turns) in entries {
+            let fresh_from = fresh_pct_from.get(&k).copied();
+            for (idx, (val, turns)) in entries.into_iter().enumerate() {
                 s.pct.push(PctEntry {
                     kind: kind.clone(),
                     value: val,
                     turns,
-                    fresh: false,
+                    fresh: fresh_from.is_some_and(|from| idx >= from),
                 });
             }
         }
     }
+    s.unfresh = snap.unfresh;
+    s.whim = SmallVec::from_vec(snap.whim);
 
     s.plays_left = snap.plays_left;
     s.cards_used = snap.cards_used;
@@ -460,10 +544,10 @@ fn build_state_from_snapshot(
         })
         .collect();
 
-    if !snap.triggers.is_empty() {
+    if let Some(triggers) = snap.triggers {
         s.triggers.clear();
         let mut next_id = 1u64;
-        for ts in snap.triggers {
+        for ts in triggers {
             s.triggers.push(TriggerEntry {
                 id: next_id,
                 trigger: Arc::new(ts.trigger),
@@ -493,11 +577,7 @@ fn build_state_from_snapshot(
     s.trouble = snap.trouble;
     s.last_type = parse_card_type(&snap.last_type);
     s.extra_draw = snap.extra_draw;
-    s.meta = match snap.meta.as_str() {
-        "prep" => MetaPhase::Prep,
-        "show" => MetaPhase::Show,
-        _ => MetaPhase::None,
-    };
+    s.meta = parse_meta_phase(&snap.meta);
     s.meta_half = snap.meta_half;
     s.known = snap.known;
     Ok(s)
@@ -885,6 +965,25 @@ impl PyExam {
             .collect()
     }
 
+    #[getter]
+    fn turn_types(&self) -> Vec<String> {
+        self.state
+            .turn_types
+            .iter()
+            .map(|t| t.map(|x| x.as_str()).unwrap_or("").to_string())
+            .collect()
+    }
+
+    #[getter]
+    fn meta(&self) -> u8 {
+        self.state.meta as u8
+    }
+
+    #[getter]
+    fn trigger_count(&self) -> usize {
+        self.state.triggers.len()
+    }
+
     // ── Core engine operations ──
 
     fn legal_actions(&self) -> Vec<i32> {
@@ -1130,13 +1229,16 @@ impl PyExam {
         out.set_item("traces", traces_dict)?;
 
         let variants_dict = PyDict::new(py);
+        let vsamples_dict = PyDict::new(py);
         let cval_dict = PyDict::new(py);
         for v in &res.variants {
             let key = (v.action.to_i32(), option_keys_tuple(py, &v.forced)?);
             variants_dict.set_item(&key, (v.mean, v.rollouts))?;
+            vsamples_dict.set_item(&key, v.samples.clone())?;
             cval_dict.set_item(&key, v.objective_value)?;
         }
         out.set_item("variants", variants_dict)?;
+        out.set_item("vsamples", vsamples_dict)?;
         out.set_item("choice_values", cval_dict)?;
         Ok(out.unbind())
     }

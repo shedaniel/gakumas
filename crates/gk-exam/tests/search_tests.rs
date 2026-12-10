@@ -456,6 +456,8 @@ fn rollout_decks_coupled_reduces_variance_and_scores_cleanly() {
         extra_draw: 0,
         events: BTreeMap::new(),
         items: Vec::new(),
+        type_counts: None,
+        mult_by_type: [1.0, 1.0, 1.0],
     };
     let rows = rollout_decks(&lib, &[base, upgraded], &stage, 16, 5000, true, 2, None);
     assert_eq!(rows.len(), 2);
@@ -466,4 +468,27 @@ fn rollout_decks_coupled_reduces_variance_and_scores_cleanly() {
         rows[1].mean,
         rows[0].mean
     );
+}
+
+#[test]
+fn rollout_decks_supports_seeded_type_counts() {
+    let deck = make_sense_deck();
+    let lib: BTreeMap<String, Card> = deck.iter().map(|c| (c.name.clone(), c.clone())).collect();
+    let stage = StageSetup {
+        mults: Vec::new(),
+        turn_types: Vec::new(),
+        stamina: 30,
+        max_stamina: None,
+        extra_draw: 0,
+        events: BTreeMap::new(),
+        items: Vec::new(),
+        type_counts: Some([4, 2, 2]),
+        mult_by_type: [5.0, 20.0, 12.0],
+    };
+    let a = rollout_decks(&lib, &[deck.clone()], &stage, 8, 100, true, 1, None);
+    let b = rollout_decks(&lib, &[deck.clone()], &stage, 8, 100, true, 1, None);
+    let c = rollout_decks(&lib, &[deck], &stage, 8, 200, true, 1, None);
+    assert_eq!(a[0].scores, b[0].scores);
+    assert_ne!(a[0].scores, c[0].scores);
+    assert!(a[0].mean > 0.0);
 }

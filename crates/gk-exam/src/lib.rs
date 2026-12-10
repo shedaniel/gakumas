@@ -26,7 +26,7 @@ pub use search::{
 };
 pub use state::{
     ANXIETY_MULT, Action, BAD_MULT, CardMods, ChoiceRecord, DOUBLE_COST_MULT, DRAW_PER_TURN,
-    DelayedEntry, FULLPOWER_AT, ForcedChoice, GOOD_MULT, HALF_COST_MULT, HAND_MAX, MetaPhase,
-    OptionKey, PERFECT_PER_TURN, PctEntry, PctKind, REST, REST_HEAL, RepeatEntry, State,
-    TriggerEntry, TurnBuff, WHIM_COSTS,
+    DelayedEntry, FRESH_GOOD, FRESH_IMPRESSION, FRESH_PERFECT, FULLPOWER_AT, ForcedChoice,
+    GOOD_MULT, HALF_COST_MULT, HAND_MAX, MetaPhase, OptionKey, PERFECT_PER_TURN, PctEntry,
+    PctKind, REST, REST_HEAL, RepeatEntry, State, TriggerEntry, TurnBuff, WHIM_COSTS,
 };

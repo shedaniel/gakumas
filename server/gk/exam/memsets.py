@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import logging
 import math
 import multiprocessing as mp
 import os
@@ -48,15 +49,17 @@ import re
 import statistics
 import time
 from collections import Counter
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 
-from . import search, sim, stagepct
+from . import _rust, search, sim, stagepct
 from .compiler import compile_stage
 from .rulelang import card_db, item_db, stage_source
 from .stage import build
+
+log = logging.getLogger("gk.exam.memsets")
 
 TYPES = ("vo", "da", "vi")
 MAX_SCORE_STAGES = {24}   # as gk.agent.road: stages scored for points, not rank
@@ -629,32 +632,197 @@ def _race(job: tuple) -> float:
     return float(s.score)
 
 
+def _stage_payload(cfg: dict) -> dict:
+    """Minimal compiled stage dict accepted by `gk_py.rollout_deck` / `PyExam.from_stage_json`."""
+    return {
+        "stamina": int(cfg["stamina"]),
+        "max_stamina": int(cfg.get("max_stamina") or cfg["stamina"]),
+        "extra_draw": int(cfg.get("extra_draw") or 0),
+        "deck": list(cfg.get("deck") or ()),
+        "mults": cfg["mults"],
+        "turns": list(cfg.get("turns") or ()),
+        "type_counts": cfg.get("type_counts"),
+        "rules": cfg.get("rules"),
+    }
+
+
+def _stage_group_key(cfg: dict) -> str:
+    p = _stage_payload(cfg)
+    p.pop("deck", None)
+    return json.dumps(p, ensure_ascii=False, sort_keys=True)
+
+
+def _contiguous_runs(seeds: list[int]) -> list[tuple[int, int]]:
+    """Split `seeds` into contiguous `(seed0, count)` runs."""
+    if not seeds:
+        return []
+    runs: list[tuple[int, int]] = []
+    start = prev = int(seeds[0])
+    count = 1
+    for raw in seeds[1:]:
+        x = int(raw)
+        if x == prev + 1:
+            count += 1
+            prev = x
+        else:
+            runs.append((start, count))
+            start = prev = x
+            count = 1
+    runs.append((start, count))
+    return runs
+
+
+def _quantile_sorted(xs: list[float], q: float) -> float:
+    k = (len(xs) - 1) * q
+    i = int(k)
+    return xs[i] + (xs[min(i + 1, len(xs) - 1)] - xs[i]) * (k - i)
+
+
+def rollout_decks(cfg: dict, decks: list[list[str]], *, n_deals: int = 16, seed0: int = 0,
+                  coupled: bool = True, workers: int = 1) -> list[dict]:
+    """Evaluate candidate decks on a shared compiled stage config using Rust coupled deals when available.
+
+    Returns one `{mean, p10, p50, p90, sd, scores}` dict per deck (matching `gk_py.rollout_deck`).
+    """
+    if not decks:
+        return []
+    mod = _rust.load()
+    lib = _rust.library() if mod is not None else None
+    if mod is not None and lib is not None:
+        try:
+            stage_json = json.dumps(_stage_payload({**cfg, "deck": []}), ensure_ascii=False)
+            return list(mod.rollout_deck(
+                lib,
+                stage_json,
+                [list(d) for d in decks],
+                n_deals=int(n_deals),
+                seed0=int(seed0),
+                coupled=bool(coupled),
+                workers=max(1, int(workers)),
+            ))
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Rust rollout_deck fallback to Python: %s", exc)
+    seeds = list(range(int(seed0), int(seed0) + int(n_deals)))
+    rows = []
+    for d in decks:
+        sc = _greedy(({**cfg, "deck": list(d)}, seeds))
+        srt = sorted(sc)
+        n = len(sc)
+        mean = sum(sc) / n if n else 0.0
+        sd = math.sqrt(sum((x - mean) ** 2 for x in sc) / (n - 1)) if n > 1 else 0.0
+        rows.append({
+            "mean": mean,
+            "p10": _quantile_sorted(srt, 0.1) if srt else 0.0,
+            "p50": _quantile_sorted(srt, 0.5) if srt else 0.0,
+            "p90": _quantile_sorted(srt, 0.9) if srt else 0.0,
+            "sd": sd,
+            "scores": sc,
+        })
+    return rows
+
+
 class Runner:
-    """Runs games in `jobs` processes (fork), or in this process when jobs ≤ 1."""
+    """Runs games via Rust `gk_py` (`rollout_deck` + `play_game`, releasing GIL across threads) when
+    available, or falls back to Python in `jobs` forked processes (or inline when jobs ≤ 1)."""
 
     def __init__(self, jobs: int = 1):
         self.jobs = jobs
-        self.pool = ProcessPoolExecutor(jobs, mp_context=mp.get_context("fork")) if jobs > 1 else None
+        self._rust_mod = _rust.load()
+        self._rust_lib = _rust.library() if self._rust_mod is not None else None
+        self._use_rust = self._rust_mod is not None and self._rust_lib is not None
+        if self._use_rust:
+            self.pool = None
+            self._tpool = ThreadPoolExecutor(max_workers=jobs) if jobs > 1 else None
+        else:
+            self.pool = ProcessPoolExecutor(jobs, mp_context=mp.get_context("fork")) if jobs > 1 else None
+            self._tpool = None
         self.games = 0
         self.race_games = 0
 
+    def _rust_greedy_group(self, group: tuple) -> list[tuple[str, list[float]]]:
+        stage_json, items, seed0, count = group
+        decks = [list(cfg["deck"]) for _, cfg in items]
+        try:
+            rows = self._rust_mod.rollout_deck(
+                self._rust_lib,
+                stage_json,
+                decks,
+                n_deals=count,
+                seed0=seed0,
+                coupled=True,
+                workers=1,
+            )
+            return [(cid, [float(v) for v in row["scores"]]) for (cid, _), row in zip(items, rows)]
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Rust memsets greedy group fallback to Python: %s", exc)
+            seeds = list(range(seed0, seed0 + count))
+            return [(cid, _greedy((cfg, seeds))) for cid, cfg in items]
+
+    def _rust_race_one(self, job: tuple) -> float:
+        cfg, seed, rollouts, solver, objective = job
+        if solver != "race":
+            return _race(job)
+        try:
+            scfg = seeded(cfg, seed)
+            stage_json = json.dumps(_stage_payload(scfg), ensure_ascii=False)
+            exam = self._rust_mod.PyExam.from_stage_json(self._rust_lib, stage_json, seed=int(seed))
+            target = cfg.get("target") if objective == "target" else None
+            res = exam.play_game(
+                budget=600.0,
+                max_rollouts=int(rollouts),
+                target=None if target is None else float(target),
+                objective=objective,
+                workers=1,
+                seed=int(seed),
+            )
+            return float(res["score"])
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Rust memsets race fallback to Python: %s", exc)
+            return _race(job)
+
     def greedy(self, work: list[tuple[str, dict, list[int]]]) -> dict[str, list[float]]:
+        if self._use_rust:
+            self.games += sum(len(seeds) for _, _, seeds in work)
+            groups: dict[tuple[str, int, int], tuple[str, list[tuple[str, dict]]]] = {}
+            order: list[tuple[str, int, int]] = []
+            for cid, cfg, seeds in work:
+                if not seeds:
+                    continue
+                gkey = _stage_group_key(cfg)
+                for seed0, count in _contiguous_runs(seeds):
+                    k = (gkey, seed0, count)
+                    if k not in groups:
+                        stage_json = json.dumps(_stage_payload({**cfg, "deck": []}), ensure_ascii=False)
+                        groups[k] = (stage_json, [])
+                        order.append(k)
+                    groups[k][1].append((cid, cfg))
+            jobs = [(groups[k][0], groups[k][1], k[1], k[2]) for k in order]
+            it = self._tpool.map(self._rust_greedy_group, jobs) if self._tpool else map(self._rust_greedy_group, jobs)
+            out: dict[str, list[float]] = {}
+            for batch in it:
+                for cid, scores in batch:
+                    out.setdefault(cid, []).extend(scores)
+            return out
         chunks = [(cid, cfg, seeds[i:i + 8]) for cid, cfg, seeds in work for i in range(0, len(seeds), 8)]
         self.games += sum(len(c[2]) for c in chunks)
         jobs = [(c[1], c[2]) for c in chunks]
         it = self.pool.map(_greedy, jobs) if self.pool else map(_greedy, jobs)
-        out: dict[str, list[float]] = {}
+        out = {}
         for (cid, _, _), r in zip(chunks, it):
             out.setdefault(cid, []).extend(r)
         return out
 
     def race(self, work: list[tuple]) -> list[float]:
         self.race_games += len(work)
+        if self._use_rust:
+            return list(self._tpool.map(self._rust_race_one, work) if self._tpool else map(self._rust_race_one, work))
         return list(self.pool.map(_race, work) if self.pool else map(_race, work))
 
     def close(self):
         if self.pool:
             self.pool.shutdown()
+        if self._tpool:
+            self._tpool.shutdown()
 
 
 # ───────────────────────────── the search over sets ─────────────────────────────
