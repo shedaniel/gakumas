@@ -73,6 +73,7 @@ _SKIPPED_DIFFICULTIES: tuple[str, ...] = (
 LEGEND_TOGGLE_POINT: tuple[float, float] = (round(65 / 539.0, 4), round(590 / 959.0, 4))
 SETUP_NEXT_POINT: tuple[float, float] = (0.50, 0.845)
 EXAM_RANKING_NEXT_POINT: tuple[float, float] = (0.50, 0.886)
+TAP_TO_NEXT_POINT: tuple[float, float] = (0.50, 0.895)
 POPUP_DISMISS_POINT: tuple[float, float] = (0.50, 0.81)
 # Safe center-lower tap point for `活動支給` / `差し入れ` gift boxes & static in-produce HUD cutscenes
 # (confirmed from live `45_week13_katsudo_shikyu.jpg`: clears top HUD y<0.13 and bottom bar y>0.90).
@@ -261,6 +262,9 @@ _EFFECT_LINE_MARKERS: tuple[str, ...] = (
     "を選んで",
 )
 
+_RANK_LABELED_RE = re.compile(
+    r"(?:評価ランク|最終評価|総合評価|ランク)\s*[:：]?\s*(SS\+|SS|S\+|S|A\+|A|B\+|B|C\+|C|D\+|D|E\+|E|F\+|F)(?![A-Za-z])"
+)
 _RANK_RE = re.compile(r"(?<![A-Za-z])(SS\+|SS|S\+|S|A\+|A|B\+|B|C\+|C)(?![A-Za-z])")
 _SCORE_RE = re.compile(r"(?:最終評価|総合評価|評価値|スコア|Pt)\D{0,6}(\d[\d,]{2,7})")
 _PRICE_P_RE = re.compile(r"(?<!\d)(\d{1,4})\s*(?:Pポイント|Ppt|P)(?![A-Za-z])")
@@ -571,8 +575,45 @@ _POPUP_REWARD_MARKERS: tuple[str, ...] = (
     "が強化されました",
     "獲得Pポイント",
     "タップして次",
+    "タップで次",
     "合格条件",
 )
+
+_TAP_TO_NEXT_SUBSTRINGS: tuple[str, ...] = (
+    "TAPで次",
+    "タップで次",
+    "タップして次",
+    "TAPTONEXT",
+)
+
+_POST_PRODUCE_BANNER_MARKERS: tuple[str, ...] = (
+    "親愛度",
+    "プロデューサーLv",
+    "ミッション達成",
+    "獲得報酬",
+)
+
+_RESULT_ADVANCE_LABELS: frozenset[str] = frozenset(
+    _clean(w).upper()
+    for w in ("次へ", "TAPで次へ", "タップで次へ", "タップして次へ", "TAP TO NEXT")
+)
+
+
+def _find_tap_to_next_el(v: View) -> El | None:
+    """Return a `TAPで次へ` / `タップで次へ` / `タップして次へ` / `TAP TO NEXT` element (button or text)."""
+    for e in v.elements:
+        if e.kind not in ("button", "text"):
+            continue
+        ct = _clean(e.text).upper()
+        if any(sub in ct for sub in _TAP_TO_NEXT_SUBSTRINGS):
+            return e
+    return None
+
+
+def _is_result_advance_label(label: str) -> bool:
+    """Return True when a `result` screen button advances to a follow-up screen rather than terminating."""
+    ct = _clean(label).upper()
+    return ct in _RESULT_ADVANCE_LABELS or any(sub in ct for sub in _TAP_TO_NEXT_SUBSTRINGS)
 
 
 def _is_acquire_confirm_text(text: str) -> bool:
@@ -856,8 +897,47 @@ def inspect_produce_screen(scene: Any, *, guard: ProduceGuard | None = None) -> 
     has_fast_forward = any("早送り" in _clean(e.text) for e in v.elements)
     looks_like_event_choices = has_fast_forward and bool(parse_event_screen(v).choices)
 
-    # 7. Reward / memory / stat-gain / P-item acquisition popups (dismissible with a safe tap).
+    # 7. Reward / memory / stat-gain / P-item acquisition / post-exam judgement / post-produce banners
+    #    (dismissible with a safe tap; evaluated BEFORE `event_choice`).
     popup_hits = [w for w in _POPUP_REWARD_MARKERS if _clean(w) in joined]
+    joined_upper = joined.upper()
+    tap_next_el = _find_tap_to_next_el(v)
+    if tap_next_el is not None:
+        tap_cue = tap_next_el.text.strip() or "TAPで次へ"
+        if tap_cue not in popup_hits:
+            popup_hits.insert(0, tap_cue)
+    elif any(sub in joined_upper for sub in _TAP_TO_NEXT_SUBSTRINGS):
+        if "TAPで次へ" not in popup_hits:
+            popup_hits.insert(0, "TAPで次へ")
+    if (
+        "判定" in joined
+        and ("合格" in joined or "不合格" in joined)
+        and not has_schedule_prompt
+        and not week_action_els
+    ):
+        if "判定" not in popup_hits:
+            popup_hits.append("判定")
+        verdict = "不合格" if "不合格" in joined else "合格"
+        if verdict not in popup_hits:
+            popup_hits.append(verdict)
+    has_home_produce_btn = any(
+        e.kind == "button" and _clean(e.text) == "プロデュース"
+        for e in v.elements
+    )
+    is_post_produce_banner_context = (
+        not has_schedule_prompt
+        and not week_action_els
+        and not has_fast_forward
+        and not _is_picker_modal_chrome(v, joined)
+        and not has_home_produce_btn
+        and "定期公演" not in joined
+        and "相談" not in joined
+        and not any(w in joined for w in ("シナリオ選択", "難易度選択"))
+    )
+    if is_post_produce_banner_context:
+        for w in _POST_PRODUCE_BANNER_MARKERS:
+            if _clean(w).upper() in joined_upper and w not in popup_hits:
+                popup_hits.append(w)
     if _STAT_GAIN_POPUP_RE.search(joined):
         popup_hits.append("stat_gain")
     receive_btn = next(
@@ -2560,15 +2640,18 @@ def parse_event_screen(scene: Any) -> EventScreen:
 
 
 def parse_result_screen(scene: Any) -> dict[str, Any]:
-    """Extract final rank, score, memory generation flag, and exit button from a result screen."""
+    """Extract final rank, score, memory generation flag, and exit/next button from a result screen."""
     v = _as_view(scene)
     joined = " ".join(_all_texts(v))
     rank = None
-    for e in v.elements:
-        ct = _clean(e.text)
-        if m := _RANK_RE.search(ct):
-            rank = m.group(1)
-            break
+    if m := _RANK_LABELED_RE.search(joined):
+        rank = m.group(1)
+    if rank is None:
+        for e in v.elements:
+            ct = _clean(e.text)
+            if m := _RANK_RE.search(ct):
+                rank = m.group(1)
+                break
     if rank is None:
         for e in v.elements:
             ct = _clean(e.text).upper()
@@ -2580,7 +2663,19 @@ def parse_result_screen(scene: Any) -> dict[str, Any]:
         score = int(m.group(1).replace(",", ""))
     elif m := re.search(r"(\d[\d,]{2,7})\s*Pt", joined, re.IGNORECASE):
         score = int(m.group(1).replace(",", ""))
-    done_el = _find_any(v, ("完了", "終了", "プロデュース終了", "次へ", "決定", "OK", "閉じる"), ("button",))
+    result_btn_words = ("完了", "終了", "プロデュース終了", "次へ", "決定", "OK", "閉じる")
+    bottom_btns = [
+        e for e in v.elements
+        if e.kind == "button" and e.state != "dim" and e.centre[1] >= 0.70
+    ]
+    done_el = next(
+        (e for w in result_btn_words for e in bottom_btns if _clean(e.text) == _clean(w)),
+        None,
+    )
+    if done_el is None:
+        done_el = _find_any(v, result_btn_words, ("button",))
+    if done_el is None:
+        done_el = _find_tap_to_next_el(v)
     return {
         "rank": rank,
         "score": score,
@@ -2663,6 +2758,7 @@ class ProduceState:
     last_battle_spec: dict[str, Any] | None = None
     final_rank: str | None = None
     final_score: int | None = None
+    memory_generated: bool = False
     history: list[dict[str, Any]] = field(default_factory=list)
     guard_audit: list[dict[str, Any]] = field(default_factory=list)
     guard_block: dict[str, Any] | None = None
@@ -2832,6 +2928,7 @@ class ProduceState:
             "last_battle_spec": self.last_battle_spec,
             "final_rank": self.final_rank,
             "final_score": self.final_score,
+            "memory_generated": self.memory_generated,
             "history": list(self.history),
             "guard_audit": list(self.guard_audit),
             "guard_block": self.guard_block,
@@ -3832,16 +3929,56 @@ def scout_scene(
     if info.kind == "popup_reward":
         cue = info.cues[0] if info.cues else "popup"
         is_supply_gift = cue in ("活動支給", "差し入れ")
-        tap_pt = HUD_SAFE_TAP_POINT if is_supply_gift else POPUP_DISMISS_POINT
+        tap_next_el = None if is_supply_gift else _find_tap_to_next_el(v)
+        is_post_produce_or_judgement = (
+            "判定" in info.cues
+            or any(c in _POST_PRODUCE_BANNER_MARKERS for c in info.cues)
+            or any(sub in _clean(c).upper() for c in info.cues for sub in _TAP_TO_NEXT_SUBSTRINGS)
+        )
         result["recommendation"] = {"action": "dismiss_popup", "cues": list(info.cues)}
+        if is_supply_gift:
+            result["planned_tap"] = {
+                "label": cue,
+                "point": list(HUD_SAFE_TAP_POINT),
+                "reason": f"open {cue} gift/reward",
+            }
+            return result
+        if tap_next_el is not None:
+            result["planned_tap"] = {
+                "label": tap_next_el.text.strip() or "TAPで次へ",
+                "point": list(tap_next_el.centre),
+                "reason": f"advance popup ({cue})",
+            }
+            return result
+        if is_post_produce_or_judgement:
+            banner_btn_words = ("次へ", "閉じる", "OK", "完了", "終了")
+            bottom_btns = [
+                e for e in v.elements
+                if e.kind == "button" and e.state != "dim" and e.centre[1] >= 0.70
+            ]
+            banner_btn = next(
+                (e for w in banner_btn_words for e in bottom_btns if _clean(e.text) == _clean(w)),
+                None,
+            )
+            if banner_btn is None:
+                banner_btn = _find_any(v, banner_btn_words, ("button",))
+            if banner_btn is not None:
+                result["planned_tap"] = {
+                    "label": banner_btn.text,
+                    "point": list(banner_btn.centre),
+                    "reason": f"advance post-produce banner ({cue})",
+                }
+                return result
+            result["planned_tap"] = {
+                "label": "TAPで次へ",
+                "point": list(TAP_TO_NEXT_POINT),
+                "reason": f"advance post-produce banner ({cue})",
+            }
+            return result
         result["planned_tap"] = {
-            "label": cue if is_supply_gift else "次へ",
-            "point": list(tap_pt),
-            "reason": (
-                f"open {cue} gift/reward"
-                if is_supply_gift
-                else f"dismiss reward popup ({cue})"
-            ),
+            "label": "次へ",
+            "point": list(POPUP_DISMISS_POINT),
+            "reason": f"dismiss reward popup ({cue})",
         }
         return result
 
@@ -4039,7 +4176,12 @@ def scout_scene(
     if info.kind == "result":
         res = parse_result_screen(v)
         result["parsed"] = {k: val for k, val in res.items() if k != "done_el"}
-        result["recommendation"] = {"action": "finish", "rank": res["rank"], "score": res["score"]}
+        result["recommendation"] = {
+            "action": "finish",
+            "rank": res["rank"],
+            "score": res["score"],
+            "memory_generated": res["memory_generated"],
+        }
         if res["done_el"] is not None:
             result["planned_tap"] = {
                 "label": res["done_el"].text,
@@ -4580,6 +4722,7 @@ async def produce_play(r: Run) -> str:
     hud_static_sig: tuple[tuple[str, str], ...] | None = None
     hud_static_streak = 0
     loading_streak = 0
+    seen_result = False
     steps_taken = 0
 
     try:
@@ -4744,13 +4887,50 @@ async def produce_play(r: Run) -> str:
                 continue
 
             if screen == "result":
+                state.clear_consult_visit()
                 parsed = report["parsed"]
-                state.final_rank = parsed.get("rank")
-                state.final_score = parsed.get("score")
-                state.status = "done"
-                state.history.append(event)
+                if parsed.get("rank") is not None:
+                    state.final_rank = parsed["rank"]
+                if parsed.get("score") is not None:
+                    state.final_score = parsed["score"]
+                if parsed.get("memory_generated"):
+                    state.memory_generated = True
+                seen_result = True
                 planned = report["planned_tap"]
+                is_intermediate_advance = (
+                    not dry_run
+                    and planned is not None
+                    and _is_result_advance_label(str(planned.get("label") or ""))
+                )
                 if planned is not None:
+                    if is_intermediate_advance:
+                        pt = planned.get("point") or [0.5, 0.5]
+                        label_raw = str(planned.get("label") or "")
+                        label_clean = _clean(label_raw)
+                        coarse_pt = (round(float(pt[0]) * 20), round(float(pt[1]) * 20))
+                        cues = tuple(str(c) for c in (report["screen_info"].get("cues") or ()))
+                        recent_strict_actions.append((screen, cues, label_clean, coarse_pt))
+                        recent_coarse_actions.append((screen, label_clean, coarse_pt))
+                        if len(recent_strict_actions) > 12:
+                            recent_strict_actions.pop(0)
+                        if len(recent_coarse_actions) > 12:
+                            recent_coarse_actions.pop(0)
+                        loop_kind = _detect_action_loop(recent_strict_actions, recent_coarse_actions)
+                        if loop_kind is not None:
+                            state.status = "done" if state.final_rank else "stopped"
+                            state.history.append(event)
+                            state.guard_audit = list(guard.audit_log)
+                            save_run(data_dir, state, event)
+                            await r.step(
+                                f"step {step_idx}: detected repeated result advance loop ({loop_kind}) "
+                                f"(「{label_raw}」); finishing cleanly",
+                                "info" if state.status == "done" else "error",
+                            )
+                            if state.status == "done":
+                                rank_str = state.final_rank or "?"
+                                score_str = f"{state.final_score:,}" if state.final_score is not None else "?"
+                                return f"produce complete: rank {rank_str}, score {score_str} ({steps_taken} steps)"
+                            return f"stopped safely on repeated screen loop after {steps_taken} step(s)"
                     el = _el_for_planned_tap(v, planned)
                     await guarded_tap(
                         r,
@@ -4763,6 +4943,23 @@ async def produce_play(r: Run) -> str:
                         state=state,
                         data_dir=data_dir,
                     )
+                if is_intermediate_advance:
+                    state.history.append(event)
+                    state.guard_audit = list(guard.audit_log)
+                    save_run(data_dir, state, event)
+                    continue
+                state.status = "done"
+                state.history.append(event)
+                state.guard_audit = list(guard.audit_log)
+                save_run(data_dir, state, event)
+                rank_str = state.final_rank or "?"
+                score_str = f"{state.final_score:,}" if state.final_score is not None else "?"
+                mode = "dry_run " if dry_run else ""
+                return f"{mode}produce complete: rank {rank_str}, score {score_str} ({steps_taken} steps)"
+
+            if seen_result and screen in ("lobby", "scenario_select"):
+                state.status = "done"
+                state.history.append(event)
                 state.guard_audit = list(guard.audit_log)
                 save_run(data_dir, state, event)
                 rank_str = state.final_rank or "?"

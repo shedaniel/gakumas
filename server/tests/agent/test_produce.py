@@ -3078,6 +3078,190 @@ def test_retry_confirm_modal_over_failed_exam_ranking_taps_end_produce_never_ret
     assert abs(rep_no_title["planned_tap"]["point"][1] - 0.907) < 0.002
 
 
+def test_post_exam_judgement_tap_to_next_banners_classify_as_popup_reward():
+    """Exact live `判定 | 不合格 | TAPで次へ` banner (plus `判定 | 合格 | TAPで次へ`,
+    dropped-prompt fallback, and `タップで次へ` / `タップして次へ` / `TAP TO NEXT` variants)
+    must classify as `popup_reward` (NEVER `event_choice`), tap the prompt or `(0.50, 0.895)`,
+    and pass `ProduceGuard.check_tap`.
+    """
+    live_fail_banner = {
+        "ts": 800.0,
+        "elements": [
+            {"kind": "button", "state": "secondary", "box": [0.1944, 0.4542, 0.2093, 0.074], "text": "判定"},
+            {"kind": "button", "state": "secondary", "box": [0.4037, 0.4542, 0.4037, 0.074], "text": "不合格"},
+            {"kind": "text", "box": [0.4444, 0.5917, 0.113, 0.026], "text": "Agitato"},
+            {"kind": "text", "box": [0.3407, 0.6146, 0.3167, 0.0375], "text": "葛城リーリヤ"},
+            {"kind": "text", "box": [0.3741, 0.876, 0.2537, 0.0385], "text": "TAPで次へ"},
+        ],
+    }
+    guard = ProduceGuard()
+    rep_fail = produce.scout_scene(live_fail_banner, guard=guard)
+    assert rep_fail["screen"] == "popup_reward"
+    assert rep_fail["planned_tap"] is not None
+    assert rep_fail["planned_tap"]["label"] == "TAPで次へ"
+    assert abs(rep_fail["planned_tap"]["point"][0] - 0.50095) < 0.002
+    assert abs(rep_fail["planned_tap"]["point"][1] - 0.89525) < 0.002
+    assert guard.check_tap(live_fail_banner, rep_fail["planned_tap"]["label"], rep_fail["planned_tap"]["reason"])["decision"] == "allow"
+
+    # Fallback when OCR drops `TAPで次へ`: `判定` + `不合格` still taps `(0.50, 0.895)`.
+    fail_no_prompt = {
+        "ts": 801.0,
+        "elements": [e for e in live_fail_banner["elements"] if e["text"] != "TAPで次へ"],
+    }
+    rep_no_prompt = produce.scout_scene(fail_no_prompt, guard=guard)
+    assert rep_no_prompt["screen"] == "popup_reward"
+    assert rep_no_prompt["planned_tap"]["point"] == list(produce.TAP_TO_NEXT_POINT)
+    assert guard.check_tap(fail_no_prompt, rep_no_prompt["planned_tap"]["label"], rep_no_prompt["planned_tap"]["reason"])["decision"] == "allow"
+
+    # `判定 | 合格 | TAPで次へ` pass banner.
+    pass_banner = {
+        "ts": 802.0,
+        "elements": [
+            {"kind": "button", "state": "secondary", "box": [0.1944, 0.4542, 0.2093, 0.074], "text": "判定"},
+            {"kind": "button", "state": "secondary", "box": [0.4037, 0.4542, 0.4037, 0.074], "text": "合格"},
+            {"kind": "text", "box": [0.3407, 0.6146, 0.3167, 0.0375], "text": "葛城リーリヤ"},
+            {"kind": "text", "box": [0.3741, 0.876, 0.2537, 0.0385], "text": "TAPで次へ"},
+        ],
+    }
+    rep_pass = produce.scout_scene(pass_banner, guard=guard)
+    assert rep_pass["screen"] == "popup_reward"
+    assert rep_pass["planned_tap"]["label"] == "TAPで次へ"
+    assert abs(rep_pass["planned_tap"]["point"][0] - 0.50095) < 0.002
+    assert abs(rep_pass["planned_tap"]["point"][1] - 0.89525) < 0.002
+
+    # Variants: `タップで次へ`, `タップして次へ`, `TAP TO NEXT` (even with top-right `スキップ`).
+    for prompt_text in ("タップで次へ", "タップして次へ", "TAP TO NEXT"):
+        v = _view(
+            _el("button", "スキップ", 0.82, 0.03, 0.14, 0.04, state="secondary"),
+            _el("text", prompt_text, 0.35, 0.87, 0.30, 0.04),
+            ts=803.0,
+        )
+        rep_var = produce.scout_scene(v, guard=guard)
+        assert rep_var["screen"] == "popup_reward"
+        assert rep_var["planned_tap"]["label"] == prompt_text
+        assert abs(rep_var["planned_tap"]["point"][0] - 0.50) < 0.01
+        assert abs(rep_var["planned_tap"]["point"][1] - 0.89) < 0.01
+
+
+def test_post_produce_result_sequence_records_rank_score_memory_and_advances_banners(tmp_path: Path):
+    """Full post-produce sequence (`判定 | 不合格 | TAPで次へ` -> `評価ランク`/`最終評価` ->
+    `メモリー獲得` -> `親愛度` -> `プロデューサーLv` -> `ミッション達成` -> `獲得報酬` -> `完了`)
+    advances cleanly without falling into `event_choice`, records `final_rank`, `final_score`,
+    and `memory_generated` on `ProduceState`, and persists `status == "done"`.
+    """
+    judgement_view = produce._as_view({
+        "ts": 900.0,
+        "elements": [
+            {"kind": "button", "state": "secondary", "box": [0.1944, 0.4542, 0.2093, 0.074], "text": "判定"},
+            {"kind": "button", "state": "secondary", "box": [0.4037, 0.4542, 0.4037, 0.074], "text": "不合格"},
+            {"kind": "text", "box": [0.4444, 0.5917, 0.113, 0.026], "text": "Agitato"},
+            {"kind": "text", "box": [0.3407, 0.6146, 0.3167, 0.0375], "text": "葛城リーリヤ"},
+            {"kind": "text", "box": [0.3741, 0.876, 0.2537, 0.0385], "text": "TAPで次へ"},
+        ],
+    })
+    eval_rank_view = _view(
+        _el("text", "評価ランク D+", 0.25, 0.22, 0.50, 0.06),
+        _el("text", "最終評価 4,120", 0.25, 0.32, 0.50, 0.05),
+        _el("text", "TAPで次へ", 0.37, 0.876, 0.26, 0.038),
+        ts=901.0,
+    )
+    memory_view = _view(
+        _el("text", "メモリー獲得", 0.25, 0.12, 0.50, 0.05),
+        _el("text", "葛城リーリヤ", 0.30, 0.52, 0.40, 0.04),
+        _el("button", "次へ", 0.35, 0.87, 0.30, 0.06, state="primary"),
+        ts=902.0,
+    )
+    affection_view = _view(
+        _el("button", "スキップ", 0.82, 0.03, 0.14, 0.04, state="secondary"),
+        _el("text", "親愛度", 0.35, 0.20, 0.30, 0.05),
+        _el("text", "Lv 9 -> 10", 0.35, 0.30, 0.30, 0.04),
+        _el("text", "TAPで次へ", 0.37, 0.876, 0.26, 0.038),
+        ts=903.0,
+    )
+    plv_view = _view(
+        _el("text", "プロデューサーLv", 0.25, 0.22, 0.50, 0.05),
+        _el("text", "EXP +250", 0.35, 0.35, 0.30, 0.04),
+        _el("button", "次へ", 0.35, 0.87, 0.30, 0.06, state="primary"),
+        ts=904.0,
+    )
+    mission_view = _view(
+        _el("text", "ミッション達成", 0.25, 0.20, 0.50, 0.05),
+        _el("text", "プロデュースを完了しよう", 0.20, 0.35, 0.60, 0.04),
+        _el("button", "閉じる", 0.35, 0.85, 0.30, 0.06, state="secondary"),
+        ts=905.0,
+    )
+    reward_view = _view(
+        _el("text", "獲得報酬", 0.30, 0.20, 0.40, 0.05),
+        _el("text", "レッスンノート x5", 0.35, 0.35, 0.30, 0.04),
+        _el("button", "OK", 0.35, 0.85, 0.30, 0.06, state="primary"),
+        ts=906.0,
+    )
+    final_done_view = _view(
+        _el("text", "プロデュース結果", 0.25, 0.08, 0.50, 0.05),
+        _el("button", "完了", 0.35, 0.87, 0.30, 0.06, state="primary"),
+        ts=907.0,
+    )
+
+    # Verify individual banner classifications never fall into `event_choice`.
+    for banner in (affection_view, plv_view, mission_view, reward_view):
+        assert produce.classify_produce_screen(banner) == "popup_reward"
+
+    # Verify `eval_rank_view` parses `D+` and `4120`, and `memory_view` sets `memory_generated=True`.
+    parsed_eval = produce.parse_result_screen(eval_rank_view)
+    assert parsed_eval["rank"] == "D+"
+    assert parsed_eval["score"] == 4120
+    assert parsed_eval["done_el"] is not None and parsed_eval["done_el"].text == "TAPで次へ"
+    parsed_mem = produce.parse_result_screen(memory_view)
+    assert parsed_mem["memory_generated"] is True
+    assert parsed_mem["done_el"] is not None and parsed_mem["done_el"].text == "次へ"
+
+    run = FakeProduceRun(
+        [judgement_view, eval_rank_view, memory_view, affection_view, plv_view, mission_view, reward_view, final_done_view],
+        args={"dry_run": "0", "max_steps": "15"},
+        data_dir=tmp_path / "full_post_produce",
+    )
+    summary = asyncio.run(produce.produce_play(run))
+    assert "produce complete: rank D+, score 4,120" in summary
+    assert [lbl for lbl, _, _ in run.taps] == [
+        "TAPで次へ",
+        "TAPで次へ",
+        "次へ",
+        "TAPで次へ",
+        "次へ",
+        "閉じる",
+        "OK",
+        "完了",
+    ]
+    saved = json.loads(next((tmp_path / "full_post_produce" / "produce" / "runs").glob("*.json")).read_text())
+    assert saved["status"] == "done"
+    assert saved["final_rank"] == "D+"
+    assert saved["final_score"] == 4120
+    assert saved["memory_generated"] is True
+
+    # If post-produce banners exit directly back to `lobby` / `scenario_select` after `result`,
+    # `produce_play` finishes cleanly with `status == "done"` without starting a new run!
+    lobby_after = _view(
+        _el("button", "プロデュース", 0.5, 0.78),
+        _el("button", "ミッション", 0.8, 0.12),
+        _el("button", "プレゼント", 0.8, 0.20),
+        ts=910.0,
+    )
+    run2 = FakeProduceRun(
+        [eval_rank_view, memory_view, affection_view, lobby_after],
+        args={"dry_run": "0", "max_steps": "10"},
+        data_dir=tmp_path / "post_produce_to_lobby",
+    )
+    summary2 = asyncio.run(produce.produce_play(run2))
+    assert "produce complete: rank D+, score 4,120" in summary2
+    assert [lbl for lbl, _, _ in run2.taps] == ["TAPで次へ", "次へ", "TAPで次へ"]
+    saved2 = json.loads(next((tmp_path / "post_produce_to_lobby" / "produce" / "runs").glob("*.json")).read_text())
+    assert saved2["status"] == "done"
+    assert saved2["final_rank"] == "D+"
+    assert saved2["final_score"] == 4120
+    assert saved2["memory_generated"] is True
+
+
+
 
 
 
