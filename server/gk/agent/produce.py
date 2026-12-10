@@ -840,6 +840,16 @@ _POST_PRODUCE_BANNER_MARKERS: tuple[str, ...] = (
     "獲得報酬",
 )
 
+_SUPPLY_GIFT_BANNER_MARKERS: tuple[str, ...] = (
+    "Pドリンク獲得",
+    "スキルカード獲得",
+    "Pアイテム獲得",
+    "Pポイント獲得",
+    "支給品",
+    "受け取る",
+    "タップ",
+)
+
 _MEMORY_REVEAL_ABILITY_CUES: tuple[str, ...] = (
     "パラメータボーナス",
     "初期ボーカル",
@@ -889,6 +899,31 @@ def _find_tap_to_next_el(v: View) -> El | None:
         ct = _clean(e.text).upper()
         if any(sub in ct for sub in _TAP_TO_NEXT_SUBSTRINGS):
             return e
+    return None
+
+
+def _find_supply_gift_target(v: View) -> El | None:
+    """Return an explicit reward/gift banner element in the main body (`0.25 <= cy <= 0.80`).
+
+    Never matches top-left header pills (`cy < 0.15`) or negative labels like `受け取らない`.
+    """
+    candidates = [
+        e for e in v.elements
+        if e.kind in ("button", "text", "icon", "tile")
+        and e.state != "dim"
+        and 0.25 <= e.centre[1] <= 0.80
+        and "受け取らない" not in _clean(e.text)
+    ]
+    for marker in _SUPPLY_GIFT_BANNER_MARKERS:
+        cm = _clean(marker)
+        for e in candidates:
+            if _clean(e.text) == cm:
+                return e
+    for marker in _SUPPLY_GIFT_BANNER_MARKERS:
+        cm = _clean(marker)
+        for e in candidates:
+            if cm in _clean(e.text):
+                return e
     return None
 
 
@@ -4740,6 +4775,14 @@ def scout_scene(
             rec_popup["acquired_card"] = card_popup_name
         result["recommendation"] = rec_popup
         if is_supply_gift:
+            gift_el = _find_supply_gift_target(v)
+            if gift_el is not None and gift_el.centre[1] >= 0.15:
+                result["planned_tap"] = {
+                    "label": gift_el.text.strip() or cue,
+                    "point": list(gift_el.centre),
+                    "reason": f"open {cue} gift/reward",
+                }
+                return result
             result["planned_tap"] = {
                 "label": cue,
                 "point": list(HUD_SAFE_TAP_POINT),
@@ -5712,7 +5755,7 @@ def _el_for_planned_tap(v: View, planned: Mapping[str, Any]) -> El:
         if e.text == label and abs(e.centre[0] - px) < 0.02 and abs(e.centre[1] - py) < 0.02:
             return e
     for e in v.elements:
-        if _clean(e.text) == _clean(label):
+        if _clean(e.text) == _clean(label) and abs(e.centre[0] - px) < 0.10 and abs(e.centre[1] - py) < 0.10:
             return e
     return El("button", (max(0.0, px - 0.05), max(0.0, py - 0.025), 0.1, 0.05), label)
 

@@ -4710,6 +4710,52 @@ def test_week2_change_pick_protects_unique_ssr_and_skips_dimmed_trouble():
     assert rep2["planned_tap"]["point"][1] < 0.85
 
 
+def test_week5_katsudo_shikyu_gift_box_taps_center_banner_not_header():
+    """Regression for live Week 5 `活動支給` gift screen with `Pドリンク獲得` banner."""
+    guard = ProduceGuard()
+    live_view = _view(
+        _el("button", "300 審查基準", 0.735, 0.019, 0.224, 0.108, state="secondary"),
+        _el("text", "活動支給", 0.094, 0.028, 0.12, 0.021),
+        _el("text", "35/36", 0.452, 0.04, 0.161, 0.031),
+        _el("text", "590", 0.509, 0.071, 0.102, 0.034),
+        _el("text", "Pドリンク獲得", 0.306, 0.553, 0.382, 0.042),
+        _el("tile", "ミックススムージー", 0.181, 0.929, 0.067, 0.044),
+        ts=6400.0,
+    )
+    rep = produce.scout_scene(live_view, guard=guard)
+    assert rep["screen"] == "popup_reward"
+    assert rep["planned_tap"] is not None
+    pt = rep["planned_tap"]["point"]
+    assert pt[1] >= 0.15
+    assert pt == pytest.approx([0.497, 0.574], abs=1e-4)
+    assert rep["planned_tap"]["label"] == "Pドリンク獲得"
+
+    el = produce._el_for_planned_tap(live_view, rep["planned_tap"])
+    assert el.centre[1] >= 0.15
+    assert el.centre == pytest.approx((0.497, 0.574), abs=1e-4)
+
+    audit = guard.check_tap(live_view, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])
+    assert audit["decision"] == "allow"
+
+    # Without a body banner, fallback still targets the main body and `_el_for_planned_tap`
+    # must NOT snap back to the top-left `活動支給` header (`cy < 0.15`).
+    no_banner_view = _view(
+        _el("button", "300 審查基準", 0.735, 0.019, 0.224, 0.108, state="secondary"),
+        _el("text", "活動支給", 0.094, 0.028, 0.12, 0.021),
+        _el("text", "35/36", 0.452, 0.04, 0.161, 0.031),
+        _el("text", "590", 0.509, 0.071, 0.102, 0.034),
+        ts=6401.0,
+    )
+    rep_fb = produce.scout_scene(no_banner_view, guard=guard)
+    assert rep_fb["screen"] == "popup_reward"
+    assert rep_fb["planned_tap"] is not None
+    assert rep_fb["planned_tap"]["point"][1] >= 0.15
+    el_fb = produce._el_for_planned_tap(no_banner_view, rep_fb["planned_tap"])
+    assert el_fb.centre[1] >= 0.15
+    assert guard.check_tap(no_banner_view, rep_fb["planned_tap"]["label"], rep_fb["planned_tap"]["reason"])["decision"] == "allow"
+
+
+
 
 
 
