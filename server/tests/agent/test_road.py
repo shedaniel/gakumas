@@ -1033,3 +1033,236 @@ def test_master_check_keeps_ocr_when_fit_low_or_stage_unknown(tmp_path):
     assert out_unk["reference"]["stage"] == 24
     assert out_unk["events"] == full_ocr
     assert "events_ocr" not in out_unk
+
+
+def test_parse_statuses_collects_stackable_pct_and_deduplicates_pages():
+    """Stackable % statuses keep all distinct (pct, turns) rows across pages without losing earlier stacks."""
+    from gk.exam.effects import load_cards
+
+    page1 = [
+        el("好印象強化", 104, 100, 140, 26), el("25%", 105, 130, 50, 24),
+        el("好印象強化", 104, 220, 140, 26), el("200%", 105, 250, 60, 24), el("4ターン", 170, 250, 70, 24),
+        el("パラメータ上昇量増加", 104, 340, 210, 26), el("50%", 105, 370, 50, 24),
+    ]
+    page2 = [
+        el("好印象強化", 104, 100, 140, 26), el("200%", 105, 130, 60, 24), el("4ターン", 170, 130, 70, 24),
+        el("パラメータ上昇量増加", 104, 220, 210, 26), el("80%", 105, 250, 50, 24), el("3ターン", 160, 250, 70, 24),
+    ]
+    st = road.parse_statuses([page1, page2])
+    assert st["好印象強化"]["pct"] == 25 and st["好印象強化"]["n"] == 25 and st["好印象強化"]["line"] == "25%"
+    assert st["好印象強化"]["stacks"] == [(25, None), (200, 4)]
+    assert st["パラメータ上昇量増加"]["stacks"] == [(50, None), (80, 3)]
+
+    m = road.Mirror(["私がスター"], [10.0] * 10, 30, load_cards())
+    m.sync_status(st, 30, 0)
+    assert m.s.pct["boost_impression"] == ((25, None), (200, 4))
+    assert m.s.pct["score_boost"] == ((50, None), (80, 3))
+    assert sim._pct(m.s, "boost_impression") == 225
+
+
+def test_parse_statuses_overwrites_clipped_empty_row_on_later_page():
+    """An empty/clipped status row on an earlier scroll page is replaced when a later page parses its number."""
+    page1 = [
+        el("好印象", 104, 620, 90, 26),  # value clipped below page 1
+        el("好印象強化", 104, 660, 140, 26),  # value clipped below page 1
+    ]
+    page2 = [
+        el("好印象", 104, 100, 90, 26), el("42ターン", 105, 130, 80, 24),
+        el("好印象強化", 104, 220, 140, 26), el("25%", 105, 250, 50, 24),
+        el("好印象強化", 104, 340, 140, 26), el("200%", 105, 370, 60, 24), el("4ターン", 170, 370, 70, 24),
+    ]
+    page3 = [
+        el("好印象", 104, 620, 90, 26),  # clipped again: must not clobber parsed 42
+    ]
+    st = road.parse_statuses([page1, page2, page3])
+    assert st["好印象"]["n"] == 42 and st["好印象"]["turns"] == 42
+    assert st["好印象強化"]["stacks"] == [(25, None), (200, 4)]
+
+
+def test_sync_status_ignores_blank_entries_but_syncs_explicit_zero():
+    """A blank {'line': ''} entry must not wipe resources, tbuff or pct; an explicit 0 still syncs."""
+    from gk.exam.effects import load_cards
+
+    m = road.Mirror(["私がスター"], [10.0] * 10, 30, load_cards())
+    m.s.impression, m.s.motivation, m.s.focus, m.s.good, m.s.perfect = 42, 15, 10, 5, 3
+    m.s.cost_cut = 2
+    m.s.tbuff = {"half_cost": 3, "bad": 2, "slump": 2, "no_mental": 2}
+    m.s.pct = {"boost_impression": ((25, None), (200, 4)), "score_boost": ((80, 2),)}
+
+    blank = {
+        "好印象": {"line": ""}, "やる気": {"line": ""}, "集中": {"line": ""},
+        "好調": {"line": ""}, "絶好調": {"line": ""}, "消費体力削減": {"line": ""},
+        "消費体力減少": {"line": ""}, "不調": {"line": ""}, "スランプ": {"line": ""},
+        "メンタルスキルカード使用不可": {"line": ""},
+        "好印象強化": {"line": ""}, "パラメータ上昇量増加": {"line": ""},
+    }
+    m.sync_status(blank, 30, 0)
+    assert (m.s.impression, m.s.motivation, m.s.focus, m.s.good, m.s.perfect) == (42, 15, 10, 5, 3)
+    assert m.s.cost_cut == 2
+    assert m.s.tbuff == {"half_cost": 3, "bad": 2, "slump": 2, "no_mental": 2}
+    assert m.s.pct == {"boost_impression": ((25, None), (200, 4)), "score_boost": ((80, 2),)}
+
+    # Explicit 0 still syncs
+    m.sync_status({"好印象": {"line": "0ターン", "turns": 0, "n": 0}, "好印象強化": {"line": ""}}, 30, 0)
+    assert m.s.impression == 0
+    assert m.s.pct["boost_impression"] == ((25, None), (200, 4))
+
+
+def test_rivals_advanced():
+    assert road.rivals_advanced([1000, 800, 600], [1500, 1200, 900])
+    assert road.rivals_advanced([1000, 800], [1500, 800])
+    assert road.rivals_advanced([1000, None], [1500, 800])
+    assert not road.rivals_advanced([1000, 800], [1000, 800])
+    assert not road.rivals_advanced([1000, 800], [900, 1200])
+    assert not road.rivals_advanced([], [1000])
+    assert not road.rivals_advanced(None, [1000])
+
+
+def _run_scripted_battle(tmp_path, monkeypatch, *, huds, later, script, trace_name, extra_args=None):
+    import asyncio
+    import json
+    from types import SimpleNamespace
+
+    from gk.agent.scene import El, View
+
+    (tmp_path / "zukan").mkdir(exist_ok=True)
+    (tmp_path / "zukan" / "zukan.json").write_text(json.dumps({"kinds": {"item": []}}))
+    (tmp_path / "road" / "stages").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "road" / "traces").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "logs").mkdir(exist_ok=True)
+
+    deck = ["表情の基本", "目線の基本", "ラブリーウインク", "表現の基本", "アピールの基本", "ポーズの基本"]
+    hand_names = deck[:4]
+
+    async def fake_read_piles(r, cat, items):
+        return {"手札": list(hand_names), "山札": deck[4:], "捨札": [], "除外": [], "counts": {}, "items": {}}
+
+    async def fake_read_customs(r, piles, deck_, zukan):
+        return {}
+
+    async def fake_read_schedule(r, n):
+        return {"current": 1, "pct": {"vo": 1000, "da": 1000, "vi": 1000}, "later": dict(later), "events": {},
+                "pass_rank": 3}
+
+    async def fake_read_statuses(r):
+        return {}
+
+    async def fake_master_check(r, config):
+        return config
+
+    async def fake_select_card(r, x, meant, cat):
+        return ("ok", meant)
+
+    async def fake_landed(r, names, sig):
+        return True
+
+    async def fake_skip_changes(r, limit, shown):
+        return True
+
+    async def fake_settled_result(r):
+        return View([El("text", (0.2, 0.2, 0.6, 0.08), "1位 1000Pt"),
+                     El("text", (0.2, 0.7, 0.6, 0.08), "CLEAR")], 1)
+
+    it = iter(huds)
+
+    async def fake_wait_ready(r, names, timeout=60, allow_empty=False):
+        return next(it, None)
+
+    monkeypatch.setattr(road, "read_piles", fake_read_piles)
+    monkeypatch.setattr(road, "read_customs", fake_read_customs)
+    monkeypatch.setattr(road, "read_schedule", fake_read_schedule)
+    monkeypatch.setattr(road, "read_statuses", fake_read_statuses)
+    monkeypatch.setattr(road, "master_check", fake_master_check)
+    monkeypatch.setattr(road, "select_card", fake_select_card)
+    monkeypatch.setattr(road, "landed", fake_landed)
+    monkeypatch.setattr(road, "skip_changes", fake_skip_changes)
+    monkeypatch.setattr(road, "settled_result", fake_settled_result)
+    monkeypatch.setattr(road, "wait_ready", fake_wait_ready)
+
+    steps: list[str] = []
+
+    async def step(text, kind="info"):
+        steps.append(text)
+
+    async def poke(x, y):
+        pass
+
+    async def send(msg):
+        pass
+
+    async def scene(pred, desc, timeout=12.0):
+        return View([], 1)
+
+    args = {"idol": "葛城リーリヤ", "rank": "1", "fast": "1", "script": script, **(extra_args or {})}
+    r = SimpleNamespace(
+        args=args,
+        road_stage=24,
+        road_trace=trace_name,
+        service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path), send=send, reader=None),
+        step=step,
+        poke=poke,
+        _scene=scene,
+    )
+    res = asyncio.run(road.play_battle(r, budget=0.1))
+    rows = [json.loads(line) for line in (tmp_path / "road" / "traces" / trace_name).read_text().splitlines()]
+    return res, steps, rows
+
+
+def test_play_battle_added_turn_same_hand_after_skip(tmp_path, monkeypatch):
+    """When turns_left stays 1 after SKIP and the added turn draws the exact same 4 cards, turn still advances."""
+    hand = [("表情の基本", 80.0), ("目線の基本", 200.0), ("ラブリーウインク", 340.0), ("表現の基本", 460.0)]
+    h1 = {"turns_left": 1, "mult": 1000, "type": "da", "hp": 30, "genki": 0, "score": 0, "hand": hand,
+          "rivals": [10000, 8000], "hand_count": 4, "hand_partial": False, "frame": None}
+    h2 = {**h1, "hp": 32, "rivals": [12000, 9500]}  # same hand, turns_left still 1 (added turn)
+    res, steps, rows = _run_scripted_battle(
+        tmp_path, monkeypatch,
+        huds=[h1, h1, h1, h2, h2, None],  # 2 setup reads + T1 + T2 (added) + T2 second read + end
+        later={},
+        script="SKIP;SKIP",
+        trace_name="added-same-hand.jsonl",
+    )
+    assert res.startswith("CLEAR")
+    assert any("a turn was added (now 2)" in s for s in steps)
+    play_turns = [row["turn"] for row in rows if row.get("kind") != "final"]
+    assert play_turns == [1, 2]
+
+
+def test_play_battle_swallowed_play_on_last_turn_not_added_turn(tmp_path, monkeypatch):
+    """A played_nothing swallow when turns_left == 1 and turn_over is True must NOT trigger an added turn."""
+    hand = [("表情の基本", 80.0), ("目線の基本", 200.0), ("ラブリーウインク", 340.0), ("表現の基本", 460.0)]
+    h1 = {"turns_left": 1, "mult": 1000, "type": "da", "hp": 30, "genki": 0, "score": 0, "hand": hand,
+          "rivals": [10000, 8000], "hand_count": 4, "hand_partial": False, "frame": None}
+    res, steps, rows = _run_scripted_battle(
+        tmp_path, monkeypatch,
+        huds=[h1, h1, h1, h1, None],  # 2 setup reads + T1 play + same HUD (swallowed) -> SKIP + end
+        later={},
+        script="表情の基本",
+        trace_name="swallow-last-turn.jsonl",
+    )
+    assert res.startswith("CLEAR")
+    assert not any("a turn was added" in s for s in steps)
+    assert any("the tap played nothing" in s for s in steps)
+    play_turns = [row["turn"] for row in rows if row.get("kind") != "final"]
+    assert play_turns == [1, 1]
+
+
+def test_play_battle_stale_dial_same_type_rivals_advance(tmp_path, monkeypatch):
+    """Stale dial (> 1) across consecutive same-type turns (da -> da) advances when rival scores strictly increase."""
+    hand1 = [("表情の基本", 80.0), ("目線の基本", 200.0), ("ラブリーウインク", 340.0), ("表現の基本", 460.0)]
+    hand2 = [("アピールの基本", 80.0), ("ポーズの基本", 200.0), ("表情の基本", 340.0), ("目線の基本", 460.0)]
+    t1 = {"turns_left": 2, "mult": 1000, "type": "da", "hp": 30, "genki": 0, "score": 0, "hand": hand1,
+          "rivals": [10000, 8000], "hand_count": 4, "hand_partial": False, "frame": None}
+    # Dial stays stuck at 2 on both first read and re-read, type is still "da", but rivals strictly increased
+    t2_stale = {"turns_left": 2, "mult": 1000, "type": "da", "hp": 32, "genki": 0, "score": 0, "hand": hand2,
+                "rivals": [15000, 12000], "hand_count": 4, "hand_partial": False, "frame": None}
+    res, steps, rows = _run_scripted_battle(
+        tmp_path, monkeypatch,
+        huds=[t1, t1, t1, t2_stale, t2_stale, t2_stale, None],  # 2 setup + T1 + T2 + re-read + second read + end
+        later={1: "da"},
+        script="SKIP;SKIP",
+        trace_name="stale-dial-same-type.jsonl",
+    )
+    assert res.startswith("CLEAR")
+    assert any("rival scores advanced: a turn change" in s for s in steps)
+    play_turns = [row["turn"] for row in rows if row.get("kind") != "final"]
+    assert play_turns == [1, 2]

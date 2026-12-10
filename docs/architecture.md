@@ -1522,17 +1522,26 @@ and plays to the end:
    (`stage.plausible`: OCR turns 670% into 1670%; the game never changes it mid-battle); either change is
    put into the mirror (`stage.restage`) and saved to the stage file.
    Our score's crop runs 3 px past our column's right frame line: a 6-digit score overflows it, and the old
-   crop dropped the last digit (188,119 read as 18,811). A status the list read misses keeps the mirror's own
-   value (集中 98 missing once read as 0 and sank the prediction); スランプ is synced. A lone selected card hides
+   crop dropped the last digit (188,119 read as 18,811). A status the list read misses — or clips at a scroll boundary
+   to an empty line with no parsed number (`{'line': ''}`) — keeps the mirror's own value (集中 98 missing once read as
+   0, and a clipped 好印象 once wiped 好印象 to 0 and sank projections from 258k to 88k); `parse_statuses` overwrites an
+   unparsed entry if a later scroll page reads a number for it, and `Mirror.sync_status` only overwrites resources,
+   `tbuff` and `pct` when a numeric field is actually parsed (an explicit `0` still syncs). Stackable percentage
+   statuses (`好印象強化`, `パラメータ上昇量増加`, `パラメータ上昇量減少`) collect all distinct `(pct, turns)` rows across
+   scroll pages into `"stacks"` (deduplicating overlapping pages while keeping top-level fields) so multiple stacks
+   (e.g. a permanent 25% P-item plus 200% 4ターン from びしっとキメ顔+) all sync into `s.pct`. スランプ is synced. A lone selected card hides
    its label under SELECT: `wait_ready` taps the stage (270, 250) to deselect it. A status-list title with no known name (kana/kanji, no digits) is kept as `?<title>` with its value line and logged as 「unknown status …」, so a new status's name can be learnt from the run log (e.g. stage 20's looped-arrow 「N回」 status from 「次に使用するアクティブスキルカードの効果をもう1回発動」); the mirror ignores it until it is mapped.
    **ターン追加**: a turn can be added mid-battle (stage 20's P item: an active card right after a mental one,
    9 times; 私がスター; a stage event). The game plays it after the last scheduled turn and the dial stays at 1
-   (Added turns, under Exam engine). A new hand with the dial unchanged, after the mirror's turn was over, counts as
-   an added turn only when the dial is at 1 (`held_dial_is_added_turn`): the total grows by one, the mirror's turns
+   (Added turns, under Exam engine). After the mirror's turn was over (`m.s.turn_over`), a held dial at 1 counts as
+   an added turn (`held_dial_is_added_turn`) whenever the play actually advanced the turn (hand changed, `SKIP`,
+   score increased, or rival scores strictly increased via `rivals_advanced`, excluding `played_nothing` swallows — so
+   an added turn that draws the same hand after `SKIP` still advances): the total grows by one, the mirror's turns
    (and multipliers, the last turn's) are extended if its own ExtraTurn did not already, and its turn end runs.
    With the dial above 1 the HUD is read once more (`wait_ready`): a lower dial is an ordinary turn change (the
    first read missed the drop), and so is a held dial under the next turn's scheduled type when it differs from
-   this turn's (`held_dial_shows_next_turn`: the 5 → 4 drop can go unread for a whole turn); otherwise it is the
+   this turn's (`held_dial_shows_next_turn`: the 5 → 4 drop can go unread for a whole turn) or when rival scores
+   strictly increased (`rivals_advanced`, covering consecutive same-type turns such as `da → da`); otherwise it is the
    same turn (a missed tap, a redraw such as 仕切り直し+, an extra play). Before 2026-12-10 any held dial counted as an added turn, so the mirror's turn (total − dial + 1)
    ran one ahead of the game's from there and fired stage events and took turn types a turn early.
 6. **End**: `settled_result` waits (up to 30 s) for the result ranking (`results_ranking`: ログ and ≥3 「…Pt」

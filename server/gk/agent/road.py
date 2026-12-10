@@ -443,11 +443,15 @@ STATUS_NAMES = {
 }
 CARD_BANS = {"メンタルスキルカード使用不可": "no_mental", "アクティブスキルカード使用不可": "no_active"}
 STATUS_ALIASES = {"絕好調": "絶好調"}  # OCR's traditional 絕
+STACKABLE_PCT = ("好印象強化", "パラメータ上昇量増加", "パラメータ上昇量減少")
 
 
 def parse_statuses(pages: list[list[dict]]) -> dict[str, dict]:
-    """{status: {"n": first number, "pct": %, "turns": N ターン, "times": N 回}} from the status popup. A
-    title is a known status name at the title column (x ≈ 100–115); its values are on the next line."""
+    """{status: {"n": first number, "pct": %, "turns": N ターン, "times": N 回, "stacks": [(pct, turns), ...]}}
+    from the status popup. A title is a known status name at the title column (x ≈ 100–115); its values are on
+    the next line. Stackable percentage statuses collect all distinct (pct, turns) rows into `"stacks"` while
+    preserving top-level fields for backward compatibility; an unparsed entry (`"n" not in found[key]`, e.g. a
+    row clipped at a scroll boundary) is overwritten if a later page reads a number for it."""
     found: dict[str, dict] = {}
     for els in pages:
         for e in els:
@@ -460,7 +464,10 @@ def parse_statuses(pages: list[list[dict]]) -> dict[str, dict]:
             key = next((k for k in sorted(STATUS_NAMES, key=len, reverse=True) if t.startswith(k)), None)
             if not key and len(t) >= 3 and not re.search(r"\d", t) and re.fullmatch(r"[ぁ-んァ-ヶー一-龯・（）()]+", t):
                 key = "?" + t  # a title we have no name for: kept (and warned about) so its name can be learnt
-            if not key or key in found:
+            if not key:
+                continue
+            stackable = key in STACKABLE_PCT
+            if key in found and not stackable and "n" in found[key]:
                 continue
             line = " ".join(norm(o["text"]) for o in sorted(els, key=lambda o: o["box"][0])
                             if 90 <= o["box"][0] <= 330 and 0 < o["box"][1] - y < 1.6 * h + 8)
@@ -473,7 +480,18 @@ def parse_statuses(pages: list[list[dict]]) -> dict[str, dict]:
                 d["times"] = int(m.group(1))
             if m := re.search(r"\d+", line):
                 d["n"] = int(m.group())
-            found[key] = d
+            if stackable:
+                pair = (d["pct"], d.get("turns")) if "pct" in d else None
+                if key not in found or ("n" not in found[key] and "n" in d):
+                    if pair is not None:
+                        d["stacks"] = [pair]
+                    found[key] = d
+                elif pair is not None:
+                    stacks = found[key].setdefault("stacks", [])
+                    if pair not in stacks:
+                        stacks.append(pair)
+            elif key not in found or ("n" not in found[key] and "n" in d):
+                found[key] = d
     return found
 
 
@@ -491,9 +509,18 @@ def held_dial_shows_next_turn(s: sim.State, hud_type: str | None) -> bool:
     """Whether a new hand under a dial above 1 that did not drop on a re-read is still the next turn: the HUD
     shows the schedule's type for the mirror's next turn, which differs from this one's. The dial can read
     stale for a whole turn (2026-12-10: in 14 old traces the 5 → 4 drop was never read, the turn after reading
-    5 up to 14 s on); a turn change whose type does not change is still missed until the next drop."""
+    5 up to 14 s on); a turn change whose type does not change is caught by `rivals_advanced`."""
     have, nxt = sim.turn_type(s), sim.turn_type(s, s.turn + 1)
     return hud_type in TYPES.values() and nxt == hud_type and have not in ("", "?", hud_type)
+
+
+def rivals_advanced(prev: list[int | None] | None, cur: list[int | None] | None) -> bool:
+    """Whether rival scores strictly increased since the previous read (evidence of a turn advance even when
+    the dial stayed stale across consecutive same-type turns or held at 1 on an added turn)."""
+    if not prev or not cur:
+        return False
+    pairs = [(a, b) for a, b in zip(prev, cur) if a is not None and b is not None]
+    return bool(pairs) and all(b >= a for a, b in pairs) and any(b > a for a, b in pairs)
 
 
 def plausible_hp(hp: int | None, s: sim.State) -> bool:
@@ -1033,41 +1060,74 @@ class Mirror:
             s.genki = genki
         if st is None:
             return
-        val = lambda k, f="n": st.get(k, {}).get(f, st.get(k, {}).get("n", 0)) if k in st else 0
-        # a status missing from the list is more often a row the read lost (stage 18: 集中 98 → absent → 0 sank the
-        # prediction to a third) than one that ran out: the mirror spends and ticks these itself, so keep its own
-        s.impression = val("好印象") if "好印象" in st else s.impression
-        s.motivation = val("やる気") if "やる気" in st else s.motivation
-        s.focus = val("集中") if "集中" in st else s.focus
-        s.good = val("好調", "turns") if "好調" in st else s.good
-        s.perfect = val("絶好調", "turns") if "絶好調" in st else s.perfect
-        if "スランプ" in st:
-            s.tbuff["slump"] = st["スランプ"].get("turns", 0) or 1
+
+        def _num(k: str, f: str = "n") -> int | None:
+            d = st.get(k)
+            if not d:
+                return None
+            if f in d:
+                return d[f]
+            return d.get("n")
+
+        def _pct_stacks(k: str) -> tuple[tuple[int, int | None], ...] | None:
+            d = st.get(k)
+            if not d:
+                return None
+            if stacks := d.get("stacks"):
+                parsed = tuple((p, t) for p, t in stacks if p is not None)
+                if parsed:
+                    return parsed
+            if "pct" in d and d["pct"] is not None:
+                return ((d["pct"], d.get("turns")),)
+            return None
+
+        # a status missing from the list (or clipped to an empty line with no parsed number) is more often a row
+        # the read lost (stage 18: 集中 98 → absent → 0; stage 24: 好印象 {'line': ''} → 0) than one that ran out:
+        # the mirror spends and ticks these itself, so only overwrite when a number was actually parsed
+        if (v := _num("好印象")) is not None:
+            s.impression = v
+        if (v := _num("やる気")) is not None:
+            s.motivation = v
+        if (v := _num("集中")) is not None:
+            s.focus = v
+        if (v := _num("好調", "turns")) is not None:
+            s.good = v
+        if (v := _num("絶好調", "turns")) is not None:
+            s.perfect = v
+        if (v := _num("スランプ", "turns")) is not None:
+            s.tbuff["slump"] = v or 1
         for k, b in (("消費体力減少", "half_cost"), ("消費体力増加", "double_cost")):
             if k in st:
-                s.tbuff[b] = val(k, "turns")
+                if (v := _num(k, "turns")) is not None:
+                    s.tbuff[b] = v
             else:
                 s.tbuff.pop(b, None)
-        s.cost_cut = val("消費体力削減")
+        if "消費体力削減" in st:
+            if (v := _num("消費体力削減")) is not None:
+                s.cost_cut = v
+        else:
+            s.cost_cut = 0
         for k, key in (("パラメータ上昇量減少", "score_down"), ("パラメータ上昇量増加", "score_boost")):
             if k in st:
-                s.pct[key] = ((st[k].get("pct", 0), st[k].get("turns")),)
+                if stacks := _pct_stacks(k):
+                    s.pct[key] = stacks
             else:
                 s.pct.pop(key, None)
         for k, attr in (("不調", "bad"), ("不安", "anxiety")):
             if k in st:
-                s.tbuff[attr] = st[k].get("turns", 0)
+                if (v := _num(k, "turns")) is not None:
+                    s.tbuff[attr] = v
             else:
                 s.tbuff.pop(attr, None)
-        if "好印象強化" in st:
-            s.pct["boost_impression"] = ((st["好印象強化"].get("pct", 0), st["好印象強化"].get("turns")),)
+        if stacks := _pct_stacks("好印象強化"):
+            s.pct["boost_impression"] = stacks
         for k, b in CARD_BANS.items():
-            if k in st:
-                s.tbuff[b] = st[k].get("turns", 0) or 1
-        if "スキルカード使用不可" in st:  # the kind is not in the title: keep the mirror's ban, synced in length
+            if (v := _num(k, "turns")) is not None:
+                s.tbuff[b] = v or 1
+        if (v := _num("スキルカード使用不可", "turns")) is not None:  # the kind is not in the title: keep the mirror's ban, synced in length
             for b in ("no_mental", "no_active", "no_card"):
                 if s.tbuff.get(b):
-                    s.tbuff[b] = st["スキルカード使用不可"].get("turns", 0) or s.tbuff[b]
+                    s.tbuff[b] = v or s.tbuff[b]
 
     def end_turn(self) -> None:
         """The game moved to the next turn: run the engine's turn end, then drop its random draws (the
@@ -2194,6 +2254,7 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
     sure = False  # the last play's card was read lifted before its playing tap: which_landed is not asked
     refused: dict[str, str] = {}
     refused_at = None
+    prev_rivals: list[int | None] | None = None
     while True:
         hud = await wait_ready(r, names, timeout=60, allow_empty=played)
         if hud is None:
@@ -2206,20 +2267,30 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         if not hud["turns_left"] or hud["turns_left"] > turn_seen:  # a missed (or misread) dial: keep the last
             hud["turns_left"] = turn_seen
         added = 0
-        if (hud["turns_left"] == turn_seen and not fresh and m.s.turn_over
-                and sorted(n for n, _ in hud["hand"]) != sorted(m.s.cards[i].name for i in m.s.hand)):
-            if turn_seen > 1:
-                again = await wait_ready(r, names, timeout=10, allow_empty=played)
-                if again and again["turns_left"] and again["turns_left"] < turn_seen:
-                    hud = again
-                elif held_dial_shows_next_turn(m.s, (again or hud)["type"]):
-                    hud = {**(again or hud), "turns_left": turn_seen - 1}
-                    await r.step(f"T{m.s.turn + 1}: the dial still reads {turn_seen}, the HUD shows the next "
-                                 f"turn's type ({hud['type']}): a turn change")
-            if held_dial_is_added_turn(turn_seen, hud["turns_left"]):
-                added = 1
-                total += 1
-                await r.step(f"a turn was added (now {total})")
+        if hud["turns_left"] == turn_seen and not fresh and m.s.turn_over:
+            hand_changed = sorted(n for n, _ in hud["hand"]) != sorted(m.s.cards[i].name for i in m.s.hand)
+            rivals_up = rivals_advanced(prev_rivals, hud.get("rivals"))
+            score_up = hud.get("score") is not None and hud["score"] > m.s.score
+            skipped = bool(tapped and tapped[0] == "SKIP")
+            not_swallowed = not (check and played_nothing(tapped, hud, check[0]))
+            if not_swallowed and (hand_changed or skipped or score_up or rivals_up):
+                if turn_seen > 1:
+                    again = await wait_ready(r, names, timeout=10, allow_empty=played)
+                    cur_hud = again or hud
+                    if again and again["turns_left"] and again["turns_left"] < turn_seen:
+                        hud = again
+                    elif held_dial_shows_next_turn(m.s, cur_hud["type"]):
+                        hud = {**cur_hud, "turns_left": turn_seen - 1}
+                        await r.step(f"T{m.s.turn + 1}: the dial still reads {turn_seen}, the HUD shows the next "
+                                     f"turn's type ({hud['type']}): a turn change")
+                    elif rivals_advanced(prev_rivals, cur_hud.get("rivals")) or rivals_up:
+                        hud = {**cur_hud, "turns_left": turn_seen - 1}
+                        await r.step(f"T{m.s.turn + 1}: the dial still reads {turn_seen}, rival scores advanced: "
+                                     f"a turn change")
+                if held_dial_is_added_turn(turn_seen, hud["turns_left"]):
+                    added = 1
+                    total += 1
+                    await r.step(f"a turn was added (now {total})")
         if hud["turns_left"] < turn_seen or added:
             st = None if fast else await read_statuses(r)
             fresh_status = st is not None
@@ -2534,6 +2605,8 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
                   **({"choices": [[k, choice_label(got)] for k, _, got in r.road_taken]} if r.road_taken else {})})
         log.info("timing T%d %s: %s", m.s.turn, "SKIP" if a == sim.REST else m.s.cards[a].name, clock(r).line())
         tapped = ("SKIP" if a == sim.REST else check[0].cards[a].name, [n for n, _ in hand])
+        if any(v is not None for v in (hud.get("rivals") or ())):
+            prev_rivals = hud["rivals"]
         misplay = prev_landed = None
         fresh_status = False
         played = a != sim.REST
