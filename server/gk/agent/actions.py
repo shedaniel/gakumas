@@ -22,7 +22,7 @@ import numpy as np
 import websockets
 
 from gk.agent import contest, memories, produce, produce_guard, road, zukan
-from gk.agent.frames import Grabber
+from gk.agent.frames import Grabber, Region, region_from_status
 from gk.agent.reader import Reader
 from gk.agent.scene import El, Home, View, like, norm
 from gk.agent.timing import clock
@@ -83,7 +83,10 @@ class Run:
         self.abort: str | None = None
         self.tapped_at = self.started - SETTLE_AFTER_TAP  # the first scene must be read after the start
         if service._grabber:
-            service._grabber.region = None
+            if service.region is not None:
+                service._grabber.set_region(service.region)
+            else:
+                service._grabber.region = None
 
     def report(self) -> dict:
         d = {"id": self.id, "proc": self.proc.id, "label": self.proc.label, "state": self.state,
@@ -146,6 +149,8 @@ class Run:
     async def poke(self, x: float, y: float, kind: str = "tap", **extra) -> None:
         """Send one input at frame pixel x, y straight away: no step logged, no ring delay."""
         r = self.service.grabber.region
+        if r is None:
+            raise Failed("no game window")
         self.point = (x / (r.w - 1), y / (r.h - 1))
         self.tapped_at = time.time()
         await self.service.send(envelope("input", {"kind": kind, "x": self.point[0], "y": self.point[1],
@@ -553,14 +558,20 @@ class Actions:
         self.queue: collections.deque[dict] = collections.deque()
         self._queue_ids = itertools.count(1)
         self._grabber: Grabber | None = None
+        self.region: Region | None = None
         self.reader = Reader()  # OCR for procedures that read their own frames
 
     @property
     def grabber(self) -> Grabber:
         if self._grabber is None:
             self._grabber = Grabber(self.cfg)
+            if self.region is not None:
+                self._grabber.set_region(self.region)
         if self._grabber.region is None:
-            self._grabber.refresh_region()
+            if self.region is not None:
+                self._grabber.set_region(self.region)
+            else:
+                self._grabber.refresh_region()
         return self._grabber
 
     async def run(self) -> None:
@@ -674,6 +685,10 @@ class Actions:
         topic, p = env.get("topic"), env.get("payload") or {}
         if topic == "status":
             self.game = p.get("game") or {}
+            if "capture" in p:
+                self.region = region_from_status(p)
+                if self._grabber is not None:
+                    self._grabber.apply_status(p)
             r = self.current
             if r and self._is_busy() and (
                     self.game.get("state") != "running" or self.game.get("pid") != r.pid):

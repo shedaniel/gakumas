@@ -60,25 +60,28 @@ class Perception:
                     self.ws = ws
                     log.info("connected to gateway")
                     async for raw in ws:
-                        if isinstance(raw, str) and json.loads(raw).get("topic") == "perceive":
-                            self.force = True
+                        if isinstance(raw, str):
+                            self._on(json.loads(raw))
             except (OSError, websockets.WebSocketException) as e:
                 log.warning("bus: %s", e)
             self.ws = None
             await asyncio.sleep(1)
 
+    def _on(self, env: dict) -> None:
+        topic = env.get("topic")
+        if topic == "perceive":
+            self.force = True
+        elif topic == "status":
+            self.grabber.apply_status(env.get("payload"))
+
     async def _watch(self) -> None:
         prev = read = None
         read_at = calm_since = 0.0
         moving_since: float | None = None
-        region_at = 0.0
         while True:
             await asyncio.sleep(GRAB_EVERY)
             now = time.time()
             try:
-                if now - region_at > 5:
-                    await asyncio.to_thread(self.grabber.refresh_region)
-                    region_at = now
                 frame = await asyncio.to_thread(self.grabber.grab)
             except Exception as e:  # the game or the gateway may be restarting
                 log.debug("grab: %s", e)

@@ -216,7 +216,7 @@ async def bus_endpoint(ws: WebSocket):
     await ws.accept()
     hub.layers[role] = ws
     log.info("layer connected: %s", role)
-    if role == "actions" and hub.last_status:
+    if role in ("actions", "perception") and hub.last_status:
         await ws.send_text(json.dumps(hub.last_status))
     if role == "gamehost":
         for c in hub.media.values():
@@ -244,6 +244,7 @@ async def bus_endpoint(ws: WebSocket):
                 if env.get("topic") == "status" and role == "gamehost":
                     hub.last_status = env
                     await hub.to_layer("actions", text)
+                    await hub.to_layer("perception", text)
                 if env.get("topic") == "scene" and role == "perception":
                     hub.last_scene = env
                     await hub.to_layer("actions", text)
