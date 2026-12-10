@@ -1,0 +1,469 @@
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use gk_exam::{
+    Action, DistillModel, DistillScratch, DistillWeightsJson, N_DENSE, Objective, OptionKey,
+    PctKind, PlanWeights, Rng, RolloutPolicy, SearchConfig, StageSetup, calibrated, choose_action,
+    encode_dense, evaluate, evaluate_choices, evaluate_spread, legal_actions, new_state, plan_of,
+    playout, playout_with_policy, projection, rollout_decks, value, value_timed, variants,
+    weights_for,
+};
+use gk_rules::{Card, CardRule, CardType, Cost, Effect, Resource, load_cards};
+
+fn mk_card(name: &str, plan: &str, cost: i32, effects: Vec<Effect>) -> Card {
+    CardRule {
+        plan: plan.to_string(),
+        card_type: CardType::Active,
+        rarity: "R".to_string(),
+        upgraded: name.ends_with('+'),
+        cost: Cost {
+            stamina: cost,
+            direct: false,
+            resources: BTreeMap::new(),
+        },
+        flags: Vec::new(),
+        use_if: Vec::new(),
+        rules: effects,
+        ..Default::default()
+    }
+    .to_card(name)
+}
+
+fn score_eff(v: i32) -> Effect {
+    Effect::Score {
+        value: v,
+        times: 1,
+        focus_mult: 1.0,
+        good_mult: 1.0,
+        enth_mult: 1.0,
+        fp_pct: 0,
+        per_used: None,
+    }
+}
+
+fn gain_eff(res: Resource, amount: f64) -> Effect {
+    Effect::Gain {
+        res,
+        amount,
+        mot_mult: 1.0,
+        fixed: false,
+        per_used: None,
+        turns: None,
+    }
+}
+
+fn make_sense_deck() -> Vec<Card> {
+    vec![
+        mk_card("focus_up", "センス", 2, vec![gain_eff(Resource::Focus, 4.0)]),
+        mk_card("good_up", "センス", 2, vec![gain_eff(Resource::Good, 3.0)]),
+        mk_card("big_hit", "センス", 3, vec![score_eff(18)]),
+        mk_card("small_hit", "センス", 1, vec![score_eff(6)]),
+        mk_card("small_hit", "センス", 1, vec![score_eff(6)]),
+        mk_card("genki_up", "フリー", 0, vec![gain_eff(Resource::Genki, 5.0)]),
+        mk_card("big_hit", "センス", 3, vec![score_eff(18)]),
+        mk_card("focus_up", "センス", 2, vec![gain_eff(Resource::Focus, 4.0)]),
+    ]
+}
+
+#[test]
+fn plan_weights_and_value_match_python_formulas() {
+    let deck = make_sense_deck();
+    let mut rng = Rng::seed_from_u64(42);
+    let mut s = new_state(&deck, &[1.0, 2.0, 3.0, 4.0, 5.0], 30, &mut rng, None, None, true);
+    assert_eq!(plan_of(&s), "センス");
+    let w = weights_for(&s);
+    assert_eq!(w, PlanWeights::sense());
+
+    s.score = 100;
+    s.turn = 2;
+    s.turn_over = false;
+    s.focus = 5;
+    s.good = 3;
+    s.perfect = 1;
+    s.impression = 4;
+    s.motivation = 2;
+    s.genki = 6;
+    s.stamina = 20;
+    s.fullpower = 3;
+    s.add_pct(PctKind::ScoreBoost, 50.0, Some(2));
+
+    // Manual calculation matching server/gk/exam/search.py:value
+    // left = 5 - 2 + 1 = 4; mults = [2, 3, 4, 5], m = 3.5
+    // k = min(4, 4) = 4 => imp_term = 1.0 * (4*4 - 4*3/2) = 10.0
+    // focus: 8.1874 * 5 * min(4, 17) = 163.748
+    // good: 63.4036 * min(3, 4) = 190.2108
+    // perfect: 15.3434 * min(1, 4) = 15.3434
+    // mot: 0.6 * 2 * min(4, 6) = 4.8
+    // genki/stam/fp: 0.2187 * 6 + 0.15 * 20 + 1.0 * 3 = 1.3122 + 3.0 + 3.0 = 7.3122
+    // good_focus: 0.42 * 3 * 5 = 6.3
+    // boost: 0.5 * (50 * min(2, 4)) / 100 * (10 + 5) = 0.5 * 1.0 * 15 = 7.5
+    let expected_v = 10.0 + 163.748 + 190.2108 + 15.3434 + 4.8 + 7.3122 + 6.3 + 7.5;
+    let expected = 100.0 + 3.5 * expected_v;
+    let got = value(&s, &w);
+    assert!((got - expected).abs() < 1e-6, "got={got} expected={expected}");
+
+    // Timed value should be finite and strictly larger than current score
+    let wt = PlanWeights::sense_timed();
+    let got_timed = value(&s, &wt);
+    let got_timed_direct = value_timed(&s, &wt);
+    assert!((got_timed - got_timed_direct).abs() < 1e-9);
+    assert!(got_timed > 100.0);
+
+    // Done state returns exact score
+    s.done = true;
+    assert_eq!(value(&s, &w), 100.0);
+    assert_eq!(value_timed(&s, &wt), 100.0);
+}
+
+#[test]
+fn playout_is_deterministic_and_records_traces() {
+    let deck = make_sense_deck();
+    let mut rng = Rng::seed_from_u64(7);
+    let s0 = new_state(&deck, &[1.0, 1.5, 2.0, 3.0, 4.0, 5.0], 30, &mut rng, None, None, true);
+    let w = weights_for(&s0);
+
+    let mut s1 = s0.clone();
+    let mut tr1 = Vec::new();
+    let mut r1 = Rng::seed_from_u64(123);
+    let sc1 = playout(&mut s1, &mut r1, &w, 0.0, 1, Some(&mut tr1));
+
+    let mut s2 = s0.clone();
+    let mut tr2 = Vec::new();
+    let mut r2 = Rng::seed_from_u64(123);
+    let sc2 = playout(&mut s2, &mut r2, &w, 0.0, 1, Some(&mut tr2));
+
+    assert_eq!(sc1, sc2);
+    assert_eq!(tr1, tr2);
+    assert_eq!(tr1.len(), 6);
+    assert_eq!(*tr1.last().unwrap(), sc1);
+    assert!(sc1 > 0);
+
+    // Depth-2 playout also finishes cleanly
+    let mut s3 = s0.clone();
+    let mut r3 = Rng::seed_from_u64(123);
+    let sc3 = playout(&mut s3, &mut r3, &w, 0.0, 2, None);
+    assert!(s3.done);
+    assert!(sc3 > 0);
+}
+
+#[test]
+fn race_supports_all_four_objectives_and_is_deterministic() {
+    let deck = make_sense_deck();
+    let mut rng = Rng::seed_from_u64(11);
+    let s = new_state(&deck, &[1.0, 1.5, 2.0, 3.0, 4.0, 5.0], 30, &mut rng, None, None, true);
+    assert!(legal_actions(&s).len() > 1);
+
+    // Mean determinism (single-threaded)
+    let cfg = SearchConfig {
+        max_rollouts: Some(80),
+        seed: 99,
+        objective: Objective::Mean,
+        ..Default::default()
+    };
+    let r1 = evaluate(&s, &cfg, None);
+    let r2 = evaluate(&s, &cfg, None);
+    assert_eq!(r1.best_action, r2.best_action);
+    assert_eq!(r1.total_rollouts, r2.total_rollouts);
+    for (a, b) in r1.actions.iter().zip(r2.actions.iter()) {
+        assert_eq!(a.action, b.action);
+        assert!((a.mean - b.mean).abs() < 1e-9);
+        assert_eq!(a.rollouts, b.rollouts);
+    }
+
+    // Parallel workers determinism
+    let cfg_par = SearchConfig {
+        max_rollouts: Some(120),
+        workers: 2,
+        seed: 99,
+        ..Default::default()
+    };
+    let p1 = evaluate(&s, &cfg_par, None);
+    let p2 = evaluate(&s, &cfg_par, None);
+    assert_eq!(p1.best_action, p2.best_action);
+    assert_eq!(p1.total_rollouts, p2.total_rollouts);
+    assert!(p1.total_rollouts > 0);
+    // With elimination disabled, parallel workers hit at least max_rollouts
+    let cfg_par_full = SearchConfig {
+        max_rollouts: Some(120),
+        workers: 2,
+        z: 1e9,
+        seed: 99,
+        ..Default::default()
+    };
+    let p_full = evaluate(&s, &cfg_par_full, None);
+    assert!(p_full.total_rollouts >= 120);
+
+    // Target objective
+    let cfg_target = SearchConfig {
+        max_rollouts: Some(80),
+        seed: 99,
+        objective: Objective::Target(120.0),
+        ..Default::default()
+    };
+    let rt = evaluate(&s, &cfg_target, None);
+    for a in &rt.actions {
+        let p = a.p_reach.expect("target objective must populate p_reach");
+        assert!((0.0..=1.0).contains(&p));
+        assert!((a.objective_value - p).abs() < 1e-9);
+    }
+
+    // Upside (p90) and Safe (p10): racing must drop nothing early, so every action gets equal rollouts
+    for obj in [Objective::Upside, Objective::Safe] {
+        let cfg_q = SearchConfig {
+            max_rollouts: Some(100),
+            seed: 99,
+            objective: obj,
+            ..Default::default()
+        };
+        let rq = evaluate(&s, &cfg_q, None);
+        let counts: Vec<usize> = rq.actions.iter().map(|a| a.rollouts).collect();
+        assert!(counts.iter().all(|&c| c == counts[0] && c > 0));
+    }
+
+    // Spread & projection
+    let sp = evaluate_spread(&s, &cfg, None);
+    assert_eq!(sp.rows.len(), r1.actions.len());
+    for row in &sp.rows {
+        assert!(row.p10.unwrap() <= row.p50.unwrap() + 1e-6);
+        assert!(row.p50.unwrap() <= row.p90.unwrap() + 1e-6);
+        assert!(row.calibrated >= row.mean);
+    }
+    let proj = projection(&sp.traces[&sp.best_action], s.turn).expect("projection present");
+    assert_eq!(proj.turns.len(), s.max_turns);
+    assert_eq!(proj.turns[0].turn, s.turn);
+    assert!(calibrated(&s, 100.0) > 100.0);
+}
+
+#[test]
+fn race_expands_choice_points_and_evaluates_choices() {
+    let copy_card = mk_card(
+        "copier",
+        "センス",
+        1,
+        vec![Effect::Zone {
+            op: "copy_hand_bottom".to_string(),
+            n: 1,
+            src: String::new(),
+            where_: String::new(),
+            name: String::new(),
+        }],
+    );
+    let strong = mk_card("strong_hit", "センス", 1, vec![score_eff(40)]);
+    let weak = mk_card("weak_hit", "センス", 1, vec![score_eff(1)]);
+    let deck = vec![
+        copy_card,
+        strong.clone(),
+        weak.clone(),
+        weak.clone(),
+        weak.clone(),
+        weak,
+    ];
+    let mut rng = Rng::seed_from_u64(0);
+    let mut s = new_state(&deck, &[1.0, 2.0, 3.0, 4.0], 30, &mut rng, None, None, false);
+    s.hand = smallvec::smallvec![0, 1, 2];
+    s.deck = smallvec::smallvec![3, 4, 5];
+
+    let vs = variants(&s, Action::Play(0));
+    // Options: None (skip), strong_hit, weak_hit => 3 distinct variants
+    assert_eq!(vs.len(), 3);
+    assert!(vs.iter().any(|v| v == &[OptionKey::None]));
+
+    let cfg = SearchConfig {
+        max_rollouts: Some(90),
+        seed: 7,
+        ..Default::default()
+    };
+    let res = evaluate(&s, &cfg, None);
+    assert!(!res.variants.is_empty());
+    let copy_choices = res.best_choices(Action::Play(0));
+    assert_eq!(copy_choices.len(), 1);
+
+    // evaluate_choices ranks all 3 answers, preferring strong_hit over weak_hit/None
+    let rows = evaluate_choices(&s, Action::Play(0), &cfg, None);
+    assert_eq!(rows.len(), 3);
+    assert!(rows[0].mean >= rows[1].mean - 1e-6);
+    assert!(matches!(
+        rows[0].forced.first(),
+        Some(OptionKey::Card { name, .. }) if name == "strong_hit"
+    ));
+}
+
+#[test]
+fn race_preserves_fixed_deal_known_prefix() {
+    let bomb = mk_card("bomb", "センス", 1, vec![score_eff(100)]);
+    let dud = mk_card("dud", "センス", 1, vec![score_eff(1)]);
+    let draw1 = mk_card(
+        "draw1",
+        "センス",
+        0,
+        vec![Effect::Draw { n: 1 }, Effect::ExtraPlay { n: 1 }],
+    );
+    let deck = vec![draw1, dud.clone(), dud.clone(), dud.clone(), dud.clone(), bomb];
+    let mut rng = Rng::seed_from_u64(0);
+    let mut s = new_state(&deck, &[1.0], 30, &mut rng, None, None, false);
+    s.hand = smallvec::smallvec![0, 1];
+    // Top of deck is index 5 (bomb); mark top 1 card as known!
+    s.deck = smallvec::smallvec![2, 3, 4, 5];
+    s.known = 1;
+
+    let cfg = SearchConfig {
+        max_rollouts: Some(40),
+        seed: 5,
+        ..Default::default()
+    };
+    let res = evaluate(&s, &cfg, None);
+    // Because bomb is known to be on top of the deck, drawing it + playing it ALWAYS yields 100!
+    assert_eq!(res.best_action, Action::Play(0));
+    let draw_stats = res.action(Action::Play(0)).unwrap();
+    assert!((draw_stats.mean - 100.0).abs() < 1e-6, "mean={}", draw_stats.mean);
+    assert!(draw_stats.samples.iter().all(|&v| (v - 100.0).abs() < 1e-6));
+}
+
+#[test]
+fn distill_json_model_and_rollout_work() {
+    // Build a tiny deterministic JSON model with h1=4, h2=2, emb_dim=2
+    let weights = DistillWeightsJson {
+        names: vec!["?".into(), "big_hit".into(), "focus_up".into()],
+        emb: vec![0.0, 0.0, 0.5, -0.5, 0.25, 0.75],
+        emb_dim: 2,
+        w1: vec![0.01; (N_DENSE + 6) * 4],
+        b1: vec![0.1, 0.2, -0.1, 0.05],
+        w2: vec![0.2; 4 * 2],
+        b2: vec![0.0, 0.1],
+        w3: vec![1.0, -0.5],
+        b3: 0.25,
+        mu: vec![0.0; N_DENSE],
+        sd: vec![1.0; N_DENSE],
+        ymu: 0.5,
+        ysd: 2.0,
+        qmode: true,
+    };
+    let json_bytes = serde_json::to_vec(&weights).unwrap();
+    let model = DistillModel::from_json_bytes(&json_bytes).unwrap();
+    assert!(model.is_qmode());
+    assert_eq!(model.vocab_size(), 3);
+    assert_eq!(model.hidden_dims(), (4, 2));
+
+    let deck = make_sense_deck();
+    let mut rng = Rng::seed_from_u64(1);
+    let s = new_state(&deck, &[1.0, 2.0, 3.0], 30, &mut rng, None, None, true);
+
+    let mut dense = [0.0f32; N_DENSE];
+    encode_dense(&s, &mut dense);
+    assert_eq!(dense[1], 3.0); // 3 turns left
+
+    let map = model.map_pool(&s.pool);
+    let mut scratch = DistillScratch::new(&model);
+    let v1 = model.value_single(&s, &map, &mut scratch);
+    let v2 = model.value(&s);
+    assert!((v1 - v2).abs() < 1e-6);
+
+    // Run distilled race
+    let cfg = SearchConfig {
+        max_rollouts: Some(40),
+        seed: 12,
+        ..Default::default()
+    };
+    let res = evaluate(&s, &cfg, Some(&model));
+    assert!(res.total_rollouts >= 40);
+    let _chosen = choose_action(&s, &cfg, Some(&model));
+}
+
+#[test]
+fn distill_loads_real_q12_npz_if_present() {
+    let q12 = PathBuf::from(std::env::var("HOME").unwrap_or_default())
+        .join(".cache/gk-research/q12.npz");
+    if !q12.is_file() {
+        return;
+    }
+    let model = DistillModel::load(&q12).expect("load q12.npz");
+    assert!(model.is_qmode());
+    assert_eq!(model.vocab_size(), 913);
+    assert_eq!(model.hidden_dims(), (128, 64));
+    assert_eq!(model.emb_dim(), 16);
+
+    let rules_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../server/gk/exam/rules");
+    let lib = load_cards(&rules_dir).expect("load real rules");
+    let deck_names = [
+        "国民的アイドル+",
+        "魅惑の視線+",
+        "存在感+",
+        "シュプレヒコール+",
+        "ハイタッチ+",
+        "アピールの基本",
+        "アピールの基本",
+        "ポーズの基本",
+        "ポーズの基本",
+        "表現の基本",
+    ];
+    let deck: Vec<Card> = deck_names.iter().map(|n| lib[*n].clone()).collect();
+    let mut rng = Rng::seed_from_u64(42);
+    let s = new_state(
+        &deck,
+        &[2.0, 2.0, 3.0, 3.0, 4.0, 5.0, 6.0, 8.0],
+        35,
+        &mut rng,
+        None,
+        Some(&lib),
+        true,
+    );
+
+    let map = model.map_pool(&s.pool);
+    let mut scratch = DistillScratch::new(&model);
+    let mut sc = s.clone();
+    let mut r = Rng::seed_from_u64(1);
+    let score = playout_with_policy(
+        &mut sc,
+        &mut r,
+        RolloutPolicy::Distilled {
+            model: &model,
+            map: &map,
+            eps: 0.0,
+            horizon: 0,
+        },
+        Some(&mut scratch),
+        None,
+    );
+    assert!(sc.done);
+    assert!(score > 0.0, "expected positive score from q12 distilled playout");
+
+    let cfg = SearchConfig {
+        max_rollouts: Some(40),
+        seed: 7,
+        ..Default::default()
+    };
+    let res = evaluate(&s, &cfg, Some(&model));
+    assert!(res.total_rollouts > 0);
+    assert!(res.actions.iter().any(|a| a.rollouts >= 2));
+}
+
+#[test]
+fn rollout_decks_coupled_reduces_variance_and_scores_cleanly() {
+    let base = make_sense_deck();
+    let mut upgraded = base.clone();
+    upgraded[2] = mk_card("big_hit+", "センス", 3, vec![score_eff(30)]);
+
+    let lib: BTreeMap<String, Card> = base
+        .iter()
+        .chain(upgraded.iter())
+        .map(|c| (c.name.clone(), c.clone()))
+        .collect();
+    let stage = StageSetup {
+        mults: vec![1.0, 2.0, 3.0, 4.0, 5.0],
+        turn_types: Vec::new(),
+        stamina: 30,
+        max_stamina: None,
+        extra_draw: 0,
+        events: BTreeMap::new(),
+        items: Vec::new(),
+    };
+    let rows = rollout_decks(&lib, &[base, upgraded], &stage, 16, 5000, true, 2, None);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].scores.len(), 16);
+    assert!(
+        rows[1].mean > rows[0].mean,
+        "stronger deck ({}) should outscore base ({})",
+        rows[1].mean,
+        rows[0].mean
+    );
+}

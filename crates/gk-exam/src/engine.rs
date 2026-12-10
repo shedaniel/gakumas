@@ -470,11 +470,12 @@ pub fn legal_actions(s: &State) -> Vec<Action> {
         return Vec::new();
     }
     let mut acts = Vec::with_capacity(s.hand.len() + 1);
-    let mut seen: HashSet<(&str, CardMods)> = HashSet::with_capacity(s.hand.len());
+    let mut seen: SmallVec<[(&str, CardMods); 8]> = SmallVec::new();
     for &inst in &s.hand {
         if playable(s, inst) {
             let key = (s.card(inst).name.as_str(), s.mods[inst]);
-            if seen.insert(key) {
+            if !seen.contains(&key) {
+                seen.push(key);
                 acts.push(Action::Play(inst));
             }
         }
@@ -499,7 +500,7 @@ fn draw_cards<R: ExamRng>(s: &mut State, rng: &mut R, n: usize) {
                 return;
             }
             std::mem::swap(&mut s.deck, &mut s.discard);
-            rng.shuffle(&mut s.deck);
+            rng.shuffle_instances(&mut s.deck);
         }
         let Some(inst) = s.deck.pop() else {
             return;

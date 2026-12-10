@@ -152,6 +152,21 @@ impl CardPool {
     pub fn id_by_name(&self, name: &str) -> Option<CardId> {
         self.by_name.get(name).copied()
     }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.cards.len()
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.cards.is_empty()
+    }
+
+    #[inline]
+    pub fn cards(&self) -> &[Card] {
+        &self.cards
+    }
 }
 
 /// Replaces kanji `一` immediately preceded by a katakana character `[ァ-ヶ]` with `ー`,

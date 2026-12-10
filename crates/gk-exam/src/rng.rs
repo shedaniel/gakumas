@@ -27,6 +27,11 @@ pub trait ExamRng {
         }
     }
 
+    /// Shuffle a pile of card instance indices (allows deck-coupled RNGs to key reshuffles).
+    fn shuffle_instances(&mut self, pile: &mut [usize]) {
+        self.shuffle(pile);
+    }
+
     /// Pick a uniform random element from a non-empty slice.
     fn choose<'a, T>(&mut self, slice: &'a [T]) -> Option<&'a T> {
         if slice.is_empty() {

@@ -7,4 +7,7 @@ description = "Pure Rust exam/stage battle simulator for Gakuen Idolmaster"
 
 [dependencies]
 gk-rules.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 smallvec.workspace = true
+thiserror.workspace = true

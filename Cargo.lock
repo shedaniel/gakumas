@@ -19,7 +19,10 @@ name = "gk-exam"
 version = "0.1.0"
 dependencies = [
  "gk-rules",
+ "serde",
+ "serde_json",
  "smallvec",
+ "thiserror",
 ]
 
 [[package]]
@@ -29,6 +32,9 @@ dependencies = [
  "gk-exam",
  "gk-rules",
  "pyo3",
+ "serde",
+ "serde_json",
+ "smallvec",
 ]
 
 [[package]]

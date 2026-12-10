@@ -1,8 +1,14 @@
+pub mod distill;
 pub mod engine;
 pub mod pool;
 pub mod rng;
+pub mod search;
 pub mod state;
 
+pub use distill::{
+    AHEAD, DistillError, DistillModel, DistillScratch, DistillWeightsJson, N_DENSE, PoolVocabMap,
+    encode_dense, m_left,
+};
 pub use engine::{
     add_stage, apply, apply_effects, begin, choice_points, choose, close_turn, distinct, end_turn,
     eval_cond, legal_actions, new_state, new_state_with_pool, option_key, playable, resource_value,
@@ -10,6 +16,14 @@ pub use engine::{
 };
 pub use pool::{CardId, CardPool, sleepy_card};
 pub use rng::{ExamRng, Rng};
+pub use search::{
+    ActionStats, CALIBRATION_RACE, ChoiceRow, DeckEvalRow, KeyedRng, MAX_VARIANTS, Objective,
+    PlanWeights, Projection, RACE_Z, RolloutPolicy, SearchConfig, SearchResult, SpreadResult,
+    SpreadRow, StageSetup, TurnProjection, VariantStats, build_keyed_state, calibrated,
+    choose_action, compute_spread_row, evaluate, evaluate_choices, evaluate_spread, plan_of,
+    playout, playout_with_policy, projection, quantile_sorted, rollout_decks, value, value_timed,
+    variants, weights_for,
+};
 pub use state::{
     ANXIETY_MULT, Action, BAD_MULT, CardMods, ChoiceRecord, DOUBLE_COST_MULT, DRAW_PER_TURN,
     DelayedEntry, FULLPOWER_AT, ForcedChoice, GOOD_MULT, HALF_COST_MULT, HAND_MAX, MetaPhase,
