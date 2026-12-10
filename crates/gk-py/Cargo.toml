@@ -1,0 +1,17 @@
+[package]
+name = "gk-py"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Thin PyO3 extension module exposing gk-rules and gk-exam to Python"
+
+[lib]
+name = "gk_py"
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[dependencies]
+gk-rules.workspace = true
+gk-exam.workspace = true
+pyo3 = { version = "0.24", features = ["extension-module", "abi3-py311"] }

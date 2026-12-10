@@ -1,0 +1,10 @@
+[package]
+name = "gk-exam"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure Rust exam/stage battle simulator for Gakuen Idolmaster"
+
+[dependencies]
+gk-rules.workspace = true
+smallvec.workspace = true

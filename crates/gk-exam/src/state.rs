@@ -1,0 +1,494 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use gk_rules::{Card, CardType, Effect, Resource, StanceKind, TriggerData, TurnType};
+use smallvec::SmallVec;
+
+use crate::pool::{CardId, CardPool};
+
+pub const REST: i32 = -1;
+pub const HAND_MAX: usize = 5;
+pub const DRAW_PER_TURN: usize = 3;
+pub const REST_HEAL: i32 = 2;
+
+pub const GOOD_MULT: f64 = 1.5;
+pub const PERFECT_PER_TURN: f64 = 0.1;
+pub const HALF_COST_MULT: f64 = 0.5;
+pub const DOUBLE_COST_MULT: f64 = 2.0;
+pub const FULLPOWER_AT: i32 = 10;
+pub const BAD_MULT: f64 = 0.667;
+pub const ANXIETY_MULT: f64 = 0.67;
+
+pub const WHIM_COSTS: [i32; 18] = [1, 2, 3, 4, 5, 6, 7, 7, 8, 8, 9, 9, 10, 11, 12, 13, 14, 15];
+
+/// Per-card instance modifiers `(param, times, cost, genki)`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct CardMods {
+    pub param: i32,
+    pub times: i32,
+    pub cost: i32,
+    pub genki: i32,
+}
+
+/// Active action in a battle turn: either play a hand card instance or rest (skip).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Action {
+    Play(usize),
+    Rest,
+}
+
+impl Action {
+    pub fn to_i32(self) -> i32 {
+        match self {
+            Action::Play(inst) => inst as i32,
+            Action::Rest => REST,
+        }
+    }
+
+    pub fn from_i32(v: i32) -> Self {
+        if v < 0 {
+            Action::Rest
+        } else {
+            Action::Play(v as usize)
+        }
+    }
+}
+
+/// メタモルフォーゼ phase (氷渡香名江).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MetaPhase {
+    #[default]
+    None = 0,
+    Prep = 1,
+    Show = 2,
+}
+
+impl MetaPhase {
+    pub fn score_mult(self) -> f64 {
+        match self {
+            MetaPhase::None => 1.0,
+            MetaPhase::Prep => 0.75,
+            MetaPhase::Show => 1.25,
+        }
+    }
+
+    pub fn gain_delta(self) -> f64 {
+        match self {
+            MetaPhase::None => 0.0,
+            MetaPhase::Prep => 1.0,
+            MetaPhase::Show => -1.0,
+        }
+    }
+}
+
+/// Fixed-slot turn-duration statuses (`_TURN_BUFFS` in `sim.py`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(usize)]
+pub enum TurnBuff {
+    HalfCost = 0,
+    DoubleCost = 1,
+    NoGenki = 2,
+    StanceLock = 3,
+    Pride = 4,
+    EnthusiasmExtend = 5,
+    NoActive = 6,
+    NoMental = 7,
+    NoCard = 8,
+    Bad = 9,
+    Anxiety = 10,
+    Whim = 11,
+    Slump = 12,
+}
+
+pub const TURN_BUFF_COUNT: usize = 13;
+
+impl TurnBuff {
+    pub fn from_name(s: &str) -> Option<Self> {
+        Some(match s {
+            "half_cost" => TurnBuff::HalfCost,
+            "double_cost" => TurnBuff::DoubleCost,
+            "no_genki" => TurnBuff::NoGenki,
+            "stance_lock" => TurnBuff::StanceLock,
+            "pride" => TurnBuff::Pride,
+            "enthusiasm_extend" => TurnBuff::EnthusiasmExtend,
+            "no_active" => TurnBuff::NoActive,
+            "no_mental" => TurnBuff::NoMental,
+            "no_card" => TurnBuff::NoCard,
+            "bad" => TurnBuff::Bad,
+            "anxiety" => TurnBuff::Anxiety,
+            "whim" => TurnBuff::Whim,
+            "slump" => TurnBuff::Slump,
+            _ => return None,
+        })
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TurnBuff::HalfCost => "half_cost",
+            TurnBuff::DoubleCost => "double_cost",
+            TurnBuff::NoGenki => "no_genki",
+            TurnBuff::StanceLock => "stance_lock",
+            TurnBuff::Pride => "pride",
+            TurnBuff::EnthusiasmExtend => "enthusiasm_extend",
+            TurnBuff::NoActive => "no_active",
+            TurnBuff::NoMental => "no_mental",
+            TurnBuff::NoCard => "no_card",
+            TurnBuff::Bad => "bad",
+            TurnBuff::Anxiety => "anxiety",
+            TurnBuff::Whim => "whim",
+            TurnBuff::Slump => "slump",
+        }
+    }
+}
+
+/// Returns true if a buff kind string is treated as a debuff for `debuff_immune`.
+pub fn is_debuff_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "score_down"
+            | "bad"
+            | "anxiety"
+            | "double_cost"
+            | "no_genki"
+            | "whim"
+            | "slump"
+            | "timid"
+            | "hand_down"
+            | "no_active"
+            | "no_mental"
+            | "no_card"
+            | "cost_add"
+    ) || kind.starts_with("no_tag:")
+}
+
+/// Typed key for stackable percentage / additive buffs (`State.pct` in `sim.py`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum PctKind {
+    ScoreBoost,
+    ScoreDown,
+    ImpressionExtra,
+    Timid,
+    HandDown,
+    BoostFocus,
+    BoostGood,
+    BoostImpression,
+    BoostFullpower,
+    BoostEnthusiasm,
+    Gain(Resource),
+    Add(Resource),
+    Other(String),
+}
+
+impl PctKind {
+    pub fn from_name(kind: &str) -> Option<Self> {
+        match kind {
+            "score_boost" => Some(PctKind::ScoreBoost),
+            "score_down" => Some(PctKind::ScoreDown),
+            "impression_extra" => Some(PctKind::ImpressionExtra),
+            "timid" => Some(PctKind::Timid),
+            "hand_down" => Some(PctKind::HandDown),
+            "boost_focus" => Some(PctKind::BoostFocus),
+            "boost_good" => Some(PctKind::BoostGood),
+            "boost_impression" => Some(PctKind::BoostImpression),
+            "boost_fullpower" => Some(PctKind::BoostFullpower),
+            "boost_enthusiasm" => Some(PctKind::BoostEnthusiasm),
+            _ => {
+                if let Some(rest) = kind.strip_prefix("gain_") {
+                    if let Some(r) = parse_resource(rest) {
+                        return Some(PctKind::Gain(r));
+                    }
+                    return Some(PctKind::Other(kind.to_string()));
+                }
+                if let Some(rest) = kind.strip_prefix("add_") {
+                    if let Some(r) = parse_resource(rest) {
+                        return Some(PctKind::Add(r));
+                    }
+                    return Some(PctKind::Other(kind.to_string()));
+                }
+                if kind.starts_with("boost_") {
+                    return Some(PctKind::Other(kind.to_string()));
+                }
+                None
+            }
+        }
+    }
+}
+
+pub fn parse_resource(s: &str) -> Option<Resource> {
+    Some(match s {
+        "genki" => Resource::Genki,
+        "impression" => Resource::Impression,
+        "focus" => Resource::Focus,
+        "motivation" => Resource::Motivation,
+        "good" => Resource::Good,
+        "perfect" => Resource::Perfect,
+        "fullpower" => Resource::Fullpower,
+        "stamina" => Resource::Stamina,
+        "enthusiasm" => Resource::Enthusiasm,
+        _ => return None,
+    })
+}
+
+/// One stack of a percentage / additive buff (`s.pct[key]` element in `sim.py`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PctEntry {
+    pub kind: PctKind,
+    pub value: f64,
+    pub turns: Option<i32>,
+    /// True when gained during the active turn (not turn-start phase), so skipped at this turn's tick.
+    pub fresh: bool,
+}
+
+/// Pending `RepeatNext` entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RepeatEntry {
+    pub n: i32,
+    pub active_only: bool,
+    pub uses: i32,
+    pub turns: Option<i32>,
+}
+
+/// Scheduled delayed effect batch.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DelayedEntry {
+    pub at_turn: usize,
+    pub at_end: bool,
+    pub effects: Arc<[Effect]>,
+}
+
+/// Active trigger installed on state.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TriggerEntry {
+    pub id: u64,
+    pub trigger: Arc<TriggerData>,
+    pub left: Option<i32>,
+    pub expiry: Option<usize>,
+    pub count: i32,
+    pub owner: Option<usize>,
+}
+
+/// Key identifying a choice-point option (`None` or `(card_name, mods)`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum OptionKey {
+    None,
+    Card { name: String, mods: CardMods },
+}
+
+/// One forced decision passed into `State.forced`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ForcedChoice {
+    None,
+    Exact(OptionKey),
+    Name(String),
+}
+
+/// Logged decision from a choice point (`State.chosen`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChoiceRecord {
+    pub kind: String,
+    pub options: Vec<OptionKey>,
+    pub chosen: OptionKey,
+}
+
+/// Bitmask flags for turn-based resources that were newly applied this turn (`s.fresh`).
+pub const FRESH_GOOD: u8 = 1 << 0;
+pub const FRESH_PERFECT: u8 = 1 << 1;
+pub const FRESH_IMPRESSION: u8 = 1 << 2;
+
+#[inline]
+pub fn stance_index(kind: StanceKind) -> usize {
+    match kind {
+        StanceKind::Strength => 0,
+        StanceKind::Preserve => 1,
+        StanceKind::Fullpower => 2,
+        StanceKind::Leisure => 3,
+    }
+}
+
+#[inline]
+pub fn stance_score_mult(stance: Option<StanceKind>, level: u8) -> f64 {
+    match (stance, level) {
+        (Some(StanceKind::Strength), 1) => 2.0,
+        (Some(StanceKind::Strength), 2) => 2.5,
+        (Some(StanceKind::Preserve), 1) => 0.5,
+        (Some(StanceKind::Preserve), 2) => 0.25,
+        (Some(StanceKind::Fullpower), 1) => 3.0,
+        (Some(StanceKind::Leisure), 1) => 0.0,
+        _ => 1.0,
+    }
+}
+
+#[inline]
+pub fn stance_cost_mult(stance: Option<StanceKind>, level: u8) -> f64 {
+    match (stance, level) {
+        (Some(StanceKind::Strength), 1 | 2) => 2.0,
+        (Some(StanceKind::Preserve), 1) => 0.5,
+        (Some(StanceKind::Preserve), 2) => 0.25,
+        (Some(StanceKind::Leisure), 1) => 0.0,
+        _ => 1.0,
+    }
+}
+
+/// Flat, allocation-light battle state mirroring `server/gk/exam/sim.py:State`.
+#[derive(Debug, Clone)]
+pub struct State {
+    pub pool: Arc<CardPool>,
+    pub cards: SmallVec<[CardId; 32]>,
+    pub mods: SmallVec<[CardMods; 32]>,
+
+    // Piles store card instance indices into `self.cards` (top of deck is `deck.last()`).
+    pub deck: SmallVec<[usize; 32]>,
+    pub hand: SmallVec<[usize; 8]>,
+    pub discard: SmallVec<[usize; 32]>,
+    pub removed: SmallVec<[usize; 16]>,
+    pub held: SmallVec<[usize; 8]>,
+
+    pub turn: usize,
+    pub max_turns: usize,
+    pub mults: SmallVec<[f64; 32]>,
+    pub turn_types: SmallVec<[TurnType; 32]>,
+
+    pub score: i64,
+    pub stamina: i32,
+    pub max_stamina: i32,
+    pub genki: i32,
+    pub impression: i32,
+    pub focus: i32,
+    pub motivation: i32,
+    pub good: i32,
+    pub perfect: i32,
+    pub fullpower: i32,
+    pub fullpower_total: i32,
+    pub enthusiasm: i32,
+    pub consumed_genki: i32,
+    pub consumed_impression: i32,
+    pub consumed_stamina: i32,
+
+    pub stance: Option<StanceKind>,
+    pub stance_level: u8,
+    pub stance_counts: [u16; 4],
+    pub stance_changes: u16,
+
+    pub tbuff: [i32; TURN_BUFF_COUNT],
+    pub no_tag_buffs: SmallVec<[(String, i32); 4]>,
+    pub cost_cut: i32,
+    pub debuff_immune: i32,
+    pub pct: SmallVec<[PctEntry; 16]>,
+
+    pub fresh_res: u8,
+    pub fresh_tbuff: u16,
+    pub fresh_no_tag: SmallVec<[String; 4]>,
+
+    pub plays_left: i32,
+    pub cards_used: i32,
+    pub turn_uses: i32,
+
+    pub delayed: Vec<DelayedEntry>,
+    pub triggers: Vec<TriggerEntry>,
+    pub next_trigger_id: u64,
+    pub repeat: SmallVec<[RepeatEntry; 4]>,
+    pub next_cost: Option<(i32, i32)>,
+
+    pub turn_over: bool,
+    pub done: bool,
+    pub trouble: i32,
+    pub last_type: Option<CardType>,
+    pub extra_draw: i32,
+    pub meta: MetaPhase,
+    pub meta_half: usize,
+    pub unfresh: bool,
+    pub whim: SmallVec<[(usize, i32); 8]>,
+    pub known: usize,
+
+    pub forced: Vec<ForcedChoice>,
+    pub chosen: Vec<ChoiceRecord>,
+    pub skipped: BTreeMap<String, u32>,
+}
+
+impl State {
+    #[inline]
+    pub fn turns_left(&self) -> usize {
+        self.max_turns.saturating_sub(self.turn) + 1
+    }
+
+    #[inline]
+    pub fn card(&self, inst: usize) -> &Card {
+        self.pool.get(self.cards[inst])
+    }
+
+    #[inline]
+    pub fn turn_mult(&self) -> f64 {
+        let idx = self.turn.min(self.max_turns).saturating_sub(1);
+        self.mults.get(idx).copied().unwrap_or(1.0)
+    }
+
+    #[inline]
+    pub fn turn_type(&self, turn: Option<usize>) -> Option<TurnType> {
+        let t = turn.unwrap_or(self.turn).checked_sub(1)?;
+        self.turn_types.get(t).copied()
+    }
+
+    #[inline]
+    pub fn tbuff(&self, b: TurnBuff) -> i32 {
+        self.tbuff[b as usize]
+    }
+
+    #[inline]
+    pub fn set_tbuff(&mut self, b: TurnBuff, turns: i32) {
+        self.tbuff[b as usize] = turns;
+    }
+
+    #[inline]
+    pub fn pct_sum(&self, kind: &PctKind) -> f64 {
+        self.pct
+            .iter()
+            .filter(|e| &e.kind == kind)
+            .map(|e| e.value)
+            .sum()
+    }
+
+    pub fn add_pct(&mut self, kind: PctKind, value: f64, turns: Option<i32>) {
+        self.pct.push(PctEntry {
+            kind,
+            value,
+            turns,
+            fresh: !self.unfresh,
+        });
+    }
+
+    pub fn whim_cost(&self, inst: usize) -> Option<i32> {
+        self.whim
+            .iter()
+            .find(|&&(i, _)| i == inst)
+            .map(|&(_, c)| c)
+    }
+
+    pub fn record_skip(&mut self, what: &str) {
+        *self.skipped.entry(what.to_string()).or_insert(0) += 1;
+    }
+
+    pub fn summary(&self) -> String {
+        let hand_names: Vec<&str> = self.hand.iter().map(|&i| self.card(i).name.as_str()).collect();
+        let stance_str = match self.stance {
+            Some(k) => format!("{}{}", k.as_str(), self.stance_level),
+            None => "0".to_string(),
+        };
+        format!(
+            "T{}/{} score={} hp={}/{} 元気={} 好印象={} 集中={} やる気={} 好調={} 絶好調={} 全力値={} 指針={} hand={:?}",
+            self.turn,
+            self.max_turns,
+            self.score,
+            self.stamina,
+            self.max_stamina,
+            self.genki,
+            self.impression,
+            self.focus,
+            self.motivation,
+            self.good,
+            self.perfect,
+            self.fullpower,
+            stance_str,
+            hand_names
+        )
+    }
+}

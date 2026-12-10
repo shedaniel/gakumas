@@ -1,0 +1,1798 @@
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
+
+use gk_rules::{
+    Card, CardType, Cond, Effect, Resource, StanceKind, TriggerData, TriggerEvent, TurnType,
+    ValueSource,
+};
+use smallvec::SmallVec;
+
+use crate::pool::CardPool;
+use crate::rng::{ExamRng, Rng};
+use crate::state::{
+    ANXIETY_MULT, Action, BAD_MULT, CardMods, ChoiceRecord, DOUBLE_COST_MULT, DRAW_PER_TURN,
+    DelayedEntry, FRESH_GOOD, FRESH_IMPRESSION, FRESH_PERFECT, FULLPOWER_AT, ForcedChoice,
+    GOOD_MULT, HALF_COST_MULT, HAND_MAX, MetaPhase, OptionKey, PERFECT_PER_TURN, PctKind,
+    REST_HEAL, RepeatEntry, State, TURN_BUFF_COUNT, TriggerEntry, TurnBuff, WHIM_COSTS,
+    is_debuff_kind, stance_cost_mult, stance_index, stance_score_mult,
+};
+
+#[inline]
+fn ceil_eps_i64(x: f64) -> i64 {
+    (x - 1e-9).ceil() as i64
+}
+
+#[inline]
+fn ceil_eps_i32(x: f64) -> i32 {
+    (x - 1e-9).ceil() as i32
+}
+
+/// Create a fresh exam state matching `sim.new_state`.
+pub fn new_state<R: ExamRng>(
+    deck: &[Card],
+    turns: &[f64],
+    stamina: i32,
+    rng: &mut R,
+    max_stamina: Option<i32>,
+    lib: Option<&BTreeMap<String, Card>>,
+    start: bool,
+) -> State {
+    let empty_lib = BTreeMap::new();
+    let (pool, deck_ids) = CardPool::build(deck, lib.unwrap_or(&empty_lib));
+    new_state_with_pool(Arc::new(pool), &deck_ids, turns, stamina, rng, max_stamina, start)
+}
+
+/// Create a fresh exam state reusing a prebuilt `Arc<CardPool>` (zero per-playout catalogue clone).
+pub fn new_state_with_pool<R: ExamRng>(
+    pool: Arc<CardPool>,
+    deck_ids: &[crate::pool::CardId],
+    turns: &[f64],
+    stamina: i32,
+    rng: &mut R,
+    max_stamina: Option<i32>,
+    start: bool,
+) -> State {
+    let mut cards = SmallVec::with_capacity(deck_ids.len());
+    let mut mods = SmallVec::with_capacity(deck_ids.len());
+    for &id in deck_ids {
+        cards.push(id);
+        mods.push(CardMods::default());
+    }
+
+    let mut order: Vec<usize> = (0..cards.len()).collect();
+    rng.shuffle(&mut order);
+    let mut deck_pile = SmallVec::with_capacity(cards.len());
+    let mut innate = SmallVec::<[usize; 8]>::new();
+    for i in order {
+        if pool.get(cards[i]).start_in_hand {
+            innate.push(i);
+        } else {
+            deck_pile.push(i);
+        }
+    }
+    // Top of the deck is the end of the list
+    deck_pile.extend(innate);
+
+    let mut mults = SmallVec::with_capacity(turns.len());
+    mults.extend_from_slice(turns);
+
+    let mut triggers = Vec::new();
+    let mut next_trigger_id = 1u64;
+    for (i, &cid) in cards.iter().enumerate() {
+        for e in &pool.get(cid).effects {
+            if let Effect::Growth { event, mods: gmods } = e {
+                let ev = event.data();
+                let then: Vec<Effect> = gmods
+                    .iter()
+                    .map(|m| Effect::CardMod(m.data().clone()))
+                    .collect();
+                let trig = TriggerData {
+                    event: ev.event,
+                    then,
+                    filter: ev.filter.clone(),
+                    n: ev.n,
+                    limit: ev.limit,
+                    turns: None,
+                    cond: ev.cond.clone(),
+                    until: None,
+                };
+                triggers.push(TriggerEntry {
+                    id: next_trigger_id,
+                    trigger: Arc::new(trig),
+                    left: None,
+                    expiry: None,
+                    count: 0,
+                    owner: Some(i),
+                });
+                next_trigger_id += 1;
+            }
+        }
+    }
+
+    let mut s = State {
+        pool,
+        cards,
+        mods,
+        deck: deck_pile,
+        hand: SmallVec::new(),
+        discard: SmallVec::new(),
+        removed: SmallVec::new(),
+        held: SmallVec::new(),
+        turn: 1,
+        max_turns: turns.len(),
+        mults,
+        turn_types: SmallVec::new(),
+        score: 0,
+        stamina,
+        max_stamina: max_stamina.unwrap_or(stamina),
+        genki: 0,
+        impression: 0,
+        focus: 0,
+        motivation: 0,
+        good: 0,
+        perfect: 0,
+        fullpower: 0,
+        fullpower_total: 0,
+        enthusiasm: 0,
+        consumed_genki: 0,
+        consumed_impression: 0,
+        consumed_stamina: 0,
+        stance: None,
+        stance_level: 0,
+        stance_counts: [0; 4],
+        stance_changes: 0,
+        tbuff: [0; TURN_BUFF_COUNT],
+        no_tag_buffs: SmallVec::new(),
+        cost_cut: 0,
+        debuff_immune: 0,
+        pct: SmallVec::new(),
+        fresh_res: 0,
+        fresh_tbuff: 0,
+        fresh_no_tag: SmallVec::new(),
+        plays_left: 1,
+        cards_used: 0,
+        turn_uses: 0,
+        delayed: Vec::new(),
+        triggers,
+        next_trigger_id,
+        repeat: SmallVec::new(),
+        next_cost: None,
+        turn_over: false,
+        done: false,
+        trouble: 0,
+        last_type: None,
+        extra_draw: 0,
+        meta: MetaPhase::None,
+        meta_half: 0,
+        unfresh: false,
+        whim: SmallVec::new(),
+        known: 0,
+        forced: Vec::new(),
+        chosen: Vec::new(),
+        skipped: BTreeMap::new(),
+    };
+
+    if start {
+        start_turn(&mut s, rng, true);
+    }
+    s
+}
+
+/// Start turn 1 on a state built with `start = false` (after `add_stage`).
+pub fn begin<R: ExamRng>(s: &mut State, rng: &mut R) {
+    start_turn(s, rng, true);
+}
+
+// ───────────────────────────── scoring & conditions ─────────────────────────────
+
+#[inline]
+pub fn resource_value(s: &State, res: Resource) -> i32 {
+    match res {
+        Resource::Genki => s.genki,
+        Resource::Impression => s.impression,
+        Resource::Focus => s.focus,
+        Resource::Motivation => s.motivation,
+        Resource::Good => s.good,
+        Resource::Perfect => s.perfect,
+        Resource::Fullpower => s.fullpower,
+        Resource::Stamina => s.stamina,
+        Resource::Enthusiasm => s.enthusiasm,
+    }
+}
+
+#[inline]
+fn set_resource(s: &mut State, res: Resource, val: i32) {
+    match res {
+        Resource::Genki => s.genki = val,
+        Resource::Impression => s.impression = val,
+        Resource::Focus => s.focus = val,
+        Resource::Motivation => s.motivation = val,
+        Resource::Good => s.good = val,
+        Resource::Perfect => s.perfect = val,
+        Resource::Fullpower => s.fullpower = val,
+        Resource::Stamina => s.stamina = val,
+        Resource::Enthusiasm => s.enthusiasm = val,
+    }
+}
+
+#[inline]
+pub fn source_value(s: &State, src: ValueSource) -> f64 {
+    match src {
+        ValueSource::Genki => s.genki as f64,
+        ValueSource::Impression => s.impression as f64,
+        ValueSource::Focus => s.focus as f64,
+        ValueSource::Motivation => s.motivation as f64,
+        ValueSource::Good => s.good as f64,
+        ValueSource::Perfect => s.perfect as f64,
+        ValueSource::Fullpower => s.fullpower as f64,
+        ValueSource::Stamina => s.stamina as f64,
+        ValueSource::Enthusiasm => s.enthusiasm as f64,
+        ValueSource::Score => s.score as f64,
+        ValueSource::FullpowerTotal => s.fullpower_total as f64,
+        ValueSource::ConsumedGenki => s.consumed_genki as f64,
+        ValueSource::ConsumedImpression => s.consumed_impression as f64,
+        ValueSource::ConsumedStamina => s.consumed_stamina as f64,
+    }
+}
+
+/// One parameter hit, matching `sim._hit`.
+pub fn score_hit(
+    s: &mut State,
+    base: f64,
+    focus_mult: f64,
+    good_mult: f64,
+    enth_mult: f64,
+) -> i64 {
+    if base <= 0.0 || s.tbuff(TurnBuff::Slump) > 0 {
+        return 0;
+    }
+    let focus = ceil_eps_i64(s.focus as f64 * (1.0 + s.pct_sum(&PctKind::BoostFocus) / 100.0));
+    let v = ceil_eps_i64(base + focus as f64 * focus_mult + s.enthusiasm as f64 * enth_mult);
+    let mut m = 1.0;
+    if s.good > 0 {
+        let bonus = (GOOD_MULT - 1.0)
+            + if s.perfect > 0 {
+                PERFECT_PER_TURN * s.good as f64
+            } else {
+                0.0
+            };
+        m *= 1.0 + bonus * good_mult * (1.0 + s.pct_sum(&PctKind::BoostGood) / 100.0);
+    }
+    m *= stance_score_mult(s.stance, s.stance_level);
+    m *= 1.0 + s.pct_sum(&PctKind::ScoreBoost) / 100.0;
+    m *= (1.0 - s.pct_sum(&PctKind::ScoreDown) / 100.0).max(0.0);
+    if s.meta != MetaPhase::None {
+        m *= s.meta.score_mult();
+    }
+    if s.tbuff(TurnBuff::Bad) > 0 {
+        m *= BAD_MULT;
+    }
+    let pts = ceil_eps_i64(ceil_eps_i64(v as f64 * m) as f64 * s.turn_mult());
+    s.score += pts;
+    pts
+}
+
+/// Evaluate a condition predicate against state (`sim.check`).
+pub fn eval_cond(s: &State, c: &Cond) -> bool {
+    match c {
+        Cond::Res { res, op, value } => op.eval_f64(source_value(s, *res), *value),
+        Cond::Active { res } => resource_value(s, *res) > 0,
+        Cond::Inactive { res } => resource_value(s, *res) <= 0,
+        Cond::StaminaPct { op, value } => {
+            let v = 100.0 * s.stamina as f64 / s.max_stamina.max(1) as f64;
+            op.eval_f64(v, *value)
+        }
+        Cond::Stance {
+            name,
+            value,
+            negate,
+        } => {
+            let r = s.stance == Some(*name) && (*value == 0 || s.stance_level as i32 == *value);
+            r != *negate
+        }
+        Cond::AnyStance { negate } => s.stance.is_some() != *negate,
+        Cond::TurnGe { value, negate } => (s.turn as i32 >= *value) != *negate,
+        Cond::TurnsLeftLe { value, negate } => (s.turns_left() as i32 <= *value) != *negate,
+        Cond::TurnEq { value, negate } => (s.turn as i32 == *value) != *negate,
+        Cond::LastTurn { negate } => (s.turn == s.max_turns) != *negate,
+        Cond::TroubleGe { value, negate } => (s.trouble >= *value) != *negate,
+        Cond::PileTroubleGe { value, negate } => {
+            let count = s
+                .deck
+                .iter()
+                .chain(s.discard.iter())
+                .filter(|&&i| s.card(i).card_type == CardType::Trouble)
+                .count() as i32;
+            (count >= *value) != *negate
+        }
+        Cond::RemovedGe { value, negate } => (s.removed.len() as i32 >= *value) != *negate,
+        Cond::PileGe { value, negate } => {
+            ((s.deck.len() + s.discard.len()) as i32 >= *value) != *negate
+        }
+        Cond::StanceCount {
+            name,
+            op,
+            value,
+            negate,
+        } => {
+            let cnt = s.stance_counts[stance_index(*name)] as f64;
+            op.eval_f64(cnt, *value as f64) != *negate
+        }
+        Cond::StanceChanges { value, negate } => (s.stance_changes as i32 >= *value) != *negate,
+        Cond::ClearPctLe { negate, .. } => true != *negate, // lessons only; exam has no CLEAR bar
+        Cond::FullpowerTotalGe { value, negate } => (s.fullpower_total >= *value) != *negate,
+        Cond::HandNamedGe {
+            name,
+            value,
+            negate,
+        } => {
+            let count = s
+                .hand
+                .iter()
+                .filter(|&&i| s.card(i).name.starts_with(name.as_str()))
+                .count() as i32;
+            (count >= *value) != *negate
+        }
+        Cond::LastType { name, negate } => (s.last_type == Some(*name)) != *negate,
+        Cond::TurnType { name, negate } => (s.turn_type(None) == Some(*name)) != *negate,
+        Cond::Buff { name, negate } => {
+            let active = if let Some(tb) = TurnBuff::from_name(name) {
+                s.tbuff(tb) > 0
+            } else if let Some(tag) = name.strip_prefix("no_tag:") {
+                s.no_tag_buffs.iter().any(|(t, rem)| t == tag && *rem > 0)
+            } else {
+                false
+            };
+            active != *negate
+        }
+        Cond::Never {} => false,
+    }
+}
+
+/// Stamina cost of card instance `inst`, matching `sim.stamina_cost`.
+pub fn stamina_cost(s: &State, inst: usize) -> i32 {
+    let c = s.card(inst);
+    let mut cost = (c.cost + s.mods[inst].cost).max(0);
+    if let Some(w) = s.whim_cost(inst) {
+        cost = w;
+    }
+    if let Some((nc, _)) = s.next_cost {
+        cost = nc;
+    }
+    let mut m = stance_cost_mult(s.stance, s.stance_level);
+    if s.tbuff(TurnBuff::HalfCost) > 0 {
+        m *= HALF_COST_MULT;
+    }
+    if s.tbuff(TurnBuff::DoubleCost) > 0 {
+        m *= DOUBLE_COST_MULT;
+    }
+    (ceil_eps_i32(cost as f64 * m) - s.cost_cut).max(0)
+}
+
+/// Whether card instance `inst` can currently be played (`sim.playable`).
+pub fn playable(s: &State, inst: usize) -> bool {
+    let c = s.card(inst);
+    if s.tbuff(TurnBuff::NoCard) > 0 {
+        return false;
+    }
+    if (c.card_type == CardType::Active && s.tbuff(TurnBuff::NoActive) > 0)
+        || (c.card_type == CardType::Mental && s.tbuff(TurnBuff::NoMental) > 0)
+    {
+        return false;
+    }
+    if !s.no_tag_buffs.is_empty()
+        && s.no_tag_buffs
+            .iter()
+            .any(|(tag, rem)| *rem > 0 && c.tags.contains(tag.as_str()))
+    {
+        return false;
+    }
+    for cond in &c.conds {
+        if !eval_cond(s, cond) {
+            return false;
+        }
+    }
+    for &(res, amt) in &c.res_costs {
+        if resource_value(s, res) < amt {
+            return false;
+        }
+    }
+    let cost = stamina_cost(s, inst);
+    if c.direct {
+        cost <= s.stamina
+    } else {
+        cost <= s.stamina + s.genki
+    }
+}
+
+/// Playable deduplicated hand card instances followed by `Action::Rest` (`sim.legal_actions`).
+pub fn legal_actions(s: &State) -> Vec<Action> {
+    if s.done || s.turn_over {
+        return Vec::new();
+    }
+    let mut acts = Vec::with_capacity(s.hand.len() + 1);
+    let mut seen: HashSet<(&str, CardMods)> = HashSet::with_capacity(s.hand.len());
+    for &inst in &s.hand {
+        if playable(s, inst) {
+            let key = (s.card(inst).name.as_str(), s.mods[inst]);
+            if seen.insert(key) {
+                acts.push(Action::Play(inst));
+            }
+        }
+    }
+    acts.push(Action::Rest);
+    acts
+}
+
+// ───────────────────────────── zones & choices ─────────────────────────────
+
+/// Shuffle all cards in `deck` except the top `s.known` cards (`sim.shuffle_pile`).
+pub fn shuffle_pile<R: ExamRng>(s: &mut State, rng: &mut R) {
+    let k = s.known.min(s.deck.len());
+    let n = s.deck.len() - k;
+    rng.shuffle(&mut s.deck[..n]);
+}
+
+fn draw_cards<R: ExamRng>(s: &mut State, rng: &mut R, n: usize) {
+    for _ in 0..n {
+        if s.deck.is_empty() {
+            if s.discard.is_empty() {
+                return;
+            }
+            std::mem::swap(&mut s.deck, &mut s.discard);
+            rng.shuffle(&mut s.deck);
+        }
+        let Some(inst) = s.deck.pop() else {
+            return;
+        };
+        if s.hand.len() < HAND_MAX {
+            s.hand.push(inst);
+            fire_triggers(s, rng, TriggerEvent::Move, "hand", 0, None, Some(inst), 0, None);
+        } else {
+            s.discard.push(inst);
+        }
+    }
+}
+
+fn new_card_inst(s: &mut State, cid: crate::pool::CardId) -> usize {
+    let idx = s.cards.len();
+    s.cards.push(cid);
+    s.mods.push(CardMods::default());
+    idx
+}
+
+pub fn upgrade_inst(s: &mut State, inst: usize) {
+    let cid = s.cards[inst];
+    if let Some(u) = s.pool.upgrade_of(cid) {
+        s.cards[inst] = u;
+    }
+}
+
+fn apply_card_mod(s: &mut State, inst: usize, field: &str, delta: i32) {
+    let m = &mut s.mods[inst];
+    match field {
+        "param" => m.param += delta,
+        "times" => m.times += delta,
+        "cost" | "stamina_cost" => m.cost += delta,
+        "genki" => m.genki += delta,
+        other => s.record_skip(&format!("CardMod:{other}")),
+    }
+}
+
+fn scope_instances(s: &State, scope: &str, owner: Option<usize>) -> Vec<usize> {
+    match scope {
+        "self" => owner.into_iter().collect(),
+        "hand" => s.hand.to_vec(),
+        "held" => s.held.to_vec(),
+        "all" => all_active_piles(s),
+        "active" => all_active_piles(s)
+            .into_iter()
+            .filter(|&i| s.card(i).card_type == CardType::Active)
+            .collect(),
+        "mental" => all_active_piles(s)
+            .into_iter()
+            .filter(|&i| s.card(i).card_type == CardType::Mental)
+            .collect(),
+        _ => {
+            if let Some(rest) = scope.strip_prefix("tag:") {
+                let (tag, only) = match rest.split_once('+') {
+                    Some((t, o)) => (t, Some(o)),
+                    None => (rest, None),
+                };
+                all_active_piles(s)
+                    .into_iter()
+                    .filter(|&i| {
+                        let c = s.card(i);
+                        c.tags.contains(tag)
+                            && match only {
+                                None => true,
+                                Some("active") => c.card_type == CardType::Active,
+                                Some("mental") => c.card_type == CardType::Mental,
+                                Some("trouble") => c.card_type == CardType::Trouble,
+                                Some(_) => false,
+                            }
+                    })
+                    .collect()
+            } else if let Some(prefix) = scope.strip_prefix("name:") {
+                all_active_piles(s)
+                    .into_iter()
+                    .filter(|&i| s.card(i).name.starts_with(prefix))
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        }
+    }
+}
+
+fn all_active_piles(s: &State) -> Vec<usize> {
+    let mut out =
+        Vec::with_capacity(s.deck.len() + s.hand.len() + s.discard.len() + s.held.len());
+    out.extend_from_slice(&s.deck);
+    out.extend_from_slice(&s.hand);
+    out.extend_from_slice(&s.discard);
+    out.extend_from_slice(&s.held);
+    out
+}
+
+pub fn option_key(s: &State, inst: Option<usize>) -> OptionKey {
+    match inst {
+        None => OptionKey::None,
+        Some(i) => OptionKey::Card {
+            name: s.card(i).name.clone(),
+            mods: s.mods[i],
+        },
+    }
+}
+
+pub fn distinct(s: &State, pool: &[usize]) -> Vec<usize> {
+    let mut seen: HashSet<(&str, CardMods)> = HashSet::with_capacity(pool.len());
+    let mut out = Vec::with_capacity(pool.len());
+    for &i in pool {
+        let k = (s.card(i).name.as_str(), s.mods[i]);
+        if seen.insert(k) {
+            out.push(i);
+        }
+    }
+    out
+}
+
+pub fn choose<R: ExamRng>(
+    s: &mut State,
+    rng: &mut R,
+    kind: &str,
+    opts: &[Option<usize>],
+) -> Option<usize> {
+    let keys: Vec<OptionKey> = opts.iter().map(|&o| option_key(s, o)).collect();
+    let mut picked: Option<usize> = None;
+    if !s.forced.is_empty() {
+        let want = s.forced.remove(0);
+        picked = match want {
+            ForcedChoice::None => keys.iter().position(|k| matches!(k, OptionKey::None)),
+            ForcedChoice::Exact(target) => keys.iter().position(|k| k == &target),
+            ForcedChoice::Name(target_name) => keys.iter().position(|k| match k {
+                OptionKey::Card { name, .. } => name == &target_name,
+                OptionKey::None => false,
+            }),
+        };
+    }
+    let idx = picked.unwrap_or_else(|| {
+        if opts.len() > 1 {
+            rng.gen_range(opts.len())
+        } else {
+            0
+        }
+    });
+    let chosen_key = keys[idx].clone();
+    s.chosen.push(ChoiceRecord {
+        kind: kind.to_string(),
+        options: keys,
+        chosen: chosen_key,
+    });
+    opts[idx]
+}
+
+/// Choice points encountered by playing `action` from `s` with given `forced` choices (`sim.choice_points`).
+pub fn choice_points(s: &State, action: Action, forced: &[ForcedChoice]) -> Vec<ChoiceRecord> {
+    let mut c = s.clone();
+    c.forced = forced.to_vec();
+    c.chosen.clear();
+    let mut rng = Rng::seed_from_u64(0);
+    apply(&mut c, action, &mut rng);
+    c.chosen
+}
+
+fn remove_one(pile: &mut SmallVec<[usize; 32]>, target: usize) -> bool {
+    if let Some(pos) = pile.iter().position(|&x| x == target) {
+        pile.remove(pos);
+        true
+    } else {
+        false
+    }
+}
+
+fn remove_one_hand(pile: &mut SmallVec<[usize; 8]>, target: usize) -> bool {
+    if let Some(pos) = pile.iter().position(|&x| x == target) {
+        pile.remove(pos);
+        true
+    } else {
+        false
+    }
+}
+
+fn apply_zone<R: ExamRng>(
+    s: &mut State,
+    op: &str,
+    n: i32,
+    src: &str,
+    where_: &str,
+    name: &str,
+    rng: &mut R,
+    owner: Option<usize>,
+) {
+    let count = n.max(0) as usize;
+    match op {
+        "upgrade_hand" => {
+            let hand_copy: SmallVec<[usize; 8]> = s.hand.clone();
+            for i in hand_copy {
+                upgrade_inst(s, i);
+            }
+        }
+        "replace_hand" => {
+            let hand_len = s.hand.len();
+            s.discard.extend_from_slice(&s.hand);
+            s.hand.clear();
+            draw_cards(s, rng, hand_len);
+        }
+        "gen_sleepy" => {
+            let sleepy_id = s.pool.sleepy_id();
+            for _ in 0..count {
+                if s.debuff_immune > 0 {
+                    s.debuff_immune -= 1;
+                    continue;
+                }
+                let inst = new_card_inst(s, sleepy_id);
+                s.trouble += 1;
+                if where_ == "top" {
+                    s.deck.push(inst);
+                } else if where_ == "discard" {
+                    s.discard.push(inst);
+                } else {
+                    let pos = rng.gen_range(s.deck.len() + 1);
+                    s.deck.insert(pos, inst);
+                }
+            }
+        }
+        "unremove" => {
+            let mut moved = Vec::new();
+            let mut stay = SmallVec::<[usize; 16]>::new();
+            let rarities: Vec<&str> = if src == "rarity" {
+                name.split(',').collect()
+            } else {
+                Vec::new()
+            };
+            for &i in &s.removed {
+                let take = match src {
+                    "cost" => s.card(i).cost >= n,
+                    "rarity" => {
+                        let r = s.card(i).rarity.to_uppercase();
+                        rarities.iter().any(|&want| want == r)
+                    }
+                    _ => true,
+                };
+                if take {
+                    moved.push(i);
+                } else {
+                    stay.push(i);
+                }
+            }
+            s.removed = stay;
+            let added_trouble = moved
+                .iter()
+                .filter(|&&i| s.card(i).card_type == CardType::Trouble)
+                .count() as i32;
+            s.trouble += added_trouble;
+            if where_ == "random" {
+                for i in moved {
+                    let pos = rng.gen_range(s.deck.len() + 1);
+                    s.deck.insert(pos, i);
+                }
+            } else {
+                // Insert moved at bottom of deck (front of Vec), preserving order
+                let mut new_deck = SmallVec::with_capacity(moved.len() + s.deck.len());
+                new_deck.extend(moved);
+                new_deck.extend_from_slice(&s.deck);
+                s.deck = new_deck;
+            }
+        }
+        "copy_hand_bottom" => {
+            let mut taken = HashSet::new();
+            for _ in 0..count {
+                let pool: Vec<usize> = s
+                    .hand
+                    .iter()
+                    .copied()
+                    .filter(|&i| s.card(i).card_type != CardType::Trouble && !taken.contains(&i))
+                    .collect();
+                let mut opts: Vec<Option<usize>> = Vec::with_capacity(pool.len() + 1);
+                opts.push(None);
+                opts.extend(distinct(s, &pool).into_iter().map(Some));
+                let picked = choose(s, rng, op, &opts);
+                let Some(inst) = picked else {
+                    break;
+                };
+                taken.insert(inst);
+                let cid = s.cards[inst];
+                let copy_inst = new_card_inst(s, cid);
+                s.deck.insert(0, copy_inst);
+            }
+        }
+        "remove_trouble" => {
+            let mut removed_count = 0i32;
+            let mut new_deck = SmallVec::with_capacity(s.deck.len());
+            for &i in &s.deck {
+                if s.card(i).card_type == CardType::Trouble {
+                    s.removed.push(i);
+                    removed_count += 1;
+                } else {
+                    new_deck.push(i);
+                }
+            }
+            s.deck = new_deck;
+            let mut new_discard = SmallVec::with_capacity(s.discard.len());
+            for &i in &s.discard {
+                if s.card(i).card_type == CardType::Trouble {
+                    s.removed.push(i);
+                    removed_count += 1;
+                } else {
+                    new_discard.push(i);
+                }
+            }
+            s.discard = new_discard;
+            s.trouble -= removed_count;
+        }
+        "remove_sleepy" => {
+            let sleepy_id = s.pool.sleepy_id();
+            if let Some(pos) = s.deck.iter().position(|&i| s.cards[i] == sleepy_id) {
+                let inst = s.deck.remove(pos);
+                s.removed.push(inst);
+                s.trouble -= 1;
+                return;
+            }
+            if let Some(pos) = s.discard.iter().position(|&i| s.cards[i] == sleepy_id) {
+                let inst = s.discard.remove(pos);
+                s.removed.push(inst);
+                s.trouble -= 1;
+            }
+        }
+        "hold_pick" | "hold_hand" => {
+            let sleepy_id = s.pool.sleepy_id();
+            for _ in 0..count {
+                let raw_pool: Vec<usize> = if op == "hold_hand" {
+                    s.hand.to_vec()
+                } else if src == "deck" {
+                    s.deck.to_vec()
+                } else {
+                    let mut p = Vec::with_capacity(s.deck.len() + s.discard.len());
+                    p.extend_from_slice(&s.deck);
+                    p.extend_from_slice(&s.discard);
+                    p
+                };
+                let pool: Vec<usize> = raw_pool
+                    .into_iter()
+                    .filter(|&i| s.cards[i] != sleepy_id && Some(i) != owner)
+                    .collect();
+                if pool.is_empty() {
+                    break;
+                }
+                let opts: Vec<Option<usize>> = distinct(s, &pool).into_iter().map(Some).collect();
+                let Some(best) = choose(s, rng, op, &opts) else {
+                    break;
+                };
+                if !remove_one_hand(&mut s.hand, best) && !remove_one(&mut s.deck, best) {
+                    remove_one(&mut s.discard, best);
+                }
+                s.held.push(best);
+                fire_triggers(s, rng, TriggerEvent::Move, "held", 0, None, Some(best), 0, None);
+            }
+        }
+        "hold_self" => {
+            if let Some(own) = owner {
+                if remove_one(&mut s.discard, own) {
+                    s.held.push(own);
+                } else if let Some(pos) = s.removed.iter().position(|&x| x == own) {
+                    s.removed.remove(pos);
+                    s.held.push(own);
+                }
+            }
+        }
+        "unhold_to_hand" => {
+            while !s.held.is_empty() && s.hand.len() < HAND_MAX {
+                let inst = s.held.remove(0);
+                s.hand.push(inst);
+            }
+        }
+        "gen_upgraded_to_hand" => {
+            if s.hand.len() < HAND_MAX {
+                let ups_len = s.pool.free_upgraded().len();
+                if ups_len > 0 {
+                    let pick = rng.gen_range(ups_len);
+                    let cid = s.pool.free_upgraded()[pick];
+                    let inst = new_card_inst(s, cid);
+                    s.hand.push(inst);
+                }
+            }
+        }
+        "move_random" => {
+            for _ in 0..count {
+                let mut pool = Vec::new();
+                for &i in s.deck.iter().chain(s.discard.iter()) {
+                    let c = s.card(i);
+                    if name.is_empty() || c.card_type.as_str() == name || c.rarity == name {
+                        pool.push(i);
+                    }
+                }
+                if pool.is_empty() {
+                    break;
+                }
+                let pick = pool[rng.gen_range(pool.len())];
+                if !remove_one(&mut s.deck, pick) {
+                    remove_one(&mut s.discard, pick);
+                }
+                s.deck.push(pick);
+            }
+        }
+        "move_named" if where_ == "hand" => {
+            let deck_copy = s.deck.clone();
+            for i in deck_copy {
+                if s.hand.len() >= HAND_MAX {
+                    break;
+                }
+                if s.card(i).name.starts_with(name) {
+                    remove_one(&mut s.deck, i);
+                    s.hand.push(i);
+                }
+            }
+            let discard_copy = s.discard.clone();
+            for i in discard_copy {
+                if s.hand.len() >= HAND_MAX {
+                    break;
+                }
+                if s.card(i).name.starts_with(name) {
+                    remove_one(&mut s.discard, i);
+                    s.hand.push(i);
+                }
+            }
+        }
+        other => s.record_skip(&format!("Zone:{other}")),
+    }
+}
+
+// ───────────────────────────── effects ─────────────────────────────
+
+fn apply_gain<R: ExamRng>(
+    s: &mut State,
+    rng: &mut R,
+    res: Resource,
+    amount: f64,
+    mot_mult: f64,
+    fixed: bool,
+    per_used: Option<(i32, i32)>,
+    inst: Option<usize>,
+    is_first_genki: bool,
+    depth: u8,
+) {
+    let mut amt = amount;
+    if let Some((n, inc)) = per_used {
+        if n > 0 {
+            amt += (inc * (s.cards_used / n)) as f64;
+        } else if n < 0 {
+            let pile_len = (s.deck.len() + s.discard.len()) as i32;
+            amt = (inc * (pile_len / (-n))) as f64;
+        }
+    }
+    match res {
+        Resource::Genki => {
+            if s.tbuff(TurnBuff::NoGenki) > 0 && !fixed {
+                return;
+            }
+            if is_first_genki {
+                if let Some(i) = inst {
+                    amt += s.mods[i].genki as f64;
+                }
+            }
+            if !fixed {
+                amt += s.motivation as f64 * mot_mult;
+                if s.tbuff(TurnBuff::Anxiety) > 0 {
+                    amt *= ANXIETY_MULT;
+                }
+                amt = (amt - s.pct_sum(&PctKind::Timid)).max(0.0);
+            }
+            amt = amt * (1.0 + s.pct_sum(&PctKind::Gain(Resource::Genki)) / 100.0)
+                + s.pct_sum(&PctKind::Add(Resource::Genki));
+        }
+        Resource::Impression
+        | Resource::Focus
+        | Resource::Motivation
+        | Resource::Good
+        | Resource::Perfect
+        | Resource::Fullpower
+        | Resource::Enthusiasm => {
+            if s.meta != MetaPhase::None
+                && amt > 0.0
+                && matches!(res, Resource::Focus | Resource::Good | Resource::Perfect)
+            {
+                amt += s.meta.gain_delta();
+            }
+            amt = amt * (1.0 + s.pct_sum(&PctKind::Gain(res)) / 100.0)
+                + s.pct_sum(&PctKind::Add(res));
+        }
+        Resource::Stamina => {}
+    }
+
+    let delta = ceil_eps_i32(amt);
+    if res == Resource::Stamina {
+        s.stamina = (s.stamina + delta).min(s.max_stamina);
+        return;
+    }
+    if res == Resource::Fullpower {
+        s.fullpower_total += delta;
+    }
+    let had = resource_value(s, res);
+    set_resource(s, res, had + delta);
+
+    if had <= 0 && delta > 0 && !s.unfresh {
+        match res {
+            Resource::Good => s.fresh_res |= FRESH_GOOD,
+            Resource::Perfect => s.fresh_res |= FRESH_PERFECT,
+            Resource::Impression => s.fresh_res |= FRESH_IMPRESSION,
+            _ => {}
+        }
+    }
+    if depth < 3 && delta > 0 {
+        fire_triggers(
+            s,
+            rng,
+            TriggerEvent::Gain,
+            res.as_str(),
+            delta,
+            None,
+            None,
+            depth + 1,
+            None,
+        );
+    }
+}
+
+fn apply_stance<R: ExamRng>(
+    s: &mut State,
+    rng: &mut R,
+    kind: Option<StanceKind>,
+    mut level: u8,
+    depth: u8,
+) {
+    if s.tbuff(TurnBuff::StanceLock) > 0
+        || (s.stance == Some(StanceKind::Fullpower) && kind.is_some())
+        || (s.stance == Some(StanceKind::Leisure) && kind == Some(StanceKind::Preserve))
+    {
+        return;
+    }
+    let old = s.stance;
+    let old_level = s.stance_level;
+    if kind == old && matches!(kind, Some(StanceKind::Strength | StanceKind::Preserve)) {
+        level = level.max(old_level + 1).min(2);
+    }
+    if old == Some(StanceKind::Preserve)
+        && !matches!(kind, Some(StanceKind::Preserve | StanceKind::Leisure))
+    {
+        let (enth, genki, plays) = match old_level {
+            1 => (5, 0, 1),
+            2 => (8, 5, 1),
+            _ => (0, 0, 0),
+        };
+        s.enthusiasm += enth;
+        s.genki += genki;
+        s.plays_left += plays;
+    }
+    if old == Some(StanceKind::Leisure) && kind != Some(StanceKind::Leisure) {
+        // LEISURE_RELEASE = (10, 5, 1); enthusiasm skipped when entering fullpower
+        s.genki += 5;
+        s.plays_left += 1;
+        if kind != Some(StanceKind::Fullpower) {
+            s.enthusiasm += 10;
+        }
+    }
+    let Some(new_kind) = kind else {
+        s.stance = None;
+        s.stance_level = 0;
+        return;
+    };
+    let new_level = if matches!(new_kind, StanceKind::Fullpower | StanceKind::Leisure) {
+        1
+    } else {
+        level
+    };
+    s.stance = Some(new_kind);
+    s.stance_level = new_level;
+    s.stance_changes += 1;
+    s.stance_counts[stance_index(new_kind)] += 1;
+    if depth < 3 {
+        fire_triggers(
+            s,
+            rng,
+            TriggerEvent::StanceEnter,
+            new_kind.as_str(),
+            new_level as i32,
+            None,
+            None,
+            depth + 1,
+            None,
+        );
+        fire_triggers(
+            s,
+            rng,
+            TriggerEvent::StanceChange,
+            "",
+            0,
+            None,
+            None,
+            depth + 1,
+            None,
+        );
+    }
+}
+
+fn apply_buff(s: &mut State, kind: &str, value: f64, turns: Option<i32>) {
+    if is_debuff_kind(kind) && s.debuff_immune > 0 {
+        s.debuff_immune -= 1;
+        return;
+    }
+    if let Some(tb) = TurnBuff::from_name(kind) {
+        let idx = tb as usize;
+        if s.tbuff[idx] == 0 && !s.unfresh {
+            s.fresh_tbuff |= 1u16 << idx;
+        }
+        s.tbuff[idx] += turns.unwrap_or(1);
+    } else if let Some(tag) = kind.strip_prefix("no_tag:") {
+        let add = turns.unwrap_or(1);
+        if let Some((_, rem)) = s.no_tag_buffs.iter_mut().find(|(t, _)| t == tag) {
+            *rem += add;
+        } else {
+            if !s.unfresh {
+                s.fresh_no_tag.push(tag.to_string());
+            }
+            s.no_tag_buffs.push((tag.to_string(), add));
+        }
+    } else if kind == "cost_cut" {
+        s.cost_cut += value as i32;
+    } else if kind == "cost_add" {
+        s.cost_cut -= value as i32;
+    } else if kind == "debuff_immune" {
+        s.debuff_immune += value as i32;
+    } else if let Some(pct_kind) = PctKind::from_name(kind) {
+        s.add_pct(pct_kind, value, turns);
+    } else if kind == "metamorphosis" {
+        s.meta = if value as i32 == 2 {
+            MetaPhase::Show
+        } else {
+            MetaPhase::Prep
+        };
+        s.meta_half = s.mults.len() / 2;
+    } else {
+        s.record_skip(&format!("Buff:{kind}"));
+    }
+}
+
+fn consume_res(s: &mut State, res: Resource, amount: i32) {
+    if res == Resource::Stamina {
+        s.stamina = (s.stamina - amount).max(0);
+        return;
+    }
+    let have = resource_value(s, res);
+    set_resource(s, res, (have - amount).max(0));
+    match res {
+        Resource::Genki => s.consumed_genki += have.min(amount),
+        Resource::Impression => s.consumed_impression += have.min(amount),
+        _ => {}
+    }
+}
+
+fn install_trigger(s: &mut State, trig: &TriggerData, owner: Option<usize>, at: usize) {
+    let expiry = if let Some(until) = trig.until {
+        Some(until.max(0) as usize)
+    } else if let Some(turns) = trig.turns {
+        if turns > 0 {
+            let mut exp = at + turns as usize - 1;
+            if matches!(trig.event, TriggerEvent::TurnStart | TriggerEvent::TurnDrawn) {
+                exp += 1;
+            }
+            Some(exp)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let id = s.next_trigger_id;
+    s.next_trigger_id += 1;
+    s.triggers.push(TriggerEntry {
+        id,
+        trigger: Arc::new(trig.clone()),
+        left: trig.limit,
+        expiry,
+        count: 0,
+        owner,
+    });
+}
+
+/// Run a slice of effects (`sim.run`).
+pub fn apply_effects<R: ExamRng>(
+    s: &mut State,
+    effects: &[Effect],
+    rng: &mut R,
+    inst: Option<usize>,
+    depth: u8,
+) {
+    run_effects_inner(s, effects, rng, inst, depth, None);
+}
+
+fn run_effects_inner<R: ExamRng>(
+    s: &mut State,
+    effects: &[Effect],
+    rng: &mut R,
+    inst: Option<usize>,
+    depth: u8,
+    first_genki_idx: Option<usize>,
+) {
+    let mods = inst.map(|i| s.mods[i]).unwrap_or_default();
+    for (idx, e) in effects.iter().enumerate() {
+        match e {
+            Effect::Score {
+                value,
+                times,
+                focus_mult,
+                good_mult,
+                enth_mult,
+                fp_pct,
+                per_used,
+            } => {
+                let mut base = (*value + mods.param) as f64;
+                if *fp_pct != 0 {
+                    base += s.fullpower_total as f64 * (*fp_pct as f64) / 100.0;
+                }
+                if let Some((n, inc)) = per_used {
+                    if *n > 0 {
+                        base += (inc * (s.cards_used / n)) as f64;
+                    }
+                }
+                let hits = (*times + mods.times).max(1);
+                for _ in 0..hits {
+                    score_hit(s, base, *focus_mult, *good_mult, *enth_mult);
+                }
+            }
+            Effect::Gain {
+                res,
+                amount,
+                mot_mult,
+                fixed,
+                per_used,
+                ..
+            } => {
+                let is_first = first_genki_idx == Some(idx);
+                apply_gain(
+                    s, rng, *res, *amount, *mot_mult, *fixed, *per_used, inst, is_first, depth,
+                );
+            }
+            Effect::ScorePct { res, pct } => {
+                let v = source_value(s, *res);
+                score_hit(s, v * pct / 100.0, 1.0, 1.0, 1.0);
+            }
+            Effect::If { cond, then } => {
+                if eval_cond(s, cond) {
+                    run_effects_inner(s, then, rng, inst, depth, None);
+                }
+            }
+            Effect::Draw { n } => {
+                if *n > 0 {
+                    draw_cards(s, rng, *n as usize);
+                }
+            }
+            Effect::ExtraPlay { n } => {
+                s.plays_left += *n;
+            }
+            Effect::Stance { kind, level } => {
+                apply_stance(s, rng, Some(*kind), (*level).max(1) as u8, depth);
+            }
+            Effect::Buff { kind, value, turns } => {
+                apply_buff(s, kind, *value, *turns);
+            }
+            Effect::Delayed {
+                turns,
+                then,
+                at_end,
+            } => {
+                let at = if *turns < 0 {
+                    s.max_turns
+                } else {
+                    s.turn + *turns as usize
+                };
+                s.delayed.push(DelayedEntry {
+                    at_turn: at,
+                    at_end: *at_end,
+                    effects: Arc::from(then.as_slice()),
+                });
+            }
+            Effect::Trigger(trig) => {
+                let turn = s.turn;
+                install_trigger(s, trig, inst, turn);
+            }
+            Effect::StageStart { then } => {
+                run_effects_inner(s, then, rng, inst, depth, None);
+            }
+            Effect::Consume { res, amount } | Effect::ResCost { res, amount } => {
+                consume_res(s, *res, *amount);
+            }
+            Effect::SetRes { res, value, half } => {
+                let new_val = if *half {
+                    resource_value(s, *res) / 2
+                } else {
+                    *value
+                };
+                set_resource(s, *res, new_val);
+            }
+            Effect::MulRes { res, factor } => {
+                let cur = resource_value(s, *res);
+                set_resource(s, *res, ceil_eps_i32(cur as f64 * *factor));
+            }
+            Effect::Convert { src, pct, dst } => {
+                let v = source_value(s, *src);
+                apply_gain(
+                    s,
+                    rng,
+                    *dst,
+                    v * pct / 100.0,
+                    1.0,
+                    true,
+                    None,
+                    None,
+                    false,
+                    depth,
+                );
+            }
+            Effect::Heal { amount, pct_max } => {
+                let pct_amt = (s.max_stamina as f64 * pct_max / 100.0).ceil() as i32;
+                s.stamina = (s.stamina + amount + pct_amt).min(s.max_stamina);
+            }
+            Effect::LoseStamina { pct_max } => {
+                let loss = (s.max_stamina as f64 * pct_max / 100.0).ceil() as i32;
+                s.stamina = (s.stamina - loss).max(0);
+            }
+            Effect::CardMod(cm) => {
+                let targets = scope_instances(s, &cm.scope, inst);
+                for target in targets {
+                    apply_card_mod(s, target, &cm.field, cm.delta);
+                }
+            }
+            Effect::Zone {
+                op,
+                n,
+                src,
+                where_,
+                name,
+            } => {
+                apply_zone(s, op, *n, src, where_, name, rng, inst);
+            }
+            Effect::RepeatNext {
+                n,
+                active_only,
+                uses,
+                turns,
+            } => {
+                s.repeat.push(RepeatEntry {
+                    n: *n,
+                    active_only: *active_only,
+                    uses: *uses,
+                    turns: *turns,
+                });
+            }
+            Effect::NextCost { value, uses } => {
+                s.next_cost = Some((*value, *uses));
+            }
+            Effect::ExtraTurn { n } => {
+                if *n > 0 {
+                    let add = *n as usize;
+                    s.max_turns += add;
+                    let last_mult = s.mults.last().copied().unwrap_or(1.0);
+                    for _ in 0..add {
+                        s.mults.push(last_mult);
+                    }
+                    if let Some(&last_tt) = s.turn_types.last() {
+                        for _ in 0..add {
+                            s.turn_types.push(last_tt);
+                        }
+                    }
+                }
+            }
+            Effect::Growth { .. } => {}
+            Effect::Replay { .. } => s.record_skip("Replay"),
+            Effect::Unknown { .. } => s.record_skip("Unknown"),
+            Effect::UseCond { .. } => s.record_skip("UseCond"),
+            Effect::StaminaCostLine { .. } => s.record_skip("StaminaCostLine"),
+            Effect::StartInHand {} => s.record_skip("StartInHand"),
+            Effect::OnceLine {} => s.record_skip("OnceLine"),
+        }
+    }
+}
+
+fn trigger_matches(
+    trig: &TriggerData,
+    filt: &str,
+    n: i32,
+    card: Option<&Card>,
+    owner: Option<usize>,
+    inst: Option<usize>,
+) -> bool {
+    let f = trig.filter.as_str();
+    match trig.event {
+        TriggerEvent::Use | TriggerEvent::Used | TriggerEvent::EveryUse => {
+            if f.is_empty() || f == "turn" {
+                return true;
+            }
+            if f == "self" {
+                return owner == inst;
+            }
+            if f == "active" {
+                return card.is_some_and(|c| c.card_type == CardType::Active);
+            }
+            if f == "mental" {
+                return card.is_some_and(|c| c.card_type == CardType::Mental);
+            }
+            if let Some(tag) = f.strip_prefix("tag:") {
+                return card.is_some_and(|c| c.tags.contains(tag));
+            }
+            if let Some(prefix) = f.strip_prefix("name:") {
+                return card.is_some_and(|c| c.name.starts_with(prefix));
+            }
+            false
+        }
+        TriggerEvent::Gain => f == filt && n >= trig.n,
+        TriggerEvent::StanceEnter => f == filt && (trig.n == 0 || trig.n == n),
+        TriggerEvent::Move => f == filt && owner == inst,
+        _ => true,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fire_triggers<R: ExamRng>(
+    s: &mut State,
+    rng: &mut R,
+    event: TriggerEvent,
+    filt: &str,
+    n: i32,
+    card_id: Option<crate::pool::CardId>,
+    owner: Option<usize>,
+    depth: u8,
+    skip_every_use_from_id: Option<u64>,
+) {
+    if s.triggers.is_empty() || depth > 3 {
+        return;
+    }
+    let ids: SmallVec<[u64; 16]> = s.triggers.iter().map(|t| t.id).collect();
+    for tid in ids {
+        let Some(pos) = s.triggers.iter().position(|t| t.id == tid) else {
+            continue;
+        };
+        if let Some(min_id) = skip_every_use_from_id {
+            if tid >= min_id && s.triggers[pos].trigger.filter != "turn" {
+                continue;
+            }
+        }
+        if let Some(exp) = s.triggers[pos].expiry {
+            if s.turn > exp {
+                s.triggers.remove(pos);
+                continue;
+            }
+        }
+        if s.triggers[pos].trigger.event != event {
+            continue;
+        }
+        let inst = s.triggers[pos].owner;
+        let matched = {
+            let card_ref = card_id.map(|cid| s.pool.get(cid));
+            trigger_matches(&s.triggers[pos].trigger, filt, n, card_ref, owner, inst)
+        };
+        if !matched {
+            continue;
+        }
+        if event == TriggerEvent::EveryUse {
+            s.triggers[pos].count += 1;
+            let num = if s.triggers[pos].trigger.filter == "turn" {
+                s.turn_uses
+            } else {
+                s.triggers[pos].count
+            };
+            let denom = s.triggers[pos].trigger.n.max(1);
+            if num % denom != 0 {
+                continue;
+            }
+        }
+        if let Some(cond) = s.triggers[pos].trigger.cond.clone() {
+            if !eval_cond(s, &cond) {
+                continue;
+            }
+        }
+        let trig_arc = Arc::clone(&s.triggers[pos].trigger);
+        run_effects_inner(s, &trig_arc.then, rng, inst, depth, None);
+        if let Some(cur_pos) = s.triggers.iter().position(|t| t.id == tid) {
+            if let Some(left) = s.triggers[cur_pos].left.as_mut() {
+                *left -= 1;
+                if *left <= 0 {
+                    s.triggers.remove(cur_pos);
+                }
+            }
+        }
+    }
+}
+
+// ───────────────────────────── turn flow ─────────────────────────────
+
+fn start_turn<R: ExamRng>(s: &mut State, rng: &mut R, first: bool) {
+    s.plays_left = 1;
+    s.turn_uses = 0;
+    s.turn_over = false;
+    s.fresh_res = 0;
+    s.fresh_tbuff = 0;
+    s.fresh_no_tag.clear();
+    for p in &mut s.pct {
+        p.fresh = false;
+    }
+    s.whim.clear();
+    s.unfresh = true;
+
+    let mut entered_fp = false;
+    if s.stance == Some(StanceKind::Fullpower) {
+        s.stance = None;
+        s.stance_level = 0;
+        fire_triggers(s, rng, TriggerEvent::FullpowerEnd, "", 0, None, None, 0, None);
+    }
+    if s.fullpower >= FULLPOWER_AT && s.tbuff(TurnBuff::StanceLock) == 0 {
+        s.fullpower -= FULLPOWER_AT;
+        apply_stance(s, rng, Some(StanceKind::Fullpower), 1, 0);
+        entered_fp = true;
+    }
+
+    let due: Vec<Arc<[Effect]>> = {
+        let mut due_list = Vec::new();
+        let mut keep = Vec::with_capacity(s.delayed.len());
+        for d in std::mem::take(&mut s.delayed) {
+            if d.at_turn == s.turn && !d.at_end {
+                due_list.push(d.effects);
+            } else {
+                keep.push(d);
+            }
+        }
+        s.delayed = keep;
+        due_list
+    };
+    for eff in due {
+        apply_effects(s, &eff, rng, None, 0);
+    }
+
+    fire_triggers(s, rng, TriggerEvent::TurnStart, "", 0, None, None, 0, None);
+
+    let hand_down = s.pct_sum(&PctKind::HandDown) as i32;
+    let mut n = (DRAW_PER_TURN as i32 - hand_down).max(0) + s.extra_draw;
+    if first {
+        let innate_cnt = s
+            .deck
+            .iter()
+            .filter(|&&i| s.card(i).start_in_hand)
+            .count() as i32;
+        n = n.max(innate_cnt);
+    }
+    if n > 0 {
+        draw_cards(s, rng, n as usize);
+    }
+
+    if entered_fp {
+        s.plays_left += 1;
+        while !s.held.is_empty() && s.hand.len() < HAND_MAX {
+            let inst = s.held.remove(0);
+            s.hand.push(inst);
+        }
+    }
+
+    if s.tbuff(TurnBuff::Whim) > 0 && !first {
+        let hand_copy = s.hand.clone();
+        for inst in hand_copy {
+            let cost = WHIM_COSTS[rng.gen_range(WHIM_COSTS.len())];
+            s.whim.push((inst, cost));
+        }
+    }
+
+    fire_triggers(s, rng, TriggerEvent::TurnDrawn, "", 0, None, None, 0, None);
+    s.unfresh = false;
+}
+
+/// Play one card instance or rest (`sim.apply`). Sets `s.turn_over` when plays run out.
+pub fn apply<R: ExamRng>(s: &mut State, action: Action, rng: &mut R) {
+    let inst = match action {
+        Action::Rest => {
+            s.stamina = (s.stamina + REST_HEAL).min(s.max_stamina);
+            fire_triggers(s, rng, TriggerEvent::Skip, "", 0, None, None, 0, None);
+            s.turn_over = true;
+            return;
+        }
+        Action::Play(i) => i,
+    };
+
+    let cid = s.cards[inst];
+    let cost = stamina_cost(s, inst);
+    if let Some((v, uses)) = s.next_cost {
+        s.next_cost = if uses > 1 { Some((v, uses - 1)) } else { None };
+    }
+
+    let (direct, card_type, once, res_costs) = {
+        let c = s.pool.get(cid);
+        (c.direct, c.card_type, c.once, c.res_costs.clone())
+    };
+
+    if direct {
+        s.stamina -= cost;
+        s.consumed_stamina += cost;
+    } else {
+        let g = s.genki.min(cost);
+        s.genki -= g;
+        s.consumed_genki += g;
+        let hp_paid = cost - g;
+        s.stamina -= hp_paid;
+        s.consumed_stamina += hp_paid;
+        if hp_paid > 0 {
+            fire_triggers(s, rng, TriggerEvent::CostStamina, "", 0, None, None, 0, None);
+        }
+    }
+
+    for (res, amt) in res_costs {
+        consume_res(s, res, amt);
+    }
+
+    if s.stance == Some(StanceKind::Strength) && s.stance_level == 2 {
+        s.stamina = (s.stamina - 1).max(0);
+    }
+
+    remove_one_hand(&mut s.hand, inst);
+    s.plays_left -= 1;
+    s.cards_used += 1;
+    s.turn_uses += 1;
+
+    fire_triggers(s, rng, TriggerEvent::Use, "", 0, Some(cid), Some(inst), 0, None);
+
+    let mut reps = 1;
+    if let Some(first_rep) = s.repeat.first().copied() {
+        if !first_rep.active_only || card_type == CardType::Active {
+            reps += first_rep.n;
+            if first_rep.uses <= 1 {
+                s.repeat.remove(0);
+            } else {
+                s.repeat[0].uses -= 1;
+            }
+        }
+    }
+
+    let before_trigger_id = s.next_trigger_id;
+    let first_genki_idx = s.pool.first_genki_idx(cid);
+    let pool_clone = Arc::clone(&s.pool);
+    let card_effects = &pool_clone.get(cid).effects;
+    for _ in 0..reps {
+        run_effects_inner(s, card_effects, rng, Some(inst), 0, first_genki_idx);
+    }
+
+    if !s.held.contains(&inst) {
+        if once {
+            s.removed.push(inst);
+            if card_type == CardType::Trouble {
+                s.trouble -= 1;
+            }
+            fire_triggers(s, rng, TriggerEvent::Removed, "", 0, None, None, 0, None);
+        } else {
+            s.discard.push(inst);
+        }
+    }
+
+    fire_triggers(s, rng, TriggerEvent::Used, "", 0, Some(cid), Some(inst), 0, None);
+    fire_triggers(
+        s,
+        rng,
+        TriggerEvent::EveryUse,
+        "",
+        0,
+        Some(cid),
+        Some(inst),
+        0,
+        Some(before_trigger_id),
+    );
+
+    s.last_type = Some(card_type);
+    if s.plays_left <= 0 {
+        s.turn_over = true;
+    }
+}
+
+/// Turn end without next-turn start (`sim.close_turn`). Returns `true` if a next turn should start.
+pub fn close_turn<R: ExamRng>(s: &mut State, rng: &mut R) -> bool {
+    let due: Vec<Arc<[Effect]>> = {
+        let mut due_list = Vec::new();
+        let mut keep = Vec::with_capacity(s.delayed.len());
+        for d in std::mem::take(&mut s.delayed) {
+            if d.at_turn == s.turn && d.at_end {
+                due_list.push(d.effects);
+            } else {
+                keep.push(d);
+            }
+        }
+        s.delayed = keep;
+        due_list
+    };
+    for eff in due {
+        apply_effects(s, &eff, rng, None, 0);
+    }
+
+    fire_triggers(s, rng, TriggerEvent::TurnEnd, "", 0, None, None, 0, None);
+
+    let extra_imp = s.pct_sum(&PctKind::ImpressionExtra) as i32;
+    let imp_hits = (1 + extra_imp).max(0);
+    for _ in 0..imp_hits {
+        if s.impression > 0 {
+            let base = s.impression as f64 * (1.0 + s.pct_sum(&PctKind::BoostImpression) / 100.0);
+            score_hit(s, base, 1.0, 1.0, 1.0);
+        }
+    }
+
+    s.discard.extend_from_slice(&s.hand);
+    s.hand.clear();
+
+    if s.turn >= s.max_turns {
+        s.turn += 1;
+        s.done = true;
+        s.turn_over = true;
+        return false;
+    }
+
+    // Tick turn-count statuses except those newly applied (from 0) during this turn
+    if s.good > 0 && (s.fresh_res & FRESH_GOOD) == 0 {
+        s.good -= 1;
+    }
+    if s.perfect > 0 && (s.fresh_res & FRESH_PERFECT) == 0 {
+        s.perfect -= 1;
+    }
+    if s.impression > 0 && (s.fresh_res & FRESH_IMPRESSION) == 0 {
+        s.impression -= 1;
+    }
+
+    for i in 0..TURN_BUFF_COUNT {
+        if s.tbuff[i] > 0 && (s.fresh_tbuff & (1u16 << i)) == 0 {
+            s.tbuff[i] = (s.tbuff[i] - 1).max(0);
+        }
+    }
+
+    let mut next_no_tag = SmallVec::new();
+    for (tag, mut rem) in std::mem::take(&mut s.no_tag_buffs) {
+        if !s.fresh_no_tag.iter().any(|f| f == &tag) {
+            rem -= 1;
+        }
+        if rem > 0 {
+            next_no_tag.push((tag, rem));
+        }
+    }
+    s.no_tag_buffs = next_no_tag;
+
+    let mut next_pct = SmallVec::with_capacity(s.pct.len());
+    for mut entry in std::mem::take(&mut s.pct) {
+        if !entry.fresh {
+            if let Some(t) = entry.turns.as_mut() {
+                *t -= 1;
+            }
+        }
+        if entry.turns.is_none_or(|t| t > 0) {
+            next_pct.push(entry);
+        }
+    }
+    s.pct = next_pct;
+
+    if s.tbuff(TurnBuff::EnthusiasmExtend) == 0 {
+        s.enthusiasm = 0;
+    }
+
+    s.turn += 1;
+    if s.meta == MetaPhase::Prep && s.turn - 1 >= s.meta_half {
+        s.meta = MetaPhase::Show;
+    }
+    if s.turn > s.max_turns {
+        s.done = true;
+        s.turn_over = true;
+        return false;
+    }
+    true
+}
+
+/// Turn end followed by next turn start (`sim.end_turn`).
+pub fn end_turn<R: ExamRng>(s: &mut State, rng: &mut R) {
+    if close_turn(s, rng) {
+        start_turn(s, rng, false);
+    }
+}
+
+/// Play `action` and automatically advance the turn when `s.turn_over` (`sim.step`).
+pub fn step<R: ExamRng>(s: &mut State, action: Action, rng: &mut R) {
+    apply(s, action, rng);
+    if s.turn_over && !s.done {
+        end_turn(s, rng);
+    }
+}
+
+/// Install stage events, P items, turn types, and extra draw (`sim.add_stage`).
+pub fn add_stage(
+    s: &mut State,
+    events: &BTreeMap<usize, Vec<Effect>>,
+    items: &[Vec<Effect>],
+    turn_types: Option<&[TurnType]>,
+    extra_draw: i32,
+    now: usize,
+) {
+    if let Some(tts) = turn_types {
+        s.turn_types.clear();
+        s.turn_types.extend_from_slice(tts);
+    }
+    s.extra_draw += extra_draw;
+    for (&turn, effs) in events {
+        schedule_stage_effects(s, effs, turn, now);
+    }
+    for effs in items {
+        schedule_stage_effects(s, effs, 1, now);
+    }
+}
+
+fn schedule_stage_effects(s: &mut State, effects: &[Effect], at: usize, now: usize) {
+    for e in effects {
+        match e {
+            Effect::StageStart { then } => {
+                schedule_stage_effects(s, then, 1, now);
+            }
+            Effect::Delayed {
+                turns,
+                then,
+                at_end,
+            } if *turns >= 0 => {
+                let when = at + *turns as usize;
+                if *at_end {
+                    if when >= now {
+                        s.delayed.push(DelayedEntry {
+                            at_turn: when,
+                            at_end: true,
+                            effects: Arc::from(then.as_slice()),
+                        });
+                    }
+                } else {
+                    schedule_stage_effects(s, then, when, now);
+                }
+            }
+            Effect::Trigger(trig) if at <= now => {
+                install_trigger(s, trig, None, at);
+            }
+            Effect::Buff { kind, value, turns } if kind == "metamorphosis" && at <= now => {
+                apply_buff(s, kind, *value, *turns);
+                if s.meta == MetaPhase::Prep && now > s.meta_half {
+                    s.meta = MetaPhase::Show;
+                }
+            }
+            _ if at > now => {
+                s.delayed.push(DelayedEntry {
+                    at_turn: at,
+                    at_end: false,
+                    effects: Arc::from([e.clone()]),
+                });
+            }
+            _ => {}
+        }
+    }
+}

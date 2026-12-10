@@ -1,0 +1,172 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use gk_rules::{Card, CardType, Effect, Resource};
+
+/// Compact index into a `CardPool`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CardId(pub u16);
+
+/// Build the `眠気` trouble card matching `sim.SLEEPY`.
+pub fn sleepy_card() -> Card {
+    Card {
+        name: "眠気".to_string(),
+        plan: String::new(),
+        card_type: CardType::Trouble,
+        rarity: String::new(),
+        upgraded: false,
+        cost: 0,
+        direct: false,
+        res_costs: Vec::new(),
+        conds: Vec::new(),
+        effects: Vec::new(),
+        once: true,
+        unique: false,
+        start_in_hand: false,
+        lines: Vec::new(),
+        unknown: Vec::new(),
+        tags: BTreeSet::new(),
+    }
+}
+
+/// Shared, immutable catalogue of card definitions referenced by `State`.
+/// Cloning `State` only clones `Arc<CardPool>` (O(1)).
+#[derive(Debug, Clone)]
+pub struct CardPool {
+    cards: Vec<Card>,
+    first_genki_idx: Vec<Option<usize>>,
+    by_name: HashMap<String, CardId>,
+    upgrade_of: Vec<Option<CardId>>,
+    sleepy_id: CardId,
+    free_upgraded: Vec<CardId>,
+}
+
+impl CardPool {
+    /// Build a pool from an explicit library (`name -> Card`) and deck cards.
+    /// Any deck card not present in `lib` (or customized with different effects) gets its own `CardId`.
+    pub fn build(deck: &[Card], lib: &BTreeMap<String, Card>) -> (Self, Vec<CardId>) {
+        let mut cards = Vec::with_capacity(lib.len() + deck.len() + 1);
+        let mut by_name = HashMap::with_capacity(lib.len() + deck.len() + 1);
+
+        // Slot 0 is always SLEEPY
+        let sleepy_id = CardId(0);
+        cards.push(sleepy_card());
+        by_name.insert("眠気".to_string(), sleepy_id);
+
+        for (name, card) in lib {
+            if name == "眠気" && card.card_type == CardType::Trouble {
+                continue;
+            }
+            let id = CardId(cards.len() as u16);
+            cards.push(card.clone());
+            by_name.insert(name.clone(), id);
+        }
+
+        let mut deck_ids = Vec::with_capacity(deck.len());
+        for c in deck {
+            if let Some(&existing) = by_name.get(&c.name) {
+                if &cards[existing.0 as usize] == c {
+                    deck_ids.push(existing);
+                    continue;
+                }
+            }
+            let id = CardId(cards.len() as u16);
+            cards.push(c.clone());
+            by_name.entry(c.name.clone()).or_insert(id);
+            deck_ids.push(id);
+        }
+
+        let first_genki_idx: Vec<Option<usize>> = cards
+            .iter()
+            .map(|c| {
+                c.effects
+                    .iter()
+                    .position(|e| matches!(e, Effect::Gain { res: Resource::Genki, .. }))
+            })
+            .collect();
+
+        // Precompute upgrade targets (including the katakana 一 -> ー fallback from sim.py:391)
+        let upgrade_of: Vec<Option<CardId>> = cards
+            .iter()
+            .map(|c| {
+                if c.upgraded {
+                    return None;
+                }
+                let direct = format!("{}+", c.name);
+                if let Some(&u) = by_name.get(&direct) {
+                    return Some(u);
+                }
+                let alt = format!("{}+", replace_katakana_kanji_one(&c.name));
+                by_name.get(&alt).copied()
+            })
+            .collect();
+
+        // Free-plan upgraded non-trouble cards from lib (for gen_upgraded_to_hand)
+        let mut free_upgraded = Vec::new();
+        for (name, c) in lib {
+            if c.upgraded
+                && c.card_type != CardType::Trouble
+                && (c.plan.is_empty() || c.plan == "フリー")
+            {
+                if let Some(&id) = by_name.get(name) {
+                    free_upgraded.push(id);
+                }
+            }
+        }
+
+        let pool = Self {
+            cards,
+            first_genki_idx,
+            by_name,
+            upgrade_of,
+            sleepy_id,
+            free_upgraded,
+        };
+        (pool, deck_ids)
+    }
+
+    #[inline]
+    pub fn get(&self, id: CardId) -> &Card {
+        &self.cards[id.0 as usize]
+    }
+
+    #[inline]
+    pub fn first_genki_idx(&self, id: CardId) -> Option<usize> {
+        self.first_genki_idx[id.0 as usize]
+    }
+
+    #[inline]
+    pub fn upgrade_of(&self, id: CardId) -> Option<CardId> {
+        self.upgrade_of[id.0 as usize]
+    }
+
+    #[inline]
+    pub fn sleepy_id(&self) -> CardId {
+        self.sleepy_id
+    }
+
+    #[inline]
+    pub fn free_upgraded(&self) -> &[CardId] {
+        &self.free_upgraded
+    }
+
+    pub fn id_by_name(&self, name: &str) -> Option<CardId> {
+        self.by_name.get(name).copied()
+    }
+}
+
+/// Replaces kanji `一` immediately preceded by a katakana character `[ァ-ヶ]` with `ー`,
+/// matching `re.sub(r"(?<=[ァ-ヶ])一", "ー", name)` in `sim.py`.
+fn replace_katakana_kanji_one(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut prev_katakana = false;
+    for ch in name.chars() {
+        if ch == '一' && prev_katakana {
+            out.push('ー');
+            prev_katakana = false;
+        } else {
+            out.push(ch);
+            prev_katakana = ('\u{30A1}'..='\u{30F6}').contains(&ch);
+        }
+    }
+    out
+}

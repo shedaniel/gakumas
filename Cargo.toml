@@ -1,0 +1,20 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/gk-rules",
+    "crates/gk-exam",
+    "crates/gk-py",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+smallvec = "1.15"
+thiserror = "2.0"
+gk-rules = { path = "crates/gk-rules" }
+gk-exam = { path = "crates/gk-exam" }
