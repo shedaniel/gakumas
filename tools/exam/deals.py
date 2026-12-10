@@ -69,7 +69,7 @@ def main() -> None:
                   f"openings {'same' if len({tuple(f) for f in first}) <= 1 else 'DIFFER'}, "
                   f"same-position draws read in both {n}, differing {diff} (a missed card shifts its turn), scores "
                   + " ".join(f"{deals.outcome(t):,.0f}" for t in tries))
-            for i, t in enumerate(tries):   # held-out check of predict_reshuffle on the other tries
+            for i, t in enumerate(tries):
                 others = tries[:i] + tries[i + 1:]
                 for k, r in enumerate(t.get("reshuffles") or []):
                     same = any(len(x.get("reshuffles") or []) > k and x["reshuffles"][k]["src"] == r["src"]
