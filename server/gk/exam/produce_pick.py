@@ -23,6 +23,7 @@ import math
 import random
 import statistics
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Mapping, NamedTuple, Sequence
 
 from . import _rust, compiler, memsets, rulelang, sim, stage
@@ -304,18 +305,23 @@ def _rollout_decks_fast(
     deals: int,
     seed0: int,
     workers: int,
+    policy_path: str | Path | None = None,
 ) -> list[list[float]]:
     """Evaluate `decks` over `deals` coupled deals, returning per-deck score lists.
 
     Uses `gk_py.rollout_deck` (single Rust call, ~20 ms for 4 × 32 deals) when no drinks/lesson
     flags require snapshot state, otherwise evaluates coupled deals through Rust `PyExam.from_snapshot`
-    + `playout`.
+    + `playout`. Uses the auto-discovered distilled policy (`q_v2.npz`) across all 3 plans by default.
     """
     has_drinks = bool(cfg.get("drinks"))
     is_lesson = bool(cfg.get("is_lesson") or cfg.get("clear_score") is not None or cfg.get("perfect_score") is not None)
     if not has_drinks and not is_lesson:
-        rows = memsets.rollout_decks(cfg, decks, n_deals=deals, seed0=seed0, coupled=True, workers=workers)
+        rows = memsets.rollout_decks(
+            cfg, decks, n_deals=deals, seed0=seed0, coupled=True, workers=workers, policy_path=policy_path,
+        )
         return [list(r["scores"]) for r in rows]
+
+    model = _rust.resolve_policy_model(policy_path, all_plans=True)
 
     # Drinks or lesson flags present: clone pre-begin Rust PyExam templates directly (zero JSON round-trip).
     same_shape = all(len(d) == len(decks[0]) for d in decks) and not (cfg.get("type_counts") and not cfg.get("turns"))
@@ -337,7 +343,7 @@ def _rollout_decks_fast(
                 ex.shuffle_pile(seed)
                 ex.set_known(0)
                 ex.begin()
-                sc, _ = ex.playout(seed=seed)
+                sc, _ = ex.playout(seed=seed, model=model)
                 out[j].append(float(sc))
         return out
 
@@ -357,13 +363,13 @@ def _rollout_decks_fast(
                 s_turn.deck = _keyed_order(c["deck"], s_turn.cards, seed)
                 ex = _rust.state_to_exam(s_turn, seed)
                 ex.begin()
-                sc, _ = ex.playout(seed=seed)
+                sc, _ = ex.playout(seed=seed, model=model)
                 out[j].append(float(sc))
             else:
                 ex = tmpl.clone_exam(seed)
                 ex.deck = _keyed_order(c["deck"], s0.cards, seed)
                 ex.begin()
-                sc, _ = ex.playout(seed=seed)
+                sc, _ = ex.playout(seed=seed, model=model)
                 out[j].append(float(sc))
     return out
 
@@ -374,6 +380,7 @@ def _rollout_drinks_fast(
     *,
     deals: int,
     seed0: int,
+    policy_path: str | Path | None = None,
 ) -> list[list[float]]:
     """Evaluate `drink_lists` on a shared deck over `deals` coupled deals.
 
@@ -383,6 +390,7 @@ def _rollout_drinks_fast(
     hand and deck order across all drink options (~25 ms for 5 options × 32 deals).
     """
     lib = _rust.library()
+    model = _rust.resolve_policy_model(policy_path, all_plans=True)
     fixed_turns = not (cfg.get("type_counts") and not cfg.get("turns"))
 
     if fixed_turns:
@@ -402,7 +410,7 @@ def _rollout_drinks_fast(
                 ex.shuffle_pile(seed)
                 ex.set_known(0)
                 ex.begin()
-                sc, _ = ex.playout(seed=seed)
+                sc, _ = ex.playout(seed=seed, model=model)
                 out[j].append(float(sc))
         return out
 
@@ -417,7 +425,7 @@ def _rollout_drinks_fast(
             ex = base_exam.clone_exam(seed)
             ex.set_drinks_by_name(lib, list(drinks))
             ex.begin()
-            sc, _ = ex.playout(seed=seed)
+            sc, _ = ex.playout(seed=seed, model=model)
             out[j].append(float(sc))
     return out
 
@@ -450,6 +458,7 @@ def rank_card_picks(
     deals: int = DEFAULT_DEALS,
     seed0: int = DEFAULT_SEED0,
     workers: int | None = None,
+    policy_path: str | Path | None = None,
 ) -> list[PickEval]:
     """Rank adding each candidate skill card vs skipping (`None`) via coupled-deal rollouts.
 
@@ -466,7 +475,9 @@ def rank_card_picks(
     db = rulelang.card_db()
     decks = [base_deck] + [_add_card_to_deck(base_deck, c, db) for c in cands]
     eff_workers = _rust.rust_workers(workers)
-    all_scores = _rollout_decks_fast(cfg, decks, deals=max(1, int(deals)), seed0=int(seed0), workers=eff_workers)
+    all_scores = _rollout_decks_fast(
+        cfg, decks, deals=max(1, int(deals)), seed0=int(seed0), workers=eff_workers, policy_path=policy_path,
+    )
     base_scores = all_scores[0]
     base_mean = sum(base_scores) / len(base_scores) if base_scores else 0.0
 
@@ -488,6 +499,7 @@ def rank_upgrades(
     deals: int = DEFAULT_DEALS,
     seed0: int = DEFAULT_SEED0,
     workers: int | None = None,
+    policy_path: str | Path | None = None,
 ) -> list[PickEval]:
     """Rank upgrading each un-upgraded card (`name -> name+`) in the deck via coupled-deal rollouts.
 
@@ -532,7 +544,9 @@ def rank_upgrades(
 
     decks = [base_deck] + upgraded_decks
     eff_workers = _rust.rust_workers(workers)
-    all_scores = _rollout_decks_fast(cfg, decks, deals=max(1, int(deals)), seed0=int(seed0), workers=eff_workers)
+    all_scores = _rollout_decks_fast(
+        cfg, decks, deals=max(1, int(deals)), seed0=int(seed0), workers=eff_workers, policy_path=policy_path,
+    )
     base_scores = all_scores[0]
 
     ranked: list[PickEval] = []
@@ -552,6 +566,7 @@ def rank_deletions(
     deals: int = DEFAULT_DEALS,
     seed0: int = DEFAULT_SEED0,
     workers: int | None = None,
+    policy_path: str | Path | None = None,
 ) -> list[PickEval]:
     """Rank removing one copy of each card (`removable`) vs keeping the deck unchanged (`None`).
 
@@ -564,7 +579,8 @@ def rank_deletions(
         if not allow_skip:
             return []
         all_scores = _rollout_decks_fast(cfg, [base_deck], deals=max(1, int(deals)),
-                                         seed0=int(seed0), workers=_rust.rust_workers(workers))
+                                         seed0=int(seed0), workers=_rust.rust_workers(workers),
+                                         policy_path=policy_path)
         base_mean = sum(all_scores[0]) / len(all_scores[0]) if all_scores[0] else 0.0
         return [PickEval(None, base_mean, 0.0, 0.5, 0.0)]
 
@@ -584,7 +600,9 @@ def rank_deletions(
 
     decks = [base_deck] + reduced_decks
     eff_workers = _rust.rust_workers(workers)
-    all_scores = _rollout_decks_fast(cfg, decks, deals=max(1, int(deals)), seed0=int(seed0), workers=eff_workers)
+    all_scores = _rollout_decks_fast(
+        cfg, decks, deals=max(1, int(deals)), seed0=int(seed0), workers=eff_workers, policy_path=policy_path,
+    )
     base_scores = all_scores[0]
     base_mean = sum(base_scores) / len(base_scores) if base_scores else 0.0
 
@@ -607,6 +625,7 @@ def rank_drink_picks(
     allow_skip: bool = True,
     deals: int = DEFAULT_DEALS,
     seed0: int = DEFAULT_SEED0,
+    policy_path: str | Path | None = None,
 ) -> list[DrinkPickEval]:
     """Rank taking each P-drink candidate (into an empty slot, or replacing each slot if full) vs skipping.
 
@@ -645,7 +664,9 @@ def rank_drink_picks(
                 options.append((cand, slot_idx, old, nxt))
 
     drink_lists = [opt[3] for opt in options]
-    all_scores = _rollout_drinks_fast(cfg, drink_lists, deals=max(1, int(deals)), seed0=int(seed0))
+    all_scores = _rollout_drinks_fast(
+        cfg, drink_lists, deals=max(1, int(deals)), seed0=int(seed0), policy_path=policy_path,
+    )
     base_scores = all_scores[0]
     base_mean = sum(base_scores) / len(base_scores) if base_scores else 0.0
 

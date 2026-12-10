@@ -18,6 +18,7 @@ from __future__ import annotations
 import functools
 import math
 import random
+from pathlib import Path
 
 from . import _rust
 from .sim import REST, State, choice_points, legal_actions
@@ -68,15 +69,18 @@ def greedy(s: State, rng: random.Random | None = None, eps: float = 0.0) -> int:
 
 
 def playout(s: State, rng: random.Random | None = None, w: str | dict | None = None,
-            eps: float = 0.0, trace: list | None = None, depth: int = 1) -> int:
-    """Finish the exam from `s` in Rust with the one-step greedy policy on `value`.
+            eps: float = 0.0, trace: list | None = None, depth: int = 1,
+            policy_path: str | Path | None = None) -> int:
+    """Finish the exam from `s` in Rust with the distilled policy (when available) or one-step heuristic greedy.
 
     Returns the final score; when `trace` is given, appends the score after each turn end.
     """
     r = rng or random.Random()
     exam = _rust.state_to_exam(s, seed=0)
+    model = _rust.resolve_policy_model(policy_path, plan=plan_of(s), budget=None)
     sc, tr = exam.playout(
         seed=r.getrandbits(64),
+        model=model,
         eps=float(eps),
         depth=max(1, int(depth)),
         collect_trace=trace is not None,
@@ -251,10 +255,15 @@ def parse_solver(name: str) -> tuple[str, dict]:
             if plan_weights not in _RUST_WEIGHTS:
                 raise ValueError(f"unknown plan weights: {plan_weights!r}")
         model = None
-        if kw.get("model"):
-            model = _rust.distill_model(str(kw["model"]))
-            if model is None:
-                raise FileNotFoundError(f"distill model not found: {kw['model']}")
+        model_disabled = False
+        if kw.get("model") is not None:
+            raw_model = str(kw["model"]).strip()
+            if not raw_model or raw_model.lower() in _rust._DISABLE_VALUES:
+                model_disabled = True
+            else:
+                model = _rust.distill_model(raw_model)
+                if model is None:
+                    raise FileNotFoundError(f"distill model not found: {kw['model']}")
         only = kw.get("only")
         return "race", {
             "eps": float(kw.get("eps", 0.0)),
@@ -268,6 +277,7 @@ def parse_solver(name: str) -> tuple[str, dict]:
             "horizon": int(kw.get("horizon", 0)),
             "plan_weights": plan_weights,
             "model": model,
+            "model_disabled": model_disabled,
         }
     if base == "beam":
         unknown = set(kw) - _RUST_BEAM_KEYS
@@ -282,10 +292,15 @@ def parse_solver(name: str) -> tuple[str, dict]:
         if mode not in _RUST_BEAM_MODES:
             raise ValueError(f"unknown beam mode: {mode!r}")
         model = None
-        if kw.get("model"):
-            model = _rust.distill_model(str(kw["model"]))
-            if model is None:
-                raise FileNotFoundError(f"distill model not found: {kw['model']}")
+        model_disabled = False
+        if kw.get("model") is not None:
+            raw_model = str(kw["model"]).strip()
+            if not raw_model or raw_model.lower() in _rust._DISABLE_VALUES:
+                model_disabled = True
+            else:
+                model = _rust.distill_model(raw_model)
+                if model is None:
+                    raise FileNotFoundError(f"distill model not found: {kw['model']}")
         only = kw.get("only")
         return "beam", {
             "width": max(1, int(kw.get("width", 48))),
@@ -297,6 +312,7 @@ def parse_solver(name: str) -> tuple[str, dict]:
             "mode": mode,
             "plan_weights": plan_weights,
             "model": model,
+            "model_disabled": model_disabled,
         }
     return base, kw
 
@@ -321,15 +337,33 @@ def _eff_workers(workers: int | None) -> int:
     return _rust.rust_workers(WORKERS if workers is None else workers)
 
 
+def _resolve_search_model(
+    s: State,
+    cfg: dict,
+    policy_path: str | Path | None,
+    budget: float,
+    max_rollouts: int | None,
+):
+    if policy_path is not None:
+        return _rust.resolve_policy_model(policy_path)
+    if cfg.get("model") is not None:
+        return cfg["model"]
+    if cfg.get("model_disabled"):
+        return None
+    eff_budget = None if max_rollouts is not None else float(budget)
+    return _rust.resolve_policy_model(plan=plan_of(s), budget=eff_budget)
+
+
 def evaluate(s: State, budget: float = 1.0, rng: random.Random | None = None, max_rollouts: int | None = None,
              target: float | None = None, solver: str | None = None, workers: int | None = None,
-             objective: str | None = None) -> Stats:
+             objective: str | None = None, policy_path: str | Path | None = None) -> Stats:
     """action → (mean final score, rollouts), or (mean, rollouts, P(final ≥ target)) with a target.
 
     `solver` picks one of `SOLVERS` (`"race"`, `"beam"`, with `"name:key=value,…"` overrides);
     `max_rollouts` replaces the time budget; `workers` sets Rust threads (default `GK_RUST_WORKERS`, else 2).
     `objective` (`OBJECTIVES`; default `"lesson"` when `s.is_lesson`, `"target"` with a target, else `"mean"`)
-    is what `best` maximises, in `stats.value`.
+    is what `best` maximises, in `stats.value`. `policy_path` overrides the auto-discovered distilled rollout
+    policy (`"none"`/`"0"` forces heuristic-only).
     """
     rng = rng or random.Random()
     obj = objective or ("lesson" if s.is_lesson and target is None else "target" if target is not None else "mean")
@@ -346,6 +380,7 @@ def evaluate(s: State, budget: float = 1.0, rng: random.Random | None = None, ma
 
     base, cfg = parse_solver(name)
     if base == "beam":
+        model = _resolve_search_model(s, cfg, policy_path, budget, max_rollouts)
         exam = _rust.state_to_exam(s, seed=0)
         res = exam.beam_evaluate(
             budget=float(budget),
@@ -354,7 +389,7 @@ def evaluate(s: State, budget: float = 1.0, rng: random.Random | None = None, ma
             objective=obj,
             workers=_eff_workers(workers),
             seed=rng.getrandbits(64),
-            model=cfg["model"],
+            model=model,
             width=cfg["width"],
             depth=cfg["depth"],
             worlds=cfg["worlds"],
@@ -367,6 +402,7 @@ def evaluate(s: State, budget: float = 1.0, rng: random.Random | None = None, ma
         )
         return _rust_stats(res)
     if base == "race":
+        model = _resolve_search_model(s, cfg, policy_path, budget, max_rollouts)
         exam = _rust.state_to_exam(s, seed=0)
         res = exam.evaluate(
             budget=float(budget),
@@ -375,7 +411,7 @@ def evaluate(s: State, budget: float = 1.0, rng: random.Random | None = None, ma
             objective=obj,
             workers=_eff_workers(workers),
             seed=rng.getrandbits(64),
-            model=cfg["model"],
+            model=model,
             eps=cfg["eps"],
             depth=cfg["depth"],
             z=cfg["z"],
@@ -451,7 +487,7 @@ def _pick_variants(stats: Stats, q: float | None, obj: str, target: float | None
 
 def evaluate_choices(s: State, a: int, budget: float = 1.0, rng: random.Random | None = None,
                      max_rollouts: int | None = None, target: float | None = None, workers: int | None = None,
-                     objective: str | None = None) -> list[tuple]:
+                     objective: str | None = None, policy_path: str | Path | None = None) -> list[tuple]:
     """Every answer to the choice points of playing `a` (`variants`), raced against each other from `s` with
     `budget` seconds (or `max_rollouts`) per answer: [(forced option keys, mean, rollouts, objective value)],
     best first. [] when the play meets no choice with more than one answer."""
@@ -461,6 +497,8 @@ def evaluate_choices(s: State, a: int, budget: float = 1.0, rng: random.Random |
         raise ValueError(f"objective: one of {', '.join(OBJECTIVES)}")
     if obj == "target" and target is None:
         raise ValueError("objective target needs a target score")
+    eff_budget = None if max_rollouts is not None else float(budget)
+    model = _rust.resolve_policy_model(policy_path, plan=plan_of(s), budget=eff_budget)
     exam = _rust.state_to_exam(s, seed=0)
     return list(exam.evaluate_choices(
         action=int(a),
@@ -470,6 +508,7 @@ def evaluate_choices(s: State, a: int, budget: float = 1.0, rng: random.Random |
         objective=obj,
         workers=_eff_workers(workers),
         seed=rng.getrandbits(64),
+        model=model,
     ))
 
 
@@ -499,7 +538,7 @@ def calibrated(s: State, mean: float, solver: str | None = None) -> float:
 
 def evaluate_spread(s: State, budget: float = 1.0, rng: random.Random | None = None,
                     max_rollouts: int | None = None, solver: str | None = None,
-                    workers: int | None = None) -> Stats:
+                    workers: int | None = None, policy_path: str | Path | None = None) -> Stats:
     """evaluate() with the outcome spread: action → {mean, calibrated, rollouts, p10, p50, p90, sd, se} (see
     `spread`; `calibrated` is the mean corrected by `calibrated`, for display).
     A forced move (one legal action) is not searched by evaluate, so here it gets its own playouts in Rust."""
@@ -508,7 +547,7 @@ def evaluate_spread(s: State, budget: float = 1.0, rng: random.Random | None = N
     name = solver or DEFAULT
     if len(acts) == 1:
         base, cfg = parse_solver(name)
-        model = cfg.get("model") if base in ("race", "beam") else None
+        model = _resolve_search_model(s, cfg if base in ("race", "beam") else {}, policy_path, budget, max_rollouts)
         eps = cfg.get("eps", 0.0) if base == "race" else 0.0
         depth = cfg.get("depth", 1) if base == "race" else cfg.get("rollout_depth", 1)
         plan_weights = cfg.get("plan_weights") if base in ("race", "beam") else None
@@ -530,7 +569,7 @@ def evaluate_spread(s: State, budget: float = 1.0, rng: random.Random | None = N
              for a, r in res["rows"].items()},
             traces={a: [tuple(tr) for tr in trs] for a, trs in res["traces"].items()},
         )
-    stats = evaluate(s, budget, rng, max_rollouts, None, solver, workers)
+    stats = evaluate(s, budget, rng, max_rollouts, None, solver, workers, policy_path=policy_path)
     sp = spread(stats)
     return Stats({a: {"mean": st[0], "calibrated": calibrated(s, st[0], solver), "rollouts": st[1], **(sp[a] or {})}
                   for a, st in stats.items()},
@@ -548,5 +587,5 @@ def best(stats: dict[int, tuple]) -> int:
 
 def choose(s: State, budget: float = 1.0, rng: random.Random | None = None, max_rollouts: int | None = None,
            target: float | None = None, solver: str | None = None, workers: int | None = None,
-           objective: str | None = None) -> int:
-    return best(evaluate(s, budget, rng, max_rollouts, target, solver, workers, objective))
+           objective: str | None = None, policy_path: str | Path | None = None) -> int:
+    return best(evaluate(s, budget, rng, max_rollouts, target, solver, workers, objective, policy_path=policy_path))

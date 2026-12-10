@@ -3,6 +3,8 @@
 Controlled by environment variables:
 - `GK_PY_SO=/path/to/libgk_py.so` overrides the default `<repo>/target/release/libgk_py.so`.
 - `GK_RUST_WORKERS=N` sets the default worker thread count for Rust search (default: 2).
+- `GK_DISTILL_POLICY=/path/to/q_v2.npz` overrides the distilled rollout policy path (`none`/`0` disables it).
+- `GK_DISTILL_PLANS=アノマリー,センス|all|none` overrides which plans use the distilled policy in timed search.
 """
 from __future__ import annotations
 
@@ -23,6 +25,26 @@ log = logging.getLogger("gk.exam._rust")
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _SO_CANDIDATES = ("libgk_py.so", "gk_py.so", "libgk_py.dylib")
+_DEFAULT_POLICY_NAME = "q_v2.npz"
+_HYBRID_BUDGET_THRESHOLD = 0.5
+_DEFAULT_HYBRID_PLANS = frozenset(("アノマリー", "センス"))
+_ALL_PLANS = frozenset(("アノマリー", "センス", "ロジック"))
+_DISABLE_VALUES = frozenset(("none", "0", "off", "false"))
+_PLAN_ALIASES = {
+    "アノマリー": "アノマリー",
+    "anomaly": "アノマリー",
+    "強気": "アノマリー",
+    "全力": "アノマリー",
+    "センス": "センス",
+    "sense": "センス",
+    "sense-timed": "センス",
+    "集中": "センス",
+    "好調": "センス",
+    "ロジック": "ロジック",
+    "logic": "ロジック",
+    "好印象": "ロジック",
+    "やる気": "ロジック",
+}
 
 _LOCK = threading.Lock()
 _MOD_CACHE: tuple[str, Any] | None = None
@@ -142,7 +164,11 @@ def library() -> Any:
 
 
 def distill_model(path: str | Path) -> Any | None:
-    """Load and cache a `gk_py.PyDistillModel` from `.npz` or `.json`."""
+    """Load and cache a `gk_py.PyDistillModel` from `.npz` or `.json`.
+
+    Rust `PyDistillModel` wraps `Arc<DistillModel>`, so passing the cached handle to
+    `evaluate()` / `playout()` / `rollout_deck()` has zero disk I/O overhead per call.
+    """
     mod = load()
     p = Path(path).expanduser().resolve()
     if not p.is_file():
@@ -155,6 +181,109 @@ def distill_model(path: str | Path) -> Any | None:
         m = mod.PyDistillModel.load(str(p))
         _MODEL_CACHE[key] = m
         return m
+
+
+def _canonical_plan(plan: str | None) -> str:
+    if not plan:
+        return ""
+    raw = str(plan).strip()
+    return _PLAN_ALIASES.get(raw, _PLAN_ALIASES.get(raw.lower(), raw))
+
+
+def _data_dir() -> Path:
+    raw = os.environ.get("GK_DATA", "").strip()
+    return Path(raw).expanduser() if raw else _REPO_ROOT / "data"
+
+
+def default_policy_path() -> Path | None:
+    """Resolve the default distilled rollout policy path with `GK_DISTILL_POLICY` override.
+
+    Discovery order when `GK_DISTILL_POLICY` is unset:
+    1. `$GK_DATA/models/q_v2.npz`
+    2. `~/.cache/gk-research/q_v2.npz`
+    3. `None` (graceful fallback to heuristic when absent)
+
+    Setting `GK_DISTILL_POLICY=none` or `0` disables the distilled policy.
+    """
+    override = os.environ.get("GK_DISTILL_POLICY", "").strip()
+    if override:
+        if override.lower() in _DISABLE_VALUES:
+            return None
+        p = Path(override).expanduser()
+        return p.resolve() if p.is_file() else None
+
+    for cand in (
+        _data_dir() / "models" / _DEFAULT_POLICY_NAME,
+        Path.home() / ".cache" / "gk-research" / _DEFAULT_POLICY_NAME,
+    ):
+        if cand.is_file():
+            return cand.resolve()
+    return None
+
+
+def policy_for_plan(plan: str | None = None, budget: float | None = None) -> Path | None:
+    """Return the distilled policy path to use for `plan` and `budget`, or `None` for heuristic.
+
+    - `budget is None` (greedy rollouts / `rollout_deck` / fixed `max_rollouts`) or `budget >= 0.5`:
+      uses `default_policy_path()` for all 3 plans (`アノマリー`, `センス`, `ロジック`, or `plan=None`).
+    - `budget < 0.5` (tight timed battle search): hybrid mode (`アノマリー` + `センス` use `q_v2`,
+      `ロジック` falls back to heuristic where faster rollouts win under tight wall-clock).
+    - `GK_DISTILL_PLANS` overrides the timed-search plan set (`"all"`, `"none"`/`"0"`, or a
+      comma-separated list such as `"アノマリー,センス"`).
+    """
+    path = default_policy_path()
+    if path is None:
+        return None
+
+    env_plans = os.environ.get("GK_DISTILL_PLANS", "").strip()
+    if env_plans:
+        low = env_plans.lower()
+        if low in ("all", "*"):
+            return path
+        if low in _DISABLE_VALUES:
+            return None
+        allowed = {_canonical_plan(tok) for tok in env_plans.split(",") if tok.strip()}
+        if plan is None:
+            return path if allowed >= _ALL_PLANS else None
+        return path if _canonical_plan(plan) in allowed else None
+
+    if budget is not None and budget < _HYBRID_BUDGET_THRESHOLD:
+        return path if _canonical_plan(plan) in _DEFAULT_HYBRID_PLANS else None
+
+    if plan is None:
+        return path
+    return path if _canonical_plan(plan) in _ALL_PLANS else None
+
+
+def resolve_policy_model(
+    policy_path: str | Path | None = None,
+    *,
+    plan: str | None = None,
+    budget: float | None = None,
+    model: Any | None = None,
+    all_plans: bool = False,
+) -> Any | None:
+    """Resolve and load (cached) the `PyDistillModel` for search or rollouts.
+
+    Precedence:
+    1. Explicit `model` object (e.g. from `solver="race:model=..."`).
+    2. Explicit `policy_path` (`""`/`"none"`/`"0"` forces heuristic; missing file raises `FileNotFoundError`).
+    3. Auto-discovered default via `default_policy_path()` (when `all_plans=True`) or `policy_for_plan(plan, budget)`.
+    """
+    if model is not None:
+        return model
+    if policy_path is not None:
+        if isinstance(policy_path, str):
+            raw = policy_path.strip()
+            if not raw or raw.lower() in _DISABLE_VALUES:
+                return None
+        loaded = distill_model(policy_path)
+        if loaded is None:
+            raise FileNotFoundError(f"distill model not found: {policy_path}")
+        return loaded
+
+    p = default_policy_path() if all_plans else policy_for_plan(plan, budget=budget)
+    return distill_model(p) if p is not None else None
 
 
 def state_to_exam(s: sim.State, seed: int = 0) -> Any:

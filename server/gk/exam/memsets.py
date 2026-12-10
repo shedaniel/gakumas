@@ -605,6 +605,7 @@ def _race(job: tuple) -> float:
     stage_json = json.dumps(_stage_payload(scfg), ensure_ascii=False)
     exam = mod.PyExam.from_stage_json(lib, stage_json, seed=int(seed))
     target = cfg.get("target") if objective == "target" else None
+    model = _rust.resolve_policy_model(all_plans=True)
     res = exam.play_game(
         budget=600.0,
         max_rollouts=int(rollouts),
@@ -612,6 +613,7 @@ def _race(job: tuple) -> float:
         objective=objective,
         workers=1,
         seed=int(seed),
+        model=model,
         solver=base,
     )
     return float(res["score"])
@@ -658,15 +660,19 @@ def _contiguous_runs(seeds: list[int]) -> list[tuple[int, int]]:
 
 
 def rollout_decks(cfg: dict, decks: list[list[str]], *, n_deals: int = 16, seed0: int = 0,
-                  coupled: bool = True, workers: int = 1) -> list[dict]:
+                  coupled: bool = True, workers: int = 1,
+                  policy_path: str | Path | None = None) -> list[dict]:
     """Evaluate candidate decks on a shared compiled stage config using Rust `gk_py.rollout_deck`.
 
+    Uses the auto-discovered distilled policy (`q_v2.npz`) across all 3 plans by default
+    (respecting `GK_DISTILL_POLICY` and explicit `policy_path`).
     Returns one `{mean, p10, p50, p90, sd, scores}` dict per deck.
     """
     if not decks:
         return []
     mod = _rust.load()
     lib = _rust.library()
+    model = _rust.resolve_policy_model(policy_path, all_plans=True)
     stage_json = json.dumps(_stage_payload({**cfg, "deck": []}), ensure_ascii=False)
     return list(mod.rollout_deck(
         lib,
@@ -676,16 +682,18 @@ def rollout_decks(cfg: dict, decks: list[list[str]], *, n_deals: int = 16, seed0
         seed0=int(seed0),
         coupled=bool(coupled),
         workers=max(1, int(workers)),
+        model=model,
     ))
 
 
 class Runner:
     """Runs games via Rust `gk_py` (`rollout_deck` + `play_game`, releasing GIL across threads)."""
 
-    def __init__(self, jobs: int = 1):
+    def __init__(self, jobs: int = 1, policy_path: str | Path | None = None):
         self.jobs = jobs
         self._rust_mod = _rust.load()
         self._rust_lib = _rust.library()
+        self._model = _rust.resolve_policy_model(policy_path, all_plans=True)
         self._tpool = ThreadPoolExecutor(max_workers=jobs) if jobs > 1 else None
         self.games = 0
         self.race_games = 0
@@ -701,6 +709,7 @@ class Runner:
             seed0=seed0,
             coupled=True,
             workers=1,
+            model=self._model,
         )
         return [(cid, [float(v) for v in row["scores"]]) for (cid, _), row in zip(items, rows)]
 

@@ -585,3 +585,129 @@ def test_fired_tracing_and_direct_exam_clone():
     assert ex.tbuff.get("bad") == 2
     assert ex.deck[-1] == 0
     sim.trace_fired(s, False)
+
+
+# ───────────────────────────── 8. Default Distilled Policy (`q_v2.npz`) ─────────────────────────────
+
+def test_distill_policy_discovery_and_env_overrides(monkeypatch, tmp_path):
+    fake_data = tmp_path / "data"
+    fake_home = tmp_path / "home"
+    data_model = fake_data / "models" / "q_v2.npz"
+    cache_model = fake_home / ".cache" / "gk-research" / "q_v2.npz"
+    explicit_model = tmp_path / "custom_q.npz"
+
+    monkeypatch.setenv("GK_DATA", str(fake_data))
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.delenv("GK_DISTILL_POLICY", raising=False)
+    monkeypatch.delenv("GK_DISTILL_PLANS", raising=False)
+
+    # Missing everywhere -> graceful None fallback
+    assert _rust.default_policy_path() is None
+    assert _rust.policy_for_plan("アノマリー", budget=0.25) is None
+    assert _rust.resolve_policy_model(plan="アノマリー", budget=0.25) is None
+
+    # Falls back to ~/.cache/gk-research/q_v2.npz when $GK_DATA/models/q_v2.npz is absent
+    cache_model.parent.mkdir(parents=True)
+    cache_model.write_bytes(b"cache")
+    assert _rust.default_policy_path() == cache_model.resolve()
+
+    # Prefers $GK_DATA/models/q_v2.npz over ~/.cache/gk-research/q_v2.npz
+    data_model.parent.mkdir(parents=True)
+    data_model.write_bytes(b"data")
+    assert _rust.default_policy_path() == data_model.resolve()
+
+    # GK_DISTILL_POLICY=none / 0 forces heuristic-only
+    for off in ("none", "0", "NONE", "off"):
+        monkeypatch.setenv("GK_DISTILL_POLICY", off)
+        assert _rust.default_policy_path() is None
+        assert _rust.policy_for_plan("アノマリー", budget=1.0) is None
+
+    # Explicit GK_DISTILL_POLICY path overrides discovery; missing explicit path falls back to None
+    monkeypatch.setenv("GK_DISTILL_POLICY", str(explicit_model))
+    assert _rust.default_policy_path() is None
+    explicit_model.write_bytes(b"explicit")
+    assert _rust.default_policy_path() == explicit_model.resolve()
+
+
+def test_distill_policy_hybrid_plan_selection(monkeypatch, tmp_path):
+    fake_model = tmp_path / "q_v2.npz"
+    fake_model.write_bytes(b"x")
+    monkeypatch.setenv("GK_DISTILL_POLICY", str(fake_model))
+    monkeypatch.delenv("GK_DISTILL_PLANS", raising=False)
+
+    # Timed search at budget < 0.5s: hybrid (アノマリー + センス use q_v2, ロジック uses heuristic)
+    assert _rust.policy_for_plan("アノマリー", budget=0.25) == fake_model.resolve()
+    assert _rust.policy_for_plan("センス", budget=0.25) == fake_model.resolve()
+    assert _rust.policy_for_plan("anomaly", budget=0.25) == fake_model.resolve()
+    assert _rust.policy_for_plan("sense", budget=0.25) == fake_model.resolve()
+    assert _rust.policy_for_plan("ロジック", budget=0.25) is None
+    assert _rust.policy_for_plan("logic", budget=0.25) is None
+    assert _rust.policy_for_plan("", budget=0.25) is None
+
+    # budget >= 0.5s or budget=None (greedy / fixed max_rollouts): all 3 plans use q_v2
+    for b in (0.5, 1.0, None):
+        assert _rust.policy_for_plan("アノマリー", budget=b) == fake_model.resolve()
+        assert _rust.policy_for_plan("センス", budget=b) == fake_model.resolve()
+        assert _rust.policy_for_plan("ロジック", budget=b) == fake_model.resolve()
+    assert _rust.policy_for_plan(None, budget=None) == fake_model.resolve()
+    assert _rust.policy_for_plan("", budget=1.0) is None
+
+    # GK_DISTILL_PLANS=all enables ロジック even at budget < 0.5s
+    monkeypatch.setenv("GK_DISTILL_PLANS", "all")
+    assert _rust.policy_for_plan("ロジック", budget=0.25) == fake_model.resolve()
+    assert _rust.policy_for_plan("", budget=0.25) == fake_model.resolve()
+
+    # GK_DISTILL_PLANS=ロジック restricts to ロジック
+    monkeypatch.setenv("GK_DISTILL_PLANS", "ロジック")
+    assert _rust.policy_for_plan("ロジック", budget=0.25) == fake_model.resolve()
+    assert _rust.policy_for_plan("センス", budget=0.25) is None
+
+    # GK_DISTILL_PLANS=none disables all plans
+    monkeypatch.setenv("GK_DISTILL_PLANS", "none")
+    assert _rust.policy_for_plan("アノマリー", budget=1.0) is None
+
+
+def test_search_distill_policy_wiring_cache_and_determinism(monkeypatch):
+    _needs_rust()
+    policy_path = _rust.default_policy_path()
+    if policy_path is None:
+        pytest.skip("q_v2.npz not present on this box")
+
+    # Caching: repeated distill_model loads return the exact same Rust Arc handle (zero disk I/O)
+    m1 = _rust.distill_model(policy_path)
+    m2 = _rust.distill_model(policy_path)
+    assert m1 is not None and m1 is m2
+
+    # Build a real センス state so plan_of(s) == "センス"
+    lib = load_cards()
+    deck_names = [
+        "表情の基本", "リアクションの基本", "ステージングの基本", "振る舞いの基本",
+        "アピールの基本", "ポーズの基本", "ファンサ", "軽い足取り", "魅惑の視線", "国民的アイドル",
+    ]
+    s = sim.new_state([lib[n] for n in deck_names], [3.0] * 6, 30, random.Random(0), lib=lib)
+    assert search.plan_of(s) == "センス"
+
+    # Default policy is deterministic and matches explicit policy_path=q_v2.npz
+    st_default = search.evaluate(s.copy(), max_rollouts=64, rng=random.Random(13), workers=2)
+    st_explicit = search.evaluate(s.copy(), max_rollouts=64, rng=random.Random(13), workers=2,
+                                  policy_path=policy_path)
+    assert st_default == st_explicit
+
+    # Explicit policy_path="none" matches GK_DISTILL_POLICY=none (heuristic-only)
+    st_none = search.evaluate(s.copy(), max_rollouts=64, rng=random.Random(13), workers=2,
+                              policy_path="none")
+    monkeypatch.setenv("GK_DISTILL_POLICY", "none")
+    st_env_none = search.evaluate(s.copy(), max_rollouts=64, rng=random.Random(13), workers=2)
+    assert st_none == st_env_none
+
+    # playout, evaluate_spread, and evaluate_choices also accept policy_path cleanly
+    monkeypatch.delenv("GK_DISTILL_POLICY", raising=False)
+    p1 = search.playout(s.copy(), rng=random.Random(21))
+    p2 = search.playout(s.copy(), rng=random.Random(21), policy_path=policy_path)
+    assert p1 == p2
+    sp1 = search.evaluate_spread(s.copy(), max_rollouts=32, rng=random.Random(7), workers=1)
+    sp2 = search.evaluate_spread(s.copy(), max_rollouts=32, rng=random.Random(7), workers=1,
+                                 policy_path=policy_path)
+    assert sp1 == sp2
+    assert search.evaluate_choices(s.copy(), sim.REST, max_rollouts=16, rng=random.Random(7),
+                                   workers=1, policy_path="none") == []
