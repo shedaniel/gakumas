@@ -26,7 +26,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from gk.config import CONFIG
 from gk.exam import customs, gbench, live, master, traces
-from gk.gateway import labweb, memweb, produceweb, roadweb
+from gk.gateway import hostweb, labweb, memweb, produceweb, roadweb
 from gk.exam import stage as exam
 from gk.exam.compiler import ensure_compiled
 from gk.proto import (BUS_STREAM, FLAG_KEY, KIND_JPEG, KIND_OPUS, MEDIA_HEADER, SNAPSHOT_STREAM, envelope,
@@ -444,6 +444,35 @@ async def lab_summary(_req: Request):
     return JSONResponse(await asyncio.to_thread(labweb.summary, DATA), headers={"Cache-Control": "no-cache"})
 
 
+async def host_status(request: Request):
+    """Read-only host & systemd user unit diagnostics + optional allowlisted journal tail (gk.gateway.hostweb)."""
+    unit = request.query_params.get("unit")
+    if unit is not None:
+        unit = unit.strip()
+        if not unit:
+            unit = None
+        elif not hostweb.valid_unit(unit):
+            return _bad(f"unknown unit: {unit!r}", 400)
+    lines_raw = request.query_params.get("lines")
+    lines = hostweb.DEFAULT_LOG_LINES
+    if lines_raw is not None and lines_raw.strip():
+        try:
+            lines = int(lines_raw)
+        except ValueError:
+            return _bad("lines: an integer", 400)
+        lines = max(1, min(hostweb.MAX_LOG_LINES, lines))
+    payload = await asyncio.to_thread(
+        hostweb.status,
+        DATA,
+        CONFIG.root,
+        unit=unit,
+        lines=lines,
+        last_queue=hub.last_queue,
+        layers=hub.layer_status(),
+    )
+    return JSONResponse(payload, headers={"Cache-Control": "no-cache"})
+
+
 async def produce_runs(_req: Request):
     """List persisted M4 produce runs from `$GK_DATA/produce/runs/*.json` (gk.gateway.produceweb)."""
     return JSONResponse(await asyncio.to_thread(produceweb.list_runs, DATA), headers={"Cache-Control": "no-cache"})
@@ -856,6 +885,7 @@ app = Starlette(
         Route("/api/exam/sessions/{sid}/{op}", exam_op, methods=["POST"]),
         Route("/api/road/overview", road_overview),
         Route("/api/lab/summary", lab_summary),
+        Route("/api/host/status", host_status),
         Route("/api/produce/runs", produce_runs),
         Route("/api/produce/runs/{run_id}", produce_run),
         Route("/api/road/traces", road_traces),

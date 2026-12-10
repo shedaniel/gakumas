@@ -1,7 +1,8 @@
-import { BookOpen, Flag, FlaskConical, History, Layers, MonitorPlay, Sparkles, Swords, type LucideIcon } from "lucide-react";
+import { BookOpen, Flag, FlaskConical, History, Layers, MonitorPlay, Server, Sparkles, Swords, type LucideIcon } from "lucide-react";
 import type { ComponentType } from "react";
 import type { Gateway } from "@/lib/gateway";
 import { EmulatorPage } from "./Emulator";
+import { HostPage } from "./Host";
 import { LabPage } from "./Lab";
 import { LivePage } from "./Live";
 import { MemoriesPage } from "./Memories";
@@ -68,4 +69,5 @@ export const VIEWS: ViewDef[] = [
   { id: "emulator", label: "Emulator", icon: Swords, component: EmulatorPage },
   { id: "replays", label: "Replays", icon: History, component: ReplaysPage },
   { id: "lab", label: "Lab", icon: FlaskConical, component: LabPage },
+  { id: "host", label: "Host", icon: Server, component: HostPage },
 ];
