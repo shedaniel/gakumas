@@ -384,9 +384,11 @@ const HOME_FORBIDDEN_TAP_TOKENS: &[(&str, &str)] = &[
     ("ショップ", "premium_shop"),
     ("ガシャ", "gacha"),
     ("ガチャ", "gacha"),
+    ("ガシ", "gacha"),
     ("パス", "real_money"),
     ("ジュエル", "jewel_spend"),
     ("購入", "premium_shop"),
+    ("1回きりお得", "jewel_spend"),
 ];
 
 /// Softer warning keywords that block blind confirms when NOT in verified 相談 Pポイント mode.
@@ -972,19 +974,54 @@ fn is_top_left_title_box(box_xywh: Option<[f32; 4]>) -> bool {
     }
 }
 
+fn is_home_bottom_nav_box(box_xywh: Option<[f32; 4]>, min_y_norm: f32, min_y_px: f32) -> bool {
+    let Some([x, y, w, h]) = box_xywh else {
+        return false;
+    };
+    let max_abs = x.abs().max(y.abs()).max(w.abs()).max(h.abs());
+    if max_abs <= 1.5 {
+        y >= min_y_norm
+    } else {
+        y >= min_y_px
+    }
+}
+
+fn is_home_right_shop_box(box_xywh: Option<[f32; 4]>) -> bool {
+    let Some([x, y, w, h]) = box_xywh else {
+        return true;
+    };
+    let max_abs = x.abs().max(y.abs()).max(w.abs()).max(h.abs());
+    if max_abs <= 1.5 {
+        x >= 0.75 && (0.62..=0.82).contains(&y)
+    } else {
+        x >= 400.0 && (595.0..=790.0).contains(&y)
+    }
+}
+
+fn canonical_home_nav_tab(nt: &str) -> Option<&'static str> {
+    match nt {
+        "コミュ" => Some("コミュ"),
+        "アイドル" => Some("アイドル"),
+        "ホーム" | "ホー" => Some("ホーム"),
+        "コンテスト" => Some("コンテスト"),
+        "ガシャ" | "ガシ" => Some("ガシャ"),
+        _ => None,
+    }
+}
+
+fn canonical_home_widget(nt: &str) -> Option<&'static str> {
+    match nt {
+        "プレゼント" => Some("プレゼント"),
+        "ミッション" => Some("ミッション"),
+        "活動費" => Some("活動費"),
+        "お仕事" => Some("お仕事"),
+        "プロデュース" | "プロデュース中" => Some("プロデュース"),
+        _ => None,
+    }
+}
+
 fn detect_home_screen(items: &[NormItem<'_>], dialog_indices: &[usize]) -> bool {
     if !dialog_indices.is_empty() {
-        return false;
-    }
-    let norms: HashSet<&str> = items.iter().map(|it| it.norm_text.as_str()).collect();
-    if !norms.contains("ホーム") {
-        return false;
-    }
-    let nav_hits = HOME_NAV_OTHER_TABS
-        .iter()
-        .filter(|tab| norms.contains(**tab))
-        .count();
-    if nav_hits < 2 {
         return false;
     }
     let has_cancel = items
@@ -993,7 +1030,38 @@ fn detect_home_screen(items: &[NormItem<'_>], dialog_indices: &[usize]) -> bool 
     let has_confirm = items
         .iter()
         .any(|it| HOME_MODAL_CONFIRM_LABELS.iter().any(|c| it.norm_text.contains(c)));
-    !(has_cancel && has_confirm)
+    if has_cancel && has_confirm {
+        return false;
+    }
+
+    let norms: HashSet<&str> = items.iter().map(|it| it.norm_text.as_str()).collect();
+    if norms.contains("ホーム") {
+        let nav_hits = HOME_NAV_OTHER_TABS
+            .iter()
+            .filter(|tab| norms.contains(**tab))
+            .count();
+        if nav_hits >= 2 {
+            return true;
+        }
+    }
+
+    // OCR-clipped Home fallback: RapidOCR can clip bottom-nav `ホーム` -> `ホー` and
+    // `ガシャ` -> `ガシ` (and drop `コミュ`). Require >= 2 distinct Home-exclusive side/center
+    // widgets PLUS >= 2 distinct bottom-nav markers at `y >= 0.85` (pixel `y >= 800`).
+    let mut widgets: HashSet<&'static str> = HashSet::new();
+    let mut bottom_navs: HashSet<&'static str> = HashSet::new();
+    for it in items {
+        let nt = it.norm_text.as_str();
+        if let Some(w) = canonical_home_widget(nt) {
+            widgets.insert(w);
+        }
+        if is_home_bottom_nav_box(it.box_xywh, 0.85, 800.0) {
+            if let Some(tab) = canonical_home_nav_tab(nt) {
+                bottom_navs.insert(tab);
+            }
+        }
+    }
+    widgets.len() >= 2 && bottom_navs.len() >= 2
 }
 
 fn is_home_promo_banner(it: &NormItem<'_>) -> bool {
@@ -1007,9 +1075,9 @@ fn is_home_promo_banner(it: &NormItem<'_>) -> bool {
         }
         let max_abs = x.abs().max(y.abs()).max(w.abs()).max(h.abs());
         if max_abs <= 1.5 {
-            return y < 0.27;
+            return x >= 0.55 && y < 0.27;
         }
-        return y < 260.0;
+        return x >= 295.0 && y < 260.0;
     }
     // Plain text OCR without coordinates: only exempt unmistakable passive promo copy.
     nt.contains("ジュエル増量") || nt.contains("1回きりお得")
@@ -1120,12 +1188,15 @@ fn classify_prepared(
         let raw = it.raw;
         let _ = it.kind;
 
-        // Passive Home-screen chrome exemptions (only on verified bare Home screen, never top-left titles).
+        // Passive Home-screen chrome exemptions (only on verified bare Home screen, strictly bounded by position).
         let is_home_promo = is_home && is_home_promo_banner(it);
-        let not_title = !is_top_left_title_box(it.box_xywh);
         let is_passive_home_jewel = is_home_promo;
-        let is_passive_home_gacha = is_home && ((nt == "ガシャ" && not_title) || is_home_promo);
-        let is_passive_home_shop = is_home && ((nt == "ショップ" && not_title) || is_home_promo);
+        let is_passive_home_gacha = is_home
+            && (((nt == "ガシャ" || nt == "ガシ")
+                && (it.box_xywh.is_none() || is_home_bottom_nav_box(it.box_xywh, 0.84, 800.0)))
+                || is_home_promo);
+        let is_passive_home_shop =
+            is_home && ((nt == "ショップ" && is_home_right_shop_box(it.box_xywh)) || is_home_promo);
 
         // Jewels
         if !is_passive_home_jewel {

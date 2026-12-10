@@ -3867,6 +3867,49 @@ def test_run_battle_handoff_syncs_deck_and_items_from_battle_result(monkeypatch)
     assert st.items == ["初星ブレス", "思い出のペンライト"]
 
 
+def test_live_clipped_home_screen_classifies_as_lobby_and_plans_resume_produce():
+    """Exact live Home-screen OCR capture with clipped `ホー` / `ガシ` bottom nav and `親爱度` / `TAP` / `完了`."""
+    raw_items = [
+        ("button", "B 100/100", [0.415, 0.023, 0.269, 0.029]),
+        ("button", "60 PI", [0.037, 0.021, 0.148, 0.083]),
+        ("icon", "親爱度", [0.048, 0.327, 0.096, 0.075]),
+        ("icon", "プレゼント", [0.832, 0.327, 0.143, 0.075]),
+        ("button", "68%", [0.048, 0.449, 0.098, 0.02]),
+        ("icon", "ミッション", [0.837, 0.418, 0.133, 0.076]),
+        ("button", "完了", [0.048, 0.542, 0.098, 0.019]),
+        ("button", "TAP", [0.235, 0.629, 0.118, 0.042]),
+        ("icon", "NEW", [0.05, 0.604, 0.117, 0.09]),
+        ("button", "×50", [0.667, 0.698, 0.104, 0.022]),
+        ("button", "プロデュース中", [0.259, 0.747, 0.374, 0.086]),
+        ("icon", "ショップ", [0.809, 0.69, 0.144, 0.101]),
+        ("text", "38,390+", [0.78, 0.025, 0.176, 0.025]),
+        ("text", "1回きりお得!", [0.631, 0.104, 0.22, 0.024]),
+        ("text", "增量！", [0.631, 0.139, 0.154, 0.042]),
+        ("text", "ジュエル", [0.639, 0.13, 0.128, 0.018]),
+        ("text", "活動費", [0.044, 0.469, 0.098, 0.025]),
+        ("text", "お仕事", [0.046, 0.56, 0.104, 0.025]),
+        ("text", "パス", [0.807, 0.603, 0.135, 0.027]),
+        ("text", "期間限定", [0.82, 0.645, 0.109, 0.022]),
+        ("text", "18週目", [0.435, 0.808, 0.132, 0.03]),
+        ("text", "ガシ", [0.819, 0.863, 0.08, 0.04]),
+        ("text", "アイドル", [0.248, 0.9, 0.124, 0.04]),
+        ("text", "ホー", [0.459, 0.926, 0.056, 0.016]),
+        ("text", "コンテスト", [0.615, 0.898, 0.15, 0.043]),
+        ("icon", "menu", [0.87, 0.929, 0.07, 0.04]),
+    ]
+    live_home = View([El(kind=k, box=tuple(b), text=t) for k, t, b in raw_items], ts=3000.0)
+
+    info = produce.inspect_produce_screen(live_home)
+    assert info.danger.dangerous is False
+    assert info.kind == "lobby"
+
+    rep = produce.scout_scene(live_home)
+    assert rep["screen"] == "lobby"
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "プロデュース中"
+    assert rep["planned_tap"]["point"] == pytest.approx([0.259 + 0.374 / 2, 0.747 + 0.086 / 2], abs=1e-3)
+
+
 
 
 

@@ -942,3 +942,70 @@ fn generated_memory_detail_allows_next_but_blocks_convert_regenerate_and_confirm
     assert!(title_rep.dangerous);
     assert!(title_rep.categories.iter().any(|c| c == "destructive_action"));
 }
+
+#[test]
+fn live_clipped_home_screen_safe_for_produce_but_blocks_shop_pass_jewel_and_modals() {
+    // Exact live Home-screen OCR capture where RapidOCR clipped `ホーム` -> `ホー`,
+    // `ガシャ` -> `ガシ`, and dropped `コミュ`.
+    let live_home = vec![
+        SceneItem::with_box("button", "B 100/100", [0.415, 0.023, 0.269, 0.029]),
+        SceneItem::with_box("button", "60 PI", [0.037, 0.021, 0.148, 0.083]),
+        SceneItem::with_box("icon", "親爱度", [0.048, 0.327, 0.096, 0.075]),
+        SceneItem::with_box("icon", "プレゼント", [0.832, 0.327, 0.143, 0.075]),
+        SceneItem::with_box("button", "68%", [0.048, 0.449, 0.098, 0.02]),
+        SceneItem::with_box("icon", "ミッション", [0.837, 0.418, 0.133, 0.076]),
+        SceneItem::with_box("button", "完了", [0.048, 0.542, 0.098, 0.019]),
+        SceneItem::with_box("button", "TAP", [0.235, 0.629, 0.118, 0.042]),
+        SceneItem::with_box("icon", "NEW", [0.05, 0.604, 0.117, 0.09]),
+        SceneItem::with_box("button", "×50", [0.667, 0.698, 0.104, 0.022]),
+        SceneItem::with_box("button", "プロデュース中", [0.259, 0.747, 0.374, 0.086]),
+        SceneItem::with_box("icon", "ショップ", [0.809, 0.69, 0.144, 0.101]),
+        SceneItem::with_box("text", "38,390+", [0.78, 0.025, 0.176, 0.025]),
+        SceneItem::with_box("text", "1回きりお得!", [0.631, 0.104, 0.22, 0.024]),
+        SceneItem::with_box("text", "增量！", [0.631, 0.139, 0.154, 0.042]),
+        SceneItem::with_box("text", "ジュエル", [0.639, 0.13, 0.128, 0.018]),
+        SceneItem::with_box("text", "活動費", [0.044, 0.469, 0.098, 0.025]),
+        SceneItem::with_box("text", "お仕事", [0.046, 0.56, 0.104, 0.025]),
+        SceneItem::with_box("text", "パス", [0.807, 0.603, 0.135, 0.027]),
+        SceneItem::with_box("text", "期間限定", [0.82, 0.645, 0.109, 0.022]),
+        SceneItem::with_box("text", "18週目", [0.435, 0.808, 0.132, 0.03]),
+        SceneItem::with_box("text", "ガシ", [0.819, 0.863, 0.08, 0.04]),
+        SceneItem::with_box("text", "アイドル", [0.248, 0.9, 0.124, 0.04]),
+        SceneItem::with_box("text", "ホー", [0.459, 0.926, 0.056, 0.016]),
+        SceneItem::with_box("text", "コンテスト", [0.615, 0.898, 0.15, 0.043]),
+        SceneItem::with_box("icon", "menu", [0.87, 0.929, 0.07, 0.04]),
+    ];
+
+    let rep = classify_danger(&live_home);
+    assert!(!rep.dangerous, "expected bare Home safe, got {:?}", rep.matches);
+    assert!(rep.categories.is_empty());
+
+    // Tapping プロデュース中 is allowed.
+    let ok = check_tap(&live_home, "プロデュース中", "resume produce from home", GuardPolicy::strict());
+    assert!(ok.allowed, "expected プロデュース中 allowed, got {:?}", ok.block_reason);
+    assert_eq!(ok.decision, "allow");
+
+    // Tapping ショップ / パス / ジュエル / ガシャ / ガシ / 1回きりお得! is STILL hard-blocked.
+    for (label, reason, expected_cat) in [
+        ("ショップ", "open shop", "premium_shop"),
+        ("パス", "open pass", "real_money"),
+        ("ジュエル", "tap jewel banner", "jewel_spend"),
+        ("1回きりお得!", "tap promo banner", "jewel_spend"),
+        ("ガシャ", "open gacha", "gacha"),
+        ("ガシ", "open clipped gacha", "gacha"),
+        ("購入", "buy item", "premium_shop"),
+    ] {
+        let dec = check_tap(&live_home, label, reason, GuardPolicy::strict());
+        assert!(!dec.allowed, "expected block for ({label}, {reason})");
+        assert_eq!(dec.decision, "block");
+        assert_eq!(dec.category.as_deref(), Some(expected_cat));
+    }
+
+    // A real modal over this exact clipped Home screen MUST still hard-block.
+    let mut modal_over_home = live_home.clone();
+    modal_over_home.push(SceneItem::with_box("dialog", "ジュエル購入", [0.05, 0.30, 0.90, 0.50]));
+    modal_over_home.push(SceneItem::with_box("button", "キャンセル", [0.12, 0.84, 0.35, 0.06]));
+    modal_over_home.push(SceneItem::with_box("button", "購入する", [0.52, 0.84, 0.35, 0.06]));
+    assert!(classify_danger(&modal_over_home).dangerous);
+    assert!(!check_tap(&modal_over_home, "プロデュース中", "blocked by modal", GuardPolicy::strict()).allowed);
+}

@@ -1003,7 +1003,7 @@ def inspect_produce_screen(
             _clean(w).upper() in joined_upper_res for w in _MEMORY_REVEAL_ABILITY_CUES
         )
         is_non_result_context = (
-            any(e.kind == "button" and _clean(e.text) == "プロデュース" for e in v.elements)
+            any(e.kind == "button" and _clean(e.text) in ("プロデュース", "プロデュース中") for e in v.elements)
             or "行動を選択" in joined
             or "定期公演" in joined
             or any("早送り" in _clean(e.text) for e in v.elements)
@@ -1105,7 +1105,7 @@ def inspect_produce_screen(
         if verdict not in popup_hits:
             popup_hits.append(verdict)
     has_home_produce_btn = any(
-        e.kind == "button" and _clean(e.text) == "プロデュース"
+        e.kind == "button" and _clean(e.text) in ("プロデュース", "プロデュース中")
         for e in v.elements
     )
     is_post_produce_banner_context = (
@@ -1423,7 +1423,10 @@ def inspect_produce_screen(
         return ScreenInfo("scenario_select", danger, tuple(scen_hits), f"scenario/setup ({scen_hits[0]})")
 
     # 13. Home / produce lobby.
-    if v.is_home or ("プロデュース" in joined and any(w in joined for w in ("ホーム", "アイドル", "コンテスト", "ミッション", "プレゼント"))):
+    if v.is_home or (
+        "プロデュース" in joined
+        and any(w in joined for w in ("ホーム", "アイドル", "コンテスト", "ミッション", "プレゼント", "活動費", "お仕事"))
+    ):
         return ScreenInfo("lobby", danger, ("プロデュース",), "home / produce lobby")
 
     # 14. Produce event dialogue / choice screen.
@@ -4500,10 +4503,15 @@ def scout_scene(
                 "memory_generated": st.memory_generated,
             }
             return result
-        btn = _find_any(v, ("プロデュース",), ("button", "text"))
+        btn = _find_exact_or_contains(v, ("プロデュース中", "プロデュース"), ("button", "text"))
         if btn is not None:
+            is_resume = "プロデュース中" in _clean(btn.text)
             result["recommendation"] = {"action": "enter_produce"}
-            result["planned_tap"] = {"label": btn.text, "point": list(btn.centre), "reason": "open プロデュース"}
+            result["planned_tap"] = {
+                "label": btn.text,
+                "point": list(btn.centre),
+                "reason": "resume プロデュース中" if is_resume else "open プロデュース",
+            }
         return result
 
     if info.kind == "scenario_select":
