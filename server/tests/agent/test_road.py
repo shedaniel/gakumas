@@ -565,6 +565,63 @@ def test_plausible_hp_rejects_extra_digit_spikes():
     assert m.s.stamina == 28
 
 
+def test_shield_box_handles_bisected_two_digit_and_background_bleed():
+    import cv2
+    import numpy as np
+
+    cyan = (255, 240, 60)  # BGR cyan (H≈90, S>80, V>170)
+    # 1-digit shield: full 28x24 cyan block at (500, 133)
+    f1 = np.full((960, 540, 3), 40, np.uint8)
+    cv2.rectangle(f1, (500, 133), (527, 156), cyan, -1)
+    assert road.shield_box(f1) == (497, 131, 34, 28)
+
+    # 2-digit number (e.g. 20 or 32) bisects the cyan shield, leaving only a 6 px top cyan cap
+    f2 = np.full((960, 540, 3), 40, np.uint8)
+    cv2.rectangle(f2, (489, 134), (515, 139), cyan, -1)  # 27x6 top cap
+    cv2.rectangle(f2, (496, 152), (508, 156), cyan, -1)  # small bottom tip
+    assert road.shield_box(f2) == (486, 132, 33, 28)
+
+    # Cyan stage background below the shield must not replace the shield or expand h into preview bubbles
+    f3 = np.full((960, 540, 3), 40, np.uint8)
+    cv2.rectangle(f3, (507, 133), (534, 156), cyan, -1)  # real shield
+    cv2.rectangle(f3, (465, 138), (502, 167), cyan, -1)  # larger cyan background blob starting at y=138
+    assert road.shield_box(f3) == (504, 131, 34, 28)
+
+    # No shield returns None
+    assert road.shield_box(np.full((960, 540, 3), 40, np.uint8)) is None
+
+
+def test_plausible_genki_rejects_extra_digit_spikes_but_allows_real_gains():
+    from gk.exam.effects import load_cards
+
+    m = road.Mirror(["私がスター"], [10.0] * 10, 40, load_cards())
+    m.s.genki, m.s.motivation = 32, 10
+    # Live 藤田ことね S24 try 2 T7 misread: 32 -> 352 (and sibling 3X -> 35X, 22 -> 258)
+    assert not road.plausible_genki(352, m.s)
+    assert not road.plausible_genki(None, m.s) and not road.plausible_genki(-1, m.s)
+    assert not road.status_check_due(m.s, {"hp": 40, "genki": 352, "score": 0}, 2, set(), 1, None)
+    m.sync_status(None, None, 352)
+    assert m.s.genki == 32
+    g = road.turn_change_guess(m.s, {"hp": 40, "genki": 352, "score": 0, "turns_left": 9, "hand": []}, 10, False)
+    assert g is not None and g.genki == 32
+
+    # Normal update is accepted
+    m.sync_status(None, None, 45)
+    assert m.s.genki == 45
+
+    # Legitimate huge やる気/元気 gains (100–999+) and drops to 0 stay accepted
+    m.s.genki, m.s.motivation = 385, 72
+    assert road.plausible_genki(687, m.s) and road.plausible_genki(0, m.s)
+    m.sync_status(None, None, 687)
+    assert m.s.genki == 687
+
+    m.s.genki, m.s.motivation = 230, 49
+    assert road.plausible_genki(565, m.s)
+
+    m.s.genki, m.s.motivation = 74, 73
+    assert road.plausible_genki(312, m.s)
+
+
 def test_parse_setup_events_handles_ocr_headers_and_excludes_icons_and_footer():
     page = [
         el("1ターン目", 48, 196, 80, 24),

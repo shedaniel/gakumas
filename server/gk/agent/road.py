@@ -274,16 +274,26 @@ def rival_columns(frame: np.ndarray) -> list[tuple[int, int]]:
 
 
 def shield_box(frame: np.ndarray) -> tuple[int, int, int, int] | None:
-    """The 元気 shield (cyan, at the stamina bar's right end; where depends on the bar's length)."""
-    x0, y0 = 460, 122
-    hsv = cv2.cvtColor(frame[y0:168, x0:540], cv2.COLOR_BGR2HSV)
+    """The 元気 shield (cyan, at the stamina bar's right end; where depends on the bar's length).
+
+    Two-digit numbers (13, 17, 20, 32) span the shield and split its cyan fill horizontally into a 6–17 px
+    top cap and a bottom tip: requiring h ≥ 14 missed `20` completely and returning `h + 4` (21 px) clipped
+    the digits' bottom edge, while searching y 122–168 let cyan stage background merge past the shield. The
+    shield's top edge is fixed at y ≈ 133–134 and its full height is 24 px (w ≈ 27–28), so anchoring on the
+    top cyan band within y 130–160 and always returning a 28 px tall box keeps the full digits and excludes
+    both the ranking row above and card-preview +N bubbles below."""
+    x0, y0 = 460, 130
+    hsv = cv2.cvtColor(frame[y0:160, x0:540], cv2.COLOR_BGR2HSV)
     m = ((hsv[:, :, 0] >= 80) & (hsv[:, :, 0] <= 100) & (hsv[:, :, 1] > 80) & (hsv[:, :, 2] > 170)).astype(np.uint8)
     n, _, st, _ = cv2.connectedComponentsWithStats(m)
-    shields = [st[i] for i in range(1, n) if 16 <= st[i][2] <= 40 and 14 <= st[i][3] <= 40]
+    shields = [st[i] for i in range(1, n)
+               if 22 <= st[i][2] <= 32 and 4 <= st[i][3] <= 28 and 131 <= y0 + st[i][1] <= 136]
     if not shields:
         return None
-    x, y, w, h, _ = max(shields, key=lambda b: b[4])
-    return int(x0 + x - 2), int(y0 + y - 2), int(w + 4), int(h + 4)
+    x, y, w, _, _ = max(shields, key=lambda b: b[4])
+    rx0 = max(0, int(x0 + x - 3))
+    rx1 = min(W, int(x0 + x + w + 3))
+    return rx0, int(y0 + y - 2), rx1 - rx0, 28
 
 
 def hp_box(frame: np.ndarray) -> tuple[int, int, int, int] | None:
@@ -494,6 +504,15 @@ def plausible_hp(hp: int | None, s: sim.State) -> bool:
     return (mx is not None and hp <= mx) or (hp < 100 and hp <= s.stamina + 20)
 
 
+def plausible_genki(genki: int | None, s: sim.State) -> bool:
+    """Reject extra-digit 元気 misreads (32 → 352, 37 → 357) far above the mirror's prediction while
+    allowing legitimate やる気/元気 gains (including 100–999+ genki decks and multiplier events)."""
+    if genki is None or genki < 0:
+        return False
+    mot = getattr(s, "motivation", 0) or 0
+    return genki <= max(s.genki * 3 + 100, s.genki + 2 * mot + 100)
+
+
 def status_check_due(s: sim.State, hud: dict, turn: int, ev_turns: set[int], last: int, misplay) -> str:
     """Fast mode (road `fast=1`): why the status list must be read at the start of `turn`, or "" to trust the
     mirror. Read on a stage event's turn and the one after (events apply statuses the mirror may get wrong),
@@ -507,7 +526,7 @@ def status_check_due(s: sim.State, hud: dict, turn: int, ev_turns: set[int], las
         return "periodic check"
     if plausible_hp(hud.get("hp"), s) and hud["hp"] != s.stamina:
         return f"体力 {hud['hp']} vs mirror {s.stamina}"
-    if hud.get("genki") is not None and hud["genki"] != s.genki:
+    if plausible_genki(hud.get("genki"), s) and hud["genki"] != s.genki:
         return f"元気 {hud['genki']} vs mirror {s.genki}"
     if hud.get("score") is not None and s.score and abs(hud["score"] - s.score) > max(50, 0.02 * s.score):
         return f"score {hud['score']} vs mirror {round(s.score)}"
@@ -1009,7 +1028,7 @@ class Mirror:
         s = self.s
         if plausible_hp(hp, s):
             s.stamina = hp
-        if genki is not None:
+        if plausible_genki(genki, s):
             s.genki = genki
         if st is None:
             return
@@ -1156,9 +1175,9 @@ def turn_change_guess(s: sim.State, hud: dict, total: int, statuses: bool,
     read) and the second wait_ready: the state the loop searches if the list shows the mirror's own
     statuses and the second read equals `hud` (the first)."""
     g = s.copy()
-    if hud.get("hp") is not None:
+    if plausible_hp(hud.get("hp"), g):
         g.stamina = hud["hp"]
-    if hud.get("genki") is not None:
+    if plausible_genki(hud.get("genki"), g):
         g.genki = hud["genki"]
     if statuses:
         g.plays_left = 1
