@@ -525,21 +525,57 @@ _POPUP_REWARD_MARKERS: tuple[str, ...] = (
 )
 
 
+def _is_picker_modal_chrome(v: View, joined: str) -> bool:
+    """Return True if the screen clearly shows a card/drink/P-item picker modal (never a battle)."""
+    if any(w in joined for w in ("再抽選", "カード除去", "力ード除去", "獲得ガイド")):
+        return True
+    for e in v.elements:
+        ct = _clean(e.text)
+        if e.kind == "button" and e.centre[1] >= 0.75 and ct in ("受け取る", "獲得", "獲得する"):
+            return True
+        if e.centre[1] < 0.10 and e.centre[0] < 0.45 and "SELECT" in ct.upper() and "獲得" in ct:
+            return True
+    return False
+
+
 def _has_battle_signal(v: View, joined: str) -> list[str]:
+    # Card / drink / P-item picker modals (even when a selected card's description mentions
+    # `ターンスキップ` / `ターン後` / `レッスン` / `パラメータ`) must NEVER trigger battle handoff.
+    if _is_picker_modal_chrome(v, joined):
+        return []
+
     cues: list[str] = []
-    if road.in_battle(v):
+    # Battle `SKIP` button sits on the right-middle edge (x >= 0.70, y in [0.45, 0.80]),
+    # never top-right dialogue `スキップ` (y < 0.15) or card description text like `以降、ターンスキップ時、`.
+    has_battle_skip = any(
+        _clean(e.text).upper() in ("SKIP", "スキップ")
+        and e.centre[0] >= 0.70
+        and 0.45 <= e.centre[1] <= 0.80
+        for e in v.elements
+    )
+    # Battle turn / target / rank counters live in the top HUD band (y < 0.28).
+    top_hud_joined = " ".join(_clean(e.text) for e in v.elements if e.centre[1] < 0.28)
+    has_turns = any(w in top_hud_joined for w in ("残りター", "残りターン", "残ター数", "残ターン"))
+    has_lesson_target = any(
+        w in top_hud_joined for w in ("CLEARまで", "PERFECTまで", "クリア目標", "パーフェクト")
+    )
+    has_rank_hud = bool(_BATTLE_RANK_RE.search(top_hud_joined))
+
+    if has_battle_skip and road.in_battle(v):
         cues.append("road.in_battle")
-    has_skip = bool(v.find("SKIP") or v.find("スキップ"))
-    has_turns = any(w in joined for w in ("残りター", "残りターン", "残ター数", "残ターン"))
-    has_lesson_target = any(w in joined for w in ("CLEARまで", "PERFECTまで", "クリア目標", "パーフェクト"))
-    if has_lesson_target and (has_turns or has_skip or "レジェンドボーナス" in joined):
+    if has_lesson_target and (has_turns or has_battle_skip or "レジェンドボーナス" in joined):
         cues.append("battle_target")
-    elif has_skip and (has_turns or any(w in joined for w in ("ターン終了", "ターン後", "手札", "山札"))):
+    elif has_battle_skip and (has_turns or has_rank_hud or any(w in joined for w in ("ターン終了", "手札", "山札"))):
         cues.append("battle_hud+skip")
-    elif has_skip and _BATTLE_RANK_RE.search(joined) and any(w in joined for w in ("スコア", "ターン", "体力")):
+    elif has_battle_skip and has_rank_hud and any(w in joined for w in ("スコア", "ターン", "体力", "Pt")):
         cues.append("battle_rank+skip")
-    elif has_turns and any(w in joined for w in ("クリア", "CLEAR", "パーフェクト", "PERFECT", "スコア", "元気", "体力", "レジェンドボーナス")):
+    elif has_turns and any(
+        w in top_hud_joined
+        for w in ("クリア", "CLEAR", "パーフェクト", "PERFECT", "スコア", "元気", "体力", "オーディション")
+    ):
         cues.append("battle_turns+hud")
+    elif has_turns and "レジェンドボーナス" in joined:
+        cues.append("battle_turns+legend_bonus")
     return cues
 
 
@@ -776,7 +812,8 @@ def inspect_produce_screen(scene: Any, *, guard: ProduceGuard | None = None) -> 
     if drink_hits:
         return ScreenInfo("drink_pick", danger, tuple(drink_hits), "P-drink pick")
 
-    # 10. Card pick modal (3 skill cards + optional skip / reroll / remove / 獲得ガイド).
+    # 10. Card pick modal (3 skill cards + optional skip / reroll / remove / 獲得ガイド,
+    #     or post-midterm `SELECT 獲得` 5-card picker).
     card_pick_words = (
         "スキルカード選択", "スキルカード獲得", "獲得するスキルカード", "スキルカードチェンジ",
         "カード獲得", "獲得ガイド", "カード除去", "力ード除去",
@@ -786,6 +823,21 @@ def inspect_produce_screen(scene: Any, *, guard: ProduceGuard | None = None) -> 
         card_hits.append("受け取るスキルカード")
     if not card_hits and receive_btn is not None and "再抽選" in joined:
         card_hits.append("受け取る+再抽選")
+    has_select_acquire_header = any(
+        e.centre[1] < 0.10 and e.centre[0] < 0.45 and "SELECT" in _clean(e.text).upper() and "獲得" in _clean(e.text)
+        for e in v.elements
+    )
+    acquire_btn = next(
+        (
+            e for e in v.elements
+            if e.kind == "button" and _clean(e.text) in ("獲得", "獲得する") and e.centre[1] >= 0.78
+        ),
+        None,
+    )
+    if not card_hits and has_select_acquire_header:
+        card_hits.append("SELECT 獲得")
+    if not card_hits and acquire_btn is not None and parse_card_offers(v).candidates:
+        card_hits.append("獲得+card")
     if card_hits:
         return ScreenInfo("card_pick", danger, tuple(card_hits), "skill card pick")
 
@@ -1836,14 +1888,38 @@ def parse_event_screen(scene: Any) -> EventScreen:
         if 0.46 <= e.centre[1] <= 0.78:
             raw_choices.append(e)
 
-    # Filter out right-shifted floating tooltip bubbles sitting directly above a full-width choice pill.
+    # Filter out right-shifted floating tooltip bubbles sitting directly above a full-width choice pill,
+    # and filter out commu dialogue speaker-name tags (narrow left-aligned pill around y ≈ 0.72,
+    # e.g. `リーリヤ`, sitting directly above dialogue lines without effect text or a `>>` chevron).
     has_left_aligned_pill = any(e.box[0] < 0.18 for e in raw_choices)
+    _choice_effect_keywords = ("体力", "回復", "上昇", "獲得", "Pドリンク", "スキルカード", "Pポイント", "チェンジ")
     choices: list[El] = []
     for e in raw_choices:
         if has_left_aligned_pill and e.box[0] >= 0.25:
             tooltip_els.append(e)
-        else:
-            choices.append(e)
+            continue
+        ct = _clean(e.text)
+        has_arrow = any(abs(a.centre[1] - e.centre[1]) < 0.04 for a in arrow_els)
+        is_speaker_zone = (
+            0.68 <= e.centre[1] <= 0.78
+            and e.box[0] < 0.25
+            and e.box[2] < 0.55
+            and e.state != "primary"
+            and not has_arrow
+            and not _EVENT_DELTA_RE.search(ct)
+            and not any(k in ct for k in _choice_effect_keywords)
+        )
+        if is_speaker_zone:
+            has_dialogue_below = any(
+                t is not e
+                and t.kind == "text"
+                and e.centre[1] + 0.01 <= t.centre[1] <= 0.90
+                and len(_clean(t.text)) >= 2
+                for t in v.elements
+            )
+            if has_dialogue_below or (len(raw_choices) == 1 and len(ct) <= 10):
+                continue
+        choices.append(e)
     choices.sort(key=lambda e: e.centre[1])
 
     # Identify an already-previewed (1st-tapped) choice pill: orange `primary` fill or adjacent `>>` chevron.
@@ -2415,8 +2491,12 @@ def scout_scene(
         cp = parse_card_offers(v)
         result["parsed"] = cp.to_dict()
         cand_names = [c.name for c in cp.candidates]
-        # Real 2-step card picker: once a card is selected, `受け取る` turns `primary` (orange).
-        if cp.confirm_el is not None and _clean(cp.confirm_el.text) == "受け取る" and cp.confirm_el.state == "primary":
+        # Real 2-step card picker: once a card is selected, `受け取る` or `獲得` turns `primary` (orange).
+        if (
+            cp.confirm_el is not None
+            and _clean(cp.confirm_el.text) in ("受け取る", "獲得", "獲得する")
+            and cp.confirm_el.state == "primary"
+        ):
             picked_name = cand_names[0] if cand_names else None
             result["recommendation"] = {"pick": picked_name, "action": "confirm_card"}
             result["planned_tap"] = {
@@ -2454,11 +2534,14 @@ def scout_scene(
                         "point": list(chosen.point),
                         "reason": f"pick card {chosen.name} (delta={best.delta_vs_base:+.1f})",
                     }
-        elif cp.confirm_el is not None and _clean(cp.confirm_el.text) == "受け取る":
+        elif cp.confirm_el is not None and _clean(cp.confirm_el.text) in ("受け取る", "獲得", "獲得する"):
             # Unselected real 2-step card picker: tap recommended slot (above `おすすめ`) or slot 1 to preview.
             if cp.recommended_el is not None:
                 slot_pt = [round(cp.recommended_el.centre[0], 4), PICK_SLOT_3_POINTS[0][1]]
                 reason = "select recommended skill card slot (1st tap)"
+            elif _clean(cp.confirm_el.text) in ("獲得", "獲得する"):
+                slot_pt = [0.165, 0.375]
+                reason = "select skill card grid slot 1 (1st tap)"
             else:
                 slot_pt = list(PICK_SLOT_3_POINTS[0])
                 reason = "select skill card slot 1 (1st tap)"
@@ -3396,100 +3479,126 @@ async def produce_play(r: Run) -> str:
     loading_streak = 0
     steps_taken = 0
 
-    for step_idx in range(1, max_steps + 1):
-        v = await r.scene(what="produce screen")
-        sig = _scene_signature(v)
-        if dry_run and prev_sig is not None and sig == prev_sig:
-            state.status = "dry_run_done"
-            state.guard_audit = list(guard.audit_log)
-            save_run(data_dir, state)
-            await r.step("dry_run: screen unchanged after recommendation; stopping cleanly")
-            return f"dry_run complete after {steps_taken} step(s) (log: {run_file.name})"
-        prev_sig = sig
-
-        # Immediate scene-level guardrail gate before any decision.
-        danger = guard.classify(v)
-        if danger.dangerous:
-            first = danger.matches[0]
-            await guarded_tap(
-                r,
-                guard,
-                v,
-                El("button", (0.5, 0.5, 0.1, 0.05), first.matched_text or "danger"),
-                f"scene danger gate ({', '.join(danger.categories)})",
-                dry_run=dry_run,
-                state=state,
-                data_dir=data_dir,
-            )
-
-        report = scout_scene(v, state, deals=deals, guard=guard)
-        screen = report["screen"]
-        steps_taken += 1
-
-        event: dict[str, Any] = {
-            "ts": time.time(),
-            "step": step_idx,
-            "screen": screen,
-            "week": state.week,
-            "stamina": state.stamina,
-            "max_stamina": state.max_stamina,
-            "p_points": state.p_points,
-            "stats": dict(state.stats),
-            "dry_run": dry_run,
-            "recommendation": report["recommendation"],
-            "planned_tap": report["planned_tap"],
-        }
-
-        if screen == "unknown":
-            state.history.append(event)
-            save_run(data_dir, state, event)
-            is_blank_or_loading = (not v.elements) or any(
-                any(tok in _clean(e.text).upper() for tok in ("LOADING", "ダウンロード中", "移動中", "通信中"))
-                for e in v.elements
-            )
-            if is_blank_or_loading and not dry_run and hasattr(r, "tapped_at"):
-                loading_streak += 1
-                await r.step(f"step {step_idx}: loading/transition ({loading_streak}/20): {report['screen_info']['summary']}")
-                if loading_streak >= 20:
-                    state.status = "stopped"
-                    state.guard_audit = list(guard.audit_log)
-                    save_run(data_dir, state)
-                    return f"stopped safely on unknown screen after {steps_taken} step(s)"
-            else:
-                unknown_streak += 1
-                await r.step(f"step {step_idx}: unknown screen ({unknown_streak}/3): {report['screen_info']['summary']}")
-                if unknown_streak >= 3:
-                    state.status = "stopped"
-                    state.guard_audit = list(guard.audit_log)
-                    save_run(data_dir, state)
-                    return f"stopped safely on unknown screen after {steps_taken} step(s)"
-            if not dry_run:
-                if hasattr(r, "tapped_at"):
-                    r.tapped_at = max(float(getattr(r, "tapped_at", 0.0)), float(getattr(v, "ts", 0.0)))
-                await asyncio.sleep(1.0 if is_blank_or_loading else 0.5)
-            continue
-
-        unknown_streak = 0
-        loading_streak = 0
-
-        if screen == "lesson_or_exam":
-            state.history.append(event)
-            save_run(data_dir, state, event)
-            if dry_run:
-                await r.step(f"[dry_run] step {step_idx}: lesson_or_exam detected -> would hand off to battle loop")
-            else:
-                outcome = await _run_battle_handoff(r, state, think=think, guard=guard, view=v)
+    try:
+        for step_idx in range(1, max_steps + 1):
+            v = await r.scene(what="produce screen")
+            sig = _scene_signature(v)
+            if dry_run and prev_sig is not None and sig == prev_sig:
+                state.status = "dry_run_done"
                 state.guard_audit = list(guard.audit_log)
                 save_run(data_dir, state)
-                await r.step(f"step {step_idx}: battle finished ({outcome})")
-            continue
+                await r.step("dry_run: screen unchanged after recommendation; stopping cleanly")
+                return f"dry_run complete after {steps_taken} step(s) (log: {run_file.name})"
+            prev_sig = sig
 
-        if screen == "result":
-            parsed = report["parsed"]
-            state.final_rank = parsed.get("rank")
-            state.final_score = parsed.get("score")
-            state.status = "done"
-            state.history.append(event)
+            # Immediate scene-level guardrail gate before any decision.
+            danger = guard.classify(v)
+            if danger.dangerous:
+                first = danger.matches[0]
+                await guarded_tap(
+                    r,
+                    guard,
+                    v,
+                    El("button", (0.5, 0.5, 0.1, 0.05), first.matched_text or "danger"),
+                    f"scene danger gate ({', '.join(danger.categories)})",
+                    dry_run=dry_run,
+                    state=state,
+                    data_dir=data_dir,
+                )
+
+            report = scout_scene(v, state, deals=deals, guard=guard)
+            screen = report["screen"]
+            steps_taken += 1
+
+            event: dict[str, Any] = {
+                "ts": time.time(),
+                "step": step_idx,
+                "screen": screen,
+                "week": state.week,
+                "stamina": state.stamina,
+                "max_stamina": state.max_stamina,
+                "p_points": state.p_points,
+                "stats": dict(state.stats),
+                "dry_run": dry_run,
+                "recommendation": report["recommendation"],
+                "planned_tap": report["planned_tap"],
+            }
+
+            if screen == "unknown":
+                state.history.append(event)
+                save_run(data_dir, state, event)
+                is_blank_or_loading = (not v.elements) or any(
+                    any(tok in _clean(e.text).upper() for tok in ("LOADING", "ダウンロード中", "移動中", "通信中"))
+                    for e in v.elements
+                )
+                if is_blank_or_loading and not dry_run and hasattr(r, "tapped_at"):
+                    loading_streak += 1
+                    await r.step(f"step {step_idx}: loading/transition ({loading_streak}/20): {report['screen_info']['summary']}")
+                    if loading_streak >= 20:
+                        state.status = "stopped"
+                        state.guard_audit = list(guard.audit_log)
+                        save_run(data_dir, state)
+                        return f"stopped safely on unknown screen after {steps_taken} step(s)"
+                else:
+                    unknown_streak += 1
+                    await r.step(f"step {step_idx}: unknown screen ({unknown_streak}/3): {report['screen_info']['summary']}")
+                    if unknown_streak >= 3:
+                        state.status = "stopped"
+                        state.guard_audit = list(guard.audit_log)
+                        save_run(data_dir, state)
+                        return f"stopped safely on unknown screen after {steps_taken} step(s)"
+                if not dry_run:
+                    if hasattr(r, "tapped_at"):
+                        r.tapped_at = max(float(getattr(r, "tapped_at", 0.0)), float(getattr(v, "ts", 0.0)))
+                    await asyncio.sleep(1.0 if is_blank_or_loading else 0.5)
+                continue
+
+            unknown_streak = 0
+            loading_streak = 0
+
+            if screen == "lesson_or_exam":
+                state.history.append(event)
+                save_run(data_dir, state, event)
+                if dry_run:
+                    await r.step(f"[dry_run] step {step_idx}: lesson_or_exam detected -> would hand off to battle loop")
+                else:
+                    outcome = await _run_battle_handoff(r, state, think=think, guard=guard, view=v)
+                    state.guard_audit = list(guard.audit_log)
+                    save_run(data_dir, state)
+                    await r.step(f"step {step_idx}: battle finished ({outcome})")
+                continue
+
+            if screen == "result":
+                parsed = report["parsed"]
+                state.final_rank = parsed.get("rank")
+                state.final_score = parsed.get("score")
+                state.status = "done"
+                state.history.append(event)
+                planned = report["planned_tap"]
+                if planned is not None:
+                    el = _el_for_planned_tap(v, planned)
+                    await guarded_tap(
+                        r,
+                        guard,
+                        v,
+                        el,
+                        str(planned.get("reason") or "finish produce result"),
+                        dry_run=dry_run,
+                        point=tuple(planned["point"]),
+                        state=state,
+                        data_dir=data_dir,
+                    )
+                state.guard_audit = list(guard.audit_log)
+                save_run(data_dir, state, event)
+                rank_str = state.final_rank or "?"
+                score_str = f"{state.final_score:,}" if state.final_score is not None else "?"
+                mode = "dry_run " if dry_run else ""
+                return f"{mode}produce complete: rank {rank_str}, score {score_str} ({steps_taken} steps)"
+
+            if screen in ("week_schedule", "lesson_or_exam", "result"):
+                state.clear_consult_visit()
+
+            # Execute the planned guarded tap (or log it in dry_run mode).
             planned = report["planned_tap"]
             if planned is not None:
                 el = _el_for_planned_tap(v, planned)
@@ -3498,95 +3607,97 @@ async def produce_play(r: Run) -> str:
                     guard,
                     v,
                     el,
-                    str(planned.get("reason") or "finish produce result"),
+                    str(planned.get("reason") or f"handle {screen}"),
                     dry_run=dry_run,
                     point=tuple(planned["point"]),
                     state=state,
                     data_dir=data_dir,
                 )
+                # Update running deck/drink/consult state after live picks.
+                if not dry_run:
+                    rec = report["recommendation"] or {}
+                    if screen == "card_pick" and rec.get("pick"):
+                        state.add_card(str(rec["pick"]))
+                    elif screen == "drink_pick" and rec.get("resulting_drinks") is not None:
+                        state.drinks = [str(d) for d in rec["resulting_drinks"]]
+                    elif screen == "consult":
+                        best_c = rec.get("best") or {}
+                        bkind = best_c.get("kind")
+                        if bkind in ("buy_card", "buy_drink"):
+                            state.consult_selected_target = dict(best_c)
+                        elif bkind == "tap_exchange":
+                            state.consult_pending_confirm = dict(best_c)
+                            state.consult_selected_target = None
+                        elif bkind == "confirm_exchange":
+                            state.mark_consult_slot_bought(best_c.get("slot"))
+                            if best_c.get("item_kind") == "buy_card" and best_c.get("target"):
+                                state.add_card(str(best_c["target"]))
+                            elif best_c.get("item_kind") == "buy_drink" and best_c.get("target"):
+                                if len(state.drinks) < produce_pick.DEFAULT_MAX_DRINK_SLOTS:
+                                    state.drinks.append(str(best_c["target"]))
+                            if isinstance(best_c.get("price"), int):
+                                state.p_points = max(0, state.p_points - int(best_c["price"]))
+                            state.consult_pending_confirm = None
+                            state.consult_selected_target = None
+                        elif bkind == "confirm_exit":
+                            state.clear_consult_visit()
+                        elif bkind in ("upgrade", "delete", "exit"):
+                            state.consult_selected_target = None
+                    elif screen == "upgrade_pick":
+                        if rec.get("action") == "confirm_upgrade" and rec.get("upgrade"):
+                            if state.upgrade_card(str(rec["upgrade"])):
+                                state.consult_upgrade_count += 1
+                            state.consult_last_upgrade_slot = None
+                        elif rec.get("slot") is not None:
+                            state.consult_last_upgrade_slot = list(rec["slot"])
+                        elif rec.get("action") == "cancel_upgrade":
+                            state.consult_last_upgrade_slot = None
+                    elif screen == "delete_pick":
+                        if rec.get("action") == "confirm_delete" and rec.get("delete"):
+                            if state.delete_card(str(rec["delete"])):
+                                state.consult_delete_count += 1
+            else:
+                await r.step(f"step {step_idx}: screen={screen} has no planned tap")
+                if not dry_run:
+                    if hasattr(r, "tapped_at"):
+                        r.tapped_at = max(float(getattr(r, "tapped_at", 0.0)), float(getattr(v, "ts", 0.0)))
+                    await asyncio.sleep(0.5)
+
+            state.history.append(event)
             state.guard_audit = list(guard.audit_log)
             save_run(data_dir, state, event)
-            rank_str = state.final_rank or "?"
-            score_str = f"{state.final_score:,}" if state.final_score is not None else "?"
-            mode = "dry_run " if dry_run else ""
-            return f"{mode}produce complete: rank {rank_str}, score {score_str} ({steps_taken} steps)"
 
-        if screen in ("week_schedule", "lesson_or_exam", "result"):
-            state.clear_consult_visit()
-
-        # Execute the planned guarded tap (or log it in dry_run mode).
-        planned = report["planned_tap"]
-        if planned is not None:
-            el = _el_for_planned_tap(v, planned)
-            await guarded_tap(
-                r,
-                guard,
-                v,
-                el,
-                str(planned.get("reason") or f"handle {screen}"),
-                dry_run=dry_run,
-                point=tuple(planned["point"]),
-                state=state,
-                data_dir=data_dir,
-            )
-            # Update running deck/drink/consult state after live picks.
-            if not dry_run:
-                rec = report["recommendation"] or {}
-                if screen == "card_pick" and rec.get("pick"):
-                    state.add_card(str(rec["pick"]))
-                elif screen == "drink_pick" and rec.get("resulting_drinks") is not None:
-                    state.drinks = [str(d) for d in rec["resulting_drinks"]]
-                elif screen == "consult":
-                    best_c = rec.get("best") or {}
-                    bkind = best_c.get("kind")
-                    if bkind in ("buy_card", "buy_drink"):
-                        state.consult_selected_target = dict(best_c)
-                    elif bkind == "tap_exchange":
-                        state.consult_pending_confirm = dict(best_c)
-                        state.consult_selected_target = None
-                    elif bkind == "confirm_exchange":
-                        state.mark_consult_slot_bought(best_c.get("slot"))
-                        if best_c.get("item_kind") == "buy_card" and best_c.get("target"):
-                            state.add_card(str(best_c["target"]))
-                        elif best_c.get("item_kind") == "buy_drink" and best_c.get("target"):
-                            if len(state.drinks) < produce_pick.DEFAULT_MAX_DRINK_SLOTS:
-                                state.drinks.append(str(best_c["target"]))
-                        if isinstance(best_c.get("price"), int):
-                            state.p_points = max(0, state.p_points - int(best_c["price"]))
-                        state.consult_pending_confirm = None
-                        state.consult_selected_target = None
-                    elif bkind == "confirm_exit":
-                        state.clear_consult_visit()
-                    elif bkind in ("upgrade", "delete", "exit"):
-                        state.consult_selected_target = None
-                elif screen == "upgrade_pick":
-                    if rec.get("action") == "confirm_upgrade" and rec.get("upgrade"):
-                        if state.upgrade_card(str(rec["upgrade"])):
-                            state.consult_upgrade_count += 1
-                        state.consult_last_upgrade_slot = None
-                    elif rec.get("slot") is not None:
-                        state.consult_last_upgrade_slot = list(rec["slot"])
-                    elif rec.get("action") == "cancel_upgrade":
-                        state.consult_last_upgrade_slot = None
-                elif screen == "delete_pick":
-                    if rec.get("action") == "confirm_delete" and rec.get("delete"):
-                        if state.delete_card(str(rec["delete"])):
-                            state.consult_delete_count += 1
-        else:
-            await r.step(f"step {step_idx}: screen={screen} has no planned tap")
-            if not dry_run:
-                if hasattr(r, "tapped_at"):
-                    r.tapped_at = max(float(getattr(r, "tapped_at", 0.0)), float(getattr(v, "ts", 0.0)))
-                await asyncio.sleep(0.5)
-
-        state.history.append(event)
+        state.status = "max_steps"
         state.guard_audit = list(guard.audit_log)
-        save_run(data_dir, state, event)
-
-    state.status = "max_steps"
-    state.guard_audit = list(guard.audit_log)
-    save_run(data_dir, state)
-    return f"reached max_steps={max_steps} (week {state.week}, log: {run_file.name})"
+        save_run(data_dir, state)
+        return f"reached max_steps={max_steps} (week {state.week}, log: {run_file.name})"
+    except asyncio.CancelledError:
+        if state.status == "running":
+            state.status = "stopped"
+            state.guard_audit = list(guard.audit_log)
+            save_run(data_dir, state, {"ts": time.time(), "event": "stopped", "reason": "cancelled"})
+        raise
+    except GuardBlocked:
+        if state.status == "running":
+            state.status = "guard_blocked"
+            state.guard_audit = list(guard.audit_log)
+            save_run(data_dir, state, {"ts": time.time(), "event": "guard_blocked"})
+        raise
+    except Exception as exc:
+        if state.status == "running":
+            state.status = "failed"
+            state.guard_audit = list(guard.audit_log)
+            save_run(
+                data_dir,
+                state,
+                {"ts": time.time(), "event": "failed", "error": f"{type(exc).__name__}: {exc}"},
+            )
+        raise
+    finally:
+        if state.status == "running":
+            state.status = "stopped"
+            state.guard_audit = list(guard.audit_log)
+            save_run(data_dir, state)
 
 
 def procedures(make, param) -> list:

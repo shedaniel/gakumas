@@ -1488,6 +1488,139 @@ def test_post_midterm_pitem_3pick_unselected_and_selected_and_headerless_pickers
     assert produce.classify_produce_screen(card_kanji_ka) == "card_pick"
 
 
+def test_post_midterm_card_selected_never_misclassified_as_battle_and_confirms_acquire():
+    # Live regression from `40_post_midterm_card_selected.jpg`: post-midterm `SELECT 獲得`
+    # with `王者の風格` selected whose description mentions `ターンスキップ時` & `2ターン後` & `集中+3`.
+    for skip_line, turn_line in (
+        ("以降、タースップ時、", "2夕ーン後、…"),
+        ("以降、ターンスキップ時、", "2ターン後、…"),
+    ):
+        selected_select_acquire = _view(
+            _el("button", "SELECT 獲得", 0.000, 0.022, 0.396, 0.044, state="secondary"),
+            _el("icon", "王者の風格", 0.263, 0.022, 0.217, 0.091),
+            _el("button", "-6", 0.880, 0.083, 0.074, 0.037, state="dim"),
+            _el("text", "好調3ターン", 0.319, 0.118, 0.209, 0.027),
+            _el("text", "集中+3", 0.319, 0.141, 0.154, 0.028),
+            _el("text", "スキルカード使用数追加+1", 0.317, 0.165, 0.387, 0.023),
+            _el("text", skip_line, 0.283, 0.185, 0.343, 0.026),
+            _el("text", "次のターン、", 0.265, 0.210, 0.156, 0.022),
+            _el("text", "パラメータ上昇量増加", 0.422, 0.209, 0.326, 0.024),
+            _el("text", "110%（1タ）・スド使用数追加+1・", 0.263, 0.231, 0.659, 0.024),
+            _el("text", "スキルカードを2枚引く", 0.267, 0.255, 0.287, 0.021),
+            _el("text", turn_line, 0.261, 0.274, 0.189, 0.028),
+            _el("button", "SELECT", 0.324, 0.878, 0.124, 0.058, state="primary"),
+            _el("button", "獲得", 0.448, 0.878, 0.230, 0.058, state="primary"),
+        )
+        rep = produce.scout_scene(selected_select_acquire)
+        assert rep["screen"] == "card_pick"
+        assert rep["recommendation"]["action"] == "confirm_card"
+        assert rep["recommendation"]["pick"] == "王者の風格"
+        assert rep["planned_tap"]["label"] == "獲得"
+        assert rep["planned_tap"]["point"][1] >= 0.85
+
+    # Selected 3-pick card modal with bottom `受け取る` (`primary`) + battle-sounding card text
+    # must NEVER trigger `lesson_or_exam` and must confirm via `受け取る`.
+    receive_card_selected = _view(
+        _el("button", "獲得ガイド", 0.746, 0.326, 0.176, 0.031, state="dim"),
+        _el("text", "王者の風格", 0.360, 0.385, 0.280, 0.030),
+        _el("text", "以降、ターンスキップ時、2ターン後、パラメータ上昇", 0.150, 0.440, 0.700, 0.030),
+        _el("text", "レッスン中1回 好調3ターン", 0.180, 0.480, 0.600, 0.028),
+        _el("button", "受け取る", 0.324, 0.825, 0.354, 0.060, state="primary"),
+        _el("button", "再抽選", 0.772, 0.839, 0.154, 0.036, state="secondary"),
+    )
+    rep_recv = produce.scout_scene(receive_card_selected)
+    assert rep_recv["screen"] == "card_pick"
+    assert rep_recv["recommendation"]["action"] == "confirm_card"
+    assert rep_recv["recommendation"]["pick"] == "王者の風格"
+    assert rep_recv["planned_tap"]["label"] == "受け取る"
+
+
+def test_dialogue_speaker_name_not_treated_as_event_choice_vs_real_choices():
+    # Commu dialogue screen with speaker pill `リーリヤ` at y ≈ 0.72 and dialogue text below:
+    # must NOT treat `リーリヤ` as a choice pill; must advance via `早送り` / `スキップ`.
+    dialogue_ff = _view(
+        _el("button", "リーリヤ", 0.052, 0.708, 0.389, 0.036, state="secondary"),
+        _el("text", "……はい。これからも、", 0.172, 0.761, 0.319, 0.030),
+        _el("text", "よろしくお願いします……！", 0.104, 0.793, 0.378, 0.028),
+        _el("button", "ゆ早送り", 0.789, 0.919, 0.174, 0.037, state="primary"),
+    )
+    ev_ff = produce.parse_event_screen(dialogue_ff)
+    assert ev_ff.choices == []
+    rep_ff = produce.scout_scene(dialogue_ff)
+    assert rep_ff["screen"] == "event_choice"
+    assert rep_ff["recommendation"]["action"] == "fast_forward"
+    assert rep_ff["planned_tap"]["label"] == "ゆ早送り"
+
+    # Same dialogue screen with top-right `スキップ` button -> skips dialogue cleanly.
+    dialogue_skip = _view(
+        _el("button", "スキップ", 0.820, 0.040, 0.150, 0.040, state="secondary"),
+        _el("button", "リーリヤ", 0.052, 0.708, 0.389, 0.036, state="secondary"),
+        _el("text", "……はい。これからも、よろしくお願いします……！", 0.104, 0.770, 0.650, 0.030),
+        _el("button", "ゆ早送り", 0.789, 0.919, 0.174, 0.037, state="primary"),
+    )
+    ev_skip = produce.parse_event_screen(dialogue_skip)
+    assert ev_skip.choices == []
+    rep_skip = produce.scout_scene(dialogue_skip)
+    assert rep_skip["screen"] == "event_choice"
+    assert rep_skip["recommendation"]["action"] == "skip"
+    assert rep_skip["planned_tap"]["label"] == "スキップ"
+
+    # Real full-width choice pills (even one at y ≈ 0.70) remain recognised as choices.
+    real_choices = _view(
+        _el("button", "水分補給もお忘れなく", 0.074, 0.596, 0.852, 0.058, state="secondary"),
+        _el("button", "わくわくしてますね", 0.074, 0.675, 0.852, 0.058, state="secondary"),
+        _el("button", "ゆ早送り", 0.789, 0.919, 0.174, 0.037, state="primary"),
+    )
+    ev_real = produce.parse_event_screen(real_choices)
+    assert [c.text for c in ev_real.choices] == ["水分補給もお忘れなく", "わくわくしてますね"]
+
+
+def test_produce_play_persists_terminal_status_on_battle_failure_and_cancel(tmp_path: Path, monkeypatch):
+    from gk.agent import road
+
+    async def failing_play_battle(*_args, **_kwargs):
+        raise RuntimeError("wait_ready gave up")
+
+    monkeypatch.setattr(road, "play_battle", failing_play_battle)
+
+    battle_view = _view(
+        _el("text", "残りターン 7", 0.05, 0.04),
+        _el("button", "SKIP", 0.85, 0.58),
+        ts=11.0,
+    )
+    r = FakeProduceRun([battle_view], args={"dry_run": "0", "deals": "8", "max_steps": "5"}, data_dir=tmp_path)
+    with pytest.raises(RuntimeError, match="wait_ready gave up"):
+        asyncio.run(produce.produce_play(r))
+
+    run_files = list((tmp_path / "produce" / "runs").glob("*.json"))
+    assert len(run_files) == 1
+    saved = json.loads(run_files[0].read_text(encoding="utf-8"))
+    assert saved["status"] == "failed"
+    jsonl_lines = [
+        json.loads(ln)
+        for ln in run_files[0].with_suffix(".jsonl").read_text(encoding="utf-8").splitlines()
+        if ln.strip()
+    ]
+    assert jsonl_lines[-1]["event"] == "failed"
+    assert "wait_ready gave up" in jsonl_lines[-1]["error"]
+
+    # Cancellation during battle handoff persists `stopped` instead of leaving `running`.
+    async def cancelled_play_battle(*_args, **_kwargs):
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(road, "play_battle", cancelled_play_battle)
+    tmp_cancel = tmp_path / "cancel_run"
+    r_cancel = FakeProduceRun([battle_view], args={"dry_run": "0", "deals": "8", "max_steps": "5"}, data_dir=tmp_cancel)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(produce.produce_play(r_cancel))
+
+    cancel_files = list((tmp_cancel / "produce" / "runs").glob("*.json"))
+    assert len(cancel_files) == 1
+    saved_cancel = json.loads(cancel_files[0].read_text(encoding="utf-8"))
+    assert saved_cancel["status"] == "stopped"
+
+
+
 
 
 
