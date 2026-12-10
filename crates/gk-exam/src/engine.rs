@@ -176,6 +176,10 @@ pub fn new_state_with_pool<R: ExamRng>(
         forced: Vec::new(),
         chosen: Vec::new(),
         skipped: BTreeMap::new(),
+        drinks: SmallVec::new(),
+        is_lesson: false,
+        clear_score: None,
+        perfect_score: None,
     };
 
     if start {
@@ -378,7 +382,13 @@ pub fn eval_cond(s: &State, c: &Cond) -> bool {
         Cond::StanceChanges { op, value, negate } => {
             op.eval_f64(s.stance_changes as f64, *value as f64) != *negate
         }
-        Cond::ClearPctLe { negate, .. } => true != *negate, // lessons only; exam has no CLEAR bar
+        Cond::ClearPctLe { value, negate } => {
+            let ok = match s.clear_score {
+                Some(clear) if clear > 0 => (100.0 * s.score as f64 / clear as f64) <= *value + 1e-9,
+                _ => true,
+            };
+            ok != *negate
+        }
         Cond::FullpowerTotalGe { op, value, negate } => {
             op.eval_f64(s.fullpower_total as f64, *value as f64) != *negate
         }
@@ -466,12 +476,12 @@ pub fn playable(s: &State, inst: usize) -> bool {
     }
 }
 
-/// Playable deduplicated hand card instances followed by `Action::Rest` (`sim.legal_actions`).
+/// Playable deduplicated hand card instances, usable deduplicated P-drink slots, then `Action::Rest` (`sim.legal_actions`).
 pub fn legal_actions(s: &State) -> Vec<Action> {
     if s.done || s.turn_over {
         return Vec::new();
     }
-    let mut acts = Vec::with_capacity(s.hand.len() + 1);
+    let mut acts = Vec::with_capacity(s.hand.len() + s.drinks.len() + 1);
     let mut seen: SmallVec<[(&str, CardMods); 8]> = SmallVec::new();
     for &inst in &s.hand {
         if playable(s, inst) {
@@ -479,6 +489,18 @@ pub fn legal_actions(s: &State) -> Vec<Action> {
             if !seen.contains(&key) {
                 seen.push(key);
                 acts.push(Action::Play(inst));
+            }
+        }
+    }
+    if !s.drinks.is_empty() {
+        let mut seen_drinks: SmallVec<[&str; 4]> = SmallVec::new();
+        for (slot, d) in s.drinks.iter().enumerate() {
+            if let Some(drink) = d {
+                let name = drink.name.as_str();
+                if !seen_drinks.contains(&name) {
+                    seen_drinks.push(name);
+                    acts.push(Action::Drink(slot));
+                }
             }
         }
     }
@@ -906,6 +928,38 @@ fn apply_zone<R: ExamRng>(
                 fire_triggers(s, rng, TriggerEvent::Move, "held", 0, None, Some(best), 0, None, false);
             }
         }
+        "hand_pick" => {
+            let sleepy_id = s.pool.sleepy_id();
+            for _ in 0..count {
+                if s.hand.len() >= HAND_MAX {
+                    break;
+                }
+                let raw_pool: Vec<usize> = if src == "deck" {
+                    s.deck.to_vec()
+                } else {
+                    let mut p = Vec::with_capacity(s.deck.len() + s.discard.len());
+                    p.extend_from_slice(&s.deck);
+                    p.extend_from_slice(&s.discard);
+                    p
+                };
+                let pool: Vec<usize> = raw_pool
+                    .into_iter()
+                    .filter(|&i| s.cards[i] != sleepy_id && Some(i) != owner)
+                    .collect();
+                if pool.is_empty() {
+                    break;
+                }
+                let opts: Vec<Option<usize>> = distinct(s, &pool).into_iter().map(Some).collect();
+                let Some(best) = choose(s, rng, op, &opts) else {
+                    break;
+                };
+                if !remove_one(&mut s.deck, best) {
+                    remove_one(&mut s.discard, best);
+                }
+                s.hand.push(best);
+                fire_triggers(s, rng, TriggerEvent::Move, "hand", 0, None, Some(best), 0, None, false);
+            }
+        }
         "hold_self" => {
             if let Some(own) = owner {
                 if remove_one(&mut s.discard, own) {
@@ -924,10 +978,16 @@ fn apply_zone<R: ExamRng>(
         }
         "gen_upgraded_to_hand" => {
             if s.hand.len() < HAND_MAX {
-                let ups_len = s.pool.free_upgraded().len();
-                if ups_len > 0 {
-                    let pick = rng.gen_range(ups_len);
-                    let cid = s.pool.free_upgraded()[pick];
+                let ups: SmallVec<[crate::pool::CardId; 64]> = s
+                    .pool
+                    .free_upgraded()
+                    .iter()
+                    .copied()
+                    .filter(|&cid| name.is_empty() || s.pool.get(cid).rarity.eq_ignore_ascii_case(name))
+                    .collect();
+                if !ups.is_empty() {
+                    let pick = rng.gen_range(ups.len());
+                    let cid = ups[pick];
                     let inst = new_card_inst(s, cid);
                     s.hand.push(inst);
                 }
@@ -955,12 +1015,18 @@ fn apply_zone<R: ExamRng>(
         "move_named" if where_ == "hand" || where_ == "held" => {
             let limit = count.max(1);
             let mut moved = 0usize;
+            let is_idol_unique = name == "アイドル固有スキルカード";
             let deck_copy = s.deck.clone();
             for i in deck_copy {
                 if moved >= limit || (where_ == "hand" && s.hand.len() >= HAND_MAX) {
                     break;
                 }
-                if s.card(i).name.starts_with(name) {
+                let matched = if is_idol_unique {
+                    s.card(i).unique
+                } else {
+                    s.card(i).name.starts_with(name)
+                };
+                if matched {
                     remove_one(&mut s.deck, i);
                     if where_ == "hand" {
                         s.hand.push(i);
@@ -977,7 +1043,12 @@ fn apply_zone<R: ExamRng>(
                 if moved >= limit || (where_ == "hand" && s.hand.len() >= HAND_MAX) {
                     break;
                 }
-                if s.card(i).name.starts_with(name) {
+                let matched = if is_idol_unique {
+                    s.card(i).unique
+                } else {
+                    s.card(i).name.starts_with(name)
+                };
+                if matched {
                     remove_one(&mut s.discard, i);
                     if where_ == "hand" {
                         s.hand.push(i);
@@ -995,7 +1066,12 @@ fn apply_zone<R: ExamRng>(
                     if moved >= limit {
                         break;
                     }
-                    if s.card(i).name.starts_with(name) {
+                    let matched = if is_idol_unique {
+                        s.card(i).unique
+                    } else {
+                        s.card(i).name.starts_with(name)
+                    };
+                    if matched {
                         remove_one_hand(&mut s.hand, i);
                         s.held.push(i);
                         fire_triggers(s, rng, TriggerEvent::Move, "held", 0, None, Some(i), 0, None, false);
@@ -1787,6 +1863,16 @@ fn fire_triggers<R: ExamRng>(
 
 // ───────────────────────────── turn flow ─────────────────────────────
 
+#[inline]
+fn check_lesson_done(s: &mut State) -> bool {
+    if s.is_lesson_perfect() {
+        s.done = true;
+        s.turn_over = true;
+        return true;
+    }
+    false
+}
+
 fn start_turn<R: ExamRng>(s: &mut State, rng: &mut R, first: bool) {
     s.plays_left = 1;
     s.turn_uses = 0;
@@ -1865,15 +1951,24 @@ fn start_turn<R: ExamRng>(s: &mut State, rng: &mut R, first: bool) {
 
     fire_triggers(s, rng, TriggerEvent::TurnDrawn, "", 0, None, None, 0, None, false);
     s.unfresh = false;
+    check_lesson_done(s);
 }
 
-/// Play one card instance or rest (`sim.apply`). Sets `s.turn_over` when plays run out.
+/// Play one card instance, use a P-drink slot, or rest (`sim.apply`).
+/// Sets `s.turn_over` when plays run out, and `s.done` immediately when a lesson reaches `perfect_score`.
 pub fn apply<R: ExamRng>(s: &mut State, action: Action, rng: &mut R) {
     let inst = match action {
         Action::Rest => {
             s.stamina = (s.stamina + REST_HEAL).min(s.max_stamina);
             fire_triggers(s, rng, TriggerEvent::Skip, "", 0, None, None, 0, None, false);
             s.turn_over = true;
+            return;
+        }
+        Action::Drink(slot) => {
+            if let Some(drink) = s.drinks.get_mut(slot).and_then(Option::take) {
+                run_effects_inner(s, &drink.effects, rng, None, 0, None, false);
+                check_lesson_done(s);
+            }
             return;
         }
         Action::Play(i) => i,
@@ -1979,6 +2074,9 @@ pub fn apply<R: ExamRng>(s: &mut State, action: Action, rng: &mut R) {
     );
 
     s.last_type = Some(card_type);
+    if check_lesson_done(s) {
+        return;
+    }
     if s.plays_left <= 0 {
         s.turn_over = true;
     }
@@ -2016,6 +2114,10 @@ pub fn close_turn<R: ExamRng>(s: &mut State, rng: &mut R) -> bool {
 
     s.discard.extend_from_slice(&s.hand);
     s.hand.clear();
+
+    if check_lesson_done(s) {
+        return false;
+    }
 
     if s.turn >= s.max_turns {
         s.turn += 1;

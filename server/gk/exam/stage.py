@@ -20,13 +20,13 @@ import time
 from collections import Counter
 from pathlib import Path
 
-from .effects import Card
-from .rulelang import (RuleError, card_db, card_to_rule, effects_of, is_compiled, item_db, load_cards, render_card,
-                       rules_of, stage_rules)
+from .effects import Card, Drink
+from .rulelang import (RuleError, card_db, card_to_rule, drink_db, effects_of, is_compiled, item_db, load_cards,
+                       load_drinks, render_card, rules_of, stage_rules)
 from .search import evaluate, evaluate_spread, projection, spread
 from .speculate import MAX_CACHE, SPECULATOR, Spec, decision_key, next_decision
-from .sim import (HAND_MAX, REST, State, add_stage, apply, begin, close_turn, end_turn, legal_actions, new_state, playable,
-                  stamina_cost)
+from .sim import (HAND_MAX, REST, State, add_stage, apply, begin, close_turn, drink_action, drink_slot, end_turn,
+                  is_drink_action, legal_actions, new_state, playable, stamina_cost)
 
 TYPES = ("vo", "da", "vi")
 LABELS = {
@@ -80,8 +80,8 @@ def card_rules(c: Card) -> dict:
 
 
 def rule_db() -> dict:
-    """{cards: name → card rule entry, items: name → P item rule entry}, for the console's rule views."""
-    return {"cards": card_db(), "items": item_db()}
+    """{cards: name → card rule entry, items: name → P item rule entry, drinks: name → P drink rule entry}."""
+    return {"cards": card_db(), "items": item_db(), "drinks": drink_db()}
 
 
 def _rule_key(rules) -> str:
@@ -220,6 +220,24 @@ def _turns(config: dict) -> tuple[list[float], list[str]]:
     return turn_mults(st), [t if t in TYPES else "" for t in st["turns"]]
 
 
+def _drinks(config: dict) -> list[Drink]:
+    names = config.get("drinks") or []
+    if not names:
+        return []
+    lib = load_drinks()
+    out = []
+    missing = []
+    for name in names:
+        d = lib.get(name)
+        if d is None:
+            missing.append(name)
+            continue
+        out.append(d)
+    if missing:
+        raise ConfigError("not in the drink rule DB: " + ", ".join(dict.fromkeys(missing)))
+    return out
+
+
 def build(config: dict, seed: int | None = None) -> tuple[State, random.Random]:
     """A fresh battle at turn 1 from a stage config."""
     if not isinstance(config.get("deck"), list) or not config["deck"]:
@@ -227,10 +245,15 @@ def build(config: dict, seed: int | None = None) -> tuple[State, random.Random]:
     if not is_compiled(config):
         raise ConfigError("the config has no up-to-date `rules` section: compile it (gk.exam.compiler.ensure_compiled)")
     deck, lib = _cards(config)
+    drinks = _drinks(config)
     mults, types = _turns(config)
     rng = random.Random(seed)
+    clear_score = int(config["clear_score"]) if config.get("clear_score") is not None else None
+    perfect_score = int(config["perfect_score"]) if config.get("perfect_score") is not None else None
+    is_lesson = config.get("is_lesson")
     s = new_state(deck, mults, int(config.get("stamina") or 30), rng, lib=lib, start=False,
-                  max_stamina=int(config.get("max_stamina") or 0) or None)
+                  max_stamina=int(config.get("max_stamina") or 0) or None, drinks=drinks,
+                  is_lesson=is_lesson, clear_score=clear_score, perfect_score=perfect_score)
     try:
         events, items, _ = stage_rules(config)
     except RuleError as e:
@@ -345,8 +368,18 @@ def unparsed(s: State, config: dict) -> list[str]:
 PRED_KEYS = ("mean", "p10", "p50", "p90", "se", "name")
 
 
+def _action_label(s: State, a: int) -> tuple[int | str, str]:
+    if a == REST:
+        return "skip", "スキップ"
+    if is_drink_action(a):
+        slot = drink_slot(a)
+        d = s.drinks[slot] if 0 <= slot < len(s.drinks) else None
+        return f"drink:{slot}", (d.name if d is not None else f"ドリンク{slot + 1}")
+    return a, s.cards[a].name
+
+
 def rank_rows(s: State, rows: dict) -> list[dict]:
-    """The `ranked` list of a recommend: best first, `action` an inst or "skip".
+    """The `ranked` list of a recommend: best first, `action` an inst, `"drink:<slot>"`, or `"skip"`.
 
     `rows` is search.evaluate_spread's (action → {mean, rollouts, p10, p50, p90, sd, se}) or plain
     search.evaluate stats (action → (mean, rollouts[, p_reach])); the spread fields come from the stats'
@@ -362,21 +395,30 @@ def rank_rows(s: State, rows: dict) -> list[dict]:
                 for a, st in rows.items()}
     ranked = sorted(rows.items(), key=lambda kv: (kv[1].get("value", -math.inf), kv[1]["mean"], kv[1]["rollouts"]),
                     reverse=True)
-    return [{"action": "skip" if a == REST else a, "name": "スキップ" if a == REST else s.cards[a].name,
-             **{k: (v if k == "rollouts" else round(v, 3 if k == "p_reach" or (k == "value" and obj == "target") else 1))
-                for k, v in r.items()},
-             **({"choice": [None if k is None else k[0] for k in choices[a]]} if choices.get(a) else {})}
-            for a, r in ranked]
+    out = []
+    for a, r in ranked:
+        act, name = _action_label(s, a)
+        out.append({"action": act, "name": name,
+                    **{k: (v if k == "rollouts" else round(v, 3 if k == "p_reach" or (k == "value" and obj == "target") else 1))
+                       for k, v in r.items()},
+                    **({"choice": [None if k is None else k[0] for k in choices[a]]} if choices.get(a) else {})})
+    return out
 
 
 def project(s: State, stats: dict, action) -> dict | None:
-    """`search.projection` of `action` (an inst, REST or "skip") from `s`, with its name: the view's
+    """`search.projection` of `action` (an inst, `"drink:<slot>"`, REST or `"skip"`) from `s`, with its name: the view's
     `projection` {action, name, rollouts, turns: [{turn, p10, p25, p50, p75, p90}]}; None without traces."""
-    a = REST if action in ("skip", REST) else action
+    if action in ("skip", REST):
+        a = REST
+    elif isinstance(action, str) and action.startswith("drink:"):
+        a = drink_action(int(action.split(":", 1)[1]))
+    else:
+        a = action
     p = projection(stats, a, min(s.turn, s.max_turns))
     if p is None:
         return None
-    return {"action": "skip" if a == REST else a, "name": "スキップ" if a == REST else s.cards[a].name, **p}
+    act, name = _action_label(s, a)
+    return {"action": act, "name": name, **p}
 
 
 def prediction(row: dict | None) -> dict | None:
@@ -493,6 +535,16 @@ class Session:
             raise ValueError("the battle is over")
         if action == "skip" or action == REST:
             a = REST
+        elif isinstance(action, str) and action.startswith("drink:"):
+            slot = int(action.split(":", 1)[1])
+            if not (0 <= slot < len(s.drinks)) or s.drinks[slot] is None:
+                raise ValueError(f"drink slot {slot} is empty")
+            a = drink_action(slot)
+        elif isinstance(action, int) and not isinstance(action, bool) and is_drink_action(action):
+            slot = drink_slot(action)
+            if not (0 <= slot < len(s.drinks)) or s.drinks[slot] is None:
+                raise ValueError(f"drink slot {slot} is empty")
+            a = action
         elif isinstance(action, int) and not isinstance(action, bool):
             a = action
             if a not in s.hand:
@@ -500,16 +552,21 @@ class Session:
             if not playable(s, a):
                 raise ValueError(f"{s.cards[a].name} cannot be played now")
         else:
-            raise ValueError("action: a hand card's inst or \"skip\"")
+            raise ValueError("action: a hand card's inst, \"drink:<slot>\", or \"skip\"")
         self._push()
         before = _snap(s)
+        _, name = _action_label(s, a)
         s.forced = tuple(choice or ())
         apply(s, a, self.rng)
         s.forced = ()
         d = _diff(before, _snap(s))
-        name = "スキップ" if a == REST else s.cards[a].name
-        card = {} if a == REST else {"name": name, "icon": icon_url(self._entries.get(name))}
-        self._note(f"{name}: {_diff_text(d)}", "rest" if a == REST else "play", diff=d, **card)
+        if a == REST:
+            card, kind = {}, "rest"
+        elif is_drink_action(a):
+            card, kind = {"name": name, "icon": icon_url(drink_db().get(name))}, "drink"
+        else:
+            card, kind = {"name": name, "icon": icon_url(self._entries.get(name))}, "play"
+        self._note(f"{name}: {_diff_text(d)}", kind, diff=d, **card)
         if s.turn_over and not s.done:
             self._end_turn()
         elif s.turn_over:
@@ -595,7 +652,14 @@ class Session:
         s = self.state
         jobs: list[Spec] = []
         for r in ranked[:2]:
-            nxt = next_decision(s, REST if r["action"] == "skip" else r["action"])
+            act = r["action"]
+            if act == "skip":
+                a = REST
+            elif isinstance(act, str) and act.startswith("drink:"):
+                a = drink_action(int(act.split(":", 1)[1]))
+            else:
+                a = act
+            nxt = next_decision(s, a)
             if nxt is None:
                 continue
             k = decision_key(nxt)

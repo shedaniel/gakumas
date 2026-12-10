@@ -1,0 +1,386 @@
+{
+ "初星水": {
+  "plan": "フリー",
+  "rarity": "R",
+  "rules": [
+   {"do": "score", "value": 10}
+  ],
+  "rule_text": "score 10",
+  "source_text": ["パラメータ+10"],
+  "status": "ok",
+  "icon": "icons/drink/0000.png"
+ },
+ "烏龍茶": {
+  "plan": "フリー",
+  "rarity": "R",
+  "rules": [
+   {"do": "gain", "res": "genki", "amount": 7}
+  ],
+  "rule_text": "gain genki +7",
+  "source_text": ["元気+7"],
+  "status": "ok",
+  "icon": "icons/drink/0001.png"
+ },
+ "ミックススムージー": {
+  "plan": "フリー",
+  "rarity": "SR",
+  "rules": [
+   {"do": "zone", "op": "replace_hand"},
+   {"do": "heal", "amount": 2}
+  ],
+  "rule_text": "zone replace_hand; heal 2",
+  "source_text": ["手札をすべて入れ替える", "体力回復2"],
+  "status": "ok",
+  "icon": "icons/drink/0008.png"
+ },
+ "リカバリドリンク": {
+  "plan": "フリー",
+  "rarity": "SR",
+  "rules": [
+   {"do": "heal", "amount": 6}
+  ],
+  "rule_text": "heal 6",
+  "source_text": ["体力回復6"],
+  "status": "ok",
+  "icon": "icons/drink/0009.png"
+ },
+ "フレッシュビネガー": {
+  "plan": "フリー",
+  "rarity": "SR",
+  "rules": [
+   {"do": "zone", "op": "upgrade_hand"},
+   {"do": "heal", "amount": 3}
+  ],
+  "rule_text": "zone upgrade_hand; heal 3",
+  "source_text": ["手札をすべてレッスン中強化", "体力回復3"],
+  "status": "ok",
+  "icon": "icons/drink/0010.png"
+ },
+ "ブーストエキス": {
+  "plan": "フリー",
+  "rarity": "SR",
+  "rules": [
+   {"do": "buff", "kind": "score_boost", "value": 30, "turns": 3},
+   {"do": "buff", "kind": "half_cost", "turns": 3},
+   {"do": "consume", "res": "stamina", "amount": 2}
+  ],
+  "rule_text": "buff score_boost 30 for 3 turns; buff half_cost for 3 turns; consume stamina 2",
+  "source_text": ["パラメータ上昇量増加30%（3ターン）", "消費体力減少3ターン", "固定体力消費2"],
+  "status": "ok",
+  "icon": "icons/drink/0011.png"
+ },
+ "パワフル漢方ドリンク": {
+  "plan": "フリー",
+  "rarity": "SR",
+  "rules": [
+   {"do": "zone", "op": "move_named", "src": "pile", "where": "hand", "name": "アイドル固有スキルカード"},
+   {"do": "buff", "kind": "half_cost", "turns": 3}
+  ],
+  "rule_text": "zone move_named from pile to hand 「アイドル固有スキルカード」; buff half_cost for 3 turns",
+  "source_text": ["山札か捨札にあるアイドル固有スキルカード1枚を手札に移動", "消費体力減少3ターン"],
+  "status": "ok",
+  "icon": "icons/drink/0012.png"
+ },
+ "センブリソーダ": {
+  "plan": "フリー",
+  "rarity": "SR",
+  "rules": [
+   {"do": "buff", "kind": "score_boost", "value": 10, "turns": 5},
+   {"do": "draw", "n": 2},
+   {"do": "consume", "res": "stamina", "amount": 2},
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "draw"}], "turns": 5}
+  ],
+  "rule_text": "buff score_boost 10 for 5 turns; draw 2; consume stamina 2; whenever turn start after the draw (for 5 turns): draw 1",
+  "source_text": ["パラメータ上昇量増加10%（5ターン）", "スキルカードを2枚引く", "固定体力消費2", "以降の5ターンの間、ターン開始後、スキルカードを引く"],
+  "status": "ok",
+  "icon": "icons/drink/0013.png"
+ },
+ "初星ホエイプロテイン": {
+  "plan": "フリー",
+  "rarity": "SSR",
+  "rules": [
+   {"do": "extra_play"}
+  ],
+  "rule_text": "plays +1",
+  "source_text": ["スキルカード使用数追加+1"],
+  "status": "ok",
+  "icon": "icons/drink/0017.png"
+ },
+ "初星スペシャル青汁": {
+  "plan": "フリー",
+  "rarity": "SSR",
+  "rules": [
+   {"do": "zone", "op": "gen_upgraded_to_hand", "name": "SSR"}
+  ],
+  "rule_text": "zone gen_upgraded_to_hand 「SSR」",
+  "source_text": ["ランダムな強化済みスキルカード（SSR）を、手札に生成"],
+  "status": "ok",
+  "icon": "icons/drink/0018.png"
+ },
+ "初星スペシャル青汁X": {
+  "plan": "フリー",
+  "rarity": "SSR",
+  "rules": [
+   {"do": "unknown", "text": "ランダムな生成した強化済み固有スキルカード(SSR)を、コストを消費せず使用"}
+  ],
+  "rule_text": "?「ランダムな生成した強化済み固有スキルカード(SSR)を、コストを消費せず使用」",
+  "source_text": ["ランダムな生成した強化済み固有スキルカード（SSR）を、コストを消費せず使用"],
+  "status": "partial"
+ },
+ "ビタミンドリンク": {
+  "plan": "センス",
+  "rarity": "R",
+  "rules": [
+   {"do": "gain", "res": "good", "amount": 3}
+  ],
+  "rule_text": "gain good +3",
+  "source_text": ["好調3ターン"],
+  "status": "ok",
+  "icon": "icons/drink/0002.png"
+ },
+ "アイスコーヒー": {
+  "plan": "センス",
+  "rarity": "R",
+  "rules": [
+   {"do": "gain", "res": "focus", "amount": 3}
+  ],
+  "rule_text": "gain focus +3",
+  "source_text": ["集中+3"],
+  "status": "ok",
+  "icon": "icons/drink/0003.png"
+ },
+ "アイスコーヒ一": {
+  "plan": "センス",
+  "rarity": "R",
+  "rules": [
+   {"do": "gain", "res": "focus", "amount": 3}
+  ],
+  "rule_text": "gain focus +3",
+  "source_text": ["集中+3"],
+  "status": "ok",
+  "icon": "icons/drink/0003.png"
+ },
+ "スタミナ爆発ドリンク": {
+  "plan": "センス",
+  "rarity": "SR",
+  "rules": [
+   {"do": "gain", "res": "perfect", "amount": 1},
+   {"do": "gain", "res": "genki", "amount": 9}
+  ],
+  "rule_text": "gain perfect +1; gain genki +9",
+  "source_text": ["絶好調1ターン", "元気+9"],
+  "status": "ok",
+  "icon": "icons/drink/0014.png"
+ },
+ "厳選初星マキアート": {
+  "plan": "センス",
+  "rarity": "SSR",
+  "rules": [
+   {"do": "trigger", "event": "turn_end", "then": [{"do": "gain", "res": "focus", "amount": 1}]}
+  ],
+  "rule_text": "whenever turn end: gain focus +1",
+  "source_text": ["以降、ターン終了時、集中+1"],
+  "status": "ok",
+  "icon": "icons/drink/0019.png"
+ },
+ "初星ブーストエナジー": {
+  "plan": "センス",
+  "rarity": "SSR",
+  "rules": [
+   {"do": "gain", "res": "perfect", "amount": 2},
+   {"do": "zone", "op": "upgrade_hand"}
+  ],
+  "rule_text": "gain perfect +2; zone upgrade_hand",
+  "source_text": ["絶好調2ターン", "手札をすべてレッスン中強化"],
+  "status": "ok",
+  "icon": "icons/drink/0020.png"
+ },
+ "初星黒酢": {
+  "plan": "センス",
+  "rarity": "SSR",
+  "rules": [
+   {"do": "zone", "op": "hand_pick", "src": "pile"},
+   {"do": "next_cost", "value": 0, "uses": 2},
+   {"do": "consume", "res": "stamina", "amount": 2},
+   {"do": "buff", "kind": "double_cost", "turns": 1}
+  ],
+  "rule_text": "zone hand_pick from pile; next card costs 0 (2 uses); consume stamina 2; buff double_cost for 1 turns",
+  "source_text": ["山札か捨札にあるスキルカードを選択し、手札に移動", "次に使用したスキルカードの消費体力を0にする（2回）", "固定体力消費2", "消費体力増加1ターン"],
+  "status": "ok",
+  "icon": "icons/drink/0021.png"
+ },
+ "ルイボスティー": {
+  "plan": "ロジック",
+  "rarity": "R",
+  "rules": [
+   {"do": "gain", "res": "impression", "amount": 3}
+  ],
+  "rule_text": "gain impression +3",
+  "source_text": ["好印象+3"],
+  "status": "ok",
+  "icon": "icons/drink/0004.png"
+ },
+ "ルイボスティ一": {
+  "plan": "ロジック",
+  "rarity": "R",
+  "rules": [
+   {"do": "gain", "res": "impression", "amount": 3}
+  ],
+  "rule_text": "gain impression +3",
+  "source_text": ["好印象+3"],
+  "status": "ok",
+  "icon": "icons/drink/0004.png"
+ },
+ "ホットコーヒー": {
+  "plan": "ロジック",
+  "rarity": "R",
+  "rules": [
+   {"do": "gain", "res": "motivation", "amount": 3}
+  ],
+  "rule_text": "gain motivation +3",
+  "source_text": ["やる気+3"],
+  "status": "ok",
+  "icon": "icons/drink/0005.png"
+ },
+ "ホットコーヒ一": {
+  "plan": "ロジック",
+  "rarity": "R",
+  "rules": [
+   {"do": "gain", "res": "motivation", "amount": 3}
+  ],
+  "rule_text": "gain motivation +3",
+  "source_text": ["やる気+3"],
+  "status": "ok",
+  "icon": "icons/drink/0005.png"
+ },
+ "おしゃれハーブティー": {
+  "plan": "ロジック",
+  "rarity": "SR",
+  "rules": [
+   {"do": "score_pct", "res": "impression", "pct": 100},
+   {"do": "gain", "res": "genki", "amount": 3}
+  ],
+  "rule_text": "score 100% of impression; gain genki +3",
+  "source_text": ["好印象の100%分パラメータ上昇", "元気+3"],
+  "status": "ok",
+  "icon": "icons/drink/0015.png"
+ },
+ "厳選初星ティー": {
+  "plan": "ロジック",
+  "rarity": "SSR",
+  "rules": [
+   {"do": "trigger", "event": "turn_end", "then": [{"do": "gain", "res": "impression", "amount": 1}]}
+  ],
+  "rule_text": "whenever turn end: gain impression +1",
+  "source_text": ["以降、ターン終了時、好印象+1"],
+  "status": "ok",
+  "icon": "icons/drink/0022.png"
+ },
+ "厳選初星ティ一": {
+  "plan": "ロジック",
+  "rarity": "SSR",
+  "rules": [
+   {"do": "trigger", "event": "turn_end", "then": [{"do": "gain", "res": "impression", "amount": 1}]}
+  ],
+  "rule_text": "whenever turn end: gain impression +1",
+  "source_text": ["以降、ターン終了時、好印象+1"],
+  "status": "ok",
+  "icon": "icons/drink/0022.png"
+ },
+ "厳選初星ブレンド": {
+  "plan": "ロジック",
+  "rarity": "SSR",
+  "rules": [
+   {"do": "trigger", "event": "turn_end", "then": [{"do": "gain", "res": "motivation", "amount": 1}]}
+  ],
+  "rule_text": "whenever turn end: gain motivation +1",
+  "source_text": ["以降、ターン終了時、やる気+1"],
+  "status": "ok",
+  "icon": "icons/drink/0023.png"
+ },
+ "特製ハツボシエキス": {
+  "plan": "ロジック",
+  "rarity": "SSR",
+  "rules": [
+   {"do": "repeat_next", "n": 1, "active_only": true, "turns": 1},
+   {"do": "consume", "res": "stamina", "amount": 2},
+   {"do": "buff", "kind": "double_cost", "turns": 1}
+  ],
+  "rule_text": "repeat next active card +1 (1 turns); consume stamina 2; buff double_cost for 1 turns",
+  "source_text": ["次に使用するアクティブスキルカードの効果をもう1回発動（1回・1ターン）", "固定体力消費2", "消費体力増加1ターン"],
+  "status": "ok",
+  "icon": "icons/drink/0024.png"
+ },
+ "ジンジャーエール": {
+  "plan": "アノマリー",
+  "rarity": "R",
+  "rules": [
+   {"do": "stance", "kind": "strength"},
+   {"do": "gain", "res": "fullpower", "amount": 1}
+  ],
+  "rule_text": "stance strength; gain fullpower +1",
+  "source_text": ["強気に変更", "全力値+1"],
+  "status": "ok",
+  "icon": "icons/drink/0006.png"
+ },
+ "ほうじ茶": {
+  "plan": "アノマリー",
+  "rarity": "R",
+  "rules": [
+   {"do": "stance", "kind": "preserve"},
+   {"do": "gain", "res": "fullpower", "amount": 2}
+  ],
+  "rule_text": "stance preserve; gain fullpower +2",
+  "source_text": ["温存に変更", "全力値+2"],
+  "status": "ok",
+  "icon": "icons/drink/0007.png"
+ },
+ "ほっと緑茶": {
+  "plan": "アノマリー",
+  "rarity": "SR",
+  "rules": [
+   {"do": "zone", "op": "hold_pick", "src": "pile"},
+   {"do": "stance", "kind": "preserve", "level": 2}
+  ],
+  "rule_text": "zone hold_pick from pile; stance preserve2",
+  "source_text": ["山札か捨札にあるスキルカードを選択し、保留に移動", "温存2段階目に変更"],
+  "status": "ok",
+  "icon": "icons/drink/0016.png"
+ },
+ "厳選初星チャイ": {
+  "plan": "アノマリー",
+  "rarity": "SSR",
+  "rules": [
+   {"do": "trigger", "event": "turn_start", "then": [{"do": "gain", "res": "fullpower", "amount": 1}]}
+  ],
+  "rule_text": "whenever turn start: gain fullpower +1",
+  "source_text": ["以降、ターン開始時、全力値+1"],
+  "status": "ok",
+  "icon": "icons/drink/0026.png"
+ },
+ "初星スーパーソーダ": {
+  "plan": "アノマリー",
+  "rarity": "SSR",
+  "rules": [
+   {"do": "stance", "kind": "strength", "level": 2},
+   {"do": "buff", "kind": "half_cost", "turns": 1}
+  ],
+  "rule_text": "stance strength2; buff half_cost for 1 turns",
+  "source_text": ["強気2段階目に変更", "消費体力減少1ターン"],
+  "status": "ok",
+  "icon": "icons/drink/0025.png"
+ },
+ "初星湯": {
+  "plan": "アノマリー",
+  "rarity": "SSR",
+  "rules": [
+   {"do": "extra_turn"},
+   {"do": "consume", "res": "stamina", "amount": 2},
+   {"do": "buff", "kind": "double_cost", "turns": 1}
+  ],
+  "rule_text": "turns +1; consume stamina 2; buff double_cost for 1 turns",
+  "source_text": ["ターン追加+1", "固定体力消費2", "消費体力増加1ターン"],
+  "status": "ok",
+  "icon": "icons/drink/0027.png"
+ }
+}

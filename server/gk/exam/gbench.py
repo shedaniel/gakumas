@@ -31,7 +31,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from .master import load_road, master_dir, rivals, schedule
-from .rulelang import card_db, item_db, rules_dir
+from .rulelang import card_db, drink_db, item_db, rules_dir
 
 SERVER = os.environ.get("GK_GBENCH_SERVER", "https://gakumas.wiki").rstrip("/")
 SETS = ("idolroad", "hif", "nia", "hajime")
@@ -114,29 +114,45 @@ def _norm(name: str) -> str:
 
 
 @lru_cache(maxsize=4)
-def _master(path: str, mtime: float) -> tuple[dict, dict, dict]:
+def _master(path: str, mtimes: tuple) -> tuple[dict, dict, dict, dict]:
     d = Path(path)
     cards = {(c["id"], c["upgrade"]): c for c in json.loads((d / "cards.json").read_text())}
     items = {i["id"]: i for i in json.loads((d / "items.json").read_text())}
     cf = d / "customs.json"
     customs = json.loads(cf.read_text()) if cf.is_file() else {}
-    return cards, items, customs
+    df = d / "drinks.json"
+    drinks = {x["id"]: x for x in json.loads(df.read_text())} if df.is_file() else {}
+    return cards, items, customs, drinks
+
+
+def _master_mtimes(d: Path) -> tuple:
+    f = d / "cards.json"
+    cards_mt = f.stat().st_mtime  # raises FileNotFoundError before masterdata.py has run
+    return (
+        cards_mt,
+        (d / "customs.json").stat().st_mtime if (d / "customs.json").is_file() else 0,
+        (d / "drinks.json").stat().st_mtime if (d / "drinks.json").is_file() else 0,
+    )
 
 
 def master_catalogue() -> tuple[dict, dict]:
     """((card id, upgrade) → master card, item id → master item) from the master extract; FileNotFoundError
     before tools/exam/masterdata.py has run."""
     d = master_dir()
-    f = d / "cards.json"
-    cards, items, _ = _master(str(d), f.stat().st_mtime)
+    cards, items, _, _ = _master(str(d), _master_mtimes(d))
     return cards, items
 
 
 def master_customs() -> dict:
     """card name → master customs entry (options + pre-rendered variants) from $GK_DATA/master/customs.json."""
     d = master_dir()
-    f = d / "cards.json"
-    return _master(str(d), f.stat().st_mtime)[2]
+    return _master(str(d), _master_mtimes(d))[2]
+
+
+def master_drinks() -> dict:
+    """drink id → master drink from $GK_DATA/master/drinks.json (empty dict when absent)."""
+    d = master_dir()
+    return _master(str(d), _master_mtimes(d))[3]
 
 
 def _resolve_custom(mc_name: str, raw_custom: str, customs: dict) -> dict | None:
@@ -190,16 +206,24 @@ _INDEX: dict[str, tuple[tuple, Pairing, dict]] = {}
 
 
 def _names(kind: str) -> tuple[Pairing, dict]:
-    """(master name → DB name pairing, DB) for "card" or "item"; rebuilt when the rule DB or the master extract
-    changes on disk (item_db() re-reads its file on every call, so the key is the files' mtimes)."""
+    """(master name → DB name pairing, DB) for "card", "item", or "drink"; rebuilt when the rule DB or
+    the master extract changes on disk."""
     d = rules_dir()
-    files = (d / "cards.json", d / "overrides.json", d / "items.json", master_dir() / "cards.json")
+    md = master_dir()
+    files = (d / "cards.json", d / "overrides.json", d / "items.json", d / "drinks.json",
+             md / "cards.json", md / "drinks.json")
     key = tuple(f.stat().st_mtime if f.is_file() else 0 for f in files)
     got = _INDEX.get(kind)
     if got is None or got[0] != key:
-        db = card_db() if kind == "card" else item_db()
-        mcards, mitems = master_catalogue()
-        master = sorted({m["name"] for m in (mcards if kind == "card" else mitems).values()})
+        if kind == "card":
+            db = card_db()
+            master = sorted({m["name"] for m in master_catalogue()[0].values()})
+        elif kind == "item":
+            db = item_db()
+            master = sorted({m["name"] for m in master_catalogue()[1].values()})
+        else:
+            db = drink_db()
+            master = sorted({m["name"] for m in master_drinks().values()})
         got = _INDEX[kind] = (key, Pairing(master, list(db)), db)
     return got[1], got[2]
 
@@ -254,11 +278,13 @@ def convert(problem: dict, slot: int = 0, data: dict | None = None) -> dict:
     try:
         mcards, mitems = master_catalogue()
         mcustoms = master_customs()
+        mdrinks = master_drinks()
     except FileNotFoundError:
         return {"status": "no", "reasons": ["no master extract (tools/exam/masterdata.py)"], "config": None}
     road = load_road() or {}
     cmap, cdb = _names("card")
     imap, idb = _names("item")
+    dmap, ddb = _names("drink")
 
     from .compiler import compile_custom
 
@@ -340,7 +366,22 @@ def convert(problem: dict, slot: int = 0, data: dict | None = None) -> dict:
         items.append(list(e.get("source_text") or []))
         item_names.append(name)
 
-    for key, what in (("drink_ids", "P drinks"), ("support_cards", "support cards"),
+    drinks: list[str] = []
+    for did in lo.get("drink_ids") or []:
+        md = mdrinks.get(did)
+        if md is None:
+            reasons.append(f"P drink {did} not in master data (left out)")
+            continue
+        name = dmap.get(md["name"])
+        if name is None:
+            reasons.append(f"P drink not in our rule DB (left out): {md['name']}")
+            continue
+        e = ddb[name]
+        if e.get("status") == "partial" or _gaps(e.get("rules")):
+            reasons.append(f"P drink rules partial: {name}")
+        drinks.append(name)
+
+    for key, what in (("support_cards", "support cards"),
                       ("memory_ability_ids", "memory abilities"), ("main_item_enchant_ids", "customised P item effects"),
                       ("lesson_start_enchant_ids", "lesson-start effects"), ("research_card_ids", "research cards")):
         if v := lo.get(key):
@@ -388,8 +429,8 @@ def convert(problem: dict, slot: int = 0, data: dict | None = None) -> dict:
         config = {
             "idol": idol or lo.get("idol_card_id"), "stage": stage, "stamina": int(lo.get("starting_stamina") or 30),
             "max_stamina": int(lo.get("max_stamina") or lo.get("starting_stamina") or 30),
-            "mults": mults, "turns": types, "events": events, "items": items, "extra_draw": 0, "deck": deck,
-            "custom": custom_cfg,
+            "mults": mults, "turns": types, "events": events, "items": items, "drinks": drinks,
+            "extra_draw": 0, "deck": deck, "custom": custom_cfg,
             "gbench": {"set": (data or {}).get("set"), "id": problem["id"], "name": problem.get("name"), "slot": slot,
                        "item_names": item_names, "status": status, "reasons": reasons,
                        "best_known": best_known(data, problem["id"]).get(slot)},

@@ -26,6 +26,7 @@ $GK_DATA/master/:
     cards.json  [{id, name (with + for upgrade 1), upgrade, plan, type, rarity, stamina, force_stamina, cost,
                  flags, lines}]  (upgrade 0 and 1 only; the ++ / +++ customisations are left out)
     items.json  [{id, name, plan, rarity, lines}]
+    drinks.json [{id, name, plan, rarity, lines}]
     customs.json {card name: {id, upgrade, max, lines, flags, stamina, force_stamina, cost, options, variants, gaps}}
                  every カスタマイズ option of a card and every pick of them rendered as card text (card_customs);
                  a card without options is {id, upgrade, options: []}
@@ -63,9 +64,9 @@ COMMIT = read_pin()["commit"]
 REPO = f"https://raw.githubusercontent.com/{read_pin()['repo']}"
 API = f"https://api.github.com/repos/{read_pin()['repo']}"
 TABLES = ("ExamSetting", "Tower", "ProduceExamGimmickEffectGroup", "ProduceExamBattleNpcGroup", "ProduceCard",
-          "ProduceItem", "ProduceExamBattleConfig", "ProduceExamBattleScoreConfig", "ProduceCardCustomize",
-          "ProduceCardGrowEffect", "ProduceExamEffect", "ProduceExamTrigger", "ProduceCardStatusEnchant",
-          "ProduceDescriptionProduceCardGrowEffect")
+          "ProduceItem", "ProduceDrink", "ProduceExamBattleConfig", "ProduceExamBattleScoreConfig",
+          "ProduceCardCustomize", "ProduceCardGrowEffect", "ProduceExamEffect", "ProduceExamTrigger",
+          "ProduceCardStatusEnchant", "ProduceDescriptionProduceCardGrowEffect")
 PLANS = {"ProducePlanType_Common": "フリー", "ProducePlanType_Plan1": "センス", "ProducePlanType_Plan2": "ロジック",
          "ProducePlanType_Plan3": "アノマリー"}
 TYPES = {"ProduceCardCategory_ActiveSkill": "active", "ProduceCardCategory_MentalSkill": "mental",
@@ -102,12 +103,15 @@ def load_yaml(path: str) -> list:
         return yaml.load(f, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
 
 
-def text_lines(descs: list[dict]) -> tuple[list[str], list[str]]:
-    """A produceDescriptions list → (lines, flags). Lines break at the ・ marker; tags and <nobr> go."""
+def text_lines(descs: list[dict], *, split_blank: bool = False) -> tuple[list[str], list[str]]:
+    """A produceDescriptions list → (lines, flags). Lines break at the ・ marker (and at empty PlainText
+    newline separators when `split_blank=True`, as in ProduceDrink); tags and <nobr> go."""
     lines, flags, cur = [], [], ""
     for d in descs:
         kind, target = d.get("produceDescriptionType"), d.get("targetId")
-        if kind == "ProduceDescriptionType_ProduceDescriptionName" and target == "Label_StyleDot":
+        if (kind == "ProduceDescriptionType_ProduceDescriptionName" and target == "Label_StyleDot") or (
+            split_blank and kind == "ProduceDescriptionType_PlainText" and not d.get("text")
+        ):
             lines.append(cur)
             cur = ""
         elif kind == "ProduceDescriptionType_ProduceDescription" and target in FLAGS:
@@ -173,10 +177,15 @@ def extract(tables: dict[str, list]) -> dict[str, object]:
                       "rarity": (c.get("rarity") or "").replace("ProduceCardRarity_", ""),
                       "stamina": c.get("stamina", 0), "force_stamina": c.get("forceStamina", 0), "cost": cost,
                       "flags": sorted(set(flags)), "lines": lines})
+    drinks = []
+    for d in tables.get("ProduceDrink") or []:
+        lines, _ = text_lines(d.get("produceDescriptions") or [], split_blank=True)
+        drinks.append({"id": d["id"], "name": d["name"], "plan": PLANS.get(d.get("planType"), ""),
+                       "rarity": (d.get("rarity") or "").replace("ProduceDrinkRarity_", ""), "lines": lines})
     constants = {k: v for k, v in tables["ExamSetting"][0].items() if k != "id"}
     road = {"towers": towers, "schedules": schedules, "stage_items": stage_items, "rivals": rivals,
             "constants": constants, "exam_configs": exam_configs(tables)}
-    return {"road": road, "cards": cards, "items": items, "customs": card_customs(tables)}
+    return {"road": road, "cards": cards, "items": items, "drinks": drinks, "customs": card_customs(tables)}
 
 
 
@@ -461,11 +470,11 @@ def exam_configs(tables: dict[str, list]) -> dict[str, dict]:
     return out
 
 
-EXTRACTS = ("road", "cards", "items", "customs")
+EXTRACTS = ("road", "cards", "items", "drinks", "customs")
 
 
 def build(commit: str, out: Path, refetch: bool = False, keep_yaml: bool = False) -> dict:
-    """Fetch commit's tables, extract them and write <out>/{road,cards,items,customs}.json."""
+    """Fetch commit's tables, extract them and write <out>/{road,cards,items,drinks,customs}.json."""
     out.mkdir(parents=True, exist_ok=True)
     raw = data_dir() / "master" / commit / "yaml"
     fetch(commit, raw, refetch)
@@ -481,11 +490,11 @@ def build(commit: str, out: Path, refetch: bool = False, keep_yaml: bool = False
 
 
 def load_extract(d: Path) -> dict:
-    """{name: data} of an extract directory; a missing file is {} (or [] for cards / items)."""
+    """{name: data} of an extract directory; a missing file is {} (or [] for cards / items / drinks)."""
     out = {}
     for n in EXTRACTS:
         p = d / f"{n}.json"
-        out[n] = json.loads(p.read_text()) if p.is_file() else ([] if n in ("cards", "items") else {})
+        out[n] = json.loads(p.read_text()) if p.is_file() else ([] if n in ("cards", "items", "drinks") else {})
     return out
 
 
@@ -530,7 +539,9 @@ def summarise(old: dict, new: dict) -> list[str]:
         moved = [k for k in moved if co.get(k) != cn.get(k)]
         if moved:
             lines.append("ExamSetting constants: " + "; ".join(f"{k} {co.get(k)!r} → {cn.get(k)!r}" for k in moved))
-    keyed = (("cards", lambda c: f"{c['id']}/{c.get('upgrade', 0)}", "name"), ("items", lambda i: i["id"], "name"))
+    keyed = (("cards", lambda c: f"{c['id']}/{c.get('upgrade', 0)}", "name"),
+             ("items", lambda i: i["id"], "name"),
+             ("drinks", lambda d: d["id"], "name"))
     for name, key, label in keyed:
         o = {key(x): x for x in old.get(name) or []}
         n = {key(x): x for x in new.get(name) or []}
@@ -695,6 +706,7 @@ def main() -> int:
     print(f"master {commit[:8]} → {out}: {len(road['schedules'])} road schedules, "
           f"{sum(len(s) for s in road['schedules'].values())} stages, {len(road['rivals'])} idols' rivals, "
           f"{len(road['exam_configs'])} exam configs, {len(ext['cards'])} cards, {len(ext['items'])} items, "
+          f"{len(ext['drinks'])} drinks, "
           f"{sum(bool(c['options']) for c in ext['customs'].values())} customisable cards "
           f"({sum(len(c.get('variants') or []) for c in ext['customs'].values())} picks rendered, "
           f"{sum(len(c.get('gaps') or []) for c in ext['customs'].values())} left out)")

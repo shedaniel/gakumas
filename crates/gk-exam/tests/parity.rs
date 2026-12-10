@@ -3,14 +3,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use gk_exam::{
-    Action, ExamRng, ForcedChoice, MetaPhase, OptionKey, PctKind, Rng, State, TriggerEntry,
-    TurnBuff, WHIM_COSTS, add_stage, apply, apply_effects, begin, choice_points, end_turn,
-    legal_actions, new_state, playable, stamina_cost, step, upgrade_inst,
+    Action, DRINK_BASE, ExamRng, ForcedChoice, MetaPhase, Objective, OptionKey, PctKind, REST, Rng,
+    SearchConfig, State, TriggerEntry, TurnBuff, WHIM_COSTS, add_stage, apply, apply_effects,
+    begin, choice_points, end_turn, evaluate, legal_actions, lesson_outcome, new_state, playable,
+    stamina_cost, step, upgrade_inst,
 };
 use gk_rules::{
     Card, CardFlag, CardModData, CardModRule, CardRule, CardType, CmpOp, Cond, Cost, Effect,
     Resource, StanceKind, TriggerData, TriggerEvent, TriggerRule, TurnType, ValueSource,
-    load_cards,
+    load_cards, load_drinks,
 };
 
 fn mk_card(name: &str, effects: Vec<Effect>) -> Card {
@@ -971,4 +972,233 @@ fn reshuffle_u_backward_fy_pinned_continuous_and_straddling() {
         last_cards.insert(s.deck[0]);
     }
     assert_eq!(last_cards, BTreeSet::from([1, 2]));
+}
+
+// ── P-drinks & produce lesson mode ──
+
+#[test]
+fn drink_action_encoding_never_collides_with_rest_or_cards() {
+    assert_eq!(Action::Rest.to_i32(), REST);
+    assert_eq!(Action::from_i32(REST), Action::Rest);
+    assert_eq!(Action::Play(0).to_i32(), 0);
+    assert_eq!(Action::from_i32(0), Action::Play(0));
+    for slot in 0..5usize {
+        let code = Action::Drink(slot).to_i32();
+        assert_eq!(code, DRINK_BASE - slot as i32);
+        assert_ne!(code, REST);
+        assert!(code < REST);
+        assert_eq!(Action::from_i32(code), Action::Drink(slot));
+    }
+}
+
+#[test]
+fn drink_usage_does_not_spend_plays_left_and_uses_direct_false() {
+    let rules_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../server/gk/exam/rules");
+    let drinks = load_drinks(&rules_dir).expect("load real drinks");
+
+    let (mut s, mut rng) = make_state(vec![mk_card("hit", vec![score_eff(10)])], &[1.0; 4], 30, 6, None);
+    // Two identical 初星水 plus アイスコーヒー (tests deduplication + slot consumption)
+    s.set_drinks(&[
+        drinks["初星水"].clone(),
+        drinks["初星水"].clone(),
+        drinks["アイスコーヒー"].clone(),
+    ]);
+
+    // Install a `direct=true` trigger on focus gain: drink must NOT trigger it (`direct=false`).
+    s.triggers.push(TriggerEntry {
+        id: 999,
+        trigger: Arc::new(TriggerData {
+            event: TriggerEvent::Gain,
+            then: vec![gain_eff(Resource::Genki, 50.0)],
+            filter: "focus".to_string(),
+            n: 1,
+            limit: None,
+            turns: None,
+            cond: None,
+            until: None,
+            direct: true,
+        }),
+        left: None,
+        expiry: None,
+        count: 0,
+        owner: None,
+    });
+
+    // Deduplicated: card 0, Drink(0) (not Drink(1) since same name), Drink(2), Rest
+    assert_eq!(
+        legal_actions(&s),
+        vec![Action::Play(0), Action::Drink(0), Action::Drink(2), Action::Rest]
+    );
+    assert_eq!(s.plays_left, 1);
+
+    // Drink アイスコーヒー (slot 2): focus +3, plays_left unchanged, turn not over, direct trigger skipped
+    step(&mut s, Action::Drink(2), &mut rng);
+    assert_eq!((s.focus, s.genki, s.plays_left, s.turn_over, s.cards_used), (3, 0, 1, false, 0));
+    assert_eq!(s.remaining_drinks(), 2);
+
+    // Drink 初星水 (slot 0): scores 10 + 3 focus = 13, plays_left still 1, slot 1 now surfaces
+    step(&mut s, Action::Drink(0), &mut rng);
+    assert_eq!((s.score, s.plays_left, s.turn_over), (13, 1, false));
+    assert_eq!(
+        legal_actions(&s),
+        vec![Action::Play(0), Action::Drink(1), Action::Rest]
+    );
+
+    // Play the card: scores 10 + 3 = 13 -> total 26, turn advances to turn 2
+    step(&mut s, Action::Play(0), &mut rng);
+    assert_eq!((s.score, s.turn, s.remaining_drinks()), (26, 2, 1));
+}
+
+#[test]
+fn real_compiled_drinks_execute_special_effects() {
+    let rules_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../server/gk/exam/rules");
+    let lib = load_cards(&rules_dir).expect("load real cards");
+    let drinks = load_drinks(&rules_dir).expect("load real drinks");
+
+    // 1. 初星ホエイプロテイン (+1 play), 初星湯 (+1 turn, -2 stamina, double_cost), 初星黒酢 (hand_pick + next_cost 0 x2)
+    let mut target = mk_card("pick_me", vec![score_eff(15)]);
+    target.cost = 6;
+    target.unique = true;
+    let mut rng = Rng::seed_from_u64(0);
+    let (pool, ids) = gk_exam::CardPool::build(&[mk_card("a", vec![score_eff(5)]), target], &lib);
+    let mut s = gk_exam::new_state_with_pool(Arc::new(pool), &ids, &[1.0; 3], 30, &mut rng, None, false);
+    s.hand = smallvec::smallvec![0];
+    s.deck = smallvec::smallvec![1];
+    s.set_drinks(&[
+        drinks["初星ホエイプロテイン"].clone(),
+        drinks["初星湯"].clone(),
+        drinks["初星黒酢"].clone(),
+    ]);
+
+    step(&mut s, Action::Drink(0), &mut rng);
+    assert_eq!(s.plays_left, 2);
+
+    step(&mut s, Action::Drink(1), &mut rng);
+    assert_eq!((s.max_turns, s.stamina, s.tbuff(TurnBuff::DoubleCost)), (4, 28, 1));
+
+    s.forced = vec![ForcedChoice::Name("pick_me".to_string())];
+    step(&mut s, Action::Drink(2), &mut rng);
+    assert_eq!(s.hand.len(), 2);
+    assert_eq!(s.card(s.hand[1]).name, "pick_me");
+    assert_eq!(s.next_cost, Some((0, 2)));
+    assert_eq!(stamina_cost(&s, s.hand[1]), 0);
+    assert_eq!(s.stamina, 26);
+
+    // 2. 初星スペシャル青汁 generates an upgraded SSR card into hand
+    let (mut s2, mut rng2) = make_state(vec![mk_card("a", vec![score_eff(1)])], &[1.0; 3], 30, 2, Some(&lib));
+    s2.set_drinks(&[drinks["初星スペシャル青汁"].clone()]);
+    step(&mut s2, Action::Drink(0), &mut rng2);
+    assert_eq!(s2.hand.len(), 2);
+    let gen = s2.card(s2.hand[1]);
+    assert!(gen.upgraded && gen.rarity == "SSR");
+}
+
+#[test]
+fn lesson_early_exit_preserves_stamina_and_clear_pct_le() {
+    let rules_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../server/gk/exam/rules");
+    let drinks = load_drinks(&rules_dir).expect("load real drinks");
+
+    // 1. Card play hitting perfect_score ends lesson immediately without turn-end / further turns
+    let mut big = mk_card("big", vec![score_eff(50)]);
+    big.cost = 4;
+    let mut clear_gated = mk_card("clear_only", vec![score_eff(20)]);
+    clear_gated.conds = vec![Cond::ClearPctLe { value: 100.0, negate: false }];
+    let (mut s, mut rng) = make_state(vec![big, clear_gated], &[1.0; 5], 30, 4, None);
+    s.set_lesson(Some(40), Some(80));
+    s.set_drinks(&[drinks["初星水"].clone()]);
+    assert!(playable(&s, 1)); // score 0 <= 40
+
+    // Play big (score 50 > clear_score 40, < perfect_score 80): advances to turn 2, clear_only now blocked
+    step(&mut s, Action::Play(0), &mut rng);
+    assert!(!s.done);
+    assert_eq!((s.score, s.stamina, s.turn), (50, 26, 2));
+    s.hand = smallvec::smallvec![1];
+    assert!(!playable(&s, 1)); // 50 > clear_score 40 => clear_pct_le(100) is false
+
+    // Set score to 75 and drink 初星水 (+10 -> 85 >= 80): ends immediately, stamina preserved at 26!
+    s.score = 75;
+    step(&mut s, Action::Drink(0), &mut rng);
+    assert!(s.done && s.turn_over);
+    assert_eq!((s.score, s.stamina, s.turn), (85, 26, 2));
+    assert!(legal_actions(&s).is_empty());
+
+    // 2. Turn-end 好印象 hitting perfect_score also ends immediately
+    let imp_card = mk_card("imp", vec![gain_eff(Resource::Impression, 20.0)]);
+    let (mut s2, mut rng2) = make_state(vec![imp_card], &[2.0; 5], 25, 4, None);
+    s2.set_lesson(Some(20), Some(30));
+    step(&mut s2, Action::Play(0), &mut rng2); // turn end scores 20 * 2.0 = 40 >= 30
+    assert!(s2.done && s2.turn_over);
+    assert_eq!((s2.score, s2.stamina, s2.turn), (40, 25, 1));
+}
+
+#[test]
+fn search_uses_drinks_and_prefers_higher_hp_in_lessons() {
+    let rules_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../server/gk/exam/rules");
+    let drinks = load_drinks(&rules_dir).expect("load real drinks");
+
+    // 1. Drink search: on the last turn with a weak hand card (score 1) and 初星水 (score 10),
+    // drinking 初星水 before playing beats playing the card directly (11 vs 1).
+    let (mut s, _) = make_state(vec![mk_card("tap", vec![score_eff(1)])], &[1.0], 30, 0, None);
+    s.set_drinks(&[drinks["初星水"].clone()]);
+    let cfg = SearchConfig {
+        max_rollouts: Some(32),
+        seed: 7,
+        ..Default::default()
+    };
+    let res = evaluate(&s, &cfg, None);
+    assert_eq!(res.best_action, Action::Drink(0), "search should use 初星水 before ending the last turn");
+
+    // 2. Lesson HP preservation: two cards both hit perfect_score=20 immediately,
+    // one costs 8 HP (score 30 overkill), the other costs 0 HP (score 20 exact).
+    let mut expensive = mk_card("overkill", vec![score_eff(30)]);
+    expensive.cost = 8;
+    let cheap = mk_card("exact_cheap", vec![score_eff(20)]);
+    let (mut s2, _) = make_state(vec![expensive, cheap], &[1.0; 4], 30, 4, None);
+    s2.set_lesson(Some(10), Some(20));
+
+    let mut c_exp = s2.clone();
+    let mut r = Rng::seed_from_u64(0);
+    step(&mut c_exp, Action::Play(0), &mut r);
+    let mut c_cheap = s2.clone();
+    step(&mut c_cheap, Action::Play(1), &mut r);
+    assert!(c_exp.done && c_cheap.done);
+    assert!(lesson_outcome(&c_cheap) > lesson_outcome(&c_exp));
+
+    let cfg2 = SearchConfig {
+        max_rollouts: Some(32),
+        seed: 7,
+        objective: Objective::Lesson,
+        ..Default::default()
+    };
+    let res2 = evaluate(&s2, &cfg2, None);
+    assert_eq!(res2.best_action, Action::Play(1), "lesson search should prefer higher remaining HP once target is hit");
+}
+
+#[test]
+fn scripted_drink_and_lesson_parity_sequence() {
+    // Deterministic sequence mirrored identically in server/tests/exam/test_drinks_lesson.py
+    let rules_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../server/gk/exam/rules");
+    let drinks = load_drinks(&rules_dir).expect("load real drinks");
+
+    let mut strike = mk_card("strike", vec![score_eff(12)]);
+    strike.cost = 3;
+    let mut buff = mk_card("buff", vec![gain_eff(Resource::Focus, 4.0)]);
+    buff.cost = 2;
+    let (mut s, mut rng) = make_state(vec![strike, buff], &[2.0, 2.0, 2.0, 2.0], 30, 2, None);
+    s.set_lesson(Some(40), Some(80));
+    s.set_drinks(&[drinks["ブーストエキス"].clone(), drinks["初星水"].clone()]);
+
+    // Drink ブーストエキス: score_boost +30% (3t), half_cost (3t), -2 HP -> hp 28
+    step(&mut s, Action::Drink(0), &mut rng);
+    assert_eq!((s.stamina, s.plays_left, s.turn, s.done), (28, 1, 1, false));
+    // Play strike: cost ceil(3 * 0.5)=2 -> hp 26; score ceil(ceil(12 * 1.3) * 2.0) = ceil(16 * 2) = 32
+    step(&mut s, Action::Play(0), &mut rng);
+    assert_eq!((s.score, s.stamina, s.turn, s.done), (32, 26, 2, false));
+    // Drink 初星水 on turn 2: score += ceil(ceil(10 * 1.3) * 2.0) = 26 -> total 58, plays_left still 1
+    step(&mut s, Action::Drink(1), &mut rng);
+    assert_eq!((s.score, s.stamina, s.plays_left, s.turn, s.done), (58, 26, 1, 2, false));
+    // Give hand strike again and finish lesson: +32 -> 90 >= 80, done immediately on turn 2, hp=24
+    s.hand = smallvec::smallvec![0];
+    step(&mut s, Action::Play(0), &mut rng);
+    assert_eq!((s.score, s.stamina, s.turn, s.done, s.remaining_drinks()), (90, 24, 2, true, 0));
 }

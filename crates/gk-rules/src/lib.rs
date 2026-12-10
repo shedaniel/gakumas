@@ -4,12 +4,13 @@ pub mod render;
 
 pub use ast::{
     Card, CardFlag, CardModData, CardModRule, CardOverride, CardOverridePatch, CardRule, CardType,
-    CmpOp, Cond, Cost, Effect, ItemRule, Resource, Rule, StageConfig, StageRules, StanceKind,
-    TriggerData, TriggerEvent, TriggerRule, TurnSpec, TurnType, ValueSource, collect_effect_tags,
-    collect_unknowns, walk_effects,
+    CmpOp, Cond, Cost, Drink, DrinkRule, Effect, ItemRule, Resource, Rule, StageConfig, StageRules,
+    StanceKind, TriggerData, TriggerEvent, TriggerRule, TurnSpec, TurnType, ValueSource,
+    collect_effect_tags, collect_unknowns, walk_effects,
 };
 pub use loader::{
     ParsedStageRules, RulesError, apply_override, load_card_db, load_cards, load_cards_file,
-    load_item_db, load_items_file, load_overrides_file, load_stage_config, stage_rules,
+    load_drink_db, load_drinks, load_drinks_file, load_item_db, load_items_file,
+    load_overrides_file, load_stage_config, stage_rules,
 };
 pub use render::{render_card, render_cond, render_effect, render_effects, render_event};

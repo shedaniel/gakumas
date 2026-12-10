@@ -49,6 +49,16 @@ def compile_item(entry: dict) -> dict:
     return d
 
 
+def compile_drink(entry: dict) -> dict:
+    rules, text, status = compile_text(entry.get("effects") or [])
+    d = {"plan": entry.get("type") or "", "rarity": entry.get("rarity") or "",
+         "rules": rules, "rule_text": text, "source_text": list(entry.get("effects") or []),
+         "status": status if rules else "partial"}
+    if entry.get("icon"):
+        d["icon"] = entry["icon"]
+    return d
+
+
 _MASTER_RARITY = {"Ssr": "SSR", "Sr": "SR", "R": "R", "N": "N", "Legend": "legend"}
 _MASTER_COST_RES = {
     "ExamCardPlayAggressive": "やる気", "ExamFullPowerPoint": "全力値", "ExamParameterBuff": "好調",
@@ -89,6 +99,50 @@ def master_item_entry(mi: dict, icon: str | None = None) -> dict:
     if icon:
         d["icon"] = icon
     return d
+
+
+def master_drink_entry(md: dict, icon: str | None = None) -> dict:
+    """One master/drinks.json record → zukan-shaped entry for `compile_drink`."""
+    rarity = _MASTER_RARITY.get(md.get("rarity") or "", md.get("rarity") or "")
+    d = {"name": md["name"], "effects": list(md.get("lines") or []), "type": md.get("plan") or "",
+         "rarity": rarity}
+    if icon:
+        d["icon"] = icon
+    return d
+
+
+def compile_master_drinks(master_drinks: list[dict], zukan: dict | None = None) -> dict[str, dict]:
+    """Pinned master drinks.json → drinks rule DB, attaching icon paths and OCR-name aliases from `zukan`."""
+    from .gbench import Pairing
+
+    zdrinks = {e["name"]: e for e in (zukan or {}).get("kinds", {}).get("drink", [])}
+    dpair = Pairing(sorted({d["name"] for d in master_drinks}), list(zdrinks)) if zdrinks else None
+    drinks: dict[str, dict] = {}
+    zukan_matched: set[str] = set()
+    for md in master_drinks:
+        if md["name"] in drinks:
+            continue
+        zname = dpair.get(md["name"]) if dpair else None
+        icon = zdrinks[zname].get("icon") if zname and zname in zdrinks else None
+        compiled = compile_drink(master_drink_entry(md, icon))
+        drinks[md["name"]] = compiled
+        if zname:
+            zukan_matched.add(zname)
+            if zname != md["name"]:
+                drinks[zname] = dict(compiled)
+    for zn, ze in zdrinks.items():
+        if zn not in zukan_matched and zn not in drinks:
+            drinks[zn] = compile_drink(ze)
+    return drinks
+
+
+def compile_catalogue_drinks(zukan: dict) -> dict[str, dict]:
+    """The P図鑑 scrape → drinks rule DB."""
+    drinks: dict[str, dict] = {}
+    for e in zukan.get("kinds", {}).get("drink", []):
+        if e["name"] not in drinks:
+            drinks[e["name"]] = compile_drink(e)
+    return drinks
 
 
 def compile_master(master_cards: list[dict], master_items: list[dict], zukan: dict | None = None,

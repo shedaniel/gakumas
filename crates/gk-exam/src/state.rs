@@ -1,12 +1,13 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use gk_rules::{Card, CardType, Effect, Resource, StanceKind, TriggerData, TurnType};
+use gk_rules::{Card, CardType, Drink, Effect, Resource, StanceKind, TriggerData, TurnType};
 use smallvec::SmallVec;
 
 use crate::pool::{CardId, CardPool};
 
 pub const REST: i32 = -1;
+pub const DRINK_BASE: i32 = -2;
 pub const HAND_MAX: usize = 5;
 pub const DRAW_PER_TURN: usize = 3;
 pub const REST_HEAL: i32 = 2;
@@ -30,11 +31,12 @@ pub struct CardMods {
     pub genki: i32,
 }
 
-/// Active action in a battle turn: either play a hand card instance or rest (skip).
+/// Active action in a battle turn: play a hand card instance, use a P-drink slot, or rest (skip).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Action {
     Play(usize),
     Rest,
+    Drink(usize),
 }
 
 impl Action {
@@ -42,12 +44,15 @@ impl Action {
         match self {
             Action::Play(inst) => inst as i32,
             Action::Rest => REST,
+            Action::Drink(slot) => DRINK_BASE - slot as i32,
         }
     }
 
     pub fn from_i32(v: i32) -> Self {
-        if v < 0 {
+        if v == REST {
             Action::Rest
+        } else if v <= DRINK_BASE {
+            Action::Drink((DRINK_BASE - v) as usize)
         } else {
             Action::Play(v as usize)
         }
@@ -417,6 +422,11 @@ pub struct State {
     pub forced: Vec<ForcedChoice>,
     pub chosen: Vec<ChoiceRecord>,
     pub skipped: BTreeMap<String, u32>,
+
+    pub drinks: SmallVec<[Option<Arc<Drink>>; 4]>,
+    pub is_lesson: bool,
+    pub clear_score: Option<i64>,
+    pub perfect_score: Option<i64>,
 }
 
 impl State {
@@ -481,14 +491,48 @@ impl State {
         *self.skipped.entry(what.to_string()).or_insert(0) += 1;
     }
 
+    pub fn set_drinks(&mut self, drinks: &[Drink]) {
+        self.drinks = drinks.iter().cloned().map(|d| Some(Arc::new(d))).collect();
+    }
+
+    pub fn set_drink_slots(&mut self, slots: Vec<Option<Arc<Drink>>>) {
+        self.drinks = slots.into_iter().collect();
+    }
+
+    pub fn set_lesson(&mut self, clear_score: Option<i64>, perfect_score: Option<i64>) {
+        self.is_lesson = true;
+        self.clear_score = clear_score;
+        self.perfect_score = perfect_score;
+    }
+
+    #[inline]
+    pub fn remaining_drinks(&self) -> usize {
+        self.drinks.iter().filter(|d| d.is_some()).count()
+    }
+
+    #[inline]
+    pub fn is_lesson_perfect(&self) -> bool {
+        self.is_lesson && self.perfect_score.is_some_and(|p| self.score >= p)
+    }
+
     pub fn summary(&self) -> String {
         let hand_names: Vec<&str> = self.hand.iter().map(|&i| self.card(i).name.as_str()).collect();
         let stance_str = match self.stance {
             Some(k) => format!("{}{}", k.as_str(), self.stance_level),
             None => "0".to_string(),
         };
+        let drink_names: Vec<&str> = self
+            .drinks
+            .iter()
+            .filter_map(|d| d.as_ref().map(|x| x.name.as_str()))
+            .collect();
+        let drinks_suffix = if drink_names.is_empty() {
+            String::new()
+        } else {
+            format!(" drinks={drink_names:?}")
+        };
         format!(
-            "T{}/{} score={} hp={}/{} 元気={} 好印象={} 集中={} やる気={} 好調={} 絶好調={} 全力値={} 指針={} hand={:?}",
+            "T{}/{} score={} hp={}/{} 元気={} 好印象={} 集中={} やる気={} 好調={} 絶好調={} 全力値={} 指針={} hand={:?}{}",
             self.turn,
             self.max_turns,
             self.score,
@@ -502,7 +546,8 @@ impl State {
             self.perfect,
             self.fullpower,
             stance_str,
-            hand_names
+            hand_names,
+            drinks_suffix
         )
     }
 }

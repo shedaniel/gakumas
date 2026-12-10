@@ -4,16 +4,17 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gk_exam::{
-    Action, CardMods, CardPool, DelayedEntry, DistillModel, ExamRng, FRESH_GOOD, FRESH_IMPRESSION,
-    FRESH_PERFECT, ForcedChoice, MetaPhase, Objective, OptionKey, PctEntry, PctKind, PlanWeights,
-    RACE_Z, RepeatEntry, Rng, RolloutPolicy, SearchConfig, StageSetup, State, TriggerEntry,
-    TurnBuff, add_stage, apply, begin, choice_points, end_turn, evaluate, evaluate_choices,
-    evaluate_spread, legal_actions, new_state, new_state_with_pool, playable, playout_with_policy,
-    projection, rollout_decks, shuffle_pile, step, value, variants, weights_for,
+    Action, CardMods, CardPool, DRINK_BASE, DelayedEntry, DistillModel, ExamRng, FRESH_GOOD,
+    FRESH_IMPRESSION, FRESH_PERFECT, ForcedChoice, MetaPhase, Objective, OptionKey, PctEntry,
+    PctKind, PlanWeights, RACE_Z, REST, RepeatEntry, Rng, RolloutPolicy, SearchConfig, StageSetup,
+    State, TriggerEntry, TurnBuff, add_stage, apply, begin, choice_points, end_turn, evaluate,
+    evaluate_choices, evaluate_spread, legal_actions, new_state, new_state_with_pool, playable,
+    playout_with_policy, projection, rollout_decks, shuffle_pile, step, value, variants,
+    weights_for,
 };
 use gk_rules::{
-    Card, CardRule, CardType, Effect, ItemRule, StanceKind, TriggerData, TurnType, load_cards,
-    load_item_db,
+    Card, CardRule, CardType, Drink, Effect, ItemRule, StanceKind, TriggerData, TurnType,
+    load_cards, load_drinks, load_item_db,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -345,6 +346,14 @@ struct StateSnapshot {
     reshuffle_u: Vec<(f64, f64)>,
     #[serde(default)]
     reshuffle_pos: usize,
+    #[serde(default)]
+    drinks: Vec<Option<String>>,
+    #[serde(default)]
+    is_lesson: bool,
+    #[serde(default)]
+    clear_score: Option<i64>,
+    #[serde(default)]
+    perfect_score: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -377,6 +386,7 @@ fn parse_meta_phase(v: &serde_json::Value) -> MetaPhase {
 
 fn build_state_from_snapshot(
     lib: &BTreeMap<String, Card>,
+    drink_lib: &BTreeMap<String, Drink>,
     custom: &BTreeMap<String, Card>,
     snap: StateSnapshot,
 ) -> PyResult<State> {
@@ -590,6 +600,24 @@ fn build_state_from_snapshot(
         Some(Arc::from(snap.reshuffle_u.into_boxed_slice()))
     };
     s.reshuffle_pos = snap.reshuffle_pos;
+    if !snap.drinks.is_empty() {
+        let mut slots = Vec::with_capacity(snap.drinks.len());
+        for slot in snap.drinks {
+            match slot {
+                Some(name) => {
+                    let d = drink_lib.get(&name).ok_or_else(|| {
+                        PyValueError::new_err(format!("unknown drink in snapshot: `{name}`"))
+                    })?;
+                    slots.push(Some(Arc::new(d.clone())));
+                }
+                None => slots.push(None),
+            }
+        }
+        s.set_drink_slots(slots);
+    }
+    s.clear_score = snap.clear_score;
+    s.perfect_score = snap.perfect_score;
+    s.is_lesson = snap.is_lesson || snap.clear_score.is_some() || snap.perfect_score.is_some();
     Ok(s)
 }
 
@@ -616,6 +644,7 @@ fn load_rules_summary(rules_dir: &str) -> PyResult<(usize, usize)> {
 struct PyLibrary {
     cards: BTreeMap<String, Card>,
     items: BTreeMap<String, ItemRule>,
+    drinks: BTreeMap<String, Drink>,
 }
 
 #[pymethods]
@@ -625,7 +654,8 @@ impl PyLibrary {
         let dir = Path::new(rules_dir);
         let cards = load_cards(dir).map_err(|e| PyValueError::new_err(e.to_string()))?;
         let items = load_item_db(dir).map_err(|e| PyValueError::new_err(e.to_string()))?;
-        Ok(Self { cards, items })
+        let drinks = load_drinks(dir).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        Ok(Self { cards, items, drinks })
     }
 
     fn __len__(&self) -> usize {
@@ -636,8 +666,16 @@ impl PyLibrary {
         self.items.len()
     }
 
+    fn drink_count(&self) -> usize {
+        self.drinks.len()
+    }
+
     fn has_card(&self, name: &str) -> bool {
         self.cards.contains_key(name)
+    }
+
+    fn has_drink(&self, name: &str) -> bool {
+        self.drinks.contains_key(name)
     }
 
     fn card_names(&self) -> Vec<String> {
@@ -791,7 +829,7 @@ impl PyExam {
         };
         let snap: StateSnapshot = serde_json::from_str(snapshot_json)
             .map_err(|e| PyValueError::new_err(format!("invalid snapshot_json: {e}")))?;
-        let state = build_state_from_snapshot(&lib.cards, &custom, snap)?;
+        let state = build_state_from_snapshot(&lib.cards, &lib.drinks, &custom, snap)?;
         Ok(Self {
             state,
             rng: Rng::seed_from_u64(seed),
@@ -969,6 +1007,30 @@ impl PyExam {
     #[getter]
     fn discard(&self) -> Vec<usize> {
         self.state.discard.to_vec()
+    }
+
+    #[getter]
+    fn drinks(&self) -> Vec<Option<String>> {
+        self.state
+            .drinks
+            .iter()
+            .map(|slot| slot.as_ref().map(|d| d.name.clone()))
+            .collect()
+    }
+
+    #[getter]
+    fn is_lesson(&self) -> bool {
+        self.state.is_lesson
+    }
+
+    #[getter]
+    fn clear_score(&self) -> Option<i64> {
+        self.state.clear_score
+    }
+
+    #[getter]
+    fn perfect_score(&self) -> Option<i64> {
+        self.state.perfect_score
     }
 
     #[getter]
@@ -1199,7 +1261,12 @@ impl PyExam {
         horizon: usize,
         plan_weights: Option<&str>,
     ) -> PyResult<Py<PyDict>> {
-        let obj = Objective::from_name(objective, target).map_err(PyValueError::new_err)?;
+        let eff_obj = objective.or(if self.state.is_lesson && target.is_none() {
+            Some("lesson")
+        } else {
+            None
+        });
+        let obj = Objective::from_name(eff_obj, target).map_err(PyValueError::new_err)?;
         let cfg = SearchConfig {
             budget_s: budget,
             max_rollouts,
@@ -1389,7 +1456,12 @@ impl PyExam {
         seed: u64,
         model: Option<&PyDistillModel>,
     ) -> PyResult<Vec<(Py<PyTuple>, f64, usize, f64)>> {
-        let obj = Objective::from_name(objective, target).map_err(PyValueError::new_err)?;
+        let eff_obj = objective.or(if self.state.is_lesson && target.is_none() {
+            Some("lesson")
+        } else {
+            None
+        });
+        let obj = Objective::from_name(eff_obj, target).map_err(PyValueError::new_err)?;
         let cfg = SearchConfig {
             budget_s: budget,
             max_rollouts,
@@ -1449,7 +1521,12 @@ impl PyExam {
         expand: bool,
         plan_weights: Option<&str>,
     ) -> PyResult<Py<PyDict>> {
-        let obj = Objective::from_name(objective, target).map_err(PyValueError::new_err)?;
+        let eff_obj = objective.or(if self.state.is_lesson && target.is_none() {
+            Some("lesson")
+        } else {
+            None
+        });
+        let obj = Objective::from_name(eff_obj, target).map_err(PyValueError::new_err)?;
         let model_arc = model.map(|m| Arc::clone(&m.inner));
         let weights = plan_weights.map(PlanWeights::for_plan);
 
@@ -1589,6 +1666,8 @@ fn rollout_deck<'py>(
 
 #[pymodule]
 fn gk_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add("REST", REST)?;
+    m.add("DRINK_BASE", DRINK_BASE)?;
     m.add_function(wrap_pyfunction!(version, m)?)?;
     m.add_function(wrap_pyfunction!(load_rules_summary, m)?)?;
     m.add_function(wrap_pyfunction!(rollout_deck, m)?)?;

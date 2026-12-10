@@ -34,7 +34,9 @@ import time
 
 from . import _rust
 from . import effects as _ef
-from .sim import REST, State, apply, choice_points, end_turn, legal_actions, playable, shuffle_pile
+from .sim import (
+    REST, State, apply, choice_points, drink_slot, end_turn, is_drink_action, legal_actions, playable, shuffle_pile,
+)
 
 log = logging.getLogger("gk.exam.search")
 _RUST_FALLBACK_LOGGED = False
@@ -51,13 +53,33 @@ W_MOTIVATION = 0.6
 W_GENKI = 0.35
 W_STAMINA = 0.15
 W_FULLPOWER = 1.0
+W_DRINK_HOLD = 0.5
+LESSON_HP_WEIGHT = 10.0
+LESSON_DRINK_WEIGHT = 2.0
+
+
+def lesson_outcome(s: State) -> float:
+    """Terminal utility for produce lessons: perfect > clear > raw score, rewarding
+    remaining stamina (and unused P-drinks) once the target score is reached."""
+    goal = s.perfect_score if s.perfect_score is not None else s.clear_score
+    rem_drinks = s.remaining_drinks()
+    if goal is None:
+        return float(s.score) + LESSON_HP_WEIGHT * s.stamina + LESSON_DRINK_WEIGHT * rem_drinks
+    tier = max(1000.0, 2.0 * float(goal))
+    if s.perfect_score is not None and s.score >= s.perfect_score:
+        return 2.0 * tier + float(s.perfect_score) + LESSON_HP_WEIGHT * s.stamina + LESSON_DRINK_WEIGHT * rem_drinks
+    if s.clear_score is not None and s.score >= s.clear_score:
+        return tier + float(s.score) + 0.5 * s.stamina + 0.1 * rem_drinks
+    return float(s.score)
 
 
 def heuristic(s: State) -> float:
     """Final-score estimate: score so far plus a rough value of the resources still to pay out."""
+    if s.is_lesson and (s.done or (s.perfect_score is not None and s.score >= s.perfect_score)):
+        return lesson_outcome(s)
     left = s.max_turns - s.turn + (0 if s.turn_over else 1)
     if left <= 0 or s.done:
-        return float(s.score)
+        return lesson_outcome(s) if s.is_lesson else float(s.score)
     mults = s.mults[s.turn - 1:]
     m = sum(mults) / len(mults) if mults else 1.0
     imp = s.impression
@@ -67,7 +89,14 @@ def heuristic(s: State) -> float:
     v += W_GOOD * min(s.good, left) + W_PERFECT * min(s.perfect, left)
     v += W_MOTIVATION * s.motivation * min(left, 6)
     v += W_GENKI * s.genki + W_STAMINA * s.stamina + W_FULLPOWER * s.fullpower
-    return s.score + m * v
+    if rem := s.remaining_drinks():
+        v += W_DRINK_HOLD * rem
+    est = s.score + m * v
+    if s.is_lesson:
+        if s.perfect_score is not None:
+            est = min(est, float(s.perfect_score))
+        est += 0.3 * s.stamina + 0.1 * s.remaining_drinks()
+    return est
 
 
 def greedy(s: State, rng: random.Random, eps: float = 0.0) -> int:
@@ -126,11 +155,13 @@ def weights_for(s: State) -> dict:
 
 def value(s: State, w: dict) -> float:
     """`heuristic` with weights `w`: score so far plus a value of the resources still to pay out."""
+    if s.is_lesson and (s.done or (s.perfect_score is not None and s.score >= s.perfect_score)):
+        return lesson_outcome(s)
     if w.get("timed"):
         return value_timed(s, w)
     left = s.max_turns - s.turn + (0 if s.turn_over else 1)
     if left <= 0 or s.done:
-        return float(s.score)
+        return lesson_outcome(s) if s.is_lesson else float(s.score)
     mults = s.mults[s.turn - 1:]
     m = sum(mults) / len(mults) if mults else 1.0
     imp = s.impression
@@ -140,6 +171,8 @@ def value(s: State, w: dict) -> float:
     v += w["good"] * min(s.good, left) + w["perfect"] * min(s.perfect, left)
     v += w["motivation"] * s.motivation * min(left, w["mot_h"])
     v += w["genki"] * s.genki + w["stamina"] * s.stamina + w["fullpower"] * s.fullpower
+    if rem := s.remaining_drinks():
+        v += W_DRINK_HOLD * rem
     if w.get("good_focus"):
         v += w["good_focus"] * min(s.good, left) * s.focus
     if w.get("boost") and (b := s.pct.get("score_boost")):
@@ -148,7 +181,12 @@ def value(s: State, w: dict) -> float:
         v += w["low"] * max(0, 8 - s.stamina - s.genki) * min(left, 4)
     if w.get("perfect_good"):   # 絶好調 adds 10% per remaining 好調 turn to every hit it covers
         v += w["perfect_good"] * min(s.perfect, s.good, left) * min(s.good, left)
-    return s.score + m * v
+    est = s.score + m * v
+    if s.is_lesson:
+        if s.perfect_score is not None:
+            est = min(est, float(s.perfect_score))
+        est += 0.3 * s.stamina + 0.1 * s.remaining_drinks()
+    return est
 
 
 _CARD_EVAL_CACHE: dict[int, tuple[bool, bool, float, float, float]] = {}
@@ -386,10 +424,12 @@ def value_timed(s: State, w: dict) -> float:
     out (集中 the next `focus_h` turns, 好調 its remaining turns, 好印象 each turn end while it lasts), not
     the average, so building on a weak turn type and cashing out on a strong one can show. Mirrors Rust
     `gk_exam::search::value_timed`."""
+    if s.is_lesson and (s.done or (s.perfect_score is not None and s.score >= s.perfect_score)):
+        return lesson_outcome(s)
     start = s.turn if s.turn_over else max(0, s.turn - 1)   # index of the first turn still to play or end
     end = min(s.max_turns, len(s.mults))
     if start >= end or s.done:
-        return float(s.score)
+        return lesson_outcome(s) if s.is_lesson else float(s.score)
     fut = s.mults[start:end]
     n = len(fut)
     n_f = float(n)
@@ -592,7 +632,14 @@ def value_timed(s: State, w: dict) -> float:
     if w.get("delayed"):
         v += w["delayed"] * _eval_delayed_val(s, start, eff_fut, avg_m, eff_avg_m, max_m)
 
-    return s.score + v
+    if rem := s.remaining_drinks():
+        v += W_DRINK_HOLD * rem * avg_m
+    est = s.score + v
+    if s.is_lesson:
+        if s.perfect_score is not None:
+            est = min(est, float(s.perfect_score))
+        est += 0.3 * s.stamina + 0.1 * s.remaining_drinks()
+    return est
 
 
 def _lookahead(c: State, w: dict, seed: int) -> float:
@@ -678,9 +725,10 @@ def _ucb(s: State, budget: float, rng: random.Random, max_rollouts: int | None, 
 
 def _signature(c: State) -> tuple:
     return (c.score, c.stamina, c.genki, c.impression, c.focus, c.motivation, c.good, c.perfect, c.fullpower,
-            c.enthusiasm, c.stance, c.stance_level, c.turn_over, c.plays_left, tuple(sorted(c.hand)),
+            c.enthusiasm, c.stance, c.stance_level, c.turn_over, c.done, c.plays_left, tuple(sorted(c.hand)),
             tuple(sorted(c.removed)), tuple(sorted(c.tbuff.items())), tuple(sorted(c.pct.items())),
-            len(c.triggers), len(c.delayed), c.next_cost, len(c.repeat), tuple(c.mods))
+            len(c.triggers), len(c.delayed), c.next_cost, len(c.repeat), tuple(c.mods),
+            tuple(None if d is None else d.name for d in c.drinks))
 
 
 def turn_plans(s: State, limit: int = 48) -> list[tuple[int, ...]]:
@@ -715,8 +763,13 @@ def _follow(c: State, plan: tuple[int, ...], rng: random.Random) -> None:
     for k, a in enumerate(plan):
         if c.turn_over or c.done:
             return
-        if k and a != REST and not (a in c.hand and playable(c, a)):
-            return
+        if k and a != REST:
+            if is_drink_action(a):
+                slot = drink_slot(a)
+                if not (0 <= slot < len(c.drinks) and c.drinks[slot] is not None):
+                    return
+            elif not (a in c.hand and playable(c, a)):
+                return
         apply(c, a, rng)
 
 
@@ -831,7 +884,13 @@ def _race(s: State, budget: float, rng: random.Random, max_rollouts: int | None,
             vals[p].append(v)
             if tr:
                 traces[p].append(tuple(tr))
-            util[p].append(v if target is None else (v >= target) + 1e-4 * v / max(target, 1.0))
+            if target is not None:
+                u = (v >= target) + 1e-4 * v / max(target, 1.0)
+            elif s.is_lesson:
+                u = lesson_outcome(c)
+            else:
+                u = float(v)
+            util[p].append(u)
         done_n += len(alive)
         rounds += 1
         if rounds >= elim0 and rounds % 2 == 0:
@@ -874,6 +933,8 @@ def _race(s: State, budget: float, rng: random.Random, max_rollouts: int | None,
         p = out[lead[0][0]][2]
         out = {a: (v if a == lead[0][0] else v[:2] + (min(v[2], p),)) for a, v in out.items()}
     st = _with_samples(out, {a: vals[p] for a, p in tops.items()}, {a: traces[p] for a, p in tops.items()})
+    if s.is_lesson and target is None:
+        st.util_means = {a: sum(util[p]) / len(util[p]) for a, p in tops.items() if util[p]}
     if any(f for _, f in cands):
         st.variants = {(p[0][0], p[1]): per[p][:2] for p in cands if len(p[0]) == 1}
         st.vsamples = {(p[0][0], p[1]): vals[p] for p in cands if len(p[0]) == 1}
@@ -895,6 +956,7 @@ class Stats(dict):
     vsamples: dict          # (action, forced option keys) → its rollouts' final scores
     choices: dict
     choice_values: dict
+    util_means: dict
 
     def __init__(self, *a, samples: dict | None = None, traces: dict | None = None, **kw):
         super().__init__(*a, **kw)
@@ -906,6 +968,7 @@ class Stats(dict):
         self.vsamples = {}
         self.choices = {}
         self.choice_values = {}
+        self.util_means = {}
 
 
 def _with_samples(out: dict, vals: dict, traces: dict | None = None) -> Stats:
@@ -962,7 +1025,15 @@ def spread(stats: dict[int, tuple]) -> dict[int, dict | None]:
 
 
 def _gcode(s: State, a: int) -> tuple:
-    return (s.turn, s.turn_uses, "REST" if a == REST else s.cards[a].name)
+    if a == REST:
+        lbl = "REST"
+    elif is_drink_action(a):
+        slot = drink_slot(a)
+        d = s.drinks[slot] if 0 <= slot < len(s.drinks) else None
+        lbl = f"DRINK:{d.name}" if d is not None else f"DRINK:{slot}"
+    else:
+        lbl = s.cards[a].name
+    return (s.turn, s.turn_uses, lbl)
 
 
 def _gplay(world: State, seed: int, w: dict, prng: random.Random, rest_bias: float,
@@ -1163,6 +1234,12 @@ def _merge(parts: list[dict[int, tuple]], target: float | None) -> dict[int, tup
             m0, n0 = st.variants.get(k, (0.0, 0))
             st.variants[k] = ((m0 * n0 + m * n) / (n0 + n) if n0 + n else m, n0 + n)
             st.vsamples.setdefault(k, []).extend(p.vsamples.get(k, ()))
+    if any(getattr(p, "util_means", None) for p in parts):
+        for a in out:
+            ws = [(p.util_means[a], p[a][1]) for p in parts if a in getattr(p, "util_means", {}) and a in p]
+            tot = sum(w for _, w in ws)
+            if tot:
+                st.util_means[a] = sum(u * w for u, w in ws) / tot
     return st
 
 
@@ -1214,7 +1291,7 @@ def _parallel(s: State, budget: float, rng: random.Random, max_rollouts: int | N
     return _merge(parts, target)
 
 
-OBJECTIVES = {"mean": None, "target": None, "upside": 0.9, "safe": 0.1}
+OBJECTIVES = {"mean": None, "target": None, "upside": 0.9, "safe": 0.1, "lesson": None}
 
 
 def _log_rust_fallback(exc: Exception) -> None:
@@ -1301,11 +1378,12 @@ def evaluate(s: State, budget: float = 1.0, rng: random.Random | None = None, ma
     `max_rollouts` replaces the time budget (per process); `workers` threads (Rust) or processes
     (Python fallback; default `GK_RUST_WORKERS` or `GK_SEARCH_WORKERS`). A seeded rng with
     max_rollouts and one worker gives the same result every time.
-    `objective` (OBJECTIVES; default "target" with a target, else "mean") is what `best` maximises, in
-    `stats.value`: the mean, P(final ≥ target), or the 90th / 10th percentile of the rollouts' finals. For
-    the percentiles racing drops nothing early, so every action is rolled in the same worlds."""
+    `objective` (OBJECTIVES; default "lesson" when `s.is_lesson`, "target" with a target, else "mean") is
+    what `best` maximises, in `stats.value`: the mean, P(final ≥ target), lesson utility (perfect > clear >
+    score, then remaining HP), or the 90th / 10th percentile of the rollouts' finals. For the percentiles
+    racing drops nothing early, so every action is rolled in the same worlds."""
     rng = rng or random.Random()
-    obj = objective or ("target" if target is not None else "mean")
+    obj = objective or ("lesson" if s.is_lesson and target is None else "target" if target is not None else "mean")
     if obj not in OBJECTIVES:
         raise ValueError(f"objective: one of {', '.join(OBJECTIVES)}")
     if obj == "target" and target is None:
@@ -1373,6 +1451,8 @@ def _score(stats: dict, obj: str, target: float | None) -> Stats:
         stats.value = {a: _quantile(sorted(samples[a]), q) if samples.get(a) else -math.inf for a in stats}
     elif obj == "target":
         stats.value = {a: st[2] for a, st in stats.items()}
+    elif obj == "lesson":
+        stats.value = {a: stats.util_means.get(a, st[0]) for a, st in stats.items()}
     else:
         stats.value = {a: st[0] for a, st in stats.items()}
     return stats

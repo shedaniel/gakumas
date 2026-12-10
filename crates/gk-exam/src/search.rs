@@ -269,15 +269,53 @@ pub fn weights_for(s: &State) -> PlanWeights {
     PlanWeights::for_plan(plan_of(s))
 }
 
+pub const LESSON_HP_WEIGHT: f64 = 10.0;
+pub const LESSON_DRINK_WEIGHT: f64 = 2.0;
+pub const W_DRINK_HOLD: f64 = 0.5;
+
+/// Terminal utility for produce lessons (`search.lesson_outcome` in Python):
+/// perfect > clear > raw score, rewarding remaining stamina and unused P-drinks once target is hit.
+pub fn lesson_outcome(s: &State) -> f64 {
+    let goal = s.perfect_score.or(s.clear_score);
+    let rem_drinks = s.remaining_drinks() as f64;
+    let Some(g) = goal else {
+        return s.score as f64
+            + LESSON_HP_WEIGHT * s.stamina as f64
+            + LESSON_DRINK_WEIGHT * rem_drinks;
+    };
+    let tier = 1000.0_f64.max(2.0 * g as f64);
+    if let Some(p) = s.perfect_score {
+        if s.score >= p {
+            return 2.0 * tier
+                + p as f64
+                + LESSON_HP_WEIGHT * s.stamina as f64
+                + LESSON_DRINK_WEIGHT * rem_drinks;
+        }
+    }
+    if let Some(c) = s.clear_score {
+        if s.score >= c {
+            return tier + s.score as f64 + 0.5 * s.stamina as f64 + 0.1 * rem_drinks;
+        }
+    }
+    s.score as f64
+}
+
 /// Heuristic state value with weights `w` (`search.value`).
 #[inline]
 pub fn value(s: &State, w: &PlanWeights) -> f64 {
+    if s.is_lesson && (s.done || s.is_lesson_perfect()) {
+        return lesson_outcome(s);
+    }
     if w.timed {
         return value_timed(s, w);
     }
     let left = s.max_turns as i32 - s.turn as i32 + if s.turn_over { 0 } else { 1 };
     if left <= 0 || s.done {
-        return s.score as f64;
+        return if s.is_lesson {
+            lesson_outcome(s)
+        } else {
+            s.score as f64
+        };
     }
     let start = s.turn.saturating_sub(1).min(s.mults.len());
     let mults = &s.mults[start..];
@@ -319,7 +357,18 @@ pub fn value(s: &State, w: &PlanWeights) -> f64 {
         let pg = s.perfect.min(s.good).min(left) as f64;
         v += w.perfect_good * pg * s.good.min(left) as f64;
     }
-    s.score as f64 + m * v
+    let rem_drinks = s.remaining_drinks();
+    if rem_drinks > 0 {
+        v += W_DRINK_HOLD * rem_drinks as f64;
+    }
+    let mut est = s.score as f64 + m * v;
+    if s.is_lesson {
+        if let Some(p) = s.perfect_score {
+            est = est.min(p as f64);
+        }
+        est += 0.3 * s.stamina as f64 + 0.1 * rem_drinks as f64;
+    }
+    est
 }
 
 fn eval_triggers_val(
@@ -794,6 +843,9 @@ fn eval_delayed_val(
 
 /// Schedule-aware heuristic state value (`search.value_timed`).
 pub fn value_timed(s: &State, w: &PlanWeights) -> f64 {
+    if s.is_lesson && (s.done || s.is_lesson_perfect()) {
+        return lesson_outcome(s);
+    }
     let start = if s.turn_over {
         s.turn
     } else {
@@ -801,7 +853,11 @@ pub fn value_timed(s: &State, w: &PlanWeights) -> f64 {
     };
     let end = s.max_turns.min(s.mults.len());
     if start >= end || s.done {
-        return s.score as f64;
+        return if s.is_lesson {
+            lesson_outcome(s)
+        } else {
+            s.score as f64
+        };
     }
     let fut = &s.mults[start..end];
     let n = fut.len();
@@ -1125,7 +1181,18 @@ pub fn value_timed(s: &State, w: &PlanWeights) -> f64 {
         v += w.delayed * eval_delayed_val(s, start, &eff_fut, avg_m, eff_avg_m, max_m);
     }
 
-    s.score as f64 + v
+    let rem_drinks = s.remaining_drinks();
+    if rem_drinks > 0 {
+        v += W_DRINK_HOLD * rem_drinks as f64 * avg_m;
+    }
+    let mut est = s.score as f64 + v;
+    if s.is_lesson {
+        if let Some(p) = s.perfect_score {
+            est = est.min(p as f64);
+        }
+        est += 0.3 * s.stamina as f64 + 0.1 * rem_drinks as f64;
+    }
+    est
 }
 
 #[inline]
@@ -1403,6 +1470,7 @@ pub enum Objective {
     Target(f64),
     Upside,
     Safe,
+    Lesson,
 }
 
 impl Objective {
@@ -1412,6 +1480,7 @@ impl Objective {
             Objective::Target(_) => "target",
             Objective::Upside => "upside",
             Objective::Safe => "safe",
+            Objective::Lesson => "lesson",
         }
     }
 
@@ -1419,7 +1488,7 @@ impl Objective {
         match self {
             Objective::Upside => Some(0.9),
             Objective::Safe => Some(0.1),
-            Objective::Mean | Objective::Target(_) => None,
+            Objective::Mean | Objective::Target(_) | Objective::Lesson => None,
         }
     }
 
@@ -1441,8 +1510,9 @@ impl Objective {
                 .ok_or_else(|| "objective target needs a target score".to_string()),
             "upside" => Ok(Objective::Upside),
             "safe" => Ok(Objective::Safe),
+            "lesson" => Ok(Objective::Lesson),
             other => Err(format!(
-                "unknown objective `{other}` (expected mean, target, upside, or safe)"
+                "unknown objective `{other}` (expected mean, target, upside, safe, or lesson)"
             )),
         }
     }
@@ -1702,13 +1772,14 @@ struct Candidate {
 }
 
 struct WorkerPart {
-    /// Per candidate index: `(anchored_mean, rollouts, hits, samples, traces)`.
-    per_cand: Vec<(f64, usize, usize, Vec<f64>, Vec<Vec<i64>>)>,
-    /// Per action index in `acts`: `(anchored_mean, rollouts, hits, top_cand_idx)`.
-    per_action: Vec<(f64, usize, usize, Option<usize>)>,
+    /// Per candidate index: `(anchored_mean, rollouts, hits, util_mean, samples, traces)`.
+    per_cand: Vec<(f64, usize, usize, f64, Vec<f64>, Vec<Vec<i64>>)>,
+    /// Per action index in `acts`: `(anchored_mean, rollouts, hits, util_mean, top_cand_idx)`.
+    per_action: Vec<(f64, usize, usize, f64, Option<usize>)>,
     total_rollouts: usize,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn race_worker(
     s: &State,
     acts: &[Action],
@@ -1717,6 +1788,7 @@ fn race_worker(
     deadline: Instant,
     max_rollouts: Option<usize>,
     solver_target: Option<f64>,
+    lesson_mode: bool,
     z_eff: f64,
     zf: f64,
     min_rounds: usize,
@@ -1777,11 +1849,12 @@ fn race_worker(
                 traces[ci].push(tr);
             }
             let u = match solver_target {
-                None => v,
                 Some(t) => {
                     let hit = if v >= t { 1.0 } else { 0.0 };
                     hit + 1e-4 * v / t.max(1.0)
                 }
+                None if lesson_mode => lesson_outcome(&c),
+                None => v,
             };
             util[ci].push(u);
         }
@@ -1855,39 +1928,67 @@ fn race_worker(
     } else {
         s.score as f64
     };
+    let lu = &util[lead];
+    let lum = if !lu.is_empty() {
+        lu.iter().sum::<f64>() / lu.len() as f64
+    } else if lesson_mode {
+        lesson_outcome(s)
+    } else {
+        s.score as f64
+    };
 
     let mut cand_stats = Vec::with_capacity(nc);
     let mut min_mean = f64::INFINITY;
+    let mut min_util = f64::INFINITY;
     for ci in 0..nc {
         let n = vals[ci].len();
-        let m = if ci == lead || n == 0 {
-            if n > 0 {
+        let (m, um) = if ci == lead || n == 0 {
+            let m = if n > 0 {
                 vals[ci].iter().sum::<f64>() / n as f64
             } else {
                 s.score as f64
-            }
+            };
+            let um = if n > 0 {
+                util[ci].iter().sum::<f64>() / n as f64
+            } else if lesson_mode {
+                lesson_outcome(s)
+            } else {
+                s.score as f64
+            };
+            (m, um)
         } else {
             let paired = n.min(lv.len());
             let mut sum_d = 0.0;
+            let mut sum_du = 0.0;
             for k in 0..paired {
                 sum_d += lv[k] - vals[ci][k];
+                sum_du += lu[k] - util[ci][k];
             }
-            (lm - sum_d / paired as f64).min(lm - 1e-6)
+            let m = if lesson_mode {
+                lm - sum_d / paired as f64
+            } else {
+                (lm - sum_d / paired as f64).min(lm - 1e-6)
+            };
+            let um = (lum - sum_du / paired as f64).min(lum - 1e-6);
+            (m, um)
         };
         if m < min_mean {
             min_mean = m;
+        }
+        if um < min_util {
+            min_util = um;
         }
         let hits = match solver_target {
             Some(t) => vals[ci].iter().filter(|&&v| v >= t).count(),
             None => 0,
         };
-        cand_stats.push((m, n, hits));
+        cand_stats.push((m, n, hits, um));
     }
 
-    let per_cand: Vec<(f64, usize, usize, Vec<f64>, Vec<Vec<i64>>)> = cand_stats
+    let per_cand: Vec<(f64, usize, usize, f64, Vec<f64>, Vec<Vec<i64>>)> = cand_stats
         .into_iter()
         .zip(vals.into_iter().zip(traces))
-        .map(|((m, n, hits), (v, tr))| (m, n, hits, v, tr))
+        .map(|((m, n, hits, um), (v, tr))| (m, n, hits, um, v, tr))
         .collect();
 
     let lead_action = cands[lead].action;
@@ -1895,24 +1996,29 @@ fn race_worker(
     for &a in acts {
         let mine: Vec<usize> = (0..nc).filter(|&ci| cands[ci].action == a).collect();
         if mine.is_empty() {
-            per_action.push((min_mean - 1e-6, 0, 0, None));
+            per_action.push((min_mean - 1e-6, 0, 0, min_util - 1e-6, None));
             continue;
         }
         let top = if mine.contains(&lead) {
             lead
+        } else if lesson_mode {
+            *mine
+                .iter()
+                .max_by(|&&i, &&j| per_cand[i].3.total_cmp(&per_cand[j].3))
+                .unwrap()
         } else {
             *mine
                 .iter()
                 .max_by(|&&i, &&j| per_cand[i].0.total_cmp(&per_cand[j].0))
                 .unwrap()
         };
-        let (m, n, hits, _, _) = &per_cand[top];
-        per_action.push((*m, *n, *hits, Some(top)));
+        let (m, n, hits, um, _, _) = &per_cand[top];
+        per_action.push((*m, *n, *hits, *um, Some(top)));
     }
 
     if solver_target.is_some() {
         if let Some(lead_ai) = acts.iter().position(|&a| a == lead_action) {
-            let (_, ln, lhits, _) = per_action[lead_ai];
+            let (_, ln, lhits, _, _) = per_action[lead_ai];
             let lp = if ln > 0 {
                 lhits as f64 / ln as f64
             } else {
@@ -1961,6 +2067,7 @@ pub fn evaluate(s: &State, cfg: &SearchConfig, model: Option<&DistillModel>) -> 
         let p_reach = report_target.map(|_| 0.0);
         let obj_val = match cfg.objective {
             Objective::Mean => mean,
+            Objective::Lesson => lesson_outcome(s),
             Objective::Target(_) => 0.0,
             Objective::Upside | Objective::Safe => f64::NEG_INFINITY,
         };
@@ -2059,6 +2166,7 @@ pub fn evaluate(s: &State, cfg: &SearchConfig, model: Option<&DistillModel>) -> 
         Objective::Target(t) => Some(t),
         _ => None,
     };
+    let lesson_mode = cfg.objective == Objective::Lesson || (s.is_lesson && solver_target.is_none());
 
     let workers = cfg.workers.max(1);
     let deadline = Instant::now() + Duration::from_secs_f64(cfg.budget_s.max(0.0));
@@ -2072,6 +2180,7 @@ pub fn evaluate(s: &State, cfg: &SearchConfig, model: Option<&DistillModel>) -> 
             deadline,
             cfg.max_rollouts,
             solver_target,
+            lesson_mode,
             z_eff,
             cfg.zf,
             cfg.min_rounds,
@@ -2097,6 +2206,7 @@ pub fn evaluate(s: &State, cfg: &SearchConfig, model: Option<&DistillModel>) -> 
                         deadline,
                         per_worker_cap,
                         solver_target,
+                        lesson_mode,
                         z_eff,
                         cfg.zf,
                         cfg.min_rounds,
@@ -2120,13 +2230,16 @@ pub fn evaluate(s: &State, cfg: &SearchConfig, model: Option<&DistillModel>) -> 
     let mut cand_traces: Vec<Vec<Vec<i64>>> = vec![Vec::new(); nc];
     for ci in 0..nc {
         let mut sum_mn = 0.0;
+        let mut sum_un = 0.0;
         let mut sum_n = 0usize;
         let mut all_samples = Vec::new();
         let mut all_traces = Vec::new();
         let first_m = parts[0].per_cand[ci].0;
+        let first_um = parts[0].per_cand[ci].3;
         for part in &parts {
-            let (m, n, _, ref sm, ref tr) = part.per_cand[ci];
+            let (m, n, _, um, ref sm, ref tr) = part.per_cand[ci];
             sum_mn += m * n as f64;
+            sum_un += um * n as f64;
             sum_n += n;
             all_samples.extend_from_slice(sm);
             all_traces.extend(tr.iter().cloned());
@@ -2136,7 +2249,16 @@ pub fn evaluate(s: &State, cfg: &SearchConfig, model: Option<&DistillModel>) -> 
         } else {
             first_m
         };
-        let obj_val = variant_objective_value(mean, sum_n, &all_samples, cfg.objective);
+        let util_mean = if sum_n > 0 {
+            sum_un / sum_n as f64
+        } else {
+            first_um
+        };
+        let obj_val = if cfg.objective == Objective::Lesson {
+            if sum_n > 0 { util_mean } else { f64::NEG_INFINITY }
+        } else {
+            variant_objective_value(mean, sum_n, &all_samples, cfg.objective)
+        };
         cand_traces[ci] = all_traces;
         variant_rows.push(VariantStats {
             action: cands[ci].action,
@@ -2152,25 +2274,33 @@ pub fn evaluate(s: &State, cfg: &SearchConfig, model: Option<&DistillModel>) -> 
     let mut action_stats = Vec::with_capacity(acts.len());
     for (ai, &a) in acts.iter().enumerate() {
         let mut sum_mn = 0.0;
+        let mut sum_un = 0.0;
         let mut sum_n = 0usize;
         let mut sum_hits = 0usize;
         let mut all_samples = Vec::new();
         let mut all_traces = Vec::new();
         let first_m = parts[0].per_action[ai].0;
+        let first_um = parts[0].per_action[ai].3;
         for part in &parts {
-            let (m, n, hits, top_opt) = part.per_action[ai];
+            let (m, n, hits, um, top_opt) = part.per_action[ai];
             sum_mn += m * n as f64;
+            sum_un += um * n as f64;
             sum_n += n;
             sum_hits += hits;
             if let Some(ci) = top_opt {
-                all_samples.extend_from_slice(&part.per_cand[ci].3);
-                all_traces.extend(part.per_cand[ci].4.iter().cloned());
+                all_samples.extend_from_slice(&part.per_cand[ci].4);
+                all_traces.extend(part.per_cand[ci].5.iter().cloned());
             }
         }
         let mut mean = if sum_n > 0 {
             sum_mn / sum_n as f64
         } else {
             first_m
+        };
+        let mut util_mean = if sum_n > 0 {
+            sum_un / sum_n as f64
+        } else {
+            first_um
         };
         let mut rollouts = sum_n;
         let mut p_reach = report_target.map(|t| {
@@ -2200,6 +2330,9 @@ pub fn evaluate(s: &State, cfg: &SearchConfig, model: Option<&DistillModel>) -> 
                 let vrow = &variant_rows[top_ci];
                 best_choices = vrow.forced.clone();
                 mean = vrow.mean;
+                if cfg.objective == Objective::Lesson {
+                    util_mean = vrow.objective_value;
+                }
                 rollouts = vrow.rollouts;
                 all_samples = vrow.samples.clone();
                 all_traces = cand_traces[top_ci].clone();
@@ -2215,7 +2348,8 @@ pub fn evaluate(s: &State, cfg: &SearchConfig, model: Option<&DistillModel>) -> 
         }
 
         let objective_value = match cfg.objective {
-            Objective::Mean => mean,
+            Objective::Mean => if lesson_mode { util_mean } else { mean },
+            Objective::Lesson => util_mean,
             Objective::Target(_) => p_reach.unwrap_or(0.0),
             Objective::Upside => {
                 if all_samples.is_empty() {

@@ -30,7 +30,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from . import effects as fx
-from .effects import Card, Cond, Effect, Unknown, _effect_tags, _walk
+from .effects import Card, Cond, Drink, Effect, Unknown, _effect_tags, _walk
 
 RULES_DIR = Path(__file__).resolve().parent / "rules"
 
@@ -418,6 +418,45 @@ def load_cards(root: str | Path | None = None) -> dict[str, Card]:
 def item_db(root: str | Path | None = None) -> dict[str, dict]:
     """name → P item rule entry (rules/items.json)."""
     return _read(Path(root or rules_dir()) / "items.json")
+
+
+def drink_from_rule(name: str, d: dict) -> Drink:
+    try:
+        effects = effects_of(d.get("rules"))
+        return Drink(
+            name=name, plan=d.get("plan") or "", rarity=d.get("rarity") or "",
+            effects=effects, lines=tuple(d.get("source_text") or ()),
+            unknown=tuple(e.text for e in _walk(effects) if isinstance(e, Unknown)),
+        )
+    except RuleError as e:
+        raise RuleError(f"{name}: {e}") from None
+
+
+@lru_cache(maxsize=4)
+def _drinks_db(d: str, mtime: float) -> dict[str, dict]:
+    return _read(Path(d) / "drinks.json")
+
+
+def _drink_mtime(root: Path) -> float:
+    p = root / "drinks.json"
+    return p.stat().st_mtime if p.is_file() else 0.0
+
+
+def drink_db(root: str | Path | None = None) -> dict[str, dict]:
+    """name → P drink rule entry (rules/drinks.json); re-read when the file changes."""
+    root = Path(root or rules_dir())
+    return _drinks_db(str(root), _drink_mtime(root))
+
+
+@lru_cache(maxsize=4)
+def _drinks(d: str, mtime: float) -> dict[str, Drink]:
+    return {n: drink_from_rule(n, e) for n, e in _drinks_db(d, mtime).items()}
+
+
+def load_drinks(root: str | Path | None = None) -> dict[str, Drink]:
+    """name → Drink for every compiled P drink (rules/drinks.json). No text is parsed."""
+    root = Path(root or rules_dir())
+    return _drinks(str(root), _drink_mtime(root))
 
 
 # ───────────────────────────── stage configs ─────────────────────────────

@@ -19,14 +19,28 @@ import random
 import re
 
 from .effects import (
-    Buff, Card, CardMod, Cond, Consume, Convert, Delayed, Draw, ExtraPlay, ExtraTurn, Gain,
+    Buff, Card, CardMod, Cond, Consume, Convert, Delayed, Draw, Drink, ExtraPlay, ExtraTurn, Gain,
     Growth, Heal, If, LoseStamina, MulRes, NextCost, RepeatNext, ResCost, Score, ScorePct, SetRes, Stance,
     StageStart, Trigger, Zone,
 )
 from .rulelang import effects_of
 
 REST = -1
+DRINK_BASE = -2
 HAND_MAX = 5
+
+
+def drink_action(slot: int) -> int:
+    """Encode P-drink slot `slot` (0, 1, 2, …) as a negative action id without colliding with REST."""
+    return DRINK_BASE - slot
+
+
+def is_drink_action(action: int) -> bool:
+    return action <= DRINK_BASE
+
+
+def drink_slot(action: int) -> int:
+    return DRINK_BASE - action
 DRAW_PER_TURN = 3
 REST_HEAL = 2
 
@@ -86,6 +100,7 @@ class State:
         "turn_over", "done", "skipped", "trouble", "last_type", "turn_types", "extra_draw",
         "meta", "meta_half", "unfresh", "whim", "forced", "chosen", "known",
         "reshuffle_u", "reshuffle_pos",
+        "drinks", "is_lesson", "clear_score", "perfect_score",
     )
 
     def copy(self) -> "State":   # replaced below by a generated, unrolled version (the hot path of search)
@@ -103,17 +118,21 @@ class State:
     def hand_cards(self) -> list[tuple[int, Card]]:
         return [(i, self.cards[i]) for i in self.hand]
 
+    def remaining_drinks(self) -> int:
+        return sum(1 for d in self.drinks if d is not None)
+
     def summary(self) -> str:
+        drinks_s = f" drinks={[d.name for d in self.drinks if d is not None]}" if any(d is not None for d in self.drinks) else ""
         return (f"T{self.turn}/{self.max_turns} score={self.score} hp={self.stamina}/{self.max_stamina} "
                 f"元気={self.genki} 好印象={self.impression} 集中={self.focus} やる気={self.motivation} "
                 f"好調={self.good} 絶好調={self.perfect} 全力値={self.fullpower} 指針={self.stance}{self.stance_level} "
-                f"hand={[self.cards[i].name for i in self.hand]}")
+                f"hand={[self.cards[i].name for i in self.hand]}{drinks_s}")
 
 
 # State fields that copy() duplicates; the rest are immutable or shared (`skipped` is a shared tally,
 # informational only; `lib`, `mults`, `turn_types` are never mutated in place)
 _COPIED = frozenset(("mods", "cards", "deck", "hand", "discard", "removed", "held", "stance_counts", "tbuff", "pct",
-                     "fresh", "delayed", "triggers", "repeat", "debuff_order"))
+                     "fresh", "delayed", "triggers", "repeat", "debuff_order", "drinks"))
 
 
 def _gen_copy():
@@ -128,7 +147,10 @@ State.copy = _gen_copy()
 
 
 def new_state(deck: list[Card], turns: list[float], stamina: int, rng: random.Random, *, max_stamina: int | None = None,
-              lib: dict[str, Card] | None = None, start: bool = True) -> State:
+              lib: dict[str, Card] | None = None, start: bool = True,
+              drinks: list[Drink | None] | tuple[Drink | None, ...] = (),
+              is_lesson: bool | None = None, clear_score: int | None = None,
+              perfect_score: int | None = None) -> State:
     """A fresh exam. `turns` is each turn's parameter multiplier (1899% → 18.99), so len(turns) turns."""
     s = State.__new__(State)
     s.lib = lib or {}
@@ -172,6 +194,10 @@ def new_state(deck: list[Card], turns: list[float], stamina: int, rng: random.Ra
     s.known = 0
     s.reshuffle_u = ()    # tuple of (lo, hi) continuous-stream backward-FY intervals for reshuffle prediction
     s.reshuffle_pos = 0   # current offset into reshuffle_u (advances by n - 1 on each reshuffle of size n >= 2)
+    s.drinks = list(drinks)
+    s.clear_score = clear_score
+    s.perfect_score = perfect_score
+    s.is_lesson = (clear_score is not None or perfect_score is not None) if is_lesson is None else bool(is_lesson)
     for i, c in enumerate(deck):   # 成長 effects watch from the start
         for e in c.effects:
             if isinstance(e, Growth):
@@ -312,6 +338,8 @@ def check(s: State, c: Cond) -> bool:
     if k == "stance_changes":
         return _cmp(s.stance_changes, c.op, c.value)
     if k == "clear_pct_le":
+        if s.clear_score and s.clear_score > 0:
+            return (100.0 * s.score / s.clear_score) <= c.value + 1e-9
         return True   # lessons only; an exam has no CLEAR bar
     if k == "fullpower_total_ge":
         return _cmp(s.fullpower_total, c.op, c.value)
@@ -359,7 +387,7 @@ def playable(s: State, inst: int) -> bool:
 
 
 def legal_actions(s: State) -> list[int]:
-    """Playable card instance ids in hand, then REST (always legal while the exam runs)."""
+    """Playable card instance ids in hand, usable P-drink slots, then REST."""
     if s.done or s.turn_over:
         return []
     acts = []
@@ -370,6 +398,11 @@ def legal_actions(s: State) -> list[int]:
             if key not in seen:
                 seen.add(key)
                 acts.append(i)
+    seen_drinks = set()
+    for slot, d in enumerate(s.drinks):
+        if d is not None and d.name not in seen_drinks:
+            seen_drinks.add(d.name)
+            acts.append(drink_action(slot))
     acts.append(REST)
     return acts
 
@@ -574,6 +607,22 @@ def _zone(s: State, z: Zone, rng: random.Random, owner: int | None) -> None:
                     break
             s.held.append(best)
             _fire(s, rng, "move", filt="held", owner=best)
+    elif op == "hand_pick":
+        src = s.deck if z.src == "deck" else None
+        for _ in range(z.n):
+            if len(s.hand) >= HAND_MAX:
+                break
+            pool = src if src is not None else s.deck + s.discard
+            pool = [i for i in pool if s.cards[i] is not SLEEPY and i != owner]
+            if not pool:
+                break
+            best = choose(s, rng, op, distinct(s, pool))
+            for pile in (s.deck, s.discard):
+                if best in pile:
+                    pile.remove(best)
+                    break
+            s.hand.append(best)
+            _fire(s, rng, "move", filt="hand", owner=best)
     elif op == "hold_self":
         if owner is not None:
             for pile in (s.discard, s.removed):
@@ -585,7 +634,8 @@ def _zone(s: State, z: Zone, rng: random.Random, owner: int | None) -> None:
         while s.held and len(s.hand) < HAND_MAX:
             s.hand.append(s.held.pop(0))
     elif op == "gen_upgraded_to_hand":
-        ups = [c for c in s.lib.values() if c.upgraded and c.card_type != "trouble" and c.plan in ("", "フリー")]
+        ups = [c for c in s.lib.values() if c.upgraded and c.card_type != "trouble" and c.plan in ("", "フリー")
+               and (not z.name or c.rarity.upper() == z.name.upper())]
         if ups and len(s.hand) < HAND_MAX:
             s.hand.append(_new_card(s, rng.choice(ups)))
     elif op == "move_random":
@@ -600,9 +650,10 @@ def _zone(s: State, z: Zone, rng: random.Random, owner: int | None) -> None:
     elif op == "move_named" and z.where in ("hand", "held"):
         piles = (s.deck, s.discard) if z.where == "hand" else (s.deck, s.discard, s.hand)
         moved = 0
+        is_idol_unique = z.name == "アイドル固有スキルカード"
         for pile in piles:
             for i in list(pile):
-                if s.cards[i].name.startswith(z.name):
+                if (s.cards[i].unique if is_idol_unique else s.cards[i].name.startswith(z.name)):
                     if z.where == "hand" and len(s.hand) >= HAND_MAX:
                         break
                     pile.remove(i)
@@ -1021,6 +1072,14 @@ def _match(s: State, trig: Trigger, filt: str, n: int, card: Card | None, owner:
 
 # ───────────────────────────── turn flow ─────────────────────────────
 
+def _check_lesson_done(s: State) -> bool:
+    if s.is_lesson and s.perfect_score is not None and s.score >= s.perfect_score:
+        s.done = True
+        s.turn_over = True
+        return True
+    return False
+
+
 def _start_turn(s: State, rng: random.Random, first: bool = False) -> None:
     s.plays_left = 1
     s.turn_uses = s.turn_active_uses = s.turn_mental_uses = 0
@@ -1055,14 +1114,24 @@ def _start_turn(s: State, rng: random.Random, first: bool = False) -> None:
         s.whim = {i: rng.choice(WHIM_COSTS) for i in s.hand}
     _fire(s, rng, "turn_drawn")
     s.unfresh = False
+    _check_lesson_done(s)
 
 
 def apply(s: State, action: int, rng: random.Random) -> None:
-    """Play card instance `action` from hand, or REST. Sets s.turn_over when the turn is done."""
+    """Play card instance `action` from hand, use a P-drink (`DRINK_BASE - slot`), or REST.
+    Sets s.turn_over when the turn is done, and s.done immediately when a lesson reaches `perfect_score`."""
     if action == REST:
         s.stamina = min(s.max_stamina, s.stamina + REST_HEAL)
         _fire(s, rng, "skip")
         s.turn_over = True
+        return
+    if is_drink_action(action):
+        slot = drink_slot(action)
+        if 0 <= slot < len(s.drinks) and s.drinks[slot] is not None:
+            drink = s.drinks[slot]
+            s.drinks[slot] = None
+            run(s, drink.effects, rng, None, direct=False)
+            _check_lesson_done(s)
         return
     c = s.cards[action]
     cost = stamina_cost(s, action)
@@ -1119,6 +1188,8 @@ def apply(s: State, action: int, rng: random.Random) -> None:
     _fire(s, rng, "used", card=c, owner=action)
     _fire(s, rng, "every_use", card=c, owner=action, skip=fresh)
     s.last_type = c.card_type   # after every trigger: 直前に… means the card before the one being played
+    if _check_lesson_done(s):
+        return
     if s.plays_left <= 0:
         s.turn_over = True
 
@@ -1146,6 +1217,8 @@ def close_turn(s: State, rng: random.Random) -> bool:
             _hit(s, s.impression * (1 + _pct(s, "boost_impression") / 100))
     s.discard.extend(s.hand)
     s.hand = []
+    if _check_lesson_done(s):
+        return False
     if s.turn >= s.max_turns:
         s.turn += 1
         s.done = True

@@ -829,6 +829,8 @@ def _item(p: _P) -> list[Effect] | None:
         return [Zone("replace_hand")]
     if mm := p.m(r"(山札か捨札|山札)にあるスキルカード(?:を)?(?:(\d+)枚(?:まで)?)?を?選択し、(\d+)?保留に移動"):
         return [Zone("hold_pick", int(mm.group(2) or 1), src="pile" if "捨札" in mm.group(1) else "deck")]
+    if mm := p.m(r"(山札か捨札|山札)にあるスキルカード(?:を)?(?:(\d+)枚(?:まで)?)?を?選択し、手札に移動"):
+        return [Zone("hand_pick", int(mm.group(2) or 1), src="pile" if "捨札" in mm.group(1) else "deck")]
     if p.m(r"手札を選択し、保留に移動"):
         return [Zone("hold_hand")]
     if p.m(r"自身を保留に移動"):
@@ -850,8 +852,8 @@ def _item(p: _P) -> list[Effect] | None:
         return [Zone("unremove", src="rarity", name=mm.group(1).replace("、", ","), where="bottom")]
     if p.m(r"ランダムな山札か捨札の眠気を除外に移動"):
         return [Zone("remove_sleepy")]
-    if p.m(r"ランダムな強化済みスキルカードを、手札に生成"):
-        return [Zone("gen_upgraded_to_hand")]
+    if mm := p.m(r"ランダムな強化済みスキルカード(?:\(([A-Z]+)\))?を、手札に生成"):
+        return [Zone("gen_upgraded_to_hand", name=mm.group(1) or "")]
     if mm := p.m(r"ランダムな(?:山札か捨札(?:にある|の)?)(アクティブ)?スキルカード(?:\((\w+)\))?(?:(\d+)枚)?を山札の一番上に移動"):
         return [Zone("move_random", int(mm.group(3) or 1), src="pile", where="top", name=(mm.group(1) and "active") or mm.group(2) or "")]
     if mm := p.m(r"ランダムな手札にある(アクティブ|メンタル)?スキルカード\((\w+)\)(\d+)枚をコストを消費せず使用"):
@@ -978,6 +980,21 @@ class Card:
     lines: tuple[str, ...] = ()
     unknown: tuple[str, ...] = ()
     tags: frozenset[str] = field(default_factory=frozenset)  # effect tags: genki/impression/strength/…
+
+    @property
+    def parsed(self) -> bool:
+        return not self.unknown
+
+
+@dataclass(frozen=True, slots=True)
+class Drink:
+    """A P drink: single-use during a battle turn without spending `plays_left`."""
+    name: str
+    plan: str
+    rarity: str
+    effects: tuple[Effect, ...]
+    lines: tuple[str, ...] = ()
+    unknown: tuple[str, ...] = ()
 
     @property
     def parsed(self) -> bool:

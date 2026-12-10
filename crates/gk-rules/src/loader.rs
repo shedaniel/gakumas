@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
-use crate::ast::{Card, CardOverride, CardRule, Effect, ItemRule, StageConfig};
+use crate::ast::{Card, CardOverride, CardRule, Drink, DrinkRule, Effect, ItemRule, StageConfig};
 use crate::render::render_card;
 
 #[derive(Debug, Error)]
@@ -166,6 +166,40 @@ pub fn load_item_db(rules_dir: impl AsRef<Path>) -> Result<BTreeMap<String, Item
         return Ok(BTreeMap::new());
     }
     load_items_file(&path)
+}
+
+/// Load a `drinks.json` file directly.
+pub fn load_drinks_file(path: impl AsRef<Path>) -> Result<BTreeMap<String, DrinkRule>, RulesError> {
+    let path = path.as_ref();
+    let text = fs::read_to_string(path).map_err(|source| RulesError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    serde_json::from_str(&text).map_err(|source| RulesError::Json {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+/// Load `drinks.json` from `rules_dir` (returns empty map if absent, matching `rulelang.drink_db`).
+pub fn load_drink_db(rules_dir: impl AsRef<Path>) -> Result<BTreeMap<String, DrinkRule>, RulesError> {
+    let path = rules_dir.as_ref().join("drinks.json");
+    if !path.is_file() {
+        return Ok(BTreeMap::new());
+    }
+    load_drinks_file(&path)
+}
+
+/// Load runtime `Drink` objects from `rules_dir` (`drinks.json`).
+pub fn load_drinks(rules_dir: impl AsRef<Path>) -> Result<BTreeMap<String, Drink>, RulesError> {
+    let db = load_drink_db(rules_dir)?;
+    Ok(db
+        .into_iter()
+        .map(|(name, rule)| {
+            let drink = rule.to_drink(name.clone());
+            (name, drink)
+        })
+        .collect())
 }
 
 /// Load a compiled stage config JSON file.

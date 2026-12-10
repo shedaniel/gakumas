@@ -28,7 +28,7 @@ _FALSEY = frozenset(("0", "false", "no", "off"))
 _LOCK = threading.Lock()
 _MOD_CACHE: tuple[str, Any] | None = None
 _LOGGED_MISS: set[str] = set()
-_LIB_CACHE: tuple[tuple[str, tuple[float, float]], Any] | None = None
+_LIB_CACHE: tuple[tuple[str, tuple[float, float, float]], Any] | None = None
 _MODEL_CACHE: dict[tuple[str, float], Any] = {}
 
 
@@ -128,10 +128,11 @@ def reset_cache() -> None:
         _MODEL_CACHE.clear()
 
 
-def _rules_mtimes(root: Path) -> tuple[float, float]:
+def _rules_mtimes(root: Path) -> tuple[float, float, float]:
     return (
         (root / "cards.json").stat().st_mtime if (root / "cards.json").is_file() else 0.0,
         (root / "overrides.json").stat().st_mtime if (root / "overrides.json").is_file() else 0.0,
+        (root / "drinks.json").stat().st_mtime if (root / "drinks.json").is_file() else 0.0,
     )
 
 
@@ -273,6 +274,10 @@ def state_to_snapshot(s: sim.State) -> tuple[str, str | None]:
         "known": int(s.known),
         "reshuffle_u": [[float(lo), float(hi)] for lo, hi in (s.reshuffle_u or ())],
         "reshuffle_pos": int(s.reshuffle_pos),
+        "drinks": [None if d is None else d.name for d in s.drinks],
+        "is_lesson": bool(s.is_lesson),
+        "clear_score": None if s.clear_score is None else int(s.clear_score),
+        "perfect_score": None if s.perfect_score is None else int(s.perfect_score),
     }
     snap_json = json.dumps(snap, ensure_ascii=False)
     custom_json = json.dumps(custom, ensure_ascii=False) if custom else None

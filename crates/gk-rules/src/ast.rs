@@ -765,6 +765,56 @@ pub struct ItemRule {
     pub icon: Option<String>,
 }
 
+/// One entry in `rules/drinks.json`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DrinkRule {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub plan: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub rarity: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub rules: Vec<Effect>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule_text: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub source_text: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+}
+
+impl DrinkRule {
+    pub fn to_drink(&self, name: impl Into<String>) -> Drink {
+        let unknown = collect_unknowns(&self.rules);
+        Drink {
+            name: name.into(),
+            plan: self.plan.clone(),
+            rarity: self.rarity.clone(),
+            effects: self.rules.clone(),
+            lines: self.source_text.clone(),
+            unknown,
+        }
+    }
+}
+
+/// Runtime-ready P drink (equivalent to `gk.exam.effects.Drink`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Drink {
+    pub name: String,
+    pub plan: String,
+    pub rarity: String,
+    pub effects: Vec<Effect>,
+    pub lines: Vec<String>,
+    pub unknown: Vec<String>,
+}
+
+impl Drink {
+    pub fn parsed(&self) -> bool {
+        self.unknown.is_empty()
+    }
+}
+
 /// An entry in `rules/overrides.json`: either a replacement `rules` list or a partial object patch.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -837,6 +887,14 @@ pub struct StageConfig {
     pub extra_draw: i32,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub deck: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub drinks: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_lesson: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clear_score: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub perfect_score: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rules: Option<StageRules>,
 }

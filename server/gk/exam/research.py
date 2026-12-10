@@ -16,11 +16,17 @@ import random
 import time
 
 from . import search
-from .sim import REST, State, apply, end_turn, legal_actions
+from .sim import REST, State, apply, drink_slot, end_turn, is_drink_action, legal_actions
 
 
 def _key(s: State, a: int) -> tuple:
-    return ("REST",) if a == REST else (s.cards[a].name, s.mods[a])
+    if a == REST:
+        return ("REST",)
+    if is_drink_action(a):
+        slot = drink_slot(a)
+        d = s.drinks[slot] if 0 <= slot < len(s.drinks) else None
+        return ("DRINK", d.name if d is not None else str(slot))
+    return (s.cards[a].name, s.mods[a])
 
 
 class _Node:
