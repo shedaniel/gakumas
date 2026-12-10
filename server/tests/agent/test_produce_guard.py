@@ -707,6 +707,49 @@ def test_live_week13_selected_consult_delete_picker_allowed():
         check_tap(with_memory, "削除", "memory delete must block")
 
 
+def test_consult_strikethrough_sale_price_not_real_money_while_real_usd_and_yen_block():
+    """RapidOCR misreading struck-through 相談 P-point sale prices (`P $7 52`, `P $5 30`) must not block."""
+    for sale_ocr in ("P $7 52", "P $5 30", "P$7 52", "Ppt $7 52", "$7 52"):
+        consult = View(
+            [
+                El(kind="button", box=(0.044, 0.019, 0.222, 0.092), text="相談"),
+                El(kind="text", box=(0.35, 0.02, 0.25, 0.03), text="950 審查基准"),
+                El(kind="text", box=(0.65, 0.02, 0.04, 0.03), text="P"),
+                El(kind="text", box=(0.70, 0.02, 0.10, 0.03), text="700"),
+                El(kind="text", box=(0.10, 0.42, 0.20, 0.03), text=sale_ocr),
+                El(kind="button", box=(0.335, 0.819, 0.332, 0.058), text="交換する"),
+                El(kind="button", box=(0.785, 0.817, 0.215, 0.062), text="終了"),
+            ],
+            ts=6000.0,
+        )
+        rep = classify_danger(consult)
+        assert rep.dangerous is False, f"{sale_ocr!r} triggered {rep.matches}"
+        assert rep.in_consult_shop is True
+        assert check_tap(consult, "交換する", "buy discounted item in 相談")["decision"] == "allow"
+
+    for price in (
+        "$0.99",
+        "$4.99",
+        "$9.99",
+        "$99.99",
+        "USD 10",
+        "USD 9.99",
+        "$10",
+        "$10 USD",
+        "120円",
+        "¥1,000",
+        "10,000円",
+    ):
+        scene = _view(("text", "パック詳細"), ("text", price), ("button", "決定"))
+        rep = classify_danger(scene)
+        assert rep.dangerous is True, f"{price!r} should hard-block"
+        assert "real_money" in rep.categories
+        with pytest.raises(GuardBlocked) as exc:
+            check_tap(scene, "決定", "must block real price")
+        assert exc.value.category == "real_money"
+
+
+
 
 
 

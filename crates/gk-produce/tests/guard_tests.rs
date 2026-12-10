@@ -1381,3 +1381,100 @@ fn live_week13_selected_consult_delete_picker_allowed_while_dialogs_and_destruct
     assert!(!classify_danger(&bare_delete).in_consult_shop);
     assert!(!check_tap(&bare_delete, "削除", "bare delete must block", GuardPolicy::strict()).allowed);
 }
+
+#[test]
+fn consult_strikethrough_sale_price_ocr_not_real_money_while_real_usd_and_yen_hard_block() {
+    // Live Week 13 `相談` false positive: RapidOCR misreads a struck-through P-point sale price
+    // (`P 75 52`) as `P $7 52` (or `P $5 30`, `P$7 52`, `Ppt $7 52`, `$7 52`, full-width `P ＄7 52`).
+    for sale_ocr in [
+        "P $7 52",
+        "P $5 30",
+        "P$7 52",
+        "Ppt $7 52",
+        "Pポイント $7 52",
+        "$7 52",
+        "P ＄7 52",
+    ] {
+        let consult = vec![
+            SceneItem::with_box("button", "相談", [0.044, 0.019, 0.222, 0.092]),
+            SceneItem::with_box("text", "950 審查基准", [0.35, 0.02, 0.25, 0.03]),
+            SceneItem::with_box("text", "P", [0.65, 0.02, 0.04, 0.03]),
+            SceneItem::with_box("text", "700", [0.70, 0.02, 0.10, 0.03]),
+            SceneItem::with_box("text", sale_ocr, [0.10, 0.42, 0.20, 0.03]),
+            SceneItem::with_box("button", "交換する", [0.335, 0.819, 0.332, 0.058]),
+            SceneItem::with_box("button", "終了", [0.785, 0.817, 0.215, 0.062]),
+        ];
+        let rep = classify_danger(&consult);
+        assert!(
+            !rep.dangerous,
+            "相談 sale price OCR `{sale_ocr}` should not trigger real_money: {:?}",
+            rep.matches
+        );
+        assert!(rep.in_consult_shop, "expected in_consult_shop for `{sale_ocr}`");
+        let dec = check_tap(
+            &consult,
+            "交換する",
+            "buy discounted item in 相談",
+            GuardPolicy::strict(),
+        );
+        assert!(
+            dec.allowed,
+            "expected allow for `{sale_ocr}`, got {:?}",
+            dec.block_reason
+        );
+        assert_eq!(dec.decision, "allow");
+    }
+
+    // Real USD & yen prices MUST STILL hard-block as `real_money` (even inside a `相談`-like screen).
+    for price in [
+        "$0.99",
+        "$4.99",
+        "$9.99",
+        "$99.99",
+        "Pack $4.99",
+        "$10",
+        "$10 USD",
+        "USD 10",
+        "USD 9.99",
+        "120円",
+        "160円",
+        "480円",
+        "1,000円",
+        "3,000円",
+        "10,000円",
+        "¥120",
+        "¥1,000",
+        "JPY 120",
+    ] {
+        let scene = view(&[("text", "パック詳細"), ("text", price), ("button", "決定")]);
+        let rep = classify_danger(&scene);
+        assert!(rep.dangerous, "expected `{price}` to hard-block as real_money");
+        assert!(
+            rep.categories.iter().any(|c| c == "real_money"),
+            "expected real_money for `{price}`, got {:?}",
+            rep.categories
+        );
+        let dec = check_tap(&scene, "決定", "must block real price", GuardPolicy::strict());
+        assert!(!dec.allowed, "expected block for `{price}`");
+        assert_eq!(dec.decision, "block");
+        assert_eq!(dec.category.as_deref(), Some("real_money"));
+    }
+
+    // Non-price real_money cues MUST STILL hard-block even alongside `相談` + `P $7 52`.
+    for cue in ["有償ジュエル", "課金", "特定商取引法", "購入手続き"] {
+        let scene = view(&[
+            ("button", "相談"),
+            ("text", "P $7 52"),
+            ("text", cue),
+            ("button", "交換する"),
+        ]);
+        let rep = classify_danger(&scene);
+        assert!(rep.dangerous, "expected `{cue}` to hard-block");
+        assert!(
+            rep.categories.iter().any(|c| c == "real_money"),
+            "expected real_money for `{cue}`, got {:?}",
+            rep.categories
+        );
+        assert!(!check_tap(&scene, "交換する", "must block real_money cue", GuardPolicy::strict()).allowed);
+    }
+}

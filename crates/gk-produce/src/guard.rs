@@ -721,12 +721,7 @@ pub(crate) fn compose_handakuten(base: char) -> Option<char> {
     Some(out)
 }
 
-/// Normalize OCR text matching `gk.agent.scene.norm(fix_ocr(text))`:
-/// 1. Undo PP-OCR simplified-Chinese kanji confusions (`费` → `費`, etc.).
-/// 2. Convert `夕` adjacent to Katakana (`\u{30A0}..\u{30FF}`) to `タ`.
-/// 3. Apply NFKC width/kana folding (full-width ASCII, Yen sign, half-width katakana + voiced marks,
-///    full-width/NBSP spaces) and strip ASCII spaces.
-pub fn norm_guard_text(text: &str) -> String {
+fn norm_guard_text_inner(text: &str, strip_ws: bool) -> String {
     if text.is_empty() {
         return String::new();
     }
@@ -747,14 +742,19 @@ pub fn norm_guard_text(text: &str) -> String {
         after_kata.push(c);
     }
 
-    // Step 3: NFKC width / kana folding + strip ASCII space (matching `norm()`).
+    // Step 3: NFKC width / kana folding + optional ASCII space stripping (matching `norm()`).
     let mut out = String::with_capacity(text.len());
     for c in after_kata {
         let mapped = match c {
             // Full-width ASCII variants (`！`..`～`) -> ASCII (`!`..`~`)
             '\u{FF01}'..='\u{FF5E}' => char::from_u32((c as u32) - 0xFEE0).unwrap_or(c),
-            // Spaces normalized to ASCII space by NFKC (then stripped)
-            ' ' | '\u{3000}' | '\u{00A0}' => continue,
+            // Spaces normalized to ASCII space by NFKC (stripped when `strip_ws` is true)
+            ' ' | '\u{3000}' | '\u{00A0}' => {
+                if strip_ws {
+                    continue;
+                }
+                ' '
+            }
             // Full-width currency / punctuation symbols
             '\u{FFE0}' => '¢',
             '\u{FFE1}' => '£',
@@ -792,11 +792,26 @@ pub fn norm_guard_text(text: &str) -> String {
                 }
             }
         };
-        if mapped != ' ' {
+        if !strip_ws || mapped != ' ' {
             out.push(mapped);
         }
     }
     out
+}
+
+/// Normalize OCR text matching `gk.agent.scene.norm(fix_ocr(text))`:
+/// 1. Undo PP-OCR simplified-Chinese kanji confusions (`费` → `費`, etc.).
+/// 2. Convert `夕` adjacent to Katakana (`\u{30A0}..\u{30FF}`) to `タ`.
+/// 3. Apply NFKC width/kana folding (full-width ASCII, Yen sign, half-width katakana + voiced marks,
+///    full-width/NBSP spaces) and strip ASCII spaces.
+pub fn norm_guard_text(text: &str) -> String {
+    norm_guard_text_inner(text, true)
+}
+
+/// Same OCR + NFKC normalization as [`norm_guard_text`], but preserves spaces as `' '`
+/// so price-label matching can distinguish struck-through sale prices (`P $7 52`) from USD.
+fn norm_guard_text_preserve_ws(text: &str) -> String {
+    norm_guard_text_inner(text, false)
 }
 
 // ───────────────────────────── pure-Rust pattern matchers ─────────────────────────────
@@ -853,6 +868,7 @@ struct ParsedPriceNumber {
     value: f64,
     int_digits: usize,
     has_comma: bool,
+    has_decimal: bool,
 }
 
 impl ParsedPriceNumber {
@@ -903,7 +919,9 @@ fn parse_positive_price_number(chars: &[char], start: usize) -> Option<ParsedPri
         }
         j += 1;
     }
+    let mut has_decimal = false;
     if j + 1 < n && chars[j] == '.' && chars[j + 1].is_ascii_digit() {
+        has_decimal = true;
         buf.push('.');
         j += 1;
         while j < n && chars[j].is_ascii_digit() {
@@ -924,25 +942,90 @@ fn parse_positive_price_number(chars: &[char], start: usize) -> Option<ParsedPri
         value,
         int_digits,
         has_comma,
+        has_decimal,
     })
+}
+
+/// Returns true if the `$` at `dollar_idx` is immediately preceded (ignoring whitespace) by a
+/// P-point prefix such as `P$`, `P $`, `Ppt`, or `Pポイント` (e.g. struck-through 相談 sale prices
+/// like `P $7 52` misread from `P 75 52`).
+fn has_ppoint_prefix(chars: &[char], dollar_idx: usize) -> bool {
+    let mut end = dollar_idx;
+    while end > 0 && chars[end - 1].is_whitespace() {
+        end -= 1;
+    }
+    if end == 0 {
+        return false;
+    }
+    if chars[end - 1].eq_ignore_ascii_case(&'P')
+        && (end == 1 || !chars[end - 2].is_ascii_alphanumeric())
+    {
+        return true;
+    }
+    if end >= 3
+        && chars[end - 3].eq_ignore_ascii_case(&'P')
+        && chars[end - 2].eq_ignore_ascii_case(&'p')
+        && chars[end - 1].eq_ignore_ascii_case(&'t')
+        && (end == 3 || !chars[end - 4].is_ascii_alphanumeric())
+    {
+        return true;
+    }
+    const PPOINT: &[char] = &['P', 'ポ', 'イ', 'ン', 'ト'];
+    if end >= PPOINT.len() && &chars[end - PPOINT.len()..end] == PPOINT {
+        return true;
+    }
+    false
+}
+
+/// Returns true if `chars[after_num..]` starts with whitespace followed by another integer
+/// (e.g. `$7 52` from a struck-through two-number 相談 sale price).
+fn followed_by_space_separated_int(chars: &[char], after_num: usize) -> bool {
+    let n = chars.len();
+    let mut j = after_num;
+    while j < n && chars[j].is_whitespace() {
+        j += 1;
+    }
+    j > after_num && j < n && chars[j].is_ascii_digit()
+}
+
+/// Returns true if `chars[after_num..]` (after optional whitespace) starts with standalone `USD`.
+fn followed_by_usd(chars: &[char], after_num: usize) -> bool {
+    let n = chars.len();
+    let mut j = after_num;
+    while j < n && chars[j].is_whitespace() {
+        j += 1;
+    }
+    j + 2 < n
+        && chars[j].eq_ignore_ascii_case(&'U')
+        && chars[j + 1].eq_ignore_ascii_case(&'S')
+        && chars[j + 2].eq_ignore_ascii_case(&'D')
+        && (j + 3 == n || !chars[j + 3].is_ascii_alphabetic())
+}
+
+/// Returns true if `chars[start..end]` is the entire non-whitespace content of `chars`.
+fn is_standalone_span(chars: &[char], start: usize, end: usize) -> bool {
+    chars[..start].iter().all(|c| c.is_whitespace())
+        && chars[end..].iter().all(|c| c.is_whitespace())
 }
 
 /// Matches plausible positive (> 0) real-currency price labels:
 /// `(?:¥|￥|\$)\s*<pos>|<pos>\s*円|(?:JPY|USD)\s*<pos>` (case-insensitive for JPY/USD),
 /// after stripping explicitly exempt zero-yen skill card names (`費用0円愛情MAX[+]`),
-/// and enforcing currency-specific plausible IAP ranges.
-fn matches_price_re(nt: &str) -> bool {
+/// enforcing currency-specific plausible IAP ranges, and rejecting `$` OCR misreads of
+/// struck-through 相談 P-point sale prices (`P $7 52`, `$7 52`).
+fn matches_price_re(raw_text: &str) -> bool {
+    let normalized = norm_guard_text_preserve_ws(raw_text);
     let stripped: std::borrow::Cow<'_, str> = if PRICE_EXEMPT_CARD_NAMES
         .iter()
-        .any(|name| nt.contains(name))
+        .any(|name| normalized.contains(name))
     {
-        let mut s = nt.to_string();
+        let mut s = normalized;
         for name in PRICE_EXEMPT_CARD_NAMES {
             s = s.replace(name, "");
         }
         std::borrow::Cow::Owned(s)
     } else {
-        std::borrow::Cow::Borrowed(nt)
+        std::borrow::Cow::Owned(normalized)
     };
 
     let chars: Vec<char> = stripped.chars().collect();
@@ -956,14 +1039,30 @@ fn matches_price_re(nt: &str) -> bool {
             } else {
                 PriceCurrency::Jpy
             };
+            if c == '$' && has_ppoint_prefix(&chars, i) {
+                continue;
+            }
             let mut j = i + 1;
             while j < n && chars[j].is_whitespace() {
                 j += 1;
             }
-            if parse_positive_price_number(&chars, j)
-                .is_some_and(|p| p.is_plausible(currency))
-            {
-                return true;
+            if let Some(parsed) = parse_positive_price_number(&chars, j) {
+                if parsed.is_plausible(currency) {
+                    if c == '$' {
+                        if !parsed.has_decimal
+                            && followed_by_space_separated_int(&chars, parsed.end)
+                        {
+                            continue;
+                        }
+                        if !(parsed.has_decimal
+                            || is_standalone_span(&chars, i, parsed.end)
+                            || followed_by_usd(&chars, parsed.end))
+                        {
+                            continue;
+                        }
+                    }
+                    return true;
+                }
             }
         }
         // Branch 2: <plausible_number>\s*円
@@ -1516,7 +1615,7 @@ fn classify_prepared(
                 break;
             }
         }
-        if matches_price_re(nt) {
+        if matches_price_re(raw) {
             add(
                 "real_money",
                 "price_jpy",
