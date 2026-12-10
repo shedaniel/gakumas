@@ -7,24 +7,43 @@ def test_split_key():
     assert F.split_key("A#0 + B#1 + C#2") == ["A#0", "B#1", "C#2"]
 
 
-def rows(*means):
-    return [{"key": str(i), "greedy": {"mean": m}} for i, m in enumerate(means)]
+def rows(*means, spread=(-200, 200)):
+    return [{"key": f"M#{i}", "race": {"mean": m, "finals": [m + d for d in spread * 8]}} for i, m in enumerate(means)]
 
 
-def test_next_set_keeps_on_max_score_and_first_miss():
+def test_equivalent_sets_use_the_ranker_confidence():
+    assert F.equivalent_sets(rows(1000, 980, 400), None, True) == [0, 1]
+    assert F.equivalent_sets(rows(1000, 980, spread=(-1, 1)), None, True) == [0]
+    hit = rows(1000, 1000)
+    hit[1]["race"]["finals"] = [0] * 16
+    assert F.equivalent_sets(hit, 500, False) == [0]
+
+
+def test_next_set_plays_a_set_twice_then_rotates_among_equivalents():
     st = {}
-    assert not F.next_set(st, rows(100, 99), max_score=True)
-    assert not F.next_set(st, rows(100, 99), max_score=True)
-    st = {}
-    assert not F.next_set(st, rows(100, 99), max_score=False)
-    assert F.next_set(st, rows(100, 99), max_score=False)
-    assert st["idx"] == 1 and st["misses"] == 0
+    chosen = {"order": rows(1000, 990, 300), "result": {"max_score": True}}
+    assert not F.next_set(st, chosen, True)
+    assert F.next_set(st, chosen, True) and st["idx"] == 1
+    assert not F.next_set(st, chosen, True)
+    assert F.next_set(st, chosen, True) and st["idx"] == 0
 
 
-def test_next_set_stays_when_next_is_worse():
-    st = {"misses": 1}
-    assert not F.next_set(st, rows(100, 90), max_score=False)
+def test_next_set_stays_without_an_equivalent():
+    st = {"set_misses": {"0": 1}}
+    assert not F.next_set(st, {"order": rows(1000, 300)}, False)
     assert st.get("idx", 0) == 0
+
+
+def test_next_set_prefers_a_good_deal_then_untried_then_bad():
+    from gk.exam import deals
+    order = rows(1000, 995, 990, 985)
+    rec = {"deals": {deals.deal_key(order[2]["key"], None): {"tries": [{"score": 1500}]},
+                     deals.deal_key(order[1]["key"], None): {"tries": [{"score": 200}]}}}
+    st = {"set_misses": {"0": 1}}
+    assert F.next_set(st, {"order": order}, False, rec) and st["idx"] == 2
+    assert [F.deal_class(x, rec)[0] for x in order] == [1, 2, 0, 1]
+    st["set_misses"]["2"] = 2
+    assert F.next_set(st, {"order": order}, False, rec) and st["idx"] == 3
 
 
 def test_thumb_matches():

@@ -60,6 +60,7 @@ from .stage import build
 
 TYPES = ("vo", "da", "vi")
 MAX_SCORE_STAGES = {24}   # as gk.agent.road: stages scored for points, not rank
+RACE_Z = 2.0              # the race resolves the top set once it leads by this many paired SE (memform.equivalent_sets)
 BIG = 1e9                 # utility weight of reaching the target (above any score)
 RACE_SEED_OFFSET = 100000  # race seeds apart from the greedy screen's: the finalists are re-tested on fresh draws
 # The おすすめ効果 (plan) of the Main → the road schedule family (docs/architecture.md, Master data).
@@ -706,7 +707,7 @@ def parse_set_key(key: str) -> MemSet:
 def rank(cat: dict, bases: dict[str, dict], *, subs: int = 3, cross_plan: bool = False, seeds: int = 200,
          n0: int = 16, seed0: int = 0, exhaustive: int = 256, beam: int = 8, pool_size: int = 32,
          max_sets: int = 2000, finalists: int = 3, race_seeds: int = 32, race_block: int = 8,
-         race_z: float = 2.0, probe: int = 64, rollouts: int = ROLLOUTS, solver: str = "race",
+         race_z: float = RACE_Z, probe: int = 64, rollouts: int = ROLLOUTS, solver: str = "race",
          play_objective: str = "mean", beyond_limit: float = 0.1, only: list[MemSet] | None = None,
          measured: dict[str, dict] | None = None, jobs: int = 1, log=None,
          stage_table: stagepct.StageTable | None = None, fit_pct: bool = False) -> dict:

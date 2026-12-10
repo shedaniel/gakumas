@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import statistics
 import sys
 import time
 from pathlib import Path
@@ -22,7 +23,8 @@ import numpy as np
 
 from gk.agent import doom, road
 from gk.agent import memories as M
-from gk.exam.memsets import ROLLOUTS
+from gk.exam import deals, memsets
+from gk.exam.memsets import RACE_Z, ROLLOUTS
 
 if TYPE_CHECKING:
     from gk.agent.actions import Run
@@ -30,7 +32,6 @@ if TYPE_CHECKING:
 ROOT = Path(__file__).resolve().parents[3]
 RANKER = ROOT / "tools" / "exam" / "memsets.py"
 RANK_TIMEOUT = 5400  # s, one ranking or re-ranking run: up to about 22 min at 128 rollouts on the loaded box
-NOISE = 0.05  # a set within this share of the top's mean is "within noise" of it (greedy, 200 seeds: SE 2–3%)
 
 
 class MainOnly(Exception):
@@ -78,21 +79,77 @@ def thumb_matches(crop: np.ndarray | None, thumb: np.ndarray | None) -> bool:
     return float(np.abs(a - b).mean()) < 22
 
 
-def next_set(state: dict, rows: list[dict], max_score: bool) -> bool:
-    """After a miss: keep the set (always on a max-score stage); elsewhere move to the next-ranked set after 2
-    misses at the same set, if its mean (race, else greedy) is within NOISE of the top's. Returns whether to re-form."""
-    state["misses"] = state.get("misses", 0) + 1
-    if max_score or state["misses"] < 2:
-        return False
+def _finals(row: dict, kind: str) -> list[float]:
+    return list((row.get(kind) or {}).get("finals") or ())
+
+
+def equivalent_sets(rows: list[dict], target: float | None, max_score: bool, z: float = RACE_Z) -> list[int]:
+    """Indexes of the sets the ranker cannot tell from its best one: the best by mean utility (memsets.utility:
+    P(target) first, then the mean) over its race games (greedy games when no set has race ones), and every set
+    whose utility is below it by at most `z` standard errors (Welch: the stored finals are sorted, so unpaired).
+    The ranker's own z, not a fixed share."""
+    kind = "race" if any(_finals(x, "race") for x in rows) else "greedy"
+    us = [[memsets.utility(v, target, max_score) for v in _finals(x, kind)] for x in rows]
+
+    def mv(u):
+        if len(u) < 2:
+            return None
+        m = statistics.mean(u)
+        return m, statistics.variance(u, m) / len(u)
+    st = [mv(u) for u in us]
+    have = [i for i, x in enumerate(st) if x]
+    if not have:
+        return [0] if rows else []
+    top = max(have, key=lambda i: st[i][0])
+    out = []
+    for i in have:
+        d, var = st[top][0] - st[i][0], st[top][1] + st[i][1]
+        if i == top or d * d <= z * z * var:
+            out.append(i)
+    return out
+
+
+def deal_class(row: dict, rec: dict) -> tuple[int, float]:
+    """(class, value) of a set by what its deal did on this stage (deals file `rec`): 0 a known-good deal (a try
+    reached the set's predicted mean), 1 untried, 2 a known-bad deal (every try below it); value: best try."""
+    deal = (rec.get("deals") or {}).get(deals.deal_key(row["key"], row.get("deck")))
+    tries = (deal or {}).get("tries") or []
+    if not tries:
+        return 1, 0.0
+    best = max(deals.outcome(t) for t in tries)
+    mean = (row.get("race") or {}).get("mean") or (row.get("greedy") or {}).get("mean") or 0
+    return (0 if best >= mean else 2), best
+
+
+def next_set(state: dict, chosen: dict | list, max_score: bool, rec: dict | None = None) -> bool:
+    """After a miss: which set to play next. A set is played twice in a row (the second try explores other
+    plays on the same deal, road.play_battle); then the run moves among the sets `equivalent_sets` cannot tell
+    from the best, in the order known-good deal (best try first), untried deal (ranker order), known-bad deal
+    (`deal_class` with the stage's deals file `rec`), taking the first with fewer than 2 misses this run (all
+    spent: they start again). A different set is a different deck, so a different deal. Returns whether to
+    re-form."""
+    rows = chosen["order"] if isinstance(chosen, dict) else chosen
+    res = (chosen.get("result") or {}) if isinstance(chosen, dict) else {}
     i = state.get("idx", 0)
-    if i + 1 >= len(rows):
+    misses = state.setdefault("set_misses", {})
+    misses[str(i)] = misses.get(str(i), 0) + 1
+    state["misses"] = misses[str(i)]
+    if misses[str(i)] < 2 or len(rows) < 2:
         return False
-    def mean(x):
-        return (x.get("race") or {}).get("mean") or (x.get("greedy") or {}).get("mean")
-    top, nxt = mean(rows[0]), mean(rows[i + 1])
-    if not top or nxt is None or nxt < top * (1 - NOISE):
+    eq = equivalent_sets(rows, res.get("target"), bool(res.get("max_score", max_score)))
+    if len(eq) < 2:
         return False
-    state["idx"], state["misses"] = i + 1, 0
+    rec = rec or {}
+    order = sorted(eq, key=lambda j: (deal_class(rows[j], rec)[0], -deal_class(rows[j], rec)[1], j))
+    left = [j for j in order if misses.get(str(j), 0) < 2]
+    if not left:
+        for j in eq:
+            misses[str(j)] = 0
+        left = order
+    nxt = left[0]
+    if nxt == i:
+        return False
+    state["idx"], state["misses"] = nxt, misses.get(str(nxt), 0)
     return True
 
 

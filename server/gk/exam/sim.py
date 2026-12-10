@@ -79,7 +79,7 @@ class State:
         "tbuff", "cost_cut", "debuff_immune", "pct", "fresh",
         "plays_left", "cards_used", "turn_uses", "delayed", "triggers", "repeat", "next_cost",
         "turn_over", "done", "skipped", "trouble", "last_type", "turn_types", "extra_draw",
-        "meta", "meta_half", "unfresh", "whim", "forced", "chosen",
+        "meta", "meta_half", "unfresh", "whim", "forced", "chosen", "known",
     )
 
     def copy(self) -> "State":   # replaced below by a generated, unrolled version (the hot path of search)
@@ -162,6 +162,7 @@ def new_state(deck: list[Card], turns: list[float], stamina: int, rng: random.Ra
     s.whim = {}
     s.forced = ()
     s.chosen = ()
+    s.known = 0           # the top cards of the draw pile whose order is known (a fixed deal, gk.exam.deals)
     for i, c in enumerate(deck):   # 成長 effects watch from the start
         for e in c.effects:
             if isinstance(e, Growth):
@@ -350,6 +351,17 @@ def legal_actions(s: State) -> list[int]:
 
 
 # ───────────────────────────── zones ─────────────────────────────
+
+def shuffle_pile(s: State, rng: random.Random) -> None:
+    """Sample the draw pile's unknown order: shuffle all but its top `s.known` cards, whose order is known."""
+    k = min(s.known, len(s.deck))
+    if k:
+        below = s.deck[:len(s.deck) - k]
+        rng.shuffle(below)
+        s.deck[:len(below)] = below
+    else:
+        rng.shuffle(s.deck)
+
 
 def _draw(s: State, rng: random.Random, n: int = 1) -> None:
     for _ in range(n):

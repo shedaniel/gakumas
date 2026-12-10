@@ -20,6 +20,7 @@ its preview, the second plays it).
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
 import random
@@ -37,7 +38,7 @@ from gk.agent import doom
 from gk.agent.ahead import Ahead, search_key
 from gk.agent.scene import El, View, like, norm
 from gk.agent.timing import clock, nap
-from gk.exam import search, sim, traces
+from gk.exam import deals, search, sim, traces
 from gk.exam.effects import load_cards, normalise
 
 if TYPE_CHECKING:
@@ -871,6 +872,55 @@ def save_stage(r: Run, fields: dict) -> None:
     (root / f"{idol}-{stage}.json").write_text(json.dumps(cur, ensure_ascii=False, indent=1))
 
 
+def deals_root(r: Run) -> Path:
+    return r.service.cfg.data / "road" / "deals"
+
+
+def played_so_far(r: Run) -> list[list]:
+    """This battle's plays so far, [[turn, card], ...], read back from its trace as deals.play_sequence reads
+    a finished one (so a retry's plays compare with the earlier tries' exactly)."""
+    name = getattr(r, "road_trace", None)
+    p = r.service.cfg.data / "road" / "traces" / name if name else None
+    if not p or not p.is_file():
+        return []
+    return deals.play_sequence(traces.read_rows(p))
+
+
+async def attach_deal(r: Run, m: "Mirror", deck: list[str], hand: list[str], opening: bool) -> dict | None:
+    """The deal this battle is on, from data/road/deals (docs/architecture.md, Fixed deals): its known draw
+    order goes on the mirror (from the opening hand only: a resumed battle's pile is past it), and the deal
+    is returned for exploring plays on a retry. None when this deck has no try on this stage yet."""
+    idol, stage = r.args.get("idol"), getattr(r, "road_stage", None)
+    if not idol or stage is None:
+        return None
+    try:
+        rec = deals.load(deals_root(r), idol, stage)
+    except (OSError, ValueError) as e:
+        await r.step(f"deals: {e}; playing without", "warn")
+        return None
+    deal = deals.find(rec, (getattr(r, "road_memset", None) or {}).get("key"), deck, hand)
+    if not deal:
+        return None
+    tries = deal.get("tries") or []
+    best = max((deals.outcome(t) for t in tries), default=0)
+    if opening and deal.get("order"):
+        m.known = deals.Known(deal["order"], len(deck))
+    await r.step(f"deal: {len(tries)} tries of this deck on stage {stage} (best {best:,.0f}); "
+                 + (f"draw order known for {len(deal['order'])} of {len(deck)} cards" if m.known else "order not used"))
+    return deal
+
+
+def record_deal(r: Run) -> None:
+    """Add the battle's trace to its stage's deal file (deals.record); a failure only logs."""
+    name, stage = getattr(r, "road_trace", None), getattr(r, "road_stage", None)
+    if not name or stage is None or not r.args.get("idol"):
+        return
+    try:
+        deals.record(deals_root(r), r.args["idol"], stage, r.service.cfg.data / "road" / "traces" / name)
+    except Exception as e:  # noqa: BLE001 - the record is a help for later tries, never a reason to stop
+        log.warning("deals: recording %s failed: %s", name, e)
+
+
 class Mirror:
     """The exam engine's state kept in step with the battle on screen."""
 
@@ -882,6 +932,7 @@ class Mirror:
         self.s.max_stamina = max(stamina, self.s.max_stamina)
         self.s.deck = list(range(len(deck)))
         self.s.hand = []
+        self.known: deals.Known | None = None  # a fixed deal's known draw order (play_battle sets it)
 
     def sync_hand(self, names: list[str]) -> list[int]:
         """Make the mirror's hand the cards seen, moving instances from the deck (or discard: a reshuffle)."""
@@ -907,6 +958,10 @@ class Mirror:
         s.hand = out
         if not s.deck and s.discard:
             s.deck, s.discard = s.discard, []
+        if getattr(self, "known", None) is not None:
+            self.known.align(s)
+        else:
+            s.known = 0
         return out
 
     def sync_status(self, st: dict[str, dict] | None, hp: int | None, genki: int | None) -> None:
@@ -960,6 +1015,7 @@ class Mirror:
         sim.end_turn(s, self.rng)
         s.deck += s.hand
         s.hand = []
+        s.known = 0  # the next sync_hand puts the known order back on top
         s.whim = {}  # 気まぐれ's costs were drawn for the engine's hand; the real ones are not read (normal costs)
 
 
@@ -974,7 +1030,8 @@ def ocr_remote(r: Run) -> bool:
     return bool(getattr(getattr(r.service, "reader", None), "remote_up", False))
 
 
-def ready_guess(s: sim.State, hud: dict, total: int, turn_seen: int) -> sim.State | None:
+def ready_guess(s: sim.State, hud: dict, total: int, turn_seen: int,
+                known: deals.Known | None = None) -> sim.State | None:
     """The state play_battle searches after a read `hud`, built on a copy of `s` the way the loop builds
     it (the score, the turn, the hand, a play asked for), for a search ahead (ahead.py). None when the read
     would take a branch the guess does not follow (a score below the mirror's, which counts toward a
@@ -991,23 +1048,26 @@ def ready_guess(s: sim.State, hud: dict, total: int, turn_seen: int) -> sim.Stat
     g.turn = total - left + 1
     shim = Mirror.__new__(Mirror)
     shim.s = g
+    shim.known = copy.copy(known)  # the mirror's known order, aligned the same way (its own pointer)
     shim.sync_hand([n for n, _ in hud["hand"]])
     g.turn_over, g.done = False, False
     g.plays_left = max(1, g.plays_left)
     return g
 
 
-def after_play_guess(pre: sim.State, s: sim.State, total: int, turn_seen: int) -> sim.State | None:
+def after_play_guess(pre: sim.State, s: sim.State, total: int, turn_seen: int,
+                     known: deals.Known | None = None) -> sim.State | None:
     """After the mirror played a card (`pre` → `s`) with the turn still open: the state the loop searches
     next if the game's next read shows the mirror's own score, 体力, 元気 and the cards left, in their order.
     None when the turn or battle is over or the play put a card in the hand (a draw: luck)."""
     if s.turn_over or s.done or set(s.hand) - set(pre.hand):
         return None
     hud = {"score": s.score, "turns_left": turn_seen, "hand": [(s.cards[i].name, 0) for i in s.hand]}
-    return ready_guess(s, hud, total, turn_seen)
+    return ready_guess(s, hud, total, turn_seen, known)
 
 
-def turn_change_guess(s: sim.State, hud: dict, total: int, statuses: bool) -> sim.State | None:
+def turn_change_guess(s: sim.State, hud: dict, total: int, statuses: bool,
+                      known: deals.Known | None = None) -> sim.State | None:
     """At a turn change, after the mirror's turn end and before the status list (`statuses`: it will be
     read) and the second wait_ready: the state the loop searches if the list shows the mirror's own
     statuses and the second read equals `hud` (the first)."""
@@ -1018,7 +1078,7 @@ def turn_change_guess(s: sim.State, hud: dict, total: int, statuses: bool) -> si
         g.genki = hud["genki"]
     if statuses:
         g.plays_left = 1
-    return ready_guess(g, hud, total, hud["turns_left"])
+    return ready_guess(g, hud, total, hud["turns_left"], known)
 
 
 def resume_rows(rows: list[dict], now: int, left: int | None) -> tuple[list[dict], int]:
@@ -1822,6 +1882,7 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
              "t": time.time()}, ensure_ascii=False))
     except OSError:
         pass
+    deal = await attach_deal(r, m, deck, [n for n, _ in hud["hand"]], now == 1 and not resumed)
     await feed.emit(feed.start, m.s)
     log.info("timing battle setup: %s", clock(r).line())
     if old := getattr(r, "road_ahead", None):  # a search ahead left by a battle that failed mid-way
@@ -1892,7 +1953,7 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
             if fast:
                 now_turn = total - hud["turns_left"] + 1
                 why = status_check_due(m.s, hud, now_turn, ev_turns, status_turn, misplay)
-                guess = turn_change_guess(m.s, hud, total, bool(why))
+                guess = turn_change_guess(m.s, hud, total, bool(why), m.known)
                 if why and ocr_remote(r):
                     ahead.start(guess, params)
                 elif why:
@@ -2006,6 +2067,12 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         if sim.REST not in stats and not any(x != sim.REST for x in stats):
             stats[sim.REST] = (m.s.score, 0)
         a = search.best(stats)
+        if deal and objective in ("mean", "target"):  # a retry of a known deal: an equivalent play not tried yet
+            a2, why = deals.explore(stats, a, lambda x: "SKIP" if x == sim.REST else m.s.cards[x].name, deal,
+                                    played_so_far(r), search.RACE_Z, goal)
+            if a2 != a:
+                await r.step(f"T{m.s.turn} explore: {why}")
+                a = a2
         await feed.emit(feed.decide, m.s, stats, a, took)
         ranked = sorted(stats.items(), key=lambda kv: -kv[1][0])
         spread = search.spread(stats)  # p10 / p90 of each action's simulated finals, for the trace
@@ -2019,6 +2086,7 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
             trace(r, {"kind": "final", "t": time.time(), "turn": m.s.turn, "result": "retire", "score": None,
                       "rank": None, "rivals": None, "mirror": round(m.s.score), "why": why, "prev_landed": None})
             await feed.emit(feed.end, m.s, result="retire")
+            record_deal(r)
             await retire_battle(r)
             r.road_retired = True
             return f"retired: {why}"
@@ -2121,9 +2189,9 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         r.road_tapped = []
         if a != sim.REST and budget <= AHEAD_AFTER_PLAY:
             if ocr_remote(r):
-                ahead.start(after_play_guess(check[0], m.s, total, turn_seen), params)
+                ahead.start(after_play_guess(check[0], m.s, total, turn_seen, m.known), params)
             else:
-                local_skips += after_play_guess(check[0], m.s, total, turn_seen) is not None
+                local_skips += after_play_guess(check[0], m.s, total, turn_seen, m.known) is not None
         await feed.emit(feed.played, m.s, a, check[0])  # the view follows the play at once
         trace(r, {"t": time.time(), "turn": m.s.turn, "turns_left": hud["turns_left"], "type": hud["type"],
                   "mult": hud["mult"], "hud": {k: hud[k] for k in ("hp", "genki", "score", "rivals")},
@@ -2158,6 +2226,7 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
     trace(r, {"kind": "final", "t": time.time(), "turn": m.s.turn, "result": "合格" if passed else "不合格",
               "score": ours, "rank": r.road_rank, "rivals": others or None, "mirror": round(m.s.score),
               "prev_landed": None})  # the battle's last play: no read after it
+    record_deal(r)
     await feed.emit(feed.end, m.s, result="合格" if passed else "不合格", rank=r.road_rank)
     for _ in range(4):  # 次へ → CLEAR (stars) → 一覧に戻る back to the idol's map
         if v.find("一覧に戻る") or v.find("CLEAR"):
@@ -2893,7 +2962,8 @@ async def road_clear(r: Run) -> str:
             state = plans.get(stage)
             if state is not None and not state.get("failed") and "chosen" in state:
                 from gk.agent import memform
-                state["change"] = memform.next_set(state, state["chosen"]["order"], stage in MAX_SCORE_STAGES)
+                state["change"] = memform.next_set(state, state["chosen"], stage in MAX_SCORE_STAGES,
+                                                   deals.load(deals_root(r), idol, stage))
             continue
         v = await r.scene(timeout=20)
         if rank is not None and rank <= want:
@@ -2945,10 +3015,11 @@ async def road_clear(r: Run) -> str:
             state = plans.get(stage)
             if state is not None and not state.get("failed") and "chosen" in state:
                 from gk.agent import memform
-                state["change"] = memform.next_set(state, state["chosen"]["order"], stage in MAX_SCORE_STAGES)
+                state["change"] = memform.next_set(state, state["chosen"], stage in MAX_SCORE_STAGES,
+                                                   deals.load(deals_root(r), idol, stage))
                 reform = state["change"]
                 if reform:
-                    await r.step(f"stage {stage}: two misses with set #{state['idx']}; next set (within noise)")
+                    await r.step(f"stage {stage}: next set #{state['idx'] + 1}, equivalent within the ranker's confidence (a new deal)")
             else:
                 reform = tries[stage] % 2 == 0
             if retry_dialog(v):  # 編成して (to the setup, where the memories may change) or 同じ編成で

@@ -31,8 +31,9 @@ import random
 import threading
 import time
 
-from .sim import REST, State, apply, choice_points, end_turn, legal_actions, playable
+from .sim import REST, State, apply, choice_points, end_turn, legal_actions, playable, shuffle_pile
 
+RACE_Z = 2.5   # the race drops a candidate this many standard errors below the leader (deals.equivalent too)
 W_FOCUS = 1.0
 W_GOOD = 4.0
 W_PERFECT = 3.0
@@ -342,7 +343,7 @@ def variants(s: State, a: int) -> list[tuple]:
 
 
 def _race(s: State, budget: float, rng: random.Random, max_rollouts: int | None, target: float | None,
-          eps: float = 0.15, z: float = 2.5, min_rounds: int = 2, tuned: bool = False,
+          eps: float = 0.15, z: float = RACE_Z, min_rounds: int = 2, tuned: bool = False,
           weights: str | None = None, plans: bool = False, depth: int = 1,
           zf: float = 0.0, types: bool = False, expand: bool = True, only: float | None = None,
           model: str | None = None, horizon: float = 0, elim0: float = 8,
@@ -388,7 +389,7 @@ def _race(s: State, budget: float, rng: random.Random, max_rollouts: int | None,
             plan, forced = p
             r = random.Random(seed)
             c = s.copy()
-            r.shuffle(c.deck)
+            shuffle_pile(c, r)
             if unread:
                 _sample_types(c, r, *unread)
             if len(plan) == 1:
@@ -632,7 +633,7 @@ def _gnrpa(s: State, budget: float, rng: random.Random, max_rollouts: int | None
     while worlds < 2 or (time.perf_counter() < deadline if max_rollouts is None else played < max_rollouts):
         world = s.copy()
         seed = rng.getrandbits(64)
-        random.Random(seed ^ 0x5DEECE66D).shuffle(world.deck)
+        shuffle_pile(world, random.Random(seed ^ 0x5DEECE66D))
         score, _, first = nested(world, seed, level, {})
         if first in votes:
             votes[first].append(float(score))
@@ -934,7 +935,7 @@ def evaluate_spread(s: State, budget: float = 1.0, rng: random.Random | None = N
         while len(vals) < cap and (max_rollouts or not vals or time.perf_counter() < end):
             r = random.Random(rng.getrandbits(64))
             c = s.copy()
-            r.shuffle(c.deck)
+            shuffle_pile(c, r)
             apply(c, a, r)
             tr: list[int] = []
             vals.append(playout(c, r, w, trace=tr))

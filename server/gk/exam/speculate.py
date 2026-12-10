@@ -20,7 +20,7 @@ import time
 from contextlib import contextmanager
 
 from .search import evaluate, evaluate_spread, pool
-from .sim import State, apply, end_turn, legal_actions
+from .sim import State, apply, end_turn, legal_actions, shuffle_pile
 
 _UNORDERED = frozenset(("deck", "hand", "discard", "removed", "held"))
 _SKIP = frozenset(("lib", "skipped", "forced", "chosen"))
@@ -46,10 +46,10 @@ def _canon(v):
 def decision_key(s: State) -> tuple:
     """Everything a search depends on, hashable: every State slot but `lib`, `skipped` and the choice log
     (`forced`, `chosen`), the piles as
-    sorted instance ids (the same card instances, any order). Card instances keep their ids, so a ranking
+    sorted instance ids (the same card instances, any order), plus the draw pile's known top (`known`) in order. Card instances keep their ids, so a ranking
     (actions are instance ids) cached under a key is valid for any state with that key."""
     return tuple(tuple(sorted(getattr(s, k))) if k in _UNORDERED else _canon(getattr(s, k))
-                 for k in State.__slots__ if k not in _SKIP)
+                 for k in State.__slots__ if k not in _SKIP) + ((tuple(s.deck[-s.known:]),) if s.known else ())
 
 
 def next_decision(s: State, action: int, seeds: int = SEEDS) -> State | None:
@@ -63,7 +63,7 @@ def next_decision(s: State, action: int, seeds: int = SEEDS) -> State | None:
     for i in range(seeds):
         c = s.copy()
         r = random.Random(0x5eed + 7919 * i)
-        r.shuffle(c.deck)
+        shuffle_pile(c, r)
         apply(c, action, r)
         if c.turn_over and not c.done:
             end_turn(c, r)
