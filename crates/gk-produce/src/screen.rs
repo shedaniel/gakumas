@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::guard::{
     DangerReport, SceneItem, classify_danger, compose_dakuten, compose_handakuten, fix_ocr_char,
-    halfwidth_kana_to_full, norm_guard_text,
+    halfwidth_kana_to_full, is_bare_home_scene, norm_guard_text,
 };
 use crate::master::{LEGEND_MIDTERM_WEEK, LEGEND_TOTAL_WEEKS, ProduceMaster, sequence_matcher_ratio};
 use crate::pick::DEFAULT_MAX_DRINK_SLOTS;
@@ -337,6 +337,25 @@ const POST_PRODUCE_BANNER_MARKERS: &[&str] = &[
     "プロデューサーLv",
     "ミッション達成",
     "獲得報酬",
+];
+
+const SUPPLY_GIFT_BANNER_MARKERS: &[&str] = &[
+    "Pドリンク獲得",
+    "スキルカード獲得",
+    "Pアイテム獲得",
+    "Pポイント獲得",
+    "支給品",
+    "受け取る",
+    "タップ",
+];
+
+const CONSULT_EXIT_CONFIRM_MARKERS: &[&str] = &[
+    "相談終了確認",
+    "相談を終了しますか",
+    "相談を終了してよろしいですか",
+    "特別指導終了確認",
+    "特別指導を終了しますか",
+    "特別指導を終了してよろしいですか",
 ];
 
 const MEMORY_REVEAL_ABILITY_CUES: &[&str] = &[
@@ -671,6 +690,7 @@ pub struct ScreenInfo {
     pub modal_title: Option<String>,
     pub acquired_item: Option<String>,
     pub acquired_card: Option<String>,
+    pub supply_gift_target: Option<UiTarget>,
     pub is_produce_complete: bool,
     pub is_generated_memory_detail: bool,
     pub is_memory_photo_select: bool,
@@ -1041,6 +1061,92 @@ fn find_exact_or_contains(items: &[SceneItem], words: &[&str], kinds: &[&str]) -
         }
     }
     None
+}
+
+/// Find the active consult / 特別指導 exit button, never matching dimmed `…終了確認` modal headers.
+pub fn find_consult_exit(items: &[SceneItem], words: &[&str]) -> Option<UiTarget> {
+    find_consult_exit_idx(items, words).map(|i| UiTarget::from_item(i, &items[i]))
+}
+
+fn find_consult_exit_idx(items: &[SceneItem], words: &[&str]) -> Option<usize> {
+    let targets: Vec<String> = words.iter().map(|w| clean_text(w)).collect();
+    let eligible: Vec<usize> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| {
+            BUTTON_TEXT_ICON_KINDS.contains(&e.kind.as_str())
+                && e.state != "dim"
+                && !clean_text(&e.text).contains("終了確認")
+        })
+        .map(|(i, _)| i)
+        .collect();
+    for &i in &eligible {
+        let ct = clean_text(&items[i].text);
+        if targets.iter().any(|t| t == &ct) {
+            return Some(i);
+        }
+    }
+    for &i in &eligible {
+        let ct = clean_text(&items[i].text);
+        if targets.iter().any(|t| !t.is_empty() && ct.contains(t.as_str())) {
+            return Some(i);
+        }
+    }
+    None
+}
+
+/// Return an explicit reward/gift banner element in the main body (`0.25 <= cy <= 0.80`).
+///
+/// Never matches top-left header pills (`cy < 0.15`) or negative labels like `受け取らない`.
+pub fn find_supply_gift_target(items: &[SceneItem]) -> Option<UiTarget> {
+    let candidates: Vec<(usize, &SceneItem)> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| {
+            let cy = e.centre()[1];
+            matches!(e.kind.as_str(), "button" | "text" | "icon" | "tile")
+                && e.state != "dim"
+                && (0.25..=0.80).contains(&cy)
+                && !clean_text(&e.text).contains("受け取らない")
+        })
+        .collect();
+    for &marker in SUPPLY_GIFT_BANNER_MARKERS {
+        let cm = clean_text(marker);
+        for &(i, e) in &candidates {
+            if clean_text(&e.text) == cm {
+                return Some(UiTarget::from_item(i, e));
+            }
+        }
+    }
+    for &marker in SUPPLY_GIFT_BANNER_MARKERS {
+        let cm = clean_text(marker);
+        for &(i, e) in &candidates {
+            if clean_text(&e.text).contains(&cm) {
+                return Some(UiTarget::from_item(i, e));
+            }
+        }
+    }
+    None
+}
+
+fn is_oshigoto_subscreen_view(items: &[SceneItem]) -> bool {
+    let has_oshigoto_header = items.iter().any(|e| {
+        let [cx, cy] = e.centre();
+        let b = e.box_or_default();
+        (cy < 0.10 || (b[1] as f64) < 0.10) && cx < 0.45 && clean_text(&e.text).contains("お仕事")
+    });
+    if !has_oshigoto_header {
+        return false;
+    }
+    items.iter().any(|e| {
+        let cy = e.centre()[1];
+        let b = e.box_or_default();
+        if cy < 0.85 && (b[1] as f64) < 0.85 {
+            return false;
+        }
+        let low = clean_text(&e.text).to_lowercase();
+        matches!(low.as_str(), "home" | "back" | "ホーム" | "戻る")
+    })
 }
 
 fn all_clean_texts(items: &[SceneItem]) -> Vec<String> {
@@ -2513,6 +2619,7 @@ fn make_screen_info(
         modal_title: None,
         acquired_item: None,
         acquired_card: None,
+        supply_gift_target: None,
         is_produce_complete: false,
         is_generated_memory_detail: false,
         is_memory_photo_select: false,
@@ -2544,6 +2651,13 @@ pub fn inspect_produce_screen(
             danger.screen_summary
         );
         return make_screen_info(ScreenKind::Danger, danger, opts.in_consult, cues, summary);
+    }
+
+    let is_bare_home = is_bare_home_scene(items);
+    let is_oshigoto_subscreen = is_oshigoto_subscreen_view(items);
+    if is_oshigoto_subscreen {
+        let summary = format!("non-produce お仕事 screen ({})", danger.screen_summary);
+        return make_screen_info(ScreenKind::Unknown, danger, opts.in_consult, Vec::new(), summary);
     }
 
     // 2. Setup confirmation / settings modals.
@@ -2728,10 +2842,13 @@ pub fn inspect_produce_screen(
         let has_memory_ability_cue = MEMORY_REVEAL_ABILITY_CUES
             .iter()
             .any(|&w| joined_upper_res.contains(&clean_text(w).to_uppercase()));
-        let is_non_result_context = items.iter().any(|e| {
-            e.kind == "button"
-                && matches!(clean_text(&e.text).as_str(), "プロデュース" | "プロデュース中")
-        }) || joined.contains("行動を選択")
+        let is_non_result_context = is_bare_home
+            || is_oshigoto_subscreen
+            || items.iter().any(|e| {
+                e.kind == "button"
+                    && matches!(clean_text(&e.text).as_str(), "プロデュース" | "プロデュース中")
+            })
+            || joined.contains("行動を選択")
             || joined.contains("定期公演")
             || items.iter().any(|e| clean_text(&e.text).contains("早送り"));
         if !is_non_result_context {
@@ -2889,6 +3006,8 @@ pub fn inspect_produce_screen(
         && !has_fast_forward
         && !is_picker_modal_chrome(items, &joined)
         && !has_home_produce_btn
+        && !is_bare_home
+        && !is_oshigoto_subscreen
         && !joined.contains("定期公演")
         && !joined.contains("相談")
         && !["シナリオ選択", "難易度選択"]
@@ -3104,6 +3223,7 @@ pub fn inspect_produce_screen(
     }
     if !popup_hits.is_empty() && !has_schedule_prompt {
         let first = popup_hits[0].clone();
+        let is_supply_gift = matches!(first.as_str(), "活動支給" | "差し入れ");
         let summary = format!("reward popup ({first})");
         let mut info = make_screen_info(
             ScreenKind::PopupReward,
@@ -3114,6 +3234,10 @@ pub fn inspect_produce_screen(
         );
         info.acquired_item = extracted_pitem;
         info.acquired_card = extracted_card;
+        if is_supply_gift {
+            info.supply_gift_target =
+                find_supply_gift_target(items).filter(|t| t.point[1] >= 0.15);
+        }
         return info;
     }
 
@@ -3141,14 +3265,9 @@ pub fn inspect_produce_screen(
             }));
 
     // 8. Consult hub vs upgrade_pick / delete_pick / change_pick sub-screens & confirm modals.
-    let is_consult_exit_confirm = [
-        "相談終了確認",
-        "相談を終了しますか",
-        "特別指導終了確認",
-        "特別指導を終了しますか",
-    ]
-    .iter()
-    .any(|&w| joined.contains(w));
+    let is_consult_exit_confirm = CONSULT_EXIT_CONFIRM_MARKERS
+        .iter()
+        .any(|&w| joined.contains(w));
     let is_consult_exchange_confirm = joined.contains("交換確認") && joined.contains("Pポイント");
     let is_delete_confirm_modal = joined.contains("スキルカードを削除しますか");
     let is_upgrade_confirm_modal = joined.contains("スキルカードを強化しますか");
@@ -3242,12 +3361,17 @@ pub fn inspect_produce_screen(
     }
 
     if is_consult_exit_confirm {
+        let cue = if joined.contains("特別指導終了確認") || joined.contains("特別指導を終了") {
+            "特別指導終了確認"
+        } else {
+            "相談終了確認"
+        };
         return make_screen_info(
             ScreenKind::Consult,
             danger,
             opts.in_consult,
-            vec!["相談終了確認".to_string()],
-            "in-produce 相談 exit confirmation".to_string(),
+            vec![cue.to_string()],
+            format!("in-produce {cue}"),
         );
     }
 
@@ -3675,19 +3799,21 @@ pub fn inspect_produce_screen(
     }
 
     // 13. Home / produce lobby.
-    if is_home_view(items)
-        || (joined.contains("プロデュース")
-            && [
-                "ホーム",
-                "アイドル",
-                "コンテスト",
-                "ミッション",
-                "プレゼント",
-                "活動費",
-                "お仕事",
-            ]
-            .iter()
-            .any(|&w| joined.contains(w)))
+    if !is_oshigoto_subscreen
+        && (is_home_view(items)
+            || is_bare_home
+            || (joined.contains("プロデュース")
+                && [
+                    "ホーム",
+                    "アイドル",
+                    "コンテスト",
+                    "ミッション",
+                    "プレゼント",
+                    "活動費",
+                    "お仕事",
+                ]
+                .iter()
+                .any(|&w| joined.contains(w))))
     {
         return make_screen_info(
             ScreenKind::Lobby,
@@ -5235,18 +5361,34 @@ pub fn parse_consult_shop(
 ) -> ConsultShop {
     let joined = all_clean_texts(items).join(" ");
     let p_points = parse_ppoints_from_elements(items);
-    let is_exit_confirm = joined.contains("相談終了確認") || joined.contains("相談を終了しますか");
+    let is_exit_confirm = CONSULT_EXIT_CONFIRM_MARKERS
+        .iter()
+        .any(|&w| joined.contains(w));
     let is_exchange_confirm = joined.contains("交換確認") && joined.contains("Pポイント");
 
     if is_exit_confirm {
-        let bottom: Vec<usize> = items
+        let mut bottom: Vec<usize> = items
             .iter()
             .enumerate()
-            .filter(|(_, e)| e.kind == "button" && e.centre()[1] >= 0.78 && e.state != "dim")
+            .filter(|(_, e)| {
+                let ct = clean_text(&e.text);
+                e.kind == "button"
+                    && e.centre()[1] >= 0.82
+                    && e.centre()[0] >= 0.45
+                    && e.state != "dim"
+                    && !ct.contains("終了確認")
+                    && !ct.contains("キャンセル")
+                    && !ct.contains("いいえ")
+            })
             .map(|(i, _)| i)
             .collect();
+        bottom.sort_by(|&a, &b| {
+            (items[a].state != "primary")
+                .cmp(&(items[b].state != "primary"))
+                .then_with(|| items[b].centre()[0].total_cmp(&items[a].centre()[0]))
+        });
         let mut confirm_idx: Option<usize> = None;
-        'exit_loop: for &w in &["決定", "決定する", "はい", "終了"] {
+        'exit_loop: for &w in &["終了する", "決定", "決定する", "はい", "終了"] {
             let cw = clean_text(w);
             for &bi in &bottom {
                 if clean_text(&items[bi].text) == cw {
@@ -5256,8 +5398,10 @@ pub fn parse_consult_shop(
             }
         }
         if confirm_idx.is_none() {
-            confirm_idx =
-                find_exact_or_contains(items, &["決定", "決定する", "はい"], BUTTON_ONLY_KINDS);
+            confirm_idx = bottom
+                .iter()
+                .copied()
+                .find(|&bi| items[bi].state == "primary");
         }
         let confirm_el = confirm_idx.map(|i| UiTarget::from_item(i, &items[i]));
         let has_confirm = confirm_el.is_some();
@@ -5277,8 +5421,7 @@ pub fn parse_consult_shop(
             && joined.contains("カスタマイズ")
             && joined.contains("終了"))
     {
-        let exit_el = find_exact_or_contains(items, &["終了", "戻る"], BUTTON_TEXT_ICON_KINDS)
-            .map(|i| UiTarget::from_item(i, &items[i]));
+        let exit_el = find_consult_exit(items, &["終了", "戻る"]);
         let can_exit = exit_el.is_some();
         return ConsultShop {
             p_points,
@@ -5368,11 +5511,7 @@ pub fn parse_consult_shop(
         &["スキルカード交換", "スキルカードチェンジ"],
         BUTTON_TEXT_KINDS,
     );
-    let exit_idx = find_exact_or_contains(
-        items,
-        &["相談を終了", "相談終了", "終了", "戻る"],
-        BUTTON_TEXT_ICON_KINDS,
-    );
+    let exit_idx = find_consult_exit_idx(items, &["相談を終了", "相談終了", "終了", "戻る"]);
     let confirm_idx = find_exact_or_contains(
         items,
         &["交換する", "購入する", "購入", "決定する", "決定", "はい"],

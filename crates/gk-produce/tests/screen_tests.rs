@@ -1,9 +1,9 @@
 use gk_produce::{
     InspectOptions, SCREEN_TYPES, SceneItem, ScreenCatalog, ScreenKind, base_card_name,
-    classify_produce_screen, extract_bottom_bar_drinks, inspect_produce_screen, is_trouble_card,
-    name_key, parse_battle_hud, parse_card_offers, parse_consult_shop, parse_deck_picker,
-    parse_drink_offers, parse_event_choices, parse_result_screen, parse_week_status,
-    score_overflow_row_text,
+    classify_produce_screen, extract_bottom_bar_drinks, find_consult_exit, find_supply_gift_target,
+    inspect_produce_screen, is_trouble_card, name_key, parse_battle_hud, parse_card_offers,
+    parse_consult_shop, parse_deck_picker, parse_drink_offers, parse_event_choices,
+    parse_result_screen, parse_week_status, score_overflow_row_text,
 };
 
 fn el(kind: &str, text: &str, x: f32, y: f32, w: f32, h: f32) -> SceneItem {
@@ -666,4 +666,150 @@ fn test_result_screens_and_bottom_bar_drinks() {
         extract_bottom_bar_drinks(&bar, &cat),
         vec!["初星水".to_string(), "ブーストエキス".to_string()]
     );
+}
+
+#[test]
+fn test_tokubetsu_shido_exit_confirm_modal_and_find_consult_exit() {
+    let cat = sample_catalog();
+    let opts = InspectOptions::default();
+
+    // Live `特別指導終了確認` modal with dimmed `button` header and bottom-right `終了する`.
+    let live_btn_header = vec![
+        el_state("button", "特別指導終了確認", 0.037, 0.708, 0.767, 0.049, "dim"),
+        el_state("button", "メキャンセル", 0.128, 0.876, 0.354, 0.062, "secondary"),
+        el_state("button", "終了する", 0.520, 0.878, 0.354, 0.058, "primary"),
+        el("text", "670", 0.518, 0.086, 0.080, 0.022),
+        el("text", "まだカスタマイズ可能なスキルカードがあります", 0.083, 0.784, 0.737, 0.024),
+        el("text", "特別指導を終了してよろしいですか？", 0.080, 0.812, 0.569, 0.024),
+    ];
+    let info = inspect_produce_screen(&live_btn_header, &cat, opts);
+    assert_eq!(info.kind, ScreenKind::Consult);
+    assert!(!info.dangerous);
+    assert_eq!(info.cues, vec!["特別指導終了確認".to_string()]);
+
+    let cs = parse_consult_shop(&live_btn_header, &cat, None, 0, 0);
+    assert!(cs.is_exit_confirm);
+    let conf = cs.confirm_el.expect("expected bottom-right 終了する confirm_el");
+    assert_eq!(conf.text, "終了する");
+    assert!((conf.point[0] - 0.697).abs() < 1e-3);
+    assert!((conf.point[1] - 0.907).abs() < 1e-3);
+
+    // Dialog-kind header variant also classifies as Consult and targets bottom-right `終了する`.
+    let dialog_header = vec![
+        el("dialog", "特別指導終了確認", 0.037, 0.708, 0.767, 0.049),
+        el_state("button", "キャンセル", 0.128, 0.876, 0.354, 0.062, "secondary"),
+        el_state("button", "終了する", 0.520, 0.878, 0.354, 0.058, "primary"),
+        el("text", "特別指導を終了してよろしいですか？", 0.080, 0.812, 0.569, 0.024),
+    ];
+    let info_dlg = inspect_produce_screen(&dialog_header, &cat, opts);
+    assert_eq!(info_dlg.kind, ScreenKind::Consult);
+    assert_eq!(info_dlg.cues, vec!["特別指導終了確認".to_string()]);
+    let cs_dlg = parse_consult_shop(&dialog_header, &cat, None, 0, 0);
+    assert!(cs_dlg.is_exit_confirm);
+    assert_eq!(cs_dlg.confirm_el.as_ref().map(|c| c.text.as_str()), Some("終了する"));
+
+    // Dimmed `…終了確認` modal headers must never match as consult exit buttons.
+    let headers_only = vec![
+        el_state("button", "特別指導終了確認", 0.037, 0.708, 0.767, 0.049, "dim"),
+        el_state("button", "相談終了確認", 0.037, 0.588, 0.767, 0.049, "dim"),
+    ];
+    assert!(find_consult_exit(&headers_only, &["相談を終了", "相談終了", "終了", "戻る"]).is_none());
+}
+
+#[test]
+fn test_katsudo_shikyu_center_gift_banner_never_targets_top_header() {
+    let cat = sample_catalog();
+    let opts = InspectOptions::default();
+
+    let live_supply = vec![
+        el_state("button", "300 審查基準", 0.735, 0.019, 0.224, 0.108, "secondary"),
+        el("text", "活動支給", 0.094, 0.028, 0.120, 0.021),
+        el("text", "35/36", 0.452, 0.040, 0.161, 0.031),
+        el("text", "590", 0.509, 0.071, 0.102, 0.034),
+        el("text", "Pドリンク獲得", 0.306, 0.553, 0.382, 0.042),
+        el("tile", "ミックススムージー", 0.181, 0.929, 0.067, 0.044),
+    ];
+    let info = inspect_produce_screen(&live_supply, &cat, opts);
+    assert_eq!(info.kind, ScreenKind::PopupReward);
+    assert_eq!(info.cues, vec!["活動支給".to_string()]);
+    let target = info
+        .supply_gift_target
+        .expect("expected center Pドリンク獲得 banner target");
+    assert_eq!(target.text, "Pドリンク獲得");
+    assert!(target.point[1] >= 0.15);
+    assert!((target.point[0] - 0.497).abs() < 1e-3);
+    assert!((target.point[1] - 0.574).abs() < 1e-3);
+
+    // Without a center banner, supply_gift_target must be None (never the top-left cy < 0.15 header).
+    let no_banner = vec![
+        el_state("button", "300 審查基準", 0.735, 0.019, 0.224, 0.108, "secondary"),
+        el("text", "活動支給", 0.094, 0.028, 0.120, 0.021),
+        el("text", "35/36", 0.452, 0.040, 0.161, 0.031),
+        el("text", "590", 0.509, 0.071, 0.102, 0.034),
+    ];
+    let info_nb = inspect_produce_screen(&no_banner, &cat, opts);
+    assert_eq!(info_nb.kind, ScreenKind::PopupReward);
+    assert!(info_nb.supply_gift_target.is_none());
+
+    // Header-band banner text (`cy < 0.15`) and `受け取らない` must also be excluded.
+    let top_header_only = vec![
+        el("text", "Pドリンク獲得", 0.08, 0.03, 0.30, 0.04),
+        el("text", "受け取らない", 0.35, 0.60, 0.30, 0.04),
+    ];
+    assert!(find_supply_gift_target(&top_header_only).is_none());
+}
+
+#[test]
+fn test_bare_home_missing_produce_btn_and_oshigoto_subscreen_never_popup_reward() {
+    let cat = sample_catalog();
+
+    // Live regression: bare Home where `プロデュース中` was missed by OCR on one frame, while
+    // `親愛度`, `プレゼント`, `ミッション`, `活動費`, `お仕事`, `完了`, `アイドル`, `コンテスト`
+    // are visible. Must classify as `lobby`, NEVER `popup_reward` (`親愛度`)!
+    let bare_home_no_produce = vec![
+        el("button", "B 100/100", 0.415, 0.023, 0.269, 0.029),
+        el("icon", "親爱度", 0.048, 0.327, 0.096, 0.075),
+        el("icon", "プレゼント", 0.832, 0.327, 0.143, 0.075),
+        el("icon", "ミッション", 0.837, 0.418, 0.133, 0.076),
+        el("button", "完了", 0.048, 0.542, 0.098, 0.019),
+        el("text", "活動費", 0.044, 0.469, 0.098, 0.025),
+        el("text", "お仕事", 0.046, 0.560, 0.104, 0.025),
+        el("text", "アイドル", 0.248, 0.900, 0.124, 0.040),
+        el("text", "コンテスト", 0.615, 0.898, 0.150, 0.043),
+    ];
+    let info_home = inspect_produce_screen(&bare_home_no_produce, &cat, InspectOptions::default());
+    assert_eq!(info_home.kind, ScreenKind::Lobby);
+    assert!(!info_home.dangerous);
+
+    let info_home_post = inspect_produce_screen(
+        &bare_home_no_produce,
+        &cat,
+        InspectOptions {
+            post_produce: true,
+            in_consult: false,
+        },
+    );
+    assert_eq!(info_home_post.kind, ScreenKind::Lobby);
+
+    // `お仕事` sub-screen (top-left `お仕事` header y < 0.10 + `home`/`back` bottom nav)
+    // must classify as `unknown` (NEVER `popup_reward` even if `親愛度`/`完了` appear).
+    let oshigoto_subscreen = vec![
+        el("text", "お仕事", 0.050, 0.025, 0.180, 0.035),
+        el("text", "親愛度", 0.120, 0.380, 0.160, 0.030),
+        el("button", "完了", 0.650, 0.520, 0.220, 0.050),
+        el("icon", "home", 0.082, 0.925, 0.078, 0.046),
+        el("icon", "back", 0.374, 0.925, 0.082, 0.046),
+    ];
+    let info_work = inspect_produce_screen(&oshigoto_subscreen, &cat, InspectOptions::default());
+    assert_eq!(info_work.kind, ScreenKind::Unknown);
+    assert!(!info_work.dangerous);
+
+    // Genuine post-produce `親愛度` banner (no Home widgets/nav, no `お仕事` header) still -> PopupReward.
+    let real_affection_banner = vec![
+        el("text", "親愛度 Lv.8 → Lv.9", 0.20, 0.42, 0.60, 0.05),
+        el("button", "次へ", 0.35, 0.86, 0.30, 0.06),
+    ];
+    let info_aff = inspect_produce_screen(&real_affection_banner, &cat, InspectOptions::default());
+    assert_eq!(info_aff.kind, ScreenKind::PopupReward);
+    assert!(info_aff.cues.contains(&"親愛度".to_string()));
 }

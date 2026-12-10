@@ -38,6 +38,8 @@
                                                      │ • gk-rules (AST)   │
                                                      │ • gk-exam (sim,    │
                                                      │   race, beam, MLP) │
+                                                     │ • gk-produce (pick,│
+                                                     │   guard, screen)   │
                                                      │ • gk-py (bindings) │
                                                      └────────────────────┘
 ```

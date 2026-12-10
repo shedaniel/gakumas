@@ -26,13 +26,13 @@ use smallvec::SmallVec;
 mod produce;
 
 use produce::{
-    PyProduceGuard, PyProduceMaster, extract_bottom_bar_drinks, guard_check_tap,
-    guard_classify_danger, inspect_produce_screen, parse_battle_hud, parse_card_offers,
-    parse_consult_shop, parse_deck_picker, parse_drink_offers, parse_event_choices,
-    parse_result_screen, parse_week_status, produce_add_card_to_deck, produce_default_turns,
-    produce_eval_deck, produce_fallback_stat_mults, produce_rank_cards, produce_rank_deletes,
-    produce_rank_drinks, produce_rank_event_choices, produce_rank_upgrades,
-    produce_recommend_week, produce_score_event_choice,
+    PyProduceGuard, PyProduceMaster, extract_bottom_bar_drinks, find_consult_exit,
+    find_supply_gift_target, guard_check_tap, guard_classify_danger, inspect_produce_screen,
+    parse_battle_hud, parse_card_offers, parse_consult_shop, parse_deck_picker, parse_drink_offers,
+    parse_event_choices, parse_result_screen, parse_week_status, produce_add_card_to_deck,
+    produce_default_turns, produce_eval_deck, produce_fallback_stat_mults, produce_rank_cards,
+    produce_rank_deletes, produce_rank_drinks, produce_rank_event_choices, produce_rank_upgrades,
+    produce_recommend_week, produce_score_event_choice, score_overflow_row_text,
 };
 
 // ───────────────────────────── helpers ─────────────────────────────
@@ -3071,6 +3071,9 @@ fn gk_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(parse_result_screen, m)?)?;
     m.add_function(wrap_pyfunction!(extract_bottom_bar_drinks, m)?)?;
     m.add_function(wrap_pyfunction!(parse_battle_hud, m)?)?;
+    m.add_function(wrap_pyfunction!(find_consult_exit, m)?)?;
+    m.add_function(wrap_pyfunction!(find_supply_gift_target, m)?)?;
+    m.add_function(wrap_pyfunction!(score_overflow_row_text, m)?)?;
     m.add_class::<PyLibrary>()?;
     m.add_class::<PyDistillModel>()?;
     m.add_class::<PyExam>()?;

@@ -1551,6 +1551,13 @@ fn classify_prepared(
     (report, is_home, memory_photo_save)
 }
 
+/// Return true when `items` represents the bare Home screen (using the same
+/// Home-widget + bottom-nav detection as [`classify_danger`]).
+pub(crate) fn is_bare_home_scene(items: &[SceneItem]) -> bool {
+    let (norm_items, dialog_indices) = prepare_items(items);
+    detect_home_screen(&norm_items, &dialog_indices)
+}
+
 /// Classify irreversible-spend or destructive danger on `items`.
 ///
 /// Never mutates state or panics. Returns a [`DangerReport`] with every matched rule,

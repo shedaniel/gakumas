@@ -10,13 +10,16 @@ use gk_produce::{
     ScreenCatalog, StatMap, WeekHeuristicParams, WeekOptionInput, WeekStatus, add_card_to_deck,
     check_tap, classify_danger, default_turns, eval_deck,
     extract_bottom_bar_drinks as rs_extract_bottom_bar_drinks, fallback_stat_mults,
-    idol_stat_weights, inspect_produce_screen as rs_inspect_produce_screen, interp_curve,
+    find_consult_exit as rs_find_consult_exit,
+    find_supply_gift_target as rs_find_supply_gift_target, idol_stat_weights,
+    inspect_produce_screen as rs_inspect_produce_screen, interp_curve,
     parse_battle_hud as rs_parse_battle_hud, parse_card_offers as rs_parse_card_offers,
     parse_consult_shop as rs_parse_consult_shop, parse_deck_picker as rs_parse_deck_picker,
     parse_drink_offers as rs_parse_drink_offers, parse_event_choices as rs_parse_event_choices,
     parse_result_screen as rs_parse_result_screen, parse_week_status as rs_parse_week_status,
     rank_cards, rank_deletes, rank_drinks, rank_event_choices, rank_upgrades,
     recommend_week_action, score_event_choice,
+    score_overflow_row_text as rs_score_overflow_row_text,
 };
 use gk_rules::{Card, CardRule, Effect, TurnType};
 use pyo3::exceptions::PyValueError;
@@ -1518,4 +1521,37 @@ pub fn parse_battle_hud<'py>(
     let scene = py_any_to_scene(items)?;
     let res = rs_parse_battle_hud(&scene);
     to_py_json(py, &res)
+}
+
+#[pyfunction]
+#[pyo3(signature = (items, words=None))]
+pub fn find_consult_exit<'py>(
+    py: Python<'py>,
+    items: &Bound<'py, PyAny>,
+    words: Option<Vec<String>>,
+) -> PyResult<Py<PyAny>> {
+    let scene = py_any_to_scene(items)?;
+    let target = match words {
+        Some(ws) => {
+            let refs: Vec<&str> = ws.iter().map(String::as_str).collect();
+            rs_find_consult_exit(&scene, &refs)
+        }
+        None => rs_find_consult_exit(&scene, &["相談を終了", "相談終了", "終了", "戻る"]),
+    };
+    to_py_json(py, &target)
+}
+
+#[pyfunction]
+pub fn find_supply_gift_target<'py>(
+    py: Python<'py>,
+    items: &Bound<'py, PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let scene = py_any_to_scene(items)?;
+    let target = rs_find_supply_gift_target(&scene);
+    to_py_json(py, &target)
+}
+
+#[pyfunction]
+pub fn score_overflow_row_text(text: &str) -> f64 {
+    rs_score_overflow_row_text(text)
 }

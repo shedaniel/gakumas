@@ -537,6 +537,45 @@ CLASSIFICATION_PARITY_CASES: list[tuple[str, View, bool, str]] = [
         False,
         "danger",
     ),
+    (
+        "bare_home_missing_produce_not_popup_reward",
+        _view(
+            _el("button", "B 100/100", 0.415, 0.023, 0.269, 0.029),
+            _el("icon", "親爱度", 0.048, 0.327, 0.096, 0.075),
+            _el("icon", "プレゼント", 0.832, 0.327, 0.143, 0.075),
+            _el("icon", "ミッション", 0.837, 0.418, 0.133, 0.076),
+            _el("button", "完了", 0.048, 0.542, 0.098, 0.019),
+            _el("text", "活動費", 0.044, 0.469, 0.098, 0.025),
+            _el("text", "お仕事", 0.046, 0.560, 0.104, 0.025),
+            _el("text", "アイドル", 0.248, 0.900, 0.124, 0.040),
+            _el("text", "コンテスト", 0.615, 0.898, 0.150, 0.043),
+        ),
+        False,
+        "lobby",
+    ),
+    (
+        "oshigoto_subscreen_not_popup_reward",
+        _view(
+            _el("text", "お仕事", 0.050, 0.025, 0.180, 0.035),
+            _el("text", "親愛度", 0.120, 0.380, 0.160, 0.030),
+            _el("button", "完了", 0.650, 0.520, 0.220, 0.050),
+            _el("icon", "home", 0.082, 0.925, 0.078, 0.046),
+            _el("icon", "back", 0.374, 0.925, 0.082, 0.046),
+        ),
+        False,
+        "unknown",
+    ),
+    (
+        "tokubetsu_shido_exit_confirm",
+        _view(
+            _el("button", "特別指導終了確認", 0.037, 0.708, 0.767, 0.049, state="dim"),
+            _el("button", "キャンセル", 0.128, 0.876, 0.354, 0.062, state="secondary"),
+            _el("button", "終了する", 0.520, 0.878, 0.354, 0.058, state="primary"),
+            _el("text", "特別指導を終了してよろしいですか？", 0.080, 0.812, 0.569, 0.024),
+        ),
+        False,
+        "consult",
+    ),
 ]
 
 
