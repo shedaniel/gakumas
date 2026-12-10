@@ -541,6 +541,7 @@ _SETUP_MODAL_TITLES: tuple[str, ...] = (
     "プロデュース再開",
     "報酬スキップ",
     "報酬スキップ確認",
+    "再挑戦確認",
     "ターン終了",
     "夕ーン終了",
 )
@@ -550,6 +551,7 @@ _TURN_END_CONFIRM_PHRASES: tuple[str, ...] = (
     "本当にターン終了しますか",
     "まだスキルカードを使用",
 )
+_RETRY_CONFIRM_MODAL_TITLE = "再挑戦確認"
 _TOP_HUD_LESSON_TARGET_RE = re.compile(
     r"(?:CLEAR|PERFECT)\s*.{0,2}で",
     re.IGNORECASE,
@@ -735,6 +737,12 @@ def inspect_produce_screen(scene: Any, *, guard: ProduceGuard | None = None) -> 
             modal_hits.append(w)
     if not modal_hits and any(p in joined for p in _TURN_END_CONFIRM_PHRASES):
         modal_hits.append("ターン終了")
+    if (
+        not modal_hits
+        and "再挑戦が可能ですが本当に終了しますか" in joined
+        and "プロデュース終了" in joined
+    ):
+        modal_hits.append(_RETRY_CONFIRM_MODAL_TITLE)
     if modal_hits:
         return ScreenInfo("setup_modal", danger, tuple(modal_hits), f"setup modal ({modal_hits[0]})")
 
@@ -3841,8 +3849,11 @@ def scout_scene(
         modal_title = info.cues[0] if info.cues else ""
         is_detail_modal = modal_title in ("スキルカード詳細", "Pドリンク詳細", "Pアイテム詳細")
         is_turn_end_modal = modal_title in _TURN_END_MODAL_TITLES
+        is_retry_confirm_modal = modal_title == _RETRY_CONFIRM_MODAL_TITLE
         modal_words = (
-            ("閉じる", "OK", "次へ", "決定", "決定する")
+            ("プロデュース終了", "プロデュース 終了")
+            if is_retry_confirm_modal
+            else ("閉じる", "OK", "次へ", "決定", "決定する")
             if is_detail_modal
             else ("はい", "OK", "決定", "決定する")
             if is_turn_end_modal
@@ -3873,11 +3884,17 @@ def scout_scene(
         # Prefer active (`state != "dim"`) modal buttons in the lower half (`y >= 0.45`), prioritizing
         # modal footer buttons (`y >= 0.75`) and `primary` buttons so background buttons peeking out
         # above the modal are never tapped.
-        min_btn_y = 0.75 if is_turn_end_modal else 0.45
+        min_btn_y = 0.75 if (is_turn_end_modal or is_retry_confirm_modal) else 0.45
         active_bottom_btns = sorted(
             (
                 e for e in v.elements
-                if e.kind == "button" and e.state != "dim" and e.centre[1] >= min_btn_y
+                if e.kind == "button"
+                and e.state != "dim"
+                and e.centre[1] >= min_btn_y
+                and (
+                    not is_retry_confirm_modal
+                    or ("再挑戦" not in _clean(e.text) and "無料" not in _clean(e.text))
+                )
             ),
             key=lambda e: (e.centre[1] < 0.75, e.state != "primary"),
         )
@@ -3886,14 +3903,23 @@ def scout_scene(
             None,
         )
         if confirm_btn is None:
-            confirm_btn = _find_any(v, modal_words, ("button",))
+            if is_retry_confirm_modal:
+                confirm_btn = _find_exact_or_contains(v, ("プロデュース終了",), ("button",))
+                if confirm_btn is not None and (
+                    "再挑戦" in _clean(confirm_btn.text) or "無料" in _clean(confirm_btn.text)
+                ):
+                    confirm_btn = None
+            else:
+                confirm_btn = _find_any(v, modal_words, ("button",))
         if confirm_btn is not None:
             result["recommendation"] = {"action": "dismiss_setup_modal", "modal": modal_title}
             result["planned_tap"] = {
                 "label": confirm_btn.text,
                 "point": list(confirm_btn.centre),
                 "reason": (
-                    f"close detail modal ({modal_title})"
+                    "end failed produce run without retry (再挑戦確認 -> プロデュース終了)"
+                    if is_retry_confirm_modal
+                    else f"close detail modal ({modal_title})"
                     if is_detail_modal
                     else f"confirm setup modal ({modal_title or 'modal'})"
                 ),

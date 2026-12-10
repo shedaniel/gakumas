@@ -2999,6 +2999,86 @@ def test_bottom_bar_tile_pdrink_sync_populates_state_and_passes_to_battle(monkey
     assert st_resume.drinks == ["ブーストエキス", "アイスコーヒー"]
 
 
+def test_retry_confirm_modal_over_failed_exam_ranking_taps_end_produce_never_retry():
+    """Live `再挑戦確認` modal over blurred `不合格` Final Exam ranking must classify as
+    `setup_modal` before `exam_ranking`, tap `プロデュース 終了` (NEVER `再挑戦` or
+    `本日あと1回無料`), and pass `ProduceGuard.check_tap`.
+    """
+    live_scene = {
+        "ts": 700.0,
+        "elements": [
+            {"kind": "text", "box": [0.20, 0.12, 0.30, 0.05], "text": "不合格"},
+            {"kind": "text", "box": [0.08, 0.24, 0.12, 0.04], "text": "1st"},
+            {"kind": "text", "box": [0.55, 0.24, 0.24, 0.04], "text": "56.626Pt"},
+            {"kind": "text", "box": [0.08, 0.36, 0.12, 0.04], "text": "3rd"},
+            {"kind": "text", "box": [0.08, 0.42, 0.12, 0.04], "text": "4th"},
+            {
+                "kind": "button",
+                "state": "dim",
+                "box": [0.037, 0.651, 0.7667, 0.049],
+                "text": "再挑戦確認",
+            },
+            {
+                "kind": "text",
+                "box": [0.08, 0.72, 0.84, 0.04],
+                "text": "再挑戦が可能ですが本当に終了しますか?",
+            },
+            {
+                "kind": "text",
+                "box": [0.08, 0.76, 0.84, 0.04],
+                "text": "プロデュース終了を選択した場合は失敗となります",
+            },
+            {"kind": "text", "box": [0.62, 0.80, 0.18, 0.03], "text": "あと3回"},
+            {
+                "kind": "button",
+                "state": "primary",
+                "box": [0.563, 0.8313, 0.2833, 0.0458],
+                "text": "本日あと1回無料",
+            },
+            {
+                "kind": "button",
+                "state": "secondary",
+                "box": [0.1278, 0.876, 0.3537, 0.0625],
+                "text": "プロデュース 終了",
+            },
+            {
+                "kind": "button",
+                "state": "secondary",
+                "box": [0.5204, 0.876, 0.3537, 0.0625],
+                "text": "再挑戦",
+            },
+        ],
+    }
+
+    guard = ProduceGuard()
+    rep = produce.scout_scene(live_scene, guard=guard)
+    assert rep["screen"] == "setup_modal"
+    assert rep["recommendation"]["action"] == "dismiss_setup_modal"
+    assert rep["recommendation"]["modal"] == "再挑戦確認"
+    tap = rep["planned_tap"]
+    assert tap is not None
+    assert tap["label"] == "プロデュース 終了"
+    assert "再挑戦" not in tap["label"]
+    assert "無料" not in tap["label"]
+    assert abs(tap["point"][0] - 0.305) < 0.002
+    assert abs(tap["point"][1] - 0.907) < 0.002
+
+    audit = guard.check_tap(live_scene, tap["label"], tap["reason"])
+    assert audit["decision"] == "allow"
+
+    # Fallback when OCR drops the dimmed `再挑戦確認` title: body copy + `プロデュース 終了` still classifies cleanly.
+    no_title_scene = {
+        "ts": 701.0,
+        "elements": [e for e in live_scene["elements"] if e["text"] != "再挑戦確認"],
+    }
+    rep_no_title = produce.scout_scene(no_title_scene, guard=guard)
+    assert rep_no_title["screen"] == "setup_modal"
+    assert rep_no_title["planned_tap"]["label"] == "プロデュース 終了"
+    assert abs(rep_no_title["planned_tap"]["point"][0] - 0.305) < 0.002
+    assert abs(rep_no_title["planned_tap"]["point"][1] - 0.907) < 0.002
+
+
+
 
 
 
