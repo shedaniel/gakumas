@@ -1,6 +1,42 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use gk_rules::{Card, CardType, Effect, Resource};
+use gk_rules::{Card, CardType, Effect, Resource, ValueSource};
+
+/// Precomputed per-card summary used by the search heuristic (`search::value_timed`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CardEvalInfo {
+    pub once: bool,
+    pub is_trouble: bool,
+    pub genki_pct: f64,
+    pub mot_pct: f64,
+    pub imp_pct: f64,
+}
+
+fn compute_eval_info(card: &Card) -> CardEvalInfo {
+    let mut info = CardEvalInfo {
+        once: card.once,
+        is_trouble: card.card_type == CardType::Trouble,
+        genki_pct: 0.0,
+        mot_pct: 0.0,
+        imp_pct: 0.0,
+    };
+    fn walk(effs: &[Effect], info: &mut CardEvalInfo) {
+        for e in effs {
+            match e {
+                Effect::ScorePct { res, pct } => match res {
+                    ValueSource::Genki => info.genki_pct += pct / 100.0,
+                    ValueSource::Motivation => info.mot_pct += pct / 100.0,
+                    ValueSource::Impression => info.imp_pct += pct / 100.0,
+                    _ => {}
+                },
+                Effect::If { then, .. } => walk(then, info),
+                _ => {}
+            }
+        }
+    }
+    walk(&card.effects, &mut info);
+    info
+}
 
 /// Compact index into a `CardPool`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -34,6 +70,7 @@ pub fn sleepy_card() -> Card {
 pub struct CardPool {
     cards: Vec<Card>,
     first_genki_idx: Vec<Option<usize>>,
+    eval_info: Vec<CardEvalInfo>,
     by_name: HashMap<String, CardId>,
     upgrade_of: Vec<Option<CardId>>,
     sleepy_id: CardId,
@@ -84,6 +121,8 @@ impl CardPool {
             })
             .collect();
 
+        let eval_info: Vec<CardEvalInfo> = cards.iter().map(compute_eval_info).collect();
+
         // Precompute upgrade targets (including the katakana 一 -> ー fallback from sim.py:391)
         let upgrade_of: Vec<Option<CardId>> = cards
             .iter()
@@ -116,6 +155,7 @@ impl CardPool {
         let pool = Self {
             cards,
             first_genki_idx,
+            eval_info,
             by_name,
             upgrade_of,
             sleepy_id,
@@ -132,6 +172,11 @@ impl CardPool {
     #[inline]
     pub fn first_genki_idx(&self, id: CardId) -> Option<usize> {
         self.first_genki_idx[id.0 as usize]
+    }
+
+    #[inline]
+    pub fn eval_info(&self, id: CardId) -> CardEvalInfo {
+        self.eval_info[id.0 as usize]
     }
 
     #[inline]

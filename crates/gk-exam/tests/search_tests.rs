@@ -2,13 +2,16 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use gk_exam::{
-    Action, DistillModel, DistillScratch, DistillWeightsJson, N_DENSE, Objective, OptionKey,
-    PctKind, PlanWeights, Rng, RolloutPolicy, SearchConfig, StageSetup, calibrated, choose_action,
-    encode_dense, evaluate, evaluate_choices, evaluate_spread, legal_actions, new_state, plan_of,
-    playout, playout_with_policy, projection, rollout_decks, value, value_timed, variants,
-    weights_for,
+    Action, DelayedEntry, DistillModel, DistillScratch, DistillWeightsJson, N_DENSE, Objective,
+    OptionKey, PctKind, PlanWeights, Rng, RolloutPolicy, SearchConfig, StageSetup, TurnBuff,
+    apply, calibrated, choose_action, encode_dense, evaluate, evaluate_choices, evaluate_spread,
+    legal_actions, new_state, plan_of, playout, playout_with_policy, projection, rollout_decks,
+    value, value_timed, variants, weights_for,
 };
-use gk_rules::{Card, CardRule, CardType, Cost, Effect, Resource, load_cards};
+use gk_rules::{
+    Card, CardFlag, CardRule, CardType, CmpOp, Cond, Cost, Effect, Resource, ValueSource,
+    load_cards,
+};
 
 fn mk_card(name: &str, plan: &str, cost: i32, effects: Vec<Effect>) -> Card {
     CardRule {
@@ -87,22 +90,28 @@ fn plan_weights_and_value_match_python_formulas() {
     s.fullpower = 3;
     s.add_pct(PctKind::ScoreBoost, 50.0, Some(2));
 
-    // Manual calculation matching server/gk/exam/search.py:value
+    // Manual calculation matching server/gk/exam/search.py:value for non-timed default_plan()
     // left = 5 - 2 + 1 = 4; mults = [2, 3, 4, 5], m = 3.5
     // k = min(4, 4) = 4 => imp_term = 1.0 * (4*4 - 4*3/2) = 10.0
-    // focus: 8.1874 * 5 * min(4, 17) = 163.748
-    // good: 63.4036 * min(3, 4) = 190.2108
-    // perfect: 15.3434 * min(1, 4) = 15.3434
+    // focus: 1.0 * 5 * min(4, 6) = 20.0
+    // good: 4.0 * min(3, 4) = 12.0; perfect: 3.0 * min(1, 4) = 3.0
     // mot: 0.6 * 2 * min(4, 6) = 4.8
-    // genki/stam/fp: 0.2187 * 6 + 0.15 * 20 + 1.0 * 3 = 1.3122 + 3.0 + 3.0 = 7.3122
-    // good_focus: 0.42 * 3 * 5 = 6.3
-    // boost: 0.5 * (50 * min(2, 4)) / 100 * (10 + 5) = 0.5 * 1.0 * 15 = 7.5
-    let expected_v = 10.0 + 163.748 + 190.2108 + 15.3434 + 4.8 + 7.3122 + 6.3 + 7.5;
+    // genki/stam/fp: 0.35 * 6 + 0.15 * 20 + 1.0 * 3 = 2.1 + 3.0 + 3.0 = 8.1
+    let wd = PlanWeights::default_plan();
+    let expected_v = 10.0 + 20.0 + 12.0 + 3.0 + 4.8 + 8.1;
     let expected = 100.0 + 3.5 * expected_v;
-    let got = value(&s, &w);
-    assert!((got - expected).abs() < 1e-6, "got={got} expected={expected}");
+    let got_default = value(&s, &wd);
+    assert!(
+        (got_default - expected).abs() < 1e-6,
+        "got={got_default} expected={expected}"
+    );
 
-    // Timed value should be finite and strictly larger than current score
+    // Sense & sense_timed dispatch to value_timed and return finite values strictly above score
+    assert!(w.timed);
+    let got_sense = value(&s, &w);
+    assert!((got_sense - value_timed(&s, &w)).abs() < 1e-9);
+    assert!(got_sense > 100.0);
+
     let wt = PlanWeights::sense_timed();
     let got_timed = value(&s, &wt);
     let got_timed_direct = value_timed(&s, &wt);
@@ -111,8 +120,130 @@ fn plan_weights_and_value_match_python_formulas() {
 
     // Done state returns exact score
     s.done = true;
+    assert_eq!(value(&s, &wd), 100.0);
     assert_eq!(value(&s, &w), 100.0);
     assert_eq!(value_timed(&s, &wt), 100.0);
+}
+
+#[test]
+fn logic_value_holds_once_finisher_and_tracks_stage_events() {
+    let mk_once = |name: &str, effects: Vec<Effect>| -> Card {
+        CardRule {
+            plan: "ロジック".to_string(),
+            card_type: CardType::Active,
+            rarity: "SSR".to_string(),
+            upgraded: true,
+            cost: Cost {
+                stamina: 1,
+                direct: false,
+                resources: BTreeMap::new(),
+            },
+            flags: vec![CardFlag::Once],
+            use_if: Vec::new(),
+            rules: effects,
+            ..Default::default()
+        }
+        .to_card(name)
+    };
+    let finisher = mk_once(
+        "finisher+",
+        vec![
+            Effect::ScorePct {
+                res: ValueSource::Genki,
+                pct: 400.0,
+            },
+            Effect::SetRes {
+                res: Resource::Genki,
+                value: 0,
+                half: false,
+            },
+        ],
+    );
+    let builder = mk_card(
+        "mot_up+",
+        "ロジック",
+        1,
+        vec![gain_eff(Resource::Motivation, 5.0), gain_eff(Resource::Genki, 5.0)],
+    );
+    let mut deck = vec![finisher];
+    for _ in 0..7 {
+        deck.push(builder.clone());
+    }
+    let mults = vec![20.0; 12];
+    let mut rng = Rng::seed_from_u64(1);
+    let mut s = new_state(&deck, &mults, 40, &mut rng, None, None, true);
+    assert_eq!(plan_of(&s), "ロジック");
+    let w = weights_for(&s);
+    assert_eq!(w, PlanWeights::logic());
+
+    // Put finisher (inst 0) and one builder (inst 1) in hand early (turn 2, low genki, high mot)
+    s.turn = 2;
+    s.turn_over = false;
+    s.plays_left = 1;
+    s.genki = 12;
+    s.motivation = 30;
+    s.hand.clear();
+    s.deck.clear();
+    s.discard.clear();
+    s.hand.push(0);
+    s.hand.push(1);
+    for i in 2..deck.len() {
+        s.deck.push(i);
+    }
+
+    let mut c_fin = s.clone();
+    apply(&mut c_fin, Action::Play(0), &mut rng);
+    let mut c_bld = s.clone();
+    apply(&mut c_bld, Action::Play(1), &mut rng);
+    assert!(
+        value(&c_bld, &w) > value(&c_fin, &w),
+        "early turn should hold once genki finisher instead of burning it at low genki"
+    );
+
+    // On the final turn with large genki, firing the finisher strictly dominates
+    s.turn = s.max_turns;
+    s.genki = 800;
+    let mut c_fin_end = s.clone();
+    apply(&mut c_fin_end, Action::Play(0), &mut rng);
+    let mut c_bld_end = s.clone();
+    apply(&mut c_bld_end, Action::Play(1), &mut rng);
+    assert!(
+        value(&c_fin_end, &w) > value(&c_bld_end, &w),
+        "final turn should fire once genki finisher"
+    );
+
+    // Conditional stage event (HP >= 70% -> +200% score_boost) rewards staying above 70% HP
+    let mut ev_hi = s.clone();
+    ev_hi.turn = 10;
+    ev_hi.turn_over = false;
+    ev_hi.stamina = 32; // 80% of 40
+    ev_hi.delayed.push(DelayedEntry {
+        at_turn: 11,
+        at_end: false,
+        effects: std::sync::Arc::from(vec![Effect::If {
+            cond: Cond::StaminaPct {
+                op: CmpOp::Ge,
+                value: 70.0,
+            },
+            then: vec![Effect::Buff {
+                kind: "score_boost".to_string(),
+                value: 200.0,
+                turns: Some(4),
+                per: String::new(),
+            }],
+        }]),
+    });
+    let mut ev_lo = ev_hi.clone();
+    ev_lo.stamina = 22; // 55% of 40
+    assert!(value(&ev_hi, &w) > value(&ev_lo, &w) + 5000.0);
+
+    // no_genki penalizes and debuff_immune rewards Logic state value
+    let mut ng = ev_hi.clone();
+    ng.set_tbuff(TurnBuff::NoGenki, 2);
+    assert!(value(&ng, &w) < value(&ev_hi, &w));
+    let mut imm = ev_hi.clone();
+    imm.debuff_immune = 2;
+    assert!(value(&imm, &w) > value(&ev_hi, &w));
 }
 
 #[test]

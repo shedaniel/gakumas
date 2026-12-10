@@ -33,6 +33,7 @@ import threading
 import time
 
 from . import _rust
+from . import effects as _ef
 from .sim import REST, State, apply, choice_points, end_turn, legal_actions, playable, shuffle_pile
 
 log = logging.getLogger("gk.exam.search")
@@ -100,11 +101,17 @@ def rollout(s: State, rng: random.Random, eps: float = 0.15) -> int:
 WEIGHTS = {
     "": {"imp": 1.0, "focus": 1.0, "focus_h": 6, "good": 4.0, "perfect": 3.0, "motivation": 0.6, "mot_h": 6,
          "genki": 0.35, "stamina": 0.15, "fullpower": 1.0},
-    "センス": {"imp": 1.0, "focus": 8.1874, "focus_h": 17, "good": 63.4036, "perfect": 15.3434, "motivation": 0.6,
-              "mot_h": 6, "genki": 0.2187, "stamina": 0.15, "fullpower": 1.0, "good_focus": 0.42, "boost": 0.5},
+    "センス": {"imp": 1.0, "focus": 10.6436, "focus_h": 18, "good": 80.0, "perfect": 19.2308, "motivation": 0.6,
+              "mot_h": 6, "genki": 0.35, "stamina": 2.5, "fullpower": 1.0, "good_focus": 0.88, "boost": 0.5,
+              "low": -12.48, "perfect_good": 1.5, "timed": 1, "good_excess": 25.0, "play": 1.2, "turn_val": 40.0,
+              "buff": 0.625, "debuff": 12.0, "trig": 1.664, "delayed": 0.5312, "trouble": 12.8},
     "センス-timed": {"imp": 1.0, "focus": 8.1874, "focus_h": 18, "good": 118.8818, "perfect": 20.4579,
                     "motivation": 0.6, "mot_h": 6, "genki": 0.3281, "stamina": 0.15, "fullpower": 1.0,
                     "good_focus": 0.6694, "boost": 0.5, "timed": 1},
+    "ロジック": {"imp": 1.3, "focus": 1.0, "focus_h": 6, "good": 4.0, "perfect": 3.0, "motivation": 10.0,
+                "mot_h": 18, "genki": 1.0, "stamina": 1.5, "fullpower": 1.0, "timed": 1,
+                "finisher": 0.95, "imp_finisher": 0.25, "mot_genki": 1.0, "play": 1.0, "turn_val": 40.0,
+                "buff": 1.0, "debuff": 20.0, "trig": 0.8, "delayed": 0.8, "trouble": 14.0, "no_genki": 1.0},
 }
 
 
@@ -144,40 +151,447 @@ def value(s: State, w: dict) -> float:
     return s.score + m * v
 
 
+_CARD_EVAL_CACHE: dict[int, tuple[bool, bool, float, float, float]] = {}
+
+
+def _card_eval_info(card) -> tuple[bool, bool, float, float, float]:
+    """Cached `(once, is_trouble, genki_pct, mot_pct, imp_pct)` matching Rust `CardPool::eval_info`."""
+    cid = id(card)
+    info = _CARD_EVAL_CACHE.get(cid)
+    if info is not None:
+        return info
+    gpct = mpct = ipct = 0.0
+
+    def walk(effs) -> None:
+        nonlocal gpct, mpct, ipct
+        for e in effs:
+            if isinstance(e, _ef.ScorePct):
+                if e.res == "genki":
+                    gpct += e.pct / 100.0
+                elif e.res == "motivation":
+                    mpct += e.pct / 100.0
+                elif e.res == "impression":
+                    ipct += e.pct / 100.0
+            elif isinstance(e, _ef.If):
+                walk(e.then)
+
+    walk(card.effects)
+    info = (bool(card.once), card.card_type == "trouble", gpct, mpct, ipct)
+    if len(_CARD_EVAL_CACHE) > 4096:
+        _CARD_EVAL_CACHE.clear()
+    _CARD_EVAL_CACHE[cid] = info
+    return info
+
+
+def _eval_triggers_val(s: State, n: int, avg_m: float, eff_avg_m: float, w_foc: float, w_mot_scale: float) -> float:
+    val = 0.0
+    cur_t = s.turn if s.turn_over else max(0, s.turn - 1)
+    good_m = (1.5 + (0.1 * s.good if s.perfect > 0 else 0.0)) if s.good > 0 else 1.0
+    for trig, left, expiry, _count, _owner in s.triggers:
+        rem_t = n if expiry is None else min(max(0, expiry - cur_t), n)
+        if rem_t == 0:
+            continue
+        rem_f = float(rem_t)
+        ev = trig.event
+        if ev in ("turn_start", "turn_end", "turn_drawn"):
+            fires = rem_f
+        elif ev == "use":
+            fires = 0.75 * rem_f if trig.filter in ("active", "mental") else 1.3 * rem_f
+        elif ev == "every_use":
+            fires = 1.3 * rem_f / max(1, trig.n)
+        elif ev == "every_turns":
+            fires = rem_f / max(1, trig.n)
+        else:
+            fires = 0.5 * rem_f
+        if left is not None:
+            fires = min(fires, float(max(0, left)))
+        if fires <= 0.0:
+            continue
+        if trig.cond is not None:
+            fires *= 0.7
+        for e in trig.then:
+            if isinstance(e, _ef.Gain):
+                if e.res == "motivation":
+                    val += fires * e.amount * (rem_f * 0.5) * w_mot_scale * avg_m
+                elif e.res == "focus":
+                    val += fires * e.amount * (rem_f * 0.5) * w_foc * avg_m
+                elif e.res == "impression":
+                    val += fires * e.amount * (rem_f * 0.5) * avg_m
+                elif e.res == "good":
+                    val += fires * e.amount * 30.0 * avg_m
+                elif e.res == "genki":
+                    g = e.amount + (0.0 if e.fixed else s.motivation * e.mot_mult)
+                    val += fires * g * 1.5 * avg_m
+            elif isinstance(e, _ef.Score):
+                hit = (e.value + s.focus * e.focus_mult + s.enthusiasm * e.enth_mult) * e.times * good_m
+                val += fires * hit * eff_avg_m
+            elif isinstance(e, _ef.ScorePct):
+                if e.res == "genki":
+                    val += fires * (e.pct / 100.0) * (s.genki + s.motivation * rem_f * 0.4) * eff_avg_m
+                elif e.res == "impression":
+                    val += fires * (e.pct / 100.0) * s.impression * eff_avg_m
+                elif e.res == "motivation":
+                    val += fires * (e.pct / 100.0) * s.motivation * eff_avg_m
+                elif e.res == "consumed_stamina":
+                    val += fires * (e.pct / 100.0) * s.consumed_stamina * eff_avg_m
+                elif e.res == "consumed_genki":
+                    val += fires * (e.pct / 100.0) * s.consumed_genki * eff_avg_m
+                elif e.res == "consumed_impression":
+                    val += fires * (e.pct / 100.0) * s.consumed_impression * eff_avg_m
+                elif e.res == "fullpower_total":
+                    val += fires * (e.pct / 100.0) * s.fullpower_total * eff_avg_m
+            elif isinstance(e, _ef.Buff):
+                if e.kind == "score_boost":
+                    val += fires * (e.value / 100.0) * 15.0 * avg_m
+    return val
+
+
+def _state_res_num(s: State, res: str) -> float:
+    return float(getattr(s, res, 0))
+
+
+def _eval_if_then_reward(s: State, then, dist: int, rem_after: int, tm_raw: float, tm_eff: float, max_m: float) -> float:
+    rew = 0.0
+    rem_f = float(rem_after)
+    dist_f = float(dist)
+    for te in then:
+        if isinstance(te, _ef.Buff):
+            kind = te.kind
+            if kind == "score_boost":
+                bt = float(min(max(0, te.turns), rem_after) if te.turns is not None else rem_after)
+                scale = max(60.0, s.genki * 0.5 + s.motivation * 4.0 + s.impression * 3.0 + s.focus * 8.0 + s.good * 4.0)
+                rew += (te.value / 100.0) * scale * bt * tm_raw * 0.35
+            elif kind in ("gain_focus", "gain_motivation", "gain_impression", "gain_genki"):
+                rew += (te.value / 100.0) * 18.0 * min(rem_after, 6) * tm_raw
+            elif kind == "debuff_immune":
+                rew += min(te.value, 5.0) * 20.0 * tm_raw
+            elif kind == "debuff_cure":
+                rew += te.value * 30.0 * min(len(s.debuff_order), 6) * tm_raw
+            elif kind in ("cost_add", "whim", "no_active", "no_mental", "no_card", "slump",
+                          "double_cost", "bad", "anxiety", "no_genki"):
+                dt = float(max(1, min(max(0, te.turns), rem_after) if te.turns is not None else rem_after))
+                rew -= 35.0 * dt * tm_raw
+        elif isinstance(te, _ef.ScorePct):
+            if te.res == "genki":
+                rew += (te.pct / 100.0) * (s.genki + s.motivation * dist_f * 0.5) * tm_eff * 0.7
+            elif te.res == "motivation":
+                rew += (te.pct / 100.0) * s.motivation * tm_eff * 0.7
+            elif te.res == "impression":
+                rew += (te.pct / 100.0) * s.impression * tm_eff * 0.7
+            elif te.res == "consumed_stamina":
+                rew += (te.pct / 100.0) * s.consumed_stamina * tm_eff * 0.7
+        elif isinstance(te, _ef.MulRes) and te.factor > 1.0:
+            if te.res == "genki":
+                rew += (te.factor - 1.0) * (s.genki + s.motivation * dist_f * 0.5) * max_m * 1.5
+            elif te.res == "impression":
+                rew += (te.factor - 1.0) * s.impression * rem_f * tm_raw
+        elif isinstance(te, _ef.Gain):
+            if te.res == "motivation":
+                rew += te.amount * min(rem_after, 12) * 8.0 * tm_raw
+            elif te.res == "focus":
+                rew += te.amount * min(rem_after, 12) * 10.0 * tm_raw
+            elif te.res == "good":
+                rew += te.amount * 40.0 * tm_raw
+            elif te.res == "perfect":
+                rew += te.amount * 35.0 * tm_raw
+            elif te.res == "impression":
+                rew += te.amount * min(rem_after, 12) * 1.5 * tm_raw
+            elif te.res == "genki":
+                g = te.amount + (0.0 if te.fixed else s.motivation * te.mot_mult)
+                rew += g * 1.5 * tm_raw
+        elif isinstance(te, (_ef.ExtraPlay, _ef.ExtraTurn)):
+            rew += te.n * 80.0 * max_m
+        elif isinstance(te, _ef.Zone):
+            if te.op == "unremove":
+                rew += 120.0 * min(len(s.removed), 6) * max_m
+        elif isinstance(te, _ef.Trigger):
+            for sub in te.then:
+                if isinstance(sub, _ef.ScorePct) and sub.res == "genki":
+                    rew += rem_f * (sub.pct / 100.0) * (s.genki + s.motivation * dist_f * 0.4) * tm_raw * 0.5
+                elif isinstance(sub, _ef.Gain) and sub.res in ("motivation", "focus", "good", "genki"):
+                    rew += rem_f * sub.amount * 15.0 * tm_raw
+                elif isinstance(sub, _ef.ExtraTurn):
+                    rew += min(rem_after, 2) * sub.n * 100.0 * max_m
+    return rew
+
+
+def _eval_delayed_val(s: State, start: int, eff_fut: list[float], avg_m: float, eff_avg_m: float, max_m: float) -> float:
+    val = 0.0
+    good_m = (1.5 + (0.1 * s.good if s.perfect > 0 else 0.0)) if s.good > 0 else 1.0
+    for at_turn, at_end, effs in s.delayed:
+        if at_turn > s.max_turns:
+            continue
+        idx = max(0, at_turn - 1)
+        tm_raw = s.mults[idx] if (at_turn > 0 and idx < len(s.mults)) else avg_m
+        tm_eff = eff_fut[idx - start] if (at_turn > 0 and idx >= start and idx - start < len(eff_fut)) else eff_avg_m
+        is_future = at_turn > s.turn or (at_turn == s.turn and at_end)
+        for e in effs:
+            if isinstance(e, _ef.Score):
+                gm = (good_m ** e.good_mult) if s.good > 0 else 1.0
+                hit = (e.value + s.focus * e.focus_mult) * e.times * gm
+                val += hit * tm_eff * 0.85
+            elif isinstance(e, _ef.ScorePct):
+                if e.res == "genki":
+                    src = float(s.genki)
+                elif e.res == "impression":
+                    src = float(s.impression)
+                elif e.res == "motivation":
+                    src = float(s.motivation)
+                elif e.res == "consumed_stamina":
+                    src = float(s.consumed_stamina)
+                elif e.res == "consumed_genki":
+                    src = float(s.consumed_genki)
+                elif e.res == "consumed_impression":
+                    src = float(s.consumed_impression)
+                elif e.res == "fullpower_total":
+                    src = float(s.fullpower_total)
+                else:
+                    src = 0.0
+                if src != 0.0:
+                    val += (e.pct / 100.0) * src * tm_eff * 0.85
+            elif isinstance(e, _ef.Draw):
+                val += e.n * 12.0 * tm_raw
+            elif isinstance(e, _ef.If) and is_future:
+                dist = max(0, at_turn - s.turn)
+                rem_after = max(0, s.max_turns - at_turn) + 1
+                rew = _eval_if_then_reward(s, e.then, dist, rem_after, tm_raw, tm_eff, max_m)
+                if rew == 0.0:
+                    continue
+                dist_f = float(dist)
+                c = e.cond
+                if c.kind == "stamina_pct" and c.op == ">=":
+                    pct = 100.0 * s.stamina / max(1, s.max_stamina)
+                    sat = 1.0 if pct >= c.value else max(0.0, 1.0 - (c.value - pct) / 30.0)
+                    val += sat * rew / (1.0 + 0.15 * dist_f)
+                elif c.kind == "res" and c.op == ">=" and c.value > 0.0:
+                    have = _state_res_num(s, c.res)
+                    sat = 1.0 if have >= c.value else min(1.0, max(0.0, have / c.value)) * 0.85
+                    val += sat * rew / (1.0 + 0.10 * dist_f)
+                elif c.kind == "res" and c.op == "<=":
+                    have = _state_res_num(s, c.res)
+                    if have <= c.value:
+                        val += rew / (1.0 + 0.15 * dist_f)
+                elif c.kind == "active":
+                    if _state_res_num(s, c.res) > 0.0:
+                        val += rew / (1.0 + 0.15 * dist_f)
+                elif c.kind == "last_type" and ((at_turn == s.turn + 1 and not at_end) or (at_turn == s.turn and at_end)):
+                    ok = (s.last_type == c.name) ^ bool(c.negate)
+                    if ok:
+                        val += rew
+    return val
+
+
 def value_timed(s: State, w: dict) -> float:
     """`value` that knows the schedule: a resource is worth the multipliers of the turns that will pay it
     out (集中 the next `focus_h` turns, 好調 its remaining turns, 好印象 each turn end while it lasts), not
-    the average, so building on a weak turn type and cashing out on a strong one can show."""
-    start = s.turn - (0 if s.turn_over else 1)   # index of the first turn still to play or end
-    fut = s.mults[start:s.max_turns]
-    n = len(fut)
-    if n <= 0 or s.done:
+    the average, so building on a weak turn type and cashing out on a strong one can show. Mirrors Rust
+    `gk_exam::search::value_timed`."""
+    start = s.turn if s.turn_over else max(0, s.turn - 1)   # index of the first turn still to play or end
+    end = min(s.max_turns, len(s.mults))
+    if start >= end or s.done:
         return float(s.score)
+    fut = s.mults[start:end]
+    n = len(fut)
+    n_f = float(n)
     pre = [0.0]
+    max_m = 0.0
     for x in fut:
         pre.append(pre[-1] + x)
+        if x > max_m:
+            max_m = x
 
     def S(k) -> float:
         return pre[max(0, min(n, int(k)))]
 
+    avg_m = pre[n] / n_f
+    cur_m = fut[0]
+
+    # Exact per-turn effective multipliers (`fut[i] * score_boost * score_down`), accounting for
+    # finite buff expiry at the end of the current turn when `s.turn_over` is true.
+    sb_per = [0.0] * n
+    sd_per = [0.0] * n
+    imp_extra_sum = 0.0
+    imp_boost_sum = 0.0
+    bsum = 0.0
+    gain_buff_v = 0.0
+    w_buff = w.get("buff", 0.0)
+    tick_off = 1 if s.turn_over else 0
+    for x, turns in s.pct.get("score_boost", ()):
+        t_raw = turns if (turns is not None and turns > 0) else n
+        bsum += x * S(t_raw)
+        rem = n if turns is None else min(max(0, turns - tick_off), n)
+        add = x / 100.0
+        for i in range(rem):
+            sb_per[i] += add
+    for x, turns in s.pct.get("score_down", ()):
+        rem = n if turns is None else min(max(0, turns - tick_off), n)
+        add = x / 100.0
+        for i in range(rem):
+            sd_per[i] += add
+    for x, _ in s.pct.get("impression_extra", ()):
+        imp_extra_sum += x
+    for x, _ in s.pct.get("boost_impression", ()):
+        imp_boost_sum += x
+    if w_buff:
+        for kind, kw in (("gain_motivation", 20.0), ("gain_impression", 12.0),
+                         ("gain_genki", 18.0), ("gain_focus", 25.0)):
+            for x, turns in s.pct.get(kind, ()):
+                rem = min(turns, n) if (turns is not None and turns > 0) else n
+                gain_buff_v += kw * (x / 100.0) * rem * avg_m
+    eff_fut = []
+    eff_sum = 0.0
+    max_eff_m = 0.0
+    for i in range(n):
+        f = max(0.25, (1.0 + sb_per[i]) * max(0.25, 1.0 - sd_per[i]))
+        em = fut[i] * f
+        eff_fut.append(em)
+        eff_sum += em
+        if em > max_eff_m:
+            max_eff_m = em
+    eff_avg_m = eff_sum / n_f
+
+    future_turns = n if s.turn_over else max(0, n - 1)
+
     imp = s.impression
     v = 0.0
     if imp > 0:   # 好印象 scores at each turn end, one less each turn; the current turn's end comes first
-        end_fut = s.mults[s.turn - 1:s.max_turns] if not s.turn_over else fut
-        v += w["imp"] * sum((imp - i) * end_fut[i] for i in range(min(imp, len(end_fut))))
+        end_start = max(0, s.turn - 1) if not s.turn_over else start
+        end_fut = s.mults[end_start:end] if end_start < end else ()
+        imp_v = sum((imp - i) * end_fut[i] for i in range(min(imp, len(end_fut))))
+        imp_hits = float(max(0, 1 + int(imp_extra_sum)))
+        imp_boost = 1.0 + imp_boost_sum / 100.0
+        v += w["imp"] * imp_v * imp_hits * imp_boost
     g = S(s.good)
     v += w["focus"] * s.focus * S(w["focus_h"])
     v += w["good"] * g + w["perfect"] * S(s.perfect)
     v += w["motivation"] * s.motivation * S(w["mot_h"])
-    v += (w["genki"] * s.genki + w["stamina"] * s.stamina + w["fullpower"] * s.fullpower) * pre[n] / n
+    v += (w["genki"] * s.genki + w["stamina"] * s.stamina + w["fullpower"] * s.fullpower) * avg_m
     if w.get("good_focus"):
         v += w["good_focus"] * g * s.focus
-    if w.get("boost") and (b := s.pct.get("score_boost")):
-        v += w["boost"] * sum(x * S(t or n) for x, t in b) / 100 * (10 + s.focus)
+    if w.get("boost") and bsum != 0.0:
+        v += w["boost"] * bsum / 100.0 * (10.0 + s.focus)
     if w.get("low"):
-        v += w["low"] * max(0, 8 - s.stamina - s.genki) * S(4)
+        whim_on = s.tbuff.get("whim", 0) > 0
+        thresh = 14 if whim_on else 8
+        deficit = max(0, thresh - s.stamina - s.genki)
+        if deficit > 0:
+            scale = 1.0 + 0.04 * (s.focus + s.good) + (1.5 if whim_on else 0.0)
+            v += w["low"] * deficit * scale * S(4)
     if w.get("perfect_good"):
-        v += w["perfect_good"] * S(min(s.perfect, s.good)) * min(s.good, n)
+        v += w["perfect_good"] * S(min(s.perfect, s.good)) * s.good
+    if w.get("good_excess") and s.good > n:
+        v += w["good_excess"] * (s.good - n) * avg_m
+
+    # Reachable deck finishers (やる気 / 好印象) & trouble count
+    w_fin = w.get("finisher", 0.0)
+    w_ifin = w.get("imp_finisher", 0.0)
+    w_trb = w.get("trouble", 0.0)
+    if w_fin or w_ifin or w_trb:
+        draws_per_turn = max(1, 3 + s.extra_draw)
+        future_draws = future_turns * draws_per_turn
+        deck_len = len(s.deck)
+        hand_len = len(s.hand)
+        cycle = max(1, deck_len + len(s.discard) + (hand_len if s.turn_over else 0))
+        rem_after_deck = max(0, future_draws - deck_len)
+        r_deck = min(1.0, future_draws / max(1, deck_len)) if future_draws > 0 else 0.0
+        r_disc = min(1.0, rem_after_deck / cycle) if rem_after_deck > 0 else 0.0
+        r_hand = r_disc if s.turn_over else 1.0
+
+        once_gpct = rep_gpct = once_mpct = once_ipct = rep_ipct = 0.0
+        troubles = 0
+        for pile, reach, count_troubles in (
+            (s.deck, r_deck, True),
+            (s.hand, r_hand, True),
+            (s.discard, r_disc, True),
+            (s.held, 1.0, False),
+        ):
+            for inst in pile:
+                once, is_trouble, gpct, mpct, ipct = _card_eval_info(s.cards[inst])
+                if count_troubles and is_trouble:
+                    troubles += 1
+                if reach > 0.0:
+                    if gpct > 0.0:
+                        if once:
+                            once_gpct += gpct * reach
+                        else:
+                            rep_gpct += gpct
+                    if mpct > 0.0 and once:
+                        once_mpct += mpct * reach
+                    if ipct > 0.0:
+                        if once:
+                            once_ipct += ipct * reach
+                        else:
+                            rep_ipct += ipct
+
+        build_t = float(min(future_turns, int(w["mot_h"])))
+        k_mot = w.get("mot_genki", 0.0)
+        proj_genki = s.genki + k_mot * s.motivation * build_t
+        if w_fin:
+            if once_gpct > 0.0:
+                v += w_fin * once_gpct * proj_genki * max_eff_m
+            if once_mpct > 0.0:
+                v += w_fin * 0.85 * once_mpct * s.motivation * max_eff_m
+            if rep_gpct > 0.0:
+                mid_genki = s.genki + 0.5 * k_mot * s.motivation * build_t
+                v += w_fin * 0.65 * rep_gpct * mid_genki * (n_f / 4.0) * eff_avg_m
+        if w_ifin:
+            if once_ipct > 0.0:
+                v += w_ifin * once_ipct * (s.impression + 0.5 * future_turns) * max_eff_m
+            if rep_ipct > 0.0:
+                v += w_ifin * 0.5 * rep_ipct * s.impression * (n_f / 4.0) * eff_avg_m
+        if w_trb and troubles > 0:
+            v -= w_trb * troubles * min(n, 8) * avg_m
+
+    # Extra plays remaining this turn
+    w_play = w.get("play", 0.0)
+    if w_play and not s.turn_over and s.plays_left > 0 and s.hand:
+        non_trouble = sum(1 for inst in s.hand if not _card_eval_info(s.cards[inst])[1])
+        usable = min(s.plays_left, non_trouble)
+        if usable > 0:
+            scale = max(18.0, 0.35 * (s.motivation + s.impression + s.focus * 2.0 + s.good * 2.0 + 0.1 * s.genki))
+            v += w_play * usable * scale * cur_m
+
+    # Baseline extra-turn value (rewards 私がスター+ etc.)
+    if w.get("turn_val"):
+        v += w["turn_val"] * n_f * max_m
+
+    # Active buffs: gain_*, cost_cut, half_cost, repeat, debuff_immune
+    if w_buff:
+        v += w_buff * gain_buff_v
+        v += w_buff * 8.0 * s.cost_cut * min(n, 10) * avg_m
+        hc = s.tbuff.get("half_cost", 0)
+        if hc > 0:
+            v += w_buff * 12.0 * min(hc, n) * avg_m
+        if s.repeat:
+            rep_scale = max(25.0, s.genki * 0.4 + s.motivation * 2.0 + s.impression * 2.0 + s.focus * 4.0 + s.good * 3.0)
+            v += w_buff * len(s.repeat) * rep_scale * max_m
+        if s.debuff_immune > 0:
+            v += w_buff * min(s.debuff_immune, 6) * 25.0 * avg_m
+
+    # Debuffs, turn-lockout debuffs, & no_genki penalty
+    if w.get("debuff"):
+        if s.debuff_order:
+            v -= w["debuff"] * len(s.debuff_order) * min(n, 12) * avg_m
+        lockout = (
+            min(s.tbuff.get("no_mental", 0), n)
+            + min(s.tbuff.get("no_active", 0), n)
+            + min(s.tbuff.get("no_card", 0), n)
+            + min(s.tbuff.get("slump", 0), n)
+        )
+        if lockout > 0:
+            lscale = 2.5 + 0.05 * (s.motivation + s.focus + s.impression)
+            v -= w["debuff"] * lockout * lscale * avg_m
+    if w.get("no_genki"):
+        ng = s.tbuff.get("no_genki", 0)
+        if ng > 0:
+            v -= w["no_genki"] * min(ng, n) * (15.0 + s.motivation * 1.5) * max_m
+
+    # Installed triggers & pending delayed effects
+    if w.get("trig"):
+        v += w["trig"] * _eval_triggers_val(s, n, avg_m, eff_avg_m, w["focus"] * 0.5, w.get("mot_genki", 0.0) * 2.0)
+    if w.get("delayed"):
+        v += w["delayed"] * _eval_delayed_val(s, start, eff_fut, avg_m, eff_avg_m, max_m)
+
     return s.score + v
 
 
