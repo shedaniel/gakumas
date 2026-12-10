@@ -128,15 +128,15 @@ Five large milestones replace the earlier fine-grained M0–M9 list. Earlier ite
 
 ## Architecture & language convergence
 
-To avoid maintaining parallel desktop and mobile codebases as the project grows, runtime logic converges into one shared Rust workspace (`crates/`), with thin platform shells and Python reserved for training and transitional glue:
+To avoid maintaining parallel desktop and mobile codebases as the project grows, all portable domain logic converges into one shared Rust workspace (`crates/`), with Python reserved for thin desktop glue, offline training, and quick prototyping:
 
 | Layer | Language | Owns |
 |---|---|---|
-| Shared core (`crates/`) | **Rust** | Master rules, battle engine, search, distilled policy, produce advisor, and (as it matures) HUD/icon/digit perception + ONNX inference (`ort`). Exposed via PyO3 to desktop Python and UniFFI to Android/Swift. |
+| Shared core (`crates/`) | **Rust** | `gk-rules` (master rules), `gk-exam` (battle simulation, search, `distill.rs` distilled ML policy inference), planned `gk-produce` (masterdata loading, produce decision/scoring, safety guardrails, and pure OCR-box → structured-screen parsing/classification), and (as it matures) HUD/icon/digit perception + ONNX inference (`ort`). Exposed via `gk-py` (PyO3) to desktop Python and JNI/UniFFI to Android/Swift. |
 | Web console (`web/`) | **TypeScript** | Browser UI only. |
 | Offline ML & scripts (`tools/`) | **Python** | Model training (YOLO, distilled policy), benchmarks and one-off diagnostics. |
-| Desktop automation (`server/gk/`) | **Python → Rust incrementally** | ADB/scrcpy host, gateway, procedures and guardrails (keep `exam/` and future `produce/` 100% pure with zero imports from `agent/`, `gamehost/` or `gateway/`; split `agent/` into perception, driver and tasks). |
-| Mobile assistant (`android/`, optional) | **Kotlin** | Thin read-only overlay shell (`MediaProjection` + `SYSTEM_ALERT_WINDOW`, no `AccessibilityService` to avoid CrackProof risk). Calls the exact same Rust core with a lighter budget knob (e.g. `budget_ms=150` vs `1500` on desktop) and loads the same versioned data pack (compiled rules, icon descriptors, distilled weights). |
+| Desktop automation (`server/gk/`) | **Python (glue & prototypes)** | Thin host/gateway/action glue (`gk-gamehost`, `gk-gateway`, `gk-actions`, X11/ADB transport, live tap loops) and **quick prototyping** against live screens. Once a prototype stabilizes, port its pure domain, decision, and parsing logic into `crates/` and retire the duplicate Python implementation (just as `sim.py` and `search.py` were retired into `gk-exam`). |
+| Mobile assistant (`android/`, optional) | **Kotlin** | Thin read-only overlay shell (`MediaProjection` + `SYSTEM_ALERT_WINDOW`, no `AccessibilityService` to avoid CrackProof risk). Calls the exact same Rust core via JNI/UniFFI with a lighter budget knob (e.g. `budget_ms=150` vs `1500` on desktop) and loads the same versioned data pack (compiled rules, icon descriptors, distilled weights). |
 
 Automated runs remain on Linux/macOS; the mobile app is strictly an untethered suggestion overlay with no duplicated rules, engine or HUD-reading logic.
 

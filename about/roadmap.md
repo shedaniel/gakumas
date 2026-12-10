@@ -23,8 +23,8 @@ The long-term goal is an unattended agent that plays complete **プロデュー�
 
 ## One shared Rust core — desktop automation & mobile companion
 
-To avoid maintaining two separate codebases as the project grows, runtime logic is converging into `crates/`:
+To avoid maintaining two separate codebases as the project grows, all portable domain logic converges into `crates/`:
 
-- **Shared core (`crates/`, Rust):** Master rules, battle simulator, search, distilled policy, Produce advisor, and eventually ONNX-based HUD/icon perception (`ort`). Exposed via **PyO3** to desktop Python and **UniFFI** to mobile.
-- **Desktop automation (`server/gk/` + `web/`):** Runs unattended schedules, ADB/X11 host control, guardrails, and the full web console on Linux or macOS.
-- **Optional mobile "lite" companion (`android/`, Kotlin):** A thin, **read-only** suggestion overlay (`MediaProjection` + `SYSTEM_ALERT_WINDOW`, deliberately avoiding `AccessibilityService` to stay clear of anti-tamper risk). "Lite" mode is simply a tighter runtime budget knob (e.g., `150 ms` vs `1500 ms` on desktop) calling the exact same Rust engine and versioned data pack—no duplicated rules or perception code.
+- **Shared core (`crates/`, Rust):** Split across `gk-rules` (master rules), `gk-exam` (battle simulator, search, and `distill.rs` distilled ML policy inference), planned `gk-produce` (masterdata loading, produce decision/scoring, safety guardrails, and pure OCR-box → structured-screen parsing/classification), and eventually ONNX-based HUD/icon perception (`ort`). Exposed via **`gk-py` (PyO3)** to desktop Python and **JNI/UniFFI** to mobile.
+- **Desktop automation & prototyping (`server/gk/` + `web/`):** Python is reserved for thin host/gateway/action glue (`gk-gamehost`, `gk-gateway`, `gk-actions`, X11/ADB transport, live tap loops) and **quick prototyping** against live screens, alongside the TypeScript web console (`web/`). Once a Python prototype stabilizes, its pure domain/decision/parsing logic is ported into `crates/` and the duplicate Python code is retired (just as `sim.py` and `search.py` were retired into `gk-exam`).
+- **Optional mobile "lite" companion (`android/`, Kotlin):** A thin, **read-only** suggestion overlay (`MediaProjection` + `SYSTEM_ALERT_WINDOW`, deliberately avoiding `AccessibilityService` to stay clear of anti-tamper risk). "Lite" mode is simply a tighter runtime budget knob (e.g., `150 ms` vs `1500 ms` on desktop) calling the exact same Rust engine via JNI/UniFFI and versioned data pack—no duplicated rules or perception code.

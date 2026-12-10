@@ -14,6 +14,11 @@ The docs must let a new agent rebuild and run this whole setup from them alone, 
 
 A change is done when someone following the docs on a fresh box would end up with the same result.
 
+## Language boundary (Rust core vs Python glue)
+
+- **Shared Rust core (`crates/`):** All portable domain logic belongs in Rust crates — battle simulation and search (`gk-rules`, `gk-exam`), distilled ML policy inference (`distill.rs`), and stabilized produce logic (planned `gk-produce`: masterdata loading, decision/scoring, safety guardrails, and pure OCR-box → structured-screen parsing/classification). Exposing one core via `gk-py` (PyO3) for desktop automation and JNI/UniFFI for a future untethered Android companion advisor avoids duplicated effort.
+- **Python (`server/gk/`):** Reserved for thin desktop host/gateway/action glue (`gk-gamehost`, `gk-gateway`, `gk-actions`, X11/ADB transport, live tap loops) and **quick prototyping** (e.g., iterating rapidly against live screens). Once a Python prototype stabilizes, port its pure domain, decision, and parsing logic into `crates/` and retire the duplicate Python implementation (just as `sim.py` and `search.py` were retired into `gk-exam`).
+
 ## Where things are
 
 `about/` is for humans (plain-English overview and per-component guides); `docs/` is for agents (reproducible specs, protocols, and runbooks).
