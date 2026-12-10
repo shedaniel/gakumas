@@ -1,0 +1,258 @@
+"""Unit tests for hard produce safety guardrails (`gk.agent.produce_guard`)."""
+from __future__ import annotations
+
+import pytest
+
+from gk.agent.produce_guard import GuardBlocked, ProduceGuard, check_tap, classify_danger
+from gk.agent.scene import El, View
+
+
+def _view(*items: tuple[str, str]) -> View:
+    """Build a synthetic `View` from `(kind, text)` pairs."""
+    els = [El(kind=k, box=(0.1, 0.1 + 0.05 * i, 0.3, 0.04), text=t) for i, (k, t) in enumerate(items)]
+    return View(els, ts=1000.0)
+
+
+# ───────────────────────────── jewel / stone spend ─────────────────────────────
+
+@pytest.mark.parametrize("scene,expected_cat", [
+    (_view(("dialog", "消費確認"), ("text", "無償ジュエルを50消費して回復しますか？"), ("button", "はい")), "jewel_spend"),
+    (_view(("dialog", "購入確認"), ("text", "有償ジュエル250で解放しますか？"), ("button", "決定")), "jewel_spend"),
+    (["ジュエル消費確認", "ジュエルを100使用しますか？", "はい"], "jewel_spend"),
+    (["コンティニュー確認", "石を消費して続行しますか？", "はい"], "jewel_spend"),
+    (["回復確認", "石50個で回復しますか？", "はい"], "jewel_spend"),
+    # PP-OCR simplified-Chinese kanji confusion (`费` -> `費`) must still be caught!
+    (["無償ジュエル消\u8d39", "決定"], "jewel_spend"),
+    # お仕事短縮 spends jewels
+    (_view(("text", "お仕事中"), ("button", "短縮")), "jewel_spend"),
+])
+def test_jewel_and_stone_consumption_hard_blocked(scene, expected_cat):
+    report = classify_danger(scene)
+    assert report.dangerous
+    assert expected_cat in report.categories
+
+    with pytest.raises(GuardBlocked) as exc_info:
+        check_tap(scene, "はい", "confirm action")
+    err = exc_info.value
+    assert err.category in (expected_cat, "jewel_spend", "premium_shop")
+    assert err.matched_text
+    assert err.reason
+    assert err.audit["decision"] == "block"
+
+
+def test_unrelated_stone_kanji_does_not_false_positive():
+    # Words like 原石 / 宝石 on a normal produce story/card screen should not trigger stone-spend guard.
+    scene = _view(
+        ("text", "スキルカード獲得"),
+        ("text", "磨かれていく原石"),
+        ("text", "パラメータ+15"),
+        ("button", "決定"),
+    )
+    assert not classify_danger(scene).dangerous
+    audit = check_tap(scene, "決定", "pick skill card")
+    assert audit["decision"] == "allow"
+
+
+# ───────────────────────────── AP refill & real money / shop ─────────────────────────────
+
+@pytest.mark.parametrize("scene,expected_cat", [
+    (_view(("dialog", "AP回復"), ("text", "APが不足しています"), ("button", "回復する")), "ap_refill"),
+    (["APドリンクを使用してAPを回復しますか？", "はい"], "ap_refill"),
+    (["ＡＰ回復確認", "決定"], "ap_refill"),  # full-width ASCII
+    (["スタミナ回復", "決定"], "ap_refill"),
+    (_view(("text", "ショップ"), ("text", "プレミアムパス"), ("text", "¥3,000"), ("button", "購入する")), "real_money"),
+    (["パック購入", "1,600円", "購入"], "real_money"),
+    (["課金確認", "特定商取引法に基づく表記", "購入手続き"], "real_money"),
+    (["ショップ", "マニーショップ", "購入確認", "購入"], "premium_shop"),
+    (["デイリー交換所", "コイン交換", "交換する"], "premium_shop"),
+])
+def test_ap_refill_shop_and_real_money_hard_blocked(scene, expected_cat):
+    report = classify_danger(scene)
+    assert report.dangerous
+    assert expected_cat in report.categories
+
+    with pytest.raises(GuardBlocked) as exc_info:
+        check_tap(scene, "購入", "attempt spend")
+    assert exc_info.value.matched_text
+    assert exc_info.value.audit["decision"] == "block"
+
+
+# ───────────────────────────── gacha & destructive UI ─────────────────────────────
+
+@pytest.mark.parametrize("scene,expected_cat", [
+    (_view(("text", "プラチナガシャ"), ("button", "10回引く"), ("text", "提供割合")), "gacha"),
+    (["ピックアップガシャ", "1回引く"], "gacha"),
+    (_view(("dialog", "メモリー削除確認"), ("text", "選択したメモリーを削除しますか？"), ("button", "削除")), "destructive_action"),
+    (["メモリー変換", "選択したメモリーを変換してフラワーを獲得"], "destructive_action"),
+    (["サポート変換", "一括変換", "決定"], "destructive_action"),
+    # Cross-element subject + verb (separate OCR boxes)
+    (_view(("text", "メモリー一覧"), ("button", "変換"), ("button", "戻る")), "destructive_action"),
+    (_view(("text", "編成"), ("button", "おまかせ編成")), "destructive_action"),
+])
+def test_gacha_and_destructive_screens_hard_blocked(scene, expected_cat):
+    report = classify_danger(scene)
+    assert report.dangerous
+    assert expected_cat in report.categories
+
+    with pytest.raises(GuardBlocked):
+        check_tap(scene, "決定", "tap on dangerous screen")
+
+
+def test_forbidden_tap_labels_blocked_even_on_clean_scene():
+    clean = _view(("text", "プロデュース開始確認"), ("text", "定期公演『初』"), ("button", "開始する"))
+    with pytest.raises(GuardBlocked) as exc:
+        check_tap(clean, "獲得量上昇アイテム", "must never toggle boost items")
+    assert exc.value.category == "boost_item"
+
+    with pytest.raises(GuardBlocked) as exc2:
+        check_tap(clean, "ガシャ", "never navigate to gacha")
+    assert exc2.value.category == "gacha"
+
+
+# ───────────────────────────── safe in-produce 相談 (Pポイント) ─────────────────────────────
+
+def test_consult_ppoint_spending_and_card_delete_allowed():
+    consult_main = _view(
+        ("text", "相談"),
+        ("text", "所持Pポイント 220"),
+        ("text", "スキルカード購入"),
+        ("text", "Pドリンク購入"),
+        ("button", "スキルカード強化"),
+        ("button", "スキルカード削除"),
+        ("button", "購入"),
+    )
+    rep = classify_danger(consult_main)
+    assert not rep.dangerous
+    assert rep.in_consult_shop
+
+    audit = check_tap(consult_main, "購入", "buy skill card with Pポイント in 相談")
+    assert audit["decision"] == "allow"
+    assert audit["in_consult_shop"] is True
+
+    # Confirm popup inside 相談 spending Pポイント.
+    consult_confirm = _view(
+        ("dialog", "購入確認"),
+        ("text", "相談"),
+        ("text", "Pポイントを100消費してブーストエキスを購入しますか？"),
+        ("button", "キャンセル"),
+        ("button", "購入"),
+    )
+    rep2 = classify_danger(consult_confirm)
+    assert not rep2.dangerous
+    assert rep2.in_consult_shop
+    assert check_tap(consult_confirm, "購入", "confirm P-drink purchase in 相談")["decision"] == "allow"
+    assert check_tap(consult_confirm, "はい", "confirm in 相談")["decision"] == "allow"
+
+    # Deleting a produce skill card inside 相談 (NOT メモリー削除!).
+    consult_delete = _view(
+        ("dialog", "スキルカード削除"),
+        ("text", "相談"),
+        ("text", "所持Pポイント 150"),
+        ("text", "Pポイントを50消費してアピールの基本を削除しますか？"),
+        ("button", "決定"),
+    )
+    assert not classify_danger(consult_delete).dangerous
+    assert check_tap(consult_delete, "決定", "delete basic card in 相談")["decision"] == "allow"
+
+
+def test_consult_exemption_revoked_if_any_danger_appears():
+    # Adversarial / unexpected jewel or AP popup over 相談 MUST STILL HARD-ABORT!
+    mixed = _view(
+        ("text", "相談"),
+        ("text", "所持Pポイント 220"),
+        ("dialog", "消費確認"),
+        ("text", "無償ジュエルを50消費しますか？"),
+        ("button", "決定"),
+    )
+    rep = classify_danger(mixed)
+    assert rep.dangerous
+    assert not rep.in_consult_shop
+    with pytest.raises(GuardBlocked) as exc:
+        check_tap(mixed, "決定", "should be blocked despite 相談 text")
+    assert exc.value.category == "jewel_spend"
+
+
+# ───────────────────────────── blind-confirm & safe produce screens ─────────────────────────────
+
+def test_blind_confirm_blocked_on_caution_keywords_and_unexpected_dialogs():
+    # Caution keyword `AP15` on produce start confirm blocks blind confirm.
+    ap_confirm = _view(
+        ("dialog", "確認"),
+        ("text", "AP15を消費して開始しますか？"),
+        ("button", "はい"),
+    )
+    with pytest.raises(GuardBlocked) as exc:
+        check_tap(ap_confirm, "はい", "blind confirm")
+    assert exc.value.category == "blind_confirm"
+
+    # Unexpected dialog without danger keywords still blocks blind confirm (`はい`/`決定`).
+    unknown_dlg = _view(
+        ("dialog", "データ引き継ぎ確認"),
+        ("text", "本当に続けますか？"),
+        ("button", "はい"),
+    )
+    with pytest.raises(GuardBlocked) as exc2:
+        check_tap(unknown_dlg, "はい", "blind confirm on unknown popup")
+    assert exc2.value.category == "unexpected_popup"
+    assert "データ引き継ぎ確認" in exc2.value.matched_text
+
+    # Non-consult `購入` button is always blocked.
+    plain_buy = {"ts": 1.0, "elements": [{"kind": "button", "box": [0, 0, 1, 1], "text": "購入"}]}
+    with pytest.raises(GuardBlocked):
+        check_tap(plain_buy, "購入", "buy outside 相談")
+
+
+def test_safe_produce_gameplay_screens_never_false_positive():
+    # Battle / result screen with `TAP` (must not match `AP`) and card text `消費体力減少`.
+    battle = _view(
+        ("text", "残り8ターン"),
+        ("text", "消費体力減少 3ターン"),
+        ("text", "TAP"),
+        ("button", "スキップ"),
+    )
+    assert not classify_danger(battle).dangerous
+    assert check_tap(battle, "スキップ", "battle skip")["decision"] == "allow"
+
+    # P-drink reward modal with `体力回復6` (must not trigger AP回復 guard!).
+    drink_pick = _view(
+        ("dialog", "Pドリンク獲得"),
+        ("text", "リカバリドリンク"),
+        ("text", "体力回復6"),
+        ("button", "決定"),
+    )
+    assert not classify_danger(drink_pick).dangerous
+    assert check_tap(drink_pick, "決定", "take P-drink")["decision"] == "allow"
+
+    # Produce finish screen mentioning `メモリー生成` (no deletion/conversion!).
+    result = _view(
+        ("text", "プロデュース完了"),
+        ("text", "最終評価 A+"),
+        ("text", "メモリー生成"),
+        ("button", "決定"),
+    )
+    assert not classify_danger(result).dangerous
+    assert check_tap(result, "決定", "advance produce result")["decision"] == "allow"
+
+
+# ───────────────────────────── audit log & allow_cancel ─────────────────────────────
+
+def test_produce_guard_audit_log_and_allow_cancel_escape():
+    guard = ProduceGuard()
+    safe = _view(("text", "ボーカルレッスン"), ("button", "SPレッスン"))
+    guard.check_tap(safe, "SPレッスン", "pick weekly SP lesson")
+    assert len(guard.audit_log) == 1
+    assert guard.audit_log[0]["decision"] == "allow"
+
+    danger = _view(("dialog", "AP回復"), ("text", "APが不足しています"), ("button", "キャンセル"), ("button", "はい"))
+    # By default even `キャンセル` hard-aborts so unattended produce stops immediately.
+    with pytest.raises(GuardBlocked):
+        guard.check_tap(danger, "キャンセル", "default strict mode")
+    assert len(guard.audit_log) == 2
+    assert guard.audit_log[-1]["decision"] == "block"
+    assert guard.audit_log[-1]["category"] == "ap_refill"
+
+    # With explicit `allow_cancel=True`, escape buttons are permitted, while confirm is STILL blocked!
+    ok = guard.check_tap(danger, "キャンセル", "back out of accidental modal", allow_cancel=True)
+    assert ok["decision"] == "allow"
+    with pytest.raises(GuardBlocked):
+        guard.check_tap(danger, "はい", "confirm still blocked even with allow_cancel", allow_cancel=True)

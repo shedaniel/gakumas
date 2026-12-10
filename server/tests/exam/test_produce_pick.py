@@ -1,0 +1,372 @@
+"""Tests and Rust speed benchmarks for `gk.exam.produce_pick`."""
+from __future__ import annotations
+
+import ast
+import time
+from pathlib import Path
+
+import pytest
+
+from gk.exam import _rust, produce_pick, rulelang
+
+
+def _sense_produce_cfg(*, drinks: list[str] | None = None, deck_size: int = 20) -> dict:
+    """Realistic mid-to-late 定期公演『初』 センス produce exam config (15–25 cards)."""
+    db = rulelang.card_db()
+    base = [
+        "表情の基本", "リアクションの基本", "ステージングの基本", "振る舞いの基本",
+        "アピールの基本", "アピールの基本", "アピールの基本",
+        "ポーズの基本", "ポーズの基本", "ポーズの基本",
+        "ファンサ", "軽い足取り", "挑戦", "試行錯誤",
+        "魅惑の視線", "ハイタッチ", "深呼吸", "静かな意志",
+        "バズワード", "シュプレヒコール", "スタンドプレー", "国民的アイドル",
+    ]
+    deck = [c for c in base if c in db][:deck_size]
+    while len(deck) < deck_size:
+        deck.append("アピールの基本")
+    cfg = {
+        "plan": "センス",
+        "stamina": 36,
+        "max_stamina": 36,
+        "mults": {"vo": 4.2, "da": 2.8, "vi": 3.5},
+        "turns": ["vo", "da", "vi", "vo", "vi", "da", "vo", "vi", "vo", "da", "vi", "vo"],
+        "deck": deck,
+        "items": [],
+        "events": {},
+        "extra_draw": 0,
+    }
+    if drinks is not None:
+        cfg["drinks"] = list(drinks)
+    return cfg
+
+
+def _logic_produce_cfg() -> dict:
+    db = rulelang.card_db()
+    base = [
+        "目線の基本", "盛り上げの基本", "意識の基本", "アイコンタクトの基本",
+        "アピールの基本", "アピールの基本", "ポーズの基本", "ポーズの基本",
+        "可愛い仕草", "気分転換", "手拍子", "元気な挨拶",
+        "今日もおはよう", "世界一可愛い私", "届いて！", "ハートの合図",
+    ]
+    deck = [c for c in base if c in db]
+    return {
+        "plan": "ロジック",
+        "stamina": 38,
+        "max_stamina": 38,
+        "stats": {"vo": 650, "da": 900, "vi": 720},
+        "turn_count": 10,
+        "deck": deck,
+        "items": [],
+        "events": {},
+    }
+
+
+# ───────────────────────────── purity & normalisation ─────────────────────────────
+
+def test_produce_pick_stays_pure_exam_layer():
+    src = Path(produce_pick.__file__).read_text(encoding="utf-8")
+    tree = ast.parse(src)
+    forbidden = ("agent", "gamehost", "gateway")
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                assert not any(f in alias.name.split(".") for f in forbidden), alias.name
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            assert not any(f in mod.split(".") for f in forbidden), mod
+
+
+def test_normalize_state_cfg_from_stats_and_turn_count():
+    cfg = produce_pick.normalize_state_cfg(_logic_produce_cfg())
+    assert len(cfg["turns"]) == 10
+    assert cfg["mults"]["da"] > cfg["mults"]["vi"] > cfg["mults"]["vo"] > 1.0
+    # Final 3 turns end lo -> mid -> hi as the game does.
+    assert cfg["turns"][-3:] == ["vo", "vi", "da"]
+    assert "rules" in cfg
+
+
+# ───────────────────────────── card picks ─────────────────────────────
+
+def test_rank_card_picks_coupled_and_fast():
+    cfg = _sense_produce_cfg(deck_size=20)
+    db = rulelang.card_db()
+    candidates = [c for c in ("国民的アイドル+", "魅惑の視線+", "アピールの基本") if c in db]
+    assert len(candidates) == 3
+
+    # Warmup library load once so timing measures pure evaluation latency.
+    produce_pick.rank_card_picks(cfg, candidates[:1], deals=4)
+
+    t0 = time.perf_counter()
+    ranked = produce_pick.rank_card_picks(cfg, candidates, allow_skip=True, deals=32)
+    elapsed = time.perf_counter() - t0
+
+    assert len(ranked) == len(candidates) + 1
+    # Tuple unpacking matches (candidate, mean_score, delta_vs_base, win_rate_vs_base, se).
+    cand, mean_score, delta, wr, se = ranked[0]
+    assert isinstance(mean_score, float) and mean_score > 0
+    assert 0.0 <= wr <= 1.0
+    assert se >= 0.0
+
+    # Sorted descending by delta_vs_base.
+    deltas = [r.delta_vs_base for r in ranked]
+    assert deltas == sorted(deltas, reverse=True)
+
+    # Skip option has exact zero delta / 0.5 tie win-rate / zero SE.
+    skip = next(r for r in ranked if r.candidate is None)
+    assert skip.delta_vs_base == 0.0
+    assert skip.win_rate_vs_base == 0.5
+    assert skip.se == 0.0
+
+    # Strong upgraded SSR card strictly beats adding a weak basic card.
+    by_name = {r.candidate: r for r in ranked}
+    assert by_name["国民的アイドル+"].delta_vs_base > by_name["アピールの基本"].delta_vs_base
+    assert by_name["国民的アイドル+"].win_rate_vs_base > 0.5
+
+    # Speed requirement: real Rust coupled evaluation << 0.5s (target < 0.15s).
+    if _rust.load() is not None:
+        assert elapsed < 0.5, f"rank_card_picks took {elapsed:.3f}s (expected < 0.5s)"
+
+
+def test_rank_card_picks_without_skip_and_with_drinks():
+    cfg = _sense_produce_cfg(deck_size=16, drinks=["初星水"])
+    ranked = produce_pick.rank_card_picks(
+        cfg, ["国民的アイドル+", "アピールの基本"], allow_skip=False, deals=12,
+    )
+    assert len(ranked) == 2
+    assert all(r.candidate is not None for r in ranked)
+    assert ranked[0].delta_vs_base >= ranked[1].delta_vs_base
+
+
+def test_rank_card_picks_python_fallback(monkeypatch):
+    monkeypatch.setenv("GK_RUST_SEARCH", "0")
+    _rust.reset_cache()
+    try:
+        cfg = _sense_produce_cfg(deck_size=15)
+        ranked = produce_pick.rank_card_picks(cfg, ["国民的アイドル+", "アピールの基本"], deals=4)
+        assert len(ranked) == 3
+        assert any(r.candidate is None for r in ranked)
+    finally:
+        monkeypatch.delenv("GK_RUST_SEARCH", raising=False)
+        _rust.reset_cache()
+
+
+# ───────────────────────────── upgrades ─────────────────────────────
+
+def test_rank_upgrades_explicit_and_auto():
+    cfg = _sense_produce_cfg(deck_size=18)
+    db = rulelang.card_db()
+    upgradable = [c for c in ("ファンサ", "魅惑の視線", "アピールの基本") if c in cfg["deck"] and f"{c}+" in db]
+    assert len(upgradable) >= 2
+
+    ranked = produce_pick.rank_upgrades(cfg, upgradable, deals=32)
+    assert len(ranked) == len(upgradable)
+    assert [r.delta_vs_base for r in ranked] == sorted((r.delta_vs_base for r in ranked), reverse=True)
+    # Upgrading cards in a deck should yield non-negative (generally positive) best delta.
+    assert ranked[0].delta_vs_base > 0
+    assert ranked[0].win_rate_vs_base >= 0.5
+
+    # Auto-discovery when upgradable=None works without error.
+    auto = produce_pick.rank_upgrades(cfg, None, deals=8)
+    assert len(auto) >= len(upgradable)
+
+    with pytest.raises(ValueError, match="not in the current deck"):
+        produce_pick.rank_upgrades(cfg, ["存在しないカードではないが未所持" if False else "可愛い仕草"], deals=4)
+
+
+# ───────────────────────────── deletions ─────────────────────────────
+
+def test_rank_deletions_prefers_removing_weak_over_core():
+    cfg = _sense_produce_cfg(deck_size=20)
+    removable = ["アピールの基本", "ポーズの基本", "国民的アイドル" if "国民的アイドル" in cfg["deck"] else "ファンサ"]
+    removable = [c for c in removable if c in cfg["deck"]]
+
+    ranked = produce_pick.rank_deletions(cfg, removable, allow_skip=True, deals=32)
+    assert len(ranked) == len(removable) + 1
+    assert [r.delta_vs_base for r in ranked] == sorted((r.delta_vs_base for r in ranked), reverse=True)
+
+    by_name = {r.candidate: r for r in ranked}
+    # Removing a weak basic card should beat removing a strong card.
+    core = "国民的アイドル" if "国民的アイドル" in by_name else "ファンサ"
+    assert by_name["アピールの基本"].delta_vs_base > by_name[core].delta_vs_base
+
+
+# ───────────────────────────── P-drink picks ─────────────────────────────
+
+def test_rank_drink_picks_empty_slot_and_speed():
+    cfg = _sense_produce_cfg(deck_size=20, drinks=[])
+    candidates = ["初星水", "ブーストエキス", "センブリソーダ"]
+
+    # Warmup
+    produce_pick.rank_drink_picks(cfg, candidates[:1], deals=4)
+
+    t0 = time.perf_counter()
+    ranked = produce_pick.rank_drink_picks(cfg, candidates, max_slots=3, deals=32)
+    elapsed = time.perf_counter() - t0
+
+    assert len(ranked) == len(candidates) + 1
+    assert [r.delta_vs_base for r in ranked] == sorted((r.delta_vs_base for r in ranked), reverse=True)
+
+    # Best drink strictly beats skipping (empty slots -> free positive exam value).
+    best = ranked[0]
+    assert best.candidate is not None
+    assert best.replace_slot is None
+    assert best.replaced is None
+    assert best.resulting_drinks == (best.candidate,)
+    assert best.delta_vs_base > 0
+    assert best.win_rate_vs_base > 0.5
+
+    # Skip row is present and neutral.
+    skip = next(r for r in ranked if r.candidate is None)
+    assert skip.delta_vs_base == 0.0
+    assert skip.resulting_drinks == ()
+
+    if _rust.load() is not None:
+        assert elapsed < 0.5, f"rank_drink_picks took {elapsed:.3f}s (expected < 0.5s)"
+
+
+def test_rank_drink_picks_full_slots_evaluates_replacements():
+    # Hold 3 low-offense drinks, then offer strong offensive exam drinks.
+    cfg = _sense_produce_cfg(deck_size=18, drinks=["烏龍茶", "烏龍茶", "リカバリドリンク"])
+    ranked = produce_pick.rank_drink_picks(
+        cfg, ["ブーストエキス", "センブリソーダ"], max_slots=3, deals=24,
+    )
+    # 2 distinct existing drinks (烏龍茶, リカバリドリンク) x 2 candidates + skip = 5 options.
+    assert len(ranked) == 5
+    best = ranked[0]
+    assert best.candidate in ("ブーストエキス", "センブリソーダ")
+    assert best.replace_slot in (0, 2)
+    assert best.replaced in ("烏龍茶", "リカバリドリンク")
+    assert len(best.resulting_drinks) == 3
+    assert best.candidate in best.resulting_drinks
+    assert best.delta_vs_base > 0
+
+    with pytest.raises(ValueError, match="unknown P-drink"):
+        produce_pick.rank_drink_picks(cfg, ["存在しないドリンク"], deals=4)
+
+
+# ───────────────────────────── weekly schedule heuristic ─────────────────────────────
+
+def test_recommend_week_action_low_stamina_picks_rest():
+    status = {
+        "week": 4, "total_weeks": 12,
+        "stamina": 8, "max_stamina": 40,
+        "stats": {"vo": 300, "da": 250, "vi": 280},
+        "p_points": 90,
+    }
+    options = [
+        {"kind": "lesson", "stat": "vo", "sp": True},
+        {"kind": "lesson", "stat": "da", "sp": False},
+        {"kind": "consult"},
+        {"kind": "rest"},
+    ]
+    rec = produce_pick.recommend_week_action(status, options)
+    assert rec.kind == "rest"
+    assert rec.action == {"kind": "rest"}
+    assert "floor" in rec.reason
+
+
+def test_recommend_week_action_sp_lesson_priority_when_healthy():
+    status = {
+        "week": 3, "total_weeks": 12,
+        "stamina": 34, "max_stamina": 40,
+        "stats": {"vo": 240, "da": 220, "vi": 230},
+        "stat_weights": {"vo": 1.2, "da": 1.0, "vi": 1.1},
+        "p_points": 80,
+    }
+    options = [
+        {"kind": "lesson", "stat": "vo", "sp": False},
+        {"kind": "lesson", "stat": "vi", "sp": True},
+        {"kind": "allowance"},
+        {"kind": "rest"},
+    ]
+    rec = produce_pick.recommend_week_action(status, options)
+    assert rec.kind == "lesson"
+    assert rec.stat == "vi"
+    assert rec.ranked[0].sp is True
+
+
+def test_recommend_week_action_stat_cap_balance_avoids_capped_stat():
+    status = {
+        "week": 9, "total_weeks": 12,
+        "stamina": 32, "max_stamina": 40,
+        "stats": {"vo": 1485, "da": 500, "vi": 820},
+        "stat_caps": {"vo": 1500, "da": 1500, "vi": 1500},
+        "stat_weights": {"vo": 1.2, "da": 1.0, "vi": 1.15},
+        "p_points": 70,
+    }
+    options = [
+        {"kind": "lesson", "stat": "vo", "sp": True},   # almost capped (15 headroom)
+        {"kind": "lesson", "stat": "vi", "sp": False},  # 680 headroom
+        {"kind": "rest"},
+    ]
+    rec = produce_pick.recommend_week_action(status, options)
+    assert rec.kind == "lesson"
+    assert rec.stat == "vi"
+
+
+def test_recommend_week_action_oikomi_prep_and_oikomi_choice():
+    # Week before 追い込み with middling stamina -> rest to prepare.
+    prep_status = {
+        "week": 4, "total_weeks": 12,
+        "stamina": 16, "max_stamina": 40,
+        "stats": {"vo": 300, "da": 260, "vi": 280},
+        "next_is_oikomi": True,
+        "p_points": 90,
+    }
+    options = [
+        {"kind": "lesson", "stat": "vo", "sp": False},
+        {"kind": "rest"},
+    ]
+    rec = produce_pick.recommend_week_action(prep_status, options)
+    assert rec.kind == "rest"
+    assert "追い込み" in rec.reason
+
+    # On 追い込み week itself -> pick highest weighted uncapped stat.
+    oikomi_status = {
+        "week": 5, "total_weeks": 12,
+        "stamina": 34, "max_stamina": 40,
+        "stats": {"vo": 400, "da": 350, "vi": 420},
+        "stat_weights": {"vo": 1.3, "da": 0.9, "vi": 1.0},
+    }
+    rec2 = produce_pick.recommend_week_action(
+        oikomi_status, ["追い込みレッスンVo", "追い込みレッスンDa", "追い込みレッスンVi"],
+    )
+    assert rec2.kind == "oikomi"
+    assert rec2.stat == "vo"
+
+
+def test_recommend_week_action_consult_when_ppoints_above_threshold():
+    status = {
+        "week": 10, "total_weeks": 12, "weeks_to_exam": 2,
+        "stamina": 32, "max_stamina": 40,
+        "stats": {"vo": 850, "da": 700, "vi": 800},
+        "p_points": 240,
+        "drinks_count": 1, "max_drinks": 3,
+        "deck_size": 20,
+    }
+    options = [
+        {"kind": "lesson", "stat": "da", "sp": False},
+        {"kind": "consult"},
+        {"kind": "allowance"},
+        {"kind": "rest"},
+    ]
+    rec = produce_pick.recommend_week_action(status, options)
+    assert rec.kind == "consult"
+    assert "Pポイント" in rec.reason
+
+    # With very low P-points, 相談 should lose to a normal lesson.
+    poor = {**status, "p_points": 40}
+    rec_poor = produce_pick.recommend_week_action(poor, options)
+    assert rec_poor.kind != "consult"
+
+
+def test_recommend_week_action_no_rest_right_before_exam():
+    status = {
+        "week": 11, "total_weeks": 12, "next_is_exam": True,
+        "stamina": 12, "max_stamina": 40,
+        "stats": {"vo": 900, "da": 850, "vi": 880},
+        "p_points": 200,
+    }
+    options = [{"kind": "consult"}, {"kind": "rest"}]
+    rec = produce_pick.recommend_week_action(status, options)
+    assert rec.kind == "consult"
