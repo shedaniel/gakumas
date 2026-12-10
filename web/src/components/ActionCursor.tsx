@@ -159,8 +159,17 @@ export function ActionCursor({
       last = [x, y];
       const from = cur;
       const dpx = from ? Math.hypot((x - from[0]) * size[0], (y - from[1]) * size[1]) : 0;
-      // Appearing from hidden, reduced motion and sub-pixel moves land straight on the spot.
-      if (!from || !shown || still || dpx < 1.5) {
+      if (!shown) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+        glide = null;
+        lean = 0;
+        prev = null;
+        if (leanRef.current) leanRef.current.style.transform = "";
+        cur = [x, y];
+        place();
+      } else if (!from || still || dpx < 1.5) {
+        // Reduced motion and sub-pixel moves land straight on the spot.
         glide = null;
         cur = [x, y];
         place();
