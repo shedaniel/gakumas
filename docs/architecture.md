@@ -4,14 +4,7 @@ The goal is an ML agent that plays 学マス (Gakuen Idolmaster, DMM PC version)
 
 ## Milestones
 
-| | Milestone | State |
-|---|---|---|
-| M0 | Game running on a virtual display | done, GPU-rendered |
-| M1 | Game host, gateway, web console | done, with game sound (needs WirePlumber and pipewire-pulse, [setup.md](setup.md) §1) |
-| M2 | Recorder and labeller (frames + inputs to `data/`) | next, planned in [roadmap.md](roadmap.md) |
-| M3 | Screen recogniser and rule agent | started: generic recogniser, procedures run from the console |
-| M4 | CNN recogniser, shadow mode against the rules | planned |
-| M5 | Learned policy | planned |
+Tracked in [roadmap.md](roadmap.md) (M1 headless host/road baseline `done`, M2 Android ADB host + master rules `in flight`, M3 Rust core, M4 autonomous `定期公演『初』` produce, M5 continuous multi-scenario farming).
 
 ## Processes
 
@@ -53,6 +46,8 @@ Restarting `gk-gamehost` adopts a running game. Restarting `gk-display` kills it
 - [server/gk/exam/](../server/gk/exam) is the exam/stage battle engine: card text → effects, a simulator and a search policy. See Exam engine below.
 - [app.py](../server/gk/gateway/app.py) is the hub, websockets, HTTP API and the built web UI from `web/dist`.
 - `web/` is the React console. Its own rules are in [web/AGENTS.md](../web/AGENTS.md).
+
+**Target structure & language boundary:** Runtime logic is converging on a single shared Rust workspace (`crates/` — master rules, battle engine, search, produce advisor, and eventually HUD/ONNX perception via `ort`) bound via PyO3 to desktop Python and UniFFI to an optional thin, read-only Android suggestion overlay (`MediaProjection` + `SYSTEM_ALERT_WINDOW`, no `AccessibilityService`). "Lite" mobile mode is a runtime budget knob, not a second codebase; automated runs stay on Linux/macOS, `web/` stays TypeScript, and Python remains for offline ML training and transitional desktop glue. Keep `server/gk/exam/` (and future produce brain) pure with no imports from `agent/`, `gamehost/` or `gateway/`. See [roadmap.md](roadmap.md) § Architecture & language convergence.
 
 ## Wire protocol
 

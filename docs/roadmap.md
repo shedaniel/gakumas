@@ -12,7 +12,7 @@ Five large milestones replace the earlier fine-grained M0–M9 list. Earlier ite
 | M2 | Android host, master rules and full アイドルへの道 | `in flight` | Crash-free 24/7 Android phone over ADB, master-compiled rules (incl. P drinks), faster road loop, 3★ clears and Road/Lab console |
 | M3 | Rust battle engine, distilled policy and fast deck evaluator | `planned` | Compiled Rust core with in-loop distilled rollouts, <0.5 s decisions on 20–30 card decks and fast coupled-deal deck scoring |
 | M4 | Autonomous `定期公演『初』` produce runs | `planned` | Full offline produce brain, enforced guardrails, live end-to-end `初` runs (lessons, schedule, picks, drinks, exams, results) and `#/produce` view |
-| M5 | Continuous high-grade farming (`初`, `N.I.A`, `H.I.F`) | `planned` | Multi-scenario unattended farming feeding stronger memories back into road stages and contest, plus scheduler and optional macOS host |
+| M5 | Continuous high-grade farming (`初`, `N.I.A`, `H.I.F`) | `planned` | Multi-scenario unattended farming feeding stronger memories back into road stages and contest, plus scheduler, optional macOS host and standalone Android suggestion overlay |
 
 ## Why this order
 
@@ -74,7 +74,7 @@ Five large milestones replace the earlier fine-grained M0–M9 list. Earlier ite
   - **Play strength & live latency:** matches or beats `hiro-gakumas-hero` on `gakumas-bench` `idolroad` (`0.569` reference) and `hajime` (`0.734` reference) at ≤1 s/decision, holds **≥95%** of its 1 s score at **≤0.5 s/decision** on 20–30 card decks with P drinks, and cuts median live battle wall clock to **≤3–5 min**.
   - **Deck evaluator accuracy & throughput:** tiered evaluator (learned turn-1 value screen → 16 coupled-deal playouts with distilled policy/greedy → search confirmation on close calls) achieves **Spearman ρ ≥ 0.90** against search-played reference rankings across all three plans at **≥150 decks/s/core** (each card-pick / upgrade / removal decision in <1 s).
 - **Workstreams:**
-  - *Rust rule engine (`PyO3`):* implement the compiled-rule interpreter over a flat, allocation-free state reading the same master-compiled rule JSON; differential-test every rule and trace against Python `sim.py` during migration, then make Rust the single runtime engine. Add produce battle mechanics: lessons (parameter caps, clear vs perfect clear, remaining stamina carried out), 3-slot P drink usage/holding, support & produce P items and produce exam gimmicks.
+  - *Rust rule engine (`crates/`, `PyO3` + `UniFFI`):* structure the compiled-rule interpreter over a flat, allocation-free state reading the same master-compiled rule JSON inside a shared Rust workspace (`crates/`), exposed to Python via PyO3 (and ready for UniFFI bindings on Android/macOS). Differential-test every rule and trace against Python `sim.py` during migration, then make Rust the single runtime engine. Add produce battle mechanics: lessons (parameter caps, clear vs perfect clear, remaining stamina carried out), 3-slot P drink usage/holding, support & produce P items and produce exam gimmicks.
   - *Distilled rollout policy & expert iteration:* run the distilled paired-Q advantage network (`distill.py` architecture, trained across センス/ロジック/アノマリー and 5–30 card decks) directly inside the Rust rollout loop, removing the 3.4× numpy call overhead; run iterative expert-iteration rounds pooling search Q data so weak decks (e.g. 集中, ロジック finishers) converge without hand-tuned `WEIGHTS`.
   - *Selective search & tiered deck evaluation:* with 30–80× simulation speed, benchmark deeper search (`mcts:pw`, root-paired GNRPA, within-turn transposition pruning) against `race` at equal wall clock and support all objectives (score, rival target, stage 26/27 clears, lesson clear + stamina preservation). Build the coupled-deal deck evaluator (`build_keyed` across every reshuffle) into both `memsets.py` and the produce card-pick API, training the turn-1 screening value net on distilled-policy outcomes rather than weak greedy ones.
   - *Console integration:* wire the Rust engine into `#/emulator`, `#/memories` rankings, live search-ahead (`ahead.py`) and `#/lab` `gakumas-bench` scorecards (`idolroad`, `hajime`, `nia`, `hif`).
@@ -118,10 +118,27 @@ Five large milestones replace the earlier fine-grained M0–M9 list. Earlier ite
   - *High-grade & memory-target policy tuning:* tune schedule, customisation and deletion policies for S+/SS grades and specific memory skill builds; close the feedback loop so newly farmed memories automatically trigger `road-memories` refresh, set re-ranking, climbing remaining memory-capped road stages and updating contest units.
   - *Continuous scheduler & self-healing ops:* AP-aware recurring queue (`daily` → `contest` → produce farming → road climbs) handling 05:00 daily resets, login/campaign banners, ADB/app recovery and alert reporting.
   - *Console scheduler & optional macOS host:* console queue/schedule editor and produce grade-distribution tracking; optional `ops/launchd/` user agents + local Apple Silicon OCR (dropping the tailnet PNG hop) + native `arm64-darwin` Rust build documented in [setup.md](setup.md).
+  - *Shared Rust perception & standalone Android suggestion overlay (optional):* move the HUD/icon/digit reader and ONNX inference (`ort` running the same PP-OCRv5 mobile and icon models) into the shared Rust core so desktop and mobile share one vision + engine codebase, then wrap it in a thin Kotlin shell (`MediaProjection` + `SYSTEM_ALERT_WINDOW`, read-only with no `AccessibilityService`) for untethered live suggestions on-device. Automated runs stay on Linux/macOS.
 - **Key risks:**
   - Scenario-specific mechanics and seasonal events drifting after game updates — keep scenario tables derived from pinned `gakumasu-diff` and isolate scenario logic cleanly behind common produce interfaces.
   - Maintaining two host OS setups long term — if macOS hosting is verified, pick one primary host and archive the other.
 - **Unlocks:** A self-sustaining autonomous agent covering every recurring mode in 学マス at high performance with minimal human oversight.
+
+---
+
+## Architecture & language convergence
+
+To avoid maintaining parallel desktop and mobile codebases as the project grows, runtime logic converges into one shared Rust workspace (`crates/`), with thin platform shells and Python reserved for training and transitional glue:
+
+| Layer | Language | Owns |
+|---|---|---|
+| Shared core (`crates/`) | **Rust** | Master rules, battle engine, search, distilled policy, produce advisor, and (as it matures) HUD/icon/digit perception + ONNX inference (`ort`). Exposed via PyO3 to desktop Python and UniFFI to Android/Swift. |
+| Web console (`web/`) | **TypeScript** | Browser UI only. |
+| Offline ML & scripts (`tools/`) | **Python** | Model training (YOLO, distilled policy), benchmarks and one-off diagnostics. |
+| Desktop automation (`server/gk/`) | **Python → Rust incrementally** | ADB/scrcpy host, gateway, procedures and guardrails (keep `exam/` and future `produce/` 100% pure with zero imports from `agent/`, `gamehost/` or `gateway/`; split `agent/` into perception, driver and tasks). |
+| Mobile assistant (`android/`, optional) | **Kotlin** | Thin read-only overlay shell (`MediaProjection` + `SYSTEM_ALERT_WINDOW`, no `AccessibilityService` to avoid CrackProof risk). Calls the exact same Rust core with a lighter budget knob (e.g. `budget_ms=150` vs `1500` on desktop) and loads the same versioned data pack (compiled rules, icon descriptors, distilled weights). |
+
+Automated runs remain on Linux/macOS; the mobile app is strictly an untethered suggestion overlay with no duplicated rules, engine or HUD-reading logic.
 
 ---
 
