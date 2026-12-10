@@ -73,6 +73,9 @@ _SKIPPED_DIFFICULTIES: tuple[str, ...] = (
 LEGEND_TOGGLE_POINT: tuple[float, float] = (round(65 / 539.0, 4), round(590 / 959.0, 4))
 SETUP_NEXT_POINT: tuple[float, float] = (0.50, 0.845)
 POPUP_DISMISS_POINT: tuple[float, float] = (0.50, 0.81)
+# Safe center-lower tap point for `活動支給` / `差し入れ` gift boxes & static in-produce HUD cutscenes
+# (confirmed from live `45_week13_katsudo_shikyu.jpg`: clears top HUD y<0.13 and bottom bar y>0.90).
+HUD_SAFE_TAP_POINT: tuple[float, float] = (0.50, 0.72)
 PICK_SLOT_2_POINTS: tuple[tuple[float, float], ...] = ((0.404, 0.688), (0.596, 0.688))
 PICK_SLOT_3_POINTS: tuple[tuple[float, float], ...] = ((0.308, 0.688), (0.500, 0.688), (0.692, 0.688))
 PRODUCE_DRINK_SLOTS: tuple[tuple[int, int], ...] = ((45, 912), (110, 912), (175, 912))
@@ -786,6 +789,38 @@ def inspect_produce_screen(scene: Any, *, guard: ProduceGuard | None = None) -> 
         and any(w in joined for w in ("ターン開始時", "レッスン終了時", "営業終了時"))
     ):
         popup_hits.append("pitem_popup")
+    supply_header = next(
+        (
+            w for e in v.elements
+            if e.centre[1] < 0.15 and e.centre[0] < 0.40
+            for w in ("活動支給", "差し入れ")
+            if w in _clean(e.text)
+        ),
+        None,
+    )
+    has_produce_hud_bar = (
+        any(w in joined for w in ("審査基準", "審查基準"))
+        and bool(_STAMINA_RE.search(joined))
+    )
+    has_body_button_or_dialog = any(
+        e.kind == "dialog" or (e.kind == "button" and 0.25 <= e.centre[1] < 0.90)
+        for e in v.elements
+    )
+    if (
+        not popup_hits
+        and supply_header is not None
+        and has_produce_hud_bar
+        and not has_schedule_prompt
+        and not has_fast_forward
+        and not week_action_els
+        and receive_btn is None
+        and not has_body_button_or_dialog
+        and not _is_picker_modal_chrome(v, joined)
+        and not _CARD_PICK_PROMPT_RE.search(joined)
+        and not _DRINK_PICK_PROMPT_RE.search(joined)
+        and not _PITEM_PICK_PROMPT_RE.search(joined)
+    ):
+        popup_hits.append(supply_header)
     if popup_hits and not has_schedule_prompt:
         return ScreenInfo("popup_reward", danger, tuple(popup_hits), f"reward popup ({popup_hits[0]})")
 
@@ -3437,11 +3472,18 @@ def scout_scene(
         return result
 
     if info.kind == "popup_reward":
+        cue = info.cues[0] if info.cues else "popup"
+        is_supply_gift = cue in ("活動支給", "差し入れ")
+        tap_pt = HUD_SAFE_TAP_POINT if is_supply_gift else POPUP_DISMISS_POINT
         result["recommendation"] = {"action": "dismiss_popup", "cues": list(info.cues)}
         result["planned_tap"] = {
-            "label": "次へ",
-            "point": list(POPUP_DISMISS_POINT),
-            "reason": f"dismiss reward popup ({info.cues[0] if info.cues else 'popup'})",
+            "label": cue if is_supply_gift else "次へ",
+            "point": list(tap_pt),
+            "reason": (
+                f"open {cue} gift/reward"
+                if is_supply_gift
+                else f"dismiss reward popup ({cue})"
+            ),
         }
         return result
 
@@ -3913,6 +3955,7 @@ async def _run_battle_handoff(
 
 UNKNOWN_LOADING_MAX_RETRIES = 20
 UNKNOWN_HUD_MAX_RETRIES = 10
+UNKNOWN_HUD_STATIC_TAP_STREAK = 4
 UNKNOWN_STRICT_MAX_RETRIES = 4
 UNKNOWN_RETRY_SLEEP_S = 1.0
 
@@ -4079,6 +4122,8 @@ async def produce_play(r: Run) -> str:
     recent_coarse_actions: list[tuple[str, str, tuple[int, int]]] = []
     unknown_streak = 0
     hud_transition_streak = 0
+    hud_static_sig: tuple[tuple[str, str], ...] | None = None
+    hud_static_streak = 0
     loading_streak = 0
     steps_taken = 0
 
@@ -4136,6 +4181,8 @@ async def produce_play(r: Run) -> str:
                 )
                 is_hud_transition = (not is_blank_or_loading) and _is_produce_hud_transition(v)
                 if is_blank_or_loading and not dry_run and hasattr(r, "tapped_at"):
+                    hud_static_sig = None
+                    hud_static_streak = 0
                     loading_streak += 1
                     await r.step(
                         f"step {step_idx}: loading/transition ({loading_streak}/{UNKNOWN_LOADING_MAX_RETRIES}): "
@@ -4148,6 +4195,12 @@ async def produce_play(r: Run) -> str:
                         return f"stopped safely on unknown screen after {steps_taken} step(s)"
                 elif is_hud_transition:
                     hud_transition_streak += 1
+                    content_sig = sig[1]
+                    if content_sig == hud_static_sig:
+                        hud_static_streak += 1
+                    else:
+                        hud_static_sig = content_sig
+                        hud_static_streak = 1
                     await r.step(
                         f"step {step_idx}: in-produce transition ({hud_transition_streak}/{UNKNOWN_HUD_MAX_RETRIES}): "
                         f"{report['screen_info']['summary']}"
@@ -4157,7 +4210,48 @@ async def produce_play(r: Run) -> str:
                         state.guard_audit = list(guard.audit_log)
                         save_run(data_dir, state)
                         return f"stopped safely on unknown screen after {steps_taken} step(s)"
+                    has_dialog = any(e.kind == "dialog" for e in v.elements)
+                    if (
+                        not dry_run
+                        and not danger.dangerous
+                        and not danger.matches
+                        and not has_dialog
+                        and hud_static_streak >= UNKNOWN_HUD_STATIC_TAP_STREAK
+                    ):
+                        px, py = HUD_SAFE_TAP_POINT
+                        coarse_pt = (round(px * 20), round(py * 20))
+                        recent_strict_actions.append(("unknown_hud", (), "次へ", coarse_pt))
+                        recent_coarse_actions.append(("unknown_hud", "次へ", coarse_pt))
+                        if len(recent_strict_actions) > 12:
+                            recent_strict_actions.pop(0)
+                        if len(recent_coarse_actions) > 12:
+                            recent_coarse_actions.pop(0)
+                        loop_kind = _detect_action_loop(recent_strict_actions, recent_coarse_actions)
+                        if loop_kind is not None:
+                            state.status = "stopped"
+                            state.guard_audit = list(guard.audit_log)
+                            save_run(data_dir, state, event)
+                            await r.step(
+                                f"step {step_idx}: detected repeated screen/tap loop ({loop_kind}) on static HUD "
+                                f"(「次へ」); stopping safely",
+                                "error",
+                            )
+                            return f"stopped safely on repeated screen loop after {steps_taken} step(s)"
+                        await guarded_tap(
+                            r,
+                            guard,
+                            v,
+                            El("button", (px - 0.05, py - 0.025, 0.10, 0.05), "次へ"),
+                            "advance static in-produce HUD screen",
+                            dry_run=dry_run,
+                            point=HUD_SAFE_TAP_POINT,
+                            state=state,
+                            data_dir=data_dir,
+                        )
+                        hud_static_streak = 0
                 else:
+                    hud_static_sig = None
+                    hud_static_streak = 0
                     unknown_streak += 1
                     await r.step(
                         f"step {step_idx}: unknown screen ({unknown_streak}/{UNKNOWN_STRICT_MAX_RETRIES}): "
@@ -4176,6 +4270,8 @@ async def produce_play(r: Run) -> str:
 
             unknown_streak = 0
             hud_transition_streak = 0
+            hud_static_sig = None
+            hud_static_streak = 0
             loading_streak = 0
 
             if screen == "lesson_or_exam":

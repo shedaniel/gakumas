@@ -2033,7 +2033,8 @@ def test_in_produce_heal_transition_waits_while_non_hud_unknown_stops(tmp_path: 
     saved_stuck = json.loads(next((tmp_path / "stuck_non_hud" / "produce" / "runs").glob("*.json")).read_text(encoding="utf-8"))
     assert saved_stuck["status"] == "stopped"
 
-    # 3. Permanently stuck HUD transition still stops safely at UNKNOWN_HUD_MAX_RETRIES (10).
+    # 3. Permanently stuck static HUD transition attempts guarded safe taps at (0.50, 0.72)
+    #    after UNKNOWN_HUD_STATIC_TAP_STREAK (4) static frames and still stops safely at UNKNOWN_HUD_MAX_RETRIES (10).
     sleeps.clear()
     r_stuck_hud = FakeProduceRun(
         [heal_frames[0]],
@@ -2042,7 +2043,8 @@ def test_in_produce_heal_transition_waits_while_non_hud_unknown_stops(tmp_path: 
     )
     summary_stuck_hud = asyncio.run(produce.produce_play(r_stuck_hud))
     assert summary_stuck_hud == f"stopped safely on unknown screen after {produce.UNKNOWN_HUD_MAX_RETRIES} step(s)"
-    assert r_stuck_hud.taps == []
+    assert len(r_stuck_hud.taps) == 2
+    assert all(t[2] == produce.HUD_SAFE_TAP_POINT for t in r_stuck_hud.taps)
     assert sleeps == [produce.UNKNOWN_RETRY_SLEEP_S] * (produce.UNKNOWN_HUD_MAX_RETRIES - 1)
 
 
@@ -2150,6 +2152,153 @@ def test_pdrink_overflow_modal_and_post_lesson_stat_transition(tmp_path: Path):
     for marker in ("PERFECT", "CLEAR", "155 UP!", "/3000"):
         v_mark = _view(_el("text", marker, 0.40, 0.40), ts=48.0)
         assert produce._is_produce_hud_transition(v_mark) is True, f"marker={marker}"
+
+
+def test_katsudo_shikyu_and_sashiire_reward_tap_screen_and_overlay_guards(tmp_path: Path):
+    """Regression for live `45_week13_katsudo_shikyu.jpg` (`活動支給` / `差し入れ` gift-box tap screen)."""
+    guard = ProduceGuard()
+
+    # 1. Exact OCR elements from `45_week13_katsudo_shikyu.jpg` (Week 13 `活動支給` with 2 glowing gift boxes).
+    katsudo_view = _view(
+        _el("button", "950 審查基準", 0.7352, 0.0167, 0.2222, 0.1104, state="secondary"),
+        _el("text", "活動支給", 0.0981, 0.0292, 0.1185, 0.0208),
+        _el("text", "23/36", 0.45, 0.0385, 0.1611, 0.0312),
+        _el("text", "270", 0.5093, 0.0719, 0.1, 0.0312),
+        ts=130.0,
+    )
+    rep = produce.scout_scene(katsudo_view, guard=guard)
+    assert rep["screen"] == "popup_reward"
+    assert rep["screen_info"]["cues"] == ["活動支給"]
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "活動支給"
+    assert rep["planned_tap"]["point"] == list(produce.HUD_SAFE_TAP_POINT)
+    assert guard.check_tap(katsudo_view, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # 2. `差し入れ` variant with standard `審査基準` + stamina HUD.
+    sashiire_view = _view(
+        _el("button", "950 審査基準", 0.7352, 0.0167, 0.2222, 0.1104, state="secondary"),
+        _el("text", "差し入れ", 0.0981, 0.0292, 0.1185, 0.0208),
+        _el("text", "25/36", 0.45, 0.0385, 0.1611, 0.0312),
+        _el("text", "190", 0.5093, 0.0719, 0.1, 0.0312),
+        ts=131.0,
+    )
+    rep_s = produce.scout_scene(sashiire_view, guard=guard)
+    assert rep_s["screen"] == "popup_reward"
+    assert rep_s["screen_info"]["cues"] == ["差し入れ"]
+    assert rep_s["planned_tap"]["point"] == list(produce.HUD_SAFE_TAP_POINT)
+    assert guard.check_tap(sashiire_view, rep_s["planned_tap"]["label"], rep_s["planned_tap"]["reason"])["decision"] == "allow"
+
+    # 3. Overlay picker opened FROM `活動支給` must NOT be misclassified as `popup_reward`.
+    katsudo_drink_picker = _view(
+        _el("button", "950 審查基準", 0.7352, 0.0167, 0.2222, 0.1104, state="secondary"),
+        _el("text", "活動支給", 0.0981, 0.0292, 0.1185, 0.0208),
+        _el("text", "23/36", 0.45, 0.0385, 0.1611, 0.0312),
+        _el("text", "受け取るPドリンクを選んでください", 0.12, 0.22, 0.76, 0.03),
+        _el("button", "ブーストエキス", 0.20, 0.65, 0.20, 0.08),
+        _el("button", "受け取る", 0.35, 0.85, 0.30, 0.06, state="primary"),
+        ts=132.0,
+    )
+    assert produce.classify_produce_screen(katsudo_drink_picker) == "drink_pick"
+
+    # 4. Danger cue over `活動支給` still hard-blocks as `danger`.
+    katsudo_danger = _view(
+        _el("button", "950 審查基準", 0.7352, 0.0167, 0.2222, 0.1104, state="secondary"),
+        _el("text", "活動支給", 0.0981, 0.0292, 0.1185, 0.0208),
+        _el("text", "23/36", 0.45, 0.0385, 0.1611, 0.0312),
+        _el("dialog", "消費確認", 0.15, 0.25, 0.70, 0.05),
+        _el("text", "無償ジュエルを50消費しますか？", 0.15, 0.42, 0.70, 0.04),
+        ts=133.0,
+    )
+    assert produce.classify_produce_screen(katsudo_danger) == "danger"
+
+    # 5. If tapping `活動支給` doesn't change the screen, the loop breaker stops cleanly.
+    r_loop = FakeProduceRun(
+        [katsudo_view],
+        args={"dry_run": "0", "max_steps": "15"},
+        data_dir=tmp_path / "katsudo_loop",
+    )
+    summary_loop = asyncio.run(produce.produce_play(r_loop))
+    assert "stopped safely on repeated screen loop" in summary_loop
+    assert len(r_loop.taps) == 3
+    assert all(t[2] == produce.HUD_SAFE_TAP_POINT for t in r_loop.taps)
+
+
+def test_static_in_produce_hud_tap_to_advance_and_loop_breaker(tmp_path: Path, monkeypatch):
+    """Static in-produce HUD screens tap safely at (0.50, 0.72) after >=4 static checks, guarded by ProduceGuard."""
+    sleeps: list[float] = []
+
+    async def fake_sleep(secs: float) -> None:
+        sleeps.append(secs)
+
+    monkeypatch.setattr(produce.asyncio, "sleep", fake_sleep)
+
+    static_banner = _view(
+        _el("text", "155 UP!", 0.40, 0.45),
+        _el("text", "771", 0.35, 0.50),
+        _el("text", "/3000", 0.65, 0.50),
+        _el("text", "23/36", 0.45, 0.04),
+        ts=200.0,
+    )
+    assert produce.classify_produce_screen(static_banner) == "unknown"
+    assert produce._is_produce_hud_transition(static_banner) is True
+
+    result_view = _view(
+        _el("text", "プロデュース完了", 0.20, 0.10),
+        _el("text", "最終評価 S", 0.20, 0.30),
+        _el("text", "総合評価 17200", 0.20, 0.40),
+        _el("button", "完了", 0.35, 0.86),
+        ts=205.0,
+    )
+
+    # 1. After 4 consecutive static frames, performs a guarded safe tap at (0.50, 0.72) and advances.
+    r_adv = FakeProduceRun(
+        [static_banner, static_banner, static_banner, static_banner, result_view],
+        args={"dry_run": "0", "max_steps": "15"},
+        data_dir=tmp_path / "static_hud_advance",
+    )
+    summary = asyncio.run(produce.produce_play(r_adv))
+    assert "produce complete: rank S, score 17,200" in summary
+    assert len(r_adv.taps) == 2
+    assert r_adv.taps[0] == ("次へ", "advance static in-produce HUD screen", produce.HUD_SAFE_TAP_POINT)
+    assert r_adv.taps[1][0] == "完了"
+    saved = json.loads(next((tmp_path / "static_hud_advance" / "produce" / "runs").glob("*.json")).read_text(encoding="utf-8"))
+    assert saved["status"] == "done"
+    assert len(saved["guard_audit"]) == 2
+    assert all(a["decision"] == "allow" for a in saved["guard_audit"])
+
+    # 2. Static HUD frame containing a modal `dialog` must NOT perform the fallback tap.
+    sleeps.clear()
+    static_with_dialog = _view(
+        _el("dialog", "確認中", 0.20, 0.30),
+        _el("text", "950 審査基準", 0.74, 0.05),
+        _el("text", "23/36", 0.45, 0.05),
+        ts=210.0,
+    )
+    assert produce.classify_produce_screen(static_with_dialog) == "unknown"
+    assert produce._is_produce_hud_transition(static_with_dialog) is True
+    r_dlg = FakeProduceRun(
+        [static_with_dialog],
+        args={"dry_run": "0", "max_steps": "15"},
+        data_dir=tmp_path / "static_hud_dialog",
+    )
+    summary_dlg = asyncio.run(produce.produce_play(r_dlg))
+    assert summary_dlg == f"stopped safely on unknown screen after {produce.UNKNOWN_HUD_MAX_RETRIES} step(s)"
+    assert r_dlg.taps == []
+
+    # 3. Permanently stuck static HUD screen still stops cleanly (and never loops forever).
+    sleeps.clear()
+    r_stuck = FakeProduceRun(
+        [static_banner],
+        args={"dry_run": "0", "max_steps": "25"},
+        data_dir=tmp_path / "static_hud_stuck",
+    )
+    summary_stuck = asyncio.run(produce.produce_play(r_stuck))
+    assert summary_stuck == f"stopped safely on unknown screen after {produce.UNKNOWN_HUD_MAX_RETRIES} step(s)"
+    assert len(r_stuck.taps) == 2
+    assert all(t[2] == produce.HUD_SAFE_TAP_POINT for t in r_stuck.taps)
+    saved_stuck = json.loads(next((tmp_path / "static_hud_stuck" / "produce" / "runs").glob("*.json")).read_text(encoding="utf-8"))
+    assert saved_stuck["status"] == "stopped"
+    assert all(a["decision"] == "allow" for a in saved_stuck["guard_audit"])
 
 
 
