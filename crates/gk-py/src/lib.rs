@@ -4,13 +4,13 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gk_exam::{
-    Action, CardMods, CardPool, DRINK_BASE, DelayedEntry, DistillModel, ExamRng, FRESH_GOOD,
-    FRESH_IMPRESSION, FRESH_PERFECT, ForcedChoice, MetaPhase, Objective, OptionKey, PctEntry,
-    PctKind, PlanWeights, RACE_Z, REST, RepeatEntry, Rng, RolloutPolicy, SearchConfig, StageSetup,
-    State, TriggerEntry, TurnBuff, add_stage, apply, begin, choice_points, end_turn, evaluate,
-    evaluate_choices, evaluate_spread, legal_actions, new_state, new_state_with_pool, playable,
-    playout_with_policy, projection, rollout_decks, shuffle_pile, step, value, variants,
-    weights_for,
+    Action, BeamConfig, BeamMode, CardMods, CardPool, DRINK_BASE, DelayedEntry, DistillModel,
+    ExamRng, FRESH_GOOD, FRESH_IMPRESSION, FRESH_PERFECT, ForcedChoice, MetaPhase, Objective,
+    OptionKey, PctEntry, PctKind, PlanWeights, RACE_Z, REST, RepeatEntry, Rng, RolloutPolicy,
+    SearchConfig, SearchResult, StageSetup, State, TriggerEntry, TurnBuff, add_stage, apply,
+    beam_evaluate, begin, choice_points, end_turn, evaluate, evaluate_choices, evaluate_spread,
+    legal_actions, new_state, new_state_with_pool, playable, playout_with_policy, projection,
+    rollout_decks, shuffle_pile, step, value, variants, weights_for,
 };
 use gk_rules::{
     Card, CardRule, CardType, Drink, Effect, ItemRule, StanceKind, TriggerData, TurnType,
@@ -68,6 +68,52 @@ fn option_keys_tuple<'py>(py: Python<'py>, keys: &[OptionKey]) -> PyResult<Py<Py
         items.push(option_key_to_py(py, k)?);
     }
     Ok(PyTuple::new(py, items)?.unbind())
+}
+
+fn search_result_to_py<'py>(py: Python<'py>, res: &SearchResult) -> PyResult<Py<PyDict>> {
+    let out = PyDict::new(py);
+    out.set_item("best", res.best_action.to_i32())?;
+    out.set_item("objective", res.objective.as_str())?;
+    out.set_item("total_rollouts", res.total_rollouts)?;
+
+    let stats_dict = PyDict::new(py);
+    let value_dict = PyDict::new(py);
+    let choices_dict = PyDict::new(py);
+    let samples_dict = PyDict::new(py);
+    let traces_dict = PyDict::new(py);
+    for a in &res.actions {
+        let aid = a.action.to_i32();
+        if let Some(p) = a.p_reach {
+            stats_dict.set_item(aid, (a.mean, a.rollouts, p))?;
+        } else {
+            stats_dict.set_item(aid, (a.mean, a.rollouts))?;
+        }
+        value_dict.set_item(aid, a.objective_value)?;
+        if !a.best_choices.is_empty() {
+            choices_dict.set_item(aid, option_keys_tuple(py, &a.best_choices)?)?;
+        }
+        samples_dict.set_item(aid, a.samples.clone())?;
+        traces_dict.set_item(aid, a.traces.clone())?;
+    }
+    out.set_item("stats", stats_dict)?;
+    out.set_item("value", value_dict)?;
+    out.set_item("choices", choices_dict)?;
+    out.set_item("samples", samples_dict)?;
+    out.set_item("traces", traces_dict)?;
+
+    let variants_dict = PyDict::new(py);
+    let vsamples_dict = PyDict::new(py);
+    let cval_dict = PyDict::new(py);
+    for v in &res.variants {
+        let key = (v.action.to_i32(), option_keys_tuple(py, &v.forced)?);
+        variants_dict.set_item(&key, (v.mean, v.rollouts))?;
+        vsamples_dict.set_item(&key, v.samples.clone())?;
+        cval_dict.set_item(&key, v.objective_value)?;
+    }
+    out.set_item("variants", variants_dict)?;
+    out.set_item("vsamples", vsamples_dict)?;
+    out.set_item("choice_values", cval_dict)?;
+    Ok(out.unbind())
 }
 
 fn py_to_forced_choice(obj: &Bound<'_, PyAny>) -> PyResult<ForcedChoice> {
@@ -1289,50 +1335,76 @@ impl PyExam {
         let state_clone = self.state.clone();
         let model_arc = model.map(|m| Arc::clone(&m.inner));
         let res = py.allow_threads(move || evaluate(&state_clone, &cfg, model_arc.as_deref()));
+        search_result_to_py(py, &res)
+    }
 
-        let out = PyDict::new(py);
-        out.set_item("best", res.best_action.to_i32())?;
-        out.set_item("objective", res.objective.as_str())?;
-        out.set_item("total_rollouts", res.total_rollouts)?;
-
-        let stats_dict = PyDict::new(py);
-        let value_dict = PyDict::new(py);
-        let choices_dict = PyDict::new(py);
-        let samples_dict = PyDict::new(py);
-        let traces_dict = PyDict::new(py);
-        for a in &res.actions {
-            let aid = a.action.to_i32();
-            if let Some(p) = a.p_reach {
-                stats_dict.set_item(aid, (a.mean, a.rollouts, p))?;
-            } else {
-                stats_dict.set_item(aid, (a.mean, a.rollouts))?;
-            }
-            value_dict.set_item(aid, a.objective_value)?;
-            if !a.best_choices.is_empty() {
-                choices_dict.set_item(aid, option_keys_tuple(py, &a.best_choices)?)?;
-            }
-            samples_dict.set_item(aid, a.samples.clone())?;
-            traces_dict.set_item(aid, a.traces.clone())?;
-        }
-        out.set_item("stats", stats_dict)?;
-        out.set_item("value", value_dict)?;
-        out.set_item("choices", choices_dict)?;
-        out.set_item("samples", samples_dict)?;
-        out.set_item("traces", traces_dict)?;
-
-        let variants_dict = PyDict::new(py);
-        let vsamples_dict = PyDict::new(py);
-        let cval_dict = PyDict::new(py);
-        for v in &res.variants {
-            let key = (v.action.to_i32(), option_keys_tuple(py, &v.forced)?);
-            variants_dict.set_item(&key, (v.mean, v.rollouts))?;
-            vsamples_dict.set_item(&key, v.samples.clone())?;
-            cval_dict.set_item(&key, v.objective_value)?;
-        }
-        out.set_item("variants", variants_dict)?;
-        out.set_item("vsamples", vsamples_dict)?;
-        out.set_item("choice_values", cval_dict)?;
-        Ok(out.unbind())
+    #[pyo3(signature = (
+        budget=1.0,
+        max_rollouts=None,
+        target=None,
+        objective=None,
+        workers=1,
+        seed=0,
+        model=None,
+        width=48,
+        depth=10,
+        worlds=8,
+        expand=true,
+        only=None,
+        collect_traces=true,
+        rollout_depth=1,
+        mode="auto",
+        plan_weights=None
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn beam_evaluate<'py>(
+        &self,
+        py: Python<'py>,
+        budget: f64,
+        max_rollouts: Option<usize>,
+        target: Option<f64>,
+        objective: Option<&str>,
+        workers: usize,
+        seed: u64,
+        model: Option<&PyDistillModel>,
+        width: usize,
+        depth: usize,
+        worlds: usize,
+        expand: bool,
+        only: Option<i32>,
+        collect_traces: bool,
+        rollout_depth: usize,
+        mode: &str,
+        plan_weights: Option<&str>,
+    ) -> PyResult<Py<PyDict>> {
+        let eff_obj = objective.or(if self.state.is_lesson && target.is_none() {
+            Some("lesson")
+        } else {
+            None
+        });
+        let obj = Objective::from_name(eff_obj, target).map_err(PyValueError::new_err)?;
+        let beam_mode = BeamMode::from_name(mode).map_err(PyValueError::new_err)?;
+        let cfg = BeamConfig {
+            budget_s: budget,
+            max_rollouts,
+            objective: obj,
+            target,
+            width: width.max(1),
+            depth,
+            worlds,
+            expand,
+            only: only.map(Action::from_i32),
+            workers: workers.max(1),
+            seed,
+            weights: plan_weights.map(PlanWeights::for_plan),
+            collect_traces,
+            rollout_depth: rollout_depth.max(1),
+            mode: beam_mode,
+        };
+        let state_clone = self.state.clone();
+        let model_arc = model.map(|m| Arc::clone(&m.inner));
+        let res = py.allow_threads(move || beam_evaluate(&state_clone, &cfg, model_arc.as_deref()));
+        search_result_to_py(py, &res)
     }
 
     #[pyo3(signature = (
@@ -1502,7 +1574,14 @@ impl PyExam {
         depth=1,
         z=RACE_Z,
         expand=true,
-        plan_weights=None
+        plan_weights=None,
+        solver="race",
+        beam_width=48,
+        beam_depth=10,
+        beam_worlds=8,
+        beam_mode="auto",
+        beam_rollout_depth=1,
+        known_deal=false
     ))]
     #[allow(clippy::too_many_arguments)]
     fn play_game<'py>(
@@ -1520,6 +1599,13 @@ impl PyExam {
         z: f64,
         expand: bool,
         plan_weights: Option<&str>,
+        solver: &str,
+        beam_width: usize,
+        beam_depth: usize,
+        beam_worlds: usize,
+        beam_mode: &str,
+        beam_rollout_depth: usize,
+        known_deal: bool,
     ) -> PyResult<Py<PyDict>> {
         let eff_obj = objective.or(if self.state.is_lesson && target.is_none() {
             Some("lesson")
@@ -1527,6 +1613,16 @@ impl PyExam {
             None
         });
         let obj = Objective::from_name(eff_obj, target).map_err(PyValueError::new_err)?;
+        let use_beam = match solver {
+            "race" => false,
+            "beam" => true,
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "unknown solver `{other}` (expected race or beam)"
+                )));
+            }
+        };
+        let bmode = BeamMode::from_name(beam_mode).map_err(PyValueError::new_err)?;
         let model_arc = model.map(|m| Arc::clone(&m.inner));
         let weights = plan_weights.map(PlanWeights::for_plan);
 
@@ -1551,24 +1647,49 @@ impl PyExam {
                         (acts[0], Vec::new())
                     } else {
                         let mut view = s.clone();
-                        shuffle_pile(&mut view, &mut hide_rng);
+                        if known_deal {
+                            view.known = view.deck.len();
+                        } else {
+                            shuffle_pile(&mut view, &mut hide_rng);
+                        }
                         let t0 = Instant::now();
-                        let cfg = SearchConfig {
-                            budget_s: budget,
-                            max_rollouts,
-                            objective: obj,
-                            target,
-                            z,
-                            expand,
-                            eps,
-                            depth,
-                            workers: workers.max(1),
-                            seed: search_rng.next_u64(),
-                            weights,
-                            collect_traces: false,
-                            ..Default::default()
+                        let res = if use_beam {
+                            let bcfg = BeamConfig {
+                                budget_s: budget,
+                                max_rollouts,
+                                objective: obj,
+                                target,
+                                width: beam_width.max(1),
+                                depth: beam_depth,
+                                worlds: beam_worlds,
+                                expand,
+                                only: None,
+                                workers: workers.max(1),
+                                seed: search_rng.next_u64(),
+                                weights,
+                                collect_traces: false,
+                                rollout_depth: beam_rollout_depth.max(1),
+                                mode: bmode,
+                            };
+                            beam_evaluate(&view, &bcfg, model_arc.as_deref())
+                        } else {
+                            let cfg = SearchConfig {
+                                budget_s: budget,
+                                max_rollouts,
+                                objective: obj,
+                                target,
+                                z,
+                                expand,
+                                eps,
+                                depth,
+                                workers: workers.max(1),
+                                seed: search_rng.next_u64(),
+                                weights,
+                                collect_traces: false,
+                                ..Default::default()
+                            };
+                            evaluate(&view, &cfg, model_arc.as_deref())
                         };
-                        let res = evaluate(&view, &cfg, model_arc.as_deref());
                         let dt = t0.elapsed().as_secs_f64();
                         think_s += dt;
                         if dt > think_max_s {

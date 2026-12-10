@@ -44,6 +44,9 @@ _RUST_WEIGHTS = frozenset(("", "センス", "センス-timed", "ロジック", "
                            "sense", "sense-timed", "logic", "anomaly"))
 _RUST_RACE_KEYS = frozenset(("eps", "z", "zf", "min_rounds", "elim0", "depth", "expand",
                              "only", "weights", "model", "horizon", "tuned"))
+_RUST_BEAM_KEYS = frozenset(("width", "depth", "worlds", "expand", "only", "weights",
+                             "model", "rollout_depth", "mode"))
+_RUST_BEAM_MODES = frozenset(("auto", "pimc", "world", "worlds", "shared", "coupled"))
 
 RACE_Z = 2.5
 W_FOCUS = 1.0
@@ -1146,7 +1149,14 @@ def _gnrpa(s: State, budget: float, rng: random.Random, max_rollouts: int | None
     return _with_samples(out, votes)
 
 
+def _beam_py_fallback(s: State, budget: float, rng: random.Random, max_rollouts: int | None,
+                      target: float | None, **_kw) -> dict[int, tuple]:
+    """Pure-Python fallback for `solver="beam"` when `gk_py` is disabled or not built."""
+    return _race(s, budget, rng, max_rollouts, target, eps=0.0, tuned=True)
+
+
 SOLVERS = {"ucb": _ucb, "race": functools.partial(_race, eps=0.0, tuned=True),
+           "beam": _beam_py_fallback,
            "plan": functools.partial(_race, eps=0.0, tuned=True, plans=True),
            "race-untuned": _race, "gnrpa": _gnrpa}
 
@@ -1353,6 +1363,57 @@ def _parse_rust_race(name: str) -> dict | None:
     }
 
 
+def _parse_rust_beam(name: str) -> dict | None:
+    """Parse a `SOLVERS` name if it can run on the Rust multi-turn beam core (`beam_evaluate`), else None."""
+    base, _, args = name.partition(":")
+    if base != "beam":
+        return None
+    kw: dict = {}
+    if args:
+        def val(v: str):
+            if v in ("True", "False"):
+                return v == "True"
+            try:
+                return float(v)
+            except ValueError:
+                return v
+        try:
+            kw = {k: val(v) for k, v in (x.split("=", 1) for x in args.split(","))}
+        except ValueError:
+            return None
+    if not set(kw) <= _RUST_BEAM_KEYS:
+        return None
+    plan_weights = kw.get("weights")
+    if plan_weights is not None:
+        plan_weights = str(plan_weights)
+        if plan_weights not in _RUST_WEIGHTS:
+            return None
+    mode = str(kw.get("mode", "auto"))
+    if mode not in _RUST_BEAM_MODES:
+        return None
+    model = None
+    if kw.get("model"):
+        try:
+            model = _rust.distill_model(str(kw["model"]))
+        except Exception as exc:  # noqa: BLE001
+            _log_rust_fallback(exc)
+            return None
+        if model is None:
+            return None
+    only = kw.get("only")
+    return {
+        "width": max(1, int(kw.get("width", 48))),
+        "depth": max(0, int(kw.get("depth", 10))),
+        "worlds": max(0, int(kw.get("worlds", 8))),
+        "expand": bool(kw.get("expand", True)),
+        "only": None if only is None else int(only),
+        "rollout_depth": max(1, int(kw.get("rollout_depth", 1))),
+        "mode": mode,
+        "plan_weights": plan_weights,
+        "model": model,
+    }
+
+
 def _rust_stats(res: dict) -> Stats:
     """Wrap `gk_py.PyExam.evaluate()` output in the exact Python `Stats` shape."""
     st = Stats(
@@ -1394,6 +1455,32 @@ def evaluate(s: State, budget: float = 1.0, rng: random.Random | None = None, ma
     acts = legal_actions(s)
     if len(acts) <= 1:
         return _score(Stats({a: _stat(float(s.score), 0, 0, target) for a in acts}), obj, target)
+    if _rust.enabled() and (bcfg := _parse_rust_beam(name)) is not None:
+        try:
+            exam = _rust.state_to_exam(s, seed=0)
+        except Exception as exc:  # noqa: BLE001
+            _log_rust_fallback(exc)
+            exam = None
+        if exam is not None:
+            res = exam.beam_evaluate(
+                budget=float(budget),
+                max_rollouts=max_rollouts,
+                target=None if target is None else float(target),
+                objective=obj,
+                workers=_rust.rust_workers(workers),
+                seed=rng.getrandbits(64),
+                model=bcfg["model"],
+                width=bcfg["width"],
+                depth=bcfg["depth"],
+                worlds=bcfg["worlds"],
+                expand=bcfg["expand"],
+                only=bcfg["only"],
+                collect_traces=True,
+                rollout_depth=bcfg["rollout_depth"],
+                mode=bcfg["mode"],
+                plan_weights=bcfg["plan_weights"],
+            )
+            return _rust_stats(res)
     if _rust.enabled() and (rcfg := _parse_rust_race(name)) is not None:
         try:
             exam = _rust.state_to_exam(s, seed=0)
@@ -1557,7 +1644,11 @@ def evaluate_spread(s: State, budget: float = 1.0, rng: random.Random | None = N
     acts = legal_actions(s)
     name = solver or DEFAULT
     if len(acts) == 1:
-        if _rust.enabled() and (rcfg := _parse_rust_race(name)) is not None:
+        rcfg = _parse_rust_race(name) if _rust.enabled() else None
+        if rcfg is None and _rust.enabled() and (bcfg := _parse_rust_beam(name)) is not None:
+            rcfg = {"model": bcfg["model"], "eps": 0.0, "depth": bcfg["rollout_depth"],
+                    "plan_weights": bcfg["plan_weights"]}
+        if rcfg is not None:
             try:
                 exam = _rust.state_to_exam(s, seed=0)
             except Exception as exc:  # noqa: BLE001

@@ -24,6 +24,7 @@ import copy
 import json
 import logging
 import math
+import os
 import random
 import re
 import time
@@ -1092,6 +1093,19 @@ def rollouts(stats: dict) -> int:
     return sum(int(v[1]) for v in stats.values())
 
 
+def known_solver_for(s: sim.State) -> str | None:
+    """Optional solver override for known-deal positions (`GK_KNOWN_SOLVER`, e.g. `beam` or `beam:mode=shared`).
+
+    Returns `None` (default `race`) unless `GK_KNOWN_SOLVER` is set AND the state carries known
+    opening draws (`s.known > 0`) or active backward-FY reshuffle intervals (`s.reshuffle_pos < len(s.reshuffle_u)`).
+    """
+    spec = os.environ.get("GK_KNOWN_SOLVER", "").strip()
+    if not spec:
+        return None
+    has_ru = bool(s.reshuffle_u) and s.reshuffle_pos < len(s.reshuffle_u)
+    return spec if (s.known > 0 or has_ru) else None
+
+
 def rank_stats(stats: dict) -> list[tuple[int, tuple]]:
     """`stats` best first, in the same order `search.best` picks (objective value, then mean, then rollouts)."""
     val = getattr(stats, "value", None)
@@ -2148,7 +2162,9 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
     log.info("timing battle setup: %s", clock(r).line())
     if old := getattr(r, "road_ahead", None):  # a search ahead left by a battle that failed mid-way
         await old.drop()
-    ahead = r.road_ahead = Ahead(lambda st_, b, g, o: search.evaluate(st_, b, target=g, objective=o))
+    ahead = r.road_ahead = Ahead(
+        lambda st_, b, g, o: search.evaluate(st_, b, target=g, objective=o, solver=known_solver_for(st_))
+    )
     params = (budget, goal, objective)
     dry = None  # the guess's key at a turn change without the list: counted, not searched
     local_skips = 0  # searches ahead not started because gk-actions reads locally (ocr_remote)
@@ -2360,7 +2376,10 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
                 with clock(r).span("think"):
                     stats = await ahead.take(m.s, params)
                     if stats is None:
-                        stats = await asyncio.to_thread(lambda: search.evaluate(m.s, budget, target=goal, objective=objective))
+                        stats = await asyncio.to_thread(
+                            lambda: search.evaluate(m.s, budget, target=goal, objective=objective,
+                                                    solver=known_solver_for(m.s))
+                        )
                         log.info("ahead: T%d searched now, %d rollouts", m.s.turn, rollouts(stats))
                     else:
                         log.info("ahead: T%d searched ahead, used, %d rollouts", m.s.turn, rollouts(stats))

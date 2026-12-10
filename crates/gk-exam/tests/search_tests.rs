@@ -2,11 +2,11 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use gk_exam::{
-    Action, DelayedEntry, DistillModel, DistillScratch, DistillWeightsJson, N_DENSE, Objective,
-    OptionKey, PctKind, PlanWeights, Rng, RolloutPolicy, SearchConfig, StageSetup, TurnBuff,
-    apply, calibrated, choose_action, encode_dense, evaluate, evaluate_choices, evaluate_spread,
-    legal_actions, new_state, plan_of, playout, playout_with_policy, projection, rollout_decks,
-    value, value_timed, variants, weights_for,
+    Action, BeamConfig, BeamMode, DelayedEntry, DistillModel, DistillScratch, DistillWeightsJson,
+    N_DENSE, Objective, OptionKey, PctKind, PlanWeights, Rng, RolloutPolicy, SearchConfig,
+    StageSetup, TurnBuff, apply, beam_evaluate, calibrated, choose_action, encode_dense, evaluate,
+    evaluate_choices, evaluate_spread, legal_actions, new_state, plan_of, playout,
+    playout_with_policy, projection, rollout_decks, value, value_timed, variants, weights_for,
 };
 use gk_rules::{
     Card, CardFlag, CardRule, CardType, CmpOp, Cond, Cost, Effect, Resource, ValueSource,
@@ -622,4 +622,198 @@ fn rollout_decks_supports_seeded_type_counts() {
     assert_eq!(a[0].scores, b[0].scores);
     assert_ne!(a[0].scores, c[0].scores);
     assert!(a[0].mean > 0.0);
+}
+
+#[test]
+fn beam_exploits_discard_order_manipulation_via_reshuffle_u() {
+    // 6-card deck across 4 turns with a massive 100x jackpot on Turn 4:
+    // Turn 1 hand: [0: build (focus+5), 1: finisher (score 100), 2: filler (score 1)]
+    // Opening deck (top drawn first): [5: filler, 4: filler, 3: filler] -> Turn 2 draws [3, 4, 5].
+    // Backward-FY stream u = [0.05, 0.99, 0.99, 0.99, 0.99] swaps arr[5] <-> arr[0] and leaves
+    // indices 1..4 untouched, so discard[0] (the card played on Turn 1!) lands at arr[5] -> drawn
+    // on Turn 4 (100x mult), while the unplayed Turn 1 cards stay at indices 1..2 -> Turn 3 (1x)!
+    let c_build = mk_card("build", "センス", 0, vec![gain_eff(Resource::Focus, 5.0)]);
+    let c_fin = mk_card("finisher", "センス", 0, vec![score_eff(100)]);
+    let c_fill = mk_card("filler", "フリー", 0, vec![score_eff(1)]);
+    let deck = vec![
+        c_build,
+        c_fin,
+        c_fill.clone(),
+        c_fill.clone(),
+        c_fill.clone(),
+        c_fill,
+    ];
+    let mut rng = Rng::seed_from_u64(0);
+    let mut s = new_state(&deck, &[1.0, 1.0, 1.0, 100.0], 30, &mut rng, None, None, false);
+    s.hand.clear();
+    s.hand.extend([0, 1, 2]);
+    s.deck.clear();
+    s.deck.extend([5, 4, 3]);
+    s.known = 3;
+    s.plays_left = 1;
+    // Narrow pinned intervals: u_0 in [0.04, 0.06) -> j=0 for m=6; u_1..u_4 in [0.98, 0.999) -> j=i
+    s.reshuffle_u = Some(std::sync::Arc::from(vec![
+        (0.04, 0.06),
+        (0.98, 0.999),
+        (0.98, 0.999),
+        (0.98, 0.999),
+        (0.98, 0.999),
+    ]));
+    s.reshuffle_pos = 0;
+
+    let cfg = BeamConfig {
+        budget_s: 1.0,
+        max_rollouts: Some(200),
+        width: 16,
+        depth: 4,
+        worlds: 4,
+        seed: 7,
+        ..Default::default()
+    };
+    let res = beam_evaluate(&s, &cfg, None);
+    assert_eq!(
+        res.best_action,
+        Action::Play(1),
+        "beam should play finisher on T1 to route it via discard[0] to the 100x Turn 4; stats={:?}",
+        res.actions.iter().map(|a| (a.action, a.mean)).collect::<Vec<_>>()
+    );
+    let fin_mean = res.action(Action::Play(1)).unwrap().mean;
+    let build_mean = res.action(Action::Play(0)).unwrap().mean;
+    assert!(
+        fin_mean > 9_000.0 && fin_mean > build_mean * 5.0,
+        "finisher T1 ({fin_mean}) should massively beat build T1 ({build_mean})"
+    );
+}
+
+#[test]
+fn beam_all_objectives_modes_and_determinism() {
+    let deck = make_sense_deck();
+    let mut rng = Rng::seed_from_u64(13);
+    let mut s = new_state(&deck, &[2.0, 3.0, 4.0, 5.0, 8.0], 30, &mut rng, None, None, true);
+    s.known = s.deck.len();
+
+    let objectives = [
+        (Objective::Mean, None),
+        (Objective::Target(120.0), Some(120.0)),
+        (Objective::Upside, None),
+        (Objective::Safe, None),
+        (Objective::Mean, Some(120.0)),
+    ];
+    for mode in [BeamMode::Auto, BeamMode::Pimc, BeamMode::Shared] {
+        for (obj, target) in objectives {
+            let cfg = BeamConfig {
+                budget_s: 1.0,
+                max_rollouts: Some(120),
+                objective: obj,
+                target,
+                width: 12,
+                depth: 3,
+                worlds: 4,
+                workers: 2,
+                seed: 42,
+                mode,
+                ..Default::default()
+            };
+            let r1 = beam_evaluate(&s, &cfg, None);
+            let r2 = beam_evaluate(&s, &cfg, None);
+            assert_eq!(r1.best_action, r2.best_action);
+            assert_eq!(r1.total_rollouts, r2.total_rollouts);
+            assert_eq!(r1.actions.len(), legal_actions(&s).len());
+            for (a1, a2) in r1.actions.iter().zip(r2.actions.iter()) {
+                assert_eq!(a1.action, a2.action);
+                assert_eq!(a1.samples, a2.samples);
+                assert_eq!(a1.rollouts, a1.samples.len());
+                assert_eq!(a1.traces.len(), a1.samples.len());
+                for (tr, &sm) in a1.traces.iter().zip(a1.samples.iter()) {
+                    assert_eq!(*tr.last().unwrap() as f64, sm);
+                }
+                if target.is_some() {
+                    assert!(a1.p_reach.is_some());
+                } else {
+                    assert!(a1.p_reach.is_none());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn beam_expands_choice_points_and_picks_strongest_copy() {
+    let copy_card = mk_card(
+        "copy_obj",
+        "センス",
+        0,
+        vec![Effect::Zone {
+            op: "copy_hand_bottom".to_string(),
+            n: 1,
+            src: String::new(),
+            where_: String::new(),
+            name: String::new(),
+        }],
+    );
+    let strong = mk_card("strong_hit", "センス", 0, vec![score_eff(80)]);
+    let weak = mk_card("weak_hit", "センス", 0, vec![score_eff(1)]);
+    let deck = vec![
+        copy_card,
+        strong,
+        weak.clone(),
+        weak.clone(),
+        weak.clone(),
+        weak,
+    ];
+    let mut rng = Rng::seed_from_u64(0);
+    let mut s = new_state(&deck, &[1.0, 2.0, 3.0, 10.0], 20, &mut rng, None, None, false);
+    s.hand = smallvec::smallvec![0, 1, 2];
+    s.deck = smallvec::smallvec![3, 4, 5];
+    s.known = 3;
+
+    let cfg = BeamConfig {
+        budget_s: 1.0,
+        max_rollouts: Some(120),
+        width: 16,
+        depth: 3,
+        worlds: 4,
+        expand: true,
+        seed: 5,
+        ..Default::default()
+    };
+    let res = beam_evaluate(&s, &cfg, None);
+    assert!(!res.variants.is_empty(), "choice variants must be populated");
+    let chosen = res.best_choices(Action::Play(0));
+    assert_eq!(chosen.len(), 1);
+    match &chosen[0] {
+        OptionKey::Card { name, .. } => assert_eq!(name, "strong_hit"),
+        other => panic!("expected strong_hit choice, got {other:?}"),
+    }
+}
+
+#[test]
+fn beam_respects_budget_and_handles_straddling_reshuffle_u() {
+    let deck = make_sense_deck();
+    let mut rng = Rng::seed_from_u64(99);
+    let mut s = new_state(&deck, &[2.0; 10], 30, &mut rng, None, None, true);
+    s.known = s.deck.len();
+    // Straddling intervals across multiple swaps
+    s.reshuffle_u = Some(std::sync::Arc::from(vec![(0.1, 0.9); 12]));
+    s.reshuffle_pos = 0;
+
+    let t0 = std::time::Instant::now();
+    let cfg = BeamConfig {
+        budget_s: 0.05,
+        max_rollouts: None,
+        width: 32,
+        depth: 8,
+        worlds: 8,
+        workers: 2,
+        seed: 123,
+        ..Default::default()
+    };
+    let res = beam_evaluate(&s, &cfg, None);
+    let dt = t0.elapsed().as_secs_f64();
+    assert!(dt < 0.35, "beam overshot tight 0.05s budget: took {dt:.3}s");
+    assert!(res.total_rollouts > 0);
+    assert_eq!(res.actions.len(), legal_actions(&s).len());
+    for a in &res.actions {
+        assert!(a.rollouts >= 1, "every legal action must have >= 1 sample");
+    }
 }

@@ -476,3 +476,137 @@ def test_reshuffle_u_python_rust_parity_across_r1_and_r2():
     # With pinned opening + pinned R1, greedy playout scores across worlds should have zero variance for REST!
     rest_samples = st.samples[sim.REST]
     assert len(rest_samples) >= 4 and len(set(rest_samples)) == 1
+
+
+# ───────────────────────────── 7. Multi-Turn Beam Search (`solver="beam"`) ─────────────────────────────
+
+@pytest.mark.parametrize("objective,target", [
+    ("mean", None),
+    ("target", 100.0),
+    ("upside", None),
+    ("safe", None),
+    ("mean", 100.0),
+])
+def test_beam_evaluate_shape_objectives_and_determinism(objective, target):
+    _needs_rust()
+    s = _sample_battle_state()
+    s.known = len(s.deck)
+
+    st1 = search.evaluate(
+        s.copy(), max_rollouts=120, rng=random.Random(19), target=target,
+        objective=objective, solver="beam:width=12,depth=3,worlds=4", workers=2,
+    )
+    st2 = search.evaluate(
+        s.copy(), max_rollouts=120, rng=random.Random(19), target=target,
+        objective=objective, solver="beam:width=12,depth=3,worlds=4", workers=2,
+    )
+    assert st1 == st2
+    assert isinstance(st1, search.Stats)
+    assert set(st1.keys()) == set(sim.legal_actions(s))
+    assert st1.objective == objective
+    assert set(st1.value.keys()) == set(st1.keys())
+    for a in st1:
+        assert len(st1[a]) == (3 if target is not None else 2)
+        assert len(st1.samples[a]) == st1[a][1] >= 1
+        assert len(st1.traces[a]) == st1[a][1]
+        assert all(isinstance(tr, tuple) for tr in st1.traces[a])
+        assert [tr[-1] for tr in st1.traces[a]] == st1.samples[a]
+
+    best_a = search.best(st1)
+    proj = search.projection(st1, best_a, s.turn)
+    assert proj is not None and proj["rollouts"] == st1[best_a][1]
+    sp = search.evaluate_spread(s.copy(), max_rollouts=80, rng=random.Random(19),
+                                solver="beam:width=8,depth=2,worlds=4", workers=1)
+    assert set(sp.keys()) == set(sim.legal_actions(s))
+    assert sp[best_a]["p10"] <= sp[best_a]["p50"] <= sp[best_a]["p90"]
+
+
+def test_beam_exploits_known_deal_and_reshuffle_u_discard_order():
+    _needs_rust()
+    from gk.exam import deals
+
+    c_build = mk("準備", ["集中+5"], cost=0, card_type="mental")
+    c_fin = mk("大打点", ["パラメータ+100"], cost=0)
+    c_fill = mk("空", ["パラメータ+1"], cost=0)
+    deck = [c_build, c_fin, c_fill, c_fill, c_fill, c_fill]
+    s = sim.new_state(deck, [1.0, 1.0, 1.0, 100.0], 30, random.Random(0), start=False)
+    s.hand = [0, 1, 2]
+    s.deck = [5, 4, 3]
+    s.known = 3
+    s.plays_left = 1
+    # u_0 in [0.04, 0.06) swaps discard[0] to arr[5] (Turn 4 = 100x), u_1..u_4 no-op.
+    deals.apply(s, {"reshuffle_u": [[0.04, 0.06], [0.98, 0.999], [0.98, 0.999], [0.98, 0.999], [0.98, 0.999]]})
+
+    st = search.evaluate(s.copy(), max_rollouts=200, rng=random.Random(7),
+                         solver="beam:width=16,depth=4,worlds=4", workers=1)
+    assert search.best(st) == 1
+    assert st[1][0] > 9000.0 and st[1][0] > st[0][0] * 5.0
+
+    # Compatible with deals.explore (both deterministic and multi-world stats)
+    deal = {"tries": [{"plays": [[1, "準備"]], "score": 500}]}
+    picked, _why = deals.explore(
+        st, search.best(st), lambda a: "SKIP" if a == sim.REST else s.cards[a].name,
+        deal, [], z=2.5,
+    )
+    assert picked == 1
+
+
+def test_beam_choice_points_budget_and_python_fallback(monkeypatch):
+    _needs_rust()
+    import time
+
+    copy_item = "アクティブスキルカード使用時、手札を1枚まで選択し、山札の一番下に複製(試験・ステージ内5回)"
+    c_act = mk("攻め", ["パラメータ+10"], cost=0)
+    c_big = mk("大打点", ["パラメータ+80"], cost=0)
+    c_small = mk("小打点", ["パラメータ+1"], cost=0)
+    s, _ = sim_state((c_act, c_big, c_small, c_small, c_small, c_small), turns=(1.0, 2.0, 5.0, 10.0))
+    s.hand = [0, 1, 2]
+    s.deck = [3, 4, 5]
+    s.known = 3
+    sim.add_stage(s, items=[effects_of(compile_text(copy_item)[0])], now=1)
+    expected_vs = set(search.variants(s, 0))
+    assert len(expected_vs) == 3
+
+    st = search.evaluate(s.copy(), max_rollouts=120, rng=random.Random(3),
+                         solver="beam:width=12,depth=3,worlds=4", workers=1)
+    assert st.variants
+    assert 0 in st.choices
+    assert st.choices[0] in expected_vs
+    assert st.choices[0][0][0] == "大打点"
+
+    # Tight time budget adherence
+    sb = _sample_battle_state()
+    sb.known = len(sb.deck)
+    t0 = time.perf_counter()
+    stb = search.evaluate(sb.copy(), budget=0.05, rng=random.Random(5),
+                          solver="beam:width=32,depth=8,worlds=8", workers=2)
+    dt = time.perf_counter() - t0
+    assert dt < 0.40
+    assert all(stb[a][1] >= 1 for a in stb)
+
+    # Pure-Python fallback when GK_RUST_SEARCH=0 does not raise
+    monkeypatch.setenv("GK_RUST_SEARCH", "0")
+    st_py = search.evaluate(sb.copy(), max_rollouts=20, rng=random.Random(5),
+                            solver="beam:width=8,depth=2,worlds=2", workers=1)
+    assert set(st_py.keys()) == set(sim.legal_actions(sb))
+
+
+def test_road_known_solver_env(monkeypatch):
+    from gk.agent.road import known_solver_for
+
+    s = _sample_battle_state()
+    s.known = 0
+    s.reshuffle_u = ()
+    monkeypatch.delenv("GK_KNOWN_SOLVER", raising=False)
+    assert known_solver_for(s) is None
+
+    monkeypatch.setenv("GK_KNOWN_SOLVER", "beam:mode=shared")
+    assert known_solver_for(s) is None   # unknown deal still uses default race
+    s.known = 3
+    assert known_solver_for(s) == "beam:mode=shared"
+    s.known = 0
+    s.reshuffle_u = ((0.1, 0.2),)
+    s.reshuffle_pos = 0
+    assert known_solver_for(s) == "beam:mode=shared"
+    s.reshuffle_pos = 1
+    assert known_solver_for(s) is None   # exhausted reshuffle_u falls back to default race

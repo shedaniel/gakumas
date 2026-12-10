@@ -264,6 +264,7 @@ def run_idolroad(
     jobs: int,
     workers: int,
     status_filter: set[str],
+    known_deal: bool = False,
 ) -> None:
     d = gbench.load("idolroad")
     assert d is not None, "idolroad dataset not found under GK_DATA/gbench"
@@ -305,16 +306,29 @@ def run_idolroad(
         def run_one(item: dict) -> dict:
             if mode == "rust-race":
                 e = gk_py.PyExam.from_stage_json(lib, item["cfg_json"], seed=0)
-                r = e.play_game(budget=budget, workers=workers, seed=0)
+                r = e.play_game(budget=budget, workers=workers, seed=0, known_deal=known_deal)
                 return {**item, **r}
             elif mode == "rust-distill":
                 assert rs_model is not None, "q12.npz not found"
                 e = gk_py.PyExam.from_stage_json(lib, item["cfg_json"], seed=0)
-                r = e.play_game(budget=budget, workers=workers, seed=0, model=rs_model)
+                r = e.play_game(budget=budget, workers=workers, seed=0, model=rs_model, known_deal=known_deal)
                 return {**item, **r}
             elif mode == "rust-race-d2":
                 e = gk_py.PyExam.from_stage_json(lib, item["cfg_json"], seed=0)
-                r = e.play_game(budget=budget, workers=workers, seed=0, depth=2)
+                r = e.play_game(budget=budget, workers=workers, seed=0, depth=2, known_deal=known_deal)
+                return {**item, **r}
+            elif mode == "rust-beam" or mode.startswith("rust-beam:"):
+                bkw: dict = {}
+                _, _, args = mode.partition(":")
+                if args:
+                    for kv in args.split(","):
+                        k, v = kv.split("=", 1)
+                        if k == "mode":
+                            bkw["beam_mode"] = v
+                        elif k in ("width", "depth", "worlds", "rollout_depth"):
+                            bkw[f"beam_{k}"] = int(v)
+                e = gk_py.PyExam.from_stage_json(lib, item["cfg_json"], seed=0)
+                r = e.play_game(budget=budget, workers=workers, seed=0, solver="beam", known_deal=known_deal, **bkw)
                 return {**item, **r}
             elif mode == "py-race":
                 s, rng = build(item["cfg"], seed=0)
@@ -410,6 +424,7 @@ def main() -> None:
     ap.add_argument("--jobs", type=int, default=min(8, os.cpu_count() or 4))
     ap.add_argument("--workers", type=int, default=1)
     ap.add_argument("--status", default="ok")
+    ap.add_argument("--known", action="store_true", help="Expose exact draw pile order (fixed-seed known deal)")
     a = ap.parse_args()
 
     gk_py = load_gk_py(a.so)
@@ -419,16 +434,18 @@ def main() -> None:
     if a.parity:
         run_parity(gk_py, lib, a.model)
     if a.idolroad:
+        sep = ";" if ";" in a.modes else ","
         run_idolroad(
             gk_py,
             lib,
             a.model,
-            [m.strip() for m in a.modes.split(",") if m.strip()],
+            [m.strip() for m in a.modes.split(sep) if m.strip()],
             a.budget,
             a.limit,
             a.jobs,
             a.workers,
             set(a.status.split(",")),
+            known_deal=a.known,
         )
 
 

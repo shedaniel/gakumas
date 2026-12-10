@@ -2,8 +2,9 @@
 //! distilled-policy rollouts, choice-point expansion, spread/projection summaries,
 //! and coupled-deal deck evaluation (mirrors `server/gk/exam/search.py` & `deckeval.py`).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use gk_rules::{Card, CmpOp, Cond, Effect, Resource, TriggerEvent, TurnType, ValueSource};
@@ -2541,6 +2542,2143 @@ pub fn evaluate_choices(
 /// Pick the best action (`search.choose`).
 pub fn choose_action(s: &State, cfg: &SearchConfig, model: Option<&DistillModel>) -> Action {
     evaluate(s, cfg, model).best_action
+}
+
+// ───────────────────────────── multi-turn beam search ─────────────────────────────
+
+const BEAM_STREAM_LEN: usize = 64;
+const BEAM_MAX_INTERIOR_VARIANTS: usize = 8;
+
+/// Multi-world coordination mode for [`beam_evaluate`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum BeamMode {
+    /// Automatic selection:
+    /// - Fully deterministic states (all draws known & pinned): single-world beam (`W = 1`).
+    /// - Known opening without `reshuffle_u` (`s.known >= 3` and `s.reshuffle_u.is_none()`):
+    ///   shared-tree coupled beam over the deterministic prefix (avoids clairvoyance overfitting).
+    /// - States with `reshuffle_u` or unknown draws: per-world determinized beam (PIMC) over
+    ///   LHS-sampled coupled worlds (expands across reshuffles and optimizes discard-entry order).
+    #[default]
+    Auto,
+    /// Per-world determinized beam search across `W` LHS-coupled worlds.
+    Pimc,
+    /// Shared deterministic tree beam search evaluating every node across `W` coupled worlds.
+    Shared,
+}
+
+impl BeamMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BeamMode::Auto => "auto",
+            BeamMode::Pimc => "pimc",
+            BeamMode::Shared => "shared",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Result<Self, String> {
+        match name {
+            "" | "auto" => Ok(BeamMode::Auto),
+            "pimc" | "world" | "worlds" => Ok(BeamMode::Pimc),
+            "shared" | "coupled" => Ok(BeamMode::Shared),
+            other => Err(format!(
+                "unknown beam mode `{other}` (expected auto, pimc, or shared)"
+            )),
+        }
+    }
+}
+
+/// Configuration for known-deal / multi-turn beam search (`beam_evaluate`).
+#[derive(Debug, Clone)]
+pub struct BeamConfig {
+    pub budget_s: f64,
+    pub max_rollouts: Option<usize>,
+    pub objective: Objective,
+    /// Optional target threshold to report `p_reach` even when `objective != Target`.
+    pub target: Option<f64>,
+    /// Total beam width `B` retained at each decision ply (default: 32).
+    pub width: usize,
+    /// Maximum expansion depth in decision plies (`0` = unlimited up to battle end / budget; default: 6).
+    pub depth: usize,
+    /// Number of coupled worlds `W` to sample (`0` = auto waves filling budget; default: 8).
+    /// Automatically collapses to `1` when the state is provably deterministic.
+    pub worlds: usize,
+    /// Choice-point expansion at root and interior beam nodes (default: true).
+    pub expand: bool,
+    /// Restrict search to one root action (for `evaluate_choices`).
+    pub only: Option<Action>,
+    /// Worker thread count (default: 1).
+    pub workers: usize,
+    /// RNG seed for reproducibility.
+    pub seed: u64,
+    /// Optional plan weights override.
+    pub weights: Option<PlanWeights>,
+    /// Collect per-turn score traces for `projection()`.
+    pub collect_traces: bool,
+    /// Rollout lookahead depth (1 = tuned greedy, 2 = 2-ply lookahead; default: 1).
+    pub rollout_depth: usize,
+    /// Multi-world coordination mode (`Auto`, `Pimc`, `Shared`).
+    pub mode: BeamMode,
+}
+
+impl Default for BeamConfig {
+    fn default() -> Self {
+        Self {
+            budget_s: 1.0,
+            max_rollouts: None,
+            objective: Objective::Mean,
+            target: None,
+            width: 48,
+            depth: 10,
+            worlds: 8,
+            expand: true,
+            only: None,
+            workers: 1,
+            seed: 0,
+            weights: None,
+            collect_traces: true,
+            rollout_depth: 1,
+            mode: BeamMode::Auto,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct WorldSpec {
+    deck_seed: u64,
+    u_stream: Arc<[(f64, f64)]>,
+    rollout_seed: u64,
+}
+
+#[derive(Clone, Copy)]
+struct CountingRng {
+    inner: Rng,
+    calls: usize,
+}
+
+impl CountingRng {
+    fn new(seed: u64) -> Self {
+        Self {
+            inner: Rng::seed_from_u64(seed),
+            calls: 0,
+        }
+    }
+}
+
+impl ExamRng for CountingRng {
+    #[inline]
+    fn next_u64(&mut self) -> u64 {
+        self.calls += 1;
+        self.inner.next_u64()
+    }
+}
+
+#[inline]
+fn is_reshuffle_step_pinned(lo: f64, hi: f64, m: usize) -> bool {
+    if !(0.0 <= lo && lo < hi && hi <= 1.0) || m < 2 {
+        return false;
+    }
+    let eps = 1e-12_f64.min((hi - lo) * 1e-6);
+    let j_lo = (((lo + eps) * m as f64) as usize).min(m - 1);
+    let j_hi = (((hi - eps) * m as f64) as usize).min(m - 1);
+    j_lo == j_hi
+}
+
+fn is_reshuffle_block_pinned(stream: Option<&[(f64, f64)]>, pos: usize, n: usize) -> bool {
+    if n < 2 {
+        return true;
+    }
+    let Some(u) = stream else {
+        return false;
+    };
+    let steps = n - 1;
+    if pos + steps > u.len() {
+        return false;
+    }
+    for step in 0..steps {
+        let (lo, hi) = u[pos + step];
+        if !is_reshuffle_step_pinned(lo, hi, n - step) {
+            return false;
+        }
+    }
+    true
+}
+
+/// True when `s.reshuffle_u` still has unused backward-FY intervals ahead of `s.reshuffle_pos`.
+#[inline]
+fn has_active_reshuffle_u(s: &State) -> bool {
+    s.reshuffle_u
+        .as_deref()
+        .is_some_and(|u| s.reshuffle_pos < u.len())
+}
+/// True when `s` has no unknown draw-pile cards and either cannot reshuffle before `done`
+/// or every remaining `reshuffle_u` interval is point-pinned (`hi - lo <= 1e-9`).
+fn is_state_fully_deterministic(s: &State) -> bool {
+    if s.known < s.deck.len() {
+        return false;
+    }
+    let rem_turns = s.max_turns.saturating_sub(s.turn) + if s.turn_over { 0 } else { 1 };
+    let max_draws = rem_turns * (3 + s.extra_draw.max(0) as usize) + 6;
+    if s.deck.len() >= max_draws || (s.discard.is_empty() && s.hand.is_empty()) {
+        return true;
+    }
+    if let Some(ref stream) = s.reshuffle_u {
+        if s.reshuffle_pos < stream.len() {
+            let rem_after = max_draws.saturating_sub(s.deck.len());
+            if stream.len() - s.reshuffle_pos >= rem_after {
+                return stream[s.reshuffle_pos..]
+                    .iter()
+                    .all(|&(lo, hi)| 0.0 <= lo && lo < hi && hi <= 1.0 && (hi - lo) <= 1e-9);
+            }
+        }
+    }
+    false
+}
+
+#[inline]
+fn point_interval(u: f64, lo: f64, hi: f64) -> (f64, f64) {
+    let span = (hi - lo).max(0.0);
+    let delta = 1e-12_f64.min(span * 0.25);
+    let center = u.clamp(lo + delta, hi - delta);
+    let a = (center - delta).max(lo);
+    let b = (center + delta).min(hi);
+    if a < b { (a, b) } else { (lo, hi) }
+}
+
+/// Sample `n_worlds` coupled world realizations using Latin Hypercube Sampling (LHS)
+/// over `s.reshuffle_u` intervals (and uniform `[0, 1)` beyond `reshuffle_u.len()`).
+fn sample_world_specs(s: &State, n_worlds: usize, rng: &mut Rng) -> Vec<WorldSpec> {
+    let nw = n_worlds.max(1);
+    let orig = s.reshuffle_u.as_deref().unwrap_or(&[]);
+    let stream_len = orig.len().max(s.reshuffle_pos + BEAM_STREAM_LEN);
+
+    let mut streams: Vec<Vec<(f64, f64)>> = (0..nw)
+        .map(|_| Vec::with_capacity(stream_len))
+        .collect();
+
+    if nw == 1 {
+        for k in 0..stream_len {
+            let iv = if k < orig.len() {
+                let (lo, hi) = orig[k];
+                if 0.0 <= lo && lo < hi && hi <= 1.0 {
+                    point_interval(0.5 * (lo + hi), lo, hi)
+                } else {
+                    point_interval(rng.next_f64(), 0.0, 1.0)
+                }
+            } else {
+                point_interval(rng.next_f64(), 0.0, 1.0)
+            };
+            streams[0].push(iv);
+        }
+    } else {
+        let mut strata: Vec<usize> = (0..nw).collect();
+        let inv_w = 1.0 / nw as f64;
+        for k in 0..stream_len {
+            rng.shuffle(&mut strata);
+            let (lo, hi) = if k < orig.len() {
+                let (a, b) = orig[k];
+                if 0.0 <= a && a < b && b <= 1.0 {
+                    (a, b)
+                } else {
+                    (0.0, 1.0)
+                }
+            } else {
+                (0.0, 1.0)
+            };
+            let span = hi - lo;
+            for (w, &st) in strata.iter().enumerate() {
+                let t = (st as f64 + rng.next_f64()) * inv_w;
+                let u = lo + span * t;
+                streams[w].push(point_interval(u, lo, hi));
+            }
+        }
+    }
+
+    streams
+        .into_iter()
+        .map(|st| WorldSpec {
+            deck_seed: rng.next_u64(),
+            u_stream: Arc::from(st.into_boxed_slice()),
+            rollout_seed: rng.next_u64(),
+        })
+        .collect()
+}
+
+#[inline]
+fn hash_mix(h: &mut u64, v: u64) {
+    *h ^= v;
+    *h = h.wrapping_mul(0x100000001b3);
+}
+
+#[inline]
+fn hash_mix2(h1: &mut u64, h2: &mut u64, v: u64) {
+    hash_mix(h1, v);
+    *h2 = splitmix64(*h2 ^ v.wrapping_mul(0x9e3779b97f4a7c15));
+}
+
+/// Fast 128-bit transposition key scoped to `(root_cand, state)`.
+/// Preserves exact `discard` and `hand` order when `preserve_discard_order` is true
+/// (because discard-entry order directly controls backward Fisher-Yates post-reshuffle draws).
+fn beam_state_key(s: &State, root_cand: usize, preserve_discard_order: bool) -> (u64, u64) {
+    let mut h1 = 0xcbf29ce484222325u64;
+    let mut h2 = 0x9e3779b97f4a7c15u64;
+    hash_mix2(&mut h1, &mut h2, root_cand as u64);
+    hash_mix2(&mut h1, &mut h2, s.turn as u64);
+    hash_mix2(&mut h1, &mut h2, (s.turn_over as u64) | ((s.done as u64) << 1));
+    hash_mix2(&mut h1, &mut h2, s.plays_left as u64);
+    hash_mix2(&mut h1, &mut h2, s.score as u64);
+    hash_mix2(
+        &mut h1,
+        &mut h2,
+        ((s.stamina as u32 as u64) << 32) | (s.genki as u32 as u64),
+    );
+    hash_mix2(
+        &mut h1,
+        &mut h2,
+        ((s.impression as u32 as u64) << 32) | (s.focus as u32 as u64),
+    );
+    hash_mix2(
+        &mut h1,
+        &mut h2,
+        ((s.motivation as u32 as u64) << 32) | (s.good as u32 as u64),
+    );
+    hash_mix2(
+        &mut h1,
+        &mut h2,
+        ((s.perfect as u32 as u64) << 32) | (s.fullpower as u32 as u64),
+    );
+    hash_mix2(
+        &mut h1,
+        &mut h2,
+        ((s.fullpower_total as u32 as u64) << 32) | (s.enthusiasm as u32 as u64),
+    );
+    let st_code = s.stance.map(|x| x as u64 + 1).unwrap_or(0);
+    hash_mix2(
+        &mut h1,
+        &mut h2,
+        st_code
+            | ((s.stance_level as u64) << 4)
+            | ((s.meta as u64) << 8)
+            | ((s.meta_half as u64) << 12)
+            | ((s.cost_cut as u32 as u64) << 16),
+    );
+    hash_mix2(
+        &mut h1,
+        &mut h2,
+        ((s.debuff_immune as u32 as u64) << 32) | (s.reshuffle_pos as u64),
+    );
+    hash_mix2(
+        &mut h1,
+        &mut h2,
+        ((s.cards_used as u32 as u64) << 32) | (s.turn_uses as u32 as u64),
+    );
+    for &t in &s.tbuff {
+        hash_mix(&mut h1, t as u64);
+    }
+    hash_mix2(&mut h1, &mut h2, s.pct.len() as u64);
+    for p in &s.pct {
+        hash_mix(&mut h1, p.value.to_bits());
+        hash_mix(&mut h2, p.turns.unwrap_or(-1) as u64);
+    }
+    hash_mix2(
+        &mut h1,
+        &mut h2,
+        ((s.triggers.len() as u64) << 32)
+            | ((s.delayed.len() as u64) << 16)
+            | (s.repeat.len() as u64),
+    );
+    if let Some((a, b)) = s.next_cost {
+        hash_mix2(&mut h1, &mut h2, ((a as u32 as u64) << 32) | (b as u32 as u64));
+    }
+
+    // Hand
+    hash_mix2(&mut h1, &mut h2, s.hand.len() as u64);
+    if preserve_discard_order {
+        for &inst in &s.hand {
+            hash_mix2(&mut h1, &mut h2, inst as u64);
+        }
+    } else {
+        let mut hsum = 0u64;
+        let mut hxor = 0u64;
+        for &inst in &s.hand {
+            let x = splitmix64(inst as u64);
+            hsum = hsum.wrapping_add(x);
+            hxor ^= x;
+        }
+        hash_mix2(&mut h1, &mut h2, hsum);
+        hash_mix2(&mut h1, &mut h2, hxor);
+    }
+
+    // Deck (exact order matters because known/determinized draws pop from the end)
+    hash_mix2(&mut h1, &mut h2, s.deck.len() as u64);
+    for &inst in &s.deck {
+        hash_mix(&mut h1, inst as u64);
+    }
+
+    // Discard
+    hash_mix2(&mut h1, &mut h2, s.discard.len() as u64);
+    if preserve_discard_order {
+        for &inst in &s.discard {
+            hash_mix2(&mut h1, &mut h2, inst as u64);
+        }
+    } else {
+        let mut dsum = 0u64;
+        let mut dxor = 0u64;
+        for &inst in &s.discard {
+            let x = splitmix64(inst as u64);
+            dsum = dsum.wrapping_add(x);
+            dxor ^= x;
+        }
+        hash_mix2(&mut h1, &mut h2, dsum);
+        hash_mix2(&mut h1, &mut h2, dxor);
+    }
+
+    // Removed & held
+    hash_mix2(
+        &mut h1,
+        &mut h2,
+        ((s.removed.len() as u64) << 16) | (s.held.len() as u64),
+    );
+    let mut rxor = 0u64;
+    for &inst in &s.removed {
+        rxor ^= splitmix64(inst as u64);
+    }
+    hash_mix(&mut h1, rxor);
+    for &inst in &s.held {
+        hash_mix2(&mut h1, &mut h2, inst as u64);
+    }
+
+    // Card mods (only non-default entries)
+    for (idx, m) in s.mods.iter().enumerate() {
+        if m.param != 0 || m.times != 0 || m.cost != 0 || m.genki != 0 {
+            let packed = ((idx as u64) << 48)
+                ^ ((m.param as u16 as u64) << 32)
+                ^ ((m.times as u16 as u64) << 16)
+                ^ (m.cost as u16 as u64)
+                ^ splitmix64(m.genki as u64);
+            hash_mix2(&mut h1, &mut h2, packed);
+        }
+    }
+    let mut dmask = 0u64;
+    for (i, d) in s.drinks.iter().enumerate() {
+        if d.is_some() {
+            dmask |= 1u64 << i;
+        }
+    }
+    hash_mix2(&mut h1, &mut h2, dmask);
+    (h1, h2)
+}
+
+/// Advance `s` past any `turn_over` (`end_turn`, recording turn-end score to `trace_prefix`)
+/// and any forced single-action steps that have no multi-option choice points.
+fn advance_to_decision<R: ExamRng + Copy>(
+    s: &mut State,
+    rng: &mut R,
+    trace_prefix: &mut Vec<i64>,
+    collect_traces: bool,
+    expand_choices: bool,
+) {
+    let mut guard = 0usize;
+    while !s.done && guard < 64 {
+        guard += 1;
+        if s.turn_over {
+            end_turn(s, rng);
+            if collect_traces {
+                trace_prefix.push(s.score);
+            }
+            continue;
+        }
+        let acts = legal_actions(s);
+        if acts.len() == 1 {
+            let mut probe = s.clone();
+            probe.chosen.clear();
+            let mut probe_rng = *rng;
+            apply(&mut probe, acts[0], &mut probe_rng);
+            if expand_choices && probe.chosen.iter().any(|ch| ch.options.len() > 1) {
+                break;
+            }
+            probe.chosen.clear();
+            *s = probe;
+            *rng = probe_rng;
+            continue;
+        }
+        break;
+    }
+}
+
+/// Stratified beam pruning: guarantees every active root candidate a fair floor of beam slots
+/// (preventing root starvation), while allocating remaining slots to the globally highest-ranked nodes.
+fn stratified_prune<T>(
+    nodes: Vec<T>,
+    nc: usize,
+    width: usize,
+    root_of: impl Fn(&T) -> usize,
+    rank_of: impl Fn(&T) -> f64,
+) -> Vec<T> {
+    if nodes.len() <= width {
+        return nodes;
+    }
+    if width == 0 || nc == 0 {
+        return Vec::new();
+    }
+    let mut by_root: Vec<Vec<T>> = (0..nc).map(|_| Vec::new()).collect();
+    for node in nodes {
+        let rc = root_of(&node);
+        if rc < nc {
+            by_root[rc].push(node);
+        }
+    }
+    for group in &mut by_root {
+        group.sort_by(|a, b| rank_of(b).total_cmp(&rank_of(a)));
+    }
+    let active_roots = by_root.iter().filter(|g| !g.is_empty()).count().max(1);
+    let floor_k = if width >= active_roots {
+        (width / (2 * active_roots))
+            .clamp(1, 6)
+            .min(width / active_roots)
+    } else {
+        0
+    };
+
+    let mut kept = Vec::with_capacity(width);
+    let mut overflow = Vec::new();
+
+    if floor_k > 0 {
+        for group in by_root {
+            for (idx, node) in group.into_iter().enumerate() {
+                if idx < floor_k {
+                    kept.push(node);
+                } else {
+                    overflow.push(node);
+                }
+            }
+        }
+        overflow.sort_by(|a, b| rank_of(b).total_cmp(&rank_of(a)));
+        let rem = width.saturating_sub(kept.len());
+        kept.extend(overflow.into_iter().take(rem));
+    } else {
+        // Fewer beam slots than active root candidates: keep the top-ranked node per root, then cut to width.
+        let mut tops: Vec<T> = by_root
+            .into_iter()
+            .filter_map(|mut g| (!g.is_empty()).then(|| g.remove(0)))
+            .collect();
+        tops.sort_by(|a, b| rank_of(b).total_cmp(&rank_of(a)));
+        tops.truncate(width);
+        kept = tops;
+    }
+    kept
+}
+
+#[derive(Clone)]
+struct PimcNode {
+    root_cand: usize,
+    state: State,
+    rng: Rng,
+    trace_prefix: Vec<i64>,
+    score: f64,
+    full_trace: Vec<i64>,
+}
+
+struct WorldBeamOut {
+    best_scores: Vec<f64>,
+    best_traces: Vec<Vec<i64>>,
+    rollouts: usize,
+}
+
+fn score_pimc_child(
+    node: &mut PimcNode,
+    policy: RolloutPolicy<'_>,
+    collect_traces: bool,
+    scratch: Option<&mut DistillScratch>,
+) -> usize {
+    if node.state.done {
+        node.score = node.state.score as f64;
+        if collect_traces {
+            node.full_trace = node.trace_prefix.clone();
+        }
+        return 0;
+    }
+    let mut sim_s = node.state.clone();
+    let mut sim_rng = node.rng;
+    let mut tr = if collect_traces {
+        Vec::with_capacity(sim_s.turns_left())
+    } else {
+        Vec::new()
+    };
+    let v = playout_with_policy(
+        &mut sim_s,
+        &mut sim_rng,
+        policy,
+        scratch,
+        if collect_traces { Some(&mut tr) } else { None },
+    );
+    node.score = v;
+    if collect_traces {
+        let mut full = Vec::with_capacity(node.trace_prefix.len() + tr.len());
+        full.extend_from_slice(&node.trace_prefix);
+        full.extend_from_slice(&tr);
+        node.full_trace = full;
+    }
+    1
+}
+
+fn beam_single_world(
+    base_state: &State,
+    world: &WorldSpec,
+    cands: &[Candidate],
+    policy: RolloutPolicy<'_>,
+    cfg: &BeamConfig,
+    preserve_discard_order: bool,
+    deadline: Option<Instant>,
+    rollout_cap: Option<usize>,
+    inner_workers: usize,
+) -> WorldBeamOut {
+    let nc = cands.len();
+    let mut world_root = base_state.clone();
+    {
+        let mut drng = Rng::seed_from_u64(world.deck_seed);
+        shuffle_pile(&mut world_root, &mut drng);
+    }
+    world_root.reshuffle_u = Some(Arc::clone(&world.u_stream));
+
+    let mut best_scores = vec![f64::NEG_INFINITY; nc];
+    let mut best_traces: Vec<Vec<i64>> = vec![Vec::new(); nc];
+    let mut total_rollouts = 0usize;
+    let mut scratch = match policy {
+        RolloutPolicy::Distilled { model, .. } | RolloutPolicy::Leaf { model, .. } => {
+            Some(DistillScratch::new(model))
+        }
+        RolloutPolicy::Heuristic { .. } => None,
+    };
+
+    // Depth 0: evaluate every root candidate once (always completes so every candidate has >= 1 sample).
+    let mut root_nodes: Vec<PimcNode> = Vec::with_capacity(nc);
+    for (ci, cand) in cands.iter().enumerate() {
+        let mut c = world_root.clone();
+        let mut r = Rng::seed_from_u64(world.rollout_seed);
+        if !cand.forced_choices.is_empty() {
+            c.forced = cand.forced_choices.clone();
+        }
+        c.chosen.clear();
+        apply(&mut c, cand.action, &mut r);
+        c.forced.clear();
+        c.chosen.clear();
+        let mut tp = Vec::with_capacity(c.turns_left());
+        advance_to_decision(&mut c, &mut r, &mut tp, cfg.collect_traces, cfg.expand);
+        root_nodes.push(PimcNode {
+            root_cand: ci,
+            state: c,
+            rng: r,
+            trace_prefix: tp,
+            score: f64::NEG_INFINITY,
+            full_trace: Vec::new(),
+        });
+    }
+
+    if inner_workers > 1 && root_nodes.len() >= 4 {
+        let used = AtomicUsize::new(0);
+        let chunk = root_nodes.len().div_ceil(inner_workers);
+        std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(inner_workers);
+            for slice in root_nodes.chunks_mut(chunk) {
+                let used_ref = &used;
+                handles.push(scope.spawn(move || {
+                    let mut sc = match policy {
+                        RolloutPolicy::Distilled { model, .. }
+                        | RolloutPolicy::Leaf { model, .. } => Some(DistillScratch::new(model)),
+                        RolloutPolicy::Heuristic { .. } => None,
+                    };
+                    let mut local = 0usize;
+                    for n in slice {
+                        local += score_pimc_child(n, policy, cfg.collect_traces, sc.as_mut());
+                    }
+                    used_ref.fetch_add(local, Ordering::Relaxed);
+                }));
+            }
+            for h in handles {
+                h.join().unwrap();
+            }
+        });
+        total_rollouts += used.load(Ordering::Relaxed);
+    } else {
+        for n in &mut root_nodes {
+            total_rollouts += score_pimc_child(n, policy, cfg.collect_traces, scratch.as_mut());
+        }
+    }
+
+    let mut beam: Vec<PimcNode> = Vec::with_capacity(nc);
+    for n in root_nodes {
+        let ci = n.root_cand;
+        if n.score > best_scores[ci] {
+            best_scores[ci] = n.score;
+            if cfg.collect_traces {
+                best_traces[ci] = n.full_trace.clone();
+            }
+        }
+        if !n.state.done {
+            beam.push(n);
+        }
+    }
+    beam = stratified_prune(beam, nc, cfg.width.max(1), |n| n.root_cand, |n| n.score);
+
+    let max_depth = if cfg.depth == 0 { 64 } else { cfg.depth };
+    let mut seen: HashSet<(u64, u64)> = HashSet::new();
+
+    for _ply in 1..=max_depth {
+        if beam.is_empty() {
+            break;
+        }
+        if let Some(cap) = rollout_cap {
+            if total_rollouts >= cap {
+                break;
+            }
+        } else if let Some(dl) = deadline {
+            if Instant::now() >= dl {
+                break;
+            }
+        }
+
+        seen.clear();
+        let mut children: Vec<PimcNode> = Vec::with_capacity(beam.len() * 4);
+        let mut aborted = false;
+
+        'expand: for parent in &beam {
+            if let Some(dl) = deadline {
+                if Instant::now() >= dl {
+                    aborted = true;
+                    break 'expand;
+                }
+            }
+            let acts = legal_actions(&parent.state);
+            for a in acts {
+                let mut c = parent.state.clone();
+                let mut r = parent.rng;
+                c.chosen.clear();
+                apply(&mut c, a, &mut r);
+
+                if cfg.expand && c.chosen.iter().any(|ch| ch.options.len() > 1) {
+                    let vs = variants(&parent.state, a);
+                    for fk in vs.into_iter().take(BEAM_MAX_INTERIOR_VARIANTS) {
+                        let mut c2 = parent.state.clone();
+                        let mut r2 = parent.rng;
+                        c2.forced = fk.iter().map(option_key_to_forced).collect();
+                        c2.chosen.clear();
+                        apply(&mut c2, a, &mut r2);
+                        c2.forced.clear();
+                        c2.chosen.clear();
+                        let mut tp2 = parent.trace_prefix.clone();
+                        advance_to_decision(
+                            &mut c2,
+                            &mut r2,
+                            &mut tp2,
+                            cfg.collect_traces,
+                            cfg.expand,
+                        );
+                        let key = beam_state_key(&c2, parent.root_cand, preserve_discard_order);
+                        if seen.insert(key) {
+                            children.push(PimcNode {
+                                root_cand: parent.root_cand,
+                                state: c2,
+                                rng: r2,
+                                trace_prefix: tp2,
+                                score: f64::NEG_INFINITY,
+                                full_trace: Vec::new(),
+                            });
+                        }
+                    }
+                } else {
+                    c.chosen.clear();
+                    let mut tp = parent.trace_prefix.clone();
+                    advance_to_decision(&mut c, &mut r, &mut tp, cfg.collect_traces, cfg.expand);
+                    let key = beam_state_key(&c, parent.root_cand, preserve_discard_order);
+                    if seen.insert(key) {
+                        children.push(PimcNode {
+                            root_cand: parent.root_cand,
+                            state: c,
+                            rng: r,
+                            trace_prefix: tp,
+                            score: f64::NEG_INFINITY,
+                            full_trace: Vec::new(),
+                        });
+                    }
+                }
+            }
+        }
+
+        if aborted || children.is_empty() {
+            break;
+        }
+
+        // Check rollout cap before scoring a full ply (only commit completed plies so all root
+        // candidates are evaluated to the exact same depth).
+        if let Some(cap) = rollout_cap {
+            let need = children.iter().filter(|c| !c.state.done).count();
+            if total_rollouts + need > cap {
+                break;
+            }
+        }
+
+        if inner_workers > 1 && children.len() >= 8 {
+            let stop = AtomicBool::new(false);
+            let used = AtomicUsize::new(0);
+            let chunk = children.len().div_ceil(inner_workers);
+            std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(inner_workers);
+                for slice in children.chunks_mut(chunk) {
+                    let stop_ref = &stop;
+                    let used_ref = &used;
+                    handles.push(scope.spawn(move || {
+                        let mut sc = match policy {
+                            RolloutPolicy::Distilled { model, .. }
+                            | RolloutPolicy::Leaf { model, .. } => Some(DistillScratch::new(model)),
+                            RolloutPolicy::Heuristic { .. } => None,
+                        };
+                        let mut local = 0usize;
+                        for child in slice {
+                            if stop_ref.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            if let Some(dl) = deadline {
+                                if Instant::now() >= dl {
+                                    stop_ref.store(true, Ordering::Relaxed);
+                                    break;
+                                }
+                            }
+                            local +=
+                                score_pimc_child(child, policy, cfg.collect_traces, sc.as_mut());
+                        }
+                        used_ref.fetch_add(local, Ordering::Relaxed);
+                    }));
+                }
+                for h in handles {
+                    h.join().unwrap();
+                }
+            });
+            total_rollouts += used.load(Ordering::Relaxed);
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+        } else {
+            for child in &mut children {
+                if let Some(dl) = deadline {
+                    if Instant::now() >= dl {
+                        aborted = true;
+                        break;
+                    }
+                }
+                total_rollouts +=
+                    score_pimc_child(child, policy, cfg.collect_traces, scratch.as_mut());
+            }
+            if aborted {
+                break;
+            }
+        }
+
+        // Ply completed cleanly: commit incumbents and build next beam.
+        let mut expandable = Vec::with_capacity(children.len());
+        for child in children {
+            let ci = child.root_cand;
+            if child.score > best_scores[ci] {
+                best_scores[ci] = child.score;
+                if cfg.collect_traces {
+                    best_traces[ci] = child.full_trace.clone();
+                }
+            }
+            if !child.state.done {
+                expandable.push(child);
+            }
+        }
+        beam = stratified_prune(expandable, nc, cfg.width.max(1), |n| n.root_cand, |n| n.score);
+    }
+
+    WorldBeamOut {
+        best_scores,
+        best_traces,
+        rollouts: total_rollouts,
+    }
+}
+
+fn objective_rank(scores: &[f64], obj: Objective) -> f64 {
+    if scores.is_empty() {
+        return f64::NEG_INFINITY;
+    }
+    let mean = scores.iter().sum::<f64>() / scores.len() as f64;
+    match obj {
+        Objective::Mean | Objective::Lesson => mean,
+        Objective::Target(t) => {
+            let p = scores.iter().filter(|&&v| v >= t).count() as f64 / scores.len() as f64;
+            p + 1e-4 * mean / t.max(1.0)
+        }
+        Objective::Upside => {
+            let mut xs = scores.to_vec();
+            xs.sort_by(|a, b| a.total_cmp(b));
+            quantile_sorted(&xs, 0.9) + 1e-6 * mean
+        }
+        Objective::Safe => {
+            let mut xs = scores.to_vec();
+            xs.sort_by(|a, b| a.total_cmp(b));
+            quantile_sorted(&xs, 0.1) + 1e-6 * mean
+        }
+    }
+}
+
+#[derive(Clone)]
+struct SharedNode {
+    root_cand: usize,
+    /// Present when the node stayed deterministic across all worlds; `None` if it crossed an
+    /// uncertain draw/reshuffle on this step (frontier node, already scored across all worlds).
+    state: Option<State>,
+    known_left: usize,
+    trace_prefix: Vec<i64>,
+    /// Deferred step for frontier scoring when this step itself crossed uncertainty.
+    frontier_parent: Option<(State, Action, Vec<ForcedChoice>, Vec<i64>, usize)>,
+    scores: Vec<f64>,
+    traces: Vec<Vec<i64>>,
+    rank: f64,
+}
+
+/// Attempt one deterministic transition `(state, action, forced) + advance_to_decision`.
+/// Returns `Some((next_state, next_known_left, next_trace_prefix))` if and only if zero
+/// unknown draw-pile cards, zero unpinned reshuffles, and zero random card effects occurred.
+fn try_deterministic_step(
+    parent: &State,
+    known_left: usize,
+    action: Action,
+    forced: &[ForcedChoice],
+    trace_prefix: &[i64],
+    orig_u: Option<&[(f64, f64)]>,
+    collect_traces: bool,
+    expand_choices: bool,
+) -> Option<(State, usize, Vec<i64>)> {
+    let mut c = parent.clone();
+    let mut cur_known = known_left.min(c.deck.len());
+    let mut tp = trace_prefix.to_vec();
+
+    // Helper verifying one atomic mutation (`apply` or `end_turn`) stayed deterministic.
+    let run_atomic = |st: &mut State,
+                      kn: &mut usize,
+                      op: &mut dyn FnMut(&mut State, &mut CountingRng)|
+     -> bool {
+        let deck_before = st.deck.len();
+        let unknown_before = deck_before.saturating_sub(*kn);
+        let unknown_slice: SmallVec<[usize; 32]> = st.deck[..unknown_before].iter().copied().collect();
+        let pos_before = st.reshuffle_pos;
+        let max_pile_before = st.discard.len() + st.hand.len();
+        let mut crng = CountingRng::new(0x51a7_ed00_u64);
+        op(st, &mut crng);
+        let pos_after = st.reshuffle_pos;
+
+        if pos_after == pos_before {
+            if crng.calls > 0 {
+                return false;
+            }
+            let drawn = deck_before.saturating_sub(st.deck.len());
+            if drawn > *kn {
+                return false;
+            }
+            if st.deck.len() < unknown_before
+                || st.deck[..unknown_before].as_ref() != unknown_slice.as_slice()
+            {
+                return false;
+            }
+            *kn = st.deck.len().saturating_sub(unknown_before);
+            true
+        } else {
+            // A reshuffle occurred: only deterministic if zero unknown cards were in the deck
+            // before reshuffling, at most one reshuffle occurred, every step was pinned, and
+            // no extra random effects consumed RNG calls.
+            if unknown_before > 0 {
+                return false;
+            }
+            let steps = pos_after - pos_before;
+            if steps > max_pile_before || crng.calls > steps {
+                return false;
+            }
+            if !is_reshuffle_block_pinned(orig_u, pos_before, steps + 1) {
+                return false;
+            }
+            *kn = st.deck.len();
+            true
+        }
+    };
+
+    if !forced.is_empty() {
+        c.forced = forced.to_vec();
+    }
+    c.chosen.clear();
+    let ok = run_atomic(&mut c, &mut cur_known, &mut |st, r| {
+        apply(st, action, r);
+    });
+    c.forced.clear();
+    c.chosen.clear();
+    if !ok {
+        return None;
+    }
+
+    let mut guard = 0usize;
+    while !c.done && guard < 64 {
+        guard += 1;
+        if c.turn_over {
+            let ok_end = run_atomic(&mut c, &mut cur_known, &mut |st, r| {
+                end_turn(st, r);
+            });
+            if !ok_end {
+                return None;
+            }
+            if collect_traces {
+                tp.push(c.score);
+            }
+            continue;
+        }
+        let acts = legal_actions(&c);
+        if acts.len() == 1 {
+            let mut probe = c.clone();
+            let mut probe_kn = cur_known;
+            probe.chosen.clear();
+            let ok_p = run_atomic(&mut probe, &mut probe_kn, &mut |st, r| {
+                apply(st, acts[0], r);
+            });
+            if !ok_p {
+                return None;
+            }
+            if expand_choices && probe.chosen.iter().any(|ch| ch.options.len() > 1) {
+                break;
+            }
+            probe.chosen.clear();
+            c = probe;
+            cur_known = probe_kn;
+            continue;
+        }
+        break;
+    }
+
+    Some((c, cur_known, tp))
+}
+
+fn score_shared_node(
+    node: &mut SharedNode,
+    eval_worlds: &[WorldSpec],
+    policy: RolloutPolicy<'_>,
+    obj: Objective,
+    collect_traces: bool,
+    scratch: Option<&mut DistillScratch>,
+) -> usize {
+    let nw = eval_worlds.len();
+    node.scores.clear();
+    node.scores.reserve(nw);
+    if collect_traces {
+        node.traces.clear();
+        node.traces.reserve(nw);
+    }
+
+    let mut local_scratch;
+    let mut sc_opt = match (scratch, policy) {
+        (Some(sc), _) => Some(sc),
+        (None, RolloutPolicy::Distilled { model, .. } | RolloutPolicy::Leaf { model, .. }) => {
+            local_scratch = DistillScratch::new(model);
+            Some(&mut local_scratch)
+        }
+        (None, RolloutPolicy::Heuristic { .. }) => None,
+    };
+
+    let mut rollouts = 0usize;
+
+    if let Some(ref st) = node.state {
+        if st.done {
+            let v = st.score as f64;
+            for _ in 0..nw {
+                node.scores.push(v);
+                if collect_traces {
+                    node.traces.push(node.trace_prefix.clone());
+                }
+            }
+            node.rank = objective_rank(&node.scores, obj);
+            return 0;
+        }
+        for ew in eval_worlds {
+            let mut c = st.clone();
+            c.known = node.known_left.min(c.deck.len());
+            {
+                let mut drng = Rng::seed_from_u64(ew.deck_seed);
+                shuffle_pile(&mut c, &mut drng);
+            }
+            c.reshuffle_u = Some(Arc::clone(&ew.u_stream));
+            let mut r = Rng::seed_from_u64(ew.rollout_seed);
+            let mut tr = if collect_traces {
+                Vec::with_capacity(c.turns_left())
+            } else {
+                Vec::new()
+            };
+            let v = playout_with_policy(
+                &mut c,
+                &mut r,
+                policy,
+                sc_opt.as_deref_mut(),
+                if collect_traces { Some(&mut tr) } else { None },
+            );
+            rollouts += 1;
+            node.scores.push(v);
+            if collect_traces {
+                let mut full = Vec::with_capacity(node.trace_prefix.len() + tr.len());
+                full.extend_from_slice(&node.trace_prefix);
+                full.extend_from_slice(&tr);
+                node.traces.push(full);
+            }
+        }
+    } else if let Some((ref pstate, act, ref forced, ref tp, pknown)) = node.frontier_parent {
+        for ew in eval_worlds {
+            let mut c = pstate.clone();
+            c.known = pknown.min(c.deck.len());
+            {
+                let mut drng = Rng::seed_from_u64(ew.deck_seed);
+                shuffle_pile(&mut c, &mut drng);
+            }
+            c.reshuffle_u = Some(Arc::clone(&ew.u_stream));
+            let mut r = Rng::seed_from_u64(ew.rollout_seed);
+            if !forced.is_empty() {
+                c.forced = forced.clone();
+            }
+            c.chosen.clear();
+            apply(&mut c, act, &mut r);
+            c.forced.clear();
+            c.chosen.clear();
+            let mut tr = if collect_traces {
+                Vec::with_capacity(c.turns_left())
+            } else {
+                Vec::new()
+            };
+            let v = playout_with_policy(
+                &mut c,
+                &mut r,
+                policy,
+                sc_opt.as_deref_mut(),
+                if collect_traces { Some(&mut tr) } else { None },
+            );
+            rollouts += 1;
+            node.scores.push(v);
+            if collect_traces {
+                let mut full = Vec::with_capacity(tp.len() + tr.len());
+                full.extend_from_slice(tp);
+                full.extend_from_slice(&tr);
+                node.traces.push(full);
+            }
+        }
+    }
+
+    node.rank = objective_rank(&node.scores, obj);
+    rollouts
+}
+
+fn beam_shared_tree(
+    s: &State,
+    cands: &[Candidate],
+    eval_worlds: &[WorldSpec],
+    policy: RolloutPolicy<'_>,
+    cfg: &BeamConfig,
+    preserve_discard_order: bool,
+    deadline: Option<Instant>,
+    rollout_cap: Option<usize>,
+    master_rng: &mut Rng,
+) -> (Vec<Vec<f64>>, Vec<Vec<Vec<i64>>>, usize) {
+    let nc = cands.len();
+    let orig_u = s.reshuffle_u.as_deref();
+    let root_known = s.known.min(s.deck.len());
+    let workers = cfg.workers.max(1);
+
+    // Phase 1 gets up to 45% of time budget (or 50% of rollout_cap) for tree expansion so
+    // Phase 2 can re-evaluate the top frontier states over many additional coupled CRN worlds.
+    let phase1_deadline = deadline.map(|dl| {
+        let now = Instant::now();
+        if now >= dl {
+            now
+        } else {
+            let rem = dl.saturating_duration_since(now);
+            now + Duration::from_secs_f64((rem.as_secs_f64() * 0.45).max(0.02))
+        }
+    });
+    let phase1_cap = rollout_cap.map(|cap| (cap / 2).max(nc * eval_worlds.len()));
+
+    // Track top K=2 distinct frontier/best nodes per root candidate for Phase 2 CRN refinement.
+    const TOP_K_PER_ROOT: usize = 2;
+    let mut top_nodes: Vec<Vec<SharedNode>> = vec![Vec::new(); nc];
+    let mut total_rollouts = 0usize;
+
+    let record_candidate = |top_nodes: &mut [Vec<SharedNode>], node: &SharedNode| {
+        let slot = &mut top_nodes[node.root_cand];
+        // Avoid pushing duplicate identical scores/states if already recorded
+        if slot.len() < TOP_K_PER_ROOT {
+            slot.push(node.clone());
+            slot.sort_by(|a, b| b.rank.total_cmp(&a.rank));
+        } else if node.rank > slot[TOP_K_PER_ROOT - 1].rank {
+            slot[TOP_K_PER_ROOT - 1] = node.clone();
+            slot.sort_by(|a, b| b.rank.total_cmp(&a.rank));
+        }
+    };
+
+    // Depth 0: every root candidate evaluated across all `eval_worlds`.
+    let mut root_nodes: Vec<SharedNode> = Vec::with_capacity(nc);
+    for (ci, cand) in cands.iter().enumerate() {
+        if let Some((nxt, kn, tp)) = try_deterministic_step(
+            s,
+            root_known,
+            cand.action,
+            &cand.forced_choices,
+            &[],
+            orig_u,
+            cfg.collect_traces,
+            cfg.expand,
+        ) {
+            root_nodes.push(SharedNode {
+                root_cand: ci,
+                state: Some(nxt),
+                known_left: kn,
+                trace_prefix: tp,
+                frontier_parent: None,
+                scores: Vec::new(),
+                traces: Vec::new(),
+                rank: f64::NEG_INFINITY,
+            });
+        } else {
+            root_nodes.push(SharedNode {
+                root_cand: ci,
+                state: None,
+                known_left: 0,
+                trace_prefix: Vec::new(),
+                frontier_parent: Some((
+                    s.clone(),
+                    cand.action,
+                    cand.forced_choices.clone(),
+                    Vec::new(),
+                    root_known,
+                )),
+                scores: Vec::new(),
+                traces: Vec::new(),
+                rank: f64::NEG_INFINITY,
+            });
+        }
+    }
+
+    if workers > 1 && root_nodes.len() >= 2 {
+        let used = AtomicUsize::new(0);
+        let chunk = root_nodes.len().div_ceil(workers);
+        std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(workers);
+            for slice in root_nodes.chunks_mut(chunk) {
+                let used_ref = &used;
+                handles.push(scope.spawn(move || {
+                    let mut sc = match policy {
+                        RolloutPolicy::Distilled { model, .. }
+                        | RolloutPolicy::Leaf { model, .. } => Some(DistillScratch::new(model)),
+                        RolloutPolicy::Heuristic { .. } => None,
+                    };
+                    let mut local = 0usize;
+                    for n in slice {
+                        local += score_shared_node(
+                            n,
+                            eval_worlds,
+                            policy,
+                            cfg.objective,
+                            cfg.collect_traces,
+                            sc.as_mut(),
+                        );
+                    }
+                    used_ref.fetch_add(local, Ordering::Relaxed);
+                }));
+            }
+            for h in handles {
+                h.join().unwrap();
+            }
+        });
+        total_rollouts += used.load(Ordering::Relaxed);
+    } else {
+        let mut sc = match policy {
+            RolloutPolicy::Distilled { model, .. } | RolloutPolicy::Leaf { model, .. } => {
+                Some(DistillScratch::new(model))
+            }
+            RolloutPolicy::Heuristic { .. } => None,
+        };
+        for n in &mut root_nodes {
+            total_rollouts += score_shared_node(
+                n,
+                eval_worlds,
+                policy,
+                cfg.objective,
+                cfg.collect_traces,
+                sc.as_mut(),
+            );
+        }
+    }
+
+    let mut beam = Vec::with_capacity(nc);
+    for n in root_nodes {
+        record_candidate(&mut top_nodes, &n);
+        if n.state.as_ref().is_some_and(|st| !st.done) {
+            beam.push(n);
+        }
+    }
+    let shared_width = if cfg.mode == BeamMode::Auto {
+        cfg.width.clamp(1, 24)
+    } else {
+        cfg.width.max(1)
+    };
+    beam = stratified_prune(beam, nc, shared_width, |n| n.root_cand, |n| n.rank);
+
+    let max_depth = if cfg.depth == 0 { 64 } else { cfg.depth };
+    let mut seen: HashSet<(u64, u64)> = HashSet::new();
+
+    for _ply in 1..=max_depth {
+        if beam.is_empty() {
+            break;
+        }
+        if let Some(cap) = phase1_cap {
+            if total_rollouts >= cap {
+                break;
+            }
+        } else if let Some(dl) = phase1_deadline {
+            if Instant::now() >= dl {
+                break;
+            }
+        }
+
+        seen.clear();
+        let mut children: Vec<SharedNode> = Vec::with_capacity(beam.len() * 4);
+        let mut aborted = false;
+
+        'expand: for parent in &beam {
+            if let Some(dl) = phase1_deadline {
+                if Instant::now() >= dl {
+                    aborted = true;
+                    break 'expand;
+                }
+            }
+            let Some(ref pstate) = parent.state else {
+                continue;
+            };
+            let acts = legal_actions(pstate);
+            for a in acts {
+                let mut probe = pstate.clone();
+                let mut prng = Rng::seed_from_u64(0);
+                probe.chosen.clear();
+                apply(&mut probe, a, &mut prng);
+                let forced_lists: Vec<Vec<ForcedChoice>> =
+                    if cfg.expand && probe.chosen.iter().any(|ch| ch.options.len() > 1) {
+                        variants(pstate, a)
+                            .into_iter()
+                            .take(BEAM_MAX_INTERIOR_VARIANTS)
+                            .map(|fk| fk.iter().map(option_key_to_forced).collect())
+                            .collect()
+                    } else {
+                        vec![Vec::new()]
+                    };
+
+                for fc in forced_lists {
+                    if let Some((nxt, kn, tp)) = try_deterministic_step(
+                        pstate,
+                        parent.known_left,
+                        a,
+                        &fc,
+                        &parent.trace_prefix,
+                        orig_u,
+                        cfg.collect_traces,
+                        cfg.expand,
+                    ) {
+                        let key = beam_state_key(&nxt, parent.root_cand, preserve_discard_order);
+                        if seen.insert(key) {
+                            children.push(SharedNode {
+                                root_cand: parent.root_cand,
+                                state: Some(nxt),
+                                known_left: kn,
+                                trace_prefix: tp,
+                                frontier_parent: None,
+                                scores: Vec::new(),
+                                traces: Vec::new(),
+                                rank: f64::NEG_INFINITY,
+                            });
+                        }
+                    } else {
+                        children.push(SharedNode {
+                            root_cand: parent.root_cand,
+                            state: None,
+                            known_left: 0,
+                            trace_prefix: Vec::new(),
+                            frontier_parent: Some((
+                                pstate.clone(),
+                                a,
+                                fc,
+                                parent.trace_prefix.clone(),
+                                parent.known_left,
+                            )),
+                            scores: Vec::new(),
+                            traces: Vec::new(),
+                            rank: f64::NEG_INFINITY,
+                        });
+                    }
+                }
+            }
+        }
+
+        if aborted || children.is_empty() {
+            break;
+        }
+
+        if let Some(cap) = phase1_cap {
+            let need: usize = children
+                .iter()
+                .filter(|c| !c.state.as_ref().is_some_and(|st| st.done))
+                .count()
+                * eval_worlds.len();
+            if total_rollouts + need > cap {
+                break;
+            }
+        }
+
+        if workers > 1 && children.len() >= 4 {
+            let stop = AtomicBool::new(false);
+            let used = AtomicUsize::new(0);
+            let chunk = children.len().div_ceil(workers);
+            std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(workers);
+                for slice in children.chunks_mut(chunk) {
+                    let stop_ref = &stop;
+                    let used_ref = &used;
+                    handles.push(scope.spawn(move || {
+                        let mut sc = match policy {
+                            RolloutPolicy::Distilled { model, .. }
+                            | RolloutPolicy::Leaf { model, .. } => Some(DistillScratch::new(model)),
+                            RolloutPolicy::Heuristic { .. } => None,
+                        };
+                        let mut local = 0usize;
+                        for child in slice {
+                            if stop_ref.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            if let Some(dl) = phase1_deadline {
+                                if Instant::now() >= dl {
+                                    stop_ref.store(true, Ordering::Relaxed);
+                                    break;
+                                }
+                            }
+                            local += score_shared_node(
+                                child,
+                                eval_worlds,
+                                policy,
+                                cfg.objective,
+                                cfg.collect_traces,
+                                sc.as_mut(),
+                            );
+                        }
+                        used_ref.fetch_add(local, Ordering::Relaxed);
+                    }));
+                }
+                for h in handles {
+                    h.join().unwrap();
+                }
+            });
+            total_rollouts += used.load(Ordering::Relaxed);
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+        } else {
+            let mut sc = match policy {
+                RolloutPolicy::Distilled { model, .. } | RolloutPolicy::Leaf { model, .. } => {
+                    Some(DistillScratch::new(model))
+                }
+                RolloutPolicy::Heuristic { .. } => None,
+            };
+            for child in &mut children {
+                if let Some(dl) = phase1_deadline {
+                    if Instant::now() >= dl {
+                        aborted = true;
+                        break;
+                    }
+                }
+                total_rollouts += score_shared_node(
+                    child,
+                    eval_worlds,
+                    policy,
+                    cfg.objective,
+                    cfg.collect_traces,
+                    sc.as_mut(),
+                );
+            }
+            if aborted {
+                break;
+            }
+        }
+
+        let mut expandable = Vec::with_capacity(children.len());
+        for child in children {
+            record_candidate(&mut top_nodes, &child);
+            if child.state.as_ref().is_some_and(|st| !st.done) {
+                expandable.push(child);
+            }
+        }
+        beam = stratified_prune(expandable, nc, shared_width, |n| n.root_cand, |n| n.rank);
+    }
+
+    // Phase 2: Refine the top frontier nodes per root candidate across additional coupled CRN worlds
+    // using the remaining time budget (or rollout_cap), eliminating small-W post-reshuffle variance!
+    let mut finalists: Vec<SharedNode> = top_nodes.into_iter().flatten().collect();
+    let any_non_done = finalists
+        .iter()
+        .any(|n| !n.state.as_ref().is_some_and(|st| st.done));
+
+    if any_non_done && !finalists.is_empty() {
+        let batch_w = eval_worlds.len().max(4);
+        loop {
+            if let Some(cap) = rollout_cap {
+                let need = finalists
+                    .iter()
+                    .filter(|n| !n.state.as_ref().is_some_and(|st| st.done))
+                    .count()
+                    * batch_w;
+                if total_rollouts + need > cap {
+                    break;
+                }
+            } else if let Some(dl) = deadline {
+                if Instant::now() >= dl {
+                    break;
+                }
+            } else {
+                break;
+            }
+
+            let extra_worlds = sample_world_specs(s, batch_w, master_rng);
+            let mut batch_scores: Vec<Vec<f64>> = vec![Vec::new(); finalists.len()];
+            let mut batch_traces: Vec<Vec<Vec<i64>>> = vec![Vec::new(); finalists.len()];
+            let stop = AtomicBool::new(false);
+            let used = AtomicUsize::new(0);
+
+            if workers > 1 && finalists.len() >= 2 {
+                let chunk = finalists.len().div_ceil(workers);
+                std::thread::scope(|scope| {
+                    let mut handles = Vec::with_capacity(workers);
+                    for (fi_slice, (sc_slice, tr_slice)) in finalists
+                        .chunks(chunk)
+                        .zip(batch_scores.chunks_mut(chunk).zip(batch_traces.chunks_mut(chunk)))
+                    {
+                        let ew_ref = &extra_worlds;
+                        let stop_ref = &stop;
+                        let used_ref = &used;
+                        handles.push(scope.spawn(move || {
+                            let mut sc = match policy {
+                                RolloutPolicy::Distilled { model, .. }
+                                | RolloutPolicy::Leaf { model, .. } => {
+                                    Some(DistillScratch::new(model))
+                                }
+                                RolloutPolicy::Heuristic { .. } => None,
+                            };
+                            let mut local = 0usize;
+                            for (node, (b_sc, b_tr)) in
+                                fi_slice.iter().zip(sc_slice.iter_mut().zip(tr_slice.iter_mut()))
+                            {
+                                if stop_ref.load(Ordering::Relaxed) {
+                                    break;
+                                }
+                                if let Some(dl) = deadline {
+                                    if Instant::now() >= dl {
+                                        stop_ref.store(true, Ordering::Relaxed);
+                                        break;
+                                    }
+                                }
+                                let mut tmp = SharedNode {
+                                    root_cand: node.root_cand,
+                                    state: node.state.clone(),
+                                    known_left: node.known_left,
+                                    trace_prefix: node.trace_prefix.clone(),
+                                    frontier_parent: node.frontier_parent.clone(),
+                                    scores: Vec::new(),
+                                    traces: Vec::new(),
+                                    rank: f64::NEG_INFINITY,
+                                };
+                                local += score_shared_node(
+                                    &mut tmp,
+                                    ew_ref,
+                                    policy,
+                                    cfg.objective,
+                                    cfg.collect_traces,
+                                    sc.as_mut(),
+                                );
+                                *b_sc = tmp.scores;
+                                *b_tr = tmp.traces;
+                            }
+                            used_ref.fetch_add(local, Ordering::Relaxed);
+                        }));
+                    }
+                    for h in handles {
+                        h.join().unwrap();
+                    }
+                });
+            } else {
+                let mut sc = match policy {
+                    RolloutPolicy::Distilled { model, .. } | RolloutPolicy::Leaf { model, .. } => {
+                        Some(DistillScratch::new(model))
+                    }
+                    RolloutPolicy::Heuristic { .. } => None,
+                };
+                for (node, (b_sc, b_tr)) in finalists
+                    .iter()
+                    .zip(batch_scores.iter_mut().zip(batch_traces.iter_mut()))
+                {
+                    if let Some(dl) = deadline {
+                        if Instant::now() >= dl {
+                            stop.store(true, Ordering::Relaxed);
+                            break;
+                        }
+                    }
+                    let mut tmp = SharedNode {
+                        root_cand: node.root_cand,
+                        state: node.state.clone(),
+                        known_left: node.known_left,
+                        trace_prefix: node.trace_prefix.clone(),
+                        frontier_parent: node.frontier_parent.clone(),
+                        scores: Vec::new(),
+                        traces: Vec::new(),
+                        rank: f64::NEG_INFINITY,
+                    };
+                    let u = score_shared_node(
+                        &mut tmp,
+                        &extra_worlds,
+                        policy,
+                        cfg.objective,
+                        cfg.collect_traces,
+                        sc.as_mut(),
+                    );
+                    used.fetch_add(u, Ordering::Relaxed);
+                    *b_sc = tmp.scores;
+                    *b_tr = tmp.traces;
+                }
+            }
+
+            total_rollouts += used.load(Ordering::Relaxed);
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+            // Full batch completed: append coupled samples & traces to every finalist cleanly.
+            for (node, (b_sc, b_tr)) in finalists
+                .iter_mut()
+                .zip(batch_scores.into_iter().zip(batch_traces.into_iter()))
+            {
+                node.scores.extend(b_sc);
+                if cfg.collect_traces {
+                    node.traces.extend(b_tr);
+                }
+                node.rank = objective_rank(&node.scores, cfg.objective);
+            }
+        }
+    }
+
+    let mut best_rank = vec![f64::NEG_INFINITY; nc];
+    let mut best_scores: Vec<Vec<f64>> = vec![Vec::new(); nc];
+    let mut best_traces: Vec<Vec<Vec<i64>>> = vec![Vec::new(); nc];
+    for node in finalists {
+        let ci = node.root_cand;
+        if node.rank > best_rank[ci] {
+            best_rank[ci] = node.rank;
+            best_scores[ci] = node.scores;
+            if cfg.collect_traces {
+                best_traces[ci] = node.traces;
+            }
+        }
+    }
+
+    (best_scores, best_traces, total_rollouts)
+}
+
+fn finalize_beam_result(
+    s: &State,
+    acts: &[Action],
+    cands: &[Candidate],
+    cand_samples: Vec<Vec<f64>>,
+    cand_traces: Vec<Vec<Vec<i64>>>,
+    total_rollouts: usize,
+    cfg: &BeamConfig,
+    report_target: Option<f64>,
+) -> SearchResult {
+    let nc = cands.len();
+    let has_variants = cands.iter().any(|c| !c.forced_keys.is_empty());
+
+    let mut variant_rows = Vec::with_capacity(nc);
+    let mut min_mean = f64::INFINITY;
+    for ci in 0..nc {
+        let samples = &cand_samples[ci];
+        let n = samples.len();
+        let mean = if n > 0 {
+            samples.iter().sum::<f64>() / n as f64
+        } else {
+            s.score as f64
+        };
+        if mean < min_mean {
+            min_mean = mean;
+        }
+        let obj_val = variant_objective_value(mean, n, samples, cfg.objective);
+        variant_rows.push(VariantStats {
+            action: cands[ci].action,
+            forced: cands[ci].forced_keys.clone(),
+            mean,
+            rollouts: n,
+            objective_value: obj_val,
+            samples: samples.clone(),
+        });
+    }
+    if !min_mean.is_finite() {
+        min_mean = s.score as f64;
+    }
+
+    let mut action_stats = Vec::with_capacity(acts.len());
+    for &a in acts {
+        let mine: Vec<usize> = (0..nc).filter(|&ci| cands[ci].action == a).collect();
+        if mine.is_empty() {
+            let m = min_mean - 1e-6;
+            action_stats.push(ActionStats {
+                action: a,
+                mean: m,
+                rollouts: 0,
+                p_reach: report_target.map(|_| 0.0),
+                objective_value: match cfg.objective {
+                    Objective::Mean | Objective::Lesson => m,
+                    Objective::Target(_) => 0.0,
+                    Objective::Upside | Objective::Safe => f64::NEG_INFINITY,
+                },
+                best_choices: Vec::new(),
+                samples: Vec::new(),
+                traces: Vec::new(),
+            });
+            continue;
+        }
+        let top_ci = *mine
+            .iter()
+            .max_by(|&&i, &&j| {
+                variant_rows[i]
+                    .objective_value
+                    .total_cmp(&variant_rows[j].objective_value)
+                    .then_with(|| variant_rows[i].mean.total_cmp(&variant_rows[j].mean))
+                    .then_with(|| variant_rows[i].rollouts.cmp(&variant_rows[j].rollouts))
+            })
+            .unwrap();
+        let vrow = &variant_rows[top_ci];
+        let samples = vrow.samples.clone();
+        let traces = cand_traces[top_ci].clone();
+        let mean = vrow.mean;
+        let rollouts = vrow.rollouts;
+        let p_reach = report_target.map(|t| {
+            if !samples.is_empty() {
+                samples.iter().filter(|&&x| x >= t).count() as f64 / samples.len() as f64
+            } else {
+                0.0
+            }
+        });
+        let objective_value = match cfg.objective {
+            Objective::Mean | Objective::Lesson => mean,
+            Objective::Target(_) => p_reach.unwrap_or(0.0),
+            Objective::Upside => {
+                if samples.is_empty() {
+                    f64::NEG_INFINITY
+                } else {
+                    let mut xs = samples.clone();
+                    xs.sort_by(|x, y| x.total_cmp(y));
+                    quantile_sorted(&xs, 0.9)
+                }
+            }
+            Objective::Safe => {
+                if samples.is_empty() {
+                    f64::NEG_INFINITY
+                } else {
+                    let mut xs = samples.clone();
+                    xs.sort_by(|x, y| x.total_cmp(y));
+                    quantile_sorted(&xs, 0.1)
+                }
+            }
+        };
+        let best_choices = if has_variants && !vrow.forced.is_empty() {
+            vrow.forced.clone()
+        } else {
+            Vec::new()
+        };
+        action_stats.push(ActionStats {
+            action: a,
+            mean,
+            rollouts,
+            p_reach,
+            objective_value,
+            best_choices,
+            samples,
+            traces,
+        });
+    }
+
+    let best_action = action_stats
+        .iter()
+        .max_by(|a, b| {
+            a.objective_value
+                .total_cmp(&b.objective_value)
+                .then_with(|| a.mean.total_cmp(&b.mean))
+                .then_with(|| a.rollouts.cmp(&b.rollouts))
+        })
+        .map(|a| a.action)
+        .unwrap_or(acts[0]);
+
+    SearchResult {
+        objective: cfg.objective,
+        best_action,
+        total_rollouts,
+        actions: action_stats,
+        variants: if has_variants { variant_rows } else { Vec::new() },
+    }
+}
+
+/// Multi-turn beam search exploiting known draw order (`s.known`) and backward Fisher-Yates
+/// reshuffle intervals (`s.reshuffle_u`), including discard-entry order manipulation and
+/// choice-point expansion. Returns the exact [`SearchResult`] shape as [`evaluate`].
+pub fn beam_evaluate(s: &State, cfg: &BeamConfig, model: Option<&DistillModel>) -> SearchResult {
+    let acts = legal_actions(s);
+    let report_target = cfg.target.or(match cfg.objective {
+        Objective::Target(t) => Some(t),
+        _ => None,
+    });
+
+    if acts.is_empty() {
+        return SearchResult {
+            objective: cfg.objective,
+            best_action: Action::Rest,
+            total_rollouts: 0,
+            actions: Vec::new(),
+            variants: Vec::new(),
+        };
+    }
+
+    if acts.len() == 1 && cfg.only.is_none() {
+        let a = acts[0];
+        let mean = s.score as f64;
+        let p_reach = report_target.map(|_| 0.0);
+        let obj_val = match cfg.objective {
+            Objective::Mean => mean,
+            Objective::Lesson => lesson_outcome(s),
+            Objective::Target(_) => 0.0,
+            Objective::Upside | Objective::Safe => f64::NEG_INFINITY,
+        };
+        return SearchResult {
+            objective: cfg.objective,
+            best_action: a,
+            total_rollouts: 0,
+            actions: vec![ActionStats {
+                action: a,
+                mean,
+                rollouts: 0,
+                p_reach,
+                objective_value: obj_val,
+                best_choices: Vec::new(),
+                samples: Vec::new(),
+                traces: Vec::new(),
+            }],
+            variants: Vec::new(),
+        };
+    }
+
+    let mut cands = Vec::new();
+    for &a in &acts {
+        if let Some(only) = cfg.only {
+            if a != only {
+                continue;
+            }
+        }
+        let vs = if cfg.expand {
+            variants(s, a)
+        } else {
+            vec![Vec::new()]
+        };
+        for fk in vs {
+            let fc: Vec<ForcedChoice> = fk.iter().map(option_key_to_forced).collect();
+            cands.push(Candidate {
+                action: a,
+                forced_keys: fk,
+                forced_choices: fc,
+            });
+        }
+    }
+
+    if cands.len() <= 1 {
+        let a = cands.first().map(|c| c.action).unwrap_or(acts[0]);
+        let mean = s.score as f64;
+        return SearchResult {
+            objective: cfg.objective,
+            best_action: a,
+            total_rollouts: 0,
+            actions: acts
+                .into_iter()
+                .map(|act| ActionStats {
+                    action: act,
+                    mean,
+                    rollouts: 0,
+                    p_reach: report_target.map(|_| 0.0),
+                    objective_value: if cfg.objective.quantile().is_some() {
+                        f64::NEG_INFINITY
+                    } else if matches!(cfg.objective, Objective::Target(_)) {
+                        0.0
+                    } else {
+                        mean
+                    },
+                    best_choices: Vec::new(),
+                    samples: Vec::new(),
+                    traces: Vec::new(),
+                })
+                .collect(),
+            variants: Vec::new(),
+        };
+    }
+
+    let w = cfg.weights.unwrap_or_else(|| weights_for(s));
+    let pool_map = model.map(|m| m.map_pool(&s.pool));
+    let policy = match (model, pool_map.as_ref()) {
+        (Some(m), Some(map)) => RolloutPolicy::Distilled {
+            model: m,
+            map,
+            eps: 0.0,
+            horizon: 0,
+        },
+        _ => RolloutPolicy::Heuristic {
+            weights: w,
+            eps: 0.0,
+            depth: cfg.rollout_depth.max(1),
+        },
+    };
+
+    let deterministic = is_state_fully_deterministic(s);
+    let active_ru = has_active_reshuffle_u(s);
+    let preserve_discard_order = active_ru;
+    let deadline = if cfg.max_rollouts.is_some() {
+        None
+    } else {
+        Some(Instant::now() + Duration::from_secs_f64(cfg.budget_s.max(0.0)))
+    };
+
+    let mut master_rng = Rng::seed_from_u64(cfg.seed);
+    let workers = cfg.workers.max(1);
+
+    // In `Auto` mode, when neither opening draws (`s.known >= 3`) nor active `reshuffle_u`
+    // intervals remain, delegate directly to unbiased CRN racing (`evaluate`) so unknown states
+    // never suffer from small-world PIMC clairvoyance overfitting.
+    if cfg.mode == BeamMode::Auto && !deterministic && !active_ru && s.known < 3 {
+        let rcfg = SearchConfig {
+            budget_s: cfg.budget_s,
+            max_rollouts: cfg.max_rollouts,
+            objective: cfg.objective,
+            target: cfg.target,
+            depth: cfg.rollout_depth.max(1),
+            expand: cfg.expand,
+            only: cfg.only,
+            workers,
+            seed: cfg.seed,
+            weights: cfg.weights,
+            collect_traces: cfg.collect_traces,
+            ..Default::default()
+        };
+        return evaluate(s, &rcfg, model);
+    }
+
+    let effective_mode = match cfg.mode {
+        BeamMode::Auto => {
+            if deterministic {
+                BeamMode::Pimc
+            } else if active_ru {
+                BeamMode::Pimc
+            } else {
+                BeamMode::Shared
+            }
+        }
+        other => other,
+    };
+
+    if deterministic {
+        // 100% deterministic state: 1 world is exact; parallelize child rollout scoring across `workers`.
+        let specs = sample_world_specs(s, 1, &mut master_rng);
+        let out = beam_single_world(
+            s,
+            &specs[0],
+            &cands,
+            policy,
+            cfg,
+            preserve_discard_order,
+            deadline,
+            cfg.max_rollouts,
+            workers,
+        );
+        let cand_samples = out.best_scores.into_iter().map(|v| vec![v]).collect();
+        let cand_traces = out
+            .best_traces
+            .into_iter()
+            .map(|tr| if tr.is_empty() { Vec::new() } else { vec![tr] })
+            .collect();
+        return finalize_beam_result(
+            s,
+            &acts,
+            &cands,
+            cand_samples,
+            cand_traces,
+            out.rollouts,
+            cfg,
+            report_target,
+        );
+    }
+
+    if effective_mode == BeamMode::Shared {
+        let nw = if cfg.worlds == 0 { 8 } else { cfg.worlds };
+        let specs = sample_world_specs(s, nw, &mut master_rng);
+        let (cand_samples, cand_traces, total_rollouts) = beam_shared_tree(
+            s,
+            &cands,
+            &specs,
+            policy,
+            cfg,
+            preserve_discard_order,
+            deadline,
+            cfg.max_rollouts,
+            &mut master_rng,
+        );
+        return finalize_beam_result(
+            s,
+            &acts,
+            &cands,
+            cand_samples,
+            cand_traces,
+            total_rollouts,
+            cfg,
+            report_target,
+        );
+    }
+
+    // PIMC mode: LHS-coupled worlds, parallelized across `workers` with per-wave soft deadlines
+    // so every world gets evaluated cleanly within budget.
+    let nc = cands.len();
+    let mut cand_samples: Vec<Vec<f64>> = vec![Vec::new(); nc];
+    let mut cand_traces: Vec<Vec<Vec<i64>>> = vec![Vec::new(); nc];
+    let mut total_rollouts = 0usize;
+
+    let fixed_worlds = cfg.worlds > 0;
+    let wave_size = if fixed_worlds {
+        cfg.worlds
+    } else {
+        workers.max(4)
+    };
+    let mut wave_idx = 0usize;
+
+    loop {
+        if wave_idx > 0 {
+            if fixed_worlds {
+                break;
+            }
+            if let Some(cap) = cfg.max_rollouts {
+                if total_rollouts >= cap {
+                    break;
+                }
+            } else if let Some(dl) = deadline {
+                if Instant::now() >= dl {
+                    break;
+                }
+            }
+        }
+
+        let specs = sample_world_specs(s, wave_size, &mut master_rng);
+        let n_batches = specs.len().div_ceil(workers);
+
+        for (bi, batch) in specs.chunks(workers).enumerate() {
+            if bi > 0 {
+                if let Some(cap) = cfg.max_rollouts {
+                    if total_rollouts >= cap {
+                        break;
+                    }
+                } else if let Some(dl) = deadline {
+                    if Instant::now() >= dl {
+                        break;
+                    }
+                }
+            }
+
+            let rem_batches = (n_batches - bi).max(1);
+            let batch_deadline = deadline.map(|dl| {
+                let now = Instant::now();
+                if now >= dl {
+                    now
+                } else if fixed_worlds && rem_batches > 1 {
+                    let rem = dl.saturating_duration_since(now);
+                    now + rem / (rem_batches as u32)
+                } else if !fixed_worlds {
+                    // For auto-wave mode, give each batch a bounded slice so multiple worlds finish.
+                    let rem = dl.saturating_duration_since(now);
+                    let target_slice = Duration::from_secs_f64((cfg.budget_s * 0.25).max(0.04));
+                    now + rem.min(target_slice)
+                } else {
+                    dl
+                }
+            });
+
+            let per_world_cap = cfg.max_rollouts.map(|cap| {
+                let rem = cap.saturating_sub(total_rollouts);
+                let rem_worlds = specs.len().saturating_sub(bi * workers).max(1);
+                rem.div_ceil(rem_worlds).max(cands.len())
+            });
+
+            let batch_outs: Vec<WorldBeamOut> = if batch.len() == 1 {
+                vec![beam_single_world(
+                    s,
+                    &batch[0],
+                    &cands,
+                    policy,
+                    cfg,
+                    preserve_discard_order,
+                    batch_deadline,
+                    per_world_cap,
+                    workers,
+                )]
+            } else {
+                std::thread::scope(|scope| {
+                    let mut handles = Vec::with_capacity(batch.len());
+                    for spec in batch {
+                        let cands_ref = &cands;
+                        handles.push(scope.spawn(move || {
+                            beam_single_world(
+                                s,
+                                spec,
+                                cands_ref,
+                                policy,
+                                cfg,
+                                preserve_discard_order,
+                                batch_deadline,
+                                per_world_cap,
+                                1,
+                            )
+                        }));
+                    }
+                    handles.into_iter().map(|h| h.join().unwrap()).collect()
+                })
+            };
+
+            for out in batch_outs {
+                total_rollouts += out.rollouts;
+                for ci in 0..nc {
+                    cand_samples[ci].push(out.best_scores[ci]);
+                    if cfg.collect_traces && !out.best_traces[ci].is_empty() {
+                        cand_traces[ci].push(out.best_traces[ci].clone());
+                    }
+                }
+            }
+        }
+
+        wave_idx += 1;
+        if fixed_worlds {
+            break;
+        }
+    }
+
+    finalize_beam_result(
+        s,
+        &acts,
+        &cands,
+        cand_samples,
+        cand_traces,
+        total_rollouts,
+        cfg,
+        report_target,
+    )
 }
 
 // ───────────────────────────── coupled-deal deck evaluation ─────────────────────────────
