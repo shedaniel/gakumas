@@ -545,6 +545,31 @@ const CONSULT_PICKER_CUES: &[&str] = &[
     "カスタマイズ確認",
 ];
 
+const CONSULT_DELETE_PICKER_DISQUALIFIERS: &[&str] = &[
+    "メモリー",
+    "アカウント",
+    "プロデュースデータ",
+    "破棄",
+    "データ削除",
+    "退会",
+    "売却",
+    "変換",
+    "ジュエル",
+    "購入",
+];
+
+const CONSULT_DELETE_PICKER_CUES: &[&str] = &[
+    "強化確認",
+    "レッスン中1回",
+    "スキルカード",
+    "パラメータ",
+    "好調",
+    "集中",
+    "好印象",
+    "やる気",
+    "元気",
+];
+
 const MONEY_SPEND_CONTEXT: &[&str] = &["購入", "交換", "消費", "ショップ"];
 
 /// Disqualifiers that must NEVER appear on the end-of-produce memory-photo save confirm dialog.
@@ -1089,7 +1114,79 @@ fn prepare_items(items: &[SceneItem]) -> (Vec<NormItem<'_>>, Vec<usize>) {
 
 // ───────────────────────────── scene classifier ─────────────────────────────
 
-fn detect_consult_shop(items: &[NormItem<'_>], joined: &str) -> bool {
+fn is_top_left_delete_header(it: &NormItem<'_>) -> bool {
+    if it.kind != "button" || it.norm_text != "削除" {
+        return false;
+    }
+    let Some([x, y, w, h]) = it.box_xywh else {
+        return false;
+    };
+    let max_abs = x.abs().max(y.abs()).max(w.abs()).max(h.abs());
+    if max_abs <= 1.5 {
+        y < 0.10 && x < 0.45
+    } else {
+        y < 96.0 && x < 245.0
+    }
+}
+
+fn is_bottom_right_delete_confirm(it: &NormItem<'_>) -> bool {
+    if it.kind != "button" || it.norm_text != "削除" {
+        return false;
+    }
+    let Some([x, y, w, h]) = it.box_xywh else {
+        return false;
+    };
+    let max_abs = x.abs().max(y.abs()).max(w.abs()).max(h.abs());
+    if max_abs <= 1.5 {
+        y >= 0.82 && x >= 0.45
+    } else {
+        y >= 780.0 && x >= 240.0
+    }
+}
+
+fn is_bottom_left_cancel_button(it: &NormItem<'_>) -> bool {
+    if it.kind != "button" || !it.norm_text.contains("キャンセル") {
+        return false;
+    }
+    let Some([x, y, w, h]) = it.box_xywh else {
+        return false;
+    };
+    let max_abs = x.abs().max(y.abs()).max(w.abs()).max(h.abs());
+    if max_abs <= 1.5 {
+        y >= 0.82 && x < 0.50
+    } else {
+        y >= 780.0 && x < 270.0
+    }
+}
+
+fn is_consult_delete_picker(
+    items: &[NormItem<'_>],
+    dialog_indices: &[usize],
+    joined: &str,
+) -> bool {
+    if !dialog_indices.is_empty() {
+        return false;
+    }
+    if CONSULT_DELETE_PICKER_DISQUALIFIERS
+        .iter()
+        .any(|bad| joined.contains(bad))
+    {
+        return false;
+    }
+    let has_header = items.iter().any(is_top_left_delete_header);
+    let has_confirm = items.iter().any(is_bottom_right_delete_confirm);
+    let has_cancel = items.iter().any(is_bottom_left_cancel_button);
+    if !(has_header && has_confirm && has_cancel) {
+        return false;
+    }
+    let tile_count = items.iter().filter(|it| it.kind == "tile").count();
+    tile_count >= 3
+        || CONSULT_DELETE_PICKER_CUES
+            .iter()
+            .any(|cue| joined.contains(cue))
+}
+
+fn detect_consult_shop(items: &[NormItem<'_>], dialog_indices: &[usize], joined: &str) -> bool {
     // Never treat a screen mentioning permanent inventory/account subjects as 相談.
     if DESTRUCTIVE_SUBJECTS.iter().any(|s| joined.contains(s)) {
         return false;
@@ -1109,7 +1206,13 @@ fn detect_consult_shop(items: &[NormItem<'_>], joined: &str) -> bool {
     {
         return true;
     }
-    // 3. Live in-produce 相談 強化/削除 card-picker sub-screen (`キャンセル` + `強化`/`削除` + `P <cost>`).
+    // 3. Live in-produce 相談 削除 card-picker (both unselected and selected-card states,
+    //    even when `P` and cost digits are split across OCR boxes or `スキルカード` is replaced
+    //    by the selected card's effect preview + deck tile grid).
+    if is_consult_delete_picker(items, dialog_indices, joined) {
+        return true;
+    }
+    // 4. Live in-produce 相談 強化/削除 card-picker sub-screen (`キャンセル` + `強化`/`削除` + `P <cost>`).
     let has_picker_cost = matches_picker_cost_token(joined);
     let has_picker_ctrl =
         joined.contains("キャンセル") && (joined.contains("強化") || joined.contains("削除"));
@@ -1122,7 +1225,6 @@ fn detect_consult_shop(items: &[NormItem<'_>], joined: &str) -> bool {
     {
         return true;
     }
-    let _ = items;
     false
 }
 
@@ -1326,7 +1428,7 @@ fn classify_prepared(
         .map(|it| it.norm_text.as_str())
         .collect::<Vec<_>>()
         .join(" ");
-    let in_consult = detect_consult_shop(items, &joined);
+    let in_consult = detect_consult_shop(items, dialog_indices, &joined);
     let is_home = detect_home_screen(items, dialog_indices);
     let memory_photo_save = is_memory_photo_save_confirm(&joined);
     let generated_memory_detail = is_generated_memory_detail_screen(items, dialog_indices, &joined);

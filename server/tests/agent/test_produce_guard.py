@@ -645,5 +645,68 @@ def test_idol_select_ocr_merged_badge_digits_not_real_money_while_real_iap_price
         assert exc.value.category == "real_money"
 
 
+def test_live_week13_selected_consult_delete_picker_allowed():
+    """Exact live Week 13 OCR after selecting a skill card on the in-produce `相談` `削除` picker."""
+    raw_items = [
+        ("button", "削除", "secondary", [0.0, 0.022, 0.396, 0.044]),
+        ("button", "キャンセル", "secondary", [0.128, 0.876, 0.354, 0.062]),
+        ("button", "削除", "primary", [0.52, 0.878, 0.356, 0.058]),
+        ("button", "P", "dim", [0.602, 0.926, 0.056, 0.025]),
+        ("button", "100", "dim", [0.657, 0.926, 0.137, 0.025]),
+        ("text", "ステージングの基本", None, [0.269, 0.081, 0.37, 0.028]),
+        ("text", "好調が2ターン以上の場合、使用可", None, [0.33, 0.122, 0.531, 0.024]),
+        ("text", "パラメータ+10（", None, [0.294, 0.15, 0.319, 0.024]),
+        ("text", "強化確認", None, [0.091, 0.212, 0.122, 0.025]),
+        ("text", "レッスン中1回", None, [0.269, 0.207, 0.228, 0.024]),
+        ("tile", "ステージングの基本", None, [0.05, 0.085, 0.2, 0.113]),
+        ("tile", "大胆不敵", None, [0.724, 0.655, 0.167, 0.094]),
+        ("tile", "パンプアップ", None, [0.315, 0.31, 0.167, 0.094]),
+        ("tile", "国民的アイドル", None, [0.317, 0.771, 0.165, 0.093]),
+        ("tile", "無自覚チャーム", None, [0.113, 0.771, 0.165, 0.093]),
+        ("tile", "魅惑の視線", None, [0.52, 0.77, 0.165, 0.093]),
+        ("tile", "舞台の支配者", None, [0.518, 0.425, 0.169, 0.095]),
+    ]
+    scene = View(
+        [El(kind=k, box=tuple(b), text=t, state=s or "") for k, t, s, b in raw_items],
+        ts=5000.0,
+    )
+
+    rep = classify_danger(scene)
+    assert rep.in_consult_shop is True
+    assert rep.dangerous is False
+
+    audit = check_tap(scene, "削除", "confirm skill card delete in 相談")
+    assert audit["decision"] == "allow"
+    assert audit["in_consult_shop"] is True
+
+    # Even without split `P` / `100` cost pills, the structural picker detector allows `削除`.
+    no_cost = View(
+        [el for el in scene.elements if el.text not in ("P", "100")],
+        ts=5001.0,
+    )
+    rep_no_cost = classify_danger(no_cost)
+    assert rep_no_cost.in_consult_shop is True
+    assert rep_no_cost.dangerous is False
+    assert check_tap(no_cost, "削除", "delete without cost pills")["decision"] == "allow"
+
+    # Adding a dialog or destructive word must still hard-block `削除`.
+    with_dialog = View(
+        list(no_cost.elements) + [El(kind="dialog", box=(0.04, 0.45, 0.92, 0.45), text="確認")],
+        ts=5002.0,
+    )
+    assert classify_danger(with_dialog).in_consult_shop is False
+    with pytest.raises(GuardBlocked):
+        check_tap(with_dialog, "削除", "dialog over delete picker must block")
+
+    with_memory = View(
+        list(no_cost.elements) + [El(kind="text", box=(0.1, 0.3, 0.5, 0.04), text="メモリー")],
+        ts=5003.0,
+    )
+    assert classify_danger(with_memory).in_consult_shop is False
+    with pytest.raises(GuardBlocked):
+        check_tap(with_memory, "削除", "memory delete must block")
+
+
+
 
 

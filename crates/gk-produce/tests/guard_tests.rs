@@ -1285,3 +1285,99 @@ fn in_produce_skill_card_change_picker_and_confirm_dialogs_allowed() {
     assert_eq!(blocked.decision, "block");
     assert_eq!(blocked.category.as_deref(), Some("jewel_spend"));
 }
+
+#[test]
+fn live_week13_selected_consult_delete_picker_allowed_while_dialogs_and_destructive_blocked() {
+    // Exact live Week 13 OCR after selecting `ステージングの基本` on the in-produce `相談` `削除` picker.
+    let selected_delete_picker = vec![
+        SceneItem::with_box("button", "削除", [0.0, 0.022, 0.396, 0.044]).with_state("secondary"),
+        SceneItem::with_box("button", "キャンセル", [0.128, 0.876, 0.354, 0.062])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "削除", [0.52, 0.878, 0.356, 0.058]).with_state("primary"),
+        SceneItem::with_box("button", "P", [0.602, 0.926, 0.056, 0.025]).with_state("dim"),
+        SceneItem::with_box("button", "100", [0.657, 0.926, 0.137, 0.025]).with_state("dim"),
+        SceneItem::with_box("text", "ステージングの基本", [0.269, 0.081, 0.37, 0.028]),
+        SceneItem::with_box(
+            "text",
+            "好調が2ターン以上の場合、使用可",
+            [0.33, 0.122, 0.531, 0.024],
+        ),
+        SceneItem::with_box("text", "パラメータ+10（", [0.294, 0.15, 0.319, 0.024]),
+        SceneItem::with_box("text", "強化確認", [0.091, 0.212, 0.122, 0.025]),
+        SceneItem::with_box("text", "レッスン中1回", [0.269, 0.207, 0.228, 0.024]),
+        SceneItem::with_box("tile", "ステージングの基本", [0.05, 0.085, 0.2, 0.113]),
+        SceneItem::with_box("tile", "大胆不敵", [0.724, 0.655, 0.167, 0.094]),
+        SceneItem::with_box("tile", "パンプアップ", [0.315, 0.31, 0.167, 0.094]),
+        SceneItem::with_box("tile", "国民的アイドル", [0.317, 0.771, 0.165, 0.093]),
+        SceneItem::with_box("tile", "無自覚チャーム", [0.113, 0.771, 0.165, 0.093]),
+        SceneItem::with_box("tile", "魅惑の視線", [0.52, 0.77, 0.165, 0.093]),
+        SceneItem::with_box("tile", "舞台の支配者", [0.518, 0.425, 0.169, 0.095]),
+    ];
+
+    let rep = classify_danger(&selected_delete_picker);
+    assert!(rep.in_consult_shop, "expected in_consult_shop=true");
+    assert!(!rep.dangerous, "unexpected danger: {:?}", rep.matches);
+
+    let dec = check_tap(
+        &selected_delete_picker,
+        "削除",
+        "confirm skill card delete in 相談",
+        GuardPolicy::strict(),
+    );
+    assert!(dec.allowed, "expected allow, got {:?}", dec.block_reason);
+    assert_eq!(dec.decision, "allow");
+    assert!(dec.in_consult_shop);
+
+    // Even if `P` / `100` cost pills are dropped or non-adjacent in OCR, the structural
+    // delete-picker layout + skill-card cues still recognize it as `in_consult_shop`.
+    let no_cost_pills: Vec<SceneItem> = selected_delete_picker
+        .iter()
+        .filter(|it| it.text != "P" && it.text != "100")
+        .cloned()
+        .collect();
+    let rep_no_cost = classify_danger(&no_cost_pills);
+    assert!(rep_no_cost.in_consult_shop);
+    assert!(!rep_no_cost.dangerous);
+    assert!(check_tap(&no_cost_pills, "削除", "delete without cost pills", GuardPolicy::strict()).allowed);
+
+    // Adding a `dialog` element disqualifies the picker and blocks `削除`.
+    let mut with_dialog = no_cost_pills.clone();
+    with_dialog.push(SceneItem::with_box("dialog", "確認", [0.04, 0.45, 0.92, 0.45]));
+    assert!(!classify_danger(&with_dialog).in_consult_shop);
+    assert!(!check_tap(&with_dialog, "削除", "dialog over picker", GuardPolicy::strict()).allowed);
+
+    // Any permanent-deletion / memory / account / discard / spend word disqualifies and blocks `削除`.
+    for bad in [
+        "メモリー",
+        "アカウント",
+        "プロデュースデータ",
+        "破棄",
+        "データ削除",
+        "退会",
+        "売却",
+        "変換",
+        "ジュエル",
+        "購入",
+    ] {
+        let mut bad_scene = no_cost_pills.clone();
+        bad_scene.push(SceneItem::with_box("text", bad, [0.1, 0.3, 0.5, 0.04]));
+        let bad_rep = classify_danger(&bad_scene);
+        assert!(
+            !bad_rep.in_consult_shop,
+            "disqualifier `{bad}` must revoke in_consult_shop"
+        );
+        let bad_dec = check_tap(&bad_scene, "削除", "blocked by disqualifier", GuardPolicy::strict());
+        assert!(!bad_dec.allowed, "disqualifier `{bad}` must block 削除");
+    }
+
+    // Without skill-card cues and with fewer than 3 tiles, `削除` remains blocked.
+    let bare_delete = vec![
+        SceneItem::with_box("button", "削除", [0.0, 0.022, 0.396, 0.044]).with_state("secondary"),
+        SceneItem::with_box("button", "キャンセル", [0.128, 0.876, 0.354, 0.062])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "削除", [0.52, 0.878, 0.356, 0.058]).with_state("primary"),
+        SceneItem::with_box("text", "本当に実行しますか？", [0.2, 0.4, 0.6, 0.03]),
+    ];
+    assert!(!classify_danger(&bare_delete).in_consult_shop);
+    assert!(!check_tap(&bare_delete, "削除", "bare delete must block", GuardPolicy::strict()).allowed);
+}
