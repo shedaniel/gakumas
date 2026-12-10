@@ -1994,10 +1994,95 @@ async def guarded_tap(
     return audit
 
 
-async def _run_battle_handoff(r: Run, state: ProduceState, *, think: float = 1.0) -> str:
-    """Delegate an active produce lesson or exam battle to the exam battle loop."""
-    await r.step(f"handing off battle (week {state.week}, plan {state.plan}, think={think}s)")
-    return await road.play_battle(r, think)
+_CLEAR_SCORE_RE = re.compile(r"クリア(?:目標)?\s*[:：]?\s*(\d[\d,]*)")
+_PERFECT_SCORE_RE = re.compile(r"(?:パーフェクト|PERFECT)(?:目標)?\s*[:：]?\s*(\d[\d,]*)")
+
+
+def _parse_battle_mode(scene: Any, state: ProduceState) -> tuple[bool, float | None, float | None]:
+    """Infer `(is_lesson, clear_score, perfect_score)` from the battle screen OCR and `ProduceState`."""
+    v = _as_view(scene) if scene is not None else View([], 0.0)
+    joined = " ".join(_all_texts(v))
+    clear_score: float | None = None
+    perfect_score: float | None = None
+    if m := _CLEAR_SCORE_RE.search(joined):
+        clear_score = float(m.group(1).replace(",", ""))
+    if m := _PERFECT_SCORE_RE.search(joined):
+        perfect_score = float(m.group(1).replace(",", ""))
+
+    has_lesson_cue = (
+        clear_score is not None
+        or perfect_score is not None
+        or any(w in joined for w in ("クリア目標", "パーフェクト", "レッスン"))
+    )
+    has_exam_cue = any(w in joined for w in ("中間試験", "最終試験")) or bool(_BATTLE_RANK_RE.search(joined))
+
+    if has_lesson_cue and not any(w in joined for w in ("中間試験", "最終試験")):
+        return True, clear_score, perfect_score
+    if has_exam_cue:
+        return False, clear_score, perfect_score
+    # Fall back to last weekly schedule action or midterm/final week number.
+    for ev in reversed(state.history):
+        if ev.get("screen") == "week_schedule":
+            kind = (ev.get("recommendation") or {}).get("kind")
+            if kind == "exam":
+                return False, clear_score, perfect_score
+            if kind in ("lesson", "oikomi"):
+                return True, clear_score, perfect_score
+            break
+    if state.week in (state.midterm_week, state.total_weeks):
+        return False, clear_score, perfect_score
+    return True, clear_score, perfect_score
+
+
+async def _run_battle_handoff(
+    r: Run,
+    state: ProduceState,
+    *,
+    think: float = 1.0,
+    guard: ProduceGuard | None = None,
+    view: View | None = None,
+    is_lesson: bool | None = None,
+    clear_score: float | None = None,
+    perfect_score: float | None = None,
+    drink_coords: list[tuple[int, int]] | None = None,
+) -> str:
+    """Delegate an active produce lesson or exam battle to `road.play_battle` and sync drinks/stamina back."""
+    inferred_lesson, parsed_clear, parsed_perfect = _parse_battle_mode(view, state)
+    eff_lesson = inferred_lesson if is_lesson is None else bool(is_lesson)
+    eff_clear = parsed_clear if clear_score is None else clear_score
+    eff_perfect = parsed_perfect if perfect_score is None else perfect_score
+    objective = "lesson" if eff_lesson else "mean"
+    mode_tag = "lesson" if eff_lesson else "exam"
+    await r.step(
+        f"handing off {mode_tag} battle (week {state.week}, plan {state.plan}, "
+        f"objective={objective}, drinks={list(state.drinks)}, think={think}s)"
+    )
+    outcome = await road.play_battle(
+        r,
+        think,
+        drinks=list(state.drinks),
+        is_lesson=eff_lesson,
+        clear_score=eff_clear,
+        perfect_score=eff_perfect,
+        objective=objective,
+        guard=guard,
+        drink_coords=drink_coords,
+    )
+    battle_res = getattr(r, "battle_result", None)
+    mirror = getattr(r, "road_mirror", None)
+    if isinstance(battle_res, Mapping):
+        if battle_res.get("drinks") is not None:
+            state.drinks = [str(d) for d in battle_res["drinks"]]
+        if battle_res.get("stamina") is not None:
+            state.stamina = max(0, int(battle_res["stamina"]))
+        if battle_res.get("max_stamina") is not None:
+            state.max_stamina = max(state.max_stamina, int(battle_res["max_stamina"]))
+    elif mirror is not None and getattr(mirror, "s", None) is not None:
+        state.drinks = mirror.remaining_drinks()
+        state.stamina = max(0, int(mirror.s.stamina))
+        state.max_stamina = max(state.max_stamina, int(mirror.s.max_stamina))
+    state.updated_at = time.time()
+    return outcome
 
 
 def _scene_signature(v: View) -> tuple[float, tuple[tuple[str, str], ...]]:
@@ -2166,7 +2251,9 @@ async def produce_play(r: Run) -> str:
             if dry_run:
                 await r.step(f"[dry_run] step {step_idx}: lesson_or_exam detected -> would hand off to battle loop")
             else:
-                outcome = await _run_battle_handoff(r, state, think=think)
+                outcome = await _run_battle_handoff(r, state, think=think, guard=guard, view=v)
+                state.guard_audit = list(guard.audit_log)
+                save_run(data_dir, state)
                 await r.step(f"step {step_idx}: battle finished ({outcome})")
             continue
 

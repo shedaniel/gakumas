@@ -45,6 +45,7 @@ from gk.exam.effects import load_cards, normalise
 
 if TYPE_CHECKING:
     from gk.agent.actions import Run
+    from gk.agent.produce_guard import ProduceGuard
 
 log = logging.getLogger("gk.road")
 
@@ -65,6 +66,9 @@ CARD_Y = 740  # where a hand card is tapped
 AHEAD_AFTER_PLAY = 3.0
 MAX_SCORE_STAGES = {24}  # stages scored for points, not rank (docs/roadmap: road solver objectives)
 SKIP_AT = (498, 586)
+# Standard right-side P-drink slot centres on the 540x960 produce battle screen (top to bottom).
+DRINK_SLOTS: tuple[tuple[int, int], ...] = ((492, 412), (492, 474), (492, 536))
+LESSON_OVER_MARKERS: tuple[str, ...] = ("PERFECT", "レッスン終了", "試験終了", "獲得パラメータ")
 STATUS_AT = (33, 200)  # the first status icon under the event icon
 EVENT_AT = (40, 135)
 PILES_AT = (416, 900)
@@ -1006,18 +1010,83 @@ def record_deal(r: Run) -> None:
         log.warning("deals: recording %s failed: %s", name, e)
 
 
+def resolve_drinks(drinks: list | tuple | None) -> list:
+    """Resolve P-drink names / Drink objects / None slots into `list[Drink | None]`."""
+    if not drinks:
+        return []
+    db = sim.load_drinks()
+    by_key = {name_key(k): v for k, v in db.items()}
+    out: list = []
+    for entry in drinks:
+        if entry is None:
+            out.append(None)
+        elif isinstance(entry, str):
+            d = db.get(entry) or by_key.get(name_key(entry))
+            if d is None:
+                log.warning("unknown P-drink %r; leaving slot empty", entry)
+            out.append(d)
+        else:
+            out.append(entry)
+    return out
+
+
+def action_name(s: sim.State, a: int) -> str:
+    """Human-readable label for a battle action: `SKIP`, `drink:<name>`, or card name."""
+    if a == sim.REST:
+        return "SKIP"
+    if sim.is_drink_action(a):
+        slot = sim.drink_slot(a)
+        d = s.drinks[slot] if 0 <= slot < len(s.drinks) else None
+        return f"drink:{d.name}" if d is not None else f"drink:{slot}"
+    return s.cards[a].name
+
+
 class Mirror:
     """The exam engine's state kept in step with the battle on screen."""
 
-    def __init__(self, deck: list[str], mults: list[float], stamina: int, lib: dict, cards: dict | None = None):
+    def __init__(
+        self,
+        deck: list[str],
+        mults: list[float],
+        stamina: int,
+        lib: dict,
+        cards: dict | None = None,
+        *,
+        drinks: list | tuple | None = None,
+        is_lesson: bool = False,
+        clear_score: float | None = None,
+        perfect_score: float | None = None,
+    ):
         self.rng = random.Random()
         self.names = deck
         cards = cards or {}
-        self.s = sim.new_state([cards.get(n) or lib[n] for n in deck], mults, stamina, self.rng, lib=lib, start=False)
+        self.s = sim.new_state(
+            [cards.get(n) or lib[n] for n in deck],
+            mults,
+            stamina,
+            self.rng,
+            lib=lib,
+            start=False,
+            drinks=resolve_drinks(drinks) if drinks is not None else (),
+            is_lesson=bool(is_lesson),
+            clear_score=None if clear_score is None else int(round(clear_score)),
+            perfect_score=None if perfect_score is None else int(round(perfect_score)),
+        )
         self.s.max_stamina = max(stamina, self.s.max_stamina)
         self.s.deck = list(range(len(deck)))
         self.s.hand = []
         self.known: deals.Known | None = None  # a fixed deal's known draw order (play_battle sets it)
+
+    def play_drink(self, slot: int) -> str | None:
+        """Consume P-drink `slot` on the mirror without advancing the turn; returns its name."""
+        d = self.s.drinks[slot] if 0 <= slot < len(self.s.drinks) else None
+        name = d.name if d is not None else None
+        sim.apply(self.s, sim.drink_action(slot), self.rng)
+        return name
+
+    def remaining_drinks(self) -> list[str]:
+        """Unconsumed P-drink names remaining in `self.s.drinks`."""
+        return [d.name for d in self.s.drinks if d is not None]
 
     def sync_hand(self, names: list[str]) -> list[int]:
         """Make the mirror's hand the cards seen, moving instances from the deck (or discard: a reshuffle)."""
@@ -1183,7 +1252,7 @@ def format_ranked(s: sim.State, stats: dict, ranked: list[tuple[int, tuple]], li
     tag = {"upside": "p90", "safe": "p10"}.get(obj)
     parts = []
     for x, st in ranked[:limit]:
-        name = "SKIP" if x == sim.REST else s.cards[x].name
+        name = action_name(s, x)
         mean = st[0]
         if len(st) > 2:
             parts.append(f"{name}={mean:.0f}({st[2]:.0%})")
@@ -1196,7 +1265,7 @@ def format_ranked(s: sim.State, stats: dict, ranked: list[tuple[int, tuple]], li
 
 def trace_ranked(s: sim.State, ranked: list[tuple[int, tuple]], spread: dict, limit: int = 5) -> list[list]:
     """The trace row's `ranked` entries: [name, mean, p10, p90] (handles 2- and 3-tuple stats)."""
-    return [[("SKIP" if x == sim.REST else s.cards[x].name), round(st[0]),
+    return [[action_name(s, x), round(st[0]),
              *((round(sp["p10"]), round(sp["p90"])) if (sp := spread.get(x)) else (None, None))]
             for x, st in ranked[:limit]]
 
@@ -1372,7 +1441,7 @@ def which_landed(pre: sim.State, meant: int, hud: dict, st: dict[str, dict] | No
     it was played, whatever the numbers say (21 of the 25 in-turn misplays the traces logged before
     2026-12-10 named a card still in the hand while the one meant had left). Otherwise only a card that left
     is a candidate."""
-    if meant == sim.REST or (gone and pre.cards[meant].name in gone):
+    if meant == sim.REST or sim.is_drink_action(meant) or (gone and pre.cards[meant].name in gone):
         return meant
 
     def err(x: int) -> float:
@@ -1408,10 +1477,19 @@ def which_landed(pre: sim.State, meant: int, hud: dict, st: dict[str, dict] | No
 
 # ───────────────────────────── playing ─────────────────────────────
 
+def lesson_over(v: View) -> bool:
+    """Whether `v` is a produce lesson or exam completion screen (PERFECT / レッスン終了 / 試験終了 / 獲得パラメータ)."""
+    if v.find("SKIP"):
+        return False
+    return any(v.find(m) for m in LESSON_OVER_MARKERS)
+
+
 def battle_over(v: View) -> bool:
-    """The final ranking (a pass shows 「N位」 and 次へ, a fail 不合格), or the CLEAR screen after it."""
+    """The final ranking (a pass shows 「N位」 and 次へ, a fail 不合格), CLEAR/PERFECT, or lesson end screen."""
     ranking = sum(bool(re.search(r"\d[\d,]*\s*[Pp]t", norm(e.text))) for e in v.elements) >= 3
-    return bool(ranking or v.find("不合格") or v.find("一覧に戻る") or v.find("再挑戦") or v.find("CLEAR"))
+    if ranking or v.find("不合格") or v.find("一覧に戻る") or v.find("再挑戦") or v.find("CLEAR"):
+        return True
+    return lesson_over(v)
 
 
 async def empty_hand(r: Run) -> bool:
@@ -1533,7 +1611,7 @@ def played_nothing(tapped: tuple[str, list[str]] | None, hud: dict, pre: sim.Sta
     the score, 体力 and 元気 as before the play (2026-12-10, リーリヤ stage 25 T19: その本、おもしろい？+ with
     体力 short only lifted; its SELECT label changed the hand read, so the play counted as landed, and
     which_landed put 叶えたい夢+ on the mirror 14 times in a row)."""
-    if not tapped or tapped[0] == "SKIP" or hud.get("hand_partial"):
+    if not tapped or tapped[0] == "SKIP" or tapped[0].startswith("drink:") or hud.get("hand_partial"):
         return False
     same_hand = Counter(n for n, _ in hud["hand"]) == Counter(tapped[1])
     return same_hand and all(hud.get(k) is None or hud[k] == v for k, v in
@@ -1567,12 +1645,12 @@ def drop_refused(s: sim.State, stats: dict, refused: dict[str, str]) -> list[str
     so the best is picked among the others; the names dropped. The rollouts below the root still model the
     card as the engine sees it: the refusal is only known for this decision."""
     out = []
-    for x in [x for x in stats if x != sim.REST and s.cards[x].name in refused]:
+    for x in [x for x in stats if x != sim.REST and action_name(s, x) in refused]:
         del stats[x]
         for extra in (getattr(stats, "value", None), getattr(stats, "samples", None)):
             if extra and x in extra:
                 del extra[x]
-        out.append(s.cards[x].name)
+        out.append(action_name(s, x))
     return out
 
 
@@ -1627,7 +1705,7 @@ def start_choice(m: Mirror, a: int, budget: float, goal: float | None, objective
     """decide_choice's race, started from the mirror before the play is tapped: the mirror does not change
     until the play has landed, so the race is the one decide_choice would run then, and it runs while the
     taps land (~1.5–2.5 s) instead of after. None for SKIP."""
-    if a == sim.REST:
+    if a == sim.REST or sim.is_drink_action(a):
         return None
     pre = m.s.copy()
     return asyncio.create_task(asyncio.to_thread(
@@ -1654,7 +1732,7 @@ async def decide_choice(r: Run, m: "Mirror", a: int, stats: dict, budget: float,
     keys to force on the mirror (the play search's own best answer when there is nothing to race)."""
     forced = getattr(stats, "choices", {}).get(a, ())
     r.road_choice_rows = []
-    if a == sim.REST:
+    if a == sim.REST or sim.is_drink_action(a):
         await settle_task(job, wait=True)
         return forced
     pre = m.s.copy()
@@ -1826,7 +1904,7 @@ async def follow_landed(r: Run, m: Mirror, check: tuple, hud: dict, st: dict[str
     sim.apply(m.s, got, m.rng)
     m.s.forced = ()
     r.road_taken = tuple(m.s.chosen)
-    out = {"meant": pre.cards[meant].name, "played": pre.cards[got].name,
+    out = {"meant": action_name(pre, meant), "played": action_name(pre, got),
            **({"choices": [[k, choice_label(c)] for k, _, c in m.s.chosen]} if m.s.chosen else {})}
     await r.step(f"the tap played {out['played']}, not {out['meant']}: the mirror follows", "warn")
     return out
@@ -2091,7 +2169,52 @@ def retire_trace_row(m: Mirror, hud: dict, hand: list[tuple[str, float]], st: di
             "sim_before": state, "sim_after": state, **({"misplay": misplay} if misplay else {})}
 
 
-async def play_battle(r: Run, budget: float = 2.0) -> str:
+async def use_drink(
+    r: Run,
+    slot: int,
+    drink_name: str,
+    *,
+    coord: tuple[int, int],
+    guard: ProduceGuard | None = None,
+    cur_view: View | None = None,
+) -> bool:
+    """Tap P-drink `slot` at `coord` and confirm `使う` (guarded by `ProduceGuard` when supplied).
+
+    Does NOT end the turn; returns True once `使う` has been tapped, False if the confirm button did not appear.
+    """
+    if guard is not None:
+        v0 = cur_view
+        if v0 is None:
+            v0 = await r._scene(lambda v: True, "P-drink tap", 5.0)
+        guard.check_tap(v0, drink_name, f"select P-drink slot {slot} ({drink_name})")
+    await r.poke(coord[0], coord[1])
+    await nap(r, 0.5)
+    confirm_view = await r._scene(lambda v: True, "P-drink confirm", 5.0)
+    use_btn = confirm_view.find("使う", ("button",)) or confirm_view.find("使う")
+    if use_btn is None:
+        return False
+    if guard is not None:
+        guard.check_tap(confirm_view, use_btn.text, f"confirm P-drink ({drink_name})")
+    if hasattr(r, "tap"):
+        await r.tap(use_btn, f"use P-drink {drink_name}")
+    else:
+        await r.poke(round(use_btn.centre[0] * W), round(use_btn.centre[1] * H))
+    await nap(r, 0.5)
+    return True
+
+
+async def play_battle(
+    r: Run,
+    budget: float = 2.0,
+    *,
+    drinks: list[str] | None = None,
+    is_lesson: bool = False,
+    clear_score: float | None = None,
+    perfect_score: float | None = None,
+    objective: str | None = None,
+    guard: ProduceGuard | None = None,
+    drink_coords: list[tuple[int, int]] | None = None,
+) -> str:
     from gk.exam.compiler import compile_stage
     from gk.exam.live import LiveFeed
     from gk.exam.rulelang import stage_rules
@@ -2183,17 +2306,36 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         await r.step(f"target {target:,} from master data (rank {rank}'s max + 1; no result of this stage seen)")
     elif target:
         await r.step(f"target {target:,} (the rival at rank {rank} over {len(seen)} results)")
-    objective = r.args.get("objective") or "mean"
+    if objective is None:
+        objective = "lesson" if is_lesson else (r.args.get("objective") or "mean")
     if objective == "target" and not target:
         await r.step("objective target: no target yet (no result of this stage seen), searching for the mean", "warn")
         objective = "mean"
     goal = target if objective == "target" else None
+    if is_lesson:
+        config["is_lesson"] = True
+        if clear_score is not None:
+            config["clear_score"] = int(round(clear_score))
+        if perfect_score is not None:
+            config["perfect_score"] = int(round(perfect_score))
+    if drinks is not None:
+        config["drinks"] = list(drinks)
     config = compile_stage(config)
     save_stage(r, config)
     for what in (config.get("rules") or {}).get("partial") or []:  # 未対応: the engine skips it, so plans ignore it
         await r.step(f"未対応 (the engine can't run it): {what}", "warn")
     ev_rules, item_rules, cards = stage_rules(config)
-    m = Mirror(deck, mults, hud["hp"] or 30, lib, cards)
+    m = Mirror(
+        deck,
+        mults,
+        hud["hp"] or 30,
+        lib,
+        cards,
+        drinks=drinks,
+        is_lesson=is_lesson,
+        clear_score=clear_score,
+        perfect_score=perfect_score,
+    )
     m.s.turn = now
     st = await read_statuses(r)
     sim.add_stage(m.s, ev_rules, item_rules, types, extra_draw=1 if st and "応援" in st else 0, now=now)
@@ -2204,7 +2346,8 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
             now = m.s.turn
             total = max(m.s.max_turns, m.s.turn + (hud["turns_left"] or 1) - 1)
     m.sync_status(st, hud["hp"], hud["genki"])
-    feed = LiveFeed("road", config, stg, idol=r.args.get("idol"), stage_no=getattr(r, "road_stage", None),
+    feed_source = "produce" if (is_lesson or drinks is not None or guard is not None) else "road"
+    feed = LiveFeed(feed_source, config, stg, idol=r.args.get("idol"), stage_no=getattr(r, "road_stage", None),
                     send=r.service.send)  # the console's live assist (docs/architecture.md, Exam live feed)
     r.road_feed = feed
     r.road_mirror = m  # pick_choice reads the choices the mirror made (and may redo its play)
@@ -2236,8 +2379,8 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
     if script or retire_at is not None:
         await r.step(f"scripted mode: script={script_spec or '(none)'}"
                      + (f", retire_at=T{retire_at}" if retire_at is not None else ""))
-    # give up a try that cannot reach the target (road-clear only; not on a max-score stage, where every point counts)
-    retire = bool(getattr(r, "road_retire", False)) and getattr(r, "road_stage", None) not in MAX_SCORE_STAGES
+    # give up a try that cannot reach the target (road-clear only; not on lessons or max-score stages)
+    retire = (not is_lesson) and bool(getattr(r, "road_retire", False)) and getattr(r, "road_stage", None) not in MAX_SCORE_STAGES
     ev_turns = {int(k) for k in (config.get("events") or {})}
     status_turn, status_reads, status_skips = now, 1, 0
     low_reads = 0  # HUD score reads in a row below the mirror's
@@ -2468,7 +2611,7 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
                 stats[sim.REST] = (m.s.score, 0) if goal is None else (m.s.score, 0, float(m.s.score >= goal))
             a = search.best(stats)
             if deal and objective in ("mean", "target"):  # a retry of a known deal: an equivalent play not tried yet
-                a2, why = deals.explore(stats, a, lambda x: "SKIP" if x == sim.REST else m.s.cards[x].name, deal,
+                a2, why = deals.explore(stats, a, lambda x: action_name(m.s, x), deal,
                                         played_so_far(r), search.RACE_Z, goal)
                 if a2 != a:
                     await r.step(f"T{m.s.turn} explore: {why}")
@@ -2493,6 +2636,46 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
             desc = format_ranked(m.s, stats, ranked)
             await r.step(f"T{m.s.turn} hp {hud['hp']} 元気 {hud['genki']} 好印象 {m.s.impression} "
                          f"やる気 {m.s.motivation} score {hud['score']}: {desc}")
+        if sim.is_drink_action(a):
+            slot = sim.drink_slot(a)
+            drink_label = action_name(m.s, a)
+            drink_obj = m.s.drinks[slot] if 0 <= slot < len(m.s.drinks) else None
+            raw_drink_name = drink_obj.name if drink_obj is not None else f"ドリンク{slot + 1}"
+            coords = drink_coords if drink_coords else DRINK_SLOTS
+            coord = coords[slot] if 0 <= slot < len(coords) else DRINK_SLOTS[min(slot, len(DRINK_SLOTS) - 1)]
+            cur_view = None
+            if screen is not None:
+                try:
+                    cur_view = await screen
+                except Exception:
+                    cur_view = None
+            ok_drink = await use_drink(r, slot, raw_drink_name, coord=coord, guard=guard, cur_view=cur_view)
+            if not ok_drink:
+                refused[drink_label] = "P-drink confirm not shown"
+                misses += 1
+                await r.step(f"{drink_label}: 「使う」 confirmation not found; skipping drink", "warn")
+                continue
+            before = trace_state(m.s)
+            pre_state = m.s.copy()
+            m.play_drink(slot)
+            await feed.emit(feed.played, m.s, a, pre_state)
+            trace(r, {"t": time.time(), "turn": m.s.turn, "turns_left": hud["turns_left"], "type": hud["type"],
+                      "mult": hud["mult"], "hud": {k: hud[k] for k in ("hp", "genki", "score", "rivals")},
+                      "statuses": st if fresh_status else None, "hand": [n for n, _ in hand],
+                      "hand_count": hud.get("hand_count", len(hand)), "hand_partial": bool(hud.get("hand_partial")),
+                      "play": drink_label,
+                      "ranked": trace_ranked(pre_state, ranked, spread),
+                      "prev_landed": prev_landed,
+                      "best_final": round(max(finals)) if finals else None, "target": target,
+                      "sim_before": before, "sim_after": trace_state(m.s),
+                      **({"misplay": misplay} if misplay else {})})
+            log.info("timing T%d %s: %s", m.s.turn, drink_label, clock(r).line())
+            check = tapped = None
+            misplay = prev_landed = None
+            fresh_status = False
+            misses = 0
+            wrong_lifts = 0
+            continue
         sig = ([n for n, _ in hand], hud["turns_left"])
         choice = start_choice(m, a, budget, goal, objective)  # raced while the taps land (decide_choice)
         lifts: list[list] = []  # per select tap: [x, the title read, lift_verdict] (the trace's `lifts`)
@@ -2614,6 +2797,34 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         await skip_changes(r, 1.2, shown=True)
     from gk.agent.actions import Failed
 
+    r.battle_result = {
+        "stamina": int(m.s.stamina),
+        "max_stamina": int(m.s.max_stamina),
+        "score": float(m.s.score),
+        "drinks": m.remaining_drinks(),
+        "is_lesson": bool(is_lesson),
+    }
+
+    if is_lesson:
+        v = await settled_lesson_result(r)
+        if v.find("PERFECT"):
+            outcome = "PERFECT"
+        elif v.find("CLEAR"):
+            outcome = "CLEAR"
+        elif v.find("レッスン終了"):
+            outcome = "レッスン終了"
+        elif v.find("不合格"):
+            outcome = "不合格"
+        else:
+            outcome = "合格"
+        r.battle_result["outcome"] = outcome
+        trace(r, {"kind": "final", "t": time.time(), "turn": m.s.turn, "result": outcome,
+                  "score": round(m.s.score), "rank": None, "rivals": None, "mirror": round(m.s.score),
+                  "remaining_drinks": m.remaining_drinks(), "stamina": int(m.s.stamina), "prev_landed": None})
+        record_deal(r)
+        await feed.emit(feed.end, m.s, result=outcome)
+        return f"{outcome}: score {round(m.s.score)} hp {m.s.stamina}"
+
     v = await settled_result(r)
     rows = [norm(e.text) for e in sorted(v.elements, key=lambda e: e.centre[1])
             if re.search(r"\d[\d,]*\s*[Pp]t|\d(st|nd|rd|th)|位|合格", norm(e.text))]
@@ -2624,23 +2835,43 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
     if len(others) >= 3:  # the others' finals: the next try's target (rivals_target)
         seen = (getattr(r, "road_saved", None) or {}).get("rivals_seen") or []
         save_stage(r, {"rivals_seen": seen + [{"t": time.time(), "ours": ours, "rivals": others}]})
+    r.battle_result["outcome"] = "合格" if passed else "不合格"
     trace(r, {"kind": "final", "t": time.time(), "turn": m.s.turn, "result": "合格" if passed else "不合格",
               "score": ours, "rank": r.road_rank, "rivals": others or None, "mirror": round(m.s.score),
               "prev_landed": None})  # the battle's last play: no read after it
     record_deal(r)
     await feed.emit(feed.end, m.s, result="合格" if passed else "不合格", rank=r.road_rank)
     for _ in range(4):  # 次へ → CLEAR (stars) → 一覧に戻る back to the idol's map
-        if v.find("一覧に戻る") or v.find("CLEAR"):
+        if v.find("一覧に戻る") or v.find("CLEAR") or v.find("PERFECT") or v.find("試験終了"):
             break
         if b := v.find("次へ", ("button",)):
+            if guard is not None:
+                guard.check_tap(v, b.text, "advance battle result")
             await r.tap(b, "next")
-        else:
+        elif guard is None:
             await r.poke(270, 870)
+        else:
+            break
         try:
             v = await r.scene(timeout=15)
         except Failed:
             break
     return f"{'CLEAR' if passed and v.find('CLEAR') else '合格' if passed else '不合格'}: " + " / ".join(rows)[:200]
+
+
+async def settled_lesson_result(r: Run, timeout: float = 15.0) -> View:
+    """Wait briefly for a produce lesson completion screen (PERFECT / CLEAR / レッスン終了 / 獲得パラメータ)."""
+    from gk.agent.actions import Failed
+
+    if hasattr(r, "scene"):
+        try:
+            return await r.scene(lesson_over, "lesson result", timeout)
+        except Failed:
+            try:
+                return await r.scene(timeout=10)
+            except Failed:
+                return View([], 0.0)
+    return await r._scene(lambda v: True, "lesson result", timeout)
 
 
 PT = re.compile(r"(\d{1,3}(?:,\d{3})+|\d+)\s*[Pp]t")

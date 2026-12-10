@@ -1266,3 +1266,312 @@ def test_play_battle_stale_dial_same_type_rivals_advance(tmp_path, monkeypatch):
     assert any("rival scores advanced: a turn change" in s for s in steps)
     play_turns = [row["turn"] for row in rows if row.get("kind") != "final"]
     assert play_turns == [1, 2]
+
+
+def test_format_and_trace_ranked_with_p_drinks():
+    """P-drink actions (`a = -2, -3`) format as `drink:<name>` in format_ranked and trace_ranked without crashing."""
+    from gk.exam import search
+    from gk.exam.effects import load_cards
+
+    lib = load_cards()
+    drinks = ["ブーストエキス", "センブリソーダ"]
+    m = road.Mirror(["表情の基本", "目線の基本", "ラブリーウインク"], [10.0] * 6, 30, lib, drinks=drinks)
+    m.sync_hand(["表情の基本", "目線の基本", "ラブリーウインク"])
+
+    d0 = sim.drink_action(0)
+    d1 = sim.drink_action(1)
+    assert d0 == -2 and d1 == -3
+    stats = search.Stats({d0: (950.0, 20), d1: (900.0, 20), 0: (700.0, 20), sim.REST: (300.0, 20)})
+    stats.objective = "lesson"
+    stats.value = {d0: 950.0, d1: 900.0, 0: 700.0, sim.REST: 300.0}
+    stats.samples = {d0: [900.0, 1000.0], d1: [850.0, 950.0], 0: [650.0, 750.0], sim.REST: [300.0]}
+
+    ranked = road.rank_stats(stats)
+    assert [x for x, _ in ranked] == [d0, d1, 0, sim.REST]
+
+    desc = road.format_ranked(m.s, stats, ranked)
+    assert desc == "drink:ブーストエキス=950, drink:センブリソーダ=900, 表情の基本=700, SKIP=300"
+
+    tr = road.trace_ranked(m.s, ranked, search.spread(stats))
+    assert [row[0] for row in tr] == ["drink:ブーストエキス", "drink:センブリソーダ", "表情の基本", "SKIP"]
+    assert all(len(row) == 4 for row in tr)
+
+    # drop_refused also handles P-drink action keys safely
+    dropped = road.drop_refused(m.s, stats, {"drink:ブーストエキス": "P-drink confirm not shown"})
+    assert dropped == ["drink:ブーストエキス"]
+    assert d0 not in stats and d1 in stats
+
+
+def test_play_battle_executes_p_drink_without_ending_turn(tmp_path, monkeypatch):
+    """When search picks a P-drink (`a = -2`), play_battle taps the drink slot + 使う (guarded) without ending the turn."""
+    import asyncio
+    import json
+    from types import SimpleNamespace
+
+    from gk.agent.produce_guard import ProduceGuard
+    from gk.agent.scene import El, View
+    from gk.exam import search
+
+    (tmp_path / "zukan").mkdir()
+    (tmp_path / "zukan" / "zukan.json").write_text(json.dumps({"kinds": {"item": []}}))
+    (tmp_path / "road" / "stages").mkdir(parents=True)
+    (tmp_path / "road" / "traces").mkdir(parents=True)
+    (tmp_path / "logs").mkdir(parents=True)
+
+    deck = ["表情の基本", "目線の基本", "ラブリーウインク", "表現の基本", "アピールの基本", "ポーズの基本"]
+    hand = [("表情の基本", 107.0), ("目線の基本", 270.0), ("ラブリーウインク", 433.0)]
+
+    eval_calls = 0
+
+    def fake_eval(s, budget=1.0, rng=None, max_rollouts=None, target=None, solver=None, workers=None, objective=None):
+        nonlocal eval_calls
+        eval_calls += 1
+        if eval_calls == 1:
+            # First decision on T1: pick P-drink slot 0 (`a = -2`).
+            st = search.Stats({sim.drink_action(0): (1500.0, 20), 0: (900.0, 20), sim.REST: (100.0, 20)})
+            st.objective = objective or "mean"
+            st.value = {sim.drink_action(0): 1500.0, 0: 900.0, sim.REST: 100.0}
+            st.samples = {sim.drink_action(0): [1500.0], 0: [900.0], sim.REST: [100.0]}
+            return st
+        # Second decision STILL on T1 (turn did not end!): pick SKIP.
+        st = search.Stats({sim.REST: (1500.0, 20)})
+        st.objective = objective or "mean"
+        st.value = {sim.REST: 1500.0}
+        st.samples = {sim.REST: [1500.0]}
+        return st
+
+    async def fake_read_piles(r, cat, items):
+        return {"手札": [n for n, _ in hand], "山札": deck[3:], "捨札": [], "除外": [], "counts": {}, "items": {}}
+
+    async def fake_read_customs(r, piles, deck_, zukan):
+        return {}
+
+    async def fake_read_schedule(r, n):
+        return {"current": 1, "pct": {"vo": 1000, "da": 1000, "vi": 1000}, "later": {1: "da"}, "events": {},
+                "pass_rank": 3}
+
+    async def fake_read_statuses(r):
+        return {}
+
+    async def fake_master_check(r, config):
+        return config
+
+    async def fake_landed(r, names, sig):
+        return True
+
+    async def fake_skip_changes(r, limit, shown):
+        return True
+
+    async def fake_settled_result(r):
+        return View([El("text", (0.2, 0.2, 0.6, 0.08), "1位 1500Pt"),
+                     El("text", (0.2, 0.7, 0.6, 0.08), "CLEAR")], 1)
+
+    hud_t1 = {"turns_left": 2, "mult": 1000, "type": "vo", "hp": 30, "genki": 0, "score": 0, "hand": hand,
+              "rivals": [], "hand_count": 3, "hand_partial": False, "frame": None}
+    # 2 setup reads + T1 (drink) + T1 again (same turns_left=2, after drink) + end
+    huds = iter([hud_t1, hud_t1, hud_t1, hud_t1, None])
+
+    async def fake_wait_ready(r, names, timeout=60, allow_empty=False):
+        return next(huds, None)
+
+    monkeypatch.setattr(search, "evaluate", fake_eval)
+    monkeypatch.setattr(road, "read_piles", fake_read_piles)
+    monkeypatch.setattr(road, "read_customs", fake_read_customs)
+    monkeypatch.setattr(road, "read_schedule", fake_read_schedule)
+    monkeypatch.setattr(road, "read_statuses", fake_read_statuses)
+    monkeypatch.setattr(road, "master_check", fake_master_check)
+    monkeypatch.setattr(road, "landed", fake_landed)
+    monkeypatch.setattr(road, "skip_changes", fake_skip_changes)
+    monkeypatch.setattr(road, "settled_result", fake_settled_result)
+    monkeypatch.setattr(road, "wait_ready", fake_wait_ready)
+
+    pokes: list[tuple[int, int]] = []
+    taps: list[str] = []
+    steps: list[str] = []
+
+    async def step(text, kind="info"):
+        steps.append(text)
+
+    async def poke(x, y):
+        pokes.append((round(x), round(y)))
+
+    async def tap(el, reason=""):
+        taps.append(el.text)
+
+    async def send(msg):
+        pass
+
+    scene_calls = 0
+
+    async def _scene(pred, desc, timeout=12.0):
+        nonlocal scene_calls
+        scene_calls += 1
+        if "confirm" in desc:
+            return View([El("text", (0.2, 0.3, 0.6, 0.06), "ブーストエキス"),
+                         El("button", (0.35, 0.72, 0.3, 0.08), "使う")], float(scene_calls))
+        return View([El("text", (0.05, 0.04, 0.3, 0.05), "残りターン 2"),
+                     El("button", (0.85, 0.58, 0.12, 0.05), "SKIP")], float(scene_calls))
+
+    guard = ProduceGuard()
+    r = SimpleNamespace(
+        args={"idol": "花海咲季", "rank": "1", "fast": "1"},
+        road_stage=None,
+        road_trace="test-drink.jsonl",
+        service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path), send=send, reader=None),
+        step=step,
+        poke=poke,
+        tap=tap,
+        _scene=_scene,
+    )
+    res = asyncio.run(road.play_battle(
+        r,
+        budget=0.1,
+        drinks=["ブーストエキス", "センブリソーダ"],
+        guard=guard,
+        drink_coords=[(490, 410), (490, 470)],
+    ))
+
+    assert res.startswith("CLEAR")
+    # Drink slot 0 coordinate was tapped and `使う` was confirmed
+    assert (490, 410) in pokes
+    assert "使う" in taps
+    # Guard audited both drink selection and confirmation taps
+    assert len(guard.audit_log) >= 2
+    assert all(entry["decision"] == "allow" for entry in guard.audit_log)
+    # Mirror consumed slot 0 and preserved slot 1; both actions occurred on turn 1
+    assert r.battle_result["drinks"] == ["センブリソーダ"]
+    rows = [json.loads(line) for line in (tmp_path / "road" / "traces" / "test-drink.jsonl").read_text().splitlines()]
+    play_rows = [row for row in rows if row.get("kind") != "final"]
+    assert [(row["turn"], row["play"]) for row in play_rows] == [(1, "drink:ブーストエキス"), (1, "SKIP")]
+
+
+def test_play_battle_lesson_mode_exits_cleanly_on_perfect(tmp_path, monkeypatch):
+    """Lesson mode (`is_lesson=True`, `perfect_score`, `objective='lesson'`) exits cleanly on PERFECT."""
+    import asyncio
+    import json
+    from types import SimpleNamespace
+
+    from gk.agent.scene import El, View
+    from gk.exam import search
+
+    (tmp_path / "zukan").mkdir()
+    (tmp_path / "zukan" / "zukan.json").write_text(json.dumps({"kinds": {"item": []}}))
+    (tmp_path / "road" / "stages").mkdir(parents=True)
+    (tmp_path / "road" / "traces").mkdir(parents=True)
+    (tmp_path / "logs").mkdir(parents=True)
+
+    deck = ["表情の基本", "目線の基本", "ラブリーウインク", "表現の基本", "アピールの基本", "ポーズの基本"]
+    hand = [("表情の基本", 107.0), ("目線の基本", 270.0), ("ラブリーウインク", 433.0)]
+
+    seen_eval: list[dict] = []
+    real_eval = search.evaluate
+
+    def capture_eval(s, budget=1.0, rng=None, max_rollouts=None, target=None, solver=None, workers=None, objective=None):
+        seen_eval.append({
+            "is_lesson": s.is_lesson,
+            "clear_score": s.clear_score,
+            "perfect_score": s.perfect_score,
+            "objective": objective,
+            "drinks": [d.name if d else None for d in s.drinks],
+        })
+        return real_eval(s, 0.1, random.Random(1), max_rollouts=20, target=target, solver=solver,
+                         workers=1, objective=objective)
+
+    async def fake_read_piles(r, cat, items):
+        return {"手札": [n for n, _ in hand], "山札": deck[3:], "捨札": [], "除外": [], "counts": {}, "items": {}}
+
+    async def fake_read_customs(r, piles, deck_, zukan):
+        return {}
+
+    async def fake_read_schedule(r, n):
+        return {"current": 1, "pct": {"vo": 1000, "da": 1000, "vi": 1000}, "later": {1: "vo", 2: "vo"},
+                "events": {}, "pass_rank": None}
+
+    async def fake_read_statuses(r):
+        return {}
+
+    async def fake_master_check(r, config):
+        return config
+
+    async def fake_select_card(r, x, meant, cat):
+        return ("ok", meant)
+
+    async def fake_landed(r, names, sig):
+        return True
+
+    async def fake_skip_changes(r, limit, shown):
+        return True
+
+    hud_t1 = {"turns_left": 3, "mult": 1000, "type": "vo", "hp": 30, "genki": 0, "score": 0, "hand": hand,
+              "rivals": [], "hand_count": 3, "hand_partial": False, "frame": None}
+    # Early exit after T1 play (turns_left was 3, battle ends on PERFECT before turns_left == 0)
+    huds = iter([hud_t1, hud_t1, hud_t1, None])
+
+    async def fake_wait_ready(r, names, timeout=60, allow_empty=False):
+        return next(huds, None)
+
+    monkeypatch.setattr(search, "evaluate", capture_eval)
+    monkeypatch.setattr(road, "read_piles", fake_read_piles)
+    monkeypatch.setattr(road, "read_customs", fake_read_customs)
+    monkeypatch.setattr(road, "read_schedule", fake_read_schedule)
+    monkeypatch.setattr(road, "read_statuses", fake_read_statuses)
+    monkeypatch.setattr(road, "master_check", fake_master_check)
+    monkeypatch.setattr(road, "select_card", fake_select_card)
+    monkeypatch.setattr(road, "landed", fake_landed)
+    monkeypatch.setattr(road, "skip_changes", fake_skip_changes)
+    monkeypatch.setattr(road, "wait_ready", fake_wait_ready)
+
+    perfect_view = View([
+        El("text", (0.2, 0.25, 0.6, 0.08), "PERFECT"),
+        El("text", (0.2, 0.40, 0.6, 0.06), "レッスン終了"),
+        El("text", (0.2, 0.50, 0.6, 0.06), "獲得パラメータ Vo +90"),
+    ], 10.0)
+    assert road.battle_over(perfect_view)
+    assert road.lesson_over(perfect_view)
+
+    async def step(text, kind="info"):
+        pass
+
+    async def poke(x, y):
+        pass
+
+    async def send(msg):
+        pass
+
+    async def scene(pred=None, desc="", timeout=12.0):
+        return perfect_view
+
+    async def _scene(pred, desc, timeout=12.0):
+        return View([], 1.0)
+
+    r = SimpleNamespace(
+        args={"idol": "花海咲季", "fast": "1"},
+        road_stage=None,
+        road_trace="test-lesson-perfect.jsonl",
+        service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path), send=send, reader=None),
+        step=step,
+        poke=poke,
+        scene=scene,
+        _scene=_scene,
+    )
+    res = asyncio.run(road.play_battle(
+        r,
+        budget=0.1,
+        drinks=["ブーストエキス"],
+        is_lesson=True,
+        clear_score=80,
+        perfect_score=160,
+    ))
+
+    assert res.startswith("PERFECT:")
+    assert len(seen_eval) == 1
+    assert seen_eval[0] == {
+        "is_lesson": True,
+        "clear_score": 80,
+        "perfect_score": 160,
+        "objective": "lesson",
+        "drinks": ["ブーストエキス"],
+    }
+    assert r.battle_result["outcome"] == "PERFECT"
+    assert r.battle_result["is_lesson"] is True
+    assert r.battle_result["drinks"] == ["ブーストエキス"]

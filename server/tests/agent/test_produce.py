@@ -512,7 +512,7 @@ def test_produce_play_dry_run_stops_cleanly_on_unchanged_screen(tmp_path: Path):
 def test_produce_play_live_mode_executes_guarded_taps_and_battle_handoff(tmp_path: Path, monkeypatch):
     battles: list[int] = []
 
-    async def fake_battle(r, state, *, think=1.0):
+    async def fake_battle(r, state, *, think=1.0, **_kw):
         battles.append(state.week)
         return "lesson cleared"
 
@@ -667,4 +667,97 @@ def test_live_consult_ppoint_tap_allowed_while_unknown_streak_stops_safely(tmp_p
     assert "stopped safely on unknown screen" in summary
     assert len(r.taps) == 1
     assert r.taps[0][0] in ("ブーストエキス", "相談を終了")
+
+
+def test_run_battle_handoff_passes_mode_and_syncs_remaining_drinks(monkeypatch):
+    from gk.agent import road
+    from gk.agent.produce_guard import ProduceGuard
+
+    captured: list[dict] = []
+
+    async def fake_play_battle(
+        r,
+        budget=2.0,
+        *,
+        drinks=None,
+        is_lesson=False,
+        clear_score=None,
+        perfect_score=None,
+        objective=None,
+        guard=None,
+        drink_coords=None,
+    ):
+        captured.append({
+            "budget": budget,
+            "drinks": list(drinks or ()),
+            "is_lesson": is_lesson,
+            "clear_score": clear_score,
+            "perfect_score": perfect_score,
+            "objective": objective,
+            "guard": guard,
+        })
+        if is_lesson:
+            # Simulate consuming first drink and spending 6 stamina in a lesson.
+            r.battle_result = {
+                "stamina": 24,
+                "max_stamina": 40,
+                "score": 210.0,
+                "drinks": list(drinks or ())[1:],
+                "is_lesson": True,
+                "outcome": "PERFECT",
+            }
+            return "PERFECT: score 210 hp 24"
+        # Simulate exam consuming the remaining drink via mirror fallback (without battle_result).
+        r.battle_result = None
+        r.road_mirror = type("_M", (), {
+            "s": type("_S", (), {"stamina": 18, "max_stamina": 42})(),
+            "remaining_drinks": lambda self: [],
+        })()
+        return "合格: 1位 5000Pt"
+
+    monkeypatch.setattr(road, "play_battle", fake_play_battle)
+
+    guard = ProduceGuard()
+    state = produce.ProduceState(
+        run_id="t-handoff",
+        plan="センス",
+        week=5,
+        stamina=30,
+        max_stamina=40,
+        drinks=["ブーストエキス", "センブリソーダ"],
+    )
+    lesson_view = _view(
+        _el("text", "残りターン 6", 0.05, 0.04),
+        _el("text", "クリア目標 100", 0.35, 0.04),
+        _el("text", "パーフェクト 200", 0.35, 0.08),
+        _el("button", "SKIP", 0.85, 0.58),
+    )
+    r = FakeProduceRun([lesson_view])
+
+    out_lesson = asyncio.run(produce._run_battle_handoff(r, state, think=0.75, guard=guard, view=lesson_view))
+    assert out_lesson.startswith("PERFECT:")
+    assert captured[0]["is_lesson"] is True
+    assert captured[0]["objective"] == "lesson"
+    assert captured[0]["clear_score"] == 100.0
+    assert captured[0]["perfect_score"] == 200.0
+    assert captured[0]["drinks"] == ["ブーストエキス", "センブリソーダ"]
+    assert captured[0]["guard"] is guard
+    assert state.drinks == ["センブリソーダ"]
+    assert state.stamina == 24
+
+    # Midterm exam handoff uses is_lesson=False and objective="mean", syncing drinks from mirror.
+    state.week = 10
+    exam_view = _view(
+        _el("text", "中間試験", 0.05, 0.02),
+        _el("text", "1st 1200Pt", 0.35, 0.08),
+        _el("button", "SKIP", 0.85, 0.58),
+    )
+    out_exam = asyncio.run(produce._run_battle_handoff(r, state, think=1.5, guard=guard, view=exam_view))
+    assert out_exam.startswith("合格:")
+    assert captured[1]["is_lesson"] is False
+    assert captured[1]["objective"] == "mean"
+    assert captured[1]["drinks"] == ["センブリソーダ"]
+    assert state.drinks == []
+    assert state.stamina == 18
+    assert state.max_stamina == 42
 

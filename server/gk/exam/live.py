@@ -22,8 +22,9 @@ from collections.abc import Awaitable, Callable
 
 from gk.proto import envelope
 
-from .sim import REST, State
+from .sim import REST, State, is_drink_action
 from .stage import (
+    _action_label,
     battle_view,
     catalogue,
     icon_url,
@@ -124,9 +125,8 @@ class LiveFeed:
         except Exception:
             log.exception("live feed: projection")
             self.projection = None
-        key = "skip" if action == REST else action
+        key, name = _action_label(s, action)
         row = next((r for r in ranked if r["action"] == key), None)
-        name = "スキップ" if action == REST else s.cards[action].name
         self.last_played = {"action": key, "name": name, "best": bool(ranked) and ranked[0]["action"] == key}
         if self.history and self.history[-1]["pending"]:
             self.history.pop()
@@ -148,17 +148,21 @@ class LiveFeed:
         """The play landed (`action` may differ from the decision: a fallback SKIP). Call after the
         mirror applied it, with `s` the state after (published at once, so the view follows the game) and
         `before` the state before when `action` indexes a card that left the hand."""
-        key = "skip" if action == REST else action
-        name = "スキップ" if action == REST else (before or s).cards[action].name
+        ref = before or s
+        key, name = _action_label(ref, action)
         if self.history and self.history[-1]["pending"]:
             h = self.history[-1]
             if h["action"] != key:  # not what was ranked: its prediction does not apply
                 h.update(action=key, name=name, predicted=None, p10=None, p90=None, pred=None)
                 self.last_played = {"action": key, "name": name, "best": False}
             h["pending"] = False
-        card = {} if action == REST else {"name": name, "icon": icon_url(self._entries.get(name))}
-        self.log.append({"turn": min((before or s).turn, s.max_turns), "text": name,
-                         "kind": "rest" if action == REST else "play", **card})
+        if action == REST:
+            card, kind = {}, "rest"
+        elif is_drink_action(action):
+            card, kind = {"name": name}, "drink"
+        else:
+            card, kind = {"name": name, "icon": icon_url(self._entries.get(name))}, "play"
+        self.log.append({"turn": min(ref.turn, s.max_turns), "text": name, "kind": kind, **card})
         return self._payload(s, True, event="played")
 
     def end(self, s: State | None, result: str | None = None, rank: int | None = None) -> dict:
