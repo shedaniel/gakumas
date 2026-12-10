@@ -26,11 +26,13 @@ use smallvec::SmallVec;
 mod produce;
 
 use produce::{
-    PyProduceGuard, PyProduceMaster, guard_check_tap, guard_classify_danger,
-    produce_add_card_to_deck, produce_default_turns, produce_eval_deck,
-    produce_fallback_stat_mults, produce_rank_cards, produce_rank_deletes, produce_rank_drinks,
-    produce_rank_event_choices, produce_rank_upgrades, produce_recommend_week,
-    produce_score_event_choice,
+    PyProduceGuard, PyProduceMaster, extract_bottom_bar_drinks, guard_check_tap,
+    guard_classify_danger, inspect_produce_screen, parse_battle_hud, parse_card_offers,
+    parse_consult_shop, parse_deck_picker, parse_drink_offers, parse_event_choices,
+    parse_result_screen, parse_week_status, produce_add_card_to_deck, produce_default_turns,
+    produce_eval_deck, produce_fallback_stat_mults, produce_rank_cards, produce_rank_deletes,
+    produce_rank_drinks, produce_rank_event_choices, produce_rank_upgrades,
+    produce_recommend_week, produce_score_event_choice,
 };
 
 // ───────────────────────────── helpers ─────────────────────────────
@@ -806,8 +808,9 @@ fn load_rules_summary(rules_dir: &str) -> PyResult<(usize, usize)> {
 #[pyclass]
 pub(crate) struct PyLibrary {
     pub(crate) cards: Arc<BTreeMap<String, Card>>,
-    items: BTreeMap<String, ItemRule>,
+    pub(crate) items: BTreeMap<String, ItemRule>,
     pub(crate) drinks: Arc<BTreeMap<String, Drink>>,
+    pub(crate) catalog: Arc<gk_produce::ScreenCatalog>,
     base_pool: Arc<CardPool>,
 }
 
@@ -819,11 +822,13 @@ impl PyLibrary {
         let cards = load_cards(dir).map_err(|e| PyValueError::new_err(e.to_string()))?;
         let items = load_item_db(dir).map_err(|e| PyValueError::new_err(e.to_string()))?;
         let drinks = load_drinks(dir).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let catalog = Arc::new(gk_produce::ScreenCatalog::from_rules(&cards, &drinks, &items));
         let base_pool = Arc::new(CardPool::from_lib(&cards));
         Ok(Self {
             cards: Arc::new(cards),
             items,
             drinks: Arc::new(drinks),
+            catalog,
             base_pool,
         })
     }
@@ -3056,6 +3061,16 @@ fn gk_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(produce_rank_event_choices, m)?)?;
     m.add_function(wrap_pyfunction!(guard_classify_danger, m)?)?;
     m.add_function(wrap_pyfunction!(guard_check_tap, m)?)?;
+    m.add_function(wrap_pyfunction!(inspect_produce_screen, m)?)?;
+    m.add_function(wrap_pyfunction!(parse_week_status, m)?)?;
+    m.add_function(wrap_pyfunction!(parse_card_offers, m)?)?;
+    m.add_function(wrap_pyfunction!(parse_drink_offers, m)?)?;
+    m.add_function(wrap_pyfunction!(parse_deck_picker, m)?)?;
+    m.add_function(wrap_pyfunction!(parse_consult_shop, m)?)?;
+    m.add_function(wrap_pyfunction!(parse_event_choices, m)?)?;
+    m.add_function(wrap_pyfunction!(parse_result_screen, m)?)?;
+    m.add_function(wrap_pyfunction!(extract_bottom_bar_drinks, m)?)?;
+    m.add_function(wrap_pyfunction!(parse_battle_hud, m)?)?;
     m.add_class::<PyLibrary>()?;
     m.add_class::<PyDistillModel>()?;
     m.add_class::<PyExam>()?;

@@ -1,0 +1,669 @@
+use gk_produce::{
+    InspectOptions, SCREEN_TYPES, SceneItem, ScreenCatalog, ScreenKind, base_card_name,
+    classify_produce_screen, extract_bottom_bar_drinks, inspect_produce_screen, is_trouble_card,
+    name_key, parse_battle_hud, parse_card_offers, parse_consult_shop, parse_deck_picker,
+    parse_drink_offers, parse_event_choices, parse_result_screen, parse_week_status,
+    score_overflow_row_text,
+};
+
+fn el(kind: &str, text: &str, x: f32, y: f32, w: f32, h: f32) -> SceneItem {
+    SceneItem::with_box(kind, text, [x, y, w, h])
+}
+
+fn el_state(kind: &str, text: &str, x: f32, y: f32, w: f32, h: f32, state: &str) -> SceneItem {
+    SceneItem::with_box(kind, text, [x, y, w, h]).with_state(state)
+}
+
+fn sample_catalog() -> ScreenCatalog {
+    let cards: Vec<String> = [
+        "国民的アイドル",
+        "国民的アイドル+",
+        "魅惑の視線",
+        "魅惑の視線+",
+        "アピールの基本",
+        "ポーズの基本",
+        "表情の基本",
+        "タイミングの基本",
+        "タイミングの基本+",
+        "ステップの基本",
+        "思考の基本",
+        "ステージングの基本",
+        "視線の基本",
+        "無自覚チャーム",
+        "存在感",
+        "静かな意志",
+        "静かな意志+",
+        "至高のエンタメ",
+        "眠気",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    let drinks: Vec<String> = [
+        "ブーストエキス",
+        "センブリソーダ",
+        "初星水",
+        "初星ホエイプロテイン",
+        "アイスコーヒ一",
+        "アイスコーヒー",
+        "烏龍茶",
+        "特製ハブドリンク",
+        "ミックススムージー",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    let items: Vec<String> = [
+        "美鈴からの贈り物",
+        "はつぼしメダル(橙)",
+        "初星ブレス",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    ScreenCatalog::from_names(&cards, &drinks, &items)
+}
+
+// ───────────────────────────── all 18 screen types ─────────────────────────────
+
+#[test]
+fn test_all_18_screen_types_classified_in_pure_rust() {
+    let cat = sample_catalog();
+    let opts = InspectOptions::default();
+
+    let cases: Vec<(ScreenKind, Vec<SceneItem>)> = vec![
+        (
+            ScreenKind::Danger,
+            vec![
+                el("dialog", "AP回復", 0.1, 0.25, 0.8, 0.06),
+                el("text", "APが不足しています", 0.15, 0.40, 0.7, 0.04),
+                el("button", "回復する", 0.55, 0.68, 0.3, 0.05),
+            ],
+        ),
+        (
+            ScreenKind::Lobby,
+            vec![
+                el("button", "プロデュース", 0.5, 0.78, 0.3, 0.06),
+                el("button", "ミッション", 0.8, 0.12, 0.15, 0.05),
+                el("button", "プレゼント", 0.8, 0.20, 0.15, 0.05),
+            ],
+        ),
+        (
+            ScreenKind::ScenarioSelect,
+            vec![
+                el("text", "シナリオ選択", 0.1, 0.04, 0.3, 0.04),
+                el("button", "定期公演『初』", 0.2, 0.35, 0.5, 0.08),
+                el("button", "レジェンド", 0.6, 0.55, 0.3, 0.06),
+            ],
+        ),
+        (
+            ScreenKind::SetupWizard,
+            vec![
+                el("text", "1. アイドル選択", 0.05, 0.03, 0.4, 0.04),
+                el("button", "次へ", 0.35, 0.82, 0.3, 0.06),
+            ],
+        ),
+        (
+            ScreenKind::SetupModal,
+            vec![
+                el("dialog", "ボイス再生確認", 0.1, 0.30, 0.8, 0.40),
+                el("button", "はい", 0.55, 0.65, 0.3, 0.06),
+            ],
+        ),
+        (
+            ScreenKind::PopupReward,
+            vec![
+                el("text", "メモリー効果", 0.2, 0.35, 0.6, 0.05),
+                el("text", "Vo+20", 0.3, 0.45, 0.3, 0.04),
+            ],
+        ),
+        (
+            ScreenKind::WeekSchedule,
+            vec![
+                el("text", "中間試験まであと4週", 0.05, 0.05, 0.35, 0.04),
+                el("text", "体力 32/40", 0.65, 0.05, 0.25, 0.04),
+                el("button", "ボーカルレッスン", 0.1, 0.72, 0.3, 0.05),
+                el("button", "休む", 0.7, 0.72, 0.2, 0.05),
+            ],
+        ),
+        (
+            ScreenKind::CardPick,
+            vec![
+                el("dialog", "スキルカード獲得", 0.1, 0.10, 0.8, 0.05),
+                el("button", "国民的アイドル+", 0.1, 0.45, 0.25, 0.05),
+                el("button", "魅惑の視線+", 0.4, 0.45, 0.25, 0.05),
+                el("button", "スキップ", 0.2, 0.84, 0.25, 0.05),
+                el("button", "再抽選", 0.6, 0.84, 0.25, 0.05),
+            ],
+        ),
+        (
+            ScreenKind::DrinkPick,
+            vec![
+                el("dialog", "Pドリンク獲得", 0.1, 0.10, 0.8, 0.05),
+                el("button", "ブーストエキス", 0.1, 0.45, 0.25, 0.05),
+                el("button", "センブリソーダ", 0.4, 0.45, 0.25, 0.05),
+                el("button", "スキップ", 0.4, 0.84, 0.25, 0.05),
+            ],
+        ),
+        (
+            ScreenKind::Consult,
+            vec![
+                el("text", "相談", 0.05, 0.04, 0.2, 0.04),
+                el("text", "所持Pポイント 240", 0.6, 0.04, 0.3, 0.04),
+                el("button", "スキルカード強化", 0.1, 0.60, 0.35, 0.05),
+                el("button", "スキルカード削除", 0.5, 0.60, 0.35, 0.05),
+                el("button", "相談を終了", 0.6, 0.88, 0.3, 0.05),
+            ],
+        ),
+        (
+            ScreenKind::UpgradePick,
+            vec![
+                el("text", "スキルカード強化", 0.1, 0.05, 0.35, 0.04),
+                el("text", "強化するスキルカードを選択", 0.1, 0.12, 0.6, 0.04),
+                el("button", "アピールの基本", 0.1, 0.40, 0.25, 0.05),
+                el("button", "強化する", 0.4, 0.85, 0.3, 0.05),
+            ],
+        ),
+        (
+            ScreenKind::DeletePick,
+            vec![
+                el("text", "スキルカード削除", 0.1, 0.05, 0.35, 0.04),
+                el("text", "削除するスキルカードを選択", 0.1, 0.12, 0.6, 0.04),
+                el("button", "アピールの基本", 0.1, 0.40, 0.25, 0.05),
+                el("button", "削除する", 0.4, 0.85, 0.3, 0.05),
+            ],
+        ),
+        (
+            ScreenKind::ChangePick,
+            vec![
+                el("button", "チェンジ", 0.0, 0.02, 0.39, 0.04),
+                el("text", "スキルカードが選択されていません", 0.23, 0.17, 0.54, 0.02),
+                el("tile", "タイミングの基本", 0.31, 0.42, 0.16, 0.09),
+                el_state("button", "チェンジ", 0.32, 0.87, 0.35, 0.06, "dim"),
+            ],
+        ),
+        (
+            ScreenKind::EventChoice,
+            vec![
+                el("button", "スキップ", 0.82, 0.04, 0.15, 0.04),
+                el("button", "早送り", 0.66, 0.04, 0.15, 0.04),
+                el("button", "体力+10 休んで整える", 0.10, 0.52, 0.80, 0.06),
+                el("button", "Vo+30 自主練習する", 0.10, 0.62, 0.80, 0.06),
+            ],
+        ),
+        (
+            ScreenKind::LessonOrExam,
+            vec![
+                el("text", "残りターン 8", 0.05, 0.05, 0.25, 0.04),
+                el("text", "CLEARまで 120", 0.35, 0.06, 0.30, 0.04),
+                el("button", "SKIP", 0.84, 0.58, 0.12, 0.05),
+            ],
+        ),
+        (
+            ScreenKind::ExamRanking,
+            vec![
+                el("text", "1st 18200 Pt", 0.15, 0.30, 0.70, 0.05),
+                el("text", "2nd 15100 Pt", 0.15, 0.38, 0.70, 0.05),
+                el("text", "4th 9800 Pt", 0.15, 0.54, 0.70, 0.05),
+                el("text", "不合格", 0.35, 0.16, 0.30, 0.06),
+                el("button", "次へ", 0.52, 0.86, 0.35, 0.06),
+            ],
+        ),
+        (
+            ScreenKind::Result,
+            vec![
+                el("text", "プロデュース完了", 0.2, 0.08, 0.6, 0.05),
+                el("text", "最終評価 S+", 0.2, 0.30, 0.4, 0.05),
+                el("text", "総合評価 18420", 0.2, 0.40, 0.4, 0.05),
+                el("button", "完了", 0.35, 0.86, 0.3, 0.06),
+            ],
+        ),
+        (
+            ScreenKind::Unknown,
+            vec![el("text", "NOW LOADING...", 0.3, 0.5, 0.4, 0.04)],
+        ),
+    ];
+
+    assert_eq!(SCREEN_TYPES.len(), 18);
+    assert_eq!(cases.len(), 18);
+    for (expected, items) in cases {
+        let info = inspect_produce_screen(&items, &cat, opts);
+        assert_eq!(info.kind, expected, "expected {expected:?}, got {info:?}");
+        assert!(SCREEN_TYPES.contains(&info.kind.as_str()));
+    }
+}
+
+// ───────────────────────────── live calibration edge cases ─────────────────────────────
+
+#[test]
+fn test_clipped_home_and_scenario_p_eval_rank_exclusion() {
+    let cat = sample_catalog();
+    let opts = InspectOptions::default();
+
+    // Clipped Home with `プロデュース中` + `ホー` bottom nav (guard must allow, classifier -> lobby)
+    let clipped_home = vec![
+        el("button", "活動費", 0.04, 0.43, 0.12, 0.06),
+        el("button", "お仕事", 0.04, 0.52, 0.12, 0.06),
+        el("button", "プレゼント", 0.83, 0.34, 0.13, 0.06),
+        el("button", "ミッション", 0.83, 0.43, 0.13, 0.06),
+        el("button", "ショップ", 0.81, 0.69, 0.15, 0.09),
+        el("button", "プロデュース中", 0.36, 0.78, 0.28, 0.07),
+        el("text", "アイドル", 0.25, 0.90, 0.12, 0.04),
+        el("text", "ホー", 0.46, 0.92, 0.06, 0.02),
+        el("text", "コンテスト", 0.62, 0.90, 0.14, 0.04),
+    ];
+    let info = inspect_produce_screen(&clipped_home, &cat, opts);
+    assert_eq!(info.kind, ScreenKind::Lobby);
+    assert!(!info.dangerous);
+
+    // 定期公演『初』 lobby carrying `P評価ランク実績` must classify as scenario_select, never result.
+    let hajime_rpm = vec![
+        el("text", "定期公演『初』", 0.15, 0.06, 0.5, 0.05),
+        el("text", "P評価ランク実績", 0.15, 0.22, 0.4, 0.04),
+        el("button", "レギュラー", 0.20, 0.50, 0.2, 0.05),
+        el("button", "プロ", 0.45, 0.50, 0.2, 0.05),
+        el("button", "マスター", 0.70, 0.50, 0.2, 0.05),
+    ];
+    let info2 = inspect_produce_screen(&hajime_rpm, &cat, opts);
+    assert_eq!(info2.kind, ScreenKind::ScenarioSelect);
+}
+
+#[test]
+fn test_setup_wizard_steps_and_rental_picker() {
+    let cat = sample_catalog();
+    let opts = InspectOptions::default();
+
+    for (title, expected_step) in [
+        ("1. アイドル選択", "step1_idol"),
+        ("2. サポート選択", "step2_support"),
+        ("3. メモリー選択", "step3_memory"),
+        ("4. 開始確認", "step4_confirm"),
+    ] {
+        let items = vec![
+            el("text", title, 0.05, 0.03, 0.4, 0.04),
+            el("button", "次へ", 0.35, 0.83, 0.3, 0.06),
+        ];
+        let info = inspect_produce_screen(&items, &cat, opts);
+        assert_eq!(info.kind, ScreenKind::SetupWizard);
+        assert_eq!(info.setup_step.as_deref(), Some(expected_step));
+    }
+
+    let rental = vec![
+        el("text", "レンタルサポート選択", 0.10, 0.03, 0.45, 0.04),
+        el("button", "フォロー", 0.10, 0.12, 0.20, 0.04),
+        el("button", "決定", 0.55, 0.86, 0.30, 0.06),
+    ];
+    let info = inspect_produce_screen(&rental, &cat, opts);
+    assert_eq!(info.kind, ScreenKind::SetupWizard);
+    assert_eq!(info.setup_step.as_deref(), Some("rental_picker"));
+}
+
+#[test]
+fn test_setup_modal_allowlist_and_turn_end_effect_exclusion() {
+    let cat = sample_catalog();
+    let opts = InspectOptions::default();
+
+    // `ターン終了` inside a card effect text must NOT trigger setup_modal!
+    let card_effect_not_modal = vec![
+        el("text", "スキルカード獲得", 0.10, 0.08, 0.45, 0.04),
+        el("text", "以降、ターン終了時、集中+1", 0.15, 0.40, 0.70, 0.04),
+        el("button", "受け取る", 0.35, 0.84, 0.30, 0.06),
+    ];
+    assert_eq!(
+        classify_produce_screen(&card_effect_not_modal, &cat, opts),
+        ScreenKind::CardPick
+    );
+
+    // Real `夕ーン終了` modal title (OCR `夕` confusion) -> setup_modal!
+    let turn_end_modal = vec![
+        el("dialog", "夕ーン終了", 0.10, 0.35, 0.80, 0.06),
+        el("text", "本当にターン終了しますか？", 0.12, 0.46, 0.76, 0.04),
+        el("button", "キャンセル", 0.12, 0.82, 0.35, 0.06),
+        el_state("button", "はい", 0.52, 0.82, 0.35, 0.06, "primary"),
+    ];
+    let info = inspect_produce_screen(&turn_end_modal, &cat, opts);
+    assert_eq!(info.kind, ScreenKind::SetupModal);
+    assert_eq!(info.modal_title.as_deref(), Some("ターン終了"));
+
+    // Memory photo save confirm modal
+    let mem_save = vec![
+        el("dialog", "確認", 0.10, 0.35, 0.80, 0.06),
+        el("text", "選択したフォトをメモリーとして保存しますか？", 0.10, 0.46, 0.80, 0.05),
+        el("button", "キャンセル", 0.12, 0.82, 0.35, 0.06),
+        el_state("button", "決定", 0.52, 0.82, 0.35, 0.06, "primary"),
+    ];
+    let info2 = inspect_produce_screen(&mem_save, &cat, opts);
+    assert_eq!(info2.kind, ScreenKind::SetupModal);
+    assert_eq!(info2.modal_title.as_deref(), Some("メモリーフォト保存確認"));
+}
+
+#[test]
+fn test_pitem_and_card_popups_and_hud_only_not_week_schedule() {
+    let cat = sample_catalog();
+    let opts = InspectOptions::default();
+
+    // Live Week 1 P-item reveal (`?美鈴からの贈り物` + effect mentioning `SPレッスン`!)
+    let pitem_reveal = vec![
+        el("text", "中間まで 8週", 0.05, 0.04, 0.25, 0.03),
+        el("text", "審査基準", 0.35, 0.04, 0.18, 0.03),
+        el("text", "30/35", 0.65, 0.04, 0.15, 0.03),
+        el("text", "?美鈴からの贈り物", 0.25, 0.62, 0.50, 0.04),
+        el("text", "SPレッスン終了時、パラメータ+15", 0.12, 0.70, 0.76, 0.04),
+    ];
+    let info = inspect_produce_screen(&pitem_reveal, &cat, opts);
+    assert_eq!(info.kind, ScreenKind::PopupReward);
+    assert!(info.cues.contains(&"pitem_popup".to_string()));
+    assert_eq!(info.acquired_item.as_deref(), Some("美鈴からの贈り物"));
+
+    // Live Week 1 trouble-card reveal (`眠気`)
+    let trouble_reveal = vec![
+        el("text", "授業", 0.05, 0.04, 0.15, 0.03),
+        el("text", "30/35", 0.65, 0.04, 0.15, 0.03),
+        el("tile", "眠気", 0.40, 0.45, 0.20, 0.12),
+        el("text", "眠気", 0.42, 0.62, 0.16, 0.04),
+        el("text", "レッスン中、使用不可。消去", 0.18, 0.70, 0.64, 0.04),
+    ];
+    let info2 = inspect_produce_screen(&trouble_reveal, &cat, opts);
+    assert_eq!(info2.kind, ScreenKind::PopupReward);
+    assert!(info2.cues.contains(&"card_popup".to_string()));
+    assert_eq!(info2.acquired_card.as_deref(), Some("眠気"));
+
+    // HUD-only screen without y >= 0.20 schedule actions must NOT be week_schedule
+    let hud_only = vec![
+        el("text", "中間まで 7週", 0.05, 0.04, 0.25, 0.03),
+        el("text", "審査基準", 0.35, 0.04, 0.18, 0.03),
+        el("text", "30/35", 0.65, 0.04, 0.15, 0.03),
+        el("text", "ダンスレッスンがおすすめです", 0.55, 0.14, 0.40, 0.04),
+    ];
+    assert_ne!(
+        classify_produce_screen(&hud_only, &cat, opts),
+        ScreenKind::WeekSchedule
+    );
+}
+
+#[test]
+fn test_parse_week_status_counters_stats_and_actions() {
+    let items = vec![
+        el("text", "最終試験まであと5週", 0.05, 0.04, 0.35, 0.04),
+        el("text", "体力 34/42", 0.62, 0.04, 0.25, 0.04),
+        el("text", "所持Pポイント 210", 0.62, 0.10, 0.28, 0.04),
+        el("text", "Vo 520", 0.12, 0.20, 0.18, 0.04),
+        el("text", "Da 480", 0.42, 0.20, 0.18, 0.04),
+        el("text", "Vi 610", 0.72, 0.20, 0.18, 0.04),
+        el("text", "SP", 0.14, 0.66, 0.08, 0.03),
+        el("button", "ボーカルレッスン", 0.10, 0.72, 0.25, 0.06),
+        el("button", "特別指導", 0.40, 0.72, 0.22, 0.06),
+        el("button", "休む", 0.70, 0.72, 0.20, 0.06),
+    ];
+    let ws = parse_week_status(&items, 18, 10);
+    assert_eq!(ws.phase, "final");
+    assert_eq!(ws.week, Some(13));
+    assert_eq!(ws.weeks_to_exam, Some(5));
+    assert_eq!(ws.weeks_remaining, Some(5));
+    assert_eq!(ws.stamina, Some(34));
+    assert_eq!(ws.max_stamina, Some(42));
+    assert_eq!(ws.p_points, Some(210));
+    assert_eq!(ws.stats.vo, Some(520));
+    assert_eq!(ws.stats.da, Some(480));
+    assert_eq!(ws.stats.vi, Some(610));
+    assert_eq!(ws.options.len(), 3);
+    assert_eq!(ws.options[0].kind, "lesson");
+    assert_eq!(ws.options[0].stat.as_deref(), Some("vo"));
+    assert!(ws.options[0].sp);
+    assert_eq!(ws.options[1].kind, "consult");
+    assert_eq!(ws.options[2].kind, "rest");
+
+    // "明日は最終試験" & "明日は中間試験"
+    let tomorrow_final = vec![el("text", "明日は最終試験", 0.05, 0.04, 0.35, 0.04)];
+    let ws_tf = parse_week_status(&tomorrow_final, 18, 10);
+    assert_eq!(ws_tf.phase, "final");
+    assert_eq!(ws_tf.week, Some(17));
+    assert_eq!(ws_tf.weeks_to_exam, Some(1));
+    assert!(ws_tf.next_is_exam);
+
+    let tomorrow_mid = vec![el("text", "明日は中間試験", 0.05, 0.04, 0.35, 0.04)];
+    let ws_tm = parse_week_status(&tomorrow_mid, 18, 10);
+    assert_eq!(ws_tm.phase, "midterm");
+    assert_eq!(ws_tm.week, Some(9));
+    assert_eq!(ws_tm.weeks_to_exam, Some(1));
+}
+
+#[test]
+fn test_card_offers_select_acquire_preview_split_and_skip_exclusion() {
+    let cat = sample_catalog();
+    let items = vec![
+        el("button", "SELECT 獲得", 0.02, 0.02, 0.30, 0.04),
+        el("text", "静かな意志+", 0.25, 0.14, 0.35, 0.03),
+        el("text", "以降、ターンスキップ時、好調+2", 0.15, 0.20, 0.70, 0.03),
+        el("tile", "静かな意志+", 0.10, 0.38, 0.20, 0.10),
+        el("tile", "至高のエンタメ", 0.40, 0.38, 0.20, 0.10),
+        el("tile", "国民的アイドル", 0.70, 0.38, 0.20, 0.10),
+        el_state("button", "獲得", 0.35, 0.85, 0.30, 0.06, "primary"),
+    ];
+    let info = inspect_produce_screen(&items, &cat, InspectOptions::default());
+    assert_eq!(info.kind, ScreenKind::CardPick);
+
+    let offers = parse_card_offers(&items, &cat);
+    assert!(offers.is_select_acquire);
+    assert_eq!(offers.selected_name.as_deref(), Some("静かな意志+"));
+    assert_eq!(offers.preview_candidates.len(), 1);
+    assert_eq!(offers.candidates.len(), 3);
+    assert!(offers.confirm_enabled);
+    // `以降、ターンスキップ時、` must NEVER be parsed as skip_el!
+    assert!(offers.skip_el.is_none());
+}
+
+#[test]
+fn test_drink_offers_overflow_and_cap_blocked() {
+    let cat = sample_catalog();
+
+    // 4-row Pドリンク所持上限 overflow modal
+    let overflow = vec![
+        el("text", "Pドリンク所持上限", 0.25, 0.06, 0.50, 0.04),
+        el("text", "あと2個選択", 0.35, 0.18, 0.30, 0.04),
+        el("text", "受け取ったドリンク", 0.08, 0.26, 0.35, 0.03),
+        el("text", "スキルカード使用数追加+1", 0.24, 0.34, 0.55, 0.05),
+        el("text", "手持ちのドリンク", 0.08, 0.44, 0.35, 0.03),
+        el("button", "ブーストエキス パラメータ上昇量増加", 0.08, 0.50, 0.82, 0.08),
+        el("text", "センブリソーダ 体力消費", 0.24, 0.64, 0.55, 0.05),
+        el("text", "烏龍茶 好調+2", 0.24, 0.76, 0.55, 0.05),
+        el_state("button", "残す", 0.35, 0.87, 0.30, 0.06, "dim"),
+    ];
+    assert_eq!(
+        classify_produce_screen(&overflow, &cat, InspectOptions::default()),
+        ScreenKind::DrinkPick
+    );
+    let dp = parse_drink_offers(&overflow, &cat);
+    assert!(dp.is_overflow);
+    assert_eq!(dp.remaining_select, Some(2));
+    assert_eq!(dp.overflow_rows.len(), 4);
+    assert!(dp.overflow_rows[1].selected);
+    assert!((dp.overflow_rows[0].point[0] - 0.875).abs() < 1e-6);
+    assert!(
+        score_overflow_row_text(&dp.overflow_rows[0].text)
+            > score_overflow_row_text(&dp.overflow_rows[3].text)
+    );
+
+    // 2-step picker blocked by cap (red warning pill at bottom + dim 受け取る)
+    let cap_blocked = vec![
+        el("text", "受け取るPドリンクを選んでください", 0.15, 0.22, 0.70, 0.04),
+        el("text", "ブーストエキス", 0.32, 0.38, 0.36, 0.04),
+        el("text", "受け取らない", 0.42, 0.77, 0.20, 0.03),
+        el_state("button", "受け取る", 0.35, 0.84, 0.30, 0.05, "dim"),
+        el("text", "Pドリンク所持上限", 0.35, 0.90, 0.30, 0.03),
+    ];
+    let dp2 = parse_drink_offers(&cap_blocked, &cat);
+    assert!(!dp2.is_overflow);
+    assert!(dp2.receive_blocked_by_cap);
+    assert_eq!(dp2.selected_name.as_deref(), Some("ブーストエキス"));
+    assert!(dp2.can_skip);
+}
+
+#[test]
+fn test_deck_picker_change_pick_trouble_and_plus_base_name() {
+    let cat = sample_catalog();
+    let items = vec![
+        el("button", "チェンジ", 0.0, 0.02, 0.39, 0.04),
+        el("text", "タイミングの基本+", 0.35, 0.14, 0.30, 0.03),
+        el_state("tile", "眠気", 0.11, 0.54, 0.16, 0.09, "dim"),
+        el("tile", "タイミングの基本", 0.31, 0.42, 0.16, 0.09),
+        el("tile", "ステップの基本", 0.52, 0.31, 0.16, 0.09),
+        el_state("button", "チェンジ", 0.32, 0.87, 0.35, 0.06, "primary"),
+    ];
+    assert_eq!(
+        classify_produce_screen(&items, &cat, InspectOptions::default()),
+        ScreenKind::ChangePick
+    );
+    let dp = parse_deck_picker(&items, &cat, "change_pick");
+    assert_eq!(dp.selected_name.as_deref(), Some("タイミングの基本+"));
+    assert_eq!(dp.selected_base_name.as_deref(), Some("タイミングの基本"));
+    assert_eq!(dp.candidates.len(), 3);
+    assert_eq!(dp.selectable_candidates.len(), 2);
+    assert_eq!(dp.trouble_candidates, vec!["眠気".to_string()]);
+    assert!(dp.confirm_enabled);
+    assert!(is_trouble_card("眠気", &cat));
+    assert_eq!(base_card_name("国民的アイドル+"), "国民的アイドル");
+    assert_eq!(name_key("アイスコーヒ一", false), name_key("アイスコーヒー", false));
+}
+
+#[test]
+fn test_consult_shop_prices_sold_out_and_preview() {
+    let cat = sample_catalog();
+    let items = vec![
+        el("button", "相談", 0.04, 0.02, 0.22, 0.05),
+        el("text", "所持Pポイント 220", 0.60, 0.03, 0.30, 0.04),
+        // Top preview pane (y < 0.27) -> selected_name, NOT in shop grid
+        el("text", "国民的アイドル+", 0.25, 0.14, 0.35, 0.03),
+        // Shop grid items (y >= 0.27) with live 2-element sale price (`100` -> `70`)
+        el("button", "魅惑の視線", 0.10, 0.35, 0.22, 0.06),
+        el("text", "100", 0.12, 0.43, 0.08, 0.03),
+        el("text", "70", 0.19, 0.43, 0.06, 0.03),
+        el_state("button", "アピールの基本", 0.40, 0.35, 0.22, 0.06, "dim"),
+        el("button", "ブーストエキス", 0.70, 0.35, 0.22, 0.06),
+        el("text", "50P", 0.72, 0.43, 0.14, 0.03),
+        el("button", "スキルカード強化 100", 0.10, 0.70, 0.35, 0.06),
+        el("button", "スキルカード削除 75", 0.55, 0.70, 0.35, 0.06),
+        el_state("button", "交換する", 0.33, 0.82, 0.33, 0.06, "primary"),
+        el("button", "相談終了", 0.75, 0.82, 0.22, 0.06),
+    ];
+    let info = inspect_produce_screen(&items, &cat, InspectOptions::default());
+    assert_eq!(info.kind, ScreenKind::Consult);
+    assert!(info.in_consult_shop);
+
+    let cs = parse_consult_shop(&items, &cat, None, 0, 0);
+    assert_eq!(cs.p_points, Some(220));
+    assert_eq!(cs.selected_name.as_deref(), Some("国民的アイドル+"));
+    assert_eq!(cs.cards.len(), 1);
+    assert_eq!(cs.cards[0].name, "魅惑の視線");
+    assert_eq!(cs.cards[0].price, Some(70));
+    assert_eq!(cs.drinks.len(), 1);
+    assert_eq!(cs.drinks[0].name, "ブーストエキス");
+    assert_eq!(cs.drinks[0].price, Some(50));
+    assert_eq!(cs.upgrade_cost, Some(100));
+    assert_eq!(cs.delete_cost, Some(75));
+    assert!(cs.confirm_enabled);
+    assert!(cs.can_exit);
+}
+
+#[test]
+fn test_event_choices_speaker_filter_and_two_tap_preview() {
+    // Dialogue with speaker pill `リーリヤ` at y ≈ 0.72 -> 0 choices!
+    let dialogue = vec![
+        el("button", "早送り", 0.66, 0.04, 0.14, 0.04),
+        el("button", "スキップ", 0.82, 0.04, 0.14, 0.04),
+        el("button", "リーリヤ", 0.06, 0.71, 0.22, 0.04),
+        el("text", "プロデューサーさん、ありがとうございます！", 0.08, 0.78, 0.84, 0.06),
+    ];
+    let ev = parse_event_choices(&dialogue);
+    assert!(ev.choices.is_empty());
+    assert!(ev.has_skip);
+    assert!(ev.has_fast_forward);
+
+    // Event with 2 choices, 1st selected (primary), plus preview tooltip
+    let event = vec![
+        el("button", "早送り", 0.66, 0.04, 0.14, 0.04),
+        el("button", "特定のPドリンクを選択して獲得", 0.30, 0.45, 0.60, 0.04),
+        el_state("button", "体力を回復する", 0.08, 0.52, 0.84, 0.06, "primary"),
+        el("button", "ボーカルを伸ばす", 0.08, 0.62, 0.84, 0.06),
+    ];
+    let ev2 = parse_event_choices(&event);
+    assert_eq!(ev2.choices.len(), 2);
+    assert_eq!(ev2.selected_index, Some(0));
+    assert_eq!(
+        ev2.choice_tooltips.get(&0).map(String::as_str),
+        Some("特定のPドリンクを選択して獲得")
+    );
+}
+
+#[test]
+fn test_result_screens_and_bottom_bar_drinks() {
+    let cat = sample_catalog();
+
+    // 1. Final evaluation screen
+    let final_eval = vec![
+        el("text", "最終プロデュース評価", 0.20, 0.12, 0.60, 0.05),
+        el("text", "A+", 0.45, 0.28, 0.12, 0.08),
+        el("text", "12,840", 0.35, 0.40, 0.30, 0.05),
+        el("button", "次へ", 0.35, 0.86, 0.30, 0.06),
+    ];
+    let res = parse_result_screen(&final_eval);
+    assert_eq!(res.rank.as_deref(), Some("A+"));
+    assert_eq!(res.score, Some(12840));
+    assert!(!res.memory_generated);
+    assert_eq!(res.done_el.as_ref().map(|d| d.text.as_str()), Some("次へ"));
+
+    // 2. Generated Memory Detail screen (with passive メモリー変換 button that guard allows)
+    let gen_detail = vec![
+        el("button", "メモリー変換", 0.03, 0.33, 0.24, 0.04),
+        el("text", "獲得可能スキルカード", 0.06, 0.52, 0.34, 0.02),
+        el("text", "アビリティ", 0.06, 0.71, 0.17, 0.03),
+        el("button", "次へ", 0.34, 0.88, 0.33, 0.06),
+    ];
+    let info_gd = inspect_produce_screen(&gen_detail, &cat, InspectOptions::default());
+    assert_eq!(info_gd.kind, ScreenKind::Result);
+    assert!(info_gd.is_generated_memory_detail);
+    let res_gd = parse_result_screen(&gen_detail);
+    assert!(res_gd.is_generated_memory_detail);
+    assert!(res_gd.memory_generated);
+    assert_eq!(res_gd.done_el.as_ref().map(|d| d.text.as_str()), Some("次へ"));
+
+    // 3. Split header `プロデュース` / `完了` + `PLv` / `獲得アイテム`
+    let prod_complete = vec![
+        el("text", "プロデュース", 0.55, 0.08, 0.25, 0.04),
+        el("text", "完了", 0.80, 0.08, 0.12, 0.04),
+        el("text", "PLv 34", 0.10, 0.30, 0.20, 0.04),
+        el("text", "獲得アイテム", 0.10, 0.45, 0.30, 0.04),
+    ];
+    let info_pc = inspect_produce_screen(&prod_complete, &cat, InspectOptions::default());
+    assert_eq!(info_pc.kind, ScreenKind::Result);
+    assert!(info_pc.is_produce_complete);
+
+    // 4. Battle HUD target parsing
+    let battle = vec![
+        el("text", "残り 8 ターン", 0.04, 0.05, 0.22, 0.04),
+        el("text", "CLEARまで 140", 0.35, 0.05, 0.28, 0.04),
+        el("text", "PERFECTまで 280", 0.35, 0.10, 0.30, 0.04),
+        el("button", "SKIP", 0.84, 0.58, 0.12, 0.05),
+    ];
+    let hud = parse_battle_hud(&battle);
+    assert_eq!(hud.clear_score, Some(140.0));
+    assert_eq!(hud.perfect_score, Some(280.0));
+    assert_eq!(hud.turns_left, Some(8));
+
+    // 5. Bottom-bar held P-drinks extraction
+    let bar = vec![
+        SceneItem::with_box("tile", "初星水", [0.04, 0.91, 0.08, 0.07]).with_tile_class("drink"),
+        SceneItem::with_box("tile", "ブーストエキス", [0.16, 0.91, 0.08, 0.07])
+            .with_tile_class("drink"),
+        // Card tile in bottom bar should be ignored when tile_class != "drink"
+        SceneItem::with_box("tile", "ブーストエキス", [0.28, 0.91, 0.08, 0.07])
+            .with_tile_class("card"),
+        // Drink outside bottom-left corner should be ignored
+        SceneItem::with_box("tile", "センブリソーダ", [0.50, 0.40, 0.10, 0.10])
+            .with_tile_class("drink"),
+    ];
+    assert_eq!(
+        extract_bottom_bar_drinks(&bar, &cat),
+        vec!["初星水".to_string(), "ブーストエキス".to_string()]
+    );
+}

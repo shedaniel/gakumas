@@ -30,7 +30,15 @@ pub struct SceneItem {
     pub state: String,
     #[serde(default)]
     pub box_xywh: Option<[f32; 4]>,
+    #[serde(default)]
+    pub tile_class: String,
 }
+
+/// Alias for [`SceneItem`] used by scene classification/parsing callers.
+pub type ElementInput = SceneItem;
+
+/// Borrowed slice of [`SceneItem`] elements representing one parsed game frame.
+pub type SceneInput = [SceneItem];
 
 impl SceneItem {
     pub fn new(kind: impl Into<String>, text: impl Into<String>) -> Self {
@@ -39,6 +47,7 @@ impl SceneItem {
             kind: kind.into(),
             state: String::new(),
             box_xywh: None,
+            tile_class: String::new(),
         }
     }
 
@@ -56,12 +65,36 @@ impl SceneItem {
             kind: kind.into(),
             state: String::new(),
             box_xywh: Some(box_xywh),
+            tile_class: String::new(),
         }
     }
 
     pub fn with_state(mut self, state: impl Into<String>) -> Self {
         self.state = state.into();
         self
+    }
+
+    pub fn with_tile_class(mut self, tile_class: impl Into<String>) -> Self {
+        self.tile_class = tile_class.into();
+        self
+    }
+
+    /// Bounding box `[x, y, w, h]`, falling back to a default placeholder box when omitted.
+    pub fn box_or_default(&self) -> [f32; 4] {
+        self.box_xywh.unwrap_or([0.1, 0.1, 0.3, 0.04])
+    }
+
+    /// Normalized center `[cx, cy]` of this element's bounding box.
+    pub fn centre(&self) -> [f64; 2] {
+        let [x, y, w, h] = self.box_or_default();
+        [x as f64 + w as f64 / 2.0, y as f64 + h as f64 / 2.0]
+    }
+
+    /// Proximity check matching `gk.agent.scene.El.near(other, reach)`.
+    pub fn near(&self, other: &SceneItem, reach: f64) -> bool {
+        let [ax, ay] = self.centre();
+        let [bx, by] = other.centre();
+        (ax - bx).abs() <= reach && (ay - by).abs() <= reach * 1.6
     }
 }
 
@@ -528,7 +561,7 @@ const MEMORY_PHOTO_SAVE_DISQUALIFIERS: &[&str] = &[
 
 // ───────────────────────────── OCR + NFKC normalization ─────────────────────────────
 
-fn fix_ocr_char(c: char) -> char {
+pub(crate) fn fix_ocr_char(c: char) -> char {
     match c {
         '费' => '費',
         '爱' => '愛',
@@ -554,7 +587,7 @@ fn is_cjk_ideograph(c: char) -> bool {
     ('\u{4E00}'..='\u{9FFF}').contains(&c)
 }
 
-fn halfwidth_kana_to_full(c: char) -> Option<char> {
+pub(crate) fn halfwidth_kana_to_full(c: char) -> Option<char> {
     let out = match c {
         '\u{FF61}' => '。',
         '\u{FF62}' => '「',
@@ -622,7 +655,7 @@ fn halfwidth_kana_to_full(c: char) -> Option<char> {
     Some(out)
 }
 
-fn compose_dakuten(base: char) -> Option<char> {
+pub(crate) fn compose_dakuten(base: char) -> Option<char> {
     let out = match base {
         'カ' => 'ガ',
         'キ' => 'ギ',
@@ -651,7 +684,7 @@ fn compose_dakuten(base: char) -> Option<char> {
     Some(out)
 }
 
-fn compose_handakuten(base: char) -> Option<char> {
+pub(crate) fn compose_handakuten(base: char) -> Option<char> {
     let out = match base {
         'ハ' => 'パ',
         'ヒ' => 'ピ',

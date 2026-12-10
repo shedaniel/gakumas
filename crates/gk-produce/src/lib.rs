@@ -1,20 +1,34 @@
-//! Shared portable Rust produce masterdata, safety guardrails, and decision/scoring engine (`gk-produce`).
+//! Shared portable Rust produce masterdata, safety guardrails, screen classification/parsing,
+//! and decision/scoring engine (`gk-produce`).
 //!
 //! Designed with zero Python dependencies so both the desktop PyO3 bridge (`gk-py`)
 //! and future untethered Android companion advisors (JNI / UniFFI) share a single
 //! implementation of:
 //! - Typed `produce_hajime_legend.json` masterdata queries ([`master`])
 //! - Hard produce safety guardrails ([`guard`])
+//! - OCR-box → structured-screen classification and parsers ([`screen`])
 //! - Coupled-deal deck/card/upgrade/delete/drink ranking, weekly schedule recommendation,
 //!   and event-choice scoring ([`pick`])
 
 pub mod guard;
 pub mod master;
 pub mod pick;
+pub mod screen;
 
 pub use guard::{
-    DangerMatch, DangerReport, GuardAuditEntry, GuardDecision, GuardPolicy, ProduceGuard,
-    SceneItem, check_tap, classify_danger, norm_guard_text,
+    DangerMatch, DangerReport, ElementInput, GuardAuditEntry, GuardDecision, GuardPolicy,
+    ProduceGuard, SceneInput, SceneItem, check_tap, classify_danger, norm_guard_text,
+};
+
+pub use screen::{
+    BattleHud, CardOffers, ConsultShop, DeckPicker, DrinkOffers, EventChoices, InspectOptions,
+    OVERFLOW_ROW_FALLBACK_Y, OVERFLOW_ROW_TAP_X, OfferCandidate, OverflowDrinkRow, ParsedStats,
+    ParsedWeekOption, ParsedWeekStatus, ResultScreen, SCREEN_TYPES, ScreenCatalog, ScreenInfo,
+    ScreenKind, UiTarget, base_card_name, classify_produce_screen, clean_text,
+    extract_bottom_bar_drinks, inspect_produce_screen, is_trouble_card, like_text,
+    match_catalogue_name, name_key, norm_scene_text, parse_battle_hud, parse_card_offers,
+    parse_consult_shop, parse_deck_picker, parse_drink_offers, parse_event_choices,
+    parse_result_screen, parse_week_status, score_overflow_row_text,
 };
 
 pub use master::{

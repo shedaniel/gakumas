@@ -1,0 +1,5914 @@
+//! Pure, portable OCR-box → structured-screen classification and parsing for
+//! 定期公演『初』 レジェンド produce runs (`gk-produce::screen`).
+//!
+//! Zero Python dependencies and zero external regex crates — reuses [`crate::guard::SceneItem`]
+//! and [`crate::guard::classify_danger`] directly so desktop PyO3 (`gk-py`) and future
+//! untethered Android advisors (JNI / UniFFI) share a single screen representation.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use gk_rules::{Card, CardType, Drink, ItemRule};
+use serde::{Deserialize, Serialize};
+
+use crate::guard::{
+    DangerReport, SceneItem, classify_danger, compose_dakuten, compose_handakuten, fix_ocr_char,
+    halfwidth_kana_to_full, norm_guard_text,
+};
+use crate::master::{LEGEND_MIDTERM_WEEK, LEGEND_TOTAL_WEEKS, ProduceMaster, sequence_matcher_ratio};
+use crate::pick::DEFAULT_MAX_DRINK_SLOTS;
+
+// ───────────────────────────── constants ─────────────────────────────
+
+/// Canonical produce screen types (18 types, matching `produce.SCREEN_TYPES`).
+pub const SCREEN_TYPES: &[&str] = &[
+    "danger",
+    "lobby",
+    "scenario_select",
+    "setup_wizard",
+    "setup_modal",
+    "popup_reward",
+    "week_schedule",
+    "card_pick",
+    "drink_pick",
+    "consult",
+    "upgrade_pick",
+    "delete_pick",
+    "change_pick",
+    "event_choice",
+    "lesson_or_exam",
+    "exam_ranking",
+    "result",
+    "unknown",
+];
+
+/// Standard checkbox tap X on the `Pドリンク所持上限` overflow modal.
+pub const OVERFLOW_ROW_TAP_X: f64 = 0.875;
+
+/// Standard fallback Y centers for the 4 rows (1 received + 3 held) on `Pドリンク所持上限`.
+pub const OVERFLOW_ROW_FALLBACK_Y: [f64; 4] = [0.367, 0.540, 0.660, 0.785];
+
+const DEFAULT_FIND_KINDS: &[&str] = &["icon", "button", "text"];
+const BUTTON_TEXT_ICON_KINDS: &[&str] = &["button", "text", "icon"];
+const BUTTON_TEXT_KINDS: &[&str] = &["button", "text"];
+const BUTTON_ONLY_KINDS: &[&str] = &["button"];
+
+const UI_NOISE_EXACT_RAW: &[&str] = &[
+    "スキルカード",
+    "スキルカード選択",
+    "スキルカード獲得",
+    "スキルカード強化",
+    "スキルカード削除",
+    "スキルカード交換",
+    "スキルカードチェンジ",
+    "スキルカード購入",
+    "Pドリンク",
+    "Pドリンク選択",
+    "Pドリンク獲得",
+    "Pドリンク交換",
+    "Pドリンク購入",
+    "Pドリンク所持上限",
+    "受け取ったドリンク",
+    "手持ちのドリンク",
+    "残す",
+    "Pアイテム",
+    "Pポイント",
+    "所持Pポイント",
+    "スキップ",
+    "SKIP",
+    "再抽選",
+    "決定",
+    "決定する",
+    "確定",
+    "獲得",
+    "獲得する",
+    "受け取らない",
+    "破棄",
+    "交換",
+    "交換する",
+    "強化",
+    "強化する",
+    "削除",
+    "削除する",
+    "チェンジ",
+    "チェンジする",
+    "購入",
+    "購入する",
+    "相談",
+    "終了",
+    "相談を終了",
+    "相談終了",
+    "キャンセル",
+    "戻る",
+    "閉じる",
+    "OK",
+    "はい",
+    "いいえ",
+    "次へ",
+    "開始する",
+    "挑戦する",
+    "早送り",
+    "オート",
+    "AUTO",
+    "ログ",
+    "メニュー",
+    "編成",
+    "詳細",
+    "確認",
+    "NEW",
+    "所持中",
+    "強化済",
+    "アクティブ",
+    "メンタル",
+    "トラブル",
+    "フリー",
+    "センス",
+    "ロジック",
+    "アノマリー",
+    "ボーカル",
+    "ダンス",
+    "ビジュアル",
+    "ボーカルレッスン",
+    "ダンスレッスン",
+    "ビジュアルレッスン",
+    "SPレッスン",
+    "レジェンドレッスン",
+    "追い込みレッスン",
+    "おいこみレッスン",
+    "特別指導",
+    "特别指導",
+    "お出かけ",
+    "おでかけ",
+    "授業",
+    "活動支給",
+    "休む",
+    "中間試験",
+    "最終試験",
+    "レジェンド",
+    "LEGEND",
+];
+
+const EFFECT_LINE_MARKERS: &[&str] = &[
+    "パラメータ",
+    "体力回復",
+    "体力消費",
+    "消費体力",
+    "元気+",
+    "好印象+",
+    "集中+",
+    "やる気+",
+    "好調",
+    "絶好調",
+    "全力値",
+    "ターン",
+    "重複不可",
+    "レッスン中",
+    "試験中",
+    "使用可",
+    "手札",
+    "山札",
+    "捨札",
+    "除外",
+    "%",
+    "％",
+    "消費して",
+    "選択してください",
+    "を選んで",
+];
+
+const RANK_TOKEN_EXACT: &[&str] = &[
+    "F", "F+", "E", "E+", "D", "D+", "C", "C+", "B", "B+", "A", "A+", "S", "S+", "SS", "SS+",
+];
+
+const WEEK_NON_ACTION_MARKERS: &[&str] = &[
+    "まで",
+    "残り",
+    "週",
+    "ポイント",
+    "おすすめ",
+    "レッスン中",
+    "レッスン終了",
+    "重複不可",
+    "パラメータ",
+    "選択時",
+    "終了時",
+    "開始時",
+    "発生率",
+    "の場合",
+    "スキルカード",
+];
+
+const PITEM_POPUP_TRIGGER_PHRASES: &[&str] = &[
+    "ターン開始時",
+    "ターン終了時",
+    "レッスン開始時",
+    "レッスン終了時",
+    "試験開始時",
+    "試験終了時",
+    "オーディション開始時",
+    "オーディション終了時",
+    "営業終了時",
+    "授業終了時",
+    "お出かけ終了時",
+    "選択時",
+];
+
+const TROUBLE_CARD_NAMES: &[&str] = &[
+    "眠気",
+    "トラブル",
+    "ハプニング",
+    "緊張",
+    "疲労",
+    "困惑",
+    "怠惰",
+    "スランプ",
+];
+
+const CARD_POPUP_EFFECT_PHRASES: &[&str] = &[
+    "レッスン中1回",
+    "レッスン中",
+    "重複不可",
+    "消去",
+    "パラメータ",
+    "元気",
+    "好調",
+    "集中",
+    "好印象",
+    "やる気",
+];
+
+const SETUP_MODAL_TITLES: &[&str] = &[
+    "レンタル可能",
+    "ボイス再生確認",
+    "コミュ早送り設定",
+    "演出スキップ設定",
+    "サポートイベント設定",
+    "獲得ガイド表示設定",
+    "レジェンドスキルカード獲得確認",
+    "スキルカード獲得確認",
+    "スキルカード強化確認",
+    "スキルカード削除確認",
+    "スキルカードチェンジ確認",
+    "チェンジ確認",
+    "Pドリンク獲得確認",
+    "Pアイテム獲得確認",
+    "スキルカード詳細",
+    "Pドリンク詳細",
+    "Pアイテム詳細",
+    "特別指導開始確認",
+    "相談開始確認",
+    "休み確認",
+    "休む確認",
+    "お出かけ確認",
+    "おでかけ確認",
+    "追い込みレッスン確認",
+    "追い込みレッスン開始確認",
+    "中間試験開始確認",
+    "中間試験確認",
+    "最終試験開始確認",
+    "最終試験確認",
+    "プロデュース再開",
+    "報酬スキップ",
+    "報酬スキップ確認",
+    "再挑戦確認",
+    "ターン終了",
+    "夕ーン終了",
+];
+
+const TURN_END_MODAL_TITLES: &[&str] = &["ターン終了", "夕ーン終了"];
+const TURN_END_CONFIRM_PHRASES: &[&str] = &[
+    "本当にターン終了しますか",
+    "まだスキルカードを使用",
+];
+const RETRY_CONFIRM_MODAL_TITLE: &str = "再挑戦確認";
+const MEMORY_PHOTO_SAVE_MODAL_TITLE: &str = "メモリーフォト保存確認";
+const MEMORY_PHOTO_SAVE_PHRASES: &[&str] = &[
+    "フォトをメモリーとして保存",
+    "選択したフォトをメモリー",
+];
+
+const SETUP_WIZARD_STEPS: &[(&str, &str)] = &[
+    ("1.アイドル選択", "step1_idol"),
+    ("2.サポート選択", "step2_support"),
+    ("3.メモリー選択", "step3_memory"),
+    ("4.開始確認", "step4_confirm"),
+];
+
+const RENTAL_PICKER_TITLES: &[&str] = &[
+    "レンタルサポート選択",
+    "レンタルサポート",
+    "レンタルメモリー選択",
+    "レンタルメモリー",
+    "サポートカード選択",
+    "フレンド選択",
+    "フレンドサポート",
+];
+
+const RENTAL_PICKER_CHROME: &[&str] = &[
+    "フォロー",
+    "フォロワー",
+    "ゲスト",
+    "リスト更新",
+    "絞り込み",
+    "絞込",
+    "サポートカード",
+    "決定",
+];
+
+const POPUP_REWARD_MARKERS: &[&str] = &[
+    "メモリー効果",
+    "を強化しました",
+    "を獲得しました",
+    "が強化されました",
+    "獲得Pポイント",
+    "タップして次",
+    "タップで次",
+    "合格条件",
+];
+
+const TAP_TO_NEXT_SUBSTRINGS: &[&str] = &[
+    "TAPで次",
+    "タップで次",
+    "タップして次",
+    "TAPTONEXT",
+];
+
+const POST_PRODUCE_BANNER_MARKERS: &[&str] = &[
+    "親愛度",
+    "プロデューサーLv",
+    "ミッション達成",
+    "獲得報酬",
+];
+
+const MEMORY_REVEAL_ABILITY_CUES: &[&str] = &[
+    "パラメータボーナス",
+    "初期ボーカル",
+    "初期ダンス",
+    "初期ビジュアル",
+    "初期Pポイント",
+    "初期体力",
+    "センス専用",
+    "ロジック専用",
+    "アノマリー専用",
+    "レッスン開始",
+    "試験開始",
+    "の確率で",
+    "メモリー",
+    "MEMORY",
+    "獲得スキルカード",
+];
+
+const RESULT_TERMINAL_PHRASES: &[&str] = &["プロデュース終了", "プロデュース完了"];
+
+const GEN_MEM_MODAL_CANCEL_LABELS: &[&str] = &["キャンセル", "いいえ"];
+const GEN_MEM_MODAL_CONFIRM_LABELS: &[&str] = &[
+    "購入",
+    "購入する",
+    "開始する",
+    "破棄",
+    "破棄する",
+    "回復",
+    "回復する",
+    "交換",
+    "交換する",
+    "決定",
+    "決定する",
+    "はい",
+    "OK",
+    "実行",
+    "実行する",
+    "消費",
+    "消費する",
+    "削除",
+    "削除する",
+    "変換",
+    "変換する",
+];
+
+const OVERFLOW_EFFECT_WEIGHTS: &[(&str, f64)] = &[
+    ("スキルカード使用数追加", 140.0),
+    ("使用数追加", 130.0),
+    ("パラメータ上昇量増加", 85.0),
+    ("パラメータ上昇量", 80.0),
+    ("アイドル固有", 75.0),
+    ("手札に移動", 65.0),
+    ("絶好調", 60.0),
+    ("集中", 55.0),
+    ("好印象", 55.0),
+    ("やる気", 55.0),
+    ("消費体力減少", 45.0),
+    ("元気", 40.0),
+    ("好調", 35.0),
+    ("体力回復", 30.0),
+    ("スコア", 30.0),
+    ("ドロー", 25.0),
+    ("カードを引く", 25.0),
+];
+
+const SOLD_OUT_MARKERS: &[&str] = &["交換済", "交换済", "SOLDOUT", "SOLD", "売り切れ", "売切"];
+
+const PICKER_SKIP_EXACT: &[&str] = &["スキップ", "skip", "受け取らない", "獲得しない"];
+
+const EVENT_TOOLTIP_MARKERS: &[&str] = &["を選択して獲得", "トラブル追加", "トラプル追加"];
+
+const WEEK_ACTION_WORDS: &[&str] = &[
+    "ボーカルレッスン",
+    "ダンスレッスン",
+    "ビジュアルレッスン",
+    "Vo.レッスン",
+    "Da.レッスン",
+    "Vi.レッスン",
+    "Vo.レッス",
+    "Da.レッス",
+    "Vi.レッス",
+    "SPレッスン",
+    "レジェンドレッスン",
+    "追い込みレッスン",
+    "おいこみレッスン",
+    "特別指導",
+    "特别指導",
+    "お出かけ",
+    "おでかけ",
+    "相談",
+    "授業",
+    "活動支給",
+    "休む",
+    "中間試験",
+    "最終試験",
+];
+
+// ───────────────────────────── public portable types ─────────────────────────────
+
+/// Canonical produce screen kind (`produce.SCREEN_TYPES`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScreenKind {
+    Danger,
+    Lobby,
+    ScenarioSelect,
+    SetupWizard,
+    SetupModal,
+    PopupReward,
+    WeekSchedule,
+    CardPick,
+    DrinkPick,
+    Consult,
+    UpgradePick,
+    DeletePick,
+    ChangePick,
+    EventChoice,
+    LessonOrExam,
+    ExamRanking,
+    Result,
+    Unknown,
+}
+
+impl ScreenKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ScreenKind::Danger => "danger",
+            ScreenKind::Lobby => "lobby",
+            ScreenKind::ScenarioSelect => "scenario_select",
+            ScreenKind::SetupWizard => "setup_wizard",
+            ScreenKind::SetupModal => "setup_modal",
+            ScreenKind::PopupReward => "popup_reward",
+            ScreenKind::WeekSchedule => "week_schedule",
+            ScreenKind::CardPick => "card_pick",
+            ScreenKind::DrinkPick => "drink_pick",
+            ScreenKind::Consult => "consult",
+            ScreenKind::UpgradePick => "upgrade_pick",
+            ScreenKind::DeletePick => "delete_pick",
+            ScreenKind::ChangePick => "change_pick",
+            ScreenKind::EventChoice => "event_choice",
+            ScreenKind::LessonOrExam => "lesson_or_exam",
+            ScreenKind::ExamRanking => "exam_ranking",
+            ScreenKind::Result => "result",
+            ScreenKind::Unknown => "unknown",
+        }
+    }
+}
+
+/// Portable UI target reference extracted from a [`SceneItem`] slice.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UiTarget {
+    pub index: usize,
+    pub text: String,
+    pub kind: String,
+    pub state: String,
+    pub box_xywh: [f32; 4],
+    pub point: [f64; 2],
+}
+
+impl UiTarget {
+    pub fn from_item(index: usize, item: &SceneItem) -> Self {
+        let bx = item.box_or_default();
+        let [cx, cy] = item.centre();
+        Self {
+            index,
+            text: item.text.clone(),
+            kind: item.kind.clone(),
+            state: item.state.clone(),
+            box_xywh: bx,
+            point: [round4(cx), round4(cy)],
+        }
+    }
+}
+
+/// Optional catalogue of known card, P-drink, and P-item names plus metadata
+/// (rarities and trouble-card flags) used for fuzzy OCR matching.
+#[derive(Debug, Clone, Default)]
+pub struct ScreenCatalog {
+    card_entries: Vec<(String, String)>,
+    drink_entries: Vec<(String, String)>,
+    item_entries: Vec<(String, String)>,
+    trouble_cards: HashSet<String>,
+    card_rarities: HashMap<String, String>,
+    drink_rarities: HashMap<String, String>,
+}
+
+impl ScreenCatalog {
+    /// Build a [`ScreenCatalog`] directly from loaded `gk-rules` tables.
+    pub fn from_rules(
+        cards: &BTreeMap<String, Card>,
+        drinks: &BTreeMap<String, Drink>,
+        items: &BTreeMap<String, ItemRule>,
+    ) -> Self {
+        let card_names: Vec<String> = cards.keys().cloned().collect();
+        let drink_names: Vec<String> = drinks.keys().cloned().collect();
+        let item_names: Vec<String> = items.keys().cloned().collect();
+        let mut cat = Self::from_names(&card_names, &drink_names, &item_names);
+        for (name, card) in cards {
+            if card.card_type == CardType::Trouble {
+                cat.trouble_cards.insert(name.clone());
+                cat.trouble_cards
+                    .insert(base_card_name(name).to_string());
+            }
+            if !card.rarity.is_empty() {
+                cat.card_rarities
+                    .insert(name.clone(), card.rarity.to_uppercase());
+            }
+        }
+        for (name, drink) in drinks {
+            if !drink.rarity.is_empty() {
+                cat.drink_rarities
+                    .insert(name.clone(), drink.rarity.to_uppercase());
+            }
+        }
+        cat
+    }
+
+    /// Build a [`ScreenCatalog`] from plain name slices (useful in tests or lightweight clients).
+    pub fn from_names(
+        card_names: &[String],
+        drink_names: &[String],
+        item_names: &[String],
+    ) -> Self {
+        let card_entries: Vec<(String, String)> = card_names
+            .iter()
+            .map(|n| (n.clone(), name_key(n, false)))
+            .collect();
+
+        // Deduplicate OCR-alias drink entries (`アイスコーヒ一` vs `アイスコーヒー`), preferring katakana `ー`.
+        let mut drink_by_key: HashMap<String, usize> = HashMap::new();
+        let mut dedup_drinks: Vec<(String, String)> = Vec::new();
+        for name in drink_names {
+            let key = name_key(name, false);
+            if let Some(&idx) = drink_by_key.get(&key) {
+                let prev = &dedup_drinks[idx].0;
+                if prev.contains('一') && !name.contains('一') {
+                    dedup_drinks[idx].0 = name.clone();
+                }
+            } else {
+                let idx = dedup_drinks.len();
+                drink_by_key.insert(key.clone(), idx);
+                dedup_drinks.push((name.clone(), key));
+            }
+        }
+
+        let item_entries: Vec<(String, String)> = item_names
+            .iter()
+            .map(|n| (n.clone(), name_key(n, false)))
+            .collect();
+
+        Self {
+            card_entries,
+            drink_entries: dedup_drinks,
+            item_entries,
+            trouble_cards: HashSet::new(),
+            card_rarities: HashMap::new(),
+            drink_rarities: HashMap::new(),
+        }
+    }
+
+    pub fn with_card_names(mut self, card_names: &[String]) -> Self {
+        self.card_entries = card_names
+            .iter()
+            .map(|n| (n.clone(), name_key(n, false)))
+            .collect();
+        self
+    }
+
+    pub fn with_drink_names(mut self, drink_names: &[String]) -> Self {
+        let other = Self::from_names(&[], drink_names, &[]);
+        self.drink_entries = other.drink_entries;
+        self
+    }
+
+    pub fn with_item_names(mut self, item_names: &[String]) -> Self {
+        self.item_entries = item_names
+            .iter()
+            .map(|n| (n.clone(), name_key(n, false)))
+            .collect();
+        self
+    }
+
+    pub fn card_rarity(&self, name: &str) -> &str {
+        self.card_rarities
+            .get(name)
+            .map(|s| s.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("SR")
+    }
+
+    pub fn drink_rarity(&self, name: &str) -> &str {
+        self.drink_rarities
+            .get(name)
+            .map(|s| s.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("SR")
+    }
+
+    pub fn is_trouble_card(&self, name: &str) -> bool {
+        let base = base_card_name(name);
+        if base.is_empty() {
+            return false;
+        }
+        if TROUBLE_CARD_NAMES.contains(&base) {
+            return true;
+        }
+        self.trouble_cards.contains(base) || self.trouble_cards.contains(name)
+    }
+}
+
+/// Context flags passed to [`inspect_produce_screen`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InspectOptions {
+    #[serde(default)]
+    pub post_produce: bool,
+    #[serde(default)]
+    pub in_consult: bool,
+}
+
+/// Structured screen classification with guardrail report, cues, and screen-specific metadata.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScreenInfo {
+    pub kind: ScreenKind,
+    pub dangerous: bool,
+    pub in_consult_shop: bool,
+    pub danger: DangerReport,
+    pub cues: Vec<String>,
+    pub summary: String,
+    pub setup_step: Option<String>,
+    pub modal_title: Option<String>,
+    pub acquired_item: Option<String>,
+    pub acquired_card: Option<String>,
+    pub is_produce_complete: bool,
+    pub is_generated_memory_detail: bool,
+    pub is_memory_photo_select: bool,
+    pub lesson_clear_target: Option<f64>,
+    pub lesson_perfect_target: Option<f64>,
+    pub battle_turns_left: Option<i32>,
+}
+
+/// Parsed battle HUD fields (`lesson_or_exam`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct BattleHud {
+    pub clear_score: Option<f64>,
+    pub perfect_score: Option<f64>,
+    pub turns_left: Option<i32>,
+    pub rival_score: Option<i64>,
+    pub is_lesson_cue: bool,
+    pub is_exam_cue: bool,
+    pub is_sp: bool,
+}
+
+/// One actionable weekly schedule option parsed from OCR boxes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ParsedWeekOption {
+    pub kind: String,
+    pub stat: Option<String>,
+    pub sp: bool,
+    pub label: String,
+    pub box_xywh: [f32; 4],
+    pub point: [f64; 2],
+    pub element_index: usize,
+    pub stamina_cost: Option<i32>,
+    pub expected_gain: Option<f64>,
+}
+
+/// Optional Vo/Da/Vi stats parsed from the weekly HUD.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParsedStats {
+    pub vo: Option<i32>,
+    pub da: Option<i32>,
+    pub vi: Option<i32>,
+}
+
+/// Parsed weekly HUD stats and available schedule actions (`parse_week_status`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ParsedWeekStatus {
+    pub week: Option<u32>,
+    pub total_weeks: u32,
+    pub midterm_week: u32,
+    pub weeks_remaining: Option<u32>,
+    pub weeks_to_exam: Option<u32>,
+    pub phase: String,
+    pub stamina: Option<i32>,
+    pub max_stamina: Option<i32>,
+    pub p_points: Option<i32>,
+    pub stats: ParsedStats,
+    pub next_is_oikomi: bool,
+    pub next_is_exam: bool,
+    pub options: Vec<ParsedWeekOption>,
+}
+
+/// One matched skill card or P-drink candidate on screen.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OfferCandidate {
+    pub name: String,
+    pub raw_text: String,
+    pub match_score: f64,
+    pub box_xywh: [f32; 4],
+    pub point: [f64; 2],
+    pub element_index: usize,
+    pub price: Option<i32>,
+    pub kind: String,
+}
+
+/// Parsed card pick screen (`parse_card_offers`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CardOffers {
+    pub candidates: Vec<OfferCandidate>,
+    pub preview_candidates: Vec<OfferCandidate>,
+    pub skip_el: Option<UiTarget>,
+    pub confirm_el: Option<UiTarget>,
+    pub reroll_el: Option<UiTarget>,
+    pub recommended_el: Option<UiTarget>,
+    pub selected_name: Option<String>,
+    pub is_select_acquire: bool,
+    pub can_skip: bool,
+    pub has_confirm: bool,
+    pub confirm_enabled: bool,
+    pub has_reroll: bool,
+    pub has_recommended: bool,
+}
+
+/// One row of the 4-row `Pドリンク所持上限` overflow modal.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OverflowDrinkRow {
+    pub index: usize,
+    pub section: String,
+    pub text: String,
+    pub point: [f64; 2],
+    pub selected: bool,
+    pub drink_name: Option<String>,
+}
+
+/// Parsed P-drink / P-item pick or overflow screen (`parse_drink_offers`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DrinkOffers {
+    pub candidates: Vec<OfferCandidate>,
+    pub skip_el: Option<UiTarget>,
+    pub confirm_el: Option<UiTarget>,
+    pub replace_els: Vec<UiTarget>,
+    pub slot_count: usize,
+    pub is_pitem: bool,
+    pub selected_name: Option<String>,
+    pub is_overflow: bool,
+    pub overflow_rows: Vec<OverflowDrinkRow>,
+    pub remaining_select: Option<i32>,
+    pub receive_blocked_by_cap: bool,
+    pub can_skip: bool,
+    pub has_confirm: bool,
+    pub confirm_enabled: bool,
+    pub replace_slots: usize,
+}
+
+/// Shared structured parser result for `upgrade_pick`, `delete_pick`, and `change_pick`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DeckPicker {
+    pub kind: String,
+    pub candidates: Vec<OfferCandidate>,
+    pub selectable_candidates: Vec<OfferCandidate>,
+    pub trouble_candidates: Vec<String>,
+    pub selected_name: Option<String>,
+    pub selected_base_name: Option<String>,
+    pub confirm_el: Option<UiTarget>,
+    pub confirm_enabled: bool,
+    pub skip_el: Option<UiTarget>,
+    pub cancel_el: Option<UiTarget>,
+    pub can_skip: bool,
+    pub has_confirm: bool,
+    pub is_confirm_modal: bool,
+}
+
+/// Parsed in-produce 相談 / 特別指導 shop screen (`parse_consult_shop`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ConsultShop {
+    pub p_points: Option<i32>,
+    pub cards: Vec<OfferCandidate>,
+    pub drinks: Vec<OfferCandidate>,
+    pub upgrade_el: Option<UiTarget>,
+    pub delete_el: Option<UiTarget>,
+    pub exchange_el: Option<UiTarget>,
+    pub exit_el: Option<UiTarget>,
+    pub confirm_el: Option<UiTarget>,
+    pub upgrade_cost: Option<i32>,
+    pub delete_cost: Option<i32>,
+    pub selected_name: Option<String>,
+    pub is_exchange_confirm: bool,
+    pub is_exit_confirm: bool,
+    pub is_tokubetsu_shido: bool,
+    pub can_upgrade: bool,
+    pub can_delete: bool,
+    pub can_exchange: bool,
+    pub can_exit: bool,
+    pub has_confirm: bool,
+    pub confirm_enabled: bool,
+}
+
+/// Parsed event choice / dialogue screen (`parse_event_choices`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct EventChoices {
+    pub choices: Vec<UiTarget>,
+    pub selected_choice: Option<UiTarget>,
+    pub selected_index: Option<usize>,
+    pub choice_tooltips: BTreeMap<usize, String>,
+    pub tooltip_text: Option<String>,
+    pub skip_el: Option<UiTarget>,
+    pub fast_forward_el: Option<UiTarget>,
+    pub advance_el: Option<UiTarget>,
+    pub has_skip: bool,
+    pub has_fast_forward: bool,
+    pub has_advance: bool,
+}
+
+/// Parsed post-produce result / memory screen (`parse_result_screen`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ResultScreen {
+    pub rank: Option<String>,
+    pub score: Option<i64>,
+    pub memory_generated: bool,
+    pub is_produce_complete: bool,
+    pub is_generated_memory_detail: bool,
+    pub is_memory_photo_select: bool,
+    pub is_memory_generate: bool,
+    pub is_memory_reveal: bool,
+    pub is_terminal_text: bool,
+    pub done_el: Option<UiTarget>,
+}
+
+// ───────────────────────────── rounding & text helpers ─────────────────────────────
+
+#[inline]
+fn round2(v: f64) -> f64 {
+    (v * 100.0).round_ties_even() / 100.0
+}
+
+#[inline]
+fn round3(v: f64) -> f64 {
+    (v * 1_000.0).round_ties_even() / 1_000.0
+}
+
+#[inline]
+fn round4(v: f64) -> f64 {
+    (v * 10_000.0).round_ties_even() / 10_000.0
+}
+
+/// Normalize OCR text matching Python `produce._clean` = `norm(fix_ocr(text))`.
+pub fn clean_text(text: &str) -> String {
+    norm_guard_text(text)
+}
+
+/// Normalize scene text matching Python `scene.norm(text)` (NFKC + `OCR_FIXES`, strip spaces, no `KATA_TA`).
+pub fn norm_scene_text(text: &str) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        let mapped = match c {
+            '\u{FF01}'..='\u{FF5E}' => char::from_u32((c as u32) - 0xFEE0).unwrap_or(c),
+            ' ' | '\u{3000}' | '\u{00A0}' => continue,
+            '\u{FFE0}' => '¢',
+            '\u{FFE1}' => '£',
+            '\u{FFE2}' => '¬',
+            '\u{FFE3}' => '¯',
+            '\u{FFE4}' => '¦',
+            '\u{FFE5}' => '¥',
+            '\u{FFE6}' => '₩',
+            '\u{FF9E}' | '\u{3099}' => {
+                if let Some(prev) = out.chars().next_back() {
+                    if let Some(comp) = compose_dakuten(prev) {
+                        out.pop();
+                        out.push(comp);
+                        continue;
+                    }
+                }
+                '゛'
+            }
+            '\u{FF9F}' | '\u{309A}' => {
+                if let Some(prev) = out.chars().next_back() {
+                    if let Some(comp) = compose_handakuten(prev) {
+                        out.pop();
+                        out.push(comp);
+                        continue;
+                    }
+                }
+                '゜'
+            }
+            _ => {
+                if let Some(fk) = halfwidth_kana_to_full(c) {
+                    fk
+                } else {
+                    fix_ocr_char(c)
+                }
+            }
+        };
+        let fixed = fix_ocr_char(mapped);
+        if fixed != ' ' {
+            out.push(fixed);
+        }
+    }
+    out
+}
+
+/// Canonical comparison key matching Python `road.name_key(text)`.
+pub fn name_key(text: &str, apply_fix_ocr: bool) -> String {
+    let base = if apply_fix_ocr {
+        clean_text(text)
+    } else {
+        norm_scene_text(text)
+    };
+    let upper = base.replace('！', "!").replace('＋', "+").to_uppercase();
+    let chars: Vec<char> = upper.chars().collect();
+    let mut out = String::with_capacity(upper.len());
+    for (i, &c) in chars.iter().enumerate() {
+        if matches!(c, '一' | '—' | '―' | '−')
+            && i > 0
+            && ('\u{30A1}'..='\u{30F6}').contains(&chars[i - 1])
+        {
+            out.push('ー');
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// OCR-tolerant substring/similarity check matching `gk.agent.scene.like(text, word)`.
+pub fn like_text(text: &str, word: &str) -> bool {
+    let t = norm_scene_text(text);
+    let w = norm_scene_text(word);
+    !t.is_empty() && (t.contains(&w) || sequence_matcher_ratio(&t, &w) >= 0.7)
+}
+
+/// Strip trailing upgrade `+` / `＋` markers for tile-vs-preview card matching.
+pub fn base_card_name(name: &str) -> &str {
+    name.trim().trim_end_matches(&['+', '＋'][..]).trim()
+}
+
+/// Return true if `name` refers to a Trouble card (`眠気`, etc. or `CardType::Trouble`).
+pub fn is_trouble_card(name: &str, catalog: &ScreenCatalog) -> bool {
+    catalog.is_trouble_card(name)
+}
+
+fn find_el(items: &[SceneItem], word: &str, kinds: &[&str]) -> Option<usize> {
+    let target = norm_scene_text(word);
+    let mut first: Option<usize> = None;
+    for (i, e) in items.iter().enumerate() {
+        if !kinds.contains(&e.kind.as_str()) {
+            continue;
+        }
+        if like_text(&e.text, word) {
+            if norm_scene_text(&e.text) == target {
+                return Some(i);
+            }
+            if first.is_none() {
+                first = Some(i);
+            }
+        }
+    }
+    first
+}
+
+fn find_any(items: &[SceneItem], words: &[&str], kinds: &[&str]) -> Option<usize> {
+    let targets: Vec<String> = words.iter().map(|w| clean_text(w)).collect();
+    for (i, e) in items.iter().enumerate() {
+        if !kinds.contains(&e.kind.as_str()) {
+            continue;
+        }
+        let ct = clean_text(&e.text);
+        if targets.iter().any(|t| t == &ct) {
+            return Some(i);
+        }
+    }
+    for &w in words {
+        if let Some(idx) = find_el(items, w, kinds) {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+fn find_exact_or_contains(items: &[SceneItem], words: &[&str], kinds: &[&str]) -> Option<usize> {
+    let targets: Vec<String> = words.iter().map(|w| clean_text(w)).collect();
+    for (i, e) in items.iter().enumerate() {
+        if !kinds.contains(&e.kind.as_str()) {
+            continue;
+        }
+        let ct = clean_text(&e.text);
+        if targets.iter().any(|t| t == &ct) {
+            return Some(i);
+        }
+    }
+    for (i, e) in items.iter().enumerate() {
+        if !kinds.contains(&e.kind.as_str()) {
+            continue;
+        }
+        let ct = clean_text(&e.text);
+        if targets.iter().any(|t| !t.is_empty() && ct.contains(t.as_str())) {
+            return Some(i);
+        }
+    }
+    None
+}
+
+fn all_clean_texts(items: &[SceneItem]) -> Vec<String> {
+    items
+        .iter()
+        .map(|e| clean_text(&e.text))
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn is_home_view(items: &[SceneItem]) -> bool {
+    if items.iter().any(|e| e.kind == "dialog") {
+        return false;
+    }
+    find_el(items, "プロデュース", DEFAULT_FIND_KINDS).is_some()
+        && (find_el(items, "ミッション", DEFAULT_FIND_KINDS).is_some()
+            || find_el(items, "プレゼント", DEFAULT_FIND_KINDS).is_some())
+}
+
+fn road_in_battle(items: &[SceneItem]) -> bool {
+    let text: String = items.iter().map(|e| norm_scene_text(&e.text)).collect();
+    find_el(items, "SKIP", DEFAULT_FIND_KINDS).is_some()
+        && (text.contains("残りター") || has_battle_rank_re(&text))
+}
+
+// ───────────────────────────── pure-Rust pattern matchers ─────────────────────────────
+
+fn is_pure_int(s: &str, min_digits: usize, max_digits: usize) -> bool {
+    let len = s.len();
+    len >= min_digits && len <= max_digits && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Matches `\d(st|nd|rd|th)` (case-insensitive).
+fn has_battle_rank_re(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    if bytes.len() < 3 {
+        return false;
+    }
+    for i in 0..bytes.len() - 2 {
+        if bytes[i].is_ascii_digit() {
+            let a = bytes[i + 1].to_ascii_lowercase();
+            let b = bytes[i + 2].to_ascii_lowercase();
+            if matches!((a, b), (b's', b't') | (b'n', b'd') | (b'r', b'd') | (b't', b'h')) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Matches `\d[\d,]*\s*Pt` (case-insensitive).
+fn has_pt_score_re(s: &str) -> bool {
+    let chars: Vec<char> = s.chars().collect();
+    let n = chars.len();
+    for i in 0..n {
+        if !chars[i].is_ascii_digit() {
+            continue;
+        }
+        let mut j = i + 1;
+        while j < n && (chars[j].is_ascii_digit() || chars[j] == ',') {
+            j += 1;
+        }
+        while j < n && chars[j].is_whitespace() {
+            j += 1;
+        }
+        if j + 1 < n
+            && chars[j].eq_ignore_ascii_case(&'p')
+            && chars[j + 1].eq_ignore_ascii_case(&'t')
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Matches `(?:CLEAR|PERFECT)\s*.{0,2}で` (case-insensitive).
+fn has_top_hud_lesson_target_re(s: &str) -> bool {
+    let chars: Vec<char> = s.chars().collect();
+    let n = chars.len();
+    for i in 0..n {
+        let kw_len = if starts_with_ascii_ci(&chars, i, "CLEAR") {
+            5
+        } else if starts_with_ascii_ci(&chars, i, "PERFECT") {
+            7
+        } else {
+            continue;
+        };
+        let mut j = i + kw_len;
+        while j < n && chars[j].is_whitespace() {
+            j += 1;
+        }
+        for skip in 0..=2 {
+            if j + skip < n && chars[j + skip] == 'で' {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn starts_with_ascii_ci(chars: &[char], idx: usize, kw: &str) -> bool {
+    let kb = kw.as_bytes();
+    if idx + kb.len() > chars.len() {
+        return false;
+    }
+    for (k, &b) in kb.iter().enumerate() {
+        if !chars[idx + k].eq_ignore_ascii_case(&(b as char)) {
+            return false;
+        }
+    }
+    true
+}
+
+fn starts_with_str(chars: &[char], idx: usize, pat: &str) -> Option<usize> {
+    let mut j = idx;
+    for pc in pat.chars() {
+        if j >= chars.len() || chars[j] != pc {
+            return None;
+        }
+        j += 1;
+    }
+    Some(j)
+}
+
+fn read_uint_digits(chars: &[char], start: usize, min_d: usize, max_d: usize) -> Option<(i32, usize)> {
+    let mut j = start;
+    let mut val: i32 = 0;
+    let mut count = 0usize;
+    while j < chars.len() && chars[j].is_ascii_digit() && count < max_d {
+        val = val * 10 + (chars[j] as u8 - b'0') as i32;
+        j += 1;
+        count += 1;
+    }
+    if count >= min_d {
+        Some((val, j))
+    } else {
+        None
+    }
+}
+
+/// Matches `(?<!\d)(\d{1,4})\s*(?:Pポイント|Ppt|P)(?![A-Za-z])`.
+/// Returns `Some((value, start_char, end_char))`.
+fn find_price_p_re(s: &str) -> Option<(i32, usize, usize)> {
+    let chars: Vec<char> = s.chars().collect();
+    let n = chars.len();
+    for i in 0..n {
+        if !chars[i].is_ascii_digit() {
+            continue;
+        }
+        if i > 0 && chars[i - 1].is_ascii_digit() {
+            continue;
+        }
+        let mut j = i;
+        while j < n && chars[j].is_ascii_digit() {
+            j += 1;
+        }
+        let dcount = j - i;
+        if !(1..=4).contains(&dcount) {
+            continue;
+        }
+        let val: i32 = chars[i..j]
+            .iter()
+            .fold(0, |acc, &c| acc * 10 + (c as u8 - b'0') as i32);
+        let mut k = j;
+        while k < n && chars[k].is_whitespace() {
+            k += 1;
+        }
+        for unit in ["Pポイント", "Ppt", "P"] {
+            if let Some(end) = starts_with_str(&chars, k, unit) {
+                if end == n || !chars[end].is_ascii_alphabetic() {
+                    return Some((val, i, end));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn fullmatch_price_p_re(s: &str) -> bool {
+    let len = s.chars().count();
+    matches!(find_price_p_re(s), Some((_, 0, end)) if end == len)
+}
+
+/// Matches `(?:所持)?Pポイント\s*[:：]?\s*(\d{1,5})`.
+fn find_ppoint_label_re(s: &str) -> Option<i32> {
+    let chars: Vec<char> = s.chars().collect();
+    let n = chars.len();
+    for i in 0..n {
+        let after = starts_with_str(&chars, i, "所持Pポイント")
+            .or_else(|| starts_with_str(&chars, i, "Pポイント"));
+        let Some(mut j) = after else {
+            continue;
+        };
+        while j < n && chars[j].is_whitespace() {
+            j += 1;
+        }
+        if j < n && matches!(chars[j], ':' | '：') {
+            j += 1;
+        }
+        while j < n && chars[j].is_whitespace() {
+            j += 1;
+        }
+        if let Some((val, _)) = read_uint_digits(&chars, j, 1, 5) {
+            return Some(val);
+        }
+    }
+    None
+}
+
+/// Matches `(?<!\d)(\d{1,5})\s*(?:Pポイント|Ppt)(?![A-Za-z])`.
+fn find_ppoint_trailing_re(s: &str) -> Option<i32> {
+    let chars: Vec<char> = s.chars().collect();
+    let n = chars.len();
+    for i in 0..n {
+        if !chars[i].is_ascii_digit() || (i > 0 && chars[i - 1].is_ascii_digit()) {
+            continue;
+        }
+        let mut j = i;
+        while j < n && chars[j].is_ascii_digit() {
+            j += 1;
+        }
+        if !(1..=5).contains(&(j - i)) {
+            continue;
+        }
+        let val: i32 = chars[i..j]
+            .iter()
+            .fold(0, |acc, &c| acc * 10 + (c as u8 - b'0') as i32);
+        let mut k = j;
+        while k < n && chars[k].is_whitespace() {
+            k += 1;
+        }
+        for unit in ["Pポイント", "Ppt"] {
+            if let Some(end) = starts_with_str(&chars, k, unit) {
+                if end == n || !chars[end].is_ascii_alphabetic() {
+                    return Some(val);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Matches `(?:^|[^A-Za-z0-9])P\s*[:：]?\s*(\d{1,5})(?!\d)`.
+fn find_ppoint_short_re(s: &str) -> Option<i32> {
+    let chars: Vec<char> = s.chars().collect();
+    let n = chars.len();
+    for i in 0..n {
+        if chars[i] != 'P' {
+            continue;
+        }
+        if i > 0 && chars[i - 1].is_ascii_alphanumeric() {
+            continue;
+        }
+        let mut j = i + 1;
+        while j < n && chars[j].is_whitespace() {
+            j += 1;
+        }
+        if j < n && matches!(chars[j], ':' | '：') {
+            j += 1;
+        }
+        while j < n && chars[j].is_whitespace() {
+            j += 1;
+        }
+        if let Some((val, end)) = read_uint_digits(&chars, j, 1, 5) {
+            if end == n || !chars[end].is_ascii_digit() {
+                return Some(val);
+            }
+        }
+    }
+    None
+}
+
+/// Matches `(?:体力\s*[:：]?\s*)?(\d{1,3})\s*[/／]\s*(\d{1,3})`.
+fn find_stamina_re(s: &str) -> Option<(i32, i32)> {
+    let chars: Vec<char> = s.chars().collect();
+    let n = chars.len();
+    for i in 0..n {
+        if !chars[i].is_ascii_digit() {
+            continue;
+        }
+        // Check greedily (1..=3 digits)
+        let mut j = i;
+        while j < n && chars[j].is_ascii_digit() && j - i < 3 {
+            j += 1;
+        }
+        let cur: i32 = chars[i..j]
+            .iter()
+            .fold(0, |acc, &c| acc * 10 + (c as u8 - b'0') as i32);
+        let mut k = j;
+        while k < n && chars[k].is_whitespace() {
+            k += 1;
+        }
+        if k >= n || !matches!(chars[k], '/' | '／') {
+            continue;
+        }
+        k += 1;
+        while k < n && chars[k].is_whitespace() {
+            k += 1;
+        }
+        if let Some((mx, _)) = read_uint_digits(&chars, k, 1, 3) {
+            return Some((cur, mx));
+        }
+    }
+    None
+}
+
+/// Matches `(?:<prefix>(?:試験)?まで(?:あと|残り)?\s*(\d{1,2})\s*週|(\d{1,2})\s*週\s*<prefix>(?:試験)?まで)`.
+fn find_exam_weeks_re(s: &str, prefix: &str) -> Option<u32> {
+    let chars: Vec<char> = s.chars().collect();
+    let n = chars.len();
+    for i in 0..n {
+        // Branch 1: prefix + optional 試験 + まで + optional (あと|残り) + \s* + (\d{1,2}) + \s* + 週
+        if let Some(mut j) = starts_with_str(&chars, i, prefix) {
+            if let Some(after_shiken) = starts_with_str(&chars, j, "試験") {
+                j = after_shiken;
+            }
+            if let Some(mut k) = starts_with_str(&chars, j, "まで") {
+                if let Some(after_rem) = starts_with_str(&chars, k, "あと")
+                    .or_else(|| starts_with_str(&chars, k, "残り"))
+                {
+                    k = after_rem;
+                }
+                while k < n && chars[k].is_whitespace() {
+                    k += 1;
+                }
+                if let Some((val, mut end)) = read_uint_digits(&chars, k, 1, 2) {
+                    while end < n && chars[end].is_whitespace() {
+                        end += 1;
+                    }
+                    if end < n && chars[end] == '週' {
+                        return Some(val as u32);
+                    }
+                }
+            }
+        }
+        // Branch 2: (\d{1,2})\s*週\s*prefix(?:試験)?まで
+        if chars[i].is_ascii_digit() {
+            if let Some((val, mut j)) = read_uint_digits(&chars, i, 1, 2) {
+                while j < n && chars[j].is_whitespace() {
+                    j += 1;
+                }
+                if j < n && chars[j] == '週' {
+                    j += 1;
+                    while j < n && chars[j].is_whitespace() {
+                        j += 1;
+                    }
+                    if let Some(mut k) = starts_with_str(&chars, j, prefix) {
+                        if let Some(after_shiken) = starts_with_str(&chars, k, "試験") {
+                            k = after_shiken;
+                        }
+                        if starts_with_str(&chars, k, "まで").is_some() {
+                            return Some(val as u32);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Matches `(?:残り|あと)\s*(\d{1,2})\s*週`.
+fn find_remaining_weeks_re(s: &str) -> Option<u32> {
+    let chars: Vec<char> = s.chars().collect();
+    let n = chars.len();
+    for i in 0..n {
+        let Some(mut j) = starts_with_str(&chars, i, "残り")
+            .or_else(|| starts_with_str(&chars, i, "あと"))
+        else {
+            continue;
+        };
+        while j < n && chars[j].is_whitespace() {
+            j += 1;
+        }
+        if let Some((val, mut end)) = read_uint_digits(&chars, j, 1, 2) {
+            while end < n && chars[end].is_whitespace() {
+                end += 1;
+            }
+            if end < n && chars[end] == '週' {
+                return Some(val as u32);
+            }
+        }
+    }
+    None
+}
+
+/// Matches `(?:(\d{1,2})\s*週目|WEEK\s*(\d{1,2}))` (case-insensitive).
+fn find_week_num_re(s: &str) -> Option<u32> {
+    let chars: Vec<char> = s.chars().collect();
+    let n = chars.len();
+    for i in 0..n {
+        if chars[i].is_ascii_digit() {
+            if let Some((val, mut j)) = read_uint_digits(&chars, i, 1, 2) {
+                while j < n && chars[j].is_whitespace() {
+                    j += 1;
+                }
+                if starts_with_str(&chars, j, "週目").is_some() {
+                    return Some(val as u32);
+                }
+            }
+        }
+        if starts_with_ascii_ci(&chars, i, "WEEK") {
+            let mut j = i + 4;
+            while j < n && chars[j].is_whitespace() {
+                j += 1;
+            }
+            if let Some((val, _)) = read_uint_digits(&chars, j, 1, 2) {
+                return Some(val as u32);
+            }
+        }
+    }
+    None
+}
+
+/// Matches `受け取る.{0,max_gap}(?:targets...).*選`.
+fn matches_receive_pick_prompt(s: &str, max_gap: usize, targets: &[&str]) -> bool {
+    let chars: Vec<char> = s.chars().collect();
+    let n = chars.len();
+    for i in 0..n {
+        let Some(after_recv) = starts_with_str(&chars, i, "受け取る") else {
+            continue;
+        };
+        let limit = (after_recv + max_gap).min(n);
+        for j in after_recv..=limit {
+            for &tgt in targets {
+                if let Some(after_tgt) = starts_with_str(&chars, j, tgt) {
+                    if chars[after_tgt..].contains(&'選') {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Matches `(?:Pドリンク|Pドリン|ドリンク).*受け取らない`.
+fn matches_drink_skip_prompt(s: &str) -> bool {
+    let chars: Vec<char> = s.chars().collect();
+    let n = chars.len();
+    for i in 0..n {
+        for pat in ["Pドリンク", "Pドリン", "ドリンク"] {
+            if let Some(after) = starts_with_str(&chars, i, pat) {
+                let tail: String = chars[after..].iter().collect();
+                if tail.contains("受け取らない") {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Matches `(?:Vo|Da|Vi)\.?が\d+上昇`.
+fn matches_stat_gain_popup_re(s: &str) -> bool {
+    let chars: Vec<char> = s.chars().collect();
+    let n = chars.len();
+    for i in 0..n {
+        let Some(mut j) = starts_with_str(&chars, i, "Vo")
+            .or_else(|| starts_with_str(&chars, i, "Da"))
+            .or_else(|| starts_with_str(&chars, i, "Vi"))
+        else {
+            continue;
+        };
+        if j < n && chars[j] == '.' {
+            j += 1;
+        }
+        if j >= n || chars[j] != 'が' {
+            continue;
+        }
+        j += 1;
+        let dstart = j;
+        while j < n && chars[j].is_ascii_digit() {
+            j += 1;
+        }
+        if j > dstart && starts_with_str(&chars, j, "上昇").is_some() {
+            return true;
+        }
+    }
+    false
+}
+
+/// Matches `(?:体力|Vo|Da|Vi|ボーカル|ダンス|ビジュアル|Pポイント|やる気|好印象|集中)\s*[+\-＋－]\s*\d+`.
+fn matches_event_delta_re(s: &str) -> bool {
+    let chars: Vec<char> = s.chars().collect();
+    let n = chars.len();
+    const KEYS: &[&str] = &[
+        "体力",
+        "Vo",
+        "Da",
+        "Vi",
+        "ボーカル",
+        "ダンス",
+        "ビジュアル",
+        "Pポイント",
+        "やる気",
+        "好印象",
+        "集中",
+    ];
+    for i in 0..n {
+        for &kw in KEYS {
+            if let Some(mut j) = starts_with_str(&chars, i, kw) {
+                while j < n && chars[j].is_whitespace() {
+                    j += 1;
+                }
+                if j < n && matches!(chars[j], '+' | '-' | '＋' | '－') {
+                    j += 1;
+                    while j < n && chars[j].is_whitespace() {
+                        j += 1;
+                    }
+                    if j < n && chars[j].is_ascii_digit() {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Matches `あと\s*(\d+)\s*(?:個|つ)?\s*選択`.
+fn find_overflow_remaining_re(s: &str) -> Option<i32> {
+    let chars: Vec<char> = s.chars().collect();
+    let n = chars.len();
+    for i in 0..n {
+        let Some(mut j) = starts_with_str(&chars, i, "あと") else {
+            continue;
+        };
+        while j < n && chars[j].is_whitespace() {
+            j += 1;
+        }
+        let dstart = j;
+        while j < n && chars[j].is_ascii_digit() {
+            j += 1;
+        }
+        if j == dstart {
+            continue;
+        }
+        let val: i32 = chars[dstart..j]
+            .iter()
+            .fold(0, |acc, &c| acc * 10 + (c as u8 - b'0') as i32);
+        while j < n && chars[j].is_whitespace() {
+            j += 1;
+        }
+        if j < n && matches!(chars[j], '個' | 'つ') {
+            j += 1;
+        }
+        while j < n && chars[j].is_whitespace() {
+            j += 1;
+        }
+        if starts_with_str(&chars, j, "選択").is_some() {
+            return Some(val);
+        }
+    }
+    None
+}
+
+/// Matches `(?:Vo|VO|ボーカル)\s*[:：]?\s*(\d{1,4})(?!\s*[%％])` (or Da/Vi variants).
+fn find_stat_inline(s: &str, labels: &[&str]) -> Option<i32> {
+    let chars: Vec<char> = s.chars().collect();
+    let n = chars.len();
+    for i in 0..n {
+        for &lbl in labels {
+            let Some(mut j) = starts_with_str(&chars, i, lbl) else {
+                continue;
+            };
+            while j < n && chars[j].is_whitespace() {
+                j += 1;
+            }
+            if j < n && matches!(chars[j], ':' | '：') {
+                j += 1;
+            }
+            while j < n && chars[j].is_whitespace() {
+                j += 1;
+            }
+            if let Some((val, mut end)) = read_uint_digits(&chars, j, 1, 4) {
+                while end < n && chars[end].is_whitespace() {
+                    end += 1;
+                }
+                if end < n && matches!(chars[end], '%' | '％') {
+                    continue;
+                }
+                return Some(val);
+            }
+        }
+    }
+    None
+}
+
+/// Matches `(?<![a-z])<tok>(?![a-z])` on lowercase ASCII.
+fn has_ascii_word(low: &str, tok: &str) -> bool {
+    let bytes = low.as_bytes();
+    let tb = tok.as_bytes();
+    if bytes.len() < tb.len() {
+        return false;
+    }
+    for i in 0..=bytes.len() - tb.len() {
+        if &bytes[i..i + tb.len()] == tb {
+            let prev_ok = i == 0 || !bytes[i - 1].is_ascii_lowercase();
+            let next_ok = i + tb.len() == bytes.len() || !bytes[i + tb.len()].is_ascii_lowercase();
+            if prev_ok && next_ok {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Matches `(?:評価ランク|最終評価|総合評価|ランク)\s*[:：]?\s*(SS\+|...|F)(?![A-Za-z])`.
+fn find_rank_labeled_re(s: &str) -> Option<String> {
+    const PREFIXES: &[&str] = &["評価ランク", "最終評価", "総合評価", "ランク"];
+    const RANKS: &[&str] = &[
+        "SS+", "SS", "S+", "S", "A+", "A", "B+", "B", "C+", "C", "D+", "D", "E+", "E", "F+", "F",
+    ];
+    let chars: Vec<char> = s.chars().collect();
+    let n = chars.len();
+    for i in 0..n {
+        for &pref in PREFIXES {
+            let Some(mut j) = starts_with_str(&chars, i, pref) else {
+                continue;
+            };
+            while j < n && chars[j].is_whitespace() {
+                j += 1;
+            }
+            if j < n && matches!(chars[j], ':' | '：') {
+                j += 1;
+            }
+            while j < n && chars[j].is_whitespace() {
+                j += 1;
+            }
+            for &rk in RANKS {
+                if let Some(end) = starts_with_str(&chars, j, rk) {
+                    if end == n || !chars[end].is_ascii_alphabetic() {
+                        return Some(rk.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Matches `(?<![A-Za-z])(SS\+|SS|S\+|S|A\+|A|B\+|B|C\+|C)(?![A-Za-z])`.
+fn find_rank_re(s: &str) -> Option<String> {
+    const RANKS: &[&str] = &["SS+", "SS", "S+", "S", "A+", "A", "B+", "B", "C+", "C"];
+    let chars: Vec<char> = s.chars().collect();
+    let n = chars.len();
+    for i in 0..n {
+        if i > 0 && chars[i - 1].is_ascii_alphabetic() {
+            continue;
+        }
+        for &rk in RANKS {
+            if let Some(end) = starts_with_str(&chars, i, rk) {
+                if end == n || !chars[end].is_ascii_alphabetic() {
+                    return Some(rk.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_comma_int(chars: &[char], start: usize, min_tail: usize, max_tail: usize) -> Option<(i64, usize)> {
+    let n = chars.len();
+    if start >= n || !chars[start].is_ascii_digit() {
+        return None;
+    }
+    let mut j = start + 1;
+    while j < n && (chars[j].is_ascii_digit() || chars[j] == ',') && (j - start - 1) < max_tail {
+        j += 1;
+    }
+    let tail_len = j - start - 1;
+    if tail_len < min_tail {
+        return None;
+    }
+    let digits: String = chars[start..j].iter().filter(|&&c| c != ',').collect();
+    digits.parse::<i64>().ok().map(|v| (v, j))
+}
+
+/// Matches `(?:最終プロデュース評価|最終評価|総合評価|評価値|スコア|Pt)\D{0,6}(\d[\d,]{2,7})`.
+fn find_score_re(s: &str) -> Option<i64> {
+    const PREFIXES: &[&str] = &[
+        "最終プロデュース評価",
+        "最終評価",
+        "総合評価",
+        "評価値",
+        "スコア",
+        "Pt",
+    ];
+    let chars: Vec<char> = s.chars().collect();
+    let n = chars.len();
+    for i in 0..n {
+        for &pref in PREFIXES {
+            let Some(after) = starts_with_str(&chars, i, pref) else {
+                continue;
+            };
+            let mut j = after;
+            let mut skipped = 0usize;
+            while j < n && !chars[j].is_ascii_digit() && skipped < 6 {
+                j += 1;
+                skipped += 1;
+            }
+            if let Some((val, _)) = parse_comma_int(&chars, j, 2, 7) {
+                return Some(val);
+            }
+        }
+    }
+    None
+}
+
+/// Matches `(\d[\d,]{2,7})\s*Pt` (case-insensitive).
+fn find_pt_score_value(s: &str) -> Option<i64> {
+    let chars: Vec<char> = s.chars().collect();
+    let n = chars.len();
+    for i in 0..n {
+        if !chars[i].is_ascii_digit() {
+            continue;
+        }
+        if let Some((val, mut end)) = parse_comma_int(&chars, i, 2, 7) {
+            while end < n && chars[end].is_whitespace() {
+                end += 1;
+            }
+            if end + 1 < n
+                && chars[end].eq_ignore_ascii_case(&'p')
+                && chars[end + 1].eq_ignore_ascii_case(&'t')
+            {
+                return Some(val);
+            }
+        }
+    }
+    None
+}
+
+/// Matches `^(?:\d{1,3},\d{3}|\d{3,6})$`.
+fn is_standalone_score_re(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    if (3..=6).contains(&bytes.len()) && bytes.iter().all(|b| b.is_ascii_digit()) {
+        return true;
+    }
+    if let Some(comma) = bytes.iter().position(|&b| b == b',') {
+        let left = &bytes[..comma];
+        let right = &bytes[comma + 1..];
+        return (1..=3).contains(&left.len())
+            && right.len() == 3
+            && left.iter().all(|b| b.is_ascii_digit())
+            && right.iter().all(|b| b.is_ascii_digit());
+    }
+    false
+}
+
+/// Matches `(?:クリア(?:目標)?|CLEAR.{0,2}で)\s*[:：]?\s*(\d[\d,]*)` (case-insensitive)
+/// and `(\d[\d,]*)\s*CLEAR.{0,2}で`.
+fn find_lesson_target_score(joined: &str, texts: &[String], is_perfect: bool) -> Option<f64> {
+    let chars: Vec<char> = joined.chars().collect();
+    let n = chars.len();
+    let jp_kw = if is_perfect { "パーフェクト" } else { "クリア" };
+    let en_kw = if is_perfect { "PERFECT" } else { "CLEAR" };
+
+    // Forward form on joined
+    for i in 0..n {
+        let after = if let Some(mut j) = starts_with_str(&chars, i, jp_kw) {
+            if let Some(after_mok) = starts_with_str(&chars, j, "目標") {
+                j = after_mok;
+            }
+            Some(j)
+        } else if starts_with_ascii_ci(&chars, i, en_kw) {
+            let j = i + en_kw.len();
+            if is_perfect {
+                if let Some(after_mok) = starts_with_str(&chars, j, "目標") {
+                    Some(after_mok)
+                } else {
+                    let mut found_de = None;
+                    for skip in 0..=2 {
+                        if j + skip < n && chars[j + skip] == 'で' {
+                            found_de = Some(j + skip + 1);
+                            break;
+                        }
+                    }
+                    Some(found_de.unwrap_or(j))
+                }
+            } else {
+                let mut found_de = None;
+                for skip in 0..=2 {
+                    if j + skip < n && chars[j + skip] == 'で' {
+                        found_de = Some(j + skip + 1);
+                        break;
+                    }
+                }
+                found_de
+            }
+        } else {
+            None
+        };
+        let Some(mut k) = after else {
+            continue;
+        };
+        while k < n && chars[k].is_whitespace() {
+            k += 1;
+        }
+        if k < n && matches!(chars[k], ':' | '：') {
+            k += 1;
+        }
+        while k < n && chars[k].is_whitespace() {
+            k += 1;
+        }
+        if let Some((val, _)) = parse_comma_int(&chars, k, 0, 12) {
+            return Some(val as f64);
+        }
+    }
+
+    // Prefix form on individual elements: `(\d[\d,]*)\s*(?:CLEAR|PERFECT).{0,2}で`
+    for t in texts {
+        let tc: Vec<char> = t.chars().collect();
+        let tn = tc.len();
+        for i in 0..tn {
+            if !tc[i].is_ascii_digit() {
+                continue;
+            }
+            if let Some((val, mut end)) = parse_comma_int(&tc, i, 0, 12) {
+                while end < tn && tc[end].is_whitespace() {
+                    end += 1;
+                }
+                if starts_with_ascii_ci(&tc, end, en_kw) {
+                    let j = end + en_kw.len();
+                    for skip in 0..=2 {
+                        if j + skip < tn && tc[j + skip] == 'で' {
+                            return Some(val as f64);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Matches `(?:残り?\s*(\d{1,2})\s*ターン|残り?ター(?:ン|数)?\s*[:：]?\s*(\d{1,2}))`.
+fn find_battle_turns_left_re(s: &str) -> Option<i32> {
+    let chars: Vec<char> = s.chars().collect();
+    let n = chars.len();
+    for i in 0..n {
+        let Some(after_zan) = starts_with_str(&chars, i, "残り")
+            .or_else(|| starts_with_str(&chars, i, "残"))
+        else {
+            continue;
+        };
+        // Branch 1: 残り?\s*(\d{1,2})\s*ターン
+        {
+            let mut j = after_zan;
+            while j < n && chars[j].is_whitespace() {
+                j += 1;
+            }
+            if let Some((val, mut end)) = read_uint_digits(&chars, j, 1, 2) {
+                while end < n && chars[end].is_whitespace() {
+                    end += 1;
+                }
+                if starts_with_str(&chars, end, "ターン").is_some() {
+                    return Some(val);
+                }
+            }
+        }
+        // Branch 2: 残り?ター(?:ン|数)?\s*[:：]?\s*(\d{1,2})
+        if let Some(mut j) = starts_with_str(&chars, after_zan, "ター") {
+            if j < n && matches!(chars[j], 'ン' | '数') {
+                j += 1;
+            }
+            while j < n && chars[j].is_whitespace() {
+                j += 1;
+            }
+            if j < n && matches!(chars[j], ':' | '：') {
+                j += 1;
+            }
+            while j < n && chars[j].is_whitespace() {
+                j += 1;
+            }
+            if let Some((val, _)) = read_uint_digits(&chars, j, 1, 2) {
+                return Some(val);
+            }
+        }
+    }
+    None
+}
+
+// ───────────────────────────── catalogue matching ─────────────────────────────
+
+fn is_ui_noise_exact(cleaned: &str) -> bool {
+    UI_NOISE_EXACT_RAW.iter().any(|&raw| clean_text(raw) == cleaned)
+}
+
+fn is_ui_or_effect_text(text: &str) -> bool {
+    let cleaned = clean_text(text);
+    if cleaned.is_empty() || cleaned.chars().count() < 2 {
+        return true;
+    }
+    if is_ui_noise_exact(&cleaned) {
+        return true;
+    }
+    if is_pure_int(&cleaned, 1, 4) || fullmatch_price_p_re(&cleaned) {
+        return true;
+    }
+    if EFFECT_LINE_MARKERS.iter().any(|&m| cleaned.contains(m)) {
+        return true;
+    }
+    false
+}
+
+fn strip_trailing_badge_suffix(s: &str) -> &str {
+    let trimmed = s.trim_end();
+    for suf in ["NEW", "所持中", "強化済"] {
+        if let Some(rest) = trimmed.strip_suffix(suf) {
+            return rest.trim_end();
+        }
+    }
+    s
+}
+
+/// Fuzzy-match OCR `text` against catalogue `(canonical_name, name_key)` pairs.
+///
+/// Exact match to Python `produce.match_catalogue_name`.
+pub fn match_catalogue_name(
+    text: &str,
+    entries: &[(String, String)],
+    min_score: f64,
+) -> Option<(String, f64)> {
+    let raw = text.trim();
+    if raw.is_empty() || is_ui_or_effect_text(raw) {
+        return None;
+    }
+    let stripped = raw.trim_matches(&['「', '」', '『', '』', '[', ']', '(', ')', ' '][..]);
+    let stripped = strip_trailing_badge_suffix(stripped);
+    if stripped.is_empty() || is_ui_or_effect_text(stripped) {
+        return None;
+    }
+
+    let key = name_key(stripped, true);
+    if key.chars().count() < 2 {
+        return None;
+    }
+    let want_plus = key.ends_with('+');
+
+    let mut best: Option<&str> = None;
+    let mut best_score = 0.0f64;
+    for (name, nkey) in entries {
+        if key == *nkey {
+            return Some((name.clone(), 1.0));
+        }
+        let mut ratio = sequence_matcher_ratio(&key, nkey);
+        if want_plus != nkey.ends_with('+') {
+            ratio -= 0.12;
+        }
+        let needed = if nkey.chars().count() <= 3 {
+            0.85
+        } else {
+            min_score
+        };
+        if ratio >= needed && ratio > best_score {
+            best = Some(name.as_str());
+            best_score = ratio;
+        }
+    }
+    best.map(|name| (name.to_string(), round4(best_score)))
+}
+
+fn is_pitem_title_trim_char(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '?' | '？'
+                | '!'
+                | '！'
+                | '✦'
+                | '★'
+                | '☆'
+                | '◆'
+                | '◇'
+                | '・'
+                | '•'
+                | '·'
+                | '|'
+                | '/'
+                | '\\'
+                | '['
+                | ']'
+                | '('
+                | ')'
+                | '「'
+                | '」'
+                | '『'
+                | '』'
+                | '.'
+                | ','
+                | ':'
+                | ';'
+                | '~'
+                | '～'
+                | '_'
+        )
+}
+
+fn extract_pitem_popup_name(items: &[SceneItem], catalog: &ScreenCatalog) -> Option<String> {
+    let mut best_name: Option<String> = None;
+    let mut best_score = 0.0f64;
+    for e in items {
+        if !matches!(e.kind.as_str(), "button" | "text") {
+            continue;
+        }
+        let cy = e.centre()[1];
+        if !(0.50..=0.78).contains(&cy) {
+            continue;
+        }
+        let raw = e.text.trim();
+        if raw.is_empty() {
+            continue;
+        }
+        let stripped = raw.trim_matches(is_pitem_title_trim_char).trim();
+        if stripped.chars().count() < 2 {
+            continue;
+        }
+        if let Some((matched, score)) = match_catalogue_name(stripped, &catalog.item_entries, 0.75)
+        {
+            if score > best_score {
+                best_name = Some(matched);
+                best_score = score;
+            }
+        }
+    }
+    best_name
+}
+
+fn extract_card_popup_name(items: &[SceneItem], catalog: &ScreenCatalog) -> Option<String> {
+    let mut best_name: Option<String> = None;
+    let mut best_score = 0.0f64;
+    let mut fallback_trouble: Option<String> = None;
+
+    for e in items {
+        if !matches!(e.kind.as_str(), "button" | "text") {
+            continue;
+        }
+        let cy = e.centre()[1];
+        if !(0.56..=0.82).contains(&cy) {
+            continue;
+        }
+        let raw = e.text.trim();
+        if raw.is_empty() {
+            continue;
+        }
+        let stripped = raw.trim_matches(is_pitem_title_trim_char).trim();
+        let stripped = strip_trailing_badge_suffix(stripped).trim();
+        if stripped.chars().count() < 2 {
+            continue;
+        }
+        if let Some((matched, score)) = match_catalogue_name(stripped, &catalog.card_entries, 0.75)
+        {
+            if score > best_score {
+                best_name = Some(matched);
+                best_score = score;
+            }
+            continue;
+        }
+        let key = name_key(stripped, true);
+        if let Some(&cand) = TROUBLE_CARD_NAMES
+            .iter()
+            .find(|&&t| name_key(t, false) == key)
+        {
+            if fallback_trouble.is_none()
+                || (fallback_trouble.as_deref() == Some("トラブル") && cand != "トラブル")
+            {
+                fallback_trouble = Some(cand.to_string());
+            }
+        }
+    }
+    best_name.or(fallback_trouble)
+}
+
+// ───────────────────────────── screen classifier helpers ─────────────────────────────
+
+fn detect_rental_picker_title(items: &[SceneItem], joined: &str) -> Option<String> {
+    if joined.contains("レンタル可能") || joined.contains("スキルカード") {
+        return None;
+    }
+    for &title in RENTAL_PICKER_TITLES {
+        if joined.contains(&clean_text(title)) {
+            return Some(title.to_string());
+        }
+    }
+    if let Some(e) = items
+        .iter()
+        .find(|e| e.centre()[1] < 0.16 && clean_text(&e.text).contains("レンタル"))
+    {
+        let t = e.text.trim();
+        return Some(if t.is_empty() {
+            "レンタル".to_string()
+        } else {
+            t.to_string()
+        });
+    }
+    if joined.contains("レンタル")
+        && RENTAL_PICKER_CHROME
+            .iter()
+            .any(|&w| joined.contains(&clean_text(w)))
+    {
+        return Some("レンタル".to_string());
+    }
+    None
+}
+
+fn find_tap_to_next_el(items: &[SceneItem]) -> Option<usize> {
+    for (i, e) in items.iter().enumerate() {
+        if !matches!(e.kind.as_str(), "button" | "text") {
+            continue;
+        }
+        let ct = clean_text(&e.text).to_uppercase();
+        if TAP_TO_NEXT_SUBSTRINGS.iter().any(|&sub| ct.contains(sub)) {
+            return Some(i);
+        }
+    }
+    None
+}
+
+fn find_bottom_tap_el(items: &[SceneItem]) -> Option<usize> {
+    for (i, e) in items.iter().enumerate() {
+        if !matches!(e.kind.as_str(), "button" | "text") {
+            continue;
+        }
+        let [cx, cy] = e.centre();
+        if cy < 0.78 || !(0.30..=0.70).contains(&cx) {
+            continue;
+        }
+        if clean_text(&e.text).to_uppercase() == "TAP" {
+            return Some(i);
+        }
+    }
+    None
+}
+
+fn find_bottom_next_el(items: &[SceneItem]) -> Option<usize> {
+    for (i, e) in items.iter().enumerate() {
+        if e.kind != "button" || e.state == "dim" {
+            continue;
+        }
+        if clean_text(&e.text) != "次へ" {
+            continue;
+        }
+        if e.box_or_default()[1] >= 0.82 {
+            return Some(i);
+        }
+    }
+    None
+}
+
+fn is_generated_memory_detail_view(items: &[SceneItem], joined: &str) -> bool {
+    if items.iter().any(|e| e.kind == "dialog") {
+        return false;
+    }
+    let has_cancel = items.iter().any(|e| {
+        let ct = clean_text(&e.text);
+        GEN_MEM_MODAL_CANCEL_LABELS.iter().any(|&c| ct.contains(c))
+    });
+    let has_confirm = items.iter().any(|e| {
+        let ct = clean_text(&e.text);
+        GEN_MEM_MODAL_CONFIRM_LABELS.iter().any(|&c| ct.contains(c))
+    });
+    if has_cancel && has_confirm {
+        return false;
+    }
+    if find_bottom_next_el(items).is_none() {
+        return false;
+    }
+    joined.contains("獲得可能スキルカード")
+        || joined.contains("プロデュース履歴")
+        || (joined.contains("アビリティ")
+            && ["メモリー一覧", "メモリーー覧", "再生成"]
+                .iter()
+                .any(|&w| joined.contains(w)))
+}
+
+fn is_produce_complete_view(items: &[SceneItem], joined: &str) -> bool {
+    if items.iter().any(|e| e.kind == "dialog") {
+        return false;
+    }
+    let has_split_header = items.iter().any(|e| {
+        let [cx, cy] = e.centre();
+        cy < 0.20 && cx >= 0.40 && clean_text(&e.text) == "プロデュース"
+    }) && items.iter().any(|e| {
+        let [cx, cy] = e.centre();
+        cy < 0.20 && cx >= 0.40 && clean_text(&e.text) == "完了"
+    });
+    if has_split_header {
+        return true;
+    }
+    let has_history = joined.contains("プロデュース履歴") || joined.contains("プロデース履歴");
+    let joined_up = joined.to_uppercase();
+    if joined_up.contains("PLV") && joined.contains("獲得アイテム") && has_history {
+        return true;
+    }
+    if joined.contains("プロデュース完了")
+        && (joined_up.contains("PLV") || joined.contains("獲得アイテム") || has_history)
+    {
+        return true;
+    }
+    false
+}
+
+fn is_acquire_confirm_text(text: &str) -> bool {
+    let ct = clean_text(text);
+    if ct.is_empty() || ct.contains("ガイド") || ct.contains("ない") {
+        return false;
+    }
+    ct.contains("受け取る") || ct.contains("獲得する") || ct.contains("獲得")
+}
+
+fn is_drink_overflow_screen(items: &[SceneItem], joined: &str) -> bool {
+    if [
+        "Pドリンク所持数が上限",
+        "保持しておくドリンク",
+        "保持しておくドンク",
+    ]
+    .iter()
+    .any(|&w| joined.contains(w))
+    {
+        return true;
+    }
+    if joined.contains("受け取ったドリンク") && joined.contains("手持ちのドリンク") {
+        return true;
+    }
+    if joined.contains("保持しておく") && joined.contains("ドリンク") && joined.contains("残す") {
+        return true;
+    }
+    if joined.contains("Pドリンク所持上限") {
+        let has_receive_btn = items.iter().any(|e| {
+            let ct = clean_text(&e.text);
+            e.kind == "button"
+                && ct.contains("受け取る")
+                && !ct.contains("受け取らない")
+                && e.centre()[1] >= 0.75
+        });
+        let has_top_header = items
+            .iter()
+            .any(|e| clean_text(&e.text).contains("Pドリンク所持上限") && e.centre()[1] < 0.20);
+        if has_top_header && !has_receive_btn {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_picker_modal_chrome(items: &[SceneItem], joined: &str) -> bool {
+    if is_drink_overflow_screen(items, joined) {
+        return true;
+    }
+    if ["再抽選", "カード除去", "力ード除去", "獲得ガイド"]
+        .iter()
+        .any(|&w| joined.contains(w))
+    {
+        return true;
+    }
+    for e in items {
+        let ct = clean_text(&e.text);
+        let [cx, cy] = e.centre();
+        if e.kind == "button" && cy >= 0.75 && is_acquire_confirm_text(&ct) {
+            return true;
+        }
+        if e.kind == "button" && cy >= 0.78 && matches!(ct.as_str(), "チェンジ" | "チェンジする")
+        {
+            return true;
+        }
+        if cy < 0.12
+            && cx < 0.45
+            && ct.contains("チェンジ")
+            && joined.contains("スキルカードが選択されていません")
+        {
+            return true;
+        }
+        if cy < 0.10 && cx < 0.45 && ct.to_uppercase().contains("SELECT") && ct.contains("獲得") {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_battle_signal(items: &[SceneItem], joined: &str) -> Vec<String> {
+    if is_picker_modal_chrome(items, joined) {
+        return Vec::new();
+    }
+    let mut cues = Vec::new();
+    let has_battle_skip = items.iter().any(|e| {
+        let up = clean_text(&e.text).to_uppercase();
+        let [cx, cy] = e.centre();
+        matches!(up.as_str(), "SKIP" | "スキップ") && cx >= 0.70 && (0.45..=0.80).contains(&cy)
+    });
+    let top_hud_joined: String = items
+        .iter()
+        .filter(|e| e.centre()[1] < 0.28)
+        .map(|e| clean_text(&e.text))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let has_turns = ["残りター", "残りターン", "残ター数", "残ターン"]
+        .iter()
+        .any(|&w| top_hud_joined.contains(w));
+    let has_lesson_target = ["CLEARまで", "PERFECTまで", "クリア目標", "パーフェクト"]
+        .iter()
+        .any(|&w| top_hud_joined.contains(w))
+        || has_top_hud_lesson_target_re(&top_hud_joined);
+    let has_rank_hud = has_battle_rank_re(&top_hud_joined);
+
+    if has_battle_skip && road_in_battle(items) {
+        cues.push("road.in_battle".to_string());
+    }
+    if has_lesson_target && (has_turns || has_battle_skip || joined.contains("レジェンドボーナス"))
+    {
+        cues.push("battle_target".to_string());
+    } else if has_battle_skip
+        && (has_turns
+            || has_rank_hud
+            || ["ターン終了", "手札", "山札"]
+                .iter()
+                .any(|&w| joined.contains(w)))
+    {
+        cues.push("battle_hud+skip".to_string());
+    } else if has_battle_skip
+        && has_rank_hud
+        && ["スコア", "ターン", "体力", "Pt"]
+            .iter()
+            .any(|&w| joined.contains(w))
+    {
+        cues.push("battle_rank+skip".to_string());
+    } else if has_turns
+        && [
+            "クリア",
+            "CLEAR",
+            "パーフェクト",
+            "PERFECT",
+            "スコア",
+            "元気",
+            "体力",
+            "オーディション",
+        ]
+        .iter()
+        .any(|&w| top_hud_joined.contains(w))
+    {
+        cues.push("battle_turns+hud".to_string());
+    } else if has_turns && joined.contains("レジェンドボーナス") {
+        cues.push("battle_turns+legend_bonus".to_string());
+    }
+    cues
+}
+
+/// Parse battle HUD cues (`CLEARまで` / `PERFECTまで` targets, remaining turns, rival score).
+pub fn parse_battle_hud(items: &[SceneItem]) -> BattleHud {
+    let texts = all_clean_texts(items);
+    let joined = texts.join(" ");
+    let top_hud_joined: String = items
+        .iter()
+        .filter(|e| e.centre()[1] < 0.28)
+        .map(|e| clean_text(&e.text))
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    let clear_score = find_lesson_target_score(&joined, &texts, false);
+    let perfect_score = find_lesson_target_score(&joined, &texts, true);
+
+    let mut turns_left = find_battle_turns_left_re(&joined);
+    if turns_left.is_none() {
+        let has_turn_label = items.iter().any(|e| {
+            e.centre()[1] < 0.25 && {
+                let ct = clean_text(&e.text);
+                ct.contains("残りター") || ct.contains("残りターン") || ct.contains("残ター")
+            }
+        });
+        if has_turn_label {
+            let mut best: Option<i32> = None;
+            for e in items {
+                let [cx, cy] = e.centre();
+                if cy >= 0.22 || cx < 0.70 {
+                    continue;
+                }
+                let ct = clean_text(&e.text);
+                if is_pure_int(&ct, 1, 2) {
+                    if let Ok(val) = ct.parse::<i32>() {
+                        if (1..=25).contains(&val) {
+                            best = Some(best.map_or(val, |b| b.max(val)));
+                        }
+                    }
+                }
+            }
+            turns_left = best;
+        }
+    }
+
+    let mut rival_score: Option<i64> = None;
+    for e in items {
+        if e.centre()[1] >= 0.28 {
+            continue;
+        }
+        let ct = clean_text(&e.text);
+        if ct.is_empty() || ct.contains('/') {
+            continue;
+        }
+        let up = ct.to_uppercase();
+        if up.contains("CLEAR")
+            || up.contains("PERFECT")
+            || ct.contains("クリア")
+            || ct.contains("パーフェクト")
+        {
+            continue;
+        }
+        let chars: Vec<char> = ct.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            if chars[i].is_ascii_digit() {
+                if let Some((val, end)) = parse_comma_int(&chars, i, 4, 7) {
+                    rival_score = Some(rival_score.map_or(val, |b| b.max(val)));
+                    i = end;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+    }
+
+    let is_lesson_cue = clear_score.is_some()
+        || perfect_score.is_some()
+        || [
+            "クリア目標",
+            "CLEARまで",
+            "PERFECTまで",
+            "パーフェクト",
+            "レッスン",
+            "レジェンドボーナス",
+        ]
+        .iter()
+        .any(|&w| joined.contains(w))
+        || has_top_hud_lesson_target_re(&top_hud_joined);
+    let is_exam_cue = joined.contains("中間試験")
+        || joined.contains("最終試験")
+        || has_battle_rank_re(&joined);
+    let joined_up = joined.to_uppercase();
+    let is_sp = joined_up.contains("SPレッスン") || has_ascii_word(&joined.to_lowercase(), "sp");
+
+    BattleHud {
+        clear_score,
+        perfect_score,
+        turns_left,
+        rival_score,
+        is_lesson_cue,
+        is_exam_cue,
+        is_sp,
+    }
+}
+
+// ───────────────────────────── main screen classifier ─────────────────────────────
+
+fn make_screen_info(
+    kind: ScreenKind,
+    danger: DangerReport,
+    in_consult_override: bool,
+    cues: Vec<String>,
+    summary: String,
+) -> ScreenInfo {
+    let dangerous = danger.dangerous;
+    let in_consult_shop = danger.in_consult_shop || in_consult_override;
+    ScreenInfo {
+        kind,
+        dangerous,
+        in_consult_shop,
+        danger,
+        cues,
+        summary,
+        setup_step: None,
+        modal_title: None,
+        acquired_item: None,
+        acquired_card: None,
+        is_produce_complete: false,
+        is_generated_memory_detail: false,
+        is_memory_photo_select: false,
+        lesson_clear_target: None,
+        lesson_perfect_target: None,
+        battle_turns_left: None,
+    }
+}
+
+/// Classify a produce screen from OCR elements with immediate `classify_danger` check.
+///
+/// Exact Rust port of `server/gk/agent/produce.py:inspect_produce_screen`.
+pub fn inspect_produce_screen(
+    items: &[SceneItem],
+    catalog: &ScreenCatalog,
+    opts: InspectOptions,
+) -> ScreenInfo {
+    let danger = classify_danger(items);
+    let effective_in_consult = danger.in_consult_shop || opts.in_consult;
+    let texts = all_clean_texts(items);
+    let joined = texts.join(" ");
+
+    // 1. Hard safety check ALWAYS runs first.
+    if danger.dangerous {
+        let cues = danger.categories.clone();
+        let summary = format!(
+            "DANGER ({}): {}",
+            danger.categories.join(", "),
+            danger.screen_summary
+        );
+        return make_screen_info(ScreenKind::Danger, danger, opts.in_consult, cues, summary);
+    }
+
+    // 2. Setup confirmation / settings modals.
+    let mut modal_hits: Vec<String> = Vec::new();
+    for &w in SETUP_MODAL_TITLES {
+        if TURN_END_MODAL_TITLES.contains(&w) {
+            let cw = clean_text(w);
+            let matched = items.iter().any(|e| {
+                let ct = clean_text(&e.text);
+                TURN_END_MODAL_TITLES
+                    .iter()
+                    .any(|&t| ct == clean_text(t))
+                    || (e.kind == "dialog" && ct.contains(&cw))
+            });
+            if matched && !modal_hits.iter().any(|h| h == w) {
+                modal_hits.push(w.to_string());
+            }
+        } else if joined.contains(&clean_text(w)) {
+            modal_hits.push(w.to_string());
+        }
+    }
+    if modal_hits.is_empty()
+        && TURN_END_CONFIRM_PHRASES
+            .iter()
+            .any(|&p| joined.contains(p))
+    {
+        modal_hits.push("ターン終了".to_string());
+    }
+    if modal_hits.is_empty()
+        && joined.contains("再挑戦が可能ですが本当に終了しますか")
+        && joined.contains("プロデュース終了")
+    {
+        modal_hits.push(RETRY_CONFIRM_MODAL_TITLE.to_string());
+    }
+    if modal_hits.is_empty()
+        && MEMORY_PHOTO_SAVE_PHRASES
+            .iter()
+            .any(|&p| joined.contains(p))
+        && joined.contains("確認")
+    {
+        modal_hits.push(MEMORY_PHOTO_SAVE_MODAL_TITLE.to_string());
+    }
+    if !modal_hits.is_empty() {
+        let title = modal_hits[0].clone();
+        let summary = format!("setup modal ({title})");
+        let mut info =
+            make_screen_info(ScreenKind::SetupModal, danger, opts.in_consult, modal_hits, summary);
+        info.modal_title = Some(title);
+        return info;
+    }
+
+    // 3. In-battle lesson or exam screen -> hand off to battle loop.
+    let battle_cues = has_battle_signal(items, &joined);
+    if !battle_cues.is_empty() {
+        let hud = parse_battle_hud(items);
+        let mut info = make_screen_info(
+            ScreenKind::LessonOrExam,
+            danger,
+            opts.in_consult,
+            battle_cues,
+            "in-battle lesson/exam".to_string(),
+        );
+        info.lesson_clear_target = hud.clear_score;
+        info.lesson_perfect_target = hud.perfect_score;
+        info.battle_turns_left = hud.turns_left;
+        return info;
+    }
+
+    let rank_rows = items
+        .iter()
+        .filter(|e| {
+            let ct = clean_text(&e.text);
+            has_battle_rank_re(&ct) || has_pt_score_re(&ct)
+        })
+        .count();
+    let has_exam_fail = joined.contains("不合格");
+    let has_exam_pass = items.iter().any(|e| clean_text(&e.text) == "合格");
+    let has_exam_ranking_chrome = find_any(items, &["次へ", "終了"], BUTTON_ONLY_KINDS).is_some()
+        || find_any(items, &["ログ", "再挑戦"], BUTTON_TEXT_KINDS).is_some()
+        || joined.contains("本日あと")
+        || has_exam_fail
+        || has_exam_pass;
+    if rank_rows >= 2 && has_exam_ranking_chrome {
+        let mut rank_cues = vec!["exam_ranking".to_string()];
+        if has_exam_fail {
+            rank_cues.push("不合格".to_string());
+        } else if has_exam_pass {
+            rank_cues.push("合格".to_string());
+        }
+        return make_screen_info(
+            ScreenKind::ExamRanking,
+            danger,
+            opts.in_consult,
+            rank_cues,
+            "exam ranking result".to_string(),
+        );
+    }
+    if has_exam_fail
+        && (rank_rows >= 1
+            || ["再挑戦", "ログ", "Pt"]
+                .iter()
+                .any(|&w| joined.contains(w)))
+    {
+        return make_screen_info(
+            ScreenKind::ExamRanking,
+            danger,
+            opts.in_consult,
+            vec!["exam_ranking".to_string(), "不合格".to_string()],
+            "exam ranking result (不合格)".to_string(),
+        );
+    }
+
+    // 4. Produce result / evaluation / memory generation screen.
+    const RESULT_WORDS: &[&str] = &[
+        "プロデュース結果",
+        "プロデュース完了",
+        "最終プロデュース評価",
+        "最終評価",
+        "総合評価",
+        "メモリー生成",
+        "メモリー獲得",
+        "メモリーにするフォト",
+        "このフォトをアルバムに保存",
+        "プロデュースリザルト",
+        "最終試験結果",
+    ];
+    let mut res_hits: Vec<String> = RESULT_WORDS
+        .iter()
+        .filter(|&&w| joined.contains(&clean_text(w)))
+        .map(|&w| w.to_string())
+        .collect();
+    if res_hits.is_empty()
+        && joined.contains("評価ランク")
+        && !joined.contains("P評価ランク")
+        && !joined.contains("実績")
+        && !joined.contains("定期公演")
+    {
+        res_hits.push("評価ランク".to_string());
+    }
+    if res_hits.is_empty()
+        && joined.contains("プロデュース終了")
+        && !["キャンセル", "再開", "戻る"]
+            .iter()
+            .any(|&w| joined.contains(w))
+    {
+        res_hits.push("プロデュース終了".to_string());
+    }
+    let joined_upper_res = joined.to_uppercase();
+    let has_memory_generate_btn = items.iter().any(|e| {
+        e.kind == "button" && matches!(clean_text(&e.text).as_str(), "生成" | "生成する")
+    });
+    if res_hits.is_empty()
+        && has_memory_generate_btn
+        && (joined_upper_res.contains("MEMORY") || joined.contains("メモリー"))
+    {
+        res_hits.push("MEMORY".to_string());
+        res_hits.push("生成".to_string());
+    }
+    if res_hits.is_empty()
+        && opts.post_produce
+        && items
+            .iter()
+            .any(|e| e.centre()[1] < 0.30 && clean_text(&e.text).to_uppercase() == "MEMORY")
+        && !["メモリー選択", "メモリー編成", "定期公演"]
+            .iter()
+            .any(|&w| joined.contains(w))
+    {
+        res_hits.push("MEMORY".to_string());
+    }
+    let is_gen_mem_detail = is_generated_memory_detail_view(items, &joined);
+    if res_hits.is_empty() && is_gen_mem_detail {
+        res_hits.push("generated_memory_detail".to_string());
+        res_hits.push("次へ".to_string());
+    }
+    let is_prod_complete = is_produce_complete_view(items, &joined);
+    if res_hits.is_empty() && is_prod_complete {
+        res_hits.push("プロデュース完了".to_string());
+    }
+    if res_hits.is_empty() {
+        let bottom_tap_el = find_bottom_tap_el(items);
+        let tap_to_next_res_el = find_tap_to_next_el(items);
+        let has_memory_ability_cue = MEMORY_REVEAL_ABILITY_CUES
+            .iter()
+            .any(|&w| joined_upper_res.contains(&clean_text(w).to_uppercase()));
+        let is_non_result_context = items.iter().any(|e| {
+            e.kind == "button"
+                && matches!(clean_text(&e.text).as_str(), "プロデュース" | "プロデュース中")
+        }) || joined.contains("行動を選択")
+            || joined.contains("定期公演")
+            || items.iter().any(|e| clean_text(&e.text).contains("早送り"));
+        if !is_non_result_context {
+            if bottom_tap_el.is_some() && (has_memory_ability_cue || opts.post_produce) {
+                res_hits.push("TAP".to_string());
+                if has_memory_ability_cue {
+                    res_hits.push("memory_reveal".to_string());
+                }
+            } else if let Some(idx) = tap_to_next_res_el {
+                if has_memory_ability_cue
+                    && !joined.contains("判定")
+                    && !POST_PRODUCE_BANNER_MARKERS
+                        .iter()
+                        .any(|&w| joined.contains(&clean_text(w)))
+                {
+                    let t = items[idx].text.trim();
+                    res_hits.push(if t.is_empty() {
+                        "TAPで次へ".to_string()
+                    } else {
+                        t.to_string()
+                    });
+                    res_hits.push("memory_reveal".to_string());
+                }
+            }
+        }
+    }
+    if !res_hits.is_empty() {
+        let head = res_hits.iter().take(2).cloned().collect::<Vec<_>>().join(", ");
+        let summary = format!("produce result ({head})");
+        let is_photo_select = joined.contains("メモリーにするフォト")
+            || joined.contains("このフォトをアルバムに保存");
+        let mut info =
+            make_screen_info(ScreenKind::Result, danger, opts.in_consult, res_hits, summary);
+        info.is_produce_complete = is_prod_complete;
+        info.is_generated_memory_detail = is_gen_mem_detail;
+        info.is_memory_photo_select = is_photo_select;
+        return info;
+    }
+
+    // 5. Produce setup wizard (`1.アイドル選択`..`4.開始確認`) and friend rental picker.
+    for &(step_label, step_tag) in SETUP_WIZARD_STEPS {
+        if joined.contains(&clean_text(step_label)) {
+            let mut info = make_screen_info(
+                ScreenKind::SetupWizard,
+                danger,
+                opts.in_consult,
+                vec![step_label.to_string(), step_tag.to_string()],
+                format!("setup wizard ({step_label})"),
+            );
+            info.setup_step = Some(step_tag.to_string());
+            return info;
+        }
+    }
+    if let Some(rental_title) = detect_rental_picker_title(items, &joined) {
+        let summary = format!("setup rental picker ({rental_title})");
+        let mut info = make_screen_info(
+            ScreenKind::SetupWizard,
+            danger,
+            opts.in_consult,
+            vec![rental_title, "rental_picker".to_string()],
+            summary,
+        );
+        info.setup_step = Some("rental_picker".to_string());
+        return info;
+    }
+
+    // 6. Pre-compute weekly schedule cues.
+    let week_action_els: Vec<&SceneItem> = items
+        .iter()
+        .filter(|e| {
+            let ct = clean_text(&e.text);
+            e.centre()[1] >= 0.25
+                && !WEEK_NON_ACTION_MARKERS.iter().any(|&w| ct.contains(w))
+                && WEEK_ACTION_WORDS
+                    .iter()
+                    .any(|&w| ct.contains(&clean_text(w)))
+        })
+        .collect();
+    let mut week_hits: Vec<String> = Vec::new();
+    for e in &week_action_els {
+        let ct = clean_text(&e.text);
+        for &w in WEEK_ACTION_WORDS {
+            if ct.contains(&clean_text(w)) && !week_hits.iter().any(|h| h == w) {
+                week_hits.push(w.to_string());
+            }
+        }
+    }
+    let non_consult_week_hits: Vec<&str> = week_hits
+        .iter()
+        .map(|s| s.as_str())
+        .filter(|&w| w != "相談")
+        .collect();
+    let has_week_counter = find_exam_weeks_re(&joined, "中間").is_some()
+        || find_exam_weeks_re(&joined, "最終").is_some()
+        || find_remaining_weeks_re(&joined).is_some()
+        || find_week_num_re(&joined).is_some()
+        || joined.contains("中間まで")
+        || joined.contains("最終まで");
+    let has_schedule_prompt = joined.contains("行動を選択")
+        || (has_week_counter
+            && items.iter().any(|e| {
+                matches!(clean_text(&e.text).as_str(), "SELECT" | "SELEC") && e.centre()[1] >= 0.75
+            }));
+    let has_fast_forward = items.iter().any(|e| clean_text(&e.text).contains("早送り"));
+    let looks_like_event_choices = has_fast_forward && !parse_event_choices(items).choices.is_empty();
+
+    // 7. Reward / memory / stat-gain / P-item / single-card / post-exam judgement / post-produce banners.
+    let mut popup_hits: Vec<String> = POPUP_REWARD_MARKERS
+        .iter()
+        .filter(|&&w| joined.contains(&clean_text(w)))
+        .map(|&w| w.to_string())
+        .collect();
+    let joined_upper = joined.to_uppercase();
+    if let Some(idx) = find_tap_to_next_el(items) {
+        let t = items[idx].text.trim();
+        let tap_cue = if t.is_empty() {
+            "TAPで次へ".to_string()
+        } else {
+            t.to_string()
+        };
+        if !popup_hits.contains(&tap_cue) {
+            popup_hits.insert(0, tap_cue);
+        }
+    } else if TAP_TO_NEXT_SUBSTRINGS
+        .iter()
+        .any(|&sub| joined_upper.contains(sub))
+    {
+        if !popup_hits.iter().any(|h| h == "TAPで次へ") {
+            popup_hits.insert(0, "TAPで次へ".to_string());
+        }
+    }
+    if joined.contains("判定")
+        && (joined.contains("合格") || joined.contains("不合格"))
+        && !has_schedule_prompt
+        && week_action_els.is_empty()
+    {
+        if !popup_hits.iter().any(|h| h == "判定") {
+            popup_hits.push("判定".to_string());
+        }
+        let verdict = if joined.contains("不合格") {
+            "不合格"
+        } else {
+            "合格"
+        };
+        if !popup_hits.iter().any(|h| h == verdict) {
+            popup_hits.push(verdict.to_string());
+        }
+    }
+    let has_home_produce_btn = items.iter().any(|e| {
+        e.kind == "button"
+            && matches!(clean_text(&e.text).as_str(), "プロデュース" | "プロデュース中")
+    });
+    let is_post_produce_banner_context = !has_schedule_prompt
+        && week_action_els.is_empty()
+        && !has_fast_forward
+        && !is_picker_modal_chrome(items, &joined)
+        && !has_home_produce_btn
+        && !joined.contains("定期公演")
+        && !joined.contains("相談")
+        && !["シナリオ選択", "難易度選択"]
+            .iter()
+            .any(|&w| joined.contains(w));
+    if is_post_produce_banner_context {
+        for &w in POST_PRODUCE_BANNER_MARKERS {
+            if joined_upper.contains(&clean_text(w).to_uppercase())
+                && !popup_hits.iter().any(|h| h == w)
+            {
+                popup_hits.push(w.to_string());
+            }
+        }
+    }
+    if matches_stat_gain_popup_re(&joined) {
+        popup_hits.push("stat_gain".to_string());
+    }
+    let receive_btn = items.iter().enumerate().find(|(_, e)| {
+        let ct = clean_text(&e.text);
+        e.kind == "button"
+            && ct.contains("受け取る")
+            && !ct.contains("受け取らない")
+            && !ct.contains("一括")
+            && e.centre()[1] >= 0.75
+    });
+    let has_produce_hud_bar = ["審査基準", "審查基準", "審査基准", "審查基准"]
+        .iter()
+        .any(|&w| joined.contains(w))
+        && find_stamina_re(&joined).is_some();
+    let has_pitem_reveal_context = popup_hits.is_empty()
+        && !has_schedule_prompt
+        && !has_fast_forward
+        && week_action_els.is_empty()
+        && receive_btn.is_none()
+        && !is_picker_modal_chrome(items, &joined)
+        && !["相談を終了", "交換する", "キャンセル", "受け取らない", "定期公演"]
+            .iter()
+            .any(|&w| joined.contains(w));
+    let mut extracted_pitem: Option<String> = None;
+    if has_pitem_reveal_context {
+        let trigger_hit = PITEM_POPUP_TRIGGER_PHRASES
+            .iter()
+            .any(|&w| joined.contains(w));
+        let pitem_name = if trigger_hit || has_produce_hud_bar {
+            extract_pitem_popup_name(items, catalog)
+        } else {
+            None
+        };
+        if trigger_hit || (has_produce_hud_bar && pitem_name.is_some()) {
+            extracted_pitem = pitem_name;
+            popup_hits.push("pitem_popup".to_string());
+        }
+    }
+    let has_in_produce_hud = has_produce_hud_bar
+        || (find_stamina_re(&joined).is_some()
+            && items.iter().any(|e| {
+                e.centre()[1] < 0.15 && {
+                    let ct = clean_text(&e.text);
+                    ["授業", "中間まで", "最終まで", "お出かけ", "おでかけ", "相談"]
+                        .iter()
+                        .any(|&w| ct.contains(w))
+                }
+            }));
+    let has_week_action_y20 = !week_action_els.is_empty()
+        || items.iter().any(|e| {
+            let ct = clean_text(&e.text);
+            e.centre()[1] >= 0.20
+                && !WEEK_NON_ACTION_MARKERS.iter().any(|&w| ct.contains(w))
+                && WEEK_ACTION_WORDS
+                    .iter()
+                    .any(|&w| ct.contains(&clean_text(w)))
+        });
+    const CARD_POPUP_EXACT_CHROME: &[&str] = &[
+        "受け取る",
+        "受け取らない",
+        "獲得",
+        "獲得する",
+        "決定",
+        "決定する",
+        "キャンセル",
+        "閉じる",
+        "強化",
+        "強化する",
+        "削除",
+        "削除する",
+        "チェンジ",
+        "チェンジする",
+        "残す",
+        "SELECT",
+        "SELEC",
+        "SKIP",
+        "AUTO",
+    ];
+    let has_picker_or_battle_chrome = [
+        "受け取る",
+        "受け取らない",
+        "スキルカード選択",
+        "スキルカード獲得",
+        "スキルカード強化",
+        "スキルカード削除",
+        "スキルカードチェンジ",
+        "Pドリンク選択",
+        "Pドリンク獲得",
+        "Pアイテム選択",
+        "Pアイテム獲得",
+        "相談を終了",
+        "交換する",
+        "定期公演",
+        "残りター",
+        "残りターン",
+        "残ター",
+        "早送り",
+        "スキップ",
+        "オート",
+        "ログ",
+        "選択肢",
+    ]
+    .iter()
+    .any(|&w| joined.contains(w))
+        || items.iter().any(|e| {
+            let ct = clean_text(&e.text);
+            let up = ct.to_uppercase();
+            let cy = e.centre()[1];
+            CARD_POPUP_EXACT_CHROME.contains(&up.as_str())
+                || (e.kind == "button"
+                    && cy >= 0.78
+                    && ["獲得", "決定", "キャンセル", "閉じる", "強化", "削除", "チェンジ"]
+                        .iter()
+                        .any(|&w| ct.contains(w)))
+                || (up.contains("SELECT") && (cy < 0.20 || cy >= 0.75))
+                || (matches!(ct.as_str(), "手札" | "山札") && (e.kind == "button" || cy >= 0.80))
+        });
+
+    let has_card_reveal_context = popup_hits.is_empty()
+        && has_in_produce_hud
+        && !has_schedule_prompt
+        && !has_week_action_y20
+        && !has_fast_forward
+        && receive_btn.is_none()
+        && !is_picker_modal_chrome(items, &joined)
+        && !matches_receive_pick_prompt(&joined, 12, &["スキルカード", "カード", "ルド", "ド"])
+        && !matches_receive_pick_prompt(&joined, 8, &["Pドリンク", "ドリンク"])
+        && !matches_receive_pick_prompt(&joined, 8, &["Pアイテム", "アイテム", "アイテ"])
+        && !has_picker_or_battle_chrome
+        && !matches_event_delta_re(&joined)
+        && parse_event_choices(items).choices.is_empty();
+
+    let mut extracted_card: Option<String> = None;
+    if has_card_reveal_context {
+        if let Some(card_popup_name) = extract_card_popup_name(items, catalog) {
+            let has_centered_tile = items.iter().any(|e| {
+                let [cx, cy] = e.centre();
+                e.kind == "tile" && (0.25..=0.75).contains(&cx) && (0.32..=0.66).contains(&cy)
+            });
+            let has_new_badge = items.iter().any(|e| {
+                clean_text(&e.text).to_uppercase() == "NEW" && (0.50..=0.82).contains(&e.centre()[1])
+            });
+            let has_card_effect_cue = items.iter().any(|e| {
+                (0.56..=0.85).contains(&e.centre()[1]) && {
+                    let ct = clean_text(&e.text);
+                    CARD_POPUP_EFFECT_PHRASES.iter().any(|&p| ct.contains(p))
+                }
+            });
+            if has_centered_tile || has_new_badge || has_card_effect_cue {
+                let unique_cands: HashSet<String> = parse_card_offers(items, catalog)
+                    .candidates
+                    .into_iter()
+                    .map(|c| c.name)
+                    .collect();
+                if unique_cands.len() <= 1 {
+                    extracted_card = Some(card_popup_name);
+                    popup_hits.push("card_popup".to_string());
+                }
+            }
+        }
+    }
+
+    let supply_header: Option<&str> = items.iter().find_map(|e| {
+        let [cx, cy] = e.centre();
+        if cy < 0.15 && cx < 0.40 {
+            let ct = clean_text(&e.text);
+            for &w in &["活動支給", "差し入れ"] {
+                if ct.contains(w) {
+                    return Some(w);
+                }
+            }
+        }
+        None
+    });
+    let has_body_button_or_dialog = items.iter().any(|e| {
+        e.kind == "dialog"
+            || (e.kind == "button" && {
+                let cy = e.centre()[1];
+                (0.25..0.90).contains(&cy)
+            })
+    });
+    if popup_hits.is_empty()
+        && supply_header.is_some()
+        && has_produce_hud_bar
+        && !has_schedule_prompt
+        && !has_fast_forward
+        && week_action_els.is_empty()
+        && receive_btn.is_none()
+        && !has_body_button_or_dialog
+        && !is_picker_modal_chrome(items, &joined)
+        && !matches_receive_pick_prompt(&joined, 12, &["スキルカード", "カード", "ルド", "ド"])
+        && !matches_receive_pick_prompt(&joined, 8, &["Pドリンク", "ドリンク"])
+        && !matches_receive_pick_prompt(&joined, 8, &["Pアイテム", "アイテム", "アイテ"])
+    {
+        if let Some(sh) = supply_header {
+            popup_hits.push(sh.to_string());
+        }
+    }
+    if !popup_hits.is_empty() && !has_schedule_prompt {
+        let first = popup_hits[0].clone();
+        let summary = format!("reward popup ({first})");
+        let mut info = make_screen_info(
+            ScreenKind::PopupReward,
+            danger,
+            opts.in_consult,
+            popup_hits,
+            summary,
+        );
+        info.acquired_item = extracted_pitem;
+        info.acquired_card = extracted_card;
+        return info;
+    }
+
+    let looks_like_week_schedule = !looks_like_event_choices
+        && (has_schedule_prompt
+            || (has_week_counter && !non_consult_week_hits.is_empty())
+            || (has_week_counter
+                && week_hits.iter().any(|w| w == "相談")
+                && !joined.contains("相談を終了")
+                && !joined.contains("交換する"))
+            || non_consult_week_hits.len() >= 2
+            || (!non_consult_week_hits.is_empty()
+                && week_hits.iter().any(|w| w == "相談")
+                && !joined.contains("相談を終了")
+                && !joined.contains("交換する"))
+            || non_consult_week_hits.iter().any(|&w| {
+                matches!(
+                    w,
+                    "レジェンドレッスン"
+                        | "追い込みレッスン"
+                        | "おいこみレッスン"
+                        | "中間試験"
+                        | "最終試験"
+                )
+            }));
+
+    // 8. Consult hub vs upgrade_pick / delete_pick / change_pick sub-screens & confirm modals.
+    let is_consult_exit_confirm = [
+        "相談終了確認",
+        "相談を終了しますか",
+        "特別指導終了確認",
+        "特別指導を終了しますか",
+    ]
+    .iter()
+    .any(|&w| joined.contains(w));
+    let is_consult_exchange_confirm = joined.contains("交換確認") && joined.contains("Pポイント");
+    let is_delete_confirm_modal = joined.contains("スキルカードを削除しますか");
+    let is_upgrade_confirm_modal = joined.contains("スキルカードを強化しますか");
+
+    let top_left_texts: Vec<String> = items
+        .iter()
+        .filter(|e| e.centre()[1] < 0.09 && e.centre()[0] < 0.45)
+        .map(|e| clean_text(&e.text))
+        .collect();
+    let top_left_picker_texts: Vec<String> = items
+        .iter()
+        .filter(|e| e.centre()[1] < 0.12 && e.centre()[0] < 0.45)
+        .map(|e| clean_text(&e.text))
+        .collect();
+    let bottom_btn_texts: Vec<String> = items
+        .iter()
+        .filter(|e| e.kind == "button" && e.centre()[1] >= 0.80)
+        .map(|e| clean_text(&e.text))
+        .collect();
+    let has_cancel_bottom = bottom_btn_texts.iter().any(|t| t.contains("キャンセル"));
+    let picker_title_upgrade = top_left_texts
+        .iter()
+        .any(|t| t.contains("強化") && !t.contains("相談"));
+    let picker_title_delete = top_left_texts
+        .iter()
+        .any(|t| t.contains("削除") && !t.contains("相談"));
+    let picker_title_change = top_left_picker_texts
+        .iter()
+        .any(|t| t.contains("チェンジ") && !t.contains("相談"));
+    let picker_btn_upgrade = bottom_btn_texts
+        .iter()
+        .any(|t| matches!(t.as_str(), "強化" | "強化する"));
+    let picker_btn_delete = bottom_btn_texts
+        .iter()
+        .any(|t| matches!(t.as_str(), "削除" | "削除する"));
+    let picker_btn_change = bottom_btn_texts
+        .iter()
+        .any(|t| matches!(t.as_str(), "チェンジ" | "チェンジする"));
+    let has_deck_tiles = items
+        .iter()
+        .any(|e| e.kind == "tile" && e.centre()[1] >= 0.25);
+    let has_change_picker_body = has_deck_tiles
+        || joined.contains("スキルカードが選択されていません")
+        || joined.contains("スキルカードチェンジ")
+        || joined.contains("チェンジするスキルカード");
+
+    if is_delete_confirm_modal
+        || (has_cancel_bottom
+            && (picker_title_delete || picker_btn_delete)
+            && !is_consult_exchange_confirm
+            && !is_consult_exit_confirm)
+    {
+        return make_screen_info(
+            ScreenKind::DeletePick,
+            danger,
+            opts.in_consult,
+            vec!["スキルカード削除".to_string()],
+            "card delete picker".to_string(),
+        );
+    }
+
+    if is_upgrade_confirm_modal
+        || (has_cancel_bottom
+            && (picker_title_upgrade || picker_btn_upgrade)
+            && !is_consult_exchange_confirm
+            && !is_consult_exit_confirm)
+    {
+        return make_screen_info(
+            ScreenKind::UpgradePick,
+            danger,
+            opts.in_consult,
+            vec!["スキルカード強化".to_string()],
+            "card upgrade picker".to_string(),
+        );
+    }
+
+    if (picker_title_change || picker_btn_change)
+        && has_change_picker_body
+        && !effective_in_consult
+        && !top_left_picker_texts.iter().any(|t| t.contains("相談"))
+        && !is_consult_exchange_confirm
+        && !is_consult_exit_confirm
+    {
+        return make_screen_info(
+            ScreenKind::ChangePick,
+            danger,
+            opts.in_consult,
+            vec!["スキルカードチェンジ".to_string()],
+            "card change picker".to_string(),
+        );
+    }
+
+    if is_consult_exit_confirm {
+        return make_screen_info(
+            ScreenKind::Consult,
+            danger,
+            opts.in_consult,
+            vec!["相談終了確認".to_string()],
+            "in-produce 相談 exit confirmation".to_string(),
+        );
+    }
+
+    if is_consult_exchange_confirm {
+        return make_screen_info(
+            ScreenKind::Consult,
+            danger,
+            opts.in_consult,
+            vec!["交換確認".to_string()],
+            "in-produce 相談 exchange confirmation".to_string(),
+        );
+    }
+
+    let has_consult_exchange = joined.contains("Pポイントと交換")
+        || joined.contains("カスタマイズするスキルカード")
+        || (joined.contains("交換する")
+            && (joined.contains("強化") || joined.contains("削除") || joined.contains("リフレッシ")))
+        || (top_left_texts.iter().any(|t| t.contains("特別指導"))
+            && joined.contains("カスタマイズ")
+            && joined.contains("終了"));
+
+    let flag_upgrade =
+        joined.contains("スキルカード強化") || (has_consult_exchange && joined.contains("強化"));
+    let flag_delete =
+        joined.contains("スキルカード削除") || (has_consult_exchange && joined.contains("削除"));
+    let flag_exchange = ["スキルカード交換", "スキルカードチェンジ", "交換する"]
+        .iter()
+        .any(|&w| joined.contains(w));
+    let flag_drink_buy = joined.contains("Pドリンク購入");
+    let flag_card_buy = joined.contains("スキルカード購入");
+    let flag_exit = joined.contains("相談を終了")
+        || joined.contains("相談終了")
+        || (has_consult_exchange && joined.contains("終了"));
+
+    let consult_menu_flags: [(&str, bool); 6] = [
+        ("upgrade", flag_upgrade),
+        ("delete", flag_delete),
+        ("exchange", flag_exchange),
+        ("drink_buy", flag_drink_buy),
+        ("card_buy", flag_card_buy),
+        ("exit", flag_exit),
+    ];
+    let consult_menu_count = consult_menu_flags.iter().filter(|&&(_, on)| on).count();
+
+    let upgrade_explicit = joined.contains("強化するスキルカード")
+        || joined.contains("強化対象")
+        || (joined.contains("強化確認")
+            && !has_consult_exchange
+            && !picker_title_delete
+            && !picker_btn_delete
+            && !top_left_texts.iter().any(|t| t.contains("相談")));
+    let delete_explicit = joined.contains("削除するスキルカード")
+        || joined.contains("削除対象")
+        || joined.contains("削除確認");
+
+    if upgrade_explicit
+        || (flag_upgrade && consult_menu_count == 1 && !flag_exit && !has_consult_exchange)
+    {
+        return make_screen_info(
+            ScreenKind::UpgradePick,
+            danger,
+            opts.in_consult,
+            vec!["スキルカード強化".to_string()],
+            "card upgrade picker".to_string(),
+        );
+    }
+
+    if delete_explicit
+        || (flag_delete && consult_menu_count == 1 && !flag_exit && !has_consult_exchange)
+    {
+        return make_screen_info(
+            ScreenKind::DeletePick,
+            danger,
+            opts.in_consult,
+            vec!["スキルカード削除".to_string()],
+            "card delete picker".to_string(),
+        );
+    }
+
+    if !looks_like_week_schedule
+        && (has_consult_exchange
+            || (effective_in_consult
+                && (consult_menu_count >= 1
+                    || ["購入", "消費P", "スキルカード", "Pドリンク", "交換する"]
+                        .iter()
+                        .any(|&w| joined.contains(w))))
+            || (joined.contains("相談") && (consult_menu_count >= 2 || flag_exit))
+            || (consult_menu_count >= 2
+                && (joined.contains("Pポイント") || joined.contains("相談"))))
+    {
+        let mut cues: Vec<String> = consult_menu_flags
+            .iter()
+            .filter(|&&(_, on)| on)
+            .map(|&(k, _)| k.to_string())
+            .collect();
+        if cues.is_empty() {
+            cues.push("相談".to_string());
+        }
+        return make_screen_info(
+            ScreenKind::Consult,
+            danger,
+            opts.in_consult,
+            cues,
+            "in-produce 相談 shop".to_string(),
+        );
+    }
+
+    // 8b. Generic confirmation dialog with side-by-side `キャンセル` (left) + active confirm (right).
+    let active_bottom: Vec<&SceneItem> = items
+        .iter()
+        .filter(|e| e.kind == "button" && e.state != "dim" && e.centre()[1] >= 0.78)
+        .collect();
+    let modal_cancel_left = active_bottom
+        .iter()
+        .find(|e| e.centre()[0] < 0.50 && clean_text(&e.text).contains("キャンセル"));
+    const MODAL_CONFIRM_RIGHT_LABELS: &[&str] = &[
+        "休む",
+        "決定",
+        "決定する",
+        "獲得",
+        "獲得する",
+        "開始する",
+        "挑戦する",
+        "交換",
+        "交換する",
+        "強化",
+        "強化する",
+        "削除",
+        "削除する",
+        "チェンジ",
+        "チェンジする",
+        "実行",
+        "実行する",
+        "進む",
+        "はい",
+        "OK",
+    ];
+    let modal_confirm_right = active_bottom.iter().find(|e| {
+        e.centre()[0] >= 0.50 && MODAL_CONFIRM_RIGHT_LABELS.contains(&clean_text(&e.text).as_str())
+    });
+    if modal_cancel_left.is_some() {
+        if let Some(conf) = modal_confirm_right {
+            let has_dialog_el = items.iter().any(|e| e.kind == "dialog");
+            let has_confirm_copy = ["確認", "しますか", "次回以降表示しない"]
+                .iter()
+                .any(|&w| joined.contains(w));
+            if has_dialog_el || has_confirm_copy || conf.state == "primary" {
+                let summary = format!("confirmation modal (キャンセル+{})", conf.text);
+                let mut info = make_screen_info(
+                    ScreenKind::SetupModal,
+                    danger,
+                    opts.in_consult,
+                    vec!["confirm_dialog".to_string()],
+                    summary,
+                );
+                info.modal_title = Some("confirm_dialog".to_string());
+                return info;
+            }
+        }
+    }
+
+    // 9. P-drink / P-item pick / swap / overflow modal.
+    if is_drink_overflow_screen(items, &joined) {
+        return make_screen_info(
+            ScreenKind::DrinkPick,
+            danger,
+            opts.in_consult,
+            vec!["Pドリンク所持上限".to_string()],
+            "P-drink overflow (select 3 to keep)".to_string(),
+        );
+    }
+
+    let has_card_chrome = ["獲得ガイド", "カード除去", "力ード除去", "再抽選"]
+        .iter()
+        .any(|&w| joined.contains(w));
+
+    const PITEM_PICK_WORDS: &[&str] = &["受け取るPアイテム", "Pアイテム選択", "Pアイテム獲得"];
+    let mut pitem_hits: Vec<String> = PITEM_PICK_WORDS
+        .iter()
+        .filter(|&&w| joined.contains(&clean_text(w)))
+        .map(|&w| w.to_string())
+        .collect();
+    if pitem_hits.is_empty()
+        && matches_receive_pick_prompt(&joined, 8, &["Pアイテム", "アイテム", "アイテ"])
+    {
+        pitem_hits.push("受け取るPアイテム".to_string());
+    }
+    if !pitem_hits.is_empty() {
+        return make_screen_info(
+            ScreenKind::DrinkPick,
+            danger,
+            opts.in_consult,
+            pitem_hits,
+            "P-item pick".to_string(),
+        );
+    }
+
+    const DRINK_PICK_WORDS: &[&str] = &[
+        "Pドリンク選択",
+        "Pドリンク獲得",
+        "Pドリンク交換",
+        "獲得するPドリンク",
+        "Pドリンク入れ替え",
+        "受け取るPドリンク",
+    ];
+    let mut drink_hits: Vec<String> = DRINK_PICK_WORDS
+        .iter()
+        .filter(|&&w| joined.contains(&clean_text(w)))
+        .map(|&w| w.to_string())
+        .collect();
+    if drink_hits.is_empty()
+        && (matches_receive_pick_prompt(&joined, 8, &["Pドリンク", "ドリンク"])
+            || matches_drink_skip_prompt(&joined))
+    {
+        drink_hits.push("受け取るPドリンク".to_string());
+    }
+    if !drink_hits.is_empty() {
+        return make_screen_info(
+            ScreenKind::DrinkPick,
+            danger,
+            opts.in_consult,
+            drink_hits,
+            "P-drink pick".to_string(),
+        );
+    }
+
+    // 10. Card pick modal.
+    const CARD_PICK_WORDS: &[&str] = &[
+        "スキルカード選択",
+        "スキルカード獲得",
+        "獲得するスキルカード",
+        "スキルカードチェンジ",
+        "カード獲得",
+        "獲得ガイド",
+        "カード除去",
+        "力ード除去",
+    ];
+    let mut card_hits: Vec<String> = CARD_PICK_WORDS
+        .iter()
+        .filter(|&&w| joined.contains(&clean_text(w)))
+        .map(|&w| w.to_string())
+        .collect();
+    if card_hits.is_empty()
+        && matches_receive_pick_prompt(&joined, 12, &["スキルカード", "カード", "ルド", "ド"])
+    {
+        card_hits.push("受け取るスキルカード".to_string());
+    }
+    if card_hits.is_empty() && receive_btn.is_some() && joined.contains("再抽選") {
+        card_hits.push("受け取る+再抽選".to_string());
+    }
+    let has_select_acquire_header = items.iter().any(|e| {
+        let [cx, cy] = e.centre();
+        let ct = clean_text(&e.text);
+        cy < 0.10 && cx < 0.45 && ct.to_uppercase().contains("SELECT") && ct.contains("獲得")
+    });
+    let acquire_btn = items.iter().find(|e| {
+        let ct = clean_text(&e.text);
+        e.kind == "button"
+            && e.centre()[1] >= 0.78
+            && is_acquire_confirm_text(&e.text)
+            && ct.contains("獲得")
+    });
+    if card_hits.is_empty() && has_select_acquire_header {
+        card_hits.push("SELECT 獲得".to_string());
+    }
+    if card_hits.is_empty() && acquire_btn.is_some() {
+        let cp_check = parse_card_offers(items, catalog);
+        if !cp_check.candidates.is_empty() || cp_check.selected_name.is_some() {
+            card_hits.push("獲得+card".to_string());
+        }
+    }
+    if !card_hits.is_empty() {
+        return make_screen_info(
+            ScreenKind::CardPick,
+            danger,
+            opts.in_consult,
+            card_hits,
+            "skill card pick".to_string(),
+        );
+    }
+
+    // 10b. Headerless selected 2-step picker modals.
+    if receive_btn.is_some() || (joined.contains("受け取る") && !has_card_chrome) {
+        if !has_card_chrome {
+            let dp_recv = parse_drink_offers(items, catalog);
+            if !dp_recv.candidates.is_empty()
+                || (dp_recv.selected_name.is_some() && !dp_recv.is_pitem)
+            {
+                return make_screen_info(
+                    ScreenKind::DrinkPick,
+                    danger,
+                    opts.in_consult,
+                    vec!["受け取る+drink".to_string()],
+                    "P-drink pick".to_string(),
+                );
+            }
+        }
+        let cp_recv = parse_card_offers(items, catalog);
+        if !cp_recv.candidates.is_empty() || cp_recv.selected_name.is_some() {
+            return make_screen_info(
+                ScreenKind::CardPick,
+                danger,
+                opts.in_consult,
+                vec!["受け取る+card".to_string()],
+                "skill card pick".to_string(),
+            );
+        }
+        if let Some((_, rb)) = receive_btn {
+            if !has_card_chrome
+                && !["プレゼント", "ミッション", "一括"]
+                    .iter()
+                    .any(|&w| joined.contains(w))
+            {
+                let has_produce_hud = [
+                    "中間試験",
+                    "最終試験",
+                    "審査基準",
+                    "審查基準",
+                    "審査基准",
+                    "審查基准",
+                    "中間まで",
+                    "最終まで",
+                ]
+                .iter()
+                .any(|&w| joined.contains(w))
+                    || parse_stamina_from_elements(items).0.is_some();
+                let has_modal_preview = items.iter().any(|e| {
+                    e.kind == "text"
+                        && (0.34..=0.62).contains(&e.centre()[1])
+                        && clean_text(&e.text).chars().count() >= 2
+                });
+                if has_produce_hud || (rb.state == "primary" && has_modal_preview) {
+                    return make_screen_info(
+                        ScreenKind::DrinkPick,
+                        danger,
+                        opts.in_consult,
+                        vec!["受け取る+pitem".to_string()],
+                        "P-item pick".to_string(),
+                    );
+                }
+            }
+        }
+    }
+
+    // 11. Weekly schedule screen.
+    if looks_like_week_schedule {
+        let mut cues: Vec<String> = Vec::new();
+        if has_week_counter {
+            cues.push("remaining_weeks".to_string());
+        }
+        cues.extend(week_hits.iter().take(4).cloned());
+        let head = cues.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+        return make_screen_info(
+            ScreenKind::WeekSchedule,
+            danger,
+            opts.in_consult,
+            cues,
+            format!("weekly schedule ({head})"),
+        );
+    }
+
+    // Fallback check for unlabelled card/drink pick modals.
+    if ["スキップ", "再抽選", "獲得", "受け取らない", "受け取る", "決定"]
+        .iter()
+        .any(|&w| joined.contains(w))
+    {
+        let card_matches = parse_card_offers(items, catalog).candidates;
+        if card_matches.len() >= 2 {
+            let cues: Vec<String> = card_matches.iter().take(3).map(|c| c.name.clone()).collect();
+            return make_screen_info(
+                ScreenKind::CardPick,
+                danger,
+                opts.in_consult,
+                cues,
+                "skill card pick (by cards)".to_string(),
+            );
+        }
+        let drink_matches = parse_drink_offers(items, catalog).candidates;
+        if drink_matches.len() >= 2 {
+            let cues: Vec<String> = drink_matches
+                .iter()
+                .take(3)
+                .map(|d| d.name.clone())
+                .collect();
+            return make_screen_info(
+                ScreenKind::DrinkPick,
+                danger,
+                opts.in_consult,
+                cues,
+                "P-drink pick (by drinks)".to_string(),
+            );
+        }
+    }
+
+    // 12. Scenario selection / difficulty (レジェンド) / produce setup screens.
+    const SCENARIO_WORDS: &[&str] = &[
+        "定期公演",
+        "『初』",
+        "HAJIME",
+        "レジェンド",
+        "LEGEND",
+        "シナリオ選択",
+        "難易度選択",
+        "プロデュース開始",
+        "プロデュース再開",
+        "サポートカード編成",
+        "メモリー編成",
+        "フレンド選択",
+        "プロデュース設定",
+    ];
+    let scen_hits: Vec<String> = SCENARIO_WORDS
+        .iter()
+        .filter(|&&w| joined.contains(&clean_text(w)))
+        .map(|&w| w.to_string())
+        .collect();
+    if !scen_hits.is_empty() {
+        let first = scen_hits[0].clone();
+        return make_screen_info(
+            ScreenKind::ScenarioSelect,
+            danger,
+            opts.in_consult,
+            scen_hits,
+            format!("scenario/setup ({first})"),
+        );
+    }
+
+    // 13. Home / produce lobby.
+    if is_home_view(items)
+        || (joined.contains("プロデュース")
+            && [
+                "ホーム",
+                "アイドル",
+                "コンテスト",
+                "ミッション",
+                "プレゼント",
+                "活動費",
+                "お仕事",
+            ]
+            .iter()
+            .any(|&w| joined.contains(w)))
+    {
+        return make_screen_info(
+            ScreenKind::Lobby,
+            danger,
+            opts.in_consult,
+            vec!["プロデュース".to_string()],
+            "home / produce lobby".to_string(),
+        );
+    }
+
+    // 14. Produce event dialogue / choice screen.
+    const EVENT_CONTROL_WORDS: &[&str] = &["早送り", "スキップ", "SKIP", "オート", "AUTO", "ログ"];
+    let event_controls: Vec<String> = EVENT_CONTROL_WORDS
+        .iter()
+        .filter(|&&w| joined.contains(&clean_text(w)))
+        .map(|&w| w.to_string())
+        .collect();
+    let has_event_choices = matches_event_delta_re(&joined)
+        || joined.contains("選択肢")
+        || !parse_event_choices(items).choices.is_empty();
+    if !event_controls.is_empty() || has_event_choices {
+        let cues = if !event_controls.is_empty() {
+            event_controls
+        } else {
+            vec!["event_choice".to_string()]
+        };
+        return make_screen_info(
+            ScreenKind::EventChoice,
+            danger,
+            opts.in_consult,
+            cues,
+            "produce event / dialogue".to_string(),
+        );
+    }
+
+    let summary = format!("unclassified scene ({})", danger.screen_summary);
+    make_screen_info(ScreenKind::Unknown, danger, opts.in_consult, Vec::new(), summary)
+}
+
+/// Convenience wrapper returning only the canonical [`ScreenKind`].
+pub fn classify_produce_screen(
+    items: &[SceneItem],
+    catalog: &ScreenCatalog,
+    opts: InspectOptions,
+) -> ScreenKind {
+    inspect_produce_screen(items, catalog, opts).kind
+}
+
+// ───────────────────────────── weekly schedule parser ─────────────────────────────
+
+fn detect_stat_token(text: &str) -> Option<&'static str> {
+    let ct = clean_text(text);
+    let low = ct.to_lowercase();
+    if ct.contains("ボーカル") || has_ascii_word(&low, "vo") {
+        return Some("vo");
+    }
+    if ct.contains("ダンス") || has_ascii_word(&low, "da") {
+        return Some("da");
+    }
+    if ct.contains("ビジュアル") || has_ascii_word(&low, "vi") {
+        return Some("vi");
+    }
+    None
+}
+
+fn parse_ppoints_from_elements(items: &[SceneItem]) -> Option<i32> {
+    // 1. Explicit `所持Pポイント 180` / `Pポイント 180` / `180 Pポイント`.
+    for e in items {
+        let ct = clean_text(&e.text);
+        if let Some(v) = find_ppoint_label_re(&ct) {
+            return Some(v);
+        }
+        if let Some(v) = find_ppoint_trailing_re(&ct) {
+            return Some(v);
+        }
+    }
+
+    // 2. Separate label (`Pポイント`) + adjacent numeric box.
+    for (i, e) in items.iter().enumerate() {
+        let ct = clean_text(&e.text);
+        if matches!(ct.as_str(), "Pポイント" | "所持Pポイント" | "Ppt") {
+            let [ex, ey] = e.centre();
+            let mut best: Option<(f64, i32)> = None;
+            for (j, other) in items.iter().enumerate() {
+                if j == i || !e.near(other, 0.16) {
+                    continue;
+                }
+                let oct = clean_text(&other.text);
+                if !is_pure_int(&oct, 1, 4) {
+                    continue;
+                }
+                if let Ok(val) = oct.parse::<i32>() {
+                    let [ox, oy] = other.centre();
+                    let dist = (ox - ex).abs() + (oy - ey).abs();
+                    if best.is_none_or(|(bd, _)| dist < bd) {
+                        best = Some((dist, val));
+                    }
+                }
+            }
+            if let Some((_, val)) = best {
+                return Some(val);
+            }
+        }
+    }
+
+    // 3. Top-center P-coin HUD counter directly under stamina bar.
+    for e in items {
+        let ct = clean_text(&e.text);
+        if is_pure_int(&ct, 1, 4) {
+            let [cx, cy] = e.centre();
+            if (0.38..=0.63).contains(&cx) && (0.06..=0.115).contains(&cy) {
+                if let Ok(val) = ct.parse::<i32>() {
+                    return Some(val);
+                }
+            }
+        }
+    }
+
+    // 4. Compact HUD `180P` or `P 180` in the top bar (y < 0.35).
+    let mut by_y: Vec<&SceneItem> = items.iter().collect();
+    by_y.sort_by(|a, b| a.centre()[1].total_cmp(&b.centre()[1]));
+    for e in by_y {
+        if e.centre()[1] >= 0.35 {
+            continue;
+        }
+        let ct = clean_text(&e.text);
+        let up = ct.to_uppercase();
+        if up.contains("PLV") || up.contains("AP") || up.contains("SP") || up.contains("PT") {
+            continue;
+        }
+        if let Some((v, _, _)) = find_price_p_re(&ct) {
+            return Some(v);
+        }
+        if let Some(v) = find_ppoint_short_re(&ct) {
+            return Some(v);
+        }
+    }
+    None
+}
+
+fn parse_stamina_from_elements(items: &[SceneItem]) -> (Option<i32>, Option<i32>) {
+    let mut candidates: Vec<(i32, i32, i32)> = Vec::new();
+    for e in items {
+        let ct = clean_text(&e.text);
+        let Some((cur, mx)) = find_stamina_re(&ct) else {
+            continue;
+        };
+        if !(0 <= cur && cur <= mx && mx <= 250 && mx >= 10) {
+            continue;
+        }
+        let prio = if ct.contains("体力") {
+            3
+        } else if e.centre()[1] < 0.35 {
+            2
+        } else {
+            1
+        };
+        candidates.push((prio, cur, mx));
+    }
+    if !candidates.is_empty() {
+        candidates.sort_by(|a, b| b.0.cmp(&a.0));
+        let (_, cur, mx) = candidates[0];
+        return (Some(cur), Some(mx));
+    }
+
+    // Separate `体力` label + adjacent `cur/max` element.
+    for (i, e) in items.iter().enumerate() {
+        if clean_text(&e.text).contains("体力") {
+            for (j, other) in items.iter().enumerate() {
+                if j == i || !e.near(other, 0.18) {
+                    continue;
+                }
+                if let Some((cur, mx)) = find_stamina_re(&clean_text(&other.text)) {
+                    if 0 <= cur && cur <= mx && mx <= 250 && mx >= 10 {
+                        return (Some(cur), Some(mx));
+                    }
+                }
+            }
+        }
+    }
+    (None, None)
+}
+
+fn parse_stats_from_elements(items: &[SceneItem]) -> [Option<i32>; 3] {
+    let mut stats: [Option<i32>; 3] = [None, None, None];
+    const INLINE_LABELS: [&[&str]; 3] = [
+        &["Vo", "VO", "ボーカル"],
+        &["Da", "DA", "ダンス"],
+        &["Vi", "VI", "ビジュアル"],
+    ];
+    const EXACT_LABELS: [&[&str]; 3] = [
+        &["VO", "ボーカル"],
+        &["DA", "ダンス"],
+        &["VI", "ビジュアル"],
+    ];
+
+    // Pass 1: inline `Vo 350` / `ボーカル 350`.
+    for e in items {
+        let ct = clean_text(&e.text);
+        if ct.contains("レッスン") || ct.contains("試験") {
+            continue;
+        }
+        for k in 0..3 {
+            if stats[k].is_none() {
+                if let Some(val) = find_stat_inline(&ct, INLINE_LABELS[k]) {
+                    if (0..=3500).contains(&val) {
+                        stats[k] = Some(val);
+                    }
+                }
+            }
+        }
+    }
+
+    // Pass 2: label element + nearby numeric box.
+    for k in 0..3 {
+        if stats[k].is_some() {
+            continue;
+        }
+        for (i, e) in items.iter().enumerate() {
+            let ct_up = clean_text(&e.text).to_uppercase();
+            if !EXACT_LABELS[k].contains(&ct_up.as_str()) {
+                continue;
+            }
+            let [ex, ey] = e.centre();
+            let mut near_nums: Vec<(f64, i32)> = Vec::new();
+            for (j, other) in items.iter().enumerate() {
+                if j == i {
+                    continue;
+                }
+                let oct = clean_text(&other.text);
+                if !is_pure_int(&oct, 1, 4) {
+                    continue;
+                }
+                let Ok(val) = oct.parse::<i32>() else {
+                    continue;
+                };
+                if !(0..=3500).contains(&val) {
+                    continue;
+                }
+                let [ox, oy] = other.centre();
+                let dx = ox - ex;
+                let dy = oy - ey;
+                if (-0.04..=0.22).contains(&dx) && (-0.03..=0.08).contains(&dy) {
+                    near_nums.push((dx.abs() + dy.abs(), val));
+                }
+            }
+            if !near_nums.is_empty() {
+                near_nums.sort_by(|a, b| a.0.total_cmp(&b.0));
+                stats[k] = Some(near_nums[0].1);
+                break;
+            }
+        }
+    }
+
+    // Pass 3: 3-column Vo/Da/Vi stat rings above `/3000` or `13000` cap.
+    if stats.iter().any(|s| s.is_none()) {
+        let cap_ys: Vec<f64> = items
+            .iter()
+            .filter_map(|e| {
+                let cy = e.centre()[1];
+                if !(0.24..=0.68).contains(&cy) {
+                    return None;
+                }
+                let ct = clean_text(&e.text);
+                if ["/3000", "13000", "3000", "/1500", "/1800"]
+                    .iter()
+                    .any(|&tok| ct.contains(tok))
+                {
+                    Some(cy)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if !cap_ys.is_empty() {
+            let cap_y = cap_ys.iter().sum::<f64>() / cap_ys.len() as f64;
+            let col_bounds = [(0usize, 0.15, 0.39), (1, 0.39, 0.60), (2, 0.60, 0.85)];
+            for (k, x_lo, x_hi) in col_bounds {
+                if stats[k].is_some() {
+                    continue;
+                }
+                let mut cands: Vec<(f64, i32)> = Vec::new();
+                for e in items {
+                    let [cx, cy] = e.centre();
+                    if !(cx >= x_lo && cx < x_hi && cy >= cap_y - 0.14 && cy <= cap_y - 0.01) {
+                        continue;
+                    }
+                    let ct = clean_text(&e.text);
+                    if ct.contains('%') || ct.contains('％') {
+                        continue;
+                    }
+                    let chars: Vec<char> = ct.chars().collect();
+                    let mut idx = 0;
+                    while idx < chars.len() {
+                        if !chars[idx].is_ascii_digit() {
+                            idx += 1;
+                            continue;
+                        }
+                        let start = idx;
+                        while idx < chars.len() && chars[idx].is_ascii_digit() {
+                            idx += 1;
+                        }
+                        let dlen = idx - start;
+                        if !(1..=4).contains(&dlen) {
+                            continue;
+                        }
+                        let tok: String = chars[start..idx].iter().collect();
+                        let Ok(val) = tok.parse::<i32>() else {
+                            continue;
+                        };
+                        if matches!(val, 3000 | 1500 | 1800) || val > 3500 {
+                            continue;
+                        }
+                        if dlen >= 2 && tok.starts_with('0') {
+                            continue;
+                        }
+                        if ct.starts_with('/') && start == 1 {
+                            continue;
+                        }
+                        cands.push(((cy - (cap_y - 0.05)).abs(), val));
+                    }
+                }
+                if !cands.is_empty() {
+                    cands.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    stats[k] = Some(cands[0].1);
+                }
+            }
+        }
+    }
+
+    stats
+}
+
+fn classify_week_button(
+    idx: usize,
+    e: &SceneItem,
+    sp_badges: &[&SceneItem],
+    all_els: &[SceneItem],
+) -> Option<ParsedWeekOption> {
+    let ct = clean_text(&e.text);
+    if ct.is_empty() {
+        return None;
+    }
+    let [cx, cy] = e.centre();
+    if cy < 0.25 {
+        return None;
+    }
+    if WEEK_NON_ACTION_MARKERS.iter().any(|&w| ct.contains(w)) {
+        return None;
+    }
+    let low = ct.to_lowercase();
+    let mut stat = detect_stat_token(&ct).map(|s| s.to_string());
+    let is_legend_lesson = ct.contains("レジェンドレッスン");
+    let mut sp = is_legend_lesson || low.contains("sp") || sp_badges.iter().any(|b| e.near(b, 0.14));
+
+    let kind: &'static str;
+    if ct.contains("中間試験") || ct.contains("最終試験") {
+        kind = "exam";
+        stat = None;
+        sp = false;
+    } else if ct.contains("追い込み") || ct.contains("おいこみ") {
+        kind = "oikomi";
+        sp = false;
+    } else if ct.contains("レッスン") || ct.contains("レッス") {
+        kind = "lesson";
+    } else if ct.contains("特別指導") || ct.contains("特别指導") {
+        kind = "consult";
+        stat = None;
+        sp = false;
+    } else if ct.contains("お出かけ") || ct.contains("おでかけ") {
+        kind = "outing";
+        stat = None;
+        sp = false;
+    } else if ct.trim() == "相談" {
+        kind = "consult";
+        stat = None;
+        sp = false;
+    } else if ct.contains("授業") {
+        kind = "class";
+        sp = false;
+    } else if ct.contains("活動支給") {
+        kind = "allowance";
+        stat = None;
+        sp = false;
+    } else if ct.contains("休む") {
+        kind = "rest";
+        stat = None;
+        sp = false;
+    } else {
+        return None;
+    }
+
+    if matches!(kind, "lesson" | "oikomi") && stat.is_none() {
+        for (j, other) in all_els.iter().enumerate() {
+            if j == idx || !e.near(other, 0.14) {
+                continue;
+            }
+            if let Some(st) = detect_stat_token(&other.text) {
+                stat = Some(st.to_string());
+                break;
+            }
+        }
+    }
+
+    let cost = match kind {
+        "rest" | "consult" | "allowance" | "outing" | "exam" | "oikomi" => Some(0),
+        "class" => Some(4),
+        "lesson" => Some(if is_legend_lesson {
+            10
+        } else if sp {
+            8
+        } else {
+            7
+        }),
+        _ => None,
+    };
+    let expected_gain = if is_legend_lesson {
+        Some(220.0)
+    } else if kind == "lesson" && sp {
+        Some(140.0)
+    } else if kind == "lesson" {
+        Some(80.0)
+    } else if kind == "oikomi" {
+        Some(260.0)
+    } else {
+        None
+    };
+
+    Some(ParsedWeekOption {
+        kind: kind.to_string(),
+        stat,
+        sp,
+        label: e.text.trim().to_string(),
+        box_xywh: e.box_or_default(),
+        point: [round4(cx), round4(cy)],
+        element_index: idx,
+        stamina_cost: cost,
+        expected_gain,
+    })
+}
+
+/// Parse weekly HUD counters (week, stamina, P-points, Vo/Da/Vi) and schedule buttons.
+///
+/// Exact Rust port of `server/gk/agent/produce.py:parse_week_status`.
+pub fn parse_week_status(
+    items: &[SceneItem],
+    total_weeks: u32,
+    midterm_week: u32,
+) -> ParsedWeekStatus {
+    let total_weeks = if total_weeks == 0 {
+        LEGEND_TOTAL_WEEKS
+    } else {
+        total_weeks
+    };
+    let midterm_week = if midterm_week == 0 {
+        LEGEND_MIDTERM_WEEK
+    } else {
+        midterm_week
+    };
+
+    let joined = all_clean_texts(items).join(" ");
+    let mut week: Option<u32> = None;
+    let mut weeks_remaining: Option<u32> = None;
+    let mut weeks_to_exam: Option<u32> = None;
+    let mut phase = "unknown".to_string();
+
+    if let Some(rem_exam) = find_exam_weeks_re(&joined, "中間") {
+        phase = "midterm".to_string();
+        weeks_to_exam = Some(rem_exam);
+        let wk = midterm_week.saturating_sub(rem_exam).max(1);
+        week = Some(wk);
+        weeks_remaining = Some(total_weeks.saturating_sub(wk));
+    } else if let Some(rem_exam) = find_exam_weeks_re(&joined, "最終") {
+        phase = "final".to_string();
+        weeks_to_exam = Some(rem_exam);
+        let wk = total_weeks.saturating_sub(rem_exam).max(1);
+        week = Some(wk);
+        weeks_remaining = Some(rem_exam);
+    } else if let Some(rem) = find_remaining_weeks_re(&joined) {
+        weeks_remaining = Some(rem);
+        let wk = total_weeks.saturating_sub(rem).max(1);
+        week = Some(wk);
+        phase = if wk <= midterm_week {
+            "midterm"
+        } else {
+            "final"
+        }
+        .to_string();
+        weeks_to_exam = Some(if wk < midterm_week {
+            midterm_week - wk
+        } else {
+            total_weeks.saturating_sub(wk)
+        });
+    } else if let Some(wk) = find_week_num_re(&joined) {
+        week = Some(wk);
+        weeks_remaining = Some(total_weeks.saturating_sub(wk));
+        phase = if wk <= midterm_week {
+            "midterm"
+        } else {
+            "final"
+        }
+        .to_string();
+        weeks_to_exam = Some(if wk < midterm_week {
+            midterm_week - wk
+        } else {
+            total_weeks.saturating_sub(wk)
+        });
+    } else if joined.contains("明日は最終試験") {
+        phase = "final".to_string();
+        let wk = total_weeks.saturating_sub(1).max(1);
+        week = Some(wk);
+        weeks_to_exam = Some(total_weeks.saturating_sub(wk));
+        weeks_remaining = Some(total_weeks.saturating_sub(wk));
+    } else if joined.contains("明日は中間試験") {
+        phase = "midterm".to_string();
+        let wk = midterm_week.saturating_sub(1).max(1);
+        week = Some(wk);
+        weeks_to_exam = Some(midterm_week.saturating_sub(wk));
+        weeks_remaining = Some(total_weeks.saturating_sub(wk));
+    }
+
+    let (stamina, max_stamina) = parse_stamina_from_elements(items);
+    let p_points = parse_ppoints_from_elements(items);
+    let [vo, da, vi] = parse_stats_from_elements(items);
+
+    let sp_badges: Vec<&SceneItem> = items
+        .iter()
+        .filter(|e| {
+            matches!(
+                clean_text(&e.text).to_uppercase().as_str(),
+                "SP" | "SP発生" | "SPレッスン"
+            )
+        })
+        .collect();
+
+    let mut raw_opts: Vec<ParsedWeekOption> = Vec::new();
+    for (idx, e) in items.iter().enumerate() {
+        if !matches!(e.kind.as_str(), "button" | "text" | "icon") {
+            continue;
+        }
+        if let Some(opt) = classify_week_button(idx, e, &sp_badges, items) {
+            raw_opts.push(opt);
+        }
+    }
+
+    raw_opts.sort_by_key(|o| {
+        (
+            items[o.element_index].kind != "button",
+            !o.sp,
+            o.stat.is_none(),
+        )
+    });
+
+    let mut dedup: Vec<ParsedWeekOption> = Vec::new();
+    for opt in raw_opts {
+        let [ox, oy] = items[opt.element_index].centre();
+        let dup = dedup.iter().any(|prev| {
+            let [px, py] = items[prev.element_index].centre();
+            let same_spot = (ox - px).abs() < 0.08 && (oy - py).abs() < 0.08;
+            let same_action = opt.kind == prev.kind && opt.stat == prev.stat && opt.sp == prev.sp;
+            same_spot || (same_action && !matches!(opt.kind.as_str(), "lesson" | "oikomi"))
+        });
+        if !dup {
+            dedup.push(opt);
+        }
+    }
+    dedup.sort_by(|a, b| {
+        let [ax, ay] = items[a.element_index].centre();
+        let [bx, by] = items[b.element_index].centre();
+        round2(ay)
+            .total_cmp(&round2(by))
+            .then_with(|| round2(ax).total_cmp(&round2(bx)))
+    });
+
+    let mut next_is_exam = false;
+    let mut next_is_oikomi = false;
+    if let Some(wte) = weeks_to_exam {
+        next_is_exam = wte == 1 && !dedup.iter().any(|o| o.kind == "exam");
+        next_is_oikomi = wte == 2 && !dedup.iter().any(|o| o.kind == "oikomi");
+    }
+
+    ParsedWeekStatus {
+        week,
+        total_weeks,
+        midterm_week,
+        weeks_remaining,
+        weeks_to_exam,
+        phase,
+        stamina,
+        max_stamina,
+        p_points,
+        stats: ParsedStats { vo, da, vi },
+        next_is_oikomi,
+        next_is_exam,
+        options: dedup,
+    }
+}
+
+// ───────────────────────────── card / drink / deck / consult / event / result parsers ─────────────────────────────
+
+fn inline_price(target: &SceneItem) -> Option<i32> {
+    let ct = clean_text(&target.text);
+    if let Some((v, _, _)) = find_price_p_re(&ct) {
+        return Some(v);
+    }
+    let chars: Vec<char> = ct.chars().collect();
+    let mut nums: Vec<i32> = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i].is_ascii_digit() {
+            let start = i;
+            while i < chars.len() && chars[i].is_ascii_digit() {
+                i += 1;
+            }
+            if (2..=4).contains(&(i - start)) {
+                let n: i32 = chars[start..i]
+                    .iter()
+                    .fold(0, |acc, &c| acc * 10 + (c as u8 - b'0') as i32);
+                nums.push(n);
+            }
+        } else {
+            i += 1;
+        }
+    }
+    nums.into_iter().rev().find(|&n| (10..=500).contains(&n))
+}
+
+fn nearby_price(items: &[SceneItem], target_idx: usize) -> Option<i32> {
+    let target = &items[target_idx];
+    if let Some(p) = inline_price(target) {
+        return Some(p);
+    }
+    let [tx, ty] = target.centre();
+    let mut best: Option<(f64, f64, i32)> = None;
+    for (j, other) in items.iter().enumerate() {
+        if j == target_idx {
+            continue;
+        }
+        let ct = clean_text(&other.text);
+        let val: Option<i32> = if let Some((v, _, _)) = find_price_p_re(&ct) {
+            Some(v)
+        } else if is_pure_int(&ct, 1, 4) {
+            ct.parse::<i32>().ok().filter(|&n| (10..=500).contains(&n))
+        } else if ct.starts_with('P') {
+            let chars: Vec<char> = ct.chars().collect();
+            let mut last = None;
+            let mut i = 0;
+            while i < chars.len() {
+                if chars[i].is_ascii_digit() {
+                    let start = i;
+                    while i < chars.len() && chars[i].is_ascii_digit() {
+                        i += 1;
+                    }
+                    if (2..=4).contains(&(i - start)) {
+                        let n: i32 = chars[start..i]
+                            .iter()
+                            .fold(0, |acc, &c| acc * 10 + (c as u8 - b'0') as i32);
+                        if (10..=500).contains(&n) {
+                            last = Some(n);
+                        }
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            last
+        } else {
+            None
+        };
+        let Some(val) = val else {
+            continue;
+        };
+        let [ox, oy] = other.centre();
+        let dx = (ox - tx).abs();
+        let dy = oy - ty;
+        if dx <= 0.16 && (-0.04..=0.14).contains(&dy) {
+            let k0 = round2(dy.abs());
+            let k1 = if dx <= 0.12 { -ox } else { dx };
+            let better = match best {
+                None => true,
+                Some((b0, b1, _)) => (k0, k1) < (b0, b1),
+            };
+            if better {
+                best = Some((k0, k1, val));
+            }
+        }
+    }
+    best.map(|(_, _, v)| v)
+}
+
+fn extract_offers(
+    items: &[SceneItem],
+    entries: &[(String, String)],
+    kind: &str,
+    with_prices: bool,
+) -> Vec<OfferCandidate> {
+    let mut order: Vec<usize> = (0..items.len()).collect();
+    order.sort_by(|&a, &b| {
+        let [ax, ay] = items[a].centre();
+        let [bx, by] = items[b].centre();
+        round2(ay)
+            .total_cmp(&round2(by))
+            .then_with(|| round2(ax).total_cmp(&round2(bx)))
+    });
+
+    let mut found: Vec<OfferCandidate> = Vec::new();
+    let mut seen_spots: Vec<[f64; 2]> = Vec::new();
+    for idx in order {
+        let e = &items[idx];
+        if e.kind == "dialog" {
+            continue;
+        }
+        let Some((matched, score)) = match_catalogue_name(&e.text, entries, 0.68) else {
+            continue;
+        };
+        let pt = e.centre();
+        if seen_spots
+            .iter()
+            .any(|s| (pt[0] - s[0]).abs() < 0.05 && (pt[1] - s[1]).abs() < 0.05)
+        {
+            continue;
+        }
+        seen_spots.push(pt);
+        let price = if with_prices {
+            nearby_price(items, idx)
+        } else {
+            None
+        };
+        found.push(OfferCandidate {
+            name: matched,
+            raw_text: e.text.trim().to_string(),
+            match_score: score,
+            box_xywh: e.box_or_default(),
+            point: [round4(pt[0]), round4(pt[1])],
+            element_index: idx,
+            price,
+            kind: kind.to_string(),
+        });
+    }
+    found
+}
+
+fn is_sold_out_el(items: &[SceneItem], target_idx: usize) -> bool {
+    let target = &items[target_idx];
+    if target.state == "dim" {
+        return true;
+    }
+    let ct = clean_text(&target.text).to_uppercase();
+    if SOLD_OUT_MARKERS.iter().any(|&m| ct.contains(m)) {
+        return true;
+    }
+    let [tx, ty] = target.centre();
+    for (j, other) in items.iter().enumerate() {
+        if j == target_idx {
+            continue;
+        }
+        let oct = clean_text(&other.text).to_uppercase();
+        if !SOLD_OUT_MARKERS.iter().any(|&m| oct.contains(m)) {
+            continue;
+        }
+        let [ox, oy] = other.centre();
+        if (ox - tx).abs() <= 0.10 && (oy - ty).abs() <= 0.08 {
+            return true;
+        }
+    }
+    false
+}
+
+fn find_bottom_cancel(items: &[SceneItem]) -> Option<usize> {
+    for (i, e) in items.iter().enumerate() {
+        if !matches!(e.kind.as_str(), "button" | "text") || e.centre()[1] < 0.72 {
+            continue;
+        }
+        let cleaned = clean_text(&e.text);
+        let stripped = cleaned
+            .trim_start_matches(&['×', '✕', 'X', 'x', ' '][..])
+            .trim();
+        if stripped == "キャンセル" {
+            return Some(i);
+        }
+    }
+    None
+}
+
+fn find_picker_skip(items: &[SceneItem], extra: &[&str]) -> Option<usize> {
+    let mut exact: HashSet<String> = PICKER_SKIP_EXACT
+        .iter()
+        .map(|w| clean_text(w).to_lowercase())
+        .collect();
+    for &w in extra {
+        exact.insert(clean_text(w).to_lowercase());
+    }
+
+    let mut matches: Vec<(u8, u8, u8, i64, usize)> = Vec::new();
+    for (i, e) in items.iter().enumerate() {
+        if !matches!(e.kind.as_str(), "button" | "text") || e.centre()[1] < 0.72 {
+            continue;
+        }
+        let raw_clean = clean_text(&e.text);
+        let stripped = raw_clean
+            .trim_start_matches(&['×', '✕', 'X', 'x', '□', '☐', '☑', '✓', '✔', '[', ']', ' '][..])
+            .trim();
+        let low = stripped.to_lowercase();
+        if low.is_empty() {
+            continue;
+        }
+        let is_exact = exact.contains(&low);
+        let is_short_btn = e.kind == "button"
+            && stripped.chars().count() <= 8
+            && exact.iter().any(|w| low.contains(w.as_str()))
+            && !["ターン", "以降", "効果", "使用"]
+                .iter()
+                .any(|&m| raw_clean.contains(m));
+        let is_decline_checkbox = e.kind == "text"
+            && (0.74..=0.81).contains(&e.centre()[1])
+            && stripped.chars().count() <= 8
+            && low.contains("受け取らない");
+        if is_exact || is_short_btn || is_decline_checkbox {
+            let state_rank = if e.state == "primary" {
+                0
+            } else if e.state != "dim" {
+                1
+            } else {
+                2
+            };
+            let neg_y = -(round3(e.centre()[1]) * 1000.0).round() as i64;
+            matches.push((
+                if is_exact { 0 } else { 1 },
+                if e.kind == "button" { 0 } else { 1 },
+                state_rank,
+                neg_y,
+                i,
+            ));
+        }
+    }
+    matches.sort_by_key(|t| (t.0, t.1, t.2, t.3));
+    matches.first().map(|t| t.4)
+}
+
+/// Parse candidate skill cards and action buttons on a card-pick / upgrade / delete / change screen.
+///
+/// Exact Rust port of `server/gk/agent/produce.py:parse_card_offers`.
+pub fn parse_card_offers(items: &[SceneItem], catalog: &ScreenCatalog) -> CardOffers {
+    let all_cands = extract_offers(items, &catalog.card_entries, "card", false);
+    let preview_cands: Vec<OfferCandidate> = all_cands
+        .iter()
+        .filter(|c| items[c.element_index].centre()[1] < 0.30)
+        .cloned()
+        .collect();
+    let grid_cands: Vec<OfferCandidate> = all_cands
+        .iter()
+        .filter(|c| items[c.element_index].centre()[1] >= 0.30)
+        .cloned()
+        .collect();
+
+    let bottom_btns: Vec<usize> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.kind == "button" && e.centre()[1] >= 0.78)
+        .map(|(i, _)| i)
+        .collect();
+    const CONFIRM_WORDS_EXACT: &[&str] = &[
+        "受け取る",
+        "獲得する",
+        "獲得",
+        "強化する",
+        "削除する",
+        "チェンジする",
+        "決定する",
+        "決定",
+        "強化",
+        "削除",
+        "チェンジ",
+    ];
+    let mut confirm_idx: Option<usize> = None;
+    'exact_loop: for &w in CONFIRM_WORDS_EXACT {
+        let cw = clean_text(w);
+        for &bi in &bottom_btns {
+            if clean_text(&items[bi].text) == cw {
+                confirm_idx = Some(bi);
+                break 'exact_loop;
+            }
+        }
+    }
+    const CONFIRM_WORDS_CONTAINS: &[&str] = &[
+        "受け取る",
+        "獲得する",
+        "獲得",
+        "強化する",
+        "削除する",
+        "チェンジする",
+        "チェンジ",
+        "決定する",
+        "決定",
+    ];
+    if confirm_idx.is_none() {
+        'contains_loop: for &w in CONFIRM_WORDS_CONTAINS {
+            let cw = clean_text(w);
+            for &bi in &bottom_btns {
+                let ct = clean_text(&items[bi].text);
+                if ct.contains(&cw) && !ct.contains("ガイド") && !ct.contains("ない") {
+                    confirm_idx = Some(bi);
+                    break 'contains_loop;
+                }
+            }
+        }
+    }
+    if confirm_idx.is_none() {
+        let non_header_btns: Vec<usize> = items
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| {
+                e.kind == "button" && !(e.centre()[1] < 0.12 && e.centre()[0] < 0.45)
+            })
+            .map(|(i, _)| i)
+            .collect();
+        'fallback_loop: for &w in CONFIRM_WORDS_CONTAINS {
+            let cw = clean_text(w);
+            for &bi in &non_header_btns {
+                if clean_text(&items[bi].text) == cw {
+                    confirm_idx = Some(bi);
+                    break 'fallback_loop;
+                }
+            }
+        }
+    }
+
+    let selected_name = if let Some(first) = preview_cands.first() {
+        Some(first.name.clone())
+    } else if let Some(ci) = confirm_idx {
+        if items[ci].state == "primary" && grid_cands.len() == 1 {
+            Some(grid_cands[0].name.clone())
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let candidates = if !grid_cands.is_empty() {
+        grid_cands
+    } else if confirm_idx.is_some_and(|ci| items[ci].centre()[1] >= 0.78) {
+        Vec::new()
+    } else {
+        all_cands
+    };
+
+    let is_select_acquire = items.iter().any(|e| {
+        let [cx, cy] = e.centre();
+        let ct = clean_text(&e.text);
+        cy < 0.10 && cx < 0.45 && ct.to_uppercase().contains("SELECT") && ct.contains("獲得")
+    });
+
+    let skip_el = find_picker_skip(items, &[]).map(|i| UiTarget::from_item(i, &items[i]));
+    let confirm_el = confirm_idx.map(|i| UiTarget::from_item(i, &items[i]));
+    let reroll_el = find_any(items, &["再抽選", "引き直す"], BUTTON_TEXT_KINDS)
+        .map(|i| UiTarget::from_item(i, &items[i]));
+    let recommended_el =
+        find_any(items, &["おすすめ"], BUTTON_TEXT_KINDS).map(|i| UiTarget::from_item(i, &items[i]));
+
+    let can_skip = skip_el.is_some();
+    let has_confirm = confirm_el.is_some();
+    let confirm_enabled = confirm_el.as_ref().is_some_and(|c| c.state != "dim");
+    let has_reroll = reroll_el.is_some();
+    let has_recommended = recommended_el.is_some();
+
+    CardOffers {
+        candidates,
+        preview_candidates: preview_cands,
+        skip_el,
+        confirm_el,
+        reroll_el,
+        recommended_el,
+        selected_name,
+        is_select_acquire,
+        can_skip,
+        has_confirm,
+        confirm_enabled,
+        has_reroll,
+        has_recommended,
+    }
+}
+
+fn extract_picker_selected_title(items: &[SceneItem]) -> Option<String> {
+    let mut cands: Vec<&SceneItem> = items
+        .iter()
+        .filter(|e| {
+            let [cx, cy] = e.centre();
+            e.kind == "text" && (0.35..=0.43).contains(&cy) && (0.20..=0.80).contains(&cx)
+        })
+        .collect();
+    cands.sort_by(|a, b| {
+        let [ax, ay] = a.centre();
+        let [bx, by] = b.centre();
+        ay.total_cmp(&by)
+            .then_with(|| (ax - 0.5).abs().total_cmp(&(bx - 0.5).abs()))
+    });
+    for e in cands {
+        let txt = e.text.trim();
+        if !txt.is_empty() && !is_ui_or_effect_text(txt) {
+            return Some(txt.to_string());
+        }
+    }
+    None
+}
+
+/// Heuristic priority score for a `Pドリンク所持上限` row's effect description.
+pub fn score_overflow_row_text(text: &str) -> f64 {
+    let ct = clean_text(text);
+    if ct.is_empty() {
+        return 0.0;
+    }
+    let mut score = 0.0;
+    let mut matched_extra_play = false;
+    for &(kw, weight) in OVERFLOW_EFFECT_WEIGHTS {
+        if ct.contains(kw) {
+            if kw == "使用数追加" && matched_extra_play {
+                continue;
+            }
+            if kw == "パラメータ上昇量" && ct.contains("パラメータ上昇量増加") {
+                continue;
+            }
+            if kw == "スキルカード使用数追加" {
+                matched_extra_play = true;
+            }
+            score += weight;
+        }
+    }
+    score
+}
+
+fn parse_overflow_drink_rows(
+    items: &[SceneItem],
+    catalog: &ScreenCatalog,
+    confirm_idx: Option<usize>,
+) -> Vec<OverflowDrinkRow> {
+    let recv_hdr = find_any(items, &["受け取ったドリンク"], BUTTON_TEXT_KINDS);
+    let held_hdr = find_any(items, &["手持ちのドリンク"], BUTTON_TEXT_KINDS);
+
+    let recv_bottom = recv_hdr.map_or(0.295, |i| {
+        let b = items[i].box_or_default();
+        b[1] as f64 + b[3] as f64
+    });
+    let held_top = held_hdr.map_or(0.445, |i| items[i].box_or_default()[1] as f64);
+    let held_bottom = held_hdr.map_or(0.473, |i| {
+        let b = items[i].box_or_default();
+        b[1] as f64 + b[3] as f64
+    });
+    let bottom_limit = confirm_idx.map_or(0.855, |i| items[i].box_or_default()[1] as f64 - 0.01);
+
+    let mut selected_bands: Vec<(f64, f64, Vec<String>)> = Vec::new();
+    for (i, e) in items.iter().enumerate() {
+        let b = e.box_or_default();
+        let cy = e.centre()[1];
+        if e.kind == "button"
+            && b[2] as f64 >= 0.65
+            && cy >= recv_bottom - 0.02
+            && cy <= bottom_limit
+        {
+            let y1 = b[1] as f64;
+            let y2 = b[1] as f64 + b[3] as f64;
+            let mut texts = Vec::new();
+            let ct = clean_text(&e.text);
+            if !ct.is_empty() {
+                texts.push(ct);
+            }
+            for (j, other) in items.iter().enumerate() {
+                if j == i || !matches!(other.kind.as_str(), "text" | "button") {
+                    continue;
+                }
+                if (other.box_or_default()[0] as f64) < 0.15 {
+                    continue;
+                }
+                let ocy = other.centre()[1];
+                if ocy >= y1 - 0.005 && ocy <= y2 + 0.005 {
+                    let ot = clean_text(&other.text);
+                    if !ot.is_empty() && !texts.contains(&ot) {
+                        texts.push(ot);
+                    }
+                }
+            }
+            selected_bands.push((y1, y2, texts));
+        }
+    }
+
+    let in_selected_band = |cy: f64| -> bool {
+        selected_bands
+            .iter()
+            .any(|&(y1, y2, _)| cy >= y1 - 0.005 && cy <= y2 + 0.005)
+    };
+
+    let mut raw_rows: Vec<(f64, &'static str, String, bool)> = Vec::new();
+    for (y1, y2, texts) in &selected_bands {
+        let cy = (y1 + y2) / 2.0;
+        let section = if cy < held_top { "received" } else { "held" };
+        raw_rows.push((cy, section, texts.join(" "), true));
+    }
+
+    // Unselected received drink row.
+    let mut recv_els: Vec<&SceneItem> = items
+        .iter()
+        .filter(|e| {
+            let cy = e.centre()[1];
+            matches!(e.kind.as_str(), "text" | "button")
+                && (e.box_or_default()[0] as f64) >= 0.15
+                && cy >= recv_bottom
+                && cy < held_top - 0.005
+                && !in_selected_band(cy)
+                && !clean_text(&e.text).is_empty()
+        })
+        .collect();
+    if !recv_els.is_empty() {
+        recv_els.sort_by(|a, b| {
+            let ab = a.box_or_default();
+            let bb = b.box_or_default();
+            ab[1].total_cmp(&bb[1]).then_with(|| ab[0].total_cmp(&bb[0]))
+        });
+        let y1 = recv_els
+            .iter()
+            .map(|e| e.box_or_default()[1] as f64)
+            .fold(f64::INFINITY, f64::min);
+        let y2 = recv_els
+            .iter()
+            .map(|e| {
+                let b = e.box_or_default();
+                b[1] as f64 + b[3] as f64
+            })
+            .fold(f64::NEG_INFINITY, f64::max);
+        let text = recv_els
+            .iter()
+            .map(|e| clean_text(&e.text))
+            .collect::<Vec<_>>()
+            .join(" ");
+        raw_rows.push(((y1 + y2) / 2.0, "received", text, false));
+    }
+
+    // Unselected held drink rows.
+    let mut held_els: Vec<&SceneItem> = items
+        .iter()
+        .filter(|e| {
+            let cy = e.centre()[1];
+            matches!(e.kind.as_str(), "text" | "button")
+                && (e.box_or_default()[0] as f64) >= 0.15
+                && cy >= held_bottom
+                && cy < bottom_limit
+                && !in_selected_band(cy)
+                && !clean_text(&e.text).is_empty()
+        })
+        .collect();
+    held_els.sort_by(|a, b| {
+        let ab = a.box_or_default();
+        let bb = b.box_or_default();
+        ab[1].total_cmp(&bb[1]).then_with(|| ab[0].total_cmp(&bb[0]))
+    });
+    let mut clusters: Vec<Vec<&SceneItem>> = Vec::new();
+    for e in held_els {
+        if clusters.is_empty() {
+            clusters.push(vec![e]);
+            continue;
+        }
+        let prev_bottom = clusters
+            .last()
+            .unwrap()
+            .iter()
+            .map(|item| {
+                let b = item.box_or_default();
+                b[1] as f64 + b[3] as f64
+            })
+            .fold(f64::NEG_INFINITY, f64::max);
+        if (e.box_or_default()[1] as f64) - prev_bottom > 0.030 {
+            clusters.push(vec![e]);
+        } else {
+            clusters.last_mut().unwrap().push(e);
+        }
+    }
+    for cl in clusters {
+        let y1 = cl
+            .iter()
+            .map(|e| e.box_or_default()[1] as f64)
+            .fold(f64::INFINITY, f64::min);
+        let y2 = cl
+            .iter()
+            .map(|e| {
+                let b = e.box_or_default();
+                b[1] as f64 + b[3] as f64
+            })
+            .fold(f64::NEG_INFINITY, f64::max);
+        let text = cl
+            .iter()
+            .map(|e| clean_text(&e.text))
+            .collect::<Vec<_>>()
+            .join(" ");
+        raw_rows.push(((y1 + y2) / 2.0, "held", text, false));
+    }
+
+    for (idx, &fy) in OVERFLOW_ROW_FALLBACK_Y.iter().enumerate() {
+        if !raw_rows.iter().any(|(cy, _, _, _)| (cy - fy).abs() < 0.055) {
+            raw_rows.push((
+                fy,
+                if idx == 0 { "received" } else { "held" },
+                String::new(),
+                false,
+            ));
+        }
+    }
+
+    raw_rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+    raw_rows
+        .into_iter()
+        .enumerate()
+        .map(|(i, (cy, section, text, selected))| {
+            let drink_name = if text.is_empty() {
+                None
+            } else {
+                match_catalogue_name(&text, &catalog.drink_entries, 0.68).map(|(n, _)| n)
+            };
+            OverflowDrinkRow {
+                index: i,
+                section: section.to_string(),
+                text,
+                point: [OVERFLOW_ROW_TAP_X, round4(cy)],
+                selected,
+                drink_name,
+            }
+        })
+        .collect()
+}
+
+/// Parse candidate P-drinks (or P-items) and action buttons on a P-drink / P-item pick / swap / overflow screen.
+///
+/// Exact Rust port of `server/gk/agent/produce.py:parse_drink_offers`.
+pub fn parse_drink_offers(items: &[SceneItem], catalog: &ScreenCatalog) -> DrinkOffers {
+    let joined = all_clean_texts(items).join(" ");
+    let is_overflow = is_drink_overflow_screen(items, &joined);
+    if is_overflow {
+        let confirm_idx = find_any(
+            items,
+            &["残す", "決定する", "決定", "交換する", "交換"],
+            BUTTON_ONLY_KINDS,
+        );
+        let remaining_select = find_overflow_remaining_re(&joined);
+        let overflow_rows = parse_overflow_drink_rows(items, catalog, confirm_idx);
+        let confirm_el = confirm_idx.map(|i| UiTarget::from_item(i, &items[i]));
+        let has_confirm = confirm_el.is_some();
+        let confirm_enabled = confirm_el.as_ref().is_some_and(|c| c.state != "dim");
+        let slot_count = overflow_rows.len();
+        return DrinkOffers {
+            candidates: extract_offers(items, &catalog.drink_entries, "drink", false),
+            skip_el: None,
+            confirm_el,
+            replace_els: Vec::new(),
+            slot_count,
+            is_pitem: false,
+            selected_name: None,
+            is_overflow: true,
+            overflow_rows,
+            remaining_select,
+            receive_blocked_by_cap: false,
+            can_skip: false,
+            has_confirm,
+            confirm_enabled,
+            replace_slots: 0,
+        };
+    }
+
+    let replace_els: Vec<UiTarget> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| {
+            e.kind == "button" && {
+                let ct = clean_text(&e.text);
+                ["入れ替え", "交換", "破棄して獲得"]
+                    .iter()
+                    .any(|&w| ct.contains(w))
+            }
+        })
+        .map(|(i, e)| UiTarget::from_item(i, e))
+        .collect();
+
+    let new_badges: Vec<&SceneItem> = items
+        .iter()
+        .filter(|e| clean_text(&e.text) == "NEW" && (0.58..=0.66).contains(&e.centre()[1]))
+        .collect();
+    let slot_count = if new_badges.len() == 2
+        && new_badges
+            .iter()
+            .all(|b| (0.32..=0.68).contains(&b.centre()[0]))
+    {
+        2
+    } else {
+        3
+    };
+
+    let all_cands = extract_offers(items, &catalog.drink_entries, "drink", false);
+    let bottom_btns: Vec<usize> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.kind == "button" && e.centre()[1] >= 0.78)
+        .map(|(i, _)| i)
+        .collect();
+    const CONFIRM_WORDS: &[&str] = &[
+        "受け取る",
+        "獲得する",
+        "獲得",
+        "交換する",
+        "交換",
+        "決定する",
+        "決定",
+    ];
+    let mut confirm_idx: Option<usize> = None;
+    'exact_loop: for &w in CONFIRM_WORDS {
+        let cw = clean_text(w);
+        for &bi in &bottom_btns {
+            if clean_text(&items[bi].text) == cw {
+                confirm_idx = Some(bi);
+                break 'exact_loop;
+            }
+        }
+    }
+    if confirm_idx.is_none() {
+        'contains_loop: for &w in CONFIRM_WORDS {
+            let cw = clean_text(w);
+            for &bi in &bottom_btns {
+                let ct = clean_text(&items[bi].text);
+                if ct.contains(&cw) && !ct.contains("ガイド") && !ct.contains("ない") {
+                    confirm_idx = Some(bi);
+                    break 'contains_loop;
+                }
+            }
+        }
+    }
+    if confirm_idx.is_none() {
+        if let Some(cand) = find_any(items, CONFIRM_WORDS, BUTTON_ONLY_KINDS) {
+            if !clean_text(&items[cand].text).contains("ない") {
+                confirm_idx = Some(cand);
+            }
+        }
+    }
+    if confirm_idx.is_none() {
+        confirm_idx = items.iter().enumerate().find_map(|(i, e)| {
+            let ct = clean_text(&e.text);
+            if e.kind == "text"
+                && e.centre()[1] >= 0.78
+                && ct.contains("受け取る")
+                && !ct.contains("受け取らない")
+            {
+                Some(i)
+            } else {
+                None
+            }
+        });
+    }
+
+    let has_receive_confirm = confirm_idx.is_some_and(|ci| {
+        let ct = clean_text(&items[ci].text);
+        ct.contains("受け取る") && !ct.contains("受け取らない") && items[ci].centre()[1] >= 0.75
+    });
+
+    let tile_cands: Vec<OfferCandidate> = all_cands
+        .iter()
+        .filter(|c| items[c.element_index].kind == "tile")
+        .cloned()
+        .collect();
+    let preview_cands: Vec<OfferCandidate> = all_cands
+        .iter()
+        .filter(|c| {
+            let e = &items[c.element_index];
+            e.kind == "text" && (0.34..=0.56).contains(&e.centre()[1])
+        })
+        .cloned()
+        .collect();
+
+    let candidates = if !tile_cands.is_empty() {
+        tile_cands.clone()
+    } else if has_receive_confirm && !preview_cands.is_empty() {
+        all_cands
+            .iter()
+            .filter(|c| !preview_cands.contains(c))
+            .cloned()
+            .collect()
+    } else {
+        all_cands.clone()
+    };
+
+    let explicit_pitem = ["受け取るPアイテム", "Pアイテム選択", "Pアイテム獲得", "Pアイテム"]
+        .iter()
+        .any(|&w| joined.contains(w))
+        || matches_receive_pick_prompt(&joined, 8, &["Pアイテム", "アイテム", "アイテ"]);
+    let explicit_drink = ["Pドリンク", "Pドリン", "ドリンク"]
+        .iter()
+        .any(|&w| joined.contains(w))
+        || matches_receive_pick_prompt(&joined, 8, &["Pドリンク", "ドリンク"])
+        || matches_drink_skip_prompt(&joined);
+
+    let confirm_receive_primary =
+        has_receive_confirm && confirm_idx.is_some_and(|ci| items[ci].state == "primary");
+    let confirm_receive_enabled = has_receive_confirm
+        && confirm_idx.is_some_and(|ci| {
+            items[ci].state == "primary"
+                || (items[ci].state != "dim" && !preview_cands.is_empty())
+        });
+    let has_bottom_cap_pill = items
+        .iter()
+        .any(|e| clean_text(&e.text).contains("Pドリンク所持上限") && e.centre()[1] >= 0.80);
+    let receive_blocked_by_cap = has_receive_confirm
+        && confirm_idx.is_some_and(|ci| items[ci].state == "dim")
+        && has_bottom_cap_pill;
+    let is_pitem =
+        explicit_pitem || (!explicit_drink && all_cands.is_empty() && confirm_receive_primary);
+
+    let mut selected_name: Option<String> =
+        if !preview_cands.is_empty() && (!tile_cands.is_empty() || has_receive_confirm) {
+            Some(preview_cands[0].name.clone())
+        } else {
+            None
+        };
+    if selected_name.is_none() && confirm_receive_enabled {
+        selected_name = if is_pitem {
+            extract_picker_selected_title(items)
+        } else if let Some(first) = candidates.first() {
+            Some(first.name.clone())
+        } else {
+            extract_picker_selected_title(items)
+        };
+    }
+
+    let skip_el = find_picker_skip(items, &["破棄"]).map(|i| UiTarget::from_item(i, &items[i]));
+    let confirm_el = confirm_idx.map(|i| UiTarget::from_item(i, &items[i]));
+    let can_skip = skip_el.is_some();
+    let has_confirm = confirm_el.is_some();
+    let confirm_enabled = confirm_el.as_ref().is_some_and(|c| c.state != "dim");
+    let replace_slots = replace_els.len();
+
+    DrinkOffers {
+        candidates: if explicit_pitem { Vec::new() } else { candidates },
+        skip_el,
+        confirm_el,
+        replace_els,
+        slot_count,
+        is_pitem,
+        selected_name,
+        is_overflow: false,
+        overflow_rows: Vec::new(),
+        remaining_select: None,
+        receive_blocked_by_cap,
+        can_skip,
+        has_confirm,
+        confirm_enabled,
+        replace_slots,
+    }
+}
+
+/// Shared structured parser for `upgrade_pick`, `delete_pick`, and `change_pick`.
+pub fn parse_deck_picker(items: &[SceneItem], catalog: &ScreenCatalog, kind: &str) -> DeckPicker {
+    let canonical_kind = match kind {
+        "upgrade" | "upgrade_pick" => "upgrade_pick",
+        "delete" | "delete_pick" => "delete_pick",
+        "change" | "change_pick" => "change_pick",
+        other => other,
+    };
+    let is_change = canonical_kind == "change_pick";
+    let cp = parse_card_offers(items, catalog);
+    let cancel_el = find_bottom_cancel(items).map(|i| UiTarget::from_item(i, &items[i]));
+    let skip_el = cp.skip_el.clone().or_else(|| cancel_el.clone());
+    let joined = all_clean_texts(items).join(" ");
+
+    let mut trouble_candidates: Vec<String> = Vec::new();
+    let mut selectable_candidates: Vec<OfferCandidate> = Vec::new();
+    for c in &cp.candidates {
+        let trouble = catalog.is_trouble_card(&c.name);
+        if trouble && !trouble_candidates.contains(&c.name) {
+            trouble_candidates.push(c.name.clone());
+        }
+        if is_change && (trouble || items[c.element_index].state == "dim") {
+            continue;
+        }
+        selectable_candidates.push(c.clone());
+    }
+
+    let selected_base_name = cp
+        .selected_name
+        .as_deref()
+        .map(|s| base_card_name(s).to_string());
+    let confirm_enabled = cp
+        .confirm_el
+        .as_ref()
+        .is_some_and(|c| c.state != "dim")
+        && !joined.contains("スキルカードが選択されていません");
+    let is_confirm_modal = match canonical_kind {
+        "upgrade_pick" => joined.contains("スキルカードを強化しますか"),
+        "delete_pick" => joined.contains("スキルカードを削除しますか"),
+        "change_pick" => {
+            joined.contains("スキルカードをチェンジしますか")
+                || joined.contains("スキルカードチェンジ確認")
+                || joined.contains("チェンジ確認")
+        }
+        _ => false,
+    };
+
+    DeckPicker {
+        kind: canonical_kind.to_string(),
+        candidates: cp.candidates,
+        selectable_candidates,
+        trouble_candidates,
+        selected_name: cp.selected_name,
+        selected_base_name,
+        confirm_el: cp.confirm_el,
+        confirm_enabled,
+        can_skip: skip_el.is_some(),
+        has_confirm: cp.has_confirm,
+        skip_el,
+        cancel_el,
+        is_confirm_modal,
+    }
+}
+
+fn fallback_consult_item_price(
+    kind: &str,
+    name: &str,
+    catalog: &ScreenCatalog,
+    master: Option<&ProduceMaster>,
+) -> Option<i32> {
+    let m = master?;
+    let rarity = if kind == "drink" {
+        catalog.drink_rarity(name)
+    } else {
+        catalog.card_rarity(name)
+    };
+    let mut cost = m.consult_cost(kind, 0, Some(rarity));
+    if cost.is_none() && rarity == "N" {
+        cost = m.consult_cost(kind, 0, Some("R"));
+    }
+    cost
+}
+
+/// Parse the in-produce 相談 / 特別指導 shop screen.
+///
+/// Exact Rust port of `server/gk/agent/produce.py:parse_consult_screen`.
+pub fn parse_consult_shop(
+    items: &[SceneItem],
+    catalog: &ScreenCatalog,
+    master: Option<&ProduceMaster>,
+    upgrade_count: i32,
+    delete_count: i32,
+) -> ConsultShop {
+    let joined = all_clean_texts(items).join(" ");
+    let p_points = parse_ppoints_from_elements(items);
+    let is_exit_confirm = joined.contains("相談終了確認") || joined.contains("相談を終了しますか");
+    let is_exchange_confirm = joined.contains("交換確認") && joined.contains("Pポイント");
+
+    if is_exit_confirm {
+        let bottom: Vec<usize> = items
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.kind == "button" && e.centre()[1] >= 0.78 && e.state != "dim")
+            .map(|(i, _)| i)
+            .collect();
+        let mut confirm_idx: Option<usize> = None;
+        'exit_loop: for &w in &["決定", "決定する", "はい", "終了"] {
+            let cw = clean_text(w);
+            for &bi in &bottom {
+                if clean_text(&items[bi].text) == cw {
+                    confirm_idx = Some(bi);
+                    break 'exit_loop;
+                }
+            }
+        }
+        if confirm_idx.is_none() {
+            confirm_idx =
+                find_exact_or_contains(items, &["決定", "決定する", "はい"], BUTTON_ONLY_KINDS);
+        }
+        let confirm_el = confirm_idx.map(|i| UiTarget::from_item(i, &items[i]));
+        let has_confirm = confirm_el.is_some();
+        let confirm_enabled = confirm_el.as_ref().is_some_and(|c| c.state == "primary");
+        return ConsultShop {
+            p_points,
+            confirm_el,
+            is_exit_confirm: true,
+            has_confirm,
+            confirm_enabled,
+            ..ConsultShop::default()
+        };
+    }
+
+    if joined.contains("カスタマイズするスキルカード")
+        || (joined.contains("特別指導")
+            && joined.contains("カスタマイズ")
+            && joined.contains("終了"))
+    {
+        let exit_el = find_exact_or_contains(items, &["終了", "戻る"], BUTTON_TEXT_ICON_KINDS)
+            .map(|i| UiTarget::from_item(i, &items[i]));
+        let can_exit = exit_el.is_some();
+        return ConsultShop {
+            p_points,
+            exit_el,
+            can_exit,
+            is_tokubetsu_shido: true,
+            ..ConsultShop::default()
+        };
+    }
+
+    if is_exchange_confirm {
+        let bottom: Vec<usize> = items
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.kind == "button" && e.centre()[1] >= 0.78 && e.state != "dim")
+            .map(|(i, _)| i)
+            .collect();
+        let mut confirm_idx: Option<usize> = None;
+        'exch_loop: for &w in &["交換", "交換する", "購入", "決定", "はい"] {
+            let cw = clean_text(w);
+            for &bi in &bottom {
+                if clean_text(&items[bi].text) == cw {
+                    confirm_idx = Some(bi);
+                    break 'exch_loop;
+                }
+            }
+        }
+        if confirm_idx.is_none() {
+            confirm_idx = bottom
+                .iter()
+                .copied()
+                .find(|&bi| items[bi].state == "primary");
+        }
+        let confirm_el = confirm_idx.map(|i| UiTarget::from_item(i, &items[i]));
+        let has_confirm = confirm_el.is_some();
+        let confirm_enabled = confirm_el.as_ref().is_some_and(|c| c.state == "primary");
+        return ConsultShop {
+            p_points,
+            confirm_el,
+            is_exchange_confirm: true,
+            has_confirm,
+            confirm_enabled,
+            ..ConsultShop::default()
+        };
+    }
+
+    let mut upgrade_idx = find_exact_or_contains(items, &["スキルカード強化"], BUTTON_TEXT_KINDS);
+    if upgrade_idx.is_none() {
+        upgrade_idx = items.iter().enumerate().find_map(|(i, e)| {
+            let ct = clean_text(&e.text);
+            if e.kind == "button"
+                && (0.65..=0.82).contains(&e.centre()[1])
+                && ct.contains("強化")
+                && !ct.contains("削除")
+            {
+                Some(i)
+            } else {
+                None
+            }
+        });
+    }
+    if upgrade_idx.is_some_and(|i| is_sold_out_el(items, i)) {
+        upgrade_idx = None;
+    }
+
+    let mut delete_idx = find_exact_or_contains(items, &["スキルカード削除"], BUTTON_TEXT_KINDS);
+    if delete_idx.is_none() {
+        delete_idx = items.iter().enumerate().find_map(|(i, e)| {
+            let ct = clean_text(&e.text);
+            if e.kind == "button"
+                && (0.65..=0.82).contains(&e.centre()[1])
+                && ct.contains("削除")
+                && !ct.contains("強化")
+            {
+                Some(i)
+            } else {
+                None
+            }
+        });
+    }
+    if delete_idx.is_some_and(|i| is_sold_out_el(items, i)) {
+        delete_idx = None;
+    }
+
+    let exchange_idx = find_exact_or_contains(
+        items,
+        &["スキルカード交換", "スキルカードチェンジ"],
+        BUTTON_TEXT_KINDS,
+    );
+    let exit_idx = find_exact_or_contains(
+        items,
+        &["相談を終了", "相談終了", "終了", "戻る"],
+        BUTTON_TEXT_ICON_KINDS,
+    );
+    let confirm_idx = find_exact_or_contains(
+        items,
+        &["交換する", "購入する", "購入", "決定する", "決定", "はい"],
+        BUTTON_ONLY_KINDS,
+    );
+
+    // Top preview box (y < 0.27).
+    let mut preview_order: Vec<usize> = (0..items.len()).collect();
+    preview_order.sort_by(|&a, &b| {
+        let [ax, ay] = items[a].centre();
+        let [bx, by] = items[b].centre();
+        (items[a].kind != "text")
+            .cmp(&(items[b].kind != "text"))
+            .then_with(|| round2(ay).total_cmp(&round2(by)))
+            .then_with(|| round2(ax).total_cmp(&round2(bx)))
+    });
+    let mut selected_name: Option<String> = None;
+    for idx in preview_order {
+        let e = &items[idx];
+        if e.centre()[1] >= 0.27 || e.kind == "dialog" {
+            continue;
+        }
+        let c_hit = match_catalogue_name(&e.text, &catalog.card_entries, 0.68);
+        let d_hit = match_catalogue_name(&e.text, &catalog.drink_entries, 0.68);
+        let c_score = c_hit.as_ref().map_or(0.0, |(_, s)| *s);
+        if let Some((d_match, d_score)) = d_hit {
+            if d_score >= c_score {
+                selected_name = Some(d_match);
+                break;
+            }
+        }
+        if let Some((c_match, _)) = c_hit {
+            selected_name = Some(c_match);
+            break;
+        }
+    }
+
+    // Shop grid items (y >= 0.27).
+    let mut grid_order: Vec<usize> = (0..items.len()).collect();
+    grid_order.sort_by(|&a, &b| {
+        let [ax, ay] = items[a].centre();
+        let [bx, by] = items[b].centre();
+        round2(ay)
+            .total_cmp(&round2(by))
+            .then_with(|| round2(ax).total_cmp(&round2(bx)))
+    });
+    let mut cards: Vec<OfferCandidate> = Vec::new();
+    let mut drinks: Vec<OfferCandidate> = Vec::new();
+    let mut seen_spots: Vec<[f64; 2]> = Vec::new();
+    for idx in grid_order {
+        let e = &items[idx];
+        if e.kind == "dialog" || e.centre()[1] < 0.27 {
+            continue;
+        }
+        if is_sold_out_el(items, idx) {
+            continue;
+        }
+        let c_hit = match_catalogue_name(&e.text, &catalog.card_entries, 0.68);
+        let d_hit = match_catalogue_name(&e.text, &catalog.drink_entries, 0.68);
+        if c_hit.is_none() && d_hit.is_none() {
+            continue;
+        }
+        let pt = e.centre();
+        if seen_spots
+            .iter()
+            .any(|s| (pt[0] - s[0]).abs() < 0.05 && (pt[1] - s[1]).abs() < 0.05)
+        {
+            continue;
+        }
+        seen_spots.push(pt);
+        let price = nearby_price(items, idx);
+        let c_score = c_hit.as_ref().map_or(0.0, |(_, s)| *s);
+        if let Some((d_match, d_score)) = d_hit {
+            if d_score >= c_score {
+                let eff_price = price.or_else(|| {
+                    fallback_consult_item_price("drink", &d_match, catalog, master)
+                });
+                drinks.push(OfferCandidate {
+                    name: d_match,
+                    raw_text: e.text.trim().to_string(),
+                    match_score: d_score,
+                    box_xywh: e.box_or_default(),
+                    point: [round4(pt[0]), round4(pt[1])],
+                    element_index: idx,
+                    price: eff_price,
+                    kind: "drink".to_string(),
+                });
+                continue;
+            }
+        }
+        if let Some((c_match, c_score)) = c_hit {
+            let eff_price =
+                price.or_else(|| fallback_consult_item_price("card", &c_match, catalog, master));
+            cards.push(OfferCandidate {
+                name: c_match,
+                raw_text: e.text.trim().to_string(),
+                match_score: c_score,
+                box_xywh: e.box_or_default(),
+                point: [round4(pt[0]), round4(pt[1])],
+                element_index: idx,
+                price: eff_price,
+                kind: "card".to_string(),
+            });
+        }
+    }
+
+    let mut up_price = upgrade_idx.and_then(|i| nearby_price(items, i));
+    if upgrade_idx.is_some() && up_price.is_none() {
+        up_price = master.and_then(|m| m.consult_cost("upgrade", upgrade_count, None));
+    }
+    let mut del_price = delete_idx.and_then(|i| nearby_price(items, i));
+    if delete_idx.is_some() && del_price.is_none() {
+        del_price = master.and_then(|m| m.consult_cost("delete", delete_count, None));
+    }
+
+    let upgrade_el = upgrade_idx.map(|i| UiTarget::from_item(i, &items[i]));
+    let delete_el = delete_idx.map(|i| UiTarget::from_item(i, &items[i]));
+    let exchange_el = exchange_idx.map(|i| UiTarget::from_item(i, &items[i]));
+    let exit_el = exit_idx.map(|i| UiTarget::from_item(i, &items[i]));
+    let confirm_el = confirm_idx.map(|i| UiTarget::from_item(i, &items[i]));
+
+    let can_upgrade = upgrade_el.is_some();
+    let can_delete = delete_el.is_some();
+    let can_exchange = exchange_el.is_some();
+    let can_exit = exit_el.is_some();
+    let has_confirm = confirm_el.is_some();
+    let confirm_enabled = confirm_el.as_ref().is_some_and(|c| c.state == "primary");
+
+    ConsultShop {
+        p_points,
+        cards,
+        drinks,
+        upgrade_el,
+        delete_el,
+        exchange_el,
+        exit_el,
+        confirm_el,
+        upgrade_cost: up_price,
+        delete_cost: del_price,
+        selected_name,
+        is_exchange_confirm: false,
+        is_exit_confirm: false,
+        is_tokubetsu_shido: false,
+        can_upgrade,
+        can_delete,
+        can_exchange,
+        can_exit,
+        has_confirm,
+        confirm_enabled,
+    }
+}
+
+/// Parse produce dialogue / event options, two-tap preview state, and skip controls.
+///
+/// Exact Rust port of `server/gk/agent/produce.py:parse_event_screen`.
+pub fn parse_event_choices(items: &[SceneItem]) -> EventChoices {
+    let skip_idx = find_any(items, &["スキップ", "SKIP"], BUTTON_TEXT_ICON_KINDS);
+    let fast_idx = items
+        .iter()
+        .position(|e| clean_text(&e.text).contains("早送り"));
+    let advance_idx = find_any(items, &["次へ", "OK", "閉じる"], BUTTON_ONLY_KINDS);
+
+    let mut control_indices: HashSet<usize> = HashSet::new();
+    for idx in [skip_idx, fast_idx, advance_idx].into_iter().flatten() {
+        control_indices.insert(idx);
+    }
+    const CONTROL_WORDS: &[&str] = &[
+        "スキップ",
+        "SKIP",
+        "早送り",
+        "オート",
+        "AUTO",
+        "ログ",
+        "メニュー",
+        "非表示",
+        "次へ",
+        "OK",
+        "閉じる",
+    ];
+
+    let arrow_ys: Vec<f64> = items
+        .iter()
+        .filter(|e| {
+            matches!(clean_text(&e.text).as_str(), ">>" | ">" | "»" | "》")
+                && (0.46..=0.78).contains(&e.centre()[1])
+        })
+        .map(|e| e.centre()[1])
+        .collect();
+
+    let mut raw_choices: Vec<usize> = Vec::new();
+    let mut tooltip_indices: Vec<usize> = Vec::new();
+    for (i, e) in items.iter().enumerate() {
+        if control_indices.contains(&i) || e.kind != "button" {
+            continue;
+        }
+        let ct = clean_text(&e.text);
+        if ct.is_empty() || CONTROL_WORDS.contains(&ct.as_str()) {
+            continue;
+        }
+        if ct.chars().count() <= 1
+            || RANK_TOKEN_EXACT.contains(&ct.to_uppercase().as_str())
+            || matches!(ct.as_str(), ">>" | ">" | "»" | "》")
+            || is_pure_int(&ct, 1, 4)
+        {
+            continue;
+        }
+        let cy = e.centre()[1];
+        if EVENT_TOOLTIP_MARKERS.iter().any(|&m| ct.contains(m)) {
+            if (0.35..=0.78).contains(&cy) {
+                tooltip_indices.push(i);
+            }
+            continue;
+        }
+        if (0.46..=0.78).contains(&cy) {
+            raw_choices.push(i);
+        }
+    }
+
+    let has_left_aligned_pill = raw_choices
+        .iter()
+        .any(|&i| (items[i].box_or_default()[0] as f64) < 0.18);
+    const CHOICE_EFFECT_KEYWORDS: &[&str] = &[
+        "体力",
+        "回復",
+        "上昇",
+        "獲得",
+        "Pドリンク",
+        "スキルカード",
+        "Pポイント",
+        "チェンジ",
+    ];
+
+    let mut choice_indices: Vec<usize> = Vec::new();
+    for &i in &raw_choices {
+        let e = &items[i];
+        let b = e.box_or_default();
+        if has_left_aligned_pill && (b[0] as f64) >= 0.25 {
+            tooltip_indices.push(i);
+            continue;
+        }
+        let ct = clean_text(&e.text);
+        let cy = e.centre()[1];
+        let has_arrow = arrow_ys.iter().any(|&ay| (ay - cy).abs() < 0.04);
+        let is_speaker_zone = (0.68..=0.78).contains(&cy)
+            && (b[0] as f64) < 0.25
+            && (b[2] as f64) < 0.55
+            && e.state != "primary"
+            && !has_arrow
+            && !matches_event_delta_re(&ct)
+            && !CHOICE_EFFECT_KEYWORDS.iter().any(|&k| ct.contains(k));
+        if is_speaker_zone {
+            let has_dialogue_below = items.iter().enumerate().any(|(j, t)| {
+                j != i
+                    && t.kind == "text"
+                    && {
+                        let tcy = t.centre()[1];
+                        tcy >= cy + 0.01 && tcy <= 0.90
+                    }
+                    && clean_text(&t.text).chars().count() >= 2
+            });
+            if has_dialogue_below || (raw_choices.len() == 1 && ct.chars().count() <= 10) {
+                continue;
+            }
+        }
+        choice_indices.push(i);
+    }
+    choice_indices.sort_by(|&a, &b| items[a].centre()[1].total_cmp(&items[b].centre()[1]));
+
+    let mut selected_choice: Option<UiTarget> = None;
+    let mut selected_index: Option<usize> = None;
+    for (pos, &ci) in choice_indices.iter().enumerate() {
+        let e = &items[ci];
+        let cy = e.centre()[1];
+        let has_arrow = arrow_ys.iter().any(|&ay| (ay - cy).abs() < 0.04);
+        if e.state == "primary" || has_arrow {
+            selected_choice = Some(UiTarget::from_item(ci, e));
+            selected_index = Some(pos);
+            break;
+        }
+    }
+
+    let mut choice_tooltips: BTreeMap<usize, String> = BTreeMap::new();
+    for &ti in &tooltip_indices {
+        let tip = &items[ti];
+        let tip_txt = tip.text.trim();
+        if tip_txt.is_empty() {
+            continue;
+        }
+        let mut target_idx = selected_index;
+        if target_idx.is_none() && !choice_indices.is_empty() {
+            let tip_y = tip.centre()[1];
+            let mut below: Vec<(f64, usize)> = choice_indices
+                .iter()
+                .enumerate()
+                .filter_map(|(pos, &ci)| {
+                    let dy = items[ci].centre()[1] - tip_y;
+                    if (0.0..=0.14).contains(&dy) {
+                        Some((dy, pos))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            if !below.is_empty() {
+                below.sort_by(|a, b| a.0.total_cmp(&b.0));
+                target_idx = Some(below[0].1);
+            }
+        }
+        if let Some(pos) = target_idx {
+            choice_tooltips
+                .entry(pos)
+                .and_modify(|prev| {
+                    prev.push_str(" / ");
+                    prev.push_str(tip_txt);
+                })
+                .or_insert_with(|| tip_txt.to_string());
+        }
+    }
+
+    let tip_parts: Vec<&str> = tooltip_indices
+        .iter()
+        .map(|&ti| items[ti].text.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let tooltip_text = if tip_parts.is_empty() {
+        None
+    } else {
+        Some(tip_parts.join(" / "))
+    };
+
+    let choices: Vec<UiTarget> = choice_indices
+        .iter()
+        .map(|&ci| UiTarget::from_item(ci, &items[ci]))
+        .collect();
+    let skip_el = skip_idx.map(|i| UiTarget::from_item(i, &items[i]));
+    let fast_forward_el = fast_idx.map(|i| UiTarget::from_item(i, &items[i]));
+    let advance_el = advance_idx.map(|i| UiTarget::from_item(i, &items[i]));
+
+    EventChoices {
+        choices,
+        selected_choice,
+        selected_index,
+        choice_tooltips,
+        tooltip_text,
+        has_skip: skip_el.is_some(),
+        has_fast_forward: fast_forward_el.is_some(),
+        has_advance: advance_el.is_some(),
+        skip_el,
+        fast_forward_el,
+        advance_el,
+    }
+}
+
+/// Extract final rank, score, memory generation flags, and exit/next button from a result screen.
+///
+/// Exact Rust port of `server/gk/agent/produce.py:parse_result_screen`.
+pub fn parse_result_screen(items: &[SceneItem]) -> ResultScreen {
+    let joined = all_clean_texts(items).join(" ");
+    let mut rank = find_rank_labeled_re(&joined);
+    if rank.is_none() {
+        for e in items {
+            let ct = clean_text(&e.text).to_uppercase();
+            if RANK_TOKEN_EXACT.contains(&ct.as_str()) {
+                rank = Some(ct);
+                break;
+            }
+        }
+    }
+    if rank.is_none() {
+        for e in items {
+            let ct = clean_text(&e.text);
+            if let Some(r) = find_rank_re(&ct) {
+                rank = Some(r);
+                break;
+            }
+        }
+    }
+
+    let is_memory_photo_select = joined.contains("メモリーにするフォト")
+        || joined.contains("このフォトをアルバムに保存");
+    let joined_upper = joined.to_uppercase();
+    let is_memory_generate = joined.contains("メモリー生成")
+        || (items
+            .iter()
+            .any(|e| e.kind == "button" && matches!(clean_text(&e.text).as_str(), "生成" | "生成する"))
+            && (joined_upper.contains("MEMORY") || joined.contains("メモリー")));
+
+    let tap_to_next_idx = find_tap_to_next_el(items);
+    let bottom_tap_idx = find_bottom_tap_el(items);
+    let has_memory_ability_cue = MEMORY_REVEAL_ABILITY_CUES
+        .iter()
+        .any(|&w| joined_upper.contains(&clean_text(w).to_uppercase()));
+    let is_memory_reveal = (bottom_tap_idx.is_some() || tap_to_next_idx.is_some()) && has_memory_ability_cue;
+    let is_generated_memory_detail = is_generated_memory_detail_view(items, &joined);
+    let is_produce_complete = is_produce_complete_view(items, &joined);
+    let is_terminal_text = RESULT_TERMINAL_PHRASES
+        .iter()
+        .any(|&w| joined.contains(&clean_text(w)));
+
+    let mut score = find_score_re(&joined).or_else(|| find_pt_score_value(&joined));
+    if score.is_none()
+        && !(is_memory_photo_select
+            || is_memory_generate
+            || is_memory_reveal
+            || is_generated_memory_detail
+            || is_produce_complete)
+    {
+        let mut best: Option<i64> = None;
+        for e in items {
+            if e.kind == "button" {
+                continue;
+            }
+            let ct = clean_text(&e.text);
+            if is_standalone_score_re(&ct) {
+                if let Ok(v) = ct.replace(',', "").parse::<i64>() {
+                    best = Some(best.map_or(v, |b| b.max(v)));
+                }
+            }
+        }
+        score = best;
+    }
+
+    let done_idx = if is_generated_memory_detail {
+        find_bottom_next_el(items)
+    } else {
+        const RESULT_BTN_WORDS: &[&str] = &[
+            "生成",
+            "生成する",
+            "完了",
+            "終了",
+            "プロデュース終了",
+            "次へ",
+            "ホームへ",
+            "プロデュースへ",
+            "決定",
+            "OK",
+            "閉じる",
+        ];
+        let result_btn_clean: Vec<String> = RESULT_BTN_WORDS.iter().map(|w| clean_text(w)).collect();
+        let bottom_btns: Vec<usize> = items
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.kind == "button" && e.state != "dim" && e.centre()[1] >= 0.65)
+            .map(|(i, _)| i)
+            .collect();
+        let mut found: Option<usize> = None;
+        'bot_loop: for w in &result_btn_clean {
+            for &bi in &bottom_btns {
+                if clean_text(&items[bi].text) == *w {
+                    found = Some(bi);
+                    break 'bot_loop;
+                }
+            }
+        }
+        if found.is_none() {
+            let active_btns: Vec<usize> = items
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| e.kind == "button" && e.state != "dim")
+                .map(|(i, _)| i)
+                .collect();
+            'act_loop: for w in &result_btn_clean {
+                for &bi in &active_btns {
+                    if clean_text(&items[bi].text) == *w {
+                        found = Some(bi);
+                        break 'act_loop;
+                    }
+                }
+            }
+        }
+        if found.is_none() && is_produce_complete {
+            const COMPLETE_TEXT_WORDS: &[&str] =
+                &["終了", "完了", "次へ", "ホームへ", "プロデュースへ", "OK"];
+            let bottom_texts: Vec<usize> = items
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| e.kind == "text" && e.centre()[1] >= 0.78)
+                .map(|(i, _)| i)
+                .collect();
+            'txt_loop: for &w in COMPLETE_TEXT_WORDS {
+                let cw = clean_text(w);
+                for &bi in &bottom_texts {
+                    if clean_text(&items[bi].text) == cw {
+                        found = Some(bi);
+                        break 'txt_loop;
+                    }
+                }
+            }
+        }
+        found.or(tap_to_next_idx).or(bottom_tap_idx)
+    };
+
+    let memory_generated = is_memory_photo_select
+        || is_memory_generate
+        || is_memory_reveal
+        || is_generated_memory_detail
+        || joined.contains("メモリー獲得");
+
+    ResultScreen {
+        rank,
+        score,
+        memory_generated,
+        is_produce_complete,
+        is_generated_memory_detail,
+        is_memory_photo_select,
+        is_memory_generate,
+        is_memory_reveal,
+        is_terminal_text,
+        done_el: done_idx.map(|i| UiTarget::from_item(i, &items[i])),
+    }
+}
+
+/// Extract held P-drink names from bottom-bar `tile` elements (up to 3 slots).
+///
+/// Exact Rust port of `server/gk/agent/produce.py:extract_bottom_bar_drinks`.
+pub fn extract_bottom_bar_drinks(items: &[SceneItem], catalog: &ScreenCatalog) -> Vec<String> {
+    let mut found: Vec<(f64, String)> = Vec::new();
+    for e in items {
+        if e.kind != "tile" {
+            continue;
+        }
+        if !e.tile_class.is_empty() && e.tile_class != "drink" {
+            continue;
+        }
+        let [cx, cy] = e.centre();
+        if cy < 0.88 || cx > 0.42 {
+            continue;
+        }
+        if let Some((matched, _)) = match_catalogue_name(&e.text, &catalog.drink_entries, 0.72) {
+            found.push((cx, matched));
+        }
+    }
+    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    found
+        .into_iter()
+        .take(DEFAULT_MAX_DRINK_SLOTS)
+        .map(|(_, name)| name)
+        .collect()
+}

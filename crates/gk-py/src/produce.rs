@@ -1,15 +1,22 @@
 //! PyO3 bindings exposing `gk-produce` (masterdata + produce decision/scoring engine) to Python.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use gk_produce::{
     DangerReport, EventChoiceInput, EventEvalState, GuardAuditEntry, GuardDecision, GuardPolicy,
-    ProduceGuard, ProduceMaster, ProduceStageSpec, RolloutOptions, SceneItem, StatMap,
-    WeekHeuristicParams, WeekOptionInput, WeekStatus, add_card_to_deck, check_tap, classify_danger,
-    default_turns, eval_deck, fallback_stat_mults, idol_stat_weights, interp_curve, rank_cards,
-    rank_deletes, rank_drinks, rank_event_choices, rank_upgrades, recommend_week_action,
-    score_event_choice,
+    InspectOptions, ProduceGuard, ProduceMaster, ProduceStageSpec, RolloutOptions, SceneItem,
+    ScreenCatalog, StatMap, WeekHeuristicParams, WeekOptionInput, WeekStatus, add_card_to_deck,
+    check_tap, classify_danger, default_turns, eval_deck,
+    extract_bottom_bar_drinks as rs_extract_bottom_bar_drinks, fallback_stat_mults,
+    idol_stat_weights, inspect_produce_screen as rs_inspect_produce_screen, interp_curve,
+    parse_battle_hud as rs_parse_battle_hud, parse_card_offers as rs_parse_card_offers,
+    parse_consult_shop as rs_parse_consult_shop, parse_deck_picker as rs_parse_deck_picker,
+    parse_drink_offers as rs_parse_drink_offers, parse_event_choices as rs_parse_event_choices,
+    parse_result_screen as rs_parse_result_screen, parse_week_status as rs_parse_week_status,
+    rank_cards, rank_deletes, rank_drinks, rank_event_choices, rank_upgrades,
+    recommend_week_action, score_event_choice,
 };
 use gk_rules::{Card, CardRule, Effect, TurnType};
 use pyo3::exceptions::PyValueError;
@@ -935,6 +942,7 @@ fn py_items_to_scene(items: Vec<PySceneItem>) -> Vec<SceneItem> {
             kind,
             state,
             box_xywh,
+            tile_class: String::new(),
         })
         .collect()
 }
@@ -1110,4 +1118,404 @@ impl PyProduceGuard {
     fn clear_audit_log(&mut self) {
         self.inner.clear_audit_log();
     }
+}
+
+// ───────────────────────────── Produce screen classifier & parsers ─────────────────────────────
+
+fn extract_box_opt(obj: &Bound<'_, PyAny>) -> Option<[f32; 4]> {
+    if obj.is_none() {
+        return None;
+    }
+    if let Ok(b) = obj.extract::<[f32; 4]>() {
+        return Some(b);
+    }
+    if let Ok(v) = obj.extract::<Vec<f32>>() {
+        if v.len() >= 4 {
+            return Some([v[0], v[1], v[2], v[3]]);
+        }
+    }
+    None
+}
+
+fn py_elem_to_scene_item(obj: &Bound<'_, PyAny>, idx: usize) -> PyResult<SceneItem> {
+    // 5-tuple: (text, kind, state, box_xywh, tile_class)
+    if let Ok((text, kind, state, box_xywh, tile_class)) =
+        obj.extract::<(String, String, String, Option<[f32; 4]>, String)>()
+    {
+        return Ok(SceneItem {
+            text,
+            kind,
+            state,
+            box_xywh,
+            tile_class,
+        });
+    }
+    // 4-tuple: (text, kind, state, box_xywh)
+    if let Ok((text, kind, state, box_xywh)) = obj.extract::<PySceneItem>() {
+        return Ok(SceneItem {
+            text,
+            kind,
+            state,
+            box_xywh,
+            tile_class: String::new(),
+        });
+    }
+    // Mapping / dict: {"text", "kind", "state", "box" / "box_xywh", "tile_class" / "class" / "ref": {"kind"}}
+    if let Ok(d) = obj.downcast::<PyDict>() {
+        let text = d
+            .get_item("text")?
+            .and_then(|v| v.extract::<String>().ok())
+            .unwrap_or_default();
+        let kind = d
+            .get_item("kind")?
+            .and_then(|v| v.extract::<String>().ok())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "text".to_string());
+        let state = d
+            .get_item("state")?
+            .and_then(|v| v.extract::<String>().ok())
+            .unwrap_or_default();
+        let box_xywh = d
+            .get_item("box")?
+            .and_then(|v| extract_box_opt(&v))
+            .or_else(|| {
+                d.get_item("box_xywh")
+                    .ok()
+                    .flatten()
+                    .and_then(|v| extract_box_opt(&v))
+            })
+            .or_else(|| Some([0.1, (0.1 + 0.04 * idx as f32).min(0.92), 0.3, 0.04]));
+        let mut tile_class = d
+            .get_item("tile_class")?
+            .and_then(|v| v.extract::<String>().ok())
+            .unwrap_or_default();
+        if tile_class.is_empty() {
+            tile_class = d
+                .get_item("class")?
+                .and_then(|v| v.extract::<String>().ok())
+                .unwrap_or_default();
+        }
+        if tile_class.is_empty() {
+            if let Some(ref_val) = d.get_item("ref")? {
+                if let Ok(ref_dict) = ref_val.downcast::<PyDict>() {
+                    if let Some(rk) = ref_dict.get_item("kind")? {
+                        tile_class = rk.extract::<String>().unwrap_or_default();
+                    }
+                }
+            }
+        }
+        return Ok(SceneItem {
+            text,
+            kind,
+            state,
+            box_xywh,
+            tile_class,
+        });
+    }
+    // Plain string element
+    if let Ok(s) = obj.extract::<String>() {
+        return Ok(SceneItem {
+            text: s,
+            kind: "text".to_string(),
+            state: String::new(),
+            box_xywh: Some([0.1, (0.08 + 0.05 * idx as f32).min(0.92), 0.5, 0.04]),
+            tile_class: String::new(),
+        });
+    }
+    // `El`-like object with `.kind`, `.box`, `.text`, `.state`, `.tile_class` attributes
+    if obj.hasattr("kind")? && obj.hasattr("text")? {
+        let kind = obj
+            .getattr("kind")?
+            .extract::<String>()
+            .unwrap_or_else(|_| "text".to_string());
+        let text = obj.getattr("text")?.extract::<String>().unwrap_or_default();
+        let state = obj
+            .getattr("state")
+            .ok()
+            .and_then(|v| v.extract::<String>().ok())
+            .unwrap_or_default();
+        let box_xywh = obj
+            .getattr("box")
+            .ok()
+            .and_then(|v| extract_box_opt(&v))
+            .or_else(|| {
+                obj.getattr("box_xywh")
+                    .ok()
+                    .and_then(|v| extract_box_opt(&v))
+            });
+        let tile_class = obj
+            .getattr("tile_class")
+            .ok()
+            .and_then(|v| v.extract::<String>().ok())
+            .unwrap_or_default();
+        return Ok(SceneItem {
+            text,
+            kind,
+            state,
+            box_xywh,
+            tile_class,
+        });
+    }
+    Err(PyValueError::new_err(
+        "scene element must be a (text, kind, state, box[, tile_class]) tuple, dict, str, or El object",
+    ))
+}
+
+fn py_any_to_scene(scene: &Bound<'_, PyAny>) -> PyResult<Vec<SceneItem>> {
+    if scene.is_none() {
+        return Ok(Vec::new());
+    }
+    // `View`-like object with `.elements`
+    if scene.hasattr("elements")? {
+        let els = scene.getattr("elements")?;
+        let mut out = Vec::new();
+        for (idx, item) in els.try_iter()?.enumerate() {
+            out.push(py_elem_to_scene_item(&item?, idx)?);
+        }
+        return Ok(out);
+    }
+    // Scene dict (`{"elements": [...]}` or `{"title", "dialog", "texts"}`)
+    if let Ok(d) = scene.downcast::<PyDict>() {
+        if let Some(els) = d.get_item("elements")? {
+            if els.is_none() {
+                return Ok(Vec::new());
+            }
+            let mut out = Vec::new();
+            for (idx, item) in els.try_iter()?.enumerate() {
+                out.push(py_elem_to_scene_item(&item?, idx)?);
+            }
+            return Ok(out);
+        }
+        let mut out = Vec::new();
+        let mut y: f32 = 0.05;
+        if let Some(t) = d.get_item("title")? {
+            if let Ok(s) = t.extract::<String>() {
+                if !s.trim().is_empty() {
+                    out.push(SceneItem::with_box("text", s.trim(), [0.05, 0.02, 0.35, 0.04]));
+                }
+            }
+        }
+        if let Some(dl) = d.get_item("dialog")? {
+            if let Ok(s) = dl.extract::<String>() {
+                if !s.trim().is_empty() {
+                    out.push(SceneItem::with_box("dialog", s.trim(), [0.1, 0.25, 0.8, 0.06]));
+                }
+            }
+        }
+        if let Some(texts) = d.get_item("texts")? {
+            if !texts.is_none() {
+                for item in texts.try_iter()? {
+                    let s = item?.str()?.to_string();
+                    out.push(SceneItem::with_box("text", s, [0.1, y, 0.6, 0.04]));
+                    y = (y + 0.05).min(0.92);
+                }
+            }
+        }
+        return Ok(out);
+    }
+    // Multiline string
+    if let Ok(s) = scene.extract::<String>() {
+        return Ok(s
+            .lines()
+            .map(str::trim)
+            .filter(|ln| !ln.is_empty())
+            .enumerate()
+            .map(|(i, ln)| {
+                SceneItem::with_box(
+                    "text",
+                    ln,
+                    [0.1, (0.08 + 0.05 * i as f32).min(0.92), 0.7, 0.04],
+                )
+            })
+            .collect());
+    }
+    // Any iterable of scene items
+    let mut out = Vec::new();
+    for (idx, item) in scene.try_iter()?.enumerate() {
+        out.push(py_elem_to_scene_item(&item?, idx)?);
+    }
+    Ok(out)
+}
+
+fn resolve_catalog<'a>(
+    lib: Option<&'a PyLibrary>,
+    card_names: Option<Vec<String>>,
+    drink_names: Option<Vec<String>>,
+    item_names: Option<Vec<String>>,
+) -> Cow<'a, ScreenCatalog> {
+    if let Some(lib) = lib {
+        if card_names.is_none() && drink_names.is_none() && item_names.is_none() {
+            return Cow::Borrowed(&lib.catalog);
+        }
+        let mut cat = (*lib.catalog).clone();
+        if let Some(c) = card_names {
+            cat = cat.with_card_names(&c);
+        }
+        if let Some(d) = drink_names {
+            cat = cat.with_drink_names(&d);
+        }
+        if let Some(it) = item_names {
+            cat = cat.with_item_names(&it);
+        }
+        return Cow::Owned(cat);
+    }
+    Cow::Owned(ScreenCatalog::from_names(
+        card_names.as_deref().unwrap_or(&[]),
+        drink_names.as_deref().unwrap_or(&[]),
+        item_names.as_deref().unwrap_or(&[]),
+    ))
+}
+
+fn to_py_json<'py, T: serde::Serialize>(py: Python<'py>, value: &T) -> PyResult<Py<PyAny>> {
+    let v = serde_json::to_value(value).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    json_value_to_py(py, &v)
+}
+
+#[pyfunction]
+#[pyo3(signature = (items, lib=None, card_names=None, drink_names=None, item_names=None, post_produce=false, in_consult=false))]
+#[allow(clippy::too_many_arguments)]
+pub fn inspect_produce_screen<'py>(
+    py: Python<'py>,
+    items: &Bound<'py, PyAny>,
+    lib: Option<&PyLibrary>,
+    card_names: Option<Vec<String>>,
+    drink_names: Option<Vec<String>>,
+    item_names: Option<Vec<String>>,
+    post_produce: bool,
+    in_consult: bool,
+) -> PyResult<Py<PyAny>> {
+    let scene = py_any_to_scene(items)?;
+    let cat = resolve_catalog(lib, card_names, drink_names, item_names);
+    let info = rs_inspect_produce_screen(
+        &scene,
+        cat.as_ref(),
+        InspectOptions {
+            post_produce,
+            in_consult,
+        },
+    );
+    to_py_json(py, &info)
+}
+
+#[pyfunction]
+#[pyo3(signature = (items, total_weeks=18, midterm_week=10))]
+pub fn parse_week_status<'py>(
+    py: Python<'py>,
+    items: &Bound<'py, PyAny>,
+    total_weeks: u32,
+    midterm_week: u32,
+) -> PyResult<Py<PyAny>> {
+    let scene = py_any_to_scene(items)?;
+    let ws = rs_parse_week_status(&scene, total_weeks, midterm_week);
+    to_py_json(py, &ws)
+}
+
+#[pyfunction]
+#[pyo3(signature = (items, lib=None, card_names=None))]
+pub fn parse_card_offers<'py>(
+    py: Python<'py>,
+    items: &Bound<'py, PyAny>,
+    lib: Option<&PyLibrary>,
+    card_names: Option<Vec<String>>,
+) -> PyResult<Py<PyAny>> {
+    let scene = py_any_to_scene(items)?;
+    let cat = resolve_catalog(lib, card_names, None, None);
+    let res = rs_parse_card_offers(&scene, cat.as_ref());
+    to_py_json(py, &res)
+}
+
+#[pyfunction]
+#[pyo3(signature = (items, lib=None, drink_names=None))]
+pub fn parse_drink_offers<'py>(
+    py: Python<'py>,
+    items: &Bound<'py, PyAny>,
+    lib: Option<&PyLibrary>,
+    drink_names: Option<Vec<String>>,
+) -> PyResult<Py<PyAny>> {
+    let scene = py_any_to_scene(items)?;
+    let cat = resolve_catalog(lib, None, drink_names, None);
+    let res = rs_parse_drink_offers(&scene, cat.as_ref());
+    to_py_json(py, &res)
+}
+
+#[pyfunction]
+#[pyo3(signature = (items, kind="delete_pick", lib=None, card_names=None))]
+pub fn parse_deck_picker<'py>(
+    py: Python<'py>,
+    items: &Bound<'py, PyAny>,
+    kind: &str,
+    lib: Option<&PyLibrary>,
+    card_names: Option<Vec<String>>,
+) -> PyResult<Py<PyAny>> {
+    let scene = py_any_to_scene(items)?;
+    let cat = resolve_catalog(lib, card_names, None, None);
+    let res = rs_parse_deck_picker(&scene, cat.as_ref(), kind);
+    to_py_json(py, &res)
+}
+
+#[pyfunction]
+#[pyo3(signature = (items, lib=None, master=None, card_names=None, drink_names=None, upgrade_count=0, delete_count=0))]
+#[allow(clippy::too_many_arguments)]
+pub fn parse_consult_shop<'py>(
+    py: Python<'py>,
+    items: &Bound<'py, PyAny>,
+    lib: Option<&PyLibrary>,
+    master: Option<&PyProduceMaster>,
+    card_names: Option<Vec<String>>,
+    drink_names: Option<Vec<String>>,
+    upgrade_count: i32,
+    delete_count: i32,
+) -> PyResult<Py<PyAny>> {
+    let scene = py_any_to_scene(items)?;
+    let cat = resolve_catalog(lib, card_names, drink_names, None);
+    let res = rs_parse_consult_shop(
+        &scene,
+        cat.as_ref(),
+        master.map(|m| m.inner.as_ref()),
+        upgrade_count,
+        delete_count,
+    );
+    to_py_json(py, &res)
+}
+
+#[pyfunction]
+pub fn parse_event_choices<'py>(
+    py: Python<'py>,
+    items: &Bound<'py, PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let scene = py_any_to_scene(items)?;
+    let res = rs_parse_event_choices(&scene);
+    to_py_json(py, &res)
+}
+
+#[pyfunction]
+pub fn parse_result_screen<'py>(
+    py: Python<'py>,
+    items: &Bound<'py, PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let scene = py_any_to_scene(items)?;
+    let res = rs_parse_result_screen(&scene);
+    to_py_json(py, &res)
+}
+
+#[pyfunction]
+#[pyo3(signature = (items, lib=None, drink_names=None))]
+pub fn extract_bottom_bar_drinks(
+    items: &Bound<'_, PyAny>,
+    lib: Option<&PyLibrary>,
+    drink_names: Option<Vec<String>>,
+) -> PyResult<Vec<String>> {
+    let scene = py_any_to_scene(items)?;
+    let cat = resolve_catalog(lib, None, drink_names, None);
+    Ok(rs_extract_bottom_bar_drinks(&scene, cat.as_ref()))
+}
+
+#[pyfunction]
+pub fn parse_battle_hud<'py>(
+    py: Python<'py>,
+    items: &Bound<'py, PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let scene = py_any_to_scene(items)?;
+    let res = rs_parse_battle_hud(&scene);
+    to_py_json(py, &res)
 }
