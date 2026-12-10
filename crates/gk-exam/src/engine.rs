@@ -11,9 +11,9 @@ use crate::pool::CardPool;
 use crate::rng::{ExamRng, Rng};
 use crate::state::{
     ANXIETY_MULT, Action, BAD_MULT, CardMods, ChoiceRecord, DOUBLE_COST_MULT, DRAW_PER_TURN,
-    DelayedEntry, FRESH_GOOD, FRESH_IMPRESSION, FRESH_PERFECT, FULLPOWER_AT, ForcedChoice,
-    GOOD_MULT, HALF_COST_MULT, HAND_MAX, MetaPhase, OptionKey, PERFECT_PER_TURN, PctKind,
-    REST_HEAL, RepeatEntry, State, TURN_BUFF_COUNT, TriggerEntry, TurnBuff, WHIM_COSTS,
+    DelayedEntry, FRESH_GOOD, FRESH_IMPRESSION, FRESH_PERFECT, FULLPOWER_AT, FiredRecord,
+    ForcedChoice, GOOD_MULT, HALF_COST_MULT, HAND_MAX, MetaPhase, OptionKey, PERFECT_PER_TURN,
+    PctKind, REST_HEAL, RepeatEntry, State, TURN_BUFF_COUNT, TriggerEntry, TurnBuff, WHIM_COSTS,
     is_debuff_kind, stance_cost_mult, stance_index, stance_score_mult,
 };
 
@@ -180,6 +180,7 @@ pub fn new_state_with_pool<R: ExamRng>(
         is_lesson: false,
         clear_score: None,
         perfect_score: None,
+        fired_log: None,
     };
 
     if start {
@@ -561,7 +562,7 @@ fn reshuffle_discard<R: ExamRng>(s: &mut State, rng: &mut R) {
     rng.shuffle_instances(&mut s.deck);
 }
 
-fn draw_cards<R: ExamRng>(s: &mut State, rng: &mut R, n: usize) {
+pub fn draw_cards<R: ExamRng>(s: &mut State, rng: &mut R, n: usize) {
     for _ in 0..n {
         if s.deck.is_empty() {
             if s.discard.is_empty() {
@@ -1477,6 +1478,18 @@ pub fn apply_effects<R: ExamRng>(
     run_effects_inner(s, effects, rng, inst, depth, None, false);
 }
 
+/// Run a slice of effects with an explicit `direct` flag (`sim.run(..., direct=...)`).
+pub fn apply_effects_direct<R: ExamRng>(
+    s: &mut State,
+    effects: &[Effect],
+    rng: &mut R,
+    inst: Option<usize>,
+    depth: u8,
+    direct: bool,
+) {
+    run_effects_inner(s, effects, rng, inst, depth, None, direct);
+}
+
 fn run_effects_inner<R: ExamRng>(
     s: &mut State,
     effects: &[Effect],
@@ -1849,6 +1862,12 @@ fn fire_triggers<R: ExamRng>(
             }
         }
         let trig_arc = Arc::clone(&s.triggers[pos].trigger);
+        if let Some(log) = &mut s.fired_log {
+            log.push(FiredRecord::Trigger {
+                owner: inst,
+                trigger: Arc::clone(&trig_arc),
+            });
+        }
         run_effects_inner(s, &trig_arc.then, rng, inst, depth, None, false);
         if let Some(cur_pos) = s.triggers.iter().position(|t| t.id == tid) {
             if let Some(left) = s.triggers[cur_pos].left.as_mut() {
@@ -1914,6 +1933,13 @@ fn start_turn<R: ExamRng>(s: &mut State, rng: &mut R, first: bool) {
         due_list
     };
     for eff in due {
+        if let Some(log) = &mut s.fired_log {
+            log.push(FiredRecord::Delayed {
+                at_turn: s.turn,
+                at_end: false,
+                effects: Arc::clone(&eff),
+            });
+        }
         apply_effects(s, &eff, rng, None, 0);
     }
 
@@ -2098,10 +2124,23 @@ pub fn close_turn<R: ExamRng>(s: &mut State, rng: &mut R) -> bool {
         due_list
     };
     for eff in due {
+        if let Some(log) = &mut s.fired_log {
+            log.push(FiredRecord::Delayed {
+                at_turn: s.turn,
+                at_end: true,
+                effects: Arc::clone(&eff),
+            });
+        }
         apply_effects(s, &eff, rng, None, 0);
     }
 
     fire_triggers(s, rng, TriggerEvent::TurnEnd, "", 0, None, None, 0, None, false);
+
+    if s.impression > 0 {
+        if let Some(log) = &mut s.fired_log {
+            log.push(FiredRecord::ImpressionHit);
+        }
+    }
 
     let extra_imp = s.pct_sum(&PctKind::ImpressionExtra) as i32;
     let imp_hits = (1 + extra_imp).max(0);
@@ -2207,9 +2246,23 @@ pub fn add_stage(
     extra_draw: i32,
     now: usize,
 ) {
+    let opt_types: Option<Vec<Option<TurnType>>> =
+        turn_types.map(|tts| tts.iter().copied().map(Some).collect());
+    add_stage_opt(s, events, items, opt_types.as_deref(), extra_draw, now);
+}
+
+/// Install stage events, P items, optional per-turn types (`None` for unknown), and extra draw.
+pub fn add_stage_opt(
+    s: &mut State,
+    events: &BTreeMap<usize, Vec<Effect>>,
+    items: &[Vec<Effect>],
+    turn_types: Option<&[Option<TurnType>]>,
+    extra_draw: i32,
+    now: usize,
+) {
     if let Some(tts) = turn_types {
         s.turn_types.clear();
-        s.turn_types.extend(tts.iter().copied().map(Some));
+        s.turn_types.extend_from_slice(tts);
     }
     s.extra_draw += extra_draw;
     for (&turn, effs) in events {

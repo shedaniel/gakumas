@@ -224,6 +224,25 @@ impl PctKind {
             }
         }
     }
+
+    pub fn to_name(&self) -> String {
+        match self {
+            PctKind::ScoreBoost => "score_boost".to_string(),
+            PctKind::ScoreDown => "score_down".to_string(),
+            PctKind::ImpressionExtra => "impression_extra".to_string(),
+            PctKind::Timid => "timid".to_string(),
+            PctKind::Nervous => "nervous".to_string(),
+            PctKind::HandDown => "hand_down".to_string(),
+            PctKind::BoostFocus => "boost_focus".to_string(),
+            PctKind::BoostGood => "boost_good".to_string(),
+            PctKind::BoostImpression => "boost_impression".to_string(),
+            PctKind::BoostFullpower => "boost_fullpower".to_string(),
+            PctKind::BoostEnthusiasm => "boost_enthusiasm".to_string(),
+            PctKind::Gain(r) => format!("gain_{}", r.as_str()),
+            PctKind::Add(r) => format!("add_{}", r.as_str()),
+            PctKind::Other(s) => s.clone(),
+        }
+    }
 }
 
 pub fn parse_resource(s: &str) -> Option<Resource> {
@@ -300,6 +319,21 @@ pub struct ChoiceRecord {
     pub kind: String,
     pub options: Vec<OptionKey>,
     pub chosen: OptionKey,
+}
+
+/// Optional attribution record of non-card effects that fired (used by offline fidelity/divergence tools).
+#[derive(Debug, Clone, PartialEq)]
+pub enum FiredRecord {
+    Trigger {
+        owner: Option<usize>,
+        trigger: Arc<TriggerData>,
+    },
+    Delayed {
+        at_turn: usize,
+        at_end: bool,
+        effects: Arc<[Effect]>,
+    },
+    ImpressionHit,
 }
 
 /// Bitmask flags for turn-based resources that were newly applied this turn (`s.fresh`).
@@ -427,6 +461,8 @@ pub struct State {
     pub is_lesson: bool,
     pub clear_score: Option<i64>,
     pub perfect_score: Option<i64>,
+    /// When `Some`, records triggers, delayed effects, and 好印象 turn-end hits as they fire (`None` in search).
+    pub fired_log: Option<Vec<FiredRecord>>,
 }
 
 impl State {

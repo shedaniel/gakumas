@@ -164,6 +164,44 @@ impl CardPool {
         (pool, deck_ids)
     }
 
+    /// Build a pool containing only the library cards (plus `眠気`).
+    pub fn from_lib(lib: &BTreeMap<String, Card>) -> Self {
+        Self::build(&[], lib).0
+    }
+
+    /// Add (or reuse an exact match for) a card definition in this pool, returning its `CardId`.
+    pub fn add_card(&mut self, card: Card) -> CardId {
+        if card.name == "眠気" && card.card_type == CardType::Trouble && card.effects.is_empty() {
+            return self.sleepy_id;
+        }
+        if let Some(&existing) = self.by_name.get(&card.name) {
+            if self.cards[existing.0 as usize] == card {
+                return existing;
+            }
+        }
+        let id = CardId(self.cards.len() as u16);
+        let first_genki = card
+            .effects
+            .iter()
+            .position(|e| matches!(e, Effect::Gain { res: Resource::Genki, .. }));
+        let info = compute_eval_info(&card);
+        let upg = if card.upgraded {
+            None
+        } else {
+            let direct = format!("{}+", card.name);
+            self.by_name.get(&direct).copied().or_else(|| {
+                let alt = format!("{}+", replace_katakana_kanji_one(&card.name));
+                self.by_name.get(&alt).copied()
+            })
+        };
+        self.by_name.entry(card.name.clone()).or_insert(id);
+        self.cards.push(card);
+        self.first_genki_idx.push(first_genki);
+        self.eval_info.push(info);
+        self.upgrade_of.push(upg);
+        id
+    }
+
     #[inline]
     pub fn get(&self, id: CardId) -> &Card {
         &self.cards[id.0 as usize]

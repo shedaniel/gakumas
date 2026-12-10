@@ -55,7 +55,7 @@ def decision_key(s: State) -> tuple:
     if s.reshuffle_u and s.reshuffle_pos < len(s.reshuffle_u):
         extra += (tuple(s.discard),)
     return tuple(tuple(sorted(getattr(s, k))) if k in _UNORDERED else _canon(getattr(s, k))
-                 for k in State.__slots__ if k not in _SKIP) + extra
+                 for k in State._FIELDS if k not in _SKIP) + extra
 
 
 def next_decision(s: State, action: int, seeds: int = SEEDS) -> State | None:

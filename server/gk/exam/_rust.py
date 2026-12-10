@@ -8,15 +8,16 @@ from __future__ import annotations
 
 import importlib
 import importlib.util
-import json
 import logging
 import os
 import threading
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from . import sim
-from .rulelang import card_to_rule, load_cards, rules_dir, rules_of
+from .rulelang import rules_dir
+
+if TYPE_CHECKING:
+    from . import sim
 
 log = logging.getLogger("gk.exam._rust")
 
@@ -156,126 +157,6 @@ def distill_model(path: str | Path) -> Any | None:
         return m
 
 
-def state_to_snapshot(s: sim.State) -> tuple[str, str | None]:
-    """Serialize a live Python `sim.State` into `(snapshot_json, custom_cards_json)` for `PyExam.from_snapshot`.
-
-    Preserves every field of `sim.State`, including custom/synthetic cards, per-instance card
-    overrides, `fresh`, `unfresh`, `whim`, `meta`, `debuff_order`, `known`, partial `turn_types`,
-    `delayed`, `triggers`, `repeat`, and `next_cost`.
-    """
-    base_cards = load_cards()
-    card_overrides: dict[str, dict] = {}
-    custom: dict[str, dict] = {}
-    seen_custom_cards: dict[str, Any] = {}
-
-    for idx, c in enumerate(s.cards):
-        if c.name == "眠気" and c == sim.SLEEPY:
-            continue
-        base = base_cards.get(c.name)
-        if base is c or base == c:
-            continue
-        rule = card_to_rule(c)
-        card_overrides[str(idx)] = rule
-        if c.name not in seen_custom_cards:
-            seen_custom_cards[c.name] = c
-            custom[c.name] = rule
-
-    if s.lib and s.lib is not base_cards:
-        for name, c in s.lib.items():
-            if name in custom:
-                continue
-            base = base_cards.get(name)
-            if base is not c and base != c:
-                custom[name] = card_to_rule(c)
-
-    delayed = [[int(t), bool(at_end), rules_of(effs)] for t, at_end, effs in s.delayed]
-    triggers = []
-    for trig, left, expiry, count, owner in s.triggers:
-        raw = rules_of([trig])[0]
-        raw.pop("do", None)
-        triggers.append({
-            "trigger": raw,
-            "left": left,
-            "expiry": expiry,
-            "count": int(count),
-            "owner": owner,
-        })
-
-    snap = {
-        "card_names": [c.name for c in s.cards],
-        "card_overrides": card_overrides,
-        "mods": [list(m) for m in s.mods],
-        "deck": list(s.deck),
-        "hand": list(s.hand),
-        "discard": list(s.discard),
-        "removed": list(s.removed),
-        "held": list(s.held),
-        "turn": int(s.turn),
-        "max_turns": int(s.max_turns),
-        "mults": [float(x) for x in s.mults],
-        "turn_types": list(s.turn_types),
-        "score": int(s.score),
-        "stamina": int(s.stamina),
-        "max_stamina": int(s.max_stamina),
-        "genki": int(s.genki),
-        "impression": int(s.impression),
-        "focus": int(s.focus),
-        "motivation": int(s.motivation),
-        "good": int(s.good),
-        "perfect": int(s.perfect),
-        "fullpower": int(s.fullpower),
-        "fullpower_total": int(s.fullpower_total),
-        "enthusiasm": int(s.enthusiasm),
-        "consumed_genki": int(s.consumed_genki),
-        "consumed_impression": int(s.consumed_impression),
-        "consumed_stamina": int(s.consumed_stamina),
-        "stance": s.stance or "",
-        "stance_level": int(s.stance_level),
-        "stance_counts": {k: int(v) for k, v in s.stance_counts.items()},
-        "stance_changes": int(s.stance_changes),
-        "tbuff": {k: int(v) for k, v in s.tbuff.items()},
-        "cost_cut": int(s.cost_cut),
-        "debuff_immune": int(s.debuff_immune),
-        "debuff_order": list(s.debuff_order),
-        "pct": {k: [[float(v), t] for v, t in xs] for k, xs in s.pct.items()},
-        "fresh": sorted(s.fresh),
-        "unfresh": bool(s.unfresh),
-        "whim": [[int(k), int(v)] for k, v in s.whim.items()],
-        "plays_left": int(s.plays_left),
-        "cards_used": int(s.cards_used),
-        "turn_uses": int(s.turn_uses),
-        "turn_active_uses": int(s.turn_active_uses),
-        "turn_mental_uses": int(s.turn_mental_uses),
-        "delayed": delayed,
-        "triggers": triggers,
-        "repeat": [[int(r.n), bool(r.active_only), int(r.uses), r.turns] for r in s.repeat],
-        "next_cost": [int(s.next_cost[0]), int(s.next_cost[1])] if s.next_cost else None,
-        "turn_over": bool(s.turn_over),
-        "done": bool(s.done),
-        "trouble": int(s.trouble),
-        "last_type": s.last_type or "",
-        "extra_draw": int(s.extra_draw),
-        "meta": int(s.meta) if isinstance(s.meta, int) else (s.meta or ""),
-        "meta_half": int(s.meta_half),
-        "known": int(s.known),
-        "reshuffle_u": [[float(lo), float(hi)] for lo, hi in (s.reshuffle_u or ())],
-        "reshuffle_pos": int(s.reshuffle_pos),
-        "drinks": [None if d is None else d.name for d in s.drinks],
-        "is_lesson": bool(s.is_lesson),
-        "clear_score": None if s.clear_score is None else int(s.clear_score),
-        "perfect_score": None if s.perfect_score is None else int(s.perfect_score),
-    }
-    snap_json = json.dumps(snap, ensure_ascii=False)
-    custom_json = json.dumps(custom, ensure_ascii=False) if custom else None
-    return snap_json, custom_json
-
-
 def state_to_exam(s: sim.State, seed: int = 0) -> Any:
-    """Convert a live Python `sim.State` into a `gk_py.PyExam`."""
-    mod = load()
-    lib = library()
-    snap_json, custom_json = state_to_snapshot(s)
-    exam = mod.PyExam.from_snapshot(lib, snap_json, custom_json, int(seed) & ((1 << 64) - 1))
-    if s.forced:
-        exam.set_forced(list(s.forced))
-    return exam
+    """Return a cloned `gk_py.PyExam` for `s` (microsecond clone, no JSON round-trip)."""
+    return s.to_exam(seed)

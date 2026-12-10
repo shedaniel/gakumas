@@ -5,21 +5,22 @@ use std::time::Instant;
 
 use gk_exam::{
     Action, BeamConfig, BeamMode, CardMods, CardPool, DRINK_BASE, DelayedEntry, DistillModel,
-    ExamRng, FRESH_GOOD, FRESH_IMPRESSION, FRESH_PERFECT, ForcedChoice, MetaPhase, Objective,
-    OptionKey, PctEntry, PctKind, PlanWeights, RACE_Z, REST, RepeatEntry, Rng, RolloutPolicy,
-    SearchConfig, SearchResult, StageSetup, State, TriggerEntry, TurnBuff, add_stage, apply,
-    beam_evaluate, begin, choice_points, end_turn, evaluate, evaluate_choices, evaluate_spread,
-    legal_actions, new_state, new_state_with_pool, playable, playout_with_policy, projection,
-    rollout_decks, shuffle_pile, step, value, variants, weights_for,
+    ExamRng, FRESH_GOOD, FRESH_IMPRESSION, FRESH_PERFECT, FiredRecord, ForcedChoice, MetaPhase,
+    Objective, OptionKey, PctEntry, PctKind, PlanWeights, RACE_Z, REST, RepeatEntry, Rng,
+    RolloutPolicy, SearchConfig, SearchResult, StageSetup, State, TriggerEntry, TurnBuff,
+    add_stage, add_stage_opt, apply, apply_effects_direct, beam_evaluate, begin, choice_points,
+    close_turn, draw_cards, end_turn, evaluate, evaluate_choices, evaluate_spread, legal_actions,
+    new_state, new_state_with_pool, playable, playout_with_policy, projection, rollout_decks,
+    shuffle_pile, sleepy_card, stamina_cost, step, upgrade_inst, value, variants, weights_for,
 };
 use gk_rules::{
-    Card, CardRule, CardType, Drink, Effect, ItemRule, StanceKind, TriggerData, TurnType,
-    load_cards, load_drinks, load_item_db,
+    Card, CardRule, CardType, Drink, DrinkRule, Effect, ItemRule, StanceKind, TriggerData,
+    TurnType, load_cards, load_drinks, load_item_db, render_effect, render_effects,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
 // ───────────────────────────── helpers ─────────────────────────────
@@ -402,7 +403,7 @@ struct StateSnapshot {
     perfect_score: Option<i64>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 struct TriggerSnapshot {
     trigger: TriggerData,
     left: Option<i32>,
@@ -410,6 +411,100 @@ struct TriggerSnapshot {
     #[serde(default)]
     count: i32,
     owner: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DrinkSlotSpec {
+    name: String,
+    #[serde(default)]
+    rule: Option<DrinkRule>,
+}
+
+fn parse_drink_slots(
+    drink_lib: &BTreeMap<String, Drink>,
+    drinks_json: &str,
+) -> PyResult<Vec<Option<Arc<Drink>>>> {
+    let raw: Vec<Option<DrinkSlotSpec>> = serde_json::from_str(drinks_json)
+        .map_err(|e| PyValueError::new_err(format!("invalid drinks_json: {e}")))?;
+    let mut slots = Vec::with_capacity(raw.len());
+    for slot in raw {
+        match slot {
+            None => slots.push(None),
+            Some(spec) => {
+                let d = if let Some(rule) = spec.rule {
+                    rule.to_drink(spec.name)
+                } else {
+                    drink_lib
+                        .get(&spec.name)
+                        .ok_or_else(|| {
+                            PyValueError::new_err(format!("unknown drink: `{}`", spec.name))
+                        })?
+                        .clone()
+                };
+                slots.push(Some(Arc::new(d)));
+            }
+        }
+    }
+    Ok(slots)
+}
+
+fn py_to_option_key(obj: &Bound<'_, PyAny>) -> PyResult<OptionKey> {
+    if obj.is_none() {
+        return Ok(OptionKey::None);
+    }
+    if let Ok((name, (param, times, cost, genki))) =
+        obj.extract::<(String, (i32, i32, i32, i32))>()
+    {
+        return Ok(OptionKey::Card {
+            name,
+            mods: CardMods {
+                param,
+                times,
+                cost,
+                genki,
+            },
+        });
+    }
+    Err(PyValueError::new_err(
+        "option key must be None or (name, (param, times, cost, genki))",
+    ))
+}
+
+fn forced_choice_to_py<'py>(py: Python<'py>, fc: &ForcedChoice) -> PyResult<Py<PyAny>> {
+    match fc {
+        ForcedChoice::None => Ok(py.None()),
+        ForcedChoice::Name(name) => Ok(name.as_str().into_pyobject(py)?.into_any().unbind()),
+        ForcedChoice::Exact(ok) => option_key_to_py(py, ok),
+    }
+}
+
+fn resolve_card_id(
+    state: &mut State,
+    lib: &PyLibrary,
+    name: &str,
+    rule_json: Option<&str>,
+) -> PyResult<gk_exam::CardId> {
+    if let Some(rj) = rule_json {
+        let rule: CardRule = serde_json::from_str(rj)
+            .map_err(|e| PyValueError::new_err(format!("invalid card rule JSON: {e}")))?;
+        let card = rule.to_card(name.to_string());
+        if let Some(existing) = state.pool.id_by_name(name) {
+            if state.pool.get(existing) == &card {
+                return Ok(existing);
+            }
+        }
+        return Ok(Arc::make_mut(&mut state.pool).add_card(card));
+    }
+    if name == "眠気" {
+        return Ok(state.pool.sleepy_id());
+    }
+    if let Some(existing) = state.pool.id_by_name(name) {
+        return Ok(existing);
+    }
+    if let Some(card) = lib.cards.get(name) {
+        return Ok(Arc::make_mut(&mut state.pool).add_card(card.clone()));
+    }
+    Err(PyValueError::new_err(format!("unknown card: `{name}`")))
 }
 
 fn parse_meta_phase(v: &serde_json::Value) -> MetaPhase {
@@ -691,6 +786,7 @@ struct PyLibrary {
     cards: BTreeMap<String, Card>,
     items: BTreeMap<String, ItemRule>,
     drinks: BTreeMap<String, Drink>,
+    base_pool: Arc<CardPool>,
 }
 
 #[pymethods]
@@ -701,7 +797,13 @@ impl PyLibrary {
         let cards = load_cards(dir).map_err(|e| PyValueError::new_err(e.to_string()))?;
         let items = load_item_db(dir).map_err(|e| PyValueError::new_err(e.to_string()))?;
         let drinks = load_drinks(dir).map_err(|e| PyValueError::new_err(e.to_string()))?;
-        Ok(Self { cards, items, drinks })
+        let base_pool = Arc::new(CardPool::from_lib(&cards));
+        Ok(Self {
+            cards,
+            items,
+            drinks,
+            base_pool,
+        })
     }
 
     fn __len__(&self) -> usize {
@@ -882,6 +984,150 @@ impl PyExam {
         })
     }
 
+    /// Construct an empty `PyExam` (0 cards, 0 turns, 0 stamina) for bare `State.__new__`.
+    #[staticmethod]
+    fn blank() -> Self {
+        let mut rng = Rng::seed_from_u64(0);
+        let pool = Arc::new(CardPool::from_lib(&BTreeMap::new()));
+        let state = new_state_with_pool(pool, &[], &[], 0, &mut rng, Some(0), false);
+        Self { state, rng }
+    }
+
+    /// Construct a `PyExam` directly from Python `sim.new_state` arguments without a JSON state snapshot.
+    #[staticmethod]
+    #[pyo3(signature = (
+        lib,
+        deck_names,
+        turns,
+        stamina,
+        seed=0,
+        max_stamina=None,
+        start=true,
+        use_base_lib=false,
+        deck_overrides_json=None,
+        custom_lib_json=None,
+        drinks_json=None,
+        is_lesson=false,
+        clear_score=None,
+        perfect_score=None
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn create(
+        lib: &PyLibrary,
+        deck_names: Vec<String>,
+        turns: Vec<f64>,
+        stamina: i32,
+        seed: u64,
+        max_stamina: Option<i32>,
+        start: bool,
+        use_base_lib: bool,
+        deck_overrides_json: Option<&str>,
+        custom_lib_json: Option<&str>,
+        drinks_json: Option<&str>,
+        is_lesson: bool,
+        clear_score: Option<i64>,
+        perfect_score: Option<i64>,
+    ) -> PyResult<Self> {
+        let mut rng = Rng::seed_from_u64(seed);
+        let mut state = if use_base_lib && deck_overrides_json.is_none() && custom_lib_json.is_none()
+        {
+            let mut deck_ids = Vec::with_capacity(deck_names.len());
+            let mut all_found = true;
+            for name in &deck_names {
+                if let Some(cid) = lib.base_pool.id_by_name(name) {
+                    deck_ids.push(cid);
+                } else {
+                    all_found = false;
+                    break;
+                }
+            }
+            if all_found {
+                new_state_with_pool(
+                    Arc::clone(&lib.base_pool),
+                    &deck_ids,
+                    &turns,
+                    stamina,
+                    &mut rng,
+                    max_stamina,
+                    false,
+                )
+            } else {
+                return Err(PyValueError::new_err(
+                    "unknown card in deck_names without override",
+                ));
+            }
+        } else {
+            let overrides: HashMap<usize, CardRule> = match deck_overrides_json {
+                Some(js) => serde_json::from_str(js).map_err(|e| {
+                    PyValueError::new_err(format!("invalid deck_overrides_json: {e}"))
+                })?,
+                None => HashMap::new(),
+            };
+            let custom_lib: BTreeMap<String, Card> = match custom_lib_json {
+                Some(js) => {
+                    let raw: BTreeMap<String, CardRule> = serde_json::from_str(js).map_err(|e| {
+                        PyValueError::new_err(format!("invalid custom_lib_json: {e}"))
+                    })?;
+                    raw.into_iter()
+                        .map(|(n, r)| (n.clone(), r.to_card(n)))
+                        .collect()
+                }
+                None => BTreeMap::new(),
+            };
+            let mut deck_cards = Vec::with_capacity(deck_names.len());
+            for (idx, name) in deck_names.iter().enumerate() {
+                let c = if let Some(rule) = overrides.get(&idx) {
+                    rule.to_card(name.clone())
+                } else if let Some(c) = custom_lib.get(name) {
+                    c.clone()
+                } else if name == "眠気" {
+                    sleepy_card()
+                } else if let Some(c) = lib.cards.get(name) {
+                    c.clone()
+                } else {
+                    return Err(PyValueError::new_err(format!("unknown card in deck: `{name}`")));
+                };
+                deck_cards.push(c);
+            }
+            let (pool, deck_ids) = if use_base_lib {
+                if custom_lib.is_empty() {
+                    let mut p = (*lib.base_pool).clone();
+                    let ids: Vec<_> = deck_cards.into_iter().map(|c| p.add_card(c)).collect();
+                    (p, ids)
+                } else {
+                    let mut merged = lib.cards.clone();
+                    for (k, v) in custom_lib {
+                        merged.insert(k, v);
+                    }
+                    CardPool::build(&deck_cards, &merged)
+                }
+            } else {
+                CardPool::build(&deck_cards, &custom_lib)
+            };
+            new_state_with_pool(
+                Arc::new(pool),
+                &deck_ids,
+                &turns,
+                stamina,
+                &mut rng,
+                max_stamina,
+                false,
+            )
+        };
+
+        if let Some(dj) = drinks_json {
+            let slots = parse_drink_slots(&lib.drinks, dj)?;
+            state.set_drink_slots(slots);
+        }
+        state.clear_score = clear_score;
+        state.perfect_score = perfect_score;
+        state.is_lesson = is_lesson;
+        if start {
+            begin(&mut state, &mut rng);
+        }
+        Ok(Self { state, rng })
+    }
+
     /// Install stage events, P items, turn types, and extra draw onto this state (`sim.add_stage`).
     #[pyo3(signature = (events_json, items_json, turn_types=None, extra_draw=0, now=0))]
     fn add_stage(
@@ -903,12 +1149,9 @@ impl PyExam {
         }
         let items: Vec<Vec<Effect>> = serde_json::from_str(items_json)
             .map_err(|e| PyValueError::new_err(format!("invalid items_json: {e}")))?;
-        let parsed_types: Option<Vec<TurnType>> = turn_types.map(|ts| {
-            ts.iter()
-                .filter_map(|t| parse_turn_type(t))
-                .collect::<Vec<_>>()
-        });
-        add_stage(
+        let parsed_types: Option<Vec<Option<TurnType>>> =
+            turn_types.map(|ts| ts.iter().map(|t| parse_turn_type(t)).collect());
+        add_stage_opt(
             &mut self.state,
             &events,
             &items,
@@ -924,11 +1167,21 @@ impl PyExam {
         begin(&mut self.state, &mut self.rng);
     }
 
-    // ── Getters ──
+    fn begin_seeded(&mut self, seed: u64) {
+        let mut r = Rng::seed_from_u64(seed);
+        begin(&mut self.state, &mut r);
+    }
+
+    // ── Getters & Setters ──
 
     #[getter]
     fn score(&self) -> i64 {
         self.state.score
+    }
+
+    #[setter]
+    fn set_score(&mut self, v: i64) {
+        self.state.score = v;
     }
 
     #[getter]
@@ -936,9 +1189,19 @@ impl PyExam {
         self.state.stamina
     }
 
+    #[setter]
+    fn set_stamina(&mut self, v: i32) {
+        self.state.stamina = v;
+    }
+
     #[getter]
     fn max_stamina(&self) -> i32 {
         self.state.max_stamina
+    }
+
+    #[setter]
+    fn set_max_stamina(&mut self, v: i32) {
+        self.state.max_stamina = v;
     }
 
     #[getter]
@@ -946,9 +1209,19 @@ impl PyExam {
         self.state.genki
     }
 
+    #[setter]
+    fn set_genki(&mut self, v: i32) {
+        self.state.genki = v;
+    }
+
     #[getter]
     fn impression(&self) -> i32 {
         self.state.impression
+    }
+
+    #[setter]
+    fn set_impression(&mut self, v: i32) {
+        self.state.impression = v;
     }
 
     #[getter]
@@ -956,9 +1229,19 @@ impl PyExam {
         self.state.focus
     }
 
+    #[setter]
+    fn set_focus(&mut self, v: i32) {
+        self.state.focus = v;
+    }
+
     #[getter]
     fn motivation(&self) -> i32 {
         self.state.motivation
+    }
+
+    #[setter]
+    fn set_motivation(&mut self, v: i32) {
+        self.state.motivation = v;
     }
 
     #[getter]
@@ -966,9 +1249,19 @@ impl PyExam {
         self.state.good
     }
 
+    #[setter]
+    fn set_good(&mut self, v: i32) {
+        self.state.good = v;
+    }
+
     #[getter]
     fn perfect(&self) -> i32 {
         self.state.perfect
+    }
+
+    #[setter]
+    fn set_perfect(&mut self, v: i32) {
+        self.state.perfect = v;
     }
 
     #[getter]
@@ -976,9 +1269,59 @@ impl PyExam {
         self.state.fullpower
     }
 
+    #[setter]
+    fn set_fullpower(&mut self, v: i32) {
+        self.state.fullpower = v;
+    }
+
+    #[getter]
+    fn fullpower_total(&self) -> i32 {
+        self.state.fullpower_total
+    }
+
+    #[setter]
+    fn set_fullpower_total(&mut self, v: i32) {
+        self.state.fullpower_total = v;
+    }
+
     #[getter]
     fn enthusiasm(&self) -> i32 {
         self.state.enthusiasm
+    }
+
+    #[setter]
+    fn set_enthusiasm(&mut self, v: i32) {
+        self.state.enthusiasm = v;
+    }
+
+    #[getter]
+    fn consumed_genki(&self) -> i32 {
+        self.state.consumed_genki
+    }
+
+    #[setter]
+    fn set_consumed_genki(&mut self, v: i32) {
+        self.state.consumed_genki = v;
+    }
+
+    #[getter]
+    fn consumed_impression(&self) -> i32 {
+        self.state.consumed_impression
+    }
+
+    #[setter]
+    fn set_consumed_impression(&mut self, v: i32) {
+        self.state.consumed_impression = v;
+    }
+
+    #[getter]
+    fn consumed_stamina(&self) -> i32 {
+        self.state.consumed_stamina
+    }
+
+    #[setter]
+    fn set_consumed_stamina(&mut self, v: i32) {
+        self.state.consumed_stamina = v;
     }
 
     #[getter]
@@ -986,9 +1329,19 @@ impl PyExam {
         self.state.turn
     }
 
+    #[setter]
+    fn set_turn(&mut self, v: usize) {
+        self.state.turn = v;
+    }
+
     #[getter]
     fn max_turns(&self) -> usize {
         self.state.max_turns
+    }
+
+    #[setter]
+    fn set_max_turns(&mut self, v: usize) {
+        self.state.max_turns = v;
     }
 
     #[getter]
@@ -996,9 +1349,59 @@ impl PyExam {
         self.state.plays_left
     }
 
+    #[setter]
+    fn set_plays_left(&mut self, v: i32) {
+        self.state.plays_left = v;
+    }
+
+    #[getter]
+    fn cards_used(&self) -> i32 {
+        self.state.cards_used
+    }
+
+    #[setter]
+    fn set_cards_used(&mut self, v: i32) {
+        self.state.cards_used = v;
+    }
+
+    #[getter]
+    fn turn_uses(&self) -> i32 {
+        self.state.turn_uses
+    }
+
+    #[setter]
+    fn set_turn_uses(&mut self, v: i32) {
+        self.state.turn_uses = v;
+    }
+
+    #[getter]
+    fn turn_active_uses(&self) -> i32 {
+        self.state.turn_active_uses
+    }
+
+    #[setter]
+    fn set_turn_active_uses(&mut self, v: i32) {
+        self.state.turn_active_uses = v;
+    }
+
+    #[getter]
+    fn turn_mental_uses(&self) -> i32 {
+        self.state.turn_mental_uses
+    }
+
+    #[setter]
+    fn set_turn_mental_uses(&mut self, v: i32) {
+        self.state.turn_mental_uses = v;
+    }
+
     #[getter]
     fn turn_over(&self) -> bool {
         self.state.turn_over
+    }
+
+    #[setter]
+    fn set_turn_over(&mut self, v: bool) {
+        self.state.turn_over = v;
     }
 
     #[getter]
@@ -1006,9 +1409,69 @@ impl PyExam {
         self.state.done
     }
 
+    #[setter]
+    fn set_done(&mut self, v: bool) {
+        self.state.done = v;
+    }
+
+    #[getter]
+    fn trouble(&self) -> i32 {
+        self.state.trouble
+    }
+
+    #[setter]
+    fn set_trouble(&mut self, v: i32) {
+        self.state.trouble = v;
+    }
+
+    #[getter]
+    fn last_type(&self) -> &str {
+        self.state.last_type.map(|t| t.as_str()).unwrap_or("")
+    }
+
+    #[setter]
+    fn set_last_type(&mut self, v: &str) {
+        self.state.last_type = parse_card_type(v);
+    }
+
+    #[getter]
+    fn extra_draw(&self) -> i32 {
+        self.state.extra_draw
+    }
+
+    #[setter]
+    fn set_extra_draw(&mut self, v: i32) {
+        self.state.extra_draw = v;
+    }
+
+    #[getter]
+    fn cost_cut(&self) -> i32 {
+        self.state.cost_cut
+    }
+
+    #[setter]
+    fn set_cost_cut(&mut self, v: i32) {
+        self.state.cost_cut = v;
+    }
+
+    #[getter]
+    fn debuff_immune(&self) -> i32 {
+        self.state.debuff_immune
+    }
+
+    #[setter]
+    fn set_debuff_immune(&mut self, v: i32) {
+        self.state.debuff_immune = v;
+    }
+
     #[getter]
     fn known(&self) -> usize {
         self.state.known
+    }
+
+    #[setter(known)]
+    fn set_known_prop(&mut self, known: usize) {
+        self.state.known = known;
     }
 
     fn set_known(&mut self, known: usize) {
@@ -1018,6 +1481,29 @@ impl PyExam {
     #[getter]
     fn reshuffle_pos(&self) -> usize {
         self.state.reshuffle_pos
+    }
+
+    #[setter]
+    fn set_reshuffle_pos(&mut self, pos: usize) {
+        self.state.reshuffle_pos = pos;
+    }
+
+    #[getter]
+    fn reshuffle_u(&self) -> Vec<(f64, f64)> {
+        self.state
+            .reshuffle_u
+            .as_ref()
+            .map(|u| u.to_vec())
+            .unwrap_or_default()
+    }
+
+    #[setter(reshuffle_u)]
+    fn set_reshuffle_u_prop(&mut self, intervals: Vec<(f64, f64)>) {
+        self.state.reshuffle_u = if intervals.is_empty() {
+            None
+        } else {
+            Some(Arc::from(intervals.into_boxed_slice()))
+        };
     }
 
     #[pyo3(signature = (intervals, pos=0))]
@@ -1035,9 +1521,62 @@ impl PyExam {
         self.state.stance.map(|s| s.as_str()).unwrap_or("")
     }
 
+    #[setter]
+    fn set_stance(&mut self, v: &str) {
+        self.state.stance = parse_stance(v);
+    }
+
     #[getter]
     fn stance_level(&self) -> u8 {
         self.state.stance_level
+    }
+
+    #[setter]
+    fn set_stance_level(&mut self, v: u8) {
+        self.state.stance_level = v;
+    }
+
+    #[getter]
+    fn stance_changes(&self) -> u16 {
+        self.state.stance_changes
+    }
+
+    #[setter]
+    fn set_stance_changes(&mut self, v: u16) {
+        self.state.stance_changes = v;
+    }
+
+    #[getter]
+    fn stance_counts(&self) -> HashMap<String, u16> {
+        let mut out = HashMap::new();
+        for (name, idx) in [
+            ("strength", 0),
+            ("preserve", 1),
+            ("fullpower", 2),
+            ("leisure", 3),
+        ] {
+            let c = self.state.stance_counts[idx];
+            if c > 0 {
+                out.insert(name.to_string(), c);
+            }
+        }
+        out
+    }
+
+    #[setter]
+    fn set_stance_counts(&mut self, counts: HashMap<String, u16>) {
+        self.state.stance_counts = [0; 4];
+        for (k, v) in counts {
+            if let Some(sk) = parse_stance(&k) {
+                let idx = match sk {
+                    StanceKind::Strength => 0,
+                    StanceKind::Preserve => 1,
+                    StanceKind::Fullpower => 2,
+                    StanceKind::Leisure => 3,
+                };
+                self.state.stance_counts[idx] = v;
+            }
+        }
     }
 
     #[getter]
@@ -1045,14 +1584,81 @@ impl PyExam {
         self.state.hand.to_vec()
     }
 
+    #[setter]
+    fn set_hand(&mut self, v: Vec<usize>) {
+        self.state.hand = SmallVec::from_vec(v);
+    }
+
     #[getter]
     fn deck(&self) -> Vec<usize> {
         self.state.deck.to_vec()
     }
 
+    #[setter]
+    fn set_deck(&mut self, v: Vec<usize>) {
+        self.state.deck = SmallVec::from_vec(v);
+    }
+
     #[getter]
     fn discard(&self) -> Vec<usize> {
         self.state.discard.to_vec()
+    }
+
+    #[setter]
+    fn set_discard(&mut self, v: Vec<usize>) {
+        self.state.discard = SmallVec::from_vec(v);
+    }
+
+    #[getter]
+    fn removed(&self) -> Vec<usize> {
+        self.state.removed.to_vec()
+    }
+
+    #[setter]
+    fn set_removed(&mut self, v: Vec<usize>) {
+        self.state.removed = SmallVec::from_vec(v);
+    }
+
+    #[getter]
+    fn held(&self) -> Vec<usize> {
+        self.state.held.to_vec()
+    }
+
+    #[setter]
+    fn set_held(&mut self, v: Vec<usize>) {
+        self.state.held = SmallVec::from_vec(v);
+    }
+
+    #[getter]
+    fn mults(&self) -> Vec<f64> {
+        self.state.mults.to_vec()
+    }
+
+    #[setter]
+    fn set_mults(&mut self, v: Vec<f64>) {
+        self.state.mults = SmallVec::from_vec(v);
+    }
+
+    #[getter]
+    fn mods(&self) -> Vec<(i32, i32, i32, i32)> {
+        self.state
+            .mods
+            .iter()
+            .map(|m| (m.param, m.times, m.cost, m.genki))
+            .collect()
+    }
+
+    #[setter]
+    fn set_mods(&mut self, v: Vec<(i32, i32, i32, i32)>) {
+        self.state.mods = v
+            .into_iter()
+            .map(|(param, times, cost, genki)| CardMods {
+                param,
+                times,
+                cost,
+                genki,
+            })
+            .collect();
     }
 
     #[getter]
@@ -1064,9 +1670,37 @@ impl PyExam {
             .collect()
     }
 
+    fn set_drinks_json(&mut self, lib: &PyLibrary, drinks_json: &str) -> PyResult<()> {
+        let slots = parse_drink_slots(&lib.drinks, drinks_json)?;
+        self.state.set_drink_slots(slots);
+        Ok(())
+    }
+
+    fn set_drinks_by_name(&mut self, lib: &PyLibrary, names: Vec<Option<String>>) -> PyResult<()> {
+        let mut slots = Vec::with_capacity(names.len());
+        for slot in names {
+            match slot {
+                None => slots.push(None),
+                Some(name) => {
+                    let d = lib.drinks.get(&name).ok_or_else(|| {
+                        PyValueError::new_err(format!("unknown drink: `{name}`"))
+                    })?;
+                    slots.push(Some(Arc::new(d.clone())));
+                }
+            }
+        }
+        self.state.set_drink_slots(slots);
+        Ok(())
+    }
+
     #[getter]
     fn is_lesson(&self) -> bool {
         self.state.is_lesson
+    }
+
+    #[setter]
+    fn set_is_lesson(&mut self, v: bool) {
+        self.state.is_lesson = v;
     }
 
     #[getter]
@@ -1074,19 +1708,19 @@ impl PyExam {
         self.state.clear_score
     }
 
+    #[setter]
+    fn set_clear_score(&mut self, v: Option<i64>) {
+        self.state.clear_score = v;
+    }
+
     #[getter]
     fn perfect_score(&self) -> Option<i64> {
         self.state.perfect_score
     }
 
-    #[getter]
-    fn removed(&self) -> Vec<usize> {
-        self.state.removed.to_vec()
-    }
-
-    #[getter]
-    fn held(&self) -> Vec<usize> {
-        self.state.held.to_vec()
+    #[setter]
+    fn set_perfect_score(&mut self, v: Option<i64>) {
+        self.state.perfect_score = v;
     }
 
     #[getter]
@@ -1107,9 +1741,409 @@ impl PyExam {
             .collect()
     }
 
+    #[setter]
+    fn set_turn_types(&mut self, v: Vec<String>) {
+        self.state.turn_types = v.iter().map(|t| parse_turn_type(t)).collect();
+    }
+
     #[getter]
     fn meta(&self) -> u8 {
         self.state.meta as u8
+    }
+
+    #[setter]
+    fn set_meta(&mut self, v: u8) {
+        self.state.meta = match v {
+            1 => MetaPhase::Prep,
+            2 => MetaPhase::Show,
+            _ => MetaPhase::None,
+        };
+    }
+
+    #[getter]
+    fn meta_half(&self) -> usize {
+        self.state.meta_half
+    }
+
+    #[setter]
+    fn set_meta_half(&mut self, v: usize) {
+        self.state.meta_half = v;
+    }
+
+    #[getter]
+    fn unfresh(&self) -> bool {
+        self.state.unfresh
+    }
+
+    #[setter]
+    fn set_unfresh(&mut self, v: bool) {
+        self.state.unfresh = v;
+    }
+
+    #[getter]
+    fn tbuff(&self) -> HashMap<String, i32> {
+        const ALL: [TurnBuff; 14] = [
+            TurnBuff::HalfCost,
+            TurnBuff::DoubleCost,
+            TurnBuff::NoGenki,
+            TurnBuff::NoHeal,
+            TurnBuff::StanceLock,
+            TurnBuff::Pride,
+            TurnBuff::EnthusiasmExtend,
+            TurnBuff::NoActive,
+            TurnBuff::NoMental,
+            TurnBuff::NoCard,
+            TurnBuff::Bad,
+            TurnBuff::Anxiety,
+            TurnBuff::Whim,
+            TurnBuff::Slump,
+        ];
+        let mut out = HashMap::new();
+        for tb in ALL {
+            let v = self.state.tbuff(tb);
+            if v > 0 {
+                out.insert(tb.as_str().to_string(), v);
+            }
+        }
+        for (tag, v) in &self.state.no_tag_buffs {
+            if *v > 0 {
+                out.insert(format!("no_tag:{tag}"), *v);
+            }
+        }
+        out
+    }
+
+    #[setter]
+    fn set_tbuff(&mut self, map: HashMap<String, i32>) {
+        self.state.tbuff = [0; 14];
+        self.state.no_tag_buffs.clear();
+        for (k, v) in map {
+            if v <= 0 {
+                continue;
+            }
+            if let Some(tb) = TurnBuff::from_name(&k) {
+                self.state.set_tbuff(tb, v);
+            } else if let Some(tag) = k.strip_prefix("no_tag:") {
+                self.state.no_tag_buffs.push((tag.to_string(), v));
+            }
+        }
+    }
+
+    #[getter]
+    fn debuff_order(&self) -> Vec<String> {
+        self.state.debuff_order.to_vec()
+    }
+
+    #[setter]
+    fn set_debuff_order(&mut self, v: Vec<String>) {
+        self.state.debuff_order = SmallVec::from_vec(v);
+    }
+
+    #[getter]
+    fn pct(&self) -> HashMap<String, Vec<(f64, Option<i32>)>> {
+        let mut out: HashMap<String, Vec<(f64, Option<i32>)>> = HashMap::new();
+        for e in &self.state.pct {
+            out.entry(e.kind.to_name())
+                .or_default()
+                .push((e.value, e.turns));
+        }
+        out
+    }
+
+    #[setter]
+    fn set_pct(&mut self, map: HashMap<String, Vec<(f64, Option<i32>)>>) {
+        // Preserve per-key fresh indices for entries that remain unchanged; newly assigned entries start non-fresh.
+        let mut old_by_key: HashMap<String, Vec<(f64, Option<i32>, bool)>> = HashMap::new();
+        for e in &self.state.pct {
+            old_by_key
+                .entry(e.kind.to_name())
+                .or_default()
+                .push((e.value, e.turns, e.fresh));
+        }
+        self.state.pct.clear();
+        for (k, entries) in map {
+            if let Some(kind) = PctKind::from_name(&k) {
+                let old = old_by_key.get(&k);
+                let same = old.is_some_and(|o| {
+                    o.len() == entries.len()
+                        && o.iter()
+                            .zip(&entries)
+                            .all(|(&(ov, ot, _), &(nv, nt))| (ov - nv).abs() < 1e-12 && ot == nt)
+                });
+                for (idx, (val, turns)) in entries.into_iter().enumerate() {
+                    let fresh = if same {
+                        old.map(|o| o[idx].2).unwrap_or(false)
+                    } else {
+                        false
+                    };
+                    self.state.pct.push(PctEntry {
+                        kind: kind.clone(),
+                        value: val,
+                        turns,
+                        fresh,
+                    });
+                }
+            }
+        }
+    }
+
+    #[getter]
+    fn fresh(&self) -> Vec<String> {
+        const ALL: [TurnBuff; 14] = [
+            TurnBuff::HalfCost,
+            TurnBuff::DoubleCost,
+            TurnBuff::NoGenki,
+            TurnBuff::NoHeal,
+            TurnBuff::StanceLock,
+            TurnBuff::Pride,
+            TurnBuff::EnthusiasmExtend,
+            TurnBuff::NoActive,
+            TurnBuff::NoMental,
+            TurnBuff::NoCard,
+            TurnBuff::Bad,
+            TurnBuff::Anxiety,
+            TurnBuff::Whim,
+            TurnBuff::Slump,
+        ];
+        let mut out = Vec::new();
+        if (self.state.fresh_res & FRESH_GOOD) != 0 {
+            out.push("good".to_string());
+        }
+        if (self.state.fresh_res & FRESH_PERFECT) != 0 {
+            out.push("perfect".to_string());
+        }
+        if (self.state.fresh_res & FRESH_IMPRESSION) != 0 {
+            out.push("impression".to_string());
+        }
+        for tb in ALL {
+            if (self.state.fresh_tbuff & (1u16 << (tb as usize))) != 0 {
+                out.push(tb.as_str().to_string());
+            }
+        }
+        for tag in &self.state.fresh_no_tag {
+            out.push(format!("no_tag:{tag}"));
+        }
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        let mut first_fresh: HashMap<String, usize> = HashMap::new();
+        for e in &self.state.pct {
+            let name = e.kind.to_name();
+            let idx = *counts.get(&name).unwrap_or(&0);
+            counts.insert(name.clone(), idx + 1);
+            if e.fresh {
+                first_fresh.entry(name).or_insert(idx);
+            }
+        }
+        for (name, idx) in first_fresh {
+            out.push(format!("pct:{name}:{idx}"));
+        }
+        out
+    }
+
+    #[setter]
+    fn set_fresh(&mut self, items: Vec<String>) {
+        self.state.fresh_res = 0;
+        self.state.fresh_tbuff = 0;
+        self.state.fresh_no_tag.clear();
+        let mut fresh_pct_from: HashMap<String, usize> = HashMap::new();
+        for f in &items {
+            match f.as_str() {
+                "good" => self.state.fresh_res |= FRESH_GOOD,
+                "perfect" => self.state.fresh_res |= FRESH_PERFECT,
+                "impression" => self.state.fresh_res |= FRESH_IMPRESSION,
+                other => {
+                    if let Some(rest) = other.strip_prefix("pct:") {
+                        if let Some((key, idx_str)) = rest.rsplit_once(':') {
+                            if let Ok(idx) = idx_str.parse::<usize>() {
+                                fresh_pct_from
+                                    .entry(key.to_string())
+                                    .and_modify(|cur| *cur = (*cur).min(idx))
+                                    .or_insert(idx);
+                            }
+                        }
+                    } else if let Some(tb) = TurnBuff::from_name(other) {
+                        self.state.fresh_tbuff |= 1u16 << (tb as usize);
+                    } else if let Some(tag) = other.strip_prefix("no_tag:") {
+                        self.state.fresh_no_tag.push(tag.to_string());
+                    }
+                }
+            }
+        }
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for e in &mut self.state.pct {
+            let name = e.kind.to_name();
+            let idx = *counts.get(&name).unwrap_or(&0);
+            counts.insert(name.clone(), idx + 1);
+            e.fresh = fresh_pct_from.get(&name).is_some_and(|&from| idx >= from);
+        }
+    }
+
+    #[getter]
+    fn whim(&self) -> HashMap<usize, i32> {
+        self.state.whim.iter().copied().collect()
+    }
+
+    #[setter]
+    fn set_whim(&mut self, map: HashMap<usize, i32>) {
+        self.state.whim = map.into_iter().collect();
+    }
+
+    #[getter]
+    fn next_cost(&self) -> Option<(i32, i32)> {
+        self.state.next_cost
+    }
+
+    #[setter]
+    fn set_next_cost(&mut self, v: Option<(i32, i32)>) {
+        self.state.next_cost = v;
+    }
+
+    #[getter]
+    fn repeat(&self) -> Vec<(i32, bool, i32, Option<i32>)> {
+        self.state
+            .repeat
+            .iter()
+            .map(|r| (r.n, r.active_only, r.uses, r.turns))
+            .collect()
+    }
+
+    #[setter]
+    fn set_repeat(&mut self, items: Vec<(i32, bool, i32, Option<i32>)>) {
+        self.state.repeat = items
+            .into_iter()
+            .map(|(n, active_only, uses, turns)| RepeatEntry {
+                n,
+                active_only,
+                uses,
+                turns,
+            })
+            .collect();
+    }
+
+    #[getter]
+    fn skipped(&self) -> HashMap<String, u32> {
+        self.state
+            .skipped
+            .iter()
+            .map(|(k, &v)| (k.clone(), v))
+            .collect()
+    }
+
+    #[setter]
+    fn set_skipped(&mut self, map: HashMap<String, u32>) {
+        self.state.skipped = map.into_iter().collect();
+    }
+
+    #[getter]
+    fn delayed_json(&self) -> PyResult<String> {
+        let rows: Vec<(usize, bool, &[Effect])> = self
+            .state
+            .delayed
+            .iter()
+            .map(|d| (d.at_turn, d.at_end, d.effects.as_ref()))
+            .collect();
+        serde_json::to_string(&rows)
+            .map_err(|e| PyValueError::new_err(format!("failed serializing delayed: {e}")))
+    }
+
+    #[setter]
+    fn set_delayed_json(&mut self, js: &str) -> PyResult<()> {
+        let rows: Vec<(usize, bool, Vec<Effect>)> = serde_json::from_str(js)
+            .map_err(|e| PyValueError::new_err(format!("invalid delayed_json: {e}")))?;
+        self.state.delayed = rows
+            .into_iter()
+            .map(|(at_turn, at_end, effs)| DelayedEntry {
+                at_turn,
+                at_end,
+                effects: Arc::from(effs),
+            })
+            .collect();
+        Ok(())
+    }
+
+    #[getter]
+    fn triggers_json(&self) -> PyResult<String> {
+        let rows: Vec<TriggerSnapshot> = self
+            .state
+            .triggers
+            .iter()
+            .map(|t| TriggerSnapshot {
+                trigger: (*t.trigger).clone(),
+                left: t.left,
+                expiry: t.expiry,
+                count: t.count,
+                owner: t.owner,
+            })
+            .collect();
+        serde_json::to_string(&rows)
+            .map_err(|e| PyValueError::new_err(format!("failed serializing triggers: {e}")))
+    }
+
+    #[setter]
+    fn set_triggers_json(&mut self, js: &str) -> PyResult<()> {
+        let rows: Vec<TriggerSnapshot> = serde_json::from_str(js)
+            .map_err(|e| PyValueError::new_err(format!("invalid triggers_json: {e}")))?;
+        self.state.triggers.clear();
+        let mut next_id = self.state.next_trigger_id.max(1);
+        for ts in rows {
+            self.state.triggers.push(TriggerEntry {
+                id: next_id,
+                trigger: Arc::new(ts.trigger),
+                left: ts.left,
+                expiry: ts.expiry,
+                count: ts.count,
+                owner: ts.owner,
+            });
+            next_id += 1;
+        }
+        self.state.next_trigger_id = next_id;
+        Ok(())
+    }
+
+    #[getter]
+    fn forced<'py>(&self, py: Python<'py>) -> PyResult<Vec<Py<PyAny>>> {
+        let mut out = Vec::with_capacity(self.state.forced.len());
+        for fc in &self.state.forced {
+            out.push(forced_choice_to_py(py, fc)?);
+        }
+        Ok(out)
+    }
+
+    #[setter(forced)]
+    fn set_forced_prop(&mut self, choices: Vec<Bound<'_, PyAny>>) -> PyResult<()> {
+        self.set_forced(choices)
+    }
+
+    #[getter]
+    fn chosen<'py>(&self, py: Python<'py>) -> PyResult<Vec<(String, Py<PyTuple>, Py<PyAny>)>> {
+        let mut out = Vec::with_capacity(self.state.chosen.len());
+        for rec in &self.state.chosen {
+            let opts = option_keys_tuple(py, &rec.options)?;
+            let ch = option_key_to_py(py, &rec.chosen)?;
+            out.push((rec.kind.clone(), opts, ch));
+        }
+        Ok(out)
+    }
+
+    #[setter]
+    fn set_chosen(
+        &mut self,
+        records: Vec<(String, Vec<Bound<'_, PyAny>>, Bound<'_, PyAny>)>,
+    ) -> PyResult<()> {
+        let mut out = Vec::with_capacity(records.len());
+        for (kind, opts, ch) in records {
+            let mut okeys = Vec::with_capacity(opts.len());
+            for o in &opts {
+                okeys.push(py_to_option_key(o)?);
+            }
+            let chosen = py_to_option_key(&ch)?;
+            out.push(gk_exam::ChoiceRecord {
+                kind,
+                options: okeys,
+                chosen,
+            });
+        }
+        self.state.chosen = out;
+        Ok(())
     }
 
     #[getter]
@@ -1117,7 +2151,104 @@ impl PyExam {
         self.state.triggers.len()
     }
 
+    // ── Dynamic card & fired-event helpers ──
+
+    #[pyo3(signature = (lib, name, rule_json=None))]
+    fn push_card(
+        &mut self,
+        lib: &PyLibrary,
+        name: &str,
+        rule_json: Option<&str>,
+    ) -> PyResult<usize> {
+        let cid = resolve_card_id(&mut self.state, lib, name, rule_json)?;
+        let idx = self.state.cards.len();
+        self.state.cards.push(cid);
+        self.state.mods.push(CardMods::default());
+        Ok(idx)
+    }
+
+    fn sync_cards(
+        &mut self,
+        lib: &PyLibrary,
+        specs: Vec<(String, Option<String>)>,
+    ) -> PyResult<()> {
+        let mut new_ids = SmallVec::with_capacity(specs.len());
+        for (idx, (name, rule_json)) in specs.into_iter().enumerate() {
+            if rule_json.is_none()
+                && idx < self.state.cards.len()
+                && self.state.pool.get(self.state.cards[idx]).name == name
+            {
+                new_ids.push(self.state.cards[idx]);
+            } else {
+                let cid = resolve_card_id(&mut self.state, lib, &name, rule_json.as_deref())?;
+                new_ids.push(cid);
+            }
+        }
+        self.state.cards = new_ids;
+        while self.state.mods.len() < self.state.cards.len() {
+            self.state.mods.push(CardMods::default());
+        }
+        self.state.mods.truncate(self.state.cards.len());
+        Ok(())
+    }
+
+    fn set_trace_fired(&mut self, enabled: bool) {
+        if enabled {
+            if self.state.fired_log.is_none() {
+                self.state.fired_log = Some(Vec::new());
+            }
+        } else {
+            self.state.fired_log = None;
+        }
+    }
+
+    fn take_fired<'py>(&mut self, py: Python<'py>) -> PyResult<Vec<Py<PyAny>>> {
+        let Some(log) = self.state.fired_log.as_mut() else {
+            return Ok(Vec::new());
+        };
+        let records = std::mem::take(log);
+        let mut out = Vec::with_capacity(records.len());
+        for rec in records {
+            let item: Py<PyAny> = match rec {
+                FiredRecord::Trigger { owner, trigger } => {
+                    let rendered = render_effect(&Effect::Trigger((*trigger).clone()));
+                    let trig_json = serde_json::to_string(&*trigger).map_err(|e| {
+                        PyValueError::new_err(format!("failed serializing trigger: {e}"))
+                    })?;
+                    ("trigger", owner, trig_json, rendered)
+                        .into_pyobject(py)?
+                        .into_any()
+                        .unbind()
+                }
+                FiredRecord::Delayed {
+                    at_turn,
+                    at_end,
+                    effects,
+                } => {
+                    let rendered = render_effects(&effects);
+                    let eff_json = serde_json::to_string(effects.as_ref()).map_err(|e| {
+                        PyValueError::new_err(format!("failed serializing effects: {e}"))
+                    })?;
+                    ("delayed", at_turn, at_end, eff_json, rendered)
+                        .into_pyobject(py)?
+                        .into_any()
+                        .unbind()
+                }
+                FiredRecord::ImpressionHit => ("impression_hit",)
+                    .into_pyobject(py)?
+                    .into_any()
+                    .unbind(),
+            };
+            out.push(item);
+        }
+        Ok(out)
+    }
+
     // ── Core engine operations ──
+
+    fn stamina_cost(&self, inst: usize) -> i32 {
+        stamina_cost(&self.state, inst)
+    }
 
     fn legal_actions(&self) -> Vec<i32> {
         legal_actions(&self.state)
@@ -1149,12 +2280,61 @@ impl PyExam {
         apply(&mut self.state, Action::from_i32(action), &mut self.rng);
     }
 
+    fn apply_seeded(&mut self, action: i32, seed: u64) {
+        let mut r = Rng::seed_from_u64(seed);
+        apply(&mut self.state, Action::from_i32(action), &mut r);
+    }
+
+    fn close_turn(&mut self) -> bool {
+        close_turn(&mut self.state, &mut self.rng)
+    }
+
+    fn close_turn_seeded(&mut self, seed: u64) -> bool {
+        let mut r = Rng::seed_from_u64(seed);
+        close_turn(&mut self.state, &mut r)
+    }
+
     fn end_turn(&mut self) {
         end_turn(&mut self.state, &mut self.rng);
     }
 
+    fn end_turn_seeded(&mut self, seed: u64) {
+        let mut r = Rng::seed_from_u64(seed);
+        end_turn(&mut self.state, &mut r);
+    }
+
     fn step(&mut self, action: i32) {
         step(&mut self.state, Action::from_i32(action), &mut self.rng);
+    }
+
+    fn step_seeded(&mut self, action: i32, seed: u64) {
+        let mut r = Rng::seed_from_u64(seed);
+        step(&mut self.state, Action::from_i32(action), &mut r);
+    }
+
+    fn draw_seeded(&mut self, n: usize, seed: u64) {
+        let mut r = Rng::seed_from_u64(seed);
+        draw_cards(&mut self.state, &mut r, n);
+    }
+
+    fn upgrade_inst(&mut self, inst: usize) {
+        upgrade_inst(&mut self.state, inst);
+    }
+
+    #[pyo3(signature = (effects_json, seed=0, inst=None, depth=0, direct=false))]
+    fn run_effects_json(
+        &mut self,
+        effects_json: &str,
+        seed: u64,
+        inst: Option<usize>,
+        depth: u8,
+        direct: bool,
+    ) -> PyResult<()> {
+        let effs: Vec<Effect> = serde_json::from_str(effects_json)
+            .map_err(|e| PyValueError::new_err(format!("invalid effects_json: {e}")))?;
+        let mut r = Rng::seed_from_u64(seed);
+        apply_effects_direct(&mut self.state, &effs, &mut r, inst, depth, direct);
+        Ok(())
     }
 
     #[pyo3(signature = (action, forced=None))]
@@ -1190,8 +2370,10 @@ impl PyExam {
 
     #[pyo3(signature = (seed=None))]
     fn clone_exam(&self, seed: Option<u64>) -> Self {
+        let mut state = self.state.clone();
+        state.fired_log = None;
         Self {
-            state: self.state.clone(),
+            state,
             rng: seed.map(Rng::seed_from_u64).unwrap_or(self.rng),
         }
     }

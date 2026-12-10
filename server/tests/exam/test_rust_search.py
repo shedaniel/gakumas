@@ -555,3 +555,33 @@ def test_road_known_solver_env(monkeypatch):
     assert known_solver_for(s) == "beam:mode=shared"
     s.reshuffle_pos = 1
     assert known_solver_for(s) is None   # exhausted reshuffle_u falls back to default race
+
+
+def test_fired_tracing_and_direct_exam_clone():
+    _needs_rust()
+    c_delay = mk("遅延札", ["次のターン、パラメータ+5", "好印象+3"], cost=0, card_type="mental")
+    s, rng = sim_state((c_delay,), turns=(2.0, 2.0, 2.0))
+    sim.add_stage(s, items=[effects_of(compile_text("ターン開始時、集中+2")[0])], now=1)
+
+    sim.trace_fired(s, True)
+    sim.apply(s, 0, rng)
+    # Copy must NOT inherit fired_log tracing
+    c_copy = s.copy()
+    sim.end_turn(c_copy, random.Random(0))
+    assert sim.take_fired(c_copy) == []
+
+    sim.end_turn(s, rng)
+    fired = sim.take_fired(s)
+    kinds = [rec[0] for rec in fired]
+    assert "impression_hit" in kinds
+    assert "delayed" in kinds
+    assert "trigger" in kinds
+    assert sim.take_fired(s) == []
+
+    # In-place container mutations flush cleanly to direct `to_exam()` clone
+    s.tbuff["bad"] = 2
+    s.deck.append(0)
+    ex = _rust.state_to_exam(s, seed=7)
+    assert ex.tbuff.get("bad") == 2
+    assert ex.deck[-1] == 0
+    sim.trace_fired(s, False)

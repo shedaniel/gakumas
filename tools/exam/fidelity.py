@@ -31,7 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "server"))
 
 from gk.exam import sim  # noqa: E402
 from gk.exam.compiler import compile_stage  # noqa: E402
-from gk.exam.rulelang import render, stage_rules  # noqa: E402
+from gk.exam.rulelang import effects_of, stage_rules  # noqa: E402
 from gk.exam.traces import (STATUS, Mirror, answers, clean, in_hand, played, read_rows,  # noqa: E402,F401
                             read_value, snapshot_path, status_value)
 
@@ -120,54 +120,47 @@ def compare_status(rep: Report, trace: str, turn: int, card: str, s: sim.State, 
 class Fired:
     """Records what runs besides a played card's own effects while it is active (`with Fired() as f:`): each
     trigger (a P item's, a stage event's 以降…, a card's 以降… or 成長), each delayed effect (a card's
-    次のターン…, a stage event or item part due at a turn) and 好印象's turn-end hit, as readable labels. It
-    wraps `sim.run` / `sim.close_turn` for the duration, so it is for offline studies only."""
+    次のターン…, a stage event or item part due at a turn) and 好印象's turn-end hit, as readable labels,
+    collected via Rust `sim.trace_fired` / `sim.take_fired`."""
 
     def __init__(self):
-        self.labels: list[str] = []
-        self._delayed: dict[int, str] = {}
+        self._state: sim.State | None = None
+        self._events: dict = {}
 
     def watch(self, s: sim.State, events: dict | None = None) -> None:
-        """Note the state's pending delayed effects (they leave `s.delayed` before they run)."""
-        for turn, at_end, eff in s.delayed:
-            ev = (events or {}).get(turn)
-            what = f"event T{turn}" if ev is not None and any(e in ev for e in eff) else "delayed"
-            self._delayed[id(eff)] = f"{what}{' (turn end)' if at_end else ''}: {render(eff)}"[:160]
+        """Enable fired-effect attribution on `s` and remember stage `events` for labelling."""
+        self._state = s
+        self._events = events or {}
+        sim.trace_fired(s, True)
 
     def take(self) -> tuple:
-        out = tuple(dict.fromkeys(self.labels))
-        self.labels = []
-        return out
-
-    def _label(self, s: sim.State, effects, inst) -> str | None:
-        if inst is not None and 0 <= inst < len(s.cards) and effects is s.cards[inst].effects:
-            return None
-        for trig, _, _, _, owner in s.triggers:
-            if trig.then is effects:
+        if self._state is None:
+            return ()
+        s = self._state
+        labels: list[str] = []
+        for rec in sim.take_fired(s):
+            kind = rec[0]
+            if kind == "trigger":
+                _, owner, _, rendered = rec
                 who = f"card {s.cards[owner].name}" if owner is not None and 0 <= owner < len(s.cards) else "stage"
-                return f"{who}: {render((trig,))}"[:160]
-        return self._delayed.get(id(effects))
+                labels.append(f"{who}: {rendered}"[:160])
+            elif kind == "delayed":
+                _, turn, at_end, eff_json, rendered = rec
+                ev = self._events.get(turn)
+                effs = effects_of(json.loads(eff_json)) if ev is not None else ()
+                what = f"event T{turn}" if ev is not None and any(e in ev for e in effs) else "delayed"
+                labels.append(f"{what}{' (turn end)' if at_end else ''}: {rendered}"[:160])
+            elif kind == "impression_hit":
+                labels.append("好印象 turn-end hit")
+        return tuple(dict.fromkeys(labels))
 
     def __enter__(self) -> "Fired":
-        self._run, self._close = sim.run, sim.close_turn
-        rec = self
-
-        def run(s, effects, rng, inst=None, depth=0, direct=False):
-            lab = rec._label(s, effects, inst)
-            if lab:
-                rec.labels.append(lab)
-            return rec._run(s, effects, rng, inst, depth, direct=direct)
-
-        def close_turn(s, rng):
-            if s.impression > 0:
-                rec.labels.append("好印象 turn-end hit")
-            return rec._close(s, rng)
-
-        sim.run, sim.close_turn = run, close_turn
         return self
 
     def __exit__(self, *exc) -> None:
-        sim.run, sim.close_turn = self._run, self._close
+        if self._state is not None:
+            sim.trace_fired(self._state, False)
+            self._state = None
 
 
 def replay(path: Path, stages: Path, rep: Report, reference: bool = False) -> None:

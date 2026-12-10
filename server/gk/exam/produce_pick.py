@@ -317,9 +317,7 @@ def _rollout_decks_fast(
         rows = memsets.rollout_decks(cfg, decks, n_deals=deals, seed0=seed0, coupled=True, workers=workers)
         return [list(r["scores"]) for r in rows]
 
-    # Drinks or lesson flags present: use Rust PyExam.from_snapshot with coupled deals.
-    mod = _rust.load()
-    lib = _rust.library()
+    # Drinks or lesson flags present: clone pre-begin Rust PyExam templates directly (zero JSON round-trip).
     same_shape = all(len(d) == len(decks[0]) for d in decks) and not (cfg.get("type_counts") and not cfg.get("turns"))
 
     if same_shape:
@@ -330,8 +328,7 @@ def _rollout_decks_fast(
             c = {**cfg, "deck": deck}
             s0, n_innate = _pre_begin_state(c, seed0)
             s0.known = n_innate
-            snap_json, custom_json = _rust.state_to_snapshot(s0)
-            templates.append(mod.PyExam.from_snapshot(lib, snap_json, custom_json, 0))
+            templates.append(_rust.state_to_exam(s0, 0))
         out: list[list[float]] = [[] for _ in decks]
         for k in range(deals):
             seed = seed0 + k
@@ -344,31 +341,27 @@ def _rollout_decks_fast(
                 out[j].append(float(sc))
         return out
 
-    # General snapshot path (different deck sizes + drinks or lesson flags): keyed deck order per deal.
+    # General path (different deck sizes + drinks or lesson flags): keyed deck order per deal.
     out = [[] for _ in decks]
     prepared = []
     for deck in decks:
         c = {**cfg, "deck": deck}
         s0, _ = _pre_begin_state(c, seed0)
-        snap_json, custom_json = _rust.state_to_snapshot(s0)
-        snap_base = json.loads(snap_json)
-        prepared.append((c, s0, snap_base, custom_json))
+        prepared.append((c, s0, _rust.state_to_exam(s0, 0)))
 
     for k in range(deals):
         seed = seed0 + k
-        for j, (c, s0, snap_base, custom_json) in enumerate(prepared):
+        for j, (c, s0, tmpl) in enumerate(prepared):
             if c.get("type_counts") and not c.get("turns"):
                 s_turn, _ = _pre_begin_state(c, seed)
                 s_turn.deck = _keyed_order(c["deck"], s_turn.cards, seed)
-                sj, cj = _rust.state_to_snapshot(s_turn)
-                ex = mod.PyExam.from_snapshot(lib, sj, cj, seed)
+                ex = _rust.state_to_exam(s_turn, seed)
                 ex.begin()
                 sc, _ = ex.playout(seed=seed)
                 out[j].append(float(sc))
             else:
-                snap = dict(snap_base)
-                snap["deck"] = _keyed_order(c["deck"], s0.cards, seed)
-                ex = mod.PyExam.from_snapshot(lib, json.dumps(snap, ensure_ascii=False), custom_json, seed)
+                ex = tmpl.clone_exam(seed)
+                ex.deck = _keyed_order(c["deck"], s0.cards, seed)
                 ex.begin()
                 sc, _ = ex.playout(seed=seed)
                 out[j].append(float(sc))
@@ -389,19 +382,18 @@ def _rollout_drinks_fast(
     All drink options share the exact same deck, so every deal `seed` produces an identical opening
     hand and deck order across all drink options (~25 ms for 5 options × 32 deals).
     """
-    mod = _rust.load()
     lib = _rust.library()
     fixed_turns = not (cfg.get("type_counts") and not cfg.get("turns"))
 
     if fixed_turns:
         s0, n_innate = _pre_begin_state({**cfg, "drinks": []}, seed0)
         s0.known = n_innate
-        snap_json, custom_json = _rust.state_to_snapshot(s0)
-        snap = json.loads(snap_json)
+        base_exam = _rust.state_to_exam(s0, 0)
         templates = []
         for drinks in drink_lists:
-            snap["drinks"] = list(drinks)
-            templates.append(mod.PyExam.from_snapshot(lib, json.dumps(snap, ensure_ascii=False), custom_json, 0))
+            t = base_exam.clone_exam(0)
+            t.set_drinks_by_name(lib, list(drinks))
+            templates.append(t)
         out: list[list[float]] = [[] for _ in drink_lists]
         for k in range(deals):
             seed = seed0 + k
@@ -420,11 +412,10 @@ def _rollout_drinks_fast(
         seed = seed0 + k
         s0, _ = _pre_begin_state({**cfg, "drinks": []}, seed)
         s0.deck = _keyed_order(cfg["deck"], s0.cards, seed)
-        snap_json, custom_json = _rust.state_to_snapshot(s0)
-        snap = json.loads(snap_json)
+        base_exam = _rust.state_to_exam(s0, seed)
         for j, drinks in enumerate(drink_lists):
-            snap["drinks"] = list(drinks)
-            ex = mod.PyExam.from_snapshot(lib, json.dumps(snap, ensure_ascii=False), custom_json, seed)
+            ex = base_exam.clone_exam(seed)
+            ex.set_drinks_by_name(lib, list(drinks))
             ex.begin()
             sc, _ = ex.playout(seed=seed)
             out[j].append(float(sc))
