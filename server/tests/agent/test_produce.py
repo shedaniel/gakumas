@@ -4374,6 +4374,143 @@ def test_hud_only_screen_without_schedule_actions_is_not_week_schedule():
     assert produce.classify_produce_screen(hud_only) != "week_schedule"
 
 
+def test_week1_live_trouble_card_reveal_classifies_as_popup_reward_and_records_card():
+    """Exact live Week 1 `授業` trouble-card (`眠気`) acquisition reveal overlay must
+    classify as `popup_reward` (`card_popup`), append `"眠気"` to `state.deck`, plan a
+    `ProduceGuard`-approved tap at `POPUP_DISMISS_POINT`, and never fall through to `unknown`.
+    """
+    raw_items = [
+        ("button", "授業", [0.044, 0.029, 0.222, 0.092]),
+        ("button", "300 審查基準", [0.735, 0.029, 0.222, 0.092]),
+        ("button", "レッスン中1回", [0.102, 0.658, 0.294, 0.092]),
+        ("button", "眠気", [0.396, 0.658, 0.504, 0.092]),
+        ("text", "36/36", [0.446, 0.051, 0.154, 0.028]),
+        ("text", "150", [0.513, 0.082, 0.1, 0.031]),
+        ("text", "NEW", [0.1, 0.629, 0.107, 0.029]),
+        ("text", "眠気", [0.461, 0.621, 0.08, 0.027]),
+        ("text", "……もしかしたら、新選組にも", [0.111, 0.766, 0.517, 0.024]),
+        ("text", "詳しいかもしれませんね？", [0.104, 0.793, 0.446, 0.026]),
+        ("tile", None, [0.344, 0.42, 0.317, 0.212]),
+    ]
+    live_trouble = View(
+        [El(kind=k, box=tuple(b), text=t or "") for k, t, b in raw_items],
+        ts=6100.0,
+    )
+
+    guard = ProduceGuard()
+    state = produce.ProduceState(run_id="w1-trouble-nemuke-live")
+    deck_before = len(state.deck)
+    rep = produce.scout_scene(live_trouble, state, guard=guard)
+
+    assert rep["screen"] == "popup_reward"
+    assert "card_popup" in rep["screen_info"]["cues"]
+    assert rep["parsed"]["acquired_card"] == "眠気"
+    assert rep["recommendation"]["action"] == "dismiss_popup"
+    assert rep["recommendation"]["acquired_card"] == "眠気"
+    assert len(state.deck) == deck_before + 1
+    assert state.deck[-1] == "眠気"
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "次へ"
+    assert rep["planned_tap"]["reason"] == "dismiss reward popup (card_popup)"
+    assert rep["planned_tap"]["point"] == pytest.approx(list(produce.POPUP_DISMISS_POINT), abs=1e-4)
+
+    audit = guard.check_tap(live_trouble, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])
+    assert audit["decision"] == "allow"
+
+    # Trouble-card reveal whose name is outside `rulelang.card_db()` (e.g. `・ハプニング`).
+    happening = View(
+        [
+            El(kind="button", box=(0.044, 0.029, 0.222, 0.092), text="お出かけ"),
+            El(kind="button", box=(0.735, 0.029, 0.222, 0.092), text="300 審査基準"),
+            El(kind="text", box=(0.446, 0.051, 0.154, 0.028), text="28/36"),
+            El(kind="text", box=(0.45, 0.62, 0.14, 0.03), text="・ハプニング"),
+            El(kind="text", box=(0.12, 0.68, 0.50, 0.03), text="使用時、消去"),
+            El(kind="tile", box=(0.344, 0.42, 0.317, 0.212), text=""),
+        ],
+        ts=6101.0,
+    )
+    st_hap = produce.ProduceState(run_id="w1-trouble-happening")
+    rep_hap = produce.scout_scene(happening, st_hap, guard=ProduceGuard())
+    assert rep_hap["screen"] == "popup_reward"
+    assert "card_popup" in rep_hap["screen_info"]["cues"]
+    assert rep_hap["parsed"]["acquired_card"] == "ハプニング"
+    assert st_hap.deck[-1] == "ハプニング"
+
+
+def test_skill_card_reveal_overlay_classifies_as_popup_reward_without_stealing_pickers():
+    """Regular skill-card reveal overlays (e.g. `魅惑の視線` + `レッスン中1回` + top HUD)
+    classify as `popup_reward` (`card_popup`), while real `card_pick`, `event_choice`,
+    and `lesson_or_exam` screens keep their original classifications.
+    """
+    skill_reveal = View(
+        [
+            El(kind="button", box=(0.044, 0.029, 0.222, 0.092), text="中間まで 9 週"),
+            El(kind="button", box=(0.735, 0.029, 0.222, 0.092), text="300 審査基準"),
+            El(kind="text", box=(0.446, 0.051, 0.154, 0.028), text="36/36"),
+            El(kind="text", box=(0.513, 0.082, 0.1, 0.031), text="150"),
+            El(kind="tile", box=(0.344, 0.42, 0.317, 0.212), text=""),
+            El(kind="text", box=(0.10, 0.629, 0.107, 0.029), text="NEW"),
+            El(kind="text", box=(0.40, 0.621, 0.24, 0.030), text="?魅惑の視線"),
+            El(kind="text", box=(0.12, 0.680, 0.60, 0.030), text="レッスン中1回 好調+4"),
+        ],
+        ts=6102.0,
+    )
+    guard = ProduceGuard()
+    st = produce.ProduceState(run_id="w1-skill-reveal")
+    rep = produce.scout_scene(skill_reveal, st, guard=guard)
+    assert rep["screen"] == "popup_reward"
+    assert "card_popup" in rep["screen_info"]["cues"]
+    assert rep["parsed"]["acquired_card"] == "魅惑の視線"
+    assert rep["recommendation"]["acquired_card"] == "魅惑の視線"
+    assert st.deck[-1] == "魅惑の視線"
+    assert rep["planned_tap"]["point"] == pytest.approx(list(produce.POPUP_DISMISS_POINT), abs=1e-4)
+    assert guard.check_tap(skill_reveal, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # Real `card_pick` with `受け取る` button + HUD + single highlighted card must remain `card_pick`.
+    real_card_pick = View(
+        [
+            El(kind="button", box=(0.044, 0.029, 0.222, 0.092), text="中間まで 9 週"),
+            El(kind="button", box=(0.735, 0.029, 0.222, 0.092), text="300 審査基準"),
+            El(kind="text", box=(0.446, 0.051, 0.154, 0.028), text="36/36"),
+            El(kind="tile", box=(0.344, 0.42, 0.317, 0.212), text=""),
+            El(kind="text", box=(0.40, 0.621, 0.24, 0.030), text="魅惑の視線"),
+            El(kind="text", box=(0.12, 0.680, 0.60, 0.030), text="レッスン中1回 好調+4"),
+            El(kind="button", box=(0.35, 0.84, 0.30, 0.07), text="受け取る", state="primary"),
+        ],
+        ts=6103.0,
+    )
+    assert produce.classify_produce_screen(real_card_pick) == "card_pick"
+
+    # Real `event_choice` with `早送り` and choice buttons must remain `event_choice`.
+    real_event = View(
+        [
+            El(kind="button", box=(0.044, 0.029, 0.222, 0.092), text="授業"),
+            El(kind="button", box=(0.735, 0.029, 0.222, 0.092), text="300 審査基準"),
+            El(kind="text", box=(0.446, 0.051, 0.154, 0.028), text="36/36"),
+            El(kind="button", box=(0.82, 0.03, 0.14, 0.05), text="早送り"),
+            El(kind="button", box=(0.10, 0.56, 0.80, 0.07), text="眠気を受け入れてVo+30"),
+            El(kind="button", box=(0.10, 0.66, 0.80, 0.07), text="体力-6でDa+40"),
+        ],
+        ts=6104.0,
+    )
+    assert produce.classify_produce_screen(real_event) == "event_choice"
+
+    # Real `lesson_or_exam` with battle HUD must remain `lesson_or_exam`.
+    real_battle = View(
+        [
+            El(kind="text", box=(0.05, 0.03, 0.30, 0.05), text="残り8ターン"),
+            El(kind="text", box=(0.35, 0.03, 0.30, 0.05), text="CLEARまで 240"),
+            El(kind="text", box=(0.446, 0.051, 0.154, 0.028), text="36/36"),
+            El(kind="text", box=(0.40, 0.621, 0.24, 0.030), text="魅惑の視線"),
+            El(kind="text", box=(0.12, 0.680, 0.60, 0.030), text="レッスン中1回 好調+4"),
+            El(kind="button", box=(0.82, 0.60, 0.14, 0.07), text="SKIP"),
+        ],
+        ts=6105.0,
+    )
+    assert produce.classify_produce_screen(real_battle) == "lesson_or_exam"
+
+
+
 
 
 

@@ -345,6 +345,34 @@ _PITEM_POPUP_TRIGGER_PHRASES: tuple[str, ...] = (
     "選択時",
 )
 
+_TROUBLE_CARD_NAMES: tuple[str, ...] = (
+    "眠気",
+    "トラブル",
+    "ハプニング",
+    "緊張",
+    "疲労",
+    "困惑",
+    "怠惰",
+    "スランプ",
+)
+
+_TROUBLE_CARD_NAME_MAP: dict[str, str] = {
+    road.name_key(name): name for name in _TROUBLE_CARD_NAMES
+}
+
+_CARD_POPUP_EFFECT_PHRASES: tuple[str, ...] = (
+    "レッスン中1回",
+    "レッスン中",
+    "重複不可",
+    "消去",
+    "パラメータ",
+    "元気",
+    "好調",
+    "集中",
+    "好印象",
+    "やる気",
+)
+
 
 # ───────────────────────────── scene conversion & helpers ─────────────────────────────
 
@@ -509,6 +537,39 @@ def _extract_pitem_popup_name(v: View) -> str | None:
         if matched is not None and score > best_score:
             best_name, best_score = matched, score
     return best_name
+
+
+def _extract_card_popup_name(v: View) -> str | None:
+    """Extract a canonical skill-card or trouble-card name from a single-card acquisition reveal overlay."""
+    card_names = _card_names()
+    best_name: str | None = None
+    best_score = 0.0
+    fallback_trouble: str | None = None
+    for e in v.elements:
+        if e.kind not in ("button", "text"):
+            continue
+        cy = e.centre[1]
+        if not (0.56 <= cy <= 0.82):
+            continue
+        raw = (e.text or "").strip()
+        if not raw:
+            continue
+        stripped = _PITEM_TITLE_STRIP_LEADING_RE.sub("", raw)
+        stripped = _PITEM_TITLE_STRIP_TRAILING_RE.sub("", stripped).strip()
+        stripped = re.sub(r"\s*(?:NEW|所持中|強化済)\s*$", "", stripped).strip()
+        if len(stripped) < 2:
+            continue
+        matched, score = match_catalogue_name(stripped, card_names, min_score=0.75)
+        if matched is not None and score > best_score:
+            best_name, best_score = matched, score
+            continue
+        key = road.name_key(fix_ocr(stripped))
+        if key in _TROUBLE_CARD_NAME_MAP:
+            cand = _TROUBLE_CARD_NAME_MAP[key]
+            # Prefer specific trouble-card names (e.g. `眠気`, `ハプニング`, `緊張`) over the generic `トラブル` label.
+            if fallback_trouble is None or (fallback_trouble == "トラブル" and cand != "トラブル"):
+                fallback_trouble = cand
+    return best_name if best_name is not None else fallback_trouble
 
 
 def _is_ui_or_effect_text(text: str) -> bool:
@@ -1348,6 +1409,115 @@ def inspect_produce_screen(
         or (has_produce_hud_bar and _extract_pitem_popup_name(v) is not None)
     ):
         popup_hits.append("pitem_popup")
+    has_in_produce_hud = has_produce_hud_bar or (
+        bool(_STAMINA_RE.search(joined))
+        and any(
+            e.centre[1] < 0.15
+            and any(w in _clean(e.text) for w in ("授業", "中間まで", "最終まで", "お出かけ", "おでかけ", "相談"))
+            for e in v.elements
+        )
+    )
+    has_week_action_y20 = bool(week_action_els) or any(
+        e.centre[1] >= 0.20
+        and not any(w in _clean(e.text) for w in _WEEK_NON_ACTION_MARKERS)
+        and any(_clean(w) in _clean(e.text) for w in week_action_words)
+        for e in v.elements
+    )
+    _card_popup_exact_chrome = frozenset({
+        "受け取る",
+        "受け取らない",
+        "獲得",
+        "獲得する",
+        "決定",
+        "決定する",
+        "キャンセル",
+        "閉じる",
+        "強化",
+        "強化する",
+        "削除",
+        "削除する",
+        "残す",
+        "SELECT",
+        "SELEC",
+        "SKIP",
+        "AUTO",
+    })
+    has_picker_or_battle_chrome = (
+        any(
+            w in joined
+            for w in (
+                "受け取る",
+                "受け取らない",
+                "スキルカード選択",
+                "スキルカード獲得",
+                "スキルカード強化",
+                "スキルカード削除",
+                "Pドリンク選択",
+                "Pドリンク獲得",
+                "Pアイテム選択",
+                "Pアイテム獲得",
+                "相談を終了",
+                "交換する",
+                "定期公演",
+                "残りター",
+                "残りターン",
+                "残ター",
+                "早送り",
+                "スキップ",
+                "オート",
+                "ログ",
+                "選択肢",
+            )
+        )
+        or any(
+            _clean(e.text).upper() in _card_popup_exact_chrome
+            or (
+                e.kind == "button"
+                and e.centre[1] >= 0.78
+                and any(w in _clean(e.text) for w in ("獲得", "決定", "キャンセル", "閉じる", "強化", "削除"))
+            )
+            or ("SELECT" in _clean(e.text).upper() and (e.centre[1] < 0.20 or e.centre[1] >= 0.75))
+            or (_clean(e.text) in ("手札", "山札") and (e.kind == "button" or e.centre[1] >= 0.80))
+            for e in v.elements
+        )
+    )
+    has_card_reveal_context = (
+        not popup_hits
+        and has_in_produce_hud
+        and not has_schedule_prompt
+        and not has_week_action_y20
+        and not has_fast_forward
+        and receive_btn is None
+        and not _is_picker_modal_chrome(v, joined)
+        and not _CARD_PICK_PROMPT_RE.search(joined)
+        and not _DRINK_PICK_PROMPT_RE.search(joined)
+        and not _PITEM_PICK_PROMPT_RE.search(joined)
+        and not has_picker_or_battle_chrome
+        and not _EVENT_DELTA_RE.search(joined)
+        and not parse_event_screen(v).choices
+    )
+    if has_card_reveal_context:
+        card_popup_name = _extract_card_popup_name(v)
+        if card_popup_name is not None:
+            has_centered_tile = any(
+                e.kind == "tile" and 0.25 <= e.centre[0] <= 0.75 and 0.32 <= e.centre[1] <= 0.66
+                for e in v.elements
+            )
+            has_new_badge = any(
+                _clean(e.text).upper() == "NEW" and 0.50 <= e.centre[1] <= 0.82
+                for e in v.elements
+            )
+            has_card_effect_cue = any(
+                p in _clean(e.text)
+                for e in v.elements
+                if 0.56 <= e.centre[1] <= 0.85
+                for p in _CARD_POPUP_EFFECT_PHRASES
+            )
+            if (
+                (has_centered_tile or has_new_badge or has_card_effect_cue)
+                and len({c.name for c in parse_card_offers(v).candidates}) <= 1
+            ):
+                popup_hits.append("card_popup")
     supply_header = next(
         (
             w for e in v.elements
@@ -4445,6 +4615,11 @@ def scout_scene(
             if state is not None:
                 st.add_item(pitem_name)
             result["parsed"]["item"] = pitem_name
+        card_popup_name = _extract_card_popup_name(v) if "card_popup" in info.cues else None
+        if card_popup_name:
+            if state is not None:
+                st.deck.append(card_popup_name)
+            result["parsed"]["acquired_card"] = card_popup_name
         tap_next_el = None if is_supply_gift else _find_tap_to_next_el(v)
         is_post_produce_or_judgement = (
             "判定" in info.cues
@@ -4454,6 +4629,8 @@ def scout_scene(
         rec_popup: dict[str, Any] = {"action": "dismiss_popup", "cues": list(info.cues)}
         if pitem_name:
             rec_popup["item"] = pitem_name
+        if card_popup_name:
+            rec_popup["acquired_card"] = card_popup_name
         result["recommendation"] = rec_popup
         if is_supply_gift:
             result["planned_tap"] = {
