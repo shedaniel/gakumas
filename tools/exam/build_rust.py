@@ -25,10 +25,7 @@ def main() -> None:
 
     _rust.reset_cache()
     mod = _rust.load()
-    if mod is None:
-        raise SystemExit("build succeeded but gk.exam._rust.load() returned None (check GK_RUST_SEARCH)")
     lib = _rust.library()
-    assert lib is not None
     print(f"built and loaded gk_py v{mod.version()} in {dt:.1f}s ({len(lib)} cards, {lib.item_count()} items)")
 
 

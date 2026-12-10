@@ -25,7 +25,7 @@ import statistics
 from dataclasses import dataclass
 from typing import Any, Mapping, NamedTuple, Sequence
 
-from . import _rust, compiler, memsets, rulelang, search, sim, stage
+from . import _rust, compiler, memsets, rulelang, sim, stage
 
 TYPES = ("vo", "da", "vi")
 DEFAULT_DEALS = 32
@@ -309,7 +309,7 @@ def _rollout_decks_fast(
 
     Uses `gk_py.rollout_deck` (single Rust call, ~20 ms for 4 × 32 deals) when no drinks/lesson
     flags require snapshot state, otherwise evaluates coupled deals through Rust `PyExam.from_snapshot`
-    + `playout` (with pure-Python fallback if Rust is disabled).
+    + `playout`.
     """
     has_drinks = bool(cfg.get("drinks"))
     is_lesson = bool(cfg.get("is_lesson") or cfg.get("clear_score") is not None or cfg.get("perfect_score") is not None)
@@ -317,12 +317,12 @@ def _rollout_decks_fast(
         rows = memsets.rollout_decks(cfg, decks, n_deals=deals, seed0=seed0, coupled=True, workers=workers)
         return [list(r["scores"]) for r in rows]
 
-    # Drinks or lesson flags present: use Rust PyExam.from_snapshot with coupled deals when available.
+    # Drinks or lesson flags present: use Rust PyExam.from_snapshot with coupled deals.
     mod = _rust.load()
-    lib = _rust.library() if mod is not None else None
+    lib = _rust.library()
     same_shape = all(len(d) == len(decks[0]) for d in decks) and not (cfg.get("type_counts") and not cfg.get("turns"))
 
-    if mod is not None and lib is not None and same_shape:
+    if same_shape:
         # Same deck length & fixed turns (e.g. upgrades with drinks): build 1 template per deck,
         # clone + shuffle_pile(seed) + begin + playout in Rust (~25 ms!).
         templates = []
@@ -346,14 +346,12 @@ def _rollout_decks_fast(
 
     # General snapshot path (different deck sizes + drinks or lesson flags): keyed deck order per deal.
     out = [[] for _ in decks]
-    use_rust = mod is not None and lib is not None
-    # Pre-build base snapshot JSON & card metadata per candidate deck once.
     prepared = []
     for deck in decks:
         c = {**cfg, "deck": deck}
         s0, _ = _pre_begin_state(c, seed0)
-        snap_json, custom_json = _rust.state_to_snapshot(s0) if use_rust else ("", None)
-        snap_base = json.loads(snap_json) if use_rust else None
+        snap_json, custom_json = _rust.state_to_snapshot(s0)
+        snap_base = json.loads(snap_json)
         prepared.append((c, s0, snap_base, custom_json))
 
     for k in range(deals):
@@ -361,31 +359,19 @@ def _rollout_decks_fast(
         for j, (c, s0, snap_base, custom_json) in enumerate(prepared):
             if c.get("type_counts") and not c.get("turns"):
                 s_turn, _ = _pre_begin_state(c, seed)
-                order = _keyed_order(c["deck"], s_turn.cards, seed)
-                s_turn.deck = order
-                if use_rust:
-                    sj, cj = _rust.state_to_snapshot(s_turn)
-                    ex = mod.PyExam.from_snapshot(lib, sj, cj, seed)
-                    ex.begin()
-                    sc, _ = ex.playout(seed=seed)
-                    out[j].append(float(sc))
-                else:
-                    rng = random.Random(seed)
-                    sim.begin(s_turn, rng)
-                    out[j].append(float(search.playout(s_turn, rng, search.weights_for(s_turn))))
-            elif use_rust:
+                s_turn.deck = _keyed_order(c["deck"], s_turn.cards, seed)
+                sj, cj = _rust.state_to_snapshot(s_turn)
+                ex = mod.PyExam.from_snapshot(lib, sj, cj, seed)
+                ex.begin()
+                sc, _ = ex.playout(seed=seed)
+                out[j].append(float(sc))
+            else:
                 snap = dict(snap_base)
                 snap["deck"] = _keyed_order(c["deck"], s0.cards, seed)
                 ex = mod.PyExam.from_snapshot(lib, json.dumps(snap, ensure_ascii=False), custom_json, seed)
                 ex.begin()
                 sc, _ = ex.playout(seed=seed)
                 out[j].append(float(sc))
-            else:
-                s_copy = s0.copy()
-                s_copy.deck = _keyed_order(c["deck"], s_copy.cards, seed)
-                rng = random.Random(seed)
-                sim.begin(s_copy, rng)
-                out[j].append(float(search.playout(s_copy, rng, search.weights_for(s_copy))))
     return out
 
 
@@ -404,10 +390,10 @@ def _rollout_drinks_fast(
     hand and deck order across all drink options (~25 ms for 5 options × 32 deals).
     """
     mod = _rust.load()
-    lib = _rust.library() if mod is not None else None
+    lib = _rust.library()
     fixed_turns = not (cfg.get("type_counts") and not cfg.get("turns"))
 
-    if mod is not None and lib is not None and fixed_turns:
+    if fixed_turns:
         s0, n_innate = _pre_begin_state({**cfg, "drinks": []}, seed0)
         s0.known = n_innate
         snap_json, custom_json = _rust.state_to_snapshot(s0)
@@ -428,29 +414,20 @@ def _rollout_drinks_fast(
                 out[j].append(float(sc))
         return out
 
-    # Fallback: dynamic `type_counts` per seed or pure-Python `GK_RUST_SEARCH=0`.
-    drink_lib = rulelang.load_drinks()
+    # Dynamic `type_counts` per seed: keyed deck order per deal in Rust.
     out = [[] for _ in drink_lists]
     for k in range(deals):
         seed = seed0 + k
-        s0, n_innate = _pre_begin_state({**cfg, "drinks": []}, seed)
+        s0, _ = _pre_begin_state({**cfg, "drinks": []}, seed)
         s0.deck = _keyed_order(cfg["deck"], s0.cards, seed)
-        if mod is not None and lib is not None:
-            snap_json, custom_json = _rust.state_to_snapshot(s0)
-            snap = json.loads(snap_json)
-            for j, drinks in enumerate(drink_lists):
-                snap["drinks"] = list(drinks)
-                ex = mod.PyExam.from_snapshot(lib, json.dumps(snap, ensure_ascii=False), custom_json, seed)
-                ex.begin()
-                sc, _ = ex.playout(seed=seed)
-                out[j].append(float(sc))
-        else:
-            for j, drinks in enumerate(drink_lists):
-                sc_state = s0.copy()
-                sc_state.drinks = [drink_lib[d] for d in drinks]
-                rng = random.Random(seed)
-                sim.begin(sc_state, rng)
-                out[j].append(float(search.playout(sc_state, rng, search.weights_for(sc_state))))
+        snap_json, custom_json = _rust.state_to_snapshot(s0)
+        snap = json.loads(snap_json)
+        for j, drinks in enumerate(drink_lists):
+            snap["drinks"] = list(drinks)
+            ex = mod.PyExam.from_snapshot(lib, json.dumps(snap, ensure_ascii=False), custom_json, seed)
+            ex.begin()
+            sc, _ = ex.playout(seed=seed)
+            out[j].append(float(sc))
     return out
 
 

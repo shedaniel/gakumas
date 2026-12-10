@@ -17,7 +17,6 @@ CARDS = [
     mk("cheap", ["パラメータ+4"], cost=1),
 ]
 SOLVERS = sorted(search.SOLVERS)
-SAMPLED = [s for s in SOLVERS if s != "gnrpa"]
 
 
 def game_state(seed=0, turns=6):
@@ -46,7 +45,7 @@ def test_choose_only_returns_legal_actions(solver):
             step(s, a, rng)
 
 
-@pytest.mark.parametrize("solver", SAMPLED)
+@pytest.mark.parametrize("solver", SOLVERS)
 def test_target_reports_probabilities(solver):
     s, _ = game_state()
     sure = search.evaluate(s.copy(), rng=random.Random(1), max_rollouts=40, target=0, solver=solver)
@@ -65,7 +64,7 @@ def test_workers_pool_results():
     assert sum(v[1] for v in stats.values()) > 0
 
 
-@pytest.mark.parametrize("solver", SAMPLED)
+@pytest.mark.parametrize("solver", SOLVERS)
 def test_samples_and_spread(solver):
     s, _ = game_state()
     stats = search.evaluate(s.copy(), rng=random.Random(3), max_rollouts=60, solver=solver, workers=1)
@@ -120,42 +119,15 @@ def test_pooled_traces_and_forced_move_projection():
     assert search.projection(rows, a, s.turn)["rollouts"] == 20
 
 
-def test_turn_plans_cover_orders_once():
-    s, _ = game_state()
-    s.plays_left = 2
-    s.hand = [0, 2, 5]
-    plans = search.turn_plans(s)
-    assert all(p[-1] == search.REST or len(p) == 2 for p in plans)
-    assert (0, 5) in plans or (5, 0) in plans
-    assert not ((0, 5) in plans and (5, 0) in plans)
-    assert (2, 0) in plans
-    a = search.choose(s.copy(), rng=random.Random(3), max_rollouts=200, solver="plan")
-    assert a in legal_actions(s)
-
-
 def test_calibrated_mean_shrinks_to_the_raw_mean_at_the_end():
     s, _ = game_state(turns=8)
     early = search.calibrated(s, 1000.0)
     s.turn = s.max_turns
     late = search.calibrated(s, 1000.0)
     assert early > late >= 1000.0
-    assert search.calibrated(s, 1000.0, solver="race-untuned") == 1000.0
+    assert search.calibrated(s, 1000.0, solver="beam") == 1000.0
     rows = search.evaluate_spread(s, rng=random.Random(1), max_rollouts=20, workers=1)
     assert all(r["calibrated"] >= r["mean"] for r in rows.values())
-
-
-def test_unread_turn_types_are_sampled_per_world():
-    s, _ = game_state(turns=6)
-    s.turn_types = ["vo", "da", "vi", "", "", "vi"]
-    s.mults = [10.0, 5.0, 30.0, 15.0, 15.0, 30.0]
-    idx, per = search._unread_turns(s)
-    assert idx == [3, 4] and per == {"vo": 10.0, "da": 5.0, "vi": 30.0}
-    c = s.copy()
-    search._sample_types(c, random.Random(0), idx, per)
-    assert all(c.turn_types[i] in per and c.mults[i] == per[c.turn_types[i]] for i in idx)
-    assert s.turn_types[3] == "" and s.mults[3] == 15.0
-    a = search.evaluate(s.copy(), rng=random.Random(5), max_rollouts=40, solver="race:types=True")
-    assert a == search.evaluate(s.copy(), rng=random.Random(5), max_rollouts=40, solver="race:types=True")
 
 
 @pytest.mark.parametrize("objective", ["mean", "upside", "safe"])

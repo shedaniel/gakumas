@@ -20,38 +20,22 @@ from tests.exam.test_memsets import FIXTURE as MEMSET_FIXTURE
 from tests.exam.test_sim import mk, state as sim_state
 
 
-pytestmark = pytest.mark.skipif(
-    _rust.load() is None and _rust.enabled(),
-    reason="target/release/libgk_py.so not built (run `cargo build --release -p gk-py`)",
-)
-
-
 def _needs_rust() -> None:
-    if not _rust.enabled():
-        pytest.skip("GK_RUST_SEARCH=0")
     assert _rust.load() is not None
 
 
 # ───────────────────────────── 1. Loader & Env Controls ─────────────────────────────
 
-def test_loader_env_override_and_disable(monkeypatch):
+def test_loader_env_override_and_missing_raises(monkeypatch):
     _needs_rust()
     assert _rust.load() is not None
     assert _rust.library() is not None
 
-    monkeypatch.setenv("GK_RUST_SEARCH", "0")
-    assert not _rust.enabled()
-    assert _rust.load() is None
-    assert _rust.library() is None
-
-    monkeypatch.setenv("GK_RUST_SEARCH", "1")
-    assert _rust.enabled()
-    assert _rust.load() is not None
-
-    # Bad GK_PY_SO falls back gracefully without raising
+    # Bad GK_PY_SO raises clear RuntimeError instead of silently falling back
     monkeypatch.setenv("GK_PY_SO", "/nonexistent/path/libgk_py.so")
     _rust.reset_cache()
-    assert _rust.load() is None
+    with pytest.raises(RuntimeError, match="gk_py extension not built"):
+        _rust.load()
     monkeypatch.delenv("GK_PY_SO", raising=False)
     _rust.reset_cache()
     assert _rust.load() is not None
@@ -213,33 +197,28 @@ def _sample_battle_state():
     ("safe", None),
     ("mean", 100.0),
 ])
-def test_evaluate_shape_and_parity_rust_vs_python(monkeypatch, objective, target):
+def test_evaluate_shape_and_determinism(objective, target):
     _needs_rust()
     s = _sample_battle_state()
 
-    monkeypatch.setenv("GK_RUST_SEARCH", "1")
     rs = search.evaluate(s.copy(), max_rollouts=80, rng=random.Random(11), target=target,
                          objective=objective, workers=2)
     rs_repeat = search.evaluate(s.copy(), max_rollouts=80, rng=random.Random(11), target=target,
                                 objective=objective, workers=2)
     assert rs == rs_repeat   # deterministic even with workers=2
 
-    monkeypatch.setenv("GK_RUST_SEARCH", "0")
-    py = search.evaluate(s.copy(), max_rollouts=80, rng=random.Random(11), target=target,
-                         objective=objective, workers=1)
-
     assert isinstance(rs, search.Stats)
-    assert set(rs.keys()) == set(py.keys()) == set(sim.legal_actions(s))
-    assert rs.objective == py.objective == objective
-    assert set(rs.value.keys()) == set(py.value.keys())
+    assert set(rs.keys()) == set(sim.legal_actions(s))
+    assert rs.objective == objective
+    assert set(rs.value.keys()) == set(rs.keys())
     for a in rs:
-        assert len(rs[a]) == len(py[a]) == (3 if target is not None else 2)
+        assert len(rs[a]) == (3 if target is not None else 2)
         assert len(rs.samples[a]) == rs[a][1]
         assert len(rs.traces[a]) == rs[a][1]
         assert all(isinstance(tr, tuple) for tr in rs.traces[a])
         assert [tr[-1] for tr in rs.traces[a]] == rs.samples[a]
 
-    # Projection, spread, and pool all work identically on Rust Stats
+    # Projection, spread, and pool all work on Rust Stats
     best_a = search.best(rs)
     proj = search.projection(rs, best_a, s.turn)
     assert proj is not None and proj["rollouts"] == rs[best_a][1]
@@ -250,10 +229,9 @@ def test_evaluate_shape_and_parity_rust_vs_python(monkeypatch, objective, target
         assert pooled[best_a][1] == 2 * rs[best_a][1]
 
 
-def test_evaluate_spread_and_forced_move_parity(monkeypatch):
+def test_evaluate_spread_and_forced_move():
     _needs_rust()
     s = _sample_battle_state()
-    monkeypatch.setenv("GK_RUST_SEARCH", "1")
     rs_rows = search.evaluate_spread(s.copy(), max_rollouts=60, rng=random.Random(4), workers=2)
     assert set(rs_rows.keys()) == set(sim.legal_actions(s))
     for r in rs_rows.values():
@@ -268,7 +246,7 @@ def test_evaluate_spread_and_forced_move_parity(monkeypatch):
     assert search.projection(rs_forced, sim.REST, s.turn)["rollouts"] == 24
 
 
-def test_evaluate_choices_parity_rust_vs_python(monkeypatch):
+def test_evaluate_choices():
     _needs_rust()
     copy_item = "アクティブスキルカード使用時、手札を1枚まで選択し、山札の一番下に複製(試験・ステージ内5回)"
     a_card = mk("攻め", ["パラメータ+10"], cost=2)
@@ -279,21 +257,16 @@ def test_evaluate_choices_parity_rust_vs_python(monkeypatch):
     expected_vs = set(search.variants(s, 0))
     assert len(expected_vs) == 3
 
-    monkeypatch.setenv("GK_RUST_SEARCH", "1")
     rs_stats = search.evaluate(s.copy(), max_rollouts=90, rng=random.Random(3), workers=2)
     assert rs_stats.choices[0] in expected_vs
     assert set(k for k in rs_stats.variants if k[0] == 0) == {(0, v) for v in expected_vs}
     assert set(rs_stats.vsamples.keys()) == set(rs_stats.variants.keys())
     rs_rows = search.evaluate_choices(s.copy(), 0, max_rollouts=20, rng=random.Random(5), workers=2)
 
-    monkeypatch.setenv("GK_RUST_SEARCH", "0")
-    py_rows = search.evaluate_choices(s.copy(), 0, max_rollouts=20, rng=random.Random(5), workers=1)
-
-    assert {r[0] for r in rs_rows} == {r[0] for r in py_rows} == expected_vs
+    assert {r[0] for r in rs_rows} == expected_vs
     assert [len(r) for r in rs_rows] == [4] * len(expected_vs)
     assert rs_rows[0][3] >= rs_rows[-1][3]
     # Mental card (inst 1) meets no choice point -> []
-    monkeypatch.setenv("GK_RUST_SEARCH", "1")
     assert search.evaluate_choices(s.copy(), 1, max_rollouts=10, rng=random.Random(5), workers=1) == []
 
 
@@ -321,7 +294,7 @@ def _real_stages_dir() -> Path | None:
     return p if p.is_dir() else None
 
 
-def test_real_stage_snapshots_value_and_search_parity(monkeypatch):
+def test_real_stage_snapshots_value_and_search():
     _needs_rust()
     sdir = _real_stages_dir()
     if sdir is None:
@@ -338,7 +311,6 @@ def test_real_stage_snapshots_value_and_search_parity(monkeypatch):
         except Exception:
             continue
         w = search.weights_for(s)
-        monkeypatch.setenv("GK_RUST_SEARCH", "1")
         for _ in range(5):
             if s.done:
                 break
@@ -349,14 +321,9 @@ def test_real_stage_snapshots_value_and_search_parity(monkeypatch):
             checked += 1
             sim.step(s, rng.choice(sim.legal_actions(s)), rng)
 
-        # Compare Rust vs Python evaluate on the stage's turn-1 state
         s0, _ = build(cfg, seed=1)
-        monkeypatch.setenv("GK_RUST_SEARCH", "1")
         rs = search.evaluate(s0.copy(), max_rollouts=80, rng=random.Random(9), workers=2)
-        monkeypatch.setenv("GK_RUST_SEARCH", "0")
-        py = search.evaluate(s0.copy(), max_rollouts=80, rng=random.Random(9), workers=1)
-        monkeypatch.setenv("GK_RUST_SEARCH", "1")
-        assert set(rs.keys()) == set(py.keys())
+        assert set(rs.keys()) == set(sim.legal_actions(s0))
         assert search.best(rs) in sim.legal_actions(s0)
     assert checked >= 10
 
@@ -385,7 +352,7 @@ def test_real_trace_snapshot_mid_battle_search():
 
 # ───────────────────────────── 5. Memsets Coupled Deck Evaluator ─────────────────────────────
 
-def test_memsets_rollout_decks_rust_vs_python(monkeypatch):
+def test_memsets_rollout_decks():
     _needs_rust()
     cat = json.loads(MEMSET_FIXTURE.read_text())
     mems = memsets.memories(cat)
@@ -395,7 +362,6 @@ def test_memsets_rollout_decks_rust_vs_python(monkeypatch):
     good_deck = list(cfg["deck"])
     weak_deck = ["アピールの基本"] * len(good_deck)
 
-    monkeypatch.setenv("GK_RUST_SEARCH", "1")
     rs_rows = memsets.rollout_decks(cfg, [good_deck, weak_deck], n_deals=16, seed0=100, coupled=True, workers=2)
     rs_again = memsets.rollout_decks(cfg, [good_deck, weak_deck], n_deals=16, seed0=100, coupled=True, workers=2)
     assert rs_rows == rs_again   # deterministic
@@ -403,33 +369,18 @@ def test_memsets_rollout_decks_rust_vs_python(monkeypatch):
     assert rs_rows[0]["mean"] > 1.5 * rs_rows[1]["mean"]
     assert all({"mean", "p10", "p50", "p90", "sd", "scores"} <= set(r) and len(r["scores"]) == 16 for r in rs_rows)
 
-    monkeypatch.setenv("GK_RUST_SEARCH", "0")
-    py_rows = memsets.rollout_decks(cfg, [good_deck, weak_deck], n_deals=16, seed0=100, coupled=True, workers=1)
-    assert len(py_rows) == 2
-    assert py_rows[0]["mean"] > 1.5 * py_rows[1]["mean"]
-    assert set(rs_rows[0].keys()) == set(py_rows[0].keys())
 
-
-def test_memsets_rank_rust_vs_python(monkeypatch):
+def test_memsets_rank():
     _needs_rust()
     cat = json.loads(MEMSET_FIXTURE.read_text())
     kw = dict(subs=2, seeds=16, n0=8, race_seeds=2, race_block=2, rollouts=8, jobs=2)
 
-    monkeypatch.setenv("GK_RUST_SEARCH", "1")
     r1 = memsets.rank(cat, MEMSET_BASES, **kw)
     r2 = memsets.rank(cat, MEMSET_BASES, **kw)
     r1_cmp, r2_cmp = copy.deepcopy(r1), copy.deepcopy(r2)
     r1_cmp["stability"].pop("seconds")
     r2_cmp["stability"].pop("seconds")
     assert r1_cmp == r2_cmp   # deterministic with Rust + jobs=2
-
-    monkeypatch.setenv("GK_RUST_SEARCH", "0")
-    py_r = memsets.rank(cat, MEMSET_BASES, **{**kw, "jobs": 1})
-
-    # Matching output structure
-    assert set(r1.keys()) == set(py_r.keys())
-    assert set(r1["sets"][0].keys()) == set(py_r["sets"][0].keys())
-    assert set(r1["stability"].keys()) == set(py_r["stability"].keys())
     assert r1["sets"][0]["race"]["n"] == 2 and r1["sets"][0]["greedy"]["n"] == 16
 
 
@@ -551,7 +502,7 @@ def test_beam_exploits_known_deal_and_reshuffle_u_discard_order():
     assert picked == 1
 
 
-def test_beam_choice_points_budget_and_python_fallback(monkeypatch):
+def test_beam_choice_points_and_budget():
     _needs_rust()
     import time
 
@@ -583,12 +534,6 @@ def test_beam_choice_points_budget_and_python_fallback(monkeypatch):
     dt = time.perf_counter() - t0
     assert dt < 0.40
     assert all(stb[a][1] >= 1 for a in stb)
-
-    # Pure-Python fallback when GK_RUST_SEARCH=0 does not raise
-    monkeypatch.setenv("GK_RUST_SEARCH", "0")
-    st_py = search.evaluate(sb.copy(), max_rollouts=20, rng=random.Random(5),
-                            solver="beam:width=8,depth=2,worlds=2", workers=1)
-    assert set(st_py.keys()) == set(sim.legal_actions(sb))
 
 
 def test_road_known_solver_env(monkeypatch):

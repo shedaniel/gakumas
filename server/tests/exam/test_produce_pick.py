@@ -123,8 +123,7 @@ def test_rank_card_picks_coupled_and_fast():
     assert by_name["国民的アイドル+"].win_rate_vs_base > 0.5
 
     # Speed requirement: real Rust coupled evaluation << 0.5s (target < 0.15s).
-    if _rust.load() is not None:
-        assert elapsed < 0.5, f"rank_card_picks took {elapsed:.3f}s (expected < 0.5s)"
+    assert elapsed < 0.5, f"rank_card_picks took {elapsed:.3f}s (expected < 0.5s)"
 
 
 def test_rank_card_picks_without_skip_and_with_drinks():
@@ -135,19 +134,6 @@ def test_rank_card_picks_without_skip_and_with_drinks():
     assert len(ranked) == 2
     assert all(r.candidate is not None for r in ranked)
     assert ranked[0].delta_vs_base >= ranked[1].delta_vs_base
-
-
-def test_rank_card_picks_python_fallback(monkeypatch):
-    monkeypatch.setenv("GK_RUST_SEARCH", "0")
-    _rust.reset_cache()
-    try:
-        cfg = _sense_produce_cfg(deck_size=15)
-        ranked = produce_pick.rank_card_picks(cfg, ["国民的アイドル+", "アピールの基本"], deals=4)
-        assert len(ranked) == 3
-        assert any(r.candidate is None for r in ranked)
-    finally:
-        monkeypatch.delenv("GK_RUST_SEARCH", raising=False)
-        _rust.reset_cache()
 
 
 # ───────────────────────────── upgrades ─────────────────────────────
@@ -220,8 +206,7 @@ def test_rank_drink_picks_empty_slot_and_speed():
     assert skip.delta_vs_base == 0.0
     assert skip.resulting_drinks == ()
 
-    if _rust.load() is not None:
-        assert elapsed < 0.5, f"rank_drink_picks took {elapsed:.3f}s (expected < 0.5s)"
+    assert elapsed < 0.5, f"rank_drink_picks took {elapsed:.3f}s (expected < 0.5s)"
 
 
 def test_rank_drink_picks_full_slots_evaluates_replacements():

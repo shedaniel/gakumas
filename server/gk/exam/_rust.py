@@ -1,7 +1,6 @@
 """Dynamic loader and `sim.State` bridge for the Rust exam engine & search extension (`gk_py`).
 
 Controlled by environment variables:
-- `GK_RUST_SEARCH=0` forces pure-Python fallback everywhere (`search.py`, `memsets.py`).
 - `GK_PY_SO=/path/to/libgk_py.so` overrides the default `<repo>/target/release/libgk_py.so`.
 - `GK_RUST_WORKERS=N` sets the default worker thread count for Rust search (default: 2).
 """
@@ -23,19 +22,11 @@ log = logging.getLogger("gk.exam._rust")
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _SO_CANDIDATES = ("libgk_py.so", "gk_py.so", "libgk_py.dylib")
-_FALSEY = frozenset(("0", "false", "no", "off"))
 
 _LOCK = threading.Lock()
 _MOD_CACHE: tuple[str, Any] | None = None
-_LOGGED_MISS: set[str] = set()
 _LIB_CACHE: tuple[tuple[str, tuple[float, float, float]], Any] | None = None
 _MODEL_CACHE: dict[tuple[str, float], Any] = {}
-
-
-def enabled() -> bool:
-    """Return True unless `GK_RUST_SEARCH` explicitly disables Rust acceleration."""
-    raw = os.environ.get("GK_RUST_SEARCH", "")
-    return raw.strip().lower() not in _FALSEY
 
 
 def rust_workers(workers: int | None = None) -> int:
@@ -74,10 +65,8 @@ def _find_so() -> Path | None:
     return None
 
 
-def load() -> Any | None:
-    """Return the loaded `gk_py` module, or `None` if disabled or not built."""
-    if not enabled():
-        return None
+def load() -> Any:
+    """Return the loaded `gk_py` module, raising `RuntimeError` if not built."""
     override = os.environ.get("GK_PY_SO", "").strip()
     with _LOCK:
         global _MOD_CACHE
@@ -108,12 +97,14 @@ def load() -> Any | None:
                 try:
                     mod = importlib.import_module("gk_py")
                     log.debug("loaded installed gk_py v%s", mod.version())
-                except Exception as exc:  # noqa: BLE001
-                    err = f"libgk_py.so not built at {_REPO_ROOT / 'target/release/libgk_py.so'} ({exc})"
+                except Exception:  # noqa: BLE001
+                    err = None
 
-        if mod is None and override not in _LOGGED_MISS:
-            _LOGGED_MISS.add(override)
-            log.info("Rust exam engine unavailable (%s); falling back to Python", err)
+        if mod is None:
+            msg = "gk_py extension not built; run: cargo build --release -p gk-py"
+            if err:
+                msg = f"{msg} ({err})"
+            raise RuntimeError(msg)
         _MOD_CACHE = (override, mod)
         return mod
 
@@ -124,7 +115,6 @@ def reset_cache() -> None:
         global _MOD_CACHE, _LIB_CACHE
         _MOD_CACHE = None
         _LIB_CACHE = None
-        _LOGGED_MISS.clear()
         _MODEL_CACHE.clear()
 
 
@@ -136,11 +126,9 @@ def _rules_mtimes(root: Path) -> tuple[float, float, float]:
     )
 
 
-def library() -> Any | None:
+def library() -> Any:
     """Return a cached `gk_py.PyLibrary` synchronized with `rules_dir()`."""
     mod = load()
-    if mod is None:
-        return None
     root = rules_dir()
     key = (str(root), _rules_mtimes(root))
     with _LOCK:
@@ -155,8 +143,6 @@ def library() -> Any | None:
 def distill_model(path: str | Path) -> Any | None:
     """Load and cache a `gk_py.PyDistillModel` from `.npz` or `.json`."""
     mod = load()
-    if mod is None:
-        return None
     p = Path(path).expanduser().resolve()
     if not p.is_file():
         return None
@@ -284,14 +270,10 @@ def state_to_snapshot(s: sim.State) -> tuple[str, str | None]:
     return snap_json, custom_json
 
 
-def state_to_exam(s: sim.State, seed: int = 0) -> Any | None:
-    """Convert a live Python `sim.State` into a `gk_py.PyExam`, or `None` if Rust is unavailable."""
+def state_to_exam(s: sim.State, seed: int = 0) -> Any:
+    """Convert a live Python `sim.State` into a `gk_py.PyExam`."""
     mod = load()
-    if mod is None:
-        return None
     lib = library()
-    if lib is None:
-        return None
     snap_json, custom_json = state_to_snapshot(s)
     exam = mod.PyExam.from_snapshot(lib, snap_json, custom_json, int(seed) & ((1 << 64) - 1))
     if s.forced:

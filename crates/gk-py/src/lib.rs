@@ -1211,6 +1211,42 @@ impl PyExam {
         value(&self.state, &w)
     }
 
+    #[pyo3(signature = (plan=None))]
+    fn value(&self, plan: Option<&str>) -> f64 {
+        self.heuristic_value(plan)
+    }
+
+    #[pyo3(signature = (seed=0, eps=0.0, plan=None))]
+    fn greedy_action(&self, seed: u64, eps: f64, plan: Option<&str>) -> i32 {
+        let acts = legal_actions(&self.state);
+        if acts.is_empty() {
+            return REST;
+        }
+        if acts.len() == 1 {
+            return acts[0].to_i32();
+        }
+        let mut r = Rng::seed_from_u64(seed);
+        if eps > 0.0 && r.next_f64() < eps {
+            return acts[r.gen_range(acts.len())].to_i32();
+        }
+        let w = match plan {
+            Some(p) => PlanWeights::for_plan(p),
+            None => weights_for(&self.state),
+        };
+        let mut best_a = acts[0];
+        let mut best_v = f64::NEG_INFINITY;
+        for a in acts {
+            let mut c = self.state.clone();
+            apply(&mut c, a, &mut r);
+            let v = value(&c, &w);
+            if v > best_v {
+                best_v = v;
+                best_a = a;
+            }
+        }
+        best_a.to_i32()
+    }
+
     fn distill_raw(&self, model: &PyDistillModel) -> f64 {
         model.inner.raw(&self.state)
     }
