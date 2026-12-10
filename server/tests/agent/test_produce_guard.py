@@ -749,6 +749,59 @@ def test_consult_strikethrough_sale_price_not_real_money_while_real_usd_and_yen_
         assert exc.value.category == "real_money"
 
 
+def test_noisy_dialog_title_resolves_header_and_blocks_unknown_or_missing_headers():
+    """Live Week 14 `dialog 「+」` / `dialog 「😎」` resolves overlapping `報酬スキップ` header, while unknown/missing headers still block."""
+    def _live_reward_skip(dlg_text: str) -> View:
+        raw = [
+            ("dialog", dlg_text, None, [0.037, 0.642, 0.926, 0.265]),
+            ("button", "残す", "dim", [0.322, 0.542, 0.356, 0.062]),
+            ("button", "あと0個選択", "dim", [0.07, 0.556, 0.859, 0.085]),
+            ("button", "報酬スキップ", "dim", [0.037, 0.642, 0.767, 0.049]),
+            ("button", "メキャンセル", "secondary", [0.126, 0.875, 0.356, 0.062]),
+            ("button", "決定", "primary", [0.518, 0.877, 0.356, 0.058]),
+            ("text", "対象のPドリンクを獲得せず次へ進みますか？", None, [0.15, 0.717, 0.694, 0.024]),
+            ("text", "次回以降表示しない", None, [0.354, 0.771, 0.319, 0.024]),
+            ("text", "「メニュー>設定」からいつでも変更できます。", None, [0.183, 0.808, 0.631, 0.026]),
+        ]
+        return View([El(kind=k, box=tuple(b), text=t, state=s or "") for k, t, s, b in raw], ts=7000.0)
+
+    # Frame 1 (`+`) and Frame 2 (`😎`) resolve header `報酬スキップ` -> allow `決定`.
+    for noise in ("+", "😎"):
+        scene = _live_reward_skip(noise)
+        assert classify_danger(scene).dangerous is False
+        audit = check_tap(scene, "決定", "confirm reward skip")
+        assert audit["decision"] == "allow"
+
+    # `dialog 「+」` + unknown header `不明な確認` -> block as `unexpected_popup`.
+    unknown_header = View(
+        [
+            El(kind="dialog", box=(0.037, 0.642, 0.926, 0.265), text="+"),
+            El(kind="button", box=(0.037, 0.642, 0.767, 0.049), text="不明な確認", state="dim"),
+            El(kind="text", box=(0.15, 0.717, 0.694, 0.024), text="本当に実行しますか？"),
+            El(kind="button", box=(0.126, 0.875, 0.356, 0.062), text="キャンセル", state="secondary"),
+            El(kind="button", box=(0.518, 0.877, 0.356, 0.058), text="決定", state="primary"),
+        ],
+        ts=7001.0,
+    )
+    with pytest.raises(GuardBlocked) as exc:
+        check_tap(unknown_header, "決定", "must block unknown header")
+    assert exc.value.category == "unexpected_popup"
+
+    # `dialog 「+」` with NO safe header button -> block as `unexpected_popup`.
+    no_header = View(
+        [
+            El(kind="dialog", box=(0.037, 0.642, 0.926, 0.265), text="+"),
+            El(kind="text", box=(0.15, 0.717, 0.694, 0.024), text="本当に実行しますか？"),
+            El(kind="button", box=(0.126, 0.875, 0.356, 0.062), text="キャンセル", state="secondary"),
+            El(kind="button", box=(0.518, 0.877, 0.356, 0.058), text="決定", state="primary"),
+        ],
+        ts=7002.0,
+    )
+    with pytest.raises(GuardBlocked) as exc2:
+        check_tap(no_header, "決定", "must block noisy dialog without header")
+    assert exc2.value.category == "unexpected_popup"
+
+
 
 
 

@@ -509,6 +509,14 @@ const SAFE_PRODUCE_DIALOGS: &[&str] = &[
     "夕ーン終了",
 ];
 
+/// Safe in-produce dialog body prompts allowed as a fallback ONLY when the dialog title
+/// is OCR noise (no Japanese or 2+ ASCII letters), no unknown header title is present in
+/// the dialog's top bar, and no danger or caution signals appear anywhere on screen.
+const SAFE_NOISY_DIALOG_BODY_FALLBACKS: &[&str] = &[
+    "対象のPドリンクを獲得せず次へ進みますか",
+    "対象のスキルカードを獲得せず次へ進みますか",
+];
+
 /// Non-destructive escape buttons (only allowed on dangerous screens when `allow_cancel=true`).
 const ESCAPE_LABELS: &[&str] = &["キャンセル", "いいえ", "戻る", "閉じる"];
 
@@ -1171,13 +1179,67 @@ fn matches_picker_cost_token(joined: &str) -> bool {
     false
 }
 
-/// Matches `[\u3040-\u30ff\u4e00-\u9fffA-Za-z]`.
-fn has_jp_or_latin(nt: &str) -> bool {
-    nt.chars().any(|c| {
-        ('\u{3040}'..='\u{30FF}').contains(&c)
-            || ('\u{4E00}'..='\u{9FFF}').contains(&c)
-            || c.is_ascii_alphabetic()
-    })
+/// Returns true if `s` contains any Hiragana/Katakana/Kanji character or at least 2 ASCII letters.
+/// Used to distinguish real dialog titles from stray OCR icon/glyph noise (`""`, `"+"`, `"😎"`, `"?"`, `"-"`, `"•"`, `"1"`).
+fn has_japanese_or_alpha_word(s: &str) -> bool {
+    let mut ascii_letters = 0usize;
+    for c in s.chars() {
+        if ('\u{3040}'..='\u{30FF}').contains(&c) || ('\u{4E00}'..='\u{9FFF}').contains(&c) {
+            return true;
+        }
+        if c.is_ascii_alphabetic() {
+            ascii_letters += 1;
+            if ascii_letters >= 2 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Resolve the real header `button`/`text` element inside or aligned with a noisy `dialog`'s top bar.
+fn resolve_dialog_header<'a>(
+    dlg_idx: usize,
+    items: &'a [NormItem<'a>],
+) -> Option<&'a NormItem<'a>> {
+    let dlg = &items[dlg_idx];
+    let [dx, dy, dw, dh] = dlg.box_xywh?;
+    let dlg_max = dx.abs().max(dy.abs()).max(dw.abs()).max(dh.abs());
+    let (x_tol, y_tol) = if dlg_max <= 1.5 {
+        (0.05_f32, 0.05_f32)
+    } else {
+        (27.0_f32, 48.0_f32)
+    };
+    let mut best: Option<(&NormItem<'_>, f32, f32)> = None;
+    for (idx, it) in items.iter().enumerate() {
+        if idx == dlg_idx {
+            continue;
+        }
+        if it.kind != "button" && it.kind != "text" {
+            continue;
+        }
+        if !has_japanese_or_alpha_word(&it.norm_text) {
+            continue;
+        }
+        let Some([ex, ey, _ew, _eh]) = it.box_xywh else {
+            continue;
+        };
+        let dy_diff = (ey - dy).abs();
+        if dy_diff <= y_tol && ex >= dx - x_tol && ex <= dx + dw + x_tol {
+            let dx_diff = (ex - dx).abs();
+            let is_better = match best {
+                None => true,
+                Some((_, best_dy, best_dx)) => {
+                    dy_diff < best_dy - 1e-4
+                        || ((dy_diff - best_dy).abs() <= 1e-4 && dx_diff < best_dx)
+                }
+            };
+            if is_better {
+                best = Some((it, dy_diff, dx_diff));
+            }
+        }
+    }
+    best.map(|(it, _, _)| it)
 }
 
 // ───────────────────────────── internal normalized view ─────────────────────────────
@@ -1194,7 +1256,7 @@ fn prepare_items(items: &[SceneItem]) -> (Vec<NormItem<'_>>, Vec<usize>) {
     let mut dialog_indices = Vec::new();
     for item in items {
         let nt = norm_guard_text(&item.text);
-        if nt.is_empty() {
+        if nt.is_empty() && item.kind != "dialog" {
             continue;
         }
         let idx = norm_items.len();
@@ -1977,15 +2039,59 @@ pub fn check_tap(
                 {
                     continue;
                 }
-                // Ignore icon-OCR noise dialog boxes (e.g. `😎` with no Japanese/Latin characters)
-                // when verified in-produce 相談 context already has a safe confirmation header on screen.
-                if report.in_consult_shop
-                    && !has_jp_or_latin(&dlg.norm_text)
-                    && norm_items
-                        .iter()
-                        .any(|it| is_safe_dialog_title(&it.norm_text, true))
-                {
-                    continue;
+                // When a dialog's OCR text is only a stray glyph/punctuation/emoji/empty (no
+                // Japanese or 2+ ASCII letters), resolve its real title from an overlapping
+                // header `button`/`text` element in the dialog's top bar before checking
+                // `SAFE_PRODUCE_DIALOGS`.
+                if !has_japanese_or_alpha_word(&dlg.norm_text) {
+                    if let Some(hdr) = resolve_dialog_header(dlg_idx, &norm_items) {
+                        if is_safe_dialog_title(&hdr.norm_text, report.in_consult_shop) {
+                            continue;
+                        }
+                        if memory_photo_save
+                            && hdr.norm_text == "確認"
+                            && (label_norm == "決定"
+                                || label_norm == "決定する"
+                                || label_norm.ends_with("決定"))
+                        {
+                            continue;
+                        }
+                        if report.in_consult_shop
+                            && norm_items
+                                .iter()
+                                .any(|it| is_safe_dialog_title(&it.norm_text, true))
+                        {
+                            continue;
+                        }
+                        return make_decision(
+                            false,
+                            Some("unexpected_popup".to_string()),
+                            Some(hdr.raw.to_string()),
+                            Some(format!(
+                                "refusing confirm tap `{label}` on unexpected dialog 「{}」",
+                                hdr.raw
+                            )),
+                            report,
+                        );
+                    }
+                    // Safe body-text fallback when the dialog title is noise and no unknown
+                    // header title is present in its top bar (danger & caution checks already passed).
+                    if norm_items.iter().any(|it| {
+                        SAFE_NOISY_DIALOG_BODY_FALLBACKS
+                            .iter()
+                            .any(|pat| it.norm_text.contains(pat))
+                    }) {
+                        continue;
+                    }
+                    // Ignore icon-OCR noise dialog boxes (e.g. `😎`) when verified in-produce
+                    // 相談 context already has a safe confirmation header on screen.
+                    if report.in_consult_shop
+                        && norm_items
+                            .iter()
+                            .any(|it| is_safe_dialog_title(&it.norm_text, true))
+                    {
+                        continue;
+                    }
                 }
                 return make_decision(
                     false,

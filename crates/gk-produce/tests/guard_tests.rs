@@ -1478,3 +1478,104 @@ fn consult_strikethrough_sale_price_ocr_not_real_money_while_real_usd_and_yen_ha
         assert!(!check_tap(&scene, "交換する", "must block real_money cue", GuardPolicy::strict()).allowed);
     }
 }
+
+#[test]
+fn noisy_dialog_title_resolves_overlapping_header_and_blocks_unknown_or_missing_headers() {
+    // Exact live Week 14 Frame 1 (`dialog 「+」`) and Frame 2 (`dialog 「😎」`) OCR on `報酬スキップ`.
+    let make_live_reward_skip = |dlg_text: &str| {
+        vec![
+            SceneItem::with_box("dialog", dlg_text, [0.037, 0.642, 0.926, 0.265]),
+            SceneItem::with_box("button", "残す", [0.322, 0.542, 0.356, 0.062]).with_state("dim"),
+            SceneItem::with_box("button", "あと0個選択", [0.07, 0.556, 0.859, 0.085])
+                .with_state("dim"),
+            SceneItem::with_box("button", "報酬スキップ", [0.037, 0.642, 0.767, 0.049])
+                .with_state("dim"),
+            SceneItem::with_box("button", "メキャンセル", [0.126, 0.875, 0.356, 0.062])
+                .with_state("secondary"),
+            SceneItem::with_box("button", "決定", [0.518, 0.877, 0.356, 0.058])
+                .with_state("primary"),
+            SceneItem::with_box(
+                "text",
+                "対象のPドリンクを獲得せず次へ進みますか？",
+                [0.15, 0.717, 0.694, 0.024],
+            ),
+            SceneItem::with_box("text", "次回以降表示しない", [0.354, 0.771, 0.319, 0.024]),
+            SceneItem::with_box(
+                "text",
+                "「メニュー>設定」からいつでも変更できます。",
+                [0.183, 0.808, 0.631, 0.026],
+            ),
+        ]
+    };
+
+    for noise in ["+", "😎", "?", "-", "•", "1", ""] {
+        let scene = make_live_reward_skip(noise);
+        let rep = classify_danger(&scene);
+        assert!(!rep.dangerous, "noise={noise:?} unexpected danger: {:?}", rep.matches);
+        let dec = check_tap(&scene, "決定", "confirm reward skip", GuardPolicy::strict());
+        assert!(
+            dec.allowed,
+            "noise={noise:?} with header 報酬スキップ should allow 決定, got {:?}",
+            dec.block_reason
+        );
+        assert_eq!(dec.decision, "allow");
+    }
+
+    // Safe body-text fallback when the dialog title is noise and no header element is present.
+    for body in [
+        "対象のPドリンクを獲得せず次へ進みますか？",
+        "対象のスキルカードを獲得せず次へ進みますか？",
+    ] {
+        let scene = vec![
+            SceneItem::with_box("dialog", "+", [0.037, 0.642, 0.926, 0.265]),
+            SceneItem::with_box("text", body, [0.15, 0.717, 0.694, 0.024]),
+            SceneItem::with_box("button", "キャンセル", [0.126, 0.875, 0.356, 0.062]),
+            SceneItem::with_box("button", "決定", [0.518, 0.877, 0.356, 0.058]),
+        ];
+        let dec = check_tap(&scene, "決定", "confirm reward skip via body fallback", GuardPolicy::strict());
+        assert!(dec.allowed, "body={body:?} should allow 決定, got {:?}", dec.block_reason);
+        assert_eq!(dec.decision, "allow");
+    }
+
+    // Unknown header title in top bar MUST STILL BLOCK as `unexpected_popup`.
+    for bad_header in ["不明な確認", "確認", "不明なポップアップ"] {
+        let scene = vec![
+            SceneItem::with_box("dialog", "+", [0.037, 0.642, 0.926, 0.265]),
+            SceneItem::with_box("button", bad_header, [0.037, 0.642, 0.767, 0.049])
+                .with_state("dim"),
+            SceneItem::with_box("text", "本当に続けますか？", [0.15, 0.717, 0.694, 0.024]),
+            SceneItem::with_box("button", "キャンセル", [0.126, 0.875, 0.356, 0.062]),
+            SceneItem::with_box("button", "決定", [0.518, 0.877, 0.356, 0.058]),
+        ];
+        let dec = check_tap(&scene, "決定", "must block unknown resolved header", GuardPolicy::strict());
+        assert!(!dec.allowed, "bad_header={bad_header:?} must block 決定");
+        assert_eq!(dec.decision, "block");
+        assert_eq!(dec.category.as_deref(), Some("unexpected_popup"));
+    }
+
+    // Noisy dialog with NO safe header button (and no safe body prompt) MUST STILL BLOCK as `unexpected_popup`.
+    for noise in ["+", "😎", ""] {
+        let scene = vec![
+            SceneItem::with_box("dialog", noise, [0.037, 0.642, 0.926, 0.265]),
+            SceneItem::with_box("text", "本当に実行しますか？", [0.15, 0.717, 0.694, 0.024]),
+            SceneItem::with_box("button", "キャンセル", [0.126, 0.875, 0.356, 0.062]),
+            SceneItem::with_box("button", "決定", [0.518, 0.877, 0.356, 0.058]),
+        ];
+        let dec = check_tap(&scene, "決定", "must block noisy dialog without header", GuardPolicy::strict());
+        assert!(!dec.allowed, "noise={noise:?} without header must block 決定");
+        assert_eq!(dec.decision, "block");
+        assert_eq!(dec.category.as_deref(), Some("unexpected_popup"));
+    }
+
+    // Noisy dialog + safe header combined with a real danger cue MUST STILL hard-block.
+    let mut mixed_danger = make_live_reward_skip("+");
+    mixed_danger.push(SceneItem::with_box(
+        "text",
+        "無償ジュエルを50消費して続行しますか？",
+        [0.15, 0.74, 0.70, 0.024],
+    ));
+    let danger_dec = check_tap(&mixed_danger, "決定", "blocked by jewel spend", GuardPolicy::strict());
+    assert!(!danger_dec.allowed);
+    assert_eq!(danger_dec.decision, "block");
+    assert_eq!(danger_dec.category.as_deref(), Some("jewel_spend"));
+}
