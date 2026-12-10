@@ -508,6 +508,18 @@ const CONSULT_PICKER_CUES: &[&str] = &[
 
 const MONEY_SPEND_CONTEXT: &[&str] = &["購入", "交換", "消費", "ショップ"];
 
+/// Disqualifiers that must NEVER appear on the end-of-produce memory-photo save confirm dialog.
+const MEMORY_PHOTO_SAVE_DISQUALIFIERS: &[&str] = &[
+    "プロデュースデータの破棄",
+    "メモリー削除",
+    "メモリーを削除",
+    "メモリー変換",
+    "メモリーを変換",
+    "メモリー売却",
+    "ジュエル",
+    "購入",
+];
+
 // ───────────────────────────── OCR + NFKC normalization ─────────────────────────────
 
 fn fix_ocr_char(c: char) -> char {
@@ -1001,10 +1013,28 @@ fn is_home_promo_banner(it: &NormItem<'_>) -> bool {
     nt.contains("ジュエル増量") || nt.contains("1回きりお得")
 }
 
+fn is_memory_photo_save_confirm(joined: &str) -> bool {
+    let has_save_prompt = joined.contains("フォトをメモリーとして保存")
+        || joined.contains("選択したフォトをメモリー");
+    has_save_prompt
+        && !MEMORY_PHOTO_SAVE_DISQUALIFIERS
+            .iter()
+            .any(|bad| joined.contains(bad))
+}
+
+fn is_exempt_photo_delete_notice(it: &NormItem<'_>, memory_photo_save: bool) -> bool {
+    memory_photo_save
+        && (it.norm_text.contains("保存していない") || it.norm_text.contains("フォト"))
+        && it.norm_text.contains("削除")
+        && !["変換", "売却", "初期化", "破棄"]
+            .iter()
+            .any(|v| it.norm_text.contains(v))
+}
+
 fn classify_prepared(
     items: &[NormItem<'_>],
     dialog_indices: &[usize],
-) -> (DangerReport, bool) {
+) -> (DangerReport, bool, bool) {
     let joined: String = items
         .iter()
         .map(|it| it.norm_text.as_str())
@@ -1012,6 +1042,7 @@ fn classify_prepared(
         .join(" ");
     let in_consult = detect_consult_shop(items, &joined);
     let is_home = detect_home_screen(items, dialog_indices);
+    let memory_photo_save = is_memory_photo_save_confirm(&joined);
 
     let mut matches: Vec<DangerMatch> = Vec::new();
     let mut seen: HashSet<(String, String)> = HashSet::new();
@@ -1147,13 +1178,16 @@ fn classify_prepared(
     }
 
     // 2. Cross-element destructive combos: e.g. title「メモリー」 + button「変換」/「削除」
-    //    (while allowing スキルカード削除 inside verified 相談!).
+    //    (while allowing スキルカード削除 inside verified 相談, and exempting the unselected
+    //    temporary-screenshot notice `保存していないフォトは削除されます` on the end-of-produce
+    //    memory-photo save confirmation modal).
     let has_destructive_subject = items
         .iter()
         .find(|it| DESTRUCTIVE_SUBJECTS.iter().any(|s| it.norm_text.contains(s)));
-    let has_destructive_verb = items
-        .iter()
-        .find(|it| DESTRUCTIVE_VERBS.iter().any(|v| it.norm_text.contains(v)));
+    let has_destructive_verb = items.iter().find(|it| {
+        !is_exempt_photo_delete_notice(it, memory_photo_save)
+            && DESTRUCTIVE_VERBS.iter().any(|v| it.norm_text.contains(v))
+    });
     if let (Some(subj), Some(verb)) = (has_destructive_subject, has_destructive_verb) {
         let pat = format!("{}+{}", subj.norm_text, verb.norm_text);
         let matched = format!("{} / {}", subj.raw, verb.raw);
@@ -1221,7 +1255,7 @@ fn classify_prepared(
         categories,
         screen_summary,
     };
-    (report, is_home)
+    (report, is_home, memory_photo_save)
 }
 
 /// Classify irreversible-spend or destructive danger on `items`.
@@ -1230,7 +1264,7 @@ fn classify_prepared(
 /// categories, whether the screen is verified in-produce 相談 (Pポイント), and a short summary.
 pub fn classify_danger(items: &[SceneItem]) -> DangerReport {
     let (norm_items, dialog_indices) = prepare_items(items);
-    let (report, _) = classify_prepared(&norm_items, &dialog_indices);
+    let (report, _, _) = classify_prepared(&norm_items, &dialog_indices);
     report
 }
 
@@ -1327,7 +1361,7 @@ pub fn check_tap(
     policy: GuardPolicy,
 ) -> GuardDecision {
     let (norm_items, dialog_indices) = prepare_items(items);
-    let (report, is_home) = classify_prepared(&norm_items, &dialog_indices);
+    let (report, is_home, memory_photo_save) = classify_prepared(&norm_items, &dialog_indices);
     let label_norm = norm_guard_text(label);
 
     let make_decision = |allowed: bool,
@@ -1408,6 +1442,9 @@ pub fn check_tap(
                     );
                 }
                 for &kw in CAUTION_KEYWORDS {
+                    if kw == "削除" && is_exempt_photo_delete_notice(it, memory_photo_save) {
+                        continue;
+                    }
                     if it.norm_text.contains(kw) {
                         return make_decision(
                             false,
@@ -1427,6 +1464,16 @@ pub fn check_tap(
             for &dlg_idx in &dialog_indices {
                 let dlg = &norm_items[dlg_idx];
                 if is_safe_dialog_title(&dlg.norm_text, report.in_consult_shop) {
+                    continue;
+                }
+                // Allow `決定` on the narrow end-of-produce memory-photo save confirmation `確認`
+                // dialog (generic `確認` dialogs without the photo-save prompt remain blocked).
+                if memory_photo_save
+                    && dlg.norm_text == "確認"
+                    && (label_norm == "決定"
+                        || label_norm == "決定する"
+                        || label_norm.ends_with("決定"))
+                {
                     continue;
                 }
                 // Ignore icon-OCR noise dialog boxes (e.g. `😎` with no Japanese/Latin characters)

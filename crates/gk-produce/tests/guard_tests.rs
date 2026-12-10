@@ -752,3 +752,97 @@ fn in_battle_turn_end_confirm_modal_allowed_including_ocr_variant() {
     assert_eq!(blocked.decision, "block");
     assert_eq!(blocked.category.as_deref(), Some("jewel_spend"));
 }
+
+#[test]
+fn end_of_produce_memory_photo_save_confirm_allowed_while_generic_and_destructive_blocked() {
+    // Exact live end-of-produce memory-photo save confirmation modal (`確認` -> `決定`).
+    let memory_photo_save = vec![
+        SceneItem::with_box("text", "このフトを7ルバムに", [0.0981, 0.2594, 0.3907, 0.0365]),
+        SceneItem::with_box("dialog", "確認", [0.037, 0.477, 0.928, 0.430]),
+        SceneItem::with_box(
+            "text",
+            "選択したフォトをメモリーとして保存しますか？",
+            [0.083, 0.554, 0.834, 0.030],
+        ),
+        SceneItem::with_box(
+            "text",
+            "保存していないフォトは削除されます",
+            [0.098, 0.590, 0.720, 0.027],
+        ),
+        SceneItem::with_box("button", "×キャンセル", [0.130, 0.876, 0.352, 0.060])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "決定", [0.520, 0.877, 0.354, 0.059])
+            .with_state("primary"),
+    ];
+    let rep = classify_danger(&memory_photo_save);
+    assert!(!rep.dangerous, "unexpected danger: {:?}", rep.matches);
+    let dec = check_tap(
+        &memory_photo_save,
+        "決定",
+        "confirm end-of-produce memory photo save",
+        GuardPolicy::strict(),
+    );
+    assert!(dec.allowed, "expected allow, got {:?}", dec.block_reason);
+    assert_eq!(dec.decision, "allow");
+
+    // Generic `確認` dialog without `フォトをメモリーとして保存` must STILL block as `unexpected_popup`.
+    let generic_confirm = view(&[
+        ("dialog", "確認"),
+        ("text", "本当に実行しますか？"),
+        ("button", "×キャンセル"),
+        ("button", "決定"),
+    ]);
+    assert!(!classify_danger(&generic_confirm).dangerous);
+    let generic_dec = check_tap(
+        &generic_confirm,
+        "決定",
+        "blind confirm on generic 確認 dialog",
+        GuardPolicy::strict(),
+    );
+    assert!(!generic_dec.allowed);
+    assert_eq!(generic_dec.decision, "block");
+    assert_eq!(generic_dec.category.as_deref(), Some("unexpected_popup"));
+
+    // Real permanent memory deletion / conversion / produce data discard must STILL hard-block.
+    let destructive_cases = vec![
+        view(&[
+            ("dialog", "確認"),
+            ("text", "メモリー削除を実行しますか？"),
+            ("button", "×キャンセル"),
+            ("button", "決定"),
+        ]),
+        view(&[
+            ("dialog", "確認"),
+            ("text", "選択したメモリーを変換しますか？"),
+            ("button", "×キャンセル"),
+            ("button", "決定"),
+        ]),
+        view(&[
+            ("dialog", "確認"),
+            ("text", "プロデュースデータの破棄"),
+            ("text", "プレイ中のプロデュースデータを破棄しますか？"),
+            ("button", "×キャンセル"),
+            ("button", "決定"),
+        ]),
+        // Adversarial mix: photo-save text combined with real destructive or jewel cue must STILL block.
+        view(&[
+            ("dialog", "確認"),
+            ("text", "選択したフォトをメモリーとして保存しますか？"),
+            ("text", "メモリー削除"),
+            ("button", "決定"),
+        ]),
+    ];
+    for scene in destructive_cases {
+        let d_rep = classify_danger(&scene);
+        assert!(d_rep.dangerous, "expected dangerous for {:?}", d_rep.screen_summary);
+        assert!(
+            d_rep.categories.iter().any(|c| c == "destructive_action"),
+            "expected destructive_action in {:?}",
+            d_rep.categories
+        );
+        let d_dec = check_tap(&scene, "決定", "must block destructive action", GuardPolicy::strict());
+        assert!(!d_dec.allowed);
+        assert_eq!(d_dec.decision, "block");
+        assert_eq!(d_dec.category.as_deref(), Some("destructive_action"));
+    }
+}

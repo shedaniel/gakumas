@@ -3400,6 +3400,78 @@ def test_ending_cutscene_25_blank_frames_with_ocr_glitches_does_not_abort(tmp_pa
     assert saved["memory_generated"] is True
 
 
+def test_memory_photo_save_confirm_modal_classifies_setup_modal_and_allows_decide():
+    """Live end-of-produce memory-photo save confirmation modal (`確認` -> `決定`) must classify as
+    `setup_modal` (not `result`/`event_choice`), tap the active `決定` button, and pass `ProduceGuard`,
+    while generic `確認` dialogs and real `メモリー削除`/`メモリーを変換`/`プロデュースデータの破棄`
+    remain hard-blocked.
+    """
+    live_save_confirm = {
+        "ts": 935.0,
+        "elements": [
+            {"kind": "button", "state": "dim", "box": [0.0981, 0.2594, 0.3907, 0.0365], "text": "このフトを7ルバムに"},
+            {"kind": "dialog", "box": [0.037, 0.477, 0.928, 0.430], "text": "確認"},
+            {"kind": "text", "box": [0.083, 0.554, 0.834, 0.030], "text": "選択したフォトをメモリーとして保存しますか？"},
+            {"kind": "text", "box": [0.098, 0.590, 0.720, 0.027], "text": "保存していないフォトは削除されます"},
+            {"kind": "button", "state": "secondary", "box": [0.130, 0.876, 0.352, 0.060], "text": "×キャンセル"},
+            {"kind": "button", "state": "primary", "box": [0.520, 0.877, 0.354, 0.059], "text": "決定"},
+        ],
+    }
+    guard = ProduceGuard()
+    rep = produce.scout_scene(live_save_confirm, guard=guard)
+    assert rep["screen"] == "setup_modal"
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "決定"
+    audit = guard.check_tap(live_save_confirm, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])
+    assert audit["decision"] == "allow"
+
+    # Even when background `このフォトをアルバムに保存` + `次へ` peek through, `setup_modal` wins and taps `決定`.
+    save_confirm_over_result = {
+        "ts": 936.0,
+        "elements": [
+            {"kind": "button", "state": "dim", "box": [0.0981, 0.2594, 0.3907, 0.0365], "text": "このフォトをアルバムに保存"},
+            {"kind": "button", "state": "secondary", "box": [0.3352, 0.8771, 0.3315, 0.0583], "text": "次へ"},
+            {"kind": "dialog", "box": [0.037, 0.477, 0.928, 0.430], "text": "確認"},
+            {"kind": "text", "box": [0.083, 0.554, 0.834, 0.030], "text": "選択したフォトをメモリーとして保存しますか？"},
+            {"kind": "text", "box": [0.098, 0.590, 0.720, 0.027], "text": "保存していないフォトは削除されます"},
+            {"kind": "button", "state": "secondary", "box": [0.130, 0.876, 0.352, 0.060], "text": "×キャンセル"},
+            {"kind": "button", "state": "primary", "box": [0.520, 0.877, 0.354, 0.059], "text": "決定"},
+        ],
+    }
+    rep_bg = produce.scout_scene(save_confirm_over_result, guard=guard)
+    assert rep_bg["screen"] == "setup_modal"
+    assert rep_bg["planned_tap"]["label"] == "決定"
+    assert guard.check_tap(save_confirm_over_result, "決定", "confirm memory photo save")["decision"] == "allow"
+
+    # Generic `確認` dialog without `フォトをメモリーとして保存` must still block as `unexpected_popup`.
+    generic_confirm = _view(
+        _el("dialog", "確認", 0.04, 0.48, 0.92, 0.42),
+        _el("text", "本当に実行しますか？", 0.08, 0.56, 0.80, 0.04),
+        _el("button", "×キャンセル", 0.13, 0.88, 0.35, 0.06, state="secondary"),
+        _el("button", "決定", 0.52, 0.88, 0.35, 0.06, state="primary"),
+    )
+    with pytest.raises(GuardBlocked) as exc_generic:
+        guard.check_tap(generic_confirm, "決定", "blind confirm on generic 確認")
+    assert exc_generic.value.category == "unexpected_popup"
+
+    # Real destructive screens remain hard-blocked (`destructive_action`).
+    for text in (
+        "メモリー削除を実行しますか？",
+        "選択したメモリーを変換しますか？",
+        "プロデュースデータの破棄",
+    ):
+        destructive = _view(
+            _el("dialog", "確認", 0.04, 0.48, 0.92, 0.42),
+            _el("text", text, 0.08, 0.56, 0.80, 0.04),
+            _el("button", "×キャンセル", 0.13, 0.88, 0.35, 0.06, state="secondary"),
+            _el("button", "決定", 0.52, 0.88, 0.35, 0.06, state="primary"),
+        )
+        assert produce.classify_produce_screen(destructive, guard=guard) == "danger"
+        with pytest.raises(GuardBlocked) as exc_dest:
+            guard.check_tap(destructive, "決定", "must block destructive action")
+        assert exc_dest.value.category == "destructive_action"
+
+
 
 
 

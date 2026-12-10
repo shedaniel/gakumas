@@ -557,6 +557,11 @@ _TURN_END_CONFIRM_PHRASES: tuple[str, ...] = (
     "まだスキルカードを使用",
 )
 _RETRY_CONFIRM_MODAL_TITLE = "再挑戦確認"
+_MEMORY_PHOTO_SAVE_MODAL_TITLE = "メモリーフォト保存確認"
+_MEMORY_PHOTO_SAVE_PHRASES: tuple[str, ...] = (
+    "フォトをメモリーとして保存",
+    "選択したフォトをメモリー",
+)
 _TOP_HUD_LESSON_TARGET_RE = re.compile(
     r"(?:CLEAR|PERFECT)\s*.{0,2}で",
     re.IGNORECASE,
@@ -785,6 +790,12 @@ def inspect_produce_screen(scene: Any, *, guard: ProduceGuard | None = None) -> 
         and "プロデュース終了" in joined
     ):
         modal_hits.append(_RETRY_CONFIRM_MODAL_TITLE)
+    if (
+        not modal_hits
+        and any(p in joined for p in _MEMORY_PHOTO_SAVE_PHRASES)
+        and "確認" in joined
+    ):
+        modal_hits.append(_MEMORY_PHOTO_SAVE_MODAL_TITLE)
     if modal_hits:
         return ScreenInfo("setup_modal", danger, tuple(modal_hits), f"setup modal ({modal_hits[0]})")
 
@@ -4005,9 +4016,12 @@ def scout_scene(
         is_detail_modal = modal_title in ("スキルカード詳細", "Pドリンク詳細", "Pアイテム詳細")
         is_turn_end_modal = modal_title in _TURN_END_MODAL_TITLES
         is_retry_confirm_modal = modal_title == _RETRY_CONFIRM_MODAL_TITLE
+        is_memory_photo_save_modal = modal_title == _MEMORY_PHOTO_SAVE_MODAL_TITLE
         modal_words = (
             ("プロデュース終了", "プロデュース 終了")
             if is_retry_confirm_modal
+            else ("決定", "決定する")
+            if is_memory_photo_save_modal
             else ("閉じる", "OK", "次へ", "決定", "決定する")
             if is_detail_modal
             else ("はい", "OK", "決定", "決定する")
