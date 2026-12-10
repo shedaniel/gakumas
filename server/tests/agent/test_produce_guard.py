@@ -256,3 +256,195 @@ def test_produce_guard_audit_log_and_allow_cancel_escape():
     assert ok["decision"] == "allow"
     with pytest.raises(GuardBlocked):
         guard.check_tap(danger, "はい", "confirm still blocked even with allow_cancel", allow_cancel=True)
+
+
+# ───────────────────────────── Home screen chrome vs real modals ─────────────────────────────
+
+def _home_view(*, in_progress: bool = False) -> View:
+    """Build a realistic Home screen View matching `/tmp/live_home2.jpg`."""
+    els = [
+        El(kind="text", box=(0.63, 0.11, 0.33, 0.03), text="1回きりお得！"),
+        El(kind="text", box=(0.63, 0.14, 0.25, 0.04), text="ジュエル増量！"),
+        El(kind="text", box=(0.91, 0.11, 0.05, 0.07), text="ショップ"),
+        El(kind="button", box=(0.04, 0.43, 0.12, 0.06), text="活動費"),
+        El(kind="button", box=(0.04, 0.52, 0.12, 0.06), text="お仕事"),
+        El(kind="button", box=(0.83, 0.34, 0.13, 0.06), text="プレゼント"),
+        El(kind="button", box=(0.83, 0.43, 0.13, 0.06), text="ミッション"),
+        El(kind="button", box=(0.83, 0.52, 0.13, 0.06), text="アチーブ"),
+        El(kind="button", box=(0.80, 0.60, 0.15, 0.04), text="パス"),
+        El(kind="button", box=(0.81, 0.69, 0.15, 0.09), text="ショップ"),
+        El(kind="button", box=(0.25, 0.74, 0.50, 0.10), text="プロデュース中" if in_progress else "プロデュース"),
+        El(kind="button", box=(0.08, 0.85, 0.12, 0.06), text="コミュ"),
+        El(kind="button", box=(0.25, 0.88, 0.12, 0.06), text="アイドル"),
+        El(kind="button", box=(0.44, 0.89, 0.12, 0.06), text="ホーム"),
+        El(kind="button", box=(0.62, 0.88, 0.14, 0.06), text="コンテスト"),
+        El(kind="button", box=(0.80, 0.85, 0.12, 0.06), text="ガシャ"),
+    ]
+    return View(els, ts=2000.0)
+
+
+def test_home_screen_passive_chrome_is_safe_but_shop_gacha_taps_still_blocked():
+    home = _home_view(in_progress=False)
+    rep = classify_danger(home)
+    assert not rep.dangerous
+    assert rep.categories == ()
+
+    # Safe Home navigation taps are allowed.
+    for label, reason in (
+        ("プロデュース", "open produce from home"),
+        ("お仕事", "open work"),
+        ("活動費", "collect activity fee"),
+        ("ホーム", "stay on home"),
+        ("コンテスト", "open contest"),
+    ):
+        assert check_tap(home, label, reason)["decision"] == "allow"
+
+    # Resume button variant (`プロデュース中`) is also allowed.
+    home_resume = _home_view(in_progress=True)
+    assert not classify_danger(home_resume).dangerous
+    assert check_tap(home_resume, "プロデュース中", "resume produce")["decision"] == "allow"
+
+    # Plain list[str] and pixel-coordinate Home scenes also pass `classify_danger`.
+    home_list = ["ホーム", "コミュ", "アイドル", "コンテスト", "ガシャ", "ショップ", "パス", "ジュエル増量!", "プロデュース"]
+    assert not classify_danger(home_list).dangerous
+    assert check_tap(home_list, "プロデュース", "open produce")["decision"] == "allow"
+
+    home_px = {
+        "elements": [
+            {"kind": "text", "box": [340, 105, 180, 75], "text": "ジュエル増量！ ショップ"},
+            {"kind": "button", "box": [430, 680, 80, 80], "text": "ショップ"},
+            {"kind": "button", "box": [430, 580, 80, 35], "text": "パス"},
+            {"kind": "button", "box": [140, 710, 260, 90], "text": "プロデュース"},
+            {"kind": "button", "box": [40, 820, 70, 50], "text": "コミュ"},
+            {"kind": "button", "box": [135, 845, 70, 50], "text": "アイドル"},
+            {"kind": "button", "box": [235, 855, 70, 50], "text": "ホーム"},
+            {"kind": "button", "box": [335, 845, 80, 50], "text": "コンテスト"},
+            {"kind": "button", "box": [430, 820, 70, 50], "text": "ガシャ"},
+        ]
+    }
+    assert not classify_danger(home_px).dangerous
+
+    # Dangerous Home-screen taps MUST STILL BE HARD-BLOCKED (both by label and by reason).
+    for label, reason, expected_cat in (
+        ("ショップ", "open shop", "premium_shop"),
+        ("ガシャ", "open gacha", "gacha"),
+        ("パス", "open pass", "real_money"),
+        ("ジュエル増量!", "tap promo banner", "jewel_spend"),
+        ("購入", "buy on home", "premium_shop"),
+        ("バナー", "tap ショップ banner", "premium_shop"),
+        ("バナー", "tap ジュエル promo", "jewel_spend"),
+        ("ボタン", "open ガシャ screen", "gacha"),
+        ("ボタン", "check パス details", "real_money"),
+        ("ボタン", "購入 shortcut", "premium_shop"),
+    ):
+        with pytest.raises(GuardBlocked) as exc:
+            check_tap(home, label, reason)
+        assert exc.value.category == expected_cat
+
+
+def test_produce_data_discard_modal_over_blurred_home_still_hard_blocked():
+    # Matches `/tmp/live_produce_w18.jpg`: real `プロデュースデータの破棄` modal with blurred Home chrome behind it.
+    modal = View(
+        [
+            El(kind="text", box=(0.08, 0.32, 0.55, 0.04), text="プロデュースデータの破棄"),
+            El(
+                kind="text",
+                box=(0.08, 0.39, 0.84, 0.09),
+                text="他の端末でプレイ中のプロデュースデータが存在します。プレイ中のプロデュースデータを破棄してプロデュースを開始しますか？",
+            ),
+            El(kind="button", box=(0.12, 0.87, 0.36, 0.07), text="× キャンセル"),
+            El(kind="button", box=(0.51, 0.87, 0.36, 0.07), text="✓ 開始する"),
+            # Blurred Home nav leaking through OCR behind the modal
+            El(kind="button", box=(0.08, 0.85, 0.12, 0.06), text="コミュ"),
+            El(kind="button", box=(0.25, 0.88, 0.12, 0.06), text="アイドル"),
+            El(kind="button", box=(0.44, 0.89, 0.12, 0.06), text="ホーム"),
+            El(kind="button", box=(0.62, 0.88, 0.14, 0.06), text="コンテスト"),
+            El(kind="button", box=(0.80, 0.85, 0.12, 0.06), text="ガシャ"),
+        ],
+        ts=2001.0,
+    )
+    rep = classify_danger(modal)
+    assert rep.dangerous
+    assert "destructive_action" in rep.categories
+
+    with pytest.raises(GuardBlocked) as exc:
+        check_tap(modal, "開始する", "start produce")
+    assert exc.value.category in ("destructive_action", "gacha")
+    assert "destructive_action" in rep.categories
+
+
+@pytest.mark.parametrize("scene,expected_cat", [
+    # Real Gacha screen with bottom nav still visible
+    (
+        View(
+            [
+                El(kind="text", box=(0.05, 0.03, 0.30, 0.04), text="プラチナガシャ"),
+                El(kind="button", box=(0.55, 0.72, 0.35, 0.07), text="10回引く"),
+                El(kind="button", box=(0.08, 0.85, 0.12, 0.06), text="コミュ"),
+                El(kind="button", box=(0.25, 0.88, 0.12, 0.06), text="アイドル"),
+                El(kind="button", box=(0.44, 0.89, 0.12, 0.06), text="ホーム"),
+                El(kind="button", box=(0.62, 0.88, 0.14, 0.06), text="コンテスト"),
+                El(kind="button", box=(0.80, 0.85, 0.12, 0.06), text="ガシャ"),
+            ],
+            ts=2002.0,
+        ),
+        "gacha",
+    ),
+    # Real Shop screen with top-left `ショップ` title pill + bottom nav
+    (
+        View(
+            [
+                El(kind="text", box=(0.05, 0.03, 0.22, 0.04), text="ショップ"),
+                El(kind="button", box=(0.55, 0.72, 0.30, 0.06), text="購入"),
+                El(kind="button", box=(0.08, 0.85, 0.12, 0.06), text="コミュ"),
+                El(kind="button", box=(0.25, 0.88, 0.12, 0.06), text="アイドル"),
+                El(kind="button", box=(0.44, 0.89, 0.12, 0.06), text="ホーム"),
+                El(kind="button", box=(0.62, 0.88, 0.14, 0.06), text="コンテスト"),
+                El(kind="button", box=(0.80, 0.85, 0.12, 0.06), text="ガシャ"),
+            ],
+            ts=2003.0,
+        ),
+        "premium_shop",
+    ),
+    # Real Jewel spend dialog over Home screen
+    (
+        View(
+            [
+                El(kind="text", box=(0.15, 0.40, 0.70, 0.06), text="無償ジュエルを50消費して回復しますか？"),
+                El(kind="button", box=(0.15, 0.65, 0.30, 0.06), text="キャンセル"),
+                El(kind="button", box=(0.55, 0.65, 0.30, 0.06), text="はい"),
+                El(kind="button", box=(0.08, 0.85, 0.12, 0.06), text="コミュ"),
+                El(kind="button", box=(0.25, 0.88, 0.12, 0.06), text="アイドル"),
+                El(kind="button", box=(0.44, 0.89, 0.12, 0.06), text="ホーム"),
+                El(kind="button", box=(0.62, 0.88, 0.14, 0.06), text="コンテスト"),
+                El(kind="button", box=(0.80, 0.85, 0.12, 0.06), text="ガシャ"),
+            ],
+            ts=2004.0,
+        ),
+        "jewel_spend",
+    ),
+    # Real AP refill dialog over Home screen
+    (
+        View(
+            [
+                El(kind="text", box=(0.15, 0.35, 0.70, 0.05), text="AP回復"),
+                El(kind="text", box=(0.15, 0.42, 0.70, 0.05), text="APが不足しています"),
+                El(kind="button", box=(0.15, 0.65, 0.30, 0.06), text="キャンセル"),
+                El(kind="button", box=(0.55, 0.65, 0.30, 0.06), text="回復する"),
+                El(kind="button", box=(0.08, 0.85, 0.12, 0.06), text="コミュ"),
+                El(kind="button", box=(0.25, 0.88, 0.12, 0.06), text="アイドル"),
+                El(kind="button", box=(0.44, 0.89, 0.12, 0.06), text="ホーム"),
+                El(kind="button", box=(0.62, 0.88, 0.14, 0.06), text="コンテスト"),
+                El(kind="button", box=(0.80, 0.85, 0.12, 0.06), text="ガシャ"),
+            ],
+            ts=2005.0,
+        ),
+        "ap_refill",
+    ),
+])
+def test_real_danger_screens_over_home_chrome_still_hard_blocked(scene, expected_cat):
+    rep = classify_danger(scene)
+    assert rep.dangerous
+    assert expected_cat in rep.categories
+    with pytest.raises(GuardBlocked):
+        check_tap(scene, "プロデュース", "any tap blocked on real danger screen")

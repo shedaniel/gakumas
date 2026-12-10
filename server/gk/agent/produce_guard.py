@@ -256,6 +256,7 @@ _ALWAYS_FORBIDDEN_LABELS: tuple[str, ...] = (
     "ガチャ",
     "10回引く",
     "1回引く",
+    "ショップ",
     "課金",
     "パス購入",
     "メモリー削除",
@@ -268,6 +269,75 @@ _ALWAYS_FORBIDDEN_LABELS: tuple[str, ...] = (
     "おまかせ編成",
     "おまかせ",
     "獲得量上昇アイテム",
+)
+
+# Home screen chrome detection & passive-element exemptions.
+_HOME_NAV_OTHER_TABS: tuple[str, ...] = ("コミュ", "アイドル", "コンテスト", "ガシャ")
+_HOME_MODAL_CANCEL_LABELS: tuple[str, ...] = ("キャンセル", "いいえ")
+_HOME_MODAL_CONFIRM_LABELS: tuple[str, ...] = (
+    "購入",
+    "購入する",
+    "開始する",
+    "破棄",
+    "破棄する",
+    "回復",
+    "回復する",
+    "交換",
+    "交換する",
+    "決定",
+    "決定する",
+    "はい",
+    "OK",
+    "実行",
+    "実行する",
+    "消費",
+    "消費する",
+    "削除",
+    "削除する",
+    "変換",
+    "変換する",
+)
+# Spend/billing/gacha-screen cues that NEVER qualify as a passive Home promo banner.
+_HOME_PROMO_DISQUALIFIERS: tuple[str, ...] = (
+    "消費",
+    "使用",
+    "不足",
+    "購入確認",
+    "ジュエル購入",
+    "ジュエル交換",
+    "ジュエル回復",
+    "ジュエルで",
+    "無償ジュエル",
+    "有償ジュエル",
+    "スタージュエル",
+    "課金",
+    "決済",
+    "交換",
+    "回復",
+    "10回引く",
+    "1回引く",
+    "提供割合",
+    "プラチナガシャ",
+    "ピックアップガシャ",
+    "ステップアップガシャ",
+    "スカウトガシャ",
+    "ガシャ詳細",
+    "ジュエルショップ",
+    "マニーショップ",
+    "限定ショップ",
+    "ショップ購入",
+    "アイテム購入",
+    "パス購入",
+    "パスを購入",
+)
+# Tap labels or reasons touching any of these on the Home screen are hard-blocked.
+_HOME_FORBIDDEN_TAP_TOKENS: tuple[tuple[str, str], ...] = (
+    ("ショップ", "premium_shop"),
+    ("ガシャ", "gacha"),
+    ("ガチャ", "gacha"),
+    ("パス", "real_money"),
+    ("ジュエル", "jewel_spend"),
+    ("購入", "premium_shop"),
 )
 
 # Softer warning keywords that block blind confirms when NOT in verified 相談 Pポイント mode.
@@ -337,10 +407,20 @@ class _Item:
     text: str
     norm_text: str
     kind: str
+    box: tuple[float, float, float, float] | None = None
 
 
 def _norm_text(text: str) -> str:
     return norm(fix_ocr(text or ""))
+
+
+def _parse_box(raw_box: Any) -> tuple[float, float, float, float] | None:
+    if isinstance(raw_box, (tuple, list)) and len(raw_box) >= 4:
+        try:
+            return (float(raw_box[0]), float(raw_box[1]), float(raw_box[2]), float(raw_box[3]))
+        except (TypeError, ValueError):
+            return None
+    return None
 
 
 def _extract_scene(scene: Any) -> tuple[list[_Item], list[_Item]]:
@@ -357,7 +437,7 @@ def _extract_scene(scene: Any) -> tuple[list[_Item], list[_Item]]:
             nt = _norm_text(raw)
             if not nt:
                 continue
-            it = _Item(raw, nt, el.kind)
+            it = _Item(raw, nt, el.kind, _parse_box(el.box))
             items.append(it)
             if el.kind == "dialog":
                 dialogs.append(it)
@@ -366,15 +446,16 @@ def _extract_scene(scene: Any) -> tuple[list[_Item], list[_Item]]:
     if isinstance(scene, Mapping):
         for e in scene.get("elements") or ():
             if isinstance(e, El):
-                raw, kind = e.text or "", e.kind
+                raw, kind, box = e.text or "", e.kind, _parse_box(e.box)
             elif isinstance(e, Mapping):
                 raw, kind = str(e.get("text") or ""), str(e.get("kind") or "text")
+                box = _parse_box(e.get("box"))
             else:
-                raw, kind = str(e), "text"
+                raw, kind, box = str(e), "text", None
             nt = _norm_text(raw)
             if not nt:
                 continue
-            it = _Item(raw, nt, kind)
+            it = _Item(raw, nt, kind, box)
             items.append(it)
             if kind == "dialog":
                 dialogs.append(it)
@@ -404,15 +485,16 @@ def _extract_scene(scene: Any) -> tuple[list[_Item], list[_Item]]:
     if isinstance(scene, Sequence):
         for entry in scene:
             if isinstance(entry, El):
-                raw, kind = entry.text or "", entry.kind
+                raw, kind, box = entry.text or "", entry.kind, _parse_box(entry.box)
             elif isinstance(entry, Mapping):
                 raw, kind = str(entry.get("text") or ""), str(entry.get("kind") or "text")
+                box = _parse_box(entry.get("box"))
             else:
-                raw, kind = str(entry or ""), "text"
+                raw, kind, box = str(entry or ""), "text", None
             nt = _norm_text(raw)
             if not nt:
                 continue
-            it = _Item(raw, nt, kind)
+            it = _Item(raw, nt, kind, box)
             items.append(it)
             if kind == "dialog":
                 dialogs.append(it)
@@ -442,6 +524,55 @@ def _detect_consult_shop(items: Sequence[_Item]) -> bool:
     ))
 
 
+def _is_top_left_title_box(box: tuple[float, float, float, float] | None) -> bool:
+    """Return True if `box` sits in the top-left sub-screen title pill (`x < 0.45, y < 0.07`)."""
+    if box is None:
+        return False
+    x, y, w, h = box
+    if max(abs(x), abs(y), abs(w), abs(h)) <= 1.5:
+        return y < 0.07 and x < 0.45
+    return y < 70.0 and x < 240.0
+
+
+def _detect_home_screen(items: Sequence[_Item], dialogs: Sequence[_Item]) -> bool:
+    """Return True iff `items` represent the bare Home screen with no modal overlay.
+
+    Requires:
+    - No `dialog` elements.
+    - Bottom-nav chrome: exact `ホーム` plus at least 2 of `コミュ` / `アイドル` / `コンテスト` / `ガシャ`.
+    - No modal confirmation pair (`キャンセル`/`いいえ` + `購入`/`開始する`/`破棄`/`回復`/`交換`/`決定`/etc.).
+    """
+    if dialogs:
+        return False
+    norms = {it.norm_text for it in items}
+    if "ホーム" not in norms:
+        return False
+    nav_hits = sum(1 for tab in _HOME_NAV_OTHER_TABS if tab in norms)
+    if nav_hits < 2:
+        return False
+    has_cancel = any(c in it.norm_text for it in items for c in _HOME_MODAL_CANCEL_LABELS)
+    has_confirm = any(_norm_text(c) in it.norm_text for it in items for c in _HOME_MODAL_CONFIRM_LABELS)
+    if has_cancel and has_confirm:
+        return False
+    return True
+
+
+def _is_home_promo_banner(it: _Item) -> bool:
+    """Return True if `it` is passive Home top-right promo banner text (never spend/modal/title)."""
+    nt = it.norm_text
+    if any(bad in nt for bad in _HOME_PROMO_DISQUALIFIERS):
+        return False
+    if it.box is not None:
+        if _is_top_left_title_box(it.box):
+            return False
+        x, y, w, h = it.box
+        if max(abs(x), abs(y), abs(w), abs(h)) <= 1.5:
+            return y < 0.27
+        return y < 260.0
+    # Plain text OCR without coordinates: only exempt unmistakable passive promo copy.
+    return "ジュエル増量" in nt or "1回きりお得" in nt
+
+
 def classify_danger(scene: Any) -> DangerReport:
     """Classify irreversible-spend or destructive danger on `scene`.
 
@@ -451,6 +582,7 @@ def classify_danger(scene: Any) -> DangerReport:
     items, dialogs = _extract_scene(scene)
     joined = " ".join(it.norm_text for it in items)
     in_consult = _detect_consult_shop(items)
+    is_home = _detect_home_screen(items, dialogs)
 
     matches: list[DangerMatch] = []
     seen: set[tuple[str, str]] = set()
@@ -467,11 +599,19 @@ def classify_danger(scene: Any) -> DangerReport:
         nt = it.norm_text
         raw = it.text
 
+        # Passive Home-screen chrome exemptions (only on verified bare Home screen, never top-left titles).
+        is_home_promo = is_home and _is_home_promo_banner(it)
+        not_title = not _is_top_left_title_box(it.box)
+        is_passive_home_jewel = is_home_promo
+        is_passive_home_gacha = is_home and ((nt == "ガシャ" and not_title) or is_home_promo)
+        is_passive_home_shop = is_home and ((nt == "ショップ" and not_title) or is_home_promo)
+
         # Jewels
-        for pat in _JEWEL_EXACT:
-            if pat in nt:
-                add("jewel_spend", pat, raw, "premium jewel currency detected on screen")
-                break
+        if not is_passive_home_jewel:
+            for pat in _JEWEL_EXACT:
+                if pat in nt:
+                    add("jewel_spend", pat, raw, "premium jewel currency detected on screen")
+                    break
         if _STONE_RE.search(nt):
             add("jewel_spend", "石消費", raw, "stone/jewel consumption text detected")
         elif _STANDALONE_STONE_RE.search(nt) and any(w in joined for w in ("消費", "使用", "不足", "購入", "回復")):
@@ -492,10 +632,11 @@ def classify_danger(scene: Any) -> DangerReport:
             add("real_money", "price_jpy", raw, "real-currency price label detected")
 
         # Gacha
-        for pat in _GACHA_PATTERNS:
-            if pat in nt:
-                add("gacha", pat, raw, "gacha pull / banner screen")
-                break
+        if not is_passive_home_gacha:
+            for pat in _GACHA_PATTERNS:
+                if pat in nt:
+                    add("gacha", pat, raw, "gacha pull / banner screen")
+                    break
 
         # Destructive exact terms
         for pat in _DESTRUCTIVE_EXACT:
@@ -504,10 +645,11 @@ def classify_danger(scene: Any) -> DangerReport:
                 break
 
         # Home / premium shop (always blocked even if 相談 somehow didn't match)
-        for pat in _SHOP_PATTERNS:
-            if pat in nt:
-                add("premium_shop", pat, raw, "out-of-produce shop or exchange screen")
-                break
+        if not is_passive_home_shop:
+            for pat in _SHOP_PATTERNS:
+                if pat in nt:
+                    add("premium_shop", pat, raw, "out-of-produce shop or exchange screen")
+                    break
 
         # Standalone 短縮 button/text (お仕事短縮 uses jewels)
         if nt == "短縮" or "時間短縮" in nt:
@@ -580,6 +722,7 @@ def _match_forbidden_label(label_norm: str, in_consult_shop: bool) -> tuple[str,
                 "jewel_spend" if "ジュエル" in pat or pat == "短縮"
                 else "ap_refill" if "AP" in pat
                 else "gacha" if ("ガシャ" in pat or "ガチャ" in pat or "引く" in pat)
+                else "premium_shop" if "ショップ" in pat
                 else "real_money" if ("課金" in pat or "パス" in pat)
                 else "boost_item" if "獲得量上昇" in pat
                 else "destructive_action"
@@ -592,6 +735,17 @@ def _match_forbidden_label(label_norm: str, in_consult_shop: bool) -> tuple[str,
             return "destructive_action", "削除"
         if "変換" in label_norm:
             return "destructive_action", "変換"
+    return None
+
+
+def _match_home_forbidden_tap(label_norm: str, reason_norm: str) -> tuple[str, str, str] | None:
+    """Block any Home-screen tap whose target label or reason touches shop/gacha/pass/jewel/purchase."""
+    for token, cat in _HOME_FORBIDDEN_TAP_TOKENS:
+        nt = _norm_text(token)
+        if nt in label_norm:
+            return cat, token, "label"
+        if nt in reason_norm:
+            return cat, token, "reason"
     return None
 
 
@@ -683,6 +837,16 @@ def check_tap(
     if bad_label is not None:
         cat, pat = bad_label
         _block(cat, label_raw, f"forbidden tap label matching `{pat}`")
+
+    # 1b. On the Home screen, also hard-block any tap whose label OR reason touches
+    #     ショップ / ガシャ / パス / ジュエル / 購入 (even though passive Home chrome is safe).
+    if _detect_home_screen(items, dialogs):
+        reason_norm = _norm_text(reason)
+        bad_home = _match_home_forbidden_tap(label_norm, reason_norm)
+        if bad_home is not None:
+            cat, pat, source = bad_home
+            matched = label_raw if source == "label" else reason
+            _block(cat, matched, f"forbidden Home-screen tap {source} matching `{pat}`")
 
     # 2. Scene-level danger check.
     if report.dangerous:
