@@ -2214,6 +2214,7 @@ async def play_battle(
     objective: str | None = None,
     guard: ProduceGuard | None = None,
     drink_coords: list[tuple[int, int]] | None = None,
+    battle_spec: dict | None = None,
 ) -> str:
     from gk.exam.compiler import compile_stage
     from gk.exam.live import LiveFeed
@@ -2245,8 +2246,14 @@ async def play_battle(
     if not hud["turns_left"]:  # the dial missed: the schedule's last 「Nターン後」 says how many are left
         hud["turns_left"] = max(sched["later"], default=0) + 1
     total = now + hud["turns_left"] - 1
+    if battle_spec and battle_spec.get("turns") and (not sched["later"] and total < int(battle_spec["turns"])):
+        total = int(battle_spec["turns"])
     pct = sched["pct"]  # one multiplier per turn type for the whole battle, in %
     known = {k: v / 100 for k, v in pct.items()}  # the ones read (stage_turns fills the rest)
+    if battle_spec and isinstance(battle_spec.get("mults"), dict):
+        for k, v in battle_spec["mults"].items():
+            if k not in known and v:
+                known[k] = float(v)
     types = ["?"] * total  # a turn the schedule did not read: "?", which counts as an average one
     cur_type = next((TYPES[n] for n in TYPES if hud["mult"] and pct.get(TYPES[n]) == hud["mult"]), None) or hud["type"] or "?"
     types[now - 1] = cur_type
@@ -2298,6 +2305,12 @@ async def play_battle(
     config = await master_check(r, config)
     # the read target only when master data agrees with it (a misread rival can't set it), else master's
     target, source = stage_target(read_target, config.get("reference"), rank)
+    if target is None and battle_spec:
+        spec_target = battle_spec.get("target_score") if rank == 1 else battle_spec.get("pass_target_score")
+        if spec_target is not None:
+            target, source = int(spec_target), "master"
+    if battle_spec and battle_spec.get("rank_threshold") and not config.get("pass_rank"):
+        config["pass_rank"] = int(battle_spec["rank_threshold"])
     config["target"] = target
     if source == "master" and read_target:
         await r.step(f"target {target:,} from master data (rank {rank}'s max + 1): the read {read_target:,} "

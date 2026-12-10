@@ -392,3 +392,104 @@ def test_produce_pick_uses_q_v2_on_all_plans_and_respects_overrides(monkeypatch,
     monkeypatch.setenv("HOME", str(tmp_path / "empty_home"))
     r_missing = produce_pick.rank_card_picks(cfg, cands, deals=16, seed0=5000)
     assert r_missing == r_heur_arg
+
+
+# ───────────────────────────── produce_master integration ─────────────────────────────
+
+def test_recommend_week_action_legend_3000_cap_and_idol_weights():
+    # Without explicit stat_caps/total_weeks, Legend masterdata supplies cap=3000, W10 midterm, W18 final.
+    status_capped = {
+        "week": 14,
+        "difficulty": "legend",
+        "idol": "月村手毬",  # Vo-biased センス idol
+        "stamina": 32,
+        "max_stamina": 40,
+        "stats": {"vo": 2980, "da": 1400, "vi": 1350},
+        "p_points": 80,
+    }
+    options = [
+        {"kind": "lesson", "stat": "vo", "sp": True},   # only 20 headroom below 3000 cap
+        {"kind": "lesson", "stat": "da", "sp": False},  # 1600 headroom
+        {"kind": "rest"},
+    ]
+    rec = produce_pick.recommend_week_action(status_capped, options)
+    assert rec.kind == "lesson"
+    assert rec.stat == "da"
+
+    # When Vo is already at 3000 cap, even an SP Vo lesson loses to allowance.
+    at_cap = {**status_capped, "stats": {"vo": 3000, "da": 1400, "vi": 1350}}
+    rec_at_cap = produce_pick.recommend_week_action(
+        at_cap,
+        [{"kind": "lesson", "stat": "vo", "sp": True}, {"kind": "allowance"}],
+    )
+    assert rec_at_cap.kind == "allowance"
+
+    # When all stats are uncapped and equal, idol bias from produce_master breaks the tie:
+    # 月村手毬 favours Vo; 藤田ことね favours Da (final exam weight 0.45 Da > 0.30 Vi > 0.25 Vo).
+    equal_stats = {"vo": 500, "da": 500, "vi": 500}
+    lesson_opts = [
+        {"kind": "lesson", "stat": "vo", "sp": False},
+        {"kind": "lesson", "stat": "da", "sp": False},
+        {"kind": "lesson", "stat": "vi", "sp": False},
+    ]
+    rec_temari = produce_pick.recommend_week_action(
+        {"week": 4, "difficulty": "legend", "idol": "月村手毬", "stamina": 32, "max_stamina": 40, "stats": equal_stats},
+        lesson_opts,
+    )
+    assert rec_temari.stat == "vo"
+    rec_kotone = produce_pick.recommend_week_action(
+        {"week": 4, "difficulty": "legend", "idol": "藤田ことね", "stamina": 32, "max_stamina": 40, "stats": equal_stats},
+        lesson_opts,
+    )
+    assert rec_kotone.stat == "da"
+
+
+def test_recommend_week_action_legend_schedule_knows_w10_midterm_and_w18_final():
+    # Week 9 -> W10 midterm is next week (from week_schedule(10).exam_kind == 'midterm'),
+    # so resting right before midterm is discouraged even with modest stamina.
+    w9_status = {
+        "week": 9,
+        "difficulty": "legend",
+        "stamina": 11,
+        "max_stamina": 40,
+        "stats": {"vo": 900, "da": 850, "vi": 880},
+        "p_points": 220,
+    }
+    rec_w9 = produce_pick.recommend_week_action(w9_status, [{"kind": "consult"}, {"kind": "rest"}])
+    assert rec_w9.kind == "consult"
+
+    # Week 17 -> W18 final is next week (from week_schedule(18).exam_kind == 'final').
+    w17_status = {**w9_status, "week": 17}
+    rec_w17 = produce_pick.recommend_week_action(w17_status, [{"kind": "consult"}, {"kind": "rest"}])
+    assert rec_w17.kind == "consult"
+
+
+def test_normalize_state_cfg_auto_detects_idol_plan_and_exam_curve():
+    cfg_raw = _logic_produce_cfg()
+    cfg_raw.pop("plan")
+    cfg_raw.pop("turn_count")
+    cfg_raw["idol"] = "藤田ことね"
+    cfg_raw["week"] = 18
+    cfg = produce_pick.normalize_state_cfg(cfg_raw)
+    assert cfg["plan"] == "ロジック"
+    assert len(cfg["turns"]) == 12
+    # Exact exam curve multipliers for 藤田ことね (Da > Vi > Vo)
+    assert cfg["mults"]["da"] > cfg["mults"]["vi"] > cfg["mults"]["vo"] > 1.0
+
+
+def test_produce_pick_graceful_fallback_when_masterdata_missing(monkeypatch, tmp_path):
+    monkeypatch.setenv("GK_DATA", str(tmp_path / "no_master"))
+    assert produce_pick.idol_stat_weights("藤田ことね") is None
+    rec = produce_pick.recommend_week_action(
+        {
+            "week": 14,
+            "difficulty": "legend",
+            "idol": "月村手毬",
+            "stamina": 32,
+            "max_stamina": 40,
+            "stats": {"vo": 2980, "da": 1400, "vi": 1350},
+        },
+        [{"kind": "lesson", "stat": "vo", "sp": True}, {"kind": "lesson", "stat": "da", "sp": False}],
+    )
+    assert rec.kind == "lesson"
+    assert rec.stat == "da"

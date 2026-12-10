@@ -17,6 +17,7 @@ Registered procedures (`actions.py`):
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 import os
@@ -32,7 +33,7 @@ from typing import TYPE_CHECKING, Any
 from gk.agent import road
 from gk.agent.produce_guard import DangerReport, GuardBlocked, ProduceGuard, classify_danger
 from gk.agent.scene import El, View, fix_ocr, like, norm
-from gk.exam import produce_pick, rulelang
+from gk.exam import produce_master, produce_pick, rulelang
 
 if TYPE_CHECKING:
     from gk.agent.actions import Run
@@ -857,9 +858,14 @@ class WeekStatus:
         if self.weeks_to_exam is not None:
             status["weeks_to_exam"] = self.weeks_to_exam
         if state is not None:
+            status["difficulty"] = state.difficulty
+            if state.idol:
+                status["idol"] = state.idol
             status["stat_weights"] = dict(state.stat_weights)
             status["drinks"] = list(state.drinks)
             status["deck"] = list(state.deck)
+        else:
+            status["difficulty"] = DEFAULT_DIFFICULTY
         return status
 
     def to_pick_options(self) -> list[dict[str, Any]]:
@@ -1308,11 +1314,15 @@ class EventScreen:
     skip_el: El | None = None
     fast_forward_el: El | None = None
     advance_el: El | None = None
+    choice_tooltips: dict[int, str] = field(default_factory=dict)
+    tooltip_text: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "choices": [e.text for e in self.choices],
             "selected_choice": self.selected_choice.text if self.selected_choice is not None else None,
+            "choice_tooltips": {str(k): v for k, v in self.choice_tooltips.items()},
+            "tooltip_text": self.tooltip_text,
             "has_skip": self.skip_el is not None,
             "has_fast_forward": self.fast_forward_el is not None,
             "has_advance": self.advance_el is not None,
@@ -1429,11 +1439,23 @@ def parse_drink_offers(scene: Any, *, drink_names: Sequence[str] | None = None) 
     )
 
 
+def _fallback_consult_item_price(kind: str, name: str) -> int | None:
+    """Fall back to `produce_master.consult_cost` using item rarity when OCR misses a shop price."""
+    db = rulelang.drink_db() if kind == "drink" else rulelang.card_db()
+    rarity = str((db.get(name) or {}).get("rarity") or "SR").upper()
+    cost = produce_master.consult_cost(kind, rarity=rarity)
+    if cost is None and rarity == "N":
+        cost = produce_master.consult_cost(kind, rarity="R")
+    return cost
+
+
 def parse_consult_screen(
     scene: Any,
     *,
     card_names: Sequence[str] | None = None,
     drink_names: Sequence[str] | None = None,
+    upgrade_count: int = 0,
+    delete_count: int = 0,
 ) -> ConsultScreen:
     """Parse the in-produce 相談 shop (Pポイント balance, services, purchasable cards & drinks)."""
     v = _as_view(scene)
@@ -1482,15 +1504,24 @@ def parse_consult_screen(
         seen_spots.append(pt)
         price = _nearby_price(v, e)
         if d_match is not None and d_score >= c_score:
+            eff_price = price if price is not None else _fallback_consult_item_price("drink", d_match)
             drinks.append(OfferCandidate(
                 name=d_match, raw_text=e.text.strip(), match_score=d_score,
-                box=e.box, point=pt, el=e, price=price, kind="drink",
+                box=e.box, point=pt, el=e, price=eff_price, kind="drink",
             ))
         elif c_match is not None:
+            eff_price = price if price is not None else _fallback_consult_item_price("card", c_match)
             cards.append(OfferCandidate(
                 name=c_match, raw_text=e.text.strip(), match_score=c_score,
-                box=e.box, point=pt, el=e, price=price, kind="card",
+                box=e.box, point=pt, el=e, price=eff_price, kind="card",
             ))
+
+    up_price = _nearby_price(v, upgrade_el) if upgrade_el is not None else None
+    if upgrade_el is not None and up_price is None:
+        up_price = produce_master.consult_cost("upgrade", count=upgrade_count)
+    del_price = _nearby_price(v, delete_el) if delete_el is not None else None
+    if delete_el is not None and del_price is None:
+        del_price = produce_master.consult_cost("delete", count=delete_count)
 
     return ConsultScreen(
         p_points=_parse_ppoints_from_elements(v),
@@ -1501,8 +1532,8 @@ def parse_consult_screen(
         exchange_el=exchange_el,
         exit_el=exit_el,
         confirm_el=confirm_el,
-        upgrade_cost=_nearby_price(v, upgrade_el) if upgrade_el is not None else None,
-        delete_cost=_nearby_price(v, delete_el) if delete_el is not None else None,
+        upgrade_cost=up_price,
+        delete_cost=del_price,
     )
 
 
@@ -1530,6 +1561,7 @@ def parse_event_screen(scene: Any) -> EventScreen:
     ]
 
     raw_choices: list[El] = []
+    tooltip_els: list[El] = []
     for e in v.elements:
         if id(e) in control_ids or e.kind != "button":
             continue
@@ -1539,8 +1571,10 @@ def parse_event_screen(scene: Any) -> EventScreen:
         # Filter out single-letter stat ranks (`D`, `E`, `C`), chevron glyphs (`>>`), and pure numbers.
         if len(ct) <= 1 or ct.upper() in _RANK_TOKEN_EXACT or ct in (">>", ">", "»", "》") or _PURE_INT_RE.fullmatch(ct):
             continue
-        # Filter out explicit effect preview tooltip bubbles (e.g. `特定のPドリンクを選択して獲得`).
+        # Capture explicit effect preview tooltip bubbles (e.g. `特定のPドリンクを選択して獲得`).
         if any(m in ct for m in _EVENT_TOOLTIP_MARKERS):
+            if 0.35 <= e.centre[1] <= 0.78:
+                tooltip_els.append(e)
             continue
         # Restrict strictly to the real event choice pill band (y in [0.46, 0.78]), never top stat rings!
         if 0.46 <= e.centre[1] <= 0.78:
@@ -1548,19 +1582,44 @@ def parse_event_screen(scene: Any) -> EventScreen:
 
     # Filter out right-shifted floating tooltip bubbles sitting directly above a full-width choice pill.
     has_left_aligned_pill = any(e.box[0] < 0.18 for e in raw_choices)
-    choices = [
-        e for e in raw_choices
-        if not (has_left_aligned_pill and e.box[0] >= 0.25)
-    ]
+    choices: list[El] = []
+    for e in raw_choices:
+        if has_left_aligned_pill and e.box[0] >= 0.25:
+            tooltip_els.append(e)
+        else:
+            choices.append(e)
     choices.sort(key=lambda e: e.centre[1])
 
     # Identify an already-previewed (1st-tapped) choice pill: orange `primary` fill or adjacent `>>` chevron.
     selected_choice: El | None = None
-    for e in choices:
+    selected_idx: int | None = None
+    for idx, e in enumerate(choices):
         has_arrow = any(abs(a.centre[1] - e.centre[1]) < 0.04 for a in arrow_els)
         if e.state == "primary" or has_arrow:
             selected_choice = e
+            selected_idx = idx
             break
+
+    # Associate visible preview tooltips with their corresponding choice pill.
+    choice_tooltips: dict[int, str] = {}
+    for tip in tooltip_els:
+        tip_txt = tip.text.strip()
+        if not tip_txt:
+            continue
+        target_idx: int | None = selected_idx
+        if target_idx is None and choices:
+            below = [
+                (c.centre[1] - tip.centre[1], idx)
+                for idx, c in enumerate(choices)
+                if 0.0 <= c.centre[1] - tip.centre[1] <= 0.14
+            ]
+            if below:
+                below.sort(key=lambda pair: pair[0])
+                target_idx = below[0][1]
+        if target_idx is not None:
+            prev = choice_tooltips.get(target_idx, "")
+            choice_tooltips[target_idx] = f"{prev} / {tip_txt}".strip(" /") if prev else tip_txt
+    tooltip_text = " / ".join(t.text.strip() for t in tooltip_els if t.text.strip()) or None
 
     return EventScreen(
         choices=choices,
@@ -1568,6 +1627,8 @@ def parse_event_screen(scene: Any) -> EventScreen:
         skip_el=skip_el,
         fast_forward_el=fast_el,
         advance_el=advance_el,
+        choice_tooltips=choice_tooltips,
+        tooltip_text=tooltip_text,
     )
 
 
@@ -1602,7 +1663,9 @@ class ProduceState:
     scenario: str = DEFAULT_SCENARIO
     difficulty: str = DEFAULT_DIFFICULTY
     idol: str = ""
-    plan: str = "センス"
+    plan: str = ""
+    specialty: str = ""
+    family: str = ""
     dry_run: bool = True
     status: str = "running"
     started_at: float = field(default_factory=time.time)
@@ -1620,6 +1683,9 @@ class ProduceState:
     deck: list[str] = field(default_factory=list)
     items: list[str] = field(default_factory=list)
     drinks: list[str] = field(default_factory=list)
+    consult_upgrade_count: int = 0
+    consult_delete_count: int = 0
+    last_battle_spec: dict[str, Any] | None = None
     final_rank: str | None = None
     final_score: int | None = None
     history: list[dict[str, Any]] = field(default_factory=list)
@@ -1627,10 +1693,43 @@ class ProduceState:
     guard_block: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
+        if self.idol:
+            self.apply_idol(self.idol, override_plan=not bool(self.plan))
+        if not self.plan:
+            self.plan = "センス"
         if not self.deck:
             starter = DEFAULT_STARTER_DECKS.get(self.plan, DEFAULT_STARTER_DECKS["センス"])
             db = rulelang.card_db()
             self.deck = [c for c in starter if c in db]
+
+    def apply_idol(
+        self,
+        idol_or_info: str | produce_master.IdolPlanInfo,
+        *,
+        override_plan: bool = False,
+    ) -> bool:
+        """Populate `plan`, `specialty`, `family`, and Vo/Da/Vi target weights from `produce_master`."""
+        info = (
+            idol_or_info
+            if isinstance(idol_or_info, produce_master.IdolPlanInfo)
+            else produce_master.idol_plan(str(idol_or_info))
+        )
+        if info is None:
+            return False
+        if not self.idol:
+            self.idol = info.character_name or info.full_name
+        if override_plan or not self.plan:
+            self.plan = info.plan
+        if not self.specialty:
+            self.specialty = info.specialty
+        if not self.family:
+            self.family = info.family
+        # Only replace uniform default weights so explicit caller overrides are respected.
+        if all(abs(float(self.stat_weights.get(k, 1.0)) - 1.0) < 1e-6 for k in ("vo", "da", "vi")):
+            w = produce_pick.idol_stat_weights(info)
+            if w is not None:
+                self.stat_weights = dict(w)
+        return True
 
     def update_from_week(self, ws: WeekStatus) -> None:
         if ws.week is not None:
@@ -1686,9 +1785,15 @@ class ProduceState:
 
     def to_state_cfg(self) -> dict[str, Any]:
         """Build a `produce_pick` exam evaluation config mirroring this 初 レジェンド produce state."""
-        turn_count = 10 if self.week <= self.midterm_week else 12
-        return {
+        exam_kind = "midterm" if self.week <= self.midterm_week else "final"
+        espec = produce_master.exam_spec(exam_kind, idol=self.idol or None)
+        turn_count = espec.turns if espec is not None else (10 if exam_kind == "midterm" else 12)
+        cfg: dict[str, Any] = {
             "plan": self.plan,
+            "idol": self.idol,
+            "week": self.week,
+            "midterm_week": self.midterm_week,
+            "exam_kind": exam_kind,
             "deck": list(self.deck),
             "stats": dict(self.stats),
             "stamina": max(1, int(self.stamina)),
@@ -1698,6 +1803,13 @@ class ProduceState:
             "turn_count": turn_count,
             "events": {},
         }
+        if espec is not None and espec.curve:
+            cfg["mults"] = espec.score_mults(
+                float(self.stats.get("vo", 0)),
+                float(self.stats.get("da", 0)),
+                float(self.stats.get("vi", 0)),
+            )
+        return cfg
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -1706,6 +1818,8 @@ class ProduceState:
             "difficulty": self.difficulty,
             "idol": self.idol,
             "plan": self.plan,
+            "specialty": self.specialty,
+            "family": self.family,
             "dry_run": self.dry_run,
             "status": self.status,
             "started_at": self.started_at,
@@ -1723,6 +1837,9 @@ class ProduceState:
             "deck": list(self.deck),
             "items": list(self.items),
             "drinks": list(self.drinks),
+            "consult_upgrade_count": self.consult_upgrade_count,
+            "consult_delete_count": self.consult_delete_count,
+            "last_battle_spec": self.last_battle_spec,
             "final_rank": self.final_rank,
             "final_score": self.final_score,
             "history": list(self.history),
@@ -1793,24 +1910,154 @@ def _drink_eval_dict(ev: produce_pick.DrinkPickEval) -> dict[str, Any]:
     }
 
 
-def _choose_event_option(choices: Sequence[El], state: ProduceState) -> El:
-    """Heuristic choice picker for produce event dialogues: favour stamina when low, else stat/P gain."""
-    low_hp = state.stamina < max(10, int(state.max_stamina * 0.35))
+_TROUBLE_ADD_MARKERS: tuple[str, ...] = (
+    "トラブル追加",
+    "トラプル追加",
+    "トラブルカードを獲得",
+    "トラブルカードを追加",
+    "トラブル獲得",
+)
 
-    def score(el: El) -> float:
-        ct = _clean(el.text)
-        s = 0.0
-        if "体力+" in ct or "体力回復" in ct:
-            s += 50.0 if low_hp else 12.0
-        if "体力-" in ct or "体力消費" in ct:
-            s -= 40.0 if low_hp else 6.0
-        if "Pポイント+" in ct:
-            s += 18.0
-        if any(k in ct for k in ("Vo+", "Da+", "Vi+", "ボーカル+", "ダンス+", "ビジュアル+", "スキルカード")):
-            s += 22.0
+
+def _match_event_effect(
+    text: str,
+    *,
+    phase: str | None,
+    plan: str | None,
+) -> produce_master.EventChoiceEffect | None:
+    """Look up `text` in `produce_master.event_choice_effects` with graceful filter relaxation."""
+    for ph, pl in ((phase, plan), (None, plan), (None, None)):
+        hits = produce_master.event_choice_effects(text, phase=ph, plan=pl, limit=1)
+        if hits:
+            return hits[0]
+    return None
+
+
+def _score_event_effect(eff: produce_master.EventChoiceEffect, state: ProduceState) -> float:
+    """Score a structured `EventChoiceEffect` from `produce_master` for the current `ProduceState`."""
+    max_hp = max(1, int(state.max_stamina))
+    hp_ratio = state.stamina / max_hp
+    low_hp = state.stamina < max(10, int(max_hp * 0.40))
+    drink_slots_open = len(state.drinks) < produce_pick.DEFAULT_MAX_DRINK_SLOTS
+    stat_cap = float(LEGEND_STAT_CAPS["vo"])
+
+    gains = 0.0
+    for item in eff.effects:
+        etype = str(item.get("type") or "")
+        if etype == "stamina_recover_pct":
+            pct = float(item.get("pct") or 0.0)
+            if low_hp:
+                gains += pct * 2.2
+            elif hp_ratio < 0.75:
+                gains += pct * 0.55
+            else:
+                gains += pct * 0.15
+        elif etype == "stat_gain":
+            st_key = str(item.get("stat") or "").lower()
+            amt = float(item.get("max") or item.get("min") or 0.0)
+            cur = float(state.stats.get(st_key, 0))
+            headroom = max(0.0, stat_cap - cur)
+            eff_amt = min(amt, headroom)
+            w = float(state.stat_weights.get(st_key, 1.0))
+            gains += eff_amt * 0.35 * w
+        elif etype == "drink_select":
+            min_r = str(item.get("min_rarity") or "").upper()
+            if drink_slots_open:
+                gains += 28.0 + (6.0 if min_r in ("SR", "SSR") else 0.0)
+            else:
+                gains += 8.0
+        elif etype == "card_select":
+            fam = str(item.get("family") or "")
+            gains += 20.0 + (8.0 if state.family and fam == state.family else 0.0)
+        elif etype == "card_change":
+            fam = str(item.get("family") or "")
+            gains += 14.0 + (6.0 if state.family and fam == state.family else 0.0)
+
+    if not eff.always_successful:
+        gains *= max(0.0, min(1.0, float(eff.success_rate)))
+
+    penalties = 0.0
+    if eff.stamina_cost > 0:
+        if eff.stamina_cost >= state.stamina:
+            penalties += 120.0
+        elif low_hp:
+            penalties += eff.stamina_cost * 8.0
+        else:
+            penalties += eff.stamina_cost * 1.5
+    if eff.p_point_cost > 0:
+        if state.p_points < eff.p_point_cost:
+            penalties += 200.0
+        else:
+            penalties += eff.p_point_cost * 0.15
+
+    return gains - penalties
+
+
+def choose_event_option(
+    choices: Sequence[El],
+    state: ProduceState,
+    *,
+    tooltips: Mapping[int, str] | None = None,
+) -> El:
+    """Rank produce event choices using `produce_master.event_choice_effects` + inline tooltips.
+
+    Prefers free stat gains aligned with the idol's Vo/Da/Vi bias (respecting the 3000 stat cap),
+    P-drink / card gains when slots are open, and stamina recovery when HP is low; penalises heavy
+    HP loss when HP is low, unaffordable P-point costs, and trouble cards. Falls back cleanly to
+    inline text heuristics when a choice is not in masterdata.
+    """
+    max_hp = max(1, int(state.max_stamina))
+    low_hp = state.stamina < max(10, int(max_hp * 0.40))
+    drink_slots_open = len(state.drinks) < produce_pick.DEFAULT_MAX_DRINK_SLOTS
+    sched = produce_master.week_schedule(state.week)
+    event_phase = str(sched["event_phase"]) if sched and sched.get("event_phase") else None
+    tip_map = tooltips or {}
+
+    def score_idx(idx: int) -> float:
+        el = choices[idx]
+        raw_text = (el.text or "").strip()
+        tip_text = (tip_map.get(idx) or "").strip()
+        combined = f"{raw_text} / {tip_text}" if tip_text else raw_text
+        ct = _clean(combined)
+
+        eff = _match_event_effect(combined, phase=event_phase, plan=state.plan or None)
+        if eff is None and tip_text:
+            eff = _match_event_effect(tip_text, phase=event_phase, plan=state.plan or None)
+
+        if eff is not None:
+            s = _score_event_effect(eff, state)
+        else:
+            s = 0.0
+            if "体力+" in ct or "体力回復" in ct or "回復" in ct:
+                s += 55.0 if low_hp else 12.0
+            if "体力-" in ct or "体力消費" in ct:
+                s -= 50.0 if low_hp else 6.0
+            if "Pポイント+" in ct:
+                s += 18.0
+            if "Pドリンク" in ct:
+                s += 28.0 if drink_slots_open else 8.0
+            if "スキルカード" in ct:
+                s += 18.0
+            for st_key, markers in (
+                ("vo", ("Vo+", "ボーカル+", "ボーカル上昇")),
+                ("da", ("Da+", "ダンス+", "ダンス上昇")),
+                ("vi", ("Vi+", "ビジュアル+", "ビジュアル上昇")),
+            ):
+                if any(m in ct for m in markers):
+                    head = max(0.0, float(LEGEND_STAT_CAPS[st_key] - state.stats.get(st_key, 0)))
+                    if head > 0:
+                        s += 24.0 * float(state.stat_weights.get(st_key, 1.0))
+
+        # Always penalise explicit trouble-card additions (e.g. visible in preview tooltip).
+        if any(m in ct for m in _TROUBLE_ADD_MARKERS):
+            s -= 50.0
         return s
 
-    return max(choices, key=score)
+    best_idx = max(range(len(choices)), key=score_idx)
+    return choices[best_idx]
+
+
+_choose_event_option = choose_event_option
 
 
 def scout_scene(
@@ -2009,7 +2256,11 @@ def scout_scene(
         return result
 
     if info.kind == "consult":
-        cs = parse_consult_screen(v)
+        cs = parse_consult_screen(
+            v,
+            upgrade_count=st.consult_upgrade_count,
+            delete_count=st.consult_delete_count,
+        )
         if cs.p_points is not None:
             st.p_points = cs.p_points
         result["parsed"] = cs.to_dict()
@@ -2056,7 +2307,11 @@ def scout_scene(
                     "point": list(cand.point),
                 })
 
-        up_cost = cs.upgrade_cost if cs.upgrade_cost is not None else 50
+        up_cost = (
+            cs.upgrade_cost
+            if cs.upgrade_cost is not None
+            else (produce_master.consult_cost("upgrade", count=st.consult_upgrade_count) or 100)
+        )
         if cs.upgrade_el is not None and budget >= up_cost:
             ur = produce_pick.rank_upgrades(st.to_state_cfg(), deals=deals)
             if ur and ur[0].delta_vs_base > 0:
@@ -2069,7 +2324,11 @@ def scout_scene(
                     "point": list(cs.upgrade_el.centre),
                 })
 
-        del_cost = cs.delete_cost if cs.delete_cost is not None else 50
+        del_cost = (
+            cs.delete_cost
+            if cs.delete_cost is not None
+            else (produce_master.consult_cost("delete", count=st.consult_delete_count) or 100)
+        )
         if cs.delete_el is not None and budget >= del_cost and len(st.deck) > 6:
             dlr = produce_pick.rank_deletions(st.to_state_cfg(), allow_skip=True, deals=deals)
             top_del = next((x for x in dlr if x.candidate is not None), None)
@@ -2181,7 +2440,7 @@ def scout_scene(
                 "reason": "confirm event choice (2nd tap)",
             }
         elif ev.choices:
-            pick = _choose_event_option(ev.choices, st)
+            pick = choose_event_option(ev.choices, st, tooltips=ev.choice_tooltips)
             result["recommendation"] = {"action": "choose", "choice": pick.text}
             result["planned_tap"] = {
                 "label": pick.text,
@@ -2248,6 +2507,16 @@ def scout_scene(
             return result
 
         # Steps 1-3: advance via `次へ` (never `おまかせ` or `リセット`).
+        if step_tag == "step1_idol" and not st.idol:
+            # Auto-detect the currently selected idol from step-1 header OCR when `idol` wasn't passed.
+            for e in v.elements:
+                if e.centre[1] < 0.22 and len(_clean(e.text)) >= 2:
+                    info_idol = produce_master.idol_plan(e.text)
+                    if info_idol is not None:
+                        st.apply_idol(info_idol, override_plan=True)
+                        result["parsed"]["detected_idol"] = info_idol.character_name
+                        result["parsed"]["detected_plan"] = info_idol.plan
+                        break
         if step_tag == "step1_idol" and st.idol:
             already = any(like(e.text, st.idol) and e.centre[1] < 0.20 for e in v.elements)
             if not already:
@@ -2459,6 +2728,51 @@ def _parse_battle_mode(scene: Any, state: ProduceState) -> tuple[bool, float | N
     return True, clear_score, perfect_score
 
 
+def _infer_lesson_sp(view: View | None, state: ProduceState) -> bool:
+    """Infer whether the active lesson is an SP lesson from HUD text or the latest week-schedule choice."""
+    if view is not None:
+        joined = " ".join(_all_texts(view)).upper()
+        if "SPレッスン" in joined or re.search(r"(?<![A-Z])SP(?![A-Z])", joined):
+            return True
+    for ev in reversed(state.history):
+        if ev.get("screen") == "week_schedule":
+            rec = ev.get("recommendation") or {}
+            act = rec.get("action")
+            if isinstance(act, Mapping) and act.get("sp") is not None:
+                return bool(act["sp"])
+            ranked = rec.get("ranked")
+            if isinstance(ranked, Sequence) and ranked and isinstance(ranked[0], Mapping):
+                if ranked[0].get("sp") is not None:
+                    return bool(ranked[0]["sp"])
+            break
+    return False
+
+
+def _infer_exam_kind(view: View | None, state: ProduceState) -> str:
+    """Infer `'midterm'` or `'final'` from battle HUD, `produce_master.week_schedule`, or `state.week`."""
+    if view is not None:
+        joined = " ".join(_all_texts(view))
+        if "中間試験" in joined:
+            return "midterm"
+        if "最終試験" in joined:
+            return "final"
+    sched = produce_master.week_schedule(state.week)
+    if sched and sched.get("exam_kind") in ("midterm", "final"):
+        return str(sched["exam_kind"])
+    return "midterm" if state.week <= state.midterm_week else "final"
+
+
+def _play_battle_accepts_spec(fn: Any) -> bool:
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    for p in sig.parameters.values():
+        if p.name == "battle_spec" or p.kind == inspect.Parameter.VAR_KEYWORD:
+            return True
+    return False
+
+
 async def _run_battle_handoff(
     r: Run,
     state: ProduceState,
@@ -2471,29 +2785,93 @@ async def _run_battle_handoff(
     perfect_score: float | None = None,
     drink_coords: list[tuple[int, int]] | None = None,
 ) -> str:
-    """Delegate an active produce lesson or exam battle to `road.play_battle` and sync drinks/stamina back."""
+    """Delegate an active produce lesson or exam battle to `road.play_battle` and sync drinks/stamina back.
+
+    Consults `produce_master.lesson_spec` (for lessons) and `produce_master.exam_spec` (for W10 midterm
+    and W18 final exams) so HUD gaps fall back to exact masterdata thresholds, turn counts, score
+    curves, criteria weights, and rival rank targets.
+    """
     inferred_lesson, parsed_clear, parsed_perfect = _parse_battle_mode(view, state)
     eff_lesson = inferred_lesson if is_lesson is None else bool(is_lesson)
     eff_clear = parsed_clear if clear_score is None else clear_score
     eff_perfect = parsed_perfect if perfect_score is None else perfect_score
+
+    battle_spec: dict[str, Any] | None = None
+    if eff_lesson:
+        is_sp = _infer_lesson_sp(view, state)
+        lspec = produce_master.lesson_spec(
+            state.week,
+            sp=is_sp,
+            family=state.family or state.specialty or None,
+        )
+        if lspec is not None:
+            # Prefer clearly read HUD `CLEARまで`/`PERFECTまで`; fall back to exact masterdata.
+            if eff_clear is None:
+                eff_clear = float(lspec.clear_score)
+            if eff_perfect is None:
+                eff_perfect = float(lspec.perfect_score)
+            battle_spec = {
+                "kind": "lesson",
+                "week": lspec.week if lspec.week is not None else state.week,
+                "tier": lspec.tier,
+                "sp": lspec.kind == "sp",
+                "turns": lspec.turns,
+                "clear_score": int(eff_clear),
+                "perfect_score": int(eff_perfect),
+                "stamina_cost": lspec.stamina_cost,
+                "stat_gain_clear": lspec.stat_gain_clear,
+                "stat_gain_perfect": lspec.stat_gain_perfect,
+                "gimmicks": [dict(g) for g in lspec.gimmicks],
+            }
+    else:
+        exam_kind = _infer_exam_kind(view, state)
+        espec = produce_master.exam_spec(exam_kind, idol=state.idol or None)
+        if espec is not None:
+            mults = espec.score_mults(
+                float(state.stats.get("vo", 0)),
+                float(state.stats.get("da", 0)),
+                float(state.stats.get("vi", 0)),
+            )
+            battle_spec = {
+                "kind": espec.kind,
+                "week": espec.week,
+                "turns": espec.turns,
+                "rank_threshold": espec.rank_threshold,
+                "parameter_baseline": espec.parameter_baseline,
+                "base_score": espec.base_score,
+                "criteria": dict(espec.criteria),
+                "weights": dict(espec.weights),
+                "curve": [list(pt) for pt in espec.curve],
+                "mults": mults,
+                "rivals": [dict(rv) for rv in espec.rivals],
+                "target_score": espec.target_score(1),
+                "pass_target_score": espec.target_score(espec.rank_threshold),
+                "gimmicks": [dict(g) for g in espec.gimmicks],
+                "battle_config_id": espec.battle_config_id,
+                "audition_difficulty_id": espec.audition_difficulty_id,
+            }
+
+    state.last_battle_spec = battle_spec
     objective = "lesson" if eff_lesson else "mean"
-    mode_tag = "lesson" if eff_lesson else "exam"
+    mode_tag = "lesson" if eff_lesson else (battle_spec["kind"] if battle_spec else "exam")
     await r.step(
         f"handing off {mode_tag} battle (week {state.week}, plan {state.plan}, "
-        f"objective={objective}, drinks={list(state.drinks)}, think={think}s)"
+        f"objective={objective}, clear={eff_clear}, perfect={eff_perfect}, "
+        f"drinks={list(state.drinks)}, think={think}s)"
     )
     eff_drink_coords = list(drink_coords) if drink_coords is not None else list(PRODUCE_DRINK_SLOTS)
-    outcome = await road.play_battle(
-        r,
-        think,
-        drinks=list(state.drinks),
-        is_lesson=eff_lesson,
-        clear_score=eff_clear,
-        perfect_score=eff_perfect,
-        objective=objective,
-        guard=guard,
-        drink_coords=eff_drink_coords,
-    )
+    call_kwargs: dict[str, Any] = {
+        "drinks": list(state.drinks),
+        "is_lesson": eff_lesson,
+        "clear_score": eff_clear,
+        "perfect_score": eff_perfect,
+        "objective": objective,
+        "guard": guard,
+        "drink_coords": eff_drink_coords,
+    }
+    if battle_spec is not None and _play_battle_accepts_spec(road.play_battle):
+        call_kwargs["battle_spec"] = battle_spec
+    outcome = await road.play_battle(r, think, **call_kwargs)
     battle_res = getattr(r, "battle_result", None)
     mirror = getattr(r, "road_mirror", None)
     if isinstance(battle_res, Mapping):
@@ -2534,9 +2912,10 @@ def _el_for_planned_tap(v: View, planned: Mapping[str, Any]) -> El:
 async def produce_scout(r: Run) -> str:
     """Read-only live produce inspection: classify screen, check guardrails, and log recommendations."""
     deals = max(4, int(r.args.get("deals", "16") or "16"))
-    plan = (r.args.get("plan") or "").strip() or "センス"
+    idol = str(r.args.get("idol", "") or "").strip()
+    plan = (r.args.get("plan") or "").strip()
     guard = ProduceGuard()
-    state = ProduceState(run_id="scout", plan=plan, dry_run=True)
+    state = ProduceState(run_id="scout", idol=idol, plan=plan, dry_run=True)
 
     v = await r.scene(what="current screen for produce-scout")
     report = scout_scene(v, state, deals=deals, guard=guard)
@@ -2589,7 +2968,7 @@ async def produce_play(r: Run) -> str:
     max_steps = max(1, int(r.args.get("max_steps", "200") or "200"))
     deals = max(4, int(r.args.get("deals", "16") or "16"))
     think = max(0.25, float(r.args.get("think", "1") or "1"))
-    plan = str(r.args.get("plan", "センス") or "センス").strip()
+    plan = str(r.args.get("plan", "") or "").strip()
 
     guard = ProduceGuard()
     state = ProduceState(
@@ -2733,9 +3112,11 @@ async def produce_play(r: Run) -> str:
                 elif screen == "drink_pick" and rec.get("resulting_drinks") is not None:
                     state.drinks = [str(d) for d in rec["resulting_drinks"]]
                 elif screen == "upgrade_pick" and rec.get("upgrade"):
-                    state.upgrade_card(str(rec["upgrade"]))
+                    if state.upgrade_card(str(rec["upgrade"])):
+                        state.consult_upgrade_count += 1
                 elif screen == "delete_pick" and rec.get("delete"):
-                    state.delete_card(str(rec["delete"]))
+                    if state.delete_card(str(rec["delete"])):
+                        state.consult_delete_count += 1
         else:
             await r.step(f"step {step_idx}: screen={screen} has no planned tap")
 
@@ -2758,7 +3139,8 @@ def procedures(make, param) -> list:
             produce_scout,
             (
                 param("deals", "Coupled deals for card/drink ranking", "16", ("8", "16", "32")),
-                param("plan", "Plan assumption when deck is unknown", "センス", ("センス", "ロジック", "アノマリー")),
+                param("idol", "Idol (auto-detects plan & stat bias)", "", options=road.known_idols),
+                param("plan", "Plan override (blank: auto from idol or センス)", "", ("", "センス", "ロジック", "アノマリー")),
             ),
         ),
         make(

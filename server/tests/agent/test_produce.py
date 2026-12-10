@@ -1007,3 +1007,211 @@ def test_real_week_schedule_consult_shop_and_lesson_hud_parsing():
     assert is_l2 is True and clr2 is None and perf2 == 36.0
 
 
+# ───────────────────────────── produce_master wiring tests ─────────────────────────────
+
+def test_idol_plan_and_bias_auto_detection():
+    # Passing idol name auto-detects plan, specialty, family, stat_weights, and starter deck.
+    st_kotone = produce.ProduceState(run_id="t-kotone", idol="藤田ことね")
+    assert st_kotone.plan == "ロジック"
+    assert st_kotone.specialty == "好印象"
+    assert st_kotone.family == "review"
+    assert st_kotone.stat_weights["da"] > st_kotone.stat_weights["vi"] > st_kotone.stat_weights["vo"]
+    assert "目線の基本" in st_kotone.deck
+
+    st_temari = produce.ProduceState(run_id="t-temari", idol="月村手毬")
+    assert st_temari.plan == "センス"
+    assert st_temari.stat_weights["vo"] > st_temari.stat_weights["da"] > st_temari.stat_weights["vi"]
+
+    # Explicit plan override is respected even when idol is passed.
+    st_override = produce.ProduceState(run_id="t-ovr", idol="藤田ことね", plan="アノマリー")
+    assert st_override.plan == "アノマリー"
+
+    # Setup wizard step 1 auto-detects idol from header OCR when `state.idol` is blank.
+    st_auto = produce.ProduceState(run_id="t-auto")
+    step1 = _view(
+        _el("text", "1.アイドル選択", 0.028, 0.027, 0.198, 0.021),
+        _el("text", "葛城リーリヤ", 0.539, 0.076, 0.43, 0.046),
+    )
+    rep = produce.scout_scene(step1, st_auto)
+    assert rep["parsed"]["detected_idol"] == "葛城リーリヤ"
+    assert rep["parsed"]["detected_plan"] == "ロジック"
+    assert st_auto.plan == "ロジック"
+    assert st_auto.stat_weights["vi"] > st_auto.stat_weights["da"] > st_auto.stat_weights["vo"]
+
+
+def test_event_choice_ranking_uses_produce_master_and_tooltips():
+    # Real produce_006 event choice texts from produce_hajime_legend.json:
+    heal_drink = _el(
+        "button",
+        "最大体力の40%分回復 / Pドリンク（SR以上）を選択して獲得 / トラブルカード以外のスキルカードを選択して異なる集中関係のスキルカードにチェンジ",
+        0.08, 0.52, 0.84, 0.06,
+    )
+    vo_hp_cost = _el(
+        "button",
+        "ボーカル上昇+100 / 集中関係のスキルカードを選択して獲得",
+        0.08, 0.60, 0.84, 0.06,
+    )
+    da_free = _el(
+        "button",
+        "ダンス上昇+100トラブルカード以外のスキルカードを選択して異なる集中関係のスキルカードにチェンジ",
+        0.08, 0.68, 0.84, 0.06,
+    )
+    vo_free = _el(
+        "button",
+        "ボーカル上昇+100トラブルカード以外のスキルカードを選択して異なる集中関係のスキルカードにチェンジ",
+        0.08, 0.68, 0.84, 0.06,
+    )
+
+    # Low HP -> strongly prefers stamina recovery over HP-spending stat gain.
+    low_hp_state = produce.ProduceState(
+        run_id="t-ev-low",
+        idol="月村手毬",
+        week=3,
+        stamina=8,
+        max_stamina=40,
+        drinks=[],
+    )
+    pick_low = produce.choose_event_option([vo_hp_cost, heal_drink], low_hp_state)
+    assert pick_low is heal_drink
+
+    # High HP + full drinks + Vo-biased idol (月村手毬) -> prefers free Vo gain over Da gain.
+    high_hp_state = produce.ProduceState(
+        run_id="t-ev-high",
+        idol="月村手毬",
+        week=2,
+        stamina=38,
+        max_stamina=40,
+        drinks=["初星水", "ブーストエキス", "センブリソーダ"],
+    )
+    pick_bias = produce.choose_event_option([da_free, vo_free], high_hp_state)
+    assert pick_bias is vo_free
+
+    # Preview tooltip warning of trouble card penalises that option.
+    c1 = _el("button", "強引に練習を続ける", 0.08, 0.56, 0.84, 0.06)
+    c2 = _el("button", "落ち着いて整理する", 0.08, 0.66, 0.84, 0.06)
+    pick_safe = produce.choose_event_option([c1, c2], high_hp_state, tooltips={0: "トラブル追加", 1: "Vo+40"})
+    assert pick_safe is c2
+
+
+def test_run_battle_handoff_lesson_and_exam_masterdata_fallback(monkeypatch):
+    from gk.agent import road
+    from gk.exam import produce_master
+
+    captured: list[dict] = []
+
+    async def fake_play_battle(
+        r,
+        budget=2.0,
+        *,
+        drinks=None,
+        is_lesson=False,
+        clear_score=None,
+        perfect_score=None,
+        objective=None,
+        guard=None,
+        drink_coords=None,
+        battle_spec=None,
+    ):
+        captured.append({
+            "is_lesson": is_lesson,
+            "clear_score": clear_score,
+            "perfect_score": perfect_score,
+            "objective": objective,
+            "battle_spec": battle_spec,
+        })
+        return "OK"
+
+    monkeypatch.setattr(road, "play_battle", fake_play_battle)
+
+    # 1. Week 4 normal lesson: HUD only reads CLEARまで 60 -> perfect_score falls back to masterdata (120).
+    st = produce.ProduceState(
+        run_id="t-bm",
+        idol="月村手毬",
+        week=4,
+        stamina=30,
+        max_stamina=40,
+        stats={"vo": 800, "da": 500, "vi": 400},
+    )
+    hud_partial = _view(
+        _el("button", "残ター数 8", 0.028, 0.022, 0.222, 0.073),
+        _el("button", "CLEARまで 60", 0.393, 0.034, 0.217, 0.126),
+        _el("button", "SKIP", 0.87, 0.581, 0.104, 0.058),
+    )
+    r = FakeProduceRun([hud_partial])
+    asyncio.run(produce._run_battle_handoff(r, st, think=0.5, view=hud_partial))
+    expected_w4 = produce_master.lesson_spec(4, sp=False)
+    assert expected_w4 is not None
+    assert captured[0]["is_lesson"] is True
+    assert captured[0]["clear_score"] == 60.0
+    assert captured[0]["perfect_score"] == float(expected_w4.perfect_score)
+    assert captured[0]["battle_spec"]["turns"] == expected_w4.turns
+    assert captured[0]["battle_spec"]["sp"] is False
+
+    # 2. Week 7 SP lesson with missing HUD targets -> both clear & perfect fall back to masterdata.
+    st.week = 7
+    st.history.append({
+        "screen": "week_schedule",
+        "recommendation": {"kind": "lesson", "action": {"kind": "lesson", "stat": "vo", "sp": True}},
+    })
+    hud_no_target = _view(
+        _el("button", "残ター数 8", 0.028, 0.022, 0.222, 0.073),
+        _el("text", "レジェンドボーナス", 0.07, 0.424, 0.857, 0.062),
+        _el("button", "SKIP", 0.87, 0.581, 0.104, 0.058),
+    )
+    asyncio.run(produce._run_battle_handoff(r, st, think=0.5, view=hud_no_target))
+    expected_w7_sp = produce_master.lesson_spec(7, sp=True)
+    assert expected_w7_sp is not None
+    assert captured[1]["clear_score"] == float(expected_w7_sp.clear_score)
+    assert captured[1]["perfect_score"] == float(expected_w7_sp.perfect_score)
+    assert captured[1]["battle_spec"]["sp"] is True
+
+    # 3. Week 10 midterm & Week 18 final exam -> pass exact turns, weights, curve, mults, and rivals.
+    for wk, kind, label in ((10, "midterm", "中間試験"), (18, "final", "最終試験")):
+        st.week = wk
+        exam_v = _view(
+            _el("text", label, 0.05, 0.02),
+            _el("text", "1st 1200Pt", 0.35, 0.08),
+            _el("button", "SKIP", 0.85, 0.58),
+        )
+        asyncio.run(produce._run_battle_handoff(r, st, think=0.5, view=exam_v))
+        espec = produce_master.exam_spec(kind, idol="月村手毬")
+        assert espec is not None
+        got = captured[-1]["battle_spec"]
+        assert captured[-1]["is_lesson"] is False
+        assert got["kind"] == kind
+        assert got["turns"] == espec.turns
+        assert got["weights"] == espec.weights
+        assert got["target_score"] == espec.target_score(1)
+        assert got["mults"] == espec.score_mults(800, 500, 400)
+        assert len(got["curve"]) > 0
+        assert st.last_battle_spec == got
+
+
+def test_consult_price_fallback_and_missing_masterdata_graceful(monkeypatch, tmp_path):
+    # OCR misses prices on 相談 screen -> falls back to produce_master.consult_cost.
+    consult_no_prices = _view(
+        _el("text", "相談", 0.05, 0.04),
+        _el("text", "所持Pポイント 300", 0.58, 0.04),
+        _el("button", "ブーストエキス", 0.08, 0.28, 0.25, 0.08),
+        _el("button", "国民的アイドル+", 0.45, 0.28, 0.30, 0.08),
+        _el("button", "スキルカード強化", 0.08, 0.62, 0.36, 0.07),
+        _el("button", "スキルカード削除", 0.54, 0.62, 0.36, 0.07),
+        _el("button", "相談を終了", 0.35, 0.88),
+    )
+    cs0 = produce.parse_consult_screen(consult_no_prices, upgrade_count=0, delete_count=1)
+    assert cs0.upgrade_cost == 100
+    assert cs0.delete_cost == 125
+    assert cs0.drinks[0].price is not None and cs0.drinks[0].price > 0
+    assert cs0.cards[0].price is not None and cs0.cards[0].price > 0
+
+    # When produce_hajime_legend.json is absent, ProduceState / event choice / consult still work cleanly.
+    monkeypatch.setenv("GK_DATA", str(tmp_path / "empty_master"))
+    st_offline = produce.ProduceState(run_id="t-off", idol="藤田ことね")
+    assert st_offline.plan == "センス"
+    c_hp = _el("button", "体力+10 休む", 0.08, 0.55, 0.84, 0.06)
+    c_vo = _el("button", "Vo+20 練習", 0.08, 0.65, 0.84, 0.06)
+    st_offline.stamina = 6
+    assert produce.choose_event_option([c_vo, c_hp], st_offline) is c_hp
+
+
+

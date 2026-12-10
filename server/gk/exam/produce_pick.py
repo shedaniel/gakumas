@@ -26,17 +26,20 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, NamedTuple, Sequence
 
-from . import _rust, compiler, memsets, rulelang, sim, stage
+from . import _rust, compiler, memsets, produce_master, rulelang, sim, stage
 
 TYPES = ("vo", "da", "vi")
 DEFAULT_DEALS = 32
 DEFAULT_SEED0 = 5000
 DEFAULT_MAX_DRINK_SLOTS = 3
 
-# Default 定期公演『初』 schedule constants.
+# Default 定期公演『初』 schedule constants (Legend overrides loaded from `produce_master` when present).
 DEFAULT_TOTAL_WEEKS = 12
 DEFAULT_MIDTERM_WEEK = 6
 DEFAULT_STAT_CAPS = {"vo": 1500, "da": 1500, "vi": 1500}
+LEGEND_TOTAL_WEEKS = 18
+LEGEND_MIDTERM_WEEK = 10
+LEGEND_STAT_CAP = 3000
 DEFAULT_CONSULT_THRESHOLD = 150
 DEFAULT_STAMINA_FLOOR_RATIO = 0.30
 DEFAULT_OIKOMI_FLOOR_RATIO = 0.55
@@ -100,6 +103,41 @@ class WeekRecommendation:
 
 
 # ───────────────────────────── config normalisation ─────────────────────────────
+
+def idol_stat_weights(
+    idol: str | produce_master.IdolPlanInfo,
+    *,
+    data: dict[str, Any] | None = None,
+) -> dict[str, float] | None:
+    """Derive normalised Vo/Da/Vi target weights (mean 1.0) for an idol from `produce_master`.
+
+    Prefers the idol's final-exam criterion weights (`exam_spec("final", idol=...)`),
+    falling back to `growth_rate_permil` and `stat_bias`. Returns `None` if masterdata
+    is absent or the idol is unknown.
+    """
+    info = idol if isinstance(idol, produce_master.IdolPlanInfo) else produce_master.idol_plan(str(idol), data=data)
+    if info is None:
+        return None
+    ex = produce_master.exam_spec(
+        "final",
+        audition_id=info.audition_difficulty_id or None,
+        idol=info.id if not info.audition_difficulty_id else None,
+        data=data,
+    )
+    if ex is not None and ex.weights:
+        tot = sum(max(0.0, float(ex.weights.get(k, 0.0))) for k in TYPES)
+        if tot > 0:
+            return {k: round(3.0 * max(0.0, float(ex.weights.get(k, 0.0))) / tot, 4) for k in TYPES}
+    gr = info.growth_rate_permil or {}
+    if any(float(gr.get(k, 0)) > 0 for k in TYPES):
+        raw = {k: 1.0 + max(0.0, float(gr.get(k, 0))) / 1000.0 for k in TYPES}
+        mean = sum(raw.values()) / 3.0
+        return {k: round(raw[k] / mean, 4) for k in TYPES}
+    if len(info.stat_bias) == 3:
+        scale = (1.25, 1.0, 0.75)
+        return {info.stat_bias[i]: scale[i] for i in range(3)}
+    return None
+
 
 def _stat_mults_from_stats(stats: Mapping[str, Any]) -> dict[str, float]:
     """Fallback Vo/Da/Vi exam multipliers derived from raw produce stats when `mults` is omitted."""
@@ -188,13 +226,43 @@ def normalize_state_cfg(state_cfg: Mapping[str, Any]) -> dict[str, Any]:
     cfg["max_stamina"] = max(cfg["stamina"], max_stamina)
     cfg["extra_draw"] = int(cfg.get("extra_draw") or 0)
 
+    idol_name = str(cfg.get("idol") or "").strip()
+    if idol_name and not cfg.get("plan"):
+        info = produce_master.idol_plan(idol_name)
+        if info is not None:
+            cfg["plan"] = info.plan
+
+    exam_spec_obj: produce_master.ExamSpec | None = None
+    exam_kind = cfg.get("exam_kind")
+    if exam_kind is None and idol_name and cfg.get("week") is not None:
+        wk = int(cfg["week"])
+        mid_wk = int(cfg.get("midterm_week") or LEGEND_MIDTERM_WEEK)
+        exam_kind = "midterm" if wk <= mid_wk else "final"
+    if exam_kind is not None:
+        exam_spec_obj = produce_master.exam_spec(exam_kind, idol=idol_name or None)
+
     raw_mults = cfg.get("mults")
     if isinstance(raw_mults, Mapping) and raw_mults:
         mults = {k: float(raw_mults.get(k, 1.0)) for k in TYPES}
     elif isinstance(cfg.get("stats"), Mapping):
-        mults = _stat_mults_from_stats(cfg["stats"])
+        if exam_spec_obj is not None and exam_spec_obj.curve:
+            st_map = cfg["stats"]
+            mults = exam_spec_obj.score_mults(
+                float(st_map.get("vo", st_map.get("VO", 0)) or 0),
+                float(st_map.get("da", st_map.get("DA", 0)) or 0),
+                float(st_map.get("vi", st_map.get("VI", 0)) or 0),
+            )
+        else:
+            mults = _stat_mults_from_stats(cfg["stats"])
     elif any(k in cfg for k in TYPES):
-        mults = _stat_mults_from_stats(cfg)
+        if exam_spec_obj is not None and exam_spec_obj.curve:
+            mults = exam_spec_obj.score_mults(
+                float(cfg.get("vo", 0) or 0),
+                float(cfg.get("da", 0) or 0),
+                float(cfg.get("vi", 0) or 0),
+            )
+        else:
+            mults = _stat_mults_from_stats(cfg)
     else:
         mults = {"vo": 1.0, "da": 1.0, "vi": 1.0}
     cfg["mults"] = mults
@@ -202,7 +270,7 @@ def normalize_state_cfg(state_cfg: Mapping[str, Any]) -> dict[str, Any]:
     turns = cfg.get("turns")
     type_counts = cfg.get("type_counts")
     if not turns and not type_counts:
-        turn_count = int(cfg.get("turn_count") or 12)
+        turn_count = int(cfg.get("turn_count") or (exam_spec_obj.turns if exam_spec_obj is not None else 12))
         cfg["turns"] = _default_turns(mults, turn_count)
     elif isinstance(turns, int):
         cfg["turns"] = _default_turns(mults, turns)
@@ -813,8 +881,23 @@ def recommend_week_action(
         raise ValueError("options must be non-empty")
 
     week = int(status.get("week") or 1)
-    total_weeks = int(status.get("total_weeks") or DEFAULT_TOTAL_WEEKS)
-    midterm_week = int(status.get("midterm_week") or DEFAULT_MIDTERM_WEEK)
+    master_data = produce_master.load_hajime_legend()
+    diff = str(status.get("difficulty") or "").strip().lower()
+    explicit_total = status.get("total_weeks")
+    is_legend = (
+        diff == "legend"
+        or (explicit_total is not None and int(explicit_total) >= LEGEND_TOTAL_WEEKS)
+        or (explicit_total is None and status.get("stat_caps") is None and master_data is not None)
+    )
+    scenario = (master_data or {}).get("scenario") or {}
+    if is_legend:
+        total_weeks = int(explicit_total or scenario.get("total_weeks", LEGEND_TOTAL_WEEKS))
+        midterm_week = int(status.get("midterm_week") or scenario.get("midterm_week", LEGEND_MIDTERM_WEEK))
+        default_cap = float(scenario.get("stat_cap", LEGEND_STAT_CAP))
+    else:
+        total_weeks = int(explicit_total or DEFAULT_TOTAL_WEEKS)
+        midterm_week = int(status.get("midterm_week") or DEFAULT_MIDTERM_WEEK)
+        default_cap = None
 
     stamina = int(status.get("stamina") if status.get("stamina") is not None else 30)
     max_stamina = max(1, int(status.get("max_stamina") or max(stamina, 40)))
@@ -824,9 +907,14 @@ def recommend_week_action(
     stats = {k: float(raw_stats.get(k, raw_stats.get(k.upper(), 0)) or 0.0) for k in TYPES}
 
     raw_caps = status.get("stat_caps") if isinstance(status.get("stat_caps"), Mapping) else {}
-    caps = {k: float(raw_caps.get(k, DEFAULT_STAT_CAPS[k])) for k in TYPES}
+    caps = {
+        k: float(raw_caps.get(k, default_cap if default_cap is not None else DEFAULT_STAT_CAPS[k]))
+        for k in TYPES
+    }
 
     raw_weights = status.get("stat_weights") if isinstance(status.get("stat_weights"), Mapping) else {}
+    if not raw_weights and status.get("idol"):
+        raw_weights = idol_stat_weights(str(status["idol"]), data=master_data) or {}
     weights = {k: float(raw_weights.get(k, 1.0)) for k in TYPES}
 
     p_points = int(status.get("p_points") or 0)
@@ -843,8 +931,13 @@ def recommend_week_action(
     else:
         weeks_to_exam = max(0, int(weeks_to_exam))
 
+    next_sched = produce_master.week_schedule(week + 1, data=master_data) if (is_legend and master_data) else None
     next_is_oikomi = bool(status.get("next_is_oikomi"))
-    next_is_exam = bool(status.get("next_is_exam")) or (weeks_to_exam == 1 and not next_is_oikomi)
+    next_is_exam = (
+        bool(status.get("next_is_exam"))
+        or (next_sched is not None and next_sched.get("exam_kind") is not None)
+        or (weeks_to_exam == 1 and not next_is_oikomi)
+    )
 
     stamina_floor = max(
         int(status.get("stamina_floor") or 0),
@@ -892,7 +985,18 @@ def recommend_week_action(
 
         elif kind == "lesson":
             s_key = stat or max(TYPES, key=lambda k: weights[k])
-            exp_gain = gain if gain is not None else (110.0 if sp else 60.0)
+            lspec = (
+                produce_master.lesson_spec(week, sp=sp, data=master_data)
+                if (is_legend and master_data)
+                else None
+            )
+            if lspec is not None and cost is None and lspec.stamina_cost > 0:
+                eff_cost = lspec.stamina_cost
+            exp_gain = (
+                gain
+                if gain is not None
+                else (float(lspec.stat_gain_perfect) if lspec is not None else (110.0 if sp else 60.0))
+            )
             val, eff_g, head = _stat_marginal_value(s_key, stats, caps, weights, exp_gain)
             score = (135.0 if sp else 75.0) + val
             if sp:
@@ -900,7 +1004,10 @@ def recommend_week_action(
             else:
                 reasons.append(f"lesson {s_key.upper()} (+{eff_g:.0f})")
 
-            if eff_g < exp_gain * 0.5:
+            if head <= 0:
+                score -= 120.0
+                reasons.append(f"at stat cap ({int(caps[s_key])})")
+            elif eff_g < exp_gain * 0.5:
                 score -= 75.0
                 reasons.append(f"near cap ({head:.0f} left)")
 
