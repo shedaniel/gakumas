@@ -599,9 +599,44 @@ _POST_PRODUCE_BANNER_MARKERS: tuple[str, ...] = (
     "獲得報酬",
 )
 
+_MEMORY_REVEAL_ABILITY_CUES: tuple[str, ...] = (
+    "パラメータボーナス",
+    "初期ボーカル",
+    "初期ダンス",
+    "初期ビジュアル",
+    "初期Pポイント",
+    "初期体力",
+    "センス専用",
+    "ロジック専用",
+    "アノマリー専用",
+    "レッスン開始",
+    "試験開始",
+    "の確率で",
+    "メモリー",
+    "MEMORY",
+    "獲得スキルカード",
+)
+
+_RESULT_TERMINAL_PHRASES: tuple[str, ...] = (
+    "プロデュース終了",
+    "プロデュース完了",
+)
+
 _RESULT_ADVANCE_LABELS: frozenset[str] = frozenset(
     _clean(w).upper()
-    for w in ("次へ", "TAPで次へ", "タップで次へ", "タップして次へ", "TAP TO NEXT")
+    for w in (
+        "次へ",
+        "生成",
+        "生成する",
+        "TAP",
+        "TAPで次へ",
+        "タップで次へ",
+        "タップして次へ",
+        "TAP TO NEXT",
+        "決定",
+        "OK",
+        "閉じる",
+    )
 )
 
 
@@ -614,6 +649,22 @@ def _find_tap_to_next_el(v: View) -> El | None:
         if any(sub in ct for sub in _TAP_TO_NEXT_SUBSTRINGS):
             return e
     return None
+
+
+def _find_bottom_tap_el(v: View) -> El | None:
+    """Return a centered bottom `TAP` prompt (`y >= 0.78`, `0.30 <= cx <= 0.70`)."""
+    for e in v.elements:
+        if e.kind not in ("button", "text"):
+            continue
+        if e.centre[1] < 0.78 or not (0.30 <= e.centre[0] <= 0.70):
+            continue
+        if _clean(e.text).upper() == "TAP":
+            return e
+    return None
+
+
+def _is_result_generate_label(label: str) -> bool:
+    return _clean(label) in ("生成", "生成する")
 
 
 def _is_result_advance_label(label: str) -> bool:
@@ -750,7 +801,12 @@ def _has_battle_signal(v: View, joined: str) -> list[str]:
     return cues
 
 
-def inspect_produce_screen(scene: Any, *, guard: ProduceGuard | None = None) -> ScreenInfo:
+def inspect_produce_screen(
+    scene: Any,
+    *,
+    guard: ProduceGuard | None = None,
+    post_produce: bool = False,
+) -> ScreenInfo:
     """Classify a produce screen from `Scene` / `View` OCR with immediate `ProduceGuard` check."""
     danger = guard.classify(scene) if guard is not None else classify_danger(scene)
     v = _as_view(scene)
@@ -852,6 +908,53 @@ def inspect_produce_screen(scene: Any, *, guard: ProduceGuard | None = None) -> 
         and "定期公演" not in joined
     ):
         res_hits.append("評価ランク")
+    if (
+        not res_hits
+        and "プロデュース終了" in joined
+        and not any(w in joined for w in ("キャンセル", "再開", "戻る"))
+    ):
+        res_hits.append("プロデュース終了")
+    joined_upper_res = joined.upper()
+    has_memory_generate_btn = any(
+        e.kind == "button" and _clean(e.text) in ("生成", "生成する")
+        for e in v.elements
+    )
+    if not res_hits and has_memory_generate_btn and (
+        "MEMORY" in joined_upper_res or "メモリー" in joined
+    ):
+        res_hits.extend(["MEMORY", "生成"])
+    if (
+        not res_hits
+        and post_produce
+        and any(e.centre[1] < 0.30 and _clean(e.text).upper() == "MEMORY" for e in v.elements)
+        and not any(w in joined for w in ("メモリー選択", "メモリー編成", "定期公演"))
+    ):
+        res_hits.append("MEMORY")
+    if not res_hits:
+        bottom_tap_el = _find_bottom_tap_el(v)
+        tap_to_next_res_el = _find_tap_to_next_el(v)
+        has_memory_ability_cue = any(
+            _clean(w).upper() in joined_upper_res for w in _MEMORY_REVEAL_ABILITY_CUES
+        )
+        is_non_result_context = (
+            any(e.kind == "button" and _clean(e.text) == "プロデュース" for e in v.elements)
+            or "行動を選択" in joined
+            or "定期公演" in joined
+            or any("早送り" in _clean(e.text) for e in v.elements)
+        )
+        if not is_non_result_context:
+            if bottom_tap_el is not None and (has_memory_ability_cue or post_produce):
+                res_hits.append("TAP")
+                if has_memory_ability_cue:
+                    res_hits.append("memory_reveal")
+            elif (
+                tap_to_next_res_el is not None
+                and has_memory_ability_cue
+                and "判定" not in joined
+                and not any(_clean(w) in joined for w in _POST_PRODUCE_BANNER_MARKERS)
+            ):
+                res_hits.append(tap_to_next_res_el.text.strip() or "TAPで次へ")
+                res_hits.append("memory_reveal")
     if res_hits:
         return ScreenInfo("result", danger, tuple(res_hits), f"produce result ({', '.join(res_hits[:2])})")
 
@@ -1267,9 +1370,14 @@ def inspect_produce_screen(scene: Any, *, guard: ProduceGuard | None = None) -> 
     return ScreenInfo("unknown", danger, (), f"unclassified scene ({danger.screen_summary})")
 
 
-def classify_produce_screen(scene: Any, *, guard: ProduceGuard | None = None) -> str:
+def classify_produce_screen(
+    scene: Any,
+    *,
+    guard: ProduceGuard | None = None,
+    post_produce: bool = False,
+) -> str:
     """Return the canonical produce screen label for `scene` (one of `SCREEN_TYPES`)."""
-    return inspect_produce_screen(scene, guard=guard).kind
+    return inspect_produce_screen(scene, guard=guard, post_produce=post_produce).kind
 
 
 # ───────────────────────────── weekly schedule parser ─────────────────────────────
@@ -2677,12 +2785,27 @@ def parse_result_screen(scene: Any) -> dict[str, Any]:
         w in joined
         for w in ("メモリーにするフォト", "このフォトをアルバムに保存")
     )
+    joined_upper = joined.upper()
+    is_memory_generate = (
+        ("メモリー生成" in joined)
+        or (
+            any(e.kind == "button" and _clean(e.text) in ("生成", "生成する") for e in v.elements)
+            and ("MEMORY" in joined_upper or "メモリー" in joined)
+        )
+    )
+    tap_to_next_el = _find_tap_to_next_el(v)
+    bottom_tap_el = _find_bottom_tap_el(v)
+    has_memory_ability_cue = any(
+        _clean(w).upper() in joined_upper for w in _MEMORY_REVEAL_ABILITY_CUES
+    )
+    is_memory_reveal = (bottom_tap_el is not None or tap_to_next_el is not None) and has_memory_ability_cue
+    is_terminal_text = any(_clean(w) in joined for w in _RESULT_TERMINAL_PHRASES)
     score = None
     if m := _SCORE_RE.search(joined):
         score = int(m.group(1).replace(",", ""))
     elif m := re.search(r"(\d[\d,]{2,7})\s*Pt", joined, re.IGNORECASE):
         score = int(m.group(1).replace(",", ""))
-    elif not is_memory_photo:
+    elif not (is_memory_photo or is_memory_generate or is_memory_reveal):
         numeric_scores: list[int] = []
         for e in v.elements:
             if e.kind == "button":
@@ -2692,23 +2815,31 @@ def parse_result_screen(scene: Any) -> dict[str, Any]:
                 numeric_scores.append(int(ct.replace(",", "")))
         if numeric_scores:
             score = max(numeric_scores)
-    result_btn_words = ("完了", "終了", "プロデュース終了", "次へ", "決定", "OK", "閉じる")
+    result_btn_words = ("生成", "生成する", "完了", "終了", "プロデュース終了", "次へ", "決定", "OK", "閉じる")
+    result_btn_clean = tuple(_clean(w) for w in result_btn_words)
     bottom_btns = [
         e for e in v.elements
-        if e.kind == "button" and e.state != "dim" and e.centre[1] >= 0.70
+        if e.kind == "button" and e.state != "dim" and e.centre[1] >= 0.65
     ]
     done_el = next(
-        (e for w in result_btn_words for e in bottom_btns if _clean(e.text) == _clean(w)),
+        (e for w in result_btn_clean for e in bottom_btns if _clean(e.text) == w),
         None,
     )
     if done_el is None:
-        done_el = _find_any(v, result_btn_words, ("button",))
+        active_btns = [e for e in v.elements if e.kind == "button" and e.state != "dim"]
+        done_el = next(
+            (e for w in result_btn_clean for e in active_btns if _clean(e.text) == w),
+            None,
+        )
     if done_el is None:
-        done_el = _find_tap_to_next_el(v)
+        done_el = tap_to_next_el
+    if done_el is None:
+        done_el = bottom_tap_el
     return {
         "rank": rank,
         "score": score,
-        "memory_generated": is_memory_photo or ("メモリー生成" in joined) or ("メモリー獲得" in joined),
+        "memory_generated": is_memory_photo or is_memory_generate or is_memory_reveal or ("メモリー獲得" in joined),
+        "is_terminal_text": is_terminal_text,
         "done_el": done_el,
     }
 
@@ -2788,6 +2919,7 @@ class ProduceState:
     final_rank: str | None = None
     final_score: int | None = None
     memory_generated: bool = False
+    post_produce: bool = False
     history: list[dict[str, Any]] = field(default_factory=list)
     guard_audit: list[dict[str, Any]] = field(default_factory=list)
     guard_block: dict[str, Any] | None = None
@@ -2958,6 +3090,7 @@ class ProduceState:
             "final_rank": self.final_rank,
             "final_score": self.final_score,
             "memory_generated": self.memory_generated,
+            "post_produce": self.post_produce,
             "history": list(self.history),
             "guard_audit": list(self.guard_audit),
             "guard_block": self.guard_block,
@@ -3212,8 +3345,8 @@ def scout_scene(
 ) -> dict[str, Any]:
     """Read-only screen classification, guardrail audit, parsing, and `produce_pick` recommendation."""
     v = _as_view(scene)
-    info = inspect_produce_screen(v, guard=guard)
     st = state if state is not None else ProduceState(run_id="scout", dry_run=True)
+    info = inspect_produce_screen(v, guard=guard, post_produce=st.post_produce)
     if state is not None:
         sync_bottom_bar_drinks(st, v)
 
@@ -4017,6 +4150,8 @@ def scout_scene(
         is_turn_end_modal = modal_title in _TURN_END_MODAL_TITLES
         is_retry_confirm_modal = modal_title == _RETRY_CONFIRM_MODAL_TITLE
         is_memory_photo_save_modal = modal_title == _MEMORY_PHOTO_SAVE_MODAL_TITLE
+        if is_memory_photo_save_modal or is_retry_confirm_modal:
+            st.post_produce = True
         modal_words = (
             ("プロデュース終了", "プロデュース 終了")
             if is_retry_confirm_modal
@@ -4206,23 +4341,57 @@ def scout_scene(
         return result
 
     if info.kind == "result":
+        st.post_produce = True
         res = parse_result_screen(v)
         result["parsed"] = {k: val for k, val in res.items() if k != "done_el"}
-        result["recommendation"] = {
-            "action": "finish",
-            "rank": res["rank"],
-            "score": res["score"],
-            "memory_generated": res["memory_generated"],
-        }
-        if res["done_el"] is not None:
+        done_el = res["done_el"]
+        if done_el is not None:
+            done_label = done_el.text.strip() or "TAP"
+            if _is_result_generate_label(done_label):
+                action = "generate_memory"
+                reason = "generate produce memory"
+            elif _is_result_advance_label(done_label):
+                action = "advance_result"
+                reason = "advance produce result"
+            else:
+                action = "finish"
+                reason = "complete produce result"
+            result["recommendation"] = {
+                "action": action,
+                "rank": res["rank"],
+                "score": res["score"],
+                "memory_generated": res["memory_generated"],
+            }
             result["planned_tap"] = {
-                "label": res["done_el"].text,
-                "point": list(res["done_el"].centre),
-                "reason": "complete produce result",
+                "label": done_label,
+                "point": list(done_el.centre),
+                "reason": reason,
+            }
+        elif res.get("is_terminal_text"):
+            result["recommendation"] = {
+                "action": "finish",
+                "rank": res["rank"],
+                "score": res["score"],
+                "memory_generated": res["memory_generated"],
+            }
+        else:
+            result["recommendation"] = {
+                "action": "wait_result",
+                "rank": res["rank"],
+                "score": res["score"],
+                "memory_generated": res["memory_generated"],
             }
         return result
 
     if info.kind == "lobby":
+        if st.post_produce:
+            result["recommendation"] = {
+                "action": "finish",
+                "rank": st.final_rank,
+                "score": st.final_score,
+                "memory_generated": st.memory_generated,
+            }
+            return result
         btn = _find_any(v, ("プロデュース",), ("button", "text"))
         if btn is not None:
             result["recommendation"] = {"action": "enter_produce"}
@@ -4230,6 +4399,14 @@ def scout_scene(
         return result
 
     if info.kind == "scenario_select":
+        if st.post_produce:
+            result["recommendation"] = {
+                "action": "finish",
+                "rank": st.final_rank,
+                "score": st.final_score,
+                "memory_generated": st.memory_generated,
+            }
+            return result
         target = None
         reason = ""
         # Always target 初 レジェンド (LEGEND) exclusively — never select Regular / Pro / Master.
@@ -4754,6 +4931,7 @@ async def produce_play(r: Run) -> str:
     hud_static_sig: tuple[tuple[str, str], ...] | None = None
     hud_static_streak = 0
     loading_streak = 0
+    result_wait_streak = 0
     seen_result = False
     steps_taken = 0
 
@@ -4803,6 +4981,7 @@ async def produce_play(r: Run) -> str:
             }
 
             if screen == "unknown":
+                result_wait_streak = 0
                 state.history.append(event)
                 save_run(data_dir, state, event)
                 is_blank = not v.elements
@@ -4810,15 +4989,25 @@ async def produce_play(r: Run) -> str:
                     any(tok in _clean(e.text).upper() for tok in ("LOADING", "ダウンロード中", "移動中", "通信中"))
                     for e in v.elements
                 )
+                is_post_produce_reveal = state.post_produce and not dry_run
                 is_blank_or_loading = is_blank or (is_loading_text and hasattr(r, "tapped_at"))
-                is_hud_transition = (not is_blank_or_loading) and _is_produce_hud_transition(v)
-                if is_blank_or_loading and not dry_run:
+                is_hud_transition = (
+                    not is_post_produce_reveal
+                    and not is_blank_or_loading
+                    and _is_produce_hud_transition(v)
+                )
+                if (is_post_produce_reveal or is_blank_or_loading) and not dry_run:
                     unknown_streak = 0
                     hud_static_sig = None
                     hud_static_streak = 0
                     loading_streak += 1
+                    wait_kind = (
+                        "post-produce reveal/transition"
+                        if is_post_produce_reveal and not is_blank_or_loading
+                        else "loading/transition"
+                    )
                     await r.step(
-                        f"step {step_idx}: loading/transition ({loading_streak}/{UNKNOWN_LOADING_MAX_RETRIES}): "
+                        f"step {step_idx}: {wait_kind} ({loading_streak}/{UNKNOWN_LOADING_MAX_RETRIES}): "
                         f"{report['screen_info']['summary']}"
                     )
                     if loading_streak >= UNKNOWN_LOADING_MAX_RETRIES:
@@ -4923,6 +5112,7 @@ async def produce_play(r: Run) -> str:
 
             if screen == "result":
                 state.clear_consult_visit()
+                state.post_produce = True
                 parsed = report["parsed"]
                 if parsed.get("rank") is not None:
                     state.final_rank = parsed["rank"]
@@ -4931,11 +5121,38 @@ async def produce_play(r: Run) -> str:
                 if parsed.get("memory_generated"):
                     state.memory_generated = True
                 seen_result = True
+                rec = report["recommendation"] or {}
+                rec_action = str(rec.get("action") or "")
                 planned = report["planned_tap"]
+                if planned is None and rec_action == "wait_result":
+                    state.history.append(event)
+                    save_run(data_dir, state, event)
+                    if not dry_run:
+                        result_wait_streak += 1
+                        await r.step(
+                            f"step {step_idx}: waiting for post-produce result transition "
+                            f"({result_wait_streak}/{UNKNOWN_LOADING_MAX_RETRIES}): "
+                            f"{report['screen_info']['summary']}"
+                        )
+                        if result_wait_streak >= UNKNOWN_LOADING_MAX_RETRIES:
+                            state.status = "stopped"
+                            state.guard_audit = list(guard.audit_log)
+                            save_run(data_dir, state)
+                            return f"stopped safely on unknown screen after {steps_taken} step(s)"
+                        if hasattr(r, "tapped_at"):
+                            r.tapped_at = max(float(getattr(r, "tapped_at", 0.0)), float(getattr(v, "ts", 0.0)))
+                        await asyncio.sleep(UNKNOWN_RETRY_SLEEP_S)
+                    else:
+                        await r.step(f"[dry_run] step {step_idx}: waiting for post-produce result transition")
+                    continue
+                result_wait_streak = 0
                 is_intermediate_advance = (
                     not dry_run
                     and planned is not None
-                    and _is_result_advance_label(str(planned.get("label") or ""))
+                    and (
+                        rec_action in ("generate_memory", "advance_result")
+                        or _is_result_advance_label(str(planned.get("label") or ""))
+                    )
                 )
                 if planned is not None:
                     if is_intermediate_advance:
@@ -4992,7 +5209,8 @@ async def produce_play(r: Run) -> str:
                 mode = "dry_run " if dry_run else ""
                 return f"{mode}produce complete: rank {rank_str}, score {score_str} ({steps_taken} steps)"
 
-            if seen_result and screen in ("lobby", "scenario_select"):
+            result_wait_streak = 0
+            if (seen_result or state.post_produce) and screen in ("lobby", "scenario_select"):
                 state.status = "done"
                 state.history.append(event)
                 state.guard_audit = list(guard.audit_log)

@@ -3472,6 +3472,253 @@ def test_memory_photo_save_confirm_modal_classifies_setup_modal_and_allows_decid
         assert exc_dest.value.category == "destructive_action"
 
 
+def test_memory_generate_screen_classifies_as_result_and_taps_generate():
+    """Exact live `MEMORY` + `生成` screen must classify as `result` (never `event_choice`),
+    return `action="generate_memory"` (never `"finish"`), tap `生成` in a single tap,
+    and pass `ProduceGuard`.
+    """
+    live_memory_gen = {
+        "ts": 940.0,
+        "elements": [
+            {"kind": "button", "state": "primary", "box": [0.387, 0.699, 0.226, 0.128], "text": "生成"},
+            {"kind": "text", "box": [0.444, 0.138, 0.109, 0.018], "text": "MEMORY"},
+            {"kind": "text", "box": [0.35, 0.477, 0.306, 0.054], "text": "葛城リーパ"},
+        ],
+    }
+    guard = ProduceGuard()
+    rep = produce.scout_scene(live_memory_gen, guard=guard)
+    assert rep["screen"] == "result"
+    assert rep["parsed"]["memory_generated"] is True
+    assert rep["recommendation"]["action"] == "generate_memory"
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "生成"
+    assert abs(rep["planned_tap"]["point"][0] - 0.500) < 0.002
+    assert abs(rep["planned_tap"]["point"][1] - 0.763) < 0.002
+    assert guard.check_tap(live_memory_gen, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # Variant with `メモリー生成` header + active `生成` button also taps `生成` without finishing.
+    jp_memory_gen = {
+        "ts": 941.0,
+        "elements": [
+            {"kind": "text", "box": [0.30, 0.12, 0.40, 0.04], "text": "メモリー生成"},
+            {"kind": "button", "state": "primary", "box": [0.387, 0.699, 0.226, 0.128], "text": "生成"},
+        ],
+    }
+    rep_jp = produce.scout_scene(jp_memory_gen, guard=guard)
+    assert rep_jp["screen"] == "result"
+    assert rep_jp["recommendation"]["action"] == "generate_memory"
+    assert rep_jp["planned_tap"]["label"] == "生成"
+    assert guard.check_tap(jp_memory_gen, "生成", "generate produce memory")["decision"] == "allow"
+
+    # Mid-transition `メモリー生成` / `MEMORY` frame (no active `生成` button yet) must wait, NOT finish!
+    transition_no_btn = {
+        "ts": 942.0,
+        "elements": [
+            {"kind": "text", "box": [0.30, 0.12, 0.40, 0.04], "text": "メモリー生成"},
+        ],
+    }
+    rep_wait = produce.scout_scene(transition_no_btn, guard=guard)
+    assert rep_wait["screen"] == "result"
+    assert rep_wait["recommendation"]["action"] == "wait_result"
+    assert rep_wait["planned_tap"] is None
+
+
+def test_memory_card_reveal_screen_with_bottom_tap_classifies_as_result():
+    """Exact live memory-card reveal screen (ability rows detected as `button` + bottom `TAP`)
+    must classify as `result` BEFORE `week_schedule` / `event_choice`, never tap ability rows,
+    and tap the bottom `TAP` prompt (allowed by `ProduceGuard`).
+    """
+    live_memory_reveal = {
+        "ts": 950.0,
+        "elements": [
+            {"kind": "button", "state": "secondary", "box": [0.089, 0.352, 0.822, 0.067], "text": "時、70％の確率で 【センス専用】 1ビジュアルSPレッスン開始 好調2ターン"},
+            {"kind": "button", "state": "secondary", "box": [0.089, 0.429, 0.822, 0.067], "text": "時、50％の確率で 【センス専用】 ダンスSPレッスン開始 好調2ターン"},
+            {"kind": "button", "state": "secondary", "box": [0.109, 0.51, 0.1, 0.057], "text": "日 初期ボーカル上昇+10"},
+            {"kind": "button", "state": "secondary", "box": [0.089, 0.581, 0.822, 0.067], "text": "ビジュアルパラメータボーナス+1.4％"},
+            {"kind": "text", "box": [0.33, 0.177, 0.074, 0.043], "text": "■"},
+            {"kind": "text", "box": [0.454, 0.846, 0.096, 0.027], "text": "TAP"},
+            {"kind": "tile", "box": [0.111, 0.511, 0.096, 0.054], "text": ""},
+        ],
+    }
+    guard = ProduceGuard()
+    rep = produce.scout_scene(live_memory_reveal, guard=guard)
+    assert rep["screen"] == "result"
+    assert rep["parsed"]["memory_generated"] is True
+    assert rep["recommendation"]["action"] == "advance_result"
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "TAP"
+    assert abs(rep["planned_tap"]["point"][0] - 0.502) < 0.002
+    assert abs(rep["planned_tap"]["point"][1] - 0.8595) < 0.002
+    assert guard.check_tap(live_memory_reveal, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # Even if an ability row contains `終了` (e.g. `レッスン終了時、体力回復+2`), must still tap `TAP`.
+    reveal_with_end_ability = {
+        "ts": 951.0,
+        "elements": [
+            {"kind": "button", "state": "secondary", "box": [0.089, 0.429, 0.822, 0.067], "text": "レッスン終了時、体力回復+2"},
+            {"kind": "button", "state": "secondary", "box": [0.089, 0.581, 0.822, 0.067], "text": "ビジュアルパラメータボーナス+1.4％"},
+            {"kind": "text", "box": [0.454, 0.846, 0.096, 0.027], "text": "TAP"},
+        ],
+    }
+    rep2 = produce.scout_scene(reveal_with_end_ability, guard=guard)
+    assert rep2["screen"] == "result"
+    assert rep2["recommendation"]["action"] == "advance_result"
+    assert rep2["planned_tap"]["label"] == "TAP"
+
+    # Terminal completion screen with `プロデュース終了` and no actionable advance button returns `finish`.
+    terminal_only = _view(_el("text", "プロデュース終了", 0.30, 0.40, 0.40, 0.05), ts=952.0)
+    rep_term = produce.scout_scene(terminal_only, guard=guard)
+    assert rep_term["screen"] == "result"
+    assert rep_term["recommendation"]["action"] == "finish"
+    assert rep_term["planned_tap"] is None
+
+
+def test_full_memory_generation_and_reveal_sequence_completes_without_restarting(tmp_path: Path, monkeypatch):
+    """End-to-end Run #1 regression: `最終プロデュース評価` -> `メモリーにするフォト` ->
+    `メモリーフォト保存確認` (`決定`) -> transition frames (no premature finish) -> `MEMORY` + `生成` ->
+    18 animation frames (`■`, `759 | 479 | 1703`, `SPレッスン | ■`, no abort on `unknown_streak`) ->
+    memory-card reveal (`TAP`) -> post-produce banners -> `lobby` (finishes Run #1 cleanly without
+    tapping `プロデュース` to start a 2nd run).
+    """
+    monkeypatch.setattr(produce, "UNKNOWN_RETRY_SLEEP_S", 0.0)
+
+    eval_view = produce._as_view({
+        "ts": 1100.0,
+        "elements": [
+            {"kind": "text", "box": [0.22, 0.14, 0.56, 0.045], "text": "最終プロデュース評価"},
+            {"kind": "text", "box": [0.36, 0.36, 0.28, 0.06], "text": "8453"},
+            {"kind": "text", "box": [0.43, 0.25, 0.14, 0.08], "text": "A"},
+            {"kind": "text", "box": [0.3741, 0.876, 0.2537, 0.0385], "text": "TAPで次へ"},
+        ],
+    })
+    photo_select_view = produce._as_view({
+        "ts": 1101.0,
+        "elements": [
+            {"kind": "button", "state": "dim", "box": [0.0981, 0.2594, 0.3907, 0.0365], "text": "このフォトをアルバムに保存"},
+            {"kind": "button", "state": "primary", "box": [0.3352, 0.8771, 0.3315, 0.0583], "text": "次へ"},
+            {"kind": "text", "box": [0.2019, 0.3365, 0.6019, 0.0208], "text": "メモリーにするフォトを選んでください"},
+        ],
+    })
+    photo_save_confirm = produce._as_view({
+        "ts": 1102.0,
+        "elements": [
+            {"kind": "dialog", "box": [0.037, 0.477, 0.928, 0.430], "text": "確認"},
+            {"kind": "text", "box": [0.083, 0.554, 0.834, 0.030], "text": "選択したフォトをメモリーとして保存しますか？"},
+            {"kind": "text", "box": [0.098, 0.590, 0.720, 0.027], "text": "保存していないフォトは削除されます"},
+            {"kind": "button", "state": "secondary", "box": [0.130, 0.876, 0.352, 0.060], "text": "×キャンセル"},
+            {"kind": "button", "state": "primary", "box": [0.520, 0.877, 0.354, 0.059], "text": "決定"},
+        ],
+    })
+    mem_transition_1 = _view(_el("text", "メモリー生成", 0.30, 0.14, 0.40, 0.04), ts=1103.0)
+    mem_transition_2 = _view(
+        _el("text", "MEMORY", 0.444, 0.138, 0.109, 0.018),
+        _el("text", "葛城リーパ", 0.35, 0.477, 0.306, 0.054),
+        ts=1104.0,
+    )
+    memory_generate_view = produce._as_view({
+        "ts": 1105.0,
+        "elements": [
+            {"kind": "button", "state": "primary", "box": [0.387, 0.699, 0.226, 0.128], "text": "生成"},
+            {"kind": "text", "box": [0.444, 0.138, 0.109, 0.018], "text": "MEMORY"},
+            {"kind": "text", "box": [0.35, 0.477, 0.306, 0.054], "text": "葛城リーパ"},
+        ],
+    })
+
+    # 18 frames of memory-card reveal animation (must wait without aborting or blind-tapping).
+    anim_templates = [
+        [_el("text", "■", 0.30, 0.40, 0.05, 0.04), _el("text", "■", 0.50, 0.40, 0.05, 0.04), _el("text", "■", 0.70, 0.40, 0.05, 0.04)],
+        [_el("text", "759", 0.25, 0.40, 0.08, 0.04), _el("text", "479", 0.45, 0.40, 0.08, 0.04), _el("text", "1703", 0.65, 0.40, 0.10, 0.04), _el("text", "■", 0.50, 0.55, 0.05, 0.04)],
+        [_el("text", "SPレッスン", 0.30, 0.45, 0.20, 0.04), _el("text", "■", 0.55, 0.45, 0.05, 0.04), _el("text", "■", 0.70, 0.45, 0.05, 0.04)],
+    ]
+    anim_views = [
+        _view(*anim_templates[i % len(anim_templates)], ts=1106.0 + i)
+        for i in range(18)
+    ]
+
+    memory_reveal_view = produce._as_view({
+        "ts": 1130.0,
+        "elements": [
+            {"kind": "button", "state": "secondary", "box": [0.089, 0.352, 0.822, 0.067], "text": "時、70％の確率で 【センス専用】 1ビジュアルSPレッスン開始 好調2ターン"},
+            {"kind": "button", "state": "secondary", "box": [0.089, 0.429, 0.822, 0.067], "text": "時、50％の確率で 【センス専用】 ダンスSPレッスン開始 好調2ターン"},
+            {"kind": "button", "state": "secondary", "box": [0.109, 0.51, 0.1, 0.057], "text": "日 初期ボーカル上昇+10"},
+            {"kind": "button", "state": "secondary", "box": [0.089, 0.581, 0.822, 0.067], "text": "ビジュアルパラメータボーナス+1.4％"},
+            {"kind": "text", "box": [0.33, 0.177, 0.074, 0.043], "text": "■"},
+            {"kind": "text", "box": [0.454, 0.846, 0.096, 0.027], "text": "TAP"},
+            {"kind": "tile", "box": [0.111, 0.511, 0.096, 0.054], "text": ""},
+        ],
+    })
+    affection_view = _view(
+        _el("text", "親愛度", 0.35, 0.20, 0.30, 0.05),
+        _el("text", "TAPで次へ", 0.37, 0.876, 0.26, 0.038),
+        ts=1131.0,
+    )
+    reward_view = _view(
+        _el("text", "獲得報酬", 0.30, 0.20, 0.40, 0.05),
+        _el("button", "OK", 0.35, 0.85, 0.30, 0.06, state="primary"),
+        ts=1132.0,
+    )
+    lobby_after = _view(
+        _el("button", "プロデュース", 0.50, 0.78, 0.30, 0.07, state="primary"),
+        _el("button", "ミッション", 0.80, 0.12, 0.15, 0.04),
+        _el("button", "プレゼント", 0.80, 0.20, 0.15, 0.04),
+        ts=1133.0,
+    )
+
+    views = [
+        eval_view,
+        photo_select_view,
+        photo_save_confirm,
+        mem_transition_1,
+        mem_transition_2,
+        memory_generate_view,
+        *anim_views,
+        memory_reveal_view,
+        affection_view,
+        reward_view,
+        lobby_after,
+    ]
+    run = FakeProduceRun(views, args={"dry_run": "0", "max_steps": "60"}, data_dir=tmp_path / "run1_memory_reveal")
+    summary = asyncio.run(produce.produce_play(run))
+    assert "produce complete: rank A, score 8,453" in summary
+    assert [lbl for lbl, _, _ in run.taps] == ["TAPで次へ", "次へ", "決定", "生成", "TAP", "TAPで次へ", "OK"]
+
+    saved = json.loads(next((tmp_path / "run1_memory_reveal" / "produce" / "runs").glob("*.json")).read_text())
+    assert saved["status"] == "done"
+    assert saved["final_rank"] == "A"
+    assert saved["final_score"] == 8453
+    assert saved["memory_generated"] is True
+    assert saved["post_produce"] is True
+    assert len(saved["guard_audit"]) == 7
+    assert all(a["decision"] == "allow" for a in saved["guard_audit"])
+
+    # Also verify `scout_scene` on `lobby` after `post_produce=True` recommends `finish` with `planned_tap=None`.
+    st_done = produce.ProduceState(run_id="after", final_rank="A", final_score=8453, memory_generated=True, post_produce=True)
+    rep_lobby = produce.scout_scene(lobby_after, st_done)
+    assert rep_lobby["screen"] == "lobby"
+    assert rep_lobby["recommendation"]["action"] == "finish"
+    assert rep_lobby["planned_tap"] is None
+
+    # Resuming `produce_play` directly on `メモリーフォト保存確認` sets `post_produce=True` and
+    # survives the transition + 18-frame reveal animation cleanly without restarting on `lobby`.
+    resume_views = [
+        photo_save_confirm,
+        mem_transition_1,
+        memory_generate_view,
+        *anim_views,
+        memory_reveal_view,
+        lobby_after,
+    ]
+    run_resume = FakeProduceRun(resume_views, args={"dry_run": "0", "max_steps": "60"}, data_dir=tmp_path / "resume_save_confirm")
+    summary_resume = asyncio.run(produce.produce_play(run_resume))
+    assert "produce complete" in summary_resume
+    assert [lbl for lbl, _, _ in run_resume.taps] == ["決定", "生成", "TAP"]
+    saved_resume = json.loads(next((tmp_path / "resume_save_confirm" / "produce" / "runs").glob("*.json")).read_text())
+    assert saved_resume["status"] == "done"
+    assert saved_resume["memory_generated"] is True
+    assert saved_resume["post_produce"] is True
+
+
+
 
 
 
