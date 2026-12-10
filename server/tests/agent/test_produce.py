@@ -4291,6 +4291,90 @@ def test_produce_play_stops_safely_after_four_consecutive_no_planned_tap(tmp_pat
     assert len(saved_mixed["history"]) == 8
 
 
+def test_week1_live_pitem_reveal_classifies_as_popup_reward_and_records_item():
+    """Exact live Week 1 support-event P-item reveal (`?美鈴からの贈り物`, whose effect text
+    mentions `ボーカルSPレッスン終了時`) must classify as `popup_reward` (`pitem_popup`),
+    NEVER `week_schedule`, tap `POPUP_DISMISS_POINT` (allowed by `ProduceGuard`), and
+    record `美鈴からの贈り物` into `state.items`.
+    """
+    raw_items = [
+        ("button", "中間まで 9 週", [0.044, 0.029, 0.222, 0.092]),
+        ("button", "300 審查基準", [0.735, 0.029, 0.222, 0.092]),
+        ("button", "の場合、", [0.106, 0.66, 0.189, 0.045]),
+        ("button", "?美鈴からの贈り物", [0.294, 0.66, 0.602, 0.045]),
+        ("button", "国", [0.72, 0.907, 0.111, 0.062]),
+        ("text", "36/36", [0.45, 0.051, 0.159, 0.028]),
+        ("text", "150", [0.509, 0.08, 0.107, 0.034]),
+        ("text", "ボーカルSPレッスン終了時、ボーカルが400以上", [0.111, 0.713, 0.761, 0.027]),
+        ("text", "ランダムなスキルカードを強化", [0.143, 0.771, 0.517, 0.024]),
+        ("text", "寺叩の時小てんななの", [0.137, 0.802, 0.437, 0.017]),
+    ]
+    live_pitem = View(
+        [El(kind=k, box=tuple(b), text=t) for k, t, b in raw_items],
+        ts=6000.0,
+    )
+
+    guard = ProduceGuard()
+    state = produce.ProduceState(run_id="w1-pitem-live")
+    rep = produce.scout_scene(live_pitem, state, guard=guard)
+
+    assert rep["screen"] == "popup_reward"
+    assert "pitem_popup" in rep["screen_info"]["cues"]
+    assert rep["parsed"]["item"] == "美鈴からの贈り物"
+    assert rep["recommendation"]["action"] == "dismiss_popup"
+    assert rep["recommendation"]["item"] == "美鈴からの贈り物"
+    assert state.items == ["美鈴からの贈り物"]
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "次へ"
+    assert rep["planned_tap"]["point"] == pytest.approx(list(produce.POPUP_DISMISS_POINT), abs=1e-4)
+
+    # ProduceGuard must allow the planned dismissal tap cleanly.
+    audit = guard.check_tap(live_pitem, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])
+    assert audit["decision"] == "allow"
+
+    # Re-scouting the same reveal popup must not duplicate the recorded item.
+    produce.scout_scene(live_pitem, state, guard=guard)
+    assert state.items == ["美鈴からの贈り物"]
+
+    # P-item reveal whose effect lacks a standard `〜終了時` / `〜開始時` phrase still
+    # classifies as `popup_reward` via HUD + known P-item banner name.
+    no_trigger_pitem = View(
+        [
+            El(kind="button", box=(0.044, 0.029, 0.222, 0.092), text="中間まで 9 週"),
+            El(kind="button", box=(0.735, 0.029, 0.222, 0.092), text="300 審査基準"),
+            El(kind="text", box=(0.45, 0.051, 0.159, 0.028), text="36/36"),
+            El(kind="button", box=(0.294, 0.66, 0.602, 0.045), text="?美鈴からの贈り物"),
+            El(kind="text", box=(0.143, 0.771, 0.517, 0.024), text="スキルカード使用時、スコア+5"),
+        ],
+        ts=6001.0,
+    )
+    st2 = produce.ProduceState(run_id="w1-pitem-name-only")
+    rep_name_only = produce.scout_scene(no_trigger_pitem, st2, guard=ProduceGuard())
+    assert rep_name_only["screen"] == "popup_reward"
+    assert "pitem_popup" in rep_name_only["screen_info"]["cues"]
+    assert st2.items == ["美鈴からの贈り物"]
+    assert rep_name_only["planned_tap"]["point"] == pytest.approx(list(produce.POPUP_DISMISS_POINT), abs=1e-4)
+
+
+def test_hud_only_screen_without_schedule_actions_is_not_week_schedule():
+    """A screen with top HUD (`中間まで N 週`, `審査基準`, `N/M` stamina) and non-action text
+    mentioning `レッスン` / `試験` / `体力` but ZERO weekly schedule action buttons must
+    NEVER be classified as `week_schedule`.
+    """
+    hud_only = View(
+        [
+            El(kind="button", box=(0.044, 0.029, 0.222, 0.092), text="中間まで 9 週"),
+            El(kind="button", box=(0.735, 0.029, 0.222, 0.092), text="300 審査基準"),
+            El(kind="text", box=(0.45, 0.051, 0.159, 0.028), text="36/36"),
+            El(kind="text", box=(0.509, 0.08, 0.107, 0.034), text="150"),
+            El(kind="text", box=(0.12, 0.74, 0.75, 0.03), text="次のレッスンに向けて体力を整えよう"),
+        ],
+        ts=6010.0,
+    )
+    assert produce.classify_produce_screen(hud_only) != "week_schedule"
+
+
+
 
 
 

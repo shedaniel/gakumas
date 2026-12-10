@@ -307,6 +307,43 @@ _EVENT_DELTA_RE = re.compile(r"(?:体力|Vo|Da|Vi|ボーカル|ダンス|ビジ�
 
 _CARD_NAMES_CACHE: tuple[str, ...] | None = None
 _DRINK_NAMES_CACHE: tuple[str, ...] | None = None
+_ITEM_NAMES_CACHE: tuple[str, ...] | None = None
+
+_PITEM_TITLE_STRIP_LEADING_RE = re.compile(r"^[\s?？!！✦★☆◆◇・•·|/\\\[\]()「」『』.,:;~～_]+")
+_PITEM_TITLE_STRIP_TRAILING_RE = re.compile(r"[\s?？!！✦★☆◆◇・•·|/\\\[\]()「」『』.,:;~～_]+$")
+
+_WEEK_NON_ACTION_MARKERS: tuple[str, ...] = (
+    "まで",
+    "残り",
+    "週",
+    "ポイント",
+    "おすすめ",
+    "レッスン中",
+    "レッスン終了",
+    "重複不可",
+    "パラメータ",
+    "選択時",
+    "終了時",
+    "開始時",
+    "発生率",
+    "の場合",
+    "スキルカード",
+)
+
+_PITEM_POPUP_TRIGGER_PHRASES: tuple[str, ...] = (
+    "ターン開始時",
+    "ターン終了時",
+    "レッスン開始時",
+    "レッスン終了時",
+    "試験開始時",
+    "試験終了時",
+    "オーディション開始時",
+    "オーディション終了時",
+    "営業終了時",
+    "授業終了時",
+    "お出かけ終了時",
+    "選択時",
+)
 
 
 # ───────────────────────────── scene conversion & helpers ─────────────────────────────
@@ -441,6 +478,37 @@ def _drink_names() -> tuple[str, ...]:
                 by_key[key] = name
         _DRINK_NAMES_CACHE = tuple(by_key.values())
     return _DRINK_NAMES_CACHE
+
+
+def _item_names() -> tuple[str, ...]:
+    global _ITEM_NAMES_CACHE
+    if _ITEM_NAMES_CACHE is None:
+        _ITEM_NAMES_CACHE = tuple(rulelang.item_db().keys())
+    return _ITEM_NAMES_CACHE
+
+
+def _extract_pitem_popup_name(v: View) -> str | None:
+    """Extract a canonical P-item name from a P-item acquisition reveal banner (e.g. `?美鈴からの贈り物`)."""
+    item_names = _item_names()
+    best_name: str | None = None
+    best_score = 0.0
+    for e in v.elements:
+        if e.kind not in ("button", "text"):
+            continue
+        cy = e.centre[1]
+        if not (0.50 <= cy <= 0.78):
+            continue
+        raw = (e.text or "").strip()
+        if not raw:
+            continue
+        stripped = _PITEM_TITLE_STRIP_LEADING_RE.sub("", raw)
+        stripped = _PITEM_TITLE_STRIP_TRAILING_RE.sub("", stripped).strip()
+        if len(stripped) < 2:
+            continue
+        matched, score = match_catalogue_name(stripped, item_names, min_score=0.75)
+        if matched is not None and score > best_score:
+            best_name, best_score = matched, score
+    return best_name
 
 
 def _is_ui_or_effect_text(text: str) -> bool:
@@ -1183,7 +1251,9 @@ def inspect_produce_screen(
     )
     week_action_els = [
         e for e in v.elements
-        if e.centre[1] >= 0.25 and any(_clean(w) in _clean(e.text) for w in week_action_words)
+        if e.centre[1] >= 0.25
+        and not any(w in _clean(e.text) for w in _WEEK_NON_ACTION_MARKERS)
+        and any(_clean(w) in _clean(e.text) for w in week_action_words)
     ]
     week_hits = []
     for e in week_action_els:
@@ -1260,13 +1330,22 @@ def inspect_produce_screen(
         ),
         None,
     )
-    if (
+    has_produce_hud_bar = (
+        any(w in joined for w in ("審査基準", "審查基準", "審査基准", "審查基准"))
+        and bool(_STAMINA_RE.search(joined))
+    )
+    has_pitem_reveal_context = (
         not popup_hits
         and not has_schedule_prompt
         and not has_fast_forward
         and not week_action_els
         and receive_btn is None
-        and any(w in joined for w in ("ターン開始時", "レッスン終了時", "営業終了時"))
+        and not _is_picker_modal_chrome(v, joined)
+        and not any(w in joined for w in ("相談を終了", "交換する", "キャンセル", "受け取らない", "定期公演"))
+    )
+    if has_pitem_reveal_context and (
+        any(w in joined for w in _PITEM_POPUP_TRIGGER_PHRASES)
+        or (has_produce_hud_bar and _extract_pitem_popup_name(v) is not None)
     ):
         popup_hits.append("pitem_popup")
     supply_header = next(
@@ -1277,10 +1356,6 @@ def inspect_produce_screen(
             if w in _clean(e.text)
         ),
         None,
-    )
-    has_produce_hud_bar = (
-        any(w in joined for w in ("審査基準", "審查基準"))
-        and bool(_STAMINA_RE.search(joined))
     )
     has_body_button_or_dialog = any(
         e.kind == "dialog" or (e.kind == "button" and 0.25 <= e.centre[1] < 0.90)
@@ -1306,7 +1381,8 @@ def inspect_produce_screen(
 
     looks_like_week_schedule = not looks_like_event_choices and (
         has_schedule_prompt
-        or (has_week_counter and (bool(non_consult_week_hits) or any(w in joined for w in ("レッスン", "試験", "体力")) and not any(w in joined for w in ("受け取る", "交換する", "早送り"))))
+        or (has_week_counter and bool(non_consult_week_hits))
+        or (has_week_counter and "相談" in week_hits and "相談を終了" not in joined and "交換する" not in joined)
         or len(non_consult_week_hits) >= 2
         or (len(non_consult_week_hits) >= 1 and "相談" in week_hits and "相談を終了" not in joined and "交換する" not in joined)
         or any(w in non_consult_week_hits for w in ("レジェンドレッスン", "追い込みレッスン", "おいこみレッスン", "中間試験", "最終試験"))
@@ -1866,7 +1942,7 @@ def _classify_week_button(e: El, sp_badges: Sequence[El], all_els: Sequence[El])
         return None
     low = ct.lower()
     # Skip non-action HUD headers and card/item-effect lines like `残り8週`, `レッスン中1回`, `活動支給・差し入れ選択時`.
-    if any(w in ct for w in ("まで", "残り", "週", "ポイント", "おすすめ", "レッスン中", "レッスン終了", "重複不可", "パラメータ", "選択時", "終了時", "開始時")):
+    if any(w in ct for w in _WEEK_NON_ACTION_MARKERS):
         return None
 
     kind: str | None = None
@@ -3260,6 +3336,11 @@ class ProduceState:
             self.deck = produce_pick._add_card_to_deck(self.deck, name, db)
             self.infer_plan()
 
+    def add_item(self, name: str) -> None:
+        cleaned = (name or "").strip()
+        if cleaned and cleaned not in self.items:
+            self.items.append(cleaned)
+
     def upgrade_card(self, base_name: str) -> bool:
         base = base_name[:-1] if base_name.endswith("+") else base_name
         up = f"{base}+"
@@ -4359,13 +4440,21 @@ def scout_scene(
     if info.kind == "popup_reward":
         cue = info.cues[0] if info.cues else "popup"
         is_supply_gift = cue in ("活動支給", "差し入れ")
+        pitem_name = _extract_pitem_popup_name(v) if "pitem_popup" in info.cues else None
+        if pitem_name:
+            if state is not None:
+                st.add_item(pitem_name)
+            result["parsed"]["item"] = pitem_name
         tap_next_el = None if is_supply_gift else _find_tap_to_next_el(v)
         is_post_produce_or_judgement = (
             "判定" in info.cues
             or any(c in _POST_PRODUCE_BANNER_MARKERS for c in info.cues)
             or any(sub in _clean(c).upper() for c in info.cues for sub in _TAP_TO_NEXT_SUBSTRINGS)
         )
-        result["recommendation"] = {"action": "dismiss_popup", "cues": list(info.cues)}
+        rec_popup: dict[str, Any] = {"action": "dismiss_popup", "cues": list(info.cues)}
+        if pitem_name:
+            rec_popup["item"] = pitem_name
+        result["recommendation"] = rec_popup
         if is_supply_gift:
             result["planned_tap"] = {
                 "label": cue,
