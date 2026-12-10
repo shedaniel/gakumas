@@ -1620,6 +1620,93 @@ def test_produce_play_persists_terminal_status_on_battle_failure_and_cancel(tmp_
     assert saved_cancel["status"] == "stopped"
 
 
+def test_post_midterm_select_loop_skip_text_detail_modal_and_preview_pane(tmp_path: Path):
+    # 1. Live regression from `41_post_midterm_select_loop.jpg`: `スキルカード詳細` modal
+    #    with dimmed background `X キャンセル` / `決定` at y=0.027 and active `閉じる` at y=0.906.
+    #    Must close via `閉じる` (NEVER the dimmed top `決定`) and NEVER match `以降、ターンスキップ時、`
+    #    or top `X キャンセル` as `skip_el`.
+    detail_modal = _view(
+        _el("button", "X キャンセル", 0.126, 0.000, 0.356, 0.054, state="dim"),
+        _el("button", "決定", 0.520, 0.000, 0.356, 0.054, state="dim"),
+        _el("button", "スキルカード詳細", 0.037, 0.093, 0.763, 0.049, state="dim"),
+        _el("button", "閉じる", 0.324, 0.876, 0.354, 0.060, state="secondary"),
+        _el("text", "SELECT", 0.011, 0.029, 0.083, 0.025),
+        _el("text", "王者の風格", 0.291, 0.171, 0.211, 0.031),
+        _el("text", "以降、ターンスキップ時、", 0.324, 0.287, 0.418, 0.024),
+        ts=1.0,
+    )
+    cp_detail = produce.parse_card_offers(detail_modal)
+    assert cp_detail.skip_el is None
+    rep_detail = produce.scout_scene(detail_modal)
+    assert rep_detail["screen"] == "setup_modal"
+    assert rep_detail["planned_tap"]["label"] == "閉じる"
+    assert rep_detail["planned_tap"]["point"][1] >= 0.85
+
+    # 2. Mandatory `SELECT 獲得` with `王者の風格` in the top preview box (`y < 0.30`) and
+    #    `以降、ターンスキップ時、` in its description:
+    #    - `skip_el` must be None (effect text NEVER matched as skip button).
+    #    - Top preview title (`y < 0.30`) must NEVER be exposed as a tappable candidate.
+    #    - Even when the bottom button is merged (`SELECT 獲得`) or read as `secondary`, AND
+    #      even if `王者の風格` is already in `state.deck`, it must confirm cleanly via bottom confirm.
+    for btn_label, btn_state in (("獲得", "primary"), ("SELECT 獲得", "primary"), ("獲得", "secondary")):
+        select_acquire = _view(
+            _el("button", "SELECT 獲得", 0.000, 0.022, 0.396, 0.044, state="secondary"),
+            _el("icon", "王者の風格", 0.263, 0.022, 0.217, 0.091),
+            _el("text", "好調3ターン", 0.319, 0.118, 0.209, 0.027),
+            _el("text", "以降、ターンスキップ時、", 0.283, 0.185, 0.343, 0.026),
+            _el("button", btn_label, 0.448, 0.878, 0.230, 0.058, state=btn_state),
+            ts=2.0,
+        )
+        cp = produce.parse_card_offers(select_acquire)
+        assert cp.skip_el is None
+        assert cp.selected_name == "王者の風格"
+        assert cp.candidates == []
+        assert cp.confirm_el is not None and cp.confirm_el.centre[1] >= 0.85
+
+        st = produce.ProduceState(run_id="t-select-loop", plan="センス")
+        st.add_card("王者の風格")
+        rep = produce.scout_scene(select_acquire, st, deals=8)
+        assert rep["screen"] == "card_pick"
+        assert rep["recommendation"]["action"] == "confirm_card"
+        assert rep["recommendation"]["pick"] == "王者の風格"
+        assert rep["planned_tap"]["label"] == btn_label
+        assert rep["planned_tap"]["point"][1] >= 0.85
+
+    # 3. Unselected `SELECT 獲得` (bottom `獲得` is `dim`) must tap a grid slot (`y >= 0.35`),
+    #    NEVER the top preview title (`y < 0.30`).
+    select_dim = _view(
+        _el("button", "SELECT 獲得", 0.000, 0.022, 0.396, 0.044, state="secondary"),
+        _el("icon", "王者の風格", 0.263, 0.022, 0.217, 0.091),
+        _el("text", "以降、ターンスキップ時、", 0.283, 0.185, 0.343, 0.026),
+        _el("button", "獲得", 0.448, 0.878, 0.230, 0.058, state="dim"),
+    )
+    rep_dim = produce.scout_scene(select_dim)
+    assert rep_dim["screen"] == "card_pick"
+    assert rep_dim["recommendation"]["action"] == "select_card_slot"
+    assert rep_dim["planned_tap"]["point"][1] >= 0.35
+
+    # 4. Live `produce_play` stops cleanly if an identical screen/tap or 2-step cycle repeats.
+    loop_a = _view(
+        _el("button", "スキルカード詳細", 0.037, 0.093, 0.763, 0.049, state="dim"),
+        _el("button", "閉じる", 0.324, 0.876, 0.354, 0.060, state="secondary"),
+        ts=10.0,
+    )
+    loop_b = _view(
+        _el("button", "Pドリンク詳細", 0.037, 0.093, 0.763, 0.049, state="dim"),
+        _el("button", "閉じる", 0.324, 0.876, 0.354, 0.060, state="secondary"),
+        ts=11.0,
+    )
+    r_loop = FakeProduceRun(
+        [loop_a, loop_b, loop_a, loop_b, loop_a, loop_b, loop_a],
+        args={"dry_run": "0", "max_steps": "20"},
+        data_dir=tmp_path,
+    )
+    summary = asyncio.run(produce.produce_play(r_loop))
+    assert "repeated screen loop" in summary
+    assert len(r_loop.taps) == 5
+
+
+
 
 
 

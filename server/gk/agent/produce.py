@@ -525,13 +525,21 @@ _POPUP_REWARD_MARKERS: tuple[str, ...] = (
 )
 
 
+def _is_acquire_confirm_text(text: str) -> bool:
+    """Return True for card/drink confirm buttons (`受け取る`, `獲得`, `獲得する`, `SELECT 獲得`), excluding guides/declines."""
+    ct = _clean(text)
+    if not ct or "ガイド" in ct or "ない" in ct:
+        return False
+    return any(w in ct for w in ("受け取る", "獲得する", "獲得"))
+
+
 def _is_picker_modal_chrome(v: View, joined: str) -> bool:
     """Return True if the screen clearly shows a card/drink/P-item picker modal (never a battle)."""
     if any(w in joined for w in ("再抽選", "カード除去", "力ード除去", "獲得ガイド")):
         return True
     for e in v.elements:
         ct = _clean(e.text)
-        if e.kind == "button" and e.centre[1] >= 0.75 and ct in ("受け取る", "獲得", "獲得する"):
+        if e.kind == "button" and e.centre[1] >= 0.75 and _is_acquire_confirm_text(ct):
             return True
         if e.centre[1] < 0.10 and e.centre[0] < 0.45 and "SELECT" in ct.upper() and "獲得" in ct:
             return True
@@ -830,14 +838,19 @@ def inspect_produce_screen(scene: Any, *, guard: ProduceGuard | None = None) -> 
     acquire_btn = next(
         (
             e for e in v.elements
-            if e.kind == "button" and _clean(e.text) in ("獲得", "獲得する") and e.centre[1] >= 0.78
+            if e.kind == "button"
+            and e.centre[1] >= 0.78
+            and _is_acquire_confirm_text(e.text)
+            and "獲得" in _clean(e.text)
         ),
         None,
     )
     if not card_hits and has_select_acquire_header:
         card_hits.append("SELECT 獲得")
-    if not card_hits and acquire_btn is not None and parse_card_offers(v).candidates:
-        card_hits.append("獲得+card")
+    if not card_hits and acquire_btn is not None:
+        cp_check = parse_card_offers(v)
+        if cp_check.candidates or cp_check.selected_name:
+            card_hits.append("獲得+card")
     if card_hits:
         return ScreenInfo("card_pick", danger, tuple(card_hits), "skill card pick")
 
@@ -847,7 +860,8 @@ def inspect_produce_screen(scene: Any, *, guard: ProduceGuard | None = None) -> 
     if receive_btn is not None or ("受け取る" in joined and not has_card_chrome):
         if not has_card_chrome and parse_drink_offers(v).candidates:
             return ScreenInfo("drink_pick", danger, ("受け取る+drink",), "P-drink pick")
-        if parse_card_offers(v).candidates:
+        cp_recv = parse_card_offers(v)
+        if cp_recv.candidates or cp_recv.selected_name:
             return ScreenInfo("card_pick", danger, ("受け取る+card",), "skill card pick")
         if (
             receive_btn is not None
@@ -1403,6 +1417,7 @@ class CardPickScreen:
     confirm_el: El | None = None
     reroll_el: El | None = None
     recommended_el: El | None = None
+    selected_name: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -1412,6 +1427,7 @@ class CardPickScreen:
             "confirm_enabled": self.confirm_el is not None and self.confirm_el.state != "dim",
             "has_reroll": self.reroll_el is not None,
             "has_recommended": self.recommended_el is not None,
+            "selected_name": self.selected_name,
         }
 
 
@@ -1602,16 +1618,59 @@ def _slot_key(point: Sequence[float]) -> list[int]:
     return [round(float(point[0]) * 10), round(float(point[1]) * 10)]
 
 
+_PICKER_SKIP_EXACT: tuple[str, ...] = (
+    "スキップ",
+    "skip",
+    "受け取らない",
+    "獲得しない",
+    "キャンセル",
+)
+
+
+def _find_picker_skip(v: View, *, extra: Sequence[str] = ()) -> El | None:
+    """Find a real bottom-row skip/decline button on a card/drink picker.
+
+    Strictly requires `y >= 0.72` and an exact standalone label (or `len <= 8` button)
+    so card effect lines like `以降、ターンスキップ時、` never false-match as skip.
+    """
+    exact = {_clean(w).lower() for w in (*_PICKER_SKIP_EXACT, *extra)}
+    matches: list[tuple[int, int, int, El]] = []
+    for e in v.elements:
+        if e.kind not in ("button", "text") or e.centre[1] < 0.72:
+            continue
+        raw_clean = _clean(e.text)
+        stripped = raw_clean.lstrip("×✕Xx ").strip()
+        low = stripped.lower()
+        if not low:
+            continue
+        is_exact = low in exact
+        is_short_btn = (
+            e.kind == "button"
+            and len(stripped) <= 8
+            and any(w in low for w in exact)
+            and not any(m in raw_clean for m in ("ターン", "以降", "効果", "使用"))
+        )
+        if is_exact or is_short_btn:
+            matches.append((0 if is_exact else 1, 0 if e.kind == "button" else 1, 0 if e.state != "dim" else 1, e))
+    if not matches:
+        return None
+    matches.sort(key=lambda t: t[:3])
+    return matches[0][3]
+
+
 def parse_card_offers(scene: Any, *, card_names: Sequence[str] | None = None) -> CardPickScreen:
     """Parse candidate skill cards and action buttons on a card-pick / upgrade / delete screen."""
     v = _as_view(scene)
     names = tuple(card_names) if card_names is not None else _card_names()
     all_cands = _extract_offers(v, names, kind="card", with_prices=False)
-    # On live 強化/削除 pickers, the top preview pane (y < 0.28) echoes the selected card — filter it out
-    # whenever real grid cards exist below y >= 0.28.
-    grid_cands = [c for c in all_cands if c.point[1] >= 0.28]
-    cands = grid_cands if grid_cands else all_cands
-    # Prefer bottom-row confirm buttons (`y >= 0.78`) so the top-left `強化`/`削除` title pill is never mistaken for confirm.
+    # On live `SELECT 獲得` / 強化 / 削除 pickers, the top preview pane (`y < 0.30`) echoes the
+    # currently selected card (tapping it opens `スキルカード詳細`!). Real selectable grid cards
+    # live below `y >= 0.30`.
+    preview_cands = [c for c in all_cands if c.point[1] < 0.30]
+    grid_cands = [c for c in all_cands if c.point[1] >= 0.30]
+
+    # Prefer bottom-row confirm buttons (`y >= 0.78`) so the top-left `SELECT 獲得` / `強化` / `削除`
+    # header pill is never mistaken for confirm.
     bottom_btns = [e for e in v.elements if e.kind == "button" and e.centre[1] >= 0.78]
     confirm_words = ("受け取る", "獲得する", "獲得", "強化する", "削除する", "決定する", "決定", "強化", "削除")
     confirm_el = next(
@@ -1619,13 +1678,53 @@ def parse_card_offers(scene: Any, *, card_names: Sequence[str] | None = None) ->
         None,
     )
     if confirm_el is None:
-        confirm_el = _find_any(v, ("受け取る", "獲得する", "獲得", "強化する", "削除する", "決定する", "決定"), ("button",))
+        # Handle merged OCR like `SELECT 獲得` on the bottom confirm button (excluding guides/declines).
+        confirm_el = next(
+            (
+                e for w in ("受け取る", "獲得する", "獲得", "強化する", "削除する", "決定する", "決定")
+                for e in bottom_btns
+                if _clean(w) in _clean(e.text)
+                and "ガイド" not in _clean(e.text)
+                and "ない" not in _clean(e.text)
+            ),
+            None,
+        )
+    if confirm_el is None:
+        non_header_btns = [
+            e for e in v.elements
+            if e.kind == "button" and not (e.centre[1] < 0.12 and e.centre[0] < 0.45)
+        ]
+        confirm_el = next(
+            (
+                e for w in ("受け取る", "獲得する", "獲得", "強化する", "削除する", "決定する", "決定")
+                for e in non_header_btns
+                if _clean(e.text) == _clean(w)
+            ),
+            None,
+        )
+
+    selected_name: str | None = None
+    if preview_cands:
+        selected_name = preview_cands[0].name
+    elif confirm_el is not None and confirm_el.state == "primary" and len(grid_cands) == 1:
+        selected_name = grid_cands[0].name
+
+    # Never expose top-preview-box cards (`y < 0.30`) as tappable candidates when a bottom confirm
+    # button is present — tapping the preview pane opens `スキルカード詳細` instead of selecting!
+    if grid_cands:
+        cands = grid_cands
+    elif confirm_el is not None and confirm_el.centre[1] >= 0.78:
+        cands = []
+    else:
+        cands = all_cands
+
     return CardPickScreen(
         candidates=cands,
-        skip_el=_find_any(v, ("受け取らない", "スキップ", "SKIP", "キャンセル"), ("button", "text")),
+        skip_el=_find_picker_skip(v),
         confirm_el=confirm_el,
         reroll_el=_find_any(v, ("再抽選", "引き直す"), ("button", "text")),
         recommended_el=_find_any(v, ("おすすめ",), ("button", "text")),
+        selected_name=selected_name,
     )
 
 
@@ -1680,7 +1779,7 @@ def parse_drink_offers(scene: Any, *, drink_names: Sequence[str] | None = None) 
         )
     return DrinkPickScreen(
         candidates=[] if explicit_pitem else candidates,
-        skip_el=_find_any(v, ("受け取らない", "スキップ", "SKIP", "破棄"), ("button", "text")),
+        skip_el=_find_picker_skip(v, extra=("破棄",)),
         confirm_el=confirm_el,
         replace_els=replace_els,
         slot_count=slot_count,
@@ -2491,13 +2590,20 @@ def scout_scene(
         cp = parse_card_offers(v)
         result["parsed"] = cp.to_dict()
         cand_names = [c.name for c in cp.candidates]
-        # Real 2-step card picker: once a card is selected, `受け取る` or `獲得` turns `primary` (orange).
-        if (
-            cp.confirm_el is not None
-            and _clean(cp.confirm_el.text) in ("受け取る", "獲得", "獲得する")
-            and cp.confirm_el.state == "primary"
+        confirm_is_acquire = cp.confirm_el is not None and _is_acquire_confirm_text(cp.confirm_el.text)
+        # Real 2-step card picker: once a card is selected, `受け取る` or `獲得` turns `primary` (orange),
+        # or is an enabled bottom confirm button (`state != "dim"`, `y >= 0.78`) with a previewed card
+        # (never re-tap the top preview pane, which opens `スキルカード詳細`!).
+        if confirm_is_acquire and cp.confirm_el is not None and (
+            cp.confirm_el.state == "primary"
+            or (
+                cp.confirm_el.state != "dim"
+                and cp.confirm_el.centre[1] >= 0.78
+                and not cand_names
+                and (cp.selected_name is not None or cp.skip_el is None)
+            )
         ):
-            picked_name = cand_names[0] if cand_names else None
+            picked_name = cp.selected_name or (cand_names[0] if cand_names else None)
             result["recommendation"] = {"pick": picked_name, "action": "confirm_card"}
             result["planned_tap"] = {
                 "label": cp.confirm_el.text,
@@ -2529,17 +2635,34 @@ def scout_scene(
             else:
                 chosen = next((c for c in cp.candidates if c.name == best.candidate), None)
                 if chosen is not None:
-                    result["planned_tap"] = {
-                        "label": chosen.el.text,
-                        "point": list(chosen.point),
-                        "reason": f"pick card {chosen.name} (delta={best.delta_vs_base:+.1f})",
-                    }
-        elif cp.confirm_el is not None and _clean(cp.confirm_el.text) in ("受け取る", "獲得", "獲得する"):
+                    # If the best card is ALREADY selected in the top preview and confirm is enabled,
+                    # tap confirm directly instead of re-tapping the card.
+                    if (
+                        confirm_is_acquire
+                        and cp.confirm_el is not None
+                        and cp.confirm_el.state != "dim"
+                        and cp.confirm_el.centre[1] >= 0.78
+                        and cp.selected_name is not None
+                        and road.name_key(chosen.name) == road.name_key(cp.selected_name)
+                    ):
+                        result["recommendation"]["action"] = "confirm_card"
+                        result["planned_tap"] = {
+                            "label": cp.confirm_el.text,
+                            "point": list(cp.confirm_el.centre),
+                            "reason": f"confirm selected skill card ({chosen.name})",
+                        }
+                    else:
+                        result["planned_tap"] = {
+                            "label": chosen.el.text,
+                            "point": list(chosen.point),
+                            "reason": f"pick card {chosen.name} (delta={best.delta_vs_base:+.1f})",
+                        }
+        elif confirm_is_acquire and cp.confirm_el is not None:
             # Unselected real 2-step card picker: tap recommended slot (above `おすすめ`) or slot 1 to preview.
             if cp.recommended_el is not None:
                 slot_pt = [round(cp.recommended_el.centre[0], 4), PICK_SLOT_3_POINTS[0][1]]
                 reason = "select recommended skill card slot (1st tap)"
-            elif _clean(cp.confirm_el.text) in ("獲得", "獲得する"):
+            elif "獲得" in _clean(cp.confirm_el.text):
                 slot_pt = [0.165, 0.375]
                 reason = "select skill card grid slot 1 (1st tap)"
             else:
@@ -2956,13 +3079,35 @@ def scout_scene(
         return result
 
     if info.kind == "setup_modal":
-        confirm_btn = _find_any(v, ("再開する", "次へ", "開始する", "決定", "決定する", "OK", "閉じる"), ("button",))
+        modal_title = info.cues[0] if info.cues else ""
+        is_detail_modal = modal_title in ("スキルカード詳細", "Pドリンク詳細", "Pアイテム詳細")
+        modal_words = (
+            ("閉じる", "OK", "次へ", "決定", "決定する")
+            if is_detail_modal
+            else ("再開する", "次へ", "開始する", "決定", "決定する", "OK", "閉じる")
+        )
+        # Prefer active (`state != "dim"`) modal buttons in the lower half (`y >= 0.45`) so dimmed
+        # background buttons peeking out at the top edge (`y < 0.15`) are never tapped.
+        active_bottom_btns = [
+            e for e in v.elements
+            if e.kind == "button" and e.state != "dim" and e.centre[1] >= 0.45
+        ]
+        confirm_btn = next(
+            (e for w in modal_words for e in active_bottom_btns if _clean(e.text) == _clean(w)),
+            None,
+        )
+        if confirm_btn is None:
+            confirm_btn = _find_any(v, modal_words, ("button",))
         if confirm_btn is not None:
-            result["recommendation"] = {"action": "dismiss_setup_modal", "modal": info.cues[0] if info.cues else ""}
+            result["recommendation"] = {"action": "dismiss_setup_modal", "modal": modal_title}
             result["planned_tap"] = {
                 "label": confirm_btn.text,
                 "point": list(confirm_btn.centre),
-                "reason": f"confirm setup modal ({info.cues[0] if info.cues else 'modal'})",
+                "reason": (
+                    f"close detail modal ({modal_title})"
+                    if is_detail_modal
+                    else f"confirm setup modal ({modal_title or 'modal'})"
+                ),
             }
         return result
 
@@ -3475,6 +3620,7 @@ async def produce_play(r: Run) -> str:
     )
 
     prev_sig: tuple[float, tuple[tuple[str, str], ...]] | None = None
+    recent_actions: list[tuple[str, tuple[tuple[str, str], ...], str, tuple[int, int]]] = []
     unknown_streak = 0
     loading_streak = 0
     steps_taken = 0
@@ -3601,6 +3747,35 @@ async def produce_play(r: Run) -> str:
             # Execute the planned guarded tap (or log it in dry_run mode).
             planned = report["planned_tap"]
             if planned is not None:
+                if not dry_run:
+                    pt = planned.get("point") or [0.5, 0.5]
+                    act_key = (
+                        screen,
+                        sig[1],
+                        str(planned.get("label") or ""),
+                        (round(float(pt[0]) * 100), round(float(pt[1]) * 100)),
+                    )
+                    recent_actions.append(act_key)
+                    if len(recent_actions) > 6:
+                        recent_actions.pop(0)
+                    is_same_loop = len(recent_actions) >= 4 and len(set(recent_actions[-4:])) == 1
+                    is_cycle_loop = (
+                        len(recent_actions) == 6
+                        and recent_actions[0] == recent_actions[2] == recent_actions[4]
+                        and recent_actions[1] == recent_actions[3] == recent_actions[5]
+                        and recent_actions[0] != recent_actions[1]
+                    )
+                    if is_same_loop or is_cycle_loop:
+                        state.status = "stopped"
+                        state.history.append(event)
+                        state.guard_audit = list(guard.audit_log)
+                        save_run(data_dir, state, event)
+                        await r.step(
+                            f"step {step_idx}: detected repeated screen/tap loop on {screen} "
+                            f"(「{act_key[2]}」); stopping safely",
+                            "error",
+                        )
+                        return f"stopped safely on repeated screen loop after {steps_taken} step(s)"
                 el = _el_for_planned_tap(v, planned)
                 await guarded_tap(
                     r,
