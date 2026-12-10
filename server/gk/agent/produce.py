@@ -3614,6 +3614,36 @@ async def _run_battle_handoff(
     return outcome
 
 
+UNKNOWN_LOADING_MAX_RETRIES = 20
+UNKNOWN_HUD_MAX_RETRIES = 10
+UNKNOWN_STRICT_MAX_RETRIES = 4
+UNKNOWN_RETRY_SLEEP_S = 1.0
+
+_PRODUCE_HUD_TRANSITION_MARKERS: tuple[str, ...] = (
+    "審査基準",
+    "審查基準",
+    "中間まで",
+    "最終まで",
+    "休む",
+)
+
+
+def _is_produce_hud_transition(v: View) -> bool:
+    """Return True when an `unknown` frame still shows in-produce HUD markers (heal/week/stat animation)."""
+    joined = " ".join(_all_texts(v))
+    if not joined:
+        return False
+    if any(tok in joined for tok in _PRODUCE_HUD_TRANSITION_MARKERS):
+        return True
+    return bool(
+        _STAMINA_RE.search(joined)
+        or _MIDTERM_WEEKS_RE.search(joined)
+        or _FINAL_WEEKS_RE.search(joined)
+        or _REMAINING_WEEKS_RE.search(joined)
+        or _WEEK_NUM_RE.search(joined)
+    )
+
+
 def _scene_signature(v: View) -> tuple[float, tuple[tuple[str, str], ...]]:
     return (
         float(getattr(v, "ts", 0.0)),
@@ -3746,6 +3776,7 @@ async def produce_play(r: Run) -> str:
     recent_strict_actions: list[tuple[str, tuple[str, ...], str, tuple[int, int]]] = []
     recent_coarse_actions: list[tuple[str, str, tuple[int, int]]] = []
     unknown_streak = 0
+    hud_transition_streak = 0
     loading_streak = 0
     steps_taken = 0
 
@@ -3801,18 +3832,36 @@ async def produce_play(r: Run) -> str:
                     any(tok in _clean(e.text).upper() for tok in ("LOADING", "ダウンロード中", "移動中", "通信中"))
                     for e in v.elements
                 )
+                is_hud_transition = (not is_blank_or_loading) and _is_produce_hud_transition(v)
                 if is_blank_or_loading and not dry_run and hasattr(r, "tapped_at"):
                     loading_streak += 1
-                    await r.step(f"step {step_idx}: loading/transition ({loading_streak}/20): {report['screen_info']['summary']}")
-                    if loading_streak >= 20:
+                    await r.step(
+                        f"step {step_idx}: loading/transition ({loading_streak}/{UNKNOWN_LOADING_MAX_RETRIES}): "
+                        f"{report['screen_info']['summary']}"
+                    )
+                    if loading_streak >= UNKNOWN_LOADING_MAX_RETRIES:
+                        state.status = "stopped"
+                        state.guard_audit = list(guard.audit_log)
+                        save_run(data_dir, state)
+                        return f"stopped safely on unknown screen after {steps_taken} step(s)"
+                elif is_hud_transition:
+                    hud_transition_streak += 1
+                    await r.step(
+                        f"step {step_idx}: in-produce transition ({hud_transition_streak}/{UNKNOWN_HUD_MAX_RETRIES}): "
+                        f"{report['screen_info']['summary']}"
+                    )
+                    if hud_transition_streak >= UNKNOWN_HUD_MAX_RETRIES:
                         state.status = "stopped"
                         state.guard_audit = list(guard.audit_log)
                         save_run(data_dir, state)
                         return f"stopped safely on unknown screen after {steps_taken} step(s)"
                 else:
                     unknown_streak += 1
-                    await r.step(f"step {step_idx}: unknown screen ({unknown_streak}/3): {report['screen_info']['summary']}")
-                    if unknown_streak >= 3:
+                    await r.step(
+                        f"step {step_idx}: unknown screen ({unknown_streak}/{UNKNOWN_STRICT_MAX_RETRIES}): "
+                        f"{report['screen_info']['summary']}"
+                    )
+                    if unknown_streak >= UNKNOWN_STRICT_MAX_RETRIES:
                         state.status = "stopped"
                         state.guard_audit = list(guard.audit_log)
                         save_run(data_dir, state)
@@ -3820,10 +3869,11 @@ async def produce_play(r: Run) -> str:
                 if not dry_run:
                     if hasattr(r, "tapped_at"):
                         r.tapped_at = max(float(getattr(r, "tapped_at", 0.0)), float(getattr(v, "ts", 0.0)))
-                    await asyncio.sleep(1.0 if is_blank_or_loading else 0.5)
+                    await asyncio.sleep(UNKNOWN_RETRY_SLEEP_S)
                 continue
 
             unknown_streak = 0
+            hud_transition_streak = 0
             loading_streak = 0
 
             if screen == "lesson_or_exam":

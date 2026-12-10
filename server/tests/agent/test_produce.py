@@ -1938,6 +1938,115 @@ def test_week11_rest_confirm_modal_and_late_produce_flow(tmp_path: Path):
     assert [t[0] for t in r.taps] == ["休む", "次へ", "完了"]
 
 
+def test_in_produce_heal_transition_waits_while_non_hud_unknown_stops(tmp_path: Path, monkeypatch):
+    sleeps: list[float] = []
+
+    async def fake_sleep(secs: float) -> None:
+        sleeps.append(secs)
+
+    monkeypatch.setattr(produce.asyncio, "sleep", fake_sleep)
+
+    # 1. Exact live regression: 5-frame `休む` heal animation (`3/36 -> 28/36` with `審查基準`)
+    #    followed by Week 12 schedule must wait cleanly without stopping, sleeping >= 1.0s per frame.
+    heal_frames = [
+        _view(
+            _el("text", "950 審查基準", 0.05, 0.04),
+            _el("text", "三", 0.90, 0.04),
+            _el("text", "休む", 0.72, 0.80),
+            _el("text", "3/36", 0.44, 0.72),
+            ts=100.0,
+        ),
+        _view(
+            _el("text", "950 審查基準", 0.05, 0.04),
+            _el("text", "雪", 0.50, 0.50),
+            _el("text", "三", 0.90, 0.04),
+            _el("text", "休む", 0.72, 0.80),
+            _el("text", "28/36", 0.44, 0.72),
+            ts=101.0,
+        ),
+        _view(
+            _el("text", "950 審查基準", 0.05, 0.04),
+            _el("text", "+'", 0.52, 0.50),
+            _el("text", "三", 0.90, 0.04),
+            _el("text", "休む", 0.72, 0.80),
+            _el("text", "28/36", 0.44, 0.72),
+            ts=102.0,
+        ),
+        _view(
+            _el("text", "950 審査基準", 0.05, 0.04),
+            _el("text", "最終まで", 0.08, 0.08),
+            _el("text", "28/36", 0.44, 0.72),
+            ts=103.0,
+        ),
+        _view(
+            _el("text", "950 審査基準", 0.05, 0.04),
+            _el("text", "28/36", 0.44, 0.72),
+            ts=104.0,
+        ),
+    ]
+    for hf in heal_frames:
+        assert produce.classify_produce_screen(hf) == "unknown"
+        assert produce._is_produce_hud_transition(hf) is True
+
+    week12_view = _view(
+        _el("text", "最終試験まであと6週", 0.05, 0.04),
+        _el("text", "体力 28/36", 0.65, 0.04),
+        _el("text", "Vo 820", 0.05, 0.14),
+        _el("button", "SPボーカルレッスン", 0.10, 0.72),
+        _el("button", "休む", 0.72, 0.72),
+        ts=105.0,
+    )
+    result_view = _view(
+        _el("text", "プロデュース完了", 0.20, 0.10),
+        _el("text", "最終評価 S", 0.20, 0.30),
+        _el("text", "総合評価 16000", 0.20, 0.40),
+        _el("button", "完了", 0.35, 0.86),
+        ts=106.0,
+    )
+
+    r_heal = FakeProduceRun(
+        [*heal_frames, week12_view, result_view],
+        args={"dry_run": "0", "deals": "8", "max_steps": "15"},
+        data_dir=tmp_path / "heal_ok",
+    )
+    summary_heal = asyncio.run(produce.produce_play(r_heal))
+    assert "produce complete: rank S, score 16,000" in summary_heal
+    assert [t[0] for t in r_heal.taps] == ["SPボーカルレッスン", "完了"]
+    assert len(sleeps) == 5
+    assert all(s >= 1.0 for s in sleeps)
+
+    # 2. Genuinely stuck non-HUD unknown screen stops safely after 4 retries with >= 1.0s pauses.
+    sleeps.clear()
+    stuck_unknown = _view(_el("text", "予期しない画面", 0.3, 0.5), ts=200.0)
+    assert produce.classify_produce_screen(stuck_unknown) == "unknown"
+    assert produce._is_produce_hud_transition(stuck_unknown) is False
+
+    r_stuck = FakeProduceRun(
+        [stuck_unknown],
+        args={"dry_run": "0", "max_steps": "15"},
+        data_dir=tmp_path / "stuck_non_hud",
+    )
+    summary_stuck = asyncio.run(produce.produce_play(r_stuck))
+    assert summary_stuck == "stopped safely on unknown screen after 4 step(s)"
+    assert r_stuck.taps == []
+    assert sleeps == [produce.UNKNOWN_RETRY_SLEEP_S] * 3
+    saved_stuck = json.loads(next((tmp_path / "stuck_non_hud" / "produce" / "runs").glob("*.json")).read_text(encoding="utf-8"))
+    assert saved_stuck["status"] == "stopped"
+
+    # 3. Permanently stuck HUD transition still stops safely at UNKNOWN_HUD_MAX_RETRIES (10).
+    sleeps.clear()
+    r_stuck_hud = FakeProduceRun(
+        [heal_frames[0]],
+        args={"dry_run": "0", "max_steps": "20"},
+        data_dir=tmp_path / "stuck_hud",
+    )
+    summary_stuck_hud = asyncio.run(produce.produce_play(r_stuck_hud))
+    assert summary_stuck_hud == f"stopped safely on unknown screen after {produce.UNKNOWN_HUD_MAX_RETRIES} step(s)"
+    assert r_stuck_hud.taps == []
+    assert sleeps == [produce.UNKNOWN_RETRY_SLEEP_S] * (produce.UNKNOWN_HUD_MAX_RETRIES - 1)
+
+
+
 
 
 
