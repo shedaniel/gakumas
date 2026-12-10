@@ -2525,29 +2525,38 @@ async def play_battle(
             await r.step(f"searched ahead: {ahead.hits} used, {ahead.misses} dropped"
                          + (f", {local_skips} not started on local OCR" if local_skips else ""))
             break
+        raw_turns_left = hud["turns_left"]
         if not hud["turns_left"] or hud["turns_left"] > turn_seen:  # a missed (or misread) dial: keep the last
             hud["turns_left"] = turn_seen
         added = 0
         if hud["turns_left"] == turn_seen and not fresh and m.s.turn_over:
             hand_changed = sorted(n for n, _ in hud["hand"]) != sorted(m.s.cards[i].name for i in m.s.hand)
-            rivals_up = rivals_advanced(prev_rivals, hud.get("rivals"))
+            rivals_up = (not is_lesson) and rivals_advanced(prev_rivals, hud.get("rivals"))
             score_up = hud.get("score") is not None and hud["score"] > m.s.score
             skipped = bool(tapped and tapped[0] == "SKIP")
             not_swallowed = not (check and played_nothing(tapped, hud, check[0]))
             if not_swallowed and (hand_changed or skipped or score_up or rivals_up):
                 if turn_seen > 1:
-                    again = await wait_ready(r, names, timeout=10, allow_empty=played)
-                    cur_hud = again or hud
-                    if again and again["turns_left"] and again["turns_left"] < turn_seen:
-                        hud = again
-                    elif held_dial_shows_next_turn(m.s, cur_hud["type"]):
-                        hud = {**cur_hud, "turns_left": turn_seen - 1}
-                        await r.step(f"T{m.s.turn + 1}: the dial still reads {turn_seen}, the HUD shows the next "
-                                     f"turn's type ({hud['type']}): a turn change")
-                    elif rivals_advanced(prev_rivals, cur_hud.get("rivals")) or rivals_up:
-                        hud = {**cur_hud, "turns_left": turn_seen - 1}
-                        await r.step(f"T{m.s.turn + 1}: the dial still reads {turn_seen}, rival scores advanced: "
-                                     f"a turn change")
+                    if is_lesson and raw_turns_left is None:
+                        hud = {**hud, "turns_left": turn_seen - 1}
+                        await r.step(f"T{m.s.turn + 1}: lesson turn advanced (turns_left {turn_seen} → {turn_seen - 1})")
+                    else:
+                        again = await wait_ready(r, names, timeout=10, allow_empty=played)
+                        cur_hud = again or hud
+                        if again and again["turns_left"] and again["turns_left"] < turn_seen:
+                            hud = again
+                        elif held_dial_shows_next_turn(m.s, cur_hud["type"]):
+                            hud = {**cur_hud, "turns_left": turn_seen - 1}
+                            await r.step(f"T{m.s.turn + 1}: the dial still reads {turn_seen}, the HUD shows the next "
+                                         f"turn's type ({hud['type']}): a turn change")
+                        elif (not is_lesson) and (rivals_advanced(prev_rivals, cur_hud.get("rivals")) or rivals_up):
+                            hud = {**cur_hud, "turns_left": turn_seen - 1}
+                            await r.step(f"T{m.s.turn + 1}: the dial still reads {turn_seen}, rival scores advanced: "
+                                         f"a turn change")
+                        elif is_lesson:
+                            hud = {**cur_hud, "turns_left": turn_seen - 1}
+                            await r.step(f"T{m.s.turn + 1}: lesson dial still reads {turn_seen}, hand/play advanced: "
+                                         f"a turn change")
                 if held_dial_is_added_turn(turn_seen, hud["turns_left"]):
                     added = 1
                     total += 1
@@ -2915,7 +2924,7 @@ async def play_battle(
                   **({"choices": [[k, choice_label(got)] for k, _, got in r.road_taken]} if r.road_taken else {})})
         log.info("timing T%d %s: %s", m.s.turn, "SKIP" if a == sim.REST else m.s.cards[a].name, clock(r).line())
         tapped = ("SKIP" if a == sim.REST else check[0].cards[a].name, [n for n, _ in hand])
-        if any(v is not None for v in (hud.get("rivals") or ())):
+        if (not is_lesson) and any(v is not None for v in (hud.get("rivals") or ())):
             prev_rivals = hud["rivals"]
         misplay = prev_landed = None
         fresh_status = False

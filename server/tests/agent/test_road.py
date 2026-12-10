@@ -1804,3 +1804,368 @@ def test_play_battle_wrong_lifts_never_confirms_wrong_card_and_returns_deck_item
     assert r.battle_result["turns"] == 3
 
 
+def test_play_battle_lesson_advances_turns_with_unreadable_hud(tmp_path, monkeypatch):
+    """Regression for Run #2 Week 12 lesson: produce lessons have no exam dial/rivals/score HUD, so
+    `read_hud` returns `turns_left=None, hp=None, genki=None, score=None, type=None, mult=None`.
+    After a turn-ending card play or `SKIP`, `play_battle` must advance the mirror's turn (`turns_left`
+    8 -> 7 -> 6 -> 5, `m.end_turn()` called, `prev_landed=True`) instead of staying stuck on T3 forever."""
+    import asyncio
+    import json
+    from types import SimpleNamespace
+
+    from gk.agent.scene import El, View
+
+    (tmp_path / "zukan").mkdir()
+    (tmp_path / "zukan" / "zukan.json").write_text(json.dumps({"kinds": {"item": []}}))
+    (tmp_path / "road" / "stages").mkdir(parents=True)
+    (tmp_path / "road" / "traces").mkdir(parents=True)
+    (tmp_path / "logs").mkdir(parents=True)
+
+    deck = ["表情の基本", "目線の基本", "ラブリーウインク", "表現の基本", "アピールの基本", "ポーズの基本"]
+
+    def lesson_hud(hand_names, rivals=None):
+        return {
+            "turns_left": None, "mult": None, "type": None, "hp": None, "genki": None, "score": None,
+            "hand": [(n, 107.0 + i * 163.0) for i, n in enumerate(hand_names)],
+            "rivals": rivals if rivals is not None else [None, None, None, None, None, 2],
+            "hand_count": len(hand_names), "hand_partial": False, "frame": None,
+        }
+
+    h1 = lesson_hud(["表情の基本", "目線の基本", "ラブリーウインク"])
+    h2 = lesson_hud(["表現の基本", "アピールの基本", "ポーズの基本"])
+    h3 = lesson_hud(["目線の基本", "ラブリーウインク", "表現の基本"])
+    h4 = lesson_hud(["アピールの基本", "ポーズの基本", "表情の基本"])
+
+    async def fake_read_piles(r, cat, items):
+        return {"手札": deck[:3], "山札": deck[3:], "捨札": [], "除外": [], "counts": {}, "items": {}}
+
+    async def fake_read_customs(r, piles, deck_, zukan):
+        return {}
+
+    async def fake_read_statuses(r):
+        return {}
+
+    async def fake_master_check(r, config):
+        return config
+
+    async def fake_select_card(r, x, meant, cat):
+        return ("ok", meant)
+
+    async def fake_landed(r, names, sig):
+        return True
+
+    async def fake_skip_changes(r, limit, shown):
+        return True
+
+    async def fake_nap(r, secs):
+        return None
+
+    # 2 setup reads + T1 + T2(first+second) + T3(first+second) + T4(first+second) + end
+    huds = iter([h1, h1, h1, h2, h2, h3, h3, h4, h4, None])
+
+    async def fake_wait_ready(r, names, timeout=60, allow_empty=False):
+        return next(huds, None)
+
+    monkeypatch.setattr(road, "read_piles", fake_read_piles)
+    monkeypatch.setattr(road, "read_customs", fake_read_customs)
+    monkeypatch.setattr(road, "read_statuses", fake_read_statuses)
+    monkeypatch.setattr(road, "master_check", fake_master_check)
+    monkeypatch.setattr(road, "select_card", fake_select_card)
+    monkeypatch.setattr(road, "landed", fake_landed)
+    monkeypatch.setattr(road, "skip_changes", fake_skip_changes)
+    monkeypatch.setattr(road, "wait_ready", fake_wait_ready)
+    monkeypatch.setattr(road, "nap", fake_nap)
+
+    perfect_view = View([El("text", (0.2, 0.25, 0.6, 0.08), "PERFECT")], 10.0)
+    steps: list[str] = []
+
+    async def step(text, kind="info"):
+        steps.append(text)
+
+    async def poke(x, y):
+        pass
+
+    async def send(msg):
+        pass
+
+    async def scene(pred=None, desc="", timeout=12.0):
+        return perfect_view
+
+    async def _scene(pred, desc, timeout=12.0):
+        return View([], 1.0)
+
+    r = SimpleNamespace(
+        args={"idol": "葛城リーリヤ【Agitato】", "fast": "1", "script": "表情の基本;SKIP;SKIP;アピールの基本"},
+        road_stage=None,
+        road_trace="test-lesson-turns.jsonl",
+        service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path), send=send, reader=None),
+        step=step,
+        poke=poke,
+        scene=scene,
+        _scene=_scene,
+    )
+    res = asyncio.run(road.play_battle(
+        r,
+        budget=0.1,
+        drinks=[],
+        is_lesson=True,
+        clear_score=140,
+        perfect_score=250,
+        battle_spec={"kind": "lesson", "turns": 8, "clear_score": 140, "perfect_score": 250},
+    ))
+
+    assert res.startswith("PERFECT:")
+    rows = [json.loads(line) for line in (tmp_path / "road" / "traces" / "test-lesson-turns.jsonl").read_text().splitlines()]
+    play_rows = [row for row in rows if row.get("kind") != "final"]
+    assert [(row["turn"], row["turns_left"], row["play"], row["prev_landed"]) for row in play_rows] == [
+        (1, 8, "表情の基本", None),
+        (2, 7, "SKIP", True),
+        (3, 6, "SKIP", True),
+        (4, 5, "アピールの基本", True),
+    ]
+
+
+def test_play_battle_lesson_extra_play_and_swallowed_play_stay_on_same_turn(tmp_path, monkeypatch):
+    """On a produce lesson with `turns_left=None`:
+    - playing an extra-play card (`大胆不敵`, `turn_over=False`) stays on the same turn;
+    - a swallowed turn-ending card play (`played_nothing=True`, even with noisy `rivals` increasing)
+      does NOT falsely advance the turn."""
+    import asyncio
+    import json
+    from types import SimpleNamespace
+
+    from gk.agent.scene import El, View
+
+    (tmp_path / "zukan").mkdir()
+    (tmp_path / "zukan" / "zukan.json").write_text(json.dumps({"kinds": {"item": []}}))
+    (tmp_path / "road" / "stages").mkdir(parents=True)
+    (tmp_path / "road" / "traces").mkdir(parents=True)
+    (tmp_path / "logs").mkdir(parents=True)
+
+    deck = ["大胆不敵", "表情の基本", "目線の基本", "表現の基本", "アピールの基本", "ポーズの基本"]
+
+    def lesson_hud(hand_names, rivals):
+        return {
+            "turns_left": None, "mult": None, "type": None, "hp": None, "genki": None, "score": None,
+            "hand": [(n, 107.0 + i * 163.0) for i, n in enumerate(hand_names)],
+            "rivals": rivals,
+            "hand_count": len(hand_names), "hand_partial": False, "frame": None,
+        }
+
+    h1 = lesson_hud(["大胆不敵", "表情の基本", "目線の基本"], [None, 10, None, None, None, 0])
+    # After 大胆不敵 (+1 play): same turn, remaining 2 cards
+    h1_after_extra = lesson_hud(["表情の基本", "目線の基本"], [None, 10, None, None, None, 0])
+    # Swallowed play of 表情の基本: same 2 cards still in hand, noisy rivals jumped 0 -> 9
+    h1_swallowed = lesson_hud(["表情の基本", "目線の基本"], [None, 19, None, None, None, 9])
+    # After SKIP: Turn 2 new hand
+    h2 = lesson_hud(["表現の基本", "アピールの基本", "ポーズの基本"], [None, 19, None, None, None, 2])
+
+    async def fake_read_piles(r, cat, items):
+        return {"手札": deck[:3], "山札": deck[3:], "捨札": [], "除外": [], "counts": {}, "items": {}}
+
+    async def fake_read_customs(r, piles, deck_, zukan):
+        return {}
+
+    async def fake_read_statuses(r):
+        return {}
+
+    async def fake_master_check(r, config):
+        return config
+
+    async def fake_select_card(r, x, meant, cat):
+        return ("ok", meant)
+
+    async def fake_landed(r, names, sig):
+        return True
+
+    async def fake_skip_changes(r, limit, shown):
+        return True
+
+    async def fake_nap(r, secs):
+        return None
+
+    # 2 setup + T1(大胆不敵) + T1(表情の基本 -> swallowed) + T1(SKIP) + T2(first+second, 表現の基本) + end
+    huds = iter([h1, h1, h1, h1_after_extra, h1_swallowed, h2, h2, None])
+
+    async def fake_wait_ready(r, names, timeout=60, allow_empty=False):
+        return next(huds, None)
+
+    monkeypatch.setattr(road, "read_piles", fake_read_piles)
+    monkeypatch.setattr(road, "read_customs", fake_read_customs)
+    monkeypatch.setattr(road, "read_statuses", fake_read_statuses)
+    monkeypatch.setattr(road, "master_check", fake_master_check)
+    monkeypatch.setattr(road, "select_card", fake_select_card)
+    monkeypatch.setattr(road, "landed", fake_landed)
+    monkeypatch.setattr(road, "skip_changes", fake_skip_changes)
+    monkeypatch.setattr(road, "wait_ready", fake_wait_ready)
+    monkeypatch.setattr(road, "nap", fake_nap)
+
+    perfect_view = View([El("text", (0.2, 0.25, 0.6, 0.08), "CLEAR")], 10.0)
+    steps: list[str] = []
+
+    async def step(text, kind="info"):
+        steps.append(text)
+
+    async def poke(x, y):
+        pass
+
+    async def send(msg):
+        pass
+
+    async def scene(pred=None, desc="", timeout=12.0):
+        return perfect_view
+
+    async def _scene(pred, desc, timeout=12.0):
+        return View([], 1.0)
+
+    r = SimpleNamespace(
+        args={"idol": "葛城リーリヤ【Agitato】", "fast": "1", "script": "大胆不敵,表情の基本,SKIP;表現の基本"},
+        road_stage=None,
+        road_trace="test-lesson-extra-swallow.jsonl",
+        service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path), send=send, reader=None),
+        step=step,
+        poke=poke,
+        scene=scene,
+        _scene=_scene,
+    )
+    res = asyncio.run(road.play_battle(
+        r,
+        budget=0.1,
+        drinks=[],
+        is_lesson=True,
+        clear_score=80,
+        perfect_score=160,
+        battle_spec={"kind": "lesson", "turns": 8, "clear_score": 80, "perfect_score": 160},
+    ))
+
+    assert res.startswith("CLEAR:")
+    assert any("the tap played nothing" in s for s in steps)
+    rows = [json.loads(line) for line in (tmp_path / "road" / "traces" / "test-lesson-extra-swallow.jsonl").read_text().splitlines()]
+    play_rows = [row for row in rows if row.get("kind") != "final"]
+    assert [(row["turn"], row["turns_left"], row["play"]) for row in play_rows] == [
+        (1, 8, "大胆不敵"),
+        (1, 8, "表情の基本"),
+        (1, 8, "SKIP"),
+        (2, 7, "表現の基本"),
+    ]
+
+
+def test_play_battle_lesson_real_search_advances_and_scores_instead_of_skip_loop(tmp_path, monkeypatch):
+    """With real `search.evaluate(..., objective='lesson')` and unreadable lesson HUD (`turns_left=None`),
+    advancing turns properly prevents the mirror from thinking 6 turns remain forever and looping `SKIP`."""
+    import asyncio
+    import json
+    from types import SimpleNamespace
+
+    from gk.agent.scene import El, View
+
+    (tmp_path / "zukan").mkdir()
+    (tmp_path / "zukan" / "zukan.json").write_text(json.dumps({"kinds": {"item": []}}))
+    (tmp_path / "road" / "stages").mkdir(parents=True)
+    (tmp_path / "road" / "traces").mkdir(parents=True)
+    (tmp_path / "logs").mkdir(parents=True)
+
+    deck = [
+        "思考の基本+", "成功への道筋", "存在感+", "スタンドプレー+",
+        "ステージングの基本", "花萌ゆ季節+", "願いの力+", "眠気", "眠気",
+    ]
+
+    def lesson_hud(hand_names):
+        return {
+            "turns_left": None, "mult": None, "type": None, "hp": None, "genki": None, "score": None,
+            "hand": [(n, 107.0 + i * 163.0) for i, n in enumerate(hand_names)],
+            "rivals": [None, None, None, None, None, None],
+            "hand_count": len(hand_names), "hand_partial": False, "frame": None,
+        }
+
+    h1 = lesson_hud(["思考の基本+", "眠気", "眠気"])
+    h2 = lesson_hud(["スタンドプレー+", "ステージングの基本", "眠気"])
+    h3 = lesson_hud(["願いの力+", "スタンドプレー+", "眠気"])
+
+    async def fake_read_piles(r, cat, items):
+        return {"手札": deck[:3], "山札": deck[3:], "捨札": [], "除外": [], "counts": {}, "items": {}}
+
+    async def fake_read_customs(r, piles, deck_, zukan):
+        return {}
+
+    async def fake_read_statuses(r):
+        return {}
+
+    async def fake_master_check(r, config):
+        return config
+
+    async def fake_select_card(r, x, meant, cat):
+        return ("ok", meant)
+
+    async def fake_landed(r, names, sig):
+        return True
+
+    async def fake_skip_changes(r, limit, shown):
+        return True
+
+    async def fake_nap(r, secs):
+        return None
+
+    # 3-turn lesson: 2 setup + T1 + T2(first+second) + T3(first+second) + end
+    huds = iter([h1, h1, h1, h2, h2, h3, h3, None])
+
+    async def fake_wait_ready(r, names, timeout=60, allow_empty=False):
+        return next(huds, None)
+
+    monkeypatch.setattr(road, "read_piles", fake_read_piles)
+    monkeypatch.setattr(road, "read_customs", fake_read_customs)
+    monkeypatch.setattr(road, "read_statuses", fake_read_statuses)
+    monkeypatch.setattr(road, "master_check", fake_master_check)
+    monkeypatch.setattr(road, "select_card", fake_select_card)
+    monkeypatch.setattr(road, "landed", fake_landed)
+    monkeypatch.setattr(road, "skip_changes", fake_skip_changes)
+    monkeypatch.setattr(road, "wait_ready", fake_wait_ready)
+    monkeypatch.setattr(road, "nap", fake_nap)
+
+    perfect_view = View([El("text", (0.2, 0.25, 0.6, 0.08), "PERFECT")], 10.0)
+
+    async def step(text, kind="info"):
+        pass
+
+    async def poke(x, y):
+        pass
+
+    async def send(msg):
+        pass
+
+    async def scene(pred=None, desc="", timeout=12.0):
+        return perfect_view
+
+    async def _scene(pred, desc, timeout=12.0):
+        return View([], 1.0)
+
+    r = SimpleNamespace(
+        args={"idol": "葛城リーリヤ【Agitato】", "fast": "1"},
+        road_stage=None,
+        road_trace="test-lesson-real-search.jsonl",
+        service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path), send=send, reader=None),
+        step=step,
+        poke=poke,
+        scene=scene,
+        _scene=_scene,
+    )
+    res = asyncio.run(road.play_battle(
+        r,
+        budget=0.15,
+        drinks=[],
+        is_lesson=True,
+        clear_score=30,
+        perfect_score=60,
+        battle_spec={"kind": "lesson", "turns": 3, "clear_score": 30, "perfect_score": 60},
+    ))
+
+    assert res.startswith("PERFECT:")
+    rows = [json.loads(line) for line in (tmp_path / "road" / "traces" / "test-lesson-real-search.jsonl").read_text().splitlines()]
+    play_rows = [row for row in rows if row.get("kind") != "final"]
+    assert [row["turn"] for row in play_rows] == [1, 2, 3]
+    assert [row["turns_left"] for row in play_rows] == [3, 2, 1]
+    assert any(row["play"] != "SKIP" for row in play_rows)
+    assert play_rows[-1]["sim_after"]["score"] > 0
+
+
+
