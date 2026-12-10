@@ -2046,6 +2046,113 @@ def test_in_produce_heal_transition_waits_while_non_hud_unknown_stops(tmp_path: 
     assert sleeps == [produce.UNKNOWN_RETRY_SLEEP_S] * (produce.UNKNOWN_HUD_MAX_RETRIES - 1)
 
 
+def test_pdrink_overflow_modal_and_post_lesson_stat_transition(tmp_path: Path):
+    """Regression for live `44_pdrink_overflow.jpg` (Pドリンク所持上限) and post-lesson `UP! /3000` transition."""
+    guard = ProduceGuard()
+    st = produce.ProduceState(run_id="t-pdrink-overflow", plan="センス", week=12, stamina=20, max_stamina=36)
+
+    # 1. Exact OCR elements from `44_pdrink_overflow.jpg`:
+    #    1 drink already selected (`好調3ターン`, wide button), `残す` dimmed, `あと2個選択`.
+    overflow_step1 = _view(
+        _el("button", "Pドリンク所持上限", 0.037, 0.096, 0.767, 0.049, state="secondary"),
+        _el("button", "固定体力消費2", 0.239, 0.663, 0.280, 0.058, state="secondary"),
+        _el("button", "好調3ターン", 0.076, 0.743, 0.850, 0.083, state="dim"),
+        _el("button", "残す", 0.324, 0.876, 0.354, 0.062, state="dim"),
+        _el("text", "Pドリンク所持数が上限に達しています。", 0.067, 0.170, 0.611, 0.027),
+        _el("text", "保持しておくドンク選んでください。", 0.072, 0.200, 0.617, 0.024),
+        _el("text", "受け取ったドリンク", 0.082, 0.267, 0.393, 0.028),
+        _el("text", "札か捨札にあるアイドル固有スル", 0.226, 0.327, 0.574, 0.024),
+        _el("text", "カード1枚を手札に移動", 0.224, 0.353, 0.367, 0.027),
+        _el("text", "消費体力減少3夕ーン", 0.291, 0.383, 0.328, 0.024),
+        _el("text", "手持ちのドリンク", 0.082, 0.445, 0.348, 0.028),
+        _el("text", "スド使用数追加+1", 0.233, 0.528, 0.476, 0.024),
+        _el("text", "パラメータ上昇量增加", 0.293, 0.605, 0.343, 0.027),
+        _el("text", "30%(3ターン)", 0.222, 0.634, 0.256, 0.025),
+        _el("text", "消費体力減少3ターン", 0.289, 0.662, 0.332, 0.027),
+        _el("text", "あと2個選択", 0.383, 0.902, 0.567, 0.070),
+        ts=44.0,
+    )
+    rep1 = produce.scout_scene(overflow_step1, st, deals=8, guard=guard)
+    assert rep1["screen"] == "drink_pick"
+    assert rep1["parsed"]["is_overflow"] is True
+    assert rep1["parsed"]["remaining_select"] == 2
+    assert rep1["parsed"]["confirm_enabled"] is False
+    rows1 = rep1["parsed"]["overflow_rows"]
+    assert len(rows1) == 4
+    assert [r["section"] for r in rows1] == ["received", "held", "held", "held"]
+    assert [r["selected"] for r in rows1] == [False, False, False, True]
+    assert rep1["recommendation"]["action"] == "select_overflow_drink"
+    assert rep1["planned_tap"] is not None
+    assert rep1["planned_tap"]["label"] != "残す"
+    assert rep1["planned_tap"]["label"] != "好調3ターン"
+    assert guard.check_tap(overflow_step1, rep1["planned_tap"]["label"], rep1["planned_tap"]["reason"])["decision"] == "allow"
+
+    # 2. After selecting row 0 (`受け取ったドリンク`), `あと1個選択` remains; must pick next unselected row.
+    overflow_step2 = _view(
+        _el("button", "Pドリンク所持上限", 0.037, 0.096, 0.767, 0.049, state="secondary"),
+        _el("button", "札か捨札にあるアイドル固有スル カード1枚を手札に移動", 0.076, 0.318, 0.850, 0.095, state="dim"),
+        _el("button", "好調3ターン", 0.076, 0.743, 0.850, 0.083, state="dim"),
+        _el("button", "残す", 0.324, 0.876, 0.354, 0.062, state="dim"),
+        _el("text", "Pドリンク所持数が上限に達しています。", 0.067, 0.170, 0.611, 0.027),
+        _el("text", "保持しておくドリンクを選んでください。", 0.072, 0.200, 0.617, 0.024),
+        _el("text", "受け取ったドリンク", 0.082, 0.267, 0.393, 0.028),
+        _el("text", "手持ちのドリンク", 0.082, 0.445, 0.348, 0.028),
+        _el("text", "スド使用数追加+1", 0.233, 0.528, 0.476, 0.024),
+        _el("text", "パラメータ上昇量增加", 0.293, 0.605, 0.343, 0.027),
+        _el("text", "30%(3ターン)", 0.222, 0.634, 0.256, 0.025),
+        _el("text", "消費体力減少3ターン", 0.289, 0.662, 0.332, 0.027),
+        _el("text", "あと1個選択", 0.383, 0.902, 0.567, 0.070),
+        ts=45.0,
+    )
+    rep2 = produce.scout_scene(overflow_step2, st, deals=8, guard=guard)
+    assert rep2["screen"] == "drink_pick"
+    assert rep2["parsed"]["is_overflow"] is True
+    assert rep2["parsed"]["remaining_select"] == 1
+    assert rep2["recommendation"]["action"] == "select_overflow_drink"
+    assert rep2["recommendation"]["row_index"] in (1, 2)
+    assert rep2["planned_tap"]["point"][1] != rep1["planned_tap"]["point"][1]
+
+    # 3. Once 3 drinks are selected, `残す` turns `primary` and `あとN個選択` disappears -> tap `残す`.
+    overflow_step3 = _view(
+        _el("button", "Pドリンク所持上限", 0.037, 0.096, 0.767, 0.049, state="secondary"),
+        _el("button", "札か捨札にあるアイドル固有スル", 0.076, 0.318, 0.850, 0.095, state="dim"),
+        _el("button", "スド使用数追加+1", 0.076, 0.498, 0.850, 0.085, state="dim"),
+        _el("button", "好調3ターン", 0.076, 0.743, 0.850, 0.083, state="dim"),
+        _el("button", "残す", 0.324, 0.876, 0.354, 0.062, state="primary"),
+        _el("text", "Pドリンク所持数が上限に達しています。", 0.067, 0.170, 0.611, 0.027),
+        _el("text", "保持しておくドリンクを選んでください。", 0.072, 0.200, 0.617, 0.024),
+        _el("text", "受け取ったドリンク", 0.082, 0.267, 0.393, 0.028),
+        _el("text", "手持ちのドリンク", 0.082, 0.445, 0.348, 0.028),
+        _el("text", "パラメータ上昇量增加", 0.293, 0.605, 0.343, 0.027),
+        ts=46.0,
+    )
+    rep3 = produce.scout_scene(overflow_step3, st, deals=8, guard=guard)
+    assert rep3["screen"] == "drink_pick"
+    assert rep3["parsed"]["is_overflow"] is True
+    assert rep3["parsed"]["confirm_enabled"] is True
+    assert rep3["parsed"]["remaining_select"] is None
+    assert rep3["recommendation"]["action"] == "confirm_overflow"
+    assert rep3["planned_tap"]["label"] == "残す"
+    assert guard.check_tap(overflow_step3, "残す", "confirm P-drink overflow (残す)")["decision"] == "allow"
+
+    # 4. Post-lesson stat-gain animation (`155 UP! | 771 | 616 | /3000`, `PERFECT`, `CLEAR`)
+    #    must be treated as a produce HUD transition so `produce_play` waits cleanly for `次へ`.
+    stat_anim = _view(
+        _el("text", "155 UP!", 0.40, 0.45),
+        _el("text", "771", 0.35, 0.50),
+        _el("text", "616", 0.55, 0.50),
+        _el("text", "/3000", 0.65, 0.50),
+        ts=47.0,
+    )
+    assert produce.classify_produce_screen(stat_anim) == "unknown"
+    assert produce._is_produce_hud_transition(stat_anim) is True
+
+    for marker in ("PERFECT", "CLEAR", "155 UP!", "/3000"):
+        v_mark = _view(_el("text", marker, 0.40, 0.40), ts=48.0)
+        assert produce._is_produce_hud_transition(v_mark) is True, f"marker={marker}"
+
+
+
 
 
 

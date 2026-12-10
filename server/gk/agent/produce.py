@@ -148,6 +148,10 @@ _UI_NOISE_EXACT: frozenset[str] = frozenset(
         "Pドリンク獲得",
         "Pドリンク交換",
         "Pドリンク購入",
+        "Pドリンク所持上限",
+        "受け取ったドリンク",
+        "手持ちのドリンク",
+        "残す",
         "Pアイテム",
         "Pポイント",
         "所持Pポイント",
@@ -549,8 +553,52 @@ def _is_acquire_confirm_text(text: str) -> bool:
     return any(w in ct for w in ("受け取る", "獲得する", "獲得"))
 
 
+_OVERFLOW_REMAINING_RE = re.compile(r"あと\s*(\d+)\s*(?:個|つ)?\s*選択")
+OVERFLOW_ROW_FALLBACK_Y: tuple[float, ...] = (0.367, 0.540, 0.660, 0.785)
+OVERFLOW_ROW_TAP_X = 0.55
+
+_OVERFLOW_EFFECT_WEIGHTS: tuple[tuple[str, float], ...] = (
+    ("スキルカード使用数追加", 140.0),
+    ("使用数追加", 130.0),
+    ("パラメータ上昇量増加", 85.0),
+    ("パラメータ上昇量", 80.0),
+    ("アイドル固有", 75.0),
+    ("手札に移動", 65.0),
+    ("絶好調", 60.0),
+    ("集中", 55.0),
+    ("好印象", 55.0),
+    ("やる気", 55.0),
+    ("消費体力減少", 45.0),
+    ("元気", 40.0),
+    ("好調", 35.0),
+    ("体力回復", 30.0),
+    ("スコア", 30.0),
+    ("ドロー", 25.0),
+    ("カードを引く", 25.0),
+)
+
+
+def _is_drink_overflow_screen(v: View, joined: str) -> bool:
+    """Return True when the `Pドリンク所持上限` (3-slot overflow) modal is on screen."""
+    if any(
+        w in joined
+        for w in (
+            "Pドリンク所持上限",
+            "Pドリンク所持数が上限",
+            "保持しておくドリンク",
+            "保持しておくドンク",
+        )
+    ):
+        return True
+    if "受け取ったドリンク" in joined and "手持ちのドリンク" in joined:
+        return True
+    return "保持しておく" in joined and "ドリンク" in joined and "残す" in joined
+
+
 def _is_picker_modal_chrome(v: View, joined: str) -> bool:
     """Return True if the screen clearly shows a card/drink/P-item picker modal (never a battle)."""
+    if _is_drink_overflow_screen(v, joined):
+        return True
     if any(w in joined for w in ("再抽選", "カード除去", "力ード除去", "獲得ガイド")):
         return True
     for e in v.elements:
@@ -860,7 +908,10 @@ def inspect_produce_screen(scene: Any, *, guard: ProduceGuard | None = None) -> 
                 f"confirmation modal (キャンセル+{modal_confirm_right.text})",
             )
 
-    # 9. P-drink / P-item pick / swap modal (check before card_pick when `Pドリンク`/`Pアイテム` is explicit).
+    # 9. P-drink / P-item pick / swap / overflow modal (check before card_pick when `Pドリンク`/`Pアイテム` is explicit).
+    if _is_drink_overflow_screen(v, joined):
+        return ScreenInfo("drink_pick", danger, ("Pドリンク所持上限",), "P-drink overflow (select 3 to keep)")
+
     has_card_chrome = any(w in joined for w in ("獲得ガイド", "カード除去", "力ード除去", "再抽選"))
 
     pitem_pick_words = ("受け取るPアイテム", "Pアイテム選択", "Pアイテム獲得")
@@ -1491,6 +1542,26 @@ class CardPickScreen:
 
 
 @dataclass
+class OverflowDrinkRow:
+    index: int
+    section: str  # "received" | "held"
+    text: str
+    point: tuple[float, float]
+    selected: bool = False
+    drink_name: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "index": self.index,
+            "section": self.section,
+            "text": self.text,
+            "point": [round(self.point[0], 4), round(self.point[1], 4)],
+            "selected": self.selected,
+            "drink_name": self.drink_name,
+        }
+
+
+@dataclass
 class DrinkPickScreen:
     candidates: list[OfferCandidate] = field(default_factory=list)
     skip_el: El | None = None
@@ -1499,6 +1570,9 @@ class DrinkPickScreen:
     slot_count: int = 3
     is_pitem: bool = False
     selected_name: str | None = None
+    is_overflow: bool = False
+    overflow_rows: list[OverflowDrinkRow] = field(default_factory=list)
+    remaining_select: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -1510,6 +1584,9 @@ class DrinkPickScreen:
             "slot_count": self.slot_count,
             "is_pitem": self.is_pitem,
             "selected_name": self.selected_name,
+            "is_overflow": self.is_overflow,
+            "overflow_rows": [r.to_dict() for r in self.overflow_rows],
+            "remaining_select": self.remaining_select,
         }
 
 
@@ -1811,11 +1888,155 @@ def _extract_picker_selected_title(v: View) -> str | None:
     return None
 
 
+def _score_overflow_row_text(text: str) -> float:
+    """Heuristic priority score for a `Pドリンク所持上限` row's effect description."""
+    ct = _clean(text)
+    if not ct:
+        return 0.0
+    score = 0.0
+    matched_extra_play = False
+    for kw, weight in _OVERFLOW_EFFECT_WEIGHTS:
+        if kw in ct:
+            if kw == "使用数追加" and matched_extra_play:
+                continue
+            if kw == "パラメータ上昇量" and "パラメータ上昇量増加" in ct:
+                continue
+            if kw == "スキルカード使用数追加":
+                matched_extra_play = True
+            score += weight
+    return score
+
+
+def _parse_overflow_drink_rows(
+    v: View,
+    names: Sequence[str],
+    *,
+    confirm_el: El | None = None,
+) -> list[OverflowDrinkRow]:
+    """Parse the 4 rows (1 received + 3 held) of the `Pドリンク所持上限` modal."""
+    recv_hdr = _find_any(v, ("受け取ったドリンク",), ("text", "button"))
+    held_hdr = _find_any(v, ("手持ちのドリンク",), ("text", "button"))
+    recv_bottom = (recv_hdr.box[1] + recv_hdr.box[3]) if recv_hdr is not None else 0.295
+    held_top = held_hdr.box[1] if held_hdr is not None else 0.445
+    held_bottom = (held_hdr.box[1] + held_hdr.box[3]) if held_hdr is not None else 0.473
+    bottom_limit = (confirm_el.box[1] - 0.01) if confirm_el is not None else 0.855
+
+    # Selected rows render with a warm yellow fill, which vision detects as a wide button (`w >= 0.65`).
+    selected_bands: list[tuple[float, float, list[str]]] = []
+    for e in v.elements:
+        if (
+            e.kind == "button"
+            and e.box[2] >= 0.65
+            and recv_bottom - 0.02 <= e.centre[1] <= bottom_limit
+        ):
+            y1 = e.box[1]
+            y2 = e.box[1] + e.box[3]
+            texts = [_clean(e.text)] if _clean(e.text) else []
+            for other in v.elements:
+                if other is e or other.kind not in ("text", "button"):
+                    continue
+                if other.box[0] < 0.15:
+                    continue
+                if y1 - 0.005 <= other.centre[1] <= y2 + 0.005:
+                    ot = _clean(other.text)
+                    if ot and ot not in texts:
+                        texts.append(ot)
+            selected_bands.append((y1, y2, texts))
+
+    def _in_selected_band(cy: float) -> bool:
+        return any(y1 - 0.005 <= cy <= y2 + 0.005 for y1, y2, _ in selected_bands)
+
+    raw_rows: list[tuple[float, str, str, bool]] = []
+    for y1, y2, texts in selected_bands:
+        cy = (y1 + y2) / 2.0
+        section = "received" if cy < held_top else "held"
+        raw_rows.append((cy, section, " ".join(texts), True))
+
+    # Unselected received drink row (between `受け取ったドリンク` and `手持ちのドリンク`).
+    recv_els = [
+        e for e in v.elements
+        if e.kind in ("text", "button")
+        and e.box[0] >= 0.15
+        and recv_bottom <= e.centre[1] < held_top - 0.005
+        and not _in_selected_band(e.centre[1])
+        and _clean(e.text)
+    ]
+    if recv_els:
+        recv_els.sort(key=lambda e: (e.box[1], e.box[0]))
+        y1 = min(e.box[1] for e in recv_els)
+        y2 = max(e.box[1] + e.box[3] for e in recv_els)
+        raw_rows.append(((y1 + y2) / 2.0, "received", " ".join(_clean(e.text) for e in recv_els), False))
+
+    # Unselected held drink rows (between `手持ちのドリンク` and `残す`).
+    held_els = [
+        e for e in v.elements
+        if e.kind in ("text", "button")
+        and e.box[0] >= 0.15
+        and held_bottom <= e.centre[1] < bottom_limit
+        and not _in_selected_band(e.centre[1])
+        and _clean(e.text)
+    ]
+    held_els.sort(key=lambda e: (e.box[1], e.box[0]))
+    clusters: list[list[El]] = []
+    for e in held_els:
+        if not clusters:
+            clusters.append([e])
+            continue
+        prev_bottom = max(item.box[1] + item.box[3] for item in clusters[-1])
+        if e.box[1] - prev_bottom > 0.030:
+            clusters.append([e])
+        else:
+            clusters[-1].append(e)
+    for cl in clusters:
+        y1 = min(e.box[1] for e in cl)
+        y2 = max(e.box[1] + e.box[3] for e in cl)
+        raw_rows.append(((y1 + y2) / 2.0, "held", " ".join(_clean(e.text) for e in cl), False))
+
+    # Fill any missing standard slot positions if OCR omitted a row entirely.
+    for idx, fy in enumerate(OVERFLOW_ROW_FALLBACK_Y):
+        if not any(abs(cy - fy) < 0.055 for cy, _, _, _ in raw_rows):
+            raw_rows.append((fy, "received" if idx == 0 else "held", "", False))
+
+    raw_rows.sort(key=lambda item: item[0])
+    rows: list[OverflowDrinkRow] = []
+    for i, (cy, section, text, selected) in enumerate(raw_rows):
+        matched = match_catalogue_name(text, names) if text else None
+        rows.append(
+            OverflowDrinkRow(
+                index=i,
+                section=section,
+                text=text,
+                point=(OVERFLOW_ROW_TAP_X, round(cy, 4)),
+                selected=selected,
+                drink_name=matched[0] if matched is not None else None,
+            )
+        )
+    return rows
+
+
 def parse_drink_offers(scene: Any, *, drink_names: Sequence[str] | None = None) -> DrinkPickScreen:
-    """Parse candidate P-drinks (or P-items) and action buttons on a P-drink / P-item pick / swap screen."""
+    """Parse candidate P-drinks (or P-items) and action buttons on a P-drink / P-item pick / swap / overflow screen."""
     v = _as_view(scene)
     names = tuple(drink_names) if drink_names is not None else _drink_names()
     joined = " ".join(_all_texts(v))
+    is_overflow = _is_drink_overflow_screen(v, joined)
+    if is_overflow:
+        confirm_el = _find_any(v, ("残す", "決定する", "決定", "交換する", "交換"), ("button",))
+        rem_m = _OVERFLOW_REMAINING_RE.search(joined)
+        remaining_select = int(rem_m.group(1)) if rem_m else None
+        overflow_rows = _parse_overflow_drink_rows(v, names, confirm_el=confirm_el)
+        return DrinkPickScreen(
+            candidates=_extract_offers(v, names, kind="drink", with_prices=False),
+            skip_el=None,
+            confirm_el=confirm_el,
+            replace_els=[],
+            slot_count=len(overflow_rows),
+            is_pitem=False,
+            selected_name=None,
+            is_overflow=True,
+            overflow_rows=overflow_rows,
+            remaining_select=remaining_select,
+        )
     replace_els = [
         e for e in v.elements
         if e.kind == "button" and any(w in _clean(e.text) for w in ("入れ替え", "交換", "破棄して獲得"))
@@ -2744,6 +2965,82 @@ def scout_scene(
     if info.kind == "drink_pick":
         dp = parse_drink_offers(v)
         result["parsed"] = dp.to_dict()
+        if dp.is_overflow:
+            selected_rows = [row for row in dp.overflow_rows if row.selected]
+            unselected_rows = [row for row in dp.overflow_rows if not row.selected]
+            can_confirm = (
+                dp.confirm_el is not None
+                and dp.confirm_el.state != "dim"
+                and (dp.remaining_select is None or dp.remaining_select == 0)
+            )
+            if can_confirm and dp.confirm_el is not None:
+                kept_names = [r.drink_name for r in selected_rows if r.drink_name]
+                rec_ov: dict[str, Any] = {
+                    "action": "confirm_overflow",
+                    "pick": None,
+                    "selected_count": len(selected_rows),
+                }
+                if len(kept_names) == produce_pick.DEFAULT_MAX_DRINK_SLOTS:
+                    rec_ov["resulting_drinks"] = kept_names
+                result["recommendation"] = rec_ov
+                result["planned_tap"] = {
+                    "label": dp.confirm_el.text,
+                    "point": list(dp.confirm_el.centre),
+                    "reason": "confirm P-drink overflow (残す)",
+                }
+                return result
+            if unselected_rows:
+                # If all unselected rows have recognized catalogue names, rank via Rust `produce_pick`.
+                named_unselected = [r for r in unselected_rows if r.drink_name]
+                best_row: OverflowDrinkRow
+                if len(named_unselected) == len(unselected_rows):
+                    ranked_ov = produce_pick.rank_drink_picks(
+                        st.to_state_cfg(),
+                        [r.drink_name for r in named_unselected if r.drink_name],
+                        max_slots=produce_pick.DEFAULT_MAX_DRINK_SLOTS,
+                        allow_skip=False,
+                        deals=deals,
+                    )
+                    top_name = ranked_ov[0].candidate if ranked_ov else None
+                    best_row = next(
+                        (r for r in named_unselected if r.drink_name == top_name),
+                        unselected_rows[0],
+                    )
+                else:
+                    best_row = max(
+                        unselected_rows,
+                        key=lambda r: (
+                            _score_overflow_row_text(r.text),
+                            1.0 if r.section == "held" else 0.0,
+                            -r.index,
+                        ),
+                    )
+                lbl = best_row.drink_name or best_row.text or f"Pドリンク{best_row.index + 1}"
+                rem_str = f", {dp.remaining_select} left" if dp.remaining_select is not None else ""
+                result["recommendation"] = {
+                    "action": "select_overflow_drink",
+                    "pick": best_row.drink_name or best_row.text,
+                    "row_index": best_row.index,
+                    "remaining_select": dp.remaining_select,
+                }
+                result["planned_tap"] = {
+                    "label": lbl,
+                    "point": list(best_row.point),
+                    "reason": f"select P-drink to keep ({best_row.section} #{best_row.index + 1}{rem_str})",
+                }
+                return result
+            if dp.confirm_el is not None:
+                result["recommendation"] = {
+                    "action": "confirm_overflow",
+                    "pick": None,
+                    "selected_count": len(selected_rows),
+                }
+                result["planned_tap"] = {
+                    "label": dp.confirm_el.text,
+                    "point": list(dp.confirm_el.centre),
+                    "reason": "confirm P-drink overflow (残す)",
+                }
+            return result
         cand_names = [d.name for d in dp.candidates]
         # Real 2-step P-drink / P-item picker: once an icon is tapped, `受け取る` turns `primary` (orange).
         if dp.confirm_el is not None and _clean(dp.confirm_el.text) == "受け取る" and dp.confirm_el.state == "primary":
@@ -3625,6 +3922,10 @@ _PRODUCE_HUD_TRANSITION_MARKERS: tuple[str, ...] = (
     "中間まで",
     "最終まで",
     "休む",
+    "UP!",
+    "/3000",
+    "PERFECT",
+    "CLEAR",
 )
 
 
@@ -3633,7 +3934,8 @@ def _is_produce_hud_transition(v: View) -> bool:
     joined = " ".join(_all_texts(v))
     if not joined:
         return False
-    if any(tok in joined for tok in _PRODUCE_HUD_TRANSITION_MARKERS):
+    joined_upper = joined.upper()
+    if any(tok in joined or tok in joined_upper for tok in _PRODUCE_HUD_TRANSITION_MARKERS):
         return True
     return bool(
         _STAMINA_RE.search(joined)
