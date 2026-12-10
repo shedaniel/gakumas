@@ -2176,6 +2176,47 @@ fn extract_pitem_popup_name(items: &[SceneItem], catalog: &ScreenCatalog) -> Opt
     best_name
 }
 
+fn match_trouble_card_name(stripped: &str) -> Option<&'static str> {
+    let key = name_key(stripped, true);
+    if let Some(&cand) = TROUBLE_CARD_NAMES
+        .iter()
+        .find(|&&t| name_key(t, false) == key)
+    {
+        return Some(cand);
+    }
+    let key_len = key.chars().count();
+    TROUBLE_CARD_NAMES
+        .iter()
+        .copied()
+        .find(|&t| {
+            let tk = name_key(t, false);
+            let tk_len = tk.chars().count();
+            key_len > tk_len && key_len <= tk_len + 2 && key.ends_with(&tk)
+        })
+}
+
+fn is_dialogue_prose_text(e: &SceneItem, ct: &str) -> bool {
+    if e.kind != "text" {
+        return false;
+    }
+    const PROSE_MARKERS: &[&str] = &[
+        "。", "、", "？", "！", "…", "「", "」",
+        "って", "の", "は", "が", "を", "に", "も",
+        "かな", "だよ", "だね", "ですね", "ます",
+    ];
+    PROSE_MARKERS.iter().any(|&m| ct.contains(m))
+}
+
+fn is_week_action_item(e: &SceneItem, min_y: f64) -> bool {
+    let ct = clean_text(&e.text);
+    e.centre()[1] >= min_y
+        && !is_dialogue_prose_text(e, &ct)
+        && !WEEK_NON_ACTION_MARKERS.iter().any(|&w| ct.contains(w))
+        && WEEK_ACTION_WORDS
+            .iter()
+            .any(|&w| ct.contains(&clean_text(w)))
+}
+
 fn extract_card_popup_name(items: &[SceneItem], catalog: &ScreenCatalog) -> Option<String> {
     let mut best_name: Option<String> = None;
     let mut best_score = 0.0f64;
@@ -2206,11 +2247,7 @@ fn extract_card_popup_name(items: &[SceneItem], catalog: &ScreenCatalog) -> Opti
             }
             continue;
         }
-        let key = name_key(stripped, true);
-        if let Some(&cand) = TROUBLE_CARD_NAMES
-            .iter()
-            .find(|&&t| name_key(t, false) == key)
-        {
+        if let Some(cand) = match_trouble_card_name(stripped) {
             if fallback_trouble.is_none()
                 || (fallback_trouble.as_deref() == Some("トラブル") && cand != "トラブル")
             {
@@ -2918,14 +2955,7 @@ pub fn inspect_produce_screen(
     // 6. Pre-compute weekly schedule cues.
     let week_action_els: Vec<&SceneItem> = items
         .iter()
-        .filter(|e| {
-            let ct = clean_text(&e.text);
-            e.centre()[1] >= 0.25
-                && !WEEK_NON_ACTION_MARKERS.iter().any(|&w| ct.contains(w))
-                && WEEK_ACTION_WORDS
-                    .iter()
-                    .any(|&w| ct.contains(&clean_text(w)))
-        })
+        .filter(|e| is_week_action_item(e, 0.25))
         .collect();
     let mut week_hits: Vec<String> = Vec::new();
     for e in &week_action_els {
@@ -3072,14 +3102,7 @@ pub fn inspect_produce_screen(
                 }
             }));
     let has_week_action_y20 = !week_action_els.is_empty()
-        || items.iter().any(|e| {
-            let ct = clean_text(&e.text);
-            e.centre()[1] >= 0.20
-                && !WEEK_NON_ACTION_MARKERS.iter().any(|&w| ct.contains(w))
-                && WEEK_ACTION_WORDS
-                    .iter()
-                    .any(|&w| ct.contains(&clean_text(w)))
-        });
+        || items.iter().any(|e| is_week_action_item(e, 0.20));
     const CARD_POPUP_EXACT_CHROME: &[&str] = &[
         "受け取る",
         "受け取らない",
@@ -3141,6 +3164,7 @@ pub fn inspect_produce_screen(
                 || (matches!(ct.as_str(), "手札" | "山札") && (e.kind == "button" || cy >= 0.80))
         });
 
+    let event_choices = parse_event_choices(items).choices;
     let has_card_reveal_context = popup_hits.is_empty()
         && has_in_produce_hud
         && !has_schedule_prompt
@@ -3152,8 +3176,7 @@ pub fn inspect_produce_screen(
         && !matches_receive_pick_prompt(&joined, 8, &["Pドリンク", "ドリンク"])
         && !matches_receive_pick_prompt(&joined, 8, &["Pアイテム", "アイテム", "アイテ"])
         && !has_picker_or_battle_chrome
-        && !matches_event_delta_re(&joined)
-        && parse_event_choices(items).choices.is_empty();
+        && !matches_event_delta_re(&joined);
 
     let mut extracted_card: Option<String> = None;
     if has_card_reveal_context {
@@ -3171,7 +3194,21 @@ pub fn inspect_produce_screen(
                     CARD_POPUP_EFFECT_PHRASES.iter().any(|&p| ct.contains(p))
                 }
             });
-            if has_centered_tile || has_new_badge || has_card_effect_cue {
+            let choices_are_only_reveal_box = event_choices.is_empty()
+                || (has_centered_tile
+                    && (has_card_effect_cue || has_new_badge)
+                    && event_choices.iter().all(|c| {
+                        let ct = clean_text(&c.text);
+                        let stripped = ct.trim_matches(is_pitem_title_trim_char).trim();
+                        let stripped = strip_trailing_badge_suffix(stripped).trim();
+                        matches!(ct.as_str(), "レッスン中1回" | "重複不可" | "消去")
+                            || name_key(stripped, true) == name_key(&card_popup_name, false)
+                            || match_trouble_card_name(stripped)
+                                == Some(card_popup_name.as_str())
+                    }));
+            if choices_are_only_reveal_box
+                && (has_centered_tile || has_new_badge || has_card_effect_cue)
+            {
                 let unique_cands: HashSet<String> = parse_card_offers(items, catalog)
                     .candidates
                     .into_iter()
@@ -5701,6 +5738,11 @@ pub fn parse_event_choices(items: &[SceneItem]) -> EventChoices {
         .map(|e| e.centre()[1])
         .collect();
 
+    let has_centered_reveal_tile = items.iter().any(|e| {
+        let [cx, cy] = e.centre();
+        e.kind == "tile" && (0.25..=0.75).contains(&cx) && (0.32..=0.66).contains(&cy)
+    });
+
     let mut raw_choices: Vec<usize> = Vec::new();
     let mut tooltip_indices: Vec<usize> = Vec::new();
     for (i, e) in items.iter().enumerate() {
@@ -5719,6 +5761,18 @@ pub fn parse_event_choices(items: &[SceneItem]) -> EventChoices {
             continue;
         }
         let cy = e.centre()[1];
+        if has_centered_reveal_tile
+            && (0.56..=0.78).contains(&cy)
+            && e.state != "primary"
+            && (matches!(ct.as_str(), "レッスン中1回" | "重複不可" | "消去")
+                || match_trouble_card_name(
+                    strip_trailing_badge_suffix(ct.trim_matches(is_pitem_title_trim_char).trim())
+                        .trim(),
+                )
+                .is_some())
+        {
+            continue;
+        }
         if EVENT_TOOLTIP_MARKERS.iter().any(|&m| ct.contains(m)) {
             if (0.35..=0.78).contains(&cy) {
                 tooltip_indices.push(i);

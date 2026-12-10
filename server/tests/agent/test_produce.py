@@ -4850,6 +4850,91 @@ def test_bare_home_missing_produce_btn_and_oshigoto_subscreen_never_popup_reward
     assert rep_aff["planned_tap"]["label"] == "次へ"
 
 
+def test_week15_live_nemuke_card_popup_and_ocr_icon_prefix_variant():
+    """Exact live Week 15 `眠気` reveal overlay (with `日本の授業って` subtitle and split
+    `レッスン中1回` / `眠気` buttons) AND the `因眠気` OCR icon-prefix variant must
+    classify as `popup_reward` (`card_popup`), record `acquired_card == "眠気"`, plan
+    a `ProduceGuard`-approved tap at `POPUP_DISMISS_POINT`, and never steal real
+    `event_choice` screens.
+    """
+    live_w15 = View(
+        [
+            El(kind="button", box=(0.044, 0.029, 0.222, 0.092), text="授業", state="secondary"),
+            El(kind="button", box=(0.735, 0.029, 0.222, 0.092), text="950 審查基準", state="secondary"),
+            El(kind="button", box=(0.37, 0.606, 0.261, 0.027), text="眠気", state="dim"),
+            El(kind="button", box=(0.102, 0.658, 0.294, 0.092), text="レッスン中1回", state="secondary"),
+            El(kind="button", box=(0.396, 0.658, 0.504, 0.092), text="眠気", state="secondary"),
+            El(kind="text", box=(0.45, 0.05, 0.152, 0.029), text="36/36"),
+            El(kind="text", box=(0.511, 0.083, 0.102, 0.03), text="400"),
+            El(kind="text", box=(0.104, 0.762, 0.267, 0.028), text="日本の授業って"),
+            El(kind="text", box=(0.1, 0.786, 0.631, 0.04), text="こういうのも聞かれるんだなあ……。"),
+            El(kind="tile", box=(0.367, 0.438, 0.27, 0.171), text=""),
+        ],
+        ts=6700.0,
+    )
+    guard = ProduceGuard()
+    st = produce.ProduceState(run_id="w15-nemuke-live")
+    rep = produce.scout_scene(live_w15, st, guard=guard)
+    assert rep["screen"] == "popup_reward"
+    assert "card_popup" in rep["screen_info"]["cues"]
+    assert rep["parsed"]["acquired_card"] == "眠気"
+    assert rep["recommendation"]["acquired_card"] == "眠気"
+    assert st.deck[-1] == "眠気"
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["point"] == pytest.approx(list(produce.POPUP_DISMISS_POINT), abs=1e-4)
+    assert (
+        guard.check_tap(live_w15, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"]
+        == "allow"
+    )
+
+    # Alternate frame where RapidOCR reads the small trouble icon before `眠気` as `因眠気`.
+    live_w15_prefix = View(
+        [
+            El(kind="button", box=(0.044, 0.029, 0.222, 0.092), text="授業", state="secondary"),
+            El(kind="button", box=(0.735, 0.029, 0.222, 0.092), text="950 審查基準", state="secondary"),
+            El(kind="button", box=(0.102, 0.658, 0.294, 0.092), text="レッスン中1回", state="secondary"),
+            El(kind="button", box=(0.396, 0.658, 0.504, 0.092), text="因眠気", state="secondary"),
+            El(kind="text", box=(0.45, 0.05, 0.152, 0.029), text="36/36"),
+            El(kind="text", box=(0.511, 0.083, 0.102, 0.03), text="400"),
+            El(kind="text", box=(0.104, 0.762, 0.267, 0.028), text="日本の授業って"),
+            El(kind="text", box=(0.1, 0.786, 0.631, 0.04), text="こういうのも聞かれるんだなあ……。"),
+            El(kind="tile", box=(0.367, 0.438, 0.27, 0.171), text=""),
+        ],
+        ts=6701.0,
+    )
+    st_prefix = produce.ProduceState(run_id="w15-nemuke-ocr-prefix")
+    rep_prefix = produce.scout_scene(live_w15_prefix, st_prefix, guard=ProduceGuard())
+    assert rep_prefix["screen"] == "popup_reward"
+    assert "card_popup" in rep_prefix["screen_info"]["cues"]
+    assert rep_prefix["parsed"]["acquired_card"] == "眠気"
+    assert rep_prefix["recommendation"]["acquired_card"] == "眠気"
+    assert st_prefix.deck[-1] == "眠気"
+    assert rep_prefix["planned_tap"] is not None
+    assert rep_prefix["planned_tap"]["point"] == pytest.approx(list(produce.POPUP_DISMISS_POINT), abs=1e-4)
+    assert (
+        guard.check_tap(
+            live_w15_prefix,
+            rep_prefix["planned_tap"]["label"],
+            rep_prefix["planned_tap"]["reason"],
+        )["decision"]
+        == "allow"
+    )
+
+    # Real `event_choice` screens must never be stolen by `card_popup`.
+    real_event = View(
+        [
+            El(kind="button", box=(0.044, 0.029, 0.222, 0.092), text="授業", state="secondary"),
+            El(kind="button", box=(0.735, 0.029, 0.222, 0.092), text="950 審查基準", state="secondary"),
+            El(kind="text", box=(0.45, 0.05, 0.152, 0.029), text="36/36"),
+            El(kind="button", box=(0.10, 0.50, 0.80, 0.06), text="楽しい戦国時代を", state="secondary"),
+            El(kind="button", box=(0.10, 0.59, 0.80, 0.06), text="携帯電話投げ", state="secondary"),
+            El(kind="button", box=(0.10, 0.68, 0.80, 0.06), text="水分補給もお忘れなく", state="secondary"),
+        ],
+        ts=6702.0,
+    )
+    assert produce.classify_produce_screen(real_event) == "event_choice"
+
+
 
 
 

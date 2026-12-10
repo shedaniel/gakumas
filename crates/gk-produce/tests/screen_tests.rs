@@ -813,3 +813,68 @@ fn test_bare_home_missing_produce_btn_and_oshigoto_subscreen_never_popup_reward(
     assert_eq!(info_aff.kind, ScreenKind::PopupReward);
     assert!(info_aff.cues.contains(&"親愛度".to_string()));
 }
+
+#[test]
+fn test_week15_live_nemuke_card_popup_and_ocr_icon_prefix_variant() {
+    let cat = sample_catalog();
+    let opts = InspectOptions::default();
+
+    // Exact live Week 15 `眠気` reveal overlay (dialogue mentions `授業` and card box is split
+    // into `レッスン中1回` + `眠気` secondary buttons paired with a centered starburst tile).
+    let live_w15 = vec![
+        el_state("button", "授業", 0.044, 0.029, 0.222, 0.092, "secondary"),
+        el_state("button", "950 審查基準", 0.735, 0.029, 0.222, 0.092, "secondary"),
+        el_state("button", "眠気", 0.370, 0.606, 0.261, 0.027, "dim"),
+        el_state("button", "レッスン中1回", 0.102, 0.658, 0.294, 0.092, "secondary"),
+        el_state("button", "眠気", 0.396, 0.658, 0.504, 0.092, "secondary"),
+        el("text", "36/36", 0.450, 0.050, 0.152, 0.029),
+        el("text", "400", 0.511, 0.083, 0.102, 0.030),
+        el("text", "日本の授業って", 0.104, 0.762, 0.267, 0.028),
+        el("text", "こういうのも聞かれるんだなあ……。", 0.100, 0.786, 0.631, 0.040),
+        el("tile", "", 0.367, 0.438, 0.270, 0.171),
+    ];
+    assert!(parse_event_choices(&live_w15).choices.is_empty());
+    let info = inspect_produce_screen(&live_w15, &cat, opts);
+    assert_eq!(info.kind, ScreenKind::PopupReward);
+    assert!(info.cues.contains(&"card_popup".to_string()));
+    assert_eq!(info.acquired_card.as_deref(), Some("眠気"));
+
+    // Alternate frame where RapidOCR reads the trouble icon before `眠気` as `因眠気`,
+    // even without the upper `dim` label or subtitle dialogue below.
+    let live_w15_ocr_prefix = vec![
+        el_state("button", "授業", 0.044, 0.029, 0.222, 0.092, "secondary"),
+        el_state("button", "950 審查基準", 0.735, 0.029, 0.222, 0.092, "secondary"),
+        el_state("button", "レッスン中1回", 0.102, 0.658, 0.294, 0.092, "secondary"),
+        el_state("button", "因眠気", 0.396, 0.658, 0.504, 0.092, "secondary"),
+        el("text", "36/36", 0.450, 0.050, 0.152, 0.029),
+        el("text", "400", 0.511, 0.083, 0.102, 0.030),
+        el("tile", "", 0.367, 0.438, 0.270, 0.171),
+    ];
+    assert!(parse_event_choices(&live_w15_ocr_prefix).choices.is_empty());
+    let info_prefix = inspect_produce_screen(&live_w15_ocr_prefix, &cat, opts);
+    assert_eq!(info_prefix.kind, ScreenKind::PopupReward);
+    assert!(info_prefix.cues.contains(&"card_popup".to_string()));
+    assert_eq!(info_prefix.acquired_card.as_deref(), Some("眠気"));
+
+    // Empty catalog fallback still resolves `因眠気` -> `眠気`.
+    let empty_cat = ScreenCatalog::from_names(&[], &[], &[]);
+    let info_empty_cat = inspect_produce_screen(&live_w15_ocr_prefix, &empty_cat, opts);
+    assert_eq!(info_empty_cat.kind, ScreenKind::PopupReward);
+    assert_eq!(info_empty_cat.acquired_card.as_deref(), Some("眠気"));
+
+    // Real `event_choice` screens must NEVER be stolen by `card_popup`.
+    let real_event_choices = vec![
+        el_state("button", "授業", 0.044, 0.029, 0.222, 0.092, "secondary"),
+        el_state("button", "950 審查基準", 0.735, 0.029, 0.222, 0.092, "secondary"),
+        el("text", "36/36", 0.450, 0.050, 0.152, 0.029),
+        el_state("button", "楽しい戦国時代を", 0.10, 0.50, 0.80, 0.06, "secondary"),
+        el_state("button", "携帯電話投げ", 0.10, 0.59, 0.80, 0.06, "secondary"),
+        el_state("button", "水分補給もお忘れなく", 0.10, 0.68, 0.80, 0.06, "secondary"),
+    ];
+    let ev = parse_event_choices(&real_event_choices);
+    assert_eq!(ev.choices.len(), 3);
+    assert_eq!(
+        classify_produce_screen(&real_event_choices, &cat, opts),
+        ScreenKind::EventChoice
+    );
+}
