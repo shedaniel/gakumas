@@ -1057,7 +1057,13 @@ def test_parse_statuses_collects_stackable_pct_and_deduplicates_pages():
     m.sync_status(st, 30, 0)
     assert m.s.pct["boost_impression"] == ((25, None), (200, 4))
     assert m.s.pct["score_boost"] == ((50, None), (80, 3))
-    assert sim._pct(m.s, "boost_impression") == 225
+
+    # Rust engine sums both stacks on end_turn: 40 * (1 + 2.25) * (1 + 1.30) * 10 = 2990, and ticks timed stacks.
+    m.s.impression = 40
+    sim.end_turn(m.s, random.Random(0))
+    assert m.s.score == 2990
+    assert m.s.pct["boost_impression"] == ((25, None), (200, 3))
+    assert m.s.pct["score_boost"] == ((50, None), (80, 2))
 
 
 def test_parse_statuses_overwrites_clipped_empty_row_on_later_page():
