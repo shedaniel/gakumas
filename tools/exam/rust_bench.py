@@ -153,7 +153,8 @@ def run_parity(gk_py, lib, q12_path: Path | None) -> None:
     print(f"  checked {checked_states} mid-battle states across {sorted(by_plan.keys())}")
     print(f"  search.value parity:    max_abs_diff = {max(val_diffs):.3e}, mean = {statistics.fmean(val_diffs):.3e}")
     if mlp_diffs:
-        print(f"  q12.npz raw MLP parity: max_abs_diff = {max(mlp_diffs):.3e}, mean = {statistics.fmean(mlp_diffs):.3e}")
+        mname = q12_path.name if q12_path else "model"
+        print(f"  {mname} raw MLP parity: max_abs_diff = {max(mlp_diffs):.3e}, mean = {statistics.fmean(mlp_diffs):.3e}")
 
     # Throughput comparison on a representative stage (first センス ok problem)
     sample_cfg = by_plan["センス"][0]
@@ -196,8 +197,9 @@ def run_parity(gk_py, lib, q12_path: Path | None) -> None:
     print(f"    Python heuristic race:   {py_rolls / dt_py:8.1f} rollouts/s ({py_rolls} in {dt_py:.2f}s)")
     print(f"    Rust   heuristic race:   {rs_rps:8.1f} rollouts/s ({rs_rps / max(py_rolls / dt_py, 1e-6):.1f}x faster)")
     if rs_model is not None:
-        print(f"    Python q12 distill race: {py_distill_rps:8.1f} rollouts/s")
-        print(f"    Rust   q12 distill race: {rs_distill_rps:8.1f} rollouts/s ({rs_distill_rps / max(py_distill_rps, 1e-6):.1f}x faster)")
+        mname = q12_path.name if q12_path else "model"
+        print(f"    Python {mname} distill race: {py_distill_rps:8.1f} rollouts/s")
+        print(f"    Rust   {mname} distill race: {rs_distill_rps:8.1f} rollouts/s ({rs_distill_rps / max(py_distill_rps, 1e-6):.1f}x faster)")
 
     # 5) Coupled-deal deck evaluation speed (24 decks x 16 deals on 1 core)
     decks = [list(sample_cfg["deck"]) for _ in range(24)]
@@ -206,12 +208,13 @@ def run_parity(gk_py, lib, q12_path: Path | None) -> None:
     dt_deck_h = time.perf_counter() - t0
     print(f"    Rust coupled rollout_deck (heuristic, 16 deals): {24 / dt_deck_h:7.1f} decks/s/core")
     if rs_model is not None:
+        mname = q12_path.name if q12_path else "model"
         t0 = time.perf_counter()
         _ = gk_py.rollout_deck(
             lib, cfg_json, decks, n_deals=16, seed0=5000, coupled=True, workers=1, model=rs_model,
         )
         dt_deck_d = time.perf_counter() - t0
-        print(f"    Rust coupled rollout_deck (q12,       16 deals): {24 / dt_deck_d:7.1f} decks/s/core")
+        print(f"    Rust coupled rollout_deck ({mname}, 16 deals): {24 / dt_deck_d:7.1f} decks/s/core")
 
 
 def _run_py_race_proc(args: tuple) -> dict:
@@ -265,9 +268,11 @@ def run_idolroad(
     workers: int,
     status_filter: set[str],
     known_deal: bool = False,
+    max_rollouts: int | None = None,
+    dataset: str = "idolroad",
 ) -> None:
-    d = gbench.load("idolroad")
-    assert d is not None, "idolroad dataset not found under GK_DATA/gbench"
+    d = gbench.load(dataset)
+    assert d is not None, f"{dataset} dataset not found under GK_DATA/gbench"
     hiro = {
         pid: {int(k): v[0] for k, v in eps.items()}
         for pid, eps in ((d.get("hiro") or {}).get("episodes") or {}).items()
@@ -297,7 +302,10 @@ def run_idolroad(
     if limit > 0:
         problems = problems[:limit]
 
-    print(f"\n== gakumas-bench idolroad ({len(problems)} problems, slot 0, budget={budget}s, jobs={jobs}, workers={workers}) ==")
+    print(
+        f"\n== gakumas-bench {dataset} ({len(problems)} problems, slot 0, "
+        f"budget={budget}s, max_rollouts={max_rollouts}, jobs={jobs}, workers={workers}) =="
+    )
 
     for mode in modes:
         t0 = time.perf_counter()
@@ -306,13 +314,41 @@ def run_idolroad(
         def run_one(item: dict) -> dict:
             if mode == "rust-race":
                 e = gk_py.PyExam.from_stage_json(lib, item["cfg_json"], seed=0)
-                r = e.play_game(budget=budget, workers=workers, seed=0, known_deal=known_deal)
+                r = e.play_game(
+                    budget=budget, max_rollouts=max_rollouts, workers=workers, seed=0, known_deal=known_deal,
+                )
                 return {**item, **r}
             elif mode == "rust-distill":
-                assert rs_model is not None, "q12.npz not found"
+                assert rs_model is not None, "distilled model not found"
                 e = gk_py.PyExam.from_stage_json(lib, item["cfg_json"], seed=0)
-                r = e.play_game(budget=budget, workers=workers, seed=0, model=rs_model, known_deal=known_deal)
+                r = e.play_game(
+                    budget=budget, max_rollouts=max_rollouts, workers=workers, seed=0,
+                    model=rs_model, known_deal=known_deal,
+                )
                 return {**item, **r}
+            elif mode.startswith("rust-hybrid:"):
+                assert rs_model is not None, "distilled model not found"
+                distill_plans = {x.strip() for x in mode.split(":", 1)[1].split("+") if x.strip()}
+                e = gk_py.PyExam.from_stage_json(lib, item["cfg_json"], seed=0)
+                use_m = rs_model if item["plan"] in distill_plans else None
+                r = e.play_game(
+                    budget=budget, max_rollouts=max_rollouts, workers=workers, seed=0,
+                    model=use_m, known_deal=known_deal,
+                )
+                return {**item, **r}
+            elif mode == "rust-greedy":
+                e = gk_py.PyExam.from_stage_json(lib, item["cfg_json"], seed=0)
+                ts = time.perf_counter()
+                sc, _ = e.playout(seed=0)
+                dt = time.perf_counter() - ts
+                return {**item, "score": int(round(sc)), "decisions": 0, "total_rollouts": 1, "think_s": dt, "think_max_s": dt}
+            elif mode == "rust-distill-greedy":
+                assert rs_model is not None, "distilled model not found"
+                e = gk_py.PyExam.from_stage_json(lib, item["cfg_json"], seed=0)
+                ts = time.perf_counter()
+                sc, _ = e.playout(seed=0, model=rs_model)
+                dt = time.perf_counter() - ts
+                return {**item, "score": int(round(sc)), "decisions": 0, "total_rollouts": 1, "think_s": dt, "think_max_s": dt}
             elif mode == "rust-race-d2":
                 e = gk_py.PyExam.from_stage_json(lib, item["cfg_json"], seed=0)
                 r = e.play_game(budget=budget, workers=workers, seed=0, depth=2, known_deal=known_deal)
@@ -412,14 +448,70 @@ def run_idolroad(
         print("  by plan: " + " | ".join(parts))
 
 
+def run_stages(
+    gk_py,
+    lib,
+    model_path: Path | None,
+    stage_names: list[str],
+    seeds: int,
+    budget: float,
+    max_rollouts: int | None,
+    jobs: int,
+    workers: int,
+) -> None:
+    from gk.config import CONFIG
+
+    rs_model = gk_py.PyDistillModel.load(str(model_path)) if model_path and model_path.is_file() else None
+    assert rs_model is not None, f"distilled model not found: {model_path}"
+    stages_dir = CONFIG.data / "road" / "stages"
+
+    print(
+        f"\n== Held-out live road stages ({', '.join(stage_names)}, {seeds} seeds, "
+        f"budget={budget}s, max_rollouts={max_rollouts}) =="
+    )
+    for name in stage_names:
+        p = stages_dir / f"{name}.json"
+        if not p.is_file():
+            print(f"  {name}: MISSING ({p})")
+            continue
+        cfg = ensure_compiled(json.loads(p.read_text()))
+        cfg_json = json.dumps(cfg, ensure_ascii=False)
+
+        def eval_seed(seed: int) -> tuple[float, float, int, int]:
+            e1 = gk_py.PyExam.from_stage_json(lib, cfg_json, seed=seed)
+            gh, _ = e1.playout(seed=seed)
+            e2 = gk_py.PyExam.from_stage_json(lib, cfg_json, seed=seed)
+            gd, _ = e2.playout(seed=seed, model=rs_model)
+            e3 = gk_py.PyExam.from_stage_json(lib, cfg_json, seed=seed)
+            rh = e3.play_game(budget=budget, max_rollouts=max_rollouts, workers=workers, seed=seed)["score"]
+            e4 = gk_py.PyExam.from_stage_json(lib, cfg_json, seed=seed)
+            rd = e4.play_game(budget=budget, max_rollouts=max_rollouts, workers=workers, seed=seed, model=rs_model)["score"]
+            return gh, gd, rh, rd
+
+        with ThreadPoolExecutor(max_workers=jobs) as ex:
+            rows = list(ex.map(eval_seed, range(100, 100 + seeds)))
+        m_gh = statistics.fmean(r[0] for r in rows)
+        m_gd = statistics.fmean(r[1] for r in rows)
+        m_rh = statistics.fmean(r[2] for r in rows)
+        m_rd = statistics.fmean(r[3] for r in rows)
+        print(
+            f"  {name:14s} | greedy: heur {m_gh:8.0f} vs distill {m_gd:8.0f} (x{m_gd / max(m_gh, 1):.3f}) | "
+            f"race: heur {m_rh:8.0f} vs distill {m_rd:8.0f} (x{m_rd / max(m_rh, 1):.3f})"
+        )
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--so", type=Path, default=None)
     ap.add_argument("--model", type=Path, default=Path.home() / ".cache/gk-research/q12.npz")
     ap.add_argument("--parity", action="store_true")
     ap.add_argument("--idolroad", action="store_true")
+    ap.add_argument("--dataset", default="idolroad")
+    ap.add_argument("--stages", default="", help="Comma-separated saved road stage stems to spot-check")
+    ap.add_argument("--stage-seeds", type=int, default=16)
     ap.add_argument("--modes", default="rust-race,rust-distill")
     ap.add_argument("--budget", type=float, default=0.5)
+    ap.add_argument("--max-rollouts", type=int, default=None)
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--jobs", type=int, default=min(8, os.cpu_count() or 4))
     ap.add_argument("--workers", type=int, default=1)
@@ -446,6 +538,20 @@ def main() -> None:
             a.workers,
             set(a.status.split(",")),
             known_deal=a.known,
+            max_rollouts=a.max_rollouts,
+            dataset=a.dataset,
+        )
+    if a.stages:
+        run_stages(
+            gk_py,
+            lib,
+            a.model,
+            [s.strip() for s in a.stages.split(",") if s.strip()],
+            a.stage_seeds,
+            a.budget,
+            a.max_rollouts,
+            a.jobs,
+            a.workers,
         )
 
 
