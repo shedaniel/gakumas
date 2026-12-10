@@ -3261,6 +3261,146 @@ def test_post_produce_result_sequence_records_rank_score_memory_and_advances_ban
     assert saved2["memory_generated"] is True
 
 
+def test_final_produce_eval_screen_classifies_as_result_and_parses_rank_score():
+    """Exact live `最終プロデュース評価 | 8453 | A | TAPで次へ` scene must classify as `result`
+    BEFORE `popup_reward`, capture `rank="A"` and `score=8453`, and tap `TAPで次へ`.
+    """
+    live_eval_scene = {
+        "ts": 920.0,
+        "elements": [
+            {"kind": "text", "box": [0.22, 0.14, 0.56, 0.045], "text": "最終プロデュース評価"},
+            {"kind": "text", "box": [0.36, 0.36, 0.28, 0.06], "text": "8453"},
+            {"kind": "text", "box": [0.43, 0.25, 0.14, 0.08], "text": "A"},
+            {"kind": "text", "box": [0.3741, 0.876, 0.2537, 0.0385], "text": "TAPで次へ"},
+        ],
+    }
+    guard = ProduceGuard()
+    rep = produce.scout_scene(live_eval_scene, guard=guard)
+    assert rep["screen"] == "result"
+    assert rep["parsed"]["rank"] == "A"
+    assert rep["parsed"]["score"] == 8453
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "TAPで次へ"
+    assert guard.check_tap(live_eval_scene, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # Reordered elements (score and rank appearing before header) still parse standalone score and rank.
+    reordered_eval_scene = {
+        "ts": 921.0,
+        "elements": [
+            {"kind": "text", "box": [0.43, 0.25, 0.14, 0.08], "text": "S+"},
+            {"kind": "text", "box": [0.36, 0.36, 0.28, 0.06], "text": "14820"},
+            {"kind": "text", "box": [0.22, 0.14, 0.56, 0.045], "text": "最終プロデュース評価"},
+            {"kind": "text", "box": [0.3741, 0.876, 0.2537, 0.0385], "text": "TAPで次へ"},
+        ],
+    }
+    rep2 = produce.scout_scene(reordered_eval_scene, guard=guard)
+    assert rep2["screen"] == "result"
+    assert rep2["parsed"]["rank"] == "S+"
+    assert rep2["parsed"]["score"] == 14820
+    assert rep2["planned_tap"]["label"] == "TAPで次へ"
+
+
+def test_memory_photo_select_screen_classifies_as_result_and_taps_next():
+    """Exact live `メモリーにするフォトを選んでください` scene must classify as `result` with
+    `memory_generated=True` and tap the active `次へ` button (NEVER `端末保存` or `アルバム保存`).
+    """
+    live_photo_scene = {
+        "ts": 930.0,
+        "elements": [
+            {"kind": "button", "state": "dim", "box": [0.0981, 0.2594, 0.3907, 0.0365], "text": "このフォトをアルバムに保存"},
+            {"kind": "button", "state": "secondary", "box": [0.5315, 0.8146, 0.1611, 0.0302], "text": "端末保存"},
+            {"kind": "button", "state": "secondary", "box": [0.7148, 0.8115, 0.2259, 0.0385], "text": "アルバム保存"},
+            {"kind": "button", "state": "primary", "box": [0.3352, 0.8771, 0.3315, 0.0583], "text": "次へ"},
+            {"kind": "text", "box": [0.2019, 0.3365, 0.6019, 0.0208], "text": "メモリーにするフォトを選んでください"},
+            {"kind": "text", "box": [0.2259, 0.3854, 0.0963, 0.0177], "text": "自動撮影"},
+            {"kind": "text", "box": [0.5204, 0.3854, 0.1, 0.0177], "text": "自動撮影"},
+            {"kind": "text", "box": [0.5037, 0.5146, 0.0222, 0.0083], "text": "9"},
+        ],
+    }
+    guard = ProduceGuard()
+    rep = produce.scout_scene(live_photo_scene, guard=guard)
+    assert rep["screen"] == "result"
+    assert rep["parsed"]["memory_generated"] is True
+    assert rep["parsed"]["rank"] is None
+    assert rep["parsed"]["score"] is None
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "次へ"
+    assert "保存" not in rep["planned_tap"]["label"]
+    assert abs(rep["planned_tap"]["point"][0] - 0.50095) < 0.002
+    assert abs(rep["planned_tap"]["point"][1] - 0.90625) < 0.002
+    assert guard.check_tap(live_photo_scene, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+
+def test_ending_cutscene_25_blank_frames_with_ocr_glitches_does_not_abort(tmp_path: Path, monkeypatch):
+    """A 25+ frame blank ending cutscene (with brief 1-2 frame OCR glitches like `SeP2`, `5er3`)
+    must NOT prematurely stop `produce_play` before `最終プロデュース評価` and photo selection appear.
+    """
+    assert produce.UNKNOWN_LOADING_MAX_RETRIES == 45
+    monkeypatch.setattr(produce, "UNKNOWN_RETRY_SLEEP_S", 0.0)
+
+    views: list[View] = []
+    ts = 1000.0
+    # 10 blank frames -> 2 OCR glitch frames -> 10 blank frames -> 2 OCR glitch frames -> 5 blank frames (25 blank total).
+    for _ in range(10):
+        views.append(_view(ts=ts))
+        ts += 1.0
+    views.append(_view(_el("text", "SeP2", 0.42, 0.50, 0.12, 0.04), ts=ts))
+    ts += 1.0
+    views.append(_view(_el("text", "5er3", 0.42, 0.50, 0.12, 0.04), ts=ts))
+    ts += 1.0
+    for _ in range(10):
+        views.append(_view(ts=ts))
+        ts += 1.0
+    views.append(_view(_el("text", "Step 3", 0.42, 0.50, 0.14, 0.04), ts=ts))
+    ts += 1.0
+    views.append(_view(_el("text", "5er3", 0.42, 0.50, 0.12, 0.04), ts=ts))
+    ts += 1.0
+    for _ in range(5):
+        views.append(_view(ts=ts))
+        ts += 1.0
+
+    # Followed by exact live ending screens: 最終プロデュース評価 -> メモリーにするフォト -> 完了.
+    views.append(produce._as_view({
+        "ts": ts,
+        "elements": [
+            {"kind": "text", "box": [0.22, 0.14, 0.56, 0.045], "text": "最終プロデュース評価"},
+            {"kind": "text", "box": [0.36, 0.36, 0.28, 0.06], "text": "8453"},
+            {"kind": "text", "box": [0.43, 0.25, 0.14, 0.08], "text": "A"},
+            {"kind": "text", "box": [0.3741, 0.876, 0.2537, 0.0385], "text": "TAPで次へ"},
+        ],
+    }))
+    ts += 1.0
+    views.append(produce._as_view({
+        "ts": ts,
+        "elements": [
+            {"kind": "button", "state": "dim", "box": [0.0981, 0.2594, 0.3907, 0.0365], "text": "このフォトをアルバムに保存"},
+            {"kind": "button", "state": "secondary", "box": [0.5315, 0.8146, 0.1611, 0.0302], "text": "端末保存"},
+            {"kind": "button", "state": "secondary", "box": [0.7148, 0.8115, 0.2259, 0.0385], "text": "アルバム保存"},
+            {"kind": "button", "state": "primary", "box": [0.3352, 0.8771, 0.3315, 0.0583], "text": "次へ"},
+            {"kind": "text", "box": [0.2019, 0.3365, 0.6019, 0.0208], "text": "メモリーにするフォトを選んでください"},
+            {"kind": "text", "box": [0.2259, 0.3854, 0.0963, 0.0177], "text": "自動撮影"},
+        ],
+    }))
+    ts += 1.0
+    views.append(_view(
+        _el("text", "プロデュース結果", 0.25, 0.08, 0.50, 0.05),
+        _el("button", "完了", 0.35, 0.87, 0.30, 0.06, state="primary"),
+        ts=ts,
+    ))
+
+    run = FakeProduceRun(views, args={"dry_run": "0", "max_steps": "60"}, data_dir=tmp_path)
+    summary = asyncio.run(produce.produce_play(run))
+    assert "produce complete: rank A, score 8,453" in summary
+    assert [lbl for lbl, _, _ in run.taps] == ["TAPで次へ", "次へ", "完了"]
+
+    saved = json.loads(next((tmp_path / "produce" / "runs").glob("*.json")).read_text())
+    assert saved["status"] == "done"
+    assert saved["final_rank"] == "A"
+    assert saved["final_score"] == 8453
+    assert saved["memory_generated"] is True
+
+
+
 
 
 

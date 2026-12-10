@@ -266,7 +266,8 @@ _RANK_LABELED_RE = re.compile(
     r"(?:評価ランク|最終評価|総合評価|ランク)\s*[:：]?\s*(SS\+|SS|S\+|S|A\+|A|B\+|B|C\+|C|D\+|D|E\+|E|F\+|F)(?![A-Za-z])"
 )
 _RANK_RE = re.compile(r"(?<![A-Za-z])(SS\+|SS|S\+|S|A\+|A|B\+|B|C\+|C)(?![A-Za-z])")
-_SCORE_RE = re.compile(r"(?:最終評価|総合評価|評価値|スコア|Pt)\D{0,6}(\d[\d,]{2,7})")
+_SCORE_RE = re.compile(r"(?:最終プロデュース評価|最終評価|総合評価|評価値|スコア|Pt)\D{0,6}(\d[\d,]{2,7})")
+_STANDALONE_SCORE_RE = re.compile(r"^(?:\d{1,3},\d{3}|\d{3,6})$")
 _PRICE_P_RE = re.compile(r"(?<!\d)(\d{1,4})\s*(?:Pポイント|Ppt|P)(?![A-Za-z])")
 _PPOINT_LABEL_RE = re.compile(r"(?:所持)?Pポイント\s*[:：]?\s*(\d{1,5})")
 _PPOINT_TRAILING_RE = re.compile(r"(?<!\d)(\d{1,5})\s*(?:Pポイント|Ppt)(?![A-Za-z])")
@@ -821,10 +822,13 @@ def inspect_produce_screen(scene: Any, *, guard: ProduceGuard | None = None) -> 
     result_words = (
         "プロデュース結果",
         "プロデュース完了",
+        "最終プロデュース評価",
         "最終評価",
         "総合評価",
         "メモリー生成",
         "メモリー獲得",
+        "メモリーにするフォト",
+        "このフォトをアルバムに保存",
         "プロデュースリザルト",
         "最終試験結果",
     )
@@ -2648,21 +2652,35 @@ def parse_result_screen(scene: Any) -> dict[str, Any]:
         rank = m.group(1)
     if rank is None:
         for e in v.elements:
-            ct = _clean(e.text)
-            if m := _RANK_RE.search(ct):
-                rank = m.group(1)
-                break
-    if rank is None:
-        for e in v.elements:
             ct = _clean(e.text).upper()
             if ct in _RANK_TOKEN_EXACT:
                 rank = ct
                 break
+    if rank is None:
+        for e in v.elements:
+            ct = _clean(e.text)
+            if m := _RANK_RE.search(ct):
+                rank = m.group(1)
+                break
+    is_memory_photo = any(
+        w in joined
+        for w in ("メモリーにするフォト", "このフォトをアルバムに保存")
+    )
     score = None
     if m := _SCORE_RE.search(joined):
         score = int(m.group(1).replace(",", ""))
     elif m := re.search(r"(\d[\d,]{2,7})\s*Pt", joined, re.IGNORECASE):
         score = int(m.group(1).replace(",", ""))
+    elif not is_memory_photo:
+        numeric_scores: list[int] = []
+        for e in v.elements:
+            if e.kind == "button":
+                continue
+            ct = _clean(e.text)
+            if _STANDALONE_SCORE_RE.fullmatch(ct):
+                numeric_scores.append(int(ct.replace(",", "")))
+        if numeric_scores:
+            score = max(numeric_scores)
     result_btn_words = ("完了", "終了", "プロデュース終了", "次へ", "決定", "OK", "閉じる")
     bottom_btns = [
         e for e in v.elements
@@ -2679,7 +2697,7 @@ def parse_result_screen(scene: Any) -> dict[str, Any]:
     return {
         "rank": rank,
         "score": score,
-        "memory_generated": ("メモリー生成" in joined) or ("メモリー獲得" in joined),
+        "memory_generated": is_memory_photo or ("メモリー生成" in joined) or ("メモリー獲得" in joined),
         "done_el": done_el,
     }
 
@@ -4550,7 +4568,7 @@ async def _run_battle_handoff(
     return outcome
 
 
-UNKNOWN_LOADING_MAX_RETRIES = 20
+UNKNOWN_LOADING_MAX_RETRIES = 45
 UNKNOWN_HUD_MAX_RETRIES = 10
 UNKNOWN_HUD_STATIC_TAP_STREAK = 4
 UNKNOWN_STRICT_MAX_RETRIES = 4
@@ -4773,12 +4791,15 @@ async def produce_play(r: Run) -> str:
             if screen == "unknown":
                 state.history.append(event)
                 save_run(data_dir, state, event)
-                is_blank_or_loading = (not v.elements) or any(
+                is_blank = not v.elements
+                is_loading_text = (not is_blank) and any(
                     any(tok in _clean(e.text).upper() for tok in ("LOADING", "ダウンロード中", "移動中", "通信中"))
                     for e in v.elements
                 )
+                is_blank_or_loading = is_blank or (is_loading_text and hasattr(r, "tapped_at"))
                 is_hud_transition = (not is_blank_or_loading) and _is_produce_hud_transition(v)
-                if is_blank_or_loading and not dry_run and hasattr(r, "tapped_at"):
+                if is_blank_or_loading and not dry_run:
+                    unknown_streak = 0
                     hud_static_sig = None
                     hud_static_streak = 0
                     loading_streak += 1
