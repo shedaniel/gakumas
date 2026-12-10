@@ -26,7 +26,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from gk.config import CONFIG
 from gk.exam import customs, gbench, live, master, traces
-from gk.gateway import labweb, memweb, roadweb
+from gk.gateway import labweb, memweb, produceweb, roadweb
 from gk.exam import stage as exam
 from gk.exam.compiler import ensure_compiled
 from gk.proto import (BUS_STREAM, FLAG_KEY, KIND_JPEG, KIND_OPUS, MEDIA_HEADER, SNAPSHOT_STREAM, envelope,
@@ -438,6 +438,22 @@ async def lab_summary(_req: Request):
     return JSONResponse(await asyncio.to_thread(labweb.summary, DATA), headers={"Cache-Control": "no-cache"})
 
 
+async def produce_runs(_req: Request):
+    """List persisted M4 produce runs from `$GK_DATA/produce/runs/*.json` (gk.gateway.produceweb)."""
+    return JSONResponse(await asyncio.to_thread(produceweb.list_runs, DATA), headers={"Cache-Control": "no-cache"})
+
+
+async def produce_run(request: Request):
+    """Full produce run snapshot + parsed `.jsonl` event stream (gk.gateway.produceweb)."""
+    run_id = request.path_params["run_id"]
+    if not produceweb._valid_run_id(run_id):
+        return _bad("invalid run_id", 400)
+    detail = await asyncio.to_thread(produceweb.run_detail, DATA, run_id)
+    if detail is None:
+        return _bad("no such produce run", 404)
+    return JSONResponse(detail, headers={"Cache-Control": "no-cache"})
+
+
 async def memories_list(_req: Request):
     """Idols with a memory catalogue (gk.gateway.memweb.idols)."""
     return JSONResponse(await asyncio.to_thread(memweb.idols, ROAD), headers={"Cache-Control": "no-cache"})
@@ -792,6 +808,8 @@ app = Starlette(
         Route("/api/exam/sessions/{sid}/{op}", exam_op, methods=["POST"]),
         Route("/api/road/overview", road_overview),
         Route("/api/lab/summary", lab_summary),
+        Route("/api/produce/runs", produce_runs),
+        Route("/api/produce/runs/{run_id}", produce_run),
         Route("/api/road/traces", road_traces),
         Route("/api/road/traces/{name}", road_trace),
         Route("/api/road/traces/{name}/replay", road_trace_replay, methods=["POST"]),

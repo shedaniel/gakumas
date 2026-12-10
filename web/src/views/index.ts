@@ -1,10 +1,11 @@
-import { BookOpen, Flag, FlaskConical, History, Layers, MonitorPlay, Swords, type LucideIcon } from "lucide-react";
+import { BookOpen, Flag, FlaskConical, History, Layers, MonitorPlay, Sparkles, Swords, type LucideIcon } from "lucide-react";
 import type { ComponentType } from "react";
 import type { Gateway } from "@/lib/gateway";
 import { EmulatorPage } from "./Emulator";
 import { LabPage } from "./Lab";
 import { LivePage } from "./Live";
 import { MemoriesPage } from "./Memories";
+import { ProducePage } from "./Produce";
 import { ReplaysPage } from "./Replays";
 import { RoadPage } from "./Road";
 import { ZukanPage } from "./Zukan";
@@ -45,6 +46,18 @@ export const VIEWS: ViewDef[] = [
     component: RoadPage,
     status: (gw) => {
       if (gw.run?.state === "running" && gw.run.proc.startsWith("road-")) {
+        return { on: true, label: gw.run.label };
+      }
+      return undefined;
+    },
+  },
+  {
+    id: "produce",
+    label: "Produce",
+    icon: Sparkles,
+    component: ProducePage,
+    status: (gw) => {
+      if (gw.run?.state === "running" && gw.run.proc.startsWith("produce-")) {
         return { on: true, label: gw.run.label };
       }
       return undefined;
