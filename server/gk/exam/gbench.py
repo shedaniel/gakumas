@@ -114,11 +114,13 @@ def _norm(name: str) -> str:
 
 
 @lru_cache(maxsize=4)
-def _master(path: str, mtime: float) -> tuple[dict, dict]:
+def _master(path: str, mtime: float) -> tuple[dict, dict, dict]:
     d = Path(path)
     cards = {(c["id"], c["upgrade"]): c for c in json.loads((d / "cards.json").read_text())}
     items = {i["id"]: i for i in json.loads((d / "items.json").read_text())}
-    return cards, items
+    cf = d / "customs.json"
+    customs = json.loads(cf.read_text()) if cf.is_file() else {}
+    return cards, items, customs
 
 
 def master_catalogue() -> tuple[dict, dict]:
@@ -126,7 +128,35 @@ def master_catalogue() -> tuple[dict, dict]:
     before tools/exam/masterdata.py has run."""
     d = master_dir()
     f = d / "cards.json"
-    return _master(str(d), f.stat().st_mtime)
+    cards, items, _ = _master(str(d), f.stat().st_mtime)
+    return cards, items
+
+
+def master_customs() -> dict:
+    """card name → master customs entry (options + pre-rendered variants) from $GK_DATA/master/customs.json."""
+    d = master_dir()
+    f = d / "cards.json"
+    return _master(str(d), f.stat().st_mtime)[2]
+
+
+def _resolve_custom(mc_name: str, raw_custom: str, customs: dict) -> dict | None:
+    """`/p_card_custom-...[*N]/...` → matching variant dict from master customs.json, else None."""
+    cinfo = customs.get(mc_name)
+    if not cinfo or not cinfo.get("options"):
+        return None
+    idx_by_id = {opt["id"]: i for i, opt in enumerate(cinfo["options"])}
+    picks = [0] * len(cinfo["options"])
+    for tok in raw_custom.lstrip("/").split("/"):
+        if not tok:
+            continue
+        oid, _, cnt = tok.partition("*")
+        if oid not in idx_by_id:
+            return None
+        picks[idx_by_id[oid]] += int(cnt) if cnt else 1
+    for v in cinfo.get("variants") or ():
+        if v.get("picks") == picks:
+            return v
+    return None
 
 
 class Pairing:
@@ -223,13 +253,19 @@ def convert(problem: dict, slot: int = 0, data: dict | None = None) -> dict:
     fatal: list[str] = []
     try:
         mcards, mitems = master_catalogue()
+        mcustoms = master_customs()
     except FileNotFoundError:
         return {"status": "no", "reasons": ["no master extract (tools/exam/masterdata.py)"], "config": None}
     road = load_road() or {}
     cmap, cdb = _names("card")
     imap, idb = _names("item")
 
+    from .compiler import compile_custom
+
     deck, customised, gaps, partial = [], {}, {}, []
+    custom_cfg: dict[str, dict] = {}
+    variant_key: dict[tuple[str, str], str] = {}   # (card name, raw_custom) → deck name
+    used_names: dict[str, set[str]] = {}           # base card name → raw_custom strings seen
     for raw in lo.get("produce_cards") or lo.get("deck_cards") or []:
         if not isinstance(raw, str):
             fatal.append(f"card in object form: {raw}")
@@ -250,13 +286,30 @@ def convert(problem: dict, slot: int = 0, data: dict | None = None) -> dict:
         if (e.get("type") or "active") != (mc.get("type") or "active"):
             fatal.append(f"card {mc['name']} paired with {name}, a different type")
             continue
-        if m.group("custom"):
-            customised[name] = customised.get(name, 0) + 1
+        deck_name = name
+        raw_c = m.group("custom") or ""
+        if raw_c:
+            v = _resolve_custom(mc["name"], raw_c, mcustoms)
+            if v is None:
+                customised[name] = customised.get(name, 0) + 1
+            else:
+                k = (name, raw_c)
+                if k not in variant_key:
+                    seen_c = used_names.setdefault(name, set())
+                    dname = name if not seen_c else f"{name} [c{len(seen_c) + 1}]"
+                    seen_c.add(raw_c)
+                    variant_key[k] = dname
+                    spec = {"base": name, "variant": v}
+                    custom_cfg[dname] = spec
+                deck_name = variant_key[k]
+                e = compile_custom(deck_name, custom_cfg[deck_name], cdb)
+        else:
+            used_names.setdefault(name, set()).add("")
         if e.get("status") == "partial":
-            partial.append(name)
+            partial.append(deck_name)
         if g := _gaps(e.get("rules")) | _gaps(e.get("use_if")):
-            gaps[name] = sorted(g)
-        deck.append(name)
+            gaps[deck_name] = sorted(g)
+        deck.append(deck_name)
     if customised:
         reasons.append("customised cards played uncustomised: " + ", ".join(
             f"{n}×{k}" if k > 1 else n for n, k in customised.items()))
@@ -335,7 +388,8 @@ def convert(problem: dict, slot: int = 0, data: dict | None = None) -> dict:
         config = {
             "idol": idol or lo.get("idol_card_id"), "stage": stage, "stamina": int(lo.get("starting_stamina") or 30),
             "max_stamina": int(lo.get("max_stamina") or lo.get("starting_stamina") or 30),
-            "mults": mults, "turns": types, "events": events, "items": items, "extra_draw": 0, "deck": deck, "custom": {},
+            "mults": mults, "turns": types, "events": events, "items": items, "extra_draw": 0, "deck": deck,
+            "custom": custom_cfg,
             "gbench": {"set": (data or {}).get("set"), "id": problem["id"], "name": problem.get("name"), "slot": slot,
                        "item_names": item_names, "status": status, "reasons": reasons,
                        "best_known": best_known(data, problem["id"]).get(slot)},

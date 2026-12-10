@@ -1808,7 +1808,12 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
     events = {now + k: t for k, t in sched["events"].items() if now + k <= total}
     cur = current_battle(r)
     resumed = None  # the trace a resumed battle goes on in
-    if now > 1 and cur and SequenceMatcher(None, norm(cur.get("idol") or ""), norm(r.args.get("idol") or "")).ratio() >= 0.75:
+    # A battle resumed during added turns (ターン追加) often reads sched["current"]=None (now=1) with turns_left<=2.
+    was_resumed = getattr(r, "road_resumed", False)
+    r.road_resumed = False
+    is_resumed = now > 1 or was_resumed or (hud.get("score") or 0) > 0 or (
+        sched["current"] is None and (hud.get("turns_left") or 0) <= 2)
+    if is_resumed and cur and SequenceMatcher(None, norm(cur.get("idol") or ""), norm(r.args.get("idol") or "")).ratio() >= 0.75:
         # a battle resumed mid-way (game exit, a restart): the setup never showed, so the stage and the trace
         # come from current.json, written when it started; the trace goes on in the same file
         if getattr(r, "road_stage", None) is None and cur.get("stage"):
@@ -1867,7 +1872,8 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
     if resumed:
         await resume_from_trace(r, m, config, now, hud)
         if m.s.turn > now:  # resumed in a turn a ターン追加 added (dial 1): the trace's rows know which one
-            now, total = m.s.turn, m.s.turn + hud["turns_left"] - 1
+            now = m.s.turn
+            total = max(m.s.max_turns, m.s.turn + (hud["turns_left"] or 1) - 1)
     m.sync_status(st, hud["hp"], hud["genki"])
     feed = LiveFeed("road", config, stg, idol=r.args.get("idol"), stage_no=getattr(r, "road_stage", None),
                     send=r.service.send)  # the console's live assist (docs/architecture.md, Exam live feed)
@@ -2591,6 +2597,7 @@ async def open_idol(r: Run, idol: str) -> View:
             v = await r.scene(lambda v: in_battle(v) or bool(v.find("次へ", ("button",))) or results_ranking(v),
                               "the resumed battle", timeout=40)
             if in_battle(v):
+                r.road_resumed = True
                 return v
             for _ in range(6):  # its results: 次へ until 一覧に戻る, then the map
                 if b := v.find("一覧に戻る", ("button",)):
@@ -2966,7 +2973,9 @@ async def road_clear(r: Run) -> str:
                                                    deals.load(deals_root(r), idol, stage))
             continue
         v = await r.scene(timeout=20)
-        if rank is not None and rank <= want:
+        # On max-score stages (e.g. stage 24) with an explicit try budget, spend all tries chasing a higher score.
+        spend_all = bool(stage in MAX_SCORE_STAGES and r.args.get("tries") and tries[stage] < max_tries)
+        if rank is not None and rank <= want and not spend_all:
             done.append(f"{stage}: {rank}位 in {tries[stage]}")
             if pick and stage == pick:  # back to where the map was (not after some other battle, e.g. a resumed one)
                 pick = current if current and current != pick else None

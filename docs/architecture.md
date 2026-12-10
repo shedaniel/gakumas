@@ -43,7 +43,8 @@ Restarting `gk-gamehost` adopts a running game. Restarting `gk-display` kills it
   - `perception.py` and `actions.py` are the two services.
   - `ocrserver.py` is `gk-ocr`, the recogniser over HTTP for the Mac helper (see Remote reads below).
   - `road.py` plays アイドルへの道 battles (see アイドルへの道 battles below). `ahead.py` runs a battle's next search before the read that confirms its state, `timing.py` keeps the per-play clock, and `doom.py` says when a try cannot reach its target (Battle timing).
-- [server/gk/exam/](../server/gk/exam) is the exam/stage battle engine: card text → effects, a simulator and a search policy. See Exam engine below.
+- [server/gk/exam/](../server/gk/exam) is the exam/stage battle engine: card text → effects, a simulator and a search policy. `tools/exam/compile_rules.py` compiles `rules/cards.json` and `rules/items.json` directly from pinned `$GK_DATA/master/` (attaching icon paths and OCR-name aliases from `zukan.json` when present, retiring the OCR card overrides in `overrides.json`). `gbench.py` compiles card customisations from `$GK_DATA/master/customs.json`. `直接効果で` triggers are direct-effect scoped, `低下状態回復` cures debuffs LIFO (confirmed on stages 23/26), and `不安` uses `0.667` (`examBlockAddDownPermil`). See Exam engine below.
+- [crates/](../crates) is the shared Rust workspace (`gk-rules`, `gk-exam`, `gk-py`): pure-Rust rule AST/loader deserializing `server/gk/exam/rules/*.json` verbatim, flat allocation-light battle simulator (~170k 10-turn playouts/s on 1 core via `cargo run --release -p gk-exam --example parity`), and a thin PyO3 `cdylib` skeleton (`cargo test --workspace`).
 - [app.py](../server/gk/gateway/app.py) is the hub, websockets, HTTP API and the built web UI from `web/dist`.
 - `web/` is the React console. Its own rules are in [web/AGENTS.md](../web/AGENTS.md).
 

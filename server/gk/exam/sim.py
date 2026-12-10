@@ -48,24 +48,28 @@ HALF_COST_MULT, DOUBLE_COST_MULT = 0.5, 2
 FULLPOWER_AT = 10
 # 不調: card score ×0.667 (master data ExamSetting.examGimmickParameterDebuffPermil = 667)
 BAD_MULT = 0.667
-# 不安: 元気 gains ×0.67 (wiki: 元気増加量33%減少)
-ANXIETY_MULT = 0.67
+# 不安: 元気 gains ×0.667 (master data ExamSetting.examBlockAddDownPermil = 667)
+ANXIETY_MULT = 0.667
 # メタモルフォーゼ (氷渡香名江): (支度) the first half of the turns: 集中/好調/絶好調 gains +1, score ×0.75;
 # (披露) after: gains −1, score ×1.25, a factor of its own (stage 19: with 増加100% a hit is ×2.5, not ×2.25).
 # Road trace 氷渡香名江-11 (20 turns) switched after T10.
 META_PREP, META_SHOW = 1, 2
 META_SCORE = {META_PREP: 0.75, META_SHOW: 1.25}
 META_GAIN = {META_PREP: 1, META_SHOW: -1}
-DEBUFFS = ("score_down", "bad", "anxiety", "double_cost", "no_genki", "whim", "slump", "timid", "hand_down",
-           "no_active", "no_mental", "no_card", "cost_add")
+DEBUFFS = ("score_down", "bad", "anxiety", "double_cost", "no_genki", "whim", "slump", "timid", "nervous",
+           "no_heal", "hand_down", "no_active", "no_mental", "no_card", "cost_add")
 WHIM_COSTS = (1, 2, 3, 4, 5, 6, 7, 7, 8, 8, 9, 9, 10, 11, 12, 13, 14, 15)
 
 # 眠気: cost 0, no effect, レッスン中1回 — playing it spends a play and removes it (the user confirmed it is playable)
 SLEEPY = Card(name="眠気", plan="", card_type="trouble", rarity="", upgraded=False, cost=0, direct=False,
               res_costs=(), conds=(), effects=(), once=True, unique=False, start_in_hand=False)
 
-_TURN_BUFFS = ("half_cost", "double_cost", "no_genki", "stance_lock", "pride", "enthusiasm_extend",
+_TURN_BUFFS = ("half_cost", "double_cost", "no_genki", "no_heal", "stance_lock", "pride", "enthusiasm_extend",
                "no_active", "no_mental", "no_card", "bad", "anxiety", "whim", "slump")
+_DEBUFF_CURE_ORDER = (
+    "no_active", "no_mental", "no_card", "hand_down", "cost_add", "whim",
+    "no_genki", "timid", "anxiety", "no_heal", "nervous", "bad", "score_down", "slump",
+)
 
 
 
@@ -76,8 +80,9 @@ class State:
         "genki", "impression", "focus", "motivation", "good", "perfect", "fullpower", "fullpower_total",
         "enthusiasm", "consumed_genki", "consumed_impression", "consumed_stamina",
         "stance", "stance_level", "stance_counts", "stance_changes",
-        "tbuff", "cost_cut", "debuff_immune", "pct", "fresh",
-        "plays_left", "cards_used", "turn_uses", "delayed", "triggers", "repeat", "next_cost",
+        "tbuff", "cost_cut", "debuff_immune", "debuff_order", "pct", "fresh",
+        "plays_left", "cards_used", "turn_uses", "turn_active_uses", "turn_mental_uses",
+        "delayed", "triggers", "repeat", "next_cost",
         "turn_over", "done", "skipped", "trouble", "last_type", "turn_types", "extra_draw",
         "meta", "meta_half", "unfresh", "whim", "forced", "chosen", "known",
     )
@@ -107,7 +112,7 @@ class State:
 # State fields that copy() duplicates; the rest are immutable or shared (`skipped` is a shared tally,
 # informational only; `lib`, `mults`, `turn_types` are never mutated in place)
 _COPIED = frozenset(("mods", "cards", "deck", "hand", "discard", "removed", "held", "stance_counts", "tbuff", "pct",
-                     "fresh", "delayed", "triggers", "repeat"))
+                     "fresh", "delayed", "triggers", "repeat", "debuff_order"))
 
 
 def _gen_copy():
@@ -142,10 +147,11 @@ def new_state(deck: list[Card], turns: list[float], stamina: int, rng: random.Ra
     s.stance, s.stance_level, s.stance_counts, s.stance_changes = "", 0, {}, 0
     s.tbuff = {}          # name → remaining turns
     s.cost_cut = s.debuff_immune = 0
+    s.debuff_order = []   # debuff keys in application order (低下状態回復 cures LIFO)
     s.pct = {}            # boost/gain/add/score_boost → tuple of (value, turns or None)
     s.fresh = set()
     s.plays_left = 1
-    s.cards_used = s.turn_uses = 0
+    s.cards_used = s.turn_uses = s.turn_active_uses = s.turn_mental_uses = 0
     s.delayed = []        # (turn, at_end, effects)
     s.triggers = []       # (Trigger, remaining limit or None, expiry turn or None, counter, owner inst)
     s.repeat = []         # RepeatNext still waiting
@@ -219,7 +225,7 @@ def _hit(s: State, base: float, focus_mult: float = 1.0, good_mult: float = 1.0,
     if base <= 0 or s.tbuff.get("slump"):   # スランプ: スコアが上昇しない
         return 0
     focus = _ceil(s.focus * (1 + _pct(s, "boost_focus") / 100))   # 集中強化 rounds up first (stage 19 T11)
-    v = _ceil(base + focus * focus_mult + s.enthusiasm * enth_mult)
+    v = _ceil(max(0.0, base + focus * focus_mult + s.enthusiasm * enth_mult - _pct(s, "nervous")))
     m = 1.0
     if s.good > 0:
         bonus = GOOD_MULT - 1 + (PERFECT_PER_TURN * s.good if s.perfect > 0 else 0)
@@ -242,15 +248,27 @@ def _value(s: State, res: str) -> float:
     return getattr(s, res)
 
 
+def _cmp(v: float, op: str, target: float) -> bool:
+    return (v >= target if op == ">=" else v <= target if op == "<=" else v < target if op == "<"
+            else v > target if op == ">" else v == target)
+
+
+def _debuff_count(s: State) -> int:
+    n = sum(1 for k, t in s.tbuff.items() if t > 0 and (k in DEBUFFS or k.startswith("no_tag:")))
+    n += sum(1 for k, lst in s.pct.items() if lst and k in DEBUFFS)
+    if s.cost_cut < 0:
+        n += 1
+    return n
+
+
 def check(s: State, c: Cond) -> bool:
     k = c.kind
     if k == "res":
-        v = _value(s, c.res)
-        op = c.op
-        return (v >= c.value if op == ">=" else v <= c.value if op == "<=" else v < c.value if op == "<"
-                else v > c.value if op == ">" else v == c.value)
+        return _cmp(_value(s, c.res), c.op, c.value)
     if k == "buff":
         return bool(s.tbuff.get(c.name)) != c.negate
+    if k == "debuff_count":
+        return _cmp(_debuff_count(s), c.op, c.value)
     if k == "last_type":
         return s.last_type == c.name
     if k == "turn_type":
@@ -261,7 +279,7 @@ def check(s: State, c: Cond) -> bool:
         return _value(s, c.res) <= 0
     if k == "stamina_pct":
         v = 100 * s.stamina / max(1, s.max_stamina)
-        return v >= c.value if c.op == ">=" else v <= c.value if c.op == "<=" else v >= c.value
+        return _cmp(v, c.op, c.value)
     if k == "stance":
         r = s.stance == c.name and (not c.value or s.stance_level == c.value)
         return r != c.negate
@@ -280,17 +298,20 @@ def check(s: State, c: Cond) -> bool:
     if k == "pile_trouble_ge":
         return sum(1 for i in s.deck + s.discard if s.cards[i].card_type == "trouble") >= c.value
     if k == "removed_ge":
-        return len(s.removed) >= c.value
+        return _cmp(len(s.removed), c.op, c.value)
+    if k == "removed_rarity":
+        rars = set(c.name.upper().split(","))
+        return _cmp(sum(1 for i in s.removed if s.cards[i].rarity.upper() in rars), c.op, c.value)
     if k == "pile_ge":
         return len(s.deck) + len(s.discard) >= c.value
     if k == "stance_count":
-        return s.stance_counts.get(c.name, 0) >= c.value
+        return _cmp(s.stance_counts.get(c.name, 0), c.op, c.value)
     if k == "stance_changes":
-        return s.stance_changes >= c.value
+        return _cmp(s.stance_changes, c.op, c.value)
     if k == "clear_pct_le":
         return True   # lessons only; an exam has no CLEAR bar
     if k == "fullpower_total_ge":
-        return s.fullpower_total >= c.value
+        return _cmp(s.fullpower_total, c.op, c.value)
     if k == "hand_named_ge":
         return sum(1 for i in s.hand if s.cards[i].name.startswith(c.name)) >= c.value
     if k == "never":
@@ -475,13 +496,18 @@ def _zone(s: State, z: Zone, rng: random.Random, owner: int | None) -> None:
                 break
             taken.add(i)
             s.deck.insert(0, _new_card(s, s.cards[i]))
-    elif op == "remove_trouble":  # every trouble card in the deck and discard to 除外
-        for pile in (s.deck, s.discard):
-            gone = [i for i in pile if s.cards[i].card_type == "trouble"]
+    elif op == "remove_trouble":  # trouble cards in deck (or deck+discard) to 除外; n=0 means all
+        piles = (s.deck,) if z.src == "deck" else (s.deck, s.discard)
+        left = z.n if z.n > 0 else 10**9
+        for pile in piles:
+            gone = [i for i in pile if s.cards[i].card_type == "trouble"][:left]
             for i in gone:
                 pile.remove(i)
                 s.removed.append(i)
-            s.trouble -= len(gone)
+            s.trouble = max(0, s.trouble - len(gone))
+            left -= len(gone)
+            if left <= 0:
+                break
     elif op == "remove_sleepy":
         for pile in (s.deck, s.discard):
             for i in pile:
@@ -528,12 +554,26 @@ def _zone(s: State, z: Zone, rng: random.Random, owner: int | None) -> None:
             i = rng.choice(pool)
             (s.deck if i in s.deck else s.discard).remove(i)
             s.deck.append(i)
-    elif op == "move_named" and z.where == "hand":
-        for pile in (s.deck, s.discard):
+    elif op == "move_named" and z.where in ("hand", "held"):
+        piles = (s.deck, s.discard) if z.where == "hand" else (s.deck, s.discard, s.hand)
+        moved = 0
+        for pile in piles:
             for i in list(pile):
-                if s.cards[i].name.startswith(z.name) and len(s.hand) < HAND_MAX:
+                if s.cards[i].name.startswith(z.name):
+                    if z.where == "hand" and len(s.hand) >= HAND_MAX:
+                        break
                     pile.remove(i)
-                    s.hand.append(i)
+                    if z.where == "hand":
+                        s.hand.append(i)
+                        _fire(s, rng, "move", filt="hand", owner=i)
+                    else:
+                        s.held.append(i)
+                        _fire(s, rng, "move", filt="held", owner=i)
+                    moved += 1
+                    if moved >= z.n:
+                        break
+            if moved >= z.n:
+                break
     else:
         _skip(s, "Zone:" + op)
 
@@ -585,7 +625,7 @@ def choice_points(s: State, action: int, forced: tuple = ()) -> tuple:
 
 # ───────────────────────────── effects ─────────────────────────────
 
-def _gain(s: State, rng: random.Random, g: Gain, inst: int | None, depth: int) -> None:
+def _gain(s: State, rng: random.Random, g: Gain, inst: int | None, depth: int, direct: bool = False) -> None:
     res = g.res
     amt = g.amount
     if g.per_used:
@@ -611,7 +651,8 @@ def _gain(s: State, rng: random.Random, g: Gain, inst: int | None, depth: int) -
         amt = amt * (1 + _pct(s, "gain_" + res) / 100) + _pct(s, "add_" + res)
     amt = math.ceil(amt - 1e-9)
     if res == "stamina":
-        s.stamina = min(s.max_stamina, s.stamina + amt)
+        if not s.tbuff.get("no_heal"):
+            s.stamina = min(s.max_stamina, s.stamina + amt)
         return
     if res == "fullpower":
         s.fullpower_total += amt
@@ -620,7 +661,8 @@ def _gain(s: State, rng: random.Random, g: Gain, inst: int | None, depth: int) -
     if res in ("good", "perfect", "impression") and had <= 0 < amt and not s.unfresh:
         s.fresh.add(res)   # newly applied: no tick at this turn's end (added to a running one: ticks)
     if depth < 3 and amt > 0:
-        _fire(s, rng, "gain", filt=res, n=amt, depth=depth + 1)
+        _fire(s, rng, "gain", filt=res, n=amt, depth=depth + 1, direct=direct)
+        _fire(s, rng, "gain_count", filt=res, n=1, depth=depth + 1, direct=direct)
 
 
 def _first_genki(c: Card):
@@ -630,7 +672,7 @@ def _first_genki(c: Card):
     return None
 
 
-def _stance(s: State, rng: random.Random, kind: str, level: int, depth: int = 0) -> None:
+def _stance(s: State, rng: random.Random, kind: str, level: int, depth: int = 0, direct: bool = False) -> None:
     if s.tbuff.get("stance_lock") or (s.stance == "fullpower" and kind) or (s.stance == "leisure" and kind == "preserve"):
         return   # 全力 holds until the next turn start; のんびり cannot go to 温存
     old, old_level = s.stance, s.stance_level
@@ -654,11 +696,11 @@ def _stance(s: State, rng: random.Random, kind: str, level: int, depth: int = 0)
     s.stance_changes += 1
     s.stance_counts[kind] = s.stance_counts.get(kind, 0) + 1
     if depth < 3:
-        _fire(s, rng, "stance_enter", filt=kind, n=s.stance_level, depth=depth + 1)
-        _fire(s, rng, "stance_change", depth=depth + 1)
+        _fire(s, rng, "stance_enter", filt=kind, n=s.stance_level, depth=depth + 1, direct=direct)
+        _fire(s, rng, "stance_change", depth=depth + 1, direct=direct)
 
 
-def run(s: State, effects, rng: random.Random, inst: int | None = None, depth: int = 0) -> None:
+def run(s: State, effects, rng: random.Random, inst: int | None = None, depth: int = 0, direct: bool = False) -> None:
     mods = s.mods[inst] if inst is not None else (0, 0, 0, 0)
     for e in effects:
         t = type(e)
@@ -671,7 +713,7 @@ def run(s: State, effects, rng: random.Random, inst: int | None = None, depth: i
             for _ in range(max(1, e.times + mods[1])):
                 _hit(s, base, e.focus_mult, e.good_mult, e.enth_mult)
         elif t is Gain:
-            _gain(s, rng, e, inst, depth)
+            _gain(s, rng, e, inst, depth, direct=direct)
         elif t is ScorePct:
             if e.res in ("consumed_genki", "consumed_stamina"):
                 v = getattr(s, e.res)
@@ -683,13 +725,13 @@ def run(s: State, effects, rng: random.Random, inst: int | None = None, depth: i
             _hit(s, v * e.pct / 100)
         elif t is If:
             if check(s, e.cond):
-                run(s, e.then, rng, inst, depth)
+                run(s, e.then, rng, inst, depth, direct=direct)
         elif t is Draw:
             _draw(s, rng, e.n)
         elif t is ExtraPlay:
             s.plays_left += e.n
         elif t is Stance:
-            _stance(s, rng, e.kind, e.level, depth)
+            _stance(s, rng, e.kind, e.level, depth, direct=direct)
         elif t is Buff:
             _buff(s, e)
         elif t is Delayed:
@@ -698,20 +740,27 @@ def run(s: State, effects, rng: random.Random, inst: int | None = None, depth: i
         elif t is Trigger:
             _install(s, e, inst, s.turn)
         elif t is StageStart:
-            run(s, e.then, rng, inst, depth)
+            run(s, e.then, rng, inst, depth, direct=False)
         elif t is Consume or t is ResCost:
+            before_hp = s.stamina
             _consume(s, e.res, e.amount)
+            if e.res == "stamina" and s.stamina < before_hp and depth < 3:
+                _fire(s, rng, "lose_stamina", depth=depth + 1, direct=direct)
         elif t is SetRes:
             setattr(s, e.res, getattr(s, e.res) // 2 if e.half else e.value)
         elif t is MulRes:
             setattr(s, e.res, math.ceil(getattr(s, e.res) * e.factor - 1e-9))
         elif t is Convert:
             src = getattr(s, e.src) if not e.src.startswith("consumed_") else getattr(s, e.src, 0)
-            _gain(s, rng, Gain(e.dst, src * e.pct / 100, fixed=True), None, depth)
+            _gain(s, rng, Gain(e.dst, src * e.pct / 100, fixed=True), None, depth, direct=direct)
         elif t is Heal:
-            s.stamina = min(s.max_stamina, s.stamina + e.amount + math.ceil(s.max_stamina * e.pct_max / 100))
+            if not s.tbuff.get("no_heal"):
+                s.stamina = min(s.max_stamina, s.stamina + e.amount + math.ceil(s.max_stamina * e.pct_max / 100))
         elif t is LoseStamina:
+            before_hp = s.stamina
             s.stamina = max(0, s.stamina - math.ceil(s.max_stamina * e.pct_max / 100))
+            if s.stamina < before_hp and depth < 3:
+                _fire(s, rng, "lose_stamina", depth=depth + 1, direct=direct)
         elif t is CardMod:
             for i in _scope(s, e.scope, inst):
                 _mod(s, i, e.field, e.delta)
@@ -747,24 +796,69 @@ def _install(s: State, e: Trigger, inst: int | None, at: int) -> None:
 
 def _buff(s: State, e: Buff) -> None:
     k = e.kind
+    val = e.value
+    if e.per.startswith("removed:"):
+        rars = set(e.per[8:].upper().split(","))
+        cnt = sum(1 for i in s.removed if s.cards[i].rarity.upper() in rars)
+        if cnt <= 0:
+            return
+        val *= cnt
     if (k in DEBUFFS or k.startswith("no_tag:")) and s.debuff_immune > 0:
         s.debuff_immune -= 1
         return
+    if k == "debuff_cure":
+        # 低下状態回復 cures debuffs LIFO (confirmed by 氷渡香名江-23 & -26 traces)
+        left = int(val) if val else 99
+        while left > 0 and s.debuff_order:
+            dk = s.debuff_order.pop()
+            removed = False
+            if dk in s.tbuff:
+                del s.tbuff[dk]
+                removed = True
+            elif dk in s.pct:
+                del s.pct[dk]
+                removed = True
+            elif dk == "cost_add" and s.cost_cut < 0:
+                s.cost_cut = 0
+                removed = True
+            if removed:
+                left -= 1
+        # Fallback when debuffs came from sync_status without debuff_order
+        if left > 0:
+            tag_debuffs = [dk for dk in list(s.tbuff) if dk.startswith("no_tag:")]
+            for dk in tag_debuffs + list(_DEBUFF_CURE_ORDER):
+                if left <= 0:
+                    break
+                if dk in s.tbuff:
+                    del s.tbuff[dk]
+                    left -= 1
+                elif dk in s.pct:
+                    del s.pct[dk]
+                    left -= 1
+                elif dk == "cost_add" and s.cost_cut < 0:
+                    s.cost_cut = 0
+                    left -= 1
+        return
+    is_debuff = k in DEBUFFS or k.startswith("no_tag:")
+    if is_debuff:
+        if k in s.debuff_order:
+            s.debuff_order.remove(k)
+        s.debuff_order.append(k)
     if k in _TURN_BUFFS or k.startswith("no_tag:"):
         if not s.tbuff.get(k) and not s.unfresh:
             s.fresh.add(k)
         s.tbuff[k] = s.tbuff.get(k, 0) + (e.turns or 1)
     elif k == "cost_cut":
-        s.cost_cut += int(e.value)
+        s.cost_cut += int(val)
     elif k == "cost_add":
-        s.cost_cut -= int(e.value)
+        s.cost_cut -= int(val)
     elif k == "debuff_immune":
-        s.debuff_immune += int(e.value)
+        s.debuff_immune += int(val)
     elif k.startswith(("boost_", "gain_", "add_")) or k in ("score_boost", "score_down", "impression_extra", "timid",
-                                                             "hand_down"):
-        _add_pct(s, k, e.value, e.turns)
+                                                             "nervous", "hand_down"):
+        _add_pct(s, k, val, e.turns)
     elif k == "metamorphosis":
-        s.meta = int(e.value) or META_PREP
+        s.meta = int(val) or META_PREP
         s.meta_half = len(s.mults) // 2
     else:
         _skip(s, "Buff:" + k)
@@ -783,7 +877,7 @@ def _consume(s: State, res: str, amount: int) -> None:
 
 
 def _fire(s: State, rng: random.Random, event: str, *, filt: str = "", n: int = 0, card: Card | None = None,
-          owner: int | None = None, depth: int = 0, skip: frozenset = frozenset()) -> None:
+          owner: int | None = None, depth: int = 0, skip: frozenset = frozenset(), direct: bool = False) -> None:
     """Run the triggers for `event`; entries whose id() is in `skip` sit this one out."""
     if not s.triggers or depth > 3:
         return
@@ -800,20 +894,34 @@ def _fire(s: State, rng: random.Random, event: str, *, filt: str = "", n: int = 
                 continue
             keep.append(entry)
             continue
-        if not _match(s, trig, filt, n, card, owner, inst):
+        if not _match(s, trig, filt, n, card, owner, inst, direct):
             keep.append(entry)
             continue
         if trig.event == "every_use":
             count += 1
             # 「ターン内に…N回使用するごとに」 counts this turn's uses only; the rest count the whole battle
-            if (s.turn_uses if trig.filter == "turn" else count) % max(1, trig.n):
+            if trig.filter == "turn":
+                cur_n = s.turn_uses
+            elif trig.filter == "turn:active":
+                cur_n = s.turn_active_uses
+            elif trig.filter == "turn:mental":
+                cur_n = s.turn_mental_uses
+            else:
+                cur_n = count
+            if cur_n % max(1, trig.n):
+                keep.append((trig, left, expiry, count, inst))
+                changed = True
+                continue
+        elif trig.event in ("gain_count", "stance_change") and trig.n > 1:
+            count += 1
+            if count % trig.n:
                 keep.append((trig, left, expiry, count, inst))
                 changed = True
                 continue
         if trig.cond is not None and not check(s, trig.cond):
             keep.append((trig, left, expiry, count, inst))
             continue
-        run(s, trig.then, rng, inst, depth)
+        run(s, trig.then, rng, inst, depth, direct=False)
         changed = True
         if left is not None:
             left -= 1
@@ -824,23 +932,43 @@ def _fire(s: State, rng: random.Random, event: str, *, filt: str = "", n: int = 
         s.triggers = keep
 
 
-def _match(s: State, trig: Trigger, filt: str, n: int, card: Card | None, owner: int | None, inst: int | None) -> bool:
+def _card_match(f: str, card: Card | None, owner: int | None, inst: int | None) -> bool:
+    if not f or f == "turn":
+        return True
+    if f == "self":
+        return owner == inst
+    if f.startswith("turn:"):
+        return card is not None and card.card_type == f[5:]
+    for part in f.split("+"):
+        if part in ("active", "mental"):
+            if card is None or card.card_type != part:
+                return False
+        elif part.startswith("tag:"):
+            if card is None or part[4:] not in card.tags:
+                return False
+        elif part.startswith("rarity:"):
+            if card is None or card.rarity.upper() not in part[7:].upper().split(","):
+                return False
+        elif part.startswith("name:"):
+            if card is None or not card.name.startswith(part[5:]):
+                return False
+        else:
+            return False
+    return True
+
+
+def _match(s: State, trig: Trigger, filt: str, n: int, card: Card | None, owner: int | None, inst: int | None,
+           direct: bool = False) -> bool:
+    if trig.direct and not direct:
+        return False
     f = trig.filter
     ev = trig.event
     if ev in ("use", "used", "every_use"):
-        if not f or f == "turn":
-            return True
-        if f == "self":
-            return owner == inst
-        if f in ("active", "mental"):
-            return card is not None and card.card_type == f
-        if f.startswith("tag:"):
-            return card is not None and f[4:] in card.tags
-        if f.startswith("name:"):
-            return card is not None and card.name.startswith(f[5:])
-        return False
+        return _card_match(f, card, owner, inst)
     if ev == "gain":
         return f == filt and n >= trig.n
+    if ev == "gain_count":
+        return f == filt
     if ev == "stance_enter":
         return f == filt and (not trig.n or trig.n == n)
     if ev == "move":
@@ -852,7 +980,7 @@ def _match(s: State, trig: Trigger, filt: str, n: int, card: Card | None, owner:
 
 def _start_turn(s: State, rng: random.Random, first: bool = False) -> None:
     s.plays_left = 1
-    s.turn_uses = 0
+    s.turn_uses = s.turn_active_uses = s.turn_mental_uses = 0
     s.turn_over = False
     s.fresh = set()
     s.whim = {}
@@ -901,6 +1029,9 @@ def apply(s: State, action: int, rng: random.Random) -> None:
     if c.direct:
         s.stamina -= cost
         s.consumed_stamina += cost  # ASSUMPTION: 消費した体力 counts what came off 体力, not what 元気 absorbed
+        if cost > 0:
+            _fire(s, rng, "cost_stamina")
+            _fire(s, rng, "lose_stamina", direct=True)
     else:
         g = min(s.genki, cost)
         s.genki -= g
@@ -909,14 +1040,20 @@ def apply(s: State, action: int, rng: random.Random) -> None:
         s.consumed_stamina += cost - g
         if cost - g > 0:
             _fire(s, rng, "cost_stamina")
-    for res, amt in c.res_costs:
-        _consume(s, res, amt)
+    if c.res_costs:
+        for res, amt in c.res_costs:
+            _consume(s, res, amt)
+        _fire(s, rng, "cost_buff", card=c, owner=action)
     if s.stance == "strength" and s.stance_level == 2:
         s.stamina = max(0, s.stamina - 1)   # 強気2: 固定体力 −1 for every card used
     s.hand.remove(action)
     s.plays_left -= 1
     s.cards_used += 1
     s.turn_uses += 1
+    if c.card_type == "active":
+        s.turn_active_uses += 1
+    elif c.card_type == "mental":
+        s.turn_mental_uses += 1
     _fire(s, rng, "use", card=c, owner=action)
     reps = 1
     if s.repeat:
@@ -926,10 +1063,10 @@ def apply(s: State, action: int, rng: random.Random) -> None:
             s.repeat = s.repeat[1:] if r.uses <= 1 else [RepeatNext(r.n, r.active_only, r.uses - 1, r.turns)] + s.repeat[1:]
     had = list(s.triggers)   # held, not just their id()s: a dropped entry's id can be reused by a new one
     for _ in range(reps):
-        run(s, c.effects, rng, action)
+        run(s, c.effects, rng, action, direct=True)
     old = {id(e) for e in had}
     fresh = frozenset(id(e) for e in s.triggers if id(e) not in old and e[0].event == "every_use"
-                      and e[0].filter != "turn")
+                      and not e[0].filter.startswith("turn"))
     if action not in s.held:
         (s.removed if c.once else s.discard).append(action)
         if c.once:

@@ -416,7 +416,7 @@ def test_complete_cut_items(tmp_path):
 
 def test_stage22_texts():
     from gk.exam.compiler import compile_text
-    assert compile_text("直接効果で集中が増加後、眠気を捨札に生成")[1] == "whenever focus gained: zone gen_sleepy to discard"
+    assert compile_text("直接効果で集中が増加後、眠気を捨札に生成")[1] == "whenever direct focus gained: zone gen_sleepy to discard"
     assert compile_text("ターン開始時、山札か捨札にあるトラブルカードが7枚以上の場合、アイドル固有Pアイテムの発動回数+1、"
                         "トラブルカードを除外に移動(試験・ステージ内10回)")[2] == "ok"
     assert compile_text("集中がない場合、集中効果のスキルカド使用不可(3タ)")[1] == "if focus=0: buff no_tag:focus for 3 turns"

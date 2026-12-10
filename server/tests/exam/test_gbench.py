@@ -57,7 +57,7 @@ def test_convert_maps_names_and_the_stage(data_dir):
     c = gbench.convert(problem(deck), 0, DATA)
     assert c["status"] == "ok", c["reasons"]
     cfg = c["config"]
-    assert cfg["deck"] == ["リアクションの基本", "リアクションの基本", "願いのカ+"]   # the DB keeps OCR's カ for 力
+    assert cfg["deck"] == ["リアクションの基本", "リアクションの基本", "願いの力+"]   # canonical master name in the rule DB
     assert cfg["turns"] == ["vi", "vo", "da", "vi"]                                 # slot 0's types, cut to 4 turns
     assert cfg["mults"] == {"vo": 12.92, "da": 6.68, "vi": 28.52}
     assert (cfg["stamina"], cfg["max_stamina"]) == (30, 36)
@@ -89,3 +89,24 @@ def test_pairing_needs_a_mutual_best_match():
 def test_geo_ratio():
     assert gbench.geo_ratio([(50, 100), (200, 100)]) == pytest.approx(1.0)
     assert gbench.geo_ratio([(0, 100)]) is None
+
+
+def test_convert_applies_master_customisations(data_dir):
+    customs = {
+        "リアクションの基本": {
+            "id": "p_card-01-act-0_001", "upgrade": 0, "max": 1, "lines": ["パラメータ+9"], "flags": [],
+            "stamina": 4, "force_stamina": 0, "cost": None,
+            "options": [{"id": "p_card_custom-040-g_effect-lesson_add-5", "label": "パラメータ+", "points": [40],
+                         "grow": [[["LessonAdd", 5]]]}],
+            "variants": [{"picks": [1], "lines": ["パラメータ+14"], "flags": [], "stamina": 4, "force_stamina": 0,
+                          "cost": None}],
+            "gaps": [],
+        }
+    }
+    (data_dir / "master" / "customs.json").write_text(json.dumps(customs, ensure_ascii=False))
+    gbench._master.cache_clear()
+    c = gbench.convert(problem(["p_card-01-act-0_001/p_card_custom-040-g_effect-lesson_add-5"]), 0, DATA)
+    assert c["status"] == "ok", c["reasons"]
+    cfg = ensure_compiled(c["config"])
+    assert cfg["rules"]["custom"]["リアクションの基本"]["rules"] == [{"do": "score", "value": 14}]
+

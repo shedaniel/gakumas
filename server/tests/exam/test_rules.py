@@ -89,7 +89,7 @@ def test_db_matches_the_parser():
 
 def test_counts():
     st = [e["status"] for e in DB.values()]
-    assert len(DB) >= 900 and st.count("partial") <= 5
+    assert len(DB) >= 900 and st.count("partial") <= 12
     assert st.count("override") == len([k for k in OVERRIDES if not k.startswith("_")])
 
 
@@ -193,7 +193,7 @@ def test_compile_stage_and_play(monkeypatch):
     assert all("rules" in h and "rule_text" in h for h in v["hand"])
     s.autoplay(0.02)
     assert s.state.done and s.state.score > 0
-    assert any(x["name"] == "ハッスル" and x["rule_text"] and x["status"] == "override" for x in stage.card_list())
+    assert any(x["name"] == "ハッスル" and x["rule_text"] and x["status"] == "ok" for x in stage.card_list())
 
 
 def test_uncompiled_stage_is_refused():

@@ -6,10 +6,10 @@ from gk.exam.sim import REST, apply, end_turn, legal_actions, new_state, playabl
 from gk.exam.search import choose
 
 
-def mk(name, lines, cost=0, kind="stamina", card_type="active", tags=(), plan="センス"):
+def mk(name, lines, cost=0, kind="stamina", card_type="active", tags=(), plan="センス", rarity="R"):
     return parse_card({
         "name": name, "effects": list(lines), "tags": list(tags), "type": plan, "upgraded": name.endswith("+"),
-        "card": {"card_type": card_type, "cost": {"kind": kind, "value": cost}, "rarity": "R"},
+        "card": {"card_type": card_type, "cost": {"kind": kind, "value": cost}, "rarity": rarity},
     })
 
 
@@ -416,6 +416,88 @@ def test_every_n_uses_skips_its_card_when_another_trigger_runs_out():
         assert s.score == 4 and len(s.triggers) == 1
         play(s, 1, rng)
         assert s.score == 4
+
+
+def test_direct_trigger_ignores_indirect_gains():
+    """Stage 19 スランプ: 直接効果で好印象が増加後 fires on a card's direct gain, NOT on an 以降 trigger."""
+    from gk.exam.compiler import compile_text
+    from gk.exam.rulelang import effects_of
+    from gk.exam.sim import add_stage, begin
+
+    trig_card = mk("輝く", ["以降、スキルカード使用時、好印象+1"])
+    plain_card = mk("plain", ["元気+2"])
+    direct_card = mk("direct", ["好印象+2"])
+    s, rng = state([trig_card, plain_card, direct_card])
+    ev, _, st = compile_text("以降、直接効果で好印象が増加後、スランプ1ターン")
+    assert st == "ok"
+    add_stage(s, events={1: effects_of(ev)})
+    begin(s, rng)
+    s.hand = [0, 1, 2]
+    s.plays_left = 3
+    play(s, 0, rng)          # installs trigger; no impression gained yet
+    assert "slump" not in s.tbuff
+    play(s, 1, rng)          # trigger gains impression +1 (indirect!) -> must NOT trigger slump
+    assert s.impression == 1 and "slump" not in s.tbuff
+    play(s, 2, rng)          # direct card gains impression +2 -> MUST trigger slump
+    assert s.tbuff.get("slump", 0) >= 1
+
+
+def test_debuff_count_lifo_cure_and_nervous_no_heal():
+    """Stage 23/26/27 debuff mechanics: debuff_count, LIFO 低下状態回復, 緊張, 体力回復無効, すべての低下状態回復."""
+    from gk.exam.compiler import compile_text
+    from gk.exam.rulelang import effects_of
+    from gk.exam.sim import run
+
+    s, rng = state([mk("hit", ["パラメータ+10", "体力回復5"])])
+    s.stamina = 10
+    setup, _, st = compile_text(
+        "レッスン開始時、スランプ パラメータ上昇量減少100% 不調∞ターン 緊張4 体力回復無効 不安∞ターン 消費体力追加2 アクティブスキルカード使用不可"
+    )
+    assert st == "ok"
+    run(s, effects_of(setup), rng)
+    assert s.tbuff.get("no_active") == 99 and s.tbuff.get("no_heal") == 99
+    cond_r, _, st2 = compile_text("低下状態が4個以上の場合、パラメータ上昇量増加100%")
+    assert st2 == "ok"
+    run(s, effects_of(cond_r), rng)
+    assert s.pct.get("score_boost")
+    # 低下状態回復1 cures the most recently applied debuff (no_active) first, keeping score_down
+    cure1, _, _ = compile_text("低下状態回復1")
+    run(s, effects_of(cure1), rng)
+    assert "no_active" not in s.tbuff and "score_down" in s.pct
+    # 体力回復無効 blocks heal; すべての低下状態回復 clears all debuffs including nervous & no_heal
+    cure_all, _, st3 = compile_text("すべての低下状態回復")
+    assert st3 == "ok"
+    run(s, effects_of(cure_all), rng)
+    assert not s.tbuff and not s.pct.get("score_down") and not s.pct.get("nervous") and s.cost_cut == 0
+
+
+def test_rarity_triggers_removed_rarity_and_cost_buff():
+    from gk.exam.compiler import compile_text
+    from gk.exam.rulelang import effects_of
+    from gk.exam.sim import add_stage, begin
+
+    r_card = mk("r1", ["元気+1"], rarity="R")
+    ssr_card = mk("s1", ["パラメータ+5"], rarity="SSR", tags=("レッスン中1回",))
+    cost_card = mk("c1", ["集中消費2", "パラメータ+5"])
+    s, rng = state([r_card, ssr_card, cost_card])
+    s.focus = 15
+    ev1, _, st1 = compile_text("以降、スキルカード（R）使用時、やる気+4")
+    it1, _, st2 = compile_text("スキルカードコストで強化状態を消費した時、集中が13以上の場合、集中+2")
+    it2, _, st3 = compile_text("ターン開始時、除外にあるスキルカード（SSR）1枚につき、パラメータ上昇量減少5%（1ターン）")
+    assert st1 == st2 == st3 == "ok"
+    add_stage(s, events={1: effects_of(ev1)}, items=[effects_of(it1), effects_of(it2)])
+    begin(s, rng)
+    s.hand = [0, 1, 2]
+    s.plays_left = 3
+    play(s, 0, rng)
+    assert s.motivation == 4
+    play(s, 1, rng)
+    assert s.motivation == 4 and len(s.removed) == 1
+    play(s, 2, rng)
+    assert s.focus == 15  # 15 - 2 cost + 2 trigger
+    end_turn(s, rng)
+    assert sum(v for v, _ in s.pct.get("score_down", ())) == 5
+
 
 
 def test_upgrade_finds_the_plus_card_of_a_base_spelt_with_kanji_one():

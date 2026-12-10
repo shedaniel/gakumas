@@ -152,11 +152,11 @@ class Fired:
         self._run, self._close = sim.run, sim.close_turn
         rec = self
 
-        def run(s, effects, rng, inst=None, depth=0):
+        def run(s, effects, rng, inst=None, depth=0, direct=False):
             lab = rec._label(s, effects, inst)
             if lab:
                 rec.labels.append(lab)
-            return rec._run(s, effects, rng, inst, depth)
+            return rec._run(s, effects, rng, inst, depth, direct=direct)
 
         def close_turn(s, rng):
             if s.impression > 0:

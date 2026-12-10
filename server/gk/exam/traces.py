@@ -79,6 +79,8 @@ def status_value(s: sim.State, key: str) -> float:
         return s.tbuff.get(key[6:], 0)
     if key.startswith("pct:"):
         return sum(v for v, _ in s.pct.get(key[4:], ()))
+    if key == "cost_cut":
+        return max(0, s.cost_cut)
     return getattr(s, key)
 
 
@@ -169,7 +171,11 @@ class Mirror:
         for name, (key, which) in STATUS.items():
             v = read_value(st[name], which) if name in st else 0
             if v is None:
-                continue
+                # Permanent/∞-turn turn-buffs (e.g. 不安/不調 with empty line on stages 23/26/27)
+                if key.startswith("tbuff:") and name in st and not (st[name].get("line") or "").strip():
+                    v = 99
+                else:
+                    continue
             if key.startswith("tbuff:"):
                 if v:
                     s.tbuff[key[6:]] = v
@@ -182,6 +188,50 @@ class Mirror:
                     s.pct.pop(key[4:], None)
             else:
                 setattr(s, key, v)
+        # Sync extra stage debuffs (stages 23/26/27) and preserve application order for LIFO debuff_cure
+        extra_order = []
+        for raw_name, info in st.items():
+            clean_name = raw_name.lstrip("?")
+            if clean_name == "スランプ":
+                s.tbuff["slump"] = read_value(info, "turns") or 99
+                extra_order.append("slump")
+            elif clean_name == "パラメータ上昇量減少":
+                extra_order.append("score_down")
+            elif clean_name == "不調":
+                extra_order.append("bad")
+            elif clean_name == "緊張":
+                v = read_value(info, "n") or 0
+                if v:
+                    s.pct["nervous"] = ((v, None),)
+                    extra_order.append("nervous")
+            elif clean_name == "体力回復無効":
+                s.tbuff["no_heal"] = read_value(info, "turns") or 99
+                extra_order.append("no_heal")
+            elif clean_name == "不安":
+                extra_order.append("anxiety")
+            elif clean_name == "弱気":
+                v = read_value(info, "n") or 0
+                if v:
+                    s.pct["timid"] = ((v, None),)
+                    extra_order.append("timid")
+            elif clean_name == "元気増加無効":
+                s.tbuff["no_genki"] = read_value(info, "turns") or 99
+                extra_order.append("no_genki")
+            elif clean_name == "消費体力追加":
+                v = read_value(info, "n") or 0
+                if v and s.cost_cut >= 0:
+                    s.cost_cut = -v
+                extra_order.append("cost_add")
+            elif clean_name in ("手札減少", "手札减少"):
+                v = read_value(info, "n") or 1
+                s.pct["hand_down"] = ((v, read_value(info, "turns") or 99),)
+                extra_order.append("hand_down")
+            elif "スキルカード使用不可" in clean_name:
+                dk = "no_active" if "アクティブ" in clean_name else "no_mental" if "メンタル" in clean_name else "no_card"
+                s.tbuff[dk] = read_value(info, "turns") or 99
+                extra_order.append(dk)
+        if extra_order and not s.debuff_order:
+            s.debuff_order = extra_order
         if "スキルカード使用数追加" in st:
             s.plays_left = 1 + (st["スキルカード使用数追加"].get("n") or 0)
 

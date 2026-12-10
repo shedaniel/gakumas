@@ -340,6 +340,7 @@ fn impression_boost_applies_at_turn_end() {
                 kind: "boost_impression".to_string(),
                 value: 50.0,
                 turns: None,
+                per: String::new(),
             },
         ],
     );
@@ -359,6 +360,7 @@ fn buff_turns_tick_from_next_turn_and_running_status_ticks_immediately() {
                 kind: "half_cost".to_string(),
                 value: 0.0,
                 turns: Some(2),
+                per: String::new(),
             },
         ],
     );
@@ -380,6 +382,7 @@ fn buff_turns_tick_from_next_turn_and_running_status_ticks_immediately() {
                 kind: "half_cost".to_string(),
                 value: 0.0,
                 turns: Some(2),
+                per: String::new(),
             },
             Effect::ExtraPlay { n: 1 },
         ],
@@ -512,6 +515,7 @@ fn delayed_and_persistent_triggers() {
             turns: None,
             cond: None,
             until: None,
+            direct: false,
         })],
     );
     let (mut s, mut rng) = make_state(vec![c2], &[1.0; 4], 30, 10, None);
@@ -533,6 +537,7 @@ fn every_use_skips_installing_card_even_when_another_trigger_expires() {
         turns: None,
         cond: None,
         until: None,
+        direct: false,
     };
     let c0 = mk_card("夏夜", vec![gain_eff(Resource::Genki, 1.0), Effect::Trigger(trig)]);
     let c1 = mk_card("c1", vec![gain_eff(Resource::Genki, 1.0)]);
@@ -550,6 +555,7 @@ fn every_use_skips_installing_card_even_when_another_trigger_expires() {
             turns: None,
             cond: None,
             until: None,
+            direct: false,
         }),
         left: Some(1),
         expiry: None,
@@ -639,6 +645,7 @@ fn growth_mods_self_on_trigger() {
                     turns: None,
                     cond: None,
                     until: None,
+                    direct: false,
                 }),
                 mods: vec![CardModRule::CardMod(CardModData {
                     scope: "self".to_string(),
@@ -704,6 +711,7 @@ fn bad_unremove_debuff_immune_no_tag_turn_drawn_whim_mulres_upgrade() {
                 kind: "no_genki".to_string(),
                 value: 0.0,
                 turns: Some(2),
+                per: String::new(),
             },
         ],
     );
@@ -723,6 +731,7 @@ fn bad_unremove_debuff_immune_no_tag_turn_drawn_whim_mulres_upgrade() {
             kind: "no_tag:motivation".to_string(),
             value: 0.0,
             turns: Some(1),
+            per: String::new(),
         }],
         &mut rng,
         None,
@@ -752,6 +761,7 @@ fn bad_unremove_debuff_immune_no_tag_turn_drawn_whim_mulres_upgrade() {
                 turns: None,
                 cond: None,
                 until: None,
+                direct: false,
             }),
             left: None,
             expiry: None,

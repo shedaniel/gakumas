@@ -115,7 +115,13 @@ def text_lines(descs: list[dict]) -> tuple[list[str], list[str]]:
         else:
             cur += str(d.get("text") or "")
     lines.append(cur)
-    return [s for s in (re.sub(r"<[^>]+>", "", s).strip() for s in lines) if s], flags
+    out = []
+    for s in lines:
+        for part in re.split(r"<br\s*/?>|\r?\n", s):
+            cleaned = re.sub(r"<[^>]+>", "", part).strip()
+            if cleaned:
+                out.append(cleaned)
+    return out, flags
 
 
 def extract(tables: dict[str, list]) -> dict[str, object]:

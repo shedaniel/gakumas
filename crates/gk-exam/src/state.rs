@@ -17,7 +17,7 @@ pub const HALF_COST_MULT: f64 = 0.5;
 pub const DOUBLE_COST_MULT: f64 = 2.0;
 pub const FULLPOWER_AT: i32 = 10;
 pub const BAD_MULT: f64 = 0.667;
-pub const ANXIETY_MULT: f64 = 0.67;
+pub const ANXIETY_MULT: f64 = 0.667;
 
 pub const WHIM_COSTS: [i32; 18] = [1, 2, 3, 4, 5, 6, 7, 7, 8, 8, 9, 9, 10, 11, 12, 13, 14, 15];
 
@@ -88,19 +88,20 @@ pub enum TurnBuff {
     HalfCost = 0,
     DoubleCost = 1,
     NoGenki = 2,
-    StanceLock = 3,
-    Pride = 4,
-    EnthusiasmExtend = 5,
-    NoActive = 6,
-    NoMental = 7,
-    NoCard = 8,
-    Bad = 9,
-    Anxiety = 10,
-    Whim = 11,
-    Slump = 12,
+    NoHeal = 3,
+    StanceLock = 4,
+    Pride = 5,
+    EnthusiasmExtend = 6,
+    NoActive = 7,
+    NoMental = 8,
+    NoCard = 9,
+    Bad = 10,
+    Anxiety = 11,
+    Whim = 12,
+    Slump = 13,
 }
 
-pub const TURN_BUFF_COUNT: usize = 13;
+pub const TURN_BUFF_COUNT: usize = 14;
 
 impl TurnBuff {
     pub fn from_name(s: &str) -> Option<Self> {
@@ -108,6 +109,7 @@ impl TurnBuff {
             "half_cost" => TurnBuff::HalfCost,
             "double_cost" => TurnBuff::DoubleCost,
             "no_genki" => TurnBuff::NoGenki,
+            "no_heal" => TurnBuff::NoHeal,
             "stance_lock" => TurnBuff::StanceLock,
             "pride" => TurnBuff::Pride,
             "enthusiasm_extend" => TurnBuff::EnthusiasmExtend,
@@ -127,6 +129,7 @@ impl TurnBuff {
             TurnBuff::HalfCost => "half_cost",
             TurnBuff::DoubleCost => "double_cost",
             TurnBuff::NoGenki => "no_genki",
+            TurnBuff::NoHeal => "no_heal",
             TurnBuff::StanceLock => "stance_lock",
             TurnBuff::Pride => "pride",
             TurnBuff::EnthusiasmExtend => "enthusiasm_extend",
@@ -150,9 +153,11 @@ pub fn is_debuff_kind(kind: &str) -> bool {
             | "anxiety"
             | "double_cost"
             | "no_genki"
+            | "no_heal"
             | "whim"
             | "slump"
             | "timid"
+            | "nervous"
             | "hand_down"
             | "no_active"
             | "no_mental"
@@ -168,6 +173,7 @@ pub enum PctKind {
     ScoreDown,
     ImpressionExtra,
     Timid,
+    Nervous,
     HandDown,
     BoostFocus,
     BoostGood,
@@ -186,6 +192,7 @@ impl PctKind {
             "score_down" => Some(PctKind::ScoreDown),
             "impression_extra" => Some(PctKind::ImpressionExtra),
             "timid" => Some(PctKind::Timid),
+            "nervous" => Some(PctKind::Nervous),
             "hand_down" => Some(PctKind::HandDown),
             "boost_focus" => Some(PctKind::BoostFocus),
             "boost_good" => Some(PctKind::BoostGood),
@@ -373,6 +380,7 @@ pub struct State {
     pub no_tag_buffs: SmallVec<[(String, i32); 4]>,
     pub cost_cut: i32,
     pub debuff_immune: i32,
+    pub debuff_order: SmallVec<[String; 8]>,
     pub pct: SmallVec<[PctEntry; 16]>,
 
     pub fresh_res: u8,
@@ -382,6 +390,8 @@ pub struct State {
     pub plays_left: i32,
     pub cards_used: i32,
     pub turn_uses: i32,
+    pub turn_active_uses: i32,
+    pub turn_mental_uses: i32,
 
     pub delayed: Vec<DelayedEntry>,
     pub triggers: Vec<TriggerEntry>,

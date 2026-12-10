@@ -17,23 +17,39 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "server"))
 
-from gk.exam.compiler import compile_catalogue, compile_stage, write_json  # noqa: E402
+from gk.exam.compiler import compile_catalogue, compile_master, compile_stage, write_json  # noqa: E402
 from gk.exam.effects import zukan_path  # noqa: E402
+from gk.exam.master import master_dir  # noqa: E402
 from gk.exam.rulelang import RULES_DIR, card_db  # noqa: E402
 
 
 def main() -> None:
     ap = argparse.ArgumentParser()
+    ap.add_argument("--master", help="master extract dir (default $GK_DATA/master when present)")
+    ap.add_argument("--zukan-only", action="store_true", help="compile from P図鑑 OCR only, ignoring master data")
     ap.add_argument("--zukan")
     ap.add_argument("--out", default=str(RULES_DIR))
     ap.add_argument("--stages")
     ap.add_argument("--partial", action="store_true")
     a = ap.parse_args()
     out = Path(a.out)
-    zukan = json.loads(Path(a.zukan or zukan_path()).read_text())
+    zp = Path(a.zukan or zukan_path())
+    zukan = json.loads(zp.read_text()) if zp.is_file() else None
     ov_path = out / "overrides.json"
     overrides = json.loads(ov_path.read_text()) if ov_path.is_file() else {}
-    cards, items = compile_catalogue(zukan, overrides)
+    mdir = Path(a.master) if a.master else master_dir()
+    if not a.zukan_only and (mdir / "cards.json").is_file() and (mdir / "items.json").is_file():
+        mcards = json.loads((mdir / "cards.json").read_text())
+        mitems = json.loads((mdir / "items.json").read_text())
+        cards, items = compile_master(mcards, mitems, zukan, overrides)
+        known_names = set(cards)
+        print(f"source: master ({mdir}) + icons from {zp if zukan else 'none'}")
+    else:
+        if zukan is None:
+            raise SystemExit(f"neither master data ({mdir}) nor zukan ({zp}) found")
+        cards, items = compile_catalogue(zukan, overrides)
+        known_names = {e["name"] for e in zukan["kinds"]["card"]}
+        print(f"source: zukan ({zp})")
     write_json(out / "cards.json", cards)
     write_json(out / "items.json", items)
     if not ov_path.is_file():
@@ -41,9 +57,9 @@ def main() -> None:
     for what, db in (("cards", cards), ("items", items)):
         n = collections.Counter(e["status"] for e in db.values())
         print(f"{what}: {len(db)} — ok {n['ok']}, partial {n['partial']}, override {n['override']}")
-    missing = [n for n in overrides if not n.startswith("_") and n not in {e["name"] for e in zukan["kinds"]["card"]}]
+    missing = [n for n in overrides if not n.startswith("_") and n not in known_names]
     if missing:
-        print("overrides for names not in the scrape:", ", ".join(missing))
+        print("overrides for names not in the catalogue:", ", ".join(missing))
     partial = [(n, e) for n, e in cards.items() if e["status"] == "partial"]
     if partial:
         print(f"cards still partial ({len(partial)}): add rules to {ov_path} or fix the parser")

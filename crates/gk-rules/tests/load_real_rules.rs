@@ -68,7 +68,6 @@ fn real_overrides_and_load_card_db() {
     let dir = repo_rules_dir();
     let overrides = load_overrides_file(dir.join("overrides.json"))
         .expect("every override in overrides.json must deserialize cleanly");
-    assert!(!overrides.is_empty());
 
     let db = load_card_db(&dir).expect("load_card_db should succeed");
     let cards = load_cards(&dir).expect("load_cards should succeed");
@@ -85,7 +84,7 @@ fn real_overrides_and_load_card_db() {
         assert!(cards[name].parsed(), "override card `{name}` should have no unknown effects");
     }
 
-    // Spot check ハッスル override
+    // Spot check ハッスル parses cleanly from master data
     assert_eq!(
         cards["ハッスル"].effects[0],
         Effect::Stance {

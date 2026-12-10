@@ -31,19 +31,33 @@ pub fn render_cond(c: &Cond) -> String {
         Cond::PileTroubleGe { value, negate } => {
             maybe_not(*negate, format!("trouble in deck+discard>={value}"))
         }
-        Cond::RemovedGe { value, negate } => maybe_not(*negate, format!("removed>={value}")),
-        Cond::PileGe { value, negate } => maybe_not(*negate, format!("deck+discard>={value}")),
-        Cond::StanceCount { name, value, negate, .. } => {
-            maybe_not(*negate, format!("times {}>={value}", name.as_str()))
+        Cond::RemovedGe { op, value, negate } => {
+            maybe_not(*negate, format!("removed{}{value}", op.as_text()))
         }
-        Cond::StanceChanges { value, negate } => {
-            maybe_not(*negate, format!("stance changes>={value}"))
+        Cond::RemovedRarity {
+            name,
+            op,
+            value,
+            negate,
+        } => maybe_not(*negate, format!("removed ({name}){}{value}", op.as_text())),
+        Cond::DebuffCount { op, value, negate } => {
+            maybe_not(*negate, format!("debuffs{}{value}", op.as_text()))
+        }
+        Cond::PileGe { value, negate } => maybe_not(*negate, format!("deck+discard>={value}")),
+        Cond::StanceCount {
+            name,
+            op,
+            value,
+            negate,
+        } => maybe_not(*negate, format!("times {}{}{value}", name.as_str(), op.as_text())),
+        Cond::StanceChanges { op, value, negate } => {
+            maybe_not(*negate, format!("stance changes{}{value}", op.as_text()))
         }
         Cond::ClearPctLe { value, negate } => {
             maybe_not(*negate, format!("clear<={}%", fmt_num(*value)))
         }
-        Cond::FullpowerTotalGe { value, negate } => {
-            maybe_not(*negate, format!("fullpower total>={value}"))
+        Cond::FullpowerTotalGe { op, value, negate } => {
+            maybe_not(*negate, format!("fullpower total{}{value}", op.as_text()))
         }
         Cond::HandNamedGe { name, value, negate } => {
             maybe_not(*negate, format!("hand has {value}x {name}"))
@@ -70,6 +84,8 @@ fn event_label(ev: TriggerEvent) -> &'static str {
         TriggerEvent::Used => "after card use",
         TriggerEvent::Skip => "skip",
         TriggerEvent::CostStamina => "stamina paid for a cost",
+        TriggerEvent::CostBuff => "buff spent for a cost",
+        TriggerEvent::LoseStamina => "stamina lost",
         TriggerEvent::Removed => "card removed",
         TriggerEvent::FullpowerEnd => "fullpower ends",
         TriggerEvent::StanceChange => "stance change",
@@ -91,6 +107,8 @@ pub fn render_event(t: &TriggerData) -> String {
         TriggerEvent::EveryUse => {
             let suffix = if f == "turn" {
                 " in a turn".to_string()
+            } else if let Some(rest) = f.strip_prefix("turn:") {
+                format!(" [{rest}] in a turn")
             } else if !f.is_empty() {
                 format!(" [{f}]")
             } else {
@@ -124,6 +142,9 @@ pub fn render_event(t: &TriggerData) -> String {
             }
         }
     };
+    if t.direct {
+        s = format!("direct {s}");
+    }
     if let Some(cond) = &t.cond {
         s.push_str(", if ");
         s.push_str(&render_cond(cond));
@@ -240,12 +261,20 @@ pub fn render_effect(e: &Effect) -> String {
             }
         }
         Effect::LoseStamina { pct_max } => format!("lose {}% of max stamina", fmt_num(*pct_max)),
-        Effect::Buff { kind, value, turns } => {
+        Effect::Buff {
+            kind,
+            value,
+            turns,
+            per,
+        } => {
             let mut s = if *value != 0.0 {
                 format!("buff {kind} {}", fmt_num(*value))
             } else {
                 format!("buff {kind}")
             };
+            if !per.is_empty() {
+                s.push_str(&format!(" per {per}"));
+            }
             if let Some(t) = turns {
                 if *t != 0 {
                     s.push_str(&format!(" for {t} turns"));

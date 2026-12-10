@@ -49,6 +49,104 @@ def compile_item(entry: dict) -> dict:
     return d
 
 
+_MASTER_RARITY = {"Ssr": "SSR", "Sr": "SR", "R": "R", "N": "N", "Legend": "legend"}
+_MASTER_COST_RES = {
+    "ExamCardPlayAggressive": "やる気", "ExamFullPowerPoint": "全力値", "ExamParameterBuff": "好調",
+    "ExamLessonBuff": "集中", "ExamReview": "好印象", "ExamParameterBuffMultiplePerTurn": "絶好調",
+}
+
+
+def master_card_entry(mc: dict, icon: str | None = None) -> dict:
+    """One master/cards.json record → zukan-shaped entry for `compile_card`."""
+    flags = set(mc.get("flags") or ())
+    lines = list(mc.get("lines") or [])
+    if "start_in_hand" in flags and not any("開始時手札に入る" in l for l in lines):
+        lines.append("レッスン開始時手札に入る")
+    if mc.get("force_stamina"):
+        cost = {"kind": "stamina_direct", "value": int(mc["force_stamina"])}
+    elif mc.get("cost"):
+        cost = {"kind": "resource", "value": int(mc["cost"][1]),
+                "resource": _MASTER_COST_RES.get(mc["cost"][0], "")}
+    else:
+        cost = {"kind": "stamina", "value": int(mc.get("stamina") or 0)}
+    rarity = _MASTER_RARITY.get(mc.get("rarity") or "", mc.get("rarity") or "")
+    d = {
+        "name": mc["name"], "effects": lines, "type": mc.get("plan") or "",
+        "upgraded": bool(mc.get("upgrade")),
+        "tags": (["レッスン中1回"] if "once" in flags else []) + (["重複不可"] if "unique" in flags else []),
+        "card": {"card_type": mc.get("type") or "active", "rarity": rarity, "cost": cost},
+    }
+    if icon:
+        d["icon"] = icon
+    return d
+
+
+def master_item_entry(mi: dict, icon: str | None = None) -> dict:
+    """One master/items.json record → zukan-shaped entry for `compile_item`."""
+    rarity = _MASTER_RARITY.get(mi.get("rarity") or "", mi.get("rarity") or "")
+    d = {"name": mi["name"], "effects": list(mi.get("lines") or []), "type": mi.get("plan") or "",
+         "rarity": rarity, "upgraded": mi["name"].endswith("+")}
+    if icon:
+        d["icon"] = icon
+    return d
+
+
+def compile_master(master_cards: list[dict], master_items: list[dict], zukan: dict | None = None,
+                   overrides: dict | None = None) -> tuple[dict[str, dict], dict[str, dict]]:
+    """Pinned master extract → (cards, items) rule DBs, attaching icon paths and OCR-name aliases from
+    `zukan` (when given) so live perception, P図鑑 and old traces resolve cleanly to the master rules."""
+    from .gbench import Pairing
+
+    zcards = {e["name"]: e for e in (zukan or {}).get("kinds", {}).get("card", [])}
+    zitems = {e["name"]: e for e in (zukan or {}).get("kinds", {}).get("item", [])}
+
+    cpair = Pairing([c["name"] for c in master_cards], list(zcards)) if zcards else None
+    cards: dict[str, dict] = {}
+    zukan_matched_cards: set[str] = set()
+    aliases_of: dict[str, list[str]] = {}
+    for mc in master_cards:
+        zname = cpair.get(mc["name"]) if cpair else None
+        icon = zcards[zname].get("icon") if zname and zname in zcards else None
+        compiled = compile_card(master_card_entry(mc, icon))
+        cards[mc["name"]] = compiled
+        if zname:
+            zukan_matched_cards.add(zname)
+            if zname != mc["name"]:
+                cards[zname] = dict(compiled)
+                aliases_of.setdefault(mc["name"], []).append(zname)
+    for zn, ze in zcards.items():
+        if zn not in zukan_matched_cards and zn not in cards:
+            cards[zn] = compile_card(ze)
+
+    for name, ov in (overrides or {}).items():
+        if name.startswith("_"):
+            continue
+        cards[name] = apply_override(cards.get(name) or {}, ov)
+        for alias in aliases_of.get(name, ()):
+            cards[alias] = apply_override(cards.get(alias) or {}, ov)
+
+    # Skip tower stage-gimmick items (shared generic names like 初星ライト（紫）); they live in road.json stage_items
+    non_tower = [i for i in master_items if not str(i.get("id") or "").startswith("pitem_tower_001-")]
+    ipair = Pairing(sorted({i["name"] for i in non_tower}), list(zitems)) if zitems else None
+    items: dict[str, dict] = {}
+    zukan_matched_items: set[str] = set()
+    for mi in non_tower:
+        if mi["name"] in items:
+            continue
+        zname = ipair.get(mi["name"]) if ipair else None
+        icon = zitems[zname].get("icon") if zname and zname in zitems else None
+        compiled = compile_item(master_item_entry(mi, icon))
+        items[mi["name"]] = compiled
+        if zname:
+            zukan_matched_items.add(zname)
+            if zname != mi["name"]:
+                items[zname] = dict(compiled)
+    for zn, ze in zitems.items():
+        if zn not in zukan_matched_items and zn not in items:
+            items[zn] = compile_item(ze)
+    return cards, items
+
+
 def compile_catalogue(zukan: dict, overrides: dict | None = None) -> tuple[dict[str, dict], dict[str, dict]]:
     """The P図鑑 scrape → (cards, items) rule DBs. A later duplicate name keeps the first entry."""
     cards: dict[str, dict] = {}
@@ -95,10 +193,24 @@ def _entry_from_rule(name: str, base: dict, lines: list[str], meta: dict | None 
 
 def compile_custom(name: str, lines, db: dict | None = None) -> dict:
     """A customised memory card: the DB entry's metadata with the customised lines compiled. `lines` is a
-    customisation record (gk.exam.customs: effects applied to the DB entry's text) or the older list of lines."""
+    customisation record (gk.exam.customs: effects applied to the DB entry's text), a master variant dict
+    (`{"variant": {lines, flags, stamina, force_stamina, cost}, "base": card_name}`), or a list of lines."""
     from .customs import lines_of
 
-    base = (db if db is not None else card_db()).get(name) or {}
+    all_db = db if db is not None else card_db()
+    if isinstance(lines, dict) and "variant" in lines:
+        base_name = lines.get("base") or name
+        base = all_db.get(base_name) or {}
+        v = lines["variant"]
+        mc = {
+            "name": name, "plan": base.get("plan") or "", "type": base.get("type") or "active",
+            "rarity": base.get("rarity") or "", "upgrade": 1 if base.get("upgraded") else 0,
+            "stamina": v.get("stamina", 0), "force_stamina": v.get("force_stamina", 0),
+            "cost": v.get("cost"), "flags": v.get("flags") or [], "lines": v.get("lines") or [],
+        }
+        return compile_card(master_card_entry(mc, base.get("icon")))
+
+    base = all_db.get(name) or {}
     lines, meta, missing = lines_of(lines, list(base.get("source_text") or []))
     d = compile_card(_entry_from_rule(name, base, lines, meta))
     if missing:

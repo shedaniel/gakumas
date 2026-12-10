@@ -78,14 +78,16 @@ def test_registry_flags_a_moved_value():
     assert [r["name"] for r in master_values.problems(road)] == ["sim.DRAW_PER_TURN"]
 
 
-def test_registry_known_difference_holds_only_at_its_value():
-    v = next(v for v in master_values.REGISTRY if v.known)
-    field = v.fields[0]
-    at = round(v.accepted * 1000)
-    rows = {r["name"]: r for r in master_values.check(_road(**{field: at}))}
-    assert not rows[v.name]["ok"] and rows[v.name]["known"]
-    assert v.name not in [r["name"] for r in master_values.problems(_road(**{field: at}))]
-    assert v.name in [r["name"] for r in master_values.problems(_road(**{field: at + 50}))]
+def test_registry_known_difference_holds_only_at_its_value(monkeypatch):
+    sample = master_values.Value(
+        "sim.ANXIETY_MULT", lambda: 0.67, ("examBlockAddDownPermil",), lambda x: x / 1000,
+        known="test known diff", accepted=0.667,
+    )
+    monkeypatch.setattr(master_values, "REGISTRY", (sample,))
+    rows = {r["name"]: r for r in master_values.check(_road(examBlockAddDownPermil=667))}
+    assert not rows[sample.name]["ok"] and rows[sample.name]["known"]
+    assert sample.name not in [r["name"] for r in master_values.problems(_road(examBlockAddDownPermil=667))]
+    assert sample.name in [r["name"] for r in master_values.problems(_road(examBlockAddDownPermil=717))]
 
 
 def test_registry_reads_code_live(monkeypatch):

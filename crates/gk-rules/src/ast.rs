@@ -241,6 +241,8 @@ pub enum TriggerEvent {
     GainCount,
     Skip,
     CostStamina,
+    CostBuff,
+    LoseStamina,
     Removed,
     StanceEnter,
     FullpowerEnd,
@@ -263,6 +265,8 @@ impl TriggerEvent {
             TriggerEvent::GainCount => "gain_count",
             TriggerEvent::Skip => "skip",
             TriggerEvent::CostStamina => "cost_stamina",
+            TriggerEvent::CostBuff => "cost_buff",
+            TriggerEvent::LoseStamina => "lose_stamina",
             TriggerEvent::Removed => "removed",
             TriggerEvent::StanceEnter => "stance_enter",
             TriggerEvent::FullpowerEnd => "fullpower_end",
@@ -337,6 +341,23 @@ pub enum Cond {
         negate: bool,
     },
     RemovedGe {
+        #[serde(default = "default_ge", skip_serializing_if = "is_default_ge")]
+        op: CmpOp,
+        value: i32,
+        #[serde(default, skip_serializing_if = "is_false")]
+        negate: bool,
+    },
+    RemovedRarity {
+        name: String,
+        #[serde(default = "default_ge", skip_serializing_if = "is_default_ge")]
+        op: CmpOp,
+        value: i32,
+        #[serde(default, skip_serializing_if = "is_false")]
+        negate: bool,
+    },
+    DebuffCount {
+        #[serde(default = "default_ge", skip_serializing_if = "is_default_ge")]
+        op: CmpOp,
         value: i32,
         #[serde(default, skip_serializing_if = "is_false")]
         negate: bool,
@@ -355,6 +376,8 @@ pub enum Cond {
         negate: bool,
     },
     StanceChanges {
+        #[serde(default = "default_ge", skip_serializing_if = "is_default_ge")]
+        op: CmpOp,
         value: i32,
         #[serde(default, skip_serializing_if = "is_false")]
         negate: bool,
@@ -365,6 +388,8 @@ pub enum Cond {
         negate: bool,
     },
     FullpowerTotalGe {
+        #[serde(default = "default_ge", skip_serializing_if = "is_default_ge")]
+        op: CmpOp,
         value: i32,
         #[serde(default, skip_serializing_if = "is_false")]
         negate: bool,
@@ -411,6 +436,8 @@ pub struct TriggerData {
     pub cond: Option<Cond>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<i32>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub direct: bool,
 }
 
 /// Tagged wrapper matching `{"do": "trigger", ...}` inside `Growth` and `Replay`.
@@ -529,6 +556,8 @@ pub enum Effect {
         value: f64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         turns: Option<i32>,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        per: String,
     },
     Draw {
         #[serde(default = "default_one_i32", skip_serializing_if = "is_one_i32")]

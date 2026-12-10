@@ -133,6 +133,7 @@ class Buff(Effect):
     kind: str
     value: float = 0
     turns: int | None = None
+    per: str = ""  # optional scaling: e.g. "removed:SSR" (per matching card in 除外)
 
 
 @dataclass(frozen=True, slots=True)
@@ -241,6 +242,7 @@ class Trigger(Effect):
     turns: int | None = None
     cond: Cond | None = None
     until: int | None = None
+    direct: bool = False  # 直接効果で: fires only from a played card's direct effects
 
 
 @dataclass(frozen=True, slots=True)
@@ -363,7 +365,7 @@ def normalise(line: str) -> str:
                r"\2\1\3", s)
     # a condition read into the middle of a word (「スキルカー好印象が24以上の場合、ド使用数追加+1」)
     if m := re.fullmatch(r"([^、,]{2,}?)((?:集中|好調|好印象|やる気|元気|体力)が\d+(?:以上|以下)の場合、)([^、,]+)", s):
-        if len(m.group(3)) >= 3 and not re.search(r"(?:時|後|なら|場合)$", m.group(1)):
+        if len(m.group(3)) >= 3 and m.group(3) != "使用可" and not re.search(r"(?:時|後|なら|場合|消費\d+)$", m.group(1)):
             s = m.group(2) + m.group(1) + m.group(3)
             for a, b in _FIXES:  # the word joined back up (スキルカ + ド) gets the same glyph fixes
                 s = s.replace(a, b)
@@ -432,11 +434,15 @@ def _cond(text: str) -> Cond | None:
         if m.group(2) in ("絶好調", "好調"):
             return Cond("inactive" if bool(m.group(1)) != bool(m.group(3)) else "active", RES[m.group(2)])
         return Cond("stance", name=STANCES[m.group(2)], negate=bool(m.group(1)))
-    m = re.fullmatch(r"(非)?(強気|温存|全力|のんびり)(\d)?(段階目)?", t)
+    m = re.fullmatch(r"(非)?(強気|温存|全力|のんびり)(\d)?(段階目)?(でない)?", t)
     if m:
-        return Cond("stance", name=STANCES[m.group(2)], value=int(m.group(3) or 0), negate=bool(m.group(1)))
+        return Cond("stance", name=STANCES[m.group(2)], value=int(m.group(3) or 0),
+                    negate=bool(m.group(1)) != bool(m.group(5)))
     if t == "いずれかの指針":
         return Cond("any_stance")
+    m = re.fullmatch(r"低下状態が(\d+)個(以上|以下|未満)?", t)
+    if m:
+        return Cond("debuff_count", op={"以上": ">=", "以下": "<=", "未満": "<", None: ">="}[m.group(2)], value=int(m.group(1)))
     m = re.fullmatch(r"(\d+)ターン目以降", t)
     if m:
         return Cond("turn_ge", value=int(m.group(1)))
@@ -454,24 +460,32 @@ def _cond(text: str) -> Cond | None:
     m = re.fullmatch(r"除外以外にあるトラブルカードが(\d+)枚以上", t)
     if m:
         return Cond("trouble_ge", value=int(m.group(1)))
-    m = re.fullmatch(r"除外にあるスキルカードが(\d+)枚以上", t)
+    m = re.fullmatch(r"除外にあるスキルカード\(([A-Z,、]+)\)が(\d+)枚(以上|以下|未満)?", t)
     if m:
-        return Cond("removed_ge", value=int(m.group(1)))
+        op = {"以上": ">=", "以下": "<=", "未満": "<", None: ">="}[m.group(3)]
+        return Cond("removed_rarity", name=m.group(1).replace("、", ","), op=op, value=int(m.group(2)))
+    m = re.fullmatch(r"除外にあるスキルカードが(\d+)枚(以上|以下|未満)?", t)
+    if m:
+        op = {"以上": ">=", "以下": "<=", "未満": "<", None: ">="}[m.group(2)]
+        return Cond("removed_ge", op=op, value=int(m.group(1)))
     m = re.fullmatch(r"山札か捨札にあるスキルカードが(\d+)枚以上", t)
     if m:
         return Cond("pile_ge", value=int(m.group(1)))
-    m = re.fullmatch(r"(強気|温存|全力)になった回数が(\d+)回以上", t)
+    m = re.fullmatch(r"(強気|温存|全力)になった回数が(\d+)回(以上|以下|未満)?", t)
     if m:
-        return Cond("stance_count", name=STANCES[m.group(1)], value=int(m.group(2)))
-    m = re.fullmatch(r"指針を変更した回数が(\d+)回以上", t)
+        op = {"以上": ">=", "以下": "<=", "未満": "<", None: ">="}[m.group(3)]
+        return Cond("stance_count", name=STANCES[m.group(1)], op=op, value=int(m.group(2)))
+    m = re.fullmatch(r"指針を変更した回数が(\d+)回(以上|以下|未満)?", t)
     if m:
-        return Cond("stance_changes", value=int(m.group(1)))
+        op = {"以上": ">=", "以下": "<=", "未満": "<", None: ">="}[m.group(2)]
+        return Cond("stance_changes", op=op, value=int(m.group(1)))
     m = re.fullmatch(r"レッスンCLEARの(\d+)%以下", t)
     if m:
         return Cond("clear_pct_le", value=int(m.group(1)))
-    m = re.fullmatch(r"このレッスン中の累計全力値が(\d+)以上", t)
+    m = re.fullmatch(r"このレッスン中の累計全力値が(\d+)(以上|以下|未満)?", t)
     if m:
-        return Cond("fullpower_total_ge", value=int(m.group(1)))
+        op = {"以上": ">=", "以下": "<=", "未満": "<", None: ">="}[m.group(2)]
+        return Cond("fullpower_total_ge", op=op, value=int(m.group(1)))
     m = re.fullmatch(r"手札にある(.+?)が(\d+)枚以上", t)
     if m:
         return Cond("hand_named_ge", name=m.group(1), value=int(m.group(2)))
@@ -539,23 +553,24 @@ def _event(p: _P) -> dict | None:
         (r"残り(\d+)ターン以内のターン開始([時後])、", lambda m: {"event": _START[m.group(2)], "cond": Cond("turns_left_le", value=int(m.group(1)))}),
         (r"残り(\d+)ターン以内のターン終了時、", lambda m: {"event": "turn_end", "cond": Cond("turns_left_le", value=int(m.group(1)))}),
         (r"ターン終了時、", lambda m: {"event": "turn_end"}),
-        (rf"{_EVENT_FILTER}スキルカード使用時、", lambda m: {"event": "use", "filter": _filt(m)}),
-        (rf"{_EVENT_FILTER}スキルカード使用後、", lambda m: {"event": "used", "filter": _filt(m)}),
-        (rf"{_EVENT_FILTER}スキルカード(?:を)?(\d+)回使用(?:する)?ごとに、", lambda m: {"event": "every_use", "filter": _filt(m), "n": int(m.group(3))}),
-        (rf"{_EVENT_FILTER}スキルカード使用後(\d+)回[ご]?とに、", lambda m: {"event": "every_use", "filter": _filt(m), "n": int(m.group(3))}),
-        (r"ターン内にスキルカードを(\d+)回使用するごとに、", lambda m: {"event": "every_use", "filter": "turn", "n": int(m.group(1))}),
-        (r"ターン内にスキルカードを(\d+)回使用(?:した)?時、", lambda m: {"event": "every_use", "filter": "turn", "n": int(m.group(1))}),
-        (rf"直接効果で({RES_RE})が(\d+)以上増加後、", lambda m: {"event": "gain", "filter": RES[m.group(1)], "n": int(m.group(2))}),
-        (rf"直接効果で({RES_RE})が(\d+)回増加時、", lambda m: {"event": "gain_count", "filter": RES[m.group(1)], "n": int(m.group(2))}),
-        (rf"直接効果で({RES_RE})(?:\+\d+({RES_RE}))?が増加後、", lambda m: {"event": "gain", "filter": RES[m.group(1)]}),
-        (rf"直接効果で({RES_RE})(?:\+\d+)?が増加後、", lambda m: {"event": "gain", "filter": RES[m.group(1)]}),
-        (r"直接効果で指針を(\d+)回変更するたび、", lambda m: {"event": "stance_change", "n": int(m.group(1))}),
-        (r"直接効果で指針を変更するたび、", lambda m: {"event": "stance_change", "n": 1}),
-        (r"(?:直接効果で)?(強気|温存|全力)(\d)?(?:段階目)?になった時、", lambda m: {"event": "stance_enter", "filter": STANCES[m.group(1)], "n": int(m.group(2) or 0)}),
+        (rf"{_EVENT_FILTER}スキルカード(?:\(([A-Z,、]+)\))?使用時、", lambda m: {"event": "use", "filter": _filt(m)}),
+        (rf"{_EVENT_FILTER}スキルカード(?:\(([A-Z,、]+)\))?使用後、", lambda m: {"event": "used", "filter": _filt(m)}),
+        (rf"{_EVENT_FILTER}スキルカード(?:\(([A-Z,、]+)\))?(?:を)?(\d+)回使用(?:する)?ごとに、", lambda m: {"event": "every_use", "filter": _filt(m), "n": int(m.group(4))}),
+        (rf"{_EVENT_FILTER}スキルカード(?:\(([A-Z,、]+)\))?使用後(\d+)回[ご]?とに、", lambda m: {"event": "every_use", "filter": _filt(m), "n": int(m.group(4))}),
+        (r"ターン内に(アクティブ|メンタル)?スキルカードを(\d+)回使用(?:するごとに|(?:した)?時)、", lambda m: {"event": "every_use", "filter": "turn:" + {"アクティブ": "active", "メンタル": "mental"}[m.group(1)] if m.group(1) else "turn", "n": int(m.group(2))}),
+        (rf"直接効果で({RES_RE})が(\d+)以上増加後、", lambda m: {"event": "gain", "filter": RES[m.group(1)], "n": int(m.group(2)), "direct": True}),
+        (rf"直接効果で({RES_RE})が(\d+)回増加時、", lambda m: {"event": "gain_count", "filter": RES[m.group(1)], "n": int(m.group(2)), "direct": True}),
+        (rf"直接効果で({RES_RE})(?:\+\d+({RES_RE}))?が増加後、", lambda m: {"event": "gain", "filter": RES[m.group(1)], "direct": True}),
+        (rf"直接効果で({RES_RE})(?:\+\d+)?が増加後、", lambda m: {"event": "gain", "filter": RES[m.group(1)], "direct": True}),
+        (r"(直接効果で)?体力が減少した時、", lambda m: {"event": "lose_stamina", "direct": bool(m.group(1))}),
+        (r"直接効果で指針を(\d+)回変更するたび、", lambda m: {"event": "stance_change", "n": int(m.group(1)), "direct": True}),
+        (r"直接効果で指針を変更するたび、", lambda m: {"event": "stance_change", "n": 1, "direct": True}),
+        (r"(直接効果で)?(強気|温存|全力)(\d)?(?:段階目)?になった時、", lambda m: {"event": "stance_enter", "filter": STANCES[m.group(2)], "n": int(m.group(3) or 0), "direct": bool(m.group(1))}),
         (r"全力を解除後、", lambda m: {"event": "fullpower_end"}),
         (r"スキルカードが除外に移動した時、", lambda m: {"event": "removed"}),
         (r"ターンスキップ時、", lambda m: {"event": "skip"}),
         (r"スキルカードコストで体力減少時、", lambda m: {"event": "cost_stamina"}),
+        (r"スキルカードコストで強化状態を消費した時、", lambda m: {"event": "cost_buff"}),
         (r"自身使用後、", lambda m: {"event": "used", "filter": "self"}),
         (r"(\d+)ターンごとに、", lambda m: {"event": "every_turns", "n": int(m.group(1))}),
         (r"燃え盛る青い炎使用後、", lambda m: {"event": "used", "filter": "name:燃え盛る青い炎"}),
@@ -572,11 +587,14 @@ def _event(p: _P) -> dict | None:
 
 
 def _filt(m) -> str:
+    parts = []
     if m.group(1):
-        return {"アクティブ": "active", "メンタル": "mental"}[m.group(1)]
-    if m.group(2):
-        return "tag:" + (STANCES.get(m.group(2)) or RES[m.group(2)])
-    return ""
+        parts.append({"アクティブ": "active", "メンタル": "mental"}[m.group(1)])
+    elif m.group(2):
+        parts.append("tag:" + (STANCES.get(m.group(2)) or RES[m.group(2)]))
+    if len(m.groups()) >= 3 and m.group(3):
+        parts.append("rarity:" + m.group(3).replace("、", ","))
+    return "+".join(parts)
 
 
 def _trigger(p: _P, **kw) -> Effect | None:
@@ -661,7 +679,7 @@ def _item(p: _P) -> list[Effect] | None:
         return [Replay(Trigger(then=(), cond=conds[0] if conds else None, **ev), int(mm.group(1)), int(mm.group(2)))]
     if mm := p.m(r"移動時効果:(手札|保留)に移動した時、?"):
         return [Trigger("move", tuple(_seq(p)), filter={"手札": "hand", "保留": "held"}[mm.group(1)])]
-    if mm := p.m(r"(.+?(?:状態でない|していた))場合、") or p.m(r"(.+?)(?:の場合|なら)、"):
+    if mm := p.m(r"(.+?(?:でない|していた))場合、") or p.m(r"(.+?)(?:の場合|なら)、"):
         c = _cond(mm.group(1))
         if c is None:
             p.i -= len(mm.group(0))
@@ -742,14 +760,25 @@ def _item(p: _P) -> list[Effect] | None:
         return [Buff("cost_add", int(mm.group(1)))]
     if mm := p.m(r"消費体力削減(\d+)"):
         return [Buff("cost_cut", int(mm.group(1)))]
+    if mm := p.m(r"除外にあるスキルカード\(([A-Z,、]+)\)1枚につき、パラメータ上昇量(増加|減少)(\d+)%(?:\((\d+)ターン\))?"):
+        kind = "score_boost" if mm.group(2) == "増加" else "score_down"
+        return [Buff(kind, int(mm.group(3)), int(mm.group(4)) if mm.group(4) else None,
+                     per="removed:" + mm.group(1).replace("、", ","))]
     if mm := p.m(r"パラメータ上昇量(増加|減少)(\d+)%(?:\((\d+)ターン\))?"):
         kind = "score_boost" if mm.group(1) == "増加" else "score_down"
         return [Buff(kind, int(mm.group(2)), int(mm.group(3)) if mm.group(3) else None)]
     if mm := p.m(r"(不調|不安|気まぐれ|スランプ)\+?(\d+)ターン") or p.m(r"(不調|不安|気まぐれ|スランプ)\((\d+)ターン\)"):
         kind = {"不調": "bad", "不安": "anxiety", "気まぐれ": "whim", "スランプ": "slump"}[mm.group(1)]
         return [Buff(kind, 0, int(mm.group(2)))]
+    if mm := p.m(r"(不調|不安|気まぐれ|スランプ)(?!状態)"):
+        kind = {"不調": "bad", "不安": "anxiety", "気まぐれ": "whim", "スランプ": "slump"}[mm.group(1)]
+        return [Buff(kind, 0, 99)]
     if mm := p.m(r"弱気(\d+)"):
         return [Buff("timid", int(mm.group(1)))]
+    if mm := p.m(r"緊張(\d+)"):
+        return [Buff("nervous", int(mm.group(1)))]
+    if mm := p.m(r"体力回復無効(?:(\d+)ターン|\((\d+)ターン\))?"):
+        return [Buff("no_heal", 0, int(mm.group(1) or mm.group(2) or 99))]
     if mm := p.m(r"手札減少(\d+)\((\d+)ターン\)"):
         return [Buff("hand_down", int(mm.group(1)), int(mm.group(2)))]
     if p.m(r"除外にあるスキルカードを山札の一番下に移動"):
@@ -760,6 +789,8 @@ def _item(p: _P) -> list[Effect] | None:
         return [Buff("metamorphosis", 1 if mm.group(1) == "支度" else 2)]
     if mm := p.m(r"低下状態無効(\d+)回"):
         return [Buff("debuff_immune", int(mm.group(1)))]
+    if p.m(r"すべての低下状態回復"):
+        return [Buff("debuff_cure", 99)]
     if mm := p.m(r"低下状態回復(\d+)"):
         return [Buff("debuff_cure", int(mm.group(1)))]
     if mm := p.m(r"元気増加無効(\d+)ターン"):
@@ -768,11 +799,11 @@ def _item(p: _P) -> list[Effect] | None:
         return [Buff("stance_lock", 0, int(mm.group(1)))]
     if mm := p.m(r"プライド\((\d+)ターン\)"):
         return [Buff("pride", 0, int(mm.group(1)))]
-    if mm := p.m(rf"({RES_RE}|{STANCE_RE})効果のスキルカード使用不可\((\d+)ターン\)"):
+    if mm := p.m(rf"({RES_RE}|{STANCE_RE})効果のスキルカード使用不可(?:\((\d+)ターン\))?"):
         tag = STANCES.get(mm.group(1)) or RES[mm.group(1)]
-        return [Buff("no_tag:" + tag, 0, int(mm.group(2)))]
-    if mm := p.m(r"(アクティブ|メンタル)?スキルカード使用不可\((\d+)ターン\)"):
-        return [Buff("no_" + ({"アクティブ": "active", "メンタル": "mental"}.get(mm.group(1) or "", "card")), 0, int(mm.group(2)))]
+        return [Buff("no_tag:" + tag, 0, int(mm.group(2) or 99))]
+    if mm := p.m(r"(アクティブ|メンタル)?スキルカード使用不可(?:\((\d+)ターン\))?"):
+        return [Buff("no_" + ({"アクティブ": "active", "メンタル": "mental"}.get(mm.group(1) or "", "card")), 0, int(mm.group(2) or 99))]
 
     # flow
     if mm := p.m(r"スキルカードを(?:(\d+)枚)?引く"):
@@ -805,8 +836,9 @@ def _item(p: _P) -> list[Effect] | None:
         return [Zone("gen_sleepy", int(mm.group(1) or 1) or 1, where="discard")]
     if mm := p.m(r"手札を(\d+)枚まで選択し、山札の一番下に複製"):
         return [Zone("copy_hand_bottom", int(mm.group(1)))]
-    if p.m(r"トラブルカードを除外に移動"):
-        return [Zone("remove_trouble")]
+    if mm := p.m(r"(?:(山札か捨札|山札)の)?トラブルカード(?:(\d+)枚)?を除外に移動"):
+        src = "deck" if mm.group(1) == "山札" else ""
+        return [Zone("remove_trouble", n=int(mm.group(2)) if mm.group(2) else 0, src=src)]
     if mm := p.m(r"除外にあるスキルカード\(([A-Z,、]+)\)を山札の一番下に移動"):
         return [Zone("unremove", src="rarity", name=mm.group(1).replace("、", ","), where="bottom")]
     if p.m(r"ランダムな山札か捨札の眠気を除外に移動"):
@@ -815,12 +847,15 @@ def _item(p: _P) -> list[Effect] | None:
         return [Zone("gen_upgraded_to_hand")]
     if mm := p.m(r"ランダムな(?:山札か捨札(?:にある|の)?)(アクティブ)?スキルカード(?:\((\w+)\))?(?:(\d+)枚)?を山札の一番上に移動"):
         return [Zone("move_random", int(mm.group(3) or 1), src="pile", where="top", name=(mm.group(1) and "active") or mm.group(2) or "")]
-    if mm := p.m(r"ランダムな手札にあるスキルカード\((\w+)\)(\d+)枚をコストを消費せず使用"):
-        return [Zone("play_random_hand", int(mm.group(2)), name=mm.group(1))]
+    if mm := p.m(r"ランダムな手札にある(アクティブ|メンタル)?スキルカード\((\w+)\)(\d+)枚をコストを消費せず使用"):
+        flt = ({"アクティブ": "active", "メンタル": "mental"}[mm.group(1)] + "+" if mm.group(1) else "") + mm.group(2)
+        return [Zone("play_random_hand", int(mm.group(3)), name=flt)]
     if mm := p.m(r"山札か捨札にある(.+?)(?:\+)?(\d+)?枚?を手札に移動"):
         return [Zone("move_named", int(mm.group(2) or 1), src="pile", where="hand", name=mm.group(1))]
     if mm := p.m(r"(.+?)を山札の一番上に(生成|移動)"):
         return [Zone("gen_named" if mm.group(2) == "生成" else "move_named", where="top", name=mm.group(1))]
+    if mm := p.m(r"([^、・]+?)を保留に移動"):
+        return [Zone("move_named", where="held", name=mm.group(1))]
     if mm := p.m(r"次に使用する(アクティブ)?スキルカードの効果をもう(\d+)回発動(?:\((\d+)回(?:・(\d+)ターン)?\))?"):
         # the (N回) can be cut off by the schedule read: then one use, the least the text promises
         return [RepeatNext(int(mm.group(2)), bool(mm.group(1)), int(mm.group(3) or 1), int(mm.group(4)) if mm.group(4) else None)]

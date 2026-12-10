@@ -148,9 +148,11 @@ def render_cond(c: Cond) -> str:
     simple = {
         "any_stance": "any stance", "turn_ge": f"turn>={v}", "turns_left_le": f"turns left<={v}",
         "last_turn": "last turn", "turn_eq": f"turn={v}", "trouble_ge": f"troubles>={v}",
-        "removed_ge": f"removed>={v}", "pile_ge": f"deck+discard>={v}", "pile_trouble_ge": f"trouble in deck+discard>={v}", "stance_count": f"times {c.name}>={v}",
-        "stance_changes": f"stance changes>={v}", "clear_pct_le": f"clear<={v}%",
-        "fullpower_total_ge": f"fullpower total>={v}", "hand_named_ge": f"hand has {v}x {c.name}",
+        "removed_ge": f"removed{op}{v}", "removed_rarity": f"removed ({c.name}){op}{v}",
+        "debuff_count": f"debuffs{op}{v}", "pile_ge": f"deck+discard>={v}",
+        "pile_trouble_ge": f"trouble in deck+discard>={v}", "stance_count": f"times {c.name}{op}{v}",
+        "stance_changes": f"stance changes{op}{v}", "clear_pct_le": f"clear<={v}%",
+        "fullpower_total_ge": f"fullpower total{op}{v}", "hand_named_ge": f"hand has {v}x {c.name}",
         "last_type": f"last card {c.name}", "turn_type": f"{c.name} turn", "never": "never", "buff": f"{c.name} on",
     }
     if k in simple:
@@ -160,7 +162,8 @@ def render_cond(c: Cond) -> str:
 
 _EVENTS = {
     "turn_start": "turn start", "turn_drawn": "turn start after the draw", "turn_end": "turn end", "use": "card use", "used": "after card use",
-    "skip": "skip", "cost_stamina": "stamina paid for a cost", "removed": "card removed",
+    "skip": "skip", "cost_stamina": "stamina paid for a cost", "cost_buff": "buff spent for a cost",
+    "lose_stamina": "stamina lost", "removed": "card removed",
     "fullpower_end": "fullpower ends", "stance_change": "stance change",
 }
 
@@ -170,7 +173,12 @@ def render_event(t) -> str:
     if ev in ("use", "used"):
         s = _EVENTS[ev] + (f" [{f}]" if f else "")
     elif ev == "every_use":
-        s = f"every {n} card uses" + (" in a turn" if f == "turn" else f" [{f}]" if f else "")
+        if f == "turn":
+            s = f"every {n} card uses in a turn"
+        elif f.startswith("turn:"):
+            s = f"every {n} card uses [{f[5:]}] in a turn"
+        else:
+            s = f"every {n} card uses" + (f" [{f}]" if f else "")
     elif ev == "gain":
         s = f"{f} gained" + (f" (>={n})" if n else "")
     elif ev == "gain_count":
@@ -185,6 +193,8 @@ def render_event(t) -> str:
         s = f"every {n} turns"
     else:
         s = _EVENTS.get(ev, ev) + (f" [{f}]" if f else "")
+    if getattr(t, "direct", False):
+        s = "direct " + s
     if t.cond is not None:
         s += f", if {render_cond(t.cond)}"
     return s
@@ -237,6 +247,8 @@ def render_effect(e: Effect) -> str:
         return f"lose {_n(e.pct_max)}% of max stamina"
     if t == "Buff":
         s = f"buff {e.kind}" + (f" {_n(e.value)}" if e.value else "")
+        if e.per:
+            s += f" per {e.per}"
         return s + (f" for {e.turns} turns" if e.turns else "")
     if t == "Draw":
         return f"draw {e.n}"

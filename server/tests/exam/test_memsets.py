@@ -40,8 +40,8 @@ def test_fixture_cards_resolve_to_the_rule_db(mems):
         assert len(m.cards) == 6
         assert not [n for n in m.notes if "not in the" in n]
     m0 = mems["世界一可愛い私#0"]
-    assert [n for n, _ in m0.cards][:2] == ["よそ見はダメ』 +", "夏夜に咲く思い出+"]   # ♪ / 』 folded, + from `upgraded`
-    assert "輝くキ三へ+" in [n for n, _ in m0.cards]                                  # ミ / 三 folded
+    assert [n for n, _ in m0.cards][:2] == ["よそ見はダメ♪+", "夏夜に咲く思い出+"]   # master name, + from `upgraded`
+    assert "輝くキミへ+" in [n for n, _ in m0.cards]                                  # canonical master name
     assert m0.items == ("ピッグドリーム貯金箱+", "悔しさの象徴", "星のリトルプリンス")
     assert any("weak read" in n for n in mems["学園生活#0"].notes)
 
@@ -67,7 +67,7 @@ def test_deck_drops_restricted_and_duplicates_and_adds_basics(mems):
     assert not notes
     assert "冒険心" not in deck                                              # 制限
     assert Counter(deck)["夏夜に咲く思い出+"] == 1 and "夏夜に咲く思い出" not in deck   # 重複不可: the Main's copy
-    assert Counter(deck)["輝くキ三へ+"] == 1 and "輝くキ三へ" not in deck
+    assert Counter(deck)["輝くキミへ+"] == 1 and "輝くキミへ" not in deck
     assert deck[-2:] == ["目線の基本", "盛り上げの基本"]                       # 好印象 basics
     assert len(deck) == 6 + 4 + 5 + 2
     assert Counter(deck)["手拍子+"] == 2                                     # not 重複不可: both copies stay
