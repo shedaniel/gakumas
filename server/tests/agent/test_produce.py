@@ -4755,6 +4755,56 @@ def test_week5_katsudo_shikyu_gift_box_taps_center_banner_not_header():
     assert guard.check_tap(no_banner_view, rep_fb["planned_tap"]["label"], rep_fb["planned_tap"]["reason"])["decision"] == "allow"
 
 
+def test_live_tokubetsu_shido_exit_confirm_modal_taps_shuryo_suru():
+    """Live regression: `特別指導終了確認` modal must tap bottom-right `終了する` (not dimmed header or cancel)."""
+    live_view = _view(
+        _el("button", "特別指導終了確認", 0.037, 0.708, 0.767, 0.049, state="dim"),
+        _el("button", "メキャンセル", 0.128, 0.876, 0.354, 0.062, state="secondary"),
+        _el("button", "終了する", 0.52, 0.878, 0.354, 0.058, state="primary"),
+        _el("text", "670", 0.518, 0.086, 0.08, 0.022),
+        _el("text", "まだカスタマイズ可能なスキルカードがあります", 0.083, 0.784, 0.737, 0.024),
+        _el("text", "特別指導を終了してよろしいですか？", 0.08, 0.812, 0.569, 0.024),
+        _el("tile", "パンプアップ", 0.511, 0.497, 0.196, 0.109),
+        _el("tile", "花萌ゆ季節", 0.293, 0.497, 0.196, 0.108),
+        _el("tile", "願いのカ+", 0.728, 0.497, 0.196, 0.109),
+        _el("tile", "存在感", 0.078, 0.497, 0.194, 0.109),
+        _el("tile", "楽観的", 0.078, 0.619, 0.196, 0.091),
+        _el("tile", "無自覚チャーム", 0.294, 0.62, 0.194, 0.088),
+        _el("tile", "思考の基本", 0.726, 0.619, 0.196, 0.091),
+        ts=6500.0,
+    )
+    guard = ProduceGuard()
+    rep = produce.scout_scene(live_view, guard=guard)
+    assert rep["screen"] == "consult"
+    assert rep["parsed"]["is_exit_confirm"] is True
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "終了する"
+    assert rep["planned_tap"]["point"] == pytest.approx([0.697, 0.907], abs=1e-4)
+
+    audit = guard.check_tap(live_view, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])
+    assert audit["decision"] == "allow"
+
+    # `_find_consult_exit` must never match a dimmed `…終了確認` modal header as an exit button.
+    header_only = _view(
+        _el("button", "特別指導終了確認", 0.037, 0.708, 0.767, 0.049, state="dim"),
+        _el("button", "相談終了確認", 0.037, 0.588, 0.767, 0.049, state="dim"),
+    )
+    assert produce._find_consult_exit(header_only) is None
+
+    # Dialog-kind header variant also taps bottom-right `終了する`.
+    dialog_view = _view(
+        _el("dialog", "特別指導終了確認", 0.037, 0.708, 0.767, 0.049),
+        _el("button", "キャンセル", 0.128, 0.876, 0.354, 0.062, state="secondary"),
+        _el("button", "終了する", 0.52, 0.878, 0.354, 0.058, state="primary"),
+        _el("text", "特別指導を終了してよろしいですか？", 0.08, 0.812, 0.569, 0.024),
+    )
+    rep_dialog = produce.scout_scene(dialog_view, guard=guard)
+    assert rep_dialog["planned_tap"] is not None
+    assert rep_dialog["planned_tap"]["label"] == "終了する"
+    assert rep_dialog["planned_tap"]["point"] == pytest.approx([0.697, 0.907], abs=1e-4)
+
+
+
 
 
 

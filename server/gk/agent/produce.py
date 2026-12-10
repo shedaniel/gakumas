@@ -499,6 +499,39 @@ def _find_exact_or_contains(
         if any(t in ct for t in targets):
             return e
     return None
+_CONSULT_EXIT_CONFIRM_MARKERS: tuple[str, ...] = (
+    "相談終了確認",
+    "相談を終了しますか",
+    "相談を終了してよろしいですか",
+    "特別指導終了確認",
+    "特別指導を終了しますか",
+    "特別指導を終了してよろしいですか",
+)
+
+
+def _find_consult_exit(
+    v: View,
+    words: Sequence[str] = ("相談を終了", "相談終了", "終了", "戻る"),
+) -> El | None:
+    """Find the active consult/特別指導 exit button, never matching dimmed `…終了確認` modal headers."""
+    targets = [_clean(w) for w in words]
+    eligible = [
+        e
+        for e in v.elements
+        if e.kind in ("button", "text", "icon")
+        and e.state != "dim"
+        and "終了確認" not in _clean(e.text)
+    ]
+    for e in eligible:
+        if _clean(e.text) in targets:
+            return e
+    for e in eligible:
+        ct = _clean(e.text)
+        if any(t in ct for t in targets):
+            return e
+    return None
+
+
 def _all_texts(v: View) -> list[str]:
     return [_clean(e.text) for e in v.elements if _clean(e.text)]
 
@@ -1622,9 +1655,7 @@ def inspect_produce_screen(
     )
 
     # 8. Consult hub vs upgrade_pick / delete_pick sub-screens & confirm modals.
-    is_consult_exit_confirm = any(
-        w in joined for w in ("相談終了確認", "相談を終了しますか", "特別指導終了確認", "特別指導を終了しますか")
-    )
+    is_consult_exit_confirm = any(w in joined for w in _CONSULT_EXIT_CONFIRM_MARKERS)
     is_consult_exchange_confirm = "交換確認" in joined and "Pポイント" in joined
     is_delete_confirm_modal = "スキルカードを削除しますか" in joined
     is_upgrade_confirm_modal = "スキルカードを強化しますか" in joined
@@ -1664,7 +1695,8 @@ def inspect_produce_screen(
         return ScreenInfo("change_pick", danger, ("スキルカードチェンジ",), "card change picker")
 
     if is_consult_exit_confirm:
-        return ScreenInfo("consult", danger, ("相談終了確認",), "in-produce 相談 exit confirmation")
+        cue = "特別指導終了確認" if ("特別指導終了確認" in joined or "特別指導を終了" in joined) else "相談終了確認"
+        return ScreenInfo("consult", danger, (cue,), f"in-produce {cue}")
 
     if is_consult_exchange_confirm:
         return ScreenInfo("consult", danger, ("交換確認",), "in-produce 相談 exchange confirmation")
@@ -3046,15 +3078,33 @@ def parse_consult_screen(
     d_names = tuple(drink_names) if drink_names is not None else _drink_names()
     joined = " ".join(_all_texts(v))
 
-    is_exit_confirm = "相談終了確認" in joined or "相談を終了しますか" in joined
+    is_exit_confirm = any(w in joined for w in _CONSULT_EXIT_CONFIRM_MARKERS)
     is_exchange_confirm = "交換確認" in joined and "Pポイント" in joined
 
     if is_exit_confirm:
-        bottom = [e for e in v.elements if e.kind == "button" and e.centre[1] >= 0.78 and e.state != "dim"]
+        bottom = sorted(
+            (
+                e
+                for e in v.elements
+                if e.kind == "button"
+                and e.centre[1] >= 0.82
+                and e.centre[0] >= 0.45
+                and e.state != "dim"
+                and "終了確認" not in _clean(e.text)
+                and "キャンセル" not in _clean(e.text)
+                and "いいえ" not in _clean(e.text)
+            ),
+            key=lambda e: (e.state != "primary", -e.centre[0]),
+        )
         confirm_el = next(
-            (e for w in ("決定", "決定する", "はい", "終了") for e in bottom if _clean(e.text) == _clean(w)),
+            (
+                e
+                for w in ("終了する", "決定", "決定する", "はい", "終了")
+                for e in bottom
+                if _clean(e.text) == _clean(w)
+            ),
             None,
-        ) or _find_exact_or_contains(v, ("決定", "決定する", "はい"), ("button",))
+        ) or next((e for e in bottom if e.state == "primary"), None)
         return ConsultScreen(
             p_points=_parse_ppoints_from_elements(v),
             confirm_el=confirm_el,
@@ -3062,7 +3112,7 @@ def parse_consult_screen(
         )
 
     if "カスタマイズするスキルカード" in joined or ("特別指導" in joined and "カスタマイズ" in joined and "終了" in joined):
-        exit_el = _find_exact_or_contains(v, ("終了", "戻る"), ("button", "text", "icon"))
+        exit_el = _find_consult_exit(v, ("終了", "戻る"))
         return ConsultScreen(
             p_points=_parse_ppoints_from_elements(v),
             exit_el=exit_el,
@@ -3107,7 +3157,7 @@ def parse_consult_screen(
         delete_el = None
 
     exchange_el = _find_exact_or_contains(v, ("スキルカード交換", "スキルカードチェンジ"), ("button", "text"))
-    exit_el = _find_exact_or_contains(v, ("相談を終了", "相談終了", "終了", "戻る"), ("button", "text", "icon"))
+    exit_el = _find_consult_exit(v, ("相談を終了", "相談終了", "終了", "戻る"))
     confirm_el = _find_exact_or_contains(v, ("交換する", "購入する", "購入", "決定する", "決定", "はい"), ("button",))
 
     # Extract currently previewed item name from the top preview box (`y < 0.27`), if any.
@@ -4477,13 +4527,13 @@ def scout_scene(
             st.p_points = cs.p_points
         result["parsed"] = cs.to_dict()
 
-        # 1. Confirmation modals (`相談終了確認` -> `決定`, `交換確認` -> `交換`).
+        # 1. Confirmation modals (`相談終了確認` / `特別指導終了確認` -> `決定` / `終了する`, `交換確認` -> `交換`).
         if cs.is_exit_confirm and cs.confirm_el is not None:
-            result["recommendation"] = {"best": {"kind": "confirm_exit", "reason": "confirm exiting 相談"}, "options": []}
+            result["recommendation"] = {"best": {"kind": "confirm_exit", "reason": "confirm exiting 相談/特別指導"}, "options": []}
             result["planned_tap"] = {
                 "label": cs.confirm_el.text,
                 "point": list(cs.confirm_el.centre),
-                "reason": "confirm exit 相談 (決定)",
+                "reason": f"confirm exit ({cs.confirm_el.text})",
             }
             return result
         if cs.is_exchange_confirm and cs.confirm_el is not None:
