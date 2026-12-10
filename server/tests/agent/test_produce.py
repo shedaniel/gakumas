@@ -1706,6 +1706,118 @@ def test_post_midterm_select_loop_skip_text_detail_modal_and_preview_pane(tmp_pa
     assert len(r_loop.taps) == 5
 
 
+def test_select_acquire_confirm_modal_picker_skip_and_jittery_cycle_breaker(tmp_path: Path):
+    # 1. Live regression from `42_select_acquire_modal.jpg`: `レジェンドスキルカード獲得確認`
+    #    confirmation modal rendered over `SELECT 獲得` with `X キャンセル` (left) and primary
+    #    `決定` (right). Must classify as `setup_modal` and confirm via `決定` (NEVER `X キャンセル`).
+    acquire_modal = _view(
+        _el("button", "SELECT獲得", 0.000, 0.022, 0.396, 0.044, state="dim"),
+        _el("icon", "王者の風格", 0.263, 0.022, 0.217, 0.090),
+        _el("button", "レジェンドスキルカード獲得確認", 0.037, 0.139, 0.767, 0.050, state="dim"),
+        _el("text", "獲得しますか?", 0.072, 0.280, 0.259, 0.024),
+        _el("text", "王者の風格", 0.280, 0.366, 0.217, 0.031),
+        _el("text", "レジェンドスキルカド所持可能枚数あと1枚", 0.078, 0.716, 0.806, 0.024),
+        _el("text", "次回以降表示しない", 0.354, 0.772, 0.319, 0.024),
+        _el("button", "X キャンセル", 0.126, 0.876, 0.352, 0.060, state="secondary"),
+        _el("button", "決定", 0.520, 0.877, 0.354, 0.059, state="primary"),
+        ts=20.0,
+    )
+    st = produce.ProduceState(run_id="t-acquire-modal", plan="センス")
+    st.add_card("王者の風格")
+    rep = produce.scout_scene(acquire_modal, st, deals=8)
+    assert rep["screen"] == "setup_modal"
+    assert rep["planned_tap"]["label"] == "決定"
+    assert rep["planned_tap"]["point"][0] >= 0.50
+    assert rep["planned_tap"]["point"][1] >= 0.85
+
+    # Even if OCR corrupts the modal title, side-by-side `X キャンセル` + primary `決定` over
+    # `SELECT 獲得` must still classify as `setup_modal` and tap `決定`.
+    acquire_modal_noisy_title = _view(
+        _el("button", "SELECT獲得", 0.000, 0.022, 0.396, 0.044, state="dim"),
+        _el("button", "レジェンドスルド確認", 0.037, 0.139, 0.767, 0.050, state="dim"),
+        _el("text", "王者の風格", 0.280, 0.366, 0.217, 0.031),
+        _el("button", "X キャンセル", 0.126, 0.876, 0.352, 0.060, state="secondary"),
+        _el("button", "決定", 0.520, 0.877, 0.354, 0.059, state="primary"),
+        ts=21.0,
+    )
+    rep_noisy = produce.scout_scene(acquire_modal_noisy_title, st, deals=8)
+    assert rep_noisy["screen"] == "setup_modal"
+    assert rep_noisy["planned_tap"]["label"] == "決定"
+
+    # 2. `_find_picker_skip()` must NEVER match `キャンセル` or `X キャンセル` (modal cancels),
+    #    while still matching real picker skip buttons (`スキップ`, `受け取らない`, `獲得しない`).
+    cancel_only = _view(
+        _el("button", "X キャンセル", 0.126, 0.876, 0.352, 0.060, state="secondary"),
+        _el("button", "キャンセル", 0.126, 0.800, 0.352, 0.060, state="secondary"),
+    )
+    assert produce._find_picker_skip(cancel_only) is None
+    assert produce.parse_card_offers(acquire_modal).skip_el is None
+
+    for valid_skip in ("スキップ", "SKIP", "受け取らない", "獲得しない"):
+        v_skip = _view(_el("button", valid_skip, 0.126, 0.876, 0.352, 0.060, state="secondary"))
+        found = produce._find_picker_skip(v_skip)
+        assert found is not None and found.text == valid_skip
+
+    # 3. `produce_play()` loop breaker must stop a 2-step alternating cycle cleanly within <= 8
+    #    steps even when background OCR elements jitter on every single frame, and persist
+    #    `state.status = "stopped"`.
+    jitter_scenes = []
+    for i in range(12):
+        if i % 2 == 0:
+            jitter_scenes.append(_view(
+                _el("button", "SELECT 獲得", 0.000, 0.022, 0.396, 0.044, state="secondary"),
+                _el("icon", "王者の風格", 0.263, 0.022, 0.217, 0.091),
+                _el("text", f"好調3ターン jitter_{i}", 0.319, 0.118, 0.209, 0.027),
+                _el("button", "獲得", 0.448 + (i % 3) * 0.002, 0.878, 0.230, 0.058, state="primary"),
+                ts=100.0 + i,
+            ))
+        else:
+            jitter_scenes.append(_view(
+                _el("button", "レジェンドスキルカード獲得確認", 0.037, 0.139, 0.767, 0.050, state="dim"),
+                _el("text", f"獲得しますか? noise_{i}", 0.072, 0.280, 0.259, 0.024),
+                _el("button", "X キャンセル", 0.126, 0.876, 0.352, 0.060, state="secondary"),
+                _el("button", "決定", 0.520 + (i % 3) * 0.002, 0.877, 0.354, 0.059, state="primary"),
+                ts=100.0 + i,
+            ))
+    tmp_2step = tmp_path / "cycle_2step"
+    r_2step = FakeProduceRun(
+        jitter_scenes,
+        args={"dry_run": "0", "max_steps": "30"},
+        data_dir=tmp_2step,
+    )
+    summary_2 = asyncio.run(produce.produce_play(r_2step))
+    assert "repeated screen loop" in summary_2
+    assert len(r_2step.taps) <= 7
+    run_files_2 = list((tmp_2step / "produce" / "runs").glob("*.json"))
+    assert len(run_files_2) == 1
+    saved_2 = json.loads(run_files_2[0].read_text(encoding="utf-8"))
+    assert saved_2["status"] == "stopped"
+
+    # 4. 3-step repeating cycle (A, B, C, A, B, C, A, B, C) also stops cleanly with `stopped`.
+    scenes_3 = []
+    titles = ("スキルカード詳細", "Pドリンク詳細", "Pアイテム詳細")
+    for i in range(12):
+        scenes_3.append(_view(
+            _el("button", titles[i % 3], 0.037, 0.093, 0.763, 0.049, state="dim"),
+            _el("text", f"frame_noise_{i}", 0.20, 0.30, 0.30, 0.03),
+            _el("button", "閉じる", 0.324, 0.876, 0.354, 0.060, state="secondary"),
+            ts=200.0 + i,
+        ))
+    tmp_3step = tmp_path / "cycle_3step"
+    r_3step = FakeProduceRun(
+        scenes_3,
+        args={"dry_run": "0", "max_steps": "30"},
+        data_dir=tmp_3step,
+    )
+    summary_3 = asyncio.run(produce.produce_play(r_3step))
+    assert "repeated screen loop" in summary_3
+    assert len(r_3step.taps) <= 8
+    run_files_3 = list((tmp_3step / "produce" / "runs").glob("*.json"))
+    assert len(run_files_3) == 1
+    saved_3 = json.loads(run_files_3[0].read_text(encoding="utf-8"))
+    assert saved_3["status"] == "stopped"
+
+
 
 
 

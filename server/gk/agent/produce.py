@@ -499,6 +499,10 @@ _SETUP_MODAL_TITLES: tuple[str, ...] = (
     "演出スキップ設定",
     "サポートイベント設定",
     "獲得ガイド表示設定",
+    "レジェンドスキルカード獲得確認",
+    "スキルカード獲得確認",
+    "Pドリンク獲得確認",
+    "Pアイテム獲得確認",
     "スキルカード詳細",
     "Pドリンク詳細",
     "Pアイテム詳細",
@@ -800,6 +804,27 @@ def inspect_produce_screen(scene: Any, *, guard: ProduceGuard | None = None) -> 
     ):
         cues = tuple(k for k, on in consult_menu_flags.items() if on) or ("相談",)
         return ScreenInfo("consult", danger, cues, "in-produce 相談 shop")
+
+    # 8b. Generic confirmation dialog with side-by-side `キャンセル` (left) + primary/active
+    #     confirm (`決定` / `獲得` / `OK`) on the right (e.g. `レジェンドスキルカード獲得確認`
+    #     even when OCR corrupts the modal title over `SELECT 獲得`).
+    active_bottom = [e for e in v.elements if e.kind == "button" and e.state != "dim" and e.centre[1] >= 0.78]
+    modal_cancel_left = next(
+        (e for e in active_bottom if e.centre[0] < 0.50 and "キャンセル" in _clean(e.text)),
+        None,
+    )
+    modal_confirm_right = next(
+        (
+            e for e in active_bottom
+            if e.centre[0] >= 0.50 and _clean(e.text) in ("決定", "決定する", "獲得", "獲得する", "OK", "はい")
+        ),
+        None,
+    )
+    if modal_cancel_left is not None and modal_confirm_right is not None:
+        has_dialog_el = any(e.kind == "dialog" for e in v.elements)
+        has_confirm_copy = any(w in joined for w in ("確認", "しますか", "次回以降表示しない"))
+        if has_dialog_el or has_confirm_copy or modal_confirm_right.state == "primary":
+            return ScreenInfo("setup_modal", danger, ("confirm_dialog",), "confirmation modal (キャンセル+決定)")
 
     # 9. P-drink / P-item pick / swap modal (check before card_pick when `Pドリンク`/`Pアイテム` is explicit).
     has_card_chrome = any(w in joined for w in ("獲得ガイド", "カード除去", "力ード除去", "再抽選"))
@@ -1623,8 +1648,18 @@ _PICKER_SKIP_EXACT: tuple[str, ...] = (
     "skip",
     "受け取らない",
     "獲得しない",
-    "キャンセル",
 )
+
+
+def _find_bottom_cancel(v: View) -> El | None:
+    """Find an explicit bottom-row `キャンセル` button (used only for upgrade/delete pickers)."""
+    for e in v.elements:
+        if e.kind not in ("button", "text") or e.centre[1] < 0.72:
+            continue
+        stripped = _clean(e.text).lstrip("×✕Xx ").strip()
+        if stripped == "キャンセル":
+            return e
+    return None
 
 
 def _find_picker_skip(v: View, *, extra: Sequence[str] = ()) -> El | None:
@@ -2980,17 +3015,18 @@ def scout_scene(
                 "point": list(first.point),
                 "reason": f"upgrade {first.name}",
             }
-        elif up.skip_el is not None:
+        elif (cancel_el := up.skip_el or _find_bottom_cancel(v)) is not None:
             result["recommendation"] = {"action": "cancel_upgrade", "upgrade": None}
             result["planned_tap"] = {
-                "label": up.skip_el.text,
-                "point": list(up.skip_el.centre),
+                "label": cancel_el.text,
+                "point": list(cancel_el.centre),
                 "reason": "cancel upgrade picker (no upgradeable card left)",
             }
         return result
 
     if info.kind == "delete_pick":
         dp = parse_card_offers(v)
+        cancel_el = dp.skip_el or _find_bottom_cancel(v)
         result["parsed"] = dp.to_dict()
         if dp.confirm_el is not None and dp.confirm_el.state == "primary":
             picked_name = dp.candidates[0].name if dp.candidates else None
@@ -3006,7 +3042,7 @@ def scout_scene(
             ranked = produce_pick.rank_deletions(
                 st.to_state_cfg(),
                 in_deck,
-                allow_skip=dp.skip_el is not None,
+                allow_skip=cancel_el is not None,
                 deals=deals,
             )
             best = ranked[0]
@@ -3015,10 +3051,10 @@ def scout_scene(
                 "delta_vs_base": round(best.delta_vs_base, 2),
                 "ranked": [_pick_eval_dict(ev) for ev in ranked],
             }
-            if best.candidate is None and dp.skip_el is not None:
+            if best.candidate is None and cancel_el is not None:
                 result["planned_tap"] = {
-                    "label": dp.skip_el.text,
-                    "point": list(dp.skip_el.centre),
+                    "label": cancel_el.text,
+                    "point": list(cancel_el.centre),
                     "reason": "skip card deletion",
                 }
             else:
@@ -3029,11 +3065,11 @@ def scout_scene(
                         "point": list(chosen.point),
                         "reason": f"delete {chosen.name} (delta={best.delta_vs_base:+.1f})",
                     }
-        elif dp.skip_el is not None:
+        elif cancel_el is not None:
             result["recommendation"] = {"action": "cancel_delete", "delete": None}
             result["planned_tap"] = {
-                "label": dp.skip_el.text,
-                "point": list(dp.skip_el.centre),
+                "label": cancel_el.text,
+                "point": list(cancel_el.centre),
                 "reason": "cancel delete picker (no tracked deck candidate)",
             }
         return result
@@ -3084,7 +3120,7 @@ def scout_scene(
         modal_words = (
             ("閉じる", "OK", "次へ", "決定", "決定する")
             if is_detail_modal
-            else ("再開する", "次へ", "開始する", "決定", "決定する", "OK", "閉じる")
+            else ("再開する", "次へ", "開始する", "決定", "決定する", "獲得", "獲得する", "OK", "閉じる")
         )
         # Prefer active (`state != "dim"`) modal buttons in the lower half (`y >= 0.45`) so dimmed
         # background buttons peeking out at the top edge (`y < 0.15`) are never tapped.
@@ -3529,6 +3565,37 @@ def _scene_signature(v: View) -> tuple[float, tuple[tuple[str, str], ...]]:
     )
 
 
+def _detect_action_loop(
+    recent_strict: Sequence[tuple[str, tuple[str, ...], str, tuple[int, int]]],
+    recent_coarse: Sequence[tuple[str, str, tuple[int, int]]],
+) -> str | None:
+    """Detect repeating 1-, 2-, or 3-step non-battle action loops despite OCR noise.
+
+    - 1-step (`A, A, A, A` strict or `A*6` coarse)
+    - 2-step (`A, B, A, B, A, B` on strict or coarse)
+    - 3-step (`A, B, C, A, B, C, A, B, C` on strict or coarse)
+    """
+    if len(recent_strict) >= 4 and len(set(recent_strict[-4:])) == 1:
+        return "1-step"
+    if len(recent_coarse) >= 6 and len(set(recent_coarse[-6:])) == 1:
+        return "1-step"
+    for seq in (recent_strict, recent_coarse):
+        if (
+            len(seq) >= 6
+            and seq[-6] == seq[-4] == seq[-2]
+            and seq[-5] == seq[-3] == seq[-1]
+            and seq[-6] != seq[-5]
+        ):
+            return "2-step"
+        if (
+            len(seq) >= 9
+            and list(seq[-9:-6]) == list(seq[-6:-3]) == list(seq[-3:])
+            and len(set(seq[-3:])) >= 2
+        ):
+            return "3-step"
+    return None
+
+
 def _el_for_planned_tap(v: View, planned: Mapping[str, Any]) -> El:
     label = str(planned.get("label") or "")
     pt = planned.get("point") or [0.5, 0.5]
@@ -3620,7 +3687,8 @@ async def produce_play(r: Run) -> str:
     )
 
     prev_sig: tuple[float, tuple[tuple[str, str], ...]] | None = None
-    recent_actions: list[tuple[str, tuple[tuple[str, str], ...], str, tuple[int, int]]] = []
+    recent_strict_actions: list[tuple[str, tuple[str, ...], str, tuple[int, int]]] = []
+    recent_coarse_actions: list[tuple[str, str, tuple[int, int]]] = []
     unknown_streak = 0
     loading_streak = 0
     steps_taken = 0
@@ -3703,6 +3771,8 @@ async def produce_play(r: Run) -> str:
             loading_streak = 0
 
             if screen == "lesson_or_exam":
+                recent_strict_actions.clear()
+                recent_coarse_actions.clear()
                 state.history.append(event)
                 save_run(data_dir, state, event)
                 if dry_run:
@@ -3749,30 +3819,25 @@ async def produce_play(r: Run) -> str:
             if planned is not None:
                 if not dry_run:
                     pt = planned.get("point") or [0.5, 0.5]
-                    act_key = (
-                        screen,
-                        sig[1],
-                        str(planned.get("label") or ""),
-                        (round(float(pt[0]) * 100), round(float(pt[1]) * 100)),
-                    )
-                    recent_actions.append(act_key)
-                    if len(recent_actions) > 6:
-                        recent_actions.pop(0)
-                    is_same_loop = len(recent_actions) >= 4 and len(set(recent_actions[-4:])) == 1
-                    is_cycle_loop = (
-                        len(recent_actions) == 6
-                        and recent_actions[0] == recent_actions[2] == recent_actions[4]
-                        and recent_actions[1] == recent_actions[3] == recent_actions[5]
-                        and recent_actions[0] != recent_actions[1]
-                    )
-                    if is_same_loop or is_cycle_loop:
+                    label_raw = str(planned.get("label") or "")
+                    label_clean = _clean(label_raw)
+                    coarse_pt = (round(float(pt[0]) * 20), round(float(pt[1]) * 20))
+                    cues = tuple(str(c) for c in (report["screen_info"].get("cues") or ()))
+                    recent_strict_actions.append((screen, cues, label_clean, coarse_pt))
+                    recent_coarse_actions.append((screen, label_clean, coarse_pt))
+                    if len(recent_strict_actions) > 12:
+                        recent_strict_actions.pop(0)
+                    if len(recent_coarse_actions) > 12:
+                        recent_coarse_actions.pop(0)
+                    loop_kind = _detect_action_loop(recent_strict_actions, recent_coarse_actions)
+                    if loop_kind is not None:
                         state.status = "stopped"
                         state.history.append(event)
                         state.guard_audit = list(guard.audit_log)
                         save_run(data_dir, state, event)
                         await r.step(
-                            f"step {step_idx}: detected repeated screen/tap loop on {screen} "
-                            f"(「{act_key[2]}」); stopping safely",
+                            f"step {step_idx}: detected repeated screen/tap loop ({loop_kind}) on {screen} "
+                            f"(「{label_raw}」); stopping safely",
                             "error",
                         )
                         return f"stopped safely on repeated screen loop after {steps_taken} step(s)"
