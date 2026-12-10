@@ -4496,6 +4496,45 @@ def scout_scene(
                     else f"confirm setup modal ({modal_title or 'modal'})"
                 ),
             }
+            return result
+
+        # Symmetric right-button fallback on verified allowlisted confirm modals when RapidOCR
+        # misses the bright white-on-orange right confirm button (e.g. `レンタル可能` after
+        # `step3_memory`) but detects the symmetric left `キャンセル` / `いいえ` button.
+        is_allowlisted_confirm_modal = (
+            (modal_title in _SETUP_MODAL_TITLES or is_memory_photo_save_modal)
+            and not is_detail_modal
+            and not is_retry_confirm_modal
+        )
+        if is_allowlisted_confirm_modal:
+            cancel_btn = next(
+                (
+                    e
+                    for e in v.elements
+                    if e.kind == "button"
+                    and e.state != "dim"
+                    and e.centre[0] < 0.45
+                    and e.centre[1] >= 0.80
+                    and any(tok in _clean(e.text) for tok in ("キャンセル", "いいえ"))
+                ),
+                None,
+            )
+            if cancel_btn is not None:
+                fallback_label = "次へ" if modal_title == "レンタル可能" else "決定"
+                mirrored_pt = [
+                    round(1.0 - cancel_btn.centre[0], 4),
+                    round(cancel_btn.centre[1], 4),
+                ]
+                result["recommendation"] = {
+                    "action": "dismiss_setup_modal",
+                    "modal": modal_title,
+                    "fallback": "symmetric_right_button",
+                }
+                result["planned_tap"] = {
+                    "label": fallback_label,
+                    "point": mirrored_pt,
+                    "reason": f"confirm setup modal via symmetric right button ({modal_title})",
+                }
         return result
 
     if info.kind == "setup_wizard":
@@ -5214,6 +5253,13 @@ UNKNOWN_HUD_MAX_RETRIES = 10
 UNKNOWN_HUD_STATIC_TAP_STREAK = 4
 UNKNOWN_STRICT_MAX_RETRIES = 4
 UNKNOWN_RETRY_SLEEP_S = 1.0
+NO_PLANNED_TAP_MAX_STREAK = 4
+_NO_TAP_INTENTIONAL_ACTIONS: frozenset[str] = frozenset({
+    "wait_result",
+    "loading",
+    "finish",
+    "handoff_battle",
+})
 
 _PRODUCE_HUD_TRANSITION_MARKERS: tuple[str, ...] = (
     "審査基準",
@@ -5382,6 +5428,7 @@ async def produce_play(r: Run) -> str:
     hud_static_streak = 0
     loading_streak = 0
     result_wait_streak = 0
+    no_tap_streak = 0
     seen_result = False
     steps_taken = 0
 
@@ -5432,6 +5479,7 @@ async def produce_play(r: Run) -> str:
 
             if screen == "unknown":
                 result_wait_streak = 0
+                no_tap_streak = 0
                 state.history.append(event)
                 save_run(data_dir, state, event)
                 is_blank = not v.elements
@@ -5547,6 +5595,7 @@ async def produce_play(r: Run) -> str:
             loading_streak = 0
 
             if screen == "lesson_or_exam":
+                no_tap_streak = 0
                 recent_strict_actions.clear()
                 recent_coarse_actions.clear()
                 state.history.append(event)
@@ -5561,6 +5610,7 @@ async def produce_play(r: Run) -> str:
                 continue
 
             if screen == "result":
+                no_tap_streak = 0
                 state.clear_consult_visit()
                 state.post_produce = True
                 parsed = report["parsed"]
@@ -5676,6 +5726,7 @@ async def produce_play(r: Run) -> str:
             # Execute the planned guarded tap (or log it in dry_run mode).
             planned = report["planned_tap"]
             if planned is not None:
+                no_tap_streak = 0
                 if not dry_run:
                     pt = planned.get("point") or [0.5, 0.5]
                     label_raw = str(planned.get("label") or "")
@@ -5776,7 +5827,31 @@ async def produce_play(r: Run) -> str:
                         elif rec.get("action") == "cancel_delete":
                             state.consult_skip_actions.add("delete")
             else:
-                await r.step(f"step {step_idx}: screen={screen} has no planned tap")
+                rec = report["recommendation"] or {}
+                rec_action = str(rec.get("action") or "")
+                if rec_action in _NO_TAP_INTENTIONAL_ACTIONS:
+                    no_tap_streak = 0
+                    await r.step(f"step {step_idx}: screen={screen} has no planned tap ({rec_action})")
+                else:
+                    no_tap_streak += 1
+                    await r.step(
+                        f"step {step_idx}: screen={screen} has no planned tap "
+                        f"({no_tap_streak}/{NO_PLANNED_TAP_MAX_STREAK})"
+                    )
+                    if no_tap_streak >= NO_PLANNED_TAP_MAX_STREAK:
+                        state.status = "stopped"
+                        state.history.append(event)
+                        state.guard_audit = list(guard.audit_log)
+                        save_run(data_dir, state, event)
+                        await r.step(
+                            f"step {step_idx}: stopped safely: screen={screen} had no planned tap "
+                            f"{NO_PLANNED_TAP_MAX_STREAK} times",
+                            "error",
+                        )
+                        return (
+                            f"stopped safely: screen={screen} had no planned tap "
+                            f"{NO_PLANNED_TAP_MAX_STREAK} times"
+                        )
                 if not dry_run:
                     if hasattr(r, "tapped_at"):
                         r.tapped_at = max(float(getattr(r, "tapped_at", 0.0)), float(getattr(v, "ts", 0.0)))

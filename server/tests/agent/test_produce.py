@@ -4111,6 +4111,187 @@ def test_live_produce_complete_screen_classified_as_result_and_taps_next_fallbac
     assert rep_lobby["planned_tap"] is None
 
 
+def test_setup_modal_symmetric_right_button_fallback_rental_and_exclusions():
+    """Live `レンタル可能` modal after `step3_memory` where RapidOCR misses the bright
+    white-on-orange right confirm button (`次へ`) but detects left `X キャンセル` must
+    emit the mirrored right-side tap `(0.695, 0.907)` with label `次へ` and pass real
+    `ProduceGuard`. Non-allowlisted / excluded modals (`再挑戦確認`, `スキルカード詳細`,
+    unknown modals) must NEVER use the symmetric fallback.
+    """
+    raw_rental = [
+        ("dialog", "レンタル可能", None, [0.037, 0.654, 0.928, 0.253]),
+        ("button", "レンタル可能", "dim", [0.037, 0.654, 0.767, 0.049]),
+        ("button", "本日残りレンタル回数", "primary", [0.263, 0.805, 0.32, 0.029]),
+        ("button", "X キャンセル", "secondary", [0.128, 0.876, 0.354, 0.062]),
+        ("text", "メモリーレンタル回数が残っています。", None, [0.087, 0.73, 0.58, 0.024]),
+        ("text", "レンタルメモリーを編成せず次へ進みますか？", None, [0.087, 0.757, 0.7, 0.025]),
+        ("text", "3/3", None, [0.635, 0.804, 0.085, 0.031]),
+    ]
+    rental_view = View(
+        [El(kind=k, box=tuple(b), text=t, state=s or "") for k, t, s, b in raw_rental],
+        ts=4000.0,
+    )
+
+    guard = ProduceGuard()
+    rep = produce.scout_scene(rental_view, guard=guard)
+    assert rep["screen"] == "setup_modal"
+    assert rep["screen_info"]["danger"]["dangerous"] is False
+    assert rep["recommendation"]["action"] == "dismiss_setup_modal"
+    assert rep["recommendation"]["fallback"] == "symmetric_right_button"
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "次へ"
+    assert rep["planned_tap"]["point"] == pytest.approx([0.695, 0.907], abs=1e-4)
+
+    # Real ProduceGuard must allow tapping `次へ` on the exact live `レンタル可能` OCR scene.
+    audit = guard.check_tap(rental_view, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])
+    assert audit["decision"] == "allow"
+
+    # Other allowlisted confirm modal (`休み確認` with left `いいえ`) -> label `決定`.
+    rest_modal = _view(
+        _el("dialog", "休み確認", 0.04, 0.65, 0.92, 0.25),
+        _el("text", "休んで体力を回復しますか？", 0.10, 0.74, 0.70, 0.03),
+        _el("button", "いいえ", 0.128, 0.876, 0.354, 0.062, state="secondary"),
+        ts=4001.0,
+    )
+    rep_rest = produce.scout_scene(rest_modal, guard=guard)
+    assert rep_rest["screen"] == "setup_modal"
+    assert rep_rest["planned_tap"] is not None
+    assert rep_rest["planned_tap"]["label"] == "決定"
+    assert rep_rest["planned_tap"]["point"] == pytest.approx([0.695, 0.907], abs=1e-4)
+    assert guard.check_tap(rest_modal, rep_rest["planned_tap"]["label"], rep_rest["planned_tap"]["reason"])["decision"] == "allow"
+
+    # `メモリーフォト保存確認` allowlisted confirm modal -> label `決定`.
+    mem_photo_modal = _view(
+        _el("dialog", "確認", 0.04, 0.65, 0.92, 0.25),
+        _el("text", "選択したフォトをメモリーとして保存しますか？", 0.10, 0.74, 0.75, 0.03),
+        _el("button", "キャンセル", 0.128, 0.876, 0.354, 0.062, state="secondary"),
+        ts=4002.0,
+    )
+    rep_mem = produce.scout_scene(mem_photo_modal, guard=guard)
+    assert rep_mem["screen"] == "setup_modal"
+    assert rep_mem["planned_tap"] is not None
+    assert rep_mem["planned_tap"]["label"] == "決定"
+    assert rep_mem["planned_tap"]["point"] == pytest.approx([0.695, 0.907], abs=1e-4)
+    assert guard.check_tap(mem_photo_modal, rep_mem["planned_tap"]["label"], rep_mem["planned_tap"]["reason"])["decision"] == "allow"
+
+    # Explicit confirm button detected by OCR takes precedence over symmetric fallback.
+    rental_with_explicit = View(
+        [
+            *rental_view.elements,
+            El(kind="button", box=(0.52, 0.876, 0.354, 0.062), text="次へ", state="primary"),
+        ],
+        ts=4003.0,
+    )
+    rep_explicit = produce.scout_scene(rental_with_explicit, guard=guard)
+    assert rep_explicit["planned_tap"] is not None
+    assert rep_explicit["planned_tap"]["label"] == "次へ"
+    assert "fallback" not in rep_explicit["recommendation"]
+    assert rep_explicit["planned_tap"]["point"] == pytest.approx([0.52 + 0.354 / 2, 0.876 + 0.062 / 2], abs=1e-4)
+
+    # NEVER apply symmetric fallback on `再挑戦確認`.
+    retry_modal = _view(
+        _el("dialog", "再挑戦確認", 0.04, 0.65, 0.92, 0.25),
+        _el("text", "再挑戦が可能ですが本当に終了しますか？", 0.10, 0.74, 0.75, 0.03),
+        _el("button", "キャンセル", 0.128, 0.876, 0.354, 0.062, state="secondary"),
+        ts=4004.0,
+    )
+    rep_retry = produce.scout_scene(retry_modal, guard=guard)
+    assert rep_retry["screen"] == "setup_modal"
+    assert rep_retry["planned_tap"] is None
+
+    # NEVER apply symmetric fallback on `スキルカード詳細`.
+    detail_modal = _view(
+        _el("dialog", "スキルカード詳細", 0.04, 0.65, 0.92, 0.25),
+        _el("button", "キャンセル", 0.128, 0.876, 0.354, 0.062, state="secondary"),
+        ts=4005.0,
+    )
+    rep_detail = produce.scout_scene(detail_modal, guard=guard)
+    assert rep_detail["screen"] == "setup_modal"
+    assert rep_detail["planned_tap"] is None
+
+    # NEVER apply symmetric fallback on unknown/generic modals.
+    generic_modal = _view(
+        _el("dialog", "謎の確認ダイアログ", 0.04, 0.65, 0.92, 0.25),
+        _el("button", "キャンセル", 0.128, 0.876, 0.354, 0.062, state="secondary"),
+        ts=4006.0,
+    )
+    rep_generic = produce.scout_scene(generic_modal, guard=guard)
+    assert rep_generic["planned_tap"] is None
+
+    # Cancel button outside bottom-left (`cx >= 0.45` or `y < 0.80`) must not trigger fallback.
+    bad_pos_modal = _view(
+        _el("dialog", "レンタル可能", 0.04, 0.40, 0.92, 0.25),
+        _el("button", "キャンセル", 0.128, 0.55, 0.354, 0.062, state="secondary"),
+        ts=4007.0,
+    )
+    rep_bad_pos = produce.scout_scene(bad_pos_modal, guard=guard)
+    assert rep_bad_pos["screen"] == "setup_modal"
+    assert rep_bad_pos["planned_tap"] is None
+
+
+def test_produce_play_stops_safely_after_four_consecutive_no_planned_tap(tmp_path: Path, monkeypatch):
+    """`produce_play` must stop safely after 4 consecutive non-waiting steps with
+    `planned_tap is None` instead of burning `max_steps`, and must reset the streak
+    whenever a planned tap executes.
+    """
+    async def _fast_sleep(_seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(produce.asyncio, "sleep", _fast_sleep)
+
+    def _no_tap_detail(ts: float) -> View:
+        return _view(
+            _el("dialog", "スキルカード詳細", 0.04, 0.65, 0.92, 0.25),
+            _el("text", "アピールの基本", 0.10, 0.73, 0.50, 0.03),
+            ts=ts,
+        )
+
+    # 1. 10 consecutive no-tap frames -> stops cleanly on step 4 with status="stopped".
+    frames = [_no_tap_detail(5000.0 + i) for i in range(10)]
+    run = FakeProduceRun(
+        frames,
+        args={"dry_run": "0", "max_steps": "50"},
+        data_dir=tmp_path / "no_tap_stop",
+    )
+    summary = asyncio.run(produce.produce_play(run))
+    assert summary == "stopped safely: screen=setup_modal had no planned tap 4 times"
+    assert run.taps == []
+    saved = json.loads(next((tmp_path / "no_tap_stop" / "produce" / "runs").glob("*.json")).read_text())
+    assert saved["status"] == "stopped"
+    assert len(saved["history"]) == 4
+
+    # 2. A planned tap resets `no_tap_streak` (3 no-tap + 1 tapped + 4 no-tap = 8 steps total).
+    tapped_modal = _view(
+        _el("dialog", "スキルカード詳細", 0.04, 0.65, 0.92, 0.25),
+        _el("button", "閉じる", 0.35, 0.87, 0.30, 0.06, state="primary"),
+        ts=5103.0,
+    )
+    mixed_frames = [
+        _no_tap_detail(5100.0),
+        _no_tap_detail(5101.0),
+        _no_tap_detail(5102.0),
+        tapped_modal,
+        _no_tap_detail(5104.0),
+        _no_tap_detail(5105.0),
+        _no_tap_detail(5106.0),
+        _no_tap_detail(5107.0),
+        _no_tap_detail(5108.0),
+    ]
+    run_mixed = FakeProduceRun(
+        mixed_frames,
+        args={"dry_run": "0", "max_steps": "50"},
+        data_dir=tmp_path / "no_tap_reset",
+    )
+    summary_mixed = asyncio.run(produce.produce_play(run_mixed))
+    assert summary_mixed == "stopped safely: screen=setup_modal had no planned tap 4 times"
+    assert len(run_mixed.taps) == 1
+    assert run_mixed.taps[0][0] == "閉じる"
+    saved_mixed = json.loads(next((tmp_path / "no_tap_reset" / "produce" / "runs").glob("*.json")).read_text())
+    assert saved_mixed["status"] == "stopped"
+    assert len(saved_mixed["history"]) == 8
+
+
+
 
 
 
