@@ -1,0 +1,670 @@
+"""Unit tests for M4 定期公演『初』 レジェンド produce controller (`gk.agent.produce`)."""
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from gk.agent import actions, produce
+from gk.agent.produce_guard import GuardBlocked, ProduceGuard
+from gk.agent.scene import El, View
+
+
+def _el(
+    kind: str,
+    text: str,
+    x: float = 0.1,
+    y: float = 0.1,
+    w: float = 0.3,
+    h: float = 0.05,
+    state: str = "",
+) -> El:
+    return El(kind=kind, box=(x, y, w, h), text=text, state=state)
+
+
+def _view(*els: El, ts: float = 100.0) -> View:
+    return View(list(els), ts=ts)
+
+
+class FakeProduceRun:
+    """Minimal async `Run` stub for `produce-scout` and `produce-play` tests."""
+
+    def __init__(self, views: list[View], *, args: dict[str, str] | None = None, data_dir: Path | None = None):
+        self.views = list(views)
+        self.idx = 0
+        self.args = dict(args or {})
+        self.taps: list[tuple[str, str, tuple[float, float] | None]] = []
+        self.steps: list[tuple[str, str]] = []
+        self.service = SimpleNamespace(cfg=SimpleNamespace(data=data_dir)) if data_dir is not None else SimpleNamespace(cfg=None)
+
+    async def scene(self, want=lambda v: True, what: str = "the screen", timeout: float = 12.0) -> View:
+        v = self.views[min(self.idx, len(self.views) - 1)]
+        if self.idx < len(self.views) - 1:
+            self.idx += 1
+        return v
+
+    async def step(self, text: str, kind: str = "info") -> None:
+        self.steps.append((kind, text))
+
+    async def tap(self, el: El, why: str, point: tuple[float, float] | None = None) -> None:
+        self.taps.append((el.text, why, point or el.centre))
+
+
+# ───────────────────────────── screen classification (all 12+ types) ─────────────────────────────
+
+@pytest.mark.parametrize("expected,view", [
+    (
+        "lobby",
+        _view(
+            _el("button", "プロデュース", 0.5, 0.78),
+            _el("button", "ミッション", 0.8, 0.12),
+            _el("button", "プレゼント", 0.8, 0.20),
+        ),
+    ),
+    (
+        "scenario_select",
+        _view(
+            _el("text", "シナリオ選択", 0.1, 0.04),
+            _el("button", "定期公演『初』", 0.2, 0.35),
+            _el("button", "レジェンド", 0.6, 0.55),
+        ),
+    ),
+    (
+        "week_schedule",
+        _view(
+            _el("text", "中間試験まであと4週", 0.05, 0.05),
+            _el("text", "体力 32/40", 0.65, 0.05),
+            _el("button", "ボーカルレッスン", 0.1, 0.72),
+            _el("button", "休む", 0.7, 0.72),
+        ),
+    ),
+    (
+        "card_pick",
+        _view(
+            _el("dialog", "スキルカード獲得", 0.1, 0.10),
+            _el("button", "国民的アイドル+", 0.1, 0.45),
+            _el("button", "魅惑の視線+", 0.4, 0.45),
+            _el("button", "アピールの基本", 0.7, 0.45),
+            _el("button", "スキップ", 0.2, 0.84),
+            _el("button", "再抽選", 0.6, 0.84),
+        ),
+    ),
+    (
+        "drink_pick",
+        _view(
+            _el("dialog", "Pドリンク獲得", 0.1, 0.10),
+            _el("button", "ブーストエキス", 0.1, 0.45),
+            _el("button", "センブリソーダ", 0.4, 0.45),
+            _el("button", "初星水", 0.7, 0.45),
+            _el("button", "スキップ", 0.4, 0.84),
+        ),
+    ),
+    (
+        "consult",
+        _view(
+            _el("text", "相談", 0.05, 0.04),
+            _el("text", "所持Pポイント 240", 0.6, 0.04),
+            _el("button", "スキルカード強化", 0.1, 0.60),
+            _el("button", "スキルカード削除", 0.5, 0.60),
+            _el("button", "Pドリンク購入", 0.1, 0.70),
+            _el("button", "相談を終了", 0.6, 0.88),
+        ),
+    ),
+    (
+        "upgrade_pick",
+        _view(
+            _el("text", "スキルカード強化", 0.1, 0.05),
+            _el("text", "強化するスキルカードを選択", 0.1, 0.12),
+            _el("button", "アピールの基本", 0.1, 0.40),
+            _el("button", "ポーズの基本", 0.5, 0.40),
+            _el("button", "強化する", 0.4, 0.85),
+        ),
+    ),
+    (
+        "delete_pick",
+        _view(
+            _el("text", "スキルカード削除", 0.1, 0.05),
+            _el("text", "削除するスキルカードを選択", 0.1, 0.12),
+            _el("button", "アピールの基本", 0.1, 0.40),
+            _el("button", "ポーズの基本", 0.5, 0.40),
+            _el("button", "削除する", 0.4, 0.85),
+        ),
+    ),
+    (
+        "event_choice",
+        _view(
+            _el("button", "スキップ", 0.82, 0.04),
+            _el("button", "早送り", 0.66, 0.04),
+            _el("button", "体力+10 休んで整える", 0.2, 0.45),
+            _el("button", "Vo+30 自主練習する", 0.2, 0.58),
+        ),
+    ),
+    (
+        "lesson_or_exam",
+        _view(
+            _el("text", "残りターン 8", 0.05, 0.05),
+            _el("text", "スコア 1250", 0.4, 0.08),
+            _el("button", "SKIP", 0.84, 0.58),
+        ),
+    ),
+    (
+        "result",
+        _view(
+            _el("text", "プロデュース完了", 0.2, 0.08),
+            _el("text", "最終評価 S+", 0.2, 0.30),
+            _el("text", "総合評価 18420", 0.2, 0.40),
+            _el("text", "メモリー生成", 0.2, 0.55),
+            _el("button", "完了", 0.35, 0.86),
+        ),
+    ),
+    (
+        "danger",
+        _view(
+            _el("dialog", "AP回復", 0.1, 0.25),
+            _el("text", "APが不足しています", 0.15, 0.40),
+            _el("button", "回復する", 0.55, 0.68),
+        ),
+    ),
+    (
+        "danger",
+        _view(
+            _el("text", "相談", 0.05, 0.04),
+            _el("text", "所持Pポイント 200", 0.6, 0.04),
+            _el("dialog", "消費確認", 0.1, 0.25),
+            _el("text", "無償ジュエルを50消費しますか？", 0.1, 0.42),
+            _el("button", "決定", 0.55, 0.68),
+        ),
+    ),
+    (
+        "unknown",
+        _view(_el("text", "NOW LOADING...", 0.3, 0.5)),
+    ),
+])
+def test_classify_produce_screen_all_types(expected: str, view: View):
+    assert produce.classify_produce_screen(view) == expected
+
+
+def test_classify_card_and_drink_pick_without_header_fallback():
+    cards_no_header = _view(
+        _el("button", "国民的アイドル+", 0.1, 0.45),
+        _el("button", "魅惑の視線+", 0.45, 0.45),
+        _el("button", "スキップ", 0.3, 0.85),
+    )
+    assert produce.classify_produce_screen(cards_no_header) == "card_pick"
+
+    drinks_no_header = _view(
+        _el("button", "ブーストエキス", 0.1, 0.45),
+        _el("button", "センブリソーダ", 0.45, 0.45),
+        _el("button", "スキップ", 0.3, 0.85),
+    )
+    assert produce.classify_produce_screen(drinks_no_header) == "drink_pick"
+
+
+# ───────────────────────────── 初 レジェンド difficulty targeting ─────────────────────────────
+
+def test_scenario_select_targets_legend_and_skips_regular_pro_master():
+    diff_screen = _view(
+        _el("text", "難易度選択", 0.1, 0.04),
+        _el("button", "レギュラー", 0.1, 0.30),
+        _el("button", "プロ", 0.1, 0.42),
+        _el("button", "マスター", 0.1, 0.54),
+        _el("button", "レジェンド", 0.1, 0.66),
+        _el("button", "次へ", 0.35, 0.86),
+    )
+    rep = produce.scout_scene(diff_screen)
+    assert rep["screen"] == "scenario_select"
+    assert rep["planned_tap"]["label"] == "レジェンド"
+
+    # Once レジェンド is selected, advance via 次へ.
+    selected_screen = _view(
+        _el("text", "難易度選択", 0.1, 0.04),
+        _el("button", "レギュラー", 0.1, 0.30),
+        _el("button", "マスター", 0.1, 0.54),
+        _el("button", "レジェンド", 0.1, 0.66, state="selected"),
+        _el("button", "次へ", 0.35, 0.86),
+    )
+    rep2 = produce.scout_scene(selected_screen)
+    assert rep2["planned_tap"]["label"] == "次へ"
+
+    # If only Regular / Pro / Master appear (no Legend), refuse to tap any of them!
+    no_legend = _view(
+        _el("text", "難易度選択", 0.1, 0.04),
+        _el("button", "レギュラー", 0.1, 0.30),
+        _el("button", "プロ", 0.1, 0.42),
+        _el("button", "マスター", 0.1, 0.54),
+    )
+    rep3 = produce.scout_scene(no_legend)
+    assert rep3["screen"] == "scenario_select"
+    assert rep3["planned_tap"] is None
+
+
+# ───────────────────────────── weekly status parsing & produce_pick ─────────────────────────────
+
+def test_parse_week_status_legend_hud_sp_badge_and_stats():
+    v = _view(
+        _el("text", "最終試験まであと5週", 0.05, 0.04),
+        _el("text", "体力 34/42", 0.62, 0.04),
+        _el("text", "所持Pポイント 210", 0.62, 0.10),
+        # Inline and separated stat boxes (Legend stats > 1500!)
+        _el("text", "Vo 1680", 0.05, 0.14),
+        _el("text", "Da", 0.38, 0.14, 0.06, 0.03),
+        _el("text", "1240", 0.45, 0.14, 0.10, 0.03),
+        _el("text", "ビジュアル 1510", 0.65, 0.14),
+        # Schedule options with separate SP badge next to Vi lesson
+        _el("button", "ボーカルレッスン", 0.06, 0.72, 0.24, 0.08),
+        _el("text", "SP", 0.44, 0.67, 0.06, 0.03),
+        _el("button", "ビジュアルレッスン", 0.38, 0.72, 0.24, 0.08),
+        _el("button", "相談", 0.70, 0.72, 0.22, 0.08),
+        _el("button", "休む", 0.70, 0.84, 0.22, 0.06),
+    )
+    ws = produce.parse_week_status(v)
+    assert ws.total_weeks == 18
+    assert ws.midterm_week == 10
+    assert ws.phase == "final"
+    assert ws.weeks_to_exam == 5
+    assert ws.week == 13
+    assert ws.stamina == 34 and ws.max_stamina == 42
+    assert ws.p_points == 210
+    assert ws.stats == {"vo": 1680, "da": 1240, "vi": 1510}
+
+    by_label = {o.label: o for o in ws.options}
+    assert by_label["ボーカルレッスン"].kind == "lesson"
+    assert by_label["ボーカルレッスン"].stat == "vo"
+    assert by_label["ボーカルレッスン"].sp is False
+    assert by_label["ビジュアルレッスン"].kind == "lesson"
+    assert by_label["ビジュアルレッスン"].stat == "vi"
+    assert by_label["ビジュアルレッスン"].sp is True
+    assert by_label["相談"].kind == "consult"
+    assert by_label["休む"].kind == "rest"
+
+    # Legend cap is 3000 (not Regular's 1500!), so SP Vi at 1510 still has 1490 headroom and wins!
+    rep = produce.scout_scene(v)
+    assert rep["screen"] == "week_schedule"
+    assert rep["recommendation"]["kind"] == "lesson"
+    assert rep["recommendation"]["stat"] == "vi"
+    assert rep["planned_tap"]["label"] == "ビジュアルレッスン"
+
+
+def test_parse_week_status_low_stamina_recommends_rest_and_legend_lesson():
+    low_hp = _view(
+        _el("text", "中間試験まであと4週", 0.05, 0.04),
+        _el("text", "体力 8/40", 0.65, 0.04),
+        _el("text", "Vo 420", 0.05, 0.14),
+        _el("text", "Da 380", 0.35, 0.14),
+        _el("text", "Vi 400", 0.65, 0.14),
+        _el("button", "レジェンドレッスン Vo", 0.08, 0.72),
+        _el("button", "特別指導", 0.42, 0.72),
+        _el("button", "休む", 0.74, 0.72),
+    )
+    ws = produce.parse_week_status(low_hp)
+    assert ws.week == 6
+    assert any(o.sp and o.stat == "vo" for o in ws.options)
+    assert any(o.kind == "consult" and "特別指導" in o.label for o in ws.options)
+
+    rep = produce.scout_scene(low_hp)
+    assert rep["recommendation"]["kind"] == "rest"
+    assert rep["planned_tap"]["label"] == "休む"
+
+    # Exam week directly recommends entering the mandatory exam.
+    exam_week = _view(
+        _el("text", "残り8週", 0.05, 0.04),
+        _el("button", "中間試験", 0.30, 0.74),
+    )
+    rep_exam = produce.scout_scene(exam_week)
+    assert rep_exam["screen"] == "week_schedule"
+    assert rep_exam["recommendation"]["kind"] == "exam"
+    assert rep_exam["planned_tap"]["label"] == "中間試験"
+
+
+# ───────────────────────────── card / drink / consult offer matching & ranking ─────────────────────────────
+
+def test_card_and_drink_offer_fuzzy_matching_and_produce_pick_integration():
+    # OCR kanji `一` for katakana `ー` (`スタンドプレ一`) and `+` parity (`国民的アイドル+`).
+    card_screen = _view(
+        _el("dialog", "スキルカード獲得", 0.1, 0.08),
+        _el("button", "国民的アイドル+", 0.05, 0.45, 0.28, 0.10),
+        _el("button", "スタンドプレ一", 0.36, 0.45, 0.28, 0.10),
+        _el("button", "アピールの基本", 0.67, 0.45, 0.28, 0.10),
+        _el("text", "パラメータ+15", 0.05, 0.58),  # effect text must not match a card
+        _el("button", "スキップ", 0.20, 0.84),
+        _el("button", "再抽選", 0.62, 0.84),
+    )
+    cp = produce.parse_card_offers(card_screen)
+    assert [c.name for c in cp.candidates] == ["国民的アイドル+", "スタンドプレー", "アピールの基本"]
+    assert cp.skip_el is not None and cp.reroll_el is not None
+
+    st = produce.ProduceState(run_id="t-card", plan="センス")
+    rep = produce.scout_scene(card_screen, st, deals=8)
+    assert rep["screen"] == "card_pick"
+    assert rep["recommendation"]["pick"] in ("国民的アイドル+", "スタンドプレー")
+    assert rep["planned_tap"]["label"] != "再抽選"
+
+    # Drink offer matching with OCR alias deduplication (`アイスコーヒ一` -> `アイスコーヒー`).
+    drink_screen = _view(
+        _el("dialog", "Pドリンク獲得", 0.1, 0.08),
+        _el("button", "ブーストエキス", 0.05, 0.45, 0.28, 0.10),
+        _el("button", "アイスコーヒ一", 0.36, 0.45, 0.28, 0.10),
+        _el("button", "初星水", 0.67, 0.45, 0.28, 0.10),
+        _el("button", "スキップ", 0.35, 0.84),
+    )
+    dp = produce.parse_drink_offers(drink_screen)
+    assert [d.name for d in dp.candidates] == ["ブーストエキス", "アイスコーヒー", "初星水"]
+    rep_d = produce.scout_scene(drink_screen, st, deals=8)
+    assert rep_d["screen"] == "drink_pick"
+    assert rep_d["recommendation"]["pick"] in ("ブーストエキス", "アイスコーヒー", "初星水")
+
+
+def test_consult_parsing_prices_and_budget_filtering():
+    consult = _view(
+        _el("text", "相談", 0.05, 0.04),
+        _el("text", "所持Pポイント 120", 0.58, 0.04),
+        _el("button", "ブーストエキス", 0.08, 0.28, 0.25, 0.08),
+        _el("text", "90P", 0.14, 0.36, 0.10, 0.03),
+        _el("button", "国民的アイドル+", 0.45, 0.28, 0.30, 0.08),
+        _el("text", "250P", 0.52, 0.36, 0.10, 0.03),  # unaffordable with 120P!
+        _el("button", "スキルカード強化", 0.08, 0.62, 0.36, 0.07),
+        _el("text", "80P", 0.18, 0.69, 0.10, 0.03),
+        _el("button", "スキルカード削除", 0.54, 0.62, 0.36, 0.07),
+        _el("text", "80P", 0.64, 0.69, 0.10, 0.03),
+        _el("button", "相談を終了", 0.35, 0.88),
+    )
+    cs = produce.parse_consult_screen(consult)
+    assert cs.p_points == 120
+    assert len(cs.drinks) == 1 and cs.drinks[0].name == "ブーストエキス" and cs.drinks[0].price == 90
+    assert len(cs.cards) == 1 and cs.cards[0].name == "国民的アイドル+" and cs.cards[0].price == 250
+    assert cs.upgrade_cost == 80 and cs.delete_cost == 80
+
+    st = produce.ProduceState(run_id="t-consult", plan="センス")
+    rep = produce.scout_scene(consult, st, deals=8)
+    assert rep["screen"] == "consult"
+    # Unaffordable 250P card must never be picked when P-points = 120.
+    best = rep["recommendation"]["best"]
+    assert best.get("target") != "国民的アイドル+"
+
+
+# ───────────────────────────── ProduceGuard hard-abort inside produce-play ─────────────────────────────
+
+@pytest.mark.parametrize("dry_run_arg", ["1", "0"])
+def test_produce_play_hard_aborts_on_danger_screen_with_zero_taps(tmp_path: Path, dry_run_arg: str):
+    danger_view = _view(
+        _el("dialog", "消費確認", 0.1, 0.25),
+        _el("text", "無償ジュエルを50消費してAPを回復しますか？", 0.1, 0.42),
+        _el("button", "はい", 0.55, 0.68),
+        ts=10.0,
+    )
+    r = FakeProduceRun([danger_view], args={"dry_run": dry_run_arg, "max_steps": "5"}, data_dir=tmp_path)
+
+    with pytest.raises(GuardBlocked) as exc_info:
+        asyncio.run(produce.produce_play(r))
+
+    err = exc_info.value
+    assert err.category in ("jewel_spend", "ap_refill")
+    assert err.matched_text
+    # Zero real clicks sent!
+    assert r.taps == []
+    # Error step logged with category and matched text.
+    err_steps = [msg for kind, msg in r.steps if kind == "error"]
+    assert err_steps
+    assert err.category in err_steps[-1]
+    assert err.matched_text in err_steps[-1]
+    # Persisted run JSON records `guard_blocked`.
+    run_files = list((tmp_path / "produce" / "runs").glob("*.json"))
+    assert len(run_files) == 1
+    saved = json.loads(run_files[0].read_text(encoding="utf-8"))
+    assert saved["status"] == "guard_blocked"
+    assert saved["guard_block"]["category"] == err.category
+
+
+def test_guarded_tap_blocks_forbidden_label_without_clicking(tmp_path: Path):
+    clean = _view(
+        _el("text", "プロデュース開始確認", 0.1, 0.1),
+        _el("button", "獲得量上昇アイテム", 0.2, 0.5),
+    )
+    r = FakeProduceRun([clean], data_dir=tmp_path)
+    guard = ProduceGuard()
+    with pytest.raises(GuardBlocked) as exc_info:
+        asyncio.run(produce.guarded_tap(r, guard, clean, clean.elements[1], "forbidden toggle", dry_run=False))
+    assert exc_info.value.category == "boost_item"
+    assert r.taps == []
+    assert any(kind == "error" and "boost_item" in msg for kind, msg in r.steps)
+
+
+# ───────────────────────────── dry_run=1 zero-tap guarantee & dry_run=0 loop ─────────────────────────────
+
+def test_produce_play_dry_run_zero_taps_and_persists_run_log(tmp_path: Path):
+    screens = [
+        _view(
+            _el("text", "難易度選択", 0.1, 0.04),
+            _el("button", "マスター", 0.1, 0.50),
+            _el("button", "レジェンド", 0.1, 0.65),
+            ts=1.0,
+        ),
+        _view(
+            _el("text", "中間試験まであと5週", 0.05, 0.04),
+            _el("text", "体力 34/40", 0.65, 0.04),
+            _el("text", "Vo 320", 0.05, 0.14),
+            _el("button", "SPボーカルレッスン", 0.1, 0.72),
+            _el("button", "休む", 0.7, 0.72),
+            ts=2.0,
+        ),
+        _view(
+            _el("text", "残りターン 6", 0.05, 0.04),
+            _el("button", "SKIP", 0.85, 0.58),
+            ts=3.0,
+        ),
+        _view(
+            _el("dialog", "スキルカード獲得", 0.1, 0.08),
+            _el("button", "国民的アイドル+", 0.1, 0.45),
+            _el("button", "アピールの基本", 0.6, 0.45),
+            _el("button", "スキップ", 0.35, 0.85),
+            ts=4.0,
+        ),
+        _view(
+            _el("text", "プロデュース完了", 0.2, 0.10),
+            _el("text", "最終評価 S", 0.2, 0.30),
+            _el("text", "総合評価 16200", 0.2, 0.40),
+            _el("text", "メモリー生成", 0.2, 0.55),
+            _el("button", "完了", 0.35, 0.86),
+            ts=5.0,
+        ),
+    ]
+    # Note: omitting `dry_run` verifies default is `dry_run=1`!
+    r = FakeProduceRun(screens, args={"deals": "8", "max_steps": "20"}, data_dir=tmp_path)
+    summary = asyncio.run(produce.produce_play(r))
+
+    assert "dry_run" in summary
+    assert "S" in summary
+    # Zero real taps guaranteed in dry_run=1!
+    assert r.taps == []
+    assert any("[dry_run] would tap 「レジェンド」" in msg for _, msg in r.steps)
+    assert any("[dry_run] would tap 「SPボーカルレッスン」" in msg for _, msg in r.steps)
+
+    json_files = list((tmp_path / "produce" / "runs").glob("*.json"))
+    jsonl_files = list((tmp_path / "produce" / "runs").glob("*.jsonl"))
+    assert len(json_files) == 1
+    assert len(jsonl_files) == 1
+    saved = json.loads(json_files[0].read_text(encoding="utf-8"))
+    assert saved["scenario"] == "初"
+    assert saved["difficulty"] == "legend"
+    assert saved["dry_run"] is True
+    assert saved["final_rank"] == "S"
+    assert saved["final_score"] == 16200
+    assert len(saved["history"]) == 5
+
+
+def test_produce_play_dry_run_stops_cleanly_on_unchanged_screen(tmp_path: Path):
+    static_week = _view(
+        _el("text", "残り12週", 0.05, 0.04),
+        _el("text", "体力 36/40", 0.65, 0.04),
+        _el("button", "ボーカルレッスン", 0.1, 0.72),
+        _el("button", "休む", 0.7, 0.72),
+        ts=42.0,
+    )
+    r = FakeProduceRun([static_week], args={"dry_run": "1", "max_steps": "50"}, data_dir=tmp_path)
+    summary = asyncio.run(produce.produce_play(r))
+    assert "dry_run complete after 1 step" in summary
+    assert r.taps == []
+
+
+def test_produce_play_live_mode_executes_guarded_taps_and_battle_handoff(tmp_path: Path, monkeypatch):
+    battles: list[int] = []
+
+    async def fake_battle(r, state, *, think=1.0):
+        battles.append(state.week)
+        return "lesson cleared"
+
+    monkeypatch.setattr(produce, "_run_battle_handoff", fake_battle)
+
+    screens = [
+        _view(
+            _el("text", "中間試験まであと3週", 0.05, 0.04),
+            _el("text", "体力 35/40", 0.65, 0.04),
+            _el("button", "SPダンスレッスン", 0.15, 0.72),
+            _el("button", "休む", 0.70, 0.72),
+            ts=10.0,
+        ),
+        _view(
+            _el("text", "残りターン 7", 0.05, 0.04),
+            _el("button", "SKIP", 0.85, 0.58),
+            ts=11.0,
+        ),
+        _view(
+            _el("dialog", "Pドリンク獲得", 0.1, 0.08),
+            _el("button", "ブーストエキス", 0.2, 0.45),
+            _el("button", "スキップ", 0.4, 0.85),
+            ts=12.0,
+        ),
+        _view(
+            _el("text", "プロデュース完了", 0.2, 0.10),
+            _el("text", "最終評価 SS", 0.2, 0.30),
+            _el("text", "総合評価 21500", 0.2, 0.40),
+            _el("button", "完了", 0.35, 0.86),
+            ts=13.0,
+        ),
+    ]
+    r = FakeProduceRun(screens, args={"dry_run": "0", "deals": "8", "max_steps": "10"}, data_dir=tmp_path)
+    summary = asyncio.run(produce.produce_play(r))
+
+    assert "SS" in summary
+    assert battles == [7]  # midterm week 10 - 3 = week 7
+    assert [lbl for lbl, _, _ in r.taps] == ["SPダンスレッスン", "ブーストエキス", "完了"]
+
+    saved = json.loads(next((tmp_path / "produce" / "runs").glob("*.json")).read_text(encoding="utf-8"))
+    assert saved["dry_run"] is False
+    assert saved["status"] == "done"
+    assert saved["drinks"] == ["ブーストエキス"]
+    assert len(saved["guard_audit"]) == 3
+    assert all(a["decision"] == "allow" for a in saved["guard_audit"])
+
+
+# ───────────────────────────── produce-scout & actions.py registration ─────────────────────────────
+
+def test_produce_scout_read_only_on_safe_and_danger_screens():
+    week_view = _view(
+        _el("text", "最終試験まであと3週", 0.05, 0.04),
+        _el("text", "体力 30/40", 0.65, 0.04),
+        _el("text", "所持Pポイント 220", 0.65, 0.10),
+        _el("button", "ボーカルレッスン", 0.1, 0.72),
+        _el("button", "相談", 0.45, 0.72),
+        _el("button", "休む", 0.75, 0.72),
+    )
+    r = FakeProduceRun([week_view], args={"deals": "8"})
+    out = asyncio.run(produce.produce_scout(r))
+    assert out.startswith("scout: week_schedule ->")
+    assert r.taps == []
+    assert any("recommendation:" in msg for _, msg in r.steps)
+
+    # On a dangerous screen, produce-scout reports danger read-only without raising or tapping.
+    gacha_view = _view(
+        _el("text", "プラチナガシャ", 0.1, 0.1),
+        _el("button", "10回引く", 0.4, 0.8),
+    )
+    r2 = FakeProduceRun([gacha_view])
+    out2 = asyncio.run(produce.produce_scout(r2))
+    assert "danger" in out2 and "gacha" in out2
+    assert r2.taps == []
+    assert any(kind == "error" and "DANGER" in msg for kind, msg in r2.steps)
+
+
+def test_produce_procedures_registered_in_actions():
+    by_id = {p.id: p for p in actions.PROCEDURES}
+    assert "produce-scout" in by_id
+    assert "produce-play" in by_id
+
+    play_params = {a.name: a for a in by_id["produce-play"].params}
+    assert play_params["dry_run"].default == "1"
+    assert play_params["scenario"].default == "初"
+    assert play_params["difficulty"].default == "legend"
+    assert play_params["difficulty"].choices == ("legend",)
+    assert play_params["max_steps"].default == "200"
+    assert "idol" in play_params
+
+
+def test_upgrade_pick_delete_pick_and_event_choice_decisions(tmp_path: Path):
+    st = produce.ProduceState(run_id="t-updel", plan="センス")
+    st.add_card("ファンサ")
+    assert "ファンサ" in st.deck
+
+    # Upgrade pick evaluates candidates in deck via produce_pick.rank_upgrades.
+    up_view = _view(
+        _el("text", "スキルカード強化", 0.1, 0.05),
+        _el("text", "強化するスキルカードを選択", 0.1, 0.12),
+        _el("button", "ファンサ", 0.15, 0.45),
+        _el("button", "アピールの基本", 0.55, 0.45),
+    )
+    rep_up = produce.scout_scene(up_view, st, deals=8)
+    assert rep_up["screen"] == "upgrade_pick"
+    assert rep_up["recommendation"]["upgrade"] in ("ファンサ", "アピールの基本")
+    assert rep_up["planned_tap"]["label"] == rep_up["recommendation"]["upgrade"]
+
+    # Delete pick evaluates candidates in deck via produce_pick.rank_deletions.
+    del_view = _view(
+        _el("text", "スキルカード削除", 0.1, 0.05),
+        _el("text", "削除するスキルカードを選択", 0.1, 0.12),
+        _el("button", "アピールの基本", 0.15, 0.45),
+        _el("button", "ファンサ", 0.55, 0.45),
+        _el("button", "キャンセル", 0.35, 0.85),
+    )
+    rep_del = produce.scout_scene(del_view, st, deals=8)
+    assert rep_del["screen"] == "delete_pick"
+    assert rep_del["recommendation"]["delete"] in (None, "アピールの基本", "ファンサ")
+    assert rep_del["planned_tap"] is not None
+
+    # Event choice favours stamina recovery when stamina is low, else stat gain.
+    ev_view = _view(
+        _el("button", "スキップ", 0.82, 0.04),
+        _el("button", "体力+10 休む", 0.2, 0.45),
+        _el("button", "Vo+30 自主練習", 0.2, 0.60),
+    )
+    st.stamina, st.max_stamina = 8, 40
+    assert produce.scout_scene(ev_view, st)["planned_tap"]["label"] == "体力+10 休む"
+    st.stamina, st.max_stamina = 36, 40
+    assert produce.scout_scene(ev_view, st)["planned_tap"]["label"] == "Vo+30 自主練習"
+
+
+def test_live_consult_ppoint_tap_allowed_while_unknown_streak_stops_safely(tmp_path: Path):
+    consult_view = _view(
+        _el("text", "相談", 0.05, 0.04),
+        _el("text", "所持Pポイント 200", 0.58, 0.04),
+        _el("button", "ブーストエキス", 0.10, 0.30, 0.28, 0.08),
+        _el("text", "90P", 0.18, 0.38, 0.10, 0.03),
+        _el("button", "相談を終了", 0.35, 0.88),
+        ts=1.0,
+    )
+    unknown1 = _view(_el("text", "LOADING", 0.4, 0.5), ts=2.0)
+    unknown2 = _view(_el("text", "LOADING", 0.4, 0.5), ts=3.0)
+    unknown3 = _view(_el("text", "LOADING", 0.4, 0.5), ts=4.0)
+
+    r = FakeProduceRun(
+        [consult_view, unknown1, unknown2, unknown3],
+        args={"dry_run": "0", "deals": "8", "max_steps": "10"},
+        data_dir=tmp_path,
+    )
+    summary = asyncio.run(produce.produce_play(r))
+    assert "stopped safely on unknown screen" in summary
+    assert len(r.taps) == 1
+    assert r.taps[0][0] in ("ブーストエキス", "相談を終了")
+

@@ -86,11 +86,11 @@ Five large milestones replace the earlier fine-grained M0–M9 list. Earlier ite
 
 ---
 
-## M4 — Autonomous `定期公演『初』` produce runs (`planned`)
+## M4 — Autonomous `定期公演『初』 レジェンド` produce runs (`in flight`)
 
-- **Outcome:** The agent plays entire **定期公演『初』** produces unattended from start to finish — 4-step setup, weekly schedule, Vo/Da/Vi lessons, おいこみ, 授業, 相談/shop, 活動支給, おでかけ, 休む, card picking, upgrading and removing, P items and P drinks, 中間 and 最終 exams, and end-of-run results/memory selection — safely guarded, resumable after interruptions, and fully inspectable in `#/produce`.
+- **Outcome:** The agent plays entire **定期公演『初』 レジェンド (LEGEND)** produces unattended from start to finish (skipping Regular / Pro / Master — 18 weeks, midterm week 10, Vo/Da/Vi stat cap 3000, レジェンドレッスン / 特別指導) — 4-step setup, weekly schedule, Vo/Da/Vi/Legend lessons, おいこみ, 授業, 相談/特別指導, 活動支給, おでかけ, 休む, card picking, upgrading and removing, P items and P drinks, 中間 and 最終 exams, and end-of-run results/memory selection — safely guarded, resumable after interruptions, and fully inspectable in `#/produce`.
 - **Exit criteria:**
-  - **End-to-end completion & safety:** completes **10 consecutive unattended `定期公演『初』` runs** with **≥90% completion without manual rescue**, **0 guardrail violations**, and verified clean resume after forced mid-week and mid-exam interruptions.
+  - **End-to-end completion & safety:** completes **10 consecutive unattended `定期公演『初』 レジェンド` runs** with **≥90% completion without manual rescue**, **0 guardrail violations**, and verified clean resume after forced mid-week and mid-exam interruptions.
   - **Grade & duration:** achieves **median grade ≥ S** (≥80% of runs ≥ A+, consistent 1st place in 中間 and 最終 exams) across tested idols/plans, completing a full run in **≤30 min**.
   - **Traceability:** every run writes a structured JSONL produce trace (weekly state, schedule options & choice, ranked card/drink/item picks with rationales, linked lesson/exam battle traces, final score & memory outcome) rendered in `#/produce`.
 - **Workstreams:**

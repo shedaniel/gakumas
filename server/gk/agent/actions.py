@@ -20,7 +20,7 @@ import cv2
 import numpy as np
 import websockets
 
-from gk.agent import contest, memories, road, zukan
+from gk.agent import contest, memories, produce, produce_guard, road, zukan
 from gk.agent.frames import Grabber
 from gk.agent.reader import Reader
 from gk.agent.scene import El, Home, View, like, norm
@@ -524,6 +524,7 @@ PROCEDURES = [
     *contest.procedures(Procedure, Param),
     *road.procedures(Procedure, Param),
     *memories.procedures(Procedure, Param),
+    *produce.procedures(Procedure, Param),
 ]
 
 
@@ -634,7 +635,7 @@ class Actions:
             result = await r.proc.run(r)
             r.state = "done"
             await r.step(result, "done")
-        except Failed as e:
+        except (Failed, produce_guard.GuardBlocked) as e:
             r.state = "failed"
             await r.step(str(e), "error")
         except asyncio.CancelledError:

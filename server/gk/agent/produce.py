@@ -1,0 +1,2265 @@
+"""M4 定期公演『初』 レジェンド (Legend) produce automation controller.
+
+Targets **定期公演『初』 レジェンド (LEGEND)** exclusively (skipping Regular / Pro /
+Master). Classifies live produce screens from perception `Scene` / `View` OCR, parses
+weekly status (18 weeks, midterm week 10, Vo/Da/Vi cap 3000, レジェンドレッスン / 特別指導)
+and card/drink/consult offers against the master rule DB (`cards.json`, `drinks.json`),
+queries `gk.exam.produce_pick` for Rust-backed decisions, enforces
+`gk.agent.produce_guard` on every screen and every tap, and persists structured run
+logs to `$GK_DATA/produce/runs/` for the `#/produce` console view.
+
+Registered procedures (`actions.py`):
+- `produce-scout`: read-only live screen classification, guardrail audit, and
+  structured `produce_pick` recommendation (zero taps).
+- `produce-play`: guarded state-machine loop driving a 定期公演『初』 レジェンド run
+  (`dry_run=1` default for zero-click verification; `dry_run=0` for live guarded taps).
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import re
+import time
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from difflib import SequenceMatcher
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from gk.agent import road
+from gk.agent.produce_guard import DangerReport, GuardBlocked, ProduceGuard, classify_danger
+from gk.agent.scene import El, View, fix_ocr, like, norm
+from gk.exam import produce_pick, rulelang
+
+if TYPE_CHECKING:
+    from gk.agent.actions import Run
+
+log = logging.getLogger("gk.agent.produce")
+
+DEFAULT_SCENARIO = "初"
+DEFAULT_DIFFICULTY = "legend"
+
+# 定期公演『初』 レジェンド (LEGEND) constants:
+# 18 total weeks, 中間試験 at week 10, 最終試験 at week 18, Vo/Da/Vi stat cap 3000.
+LEGEND_TOTAL_WEEKS = 18
+LEGEND_MIDTERM_WEEK = 10
+LEGEND_STAT_CAPS: dict[str, int] = {"vo": 3000, "da": 3000, "vi": 3000}
+LEGEND_CONSULT_THRESHOLD = 180
+LEGEND_STAMINA_FLOOR_RATIO = 0.32
+LEGEND_OIKOMI_FLOOR_RATIO = 0.55
+
+# Non-Legend difficulties that `produce-play` must never select.
+_SKIPPED_DIFFICULTIES: tuple[str, ...] = (
+    "レギュラー",
+    "REGULAR",
+    "プロ",
+    "PRO",
+    "マスター",
+    "MASTER",
+)
+
+SCREEN_TYPES: tuple[str, ...] = (
+    "danger",
+    "lobby",
+    "scenario_select",
+    "week_schedule",
+    "card_pick",
+    "drink_pick",
+    "consult",
+    "upgrade_pick",
+    "delete_pick",
+    "event_choice",
+    "lesson_or_exam",
+    "result",
+    "unknown",
+)
+
+# Realistic 定期公演『初』 starter decks (verified against `rules/cards.json`) used when
+# scouting or starting before a full deck read has occurred.
+DEFAULT_STARTER_DECKS: dict[str, tuple[str, ...]] = {
+    "センス": (
+        "表情の基本",
+        "リアクションの基本",
+        "ステージングの基本",
+        "振る舞いの基本",
+        "アピールの基本",
+        "アピールの基本",
+        "ポーズの基本",
+        "ポーズの基本",
+    ),
+    "ロジック": (
+        "目線の基本",
+        "意識の基本",
+        "アイコンタクトの基本",
+        "盛り上げの基本",
+        "アピールの基本",
+        "アピールの基本",
+        "ポーズの基本",
+        "ポーズの基本",
+    ),
+    "アノマリー": (
+        "アピールの基本",
+        "アピールの基本",
+        "ポーズの基本",
+        "ポーズの基本",
+        "表現の基本",
+        "ステップの基本",
+        "タイミングの基本",
+        "思考の基本",
+    ),
+}
+
+# UI labels / effect fragments that must never be mistaken for skill card or P-drink names.
+_UI_NOISE_EXACT: frozenset[str] = frozenset(
+    norm(s)
+    for s in (
+        "スキルカード",
+        "スキルカード選択",
+        "スキルカード獲得",
+        "スキルカード強化",
+        "スキルカード削除",
+        "スキルカード交換",
+        "スキルカードチェンジ",
+        "スキルカード購入",
+        "Pドリンク",
+        "Pドリンク選択",
+        "Pドリンク獲得",
+        "Pドリンク交換",
+        "Pドリンク購入",
+        "Pアイテム",
+        "Pポイント",
+        "所持Pポイント",
+        "スキップ",
+        "SKIP",
+        "再抽選",
+        "決定",
+        "決定する",
+        "確定",
+        "獲得",
+        "獲得する",
+        "受け取らない",
+        "破棄",
+        "交換",
+        "交換する",
+        "強化",
+        "強化する",
+        "削除",
+        "削除する",
+        "購入",
+        "購入する",
+        "相談",
+        "終了",
+        "相談を終了",
+        "相談終了",
+        "キャンセル",
+        "戻る",
+        "閉じる",
+        "OK",
+        "はい",
+        "いいえ",
+        "次へ",
+        "開始する",
+        "挑戦する",
+        "早送り",
+        "オート",
+        "AUTO",
+        "ログ",
+        "メニュー",
+        "編成",
+        "詳細",
+        "確認",
+        "NEW",
+        "所持中",
+        "強化済",
+        "アクティブ",
+        "メンタル",
+        "トラブル",
+        "フリー",
+        "センス",
+        "ロジック",
+        "アノマリー",
+        "ボーカル",
+        "ダンス",
+        "ビジュアル",
+        "ボーカルレッスン",
+        "ダンスレッスン",
+        "ビジュアルレッスン",
+        "SPレッスン",
+        "レジェンドレッスン",
+        "追い込みレッスン",
+        "おいこみレッスン",
+        "特別指導",
+        "お出かけ",
+        "おでかけ",
+        "授業",
+        "活動支給",
+        "休む",
+        "中間試験",
+        "最終試験",
+        "レジェンド",
+        "LEGEND",
+    )
+)
+
+_EFFECT_LINE_MARKERS: tuple[str, ...] = (
+    "パラメータ",
+    "体力回復",
+    "体力消費",
+    "消費体力",
+    "元気+",
+    "好印象+",
+    "集中+",
+    "やる気+",
+    "好調",
+    "絶好調",
+    "全力値",
+    "ターン",
+    "重複不可",
+    "レッスン中",
+    "試験中",
+    "使用可",
+    "手札",
+    "山札",
+    "捨札",
+    "除外",
+    "%",
+    "％",
+    "消費して",
+    "選択してください",
+    "を選んで",
+)
+
+_RANK_RE = re.compile(r"(?<![A-Za-z])(SS\+|SS|S\+|S|A\+|A|B\+|B|C\+|C)(?![A-Za-z])")
+_SCORE_RE = re.compile(r"(?:最終評価|総合評価|評価値|スコア|Pt)\D{0,6}(\d[\d,]{2,7})")
+_PRICE_P_RE = re.compile(r"(?<!\d)(\d{1,4})\s*(?:Pポイント|Ppt|P)(?![A-Za-z])")
+_PPOINT_LABEL_RE = re.compile(r"(?:所持)?Pポイント\s*[:：]?\s*(\d{1,5})")
+_PPOINT_TRAILING_RE = re.compile(r"(?<!\d)(\d{1,5})\s*(?:Pポイント|Ppt)(?![A-Za-z])")
+_PPOINT_SHORT_RE = re.compile(r"(?:^|[^A-Za-z0-9])P\s*[:：]?\s*(\d{1,5})(?!\d)")
+_STAMINA_RE = re.compile(r"(?:体力\s*[:：]?\s*)?(\d{1,3})\s*[/／]\s*(\d{1,3})")
+_MIDTERM_WEEKS_RE = re.compile(r"中間(?:試験)?まで(?:あと|残り)?\s*(\d{1,2})\s*週")
+_FINAL_WEEKS_RE = re.compile(r"最終(?:試験)?まで(?:あと|残り)?\s*(\d{1,2})\s*週")
+_REMAINING_WEEKS_RE = re.compile(r"(?:残り|あと)\s*(\d{1,2})\s*週")
+_WEEK_NUM_RE = re.compile(r"(?:(\d{1,2})\s*週目|WEEK\s*(\d{1,2}))", re.IGNORECASE)
+_STAT_INLINE_PATTERNS: dict[str, re.Pattern[str]] = {
+    "vo": re.compile(r"(?:Vo|VO|ボーカル)\s*[:：]?\s*(\d{1,4})(?!\s*[%％])"),
+    "da": re.compile(r"(?:Da|DA|ダンス)\s*[:：]?\s*(\d{1,4})(?!\s*[%％])"),
+    "vi": re.compile(r"(?:Vi|VI|ビジュアル)\s*[:：]?\s*(\d{1,4})(?!\s*[%％])"),
+}
+_STAT_LABEL_EXACT: dict[str, tuple[str, ...]] = {
+    "vo": ("VO", "ボーカル"),
+    "da": ("DA", "ダンス"),
+    "vi": ("VI", "ビジュアル"),
+}
+_PURE_INT_RE = re.compile(r"^\d{1,4}$")
+_BATTLE_RANK_RE = re.compile(r"\d(st|nd|rd|th)", re.IGNORECASE)
+_EVENT_DELTA_RE = re.compile(r"(?:体力|Vo|Da|Vi|ボーカル|ダンス|ビジュアル|Pポイント|やる気|好印象|集中)\s*[+\-＋－]\s*\d+")
+
+_CARD_NAMES_CACHE: tuple[str, ...] | None = None
+_DRINK_NAMES_CACHE: tuple[str, ...] | None = None
+
+
+# ───────────────────────────── scene conversion & helpers ─────────────────────────────
+
+def _clean(text: str) -> str:
+    return norm(fix_ocr(text or ""))
+
+
+def _as_view(scene: Any) -> View:
+    """Normalise a `View`, scene `dict`, `Sequence`, or `str` into a `View`."""
+    if isinstance(scene, View):
+        return scene
+    if scene is None:
+        return View([], 0.0)
+    if isinstance(scene, Mapping):
+        if "elements" in scene:
+            els: list[El] = []
+            for idx, e in enumerate(scene.get("elements") or ()):
+                if isinstance(e, El):
+                    els.append(e)
+                elif isinstance(e, Mapping):
+                    raw_box = e.get("box") or (0.1, 0.1 + 0.04 * idx, 0.3, 0.04)
+                    box = (float(raw_box[0]), float(raw_box[1]), float(raw_box[2]), float(raw_box[3]))
+                    els.append(El(
+                        kind=str(e.get("kind") or "text"),
+                        box=box,
+                        text=str(e.get("text") or ""),
+                        state=str(e.get("state") or ""),
+                        badge=bool(e.get("badge", False)),
+                    ))
+                else:
+                    els.append(El("text", (0.1, 0.1 + 0.04 * idx, 0.3, 0.04), str(e)))
+            return View(els, float(scene.get("ts") or 0.0))
+        els = []
+        y = 0.05
+        if isinstance(scene.get("title"), str) and scene["title"].strip():
+            els.append(El("text", (0.05, 0.02, 0.35, 0.04), scene["title"].strip()))
+        if isinstance(scene.get("dialog"), str) and scene["dialog"].strip():
+            els.append(El("dialog", (0.1, 0.25, 0.8, 0.06), scene["dialog"].strip()))
+        for txt in scene.get("texts") or ():
+            els.append(El("text", (0.1, y, 0.6, 0.04), str(txt)))
+            y = min(0.92, y + 0.05)
+        return View(els, float(scene.get("ts") or 0.0))
+    if isinstance(scene, str):
+        lines = [ln.strip() for ln in scene.splitlines() if ln.strip()]
+        els = [El("text", (0.1, min(0.92, 0.08 + 0.05 * i), 0.7, 0.04), ln) for i, ln in enumerate(lines)]
+        return View(els, 0.0)
+    if isinstance(scene, Sequence):
+        els = []
+        for i, entry in enumerate(scene):
+            if isinstance(entry, El):
+                els.append(entry)
+            elif isinstance(entry, Mapping):
+                raw_box = entry.get("box") or (0.1, min(0.92, 0.08 + 0.05 * i), 0.5, 0.04)
+                box = (float(raw_box[0]), float(raw_box[1]), float(raw_box[2]), float(raw_box[3]))
+                els.append(El(str(entry.get("kind") or "text"), box, str(entry.get("text") or "")))
+            else:
+                els.append(El("text", (0.1, min(0.92, 0.08 + 0.05 * i), 0.5, 0.04), str(entry)))
+        return View(els, 0.0)
+    return View([El("text", (0.1, 0.1, 0.5, 0.04), str(scene))], 0.0)
+
+
+def _find_any(v: View, words: Sequence[str], kinds: tuple[str, ...] = ("button", "text", "icon")) -> El | None:
+    """Return the first element matching any of `words` (exact normalized match preferred)."""
+    targets = [_clean(w) for w in words]
+    for e in v.elements:
+        if e.kind not in kinds:
+            continue
+        ct = _clean(e.text)
+        if ct in targets:
+            return e
+    for w in words:
+        if found := v.find(w, kinds):
+            return found
+    return None
+
+
+def _find_exact_or_contains(
+    v: View,
+    words: Sequence[str],
+    kinds: tuple[str, ...] = ("button", "text", "icon"),
+) -> El | None:
+    """Find an element whose normalized text equals or contains one of `words` (no loose SequenceMatcher).
+
+    Necessary for sibling labels sharing a long prefix like スキルカード強化 / スキルカード削除 / スキルカード交換.
+    """
+    targets = [_clean(w) for w in words]
+    for e in v.elements:
+        if e.kind not in kinds:
+            continue
+        ct = _clean(e.text)
+        if ct in targets:
+            return e
+    for e in v.elements:
+        if e.kind not in kinds:
+            continue
+        ct = _clean(e.text)
+        if any(t in ct for t in targets):
+            return e
+    return None
+def _all_texts(v: View) -> list[str]:
+    return [_clean(e.text) for e in v.elements if _clean(e.text)]
+
+
+# ───────────────────────────── master catalogue matching ─────────────────────────────
+
+def _card_names() -> tuple[str, ...]:
+    global _CARD_NAMES_CACHE
+    if _CARD_NAMES_CACHE is None:
+        _CARD_NAMES_CACHE = tuple(rulelang.card_db().keys())
+    return _CARD_NAMES_CACHE
+
+
+def _drink_names() -> tuple[str, ...]:
+    global _DRINK_NAMES_CACHE
+    if _DRINK_NAMES_CACHE is None:
+        raw = list(rulelang.drink_db().keys())
+        # Deduplicate OCR-alias entries (`アイスコーヒ一` vs `アイスコーヒー`), preferring katakana `ー`.
+        by_key: dict[str, str] = {}
+        for name in raw:
+            key = road.name_key(name)
+            prev = by_key.get(key)
+            if prev is None or ("一" in prev and "一" not in name):
+                by_key[key] = name
+        _DRINK_NAMES_CACHE = tuple(by_key.values())
+    return _DRINK_NAMES_CACHE
+
+
+def _is_ui_or_effect_text(text: str) -> bool:
+    cleaned = _clean(text)
+    if not cleaned or len(cleaned) < 2:
+        return True
+    if cleaned in _UI_NOISE_EXACT:
+        return True
+    if _PURE_INT_RE.fullmatch(cleaned) or _PRICE_P_RE.fullmatch(cleaned):
+        return True
+    if any(m in cleaned for m in _EFFECT_LINE_MARKERS):
+        return True
+    return False
+
+
+def match_catalogue_name(
+    text: str,
+    names: Sequence[str],
+    *,
+    min_score: float = 0.68,
+) -> tuple[str | None, float]:
+    """Fuzzy-match OCR `text` against master `cards.json` / `drinks.json` names.
+
+    Uses `road.name_key` normalization (fixing PP-OCR kanji/katakana confusions like
+    `一` after katakana -> `ー`) and preserves `+` upgraded-card parity so base cards
+    and `+` cards do not cross-match.
+    """
+    raw = (text or "").strip()
+    if not raw or _is_ui_or_effect_text(raw):
+        return None, 0.0
+    stripped = raw.strip("「」『』[]() ")
+    stripped = re.sub(r"\s*(?:NEW|所持中|強化済)\s*$", "", stripped)
+    if not stripped or _is_ui_or_effect_text(stripped):
+        return None, 0.0
+
+    key = road.name_key(fix_ocr(stripped))
+    if len(key) < 2:
+        return None, 0.0
+    want_plus = key.endswith("+")
+
+    best: str | None = None
+    best_score = 0.0
+    for name in names:
+        nkey = road.name_key(name)
+        if key == nkey:
+            return name, 1.0
+        ratio = SequenceMatcher(None, key, nkey).ratio()
+        # Penalise `+` mismatch so `国民的アイドル` prefers base over `国民的アイドル+`.
+        if want_plus != nkey.endswith("+"):
+            ratio -= 0.12
+        # Guard against short-name false positives (e.g. `挑戦する` vs `挑戦`).
+        needed = 0.85 if len(nkey) <= 3 else min_score
+        if ratio >= needed and ratio > best_score:
+            best, best_score = name, ratio
+
+    return (best, round(best_score, 4)) if best is not None else (None, 0.0)
+
+
+# ───────────────────────────── screen classifier ─────────────────────────────
+
+@dataclass(frozen=True)
+class ScreenInfo:
+    """Structured screen classification with guardrail report and matched cues."""
+    kind: str
+    danger: DangerReport
+    cues: tuple[str, ...] = ()
+    summary: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "kind": self.kind,
+            "dangerous": self.danger.dangerous,
+            "in_consult_shop": self.danger.in_consult_shop,
+            "danger": self.danger.to_dict(),
+            "cues": list(self.cues),
+            "summary": self.summary,
+        }
+
+
+def _has_battle_signal(v: View, joined: str) -> list[str]:
+    cues: list[str] = []
+    if road.in_battle(v):
+        cues.append("road.in_battle")
+    has_skip = bool(v.find("SKIP") or v.find("スキップ"))
+    if has_skip and any(w in joined for w in ("残りター", "残りターン", "クリア目標", "パーフェクト", "ターン終了", "手札", "山札")):
+        cues.append("battle_hud+skip")
+    elif has_skip and _BATTLE_RANK_RE.search(joined) and any(w in joined for w in ("スコア", "ターン", "体力")):
+        cues.append("battle_rank+skip")
+    elif "残りターン" in joined and any(w in joined for w in ("クリア", "パーフェクト", "スコア", "元気", "体力")):
+        cues.append("battle_turns+hud")
+    return cues
+
+
+def inspect_produce_screen(scene: Any, *, guard: ProduceGuard | None = None) -> ScreenInfo:
+    """Classify a produce screen from `Scene` / `View` OCR with immediate `ProduceGuard` check."""
+    danger = guard.classify(scene) if guard is not None else classify_danger(scene)
+    v = _as_view(scene)
+    texts = _all_texts(v)
+    joined = " ".join(texts)
+
+    # 1. Hard safety check ALWAYS runs first.
+    if danger.dangerous:
+        return ScreenInfo(
+            kind="danger",
+            danger=danger,
+            cues=danger.categories,
+            summary=f"DANGER ({', '.join(danger.categories)}): {danger.screen_summary}",
+        )
+
+    # 2. In-battle lesson or exam screen -> hand off to battle loop.
+    battle_cues = _has_battle_signal(v, joined)
+    if battle_cues:
+        return ScreenInfo("lesson_or_exam", danger, tuple(battle_cues), "in-battle lesson/exam")
+
+    # 3. Produce result / evaluation / memory generation screen.
+    result_words = (
+        "プロデュース結果",
+        "プロデュース完了",
+        "最終評価",
+        "総合評価",
+        "評価ランク",
+        "メモリー生成",
+        "プロデュースリザルト",
+        "最終試験結果",
+    )
+    res_hits = [w for w in result_words if _clean(w) in joined]
+    if res_hits:
+        return ScreenInfo("result", danger, tuple(res_hits), f"produce result ({', '.join(res_hits[:2])})")
+
+    # 4. Pre-compute weekly schedule cues so a schedule screen showing `所持Pポイント` + `相談` button
+    #    is never misclassified as being inside the 相談 shop.
+    week_action_words = (
+        "ボーカルレッスン",
+        "ダンスレッスン",
+        "ビジュアルレッスン",
+        "SPレッスン",
+        "レジェンドレッスン",
+        "追い込みレッスン",
+        "おいこみレッスン",
+        "特別指導",
+        "お出かけ",
+        "おでかけ",
+        "相談",
+        "授業",
+        "活動支給",
+        "休む",
+        "中間試験",
+        "最終試験",
+    )
+    week_hits = [w for w in week_action_words if _clean(w) in joined]
+    non_consult_week_hits = [w for w in week_hits if w != "相談"]
+    has_week_counter = bool(
+        _MIDTERM_WEEKS_RE.search(joined)
+        or _FINAL_WEEKS_RE.search(joined)
+        or _REMAINING_WEEKS_RE.search(joined)
+        or _WEEK_NUM_RE.search(joined)
+    )
+    looks_like_week_schedule = (
+        (has_week_counter and (bool(non_consult_week_hits) or any(w in joined for w in ("レッスン", "試験", "体力"))))
+        or len(non_consult_week_hits) >= 2
+        or (len(non_consult_week_hits) >= 1 and "相談" in week_hits and "相談を終了" not in joined)
+        or any(w in non_consult_week_hits for w in ("レジェンドレッスン", "追い込みレッスン", "おいこみレッスン", "中間試験", "最終試験"))
+    )
+
+    # 5. Consult hub vs upgrade_pick / delete_pick sub-screens.
+    consult_menu_flags = {
+        "upgrade": "スキルカード強化" in joined,
+        "delete": "スキルカード削除" in joined,
+        "exchange": any(w in joined for w in ("スキルカード交換", "スキルカードチェンジ")),
+        "drink_buy": "Pドリンク購入" in joined,
+        "card_buy": "スキルカード購入" in joined,
+        "exit": any(w in joined for w in ("相談を終了", "相談終了")),
+    }
+    consult_menu_count = sum(1 for on in consult_menu_flags.values() if on)
+
+    upgrade_explicit = any(w in joined for w in ("強化するスキルカード", "強化対象", "強化確認"))
+    delete_explicit = any(w in joined for w in ("削除するスキルカード", "削除対象", "削除確認"))
+
+    if upgrade_explicit or (consult_menu_flags["upgrade"] and consult_menu_count == 1 and not consult_menu_flags["exit"]):
+        return ScreenInfo("upgrade_pick", danger, ("スキルカード強化",), "card upgrade picker")
+
+    if delete_explicit or (consult_menu_flags["delete"] and consult_menu_count == 1 and not consult_menu_flags["exit"]):
+        return ScreenInfo("delete_pick", danger, ("スキルカード削除",), "card delete picker")
+
+    if not looks_like_week_schedule and (
+        (danger.in_consult_shop and (consult_menu_count >= 1 or any(w in joined for w in ("購入", "消費P", "スキルカード", "Pドリンク"))))
+        or ("相談" in joined and (consult_menu_count >= 2 or consult_menu_flags["exit"]))
+        or (consult_menu_count >= 2 and ("Pポイント" in joined or "相談" in joined))
+    ):
+        cues = tuple(k for k, on in consult_menu_flags.items() if on) or ("相談",)
+        return ScreenInfo("consult", danger, cues, "in-produce 相談 shop")
+
+    # 6. Card pick modal (3 skill cards + optional skip / reroll).
+    card_pick_words = ("スキルカード選択", "スキルカード獲得", "獲得するスキルカード", "スキルカードチェンジ", "カード獲得")
+    card_hits = [w for w in card_pick_words if _clean(w) in joined]
+    if card_hits:
+        return ScreenInfo("card_pick", danger, tuple(card_hits), "skill card pick")
+
+    # 7. P-drink pick / swap modal.
+    drink_pick_words = ("Pドリンク選択", "Pドリンク獲得", "Pドリンク交換", "獲得するPドリンク", "Pドリンク入れ替え")
+    drink_hits = [w for w in drink_pick_words if _clean(w) in joined]
+    if drink_hits:
+        return ScreenInfo("drink_pick", danger, tuple(drink_hits), "P-drink pick")
+
+    # 8. Weekly schedule screen.
+    if looks_like_week_schedule:
+        cues = tuple((["remaining_weeks"] if has_week_counter else []) + week_hits[:4])
+        return ScreenInfo("week_schedule", danger, cues, f"weekly schedule ({', '.join(cues[:3])})")
+
+    # Fallback check for unlabelled card/drink pick modals (matched catalogue names + skip/reroll/confirm).
+    if any(w in joined for w in ("スキップ", "再抽選", "獲得", "受け取らない", "決定")):
+        card_matches = parse_card_offers(v).candidates
+        if len(card_matches) >= 2:
+            return ScreenInfo("card_pick", danger, tuple(c.name for c in card_matches[:3]), "skill card pick (by cards)")
+        drink_matches = parse_drink_offers(v).candidates
+        if len(drink_matches) >= 2:
+            return ScreenInfo("drink_pick", danger, tuple(d.name for d in drink_matches[:3]), "P-drink pick (by drinks)")
+
+    # 8. Scenario selection / difficulty (レジェンド) / produce setup screens.
+    scenario_words = (
+        "定期公演",
+        "『初』",
+        "レジェンド",
+        "LEGEND",
+        "シナリオ選択",
+        "難易度選択",
+        "プロデュース開始",
+        "プロデュース再開",
+        "サポートカード編成",
+        "メモリー編成",
+        "フレンド選択",
+        "プロデュース設定",
+    )
+    scen_hits = [w for w in scenario_words if _clean(w) in joined]
+    if scen_hits:
+        return ScreenInfo("scenario_select", danger, tuple(scen_hits), f"scenario/setup ({scen_hits[0]})")
+
+    # 9. Home / produce lobby.
+    if v.is_home or ("プロデュース" in joined and any(w in joined for w in ("ホーム", "アイドル", "コンテスト", "ミッション", "プレゼント"))):
+        return ScreenInfo("lobby", danger, ("プロデュース",), "home / produce lobby")
+
+    # 10. Produce event dialogue / choice screen.
+    event_controls = [w for w in ("早送り", "スキップ", "SKIP", "オート", "AUTO", "ログ") if _clean(w) in joined]
+    has_event_choices = bool(_EVENT_DELTA_RE.search(joined)) or ("選択肢" in joined)
+    if event_controls or has_event_choices:
+        cues = tuple(event_controls or (["event_choice"] if has_event_choices else []))
+        return ScreenInfo("event_choice", danger, cues, "produce event / dialogue")
+
+    return ScreenInfo("unknown", danger, (), f"unclassified scene ({danger.screen_summary})")
+
+
+def classify_produce_screen(scene: Any, *, guard: ProduceGuard | None = None) -> str:
+    """Return the canonical produce screen label for `scene` (one of `SCREEN_TYPES`)."""
+    return inspect_produce_screen(scene, guard=guard).kind
+
+
+# ───────────────────────────── weekly schedule parser ─────────────────────────────
+
+@dataclass
+class WeekOption:
+    """One actionable weekly schedule option with tap target coordinates."""
+    kind: str  # lesson, oikomi, rest, consult, allowance, outing, class, exam
+    stat: str | None  # vo, da, vi, or None
+    sp: bool
+    label: str
+    box: tuple[float, float, float, float]
+    point: tuple[float, float]
+    el: El
+    stamina_cost: int | None = None
+    expected_gain: float | None = None
+
+    def to_pick_dict(self) -> dict[str, Any]:
+        d: dict[str, Any] = {
+            "kind": self.kind,
+            "stat": self.stat,
+            "sp": self.sp,
+            "label": self.label,
+            "point": [round(self.point[0], 4), round(self.point[1], 4)],
+            "box": [round(x, 4) for x in self.box],
+        }
+        if self.stamina_cost is not None:
+            d["stamina_cost"] = self.stamina_cost
+        if self.expected_gain is not None:
+            d["expected_gain"] = self.expected_gain
+        return d
+
+
+@dataclass
+class WeekStatus:
+    """Parsed weekly HUD status and available schedule buttons (defaults to 初 レジェンド)."""
+    week: int | None = None
+    total_weeks: int = LEGEND_TOTAL_WEEKS
+    midterm_week: int = LEGEND_MIDTERM_WEEK
+    weeks_remaining: int | None = None
+    weeks_to_exam: int | None = None
+    phase: str = "unknown"  # midterm | final | unknown
+    stamina: int | None = None
+    max_stamina: int | None = None
+    p_points: int | None = None
+    stats: dict[str, int | None] = field(default_factory=lambda: {"vo": None, "da": None, "vi": None})
+    options: list[WeekOption] = field(default_factory=list)
+    next_is_oikomi: bool = False
+    next_is_exam: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "week": self.week,
+            "total_weeks": self.total_weeks,
+            "midterm_week": self.midterm_week,
+            "weeks_remaining": self.weeks_remaining,
+            "weeks_to_exam": self.weeks_to_exam,
+            "phase": self.phase,
+            "stamina": self.stamina,
+            "max_stamina": self.max_stamina,
+            "p_points": self.p_points,
+            "stats": dict(self.stats),
+            "next_is_oikomi": self.next_is_oikomi,
+            "next_is_exam": self.next_is_exam,
+            "options": [o.to_pick_dict() for o in self.options],
+        }
+
+    def to_status_dict(self, state: ProduceState | None = None) -> dict[str, Any]:
+        """Build a `produce_pick.recommend_week_action` status dict for 初 レジェンド."""
+        base_stats = state.stats if state is not None else {"vo": 0, "da": 0, "vi": 0}
+        merged_stats = {
+            k: int(self.stats[k]) if self.stats.get(k) is not None else int(base_stats.get(k, 0))
+            for k in ("vo", "da", "vi")
+        }
+        status: dict[str, Any] = {
+            "week": self.week if self.week is not None else (state.week if state is not None else 1),
+            "total_weeks": self.total_weeks,
+            "midterm_week": self.midterm_week,
+            "stat_caps": dict(LEGEND_STAT_CAPS),
+            "stamina": self.stamina if self.stamina is not None else (state.stamina if state is not None else 30),
+            "max_stamina": (
+                self.max_stamina
+                if self.max_stamina is not None
+                else (state.max_stamina if state is not None else 40)
+            ),
+            "p_points": self.p_points if self.p_points is not None else (state.p_points if state is not None else 0),
+            "stats": merged_stats,
+            "next_is_oikomi": self.next_is_oikomi,
+            "next_is_exam": self.next_is_exam,
+        }
+        if self.weeks_to_exam is not None:
+            status["weeks_to_exam"] = self.weeks_to_exam
+        if state is not None:
+            status["stat_weights"] = dict(state.stat_weights)
+            status["drinks"] = list(state.drinks)
+            status["deck"] = list(state.deck)
+        return status
+
+    def to_pick_options(self) -> list[dict[str, Any]]:
+        return [o.to_pick_dict() for o in self.options if o.kind != "exam"]
+
+    def exam_option(self) -> WeekOption | None:
+        return next((o for o in self.options if o.kind == "exam"), None)
+
+
+def _detect_stat_token(text: str) -> str | None:
+    ct = _clean(text)
+    low = ct.lower()
+    if "ボーカル" in ct or re.search(r"(?<![a-z])vo(?![a-z])", low):
+        return "vo"
+    if "ダンス" in ct or re.search(r"(?<![a-z])da(?![a-z])", low):
+        return "da"
+    if "ビジュアル" in ct or re.search(r"(?<![a-z])vi(?![a-z])", low):
+        return "vi"
+    return None
+
+
+def _parse_ppoints_from_elements(v: View) -> int | None:
+    # 1. Explicit `所持Pポイント 180` / `Pポイント 180` / `180 Pポイント`.
+    for e in v.elements:
+        ct = _clean(e.text)
+        if m := _PPOINT_LABEL_RE.search(ct):
+            return int(m.group(1))
+        if m := _PPOINT_TRAILING_RE.search(ct):
+            return int(m.group(1))
+
+    # 2. Separate label (`Pポイント`) + adjacent numeric box.
+    for e in v.elements:
+        ct = _clean(e.text)
+        if ct in ("Pポイント", "所持Pポイント", "Ppt"):
+            near_nums = [
+                other for other in v.elements
+                if other is not e and _PURE_INT_RE.fullmatch(_clean(other.text)) and e.near(other, 0.16)
+            ]
+            if near_nums:
+                closest = min(near_nums, key=lambda o: abs(o.centre[0] - e.centre[0]) + abs(o.centre[1] - e.centre[1]))
+                return int(_clean(closest.text))
+
+    # 3. Compact HUD `180P` or `P 180` (typically in the top bar y < 0.35, avoiding card prices in consult).
+    for e in sorted(v.elements, key=lambda x: x.centre[1]):
+        ct = _clean(e.text)
+        if "PLV" in ct.upper() or "AP" in ct.upper() or "SP" in ct.upper() or "PT" in ct.upper():
+            continue
+        if m := _PRICE_P_RE.search(ct):
+            return int(m.group(1))
+        if m := _PPOINT_SHORT_RE.search(ct):
+            return int(m.group(1))
+    return None
+
+
+def _parse_stamina_from_elements(v: View) -> tuple[int | None, int | None]:
+    # Prefer an element explicitly mentioning 体力, else top HUD cur/max with realistic bounds.
+    candidates: list[tuple[int, int, int]] = []  # (priority, cur, max)
+    for e in v.elements:
+        ct = _clean(e.text)
+        m = _STAMINA_RE.search(ct)
+        if not m:
+            continue
+        cur, mx = int(m.group(1)), int(m.group(2))
+        if not (0 <= cur <= mx <= 250 and mx >= 10):
+            continue
+        prio = 0
+        if "体力" in ct:
+            prio = 3
+        elif e.centre[1] < 0.35:
+            prio = 2
+        else:
+            prio = 1
+        candidates.append((prio, cur, mx))
+    if candidates:
+        candidates.sort(key=lambda t: t[0], reverse=True)
+        _, cur, mx = candidates[0]
+        return cur, mx
+
+    # Separate `体力` label + adjacent `cur/max` element.
+    for e in v.elements:
+        if "体力" in _clean(e.text):
+            for other in v.elements:
+                if other is e or not e.near(other, 0.18):
+                    continue
+                if m := _STAMINA_RE.search(_clean(other.text)):
+                    cur, mx = int(m.group(1)), int(m.group(2))
+                    if 0 <= cur <= mx <= 250 and mx >= 10:
+                        return cur, mx
+    return None, None
+
+
+def _parse_stats_from_elements(v: View) -> dict[str, int | None]:
+    stats: dict[str, int | None] = {"vo": None, "da": None, "vi": None}
+    # Pass 1: inline `Vo 350` / `ボーカル 350` (skipping lesson action labels).
+    for e in v.elements:
+        ct = _clean(e.text)
+        if "レッスン" in ct or "試験" in ct:
+            continue
+        for key, pat in _STAT_INLINE_PATTERNS.items():
+            if stats[key] is None and (m := pat.search(ct)):
+                val = int(m.group(1))
+                if 0 <= val <= 3500:
+                    stats[key] = val
+
+    # Pass 2: label element (`Vo`/`ボーカル`, `Da`/`ダンス`, `Vi`/`ビジュアル`) + nearby numeric box.
+    for key, labels in _STAT_LABEL_EXACT.items():
+        if stats[key] is not None:
+            continue
+        for e in v.elements:
+            ct = _clean(e.text).upper()
+            if ct not in labels:
+                continue
+            # Prefer numbers directly right or slightly below the stat label.
+            near_nums = []
+            for other in v.elements:
+                if other is e:
+                    continue
+                oct_ = _clean(other.text)
+                if not _PURE_INT_RE.fullmatch(oct_):
+                    continue
+                val = int(oct_)
+                if not (0 <= val <= 3500):
+                    continue
+                dx = other.centre[0] - e.centre[0]
+                dy = other.centre[1] - e.centre[1]
+                if -0.04 <= dx <= 0.22 and -0.03 <= dy <= 0.08:
+                    near_nums.append((abs(dx) + abs(dy), val))
+            if near_nums:
+                near_nums.sort(key=lambda t: t[0])
+                stats[key] = near_nums[0][1]
+                break
+    return stats
+
+
+def _classify_week_button(e: El, sp_badges: Sequence[El], all_els: Sequence[El]) -> WeekOption | None:
+    ct = _clean(e.text)
+    if not ct:
+        return None
+    low = ct.lower()
+    # Skip non-action HUD headers like `残り8週` or `中間試験まであと2週`.
+    if "まで" in ct or "残り" in ct or "週" in ct or "ポイント" in ct:
+        return None
+
+    kind: str | None = None
+    stat = _detect_stat_token(ct)
+    is_legend_lesson = "レジェンドレッスン" in ct
+    sp = is_legend_lesson or ("sp" in low) or any(e.near(b, 0.14) for b in sp_badges)
+
+    if "中間試験" in ct or "最終試験" in ct:
+        kind = "exam"
+        stat = None
+        sp = False
+    elif "追い込み" in ct or "おいこみ" in ct:
+        kind = "oikomi"
+        sp = False
+    elif "レッスン" in ct:
+        kind = "lesson"
+    elif "特別指導" in ct:
+        # Legend-specific coaching/customisation node: behaves like 相談 (uses Pポイント, 0 stamina).
+        kind = "consult"
+        stat = None
+        sp = False
+    elif "お出かけ" in ct or "おでかけ" in ct:
+        kind = "outing"
+        stat = None
+        sp = False
+    elif ct == "相談" or "相談" == ct.strip():
+        kind = "consult"
+        stat = None
+        sp = False
+    elif "授業" in ct:
+        kind = "class"
+        sp = False
+    elif "活動支給" in ct:
+        kind = "allowance"
+        stat = None
+        sp = False
+    elif "休む" in ct:
+        kind = "rest"
+        stat = None
+        sp = False
+
+    if kind is None:
+        return None
+
+    # If an SP/Legendレッスン button lacks Vo/Da/Vi in its own text, check for a nearby stat label.
+    if kind in ("lesson", "oikomi") and stat is None:
+        for other in all_els:
+            if other is e or not e.near(other, 0.14):
+                continue
+            st = _detect_stat_token(other.text)
+            if st is not None:
+                stat = st
+                break
+
+    cost = (
+        0 if kind in ("rest", "consult", "allowance", "outing", "exam", "oikomi")
+        else 4 if kind == "class"
+        else (10 if is_legend_lesson else 8 if sp else 7) if kind == "lesson"
+        else None
+    )
+    expected_gain = (
+        220.0 if is_legend_lesson
+        else 140.0 if (kind == "lesson" and sp)
+        else 80.0 if kind == "lesson"
+        else 260.0 if kind == "oikomi"
+        else None
+    )
+    return WeekOption(
+        kind=kind,
+        stat=stat,
+        sp=sp,
+        label=e.text.strip(),
+        box=e.box,
+        point=e.centre,
+        el=e,
+        stamina_cost=cost,
+        expected_gain=expected_gain,
+    )
+
+
+def parse_week_status(
+    scene: Any,
+    *,
+    total_weeks: int = LEGEND_TOTAL_WEEKS,
+    midterm_week: int = LEGEND_MIDTERM_WEEK,
+) -> WeekStatus:
+    """Parse weekly HUD counters (week, stamina, P-points, Vo/Da/Vi) and schedule buttons."""
+    v = _as_view(scene)
+    ws = WeekStatus(total_weeks=total_weeks, midterm_week=midterm_week)
+
+    joined = " ".join(_all_texts(v))
+    if m := _MIDTERM_WEEKS_RE.search(joined):
+        rem_exam = int(m.group(1))
+        ws.phase = "midterm"
+        ws.weeks_to_exam = rem_exam
+        ws.week = max(1, midterm_week - rem_exam)
+        ws.weeks_remaining = max(0, total_weeks - ws.week)
+    elif m := _FINAL_WEEKS_RE.search(joined):
+        rem_exam = int(m.group(1))
+        ws.phase = "final"
+        ws.weeks_to_exam = rem_exam
+        ws.week = max(1, total_weeks - rem_exam)
+        ws.weeks_remaining = rem_exam
+    elif m := _REMAINING_WEEKS_RE.search(joined):
+        rem = int(m.group(1))
+        ws.weeks_remaining = rem
+        ws.week = max(1, total_weeks - rem)
+        ws.phase = "midterm" if ws.week <= midterm_week else "final"
+        ws.weeks_to_exam = (midterm_week - ws.week) if ws.week < midterm_week else max(0, total_weeks - ws.week)
+    elif m := _WEEK_NUM_RE.search(joined):
+        wk = int(m.group(1) or m.group(2))
+        ws.week = wk
+        ws.weeks_remaining = max(0, total_weeks - wk)
+        ws.phase = "midterm" if wk <= midterm_week else "final"
+        ws.weeks_to_exam = (midterm_week - wk) if wk < midterm_week else max(0, total_weeks - wk)
+
+    ws.stamina, ws.max_stamina = _parse_stamina_from_elements(v)
+    ws.p_points = _parse_ppoints_from_elements(v)
+    ws.stats = _parse_stats_from_elements(v)
+
+    # Identify standalone SP badges so adjacent lesson buttons get `sp=True`.
+    sp_badges = [
+        e for e in v.elements
+        if _clean(e.text).upper() in ("SP", "SP発生", "SPレッスン")
+    ]
+
+    raw_opts: list[WeekOption] = []
+    for e in v.elements:
+        if e.kind not in ("button", "text", "icon"):
+            continue
+        opt = _classify_week_button(e, sp_badges, v.elements)
+        if opt is not None:
+            raw_opts.append(opt)
+
+    # Deduplicate overlapping detections (prefer `button` elements and entries with stat/SP).
+    dedup: list[WeekOption] = []
+    for opt in sorted(raw_opts, key=lambda o: (o.el.kind != "button", not o.sp, o.stat is None)):
+        dup = False
+        for prev in dedup:
+            same_spot = abs(opt.point[0] - prev.point[0]) < 0.08 and abs(opt.point[1] - prev.point[1]) < 0.08
+            same_action = opt.kind == prev.kind and opt.stat == prev.stat and opt.sp == prev.sp
+            if same_spot or (same_action and opt.kind != "lesson"):
+                dup = True
+                break
+        if not dup:
+            dedup.append(opt)
+    dedup.sort(key=lambda o: (round(o.point[1], 2), round(o.point[0], 2)))
+    ws.options = dedup
+
+    if ws.weeks_to_exam is not None:
+        ws.next_is_exam = ws.weeks_to_exam == 1 and not any(o.kind == "exam" for o in dedup)
+        # In 定期公演『初』, 追い込みレッスン occurs 1 week before 中間試験 / 最終試験.
+        ws.next_is_oikomi = ws.weeks_to_exam == 2 and not any(o.kind == "oikomi" for o in dedup)
+    return ws
+
+
+# ───────────────────────────── card / drink / consult / event parsers ─────────────────────────────
+
+@dataclass
+class OfferCandidate:
+    """One skill card or P-drink candidate detected on screen."""
+    name: str
+    raw_text: str
+    match_score: float
+    box: tuple[float, float, float, float]
+    point: tuple[float, float]
+    el: El
+    price: int | None = None
+    kind: str = "card"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "raw_text": self.raw_text,
+            "match_score": self.match_score,
+            "point": [round(self.point[0], 4), round(self.point[1], 4)],
+            "box": [round(x, 4) for x in self.box],
+            "price": self.price,
+            "kind": self.kind,
+        }
+
+
+@dataclass
+class CardPickScreen:
+    candidates: list[OfferCandidate] = field(default_factory=list)
+    skip_el: El | None = None
+    confirm_el: El | None = None
+    reroll_el: El | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "candidates": [c.to_dict() for c in self.candidates],
+            "can_skip": self.skip_el is not None,
+            "has_confirm": self.confirm_el is not None,
+            "has_reroll": self.reroll_el is not None,
+        }
+
+
+@dataclass
+class DrinkPickScreen:
+    candidates: list[OfferCandidate] = field(default_factory=list)
+    skip_el: El | None = None
+    confirm_el: El | None = None
+    replace_els: list[El] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "candidates": [c.to_dict() for c in self.candidates],
+            "can_skip": self.skip_el is not None,
+            "has_confirm": self.confirm_el is not None,
+            "replace_slots": len(self.replace_els),
+        }
+
+
+@dataclass
+class ConsultScreen:
+    p_points: int | None = None
+    cards: list[OfferCandidate] = field(default_factory=list)
+    drinks: list[OfferCandidate] = field(default_factory=list)
+    upgrade_el: El | None = None
+    delete_el: El | None = None
+    exchange_el: El | None = None
+    exit_el: El | None = None
+    confirm_el: El | None = None
+    upgrade_cost: int | None = None
+    delete_cost: int | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "p_points": self.p_points,
+            "cards": [c.to_dict() for c in self.cards],
+            "drinks": [d.to_dict() for d in self.drinks],
+            "can_upgrade": self.upgrade_el is not None,
+            "can_delete": self.delete_el is not None,
+            "can_exchange": self.exchange_el is not None,
+            "can_exit": self.exit_el is not None,
+            "upgrade_cost": self.upgrade_cost,
+            "delete_cost": self.delete_cost,
+        }
+
+
+@dataclass
+class EventScreen:
+    choices: list[El] = field(default_factory=list)
+    skip_el: El | None = None
+    fast_forward_el: El | None = None
+    advance_el: El | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "choices": [e.text for e in self.choices],
+            "has_skip": self.skip_el is not None,
+            "has_fast_forward": self.fast_forward_el is not None,
+            "has_advance": self.advance_el is not None,
+        }
+
+
+def _nearby_price(v: View, target: El) -> int | None:
+    """Find a P-point price (`50P`, `100P`, or numeric tag directly below/right of `target`)."""
+    best: tuple[float, int] | None = None
+    for other in v.elements:
+        if other is target:
+            continue
+        ct = _clean(other.text)
+        m = _PRICE_P_RE.search(ct)
+        val: int | None = None
+        if m:
+            val = int(m.group(1))
+        elif _PURE_INT_RE.fullmatch(ct):
+            n = int(ct)
+            if 10 <= n <= 500:
+                val = n
+        if val is None:
+            continue
+        dx = abs(other.centre[0] - target.centre[0])
+        dy = other.centre[1] - target.centre[1]
+        if dx <= 0.16 and -0.04 <= dy <= 0.14:
+            dist = dx + abs(dy)
+            if best is None or dist < best[0]:
+                best = (dist, val)
+    return best[1] if best is not None else None
+
+
+def _extract_offers(
+    v: View,
+    names: Sequence[str],
+    *,
+    kind: str,
+    with_prices: bool = False,
+) -> list[OfferCandidate]:
+    found: list[OfferCandidate] = []
+    seen_spots: list[tuple[float, float]] = []
+    for e in sorted(v.elements, key=lambda x: (round(x.centre[1], 2), round(x.centre[0], 2))):
+        if e.kind == "dialog":
+            continue
+        matched, score = match_catalogue_name(e.text, names)
+        if matched is None:
+            continue
+        pt = e.centre
+        if any(abs(pt[0] - sx) < 0.05 and abs(pt[1] - sy) < 0.05 for sx, sy in seen_spots):
+            continue
+        seen_spots.append(pt)
+        price = _nearby_price(v, e) if with_prices else None
+        found.append(OfferCandidate(
+            name=matched,
+            raw_text=e.text.strip(),
+            match_score=score,
+            box=e.box,
+            point=pt,
+            el=e,
+            price=price,
+            kind=kind,
+        ))
+    return found
+
+
+def parse_card_offers(scene: Any, *, card_names: Sequence[str] | None = None) -> CardPickScreen:
+    """Parse candidate skill cards and action buttons on a card-pick / upgrade / delete screen."""
+    v = _as_view(scene)
+    names = tuple(card_names) if card_names is not None else _card_names()
+    return CardPickScreen(
+        candidates=_extract_offers(v, names, kind="card", with_prices=False),
+        skip_el=_find_any(v, ("受け取らない", "スキップ", "SKIP", "キャンセル"), ("button", "text")),
+        confirm_el=_find_any(v, ("獲得する", "獲得", "強化する", "削除する", "決定する", "決定"), ("button",)),
+        reroll_el=_find_any(v, ("再抽選", "引き直す"), ("button", "text")),
+    )
+
+
+def parse_drink_offers(scene: Any, *, drink_names: Sequence[str] | None = None) -> DrinkPickScreen:
+    """Parse candidate P-drinks and action buttons on a P-drink pick / swap screen."""
+    v = _as_view(scene)
+    names = tuple(drink_names) if drink_names is not None else _drink_names()
+    replace_els = [
+        e for e in v.elements
+        if e.kind == "button" and any(w in _clean(e.text) for w in ("入れ替え", "交換", "破棄して獲得"))
+    ]
+    return DrinkPickScreen(
+        candidates=_extract_offers(v, names, kind="drink", with_prices=False),
+        skip_el=_find_any(v, ("受け取らない", "スキップ", "SKIP", "破棄"), ("button", "text")),
+        confirm_el=_find_any(v, ("獲得する", "獲得", "交換する", "交換", "決定する", "決定"), ("button",)),
+        replace_els=replace_els,
+    )
+
+
+def parse_consult_screen(
+    scene: Any,
+    *,
+    card_names: Sequence[str] | None = None,
+    drink_names: Sequence[str] | None = None,
+) -> ConsultScreen:
+    """Parse the in-produce 相談 shop (Pポイント balance, services, purchasable cards & drinks)."""
+    v = _as_view(scene)
+    c_names = tuple(card_names) if card_names is not None else _card_names()
+    d_names = tuple(drink_names) if drink_names is not None else _drink_names()
+
+    upgrade_el = _find_exact_or_contains(v, ("スキルカード強化",), ("button", "text"))
+    delete_el = _find_exact_or_contains(v, ("スキルカード削除",), ("button", "text"))
+    exchange_el = _find_exact_or_contains(v, ("スキルカード交換", "スキルカードチェンジ"), ("button", "text"))
+    exit_el = _find_exact_or_contains(v, ("相談を終了", "相談終了", "終了", "戻る"), ("button", "text", "icon"))
+    confirm_el = _find_exact_or_contains(v, ("購入する", "購入", "決定する", "決定", "はい"), ("button",))
+
+    # Disambiguate each element between cards and drinks by higher catalogue match score
+    # (prevents e.g. P-drink `ブーストエキス` from also fuzzy-matching skill card `ブースト`).
+    cards: list[OfferCandidate] = []
+    drinks: list[OfferCandidate] = []
+    seen_spots: list[tuple[float, float]] = []
+    for e in sorted(v.elements, key=lambda x: (round(x.centre[1], 2), round(x.centre[0], 2))):
+        if e.kind == "dialog":
+            continue
+        c_match, c_score = match_catalogue_name(e.text, c_names)
+        d_match, d_score = match_catalogue_name(e.text, d_names)
+        if c_match is None and d_match is None:
+            continue
+        pt = e.centre
+        if any(abs(pt[0] - sx) < 0.05 and abs(pt[1] - sy) < 0.05 for sx, sy in seen_spots):
+            continue
+        seen_spots.append(pt)
+        price = _nearby_price(v, e)
+        if d_match is not None and d_score >= c_score:
+            drinks.append(OfferCandidate(
+                name=d_match, raw_text=e.text.strip(), match_score=d_score,
+                box=e.box, point=pt, el=e, price=price, kind="drink",
+            ))
+        elif c_match is not None:
+            cards.append(OfferCandidate(
+                name=c_match, raw_text=e.text.strip(), match_score=c_score,
+                box=e.box, point=pt, el=e, price=price, kind="card",
+            ))
+
+    return ConsultScreen(
+        p_points=_parse_ppoints_from_elements(v),
+        cards=cards,
+        drinks=drinks,
+        upgrade_el=upgrade_el,
+        delete_el=delete_el,
+        exchange_el=exchange_el,
+        exit_el=exit_el,
+        confirm_el=confirm_el,
+        upgrade_cost=_nearby_price(v, upgrade_el) if upgrade_el is not None else None,
+        delete_cost=_nearby_price(v, delete_el) if delete_el is not None else None,
+    )
+
+
+def parse_event_screen(scene: Any) -> EventScreen:
+    """Parse produce dialogue / event options and skip controls."""
+    v = _as_view(scene)
+    skip_el = _find_any(v, ("スキップ", "SKIP"), ("button", "text", "icon"))
+    fast_el = _find_any(v, ("早送り",), ("button", "text", "icon"))
+    advance_el = _find_any(v, ("次へ", "OK", "閉じる"), ("button",))
+
+    control_ids = {id(x) for x in (skip_el, fast_el, advance_el) if x is not None}
+    control_words = {"スキップ", "SKIP", "早送り", "オート", "AUTO", "ログ", "メニュー", "非表示", "次へ", "OK", "閉じる"}
+    choices: list[El] = []
+    for e in v.elements:
+        if id(e) in control_ids or e.kind != "button":
+            continue
+        ct = _clean(e.text)
+        if not ct or ct in control_words:
+            continue
+        # Event choice buttons sit in the central band (below top controls, above bottom bar).
+        if 0.18 <= e.centre[1] <= 0.85 or _EVENT_DELTA_RE.search(ct):
+            choices.append(e)
+    choices.sort(key=lambda e: e.centre[1])
+    return EventScreen(choices=choices, skip_el=skip_el, fast_forward_el=fast_el, advance_el=advance_el)
+
+
+def parse_result_screen(scene: Any) -> dict[str, Any]:
+    """Extract final rank, score, memory generation flag, and exit button from a result screen."""
+    v = _as_view(scene)
+    joined = " ".join(_all_texts(v))
+    rank = None
+    for e in v.elements:
+        ct = _clean(e.text)
+        if m := _RANK_RE.search(ct):
+            rank = m.group(1)
+            break
+    score = None
+    if m := _SCORE_RE.search(joined):
+        score = int(m.group(1).replace(",", ""))
+    done_el = _find_any(v, ("完了", "終了", "次へ", "決定", "OK", "閉じる"), ("button",))
+    return {
+        "rank": rank,
+        "score": score,
+        "memory_generated": "メモリー生成" in joined,
+        "done_el": done_el,
+    }
+
+
+# ───────────────────────────── produce state & persistence ─────────────────────────────
+
+@dataclass
+class ProduceState:
+    """Running state for a 定期公演『初』 レジェンド produce run, persisted under `$GK_DATA/produce/runs/`."""
+    run_id: str
+    scenario: str = DEFAULT_SCENARIO
+    difficulty: str = DEFAULT_DIFFICULTY
+    idol: str = ""
+    plan: str = "センス"
+    dry_run: bool = True
+    status: str = "running"
+    started_at: float = field(default_factory=time.time)
+    updated_at: float = field(default_factory=time.time)
+    week: int = 1
+    total_weeks: int = LEGEND_TOTAL_WEEKS
+    midterm_week: int = LEGEND_MIDTERM_WEEK
+    weeks_remaining: int | None = None
+    weeks_to_exam: int | None = None
+    stamina: int = 30
+    max_stamina: int = 40
+    p_points: int = 0
+    stats: dict[str, int] = field(default_factory=lambda: {"vo": 100, "da": 100, "vi": 100})
+    stat_weights: dict[str, float] = field(default_factory=lambda: {"vo": 1.0, "da": 1.0, "vi": 1.0})
+    deck: list[str] = field(default_factory=list)
+    items: list[str] = field(default_factory=list)
+    drinks: list[str] = field(default_factory=list)
+    final_rank: str | None = None
+    final_score: int | None = None
+    history: list[dict[str, Any]] = field(default_factory=list)
+    guard_audit: list[dict[str, Any]] = field(default_factory=list)
+    guard_block: dict[str, Any] | None = None
+
+    def __post_init__(self) -> None:
+        if not self.deck:
+            starter = DEFAULT_STARTER_DECKS.get(self.plan, DEFAULT_STARTER_DECKS["センス"])
+            db = rulelang.card_db()
+            self.deck = [c for c in starter if c in db]
+
+    def update_from_week(self, ws: WeekStatus) -> None:
+        if ws.week is not None:
+            self.week = ws.week
+        if ws.weeks_remaining is not None:
+            self.weeks_remaining = ws.weeks_remaining
+        if ws.weeks_to_exam is not None:
+            self.weeks_to_exam = ws.weeks_to_exam
+        if ws.stamina is not None:
+            self.stamina = ws.stamina
+        if ws.max_stamina is not None:
+            self.max_stamina = max(ws.max_stamina, self.stamina)
+        if ws.p_points is not None:
+            self.p_points = ws.p_points
+        for k in ("vo", "da", "vi"):
+            if ws.stats.get(k) is not None:
+                self.stats[k] = int(ws.stats[k])
+        self.updated_at = time.time()
+
+    def infer_plan(self) -> str:
+        db = rulelang.card_db()
+        counts: dict[str, int] = {}
+        for c in self.deck:
+            p = (db.get(c) or {}).get("plan") or ""
+            if p and p != "フリー":
+                counts[p] = counts.get(p, 0) + 1
+        if counts:
+            self.plan = max(counts, key=lambda k: counts[k])
+        return self.plan
+
+    def add_card(self, name: str) -> None:
+        db = rulelang.card_db()
+        if name in db:
+            self.deck = produce_pick._add_card_to_deck(self.deck, name, db)
+            self.infer_plan()
+
+    def upgrade_card(self, base_name: str) -> bool:
+        base = base_name[:-1] if base_name.endswith("+") else base_name
+        up = f"{base}+"
+        db = rulelang.card_db()
+        if up not in db:
+            return False
+        if base in self.deck:
+            self.deck[self.deck.index(base)] = up
+            return True
+        return False
+
+    def delete_card(self, name: str) -> bool:
+        if name in self.deck and len(self.deck) > 1:
+            self.deck.remove(name)
+            return True
+        return False
+
+    def to_state_cfg(self) -> dict[str, Any]:
+        """Build a `produce_pick` exam evaluation config mirroring this 初 レジェンド produce state."""
+        turn_count = 10 if self.week <= self.midterm_week else 12
+        return {
+            "plan": self.plan,
+            "deck": list(self.deck),
+            "stats": dict(self.stats),
+            "stamina": max(1, int(self.stamina)),
+            "max_stamina": max(1, int(self.max_stamina)),
+            "drinks": list(self.drinks),
+            "items": list(self.items),
+            "turn_count": turn_count,
+            "events": {},
+        }
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "run_id": self.run_id,
+            "scenario": self.scenario,
+            "difficulty": self.difficulty,
+            "idol": self.idol,
+            "plan": self.plan,
+            "dry_run": self.dry_run,
+            "status": self.status,
+            "started_at": self.started_at,
+            "updated_at": self.updated_at,
+            "week": self.week,
+            "total_weeks": self.total_weeks,
+            "midterm_week": self.midterm_week,
+            "weeks_remaining": self.weeks_remaining,
+            "weeks_to_exam": self.weeks_to_exam,
+            "stamina": self.stamina,
+            "max_stamina": self.max_stamina,
+            "p_points": self.p_points,
+            "stats": dict(self.stats),
+            "stat_weights": dict(self.stat_weights),
+            "deck": list(self.deck),
+            "items": list(self.items),
+            "drinks": list(self.drinks),
+            "final_rank": self.final_rank,
+            "final_score": self.final_score,
+            "history": list(self.history),
+            "guard_audit": list(self.guard_audit),
+            "guard_block": self.guard_block,
+        }
+
+
+def make_run_id(scenario: str = DEFAULT_SCENARIO, idol: str = "", difficulty: str = DEFAULT_DIFFICULTY) -> str:
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    safe_idol = re.sub(r"[^\w\u3040-\u30ff\u4e00-\u9fff-]+", "_", idol.strip()) if idol else "auto"
+    safe_scen = re.sub(r"[^\w\u3040-\u30ff\u4e00-\u9fff-]+", "_", scenario.strip()) or DEFAULT_SCENARIO
+    safe_diff = re.sub(r"[^\w-]+", "_", difficulty.strip().lower()) or DEFAULT_DIFFICULTY
+    return f"{stamp}-{safe_scen}-{safe_diff}-{safe_idol}"
+
+
+def runs_dir(data_dir: Path) -> Path:
+    d = data_dir / "produce" / "runs"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def save_run(data_dir: Path, state: ProduceState, event: dict[str, Any] | None = None) -> Path:
+    """Persist structured produce run JSON (and optional JSONL event row) under `$GK_DATA/produce/runs/`."""
+    state.updated_at = time.time()
+    out_dir = runs_dir(data_dir)
+    json_path = out_dir / f"{state.run_id}.json"
+    tmp_path = out_dir / f".{state.run_id}.json.tmp"
+    tmp_path.write_text(json.dumps(state.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp_path.replace(json_path)
+    if event is not None:
+        jsonl_path = out_dir / f"{state.run_id}.jsonl"
+        with jsonl_path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(event, ensure_ascii=False) + "\n")
+    return json_path
+
+
+def _data_dir_for(r: Any) -> Path:
+    svc = getattr(r, "service", None)
+    cfg = getattr(svc, "cfg", None)
+    if cfg is not None and getattr(cfg, "data", None) is not None:
+        return Path(cfg.data)
+    return Path(os.environ.get("GK_DATA", "data"))
+
+
+# ───────────────────────────── recommendation engine glue ─────────────────────────────
+
+def _pick_eval_dict(ev: produce_pick.PickEval) -> dict[str, Any]:
+    return {
+        "candidate": ev.candidate,
+        "mean_score": round(ev.mean_score, 2),
+        "delta_vs_base": round(ev.delta_vs_base, 2),
+        "win_rate_vs_base": round(ev.win_rate_vs_base, 4),
+        "se": round(ev.se, 2),
+    }
+
+
+def _drink_eval_dict(ev: produce_pick.DrinkPickEval) -> dict[str, Any]:
+    return {
+        "candidate": ev.candidate,
+        "mean_score": round(ev.mean_score, 2),
+        "delta_vs_base": round(ev.delta_vs_base, 2),
+        "win_rate_vs_base": round(ev.win_rate_vs_base, 4),
+        "se": round(ev.se, 2),
+        "replace_slot": ev.replace_slot,
+        "replaced": ev.replaced,
+        "resulting_drinks": list(ev.resulting_drinks),
+    }
+
+
+def _choose_event_option(choices: Sequence[El], state: ProduceState) -> El:
+    """Heuristic choice picker for produce event dialogues: favour stamina when low, else stat/P gain."""
+    low_hp = state.stamina < max(10, int(state.max_stamina * 0.35))
+
+    def score(el: El) -> float:
+        ct = _clean(el.text)
+        s = 0.0
+        if "体力+" in ct or "体力回復" in ct:
+            s += 50.0 if low_hp else 12.0
+        if "体力-" in ct or "体力消費" in ct:
+            s -= 40.0 if low_hp else 6.0
+        if "Pポイント+" in ct:
+            s += 18.0
+        if any(k in ct for k in ("Vo+", "Da+", "Vi+", "ボーカル+", "ダンス+", "ビジュアル+", "スキルカード")):
+            s += 22.0
+        return s
+
+    return max(choices, key=score)
+
+
+def scout_scene(
+    scene: Any,
+    state: ProduceState | None = None,
+    *,
+    deals: int = 16,
+    guard: ProduceGuard | None = None,
+) -> dict[str, Any]:
+    """Read-only screen classification, guardrail audit, parsing, and `produce_pick` recommendation."""
+    v = _as_view(scene)
+    info = inspect_produce_screen(v, guard=guard)
+    st = state if state is not None else ProduceState(run_id="scout", dry_run=True)
+
+    result: dict[str, Any] = {
+        "screen": info.kind,
+        "screen_info": info.to_dict(),
+        "parsed": {},
+        "recommendation": None,
+        "planned_tap": None,
+    }
+
+    if info.kind == "danger":
+        result["recommendation"] = {
+            "action": "abort",
+            "categories": list(info.danger.categories),
+            "matches": [m.matched_text for m in info.danger.matches],
+        }
+        return result
+
+    if info.kind == "week_schedule":
+        ws = parse_week_status(v)
+        st.update_from_week(ws)
+        result["parsed"] = ws.to_dict()
+        exam_opt = ws.exam_option()
+        if exam_opt is not None:
+            result["recommendation"] = {
+                "kind": "exam",
+                "label": exam_opt.label,
+                "reason": f"mandatory exam ({exam_opt.label})",
+            }
+            result["planned_tap"] = {"label": exam_opt.label, "point": list(exam_opt.point), "reason": "enter exam"}
+            return result
+        pick_opts = ws.to_pick_options()
+        if pick_opts:
+            rec = produce_pick.recommend_week_action(
+                ws.to_status_dict(st),
+                pick_opts,
+                consult_threshold=LEGEND_CONSULT_THRESHOLD,
+                stamina_floor_ratio=LEGEND_STAMINA_FLOOR_RATIO,
+                oikomi_floor_ratio=LEGEND_OIKOMI_FLOOR_RATIO,
+            )
+            result["recommendation"] = {
+                "kind": rec.kind,
+                "stat": rec.stat,
+                "score": rec.score,
+                "reason": rec.reason,
+                "action": rec.action,
+                "ranked": [
+                    {"kind": s.kind, "stat": s.stat, "sp": s.sp, "score": s.score, "reason": s.reason}
+                    for s in rec.ranked
+                ],
+            }
+            if isinstance(rec.action, Mapping) and rec.action.get("point"):
+                result["planned_tap"] = {
+                    "label": str(rec.action.get("label") or rec.kind),
+                    "point": list(rec.action["point"]),
+                    "reason": rec.reason,
+                }
+        return result
+
+    if info.kind == "card_pick":
+        cp = parse_card_offers(v)
+        result["parsed"] = cp.to_dict()
+        cand_names = [c.name for c in cp.candidates]
+        if cand_names:
+            ranked = produce_pick.rank_card_picks(
+                st.to_state_cfg(),
+                cand_names,
+                allow_skip=cp.skip_el is not None,
+                deals=deals,
+            )
+            best = ranked[0]
+            result["recommendation"] = {
+                "pick": best.candidate,
+                "delta_vs_base": round(best.delta_vs_base, 2),
+                "mean_score": round(best.mean_score, 2),
+                "win_rate_vs_base": round(best.win_rate_vs_base, 4),
+                "ranked": [_pick_eval_dict(ev) for ev in ranked],
+            }
+            if best.candidate is None and cp.skip_el is not None:
+                result["planned_tap"] = {
+                    "label": cp.skip_el.text,
+                    "point": list(cp.skip_el.centre),
+                    "reason": f"skip card pick (best delta={best.delta_vs_base:+.1f})",
+                }
+            else:
+                chosen = next((c for c in cp.candidates if c.name == best.candidate), None)
+                if chosen is not None:
+                    result["planned_tap"] = {
+                        "label": chosen.el.text,
+                        "point": list(chosen.point),
+                        "reason": f"pick card {chosen.name} (delta={best.delta_vs_base:+.1f})",
+                    }
+        return result
+
+    if info.kind == "drink_pick":
+        dp = parse_drink_offers(v)
+        result["parsed"] = dp.to_dict()
+        cand_names = [d.name for d in dp.candidates]
+        if cand_names:
+            ranked = produce_pick.rank_drink_picks(
+                st.to_state_cfg(),
+                cand_names,
+                max_slots=produce_pick.DEFAULT_MAX_DRINK_SLOTS,
+                allow_skip=dp.skip_el is not None,
+                deals=deals,
+            )
+            best = ranked[0]
+            result["recommendation"] = {
+                "pick": best.candidate,
+                "replace_slot": best.replace_slot,
+                "replaced": best.replaced,
+                "resulting_drinks": list(best.resulting_drinks),
+                "delta_vs_base": round(best.delta_vs_base, 2),
+                "mean_score": round(best.mean_score, 2),
+                "ranked": [_drink_eval_dict(ev) for ev in ranked],
+            }
+            if best.candidate is None and dp.skip_el is not None:
+                result["planned_tap"] = {
+                    "label": dp.skip_el.text,
+                    "point": list(dp.skip_el.centre),
+                    "reason": "skip P-drink pick",
+                }
+            else:
+                chosen = next((d for d in dp.candidates if d.name == best.candidate), None)
+                if chosen is not None:
+                    result["planned_tap"] = {
+                        "label": chosen.el.text,
+                        "point": list(chosen.point),
+                        "reason": f"pick P-drink {chosen.name} (delta={best.delta_vs_base:+.1f})",
+                    }
+        return result
+
+    if info.kind == "consult":
+        cs = parse_consult_screen(v)
+        if cs.p_points is not None:
+            st.p_points = cs.p_points
+        result["parsed"] = cs.to_dict()
+        budget = st.p_points
+        actions_ranked: list[dict[str, Any]] = []
+
+        affordable_drinks = [d for d in cs.drinks if d.price is None or d.price <= budget]
+        if affordable_drinks:
+            dr = produce_pick.rank_drink_picks(
+                st.to_state_cfg(),
+                [d.name for d in affordable_drinks],
+                allow_skip=True,
+                deals=deals,
+            )
+            top_d = next((x for x in dr if x.candidate is not None), None)
+            if top_d is not None and top_d.delta_vs_base > 0:
+                cand = next(d for d in affordable_drinks if d.name == top_d.candidate)
+                actions_ranked.append({
+                    "kind": "buy_drink",
+                    "target": cand.name,
+                    "delta_vs_base": round(top_d.delta_vs_base, 2),
+                    "price": cand.price,
+                    "label": cand.el.text,
+                    "point": list(cand.point),
+                })
+
+        affordable_cards = [c for c in cs.cards if c.price is None or c.price <= budget]
+        if affordable_cards:
+            cr = produce_pick.rank_card_picks(
+                st.to_state_cfg(),
+                [c.name for c in affordable_cards],
+                allow_skip=True,
+                deals=deals,
+            )
+            top_c = next((x for x in cr if x.candidate is not None), None)
+            if top_c is not None and top_c.delta_vs_base > 0:
+                cand = next(c for c in affordable_cards if c.name == top_c.candidate)
+                actions_ranked.append({
+                    "kind": "buy_card",
+                    "target": cand.name,
+                    "delta_vs_base": round(top_c.delta_vs_base, 2),
+                    "price": cand.price,
+                    "label": cand.el.text,
+                    "point": list(cand.point),
+                })
+
+        up_cost = cs.upgrade_cost if cs.upgrade_cost is not None else 50
+        if cs.upgrade_el is not None and budget >= up_cost:
+            ur = produce_pick.rank_upgrades(st.to_state_cfg(), deals=deals)
+            if ur and ur[0].delta_vs_base > 0:
+                actions_ranked.append({
+                    "kind": "upgrade",
+                    "target": ur[0].candidate,
+                    "delta_vs_base": round(ur[0].delta_vs_base, 2),
+                    "price": up_cost,
+                    "label": cs.upgrade_el.text,
+                    "point": list(cs.upgrade_el.centre),
+                })
+
+        del_cost = cs.delete_cost if cs.delete_cost is not None else 50
+        if cs.delete_el is not None and budget >= del_cost and len(st.deck) > 6:
+            dlr = produce_pick.rank_deletions(st.to_state_cfg(), allow_skip=True, deals=deals)
+            top_del = next((x for x in dlr if x.candidate is not None), None)
+            if top_del is not None and top_del.delta_vs_base > 0:
+                actions_ranked.append({
+                    "kind": "delete",
+                    "target": top_del.candidate,
+                    "delta_vs_base": round(top_del.delta_vs_base, 2),
+                    "price": del_cost,
+                    "label": cs.delete_el.text,
+                    "point": list(cs.delete_el.centre),
+                })
+
+        actions_ranked.sort(key=lambda a: a["delta_vs_base"], reverse=True)
+        if actions_ranked:
+            best_a = actions_ranked[0]
+            result["recommendation"] = {"best": best_a, "options": actions_ranked}
+            result["planned_tap"] = {
+                "label": best_a["label"],
+                "point": best_a["point"],
+                "reason": f"相談 {best_a['kind']} {best_a['target']} (delta={best_a['delta_vs_base']:+.1f})",
+            }
+        elif cs.exit_el is not None:
+            result["recommendation"] = {"best": {"kind": "exit", "reason": "no positive affordable 相談 option"}, "options": []}
+            result["planned_tap"] = {
+                "label": cs.exit_el.text,
+                "point": list(cs.exit_el.centre),
+                "reason": "exit 相談",
+            }
+        return result
+
+    if info.kind == "upgrade_pick":
+        up = parse_card_offers(v)
+        result["parsed"] = up.to_dict()
+        db = rulelang.card_db()
+        in_deck = [
+            c.name for c in up.candidates
+            if not c.name.endswith("+") and f"{c.name}+" in db and c.name in st.deck
+        ]
+        if in_deck:
+            ranked = produce_pick.rank_upgrades(st.to_state_cfg(), in_deck, deals=deals)
+            best = ranked[0]
+            chosen = next((c for c in up.candidates if c.name == best.candidate), None)
+            result["recommendation"] = {
+                "upgrade": best.candidate,
+                "delta_vs_base": round(best.delta_vs_base, 2),
+                "ranked": [_pick_eval_dict(ev) for ev in ranked],
+            }
+            if chosen is not None:
+                result["planned_tap"] = {
+                    "label": chosen.el.text,
+                    "point": list(chosen.point),
+                    "reason": f"upgrade {chosen.name} (delta={best.delta_vs_base:+.1f})",
+                }
+        elif up.candidates:
+            # Fallback if tracked deck missed a shown card: evaluate adding upgraded form vs base.
+            first = up.candidates[0]
+            result["recommendation"] = {"upgrade": first.name, "delta_vs_base": 0.0, "ranked": []}
+            result["planned_tap"] = {
+                "label": first.el.text,
+                "point": list(first.point),
+                "reason": f"upgrade {first.name}",
+            }
+        return result
+
+    if info.kind == "delete_pick":
+        dp = parse_card_offers(v)
+        result["parsed"] = dp.to_dict()
+        in_deck = [c.name for c in dp.candidates if c.name in st.deck]
+        if in_deck:
+            ranked = produce_pick.rank_deletions(
+                st.to_state_cfg(),
+                in_deck,
+                allow_skip=dp.skip_el is not None,
+                deals=deals,
+            )
+            best = ranked[0]
+            result["recommendation"] = {
+                "delete": best.candidate,
+                "delta_vs_base": round(best.delta_vs_base, 2),
+                "ranked": [_pick_eval_dict(ev) for ev in ranked],
+            }
+            if best.candidate is None and dp.skip_el is not None:
+                result["planned_tap"] = {
+                    "label": dp.skip_el.text,
+                    "point": list(dp.skip_el.centre),
+                    "reason": "skip card deletion",
+                }
+            else:
+                chosen = next((c for c in dp.candidates if c.name == best.candidate), None)
+                if chosen is not None:
+                    result["planned_tap"] = {
+                        "label": chosen.el.text,
+                        "point": list(chosen.point),
+                        "reason": f"delete {chosen.name} (delta={best.delta_vs_base:+.1f})",
+                    }
+        return result
+
+    if info.kind == "event_choice":
+        ev = parse_event_screen(v)
+        result["parsed"] = ev.to_dict()
+        if ev.choices:
+            pick = _choose_event_option(ev.choices, st)
+            result["recommendation"] = {"action": "choose", "choice": pick.text}
+            result["planned_tap"] = {"label": pick.text, "point": list(pick.centre), "reason": "pick event choice"}
+        elif ev.skip_el is not None:
+            result["recommendation"] = {"action": "skip"}
+            result["planned_tap"] = {"label": ev.skip_el.text, "point": list(ev.skip_el.centre), "reason": "skip dialogue"}
+        elif ev.fast_forward_el is not None:
+            result["recommendation"] = {"action": "fast_forward"}
+            result["planned_tap"] = {"label": ev.fast_forward_el.text, "point": list(ev.fast_forward_el.centre), "reason": "fast-forward dialogue"}
+        elif ev.advance_el is not None:
+            result["recommendation"] = {"action": "advance"}
+            result["planned_tap"] = {"label": ev.advance_el.text, "point": list(ev.advance_el.centre), "reason": "advance event"}
+        return result
+
+    if info.kind == "lesson_or_exam":
+        result["recommendation"] = {"action": "handoff_battle", "reason": "delegate to battle solver loop"}
+        return result
+
+    if info.kind == "result":
+        res = parse_result_screen(v)
+        result["parsed"] = {k: val for k, val in res.items() if k != "done_el"}
+        result["recommendation"] = {"action": "finish", "rank": res["rank"], "score": res["score"]}
+        if res["done_el"] is not None:
+            result["planned_tap"] = {
+                "label": res["done_el"].text,
+                "point": list(res["done_el"].centre),
+                "reason": "complete produce result",
+            }
+        return result
+
+    if info.kind == "lobby":
+        btn = _find_any(v, ("プロデュース",), ("button", "text"))
+        if btn is not None:
+            result["recommendation"] = {"action": "enter_produce"}
+            result["planned_tap"] = {"label": btn.text, "point": list(btn.centre), "reason": "open プロデュース"}
+        return result
+
+    if info.kind == "scenario_select":
+        target = None
+        reason = ""
+        # Always target 初 レジェンド (LEGEND) exclusively — never select Regular / Pro / Master.
+        legend_btn = _find_any(v, ("レジェンド", "LEGEND"), ("button",))
+        legend_any = legend_btn or _find_any(v, ("レジェンド", "LEGEND"), ("text",))
+        other_diff_visible = any(
+            _clean(w).upper() in _clean(e.text).upper()
+            for e in v.elements
+            for w in _SKIPPED_DIFFICULTIES
+        )
+        skipped_norm = {_clean(w).upper() for w in _SKIPPED_DIFFICULTIES}
+
+        if other_diff_visible:
+            # On the difficulty selector: pick レジェンド if unselected, else advance once selected.
+            if legend_any is not None and legend_any.state != "selected":
+                target, reason = legend_any, "select 初 レジェンド (Legend) difficulty"
+            elif legend_any is not None:
+                cand = _find_any(v, ("次へ", "決定する", "決定", "開始する", "プロデュース開始"), ("button",))
+                if cand is not None and _clean(cand.text).upper() not in skipped_norm:
+                    target, reason = cand, f"confirm 初 レジェンド ({cand.text})"
+        else:
+            if st.idol:
+                idol_el = next(
+                    (e for e in v.elements if e.kind in ("button", "text") and like(e.text, st.idol) and e.state != "selected"),
+                    None,
+                )
+                if idol_el is not None:
+                    target, reason = idol_el, f"select idol {st.idol}"
+            if target is None and legend_btn is not None and legend_btn.state != "selected":
+                target, reason = legend_btn, "select 初 レジェンド (Legend) difficulty"
+            if target is None:
+                cand = _find_any(
+                    v,
+                    ("プロデュース再開", "再開する", "定期公演『初』", "定期公演", "プロデュース開始", "開始する", "次へ", "決定する"),
+                    ("button", "text"),
+                )
+                if cand is not None and _clean(cand.text).upper() not in skipped_norm:
+                    target = cand
+                    reason = f"advance 初 レジェンド setup ({cand.text})"
+
+        if target is not None:
+            result["recommendation"] = {
+                "action": "setup_step",
+                "scenario": st.scenario,
+                "difficulty": st.difficulty,
+                "label": target.text,
+            }
+            result["planned_tap"] = {"label": target.text, "point": list(target.centre), "reason": reason}
+        return result
+
+    return result
+
+
+# ───────────────────────────── guarded tap & procedures ─────────────────────────────
+
+async def guarded_tap(
+    r: Run,
+    guard: ProduceGuard,
+    view: View,
+    el: El,
+    reason: str,
+    *,
+    dry_run: bool = False,
+    point: tuple[float, float] | None = None,
+    allow_cancel: bool = False,
+    allow_unknown_dialog: bool = False,
+    state: ProduceState | None = None,
+    data_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Run `ProduceGuard.check_tap` before any tap; abort with error step on `GuardBlocked`."""
+    try:
+        audit = guard.check_tap(
+            view,
+            el.text,
+            reason,
+            allow_cancel=allow_cancel,
+            allow_unknown_dialog=allow_unknown_dialog,
+        )
+    except GuardBlocked as err:
+        await r.step(
+            f"GUARD BLOCKED [{err.category}]: {err.reason} (matched={err.matched_text!r})",
+            "error",
+        )
+        if state is not None:
+            state.status = "guard_blocked"
+            state.guard_audit = list(guard.audit_log)
+            state.guard_block = {
+                "category": err.category,
+                "matched_text": err.matched_text,
+                "reason": err.reason,
+                "label": err.label,
+                "tap_reason": err.tap_reason,
+            }
+            if data_dir is not None:
+                save_run(data_dir, state, {"ts": time.time(), "event": "guard_blocked", **state.guard_block})
+        raise
+
+    pt = point or el.centre
+    if dry_run:
+        await r.step(f"[dry_run] would tap 「{el.text}」 @ ({pt[0]:.3f},{pt[1]:.3f}) · {reason}")
+        return audit
+
+    await r.tap(el, reason, point=pt)
+    return audit
+
+
+async def _run_battle_handoff(r: Run, state: ProduceState, *, think: float = 1.0) -> str:
+    """Delegate an active produce lesson or exam battle to the exam battle loop."""
+    await r.step(f"handing off battle (week {state.week}, plan {state.plan}, think={think}s)")
+    return await road.play_battle(r, think)
+
+
+def _scene_signature(v: View) -> tuple[float, tuple[tuple[str, str], ...]]:
+    return (
+        float(getattr(v, "ts", 0.0)),
+        tuple((e.kind, _clean(e.text)) for e in v.elements),
+    )
+
+
+def _el_for_planned_tap(v: View, planned: Mapping[str, Any]) -> El:
+    label = str(planned.get("label") or "")
+    pt = planned.get("point") or [0.5, 0.5]
+    px, py = float(pt[0]), float(pt[1])
+    for e in v.elements:
+        if e.text == label and abs(e.centre[0] - px) < 0.02 and abs(e.centre[1] - py) < 0.02:
+            return e
+    for e in v.elements:
+        if _clean(e.text) == _clean(label):
+            return e
+    return El("button", (max(0.0, px - 0.05), max(0.0, py - 0.025), 0.1, 0.05), label)
+
+
+async def produce_scout(r: Run) -> str:
+    """Read-only live produce inspection: classify screen, check guardrails, and log recommendations."""
+    deals = max(4, int(r.args.get("deals", "16") or "16"))
+    plan = (r.args.get("plan") or "").strip() or "センス"
+    guard = ProduceGuard()
+    state = ProduceState(run_id="scout", plan=plan, dry_run=True)
+
+    v = await r.scene(what="current screen for produce-scout")
+    report = scout_scene(v, state, deals=deals, guard=guard)
+    screen = report["screen"]
+    danger = report["screen_info"]["danger"]
+
+    await r.step(
+        f"screen={screen} dangerous={danger['dangerous']} consult={danger['in_consult_shop']} "
+        f"cues={report['screen_info']['cues']}"
+    )
+    if danger["dangerous"]:
+        await r.step(
+            f"DANGER detected: categories={danger['categories']} matches={danger['matches']}",
+            "error",
+        )
+        return f"scout: danger ({', '.join(danger['categories'])})"
+
+    if report["parsed"]:
+        await r.step("parsed: " + json.dumps(report["parsed"], ensure_ascii=False))
+    if report["recommendation"] is not None:
+        await r.step("recommendation: " + json.dumps(report["recommendation"], ensure_ascii=False))
+    if report["planned_tap"] is not None:
+        pt = report["planned_tap"]
+        await r.step(f"recommended tap (read-only): 「{pt['label']}」 @ {pt['point']} · {pt['reason']}")
+
+    rec = report["recommendation"] or {}
+    detail = (
+        rec.get("kind")
+        or rec.get("pick")
+        or rec.get("upgrade")
+        or rec.get("delete")
+        or (rec.get("best") or {}).get("kind")
+        or rec.get("action")
+        or "none"
+    )
+    return f"scout: {screen} -> {detail}"
+
+
+async def produce_play(r: Run) -> str:
+    """Guarded state-machine loop driving a 定期公演『初』 produce run.
+
+    Defaults to `dry_run=1` (zero taps, logs planned decisions and persists run history).
+    Every tap and every screen passes through `ProduceGuard`; any danger or forbidden
+    button triggers `GuardBlocked` and aborts immediately without tapping.
+    """
+    dry_run = str(r.args.get("dry_run", "1")).strip() != "0"
+    scenario = str(r.args.get("scenario", DEFAULT_SCENARIO) or DEFAULT_SCENARIO).strip()
+    difficulty = str(r.args.get("difficulty", DEFAULT_DIFFICULTY) or DEFAULT_DIFFICULTY).strip().lower()
+    idol = str(r.args.get("idol", "") or "").strip()
+    max_steps = max(1, int(r.args.get("max_steps", "200") or "200"))
+    deals = max(4, int(r.args.get("deals", "16") or "16"))
+    think = max(0.25, float(r.args.get("think", "1") or "1"))
+    plan = str(r.args.get("plan", "センス") or "センス").strip()
+
+    guard = ProduceGuard()
+    state = ProduceState(
+        run_id=make_run_id(scenario, idol, difficulty),
+        scenario=scenario,
+        difficulty=difficulty,
+        idol=idol,
+        plan=plan,
+        dry_run=dry_run,
+    )
+    data_dir = _data_dir_for(r)
+    run_file = save_run(data_dir, state)
+    await r.step(
+        f"produce-play start: scenario={scenario} difficulty={difficulty} idol={idol or 'auto'} "
+        f"dry_run={int(dry_run)} max_steps={max_steps} log={run_file.name}"
+    )
+
+    prev_sig: tuple[float, tuple[tuple[str, str], ...]] | None = None
+    unknown_streak = 0
+    steps_taken = 0
+
+    for step_idx in range(1, max_steps + 1):
+        v = await r.scene(what="produce screen")
+        sig = _scene_signature(v)
+        if dry_run and prev_sig is not None and sig == prev_sig:
+            state.status = "dry_run_done"
+            state.guard_audit = list(guard.audit_log)
+            save_run(data_dir, state)
+            await r.step("dry_run: screen unchanged after recommendation; stopping cleanly")
+            return f"dry_run complete after {steps_taken} step(s) (log: {run_file.name})"
+        prev_sig = sig
+
+        # Immediate scene-level guardrail gate before any decision.
+        danger = guard.classify(v)
+        if danger.dangerous:
+            first = danger.matches[0]
+            await guarded_tap(
+                r,
+                guard,
+                v,
+                El("button", (0.5, 0.5, 0.1, 0.05), first.matched_text or "danger"),
+                f"scene danger gate ({', '.join(danger.categories)})",
+                dry_run=dry_run,
+                state=state,
+                data_dir=data_dir,
+            )
+
+        report = scout_scene(v, state, deals=deals, guard=guard)
+        screen = report["screen"]
+        steps_taken += 1
+
+        event: dict[str, Any] = {
+            "ts": time.time(),
+            "step": step_idx,
+            "screen": screen,
+            "week": state.week,
+            "stamina": state.stamina,
+            "max_stamina": state.max_stamina,
+            "p_points": state.p_points,
+            "stats": dict(state.stats),
+            "dry_run": dry_run,
+            "recommendation": report["recommendation"],
+            "planned_tap": report["planned_tap"],
+        }
+
+        if screen == "unknown":
+            unknown_streak += 1
+            state.history.append(event)
+            save_run(data_dir, state, event)
+            await r.step(f"step {step_idx}: unknown screen ({unknown_streak}/3): {report['screen_info']['summary']}")
+            if unknown_streak >= 3:
+                state.status = "stopped"
+                state.guard_audit = list(guard.audit_log)
+                save_run(data_dir, state)
+                return f"stopped safely on unknown screen after {steps_taken} step(s)"
+            if not dry_run:
+                await asyncio.sleep(0.5)
+            continue
+
+        unknown_streak = 0
+
+        if screen == "lesson_or_exam":
+            state.history.append(event)
+            save_run(data_dir, state, event)
+            if dry_run:
+                await r.step(f"[dry_run] step {step_idx}: lesson_or_exam detected -> would hand off to battle loop")
+            else:
+                outcome = await _run_battle_handoff(r, state, think=think)
+                await r.step(f"step {step_idx}: battle finished ({outcome})")
+            continue
+
+        if screen == "result":
+            parsed = report["parsed"]
+            state.final_rank = parsed.get("rank")
+            state.final_score = parsed.get("score")
+            state.status = "done"
+            state.history.append(event)
+            planned = report["planned_tap"]
+            if planned is not None:
+                el = _el_for_planned_tap(v, planned)
+                await guarded_tap(
+                    r,
+                    guard,
+                    v,
+                    el,
+                    str(planned.get("reason") or "finish produce result"),
+                    dry_run=dry_run,
+                    point=tuple(planned["point"]),
+                    state=state,
+                    data_dir=data_dir,
+                )
+            state.guard_audit = list(guard.audit_log)
+            save_run(data_dir, state, event)
+            rank_str = state.final_rank or "?"
+            score_str = f"{state.final_score:,}" if state.final_score is not None else "?"
+            mode = "dry_run " if dry_run else ""
+            return f"{mode}produce complete: rank {rank_str}, score {score_str} ({steps_taken} steps)"
+
+        # Execute the planned guarded tap (or log it in dry_run mode).
+        planned = report["planned_tap"]
+        if planned is not None:
+            el = _el_for_planned_tap(v, planned)
+            await guarded_tap(
+                r,
+                guard,
+                v,
+                el,
+                str(planned.get("reason") or f"handle {screen}"),
+                dry_run=dry_run,
+                point=tuple(planned["point"]),
+                state=state,
+                data_dir=data_dir,
+            )
+            # Update running deck/drink state after live picks.
+            if not dry_run:
+                rec = report["recommendation"] or {}
+                if screen == "card_pick" and rec.get("pick"):
+                    state.add_card(str(rec["pick"]))
+                elif screen == "drink_pick" and rec.get("resulting_drinks") is not None:
+                    state.drinks = [str(d) for d in rec["resulting_drinks"]]
+                elif screen == "upgrade_pick" and rec.get("upgrade"):
+                    state.upgrade_card(str(rec["upgrade"]))
+                elif screen == "delete_pick" and rec.get("delete"):
+                    state.delete_card(str(rec["delete"]))
+        else:
+            await r.step(f"step {step_idx}: screen={screen} has no planned tap")
+
+        state.history.append(event)
+        state.guard_audit = list(guard.audit_log)
+        save_run(data_dir, state, event)
+
+    state.status = "max_steps"
+    state.guard_audit = list(guard.audit_log)
+    save_run(data_dir, state)
+    return f"reached max_steps={max_steps} (week {state.week}, log: {run_file.name})"
+
+
+def procedures(make, param) -> list:
+    """Register `produce-scout` and `produce-play` with `gk-actions`."""
+    return [
+        make(
+            "produce-scout",
+            "Scout current produce screen (read-only)",
+            produce_scout,
+            (
+                param("deals", "Coupled deals for card/drink ranking", "16", ("8", "16", "32")),
+                param("plan", "Plan assumption when deck is unknown", "センス", ("センス", "ロジック", "アノマリー")),
+            ),
+        ),
+        make(
+            "produce-play",
+            "Play 定期公演『初』 レジェンド produce (guarded)",
+            produce_play,
+            (
+                param("dry_run", "1: log planned taps only (zero clicks); 0: execute guarded taps", "1", ("1", "0")),
+                param("scenario", "Produce scenario", DEFAULT_SCENARIO, (DEFAULT_SCENARIO,)),
+                param("difficulty", "Produce difficulty (初 レジェンド only)", DEFAULT_DIFFICULTY, (DEFAULT_DIFFICULTY,)),
+                param("idol", "Idol (blank: current / preselected)", "", options=road.known_idols),
+                param("max_steps", "Maximum state-machine steps", "200"),
+                param("deals", "Coupled deals for card/drink ranking", "16", ("8", "16", "32")),
+                param("think", "Battle search seconds per play", "1", ("0.5", "1", "2")),
+            ),
+        ),
+    ]
