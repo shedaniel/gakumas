@@ -860,6 +860,111 @@ def test_setup_wizard_steps_and_step4_never_touches_boost_items():
     assert rep4_low["planned_tap"] is None
 
 
+def test_step2_support_empty_rental_slot_opens_rental_picker_before_next():
+    """Live regression from `2.サポート選択`: empty 6th `レンタルのみ` slot disables `次へ`."""
+    live_step2 = _view(
+        _el("button", "2.サポート選択", 0.056, 0.021, 0.267, 0.033),
+        _el("button", "レンタルのみ", 0.668, 0.659, 0.294, 0.094),
+        _el("button", "リセット", 0.552, 0.761, 0.165, 0.031),
+        _el("button", "おまかせ", 0.743, 0.761, 0.222, 0.031),
+        _el("button", "lh 育成情報", 0.033, 0.830, 0.259, 0.049),
+        _el("button", "国 編成詳細", 0.709, 0.830, 0.259, 0.046),
+        _el("icon", "back", 0.374, 0.925, 0.082, 0.046),
+        _el("icon", "home", 0.082, 0.925, 0.078, 0.046),
+        _el("icon", "menu", 0.870, 0.929, 0.070, 0.040),
+    )
+    guard = ProduceGuard()
+    rep = produce.scout_scene(live_step2, guard=guard)
+    assert rep["screen"] == "setup_wizard"
+    assert rep["parsed"]["step"] == "step2_support"
+    assert rep["parsed"]["empty_rental_slot"] is True
+    assert rep["recommendation"]["action"] == "open_rental_picker"
+    assert rep["planned_tap"]["label"] == "レンタルのみ"
+    assert rep["planned_tap"]["point"] == pytest.approx([0.668 + 0.294 / 2, 0.659 + 0.094 / 2])
+    assert guard.check_tap(live_step2, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # Once slot 6 is filled (`レンタルのみ` gone), advances via `次へ`.
+    filled_step2 = _view(
+        _el("button", "2.サポート選択", 0.056, 0.021, 0.267, 0.033),
+        _el("button", "リセット", 0.552, 0.761, 0.165, 0.031),
+        _el("button", "おまかせ", 0.743, 0.761, 0.222, 0.031),
+        _el("button", "lh 育成情報", 0.033, 0.830, 0.259, 0.049),
+        _el("button", "国 編成詳細", 0.709, 0.830, 0.259, 0.046),
+    )
+    rep_filled = produce.scout_scene(filled_step2, guard=guard)
+    assert rep_filled["screen"] == "setup_wizard"
+    assert rep_filled["recommendation"]["action"] == "setup_next"
+    assert rep_filled["planned_tap"]["label"] == "次へ"
+    assert rep_filled["planned_tap"]["point"] == list(produce.SETUP_NEXT_POINT)
+    assert guard.check_tap(filled_step2, rep_filled["planned_tap"]["label"], rep_filled["planned_tap"]["reason"])["decision"] == "allow"
+
+    # Step 3 memory with an empty `レンタルのみ` slot also opens the rental picker first.
+    step3_empty = _view(
+        _el("button", "3.メモリー選択", 0.056, 0.021, 0.267, 0.033),
+        _el("button", "レンタルのみ", 0.668, 0.659, 0.294, 0.094),
+        _el("button", "おまかせ", 0.743, 0.761, 0.222, 0.031),
+    )
+    rep3 = produce.scout_scene(step3_empty, guard=guard)
+    assert rep3["screen"] == "setup_wizard"
+    assert rep3["parsed"]["step"] == "step3_memory"
+    assert rep3["recommendation"]["action"] == "open_rental_picker"
+    assert rep3["planned_tap"]["label"] == "レンタルのみ"
+    assert guard.check_tap(step3_empty, rep3["planned_tap"]["label"], rep3["planned_tap"]["reason"])["decision"] == "allow"
+
+
+@pytest.mark.parametrize("header_title", ["レンタルサポート選択", "サポートカード選択", "レンタル"])
+def test_support_rental_picker_selects_top_card_then_confirms(header_title: str):
+    guard = ProduceGuard()
+
+    # Before selecting a friend card (`決定` dimmed): picks the topmost eligible friend card.
+    picker_unselected = _view(
+        _el("text", header_title, 0.05, 0.025, 0.38, 0.035),
+        _el("button", "絞り込み", 0.72, 0.12, 0.22, 0.04, state="secondary"),
+        _el("button", "リスト更新", 0.48, 0.12, 0.22, 0.04, state="secondary"),
+        _el("button", "Lv 40 使用不可カード", 0.06, 0.24, 0.28, 0.12, state="dim"),
+        _el("button", "Lv 60 あさり先生", 0.36, 0.24, 0.28, 0.12, state="secondary"),
+        _el("button", "Lv 50 次のフレンド", 0.06, 0.42, 0.28, 0.12, state="secondary"),
+        _el("button", "キャンセル", 0.08, 0.85, 0.36, 0.06, state="secondary"),
+        _el("button", "決定", 0.56, 0.85, 0.36, 0.06, state="dim"),
+    )
+    rep1 = produce.scout_scene(picker_unselected, guard=guard)
+    assert rep1["screen"] == "setup_wizard"
+    assert rep1["parsed"]["step"] == "rental_picker"
+    assert rep1["recommendation"]["action"] == "select_rental_card"
+    assert rep1["planned_tap"]["label"] == "Lv 60 あさり先生"
+    assert guard.check_tap(picker_unselected, rep1["planned_tap"]["label"], rep1["planned_tap"]["reason"])["decision"] == "allow"
+
+    # After tapping a friend card (`決定` becomes primary): confirms `決定`.
+    picker_selected = _view(
+        _el("text", header_title, 0.05, 0.025, 0.38, 0.035),
+        _el("button", "絞り込み", 0.72, 0.12, 0.22, 0.04, state="secondary"),
+        _el("button", "Lv 60 あさり先生", 0.36, 0.24, 0.28, 0.12, state="selected"),
+        _el("button", "キャンセル", 0.08, 0.85, 0.36, 0.06, state="secondary"),
+        _el("button", "決定", 0.56, 0.85, 0.36, 0.06, state="primary"),
+    )
+    rep2 = produce.scout_scene(picker_selected, guard=guard)
+    assert rep2["screen"] == "setup_wizard"
+    assert rep2["parsed"]["step"] == "rental_picker"
+    assert rep2["parsed"]["confirm_ready"] is True
+    assert rep2["recommendation"]["action"] == "confirm_rental"
+    assert rep2["planned_tap"]["label"] == "決定"
+    assert guard.check_tap(picker_selected, rep2["planned_tap"]["label"], rep2["planned_tap"]["reason"])["decision"] == "allow"
+
+    # Art-only rental grid (no card text OCR'd, `決定` still dimmed): falls back to top-left slot.
+    picker_art_only = _view(
+        _el("text", header_title, 0.05, 0.025, 0.38, 0.035),
+        _el("button", "リスト更新", 0.48, 0.12, 0.22, 0.04, state="secondary"),
+        _el("button", "キャンセル", 0.08, 0.85, 0.36, 0.06, state="secondary"),
+        _el("button", "決定", 0.56, 0.85, 0.36, 0.06, state="dim"),
+    )
+    rep3 = produce.scout_scene(picker_art_only, guard=guard)
+    assert rep3["screen"] == "setup_wizard"
+    assert rep3["parsed"]["step"] == "rental_picker"
+    assert rep3["recommendation"]["action"] == "select_rental_card"
+    assert rep3["planned_tap"]["point"] == list(produce.RENTAL_FIRST_CARD_POINT)
+    assert guard.check_tap(picker_art_only, rep3["planned_tap"]["label"], rep3["planned_tap"]["reason"])["decision"] == "allow"
+
+
 def test_event_choices_ignore_rank_circle_and_tooltips_and_use_two_tap_confirmation():
     # Live regression from `07_week1_opening.jpg`: stat rank circle `D` at y=0.202 must NEVER be picked!
     opening = _view(

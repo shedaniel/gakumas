@@ -66,12 +66,14 @@ _SKIPPED_DIFFICULTIES: tuple[str, ...] = (
 
 # Calibrated 540x960 normalized/pixel coordinates from live 定期公演『初』 レジェンド captures:
 # - `⇄` Legend mode toggle on 定期公演『初』 RPM lobby: px (65, 590) -> (0.1206, 0.6152)
-# - `次へ` / `プロデュース開始` center button on setup wizard: (0.50, 0.845)
+# - `次へ` / `プロデュース開始` center button on setup wizard: px y=[790, 849] -> (0.50, 0.854)
+# - First friend rental card slot fallback on support/memory rental picker: (0.25, 0.36)
 # - Safe dismissal tap on reward/memory/stat-gain popups (avoids card tooltip): (0.50, 0.81)
 # - 2-slot and 3-slot icon rows in real `受け取るPドリンク` / `受け取るスキルカード` pickers: y = 0.688
 # - Bottom-left horizontal P-drink slots in produce lessons & exams (540x960 px): (45, 912), (110, 912), (175, 912)
 LEGEND_TOGGLE_POINT: tuple[float, float] = (round(65 / 539.0, 4), round(590 / 959.0, 4))
-SETUP_NEXT_POINT: tuple[float, float] = (0.50, 0.845)
+SETUP_NEXT_POINT: tuple[float, float] = (0.50, 0.854)
+RENTAL_FIRST_CARD_POINT: tuple[float, float] = (0.25, 0.36)
 EXAM_RANKING_NEXT_POINT: tuple[float, float] = (0.50, 0.886)
 TAP_TO_NEXT_POINT: tuple[float, float] = (0.50, 0.895)
 # Live `プロデュース完了` (540x960) orange bottom-center `→ 次へ` pill button:
@@ -577,6 +579,92 @@ _SETUP_WIZARD_STEPS: tuple[tuple[str, str], ...] = (
     ("4.開始確認", "step4_confirm"),
 )
 
+_RENTAL_PICKER_TITLES: tuple[str, ...] = (
+    "レンタルサポート選択",
+    "レンタルサポート",
+    "レンタルメモリー選択",
+    "レンタルメモリー",
+    "サポートカード選択",
+    "フレンド選択",
+    "フレンドサポート",
+)
+
+_RENTAL_PICKER_CHROME: tuple[str, ...] = (
+    "フォロー",
+    "フォロワー",
+    "ゲスト",
+    "リスト更新",
+    "絞り込み",
+    "絞込",
+    "サポートカード",
+    "決定",
+)
+
+_RENTAL_PICKER_SKIP_EXACT: frozenset[str] = frozenset(
+    _clean(w)
+    for w in (
+        "戻る",
+        "キャンセル",
+        "閉じる",
+        "決定",
+        "決定する",
+        "リセット",
+        "おまかせ",
+        "絞り込み",
+        "絞込",
+        "ソート",
+        "並び替え",
+        "表示切替",
+        "リスト更新",
+        "更新",
+        "フィルター",
+        "レンタルサポート選択",
+        "レンタルサポート",
+        "レンタルメモリー選択",
+        "レンタルメモリー",
+        "サポートカード選択",
+        "メモリー選択",
+        "フレンド選択",
+        "フレンドサポート",
+        "レンタル",
+        "レンタルのみ",
+        "育成情報",
+        "編成詳細",
+        "すべて",
+        "全て",
+        "ボーカル",
+        "ダンス",
+        "ビジュアル",
+        "アシスト",
+        "Vo",
+        "Da",
+        "Vi",
+        "選択中",
+        "外す",
+    )
+)
+
+
+def _detect_rental_picker_title(v: View, joined: str) -> str | None:
+    """Return the matched header/cue when `v` is the support/memory friend rental picker."""
+    if "レンタル可能" in joined or "スキルカード" in joined:
+        return None
+    for title in _RENTAL_PICKER_TITLES:
+        if _clean(title) in joined:
+            return title
+    top_rental = next(
+        (
+            e for e in v.elements
+            if e.centre[1] < 0.16 and "レンタル" in _clean(e.text)
+        ),
+        None,
+    )
+    if top_rental is not None:
+        return top_rental.text.strip() or "レンタル"
+    if "レンタル" in joined and any(_clean(w) in joined for w in _RENTAL_PICKER_CHROME):
+        return "レンタル"
+    return None
+
 _POPUP_REWARD_MARKERS: tuple[str, ...] = (
     "メモリー効果",
     "を強化しました",
@@ -1058,10 +1146,13 @@ def inspect_produce_screen(
     if res_hits:
         return ScreenInfo("result", danger, tuple(res_hits), f"produce result ({', '.join(res_hits[:2])})")
 
-    # 5. Produce setup wizard (`1.アイドル選択`, `2.サポート選択`, `3.メモリー選択`, `4.開始確認`).
+    # 5. Produce setup wizard (`1.アイドル選択`, `2.サポート選択`, `3.メモリー選択`, `4.開始確認`)
+    #    and its friend rental card picker (`レンタルサポート選択` / `サポートカード選択` / `レンタル`).
     for step_label, step_tag in _SETUP_WIZARD_STEPS:
         if _clean(step_label) in joined:
             return ScreenInfo("setup_wizard", danger, (step_label, step_tag), f"setup wizard ({step_label})")
+    if rental_title := _detect_rental_picker_title(v, joined):
+        return ScreenInfo("setup_wizard", danger, (rental_title, "rental_picker"), f"setup rental picker ({rental_title})")
 
     # 6. Pre-compute weekly schedule cues (filtering out top-left headers y < 0.15 and top-right
     #    advice bubbles y < 0.25 so `授業` header or `ダンスレッスンがおすすめです` never false-trigger).
@@ -4435,7 +4526,94 @@ def scout_scene(
                 result["recommendation"] = {"action": "stop_insufficient_ap", "step": step_tag}
             return result
 
-        # Steps 1-3: advance via `次へ` (never `おまかせ` or `リセット`).
+        if step_tag == "rental_picker":
+            # Friend rental support / memory picker: select the top eligible rental card,
+            # then confirm `決定` once active/selected (never tap `リセット` or `おまかせ`).
+            confirm_btn = next(
+                (
+                    e for e in v.elements
+                    if e.kind in ("button", "text")
+                    and e.centre[1] >= 0.78
+                    and _clean(e.text) in (_clean("決定"), _clean("決定する"))
+                ),
+                None,
+            )
+            card_candidates = sorted(
+                (
+                    e for e in v.elements
+                    if e.kind in ("tile", "button", "text")
+                    and e.state != "dim"
+                    and 0.20 <= e.centre[1] <= 0.77
+                    and _clean(e.text)
+                    and _clean(e.text) not in _RENTAL_PICKER_SKIP_EXACT
+                    and not any(bad in _clean(e.text) for bad in ("リセット", "おまかせ", "絞り込", "リスト更新"))
+                ),
+                key=lambda e: (round(e.centre[1], 2), round(e.centre[0], 2)),
+            )
+            has_selected_card = any(e.state == "selected" for e in card_candidates) or "選択中" in joined_wizard
+            confirm_ready = (
+                confirm_btn is not None
+                and confirm_btn.state != "dim"
+                and (confirm_btn.state == "primary" or has_selected_card)
+            )
+            result["parsed"]["confirm_ready"] = confirm_ready
+            result["parsed"]["candidates"] = [c.text for c in card_candidates[:6]]
+            if confirm_ready and confirm_btn is not None:
+                result["recommendation"] = {"action": "confirm_rental", "step": step_tag}
+                result["planned_tap"] = {
+                    "label": confirm_btn.text,
+                    "point": list(confirm_btn.centre),
+                    "reason": "confirm selected friend rental card (決定)",
+                }
+            elif card_candidates:
+                pick = card_candidates[0]
+                result["recommendation"] = {
+                    "action": "select_rental_card",
+                    "step": step_tag,
+                    "pick": pick.text,
+                }
+                result["planned_tap"] = {
+                    "label": pick.text,
+                    "point": list(pick.centre),
+                    "reason": f"select top friend rental card ({pick.text})",
+                }
+            else:
+                result["recommendation"] = {
+                    "action": "select_rental_card",
+                    "step": step_tag,
+                    "pick": "top_rental_card",
+                }
+                result["planned_tap"] = {
+                    "label": "レンタルカード",
+                    "point": list(RENTAL_FIRST_CARD_POINT),
+                    "reason": "select top friend rental card (grid fallback)",
+                }
+            return result
+
+        # Steps 1-3: fill empty `レンタルのみ` slot on step2/step3 before advancing via `次へ`
+        # (never tap `おまかせ` or `リセット`).
+        if step_tag in ("step2_support", "step3_memory"):
+            rental_slot = next(
+                (
+                    e for e in v.elements
+                    if e.kind in ("button", "text")
+                    and "レンタルのみ" in _clean(e.text)
+                    and e.centre[1] < 0.85
+                ),
+                None,
+            )
+            if rental_slot is not None:
+                result["parsed"]["empty_rental_slot"] = True
+                result["recommendation"] = {
+                    "action": "open_rental_picker",
+                    "step": step_tag,
+                }
+                result["planned_tap"] = {
+                    "label": rental_slot.text,
+                    "point": list(rental_slot.centre),
+                    "reason": f"open empty friend rental slot ({step_tag})",
+                }
+                return result
         if step_tag == "step1_idol" and not st.idol:
             # Auto-detect the currently selected idol from step-1 header OCR when `idol` wasn't passed.
             for e in v.elements:
