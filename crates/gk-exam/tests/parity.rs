@@ -562,6 +562,9 @@ fn every_use_skips_installing_card_even_when_another_trigger_expires() {
         expiry: None,
         count: 0,
         owner: None,
+        per_turn: None,
+        fired_this_turn: 0,
+        replay_self: false,
     });
     s.next_trigger_id += 1;
 
@@ -768,6 +771,9 @@ fn bad_unremove_debuff_immune_no_tag_turn_drawn_whim_mulres_upgrade() {
             expiry: None,
             count: 0,
             owner: None,
+            per_turn: None,
+            fired_this_turn: 0,
+            replay_self: false,
         });
         begin(&mut s, &mut rng);
         let ups = s.hand.iter().filter(|&&i| s.card(i).upgraded).count();
@@ -1022,6 +1028,9 @@ fn drink_usage_does_not_spend_plays_left_and_uses_direct_false() {
         expiry: None,
         count: 0,
         owner: None,
+        per_turn: None,
+        fired_this_turn: 0,
+        replay_self: false,
     });
 
     // Deduplicated: card 0, Drink(0) (not Drink(1) since same name), Drink(2), Rest
@@ -1201,4 +1210,193 @@ fn scripted_drink_and_lesson_parity_sequence() {
     s.hand = smallvec::smallvec![0];
     step(&mut s, Action::Play(0), &mut rng);
     assert_eq!((s.score, s.stamina, s.turn, s.done, s.remaining_drinks()), (90, 24, 2, true, 0));
+}
+
+#[test]
+fn replay_turn_drawn_last_turn() {
+    // Mirrors 光り輝く道しるべ+: 好印象+4, やる気+3, スキルカード使用数追加+1,
+    // 再演：最終ターンのターン開始後、自身を再使用（3回まで・ターン内1回まで）
+    let mut guide = mk_card(
+        "光り輝く道しるべ+",
+        vec![
+            gain_eff(Resource::Impression, 4.0),
+            gain_eff(Resource::Motivation, 3.0),
+            Effect::ExtraPlay { n: 1 },
+            Effect::Replay {
+                event: gk_rules::TriggerRule::Trigger(TriggerData {
+                    event: TriggerEvent::TurnDrawn,
+                    then: vec![],
+                    filter: String::new(),
+                    n: 0,
+                    limit: None,
+                    turns: None,
+                    cond: Some(Cond::LastTurn { negate: false }),
+                    until: None,
+                    direct: false,
+                }),
+                limit: 3,
+                per_turn: 1,
+            },
+        ],
+    );
+    guide.once = true;
+    guide.cost = 4;
+    let filler = mk_card("filler", vec![score_eff(1)]);
+
+    let (mut s, mut rng) = make_state(vec![guide, filler.clone(), filler], &[1.0; 3], 30, 1, None);
+    let guide_inst = s.hand.iter().copied().find(|&i| s.card(i).name == "光り輝く道しるべ+").unwrap();
+
+    // Turn 1: play guide -> pays cost 4, gains +4 impression, +3 motivation, +1 play, goes to removed,
+    // installs 1 replay trigger, zero skipped.
+    step(&mut s, Action::Play(guide_inst), &mut rng);
+    assert_eq!(s.turn, 1);
+    assert_eq!(s.stamina, 26);
+    assert_eq!(s.impression, 4);
+    assert_eq!(s.motivation, 3);
+    assert_eq!(s.plays_left, 1);
+    assert!(s.removed.contains(&guide_inst));
+    assert!(s.skipped.is_empty());
+    assert_eq!(s.triggers.len(), 1);
+    assert!(s.triggers[0].replay_self);
+
+    // End turn 1 -> turn 2 (not last turn): replay must NOT fire
+    step(&mut s, Action::Rest, &mut rng);
+    assert_eq!(s.turn, 2);
+    assert_eq!(s.motivation, 3);
+    assert_eq!(s.plays_left, 1);
+
+    // End turn 2 -> turn 3 (last turn): replay MUST fire cost-free after draw
+    let hp_before = s.stamina;
+    let cards_used_before = s.cards_used;
+    step(&mut s, Action::Rest, &mut rng);
+    assert_eq!(s.turn, 3);
+    // Rest healed +2 (capped at 30), replay paid 0 stamina
+    assert_eq!(s.stamina, (hp_before + 2).min(s.max_stamina));
+    assert_eq!(s.motivation, 6, "replay should grant +3 motivation again");
+    assert_eq!(s.plays_left, 2, "replay should grant +1 extra play on turn 3");
+    assert_eq!(s.cards_used, cards_used_before + 1);
+    // Trigger must NOT be duplicated by replay, and left should decrement 3 -> 2
+    assert_eq!(s.triggers.len(), 1);
+    assert_eq!(s.triggers[0].left, Some(2));
+}
+
+#[test]
+fn replay_on_used_respects_per_turn_and_limit() {
+    // Mirrors お姉さんの感覚+ / クールすぎるアイドル+:
+    // 再演：スキルカード使用後、自身を再使用（2回まで・ターン内1回まで）
+    let mut encore = mk_card(
+        "encore",
+        vec![
+            gain_eff(Resource::Focus, 3.0),
+            Effect::Replay {
+                event: gk_rules::TriggerRule::Trigger(TriggerData {
+                    event: TriggerEvent::Used,
+                    then: vec![],
+                    filter: String::new(),
+                    n: 0,
+                    limit: None,
+                    turns: None,
+                    cond: None,
+                    until: None,
+                    direct: false,
+                }),
+                limit: 2,
+                per_turn: 1,
+            },
+        ],
+    );
+    encore.once = true;
+    let mut extra = mk_card("extra", vec![Effect::ExtraPlay { n: 1 }]);
+    extra.cost = 0;
+
+    let (mut s, mut rng) = make_state(
+        vec![encore, extra.clone(), extra.clone(), extra.clone(), extra],
+        &[1.0; 4],
+        30,
+        1,
+        None,
+    );
+    s.plays_left = 4;
+    let enc_i = s.hand.iter().copied().find(|&i| s.card(i).name == "encore").unwrap();
+
+    // Initial play must NOT self-trigger replay
+    step(&mut s, Action::Play(enc_i), &mut rng);
+    assert_eq!(s.focus, 3);
+    assert_eq!(s.triggers[0].left, Some(2));
+    assert_eq!(s.triggers[0].fired_this_turn, 0);
+
+    // Next card on turn 1 triggers replay #1
+    let ex1 = s.hand[0];
+    step(&mut s, Action::Play(ex1), &mut rng);
+    assert_eq!(s.focus, 6);
+    assert_eq!(s.triggers[0].left, Some(1));
+    assert_eq!(s.triggers[0].fired_this_turn, 1);
+
+    // Second card on turn 1 must NOT trigger replay (per_turn = 1)
+    let ex2 = s.hand[0];
+    step(&mut s, Action::Play(ex2), &mut rng);
+    assert_eq!(s.focus, 6);
+    assert_eq!(s.triggers[0].left, Some(1));
+
+    // Advance to turn 2: fired_this_turn resets, playing a card triggers replay #2 and exhausts limit
+    step(&mut s, Action::Rest, &mut rng);
+    assert_eq!(s.turn, 2);
+    let ex3 = s.hand[0];
+    step(&mut s, Action::Play(ex3), &mut rng);
+    assert_eq!(s.focus, 9);
+    assert!(s.triggers.is_empty(), "replay trigger should be removed once limit reaches 0");
+}
+
+#[test]
+fn replay_every_turns_fires_at_interval() {
+    // Mirrors わたしだけの思い出+: 再演：2ターンごとに、体力が80%以上の場合、自身を再使用（2回まで・ターン内1回まで）
+    let mut mem = mk_card(
+        "mem",
+        vec![
+            gain_eff(Resource::Focus, 2.0),
+            Effect::Replay {
+                event: gk_rules::TriggerRule::Trigger(TriggerData {
+                    event: TriggerEvent::EveryTurns,
+                    then: vec![],
+                    filter: String::new(),
+                    n: 2,
+                    limit: None,
+                    turns: None,
+                    cond: Some(Cond::StaminaPct {
+                        op: gk_rules::CmpOp::Ge,
+                        value: 80.0,
+                    }),
+                    until: None,
+                    direct: false,
+                }),
+                limit: 2,
+                per_turn: 1,
+            },
+        ],
+    );
+    mem.once = true;
+    let filler = mk_card("filler", vec![score_eff(1)]);
+
+    let (mut s, mut rng) = make_state(vec![mem, filler.clone(), filler], &[1.0; 6], 30, 1, None);
+    let mem_i = s.hand.iter().copied().find(|&i| s.card(i).name == "mem").unwrap();
+    step(&mut s, Action::Play(mem_i), &mut rng);
+    assert_eq!(s.focus, 2);
+    assert_eq!(s.turn, 2, "playing mem ended turn 1; turn 2 start is count=1 (no fire yet)");
+    assert_eq!(s.focus, 2);
+
+    // Turn 2 -> Turn 3: count=2 -> fires!
+    step(&mut s, Action::Rest, &mut rng);
+    assert_eq!(s.turn, 3);
+    assert_eq!(s.focus, 4);
+
+    // Turn 3 -> Turn 4: count=3 -> no fire
+    step(&mut s, Action::Rest, &mut rng);
+    assert_eq!(s.turn, 4);
+    assert_eq!(s.focus, 4);
+
+    // Turn 4 -> Turn 5: count=4 -> fires (#2, limit exhausted)
+    step(&mut s, Action::Rest, &mut rng);
+    assert_eq!(s.turn, 5);
+    assert_eq!(s.focus, 6);
+    assert!(s.triggers.is_empty());
 }

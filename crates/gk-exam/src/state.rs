@@ -296,6 +296,9 @@ pub struct TriggerEntry {
     pub expiry: Option<usize>,
     pub count: i32,
     pub owner: Option<usize>,
+    pub per_turn: Option<i32>,
+    pub fired_this_turn: i32,
+    pub replay_self: bool,
 }
 
 /// Key identifying a choice-point option (`None` or `(card_name, mods)`).

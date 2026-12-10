@@ -110,3 +110,37 @@ def test_convert_applies_master_customisations(data_dir):
     cfg = ensure_compiled(c["config"])
     assert cfg["rules"]["custom"]["リアクションの基本"]["rules"] == [{"do": "score", "value": 14}]
 
+
+def test_convert_lesson_count_add_and_replay_ok(data_dir):
+    cards = CARDS + [
+        {"id": "p_card-01-act-2_059", "name": "立ち位置チェック+", "upgrade": 1, "plan": "センス", "type": "active"},
+        {"id": "p_card-02-ido-3_203", "name": "光り輝く道しるべ+", "upgrade": 1, "plan": "ロジック", "type": "mental"},
+    ]
+    customs = {
+        "立ち位置チェック+": {
+            "id": "p_card-01-act-2_059", "upgrade": 1, "max": 2,
+            "lines": ["集中消費3", "元気+15", "パラメータ+40（好調効果を2倍適用）", "元気増加無効2ターン"],
+            "flags": ["once"], "stamina": 0, "force_stamina": 0, "cost": ["ExamLessonBuff", 3],
+            "options": [{"id": "p_card_custom-100-g_effect-lesson_count_add-1", "label": "パラメータ上昇回数+",
+                         "points": [100], "grow": [[["LessonCountAdd", 1]]]}],
+            "variants": [{"picks": [1],
+                          "lines": ["集中消費3", "元気+15", "パラメータ+40（好調効果を2倍適用）(2回)", "元気増加無効2ターン"],
+                          "flags": ["once"], "stamina": 0, "force_stamina": 0, "cost": ["ExamLessonBuff", 3]}],
+            "gaps": [],
+        }
+    }
+    (data_dir / "master" / "cards.json").write_text(json.dumps(cards, ensure_ascii=False))
+    (data_dir / "master" / "customs.json").write_text(json.dumps(customs, ensure_ascii=False))
+    gbench._master.cache_clear()
+    gbench._INDEX.clear()
+
+    c = gbench.convert(
+        problem(["p_card-01-act-2_059+1/p_card_custom-100-g_effect-lesson_count_add-1", "p_card-02-ido-3_203+1"]),
+        0, DATA,
+    )
+    assert c["status"] == "ok", c["reasons"]
+    cfg = ensure_compiled(c["config"])
+    score_rules = [r for r in cfg["rules"]["custom"]["立ち位置チェック+"]["rules"] if r.get("do") == "score"]
+    assert score_rules == [{"do": "score", "value": 40, "times": 2, "good_mult": 2}]
+
+

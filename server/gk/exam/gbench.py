@@ -237,13 +237,11 @@ def _text_status(text: str | tuple) -> str:
 
 
 def _gaps(rules) -> set[str]:
-    """What in a rule list the engine skips: unknown text and 再演 (Replay)."""
+    """What in a rule list the engine skips: unknown text."""
     out: set[str] = set()
     if isinstance(rules, dict):
         if rules.get("do") == "unknown":
             out.add("unknown")
-        if rules.get("do") == "replay":
-            out.add("replay")
         for v in rules.values():
             out |= _gaps(v)
     elif isinstance(rules, list):

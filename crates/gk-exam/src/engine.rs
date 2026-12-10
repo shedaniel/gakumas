@@ -104,6 +104,9 @@ pub fn new_state_with_pool<R: ExamRng>(
                     expiry: None,
                     count: 0,
                     owner: Some(i),
+                    per_turn: None,
+                    fired_this_turn: 0,
+                    replay_self: false,
                 });
                 next_trigger_id += 1;
             }
@@ -1464,6 +1467,9 @@ fn install_trigger(s: &mut State, trig: &TriggerData, owner: Option<usize>, at: 
         expiry,
         count: 0,
         owner,
+        per_turn: None,
+        fired_this_turn: 0,
+        replay_self: false,
     });
 }
 
@@ -1475,7 +1481,7 @@ pub fn apply_effects<R: ExamRng>(
     inst: Option<usize>,
     depth: u8,
 ) {
-    run_effects_inner(s, effects, rng, inst, depth, None, false);
+    run_effects_inner(s, effects, rng, inst, depth, None, false, false);
 }
 
 /// Run a slice of effects with an explicit `direct` flag (`sim.run(..., direct=...)`).
@@ -1487,9 +1493,10 @@ pub fn apply_effects_direct<R: ExamRng>(
     depth: u8,
     direct: bool,
 ) {
-    run_effects_inner(s, effects, rng, inst, depth, None, direct);
+    run_effects_inner(s, effects, rng, inst, depth, None, direct, false);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_effects_inner<R: ExamRng>(
     s: &mut State,
     effects: &[Effect],
@@ -1498,6 +1505,7 @@ fn run_effects_inner<R: ExamRng>(
     depth: u8,
     first_genki_idx: Option<usize>,
     direct: bool,
+    is_replay: bool,
 ) {
     let mods = inst.map(|i| s.mods[i]).unwrap_or_default();
     for (idx, e) in effects.iter().enumerate() {
@@ -1545,7 +1553,7 @@ fn run_effects_inner<R: ExamRng>(
             }
             Effect::If { cond, then } => {
                 if eval_cond(s, cond) {
-                    run_effects_inner(s, then, rng, inst, depth, None, direct);
+                    run_effects_inner(s, then, rng, inst, depth, None, direct, is_replay);
                 }
             }
             Effect::Draw { n } => {
@@ -1588,7 +1596,7 @@ fn run_effects_inner<R: ExamRng>(
                 install_trigger(s, trig, inst, turn);
             }
             Effect::StageStart { then } => {
-                run_effects_inner(s, then, rng, inst, depth, None, false);
+                run_effects_inner(s, then, rng, inst, depth, None, false, false);
             }
             Effect::Consume { res, amount } | Effect::ResCost { res, amount } => {
                 let before_hp = s.stamina;
@@ -1708,7 +1716,35 @@ fn run_effects_inner<R: ExamRng>(
                 }
             }
             Effect::Growth { .. } => {}
-            Effect::Replay { .. } => s.record_skip("Replay"),
+            Effect::Replay {
+                event,
+                limit,
+                per_turn,
+            } => {
+                // `ExamStatusEnchantEncore` is an `isOncePlayEffect` in master data: install once on initial play,
+                // never re-install on replay or RepeatNext repetitions.
+                if !is_replay && inst.is_some() {
+                    let already = s
+                        .triggers
+                        .iter()
+                        .any(|t| t.replay_self && t.owner == inst);
+                    if !already {
+                        let id = s.next_trigger_id;
+                        s.next_trigger_id += 1;
+                        s.triggers.push(TriggerEntry {
+                            id,
+                            trigger: Arc::new(event.data().clone()),
+                            left: Some(*limit),
+                            expiry: None,
+                            count: 0,
+                            owner: inst,
+                            per_turn: Some(*per_turn),
+                            fired_this_turn: 0,
+                            replay_self: true,
+                        });
+                    }
+                }
+            }
             Effect::Unknown { .. } => s.record_skip("Unknown"),
             Effect::UseCond { .. } => s.record_skip("UseCond"),
             Effect::StaminaCostLine { .. } => s.record_skip("StaminaCostLine"),
@@ -1785,6 +1821,59 @@ fn trigger_matches(
     }
 }
 
+/// Cost-free self-replay of a card instance (`再演` / `ExamStatusEnchantEncore`).
+/// Does not consume plays or costs, does not move the card, and does not re-install `Effect::Replay`.
+fn replay_card<R: ExamRng>(s: &mut State, rng: &mut R, inst: usize, depth: u8) {
+    let cid = s.cards[inst];
+    let card_type = s.pool.get(cid).card_type;
+
+    s.cards_used += 1;
+    s.turn_uses += 1;
+    match card_type {
+        CardType::Active => s.turn_active_uses += 1,
+        CardType::Mental => s.turn_mental_uses += 1,
+        CardType::Trouble => {}
+    }
+
+    fire_triggers(s, rng, TriggerEvent::Use, "", 0, Some(cid), Some(inst), depth + 1, None, false);
+
+    let mut reps = 1;
+    if let Some(first_rep) = s.repeat.first().copied() {
+        if !first_rep.active_only || card_type == CardType::Active {
+            reps += first_rep.n;
+            if first_rep.uses <= 1 {
+                s.repeat.remove(0);
+            } else {
+                s.repeat[0].uses -= 1;
+            }
+        }
+    }
+
+    let before_trigger_id = s.next_trigger_id;
+    let first_genki_idx = s.pool.first_genki_idx(cid);
+    let pool_clone = Arc::clone(&s.pool);
+    let card_effects = &pool_clone.get(cid).effects;
+    for _ in 0..reps {
+        run_effects_inner(s, card_effects, rng, Some(inst), depth + 1, first_genki_idx, true, true);
+    }
+
+    fire_triggers(s, rng, TriggerEvent::Used, "", 0, Some(cid), Some(inst), depth + 1, None, false);
+    fire_triggers(
+        s,
+        rng,
+        TriggerEvent::EveryUse,
+        "",
+        0,
+        Some(cid),
+        Some(inst),
+        depth + 1,
+        Some(before_trigger_id),
+        false,
+    );
+
+    s.last_type = Some(card_type);
+}
+
 #[allow(clippy::too_many_arguments)]
 fn fire_triggers<R: ExamRng>(
     s: &mut State,
@@ -1820,7 +1909,20 @@ fn fire_triggers<R: ExamRng>(
         if s.triggers[pos].trigger.event != event {
             continue;
         }
+        if let Some(cap) = s.triggers[pos].per_turn {
+            if s.triggers[pos].fired_this_turn >= cap {
+                continue;
+            }
+        }
         let inst = s.triggers[pos].owner;
+        let replay_self = s.triggers[pos].replay_self;
+        if replay_self
+            && inst.is_some()
+            && inst == owner
+            && matches!(event, TriggerEvent::Use | TriggerEvent::Used | TriggerEvent::EveryUse)
+        {
+            continue;
+        }
         let matched = {
             let card_ref = card_id.map(|cid| s.pool.get(cid));
             trigger_matches(
@@ -1848,6 +1950,12 @@ fn fire_triggers<R: ExamRng>(
             if num % denom != 0 {
                 continue;
             }
+        } else if event == TriggerEvent::EveryTurns {
+            s.triggers[pos].count += 1;
+            let denom = s.triggers[pos].trigger.n.max(1);
+            if s.triggers[pos].count % denom != 0 {
+                continue;
+            }
         } else if matches!(event, TriggerEvent::GainCount | TriggerEvent::StanceChange)
             && s.triggers[pos].trigger.n > 1
         {
@@ -1861,6 +1969,7 @@ fn fire_triggers<R: ExamRng>(
                 continue;
             }
         }
+        s.triggers[pos].fired_this_turn += 1;
         let trig_arc = Arc::clone(&s.triggers[pos].trigger);
         if let Some(log) = &mut s.fired_log {
             log.push(FiredRecord::Trigger {
@@ -1868,7 +1977,13 @@ fn fire_triggers<R: ExamRng>(
                 trigger: Arc::clone(&trig_arc),
             });
         }
-        run_effects_inner(s, &trig_arc.then, rng, inst, depth, None, false);
+        if replay_self {
+            if let Some(owner_inst) = inst {
+                replay_card(s, rng, owner_inst, depth);
+            }
+        } else {
+            run_effects_inner(s, &trig_arc.then, rng, inst, depth, None, false, false);
+        }
         if let Some(cur_pos) = s.triggers.iter().position(|t| t.id == tid) {
             if let Some(left) = s.triggers[cur_pos].left.as_mut() {
                 *left -= 1;
@@ -1903,6 +2018,9 @@ fn start_turn<R: ExamRng>(s: &mut State, rng: &mut R, first: bool) {
     s.fresh_no_tag.clear();
     for p in &mut s.pct {
         p.fresh = false;
+    }
+    for t in &mut s.triggers {
+        t.fired_this_turn = 0;
     }
     s.whim.clear();
     s.unfresh = true;
@@ -1944,6 +2062,7 @@ fn start_turn<R: ExamRng>(s: &mut State, rng: &mut R, first: bool) {
     }
 
     fire_triggers(s, rng, TriggerEvent::TurnStart, "", 0, None, None, 0, None, false);
+    fire_triggers(s, rng, TriggerEvent::EveryTurns, "", 0, None, None, 0, None, false);
 
     let hand_down = s.pct_sum(&PctKind::HandDown) as i32;
     let mut n = (DRAW_PER_TURN as i32 - hand_down).max(0) + s.extra_draw;
@@ -1992,7 +2111,7 @@ pub fn apply<R: ExamRng>(s: &mut State, action: Action, rng: &mut R) {
         }
         Action::Drink(slot) => {
             if let Some(drink) = s.drinks.get_mut(slot).and_then(Option::take) {
-                run_effects_inner(s, &drink.effects, rng, None, 0, None, false);
+                run_effects_inner(s, &drink.effects, rng, None, 0, None, false, false);
                 check_lesson_done(s);
             }
             return;
@@ -2070,7 +2189,7 @@ pub fn apply<R: ExamRng>(s: &mut State, action: Action, rng: &mut R) {
     let pool_clone = Arc::clone(&s.pool);
     let card_effects = &pool_clone.get(cid).effects;
     for _ in 0..reps {
-        run_effects_inner(s, card_effects, rng, Some(inst), 0, first_genki_idx, true);
+        run_effects_inner(s, card_effects, rng, Some(inst), 0, first_genki_idx, true, false);
     }
 
     if !s.held.contains(&inst) {

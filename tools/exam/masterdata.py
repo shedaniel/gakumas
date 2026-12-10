@@ -344,7 +344,9 @@ def render_custom(card: dict, grows: list[dict], effects: dict, triggers: dict, 
             if etype in pct:
                 used.add(("pct", etype))
                 d = {**d, "text": _num((d.get("effectValue1", 0) + pct[etype]) / 10)}
-        elif et == "CustomizeLessonCountAdd" and count and label == "ExamLesson":
+        elif et == "CustomizeLessonCountAdd" and count and (
+            label == "ExamLesson" or ((effects.get(o_e) or {}).get("effectType") or "").startswith(f"{E_}ExamLesson")
+        ):
             used.add(("count",))
             n = max(1, (effects.get(o_e) or {}).get("effectCount") or 1) + count
             d = {**d, "text": f"({n}回)" if n > 1 else ""}

@@ -411,6 +411,12 @@ struct TriggerSnapshot {
     #[serde(default)]
     count: i32,
     owner: Option<usize>,
+    #[serde(default)]
+    per_turn: Option<i32>,
+    #[serde(default)]
+    fired_this_turn: i32,
+    #[serde(default)]
+    replay_self: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -710,6 +716,9 @@ fn build_state_from_snapshot(
                 expiry: ts.expiry,
                 count: ts.count,
                 owner: ts.owner,
+                per_turn: ts.per_turn,
+                fired_this_turn: ts.fired_this_turn,
+                replay_self: ts.replay_self,
             });
             next_id += 1;
         }
@@ -2072,6 +2081,9 @@ impl PyExam {
                 expiry: t.expiry,
                 count: t.count,
                 owner: t.owner,
+                per_turn: t.per_turn,
+                fired_this_turn: t.fired_this_turn,
+                replay_self: t.replay_self,
             })
             .collect();
         serde_json::to_string(&rows)
@@ -2092,6 +2104,9 @@ impl PyExam {
                 expiry: ts.expiry,
                 count: ts.count,
                 owner: ts.owner,
+                per_turn: ts.per_turn,
+                fired_this_turn: ts.fired_this_turn,
+                replay_self: ts.replay_self,
             });
             next_id += 1;
         }

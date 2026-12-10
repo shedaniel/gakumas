@@ -533,8 +533,12 @@ def _mods(s: str) -> dict:
 
 
 def _paren(p: _P) -> dict:
-    mm = p.m(_PAREN_MODS)
-    return _mods(mm.group(1)) if mm else {}
+    d: dict = {}
+    if mm := p.m(_PAREN_MODS):
+        d.update(_mods(mm.group(1)))
+        while p.s[p.i:p.i + 1] == "(" and (mm := p.m(_PAREN_MODS)):
+            d.update(_mods(mm.group(1)))
+    return d
 
 
 _SCOPE = {"アクティブ": "active", "メンタル": "mental", "すべての": "all", "手札の": "hand", "保留にある": "held",
