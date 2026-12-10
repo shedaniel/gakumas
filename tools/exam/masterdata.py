@@ -30,6 +30,10 @@ $GK_DATA/master/:
     customs.json {card name: {id, upgrade, max, lines, flags, stamina, force_stamina, cost, options, variants, gaps}}
                  every カスタマイズ option of a card and every pick of them rendered as card text (card_customs);
                  a card without options is {id, upgrade, options: []}
+    produce_hajime_legend.json {commit, scenario, schedule, lessons, exams, consult, events, idols}
+                 static masterdata for 定期公演『初』 レジェンド (produce-006): metadata, 18-week schedule,
+                 lesson tiers & gimmicks, midterm/final exam configs/curves/rivals/gimmicks, consult costs,
+                 event choice outcomes, and idol card plans/biases/signatures
 
 `gk.exam.master` reads road.json at runtime (the road agent's schedule check); tools/exam/mastercheck.py compares
 cards.json / items.json with the rule DB. The YAML is about 170 MB and takes ~2 minutes to parse; it is deleted
@@ -66,9 +70,60 @@ API = f"https://api.github.com/repos/{read_pin()['repo']}"
 TABLES = ("ExamSetting", "Tower", "ProduceExamGimmickEffectGroup", "ProduceExamBattleNpcGroup", "ProduceCard",
           "ProduceItem", "ProduceDrink", "ProduceExamBattleConfig", "ProduceExamBattleScoreConfig",
           "ProduceCardCustomize", "ProduceCardGrowEffect", "ProduceExamEffect", "ProduceExamTrigger",
-          "ProduceCardStatusEnchant", "ProduceDescriptionProduceCardGrowEffect")
+          "ProduceCardStatusEnchant", "ProduceDescriptionProduceCardGrowEffect",
+          "Produce", "ProduceGroup", "ProduceSetting", "ProduceGrade", "ProduceStepLesson",
+          "ProduceStepLessonLevel", "ProduceStepAuditionDifficulty", "ProduceStepEventDetail",
+          "ProduceStepEventSuggestion", "ProduceEffect", "ProduceLegendProduceCard",
+          "IdolCard", "Character")
 PLANS = {"ProducePlanType_Common": "フリー", "ProducePlanType_Plan1": "センス", "ProducePlanType_Plan2": "ロジック",
          "ProducePlanType_Plan3": "アノマリー"}
+EXAM_EFFECT_FAMILIES = {
+    "ProduceExamEffectType_ExamLessonBuff": ("lesson_buff", "集中"),
+    "ProduceExamEffectType_ExamParameterBuff": ("parameter_buff", "好調"),
+    "ProduceExamEffectType_ExamReview": ("review", "好印象"),
+    "ProduceExamEffectType_ExamCardPlayAggressive": ("card_play_aggressive", "やる気"),
+    "ProduceExamEffectType_ExamConcentration": ("concentration", "強気"),
+    "ProduceExamEffectType_ExamFullPower": ("full_power", "全力"),
+}
+HAJIME_LEGEND_ID = "produce-006"
+HAJIME_GROUP_ID = "produce_group-001"
+HAJIME_LESSON_RE = re.compile(r"^p_step_lesson-produce_006-(?P<fam>[a-z_]+)-(?P<kind>normal|sp)-(?P<tier>\d+)$")
+HAJIME_GIMMICK_LESSON_RE = re.compile(r"^p_exam_gimmick-produce_006-(?P<fam>[a-z_]+)-normal$")
+HAJIME_SUGGESTION_RE = re.compile(
+    r"^p_s_e_s-event-detail-produce_006-(?P<kind>activity|school)-(?P<phase>early|middle|final)-(?P<plan>plan[123])"
+    r"(?:-(?P<stat>vocal|dance|visual))?-(?P<action>[a-z0-9_]+)$"
+)
+PLAN_CODE_TO_JP = {"plan1": "センス", "plan2": "ロジック", "plan3": "アノマリー"}
+STAT_KEY_MAP = {"vocal": "vo", "dance": "da", "visual": "vi"}
+# Static 18-week schedule for 定期公演『初』 レジェンド (server-driven; not stored in client master YAML).
+HAJIME_LEGEND_SCHEDULE = (
+    (1, "early", ["school"], ["授業"], None, None, "early"),
+    (2, "early", ["school"], ["授業"], None, None, "early"),
+    (3, "early", ["activity", "allowance"], ["おでかけ", "活動支給"], None, None, "early"),
+    (4, "early", ["legend_lesson"], ["レジェンドレッスン"], 1, None, None),
+    (5, "early", ["activity", "consult", "allowance"], ["おでかけ", "相談", "活動支給"], None, None, "early"),
+    (6, "early", ["school"], ["授業"], None, None, "middle"),
+    (7, "early", ["legend_lesson"], ["レジェンドレッスン"], 2, None, None),
+    (8, "early", ["consult"], ["相談"], None, None, None),
+    (9, "early", ["special_guidance"], ["特別指導"], None, None, None),
+    (10, "midterm", ["midterm_exam"], ["中間試験"], None, "midterm", None),
+    (11, "late", ["activity", "allowance"], ["おでかけ", "活動支給"], None, None, "final"),
+    (12, "late", ["legend_lesson"], ["レジェンドレッスン"], 3, None, None),
+    (13, "late", ["activity", "consult", "allowance"], ["おでかけ", "相談", "活動支給"], None, None, "final"),
+    (14, "late", ["legend_lesson"], ["レジェンドレッスン"], 4, None, None),
+    (15, "late", ["school"], ["授業"], None, None, "final"),
+    (16, "late", ["legend_lesson"], ["レジェンドレッスン"], 5, None, None),
+    (17, "late", ["consult", "special_guidance"], ["相談", "特別指導"], None, None, None),
+    (18, "final", ["final_exam"], ["最終試験"], None, "final", None),
+)
+HAJIME_LESSON_WEEKS = {tier: week for week, _, _, _, tier, _, _ in HAJIME_LEGEND_SCHEDULE if tier is not None}
+GRADE_LABELS = {
+    "ResultGrade_F": "F", "ResultGrade_E": "E", "ResultGrade_D": "D", "ResultGrade_C": "C",
+    "ResultGrade_CPlus": "C+", "ResultGrade_B": "B", "ResultGrade_BPlus": "B+", "ResultGrade_A": "A",
+    "ResultGrade_APlus": "A+", "ResultGrade_S": "S", "ResultGrade_SPlus": "S+", "ResultGrade_Ss": "SS",
+    "ResultGrade_SsPlus": "SS+", "ResultGrade_Sss": "SSS", "ResultGrade_SssPlus": "SSS+",
+    "ResultGrade_Ssss": "SSSS", "ResultGrade_SsssPlus": "SSSS+", "ResultGrade_Sssss": "SSSSS",
+}
 TYPES = {"ProduceCardCategory_ActiveSkill": "active", "ProduceCardCategory_MentalSkill": "mental",
          "ProduceCardCategory_Trouble": "trouble"}
 FLAGS = {"Label_ProduceCardMovePositionType_Lost": "once", "Label_NoDeckDuplication": "unique"}
@@ -185,7 +240,8 @@ def extract(tables: dict[str, list]) -> dict[str, object]:
     constants = {k: v for k, v in tables["ExamSetting"][0].items() if k != "id"}
     road = {"towers": towers, "schedules": schedules, "stage_items": stage_items, "rivals": rivals,
             "constants": constants, "exam_configs": exam_configs(tables)}
-    return {"road": road, "cards": cards, "items": items, "drinks": drinks, "customs": card_customs(tables)}
+    return {"road": road, "cards": cards, "items": items, "drinks": drinks, "customs": card_customs(tables),
+            "produce_hajime_legend": produce_hajime_legend(tables)}
 
 
 
@@ -472,11 +528,335 @@ def exam_configs(tables: dict[str, list]) -> dict[str, dict]:
     return out
 
 
-EXTRACTS = ("road", "cards", "items", "drinks", "customs")
+def _summarize_produce_effect(eff: dict) -> dict:
+    """Convert a ProduceEffect row into a compact structured summary for event choice ranking."""
+    raw = (eff.get("produceEffectType") or "").replace("ProduceEffectType_", "")
+    eid = eff.get("id") or ""
+    lo, hi = eff.get("effectValueMin", 0), eff.get("effectValueMax", 0)
+    if raw == "VocalAddition":
+        return {"type": "stat_gain", "stat": "vo", "min": lo, "max": hi, "raw_type": raw}
+    if raw == "DanceAddition":
+        return {"type": "stat_gain", "stat": "da", "min": lo, "max": hi, "raw_type": raw}
+    if raw == "VisualAddition":
+        return {"type": "stat_gain", "stat": "vi", "min": lo, "max": hi, "raw_type": raw}
+    if raw == "StaminaRecoverMultiple":
+        return {"type": "stamina_recover_pct", "pct": round(lo / 10, 1), "min": lo, "max": hi, "raw_type": raw}
+    if raw == "StaminaRecoverFix":
+        return {"type": "stamina_recover_flat", "min": lo, "max": hi, "raw_type": raw}
+    if raw == "StaminaReduceFix":
+        return {"type": "stamina_cost_flat", "min": lo, "max": hi, "raw_type": raw}
+    if raw == "ProducePointAddition":
+        return {"type": "p_point_gain", "min": lo, "max": hi, "raw_type": raw}
+    if raw == "ProducePointReduceFix":
+        return {"type": "p_point_cost", "min": lo, "max": hi, "raw_type": raw}
+    if raw in ("ProduceCardChange", "ProduceCardChangeUpgrade", "ProduceCardChangeSelect"):
+        fam = next((f for f in ("lesson_buff", "parameter_buff", "review", "card_play_aggressive",
+                                "concentration", "full_power") if f in eid), None)
+        return {"type": "card_change", "count": lo or 1, "family": fam, "upgraded": "Upgrade" in raw,
+                "raw_type": raw}
+    if raw in ("ProduceReward", "ProduceRewardSet"):
+        if "drink" in eid:
+            return {"type": "drink_select", "min_rarity": "SR" if "produce-006" in eid else None,
+                    "raw_type": raw, "id": eid}
+        fam = next((f for f in ("lesson_buff", "parameter_buff", "review", "card_play_aggressive",
+                                "concentration", "full_power") if f in eid), None)
+        if fam or "card" in eid:
+            return {"type": "card_select", "family": fam, "raw_type": raw, "id": eid}
+        return {"type": "reward", "raw_type": raw, "id": eid}
+    return {"type": raw.lower() or "unknown", "min": lo, "max": hi, "raw_type": raw, "id": eid}
+
+
+def produce_hajime_legend(tables: dict[str, list]) -> dict:
+    """Compile static masterdata for 定期公演『初』 レジェンド (produce-006)."""
+    need = ("Produce", "ProduceGroup", "ProduceSetting", "ProduceGrade", "ProduceStepLesson",
+            "ProduceStepLessonLevel", "ProduceStepAuditionDifficulty", "ProduceStepEventDetail",
+            "ProduceStepEventSuggestion", "ProduceEffect", "ProduceLegendProduceCard", "IdolCard", "Character")
+    if any(t not in tables for t in need):
+        return {}
+    produces = {r["id"]: r for r in tables["Produce"]}
+    groups = {r["id"]: r for r in tables["ProduceGroup"]}
+    settings_map = {r["id"]: r for r in tables["ProduceSetting"]}
+    p6 = produces.get(HAJIME_LEGEND_ID)
+    if not p6:
+        return {}
+    grp = groups.get(HAJIME_GROUP_ID) or {}
+    pset = settings_map.get(p6.get("produceSettingId", "")) or {}
+
+    # Card / item name lookup (upgrade 0 preferred).
+    card_names: dict[str, str] = {}
+    for c in tables.get("ProduceCard") or []:
+        if c["id"] not in card_names or c.get("upgradeCount", 0) == 0:
+            card_names[c["id"]] = c["name"]
+    item_names = {i["id"]: i["name"] for i in (tables.get("ProduceItem") or [])}
+
+    # Rank thresholds from ProduceGrade (produce_group-001).
+    rank_thresholds = [
+        {"grade": GRADE_LABELS.get(r["grade"], r["grade"].replace("ResultGrade_", "")), "threshold": r["threshold"]}
+        for r in sorted(
+            (r for r in tables["ProduceGrade"] if r.get("produceGroupId") == HAJIME_GROUP_ID),
+            key=lambda x: x["threshold"],
+        )
+    ]
+
+    # Legend skill card pools per plan family.
+    legend_cards: dict[str, list[dict]] = {}
+    for r in tables["ProduceLegendProduceCard"]:
+        if r.get("produceId") != HAJIME_LEGEND_ID:
+            continue
+        fam, _ = EXAM_EFFECT_FAMILIES.get(r.get("examEffectType", ""), (r.get("examEffectType", ""), ""))
+        legend_cards[fam] = [{"id": cid, "name": card_names.get(cid, cid)} for cid in (r.get("produceCardIds") or [])]
+
+    scenario = {
+        "id": p6["id"],
+        "group_id": HAJIME_GROUP_ID,
+        "group_name": grp.get("name", "定期公演『初』"),
+        "name": p6.get("name", "レジェンド"),
+        "total_weeks": p6.get("steps", 18),
+        "midterm_week": 10,
+        "final_week": p6.get("steps", 18),
+        "stat_cap": p6.get("idolCardParameterGrowthLimit", 3000),
+        "ap_cost": p6.get("actionPointQuantity", 20),
+        "max_refresh_count": p6.get("maxRefreshCount", 4),
+        "base_step_level": p6.get("baseStepLevel", 5),
+        "settings": {
+            "initial_produce_point": pset.get("initialProducePoint", 0),
+            "drink_limit": pset.get("produceDrinkPossessLimit", 3),
+            "drink_max_limit": pset.get("produceDrinkPossessMaxLimit", 4),
+            "refresh_stamina_recovery_permil": pset.get("refreshStaminaRecoveryPermil", 700),
+            "step_skip_stamina_recovery_permil": pset.get("stepSkipStaminaRecoveryPermil", 250),
+            "before_audition_refresh_stamina_recovery_permil": pset.get("beforeAuditionRefreshStaminaRecoveryPermil", 700),
+            "customize_card_count": pset.get("customizeProduceCardCount", 2),
+            "step_customize_alert_p_point": pset.get("stepCustomizeStartAlertProducePointThreshold", 49),
+            "exam_start_alert_stamina": pset.get("examStartAlertStaminaThreshold", 10),
+            "continue_count": pset.get("continueCount", 3),
+            "max_legend_card_count": pset.get("maxLegendProduceCardCount", 1),
+            "interval_upgrade_card_count": pset.get("stepIntervalUpgradeProduceCardCount", 1),
+            "interval_customize_card_count": pset.get("stepIntervalCustomizeProduceCardCount", 2),
+        },
+        "rank_thresholds": rank_thresholds,
+        "legend_cards": legend_cards,
+    }
+
+    schedule = [
+        {"week": w, "phase": ph, "steps": list(steps), "labels": list(labels),
+         "lesson_tier": tier, "exam_kind": exam, "event_phase": eph}
+        for w, ph, steps, labels, tier, exam, eph in HAJIME_LEGEND_SCHEDULE
+    ]
+
+    # Lessons: ProduceStepLesson + ProduceStepLessonLevel + lesson gimmicks.
+    level_by_id = {r["id"]: r for r in tables["ProduceStepLessonLevel"]}
+    lesson_gimmicks: dict[str, list[dict]] = {}
+    exam_gimmicks: dict[str, list[dict]] = {}
+    for g in tables.get("ProduceExamGimmickEffectGroup") or []:
+        gid = g["id"]
+        if "produce_006" not in gid:
+            continue
+        lines, _ = text_lines(g.get("produceDescriptions") or [])
+        cond = g.get("fieldStatusType", "").replace("ProduceExamFieldStatusType_", "")
+        ev = {"turn": g["startTurn"], "priority": g["priority"], "positive": bool(g.get("isPositive")),
+              "cond": [cond, g.get("fieldStatusValue", 0)] if cond != "Unknown" else None,
+              "text": "".join(lines)}
+        if m := HAJIME_GIMMICK_LESSON_RE.match(gid):
+            lesson_gimmicks.setdefault(m["fam"], []).append(ev)
+        else:
+            exam_gimmicks.setdefault(gid, []).append(ev)
+    for evs in (*lesson_gimmicks.values(), *exam_gimmicks.values()):
+        evs.sort(key=lambda e: (e["turn"], e["priority"]))
+
+    by_family: dict[str, dict] = {}
+    tiers: dict[str, dict] = {}
+    for r in sorted(tables["ProduceStepLesson"], key=lambda x: x["id"]):
+        m = HAJIME_LESSON_RE.match(r["id"])
+        if not m:
+            continue
+        lv = level_by_id.get(r["produceStepLessonLevelId"]) or {}
+        fam, kind, tier = m["fam"], m["kind"], int(m["tier"])
+        tier_key = str(tier)
+        entry = {
+            "id": r["id"],
+            "name": r["name"],
+            "turns": lv.get("limitTurn", 8),
+            "clear_score": lv.get("successThreshold", 0),
+            "perfect_score": lv.get("resultTargetValueLimit", 0),
+        }
+        frec = by_family.setdefault(fam, {"normal": {}, "sp": {}, "gimmicks": lesson_gimmicks.get(fam, [])})
+        frec[kind][tier_key] = entry
+        trec = tiers.setdefault(tier_key, {
+            "tier": tier, "week": HAJIME_LESSON_WEEKS.get(tier), "name": r["name"], "turns": entry["turns"],
+        })
+        trec[kind] = {
+            "clear_score": entry["clear_score"],
+            "perfect_score": entry["perfect_score"],
+            "stamina_cost": 0,
+            "stat_gain_clear": entry["clear_score"],
+            "stat_gain_perfect": entry["perfect_score"],
+            "overflow_split": "equal_all_three",
+            "p_point_gain": 0,
+        }
+    lessons = {"tiers": tiers, "by_family": by_family}
+
+    # Exams: ProduceExamBattleConfig, ProduceExamBattleScoreConfig, ProduceExamBattleNpcGroup,
+    # ProduceStepAuditionDifficulty for produce-006.
+    curves: dict[str, list] = {}
+    for r in tables.get("ProduceExamBattleScoreConfig") or []:
+        if "produce_006" in r["id"]:
+            curves.setdefault(r["id"], []).append([r.get("parameter", 0)] + [r.get(f"{s}Permil", 0) for s in STATS])
+    for pts in curves.values():
+        pts.sort()
+
+    battle_configs: dict[str, dict] = {}
+    for c in tables.get("ProduceExamBattleConfig") or []:
+        cid = c["id"]
+        if "produce_006" not in cid:
+            continue
+        vo, da, vi = c.get("vocal", 0), c.get("dance", 0), c.get("visual", 0)
+        tot = vo + da + vi or 1
+        scid = c.get("produceExamBattleScoreConfigId", "")
+        battle_configs[cid] = {
+            "kind": "midterm" if cid.endswith("_mid") else "final",
+            "turns": c.get("turn", 0),
+            "criteria": {"vo": vo, "da": da, "vi": vi},
+            "weights": {"vo": round(vo / tot, 4), "da": round(da / tot, 4), "vi": round(vi / tot, 4)},
+            "score_config_id": scid,
+            "curve": curves.get(scid, []),
+        }
+
+    rivals: dict[str, list[dict]] = {}
+    for n in tables.get("ProduceExamBattleNpcGroup") or []:
+        if "produce_006" in n["id"]:
+            rivals.setdefault(n["id"], []).append(
+                {"place": n["number"], "min": n["scoreMin"], "max": n["scoreMax"]}
+            )
+    for rs in rivals.values():
+        rs.sort(key=lambda x: x["place"])
+
+    auditions: dict[str, dict] = {}
+    for a in tables["ProduceStepAuditionDifficulty"]:
+        if a.get("produceId") != HAJIME_LEGEND_ID:
+            continue
+        st = a.get("stepType", "")
+        kind = "midterm" if st == "ProduceStepType_AuditionMid1" else "final" if st == "ProduceStepType_AuditionFinal" else st
+        auditions.setdefault(a["id"], {})[kind] = {
+            "rank_threshold": a.get("rankThreshold", 3),
+            "parameter_baseline": a.get("parameterBaseLine", 0),
+            "base_score": a.get("baseScore", 0),
+            "battle_config_id": a.get("produceExamBattleConfigId", ""),
+            "npc_group_id": a.get("produceExamBattleNpcGroupId", ""),
+            "gimmick_group_id": a.get("produceExamGimmickEffectGroupId", ""),
+        }
+    exams = {
+        "battle_configs": battle_configs,
+        "gimmicks": exam_gimmicks,
+        "rivals": rivals,
+        "auditions": auditions,
+    }
+
+    # Consult (相談) & 特別指導 costs.
+    consult = {
+        "upgrade": {"base_cost": 100, "step_cost": 25, "max_per_visit": 1},
+        "delete": {"base_cost": 100, "step_cost": 25, "max_per_visit": 1},
+        "customize": {
+            "max_per_visit": pset.get("customizeProduceCardCount", 2),
+            "alert_p_point_threshold": pset.get("stepCustomizeStartAlertProducePointThreshold", 49),
+            "interval_upgrade_count": pset.get("stepIntervalUpgradeProduceCardCount", 1),
+            "interval_customize_count": pset.get("stepIntervalCustomizeProduceCardCount", 2),
+        },
+        "card_prices": {"R": 50, "SR": 85, "SSR": 140},
+        "drink_prices": {"R": 30, "SR": 50, "SSR": 80},
+        "refresh_stamina_recovery_permil": pset.get("refreshStaminaRecoveryPermil", 700),
+    }
+
+    # Event choice outcomes (ProduceStepEventDetail + ProduceStepEventSuggestion + ProduceEffect for produce_006).
+    eff_by_id = {e["id"]: e for e in tables["ProduceEffect"]}
+    p6_sug_ids = {
+        sid
+        for det in tables["ProduceStepEventDetail"]
+        if "produce_006" in det["id"]
+        for sid in (det.get("produceStepEventSuggestionIds") or [])
+    }
+    suggestions: list[dict] = []
+    for s in sorted(tables["ProduceStepEventSuggestion"], key=lambda x: x["id"]):
+        sid = s["id"]
+        if sid not in p6_sug_ids and "produce_006" not in sid:
+            continue
+        lines, _ = text_lines(s.get("produceDescriptions") or [])
+        m = HAJIME_SUGGESTION_RE.match(sid)
+        prob = s.get("successProbabilityPermyriad", 0)
+        always_ok = bool(s.get("alwaysSuccessful", True))
+        effects = [_summarize_produce_effect(eff_by_id[eid]) for eid in (s.get("produceEffectIds") or []) if eid in eff_by_id]
+        suggestions.append({
+            "id": sid,
+            "kind": m["kind"] if m else "other",
+            "phase": m["phase"] if m else None,
+            "plan": PLAN_CODE_TO_JP.get(m["plan"], "") if m else "",
+            "stat": STAT_KEY_MAP.get(m["stat"]) if (m and m["stat"]) else None,
+            "action": m["action"] if m else None,
+            "p_point_cost": s.get("producePoint", 0),
+            "stamina_cost": s.get("stamina", 0),
+            "always_successful": always_ok,
+            "success_rate": 1.0 if always_ok or not prob else round(prob / 10000, 4),
+            "text": " / ".join(lines),
+            "lines": lines,
+            "effects": effects,
+        })
+    events = {"suggestions": suggestions}
+
+    # IdolCard lookup: plan, specialty, Vo/Da/Vi bias, signature card & P-item, audition difficulty link.
+    char_names = {c["id"]: f"{c.get('lastName', '')}{c.get('firstName', '')}" for c in tables["Character"]}
+    idols: dict[str, dict] = {}
+    for ic in sorted(tables["IdolCard"], key=lambda x: x["id"]):
+        cid = ic["characterId"]
+        cname = char_names.get(cid, cid)
+        fam, spec = EXAM_EFFECT_FAMILIES.get(ic.get("examEffectType", ""), ("", ""))
+        base = {"vo": ic.get("produceVocal", 0), "da": ic.get("produceDance", 0), "vi": ic.get("produceVisual", 0)}
+        growth = {
+            "vo": ic.get("produceVocalGrowthRatePermil", 0),
+            "da": ic.get("produceDanceGrowthRatePermil", 0),
+            "vi": ic.get("produceVisualGrowthRatePermil", 0),
+        }
+        bias = sorted(("vo", "da", "vi"), key=lambda k: (-growth[k], -base[k]))
+        sig_card_id = ic.get("produceCardId") or ""
+        sig_item_id = ic.get("beforeProduceItemId") or ""
+        sig_item_up_id = ic.get("afterProduceItemId") or ""
+        idols[ic["id"]] = {
+            "id": ic["id"],
+            "character_id": cid,
+            "character_name": cname,
+            "card_name": ic.get("name", ""),
+            "full_name": f"{cname}【{ic.get('name', '')}】",
+            "rarity": (ic.get("rarity") or "").replace("IdolCardRarity_", "").upper(),
+            "plan": PLANS.get(ic.get("planType"), ""),
+            "specialty": spec,
+            "family": fam,
+            "base_stats": base,
+            "growth_rate_permil": growth,
+            "stat_bias": bias,
+            "stamina": ic.get("produceStamina", 0),
+            "signature_card_id": sig_card_id,
+            "signature_card_name": card_names.get(sig_card_id, ""),
+            "signature_item_id": sig_item_id,
+            "signature_item_name": item_names.get(sig_item_id, ""),
+            "signature_item_upgraded_id": sig_item_up_id,
+            "signature_item_upgraded_name": item_names.get(sig_item_up_id, ""),
+            "audition_difficulty_id": ic.get("produceStepAuditionDifficultyId") or "",
+        }
+
+    return {
+        "scenario": scenario,
+        "schedule": schedule,
+        "lessons": lessons,
+        "exams": exams,
+        "consult": consult,
+        "events": events,
+        "idols": idols,
+    }
+
+
+EXTRACTS = ("road", "cards", "items", "drinks", "customs", "produce_hajime_legend")
 
 
 def build(commit: str, out: Path, refetch: bool = False, keep_yaml: bool = False) -> dict:
-    """Fetch commit's tables, extract them and write <out>/{road,cards,items,drinks,customs}.json."""
+    """Fetch commit's tables, extract them and write <out>/{road,cards,items,drinks,customs,produce_hajime_legend}.json."""
     out.mkdir(parents=True, exist_ok=True)
     raw = data_dir() / "master" / commit / "yaml"
     fetch(commit, raw, refetch)
@@ -484,6 +864,8 @@ def build(commit: str, out: Path, refetch: bool = False, keep_yaml: bool = False
         loaded = dict(zip(TABLES, ex.map(load_yaml, [str(raw / f"{t}.yaml") for t in TABLES])))
     ext = extract(loaded)
     ext["road"] = {"commit": commit, **ext["road"]}
+    if ext.get("produce_hajime_legend"):
+        ext["produce_hajime_legend"] = {"commit": commit, **ext["produce_hajime_legend"]}
     for name, data in ext.items():
         (out / f"{name}.json").write_text(json.dumps(data, ensure_ascii=False, indent=None) + "\n")
     if not keep_yaml:
@@ -556,6 +938,19 @@ def summarise(old: dict, new: dict) -> list[str]:
     if a or r or c:
         lines.append(f"card customisations: +{len(a)} −{len(r)} ~{len(c)}" + "".join(
             f"\n    {w} {_names(x)}" for w, x in (("added", a), ("removed", r), ("changed", c)) if x))
+    ho, hn = old.get("produce_hajime_legend") or {}, new.get("produce_hajime_legend") or {}
+    if ho or hn:
+        for label, o, n in (
+            ("hajime legend idols", ho.get("idols") or {}, hn.get("idols") or {}),
+            ("hajime legend auditions", (ho.get("exams") or {}).get("auditions") or {},
+             (hn.get("exams") or {}).get("auditions") or {}),
+            ("hajime legend events", {s["id"]: s for s in (ho.get("events") or {}).get("suggestions") or []},
+             {s["id"]: s for s in (hn.get("events") or {}).get("suggestions") or []}),
+        ):
+            a, r, c = _diff(o, n)
+            if a or r or c:
+                lines.append(f"{label}: +{len(a)} −{len(r)} ~{len(c)}" + "".join(
+                    f"\n    {w} {_names(x)}" for w, x in (("added", a), ("removed", r), ("changed", c)) if x))
     return lines or ["no change in the extract"]
 
 
@@ -705,13 +1100,18 @@ def main() -> int:
     out = data_dir() / "master"
     ext = build(commit, out, a.refetch, a.keep_yaml)
     road = ext["road"]
+    hl = ext.get("produce_hajime_legend") or {}
     print(f"master {commit[:8]} → {out}: {len(road['schedules'])} road schedules, "
           f"{sum(len(s) for s in road['schedules'].values())} stages, {len(road['rivals'])} idols' rivals, "
           f"{len(road['exam_configs'])} exam configs, {len(ext['cards'])} cards, {len(ext['items'])} items, "
           f"{len(ext['drinks'])} drinks, "
           f"{sum(bool(c['options']) for c in ext['customs'].values())} customisable cards "
           f"({sum(len(c.get('variants') or []) for c in ext['customs'].values())} picks rendered, "
-          f"{sum(len(c.get('gaps') or []) for c in ext['customs'].values())} left out)")
+          f"{sum(len(c.get('gaps') or []) for c in ext['customs'].values())} left out), "
+          f"hajime legend ({len((hl.get('lessons') or {}).get('tiers') or {})} lesson tiers, "
+          f"{len(((hl.get('exams') or {}).get('auditions') or {}))} auditions, "
+          f"{len(((hl.get('events') or {}).get('suggestions') or []))} event choices, "
+          f"{len(hl.get('idols') or {})} idol cards)")
     if commit != COMMIT:
         print(f"note: {commit[:8]} is not the pin {COMMIT[:8]} ({PIN_FILE.relative_to(ROOT)}); --update moves the pin")
     return 0
