@@ -7,6 +7,7 @@ the run fails with what it saw instead.
 from __future__ import annotations
 
 import asyncio
+import collections
 import itertools
 import json
 import logging
@@ -528,6 +529,17 @@ PROCEDURES = [
 ]
 
 
+def _resolve_args(proc: Procedure, args: dict | None) -> dict[str, str]:
+    given = args or {}
+    if not proc.params:
+        return {str(k): str(v) for k, v in given.items()}
+    out: dict[str, str] = {}
+    for prm in proc.params:
+        value = str(given.get(prm.name, prm.default))
+        out[prm.name] = value if not prm.choices or value in prm.choices else prm.default
+    return out
+
+
 class Actions:
     def __init__(self, cfg: Config):
         self.cfg = cfg
@@ -538,6 +550,8 @@ class Actions:
         self.current: Run | None = None
         self.game: dict = {}  # the game host's latest game status: state, pid
         self.task: asyncio.Task | None = None
+        self.queue: collections.deque[dict] = collections.deque()
+        self._queue_ids = itertools.count(1)
         self._grabber: Grabber | None = None
         self.reader = Reader()  # OCR for procedures that read their own frames
 
@@ -557,6 +571,7 @@ class Actions:
                     self.ws = ws
                     log.info("connected to gateway")
                     await self.publish_catalogue()
+                    await self.publish_queue()
                     async for raw in ws:
                         if isinstance(raw, str):
                             await self._on(json.loads(raw))
@@ -592,18 +607,75 @@ class Actions:
                  "params": [{"name": a.name, "label": a.label, "default": a.default, "choices": list(a.choices),
                              "options": options(a), "many": a.many} for a in p.params]} for p in PROCEDURES]
 
+    def queue_snapshot(self) -> dict:
+        return {"items": list(self.queue)}
+
     async def publish_catalogue(self) -> None:
         await self.send(envelope("actions", {"procedures": self.catalogue()}))
 
     async def publish_run(self, r: Run) -> None:
         await self.send(envelope("action-run", r.report()))
 
+    async def publish_queue(self) -> None:
+        await self.send(envelope("action-queue", self.queue_snapshot()))
+
+    def _is_busy(self) -> bool:
+        return self.task is not None and not self.task.done()
+
+    async def _start_proc(self, proc: Procedure, args: dict | None = None) -> Run:
+        self.current = Run(self, proc, args)
+        if self.game.get("state") != "running":
+            self.current.state = "failed"
+            await self.current.step(f"the game is {self.game.get('state', 'not running')}", "error")
+            return self.current
+        self.task = asyncio.create_task(self._execute(self.current))
+        return self.current
+
+    async def queue_add(self, proc_id: str, args: dict | None = None) -> dict | None:
+        """Enqueue a procedure if a run is active, or start it immediately when idle."""
+        proc = next((x for x in PROCEDURES if x.id == proc_id), None)
+        if proc is None:
+            log.warning("queue_add: unknown procedure %r", proc_id)
+            return None
+        if self._is_busy():
+            item = {
+                "id": f"q{next(self._queue_ids)}",
+                "proc": proc.id,
+                "label": proc.label,
+                "args": _resolve_args(proc, args),
+                "queued_at": time.time(),
+            }
+            self.queue.append(item)
+            await self.publish_queue()
+            return item
+        await self._start_proc(proc, args)
+        await self.publish_queue()
+        return None
+
+    async def queue_remove(self, item_id: str) -> bool:
+        """Remove a pending item from the queue by id without affecting any active run."""
+        target = str(item_id)
+        for item in list(self.queue):
+            if str(item["id"]) == target:
+                self.queue.remove(item)
+                await self.publish_queue()
+                return True
+        return False
+
+    async def queue_clear(self) -> int:
+        """Clear all pending queued items without killing the active run."""
+        n = len(self.queue)
+        if n:
+            self.queue.clear()
+            await self.publish_queue()
+        return n
+
     async def _on(self, env: dict) -> None:
         topic, p = env.get("topic"), env.get("payload") or {}
         if topic == "status":
             self.game = p.get("game") or {}
             r = self.current
-            if r and self.task and not self.task.done() and (
+            if r and self._is_busy() and (
                     self.game.get("state") != "running" or self.game.get("pid") != r.pid):
                 r.abort = f"the game {self.game.get('state', 'stopped')} during the run"
                 self.task.cancel()
@@ -617,17 +689,33 @@ class Actions:
                     await self.publish_catalogue()
         elif topic == "action":
             if p.get("cancel"):
-                if self.task and not self.task.done():
+                if p.get("clear_queue"):
+                    await self.queue_clear()
+                if self._is_busy():
                     self.task.cancel()
+            elif "queue_add" in p:
+                qa = p.get("queue_add")
+                if isinstance(qa, dict):
+                    proc_id = qa.get("proc") or qa.get("run")
+                    args = qa.get("args")
+                elif isinstance(qa, str):
+                    proc_id = qa
+                    args = p.get("args")
+                else:
+                    proc_id = p.get("proc") or p.get("run")
+                    args = p.get("args")
+                if isinstance(proc_id, str):
+                    await self.queue_add(proc_id, args if isinstance(args, dict) else None)
+            elif "queue_remove" in p:
+                item_id = p.get("queue_remove")
+                if item_id is not None:
+                    await self.queue_remove(str(item_id))
+            elif p.get("queue_clear"):
+                await self.queue_clear()
             elif proc := next((x for x in PROCEDURES if x.id == p.get("run")), None):
-                if self.task and not self.task.done():
+                if self._is_busy():
                     return
-                self.current = Run(self, proc, p.get("args"))
-                if self.game.get("state") != "running":
-                    self.current.state = "failed"
-                    await self.current.step(f"the game is {self.game.get('state', 'not running')}", "error")
-                    return
-                self.task = asyncio.create_task(self._execute(self.current))
+                await self._start_proc(proc, p.get("args"))
 
     async def _execute(self, r: Run) -> None:
         await r.step(f"start {r.proc.label}" + "".join(f", {k}={v}" for k, v in r.args.items()))
@@ -649,6 +737,14 @@ class Actions:
         if feed is not None and feed.active:  # a battle cut off mid-way: the console's live view ends too
             await feed.emit(feed.end, None, result=r.state)
         await self.publish_catalogue()
+        if self.queue and not r.abort and self.game.get("state") == "running":
+            while self.queue:
+                nxt = self.queue.popleft()
+                proc = next((x for x in PROCEDURES if x.id == nxt["proc"]), None)
+                await self.publish_queue()
+                if proc is not None:
+                    await self._start_proc(proc, nxt["args"])
+                    break
 
 
 def main() -> None:

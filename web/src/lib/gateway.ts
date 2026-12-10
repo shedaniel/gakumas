@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ExamLive } from "./exam";
 import {
   parseInMessage,
+  type ActionQueueItem,
   type ActionRun,
   type BusInput,
   type ControlAction,
@@ -20,8 +21,12 @@ export type Gateway = {
   scene: Scene | null;
   procedures: Procedure[];
   run: ActionRun | null;
+  queue: ActionQueueItem[];
   runAction: (id: string, args: Record<string, string>) => void;
-  cancelAction: () => void;
+  queueAction: (id: string, args: Record<string, string>) => void;
+  removeQueuedAction: (itemId: string) => void;
+  clearActionQueue: () => void;
+  cancelAction: (clearQueue?: boolean) => void;
   log: LogRow[];
   clockOffset: number; // server time minus local time, seconds
   link: string | null;
@@ -54,7 +59,14 @@ function actionDetail(a: ActionRow) {
 }
 
 type OutTopic = "input" | "control" | "action";
-type OutPayload = InputEvent | ControlAction | { run: string; args: Record<string, string> } | { cancel: true };
+type OutPayload =
+  | InputEvent
+  | ControlAction
+  | { run: string; args: Record<string, string> }
+  | { queue_add: string; args: Record<string, string> }
+  | { queue_remove: string }
+  | { queue_clear: true }
+  | { cancel: true; clear_queue?: boolean };
 
 export function useGateway(): Gateway {
   const [connected, setConnected] = useState(false);
@@ -66,6 +78,7 @@ export function useGateway(): Gateway {
   const [scene, setScene] = useState<Scene | null>(null);
   const [procedures, setProcedures] = useState<Procedure[]>([]);
   const [run, setRun] = useState<ActionRun | null>(null);
+  const [queue, setQueue] = useState<ActionQueueItem[]>([]);
   const [examLive, setExamLive] = useState<ExamLive | null>(null);
   const loggedUntil = useRef(0);
   const wsRef = useRef<WebSocket | null>(null);
@@ -135,6 +148,9 @@ export function useGateway(): Gateway {
             }
             break;
           }
+          case "action-queue":
+            setQueue(env.payload.items);
+            break;
           case "scene":
             setScene(env.payload);
             break;
@@ -200,7 +216,19 @@ export function useGateway(): Gateway {
     (id: string, args: Record<string, string>) => send("action", { run: id, args }),
     [send],
   );
-  const cancelAction = useCallback(() => send("action", { cancel: true }), [send]);
+  const queueAction = useCallback(
+    (id: string, args: Record<string, string>) => send("action", { queue_add: id, args }),
+    [send],
+  );
+  const removeQueuedAction = useCallback(
+    (itemId: string) => send("action", { queue_remove: itemId }),
+    [send],
+  );
+  const clearActionQueue = useCallback(() => send("action", { queue_clear: true }), [send]);
+  const cancelAction = useCallback(
+    (clearQueue = false) => send("action", clearQueue ? { cancel: true, clear_queue: true } : { cancel: true }),
+    [send],
+  );
   const sendControl = useCallback(
     (c: ControlAction) => {
       send("control", c);
@@ -215,5 +243,27 @@ export function useGateway(): Gateway {
     return () => void actionListeners.current.delete(fn);
   }, []);
 
-  return { connected, status, layers, scene, procedures, run, runAction, cancelAction, log, clockOffset, link, dismissLink, sendInput, sendControl, onActionInput, examLive, setExamLive };
+  return {
+    connected,
+    status,
+    layers,
+    scene,
+    procedures,
+    run,
+    queue,
+    runAction,
+    queueAction,
+    removeQueuedAction,
+    clearActionQueue,
+    cancelAction,
+    log,
+    clockOffset,
+    link,
+    dismissLink,
+    sendInput,
+    sendControl,
+    onActionInput,
+    examLive,
+    setExamLive,
+  };
 }

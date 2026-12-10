@@ -160,6 +160,7 @@ class Hub:
         self.last_scene: dict | None = None
         self.last_actions: dict | None = None  # the procedure list from gk-actions
         self.last_run: dict | None = None  # the latest action-run report
+        self.last_queue: dict | None = None  # the latest action-queue snapshot from gk-actions
         self.last_exam_live: dict | None = None  # the latest exam-live message (a real battle's assist feed)
 
     async def to_browsers(self, text: str) -> None:
@@ -253,6 +254,8 @@ async def bus_endpoint(ws: WebSocket):
                     hub.last_actions = env
                 if env.get("topic") == "action-run" and role == "actions":
                     hub.last_run = env
+                if env.get("topic") == "action-queue" and role == "actions":
+                    hub.last_queue = env
                 if env.get("topic") == "exam-live" and role == "actions":
                     hub.last_exam_live = env
                 if env.get("topic") == "input" and role != "gamehost":
@@ -261,6 +264,9 @@ async def bus_endpoint(ws: WebSocket):
     finally:
         if hub.layers.get(role) is ws:
             del hub.layers[role]
+            if role == "actions":
+                hub.last_queue = None
+                await hub.to_browsers(envelope("action-queue", {"items": []}))
         log.info("layer disconnected: %s", role)
         await hub.to_browsers(envelope("layers", hub.layer_status()))
 
@@ -274,7 +280,7 @@ async def rpc_endpoint(ws: WebSocket):
         await ws.send_text(json.dumps(hub.last_status))
     if hub.last_scene:
         await ws.send_text(json.dumps(hub.last_scene))
-    for cached in (hub.last_actions, hub.last_run, hub.last_exam_live):
+    for cached in (hub.last_actions, hub.last_run, hub.last_queue, hub.last_exam_live):
         if cached:
             await ws.send_text(json.dumps(cached))
     try:
@@ -759,6 +765,44 @@ async def status_json(request: Request):
     return JSONResponse({"layers": hub.layer_status(), "status": hub.last_status})
 
 
+async def actions_queue_get(_req: Request):
+    """Pending action jobs from gk-actions' latest `action-queue` broadcast."""
+    env = hub.last_queue
+    payload = env.get("payload") if isinstance(env, dict) and isinstance(env.get("payload"), dict) else {"items": []}
+    return JSONResponse(payload, headers={"Cache-Control": "no-cache"})
+
+
+async def actions_queue_add(request: Request):
+    """Enqueue a procedure (or start immediately if idle) via the actions bus."""
+    b = await _body(request)
+    proc = b.get("proc")
+    if not isinstance(proc, str) or not proc.strip():
+        return _bad("proc: a procedure id")
+    args = b.get("args", {})
+    if args is None:
+        args = {}
+    if not isinstance(args, dict):
+        return _bad("args: an object")
+    if not await hub.to_layer("actions", envelope("action", {"queue_add": proc.strip(), "args": args})):
+        return _bad("actions service is not connected", 503)
+    return JSONResponse({"ok": True, "proc": proc.strip(), "args": args})
+
+
+async def actions_queue_remove(request: Request):
+    """Remove a single queued item by id without affecting any active run."""
+    item_id = request.path_params["item_id"]
+    if not await hub.to_layer("actions", envelope("action", {"queue_remove": item_id})):
+        return _bad("actions service is not connected", 503)
+    return JSONResponse({"ok": True, "id": item_id})
+
+
+async def actions_queue_clear(_req: Request):
+    """Clear all pending queued items without killing the active run."""
+    if not await hub.to_layer("actions", envelope("action", {"queue_clear": True})):
+        return _bad("actions service is not connected", 503)
+    return JSONResponse({"ok": True})
+
+
 async def spa(request: Request):
     rel = request.path_params.get("path", "")
     target = (WEB_DIST / rel).resolve()
@@ -786,6 +830,10 @@ app = Starlette(
         Route("/api/frame.jpg", frame_jpg),
         Route("/api/status", status_json),
         Route("/api/scene", scene_json),
+        Route("/api/actions/queue", actions_queue_get, methods=["GET"]),
+        Route("/api/actions/queue", actions_queue_add, methods=["POST"]),
+        Route("/api/actions/queue", actions_queue_clear, methods=["DELETE"]),
+        Route("/api/actions/queue/{item_id}", actions_queue_remove, methods=["DELETE"]),
         Route("/api/open-url", open_url, methods=["POST"]),
         Route("/api/zukan", zukan_json),
         Route("/zukan/{path:path}", zukan_file),

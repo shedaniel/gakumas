@@ -111,6 +111,7 @@ export type InMessage =
   | { topic: "scene"; ts: number; payload: Scene }
   | { topic: "actions"; ts: number; payload: { procedures: Procedure[] } }
   | { topic: "action-run"; ts: number; payload: ActionRun }
+  | { topic: "action-queue"; ts: number; payload: { items: ActionQueueItem[] } }
   | { topic: "hello"; ts: number; payload: { serverTime: number } }
   | { topic: "status"; ts: number; payload: HostStatus }
   | { topic: "layers"; ts: number; payload: Record<string, boolean> }
@@ -221,9 +222,20 @@ const actionRun = z.object({
 /** Progress of one procedure run: its steps so far and, while running, where it is about to tap. */
 export type ActionRun = z.infer<typeof actionRun>;
 
+const actionQueueItem = z.object({
+  id: z.string(),
+  proc: z.string(),
+  label: z.string().default(""),
+  args: z.record(z.string(), z.coerce.string()).default({}),
+  queued_at: num,
+});
+/** One pending procedure in gk-actions' FIFO run queue. */
+export type ActionQueueItem = z.infer<typeof actionQueueItem>;
+
 const inMessage = z.discriminatedUnion("topic", [
   z.object({ topic: z.literal("actions"), ts: num, payload: z.object({ procedures: z.array(procedure) }) }),
   z.object({ topic: z.literal("action-run"), ts: num, payload: actionRun }),
+  z.object({ topic: z.literal("action-queue"), ts: num, payload: z.object({ items: z.array(actionQueueItem) }) }),
   z.object({ topic: z.literal("scene"), ts: num, payload: scene }),
   z.object({ topic: z.literal("hello"), ts: num, payload: z.object({ serverTime: num }) }),
   z.object({ topic: z.literal("status"), ts: num, payload: hostStatus }),

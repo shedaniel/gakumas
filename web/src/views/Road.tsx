@@ -6,16 +6,19 @@ import {
   Flag,
   History,
   Layers,
+  ListOrdered,
   Loader2,
   Lock,
   PanelRight,
   Play,
+  Plus,
   RotateCw,
   Shuffle,
   Sparkles,
   Square,
   Star,
   Target,
+  Trash2,
   Trophy,
   X,
 } from "lucide-react";
@@ -24,6 +27,7 @@ import { usePanelRef, type PanelImperativeHandle } from "react-resizable-panels"
 import { Empty, Panel, PropList, StatusBadge, type Tone } from "@/components/common";
 import { Button } from "@/components/ui/button";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
@@ -37,6 +41,7 @@ import {
   type RoadStageCell,
   type RoadTraceRef,
 } from "@/lib/road";
+import type { ActionQueueItem } from "@/lib/proto";
 import { save, useStored, useStoredLayout } from "@/lib/storage";
 import { useMedia } from "@/lib/useMedia";
 import { cn } from "@/lib/utils";
@@ -154,10 +159,16 @@ export function RoadPage({ gw }: ViewProps) {
   const busy = gw.run?.state === "running";
   const canRun = actionsUp && !busy;
   const runTip = !actionsUp ? "Actions service offline" : busy ? `Running ${gw.run?.label ?? ""}` : null;
+  const queueTip = !actionsUp ? "Actions service offline" : null;
 
   const trigger = (proc: string, args: Record<string, string>) => {
     if (!canRun) return;
     gw.runAction(proc, args);
+  };
+
+  const enqueue = (proc: string, args: Record<string, string>) => {
+    if (!actionsUp) return;
+    gw.queueAction(proc, args);
   };
 
   const stageNums = useMemo(() => Array.from({ length: data?.stages ?? 27 }, (_, i) => i + 1), [data?.stages]);
@@ -201,6 +212,12 @@ export function RoadPage({ gw }: ViewProps) {
         )}
 
         <div className="ml-auto flex items-center gap-1">
+          <QueuePopover
+            queue={gw.queue}
+            actionsUp={actionsUp}
+            onRemove={gw.removeQueuedAction}
+            onClear={gw.clearActionQueue}
+          />
           <ActionButton
             size="sm"
             variant="outline"
@@ -388,10 +405,22 @@ export function RoadPage({ gw }: ViewProps) {
             {gw.run.steps.at(-1) && (
               <span className="hidden max-w-52 truncate lg:inline">{gw.run.steps.at(-1)?.text}</span>
             )}
-            <Button size="sm" variant="outline" className="h-5 px-1.5 text-[11px]" onClick={gw.cancelAction}>
+            {gw.queue.length > 0 && (
+              <span className="shrink-0 rounded bg-primary-soft px-1.5 py-0.5 text-[10px] font-medium text-primary tabular-nums">
+                +{gw.queue.length} queued
+              </span>
+            )}
+            <Button size="sm" variant="outline" className="h-5 px-1.5 text-[11px]" onClick={() => gw.cancelAction()}>
               <Square data-icon="inline-start" className="size-2.5" />
               Cancel
             </Button>
+          </div>
+        )}
+        {!busy && gw.queue.length > 0 && (
+          <div className="ml-auto flex items-center gap-1.5">
+            <span className="rounded bg-primary-soft px-1.5 py-0.5 text-[10px] font-medium text-primary tabular-nums">
+              {gw.queue.length} queued
+            </span>
           </div>
         )}
       </div>
@@ -402,11 +431,17 @@ export function RoadPage({ gw }: ViewProps) {
     <RoadDetail
       idol={activeIdol}
       cell={activeCell}
+      actionsUp={actionsUp}
       canRun={canRun}
       busy={busy}
       runTip={runTip}
+      queueTip={queueTip}
+      queue={gw.queue}
       onRun={trigger}
-      onCancel={gw.cancelAction}
+      onQueue={enqueue}
+      onRemoveQueue={gw.removeQueuedAction}
+      onClearQueue={gw.clearActionQueue}
+      onCancel={() => gw.cancelAction()}
       onClose={() => detailRef.current?.collapse()}
     />
   );
@@ -561,22 +596,140 @@ function ActionButton({
   );
 }
 
+function queueArgsSummary(item: ActionQueueItem): string {
+  const parts: string[] = [];
+  if (item.args.idol) parts.push(item.args.idol);
+  else if (item.args.idols) parts.push(item.args.idols);
+  if (item.args.stage) parts.push(`S${item.args.stage}`);
+  else if (item.args.upto) parts.push(`→${item.args.upto}`);
+  if (item.args.scenario) parts.push(item.args.scenario);
+  return parts.join(" · ");
+}
+
+function QueueList({
+  queue,
+  actionsUp,
+  onRemove,
+  onClear,
+}: {
+  queue: ActionQueueItem[];
+  actionsUp: boolean;
+  onRemove: (id: string) => void;
+  onClear: () => void;
+}) {
+  if (queue.length === 0) {
+    return <Empty icon={ListOrdered}>Queue empty</Empty>;
+  }
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="flex flex-col divide-y rounded-md border">
+        {queue.map((item, idx) => {
+          const detail = queueArgsSummary(item);
+          return (
+            <div key={item.id} className="flex min-h-7 items-center gap-2 px-2 py-1 text-xs">
+              <span className="w-4 shrink-0 text-[11px] text-muted-foreground tabular-nums">{idx + 1}.</span>
+              <div className="min-w-0 flex-1">
+                <div className="truncate font-medium">{item.label || item.proc}</div>
+                {detail && <div className="truncate text-[11px] text-muted-foreground">{detail}</div>}
+              </div>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    aria-label="Remove queued job"
+                    disabled={!actionsUp}
+                    className="size-6 shrink-0 text-muted-foreground hover:text-destructive"
+                    onClick={() => onRemove(item.id)}
+                  >
+                    <X className="size-3" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>Remove</TooltipContent>
+              </Tooltip>
+            </div>
+          );
+        })}
+      </div>
+      <div className="flex justify-end pt-0.5">
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={!actionsUp}
+          className="h-6 px-2 text-xs text-muted-foreground hover:text-destructive"
+          onClick={onClear}
+        >
+          <Trash2 data-icon="inline-start" className="size-3" />
+          Clear
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function QueuePopover({
+  queue,
+  actionsUp,
+  onRemove,
+  onClear,
+}: {
+  queue: ActionQueueItem[];
+  actionsUp: boolean;
+  onRemove: (id: string) => void;
+  onClear: () => void;
+}) {
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <Button size="sm" variant="outline" className="h-7 gap-1.5 px-2 text-xs">
+          <ListOrdered data-icon="inline-start" />
+          Queue
+          {queue.length > 0 && (
+            <span className="rounded bg-primary-soft px-1 text-[10px] font-semibold text-primary tabular-nums">
+              {queue.length}
+            </span>
+          )}
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-72 p-2.5">
+        <div className="mb-2 flex items-center justify-between text-xs font-semibold">
+          <span>Queue</span>
+          <span className="font-normal text-muted-foreground tabular-nums">{queue.length}</span>
+        </div>
+        <QueueList queue={queue} actionsUp={actionsUp} onRemove={onRemove} onClear={onClear} />
+      </PopoverContent>
+    </Popover>
+  );
+}
+
 function RoadDetail({
   idol,
   cell,
+  actionsUp,
   canRun,
   busy,
   runTip,
+  queueTip,
+  queue,
   onRun,
+  onQueue,
+  onRemoveQueue,
+  onClearQueue,
   onCancel,
   onClose,
 }: {
   idol: RoadIdol | null;
   cell: RoadStageCell | null;
+  actionsUp: boolean;
   canRun: boolean;
   busy: boolean;
   runTip: string | null;
+  queueTip: string | null;
+  queue: ActionQueueItem[];
   onRun: (proc: string, args: Record<string, string>) => void;
+  onQueue: (proc: string, args: Record<string, string>) => void;
+  onRemoveQueue: (id: string) => void;
+  onClearQueue: () => void;
   onCancel: () => void;
   onClose: () => void;
 }) {
@@ -588,6 +741,25 @@ function RoadDetail({
       </div>
     );
   }
+
+  const clearArgs = {
+    idol: idol.idol,
+    stage: String(cell.stage),
+    upto: String(cell.stage),
+    rank: "1",
+    memsets: "1",
+    fast: "1",
+    master_check: "1",
+  };
+  const climbArgs = {
+    idol: idol.idol,
+    stage: "",
+    upto: "27",
+    rank: "1",
+    memsets: "1",
+    fast: "1",
+    master_check: "1",
+  };
 
   const delta1 =
     cell.best_score != null && cell.target_rank1 != null ? cell.best_score - cell.target_rank1 : null;
@@ -623,77 +795,85 @@ function RoadDetail({
           icon={<Play />}
           summary={busy ? <StatusBadge tone="info">Running</StatusBadge> : undefined}
         >
-          <div className="grid grid-cols-2 gap-1.5">
-            <ActionButton
-              size="sm"
-              variant="default"
-              className="h-7 justify-start px-2 text-xs"
-              disabled={!canRun}
-              reason={runTip}
-              onClick={() =>
-                onRun("road-clear", {
-                  idol: idol.idol,
-                  stage: String(cell.stage),
-                  upto: String(cell.stage),
-                  rank: "1",
-                  memsets: "1",
-                  fast: "1",
-                  master_check: "1",
-                })
-              }
-            >
-              <Play data-icon="inline-start" />
-              Clear S{cell.stage}
-            </ActionButton>
-            <ActionButton
-              size="sm"
-              variant="outline"
-              className="h-7 justify-start px-2 text-xs"
-              disabled={!canRun}
-              reason={runTip}
-              onClick={() =>
-                onRun("road-clear", {
-                  idol: idol.idol,
-                  stage: "",
-                  upto: "27",
-                  rank: "1",
-                  memsets: "1",
-                  fast: "1",
-                  master_check: "1",
-                })
-              }
-            >
-              <Sparkles data-icon="inline-start" />
-              Climb → 27
-            </ActionButton>
-            <ActionButton
-              size="sm"
-              variant="outline"
-              className="h-7 justify-start px-2 text-xs"
-              disabled={!canRun}
-              reason={runTip}
-              onClick={() =>
-                onRun("road-scout", {
-                  idols: idol.idol,
-                  stage: String(cell.stage),
-                  master_check: "1",
-                })
-              }
-            >
-              <Compass data-icon="inline-start" />
-              Scout S{cell.stage}
-            </ActionButton>
-            <ActionButton
-              size="sm"
-              variant="outline"
-              className="h-7 justify-start px-2 text-xs"
-              disabled={!canRun}
-              reason={runTip}
-              onClick={() => onRun("road-memories", { idol: idol.idol, subs: "1" })}
-            >
-              <Layers data-icon="inline-start" />
-              Memories
-            </ActionButton>
+          <div className="flex flex-col gap-1.5">
+            <div className="flex gap-1.5">
+              <ActionButton
+                size="sm"
+                variant="default"
+                className="h-7 flex-1 justify-start px-2 text-xs"
+                disabled={!canRun}
+                reason={runTip}
+                onClick={() => onRun("road-clear", clearArgs)}
+              >
+                <Play data-icon="inline-start" />
+                Clear S{cell.stage}
+              </ActionButton>
+              <ActionButton
+                size="sm"
+                variant="secondary"
+                className="h-7 shrink-0 px-2 text-xs"
+                disabled={!actionsUp}
+                reason={queueTip}
+                onClick={() => onQueue("road-clear", clearArgs)}
+              >
+                <Plus data-icon="inline-start" />
+                Queue
+              </ActionButton>
+            </div>
+            <div className="flex gap-1.5">
+              <ActionButton
+                size="sm"
+                variant="outline"
+                className="h-7 flex-1 justify-start px-2 text-xs"
+                disabled={!canRun}
+                reason={runTip}
+                onClick={() => onRun("road-clear", climbArgs)}
+              >
+                <Sparkles data-icon="inline-start" />
+                Climb → 27
+              </ActionButton>
+              <ActionButton
+                size="sm"
+                variant="secondary"
+                className="h-7 shrink-0 px-2 text-xs"
+                disabled={!actionsUp}
+                reason={queueTip}
+                onClick={() => onQueue("road-clear", climbArgs)}
+              >
+                <Plus data-icon="inline-start" />
+                Queue
+              </ActionButton>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              <ActionButton
+                size="sm"
+                variant="outline"
+                className="h-7 justify-start px-2 text-xs"
+                disabled={!canRun}
+                reason={runTip}
+                onClick={() =>
+                  onRun("road-scout", {
+                    idols: idol.idol,
+                    stage: String(cell.stage),
+                    master_check: "1",
+                  })
+                }
+              >
+                <Compass data-icon="inline-start" />
+                Scout S{cell.stage}
+              </ActionButton>
+              <ActionButton
+                size="sm"
+                variant="outline"
+                className="h-7 justify-start px-2 text-xs"
+                disabled={!canRun}
+                reason={runTip}
+                onClick={() => onRun("road-memories", { idol: idol.idol, subs: "1" })}
+              >
+                <Layers data-icon="inline-start" />
+                Memories
+              </ActionButton>
+            </div>
           </div>
           {busy && (
             <Button size="sm" variant="destructive" className="mt-2 h-7 w-full text-xs" onClick={onCancel}>
@@ -716,6 +896,18 @@ function RoadDetail({
             </Button>
           )}
         </Panel>
+
+        {/* Action Queue */}
+        {queue.length > 0 && (
+          <Panel
+            id="road.queue"
+            title="Queue"
+            icon={<ListOrdered />}
+            summary={<StatusBadge tone="info">{queue.length}</StatusBadge>}
+          >
+            <QueueList queue={queue} actionsUp={actionsUp} onRemove={onRemoveQueue} onClear={onClearQueue} />
+          </Panel>
+        )}
 
         {/* Stage target vs best */}
         <Panel
