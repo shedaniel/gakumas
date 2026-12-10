@@ -85,6 +85,7 @@ class State:
         "delayed", "triggers", "repeat", "next_cost",
         "turn_over", "done", "skipped", "trouble", "last_type", "turn_types", "extra_draw",
         "meta", "meta_half", "unfresh", "whim", "forced", "chosen", "known",
+        "reshuffle_u", "reshuffle_pos",
     )
 
     def copy(self) -> "State":   # replaced below by a generated, unrolled version (the hot path of search)
@@ -169,6 +170,8 @@ def new_state(deck: list[Card], turns: list[float], stamina: int, rng: random.Ra
     s.forced = ()
     s.chosen = ()
     s.known = 0
+    s.reshuffle_u = ()    # tuple of (lo, hi) continuous-stream backward-FY intervals for reshuffle prediction
+    s.reshuffle_pos = 0   # current offset into reshuffle_u (advances by n - 1 on each reshuffle of size n >= 2)
     for i, c in enumerate(deck):   # 成長 effects watch from the start
         for e in c.effects:
             if isinstance(e, Growth):
@@ -384,14 +387,54 @@ def shuffle_pile(s: State, rng: random.Random) -> None:
         rng.shuffle(s.deck)
 
 
+def _reshuffle(s: State, rng: random.Random) -> None:
+    """Reshuffle `s.discard` into `s.deck` (top = end of list).
+
+    When `s.reshuffle_u` carries inferred backward Fisher-Yates `[lo, hi)` intervals for the deal's
+    continuous RNG stream starting at `s.reshuffle_pos`, run backward FY (`for i = n-1 down to 1:
+    swap(arr[i], arr[floor(u_k * (i+1))])`, front-draw -> reversed onto `s.deck`) sampling each `u_k`
+    uniformly from `[lo_k, hi_k)` and advancing `s.reshuffle_pos += n - 1`. Otherwise fall back to
+    `rng.shuffle(s.deck)`."""
+    n = len(s.discard)
+    if s.reshuffle_u and s.reshuffle_pos < len(s.reshuffle_u) and n >= 2:
+        arr = s.discard
+        s.discard = []
+        pos = s.reshuffle_pos
+        u_len = len(s.reshuffle_u)
+        for step in range(n - 1):
+            i = n - 1 - step
+            m = i + 1
+            idx = pos + step
+            if idx < u_len:
+                lo, hi = s.reshuffle_u[idx]
+                if 0.0 <= lo < hi <= 1.0:
+                    eps = min(1e-12, (hi - lo) * 1e-6)
+                    u = (lo + eps) + (hi - lo - 2.0 * eps) * rng.random()
+                    j = int(u * m)
+                    if j >= m:
+                        j = m - 1
+                else:
+                    j = rng.randrange(m)
+            else:
+                j = rng.randrange(m)
+            arr[i], arr[j] = arr[j], arr[i]
+        s.reshuffle_pos = pos + (n - 1)
+        arr.reverse()
+        s.deck = arr
+        return
+    s.deck = s.discard
+    s.discard = []
+    if s.reshuffle_u and n >= 2:
+        s.reshuffle_pos += n - 1
+    rng.shuffle(s.deck)
+
+
 def _draw(s: State, rng: random.Random, n: int = 1) -> None:
     for _ in range(n):
         if not s.deck:
             if not s.discard:
                 return
-            s.deck = s.discard
-            s.discard = []
-            rng.shuffle(s.deck)
+            _reshuffle(s, rng)
         i = s.deck.pop()
         if len(s.hand) < HAND_MAX:
             s.hand.append(i)

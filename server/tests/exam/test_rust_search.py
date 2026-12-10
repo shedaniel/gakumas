@@ -431,3 +431,48 @@ def test_memsets_rank_rust_vs_python(monkeypatch):
     assert set(r1["sets"][0].keys()) == set(py_r["sets"][0].keys())
     assert set(r1["stability"].keys()) == set(py_r["stability"].keys())
     assert r1["sets"][0]["race"]["n"] == 2 and r1["sets"][0]["greedy"]["n"] == 16
+
+
+# ───────────────────────────── 6. Backward-FY Reshuffle Prediction Parity ─────────────────────────────
+
+def test_reshuffle_u_python_rust_parity_across_r1_and_r2():
+    _needs_rust()
+    from gk.exam import deals
+
+    lib = load_cards()
+    deck_names = ["アピールの基本", "ポーズの基本", "表情の基本", "目線の基本", "振る舞いの基本", "ステージングの基本"]
+    u = [0.21, 0.77, 0.09, 0.61, 0.34, 0.88, 0.15, 0.49, 0.92, 0.11]
+    ru = [[x - 0.001, x + 0.001] for x in u]
+    deal = {"order": deck_names, "reshuffle_u": ru}
+
+    s_py = sim.new_state([lib[n] for n in deck_names], [2.0] * 8, 30, random.Random(0), lib=lib, start=False)
+    s_py.deck = list(reversed(range(len(deck_names))))
+    s_py.known = len(deck_names)
+    assert deals.apply(s_py, deal) == len(ru)
+    sim.begin(s_py, random.Random(0))
+
+    ex = _rust.state_to_exam(s_py, seed=123)
+    assert ex is not None
+    assert ex.reshuffle_pos == 0
+
+    for t in range(6):
+        assert ex.hand == list(s_py.hand), f"T{t+1} hand mismatch"
+        assert ex.deck == list(s_py.deck), f"T{t+1} deck mismatch"
+        assert ex.discard == list(s_py.discard), f"T{t+1} discard mismatch"
+        assert ex.reshuffle_pos == s_py.reshuffle_pos, f"T{t+1} reshuffle_pos mismatch"
+        assert ex.score == s_py.score
+        sim.step(s_py, sim.REST, random.Random(t + 7))
+        ex.step(sim.REST)
+    assert s_py.reshuffle_pos == ex.reshuffle_pos == 15
+
+    # Rust race search also preserves reshuffle_u across worlds (all worlds see pinned R1+R2!)
+    s_search = sim.new_state([lib[n] for n in deck_names], [2.0] * 6, 30, random.Random(0), lib=lib, start=False)
+    s_search.deck = list(reversed(range(len(deck_names))))
+    s_search.known = len(deck_names)
+    deals.apply(s_search, deal)
+    sim.begin(s_search, random.Random(0))
+    st = search.evaluate(s_search.copy(), max_rollouts=24, rng=random.Random(1), workers=2)
+    assert set(st.keys()) == set(sim.legal_actions(s_search))
+    # With pinned opening + pinned R1, greedy playout scores across worlds should have zero variance for REST!
+    rest_samples = st.samples[sim.REST]
+    assert len(rest_samples) >= 4 and len(set(rest_samples)) == 1

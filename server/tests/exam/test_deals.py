@@ -179,3 +179,159 @@ def test_predict_reshuffle_same_pile_then_same_size_permutation():
     assert deals.predict_reshuffle(tries, 0, ["A", "B"]) is None
     assert deals.predict_reshuffle(tries, 1, ["A", "B", "C"]) is None
     assert deals.permutation(["A", "A", "B"], ["A", "B", "A"]) == [0, 2, 1]
+
+
+def test_backward_fy_intervals_and_intersection_match_stage12_live_data():
+    # Live 氷渡香名江-12 E0 (n=12), E0-swapped-tail, E1a (n=12), E3a (n=11), E3b (n=11)
+    src12 = [f"C{i}" for i in range(12)]
+    p12 = [9, 6, 2, 5, 7, 1, 10, 11, 8, 3, 0, 4]
+    p11 = [5, 8, 6, 3, 1, 9, 10, 7, 2, 0, 4]
+    got12 = [src12[i] for i in p12]
+    got12_swap = got12[:-2] + [got12[-1], got12[-2]]
+    src11_a = [c for c in src12 if c != "C4"]
+    got11_a = [src11_a[i] for i in p11]
+    src11_b = [c for c in src12 if c != "C5"]
+    got11_b = [src11_b[i] for i in p11]
+
+    iv12 = deals.backward_fy_intervals(src12, got12)
+    iv11 = deals.backward_fy_intervals(src11_a, got11_a)
+    assert iv12 is not None and len(iv12) == 11
+    assert iv11 is not None and len(iv11) == 10
+    merged = deals.intersect_intervals(iv12, iv11)
+    assert merged is not None and len(merged) == 11
+    # 1-card-short draw completes uniquely
+    assert deals.backward_fy_intervals(src12, got12[:-1]) == iv12
+
+    # infer_reshuffle_u handles swapped last-2 hand order (7287) and intersects cleanly
+    tries = [
+        {"reshuffles": [{"turn": 5, "src": src12, "got": got12}]},
+        {"reshuffles": [{"turn": 5, "src": src12, "got": got12_swap}]},
+        {"reshuffles": [{"turn": 5, "src": src11_a, "got": got11_a}]},
+    ]
+    ru = deals.infer_reshuffle_u(tries)
+    assert len(ru) == 11
+    assert deals.reshuffle_pin_stats(ru, 12, pos=0) == (11, 11)
+    assert deals.reshuffle_pin_stats(ru, 11, pos=0) == (10, 10)
+    # Reordered E1 and swapped E3b are predicted 100% deterministically across all RNG seeds
+    src12_reord = src12[:6] + [src12[8], src12[6], src12[7]] + src12[9:]
+    for seed in range(10):
+        rng = random.Random(seed)
+        assert deals.sample_reshuffle_u(ru, src12_reord, 0, rng) == [src12_reord[i] for i in p12]
+        assert deals.sample_reshuffle_u(ru, src11_b, 0, rng) == got11_b
+
+
+def test_infer_reshuffle_u_continuous_stream_across_r1_and_r2_rejects_shifted_r2():
+    # True continuous uniform stream across R1 and R2
+    u = [0.38, 0.04, 0.31, 0.92, 0.59, 0.08, 0.25, 0.85, 0.41, 0.72, 0.22,
+         0.81, 0.14, 0.63, 0.48, 0.91, 0.05, 0.36, 0.77, 0.18, 0.55]
+    # Try A: R1 n=12 (11 calls u[0..10]), R2 n=9 (8 calls u[11..18])
+    r1_a_src = [f"A{i}" for i in range(12)]
+    r1_a_got = deals.backward_fy_shuffle(r1_a_src, u[0:11])
+    r2_a_src = [f"B{i}" for i in range(9)]
+    r2_a_got = deals.backward_fy_shuffle(r2_a_src, u[11:19])
+    # Try B: R1 n=13 (12 calls u[0..11]), R2 n=8 (7 calls u[12..18])
+    r1_b_src = [f"A{i}" for i in range(13)]
+    r1_b_got = deals.backward_fy_shuffle(r1_b_src, u[0:12])
+    r2_b_src = [f"B{i}" for i in range(8)]
+    r2_b_got = deals.backward_fy_shuffle(r2_b_src, u[12:19])
+    # Try C: same R1 n=12, but shifted R2 (e.g. random-effect card consumed extra RNG)
+    r2_c_src = [f"B{i}" for i in range(9)]
+    r2_c_got = deals.backward_fy_shuffle(r2_c_src, [0.95, 0.95, 0.95, 0.95, 0.95, 0.95, 0.95, 0.95])
+
+    ru = deals.infer_reshuffle_u([
+        {"reshuffles": [{"turn": 5, "src": r1_a_src, "got": r1_a_got}, {"turn": 10, "src": r2_a_src, "got": r2_a_got}]},
+        {"reshuffles": [{"turn": 5, "src": r1_b_src, "got": r1_b_got}, {"turn": 10, "src": r2_b_src, "got": r2_b_got}]},
+        {"reshuffles": [{"turn": 5, "src": r1_a_src, "got": r1_a_got}, {"turn": 10, "src": r2_c_src, "got": r2_c_got}]},
+    ])
+    assert len(ru) == 19
+    for uk, (lo, hi) in zip(u[:19], ru):
+        assert lo <= uk < hi
+    # Predicting Try B's R2 at pos=12 from Try A alone pins all 7 steps!
+    ru_a = deals.infer_reshuffle_u([
+        {"reshuffles": [{"turn": 5, "src": r1_a_src, "got": r1_a_got}, {"turn": 10, "src": r2_a_src, "got": r2_a_got}]},
+    ])
+    assert deals.reshuffle_pin_stats(ru_a, 8, pos=12) == (7, 7)
+    assert deals.sample_reshuffle_u(ru_a, r2_b_src, pos=12, rng=random.Random(7)) == r2_b_got
+
+
+def test_sim_reshuffle_u_deterministic_pinned_and_bounded_straddling_and_speculate_key():
+    from gk.exam import speculate
+    from gk.exam.effects import load_cards
+
+    lib = load_cards()
+    deck_names = NAMES[:6]  # 6 distinct cards: 2 turns of 3 draws before R1
+    u = [0.21, 0.77, 0.09, 0.61, 0.34, 0.88, 0.15, 0.49, 0.92, 0.11]
+    ru_pinned = [[x - 0.001, x + 0.001] for x in u]
+    deal = {"order": deck_names, "reshuffle_u": ru_pinned}
+
+    # Play REST every turn across R1 and R2; every RNG seed must draw the exact backward-FY sequence
+    seen_histories = set()
+    for seed in range(6):
+        s = sim.new_state([lib[n] for n in deck_names], [1.0] * 8, 30, random.Random(0), lib=lib, start=False)
+        s.deck = list(reversed(range(len(deck_names))))  # top = 0, 1, 2, 3, 4, 5
+        assert deals.apply(s, deal) == len(ru_pinned)
+        sim.begin(s, random.Random(seed))
+        hands = []
+        for _ in range(6):
+            hands.append(tuple(s.hand))
+            sim.step(s, sim.REST, random.Random(seed + 100))
+        seen_histories.add((tuple(hands), s.reshuffle_pos))
+    assert len(seen_histories) == 1
+    hands0, final_pos = next(iter(seen_histories))
+    assert hands0[0] == (0, 1, 2) and hands0[1] == (3, 4, 5)
+    exp_r1 = deals.backward_fy_shuffle([0, 1, 2, 3, 4, 5], u[0:5])
+    assert list(hands0[2]) + list(hands0[3]) == exp_r1
+    exp_r2 = deals.backward_fy_shuffle(exp_r1, u[5:10])
+    assert list(hands0[4]) + list(hands0[5]) == exp_r2
+    assert final_pos == 15  # T6->T7 also triggers R3 past len(reshuffle_u)
+
+    # Straddling interval: [0.4, 0.6) for m=4 overlaps ONLY j=1 ([0.25,0.5)) and j=2 ([0.5,0.75))
+    s_base = sim.new_state([lib[n] for n in deck_names[:4]], [1.0] * 4, 30, random.Random(0), lib=lib, start=False)
+    s_base.deck = []
+    s_base.discard = [0, 1, 2, 3]
+    s_base.reshuffle_u = ((0.4, 0.6), (0.01, 0.05), (0.01, 0.05))
+    s_base.reshuffle_pos = 0
+    last_cards = set()
+    for seed in range(80):
+        c = s_base.copy()
+        sim._draw(c, random.Random(seed), 4)
+        last_cards.add(c.hand[3])  # arr[3] was placed at step 0 (m=4)
+    assert last_cards == {1, 2}
+
+    # speculate.decision_key distinguishes discard order when reshuffle_u is active
+    s1 = s_base.copy()
+    s2 = s_base.copy()
+    s2.discard = [1, 0, 2, 3]
+    assert speculate.decision_key(s1) != speculate.decision_key(s2)
+
+
+def test_known_extends_across_pinned_reshuffle_and_turns_off_on_mismatch():
+    deck = NAMES[:6]  # 6 distinct cards
+    u = [0.21, 0.77, 0.09, 0.61, 0.34]
+    ru = [[x - 0.001, x + 0.001] for x in u]
+    exp_r1 = deals.backward_fy_shuffle(deck, u)
+
+    m = mirror(deck)
+    m.known = deals.Known(deck, len(deck), reshuffle_u=ru)
+    m.sync_hand(deck[:3])
+    assert m.s.known == 3 and m.s.reshuffle_u
+    m.end_turn()
+    m.sync_hand(deck[3:6])
+    assert m.s.known == 0
+    # Turn 2 -> 3 triggers a 100%-pinned R1 reshuffle inside Mirror.end_turn()
+    m.end_turn()
+    assert m.s.reshuffle_pos == 5
+    m.sync_hand(exp_r1[:3])
+    assert m.known.on and m.s.known == 3
+    assert [m.s.cards[i].name for i in reversed(m.s.deck)] == exp_r1[3:]
+
+    # Mismatched post-reshuffle hand cleanly turns off Known and clears reshuffle_u
+    m2 = mirror(deck)
+    m2.known = deals.Known(deck, len(deck), reshuffle_u=ru)
+    m2.sync_hand(deck[:3])
+    m2.end_turn()
+    m2.sync_hand(deck[3:6])
+    m2.end_turn()
+    m2.sync_hand(exp_r1[3:])  # wrong cards for T3!
+    assert not m2.known.on and m2.known.why == "reshuffle prediction mismatched"
+    assert m2.s.known == 0 and m2.s.reshuffle_u == ()

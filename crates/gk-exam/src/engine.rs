@@ -171,6 +171,8 @@ pub fn new_state_with_pool<R: ExamRng>(
         unfresh: false,
         whim: SmallVec::new(),
         known: 0,
+        reshuffle_u: None,
+        reshuffle_pos: 0,
         forced: Vec::new(),
         chosen: Vec::new(),
         skipped: BTreeMap::new(),
@@ -493,14 +495,57 @@ pub fn shuffle_pile<R: ExamRng>(s: &mut State, rng: &mut R) {
     rng.shuffle(&mut s.deck[..n]);
 }
 
+/// Reshuffle `s.discard` into `s.deck` (top = `deck.last()`).
+///
+/// When `s.reshuffle_u` carries inferred backward Fisher-Yates `[lo, hi)` intervals for the
+/// deal's continuous RNG stream starting at `s.reshuffle_pos`, run backward FY
+/// (`for i = n-1 down to 1: swap(arr[i], arr[floor(u_k * (i+1))])`, front-draw -> reversed onto
+/// `s.deck`) sampling each `u_k` uniformly from `[lo_k, hi_k)` and advancing `s.reshuffle_pos += n - 1`.
+/// Otherwise fall back to `rng.shuffle_instances(&mut s.deck)`.
+fn reshuffle_discard<R: ExamRng>(s: &mut State, rng: &mut R) {
+    let n = s.discard.len();
+    if let Some(ref stream) = s.reshuffle_u {
+        if s.reshuffle_pos < stream.len() && n >= 2 {
+            let mut arr = std::mem::take(&mut s.discard);
+            let pos = s.reshuffle_pos;
+            for step in 0..(n - 1) {
+                let i = n - 1 - step;
+                let m = i + 1;
+                let idx = pos + step;
+                let j = if idx < stream.len() {
+                    let (lo, hi) = stream[idx];
+                    if lo >= 0.0 && lo < hi && hi <= 1.0 {
+                        let eps = 1e-12_f64.min((hi - lo) * 1e-6);
+                        let u = (lo + eps) + (hi - lo - 2.0 * eps) * rng.next_f64();
+                        ((u * (m as f64)) as usize).min(m - 1)
+                    } else {
+                        rng.gen_range(m)
+                    }
+                } else {
+                    rng.gen_range(m)
+                };
+                arr.swap(i, j);
+            }
+            s.reshuffle_pos = pos + (n - 1);
+            arr.reverse();
+            s.deck = arr;
+            return;
+        }
+        if n >= 2 {
+            s.reshuffle_pos += n - 1;
+        }
+    }
+    std::mem::swap(&mut s.deck, &mut s.discard);
+    rng.shuffle_instances(&mut s.deck);
+}
+
 fn draw_cards<R: ExamRng>(s: &mut State, rng: &mut R, n: usize) {
     for _ in 0..n {
         if s.deck.is_empty() {
             if s.discard.is_empty() {
                 return;
             }
-            std::mem::swap(&mut s.deck, &mut s.discard);
-            rng.shuffle_instances(&mut s.deck);
+            reshuffle_discard(s, rng);
         }
         let Some(inst) = s.deck.pop() else {
             return;

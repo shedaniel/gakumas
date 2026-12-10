@@ -906,3 +906,69 @@ fn full_rollout_with_real_rule_db() {
     assert_eq!(s.turn, turns.len() + 1);
     let _ = BTreeSet::<String>::new();
 }
+
+#[test]
+fn reshuffle_u_backward_fy_pinned_continuous_and_straddling() {
+    use std::sync::Arc;
+
+    // 6 distinct cards: 2 turns of 3 draws per cycle; R1 consumes 5 uniforms, R2 consumes next 5.
+    let deck: Vec<Card> = (0..6)
+        .map(|i| mk_card(&format!("C{i}"), vec![score_eff((i + 1) as i32)]))
+        .collect();
+    let u = [0.21, 0.77, 0.09, 0.61, 0.34, 0.88, 0.15, 0.49, 0.92, 0.11];
+    let intervals: Vec<(f64, f64)> = u.iter().map(|&x| (x - 0.001, x + 0.001)).collect();
+
+    let back_fy = |src: &[usize], us: &[f64]| -> Vec<usize> {
+        let mut arr = src.to_vec();
+        let n = arr.len();
+        for step in 0..(n - 1) {
+            let i = n - 1 - step;
+            let m = i + 1;
+            let j = ((us[step] * (m as f64)) as usize).min(m - 1);
+            arr.swap(i, j);
+        }
+        arr
+    };
+    let exp_r1 = back_fy(&[0, 1, 2, 3, 4, 5], &u[0..5]);
+    let exp_r2 = back_fy(&exp_r1, &u[5..10]);
+
+    for seed in 0..8u64 {
+        let mut rng = Rng::seed_from_u64(seed);
+        let mut s = new_state(&deck, &[1.0; 8], 30, &mut rng, None, None, false);
+        s.deck = (0..6).rev().collect(); // top = 0, 1, 2, 3, 4, 5
+        s.reshuffle_u = Some(Arc::from(intervals.clone().into_boxed_slice()));
+        s.reshuffle_pos = 0;
+        begin(&mut s, &mut rng);
+
+        let mut hands = Vec::new();
+        for _ in 0..6 {
+            hands.push(s.hand.to_vec());
+            step(&mut s, Action::Rest, &mut rng);
+        }
+        assert_eq!(hands[0], vec![0, 1, 2]);
+        assert_eq!(hands[1], vec![3, 4, 5]);
+        assert_eq!([hands[2].clone(), hands[3].clone()].concat(), exp_r1);
+        assert_eq!([hands[4].clone(), hands[5].clone()].concat(), exp_r2);
+        assert_eq!(s.reshuffle_pos, 15); // T6->T7 triggered R3 (pos 10 -> 15)
+    }
+
+    // Straddling interval: [0.4, 0.6) for m=4 overlaps ONLY j=1 and j=2
+    let deck4: Vec<Card> = (0..4)
+        .map(|i| mk_card(&format!("D{i}"), vec![score_eff(1)]))
+        .collect();
+    let straddle: Arc<[(f64, f64)]> = Arc::from(vec![(0.4, 0.6), (0.01, 0.05), (0.01, 0.05)]);
+    let mut last_cards = BTreeSet::new();
+    for seed in 0..100u64 {
+        let mut rng = Rng::seed_from_u64(seed);
+        let mut s = new_state(&deck4, &[1.0; 4], 30, &mut rng, None, None, false);
+        s.deck.clear();
+        s.discard = smallvec::smallvec![0, 1, 2, 3];
+        s.reshuffle_u = Some(Arc::clone(&straddle));
+        s.reshuffle_pos = 0;
+        begin(&mut s, &mut rng);
+        assert_eq!(s.reshuffle_pos, 3);
+        assert_eq!(s.deck.len(), 1);
+        last_cards.insert(s.deck[0]);
+    }
+    assert_eq!(last_cards, BTreeSet::from([1, 2]));
+}

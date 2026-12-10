@@ -10,10 +10,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools" / "exam"))
 import reshuffle_study as rs  # noqa: E402
 
 
-def _sim_fy(src: list[str], uniforms: list[float], backward: bool, rev_src: bool, draw_k: int) -> list[str]:
+def _sim_fy(
+    src: list[str], uniforms: list[float], backward: bool, rev_src: bool, draw_k: int, draw_front: bool = False
+) -> list[str]:
     """Simulate a seeded Fisher-Yates shuffle driven by uniform draws `uniforms`."""
     arr = list(reversed(src)) if rev_src else list(src)
     n = len(arr)
+    if backward and draw_front:
+        for step in range(n - 1):
+            i = n - 1 - step
+            m = i + 1
+            j = int(uniforms[step] * m)
+            arr[i], arr[j] = arr[j], arr[i]
+        return arr[:draw_k]
     out: list[str] = []
     if not backward:
         for i in range(min(draw_k, n)):
@@ -38,15 +47,17 @@ def test_fy_intervals_and_overlap_match_same_uniform_stream_for_all_variants():
     src2 = [f"C{i}" for i in range(10) if i != 2]  # pile size 9 (e.g. once card removed)
     uniforms = [0.23, 0.71, 0.08, 0.55, 0.91, 0.37, 0.62, 0.14, 0.83, 0.40]
 
-    for _, backward, rev_src in rs.FY_VARIANTS:
-        got1 = _sim_fy(src1, uniforms, backward, rev_src, draw_k=6)
-        got2 = _sim_fy(src2, uniforms, backward, rev_src, draw_k=6)
-        iv1 = rs.fy_intervals(src1, got1, backward, rev_src)
-        iv2 = rs.fy_intervals(src2, got2, backward, rev_src)
+    for _, backward, rev_src, draw_front in rs.FY_VARIANTS:
+        k1 = len(src1) if (backward and draw_front) else 6
+        k2 = len(src2) if (backward and draw_front) else 6
+        got1 = _sim_fy(src1, uniforms, backward, rev_src, draw_k=k1, draw_front=draw_front)
+        got2 = _sim_fy(src2, uniforms, backward, rev_src, draw_k=k2, draw_front=draw_front)
+        iv1 = rs.fy_intervals(src1, got1, backward, rev_src, draw_front=draw_front)
+        iv2 = rs.fy_intervals(src2, got2, backward, rev_src, draw_front=draw_front)
         assert iv1 is not None and iv2 is not None
-        assert len(iv1) == 6 and len(iv2) == 6
+        want_k = 8 if (backward and draw_front) else 6
         hits, tot = rs.overlap_count(iv1, iv2)
-        assert hits == tot == 6
+        assert hits == tot == want_k
 
 
 def test_fy_intervals_skips_trivial_last_step_and_rejects_invalid_got():
@@ -125,7 +136,7 @@ def test_compare_and_verdict_e0_e1_e2_e3_e4():
     assert an["opening"]["consistent"] is True
     assert an["verdict"]["E0"].startswith("SUPPORTED")
     assert an["verdict"]["E3"].startswith("FY-SUPPORTED")
-    assert "back+asc" in an["verdict"]["E3"]
+    assert "back_end+asc" in an["verdict"]["E3"]
     assert "cross-reshuffle" in an["verdict"]["E4"]
 
     rep = rs.format_report("テスト", 1, "set:M#0", deal, an)
@@ -150,6 +161,43 @@ def test_load_deals_from_explicit_trace_files(tmp_path):
 
     recs = rs.load_deals([tmp_path], tmp_path)
     assert len(recs) == 1
+    d = next(iter(recs[0]["deals"].values()))
+    an = rs.analyze_deal(d)
+    assert len(an["tries"]) == 2
+    assert an["verdict"]["E0"].startswith("SUPPORTED (3/3")
+
+
+def test_turn_set_match_and_multi_battle_segment_splitting(tmp_path):
+    # Unordered cards drawn in the same turn batch count as a match
+    a = ["C0", "C1", "C2", "C3", "C4"]
+    b = ["C0", "C1", "C2", "C4", "C3"]
+    assert rs.turn_set_match(a, b, [1, 2, 2]) == (5, 5)
+    assert rs.turn_set_match(a, b, [3, 1, 1]) == (3, 5)
+
+    # Multi-battle appended trace file (two battles separated by a final mark) splits cleanly
+    deck = ["A", "B", "C", "D", "E", "F"]
+    cfg = {"idol": "テスト", "stage": 3, "deck": deck}
+    p = tmp_path / "テスト-3-200.jsonl"
+    lines = [
+        {"t": 1, "turn": 1, "turns_left": 6, "hud": {"hp": 30}, "hand": deck[:3], "play": "SKIP"},
+        {"t": 2, "turn": 2, "turns_left": 5, "hud": {"hp": 30}, "hand": deck[3:6], "play": "SKIP"},
+        {"t": 3, "turn": 3, "turns_left": 4, "hud": {"hp": 30}, "hand": ["D", "A", "F"], "play": None, "retired": True},
+        {"kind": "final", "t": 4, "turn": 3, "result": "retire"},
+        {"t": 10, "turn": 1, "turns_left": 6, "hud": {"hp": 30}, "hand": deck[:3], "play": "SKIP"},
+        {"t": 11, "turn": 2, "turns_left": 5, "hud": {"hp": 30}, "hand": deck[3:6], "play": "SKIP"},
+        {"t": 12, "turn": 3, "turns_left": 4, "hud": {"hp": 30}, "hand": ["D", "F", "A"], "play": None, "retired": True},
+        {"kind": "final", "t": 13, "turn": 3, "result": "retire"},
+    ]
+    p.write_text("\n".join(json.dumps(r) for r in lines) + "\n")
+    (tmp_path / "テスト-3-200.config.json").write_text(json.dumps(cfg))
+
+    segs = rs.read_trace_segments(p)
+    assert len(segs) == 2
+    assert segs[0][0].endswith("#1") and segs[1][0].endswith("#2")
+    assert [r["turn"] for r in segs[0][1]] == [1, 2, 3]
+    assert [r["turn"] for r in segs[1][1]] == [1, 2, 3]
+
+    recs = rs.load_deals([p], tmp_path)
     d = next(iter(recs[0]["deals"].values()))
     an = rs.analyze_deal(d)
     assert len(an["tries"]) == 2

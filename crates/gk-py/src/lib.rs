@@ -341,6 +341,10 @@ struct StateSnapshot {
     meta_half: usize,
     #[serde(default)]
     known: usize,
+    #[serde(default)]
+    reshuffle_u: Vec<(f64, f64)>,
+    #[serde(default)]
+    reshuffle_pos: usize,
 }
 
 #[derive(Debug, Deserialize)]
@@ -580,6 +584,12 @@ fn build_state_from_snapshot(
     s.meta = parse_meta_phase(&snap.meta);
     s.meta_half = snap.meta_half;
     s.known = snap.known;
+    s.reshuffle_u = if snap.reshuffle_u.is_empty() {
+        None
+    } else {
+        Some(Arc::from(snap.reshuffle_u.into_boxed_slice()))
+    };
+    s.reshuffle_pos = snap.reshuffle_pos;
     Ok(s)
 }
 
@@ -919,6 +929,21 @@ impl PyExam {
 
     fn set_known(&mut self, known: usize) {
         self.state.known = known;
+    }
+
+    #[getter]
+    fn reshuffle_pos(&self) -> usize {
+        self.state.reshuffle_pos
+    }
+
+    #[pyo3(signature = (intervals, pos=0))]
+    fn set_reshuffle_u(&mut self, intervals: Vec<(f64, f64)>, pos: usize) {
+        self.state.reshuffle_u = if intervals.is_empty() {
+            None
+        } else {
+            Some(Arc::from(intervals.into_boxed_slice()))
+        };
+        self.state.reshuffle_pos = pos;
     }
 
     #[getter]

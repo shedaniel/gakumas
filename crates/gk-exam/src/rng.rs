@@ -2,6 +2,12 @@
 pub trait ExamRng {
     fn next_u64(&mut self) -> u64;
 
+    /// Uniform `f64` in `[0.0, 1.0)` with 53 bits of precision.
+    #[inline]
+    fn next_f64(&mut self) -> f64 {
+        ((self.next_u64() >> 11) as f64) * (1.0 / ((1u64 << 53) as f64))
+    }
+
     /// Uniform integer in `0..upper`. Panics if `upper == 0`.
     fn gen_range(&mut self, upper: usize) -> usize {
         assert!(upper > 0, "gen_range upper bound must be > 0");

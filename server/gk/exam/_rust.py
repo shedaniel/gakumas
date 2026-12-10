@@ -271,6 +271,8 @@ def state_to_snapshot(s: sim.State) -> tuple[str, str | None]:
         "meta": int(s.meta) if isinstance(s.meta, int) else (s.meta or ""),
         "meta_half": int(s.meta_half),
         "known": int(s.known),
+        "reshuffle_u": [[float(lo), float(hi)] for lo, hi in (s.reshuffle_u or ())],
+        "reshuffle_pos": int(s.reshuffle_pos),
     }
     snap_json = json.dumps(snap, ensure_ascii=False)
     custom_json = json.dumps(custom, ensure_ascii=False) if custom else None

@@ -937,9 +937,13 @@ async def attach_deal(r: Run, m: "Mirror", deck: list[str], hand: list[str], ope
     tries = deal.get("tries") or []
     best = max((deals.outcome(t) for t in tries), default=0)
     if opening and deal.get("order"):
-        m.known = deals.Known(deal["order"], len(deck))
+        ru = deal.get("reshuffle_u") or []
+        m.known = deals.Known(deal["order"], len(deck), reshuffle_u=ru)
+        deals.apply(m.s, deal)
+    ru_note = f", {len(deal.get('reshuffle_u') or ())} reshuffle-u" if (m.known and deal.get("reshuffle_u")) else ""
     await r.step(f"deal: {len(tries)} tries of this deck on stage {stage} (best {best:,.0f}); "
-                 + (f"draw order known for {len(deal['order'])} of {len(deck)} cards" if m.known else "order not used"))
+                 + (f"draw order known for {len(deal['order'])} of {len(deck)} cards{ru_note}"
+                    if m.known else "order not used"))
     return deal
 
 
@@ -973,6 +977,7 @@ class Mirror:
         s.deck += s.hand
         s.hand = []
         out = []
+        pulled_from_discard = False
         for n in names:
             pool = next((p for p in (s.deck, s.discard, s.removed, s.held)
                          if any(s.cards[i].name == n for i in p)), None)
@@ -985,11 +990,13 @@ class Mirror:
                 if out[-1] in s.hand:
                     s.hand.remove(out[-1])
                 continue
+            if pool is s.discard:
+                pulled_from_discard = True
             i = next(i for i in pool if s.cards[i].name == n)
             pool.remove(i)
             out.append(i)
         s.hand = out
-        if not s.deck and s.discard:
+        if pulled_from_discard and not s.deck and s.discard:
             s.deck, s.discard = s.discard, []
         if getattr(self, "known", None) is not None:
             self.known.align(s)
@@ -1043,9 +1050,17 @@ class Mirror:
 
     def end_turn(self) -> None:
         """The game moved to the next turn: run the engine's turn end, then drop its random draws (the
-        next sync_hand puts in the real ones)."""
+        next sync_hand puts in the real ones). When a reshuffle occurred during turn-start draw and was
+        100%-pinned by `s.reshuffle_u`, extend `self.known` onto the predicted post-reshuffle deck."""
         s = self.s
+        pos_before = s.reshuffle_pos
         sim.end_turn(s, self.rng)
+        if s.reshuffle_pos > pos_before and s.reshuffle_u and getattr(self, "known", None) is not None:
+            steps = s.reshuffle_pos - pos_before
+            pinned, total = deals.reshuffle_pin_stats(s.reshuffle_u, steps + 1, pos_before)
+            if total > 0 and pinned == total:
+                pred_order = [s.cards[i].name for i in s.hand] + [s.cards[i].name for i in reversed(s.deck)]
+                self.known.extend_reshuffle(pred_order)
         s.deck += s.hand
         s.hand = []
         s.known = 0  # the next sync_hand puts the known order back on top

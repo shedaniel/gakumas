@@ -46,10 +46,16 @@ def _canon(v):
 def decision_key(s: State) -> tuple:
     """Everything a search depends on, hashable: every State slot but `lib`, `skipped` and the choice log
     (`forced`, `chosen`), the piles as
-    sorted instance ids (the same card instances, any order), plus the draw pile's known top (`known`) in order. Card instances keep their ids, so a ranking
+    sorted instance ids (the same card instances, any order), plus the draw pile's known top (`known`) in order
+    and discard order when `reshuffle_u` is active. Card instances keep their ids, so a ranking
     (actions are instance ids) cached under a key is valid for any state with that key."""
+    extra = ()
+    if s.known:
+        extra += (tuple(s.deck[-s.known:]),)
+    if s.reshuffle_u and s.reshuffle_pos < len(s.reshuffle_u):
+        extra += (tuple(s.discard),)
     return tuple(tuple(sorted(getattr(s, k))) if k in _UNORDERED else _canon(getattr(s, k))
-                 for k in State.__slots__ if k not in _SKIP) + ((tuple(s.deck[-s.known:]),) if s.known else ())
+                 for k in State.__slots__ if k not in _SKIP) + extra
 
 
 def next_decision(s: State, action: int, seeds: int = SEEDS) -> State | None:

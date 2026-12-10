@@ -19,14 +19,18 @@ import collections
 import hashlib
 import json
 import math
+import random
 import time
+from collections.abc import Sequence
 from pathlib import Path
 
 from . import sim
+from .rulelang import load_cards
 from .stage import _cards
 from .traces import fold, final_mark, played, read_file, snapshot_path
 
 DRAW = sim.DRAW_PER_TURN
+_EPS = 1e-12
 
 
 def set_key(key: str) -> str:
@@ -108,7 +112,8 @@ def pile_draws(rows: list[dict], deck: list[str], extra_draw: int = 0) -> list[s
 SLACK = 2   # reshuffles(): cards the order may hold beyond the real pile
 
 
-def reshuffles(rows: list[dict], order: list[str], once: set[str] = frozenset()) -> list[dict]:
+def reshuffles(rows: list[dict], order: list[str], once: set[str] = frozenset(),
+               *, include_groups: bool = False) -> list[dict]:
     """Each reshuffle one trace went through: [{turn, src, got}], `src` the discard pile in the order it filled
     (each play as it was played, a `once` card to 除外 instead, then the hand left at turn end, in screen order)
     and `got` the cards then drawn from the new pile, in order, up to the next reshuffle or the trace's end.
@@ -116,7 +121,9 @@ def reshuffles(rows: list[dict], order: list[str], once: set[str] = frozenset())
     left, a turn draws a card the pile no longer holds but the discard does (the order held a card the pile
     did not: a misread). A drawn card in
     neither is one the battle made. Approximate: holds, moves and made cards are not followed, and a read that
-    missed a card leaves it out of `got`. Data for the reshuffle study (docs/architecture.md, Fixed deals)."""
+    missed a card leaves it out of `got`. When `include_groups` is True, each dict also carries `got_groups`:
+    the batch size of each turn/draw event contributing to `got` (for same-turn unordered comparisons).
+    Data for the reshuffle study (docs/architecture.md, Fixed deals)."""
     pile, discard, hand, out, cur, prev = [fold(n) for n in order], [], [], [], None, None
     for i, r in enumerate(rows):
         if r.get("hand_partial") or (prev is None and r.get("turn") != 1):
@@ -132,16 +139,25 @@ def reshuffles(rows: list[dict], order: list[str], once: set[str] = frozenset())
         else:
             extra = collections.Counter(names) - collections.Counter(hand)
             new = [n for n in names if extra[n] > 0 and not extra.subtract([n])]
+        batch_added = 0
         for n in new:
             if not pile or (n not in pile and n in discard and len(pile) <= SLACK):
+                if include_groups and cur is not None and batch_added:
+                    cur["got_groups"].append(batch_added)
+                    batch_added = 0
                 cur = {"turn": r["turn"], "src": list(discard), "got": []}
+                if include_groups:
+                    cur["got_groups"] = []
                 out.append(cur)
                 pile, discard = list(discard), []
             if n in pile:
                 pile.remove(n)
                 if cur is not None:
                     cur["got"].append(n)
+                    batch_added += 1
             hand.append(n)
+        if include_groups and cur is not None and batch_added:
+            cur["got_groups"].append(batch_added)
         p = played(r, rows[i + 1] if i + 1 < len(rows) else None)
         if p and p != "SKIP" and fold(p) in hand:
             hand.remove(fold(p))
@@ -149,6 +165,302 @@ def reshuffles(rows: list[dict], order: list[str], once: set[str] = frozenset())
                 discard.append(fold(p))
         prev = r
     return out
+
+
+# ───────────────────────────── backward Fisher-Yates inference ─────────────────────────────
+
+def backward_fy_shuffle(src: list, uniforms: Sequence[float]) -> list:
+    """Shuffle `src` (discard-entry order) using Gakuen Idolmaster's backward Fisher-Yates:
+    `for i = n-1 down to 1: j = floor(u_k * (i+1)); swap(arr[i], arr[j])` with `k = 0..n-2`.
+    Returns the shuffled pile in draw order (front-draw: index 0 drawn first)."""
+    arr = list(src)
+    n = len(arr)
+    for step in range(n - 1):
+        i = n - 1 - step
+        m = i + 1
+        j = min(m - 1, max(0, int(uniforms[step] * m)))
+        arr[i], arr[j] = arr[j], arr[i]
+    return arr
+
+
+def _complete_got(src: list[str], got: list[str]) -> list[str] | None:
+    """Return a length-`len(src)` draw sequence from `got` (exact or 1 card short -> append the 1 undrawn card),
+    or None if `got` is shorter or does not match `src`'s multiset."""
+    n = len(src)
+    c_src = collections.Counter(src)
+    c_got = collections.Counter(got)
+    if len(got) == n:
+        return list(got) if c_got == c_src else None
+    if len(got) == n - 1 and not (c_got - c_src):
+        rem = list((c_src - c_got).elements())
+        if len(rem) == 1:
+            return list(got) + rem
+    return None
+
+
+def _backward_fy_branches(src: list[str], got: list[str], max_branches: int = 16) -> list[list[tuple[float, float]]]:
+    """All exact `[lo, hi)` backward-FY interval sequences (`k = 0..n-2`, front-draw) turning `src` into `got`.
+    Distinct cards yield 1 branch; duplicate card names branch up to `max_branches`."""
+    full = _complete_got(src, got)
+    if full is None:
+        return []
+    n = len(src)
+    if n < 2:
+        return [[]]
+
+    branches: list[list[tuple[float, float]]] = []
+
+    def dfs(step: int, arr: list[str], acc: list[tuple[float, float]]) -> None:
+        if len(branches) >= max_branches:
+            return
+        if step == n - 1:
+            branches.append(list(acc))
+            return
+        i = n - 1 - step
+        want = full[i]
+        m = i + 1
+        matches = [idx for idx in range(m) if arr[idx] == want]
+        if not matches:
+            return
+        if len(matches) == 1:
+            j = matches[0]
+            arr[i], arr[j] = arr[j], arr[i]
+            acc.append((j / m, (j + 1) / m))
+            dfs(step + 1, arr, acc)
+            acc.pop()
+            arr[i], arr[j] = arr[j], arr[i]
+        else:
+            for j in matches:
+                if len(branches) >= max_branches:
+                    break
+                arr[i], arr[j] = arr[j], arr[i]
+                acc.append((j / m, (j + 1) / m))
+                dfs(step + 1, arr, acc)
+                acc.pop()
+                arr[i], arr[j] = arr[j], arr[i]
+
+    dfs(0, list(src), [])
+    return branches
+
+
+def backward_fy_intervals(src: list[str], got: list[str]) -> list[tuple[float, float]] | None:
+    """Infer `[lo, hi)` uniform intervals for each backward Fisher-Yates swap `k = 0..n-2`
+    (`i = n-1..1`, front-draw: `got[t] == arr[t]`) that turns `src` into `got`.
+    Returns None if `got` is incomplete (< n-1 cards) or not a permutation of `src`.
+    When duplicate card names create multiple valid swap paths, returns their per-step outer hull."""
+    branches = _backward_fy_branches(src, got)
+    if not branches:
+        return None
+    if len(branches) == 1:
+        return branches[0]
+    steps = len(branches[0])
+    return [
+        (min(b[k][0] for b in branches), max(b[k][1] for b in branches))
+        for k in range(steps)
+    ]
+
+
+def intersect_intervals(
+    a: Sequence[Sequence[float]], b: Sequence[Sequence[float]]
+) -> list[tuple[float, float]] | None:
+    """Intersect two continuous-stream `[lo, hi)` sequences element-wise over their shared prefix,
+    keeping any tail from the longer one. Returns None if any shared step has an empty intersection."""
+    k = min(len(a), len(b))
+    out: list[tuple[float, float]] = []
+    for i in range(k):
+        lo = max(float(a[i][0]), float(b[i][0]))
+        hi = min(float(a[i][1]), float(b[i][1]))
+        if lo >= hi - _EPS:
+            return None
+        out.append((lo, hi))
+    for i in range(k, len(a)):
+        out.append((float(a[i][0]), float(a[i][1])))
+    for i in range(k, len(b)):
+        out.append((float(b[i][0]), float(b[i][1])))
+    return out
+
+
+def _intersect_at(
+    base: list[tuple[float, float]], offset: int, block: list[tuple[float, float]]
+) -> list[tuple[float, float]] | None:
+    """Intersect `block` placed at stream position `offset` into `base`, extending with `(0.0, 1.0)` if needed."""
+    end = offset + len(block)
+    out = list(base)
+    if len(out) < end:
+        out.extend([(0.0, 1.0)] * (end - len(out)))
+    for k, (lo2, hi2) in enumerate(block):
+        lo1, hi1 = out[offset + k]
+        lo, hi = max(lo1, lo2), min(hi1, hi2)
+        if lo >= hi - _EPS:
+            return None
+        out[offset + k] = (lo, hi)
+    return out
+
+
+def _reshuffle_variants(r: dict) -> list[tuple[bool, list[tuple[float, float]]]]:
+    """Candidate interval sequences `(swapped_tail, intervals)` for one reshuffle record `{src, got}`.
+    Includes swapping the last two cards when `len(got) == len(src) >= 2` to handle same-turn hand-order swaps."""
+    src, got = r.get("src") or [], r.get("got") or []
+    out: list[tuple[bool, list[tuple[float, float]]]] = []
+    for br in _backward_fy_branches(src, got):
+        out.append((False, br))
+    if len(got) == len(src) >= 2 and got[-1] != got[-2]:
+        swapped = list(got[:-2]) + [got[-1], got[-2]]
+        for br in _backward_fy_branches(src, swapped):
+            out.append((True, br))
+    return out
+
+
+def infer_reshuffle_u(tries: list[dict]) -> list[list[float]]:
+    """Infer tightest continuous-stream backward-FY `[lo, hi)` uniform intervals `u_0, u_1, ...` across all tries
+    of a deal (spanning R1, R2, ... along the single continuous RNG stream).
+
+    Handles same-turn tail-pair hand-order swaps (like 2 remaining R1 cards drawn together) and rejects
+    tries whose stream shifted (e.g., from a random-effect card before R2) without corrupting consensus."""
+    # Per try, collect list of reshuffle blocks: (start_pos, n_steps, variants)
+    per_try: list[list[tuple[int, int, list[tuple[bool, list[tuple[float, float]]]]]]] = []
+    for t in tries:
+        blocks = []
+        pos = 0
+        for r in t.get("reshuffles") or ():
+            n = len(r.get("src") or ())
+            if n < 2:
+                continue
+            vs = _reshuffle_variants(r)
+            if not vs:
+                break
+            blocks.append((pos, n - 1, vs))
+            pos += n - 1
+        if blocks:
+            per_try.append(blocks)
+    if not per_try:
+        return []
+
+    max_blocks = max(len(b) for b in per_try)
+    consensus: list[tuple[float, float]] = []
+    active = list(range(len(per_try)))  # try indices still consistent with the stream up to block k
+
+    for bk in range(max_blocks):
+        elig = [ti for ti in active if len(per_try[ti]) > bk]
+        if not elig:
+            break
+
+        # Filter each eligible try's variants to those consistent with `consensus` so far
+        cand_by_try: dict[int, list[tuple[int, bool, list[tuple[float, float]]]]] = {}
+        for ti in elig:
+            offset, _, vs = per_try[ti][bk]
+            valid = [(offset, sw, ivs) for sw, ivs in vs if _intersect_at(consensus, offset, ivs) is not None]
+            if valid:
+                cand_by_try[ti] = valid
+        if not cand_by_try:
+            break
+
+        # Choose the seed variant that agrees with the most other eligible tries (tie-break: unswapped, longer)
+        best_seed = None
+        best_key = (-1, -1, -1, -1)
+        for ti, cands in cand_by_try.items():
+            for offset, sw, ivs in cands:
+                merged0 = _intersect_at(consensus, offset, ivs)
+                assert merged0 is not None
+                agree = 0
+                for tj, ocands in cand_by_try.items():
+                    if tj == ti:
+                        continue
+                    if any(_intersect_at(merged0, o_off, o_ivs) is not None for o_off, _, o_ivs in ocands):
+                        agree += 1
+                key = (agree, 0 if sw else 1, len(ivs), ti)
+                if key > best_key:
+                    best_key = key
+                    best_seed = (ti, offset, ivs, merged0)
+        assert best_seed is not None
+        seed_ti, _, _, cur = best_seed
+
+        # Intersect all other agreeing tries into `cur` (preferring unswapped variants)
+        next_active = [seed_ti]
+        for ti, cands in cand_by_try.items():
+            if ti == seed_ti:
+                continue
+            # Prefer unswapped first, then tightest valid intersection
+            ordered = sorted(cands, key=lambda x: (1 if x[1] else 0))
+            for offset, _, ivs in ordered:
+                nxt = _intersect_at(cur, offset, ivs)
+                if nxt is not None:
+                    cur = nxt
+                    next_active.append(ti)
+                    break
+        consensus = cur
+        active = next_active
+
+    return [[lo, hi] for lo, hi in consensus]
+
+
+def sample_reshuffle_u(
+    reshuffle_u: Sequence[Sequence[float]],
+    src: list,
+    pos: int = 0,
+    rng: random.Random | None = None,
+) -> list:
+    """Predict a reshuffle's draw order (front-draw: index 0 drawn first) from `src` (discard-entry order)
+    using backward Fisher-Yates with continuous-stream `[lo, hi)` intervals starting at `pos`.
+    When `rng` is None, uses each interval's midpoint (deterministic point estimate).
+    When `rng` is given, samples each `u_k` uniformly from `[lo_k, hi_k)`."""
+    arr = list(src)
+    n = len(arr)
+    u_len = len(reshuffle_u)
+    for step in range(n - 1):
+        i = n - 1 - step
+        m = i + 1
+        idx = pos + step
+        if idx < u_len:
+            lo, hi = float(reshuffle_u[idx][0]), float(reshuffle_u[idx][1])
+            if 0.0 <= lo < hi <= 1.0:
+                if rng is None:
+                    u = 0.5 * (lo + hi)
+                else:
+                    eps = min(_EPS, (hi - lo) * 1e-6)
+                    u = (lo + eps) + (hi - lo - 2.0 * eps) * rng.random()
+                j = min(m - 1, max(0, int(u * m)))
+            else:
+                j = rng.randrange(m) if rng is not None else m // 2
+        else:
+            j = rng.randrange(m) if rng is not None else m // 2
+        arr[i], arr[j] = arr[j], arr[i]
+    return arr
+
+
+def reshuffle_pin_stats(reshuffle_u: Sequence[Sequence[float]], n: int, pos: int = 0) -> tuple[int, int]:
+    """Return `(pinned_steps, total_steps)` for a reshuffle of size `n` at stream offset `pos`:
+    how many of the `n - 1` backward-FY steps are uniquely pinned to a single swap index `j`."""
+    if n < 2:
+        return 0, 0
+    pinned = 0
+    total = n - 1
+    u_len = len(reshuffle_u)
+    for step in range(total):
+        m = n - step
+        idx = pos + step
+        if idx < u_len:
+            lo, hi = float(reshuffle_u[idx][0]), float(reshuffle_u[idx][1])
+            if 0.0 <= lo < hi <= 1.0:
+                eps = min(_EPS, (hi - lo) * 1e-6)
+                j_lo = min(m - 1, int((lo + eps) * m))
+                j_hi = min(m - 1, int((hi - eps) * m))
+                if j_lo == j_hi:
+                    pinned += 1
+    return pinned, total
+
+
+def apply(s: sim.State, deal: dict | None, pos: int = 0) -> int:
+    """Attach a deal's inferred backward-FY `reshuffle_u` continuous-stream intervals onto `s` at `pos`.
+    Returns the number of intervals attached (0 when the deal has none)."""
+    raw = (deal or {}).get("reshuffle_u") or ()
+    if not raw:
+        s.reshuffle_u = ()
+        s.reshuffle_pos = 0
+        return 0
+    s.reshuffle_u = tuple((float(lo), float(hi)) for lo, hi in raw)
+    s.reshuffle_pos = int(pos)
+    return len(s.reshuffle_u)
 
 
 def permutation(src: list[str], got: list[str]) -> list[int] | None:
@@ -247,6 +559,24 @@ def load(root: Path, idol: str, stage) -> dict:
     return json.loads(p.read_text()) if p.is_file() else {"idol": idol, "stage": stage, "deals": {}}
 
 
+def _once_cards(config: dict) -> set[str]:
+    """Folded card names in `config['deck']` that are レッスン中1回 (go to 除外 instead of discard)."""
+    try:
+        return {fold(c.name) for c in _cards(config)[0] if c.once} | {"眠気"}
+    except Exception:
+        pass
+    try:
+        lib = load_cards()
+        out = {"眠気"}
+        for n in config.get("deck") or ():
+            c = lib.get(n) or lib.get(fold(n))
+            if c is not None and c.once:
+                out.add(fold(n))
+        return out
+    except Exception:
+        return {"眠気"}
+
+
 def add_trace(rec: dict, name: str, rows: list[dict], marks: list[dict], config: dict) -> str | None:
     """Add one trace to a stage record (in place; a trace already in it is replaced). Returns its deal key."""
     deck = config.get("deck") or []
@@ -254,7 +584,9 @@ def add_trace(rec: dict, name: str, rows: list[dict], marks: list[dict], config:
         return None
     ms = next((r["memset"].get("key") for r in rows if isinstance(r.get("memset"), dict)), None)
     key = deal_key(ms, deck)
-    d = rec["deals"].setdefault(key, {"memset": ms and set_key(ms), "deck": deck, "tries": [], "order": []})
+    d = rec["deals"].setdefault(
+        key, {"memset": ms and set_key(ms), "deck": deck, "tries": [], "order": [], "reshuffle_u": []}
+    )
     fin = final_mark(marks) or {}
     tr = {"trace": name, "t": rows[0].get("t"), "draws": pile_draws(rows, deck, int(config.get("extra_draw") or 0)),
           "plays": play_sequence(rows), "score": fin.get("score"), "rank": fin.get("rank"),
@@ -263,13 +595,11 @@ def add_trace(rec: dict, name: str, rows: list[dict], marks: list[dict], config:
     d["tries"].sort(key=lambda x: x.get("t") or 0)
     d["deck"] = deck if len(deck) >= len(d.get("deck") or ()) else d["deck"]
     d["order"] = merge([x["draws"] for x in d["tries"]], d["deck"])
-    try:
-        once = {fold(c.name) for c in _cards(config)[0] if c.once}
-    except Exception:   # a deck card the rule DB lacks: count every play as discarded
-        once = set()
+    once = _once_cards(config)
     for x in d["tries"]:
         if x["trace"] == name:
             x["reshuffles"] = reshuffles(rows, d["order"], once)
+    d["reshuffle_u"] = infer_reshuffle_u(d["tries"])
     return key
 
 
@@ -312,26 +642,44 @@ def outcome(t: dict) -> float:
 # ───────────────────────────── the search on a known order ─────────────────────────────
 
 class Known:
-    """A deal's known draw order kept on the mirror's draw pile. After each hand sync, `align` finds how far
+    """A deal's known draw order kept on the mirror's draw pile, plus optional inferred backward-FY
+    `reshuffle_u` intervals for post-reshuffle prediction. After each hand sync, `align` finds how far
     along the order the battle is (the fewest cards drawn such that the rest of the order is still in the pile)
     and puts those cards on top of the pile in that order, with `state.known` = how many; the search shuffles
     only the cards under them (sim.shuffle_pile). It turns itself off, for good, when the opening hand is not
-    the order's start (another deal) or the pile holds more unknown cards than it can (a reshuffle)."""
+    the order's start (another deal) or the pile holds more unknown cards than it can (a reshuffle). When
+    `extend_reshuffle` supplies a 100%-pinned post-reshuffle draw order, `Known` continues tracking into R1+."""
 
-    def __init__(self, order: list[str], deck_size: int):
+    def __init__(self, order: list[str], deck_size: int, reshuffle_u: Sequence[Sequence[float]] = ()):
         self.order = [fold(n) for n in order]
         self.size = deck_size
+        self.reshuffle_u: tuple[tuple[float, float], ...] = tuple((float(lo), float(hi)) for lo, hi in (reshuffle_u or ()))
         self.at = 0
         self.on = bool(self.order)
         self.started = False
         self.why = ""
+        self._verify_head = False
 
     def off(self, why: str) -> None:
         self.on, self.why = False, why
 
+    def extend_reshuffle(self, predicted_order: list[str]) -> None:
+        """Continue tracking `s.known` into a 100%-pinned post-reshuffle deck order."""
+        self.order = [fold(n) for n in predicted_order]
+        self.size = len(self.order)
+        self.tail = 0
+        self.at = 0
+        self.on = bool(self.order)
+        self.started = True
+        self.why = ""
+        self._verify_head = True
+
     def align(self, s: sim.State) -> int:
-        """Order `s.deck` (top = end) by the known order; returns `s.known`."""
+        """Order `s.deck` (top = end) by the known order and keep `s.reshuffle_u` attached; returns `s.known`."""
         s.known = 0
+        if not self.started and self.reshuffle_u and not s.reshuffle_u:
+            s.reshuffle_u = self.reshuffle_u
+            s.reshuffle_pos = 0
         if not self.on:
             return 0
         if not self.started:
@@ -342,6 +690,16 @@ class Known:
             head = collections.Counter(self.order[:len(s.hand)])
             if collections.Counter(fold(s.cards[i].name) for i in s.hand) != head and len(s.hand) <= len(self.order):
                 self.off("the opening hand is not this deal's")
+                s.reshuffle_u = ()
+                s.reshuffle_pos = 0
+                return 0
+        elif self._verify_head:
+            self._verify_head = False
+            head = collections.Counter(self.order[:len(s.hand)])
+            if collections.Counter(fold(s.cards[i].name) for i in s.hand) != head and len(s.hand) <= len(self.order):
+                self.off("reshuffle prediction mismatched")
+                s.reshuffle_u = ()
+                s.reshuffle_pos = 0
                 return 0
         pile = collections.Counter(fold(s.cards[i].name) for i in s.deck)
         d = self.at

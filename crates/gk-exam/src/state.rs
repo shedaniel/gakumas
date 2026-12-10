@@ -409,6 +409,10 @@ pub struct State {
     pub unfresh: bool,
     pub whim: SmallVec<[(usize, i32); 8]>,
     pub known: usize,
+    /// Continuous-stream backward Fisher-Yates `[lo, hi)` intervals for reshuffle prediction.
+    pub reshuffle_u: Option<Arc<[(f64, f64)]>>,
+    /// Current offset into `reshuffle_u` (advances by `n - 1` on each reshuffle of size `n >= 2`).
+    pub reshuffle_pos: usize,
 
     pub forced: Vec<ForcedChoice>,
     pub chosen: Vec<ChoiceRecord>,
