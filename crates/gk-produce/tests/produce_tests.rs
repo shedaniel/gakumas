@@ -582,3 +582,139 @@ fn recommend_week_action_and_event_choices() {
     assert!(tip_bad.trouble_penalty);
     assert!(tip_ok.score > tip_bad.score);
 }
+
+#[test]
+fn rank_cards_starter_sense_deck_values_active_finishers() {
+    let cards = load_cards(&rules_dir()).unwrap();
+    let drinks = load_drinks(&rules_dir()).unwrap();
+    let starter_deck: Vec<String> = [
+        "表情の基本",
+        "リアクションの基本",
+        "ステージングの基本",
+        "振る舞いの基本",
+        "アピールの基本",
+        "アピールの基本",
+        "ポーズの基本",
+        "ポーズの基本",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+
+    let spec = ProduceStageSpec {
+        deck: starter_deck,
+        stamina: 30,
+        max_stamina: Some(30),
+        stats: Some(StatMap::new(100.0, 100.0, 100.0)),
+        turn_count: Some(10),
+        plan: Some("センス".to_string()),
+        ..Default::default()
+    };
+    let cands: Vec<String> = [
+        "王者の風格",
+        "天下無双",
+        "舞台の支配者",
+        "最高傑作",
+        "魅惑の視線+",
+        "シュプレヒコール+",
+        "静かな意志+",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    let opts = RolloutOptions {
+        deals: 24,
+        seed0: 5000,
+        workers: 2,
+    };
+
+    let ranked = rank_cards(&spec, &cands, true, &cards, &drinks, None, opts, None).unwrap();
+    let ranked2 = rank_cards(&spec, &cands, true, &cards, &drinks, None, opts, None).unwrap();
+    assert_eq!(ranked, ranked2, "rank_cards must be deterministic");
+
+    let by_name = |name: &str| {
+        ranked
+            .iter()
+            .find(|r| r.candidate.as_deref() == Some(name))
+            .unwrap_or_else(|| panic!("missing candidate {name}"))
+    };
+
+    // Scaling Active finishers & resource-gated payoffs must NOT score negative on a bare starter deck.
+    for name in ["舞台の支配者", "最高傑作", "天下無双", "魅惑の視線+", "シュプレヒコール+"] {
+        let ev = by_name(name);
+        assert!(
+            ev.delta_vs_base > 0.0,
+            "expected {name} to have positive delta on starter Sense deck, got {:.2} (full: {ranked:#?})",
+            ev.delta_vs_base
+        );
+    }
+}
+
+#[test]
+fn rank_cards_penalizes_third_duplicate_mental_card_vs_active_finisher() {
+    let cards = load_cards(&rules_dir()).unwrap();
+    let drinks = load_drinks(&rules_dir()).unwrap();
+    let deck: Vec<String> = [
+        "表情の基本",
+        "リアクションの基本",
+        "ステージングの基本",
+        "振る舞いの基本",
+        "アピールの基本",
+        "ポーズの基本",
+        "静かな意志+",
+        "静かな意志+",
+        "深呼吸+",
+        "存在感+",
+        "魅惑の視線+",
+        "王者の風格",
+        "ファンサ+",
+        "軽い足取り+",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+
+    let spec = ProduceStageSpec {
+        deck,
+        stamina: 36,
+        max_stamina: Some(36),
+        mults: Some(StatMap::new(4.2, 2.8, 3.5)),
+        turn_count: Some(12),
+        plan: Some("センス".to_string()),
+        ..Default::default()
+    };
+    let cands = vec![
+        "静かな意志+".to_string(),
+        "舞台の支配者".to_string(),
+        "ハイタッチ+".to_string(),
+    ];
+    let opts = RolloutOptions {
+        deals: 24,
+        seed0: 5000,
+        workers: 2,
+    };
+
+    let ranked = rank_cards(&spec, &cands, true, &cards, &drinks, None, opts, None).unwrap();
+    let by_name = |name: &str| {
+        ranked
+            .iter()
+            .find(|r| r.candidate.as_deref() == Some(name))
+            .unwrap()
+    };
+
+    let third_mental = by_name("静かな意志+");
+    let finisher_legend = by_name("舞台の支配者");
+    let finisher_active = by_name("ハイタッチ+");
+    assert!(
+        finisher_legend.delta_vs_base > third_mental.delta_vs_base,
+        "expected 舞台の支配者 ({:.2}) to beat 3rd 静かな意志+ ({:.2})",
+        finisher_legend.delta_vs_base,
+        third_mental.delta_vs_base
+    );
+    assert!(
+        finisher_active.delta_vs_base > third_mental.delta_vs_base,
+        "expected ハイタッチ+ ({:.2}) to beat 3rd 静かな意志+ ({:.2})",
+        finisher_active.delta_vs_base,
+        third_mental.delta_vs_base
+    );
+}

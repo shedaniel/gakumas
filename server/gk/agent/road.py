@@ -202,7 +202,8 @@ CATALOGUE: list[str] = []  # every card name, for a hand card the deck read miss
 def card_bands(frame: np.ndarray, y0: int = 824, y1: int = 852) -> list[float]:
     """The hand's card centres from the label strips: columns of the label row that are mostly light with some
     dark (the label's text and the strip's frame), in runs at least 60 px wide. Overlapping cards (a crowded
-    hand) run into one band, and a selected card sits higher, out of the row."""
+    4–5 card hand) merge into a wide run (> 170 px), which is split into evenly spaced card centres; a
+    selected card sits higher, out of the row."""
     g = cv2.cvtColor(frame[y0:y1], cv2.COLOR_BGR2GRAY)
     cols = np.where((g < 120).any(0) & ((g > 200).mean(0) > 0.45))[0]
     out, start, prev = [], None, None
@@ -215,7 +216,16 @@ def card_bands(frame: np.ndarray, y0: int = 824, y1: int = 852) -> list[float]:
         prev = c
     if start is not None:
         out.append((start, prev))
-    return [float(a + b) / 2 for a, b in out if 60 <= b - a <= 170]  # wider: overlapping cards run together
+    centres: list[float] = []
+    for a, b in out:
+        w = int(b - a)
+        if 60 <= w <= 170:
+            centres.append(float(a + b) / 2)
+        elif w > 170:
+            k = max(2, min(5, round(w / 100)))
+            step = w / k
+            centres.extend(float(a) + (i + 0.5) * step for i in range(k))
+    return centres
 
 
 def snap_hand(hand: list[tuple[str, float]], bands: list[float]) -> list[tuple[str, float]]:
@@ -1641,16 +1651,27 @@ async def select_card(r: Run, x: float, meant: str, names: list[str]) -> tuple[s
     return lift_verdict(title, meant, names), title
 
 
+CANONICAL_HAND_SLOTS: dict[int, tuple[float, ...]] = {
+    4: (90.0, 210.0, 330.0, 450.0),
+    5: (74.0, 172.0, 270.0, 368.0, 466.0),
+}
+
+
 def probe_xs(hand: list[tuple[str, float]], bands: list[float], tried: float, lifted: str | None,
              names: list[str]) -> list[float]:
     """Where else the card meant may sit after the tap at `tried` lifted another: first where the hand read put
     the card that lifted (the read swapped the two), then the other read positions and label strips (card_bands)
-    by distance from `tried`; positions within 30 px of one already listed are dropped."""
+    by distance from `tried`, and finally canonical 4-card and 5-card slot centres (in case crowded cards were
+    occluded in the hand read); positions within 30 px of one already listed are dropped."""
     got = best_name(lifted or "", names)[0]
     swap = [x for n, x in hand if got and name_key(n) == name_key(got)]
     rest = sorted([x for _, x in hand] + list(bands), key=lambda x: abs(x - tried))
+    canonical = sorted(
+        CANONICAL_HAND_SLOTS[5] + CANONICAL_HAND_SLOTS[4],
+        key=lambda x: abs(x - tried),
+    )
     out: list[float] = []
-    for x in swap + rest:
+    for x in swap + rest + canonical:
         if abs(x - tried) > 30 and all(abs(x - y) > 30 for y in out):
             out.append(x)
     return out
@@ -2793,11 +2814,22 @@ async def play_battle(
                     meant = m.s.cards[a].name
                     verdict, title = await select_card(r, x, meant, catalogue)
                     lifts.append([round(x), title, verdict])
-                    if verdict == "wrong" and wrong_lifts < 2:
+                    if verdict == "wrong":
                         await r.poke(270, 250)
                         await nap(r, 0.6)
+                        if wrong_lifts >= 2:
+                            refused[meant] = f"lifted {title or 'another card'} instead"
+                            await r.step(
+                                f"the tap at x {round(x)} lifted {title}, not {meant} "
+                                f"({wrong_lifts + 1}x); refusing {meant} instead of playing wrong card",
+                                "warn",
+                            )
+                            wrong_lifts = 0
+                            ok = None
+                            break
                         found = None
-                        for x2 in probe_xs(hand, card_bands(hud["frame"]), x, title, catalogue):
+                        bands = card_bands(hud["frame"]) if hud.get("frame") is not None else []
+                        for x2 in probe_xs(hand, bands, x, title, catalogue):
                             v2, t2 = await select_card(r, x2, meant, catalogue)
                             lifts.append([round(x2), t2, v2])
                             if v2 == "ok":
@@ -2805,8 +2837,6 @@ async def play_battle(
                                 break
                             await r.poke(270, 250)
                             await nap(r, 0.6)
-                            if v2 != "wrong":
-                                break
                         await r.step(f"the tap at x {round(x)} lifted {title}, not {meant}: "
                                      + (f"{meant} is at x {round(found)}" if found is not None else
                                         "no other card read as it; reading the hand again"), "warn")
@@ -2899,6 +2929,9 @@ async def play_battle(
         "max_stamina": int(m.s.max_stamina),
         "score": float(m.s.score),
         "drinks": m.remaining_drinks(),
+        "deck": list(deck),
+        "items": list(items),
+        "turns": int(total),
         "is_lesson": bool(is_lesson),
     }
 

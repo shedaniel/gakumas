@@ -13,7 +13,7 @@ use gk_exam::{
     CardPool, DeckEvalRow, DistillModel, DistillScratch, RolloutPolicy, StageSetup,
     build_keyed_state, playout_with_policy, quantile_sorted, rollout_decks, weights_for,
 };
-use gk_rules::{Card, CardRule, Drink, Effect, TurnType};
+use gk_rules::{Card, CardRule, CardType, Drink, Effect, Resource, TurnType};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -834,6 +834,232 @@ pub fn eval_deck(
     Ok(rows.into_iter().next().unwrap_or_else(|| summarize_scores(Vec::new())))
 }
 
+const SENSE_MATURE_PROXIES: &[&str] = &[
+    "始まりの合図+",
+    "バランス感覚+",
+    "深呼吸+",
+    "アドリブ+",
+    "情熱ターン+",
+    "ハイタッチ+",
+];
+
+const LOGIC_MATURE_PROXIES: &[&str] = &[
+    "イメトレ+",
+    "ふれあい+",
+    "やる気は満点+",
+    "可愛い仕草+",
+    "元気な挨拶+",
+];
+
+const ANOMALY_MATURE_PROXIES: &[&str] = &[
+    "カウントダウン+",
+    "アッチェレランド+",
+    "オープニングアクト+",
+    "積み重ね+",
+    "せーのっ！+",
+];
+
+fn infer_plan(
+    norm: &NormalizedStage,
+    cands: &[String],
+    cards: &BTreeMap<String, Card>,
+) -> Option<&'static str> {
+    if let Some(p) = norm.plan.as_deref() {
+        match p {
+            "センス" => return Some("センス"),
+            "ロジック" => return Some("ロジック"),
+            "アノマリー" => return Some("アノマリー"),
+            _ => {}
+        }
+    }
+    let mut counts = [0usize; 3];
+    let lookup = |name: &str| norm.custom_cards.get(name).or_else(|| cards.get(name));
+    for name in norm.deck.iter().chain(cands.iter()) {
+        if let Some(c) = lookup(name) {
+            match c.plan.as_str() {
+                "センス" => counts[0] += 1,
+                "ロジック" => counts[1] += 1,
+                "アノマリー" => counts[2] += 1,
+                _ => {}
+            }
+        }
+    }
+    let (idx, &best) = counts.iter().enumerate().max_by_key(|&(_, v)| v)?;
+    if best == 0 {
+        None
+    } else {
+        Some(["センス", "ロジック", "アノマリー"][idx])
+    }
+}
+
+fn is_plan_engine_card(card: &Card, plan: &str) -> bool {
+    if card.name.contains("の基本") {
+        return false;
+    }
+    let mut has_engine = false;
+    gk_rules::walk_effects(&card.effects, &mut |eff| match (plan, eff) {
+        (
+            "センス",
+            Effect::Gain {
+                res: Resource::Focus | Resource::Good | Resource::Perfect,
+                amount,
+                ..
+            },
+        ) if *amount > 0.0 => {
+            has_engine = true;
+        }
+        (
+            "ロジック",
+            Effect::Gain {
+                res: Resource::Impression | Resource::Motivation | Resource::Genki,
+                amount,
+                ..
+            },
+        ) if *amount > 0.0 => {
+            has_engine = true;
+        }
+        (
+            "アノマリー",
+            Effect::Gain {
+                res: Resource::Fullpower,
+                amount,
+                ..
+            },
+        ) if *amount > 0.0 => {
+            has_engine = true;
+        }
+        ("アノマリー", Effect::Stance { .. }) => {
+            has_engine = true;
+        }
+        _ => {}
+    });
+    has_engine
+}
+
+fn mature_blend_weight(
+    norm: &NormalizedStage,
+    plan: Option<&str>,
+    cards: &BTreeMap<String, Card>,
+) -> f64 {
+    if norm.is_lesson {
+        return 0.0;
+    }
+    let Some(plan) = plan else {
+        return 0.0;
+    };
+    let size_deficit = ((16.0 - norm.deck.len() as f64) / 8.0).clamp(0.0, 1.0);
+    let lookup = |name: &str| norm.custom_cards.get(name).or_else(|| cards.get(name));
+    let engine_count = norm
+        .deck
+        .iter()
+        .filter(|name| lookup(name).is_some_and(|c| is_plan_engine_card(c, plan)))
+        .count();
+    let engine_deficit = ((4.0 - engine_count as f64) / 4.0).clamp(0.0, 1.0);
+    let w = (0.70 * size_deficit.max(0.60 * engine_deficit)).clamp(0.0, 0.70);
+    if w < 0.05 { 0.0 } else { w }
+}
+
+fn build_projected_mature_stage(
+    norm: &NormalizedStage,
+    plan: &str,
+    cands: &[String],
+    cards: &BTreeMap<String, Card>,
+) -> Option<NormalizedStage> {
+    let proxies = match plan {
+        "センス" => SENSE_MATURE_PROXIES,
+        "ロジック" => LOGIC_MATURE_PROXIES,
+        "アノマリー" => ANOMALY_MATURE_PROXIES,
+        _ => return None,
+    };
+    let cand_bases: HashSet<&str> = cands.iter().map(|c| c.trim_end_matches('+')).collect();
+    let mut mature_deck = norm.deck.clone();
+    let mut added = 0usize;
+    for &proxy in proxies {
+        if cand_bases.contains(proxy.trim_end_matches('+')) {
+            continue;
+        }
+        if !cards.contains_key(proxy) && !norm.custom_cards.contains_key(proxy) {
+            continue;
+        }
+        let next = add_card_to_deck(&mature_deck, proxy, cards, &norm.custom_cards);
+        if next.len() > mature_deck.len() {
+            mature_deck = next;
+            added += 1;
+        }
+    }
+    if added == 0 {
+        return None;
+    }
+    let mut mature = norm.clone();
+    mature.deck = mature_deck;
+    let stamina = mature.setup.stamina.max(36);
+    mature.setup.stamina = stamina;
+    mature.setup.max_stamina = Some(mature.setup.max_stamina.unwrap_or(stamina).max(36));
+    if mature.setup.type_counts.is_none() && mature.turns.len() < 12 {
+        let tt = default_turns(mature.mults, 12);
+        let tm: Vec<f64> = tt
+            .iter()
+            .map(|t| match t {
+                TurnType::Vo => mature.mults.vo,
+                TurnType::Da => mature.mults.da,
+                TurnType::Vi => mature.mults.vi,
+            })
+            .collect();
+        mature.turns = tt.clone();
+        mature.setup.turn_types = tt;
+        mature.setup.mults = tm;
+    }
+    Some(mature)
+}
+
+fn apply_mental_diminishing_returns(
+    cand: &str,
+    norm: &NormalizedStage,
+    cards: &BTreeMap<String, Card>,
+    base_mean: f64,
+    delta: f64,
+) -> f64 {
+    let lookup = |name: &str| norm.custom_cards.get(name).or_else(|| cards.get(name));
+    let Some(card) = lookup(cand) else {
+        return delta;
+    };
+    if card.card_type != CardType::Mental {
+        return delta;
+    }
+    let cand_base = cand.trim_end_matches('+');
+    let mut same_base_copies = 0usize;
+    let mut mental_count = 0usize;
+    for existing in &norm.deck {
+        if existing.trim_end_matches('+') == cand_base {
+            same_base_copies += 1;
+        }
+        if lookup(existing).is_some_and(|c| c.card_type == CardType::Mental) {
+            mental_count += 1;
+        }
+    }
+    let deck_len = norm.deck.len().max(1);
+    let mental_ratio = mental_count as f64 / deck_len as f64;
+    let ref_scale = base_mean.abs().max(50.0);
+
+    let mut adj = delta;
+    if same_base_copies >= 2 {
+        let extra = (same_base_copies - 1) as i32;
+        if adj > 0.0 {
+            adj *= 0.35_f64.powi(extra);
+        }
+        adj -= 0.06 * (extra as f64) * ref_scale;
+    }
+    if mental_ratio >= 0.50 {
+        let excess = (mental_ratio - 0.50).max(0.0);
+        let damp = (1.0 - 1.5 * excess).clamp(0.25, 1.0);
+        if adj > 0.0 {
+            adj *= damp;
+        }
+        adj -= 0.15 * excess * ref_scale;
+    }
+    adj
+}
+
 /// Rank adding each candidate skill card vs skipping (`None`) via coupled-deal rollouts.
 #[allow(clippy::too_many_arguments)]
 pub fn rank_cards(
@@ -861,9 +1087,53 @@ pub fn rank_cards(
         decks.push(add_card_to_deck(&norm.deck, c, cards, &norm.custom_cards));
     }
 
-    let rows = rollout_decks_coupled(&norm, &decks, cards, drinks, opts, model)?;
-    let base_scores = &rows[0].scores;
-    let base_mean = rows[0].mean;
+    let plan = infer_plan(&norm, &cands, cards);
+    let raw_w = mature_blend_weight(&norm, plan, cards);
+    let projected = if raw_w > 0.0 {
+        plan.and_then(|p| build_projected_mature_stage(&norm, p, &cands, cards))
+    } else {
+        None
+    };
+
+    let (bare_rows, mature_eval) = if let Some(ref mature_norm) = projected {
+        let total_deals = opts.deals.max(1);
+        let (bare_deals, mature_deals) = if total_deals >= 2 {
+            let md = ((total_deals as f64) * raw_w).round_ties_even() as usize;
+            let md = md.clamp(1, total_deals - 1);
+            (total_deals - md, md)
+        } else {
+            (1, 1)
+        };
+        let bare_opts = RolloutOptions {
+            deals: bare_deals,
+            ..opts
+        };
+        let mature_opts = RolloutOptions {
+            deals: mature_deals,
+            seed0: opts.seed0.wrapping_add(100_003),
+            ..opts
+        };
+        let mut mature_decks = Vec::with_capacity(cands.len() + 1);
+        mature_decks.push(mature_norm.deck.clone());
+        for c in &cands {
+            mature_decks.push(add_card_to_deck(
+                &mature_norm.deck,
+                c,
+                cards,
+                &mature_norm.custom_cards,
+            ));
+        }
+        let b_rows = rollout_decks_coupled(&norm, &decks, cards, drinks, bare_opts, model)?;
+        let m_rows =
+            rollout_decks_coupled(mature_norm, &mature_decks, cards, drinks, mature_opts, model)?;
+        (b_rows, Some((raw_w, m_rows)))
+    } else {
+        let b_rows = rollout_decks_coupled(&norm, &decks, cards, drinks, opts, model)?;
+        (b_rows, None)
+    };
+
+    let base_scores = &bare_rows[0].scores;
+    let base_mean = bare_rows[0].mean;
 
     let mut ranked = Vec::with_capacity(cands.len() + usize::from(allow_skip));
     if allow_skip {
@@ -875,9 +1145,29 @@ pub fn rank_cards(
             se: 0.0,
         });
     }
-    for (c, row) in cands.into_iter().zip(rows.iter().skip(1)) {
-        let (mean_score, delta_vs_base, win_rate_vs_base, se) =
-            paired_stats(&row.scores, base_scores);
+    for (idx, c) in cands.into_iter().enumerate() {
+        let (mut mean_score, mut delta_vs_base, mut win_rate_vs_base, mut se) =
+            paired_stats(&bare_rows[idx + 1].scores, base_scores);
+        if let Some((w, ref m_rows)) = mature_eval {
+            let m_base_scores = &m_rows[0].scores;
+            let m_base_mean = m_rows[0].mean;
+            let (_m_mean, m_delta, m_wr, m_se) =
+                paired_stats(&m_rows[idx + 1].scores, m_base_scores);
+            let scale = if m_base_mean.abs() > 1e-6 && base_mean.abs() > 1e-6 {
+                base_mean / m_base_mean
+            } else {
+                1.0
+            };
+            delta_vs_base = (1.0 - w) * delta_vs_base + w * (m_delta * scale);
+            mean_score = base_mean + delta_vs_base;
+            win_rate_vs_base = (1.0 - w) * win_rate_vs_base + w * m_wr;
+            se = (((1.0 - w) * se).powi(2) + (w * m_se * scale.abs()).powi(2)).sqrt();
+        }
+        let adj_delta = apply_mental_diminishing_returns(&c, &norm, cards, base_mean, delta_vs_base);
+        if (adj_delta - delta_vs_base).abs() > f64::EPSILON {
+            delta_vs_base = adj_delta;
+            mean_score = base_mean + delta_vs_base;
+        }
         ranked.push(PickEval {
             candidate: Some(c),
             mean_score,

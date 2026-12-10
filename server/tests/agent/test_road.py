@@ -1627,3 +1627,180 @@ def test_lesson_over_rejects_garbled_clear_hud_and_turn_end_modal():
         assert road.lesson_over(real_end), f"missed real end: {[e.text for e in real_end.elements]}"
         assert road.battle_over(real_end), f"missed real end: {[e.text for e in real_end.elements]}"
 
+
+def test_card_bands_splits_merged_crowded_hand_and_probe_xs_includes_canonical_slots():
+    """Crowded 4–5 card hands merge into one wide label band (> 170 px) and must be split into card centres,
+    and `probe_xs` must include canonical 4-card / 5-card slot positions when probing a wrong lift."""
+    import numpy as np
+
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    # Simulate a 5-card crowded label strip spanning x=30..510 (width 480 > 170):
+    # mostly bright (>200) with dark text pixels (<120) in every column.
+    frame[824:852, 30:511] = 240
+    frame[834:840, 30:511] = 40
+
+    bands = road.card_bands(frame)
+    assert len(bands) == 5
+    assert bands[0] < 100 and bands[-1] > 440
+
+    # Partial 3-card hand read when 5 cards are actually on screen: probe_xs must cover 4/5-card slots.
+    hand = [("表情の基本", 107.0), ("目線の基本", 270.0), ("ラブリーウインク", 433.0)]
+    xs = road.probe_xs(hand, [], tried=270.0, lifted="タイミングの基本", names=["表情の基本", "目線の基本", "ラブリーウインク", "タイミングの基本"])
+    # Must include read positions away from tried, plus canonical 4/5-card slots (e.g. near 172 and 368).
+    assert any(abs(x - 172.0) <= 15 for x in xs), f"missing 5-card slot near 172 in {xs}"
+    assert any(abs(x - 368.0) <= 15 for x in xs), f"missing 5-card slot near 368 in {xs}"
+    assert all(abs(x - 270.0) > 30 for x in xs)
+
+
+def test_play_battle_wrong_lifts_never_confirms_wrong_card_and_returns_deck_items(tmp_path, monkeypatch):
+    """When `select_card` repeatedly returns `wrong` (reaching `wrong_lifts >= 2`), `play_battle` must NEVER
+    fall through to confirming the wrong card with `poke(x, CARD_Y)`; it must deselect and refuse the card
+    instead. Also verifies `r.battle_result` includes `deck`, `items`, and `turns`."""
+    import asyncio
+    import json
+    from types import SimpleNamespace
+
+    from gk.agent.scene import El, View
+    from gk.exam import search
+
+    (tmp_path / "zukan").mkdir()
+    (tmp_path / "zukan" / "zukan.json").write_text(json.dumps({"kinds": {"item": []}}))
+    (tmp_path / "road" / "stages").mkdir(parents=True)
+    (tmp_path / "road" / "traces").mkdir(parents=True)
+    (tmp_path / "logs").mkdir(parents=True)
+
+    deck = ["表情の基本", "目線の基本", "ラブリーウインク", "表現の基本", "アピールの基本", "ポーズの基本"]
+    hand = [("表情の基本", 107.0), ("目線の基本", 270.0), ("ラブリーウインク", 433.0)]
+    items_read = {"初星ブレス": "ターン開始時、好調+1"}
+
+    async def fake_read_piles(r, cat, items):
+        return {
+            "手札": [n for n, _ in hand],
+            "山札": deck[3:],
+            "捨札": [],
+            "除外": [],
+            "counts": {},
+            "items": dict(items_read),
+        }
+
+    async def fake_read_customs(r, piles, deck_, zukan):
+        return {}
+
+    async def fake_read_schedule(r, n):
+        return {"current": 1, "pct": {"vo": 1000, "da": 1000, "vi": 1000}, "later": {1: "vo", 2: "vo"},
+                "events": {}, "pass_rank": None}
+
+    async def fake_read_statuses(r):
+        return {}
+
+    async def fake_master_check(r, config):
+        return config
+
+    async def fake_nap(r, secs):
+        return None
+
+    # Force search to strongly prefer index 2 (ラブリーウインク) first, then index 0 (表情の基本).
+    def fake_evaluate(s, budget=1.0, rng=None, max_rollouts=None, target=None, solver=None, workers=None, objective=None):
+        out = {}
+        for idx in s.hand:
+            name = s.cards[idx].name
+            val = 1000.0 if name == "ラブリーウインク" else (500.0 if name == "表情の基本" else 100.0)
+            out[idx] = (val, 10)
+        out[road.sim.REST] = (0.0, 10)
+        return out
+
+    pokes: list[tuple[float, float]] = []
+    selects: list[tuple[float, str, str]] = []
+    wrong_card_confirmed = False
+
+    async def fake_poke(x, y):
+        nonlocal wrong_card_confirmed
+        pokes.append((float(x), float(y)))
+        # If the most recent select_card returned "wrong", a confirming poke at CARD_Y is a bug!
+        if selects and selects[-1][2] == "wrong" and abs(y - road.CARD_Y) < 1e-6:
+            wrong_card_confirmed = True
+
+    async def fake_select_card(r, x, meant, cat):
+        if meant == "ラブリーウインク":
+            selects.append((float(x), meant, "wrong"))
+            return ("wrong", "タイミングの基本")
+        selects.append((float(x), meant, "ok"))
+        return ("ok", meant)
+
+    async def fake_landed(r, names, sig):
+        return True
+
+    async def fake_skip_changes(r, limit, shown):
+        return True
+
+    hud_t1 = {
+        "turns_left": 3, "mult": 1000, "type": "vo", "hp": 30, "genki": 0, "score": 0,
+        "hand": hand, "rivals": [], "hand_count": 3, "hand_partial": False, "frame": None,
+    }
+    # 2 setup reads + 3 wrong-lift retries (wrong_lifts 0, 1, 2 -> refused) + 1 verified play (表情の基本) + end
+    huds = iter([hud_t1, hud_t1, hud_t1, hud_t1, hud_t1, hud_t1, None])
+
+    async def fake_wait_ready(r, names, timeout=60, allow_empty=False):
+        return next(huds, None)
+
+    monkeypatch.setattr(search, "evaluate", fake_evaluate)
+    monkeypatch.setattr(road, "read_piles", fake_read_piles)
+    monkeypatch.setattr(road, "read_customs", fake_read_customs)
+    monkeypatch.setattr(road, "read_schedule", fake_read_schedule)
+    monkeypatch.setattr(road, "read_statuses", fake_read_statuses)
+    monkeypatch.setattr(road, "master_check", fake_master_check)
+    monkeypatch.setattr(road, "select_card", fake_select_card)
+    monkeypatch.setattr(road, "landed", fake_landed)
+    monkeypatch.setattr(road, "skip_changes", fake_skip_changes)
+    monkeypatch.setattr(road, "wait_ready", fake_wait_ready)
+    monkeypatch.setattr(road, "nap", fake_nap)
+
+    perfect_view = View([
+        El("text", (0.2, 0.25, 0.6, 0.08), "PERFECT"),
+        El("text", (0.2, 0.40, 0.6, 0.06), "レッスン終了"),
+    ], 10.0)
+
+    steps: list[str] = []
+
+    async def step(text, kind="info"):
+        steps.append(text)
+
+    async def send(msg):
+        pass
+
+    async def scene(pred=None, desc="", timeout=12.0):
+        return perfect_view
+
+    async def _scene(pred, desc, timeout=12.0):
+        return View([], 1.0)
+
+    r = SimpleNamespace(
+        args={"idol": "花海咲季", "fast": "1"},
+        road_stage=None,
+        road_trace="test-wrong-lifts.jsonl",
+        service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path), send=send, reader=None),
+        step=step,
+        poke=fake_poke,
+        scene=scene,
+        _scene=_scene,
+    )
+    res = asyncio.run(road.play_battle(
+        r,
+        budget=0.1,
+        drinks=[],
+        is_lesson=True,
+        clear_score=80,
+        perfect_score=160,
+    ))
+
+    assert res.startswith("PERFECT:")
+    assert not wrong_card_confirmed, "play_battle confirmed a card whose select_card verdict was 'wrong'"
+    # Verify it hit the 3rd attempt (refusal) and then played the verified fallback card (表情の基本).
+    assert any("refusing ラブリーウインク" in s for s in steps), f"expected refusal step in {steps}"
+    assert any(meant == "表情の基本" and v == "ok" for _, meant, v in selects), f"expected fallback play in {selects}"
+    # Verify r.battle_result exposes real deck, items, and turns.
+    assert r.battle_result["deck"] == deck
+    assert r.battle_result["items"] == ["初星ブレス"]
+    assert r.battle_result["turns"] == 3
+
+
