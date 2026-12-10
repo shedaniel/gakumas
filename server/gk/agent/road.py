@@ -1481,13 +1481,29 @@ def lesson_over(v: View) -> bool:
     """Whether `v` is a produce lesson or exam completion screen (PERFECT / レッスン終了 / 試験終了 / 獲得パラメータ)."""
     if v.find("SKIP"):
         return False
+    # Never trigger mid-lesson when `残りターン数` or `CLEARまで`/`PERFECTまで` HUD is still active.
+    if any(
+        w in norm(e.text)
+        for e in v.elements
+        for w in ("残りターン", "残ターン", "CLEARまで", "PERFECTまで")
+    ):
+        return False
+    if any("上昇した" in norm(e.text) for e in v.elements):
+        return True
     return any(v.find(m) for m in LESSON_OVER_MARKERS)
 
 
 def battle_over(v: View) -> bool:
     """The final ranking (a pass shows 「N位」 and 次へ, a fail 不合格), CLEAR/PERFECT, or lesson end screen."""
     ranking = sum(bool(re.search(r"\d[\d,]*\s*[Pp]t", norm(e.text))) for e in v.elements) >= 3
-    if ranking or v.find("不合格") or v.find("一覧に戻る") or v.find("再挑戦") or v.find("CLEAR"):
+    if ranking or v.find("不合格") or v.find("一覧に戻る") or v.find("再挑戦"):
+        return True
+    has_active_lesson_hud = any(
+        w in norm(e.text)
+        for e in v.elements
+        for w in ("残りターン", "残ターン", "CLEARまで", "PERFECTまで")
+    )
+    if not has_active_lesson_hud and v.find("CLEAR"):
         return True
     return lesson_over(v)
 
@@ -1855,7 +1871,7 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
             # A crowded hand (5 overlapping cards) can read a different subset each time, so the same
             # read never comes twice: settled too when the cards both reads saw sit still, three times running
             if last and last[0] == sig[0] and last[2] == sig[2] and set(dict(last[1])) & set(dict(sig[1])) and all(
-                    dict(last[1])[n] == x for n, x in sig[1] if n in dict(last[1])):
+                    abs(dict(last[1])[n] - x) <= 3 for n, x in sig[1] if n in dict(last[1])):
                 loose.append(hud)
                 if len(loose) >= 3:
                     return counted(max(loose, key=lambda h: len(h["hand"])), loose)
@@ -2241,21 +2257,29 @@ async def play_battle(
     await r.step("P items: " + "; ".join(f"{k}: {v}" for k, v in items.items()))
     names = sorted(set(deck) | {"眠気"})  # cards a battle can add
     hud = await wait_ready(r, names)
-    sched = await read_schedule(r, hud["turns_left"] or 18)
+    if is_lesson:
+        # Produce lessons have a single constant turn type and no ターンスケジュール popup.
+        sched = {"current": 1, "pct": {}, "later": {}, "events": {}, "pass_rank": None}
+    else:
+        sched = await read_schedule(r, hud["turns_left"] or 18)
     now = sched["current"] or 1
     if not hud["turns_left"]:  # the dial missed: the schedule's last 「Nターン後」 says how many are left
         hud["turns_left"] = max(sched["later"], default=0) + 1
+        if is_lesson and hud["turns_left"] <= 1:
+            hud["turns_left"] = int(battle_spec["turns"]) if (battle_spec and battle_spec.get("turns")) else 8
     total = now + hud["turns_left"] - 1
     if battle_spec and battle_spec.get("turns") and (not sched["later"] and total < int(battle_spec["turns"])):
         total = int(battle_spec["turns"])
     pct = sched["pct"]  # one multiplier per turn type for the whole battle, in %
     known = {k: v / 100 for k, v in pct.items()}  # the ones read (stage_turns fills the rest)
+    if is_lesson and not known:
+        known = {"vo": 1.0, "da": 1.0, "vi": 1.0}
     if battle_spec and isinstance(battle_spec.get("mults"), dict):
         for k, v in battle_spec["mults"].items():
             if k not in known and v:
                 known[k] = float(v)
-    types = ["?"] * total  # a turn the schedule did not read: "?", which counts as an average one
     cur_type = next((TYPES[n] for n in TYPES if hud["mult"] and pct.get(TYPES[n]) == hud["mult"]), None) or hud["type"] or "?"
+    types = ([cur_type if cur_type in TYPES.values() else "vo"] * total) if is_lesson else (["?"] * total)
     types[now - 1] = cur_type
     if cur_type in TYPES.values() and hud["mult"] and cur_type not in known:
         known[cur_type] = hud["mult"] / 100

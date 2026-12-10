@@ -448,3 +448,49 @@ def test_real_danger_screens_over_home_chrome_still_hard_blocked(scene, expected
     assert expected_cat in rep.categories
     with pytest.raises(GuardBlocked):
         check_tap(scene, "プロデュース", "any tap blocked on real danger screen")
+
+
+def test_live_consult_selected_delete_picker_and_emoji_dialog_allowed_while_memory_delete_blocked():
+    # Live 相談 with selected item (no `Pポイント` prompt visible) -> tapping 交換する is allowed.
+    consult_selected = [
+        {"kind": "button", "text": "相談", "box": [0.044, 0.019, 0.222, 0.092]},
+        {"kind": "button", "text": "持っているスキルカードの強化や削除ができます。", "box": [0.13, 0.681, 0.741, 0.037]},
+        {"kind": "button", "text": "交換する", "box": [0.335, 0.819, 0.332, 0.058]},
+        {"kind": "button", "text": "終了", "box": [0.785, 0.817, 0.215, 0.062]},
+    ]
+    rep = classify_danger(consult_selected)
+    assert rep.in_consult_shop and not rep.dangerous
+    assert check_tap(consult_selected, "交換する", "buy selected card")["decision"] == "allow"
+
+    # Live 相談 削除 picker -> tapping 削除 is allowed (NOT permanent memory deletion).
+    delete_picker = [
+        {"kind": "button", "text": "削除", "box": [0.0, 0.022, 0.394, 0.044]},
+        {"kind": "text", "text": "スキルカードが選択されていません", "box": [0.232, 0.175, 0.541, 0.024]},
+        {"kind": "button", "text": "キャンセル", "box": [0.126, 0.875, 0.356, 0.062]},
+        {"kind": "button", "text": "削除", "box": [0.518, 0.877, 0.356, 0.058]},
+        {"kind": "button", "text": "P 100", "box": [0.6, 0.925, 0.193, 0.025]},
+    ]
+    assert classify_danger(delete_picker).in_consult_shop is True
+    assert check_tap(delete_picker, "削除", "delete starter card in 相談")["decision"] == "allow"
+
+    # Emoji-only OCR noise dialog (`😎`) on verified 相談 交換確認 modal does not false-block `交換`.
+    noisy_confirm = [
+        {"kind": "dialog", "text": "😎", "box": [0.0, 0.89, 1.0, 0.11]},
+        {"kind": "button", "text": "交換確認", "box": [0.037, 0.469, 0.767, 0.049]},
+        {"kind": "text", "text": "Pポイントを使用して交換しますか？", "box": [0.067, 0.544, 0.561, 0.025]},
+        {"kind": "button", "text": "交換", "box": [0.518, 0.877, 0.356, 0.058]},
+    ]
+    assert check_tap(noisy_confirm, "交換", "confirm 相談 exchange")["decision"] == "allow"
+
+    # Permanent メモリー deletion MUST remain hard-blocked even if `キャンセル` + `P 100` appear.
+    mem_delete = [
+        {"kind": "text", "text": "メモリー", "box": [0.05, 0.03, 0.2, 0.04]},
+        {"kind": "button", "text": "キャンセル", "box": [0.126, 0.875, 0.356, 0.062]},
+        {"kind": "button", "text": "削除", "box": [0.518, 0.877, 0.356, 0.058]},
+        {"kind": "button", "text": "P 100", "box": [0.6, 0.925, 0.193, 0.025]},
+    ]
+    assert classify_danger(mem_delete).dangerous is True
+    assert classify_danger(mem_delete).in_consult_shop is False
+    with pytest.raises(GuardBlocked):
+        check_tap(mem_delete, "削除", "must block permanent memory delete")
+

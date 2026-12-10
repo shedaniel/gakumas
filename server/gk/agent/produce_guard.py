@@ -384,6 +384,10 @@ _SAFE_PRODUCE_DIALOGS: tuple[str, ...] = (
     "Pドリンク交換",
     "Pアイテム獲得",
     "相談",
+    "相談開始確認",
+    "相談終了確認",
+    "特別指導開始確認",
+    "特別指導終了確認",
     "購入確認",
     "交換確認",
     "削除確認",
@@ -393,6 +397,7 @@ _SAFE_PRODUCE_DIALOGS: tuple[str, ...] = (
     "スケジュール確認",
     "プロデュース確認",
     "プロデュース開始確認",
+    "プロデュース再開",
     "休む確認",
     "レンタル可能",
     "ボイス再生確認",
@@ -516,18 +521,42 @@ def _extract_scene(scene: Any) -> tuple[list[_Item], list[_Item]]:
 # ───────────────────────────── scene classifier ─────────────────────────────
 
 def _detect_consult_shop(items: Sequence[_Item]) -> bool:
-    """Return True iff the scene carries explicit in-produce 相談 + Pポイント signals.
+    """Return True iff the scene carries explicit in-produce 相談 / Pポイント signals.
 
     Caller must still enforce that ZERO forbidden/premium currency patterns matched!
     """
     joined = " ".join(it.norm_text for it in items)
+    # Never treat a screen mentioning permanent inventory/account subjects as 相談.
+    if any(s in joined for s in _DESTRUCTIVE_SUBJECTS):
+        return False
     has_consult = "相談" in joined
     has_ppoint = ("Pポイント" in joined) or ("Ppt" in joined) or bool(re.search(r"所持P\d+|消費P\d+", joined))
-    # Inside a 相談 confirm popup (e.g. 「購入確認 / Pポイントを100消費して…」), Pポイント is explicit.
-    # On the main 相談 screen, both 相談 and Pポイント (or スキルカード強化/削除/交換) appear.
-    return has_ppoint and (has_consult or any(
-        w in joined for w in ("スキルカード", "Pドリンク", "プロデュース", "所持Pポイント", "消費Pポイント")
-    ))
+    # 1. Explicit Pポイント + 相談 / confirm modal / produce item cue.
+    if has_ppoint and (has_consult or any(
+        w in joined for w in (
+            "スキルカード", "Pドリンク", "プロデュース", "所持Pポイント", "消費Pポイント",
+            "交換確認", "購入確認", "強化確認", "削除確認",
+        )
+    )):
+        return True
+    # 2. Live 相談 hub / 特別指導 when an item is selected or exit confirm modal is open.
+    if (has_consult or "特別指導" in joined) and any(
+        w in joined for w in (
+            "交換する", "リフレッシュ", "スキルカードの強化や削除", "相談終了確認", "相談を終了", "相談終了",
+            "カスタマイズ", "特別指導終了確認", "特別指導を終了",
+        )
+    ):
+        return True
+    # 3. Live in-produce 相談 強化/削除 card-picker sub-screen (`キャンセル` + `強化`/`削除` + `P <cost>`).
+    has_picker_cost = bool(re.search(r"(?:^|[^A-Za-z0-9])P\s*\d{2,4}(?!\d)", joined))
+    has_picker_ctrl = "キャンセル" in joined and ("強化" in joined or "削除" in joined)
+    if "スキルカードが選択されていません" in joined and has_picker_ctrl:
+        return True
+    if has_picker_ctrl and has_picker_cost and any(
+        w in joined for w in ("スキルカード", "レッスン中", "パラメータ+", "強化確認", "強化できません", "カスタマイズ確認")
+    ):
+        return True
+    return False
 
 
 def _is_top_left_title_box(box: tuple[float, float, float, float] | None) -> bool:
@@ -885,12 +914,21 @@ def check_tap(
 
         if dialogs and not allow_unknown_dialog:
             for dlg in dialogs:
-                if not _is_safe_dialog_title(dlg.norm_text, report.in_consult_shop):
-                    _block(
-                        "unexpected_popup",
-                        dlg.text,
-                        f"refusing confirm tap `{label_raw}` on unexpected dialog 「{dlg.text}」",
-                    )
+                if _is_safe_dialog_title(dlg.norm_text, report.in_consult_shop):
+                    continue
+                # Ignore icon-OCR noise dialog boxes (e.g. `😎` with no Japanese/Latin characters)
+                # when verified in-produce 相談 context already has a safe confirmation header on screen.
+                if (
+                    report.in_consult_shop
+                    and not re.search(r"[\u3040-\u30ff\u4e00-\u9fffA-Za-z]", dlg.norm_text)
+                    and any(_is_safe_dialog_title(it.norm_text, True) for it in items)
+                ):
+                    continue
+                _block(
+                    "unexpected_popup",
+                    dlg.text,
+                    f"refusing confirm tap `{label_raw}` on unexpected dialog 「{dlg.text}」",
+                )
 
     return _emit("allow")
 

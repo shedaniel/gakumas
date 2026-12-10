@@ -1214,4 +1214,191 @@ def test_consult_price_fallback_and_missing_masterdata_graceful(monkeypatch, tmp
     assert produce.choose_event_option([c_vo, c_hp], st_offline) is c_hp
 
 
+# ───────────────────────────── live 相談 loop & plan arg calibration tests ─────────────────────────────
+
+def test_produce_play_accepts_and_honors_plan_arg(tmp_path: Path):
+    proc = next(p for p in actions.PROCEDURES if p.id == "produce-play")
+    by_name = {prm.name: prm for prm in proc.params}
+    assert "plan" in by_name
+    assert set(by_name["plan"].choices) == {"", "センス", "ロジック", "アノマリー"}
+
+    resolved = actions._resolve_args(proc, {"plan": "アノマリー", "dry_run": "1"})
+    assert resolved["plan"] == "アノマリー"
+
+    # Passing `plan="アノマリー"` into `produce_play` initializes ProduceState.plan to アノマリー.
+    week_v = _view(
+        _el("text", "中間まで 5週", 0.05, 0.04),
+        _el("text", "体力 25/36", 0.45, 0.04),
+        _el("button", "Vo.レッスン", 0.15, 0.72),
+    )
+    r = FakeProduceRun([week_v], args={"dry_run": "1", "plan": "アノマリー", "max_steps": "2"}, data_dir=tmp_path)
+    asyncio.run(produce.produce_play(r))
+    run_files = list((tmp_path / "produce" / "runs").glob("*.json"))
+    assert len(run_files) == 1
+    saved = json.loads(run_files[0].read_text(encoding="utf-8"))
+    assert saved["plan"] == "アノマリー"
+    assert any("plan=アノマリー" in txt for _, txt in r.steps)
+
+
+def test_consult_card_detail_modal_not_misclassified_as_event():
+    detail_modal = _view(
+        _el("button", "スキルカード詳細", 0.037, 0.092, 0.767, 0.05, state="dim"),
+        _el("button", "ひと呼吸+ 集中+5", 0.059, 0.163, 0.881, 0.134, state="secondary"),
+        _el("button", "閉じる", 0.322, 0.875, 0.356, 0.062, state="secondary"),
+        _el("text", "21/36", 0.448, 0.053, 0.148, 0.028),
+    )
+    rep = produce.scout_scene(detail_modal)
+    assert rep["screen"] == "setup_modal"
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "閉じる"
+
+
+def test_consult_selected_taps_exchange_and_ignores_preview_and_sold_out():
+    # Live 相談 screen with ひと呼吸+ selected (preview at y=0.137) and 交換する enabled (`primary`).
+    selected_view = _view(
+        _el("button", "相談", 0.044, 0.019, 0.222, 0.092, state="secondary"),
+        _el("button", "410", 0.389, 0.073, 0.222, 0.033, state="dim"),
+        _el("text", "ひと呼吸+", 0.285, 0.137, 0.189, 0.028),
+        _el("tile", "ひと呼吸", 0.067, 0.139, 0.204, 0.115),
+        _el("button", "強化確認", 0.048, 0.207, 0.207, 0.038, state="secondary"),
+        _el("tile", "ひと呼吸", 0.089, 0.376, 0.178, 0.099),
+        _el("text", "100", 0.122, 0.484, 0.078, 0.019),
+        _el("text", "70", 0.189, 0.484, 0.056, 0.02),
+        _el("tile", "静かな意志", 0.304, 0.376, 0.178, 0.1),
+        _el("text", "50", 0.376, 0.482, 0.057, 0.024),
+        _el("button", "強化 100", 0.074, 0.729, 0.413, 0.056, state="primary"),
+        _el("button", "区 削除 交换済 次125", 0.513, 0.729, 0.413, 0.056, state="dim"),
+        _el("button", "交換する", 0.335, 0.819, 0.332, 0.058, state="primary"),
+        _el("button", "終了", 0.785, 0.817, 0.215, 0.062, state="secondary"),
+    )
+    # Un-upgraded card's 強化確認 button must NOT misclassify 相談 as upgrade_pick.
+    assert produce.classify_produce_screen(selected_view) == "consult"
+    cs = produce.parse_consult_screen(selected_view)
+    assert cs.selected_name == "ひと呼吸+"
+    # Preview card at y < 0.27 must be excluded from purchasable grid cards.
+    assert all(c.point[1] >= 0.27 for c in cs.cards)
+    # Sale price (rightmost `70` next to `100`) parsed accurately.
+    hito = next(c for c in cs.cards if c.name == "ひと呼吸")
+    assert hito.price == 70
+    # Dimmed / 交换済 delete button must be excluded.
+    assert cs.delete_el is None
+
+    st = produce.ProduceState(run_id="t-sel", plan="センス", p_points=410)
+    st.consult_selected_target = {"kind": "buy_card", "target": "ひと呼吸", "slot": produce._slot_key(hito.point), "price": 70}
+    rep = produce.scout_scene(selected_view, st, deals=8)
+    assert rep["screen"] == "consult"
+    assert rep["recommendation"]["best"]["kind"] == "tap_exchange"
+    assert rep["planned_tap"]["label"] == "交換する"
+
+
+def test_consult_confirm_modal_and_exit_flow_end_to_end(tmp_path: Path):
+    # 1. 交換確認 modal: must pick bottom `交換` (`primary`), NEVER the dim `交換確認` header!
+    exchange_confirm = _view(
+        _el("dialog", "交換確認", 0.037, 0.469, 0.926, 0.438),
+        _el("button", "交換確認", 0.037, 0.469, 0.767, 0.049, state="dim"),
+        _el("text", "Pポイントを使用して交換しますか？", 0.067, 0.544, 0.561, 0.025),
+        _el("button", "キャンセル", 0.126, 0.875, 0.356, 0.062, state="secondary"),
+        _el("button", "交換", 0.518, 0.877, 0.356, 0.058, state="primary"),
+    )
+    rep_ex = produce.scout_scene(exchange_confirm)
+    assert rep_ex["screen"] == "consult"
+    assert rep_ex["planned_tap"]["label"] == "交換"
+    assert rep_ex["planned_tap"]["point"][1] >= 0.85
+
+    # 2. Sold-out tile (交換済) + exhausted budget -> taps 終了 -> 相談終了確認 taps 決定.
+    sold_out_shop = _view(
+        _el("button", "相談", 0.044, 0.019, 0.222, 0.092, state="secondary"),
+        _el("button", "10", 0.389, 0.073, 0.222, 0.033, state="dim"),
+        _el("text", "Pポイントと交換するものを選んでください", 0.169, 0.229, 0.665, 0.024),
+        _el("tile", "ひと呼吸", 0.089, 0.376, 0.18, 0.101),
+        _el("text", "交換済", 0.10, 0.41, 0.12, 0.03),
+        _el("button", "交換する", 0.333, 0.817, 0.335, 0.062, state="dim"),
+        _el("button", "終了", 0.785, 0.817, 0.215, 0.062, state="secondary"),
+    )
+    exit_confirm = _view(
+        _el("button", "相談終了確認", 0.037, 0.588, 0.767, 0.049, state="dim"),
+        _el("text", "まだ交換可能です。 相談を終了しますか?", 0.33, 0.692, 0.337, 0.024),
+        _el("button", "キャンセル", 0.126, 0.875, 0.356, 0.062, state="secondary"),
+        _el("button", "決定", 0.518, 0.877, 0.356, 0.058, state="primary"),
+    )
+    r = FakeProduceRun([sold_out_shop, exit_confirm], args={"dry_run": "0", "plan": "センス", "max_steps": "2"}, data_dir=tmp_path)
+    asyncio.run(produce.produce_play(r))
+    assert [lbl for lbl, _, _ in r.taps] == ["終了", "決定"]
+
+
+def test_live_consult_upgrade_delete_pickers_and_tokubetsu_shido():
+    # Live 削除 picker with a selected card showing the `強化確認` preview button must stay `delete_pick`
+    # and tap the bottom `削除` (`primary`) confirm button.
+    del_selected = _view(
+        _el("button", "削除", 0.0, 0.022, 0.394, 0.044, state="secondary"),
+        _el("button", "強化確認", 0.048, 0.207, 0.207, 0.038, state="secondary"),
+        _el("button", "キャンセル", 0.126, 0.875, 0.356, 0.062, state="secondary"),
+        _el("button", "削除", 0.518, 0.877, 0.356, 0.058, state="primary"),
+        _el("button", "P 100", 0.6, 0.925, 0.193, 0.025, state="dim"),
+        _el("tile", "ステップの基本", 0.315, 0.31, 0.169, 0.094),
+    )
+    rep_del = produce.scout_scene(del_selected)
+    assert rep_del["screen"] == "delete_pick"
+    assert rep_del["planned_tap"]["label"] == "削除"
+    assert rep_del["planned_tap"]["point"][1] >= 0.85
+
+    # Live 強化 picker when card shows `強化できません` and no other cards remain -> taps キャンセル.
+    up_unup = _view(
+        _el("button", "強化", 0.0, 0.022, 0.394, 0.044, state="secondary"),
+        _el("text", "強化できません", 0.376, 0.408, 0.248, 0.025),
+        _el("button", "キャンセル", 0.126, 0.875, 0.356, 0.062, state="secondary"),
+        _el("button", "強化", 0.637, 0.875, 0.237, 0.062, state="dim"),
+        _el("button", "P 100", 0.6, 0.925, 0.193, 0.025, state="dim"),
+        _el("tile", "エキサイト", 0.722, 0.658, 0.167, 0.094),
+    )
+    st = produce.ProduceState(run_id="t-up", plan="センス")
+    st.consult_last_upgrade_slot = produce._slot_key((0.805, 0.705))
+    rep_up = produce.scout_scene(up_unup, st)
+    assert rep_up["screen"] == "upgrade_pick"
+    assert rep_up["planned_tap"]["label"] == "キャンセル"
+
+    # Week 9 特别指導 (PP-OCR simplified 别), 特別指導開始確認, 特別指導 customization screen,
+    # プロデュース再開, pre-exam splash, and post-exam ranking screen.
+    w9 = _view(
+        _el("button", "中間まで 1週", 0.044, 0.019, 0.224, 0.095),
+        _el("text", "行動を選択してください", 0.344, 0.666, 0.311, 0.021),
+        _el("text", "特别指導", 0.426, 0.828, 0.148, 0.029),
+    )
+    assert produce.parse_week_status(w9).options[0].kind == "consult"
+
+    toku_confirm = _view(
+        _el("text", "特別指導開始確認", 0.1, 0.62),
+        _el("button", "キャンセル", 0.126, 0.875, 0.356, 0.062),
+        _el("button", "開始する", 0.518, 0.875, 0.356, 0.062, state="primary"),
+    )
+    assert produce.scout_scene(toku_confirm)["planned_tap"]["label"] == "開始する"
+
+    toku_screen = _view(
+        _el("button", "特別指導", 0.044, 0.019, 0.222, 0.092),
+        _el("text", "カスタマイズするスキルカードを1つ選んでください", 0.107, 0.292, 0.787, 0.021),
+        _el("button", "カスタマイズ", 0.322, 0.817, 0.356, 0.062, state="dim"),
+        _el("button", "終了", 0.785, 0.817, 0.215, 0.062, state="secondary"),
+    )
+    rep_toku = produce.scout_scene(toku_screen)
+    assert rep_toku["screen"] == "consult"
+    assert rep_toku["planned_tap"]["label"] == "終了"
+
+    exam_rank = _view(
+        _el("text", "1st 葛城リーリヤ 19,601Pt", 0.1, 0.25),
+        _el("text", "2nd 有村麻央 12,225Pt", 0.1, 0.35),
+        _el("button", "次へ", 0.35, 0.86, 0.30, 0.06, state="primary"),
+    )
+    rep_rank = produce.scout_scene(exam_rank)
+    assert rep_rank["screen"] == "setup_modal"
+    assert rep_rank["planned_tap"]["label"] == "次へ"
+
+    # Card-effect text must never be misclassified as a weekly lesson/allowance button.
+    effect_noise = _view(
+        _el("text", "重複不可レッスン中1回", 0.2, 0.5),
+        _el("text", "活動支給・差し入れ選択時、ボーカルが400以上", 0.2, 0.6),
+    )
+    assert produce.parse_week_status(effect_noise).options == []
+
+
+
 

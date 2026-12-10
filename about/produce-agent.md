@@ -11,7 +11,7 @@ The M4 produce agent targets **定期公演『初』 レジェンド (LEGEND)** 
 `server/gk/agent/produce.py` implements the screen classifier, HUD/offer parsers, and produce loop exposed as two console procedures:
 
 - **`produce-scout` (read-only, zero taps):** Inspects whatever produce screen is currently visible—identifying the screen type, running the safety guard, parsing weekly stats/stamina/P-points or card/drink offers, and printing `produce_pick`'s recommendation.
-- **`produce-play` (guarded loop, `dry_run=1` by default):** Steps through a `初` レジェンド run. In dry-run mode it logs every planned decision and tap without clicking; with `dry_run=0`, it executes guarded taps and writes structured `.json` snapshots and `.jsonl` step streams to `data/produce/runs/` for the `#/produce` console view.
+- **`produce-play` (guarded loop, `dry_run=1` by default):** Steps through a `初` レジェンド run (accepting optional `idol` and `plan` overrides: `センス` / `ロジック` / `アノマリー`). In dry-run mode it logs every planned decision and tap without clicking; with `dry_run=0`, it executes guarded taps and writes structured `.json` snapshots and `.jsonl` step streams to `data/produce/runs/` for the `#/produce` console view.
 
 The controller classifies 12 produce screen states (`danger`, `lesson_or_exam`, `result`, `upgrade_pick`, `delete_pick`, `consult`, `card_pick`, `drink_pick`, `week_schedule`, `scenario_select`, `lobby`, `event_choice`) and fuzzy-matches every offered card and P drink against the compiled master databases (`cards.json`, `drinks.json`).
 
@@ -23,7 +23,7 @@ Live **定期公演『初』 レジェンド** runs query compiled static tables
 
 - **Idol plan & stat bias:** When an idol name is provided (or detected on the setup wizard's idol screen), `produce.py` and `produce_pick.py` automatically resolve the idol's plan (`センス`/`ロジック`/`アノマリー`), specialty, and Vo/Da/Vi target weights instead of assuming `センス` with uniform weights.
 - **Event choices (`おでかけ` / `授業`):** `gk-produce` (`event_choice_effects`, `score_event_choice`, `rank_event_choices`) matches choice text and visible preview tooltips against structured masterdata, favoring stamina recovery when HP is low, free stat gains aligned with the idol's bias and 3000-cap headroom when healthy, and open P-drink/card rewards while avoiding heavy HP loss or trouble cards.
-- **Consult (`相談`) & weekly schedule:** Missing OCR prices in 相談 fall back to exact `consult_cost` tables (upgrade/delete scaling and card/drink rarity prices), and `recommend_week_action` uses `week_schedule` and the 3000 stat cap to track weeks until W10 midterm / W18 final and avoid wasting lessons on capped stats.
+- **Consult (`相談`) & weekly schedule:** Missing OCR prices in 相談 fall back to exact `consult_cost` tables (upgrade/delete scaling and card/drink rarity prices), while live `相談` tracks selected items (`交換する` → `交換確認` → `交換`), skips `交換済`/dimmed slots and detail modals (`スキルカード詳細` → `閉じる`), handles in-produce `強化`/`削除` card pickers and `特別指導`, and exits cleanly via `終了` → `相談終了確認` (`決定`). `recommend_week_action` uses `week_schedule` and the 3000 stat cap to track weeks until W10 midterm / W18 final and avoid wasting lessons on capped stats. Live calibration has been verified end-to-end through Week 10 中間試験 (1st place, 19,601 Pt).
 
 ## Coupled-deal Rust decision scoring (`gk-produce` / `produce_pick.py`)
 
