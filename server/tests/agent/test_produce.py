@@ -1389,7 +1389,7 @@ def test_live_consult_upgrade_delete_pickers_and_tokubetsu_shido():
         _el("button", "次へ", 0.35, 0.86, 0.30, 0.06, state="primary"),
     )
     rep_rank = produce.scout_scene(exam_rank)
-    assert rep_rank["screen"] == "setup_modal"
+    assert rep_rank["screen"] == "exam_ranking"
     assert rep_rank["planned_tap"]["label"] == "次へ"
 
     # Card-effect text must never be misclassified as a weekly lesson/allowance button.
@@ -2872,6 +2872,131 @@ def test_consult_cancel_delete_and_upgrade_prevents_reentry_loop(tmp_path: Path)
     assert len(tapped) == 3
     assert tapped[1] == "キャンセル"
     assert "削除" not in tapped[2]
+
+
+def test_final_exam_fail_ranking_advances_next_never_retry_or_rank_row(tmp_path: Path):
+    """Live regression from `49_final_exam_fail_ranking.jpg` (Week 18 最終試験 不合格):
+    1. Even when remote OCR drops the orange bottom-center `次へ` button, `不合格` + ranking
+       markers (`1st`..`5th`/`Pt`/`再挑戦`/`ログ`) MUST classify as `exam_ranking` (NEVER
+       `event_choice`), tap calibrated `次へ` at `(0.50, 0.886)` (NEVER `再挑戦` or `3rd`),
+       and pass `ProduceGuard.check_tap()` with `decision == "allow"`.
+    2. When OCR detects `次へ`, it taps the detected button centre directly.
+    3. End-to-end `produce_play` transitions cleanly from `49_final_exam_fail_ranking` ->
+       post-exam `result` (`メモリー獲得` / `終了`) and exits with `status == "done"`.
+    """
+    # Exact live `/api/scene` elements from `49_final_exam_fail_ranking.jpg` (remote OCR missed `次へ`).
+    fail_ranking_no_next = _view(
+        _el("button", "体力不足になってしまったみたいですね 体力配分に気をつけてみましょう", 0.3222, 0.0979, 0.5833, 0.0542, state="secondary"),
+        _el("button", "1st 紫雲 清夏 175,340Pt", 0.037, 0.2062, 0.9278, 0.1125, state="dim"),
+        _el("button", "有村麻央 112,375Pt", 0.037, 0.3187, 0.9278, 0.1042, state="dim"),
+        _el("button", "3rd", 0.037, 0.4313, 0.2074, 0.1042, state="dim"),
+        _el("button", "56,626Pt 篠澤広", 0.2444, 0.4313, 0.7204, 0.1042, state="dim"),
+        _el("button", "4th", 0.037, 0.5437, 0.2, 0.1042, state="dim"),
+        _el("button", "赤羽 カオリ 54,570Pt", 0.237, 0.5437, 0.7278, 0.1042, state="dim"),
+        _el("button", "5th", 0.037, 0.6562, 0.2056, 0.1042, state="dim"),
+        _el("button", "春野 しおり 47,614Pt", 0.2426, 0.6562, 0.7222, 0.1042, state="dim"),
+        _el("button", "葛城リーリヤ", 0.037, 0.7688, 0.6519, 0.0656, state="dim"),
+        _el("button", "ログ", 0.6889, 0.7688, 0.2759, 0.0656, state="dim"),
+        _el("button", "再挑戦", 0.0278, 0.8625, 0.2593, 0.0469, state="secondary"),
+        _el("text", "不合格", 0.0426, 0.1031, 0.2019, 0.0437),
+        _el("text", "本日あと1回無料", 0.0315, 0.8396, 0.2259, 0.024),
+        ts=500.0,
+    )
+    guard = ProduceGuard()
+    rep = produce.scout_scene(fail_ranking_no_next, guard=guard)
+    assert rep["screen"] == "exam_ranking"
+    assert rep["parsed"]["failed"] is True
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "次へ"
+    assert rep["planned_tap"]["point"] == list(produce.EXAM_RANKING_NEXT_POINT)
+    assert rep["planned_tap"]["point"][0] >= 0.40  # never bottom-left `再挑戦` (x ≈ 0.157)
+    audit = guard.check_tap(fail_ranking_no_next, label=rep["planned_tap"]["label"], reason=rep["planned_tap"]["reason"])
+    assert audit["decision"] == "allow"
+
+    # With local `Reader` detecting the orange `次へ` button explicitly.
+    fail_ranking_with_next = _view(
+        *fail_ranking_no_next.elements,
+        _el("button", "次へ", 0.3241, 0.8552, 0.3537, 0.0604, state="primary"),
+        ts=501.0,
+    )
+    rep_with_btn = produce.scout_scene(fail_ranking_with_next, guard=guard)
+    assert rep_with_btn["screen"] == "exam_ranking"
+    assert rep_with_btn["planned_tap"]["label"] == "次へ"
+    assert abs(rep_with_btn["planned_tap"]["point"][0] - 0.501) < 0.01
+    assert abs(rep_with_btn["planned_tap"]["point"][1] - 0.885) < 0.01
+
+    # End-to-end `produce_play`: `49_final_exam_fail_ranking` -> post-exam result (`メモリー獲得` + `終了`).
+    result_view = _view(
+        _el("text", "プロデュース結果", 0.20, 0.06),
+        _el("text", "評価ランク B+", 0.25, 0.24),
+        _el("text", "最終評価 9,840", 0.25, 0.34),
+        _el("text", "メモリー獲得", 0.25, 0.56),
+        _el("button", "終了", 0.35, 0.88, 0.30, 0.06, state="primary"),
+        ts=502.0,
+    )
+    run = FakeProduceRun(
+        [fail_ranking_no_next, result_view],
+        args={"dry_run": "0", "max_steps": "5"},
+        data_dir=tmp_path / "fail_exam_to_result",
+    )
+    summary = asyncio.run(produce.produce_play(run))
+    assert "produce complete: rank B+, score 9,840" in summary
+    assert [lbl for lbl, _, _ in run.taps] == ["次へ", "終了"]
+    saved = json.loads(next((tmp_path / "fail_exam_to_result" / "produce" / "runs").glob("*.json")).read_text())
+    assert saved["status"] == "done"
+    assert saved["final_rank"] == "B+"
+    assert saved["final_score"] == 9840
+
+
+def test_bottom_bar_tile_pdrink_sync_populates_state_and_passes_to_battle(monkeypatch):
+    """Bottom-bar `/api/scene` `tile` elements sync held P-drinks into `state.drinks` when empty
+    (e.g. mid-run resume on Week 18 最終試験) and forward them to `road.play_battle`.
+    """
+    battle_scene = {
+        "ts": 600.0,
+        "elements": [
+            {"kind": "text", "box": [0.05, 0.05, 0.30, 0.04], "text": "残りターン 12"},
+            {"kind": "text", "box": [0.40, 0.08, 0.25, 0.04], "text": "1st 1200Pt"},
+            {"kind": "button", "box": [0.80, 0.58, 0.14, 0.05], "text": "SKIP", "state": "secondary"},
+            # Held bottom-bar P-drinks (deliberately out of x-order to verify left-to-right sorting).
+            {"kind": "tile", "box": [0.27, 0.91, 0.10, 0.07], "text": "アイスコーヒー", "class": "drink"},
+            {"kind": "tile", "box": [0.03, 0.91, 0.10, 0.07], "text": "初星ホエイプロテイン", "class": "drink"},
+            {"kind": "tile", "box": [0.15, 0.91, 0.10, 0.07], "text": "ブーストエキス", "class": "drink"},
+            # Non-drink tile in bottom bar & mid-screen drink tile must both be ignored.
+            {"kind": "tile", "box": [0.35, 0.91, 0.05, 0.07], "text": "初星水", "class": "card"},
+            {"kind": "tile", "box": [0.20, 0.65, 0.10, 0.08], "text": "センブリソーダ", "class": "drink"},
+        ],
+    }
+
+    st = produce.ProduceState(run_id="t-drink-sync", plan="センス", week=18, drinks=[])
+    rep = produce.scout_scene(battle_scene, st)
+    assert rep["screen"] == "lesson_or_exam"
+    assert st.drinks == ["初星ホエイプロテイン", "ブーストエキス", "アイスコーヒー"]
+
+    # Partial noisy frame (only 1 of 3 tiles detected) must not clobber the 3 known held drinks.
+    noisy_scene = {
+        "ts": 601.0,
+        "elements": [
+            {"kind": "tile", "box": [0.03, 0.91, 0.10, 0.07], "text": "初星ホエイプロテイン", "class": "drink"},
+        ],
+    }
+    produce.sync_bottom_bar_drinks(st, noisy_scene)
+    assert st.drinks == ["初星ホエイプロテイン", "ブーストエキス", "アイスコーヒー"]
+
+    # Mid-run resume directly into `_run_battle_handoff` with `state.drinks == []` syncs drinks before `play_battle`.
+    captured: list[dict[str, Any]] = []
+
+    async def fake_play_battle(r, think=1.0, *, drinks=None, **kwargs):
+        captured.append({"drinks": list(drinks or ()), **kwargs})
+        r.battle_result = {"drinks": list(drinks or ())[1:], "stamina": 20, "max_stamina": 36}
+        return "done"
+
+    monkeypatch.setattr(produce.road, "play_battle", fake_play_battle)
+    st_resume = produce.ProduceState(run_id="t-resume-exam", plan="センス", week=18, drinks=[])
+    r = FakeProduceRun([])
+    asyncio.run(produce._run_battle_handoff(r, st_resume, view=produce._as_view(battle_scene)))
+    assert captured[0]["drinks"] == ["初星ホエイプロテイン", "ブーストエキス", "アイスコーヒー"]
+    assert st_resume.drinks == ["ブーストエキス", "アイスコーヒー"]
 
 
 

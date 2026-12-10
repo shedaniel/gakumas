@@ -36,6 +36,7 @@ class El:
     text: str = ""
     state: str = ""
     badge: bool = False
+    tile_class: str = ""
 
     @property
     def centre(self) -> tuple[float, float]:
@@ -56,8 +57,17 @@ class View:
 
     @classmethod
     def parse(cls, scene: dict) -> View:
-        els = [El(e["kind"], tuple(e["box"]), e.get("text", ""), e.get("state", ""), e.get("badge", False))
-               for e in scene.get("elements", [])]
+        els = [
+            El(
+                e["kind"],
+                tuple(e["box"]),
+                e.get("text", ""),
+                e.get("state", ""),
+                e.get("badge", False),
+                str(e.get("class") or (e.get("ref") or {}).get("kind") or ""),
+            )
+            for e in scene.get("elements", [])
+        ]
         return cls(els, scene["ts"])
 
     def find(self, word: str, kinds: tuple[str, ...] = ("icon", "button", "text")) -> El | None:

@@ -72,6 +72,7 @@ _SKIPPED_DIFFICULTIES: tuple[str, ...] = (
 # - Bottom-left horizontal P-drink slots in produce lessons & exams (540x960 px): (45, 912), (110, 912), (175, 912)
 LEGEND_TOGGLE_POINT: tuple[float, float] = (round(65 / 539.0, 4), round(590 / 959.0, 4))
 SETUP_NEXT_POINT: tuple[float, float] = (0.50, 0.845)
+EXAM_RANKING_NEXT_POINT: tuple[float, float] = (0.50, 0.886)
 POPUP_DISMISS_POINT: tuple[float, float] = (0.50, 0.81)
 # Safe center-lower tap point for `活動支給` / `差し入れ` gift boxes & static in-produce HUD cutscenes
 # (confirmed from live `45_week13_katsudo_shikyu.jpg`: clears top HUD y<0.13 and bottom bar y>0.90).
@@ -95,6 +96,7 @@ SCREEN_TYPES: tuple[str, ...] = (
     "delete_pick",
     "event_choice",
     "lesson_or_exam",
+    "exam_ranking",
     "result",
     "unknown",
 )
@@ -324,6 +326,7 @@ def _as_view(scene: Any) -> View:
                         text=str(e.get("text") or ""),
                         state=str(e.get("state") or ""),
                         badge=bool(e.get("badge", False)),
+                        tile_class=str(e.get("class") or (e.get("ref") or {}).get("kind") or ""),
                     ))
                 else:
                     els.append(El("text", (0.1, 0.1 + 0.04 * idx, 0.3, 0.04), str(e)))
@@ -350,7 +353,14 @@ def _as_view(scene: Any) -> View:
             elif isinstance(entry, Mapping):
                 raw_box = entry.get("box") or (0.1, min(0.92, 0.08 + 0.05 * i), 0.5, 0.04)
                 box = (float(raw_box[0]), float(raw_box[1]), float(raw_box[2]), float(raw_box[3]))
-                els.append(El(str(entry.get("kind") or "text"), box, str(entry.get("text") or "")))
+                els.append(El(
+                    str(entry.get("kind") or "text"),
+                    box,
+                    str(entry.get("text") or ""),
+                    str(entry.get("state") or ""),
+                    bool(entry.get("badge", False)),
+                    str(entry.get("class") or (entry.get("ref") or {}).get("kind") or ""),
+                ))
             else:
                 els.append(El("text", (0.1, min(0.92, 0.08 + 0.05 * i), 0.5, 0.04), str(entry)))
         return View(els, 0.0)
@@ -737,8 +747,24 @@ def inspect_produce_screen(scene: Any, *, guard: ProduceGuard | None = None) -> 
         1 for e in v.elements
         if _BATTLE_RANK_RE.search(_clean(e.text)) or re.search(r"\d[\d,]*\s*Pt", _clean(e.text), re.IGNORECASE)
     )
-    if rank_rows >= 2 and _find_any(v, ("次へ",), ("button",)) is not None:
-        return ScreenInfo("setup_modal", danger, ("exam_ranking",), "exam ranking result")
+    has_exam_fail = "不合格" in joined
+    has_exam_pass = any(_clean(e.text) == "合格" for e in v.elements)
+    has_exam_ranking_chrome = (
+        _find_any(v, ("次へ", "終了"), ("button",)) is not None
+        or _find_any(v, ("ログ", "再挑戦"), ("button", "text")) is not None
+        or "本日あと" in joined
+        or has_exam_fail
+        or has_exam_pass
+    )
+    if rank_rows >= 2 and has_exam_ranking_chrome:
+        rank_cues = ["exam_ranking"]
+        if has_exam_fail:
+            rank_cues.append("不合格")
+        elif has_exam_pass:
+            rank_cues.append("合格")
+        return ScreenInfo("exam_ranking", danger, tuple(rank_cues), "exam ranking result")
+    if has_exam_fail and (rank_rows >= 1 or any(w in joined for w in ("再挑戦", "ログ", "Pt"))):
+        return ScreenInfo("exam_ranking", danger, ("exam_ranking", "不合格"), "exam ranking result (不合格)")
 
     # 4. Produce result / evaluation / memory generation screen.
     #    Note: `01_hajime_rpm` / `02_hajime_legend` carry `P評価ランク実績` (`スキルカードP評価ラク`)
@@ -749,6 +775,7 @@ def inspect_produce_screen(scene: Any, *, guard: ProduceGuard | None = None) -> 
         "最終評価",
         "総合評価",
         "メモリー生成",
+        "メモリー獲得",
         "プロデュースリザルト",
         "最終試験結果",
     )
@@ -2534,16 +2561,57 @@ def parse_result_screen(scene: Any) -> dict[str, Any]:
         if m := _RANK_RE.search(ct):
             rank = m.group(1)
             break
+    if rank is None:
+        for e in v.elements:
+            ct = _clean(e.text).upper()
+            if ct in _RANK_TOKEN_EXACT:
+                rank = ct
+                break
     score = None
     if m := _SCORE_RE.search(joined):
+        score = int(m.group(1).replace(",", ""))
+    elif m := re.search(r"(\d[\d,]{2,7})\s*Pt", joined, re.IGNORECASE):
         score = int(m.group(1).replace(",", ""))
     done_el = _find_any(v, ("完了", "終了", "プロデュース終了", "次へ", "決定", "OK", "閉じる"), ("button",))
     return {
         "rank": rank,
         "score": score,
-        "memory_generated": "メモリー生成" in joined,
+        "memory_generated": ("メモリー生成" in joined) or ("メモリー獲得" in joined),
         "done_el": done_el,
     }
+
+
+def extract_bottom_bar_drinks(scene: Any) -> list[str]:
+    """Extract held P-drink names from bottom-bar `/api/scene` `tile` elements (up to 3 slots)."""
+    v = _as_view(scene)
+    drink_names = _drink_names()
+    found: list[tuple[float, str]] = []
+    for e in v.elements:
+        if e.kind != "tile":
+            continue
+        if e.tile_class and e.tile_class != "drink":
+            continue
+        cx, cy = e.centre
+        # Held P-drink bar sits in the bottom-left corner (540x960 centers: x≈0.08/0.20/0.32, y≈0.95).
+        if cy < 0.88 or cx > 0.42:
+            continue
+        matched, _score = match_catalogue_name(e.text, drink_names, min_score=0.72)
+        if matched is not None:
+            found.append((cx, matched))
+    found.sort(key=lambda item: item[0])
+    return [name for _cx, name in found[:produce_pick.DEFAULT_MAX_DRINK_SLOTS]]
+
+
+def sync_bottom_bar_drinks(state: ProduceState, scene: Any) -> list[str]:
+    """Sync held P-drinks from visible bottom-bar `tile` elements into `state.drinks`.
+
+    Populates `state.drinks` on mid-run resumes (when `state.drinks` is empty) and refreshes
+    whenever the scene sees at least as many drinks as `state.drinks` currently tracks.
+    """
+    detected = extract_bottom_bar_drinks(scene)
+    if detected and len(detected) >= len(state.drinks):
+        state.drinks = detected[:produce_pick.DEFAULT_MAX_DRINK_SLOTS]
+    return list(state.drinks)
 
 
 # ───────────────────────────── produce state & persistence ─────────────────────────────
@@ -3012,6 +3080,8 @@ def scout_scene(
     v = _as_view(scene)
     info = inspect_produce_screen(v, guard=guard)
     st = state if state is not None else ProduceState(run_id="scout", dry_run=True)
+    if state is not None:
+        sync_bottom_bar_drinks(st, v)
 
     result: dict[str, Any] = {
         "screen": info.kind,
@@ -3898,6 +3968,48 @@ def scout_scene(
         result["recommendation"] = {"action": "handoff_battle", "reason": "delegate to battle solver loop"}
         return result
 
+    if info.kind == "exam_ranking":
+        failed = "不合格" in info.cues
+        # Tap bottom `次へ` / `終了` (never bottom-left `再挑戦`, never `ログ`, never a rank row).
+        next_btn = next(
+            (
+                e for e in v.elements
+                if e.kind == "button"
+                and e.centre[1] >= 0.80
+                and e.centre[0] >= 0.30
+                and _clean(e.text) in (_clean("次へ"), _clean("終了"), _clean("完了"))
+                and "再挑戦" not in _clean(e.text)
+            ),
+            None,
+        )
+        if next_btn is None:
+            next_btn = next(
+                (
+                    e for e in v.elements
+                    if e.kind == "button"
+                    and _clean(e.text) in (_clean("次へ"), _clean("終了"), _clean("完了"))
+                    and "再挑戦" not in _clean(e.text)
+                ),
+                None,
+            )
+        label = next_btn.text if next_btn is not None else "次へ"
+        pt = list(next_btn.centre) if next_btn is not None else list(EXAM_RANKING_NEXT_POINT)
+        result["parsed"] = {"failed": failed}
+        result["recommendation"] = {
+            "action": "advance_exam_ranking",
+            "failed": failed,
+        }
+        result["planned_tap"] = {
+            "label": label,
+            "point": pt,
+            "reason": (
+                "advance exam ranking (不合格 -> 次へ, skipping 再挑戦)"
+                if failed
+                else "advance exam ranking (次へ)"
+            ),
+        }
+        return result
+
     if info.kind == "result":
         res = parse_result_screen(v)
         result["parsed"] = {k: val for k, val in res.items() if k != "done_el"}
@@ -4170,6 +4282,8 @@ async def _run_battle_handoff(
     and W18 final exams) so HUD gaps fall back to exact masterdata thresholds, turn counts, score
     curves, criteria weights, and rival rank targets.
     """
+    if view is not None:
+        sync_bottom_bar_drinks(state, view)
     inferred_lesson, parsed_clear, parsed_perfect = _parse_battle_mode(view, state)
     eff_lesson = inferred_lesson if is_lesson is None else bool(is_lesson)
     eff_clear = parsed_clear if clear_score is None else clear_score
