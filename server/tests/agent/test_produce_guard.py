@@ -587,3 +587,37 @@ def test_live_clipped_home_screen_safe_for_produce_but_blocks_shop_pass_jewel():
         assert exc.value.category == expected_cat
 
 
+def test_zero_yen_skill_card_name_allowed_while_real_prices_hard_block():
+    """Skill card `費用0円愛情MAX(+)` must not false-positive as `real_money`, while real prices still block."""
+    for card_name in ("費用0円愛情MAX", "費用0円愛情MAX+", "费用0円爱情MAX+"):
+        card_picker = _view(
+            ("text", "スキルカード獲得"),
+            ("text", card_name),
+            ("text", "好印象+4"),
+            ("button", "決定"),
+        )
+        rep = classify_danger(card_picker)
+        assert rep.dangerous is False, f"{card_name!r} triggered {rep.matches}"
+        assert check_tap(card_picker, "決定", "pick skill card")["decision"] == "allow"
+
+    mem_detail = [
+        {"kind": "button", "text": "メモリー変換", "box": [0.032, 0.327, 0.243, 0.038]},
+        {"kind": "text", "text": "獲得可能スキルカード", "box": [0.061, 0.524, 0.335, 0.021]},
+        {"kind": "text", "text": "費用0円愛情MAX+", "box": [0.274, 0.555, 0.28, 0.028]},
+        {"kind": "text", "text": "アビリティ", "box": [0.057, 0.714, 0.174, 0.027]},
+        {"kind": "button", "text": "次へ", "box": [0.335, 0.877, 0.332, 0.058]},
+    ]
+    assert classify_danger(mem_detail).dangerous is False
+    assert check_tap(mem_detail, "次へ", "advance memory detail")["decision"] == "allow"
+
+    for price in ("120円", "¥1,000", "10,000円", "$0.99", "480円", "JPY 120", "$4.99"):
+        scene = _view(("text", "パック詳細"), ("text", price), ("button", "決定"))
+        rep = classify_danger(scene)
+        assert rep.dangerous is True, f"{price!r} should hard-block"
+        assert "real_money" in rep.categories
+        with pytest.raises(GuardBlocked) as exc:
+            check_tap(scene, "決定", "must block real price")
+        assert exc.value.category == "real_money"
+
+
+

@@ -1009,3 +1009,91 @@ fn live_clipped_home_screen_safe_for_produce_but_blocks_shop_pass_jewel_and_moda
     assert!(classify_danger(&modal_over_home).dangerous);
     assert!(!check_tap(&modal_over_home, "プロデュース中", "blocked by modal", GuardPolicy::strict()).allowed);
 }
+
+#[test]
+fn zero_yen_skill_card_name_does_not_false_positive_while_real_prices_hard_block() {
+    // Skill card picker showing `費用0円愛情MAX` and `費用0円愛情MAX+` (plus OCR variants).
+    for card_name in [
+        "費用0円愛情MAX",
+        "費用0円愛情MAX+",
+        "费用0円爱情MAX+",
+        "費用０円愛情ＭＡＸ＋",
+    ] {
+        let card_picker = view(&[
+            ("text", "スキルカード獲得"),
+            ("text", card_name),
+            ("text", "好印象+4"),
+            ("button", "決定"),
+        ]);
+        let rep = classify_danger(&card_picker);
+        assert!(
+            !rep.dangerous,
+            "card `{card_name}` should not trigger danger: {:?}",
+            rep.matches
+        );
+        let dec = check_tap(&card_picker, "決定", "pick skill card", GuardPolicy::strict());
+        assert!(dec.allowed, "expected allow for `{card_name}`, got {:?}", dec.block_reason);
+        assert_eq!(dec.decision, "allow");
+    }
+
+    // Generated memory detail screen listing `費用0円愛情MAX+` as an obtainable skill card.
+    let mem_detail = vec![
+        SceneItem::with_box("button", "メモリー変換", [0.032, 0.327, 0.243, 0.038]),
+        SceneItem::with_box("text", "獲得可能スキルカード", [0.061, 0.524, 0.335, 0.021]),
+        SceneItem::with_box("text", "費用0円愛情MAX+", [0.274, 0.555, 0.28, 0.028]),
+        SceneItem::with_box("text", "アビリティ", [0.057, 0.714, 0.174, 0.027]),
+        SceneItem::with_box("button", "次へ", [0.335, 0.877, 0.332, 0.058]),
+    ];
+    let mem_rep = classify_danger(&mem_detail);
+    assert!(
+        !mem_rep.dangerous,
+        "memory detail with 費用0円愛情MAX+ should not trigger danger: {:?}",
+        mem_rep.matches
+    );
+    assert!(check_tap(&mem_detail, "次へ", "advance memory detail", GuardPolicy::strict()).allowed);
+
+    // Zero-value price strings do not trigger `real_money`.
+    for zero_price in ["0円", "00円", "¥0", "$0.00", "JPY 0"] {
+        let scene = texts(&["スキルカード", zero_price]);
+        assert!(
+            !classify_danger(&scene).dangerous,
+            "`{zero_price}` should not trigger real_money"
+        );
+    }
+
+    // Every real nonzero currency price MUST STILL hard-block as `real_money`.
+    for price in [
+        "120円",
+        "160円",
+        "480円",
+        "1,000円",
+        "3,000円",
+        "10,000円",
+        "¥120",
+        "¥1,000",
+        "JPY 120",
+        "$0.99",
+        "$4.99",
+        "$9.99",
+    ] {
+        let scene = view(&[("text", "パック詳細"), ("text", price), ("button", "決定")]);
+        let rep = classify_danger(&scene);
+        assert!(rep.dangerous, "expected `{price}` to hard-block");
+        assert!(
+            rep.categories.iter().any(|c| c == "real_money"),
+            "expected real_money for `{price}`, got {:?}",
+            rep.categories
+        );
+        let dec = check_tap(&scene, "決定", "must block real price", GuardPolicy::strict());
+        assert!(!dec.allowed, "expected block for `{price}`");
+        assert_eq!(dec.decision, "block");
+        assert_eq!(dec.category.as_deref(), Some("real_money"));
+    }
+
+    // Adversarial: exempt card name paired with a real price in the same OCR element still blocks.
+    let adversarial = view(&[("text", "費用0円愛情MAX+ 120円"), ("button", "決定")]);
+    let adv_rep = classify_danger(&adversarial);
+    assert!(adv_rep.dangerous);
+    assert!(adv_rep.categories.iter().any(|c| c == "real_money"));
+    assert!(!check_tap(&adversarial, "決定", "must block real price", GuardPolicy::strict()).allowed);
+}
