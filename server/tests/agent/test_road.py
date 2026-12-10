@@ -584,3 +584,240 @@ def test_parse_setup_events_handles_ocr_headers_and_excludes_icons_and_footer():
         2: "好印象が5以上の場合、スキルカード使用数追加+1",
         12: "元気1.5倍",
     }
+
+
+def test_rank_format_trace_feed_and_deals_across_objectives():
+    """All four search objectives (including 3-tuple `target` stats) rank, format, trace, feed and explore cleanly."""
+    import json
+
+    from gk.exam import deals, search
+    from gk.exam.compiler import compile_stage
+    from gk.exam.effects import load_cards
+    from gk.exam.live import LiveFeed
+    from gk.exam.stage import stage_turns
+    from gk.proto import envelope
+
+    lib = load_cards()
+    deck = ["表情の基本", "目線の基本", "ラブリーウインク", "表現の基本", "アピールの基本", "ポーズの基本"]
+    m = road.Mirror(deck, [10.0] * 6, 30, lib)
+    m.sync_hand(["表情の基本", "目線の基本", "ラブリーウインク"])
+    cfg = compile_stage({"deck": deck, "mults": {"vo": 10.0, "da": 10.0, "vi": 10.0}, "turns": ["vo"] * 6,
+                         "stamina": 30, "events": {}, "items": []})
+    feed = LiveFeed("road", cfg, stage_turns(cfg))
+    deal = {"tries": [{"plays": [[1, "表情の基本"]], "score": 500}]}
+
+    for obj, goal in (("mean", None), ("target", 500.0), ("upside", None), ("safe", None)):
+        stats = search.evaluate(m.s.copy(), 0.2, random.Random(1), max_rollouts=40, target=goal,
+                                workers=1, objective=obj)
+        assert all(len(v) == (3 if obj == "target" else 2) for v in stats.values())
+        ranked = road.rank_stats(stats)
+        a = search.best(stats)
+        assert ranked[0][0] == a
+        assert road.rollouts(stats) > 0
+
+        desc = road.format_ranked(m.s, stats, ranked)
+        assert desc
+        if obj == "target":
+            assert "%)" in desc
+        elif obj == "upside":
+            assert "(p90 " in desc
+        elif obj == "safe":
+            assert "(p10 " in desc
+        else:
+            assert "(" not in desc
+
+        tr = road.trace_ranked(m.s, ranked, search.spread(stats))
+        assert len(tr) == min(5, len(ranked)) and all(len(row) == 4 for row in tr)
+
+        payload = feed.decide(m.s, stats, a, 0.05)
+        assert payload["recommend"]["ranked"][0]["action"] == ("skip" if a == sim.REST else a)
+        if obj == "target":
+            assert "p_reach" in payload["recommend"]["ranked"][0]
+        json.loads(envelope("exam-live", payload))
+
+        if obj in ("mean", "target"):
+            a2, _ = deals.explore(stats, a, lambda x: "SKIP" if x == sim.REST else m.s.cards[x].name,
+                                  deal, [], search.RACE_Z, goal)
+            assert a2 in stats
+
+    # Forced move (only SKIP legal): upside/safe produce -inf value internally; LiveFeed must emit valid JSON.
+    m.s.hand = []
+    for obj, goal in (("target", 500.0), ("upside", None), ("safe", None)):
+        stats = search.evaluate(m.s.copy(), 0.1, random.Random(1), max_rollouts=10, target=goal,
+                                workers=1, objective=obj)
+        ranked = road.rank_stats(stats)
+        assert road.format_ranked(m.s, stats, ranked).startswith("SKIP=")
+        payload = feed.decide(m.s, stats, sim.REST, 0.01)
+        assert json.loads(envelope("exam-live", payload))["payload"]["recommend"]["ranked"][0]["action"] == "skip"
+
+
+def test_rank_stats_orders_by_objective_value_and_drop_refused_handles_3_tuples():
+    from gk.exam import search
+    from gk.exam.effects import load_cards
+
+    lib = load_cards()
+    m = road.Mirror(["私がスター", "目線の基本", "ラブリーウインク"], [10.0] * 10, 30, lib)
+    m.sync_hand(["私がスター", "目線の基本", "ラブリーウインク"])
+
+    # target objective: card 1 has higher P(target) despite lower mean
+    stats = search.Stats({0: (1000.0, 20, 0.25), 1: (800.0, 20, 0.75), sim.REST: (400.0, 20, 0.0)})
+    stats.objective = "target"
+    stats.value = {0: 0.25, 1: 0.75, sim.REST: 0.0}
+    stats.samples = {0: [1000.0], 1: [800.0], sim.REST: [400.0]}
+    ranked = road.rank_stats(stats)
+    assert [x for x, _ in ranked] == [1, 0, sim.REST]
+    assert road.format_ranked(m.s, stats, ranked) == "目線の基本=800(75%), 私がスター=1000(25%), SKIP=400(0%)"
+    assert road.drop_refused(m.s, stats, {"目線の基本": "the tap played nothing"}) == ["目線の基本"]
+    assert road.rank_stats(stats)[0][0] == search.best(stats) == 0
+
+
+def test_decide_choice_formats_target_objective_probabilities():
+    import asyncio
+    from types import SimpleNamespace
+
+    async def go():
+        m = SimpleNamespace(s=SimpleNamespace(copy=lambda: SimpleNamespace()))
+        rows = [((("カード", ()),), 12000.0, 30, 0.75), ((None,), 10000.0, 30, 0.25)]
+        job = asyncio.get_running_loop().create_future()
+        job.set_result(rows)
+        steps = []
+
+        async def step(text, kind="info"):
+            steps.append(text)
+        r = SimpleNamespace(step=step)
+        sim_points = road.sim.choice_points
+        road.sim.choice_points = lambda *a: [("copy_hand_bottom", None, None)]
+        try:
+            got = await road.decide_choice(r, m, 3, {}, 2.0, 11000.0, "target", job)
+        finally:
+            road.sim.choice_points = sim_points
+        return got, steps
+
+    got, steps = asyncio.run(go())
+    assert got == (("カード", ()),)
+    assert "カード=12000(75%)" in steps[0] and "なし=10000(25%)" in steps[0]
+
+
+def test_play_battle_runs_with_target_and_other_objectives(tmp_path, monkeypatch):
+    """End-to-end play_battle on one decision + battle end for every objective (regression for target 3-tuple crash)."""
+    import asyncio
+    import json
+    from types import SimpleNamespace
+
+    from gk.agent.scene import El, View
+    from gk.exam import search
+
+    (tmp_path / "zukan").mkdir()
+    (tmp_path / "zukan" / "zukan.json").write_text(json.dumps({"kinds": {"item": []}}))
+    (tmp_path / "road" / "stages").mkdir(parents=True)
+    (tmp_path / "road" / "traces").mkdir(parents=True)
+    (tmp_path / "logs").mkdir(parents=True)
+
+    deck = ["表情の基本", "目線の基本", "ラブリーウインク", "表現の基本", "アピールの基本", "ポーズの基本"]
+    hand = [("表情の基本", 107.0), ("目線の基本", 270.0), ("ラブリーウインク", 433.0)]
+    real_eval = search.evaluate
+
+    def fast_eval(s, budget=1.0, rng=None, max_rollouts=None, target=None, solver=None, workers=None, objective=None):
+        return real_eval(s, 0.1, random.Random(1), max_rollouts=20, target=target, solver=solver,
+                         workers=1, objective=objective)
+
+    async def fake_read_piles(r, cat, items):
+        return {"手札": [n for n, _ in hand], "山札": deck[3:], "捨札": [], "除外": [], "counts": {}, "items": {}}
+
+    async def fake_read_customs(r, piles, deck_, zukan):
+        return {}
+
+    async def fake_read_schedule(r, n):
+        return {"current": 1, "pct": {"vo": 1000, "da": 1000, "vi": 1000}, "later": {1: "da"}, "events": {},
+                "pass_rank": 3}
+
+    async def fake_read_statuses(r):
+        return {}
+
+    async def fake_master_check(r, config):
+        config["reference"] = {"target": 500, "rivals": [{"place": 1, "min": 400, "max": 499},
+                                                          {"place": 2, "min": 300, "max": 399},
+                                                          {"place": 3, "min": 200, "max": 299}]}
+        return config
+
+    async def fake_select_card(r, x, meant, cat):
+        return ("ok", meant)
+
+    async def fake_landed(r, names, sig):
+        return True
+
+    async def fake_skip_changes(r, limit, shown):
+        return True
+
+    async def fake_settled_result(r):
+        return View([El("text", (0.2, 0.2, 0.6, 0.08), "1位 1000Pt"),
+                     El("text", (0.2, 0.7, 0.6, 0.08), "CLEAR")], 1)
+
+    monkeypatch.setattr(search, "evaluate", fast_eval)
+    monkeypatch.setattr(road, "read_piles", fake_read_piles)
+    monkeypatch.setattr(road, "read_customs", fake_read_customs)
+    monkeypatch.setattr(road, "read_schedule", fake_read_schedule)
+    monkeypatch.setattr(road, "read_statuses", fake_read_statuses)
+    monkeypatch.setattr(road, "master_check", fake_master_check)
+    monkeypatch.setattr(road, "select_card", fake_select_card)
+    monkeypatch.setattr(road, "landed", fake_landed)
+    monkeypatch.setattr(road, "skip_changes", fake_skip_changes)
+    monkeypatch.setattr(road, "settled_result", fake_settled_result)
+
+    for objective in ("target", "mean", "upside", "safe"):
+        huds = iter([
+            {"turns_left": 2, "mult": 1000, "type": "vo", "hp": 30, "genki": 0, "score": 0, "hand": hand,
+             "rivals": [], "hand_count": 3, "hand_partial": False, "frame": None},
+            {"turns_left": 2, "mult": 1000, "type": "vo", "hp": 30, "genki": 0, "score": 0, "hand": hand,
+             "rivals": [], "hand_count": 3, "hand_partial": False, "frame": None},
+            {"turns_left": 2, "mult": 1000, "type": "vo", "hp": 30, "genki": 0, "score": 0, "hand": hand,
+             "rivals": [], "hand_count": 3, "hand_partial": False, "frame": None},
+            None,
+        ])
+
+        async def fake_wait_ready(r, names, timeout=60, allow_empty=False, _it=huds):
+            return next(_it, None)
+
+        monkeypatch.setattr(road, "wait_ready", fake_wait_ready)
+
+        steps: list[str] = []
+        sent: list[str] = []
+
+        async def step(text, kind="info", _steps=steps):
+            _steps.append(text)
+
+        async def poke(x, y):
+            pass
+
+        async def send(msg, _sent=sent):
+            _sent.append(msg)
+
+        async def scene(pred, desc, timeout=12.0):
+            return View([], 1)
+
+        r = SimpleNamespace(
+            args={"idol": "花海咲季", "rank": "3", "objective": objective, "fast": "1"},
+            road_stage=12,
+            road_trace=f"test-{objective}.jsonl",
+            service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path), send=send, reader=None),
+            step=step,
+            poke=poke,
+            _scene=scene,
+        )
+        res = asyncio.run(road.play_battle(r, budget=0.1))
+        assert res.startswith("CLEAR")
+        t1_logs = [s for s in steps if s.startswith("T1 ")]
+        assert len(t1_logs) == 1
+        if objective == "target":
+            assert "%)" in t1_logs[0]
+        elif objective == "upside":
+            assert "(p90 " in t1_logs[0]
+        elif objective == "safe":
+            assert "(p10 " in t1_logs[0]
+        trace_lines = (tmp_path / "road" / "traces" / f"test-{objective}.jsonl").read_text().splitlines()
+        play_row = json.loads(trace_lines[0])
+        assert play_row["ranked"] and all(len(row) == 4 for row in play_row["ranked"])
+        decide_msgs = [json.loads(m)["payload"] for m in sent if json.loads(m)["payload"].get("event") == "decide"]
+        assert len(decide_msgs) == 1 and decide_msgs[0]["recommend"]["ranked"]
+        if objective == "target":
+            assert "p_reach" in decide_msgs[0]["recommend"]["ranked"][0]

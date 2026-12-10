@@ -780,7 +780,7 @@ def explore(stats, lead: int, name_of, deal: dict | None, prefix: list[list], z:
     if len(eq) < 2:
         return lead, ""
     value = getattr(stats, "value", None) or {}
-    eq.sort(key=lambda a: -value.get(a, stats[a][0]))
+    eq.sort(key=lambda a: (-value.get(a, stats[a][0]), -stats[a][0]))
     fresh = [a for a in eq if fold(name_of(a)) not in tried]
     if fresh:
         a = fresh[0]

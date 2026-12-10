@@ -13,6 +13,7 @@ config's `rules` section. No text is parsed here.
 from __future__ import annotations
 
 import json
+import math
 import random
 import secrets
 import time
@@ -351,16 +352,19 @@ def rank_rows(s: State, rows: dict) -> list[dict]:
     search.evaluate stats (action → (mean, rollouts[, p_reach])); the spread fields come from the stats'
     rollout samples then, and are left out without any (a forced move). Stats searched for an objective
     other than the mean rank by it and add `value` (and `p_reach` with a target)."""
-    value = {} if getattr(rows, "objective", "mean") == "mean" else getattr(rows, "value", {})
+    obj = getattr(rows, "objective", "mean")
+    value = {} if obj == "mean" else getattr(rows, "value", {})
     choices = getattr(rows, "choices", {})
     if rows and not isinstance(next(iter(rows.values())), dict):
         sp = spread(rows)
         rows = {a: {"mean": st[0], "rollouts": st[1], **({"p_reach": st[2]} if len(st) > 2 else {}),
-                    **({"value": value[a]} if a in value else {}), **(sp[a] or {})} for a, st in rows.items()}
-    ranked = sorted(rows.items(), key=lambda kv: (kv[1].get("value", 0), kv[1]["mean"], kv[1]["rollouts"]),
+                    **({"value": value[a]} if a in value and math.isfinite(value[a]) else {}), **(sp[a] or {})}
+                for a, st in rows.items()}
+    ranked = sorted(rows.items(), key=lambda kv: (kv[1].get("value", -math.inf), kv[1]["mean"], kv[1]["rollouts"]),
                     reverse=True)
     return [{"action": "skip" if a == REST else a, "name": "スキップ" if a == REST else s.cards[a].name,
-             **{k: (v if k == "rollouts" else round(v, 1)) for k, v in r.items()},
+             **{k: (v if k == "rollouts" else round(v, 3 if k == "p_reach" or (k == "value" and obj == "target") else 1))
+                for k, v in r.items()},
              **({"choice": [None if k is None else k[0] for k in choices[a]]} if choices.get(a) else {})}
             for a, r in ranked]
 

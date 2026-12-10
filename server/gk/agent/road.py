@@ -23,6 +23,7 @@ import asyncio
 import copy
 import json
 import logging
+import math
 import random
 import re
 import time
@@ -1072,6 +1073,41 @@ def rollouts(stats: dict) -> int:
     return sum(int(v[1]) for v in stats.values())
 
 
+def rank_stats(stats: dict) -> list[tuple[int, tuple]]:
+    """`stats` best first, in the same order `search.best` picks (objective value, then mean, then rollouts)."""
+    val = getattr(stats, "value", None)
+    if val:
+        key = lambda kv: (val.get(kv[0], -math.inf), kv[1][0], kv[1][1])  # noqa: E731
+    else:
+        key = lambda kv: (kv[1][2] if len(kv[1]) > 2 else 0.0, kv[1][0], kv[1][1])  # noqa: E731
+    return sorted(stats.items(), key=key, reverse=True)
+
+
+def format_ranked(s: sim.State, stats: dict, ranked: list[tuple[int, tuple]], limit: int = 4) -> str:
+    """One-line summary of the top `ranked` actions for the battle log (handles 2- and 3-tuple stats)."""
+    obj = getattr(stats, "objective", "mean")
+    val = getattr(stats, "value", None) or {}
+    tag = {"upside": "p90", "safe": "p10"}.get(obj)
+    parts = []
+    for x, st in ranked[:limit]:
+        name = "SKIP" if x == sim.REST else s.cards[x].name
+        mean = st[0]
+        if len(st) > 2:
+            parts.append(f"{name}={mean:.0f}({st[2]:.0%})")
+        elif tag and (v := val.get(x)) is not None and math.isfinite(v):
+            parts.append(f"{name}={mean:.0f}({tag} {v:.0f})")
+        else:
+            parts.append(f"{name}={mean:.0f}")
+    return ", ".join(parts)
+
+
+def trace_ranked(s: sim.State, ranked: list[tuple[int, tuple]], spread: dict, limit: int = 5) -> list[list]:
+    """The trace row's `ranked` entries: [name, mean, p10, p90] (handles 2- and 3-tuple stats)."""
+    return [[("SKIP" if x == sim.REST else s.cards[x].name), round(st[0]),
+             *((round(sp["p10"]), round(sp["p90"])) if (sp := spread.get(x)) else (None, None))]
+            for x, st in ranked[:limit]]
+
+
 def ocr_remote(r: Run) -> bool:
     """gk-actions' own reads (the HUD digits, the status list) go to the Mac helper: with local OCR they share
     the CPU with a search ahead, which then gets fewer rollouts than the loop's search would (ahead.py)."""
@@ -1538,7 +1574,13 @@ async def decide_choice(r: Run, m: "Mirror", a: int, stats: dict, budget: float,
     r.road_choice_rows = [f for f, *_ in rows]  # best first: pick_choice's fallback when none cannot be answered
     pts = sim.choice_points(pre, a, rows[0][0])
     what = {"copy_hand_bottom": "copy", "hold_pick": "hold", "hold_hand": "hold"}.get(pts[0][0] if pts else "", "choice")
-    vals = ", ".join(f"{'/'.join(choice_label(k) for k in f) or '-'}={v:.0f}" for f, _, _, v in rows[:6])
+    def fmt_val(m_val: float, v: float) -> str:
+        if objective == "target":
+            return f"{m_val:.0f}({v:.0%})" if math.isfinite(v) else f"{m_val:.0f}"
+        return f"{v:.0f}"
+
+    vals = ", ".join(f"{'/'.join(choice_label(k) for k in f) or '-'}={fmt_val(m_val, v)}"
+                     for f, m_val, _, v in rows[:6])
     await r.step(f"{what}: {'/'.join(choice_label(k) for k in rows[0][0])} ({vals})")
     return rows[0][0]
 
@@ -2303,7 +2345,7 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
                 for x in [x for x in stats if x != sim.REST]:
                     del stats[x]
             if sim.REST not in stats and not any(x != sim.REST for x in stats):
-                stats[sim.REST] = (m.s.score, 0)
+                stats[sim.REST] = (m.s.score, 0) if goal is None else (m.s.score, 0, float(m.s.score >= goal))
             a = search.best(stats)
             if deal and objective in ("mean", "target"):  # a retry of a known deal: an equivalent play not tried yet
                 a2, why = deals.explore(stats, a, lambda x: "SKIP" if x == sim.REST else m.s.cards[x].name, deal,
@@ -2312,7 +2354,7 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
                     await r.step(f"T{m.s.turn} explore: {why}")
                     a = a2
             await feed.emit(feed.decide, m.s, stats, a, took)
-            ranked = sorted(stats.items(), key=lambda kv: -kv[1][0])
+            ranked = rank_stats(stats)
             spread = search.spread(stats)  # p10 / p90 of each action's simulated finals, for the trace
             finals = doom.search_finals(stats)
             if retire and doom.doomed(finals, target):  # no rollout of any play reaches the target: a lost try
@@ -2328,7 +2370,7 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
                 await retire_battle(r)
                 r.road_retired = True
                 return f"retired: {why}"
-            desc = ", ".join(f"{'SKIP' if x == sim.REST else m.s.cards[x].name}={v:.0f}" for x, (v, _) in ranked[:4])
+            desc = format_ranked(m.s, stats, ranked)
             await r.step(f"T{m.s.turn} hp {hud['hp']} 元気 {hud['genki']} 好印象 {m.s.impression} "
                          f"やる気 {m.s.motivation} score {hud['score']}: {desc}")
         sig = ([n for n, _ in hand], hud["turns_left"])
@@ -2436,9 +2478,7 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
                   "statuses": st if fresh_status else None, "hand": [n for n, _ in hand],
                   "hand_count": hud.get("hand_count", len(hand)), "hand_partial": bool(hud.get("hand_partial")),
                   "play": "SKIP" if a == sim.REST else m.s.cards[a].name,
-                  "ranked": [[("SKIP" if x == sim.REST else m.s.cards[x].name), round(v),
-                              *((round(sp["p10"]), round(sp["p90"])) if (sp := spread.get(x)) else (None, None))]
-                             for x, (v, _) in ranked[:5]],
+                  "ranked": trace_ranked(m.s, ranked, spread),
                   "prev_landed": prev_landed, **({"lifts": lifts} if lifts else {}),
                   "best_final": round(max(finals)) if finals else None, "target": target,
                   "sim_before": before, "sim_after": trace_state(m.s), **({"misplay": misplay} if misplay else {}),
