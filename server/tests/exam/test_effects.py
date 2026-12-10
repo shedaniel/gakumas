@@ -116,3 +116,39 @@ def test_overnight_stage_event_and_item_ocr_fixes():
     assert isinstance(t15, If) and t15.then[0].kind == "whim"
     (t20,) = parse_line("日体力が50%以上の場合、スコア上昇量増加100%(2夕ーン)三X")
     assert isinstance(t20, If) and len(t20.then) == 1 and t20.then[0].kind == "score_boost" and t20.then[0].turns == 2
+
+
+def test_live_garbled_stage_events_normalise_and_compile():
+    from gk.exam.compiler import compile_text
+    from gk.exam.effects import Buff, parse_stage_text
+
+    cases = [
+        ("6好印象が24以上の場合、スキルカード使用数追加+1三",
+         [If(Cond("res", "impression", ">=", 24), (ExtraPlay(1),))]),
+        ("に好印象が33以上の場合、スキルカード使用数追加+1",
+         [If(Cond("res", "impression", ">=", 33), (ExtraPlay(1),))]),
+        ("好印象が43以上の場合、←スコア上昇量増加80%",
+         [If(Cond("res", "impression", ">=", 43), (Buff("score_boost", 80, None),))]),
+        ("アクティブス好印象が6以下の場合、(Aキルカード使用不可(5ターン)",
+         [If(Cond("res", "impression", "<=", 6), (Buff("no_active", 0, 5),))]),
+        ("スランプ好調状態でない場合、1ターン",
+         [If(Cond("inactive", "good"), (Buff("slump", 0, 1),))]),
+        ("気まぐれスコアが10000未満の場合、1ターン",
+         [If(Cond("res", "score", "<", 10000), (Buff("whim", 0, 1),))]),
+        ("+1好印象が20以上の場合、スキルカード使用数追加+1E",
+         [If(Cond("res", "impression", ">=", 20), (ExtraPlay(1),))]),
+        ("好印象が60以上の場合、好印象2倍三",
+         [If(Cond("res", "impression", ">=", 60), (MulRes("impression", 2),))]),
+        ("やる気が21以下の場合、元気増加無効1ターン=",
+         [If(Cond("res", "motivation", "<=", 21), (Buff("no_genki", 0, 1),))]),
+    ]
+    for raw, want in cases:
+        assert parse_stage_text(raw) == want, raw
+        _, _, status = compile_text(raw)
+        assert status == "ok", raw
+
+    # Valid text must not be broken by leading-glyph or trailing-noise rules
+    assert normalise("非好調状態の場合、元気+5") == "非好調状態の場合、元気+5"
+    assert normalise("3ターン目以降、元気+5") == "3ターン目以降、元気+5"
+    assert normalise("体力消費3やる気が3以上の場合、使用可") == "体力消費3やる気が3以上の場合、使用可"
+    assert normalise("除外にあるスキルカード(SSR)が1枚以上の場合、元気+5") == "除外にあるスキルカード(SSR)が1枚以上の場合、元気+5"

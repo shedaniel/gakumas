@@ -1740,9 +1740,11 @@ async def follow_landed(r: Run, m: Mirror, check: tuple, hud: dict, st: dict[str
 
 
 async def master_check(r: Run, config: dict) -> dict:
-    """Master data as a check on the stage read (gk.exam.master): the schedule it fits is kept as the config's
-    `reference` block and each disagreement is logged. The events, target and everything the mirror plays from
-    stay as read; without data/master, or with the action's `master_check` 0, nothing happens."""
+    """Master data check on the stage read (gk.exam.master): matches the schedule, saves what master says under
+    `reference`, logs each disagreement, and — when the extract matches the pinned commit (not stale), the stage
+    number agrees, and fit ≥ 0.85 — substitutes clean master events into `events` (keeping the raw OCR read in
+    `events_ocr`) so OCR noise never breaks event compilation. Without data/master, or with `master_check` 0,
+    nothing happens."""
     from gk.exam import master
 
     if str(r.args.get("master_check", "1")) == "0":
@@ -1761,7 +1763,16 @@ async def master_check(r: Run, config: dict) -> dict:
         await r.step(f"master check: {n}", "warn")
     for t, e in ref["missing"].items():
         await r.step(f"master check: T{t} 「{e}」 not read on screen", "warn")
-    return {**config, "reference": ref}
+    out = {**config, "reference": ref}
+    if why := master.stale(road):
+        await r.step(f"master check: {why}; keeping OCR events", "warn")
+        return out
+    out, sub_notes = master.apply_stage_events(out, road)
+    if "events_ocr" in out:
+        await r.step(f"master check: using {len(out['events'])} master events (fit {ref['score']})")
+        for n in sub_notes:
+            await r.step(f"master check: {n}")
+    return out
 
 
 def merge_setup_events(events: dict[int, str], setup: dict[int, str], now: int) -> tuple[dict[int, str], list[str]]:
@@ -3634,7 +3645,7 @@ def procedures(make, param):
                  (param("think", "Seconds of search per play", "2", ("0.5", "1", "2", "4")),
                   objective,
                   param("fast", "Skip the status list while the mirror and the HUD agree", "1", ("1", "0")),
-                  param("master_check", "Check the read against master data (log only)", "1", ("1", "0")),
+                  param("master_check", "Check against master data and substitute clean events on high-fit matches", "1", ("1", "0")),
                   script_param,
                   retire_at_param)),
             make("road-clear", "Clear アイドルへの道 stages", road_clear,
@@ -3648,10 +3659,10 @@ def procedures(make, param):
                   param("setup_events", "Read the stage's events off the setup's 応援/トラブル icons", "1", ("1", "0")),
                   param("memsets", "Form the set the memory-set ranker picks (else by ステージ総合力)", "1", ("1", "0")),
                   param("fast", "Skip the status list while the mirror and the HUD agree", "1", ("1", "0")),
-                  param("master_check", "Check the read against master data (log only)", "1", ("1", "0")),
+                  param("master_check", "Check against master data and substitute clean events on high-fit matches", "1", ("1", "0")),
                   script_param,
                   retire_at_param)),
             make("road-scout", "Scout アイドルへの道 decks", road_scout,
                  (param("idols", "Idols (none picked: every unlocked one)", "", options=known_idols, many=True),
                   param("stage", "Stage to open (blank: each idol's current one)", "", ("", *STAGES)),
-                  param("master_check", "Name the schedule from master data (log only)", "1", ("1", "0"))))]
+                  param("master_check", "Match schedule from master data and clean high-fit events", "1", ("1", "0"))))]

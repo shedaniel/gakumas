@@ -331,6 +331,11 @@ def normalise(line: str) -> str:
     # an inline resource icon read as letters/katakana right before the resource name
     s = re.sub(r"(^|[、,)])(?:M|G|C|ビジア?ル|(?:ボーカル)+|(?:ダンス)+)(?=集中|好調|好印象|やる気|元気|消費体力|固定|ターン追加|スキルカード|パラメータ|スコア|以降)", r"\1", s)
     s = re.sub(r"(^|[、,)])(?:日|回|口|国|心|鸿)(?=集中|好調|好印象|やる気|元気|体力|気まぐれ|以降|消費体力|スキルカード|パラメータ|スコア|アクティブ|メンタル)", r"\1", s)
+    # stray leading OCR icon glyphs before a condition / trigger start (never strip 非)
+    s = re.sub(
+        r"^[0-9A-Za-zに口の回日国心←→・`'\"+\s]+(?=好印象が|集中が|好調が|絶好調|やる気が|元気が|体力が|スコアが|直前に|以降の?|好調状態でない)",
+        "", s,
+    )
     s = re.sub(r"[×X]閉じる$", "", s)
     s = re.sub(r"使用[A-Z](?=時|後)", "使用", s)
     s = re.sub(r"(?<=[上下満]の場合)(?=[^、,（(])", "、", s)
@@ -347,13 +352,13 @@ def normalise(line: str) -> str:
     s = re.sub(r"(ターン(?:開始|終了)[時後])(?=[^、,）)])", r"\1、", s)  # a lost 、 after ターン終了時
     s = re.sub(r"(?<=\+\d)[^\d%)）回枚倍]$|(?<=\+\d\d)[^\d%)）回枚倍]$", "", s)  # one icon glyph after +N (+1国)
     s = re.sub(r"(?<=\d%)[^)）(（\d]$", "", s)  # …and after N% (増加80%国)
-    s = re.sub(r"\(?A\)(?=アクティブ)|\(?M\)(?=メンタル)|@|＠", "", s)  # icons read as (A), (M), M), @ (not a rarity like (R))
+    s = re.sub(r"\([AM]\)?(?=[ァ-ヶ一-龯])|(?<![A-Z])[AM]\)(?=アクティブ|メンタル)|@|＠", "", s)  # icons read as (A), (A, (M), M), @ (not a rarity like (R))
     s = re.sub(r"(?<=[^+\d])\d+[タ夕][一\-ー]?ン?目(?!以降).*$|(?<=[+\d])\d[タ夕][一\-ー]?ン?目(?!以降).*$", "", s)  # the next row's 「Nターン目」 header glued on (やる気+105タ-目…, …引く11タ-目)
     s = re.sub(r"[\u00c0-\u024f]", "", s)  # Latin letters with marks (ş): icon noise  # a trailing ×国 (an icon)
     s = re.sub(r"^試験・ステ(?=メタモルフォーゼ)", "試験・ステージ開始後、", s)
     s = re.sub(r"^(国|回|M\)|M\]|M)(?=[぀-ヿ一-鿿])", "", s)
     s = re.sub(r"(?<=\S)[A-Z]$", "", s)
-    s = re.sub(r"(ターン|\))[三二一]$", r"\1", s)
+    s = re.sub(r"(\+\d+|ターン|\)|倍)[三二一EX=]+$", r"\1", s)
     s = s.replace("、回スキル", "、スキル").replace("再演:夕開始", "再演:ターン開始")
     # a P item's 「…の場合、」 can land on the line of the item above (stage 20): put it back
     s = re.sub(r"(?<=\d)場合、$", "", s)
@@ -368,12 +373,18 @@ def normalise(line: str) -> str:
     # the condition read into the middle of the effect (「スコア上昇量集中が25以上の場合、増加300%」)
     s = re.sub(r"^(?:ボーカル|ダンス|ビジュ?ア?ル)?((?:スコア|パラメータ)上昇量)((?:集中|好調|好印象|やる気|元気|体力)が\d+以上の場合、)((?:増加|減少)\d+%)",
                r"\2\1\3", s)
-    # a condition read into the middle of a word (「スキルカー好印象が24以上の場合、ド使用数追加+1」)
-    if m := re.fullmatch(r"([^、,]{2,}?)((?:集中|好調|好印象|やる気|元気|体力)が\d+(?:以上|以下)の場合、)([^、,]+)", s):
+    # a condition read into the middle of an effect/word (「スキルカー好印象が24以上の場合、ド使用数追加+1」,
+    # 「スランプ好調状態でない場合、1ターン」, 「気まぐれスコアが10000未満の場合、1ターン」)
+    if m := re.fullmatch(
+        r"([^、,]{2,}?)((?:(?:集中|好調|絶好調|好印象|やる気|元気|体力|スコア)が\d+%?(?:ターン)?(?:以上|以下|未満)の場合、"
+        r"|(?:非)?(?:好調|絶好調|不調|不安|スランプ|強気|温存|全力|のんびり)(?:状態)?(?:でない)?の?場合、))([^、,]+)",
+        s,
+    ):
         if len(m.group(3)) >= 3 and m.group(3) != "使用可" and not re.search(r"(?:時|後|なら|場合|消費\d+)$", m.group(1)):
             s = m.group(2) + m.group(1) + m.group(3)
             for a, b in _FIXES:  # the word joined back up (スキルカ + ド) gets the same glyph fixes
                 s = s.replace(a, b)
+            s = s.replace("スコア上昇量", "パラメータ上昇量")
     # 「パラメータ+34(集中効果を1.5倍適用)」 read with its two numbers swapped: the factor is the decimal one
     s = re.sub(r"パラメータ\+?(\d+\.\d+)\((集中|好調)効果を(\d+)倍適用\)", r"パラメータ+\3(\2効果を\1倍適用)", s)  # the next row's type word (不調19ターンボーカル)
     # a dropped decimal point before 倍 on a resource multiplier (「元気15倍」 → 「元気1.5倍」; none is >= 10x)

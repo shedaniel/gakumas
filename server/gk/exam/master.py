@@ -1,8 +1,10 @@
 """The game's master data (gakumasu-diff, fetched by tools/exam/masterdata.py into $GK_DATA/master/) as a check on
 what the road agent reads: the アイドルへの道 stage schedules and the rivals' scores.
 
-Master data is a check only. The live agent plays from what it reads on screen; with data/master absent nothing
-changes but the missing check. Offline tools may use it to find parser and engine faults.
+With data/master absent nothing breaks and the live agent plays from what it reads on screen. When the extract is
+present and matches the pinned commit (not stale), high-confidence stage matches (`fit >= 0.85` and stage number
+agreement) may substitute clean master events via `apply_stage_events`, preserving the raw OCR read in `events_ocr`
+so diffs and game patches stay visible. Offline tools may also use it to find parser and engine faults.
 
     pin()                                → the pinned gakumasu-diff commit (master_pin.json, the one place it is set)
     stale(road)                          → why the extract is not the pin's, or None
@@ -10,6 +12,7 @@ changes but the missing check. Offline tools may use it to find parser and engin
     schedule(road, key, stage)           → {turn: event text}: the master events of one schedule, one per turn
     match_stage(config, road, prefer=)   → the schedule that fits the events read, or None
     reference(config, match, road)       → the `reference` block: what master data says about the stage
+    apply_stage_events(config, road)     → (config with clean master events + `events_ocr`, diff notes)
     with_reference(config)               → a saved config with its reference events (offline studies only)
 
 The schedules are keyed by plan family and variant ("exam_lesson_buff-0002"), not by idol, and the public dump
@@ -184,6 +187,50 @@ def reference(config: dict, match: dict, road: dict | None = None) -> dict:
         out["rivals"] = rv
         out["target"] = rv[0]["max"] + 1
     return out
+
+
+EVENT_SUBSTITUTE_MIN_FIT = 0.85
+
+
+def _canon_event(text: str) -> str:
+    return text.replace("スコア", "パラメータ").replace("（", "(").replace("）", ")")
+
+
+def apply_stage_events(config: dict, road: dict | None, *,
+                       min_fit: float = EVENT_SUBSTITUTE_MIN_FIT) -> tuple[dict, list[str]]:
+    """Replace OCR-read `events` with clean master `reference["events"]` when `road` matches the pinned commit
+    (not stale), `config["stage"] == reference["stage"]`, and `reference["score"] >= min_fit`. Keeps the raw
+    OCR read in `events_ocr` (so `match_stage` and `reference` still compare against what was read on screen)
+    and returns `(updated_config, notes)` detailing replaced, filled, and dropped turns."""
+    ref = config.get("reference") or {}
+    master_events = ref.get("events") or {}
+    if not master_events or stale(road):
+        return config, []
+    if float(ref.get("score") or 0.0) < min_fit:
+        return config, []
+    try:
+        cfg_stage = int(config["stage"])
+        ref_stage = int(ref["stage"])
+    except (KeyError, TypeError, ValueError):
+        return config, []
+    if cfg_stage != ref_stage:
+        return config, []
+    raw_src = config["events_ocr"] if "events_ocr" in config else (config.get("events") or {})
+    ocr = {str(k): v for k, v in raw_src.items()}
+    clean = {str(k): v for k, v in sorted(master_events.items(), key=lambda kv: int(kv[0]))}
+    notes: list[str] = []
+    for t, mv in clean.items():
+        if t not in ocr:
+            notes.append(f"T{t} filled from master 「{mv}」")
+        elif _canon_event(ocr[t]) != _canon_event(mv):
+            notes.append(f"T{t} replaced OCR 「{ocr[t]}」 with master 「{mv}」")
+    for t, ov in sorted(ocr.items(), key=lambda kv: int(kv[0])):
+        if t not in clean:
+            notes.append(f"T{t} dropped OCR-only 「{ov}」 (not in master)")
+    out = {**config, "events": clean, "events_ocr": ocr}
+    if clean != config.get("events"):
+        out.pop("rules", None)
+    return out, notes
 
 
 def with_reference(config: dict) -> dict:

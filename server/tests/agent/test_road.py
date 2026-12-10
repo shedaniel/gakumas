@@ -821,3 +821,158 @@ def test_play_battle_runs_with_target_and_other_objectives(tmp_path, monkeypatch
         assert len(decide_msgs) == 1 and decide_msgs[0]["recommend"]["ranked"]
         if objective == "target":
             assert "p_reach" in decide_msgs[0]["recommend"]["ranked"][0]
+
+
+def _make_master_road(commit: str) -> dict:
+    ev = lambda t, text: {"turn": t, "priority": t, "positive": True, "cond": None, "text": text}  # noqa: E731
+    return {
+        "commit": commit,
+        "towers": {"fktn": "藤田ことね"},
+        "schedules": {
+            "exam_review-0001": {
+                "24": [
+                    ev(2, "好印象が2以上の場合、やる気+10"),
+                    ev(5, "好印象が6以下の場合、アクティブスキルカード使用不可（5ターン）"),
+                    ev(10, "好印象が24以上の場合、スキルカード使用数追加+1"),
+                    ev(13, "好印象が33以上の場合、スキルカード使用数追加+1"),
+                    ev(16, "好印象が43以上の場合、パラメータ上昇量増加80%"),
+                ],
+            },
+            "exam_lesson_buff-0001": {
+                "24": [
+                    ev(2, "集中が2以上の場合、好調3ターン"),
+                    ev(5, "集中が6以下の場合、メンタルスキルカード使用不可（5ターン）"),
+                    ev(10, "集中が24以上の場合、スキルカード使用数追加+1"),
+                    ev(13, "集中が33以上の場合、スキルカード使用数追加+1"),
+                    ev(16, "集中が43以上の場合、パラメータ上昇量増加80%"),
+                ],
+            },
+        },
+        "stage_items": {},
+        "rivals": {"fktn": {"exam_review": {"24": [{"place": 1, "min": 215000, "max": 217031}]}}},
+        "constants": {},
+    }
+
+
+def _master_check_run(tmp_path, args: dict | None = None):
+    from types import SimpleNamespace
+
+    steps: list[tuple[str, str]] = []
+
+    async def step(text, kind="info"):
+        steps.append((kind, text))
+
+    r = SimpleNamespace(
+        args=dict(args or {}),
+        service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path)),
+        step=step,
+    )
+    return r, steps
+
+
+def test_master_check_substitutes_clean_events_on_high_fit(tmp_path):
+    """High-fit, non-stale match replaces OCR-garbled events with clean master text and keeps `events_ocr`."""
+    import asyncio
+    import json
+
+    from gk.exam import master
+    from gk.exam.compiler import compile_stage
+
+    (tmp_path / "master").mkdir()
+    (tmp_path / "road" / "stages").mkdir(parents=True)
+    road_data = _make_master_road(master.pin()["commit"])
+    (tmp_path / "master" / "road.json").write_text(json.dumps(road_data, ensure_ascii=False))
+
+    ocr_events = {
+        "2": "好印象が2以上の場合、やる気+10",
+        "5": "アクティブス好印象が6以下の場合、(Aキルカード使用不可(5ターン)",
+        "10": "6好印象が24以上の場合、スキルカード使用数追加+1三",
+        "13": "に好印象が33以上の場合、スキルカード使用数追加+1",
+        "16": "好印象が43以上の場合、←スコア上昇量増加80%",
+    }
+    cfg = {"idol": "藤田ことね", "stage": 24, "from_turn": 1, "events": dict(ocr_events), "items": [], "custom": {}}
+    r, steps = _master_check_run(tmp_path)
+    out = asyncio.run(road.master_check(r, cfg))
+
+    assert out["reference"]["schedule"] == "exam_review-0001"
+    assert out["reference"]["score"] >= 0.85
+    assert out["events_ocr"] == ocr_events
+    assert out["events"]["10"] == "好印象が24以上の場合、スキルカード使用数追加+1"
+    assert out["events"]["13"] == "好印象が33以上の場合、スキルカード使用数追加+1"
+    assert out["events"]["5"] == "好印象が6以下の場合、アクティブスキルカード使用不可（5ターン）"
+    assert any("using 5 master events" in msg for _, msg in steps)
+    assert any("T10 replaced OCR" in msg for _, msg in steps)
+    # Re-matching against the saved config still compares against events_ocr
+    rematch = master.match_stage(out, road_data)
+    assert rematch and rematch["key"] == "exam_review-0001"
+    compiled = compile_stage(out)
+    assert compiled["rules"]["partial"] == []
+
+
+def test_master_check_keeps_ocr_when_master_is_stale(tmp_path):
+    """A stale master extract (mismatched pin commit) logs a warning and never overwrites OCR events."""
+    import asyncio
+    import json
+
+    (tmp_path / "master").mkdir()
+    (tmp_path / "road" / "stages").mkdir(parents=True)
+    stale_road = _make_master_road("0" * 40)
+    (tmp_path / "master" / "road.json").write_text(json.dumps(stale_road, ensure_ascii=False))
+
+    ocr_events = {
+        "2": "好印象が2以上の場合、やる気+10",
+        "5": "好印象が6以下の場合、アクティブスキルカード使用不可(5ターン)",
+        "10": "6好印象が24以上の場合、スキルカード使用数追加+1三",
+        "13": "に好印象が33以上の場合、スキルカード使用数追加+1",
+        "16": "好印象が43以上の場合、スコア上昇量増加80%",
+    }
+    cfg = {"idol": "藤田ことね", "stage": 24, "from_turn": 1, "events": dict(ocr_events), "items": [], "custom": {}}
+    r, steps = _master_check_run(tmp_path)
+    out = asyncio.run(road.master_check(r, cfg))
+
+    assert out["reference"]["schedule"] == "exam_review-0001"
+    assert out["events"] == ocr_events
+    assert "events_ocr" not in out
+    assert any(kind == "warn" and "keeping OCR events" in msg for kind, msg in steps)
+
+
+def test_master_check_keeps_ocr_when_fit_low_or_stage_unknown(tmp_path):
+    """Low-fit matches (< 0.85) or unknown stage numbers keep OCR events untouched."""
+    import asyncio
+    import json
+
+    from gk.exam import master
+
+    (tmp_path / "master").mkdir()
+    (tmp_path / "road" / "stages").mkdir(parents=True)
+    road_data = _make_master_road(master.pin()["commit"])
+    (tmp_path / "master" / "road.json").write_text(json.dumps(road_data, ensure_ascii=False))
+
+    # 3 of 5 events read cleanly, 2 completely missing/garbled -> matches (< 0.85 fit)
+    low_fit_events = {
+        "2": "好印象が2以上の場合、やる気+10",
+        "5": "好印象が6以下の場合、アクティブスキルカード使用不可(5ターン)",
+        "10": "好印象が24以上の場合、スキルカード使用数追加+1",
+        "13": "まったく違う内容です",
+    }
+    cfg_low = {"idol": "藤田ことね", "stage": 24, "from_turn": 1, "events": dict(low_fit_events)}
+    r_low, _ = _master_check_run(tmp_path)
+    out_low = asyncio.run(road.master_check(r_low, cfg_low))
+    assert out_low["reference"]["score"] < 0.85
+    assert out_low["events"] == low_fit_events
+    assert "events_ocr" not in out_low
+
+    # Unknown stage number (stage=None): even with high fit, do not overwrite OCR
+    full_ocr = {
+        "2": "好印象が2以上の場合、やる気+10",
+        "5": "好印象が6以下の場合、アクティブスキルカード使用不可(5ターン)",
+        "10": "6好印象が24以上の場合、スキルカード使用数追加+1三",
+        "13": "に好印象が33以上の場合、スキルカード使用数追加+1",
+        "16": "好印象が43以上の場合、スコア上昇量増加80%",
+    }
+    cfg_unknown = {"idol": "藤田ことね", "stage": None, "from_turn": 1, "events": dict(full_ocr)}
+    r_unk, _ = _master_check_run(tmp_path)
+    out_unk = asyncio.run(road.master_check(r_unk, cfg_unknown))
+    assert out_unk["reference"]["stage"] == 24
+    assert out_unk["events"] == full_ocr
+    assert "events_ocr" not in out_unk
