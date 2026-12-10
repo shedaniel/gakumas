@@ -781,38 +781,96 @@ fn matches_standalone_stone_re(nt: &str) -> bool {
 /// (e.g. `費用0円愛情MAX` / `費用0円愛情MAX+`), explicitly excluded from real-money price matching.
 const PRICE_EXEMPT_CARD_NAMES: &[&str] = &["費用0円愛情MAX+", "費用0円愛情MAX"];
 
+#[derive(Clone, Copy)]
+enum PriceCurrency {
+    Jpy,
+    Usd,
+}
+
+#[derive(Clone, Copy)]
+struct ParsedPriceNumber {
+    end: usize,
+    value: f64,
+    int_digits: usize,
+    has_comma: bool,
+}
+
+impl ParsedPriceNumber {
+    /// Returns true if the parsed amount is in a plausible real-money IAP range for `currency`.
+    /// - Yen/JPY: `1 <= value <= 200_000` and rejects uncomma'd numbers with `>= 6` raw integer
+    ///   digits (guards against RapidOCR concatenating card level/rank badges like `￥6176881882`).
+    /// - USD: `0 < value <= 2_000`.
+    fn is_plausible(self, currency: PriceCurrency) -> bool {
+        if !self.value.is_finite() {
+            return false;
+        }
+        match currency {
+            PriceCurrency::Jpy => {
+                if !self.has_comma && self.int_digits >= 6 {
+                    return false;
+                }
+                self.value >= 1.0 && self.value <= 200_000.0
+            }
+            PriceCurrency::Usd => self.value > 0.0 && self.value <= 2_000.0,
+        }
+    }
+}
+
 /// Parse a positive (> 0) numeric amount starting at `chars[start]`:
 /// ASCII digits with optional `,` thousands separators and optional `.digits` fractional part.
-/// Returns the index immediately after the parsed number if at least one nonzero digit (`1`..=`9`)
-/// was present, or `None` for zero values (`0`, `00`, `0.00`) or non-numeric input.
-fn parse_positive_price_number(chars: &[char], start: usize) -> Option<usize> {
+/// Returns [`ParsedPriceNumber`] if at least one nonzero digit (`1`..=`9`) was present,
+/// or `None` for zero values (`0`, `00`, `0.00`) or non-numeric input.
+fn parse_positive_price_number(chars: &[char], start: usize) -> Option<ParsedPriceNumber> {
     let n = chars.len();
     if start >= n || !chars[start].is_ascii_digit() {
         return None;
     }
     let mut j = start;
     let mut has_nonzero = false;
+    let mut has_comma = false;
+    let mut int_digits = 0usize;
+    let mut buf = String::new();
     while j < n && (chars[j].is_ascii_digit() || chars[j] == ',') {
-        if ('1'..='9').contains(&chars[j]) {
-            has_nonzero = true;
+        let ch = chars[j];
+        if ch == ',' {
+            has_comma = true;
+        } else {
+            if ('1'..='9').contains(&ch) {
+                has_nonzero = true;
+            }
+            int_digits += 1;
+            buf.push(ch);
         }
         j += 1;
     }
     if j + 1 < n && chars[j] == '.' && chars[j + 1].is_ascii_digit() {
+        buf.push('.');
         j += 1;
         while j < n && chars[j].is_ascii_digit() {
-            if ('1'..='9').contains(&chars[j]) {
+            let ch = chars[j];
+            if ('1'..='9').contains(&ch) {
                 has_nonzero = true;
             }
+            buf.push(ch);
             j += 1;
         }
     }
-    if has_nonzero { Some(j) } else { None }
+    if !has_nonzero {
+        return None;
+    }
+    let value = buf.parse::<f64>().ok()?;
+    Some(ParsedPriceNumber {
+        end: j,
+        value,
+        int_digits,
+        has_comma,
+    })
 }
 
-/// Matches positive (> 0) real-currency price labels:
+/// Matches plausible positive (> 0) real-currency price labels:
 /// `(?:¥|￥|\$)\s*<pos>|<pos>\s*円|(?:JPY|USD)\s*<pos>` (case-insensitive for JPY/USD),
-/// after stripping explicitly exempt zero-yen skill card names (`費用0円愛情MAX[+]`).
+/// after stripping explicitly exempt zero-yen skill card names (`費用0円愛情MAX[+]`),
+/// and enforcing currency-specific plausible IAP ranges.
 fn matches_price_re(nt: &str) -> bool {
     let stripped: std::borrow::Cow<'_, str> = if PRICE_EXEMPT_CARD_NAMES
         .iter()
@@ -831,43 +889,64 @@ fn matches_price_re(nt: &str) -> bool {
     let n = chars.len();
     for i in 0..n {
         let c = chars[i];
-        // Branch 1: (¥|￥|$)\s*<positive_number>
+        // Branch 1: (¥|￥|$)\s*<plausible_number>
         if c == '¥' || c == '￥' || c == '$' {
+            let currency = if c == '$' {
+                PriceCurrency::Usd
+            } else {
+                PriceCurrency::Jpy
+            };
             let mut j = i + 1;
             while j < n && chars[j].is_whitespace() {
                 j += 1;
             }
-            if parse_positive_price_number(&chars, j).is_some() {
+            if parse_positive_price_number(&chars, j)
+                .is_some_and(|p| p.is_plausible(currency))
+            {
                 return true;
             }
         }
-        // Branch 2: <positive_number>\s*円
-        if c.is_ascii_digit() && (i == 0 || !chars[i - 1].is_ascii_digit()) {
-            if let Some(mut j) = parse_positive_price_number(&chars, i) {
+        // Branch 2: <plausible_number>\s*円
+        if c.is_ascii_digit()
+            && (i == 0 || !(chars[i - 1].is_ascii_digit() || matches!(chars[i - 1], ',' | '.')))
+        {
+            if let Some(parsed) = parse_positive_price_number(&chars, i) {
+                if parsed.is_plausible(PriceCurrency::Jpy) {
+                    let mut j = parsed.end;
+                    while j < n && chars[j].is_whitespace() {
+                        j += 1;
+                    }
+                    if j < n && chars[j] == '円' {
+                        return true;
+                    }
+                }
+            }
+        }
+        // Branch 3: (JPY|USD)\s*<plausible_number> (ASCII case-insensitive)
+        if i + 2 < n && (i == 0 || !chars[i - 1].is_ascii_alphabetic()) {
+            let currency = if chars[i].eq_ignore_ascii_case(&'J')
+                && chars[i + 1].eq_ignore_ascii_case(&'P')
+                && chars[i + 2].eq_ignore_ascii_case(&'Y')
+            {
+                Some(PriceCurrency::Jpy)
+            } else if chars[i].eq_ignore_ascii_case(&'U')
+                && chars[i + 1].eq_ignore_ascii_case(&'S')
+                && chars[i + 2].eq_ignore_ascii_case(&'D')
+            {
+                Some(PriceCurrency::Usd)
+            } else {
+                None
+            };
+            if let Some(currency) = currency {
+                let mut j = i + 3;
                 while j < n && chars[j].is_whitespace() {
                     j += 1;
                 }
-                if j < n && chars[j] == '円' {
+                if parse_positive_price_number(&chars, j)
+                    .is_some_and(|p| p.is_plausible(currency))
+                {
                     return true;
                 }
-            }
-        }
-        // Branch 3: (JPY|USD)\s*<positive_number> (ASCII case-insensitive)
-        if i + 2 < n
-            && (i == 0 || !chars[i - 1].is_ascii_alphabetic())
-            && ((chars[i].eq_ignore_ascii_case(&'J')
-                && chars[i + 1].eq_ignore_ascii_case(&'P')
-                && chars[i + 2].eq_ignore_ascii_case(&'Y'))
-                || (chars[i].eq_ignore_ascii_case(&'U')
-                    && chars[i + 1].eq_ignore_ascii_case(&'S')
-                    && chars[i + 2].eq_ignore_ascii_case(&'D')))
-        {
-            let mut j = i + 3;
-            while j < n && chars[j].is_whitespace() {
-                j += 1;
-            }
-            if parse_positive_price_number(&chars, j).is_some() {
-                return true;
             }
         }
     }

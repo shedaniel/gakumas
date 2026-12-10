@@ -1097,3 +1097,106 @@ fn zero_yen_skill_card_name_does_not_false_positive_while_real_prices_hard_block
     assert!(adv_rep.categories.iter().any(|c| c == "real_money"));
     assert!(!check_tap(&adversarial, "決定", "must block real price", GuardPolicy::strict()).allowed);
 }
+
+#[test]
+fn idol_select_ocr_merged_badge_digits_not_real_money_while_real_iap_prices_block() {
+    // Live RapidOCR false positive on `1. アイドル選択`: badge icon + 4 idol card levels
+    // merged into a 10-11 digit uncomma'd yen string (`￥6176881882` / `￥68176881882`).
+    for ocr_noise in ["￥6176881882", "￥68176881882"] {
+        let idol_select = vec![
+            SceneItem::with_box("text", "1. アイドル選択", [0.05, 0.03, 0.35, 0.04]),
+            SceneItem::with_box("text", ocr_noise, [0.217, 0.732, 0.522, 0.057]),
+            SceneItem::with_box("button", "次へ", [0.55, 0.88, 0.35, 0.06]),
+        ];
+        let rep = classify_danger(&idol_select);
+        assert!(
+            !rep.dangerous,
+            "OCR noise `{ocr_noise}` on 1. アイドル選択 should not trigger danger: {:?}",
+            rep.matches
+        );
+        let dec = check_tap(
+            &idol_select,
+            "次へ",
+            "advance idol select",
+            GuardPolicy::strict(),
+        );
+        assert!(
+            dec.allowed,
+            "expected allow for `{ocr_noise}`, got {:?}",
+            dec.block_reason
+        );
+        assert_eq!(dec.decision, "allow");
+    }
+
+    // Other implausible uncomma'd 6+ digit yen or out-of-range prices must not false-positive.
+    for implausible in [
+        "100000円",
+        "¥100000",
+        "JPY 6176881882",
+        "¥250,000",
+        "1,000,500円",
+        "$6176881882",
+        "USD 5000",
+    ] {
+        let scene = texts(&["1. アイドル選択", implausible]);
+        let rep = classify_danger(&scene);
+        assert!(
+            !rep.dangerous,
+            "implausible `{implausible}` should not trigger real_money: {:?}",
+            rep.matches
+        );
+    }
+
+    // All real IAP prices MUST STILL hard-block as `real_money`.
+    for price in [
+        "120円",
+        "160円",
+        "480円",
+        "3000円",
+        "10000円",
+        "1,000円",
+        "3,000円",
+        "10,000円",
+        "50,000円",
+        "¥120",
+        "¥1,000",
+        "¥10,000",
+        "JPY 120",
+        "$0.99",
+        "$4.99",
+        "$9.99",
+        "$99.99",
+        "USD 99.99",
+    ] {
+        let scene = view(&[("text", "パック詳細"), ("text", price), ("button", "決定")]);
+        let rep = classify_danger(&scene);
+        assert!(rep.dangerous, "expected `{price}` to hard-block");
+        assert!(
+            rep.categories.iter().any(|c| c == "real_money"),
+            "expected real_money for `{price}`, got {:?}",
+            rep.categories
+        );
+        let dec = check_tap(&scene, "決定", "must block real price", GuardPolicy::strict());
+        assert!(!dec.allowed, "expected block for `{price}`");
+        assert_eq!(dec.decision, "block");
+        assert_eq!(dec.category.as_deref(), Some("real_money"));
+    }
+
+    // Non-price real_money cues MUST remain hard-blocked even alongside OCR digit noise.
+    for cue in ["有償ジュエル", "課金", "特定商取引法", "購入手続き"] {
+        let scene = view(&[
+            ("text", "1. アイドル選択"),
+            ("text", "￥68176881882"),
+            ("text", cue),
+            ("button", "次へ"),
+        ]);
+        let rep = classify_danger(&scene);
+        assert!(rep.dangerous, "expected `{cue}` to hard-block");
+        assert!(
+            rep.categories.iter().any(|c| c == "real_money"),
+            "expected real_money for `{cue}`, got {:?}",
+            rep.categories
+        );
+        assert!(!check_tap(&scene, "次へ", "must block real_money cue", GuardPolicy::strict()).allowed);
+    }
+}

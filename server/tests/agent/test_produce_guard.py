@@ -620,4 +620,30 @@ def test_zero_yen_skill_card_name_allowed_while_real_prices_hard_block():
         assert exc.value.category == "real_money"
 
 
+def test_idol_select_ocr_merged_badge_digits_not_real_money_while_real_iap_prices_block():
+    """RapidOCR merging card level badges into `￥6176881882`/`￥68176881882` on `1. アイドル選択` must not false-block."""
+    for ocr_noise in ("￥6176881882", "￥68176881882"):
+        idol_select = View(
+            [
+                El(kind="text", box=(0.05, 0.03, 0.35, 0.04), text="1. アイドル選択"),
+                El(kind="text", box=(0.217, 0.732, 0.522, 0.057), text=ocr_noise),
+                El(kind="button", box=(0.55, 0.88, 0.35, 0.06), text="次へ"),
+            ],
+            ts=4000.0,
+        )
+        rep = classify_danger(idol_select)
+        assert rep.dangerous is False, f"{ocr_noise!r} triggered {rep.matches}"
+        assert check_tap(idol_select, "次へ", "advance idol select")["decision"] == "allow"
+
+    for price in ("120円", "3000円", "10,000円", "¥1,000", "¥10,000", "$0.99", "$99.99"):
+        scene = _view(("text", "パック詳細"), ("text", price), ("button", "決定"))
+        rep = classify_danger(scene)
+        assert rep.dangerous is True, f"{price!r} should hard-block"
+        assert "real_money" in rep.categories
+        with pytest.raises(GuardBlocked) as exc:
+            check_tap(scene, "決定", "must block real price")
+        assert exc.value.category == "real_money"
+
+
+
 
