@@ -558,7 +558,10 @@ def _is_acquire_confirm_text(text: str) -> bool:
 
 _OVERFLOW_REMAINING_RE = re.compile(r"あと\s*(\d+)\s*(?:個|つ)?\s*選択")
 OVERFLOW_ROW_FALLBACK_Y: tuple[float, ...] = (0.367, 0.540, 0.660, 0.785)
-OVERFLOW_ROW_TAP_X = 0.55
+# On `Pドリンク所持上限` (`44_pdrink_overflow.jpg`), each row spans x ∈ [0.076, 0.926]:
+# left drink icon + `(i)` badge is x ∈ [0.08, 0.21] (opens `Pドリンク詳細` if tapped),
+# effect text is x ∈ [0.22, 0.83], and the right selection checkbox is centered at x = 0.875.
+OVERFLOW_ROW_TAP_X = 0.875
 
 _OVERFLOW_EFFECT_WEIGHTS: tuple[tuple[str, float], ...] = (
     ("スキルカード使用数追加", 140.0),
@@ -586,7 +589,6 @@ def _is_drink_overflow_screen(v: View, joined: str) -> bool:
     if any(
         w in joined
         for w in (
-            "Pドリンク所持上限",
             "Pドリンク所持数が上限",
             "保持しておくドリンク",
             "保持しておくドンク",
@@ -595,7 +597,26 @@ def _is_drink_overflow_screen(v: View, joined: str) -> bool:
         return True
     if "受け取ったドリンク" in joined and "手持ちのドリンク" in joined:
         return True
-    return "保持しておく" in joined and "ドリンク" in joined and "残す" in joined
+    if "保持しておく" in joined and "ドリンク" in joined and "残す" in joined:
+        return True
+    # On the 2-step `受け取るPドリンク` picker, selecting a drink while already holding 3
+    # shows a red `Pドリンク所持上限` warning pill near the bottom `受け取る` button (y ≈ 0.86),
+    # NOT the full-screen `Pドリンク所持上限` overflow modal (top header at y < 0.20, confirm `残す`).
+    if "Pドリンク所持上限" in joined:
+        has_receive_btn = any(
+            e.kind == "button"
+            and "受け取る" in _clean(e.text)
+            and "受け取らない" not in _clean(e.text)
+            and e.centre[1] >= 0.75
+            for e in v.elements
+        )
+        has_top_header = any(
+            "Pドリンク所持上限" in _clean(e.text) and e.centre[1] < 0.20
+            for e in v.elements
+        )
+        if has_top_header and not has_receive_btn:
+            return True
+    return False
 
 
 def _is_picker_modal_chrome(v: View, joined: str) -> bool:
@@ -776,7 +797,11 @@ def inspect_produce_screen(scene: Any, *, guard: ProduceGuard | None = None) -> 
     receive_btn = next(
         (
             e for e in v.elements
-            if e.kind == "button" and _clean(e.text) == "受け取る" and e.centre[1] >= 0.75
+            if e.kind == "button"
+            and "受け取る" in _clean(e.text)
+            and "受け取らない" not in _clean(e.text)
+            and "一括" not in _clean(e.text)
+            and e.centre[1] >= 0.75
         ),
         None,
     )
@@ -3078,7 +3103,12 @@ def scout_scene(
             return result
         cand_names = [d.name for d in dp.candidates]
         # Real 2-step P-drink / P-item picker: once an icon is tapped, `受け取る` turns `primary` (orange).
-        if dp.confirm_el is not None and _clean(dp.confirm_el.text) == "受け取る" and dp.confirm_el.state == "primary":
+        if (
+            dp.confirm_el is not None
+            and "受け取る" in _clean(dp.confirm_el.text)
+            and "受け取らない" not in _clean(dp.confirm_el.text)
+            and dp.confirm_el.state == "primary"
+        ):
             if dp.is_pitem:
                 picked_name = dp.selected_name
                 result["recommendation"] = {

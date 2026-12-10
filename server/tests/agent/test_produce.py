@@ -2301,6 +2301,102 @@ def test_static_in_produce_hud_tap_to_advance_and_loop_breaker(tmp_path: Path, m
     assert all(a["decision"] == "allow" for a in saved_stuck["guard_audit"])
 
 
+def test_pdrink_overflow_checkbox_x_and_picker_warning_pill():
+    """Regression for `46_pdrink_overflow_2.jpg` and `44_pdrink_overflow.jpg`:
+    1. Real `Pドリンク所持上限` overflow rows tap the right-side checkbox (`x = 0.875`),
+       well clear of the left drink icon (`x <= 0.21`) that opens `Pドリンク詳細`.
+    2. On the 2-step `受け取るPドリンク` picker, a bottom red `Pドリンク所持上限` warning pill
+       next to the primary `受け取る` button must NOT trigger overflow-row fallback (`Pドリンク2`)
+       and must instead confirm via `受け取る`.
+    """
+    guard = ProduceGuard()
+    st = produce.ProduceState(
+        run_id="t-pdrink-overflow-2",
+        plan="センス",
+        week=13,
+        stamina=23,
+        max_stamina=36,
+        drinks=["初星ホエイプロテイン", "初星ブーストエキス", "初星ミックススムージー"],
+    )
+
+    # 1. Real `Pドリンク所持上限` overflow modal (`44_pdrink_overflow.jpg`): every row's tap X
+    #    must land in the right checkbox zone (x >= 0.80, well clear of the left icon x <= 0.21).
+    real_overflow = _view(
+        _el("button", "Pドリンク所持上限", 0.037, 0.096, 0.767, 0.049, state="secondary"),
+        _el("button", "好調3ターン", 0.076, 0.743, 0.850, 0.083, state="dim"),
+        _el("button", "残す", 0.324, 0.876, 0.354, 0.062, state="dim"),
+        _el("text", "Pドリンク所持数が上限に達しています。", 0.067, 0.170, 0.611, 0.027),
+        _el("text", "受け取ったドリンク", 0.082, 0.267, 0.393, 0.028),
+        _el("text", "以降、ターン終了時、集中+1", 0.226, 0.340, 0.500, 0.026),
+        _el("text", "手持ちのドリンク", 0.082, 0.445, 0.348, 0.028),
+        _el("text", "スキルカード使用数追加+1", 0.233, 0.528, 0.476, 0.024),
+        _el("text", "パラメータ上昇量増加 30%（3ターン）", 0.222, 0.634, 0.450, 0.026),
+        _el("text", "あと2個選択", 0.383, 0.902, 0.567, 0.070),
+        ts=146.0,
+    )
+    rep_ov = produce.scout_scene(real_overflow, st, deals=8, guard=guard)
+    assert rep_ov["screen"] == "drink_pick"
+    assert rep_ov["parsed"]["is_overflow"] is True
+    assert rep_ov["recommendation"]["action"] == "select_overflow_drink"
+    for row in rep_ov["parsed"]["overflow_rows"]:
+        assert row["point"][0] == produce.OVERFLOW_ROW_TAP_X
+        assert 0.80 <= row["point"][0] <= 0.91
+    assert rep_ov["planned_tap"] is not None
+    assert rep_ov["planned_tap"]["point"][0] == produce.OVERFLOW_ROW_TAP_X
+
+    # 2. 2-step `受け取るPドリンク` picker after selecting `厳選初星マキアート` while holding 3 drinks:
+    #    a bottom red `Pドリンク所持上限` warning pill appears near `受け取る` (y ≈ 0.86).
+    #    Must NOT enter overflow mode (which previously tapped fallback `Pドリンク2` at y=0.54 and
+    #    opened `Pドリンク詳細` as seen in `46_pdrink_overflow_2.jpg`).
+    picker_selected_with_pill = _view(
+        _el("text", "活動支給", 0.098, 0.029, 0.118, 0.021),
+        _el("text", "23/36", 0.450, 0.039, 0.161, 0.031),
+        _el("text", "厳選初星マキアート", 0.310, 0.395, 0.380, 0.028),
+        _el("text", "以降、ターン終了時、集中+1", 0.230, 0.440, 0.420, 0.026),
+        _el("text", "Pドリンク所持上限", 0.320, 0.855, 0.360, 0.024),
+        _el("button", "受け取る", 0.320, 0.822, 0.360, 0.062, state="primary"),
+        ts=147.0,
+    )
+    rep_pick = produce.scout_scene(picker_selected_with_pill, st, deals=8, guard=guard)
+    assert rep_pick["screen"] == "drink_pick"
+    assert rep_pick["parsed"]["is_overflow"] is False
+    assert rep_pick["recommendation"]["action"] == "confirm_drink"
+    assert rep_pick["planned_tap"] is not None
+    assert rep_pick["planned_tap"]["label"] == "受け取る"
+
+    # 3. Same 2-step picker when OCR merges the warning pill text onto the `受け取る` button.
+    picker_merged_btn = _view(
+        _el("text", "活動支給", 0.098, 0.029, 0.118, 0.021),
+        _el("text", "23/36", 0.450, 0.039, 0.161, 0.031),
+        _el("text", "厳選初星マキアート", 0.310, 0.395, 0.380, 0.028),
+        _el("text", "以降、ターン終了時、集中+1", 0.230, 0.440, 0.420, 0.026),
+        _el("button", "受け取る Pドリンク所持上限", 0.320, 0.822, 0.360, 0.068, state="primary"),
+        ts=148.0,
+    )
+    rep_merged = produce.scout_scene(picker_merged_btn, st, deals=8, guard=guard)
+    assert rep_merged["screen"] == "drink_pick"
+    assert rep_merged["parsed"]["is_overflow"] is False
+    assert rep_merged["recommendation"]["action"] == "confirm_drink"
+    assert rep_merged["planned_tap"] is not None
+    assert "受け取る" in rep_merged["planned_tap"]["label"]
+
+    # 4. Exact `46_pdrink_overflow_2.jpg` (`Pドリンク詳細` modal for `厳選初星マキアート`):
+    #    dismisses cleanly via `閉じる`.
+    detail_46 = _view(
+        _el("button", "Pドリンク詳細", 0.037, 0.093, 0.763, 0.049, state="dim"),
+        _el("text", "厳選初星マキアート", 0.298, 0.176, 0.350, 0.027),
+        _el("text", "以降、ターン終了時、集中+1", 0.298, 0.206, 0.505, 0.027),
+        _el("button", "閉じる", 0.320, 0.876, 0.360, 0.062, state="secondary"),
+        ts=149.0,
+    )
+    rep_detail = produce.scout_scene(detail_46, st, deals=8, guard=guard)
+    assert rep_detail["screen"] == "setup_modal"
+    assert rep_detail["recommendation"]["action"] == "dismiss_setup_modal"
+    assert rep_detail["planned_tap"] is not None
+    assert rep_detail["planned_tap"]["label"] == "閉じる"
+
+
+
 
 
 
