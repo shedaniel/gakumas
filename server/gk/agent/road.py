@@ -1762,6 +1762,141 @@ def doomed_sets(rows: list[dict], target: int | None) -> tuple[bool, list[str]]:
     return (not unknown and all(doom.doomed(doom.set_finals(x), target) for x in rows)), notes
 
 
+SCRIPT_REPEAT_CAP = 100  # cap on `<turn>*N` expansions in parse_script
+
+
+def parse_script(spec: str) -> list[list[str]]:
+    """Parse a scripted-play spec into per-turn action lists (1-based turn `t` -> `script_turn(script, t)`).
+
+    Syntax: semicolon-separated turns, comma-separated plays within a turn:
+      - `"SKIP;SKIP;アイドル魂,SKIP"` -> `[["SKIP"], ["SKIP"], ["アイドル魂", "SKIP"]]`
+      - `"SKIP*5"` or `"5*SKIP"` -> 5 turns of `["SKIP"]`
+      - `"アイドル魂,SKIP*2"` -> 2 turns of `["アイドル魂", "SKIP"]`
+      - `"SKIP*"` or `"アイドル魂;SKIP*"` or `"アイドル魂;SKIP;..."` -> repeat the preceding turn for all remaining turns
+        (encoded with a trailing `["..."]` sentinel)
+      - `"*"` (or `"SEARCH"` / `"AUTO"`): wildcard token — fall back to search for that turn or play
+      - Empty turn segment (e.g. `"アイドル魂;;SKIP"`): `[]` (unspecified — fall back to search)
+    """
+    raw = (spec or "").strip()
+    if not raw:
+        return []
+    parts = [p.strip() for p in raw.split(";")]
+    while parts and not parts[-1]:
+        parts.pop()
+    turns: list[list[str]] = []
+    for part in parts:
+        if not part:
+            turns.append([])
+            continue
+        if part == "...":
+            turns.append(["..."])
+            continue
+        if part == "*":
+            turns.append(["*"])
+            continue
+        # `<turn>*<N>` (e.g. SKIP*6, アイドル魂,SKIP*2)
+        if m := re.fullmatch(r"(.+?)\s*\*\s*(\d+)", part):
+            body, count = m.group(1).strip(), min(int(m.group(2)), SCRIPT_REPEAT_CAP)
+            toks = [t.strip() for t in body.split(",") if t.strip()]
+            if toks:
+                turns.extend([list(toks) for _ in range(count)])
+            continue
+        # `<N>*<turn>` (e.g. 6*SKIP)
+        if m := re.fullmatch(r"(\d+)\s*\*\s*(.+)", part):
+            count, body = min(int(m.group(1)), SCRIPT_REPEAT_CAP), m.group(2).strip()
+            toks = [t.strip() for t in body.split(",") if t.strip()]
+            if toks:
+                turns.extend([list(toks) for _ in range(count)])
+            continue
+        # `<turn>*` (repeat forever, e.g. SKIP* or アイドル魂,SKIP*)
+        if part.endswith("*") and len(part) > 1 and not part.endswith(",*"):
+            body = part[:-1].strip()
+            toks = [t.strip() for t in body.split(",") if t.strip()]
+            if toks:
+                turns.append(toks)
+                turns.append(["..."])
+            continue
+        turns.append([t.strip() for t in part.split(",") if t.strip()])
+    return turns
+
+
+def script_turn(script: list[list[str]], turn: int) -> list[str] | None:
+    """The action list for 1-based `turn`, resolving trailing `["..."]` repeat-forever sentinels, or None."""
+    if not script or turn < 1:
+        return None
+    idx = turn - 1
+    if idx < len(script):
+        if script[idx] == ["..."]:
+            return script[idx - 1] if idx > 0 else None
+        return script[idx]
+    if script[-1] == ["..."] and len(script) >= 2:
+        return script[-2]
+    return None
+
+
+def pick_scripted(m: Mirror, hand: list[tuple[str, float]], inst: list[int], spec_turn: list[str] | None,
+                  play_idx: int, refused: dict[str, str] | None = None) -> int | None:
+    """Pick the scripted action (`sim.REST` or an instance id in `inst`), or `None` to fall back to search.
+
+    - `spec_turn` None or empty: returns `None` (unspecified turn -> search).
+    - `play_idx >= len(spec_turn)`: returns `sim.REST` (extra play past scripted list ends the turn cleanly).
+    - Token `"*"` / `"SEARCH"` / `"AUTO"`: returns `None` (explicit wildcard -> search).
+    - Token `"SKIP"` / `"REST"` / `"PASS"` / `"-"`: returns `sim.REST`.
+    - Integer index (`"0"`, `"1"`, ...): `inst[idx]` if in range and playable, else `sim.REST`.
+    - Card name or substring: exact `name_key` match among playable non-refused cards in `inst`, then
+      substring match on `name_key`, else `sim.REST`.
+    """
+    if not spec_turn:
+        return None
+    if play_idx >= len(spec_turn):
+        return sim.REST
+    tok = spec_turn[play_idx].strip()
+    if not tok or tok == "*" or tok.upper() in ("SEARCH", "AUTO"):
+        return None
+    if tok.upper() in ("SKIP", "REST", "PASS", "-"):
+        return sim.REST
+    banned = refused or {}
+    playable = [i for i in inst if sim.playable(m.s, i) and m.s.cards[i].name not in banned]
+    if re.fullmatch(r"\d+", tok):
+        idx = int(tok)
+        return inst[idx] if 0 <= idx < len(inst) and inst[idx] in playable else sim.REST
+    key = name_key(tok)
+    exact = next((i for i in playable if name_key(m.s.cards[i].name) == key), None)
+    if exact is not None:
+        return exact
+    sub = next((i for i in playable if key and key in name_key(m.s.cards[i].name)), None)
+    return sub if sub is not None else sim.REST
+
+
+def parse_retire_at(val) -> int | None:
+    """Parse an optional positive integer `retire_at` turn number, or None when blank/invalid."""
+    s = str(val or "").strip()
+    if not s:
+        return None
+    try:
+        n = int(s)
+    except ValueError:
+        return None
+    return n if n > 0 else None
+
+
+def should_retire_at(turn: int, retire_at: int | None) -> bool:
+    """Whether the battle has reached the configured `retire_at` turn."""
+    return retire_at is not None and turn >= retire_at
+
+
+def retire_trace_row(m: Mirror, hud: dict, hand: list[tuple[str, float]], st: dict | None,
+                     fresh_status: bool, prev_landed, misplay) -> dict:
+    """Trace observation row written right before a `retire_at` retire so deals/reshuffle analysis sees the hand."""
+    state = trace_state(m.s)
+    return {"t": time.time(), "turn": m.s.turn, "turns_left": hud["turns_left"], "type": hud["type"],
+            "mult": hud["mult"], "hud": {k: hud[k] for k in ("hp", "genki", "score", "rivals")},
+            "statuses": st if fresh_status else None, "hand": [n for n, _ in hand],
+            "hand_count": hud.get("hand_count", len(hand)), "hand_partial": bool(hud.get("hand_partial")),
+            "play": None, "retired": True, "prev_landed": prev_landed,
+            "sim_before": state, "sim_after": state, **({"misplay": misplay} if misplay else {})}
+
+
 async def play_battle(r: Run, budget: float = 2.0) -> str:
     from gk.exam.compiler import compile_stage
     from gk.exam.live import LiveFeed
@@ -1899,6 +2034,12 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
     local_skips = 0  # searches ahead not started because gk-actions reads locally (ocr_remote)
     turn_seen = hud["turns_left"]
     fast = str(r.args.get("fast", "1")) == "1"  # skip the status list while the mirror and the HUD agree
+    script_spec = str(r.args.get("script") or "").strip()
+    script = parse_script(script_spec)
+    retire_at = parse_retire_at(r.args.get("retire_at"))
+    if script or retire_at is not None:
+        await r.step(f"scripted mode: script={script_spec or '(none)'}"
+                     + (f", retire_at=T{retire_at}" if retire_at is not None else ""))
     # give up a try that cannot reach the target (road-clear only; not on a max-score stage, where every point counts)
     retire = bool(getattr(r, "road_retire", False)) and getattr(r, "road_stage", None) not in MAX_SCORE_STAGES
     ev_turns = {int(k) for k in (config.get("events") or {})}
@@ -1906,6 +2047,7 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
     low_reads = 0  # HUD score reads in a row below the mirror's
     fresh = True
     played = False  # a card already played this turn: only then can the hand really be empty
+    play_idx = 0  # 0-based play index within the current turn (for scripted multi-play turns)
     fresh_status = True  # `st` was read this turn (for the trace)
     misses = 0  # rounds of taps in a row that did not land
     check = None  # (mirror before the last play, the card meant): which card landed is checked on the next read
@@ -1958,13 +2100,15 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
                 m.end_turn()
             if fast:
                 now_turn = total - hud["turns_left"] + 1
-                why = status_check_due(m.s, hud, now_turn, ev_turns, status_turn, misplay)
-                guess = turn_change_guess(m.s, hud, total, bool(why), m.known)
-                if why and ocr_remote(r):
+                next_scripted = bool(script_turn(script, now_turn)) or should_retire_at(now_turn, retire_at)
+                why = "" if should_retire_at(now_turn, retire_at) else status_check_due(
+                    m.s, hud, now_turn, ev_turns, status_turn, misplay)
+                guess = None if next_scripted else turn_change_guess(m.s, hud, total, bool(why), m.known)
+                if why and ocr_remote(r) and not next_scripted:
                     ahead.start(guess, params)
-                elif why:
+                elif why and not next_scripted:
                     local_skips += guess is not None
-                else:
+                elif not next_scripted:
                     dry = search_key(guess) if guess is not None else None
                 if why:
                     st = await read_statuses(r)
@@ -1976,6 +2120,7 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
                     status_skips += 1
             turn_seen = hud["turns_left"]
             played = False
+            play_idx = 0
             if st is not None or not fast:
                 m.s.plays_left = 1
                 if st and "スキルカード使用数追加" in st:
@@ -1995,6 +2140,7 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         elif not fresh:
             if check and played_nothing(tapped, hud, check[0]):
                 m.s = check[0]
+                play_idx = max(0, play_idx - 1)
                 refused[tapped[0]] = refused.get(tapped[0]) or "the tap played nothing"
                 await r.step(f"the tap played nothing ({tapped[0]} still in hand, the numbers as before): "
                              f"the mirror takes the play back; {tapped[0]} is out of this decision "
@@ -2043,52 +2189,17 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         m.s.turn_over, m.s.done = False, False  # the game is asking for a play
         m.s.plays_left = max(1, m.s.plays_left)
         await feed.emit(feed.synced, m.s)  # the new hand shows while the search runs
-        if dry is not None:
-            log.info("ahead: T%d turn change without the list: the guess %s", m.s.turn,
-                     "held" if dry == search_key(m.s) else "missed")
-            dry = None
-        screen = asyncio.create_task(r._scene(lambda v: True, "the screen", 12.0))
-        t0 = time.perf_counter()
-        try:
-            with clock(r).span("think"):
-                stats = await ahead.take(m.s, params)
-                if stats is None:
-                    stats = await asyncio.to_thread(lambda: search.evaluate(m.s, budget, target=goal, objective=objective))
-                    log.info("ahead: T%d searched now, %d rollouts", m.s.turn, rollouts(stats))
-                else:
-                    log.info("ahead: T%d searched ahead, used, %d rollouts", m.s.turn, rollouts(stats))
-        except BaseException:
-            await settle_task(screen)
-            raise
-        took = time.perf_counter() - t0
-        at = (m.s.turn, sorted(n for n, _ in hand))
-        if at != refused_at:
-            refused, refused_at = {}, at
-        if refused and (gone := drop_refused(m.s, stats, refused)):
-            await r.step("refused by the game, searched without: " + ", ".join(
-                f"{n} ({refused[n]})" for n in gone), "warn")
-        if len(refused) >= MAX_REFUSED:
-            for x in [x for x in stats if x != sim.REST]:
-                del stats[x]
-        if sim.REST not in stats and not any(x != sim.REST for x in stats):
-            stats[sim.REST] = (m.s.score, 0)
-        a = search.best(stats)
-        if deal and objective in ("mean", "target"):  # a retry of a known deal: an equivalent play not tried yet
-            a2, why = deals.explore(stats, a, lambda x: "SKIP" if x == sim.REST else m.s.cards[x].name, deal,
-                                    played_so_far(r), search.RACE_Z, goal)
-            if a2 != a:
-                await r.step(f"T{m.s.turn} explore: {why}")
-                a = a2
-        await feed.emit(feed.decide, m.s, stats, a, took)
-        ranked = sorted(stats.items(), key=lambda kv: -kv[1][0])
-        spread = search.spread(stats)  # p10 / p90 of each action's simulated finals, for the trace
-        finals = doom.search_finals(stats)
-        if retire and doom.doomed(finals, target):  # no rollout of any play reaches the target: a lost try
-            await settle_task(screen)
+        if should_retire_at(m.s.turn, retire_at):
+            if hud.get("hand_partial"):  # re-read once for a clean post-reshuffle hand before retiring
+                again = await wait_ready(r, names, timeout=10, allow_empty=played)
+                if again and len(again["hand"]) >= len(hand):
+                    hud = again
+                    hand = hud["hand"]
+                    inst = m.sync_hand([n for n, _ in hand])
             await ahead.drop()
-            why = (f"T{m.s.turn}: no rollout of {len(finals)} reaches {target:,} even ×{doom.FIDELITY:g} (best "
-                   f"{max(finals):,.0f}, score {hud['score']})")
-            await r.step(f"retire: {why}", "warn")
+            why = f"T{m.s.turn} reached retire_at={retire_at} (hand: {', '.join(n for n, _ in hand)})"
+            await r.step(f"retire: {why}")
+            trace(r, retire_trace_row(m, hud, hand, st, fresh_status, prev_landed, misplay))
             trace(r, {"kind": "final", "t": time.time(), "turn": m.s.turn, "result": "retire", "score": None,
                       "rank": None, "rivals": None, "mirror": round(m.s.score), "why": why, "prev_landed": None})
             await feed.emit(feed.end, m.s, result="retire")
@@ -2096,9 +2207,81 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
             await retire_battle(r)
             r.road_retired = True
             return f"retired: {why}"
-        desc = ", ".join(f"{'SKIP' if x == sim.REST else m.s.cards[x].name}={v:.0f}" for x, (v, _) in ranked[:4])
-        await r.step(f"T{m.s.turn} hp {hud['hp']} 元気 {hud['genki']} 好印象 {m.s.impression} "
-                     f"やる気 {m.s.motivation} score {hud['score']}: {desc}")
+        if dry is not None:
+            log.info("ahead: T%d turn change without the list: the guess %s", m.s.turn,
+                     "held" if dry == search_key(m.s) else "missed")
+            dry = None
+        at = (m.s.turn, sorted(n for n, _ in hand))
+        if at != refused_at:
+            refused, refused_at = {}, at
+        spec_turn = script_turn(script, m.s.turn)
+        scripted_a = pick_scripted(m, hand, inst, spec_turn, play_idx, refused=refused)
+        if scripted_a is not None:
+            await ahead.drop()
+            screen = None
+            a = scripted_a
+            took = 0.0
+            stats = {a: (m.s.score, 0)}
+            ranked = [(a, (m.s.score, 0))]
+            spread = {}
+            finals = []
+            want_tok = spec_turn[play_idx] if spec_turn and play_idx < len(spec_turn) else "SKIP"
+            if a == sim.REST and want_tok.upper() not in ("SKIP", "REST", "PASS", "-"):
+                await r.step(f"T{m.s.turn} script: 「{want_tok}」 not playable in hand "
+                             f"{[n for n, _ in hand]}; falling back to SKIP", "warn")
+            await feed.emit(feed.decide, m.s, stats, a, took)
+            await r.step(f"T{m.s.turn} [script] hp {hud['hp']} 元気 {hud['genki']} 好印象 {m.s.impression} "
+                         f"やる気 {m.s.motivation} score {hud['score']}: {'SKIP' if a == sim.REST else m.s.cards[a].name}")
+        else:
+            screen = asyncio.create_task(r._scene(lambda v: True, "the screen", 12.0))
+            t0 = time.perf_counter()
+            try:
+                with clock(r).span("think"):
+                    stats = await ahead.take(m.s, params)
+                    if stats is None:
+                        stats = await asyncio.to_thread(lambda: search.evaluate(m.s, budget, target=goal, objective=objective))
+                        log.info("ahead: T%d searched now, %d rollouts", m.s.turn, rollouts(stats))
+                    else:
+                        log.info("ahead: T%d searched ahead, used, %d rollouts", m.s.turn, rollouts(stats))
+            except BaseException:
+                await settle_task(screen)
+                raise
+            took = time.perf_counter() - t0
+            if refused and (gone := drop_refused(m.s, stats, refused)):
+                await r.step("refused by the game, searched without: " + ", ".join(
+                    f"{n} ({refused[n]})" for n in gone), "warn")
+            if len(refused) >= MAX_REFUSED:
+                for x in [x for x in stats if x != sim.REST]:
+                    del stats[x]
+            if sim.REST not in stats and not any(x != sim.REST for x in stats):
+                stats[sim.REST] = (m.s.score, 0)
+            a = search.best(stats)
+            if deal and objective in ("mean", "target"):  # a retry of a known deal: an equivalent play not tried yet
+                a2, why = deals.explore(stats, a, lambda x: "SKIP" if x == sim.REST else m.s.cards[x].name, deal,
+                                        played_so_far(r), search.RACE_Z, goal)
+                if a2 != a:
+                    await r.step(f"T{m.s.turn} explore: {why}")
+                    a = a2
+            await feed.emit(feed.decide, m.s, stats, a, took)
+            ranked = sorted(stats.items(), key=lambda kv: -kv[1][0])
+            spread = search.spread(stats)  # p10 / p90 of each action's simulated finals, for the trace
+            finals = doom.search_finals(stats)
+            if retire and doom.doomed(finals, target):  # no rollout of any play reaches the target: a lost try
+                await settle_task(screen)
+                await ahead.drop()
+                why = (f"T{m.s.turn}: no rollout of {len(finals)} reaches {target:,} even ×{doom.FIDELITY:g} (best "
+                       f"{max(finals):,.0f}, score {hud['score']})")
+                await r.step(f"retire: {why}", "warn")
+                trace(r, {"kind": "final", "t": time.time(), "turn": m.s.turn, "result": "retire", "score": None,
+                          "rank": None, "rivals": None, "mirror": round(m.s.score), "why": why, "prev_landed": None})
+                await feed.emit(feed.end, m.s, result="retire")
+                record_deal(r)
+                await retire_battle(r)
+                r.road_retired = True
+                return f"retired: {why}"
+            desc = ", ".join(f"{'SKIP' if x == sim.REST else m.s.cards[x].name}={v:.0f}" for x, (v, _) in ranked[:4])
+            await r.step(f"T{m.s.turn} hp {hud['hp']} 元気 {hud['genki']} 好印象 {m.s.impression} "
+                         f"やる気 {m.s.motivation} score {hud['score']}: {desc}")
         sig = ([n for n, _ in hand], hud["turns_left"])
         choice = start_choice(m, a, budget, goal, objective)  # raced while the taps land (decide_choice)
         lifts: list[list] = []  # per select tap: [x, the title read, lift_verdict] (the trace's `lifts`)
@@ -2111,7 +2294,7 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
                     await r.poke(*SKIP_AT)
                 else:
                     x = hand[inst.index(a)][1]
-                    if attempt or (await screen).find("SELECT"):
+                    if attempt or (screen is not None and (await screen).find("SELECT")):
                         # another card left selected (stage 24: 覚醒 with 好調 short) keeps taps on the others from
                         # going through, and the turn looped; the stage, away from the cards, deselects it
                         await r.poke(270, 250)
@@ -2193,7 +2376,7 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         r.road_choices = list(m.s.chosen)
         r.road_taken = tuple(m.s.chosen)
         r.road_tapped = []
-        if a != sim.REST and budget <= AHEAD_AFTER_PLAY:
+        if a != sim.REST and budget <= AHEAD_AFTER_PLAY and not script_turn(script, m.s.turn):
             if ocr_remote(r):
                 ahead.start(after_play_guess(check[0], m.s, total, turn_seen, m.known), params)
             else:
@@ -2216,6 +2399,7 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
         misplay = prev_landed = None
         fresh_status = False
         played = a != sim.REST
+        play_idx += 1
         await skip_changes(r, 1.2, shown=True)
     from gk.agent.actions import Failed
 
@@ -2854,6 +3038,8 @@ async def road_clear(r: Run) -> str:
     idol, upto, want = r.args["idol"], int(r.args["upto"]), int(r.args["rank"])
     max_tries = int(r.args.get("tries") or 8)  # per stage
     budget = float(r.args.get("think", "2"))
+    script_spec = str(r.args.get("script") or "").strip()
+    retire_at = parse_retire_at(r.args.get("retire_at"))
     done: list[str] = []
     tries: dict[int, int] = {}
     stage = None
@@ -2895,9 +3081,9 @@ async def road_clear(r: Run) -> str:
             # first try of a run starts from the strongest memories. Later misses rotate to others every second
             # try, except on max-score stages (24), where a weaker set cannot help.
             state = plans.setdefault(stage, {}) if use_sets else None
-            change = bool(state and state.pop("change", False))
+            change = bool(state and state.pop("change", False)) and not script_spec
             if v.find("メインメモリーのおすすめ効果") or n == 0 or change or (
-                    state is None and n % 2 == 0 and stage not in MAX_SCORE_STAGES):
+                    state is None and not script_spec and n % 2 == 0 and stage not in MAX_SCORE_STAGES):
                 if state is not None and not state.get("failed"):
                     try:
                         from gk.agent import memform
@@ -2909,10 +3095,11 @@ async def road_clear(r: Run) -> str:
                         r.road_memset = None
                         await reset_quietly(r)
             if v.find("メインメモリーのおすすめ効果") or (
-                    (n == 0 or (n % 2 == 0 and stage not in MAX_SCORE_STAGES)) and (state is None or state.get("failed"))):
+                    (n == 0 or (not script_spec and n % 2 == 0 and stage not in MAX_SCORE_STAGES))
+                    and (state is None or state.get("failed"))):
                 r.road_memset = None  # form_deck replaces the ranked set: its customs must not go to that set
                 for _ in range(2):  # a formation left empty (the picker closed early) shows the empty-state hint
-                    await form_deck(r, offset=0 if n == 0 or stage in MAX_SCORE_STAGES else (n // 2) * 2 % 6)
+                    await form_deck(r, offset=0 if n == 0 or script_spec or stage in MAX_SCORE_STAGES else (n // 2) * 2 % 6)
                     v = await r.scene(on_setup, "the setup with memories")
                     await nap(r, 1.0)
                     v = await r.scene(on_setup, "the setup with memories")
@@ -2927,7 +3114,8 @@ async def road_clear(r: Run) -> str:
                     r.road_setup_events = None
                 v = await r.scene(on_setup, "the setup", timeout=15)
             if (state is not None and not state.get("failed") and "chosen" in state and "doom" not in state
-                    and stage not in MAX_SCORE_STAGES and r.args.get("retire", "1") != "0"):
+                    and stage not in MAX_SCORE_STAGES and not script_spec and retire_at is None
+                    and r.args.get("retire", "1") != "0"):
                 state["doom"] = await stage_doomed(r, idol, stage, want, state["chosen"])
             if state and state.get("doom"):
                 await r.step(f"stage {stage}: {state['doom']}; not playing it", "warn")
@@ -2962,19 +3150,19 @@ async def road_clear(r: Run) -> str:
         await r.step(f"stage {stage} try {tries[stage]}: rank {rank or '-'} ({result[:60]})")
         if r.road_retired:
             if tries[stage] >= max_tries:
-                if r.args.get("tries"):
+                if r.args.get("tries") or retire_at is not None:
                     await r.step(f"stage {stage}: {tries[stage]} tries, the last retired; try budget spent")
                     return f"stage {stage}: retired, budget of {max_tries} tries spent"
                 raise Failed(f"stage {stage}: retired after {tries[stage]} tries")
             state = plans.get(stage)
-            if state is not None and not state.get("failed") and "chosen" in state:
+            if not script_spec and state is not None and not state.get("failed") and "chosen" in state:
                 from gk.agent import memform
                 state["change"] = memform.next_set(state, state["chosen"], stage in MAX_SCORE_STAGES,
                                                    deals.load(deals_root(r), idol, stage))
             continue
         v = await r.scene(timeout=20)
-        # On max-score stages (e.g. stage 24) with an explicit try budget, spend all tries chasing a higher score.
-        spend_all = bool(stage in MAX_SCORE_STAGES and r.args.get("tries") and tries[stage] < max_tries)
+        # On max-score stages (e.g. stage 24) or scripted experiments with an explicit try budget, spend all tries.
+        spend_all = bool((stage in MAX_SCORE_STAGES or script_spec) and r.args.get("tries") and tries[stage] < max_tries)
         if rank is not None and rank <= want and not spend_all:
             done.append(f"{stage}: {rank}位 in {tries[stage]}")
             if pick and stage == pick:  # back to where the map was (not after some other battle, e.g. a resumed one)
@@ -3022,7 +3210,9 @@ async def road_clear(r: Run) -> str:
             v = await r.scene(lambda v: in_battle(v) or on_setup(v) or retry_dialog(v), "the retry",
                               timeout=40)
             state = plans.get(stage)
-            if state is not None and not state.get("failed") and "chosen" in state:
+            if script_spec:
+                reform = False
+            elif state is not None and not state.get("failed") and "chosen" in state:
                 from gk.agent import memform
                 state["change"] = memform.next_set(state, state["chosen"], stage in MAX_SCORE_STAGES,
                                                    deals.load(deals_root(r), idol, stage))
@@ -3347,11 +3537,15 @@ def procedures(make, param):
     idol = lambda default: param("idol", "Idol (as on the list)", default, options=known_idols)
     objective = param("objective", "What the search maximises: mean, P(beat target), p90 (upside), p10 (safe)",
                       "mean", ("mean", "target", "upside", "safe"))
+    script_param = param("script", "Scripted plays per turn (; turns, , plays; SKIP / card / index / * / SKIP*)", "")
+    retire_at_param = param("retire_at", "Retire after reading this turn's hand (blank: play to end)", "")
     return [make("road-play", "Play アイドルへの道 battle", road_play,
                  (param("think", "Seconds of search per play", "2", ("0.5", "1", "2", "4")),
                   objective,
                   param("fast", "Skip the status list while the mirror and the HUD agree", "1", ("1", "0")),
-                  param("master_check", "Check the read against master data (log only)", "1", ("1", "0")))),
+                  param("master_check", "Check the read against master data (log only)", "1", ("1", "0")),
+                  script_param,
+                  retire_at_param)),
             make("road-clear", "Clear アイドルへの道 stages", road_clear,
                  (idol("氷渡香名江"),
                   param("upto", "Last stage", "10", STAGES),
@@ -3363,7 +3557,9 @@ def procedures(make, param):
                   param("setup_events", "Read the stage's events off the setup's 応援/トラブル icons", "1", ("1", "0")),
                   param("memsets", "Form the set the memory-set ranker picks (else by ステージ総合力)", "1", ("1", "0")),
                   param("fast", "Skip the status list while the mirror and the HUD agree", "1", ("1", "0")),
-                  param("master_check", "Check the read against master data (log only)", "1", ("1", "0")))),
+                  param("master_check", "Check the read against master data (log only)", "1", ("1", "0")),
+                  script_param,
+                  retire_at_param)),
             make("road-scout", "Scout アイドルへの道 decks", road_scout,
                  (param("idols", "Idols (none picked: every unlocked one)", "", options=known_idols, many=True),
                   param("stage", "Stage to open (blank: each idol's current one)", "", ("", *STAGES)),

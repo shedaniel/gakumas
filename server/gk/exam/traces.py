@@ -812,7 +812,9 @@ def replay(rows: list[dict], config: dict, marks: list[dict] = ()) -> dict:
             notes.append({"kind": "read", "text": f"hand read {len(row['hand'])} of {row.get('hand_count')} cards"})
         if e["card"] is None and e.get("missing"):
             notes.append({"kind": "warn", "text": f"{e['missing']} is not in the engine's hand"})
-        elif e["card"] is None:
+        elif e["card"] is None and row.get("retired"):
+            notes.append({"kind": "info", "text": "retired after reading the hand"})
+        elif e["card"] is None and row.get("play") is not None:
             notes.append({"kind": "warn", "text": f"{row['play']} stayed in hand (missed tap)"})
         elif not e["ok"]:
             notes.append({"kind": "warn", "text": f"the engine says {e['card']} is not playable"})
