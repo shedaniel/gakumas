@@ -23,9 +23,18 @@ use pyo3::types::{PyDict, PyList, PyTuple};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
+mod produce;
+
+use produce::{
+    PyProduceMaster, produce_add_card_to_deck, produce_default_turns, produce_eval_deck,
+    produce_fallback_stat_mults, produce_rank_cards, produce_rank_deletes, produce_rank_drinks,
+    produce_rank_event_choices, produce_rank_upgrades, produce_recommend_week,
+    produce_score_event_choice,
+};
+
 // ───────────────────────────── helpers ─────────────────────────────
 
-fn parse_turn_type(s: &str) -> Option<TurnType> {
+pub(crate) fn parse_turn_type(s: &str) -> Option<TurnType> {
     match s {
         "vo" => Some(TurnType::Vo),
         "da" => Some(TurnType::Da),
@@ -794,10 +803,10 @@ fn load_rules_summary(rules_dir: &str) -> PyResult<(usize, usize)> {
 
 /// Loaded card & P-item rule library (`name -> Card` / `ItemRule`).
 #[pyclass]
-struct PyLibrary {
-    cards: BTreeMap<String, Card>,
+pub(crate) struct PyLibrary {
+    pub(crate) cards: Arc<BTreeMap<String, Card>>,
     items: BTreeMap<String, ItemRule>,
-    drinks: BTreeMap<String, Drink>,
+    pub(crate) drinks: Arc<BTreeMap<String, Drink>>,
     base_pool: Arc<CardPool>,
 }
 
@@ -811,9 +820,9 @@ impl PyLibrary {
         let drinks = load_drinks(dir).map_err(|e| PyValueError::new_err(e.to_string()))?;
         let base_pool = Arc::new(CardPool::from_lib(&cards));
         Ok(Self {
-            cards,
+            cards: Arc::new(cards),
             items,
-            drinks,
+            drinks: Arc::new(drinks),
             base_pool,
         })
     }
@@ -845,8 +854,8 @@ impl PyLibrary {
 
 /// Loaded distilled paired-Q or learned state-value neural model (`.npz` or `.json`).
 #[pyclass]
-struct PyDistillModel {
-    inner: Arc<DistillModel>,
+pub(crate) struct PyDistillModel {
+    pub(crate) inner: Arc<DistillModel>,
 }
 
 #[pymethods]
@@ -1107,7 +1116,7 @@ impl PyExam {
                     let ids: Vec<_> = deck_cards.into_iter().map(|c| p.add_card(c)).collect();
                     (p, ids)
                 } else {
-                    let mut merged = lib.cards.clone();
+                    let mut merged = (*lib.cards).clone();
                     for (k, v) in custom_lib {
                         merged.insert(k, v);
                     }
@@ -2997,7 +3006,7 @@ fn rollout_deck<'py>(
         }
         resolved_decks.push(cards);
     }
-    let lib_cards = lib.cards.clone();
+    let lib_cards = Arc::clone(&lib.cards);
     let model_arc = model.map(|m| Arc::clone(&m.inner));
     let rows = py.allow_threads(move || {
         rollout_decks(
@@ -3033,8 +3042,20 @@ fn gk_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(version, m)?)?;
     m.add_function(wrap_pyfunction!(load_rules_summary, m)?)?;
     m.add_function(wrap_pyfunction!(rollout_deck, m)?)?;
+    m.add_function(wrap_pyfunction!(produce_default_turns, m)?)?;
+    m.add_function(wrap_pyfunction!(produce_fallback_stat_mults, m)?)?;
+    m.add_function(wrap_pyfunction!(produce_add_card_to_deck, m)?)?;
+    m.add_function(wrap_pyfunction!(produce_eval_deck, m)?)?;
+    m.add_function(wrap_pyfunction!(produce_rank_cards, m)?)?;
+    m.add_function(wrap_pyfunction!(produce_rank_upgrades, m)?)?;
+    m.add_function(wrap_pyfunction!(produce_rank_deletes, m)?)?;
+    m.add_function(wrap_pyfunction!(produce_rank_drinks, m)?)?;
+    m.add_function(wrap_pyfunction!(produce_recommend_week, m)?)?;
+    m.add_function(wrap_pyfunction!(produce_score_event_choice, m)?)?;
+    m.add_function(wrap_pyfunction!(produce_rank_event_choices, m)?)?;
     m.add_class::<PyLibrary>()?;
     m.add_class::<PyDistillModel>()?;
     m.add_class::<PyExam>()?;
+    m.add_class::<PyProduceMaster>()?;
     Ok(())
 }

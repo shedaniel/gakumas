@@ -26,10 +26,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "gk-produce"
+version = "0.1.0"
+dependencies = [
+ "gk-exam",
+ "gk-rules",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "gk-py"
 version = "0.1.0"
 dependencies = [
  "gk-exam",
+ "gk-produce",
  "gk-rules",
  "pyo3",
  "serde",

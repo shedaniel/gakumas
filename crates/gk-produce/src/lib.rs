@@ -1,0 +1,30 @@
+//! Shared portable Rust produce masterdata and decision/scoring engine (`gk-produce`).
+//!
+//! Designed with zero Python dependencies so both the desktop PyO3 bridge (`gk-py`)
+//! and future untethered Android companion advisors (JNI / UniFFI) share a single
+//! implementation of:
+//! - Typed `produce_hajime_legend.json` masterdata queries ([`master`])
+//! - Coupled-deal deck/card/upgrade/delete/drink ranking, weekly schedule recommendation,
+//!   and event-choice scoring ([`pick`])
+
+pub mod master;
+pub mod pick;
+
+pub use master::{
+    AuditionExamRecord, BattleConfigRecord, ConsultActionCost, ConsultCustomizeConfig,
+    ConsultTable, EventChoiceEffect, EventSuggestionRecord, EventsTable, ExamSpec, ExamsTable,
+    IdolPlanInfo, LEGEND_FINAL_WEEK, LEGEND_MIDTERM_WEEK, LEGEND_STAT_CAP, LEGEND_TOTAL_WEEKS,
+    LegendCardRef, LessonFamilyRecord, LessonKindRecord, LessonSpec, LessonTierRecord,
+    LessonsTable, MasterError, ProduceMaster, RankThreshold, RivalEntry, ScenarioMeta,
+    ScenarioSettings, StatInts, StatMap, WeekScheduleEntry, interp_curve, specialty_to_family,
+};
+pub use pick::{
+    DEFAULT_CONSULT_THRESHOLD, DEFAULT_DEALS, DEFAULT_MAX_DRINK_SLOTS, DEFAULT_MIDTERM_WEEK,
+    DEFAULT_OIKOMI_FLOOR_RATIO, DEFAULT_SEED0, DEFAULT_STAMINA_FLOOR_RATIO, DEFAULT_STAT_CAP,
+    DEFAULT_TOTAL_WEEKS, DrinkPickEval, EventChoiceInput, EventChoiceScore, EventEvalState,
+    NormalizedStage, PickEval, ProduceError, ProduceStageSpec, RolloutOptions, WeekActionScore,
+    WeekHeuristicParams, WeekOptionInput, WeekRecommendation, WeekStatus, add_card_to_deck,
+    default_turns, eval_deck, fallback_stat_mults, idol_stat_weights, idol_stat_weights_from_info,
+    normalize_stage_spec, paired_stats, rank_cards, rank_deletes, rank_drinks, rank_event_choices,
+    rank_upgrades, recommend_week_action, score_event_choice,
+};

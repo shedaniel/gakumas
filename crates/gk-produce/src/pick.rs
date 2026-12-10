@@ -1,0 +1,2006 @@
+//! Pure Rust coupled-deal deck/card/upgrade/delete/drink ranking and
+//! weekly schedule / event-choice recommendation engine for 定期公演『初』.
+//!
+//! Calls `gk_exam::rollout_decks`, `gk_exam::build_keyed_state`, and
+//! `gk_exam::playout_with_policy` directly with optional `&DistillModel`
+//! (zero Python round-trips, multi-threaded across `workers`, 100% portable
+//! for desktop PyO3 and Android JNI/UniFFI).
+
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::sync::Arc;
+
+use gk_exam::{
+    CardPool, DeckEvalRow, DistillModel, DistillScratch, RolloutPolicy, StageSetup,
+    build_keyed_state, playout_with_policy, quantile_sorted, rollout_decks, weights_for,
+};
+use gk_rules::{Card, CardRule, Drink, Effect, TurnType};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::master::{
+    EventChoiceEffect, IdolPlanInfo, LEGEND_MIDTERM_WEEK, LEGEND_STAT_CAP, LEGEND_TOTAL_WEEKS,
+    ProduceMaster, StatMap,
+};
+
+pub const DEFAULT_DEALS: usize = 32;
+pub const DEFAULT_SEED0: u64 = 5000;
+pub const DEFAULT_MAX_DRINK_SLOTS: usize = 3;
+
+pub const DEFAULT_TOTAL_WEEKS: u32 = 12;
+pub const DEFAULT_MIDTERM_WEEK: u32 = 6;
+pub const DEFAULT_STAT_CAP: f64 = 1500.0;
+pub const DEFAULT_CONSULT_THRESHOLD: i32 = 150;
+pub const DEFAULT_STAMINA_FLOOR_RATIO: f64 = 0.30;
+pub const DEFAULT_OIKOMI_FLOOR_RATIO: f64 = 0.55;
+
+const TYPES: [&str; 3] = ["vo", "da", "vi"];
+
+/// Errors returned by produce decision & evaluation routines.
+#[derive(Debug, Error)]
+pub enum ProduceError {
+    #[error("state_cfg must contain a non-empty `deck`")]
+    EmptyDeck,
+    #[error("unknown card(s): {}", .0.join(", "))]
+    UnknownCards(Vec<String>),
+    #[error("unknown P-drink(s): {}", .0.join(", "))]
+    UnknownDrinks(Vec<String>),
+    #[error("upgraded card not in rule DB: `{0}`")]
+    UpgradedCardNotFound(String),
+    #[error("card `{0}` is not in the current deck")]
+    CardNotInDeck(String),
+    #[error("options must be non-empty")]
+    EmptyOptions,
+    #[error("invalid produce config: {0}")]
+    InvalidConfig(String),
+}
+
+#[inline]
+fn round2(v: f64) -> f64 {
+    (v * 100.0).round_ties_even() / 100.0
+}
+
+#[inline]
+fn round4(v: f64) -> f64 {
+    (v * 10_000.0).round_ties_even() / 10_000.0
+}
+
+fn dedup_preserve_order(items: &[String]) -> Vec<String> {
+    let mut seen = HashSet::with_capacity(items.len());
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        if !item.is_empty() && seen.insert(item.as_str()) {
+            out.push(item.clone());
+        }
+    }
+    out
+}
+
+// ───────────────────────────── result & config types ─────────────────────────────
+
+/// Rollout parameters for coupled-deal deck/drink ranking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RolloutOptions {
+    pub deals: usize,
+    pub seed0: u64,
+    pub workers: usize,
+}
+
+impl Default for RolloutOptions {
+    fn default() -> Self {
+        Self {
+            deals: DEFAULT_DEALS,
+            seed0: DEFAULT_SEED0,
+            workers: 1,
+        }
+    }
+}
+
+/// Ranked outcome for one card pick, upgrade, or deletion option.
+/// `candidate == None` denotes skipping / keeping the deck unchanged.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PickEval {
+    pub candidate: Option<String>,
+    pub mean_score: f64,
+    pub delta_vs_base: f64,
+    pub win_rate_vs_base: f64,
+    pub se: f64,
+}
+
+/// Ranked outcome for one P-drink pick / replacement / skip option.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DrinkPickEval {
+    pub candidate: Option<String>,
+    pub mean_score: f64,
+    pub delta_vs_base: f64,
+    pub win_rate_vs_base: f64,
+    pub se: f64,
+    pub replace_slot: Option<usize>,
+    pub replaced: Option<String>,
+    pub resulting_drinks: Vec<String>,
+}
+
+/// Portable produce battle/exam evaluation configuration.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ProduceStageSpec {
+    #[serde(default)]
+    pub deck: Vec<String>,
+    #[serde(default)]
+    pub stamina: i32,
+    #[serde(default)]
+    pub max_stamina: Option<i32>,
+    #[serde(default)]
+    pub extra_draw: i32,
+    /// Explicit Vo/Da/Vi exam multipliers (takes precedence over `stats`).
+    #[serde(default)]
+    pub mults: Option<StatMap>,
+    /// Raw produce Vo/Da/Vi stats used when `mults` is omitted.
+    #[serde(default)]
+    pub stats: Option<StatMap>,
+    /// Explicit turn-type sequence. When empty and `type_counts` is `None`, derived from `mults` + `turn_count`.
+    #[serde(default)]
+    pub turns: Vec<TurnType>,
+    /// Optional explicit per-turn multipliers (parallel to `turns`).
+    #[serde(default)]
+    pub turn_mults: Vec<f64>,
+    /// Optional `[hi, mid, lo]` turn-type counts for seeded coupled turn draws.
+    #[serde(default)]
+    pub type_counts: Option<[usize; 3]>,
+    #[serde(default)]
+    pub turn_count: Option<usize>,
+    #[serde(default)]
+    pub events: BTreeMap<usize, Vec<Effect>>,
+    #[serde(default)]
+    pub items: Vec<Vec<Effect>>,
+    #[serde(default)]
+    pub custom: BTreeMap<String, CardRule>,
+    #[serde(default)]
+    pub drinks: Vec<String>,
+    #[serde(default)]
+    pub is_lesson: bool,
+    #[serde(default)]
+    pub clear_score: Option<i64>,
+    #[serde(default)]
+    pub perfect_score: Option<i64>,
+    #[serde(default)]
+    pub idol: Option<String>,
+    #[serde(default)]
+    pub plan: Option<String>,
+    #[serde(default)]
+    pub week: Option<u32>,
+    #[serde(default)]
+    pub midterm_week: Option<u32>,
+    #[serde(default)]
+    pub exam_kind: Option<String>,
+}
+
+/// Resolved stage parameters returned by `normalize_stage_spec`.
+#[derive(Debug, Clone)]
+pub struct NormalizedStage {
+    pub setup: StageSetup,
+    pub deck: Vec<String>,
+    pub drinks: Vec<String>,
+    pub mults: StatMap,
+    pub turns: Vec<TurnType>,
+    pub plan: Option<String>,
+    pub custom_cards: BTreeMap<String, Card>,
+    pub is_lesson: bool,
+    pub clear_score: Option<i64>,
+    pub perfect_score: Option<i64>,
+}
+
+// ───────────────────────────── config normalisation ─────────────────────────────
+
+/// Derive normalised Vo/Da/Vi target weights (mean 1.0) from an `IdolPlanInfo` + `ProduceMaster`.
+pub fn idol_stat_weights_from_info(info: &IdolPlanInfo, master: &ProduceMaster) -> Option<StatMap> {
+    let aud_opt = if info.audition_difficulty_id.is_empty() {
+        None
+    } else {
+        Some(info.audition_difficulty_id.as_str())
+    };
+    let idol_opt = if aud_opt.is_none() && !info.id.is_empty() {
+        Some(info.id.as_str())
+    } else {
+        None
+    };
+    if let Some(ex) = master.exam_spec("final", idol_opt, aud_opt, None) {
+        let vo = ex.weights.vo.max(0.0);
+        let da = ex.weights.da.max(0.0);
+        let vi = ex.weights.vi.max(0.0);
+        let tot = vo + da + vi;
+        if tot > 0.0 {
+            return Some(StatMap::new(
+                round4(3.0 * vo / tot),
+                round4(3.0 * da / tot),
+                round4(3.0 * vi / tot),
+            ));
+        }
+    }
+    let gr = info.growth_rate_permil;
+    if gr.vo > 0 || gr.da > 0 || gr.vi > 0 {
+        let r_vo = 1.0 + (gr.vo.max(0) as f64) / 1000.0;
+        let r_da = 1.0 + (gr.da.max(0) as f64) / 1000.0;
+        let r_vi = 1.0 + (gr.vi.max(0) as f64) / 1000.0;
+        let mean = (r_vo + r_da + r_vi) / 3.0;
+        return Some(StatMap::new(
+            round4(r_vo / mean),
+            round4(r_da / mean),
+            round4(r_vi / mean),
+        ));
+    }
+    if info.stat_bias.len() == 3 {
+        let scale = [1.25, 1.0, 0.75];
+        let mut out = StatMap::uniform(1.0);
+        for (i, k) in info.stat_bias.iter().enumerate() {
+            out.set(k, scale[i]);
+        }
+        return Some(out);
+    }
+    None
+}
+
+/// Derive normalised Vo/Da/Vi target weights (mean 1.0) for an idol name/ID from `ProduceMaster`.
+pub fn idol_stat_weights(idol: &str, master: &ProduceMaster) -> Option<StatMap> {
+    let info = master.idol_plan(idol)?;
+    idol_stat_weights_from_info(info, master)
+}
+
+/// Fallback Vo/Da/Vi exam multipliers derived from raw produce stats when no score curve is available.
+pub fn fallback_stat_mults(stats: StatMap) -> StatMap {
+    let scale = |raw: f64| round4((1.0 + raw.max(0.0) / 300.0).max(1.0));
+    StatMap::new(scale(stats.vo), scale(stats.da), scale(stats.vi))
+}
+
+/// Build a deterministic balanced turn-type list ending with `[lo, mid, hi]` (as the game does).
+pub fn default_turns(mults: StatMap, turn_count: usize) -> Vec<TurnType> {
+    const KINDS: [TurnType; 3] = [TurnType::Vo, TurnType::Da, TurnType::Vi];
+    let vals = mults.as_array();
+    let mut order = [0usize, 1, 2];
+    order.sort_by(|&a, &b| vals[b].total_cmp(&vals[a]).then_with(|| a.cmp(&b)));
+
+    let n = turn_count.max(1);
+    if n <= 3 {
+        let tail = [KINDS[order[2]], KINDS[order[1]], KINDS[order[0]]];
+        return tail[3 - n..].to_vec();
+    }
+    let mut hi = ((n as f64) * 0.42).round_ties_even().max(1.0) as usize;
+    let mut mid = ((n as f64) * 0.33).round_ties_even().max(1.0) as usize;
+    let lo = n.saturating_sub(hi + mid).max(1);
+    while hi + mid + lo > n {
+        hi = hi.saturating_sub(1).max(1);
+        if hi + mid + lo > n && mid > 1 {
+            mid -= 1;
+        } else if hi == 1 && mid == 1 {
+            break;
+        }
+    }
+    while hi + mid + lo < n {
+        hi += 1;
+    }
+    let mut body = Vec::with_capacity(n);
+    let mut rem = [hi - 1, mid - 1, lo - 1];
+    while rem[0] + rem[1] + rem[2] > 0 {
+        for idx in 0..3 {
+            if rem[idx] > 0 {
+                body.push(KINDS[order[idx]]);
+                rem[idx] -= 1;
+            }
+        }
+    }
+    body.push(KINDS[order[2]]);
+    body.push(KINDS[order[1]]);
+    body.push(KINDS[order[0]]);
+    body
+}
+
+/// Normalise a `ProduceStageSpec` into a `NormalizedStage` ready for `gk_exam`.
+pub fn normalize_stage_spec(
+    spec: &ProduceStageSpec,
+    master: Option<&ProduceMaster>,
+) -> Result<NormalizedStage, ProduceError> {
+    if spec.deck.is_empty() {
+        return Err(ProduceError::EmptyDeck);
+    }
+
+    let stamina = if spec.stamina > 0 { spec.stamina } else { 30 };
+    let max_stamina = spec.max_stamina.unwrap_or(stamina).max(stamina);
+
+    let idol_name = spec.idol.as_deref().map(str::trim).unwrap_or("");
+    let mut plan = spec.plan.clone().filter(|p| !p.is_empty());
+    if !idol_name.is_empty() && plan.is_none() {
+        if let Some(info) = master.and_then(|m| m.idol_plan(idol_name)) {
+            if !info.plan.is_empty() {
+                plan = Some(info.plan.clone());
+            }
+        }
+    }
+
+    let inferred_kind: Option<String> = match spec.exam_kind.as_deref().filter(|s| !s.is_empty()) {
+        Some(k) => Some(k.to_string()),
+        None if !idol_name.is_empty() && spec.week.is_some() => {
+            let wk = spec.week.unwrap();
+            let mid_wk = spec.midterm_week.unwrap_or(LEGEND_MIDTERM_WEEK);
+            Some(if wk <= mid_wk { "midterm" } else { "final" }.to_string())
+        }
+        None => None,
+    };
+    let exam_spec = match (inferred_kind.as_deref(), master) {
+        (Some(ek), Some(m)) => m.exam_spec(
+            ek,
+            if idol_name.is_empty() {
+                None
+            } else {
+                Some(idol_name)
+            },
+            None,
+            None,
+        ),
+        _ => None,
+    };
+
+    let mults = if let Some(m) = spec.mults {
+        m
+    } else if let Some(st) = spec.stats {
+        if let Some(ex) = exam_spec.as_ref().filter(|e| !e.curve.is_empty()) {
+            ex.score_mults(st.vo, st.da, st.vi)
+        } else {
+            fallback_stat_mults(st)
+        }
+    } else {
+        StatMap::uniform(1.0)
+    };
+
+    let (turns, turn_mults, active_type_counts) = if !spec.turns.is_empty() {
+        let tm = if spec.turn_mults.len() == spec.turns.len() {
+            spec.turn_mults.clone()
+        } else {
+            spec.turns
+                .iter()
+                .map(|tt| match tt {
+                    TurnType::Vo => mults.vo,
+                    TurnType::Da => mults.da,
+                    TurnType::Vi => mults.vi,
+                })
+                .collect()
+        };
+        (spec.turns.clone(), tm, None)
+    } else if let Some(tc) = spec.type_counts {
+        (Vec::new(), Vec::new(), Some(tc))
+    } else {
+        let tc = spec
+            .turn_count
+            .or_else(|| exam_spec.as_ref().map(|e| e.turns as usize))
+            .unwrap_or(12);
+        let tt = default_turns(mults, tc);
+        let tm = tt
+            .iter()
+            .map(|t| match t {
+                TurnType::Vo => mults.vo,
+                TurnType::Da => mults.da,
+                TurnType::Vi => mults.vi,
+            })
+            .collect();
+        (tt, tm, None)
+    };
+
+    let mut custom_cards = BTreeMap::new();
+    for (name, rule) in &spec.custom {
+        custom_cards.insert(name.clone(), rule.to_card(name.clone()));
+    }
+
+    let is_lesson = spec.is_lesson || spec.clear_score.is_some() || spec.perfect_score.is_some();
+
+    let setup = StageSetup {
+        mults: turn_mults,
+        turn_types: turns.clone(),
+        stamina,
+        max_stamina: Some(max_stamina),
+        extra_draw: spec.extra_draw,
+        events: spec.events.clone(),
+        items: spec.items.clone(),
+        type_counts: active_type_counts,
+        mult_by_type: mults.as_array(),
+    };
+
+    Ok(NormalizedStage {
+        setup,
+        deck: spec.deck.clone(),
+        drinks: spec
+            .drinks
+            .iter()
+            .filter(|d| !d.is_empty())
+            .cloned()
+            .collect(),
+        mults,
+        turns,
+        plan,
+        custom_cards,
+        is_lesson,
+        clear_score: spec.clear_score,
+        perfect_score: spec.perfect_score,
+    })
+}
+
+fn validate_cards(
+    names: &[String],
+    cards: &BTreeMap<String, Card>,
+    custom: &BTreeMap<String, Card>,
+) -> Result<(), ProduceError> {
+    let mut missing = Vec::new();
+    let mut seen = HashSet::new();
+    for n in names {
+        if !cards.contains_key(n) && !custom.contains_key(n) && seen.insert(n.as_str()) {
+            missing.push(n.clone());
+        }
+    }
+    if !missing.is_empty() {
+        return Err(ProduceError::UnknownCards(missing));
+    }
+    Ok(())
+}
+
+fn validate_drinks(
+    names: &[String],
+    drinks: &BTreeMap<String, Drink>,
+) -> Result<(), ProduceError> {
+    let mut missing = Vec::new();
+    let mut seen = HashSet::new();
+    for n in names {
+        if !drinks.contains_key(n) && seen.insert(n.as_str()) {
+            missing.push(n.clone());
+        }
+    }
+    if !missing.is_empty() {
+        return Err(ProduceError::UnknownDrinks(missing));
+    }
+    Ok(())
+}
+
+/// Return deck after adding `card_name`, respecting `重複不可` (`unique`) rules.
+pub fn add_card_to_deck(
+    deck: &[String],
+    card_name: &str,
+    cards: &BTreeMap<String, Card>,
+    custom: &BTreeMap<String, Card>,
+) -> Vec<String> {
+    let mut out = deck.to_vec();
+    let lookup = |name: &str| custom.get(name).or_else(|| cards.get(name));
+    let entry = lookup(card_name);
+    if entry.is_some_and(|c| c.unique) {
+        let base = card_name.trim_end_matches('+');
+        let upgraded = entry.is_some_and(|c| c.upgraded) || card_name.ends_with('+');
+        for existing in &mut out {
+            let ebase = existing.trim_end_matches('+');
+            if ebase == base {
+                let e_up = lookup(existing).is_some_and(|c| c.upgraded) || existing.ends_with('+');
+                if upgraded && !e_up {
+                    *existing = card_name.to_string();
+                }
+                return out;
+            }
+        }
+    }
+    out.push(card_name.to_string());
+    out
+}
+
+// ───────────────────────────── paired statistics ─────────────────────────────
+
+/// Return `(mean_score, delta_vs_base, win_rate_vs_base, se)` over paired deals.
+pub fn paired_stats(scores: &[f64], base_scores: &[f64]) -> (f64, f64, f64, f64) {
+    let n = scores.len().min(base_scores.len());
+    if n == 0 {
+        return (0.0, 0.0, 0.5, 0.0);
+    }
+    let nf = n as f64;
+    let mean_score = scores[..n].iter().sum::<f64>() / nf;
+    let mut sum_diff = 0.0;
+    let mut wins = 0usize;
+    let mut ties = 0usize;
+    for i in 0..n {
+        let d = scores[i] - base_scores[i];
+        sum_diff += d;
+        if d > 0.0 {
+            wins += 1;
+        } else if d == 0.0 {
+            ties += 1;
+        }
+    }
+    let delta = sum_diff / nf;
+    let win_rate = (wins as f64 + 0.5 * ties as f64) / nf;
+    let se = if n >= 2 {
+        let var = (0..n)
+            .map(|i| {
+                let d = (scores[i] - base_scores[i]) - delta;
+                d * d
+            })
+            .sum::<f64>()
+            / (n - 1) as f64;
+        var.sqrt() / nf.sqrt()
+    } else {
+        0.0
+    };
+    (mean_score, delta, win_rate, se)
+}
+
+fn summarize_scores(scores: Vec<f64>) -> DeckEvalRow {
+    let n = scores.len();
+    let mean = if n > 0 {
+        scores.iter().sum::<f64>() / n as f64
+    } else {
+        0.0
+    };
+    let mut sorted = scores.clone();
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let sd = if n > 1 {
+        (scores
+            .iter()
+            .map(|&x| (x - mean) * (x - mean))
+            .sum::<f64>()
+            / (n - 1) as f64)
+            .sqrt()
+    } else {
+        0.0
+    };
+    let (p10, p50, p90) = if sorted.is_empty() {
+        (0.0, 0.0, 0.0)
+    } else {
+        (
+            quantile_sorted(&sorted, 0.1),
+            quantile_sorted(&sorted, 0.5),
+            quantile_sorted(&sorted, 0.9),
+        )
+    };
+    DeckEvalRow {
+        mean,
+        p10,
+        p50,
+        p90,
+        sd,
+        scores,
+    }
+}
+
+// ───────────────────────────── coupled rollout engines ─────────────────────────────
+
+fn resolve_drink_slots(
+    names: &[String],
+    drink_db: &BTreeMap<String, Drink>,
+) -> Result<Vec<Option<Arc<Drink>>>, ProduceError> {
+    validate_drinks(names, drink_db)?;
+    Ok(names
+        .iter()
+        .map(|n| Some(Arc::new(drink_db[n].clone())))
+        .collect())
+}
+
+fn rollout_decks_coupled(
+    norm: &NormalizedStage,
+    decks: &[Vec<String>],
+    cards: &BTreeMap<String, Card>,
+    drinks: &BTreeMap<String, Drink>,
+    opts: RolloutOptions,
+    model: Option<&DistillModel>,
+) -> Result<Vec<DeckEvalRow>, ProduceError> {
+    if decks.is_empty() {
+        return Ok(Vec::new());
+    }
+    let deals = opts.deals.max(1);
+    let workers = opts.workers.max(1);
+
+    let mut resolved_decks: Vec<Vec<Card>> = Vec::with_capacity(decks.len());
+    for deck_names in decks {
+        let mut deck_cards = Vec::with_capacity(deck_names.len());
+        for name in deck_names {
+            let c = norm
+                .custom_cards
+                .get(name)
+                .or_else(|| cards.get(name))
+                .ok_or_else(|| ProduceError::UnknownCards(vec![name.clone()]))?;
+            deck_cards.push(c.clone());
+        }
+        resolved_decks.push(deck_cards);
+    }
+
+    let merged_lib;
+    let effective_lib = if norm.custom_cards.is_empty() {
+        cards
+    } else {
+        merged_lib = {
+            let mut m = cards.clone();
+            for (k, v) in &norm.custom_cards {
+                m.insert(k.clone(), v.clone());
+            }
+            m
+        };
+        &merged_lib
+    };
+
+    // Fast direct delegation to `gk_exam::rollout_decks` when no drinks or lesson flags apply.
+    if norm.drinks.is_empty() && !norm.is_lesson {
+        return Ok(rollout_decks(
+            effective_lib,
+            &resolved_decks,
+            &norm.setup,
+            deals,
+            opts.seed0,
+            true,
+            workers,
+            model,
+        ));
+    }
+
+    let drink_slots = resolve_drink_slots(&norm.drinks, drinks)?;
+
+    // Build one shared CardPool & PoolVocabMap across all candidate decks.
+    let mut all_deck_cards: Vec<Card> = Vec::new();
+    for d in &resolved_decks {
+        all_deck_cards.extend(d.iter().cloned());
+    }
+    let (pool, all_ids) = CardPool::build(&all_deck_cards, effective_lib);
+    let pool = Arc::new(pool);
+    let pool_map = model.map(|m| m.map_pool(&pool));
+
+    let mut deck_id_slices: Vec<&[gk_exam::CardId]> = Vec::with_capacity(resolved_decks.len());
+    let mut off = 0;
+    for d in &resolved_decks {
+        deck_id_slices.push(&all_ids[off..off + d.len()]);
+        off += d.len();
+    }
+
+    let is_lesson = norm.is_lesson;
+    let clear_score = norm.clear_score;
+    let perfect_score = norm.perfect_score;
+    let setup = &norm.setup;
+    let seed0 = opts.seed0;
+
+    let eval_one = |deck_ids: &[gk_exam::CardId]| -> DeckEvalRow {
+        let mut scratch = model.map(DistillScratch::new);
+        let mut scores = Vec::with_capacity(deals);
+        for k in 0..deals {
+            let (mut s, mut rng) =
+                build_keyed_state(Arc::clone(&pool), deck_ids, setup, seed0 + k as u64, true);
+            if !drink_slots.is_empty() {
+                s.set_drink_slots(drink_slots.clone());
+            }
+            if is_lesson {
+                s.set_lesson(clear_score, perfect_score);
+            }
+            let policy = match (model, pool_map.as_ref()) {
+                (Some(m), Some(map)) => RolloutPolicy::Distilled {
+                    model: m,
+                    map,
+                    eps: 0.0,
+                    horizon: 0,
+                },
+                _ => RolloutPolicy::Heuristic {
+                    weights: weights_for(&s),
+                    eps: 0.0,
+                    depth: 1,
+                },
+            };
+            let v = playout_with_policy(&mut s, &mut rng, policy, scratch.as_mut(), None);
+            scores.push(v);
+        }
+        summarize_scores(scores)
+    };
+
+    let eff_workers = workers.min(decks.len());
+    if eff_workers <= 1 {
+        return Ok(deck_id_slices.into_iter().map(eval_one).collect());
+    }
+
+    let chunk = decks.len().div_ceil(eff_workers);
+    Ok(std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(eff_workers);
+        for slice_chunk in deck_id_slices.chunks(chunk) {
+            let eval_ref = &eval_one;
+            handles.push(scope.spawn(move || {
+                slice_chunk
+                    .iter()
+                    .map(|ids| eval_ref(ids))
+                    .collect::<Vec<_>>()
+            }));
+        }
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap())
+            .collect()
+    }))
+}
+
+fn rollout_drinks_coupled(
+    norm: &NormalizedStage,
+    drink_lists: &[Vec<String>],
+    cards: &BTreeMap<String, Card>,
+    drinks: &BTreeMap<String, Drink>,
+    opts: RolloutOptions,
+    model: Option<&DistillModel>,
+) -> Result<Vec<DeckEvalRow>, ProduceError> {
+    if drink_lists.is_empty() {
+        return Ok(Vec::new());
+    }
+    let deals = opts.deals.max(1);
+    let workers = opts.workers.max(1);
+
+    let mut deck_cards = Vec::with_capacity(norm.deck.len());
+    for name in &norm.deck {
+        let c = norm
+            .custom_cards
+            .get(name)
+            .or_else(|| cards.get(name))
+            .ok_or_else(|| ProduceError::UnknownCards(vec![name.clone()]))?;
+        deck_cards.push(c.clone());
+    }
+
+    let merged_lib;
+    let effective_lib = if norm.custom_cards.is_empty() {
+        cards
+    } else {
+        merged_lib = {
+            let mut m = cards.clone();
+            for (k, v) in &norm.custom_cards {
+                m.insert(k.clone(), v.clone());
+            }
+            m
+        };
+        &merged_lib
+    };
+
+    let mut resolved_slots: Vec<Vec<Option<Arc<Drink>>>> = Vec::with_capacity(drink_lists.len());
+    for dl in drink_lists {
+        resolved_slots.push(resolve_drink_slots(dl, drinks)?);
+    }
+
+    let (pool, deck_ids) = CardPool::build(&deck_cards, effective_lib);
+    let pool = Arc::new(pool);
+    let pool_map = model.map(|m| m.map_pool(&pool));
+
+    let is_lesson = norm.is_lesson;
+    let clear_score = norm.clear_score;
+    let perfect_score = norm.perfect_score;
+    let setup = &norm.setup;
+    let seed0 = opts.seed0;
+    let deck_ids_ref = deck_ids.as_slice();
+
+    let eval_loadout = |slots: &[Option<Arc<Drink>>]| -> DeckEvalRow {
+        let mut scratch = model.map(DistillScratch::new);
+        let mut scores = Vec::with_capacity(deals);
+        for k in 0..deals {
+            let (mut s, mut rng) =
+                build_keyed_state(Arc::clone(&pool), deck_ids_ref, setup, seed0 + k as u64, true);
+            if !slots.is_empty() {
+                s.set_drink_slots(slots.to_vec());
+            }
+            if is_lesson {
+                s.set_lesson(clear_score, perfect_score);
+            }
+            let policy = match (model, pool_map.as_ref()) {
+                (Some(m), Some(map)) => RolloutPolicy::Distilled {
+                    model: m,
+                    map,
+                    eps: 0.0,
+                    horizon: 0,
+                },
+                _ => RolloutPolicy::Heuristic {
+                    weights: weights_for(&s),
+                    eps: 0.0,
+                    depth: 1,
+                },
+            };
+            let v = playout_with_policy(&mut s, &mut rng, policy, scratch.as_mut(), None);
+            scores.push(v);
+        }
+        summarize_scores(scores)
+    };
+
+    let eff_workers = workers.min(resolved_slots.len());
+    if eff_workers <= 1 {
+        return Ok(resolved_slots.iter().map(|sl| eval_loadout(sl)).collect());
+    }
+
+    let chunk = resolved_slots.len().div_ceil(eff_workers);
+    Ok(std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(eff_workers);
+        for slot_chunk in resolved_slots.chunks(chunk) {
+            let eval_ref = &eval_loadout;
+            handles.push(scope.spawn(move || {
+                slot_chunk
+                    .iter()
+                    .map(|sl| eval_ref(sl))
+                    .collect::<Vec<_>>()
+            }));
+        }
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap())
+            .collect()
+    }))
+}
+
+// ───────────────────────────── deck-level pick rankers ─────────────────────────────
+
+/// Evaluate a single deck over `opts.deals` coupled deals.
+pub fn eval_deck(
+    spec: &ProduceStageSpec,
+    cards: &BTreeMap<String, Card>,
+    drinks: &BTreeMap<String, Drink>,
+    master: Option<&ProduceMaster>,
+    opts: RolloutOptions,
+    model: Option<&DistillModel>,
+) -> Result<DeckEvalRow, ProduceError> {
+    let norm = normalize_stage_spec(spec, master)?;
+    validate_cards(&norm.deck, cards, &norm.custom_cards)?;
+    let rows = rollout_decks_coupled(&norm, &[norm.deck.clone()], cards, drinks, opts, model)?;
+    Ok(rows.into_iter().next().unwrap_or_else(|| summarize_scores(Vec::new())))
+}
+
+/// Rank adding each candidate skill card vs skipping (`None`) via coupled-deal rollouts.
+#[allow(clippy::too_many_arguments)]
+pub fn rank_cards(
+    spec: &ProduceStageSpec,
+    candidates: &[String],
+    allow_skip: bool,
+    cards: &BTreeMap<String, Card>,
+    drinks: &BTreeMap<String, Drink>,
+    master: Option<&ProduceMaster>,
+    opts: RolloutOptions,
+    model: Option<&DistillModel>,
+) -> Result<Vec<PickEval>, ProduceError> {
+    let norm = normalize_stage_spec(spec, master)?;
+    let cands = dedup_preserve_order(candidates);
+    let mut check_names = norm.deck.clone();
+    check_names.extend(cands.iter().cloned());
+    validate_cards(&check_names, cards, &norm.custom_cards)?;
+    if cands.is_empty() && !allow_skip {
+        return Ok(Vec::new());
+    }
+
+    let mut decks = Vec::with_capacity(cands.len() + 1);
+    decks.push(norm.deck.clone());
+    for c in &cands {
+        decks.push(add_card_to_deck(&norm.deck, c, cards, &norm.custom_cards));
+    }
+
+    let rows = rollout_decks_coupled(&norm, &decks, cards, drinks, opts, model)?;
+    let base_scores = &rows[0].scores;
+    let base_mean = rows[0].mean;
+
+    let mut ranked = Vec::with_capacity(cands.len() + usize::from(allow_skip));
+    if allow_skip {
+        ranked.push(PickEval {
+            candidate: None,
+            mean_score: base_mean,
+            delta_vs_base: 0.0,
+            win_rate_vs_base: 0.5,
+            se: 0.0,
+        });
+    }
+    for (c, row) in cands.into_iter().zip(rows.iter().skip(1)) {
+        let (mean_score, delta_vs_base, win_rate_vs_base, se) =
+            paired_stats(&row.scores, base_scores);
+        ranked.push(PickEval {
+            candidate: Some(c),
+            mean_score,
+            delta_vs_base,
+            win_rate_vs_base,
+            se,
+        });
+    }
+
+    ranked.sort_by(|a, b| {
+        b.delta_vs_base
+            .total_cmp(&a.delta_vs_base)
+            .then_with(|| b.mean_score.total_cmp(&a.mean_score))
+            .then_with(|| b.win_rate_vs_base.total_cmp(&a.win_rate_vs_base))
+    });
+    Ok(ranked)
+}
+
+/// Rank upgrading each un-upgraded card (`name -> name+`) in the deck via coupled-deal rollouts.
+#[allow(clippy::too_many_arguments)]
+pub fn rank_upgrades(
+    spec: &ProduceStageSpec,
+    upgradable: Option<&[String]>,
+    cards: &BTreeMap<String, Card>,
+    drinks: &BTreeMap<String, Drink>,
+    master: Option<&ProduceMaster>,
+    opts: RolloutOptions,
+    model: Option<&DistillModel>,
+) -> Result<Vec<PickEval>, ProduceError> {
+    let norm = normalize_stage_spec(spec, master)?;
+    validate_cards(&norm.deck, cards, &norm.custom_cards)?;
+
+    let targets: Vec<String> = match upgradable {
+        None => {
+            let unup: Vec<String> = norm
+                .deck
+                .iter()
+                .filter(|c| {
+                    !c.ends_with('+') && {
+                        let up = format!("{c}+");
+                        cards.contains_key(&up) || norm.custom_cards.contains_key(&up)
+                    }
+                })
+                .cloned()
+                .collect();
+            dedup_preserve_order(&unup)
+        }
+        Some(list) => dedup_preserve_order(list),
+    };
+
+    let explicit = upgradable.is_some();
+    let mut valid_targets = Vec::with_capacity(targets.len());
+    let mut upgraded_decks = Vec::with_capacity(targets.len());
+
+    for name in targets {
+        let base_name = name.trim_end_matches('+').to_string();
+        let up_name = format!("{base_name}+");
+        if !cards.contains_key(&up_name) && !norm.custom_cards.contains_key(&up_name) {
+            if explicit {
+                return Err(ProduceError::UpgradedCardNotFound(up_name));
+            }
+            continue;
+        }
+        let Some(idx) = norm.deck.iter().position(|c| c == &base_name) else {
+            if explicit {
+                return Err(ProduceError::CardNotInDeck(base_name));
+            }
+            continue;
+        };
+        let mut new_deck = norm.deck.clone();
+        new_deck[idx] = up_name;
+        valid_targets.push(base_name);
+        upgraded_decks.push(new_deck);
+    }
+
+    if valid_targets.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut decks = Vec::with_capacity(upgraded_decks.len() + 1);
+    decks.push(norm.deck.clone());
+    decks.extend(upgraded_decks);
+
+    let rows = rollout_decks_coupled(&norm, &decks, cards, drinks, opts, model)?;
+    let base_scores = &rows[0].scores;
+
+    let mut ranked = Vec::with_capacity(valid_targets.len());
+    for (name, row) in valid_targets.into_iter().zip(rows.iter().skip(1)) {
+        let (mean_score, delta_vs_base, win_rate_vs_base, se) =
+            paired_stats(&row.scores, base_scores);
+        ranked.push(PickEval {
+            candidate: Some(name),
+            mean_score,
+            delta_vs_base,
+            win_rate_vs_base,
+            se,
+        });
+    }
+
+    ranked.sort_by(|a, b| {
+        b.delta_vs_base
+            .total_cmp(&a.delta_vs_base)
+            .then_with(|| b.mean_score.total_cmp(&a.mean_score))
+            .then_with(|| b.win_rate_vs_base.total_cmp(&a.win_rate_vs_base))
+    });
+    Ok(ranked)
+}
+
+/// Rank removing one copy of each card (`removable`) vs keeping the deck unchanged (`None`).
+#[allow(clippy::too_many_arguments)]
+pub fn rank_deletes(
+    spec: &ProduceStageSpec,
+    removable: Option<&[String]>,
+    allow_skip: bool,
+    cards: &BTreeMap<String, Card>,
+    drinks: &BTreeMap<String, Drink>,
+    master: Option<&ProduceMaster>,
+    opts: RolloutOptions,
+    model: Option<&DistillModel>,
+) -> Result<Vec<PickEval>, ProduceError> {
+    let norm = normalize_stage_spec(spec, master)?;
+    validate_cards(&norm.deck, cards, &norm.custom_cards)?;
+
+    if norm.deck.len() <= 1 {
+        if !allow_skip {
+            return Ok(Vec::new());
+        }
+        let rows = rollout_decks_coupled(&norm, &[norm.deck.clone()], cards, drinks, opts, model)?;
+        return Ok(vec![PickEval {
+            candidate: None,
+            mean_score: rows[0].mean,
+            delta_vs_base: 0.0,
+            win_rate_vs_base: 0.5,
+            se: 0.0,
+        }]);
+    }
+
+    let targets = match removable {
+        None => dedup_preserve_order(&norm.deck),
+        Some(list) => dedup_preserve_order(list),
+    };
+    let explicit = removable.is_some();
+
+    let mut valid_targets = Vec::with_capacity(targets.len());
+    let mut reduced_decks = Vec::with_capacity(targets.len());
+    for name in targets {
+        let Some(idx) = norm.deck.iter().position(|c| c == &name) else {
+            if explicit {
+                return Err(ProduceError::CardNotInDeck(name));
+            }
+            continue;
+        };
+        let mut new_deck = Vec::with_capacity(norm.deck.len() - 1);
+        new_deck.extend_from_slice(&norm.deck[..idx]);
+        new_deck.extend_from_slice(&norm.deck[idx + 1..]);
+        valid_targets.push(name);
+        reduced_decks.push(new_deck);
+    }
+
+    let mut decks = Vec::with_capacity(reduced_decks.len() + 1);
+    decks.push(norm.deck.clone());
+    decks.extend(reduced_decks);
+
+    let rows = rollout_decks_coupled(&norm, &decks, cards, drinks, opts, model)?;
+    let base_scores = &rows[0].scores;
+    let base_mean = rows[0].mean;
+
+    let mut ranked = Vec::with_capacity(valid_targets.len() + usize::from(allow_skip));
+    if allow_skip {
+        ranked.push(PickEval {
+            candidate: None,
+            mean_score: base_mean,
+            delta_vs_base: 0.0,
+            win_rate_vs_base: 0.5,
+            se: 0.0,
+        });
+    }
+    for (name, row) in valid_targets.into_iter().zip(rows.iter().skip(1)) {
+        let (mean_score, delta_vs_base, win_rate_vs_base, se) =
+            paired_stats(&row.scores, base_scores);
+        ranked.push(PickEval {
+            candidate: Some(name),
+            mean_score,
+            delta_vs_base,
+            win_rate_vs_base,
+            se,
+        });
+    }
+
+    ranked.sort_by(|a, b| {
+        b.delta_vs_base
+            .total_cmp(&a.delta_vs_base)
+            .then_with(|| b.mean_score.total_cmp(&a.mean_score))
+            .then_with(|| b.win_rate_vs_base.total_cmp(&a.win_rate_vs_base))
+    });
+    Ok(ranked)
+}
+
+/// Rank taking each P-drink candidate (into an empty slot, or replacing each distinct slot if full) vs skipping.
+#[allow(clippy::too_many_arguments)]
+pub fn rank_drinks(
+    spec: &ProduceStageSpec,
+    candidates: &[String],
+    max_slots: usize,
+    allow_skip: bool,
+    cards: &BTreeMap<String, Card>,
+    drinks: &BTreeMap<String, Drink>,
+    master: Option<&ProduceMaster>,
+    opts: RolloutOptions,
+    model: Option<&DistillModel>,
+) -> Result<Vec<DrinkPickEval>, ProduceError> {
+    let norm = normalize_stage_spec(spec, master)?;
+    validate_cards(&norm.deck, cards, &norm.custom_cards)?;
+    let current = norm.drinks.clone();
+    let cands = dedup_preserve_order(candidates);
+
+    let mut check_drinks = current.clone();
+    check_drinks.extend(cands.iter().cloned());
+    validate_drinks(&check_drinks, drinks)?;
+
+    let cap = max_slots.max(1);
+    let mut options: Vec<(Option<String>, Option<usize>, Option<String>, Vec<String>)> =
+        vec![(None, None, None, current.clone())];
+
+    let mut base_sorted = current.clone();
+    base_sorted.sort();
+    let mut seen_multisets: BTreeSet<Vec<String>> = BTreeSet::new();
+    seen_multisets.insert(base_sorted);
+
+    for cand in &cands {
+        if current.len() < cap {
+            let mut nxt = current.clone();
+            nxt.push(cand.clone());
+            options.push((Some(cand.clone()), None, None, nxt));
+        } else {
+            let mut seen_replaced: HashSet<&str> = HashSet::new();
+            for (slot_idx, old) in current.iter().enumerate() {
+                if old == cand || !seen_replaced.insert(old.as_str()) {
+                    continue;
+                }
+                let mut nxt = current.clone();
+                nxt[slot_idx] = cand.clone();
+                let mut key = nxt.clone();
+                key.sort();
+                if !seen_multisets.insert(key) {
+                    continue;
+                }
+                options.push((Some(cand.clone()), Some(slot_idx), Some(old.clone()), nxt));
+            }
+        }
+    }
+
+    let drink_lists: Vec<Vec<String>> = options.iter().map(|o| o.3.clone()).collect();
+    let rows = rollout_drinks_coupled(&norm, &drink_lists, cards, drinks, opts, model)?;
+    let base_scores = &rows[0].scores;
+    let base_mean = rows[0].mean;
+
+    let mut ranked = Vec::with_capacity(options.len());
+    if allow_skip {
+        ranked.push(DrinkPickEval {
+            candidate: None,
+            mean_score: base_mean,
+            delta_vs_base: 0.0,
+            win_rate_vs_base: 0.5,
+            se: 0.0,
+            replace_slot: None,
+            replaced: None,
+            resulting_drinks: current,
+        });
+    }
+
+    for ((cand, slot_idx, old, nxt), row) in options.into_iter().skip(1).zip(rows.iter().skip(1)) {
+        let (mean_score, delta_vs_base, win_rate_vs_base, se) =
+            paired_stats(&row.scores, base_scores);
+        ranked.push(DrinkPickEval {
+            candidate: cand,
+            mean_score,
+            delta_vs_base,
+            win_rate_vs_base,
+            se,
+            replace_slot: slot_idx,
+            replaced: old,
+            resulting_drinks: nxt,
+        });
+    }
+
+    ranked.sort_by(|a, b| {
+        b.delta_vs_base
+            .total_cmp(&a.delta_vs_base)
+            .then_with(|| b.mean_score.total_cmp(&a.mean_score))
+            .then_with(|| b.win_rate_vs_base.total_cmp(&a.win_rate_vs_base))
+    });
+    Ok(ranked)
+}
+
+// ───────────────────────────── weekly schedule heuristic ─────────────────────────────
+
+/// Tunable thresholds for `recommend_week_action`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct WeekHeuristicParams {
+    pub consult_threshold: i32,
+    pub stamina_floor_ratio: f64,
+    pub oikomi_floor_ratio: f64,
+}
+
+impl Default for WeekHeuristicParams {
+    fn default() -> Self {
+        Self {
+            consult_threshold: DEFAULT_CONSULT_THRESHOLD,
+            stamina_floor_ratio: DEFAULT_STAMINA_FLOOR_RATIO,
+            oikomi_floor_ratio: DEFAULT_OIKOMI_FLOOR_RATIO,
+        }
+    }
+}
+
+/// Current produce status passed to `recommend_week_action`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WeekStatus {
+    pub week: u32,
+    pub total_weeks: Option<u32>,
+    pub midterm_week: Option<u32>,
+    pub difficulty: Option<String>,
+    pub idol: Option<String>,
+    pub stamina: Option<i32>,
+    pub max_stamina: Option<i32>,
+    pub stamina_floor: Option<i32>,
+    pub stats: StatMap,
+    pub stat_caps: Option<StatMap>,
+    pub stat_weights: Option<StatMap>,
+    pub p_points: i32,
+    pub drinks_count: usize,
+    pub max_drinks: Option<usize>,
+    pub deck_size: Option<usize>,
+    pub weeks_to_exam: Option<u32>,
+    pub next_is_oikomi: bool,
+    pub next_is_exam: bool,
+}
+
+/// One candidate weekly schedule option (structured or raw label string).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WeekOptionInput {
+    #[serde(default)]
+    pub raw_label: Option<String>,
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub stat: Option<String>,
+    #[serde(default)]
+    pub sp: bool,
+    #[serde(default)]
+    pub stamina_cost: Option<i32>,
+    #[serde(default)]
+    pub expected_gain: Option<f64>,
+}
+
+/// One scored weekly schedule option.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WeekActionScore {
+    pub option_index: usize,
+    pub kind: String,
+    pub stat: Option<String>,
+    pub sp: bool,
+    pub score: f64,
+    pub reason: String,
+}
+
+/// Recommended weekly schedule action with full ranked breakdown.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WeekRecommendation {
+    pub best_index: usize,
+    pub kind: String,
+    pub stat: Option<String>,
+    pub score: f64,
+    pub reason: String,
+    pub ranked: Vec<WeekActionScore>,
+}
+
+const STAT_ALIASES: &[(&str, &str)] = &[
+    ("ボーカルレッスン", "vo"),
+    ("ボーカル", "vo"),
+    ("voレッスン", "vo"),
+    ("vocal", "vo"),
+    ("vo", "vo"),
+    ("ダンスレッスン", "da"),
+    ("ダンス", "da"),
+    ("daレッスン", "da"),
+    ("dance", "da"),
+    ("da", "da"),
+    ("ビジュアルレッスン", "vi"),
+    ("ビジュアル", "vi"),
+    ("viレッスン", "vi"),
+    ("visual", "vi"),
+    ("vi", "vi"),
+];
+
+fn lookup_stat_exact(raw: &str) -> Option<&'static str> {
+    let trimmed = raw.trim();
+    let low = trimmed.to_lowercase();
+    for &(alias, canonical) in STAT_ALIASES {
+        if low == alias || trimmed == alias {
+            return Some(canonical);
+        }
+    }
+    None
+}
+
+fn find_stat_alias(raw: &str, low: &str) -> Option<&'static str> {
+    for &(alias, canonical) in STAT_ALIASES {
+        if low.contains(alias) || raw.contains(alias) {
+            return Some(canonical);
+        }
+    }
+    None
+}
+
+fn parse_week_option(opt: &WeekOptionInput) -> (String, Option<String>, bool, Option<i32>, Option<f64>) {
+    if let Some(ref raw_label) = opt.raw_label {
+        let raw = raw_label.trim();
+        let low = raw.to_lowercase();
+        let sp = opt.sp || low.contains("sp") || raw.contains("ＳＰ");
+        let stat = opt
+            .stat
+            .as_deref()
+            .and_then(lookup_stat_exact)
+            .or_else(|| find_stat_alias(raw, &low))
+            .map(|s| s.to_string());
+        if raw.contains("休む") || low == "rest" {
+            return ("rest".into(), None, false, Some(0), None);
+        }
+        if raw.contains("相談") || low == "consult" || low == "shop" {
+            return ("consult".into(), None, false, Some(0), None);
+        }
+        if raw.contains("活動支給") || low == "allowance" {
+            return ("allowance".into(), None, false, Some(0), None);
+        }
+        if raw.contains("おでかけ") || low == "outing" {
+            return ("outing".into(), None, false, Some(0), None);
+        }
+        if raw.contains("追い込み") || raw.contains("おいこみ") || low.starts_with("oikomi") {
+            return ("oikomi".into(), stat, false, Some(0), None);
+        }
+        if raw.contains("授業") || low == "class" {
+            return ("class".into(), stat, false, Some(4), None);
+        }
+        if stat.is_some() || raw.contains("レッスン") || low.contains("lesson") {
+            return ("lesson".into(), stat, sp, Some(if sp { 8 } else { 7 }), None);
+        }
+        return (low, stat, sp, opt.stamina_cost, opt.expected_gain);
+    }
+
+    let raw_kind = opt.kind.as_deref().unwrap_or("").trim();
+    let low = raw_kind.to_lowercase();
+    let sp = opt.sp || low.contains("sp") || raw_kind.contains("ＳＰ");
+    let stat = opt
+        .stat
+        .as_deref()
+        .and_then(lookup_stat_exact)
+        .or_else(|| find_stat_alias(raw_kind, &low))
+        .map(|s| s.to_string());
+
+    let kind = if low == "rest" || low == "休む" || raw_kind.contains("休む") {
+        "rest".to_string()
+    } else if matches!(low.as_str(), "consult" | "shop" | "相談") || raw_kind.contains("相談") {
+        "consult".to_string()
+    } else if matches!(low.as_str(), "allowance" | "活動支給") || raw_kind.contains("活動支給") {
+        "allowance".to_string()
+    } else if matches!(low.as_str(), "outing" | "おでかけ") || raw_kind.contains("おでかけ") {
+        "outing".to_string()
+    } else if matches!(low.as_str(), "oikomi" | "追い込み" | "追い込みレッスン" | "おいこみ")
+        || raw_kind.contains("追い込み")
+        || raw_kind.contains("おいこみ")
+    {
+        "oikomi".to_string()
+    } else if matches!(low.as_str(), "class" | "授業") || raw_kind.contains("授業") {
+        "class".to_string()
+    } else if matches!(low.as_str(), "lesson" | "sp_lesson" | "レッスン" | "spレッスン")
+        || raw_kind.contains("レッスン")
+        || stat.is_some()
+    {
+        "lesson".to_string()
+    } else if low.is_empty() {
+        "unknown".to_string()
+    } else {
+        low
+    };
+
+    let stamina_cost = opt.stamina_cost.or(match kind.as_str() {
+        "rest" | "consult" | "allowance" | "outing" => Some(0),
+        "class" => Some(4),
+        "lesson" => Some(if sp { 8 } else { 7 }),
+        _ => None,
+    });
+    (kind, stat, sp, stamina_cost, opt.expected_gain)
+}
+
+fn stat_marginal_value(
+    stat: &str,
+    stats: StatMap,
+    caps: StatMap,
+    weights: StatMap,
+    expected_gain: f64,
+) -> (f64, f64, f64) {
+    let cur = stats.get(stat).max(0.0);
+    let cap = caps.get(stat).max(1.0);
+    let headroom = (cap - cur).max(0.0);
+    if headroom <= 0.0 {
+        return (0.0, 0.0, 0.0);
+    }
+    let eff_gain = expected_gain.min(headroom);
+    let fill_ratio = cur / cap;
+    let cap_factor = if fill_ratio < 0.80 {
+        1.0
+    } else {
+        (1.0 - (fill_ratio - 0.80) * 3.2).max(0.20)
+    };
+    let w = weights.get(stat).max(0.1);
+    let avg_stat = (stats.vo + stats.da + stats.vi) / 3.0;
+    let deficit = ((avg_stat - cur) / (avg_stat + 100.0).max(300.0)).clamp(-0.20, 0.25);
+    let balance_factor = 1.0 + 0.45 * deficit;
+    (eff_gain * w * cap_factor * balance_factor, eff_gain, headroom)
+}
+
+fn best_weighted_stat(weights: StatMap) -> &'static str {
+    let mut best = TYPES[0];
+    let mut best_w = weights.get(best);
+    for &k in &TYPES[1..] {
+        let w = weights.get(k);
+        if w > best_w {
+            best = k;
+            best_w = w;
+        }
+    }
+    best
+}
+
+/// Principled weekly schedule heuristic for 定期公演『初』.
+pub fn recommend_week_action(
+    status: &WeekStatus,
+    options: &[WeekOptionInput],
+    master: Option<&ProduceMaster>,
+    params: WeekHeuristicParams,
+) -> Result<WeekRecommendation, ProduceError> {
+    if options.is_empty() {
+        return Err(ProduceError::EmptyOptions);
+    }
+
+    let week = if status.week > 0 { status.week } else { 1 };
+    let diff = status
+        .difficulty
+        .as_deref()
+        .map(|s| s.trim().to_lowercase())
+        .unwrap_or_default();
+    let is_legend = diff == "legend"
+        || status.total_weeks.is_some_and(|tw| tw >= LEGEND_TOTAL_WEEKS)
+        || (status.total_weeks.is_none() && status.stat_caps.is_none() && master.is_some());
+
+    let (total_weeks, midterm_week, default_cap) = if is_legend {
+        let tw = status
+            .total_weeks
+            .unwrap_or_else(|| master.map(|m| m.total_weeks()).unwrap_or(LEGEND_TOTAL_WEEKS));
+        let mw = status
+            .midterm_week
+            .unwrap_or_else(|| master.map(|m| m.midterm_week()).unwrap_or(LEGEND_MIDTERM_WEEK));
+        let cap = master
+            .map(|m| m.stat_cap() as f64)
+            .unwrap_or(LEGEND_STAT_CAP as f64);
+        (tw, mw, cap)
+    } else {
+        (
+            status.total_weeks.unwrap_or(DEFAULT_TOTAL_WEEKS),
+            status.midterm_week.unwrap_or(DEFAULT_MIDTERM_WEEK),
+            DEFAULT_STAT_CAP,
+        )
+    };
+
+    let stamina = status.stamina.unwrap_or(30);
+    let max_stamina = status.max_stamina.unwrap_or(stamina.max(40)).max(1);
+    let stamina_ratio = stamina as f64 / max_stamina as f64;
+
+    let stats = status.stats;
+    let caps = status.stat_caps.unwrap_or(StatMap::uniform(default_cap));
+
+    let weights = if let Some(w) = status.stat_weights {
+        w
+    } else if let (Some(idol), Some(m)) = (status.idol.as_deref().filter(|s| !s.is_empty()), master)
+    {
+        idol_stat_weights(idol, m).unwrap_or(StatMap::uniform(1.0))
+    } else {
+        StatMap::uniform(1.0)
+    };
+
+    let p_points = status.p_points;
+    let drinks_count = status.drinks_count;
+    let max_drinks = status.max_drinks.unwrap_or(DEFAULT_MAX_DRINK_SLOTS).max(1);
+    let deck_size = status.deck_size.filter(|&n| n > 0).unwrap_or(14);
+
+    let weeks_to_exam = match status.weeks_to_exam {
+        Some(w) => w,
+        None => {
+            if week < midterm_week {
+                midterm_week - week
+            } else {
+                total_weeks.saturating_sub(week)
+            }
+        }
+    };
+
+    let next_sched = if is_legend {
+        master.and_then(|m| m.week_schedule(week + 1))
+    } else {
+        None
+    };
+    let next_is_oikomi = status.next_is_oikomi;
+    let next_is_exam = status.next_is_exam
+        || next_sched.is_some_and(|s| s.exam_kind.is_some())
+        || (weeks_to_exam == 1 && !next_is_oikomi);
+
+    let stamina_floor = status.stamina_floor.unwrap_or(0).max(
+        ((max_stamina as f64 * params.stamina_floor_ratio).round_ties_even() as i32).max(10),
+    );
+    let oikomi_floor = (stamina_floor + 6)
+        .max((max_stamina as f64 * params.oikomi_floor_ratio).round_ties_even() as i32);
+    let need_oikomi_prep = next_is_oikomi && stamina < oikomi_floor;
+    let low_stamina = stamina < stamina_floor;
+
+    let mut scored = Vec::with_capacity(options.len());
+    for (idx, opt) in options.iter().enumerate() {
+        let (kind, stat, sp, cost, gain) = parse_week_option(opt);
+        let mut eff_cost = cost.unwrap_or(0);
+        let mut reasons: Vec<String> = Vec::new();
+        let score: f64;
+
+        match kind.as_str() {
+            "oikomi" => {
+                let s_key = stat.as_deref().unwrap_or_else(|| best_weighted_stat(weights));
+                let exp_gain = gain.unwrap_or(180.0);
+                let (val, eff_g, head) = stat_marginal_value(s_key, stats, caps, weights, exp_gain);
+                score = 220.0 + val;
+                reasons.push(format!(
+                    "追い込み {} (+{:.0}, cap left {:.0})",
+                    s_key.to_uppercase(),
+                    eff_g,
+                    head
+                ));
+            }
+            "rest" => {
+                if low_stamina && !next_is_exam {
+                    let deficit = (stamina_floor - stamina) as f64;
+                    score = 260.0 + 5.0 * deficit;
+                    reasons.push(format!(
+                        "stamina {stamina}/{max_stamina} below floor {stamina_floor}"
+                    ));
+                } else if need_oikomi_prep {
+                    let deficit = (oikomi_floor - stamina) as f64;
+                    score = 235.0 + 3.5 * deficit;
+                    reasons.push(format!(
+                        "prep stamina {stamina}/{max_stamina} for next-week 追い込み (target {oikomi_floor})"
+                    ));
+                } else if next_is_exam {
+                    score = 15.0;
+                    reasons.push("exam next week; rest wastes stats/prep".to_string());
+                } else if stamina_ratio >= 0.75 {
+                    score = 10.0;
+                    reasons.push(format!("stamina already high ({stamina}/{max_stamina})"));
+                } else {
+                    score = 65.0 + (0.75 - stamina_ratio) * 90.0;
+                    reasons.push(format!("moderate recovery ({stamina}/{max_stamina})"));
+                }
+            }
+            "lesson" => {
+                let s_key = stat.as_deref().unwrap_or_else(|| best_weighted_stat(weights));
+                let lspec = if is_legend {
+                    master.and_then(|m| m.lesson_spec(Some(week), sp, None, None))
+                } else {
+                    None
+                };
+                if let Some(ref ls) = lspec {
+                    if cost.is_none() && ls.stamina_cost > 0 {
+                        eff_cost = ls.stamina_cost;
+                    }
+                }
+                let exp_gain = gain.unwrap_or_else(|| {
+                    lspec
+                        .as_ref()
+                        .map(|ls| ls.stat_gain_perfect as f64)
+                        .unwrap_or(if sp { 110.0 } else { 60.0 })
+                });
+                let (val, eff_g, head) = stat_marginal_value(s_key, stats, caps, weights, exp_gain);
+                let mut sc = (if sp { 135.0 } else { 75.0 }) + val;
+                if sp {
+                    reasons.push(format!("SP {} (+{:.0})", s_key.to_uppercase(), eff_g));
+                } else {
+                    reasons.push(format!("lesson {} (+{:.0})", s_key.to_uppercase(), eff_g));
+                }
+
+                if head <= 0.0 {
+                    sc -= 120.0;
+                    reasons.push(format!("at stat cap ({})", caps.get(s_key) as i32));
+                } else if eff_g < exp_gain * 0.5 {
+                    sc -= 75.0;
+                    reasons.push(format!("near cap ({head:.0} left)"));
+                }
+
+                let after_hp = stamina - eff_cost;
+                if eff_cost > stamina {
+                    sc -= 220.0;
+                    reasons.push(format!("insufficient stamina ({stamina} < {eff_cost})"));
+                } else if low_stamina && !next_is_exam {
+                    sc -= 140.0;
+                    reasons.push(format!("below stamina floor ({stamina} < {stamina_floor})"));
+                } else if next_is_oikomi && after_hp < oikomi_floor {
+                    sc -= 125.0;
+                    reasons.push(format!(
+                        "would drop stamina to {after_hp} before 追い込み"
+                    ));
+                } else if !next_is_exam && after_hp < (stamina_floor - 4).max(4) {
+                    sc -= 45.0;
+                    reasons.push(format!("low post-lesson stamina ({after_hp})"));
+                }
+                score = sc;
+            }
+            "consult" => {
+                let mut sc = if p_points >= params.consult_threshold {
+                    let mut bonus = ((p_points - params.consult_threshold) as f64 * 0.45).min(80.0);
+                    reasons.push(format!(
+                        "Pポイント {p_points} >= {}",
+                        params.consult_threshold
+                    ));
+                    if weeks_to_exam <= 2 {
+                        bonus += 35.0;
+                        reasons.push("pre-exam shop value".to_string());
+                    }
+                    if drinks_count < max_drinks {
+                        bonus += 20.0;
+                        reasons.push(format!("drink slot open ({drinks_count}/{max_drinks})"));
+                    }
+                    if deck_size >= 18 {
+                        bonus += 15.0;
+                        reasons.push("deck deletion/upgrade value".to_string());
+                    }
+                    155.0 + bonus
+                } else if (p_points as f64) >= (params.consult_threshold as f64) * 0.65 {
+                    reasons.push(format!("modest Pポイント ({p_points})"));
+                    75.0
+                } else {
+                    reasons.push(format!(
+                        "low Pポイント ({p_points} < {})",
+                        params.consult_threshold
+                    ));
+                    20.0
+                };
+                if low_stamina && !next_is_exam {
+                    sc += 10.0;
+                }
+                score = sc;
+            }
+            "allowance" => {
+                let mut sc = 85.0;
+                if p_points < params.consult_threshold {
+                    sc += 35.0;
+                    reasons.push(format!("stock Pポイント ({p_points})"));
+                }
+                if drinks_count < max_drinks {
+                    sc += 20.0;
+                    reasons.push("free P-drink chance".to_string());
+                }
+                if need_oikomi_prep || low_stamina {
+                    sc += 25.0;
+                    reasons.push("0 stamina cost".to_string());
+                }
+                if reasons.is_empty() {
+                    reasons.push("steady Pポイント/item gain".to_string());
+                }
+                score = sc;
+            }
+            "class" => {
+                let s_key = stat.as_deref().unwrap_or_else(|| best_weighted_stat(weights));
+                let exp_gain = gain.unwrap_or(55.0);
+                let (val, eff_g, _) = stat_marginal_value(s_key, stats, caps, weights, exp_gain);
+                let mut sc = 80.0 + val;
+                reasons.push(format!("授業 {} (+{:.0})", s_key.to_uppercase(), eff_g));
+                if eff_cost > stamina {
+                    sc -= 180.0;
+                    reasons.push("insufficient stamina".to_string());
+                } else if low_stamina && !next_is_exam {
+                    sc -= 90.0;
+                    reasons.push("below stamina floor".to_string());
+                } else if next_is_oikomi && (stamina - eff_cost) < oikomi_floor {
+                    sc -= 80.0;
+                    reasons.push("hurts 追い込み stamina".to_string());
+                }
+                score = sc;
+            }
+            "outing" => {
+                let mut sc = 70.0;
+                if low_stamina || need_oikomi_prep {
+                    sc += 45.0;
+                    reasons.push("low-risk recovery / event".to_string());
+                }
+                if deck_size >= 18 {
+                    sc += 15.0;
+                    reasons.push("possible card removal/upgrade".to_string());
+                }
+                if reasons.is_empty() {
+                    reasons.push("event utility".to_string());
+                }
+                score = sc;
+            }
+            _ => {
+                score = 40.0;
+                reasons.push(format!("fallback option ({kind})"));
+            }
+        }
+
+        scored.push(WeekActionScore {
+            option_index: idx,
+            kind,
+            stat,
+            sp,
+            score: round2(score),
+            reason: reasons.join("; "),
+        });
+    }
+
+    scored.sort_by(|a, b| b.score.total_cmp(&a.score));
+    let best = &scored[0];
+    Ok(WeekRecommendation {
+        best_index: best.option_index,
+        kind: best.kind.clone(),
+        stat: best.stat.clone(),
+        score: best.score,
+        reason: best.reason.clone(),
+        ranked: scored,
+    })
+}
+
+// ───────────────────────────── event choice scoring ─────────────────────────────
+
+const TROUBLE_ADD_MARKERS: &[&str] = &[
+    "トラブル追加",
+    "トラプル追加",
+    "トラブルカードを獲得",
+    "トラブルカードを追加",
+    "トラブル獲得",
+];
+
+/// Current produce state context used to score event choices (`お出かけ` / `授業`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EventEvalState {
+    pub stamina: i32,
+    pub max_stamina: i32,
+    pub p_points: i32,
+    pub drinks_count: usize,
+    pub max_drinks: usize,
+    pub stats: StatMap,
+    pub stat_weights: StatMap,
+    pub stat_cap: f64,
+    pub week: u32,
+    pub plan: Option<String>,
+    pub family: Option<String>,
+    pub event_phase: Option<String>,
+}
+
+impl Default for EventEvalState {
+    fn default() -> Self {
+        Self {
+            stamina: 30,
+            max_stamina: 40,
+            p_points: 0,
+            drinks_count: 0,
+            max_drinks: DEFAULT_MAX_DRINK_SLOTS,
+            stats: StatMap::default(),
+            stat_weights: StatMap::uniform(1.0),
+            stat_cap: LEGEND_STAT_CAP as f64,
+            week: 1,
+            plan: None,
+            family: None,
+            event_phase: None,
+        }
+    }
+}
+
+/// One event choice option text plus optional preview tooltip.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct EventChoiceInput {
+    pub text: String,
+    #[serde(default)]
+    pub tooltip: Option<String>,
+}
+
+/// Scored outcome for one event choice option.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EventChoiceScore {
+    pub choice_index: usize,
+    pub score: f64,
+    pub matched_effect_id: Option<String>,
+    pub trouble_penalty: bool,
+}
+
+fn match_event_effect(
+    text: &str,
+    phase: Option<&str>,
+    plan: Option<&str>,
+    master: &ProduceMaster,
+) -> Option<EventChoiceEffect> {
+    let tries = [(phase, plan), (None, plan), (None, None)];
+    for (ph, pl) in tries {
+        let hits = master.event_choice_effects(text, None, ph, pl, 0.55, 1);
+        if let Some(first) = hits.into_iter().next() {
+            return Some(first);
+        }
+    }
+    None
+}
+
+fn score_structured_event_effect(eff: &EventChoiceEffect, state: &EventEvalState) -> f64 {
+    let max_hp = state.max_stamina.max(1);
+    let hp_ratio = state.stamina as f64 / max_hp as f64;
+    let low_hp = state.stamina < ((max_hp as f64 * 0.40) as i32).max(10);
+    let drink_slots_open = state.drinks_count < state.max_drinks.max(1);
+    let stat_cap = if state.stat_cap > 0.0 {
+        state.stat_cap
+    } else {
+        LEGEND_STAT_CAP as f64
+    };
+
+    let mut gains = 0.0;
+    for item in &eff.effects {
+        let etype = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        match etype {
+            "stamina_recover_pct" => {
+                let pct = item.get("pct").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                if low_hp {
+                    gains += pct * 2.2;
+                } else if hp_ratio < 0.75 {
+                    gains += pct * 0.55;
+                } else {
+                    gains += pct * 0.15;
+                }
+            }
+            "stat_gain" => {
+                let st_key = item
+                    .get("stat")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_lowercase();
+                let amt = item
+                    .get("max")
+                    .and_then(|v| v.as_f64())
+                    .filter(|&v| v > 0.0)
+                    .or_else(|| item.get("min").and_then(|v| v.as_f64()))
+                    .unwrap_or(0.0);
+                let cur = state.stats.get(&st_key);
+                let headroom = (stat_cap - cur).max(0.0);
+                let eff_amt = amt.min(headroom);
+                let w = match st_key.as_str() {
+                    "vo" | "da" | "vi" => state.stat_weights.get(&st_key),
+                    _ => 1.0,
+                };
+                gains += eff_amt * 0.35 * w;
+            }
+            "drink_select" => {
+                let min_r = item
+                    .get("min_rarity")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_uppercase();
+                if drink_slots_open {
+                    gains += 28.0 + if min_r == "SR" || min_r == "SSR" { 6.0 } else { 0.0 };
+                } else {
+                    gains += 8.0;
+                }
+            }
+            "card_select" => {
+                let fam = item.get("family").and_then(|v| v.as_str()).unwrap_or("");
+                let bonus = if state.family.as_deref().is_some_and(|f| !f.is_empty() && f == fam) {
+                    8.0
+                } else {
+                    0.0
+                };
+                gains += 20.0 + bonus;
+            }
+            "card_change" => {
+                let fam = item.get("family").and_then(|v| v.as_str()).unwrap_or("");
+                let bonus = if state.family.as_deref().is_some_and(|f| !f.is_empty() && f == fam) {
+                    6.0
+                } else {
+                    0.0
+                };
+                gains += 14.0 + bonus;
+            }
+            _ => {}
+        }
+    }
+
+    if !eff.always_successful {
+        gains *= eff.success_rate.clamp(0.0, 1.0);
+    }
+
+    let mut penalties = 0.0;
+    if eff.stamina_cost > 0 {
+        if eff.stamina_cost >= state.stamina {
+            penalties += 120.0;
+        } else if low_hp {
+            penalties += eff.stamina_cost as f64 * 8.0;
+        } else {
+            penalties += eff.stamina_cost as f64 * 1.5;
+        }
+    }
+    if eff.p_point_cost > 0 {
+        if state.p_points < eff.p_point_cost {
+            penalties += 200.0;
+        } else {
+            penalties += eff.p_point_cost as f64 * 0.15;
+        }
+    }
+
+    gains - penalties
+}
+
+/// Score a single produce event choice using `ProduceMaster::event_choice_effects` + inline tooltip heuristics.
+pub fn score_event_choice(
+    text: &str,
+    tooltip: Option<&str>,
+    state: &EventEvalState,
+    master: Option<&ProduceMaster>,
+) -> EventChoiceScore {
+    let raw_text = text.trim();
+    let tip_text = tooltip.map(str::trim).unwrap_or("");
+    let combined = if tip_text.is_empty() {
+        raw_text.to_string()
+    } else {
+        format!("{raw_text} / {tip_text}")
+    };
+
+    let resolved_phase: Option<String> = state.event_phase.clone().or_else(|| {
+        master
+            .and_then(|m| m.week_schedule(state.week))
+            .and_then(|s| s.event_phase.clone())
+    });
+    let plan = state.plan.as_deref().filter(|p| !p.is_empty());
+
+    let eff = master.and_then(|m| {
+        match_event_effect(&combined, resolved_phase.as_deref(), plan, m).or_else(|| {
+            if !tip_text.is_empty() {
+                match_event_effect(tip_text, resolved_phase.as_deref(), plan, m)
+            } else {
+                None
+            }
+        })
+    });
+
+    let max_hp = state.max_stamina.max(1);
+    let low_hp = state.stamina < ((max_hp as f64 * 0.40) as i32).max(10);
+    let drink_slots_open = state.drinks_count < state.max_drinks.max(1);
+    let stat_cap = if state.stat_cap > 0.0 {
+        state.stat_cap
+    } else {
+        LEGEND_STAT_CAP as f64
+    };
+
+    let (mut score, matched_id) = if let Some(ref e) = eff {
+        (score_structured_event_effect(e, state), Some(e.id.clone()))
+    } else {
+        let mut s = 0.0;
+        if combined.contains("体力+") || combined.contains("体力＋") || combined.contains("体力回復") || combined.contains("回復") {
+            s += if low_hp { 55.0 } else { 12.0 };
+        }
+        if combined.contains("体力-") || combined.contains("体力－") || combined.contains("体力消費") {
+            s -= if low_hp { 50.0 } else { 6.0 };
+        }
+        if combined.contains("Pポイント+") || combined.contains("Pポイント＋") {
+            s += 18.0;
+        }
+        if combined.contains("Pドリンク") {
+            s += if drink_slots_open { 28.0 } else { 8.0 };
+        }
+        if combined.contains("スキルカード") {
+            s += 18.0;
+        }
+        for (st_key, markers) in [
+            ("vo", &["Vo+", "Vo＋", "ボーカル+", "ボーカル＋", "ボーカル上昇"][..]),
+            ("da", &["Da+", "Da＋", "ダンス+", "ダンス＋", "ダンス上昇"][..]),
+            ("vi", &["Vi+", "Vi＋", "ビジュアル+", "ビジュアル＋", "ビジュアル上昇"][..]),
+        ] {
+            if markers.iter().any(|m| combined.contains(m)) {
+                let head = (stat_cap - state.stats.get(st_key)).max(0.0);
+                if head > 0.0 {
+                    s += 24.0 * state.stat_weights.get(st_key);
+                }
+            }
+        }
+        (s, None)
+    };
+
+    let trouble_penalty = TROUBLE_ADD_MARKERS.iter().any(|m| combined.contains(m));
+    if trouble_penalty {
+        score -= 50.0;
+    }
+
+    EventChoiceScore {
+        choice_index: 0,
+        score: round2(score),
+        matched_effect_id: matched_id,
+        trouble_penalty,
+    }
+}
+
+/// Rank a list of event choices descending by score (preserving original order on ties).
+pub fn rank_event_choices(
+    choices: &[EventChoiceInput],
+    state: &EventEvalState,
+    master: Option<&ProduceMaster>,
+) -> Vec<EventChoiceScore> {
+    let mut ranked: Vec<EventChoiceScore> = choices
+        .iter()
+        .enumerate()
+        .map(|(idx, ch)| {
+            let mut sc = score_event_choice(&ch.text, ch.tooltip.as_deref(), state, master);
+            sc.choice_index = idx;
+            sc
+        })
+        .collect();
+    ranked.sort_by(|a, b| b.score.total_cmp(&a.score));
+    ranked
+}

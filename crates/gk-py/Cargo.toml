@@ -3,7 +3,7 @@ name = "gk-py"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Thin PyO3 extension module exposing gk-rules and gk-exam to Python"
+description = "Thin PyO3 extension module exposing gk-rules, gk-exam, and gk-produce to Python"
 
 [lib]
 name = "gk_py"
@@ -14,6 +14,7 @@ doctest = false
 [dependencies]
 gk-rules.workspace = true
 gk-exam.workspace = true
+gk-produce.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 smallvec.workspace = true

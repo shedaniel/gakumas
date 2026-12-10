@@ -1,0 +1,922 @@
+//! PyO3 bindings exposing `gk-produce` (masterdata + produce decision/scoring engine) to Python.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+
+use gk_produce::{
+    EventChoiceInput, EventEvalState, ProduceMaster, ProduceStageSpec, RolloutOptions, StatMap,
+    WeekHeuristicParams, WeekOptionInput, WeekStatus, add_card_to_deck, default_turns, eval_deck,
+    fallback_stat_mults, idol_stat_weights, interp_curve, rank_cards, rank_deletes, rank_drinks,
+    rank_event_choices, rank_upgrades, recommend_week_action, score_event_choice,
+};
+use gk_rules::{Card, CardRule, Effect, TurnType};
+use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyList};
+use serde::Deserialize;
+
+use crate::{PyDistillModel, PyLibrary, parse_turn_type};
+
+// ───────────────────────────── JSON <-> Python helpers ─────────────────────────────
+
+fn json_value_to_py<'py>(py: Python<'py>, v: &serde_json::Value) -> PyResult<Py<PyAny>> {
+    match v {
+        serde_json::Value::Null => Ok(py.None()),
+        serde_json::Value::Bool(b) => Ok((*b).into_pyobject(py)?.to_owned().into_any().unbind()),
+        serde_json::Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                Ok(i.into_pyobject(py)?.into_any().unbind())
+            } else if let Some(u) = n.as_u64() {
+                Ok(u.into_pyobject(py)?.into_any().unbind())
+            } else {
+                Ok(n.as_f64()
+                    .unwrap_or(0.0)
+                    .into_pyobject(py)?
+                    .into_any()
+                    .unbind())
+            }
+        }
+        serde_json::Value::String(s) => Ok(s.as_str().into_pyobject(py)?.into_any().unbind()),
+        serde_json::Value::Array(arr) => {
+            let list = PyList::empty(py);
+            for item in arr {
+                list.append(json_value_to_py(py, item)?)?;
+            }
+            Ok(list.into_any().unbind())
+        }
+        serde_json::Value::Object(map) => {
+            let dict = PyDict::new(py);
+            for (k, val) in map {
+                dict.set_item(k, json_value_to_py(py, val)?)?;
+            }
+            Ok(dict.into_any().unbind())
+        }
+    }
+}
+
+fn stat_map_to_py<'py>(py: Python<'py>, s: StatMap) -> PyResult<Py<PyDict>> {
+    let d = PyDict::new(py);
+    d.set_item("vo", s.vo)?;
+    d.set_item("da", s.da)?;
+    d.set_item("vi", s.vi)?;
+    Ok(d.unbind())
+}
+
+// ───────────────────────────── flexible JSON stage parser ─────────────────────────────
+
+#[derive(Debug, Default, Deserialize)]
+struct FlexibleProduceRules {
+    #[serde(default)]
+    events: BTreeMap<String, Vec<Effect>>,
+    #[serde(default)]
+    items: Vec<Vec<Effect>>,
+    #[serde(default)]
+    custom: BTreeMap<String, CardRule>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FlexibleProduceStageJson {
+    #[serde(default)]
+    deck: Vec<String>,
+    #[serde(default)]
+    stamina: i32,
+    #[serde(default)]
+    max_stamina: Option<i32>,
+    #[serde(default)]
+    extra_draw: i32,
+    #[serde(default)]
+    mults: Option<HashMap<String, f64>>,
+    #[serde(default)]
+    stats: Option<HashMap<String, f64>>,
+    #[serde(default)]
+    vo: Option<f64>,
+    #[serde(default)]
+    da: Option<f64>,
+    #[serde(default)]
+    vi: Option<f64>,
+    #[serde(default)]
+    turns: Option<serde_json::Value>,
+    #[serde(default)]
+    turn_count: Option<usize>,
+    #[serde(default)]
+    type_counts: Option<[usize; 3]>,
+    #[serde(default)]
+    rules: Option<FlexibleProduceRules>,
+    #[serde(default)]
+    drinks: Vec<String>,
+    #[serde(default)]
+    is_lesson: Option<bool>,
+    #[serde(default)]
+    clear_score: Option<i64>,
+    #[serde(default)]
+    perfect_score: Option<i64>,
+    #[serde(default)]
+    idol: Option<String>,
+    #[serde(default)]
+    plan: Option<String>,
+    #[serde(default)]
+    week: Option<u32>,
+    #[serde(default)]
+    midterm_week: Option<u32>,
+    #[serde(default)]
+    exam_kind: Option<String>,
+}
+
+fn map_to_stat_map(m: &HashMap<String, f64>, default: f64) -> StatMap {
+    let get = |lo: &str, hi: &str| {
+        m.get(lo)
+            .or_else(|| m.get(hi))
+            .copied()
+            .unwrap_or(default)
+    };
+    StatMap::new(get("vo", "VO"), get("da", "DA"), get("vi", "VI"))
+}
+
+fn parse_produce_stage_json(spec_json: &str) -> PyResult<ProduceStageSpec> {
+    let raw: FlexibleProduceStageJson = serde_json::from_str(spec_json)
+        .map_err(|e| PyValueError::new_err(format!("invalid produce stage JSON: {e}")))?;
+
+    let mut mults = raw
+        .mults
+        .as_ref()
+        .filter(|m| !m.is_empty())
+        .map(|m| map_to_stat_map(m, 1.0));
+    let stats = if let Some(ref st) = raw.stats {
+        Some(map_to_stat_map(st, 0.0))
+    } else if raw.vo.is_some() || raw.da.is_some() || raw.vi.is_some() {
+        Some(StatMap::new(
+            raw.vo.unwrap_or(0.0),
+            raw.da.unwrap_or(0.0),
+            raw.vi.unwrap_or(0.0),
+        ))
+    } else {
+        None
+    };
+
+    let mut turns: Vec<TurnType> = Vec::new();
+    let mut turn_mults: Vec<f64> = Vec::new();
+    let mut turn_count = raw.turn_count;
+    let mut mult_by_type_seen: HashMap<&str, f64> = HashMap::new();
+
+    if let Some(ref tv) = raw.turns {
+        if let Some(n) = tv.as_u64() {
+            turn_count = Some(n as usize);
+        } else if let Some(arr) = tv.as_array() {
+            let mut explicit_any = false;
+            let mut raw_mults_vec: Vec<Option<f64>> = Vec::with_capacity(arr.len());
+            for item in arr {
+                if let Some(s) = item.as_str() {
+                    if let Some(tt) = parse_turn_type(s) {
+                        turns.push(tt);
+                        raw_mults_vec.push(None);
+                    }
+                } else if let Some(obj) = item.as_object() {
+                    let ty = obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                    let mv = obj.get("mult").and_then(|v| v.as_f64()).filter(|&x| x > 0.0);
+                    if let Some(tt) = parse_turn_type(ty) {
+                        turns.push(tt);
+                        if let Some(m) = mv {
+                            explicit_any = true;
+                            mult_by_type_seen.entry(tt.as_str()).or_insert(m);
+                        }
+                        raw_mults_vec.push(mv);
+                    }
+                }
+            }
+            if mults.is_none() && !mult_by_type_seen.is_empty() {
+                let mean = mult_by_type_seen.values().sum::<f64>() / mult_by_type_seen.len() as f64;
+                mults = Some(StatMap::new(
+                    *mult_by_type_seen.get("vo").unwrap_or(&mean),
+                    *mult_by_type_seen.get("da").unwrap_or(&mean),
+                    *mult_by_type_seen.get("vi").unwrap_or(&mean),
+                ));
+            }
+            if explicit_any {
+                let base_m = mults.unwrap_or(StatMap::uniform(1.0));
+                for (tt, mv) in turns.iter().zip(raw_mults_vec) {
+                    turn_mults.push(mv.unwrap_or_else(|| base_m.get(tt.as_str())));
+                }
+            }
+        }
+    }
+
+    let mut events = BTreeMap::new();
+    let mut items = Vec::new();
+    let mut custom = BTreeMap::new();
+    if let Some(r) = raw.rules {
+        for (k, effs) in r.events {
+            let turn: usize = k
+                .parse()
+                .map_err(|_| PyValueError::new_err(format!("invalid event turn key `{k}`")))?;
+            events.insert(turn, effs);
+        }
+        items = r.items;
+        custom = r.custom;
+    }
+
+    Ok(ProduceStageSpec {
+        deck: raw.deck,
+        stamina: raw.stamina,
+        max_stamina: raw.max_stamina,
+        extra_draw: raw.extra_draw,
+        mults,
+        stats,
+        turns,
+        turn_mults,
+        type_counts: raw.type_counts,
+        turn_count,
+        events,
+        items,
+        custom,
+        drinks: raw.drinks,
+        is_lesson: raw.is_lesson.unwrap_or(false),
+        clear_score: raw.clear_score,
+        perfect_score: raw.perfect_score,
+        idol: raw.idol,
+        plan: raw.plan,
+        week: raw.week,
+        midterm_week: raw.midterm_week,
+        exam_kind: raw.exam_kind,
+    })
+}
+
+// ───────────────────────────── PyProduceMaster ─────────────────────────────
+
+/// Typed Rust handle to `$GK_DATA/master/produce_hajime_legend.json`.
+#[pyclass]
+pub struct PyProduceMaster {
+    pub(crate) inner: Arc<ProduceMaster>,
+}
+
+#[pymethods]
+impl PyProduceMaster {
+    #[staticmethod]
+    fn from_file(path: &str) -> PyResult<Self> {
+        let m = ProduceMaster::from_file(path)
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        Ok(Self { inner: Arc::new(m) })
+    }
+
+    #[staticmethod]
+    fn from_json(json_str: &str) -> PyResult<Self> {
+        let m = ProduceMaster::from_json(json_str)
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        Ok(Self { inner: Arc::new(m) })
+    }
+
+    #[getter]
+    fn stat_cap(&self) -> i32 {
+        self.inner.stat_cap()
+    }
+
+    #[getter]
+    fn total_weeks(&self) -> u32 {
+        self.inner.total_weeks()
+    }
+
+    #[getter]
+    fn midterm_week(&self) -> u32 {
+        self.inner.midterm_week()
+    }
+
+    #[getter]
+    fn final_week(&self) -> u32 {
+        self.inner.final_week()
+    }
+
+    fn scenario_meta<'py>(&self, py: Python<'py>) -> PyResult<Py<PyAny>> {
+        let v = serde_json::to_value(self.inner.scenario_meta())
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        json_value_to_py(py, &v)
+    }
+
+    fn week_schedule<'py>(&self, py: Python<'py>, week: u32) -> PyResult<Option<Py<PyDict>>> {
+        let Some(row) = self.inner.week_schedule(week) else {
+            return Ok(None);
+        };
+        let d = PyDict::new(py);
+        d.set_item("week", row.week)?;
+        d.set_item("phase", &row.phase)?;
+        d.set_item("steps", row.steps.clone())?;
+        d.set_item("labels", row.labels.clone())?;
+        d.set_item("lesson_tier", row.lesson_tier)?;
+        d.set_item("exam_kind", row.exam_kind.as_deref())?;
+        d.set_item("event_phase", row.event_phase.as_deref())?;
+        Ok(Some(d.unbind()))
+    }
+
+    #[pyo3(signature = (week=None, sp=false, family=None, tier=None))]
+    fn lesson_spec<'py>(
+        &self,
+        py: Python<'py>,
+        week: Option<u32>,
+        sp: bool,
+        family: Option<&str>,
+        tier: Option<u32>,
+    ) -> PyResult<Option<Py<PyDict>>> {
+        let Some(ls) = self.inner.lesson_spec(week, sp, family, tier) else {
+            return Ok(None);
+        };
+        let d = PyDict::new(py);
+        d.set_item("week", ls.week)?;
+        d.set_item("tier", ls.tier)?;
+        d.set_item("name", &ls.name)?;
+        d.set_item("kind", &ls.kind)?;
+        d.set_item("turns", ls.turns)?;
+        d.set_item("clear_score", ls.clear_score)?;
+        d.set_item("perfect_score", ls.perfect_score)?;
+        d.set_item("stamina_cost", ls.stamina_cost)?;
+        d.set_item("stat_gain_clear", ls.stat_gain_clear)?;
+        d.set_item("stat_gain_perfect", ls.stat_gain_perfect)?;
+        d.set_item("overflow_split", &ls.overflow_split)?;
+        d.set_item("p_point_gain", ls.p_point_gain)?;
+        let gimmicks = PyList::empty(py);
+        for g in &ls.gimmicks {
+            gimmicks.append(json_value_to_py(py, g)?)?;
+        }
+        d.set_item("gimmicks", gimmicks)?;
+        Ok(Some(d.unbind()))
+    }
+
+    #[pyo3(signature = (kind="final", idol=None, audition_id=None, battle_config_id=None))]
+    fn exam_spec<'py>(
+        &self,
+        py: Python<'py>,
+        kind: &str,
+        idol: Option<&str>,
+        audition_id: Option<&str>,
+        battle_config_id: Option<&str>,
+    ) -> PyResult<Option<Py<PyDict>>> {
+        let Some(ex) = self
+            .inner
+            .exam_spec(kind, idol, audition_id, battle_config_id)
+        else {
+            return Ok(None);
+        };
+        let d = PyDict::new(py);
+        d.set_item("kind", &ex.kind)?;
+        d.set_item("week", ex.week)?;
+        d.set_item("turns", ex.turns)?;
+        d.set_item("rank_threshold", ex.rank_threshold)?;
+        d.set_item("parameter_baseline", ex.parameter_baseline)?;
+        d.set_item("base_score", ex.base_score)?;
+
+        let crit = PyDict::new(py);
+        crit.set_item("vo", ex.criteria.vo)?;
+        crit.set_item("da", ex.criteria.da)?;
+        crit.set_item("vi", ex.criteria.vi)?;
+        d.set_item("criteria", crit)?;
+        d.set_item("weights", stat_map_to_py(py, ex.weights)?)?;
+
+        let curve = PyList::empty(py);
+        for pt in &ex.curve {
+            curve.append((pt[0], pt[1], pt[2], pt[3]))?;
+        }
+        d.set_item("curve", curve)?;
+
+        let rivals = PyList::empty(py);
+        for r in &ex.rivals {
+            let rd = PyDict::new(py);
+            rd.set_item("place", r.place)?;
+            rd.set_item("min", r.min)?;
+            rd.set_item("max", r.max)?;
+            rivals.append(rd)?;
+        }
+        d.set_item("rivals", rivals)?;
+
+        let gimmicks = PyList::empty(py);
+        for g in &ex.gimmicks {
+            gimmicks.append(json_value_to_py(py, g)?)?;
+        }
+        d.set_item("gimmicks", gimmicks)?;
+        d.set_item("battle_config_id", &ex.battle_config_id)?;
+        d.set_item("audition_difficulty_id", ex.audition_difficulty_id.as_deref())?;
+        Ok(Some(d.unbind()))
+    }
+
+    #[pyo3(signature = (action, count=0, rarity=None))]
+    fn consult_cost(&self, action: &str, count: i32, rarity: Option<&str>) -> Option<i32> {
+        self.inner.consult_cost(action, count, rarity)
+    }
+
+    #[pyo3(signature = (text, kind=None, phase=None, plan=None, min_score=0.55, limit=1))]
+    fn event_choice_effects<'py>(
+        &self,
+        py: Python<'py>,
+        text: &str,
+        kind: Option<&str>,
+        phase: Option<&str>,
+        plan: Option<&str>,
+        min_score: f64,
+        limit: usize,
+    ) -> PyResult<Vec<Py<PyDict>>> {
+        let hits = self
+            .inner
+            .event_choice_effects(text, kind, phase, plan, min_score, limit);
+        let mut out = Vec::with_capacity(hits.len());
+        for h in hits {
+            let d = PyDict::new(py);
+            d.set_item("id", &h.id)?;
+            d.set_item("kind", &h.kind)?;
+            d.set_item("phase", h.phase.as_deref())?;
+            d.set_item("plan", &h.plan)?;
+            d.set_item("stat", h.stat.as_deref())?;
+            d.set_item("action", h.action.as_deref())?;
+            d.set_item("p_point_cost", h.p_point_cost)?;
+            d.set_item("stamina_cost", h.stamina_cost)?;
+            d.set_item("always_successful", h.always_successful)?;
+            d.set_item("success_rate", h.success_rate)?;
+            d.set_item("text", &h.text)?;
+            d.set_item("lines", h.lines)?;
+            let effs = PyList::empty(py);
+            for e in &h.effects {
+                effs.append(json_value_to_py(py, e)?)?;
+            }
+            d.set_item("effects", effs)?;
+            d.set_item("score", h.score)?;
+            out.push(d.unbind());
+        }
+        Ok(out)
+    }
+
+    fn idol_plan<'py>(&self, py: Python<'py>, name: &str) -> PyResult<Option<Py<PyDict>>> {
+        let Some(info) = self.inner.idol_plan(name) else {
+            return Ok(None);
+        };
+        let d = PyDict::new(py);
+        d.set_item("id", &info.id)?;
+        d.set_item("character_id", &info.character_id)?;
+        d.set_item("character_name", &info.character_name)?;
+        d.set_item("card_name", &info.card_name)?;
+        d.set_item("full_name", &info.full_name)?;
+        d.set_item("rarity", &info.rarity)?;
+        d.set_item("plan", &info.plan)?;
+        d.set_item("specialty", &info.specialty)?;
+        d.set_item("family", &info.family)?;
+
+        let bs = PyDict::new(py);
+        bs.set_item("vo", info.base_stats.vo)?;
+        bs.set_item("da", info.base_stats.da)?;
+        bs.set_item("vi", info.base_stats.vi)?;
+        d.set_item("base_stats", bs)?;
+
+        let gr = PyDict::new(py);
+        gr.set_item("vo", info.growth_rate_permil.vo)?;
+        gr.set_item("da", info.growth_rate_permil.da)?;
+        gr.set_item("vi", info.growth_rate_permil.vi)?;
+        d.set_item("growth_rate_permil", gr)?;
+
+        d.set_item("stat_bias", info.stat_bias.clone())?;
+        d.set_item("stamina", info.stamina)?;
+        d.set_item("signature_card_id", &info.signature_card_id)?;
+        d.set_item("signature_card_name", &info.signature_card_name)?;
+        d.set_item("signature_item_id", &info.signature_item_id)?;
+        d.set_item("signature_item_name", &info.signature_item_name)?;
+        d.set_item("signature_item_upgraded_id", &info.signature_item_upgraded_id)?;
+        d.set_item(
+            "signature_item_upgraded_name",
+            &info.signature_item_upgraded_name,
+        )?;
+        d.set_item("audition_difficulty_id", &info.audition_difficulty_id)?;
+        Ok(Some(d.unbind()))
+    }
+
+    fn rank_for_score(&self, score: i64) -> Option<String> {
+        self.inner.rank_for_score(score)
+    }
+
+    fn idol_stat_weights<'py>(&self, py: Python<'py>, idol: &str) -> PyResult<Option<Py<PyDict>>> {
+        match idol_stat_weights(idol, &self.inner) {
+            Some(w) => Ok(Some(stat_map_to_py(py, w)?)),
+            None => Ok(None),
+        }
+    }
+
+    #[staticmethod]
+    fn interp_score_mults<'py>(
+        py: Python<'py>,
+        curve: Vec<[i32; 4]>,
+        vo: f64,
+        da: f64,
+        vi: f64,
+    ) -> PyResult<Py<PyDict>> {
+        let s = if curve.is_empty() {
+            StatMap::uniform(1.0)
+        } else {
+            StatMap::new(
+                interp_curve(&curve, vo, 1),
+                interp_curve(&curve, da, 2),
+                interp_curve(&curve, vi, 3),
+            )
+        };
+        stat_map_to_py(py, s)
+    }
+}
+
+// ───────────────────────────── Produce pick functions ─────────────────────────────
+
+#[pyfunction]
+pub fn produce_default_turns(vo: f64, da: f64, vi: f64, turn_count: usize) -> Vec<&'static str> {
+    default_turns(StatMap::new(vo, da, vi), turn_count)
+        .into_iter()
+        .map(TurnType::as_str)
+        .collect()
+}
+
+#[pyfunction]
+pub fn produce_fallback_stat_mults<'py>(
+    py: Python<'py>,
+    vo: f64,
+    da: f64,
+    vi: f64,
+) -> PyResult<Py<PyDict>> {
+    stat_map_to_py(py, fallback_stat_mults(StatMap::new(vo, da, vi)))
+}
+
+#[pyfunction]
+#[pyo3(signature = (lib, deck, card_name, custom_cards_json=None))]
+pub fn produce_add_card_to_deck(
+    lib: &PyLibrary,
+    deck: Vec<String>,
+    card_name: &str,
+    custom_cards_json: Option<&str>,
+) -> PyResult<Vec<String>> {
+    let custom: BTreeMap<String, Card> = match custom_cards_json {
+        Some(js) if !js.trim().is_empty() => {
+            let raw: BTreeMap<String, CardRule> = serde_json::from_str(js)
+                .map_err(|e| PyValueError::new_err(format!("invalid custom_cards_json: {e}")))?;
+            raw.into_iter()
+                .map(|(n, r)| (n.clone(), r.to_card(n)))
+                .collect()
+        }
+        _ => BTreeMap::new(),
+    };
+    Ok(add_card_to_deck(&deck, card_name, &lib.cards, &custom))
+}
+
+#[pyfunction]
+#[pyo3(signature = (lib, spec_json, deals=32, seed0=5000, workers=1, model=None, master=None))]
+#[allow(clippy::too_many_arguments)]
+pub fn produce_eval_deck<'py>(
+    py: Python<'py>,
+    lib: &PyLibrary,
+    spec_json: &str,
+    deals: usize,
+    seed0: u64,
+    workers: usize,
+    model: Option<&PyDistillModel>,
+    master: Option<&PyProduceMaster>,
+) -> PyResult<Py<PyDict>> {
+    let spec = parse_produce_stage_json(spec_json)?;
+    let opts = RolloutOptions {
+        deals: deals.max(1),
+        seed0,
+        workers: workers.max(1),
+    };
+    let cards = Arc::clone(&lib.cards);
+    let drinks = Arc::clone(&lib.drinks);
+    let model_arc = model.map(|m| Arc::clone(&m.inner));
+    let master_arc = master.map(|m| Arc::clone(&m.inner));
+    let row = py
+        .allow_threads(move || {
+            eval_deck(
+                &spec,
+                &cards,
+                &drinks,
+                master_arc.as_deref(),
+                opts,
+                model_arc.as_deref(),
+            )
+        })
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+
+    let d = PyDict::new(py);
+    d.set_item("mean", row.mean)?;
+    d.set_item("p10", row.p10)?;
+    d.set_item("p50", row.p50)?;
+    d.set_item("p90", row.p90)?;
+    d.set_item("sd", row.sd)?;
+    d.set_item("scores", row.scores)?;
+    Ok(d.unbind())
+}
+
+type PyPickEvalRow = (Option<String>, f64, f64, f64, f64);
+type PyDrinkPickEvalRow = (
+    Option<String>,
+    f64,
+    f64,
+    f64,
+    f64,
+    Option<usize>,
+    Option<String>,
+    Vec<String>,
+);
+
+#[pyfunction]
+#[pyo3(signature = (lib, spec_json, candidates, allow_skip=true, deals=32, seed0=5000, workers=1, model=None, master=None))]
+#[allow(clippy::too_many_arguments)]
+pub fn produce_rank_cards(
+    py: Python<'_>,
+    lib: &PyLibrary,
+    spec_json: &str,
+    candidates: Vec<String>,
+    allow_skip: bool,
+    deals: usize,
+    seed0: u64,
+    workers: usize,
+    model: Option<&PyDistillModel>,
+    master: Option<&PyProduceMaster>,
+) -> PyResult<Vec<PyPickEvalRow>> {
+    let spec = parse_produce_stage_json(spec_json)?;
+    let opts = RolloutOptions {
+        deals: deals.max(1),
+        seed0,
+        workers: workers.max(1),
+    };
+    let cards = Arc::clone(&lib.cards);
+    let drinks = Arc::clone(&lib.drinks);
+    let model_arc = model.map(|m| Arc::clone(&m.inner));
+    let master_arc = master.map(|m| Arc::clone(&m.inner));
+    let ranked = py
+        .allow_threads(move || {
+            rank_cards(
+                &spec,
+                &candidates,
+                allow_skip,
+                &cards,
+                &drinks,
+                master_arc.as_deref(),
+                opts,
+                model_arc.as_deref(),
+            )
+        })
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+
+    Ok(ranked
+        .into_iter()
+        .map(|r| {
+            (
+                r.candidate,
+                r.mean_score,
+                r.delta_vs_base,
+                r.win_rate_vs_base,
+                r.se,
+            )
+        })
+        .collect())
+}
+
+#[pyfunction]
+#[pyo3(signature = (lib, spec_json, upgradable=None, deals=32, seed0=5000, workers=1, model=None, master=None))]
+#[allow(clippy::too_many_arguments)]
+pub fn produce_rank_upgrades(
+    py: Python<'_>,
+    lib: &PyLibrary,
+    spec_json: &str,
+    upgradable: Option<Vec<String>>,
+    deals: usize,
+    seed0: u64,
+    workers: usize,
+    model: Option<&PyDistillModel>,
+    master: Option<&PyProduceMaster>,
+) -> PyResult<Vec<PyPickEvalRow>> {
+    let spec = parse_produce_stage_json(spec_json)?;
+    let opts = RolloutOptions {
+        deals: deals.max(1),
+        seed0,
+        workers: workers.max(1),
+    };
+    let cards = Arc::clone(&lib.cards);
+    let drinks = Arc::clone(&lib.drinks);
+    let model_arc = model.map(|m| Arc::clone(&m.inner));
+    let master_arc = master.map(|m| Arc::clone(&m.inner));
+    let ranked = py
+        .allow_threads(move || {
+            rank_upgrades(
+                &spec,
+                upgradable.as_deref(),
+                &cards,
+                &drinks,
+                master_arc.as_deref(),
+                opts,
+                model_arc.as_deref(),
+            )
+        })
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+
+    Ok(ranked
+        .into_iter()
+        .map(|r| {
+            (
+                r.candidate,
+                r.mean_score,
+                r.delta_vs_base,
+                r.win_rate_vs_base,
+                r.se,
+            )
+        })
+        .collect())
+}
+
+#[pyfunction]
+#[pyo3(signature = (lib, spec_json, removable=None, allow_skip=true, deals=32, seed0=5000, workers=1, model=None, master=None))]
+#[allow(clippy::too_many_arguments)]
+pub fn produce_rank_deletes(
+    py: Python<'_>,
+    lib: &PyLibrary,
+    spec_json: &str,
+    removable: Option<Vec<String>>,
+    allow_skip: bool,
+    deals: usize,
+    seed0: u64,
+    workers: usize,
+    model: Option<&PyDistillModel>,
+    master: Option<&PyProduceMaster>,
+) -> PyResult<Vec<PyPickEvalRow>> {
+    let spec = parse_produce_stage_json(spec_json)?;
+    let opts = RolloutOptions {
+        deals: deals.max(1),
+        seed0,
+        workers: workers.max(1),
+    };
+    let cards = Arc::clone(&lib.cards);
+    let drinks = Arc::clone(&lib.drinks);
+    let model_arc = model.map(|m| Arc::clone(&m.inner));
+    let master_arc = master.map(|m| Arc::clone(&m.inner));
+    let ranked = py
+        .allow_threads(move || {
+            rank_deletes(
+                &spec,
+                removable.as_deref(),
+                allow_skip,
+                &cards,
+                &drinks,
+                master_arc.as_deref(),
+                opts,
+                model_arc.as_deref(),
+            )
+        })
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+
+    Ok(ranked
+        .into_iter()
+        .map(|r| {
+            (
+                r.candidate,
+                r.mean_score,
+                r.delta_vs_base,
+                r.win_rate_vs_base,
+                r.se,
+            )
+        })
+        .collect())
+}
+
+#[pyfunction]
+#[pyo3(signature = (lib, spec_json, candidates, max_slots=3, allow_skip=true, deals=32, seed0=5000, workers=1, model=None, master=None))]
+#[allow(clippy::too_many_arguments)]
+pub fn produce_rank_drinks(
+    py: Python<'_>,
+    lib: &PyLibrary,
+    spec_json: &str,
+    candidates: Vec<String>,
+    max_slots: usize,
+    allow_skip: bool,
+    deals: usize,
+    seed0: u64,
+    workers: usize,
+    model: Option<&PyDistillModel>,
+    master: Option<&PyProduceMaster>,
+) -> PyResult<Vec<PyDrinkPickEvalRow>> {
+    let spec = parse_produce_stage_json(spec_json)?;
+    let opts = RolloutOptions {
+        deals: deals.max(1),
+        seed0,
+        workers: workers.max(1),
+    };
+    let cards = Arc::clone(&lib.cards);
+    let drinks = Arc::clone(&lib.drinks);
+    let model_arc = model.map(|m| Arc::clone(&m.inner));
+    let master_arc = master.map(|m| Arc::clone(&m.inner));
+    let ranked = py
+        .allow_threads(move || {
+            rank_drinks(
+                &spec,
+                &candidates,
+                max_slots,
+                allow_skip,
+                &cards,
+                &drinks,
+                master_arc.as_deref(),
+                opts,
+                model_arc.as_deref(),
+            )
+        })
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+
+    Ok(ranked
+        .into_iter()
+        .map(|r| {
+            (
+                r.candidate,
+                r.mean_score,
+                r.delta_vs_base,
+                r.win_rate_vs_base,
+                r.se,
+                r.replace_slot,
+                r.replaced,
+                r.resulting_drinks,
+            )
+        })
+        .collect())
+}
+
+#[pyfunction]
+#[pyo3(signature = (status_json, options_json, master=None, consult_threshold=150, stamina_floor_ratio=0.30, oikomi_floor_ratio=0.55))]
+pub fn produce_recommend_week<'py>(
+    py: Python<'py>,
+    status_json: &str,
+    options_json: &str,
+    master: Option<&PyProduceMaster>,
+    consult_threshold: i32,
+    stamina_floor_ratio: f64,
+    oikomi_floor_ratio: f64,
+) -> PyResult<Py<PyDict>> {
+    let status: WeekStatus = serde_json::from_str(status_json)
+        .map_err(|e| PyValueError::new_err(format!("invalid status_json: {e}")))?;
+    let options: Vec<WeekOptionInput> = serde_json::from_str(options_json)
+        .map_err(|e| PyValueError::new_err(format!("invalid options_json: {e}")))?;
+    let params = WeekHeuristicParams {
+        consult_threshold,
+        stamina_floor_ratio,
+        oikomi_floor_ratio,
+    };
+    let rec = recommend_week_action(&status, &options, master.map(|m| m.inner.as_ref()), params)
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+
+    let out = PyDict::new(py);
+    out.set_item("best_index", rec.best_index)?;
+    out.set_item("kind", &rec.kind)?;
+    out.set_item("stat", rec.stat.as_deref())?;
+    out.set_item("score", rec.score)?;
+    out.set_item("reason", &rec.reason)?;
+
+    let ranked = PyList::empty(py);
+    for item in &rec.ranked {
+        let rd = PyDict::new(py);
+        rd.set_item("option_index", item.option_index)?;
+        rd.set_item("kind", &item.kind)?;
+        rd.set_item("stat", item.stat.as_deref())?;
+        rd.set_item("sp", item.sp)?;
+        rd.set_item("score", item.score)?;
+        rd.set_item("reason", &item.reason)?;
+        ranked.append(rd)?;
+    }
+    out.set_item("ranked", ranked)?;
+    Ok(out.unbind())
+}
+
+#[pyfunction]
+#[pyo3(signature = (text, tooltip=None, state_json="{}", master=None))]
+pub fn produce_score_event_choice<'py>(
+    py: Python<'py>,
+    text: &str,
+    tooltip: Option<&str>,
+    state_json: &str,
+    master: Option<&PyProduceMaster>,
+) -> PyResult<Py<PyDict>> {
+    let state: EventEvalState = serde_json::from_str(state_json)
+        .map_err(|e| PyValueError::new_err(format!("invalid state_json: {e}")))?;
+    let sc = score_event_choice(text, tooltip, &state, master.map(|m| m.inner.as_ref()));
+    let d = PyDict::new(py);
+    d.set_item("choice_index", sc.choice_index)?;
+    d.set_item("score", sc.score)?;
+    d.set_item("matched_effect_id", sc.matched_effect_id.as_deref())?;
+    d.set_item("trouble_penalty", sc.trouble_penalty)?;
+    Ok(d.unbind())
+}
+
+#[pyfunction]
+#[pyo3(signature = (choices_json, state_json="{}", master=None))]
+pub fn produce_rank_event_choices<'py>(
+    py: Python<'py>,
+    choices_json: &str,
+    state_json: &str,
+    master: Option<&PyProduceMaster>,
+) -> PyResult<Vec<Py<PyDict>>> {
+    let choices: Vec<EventChoiceInput> = serde_json::from_str(choices_json)
+        .map_err(|e| PyValueError::new_err(format!("invalid choices_json: {e}")))?;
+    let state: EventEvalState = serde_json::from_str(state_json)
+        .map_err(|e| PyValueError::new_err(format!("invalid state_json: {e}")))?;
+    let ranked = rank_event_choices(&choices, &state, master.map(|m| m.inner.as_ref()));
+    let mut out = Vec::with_capacity(ranked.len());
+    for sc in ranked {
+        let d = PyDict::new(py);
+        d.set_item("choice_index", sc.choice_index)?;
+        d.set_item("score", sc.score)?;
+        d.set_item("matched_effect_id", sc.matched_effect_id.as_deref())?;
+        d.set_item("trouble_penalty", sc.trouble_penalty)?;
+        out.push(d.unbind());
+    }
+    Ok(out)
+}

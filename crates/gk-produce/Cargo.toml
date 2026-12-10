@@ -1,0 +1,13 @@
+[package]
+name = "gk-produce"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shared portable Rust produce masterdata and decision/scoring engine for Gakuen Idolmaster"
+
+[dependencies]
+gk-rules.workspace = true
+gk-exam.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

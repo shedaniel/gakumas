@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/gk-rules",
     "crates/gk-exam",
+    "crates/gk-produce",
     "crates/gk-py",
 ]
 
@@ -18,3 +19,4 @@ smallvec = "1.15"
 thiserror = "2.0"
 gk-rules = { path = "crates/gk-rules" }
 gk-exam = { path = "crates/gk-exam" }
+gk-produce = { path = "crates/gk-produce" }

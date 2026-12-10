@@ -10,9 +10,10 @@ At the heart of the agent is a fast, deterministic battle simulator for *Gakuen 
 |---|---|
 | `crates/gk-rules` | Pure-Rust rule AST and JSON loader. Deserializes 100% of the compiled card, P-item, and P-drink rule databases verbatim with zero runtime text parsing. |
 | `crates/gk-exam` | Flat, allocation-light battle simulator, turn/status/trigger/stance/P-drink engine, CRN racing search, known-deal beam search, coupled-deal deck evaluator, and in-loop distilled MLP inference. |
-| `crates/gk-py` | PyO3 `cdylib` (`target/release/libgk_py.so`) that exposes `PyExam`, `PyLibrary`, `PyDistillModel`, and `rollout_deck` to Python with the GIL released across worker threads. |
+| `crates/gk-produce` | Portable produce masterdata loader (`produce_hajime_legend.json`) and coupled-deal decision/scoring engine (card/upgrade/delete/P-drink ranking, weekly schedule recommendation, and event-choice scoring) with zero Python dependencies for shared desktop + Android use. |
+| `crates/gk-py` | PyO3 `cdylib` (`target/release/libgk_py.so`) that exposes `PyExam`, `PyLibrary`, `PyDistillModel`, `PyProduceMaster`, `rollout_deck`, and `produce_*` to Python with the GIL released across worker threads. |
 
-`server/gk/exam/sim.py` is a thin Python facade over a live `PyExam` handle—there is no duplicate pure-Python simulator left to drift out of sync. On one CPU core, Rust executes **~7,174 heuristic rollouts/second (~127× faster than the old Python interpreter)** and evaluates **~298 coupled decks/second/core**.
+`server/gk/exam/sim.py`, `produce_master.py`, and `produce_pick.py` are thin Python facades over the Rust workspace—there is no duplicate pure-Python simulator, masterdata query layer, or produce ranker left to drift out of sync. On one CPU core, Rust executes **~7,174 heuristic rollouts/second (~127× faster than the old Python interpreter)** and evaluates **~298 coupled decks/second/core**.
 
 ## Compile once, never parse at runtime
 

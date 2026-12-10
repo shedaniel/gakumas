@@ -1,0 +1,584 @@
+use std::path::{Path, PathBuf};
+
+use gk_exam::DistillModel;
+use gk_produce::{
+    EventChoiceInput, EventEvalState, ProduceError, ProduceMaster, ProduceStageSpec,
+    RolloutOptions, StatMap, WeekHeuristicParams, WeekOptionInput, WeekStatus, add_card_to_deck,
+    default_turns, eval_deck, fallback_stat_mults, idol_stat_weights, rank_cards, rank_deletes,
+    rank_drinks, rank_event_choices, rank_upgrades, recommend_week_action, score_event_choice,
+};
+use gk_rules::{TurnType, load_cards, load_drinks};
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf()
+}
+
+fn rules_dir() -> PathBuf {
+    repo_root().join("server/gk/exam/rules")
+}
+
+fn find_real_master_json() -> Option<PathBuf> {
+    if let Ok(d) = std::env::var("GK_DATA") {
+        let p = Path::new(&d).join("master/produce_hajime_legend.json");
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let local = repo_root().join("data/master/produce_hajime_legend.json");
+    if local.is_file() {
+        return Some(local);
+    }
+    None
+}
+
+fn find_q_v2_npz() -> Option<PathBuf> {
+    if let Ok(d) = std::env::var("GK_DATA") {
+        let p = Path::new(&d).join("models/q_v2.npz");
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let local = repo_root().join("data/models/q_v2.npz");
+    if local.is_file() {
+        return Some(local);
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let p = Path::new(&home).join(".cache/gk-research/q_v2.npz");
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+const SYNTHETIC_MASTER_JSON: &str = r#"{
+  "commit": "0000000000000000000000000000000000000000",
+  "scenario": {
+    "id": "produce-006",
+    "group_id": "produce_group-001",
+    "group_name": "定期公演『初』",
+    "name": "レジェンド",
+    "total_weeks": 18,
+    "midterm_week": 10,
+    "final_week": 18,
+    "stat_cap": 3000,
+    "ap_cost": 20,
+    "rank_thresholds": [
+      {"grade": "F", "threshold": 0},
+      {"grade": "A", "threshold": 10000},
+      {"grade": "S", "threshold": 13000},
+      {"grade": "SSSS", "threshold": 26000}
+    ]
+  },
+  "schedule": [
+    {"week": 1, "phase": "early", "steps": ["school"], "labels": ["授業"], "lesson_tier": null, "exam_kind": null, "event_phase": "early"},
+    {"week": 4, "phase": "early", "steps": ["legend_lesson"], "labels": ["レジェンドレッスン"], "lesson_tier": 1, "exam_kind": null, "event_phase": null},
+    {"week": 10, "phase": "midterm", "steps": ["midterm"], "labels": ["中間試験"], "lesson_tier": null, "exam_kind": "midterm", "event_phase": null},
+    {"week": 18, "phase": "final", "steps": ["final"], "labels": ["最終試験"], "lesson_tier": null, "exam_kind": "final", "event_phase": null}
+  ],
+  "lessons": {
+    "tiers": {
+      "1": {
+        "tier": 1,
+        "week": 4,
+        "name": "レジェンドレッスン",
+        "turns": 8,
+        "normal": {"clear_score": 60, "perfect_score": 120, "stamina_cost": 0, "stat_gain_clear": 60, "stat_gain_perfect": 120, "overflow_split": "equal_all_three", "p_point_gain": 0},
+        "sp": {"clear_score": 85, "perfect_score": 160, "stamina_cost": 0, "stat_gain_clear": 85, "stat_gain_perfect": 160, "overflow_split": "equal_all_three", "p_point_gain": 0}
+      }
+    },
+    "by_family": {
+      "lesson_buff": {
+        "gimmicks": [{"turn": 4, "priority": 1, "positive": true, "cond": null, "text": "集中+5"}]
+      }
+    }
+  },
+  "exams": {
+    "battle_configs": {
+      "p_exam_battle_config-vovi-01-produce_006_mid": {
+        "kind": "midterm",
+        "turns": 10,
+        "criteria": {"vo": 500, "da": 200, "vi": 300},
+        "weights": {"vo": 0.5, "da": 0.2, "vi": 0.3},
+        "curve": [[0, 2000, 1000, 1500], [500, 6000, 3000, 4500]]
+      },
+      "p_exam_battle_config-vovi-01-produce_006_final": {
+        "kind": "final",
+        "turns": 12,
+        "criteria": {"vo": 2000, "da": 1000, "vi": 1000},
+        "weights": {"vo": 0.5, "da": 0.25, "vi": 0.25},
+        "curve": [[0, 1000, 500, 500], [1000, 8000, 4000, 4000]]
+      }
+    },
+    "gimmicks": {
+      "p_exam_gimmick-produce_006_mid-lesson_buff": [{"turn": 3, "priority": 1, "positive": true, "text": "集中+2"}],
+      "p_exam_gimmick-produce_006_final-lesson_buff": [{"turn": 3, "priority": 1, "positive": true, "text": "集中+3"}]
+    },
+    "rivals": {
+      "p_npc_group-fake-produce_006_mid": [{"place": 1, "min": 10000, "max": 12000}, {"place": 3, "min": 3000, "max": 5000}],
+      "p_npc_group-fake-produce_006_final": [{"place": 1, "min": 150000, "max": 180000}, {"place": 3, "min": 50000, "max": 70000}]
+    },
+    "auditions": {
+      "p_step_audition_difficulty-fake": {
+        "midterm": {"rank_threshold": 3, "parameter_baseline": 300, "base_score": 12000, "battle_config_id": "p_exam_battle_config-vovi-01-produce_006_mid", "npc_group_id": "p_npc_group-fake-produce_006_mid", "gimmick_group_id": "p_exam_gimmick-produce_006_mid-lesson_buff"},
+        "final": {"rank_threshold": 3, "parameter_baseline": 950, "base_score": 175000, "battle_config_id": "p_exam_battle_config-vovi-01-produce_006_final", "npc_group_id": "p_npc_group-fake-produce_006_final", "gimmick_group_id": "p_exam_gimmick-produce_006_final-lesson_buff"}
+      }
+    }
+  },
+  "consult": {
+    "upgrade": {"base_cost": 100, "step_cost": 25, "max_per_visit": 1},
+    "delete": {"base_cost": 100, "step_cost": 25, "max_per_visit": 1},
+    "card_prices": {"R": 50, "SR": 85, "SSR": 140},
+    "drink_prices": {"R": 30, "SR": 50, "SSR": 80}
+  },
+  "events": {
+    "suggestions": [
+      {
+        "id": "p_s_e_s-activity-early-plan1-heal",
+        "kind": "activity",
+        "phase": "early",
+        "plan": "センス",
+        "stat": null,
+        "action": "get_lesson_buff",
+        "p_point_cost": 80,
+        "stamina_cost": 0,
+        "always_successful": true,
+        "success_rate": 1.0,
+        "text": "最大体力の40%分回復 / Pドリンク（SR以上）を選択して獲得 / 集中関係のスキルカードを選択して獲得",
+        "lines": ["最大体力の40%分回復", "Pドリンク（SR以上）を選択して獲得", "集中関係のスキルカードを選択して獲得"],
+        "effects": [
+          {"type": "stamina_recover_pct", "pct": 40.0},
+          {"type": "drink_select", "min_rarity": "SR"},
+          {"type": "card_select", "family": "lesson_buff"}
+        ]
+      },
+      {
+        "id": "p_s_e_s-school-early-plan1-vo100",
+        "kind": "school",
+        "phase": "early",
+        "plan": "センス",
+        "stat": "vo",
+        "action": "change_lesson_buff",
+        "p_point_cost": 0,
+        "stamina_cost": 0,
+        "always_successful": true,
+        "success_rate": 1.0,
+        "text": "ボーカル上昇+100 / スキルカードを選択して異なる集中関係のスキルカードにチェンジ",
+        "lines": ["ボーカル上昇+100", "スキルカードを選択して異なる集中関係のスキルカードにチェンジ"],
+        "effects": [
+          {"type": "stat_gain", "stat": "vo", "min": 100, "max": 100},
+          {"type": "card_change", "family": "lesson_buff"}
+        ]
+      }
+    ]
+  },
+  "idols": {
+    "i_card-fake-3-001": {
+      "id": "i_card-fake-3-001",
+      "character_id": "fake",
+      "character_name": "架空花子",
+      "card_name": "架空のステージ",
+      "full_name": "架空花子【架空のステージ】",
+      "rarity": "SSR",
+      "plan": "センス",
+      "specialty": "集中",
+      "family": "lesson_buff",
+      "base_stats": {"vo": 90, "da": 60, "vi": 75},
+      "growth_rate_permil": {"vo": 240, "da": 80, "vi": 160},
+      "stat_bias": ["vo", "vi", "da"],
+      "stamina": 32,
+      "signature_card_id": "p_card-fake-sig-1",
+      "signature_card_name": "架空固有札",
+      "signature_item_id": "p_item-fake-before",
+      "signature_item_name": "架空Pアイテム",
+      "signature_item_upgraded_id": "p_item-fake-after",
+      "signature_item_upgraded_name": "架空Pアイテム+",
+      "audition_difficulty_id": "p_step_audition_difficulty-fake"
+    }
+  }
+}"#;
+
+fn sense_stage_spec(drinks: Vec<String>) -> ProduceStageSpec {
+    let deck = vec![
+        "表情の基本",
+        "リアクションの基本",
+        "ステージングの基本",
+        "振る舞いの基本",
+        "アピールの基本",
+        "アピールの基本",
+        "アピールの基本",
+        "ポーズの基本",
+        "ポーズの基本",
+        "ポーズの基本",
+        "ファンサ",
+        "軽い足取り",
+        "挑戦",
+        "試行錯誤",
+        "魅惑の視線",
+        "ハイタッチ",
+        "深呼吸",
+        "静かな意志",
+        "バズワード",
+        "シュプレヒコール",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+
+    ProduceStageSpec {
+        deck,
+        stamina: 36,
+        max_stamina: Some(36),
+        mults: Some(StatMap::new(4.2, 2.8, 3.5)),
+        turns: vec![
+            TurnType::Vo,
+            TurnType::Da,
+            TurnType::Vi,
+            TurnType::Vo,
+            TurnType::Vi,
+            TurnType::Da,
+            TurnType::Vo,
+            TurnType::Vi,
+            TurnType::Vo,
+            TurnType::Da,
+            TurnType::Vi,
+            TurnType::Vo,
+        ],
+        drinks,
+        plan: Some("センス".to_string()),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn empty_master_handles_all_queries_gracefully() {
+    let m = ProduceMaster::from_json("{}").unwrap();
+    assert_eq!(m.stat_cap(), 3000);
+    assert!(m.week_schedule(4).is_none());
+    assert!(m.lesson_spec(Some(4), false, None, None).is_none());
+    assert!(m.exam_spec("final", None, None, None).is_none());
+    assert!(m.consult_cost("upgrade", 0, None).is_none());
+    assert!(m.event_choice_effects("ボーカル上昇+100", None, None, None, 0.55, 1).is_empty());
+    assert!(m.idol_plan("架空花子").is_none());
+    assert!(m.rank_for_score(10_000).is_none());
+}
+
+#[test]
+fn master_queries_match_spec_exactly() {
+    let m = ProduceMaster::from_json(SYNTHETIC_MASTER_JSON).unwrap();
+    assert_eq!(m.scenario_meta().id, "produce-006");
+    assert_eq!(m.stat_cap(), 3000);
+    assert_eq!(m.total_weeks(), 18);
+    assert_eq!(m.midterm_week(), 10);
+
+    let w4 = m.week_schedule(4).unwrap();
+    assert_eq!(w4.lesson_tier, Some(1));
+    assert!(m.week_schedule(99).is_none());
+
+    let norm = m.lesson_spec(Some(4), false, Some("集中"), None).unwrap();
+    assert_eq!(norm.tier, 1);
+    assert_eq!(norm.turns, 8);
+    assert_eq!(norm.clear_score, 60);
+    assert_eq!(norm.perfect_score, 120);
+    assert_eq!(norm.gimmicks.len(), 1);
+    assert_eq!(norm.gimmicks[0]["turn"], 4);
+
+    let sp = m.lesson_spec(Some(4), true, None, None).unwrap();
+    assert_eq!(sp.kind, "sp");
+    assert_eq!(sp.clear_score, 85);
+    assert_eq!(sp.perfect_score, 160);
+    assert!(m.lesson_spec(Some(1), false, None, None).is_none());
+    assert!(m.lesson_spec(None, false, None, Some(1)).is_some());
+
+    let mid = m.exam_spec("midterm", Some("架空花子"), None, None).unwrap();
+    assert_eq!(mid.turns, 10);
+    assert_eq!(mid.target_score(1), Some(12001));
+    assert_eq!(mid.target_score(3), Some(5001));
+    assert_eq!(mid.score_mults(250.0, 250.0, 250.0), StatMap::new(4.0, 2.0, 3.0));
+
+    let fin = m.exam_spec("最終試験", Some("i_card-fake-3-001"), None, None).unwrap();
+    assert_eq!(fin.turns, 12);
+    assert_eq!(fin.target_score(1), Some(180001));
+    assert_eq!(fin.score_mults(1000.0, 0.0, 500.0), StatMap::new(8.0, 0.5, 2.25));
+
+    assert_eq!(m.consult_cost("upgrade", 0, None), Some(100));
+    assert_eq!(m.consult_cost("upgrade", 2, None), Some(150));
+    assert_eq!(m.consult_cost("削除", 1, None), Some(125));
+    assert_eq!(m.consult_cost("card", 0, Some("SSR")), Some(140));
+    assert_eq!(m.consult_cost("drink", 0, Some("SR")), Some(50));
+    assert_eq!(m.consult_cost("unknown", 0, None), None);
+
+    assert_eq!(m.rank_for_score(0).as_deref(), Some("F"));
+    assert_eq!(m.rank_for_score(10500).as_deref(), Some("A"));
+    assert_eq!(m.rank_for_score(13000).as_deref(), Some("S"));
+    assert_eq!(m.rank_for_score(28000).as_deref(), Some("SSSS"));
+
+    for q in ["i_card-fake-3-001", "架空花子【架空のステージ】", "架空のステージ", "架空花子", "fake"] {
+        let info = m.idol_plan(q).unwrap_or_else(|| panic!("missing idol for {q}"));
+        assert_eq!(info.plan, "センス");
+        assert_eq!(info.specialty, "集中");
+        assert_eq!(info.stat_bias, vec!["vo", "vi", "da"]);
+    }
+
+    let w = idol_stat_weights("架空花子", &m).unwrap();
+    assert_eq!(w, StatMap::new(1.5, 0.75, 0.75));
+
+    let ev = m.event_choice_effects(
+        "最大体力の40%分回復 Pドリンク（SR以上）を選択して獲得 集中関係のスキルカードを選択して獲得",
+        Some("activity"),
+        Some("early"),
+        Some("センス"),
+        0.55,
+        1,
+    );
+    assert_eq!(ev.len(), 1);
+    assert_eq!(ev[0].p_point_cost, 80);
+    assert_eq!(ev[0].score, 1.0);
+}
+
+#[test]
+fn real_hajime_legend_master_loads_if_present() {
+    let Some(path) = find_real_master_json() else {
+        return;
+    };
+    let m = ProduceMaster::from_file(&path).unwrap();
+    assert_eq!(m.scenario_meta().id, "produce-006");
+    assert_eq!(m.stat_cap(), 3000);
+    assert_eq!(m.schedule.len(), 18);
+    assert_eq!(m.events.suggestions.len(), 132);
+    assert!(m.idols.len() >= 150);
+    assert_eq!(m.rank_for_score(26_000).as_deref(), Some("SSSS"));
+
+    let kotone_w = idol_stat_weights("藤田ことね", &m).unwrap();
+    assert!(kotone_w.da > kotone_w.vi && kotone_w.vi > kotone_w.vo);
+    let temari_w = idol_stat_weights("月村手毬", &m).unwrap();
+    assert!(temari_w.vo > temari_w.da);
+}
+
+#[test]
+fn default_turns_and_fallback_mults_match_python() {
+    let mults = fallback_stat_mults(StatMap::new(650.0, 900.0, 720.0));
+    assert!(mults.da > mults.vi && mults.vi > mults.vo && mults.vo > 1.0);
+    let turns = default_turns(mults, 10);
+    assert_eq!(turns.len(), 10);
+    assert_eq!(&turns[7..10], &[TurnType::Vo, TurnType::Vi, TurnType::Da]);
+}
+
+#[test]
+fn unique_card_deduplication_and_upgrade_replacement() {
+    let cards = load_cards(&rules_dir()).unwrap();
+    let custom = std::collections::BTreeMap::new();
+    let deck = vec!["国民的アイドル".to_string(), "アピールの基本".to_string()];
+    // Adding same unique base card keeps deck length unchanged
+    let d1 = add_card_to_deck(&deck, "国民的アイドル", &cards, &custom);
+    assert_eq!(d1, deck);
+    // Adding upgraded unique card replaces un-upgraded copy in place
+    let d2 = add_card_to_deck(&deck, "国民的アイドル+", &cards, &custom);
+    assert_eq!(d2, vec!["国民的アイドル+".to_string(), "アピールの基本".to_string()]);
+}
+
+#[test]
+fn rank_cards_upgrades_deletes_drinks_and_eval_deck() {
+    let cards = load_cards(&rules_dir()).unwrap();
+    let drinks = load_drinks(&rules_dir()).unwrap();
+    let spec = sense_stage_spec(vec![]);
+    let opts = RolloutOptions {
+        deals: 16,
+        seed0: 5000,
+        workers: 2,
+    };
+
+    // eval_deck deterministic
+    let r1 = eval_deck(&spec, &cards, &drinks, None, opts, None).unwrap();
+    let r2 = eval_deck(&spec, &cards, &drinks, None, opts, None).unwrap();
+    assert_eq!(r1.scores, r2.scores);
+    assert!(r1.mean > 0.0);
+
+    // rank_cards: strong SSR beats weak basic
+    let card_cands = vec![
+        "国民的アイドル+".to_string(),
+        "魅惑の視線+".to_string(),
+        "アピールの基本".to_string(),
+    ];
+    let ranked = rank_cards(&spec, &card_cands, true, &cards, &drinks, None, opts, None).unwrap();
+    assert_eq!(ranked.len(), 4);
+    let ssr = ranked.iter().find(|r| r.candidate.as_deref() == Some("国民的アイドル+")).unwrap();
+    let basic = ranked.iter().find(|r| r.candidate.as_deref() == Some("アピールの基本")).unwrap();
+    let skip = ranked.iter().find(|r| r.candidate.is_none()).unwrap();
+    assert_eq!(skip.delta_vs_base, 0.0);
+    assert_eq!(skip.win_rate_vs_base, 0.5);
+    assert!(ssr.delta_vs_base > basic.delta_vs_base);
+
+    // rank_cards with drinks present (multi-threaded pure Rust path)
+    let spec_drinks = sense_stage_spec(vec!["初星水".to_string()]);
+    let ranked_d = rank_cards(
+        &spec_drinks,
+        &card_cands[..2],
+        false,
+        &cards,
+        &drinks,
+        None,
+        RolloutOptions { deals: 8, seed0: 5000, workers: 2 },
+        None,
+    )
+    .unwrap();
+    assert_eq!(ranked_d.len(), 2);
+
+    // rank_upgrades explicit & error on missing card
+    let upgs = vec!["ファンサ".to_string(), "魅惑の視線".to_string(), "アピールの基本".to_string()];
+    let r_up = rank_upgrades(&spec, Some(&upgs), &cards, &drinks, None, opts, None).unwrap();
+    assert_eq!(r_up.len(), 3);
+    assert!(r_up[0].delta_vs_base > 0.0);
+    let err = rank_upgrades(&spec, Some(&["可愛い仕草".to_string()]), &cards, &drinks, None, opts, None);
+    assert!(matches!(err, Err(ProduceError::CardNotInDeck(_))));
+
+    // rank_deletes
+    let dels = vec!["アピールの基本".to_string(), "ファンサ".to_string()];
+    let r_del = rank_deletes(&spec, Some(&dels), true, &cards, &drinks, None, opts, None).unwrap();
+    assert_eq!(r_del.len(), 3);
+
+    // rank_drinks empty slots & full slots replacement
+    let drink_cands = vec!["初星水".to_string(), "ブーストエキス".to_string(), "センブリソーダ".to_string()];
+    let r_dr = rank_drinks(&spec, &drink_cands, 3, true, &cards, &drinks, None, opts, None).unwrap();
+    assert_eq!(r_dr.len(), 4);
+    assert!(r_dr[0].candidate.is_some());
+    assert!(r_dr[0].delta_vs_base > 0.0);
+
+    let full_spec = sense_stage_spec(vec![
+        "烏龍茶".to_string(),
+        "烏龍茶".to_string(),
+        "リカバリドリンク".to_string(),
+    ]);
+    let r_full = rank_drinks(
+        &full_spec,
+        &["ブーストエキス".to_string(), "センブリソーダ".to_string()],
+        3,
+        true,
+        &cards,
+        &drinks,
+        None,
+        RolloutOptions { deals: 12, seed0: 5000, workers: 2 },
+        None,
+    )
+    .unwrap();
+    assert_eq!(r_full.len(), 5);
+    assert!(r_full[0].replace_slot.is_some());
+    assert!(r_full[0].delta_vs_base > 0.0);
+
+    let bad_dr = rank_drinks(
+        &spec,
+        &["存在しないドリンク".to_string()],
+        3,
+        true,
+        &cards,
+        &drinks,
+        None,
+        opts,
+        None,
+    );
+    assert!(matches!(bad_dr, Err(ProduceError::UnknownDrinks(_))));
+}
+
+#[test]
+fn rank_cards_with_real_q_v2_model_if_present() {
+    let Some(model_path) = find_q_v2_npz() else {
+        return;
+    };
+    let model = DistillModel::load(&model_path).unwrap();
+    let cards = load_cards(&rules_dir()).unwrap();
+    let drinks = load_drinks(&rules_dir()).unwrap();
+    let spec = sense_stage_spec(vec!["初星水".to_string()]);
+    let cands = vec!["国民的アイドル+".to_string(), "アピールの基本".to_string()];
+    let opts = RolloutOptions {
+        deals: 12,
+        seed0: 5000,
+        workers: 2,
+    };
+    let ranked = rank_cards(&spec, &cands, true, &cards, &drinks, None, opts, Some(&model)).unwrap();
+    assert_eq!(ranked.len(), 3);
+    let ssr = ranked.iter().find(|r| r.candidate.as_deref() == Some("国民的アイドル+")).unwrap();
+    let basic = ranked.iter().find(|r| r.candidate.as_deref() == Some("アピールの基本")).unwrap();
+    assert!(ssr.delta_vs_base > basic.delta_vs_base);
+}
+
+#[test]
+fn recommend_week_action_and_event_choices() {
+    let m = ProduceMaster::from_json(SYNTHETIC_MASTER_JSON).unwrap();
+
+    // 1. Low stamina -> rest
+    let low_hp = WeekStatus {
+        week: 4,
+        total_weeks: Some(12),
+        stamina: Some(8),
+        max_stamina: Some(40),
+        stats: StatMap::new(300.0, 250.0, 280.0),
+        p_points: 90,
+        ..Default::default()
+    };
+    let opts = vec![
+        WeekOptionInput { kind: Some("lesson".into()), stat: Some("vo".into()), sp: true, ..Default::default() },
+        WeekOptionInput { kind: Some("rest".into()), ..Default::default() },
+    ];
+    let rec = recommend_week_action(&low_hp, &opts, Some(&m), WeekHeuristicParams::default()).unwrap();
+    assert_eq!(rec.kind, "rest");
+    assert_eq!(rec.best_index, 1);
+
+    // 2. Legend 3000 stat cap avoids nearly-capped stat
+    let capped = WeekStatus {
+        week: 14,
+        difficulty: Some("legend".into()),
+        idol: Some("架空花子".into()),
+        stamina: Some(32),
+        max_stamina: Some(40),
+        stats: StatMap::new(2980.0, 1400.0, 1350.0),
+        p_points: 80,
+        ..Default::default()
+    };
+    let opts2 = vec![
+        WeekOptionInput { kind: Some("lesson".into()), stat: Some("vo".into()), sp: true, ..Default::default() },
+        WeekOptionInput { kind: Some("lesson".into()), stat: Some("da".into()), sp: false, ..Default::default() },
+        WeekOptionInput { kind: Some("rest".into()), ..Default::default() },
+    ];
+    let rec2 = recommend_week_action(&capped, &opts2, Some(&m), WeekHeuristicParams::default()).unwrap();
+    assert_eq!(rec2.kind, "lesson");
+    assert_eq!(rec2.stat.as_deref(), Some("da"));
+
+    // 3. Event choice scoring: low HP prefers recovery; tooltip trouble penalty penalizes bad choice
+    let low_ev_state = EventEvalState {
+        stamina: 8,
+        max_stamina: 40,
+        p_points: 100,
+        drinks_count: 0,
+        max_drinks: 3,
+        stats: StatMap::new(400.0, 400.0, 400.0),
+        stat_weights: StatMap::new(1.5, 0.75, 0.75),
+        stat_cap: 3000.0,
+        week: 1,
+        plan: Some("センス".into()),
+        family: Some("lesson_buff".into()),
+        event_phase: Some("early".into()),
+    };
+    let choices = vec![
+        EventChoiceInput {
+            text: "ボーカル上昇+100 / スキルカードを選択して異なる集中関係のスキルカードにチェンジ".into(),
+            tooltip: None,
+        },
+        EventChoiceInput {
+            text: "最大体力の40%分回復 / Pドリンク（SR以上）を選択して獲得 / 集中関係のスキルカードを選択して獲得".into(),
+            tooltip: None,
+        },
+    ];
+    let ranked_ev = rank_event_choices(&choices, &low_ev_state, Some(&m));
+    assert_eq!(ranked_ev[0].choice_index, 1);
+    assert!(ranked_ev[0].matched_effect_id.is_some());
+
+    let tip_bad = score_event_choice("強引に練習する", Some("トラブル追加"), &low_ev_state, Some(&m));
+    let tip_ok = score_event_choice("落ち着いて整える", Some("Vo+40"), &low_ev_state, Some(&m));
+    assert!(tip_bad.trouble_penalty);
+    assert!(tip_ok.score > tip_bad.score);
+}
