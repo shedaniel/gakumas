@@ -25,8 +25,8 @@ from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from gk.config import CONFIG
-from gk.exam import customs, gbench, live, traces
-from gk.gateway import memweb
+from gk.exam import customs, gbench, live, master, traces
+from gk.gateway import labweb, memweb, roadweb
 from gk.exam import stage as exam
 from gk.exam.compiler import ensure_compiled
 from gk.proto import (BUS_STREAM, FLAG_KEY, KIND_JPEG, KIND_OPUS, MEDIA_HEADER, SNAPSHOT_STREAM, envelope,
@@ -420,7 +420,22 @@ async def status_icon(request: Request):
     return FileResponse(target, headers={"Cache-Control": "no-cache"})
 
 
-ROAD = CONFIG.data / "road"
+DATA = CONFIG.data
+ROAD = DATA / "road"
+
+
+async def road_overview(_req: Request):
+    """Aggregated アイドルへの道 progress across all idols and stages 1–27 (gk.gateway.roadweb)."""
+    def _build():
+        master_path = DATA / "master" / "road.json"
+        mroad = master.load_road(master_path) if master_path.is_file() else None
+        return roadweb.overview(ROAD, mroad)
+    return JSONResponse(await asyncio.to_thread(_build), headers={"Cache-Control": "no-cache"})
+
+
+async def lab_summary(_req: Request):
+    """Read-only diagnostics summary: master pin/constants, rule DB, gakumas-bench, traces (gk.gateway.labweb)."""
+    return JSONResponse(await asyncio.to_thread(labweb.summary, DATA), headers={"Cache-Control": "no-cache"})
 
 
 async def memories_list(_req: Request):
@@ -775,6 +790,8 @@ app = Starlette(
         Route("/api/exam/sessions", exam_new, methods=["POST"]),
         Route("/api/exam/sessions/{sid}", exam_get),
         Route("/api/exam/sessions/{sid}/{op}", exam_op, methods=["POST"]),
+        Route("/api/road/overview", road_overview),
+        Route("/api/lab/summary", lab_summary),
         Route("/api/road/traces", road_traces),
         Route("/api/road/traces/{name}", road_trace),
         Route("/api/road/traces/{name}/replay", road_trace_replay, methods=["POST"]),

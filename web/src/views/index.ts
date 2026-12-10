@@ -1,10 +1,12 @@
-import { BookOpen, History, Layers, MonitorPlay, Swords, type LucideIcon } from "lucide-react";
+import { BookOpen, Flag, FlaskConical, History, Layers, MonitorPlay, Swords, type LucideIcon } from "lucide-react";
 import type { ComponentType } from "react";
 import type { Gateway } from "@/lib/gateway";
 import { EmulatorPage } from "./Emulator";
+import { LabPage } from "./Lab";
 import { LivePage } from "./Live";
 import { MemoriesPage } from "./Memories";
 import { ReplaysPage } from "./Replays";
+import { RoadPage } from "./Road";
 import { ZukanPage } from "./Zukan";
 
 /** What every top-level view gets. Views own their whole content area, below nothing. */
@@ -36,8 +38,21 @@ export const VIEWS: ViewDef[] = [
       return { on: state === "running" ? true : state === "exited" || state === "failed" ? false : null, label: `Game ${state}` };
     },
   },
+  {
+    id: "road",
+    label: "Road",
+    icon: Flag,
+    component: RoadPage,
+    status: (gw) => {
+      if (gw.run?.state === "running" && gw.run.proc.startsWith("road-")) {
+        return { on: true, label: gw.run.label };
+      }
+      return undefined;
+    },
+  },
   { id: "zukan", label: "P図鑑", icon: BookOpen, component: ZukanPage },
   { id: "memories", label: "Memories", icon: Layers, component: MemoriesPage },
   { id: "emulator", label: "Emulator", icon: Swords, component: EmulatorPage },
   { id: "replays", label: "Replays", icon: History, component: ReplaysPage },
+  { id: "lab", label: "Lab", icon: FlaskConical, component: LabPage },
 ];
