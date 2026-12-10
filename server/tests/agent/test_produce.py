@@ -2566,6 +2566,83 @@ def test_pdrink_3pick_full_and_two_step_confirm_no_preview_retap(tmp_path: Path)
     assert saved2["drinks"] == ["厳選初星マキアート"]
 
 
+def test_pdrink_receive_blocked_by_cap_two_step_decline(tmp_path: Path):
+    """Regression for live 2-step `受け取るPドリンク` when all 3 P-drink slots are full:
+
+    Step 1: `受け取る` is `state="dim"` with a red `Pドリンク所持上限` warning pill at y≈0.885
+    and an unchecked `受け取らない` checkbox (`kind="text"` at y≈0.788). Tapping drink tiles
+    cannot enable `受け取る`; must tap the `受け取らない` checkbox at y≈0.788.
+    Step 2: Next frame (`47_pdrink_3pick_full.jpg`) turns the bottom button into `primary`
+    orange `受け取らない` at y≈0.857; must tap it to confirm and proceed cleanly.
+    """
+    guard = ProduceGuard()
+    step1_cap_blocked = _view(
+        _el("text", "活動支給", 0.0981, 0.0292, 0.1185, 0.0208),
+        _el("text", "23/36", 0.4519, 0.0396, 0.1593, 0.0281),
+        _el("text", "厳選初星マキアート", 0.3148, 0.3885, 0.3722, 0.0281),
+        _el("text", "受け取らない", 0.3963, 0.775, 0.213, 0.025),
+        _el("tile", "厳選初星マキアート", 0.2185, 0.6427, 0.1778, 0.1000),
+        _el("tile", "アイスコーヒ一", 0.4111, 0.6417, 0.1796, 0.1000),
+        _el("tile", "初星ホエイプロテイン", 0.6056, 0.6417, 0.1778, 0.1000),
+        _el("button", "受け取る", 0.3241, 0.825, 0.3537, 0.0615, state="dim"),
+        _el("button", "Pドリンク所持上限", 0.3648, 0.8729, 0.2722, 0.025, state="primary"),
+        ts=160.0,
+    )
+    step2_47_full = _view(
+        _el("button", "950 審查基準", 0.7352, 0.0187, 0.2241, 0.1083, state="secondary"),
+        _el("button", "受け取らない", 0.2926, 0.7646, 0.4167, 0.0458, state="secondary"),
+        _el("button", "受け取らない", 0.3241, 0.8260, 0.3537, 0.0615, state="primary"),
+        _el("text", "活動支給", 0.0981, 0.0292, 0.1185, 0.0208),
+        _el("text", "23/36", 0.4519, 0.0396, 0.1593, 0.0281),
+        _el("text", "270", 0.5093, 0.0719, 0.1000, 0.0312),
+        _el("text", "Pドリンクを受け取らないで次へ進みます", 0.1833, 0.4792, 0.6296, 0.0240),
+        _el("text", "NEW", 0.2574, 0.6208, 0.1019, 0.0260),
+        _el("tile", "初星ホエイプロテイン", 0.6056, 0.6417, 0.1778, 0.1000),
+        _el("tile", "アイスコーヒ一", 0.4111, 0.6417, 0.1796, 0.1000),
+        _el("tile", "厳選初星マキアート", 0.2185, 0.6427, 0.1778, 0.1000),
+        ts=161.0,
+    )
+
+    dp1 = produce.parse_drink_offers(step1_cap_blocked)
+    assert dp1.is_overflow is False
+    assert dp1.receive_blocked_by_cap is True
+    assert dp1.skip_el is not None
+    assert dp1.skip_el.kind == "text"
+    assert dp1.skip_el.text == "受け取らない"
+    assert abs(dp1.skip_el.centre[1] - 0.7875) < 0.005
+
+    # Step 1: even with weak/empty tracked drinks, never re-tap tiles; tap `受け取らない` checkbox.
+    for drinks in ([], ["初星水", "初星水", "初星水"]):
+        st = produce.ProduceState(
+            run_id="t-cap-blocked",
+            plan="センス",
+            week=13,
+            stamina=23,
+            max_stamina=36,
+            drinks=drinks,
+        )
+        rep1 = produce.scout_scene(step1_cap_blocked, st, deals=8, guard=guard)
+        assert rep1["screen"] == "drink_pick"
+        assert rep1["parsed"]["receive_blocked_by_cap"] is True
+        assert rep1["recommendation"]["action"] == "skip_drink"
+        assert rep1["recommendation"]["reason"] == "receive_blocked_by_cap"
+        assert rep1["planned_tap"] is not None
+        assert rep1["planned_tap"]["label"] == "受け取らない"
+        assert 0.74 <= rep1["planned_tap"]["point"][1] <= 0.81
+
+    # End-to-end 2-step `produce_play`: step 1 checkbox (y≈0.788) -> step 2 primary confirm (y≈0.857).
+    run = FakeProduceRun(
+        [step1_cap_blocked, step2_47_full],
+        args={"dry_run": "0", "plan": "センス", "max_steps": "2"},
+        data_dir=tmp_path / "cap_2step",
+    )
+    asyncio.run(produce.produce_play(run))
+    assert [lbl for lbl, _, _ in run.taps] == ["受け取らない", "受け取らない"]
+    assert abs(run.taps[0][2][1] - 0.7875) < 0.005
+    assert abs(run.taps[1][2][1] - 0.8568) < 0.005
+
+
+
 
 
 

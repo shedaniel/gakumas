@@ -1636,6 +1636,7 @@ class DrinkPickScreen:
     is_overflow: bool = False
     overflow_rows: list[OverflowDrinkRow] = field(default_factory=list)
     remaining_select: int | None = None
+    receive_blocked_by_cap: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -1650,6 +1651,7 @@ class DrinkPickScreen:
             "is_overflow": self.is_overflow,
             "overflow_rows": [r.to_dict() for r in self.overflow_rows],
             "remaining_select": self.remaining_select,
+            "receive_blocked_by_cap": self.receive_blocked_by_cap,
         }
 
 
@@ -1848,7 +1850,7 @@ def _find_picker_skip(v: View, *, extra: Sequence[str] = ()) -> El | None:
         if e.kind not in ("button", "text") or e.centre[1] < 0.72:
             continue
         raw_clean = _clean(e.text)
-        stripped = raw_clean.lstrip("×✕Xx ").strip()
+        stripped = raw_clean.lstrip("×✕Xx□☐☑✓✔[] ").strip()
         low = stripped.lower()
         if not low:
             continue
@@ -1859,7 +1861,13 @@ def _find_picker_skip(v: View, *, extra: Sequence[str] = ()) -> El | None:
             and any(w in low for w in exact)
             and not any(m in raw_clean for m in ("ターン", "以降", "効果", "使用"))
         )
-        if is_exact or is_short_btn:
+        is_decline_checkbox = (
+            e.kind == "text"
+            and 0.74 <= e.centre[1] <= 0.81
+            and len(stripped) <= 8
+            and "受け取らない" in low
+        )
+        if is_exact or is_short_btn or is_decline_checkbox:
             state_rank = 0 if e.state == "primary" else (1 if e.state != "dim" else 2)
             matches.append(
                 (0 if is_exact else 1, 0 if e.kind == "button" else 1, state_rank, -round(e.centre[1], 3), e)
@@ -2177,6 +2185,16 @@ def parse_drink_offers(scene: Any, *, drink_names: Sequence[str] | None = None) 
         confirm_el.state == "primary"
         or (confirm_el.state != "dim" and bool(preview_cands))
     )
+    has_bottom_cap_pill = any(
+        "Pドリンク所持上限" in _clean(e.text) and e.centre[1] >= 0.80
+        for e in v.elements
+    )
+    receive_blocked_by_cap = (
+        has_receive_confirm
+        and confirm_el is not None
+        and confirm_el.state == "dim"
+        and has_bottom_cap_pill
+    )
     is_pitem = explicit_pitem or (not explicit_drink and not all_cands and confirm_receive_primary)
     selected_name: str | None = preview_cands[0].name if (preview_cands and (tile_cands or has_receive_confirm)) else None
     if selected_name is None and confirm_receive_enabled:
@@ -2193,6 +2211,7 @@ def parse_drink_offers(scene: Any, *, drink_names: Sequence[str] | None = None) 
         slot_count=slot_count,
         is_pitem=is_pitem,
         selected_name=selected_name,
+        receive_blocked_by_cap=receive_blocked_by_cap,
     )
 
 
@@ -2529,6 +2548,7 @@ class ProduceState:
     consult_pending_confirm: dict[str, Any] | None = None
     consult_unupgradeable_slots: list[list[int]] = field(default_factory=list)
     consult_last_upgrade_slot: list[int] | None = None
+    drink_cap_skip_pending: bool = False
     last_battle_spec: dict[str, Any] | None = None
     final_rank: str | None = None
     final_score: int | None = None
@@ -3203,6 +3223,51 @@ def scout_scene(
                 "label": dp.confirm_el.text,
                 "point": list(dp.confirm_el.centre),
                 "reason": f"confirm selected P-drink ({picked_name or 'selected'})",
+            }
+            return result
+        # On 2-step `受け取るPドリンク` pickers when all 3 P-drink slots are full, selecting a
+        # drink leaves `受け取る` disabled (`dim`) with a red `Pドリンク所持上限` warning pill
+        # beneath it (`y >= 0.80`). Tapping drink tiles cannot enable `受け取る`; decline via the
+        # 2-step `受け取らない` checkbox -> primary `受け取らない` confirm flow instead.
+        if dp.receive_blocked_by_cap:
+            if dp.skip_el is not None:
+                is_confirm_skip = dp.skip_el.state == "primary" and dp.skip_el.centre[1] >= 0.80
+                skip_label = dp.skip_el.text
+                skip_point = list(dp.skip_el.centre)
+            else:
+                is_confirm_skip = False
+                skip_label = "受け取らない"
+                skip_point = [0.503, 0.788]
+            result["recommendation"] = {
+                "pick": None,
+                "action": "confirm_skip_drink" if is_confirm_skip else "skip_drink",
+                "reason": "receive_blocked_by_cap",
+            }
+            result["planned_tap"] = {
+                "label": skip_label,
+                "point": skip_point,
+                "reason": (
+                    "confirm skip P-drink pick (受け取らない, Pドリンク所持上限)"
+                    if is_confirm_skip
+                    else "skip P-drink pick (受け取らない checkbox, Pドリンク所持上限)"
+                ),
+            }
+            return result
+        if (
+            st.drink_cap_skip_pending
+            and dp.skip_el is not None
+            and dp.skip_el.state == "primary"
+            and dp.skip_el.centre[1] >= 0.80
+        ):
+            result["recommendation"] = {
+                "pick": None,
+                "action": "confirm_skip_drink",
+                "reason": "receive_blocked_by_cap",
+            }
+            result["planned_tap"] = {
+                "label": dp.skip_el.text,
+                "point": list(dp.skip_el.centre),
+                "reason": "confirm skip P-drink pick (受け取らない, Pドリンク所持上限)",
             }
             return result
         is_two_step = confirm_is_receive or (
@@ -4494,20 +4559,27 @@ async def produce_play(r: Run) -> str:
                 # Update running deck/drink/consult state after live picks.
                 if not dry_run:
                     rec = report["recommendation"] or {}
+                    if screen != "drink_pick":
+                        state.drink_cap_skip_pending = False
                     if screen == "card_pick" and rec.get("pick"):
                         state.add_card(str(rec["pick"]))
-                    elif (
-                        screen == "drink_pick"
-                        and rec.get("resulting_drinks") is not None
-                        and rec.get("action") not in (
-                            "select_drink",
-                            "select_drink_slot",
-                            "select_overflow_drink",
-                            "skip_drink",
-                            "confirm_skip_drink",
-                        )
-                    ):
-                        state.drinks = [str(d) for d in rec["resulting_drinks"]]
+                    elif screen == "drink_pick":
+                        act = rec.get("action")
+                        if act == "skip_drink" and rec.get("reason") == "receive_blocked_by_cap":
+                            state.drink_cap_skip_pending = True
+                        elif act in ("confirm_skip_drink", "confirm_drink", "confirm_pitem", "confirm_overflow"):
+                            state.drink_cap_skip_pending = False
+                        if (
+                            rec.get("resulting_drinks") is not None
+                            and act not in (
+                                "select_drink",
+                                "select_drink_slot",
+                                "select_overflow_drink",
+                                "skip_drink",
+                                "confirm_skip_drink",
+                            )
+                        ):
+                            state.drinks = [str(d) for d in rec["resulting_drinks"]]
                     elif screen == "consult":
                         best_c = rec.get("best") or {}
                         bkind = best_c.get("kind")
