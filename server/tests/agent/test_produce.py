@@ -2396,6 +2396,177 @@ def test_pdrink_overflow_checkbox_x_and_picker_warning_pill():
     assert rep_detail["planned_tap"]["label"] == "閉じる"
 
 
+def test_pdrink_3pick_full_and_two_step_confirm_no_preview_retap(tmp_path: Path):
+    """Regression for live `47_pdrink_3pick_full.jpg` and 2-step `受け取るPドリンク` picker:
+
+    1. When `[✓] 受け取らない` is checked on `47_pdrink_3pick_full.jpg`, two `受け取らない`
+       buttons appear: the `secondary` checkbox at y≈0.788 and the `primary` orange confirm
+       button at y≈0.857. Skipping MUST tap the `primary` confirm button (y≈0.857), never
+       toggle the checkbox forever.
+    2. Even with local OCR (no `tile` elements, `Pドリン受け取らないで次へ進みます`),
+       `47_pdrink_3pick_full.jpg` classifies as `drink_pick` (never `unknown`).
+    3. When a drink is ALREADY selected (preview title at y≈0.402 + `受け取る` enabled) —
+       even with all 3 `tile` elements visible, `[ ] 受け取らない` checkbox present, and
+       `len(state.drinks) == 3` — `scout_scene()` confirms via `受け取る` directly and NEVER
+       re-taps the preview title into `Pドリンク詳細`!
+    4. Selecting a drink on the 2-step picker (1st tap on a tile) NEVER mutates `state.drinks`;
+       only confirming `受け取る` updates `state.drinks`.
+    """
+    guard = ProduceGuard()
+
+    # 1. Exact live `/api/scene` from `47_pdrink_3pick_full.jpg` (3 tiles + checked skip).
+    full_47_remote = _view(
+        _el("button", "950 審查基準", 0.7352, 0.0187, 0.2241, 0.1083, state="secondary"),
+        _el("button", "受け取らない", 0.2926, 0.7646, 0.4167, 0.0458, state="secondary"),
+        _el("button", "受け取らない", 0.3241, 0.8260, 0.3537, 0.0615, state="primary"),
+        _el("text", "活動支給", 0.0981, 0.0292, 0.1185, 0.0208),
+        _el("text", "23/36", 0.4519, 0.0396, 0.1593, 0.0281),
+        _el("text", "270", 0.5093, 0.0719, 0.1000, 0.0312),
+        _el("text", "Pドリンクを受け取らないで次へ進みます", 0.1833, 0.4792, 0.6296, 0.0240),
+        _el("text", "NEW", 0.2574, 0.6208, 0.1019, 0.0260),
+        _el("tile", "初星ホエイプロテイン", 0.6056, 0.6417, 0.1778, 0.1000),
+        _el("tile", "アイスコーヒ一", 0.4111, 0.6417, 0.1796, 0.1000),
+        _el("tile", "厳選初星マキアート", 0.2185, 0.6427, 0.1778, 0.1000),
+        ts=150.0,
+    )
+    dp_47 = produce.parse_drink_offers(full_47_remote)
+    assert dp_47.skip_el is not None
+    assert dp_47.skip_el.state == "primary"
+    assert dp_47.skip_el.centre[1] > 0.82
+
+    st_full_strong = produce.ProduceState(
+        run_id="t-47-full",
+        plan="センス",
+        week=1,
+        stamina=30,
+        max_stamina=40,
+        drinks=["厳選初星マキアート", "厳選初星マキアート", "アイスコーヒー"],
+    )
+    rep_skip = produce.scout_scene(full_47_remote, st_full_strong, deals=32, guard=guard)
+    assert rep_skip["screen"] == "drink_pick"
+    assert rep_skip["recommendation"]["action"] == "confirm_skip_drink"
+    assert rep_skip["planned_tap"] is not None
+    assert rep_skip["planned_tap"]["label"] == "受け取らない"
+    # Must tap the bottom orange confirm button (y ≈ 0.857), NOT the checkbox (y ≈ 0.788)!
+    assert rep_skip["planned_tap"]["point"][1] > 0.82
+
+    # With 3 weak drinks held, `47_pdrink_3pick_full.jpg` selects the stronger tile (`厳選初星マキアート`).
+    st_full_weak = produce.ProduceState(
+        run_id="t-47-weak",
+        plan="センス",
+        week=13,
+        stamina=23,
+        max_stamina=36,
+        drinks=["初星水", "初星水", "初星水"],
+    )
+    rep_upgrade = produce.scout_scene(full_47_remote, st_full_weak, deals=8, guard=guard)
+    assert rep_upgrade["screen"] == "drink_pick"
+    assert rep_upgrade["recommendation"]["action"] == "select_drink"
+    assert rep_upgrade["planned_tap"] is not None
+    assert rep_upgrade["planned_tap"]["label"] == "厳選初星マキアート"
+    assert rep_upgrade["planned_tap"]["point"][1] > 0.60
+
+    # 2. Local OCR on `47_pdrink_3pick_full.jpg` (no `tile` elements, truncated `Pドリン受け取らない`).
+    full_47_local = _view(
+        _el("button", "活動支給", 0.000, 0.000, 0.267, 0.127, state="secondary"),
+        _el("button", "受け取らない", 0.293, 0.765, 0.418, 0.047, state="secondary"),
+        _el("button", "受け取らない", 0.324, 0.826, 0.354, 0.059, state="primary"),
+        _el("text", "審查基準", 0.783, 0.024, 0.124, 0.025),
+        _el("text", "23/36", 0.450, 0.040, 0.163, 0.029),
+        _el("text", "270", 0.507, 0.072, 0.102, 0.031),
+        _el("text", "950", 0.748, 0.067, 0.063, 0.020),
+        _el("text", "Pドリン受け取らないで次へ進みます", 0.183, 0.479, 0.630, 0.024),
+        _el("text", "NEW", 0.257, 0.621, 0.102, 0.026),
+        ts=151.0,
+    )
+    rep_local_full = produce.scout_scene(full_47_local, st_full_strong, deals=8, guard=guard)
+    assert rep_local_full["screen"] == "drink_pick"
+    assert rep_local_full["recommendation"]["action"] == "confirm_skip_drink"
+    assert rep_local_full["planned_tap"]["point"][1] > 0.82
+
+    st_empty = produce.ProduceState(run_id="t-47-empty", plan="センス", week=13, stamina=23, max_stamina=36)
+    rep_local_empty = produce.scout_scene(full_47_local, st_empty, deals=8, guard=guard)
+    assert rep_local_empty["screen"] == "drink_pick"
+    assert rep_local_empty["recommendation"]["action"] == "select_drink_slot"
+    assert rep_local_empty["planned_tap"]["point"] == list(produce.PICK_SLOT_3_POINTS[0])
+
+    # 3. 2-step picker with `厳選初星マキアート` ALREADY selected in preview (y≈0.402) + all 3 tiles
+    #    + `[ ] 受け取らない` checkbox + `受け取る` enabled (`secondary` or `primary` with warning pill):
+    #    MUST confirm via `受け取る` even when `len(state.drinks) == 3`, NEVER re-tap y≈0.402!
+    for btn_state in ("primary", "secondary"):
+        selected_with_tiles = _view(
+            _el("text", "活動支給", 0.098, 0.029, 0.118, 0.021),
+            _el("text", "23/36", 0.450, 0.040, 0.160, 0.028),
+            _el("text", "厳選初星マキアート", 0.310, 0.388, 0.380, 0.029),
+            _el("text", "以降、ターン終了時、集中+1", 0.230, 0.435, 0.420, 0.026),
+            _el("tile", "厳選初星マキアート", 0.2185, 0.6427, 0.1778, 0.1000),
+            _el("tile", "アイスコーヒ一", 0.4111, 0.6417, 0.1796, 0.1000),
+            _el("tile", "初星ホエイプロテイン", 0.6056, 0.6417, 0.1778, 0.1000),
+            _el("button", "受け取らない", 0.2926, 0.7646, 0.4167, 0.0458, state="secondary"),
+            _el("button", "受け取る", 0.3241, 0.8260, 0.3537, 0.0615, state=btn_state),
+            ts=152.0,
+        )
+        dp_sel = produce.parse_drink_offers(selected_with_tiles)
+        assert dp_sel.selected_name == "厳選初星マキアート"
+        assert all(c.point[1] >= 0.58 for c in dp_sel.candidates)
+        for st_case in (st_empty, st_full_strong):
+            rep_sel = produce.scout_scene(selected_with_tiles, st_case, deals=8, guard=guard)
+            assert rep_sel["screen"] == "drink_pick"
+            assert rep_sel["recommendation"]["action"] == "confirm_drink"
+            assert rep_sel["recommendation"]["pick"] == "厳選初星マキアート"
+            assert rep_sel["planned_tap"] is not None
+            assert rep_sel["planned_tap"]["label"] == "受け取る"
+            assert rep_sel["planned_tap"]["point"][1] > 0.82
+
+    # 4. Live `produce_play`: 1st tap (select tile) MUST NOT mutate `state.drinks`;
+    #    only 2nd tap (`受け取る`) appends to `state.drinks` (once, not twice!).
+    unselected_3tile = _view(
+        _el("text", "活動支給", 0.098, 0.029, 0.118, 0.021),
+        _el("text", "23/36", 0.450, 0.040, 0.160, 0.028),
+        _el("text", "受け取るPドリンクを選んでください。", 0.202, 0.479, 0.578, 0.024),
+        _el("tile", "厳選初星マキアート", 0.2185, 0.6427, 0.1778, 0.1000),
+        _el("tile", "アイスコーヒ一", 0.4111, 0.6417, 0.1796, 0.1000),
+        _el("tile", "初星ホエイプロテイン", 0.6056, 0.6417, 0.1778, 0.1000),
+        _el("button", "受け取らない", 0.2926, 0.7646, 0.4167, 0.0458, state="secondary"),
+        _el("button", "受け取る", 0.3241, 0.8260, 0.3537, 0.0615, state="dim"),
+        ts=153.0,
+    )
+    selected_3tile = _view(
+        _el("text", "活動支給", 0.098, 0.029, 0.118, 0.021),
+        _el("text", "23/36", 0.450, 0.040, 0.160, 0.028),
+        _el("text", "厳選初星マキアート", 0.310, 0.388, 0.380, 0.029),
+        _el("text", "以降、ターン終了時、集中+1", 0.230, 0.435, 0.420, 0.026),
+        _el("tile", "厳選初星マキアート", 0.2185, 0.6427, 0.1778, 0.1000),
+        _el("tile", "アイスコーヒ一", 0.4111, 0.6417, 0.1796, 0.1000),
+        _el("tile", "初星ホエイプロテイン", 0.6056, 0.6417, 0.1778, 0.1000),
+        _el("button", "受け取らない", 0.2926, 0.7646, 0.4167, 0.0458, state="secondary"),
+        _el("button", "受け取る", 0.3241, 0.8260, 0.3537, 0.0615, state="primary"),
+        ts=154.0,
+    )
+    # 1st tap only: `state.drinks` must still be empty!
+    r1 = FakeProduceRun(
+        [unselected_3tile],
+        args={"dry_run": "0", "plan": "センス", "max_steps": "1"},
+        data_dir=tmp_path / "step1",
+    )
+    asyncio.run(produce.produce_play(r1))
+    assert [lbl for lbl, _, _ in r1.taps] == ["厳選初星マキアート"]
+    saved1 = json.loads(next((tmp_path / "step1" / "produce" / "runs").glob("*.json")).read_text(encoding="utf-8"))
+    assert saved1["drinks"] == []
+
+    # 1st tap (select tile) + 2nd tap (`受け取る` confirm): `state.drinks` has exactly 1 drink!
+    r2 = FakeProduceRun(
+        [unselected_3tile, selected_3tile],
+        args={"dry_run": "0", "plan": "センス", "max_steps": "2"},
+        data_dir=tmp_path / "step2",
+    )
+    asyncio.run(produce.produce_play(r2))
+    assert [lbl for lbl, _, _ in r2.taps] == ["厳選初星マキアート", "受け取る"]
+    saved2 = json.loads(next((tmp_path / "step2" / "produce" / "runs").glob("*.json")).read_text(encoding="utf-8"))
+    assert saved2["drinks"] == ["厳選初星マキアート"]
+
+
+
 
 
 
