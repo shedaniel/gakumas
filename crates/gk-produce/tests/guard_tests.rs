@@ -591,3 +591,44 @@ fn real_danger_screens_over_home_chrome_hard_blocked() {
         assert!(!check_tap(&scene, "プロデュース", "any tap blocked", GuardPolicy::strict()).allowed);
     }
 }
+
+#[test]
+fn safe_in_produce_confirm_dialogs_for_weeks_11_to_18_allowed() {
+    // Live Week 11 `休み確認` modal (`43_week11_rest_confirm.jpg`).
+    let rest_confirm = vec![
+        SceneItem::with_box("dialog", "休み確認", [0.037, 0.477, 0.928, 0.430]),
+        SceneItem::with_box("button", "休み確認", [0.037, 0.477, 0.767, 0.050]),
+        SceneItem::with_box("text", "休んで体力を回復させますか?", [0.083, 0.554, 0.469, 0.024]),
+        SceneItem::with_box("text", "（体力が25回復し、1週経過します）", [0.098, 0.580, 0.541, 0.027]),
+        SceneItem::with_box("button", "× キャンセル", [0.130, 0.876, 0.352, 0.060]),
+        SceneItem::with_box("button", "休む", [0.520, 0.877, 0.354, 0.059]),
+    ];
+    let rep = classify_danger(&rest_confirm);
+    assert!(!rep.dangerous);
+    assert!(check_tap(&rest_confirm, "休む", "confirm rest", GuardPolicy::strict()).allowed);
+    assert!(check_tap(&rest_confirm, "決定", "confirm rest modal", GuardPolicy::strict()).allowed);
+
+    for title in [
+        "お出かけ確認",
+        "追い込みレッスン確認",
+        "追い込みレッスン開始確認",
+        "中間試験開始確認",
+        "最終試験開始確認",
+    ] {
+        let modal = view(&[
+            ("dialog", title),
+            ("text", "開始しますか？"),
+            ("button", "キャンセル"),
+            ("button", "決定"),
+        ]);
+        assert!(!classify_danger(&modal).dangerous, "title={title}");
+        assert!(
+            check_tap(&modal, "決定", "confirm safe modal", GuardPolicy::strict()).allowed,
+            "title={title} should allow 決定"
+        );
+        assert!(
+            check_tap(&modal, "開始する", "start safe modal", GuardPolicy::strict()).allowed,
+            "title={title} should allow 開始する"
+        );
+    }
+}

@@ -501,6 +501,8 @@ _SETUP_MODAL_TITLES: tuple[str, ...] = (
     "獲得ガイド表示設定",
     "レジェンドスキルカード獲得確認",
     "スキルカード獲得確認",
+    "スキルカード強化確認",
+    "スキルカード削除確認",
     "Pドリンク獲得確認",
     "Pアイテム獲得確認",
     "スキルカード詳細",
@@ -508,6 +510,16 @@ _SETUP_MODAL_TITLES: tuple[str, ...] = (
     "Pアイテム詳細",
     "特別指導開始確認",
     "相談開始確認",
+    "休み確認",
+    "休む確認",
+    "お出かけ確認",
+    "おでかけ確認",
+    "追い込みレッスン確認",
+    "追い込みレッスン開始確認",
+    "中間試験開始確認",
+    "中間試験確認",
+    "最終試験開始確認",
+    "最終試験確認",
     "プロデュース再開",
 )
 
@@ -806,8 +818,9 @@ def inspect_produce_screen(scene: Any, *, guard: ProduceGuard | None = None) -> 
         return ScreenInfo("consult", danger, cues, "in-produce 相談 shop")
 
     # 8b. Generic confirmation dialog with side-by-side `キャンセル` (left) + primary/active
-    #     confirm (`決定` / `獲得` / `OK`) on the right (e.g. `レジェンドスキルカード獲得確認`
-    #     even when OCR corrupts the modal title over `SELECT 獲得`).
+    #     confirm (`休む` / `決定` / `獲得` / `開始する` / `交換` / `実行` / `進む` / `はい` / `OK`)
+    #     on the right (e.g. `休み確認`, `レジェンドスキルカード獲得確認` even when OCR corrupts
+    #     the modal title over `SELECT 獲得`).
     active_bottom = [e for e in v.elements if e.kind == "button" and e.state != "dim" and e.centre[1] >= 0.78]
     modal_cancel_left = next(
         (e for e in active_bottom if e.centre[0] < 0.50 and "キャンセル" in _clean(e.text)),
@@ -816,7 +829,23 @@ def inspect_produce_screen(scene: Any, *, guard: ProduceGuard | None = None) -> 
     modal_confirm_right = next(
         (
             e for e in active_bottom
-            if e.centre[0] >= 0.50 and _clean(e.text) in ("決定", "決定する", "獲得", "獲得する", "OK", "はい")
+            if e.centre[0] >= 0.50
+            and _clean(e.text) in (
+                "休む",
+                "決定",
+                "決定する",
+                "獲得",
+                "獲得する",
+                "開始する",
+                "挑戦する",
+                "交換",
+                "交換する",
+                "実行",
+                "実行する",
+                "進む",
+                "はい",
+                "OK",
+            )
         ),
         None,
     )
@@ -824,7 +853,12 @@ def inspect_produce_screen(scene: Any, *, guard: ProduceGuard | None = None) -> 
         has_dialog_el = any(e.kind == "dialog" for e in v.elements)
         has_confirm_copy = any(w in joined for w in ("確認", "しますか", "次回以降表示しない"))
         if has_dialog_el or has_confirm_copy or modal_confirm_right.state == "primary":
-            return ScreenInfo("setup_modal", danger, ("confirm_dialog",), "confirmation modal (キャンセル+決定)")
+            return ScreenInfo(
+                "setup_modal",
+                danger,
+                ("confirm_dialog",),
+                f"confirmation modal (キャンセル+{modal_confirm_right.text})",
+            )
 
     # 9. P-drink / P-item pick / swap modal (check before card_pick when `Pドリンク`/`Pアイテム` is explicit).
     has_card_chrome = any(w in joined for w in ("獲得ガイド", "カード除去", "力ード除去", "再抽選"))
@@ -1394,7 +1428,7 @@ def parse_week_status(
         for prev in dedup:
             same_spot = abs(opt.point[0] - prev.point[0]) < 0.08 and abs(opt.point[1] - prev.point[1]) < 0.08
             same_action = opt.kind == prev.kind and opt.stat == prev.stat and opt.sp == prev.sp
-            if same_spot or (same_action and opt.kind != "lesson"):
+            if same_spot or (same_action and opt.kind not in ("lesson", "oikomi")):
                 dup = True
                 break
         if not dup:
@@ -2111,7 +2145,7 @@ def parse_result_screen(scene: Any) -> dict[str, Any]:
     score = None
     if m := _SCORE_RE.search(joined):
         score = int(m.group(1).replace(",", ""))
-    done_el = _find_any(v, ("完了", "終了", "次へ", "決定", "OK", "閉じる"), ("button",))
+    done_el = _find_any(v, ("完了", "終了", "プロデュース終了", "次へ", "決定", "OK", "閉じる"), ("button",))
     return {
         "rank": rank,
         "score": score,
@@ -3120,14 +3154,36 @@ def scout_scene(
         modal_words = (
             ("閉じる", "OK", "次へ", "決定", "決定する")
             if is_detail_modal
-            else ("再開する", "次へ", "開始する", "決定", "決定する", "獲得", "獲得する", "OK", "閉じる")
+            else (
+                "再開する",
+                "次へ",
+                "休む",
+                "開始する",
+                "挑戦する",
+                "決定",
+                "決定する",
+                "獲得",
+                "獲得する",
+                "交換",
+                "交換する",
+                "実行",
+                "実行する",
+                "進む",
+                "はい",
+                "OK",
+                "閉じる",
+            )
         )
-        # Prefer active (`state != "dim"`) modal buttons in the lower half (`y >= 0.45`) so dimmed
-        # background buttons peeking out at the top edge (`y < 0.15`) are never tapped.
-        active_bottom_btns = [
-            e for e in v.elements
-            if e.kind == "button" and e.state != "dim" and e.centre[1] >= 0.45
-        ]
+        # Prefer active (`state != "dim"`) modal buttons in the lower half (`y >= 0.45`), prioritizing
+        # modal footer buttons (`y >= 0.75`) and `primary` buttons so background buttons peeking out
+        # above the modal are never tapped.
+        active_bottom_btns = sorted(
+            (
+                e for e in v.elements
+                if e.kind == "button" and e.state != "dim" and e.centre[1] >= 0.45
+            ),
+            key=lambda e: (e.centre[1] < 0.75, e.state != "primary"),
+        )
         confirm_btn = next(
             (e for w in modal_words for e in active_bottom_btns if _clean(e.text) == _clean(w)),
             None,

@@ -1818,6 +1818,127 @@ def test_select_acquire_confirm_modal_picker_skip_and_jittery_cycle_breaker(tmp_
     assert saved_3["status"] == "stopped"
 
 
+def test_week11_rest_confirm_modal_and_late_produce_flow(tmp_path: Path):
+    # 1. Exact live regression from `43_week11_rest_confirm.jpg` (Week 11 rest confirmation modal):
+    #    must classify as `setup_modal`, pass `ProduceGuard`, and tap primary `休む` (never `休み確認`
+    #    header or `× キャンセル`).
+    rest_modal = _view(
+        _el("dialog", "休み確認", 0.037, 0.477, 0.928, 0.430),
+        _el("button", "休み確認", 0.037, 0.477, 0.767, 0.050, state="secondary"),
+        _el("button", "残り回数", 0.087, 0.784, 0.207, 0.029, state="primary"),
+        _el("button", "× キャンセル", 0.130, 0.876, 0.352, 0.060, state="secondary"),
+        _el("button", "休む", 0.520, 0.877, 0.354, 0.059, state="primary"),
+        _el("text", "休んで体力を回復させますか?", 0.083, 0.554, 0.469, 0.024),
+        _el("text", "（体力が25回復し、1週経過します）", 0.098, 0.580, 0.541, 0.027),
+        _el("text", "28/36", 0.444, 0.721, 0.161, 0.032),
+        _el("text", "プロデス中にあと4回", 0.413, 0.786, 0.391, 0.024),
+        ts=43.0,
+    )
+    guard = ProduceGuard()
+    st = produce.ProduceState(run_id="t-week11-rest", plan="センス", week=11, stamina=3, max_stamina=36)
+    rep = produce.scout_scene(rest_modal, st, deals=8, guard=guard)
+    assert rep["screen"] == "setup_modal"
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "休む"
+    assert rep["planned_tap"]["point"][0] >= 0.50
+    assert rep["planned_tap"]["point"][1] >= 0.85
+    assert guard.check_tap(rest_modal, "休む", "confirm rest")["decision"] == "allow"
+    assert guard.check_tap(rest_modal, "決定", "confirm rest modal")["decision"] == "allow"
+
+    # Even with a corrupted modal title, side-by-side `× キャンセル` (left) + primary confirm
+    # (`休む` / `開始する` / `交換` / `進む` / `はい`) on the right must classify as `setup_modal`.
+    for confirm_label in ("休む", "開始する", "交換", "進む", "はい"):
+        noisy = _view(
+            _el("dialog", "確認モーダル", 0.037, 0.477, 0.928, 0.430),
+            _el("button", "× キャンセル", 0.130, 0.876, 0.352, 0.060, state="secondary"),
+            _el("button", confirm_label, 0.520, 0.877, 0.354, 0.059, state="primary"),
+            ts=44.0,
+        )
+        rep_n = produce.scout_scene(noisy, st, deals=8)
+        assert rep_n["screen"] == "setup_modal", f"confirm_label={confirm_label}"
+        assert rep_n["planned_tap"]["label"] == confirm_label
+
+    # 2. Safe in-produce confirm modals for Weeks 11-18 (`お出かけ確認`, `追い込みレッスン確認`,
+    #    `最終試験開始確認`, `中間試験開始確認`, `スキルカード強化確認`, `スキルカード削除確認`).
+    for title, btn in (
+        ("お出かけ確認", "決定"),
+        ("追い込みレッスン確認", "開始する"),
+        ("最終試験開始確認", "開始する"),
+        ("中間試験開始確認", "開始する"),
+        ("スキルカード強化確認", "決定"),
+        ("スキルカード削除確認", "決定"),
+    ):
+        modal = _view(
+            _el("dialog", title, 0.04, 0.45, 0.92, 0.45),
+            _el("button", "キャンセル", 0.13, 0.88, 0.35, 0.06, state="secondary"),
+            _el("button", btn, 0.52, 0.88, 0.35, 0.06, state="primary"),
+        )
+        rep_m = produce.scout_scene(modal, st, deals=8)
+        assert rep_m["screen"] == "setup_modal", f"title={title}"
+        assert rep_m["planned_tap"]["label"] == btn
+
+    # 3. Weeks 11-18 schedule + Week 17 追い込みレッスン + Week 18 最終試験 + post-Final-Exam result.
+    w11_view = _view(
+        _el("text", "最終まで 7週", 0.05, 0.04),
+        _el("text", "体力 28/36", 0.65, 0.04),
+        _el("button", "ボーカルレッスン", 0.10, 0.72),
+        _el("button", "休む", 0.72, 0.72),
+    )
+    ws11 = produce.parse_week_status(w11_view)
+    assert ws11.week == 11
+    assert ws11.phase == "final"
+    assert ws11.weeks_to_exam == 7
+
+    w17_oikomi = _view(
+        _el("text", "最終まで 1週", 0.05, 0.04),
+        _el("text", "体力 26/36", 0.65, 0.04),
+        _el("button", "ボーカル 追い込みレッスン", 0.10, 0.72),
+        _el("button", "ダンス 追い込みレッスン", 0.40, 0.72),
+        _el("button", "ビジュアル 追い込みレッスン", 0.70, 0.72),
+    )
+    ws17 = produce.parse_week_status(w17_oikomi)
+    assert ws17.week == 17
+    assert ws17.next_is_exam is True
+    assert len([o for o in ws17.options if o.kind == "oikomi"]) == 3
+    rep17 = produce.scout_scene(w17_oikomi, st, deals=8)
+    assert rep17["screen"] == "week_schedule"
+    assert rep17["recommendation"]["kind"] == "oikomi"
+
+    w18_exam = _view(
+        _el("text", "体力 30/36", 0.65, 0.04),
+        _el("button", "最終試験", 0.30, 0.75, 0.40, 0.08, state="primary"),
+    )
+    rep18 = produce.scout_scene(w18_exam, st, deals=8)
+    assert rep18["screen"] == "week_schedule"
+    assert rep18["recommendation"]["kind"] == "exam"
+    assert rep18["planned_tap"]["label"] == "最終試験"
+
+    # End-to-end `produce_play` from Week 11 rest confirm -> Final exam ranking -> Produce result.
+    ranking_view = _view(
+        _el("text", "1st 18,450 Pt", 0.15, 0.32),
+        _el("text", "2nd 14,200 Pt", 0.15, 0.40),
+        _el("button", "次へ", 0.35, 0.88, 0.30, 0.06, state="primary"),
+        ts=45.0,
+    )
+    result_view = _view(
+        _el("text", "プロデュース結果", 0.20, 0.06),
+        _el("text", "評価ランク S+", 0.25, 0.24),
+        _el("text", "最終評価 14,520", 0.25, 0.34),
+        _el("text", "メモリー生成", 0.25, 0.56),
+        _el("button", "完了", 0.35, 0.88, 0.30, 0.06, state="primary"),
+        ts=46.0,
+    )
+    r = FakeProduceRun(
+        [rest_modal, ranking_view, result_view],
+        args={"dry_run": "0", "max_steps": "10"},
+        data_dir=tmp_path / "week11_to_result",
+    )
+    summary = asyncio.run(produce.produce_play(r))
+    assert "produce complete: rank S+, score 14,520" in summary
+    assert [t[0] for t in r.taps] == ["休む", "次へ", "完了"]
+
+
+
 
 
 
