@@ -16215,13 +16215,13 @@
   },
   "flags": ["once", "unique"],
   "rules": [
-   {"do": "unknown", "text": "次に使用した日が差す方への消費体力を0にする(5回)"},
+   {"do": "next_cost", "value": 0, "uses": 5, "filter": "name:日が差す方へ"},
    {"do": "extra_play"},
    {"do": "card_mod", "scope": "tag:strength", "field": "param", "delta": 11}
   ],
-  "rule_text": "cost 0\nonce, unique\non use: ?「次に使用した日が差す方への消費体力を0にする(5回)」; plays +1; mod tag:strength param +11",
+  "rule_text": "cost 0\nonce, unique\non use: next card [name:日が差す方へ] costs 0 (5 uses); plays +1; mod tag:strength param +11",
   "source_text": ["次に使用した日が差す方への消費体力を0にする（5回）", "スキルカード使用数追加+1", "強気効果のスキルカードのパラメータ値増加+11"],
-  "status": "partial"
+  "status": "ok"
  },
  "勇気を届ける一番星": {
   "plan": "アノマリー",

@@ -164,6 +164,7 @@ pub fn new_state_with_pool<R: ExamRng>(
         next_trigger_id,
         repeat: SmallVec::new(),
         next_cost: None,
+        next_cost_filter: String::new(),
         turn_over: false,
         done: false,
         trouble: 0,
@@ -368,6 +369,24 @@ pub fn eval_cond(s: &State, c: &Cond) -> bool {
                 .count() as f64;
             op.eval_f64(count, *value as f64) != *negate
         }
+        Cond::DeckRarityGe {
+            name,
+            op,
+            value,
+            negate,
+        } => {
+            let min_rank = rarity_rank(name);
+            let count = s
+                .deck
+                .iter()
+                .chain(s.hand.iter())
+                .chain(s.discard.iter())
+                .chain(s.held.iter())
+                .chain(s.removed.iter())
+                .filter(|&&i| rarity_rank(&s.card(i).rarity) >= min_rank)
+                .count() as f64;
+            op.eval_f64(count, *value as f64) != *negate
+        }
         Cond::DebuffCount { op, value, negate } => {
             op.eval_f64(debuff_count(s) as f64, *value as f64) != *negate
         }
@@ -424,6 +443,48 @@ pub fn eval_cond(s: &State, c: &Cond) -> bool {
     }
 }
 
+fn rarity_rank(r: &str) -> u8 {
+    if r.eq_ignore_ascii_case("N") {
+        1
+    } else if r.eq_ignore_ascii_case("R") {
+        2
+    } else if r.eq_ignore_ascii_case("SR") {
+        3
+    } else if r.eq_ignore_ascii_case("SSR") {
+        4
+    } else if r.eq_ignore_ascii_case("LEGEND") {
+        5
+    } else {
+        0
+    }
+}
+
+fn next_cost_matches(c: &Card, filter: &str) -> bool {
+    if filter.is_empty() {
+        return true;
+    }
+    if filter == "active" {
+        return c.card_type == CardType::Active;
+    }
+    if filter == "mental" {
+        return c.card_type == CardType::Mental;
+    }
+    if let Some(target) = filter.strip_prefix("name:") {
+        let base = c.name.trim_end_matches('+');
+        return base == target || c.name.starts_with(target);
+    }
+    true
+}
+
+#[inline]
+fn res_cost_amount(s: &State, amt: i32) -> i32 {
+    if amt > 0 && s.tbuff(TurnBuff::ResCostUp) > 0 {
+        ceil_eps_i32(amt as f64 * DOUBLE_COST_MULT)
+    } else {
+        amt
+    }
+}
+
 /// Stamina cost of card instance `inst`, matching `sim.stamina_cost`.
 pub fn stamina_cost(s: &State, inst: usize) -> i32 {
     let c = s.card(inst);
@@ -432,7 +493,9 @@ pub fn stamina_cost(s: &State, inst: usize) -> i32 {
         cost = w;
     }
     if let Some((nc, _)) = s.next_cost {
-        cost = nc;
+        if next_cost_matches(c, &s.next_cost_filter) {
+            cost = nc;
+        }
     }
     let mut m = stance_cost_mult(s.stance, s.stance_level);
     if s.tbuff(TurnBuff::HalfCost) > 0 {
@@ -468,7 +531,7 @@ pub fn playable(s: &State, inst: usize) -> bool {
         }
     }
     for &(res, amt) in &c.res_costs {
-        if resource_value(s, res) < amt {
+        if resource_value(s, res) < res_cost_amount(s, amt) {
             return false;
         }
     }
@@ -997,6 +1060,76 @@ fn apply_zone<R: ExamRng>(
                 }
             }
         }
+        "play_gen_upgraded" => {
+            let only_unique = src == "unique";
+            let ups: Vec<crate::pool::CardId> = s
+                .pool
+                .all_upgraded()
+                .iter()
+                .copied()
+                .filter(|&cid| {
+                    let c = s.pool.get(cid);
+                    (name.is_empty() || c.rarity.eq_ignore_ascii_case(name))
+                        && (!only_unique || c.unique)
+                })
+                .collect();
+            if !ups.is_empty() {
+                let cid = ups[rng.gen_range(ups.len())];
+                let once = s.pool.get(cid).once;
+                let inst = new_card_inst(s, cid);
+                if once {
+                    s.removed.push(inst);
+                } else {
+                    s.discard.push(inst);
+                }
+                play_card_free(s, rng, inst, 0, false);
+            }
+        }
+        "pad_deck_basic" => {
+            let basics = s.pool.basic_cards();
+            if !basics.is_empty() {
+                let basic_len = basics.len();
+                while s.deck.len() < count {
+                    let cid = s.pool.basic_cards()[rng.gen_range(basic_len)];
+                    let inst = new_card_inst(s, cid);
+                    let pos = rng.gen_range(s.deck.len() + 1);
+                    s.deck.insert(pos, inst);
+                }
+            }
+        }
+        "remove_basic" => {
+            let mut moved = SmallVec::<[usize; 16]>::new();
+            let deck_copy = s.deck.clone();
+            s.deck.clear();
+            for i in deck_copy {
+                if s.card(i).name.contains("基本") {
+                    moved.push(i);
+                } else {
+                    s.deck.push(i);
+                }
+            }
+            let discard_copy = s.discard.clone();
+            s.discard.clear();
+            for i in discard_copy {
+                if s.card(i).name.contains("基本") {
+                    moved.push(i);
+                } else {
+                    s.discard.push(i);
+                }
+            }
+            let hand_copy = s.hand.clone();
+            s.hand.clear();
+            for i in hand_copy {
+                if s.card(i).name.contains("基本") {
+                    moved.push(i);
+                } else {
+                    s.hand.push(i);
+                }
+            }
+            for i in moved {
+                s.removed.push(i);
+            }
+        }
         "move_random" => {
             for _ in 0..count {
                 let mut pool = Vec::new();
@@ -1014,6 +1147,35 @@ fn apply_zone<R: ExamRng>(
                     remove_one(&mut s.discard, pick);
                 }
                 s.deck.push(pick);
+            }
+        }
+        "move_named" if src == "removed" && (where_ == "hand" || where_ == "held") => {
+            let limit = count.max(1);
+            let mut moved = 0usize;
+            let is_idol_unique = name == "アイドル固有スキルカード";
+            let removed_copy = s.removed.clone();
+            for i in removed_copy {
+                if moved >= limit || (where_ == "hand" && s.hand.len() >= HAND_MAX) {
+                    break;
+                }
+                let matched = if is_idol_unique {
+                    s.card(i).unique
+                } else {
+                    s.card(i).name.starts_with(name)
+                };
+                if matched {
+                    if let Some(pos) = s.removed.iter().position(|&x| x == i) {
+                        s.removed.remove(pos);
+                    }
+                    if where_ == "hand" {
+                        s.hand.push(i);
+                        fire_triggers(s, rng, TriggerEvent::Move, "hand", 0, None, Some(i), 0, None, false);
+                    } else {
+                        s.held.push(i);
+                        fire_triggers(s, rng, TriggerEvent::Move, "held", 0, None, Some(i), 0, None, false);
+                    }
+                    moved += 1;
+                }
             }
         }
         "move_named" if where_ == "hand" || where_ == "held" => {
@@ -1547,9 +1709,23 @@ fn run_effects_inner<R: ExamRng>(
                     direct,
                 );
             }
-            Effect::ScorePct { res, pct } => {
+            Effect::ScorePct { res, pct, per } => {
                 let v = source_value(s, *res);
-                score_hit(s, v * pct / 100.0, 1.0, 1.0, 1.0);
+                if let Some(card_name) = per.strip_prefix("removed:") {
+                    let cnt = s
+                        .removed
+                        .iter()
+                        .filter(|&&i| {
+                            let c = s.card(i);
+                            c.name.trim_end_matches('+') == card_name || c.name.starts_with(card_name)
+                        })
+                        .count();
+                    if cnt > 0 {
+                        score_hit(s, v * pct * (cnt as f64) / 100.0, 1.0, 1.0, 1.0);
+                    }
+                } else {
+                    score_hit(s, v * pct / 100.0, 1.0, 1.0, 1.0);
+                }
             }
             Effect::If { cond, then } => {
                 if eval_cond(s, cond) {
@@ -1697,8 +1873,13 @@ fn run_effects_inner<R: ExamRng>(
                     turns: *turns,
                 });
             }
-            Effect::NextCost { value, uses } => {
+            Effect::NextCost {
+                value,
+                uses,
+                filter,
+            } => {
                 s.next_cost = Some((*value, *uses));
+                s.next_cost_filter = filter.clone();
             }
             Effect::ExtraTurn { n } => {
                 if *n > 0 {
@@ -1824,6 +2005,17 @@ fn trigger_matches(
 /// Cost-free self-replay of a card instance (`再演` / `ExamStatusEnchantEncore`).
 /// Does not consume plays or costs, does not move the card, and does not re-install `Effect::Replay`.
 fn replay_card<R: ExamRng>(s: &mut State, rng: &mut R, inst: usize, depth: u8) {
+    play_card_free(s, rng, inst, depth, true);
+}
+
+/// Play a card instance without paying costs or plays_left (used by `再演` replay and `play_gen_upgraded`).
+fn play_card_free<R: ExamRng>(
+    s: &mut State,
+    rng: &mut R,
+    inst: usize,
+    depth: u8,
+    is_replay: bool,
+) {
     let cid = s.cards[inst];
     let card_type = s.pool.get(cid).card_type;
 
@@ -1854,7 +2046,7 @@ fn replay_card<R: ExamRng>(s: &mut State, rng: &mut R, inst: usize, depth: u8) {
     let pool_clone = Arc::clone(&s.pool);
     let card_effects = &pool_clone.get(cid).effects;
     for _ in 0..reps {
-        run_effects_inner(s, card_effects, rng, Some(inst), depth + 1, first_genki_idx, true, true);
+        run_effects_inner(s, card_effects, rng, Some(inst), depth + 1, first_genki_idx, true, is_replay);
     }
 
     fire_triggers(s, rng, TriggerEvent::Used, "", 0, Some(cid), Some(inst), depth + 1, None, false);
@@ -2122,7 +2314,14 @@ pub fn apply<R: ExamRng>(s: &mut State, action: Action, rng: &mut R) {
     let cid = s.cards[inst];
     let cost = stamina_cost(s, inst);
     if let Some((v, uses)) = s.next_cost {
-        s.next_cost = if uses > 1 { Some((v, uses - 1)) } else { None };
+        if next_cost_matches(s.pool.get(cid), &s.next_cost_filter) {
+            if uses > 1 {
+                s.next_cost = Some((v, uses - 1));
+            } else {
+                s.next_cost = None;
+                s.next_cost_filter.clear();
+            }
+        }
     }
 
     let (direct, card_type, once, res_costs) = {
@@ -2151,7 +2350,7 @@ pub fn apply<R: ExamRng>(s: &mut State, action: Action, rng: &mut R) {
 
     if !res_costs.is_empty() {
         for (res, amt) in res_costs {
-            consume_res(s, res, amt);
+            consume_res(s, res, res_cost_amount(s, amt));
         }
         fire_triggers(s, rng, TriggerEvent::CostBuff, "", 0, Some(cid), Some(inst), 0, None, false);
     }

@@ -372,6 +372,8 @@ struct StateSnapshot {
     repeat: Vec<(i32, bool, i32, Option<i32>)>,
     #[serde(default)]
     next_cost: Option<(i32, i32)>,
+    #[serde(default)]
+    next_cost_filter: String,
 
     #[serde(default)]
     turn_over: bool,
@@ -630,7 +632,7 @@ fn build_state_from_snapshot(
     }
     s.stance_changes = snap.stance_changes;
 
-    s.tbuff = [0; 14];
+    s.tbuff = [0; 15];
     s.no_tag_buffs.clear();
     for (k, v) in snap.tbuff {
         if let Some(tb) = TurnBuff::from_name(&k) {
@@ -736,6 +738,7 @@ fn build_state_from_snapshot(
         })
         .collect();
     s.next_cost = snap.next_cost;
+    s.next_cost_filter = snap.next_cost_filter;
     s.turn_over = snap.turn_over;
     s.done = snap.done;
     s.trouble = snap.trouble;
@@ -1791,7 +1794,7 @@ impl PyExam {
 
     #[getter]
     fn tbuff(&self) -> HashMap<String, i32> {
-        const ALL: [TurnBuff; 14] = [
+        const ALL: [TurnBuff; 15] = [
             TurnBuff::HalfCost,
             TurnBuff::DoubleCost,
             TurnBuff::NoGenki,
@@ -1806,6 +1809,7 @@ impl PyExam {
             TurnBuff::Anxiety,
             TurnBuff::Whim,
             TurnBuff::Slump,
+            TurnBuff::ResCostUp,
         ];
         let mut out = HashMap::new();
         for tb in ALL {
@@ -1824,7 +1828,7 @@ impl PyExam {
 
     #[setter]
     fn set_tbuff(&mut self, map: HashMap<String, i32>) {
-        self.state.tbuff = [0; 14];
+        self.state.tbuff = [0; 15];
         self.state.no_tag_buffs.clear();
         for (k, v) in map {
             if v <= 0 {
@@ -1898,7 +1902,7 @@ impl PyExam {
 
     #[getter]
     fn fresh(&self) -> Vec<String> {
-        const ALL: [TurnBuff; 14] = [
+        const ALL: [TurnBuff; 15] = [
             TurnBuff::HalfCost,
             TurnBuff::DoubleCost,
             TurnBuff::NoGenki,
@@ -1913,6 +1917,7 @@ impl PyExam {
             TurnBuff::Anxiety,
             TurnBuff::Whim,
             TurnBuff::Slump,
+            TurnBuff::ResCostUp,
         ];
         let mut out = Vec::new();
         if (self.state.fresh_res & FRESH_GOOD) != 0 {
@@ -2004,6 +2009,9 @@ impl PyExam {
     #[setter]
     fn set_next_cost(&mut self, v: Option<(i32, i32)>) {
         self.state.next_cost = v;
+        if v.is_none() {
+            self.state.next_cost_filter.clear();
+        }
     }
 
     #[getter]

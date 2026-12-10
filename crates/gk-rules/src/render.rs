@@ -40,6 +40,12 @@ pub fn render_cond(c: &Cond) -> String {
             value,
             negate,
         } => maybe_not(*negate, format!("removed ({name}){}{value}", op.as_text())),
+        Cond::DeckRarityGe {
+            name,
+            op,
+            value,
+            negate,
+        } => maybe_not(*negate, format!("cards ({name}+){}{value}", op.as_text())),
         Cond::DebuffCount { op, value, negate } => {
             maybe_not(*negate, format!("debuffs{}{value}", op.as_text()))
         }
@@ -198,7 +204,14 @@ pub fn render_effect(e: &Effect) -> String {
             }
             s
         }
-        Effect::ScorePct { res, pct } => format!("score {}% of {}", fmt_num(*pct), res.as_str()),
+        Effect::ScorePct { res, pct, per } => {
+            let s = format!("score {}% of {}", fmt_num(*pct), res.as_str());
+            if per.is_empty() {
+                s
+            } else {
+                format!("{s} per {per}")
+            }
+        }
         Effect::Gain {
             res,
             amount,
@@ -334,11 +347,20 @@ pub fn render_effect(e: &Effect) -> String {
             }
             s
         }
-        Effect::NextCost { value, uses } => {
-            if *uses != 1 {
-                format!("next card costs {value} ({uses} uses)")
+        Effect::NextCost {
+            value,
+            uses,
+            filter,
+        } => {
+            let who = if filter.is_empty() {
+                String::new()
             } else {
-                format!("next card costs {value}")
+                format!(" [{filter}]")
+            };
+            if *uses != 1 {
+                format!("next card{who} costs {value} ({uses} uses)")
+            } else {
+                format!("next card{who} costs {value}")
             }
         }
         Effect::If { cond, then } => format!("if {}: {}", render_cond(cond), render_body(then)),

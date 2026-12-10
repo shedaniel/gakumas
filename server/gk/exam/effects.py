@@ -63,9 +63,10 @@ class Score(Effect):
 
 @dataclass(frozen=True, slots=True)
 class ScorePct(Effect):
-    """XのN%分パラメータ上昇. `res` may also be 'consumed_genki' or 'fullpower_total'."""
+    """XのN%分パラメータ上昇. `res` may also be 'consumed_genki' or 'fullpower_total'. `per`: optional 'removed:<name>'."""
     res: str
     pct: float
+    per: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -192,9 +193,10 @@ class RepeatNext(Effect):
 
 @dataclass(frozen=True, slots=True)
 class NextCost(Effect):
-    """次に使用したスキルカードの消費体力をNにする(N回)."""
+    """次に使用したスキルカードの消費体力をNにする(N回). Optional `filter`: '', 'active', 'mental', or 'name:<card>'."""
     value: int
     uses: int = 1
+    filter: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -486,6 +488,10 @@ def _cond(text: str) -> Cond | None:
     if m:
         op = {"以上": ">=", "以下": "<=", "未満": "<", None: ">="}[m.group(2)]
         return Cond("removed_ge", op=op, value=int(m.group(1)))
+    m = re.fullmatch(r"スキルカード\(([A-Z]+)以上\)が(\d+)枚(以上|以下|未満)?", t)
+    if m:
+        op = {"以上": ">=", "以下": "<=", "未満": "<", None: ">="}[m.group(3)]
+        return Cond("deck_rarity_ge", name=m.group(1), op=op, value=int(m.group(2)))
     m = re.fullmatch(r"山札か捨札にあるスキルカードが(\d+)枚以上", t)
     if m:
         return Cond("pile_ge", value=int(m.group(1)))
@@ -564,7 +570,7 @@ def _cardmods(p: _P, scope: str) -> list[Effect] | None:
     return [CardMod(sc, f, d, int(lim.group(1)) if lim else None) for sc, f, d in out]
 
 
-_EVENT_FILTER = r"(?:(アクティブ|メンタル)|(強気|温存|全力|好印象|元気|好調|集中|やる気)効果の(?:アクティブ|メンタル)?)?"
+_EVENT_FILTER = r"(?:(アクティブ|メンタル)|(強気|温存|全力|好印象|元気|好調|集中|やる気|体力回復)効果の(?:アクティブ|メンタル)?)?"
 
 
 def _event(p: _P) -> dict | None:
@@ -613,7 +619,8 @@ def _filt(m) -> str:
     if m.group(1):
         parts.append({"アクティブ": "active", "メンタル": "mental"}[m.group(1)])
     elif m.group(2):
-        parts.append("tag:" + (STANCES.get(m.group(2)) or RES[m.group(2)]))
+        tag = "heal" if m.group(2) == "体力回復" else (STANCES.get(m.group(2)) or RES[m.group(2)])
+        parts.append("tag:" + tag)
     if len(m.groups()) >= 3 and m.group(3):
         parts.append("rarity:" + m.group(3).replace("、", ","))
     return "+".join(parts)
@@ -735,6 +742,8 @@ def _item(p: _P) -> list[Effect] | None:
         d.pop("turns", None)
         d.pop("mot_mult", None)
         return [Score(int(mm.group(1)), **d)]
+    if mm := p.m(rf"除外にある(.+?)1枚につき、({RES_RE})の(\d+)%分パラメータ上昇"):
+        return [ScorePct(RES[mm.group(2)], int(mm.group(3)), per="removed:" + mm.group(1))]
     if mm := p.m(rf"(累積全力値|(?:レッスン|試験・ステージ)中に消費した(?:元気|体力)|{RES_RE})の(\d+)%分パラメータ上昇"):
         w = mm.group(1)
         src = ("fullpower_total" if w == "累積全力値" else "consumed_genki" if w.endswith("消費した元気")
@@ -761,7 +770,10 @@ def _item(p: _P) -> list[Effect] | None:
     if mm := p.m(r"好印象追加発動\+(\d+)\((\d+)ターン\)"):
         return [Buff("impression_extra", int(mm.group(1)), int(mm.group(2)))]
     if mm := p.m(rf"({RES_RE})のN?(\d+)%分({RES_RE})増加"):
-        return [Convert(RES[mm.group(1)], int(mm.group(2)), RES[mm.group(3)])]
+        out_c: list[Effect] = [Convert(RES[mm.group(1)], int(mm.group(2)), RES[mm.group(3)])]
+        if m2 := p.m(rf"させ、({RES_RE})を(\d+|半分)にする"):
+            out_c.append(SetRes(RES[m2.group(1)], 0 if m2.group(2) == "半分" else int(m2.group(2)), m2.group(2) == "半分"))
+        return out_c
     if mm := p.m(rf"レッスン中に消費した({RES_RE})のN?(\d+)%分({RES_RE})増加"):
         return [Convert("consumed_" + RES[mm.group(1)], int(mm.group(2)), RES[mm.group(3)])]
     if mm := p.m(r"最大体力の(\d+)%分体力回復"):
@@ -778,6 +790,8 @@ def _item(p: _P) -> list[Effect] | None:
     # buffs
     if mm := p.m(r"消費体力(減少|増加)(\d+)ターン"):
         return [Buff("half_cost" if mm.group(1) == "減少" else "double_cost", 0, int(mm.group(2)))]
+    if mm := p.m(r"強化状態コスト増加(\d+)ターン"):
+        return [Buff("res_cost_up", 0, int(mm.group(1)))]
     if mm := p.m(r"消費体力追加(\d+)"):
         return [Buff("cost_add", int(mm.group(1)))]
     if mm := p.m(r"消費体力削減(\d+)"):
@@ -867,6 +881,12 @@ def _item(p: _P) -> list[Effect] | None:
         return [Zone("unremove", src="rarity", name=mm.group(1).replace("、", ","), where="bottom")]
     if p.m(r"ランダムな山札か捨札の眠気を除外に移動"):
         return [Zone("remove_sleepy")]
+    if mm := p.m(r"山札にあるスキルカードが(\d+)枚になるように、ランダムな名前に「基本」を含むスキルカードを、山札のランダムな位置に生成"):
+        return [Zone("pad_deck_basic", n=int(mm.group(1)), where="random")]
+    if p.m(r"名前に「基本」を含むスキルカードを除外に移動"):
+        return [Zone("remove_basic")]
+    if mm := p.m(r"ランダムな生成した強化済み(固有)?スキルカード(?:\(([A-Z]+)\))?を、コストを消費せず使用"):
+        return [Zone("play_gen_upgraded", src="unique" if mm.group(1) else "", name=mm.group(2) or "")]
     if mm := p.m(r"ランダムな強化済みスキルカード(?:\(([A-Z]+)\))?を、手札に生成"):
         return [Zone("gen_upgraded_to_hand", name=mm.group(1) or "")]
     if mm := p.m(r"ランダムな(?:山札か捨札(?:にある|の)?)(アクティブ)?スキルカード(?:\((\w+)\))?(?:(\d+)枚)?を山札の一番上に移動"):
@@ -874,6 +894,8 @@ def _item(p: _P) -> list[Effect] | None:
     if mm := p.m(r"ランダムな手札にある(アクティブ|メンタル)?スキルカード\((\w+)\)(\d+)枚をコストを消費せず使用"):
         flt = ({"アクティブ": "active", "メンタル": "mental"}[mm.group(1)] + "+" if mm.group(1) else "") + mm.group(2)
         return [Zone("play_random_hand", int(mm.group(3)), name=flt)]
+    if mm := p.m(r"除外にある(.+?)(?:\+)?(\d+)枚を手札に移動"):
+        return [Zone("move_named", int(mm.group(2)), src="removed", where="hand", name=mm.group(1))]
     if mm := p.m(r"山札か捨札にある(.+?)(?:\+)?(\d+)?枚?を手札に移動"):
         return [Zone("move_named", int(mm.group(2) or 1), src="pile", where="hand", name=mm.group(1))]
     if mm := p.m(r"(.+?)を山札の一番上に(生成|移動)"):
@@ -883,8 +905,11 @@ def _item(p: _P) -> list[Effect] | None:
     if mm := p.m(r"次に使用する(アクティブ)?スキルカードの効果をもう(\d+)回発動(?:\((\d+)回(?:・(\d+)ターン)?\))?"):
         # the (N回) can be cut off by the schedule read: then one use, the least the text promises
         return [RepeatNext(int(mm.group(2)), bool(mm.group(1)), int(mm.group(3) or 1), int(mm.group(4)) if mm.group(4) else None)]
-    if mm := p.m(r"次に使用したスキルカードの消費体力を(\d+)にする\((\d+)回\)"):
-        return [NextCost(int(mm.group(1)), int(mm.group(2)))]
+    if mm := p.m(r"次に使用した(アクティブ|メンタル)?スキルカードの消費体力を(\d+)にする\((\d+)回\)"):
+        flt = {"アクティブ": "active", "メンタル": "mental"}.get(mm.group(1) or "", "")
+        return [NextCost(int(mm.group(2)), int(mm.group(3)), filter=flt)]
+    if mm := p.m(r"次に使用した(.+?)の消費体力を(\d+)にする\((\d+)回\)"):
+        return [NextCost(int(mm.group(2)), int(mm.group(3)), filter="name:" + mm.group(1))]
     if mm := p.m(rf"山札か捨札にあるスキルカード(\d+)枚につき、({RES_RE})\+(\d+)"):
         return [Gain(RES[mm.group(2)], int(mm.group(3)), per_used=(-int(mm.group(1)), int(mm.group(3))))]
 

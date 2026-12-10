@@ -355,6 +355,14 @@ pub enum Cond {
         #[serde(default, skip_serializing_if = "is_false")]
         negate: bool,
     },
+    DeckRarityGe {
+        name: String,
+        #[serde(default = "default_ge", skip_serializing_if = "is_default_ge")]
+        op: CmpOp,
+        value: i32,
+        #[serde(default, skip_serializing_if = "is_false")]
+        negate: bool,
+    },
     DebuffCount {
         #[serde(default = "default_ge", skip_serializing_if = "is_default_ge")]
         op: CmpOp,
@@ -508,6 +516,8 @@ pub enum Effect {
     ScorePct {
         res: ValueSource,
         pct: f64,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        per: String,
     },
     Gain {
         res: Resource,
@@ -601,6 +611,8 @@ pub enum Effect {
         value: i32,
         #[serde(default = "default_one_i32", skip_serializing_if = "is_one_i32")]
         uses: i32,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        filter: String,
     },
     If {
         cond: Cond,
@@ -923,6 +935,9 @@ pub fn collect_effect_tags(effects: &[Effect]) -> BTreeSet<String> {
         }
         Effect::Stance { kind, .. } => {
             tags.insert(kind.as_str().to_string());
+        }
+        Effect::Heal { .. } => {
+            tags.insert("heal".to_string());
         }
         _ => {}
     });

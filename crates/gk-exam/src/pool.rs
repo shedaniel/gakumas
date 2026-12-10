@@ -23,7 +23,7 @@ fn compute_eval_info(card: &Card) -> CardEvalInfo {
     fn walk(effs: &[Effect], info: &mut CardEvalInfo) {
         for e in effs {
             match e {
-                Effect::ScorePct { res, pct } => match res {
+                Effect::ScorePct { res, pct, .. } => match res {
                     ValueSource::Genki => info.genki_pct += pct / 100.0,
                     ValueSource::Motivation => info.mot_pct += pct / 100.0,
                     ValueSource::Impression => info.imp_pct += pct / 100.0,
@@ -75,6 +75,8 @@ pub struct CardPool {
     upgrade_of: Vec<Option<CardId>>,
     sleepy_id: CardId,
     free_upgraded: Vec<CardId>,
+    all_upgraded: Vec<CardId>,
+    basic_cards: Vec<CardId>,
 }
 
 impl CardPool {
@@ -139,15 +141,24 @@ impl CardPool {
             })
             .collect();
 
-        // Free-plan upgraded non-trouble cards from lib (for gen_upgraded_to_hand)
+        // Free-plan upgraded non-trouble cards from lib (for gen_upgraded_to_hand),
+        // all upgraded non-trouble cards (for play_gen_upgraded),
+        // and non-upgraded basic cards whose name contains 「基本」 (for pad_deck_basic).
         let mut free_upgraded = Vec::new();
+        let mut all_upgraded = Vec::new();
+        let mut basic_cards = Vec::new();
         for (name, c) in lib {
-            if c.upgraded
-                && c.card_type != CardType::Trouble
-                && (c.plan.is_empty() || c.plan == "フリー")
-            {
-                if let Some(&id) = by_name.get(name) {
-                    free_upgraded.push(id);
+            if c.card_type == CardType::Trouble {
+                continue;
+            }
+            if let Some(&id) = by_name.get(name) {
+                if c.upgraded {
+                    all_upgraded.push(id);
+                    if c.plan.is_empty() || c.plan == "フリー" {
+                        free_upgraded.push(id);
+                    }
+                } else if c.name.contains("基本") {
+                    basic_cards.push(id);
                 }
             }
         }
@@ -160,6 +171,8 @@ impl CardPool {
             upgrade_of,
             sleepy_id,
             free_upgraded,
+            all_upgraded,
+            basic_cards,
         };
         (pool, deck_ids)
     }
@@ -230,6 +243,16 @@ impl CardPool {
     #[inline]
     pub fn free_upgraded(&self) -> &[CardId] {
         &self.free_upgraded
+    }
+
+    #[inline]
+    pub fn all_upgraded(&self) -> &[CardId] {
+        &self.all_upgraded
+    }
+
+    #[inline]
+    pub fn basic_cards(&self) -> &[CardId] {
+        &self.basic_cards
     }
 
     pub fn id_by_name(&self, name: &str) -> Option<CardId> {

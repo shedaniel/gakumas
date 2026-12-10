@@ -410,10 +410,14 @@ def convert(problem: dict, slot: int = 0, data: dict | None = None) -> dict:
         types = ["?"] * turns
         reasons.append("no turn types for this slot (all ?)")
     types = (types + ["?"] * turns)[:turns]
+    is_lesson = (scene.get("kind") == "lesson") or (lo.get("round") == "lesson")
     permils = lo.get("score_bonus_permils") or []
     if len(permils) != 3:
-        fatal.append("no score multipliers")
-        permils = [1000, 1000, 1000]
+        if is_lesson:
+            permils = [1000, 1000, 1000]
+        else:
+            fatal.append("no score multipliers")
+            permils = [1000, 1000, 1000]
     mults = {k: round(v / 1000, 4) for k, v in zip(("vo", "da", "vi"), permils)}
     if lo.get("lesson_limit_up_score"):
         reasons.append("lesson score cap not simulated")
@@ -433,6 +437,8 @@ def convert(problem: dict, slot: int = 0, data: dict | None = None) -> dict:
                        "item_names": item_names, "status": status, "reasons": reasons,
                        "best_known": best_known(data, problem["id"]).get(slot)},
         }
+        if is_lesson:
+            config["is_lesson"] = True
         if rv:
             config["rivals"] = rv
             config["target"] = rv[0]["max"] + 1

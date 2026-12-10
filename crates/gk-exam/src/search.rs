@@ -473,7 +473,7 @@ fn eval_triggers_val(
                         * good_m;
                     val += fires * hit * eff_avg_m;
                 }
-                Effect::ScorePct { res, pct } => match res {
+                Effect::ScorePct { res, pct, .. } => match res {
                     ValueSource::Genki => {
                         val += fires
                             * (pct / 100.0)
@@ -584,7 +584,7 @@ fn eval_if_then_reward(
                     rew += value * 30.0 * (s.debuff_order.len().min(6) as f64) * tm_raw;
                 }
                 "cost_add" | "whim" | "no_active" | "no_mental" | "no_card" | "slump"
-                | "double_cost" | "bad" | "anxiety" | "no_genki" => {
+                | "double_cost" | "res_cost_up" | "bad" | "anxiety" | "no_genki" => {
                     let dt = turns
                         .map(|t| (t.max(0) as usize).min(rem_after))
                         .unwrap_or(rem_after)
@@ -593,7 +593,7 @@ fn eval_if_then_reward(
                 }
                 _ => {}
             },
-            Effect::ScorePct { res, pct } => match res {
+            Effect::ScorePct { res, pct, .. } => match res {
                 ValueSource::Genki => {
                     rew += (pct / 100.0)
                         * (s.genki as f64 + s.motivation as f64 * dist_f * 0.5)
@@ -674,6 +674,7 @@ fn eval_if_then_reward(
                         Effect::ScorePct {
                             res: ValueSource::Genki,
                             pct,
+                            ..
                         } => {
                             rew += rem_f
                                 * (pct / 100.0)
@@ -756,7 +757,7 @@ fn eval_delayed_val(
                     let hit = (*value as f64 + s.focus as f64 * focus_mult) * (*times as f64) * gm;
                     val += hit * tm_eff * 0.85;
                 }
-                Effect::ScorePct { res, pct } => {
+                Effect::ScorePct { res, pct, .. } => {
                     let src = match res {
                         ValueSource::Genki => s.genki as f64,
                         ValueSource::Impression => s.impression as f64,
@@ -2888,6 +2889,9 @@ fn beam_state_key(s: &State, root_cand: usize, preserve_discard_order: bool) -> 
     );
     if let Some((a, b)) = s.next_cost {
         hash_mix2(&mut h1, &mut h2, ((a as u32 as u64) << 32) | (b as u32 as u64));
+        for &byte in s.next_cost_filter.as_bytes() {
+            hash_mix(&mut h1, byte as u64);
+        }
     }
 
     // Hand

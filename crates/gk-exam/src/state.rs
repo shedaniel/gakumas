@@ -104,9 +104,10 @@ pub enum TurnBuff {
     Anxiety = 11,
     Whim = 12,
     Slump = 13,
+    ResCostUp = 14,
 }
 
-pub const TURN_BUFF_COUNT: usize = 14;
+pub const TURN_BUFF_COUNT: usize = 15;
 
 impl TurnBuff {
     pub fn from_name(s: &str) -> Option<Self> {
@@ -125,6 +126,7 @@ impl TurnBuff {
             "anxiety" => TurnBuff::Anxiety,
             "whim" => TurnBuff::Whim,
             "slump" => TurnBuff::Slump,
+            "res_cost_up" => TurnBuff::ResCostUp,
             _ => return None,
         })
     }
@@ -145,6 +147,7 @@ impl TurnBuff {
             TurnBuff::Anxiety => "anxiety",
             TurnBuff::Whim => "whim",
             TurnBuff::Slump => "slump",
+            TurnBuff::ResCostUp => "res_cost_up",
         }
     }
 }
@@ -157,6 +160,7 @@ pub fn is_debuff_kind(kind: &str) -> bool {
             | "bad"
             | "anxiety"
             | "double_cost"
+            | "res_cost_up"
             | "no_genki"
             | "no_heal"
             | "whim"
@@ -440,6 +444,7 @@ pub struct State {
     pub next_trigger_id: u64,
     pub repeat: SmallVec<[RepeatEntry; 4]>,
     pub next_cost: Option<(i32, i32)>,
+    pub next_cost_filter: String,
 
     pub turn_over: bool,
     pub done: bool,

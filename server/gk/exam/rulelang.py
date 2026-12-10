@@ -149,6 +149,7 @@ def render_cond(c: Cond) -> str:
         "any_stance": "any stance", "turn_ge": f"turn>={v}", "turns_left_le": f"turns left<={v}",
         "last_turn": "last turn", "turn_eq": f"turn={v}", "trouble_ge": f"troubles>={v}",
         "removed_ge": f"removed{op}{v}", "removed_rarity": f"removed ({c.name}){op}{v}",
+        "deck_rarity_ge": f"cards ({c.name}+){op}{v}",
         "debuff_count": f"debuffs{op}{v}", "pile_ge": f"deck+discard>={v}",
         "pile_trouble_ge": f"trouble in deck+discard>={v}", "stance_count": f"times {c.name}{op}{v}",
         "stance_changes": f"stance changes{op}{v}", "clear_pct_le": f"clear<={v}%",
@@ -218,7 +219,8 @@ def render_effect(e: Effect) -> str:
             extra.append(f"+{e.per_used[1]} per {e.per_used[0]} cards used")
         return s + (f" ({', '.join(extra)})" if extra else "")
     if t == "ScorePct":
-        return f"score {_n(e.pct)}% of {e.res}"
+        s = f"score {_n(e.pct)}% of {e.res}"
+        return f"{s} per {e.per}" if e.per else s
     if t == "Gain":
         s = f"gain {e.res} +{_n(e.amount)}"
         extra = []
@@ -270,7 +272,8 @@ def render_effect(e: Effect) -> str:
         return (f"repeat next {'active ' if e.active_only else ''}card +{e.n}"
                 + (f" ({', '.join(extra)})" if extra else ""))
     if t == "NextCost":
-        return f"next card costs {e.value}" + (f" ({e.uses} uses)" if e.uses != 1 else "")
+        who = f" [{e.filter}]" if e.filter else ""
+        return f"next card{who} costs {e.value}" + (f" ({e.uses} uses)" if e.uses != 1 else "")
     if t == "If":
         return f"if {render_cond(e.cond)}: {_body(e.then)}"
     if t == "Delayed":

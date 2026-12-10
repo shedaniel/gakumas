@@ -121,11 +121,11 @@
   "plan": "フリー",
   "rarity": "SSR",
   "rules": [
-   {"do": "unknown", "text": "ランダムな生成した強化済み固有スキルカード(SSR)を、コストを消費せず使用"}
+   {"do": "zone", "op": "play_gen_upgraded", "src": "unique", "name": "SSR"}
   ],
-  "rule_text": "?「ランダムな生成した強化済み固有スキルカード(SSR)を、コストを消費せず使用」",
+  "rule_text": "zone play_gen_upgraded from unique 「SSR」",
   "source_text": ["ランダムな生成した強化済み固有スキルカード（SSR）を、コストを消費せず使用"],
-  "status": "partial"
+  "status": "ok"
  },
  "ビタミンドリンク": {
   "plan": "センス",

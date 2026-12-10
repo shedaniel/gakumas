@@ -1525,11 +1525,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "stage_start", "then": [{"do": "unknown", "text": "スキルカード(R以上)が21枚以上の場合、体力回復7・名前に「基本」を含むスキルカードを除外に移動"}]}
+   {"do": "stage_start", "then": [{"do": "if", "cond": {"test": "deck_rarity_ge", "value": 21, "name": "R"}, "then": [{"do": "heal", "amount": 7}, {"do": "zone", "op": "remove_basic"}]}]}
   ],
-  "rule_text": "at stage start: ?「スキルカード(R以上)が21枚以上の場合、体力回復7・名前に「基本」を含むスキルカードを除外に移動」",
+  "rule_text": "at stage start: if cards (R+)>=21: [heal 7; zone remove_basic]",
   "source_text": ["レッスン開始時、スキルカード（R以上）が21枚以上の場合、", "体力回復7", "名前に「基本」を含むスキルカードを除外に移動"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0155.png"
  },
  "ボイスレコーダー": {
@@ -1537,10 +1537,10 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "unknown", "text": "【高難易度】スキルカード獲得時、所持スキルカードが17枚以上の場合、ボーカル上昇+15・ライバルのスコアが8%増加"}
+   {"do": "unknown", "text": "【高難易度】・スキルカード獲得時、所持スキルカードが17枚以上の場合、ボーカル上昇+15・ライバルのスコアが8%増加"}
   ],
-  "rule_text": "?「【高難易度】スキルカード獲得時、所持スキルカードが17枚以上の場合、ボーカル上昇+15・ライバルのスコアが8%増加」",
-  "source_text": ["【高難易度】\nスキルカード獲得時、所持スキルカードが17枚以上の場合、", "ボーカル上昇+15", "ライバルのスコアが8%増加", "（プロデュース中5回）"],
+  "rule_text": "?「【高難易度】・スキルカード獲得時、所持スキルカードが17枚以上の場合、ボーカル上昇+15・ライバルのスコアが8%増加」",
+  "source_text": ["【高難易度】", "スキルカード獲得時、所持スキルカードが17枚以上の場合、", "ボーカル上昇+15", "ライバルのスコアが8%増加", "（プロデュース中5回）"],
   "status": "partial"
  },
  "ポータブルスピーカー": {
@@ -1548,10 +1548,10 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "unknown", "text": "【高難易度】スキルカード獲得時、所持スキルカードが17枚以上の場合、ダンス上昇+15・ライバルのスコアが8%増加"}
+   {"do": "unknown", "text": "【高難易度】・スキルカード獲得時、所持スキルカードが17枚以上の場合、ダンス上昇+15・ライバルのスコアが8%増加"}
   ],
-  "rule_text": "?「【高難易度】スキルカード獲得時、所持スキルカードが17枚以上の場合、ダンス上昇+15・ライバルのスコアが8%増加」",
-  "source_text": ["【高難易度】\nスキルカード獲得時、所持スキルカードが17枚以上の場合、", "ダンス上昇+15", "ライバルのスコアが8%増加", "（プロデュース中5回）"],
+  "rule_text": "?「【高難易度】・スキルカード獲得時、所持スキルカードが17枚以上の場合、ダンス上昇+15・ライバルのスコアが8%増加」",
+  "source_text": ["【高難易度】", "スキルカード獲得時、所持スキルカードが17枚以上の場合、", "ダンス上昇+15", "ライバルのスコアが8%増加", "（プロデュース中5回）"],
   "status": "partial"
  },
  "メイクアップミラー": {
@@ -1559,10 +1559,10 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "unknown", "text": "【高難易度】スキルカード獲得時、所持スキルカードが17枚以上の場合、ビジュアル上昇+15・ライバルのスコアが8%増加"}
+   {"do": "unknown", "text": "【高難易度】・スキルカード獲得時、所持スキルカードが17枚以上の場合、ビジュアル上昇+15・ライバルのスコアが8%増加"}
   ],
-  "rule_text": "?「【高難易度】スキルカード獲得時、所持スキルカードが17枚以上の場合、ビジュアル上昇+15・ライバルのスコアが8%増加」",
-  "source_text": ["【高難易度】\nスキルカード獲得時、所持スキルカードが17枚以上の場合、", "ビジュアル上昇+15", "ライバルのスコアが8%増加", "（プロデュース中5回）"],
+  "rule_text": "?「【高難易度】・スキルカード獲得時、所持スキルカードが17枚以上の場合、ビジュアル上昇+15・ライバルのスコアが8%増加」",
+  "source_text": ["【高難易度】", "スキルカード獲得時、所持スキルカードが17枚以上の場合、", "ビジュアル上昇+15", "ライバルのスコアが8%増加", "（プロデュース中5回）"],
   "status": "partial"
  },
  "ゼミ用ノート": {
@@ -3295,11 +3295,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "stage_start", "then": [{"do": "unknown", "text": "スキルカード(R以上)が21枚以上の場合、好調5ターン・名前に「基本」を含むスキルカードを除外に移動"}]}
+   {"do": "stage_start", "then": [{"do": "if", "cond": {"test": "deck_rarity_ge", "value": 21, "name": "R"}, "then": [{"do": "gain", "res": "good", "amount": 5}, {"do": "zone", "op": "remove_basic"}]}]}
   ],
-  "rule_text": "at stage start: ?「スキルカード(R以上)が21枚以上の場合、好調5ターン・名前に「基本」を含むスキルカードを除外に移動」",
+  "rule_text": "at stage start: if cards (R+)>=21: [gain good +5; zone remove_basic]",
   "source_text": ["レッスン開始時、スキルカード（R以上）が21枚以上の場合、", "好調5ターン", "名前に「基本」を含むスキルカードを除外に移動"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0163.png"
  },
  "はつぼしメダル(橙)": {
@@ -3307,11 +3307,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "stage_start", "then": [{"do": "unknown", "text": "スキルカード(R以上)が21枚以上の場合、好調5ターン・名前に「基本」を含むスキルカードを除外に移動"}]}
+   {"do": "stage_start", "then": [{"do": "if", "cond": {"test": "deck_rarity_ge", "value": 21, "name": "R"}, "then": [{"do": "gain", "res": "good", "amount": 5}, {"do": "zone", "op": "remove_basic"}]}]}
   ],
-  "rule_text": "at stage start: ?「スキルカード(R以上)が21枚以上の場合、好調5ターン・名前に「基本」を含むスキルカードを除外に移動」",
+  "rule_text": "at stage start: if cards (R+)>=21: [gain good +5; zone remove_basic]",
   "source_text": ["レッスン開始時、スキルカード（R以上）が21枚以上の場合、", "好調5ターン", "名前に「基本」を含むスキルカードを除外に移動"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0163.png"
  },
  "ガラスはつみ（橙）": {
@@ -3319,11 +3319,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "stage_start", "then": [{"do": "unknown", "text": "スキルカード(R以上)が21枚以上の場合、集中+5・名前に「基本」を含むスキルカードを除外に移動"}]}
+   {"do": "stage_start", "then": [{"do": "if", "cond": {"test": "deck_rarity_ge", "value": 21, "name": "R"}, "then": [{"do": "gain", "res": "focus", "amount": 5}, {"do": "zone", "op": "remove_basic"}]}]}
   ],
-  "rule_text": "at stage start: ?「スキルカード(R以上)が21枚以上の場合、集中+5・名前に「基本」を含むスキルカードを除外に移動」",
+  "rule_text": "at stage start: if cards (R+)>=21: [gain focus +5; zone remove_basic]",
   "source_text": ["レッスン開始時、スキルカード（R以上）が21枚以上の場合、", "集中+5", "名前に「基本」を含むスキルカードを除外に移動"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0164.png"
  },
  "ガラスはつみ（橙)": {
@@ -3331,11 +3331,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "stage_start", "then": [{"do": "unknown", "text": "スキルカード(R以上)が21枚以上の場合、集中+5・名前に「基本」を含むスキルカードを除外に移動"}]}
+   {"do": "stage_start", "then": [{"do": "if", "cond": {"test": "deck_rarity_ge", "value": 21, "name": "R"}, "then": [{"do": "gain", "res": "focus", "amount": 5}, {"do": "zone", "op": "remove_basic"}]}]}
   ],
-  "rule_text": "at stage start: ?「スキルカード(R以上)が21枚以上の場合、集中+5・名前に「基本」を含むスキルカードを除外に移動」",
+  "rule_text": "at stage start: if cards (R+)>=21: [gain focus +5; zone remove_basic]",
   "source_text": ["レッスン開始時、スキルカード（R以上）が21枚以上の場合、", "集中+5", "名前に「基本」を含むスキルカードを除外に移動"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0164.png"
  },
  "はつぼし手鏡（緑）": {
@@ -3343,10 +3343,10 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "unknown", "text": "【高難易度】授業終了時、好調関係のスキルカードを選択して獲得・以降の試験開始時のみ、好調1ターン・ライバルのスコアが15%増加"}
+   {"do": "unknown", "text": "【高難易度】・授業終了時、好調関係のスキルカードを選択して獲得・以降の試験開始時のみ、好調1ターン・ライバルのスコアが15%増加"}
   ],
-  "rule_text": "?「【高難易度】授業終了時、好調関係のスキルカードを選択して獲得・以降の試験開始時のみ、好調1ターン・ライバルのスコアが15%増加」",
-  "source_text": ["【高難易度】\n授業終了時、", "好調関係のスキルカードを選択して獲得", "以降の試験開始時のみ、好調1ターン", "ライバルのスコアが15%増加", "（プロデュース中3回）"],
+  "rule_text": "?「【高難易度】・授業終了時、好調関係のスキルカードを選択して獲得・以降の試験開始時のみ、好調1ターン・ライバルのスコアが15%増加」",
+  "source_text": ["【高難易度】", "授業終了時、", "好調関係のスキルカードを選択して獲得", "以降の試験開始時のみ、好調1ターン", "ライバルのスコアが15%増加", "（プロデュース中3回）"],
   "status": "partial"
  },
  "プロデュース本（緑）": {
@@ -3354,10 +3354,10 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "unknown", "text": "【高難易度】授業終了時、集中関係のスキルカードを選択して獲得・以降の試験開始時のみ、好調1ターン・ライバルのスコアが15%増加"}
+   {"do": "unknown", "text": "【高難易度】・授業終了時、集中関係のスキルカードを選択して獲得・以降の試験開始時のみ、好調1ターン・ライバルのスコアが15%増加"}
   ],
-  "rule_text": "?「【高難易度】授業終了時、集中関係のスキルカードを選択して獲得・以降の試験開始時のみ、好調1ターン・ライバルのスコアが15%増加」",
-  "source_text": ["【高難易度】\n授業終了時、", "集中関係のスキルカードを選択して獲得", "以降の試験開始時のみ、好調1ターン", "ライバルのスコアが15%増加", "（プロデュース中3回）"],
+  "rule_text": "?「【高難易度】・授業終了時、集中関係のスキルカードを選択して獲得・以降の試験開始時のみ、好調1ターン・ライバルのスコアが15%増加」",
+  "source_text": ["【高難易度】", "授業終了時、", "集中関係のスキルカードを選択して獲得", "以降の試験開始時のみ、好調1ターン", "ライバルのスコアが15%増加", "（プロデュース中3回）"],
   "status": "partial"
  },
  "はつぼし手鏡（紫）": {
@@ -3365,10 +3365,10 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "unknown", "text": "【高難易度】授業終了時、好調関係のスキルカードを選択して獲得・以降の試験開始時のみ、集中+1・ライバルのスコアが15%増加"}
+   {"do": "unknown", "text": "【高難易度】・授業終了時、好調関係のスキルカードを選択して獲得・以降の試験開始時のみ、集中+1・ライバルのスコアが15%増加"}
   ],
-  "rule_text": "?「【高難易度】授業終了時、好調関係のスキルカードを選択して獲得・以降の試験開始時のみ、集中+1・ライバルのスコアが15%増加」",
-  "source_text": ["【高難易度】\n授業終了時、", "好調関係のスキルカードを選択して獲得", "以降の試験開始時のみ、集中+1", "ライバルのスコアが15%増加", "（プロデュース中3回）"],
+  "rule_text": "?「【高難易度】・授業終了時、好調関係のスキルカードを選択して獲得・以降の試験開始時のみ、集中+1・ライバルのスコアが15%増加」",
+  "source_text": ["【高難易度】", "授業終了時、", "好調関係のスキルカードを選択して獲得", "以降の試験開始時のみ、集中+1", "ライバルのスコアが15%増加", "（プロデュース中3回）"],
   "status": "partial"
  },
  "プロデュース本（紫）": {
@@ -3376,10 +3376,10 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "unknown", "text": "【高難易度】授業終了時、集中関係のスキルカードを選択して獲得・以降の試験開始時のみ、集中+1・ライバルのスコアが15%増加"}
+   {"do": "unknown", "text": "【高難易度】・授業終了時、集中関係のスキルカードを選択して獲得・以降の試験開始時のみ、集中+1・ライバルのスコアが15%増加"}
   ],
-  "rule_text": "?「【高難易度】授業終了時、集中関係のスキルカードを選択して獲得・以降の試験開始時のみ、集中+1・ライバルのスコアが15%増加」",
-  "source_text": ["【高難易度】\n授業終了時、", "集中関係のスキルカードを選択して獲得", "以降の試験開始時のみ、集中+1", "ライバルのスコアが15%増加", "（プロデュース中3回）"],
+  "rule_text": "?「【高難易度】・授業終了時、集中関係のスキルカードを選択して獲得・以降の試験開始時のみ、集中+1・ライバルのスコアが15%増加」",
+  "source_text": ["【高難易度】", "授業終了時、", "集中関係のスキルカードを選択して獲得", "以降の試験開始時のみ、集中+1", "ライバルのスコアが15%増加", "（プロデュース中3回）"],
   "status": "partial"
  },
  "初星ネクタイ（橙）": {
@@ -3387,10 +3387,10 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "unknown", "text": "【高難易度】スキルカードを3枚獲得するごとに、以降の試験開始時のみ、好調1ターンパラメータ上昇量増加3%・ライバルのスコアが8%増加"}
+   {"do": "unknown", "text": "【高難易度】・スキルカードを3枚獲得するごとに、以降の試験開始時のみ、好調1ターンパラメータ上昇量増加3%・ライバルのスコアが8%増加"}
   ],
-  "rule_text": "?「【高難易度】スキルカードを3枚獲得するごとに、以降の試験開始時のみ、好調1ターンパラメータ上昇量増加3%・ライバルのスコアが8%増加」",
-  "source_text": ["【高難易度】\nスキルカードを3枚獲得するごとに、", "以降の試験開始時のみ、好調1ターンパラメータ上昇量増加3%", "ライバルのスコアが8%増加", "（プロデュース中5回）"],
+  "rule_text": "?「【高難易度】・スキルカードを3枚獲得するごとに、以降の試験開始時のみ、好調1ターンパラメータ上昇量増加3%・ライバルのスコアが8%増加」",
+  "source_text": ["【高難易度】", "スキルカードを3枚獲得するごとに、", "以降の試験開始時のみ、好調1ターンパラメータ上昇量増加3%", "ライバルのスコアが8%増加", "（プロデュース中5回）"],
   "status": "partial"
  },
  "初星名刺ケース（橙）": {
@@ -3398,10 +3398,10 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "unknown", "text": "【高難易度】スキルカードを3枚獲得するごとに、以降の試験開始時のみ、集中+1パラメータ上昇量増加3%・ライバルのスコアが8%増加"}
+   {"do": "unknown", "text": "【高難易度】・スキルカードを3枚獲得するごとに、以降の試験開始時のみ、集中+1パラメータ上昇量増加3%・ライバルのスコアが8%増加"}
   ],
-  "rule_text": "?「【高難易度】スキルカードを3枚獲得するごとに、以降の試験開始時のみ、集中+1パラメータ上昇量増加3%・ライバルのスコアが8%増加」",
-  "source_text": ["【高難易度】\nスキルカードを3枚獲得するごとに、", "以降の試験開始時のみ、集中+1パラメータ上昇量増加3%", "ライバルのスコアが8%増加", "（プロデュース中5回）"],
+  "rule_text": "?「【高難易度】・スキルカードを3枚獲得するごとに、以降の試験開始時のみ、集中+1パラメータ上昇量増加3%・ライバルのスコアが8%増加」",
+  "source_text": ["【高難易度】", "スキルカードを3枚獲得するごとに、", "以降の試験開始時のみ、集中+1パラメータ上昇量増加3%", "ライバルのスコアが8%増加", "（プロデュース中5回）"],
   "status": "partial"
  },
  "N.I.Aハンカチ（紫黄）": {
@@ -3575,11 +3575,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "stage_start", "then": [{"do": "unknown", "text": "山札にあるスキルカードが22枚になるように、ランダムな名前に「基本」を含むスキルカードを、山札のランダムな位置に生成"}]}
+   {"do": "stage_start", "then": [{"do": "zone", "op": "pad_deck_basic", "n": 22, "where": "random"}]}
   ],
-  "rule_text": "at stage start: ?「山札にあるスキルカードが22枚になるように、ランダムな名前に「基本」を含むスキルカードを、山札のランダムな位置に生成」",
+  "rule_text": "at stage start: zone pad_deck_basic x22 to random",
   "source_text": ["試験開始時、", "山札にあるスキルカードが22枚になるように、ランダムな名前に「基本」を含むスキルカードを、山札のランダムな位置に生成"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0165.png"
  },
  "H.I.F応援棒（紫)": {
@@ -3587,11 +3587,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "stage_start", "then": [{"do": "unknown", "text": "山札にあるスキルカードが22枚になるように、ランダムな名前に「基本」を含むスキルカードを、山札のランダムな位置に生成"}]}
+   {"do": "stage_start", "then": [{"do": "zone", "op": "pad_deck_basic", "n": 22, "where": "random"}]}
   ],
-  "rule_text": "at stage start: ?「山札にあるスキルカードが22枚になるように、ランダムな名前に「基本」を含むスキルカードを、山札のランダムな位置に生成」",
+  "rule_text": "at stage start: zone pad_deck_basic x22 to random",
   "source_text": ["試験開始時、", "山札にあるスキルカードが22枚になるように、ランダムな名前に「基本」を含むスキルカードを、山札のランダムな位置に生成"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0165.png"
  },
  "H.I.F応援棒（緑）": {
@@ -3599,11 +3599,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "stage_start", "then": [{"do": "unknown", "text": "山札にあるスキルカードが22枚になるように、ランダムな名前に「基本」を含むスキルカードを、山札のランダムな位置に生成"}]}
+   {"do": "stage_start", "then": [{"do": "zone", "op": "pad_deck_basic", "n": 22, "where": "random"}]}
   ],
-  "rule_text": "at stage start: ?「山札にあるスキルカードが22枚になるように、ランダムな名前に「基本」を含むスキルカードを、山札のランダムな位置に生成」",
+  "rule_text": "at stage start: zone pad_deck_basic x22 to random",
   "source_text": ["試験開始時、", "山札にあるスキルカードが22枚になるように、ランダムな名前に「基本」を含むスキルカードを、山札のランダムな位置に生成"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0166.png"
  },
  "H.I.F応援棒(緑)": {
@@ -3611,11 +3611,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "stage_start", "then": [{"do": "unknown", "text": "山札にあるスキルカードが22枚になるように、ランダムな名前に「基本」を含むスキルカードを、山札のランダムな位置に生成"}]}
+   {"do": "stage_start", "then": [{"do": "zone", "op": "pad_deck_basic", "n": 22, "where": "random"}]}
   ],
-  "rule_text": "at stage start: ?「山札にあるスキルカードが22枚になるように、ランダムな名前に「基本」を含むスキルカードを、山札のランダムな位置に生成」",
+  "rule_text": "at stage start: zone pad_deck_basic x22 to random",
   "source_text": ["試験開始時、", "山札にあるスキルカードが22枚になるように、ランダムな名前に「基本」を含むスキルカードを、山札のランダムな位置に生成"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0166.png"
  },
  "あの頃憧れたヒーロー": {
@@ -3707,11 +3707,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "gain", "then": [{"do": "convert", "src": "focus", "pct": 75, "dst": "good"}, {"do": "unknown", "text": "させ、集中を半分にする・絶好調1ターン・元気+2"}], "filter": "good", "n": 7, "cond": {"test": "res", "res": "focus", "value": 13}, "direct": true}
+   {"do": "trigger", "event": "gain", "then": [{"do": "convert", "src": "focus", "pct": 75, "dst": "good"}, {"do": "set_res", "res": "focus", "half": true}, {"do": "gain", "res": "perfect", "amount": 1}, {"do": "gain", "res": "genki", "amount": 2}], "filter": "good", "n": 7, "cond": {"test": "res", "res": "focus", "value": 13}, "direct": true}
   ],
-  "rule_text": "whenever direct good gained (>=7), if focus>=13: [gain good +75% of focus; ?「させ、集中を半分にする・絶好調1ターン・元気+2」]",
+  "rule_text": "whenever direct good gained (>=7), if focus>=13: [gain good +75% of focus; halve focus; gain perfect +1; gain genki +2]",
   "source_text": ["直接効果で好調が7以上増加後、集中が13以上の場合、", "集中の75%分好調増加させ、集中を半分にする", "絶好調1ターン", "元気+2"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0251.png"
  },
  "わたしたちの約束+": {
@@ -3719,11 +3719,11 @@
   "rarity": "SSR",
   "upgraded": true,
   "rules": [
-   {"do": "trigger", "event": "gain", "then": [{"do": "convert", "src": "focus", "pct": 75, "dst": "good"}, {"do": "unknown", "text": "させ、集中を半分にする・絶好調2ターン・元気+2"}], "filter": "good", "n": 7, "cond": {"test": "res", "res": "focus", "value": 13}, "direct": true}
+   {"do": "trigger", "event": "gain", "then": [{"do": "convert", "src": "focus", "pct": 75, "dst": "good"}, {"do": "set_res", "res": "focus", "half": true}, {"do": "gain", "res": "perfect", "amount": 2}, {"do": "gain", "res": "genki", "amount": 2}], "filter": "good", "n": 7, "cond": {"test": "res", "res": "focus", "value": 13}, "direct": true}
   ],
-  "rule_text": "whenever direct good gained (>=7), if focus>=13: [gain good +75% of focus; ?「させ、集中を半分にする・絶好調2ターン・元気+2」]",
+  "rule_text": "whenever direct good gained (>=7), if focus>=13: [gain good +75% of focus; halve focus; gain perfect +2; gain genki +2]",
   "source_text": ["直接効果で好調が7以上増加後、集中が13以上の場合、", "集中の75%分好調増加させ、集中を半分にする", "絶好調2ターン", "元気+2"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0252.png"
  },
  "無我の境地": {
@@ -3995,11 +3995,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "gain", "res": "genki", "amount": 1}, {"do": "unknown", "text": "除外にある獲物はあなた1枚を手札に移動・固定体力消費1・強化状態コスト増加1ターン"}], "limit": 4, "cond": {"test": "turns_left_le", "value": 4}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "gain", "res": "genki", "amount": 1}, {"do": "zone", "op": "move_named", "src": "removed", "where": "hand", "name": "獲物はあなた"}, {"do": "consume", "res": "stamina", "amount": 1}, {"do": "buff", "kind": "res_cost_up", "turns": 1}], "limit": 4, "cond": {"test": "turns_left_le", "value": 4}}
   ],
-  "rule_text": "whenever turn start after the draw, if turns left<=4 (max 4): [gain genki +1; ?「除外にある獲物はあなた1枚を手札に移動・固定体力消費1・強化状態コスト増加1ターン」]",
+  "rule_text": "whenever turn start after the draw, if turns left<=4 (max 4): [gain genki +1; zone move_named from removed to hand 「獲物はあなた」; consume stamina 1; buff res_cost_up for 1 turns]",
   "source_text": ["残り4ターン以内のターン開始後、", "元気+1", "除外にある獲物はあなた1枚を手札に移動", "固定体力消費1", "強化状態コスト増加1ターン", "（レッスン内4回）"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0271.png"
  },
  "世界を魅了する姿+": {
@@ -4007,11 +4007,11 @@
   "rarity": "SSR",
   "upgraded": true,
   "rules": [
-   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "gain", "res": "genki", "amount": 2}, {"do": "unknown", "text": "除外にある獲物はあなた1枚を手札に移動・固定体力消費1・強化状態コスト増加1ターン"}], "limit": 5, "cond": {"test": "turns_left_le", "value": 5}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "gain", "res": "genki", "amount": 2}, {"do": "zone", "op": "move_named", "src": "removed", "where": "hand", "name": "獲物はあなた"}, {"do": "consume", "res": "stamina", "amount": 1}, {"do": "buff", "kind": "res_cost_up", "turns": 1}], "limit": 5, "cond": {"test": "turns_left_le", "value": 5}}
   ],
-  "rule_text": "whenever turn start after the draw, if turns left<=5 (max 5): [gain genki +2; ?「除外にある獲物はあなた1枚を手札に移動・固定体力消費1・強化状態コスト増加1ターン」]",
+  "rule_text": "whenever turn start after the draw, if turns left<=5 (max 5): [gain genki +2; zone move_named from removed to hand 「獲物はあなた」; consume stamina 1; buff res_cost_up for 1 turns]",
   "source_text": ["残り5ターン以内のターン開始後、", "元気+2", "除外にある獲物はあなた1枚を手札に移動", "固定体力消費1", "強化状態コスト増加1ターン", "（レッスン内5回）"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0272.png"
  },
  "真夏に咲く太陽": {
@@ -5177,11 +5177,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "used", "then": [{"do": "convert", "src": "genki", "pct": 50, "dst": "impression"}, {"do": "unknown", "text": "させ、元気を0にする・好印象の200%分パラメータ上昇・固定体力消費5"}], "filter": "name:体力回復効果のスキルカード", "limit": 1}
+   {"do": "trigger", "event": "used", "then": [{"do": "convert", "src": "genki", "pct": 50, "dst": "impression"}, {"do": "set_res", "res": "genki"}, {"do": "score_pct", "res": "impression", "pct": 200}, {"do": "consume", "res": "stamina", "amount": 5}], "filter": "tag:heal", "limit": 1}
   ],
-  "rule_text": "whenever after card use [name:体力回復効果のスキルカード] (max 1): [gain impression +50% of genki; ?「させ、元気を0にする・好印象の200%分パラメータ上昇・固定体力消費5」]",
+  "rule_text": "whenever after card use [tag:heal] (max 1): [gain impression +50% of genki; set genki 0; score 200% of impression; consume stamina 5]",
   "source_text": ["体力回復効果のスキルカード使用後、", "元気の50%分好印象増加させ、元気を0にする", "好印象の200%分パラメータ上昇", "固定体力消費5", "（レッスン内1回）"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0303.png"
  },
  "これでばっちり+": {
@@ -5189,11 +5189,11 @@
   "rarity": "SSR",
   "upgraded": true,
   "rules": [
-   {"do": "trigger", "event": "used", "then": [{"do": "convert", "src": "genki", "pct": 70, "dst": "impression"}, {"do": "unknown", "text": "させ、元気を0にする・好印象の200%分パラメータ上昇・固定体力消費5"}], "filter": "name:体力回復効果のスキルカード", "limit": 1}
+   {"do": "trigger", "event": "used", "then": [{"do": "convert", "src": "genki", "pct": 70, "dst": "impression"}, {"do": "set_res", "res": "genki"}, {"do": "score_pct", "res": "impression", "pct": 200}, {"do": "consume", "res": "stamina", "amount": 5}], "filter": "tag:heal", "limit": 1}
   ],
-  "rule_text": "whenever after card use [name:体力回復効果のスキルカード] (max 1): [gain impression +70% of genki; ?「させ、元気を0にする・好印象の200%分パラメータ上昇・固定体力消費5」]",
+  "rule_text": "whenever after card use [tag:heal] (max 1): [gain impression +70% of genki; set genki 0; score 200% of impression; consume stamina 5]",
   "source_text": ["体力回復効果のスキルカード使用後、", "元気の70%分好印象増加させ、元気を0にする", "好印象の200%分パラメータ上昇", "固定体力消費5", "（レッスン内1回）"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0304.png"
  },
  "海の向こうまで": {
@@ -6059,11 +6059,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "stage_start", "then": [{"do": "unknown", "text": "スキルカード(R以上)が21枚以上の場合、好印象+5・名前に「基本」を含むスキルカードを除外に移動"}]}
+   {"do": "stage_start", "then": [{"do": "if", "cond": {"test": "deck_rarity_ge", "value": 21, "name": "R"}, "then": [{"do": "gain", "res": "impression", "amount": 5}, {"do": "zone", "op": "remove_basic"}]}]}
   ],
-  "rule_text": "at stage start: ?「スキルカード(R以上)が21枚以上の場合、好印象+5・名前に「基本」を含むスキルカードを除外に移動」",
+  "rule_text": "at stage start: if cards (R+)>=21: [gain impression +5; zone remove_basic]",
   "source_text": ["レッスン開始時、スキルカード（R以上）が21枚以上の場合、", "好印象+5", "名前に「基本」を含むスキルカードを除外に移動"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0173.png"
  },
  "はつぼしメダル(白)": {
@@ -6071,11 +6071,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "stage_start", "then": [{"do": "unknown", "text": "スキルカード(R以上)が21枚以上の場合、好印象+5・名前に「基本」を含むスキルカードを除外に移動"}]}
+   {"do": "stage_start", "then": [{"do": "if", "cond": {"test": "deck_rarity_ge", "value": 21, "name": "R"}, "then": [{"do": "gain", "res": "impression", "amount": 5}, {"do": "zone", "op": "remove_basic"}]}]}
   ],
-  "rule_text": "at stage start: ?「スキルカード(R以上)が21枚以上の場合、好印象+5・名前に「基本」を含むスキルカードを除外に移動」",
+  "rule_text": "at stage start: if cards (R+)>=21: [gain impression +5; zone remove_basic]",
   "source_text": ["レッスン開始時、スキルカード（R以上）が21枚以上の場合、", "好印象+5", "名前に「基本」を含むスキルカードを除外に移動"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0173.png"
  },
  "ガラスはつみ（白）": {
@@ -6083,11 +6083,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "stage_start", "then": [{"do": "unknown", "text": "スキルカード(R以上)が21枚以上の場合、やる気+5・名前に「基本」を含むスキルカードを除外に移動"}]}
+   {"do": "stage_start", "then": [{"do": "if", "cond": {"test": "deck_rarity_ge", "value": 21, "name": "R"}, "then": [{"do": "gain", "res": "motivation", "amount": 5}, {"do": "zone", "op": "remove_basic"}]}]}
   ],
-  "rule_text": "at stage start: ?「スキルカード(R以上)が21枚以上の場合、やる気+5・名前に「基本」を含むスキルカードを除外に移動」",
+  "rule_text": "at stage start: if cards (R+)>=21: [gain motivation +5; zone remove_basic]",
   "source_text": ["レッスン開始時、スキルカード（R以上）が21枚以上の場合、", "やる気+5", "名前に「基本」を含むスキルカードを除外に移動"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0174.png"
  },
  "ガラスはつみ（白)": {
@@ -6095,11 +6095,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "stage_start", "then": [{"do": "unknown", "text": "スキルカード(R以上)が21枚以上の場合、やる気+5・名前に「基本」を含むスキルカードを除外に移動"}]}
+   {"do": "stage_start", "then": [{"do": "if", "cond": {"test": "deck_rarity_ge", "value": 21, "name": "R"}, "then": [{"do": "gain", "res": "motivation", "amount": 5}, {"do": "zone", "op": "remove_basic"}]}]}
   ],
-  "rule_text": "at stage start: ?「スキルカード(R以上)が21枚以上の場合、やる気+5・名前に「基本」を含むスキルカードを除外に移動」",
+  "rule_text": "at stage start: if cards (R+)>=21: [gain motivation +5; zone remove_basic]",
   "source_text": ["レッスン開始時、スキルカード（R以上）が21枚以上の場合、", "やる気+5", "名前に「基本」を含むスキルカードを除外に移動"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0174.png"
  },
  "初星チャーム（黄）": {
@@ -6107,10 +6107,10 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "unknown", "text": "【高難易度】授業終了時、好印象関係のスキルカードを選択して獲得・以降の試験開始時のみ、好印象+1・ライバルのスコアが15%増加"}
+   {"do": "unknown", "text": "【高難易度】・授業終了時、好印象関係のスキルカードを選択して獲得・以降の試験開始時のみ、好印象+1・ライバルのスコアが15%増加"}
   ],
-  "rule_text": "?「【高難易度】授業終了時、好印象関係のスキルカードを選択して獲得・以降の試験開始時のみ、好印象+1・ライバルのスコアが15%増加」",
-  "source_text": ["【高難易度】\n授業終了時、", "好印象関係のスキルカードを選択して獲得", "以降の試験開始時のみ、好印象+1", "ライバルのスコアが15%増加", "（プロデュース中3回）"],
+  "rule_text": "?「【高難易度】・授業終了時、好印象関係のスキルカードを選択して獲得・以降の試験開始時のみ、好印象+1・ライバルのスコアが15%増加」",
+  "source_text": ["【高難易度】", "授業終了時、", "好印象関係のスキルカードを選択して獲得", "以降の試験開始時のみ、好印象+1", "ライバルのスコアが15%増加", "（プロデュース中3回）"],
   "status": "partial"
  },
  "アイドルレポ（黄）": {
@@ -6118,10 +6118,10 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "unknown", "text": "【高難易度】授業終了時、やる気関係のスキルカードを選択して獲得・以降の試験開始時のみ、好印象+1・ライバルのスコアが15%増加"}
+   {"do": "unknown", "text": "【高難易度】・授業終了時、やる気関係のスキルカードを選択して獲得・以降の試験開始時のみ、好印象+1・ライバルのスコアが15%増加"}
   ],
-  "rule_text": "?「【高難易度】授業終了時、やる気関係のスキルカードを選択して獲得・以降の試験開始時のみ、好印象+1・ライバルのスコアが15%増加」",
-  "source_text": ["【高難易度】\n授業終了時、", "やる気関係のスキルカードを選択して獲得", "以降の試験開始時のみ、好印象+1", "ライバルのスコアが15%増加", "（プロデュース中3回）"],
+  "rule_text": "?「【高難易度】・授業終了時、やる気関係のスキルカードを選択して獲得・以降の試験開始時のみ、好印象+1・ライバルのスコアが15%増加」",
+  "source_text": ["【高難易度】", "授業終了時、", "やる気関係のスキルカードを選択して獲得", "以降の試験開始時のみ、好印象+1", "ライバルのスコアが15%増加", "（プロデュース中3回）"],
   "status": "partial"
  },
  "初星チャーム（赤）": {
@@ -6129,10 +6129,10 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "unknown", "text": "【高難易度】授業終了時、好印象関係のスキルカードを選択して獲得・以降の試験開始時のみ、やる気+1・ライバルのスコアが15%増加"}
+   {"do": "unknown", "text": "【高難易度】・授業終了時、好印象関係のスキルカードを選択して獲得・以降の試験開始時のみ、やる気+1・ライバルのスコアが15%増加"}
   ],
-  "rule_text": "?「【高難易度】授業終了時、好印象関係のスキルカードを選択して獲得・以降の試験開始時のみ、やる気+1・ライバルのスコアが15%増加」",
-  "source_text": ["【高難易度】\n授業終了時、", "好印象関係のスキルカードを選択して獲得", "以降の試験開始時のみ、やる気+1", "ライバルのスコアが15%増加", "（プロデュース中3回）"],
+  "rule_text": "?「【高難易度】・授業終了時、好印象関係のスキルカードを選択して獲得・以降の試験開始時のみ、やる気+1・ライバルのスコアが15%増加」",
+  "source_text": ["【高難易度】", "授業終了時、", "好印象関係のスキルカードを選択して獲得", "以降の試験開始時のみ、やる気+1", "ライバルのスコアが15%増加", "（プロデュース中3回）"],
   "status": "partial"
  },
  "アイドルレポ（赤）": {
@@ -6140,10 +6140,10 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "unknown", "text": "【高難易度】授業終了時、やる気関係のスキルカードを選択して獲得・以降の試験開始時のみ、やる気+1・ライバルのスコアが15%増加"}
+   {"do": "unknown", "text": "【高難易度】・授業終了時、やる気関係のスキルカードを選択して獲得・以降の試験開始時のみ、やる気+1・ライバルのスコアが15%増加"}
   ],
-  "rule_text": "?「【高難易度】授業終了時、やる気関係のスキルカードを選択して獲得・以降の試験開始時のみ、やる気+1・ライバルのスコアが15%増加」",
-  "source_text": ["【高難易度】\n授業終了時、", "やる気関係のスキルカードを選択して獲得", "以降の試験開始時のみ、やる気+1", "ライバルのスコアが15%増加", "（プロデュース中3回）"],
+  "rule_text": "?「【高難易度】・授業終了時、やる気関係のスキルカードを選択して獲得・以降の試験開始時のみ、やる気+1・ライバルのスコアが15%増加」",
+  "source_text": ["【高難易度】", "授業終了時、", "やる気関係のスキルカードを選択して獲得", "以降の試験開始時のみ、やる気+1", "ライバルのスコアが15%増加", "（プロデュース中3回）"],
   "status": "partial"
  },
  "初星ネクタイ（白）": {
@@ -6151,10 +6151,10 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "unknown", "text": "【高難易度】スキルカードを3枚獲得するごとに、以降の試験開始時のみ、好印象+1パラメータ上昇量増加3%・ライバルのスコアが8%増加"}
+   {"do": "unknown", "text": "【高難易度】・スキルカードを3枚獲得するごとに、以降の試験開始時のみ、好印象+1パラメータ上昇量増加3%・ライバルのスコアが8%増加"}
   ],
-  "rule_text": "?「【高難易度】スキルカードを3枚獲得するごとに、以降の試験開始時のみ、好印象+1パラメータ上昇量増加3%・ライバルのスコアが8%増加」",
-  "source_text": ["【高難易度】\nスキルカードを3枚獲得するごとに、", "以降の試験開始時のみ、好印象+1パラメータ上昇量増加3%", "ライバルのスコアが8%増加", "（プロデュース中5回）"],
+  "rule_text": "?「【高難易度】・スキルカードを3枚獲得するごとに、以降の試験開始時のみ、好印象+1パラメータ上昇量増加3%・ライバルのスコアが8%増加」",
+  "source_text": ["【高難易度】", "スキルカードを3枚獲得するごとに、", "以降の試験開始時のみ、好印象+1パラメータ上昇量増加3%", "ライバルのスコアが8%増加", "（プロデュース中5回）"],
   "status": "partial"
  },
  "初星名刺ケース（白）": {
@@ -6162,10 +6162,10 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "unknown", "text": "【高難易度】スキルカードを3枚獲得するごとに、以降の試験開始時のみ、やる気+1パラメータ上昇量増加3%・ライバルのスコアが8%増加"}
+   {"do": "unknown", "text": "【高難易度】・スキルカードを3枚獲得するごとに、以降の試験開始時のみ、やる気+1パラメータ上昇量増加3%・ライバルのスコアが8%増加"}
   ],
-  "rule_text": "?「【高難易度】スキルカードを3枚獲得するごとに、以降の試験開始時のみ、やる気+1パラメータ上昇量増加3%・ライバルのスコアが8%増加」",
-  "source_text": ["【高難易度】\nスキルカードを3枚獲得するごとに、", "以降の試験開始時のみ、やる気+1パラメータ上昇量増加3%", "ライバルのスコアが8%増加", "（プロデュース中5回）"],
+  "rule_text": "?「【高難易度】・スキルカードを3枚獲得するごとに、以降の試験開始時のみ、やる気+1パラメータ上昇量増加3%・ライバルのスコアが8%増加」",
+  "source_text": ["【高難易度】", "スキルカードを3枚獲得するごとに、", "以降の試験開始時のみ、やる気+1パラメータ上昇量増加3%", "ライバルのスコアが8%増加", "（プロデュース中5回）"],
   "status": "partial"
  },
  "N.I.Aハンカチ（白黄）": {
@@ -6339,11 +6339,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "stage_start", "then": [{"do": "unknown", "text": "山札にあるスキルカードが22枚になるように、ランダムな名前に「基本」を含むスキルカードを、山札のランダムな位置に生成"}]}
+   {"do": "stage_start", "then": [{"do": "zone", "op": "pad_deck_basic", "n": 22, "where": "random"}]}
   ],
-  "rule_text": "at stage start: ?「山札にあるスキルカードが22枚になるように、ランダムな名前に「基本」を含むスキルカードを、山札のランダムな位置に生成」",
+  "rule_text": "at stage start: zone pad_deck_basic x22 to random",
   "source_text": ["試験開始時、", "山札にあるスキルカードが22枚になるように、ランダムな名前に「基本」を含むスキルカードを、山札のランダムな位置に生成"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0175.png"
  },
  "H.I.F応援棒（赤）": {
@@ -6351,11 +6351,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "stage_start", "then": [{"do": "unknown", "text": "山札にあるスキルカードが22枚になるように、ランダムな名前に「基本」を含むスキルカードを、山札のランダムな位置に生成"}]}
+   {"do": "stage_start", "then": [{"do": "zone", "op": "pad_deck_basic", "n": 22, "where": "random"}]}
   ],
-  "rule_text": "at stage start: ?「山札にあるスキルカードが22枚になるように、ランダムな名前に「基本」を含むスキルカードを、山札のランダムな位置に生成」",
+  "rule_text": "at stage start: zone pad_deck_basic x22 to random",
   "source_text": ["試験開始時、", "山札にあるスキルカードが22枚になるように、ランダムな名前に「基本」を含むスキルカードを、山札のランダムな位置に生成"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0176.png"
  },
  "H.I.F応援棒（赤)": {
@@ -6363,11 +6363,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "stage_start", "then": [{"do": "unknown", "text": "山札にあるスキルカードが22枚になるように、ランダムな名前に「基本」を含むスキルカードを、山札のランダムな位置に生成"}]}
+   {"do": "stage_start", "then": [{"do": "zone", "op": "pad_deck_basic", "n": 22, "where": "random"}]}
   ],
-  "rule_text": "at stage start: ?「山札にあるスキルカードが22枚になるように、ランダムな名前に「基本」を含むスキルカードを、山札のランダムな位置に生成」",
+  "rule_text": "at stage start: zone pad_deck_basic x22 to random",
   "source_text": ["試験開始時、", "山札にあるスキルカードが22枚になるように、ランダムな名前に「基本」を含むスキルカードを、山札のランダムな位置に生成"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0176.png"
  },
  "だから、おいで": {
@@ -6423,11 +6423,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "every_turns", "then": [{"do": "heal", "amount": 1}, {"do": "unknown", "text": "除外にある私を超えて(翔)1枚につき、元気の20%分パラメータ上昇"}], "n": 2, "cond": {"test": "res", "res": "genki", "value": 30}}
+   {"do": "trigger", "event": "every_turns", "then": [{"do": "heal", "amount": 1}, {"do": "score_pct", "res": "genki", "pct": 20, "per": "removed:私を超えて(翔)"}], "n": 2, "cond": {"test": "res", "res": "genki", "value": 30}}
   ],
-  "rule_text": "whenever every 2 turns, if genki>=30: [heal 1; ?「除外にある私を超えて(翔)1枚につき、元気の20%分パラメータ上昇」]",
+  "rule_text": "whenever every 2 turns, if genki>=30: [heal 1; score 20% of genki per removed:私を超えて(翔)]",
   "source_text": ["2ターンごとに、元気が30以上の場合、", "体力回復1", "除外にある私を超えて（翔）1枚につき、元気の20%分パラメータ上昇"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0345.png"
  },
  "最初の鳥+": {
@@ -6435,11 +6435,11 @@
   "rarity": "SSR",
   "upgraded": true,
   "rules": [
-   {"do": "trigger", "event": "every_turns", "then": [{"do": "heal", "amount": 2}, {"do": "unknown", "text": "除外にある私を超えて(翔)1枚につき、元気の25%分パラメータ上昇"}], "n": 2, "cond": {"test": "res", "res": "genki", "value": 30}}
+   {"do": "trigger", "event": "every_turns", "then": [{"do": "heal", "amount": 2}, {"do": "score_pct", "res": "genki", "pct": 25, "per": "removed:私を超えて(翔)"}], "n": 2, "cond": {"test": "res", "res": "genki", "value": 30}}
   ],
-  "rule_text": "whenever every 2 turns, if genki>=30: [heal 2; ?「除外にある私を超えて(翔)1枚につき、元気の25%分パラメータ上昇」]",
+  "rule_text": "whenever every 2 turns, if genki>=30: [heal 2; score 25% of genki per removed:私を超えて(翔)]",
   "source_text": ["2ターンごとに、元気が30以上の場合、", "体力回復2", "除外にある私を超えて（翔）1枚につき、元気の25%分パラメータ上昇"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0346.png"
  },
  "箱庭のバラ": {
@@ -8274,11 +8274,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "stage_start", "then": [{"do": "card_mod", "scope": "name:スキルカード(R以上)が21枚以上の場合、強気効果のスキルカード", "field": "param", "delta": 10}, {"do": "unknown", "text": "名前に「基本」を含むスキルカードを除外に移動"}]}
+   {"do": "stage_start", "then": [{"do": "if", "cond": {"test": "deck_rarity_ge", "value": 21, "name": "R"}, "then": [{"do": "card_mod", "scope": "tag:strength", "field": "param", "delta": 10}, {"do": "zone", "op": "remove_basic"}]}]}
   ],
-  "rule_text": "at stage start: [mod name:スキルカード(R以上)が21枚以上の場合、強気効果のスキルカード param +10; ?「名前に「基本」を含むスキルカードを除外に移動」]",
+  "rule_text": "at stage start: if cards (R+)>=21: [mod tag:strength param +10; zone remove_basic]",
   "source_text": ["レッスン開始時、スキルカード（R以上）が21枚以上の場合、", "強気効果のスキルカードのパラメータ値増加+10", "名前に「基本」を含むスキルカードを除外に移動"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0183.png"
  },
  "はつぼしメダル(黒)": {
@@ -8286,11 +8286,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "stage_start", "then": [{"do": "card_mod", "scope": "name:スキルカード(R以上)が21枚以上の場合、強気効果のスキルカード", "field": "param", "delta": 10}, {"do": "unknown", "text": "名前に「基本」を含むスキルカードを除外に移動"}]}
+   {"do": "stage_start", "then": [{"do": "if", "cond": {"test": "deck_rarity_ge", "value": 21, "name": "R"}, "then": [{"do": "card_mod", "scope": "tag:strength", "field": "param", "delta": 10}, {"do": "zone", "op": "remove_basic"}]}]}
   ],
-  "rule_text": "at stage start: [mod name:スキルカード(R以上)が21枚以上の場合、強気効果のスキルカード param +10; ?「名前に「基本」を含むスキルカードを除外に移動」]",
+  "rule_text": "at stage start: if cards (R+)>=21: [mod tag:strength param +10; zone remove_basic]",
   "source_text": ["レッスン開始時、スキルカード（R以上）が21枚以上の場合、", "強気効果のスキルカードのパラメータ値増加+10", "名前に「基本」を含むスキルカードを除外に移動"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0183.png"
  },
  "ガラスはつみ（黒）": {
@@ -8298,11 +8298,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "stage_start", "then": [{"do": "card_mod", "scope": "name:スキルカード(R以上)が21枚以上の場合、全力効果のスキルカード", "field": "param", "delta": 10}, {"do": "unknown", "text": "名前に「基本」を含むスキルカードを除外に移動"}]}
+   {"do": "stage_start", "then": [{"do": "if", "cond": {"test": "deck_rarity_ge", "value": 21, "name": "R"}, "then": [{"do": "card_mod", "scope": "tag:fullpower", "field": "param", "delta": 10}, {"do": "zone", "op": "remove_basic"}]}]}
   ],
-  "rule_text": "at stage start: [mod name:スキルカード(R以上)が21枚以上の場合、全力効果のスキルカード param +10; ?「名前に「基本」を含むスキルカードを除外に移動」]",
+  "rule_text": "at stage start: if cards (R+)>=21: [mod tag:fullpower param +10; zone remove_basic]",
   "source_text": ["レッスン開始時、スキルカード（R以上）が21枚以上の場合、", "全力効果のスキルカードのパラメータ値増加+10", "名前に「基本」を含むスキルカードを除外に移動"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0184.png"
  },
  "ガラスはつみ(黒)": {
@@ -8310,11 +8310,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "stage_start", "then": [{"do": "card_mod", "scope": "name:スキルカード(R以上)が21枚以上の場合、全力効果のスキルカード", "field": "param", "delta": 10}, {"do": "unknown", "text": "名前に「基本」を含むスキルカードを除外に移動"}]}
+   {"do": "stage_start", "then": [{"do": "if", "cond": {"test": "deck_rarity_ge", "value": 21, "name": "R"}, "then": [{"do": "card_mod", "scope": "tag:fullpower", "field": "param", "delta": 10}, {"do": "zone", "op": "remove_basic"}]}]}
   ],
-  "rule_text": "at stage start: [mod name:スキルカード(R以上)が21枚以上の場合、全力効果のスキルカード param +10; ?「名前に「基本」を含むスキルカードを除外に移動」]",
+  "rule_text": "at stage start: if cards (R+)>=21: [mod tag:fullpower param +10; zone remove_basic]",
   "source_text": ["レッスン開始時、スキルカード（R以上）が21枚以上の場合、", "全力効果のスキルカードのパラメータ値増加+10", "名前に「基本」を含むスキルカードを除外に移動"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0184.png"
  },
  "イヤリング（水色）": {
@@ -8322,11 +8322,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "card_mod", "scope": "name:【高難易度】授業終了時、強気関係のスキルカードを選択して獲得・以降の試験開始時のみ、強気効果のスキルカード", "field": "param", "delta": 2},
+   {"do": "card_mod", "scope": "name:【高難易度】・授業終了時、強気関係のスキルカードを選択して獲得・以降の試験開始時のみ、強気効果のスキルカード", "field": "param", "delta": 2},
    {"do": "unknown", "text": "ライバルのスコアが15%増加"}
   ],
-  "rule_text": "mod name:【高難易度】授業終了時、強気関係のスキルカードを選択して獲得・以降の試験開始時のみ、強気効果のスキルカード param +2; ?「ライバルのスコアが15%増加」",
-  "source_text": ["【高難易度】\n授業終了時、", "強気関係のスキルカードを選択して獲得", "以降の試験開始時のみ、強気効果のスキルカードのパラメータ値増加+2", "ライバルのスコアが15%増加", "（プロデュース中3回）"],
+  "rule_text": "mod name:【高難易度】・授業終了時、強気関係のスキルカードを選択して獲得・以降の試験開始時のみ、強気効果のスキルカード param +2; ?「ライバルのスコアが15%増加」",
+  "source_text": ["【高難易度】", "授業終了時、", "強気関係のスキルカードを選択して獲得", "以降の試験開始時のみ、強気効果のスキルカードのパラメータ値増加+2", "ライバルのスコアが15%増加", "（プロデュース中3回）"],
   "status": "partial"
  },
  "業界レポ（水色）": {
@@ -8334,11 +8334,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "card_mod", "scope": "name:【高難易度】授業終了時、全力関係のスキルカードを選択して獲得・以降の試験開始時のみ、全力効果のスキルカード", "field": "param", "delta": 2},
+   {"do": "card_mod", "scope": "name:【高難易度】・授業終了時、全力関係のスキルカードを選択して獲得・以降の試験開始時のみ、全力効果のスキルカード", "field": "param", "delta": 2},
    {"do": "unknown", "text": "ライバルのスコアが15%増加"}
   ],
-  "rule_text": "mod name:【高難易度】授業終了時、全力関係のスキルカードを選択して獲得・以降の試験開始時のみ、全力効果のスキルカード param +2; ?「ライバルのスコアが15%増加」",
-  "source_text": ["【高難易度】\n授業終了時、", "全力関係のスキルカードを選択して獲得", "以降の試験開始時のみ、全力効果のスキルカードのパラメータ値増加+2", "ライバルのスコアが15%増加", "（プロデュース中3回）"],
+  "rule_text": "mod name:【高難易度】・授業終了時、全力関係のスキルカードを選択して獲得・以降の試験開始時のみ、全力効果のスキルカード param +2; ?「ライバルのスコアが15%増加」",
+  "source_text": ["【高難易度】", "授業終了時、", "全力関係のスキルカードを選択して獲得", "以降の試験開始時のみ、全力効果のスキルカードのパラメータ値増加+2", "ライバルのスコアが15%増加", "（プロデュース中3回）"],
   "status": "partial"
  },
  "イヤリング（ピンク）": {
@@ -8346,11 +8346,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "card_mod", "scope": "name:【高難易度】授業終了時、強気関係のスキルカードを選択して獲得・以降の試験開始時のみ、すべてのスキルカード", "field": "param", "delta": 1},
+   {"do": "card_mod", "scope": "name:【高難易度】・授業終了時、強気関係のスキルカードを選択して獲得・以降の試験開始時のみ、すべてのスキルカード", "field": "param", "delta": 1},
    {"do": "unknown", "text": "ライバルのスコアが15%増加"}
   ],
-  "rule_text": "mod name:【高難易度】授業終了時、強気関係のスキルカードを選択して獲得・以降の試験開始時のみ、すべてのスキルカード param +1; ?「ライバルのスコアが15%増加」",
-  "source_text": ["【高難易度】\n授業終了時、", "強気関係のスキルカードを選択して獲得", "以降の試験開始時のみ、すべてのスキルカードのパラメータ値増加+1", "ライバルのスコアが15%増加", "（プロデュース中3回）"],
+  "rule_text": "mod name:【高難易度】・授業終了時、強気関係のスキルカードを選択して獲得・以降の試験開始時のみ、すべてのスキルカード param +1; ?「ライバルのスコアが15%増加」",
+  "source_text": ["【高難易度】", "授業終了時、", "強気関係のスキルカードを選択して獲得", "以降の試験開始時のみ、すべてのスキルカードのパラメータ値増加+1", "ライバルのスコアが15%増加", "（プロデュース中3回）"],
   "status": "partial"
  },
  "業界レポ（ピンク）": {
@@ -8358,11 +8358,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "card_mod", "scope": "name:【高難易度】授業終了時、全力関係のスキルカードを選択して獲得・以降の試験開始時のみ、すべてのスキルカード", "field": "param", "delta": 1},
+   {"do": "card_mod", "scope": "name:【高難易度】・授業終了時、全力関係のスキルカードを選択して獲得・以降の試験開始時のみ、すべてのスキルカード", "field": "param", "delta": 1},
    {"do": "unknown", "text": "ライバルのスコアが15%増加"}
   ],
-  "rule_text": "mod name:【高難易度】授業終了時、全力関係のスキルカードを選択して獲得・以降の試験開始時のみ、すべてのスキルカード param +1; ?「ライバルのスコアが15%増加」",
-  "source_text": ["【高難易度】\n授業終了時、", "全力関係のスキルカードを選択して獲得", "以降の試験開始時のみ、すべてのスキルカードのパラメータ値増加+1", "ライバルのスコアが15%増加", "（プロデュース中3回）"],
+  "rule_text": "mod name:【高難易度】・授業終了時、全力関係のスキルカードを選択して獲得・以降の試験開始時のみ、すべてのスキルカード param +1; ?「ライバルのスコアが15%増加」",
+  "source_text": ["【高難易度】", "授業終了時、", "全力関係のスキルカードを選択して獲得", "以降の試験開始時のみ、すべてのスキルカードのパラメータ値増加+1", "ライバルのスコアが15%増加", "（プロデュース中3回）"],
   "status": "partial"
  },
  "初星ネクタイ（黒）": {
@@ -8370,12 +8370,12 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "card_mod", "scope": "name:【高難易度】スキルカードを3枚獲得するごとに、以降の試験開始時のみ、強気効果のスキルカード", "field": "param", "delta": 2},
+   {"do": "card_mod", "scope": "name:【高難易度】・スキルカードを3枚獲得するごとに、以降の試験開始時のみ、強気効果のスキルカード", "field": "param", "delta": 2},
    {"do": "buff", "kind": "score_boost", "value": 3},
    {"do": "unknown", "text": "ライバルのスコアが8%増加"}
   ],
-  "rule_text": "mod name:【高難易度】スキルカードを3枚獲得するごとに、以降の試験開始時のみ、強気効果のスキルカード param +2; buff score_boost 3; ?「ライバルのスコアが8%増加」",
-  "source_text": ["【高難易度】\nスキルカードを3枚獲得するごとに、", "以降の試験開始時のみ、強気効果のスキルカードのパラメータ値増加+2パラメータ上昇量増加3%", "ライバルのスコアが8%増加", "（プロデュース中5回）"],
+  "rule_text": "mod name:【高難易度】・スキルカードを3枚獲得するごとに、以降の試験開始時のみ、強気効果のスキルカード param +2; buff score_boost 3; ?「ライバルのスコアが8%増加」",
+  "source_text": ["【高難易度】", "スキルカードを3枚獲得するごとに、", "以降の試験開始時のみ、強気効果のスキルカードのパラメータ値増加+2パラメータ上昇量増加3%", "ライバルのスコアが8%増加", "（プロデュース中5回）"],
   "status": "partial"
  },
  "初星名刺ケース（黒）": {
@@ -8383,12 +8383,12 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "card_mod", "scope": "name:【高難易度】スキルカードを3枚獲得するごとに、以降の試験開始時のみ、全力効果のスキルカード", "field": "param", "delta": 2},
+   {"do": "card_mod", "scope": "name:【高難易度】・スキルカードを3枚獲得するごとに、以降の試験開始時のみ、全力効果のスキルカード", "field": "param", "delta": 2},
    {"do": "buff", "kind": "score_boost", "value": 3},
    {"do": "unknown", "text": "ライバルのスコアが8%増加"}
   ],
-  "rule_text": "mod name:【高難易度】スキルカードを3枚獲得するごとに、以降の試験開始時のみ、全力効果のスキルカード param +2; buff score_boost 3; ?「ライバルのスコアが8%増加」",
-  "source_text": ["【高難易度】\nスキルカードを3枚獲得するごとに、", "以降の試験開始時のみ、全力効果のスキルカードのパラメータ値増加+2パラメータ上昇量増加3%", "ライバルのスコアが8%増加", "（プロデュース中5回）"],
+  "rule_text": "mod name:【高難易度】・スキルカードを3枚獲得するごとに、以降の試験開始時のみ、全力効果のスキルカード param +2; buff score_boost 3; ?「ライバルのスコアが8%増加」",
+  "source_text": ["【高難易度】", "スキルカードを3枚獲得するごとに、", "以降の試験開始時のみ、全力効果のスキルカードのパラメータ値増加+2パラメータ上昇量増加3%", "ライバルのスコアが8%増加", "（プロデュース中5回）"],
   "status": "partial"
  },
  "N.I.Aハンカチ（紺黄）": {
@@ -8562,11 +8562,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "stage_start", "then": [{"do": "unknown", "text": "山札にあるスキルカードが22枚になるように、ランダムな名前に「基本」を含むスキルカードを、山札のランダムな位置に生成"}]}
+   {"do": "stage_start", "then": [{"do": "zone", "op": "pad_deck_basic", "n": 22, "where": "random"}]}
   ],
-  "rule_text": "at stage start: ?「山札にあるスキルカードが22枚になるように、ランダムな名前に「基本」を含むスキルカードを、山札のランダムな位置に生成」",
+  "rule_text": "at stage start: zone pad_deck_basic x22 to random",
   "source_text": ["試験開始時、", "山札にあるスキルカードが22枚になるように、ランダムな名前に「基本」を含むスキルカードを、山札のランダムな位置に生成"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0185.png"
  },
  "H.I.F応援棒（青)": {
@@ -8574,11 +8574,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "stage_start", "then": [{"do": "unknown", "text": "山札にあるスキルカードが22枚になるように、ランダムな名前に「基本」を含むスキルカードを、山札のランダムな位置に生成"}]}
+   {"do": "stage_start", "then": [{"do": "zone", "op": "pad_deck_basic", "n": 22, "where": "random"}]}
   ],
-  "rule_text": "at stage start: ?「山札にあるスキルカードが22枚になるように、ランダムな名前に「基本」を含むスキルカードを、山札のランダムな位置に生成」",
+  "rule_text": "at stage start: zone pad_deck_basic x22 to random",
   "source_text": ["試験開始時、", "山札にあるスキルカードが22枚になるように、ランダムな名前に「基本」を含むスキルカードを、山札のランダムな位置に生成"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0185.png"
  },
  "H.I.F応援棒（桃）": {
@@ -8586,11 +8586,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "stage_start", "then": [{"do": "unknown", "text": "山札にあるスキルカードが22枚になるように、ランダムな名前に「基本」を含むスキルカードを、山札のランダムな位置に生成"}]}
+   {"do": "stage_start", "then": [{"do": "zone", "op": "pad_deck_basic", "n": 22, "where": "random"}]}
   ],
-  "rule_text": "at stage start: ?「山札にあるスキルカードが22枚になるように、ランダムな名前に「基本」を含むスキルカードを、山札のランダムな位置に生成」",
+  "rule_text": "at stage start: zone pad_deck_basic x22 to random",
   "source_text": ["試験開始時、", "山札にあるスキルカードが22枚になるように、ランダムな名前に「基本」を含むスキルカードを、山札のランダムな位置に生成"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0186.png"
  },
  "H.I.F応援棒(桃)": {
@@ -8598,11 +8598,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "stage_start", "then": [{"do": "unknown", "text": "山札にあるスキルカードが22枚になるように、ランダムな名前に「基本」を含むスキルカードを、山札のランダムな位置に生成"}]}
+   {"do": "stage_start", "then": [{"do": "zone", "op": "pad_deck_basic", "n": 22, "where": "random"}]}
   ],
-  "rule_text": "at stage start: ?「山札にあるスキルカードが22枚になるように、ランダムな名前に「基本」を含むスキルカードを、山札のランダムな位置に生成」",
+  "rule_text": "at stage start: zone pad_deck_basic x22 to random",
   "source_text": ["試験開始時、", "山札にあるスキルカードが22枚になるように、ランダムな名前に「基本」を含むスキルカードを、山札のランダムな位置に生成"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0186.png"
  },
  "交わした約束": {
@@ -8634,9 +8634,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "stance_enter", "then": [{"do": "card_mod", "scope": "name:次に使用したアクティブスキルカードの消費体力を0にする(1回)・メンタルスキルカード", "field": "genki", "delta": 4}], "filter": "fullpower", "limit": 2}
+   {"do": "trigger", "event": "stance_enter", "then": [{"do": "next_cost", "value": 0, "filter": "active"}, {"do": "card_mod", "scope": "mental", "field": "genki", "delta": 4}], "filter": "fullpower", "limit": 2}
   ],
-  "rule_text": "whenever enter fullpower (max 2): mod name:次に使用したアクティブスキルカードの消費体力を0にする(1回)・メンタルスキルカード genki +4",
+  "rule_text": "whenever enter fullpower (max 2): [next card [active] costs 0; mod mental genki +4]",
   "source_text": ["全力になった時、", "次に使用したアクティブスキルカードの消費体力を0にする（1回）", "メンタルスキルカードの元気値増加+4", "（レッスン内2回）"],
   "status": "ok",
   "icon": "icons/item/0409.png"
@@ -8646,9 +8646,9 @@
   "rarity": "SSR",
   "upgraded": true,
   "rules": [
-   {"do": "trigger", "event": "stance_enter", "then": [{"do": "card_mod", "scope": "name:次に使用したアクティブスキルカードの消費体力を0にする(1回)・メンタルスキルカード", "field": "genki", "delta": 5}], "filter": "fullpower", "limit": 3}
+   {"do": "trigger", "event": "stance_enter", "then": [{"do": "next_cost", "value": 0, "filter": "active"}, {"do": "card_mod", "scope": "mental", "field": "genki", "delta": 5}], "filter": "fullpower", "limit": 3}
   ],
-  "rule_text": "whenever enter fullpower (max 3): mod name:次に使用したアクティブスキルカードの消費体力を0にする(1回)・メンタルスキルカード genki +5",
+  "rule_text": "whenever enter fullpower (max 3): [next card [active] costs 0; mod mental genki +5]",
   "source_text": ["全力になった時、", "次に使用したアクティブスキルカードの消費体力を0にする（1回）", "メンタルスキルカードの元気値増加+5", "（レッスン内3回）"],
   "status": "ok",
   "icon": "icons/item/0410.png"
@@ -8970,11 +8970,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "buff", "kind": "gain_fullpower", "value": 25, "turns": 1}, {"do": "stance", "kind": "preserve"}, {"do": "gain", "res": "genki", "amount": 2}, {"do": "unknown", "text": "強化状態コスト増加1ターン"}]}
+   {"do": "trigger", "event": "turn_start", "then": [{"do": "buff", "kind": "gain_fullpower", "value": 25, "turns": 1}, {"do": "stance", "kind": "preserve"}, {"do": "gain", "res": "genki", "amount": 2}, {"do": "buff", "kind": "res_cost_up", "turns": 1}]}
   ],
-  "rule_text": "whenever turn start: [buff gain_fullpower 25 for 1 turns; stance preserve; gain genki +2; ?「強化状態コスト増加1ターン」]",
+  "rule_text": "whenever turn start: [buff gain_fullpower 25 for 1 turns; stance preserve; gain genki +2; buff res_cost_up for 1 turns]",
   "source_text": ["ターン開始時、", "全力値増加量増加+25%（1ターン）", "温存に変更", "元気+2", "強化状態コスト増加1ターン"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0427.png"
  },
  "止まない嵐+": {
@@ -8982,11 +8982,11 @@
   "rarity": "SSR",
   "upgraded": true,
   "rules": [
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "buff", "kind": "gain_fullpower", "value": 40, "turns": 1}, {"do": "stance", "kind": "preserve"}, {"do": "gain", "res": "genki", "amount": 2}, {"do": "unknown", "text": "強化状態コスト増加1ターン"}]}
+   {"do": "trigger", "event": "turn_start", "then": [{"do": "buff", "kind": "gain_fullpower", "value": 40, "turns": 1}, {"do": "stance", "kind": "preserve"}, {"do": "gain", "res": "genki", "amount": 2}, {"do": "buff", "kind": "res_cost_up", "turns": 1}]}
   ],
-  "rule_text": "whenever turn start: [buff gain_fullpower 40 for 1 turns; stance preserve; gain genki +2; ?「強化状態コスト増加1ターン」]",
+  "rule_text": "whenever turn start: [buff gain_fullpower 40 for 1 turns; stance preserve; gain genki +2; buff res_cost_up for 1 turns]",
   "source_text": ["ターン開始時、", "全力値増加量増加+40%（1ターン）", "温存に変更", "元気+2", "強化状態コスト増加1ターン"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0428.png"
  },
  "小悪魔の色気": {

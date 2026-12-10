@@ -151,6 +151,7 @@ fn logic_value_holds_once_finisher_and_tracks_stage_events() {
             Effect::ScorePct {
                 res: ValueSource::Genki,
                 pct: 400.0,
+                per: String::new(),
             },
             Effect::SetRes {
                 res: Resource::Genki,

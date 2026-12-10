@@ -144,3 +144,24 @@ def test_convert_lesson_count_add_and_replay_ok(data_dir):
     assert score_rules == [{"do": "score", "value": 40, "times": 2, "good_mult": 2}]
 
 
+def test_lesson_problem_defaults_flat_multipliers(data_dir):
+    p = problem(["p_card-01-act-0_001"])
+    p["scene"]["kind"] = "lesson"
+    p["loadout"].pop("score_bonus_permils")
+    p["loadout"]["lesson_limit_up_score"] = 90
+    c = gbench.convert(p, 0, DATA)
+    assert c["status"] == "approx", c["reasons"]
+    assert not c["fatal"]
+    assert c["config"]["is_lesson"] is True
+    assert c["config"]["mults"] == {"vo": 1.0, "da": 1.0, "vi": 1.0}
+    assert "lesson score cap not simulated" in c["reasons"]
+
+    # Non-lesson missing multipliers still fails as fatal ("no")
+    p2 = problem(["p_card-01-act-0_001"])
+    p2["loadout"].pop("score_bonus_permils")
+    c2 = gbench.convert(p2, 0, DATA)
+    assert c2["status"] == "no"
+    assert "no score multipliers" in c2["fatal"]
+
+
+

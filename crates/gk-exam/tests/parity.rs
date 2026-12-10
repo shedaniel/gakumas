@@ -205,6 +205,7 @@ fn score_pct_of_genki_and_reset() {
             Effect::ScorePct {
                 res: ValueSource::Genki,
                 pct: 400.0,
+                per: String::new(),
             },
             Effect::SetRes {
                 res: Resource::Genki,
@@ -1399,4 +1400,170 @@ fn replay_every_turns_fires_at_interval() {
     assert_eq!(s.turn, 5);
     assert_eq!(s.focus, 6);
     assert!(s.triggers.is_empty());
+}
+
+#[test]
+fn filtered_next_cost_and_res_cost_up() {
+    // 1. NextCost with name filter (奇跡を起こした一番星): only zeroes matching card, does not decrement on others.
+    let mut setter = mk_card(
+        "setter",
+        vec![
+            Effect::NextCost {
+                value: 0,
+                uses: 2,
+                filter: "name:日が差す方へ".to_string(),
+            },
+            Effect::ExtraPlay { n: 2 },
+        ],
+    );
+    setter.cost = 0;
+    let mut target = mk_card("日が差す方へ+", vec![score_eff(5)]);
+    target.cost = 6;
+    let mut other = mk_card("other", vec![score_eff(2)]);
+    other.cost = 4;
+
+    let (mut s, mut rng) = make_state(vec![setter, target, other], &[1.0; 2], 30, 1, None);
+    let set_i = s.hand.iter().copied().find(|&i| s.card(i).name == "setter").unwrap();
+    let tgt_i = s.hand.iter().copied().find(|&i| s.card(i).name == "日が差す方へ+").unwrap();
+    let oth_i = s.hand.iter().copied().find(|&i| s.card(i).name == "other").unwrap();
+
+    step(&mut s, Action::Play(set_i), &mut rng);
+    assert_eq!(stamina_cost(&s, tgt_i), 0);
+    assert_eq!(stamina_cost(&s, oth_i), 4);
+    // Playing non-matching card pays full cost and keeps uses=2
+    step(&mut s, Action::Play(oth_i), &mut rng);
+    assert_eq!(s.stamina, 26);
+    assert_eq!(s.next_cost, Some((0, 2)));
+    // Playing matching card pays 0 and decrements uses to 1
+    step(&mut s, Action::Play(tgt_i), &mut rng);
+    assert_eq!(s.stamina, 26);
+    assert_eq!(s.next_cost, Some((0, 1)));
+
+    // 2. ResCostUp (強化状態コスト増加): +50% rounded up on resource costs.
+    let mut spender = mk_card("spender", vec![score_eff(10)]);
+    spender.res_costs = vec![(Resource::Good, 2)];
+    let mut debuffer = mk_card(
+        "debuffer",
+        vec![
+            Effect::Buff {
+                kind: "res_cost_up".to_string(),
+                value: 0.0,
+                turns: Some(1),
+                per: String::new(),
+            },
+            Effect::ExtraPlay { n: 1 },
+        ],
+    );
+    debuffer.cost = 0;
+    let (mut s2, mut rng2) = make_state(vec![debuffer, spender], &[1.0; 2], 30, 1, None);
+    s2.good = 2;
+    let deb_i = s2.hand.iter().copied().find(|&i| s2.card(i).name == "debuffer").unwrap();
+    let sp_i = s2.hand.iter().copied().find(|&i| s2.card(i).name == "spender").unwrap();
+    assert!(playable(&s2, sp_i));
+    step(&mut s2, Action::Play(deb_i), &mut rng2);
+    // ceil(2 * 2.0) = 4 > good(2) => not playable
+    assert!(!playable(&s2, sp_i));
+    s2.good = 4;
+    assert!(playable(&s2, sp_i));
+    step(&mut s2, Action::Play(sp_i), &mut rng2);
+    assert_eq!(s2.good, 0);
+}
+
+#[test]
+fn produce_battle_items_and_aojiru_x() {
+    let rules_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../server/gk/exam/rules");
+    let lib = load_cards(&rules_dir).expect("load real cards");
+    let drinks = load_drinks(&rules_dir).expect("load real drinks");
+
+    // 1. 初星スペシャル青汁X plays a generated upgraded unique SSR card cost-free with zero skips.
+    let mut rng = Rng::seed_from_u64(42);
+    let deck_cards: Vec<Card> = vec![lib["アピールの基本"].clone(); 4];
+    let mut s = new_state(&deck_cards, &[1.0; 3], 30, &mut rng, None, Some(&lib), true);
+    s.set_drinks(&[drinks["初星スペシャル青汁X"].clone()]);
+    step(&mut s, Action::Drink(0), &mut rng);
+    assert_eq!(s.cards_used, 1, "青汁X should play 1 generated SSR unique card");
+    assert_eq!(s.plays_left, 1, "drink should not consume plays_left");
+    assert!(s.skipped.is_empty(), "青汁X should have zero skipped ops: {:?}", s.skipped);
+
+    // 2. pad_deck_basic (H.I.F応援棒) pads draw pile to 22 cards with 基本 cards;
+    //    remove_basic moves all 基本 cards to removed.
+    let mut sr = mk_card("sr_card", vec![score_eff(5)]);
+    sr.rarity = "SR".to_string();
+    let sr_cards = vec![sr; 5];
+    let mut rng2 = Rng::seed_from_u64(7);
+    let mut s2 = new_state(&sr_cards, &[1.0; 3], 30, &mut rng2, None, Some(&lib), false);
+    add_stage(
+        &mut s2,
+        &BTreeMap::new(),
+        &[vec![Effect::StageStart {
+            then: vec![Effect::Zone {
+                op: "pad_deck_basic".to_string(),
+                n: 22,
+                src: String::new(),
+                where_: "random".to_string(),
+                name: String::new(),
+            }],
+        }]],
+        None,
+        0,
+        0,
+    );
+    begin(&mut s2, &mut rng2);
+    // 22 cards in deck after stage start, then 3 drawn into hand -> 19 in deck + 3 in hand = 22 total.
+    assert_eq!(s2.deck.len() + s2.hand.len(), 22);
+    assert!(s2.skipped.is_empty());
+
+    // Now test remove_basic removes all 17 added 基本 cards, leaving only the 5 SR cards.
+    apply_effects(
+        &mut s2,
+        &[Effect::Zone {
+            op: "remove_basic".to_string(),
+            n: 1,
+            src: String::new(),
+            where_: String::new(),
+            name: String::new(),
+        }],
+        &mut rng2,
+        None,
+        0,
+    );
+    assert_eq!(s2.removed.len(), 17);
+    assert_eq!(s2.deck.len() + s2.hand.len() + s2.discard.len(), 5);
+
+    // 3. ScorePct per removed card (最初の鳥) + move_named from removed (世界を魅了する姿)
+    let mut prey = mk_card("獲物はあなた", vec![score_eff(5)]);
+    prey.once = true;
+    let mut bird = mk_card(
+        "bird_test",
+        vec![
+            Effect::ScorePct {
+                res: ValueSource::Genki,
+                pct: 20.0,
+                per: "removed:獲物はあなた".to_string(),
+            },
+            Effect::Zone {
+                op: "move_named".to_string(),
+                n: 1,
+                src: "removed".to_string(),
+                where_: "hand".to_string(),
+                name: "獲物はあなた".to_string(),
+            },
+        ],
+    );
+    bird.cost = 0;
+    let (mut s3, mut rng3) = make_state(vec![prey.clone(), prey, bird], &[1.0; 2], 30, 1, None);
+    s3.genki = 50;
+    // Move both 獲物はあなた into removed
+    let prey_ids: Vec<usize> = s3.hand.iter().copied().filter(|&i| s3.card(i).name == "獲物はあなた").collect();
+    assert_eq!(prey_ids.len(), 2);
+    for pi in prey_ids {
+        s3.hand.retain(|x| *x != pi);
+        s3.removed.push(pi);
+    }
+    let bird_i = s3.hand[0];
+    step(&mut s3, Action::Play(bird_i), &mut rng3);
+    // 2 copies in removed * 20% of genki(50) = 40% of 50 = 20
+    assert_eq!(s3.score, 20);
+    // 1 copy moved back from removed to hand (at turn end it moves to discard, so removed has 1 left)
+    assert_eq!(s3.removed.len(), 1);
 }
