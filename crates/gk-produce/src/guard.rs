@@ -421,13 +421,20 @@ const CAUTION_KEYWORDS: &[&str] = &[
 
 /// Safe in-produce dialogs where normal confirm taps are expected (still blocked if any danger match exists).
 const SAFE_PRODUCE_DIALOGS: &[&str] = &[
+    "報酬スキップ",
+    "報酬スキップ確認",
+    "レジェンドスキルカード獲得確認",
     "スキルカード獲得",
+    "スキルカード獲得確認",
     "スキルカード強化",
     "スキルカードチェンジ",
     "スキルカード削除",
     "Pドリンク獲得",
+    "Pドリンク獲得確認",
+    "Pドリンク選択確認",
     "Pドリンク交換",
     "Pアイテム獲得",
+    "Pアイテム獲得確認",
     "相談",
     "相談開始確認",
     "相談終了確認",

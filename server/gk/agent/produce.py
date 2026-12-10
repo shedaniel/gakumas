@@ -529,6 +529,8 @@ _SETUP_MODAL_TITLES: tuple[str, ...] = (
     "最終試験開始確認",
     "最終試験確認",
     "プロデュース再開",
+    "報酬スキップ",
+    "報酬スキップ確認",
 )
 
 _SETUP_WIZARD_STEPS: tuple[tuple[str, str], ...] = (

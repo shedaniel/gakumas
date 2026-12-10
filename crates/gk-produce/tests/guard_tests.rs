@@ -632,3 +632,80 @@ fn safe_in_produce_confirm_dialogs_for_weeks_11_to_18_allowed() {
         );
     }
 }
+
+#[test]
+fn reward_skip_and_safe_acquire_dialogs_allowed_while_unknown_and_discard_blocked() {
+    // Live P-drink cap skip confirmation (`報酬スキップ` + `決定`).
+    let reward_skip = vec![
+        SceneItem::with_box("dialog", "報酬スキップ", [0.037, 0.350, 0.928, 0.560]),
+        SceneItem::with_box("text", "選択していない報酬をスキップしますか？", [0.083, 0.450, 0.780, 0.030]),
+        SceneItem::with_box("button", "キャンセル", [0.130, 0.876, 0.352, 0.060]),
+        SceneItem::with_box("button", "決定", [0.520, 0.877, 0.354, 0.059]),
+    ];
+    let rep = classify_danger(&reward_skip);
+    assert!(!rep.dangerous);
+    let dec = check_tap(&reward_skip, "決定", "confirm reward skip", GuardPolicy::strict());
+    assert!(dec.allowed);
+    assert_eq!(dec.decision, "allow");
+
+    for title in [
+        "報酬スキップ",
+        "報酬スキップ確認",
+        "レジェンドスキルカード獲得確認",
+        "スキルカード獲得確認",
+        "Pドリンク獲得確認",
+        "Pアイテム獲得確認",
+        "Pドリンク選択確認",
+        "特別指導開始確認",
+        "特別指導終了確認",
+    ] {
+        let modal = view(&[
+            ("dialog", title),
+            ("text", "確認してください"),
+            ("button", "キャンセル"),
+            ("button", "決定"),
+        ]);
+        assert!(!classify_danger(&modal).dangerous, "title={title}");
+        let d = check_tap(&modal, "決定", "confirm safe in-produce dialog", GuardPolicy::strict());
+        assert!(d.allowed, "title={title} should allow 決定");
+        assert_eq!(d.decision, "allow");
+    }
+
+    // Truly unknown dialogs must remain blocked.
+    let unknown = view(&[
+        ("dialog", "未登録の確認ポップアップ"),
+        ("text", "本当に実行しますか？"),
+        ("button", "キャンセル"),
+        ("button", "決定"),
+    ]);
+    let unknown_dec = check_tap(&unknown, "決定", "confirm unknown dialog", GuardPolicy::strict());
+    assert!(!unknown_dec.allowed);
+    assert_eq!(unknown_dec.decision, "block");
+    assert_eq!(unknown_dec.category.as_deref(), Some("unexpected_popup"));
+
+    // Produce data discard must remain hard-blocked.
+    let discard = view(&[
+        ("dialog", "プロデュースデータの破棄"),
+        ("text", "プレイ中のプロデュースデータを破棄しますか？"),
+        ("button", "キャンセル"),
+        ("button", "決定"),
+    ]);
+    let discard_rep = classify_danger(&discard);
+    assert!(discard_rep.dangerous);
+    assert!(discard_rep.categories.iter().any(|c| c == "destructive_action"));
+    let discard_dec = check_tap(&discard, "決定", "discard produce data", GuardPolicy::strict());
+    assert!(!discard_dec.allowed);
+    assert_eq!(discard_dec.decision, "block");
+    assert_eq!(discard_dec.category.as_deref(), Some("destructive_action"));
+
+    // Safe dialog title combined with a real danger cue must still hard-block.
+    let mixed_danger = view(&[
+        ("dialog", "報酬スキップ"),
+        ("text", "無償ジュエルを50消費して続行しますか？"),
+        ("button", "決定"),
+    ]);
+    let mixed_dec = check_tap(&mixed_danger, "決定", "blocked by jewel spend", GuardPolicy::strict());
+    assert!(!mixed_dec.allowed);
+    assert_eq!(mixed_dec.decision, "block");
+    assert_eq!(mixed_dec.category.as_deref(), Some("jewel_spend"));
+}
