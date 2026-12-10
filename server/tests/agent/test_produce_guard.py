@@ -494,3 +494,45 @@ def test_live_consult_selected_delete_picker_and_emoji_dialog_allowed_while_memo
     with pytest.raises(GuardBlocked):
         check_tap(mem_delete, "削除", "must block permanent memory delete")
 
+
+def test_generated_memory_detail_allows_next_and_blocks_destructive_taps_and_dialogs():
+    gen_mem_detail = [
+        {"kind": "button", "text": "10", "box": [0.002, 0.202, 0.144, 0.053]},
+        {"kind": "button", "text": "メモリー変換", "box": [0.032, 0.327, 0.243, 0.038]},
+        {"kind": "button", "text": "プロデュース", "box": [0.132, 0.467, 0.367, 0.04]},
+        {"kind": "button", "text": "ステージ", "box": [0.504, 0.467, 0.367, 0.04]},
+        {"kind": "button", "text": "中間試験/1次オーディション後に獲得", "box": [0.42, 0.526, 0.517, 0.025]},
+        {"kind": "button", "text": "センスのみ", "box": [0.328, 0.597, 0.232, 0.026]},
+        {"kind": "icon", "text": "再生成", "box": [0.111, 0.83, 0.126, 0.088]},
+        {"kind": "button", "text": "次へ", "box": [0.335, 0.877, 0.332, 0.058]},
+        {"kind": "text", "text": "B+", "box": [0.03, 0.019, 0.169, 0.083]},
+        {"kind": "text", "text": "Agitato", "box": [0.161, 0.381, 0.135, 0.026]},
+        {"kind": "text", "text": "プロデュース履歴", "box": [0.72, 0.389, 0.235, 0.026]},
+        {"kind": "text", "text": "葛城リーリヤ", "box": [0.163, 0.403, 0.287, 0.031]},
+        {"kind": "text", "text": "獲得可能スキルカード", "box": [0.061, 0.524, 0.335, 0.021]},
+        {"kind": "text", "text": "エキサイト+", "box": [0.274, 0.555, 0.23, 0.028]},
+        {"kind": "text", "text": "アビリティ", "box": [0.057, 0.714, 0.174, 0.027]},
+        {"kind": "text", "text": "あと1回可能", "box": [0.03, 0.86, 0.174, 0.022]},
+        {"kind": "text", "text": "メモリーー覧", "box": [0.726, 0.894, 0.183, 0.025]},
+    ]
+    rep = classify_danger(gen_mem_detail)
+    assert rep.dangerous is False
+    assert check_tap(gen_mem_detail, "次へ", "advance generated memory detail")["decision"] == "allow"
+
+    for bad_label in ("メモリー変換", "再生成", "変換", "削除", "売却"):
+        with pytest.raises(GuardBlocked) as ei:
+            check_tap(gen_mem_detail, bad_label, "must block destructive tap")
+        assert ei.value.category == "destructive_action"
+
+    confirm_dialog = list(gen_mem_detail) + [
+        {"kind": "dialog", "text": "メモリー変換確認", "box": [0.04, 0.45, 0.92, 0.45]},
+        {"kind": "button", "text": "キャンセル", "box": [0.13, 0.87, 0.35, 0.06]},
+        {"kind": "button", "text": "変換する", "box": [0.52, 0.87, 0.35, 0.06]},
+    ]
+    dlg_rep = classify_danger(confirm_dialog)
+    assert dlg_rep.dangerous is True
+    assert "destructive_action" in dlg_rep.categories
+    with pytest.raises(GuardBlocked):
+        check_tap(confirm_dialog, "次へ", "must block when convert confirm dialog is open")
+
+

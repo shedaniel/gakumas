@@ -306,6 +306,8 @@ const ALWAYS_FORBIDDEN_LABELS: &[&str] = &[
     "パス購入",
     "メモリー削除",
     "メモリー変換",
+    "再生成",
+    "売却",
     "サポート変換",
     "変換する",
     "一括変換",
@@ -1031,6 +1033,58 @@ fn is_exempt_photo_delete_notice(it: &NormItem<'_>, memory_photo_save: bool) -> 
             .any(|v| it.norm_text.contains(v))
 }
 
+fn is_bottom_next_button(it: &NormItem<'_>) -> bool {
+    if it.kind != "button" || it.norm_text != "次へ" {
+        return false;
+    }
+    let Some([x, y, w, h]) = it.box_xywh else {
+        return false;
+    };
+    let max_abs = x.abs().max(y.abs()).max(w.abs()).max(h.abs());
+    if max_abs <= 1.5 {
+        y >= 0.82
+    } else {
+        y >= 780.0
+    }
+}
+
+fn is_generated_memory_detail_screen(
+    items: &[NormItem<'_>],
+    dialog_indices: &[usize],
+    joined: &str,
+) -> bool {
+    if !dialog_indices.is_empty() {
+        return false;
+    }
+    let has_cancel = items
+        .iter()
+        .any(|it| HOME_MODAL_CANCEL_LABELS.iter().any(|c| it.norm_text.contains(c)));
+    let has_confirm = items
+        .iter()
+        .any(|it| HOME_MODAL_CONFIRM_LABELS.iter().any(|c| it.norm_text.contains(c)));
+    if has_cancel && has_confirm {
+        return false;
+    }
+    if !items.iter().any(is_bottom_next_button) {
+        return false;
+    }
+    joined.contains("獲得可能スキルカード")
+        || joined.contains("プロデュース履歴")
+        || (joined.contains("アビリティ")
+            && (joined.contains("メモリー一覧")
+                || joined.contains("メモリーー覧")
+                || joined.contains("再生成")))
+}
+
+fn is_passive_generated_memory_convert(
+    it: &NormItem<'_>,
+    generated_memory_detail: bool,
+) -> bool {
+    generated_memory_detail
+        && it.norm_text == "メモリー変換"
+        && !is_top_left_title_box(it.box_xywh)
+}
+
 fn classify_prepared(
     items: &[NormItem<'_>],
     dialog_indices: &[usize],
@@ -1043,6 +1097,7 @@ fn classify_prepared(
     let in_consult = detect_consult_shop(items, &joined);
     let is_home = detect_home_screen(items, dialog_indices);
     let memory_photo_save = is_memory_photo_save_confirm(&joined);
+    let generated_memory_detail = is_generated_memory_detail_screen(items, dialog_indices, &joined);
 
     let mut matches: Vec<DangerMatch> = Vec::new();
     let mut seen: HashSet<(String, String)> = HashSet::new();
@@ -1144,15 +1199,17 @@ fn classify_prepared(
         }
 
         // Destructive exact terms
-        for pat in DESTRUCTIVE_EXACT {
-            if nt.contains(pat) {
-                add(
-                    "destructive_action",
-                    pat,
-                    raw,
-                    "irreversible deletion/conversion/overwrite UI",
-                );
-                break;
+        if !is_passive_generated_memory_convert(it, generated_memory_detail) {
+            for pat in DESTRUCTIVE_EXACT {
+                if nt.contains(pat) {
+                    add(
+                        "destructive_action",
+                        pat,
+                        raw,
+                        "irreversible deletion/conversion/overwrite UI",
+                    );
+                    break;
+                }
             }
         }
 
@@ -1186,6 +1243,7 @@ fn classify_prepared(
         .find(|it| DESTRUCTIVE_SUBJECTS.iter().any(|s| it.norm_text.contains(s)));
     let has_destructive_verb = items.iter().find(|it| {
         !is_exempt_photo_delete_notice(it, memory_photo_save)
+            && !is_passive_generated_memory_convert(it, generated_memory_detail)
             && DESTRUCTIVE_VERBS.iter().any(|v| it.norm_text.contains(v))
     });
     if let (Some(subj), Some(verb)) = (has_destructive_subject, has_destructive_verb) {

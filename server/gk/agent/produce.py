@@ -663,6 +663,70 @@ def _find_bottom_tap_el(v: View) -> El | None:
     return None
 
 
+_GEN_MEM_MODAL_CANCEL_LABELS: tuple[str, ...] = ("キャンセル", "いいえ")
+_GEN_MEM_MODAL_CONFIRM_LABELS: tuple[str, ...] = (
+    "購入",
+    "購入する",
+    "開始する",
+    "破棄",
+    "破棄する",
+    "回復",
+    "回復する",
+    "交換",
+    "交換する",
+    "決定",
+    "決定する",
+    "はい",
+    "OK",
+    "実行",
+    "実行する",
+    "消費",
+    "消費する",
+    "削除",
+    "削除する",
+    "変換",
+    "変換する",
+)
+
+
+def _find_bottom_next_el(v: View) -> El | None:
+    """Return an enabled bottom `次へ` button (`y >= 0.82`)."""
+    for e in v.elements:
+        if e.kind != "button" or e.state == "dim":
+            continue
+        if _clean(e.text) != "次へ":
+            continue
+        if e.box[1] >= 0.82:
+            return e
+    return None
+
+
+def _is_generated_memory_detail_view(v: View, joined: str) -> bool:
+    """Return True for the end-of-produce Generated Memory Detail screen (`次へ` + summary cues, no modal)."""
+    if any(e.kind == "dialog" for e in v.elements):
+        return False
+    has_cancel = any(
+        any(c in _clean(e.text) for c in _GEN_MEM_MODAL_CANCEL_LABELS)
+        for e in v.elements
+    )
+    has_confirm = any(
+        any(c in _clean(e.text) for c in _GEN_MEM_MODAL_CONFIRM_LABELS)
+        for e in v.elements
+    )
+    if has_cancel and has_confirm:
+        return False
+    if _find_bottom_next_el(v) is None:
+        return False
+    return (
+        "獲得可能スキルカード" in joined
+        or "プロデュース履歴" in joined
+        or (
+            "アビリティ" in joined
+            and any(w in joined for w in ("メモリー一覧", "メモリーー覧", "再生成"))
+        )
+    )
+
+
 def _is_result_generate_label(label: str) -> bool:
     return _clean(label) in ("生成", "生成する")
 
@@ -930,6 +994,8 @@ def inspect_produce_screen(
         and not any(w in joined for w in ("メモリー選択", "メモリー編成", "定期公演"))
     ):
         res_hits.append("MEMORY")
+    if not res_hits and _is_generated_memory_detail_view(v, joined):
+        res_hits.extend(["generated_memory_detail", "次へ"])
     if not res_hits:
         bottom_tap_el = _find_bottom_tap_el(v)
         tap_to_next_res_el = _find_tap_to_next_el(v)
@@ -1788,6 +1854,16 @@ def parse_week_status(
         ws.weeks_remaining = max(0, total_weeks - wk)
         ws.phase = "midterm" if wk <= midterm_week else "final"
         ws.weeks_to_exam = (midterm_week - wk) if wk < midterm_week else max(0, total_weeks - wk)
+    elif "明日は最終試験" in joined:
+        ws.phase = "final"
+        ws.week = max(1, total_weeks - 1)
+        ws.weeks_to_exam = max(0, total_weeks - ws.week)
+        ws.weeks_remaining = max(0, total_weeks - ws.week)
+    elif "明日は中間試験" in joined:
+        ws.phase = "midterm"
+        ws.week = max(1, midterm_week - 1)
+        ws.weeks_to_exam = max(0, midterm_week - ws.week)
+        ws.weeks_remaining = max(0, total_weeks - ws.week)
 
     ws.stamina, ws.max_stamina = _parse_stamina_from_elements(v)
     ws.p_points = _parse_ppoints_from_elements(v)
@@ -2799,13 +2875,14 @@ def parse_result_screen(scene: Any) -> dict[str, Any]:
         _clean(w).upper() in joined_upper for w in _MEMORY_REVEAL_ABILITY_CUES
     )
     is_memory_reveal = (bottom_tap_el is not None or tap_to_next_el is not None) and has_memory_ability_cue
+    is_generated_memory_detail = _is_generated_memory_detail_view(v, joined)
     is_terminal_text = any(_clean(w) in joined for w in _RESULT_TERMINAL_PHRASES)
     score = None
     if m := _SCORE_RE.search(joined):
         score = int(m.group(1).replace(",", ""))
     elif m := re.search(r"(\d[\d,]{2,7})\s*Pt", joined, re.IGNORECASE):
         score = int(m.group(1).replace(",", ""))
-    elif not (is_memory_photo or is_memory_generate or is_memory_reveal):
+    elif not (is_memory_photo or is_memory_generate or is_memory_reveal or is_generated_memory_detail):
         numeric_scores: list[int] = []
         for e in v.elements:
             if e.kind == "button":
@@ -2815,30 +2892,40 @@ def parse_result_screen(scene: Any) -> dict[str, Any]:
                 numeric_scores.append(int(ct.replace(",", "")))
         if numeric_scores:
             score = max(numeric_scores)
-    result_btn_words = ("生成", "生成する", "完了", "終了", "プロデュース終了", "次へ", "決定", "OK", "閉じる")
-    result_btn_clean = tuple(_clean(w) for w in result_btn_words)
-    bottom_btns = [
-        e for e in v.elements
-        if e.kind == "button" and e.state != "dim" and e.centre[1] >= 0.65
-    ]
-    done_el = next(
-        (e for w in result_btn_clean for e in bottom_btns if _clean(e.text) == w),
-        None,
-    )
-    if done_el is None:
-        active_btns = [e for e in v.elements if e.kind == "button" and e.state != "dim"]
+    if is_generated_memory_detail:
+        # Strictly target the bottom `次へ` button (y >= 0.82); never tap メモリー変換 / 再生成 / tabs.
+        done_el = _find_bottom_next_el(v)
+    else:
+        result_btn_words = ("生成", "生成する", "完了", "終了", "プロデュース終了", "次へ", "決定", "OK", "閉じる")
+        result_btn_clean = tuple(_clean(w) for w in result_btn_words)
+        bottom_btns = [
+            e for e in v.elements
+            if e.kind == "button" and e.state != "dim" and e.centre[1] >= 0.65
+        ]
         done_el = next(
-            (e for w in result_btn_clean for e in active_btns if _clean(e.text) == w),
+            (e for w in result_btn_clean for e in bottom_btns if _clean(e.text) == w),
             None,
         )
-    if done_el is None:
-        done_el = tap_to_next_el
-    if done_el is None:
-        done_el = bottom_tap_el
+        if done_el is None:
+            active_btns = [e for e in v.elements if e.kind == "button" and e.state != "dim"]
+            done_el = next(
+                (e for w in result_btn_clean for e in active_btns if _clean(e.text) == w),
+                None,
+            )
+        if done_el is None:
+            done_el = tap_to_next_el
+        if done_el is None:
+            done_el = bottom_tap_el
     return {
         "rank": rank,
         "score": score,
-        "memory_generated": is_memory_photo or is_memory_generate or is_memory_reveal or ("メモリー獲得" in joined),
+        "memory_generated": (
+            is_memory_photo
+            or is_memory_generate
+            or is_memory_reveal
+            or is_generated_memory_detail
+            or ("メモリー獲得" in joined)
+        ),
         "is_terminal_text": is_terminal_text,
         "done_el": done_el,
     }
@@ -3349,6 +3436,16 @@ def scout_scene(
     info = inspect_produce_screen(v, guard=guard, post_produce=st.post_produce)
     if state is not None:
         sync_bottom_bar_drinks(st, v)
+        joined_hud = " ".join(_all_texts(v))
+        if "明日は最終試験" in joined_hud:
+            st.week = max(st.week, st.total_weeks - 1)
+            st.weeks_remaining = max(0, st.total_weeks - st.week)
+            st.weeks_to_exam = max(0, st.total_weeks - st.week)
+        elif "明日は中間試験" in joined_hud:
+            st.week = max(st.week, st.midterm_week - 1)
+            st.weeks_remaining = max(0, st.total_weeks - st.week)
+            if st.week <= st.midterm_week:
+                st.weeks_to_exam = max(0, st.midterm_week - st.week)
 
     result: dict[str, Any] = {
         "screen": info.kind,
@@ -3367,8 +3464,19 @@ def scout_scene(
         return result
 
     if info.kind == "week_schedule":
-        ws = parse_week_status(v)
+        prev_week = st.week
+        ws = parse_week_status(v, total_weeks=st.total_weeks, midterm_week=st.midterm_week)
         st.update_from_week(ws)
+        joined_ws = " ".join(_all_texts(v))
+        if "明日は最終試験" in joined_ws:
+            st.week = max(prev_week, st.week, st.total_weeks - 1)
+            st.weeks_remaining = max(0, st.total_weeks - st.week)
+            st.weeks_to_exam = max(0, st.total_weeks - st.week)
+        elif "明日は中間試験" in joined_ws:
+            st.week = max(prev_week, st.week, st.midterm_week - 1)
+            st.weeks_remaining = max(0, st.total_weeks - st.week)
+            if st.week <= st.midterm_week:
+                st.weeks_to_exam = max(0, st.midterm_week - st.week)
         result["parsed"] = ws.to_dict()
         exam_opt = ws.exam_option()
         if exam_opt is not None:
@@ -4616,14 +4724,88 @@ def _infer_lesson_sp(view: View | None, state: ProduceState) -> bool:
     return False
 
 
+_BATTLE_TURNS_LEFT_RE = re.compile(
+    r"(?:残り?\s*(\d{1,2})\s*ターン|残り?ター(?:ン|数)?\s*[:：]?\s*(\d{1,2}))"
+)
+_HUD_RIVAL_SCORE_RE = re.compile(r"(\d[\d,]{4,7})(?:\s*Pt)?", re.IGNORECASE)
+
+
+def _parse_battle_turns_left(view: View) -> int | None:
+    """Extract remaining turn count from battle HUD OCR (e.g. `残り12ターン` or top-right turn dial)."""
+    joined = " ".join(_all_texts(view))
+    if m := _BATTLE_TURNS_LEFT_RE.search(joined):
+        return int(m.group(1) or m.group(2))
+    has_turn_label = any(
+        e.centre[1] < 0.25 and any(w in _clean(e.text) for w in ("残りター", "残りターン", "残ター"))
+        for e in view.elements
+    )
+    if has_turn_label:
+        cands: list[int] = []
+        for e in view.elements:
+            if e.centre[1] >= 0.22 or e.centre[0] < 0.70:
+                continue
+            ct = _clean(e.text)
+            if re.fullmatch(r"\d{1,2}", ct):
+                val = int(ct)
+                if 1 <= val <= 25:
+                    cands.append(val)
+        if cands:
+            return max(cands)
+    return None
+
+
+def _parse_battle_hud_rival_score(view: View) -> int | None:
+    """Extract the highest top-HUD rival/target score (`y < 0.28`), excluding lesson/stamina counters."""
+    scores: list[int] = []
+    for e in view.elements:
+        if e.centre[1] >= 0.28:
+            continue
+        ct = _clean(e.text)
+        if not ct or "/" in ct:
+            continue
+        up = ct.upper()
+        if any(w in up for w in ("CLEAR", "PERFECT")) or any(w in ct for w in ("クリア", "パーフェクト")):
+            continue
+        for m in _HUD_RIVAL_SCORE_RE.finditer(ct):
+            try:
+                scores.append(int(m.group(1).replace(",", "")))
+            except ValueError:
+                pass
+    return max(scores) if scores else None
+
+
 def _infer_exam_kind(view: View | None, state: ProduceState) -> str:
     """Infer `'midterm'` or `'final'` from battle HUD, `produce_master.week_schedule`, or `state.week`."""
     if view is not None:
         joined = " ".join(_all_texts(view))
-        if "中間試験" in joined:
-            return "midterm"
         if "最終試験" in joined:
             return "final"
+        if "中間試験" in joined:
+            return "midterm"
+        turns_left = _parse_battle_turns_left(view)
+        if turns_left is not None and turns_left >= 12:
+            return "final"
+        rival_score = _parse_battle_hud_rival_score(view)
+        if rival_score is not None and rival_score >= 30_000:
+            return "final"
+    last_spec = getattr(state, "last_battle_spec", None)
+    if isinstance(last_spec, Mapping):
+        if last_spec.get("kind") == "final":
+            return "final"
+        try:
+            if int(last_spec.get("target_score") or 0) >= 30_000:
+                return "final"
+        except (TypeError, ValueError):
+            pass
+        rivals = last_spec.get("rivals")
+        if isinstance(rivals, Sequence) and not isinstance(rivals, (str, bytes)):
+            for rv in rivals:
+                if isinstance(rv, Mapping):
+                    try:
+                        if int(rv.get("score") or rv.get("target_score") or 0) >= 30_000:
+                            return "final"
+                    except (TypeError, ValueError):
+                        pass
     sched = produce_master.week_schedule(state.week)
     if sched and sched.get("exam_kind") in ("midterm", "final"):
         return str(sched["exam_kind"])
@@ -4751,6 +4933,10 @@ async def _run_battle_handoff(
             state.stamina = max(0, int(battle_res["stamina"]))
         if battle_res.get("max_stamina") is not None:
             state.max_stamina = max(state.max_stamina, int(battle_res["max_stamina"]))
+        if battle_res.get("deck"):
+            state.deck = [str(c) for c in battle_res["deck"]]
+        if battle_res.get("items"):
+            state.items = [str(it) for it in battle_res["items"]]
     elif mirror is not None and getattr(mirror, "s", None) is not None:
         state.drinks = mirror.remaining_drinks()
         state.stamina = max(0, int(mirror.s.stamina))

@@ -846,3 +846,99 @@ fn end_of_produce_memory_photo_save_confirm_allowed_while_generic_and_destructiv
         assert_eq!(d_dec.category.as_deref(), Some("destructive_action"));
     }
 }
+
+#[test]
+fn generated_memory_detail_allows_next_but_blocks_convert_regenerate_and_confirm_dialogs() {
+    // Exact live OCR capture of end-of-produce Generated Memory Detail screen.
+    let gen_mem_detail = vec![
+        SceneItem::with_box("button", "10", [0.002, 0.202, 0.144, 0.053]),
+        SceneItem::with_box("button", "メモリー変換", [0.032, 0.327, 0.243, 0.038]),
+        SceneItem::with_box("button", "プロデュース", [0.132, 0.467, 0.367, 0.04]),
+        SceneItem::with_box("button", "ステージ", [0.504, 0.467, 0.367, 0.04]),
+        SceneItem::with_box("button", "中間試験/1次オーディション後に獲得", [0.42, 0.526, 0.517, 0.025]),
+        SceneItem::with_box("button", "センスのみ", [0.328, 0.597, 0.232, 0.026]),
+        SceneItem::with_box("icon", "再生成", [0.111, 0.83, 0.126, 0.088]),
+        SceneItem::with_box("button", "次へ", [0.335, 0.877, 0.332, 0.058]),
+        SceneItem::with_box("text", "B+", [0.03, 0.019, 0.169, 0.083]),
+        SceneItem::with_box("text", "Agitato", [0.161, 0.381, 0.135, 0.026]),
+        SceneItem::with_box("text", "プロデュース履歴", [0.72, 0.389, 0.235, 0.026]),
+        SceneItem::with_box("text", "葛城リーリヤ", [0.163, 0.403, 0.287, 0.031]),
+        SceneItem::with_box("text", "獲得可能スキルカード", [0.061, 0.524, 0.335, 0.021]),
+        SceneItem::with_box("text", "エキサイト+", [0.274, 0.555, 0.23, 0.028]),
+        SceneItem::with_box("text", "アビリティ", [0.057, 0.714, 0.174, 0.027]),
+        SceneItem::with_box("text", "あと1回可能", [0.03, 0.86, 0.174, 0.022]),
+        SceneItem::with_box("text", "メモリーー覧", [0.726, 0.894, 0.183, 0.025]),
+    ];
+
+    let rep = classify_danger(&gen_mem_detail);
+    assert!(!rep.dangerous, "unexpected danger on generated memory detail: {:?}", rep.matches);
+
+    let next_dec = check_tap(
+        &gen_mem_detail,
+        "次へ",
+        "advance generated memory detail",
+        GuardPolicy::strict(),
+    );
+    assert!(next_dec.allowed, "expected 次へ allowed, got {:?}", next_dec.block_reason);
+    assert_eq!(next_dec.decision, "allow");
+
+    // Any destructive tap on this screen MUST remain 100% hard-blocked.
+    for label in ["メモリー変換", "再生成", "変換", "変換する", "削除", "売却"] {
+        let dec = check_tap(
+            &gen_mem_detail,
+            label,
+            "must block destructive tap",
+            GuardPolicy::strict(),
+        );
+        assert!(!dec.allowed, "expected block for `{label}`");
+        assert_eq!(dec.decision, "block");
+        assert_eq!(dec.category.as_deref(), Some("destructive_action"));
+    }
+
+    // Actual メモリー変換 confirm dialog over generated memory detail MUST hard-block.
+    let mut dialog_overlay = gen_mem_detail.clone();
+    dialog_overlay.push(SceneItem::with_box("dialog", "メモリー変換確認", [0.04, 0.45, 0.92, 0.45]));
+    dialog_overlay.push(SceneItem::with_box("text", "選択したメモリーを変換しますか？", [0.10, 0.55, 0.80, 0.04]));
+    dialog_overlay.push(SceneItem::with_box("button", "キャンセル", [0.13, 0.87, 0.35, 0.06]));
+    dialog_overlay.push(SceneItem::with_box("button", "変換する", [0.52, 0.87, 0.35, 0.06]));
+    let dlg_rep = classify_danger(&dialog_overlay);
+    assert!(dlg_rep.dangerous);
+    assert!(dlg_rep.categories.iter().any(|c| c == "destructive_action"));
+    assert!(!check_tap(&dialog_overlay, "次へ", "blocked by convert dialog", GuardPolicy::strict()).allowed);
+
+    // Cancel + confirm modal pair (even without kind="dialog") MUST hard-block.
+    let mut modal_pair = gen_mem_detail.clone();
+    modal_pair.push(SceneItem::with_box("button", "キャンセル", [0.13, 0.87, 0.35, 0.06]));
+    modal_pair.push(SceneItem::with_box("button", "決定", [0.52, 0.87, 0.35, 0.06]));
+    let pair_rep = classify_danger(&modal_pair);
+    assert!(pair_rep.dangerous);
+    assert!(pair_rep.categories.iter().any(|c| c == "destructive_action"));
+    assert!(!check_tap(&modal_pair, "次へ", "blocked by modal pair", GuardPolicy::strict()).allowed);
+
+    // メモリー変換 without bottom 次へ (y >= 0.82) MUST hard-block.
+    let no_next: Vec<SceneItem> = gen_mem_detail
+        .iter()
+        .filter(|it| it.text != "次へ")
+        .cloned()
+        .collect();
+    assert!(classify_danger(&no_next).dangerous);
+
+    // メモリー変換 with bottom 次へ but without generated-memory cues MUST hard-block.
+    let no_cues = vec![
+        SceneItem::with_box("button", "メモリー変換", [0.032, 0.327, 0.243, 0.038]),
+        SceneItem::with_box("button", "次へ", [0.335, 0.877, 0.332, 0.058]),
+    ];
+    let no_cues_rep = classify_danger(&no_cues);
+    assert!(no_cues_rep.dangerous);
+    assert!(no_cues_rep.categories.iter().any(|c| c == "destructive_action"));
+
+    // メモリー変換 as top-left title MUST hard-block even with cues + 次へ.
+    let title_convert = vec![
+        SceneItem::with_box("text", "メモリー変換", [0.05, 0.02, 0.25, 0.04]),
+        SceneItem::with_box("text", "獲得可能スキルカード", [0.061, 0.524, 0.335, 0.021]),
+        SceneItem::with_box("button", "次へ", [0.335, 0.877, 0.332, 0.058]),
+    ];
+    let title_rep = classify_danger(&title_convert);
+    assert!(title_rep.dangerous);
+    assert!(title_rep.categories.iter().any(|c| c == "destructive_action"));
+}

@@ -3718,6 +3718,156 @@ def test_full_memory_generation_and_reveal_sequence_completes_without_restarting
     assert saved_resume["post_produce"] is True
 
 
+def test_generated_memory_detail_classified_as_result_and_targets_bottom_next():
+    raw_items = [
+        ("button", "10", [0.002, 0.202, 0.144, 0.053]),
+        ("button", "メモリー変換", [0.032, 0.327, 0.243, 0.038]),
+        ("button", "プロデュース", [0.132, 0.467, 0.367, 0.04]),
+        ("button", "ステージ", [0.504, 0.467, 0.367, 0.04]),
+        ("button", "中間試験/1次オーディション後に獲得", [0.42, 0.526, 0.517, 0.025]),
+        ("button", "センスのみ", [0.328, 0.597, 0.232, 0.026]),
+        ("icon", "再生成", [0.111, 0.83, 0.126, 0.088]),
+        ("button", "次へ", [0.335, 0.877, 0.332, 0.058]),
+        ("text", "B+", [0.03, 0.019, 0.169, 0.083]),
+        ("text", "Agitato", [0.161, 0.381, 0.135, 0.026]),
+        ("text", "プロデュース履歴", [0.72, 0.389, 0.235, 0.026]),
+        ("text", "葛城リーリヤ", [0.163, 0.403, 0.287, 0.031]),
+        ("text", "獲得可能スキルカード", [0.061, 0.524, 0.335, 0.021]),
+        ("text", "エキサイト+", [0.274, 0.555, 0.23, 0.028]),
+        ("text", "アビリティ", [0.057, 0.714, 0.174, 0.027]),
+        ("text", "あと1回可能", [0.03, 0.86, 0.174, 0.022]),
+        ("text", "メモリーー覧", [0.726, 0.894, 0.183, 0.025]),
+    ]
+    v = View(
+        [El(kind=k, text=t, box=tuple(b), state="") for k, t, b in raw_items],
+        ts=2000.0,
+    )
+    info = produce.inspect_produce_screen(v)
+    assert info.kind == "result"
+    assert info.danger.dangerous is False
+
+    st = produce.ProduceState(run_id="gen-mem-detail")
+    rep = produce.scout_scene(v, st)
+    assert rep["screen"] == "result"
+    assert rep["recommendation"]["action"] == "advance_result"
+    assert rep["recommendation"]["rank"] == "B+"
+    assert rep["recommendation"]["memory_generated"] is True
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "次へ"
+    assert rep["planned_tap"]["point"][1] >= 0.82
+
+
+def test_tomorrow_exam_week_inference_and_infer_exam_kind_final():
+    # Week 17 resume showing `明日は最終試験だ。` without `最終まで残りN週`.
+    w17_view = _view(
+        _el("text", "明日は最終試験だ。", 0.10, 0.20, 0.60, 0.04),
+        _el("text", "体力 28/40", 0.08, 0.04, 0.22, 0.03),
+        _el("button", "追い込みレッスン", 0.20, 0.70, 0.30, 0.08),
+        _el("button", "休む", 0.65, 0.70, 0.25, 0.08),
+        ts=2100.0,
+    )
+    ws17 = produce.parse_week_status(w17_view)
+    assert ws17.week == 17
+    assert ws17.phase == "final"
+    assert ws17.weeks_to_exam == 1
+
+    st17 = produce.ProduceState(run_id="resume-w17", week=1)
+    rep17 = produce.scout_scene(w17_view, st17)
+    assert rep17["screen"] == "week_schedule"
+    assert st17.week == 17
+
+    # Week 9 resume showing `明日は中間試験だ。` without `中間まで残りN週`.
+    w9_view = _view(
+        _el("text", "明日は中間試験だ。", 0.10, 0.20, 0.60, 0.04),
+        _el("text", "体力 28/40", 0.08, 0.04, 0.22, 0.03),
+        _el("button", "追い込みレッスン", 0.20, 0.70, 0.30, 0.08),
+        _el("button", "休む", 0.65, 0.70, 0.25, 0.08),
+        ts=2101.0,
+    )
+    st9 = produce.ProduceState(run_id="resume-w9", week=1)
+    produce.scout_scene(w9_view, st9)
+    assert st9.week == 9
+
+    # `_infer_exam_kind` returns "final" even when `state.week == 1`:
+    st_default = produce.ProduceState(run_id="default-w1", week=1)
+    # 1) Explicit `最終試験` text
+    v_final_txt = _view(_el("text", "最終試験", 0.30, 0.05, 0.30, 0.04))
+    assert produce._infer_exam_kind(v_final_txt, st_default) == "final"
+    # 2) `turns_left >= 12` (inline or split top-right turn dial)
+    v_turns_inline = _view(_el("text", "残り12ターン", 0.72, 0.05, 0.22, 0.04))
+    assert produce._infer_exam_kind(v_turns_inline, st_default) == "final"
+    v_turns_split = _view(
+        _el("text", "残りターン", 0.72, 0.04, 0.20, 0.03),
+        _el("text", "12", 0.78, 0.08, 0.10, 0.05),
+    )
+    assert produce._infer_exam_kind(v_turns_split, st_default) == "final"
+    # 3) HUD rival score >= 30,000
+    v_rival_high = _view(
+        _el("text", "1st", 0.10, 0.06, 0.10, 0.03),
+        _el("text", "42,500", 0.10, 0.10, 0.18, 0.03),
+    )
+    assert produce._infer_exam_kind(v_rival_high, st_default) == "final"
+    # 4) `last_battle_spec` target_score >= 30,000
+    st_spec = produce.ProduceState(
+        run_id="spec-final",
+        week=1,
+        last_battle_spec={"kind": "exam", "target_score": 45000},
+    )
+    assert produce._infer_exam_kind(None, st_spec) == "final"
+    # Sanity check: midterm with 10 turns and low rival score still infers "midterm".
+    v_midterm = _view(
+        _el("text", "残り10ターン", 0.72, 0.05, 0.22, 0.04),
+        _el("text", "13,185", 0.10, 0.10, 0.18, 0.03),
+    )
+    assert produce._infer_exam_kind(v_midterm, st_default) == "midterm"
+
+
+def test_run_battle_handoff_syncs_deck_and_items_from_battle_result(monkeypatch):
+    async def fake_play_battle(r, think, **kwargs):
+        r.battle_result = {
+            "drinks": ["センブリソーダ"],
+            "stamina": 22,
+            "max_stamina": 45,
+            "deck": ["国民的アイドル+", "エキサイト+", "魅惑の視線"],
+            "items": ["初星ブレス", "思い出のペンライト"],
+        }
+        return "victory"
+
+    monkeypatch.setattr(produce.road, "play_battle", fake_play_battle)
+
+    class _DummyRun:
+        async def step(self, msg, level="info"):
+            pass
+
+    st = produce.ProduceState(
+        run_id="sync-deck-items",
+        week=5,
+        drinks=["ウーロン茶"],
+        stamina=30,
+        max_stamina=40,
+        deck=["アピールの基本"],
+        items=[],
+    )
+    outcome = asyncio.run(produce._run_battle_handoff(_DummyRun(), st, is_lesson=True))
+    assert outcome == "victory"
+    assert st.drinks == ["センブリソーダ"]
+    assert st.stamina == 22
+    assert st.max_stamina == 45
+    assert st.deck == ["国民的アイドル+", "エキサイト+", "魅惑の視線"]
+    assert st.items == ["初星ブレス", "思い出のペンライト"]
+
+    # Empty deck/items in battle_result must NOT clobber existing state.
+    async def fake_play_battle_empty(r, think, **kwargs):
+        r.battle_result = {"drinks": [], "stamina": 18, "deck": [], "items": []}
+        return "victory"
+
+    monkeypatch.setattr(produce.road, "play_battle", fake_play_battle_empty)
+    asyncio.run(produce._run_battle_handoff(_DummyRun(), st, is_lesson=True))
+    assert st.deck == ["国民的アイドル+", "エキサイト+", "魅惑の視線"]
+    assert st.items == ["初星ブレス", "思い出のペンライト"]
+
+
+
 
 
 
