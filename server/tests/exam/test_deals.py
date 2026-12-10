@@ -153,3 +153,29 @@ def test_explore_takes_an_untried_equivalent_play_on_a_known_deal():
     deal["tries"].append({"plays": [[1, "B"]], "score": 1100})
     assert deals.explore(st, 0, names, deal, [], search.RACE_Z)[0] == 1
     assert deals.explore(st, 0, names, deal, [[1, "E"]], search.RACE_Z)[0] == 0
+
+
+def test_reshuffles_reads_the_discard_order_and_the_draws_after():
+    order = ["A", "B", "C", "D", "E", "F"]
+    rows = [row(1, ["A", "B", "C"], "B"),            # B played (to the discard first), then A C at turn end
+            row(2, ["D", "E", "F"], "F"),            # F is once: to 除外, not the discard
+            row(3, ["C", "D", "A"], "C")]            # pile empty: B A C D E reshuffled
+    assert deals.reshuffles(rows, order, once={"F"}) == [
+        {"turn": 3, "src": ["B", "A", "C", "D", "E"], "got": ["C", "D", "A"]}]
+
+
+def test_reshuffles_takes_a_card_back_from_the_discard_as_a_reshuffle():
+    order = ["A", "B", "C", "D", "E", "F", "X"]       # X: in the order but not in the real pile (a misread)
+    rows = [row(1, ["A", "B", "C"], "SKIP"), row(2, ["D", "E", "F"], "SKIP"), row(3, ["B", "A", "F"], "SKIP")]
+    r = deals.reshuffles(rows, order)
+    assert [(x["turn"], x["src"], x["got"]) for x in r] == [(3, list("ABCDEF"), ["B", "A", "F"])]
+
+
+def test_predict_reshuffle_same_pile_then_same_size_permutation():
+    tries = [{"reshuffles": [{"turn": 5, "src": ["A", "B", "C"], "got": ["C", "A", "B"]}]}]
+    assert deals.predict_reshuffle(tries, 0, ["A", "B", "C"]) == ["C", "A", "B"]
+    assert deals.predict_reshuffle(tries, 0, ["X", "B", "C"]) == ["C", "X", "B"]     # same positions
+    assert deals.predict_reshuffle(tries, 0, ["X", "B", "C"], same_pile=True) is None
+    assert deals.predict_reshuffle(tries, 0, ["A", "B"]) is None
+    assert deals.predict_reshuffle(tries, 1, ["A", "B", "C"]) is None
+    assert deals.permutation(["A", "A", "B"], ["A", "B", "A"]) == [0, 2, 1]

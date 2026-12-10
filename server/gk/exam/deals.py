@@ -23,6 +23,7 @@ import time
 from pathlib import Path
 
 from . import sim
+from .stage import _cards
 from .traces import fold, final_mark, played, read_file, snapshot_path
 
 DRAW = sim.DRAW_PER_TURN
@@ -104,6 +105,86 @@ def pile_draws(rows: list[dict], deck: list[str], extra_draw: int = 0) -> list[s
     return out
 
 
+SLACK = 2   # reshuffles(): cards the order may hold beyond the real pile
+
+
+def reshuffles(rows: list[dict], order: list[str], once: set[str] = frozenset()) -> list[dict]:
+    """Each reshuffle one trace went through: [{turn, src, got}], `src` the discard pile in the order it filled
+    (each play as it was played, a `once` card to 除外 instead, then the hand left at turn end, in screen order)
+    and `got` the cards then drawn from the new pile, in order, up to the next reshuffle or the trace's end.
+    `order` is the deal's initial pile. A reshuffle is when the pile is empty, or, with at most SLACK cards
+    left, a turn draws a card the pile no longer holds but the discard does (the order held a card the pile
+    did not: a misread). A drawn card in
+    neither is one the battle made. Approximate: holds, moves and made cards are not followed, and a read that
+    missed a card leaves it out of `got`. Data for the reshuffle study (docs/architecture.md, Fixed deals)."""
+    pile, discard, hand, out, cur, prev = [fold(n) for n in order], [], [], [], None, None
+    for i, r in enumerate(rows):
+        if r.get("hand_partial") or (prev is None and r.get("turn") != 1):
+            break
+        names = [fold(n) for n in r.get("hand") or []]
+        if prev is None or r["turn"] != prev["turn"]:
+            if prev is not None:
+                if r["turn"] != prev["turn"] + 1:
+                    break
+                discard += hand
+                hand = []
+            new = names
+        else:
+            extra = collections.Counter(names) - collections.Counter(hand)
+            new = [n for n in names if extra[n] > 0 and not extra.subtract([n])]
+        for n in new:
+            if not pile or (n not in pile and n in discard and len(pile) <= SLACK):
+                cur = {"turn": r["turn"], "src": list(discard), "got": []}
+                out.append(cur)
+                pile, discard = list(discard), []
+            if n in pile:
+                pile.remove(n)
+                if cur is not None:
+                    cur["got"].append(n)
+            hand.append(n)
+        p = played(r, rows[i + 1] if i + 1 < len(rows) else None)
+        if p and p != "SKIP" and fold(p) in hand:
+            hand.remove(fold(p))
+            if fold(p) not in once:
+                discard.append(fold(p))
+        prev = r
+    return out
+
+
+def permutation(src: list[str], got: list[str]) -> list[int] | None:
+    """Positions: got[k] = src[perm[k]] (a repeated name takes its first unused copy); None when `got` holds a
+    card `src` has not."""
+    free = list(range(len(src)))
+    perm = []
+    for n in got:
+        j = next((j for j in free if src[j] == n), None)
+        if j is None:
+            return None
+        free.remove(j)
+        perm.append(j)
+    return perm
+
+
+def predict_reshuffle(tries: list[dict], k: int, src: list[str], same_pile: bool = False) -> list[str] | None:
+    """The `k`-th reshuffle's draws for a discard pile `src` (in discard order), from another try of the same
+    deal. A try whose k-th pile was the same list gives its draws (same pile, same order: seen in every case).
+    Else, unless `same_pile`, a try whose k-th pile had the same size gives its position permutation applied to
+    `src` (the hypothesis that the shuffle permutes pile positions with the deal's fixed random stream; one
+    pair supports it, docs/architecture.md, Fixed deals). None when no try fits."""
+    rs = [t["reshuffles"][k] for t in tries if len(t.get("reshuffles") or []) > k]
+    for r in rs:
+        if r["src"] == src and r["got"]:
+            return list(r["got"])
+    if same_pile:
+        return None
+    for r in rs:
+        if len(r["src"]) == len(src):
+            perm = permutation(r["src"], r["got"])
+            if perm is not None:
+                return [src[j] for j in perm]
+    return None
+
+
 def _merge2(a: list[str], b: list[tuple[int, str]]) -> list[str]:
     """`a` (a merged order) and `b` (one try's (position, card)): their longest common subsequence kept, the
     rest inserted between it, by position."""
@@ -182,6 +263,13 @@ def add_trace(rec: dict, name: str, rows: list[dict], marks: list[dict], config:
     d["tries"].sort(key=lambda x: x.get("t") or 0)
     d["deck"] = deck if len(deck) >= len(d.get("deck") or ()) else d["deck"]
     d["order"] = merge([x["draws"] for x in d["tries"]], d["deck"])
+    try:
+        once = {fold(c.name) for c in _cards(config)[0] if c.once}
+    except Exception:   # a deck card the rule DB lacks: count every play as discarded
+        once = set()
+    for x in d["tries"]:
+        if x["trace"] == name:
+            x["reshuffles"] = reshuffles(rows, d["order"], once)
     return key
 
 
