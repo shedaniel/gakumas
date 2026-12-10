@@ -709,3 +709,46 @@ fn reward_skip_and_safe_acquire_dialogs_allowed_while_unknown_and_discard_blocke
     assert_eq!(mixed_dec.decision, "block");
     assert_eq!(mixed_dec.category.as_deref(), Some("jewel_spend"));
 }
+
+#[test]
+fn in_battle_turn_end_confirm_modal_allowed_including_ocr_variant() {
+    // Exact live Week-14 in-battle `夕ーン終了` confirm modal with `はい` button.
+    let turn_end_ocr = vec![
+        SceneItem::with_box("dialog", "夕ーン終了", [0.037, 0.5865, 0.9278, 0.3208]),
+        SceneItem::with_box("button", "172 CLEARIで", [0.3852, 0.0448, 0.2333, 0.1323])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "夕ーン終了", [0.037, 0.5865, 0.7667, 0.049])
+            .with_state("dim"),
+        SceneItem::with_box("button", "いいえ", [0.2407, 0.876, 0.2407, 0.0625])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "はい", [0.5204, 0.8781, 0.3537, 0.0583])
+            .with_state("primary"),
+        SceneItem::text("まだスキルカードを使用することができますが"),
+        SceneItem::text("本当にターン終了しますか?"),
+        SceneItem::text("(体力が2回復します)"),
+    ];
+    let rep = classify_danger(&turn_end_ocr);
+    assert!(!rep.dangerous);
+    let dec = check_tap(&turn_end_ocr, "はい", "confirm turn end", GuardPolicy::strict());
+    assert!(dec.allowed);
+    assert_eq!(dec.decision, "allow");
+
+    // Standard `ターン終了` dialog also allowed, while danger cues still hard-block.
+    let turn_end_std = view(&[
+        ("dialog", "ターン終了"),
+        ("text", "本当にターン終了しますか?"),
+        ("button", "いいえ"),
+        ("button", "はい"),
+    ]);
+    assert!(check_tap(&turn_end_std, "はい", "confirm turn end", GuardPolicy::strict()).allowed);
+
+    let turn_end_with_danger = view(&[
+        ("dialog", "夕ーン終了"),
+        ("text", "無償ジュエルを50消費しますか？"),
+        ("button", "はい"),
+    ]);
+    let blocked = check_tap(&turn_end_with_danger, "はい", "blocked by jewel", GuardPolicy::strict());
+    assert!(!blocked.allowed);
+    assert_eq!(blocked.decision, "block");
+    assert_eq!(blocked.category.as_deref(), Some("jewel_spend"));
+}

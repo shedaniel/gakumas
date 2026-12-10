@@ -531,6 +531,18 @@ _SETUP_MODAL_TITLES: tuple[str, ...] = (
     "プロデュース再開",
     "報酬スキップ",
     "報酬スキップ確認",
+    "ターン終了",
+    "夕ーン終了",
+)
+
+_TURN_END_MODAL_TITLES: frozenset[str] = frozenset({"ターン終了", "夕ーン終了"})
+_TURN_END_CONFIRM_PHRASES: tuple[str, ...] = (
+    "本当にターン終了しますか",
+    "まだスキルカードを使用",
+)
+_TOP_HUD_LESSON_TARGET_RE = re.compile(
+    r"(?:CLEAR|PERFECT)\s*.{0,2}で",
+    re.IGNORECASE,
 )
 
 _SETUP_WIZARD_STEPS: tuple[tuple[str, str], ...] = (
@@ -655,8 +667,9 @@ def _has_battle_signal(v: View, joined: str) -> list[str]:
     # Battle turn / target / rank counters live in the top HUD band (y < 0.28).
     top_hud_joined = " ".join(_clean(e.text) for e in v.elements if e.centre[1] < 0.28)
     has_turns = any(w in top_hud_joined for w in ("残りター", "残りターン", "残ター数", "残ターン"))
-    has_lesson_target = any(
-        w in top_hud_joined for w in ("CLEARまで", "PERFECTまで", "クリア目標", "パーフェクト")
+    has_lesson_target = (
+        any(w in top_hud_joined for w in ("CLEARまで", "PERFECTまで", "クリア目標", "パーフェクト"))
+        or bool(_TOP_HUD_LESSON_TARGET_RE.search(top_hud_joined))
     )
     has_rank_hud = bool(_BATTLE_RANK_RE.search(top_hud_joined))
 
@@ -696,7 +709,22 @@ def inspect_produce_screen(scene: Any, *, guard: ProduceGuard | None = None) -> 
 
     # 2. Setup confirmation / settings modals (rendered over a blurred wizard/card screen)
     #    and post-exam ranking result screens (`1st`..`6th` + `次へ`).
-    modal_hits = [w for w in _SETUP_MODAL_TITLES if _clean(w) in joined]
+    #    Note: `ターン終了` / `夕ーン終了` must match as an actual modal title or confirm prompt
+    #    (never card/drink effect descriptions like `以降、ターン終了時、集中+1`).
+    modal_hits: list[str] = []
+    for w in _SETUP_MODAL_TITLES:
+        if w in _TURN_END_MODAL_TITLES:
+            if any(
+                _clean(e.text) in _TURN_END_MODAL_TITLES
+                or (e.kind == "dialog" and _clean(w) in _clean(e.text))
+                for e in v.elements
+            ):
+                if w not in modal_hits:
+                    modal_hits.append(w)
+        elif _clean(w) in joined:
+            modal_hits.append(w)
+    if not modal_hits and any(p in joined for p in _TURN_END_CONFIRM_PHRASES):
+        modal_hits.append("ターン終了")
     if modal_hits:
         return ScreenInfo("setup_modal", danger, tuple(modal_hits), f"setup modal ({modal_hits[0]})")
 
@@ -3691,9 +3719,12 @@ def scout_scene(
     if info.kind == "setup_modal":
         modal_title = info.cues[0] if info.cues else ""
         is_detail_modal = modal_title in ("スキルカード詳細", "Pドリンク詳細", "Pアイテム詳細")
+        is_turn_end_modal = modal_title in _TURN_END_MODAL_TITLES
         modal_words = (
             ("閉じる", "OK", "次へ", "決定", "決定する")
             if is_detail_modal
+            else ("はい", "OK", "決定", "決定する")
+            if is_turn_end_modal
             else (
                 "再開する",
                 "次へ",
@@ -3717,10 +3748,11 @@ def scout_scene(
         # Prefer active (`state != "dim"`) modal buttons in the lower half (`y >= 0.45`), prioritizing
         # modal footer buttons (`y >= 0.75`) and `primary` buttons so background buttons peeking out
         # above the modal are never tapped.
+        min_btn_y = 0.75 if is_turn_end_modal else 0.45
         active_bottom_btns = sorted(
             (
                 e for e in v.elements
-                if e.kind == "button" and e.state != "dim" and e.centre[1] >= 0.45
+                if e.kind == "button" and e.state != "dim" and e.centre[1] >= min_btn_y
             ),
             key=lambda e: (e.centre[1] < 0.75, e.state != "primary"),
         )
@@ -3953,25 +3985,52 @@ async def guarded_tap(
     return audit
 
 
-_CLEAR_SCORE_RE = re.compile(r"(?:クリア(?:目標)?|CLEARまで)\s*[:：]?\s*(\d[\d,]*)")
-_PERFECT_SCORE_RE = re.compile(r"(?:パーフェクト(?:目標)?|PERFECT(?:目標|まで)?)\s*[:：]?\s*(\d[\d,]*)")
+_CLEAR_SCORE_RE = re.compile(
+    r"(?:クリア(?:目標)?|CLEAR.{0,2}で)\s*[:：]?\s*(\d[\d,]*)",
+    re.IGNORECASE,
+)
+_CLEAR_SCORE_PREFIX_RE = re.compile(
+    r"(\d[\d,]*)\s*CLEAR.{0,2}で",
+    re.IGNORECASE,
+)
+_PERFECT_SCORE_RE = re.compile(
+    r"(?:パーフェクト(?:目標)?|PERFECT(?:目標|.{0,2}で)?)\s*[:：]?\s*(\d[\d,]*)",
+    re.IGNORECASE,
+)
+_PERFECT_SCORE_PREFIX_RE = re.compile(
+    r"(\d[\d,]*)\s*PERFECT.{0,2}で",
+    re.IGNORECASE,
+)
 
 
 def _parse_battle_mode(scene: Any, state: ProduceState) -> tuple[bool, float | None, float | None]:
     """Infer `(is_lesson, clear_score, perfect_score)` from the battle screen OCR and `ProduceState`."""
     v = _as_view(scene) if scene is not None else View([], 0.0)
-    joined = " ".join(_all_texts(v))
+    texts = _all_texts(v)
+    joined = " ".join(texts)
+    top_hud_joined = " ".join(_clean(e.text) for e in v.elements if e.centre[1] < 0.28)
     clear_score: float | None = None
     perfect_score: float | None = None
     if m := _CLEAR_SCORE_RE.search(joined):
         clear_score = float(m.group(1).replace(",", ""))
+    else:
+        for t in texts:
+            if m := _CLEAR_SCORE_PREFIX_RE.search(t):
+                clear_score = float(m.group(1).replace(",", ""))
+                break
     if m := _PERFECT_SCORE_RE.search(joined):
         perfect_score = float(m.group(1).replace(",", ""))
+    else:
+        for t in texts:
+            if m := _PERFECT_SCORE_PREFIX_RE.search(t):
+                perfect_score = float(m.group(1).replace(",", ""))
+                break
 
     has_lesson_cue = (
         clear_score is not None
         or perfect_score is not None
         or any(w in joined for w in ("クリア目標", "CLEARまで", "PERFECTまで", "パーフェクト", "レッスン", "レジェンドボーナス"))
+        or bool(_TOP_HUD_LESSON_TARGET_RE.search(top_hud_joined))
     )
     has_exam_cue = any(w in joined for w in ("中間試験", "最終試験")) or bool(_BATTLE_RANK_RE.search(joined))
 

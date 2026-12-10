@@ -466,6 +466,8 @@ const SAFE_PRODUCE_DIALOGS: &[&str] = &[
     "演出スキップ設定",
     "サポートイベント設定",
     "獲得ガイド表示設定",
+    "ターン終了",
+    "夕ーン終了",
 ];
 
 /// Non-destructive escape buttons (only allowed on dangerous screens when `allow_cancel=true`).

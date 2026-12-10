@@ -38,7 +38,7 @@ import numpy as np
 
 from gk.agent import doom
 from gk.agent.ahead import Ahead, search_key
-from gk.agent.scene import El, View, like, norm
+from gk.agent.scene import El, View, fix_ocr, like, norm
 from gk.agent.timing import clock, nap
 from gk.exam import deals, search, sim, traces
 from gk.exam.effects import load_cards, normalise
@@ -68,7 +68,24 @@ MAX_SCORE_STAGES = {24}  # stages scored for points, not rank (docs/roadmap: roa
 SKIP_AT = (498, 586)
 # Standard right-side P-drink slot centres on the 540x960 produce battle screen (top to bottom).
 DRINK_SLOTS: tuple[tuple[int, int], ...] = ((492, 412), (492, 474), (492, 536))
-LESSON_OVER_MARKERS: tuple[str, ...] = ("PERFECT", "レッスン終了", "試験終了", "獲得パラメータ")
+LESSON_OVER_MARKERS: tuple[str, ...] = (
+    "レッスン終了",
+    "試験終了",
+    "獲得パラメータ",
+    "上昇した",
+    "UP!",
+    "合格",
+    "不合格",
+    "順位",
+)
+_LESSON_TARGET_HUD_RE = re.compile(
+    r"(?:\d+\s*(?:CLEAR|PERFECT)|(?:CLEAR|PERFECT)\s*\d+|(?:CLEAR|PERFECT).{0,3}で)",
+    re.IGNORECASE,
+)
+_TURN_END_CONFIRM_PHRASES: tuple[str, ...] = (
+    "本当にターン終了しますか",
+    "まだスキルカードを使用",
+)
 STATUS_AT = (33, 200)  # the first status icon under the event icon
 EVENT_AT = (40, 135)
 PILES_AT = (416, 900)
@@ -1477,33 +1494,76 @@ def which_landed(pre: sim.State, meant: int, hud: dict, st: dict[str, dict] | No
 
 # ───────────────────────────── playing ─────────────────────────────
 
+def is_turn_end_modal(v: View) -> bool:
+    """Whether the in-battle `ターン終了` / PP-OCR `夕ーン終了` confirm modal is open."""
+    for e in v.elements:
+        t = norm(fix_ocr(e.text))
+        if not t:
+            continue
+        if t in ("ターン終了", "夕ーン終了"):
+            return True
+        if e.kind == "dialog" and ("ターン終了" in t or "夕ーン終了" in t):
+            return True
+        if any(p in t for p in _TURN_END_CONFIRM_PHRASES):
+            return True
+    return False
+
+
+def _has_active_lesson_hud(v: View) -> bool:
+    """Whether active in-lesson HUD cues (`残りターン`, `CLEARまで`, `172 CLEARIで`, top target counter) are visible."""
+    for e in v.elements:
+        t = norm(fix_ocr(e.text))
+        if not t:
+            continue
+        if any(w in t for w in ("残りターン", "残ターン", "CLEARまで", "PERFECTまで")):
+            return True
+        if _LESSON_TARGET_HUD_RE.search(t):
+            return True
+        tu = t.upper()
+        if ("CLEAR" in tu or "PERFECT" in tu) and e.centre[1] < 0.22:
+            return True
+    return False
+
+
+def _has_standalone_result_banner(v: View, word: str) -> bool:
+    """Whether `v` displays a standalone `PERFECT` or `CLEAR` result banner (never a top target counter
+    or countdown/OCR-garbled `172 CLEARIで` / `CLEARまで`)."""
+    target = word.upper()
+    for e in v.elements:
+        if e.kind not in ("icon", "button", "text"):
+            continue
+        t = norm(fix_ocr(e.text))
+        if not t:
+            continue
+        if e.box[1] < 0.20 or e.centre[1] < 0.22:
+            continue
+        if _LESSON_TARGET_HUD_RE.search(t) or re.search(r"\d|まで|で", t):
+            continue
+        tu = t.upper()
+        if target in tu and re.fullmatch(r"[A-Z!！.\s]+", tu):
+            return True
+    return False
+
+
 def lesson_over(v: View) -> bool:
-    """Whether `v` is a produce lesson or exam completion screen (PERFECT / レッスン終了 / 試験終了 / 獲得パラメータ)."""
-    if v.find("SKIP"):
+    """Whether `v` is a produce lesson or exam completion screen (explicit markers or standalone PERFECT/CLEAR)."""
+    if v.find("SKIP") or is_turn_end_modal(v) or _has_active_lesson_hud(v):
         return False
-    # Never trigger mid-lesson when `残りターン数` or `CLEARまで`/`PERFECTまで` HUD is still active.
-    if any(
-        w in norm(e.text)
-        for e in v.elements
-        for w in ("残りターン", "残ターン", "CLEARまで", "PERFECTまで")
-    ):
-        return False
-    if any("上昇した" in norm(e.text) for e in v.elements):
-        return True
-    return any(v.find(m) for m in LESSON_OVER_MARKERS)
+    for e in v.elements:
+        t = norm(fix_ocr(e.text))
+        if not t:
+            continue
+        if any(m in t or m in t.upper() for m in LESSON_OVER_MARKERS):
+            return True
+    return _has_standalone_result_banner(v, "PERFECT") or _has_standalone_result_banner(v, "CLEAR")
 
 
 def battle_over(v: View) -> bool:
     """The final ranking (a pass shows 「N位」 and 次へ, a fail 不合格), CLEAR/PERFECT, or lesson end screen."""
+    if is_turn_end_modal(v):
+        return False
     ranking = sum(bool(re.search(r"\d[\d,]*\s*[Pp]t", norm(e.text))) for e in v.elements) >= 3
     if ranking or v.find("不合格") or v.find("一覧に戻る") or v.find("再挑戦"):
-        return True
-    has_active_lesson_hud = any(
-        w in norm(e.text)
-        for e in v.elements
-        for w in ("残りターン", "残ターン", "CLEARまで", "PERFECTまで")
-    )
-    if not has_active_lesson_hud and v.find("CLEAR"):
         return True
     return lesson_over(v)
 
@@ -1890,7 +1950,7 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
         tapped = True
         if v.find("選択されていません") or (v.find("選択") and v.find("キャンセル") and v.find("決定")):
             await pick_choice(r, v)  # a 「手札を1枚まで選択し…」 popup: 決定 does nothing until a card is picked
-        elif b := v.find("決定", ("button",)) or (v.find("ターン終了") and v.find("はい", ("button",))):
+        elif b := v.find("決定", ("button",)) or (is_turn_end_modal(v) and v.find("はい", ("button",))):
             await r.tap(b, "confirm")
         elif hud["skip"] and not hud["hand"] and v.find("SELECT"):  # a lone selected card: SELECT hides its label
             await r.poke(270, 250)  # the stage, away from the cards: deselects
@@ -2844,9 +2904,9 @@ async def play_battle(
 
     if is_lesson:
         v = await settled_lesson_result(r)
-        if v.find("PERFECT"):
+        if _has_standalone_result_banner(v, "PERFECT"):
             outcome = "PERFECT"
-        elif v.find("CLEAR"):
+        elif _has_standalone_result_banner(v, "CLEAR"):
             outcome = "CLEAR"
         elif v.find("レッスン終了"):
             outcome = "レッスン終了"
@@ -3208,7 +3268,7 @@ async def open_idol(r: Run, idol: str) -> View:
             break
         if on_map(v) or on_setup(v) or in_battle(v):
             return v
-        if v.find("ターン終了") and (b := v.find("はい", ("button",))):  # SKIP with plays left
+        if is_turn_end_modal(v) and (b := v.find("はい", ("button",))):  # SKIP with plays left
             await r.tap(b, "end the turn")
         elif ((b := v.find("次へ", ("button",))) and not v.find("挑戦する")) or results_ranking(v):
             # a finished battle's results; 次へ is not always read on the ranking page: it sits at (270, 870)

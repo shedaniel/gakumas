@@ -2642,6 +2642,64 @@ def test_pdrink_receive_blocked_by_cap_two_step_decline(tmp_path: Path):
     assert abs(run.taps[1][2][1] - 0.8568) < 0.005
 
 
+def test_week14_turn_end_confirm_modal_and_garbled_clear_hud():
+    """Regression for live Week-14 lesson:
+    1. `夕ーン終了` modal + `172 CLEARIで` classifies as `setup_modal`, passes `ProduceGuard`
+       (`decision == "allow"`), and taps `はい` at `(0.697, 0.907)`.
+    2. Top-HUD garbled `172 CLEARIで` / `240 PERFECTIで` is recognized by `_has_battle_signal()`
+       and `_parse_battle_mode()` when no modal is open.
+    """
+    guard = ProduceGuard()
+    st = produce.ProduceState(run_id="t-week14-turn-end", plan="センス", week=14, stamina=20, max_stamina=36)
+
+    live_turn_end_modal = _view(
+        _el("dialog", "夕ーン終了", 0.037, 0.5865, 0.9278, 0.3208),
+        _el("button", "172 CLEARIで", 0.3852, 0.0448, 0.2333, 0.1323, state="secondary"),
+        _el("button", "夕ーン終了", 0.037, 0.5865, 0.7667, 0.049, state="dim"),
+        _el("button", "いいえ", 0.2407, 0.876, 0.2407, 0.0625, state="secondary"),
+        _el("button", "はい", 0.5204, 0.8781, 0.3537, 0.0583, state="primary"),
+        _el("text", "まだスキルカードを使用することができますが", 0.10, 0.66, 0.80, 0.03),
+        _el("text", "本当にターン終了しますか?", 0.10, 0.70, 0.80, 0.03),
+        _el("text", "(体力が2回復します)", 0.10, 0.74, 0.50, 0.03),
+        ts=200.0,
+    )
+    rep = produce.scout_scene(live_turn_end_modal, st, deals=8, guard=guard)
+    assert rep["screen"] == "setup_modal"
+    assert rep["recommendation"]["action"] == "dismiss_setup_modal"
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "はい"
+    assert abs(rep["planned_tap"]["point"][0] - 0.697) < 0.005
+    assert abs(rep["planned_tap"]["point"][1] - 0.907) < 0.005
+    assert guard.check_tap(live_turn_end_modal, "はい", "confirm turn end")["decision"] == "allow"
+
+    # Prompt-only turn-end modal (even if title OCR dropped) still classifies as `setup_modal` and taps `はい`.
+    prompt_only_modal = _view(
+        _el("button", "172 CLEARIで", 0.3852, 0.0448, 0.2333, 0.1323, state="secondary"),
+        _el("text", "本当にターン終了しますか?", 0.10, 0.70, 0.80, 0.03),
+        _el("button", "いいえ", 0.2407, 0.876, 0.2407, 0.0625, state="secondary"),
+        _el("button", "はい", 0.5204, 0.8781, 0.3537, 0.0583, state="primary"),
+        ts=201.0,
+    )
+    rep_prompt = produce.scout_scene(prompt_only_modal, st, deals=8, guard=guard)
+    assert rep_prompt["screen"] == "setup_modal"
+    assert rep_prompt["planned_tap"] is not None
+    assert rep_prompt["planned_tap"]["label"] == "はい"
+
+    # Active lesson HUD with garbled `172 CLEARIで` + `SKIP` -> `lesson_or_exam` and parses clear_score=172.
+    garbled_lesson = _view(
+        _el("button", "172 CLEARIで", 0.3852, 0.0448, 0.2333, 0.1323, state="secondary"),
+        _el("button", "SKIP", 0.86, 0.61, 0.11, 0.04),
+        ts=202.0,
+    )
+    info = produce.inspect_produce_screen(garbled_lesson, guard=guard)
+    assert info.kind == "lesson_or_exam"
+    is_lesson, clear_score, perfect_score = produce._parse_battle_mode(garbled_lesson, st)
+    assert is_lesson is True
+    assert clear_score == 172.0
+    assert perfect_score is None
+
+
+
 
 
 

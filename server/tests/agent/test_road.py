@@ -1581,3 +1581,49 @@ def test_play_battle_lesson_mode_exits_cleanly_on_perfect(tmp_path, monkeypatch)
     assert r.battle_result["outcome"] == "PERFECT"
     assert r.battle_result["is_lesson"] is True
     assert r.battle_result["drinks"] == ["ブーストエキス"]
+
+
+def test_lesson_over_rejects_garbled_clear_hud_and_turn_end_modal():
+    """Regression for live Week-14 lesson: PP-OCR `172 CLEARIで` + `夕ーン終了` modal must NOT
+    trigger `lesson_over()` / `battle_over()`, while real end-of-lesson screens still trigger."""
+    from gk.agent.scene import El, View
+
+    live_week14_modal = View([
+        El("dialog", (0.037, 0.5865, 0.9278, 0.3208), "夕ーン終了"),
+        El("button", (0.3852, 0.0448, 0.2333, 0.1323), "172 CLEARIで", state="secondary"),
+        El("button", (0.037, 0.5865, 0.7667, 0.049), "夕ーン終了", state="dim"),
+        El("button", (0.2407, 0.876, 0.2407, 0.0625), "いいえ", state="secondary"),
+        El("button", (0.5204, 0.8781, 0.3537, 0.0583), "はい", state="primary"),
+        El("text", (0.10, 0.66, 0.80, 0.03), "まだスキルカードを使用することができますが"),
+        El("text", (0.10, 0.70, 0.80, 0.03), "本当にターン終了しますか?"),
+        El("text", (0.10, 0.74, 0.50, 0.03), "(体力が2回復します)"),
+    ], 1.0)
+    assert road.is_turn_end_modal(live_week14_modal)
+    assert not road.lesson_over(live_week14_modal)
+    assert not road.battle_over(live_week14_modal)
+
+    # Top target counter variants (even without a modal open) must never trigger lesson_over/battle_over.
+    for hud_text in ("172 CLEARIで", "CLEAR 172", "172 CLEAR", "240 PERFECTIで", "CLEAR"):
+        top_hud_only = View([
+            El("button", (0.3852, 0.0448, 0.2333, 0.1323), hud_text, state="secondary"),
+        ], 2.0)
+        assert not road.lesson_over(top_hud_only), f"false positive on top HUD {hud_text!r}"
+        assert not road.battle_over(top_hud_only), f"false positive on top HUD {hud_text!r}"
+
+    # Card description mentioning `ターン終了時` is NOT a turn-end confirm modal.
+    card_desc_view = View([
+        El("text", (0.20, 0.40, 0.60, 0.04), "以降、ターン終了時、集中+1"),
+    ], 2.5)
+    assert not road.is_turn_end_modal(card_desc_view)
+
+    # Real lesson completion screens MUST still be detected.
+    for real_end in (
+        View([El("text", (0.2, 0.25, 0.6, 0.08), "PERFECT")], 3.0),
+        View([El("text", (0.2, 0.35, 0.6, 0.08), "CLEAR")], 3.1),
+        View([El("text", (0.2, 0.40, 0.6, 0.06), "レッスン終了")], 3.2),
+        View([El("text", (0.2, 0.50, 0.6, 0.06), "ボーカルが90上昇した")], 3.3),
+        View([El("text", (0.2, 0.50, 0.6, 0.06), "155 UP!")], 3.4),
+    ):
+        assert road.lesson_over(real_end), f"missed real end: {[e.text for e in real_end.elements]}"
+        assert road.battle_over(real_end), f"missed real end: {[e.text for e in real_end.elements]}"
+
