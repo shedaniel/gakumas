@@ -404,6 +404,15 @@ pub enum Cond {
     },
     HandNamedGe {
         name: String,
+        #[serde(default = "default_ge", skip_serializing_if = "is_default_ge")]
+        op: CmpOp,
+        value: i32,
+        #[serde(default, skip_serializing_if = "is_false")]
+        negate: bool,
+    },
+    HandTroubleGe {
+        #[serde(default = "default_ge", skip_serializing_if = "is_default_ge")]
+        op: CmpOp,
         value: i32,
         #[serde(default, skip_serializing_if = "is_false")]
         negate: bool,

@@ -153,7 +153,9 @@ def render_cond(c: Cond) -> str:
         "debuff_count": f"debuffs{op}{v}", "pile_ge": f"deck+discard>={v}",
         "pile_trouble_ge": f"trouble in deck+discard>={v}", "stance_count": f"times {c.name}{op}{v}",
         "stance_changes": f"stance changes{op}{v}", "clear_pct_le": f"clear<={v}%",
-        "fullpower_total_ge": f"fullpower total{op}{v}", "hand_named_ge": f"hand has {v}x {c.name}",
+        "fullpower_total_ge": f"fullpower total{op}{v}",
+        "hand_named_ge": f"hand has {v}x {c.name}" if op == ">=" else f"hand {c.name}{op}{v}",
+        "hand_trouble_ge": f"trouble in hand{op}{v}",
         "last_type": f"last card {c.name}", "turn_type": f"{c.name} turn", "never": "never", "buff": f"{c.name} on",
     }
     if k in simple:

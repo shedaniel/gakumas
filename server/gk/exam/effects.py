@@ -205,7 +205,7 @@ class Cond:
     res (res op value; for good/perfect `value` is turns), active (res > 0), inactive,
     stamina_pct (op value), stance (name, level or 0 any, negate), any_stance, turn_ge, turns_left_le,
     last_turn, turn_eq, trouble_ge, removed_ge, pile_ge, stance_count (name, op value), stance_changes,
-    buff (name: a turn status in tbuff is on, negate), clear_pct_le, fullpower_total_ge, hand_named_ge (name, value), last_type (name active/mental: the card
+    buff (name: a turn status in tbuff is on, negate), clear_pct_le, fullpower_total_ge, hand_named_ge (name, op, value), hand_trouble_ge (op, value), last_type (name active/mental: the card
     played before this one), turn_type (name vo/da/vi). res also takes 'score'; op is >= <= == < >."""
     kind: str
     res: str = ""
@@ -510,9 +510,14 @@ def _cond(text: str) -> Cond | None:
     if m:
         op = {"以上": ">=", "以下": "<=", "未満": "<", None: ">="}[m.group(2)]
         return Cond("fullpower_total_ge", op=op, value=int(m.group(1)))
-    m = re.fullmatch(r"手札にある(.+?)が(\d+)枚以上", t)
+    m = re.fullmatch(r"手札(?:にある|の)トラブルカードが(\d+)枚(以上|以下|未満)?", t)
     if m:
-        return Cond("hand_named_ge", name=m.group(1), value=int(m.group(2)))
+        op = {"以上": ">=", "以下": "<=", "未満": "<", None: ">="}[m.group(2)]
+        return Cond("hand_trouble_ge", op=op, value=int(m.group(1)))
+    m = re.fullmatch(r"手札(?:にある|の)(.+?)が(\d+)枚(以上|以下|未満)?", t)
+    if m:
+        op = {"以上": ">=", "以下": "<=", "未満": "<", None: ">="}[m.group(3)]
+        return Cond("hand_named_ge", name=m.group(1), op=op, value=int(m.group(2)))
     return None
 
 

@@ -417,6 +417,7 @@ pub fn eval_cond(s: &State, c: &Cond) -> bool {
         }
         Cond::HandNamedGe {
             name,
+            op,
             value,
             negate,
         } => {
@@ -424,8 +425,16 @@ pub fn eval_cond(s: &State, c: &Cond) -> bool {
                 .hand
                 .iter()
                 .filter(|&&i| s.card(i).name.starts_with(name.as_str()))
-                .count() as i32;
-            (count >= *value) != *negate
+                .count() as f64;
+            op.eval_f64(count, *value as f64) != *negate
+        }
+        Cond::HandTroubleGe { op, value, negate } => {
+            let count = s
+                .hand
+                .iter()
+                .filter(|&&i| s.card(i).card_type == CardType::Trouble)
+                .count() as f64;
+            op.eval_f64(count, *value as f64) != *negate
         }
         Cond::LastType { name, negate } => (s.last_type == Some(*name)) != *negate,
         Cond::TurnType { name, negate } => (s.turn_type(None) == Some(*name)) != *negate,

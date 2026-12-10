@@ -1,4 +1,4 @@
-use crate::ast::{Card, Cond, Effect, TriggerData, TriggerEvent};
+use crate::ast::{Card, CmpOp, Cond, Effect, TriggerData, TriggerEvent};
 
 fn fmt_num(v: f64) -> String {
     if v.fract() == 0.0 {
@@ -65,8 +65,21 @@ pub fn render_cond(c: &Cond) -> String {
         Cond::FullpowerTotalGe { op, value, negate } => {
             maybe_not(*negate, format!("fullpower total{}{value}", op.as_text()))
         }
-        Cond::HandNamedGe { name, value, negate } => {
-            maybe_not(*negate, format!("hand has {value}x {name}"))
+        Cond::HandNamedGe {
+            name,
+            op,
+            value,
+            negate,
+        } => {
+            let body = if *op == CmpOp::Ge {
+                format!("hand has {value}x {name}")
+            } else {
+                format!("hand {name}{}{value}", op.as_text())
+            };
+            maybe_not(*negate, body)
+        }
+        Cond::HandTroubleGe { op, value, negate } => {
+            maybe_not(*negate, format!("trouble in hand{}{value}", op.as_text()))
         }
         Cond::LastType { name, negate } => {
             maybe_not(*negate, format!("last card {}", name.as_str()))

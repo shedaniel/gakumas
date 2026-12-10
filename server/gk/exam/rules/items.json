@@ -3971,11 +3971,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "used", "then": [{"do": "unknown", "text": "手札の眠気が1枚以上の場合、好調の30%分パラメータ上昇"}]}
+   {"do": "trigger", "event": "used", "then": [{"do": "score_pct", "res": "good", "pct": 30}], "cond": {"test": "hand_named_ge", "value": 1, "name": "眠気"}}
   ],
-  "rule_text": "whenever after card use: ?「手札の眠気が1枚以上の場合、好調の30%分パラメータ上昇」",
+  "rule_text": "whenever after card use, if hand has 1x 眠気: score 30% of good",
   "source_text": ["スキルカード使用後、手札の眠気が1枚以上の場合、", "好調の30%分パラメータ上昇"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0269.png"
  },
  "天性の才能+": {
@@ -3983,11 +3983,11 @@
   "rarity": "SSR",
   "upgraded": true,
   "rules": [
-   {"do": "trigger", "event": "used", "then": [{"do": "unknown", "text": "手札の眠気が1枚以上の場合、元気+1・好調の50%分パラメータ上昇"}]}
+   {"do": "trigger", "event": "used", "then": [{"do": "gain", "res": "genki", "amount": 1}, {"do": "score_pct", "res": "good", "pct": 50}], "cond": {"test": "hand_named_ge", "value": 1, "name": "眠気"}}
   ],
-  "rule_text": "whenever after card use: ?「手札の眠気が1枚以上の場合、元気+1・好調の50%分パラメータ上昇」",
+  "rule_text": "whenever after card use, if hand has 1x 眠気: [gain genki +1; score 50% of good]",
   "source_text": ["スキルカード使用後、手札の眠気が1枚以上の場合、", "元気+1", "好調の50%分パラメータ上昇"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0270.png"
  },
  "世界を魅了する姿": {

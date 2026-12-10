@@ -1567,3 +1567,143 @@ fn produce_battle_items_and_aojiru_x() {
     // 1 copy moved back from removed to hand (at turn end it moves to discard, so removed has 1 left)
     assert_eq!(s3.removed.len(), 1);
 }
+
+#[test]
+fn agitato_hand_sleepy_pitem_triggers_and_scales() {
+    // 天性の才能: スキルカード使用後、手札の眠気が1枚以上の場合、好調の30%分パラメータ上昇
+    let agitato_item = Effect::Trigger(TriggerData {
+        event: TriggerEvent::Used,
+        then: vec![Effect::ScorePct {
+            res: ValueSource::Good,
+            pct: 30.0,
+            per: String::new(),
+        }],
+        filter: String::new(),
+        n: 0,
+        limit: None,
+        turns: None,
+        cond: Some(Cond::HandNamedGe {
+            name: "眠気".to_string(),
+            op: CmpOp::Ge,
+            value: 1,
+            negate: false,
+        }),
+        direct: false,
+        until: None,
+    });
+
+    let noop = mk_card("noop", vec![]);
+    let mut sleepy = mk_card("眠気", vec![]);
+    sleepy.card_type = CardType::Trouble;
+    sleepy.once = true;
+
+    let (mut s, mut rng) = make_state(
+        vec![noop.clone(), sleepy, noop],
+        &[2.0; 4],
+        30,
+        10,
+        None,
+    );
+    apply_effects(&mut s, &[agitato_item], &mut rng, None, 0);
+    s.good = 10;
+    s.perfect = 2;
+    s.focus = 5;
+    s.add_pct(PctKind::ScoreBoost, 50.0, Some(2));
+    s.plays_left = 3;
+
+    // 1) Play noop while 眠気 is in hand -> triggers ScorePct(Good, 30)
+    // base = 10 * 0.3 = 3.0; v = ceil(3 + 5) = 8
+    // m = (1 + (0.5 + 0.1 * 10)) * 1.5 = 2.5 * 1.5 = 3.75
+    // ceil(8 * 3.75) = 30; * turn_mult(2.0) = 60
+    let noop_idx = s.hand.iter().copied().find(|&i| s.card(i).name == "noop").unwrap();
+    apply(&mut s, Action::Play(noop_idx), &mut rng);
+    assert_eq!(s.score, 60);
+
+    // 2) Play 眠気 away (once -> removed, no longer in hand when Used fires) -> must NOT trigger
+    let sleepy_idx = s.hand.iter().copied().find(|&i| s.card(i).name == "眠気").unwrap();
+    apply(&mut s, Action::Play(sleepy_idx), &mut rng);
+    assert_eq!(s.score, 60);
+
+    // 3) Play another noop with no 眠気 in hand -> must NOT trigger
+    let noop2_idx = s.hand.iter().copied().find(|&i| s.card(i).name == "noop").unwrap();
+    apply(&mut s, Action::Play(noop2_idx), &mut rng);
+    assert_eq!(s.score, 60);
+}
+
+#[test]
+fn hand_trouble_ge_and_agitato_plus() {
+    // 天性の才能+: 元気+1, 好調の50%分パラメータ上昇 when 眠気 >= 1 in hand
+    let agitato_plus = Effect::Trigger(TriggerData {
+        event: TriggerEvent::Used,
+        then: vec![
+            Effect::Gain {
+                res: Resource::Genki,
+                amount: 1.0,
+                mot_mult: 1.0,
+                fixed: false,
+                per_used: None,
+                turns: None,
+            },
+            Effect::ScorePct {
+                res: ValueSource::Good,
+                pct: 50.0,
+                per: String::new(),
+            },
+        ],
+        filter: String::new(),
+        n: 0,
+        limit: None,
+        turns: None,
+        cond: Some(Cond::HandNamedGe {
+            name: "眠気".to_string(),
+            op: CmpOp::Ge,
+            value: 1,
+            negate: false,
+        }),
+        direct: false,
+        until: None,
+    });
+    // Sibling HandTroubleGe condition
+    let trouble_trig = Effect::Trigger(TriggerData {
+        event: TriggerEvent::Used,
+        then: vec![Effect::Gain {
+            res: Resource::Focus,
+            amount: 2.0,
+            mot_mult: 1.0,
+            fixed: false,
+            per_used: None,
+            turns: None,
+        }],
+        filter: String::new(),
+        n: 0,
+        limit: None,
+        turns: None,
+        cond: Some(Cond::HandTroubleGe {
+            op: CmpOp::Ge,
+            value: 1,
+            negate: false,
+        }),
+        direct: false,
+        until: None,
+    });
+
+    let noop = mk_card("noop", vec![]);
+    let mut sleepy = mk_card("眠気", vec![]);
+    sleepy.card_type = CardType::Trouble;
+    sleepy.once = true;
+
+    let (mut s, mut rng) = make_state(vec![noop.clone(), sleepy, noop], &[1.0; 4], 30, 10, None);
+    apply_effects(&mut s, &[agitato_plus, trouble_trig], &mut rng, None, 0);
+    s.good = 10;
+    s.plays_left = 3;
+
+    // Play noop with 眠気 in hand: genki +1, score_pct(good, 50) = ceil(5 * 1.5) = 8, focus +2
+    let noop_idx = s.hand.iter().copied().find(|&i| s.card(i).name == "noop").unwrap();
+    apply(&mut s, Action::Play(noop_idx), &mut rng);
+    assert_eq!((s.genki, s.score, s.focus), (1, 8, 2));
+
+    // Play 眠気 away -> neither trigger fires
+    let sleepy_idx = s.hand.iter().copied().find(|&i| s.card(i).name == "眠気").unwrap();
+    apply(&mut s, Action::Play(sleepy_idx), &mut rng);
+    assert_eq!((s.genki, s.score, s.focus), (1, 8, 2));
+}

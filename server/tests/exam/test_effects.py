@@ -152,3 +152,50 @@ def test_live_garbled_stage_events_normalise_and_compile():
     assert normalise("3ターン目以降、元気+5") == "3ターン目以降、元気+5"
     assert normalise("体力消費3やる気が3以上の場合、使用可") == "体力消費3やる気が3以上の場合、使用可"
     assert normalise("除外にあるスキルカード(SSR)が1枚以上の場合、元気+5") == "除外にあるスキルカード(SSR)が1枚以上の場合、元気+5"
+
+
+def test_agitato_hand_named_and_trouble_conds():
+    from gk.exam.effects import Gain, ScorePct, parse_stage_text
+    from gk.exam.rulelang import RULES_DIR, render_effect
+
+    # 天性の才能 & 天性の才能+ parse with zero Unknowns
+    base = parse_stage_text(["スキルカード使用後、手札の眠気が1枚以上の場合、", "好調の30%分パラメータ上昇"])
+    assert base == [
+        Trigger(
+            "used",
+            (ScorePct("good", 30),),
+            cond=Cond("hand_named_ge", name="眠気", value=1),
+        )
+    ]
+    assert render_effect(base[0]) == "whenever after card use, if hand has 1x 眠気: score 30% of good"
+
+    plus = parse_stage_text(["スキルカード使用後、手札の眠気が1枚以上の場合、", "元気+1", "好調の50%分パラメータ上昇"])
+    assert plus == [
+        Trigger(
+            "used",
+            (Gain("genki", 1), ScorePct("good", 50)),
+            cond=Cond("hand_named_ge", name="眠気", value=1),
+        )
+    ]
+    assert render_effect(plus[0]) == "whenever after card use, if hand has 1x 眠気: [gain genki +1; score 50% of good]"
+
+    # Sibling trouble-card-in-hand and <= / < hand_named_ge patterns
+    assert parse_line("手札のトラブルカードが1枚以上の場合、元気+2") == [
+        If(Cond("hand_trouble_ge", op=">=", value=1), (Gain("genki", 2),))
+    ]
+    assert parse_line("手札にあるトラブルカードが2枚以下の場合、元気+2") == [
+        If(Cond("hand_trouble_ge", op="<=", value=2), (Gain("genki", 2),))
+    ]
+    assert parse_line("手札の眠気が2枚未満の場合、元気+1") == [
+        If(Cond("hand_named_ge", name="眠気", op="<", value=2), (Gain("genki", 1),))
+    ]
+
+    # Compiled rules DB has both items ok with zero unknowns
+    import json
+
+    items = json.loads((RULES_DIR / "items.json").read_text())
+    for name in ("天性の才能", "天性の才能+"):
+        item = items[name]
+        assert item["status"] == "ok", name
+        assert not any(r.get("do") == "unknown" for r in item["rules"])
+
