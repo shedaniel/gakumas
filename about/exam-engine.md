@@ -1,0 +1,45 @@
+# Exam Engine
+
+*Back to [About overview](README.md). Technical reference: [docs/architecture.md § Exam engine](../docs/architecture.md#exam-engine).*
+
+At the heart of the agent is a fast, deterministic battle simulator for *Gakuen Idolmaster*'s turn-based exams, lessons, and アイドルへの道 stages. Originally prototyped in Python, the entire runtime engine now lives in a **shared Rust workspace** (`crates/`) exposed to Python via PyO3.
+
+## The Rust workspace (`crates/`)
+
+| Crate | Role |
+|---|---|
+| `crates/gk-rules` | Pure-Rust rule AST and JSON loader. Deserializes 100% of the compiled card, P-item, and P-drink rule databases verbatim with zero runtime text parsing. |
+| `crates/gk-exam` | Flat, allocation-light battle simulator, turn/status/trigger/stance/P-drink engine, CRN racing search, known-deal beam search, coupled-deal deck evaluator, and in-loop distilled MLP inference. |
+| `crates/gk-py` | PyO3 `cdylib` (`target/release/libgk_py.so`) that exposes `PyExam`, `PyLibrary`, `PyDistillModel`, and `rollout_deck` to Python with the GIL released across worker threads. |
+
+`server/gk/exam/sim.py` is a thin Python facade over a live `PyExam` handle—there is no duplicate pure-Python simulator left to drift out of sync. On one CPU core, Rust executes **~7,174 heuristic rollouts/second (~127× faster than the old Python interpreter)** and evaluates **~298 coupled decks/second/core**.
+
+## Compile once, never parse at runtime
+
+Card, P-item, P-drink, and stage-event Japanese text is **never** regex-parsed during a battle or search:
+
+1. **Master data extraction:** `tools/exam/masterdata.py` extracts card, P-item, P-drink, stage schedule, rival, exam-config, and card-customisation tables from a pinned commit of [`gakumasu-diff`](https://github.com/vertesan/gakumasu-diff) (kept in `data/master/`, never committed to git).
+2. **Rule compilation:** `tools/exam/compile_rules.py` compiles the extracted text into typed JSON rules (`server/gk/exam/rules/{cards,items,drinks}.json`), attaching P図鑑 icon paths and OCR-name aliases.
+3. **Zero-parser runtime:** `gk-rules` loads those JSON rules directly. Every effect (`score`, `score_pct`, `gain`, `buff`, `stance`, `zone`, `card_mod`, `delayed`, `trigger`, `growth`, `replay`, `if`, etc.) and condition executes as typed Rust enums.
+
+This pipeline eliminated OCR card overrides entirely and pushed `gakumas-bench` `idolroad` clean rule conversion to **163/163 (100% `ok`, 0 `no`)**, with **0 `no` problems across all four bench sets** (`idolroad`, `hif`, `nia`, `hajime`) and **33/33 P-drink coverage** (including `初星スペシャル青汁X`).
+
+## Battle mechanics modeled
+
+The simulator models the full exam loop calibrated against recorded live battle traces and open-source engine references:
+
+- **All three plans:** センス (集中, 好調, 絶好調, メタモルフォーゼ), ロジック (好印象, やる気, 元気 scaling), and アノマリー (強気 / 温存 / 全力 / のんびり stances, 保留, 熱意, 成長).
+- **Exact status & debuff semantics:** LIFO `低下状態回復` debuff curing, `不安` (×0.667), `不調`, `スランプ`, `気まぐれ`, `低下状態無効`, stackable percentage buffs, and `直接効果で` direct-effect scoping (distinguishing card direct effects from P-item, drink, or gimmick triggers).
+- **Choice points & advanced mechanics:** Interactive copy/hold popups (`初星オブジェ(紫)` etc.), `再演` self-replays, `強化状態コスト増加` resource cost doubling, `ターン追加` (added turns played at dial 1 with the last scheduled turn's type), and card customisations (`カスタマイズ`).
+- **P drinks & Produce lesson mode:** P drinks execute without spending `plays_left` (`direct=False`), and Produce lesson mode (`is_lesson`, `clear_score`, `perfect_score`) terminates immediately on `perfect_score` while preserving remaining stamina.
+
+Across recorded live traces with customisations applied, the engine achieves **91–92% exact single-play score** and **89–91% exact status parity** against the real game.
+
+## Exact backward Fisher–Yates reshuffle modeling
+
+On アイドルへの道, retries with the same memory set on the same stage share a **fixed deterministic deal**. Controlled scripted trials (`E0–E3b` on 氷渡香名江 stage 12, confirmed retroactively on 有村麻央 stages 10 and 12) revealed the game's exact reshuffle algorithm:
+
+- When the draw pile empties, the game shuffles `discard` (in **discard-entry order**: played non-`once` cards enter when played, remaining hand cards enter left-to-right at turn end) using **backward Fisher–Yates** (`for i = n-1 down to 1: swap(arr[i], arr[floor(u_k * (i+1))])`) and draws from the **front** (`arr[0], arr[1], …`).
+- All reshuffles (`R1 → R2 → …`) consume from **one continuous uniform RNG stream** (`u_0, u_1, …`).
+
+`deals.py` decomposes observed reshuffles into `[lo_k, hi_k)` uniform intervals and intersects them across retries. Both Python and Rust (`gk_exam::engine::reshuffle_discard`) sample directly from those intervals—meaning once a deal has been seen, steps pinned to a single swap index become **100% deterministic**, letting the search plan accurately across reshuffles.

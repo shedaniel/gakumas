@@ -10,18 +10,22 @@ The docs must let a new agent rebuild and run this whole setup from them alone, 
 - A finding about display, rendering, Wine/Proton or the game goes into [docs/display.md](docs/display.md), including dead ends and why they failed.
 - A new or changed process, endpoint, message or protocol field goes into [docs/architecture.md](docs/architecture.md).
 - A one-off experiment that worked becomes a script under `tools/` and a line in the docs. A scratchpad that gets wiped is not a record.
+- Keep **`about/`** (human-facing overview and per-component docs, indexed at [about/README.md](about/README.md)) up to date alongside **`docs/`** (agent-facing technical specs and runbooks) whenever a component, capability, benchmark, or milestone changes.
 
 A change is done when someone following the docs on a fresh box would end up with the same result.
 
 ## Where things are
 
-| Need | Read |
-|---|---|
-| Set up a box, install, log in, enable services | [docs/setup.md](docs/setup.md) |
-| Game won't render, is slow, exits, or the display changes | [docs/display.md](docs/display.md) |
-| Units, code layout, wire protocol, streaming | [docs/architecture.md](docs/architecture.md) |
-| Plan for recorder, labeller, perception, agent, CNN and policy (M2–M5) | [docs/roadmap.md](docs/roadmap.md) |
-| Web console UI work | [web/AGENTS.md](web/AGENTS.md) |
+`about/` is for humans (plain-English overview and per-component guides); `docs/` is for agents (reproducible specs, protocols, and runbooks).
+
+| Need | Audience | Read |
+|---|---|---|
+| Plain-English overview & per-component docs | Humans | [about/README.md](about/README.md) |
+| Set up a box, install, log in, enable services | Agents | [docs/setup.md](docs/setup.md) |
+| Game won't render, is slow, exits, or the display changes | Agents | [docs/display.md](docs/display.md) |
+| Units, code layout, wire protocol, streaming | Agents | [docs/architecture.md](docs/architecture.md) |
+| Detailed milestone exit criteria and workstreams (M1–M5) | Agents | [docs/roadmap.md](docs/roadmap.md) |
+| Web console UI work | Agents | [web/AGENTS.md](web/AGENTS.md) |
 
 ## Working on the live box
 

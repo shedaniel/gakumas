@@ -1,0 +1,58 @@
+# About 学マス Agent
+
+**学マス Agent** is an autonomous player and live AI advisor for *Gakuen Idolmaster* (学園アイドルマスター, DMM PC version). It runs the game headlessly on a Linux machine with an Intel iGPU, reads every screen using vision and OCR, simulates battles in a compiled Rust engine, searches for strong card sequences using statistical racing and a distilled neural policy, and exposes everything through a live web console on `:7000`.
+
+> Looking for reproducible machine setup, wire protocols, or low-level debugging notes? Those live in [`docs/`](../docs/architecture.md), which is written for coding agents and operators. This `about/` directory is written for humans.
+
+## What it does today
+
+- **Runs and streams the game headlessly:** Boots the DMM PC client under DW-Proton on a GPU-backed virtual display, streams low-latency hardware-encoded video (H.264 / HEVC / VP9) and Opus audio to any browser on the tailnet, and injects touch-like mouse input.
+- **Handles daily chores and Contest:** Collects 活動費, claims presents and missions, rotates お仕事 slots, and runs skipped-stage コンテスト battles.
+- **Plays アイドルへの道 (Idol Road) end to end:** Catalogues an idol's memories, ranks memory sets offline with 128-rollout simulations, plays live stages with search-ahead and fixed-deal exploitation, and records full battle traces for replay.
+- **Drives a compiled Rust battle engine & distilled AI:** Compiles master card, item, and P-drink data into typed rules (163/163 clean `idolroad` coverage), runs CRN racing search and known-deal beam search in Rust, and pairs them with the `q_v2` distilled rollout MLP—beating `hiro-gakumas-hero` on `gakumas-bench` `idolroad` at 0.25 s per decision.
+- **Brings up guarded 定期公演『初』 レジェンド Produce automation:** Evaluates card picks, upgrades, deletions, and P drinks in milliseconds via coupled-deal Rust rollouts, hands lessons and exams off to the battle loop, and enforces hard safety guardrails against accidental jewel spends or destructive taps.
+- **Inspects everything in a Finder-style web console:** Live streaming + Battle assist overlay, all-idol Road matrix (`#/road`), Produce run inspector (`#/produce`), P図鑑 and Memory browsers, interactive Emulator, Trace Replays, Engine Lab (`#/lab`), and Host health (`#/host`).
+
+## How the pieces fit together
+
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│                       Web Console (:7000, React)                        │
+│  Live + Battle Assist · Road · Produce · P図鑑 · Memories · Lab · Host  │
+└──────────────────────────▲──────────────────────────┬───────────────────┘
+                           │ WebSockets & REST        │ actions / taps
+                  ┌────────┴──────────────────────────▼─────────┐
+                  │         Gateway & Queue (gk-gateway)        │
+                  └────▲─────────────────▲─────────────────▲────┘
+                       │ video/audio/tap │ scene/elements  │ runs/traces
+       ┌───────────────┴───┐     ┌───────┴───────┐   ┌─────┴──────────────┐
+       │ Display & Host    │     │ Perception    │   │ Agents (gk-actions)│
+       │ gk-compositor     │     │ gk-perception │   │ • Daily / Contest  │
+       │ gk-display (:101) │────▶│ RapidOCR +    │──▶│ • Road Agent       │
+       │ gk-game (Proton)  │frame│ YOLO11s icons │   │ • Produce Agent    │
+       │ gk-gamehost       │     │ (+ Mac helper)│   │   + Safety Guard   │
+       └───────────────────┘     └───────────────┘   └─────────┬──────────┘
+                                                               │ PyO3
+                                                     ┌─────────▼──────────┐
+                                                     │ Rust Core (crates/)│
+                                                     │ • gk-rules (AST)   │
+                                                     │ • gk-exam (sim,    │
+                                                     │   race, beam, MLP) │
+                                                     │ • gk-py (bindings) │
+                                                     └────────────────────┘
+```
+
+## Component guide
+
+Read any component on its own—each page explains what it does, how it works, and why key design choices were made:
+
+| Component | What it covers |
+|---|---|
+| [Display & Game Host](display-and-gamehost.md) | Headless Weston + rootful Xwayland GPU display, DW-Proton + DXVK game execution, VAAPI video & PipeWire Opus audio streaming, and XTest input injection. |
+| [Perception](perception.md) | Direct X11 frame grabbing, RapidOCR (+ optional Apple Silicon Mac helper), generic UI element detection, P図鑑 tile matching, and YOLO11s icon detection. |
+| [Exam Engine](exam-engine.md) | Shared Rust workspace (`gk-rules`, `gk-exam`, `gk-py`), `gakumasu-diff` master-data compilation, 163/163 `idolroad` rule coverage, and exact backward Fisher–Yates reshuffle modeling. |
+| [Search & ML](search-and-ml.md) | Common-random-numbers (CRN) racing search, known-deal multi-turn beam search, the `q_v2` distilled rollout MLP, and `gakumas-bench` results vs `hiro-gakumas-hero`. |
+| [Road Agent](road-agent.md) | アイドルへの道 automation (`road-play`, `road-clear`), memory-set ranking, fixed-deal exploitation, battle timing optimizations, and live Stage-24 performance. |
+| [Produce Agent](produce-agent.md) | 定期公演『初』 レジェンド automation (`produce.py`), coupled-deal Rust decision scoring (`produce_pick.py`), and hard safety guardrails (`produce_guard.py`). |
+| [Gateway & Console](gateway-and-console.md) | Starlette hub (`gk-gateway`), FIFO action queue (`gk-actions`), per-viewer adaptive streaming, and the `:7000` web console (`#/road`, `#/produce`, `#/lab`, `#/host`, and more). |
+| [Roadmap](roadmap.md) | Milestones M1–M5, what is done vs in flight, the move to an Android ADB host, and the long-term shared-Rust mobile companion direction. |

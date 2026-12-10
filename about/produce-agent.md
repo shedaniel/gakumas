@@ -1,0 +1,44 @@
+# Produce Agent (定期公演『初』 レジェンド)
+
+*Back to [About overview](README.md). Technical reference: [docs/architecture.md § Actions](../docs/architecture.md#actions), [docs/roadmap.md § M4](../docs/roadmap.md#m4--autonomous-定期公演初-レジェンド-produce-runs-in-flight).*
+
+While アイドルへの道 tests pure battle play, **プロデュース (Produce)** is the full campaign: 18 weeks of scheduling lessons, managing stamina, building a 20–30 card deck, buying or deleting cards in 相談, holding and drinking P drinks, and clearing 中間 (Week 10) and 最終 exams—all while spending real AP.
+
+The M4 produce agent targets **定期公演『初』 レジェンド (LEGEND)** exclusively (18 weeks, Vo/Da/Vi stat cap 3000, レジェンドレッスン / 特別指導; Regular, Pro, and Master are skipped).
+
+## State-machine controller (`produce.py`)
+
+`server/gk/agent/produce.py` implements the screen classifier, HUD/offer parsers, and produce loop exposed as two console procedures:
+
+- **`produce-scout` (read-only, zero taps):** Inspects whatever produce screen is currently visible—identifying the screen type, running the safety guard, parsing weekly stats/stamina/P-points or card/drink offers, and printing `produce_pick`'s recommendation.
+- **`produce-play` (guarded loop, `dry_run=1` by default):** Steps through a `初` レジェンド run. In dry-run mode it logs every planned decision and tap without clicking; with `dry_run=0`, it executes guarded taps and writes structured `.json` snapshots and `.jsonl` step streams to `data/produce/runs/` for the `#/produce` console view.
+
+The controller classifies 12 produce screen states (`danger`, `lesson_or_exam`, `result`, `upgrade_pick`, `delete_pick`, `consult`, `card_pick`, `drink_pick`, `week_schedule`, `scenario_select`, `lobby`, `event_choice`) and fuzzy-matches every offered card and P drink against the compiled master databases (`cards.json`, `drinks.json`).
+
+When a lesson or exam begins, `produce.py` hands control directly to `road.play_battle`—passing the current P-drink slots, lesson targets (`is_lesson`, `clear_score`, `perfect_score`), and the safety guard. During battle, if the Rust solver chooses a P drink, the loop taps the right-side drink slot, confirms `使う` through the guard, and applies the drink without advancing the turn. When the lesson or exam finishes (including early exits on `PERFECT`), remaining stamina and drinks sync straight back into `ProduceState`.
+
+## Coupled-deal Rust decision scoring (`produce_pick.py`)
+
+Every week in Produce asks deck-building questions: *Which of these 3 cards (or skip) makes my deck strongest? Which card should I upgrade or delete? Which P drink is worth holding? Should I take a Vo/Da/Vi lesson, 相談, おでかけ, or 休む?*
+
+`server/gk/exam/produce_pick.py` answers these using the Rust engine—pure logic with zero UI imports:
+
+- **`rank_card_picks`, `rank_upgrades`, `rank_deletions`, `rank_drink_picks`:** Evaluates every candidate deck change on **coupled deals** (`gk_py.rollout_deck` / template-cloned `PyExam.playout`), where shared cards keep their relative draw order across every reshuffle. Coupling halves the rollouts needed for adds/removes/swaps and compares upgrades nearly noise-free.
+- **Fast enough for live play:** A 32-deal decision on a 15–25 card deck completes in **~35–99 ms** in Rust, returning ranked scores and marginal deltas that are logged directly into the produce trace.
+- **`recommend_week_action`:** Scores weekly schedule choices (Vo/Da/Vi/Legend lessons, おいこみ, 授業, 相談, 活動支給, おでかけ, 休む) against remaining weeks, stamina reserves, upcoming W10 midterm / W18 final exams, and the 3000 stat cap.
+
+## Hard safety guardrails (`produce_guard.py`)
+
+Because Produce spends real AP and sits one misclick away from irreversible account actions, **every** screen and tap passes through `ProduceGuard` (`server/gk/agent/produce_guard.py`) as a hard code gate:
+
+| Always blocked (`GuardBlocked` → immediate abort) | Explicitly permitted |
+|---|---|
+| Paid currency / jewel (ジュエル / 石) spends | Verified in-produce **相談** purchases using **Pポイント** |
+| AP回復 / APドリンク / stamina-refill dialogs | Normal produce navigation, card/drink picks, lessons, and exams |
+| Real-money / shop purchases & パス購入 | — |
+| ガシャ pulls | — |
+| メモリー削除 / 変換 & サポート変換 | — |
+| おまかせ編成 overwrites & 獲得量上昇アイテム ticks | — |
+| Blind confirms (`はい` / `OK` / `決定`) on unexpected or caution popups | — |
+
+If `check_tap` or `classify_danger` triggers, it raises `GuardBlocked` with the matched text, danger category, and reason, records a structured entry in the run's **Guard Audit** log, and cleanly aborts the procedure before any tap is sent to the game.
