@@ -1276,6 +1276,40 @@ pub fn rank_upgrades(
     Ok(ranked)
 }
 
+fn apply_delete_protection(
+    cand: &str,
+    norm: &NormalizedStage,
+    cards: &BTreeMap<String, Card>,
+    base_mean: f64,
+    delta: f64,
+) -> f64 {
+    let lookup = |name: &str| norm.custom_cards.get(name).or_else(|| cards.get(name));
+    let Some(card) = lookup(cand) else {
+        return delta;
+    };
+    if card.card_type == CardType::Trouble || card.name.contains("の基本") {
+        return delta;
+    }
+    let ref_scale = base_mean.abs().max(200.0);
+    let is_legend = card.rarity.eq_ignore_ascii_case("legend");
+    let is_ssr = card.rarity.eq_ignore_ascii_case("ssr");
+    let penalty = if is_legend {
+        0.65 * ref_scale
+    } else if card.unique && is_ssr {
+        0.55 * ref_scale
+    } else if card.unique {
+        0.30 * ref_scale
+    } else {
+        0.0
+    };
+    if penalty > 0.0 {
+        let adj = if delta > 0.0 { delta * 0.25 } else { delta };
+        adj - penalty
+    } else {
+        delta
+    }
+}
+
 /// Rank removing one copy of each card (`removable`) vs keeping the deck unchanged (`None`).
 #[allow(clippy::too_many_arguments)]
 pub fn rank_deletes(
@@ -1331,9 +1365,55 @@ pub fn rank_deletes(
     decks.push(norm.deck.clone());
     decks.extend(reduced_decks);
 
-    let rows = rollout_decks_coupled(&norm, &decks, cards, drinks, opts, model)?;
-    let base_scores = &rows[0].scores;
-    let base_mean = rows[0].mean;
+    let plan = infer_plan(&norm, &valid_targets, cards);
+    let raw_w = mature_blend_weight(&norm, plan, cards);
+    let projected = if raw_w > 0.0 {
+        plan.and_then(|p| build_projected_mature_stage(&norm, p, &valid_targets, cards))
+    } else {
+        None
+    };
+
+    let (bare_rows, mature_eval) = if let Some(ref mature_norm) = projected {
+        let total_deals = opts.deals.max(1);
+        let (bare_deals, mature_deals) = if total_deals >= 2 {
+            let md = ((total_deals as f64) * raw_w).round_ties_even() as usize;
+            let md = md.clamp(1, total_deals - 1);
+            (total_deals - md, md)
+        } else {
+            (1, 1)
+        };
+        let bare_opts = RolloutOptions {
+            deals: bare_deals,
+            ..opts
+        };
+        let mature_opts = RolloutOptions {
+            deals: mature_deals,
+            seed0: opts.seed0.wrapping_add(100_003),
+            ..opts
+        };
+        let mut mature_decks = Vec::with_capacity(valid_targets.len() + 1);
+        mature_decks.push(mature_norm.deck.clone());
+        for name in &valid_targets {
+            if let Some(idx) = mature_norm.deck.iter().position(|c| c == name) {
+                let mut m_deck = Vec::with_capacity(mature_norm.deck.len() - 1);
+                m_deck.extend_from_slice(&mature_norm.deck[..idx]);
+                m_deck.extend_from_slice(&mature_norm.deck[idx + 1..]);
+                mature_decks.push(m_deck);
+            } else {
+                mature_decks.push(mature_norm.deck.clone());
+            }
+        }
+        let b_rows = rollout_decks_coupled(&norm, &decks, cards, drinks, bare_opts, model)?;
+        let m_rows =
+            rollout_decks_coupled(mature_norm, &mature_decks, cards, drinks, mature_opts, model)?;
+        (b_rows, Some((raw_w, m_rows)))
+    } else {
+        let b_rows = rollout_decks_coupled(&norm, &decks, cards, drinks, opts, model)?;
+        (b_rows, None)
+    };
+
+    let base_scores = &bare_rows[0].scores;
+    let base_mean = bare_rows[0].mean;
 
     let mut ranked = Vec::with_capacity(valid_targets.len() + usize::from(allow_skip));
     if allow_skip {
@@ -1345,9 +1425,29 @@ pub fn rank_deletes(
             se: 0.0,
         });
     }
-    for (name, row) in valid_targets.into_iter().zip(rows.iter().skip(1)) {
-        let (mean_score, delta_vs_base, win_rate_vs_base, se) =
-            paired_stats(&row.scores, base_scores);
+    for (idx, name) in valid_targets.into_iter().enumerate() {
+        let (mut mean_score, mut delta_vs_base, mut win_rate_vs_base, mut se) =
+            paired_stats(&bare_rows[idx + 1].scores, base_scores);
+        if let Some((w, ref m_rows)) = mature_eval {
+            let m_base_scores = &m_rows[0].scores;
+            let m_base_mean = m_rows[0].mean;
+            let (_m_mean, m_delta, m_wr, m_se) =
+                paired_stats(&m_rows[idx + 1].scores, m_base_scores);
+            let scale = if m_base_mean.abs() > 1e-6 && base_mean.abs() > 1e-6 {
+                base_mean / m_base_mean
+            } else {
+                1.0
+            };
+            delta_vs_base = (1.0 - w) * delta_vs_base + w * (m_delta * scale);
+            mean_score = base_mean + delta_vs_base;
+            win_rate_vs_base = (1.0 - w) * win_rate_vs_base + w * m_wr;
+            se = (((1.0 - w) * se).powi(2) + (w * m_se * scale.abs()).powi(2)).sqrt();
+        }
+        let adj_delta = apply_delete_protection(&name, &norm, cards, base_mean, delta_vs_base);
+        if (adj_delta - delta_vs_base).abs() > f64::EPSILON {
+            delta_vs_base = adj_delta;
+            mean_score = base_mean + delta_vs_base;
+        }
         ranked.push(PickEval {
             candidate: Some(name),
             mean_score,

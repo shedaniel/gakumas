@@ -718,3 +718,75 @@ fn rank_cards_penalizes_third_duplicate_mental_card_vs_active_finisher() {
         third_mental.delta_vs_base
     );
 }
+
+#[test]
+fn rank_deletes_protects_unique_ssr_signature_card_over_basic_cards() {
+    let cards = load_cards(&rules_dir()).unwrap();
+    let drinks = load_drinks(&rules_dir()).unwrap();
+    let deck: Vec<String> = [
+        "ステージングの基本",
+        "ステップの基本",
+        "ステップの基本",
+        "視線の基本",
+        "思考の基本",
+        "無自覚チャーム",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+
+    let spec = ProduceStageSpec {
+        deck,
+        stamina: 36,
+        max_stamina: Some(36),
+        stats: Some(StatMap::new(100.0, 120.0, 140.0)),
+        turn_count: Some(12),
+        plan: Some("センス".to_string()),
+        week: Some(2),
+        ..Default::default()
+    };
+    let removable: Vec<String> = [
+        "無自覚チャーム",
+        "ステージングの基本",
+        "ステップの基本",
+        "視線の基本",
+        "思考の基本",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    let opts = RolloutOptions {
+        deals: 24,
+        seed0: 5000,
+        workers: 2,
+    };
+
+    let ranked =
+        rank_deletes(&spec, Some(&removable), false, &cards, &drinks, None, opts, None).unwrap();
+    assert!(!ranked.is_empty());
+    let top = ranked[0].candidate.as_deref().unwrap();
+    assert_ne!(
+        top, "無自覚チャーム",
+        "unique SSR signature card must never be #1 deletion/change candidate: {ranked:?}"
+    );
+    assert!(
+        top.contains("の基本"),
+        "expected a Basic card as #1 deletion/change candidate, got {top} ({ranked:?})"
+    );
+    let sig_delta = ranked
+        .iter()
+        .find(|r| r.candidate.as_deref() == Some("無自覚チャーム"))
+        .unwrap()
+        .delta_vs_base;
+    for row in &ranked {
+        if row.candidate.as_deref().is_some_and(|n| n.contains("の基本")) {
+            assert!(
+                row.delta_vs_base > sig_delta,
+                "expected {} ({:.2}) to rank ahead of 無自覚チャーム ({:.2}) for deletion",
+                row.candidate.as_deref().unwrap(),
+                row.delta_vs_base,
+                sig_delta
+            );
+        }
+    }
+}

@@ -363,6 +363,22 @@ _TROUBLE_CARD_NAME_MAP: dict[str, str] = {
     road.name_key(name): name for name in _TROUBLE_CARD_NAMES
 }
 
+
+def _base_card_name(name: str | None) -> str:
+    """Strip trailing upgrade `+`/`＋` markers for tile-vs-preview card matching."""
+    return (name or "").strip().rstrip("+＋").strip()
+
+
+def _is_trouble_card(name: str | None) -> bool:
+    """Return True if `name` refers to a Trouble (`T`) card (e.g. `眠気`)."""
+    base = _base_card_name(name)
+    if not base:
+        return False
+    if base in _TROUBLE_CARD_NAMES:
+        return True
+    entry = rulelang.card_db().get(base) or rulelang.card_db().get(name or "")
+    return isinstance(entry, dict) and entry.get("type") == "trouble"
+
 _CARD_POPUP_EFFECT_PHRASES: tuple[str, ...] = (
     "レッスン中1回",
     "レッスン中",
@@ -3488,6 +3504,10 @@ class ProduceState:
             w = produce_pick.idol_stat_weights(info)
             if w is not None:
                 self.stat_weights = dict(w)
+        if info.signature_item_name:
+            base_sig = _base_card_name(info.signature_item_name)
+            if not any(_base_card_name(it) == base_sig for it in self.items):
+                self.add_item(info.signature_item_name)
         return True
 
     def clear_consult_visit(self) -> None:
@@ -3894,6 +3914,9 @@ def _plan_deck_removal_pick(
     joined_pick = " ".join(_all_texts(v))
     eval_cfg = _picker_eval_state_cfg(st, dp.candidates)
     cand_names = list(dict.fromkeys(c.name for c in dp.candidates))
+    if is_change:
+        # Trouble cards (`眠気`, etc.) are dimmed and unselectable on the `チェンジ` grid.
+        cand_names = [n for n in cand_names if not _is_trouble_card(n)]
     confirm_ready = (
         dp.confirm_el is not None
         and dp.confirm_el.state != "dim"
@@ -3910,7 +3933,11 @@ def _plan_deck_removal_pick(
                 allow_skip=cancel_el is not None,
                 deals=deals,
             )
-            if ranked and ranked[0].candidate is not None and dp.selected_name != ranked[0].candidate:
+            if (
+                ranked
+                and ranked[0].candidate is not None
+                and _base_card_name(dp.selected_name) != _base_card_name(ranked[0].candidate)
+            ):
                 wrong_selected = True
         if not wrong_selected:
             picked_name = dp.selected_name or (dp.candidates[0].name if dp.candidates else None)

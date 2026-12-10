@@ -2867,12 +2867,13 @@ def test_week17_delete_pick_syncs_visible_deck_and_confirms_bottom_delete():
         *visible_tiles,
         ts=300.0,
     )
-    rep1 = produce.scout_scene(step1_unselected, st, deals=8)
+    rep1 = produce.scout_scene(step1_unselected, st, deals=16)
     assert rep1["screen"] == "delete_pick"
     assert len(rep1["parsed"]["candidates"]) == 20
     assert len(st.deck) == 20
     assert "アピールの基本" not in st.deck
     assert rep1["recommendation"]["delete"] is not None
+    assert rep1["recommendation"]["delete"] != "待ち望んだ瞬間"
     assert rep1["recommendation"]["delta_vs_base"] > 0
     assert rep1["planned_tap"] is not None
     assert rep1["planned_tap"]["label"] != "キャンセル"
@@ -4621,6 +4622,93 @@ def test_live_change_picker_2step_deck_sync_and_confirm_modal():
             rep3["planned_tap"]["label"],
             reason=rep3["planned_tap"]["reason"],
         )
+
+
+def test_change_pick_upgraded_preview_confirms_without_looping():
+    """Upgraded card preview (`無自覚チャーム+`) matching base tile (`無自覚チャーム`)
+    must immediately confirm bottom `チェンジ` instead of re-tapping the tile."""
+    st = produce.ProduceState(
+        run_id="t-change-plus-confirm",
+        plan="センス",
+        week=2,
+        stats={"vo": 100, "da": 120, "vi": 140},
+        stamina=36,
+        max_stamina=36,
+        p_points=80,
+    )
+    # Single selectable tile (`無自覚チャーム`) + unselectable `眠気` so `無自覚チャーム` is ranked #1,
+    # while top preview shows the upgraded `無自覚チャーム+`.
+    view_selected_plus = _view(
+        _el("button", "チェンジ", 0.0, 0.022, 0.396, 0.044, state="secondary"),
+        _el("text", "無自覚チャーム+", 0.27, 0.09, 0.32, 0.03),
+        _el("button", "チェンジ", 0.324, 0.876, 0.354, 0.062, state="primary"),
+        _el("tile", "無自覚チャーム", 0.113, 0.541, 0.165, 0.094),
+        _el("tile", "眠気", 0.317, 0.541, 0.165, 0.094),
+        ts=6300.0,
+    )
+    rep = produce.scout_scene(view_selected_plus, st, deals=8, guard=ProduceGuard())
+    assert rep["screen"] == "change_pick"
+    assert rep["recommendation"]["action"] == "confirm_change"
+    assert rep["recommendation"]["change"] == "無自覚チャーム+"
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "チェンジ"
+    assert rep["planned_tap"]["point"][1] >= 0.85
+
+
+def test_week2_change_pick_protects_unique_ssr_and_skips_dimmed_trouble():
+    """Week 2 センス `チェンジ` with `無自覚チャーム`, Basic cards, and dimmed `眠気` tiles:
+    picks a Basic card, NEVER `無自覚チャーム` (unique SSR signature), and NEVER `眠気` (dimmed)."""
+    st = produce.ProduceState(
+        run_id="t-w2-change-agitato",
+        plan="センス",
+        week=2,
+        stats={"vo": 100, "da": 120, "vi": 140},
+        stamina=36,
+        max_stamina=36,
+        p_points=80,
+    )
+    w2_tiles = (
+        _el("tile", "ステージングの基本", 0.113, 0.311, 0.165, 0.093),
+        _el("tile", "ステップの基本", 0.317, 0.311, 0.165, 0.093),
+        _el("tile", "ステップの基本", 0.522, 0.311, 0.165, 0.093),
+        _el("tile", "視線の基本", 0.113, 0.426, 0.165, 0.094),
+        _el("tile", "思考の基本", 0.317, 0.426, 0.165, 0.094),
+        _el("tile", "無自覚チャーム", 0.113, 0.541, 0.165, 0.094),
+        _el("tile", "眠気", 0.317, 0.541, 0.165, 0.094),
+        _el("tile", "眠気", 0.520, 0.541, 0.165, 0.094),
+    )
+
+    # Unselected state: must pick a Basic card (not 無自覚チャーム, not dimmed 眠気).
+    unselected = _view(
+        _el("button", "チェンジ", 0.0, 0.022, 0.396, 0.044, state="secondary"),
+        _el("button", "チェンジ", 0.324, 0.876, 0.354, 0.062, state="dim"),
+        _el("text", "スキルカードが選択されていません", 0.233, 0.177, 0.537, 0.021),
+        *w2_tiles,
+        ts=6310.0,
+    )
+    rep1 = produce.scout_scene(unselected, st, deals=16, guard=ProduceGuard())
+    assert rep1["screen"] == "change_pick"
+    assert "眠気" in st.deck
+    picked = rep1["recommendation"]["change"]
+    assert picked is not None
+    assert picked != "無自覚チャーム"
+    assert picked != "眠気"
+    assert "の基本" in picked
+    assert rep1["planned_tap"]["label"] == picked
+
+    # If `無自覚チャーム+` was mistakenly selected, switch to the Basic card instead of confirming.
+    wrong_selected = _view(
+        _el("button", "チェンジ", 0.0, 0.022, 0.396, 0.044, state="secondary"),
+        _el("text", "無自覚チャーム+", 0.27, 0.09, 0.32, 0.03),
+        _el("button", "チェンジ", 0.324, 0.876, 0.354, 0.062, state="primary"),
+        *w2_tiles,
+        ts=6311.0,
+    )
+    rep2 = produce.scout_scene(wrong_selected, st, deals=16, guard=ProduceGuard())
+    assert rep2["screen"] == "change_pick"
+    assert rep2["planned_tap"]["label"] == picked
+    assert rep2["planned_tap"]["point"][1] < 0.85
+
 
 
 
