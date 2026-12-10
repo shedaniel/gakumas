@@ -4510,6 +4510,119 @@ def test_skill_card_reveal_overlay_classifies_as_popup_reward_without_stealing_p
     assert produce.classify_produce_screen(real_battle) == "lesson_or_exam"
 
 
+def test_live_change_picker_2step_deck_sync_and_confirm_modal():
+    """Regression for live in-produce `チェンジ` (Skill Card Exchange / Change) 2-step picker:
+    1. Unselected picker (bottom `チェンジ` dim + `スキルカードが選択されていません`) classifies as
+       `change_pick`, syncs all 9 visible deck tiles into `st.deck`, ranks via `rank_deletions`,
+       plans a tap on the top-ranked (weakest) card tile, and is allowed by `ProduceGuard`.
+    2. If a different card is previewed at the top while bottom `チェンジ` is active, re-taps the
+       top-ranked card tile instead of confirming the wrong card.
+    3. Selected picker (active bottom `チェンジ` button) plans a tap on bottom `チェンジ`
+       and is allowed by `ProduceGuard`.
+    4. Follow-up `スキルカードチェンジ確認` / `チェンジ確認` modals classify as `setup_modal`,
+       plan a tap on `決定`, and are allowed by `ProduceGuard`.
+    """
+    st = produce.ProduceState(
+        run_id="t-live-change",
+        plan="アノマリー",
+        week=5,
+        stats={"vo": 300, "da": 320, "vi": 280},
+        stamina=28,
+        max_stamina=36,
+        p_points=120,
+    )
+    st.deck = ["アピールの基本", "ポーズの基本"]
+
+    live_tiles = (
+        _el("tile", "眠気", 0.113, 0.541, 0.165, 0.094),
+        _el("tile", "ステップの基本", 0.317, 0.311, 0.165, 0.093),
+        _el("tile", "思考の基本", 0.113, 0.426, 0.165, 0.094),
+        _el("tile", "ステップの基本", 0.522, 0.311, 0.165, 0.093),
+        _el("tile", "無自覚チャーム", 0.724, 0.426, 0.167, 0.093),
+        _el("tile", "ステージングの基本", 0.113, 0.311, 0.165, 0.093),
+        _el("tile", "存在感", 0.522, 0.426, 0.165, 0.094),
+        _el("tile", "視線の基本", 0.726, 0.31, 0.165, 0.093),
+        _el("tile", "タイミングの基本", 0.317, 0.426, 0.165, 0.094),
+    )
+
+    step1_unselected = _view(
+        _el("button", "チェンジ", 0.0, 0.022, 0.396, 0.044, state="secondary"),
+        _el("button", "チェンジ", 0.324, 0.876, 0.354, 0.062, state="dim"),
+        _el("text", "スキルカードが選択されていません", 0.233, 0.177, 0.537, 0.021),
+        *live_tiles,
+        ts=6200.0,
+    )
+    guard = ProduceGuard()
+    rep1 = produce.scout_scene(step1_unselected, st, deals=8, guard=guard)
+    assert rep1["screen"] == "change_pick"
+    assert len(rep1["parsed"]["candidates"]) == 9
+    assert len(st.deck) == 9
+    assert "眠気" in st.deck
+    assert "アピールの基本" not in st.deck
+    picked = rep1["recommendation"]["change"]
+    assert picked is not None
+    assert rep1["planned_tap"] is not None
+    assert rep1["planned_tap"]["label"] == picked
+    assert rep1["planned_tap"]["point"][1] >= 0.30
+    guard.check_tap(
+        step1_unselected,
+        rep1["planned_tap"]["label"],
+        reason=rep1["planned_tap"]["reason"],
+    )
+
+    # Wrong card previewed at top while bottom `チェンジ` is active -> re-taps `picked` tile.
+    other_card = next(name for name in st.deck if name != picked)
+    step1b_wrong_selected = _view(
+        _el("button", "チェンジ", 0.0, 0.022, 0.396, 0.044, state="secondary"),
+        _el("text", other_card, 0.35, 0.14, 0.30, 0.03),
+        _el("button", "チェンジ", 0.324, 0.876, 0.354, 0.062, state="primary"),
+        *live_tiles,
+        ts=6200.5,
+    )
+    rep1b = produce.scout_scene(step1b_wrong_selected, st, deals=8, guard=guard)
+    assert rep1b["screen"] == "change_pick"
+    assert rep1b["planned_tap"]["label"] == picked
+    assert rep1b["planned_tap"]["point"][1] >= 0.30
+
+    # Step 2: top-ranked card selected + bottom `チェンジ` active -> taps bottom `チェンジ`.
+    step2_selected = _view(
+        _el("button", "チェンジ", 0.0, 0.022, 0.396, 0.044, state="secondary"),
+        _el("text", picked, 0.35, 0.14, 0.30, 0.03),
+        _el("button", "チェンジ", 0.324, 0.876, 0.354, 0.062, state="primary"),
+        *live_tiles,
+        ts=6201.0,
+    )
+    rep2 = produce.scout_scene(step2_selected, st, deals=8, guard=guard)
+    assert rep2["screen"] == "change_pick"
+    assert rep2["recommendation"]["action"] == "confirm_change"
+    assert rep2["recommendation"]["change"] == picked
+    assert rep2["planned_tap"]["label"] == "チェンジ"
+    assert rep2["planned_tap"]["point"][1] >= 0.85
+    guard.check_tap(
+        step2_selected,
+        rep2["planned_tap"]["label"],
+        reason=rep2["planned_tap"]["reason"],
+    )
+
+    # Step 3: follow-up confirmation modal (`スキルカードチェンジ確認` / `チェンジ確認`) -> taps `決定`.
+    for title in ("スキルカードチェンジ確認", "チェンジ確認"):
+        step3_modal = _view(
+            _el("dialog", title, 0.037, 0.350, 0.928, 0.560),
+            _el("text", "スキルカードをチェンジしますか？", 0.083, 0.450, 0.780, 0.030),
+            _el("button", "キャンセル", 0.130, 0.876, 0.352, 0.060, state="secondary"),
+            _el("button", "決定", 0.520, 0.877, 0.354, 0.059, state="primary"),
+            ts=6202.0,
+        )
+        rep3 = produce.scout_scene(step3_modal, st, deals=8, guard=guard)
+        assert rep3["screen"] == "setup_modal"
+        assert rep3["planned_tap"]["label"] == "決定"
+        guard.check_tap(
+            step3_modal,
+            rep3["planned_tap"]["label"],
+            reason=rep3["planned_tap"]["reason"],
+        )
+
+
 
 
 

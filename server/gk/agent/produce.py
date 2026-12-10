@@ -100,6 +100,7 @@ SCREEN_TYPES: tuple[str, ...] = (
     "consult",
     "upgrade_pick",
     "delete_pick",
+    "change_pick",
     "event_choice",
     "lesson_or_exam",
     "exam_ranking",
@@ -182,6 +183,8 @@ _UI_NOISE_EXACT: frozenset[str] = frozenset(
         "強化する",
         "削除",
         "削除する",
+        "チェンジ",
+        "チェンジする",
         "購入",
         "購入する",
         "相談",
@@ -660,6 +663,8 @@ _SETUP_MODAL_TITLES: tuple[str, ...] = (
     "スキルカード獲得確認",
     "スキルカード強化確認",
     "スキルカード削除確認",
+    "スキルカードチェンジ確認",
+    "チェンジ確認",
     "Pドリンク獲得確認",
     "Pアイテム獲得確認",
     "スキルカード詳細",
@@ -1067,6 +1072,10 @@ def _is_picker_modal_chrome(v: View, joined: str) -> bool:
         ct = _clean(e.text)
         if e.kind == "button" and e.centre[1] >= 0.75 and _is_acquire_confirm_text(ct):
             return True
+        if e.kind == "button" and e.centre[1] >= 0.78 and ct in ("チェンジ", "チェンジする"):
+            return True
+        if e.centre[1] < 0.12 and e.centre[0] < 0.45 and "チェンジ" in ct and "スキルカードが選択されていません" in joined:
+            return True
         if e.centre[1] < 0.10 and e.centre[0] < 0.45 and "SELECT" in ct.upper() and "獲得" in ct:
             return True
     return False
@@ -1436,6 +1445,8 @@ def inspect_produce_screen(
         "強化する",
         "削除",
         "削除する",
+        "チェンジ",
+        "チェンジする",
         "残す",
         "SELECT",
         "SELEC",
@@ -1452,6 +1463,7 @@ def inspect_produce_screen(
                 "スキルカード獲得",
                 "スキルカード強化",
                 "スキルカード削除",
+                "スキルカードチェンジ",
                 "Pドリンク選択",
                 "Pドリンク獲得",
                 "Pアイテム選択",
@@ -1474,7 +1486,7 @@ def inspect_produce_screen(
             or (
                 e.kind == "button"
                 and e.centre[1] >= 0.78
-                and any(w in _clean(e.text) for w in ("獲得", "決定", "キャンセル", "閉じる", "強化", "削除"))
+                and any(w in _clean(e.text) for w in ("獲得", "決定", "キャンセル", "閉じる", "強化", "削除", "チェンジ"))
             )
             or ("SELECT" in _clean(e.text).upper() and (e.centre[1] < 0.20 or e.centre[1] >= 0.75))
             or (_clean(e.text) in ("手札", "山札") and (e.kind == "button" or e.centre[1] >= 0.80))
@@ -1567,18 +1579,38 @@ def inspect_produce_screen(
     is_upgrade_confirm_modal = "スキルカードを強化しますか" in joined
 
     top_left_texts = [_clean(e.text) for e in v.elements if e.centre[1] < 0.09 and e.centre[0] < 0.45]
+    top_left_picker_texts = [_clean(e.text) for e in v.elements if e.centre[1] < 0.12 and e.centre[0] < 0.45]
     bottom_btn_texts = [_clean(e.text) for e in v.elements if e.kind == "button" and e.centre[1] >= 0.80]
     has_cancel_bottom = any("キャンセル" in t for t in bottom_btn_texts)
     picker_title_upgrade = any("強化" in t and "相談" not in t for t in top_left_texts)
     picker_title_delete = any("削除" in t and "相談" not in t for t in top_left_texts)
+    picker_title_change = any("チェンジ" in t and "相談" not in t for t in top_left_picker_texts)
     picker_btn_upgrade = any(t in ("強化", "強化する") for t in bottom_btn_texts)
     picker_btn_delete = any(t in ("削除", "削除する") for t in bottom_btn_texts)
+    picker_btn_change = any(t in ("チェンジ", "チェンジする") for t in bottom_btn_texts)
+    has_deck_tiles = any(e.kind == "tile" and e.centre[1] >= 0.25 for e in v.elements)
+    has_change_picker_body = (
+        has_deck_tiles
+        or "スキルカードが選択されていません" in joined
+        or "スキルカードチェンジ" in joined
+        or "チェンジするスキルカード" in joined
+    )
 
     if is_delete_confirm_modal or (has_cancel_bottom and (picker_title_delete or picker_btn_delete) and not is_consult_exchange_confirm and not is_consult_exit_confirm):
         return ScreenInfo("delete_pick", danger, ("スキルカード削除",), "card delete picker")
 
     if is_upgrade_confirm_modal or (has_cancel_bottom and (picker_title_upgrade or picker_btn_upgrade) and not is_consult_exchange_confirm and not is_consult_exit_confirm):
         return ScreenInfo("upgrade_pick", danger, ("スキルカード強化",), "card upgrade picker")
+
+    if (
+        (picker_title_change or picker_btn_change)
+        and has_change_picker_body
+        and not danger.in_consult_shop
+        and not any("相談" in t for t in top_left_picker_texts)
+        and not is_consult_exchange_confirm
+        and not is_consult_exit_confirm
+    ):
+        return ScreenInfo("change_pick", danger, ("スキルカードチェンジ",), "card change picker")
 
     if is_consult_exit_confirm:
         return ScreenInfo("consult", danger, ("相談終了確認",), "in-produce 相談 exit confirmation")
@@ -1653,6 +1685,8 @@ def inspect_produce_screen(
                 "強化する",
                 "削除",
                 "削除する",
+                "チェンジ",
+                "チェンジする",
                 "実行",
                 "実行する",
                 "進む",
@@ -2611,10 +2645,10 @@ def parse_card_offers(scene: Any, *, card_names: Sequence[str] | None = None) ->
     preview_cands = [c for c in all_cands if c.point[1] < 0.30]
     grid_cands = [c for c in all_cands if c.point[1] >= 0.30]
 
-    # Prefer bottom-row confirm buttons (`y >= 0.78`) so the top-left `SELECT 獲得` / `強化` / `削除`
+    # Prefer bottom-row confirm buttons (`y >= 0.78`) so the top-left `SELECT 獲得` / `強化` / `削除` / `チェンジ`
     # header pill is never mistaken for confirm.
     bottom_btns = [e for e in v.elements if e.kind == "button" and e.centre[1] >= 0.78]
-    confirm_words = ("受け取る", "獲得する", "獲得", "強化する", "削除する", "決定する", "決定", "強化", "削除")
+    confirm_words = ("受け取る", "獲得する", "獲得", "強化する", "削除する", "チェンジする", "決定する", "決定", "強化", "削除", "チェンジ")
     confirm_el = next(
         (e for w in confirm_words for e in bottom_btns if _clean(e.text) == _clean(w)),
         None,
@@ -2623,7 +2657,7 @@ def parse_card_offers(scene: Any, *, card_names: Sequence[str] | None = None) ->
         # Handle merged OCR like `SELECT 獲得` on the bottom confirm button (excluding guides/declines).
         confirm_el = next(
             (
-                e for w in ("受け取る", "獲得する", "獲得", "強化する", "削除する", "決定する", "決定")
+                e for w in ("受け取る", "獲得する", "獲得", "強化する", "削除する", "チェンジする", "チェンジ", "決定する", "決定")
                 for e in bottom_btns
                 if _clean(w) in _clean(e.text)
                 and "ガイド" not in _clean(e.text)
@@ -2638,7 +2672,7 @@ def parse_card_offers(scene: Any, *, card_names: Sequence[str] | None = None) ->
         ]
         confirm_el = next(
             (
-                e for w in ("受け取る", "獲得する", "獲得", "強化する", "削除する", "決定する", "決定")
+                e for w in ("受け取る", "獲得する", "獲得", "強化する", "削除する", "チェンジする", "チェンジ", "決定する", "決定")
                 for e in non_header_btns
                 if _clean(e.text) == _clean(w)
             ),
@@ -3834,6 +3868,102 @@ def _picker_eval_state_cfg(
     return cfg
 
 
+def _plan_deck_removal_pick(
+    v: View,
+    st: ProduceState,
+    result: dict[str, Any],
+    *,
+    mode: str,
+    deals: int,
+) -> None:
+    """Shared 2-step grid selection helper for `delete_pick` (`削除`) and `change_pick` (`チェンジ`).
+
+    Ranks candidate deck cards using `produce_pick.rank_deletions` (removing or swapping away the
+    weakest card in the deck), syncs visible deck tiles into `st.deck`, taps the top-ranked tile
+    when unselected (or when a different card is previewed on `change_pick`), and taps the bottom
+    confirm button once active.
+    """
+    is_change = mode == "change"
+    rec_key = "change" if is_change else "delete"
+    confirm_action = "confirm_change" if is_change else "confirm_delete"
+    cancel_action = "cancel_change" if is_change else "cancel_delete"
+
+    dp = parse_card_offers(v)
+    cancel_el = dp.skip_el or _find_bottom_cancel(v)
+    result["parsed"] = dp.to_dict()
+    joined_pick = " ".join(_all_texts(v))
+    eval_cfg = _picker_eval_state_cfg(st, dp.candidates)
+    cand_names = list(dict.fromkeys(c.name for c in dp.candidates))
+    confirm_ready = (
+        dp.confirm_el is not None
+        and dp.confirm_el.state != "dim"
+        and "スキルカードが選択されていません" not in joined_pick
+    )
+
+    ranked: list[produce_pick.PickEval] | None = None
+    if confirm_ready and dp.confirm_el is not None:
+        wrong_selected = False
+        if is_change and dp.selected_name is not None and cand_names:
+            ranked = produce_pick.rank_deletions(
+                eval_cfg,
+                cand_names,
+                allow_skip=cancel_el is not None,
+                deals=deals,
+            )
+            if ranked and ranked[0].candidate is not None and dp.selected_name != ranked[0].candidate:
+                wrong_selected = True
+        if not wrong_selected:
+            picked_name = dp.selected_name or (dp.candidates[0].name if dp.candidates else None)
+            result["recommendation"] = {"action": confirm_action, rec_key: picked_name}
+            result["planned_tap"] = {
+                "label": dp.confirm_el.text,
+                "point": list(dp.confirm_el.centre),
+                "reason": f"confirm skill card {mode} ({dp.confirm_el.text})",
+            }
+            return
+
+    if cand_names:
+        if ranked is None:
+            ranked = produce_pick.rank_deletions(
+                eval_cfg,
+                cand_names,
+                allow_skip=cancel_el is not None,
+                deals=deals,
+            )
+        best = ranked[0]
+        result["recommendation"] = {
+            rec_key: best.candidate,
+            "delta_vs_base": round(best.delta_vs_base, 2),
+            "ranked": [_pick_eval_dict(ev) for ev in ranked],
+        }
+        if best.candidate is None and cancel_el is not None:
+            if not is_change:
+                st.consult_skip_actions.add("delete")
+            result["recommendation"]["action"] = cancel_action
+            result["planned_tap"] = {
+                "label": cancel_el.text,
+                "point": list(cancel_el.centre),
+                "reason": "skip card change" if is_change else "skip card deletion",
+            }
+        else:
+            chosen = next((c for c in dp.candidates if c.name == best.candidate), None)
+            if chosen is not None:
+                result["planned_tap"] = {
+                    "label": chosen.el.text,
+                    "point": list(chosen.point),
+                    "reason": f"{mode} {chosen.name} (delta={best.delta_vs_base:+.1f})",
+                }
+    elif cancel_el is not None:
+        if not is_change:
+            st.consult_skip_actions.add("delete")
+        result["recommendation"] = {"action": cancel_action, rec_key: None}
+        result["planned_tap"] = {
+            "label": cancel_el.text,
+            "point": list(cancel_el.centre),
+            "reason": f"cancel {mode} picker (no visible deck candidate)",
+        }
+
+
 def scout_scene(
     scene: Any,
     state: ProduceState | None = None,
@@ -4516,64 +4646,14 @@ def scout_scene(
             }
         return result
 
-    if info.kind == "delete_pick":
-        dp = parse_card_offers(v)
-        cancel_el = dp.skip_el or _find_bottom_cancel(v)
-        result["parsed"] = dp.to_dict()
-        joined_del = " ".join(_all_texts(v))
-        eval_cfg = _picker_eval_state_cfg(st, dp.candidates)
-        confirm_ready = (
-            dp.confirm_el is not None
-            and dp.confirm_el.state != "dim"
-            and "スキルカードが選択されていません" not in joined_del
+    if info.kind in ("delete_pick", "change_pick"):
+        _plan_deck_removal_pick(
+            v,
+            st,
+            result,
+            mode="change" if info.kind == "change_pick" else "delete",
+            deals=deals,
         )
-        if confirm_ready and dp.confirm_el is not None:
-            picked_name = dp.selected_name or (dp.candidates[0].name if dp.candidates else None)
-            result["recommendation"] = {"action": "confirm_delete", "delete": picked_name}
-            result["planned_tap"] = {
-                "label": dp.confirm_el.text,
-                "point": list(dp.confirm_el.centre),
-                "reason": f"confirm skill card delete ({dp.confirm_el.text})",
-            }
-            return result
-        cand_names = list(dict.fromkeys(c.name for c in dp.candidates))
-        if cand_names:
-            ranked = produce_pick.rank_deletions(
-                eval_cfg,
-                cand_names,
-                allow_skip=cancel_el is not None,
-                deals=deals,
-            )
-            best = ranked[0]
-            result["recommendation"] = {
-                "delete": best.candidate,
-                "delta_vs_base": round(best.delta_vs_base, 2),
-                "ranked": [_pick_eval_dict(ev) for ev in ranked],
-            }
-            if best.candidate is None and cancel_el is not None:
-                st.consult_skip_actions.add("delete")
-                result["recommendation"]["action"] = "cancel_delete"
-                result["planned_tap"] = {
-                    "label": cancel_el.text,
-                    "point": list(cancel_el.centre),
-                    "reason": "skip card deletion",
-                }
-            else:
-                chosen = next((c for c in dp.candidates if c.name == best.candidate), None)
-                if chosen is not None:
-                    result["planned_tap"] = {
-                        "label": chosen.el.text,
-                        "point": list(chosen.point),
-                        "reason": f"delete {chosen.name} (delta={best.delta_vs_base:+.1f})",
-                    }
-        elif cancel_el is not None:
-            st.consult_skip_actions.add("delete")
-            result["recommendation"] = {"action": "cancel_delete", "delete": None}
-            result["planned_tap"] = {
-                "label": cancel_el.text,
-                "point": list(cancel_el.centre),
-                "reason": "cancel delete picker (no visible deck candidate)",
-            }
         return result
 
     if info.kind == "event_choice":
@@ -4711,6 +4791,8 @@ def scout_scene(
                 "強化する",
                 "削除",
                 "削除する",
+                "チェンジ",
+                "チェンジする",
                 "実行",
                 "実行する",
                 "進む",
@@ -6092,6 +6174,9 @@ async def produce_play(r: Run) -> str:
                                 state.consult_delete_count += 1
                         elif rec.get("action") == "cancel_delete":
                             state.consult_skip_actions.add("delete")
+                    elif screen == "change_pick":
+                        if rec.get("action") == "confirm_change" and rec.get("change"):
+                            state.delete_card(str(rec["change"]))
             else:
                 rec = report["recommendation"] or {}
                 rec_action = str(rec.get("action") or "")

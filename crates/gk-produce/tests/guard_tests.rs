@@ -1200,3 +1200,88 @@ fn idol_select_ocr_merged_badge_digits_not_real_money_while_real_iap_prices_bloc
         assert!(!check_tap(&scene, "次へ", "must block real_money cue", GuardPolicy::strict()).allowed);
     }
 }
+
+#[test]
+fn in_produce_skill_card_change_picker_and_confirm_dialogs_allowed() {
+    // Exact live OCR on the in-produce `チェンジ` 2-step deck picker.
+    let change_picker_unselected = vec![
+        SceneItem::with_box("button", "チェンジ", [0.0, 0.022, 0.396, 0.044])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "チェンジ", [0.324, 0.876, 0.354, 0.062]).with_state("dim"),
+        SceneItem::with_box("text", "スキルカードが選択されていません", [0.233, 0.177, 0.537, 0.021]),
+        SceneItem::with_box("tile", "眠気", [0.113, 0.541, 0.165, 0.094]),
+        SceneItem::with_box("tile", "ステップの基本", [0.317, 0.311, 0.165, 0.093]),
+        SceneItem::with_box("tile", "思考の基本", [0.113, 0.426, 0.165, 0.094]),
+        SceneItem::with_box("tile", "ステップの基本", [0.522, 0.311, 0.165, 0.093]),
+        SceneItem::with_box("tile", "無自覚チャーム", [0.724, 0.426, 0.167, 0.093]),
+        SceneItem::with_box("tile", "ステージングの基本", [0.113, 0.311, 0.165, 0.093]),
+        SceneItem::with_box("tile", "存在感", [0.522, 0.426, 0.165, 0.094]),
+        SceneItem::with_box("tile", "視線の基本", [0.726, 0.31, 0.165, 0.093]),
+        SceneItem::with_box("tile", "タイミングの基本", [0.317, 0.426, 0.165, 0.094]),
+    ];
+
+    let rep = classify_danger(&change_picker_unselected);
+    assert!(!rep.dangerous, "unexpected danger: {:?}", rep.matches);
+
+    let mut guard = ProduceGuard::strict();
+    let tile_dec = guard.check_tap(
+        &change_picker_unselected,
+        "タイミングの基本",
+        "select weakest card to change",
+        None,
+        10.0,
+    );
+    assert!(tile_dec.allowed, "expected tile tap allow, got {:?}", tile_dec.block_reason);
+    assert_eq!(tile_dec.decision, "allow");
+
+    // Selected state: bottom `チェンジ` button active (`primary`).
+    let mut change_picker_selected = change_picker_unselected.clone();
+    change_picker_selected[1] =
+        SceneItem::with_box("button", "チェンジ", [0.324, 0.876, 0.354, 0.062])
+            .with_state("primary");
+    change_picker_selected[2] =
+        SceneItem::with_box("text", "タイミングの基本", [0.35, 0.14, 0.30, 0.03]);
+
+    let btn_dec = guard.check_tap(
+        &change_picker_selected,
+        "チェンジ",
+        "confirm skill card change",
+        None,
+        11.0,
+    );
+    assert!(btn_dec.allowed, "expected bottom チェンジ allow, got {:?}", btn_dec.block_reason);
+    assert_eq!(btn_dec.decision, "allow");
+
+    // Confirmation modals `スキルカードチェンジ確認` and `チェンジ確認` allow `決定` / `はい`.
+    for title in ["スキルカードチェンジ確認", "チェンジ確認"] {
+        let modal = vec![
+            SceneItem::with_box("dialog", title, [0.037, 0.350, 0.928, 0.560]),
+            SceneItem::with_box("text", "スキルカードをチェンジしますか？", [0.083, 0.450, 0.780, 0.030]),
+            SceneItem::with_box("button", "キャンセル", [0.130, 0.876, 0.352, 0.060])
+                .with_state("secondary"),
+            SceneItem::with_box("button", "決定", [0.520, 0.877, 0.354, 0.059])
+                .with_state("primary"),
+        ];
+        assert!(!classify_danger(&modal).dangerous, "title={title}");
+        for label in ["決定", "はい"] {
+            let dec = guard.check_tap(&modal, label, "confirm skill card change modal", None, 12.0);
+            assert!(
+                dec.allowed,
+                "title={title} label={label} should allow, got {:?}",
+                dec.block_reason
+            );
+            assert_eq!(dec.decision, "allow");
+        }
+    }
+
+    // Real danger cue on `スキルカードチェンジ確認` must STILL hard-block.
+    let mixed = view(&[
+        ("dialog", "スキルカードチェンジ確認"),
+        ("text", "無償ジュエルを50消費しますか？"),
+        ("button", "決定"),
+    ]);
+    let blocked = guard.check_tap(&mixed, "決定", "blocked by jewel spend", None, 13.0);
+    assert!(!blocked.allowed);
+    assert_eq!(blocked.decision, "block");
+    assert_eq!(blocked.category.as_deref(), Some("jewel_spend"));
+}
