@@ -1,214 +1,148 @@
 # Roadmap
 
-This file tracks what is built, what comes next, and what we are dropping. Each milestone ends with something usable on its own. For how the live system works today, see [architecture.md](architecture.md).
+End goal: an unattended agent that plays complete **プロデュース (produce)** runs from start to finish at a high grade — setup, weekly schedule, lessons, card picking, upgrading and removing, P items and P drinks, 中間 and 最終 exams, and results — while also handling daily chores, contest and アイドルへの道.
+
+Five large milestones replace the earlier fine-grained M0–M9 list. Earlier items sit inside them as workstreams. For how the live system works today, see [architecture.md](architecture.md).
 
 ## Overview
 
-| | Milestone | State | Depends on |
+| | Milestone | State | Capability leap |
 |---|---|---|---|
-| M0 | Headless host, streaming console and daily chores | done | — |
-| M1 | Exam engine, road agent, memory ranker and console views | done | M0 |
-| M2 | Dedicated Android phone over ADB | next | M0 |
-| M3 | Master-compiled rules and 3★ アイドルへの道 for every idol | in progress | M1 (M2 for unattended runs) |
-| M4 | Compiled engine and deep search | next | M3 engine fixes |
-| M5 | Faster live play | planned | M2, M3, M4 |
-| M6 | Produce simulator and card-pick brain | planned | M3, M4 |
-| M7 | Live autonomous produce runs | planned | M2, M5, M6, guardrails |
-| M8 | Web console for everyday workflows | in progress | incremental over M2–M7 |
-| M9 | Full stack on macOS | optional | M2 |
+| M1 | Headless host, daily chores and road baseline | `done` | Live streaming host, perception, dailies/contest, calibrated battle sim, memory ranker and fixed-deal road play |
+| M2 | Android host, master rules and full アイドルへの道 | `in flight` | Crash-free 24/7 Android phone over ADB, master-compiled rules (incl. P drinks), faster road loop, 3★ clears and Road/Lab console |
+| M3 | Rust battle engine, distilled policy and fast deck evaluator | `planned` | Compiled Rust core with in-loop distilled rollouts, <0.5 s decisions on 20–30 card decks and fast coupled-deal deck scoring |
+| M4 | Autonomous `定期公演『初』` produce runs | `planned` | Full offline produce brain, enforced guardrails, live end-to-end `初` runs (lessons, schedule, picks, drinks, exams, results) and `#/produce` view |
+| M5 | Continuous high-grade farming (`初`, `N.I.A`, `H.I.F`) | `planned` | Multi-scenario unattended farming feeding stronger memories back into road stages and contest, plus scheduler and optional macOS host |
 
-## Ordering
+## Why this order
 
-1. **Stabilise the host first (M2).** DW-Proton under CrackProof exits whenever the Linux box is busy ([display.md](display.md)). Moving the game onto a dedicated Android phone over ADB stops those crashes, frees the box's CPU and iGPU, and strips X11/Weston/PipeWire out of the hot path — which also makes a later move to macOS small.
-2. **Fix the rules before porting the engine (M3 → M4).** Pinned `gakumasu-diff` master data is now an allowed source. Switching the rule DB from noisy P図鑑 OCR to master data and fixing the remaining rule gaps (such as `直接効果` trigger scoping and P drinks) comes before writing a fast compiled core, so we do not port known bugs twice.
-3. **Build deep search before produce (M4 → M6).** Flat 1-ply racing in Python is already stretched on 15–18 card road decks. Full produce runs have 20–30 card decks, P drinks and dozens of card-pick decisions; those need a fast compiled engine and selective search, not brute force.
-4. **Cut live latency before long produce runs (M5 → M7).** A road stage currently takes ~10–15 min. Without faster loops, a full produce run would take over an hour and be fragile to run unattended.
-5. **Ship web pages as features land (M8).** Do not wait until the end for UI: every new backend capability exposes JSON routes and gets a console page instead of staying a CLI script under `tools/`.
+1. **Move off DW-Proton before long runs (M2).** Proton crashed roughly seven times overnight under CrackProof ([display.md](display.md)). A dedicated Android phone over ADB arrives tomorrow; shifting the host there removes those crashes, drops X11/Weston/PipeWire from the hot path, and frees CPU/iGPU on the box.
+2. **Compile rules from pinned master data before porting the engine (M2 → M3).** Pinned `gakumasu-diff` master data is allowed. Switching cards, P items, P drinks, stage schedules and customisations off noisy P図鑑 OCR and fixing remaining rule bugs (`直接効果` scoping, late-stage gimmicks) comes before writing Rust, so bugs are not ported twice.
+3. **Rust first, then distilled rollouts, then depth (M3).** Search research showed Python `sim.py` (~7–14 ms/playout) is the real bottleneck: MCTS and successive halving cannot beat `race` at low rollout counts, raw learned state value fails as a move picker or truncated leaf, and the distilled paired-Q policy beats tuned greedy but pays a 3.4× numpy overhead in Python. Porting the rule interpreter to Rust (30–80× faster) lets the distilled model run inside the rollout loop cheaply, unlocks deeper search (`mcts:pw`, root-paired GNRPA), and powers fast produce deck evaluation (learned-value screen → 16 coupled-deal playouts).
+4. **Ship one produce scenario end to end before scaling (M4 → M5).** **定期公演『初』** exercises every produce loop — weekly schedule, lessons, card picks/upgrades/removals, P drinks, 相談, 中間/最終 exams, results and resume — with a smaller mechanic surface than N.I.A or H.I.F. Guardrails become a hard code gate before the first live produce starts.
+5. **Web console ships alongside each milestone.** Every backend capability exposes JSON routes and gets a Finder-style console page (`web/AGENTS.md`) instead of staying a CLI script under `tools/`.
 
 ---
 
-## M0 — Headless host, streaming console and daily chores (`done`)
+## M1 — Headless host, daily chores and road baseline (`done`)
 
-- **Goal:** Run the game reliably headless, view and control it from a browser, and automate daily chores.
-- **What is done:** Weston + rootful Xwayland + DW-Proton host (`gk-gamehost`), per-viewer adaptive VAAPI H.264/HEVC/VP9 + Opus audio streaming, Starlette gateway (`gk-gateway`), generic OCR + OpenCV perception (`gk-perception` + Mac `gk-ocr` helper), P図鑑 scraper and tile matcher + synthetic-trained YOLO11s icon detector, daily chores (`daily`, `fee`, `presents`, `missions`, `work`, `home`) and `contest`.
-
-## M1 — Exam engine, road agent, memory ranker and console views (`done`)
-
-- **Goal:** Play アイドルへの道 battles with a calibrated simulator and search policy, pick better memory sets, and inspect everything in the web console.
-- **What is done:**
-  - Compiled typed rule DB (`server/gk/exam/rules/`) with zero runtime text parsing.
-  - Replay-calibrated battle simulator (92% play-score exact, 84% turn-score exact, 91% status exact across traces with customisations), exact added-turn (`ターン追加`) model, choice-point handling and resume replay (`traces.resume_state`).
-  - Card customisation model and master renderer (`customs.py`), pinned `gakumasu-diff` master extractor (`masterdata.py`) and client version check (`mastercache.py`).
-  - Exact integer stage % formula (`stagepct.py`, 0 misses across all reads) and ladder derivation, wired into the offline memory-set ranker (`memsets.py`) and `road-clear` (`memform.py`).
-  - Common-random-numbers racing search (`race`) with parallel workers, per-turn fan projections, Emulator speculation cache and live search-ahead (`ahead.py`).
-  - Two battle-timing passes (`timing.py`, `stage_time.py`, pipelined popup reads, overlapped SELECT and choice races, early-stop memory picker).
-  - `gakumas-bench` evaluation harness and five console views: `Live` (with Battle assist and Action cursor), `P図鑑`, `Memories`, `Emulator` (with bench browser) and `Replays`.
+- **Outcome:** The game runs headless, streams audio/video to a browser console, completes daily chores and contest, and plays アイドルへの道 stages with a calibrated simulator, ranked memory sets and fixed-deal exploitation.
+- **Exit criteria (met):**
+  - `daily` (`fee`, `presents`, `missions`, `work`), `contest` and `road-clear` run end to end from the console.
+  - Battle simulator reaches **92% exact play score** (84% turn score, 91% statuses) across recorded traces with customisations (`divergence.py`).
+  - Overnight road runs with 128-rollout memory ranking and fixed-deal exploitation produce large live score gains (e.g. 葛城リーリヤ stage 24: `147,951` → `319,639`; 藤田ことね stage 24: `196,938` → `219,575`).
+  - Five console views ship (`Live` with Battle assist and Action cursor, `P図鑑`, `Memories`, `Emulator` with `gakumas-bench` browser, `Replays`).
+- **Workstreams:**
+  - *Headless host & streaming (`done`):* Weston + rootful Xwayland + DW-Proton (`gk-gamehost`), per-viewer adaptive VAAPI H.264/HEVC/VP9 + Opus audio streaming, Starlette gateway (`gk-gateway`).
+  - *Perception & daily actions (`done`):* RapidOCR (`gk-perception` + Mac `gk-ocr`), P図鑑 scraper/tile matcher, synthetic-trained YOLO11s icon detector, daily chores and skipped-stage `contest`.
+  - *Exam simulator, ranker & live road player (`done`):* compiled rule DB (`server/gk/exam/rules/`), added-turn (`ターン追加`) and resume-replay (`traces.resume_state`) support, pinned `gakumasu-diff` extractor (`masterdata.py`) and customisation records (`customs.py`), exact integer stage % (`stagepct.py`), 128-rollout memory-set ranker (`memsets.py`, `memform.py`), CRN racing search (`race`), three battle-timing/reliability passes (pipelined popups, search-ahead, lift title check, refusal handling, SKIP pixel signal, early retire) and fixed-deal capture/exploitation (`deals.py`).
+  - *Search & deck-evaluation research (`done`):* benchmarked `race`, successive halving, open-loop `mcts:pw`, learned state value and distilled paired-Q advantages (`distill.py`), plus coupled-deal deck evaluation (`deckeval.py`, `build_keyed`).
+- **Key risks (carried forward into M2–M3):**
+  - DW-Proton crashes ~7 times overnight on the Linux box, breaking unattended multi-hour runs.
+  - Python simulation throughput caps search depth and keeps road stages at ~10–15 min each.
+- **Unlocks:** Real battle traces, calibrated rules and concrete search/deck-eval designs to build M2 and M3 on evidence rather than guesses.
 
 ---
 
-## M2 — Dedicated Android phone over ADB (`next`)
+## M2 — Android host, master rules and full アイドルへの道 (`in flight`)
 
-- **Goal:** Replace DW-Proton/Xwayland with a dedicated Android phone over USB (or local TCP) ADB, behind a clean device backend, without breaking perception, actions or the console.
-- **Work:**
-  - Split `server/gk/gamehost/` behind a backend interface (`adb` primary, `x11` kept as legacy fallback until Android proves out): video capture, audio, input injection, app lifecycle (`am start` / `force-stop` / crash detection) and device health (battery, temperature, screen awake).
-  - Stream H.264 straight from the phone via `scrcpy` server (passthrough to viewers with zero host re-encoding on default H.264, optional transcode only if a viewer asks for VP9/HEVC).
-  - Replace direct X11 `XGetImage` in `server/gk/agent/frames.py` (`Grabber`) with a fast local frame feed from `gamehost` (latest decoded frame in shared memory or local socket/HTTP), so `gk-perception` and `gk-actions` no longer depend on X11.
-  - Normalise phone aspect ratio, cutouts and letterbox bars into the canonical `540×960` game viewport (and map normalised taps back to device coordinates) so existing vision and road layouts keep working unchanged.
-  - Replace X11 mouse-wheel scrolling (`Run.wheel`, zero fling) with calibrated touch drags that hold briefly before release so Unity lists scroll cleanly without inertial fling (`sweep_grid`, `map_list`, battle popups).
-- **Done means:**
-  - `Live` view streams smooth video (and audio if supported) and accepts human and action input from the Android phone.
-  - `daily`, `contest` and a full `road-clear` stage run end to end on Android with no regressions in OCR, tile matching, hand taps or battle traces.
-  - 24 h unattended uptime with zero unexplained game exits.
-- **Dependencies:** M0.
-- **Risks:**
-  - Phone resolution/DPI and safe-area offsets shifting hard-coded pixel crops in `road.py`, `memories.py` and `zukan.py`. Crop to the exact active game rect and test every crop against captured Android frames before running actions.
-  - Touch-drag fling momentum breaking list pagination and `scroll_shift`. Verify slow-release drags on the memory picker and battle popups first.
-  - USB/ADB disconnects or battery swelling on a phone plugged in 24/7 (use charge-limit settings or smart plug, auto-reconnect in `gamehost`, and keep USB + TCP fallback).
+- **Outcome:** The game runs 24/7 on a dedicated Android phone over ADB with no Proton crashes. Rules compile directly from pinned `gakumasu-diff` master data (including P drinks and late-stage gimmicks), live battles run markedly faster, and the agent clears every unlocked idol to 3★ through her memory-limited ceiling on アイドルへの道 — driven from Road, Diagnostics and Host pages in the web console.
+- **Exit criteria:**
+  - **Host stability:** ≥48 h unattended uptime on Android over ADB with **0 unexplained game crashes** (down from ~7/night on Proton) and automatic recovery from USB/ADB or app hiccups.
+  - **Simulator & rule accuracy:** `divergence.py` reaches **≥95% exact play score** and **≥90% exact turn score** across センス, ロジック and アノマリー; `gakumas-bench` `idolroad` clean conversion rises from 11/163 to **>90%** (master customisations, P drinks and stage 16–27 gimmicks compiled).
+  - **Road clearing & latency:** every unlocked idol clears to 3★ up to her memory ceiling on stages 1–27 (`road_estimate.py` distinguishing memory caps from solver gaps); median cached road stage drops from 13–15 min to **≤7 min** with no increase in misplays or mirror divergence.
+  - **Console coverage:** daily chores, contest, multi-idol road clearing, master-data refresh, fidelity/timing diagnostics and device health run from the console (`#/road`, `#/lab`, Host controls) without SSH.
+- **Workstreams:**
+  - *Dedicated Android ADB backend (`next` — phone arrives tomorrow):* split `server/gk/gamehost/` behind a backend interface (`adb` primary, `x11` legacy fallback); passthrough H.264 from `scrcpy` server (transcode only if a viewer requests VP9/HEVC); serve a fast local decoded frame feed from `gamehost` so `gk-perception` and `gk-actions` drop X11 `XGetImage`; normalise phone aspect ratio/cutouts/letterboxing to the canonical `540×960` game viewport; replace `Run.wheel` with calibrated hold-before-release touch drags (zero fling for Unity lists); monitor battery, thermals, wake lock and USB/TCP reconnect.
+  - *Master-compiled rules & parity fixes (`in flight` — pin & customisations done, 92% play score):* compile skill cards, P items, P drinks, stage schedules and customisations directly from pinned `gakumasu-diff` (retire noisy P図鑑 OCR rule overrides; keep P図鑑 for icon art and visual matching). Close remaining gaps: `直接効果` trigger scoping (fixes stage 19 スランプ and 76 `gakumas-bench` problems), late-stage 16/17/23/26/27 gimmicks and stage 26/27 clear conditions, P drink execution, `再演` and remaining choice points, and unexplained idol divergences (葛城リーリヤ-22/24, 十王星南, 花海佑芽, 篠澤広).
+  - *Faster road loop & multi-idol clearing (`in flight` — overnight fixed-deal runs, 3 timing passes and 128-rollout ranker done):* use master schedules and cached catalogues to skip redundant 26-page battle-setup scrolling on retries; narrow periodic status-list reads using `stage_time.py` telemetry; confirm live `キャンセル` on optional choice popups; run the scripted reshuffle experiment (`E0–E4`) to settle post-reshuffle predictability; add a batch multi-idol runner (`daily` → `contest` → scout/rank/climb to 3★).
+  - *Console: Road, Lab & Host controls (`planned`):* `#/road` all-idol 1–27 star matrix, reach estimates and one-click scout/rank/climb; `#/lab` replacing CLI `divergence.py`, `stage_time.py`, `bench.py`, `mastercache.py` and `customs_from_reads.py`; ADB device health, reconnect and simple action queue in the console.
+- **Key risks:**
+  - Android DPI, safe-area insets and letterboxing shifting hard-coded pixel crops in `road.py`, `memories.py` and `zukan.py` — crop strictly to the active game rect and verify every crop on captured phone frames before enabling actions.
+  - Touch-drag fling momentum breaking `sweep_grid`, memory picker pagination and battle popups — calibrate slow-release drags on list views first.
+  - 24/7 plugged-in phone battery swelling or USB drops — use charge limiting / smart plug, keep USB + TCP ADB fallback and auto-reconnect.
+  - Game updates shifting `gakumasu-diff` schemas — keep pin bumps explicit and validated by `mastercache.py`.
+- **Unlocks:** Reliable unattended hardware and clean, master-compiled rules (including P drinks) ready to port once into Rust without dragging Proton bugs or rule debt along.
 
-## M3 — Master-compiled rules and 3★ アイドルへの道 for every idol (`in progress`)
+---
 
-- **Goal:** Clear every unlocked idol to 3★ through stages 1–27 on アイドルへの道 (as far as the account's memories allow), while closing the rule and fidelity gaps shared with produce.
-- **Work:**
-  - **Compile rules from pinned master data:** use `gakumasu-diff` (fetched at setup/update, kept out of git, verified by `mastercache.py`) to build cards, P items, P drinks, stage schedules and customisations directly. Retire the noisy OCR card/item overrides; keep P図鑑 scraping only for icon art and visual matching.
-  - **Fix remaining engine & parser gaps** flagged by `divergence.py` and `gakumas-bench`:
-    - `直接効果` trigger scoping (do not fire on P items, stage gimmicks or non-timer enchants; fixes the stage 19 スランプ bug and 76 bench problems).
-    - Late-stage 16, 17, 23, 26 and 27 stage items/events (rarity filters, debuff-count conditions, 体力-consumed %, 低下状態回復, 緊張/回復無効).
-    - Stage 26 (≥2 低下状態 at clear) and stage 27 (≤5 SSR in 除外) clear conditions in both simulator and search objective.
-    - P drinks execution, `再演`, and the remaining choice-point card effects (free-play / deck-top picks).
-    - Resolve the unexplained 葛城リーリヤ-24/22 divergence and calibrate idols where the sim is currently pessimistic (十王星南, 花海佑芽, 篠澤広).
-  - **Live road reliability:** fix remaining crowded-hand partial reads and neighbouring-card misplays; confirm `キャンセル` on optional choice popups; add a batch multi-idol runner that catalogues memories, ranks sets and climbs stages to 3★ across all unlocked idols.
-  - **Ranker accuracy:** fix the 32-rollout bias in `memsets.py` that under-ranks 集中 decks relative to 好印象 (either higher rollout budget on finalists or M4's fast engine).
-- **Done means:**
-  - `divergence.py` shows ≥95% play-score exact and ≥90% turn-score exact across all plans (センス, ロジック, アノマリー), with the stage 19 スランプ and リーリヤ-24 gaps closed.
-  - `gakumas-bench` `idolroad` convertible problems jump from 11 clean to >90% clean (with master customisations applied in conversion).
-  - Every unlocked idol reaches 3★ through her memory-limited ceiling (target: all stages 1–27 where memories can pass, with clear reach estimates showing which idols need fresh produce memories from M7).
-- **Dependencies:** M1. M2 makes multi-idol unattended clearing practical.
-- **Risks:**
-  - Game updates changing master table schemas (`mastercache.py` detects drift; pin updates stay explicit).
-  - Some idols simply lack strong enough memories for 3★ on stages 21 and 25–27 until M7 farms better ones — distinguish engine/search limits from memory limits via `road_estimate.py`.
+## M3 — Rust battle engine, distilled policy and fast deck evaluator (`planned`)
 
-## M4 — Compiled engine and deep search (`next`)
+- **Outcome:** A compiled Rust exam engine with an in-loop distilled move policy plays both road stages and 20–30 card produce lessons/exams (with P drinks) in under 0.5 s per decision, matching or beating `hiro-gakumas-hero` on `gakumas-bench`, and scores hundreds of candidate produce decks per second.
+- **Exit criteria:**
+  - **Speed & exact parity:** Rust core runs **≥30–50× faster** per playout than Python `sim.py` on one core with **0 regressions** across the unit test suite and every saved trace replay, then retires Python `sim.py` as the runtime engine.
+  - **Play strength & live latency:** matches or beats `hiro-gakumas-hero` on `gakumas-bench` `idolroad` (`0.569` reference) and `hajime` (`0.734` reference) at ≤1 s/decision, holds **≥95%** of its 1 s score at **≤0.5 s/decision** on 20–30 card decks with P drinks, and cuts median live battle wall clock to **≤3–5 min**.
+  - **Deck evaluator accuracy & throughput:** tiered evaluator (learned turn-1 value screen → 16 coupled-deal playouts with distilled policy/greedy → search confirmation on close calls) achieves **Spearman ρ ≥ 0.90** against search-played reference rankings across all three plans at **≥150 decks/s/core** (each card-pick / upgrade / removal decision in <1 s).
+- **Workstreams:**
+  - *Rust rule engine (`PyO3`):* implement the compiled-rule interpreter over a flat, allocation-free state reading the same master-compiled rule JSON; differential-test every rule and trace against Python `sim.py` during migration, then make Rust the single runtime engine. Add produce battle mechanics: lessons (parameter caps, clear vs perfect clear, remaining stamina carried out), 3-slot P drink usage/holding, support & produce P items and produce exam gimmicks.
+  - *Distilled rollout policy & expert iteration:* run the distilled paired-Q advantage network (`distill.py` architecture, trained across センス/ロジック/アノマリー and 5–30 card decks) directly inside the Rust rollout loop, removing the 3.4× numpy call overhead; run iterative expert-iteration rounds pooling search Q data so weak decks (e.g. 集中, ロジック finishers) converge without hand-tuned `WEIGHTS`.
+  - *Selective search & tiered deck evaluation:* with 30–80× simulation speed, benchmark deeper search (`mcts:pw`, root-paired GNRPA, within-turn transposition pruning) against `race` at equal wall clock and support all objectives (score, rival target, stage 26/27 clears, lesson clear + stamina preservation). Build the coupled-deal deck evaluator (`build_keyed` across every reshuffle) into both `memsets.py` and the produce card-pick API, training the turn-1 screening value net on distilled-policy outcomes rather than weak greedy ones.
+  - *Console integration:* wire the Rust engine into `#/emulator`, `#/memories` rankings, live search-ahead (`ahead.py`) and `#/lab` `gakumas-bench` scorecards (`idolroad`, `hajime`, `nia`, `hif`).
+- **Key risks:**
+  - Maintaining two diverging simulators — keep Python `sim.py` strictly as a temporary parity oracle and retire it once Rust passes every test and trace.
+  - Strategy fusion / over-optimistic lines from searching too deep in a single determinised world — pair moderate depth with strong distilled rollouts and multi-world CRN rather than chasing raw ply depth.
+  - Distilled policy or screening value net overfitting to road decks — train and validate on perturbed 5–30 card decks with P drinks and lesson objectives.
+- **Unlocks:** Sub-second, strong battle play and fast deck evaluation — the two prerequisites that make a full 12–18 week produce brain both smart and fast enough to run live.
 
-- **Goal:** Build a chess-engine-style search — fast, deep and selective, without brute force — that handles both late road stages and 20–30 card produce decks in under 0.5 s per decision.
-- **Why:** Python `sim.py` (~35 µs/step) limits us to flat 1-ply Monte Carlo racing. Deeper algorithms (`plan`, `depth=2`, `gnrpa`) all lost to flat `race` in Python purely because Python cannot afford enough playouts. Hand-tuned linear `WEIGHTS` only exist for センス and undervalue multi-turn setups.
-- **Work:**
-  - **Compiled core (Rust via PyO3, or C++):** port `sim` and `search` to a native extension reading the same compiled JSON rule DB. Validate bit-for-bit against the Python test suite and every saved battle trace, then make the compiled core the single runtime engine so rules never diverge.
-  - **Selective search over determinised worlds** (not brute force):
-    - Deduplicate equivalent states and commutative card orders within a turn (transposition / turn-order pruning) and order moves by prior/killer heuristics.
-    - Replace flat 1-ply rollouts with multi-ply tree or nested search over sampled draw-order worlds (benchmark determinised IS-MCTS/PUCT, iterative beam search and prior-guided GNRPA head-to-head on `gakumas-bench` at equal wall clock).
-    - Sample unseen turn types per world and support all objectives cleanly (score, 1st-place rival target, stage 26/27 clear conditions, lesson clear + stamina preservation).
-  - **Compact learned evaluator (NNUE-style):** train small, CPU-fast value and policy networks (per plan: センス, ロジック, アノマリー) from self-play and recorded battles. Evaluate leaves in microseconds so search can truncate deep trees instead of rolling every leaf to the last turn.
-  - Wire the compiled engine into `memsets.py` (removing the greedy/32-rollout ranker gap) and `Emulator`.
-- **Done means:**
-  - ≥50× simulation throughput over Python `sim.py` on one core, 0 trace-replay regressions.
-  - Matches or beats `hiro-gakumas-hero` on `gakumas-bench` `idolroad` (currently 0.569 reference) at ≤1 s/decision, and holds ≥95% of its 1 s score at 0.25–0.5 s/decision.
-  - Handles 20–30 card decks (with P drinks and choice points) cleanly within a 0.5 s budget.
-- **Dependencies:** M3 engine rule fixes (so we port clean mechanics, including `直接効果` and P drinks).
-- **Risks:**
-  - Maintaining two simulator implementations. Avoid this: keep Python `sim.py` only during migration as a parity oracle, then retire it once Rust passes every trace and unit test.
-  - Hidden draw order caps the value of raw search depth in a single determinised world ("strategy fusion" / over-optimistic lines). Pair determinised search with a strong calibrated value evaluator rather than chasing extreme ply depth.
-  - Value-net overfitting to road decks; train and validate across both road and produce-shaped (20–30 card) decks.
+---
 
-## M5 — Faster live play (`planned`)
+## M4 — Autonomous `定期公演『初』` produce runs (`planned`)
 
-- **Goal:** Cut live battle wall-clock time by 2–4× (a road stage from ~10–15 min down to ~3–5 min) so clearing all idols and running full produces are practical.
-- **Work:**
-  - **Drop redundant battle-setup scrolling (~49 s):** with master schedules, cached memory catalogues and known customisations, verify the battle state rather than scrolling 26 popup pages (所持スキルカード, Pアイテム, schedule) on every retry of the same stage and set.
-  - **Narrow status-list reads (~5 s each):** use the `statuses T…: as the mirror` telemetry from `stage_time.py` to skip periodic every-4-turns reads when no unmodelled/random effect fired and the HUD matches the mirror.
-  - **Replace fixed sleeps with fast state checks:** over M2's local frame buffer, detect settled hands, animations and tap confirmation cheaply (fast local ROI checks + selective OCR) instead of waiting on fixed 0.7–1.2 s sleeps and full-frame remote OCR hops.
-  - **Sub-second think + search-ahead:** combine M4's <0.5 s search with `ahead.py`, so most same-turn and post-status-check plays have near-zero visible think time.
-  - Check Android in-game speed/skip settings (animation speed, confirm toggles) and keep `stage_time.py` + `divergence.py` as regression checks.
-- **Done means:**
-  - Median road stage (18–20 turns, cached memory set) completes in ≤4–5 min (down from 13–15 min) with no increase in missed taps, partial hand reads or mirror divergence.
-  - Within-turn play median drops from ~6.8 s to ≤2.5 s.
-- **Dependencies:** M2 (fast local ADB frames), M3 (master-compiled stage data), M4 (fast search).
-- **Risks:**
-  - Tapping before animations finish causes neighbouring-card misplays or skipped clicks. Every sleep cut must be measured against `prev_landed` and `divergence.py` on real runs.
-  - Skipping status reads can mask engine drift; always read on HUD mismatch, stage events, unparsed items and misplays.
+- **Outcome:** The agent plays entire **定期公演『初』** produces unattended from start to finish — 4-step setup, weekly schedule, Vo/Da/Vi lessons, おいこみ, 授業, 相談/shop, 活動支給, おでかけ, 休む, card picking, upgrading and removing, P items and P drinks, 中間 and 最終 exams, and end-of-run results/memory selection — safely guarded, resumable after interruptions, and fully inspectable in `#/produce`.
+- **Exit criteria:**
+  - **End-to-end completion & safety:** completes **10 consecutive unattended `定期公演『初』` runs** with **≥90% completion without manual rescue**, **0 guardrail violations**, and verified clean resume after forced mid-week and mid-exam interruptions.
+  - **Grade & duration:** achieves **median grade ≥ S** (≥80% of runs ≥ A+, consistent 1st place in 中間 and 最終 exams) across tested idols/plans, completing a full run in **≤30 min**.
+  - **Traceability:** every run writes a structured JSONL produce trace (weekly state, schedule options & choice, ranked card/drink/item picks with rationales, linked lesson/exam battle traces, final score & memory outcome) rendered in `#/produce`.
+- **Workstreams:**
+  - *Central safety guardrails (hard gate before live produce):* enforce forbidden-screen and button blocks centrally in `gk-actions` (jewel spend, stamina refills, gacha, cash/jewel shop purchases, conversions, おまかせ overwrites, and leaving 獲得量上昇アイテム unticked unless explicitly requested), plus 3-failure safe stop with frame/scene snapshot and console alert.
+  - *Offline produce simulator & run-level decision brain (`初`):* model weekly produce state from master data (week, Vo/Da/Vi stats & growth %, stamina, P points, 3-slot P drinks, P items, 20–30 card deck with upgrades/customisations, upcoming schedule). Score card picks (3 cards + skip), upgrades, deletions, customisations and 相談 purchases by combining M3's tiered deck evaluator (marginal gain on upcoming 中間/最終 exam + next lesson) with a compact run-level evaluator (deck thinness, synergy tags, stamina curve, final rank stat thresholds). Score weekly schedule actions and P-drink use-vs-hold decisions against evaluation rank targets, validated in full simulated `初` runs before touching live AP.
+  - *Live produce navigation, assist mode & resume:* build screen readers and procedures for 4-step produce setup (idol, support set + friend rental, memory set, start confirm), weekly schedule, lesson & exam battles (reusing the road battle loop + P drink UI), card/drink/item pick modals, 相談, dialogue skip/event choices and result/memory selection. Persist per-week state for resume. Roll out in **assist mode** first (ranking live picks and plays on `exam-live` with `source: "produce"` while the user watches/confirms) before switching on unattended play.
+  - *Console: Produce view (`#/produce`):* live and historical produce dashboard showing week-by-week timeline, Vo/Da/Vi and stamina charts, active 20–30 card deck/drinks/items, card-pick score breakdowns and one-click links into each battle's replay.
+- **Key risks:**
+  - Large UI surface area (one-off support events, timed bonuses, unfamiliar modals and dialogue branches stalling a run) — mitigate with safe stop + saved unknown-screen snapshots so every new modal is fixed once.
+  - Myopic card-pick scoring bloating the deck or missing early synergy pieces — evaluate policies on full simulated `初` runs, not single-battle deltas alone.
+  - Real AP cost per run (15–20 AP) — verify every flow offline and in assist mode first.
+- **Unlocks:** The core end-to-end produce loop working live, safely and observably, ready to expand across scenarios and run continuously.
 
-## M6 — Produce simulator and card-pick brain (`planned`)
+---
 
-- **Goal:** Simulate and plan full produce runs offline — including lessons, exams, P drinks, weekly schedule picks, 相談/shop and dozens of card-pick decisions over 20–30 card decks.
-- **Work:**
-  - **Produce battle mode** in the compiled engine (M4): lessons (parameter caps, clear vs perfect clear, remaining stamina carried into the next week), P drinks (3-slot inventory, when to drink vs hold for exams), support-card / produce P items and produce exam gimmicks.
-  - **Produce run model:** represent weekly state (week, scenario, Vo/Da/Vi stats and growth %, stamina, P points, drinks, P items, 20–30 card deck with upgrades/customisations, upcoming schedule options). Start with **定期公演『初』**, then extend to **N.I.A** and **H.I.F**.
-  - **Card-pick and schedule policy** (no brute force over the full produce tree):
-    - Score candidate card picks (3 cards + skip), upgrades, deletions and customisations by combining fast exam-engine rollouts of the resulting deck (marginal value on the upcoming mid/final exam + next lesson) with a compact run-level value heuristic (deck thinness, synergy tags, stamina budget, stat targets).
-    - Score weekly schedule choices (Vo/Da/Vi lesson, おいこみ, 授業, 相談, 活動支給, おでかけ, 休む) and 相談/shop purchases against final evaluation rank targets (A+ / S / SS) and memory-farming goals.
-  - **Benchmark:** evaluate produce battles on `gakumas-bench` `hajime`, `nia` and `hif` sets, and run offline end-to-end produce simulations.
-- **Done means:**
-  - `gakumas-bench` `hajime` (and `nia`/`hif` exam problems) convert cleanly and score competitively against `hiro-gakumas-hero` (0.734 on `hajime`, 0.371 on `hif`).
-  - Offline produce policy completes simulated `初` runs consistently above target rank, with every card-pick decision completing in ≤1–2 s and logging its ranked rationale.
-- **Dependencies:** M3 (master data for drinks, produce cards/items, scenarios), M4 (fast compiled engine).
-- **Risks:**
-  - Produce has far more mechanics than road (support events, drink tables, customisation point budgets, scenario-specific gimmicks). Scope strictly to **定期公演『初』** first; do not model N.I.A/H.I.F until `初` runs cleanly end to end.
-  - Myopic card-pick scoring can undervalue early synergy pieces or over-bloat decks; validate deck size and final scores in full-run simulation, not single-battle deltas alone.
+## M5 — Continuous high-grade farming across `初`, `N.I.A` and `H.I.F` (`planned`)
 
-## M7 — Live autonomous produce runs (`planned`)
-
-- **Goal:** Run full produce runs unattended on the live game — first **定期公演『初』**, then **N.I.A** and **H.I.F** — safely and resumable after any interruption.
-- **Work:**
-  - **Enforce guardrails in code first** (hard gate before starting any produce): central safety check in `gk-actions` blocking forbidden screens and buttons (jewel spend, stamina refills, gacha, shop purchases, conversion, おまかせ overwrite, and unticking 獲得量上昇アイテム unless explicitly requested).
-  - **Produce navigation & screen readers:** 4-step produce setup (idol, support set + friend rental, memory set, start confirm), weekly schedule screen, lesson/exam battles (reusing the battle loop + P drink usage), card-pick and drink-pick modals, 相談/shop, dialogue/event choices (skip + choice selection), and end-of-run results / memory pick.
-  - **Produce state mirror & resume:** persist produce state per week so a cancelled run or phone hiccup resumes cleanly from whatever screen the game is on.
-  - **Live assist mode first:** support human-in-the-loop assist (agent ranks card picks and plays on `exam-live` with `source: "produce"` while user watches or confirms) before full unattended runs.
-  - Record full produce traces (every week decision, card pick, battle trace and final evaluation) for replay and tuning.
-- **Done means:**
-  - Runs a full 定期公演『初』 produce from start to finish unattended with zero manual intervention, zero guardrail violations, and repeatable high-rank clears that produce usable memories.
-  - Resumes cleanly if interrupted mid-week or mid-exam.
-  - Extended to N.I.A and H.I.F once `初` is stable.
-- **Dependencies:** M2 (stable Android host), M5 (fast battle play), M6 (produce brain), guardrails.
-- **Risks:**
-  - Huge UI surface area: one-off event popups, timed bonuses, unfamiliar modals and dialogue branches can stall a run. Mitigate with a generic "stop safely and alert console" fallback and recorded unknown-screen snapshots so each new modal is fixed once.
-  - Real stamina cost per run (15–20 AP). Always verify new flows in assist mode and offline tests first.
-
-## M8 — Web console for everyday workflows (`in progress`)
-
-- **Goal:** Replace CLI-only scripts and SSH/journal inspection with Finder-style console pages (`web/AGENTS.md`) for almost everything.
-- **Work** (shipped incrementally alongside M2–M7, reusing `BattleBoard`, `RuleView` and `common.tsx`):
-  - **Road (`#/road`):** all-idol 1–27 star matrix from `road/scout/list.json`, reach estimates (`road_estimate`), memory-catalogue freshness, and one-click actions (scout, rank sets, climb to 3★).
-  - **Produce (`#/produce`):** live and historical produce runs — week-by-week timeline, Vo/Da/Vi and stamina chart, current 20–30 card deck + drinks + items, and card-pick rankings showing why each card was taken or skipped.
-  - **Diagnostics / Lab (`#/lab`):** replaces CLI `divergence.py`, `stage_time.py`, `bench.py`, `mastercache.py` and `customs_from_reads.py` — engine fidelity trends across traces, battle timing breakdowns, solver benchmark tables, and master-data pin status with one-click refresh.
-  - **Queue & Host controls:** action queue (e.g. `daily` → `contest` → list of idols for `road-clear`, or repeated produce runs), guardrail switches, ADB device health / reconnect and OCR backend status right in the console.
-- **Done means:**
-  - Day-to-day play (starting queues, checking all-idol road progress, inspecting produce runs, checking trace fidelity/timing and refreshing master data) needs no terminal commands.
-- **Dependencies:** Incremental — `Road` and `Diagnostics` can start now; `Produce` lands with M6/M7; device health lands with M2.
-- **Risks:**
-  - UI sprawl slowing down core engine work. Keep every new page a thin view over existing JSON files/routes; never duplicate simulation or parsing logic in TypeScript.
-
-## M9 — Full stack on macOS (`optional`)
-
-- **Goal:** Run the entire system (`gk-gateway`, `gk-gamehost` over ADB, `gk-perception`, `gk-actions`, compiled search) directly on macOS if we retire the headless Linux box.
-- **Work:**
-  - Add `launchd` user agents under `ops/launchd/` (generalising `tools/setup/mac-ocr.sh`) and make service/config paths OS-agnostic.
-  - Run OCR locally on Apple Silicon inside `gk-perception` / `gk-actions` (eliminating the tailnet PNG hop) and pass through `scrcpy` H.264 directly (no VAAPI dependency).
-  - Verify compiled Rust core (M4) builds and runs natively on `arm64-darwin`.
-- **Done means:**
-  - Plugging the Android phone into the Mac runs the full console, perception, actions and search with zero Linux box involved, documented end to end in [setup.md](setup.md).
-- **Dependencies:** M2 (already decouples the stack from X11, Weston, Proton and PipeWire).
-- **Risks:**
-  - Keeping a Mac awake and USB ADB stable 24/7 (`caffeinate` / power settings).
-  - Maintaining two host setups if Linux is kept live — pick one primary host once M9 is verified.
+- **Outcome:** The agent runs continuously on a schedule — daily chores, contest, road 3★ climbs and back-to-back high-grade produces across **定期公演『初』**, **N.I.A** and **H.I.F** — farming stronger memories that feed back into higher road stages and better contest squads, managed entirely from the web console (with an optional single-box macOS host if retiring the Linux machine).
+- **Exit criteria:**
+  - **Multi-scenario quality:** unattended runs succeed reliably across `初`, `N.I.A` and `H.I.F`; battle solver is competitive on `gakumas-bench` `nia` (`0.373`) and `hif` (`0.371`); farmed produces reach **median ≥ S+ / SS** on target idols and generate memories that clear previously memory-capped アイドルへの道 stages (21, 25–27).
+  - **Unattended endurance:** **7 consecutive days** running scheduled `daily`, `contest`, AP-paced produces and road climbs with **<1 manual intervention per week**, clean 05:00 reset and login/campaign popup handling, and **0 guardrail violations**.
+  - **Operations & portability:** queue/scheduler, grade/score history and memory-farming targets run from the console; optional macOS host (`launchd` + local Apple Silicon OCR + ADB `scrcpy`) documented and verified end to end if retiring the Linux box.
+- **Workstreams:**
+  - *`N.I.A` and `H.I.F` scenario support:* extend the master-data produce simulator, Rust battle core (customisation point budgets, scenario audition/exam gimmicks, lesson-start effects, research cards), run-level policy and live UI readers to N.I.A and H.I.F.
+  - *High-grade & memory-target policy tuning:* tune schedule, customisation and deletion policies for S+/SS grades and specific memory skill builds; close the feedback loop so newly farmed memories automatically trigger `road-memories` refresh, set re-ranking, climbing remaining memory-capped road stages and updating contest units.
+  - *Continuous scheduler & self-healing ops:* AP-aware recurring queue (`daily` → `contest` → produce farming → road climbs) handling 05:00 daily resets, login/campaign banners, ADB/app recovery and alert reporting.
+  - *Console scheduler & optional macOS host:* console queue/schedule editor and produce grade-distribution tracking; optional `ops/launchd/` user agents + local Apple Silicon OCR (dropping the tailnet PNG hop) + native `arm64-darwin` Rust build documented in [setup.md](setup.md).
+- **Key risks:**
+  - Scenario-specific mechanics and seasonal events drifting after game updates — keep scenario tables derived from pinned `gakumasu-diff` and isolate scenario logic cleanly behind common produce interfaces.
+  - Maintaining two host OS setups long term — if macOS hosting is verified, pick one primary host and archive the other.
+- **Unlocks:** A self-sustaining autonomous agent covering every recurring mode in 学マス at high performance with minimal human oversight.
 
 ---
 
 ## What we are dropping
 
-Explicit cuts from the old roadmap and current codebase:
+Explicit cuts from older plans and current code:
 
-- **Frame recorder (`gk-recorder`) and manual labeller page (old M2).** Saving 150 MB/h of WebP screenshots and hand-clicking perceptual-hash clusters is unnecessary. Deterministic JSONL battle/produce traces + the `Replays` view + synthetic detector training already cover debugging and data collection at a fraction of the cost.
-- **Anchor-based screen recogniser and hand-cut digit templates (old M3).** Generic OCR + OpenCV cues + P図鑑 tile matching + YOLO icon detection already work without maintaining per-screen anchor crops. Keep small `refs/` icons only for glyphs OCR cannot read.
-- **MobileNetV3 shadow-mode screen CNN (old M4).** Text/element predicates (`scene.py`) are easier to debug, need no labelled frame dataset, and are already accurate enough.
-- **Behaviour cloning from human taps and live-game RL (old M5).** Replaced by the calibrated simulator, compiled deep search and compact self-play evaluators inside M4 and M6.
-- **P図鑑 OCR as the primary rule database.** Once M3 compiles rules from pinned `gakumasu-diff` master data, stop hand-patching OCR card/item overrides.
-- **Further DW-Proton / Xwayland / PipeWire investment.** Freeze the Proton backend in maintenance-only mode once M2 runs cleanly on Android. Do not spend more time chasing CrackProof exits, DXVK updates or X11 capture freezes.
+- **Frame recorder (`gk-recorder`) and manual labeller page.** Deterministic JSONL battle/produce traces, `#/replays`, `#/produce` and synthetic detector training replace storing 150 MB/h of screenshots and hand-labelling clusters.
+- **Anchor-based screen recogniser and hand-cut digit templates.** Generic OCR + OpenCV cues + P図鑑 tile matching + YOLO icon detection already work without per-screen anchor crops; keep `refs/` only for non-text glyphs.
+- **MobileNetV3 shadow-mode screen CNN.** Text/element predicates (`scene.py`) are simpler to debug, need no labelled dataset and are accurate enough.
+- **Behaviour cloning from human taps and live-game RL.** Replaced by the master-compiled Rust simulator, distilled rollout policy and coupled-deal deck/produce evaluators (M3–M4).
+- **Learned raw state value as a battle move picker or truncated search leaf.** Tested and rejected in M1 search research (high per-stage bias, loses 37% as a leaf); keep it only as a fast turn-1 pre-screen in deck evaluation.
+- **P図鑑 OCR as the primary rule database.** Replaced in M2 by pinned `gakumasu-diff` master data; keep P図鑑 scraping only for icon art.
+- **Further DW-Proton / Xwayland / PipeWire investment.** Freeze the Proton backend once M2 runs cleanly on Android.
 
 ---
 
 ## Guardrails
 
-These still hold for every agent version, and must be enforced centrally in `gk-actions` before M7 (live produce):
+Enforced centrally in `gk-actions` as a hard gate before M4 (live produce), and binding on every agent version:
 
 - **Never spend paid currency or scarce items:** block purchases, gacha pulls, jewel-spending confirms, stamina-refill dialogs, パス購入, お仕事 短縮, サポート変換, メモリー変換 and おまかせ formation overwrites. On produce start confirm, leave 獲得量上昇アイテム unticked unless explicitly requested.
-- **Fail safe:** stop after three failed recoveries in a row, save the offending frame and scene, and show why in the console.
-- **Auditability:** every agent tap, card pick and decision is logged (audit log + JSONL trace) so any bad run can be replayed in the console.
+- **Fail safe:** stop after three failed recoveries in a row, save the offending frame and scene, and alert in the console.
+- **Auditability:** log every tap, card pick, schedule choice and battle decision (audit log + JSONL trace) so any run can be replayed in the console.
