@@ -51,20 +51,38 @@ LEGEND_CONSULT_THRESHOLD = 180
 LEGEND_STAMINA_FLOOR_RATIO = 0.32
 LEGEND_OIKOMI_FLOOR_RATIO = 0.55
 
-# Non-Legend difficulties that `produce-play` must never select.
+# Non-Legend difficulties that `produce-play` must never select (includes PP-OCR truncations).
 _SKIPPED_DIFFICULTIES: tuple[str, ...] = (
     "レギュラー",
+    "レギュラ",
     "REGULAR",
     "プロ",
     "PRO",
     "マスター",
+    "マスタ",
     "MASTER",
 )
+
+# Calibrated 540x960 normalized/pixel coordinates from live 定期公演『初』 レジェンド captures:
+# - `⇄` Legend mode toggle on 定期公演『初』 RPM lobby: px (65, 590) -> (0.1206, 0.6152)
+# - `次へ` / `プロデュース開始` center button on setup wizard: (0.50, 0.845)
+# - Safe dismissal tap on reward/memory/stat-gain popups (avoids card tooltip): (0.50, 0.81)
+# - 2-slot and 3-slot icon rows in real `受け取るPドリンク` / `受け取るスキルカード` pickers: y = 0.688
+# - Bottom-left horizontal P-drink slots in produce lessons & exams (540x960 px): (45, 912), (110, 912), (175, 912)
+LEGEND_TOGGLE_POINT: tuple[float, float] = (round(65 / 539.0, 4), round(590 / 959.0, 4))
+SETUP_NEXT_POINT: tuple[float, float] = (0.50, 0.845)
+POPUP_DISMISS_POINT: tuple[float, float] = (0.50, 0.81)
+PICK_SLOT_2_POINTS: tuple[tuple[float, float], ...] = ((0.404, 0.688), (0.596, 0.688))
+PICK_SLOT_3_POINTS: tuple[tuple[float, float], ...] = ((0.308, 0.688), (0.500, 0.688), (0.692, 0.688))
+PRODUCE_DRINK_SLOTS: tuple[tuple[int, int], ...] = ((45, 912), (110, 912), (175, 912))
 
 SCREEN_TYPES: tuple[str, ...] = (
     "danger",
     "lobby",
     "scenario_select",
+    "setup_wizard",
+    "setup_modal",
+    "popup_reward",
     "week_schedule",
     "card_pick",
     "drink_pick",
@@ -239,10 +257,17 @@ _PPOINT_LABEL_RE = re.compile(r"(?:所持)?Pポイント\s*[:：]?\s*(\d{1,5})")
 _PPOINT_TRAILING_RE = re.compile(r"(?<!\d)(\d{1,5})\s*(?:Pポイント|Ppt)(?![A-Za-z])")
 _PPOINT_SHORT_RE = re.compile(r"(?:^|[^A-Za-z0-9])P\s*[:：]?\s*(\d{1,5})(?!\d)")
 _STAMINA_RE = re.compile(r"(?:体力\s*[:：]?\s*)?(\d{1,3})\s*[/／]\s*(\d{1,3})")
-_MIDTERM_WEEKS_RE = re.compile(r"中間(?:試験)?まで(?:あと|残り)?\s*(\d{1,2})\s*週")
-_FINAL_WEEKS_RE = re.compile(r"最終(?:試験)?まで(?:あと|残り)?\s*(\d{1,2})\s*週")
+_MIDTERM_WEEKS_RE = re.compile(r"(?:中間(?:試験)?まで(?:あと|残り)?\s*(\d{1,2})\s*週|(\d{1,2})\s*週\s*中間(?:試験)?まで)")
+_FINAL_WEEKS_RE = re.compile(r"(?:最終(?:試験)?まで(?:あと|残り)?\s*(\d{1,2})\s*週|(\d{1,2})\s*週\s*最終(?:試験)?まで)")
 _REMAINING_WEEKS_RE = re.compile(r"(?:残り|あと)\s*(\d{1,2})\s*週")
 _WEEK_NUM_RE = re.compile(r"(?:(\d{1,2})\s*週目|WEEK\s*(\d{1,2}))", re.IGNORECASE)
+_AP_TRANSITION_RE = re.compile(r"(\d{1,3})\s*[→\-ー>]+\s*(\d{1,3})")
+_CARD_PICK_PROMPT_RE = re.compile(r"受け取る.{0,12}(?:スキルカード|カード|ルド|ド).*選")
+_DRINK_PICK_PROMPT_RE = re.compile(r"受け取る.{0,8}(?:Pドリンク|ドリンク).*選")
+_STAT_GAIN_POPUP_RE = re.compile(r"(?:Vo|Da|Vi)\.?が\d+上昇")
+_RANK_TOKEN_EXACT: frozenset[str] = frozenset({
+    "F", "F+", "E", "E+", "D", "D+", "C", "C+", "B", "B+", "A", "A+", "S", "S+", "SS", "SS+",
+})
 _STAT_INLINE_PATTERNS: dict[str, re.Pattern[str]] = {
     "vo": re.compile(r"(?:Vo|VO|ボーカル)\s*[:：]?\s*(\d{1,4})(?!\s*[%％])"),
     "da": re.compile(r"(?:Da|DA|ダンス)\s*[:：]?\s*(\d{1,4})(?!\s*[%％])"),
@@ -464,16 +489,45 @@ class ScreenInfo:
         }
 
 
+_SETUP_MODAL_TITLES: tuple[str, ...] = (
+    "レンタル可能",
+    "ボイス再生確認",
+    "コミュ早送り設定",
+    "演出スキップ設定",
+    "サポートイベント設定",
+    "獲得ガイド表示設定",
+)
+
+_SETUP_WIZARD_STEPS: tuple[tuple[str, str], ...] = (
+    ("1.アイドル選択", "step1_idol"),
+    ("2.サポート選択", "step2_support"),
+    ("3.メモリー選択", "step3_memory"),
+    ("4.開始確認", "step4_confirm"),
+)
+
+_POPUP_REWARD_MARKERS: tuple[str, ...] = (
+    "メモリー効果",
+    "を強化しました",
+    "を獲得しました",
+    "が強化されました",
+    "獲得Pポイント",
+)
+
+
 def _has_battle_signal(v: View, joined: str) -> list[str]:
     cues: list[str] = []
     if road.in_battle(v):
         cues.append("road.in_battle")
     has_skip = bool(v.find("SKIP") or v.find("スキップ"))
-    if has_skip and any(w in joined for w in ("残りター", "残りターン", "クリア目標", "パーフェクト", "ターン終了", "手札", "山札")):
+    has_turns = any(w in joined for w in ("残りター", "残りターン", "残ター数", "残ターン"))
+    has_lesson_target = any(w in joined for w in ("CLEARまで", "PERFECTまで", "クリア目標", "パーフェクト"))
+    if has_lesson_target and (has_turns or has_skip or "レジェンドボーナス" in joined):
+        cues.append("battle_target")
+    elif has_skip and (has_turns or any(w in joined for w in ("ターン終了", "ターン後", "手札", "山札"))):
         cues.append("battle_hud+skip")
     elif has_skip and _BATTLE_RANK_RE.search(joined) and any(w in joined for w in ("スコア", "ターン", "体力")):
         cues.append("battle_rank+skip")
-    elif "残りターン" in joined and any(w in joined for w in ("クリア", "パーフェクト", "スコア", "元気", "体力")):
+    elif has_turns and any(w in joined for w in ("クリア", "CLEAR", "パーフェクト", "PERFECT", "スコア", "元気", "体力", "レジェンドボーナス")):
         cues.append("battle_turns+hud")
     return cues
 
@@ -494,32 +548,57 @@ def inspect_produce_screen(scene: Any, *, guard: ProduceGuard | None = None) -> 
             summary=f"DANGER ({', '.join(danger.categories)}): {danger.screen_summary}",
         )
 
-    # 2. In-battle lesson or exam screen -> hand off to battle loop.
+    # 2. Setup confirmation / settings modals (rendered over a blurred wizard/card screen).
+    modal_hits = [w for w in _SETUP_MODAL_TITLES if _clean(w) in joined]
+    if modal_hits:
+        return ScreenInfo("setup_modal", danger, tuple(modal_hits), f"setup modal ({modal_hits[0]})")
+
+    # 3. In-battle lesson or exam screen -> hand off to battle loop.
     battle_cues = _has_battle_signal(v, joined)
     if battle_cues:
         return ScreenInfo("lesson_or_exam", danger, tuple(battle_cues), "in-battle lesson/exam")
 
-    # 3. Produce result / evaluation / memory generation screen.
+    # 4. Produce result / evaluation / memory generation screen.
+    #    Note: `01_hajime_rpm` / `02_hajime_legend` carry `P評価ランク実績` (`スキルカードP評価ラク`)
+    #    — never misclassify scenario_select as `result`!
     result_words = (
         "プロデュース結果",
         "プロデュース完了",
         "最終評価",
         "総合評価",
-        "評価ランク",
         "メモリー生成",
         "プロデュースリザルト",
         "最終試験結果",
     )
     res_hits = [w for w in result_words if _clean(w) in joined]
+    if (
+        not res_hits
+        and "評価ランク" in joined
+        and "P評価ランク" not in joined
+        and "実績" not in joined
+        and "定期公演" not in joined
+    ):
+        res_hits.append("評価ランク")
     if res_hits:
         return ScreenInfo("result", danger, tuple(res_hits), f"produce result ({', '.join(res_hits[:2])})")
 
-    # 4. Pre-compute weekly schedule cues so a schedule screen showing `所持Pポイント` + `相談` button
-    #    is never misclassified as being inside the 相談 shop.
+    # 5. Produce setup wizard (`1.アイドル選択`, `2.サポート選択`, `3.メモリー選択`, `4.開始確認`).
+    for step_label, step_tag in _SETUP_WIZARD_STEPS:
+        if _clean(step_label) in joined:
+            return ScreenInfo("setup_wizard", danger, (step_label, step_tag), f"setup wizard ({step_label})")
+
+    # 6. Pre-compute weekly schedule cues (filtering out top-left headers y < 0.15 and top-right
+    #    advice bubbles y < 0.25 so `授業` header or `ダンスレッスンがおすすめです` never false-trigger).
     week_action_words = (
         "ボーカルレッスン",
         "ダンスレッスン",
         "ビジュアルレッスン",
+        "Vo.レッスン",
+        "Da.レッスン",
+        "Vi.レッスン",
+        "Vo.レッス",
+        "Da.レッス",
+        "Vi.レッス",
         "SPレッスン",
         "レジェンドレッスン",
         "追い込みレッスン",
@@ -534,68 +613,113 @@ def inspect_produce_screen(scene: Any, *, guard: ProduceGuard | None = None) -> 
         "中間試験",
         "最終試験",
     )
-    week_hits = [w for w in week_action_words if _clean(w) in joined]
+    week_action_els = [
+        e for e in v.elements
+        if e.centre[1] >= 0.25 and any(_clean(w) in _clean(e.text) for w in week_action_words)
+    ]
+    week_hits = []
+    for e in week_action_els:
+        ct = _clean(e.text)
+        for w in week_action_words:
+            if _clean(w) in ct and w not in week_hits:
+                week_hits.append(w)
     non_consult_week_hits = [w for w in week_hits if w != "相談"]
     has_week_counter = bool(
         _MIDTERM_WEEKS_RE.search(joined)
         or _FINAL_WEEKS_RE.search(joined)
         or _REMAINING_WEEKS_RE.search(joined)
         or _WEEK_NUM_RE.search(joined)
+        or "中間まで" in joined
+        or "最終まで" in joined
     )
-    looks_like_week_schedule = (
-        (has_week_counter and (bool(non_consult_week_hits) or any(w in joined for w in ("レッスン", "試験", "体力"))))
+    has_schedule_prompt = "行動を選択" in joined or bool(
+        has_week_counter and any(_clean(e.text) in ("SELECT", "SELEC") and e.centre[1] >= 0.75 for e in v.elements)
+    )
+    has_fast_forward = any("早送り" in _clean(e.text) for e in v.elements)
+    looks_like_event_choices = has_fast_forward and bool(parse_event_screen(v).choices)
+
+    # 7. Reward / memory / stat-gain / P-item acquisition popups (dismissible with a safe tap).
+    popup_hits = [w for w in _POPUP_REWARD_MARKERS if _clean(w) in joined]
+    if _STAT_GAIN_POPUP_RE.search(joined):
+        popup_hits.append("stat_gain")
+    if (
+        not popup_hits
+        and not has_schedule_prompt
+        and not has_fast_forward
+        and not week_action_els
+        and any(w in joined for w in ("ターン開始時", "レッスン終了時", "営業終了時"))
+    ):
+        popup_hits.append("pitem_popup")
+    if popup_hits and not has_schedule_prompt:
+        return ScreenInfo("popup_reward", danger, tuple(popup_hits), f"reward popup ({popup_hits[0]})")
+
+    looks_like_week_schedule = not looks_like_event_choices and (
+        has_schedule_prompt
+        or (has_week_counter and (bool(non_consult_week_hits) or any(w in joined for w in ("レッスン", "試験", "体力")) and not any(w in joined for w in ("受け取る", "交換する", "早送り"))))
         or len(non_consult_week_hits) >= 2
-        or (len(non_consult_week_hits) >= 1 and "相談" in week_hits and "相談を終了" not in joined)
+        or (len(non_consult_week_hits) >= 1 and "相談" in week_hits and "相談を終了" not in joined and "交換する" not in joined)
         or any(w in non_consult_week_hits for w in ("レジェンドレッスン", "追い込みレッスン", "おいこみレッスン", "中間試験", "最終試験"))
     )
 
-    # 5. Consult hub vs upgrade_pick / delete_pick sub-screens.
+    # 8. Consult hub vs upgrade_pick / delete_pick sub-screens.
+    has_consult_exchange = "Pポイントと交換" in joined or (
+        "交換する" in joined and ("強化" in joined or "削除" in joined or "リフレッシ" in joined)
+    )
     consult_menu_flags = {
-        "upgrade": "スキルカード強化" in joined,
-        "delete": "スキルカード削除" in joined,
-        "exchange": any(w in joined for w in ("スキルカード交換", "スキルカードチェンジ")),
+        "upgrade": "スキルカード強化" in joined or (has_consult_exchange and "強化" in joined),
+        "delete": "スキルカード削除" in joined or (has_consult_exchange and "削除" in joined),
+        "exchange": any(w in joined for w in ("スキルカード交換", "スキルカードチェンジ", "交換する")),
         "drink_buy": "Pドリンク購入" in joined,
         "card_buy": "スキルカード購入" in joined,
-        "exit": any(w in joined for w in ("相談を終了", "相談終了")),
+        "exit": any(w in joined for w in ("相談を終了", "相談終了")) or (has_consult_exchange and "終了" in joined),
     }
     consult_menu_count = sum(1 for on in consult_menu_flags.values() if on)
 
     upgrade_explicit = any(w in joined for w in ("強化するスキルカード", "強化対象", "強化確認"))
     delete_explicit = any(w in joined for w in ("削除するスキルカード", "削除対象", "削除確認"))
 
-    if upgrade_explicit or (consult_menu_flags["upgrade"] and consult_menu_count == 1 and not consult_menu_flags["exit"]):
+    if upgrade_explicit or (consult_menu_flags["upgrade"] and consult_menu_count == 1 and not consult_menu_flags["exit"] and not has_consult_exchange):
         return ScreenInfo("upgrade_pick", danger, ("スキルカード強化",), "card upgrade picker")
 
-    if delete_explicit or (consult_menu_flags["delete"] and consult_menu_count == 1 and not consult_menu_flags["exit"]):
+    if delete_explicit or (consult_menu_flags["delete"] and consult_menu_count == 1 and not consult_menu_flags["exit"] and not has_consult_exchange):
         return ScreenInfo("delete_pick", danger, ("スキルカード削除",), "card delete picker")
 
     if not looks_like_week_schedule and (
-        (danger.in_consult_shop and (consult_menu_count >= 1 or any(w in joined for w in ("購入", "消費P", "スキルカード", "Pドリンク"))))
+        has_consult_exchange
+        or (danger.in_consult_shop and (consult_menu_count >= 1 or any(w in joined for w in ("購入", "消費P", "スキルカード", "Pドリンク", "交換する"))))
         or ("相談" in joined and (consult_menu_count >= 2 or consult_menu_flags["exit"]))
         or (consult_menu_count >= 2 and ("Pポイント" in joined or "相談" in joined))
     ):
         cues = tuple(k for k, on in consult_menu_flags.items() if on) or ("相談",)
         return ScreenInfo("consult", danger, cues, "in-produce 相談 shop")
 
-    # 6. Card pick modal (3 skill cards + optional skip / reroll).
-    card_pick_words = ("スキルカード選択", "スキルカード獲得", "獲得するスキルカード", "スキルカードチェンジ", "カード獲得")
-    card_hits = [w for w in card_pick_words if _clean(w) in joined]
-    if card_hits:
-        return ScreenInfo("card_pick", danger, tuple(card_hits), "skill card pick")
-
-    # 7. P-drink pick / swap modal.
-    drink_pick_words = ("Pドリンク選択", "Pドリンク獲得", "Pドリンク交換", "獲得するPドリンク", "Pドリンク入れ替え")
+    # 9. P-drink pick / swap modal (check before card_pick when `Pドリンク` is explicit).
+    drink_pick_words = ("Pドリンク選択", "Pドリンク獲得", "Pドリンク交換", "獲得するPドリンク", "Pドリンク入れ替え", "受け取るPドリンク")
     drink_hits = [w for w in drink_pick_words if _clean(w) in joined]
+    if not drink_hits and _DRINK_PICK_PROMPT_RE.search(joined):
+        drink_hits.append("受け取るPドリンク")
+    if not drink_hits and "受け取る" in joined and not any(w in joined for w in ("獲得ガイド", "カード除去", "再抽選")):
+        # Selected real P-drink picker (`10b_pdrink_selected.jpg`): `受け取る` primary + matched drink name at top.
+        if parse_drink_offers(v).candidates:
+            drink_hits.append("受け取る+drink")
     if drink_hits:
         return ScreenInfo("drink_pick", danger, tuple(drink_hits), "P-drink pick")
 
-    # 8. Weekly schedule screen.
+    # 10. Card pick modal (3 skill cards + optional skip / reroll / remove / 獲得ガイド).
+    card_pick_words = ("スキルカード選択", "スキルカード獲得", "獲得するスキルカード", "スキルカードチェンジ", "カード獲得", "獲得ガイド", "カード除去")
+    card_hits = [w for w in card_pick_words if _clean(w) in joined]
+    if not card_hits and _CARD_PICK_PROMPT_RE.search(joined):
+        card_hits.append("受け取るスキルカード")
+    if card_hits:
+        return ScreenInfo("card_pick", danger, tuple(card_hits), "skill card pick")
+
+    # 11. Weekly schedule screen.
     if looks_like_week_schedule:
         cues = tuple((["remaining_weeks"] if has_week_counter else []) + week_hits[:4])
         return ScreenInfo("week_schedule", danger, cues, f"weekly schedule ({', '.join(cues[:3])})")
 
     # Fallback check for unlabelled card/drink pick modals (matched catalogue names + skip/reroll/confirm).
-    if any(w in joined for w in ("スキップ", "再抽選", "獲得", "受け取らない", "決定")):
+    if any(w in joined for w in ("スキップ", "再抽選", "獲得", "受け取らない", "受け取る", "決定")):
         card_matches = parse_card_offers(v).candidates
         if len(card_matches) >= 2:
             return ScreenInfo("card_pick", danger, tuple(c.name for c in card_matches[:3]), "skill card pick (by cards)")
@@ -603,10 +727,11 @@ def inspect_produce_screen(scene: Any, *, guard: ProduceGuard | None = None) -> 
         if len(drink_matches) >= 2:
             return ScreenInfo("drink_pick", danger, tuple(d.name for d in drink_matches[:3]), "P-drink pick (by drinks)")
 
-    # 8. Scenario selection / difficulty (レジェンド) / produce setup screens.
+    # 12. Scenario selection / difficulty (レジェンド) / produce setup screens.
     scenario_words = (
         "定期公演",
         "『初』",
+        "HAJIME",
         "レジェンド",
         "LEGEND",
         "シナリオ選択",
@@ -622,13 +747,13 @@ def inspect_produce_screen(scene: Any, *, guard: ProduceGuard | None = None) -> 
     if scen_hits:
         return ScreenInfo("scenario_select", danger, tuple(scen_hits), f"scenario/setup ({scen_hits[0]})")
 
-    # 9. Home / produce lobby.
+    # 13. Home / produce lobby.
     if v.is_home or ("プロデュース" in joined and any(w in joined for w in ("ホーム", "アイドル", "コンテスト", "ミッション", "プレゼント"))):
         return ScreenInfo("lobby", danger, ("プロデュース",), "home / produce lobby")
 
-    # 10. Produce event dialogue / choice screen.
+    # 14. Produce event dialogue / choice screen.
     event_controls = [w for w in ("早送り", "スキップ", "SKIP", "オート", "AUTO", "ログ") if _clean(w) in joined]
-    has_event_choices = bool(_EVENT_DELTA_RE.search(joined)) or ("選択肢" in joined)
+    has_event_choices = bool(_EVENT_DELTA_RE.search(joined)) or ("選択肢" in joined) or bool(parse_event_screen(v).choices)
     if event_controls or has_event_choices:
         cues = tuple(event_controls or (["event_choice"] if has_event_choices else []))
         return ScreenInfo("event_choice", danger, cues, "produce event / dialogue")
@@ -777,8 +902,18 @@ def _parse_ppoints_from_elements(v: View) -> int | None:
                 closest = min(near_nums, key=lambda o: abs(o.centre[0] - e.centre[0]) + abs(o.centre[1] - e.centre[1]))
                 return int(_clean(closest.text))
 
-    # 3. Compact HUD `180P` or `P 180` (typically in the top bar y < 0.35, avoiding card prices in consult).
+    # 3. Real top-center P-coin HUD counter (pure integer directly under stamina bar, x in [0.38, 0.63], y in [0.06, 0.115]).
+    for e in v.elements:
+        ct = _clean(e.text)
+        if _PURE_INT_RE.fullmatch(ct):
+            cx, cy = e.centre
+            if 0.38 <= cx <= 0.63 and 0.06 <= cy <= 0.115:
+                return int(ct)
+
+    # 4. Compact HUD `180P` or `P 180` in the top bar (y < 0.35, avoiding item prices in 相談 shop).
     for e in sorted(v.elements, key=lambda x: x.centre[1]):
+        if e.centre[1] >= 0.35:
+            continue
         ct = _clean(e.text)
         if "PLV" in ct.upper() or "AP" in ct.upper() or "SP" in ct.upper() or "PT" in ct.upper():
             continue
@@ -866,6 +1001,46 @@ def _parse_stats_from_elements(v: View) -> dict[str, int | None]:
                 near_nums.sort(key=lambda t: t[0])
                 stats[key] = near_nums[0][1]
                 break
+
+    # Pass 3: real 3-column Vo/Da/Vi stat rings without text labels (numbers above `/3000` or `13000` cap).
+    if any(stats[k] is None for k in ("vo", "da", "vi")):
+        cap_els = [
+            e for e in v.elements
+            if 0.24 <= e.centre[1] <= 0.68
+            and any(tok in _clean(e.text) for tok in ("/3000", "13000", "3000", "/1500", "/1800"))
+        ]
+        if cap_els:
+            cap_y = sum(e.centre[1] for e in cap_els) / len(cap_els)
+            col_bounds = (
+                ("vo", 0.15, 0.39),
+                ("da", 0.39, 0.60),
+                ("vi", 0.60, 0.85),
+            )
+            for key, x_lo, x_hi in col_bounds:
+                if stats[key] is not None:
+                    continue
+                cands: list[tuple[float, int]] = []
+                for e in v.elements:
+                    cx, cy = e.centre
+                    if not (x_lo <= cx < x_hi and cap_y - 0.14 <= cy <= cap_y - 0.01):
+                        continue
+                    ct = _clean(e.text)
+                    if "%" in ct or "％" in ct:
+                        continue
+                    # Extract a stat number from e.g. `205` or `/3000 205` (ignoring `3000` / `13000` / `000`).
+                    for m in re.finditer(r"(?<!\d)(\d{1,4})(?!\d)", ct):
+                        tok = m.group(1)
+                        val = int(tok)
+                        if val in (3000, 1500, 1800) or val > 3500:
+                            continue
+                        if len(tok) >= 2 and tok.startswith("0"):
+                            continue
+                        if ct.startswith("/") and m.start() == 1:
+                            continue
+                        cands.append((abs(cy - (cap_y - 0.05)), val))
+                if cands:
+                    cands.sort(key=lambda t: t[0])
+                    stats[key] = cands[0][1]
     return stats
 
 
@@ -873,9 +1048,12 @@ def _classify_week_button(e: El, sp_badges: Sequence[El], all_els: Sequence[El])
     ct = _clean(e.text)
     if not ct:
         return None
+    # Skip top HUD headers (e.g. `授業` badge at y=0.07) and top-right advice bubbles (`ダンスレッスンがおすすめです`).
+    if e.centre[1] < 0.25:
+        return None
     low = ct.lower()
     # Skip non-action HUD headers like `残り8週` or `中間試験まであと2週`.
-    if "まで" in ct or "残り" in ct or "週" in ct or "ポイント" in ct:
+    if "まで" in ct or "残り" in ct or "週" in ct or "ポイント" in ct or "おすすめ" in ct:
         return None
 
     kind: str | None = None
@@ -890,7 +1068,7 @@ def _classify_week_button(e: El, sp_badges: Sequence[El], all_els: Sequence[El])
     elif "追い込み" in ct or "おいこみ" in ct:
         kind = "oikomi"
         sp = False
-    elif "レッスン" in ct:
+    elif "レッスン" in ct or "レッス" in ct:
         kind = "lesson"
     elif "特別指導" in ct:
         # Legend-specific coaching/customisation node: behaves like 相談 (uses Pポイント, 0 stamina).
@@ -968,13 +1146,13 @@ def parse_week_status(
 
     joined = " ".join(_all_texts(v))
     if m := _MIDTERM_WEEKS_RE.search(joined):
-        rem_exam = int(m.group(1))
+        rem_exam = int(m.group(1) or m.group(2))
         ws.phase = "midterm"
         ws.weeks_to_exam = rem_exam
         ws.week = max(1, midterm_week - rem_exam)
         ws.weeks_remaining = max(0, total_weeks - ws.week)
     elif m := _FINAL_WEEKS_RE.search(joined):
-        rem_exam = int(m.group(1))
+        rem_exam = int(m.group(1) or m.group(2))
         ws.phase = "final"
         ws.weeks_to_exam = rem_exam
         ws.week = max(1, total_weeks - rem_exam)
@@ -1064,13 +1242,16 @@ class CardPickScreen:
     skip_el: El | None = None
     confirm_el: El | None = None
     reroll_el: El | None = None
+    recommended_el: El | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "candidates": [c.to_dict() for c in self.candidates],
             "can_skip": self.skip_el is not None,
             "has_confirm": self.confirm_el is not None,
+            "confirm_enabled": self.confirm_el is not None and self.confirm_el.state != "dim",
             "has_reroll": self.reroll_el is not None,
+            "has_recommended": self.recommended_el is not None,
         }
 
 
@@ -1080,13 +1261,16 @@ class DrinkPickScreen:
     skip_el: El | None = None
     confirm_el: El | None = None
     replace_els: list[El] = field(default_factory=list)
+    slot_count: int = 3
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "candidates": [c.to_dict() for c in self.candidates],
             "can_skip": self.skip_el is not None,
             "has_confirm": self.confirm_el is not None,
+            "confirm_enabled": self.confirm_el is not None and self.confirm_el.state != "dim",
             "replace_slots": len(self.replace_els),
+            "slot_count": self.slot_count,
         }
 
 
@@ -1120,6 +1304,7 @@ class ConsultScreen:
 @dataclass
 class EventScreen:
     choices: list[El] = field(default_factory=list)
+    selected_choice: El | None = None
     skip_el: El | None = None
     fast_forward_el: El | None = None
     advance_el: El | None = None
@@ -1127,14 +1312,31 @@ class EventScreen:
     def to_dict(self) -> dict[str, Any]:
         return {
             "choices": [e.text for e in self.choices],
+            "selected_choice": self.selected_choice.text if self.selected_choice is not None else None,
             "has_skip": self.skip_el is not None,
             "has_fast_forward": self.fast_forward_el is not None,
             "has_advance": self.advance_el is not None,
         }
 
 
+def _inline_price(target: El | None) -> int | None:
+    """Extract an inline P-point cost from a button label like `強化 ? 100` or `削除 100`."""
+    if target is None:
+        return None
+    ct = _clean(target.text)
+    if m := _PRICE_P_RE.search(ct):
+        return int(m.group(1))
+    nums = [int(m.group(0)) for m in re.finditer(r"\d{2,4}", ct)]
+    for n in reversed(nums):
+        if 10 <= n <= 500:
+            return n
+    return None
+
+
 def _nearby_price(v: View, target: El) -> int | None:
-    """Find a P-point price (`50P`, `100P`, or numeric tag directly below/right of `target`)."""
+    """Find a P-point price (`50P`, `100P`, inline `強化 100`, or numeric tag directly below/right)."""
+    if (inline := _inline_price(target)) is not None:
+        return inline
     best: tuple[float, int] | None = None
     for other in v.elements:
         if other is target:
@@ -1199,8 +1401,9 @@ def parse_card_offers(scene: Any, *, card_names: Sequence[str] | None = None) ->
     return CardPickScreen(
         candidates=_extract_offers(v, names, kind="card", with_prices=False),
         skip_el=_find_any(v, ("受け取らない", "スキップ", "SKIP", "キャンセル"), ("button", "text")),
-        confirm_el=_find_any(v, ("獲得する", "獲得", "強化する", "削除する", "決定する", "決定"), ("button",)),
+        confirm_el=_find_any(v, ("受け取る", "獲得する", "獲得", "強化する", "削除する", "決定する", "決定"), ("button",)),
         reroll_el=_find_any(v, ("再抽選", "引き直す"), ("button", "text")),
+        recommended_el=_find_any(v, ("おすすめ",), ("button", "text")),
     )
 
 
@@ -1212,11 +1415,17 @@ def parse_drink_offers(scene: Any, *, drink_names: Sequence[str] | None = None) 
         e for e in v.elements
         if e.kind == "button" and any(w in _clean(e.text) for w in ("入れ替え", "交換", "破棄して獲得"))
     ]
+    new_badges = [
+        e for e in v.elements
+        if _clean(e.text) == "NEW" and 0.58 <= e.centre[1] <= 0.66
+    ]
+    slot_count = 2 if len(new_badges) == 2 and all(0.32 <= b.centre[0] <= 0.68 for b in new_badges) else 3
     return DrinkPickScreen(
         candidates=_extract_offers(v, names, kind="drink", with_prices=False),
         skip_el=_find_any(v, ("受け取らない", "スキップ", "SKIP", "破棄"), ("button", "text")),
-        confirm_el=_find_any(v, ("獲得する", "獲得", "交換する", "交換", "決定する", "決定"), ("button",)),
+        confirm_el=_find_any(v, ("受け取る", "獲得する", "獲得", "交換する", "交換", "決定する", "決定"), ("button",)),
         replace_els=replace_els,
+        slot_count=slot_count,
     )
 
 
@@ -1232,10 +1441,28 @@ def parse_consult_screen(
     d_names = tuple(drink_names) if drink_names is not None else _drink_names()
 
     upgrade_el = _find_exact_or_contains(v, ("スキルカード強化",), ("button", "text"))
+    if upgrade_el is None:
+        upgrade_el = next(
+            (
+                e for e in v.elements
+                if e.kind == "button" and 0.65 <= e.centre[1] <= 0.82
+                and _clean(e.text).startswith("強化") and "削除" not in _clean(e.text)
+            ),
+            None,
+        )
     delete_el = _find_exact_or_contains(v, ("スキルカード削除",), ("button", "text"))
+    if delete_el is None:
+        delete_el = next(
+            (
+                e for e in v.elements
+                if e.kind == "button" and 0.65 <= e.centre[1] <= 0.82
+                and _clean(e.text).startswith("削除") and "強化" not in _clean(e.text)
+            ),
+            None,
+        )
     exchange_el = _find_exact_or_contains(v, ("スキルカード交換", "スキルカードチェンジ"), ("button", "text"))
     exit_el = _find_exact_or_contains(v, ("相談を終了", "相談終了", "終了", "戻る"), ("button", "text", "icon"))
-    confirm_el = _find_exact_or_contains(v, ("購入する", "購入", "決定する", "決定", "はい"), ("button",))
+    confirm_el = _find_exact_or_contains(v, ("交換する", "購入する", "購入", "決定する", "決定", "はい"), ("button",))
 
     # Disambiguate each element between cards and drinks by higher catalogue match score
     # (prevents e.g. P-drink `ブーストエキス` from also fuzzy-matching skill card `ブースト`).
@@ -1279,27 +1506,69 @@ def parse_consult_screen(
     )
 
 
+_EVENT_TOOLTIP_MARKERS: tuple[str, ...] = (
+    "を選択して獲得",
+    "トラブル追加",
+    "トラプル追加",
+)
+
+
 def parse_event_screen(scene: Any) -> EventScreen:
-    """Parse produce dialogue / event options and skip controls."""
+    """Parse produce dialogue / event options, two-tap preview state, and skip controls."""
     v = _as_view(scene)
     skip_el = _find_any(v, ("スキップ", "SKIP"), ("button", "text", "icon"))
-    fast_el = _find_any(v, ("早送り",), ("button", "text", "icon"))
+    fast_el = next((e for e in v.elements if "早送り" in _clean(e.text)), None)
     advance_el = _find_any(v, ("次へ", "OK", "閉じる"), ("button",))
 
     control_ids = {id(x) for x in (skip_el, fast_el, advance_el) if x is not None}
     control_words = {"スキップ", "SKIP", "早送り", "オート", "AUTO", "ログ", "メニュー", "非表示", "次へ", "OK", "閉じる"}
-    choices: list[El] = []
+
+    # Detect `>>` confirmation chevron buttons (paired with an already-previewed choice pill).
+    arrow_els = [
+        e for e in v.elements
+        if _clean(e.text) in (">>", ">", "»", "》") and 0.46 <= e.centre[1] <= 0.78
+    ]
+
+    raw_choices: list[El] = []
     for e in v.elements:
         if id(e) in control_ids or e.kind != "button":
             continue
         ct = _clean(e.text)
         if not ct or ct in control_words:
             continue
-        # Event choice buttons sit in the central band (below top controls, above bottom bar).
-        if 0.18 <= e.centre[1] <= 0.85 or _EVENT_DELTA_RE.search(ct):
-            choices.append(e)
+        # Filter out single-letter stat ranks (`D`, `E`, `C`), chevron glyphs (`>>`), and pure numbers.
+        if len(ct) <= 1 or ct.upper() in _RANK_TOKEN_EXACT or ct in (">>", ">", "»", "》") or _PURE_INT_RE.fullmatch(ct):
+            continue
+        # Filter out explicit effect preview tooltip bubbles (e.g. `特定のPドリンクを選択して獲得`).
+        if any(m in ct for m in _EVENT_TOOLTIP_MARKERS):
+            continue
+        # Restrict strictly to the real event choice pill band (y in [0.46, 0.78]), never top stat rings!
+        if 0.46 <= e.centre[1] <= 0.78:
+            raw_choices.append(e)
+
+    # Filter out right-shifted floating tooltip bubbles sitting directly above a full-width choice pill.
+    has_left_aligned_pill = any(e.box[0] < 0.18 for e in raw_choices)
+    choices = [
+        e for e in raw_choices
+        if not (has_left_aligned_pill and e.box[0] >= 0.25)
+    ]
     choices.sort(key=lambda e: e.centre[1])
-    return EventScreen(choices=choices, skip_el=skip_el, fast_forward_el=fast_el, advance_el=advance_el)
+
+    # Identify an already-previewed (1st-tapped) choice pill: orange `primary` fill or adjacent `>>` chevron.
+    selected_choice: El | None = None
+    for e in choices:
+        has_arrow = any(abs(a.centre[1] - e.centre[1]) < 0.04 for a in arrow_els)
+        if e.state == "primary" or has_arrow:
+            selected_choice = e
+            break
+
+    return EventScreen(
+        choices=choices,
+        selected_choice=selected_choice,
+        skip_el=skip_el,
+        fast_forward_el=fast_el,
+        advance_el=advance_el,
+    )
 
 
 def parse_result_screen(scene: Any) -> dict[str, Any]:
@@ -1585,6 +1854,13 @@ def scout_scene(
             }
             result["planned_tap"] = {"label": exam_opt.label, "point": list(exam_opt.point), "reason": "enter exam"}
             return result
+        # If a schedule tile is already highlighted (`SELECT`/`SELEC` badge below it), confirm with 2nd tap.
+        selec_el = next((e for e in v.elements if _clean(e.text) in ("SELECT", "SELEC") and e.centre[1] >= 0.75), None)
+        if selec_el is not None:
+            pt = [round(selec_el.centre[0], 4), round(max(0.60, selec_el.centre[1] - 0.08), 4)]
+            result["recommendation"] = {"kind": "confirm_selected", "reason": "confirm already-selected schedule tile"}
+            result["planned_tap"] = {"label": "SELECT", "point": pt, "reason": "confirm schedule action (2nd tap)"}
+            return result
         pick_opts = ws.to_pick_options()
         if pick_opts:
             rec = produce_pick.recommend_week_action(
@@ -1617,6 +1893,16 @@ def scout_scene(
         cp = parse_card_offers(v)
         result["parsed"] = cp.to_dict()
         cand_names = [c.name for c in cp.candidates]
+        # Real 2-step card picker: once a card is selected, `受け取る` turns `primary` (orange).
+        if cp.confirm_el is not None and _clean(cp.confirm_el.text) == "受け取る" and cp.confirm_el.state == "primary":
+            picked_name = cand_names[0] if cand_names else None
+            result["recommendation"] = {"pick": picked_name, "action": "confirm_card"}
+            result["planned_tap"] = {
+                "label": cp.confirm_el.text,
+                "point": list(cp.confirm_el.centre),
+                "reason": f"confirm selected skill card ({picked_name or 'selected'})",
+            }
+            return result
         if cand_names:
             ranked = produce_pick.rank_card_picks(
                 st.to_state_cfg(),
@@ -1646,12 +1932,39 @@ def scout_scene(
                         "point": list(chosen.point),
                         "reason": f"pick card {chosen.name} (delta={best.delta_vs_base:+.1f})",
                     }
+        elif cp.confirm_el is not None and _clean(cp.confirm_el.text) == "受け取る":
+            # Unselected real 2-step card picker: tap recommended slot (above `おすすめ`) or slot 1 to preview.
+            if cp.recommended_el is not None:
+                slot_pt = [round(cp.recommended_el.centre[0], 4), PICK_SLOT_3_POINTS[0][1]]
+                reason = "select recommended skill card slot (1st tap)"
+            else:
+                slot_pt = list(PICK_SLOT_3_POINTS[0])
+                reason = "select skill card slot 1 (1st tap)"
+            result["recommendation"] = {"pick": None, "action": "select_card_slot"}
+            result["planned_tap"] = {"label": "スキルカード選択", "point": slot_pt, "reason": reason}
         return result
 
     if info.kind == "drink_pick":
         dp = parse_drink_offers(v)
         result["parsed"] = dp.to_dict()
         cand_names = [d.name for d in dp.candidates]
+        # Real 2-step P-drink picker: once a drink icon is tapped, `受け取る` turns `primary` (orange).
+        if dp.confirm_el is not None and _clean(dp.confirm_el.text) == "受け取る" and dp.confirm_el.state == "primary":
+            picked_name = cand_names[0] if cand_names else None
+            resulting = list(st.drinks)
+            if picked_name and len(resulting) < produce_pick.DEFAULT_MAX_DRINK_SLOTS:
+                resulting.append(picked_name)
+            result["recommendation"] = {
+                "pick": picked_name,
+                "action": "confirm_drink",
+                "resulting_drinks": resulting,
+            }
+            result["planned_tap"] = {
+                "label": dp.confirm_el.text,
+                "point": list(dp.confirm_el.centre),
+                "reason": f"confirm selected P-drink ({picked_name or 'selected'})",
+            }
+            return result
         if cand_names:
             ranked = produce_pick.rank_drink_picks(
                 st.to_state_cfg(),
@@ -1684,6 +1997,15 @@ def scout_scene(
                         "point": list(chosen.point),
                         "reason": f"pick P-drink {chosen.name} (delta={best.delta_vs_base:+.1f})",
                     }
+        elif dp.confirm_el is not None and _clean(dp.confirm_el.text) == "受け取る":
+            slots = PICK_SLOT_2_POINTS if dp.slot_count == 2 else PICK_SLOT_3_POINTS
+            slot_pt = list(slots[0])
+            result["recommendation"] = {"pick": None, "action": "select_drink_slot"}
+            result["planned_tap"] = {
+                "label": "Pドリンク選択",
+                "point": slot_pt,
+                "reason": f"select P-drink slot 1/{dp.slot_count} (1st tap)",
+            }
         return result
 
     if info.kind == "consult":
@@ -1849,10 +2171,23 @@ def scout_scene(
     if info.kind == "event_choice":
         ev = parse_event_screen(v)
         result["parsed"] = ev.to_dict()
-        if ev.choices:
+        if ev.selected_choice is not None:
+            # Two-tap confirmation: choice is already previewed (orange `primary` / `>>`), tap again to confirm.
+            pick = ev.selected_choice
+            result["recommendation"] = {"action": "confirm_choice", "choice": pick.text}
+            result["planned_tap"] = {
+                "label": pick.text,
+                "point": list(pick.centre),
+                "reason": "confirm event choice (2nd tap)",
+            }
+        elif ev.choices:
             pick = _choose_event_option(ev.choices, st)
             result["recommendation"] = {"action": "choose", "choice": pick.text}
-            result["planned_tap"] = {"label": pick.text, "point": list(pick.centre), "reason": "pick event choice"}
+            result["planned_tap"] = {
+                "label": pick.text,
+                "point": list(pick.centre),
+                "reason": "preview event choice (1st tap)",
+            }
         elif ev.skip_el is not None:
             result["recommendation"] = {"action": "skip"}
             result["planned_tap"] = {"label": ev.skip_el.text, "point": list(ev.skip_el.centre), "reason": "skip dialogue"}
@@ -1862,6 +2197,80 @@ def scout_scene(
         elif ev.advance_el is not None:
             result["recommendation"] = {"action": "advance"}
             result["planned_tap"] = {"label": ev.advance_el.text, "point": list(ev.advance_el.centre), "reason": "advance event"}
+        return result
+
+    if info.kind == "popup_reward":
+        result["recommendation"] = {"action": "dismiss_popup", "cues": list(info.cues)}
+        result["planned_tap"] = {
+            "label": "次へ",
+            "point": list(POPUP_DISMISS_POINT),
+            "reason": f"dismiss reward popup ({info.cues[0] if info.cues else 'popup'})",
+        }
+        return result
+
+    if info.kind == "setup_modal":
+        confirm_btn = _find_any(v, ("次へ", "決定", "決定する", "OK", "閉じる"), ("button",))
+        if confirm_btn is not None:
+            result["recommendation"] = {"action": "dismiss_setup_modal", "modal": info.cues[0] if info.cues else ""}
+            result["planned_tap"] = {
+                "label": confirm_btn.text,
+                "point": list(confirm_btn.centre),
+                "reason": f"confirm setup modal ({info.cues[0] if info.cues else 'modal'})",
+            }
+        return result
+
+    if info.kind == "setup_wizard":
+        step_tag = info.cues[1] if len(info.cues) > 1 else ""
+        joined_wizard = " ".join(_all_texts(v))
+        result["parsed"] = {"step": step_tag, "label": info.cues[0] if info.cues else ""}
+        if step_tag == "step4_confirm":
+            # NEVER tap `獲得量上昇アイテム` / `使う` checkboxes; only tap `プロデュース開始` when AP is sufficient.
+            ap_ok = "不足" not in joined_wizard
+            ap_before: int | None = None
+            ap_after: int | None = None
+            if m := _AP_TRANSITION_RE.search(joined_wizard):
+                ap_before, ap_after = int(m.group(1)), int(m.group(2))
+                ap_ok = ap_ok and (ap_before >= ap_after >= 0)
+            result["parsed"]["ap_before"] = ap_before
+            result["parsed"]["ap_after"] = ap_after
+            result["parsed"]["ap_sufficient"] = ap_ok
+            if ap_ok:
+                start_el = _find_any(v, ("プロデュース開始",), ("button", "text"))
+                pt = list(start_el.centre) if start_el is not None else list(SETUP_NEXT_POINT)
+                result["recommendation"] = {"action": "start_produce", "step": step_tag}
+                result["planned_tap"] = {
+                    "label": "プロデュース開始",
+                    "point": pt,
+                    "reason": "start 定期公演『初』 レジェンド produce (boost items untouched)",
+                }
+            else:
+                result["recommendation"] = {"action": "stop_insufficient_ap", "step": step_tag}
+            return result
+
+        # Steps 1-3: advance via `次へ` (never `おまかせ` or `リセット`).
+        if step_tag == "step1_idol" and st.idol:
+            already = any(like(e.text, st.idol) and e.centre[1] < 0.20 for e in v.elements)
+            if not already:
+                idol_el = next(
+                    (e for e in v.elements if e.kind in ("button", "text") and like(e.text, st.idol) and e.state != "selected"),
+                    None,
+                )
+                if idol_el is not None:
+                    result["recommendation"] = {"action": "select_idol", "idol": st.idol}
+                    result["planned_tap"] = {
+                        "label": idol_el.text,
+                        "point": list(idol_el.centre),
+                        "reason": f"select idol {st.idol}",
+                    }
+                    return result
+        next_el = _find_any(v, ("次へ",), ("button", "text"))
+        pt = list(next_el.centre) if next_el is not None else list(SETUP_NEXT_POINT)
+        result["recommendation"] = {"action": "setup_next", "step": step_tag}
+        result["planned_tap"] = {
+            "label": next_el.text if next_el is not None else "次へ",
+            "point": pt,
+            "reason": f"advance setup wizard ({step_tag})",
+        }
         return result
 
     if info.kind == "lesson_or_exam":
@@ -1908,6 +2317,22 @@ def scout_scene(
                 cand = _find_any(v, ("次へ", "決定する", "決定", "開始する", "プロデュース開始"), ("button",))
                 if cand is not None and _clean(cand.text).upper() not in skipped_norm:
                     target, reason = cand, f"confirm 初 レジェンド ({cand.text})"
+            else:
+                # Real 定期公演『初』 RPM lobby (`01_hajime_rpm`): switch to Legend via the `⇄` toggle at (65, 590).
+                joined_scen = " ".join(_all_texts(v))
+                if any(w in joined_scen for w in ("定期公演", "『初』", "HAJIME")):
+                    result["recommendation"] = {
+                        "action": "toggle_legend_mode",
+                        "scenario": st.scenario,
+                        "difficulty": st.difficulty,
+                        "label": "初 レジェンド切替",
+                    }
+                    result["planned_tap"] = {
+                        "label": "初 レジェンド切替",
+                        "point": list(LEGEND_TOGGLE_POINT),
+                        "reason": "toggle 定期公演『初』 from RPM to レジェンド mode (⇄)",
+                    }
+                    return result
         else:
             if st.idol:
                 idol_el = next(
@@ -1994,8 +2419,8 @@ async def guarded_tap(
     return audit
 
 
-_CLEAR_SCORE_RE = re.compile(r"クリア(?:目標)?\s*[:：]?\s*(\d[\d,]*)")
-_PERFECT_SCORE_RE = re.compile(r"(?:パーフェクト|PERFECT)(?:目標)?\s*[:：]?\s*(\d[\d,]*)")
+_CLEAR_SCORE_RE = re.compile(r"(?:クリア(?:目標)?|CLEARまで)\s*[:：]?\s*(\d[\d,]*)")
+_PERFECT_SCORE_RE = re.compile(r"(?:パーフェクト(?:目標)?|PERFECT(?:目標|まで)?)\s*[:：]?\s*(\d[\d,]*)")
 
 
 def _parse_battle_mode(scene: Any, state: ProduceState) -> tuple[bool, float | None, float | None]:
@@ -2012,7 +2437,7 @@ def _parse_battle_mode(scene: Any, state: ProduceState) -> tuple[bool, float | N
     has_lesson_cue = (
         clear_score is not None
         or perfect_score is not None
-        or any(w in joined for w in ("クリア目標", "パーフェクト", "レッスン"))
+        or any(w in joined for w in ("クリア目標", "CLEARまで", "PERFECTまで", "パーフェクト", "レッスン", "レジェンドボーナス"))
     )
     has_exam_cue = any(w in joined for w in ("中間試験", "最終試験")) or bool(_BATTLE_RANK_RE.search(joined))
 
@@ -2057,6 +2482,7 @@ async def _run_battle_handoff(
         f"handing off {mode_tag} battle (week {state.week}, plan {state.plan}, "
         f"objective={objective}, drinks={list(state.drinks)}, think={think}s)"
     )
+    eff_drink_coords = list(drink_coords) if drink_coords is not None else list(PRODUCE_DRINK_SLOTS)
     outcome = await road.play_battle(
         r,
         think,
@@ -2066,7 +2492,7 @@ async def _run_battle_handoff(
         perfect_score=eff_perfect,
         objective=objective,
         guard=guard,
-        drink_coords=drink_coords,
+        drink_coords=eff_drink_coords,
     )
     battle_res = getattr(r, "battle_result", None)
     mirror = getattr(r, "road_mirror", None)

@@ -761,3 +761,249 @@ def test_run_battle_handoff_passes_mode_and_syncs_remaining_drinks(monkeypatch):
     assert state.stamina == 18
     assert state.max_stamina == 42
 
+
+# ───────────────────────────── calibrated 初 レジェンド real-screen regressions ─────────────────────────────
+
+def test_hajime_rpm_and_legend_lobby_not_misclassified_as_result_and_toggles_legend():
+    # Regression for `01_hajime_rpm.jpg`: carries `P評価ランク実績` (`スキルカードP評価ラク`) which
+    # previously matched `評価ランク` -> `result`! Must classify as `scenario_select` and tap the
+    # `⇄` Legend toggle at (65/539, 590/959) without ever tapping Regular / Pro / Master.
+    rpm_lobby = _view(
+        _el("button", "プロデュース", 0.0, 0.023, 0.394, 0.044, state="dim"),
+        _el("text", "定期公演", 0.387, 0.131, 0.228, 0.036),
+        _el("text", "HAJIME", 0.411, 0.383, 0.211, 0.021),
+        _el("text", "定期公演『初』", 0.176, 0.482, 0.194, 0.021),
+        _el("button", "レギュラ REGULAR 15", 0.044, 0.67, 0.259, 0.076, state="primary"),
+        _el("button", "20 プロ PRO", 0.37, 0.67, 0.259, 0.076, state="secondary"),
+        _el("button", "マスタ 20 MASTER", 0.696, 0.67, 0.259, 0.076, state="primary"),
+        _el("text", "P評価ランク実績", 0.137, 0.864, 0.27, 0.018),
+    )
+    rep_rpm = produce.scout_scene(rpm_lobby)
+    assert rep_rpm["screen"] == "scenario_select"
+    assert rep_rpm["planned_tap"] is not None
+    assert rep_rpm["planned_tap"]["label"] == "初 レジェンド切替"
+    assert rep_rpm["planned_tap"]["point"] == list(produce.LEGEND_TOGGLE_POINT)
+
+    # After toggling `⇄` (`02_hajime_legend.jpg`), taps `レジェンド LEGEND 20`.
+    legend_lobby = _view(
+        _el("button", "プロデュース", 0.0, 0.023, 0.394, 0.044, state="dim"),
+        _el("text", "定期公演", 0.383, 0.134, 0.228, 0.036),
+        _el("text", "LEGEND", 0.356, 0.38, 0.28, 0.042),
+        _el("text", "定期公演『初』", 0.176, 0.482, 0.194, 0.021),
+        _el("button", "レジェンド LEGEND 20", 0.313, 0.665, 0.372, 0.085, state="primary"),
+        _el("text", "P評価ランク実績", 0.139, 0.864, 0.269, 0.018),
+    )
+    rep_leg = produce.scout_scene(legend_lobby)
+    assert rep_leg["screen"] == "scenario_select"
+    assert rep_leg["planned_tap"]["label"] == "レジェンド LEGEND 20"
+
+
+@pytest.mark.parametrize("modal_title,confirm_label", [
+    ("レンタル可能", "次へ"),
+    ("ボイス再生確認", "決定"),
+    ("コミュ早送り設定", "決定"),
+    ("【プロデュース】演出スキップ設定", "決定"),
+    ("サポートイベント設定", "決定"),
+    ("獲得ガイド表示設定", "決定"),
+])
+def test_setup_modals_classified_and_allowed_by_guard(modal_title: str, confirm_label: str):
+    v = _view(
+        _el("dialog", modal_title, 0.037, 0.48, 0.926, 0.40),
+        _el("button", "× キャンセル", 0.126, 0.875, 0.352, 0.06, state="secondary"),
+        _el("button", confirm_label, 0.518, 0.877, 0.356, 0.06, state="primary"),
+    )
+    guard = ProduceGuard()
+    rep = produce.scout_scene(v, guard=guard)
+    assert rep["screen"] == "setup_modal"
+    assert rep["planned_tap"]["label"] == confirm_label
+    audit = guard.check_tap(v, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])
+    assert audit["decision"] == "allow"
+
+
+def test_setup_wizard_steps_and_step4_never_touches_boost_items():
+    step1 = _view(
+        _el("text", "1.アイドル選択", 0.028, 0.027, 0.198, 0.021),
+        _el("text", "葛城リーリヤ", 0.539, 0.076, 0.43, 0.046),
+    )
+    rep1 = produce.scout_scene(step1)
+    assert rep1["screen"] == "setup_wizard"
+    assert rep1["planned_tap"]["label"] == "次へ"
+    assert rep1["planned_tap"]["point"] == list(produce.SETUP_NEXT_POINT)
+
+    # Step 4 confirm (`06_step4_confirm.jpg`): has `獲得量上昇アイテム` + `使う` icons + `100→80`.
+    step4_ok = _view(
+        _el("button", "4.開始確認", 0.163, 0.021, 0.269, 0.033, state="dim"),
+        _el("text", "獲得量上昇", 0.543, 0.688, 0.157, 0.031),
+        _el("text", "アイテム", 0.541, 0.71, 0.126, 0.026),
+        _el("icon", "使う", 0.735, 0.706, 0.087, 0.071),
+        _el("icon", "使う", 0.854, 0.706, 0.089, 0.071),
+        _el("text", "プロデュース開始", 0.344, 0.826, 0.319, 0.031),
+        _el("button", "100→80", 0.374, 0.858, 0.252, 0.023, state="dim"),
+    )
+    guard = ProduceGuard()
+    rep4 = produce.scout_scene(step4_ok, guard=guard)
+    assert rep4["screen"] == "setup_wizard"
+    assert rep4["parsed"]["ap_before"] == 100 and rep4["parsed"]["ap_after"] == 80
+    assert rep4["parsed"]["ap_sufficient"] is True
+    assert rep4["planned_tap"]["label"] == "プロデュース開始"
+    assert guard.check_tap(step4_ok, rep4["planned_tap"]["label"], rep4["planned_tap"]["reason"])["decision"] == "allow"
+
+    # Insufficient AP on step 4 must NOT tap `プロデュース開始`.
+    step4_low_ap = _view(
+        _el("button", "4.開始確認", 0.163, 0.021, 0.269, 0.033, state="dim"),
+        _el("text", "プロデュース開始", 0.344, 0.826, 0.319, 0.031),
+        _el("text", "不足", 0.40, 0.858, 0.20, 0.023),
+    )
+    rep4_low = produce.scout_scene(step4_low_ap)
+    assert rep4_low["screen"] == "setup_wizard"
+    assert rep4_low["parsed"]["ap_sufficient"] is False
+    assert rep4_low["planned_tap"] is None
+
+
+def test_event_choices_ignore_rank_circle_and_tooltips_and_use_two_tap_confirmation():
+    # Live regression from `07_week1_opening.jpg`: stat rank circle `D` at y=0.202 must NEVER be picked!
+    opening = _view(
+        _el("button", "中間まで 9 週", 0.044, 0.029, 0.222, 0.092, state="secondary"),
+        _el("button", "D", 0.691, 0.202, 0.069, 0.042, state="secondary"),
+        _el("button", "水分補給もお忘れなく", 0.074, 0.596, 0.852, 0.058, state="secondary"),
+        _el("button", "わくわくしてますね", 0.074, 0.675, 0.852, 0.058, state="secondary"),
+        _el("button", "ゆ早送り", 0.789, 0.919, 0.174, 0.037, state="primary"),
+    )
+    ev1 = produce.parse_event_screen(opening)
+    assert [c.text for c in ev1.choices] == ["水分補給もお忘れなく", "わくわくしてますね"]
+    assert ev1.selected_choice is None
+    rep1 = produce.scout_scene(opening)
+    assert rep1["screen"] == "event_choice"
+    assert rep1["recommendation"]["action"] == "choose"
+    assert rep1["planned_tap"]["label"] == "水分補給もお忘れなく"
+    assert "1st tap" in rep1["planned_tap"]["reason"]
+
+    # After 1st tap (`07b_week1_event_preview.jpg`): tooltip bubble + orange `primary` + `>>` chevron.
+    preview = _view(
+        _el("button", "中間まで 9 週", 0.044, 0.029, 0.222, 0.092, state="secondary"),
+        _el("button", "D", 0.691, 0.202, 0.069, 0.042, state="secondary"),
+        _el("button", "特定のPドリンクを選択して獲得", 0.309, 0.519, 0.613, 0.059, state="secondary"),
+        _el("button", "水分補給もお忘れなく", 0.069, 0.597, 0.622, 0.056, state="primary"),
+        _el("button", ">>", 0.691, 0.597, 0.241, 0.056, state="primary"),
+        _el("button", "わくわくしてますね", 0.074, 0.675, 0.852, 0.058, state="secondary"),
+        _el("button", "ゆ早送り", 0.789, 0.919, 0.174, 0.037, state="primary"),
+    )
+    ev2 = produce.parse_event_screen(preview)
+    assert [c.text for c in ev2.choices] == ["水分補給もお忘れなく", "わくわくしてますね"]
+    assert ev2.selected_choice is not None and ev2.selected_choice.text == "水分補給もお忘れなく"
+    rep2 = produce.scout_scene(preview)
+    assert rep2["screen"] == "event_choice"
+    assert rep2["recommendation"]["action"] == "confirm_choice"
+    assert rep2["planned_tap"]["label"] == "水分補給もお忘れなく"
+    assert "2nd tap" in rep2["planned_tap"]["reason"]
+
+
+def test_popup_reward_and_real_two_step_drink_and_card_pickers():
+    # `08_pdrink_pick.jpg` (`メモリー効果` popup) -> `popup_reward` with safe lower-banner tap.
+    mem_popup = _view(
+        _el("button", "中間まで 9 週", 0.044, 0.029, 0.222, 0.092, state="secondary"),
+        _el("button", "メモリー効果", 0.422, 0.331, 0.319, 0.037, state="primary"),
+        _el("button", "存在感+", 0.106, 0.659, 0.789, 0.045, state="primary"),
+    )
+    rep_mem = produce.scout_scene(mem_popup)
+    assert rep_mem["screen"] == "popup_reward"
+    assert rep_mem["planned_tap"]["point"] == list(produce.POPUP_DISMISS_POINT)
+
+    # Unselected real 2-option P-drink picker (`10_pdrink_pick.jpg`): taps slot 1/2.
+    drink_unselected = _view(
+        _el("button", "中間まで 9 週", 0.044, 0.029, 0.222, 0.092, state="secondary"),
+        _el("text", "受け取るPドリンクを選んでください。", 0.202, 0.479, 0.578, 0.024),
+        _el("text", "NEW", 0.348, 0.619, 0.109, 0.03),
+        _el("text", "NEW", 0.543, 0.62, 0.106, 0.026),
+        _el("button", "受け取る", 0.322, 0.825, 0.356, 0.061, state="dim"),
+    )
+    rep_d1 = produce.scout_scene(drink_unselected)
+    assert rep_d1["screen"] == "drink_pick"
+    assert rep_d1["planned_tap"]["point"] == list(produce.PICK_SLOT_2_POINTS[0])
+
+    # Selected real P-drink picker (`10b_pdrink_selected.jpg`): confirms via `受け取る`.
+    drink_selected = _view(
+        _el("text", "初星ホエイプテイン", 0.291, 0.387, 0.415, 0.031),
+        _el("button", "受け取る", 0.326, 0.825, 0.35, 0.061, state="primary"),
+    )
+    rep_d2 = produce.scout_scene(drink_selected)
+    assert rep_d2["screen"] == "drink_pick"
+    assert rep_d2["recommendation"]["pick"] == "初星ホエイプロテイン"
+    assert rep_d2["planned_tap"]["label"] == "受け取る"
+
+    # Unselected real 3-card picker (`15_card_pick.jpg`): selects slot above `おすすめ`.
+    card_unselected = _view(
+        _el("button", "獲得ガイド", 0.746, 0.326, 0.176, 0.031, state="dim"),
+        _el("text", "受け取るスルド選んでください。", 0.176, 0.477, 0.626, 0.027),
+        _el("button", "おすすめ", 0.239, 0.746, 0.139, 0.025, state="dim"),
+        _el("button", "受け取る", 0.322, 0.825, 0.356, 0.061, state="dim"),
+        _el("button", "再抽選", 0.772, 0.839, 0.154, 0.036, state="secondary"),
+    )
+    rep_c1 = produce.scout_scene(card_unselected)
+    assert rep_c1["screen"] == "card_pick"
+    assert rep_c1["planned_tap"]["point"][0] == pytest.approx(0.3085, abs=0.01)
+
+
+def test_real_week_schedule_consult_shop_and_lesson_hud_parsing():
+    # Real Week 4 schedule (`21_week4_schedule.jpg`): Vo./Da./Vi.レッスン + top-right advice bubble ignored.
+    wk4 = _view(
+        _el("button", "中間まで 6週", 0.044, 0.019, 0.222, 0.092, state="secondary"),
+        _el("text", "28/36", 0.446, 0.036, 0.156, 0.035),
+        _el("text", "330", 0.511, 0.072, 0.098, 0.031),
+        _el("button", "ダンスが足りないみたいですね ダンスレッスンがおすすめです", 0.431, 0.126, 0.47, 0.054),
+        _el("text", "265", 0.265, 0.532, 0.118, 0.03),
+        _el("icon", "132", 0.437, 0.46, 0.139, 0.101),
+        _el("text", "13000", 0.243, 0.555, 0.122, 0.032),
+        _el("text", "/3000", 0.45, 0.558, 0.107, 0.025),
+        _el("text", "000", 0.681, 0.56, 0.076, 0.023),
+        _el("text", "行動を選択してください", 0.344, 0.666, 0.309, 0.021),
+        _el("text", "Vo.レッスン", 0.176, 0.831, 0.193, 0.025),
+        _el("text", "Da.レッス", 0.398, 0.83, 0.202, 0.028),
+        _el("icon", "Vi.レッスン", 0.628, 0.752, 0.187, 0.104),
+    )
+    assert produce.classify_produce_screen(wk4) == "week_schedule"
+    ws = produce.parse_week_status(wk4)
+    assert ws.week == 4 and ws.weeks_to_exam == 6
+    assert ws.stamina == 28 and ws.max_stamina == 36
+    assert ws.p_points == 330
+    assert ws.stats == {"vo": 265, "da": 132, "vi": None}
+    assert sorted(o.stat for o in ws.options) == ["da", "vi", "vo"]
+
+    # Real Week 5 `相談` shop (`28_consult_shop.jpg`): P=410 (ignoring SALE `P 50 35`), 強化/削除 100, 終了.
+    consult_real = _view(
+        _el("button", "相談", 0.044, 0.019, 0.222, 0.092, state="secondary"),
+        _el("text", "21/36", 0.448, 0.04, 0.152, 0.029),
+        _el("text", "410", 0.507, 0.073, 0.102, 0.03),
+        _el("text", "Pポイントと交換するものを選んでください", 0.169, 0.229, 0.665, 0.024),
+        _el("button", "P 50 35", 0.083, 0.627, 0.191, 0.025, state="dim"),
+        _el("button", "強化 ? 100", 0.074, 0.729, 0.413, 0.056, state="primary"),
+        _el("button", "削除 100", 0.513, 0.729, 0.413, 0.056, state="secondary"),
+        _el("button", "交換する", 0.333, 0.817, 0.333, 0.062, state="dim"),
+        _el("button", "終了", 0.785, 0.817, 0.215, 0.062, state="secondary"),
+    )
+    assert produce.classify_produce_screen(consult_real) == "consult"
+    cs = produce.parse_consult_screen(consult_real)
+    assert cs.p_points == 410
+    assert cs.upgrade_cost == 100 and cs.delete_cost == 100
+    assert cs.exit_el is not None and cs.confirm_el is not None
+
+    # Real lesson battle HUD (`22_lesson_battle_hud.jpg` & `22c_lesson_perfect_hud.jpg`).
+    lesson_clear = _view(
+        _el("button", "残ター数 8", 0.028, 0.022, 0.222, 0.073, state="dim"),
+        _el("button", "CLEARまで 60", 0.393, 0.034, 0.217, 0.126, state="secondary"),
+        _el("button", "SKIP", 0.87, 0.581, 0.104, 0.058, state="secondary"),
+    )
+    assert produce.classify_produce_screen(lesson_clear) == "lesson_or_exam"
+    is_l, clr, perf = produce._parse_battle_mode(lesson_clear, produce.ProduceState("t"))
+    assert is_l is True and clr == 60.0 and perf is None
+
+    lesson_perf = _view(
+        _el("button", "残ター数", 0.028, 0.022, 0.222, 0.073, state="dim"),
+        _el("button", "PERFECTまで 36", 0.393, 0.034, 0.217, 0.126, state="secondary"),
+        _el("text", "レジェンドボーナス", 0.07, 0.424, 0.857, 0.062),
+    )
+    assert produce.classify_produce_screen(lesson_perf) == "lesson_or_exam"
+    is_l2, clr2, perf2 = produce._parse_battle_mode(lesson_perf, produce.ProduceState("t"))
+    assert is_l2 is True and clr2 is None and perf2 == 36.0
+
+

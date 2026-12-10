@@ -394,6 +394,12 @@ _SAFE_PRODUCE_DIALOGS: tuple[str, ...] = (
     "プロデュース確認",
     "プロデュース開始確認",
     "休む確認",
+    "レンタル可能",
+    "ボイス再生確認",
+    "コミュ早送り設定",
+    "演出スキップ設定",
+    "サポートイベント設定",
+    "獲得ガイド表示設定",
 )
 
 # Non-destructive escape buttons (only allowed on dangerous screens when caller passes `allow_cancel=True`).
