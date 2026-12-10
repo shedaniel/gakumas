@@ -1,14 +1,21 @@
-//! Shared portable Rust produce masterdata and decision/scoring engine (`gk-produce`).
+//! Shared portable Rust produce masterdata, safety guardrails, and decision/scoring engine (`gk-produce`).
 //!
 //! Designed with zero Python dependencies so both the desktop PyO3 bridge (`gk-py`)
 //! and future untethered Android companion advisors (JNI / UniFFI) share a single
 //! implementation of:
 //! - Typed `produce_hajime_legend.json` masterdata queries ([`master`])
+//! - Hard produce safety guardrails ([`guard`])
 //! - Coupled-deal deck/card/upgrade/delete/drink ranking, weekly schedule recommendation,
 //!   and event-choice scoring ([`pick`])
 
+pub mod guard;
 pub mod master;
 pub mod pick;
+
+pub use guard::{
+    DangerMatch, DangerReport, GuardAuditEntry, GuardDecision, GuardPolicy, ProduceGuard,
+    SceneItem, check_tap, classify_danger, norm_guard_text,
+};
 
 pub use master::{
     AuditionExamRecord, BattleConfigRecord, ConsultActionCost, ConsultCustomizeConfig,

@@ -26,7 +26,8 @@ use smallvec::SmallVec;
 mod produce;
 
 use produce::{
-    PyProduceMaster, produce_add_card_to_deck, produce_default_turns, produce_eval_deck,
+    PyProduceGuard, PyProduceMaster, guard_check_tap, guard_classify_danger,
+    produce_add_card_to_deck, produce_default_turns, produce_eval_deck,
     produce_fallback_stat_mults, produce_rank_cards, produce_rank_deletes, produce_rank_drinks,
     produce_rank_event_choices, produce_rank_upgrades, produce_recommend_week,
     produce_score_event_choice,
@@ -3053,9 +3054,12 @@ fn gk_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(produce_recommend_week, m)?)?;
     m.add_function(wrap_pyfunction!(produce_score_event_choice, m)?)?;
     m.add_function(wrap_pyfunction!(produce_rank_event_choices, m)?)?;
+    m.add_function(wrap_pyfunction!(guard_classify_danger, m)?)?;
+    m.add_function(wrap_pyfunction!(guard_check_tap, m)?)?;
     m.add_class::<PyLibrary>()?;
     m.add_class::<PyDistillModel>()?;
     m.add_class::<PyExam>()?;
     m.add_class::<PyProduceMaster>()?;
+    m.add_class::<PyProduceGuard>()?;
     Ok(())
 }

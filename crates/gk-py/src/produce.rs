@@ -4,10 +4,12 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use gk_produce::{
-    EventChoiceInput, EventEvalState, ProduceMaster, ProduceStageSpec, RolloutOptions, StatMap,
-    WeekHeuristicParams, WeekOptionInput, WeekStatus, add_card_to_deck, default_turns, eval_deck,
-    fallback_stat_mults, idol_stat_weights, interp_curve, rank_cards, rank_deletes, rank_drinks,
-    rank_event_choices, rank_upgrades, recommend_week_action, score_event_choice,
+    DangerReport, EventChoiceInput, EventEvalState, GuardAuditEntry, GuardDecision, GuardPolicy,
+    ProduceGuard, ProduceMaster, ProduceStageSpec, RolloutOptions, SceneItem, StatMap,
+    WeekHeuristicParams, WeekOptionInput, WeekStatus, add_card_to_deck, check_tap, classify_danger,
+    default_turns, eval_deck, fallback_stat_mults, idol_stat_weights, interp_curve, rank_cards,
+    rank_deletes, rank_drinks, rank_event_choices, rank_upgrades, recommend_week_action,
+    score_event_choice,
 };
 use gk_rules::{Card, CardRule, Effect, TurnType};
 use pyo3::exceptions::PyValueError;
@@ -919,4 +921,193 @@ pub fn produce_rank_event_choices<'py>(
         out.push(d.unbind());
     }
     Ok(out)
+}
+
+// ───────────────────────────── Produce safety guardrails ─────────────────────────────
+
+type PySceneItem = (String, String, String, Option<[f32; 4]>);
+
+fn py_items_to_scene(items: Vec<PySceneItem>) -> Vec<SceneItem> {
+    items
+        .into_iter()
+        .map(|(text, kind, state, box_xywh)| SceneItem {
+            text,
+            kind,
+            state,
+            box_xywh,
+        })
+        .collect()
+}
+
+fn danger_report_to_py<'py>(py: Python<'py>, rep: &DangerReport) -> PyResult<Py<PyDict>> {
+    let d = PyDict::new(py);
+    d.set_item("dangerous", rep.dangerous)?;
+    d.set_item("in_consult_shop", rep.in_consult_shop)?;
+    d.set_item("categories", rep.categories.clone())?;
+    d.set_item("screen_summary", &rep.screen_summary)?;
+    let matches = PyList::empty(py);
+    for m in &rep.matches {
+        let md = PyDict::new(py);
+        md.set_item("category", &m.category)?;
+        md.set_item("pattern", &m.pattern)?;
+        md.set_item("matched_text", &m.matched_text)?;
+        md.set_item("detail", &m.detail)?;
+        matches.append(md)?;
+    }
+    d.set_item("matches", matches)?;
+    Ok(d.unbind())
+}
+
+fn guard_decision_to_py<'py>(py: Python<'py>, dec: &GuardDecision) -> PyResult<Py<PyDict>> {
+    let d = PyDict::new(py);
+    d.set_item("allowed", dec.allowed)?;
+    d.set_item("decision", &dec.decision)?;
+    d.set_item("label", &dec.label)?;
+    d.set_item("reason", &dec.reason)?;
+    d.set_item("category", dec.category.as_deref())?;
+    d.set_item("matched_text", dec.matched_text.as_deref())?;
+    d.set_item("block_reason", dec.block_reason.as_deref())?;
+    d.set_item("in_consult_shop", dec.in_consult_shop)?;
+    d.set_item("screen_summary", &dec.screen_summary)?;
+    d.set_item("categories", dec.categories.clone())?;
+    d.set_item("report", danger_report_to_py(py, &dec.report)?)?;
+    Ok(d.unbind())
+}
+
+fn guard_audit_to_py<'py>(py: Python<'py>, entry: &GuardAuditEntry) -> PyResult<Py<PyDict>> {
+    let d = PyDict::new(py);
+    d.set_item("ts", entry.ts)?;
+    d.set_item("decision", &entry.decision)?;
+    d.set_item("label", &entry.label)?;
+    d.set_item("reason", &entry.reason)?;
+    d.set_item("category", entry.category.as_deref())?;
+    d.set_item("matched_text", entry.matched_text.as_deref())?;
+    d.set_item("block_reason", entry.block_reason.as_deref())?;
+    d.set_item("in_consult_shop", entry.in_consult_shop)?;
+    d.set_item("screen_summary", &entry.screen_summary)?;
+    d.set_item("categories", entry.categories.clone())?;
+    Ok(d.unbind())
+}
+
+#[pyfunction]
+pub fn guard_classify_danger<'py>(
+    py: Python<'py>,
+    items: Vec<PySceneItem>,
+) -> PyResult<Py<PyDict>> {
+    let scene = py_items_to_scene(items);
+    let rep = classify_danger(&scene);
+    danger_report_to_py(py, &rep)
+}
+
+#[pyfunction]
+#[pyo3(signature = (items, label, reason="", allow_cancel=false, allow_unknown_dialog=false))]
+pub fn guard_check_tap<'py>(
+    py: Python<'py>,
+    items: Vec<PySceneItem>,
+    label: &str,
+    reason: &str,
+    allow_cancel: bool,
+    allow_unknown_dialog: bool,
+) -> PyResult<Py<PyDict>> {
+    let scene = py_items_to_scene(items);
+    let policy = GuardPolicy {
+        allow_cancel,
+        allow_unknown_dialog,
+    };
+    let dec = check_tap(&scene, label, reason, policy);
+    guard_decision_to_py(py, &dec)
+}
+
+/// Stateful Rust produce safety guard with audit trail (`gk_produce::ProduceGuard`).
+#[pyclass]
+pub struct PyProduceGuard {
+    inner: ProduceGuard,
+}
+
+#[pymethods]
+impl PyProduceGuard {
+    #[new]
+    #[pyo3(signature = (allow_cancel=false, allow_unknown_dialog=false))]
+    fn new(allow_cancel: bool, allow_unknown_dialog: bool) -> Self {
+        Self {
+            inner: ProduceGuard::new(GuardPolicy {
+                allow_cancel,
+                allow_unknown_dialog,
+            }),
+        }
+    }
+
+    #[getter]
+    fn allow_cancel(&self) -> bool {
+        self.inner.policy.allow_cancel
+    }
+
+    #[setter]
+    fn set_allow_cancel(&mut self, value: bool) {
+        self.inner.policy.allow_cancel = value;
+    }
+
+    #[getter]
+    fn allow_unknown_dialog(&self) -> bool {
+        self.inner.policy.allow_unknown_dialog
+    }
+
+    #[setter]
+    fn set_allow_unknown_dialog(&mut self, value: bool) {
+        self.inner.policy.allow_unknown_dialog = value;
+    }
+
+    fn classify<'py>(&self, py: Python<'py>, items: Vec<PySceneItem>) -> PyResult<Py<PyDict>> {
+        let scene = py_items_to_scene(items);
+        let rep = self.inner.classify(&scene);
+        danger_report_to_py(py, &rep)
+    }
+
+    #[pyo3(signature = (items, label, reason="", allow_cancel=None, allow_unknown_dialog=None, ts=0.0))]
+    fn check_tap<'py>(
+        &mut self,
+        py: Python<'py>,
+        items: Vec<PySceneItem>,
+        label: &str,
+        reason: &str,
+        allow_cancel: Option<bool>,
+        allow_unknown_dialog: Option<bool>,
+        ts: f64,
+    ) -> PyResult<Py<PyDict>> {
+        let scene = py_items_to_scene(items);
+        let policy = GuardPolicy {
+            allow_cancel: allow_cancel.unwrap_or(self.inner.policy.allow_cancel),
+            allow_unknown_dialog: allow_unknown_dialog
+                .unwrap_or(self.inner.policy.allow_unknown_dialog),
+        };
+        let dec = self
+            .inner
+            .check_tap(&scene, label, reason, Some(policy), ts);
+        guard_decision_to_py(py, &dec)
+    }
+
+    fn audit_log<'py>(&self, py: Python<'py>) -> PyResult<Py<PyList>> {
+        let list = PyList::empty(py);
+        for entry in self.inner.audit_log() {
+            list.append(guard_audit_to_py(py, entry)?)?;
+        }
+        Ok(list.unbind())
+    }
+
+    #[getter]
+    fn blocked_count(&self) -> usize {
+        self.inner.blocked_count()
+    }
+
+    fn block_events<'py>(&self, py: Python<'py>) -> PyResult<Py<PyList>> {
+        let list = PyList::empty(py);
+        for entry in self.inner.block_events() {
+            list.append(guard_audit_to_py(py, entry)?)?;
+        }
+        Ok(list.unbind())
+    }
+
+    fn clear_audit_log(&mut self) {
+        self.inner.clear_audit_log();
+    }
 }

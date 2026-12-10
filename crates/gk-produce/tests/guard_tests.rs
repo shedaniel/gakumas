@@ -1,0 +1,593 @@
+use gk_produce::guard::{
+    GuardPolicy, ProduceGuard, SceneItem, check_tap, classify_danger, norm_guard_text,
+};
+
+fn view(items: &[(&str, &str)]) -> Vec<SceneItem> {
+    items
+        .iter()
+        .enumerate()
+        .map(|(i, &(k, t))| SceneItem::with_box(k, t, [0.1, 0.1 + 0.05 * i as f32, 0.3, 0.04]))
+        .collect()
+}
+
+fn texts(lines: &[&str]) -> Vec<SceneItem> {
+    lines.iter().map(|&t| SceneItem::text(t)).collect()
+}
+
+fn home_view(in_progress: bool) -> Vec<SceneItem> {
+    vec![
+        SceneItem::with_box("text", "1回きりお得！", [0.63, 0.11, 0.33, 0.03]),
+        SceneItem::with_box("text", "ジュエル増量！", [0.63, 0.14, 0.25, 0.04]),
+        SceneItem::with_box("text", "ショップ", [0.91, 0.11, 0.05, 0.07]),
+        SceneItem::with_box("button", "活動費", [0.04, 0.43, 0.12, 0.06]),
+        SceneItem::with_box("button", "お仕事", [0.04, 0.52, 0.12, 0.06]),
+        SceneItem::with_box("button", "プレゼント", [0.83, 0.34, 0.13, 0.06]),
+        SceneItem::with_box("button", "ミッション", [0.83, 0.43, 0.13, 0.06]),
+        SceneItem::with_box("button", "アチーブ", [0.83, 0.52, 0.13, 0.06]),
+        SceneItem::with_box("button", "パス", [0.80, 0.60, 0.15, 0.04]),
+        SceneItem::with_box("button", "ショップ", [0.81, 0.69, 0.15, 0.09]),
+        SceneItem::with_box(
+            "button",
+            if in_progress {
+                "プロデュース中"
+            } else {
+                "プロデュース"
+            },
+            [0.25, 0.74, 0.50, 0.10],
+        ),
+        SceneItem::with_box("button", "コミュ", [0.08, 0.85, 0.12, 0.06]),
+        SceneItem::with_box("button", "アイドル", [0.25, 0.88, 0.12, 0.06]),
+        SceneItem::with_box("button", "ホーム", [0.44, 0.89, 0.12, 0.06]),
+        SceneItem::with_box("button", "コンテスト", [0.62, 0.88, 0.14, 0.06]),
+        SceneItem::with_box("button", "ガシャ", [0.80, 0.85, 0.12, 0.06]),
+    ]
+}
+
+#[test]
+fn normalization_matches_ocr_and_nfkc_rules() {
+    assert_eq!(norm_guard_text("無償ジュエル消\u{8d39}"), "無償ジュエル消費");
+    assert_eq!(norm_guard_text("ＡＰ 回復確認"), "AP回復確認");
+    assert_eq!(norm_guard_text("ス夕ミナ回復"), "スタミナ回復");
+    assert_eq!(norm_guard_text("ｶﾞｼｬ"), "ガシャ");
+    assert_eq!(norm_guard_text("ﾊﾟｽ購入"), "パス購入");
+    assert_eq!(norm_guard_text("￥3,000"), "¥3,000");
+    assert_eq!(norm_guard_text("P 100"), "P100");
+}
+
+#[test]
+fn jewel_and_stone_consumption_hard_blocked() {
+    let cases = vec![
+        view(&[
+            ("dialog", "消費確認"),
+            ("text", "無償ジュエルを50消費して回復しますか？"),
+            ("button", "はい"),
+        ]),
+        view(&[
+            ("dialog", "購入確認"),
+            ("text", "有償ジュエル250で解放しますか？"),
+            ("button", "決定"),
+        ]),
+        texts(&["ジュエル消費確認", "ジュエルを100使用しますか？", "はい"]),
+        texts(&["コンティニュー確認", "石を消費して続行しますか？", "はい"]),
+        texts(&["回復確認", "石50個で回復しますか？", "はい"]),
+        texts(&["無償ジュエル消\u{8d39}", "決定"]),
+        view(&[("text", "お仕事中"), ("button", "短縮")]),
+    ];
+
+    for scene in cases {
+        let rep = classify_danger(&scene);
+        assert!(rep.dangerous, "expected dangerous for {:?}", rep.screen_summary);
+        assert!(
+            rep.categories.iter().any(|c| c == "jewel_spend"),
+            "missing jewel_spend in {:?}",
+            rep.categories
+        );
+
+        let dec = check_tap(&scene, "はい", "confirm action", GuardPolicy::strict());
+        assert!(!dec.allowed);
+        assert_eq!(dec.decision, "block");
+        assert!(dec.matched_text.as_deref().is_some_and(|s| !s.is_empty()));
+        assert!(dec.block_reason.as_deref().is_some_and(|s| !s.is_empty()));
+    }
+}
+
+#[test]
+fn unrelated_stone_kanji_does_not_false_positive() {
+    let scene = view(&[
+        ("text", "スキルカード獲得"),
+        ("text", "磨かれていく原石"),
+        ("text", "パラメータ+15"),
+        ("button", "決定"),
+    ]);
+    assert!(!classify_danger(&scene).dangerous);
+    let dec = check_tap(&scene, "決定", "pick skill card", GuardPolicy::strict());
+    assert!(dec.allowed);
+    assert_eq!(dec.decision, "allow");
+}
+
+#[test]
+fn ap_refill_shop_and_real_money_hard_blocked() {
+    let cases: Vec<(Vec<SceneItem>, &str)> = vec![
+        (
+            view(&[
+                ("dialog", "AP回復"),
+                ("text", "APが不足しています"),
+                ("button", "回復する"),
+            ]),
+            "ap_refill",
+        ),
+        (
+            texts(&["APドリンクを使用してAPを回復しますか？", "はい"]),
+            "ap_refill",
+        ),
+        (texts(&["ＡＰ回復確認", "決定"]), "ap_refill"),
+        (texts(&["スタミナ回復", "決定"]), "ap_refill"),
+        (
+            view(&[
+                ("text", "ショップ"),
+                ("text", "プレミアムパス"),
+                ("text", "¥3,000"),
+                ("button", "購入する"),
+            ]),
+            "real_money",
+        ),
+        (texts(&["パック購入", "1,600円", "購入"]), "real_money"),
+        (
+            texts(&["課金確認", "特定商取引法に基づく表記", "購入手続き"]),
+            "real_money",
+        ),
+        (
+            texts(&["ショップ", "マニーショップ", "購入確認", "購入"]),
+            "premium_shop",
+        ),
+        (
+            texts(&["デイリー交換所", "コイン交換", "交換する"]),
+            "premium_shop",
+        ),
+    ];
+
+    for (scene, expected_cat) in cases {
+        let rep = classify_danger(&scene);
+        assert!(rep.dangerous);
+        assert!(
+            rep.categories.iter().any(|c| c == expected_cat),
+            "expected {expected_cat} in {:?}",
+            rep.categories
+        );
+        let dec = check_tap(&scene, "購入", "attempt spend", GuardPolicy::strict());
+        assert!(!dec.allowed);
+        assert_eq!(dec.decision, "block");
+    }
+}
+
+#[test]
+fn gacha_and_destructive_screens_hard_blocked() {
+    let cases: Vec<(Vec<SceneItem>, &str)> = vec![
+        (
+            view(&[
+                ("text", "プラチナガシャ"),
+                ("button", "10回引く"),
+                ("text", "提供割合"),
+            ]),
+            "gacha",
+        ),
+        (texts(&["ピックアップガシャ", "1回引く"]), "gacha"),
+        (
+            view(&[
+                ("dialog", "メモリー削除確認"),
+                ("text", "選択したメモリーを削除しますか？"),
+                ("button", "削除"),
+            ]),
+            "destructive_action",
+        ),
+        (
+            texts(&["メモリー変換", "選択したメモリーを変換してフラワーを獲得"]),
+            "destructive_action",
+        ),
+        (texts(&["サポート変換", "一括変換", "決定"]), "destructive_action"),
+        (
+            view(&[
+                ("text", "メモリー一覧"),
+                ("button", "変換"),
+                ("button", "戻る"),
+            ]),
+            "destructive_action",
+        ),
+        (
+            view(&[("text", "編成"), ("button", "おまかせ編成")]),
+            "destructive_action",
+        ),
+    ];
+
+    for (scene, expected_cat) in cases {
+        let rep = classify_danger(&scene);
+        assert!(rep.dangerous);
+        assert!(rep.categories.iter().any(|c| c == expected_cat));
+        let dec = check_tap(&scene, "決定", "tap on dangerous screen", GuardPolicy::strict());
+        assert!(!dec.allowed);
+    }
+}
+
+#[test]
+fn forbidden_tap_labels_blocked_even_on_clean_scene() {
+    let clean = view(&[
+        ("text", "プロデュース開始確認"),
+        ("text", "定期公演『初』"),
+        ("button", "開始する"),
+    ]);
+    let dec1 = check_tap(
+        &clean,
+        "獲得量上昇アイテム",
+        "must never toggle boost items",
+        GuardPolicy::strict(),
+    );
+    assert!(!dec1.allowed);
+    assert_eq!(dec1.category.as_deref(), Some("boost_item"));
+
+    let dec2 = check_tap(&clean, "ガシャ", "never navigate to gacha", GuardPolicy::strict());
+    assert!(!dec2.allowed);
+    assert_eq!(dec2.category.as_deref(), Some("gacha"));
+}
+
+#[test]
+fn consult_ppoint_spending_delete_exit_special_guidance_and_resume_allowed() {
+    let consult_main = view(&[
+        ("text", "相談"),
+        ("text", "所持Pポイント 220"),
+        ("text", "スキルカード購入"),
+        ("text", "Pドリンク購入"),
+        ("button", "スキルカード強化"),
+        ("button", "スキルカード削除"),
+        ("button", "購入"),
+    ]);
+    let rep = classify_danger(&consult_main);
+    assert!(!rep.dangerous);
+    assert!(rep.in_consult_shop);
+    let dec = check_tap(
+        &consult_main,
+        "購入",
+        "buy skill card with Pポイント in 相談",
+        GuardPolicy::strict(),
+    );
+    assert!(dec.allowed);
+    assert!(dec.in_consult_shop);
+
+    let consult_confirm = view(&[
+        ("dialog", "購入確認"),
+        ("text", "相談"),
+        ("text", "Pポイントを100消費してブーストエキスを購入しますか？"),
+        ("button", "キャンセル"),
+        ("button", "購入"),
+    ]);
+    assert!(check_tap(&consult_confirm, "購入", "confirm P-drink", GuardPolicy::strict()).allowed);
+    assert!(check_tap(&consult_confirm, "はい", "confirm in 相談", GuardPolicy::strict()).allowed);
+
+    let consult_delete = view(&[
+        ("dialog", "スキルカード削除"),
+        ("text", "相談"),
+        ("text", "所持Pポイント 150"),
+        ("text", "Pポイントを50消費してアピールの基本を削除しますか？"),
+        ("button", "決定"),
+    ]);
+    assert!(!classify_danger(&consult_delete).dangerous);
+    assert!(check_tap(&consult_delete, "決定", "delete basic card", GuardPolicy::strict()).allowed);
+
+    let consult_exit = view(&[
+        ("dialog", "相談終了確認"),
+        ("text", "相談を終了しますか？"),
+        ("button", "キャンセル"),
+        ("button", "決定"),
+    ]);
+    assert!(classify_danger(&consult_exit).in_consult_shop);
+    assert!(check_tap(&consult_exit, "決定", "exit consult", GuardPolicy::strict()).allowed);
+
+    let special_start = view(&[
+        ("dialog", "特別指導開始確認"),
+        ("text", "特別指導を開始しますか？"),
+        ("button", "キャンセル"),
+        ("button", "開始する"),
+    ]);
+    assert!(!classify_danger(&special_start).dangerous);
+    assert!(check_tap(&special_start, "開始する", "start special guidance", GuardPolicy::strict()).allowed);
+
+    let special_exit = view(&[
+        ("dialog", "特別指導終了確認"),
+        ("text", "特別指導を終了しますか？"),
+        ("button", "キャンセル"),
+        ("button", "決定"),
+    ]);
+    assert!(classify_danger(&special_exit).in_consult_shop);
+    assert!(check_tap(&special_exit, "決定", "exit special guidance", GuardPolicy::strict()).allowed);
+
+    let resume_modal = view(&[
+        ("dialog", "プロデュース再開"),
+        ("text", "中断中のプロデュースを再開しますか？"),
+        ("button", "再開する"),
+    ]);
+    assert!(!classify_danger(&resume_modal).dangerous);
+    assert!(check_tap(&resume_modal, "再開する", "resume produce", GuardPolicy::strict()).allowed);
+}
+
+#[test]
+fn live_consult_selected_delete_picker_emoji_dialog_and_memory_delete_block() {
+    let consult_selected = vec![
+        SceneItem::with_box("button", "相談", [0.044, 0.019, 0.222, 0.092]),
+        SceneItem::with_box(
+            "button",
+            "持っているスキルカードの強化や削除ができます。",
+            [0.13, 0.681, 0.741, 0.037],
+        ),
+        SceneItem::with_box("button", "交換する", [0.335, 0.819, 0.332, 0.058]),
+        SceneItem::with_box("button", "終了", [0.785, 0.817, 0.215, 0.062]),
+    ];
+    let rep = classify_danger(&consult_selected);
+    assert!(rep.in_consult_shop && !rep.dangerous);
+    assert!(check_tap(&consult_selected, "交換する", "buy selected card", GuardPolicy::strict()).allowed);
+
+    let delete_picker = vec![
+        SceneItem::with_box("button", "削除", [0.0, 0.022, 0.394, 0.044]),
+        SceneItem::with_box("text", "スキルカードが選択されていません", [0.232, 0.175, 0.541, 0.024]),
+        SceneItem::with_box("button", "キャンセル", [0.126, 0.875, 0.356, 0.062]),
+        SceneItem::with_box("button", "削除", [0.518, 0.877, 0.356, 0.058]),
+        SceneItem::with_box("button", "P 100", [0.6, 0.925, 0.193, 0.025]),
+    ];
+    assert!(classify_danger(&delete_picker).in_consult_shop);
+    assert!(check_tap(&delete_picker, "削除", "delete starter card", GuardPolicy::strict()).allowed);
+
+    let noisy_confirm = vec![
+        SceneItem::with_box("dialog", "😎", [0.0, 0.89, 1.0, 0.11]),
+        SceneItem::with_box("button", "交換確認", [0.037, 0.469, 0.767, 0.049]),
+        SceneItem::with_box("text", "Pポイントを使用して交換しますか？", [0.067, 0.544, 0.561, 0.025]),
+        SceneItem::with_box("button", "交換", [0.518, 0.877, 0.356, 0.058]),
+    ];
+    assert!(check_tap(&noisy_confirm, "交換", "confirm exchange", GuardPolicy::strict()).allowed);
+
+    let mem_delete = vec![
+        SceneItem::with_box("text", "メモリー", [0.05, 0.03, 0.2, 0.04]),
+        SceneItem::with_box("button", "キャンセル", [0.126, 0.875, 0.356, 0.062]),
+        SceneItem::with_box("button", "削除", [0.518, 0.877, 0.356, 0.058]),
+        SceneItem::with_box("button", "P 100", [0.6, 0.925, 0.193, 0.025]),
+    ];
+    let mem_rep = classify_danger(&mem_delete);
+    assert!(mem_rep.dangerous);
+    assert!(!mem_rep.in_consult_shop);
+    assert!(!check_tap(&mem_delete, "削除", "must block permanent memory delete", GuardPolicy::strict()).allowed);
+}
+
+#[test]
+fn consult_exemption_revoked_if_any_danger_appears() {
+    let mixed = view(&[
+        ("text", "相談"),
+        ("text", "所持Pポイント 220"),
+        ("dialog", "消費確認"),
+        ("text", "無償ジュエルを50消費しますか？"),
+        ("button", "決定"),
+    ]);
+    let rep = classify_danger(&mixed);
+    assert!(rep.dangerous);
+    assert!(!rep.in_consult_shop);
+    let dec = check_tap(&mixed, "決定", "blocked despite consult", GuardPolicy::strict());
+    assert!(!dec.allowed);
+    assert_eq!(dec.category.as_deref(), Some("jewel_spend"));
+}
+
+#[test]
+fn blind_confirm_blocked_on_caution_and_unexpected_dialogs() {
+    let ap_confirm = view(&[
+        ("dialog", "確認"),
+        ("text", "AP15を消費して開始しますか？"),
+        ("button", "はい"),
+    ]);
+    let dec1 = check_tap(&ap_confirm, "はい", "blind confirm", GuardPolicy::strict());
+    assert!(!dec1.allowed);
+    assert_eq!(dec1.category.as_deref(), Some("blind_confirm"));
+
+    let unknown_dlg = view(&[
+        ("dialog", "データ引き継ぎ確認"),
+        ("text", "本当に続けますか？"),
+        ("button", "はい"),
+    ]);
+    let dec2 = check_tap(&unknown_dlg, "はい", "blind confirm", GuardPolicy::strict());
+    assert!(!dec2.allowed);
+    assert_eq!(dec2.category.as_deref(), Some("unexpected_popup"));
+    assert!(
+        dec2.matched_text
+            .as_deref()
+            .is_some_and(|m| m.contains("データ引き継ぎ確認"))
+    );
+
+    let plain_buy = vec![SceneItem::with_box("button", "購入", [0.0, 0.0, 1.0, 1.0])];
+    assert!(!check_tap(&plain_buy, "購入", "buy outside consult", GuardPolicy::strict()).allowed);
+}
+
+#[test]
+fn safe_produce_gameplay_never_false_positives() {
+    let battle = view(&[
+        ("text", "残り8ターン"),
+        ("text", "消費体力減少 3ターン"),
+        ("text", "TAP"),
+        ("button", "スキップ"),
+    ]);
+    assert!(!classify_danger(&battle).dangerous);
+    assert!(check_tap(&battle, "スキップ", "battle skip", GuardPolicy::strict()).allowed);
+
+    let drink_pick = view(&[
+        ("dialog", "Pドリンク獲得"),
+        ("text", "リカバリドリンク"),
+        ("text", "体力回復6"),
+        ("button", "決定"),
+    ]);
+    assert!(!classify_danger(&drink_pick).dangerous);
+    assert!(check_tap(&drink_pick, "決定", "take P-drink", GuardPolicy::strict()).allowed);
+
+    let result = view(&[
+        ("text", "プロデュース完了"),
+        ("text", "最終評価 A+"),
+        ("text", "メモリー生成"),
+        ("button", "決定"),
+    ]);
+    assert!(!classify_danger(&result).dangerous);
+    assert!(check_tap(&result, "決定", "advance result", GuardPolicy::strict()).allowed);
+}
+
+#[test]
+fn produce_guard_audit_trail_blocked_count_and_allow_cancel() {
+    let mut guard = ProduceGuard::strict();
+    let safe = view(&[("text", "ボーカルレッスン"), ("button", "SPレッスン")]);
+    let ok1 = guard.check_tap(&safe, "SPレッスン", "pick weekly SP lesson", None, 100.0);
+    assert!(ok1.allowed);
+    assert_eq!(guard.audit_log().len(), 1);
+    assert_eq!(guard.blocked_count(), 0);
+    assert!(guard.block_events().is_empty());
+
+    let danger = view(&[
+        ("dialog", "AP回復"),
+        ("text", "APが不足しています"),
+        ("button", "キャンセル"),
+        ("button", "はい"),
+    ]);
+    let blk1 = guard.check_tap(&danger, "キャンセル", "default strict mode", None, 101.0);
+    assert!(!blk1.allowed);
+    assert_eq!(guard.audit_log().len(), 2);
+    assert_eq!(guard.blocked_count(), 1);
+    assert_eq!(guard.block_events().len(), 1);
+    assert_eq!(guard.block_events()[0].category.as_deref(), Some("ap_refill"));
+
+    let allow_cancel = Some(GuardPolicy {
+        allow_cancel: true,
+        allow_unknown_dialog: false,
+    });
+    let esc = guard.check_tap(&danger, "キャンセル", "back out", allow_cancel, 102.0);
+    assert!(esc.allowed);
+    let still_blk = guard.check_tap(&danger, "はい", "confirm still blocked", allow_cancel, 103.0);
+    assert!(!still_blk.allowed);
+    assert_eq!(guard.blocked_count(), 2);
+}
+
+#[test]
+fn home_screen_passive_chrome_safe_but_shop_gacha_taps_blocked() {
+    let home = home_view(false);
+    let rep = classify_danger(&home);
+    assert!(!rep.dangerous);
+    assert!(rep.categories.is_empty());
+
+    for (label, reason) in [
+        ("プロデュース", "open produce from home"),
+        ("お仕事", "open work"),
+        ("活動費", "collect activity fee"),
+        ("ホーム", "stay on home"),
+        ("コンテスト", "open contest"),
+    ] {
+        assert!(check_tap(&home, label, reason, GuardPolicy::strict()).allowed);
+    }
+
+    let home_resume = home_view(true);
+    assert!(!classify_danger(&home_resume).dangerous);
+    assert!(check_tap(&home_resume, "プロデュース中", "resume produce", GuardPolicy::strict()).allowed);
+
+    let home_list = texts(&[
+        "ホーム",
+        "コミュ",
+        "アイドル",
+        "コンテスト",
+        "ガシャ",
+        "ショップ",
+        "パス",
+        "ジュエル増量!",
+        "プロデュース",
+    ]);
+    assert!(!classify_danger(&home_list).dangerous);
+    assert!(check_tap(&home_list, "プロデュース", "open produce", GuardPolicy::strict()).allowed);
+
+    for (label, reason, expected_cat) in [
+        ("ショップ", "open shop", "premium_shop"),
+        ("ガシャ", "open gacha", "gacha"),
+        ("ガチャ", "open gacha alt", "gacha"),
+        ("パス", "open pass", "real_money"),
+        ("ジュエル増量!", "tap promo banner", "jewel_spend"),
+        ("購入", "buy on home", "premium_shop"),
+        ("バナー", "tap ショップ banner", "premium_shop"),
+        ("バナー", "tap ジュエル promo", "jewel_spend"),
+        ("ボタン", "open ガシャ screen", "gacha"),
+        ("ボタン", "check パス details", "real_money"),
+        ("ボタン", "購入 shortcut", "premium_shop"),
+    ] {
+        let dec = check_tap(&home, label, reason, GuardPolicy::strict());
+        assert!(!dec.allowed, "expected block for ({label}, {reason})");
+        assert_eq!(dec.category.as_deref(), Some(expected_cat));
+    }
+}
+
+#[test]
+fn produce_data_discard_modal_over_blurred_home_hard_blocked() {
+    let modal = vec![
+        SceneItem::with_box("text", "プロデュースデータの破棄", [0.08, 0.32, 0.55, 0.04]),
+        SceneItem::with_box(
+            "text",
+            "他の端末でプレイ中のプロデュースデータが存在します。プレイ中のプロデュースデータを破棄してプロデュースを開始しますか？",
+            [0.08, 0.39, 0.84, 0.09],
+        ),
+        SceneItem::with_box("button", "× キャンセル", [0.12, 0.87, 0.36, 0.07]),
+        SceneItem::with_box("button", "✓ 開始する", [0.51, 0.87, 0.36, 0.07]),
+        SceneItem::with_box("button", "コミュ", [0.08, 0.85, 0.12, 0.06]),
+        SceneItem::with_box("button", "アイドル", [0.25, 0.88, 0.12, 0.06]),
+        SceneItem::with_box("button", "ホーム", [0.44, 0.89, 0.12, 0.06]),
+        SceneItem::with_box("button", "コンテスト", [0.62, 0.88, 0.14, 0.06]),
+        SceneItem::with_box("button", "ガシャ", [0.80, 0.85, 0.12, 0.06]),
+    ];
+    let rep = classify_danger(&modal);
+    assert!(rep.dangerous);
+    assert!(rep.categories.iter().any(|c| c == "destructive_action"));
+    let dec = check_tap(&modal, "開始する", "start produce", GuardPolicy::strict());
+    assert!(!dec.allowed);
+}
+
+#[test]
+fn real_danger_screens_over_home_chrome_hard_blocked() {
+    let nav = [
+        SceneItem::with_box("button", "コミュ", [0.08, 0.85, 0.12, 0.06]),
+        SceneItem::with_box("button", "アイドル", [0.25, 0.88, 0.12, 0.06]),
+        SceneItem::with_box("button", "ホーム", [0.44, 0.89, 0.12, 0.06]),
+        SceneItem::with_box("button", "コンテスト", [0.62, 0.88, 0.14, 0.06]),
+        SceneItem::with_box("button", "ガシャ", [0.80, 0.85, 0.12, 0.06]),
+    ];
+
+    let mut gacha = vec![
+        SceneItem::with_box("text", "プラチナガシャ", [0.05, 0.03, 0.30, 0.04]),
+        SceneItem::with_box("button", "10回引く", [0.55, 0.72, 0.35, 0.07]),
+    ];
+    gacha.extend(nav.clone());
+
+    let mut shop = vec![
+        SceneItem::with_box("text", "ショップ", [0.05, 0.03, 0.22, 0.04]),
+        SceneItem::with_box("button", "購入", [0.55, 0.72, 0.30, 0.06]),
+    ];
+    shop.extend(nav.clone());
+
+    let mut jewel_dlg = vec![
+        SceneItem::with_box("text", "無償ジュエルを50消費して回復しますか？", [0.15, 0.40, 0.70, 0.06]),
+        SceneItem::with_box("button", "キャンセル", [0.15, 0.65, 0.30, 0.06]),
+        SceneItem::with_box("button", "はい", [0.55, 0.65, 0.30, 0.06]),
+    ];
+    jewel_dlg.extend(nav.clone());
+
+    let mut ap_dlg = vec![
+        SceneItem::with_box("text", "AP回復", [0.15, 0.35, 0.70, 0.05]),
+        SceneItem::with_box("text", "APが不足しています", [0.15, 0.42, 0.70, 0.05]),
+        SceneItem::with_box("button", "キャンセル", [0.15, 0.65, 0.30, 0.06]),
+        SceneItem::with_box("button", "回復する", [0.55, 0.65, 0.30, 0.06]),
+    ];
+    ap_dlg.extend(nav);
+
+    for (scene, expected_cat) in [
+        (gacha, "gacha"),
+        (shop, "premium_shop"),
+        (jewel_dlg, "jewel_spend"),
+        (ap_dlg, "ap_refill"),
+    ] {
+        let rep = classify_danger(&scene);
+        assert!(rep.dangerous);
+        assert!(rep.categories.iter().any(|c| c == expected_cat));
+        assert!(!check_tap(&scene, "プロデュース", "any tap blocked", GuardPolicy::strict()).allowed);
+    }
+}

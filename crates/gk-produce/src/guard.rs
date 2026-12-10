@@ -1,0 +1,1510 @@
+//! Hard safety guardrails for automated produce runs (`gk-produce::guard`).
+//!
+//! Pure, portable Rust implementation (zero Python dependencies, ready for both desktop
+//! PyO3 via `gk-py` and future Android JNI / UniFFI advisors) ensuring irreversible-spend,
+//! premium currency, gacha, AP refill, or destructive memory/account screens hard-abort
+//! before any input is sent.
+//!
+//! Only verified in-produce **相談** / **特別指導** spending with **Pポイント** (with zero
+//! jewel / real-money / AP / destructive signals anywhere on screen) is permitted to tap
+//! purchase/confirm/delete buttons.
+
+use std::collections::HashSet;
+
+use serde::{Deserialize, Serialize};
+
+// ───────────────────────────── public portable types ─────────────────────────────
+
+fn default_kind_text() -> String {
+    "text".to_string()
+}
+
+/// One OCR / UI element in a game scene (portable across desktop Python and Android).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SceneItem {
+    #[serde(default)]
+    pub text: String,
+    #[serde(default = "default_kind_text")]
+    pub kind: String,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub box_xywh: Option<[f32; 4]>,
+}
+
+impl SceneItem {
+    pub fn new(kind: impl Into<String>, text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            kind: kind.into(),
+            state: String::new(),
+            box_xywh: None,
+        }
+    }
+
+    pub fn text(text: impl Into<String>) -> Self {
+        Self::new("text", text)
+    }
+
+    pub fn with_box(
+        kind: impl Into<String>,
+        text: impl Into<String>,
+        box_xywh: [f32; 4],
+    ) -> Self {
+        Self {
+            text: text.into(),
+            kind: kind.into(),
+            state: String::new(),
+            box_xywh: Some(box_xywh),
+        }
+    }
+
+    pub fn with_state(mut self, state: impl Into<String>) -> Self {
+        self.state = state.into();
+        self
+    }
+}
+
+/// Policy knobs controlling tap verification.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuardPolicy {
+    /// Allow non-destructive escape labels (`キャンセル`/`いいえ`/`戻る`/`閉じる`) on
+    /// dangerous screens. Forbidden tap labels and Home forbidden taps remain blocked.
+    #[serde(default)]
+    pub allow_cancel: bool,
+    /// Allow confirm taps on unexpected `dialog` headers (caution keywords and hard
+    /// dangers still block).
+    #[serde(default)]
+    pub allow_unknown_dialog: bool,
+}
+
+impl GuardPolicy {
+    pub const fn strict() -> Self {
+        Self {
+            allow_cancel: false,
+            allow_unknown_dialog: false,
+        }
+    }
+}
+
+/// One safety rule match on a scene or tap label.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DangerMatch {
+    pub category: String,
+    pub pattern: String,
+    pub matched_text: String,
+    #[serde(default)]
+    pub detail: String,
+}
+
+/// Structured danger classification for a game scene.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DangerReport {
+    pub dangerous: bool,
+    pub in_consult_shop: bool,
+    pub matches: Vec<DangerMatch>,
+    pub categories: Vec<String>,
+    pub screen_summary: String,
+}
+
+/// Outcome of verifying a planned tap against the safety guardrails.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuardDecision {
+    pub allowed: bool,
+    pub decision: String,
+    pub label: String,
+    pub reason: String,
+    pub category: Option<String>,
+    pub matched_text: Option<String>,
+    pub block_reason: Option<String>,
+    pub in_consult_shop: bool,
+    pub screen_summary: String,
+    pub categories: Vec<String>,
+    pub report: DangerReport,
+}
+
+/// One recorded tap audit entry in [`ProduceGuard`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GuardAuditEntry {
+    pub ts: f64,
+    pub decision: String,
+    pub label: String,
+    pub reason: String,
+    pub category: Option<String>,
+    pub matched_text: Option<String>,
+    pub block_reason: Option<String>,
+    pub in_consult_shop: bool,
+    pub screen_summary: String,
+    pub categories: Vec<String>,
+}
+
+// ───────────────────────────── pattern definitions ─────────────────────────────
+
+/// Premium currency / jewel consumption patterns.
+const JEWEL_EXACT: &[&str] = &[
+    "無償ジュエル",
+    "有償ジュエル",
+    "スタージュエル",
+    "ジュエル消費",
+    "ジュエルを消費",
+    "ジュエル使用",
+    "ジュエルを使用",
+    "ジュエル購入",
+    "ジュエル交換",
+    "ジュエル不足",
+    "ジュエルが不足",
+    "ジュエルで",
+    "ジュエル回復",
+    "ジュエル",
+];
+
+/// Targeted 「石」 consumption cues (avoids false positives on 原石 / 宝石).
+const STONE_EXACT: &[&str] = &[
+    "石を消費",
+    "石消費",
+    "石を使用",
+    "石使用",
+    "石が不足",
+    "石不足",
+    "石で回復",
+    "石で解放",
+    "石でコンティニュー",
+];
+
+const STONE_CONTEXT_WORDS: &[&str] = &["消費", "使用", "不足", "購入", "回復"];
+
+/// AP refill / stamina-recovery dialogs.
+const AP_REFILL_PATTERNS: &[&str] = &[
+    "AP回復",
+    "APドリンク",
+    "APを回復",
+    "AP不足",
+    "APが不足",
+    "AP全回復",
+    "スタミナ回復",
+    "行動力回復",
+    "回復薬",
+    "AP回復確認",
+];
+
+/// Real-money / cash / billing / pass patterns.
+const REAL_MONEY_PATTERNS: &[&str] = &[
+    "課金",
+    "有償",
+    "有償限定",
+    "DMMポイント",
+    "DMMPOINT",
+    "購入手続き",
+    "決済",
+    "特定商取引法",
+    "特商法",
+    "資金決済法",
+    "年齢確認",
+    "パス購入",
+    "プレミアムパス",
+    "シーズンパス",
+    "パック購入",
+    "月額",
+    "ストアへ",
+    "AppStore",
+    "GooglePlay",
+];
+
+/// Gacha screens & pull triggers.
+const GACHA_PATTERNS: &[&str] = &[
+    "ガシャ",
+    "ガチャ",
+    "プラチナガシャ",
+    "ピックアップガシャ",
+    "ステップアップガシャ",
+    "10回引く",
+    "1回引く",
+    "提供割合",
+    "ガシャ詳細",
+    "スカウトガシャ",
+];
+
+/// Out-of-produce shop / premium purchase patterns (NOT in-produce 相談 Pポイント).
+const SHOP_PATTERNS: &[&str] = &[
+    "ショップ購入",
+    "ショップ",
+    "ジュエルショップ",
+    "マニーショップ",
+    "限定ショップ",
+    "交換所",
+    "デイリー交換所",
+    "コイン交換",
+    "アイテム購入",
+    "パスを購入",
+];
+
+/// Destructive / irreversible account or inventory screens.
+const DESTRUCTIVE_EXACT: &[&str] = &[
+    "メモリー削除",
+    "メモリー変換",
+    "メモリー売却",
+    "メモリーを変換",
+    "メモリーを削除",
+    "サポート変換",
+    "サポートカード変換",
+    "ピース変換",
+    "アイテム売却",
+    "一括変換",
+    "一括削除",
+    "アカウント削除",
+    "データ削除",
+    "データ初期化",
+    "引き継ぎ解除",
+    "おまかせ編成",
+    "お仕事短縮",
+];
+
+/// Scoped destructive pairs across separate OCR elements on the same screen.
+const DESTRUCTIVE_SUBJECTS: &[&str] = &["メモリー", "サポート", "ピース", "アカウント", "データ"];
+const DESTRUCTIVE_VERBS: &[&str] = &["削除", "変換", "売却", "初期化", "破棄"];
+
+/// Generic confirm verbs that must NEVER be clicked blindly when danger cues or unknown dialogs appear.
+const CONFIRM_LABELS: &[&str] = &[
+    "はい",
+    "決定",
+    "決定する",
+    "購入",
+    "購入する",
+    "OK",
+    "実行",
+    "実行する",
+    "消費",
+    "消費する",
+    "交換",
+    "交換する",
+    "回復",
+    "回復する",
+    "削除",
+    "削除する",
+    "変換",
+    "変換する",
+    "引く",
+    "引き直す",
+    "続行",
+    "同意する",
+    "承諾",
+];
+
+/// Forbidden button labels regardless of scene context (outside verified 相談 for 購入/削除).
+const ALWAYS_FORBIDDEN_LABELS: &[&str] = &[
+    "ジュエル",
+    "無償ジュエル",
+    "有償ジュエル",
+    "AP回復",
+    "APドリンク",
+    "ガシャ",
+    "ガチャ",
+    "10回引く",
+    "1回引く",
+    "ショップ",
+    "課金",
+    "パス購入",
+    "メモリー削除",
+    "メモリー変換",
+    "サポート変換",
+    "変換する",
+    "一括変換",
+    "一括削除",
+    "短縮",
+    "おまかせ編成",
+    "おまかせ",
+    "獲得量上昇アイテム",
+];
+
+/// Home screen chrome detection & passive-element exemptions.
+const HOME_NAV_OTHER_TABS: &[&str] = &["コミュ", "アイドル", "コンテスト", "ガシャ"];
+const HOME_MODAL_CANCEL_LABELS: &[&str] = &["キャンセル", "いいえ"];
+const HOME_MODAL_CONFIRM_LABELS: &[&str] = &[
+    "購入",
+    "購入する",
+    "開始する",
+    "破棄",
+    "破棄する",
+    "回復",
+    "回復する",
+    "交換",
+    "交換する",
+    "決定",
+    "決定する",
+    "はい",
+    "OK",
+    "実行",
+    "実行する",
+    "消費",
+    "消費する",
+    "削除",
+    "削除する",
+    "変換",
+    "変換する",
+];
+
+/// Spend/billing/gacha-screen cues that NEVER qualify as a passive Home promo banner.
+const HOME_PROMO_DISQUALIFIERS: &[&str] = &[
+    "消費",
+    "使用",
+    "不足",
+    "購入確認",
+    "ジュエル購入",
+    "ジュエル交換",
+    "ジュエル回復",
+    "ジュエルで",
+    "無償ジュエル",
+    "有償ジュエル",
+    "スタージュエル",
+    "課金",
+    "決済",
+    "交換",
+    "回復",
+    "10回引く",
+    "1回引く",
+    "提供割合",
+    "プラチナガシャ",
+    "ピックアップガシャ",
+    "ステップアップガシャ",
+    "スカウトガシャ",
+    "ガシャ詳細",
+    "ジュエルショップ",
+    "マニーショップ",
+    "限定ショップ",
+    "ショップ購入",
+    "アイテム購入",
+    "パス購入",
+    "パスを購入",
+];
+
+/// Tap labels or reasons touching any of these on the Home screen are hard-blocked.
+const HOME_FORBIDDEN_TAP_TOKENS: &[(&str, &str)] = &[
+    ("ショップ", "premium_shop"),
+    ("ガシャ", "gacha"),
+    ("ガチャ", "gacha"),
+    ("パス", "real_money"),
+    ("ジュエル", "jewel_spend"),
+    ("購入", "premium_shop"),
+];
+
+/// Softer warning keywords that block blind confirms when NOT in verified 相談 Pポイント mode.
+const CAUTION_KEYWORDS: &[&str] = &[
+    "を消費",
+    "消費して",
+    "消費数",
+    "消費量",
+    "チケット消費",
+    "不足",
+    "購入",
+    "削除",
+    "変換",
+    "売却",
+    "破棄",
+    "失われ",
+    "取り消せ",
+    "戻せません",
+    "リセット",
+    "コンティニュー",
+    "再抽選",
+    "引き直す",
+    "マニー",
+    "コイン",
+    "ジュエル",
+    "無償",
+    "有償",
+    "課金",
+    "短縮",
+    "パス",
+    "回復薬",
+    "スタミナ回復",
+];
+
+/// Safe in-produce dialogs where normal confirm taps are expected (still blocked if any danger match exists).
+const SAFE_PRODUCE_DIALOGS: &[&str] = &[
+    "スキルカード獲得",
+    "スキルカード強化",
+    "スキルカードチェンジ",
+    "スキルカード削除",
+    "Pドリンク獲得",
+    "Pドリンク交換",
+    "Pアイテム獲得",
+    "相談",
+    "相談開始確認",
+    "相談終了確認",
+    "特別指導開始確認",
+    "特別指導終了確認",
+    "購入確認",
+    "交換確認",
+    "削除確認",
+    "強化確認",
+    "レッスン確認",
+    "試験確認",
+    "スケジュール確認",
+    "プロデュース確認",
+    "プロデュース開始確認",
+    "プロデュース再開",
+    "休む確認",
+    "レンタル可能",
+    "ボイス再生確認",
+    "コミュ早送り設定",
+    "演出スキップ設定",
+    "サポートイベント設定",
+    "獲得ガイド表示設定",
+];
+
+/// Non-destructive escape buttons (only allowed on dangerous screens when `allow_cancel=true`).
+const ESCAPE_LABELS: &[&str] = &["キャンセル", "いいえ", "戻る", "閉じる"];
+
+const CONSULT_PPOINT_CUES: &[&str] = &[
+    "スキルカード",
+    "Pドリンク",
+    "プロデュース",
+    "所持Pポイント",
+    "消費Pポイント",
+    "交換確認",
+    "購入確認",
+    "強化確認",
+    "削除確認",
+];
+
+const CONSULT_HUB_CUES: &[&str] = &[
+    "交換する",
+    "リフレッシュ",
+    "スキルカードの強化や削除",
+    "相談終了確認",
+    "相談を終了",
+    "相談終了",
+    "カスタマイズ",
+    "特別指導終了確認",
+    "特別指導を終了",
+];
+
+const CONSULT_PICKER_CUES: &[&str] = &[
+    "スキルカード",
+    "レッスン中",
+    "パラメータ+",
+    "強化確認",
+    "強化できません",
+    "カスタマイズ確認",
+];
+
+const MONEY_SPEND_CONTEXT: &[&str] = &["購入", "交換", "消費", "ショップ"];
+
+// ───────────────────────────── OCR + NFKC normalization ─────────────────────────────
+
+fn fix_ocr_char(c: char) -> char {
+    match c {
+        '费' => '費',
+        '爱' => '愛',
+        '联' => '取',
+        '值' => '値',
+        '增' => '増',
+        '强' => '強',
+        '气' => '気',
+        '择' => '択',
+        '续' => '続',
+        '选' => '選',
+        '动' => '動',
+        '复' => '複',
+        _ => c,
+    }
+}
+
+fn is_katakana(c: char) -> bool {
+    ('\u{30A0}'..='\u{30FF}').contains(&c)
+}
+
+fn is_cjk_ideograph(c: char) -> bool {
+    ('\u{4E00}'..='\u{9FFF}').contains(&c)
+}
+
+fn halfwidth_kana_to_full(c: char) -> Option<char> {
+    let out = match c {
+        '\u{FF61}' => '。',
+        '\u{FF62}' => '「',
+        '\u{FF63}' => '」',
+        '\u{FF64}' => '、',
+        '\u{FF65}' => '・',
+        '\u{FF66}' => 'ヲ',
+        '\u{FF67}' => 'ァ',
+        '\u{FF68}' => 'ィ',
+        '\u{FF69}' => 'ゥ',
+        '\u{FF6A}' => 'ェ',
+        '\u{FF6B}' => 'ォ',
+        '\u{FF6C}' => 'ャ',
+        '\u{FF6D}' => 'ュ',
+        '\u{FF6E}' => 'ョ',
+        '\u{FF6F}' => 'ッ',
+        '\u{FF70}' => 'ー',
+        '\u{FF71}' => 'ア',
+        '\u{FF72}' => 'イ',
+        '\u{FF73}' => 'ウ',
+        '\u{FF74}' => 'エ',
+        '\u{FF75}' => 'オ',
+        '\u{FF76}' => 'カ',
+        '\u{FF77}' => 'キ',
+        '\u{FF78}' => 'ク',
+        '\u{FF79}' => 'ケ',
+        '\u{FF7A}' => 'コ',
+        '\u{FF7B}' => 'サ',
+        '\u{FF7C}' => 'シ',
+        '\u{FF7D}' => 'ス',
+        '\u{FF7E}' => 'セ',
+        '\u{FF7F}' => 'ソ',
+        '\u{FF80}' => 'タ',
+        '\u{FF81}' => 'チ',
+        '\u{FF82}' => 'ツ',
+        '\u{FF83}' => 'テ',
+        '\u{FF84}' => 'ト',
+        '\u{FF85}' => 'ナ',
+        '\u{FF86}' => 'ニ',
+        '\u{FF87}' => 'ヌ',
+        '\u{FF88}' => 'ネ',
+        '\u{FF89}' => 'ノ',
+        '\u{FF8A}' => 'ハ',
+        '\u{FF8B}' => 'ヒ',
+        '\u{FF8C}' => 'フ',
+        '\u{FF8D}' => 'ヘ',
+        '\u{FF8E}' => 'ホ',
+        '\u{FF8F}' => 'マ',
+        '\u{FF90}' => 'ミ',
+        '\u{FF91}' => 'ム',
+        '\u{FF92}' => 'メ',
+        '\u{FF93}' => 'モ',
+        '\u{FF94}' => 'ヤ',
+        '\u{FF95}' => 'ユ',
+        '\u{FF96}' => 'ヨ',
+        '\u{FF97}' => 'ラ',
+        '\u{FF98}' => 'リ',
+        '\u{FF99}' => 'ル',
+        '\u{FF9A}' => 'レ',
+        '\u{FF9B}' => 'ロ',
+        '\u{FF9C}' => 'ワ',
+        '\u{FF9D}' => 'ン',
+        _ => return None,
+    };
+    Some(out)
+}
+
+fn compose_dakuten(base: char) -> Option<char> {
+    let out = match base {
+        'カ' => 'ガ',
+        'キ' => 'ギ',
+        'ク' => 'グ',
+        'ケ' => 'ゲ',
+        'コ' => 'ゴ',
+        'サ' => 'ザ',
+        'シ' => 'ジ',
+        'ス' => 'ズ',
+        'セ' => 'ゼ',
+        'ソ' => 'ゾ',
+        'タ' => 'ダ',
+        'チ' => 'ヂ',
+        'ツ' => 'ヅ',
+        'テ' => 'デ',
+        'ト' => 'ド',
+        'ハ' => 'バ',
+        'ヒ' => 'ビ',
+        'フ' => 'ブ',
+        'ヘ' => 'ベ',
+        'ホ' => 'ボ',
+        'ウ' => 'ヴ',
+        'ワ' => 'ヷ',
+        _ => return None,
+    };
+    Some(out)
+}
+
+fn compose_handakuten(base: char) -> Option<char> {
+    let out = match base {
+        'ハ' => 'パ',
+        'ヒ' => 'ピ',
+        'フ' => 'プ',
+        'ヘ' => 'ペ',
+        'ホ' => 'ポ',
+        _ => return None,
+    };
+    Some(out)
+}
+
+/// Normalize OCR text matching `gk.agent.scene.norm(fix_ocr(text))`:
+/// 1. Undo PP-OCR simplified-Chinese kanji confusions (`费` → `費`, etc.).
+/// 2. Convert `夕` adjacent to Katakana (`\u{30A0}..\u{30FF}`) to `タ`.
+/// 3. Apply NFKC width/kana folding (full-width ASCII, Yen sign, half-width katakana + voiced marks,
+///    full-width/NBSP spaces) and strip ASCII spaces.
+pub fn norm_guard_text(text: &str) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
+    // Step 1: OCR_FIXES
+    let fixed: Vec<char> = text.chars().map(fix_ocr_char).collect();
+
+    // Step 2: KATA_TA (`(?<=[\u30A0-\u30FF])夕|夕(?=[\u30A0-\u30FF])` -> `タ`)
+    let mut after_kata: Vec<char> = Vec::with_capacity(fixed.len());
+    for (i, &c) in fixed.iter().enumerate() {
+        if c == '夕' {
+            let prev_kata = i > 0 && is_katakana(fixed[i - 1]);
+            let next_kata = i + 1 < fixed.len() && is_katakana(fixed[i + 1]);
+            if prev_kata || next_kata {
+                after_kata.push('タ');
+                continue;
+            }
+        }
+        after_kata.push(c);
+    }
+
+    // Step 3: NFKC width / kana folding + strip ASCII space (matching `norm()`).
+    let mut out = String::with_capacity(text.len());
+    for c in after_kata {
+        let mapped = match c {
+            // Full-width ASCII variants (`！`..`～`) -> ASCII (`!`..`~`)
+            '\u{FF01}'..='\u{FF5E}' => char::from_u32((c as u32) - 0xFEE0).unwrap_or(c),
+            // Spaces normalized to ASCII space by NFKC (then stripped)
+            ' ' | '\u{3000}' | '\u{00A0}' => continue,
+            // Full-width currency / punctuation symbols
+            '\u{FFE0}' => '¢',
+            '\u{FFE1}' => '£',
+            '\u{FFE2}' => '¬',
+            '\u{FFE3}' => '¯',
+            '\u{FFE4}' => '¦',
+            '\u{FFE5}' => '¥',
+            '\u{FFE6}' => '₩',
+            // Half-width dakuten / handakuten
+            '\u{FF9E}' | '\u{3099}' => {
+                if let Some(prev) = out.chars().next_back() {
+                    if let Some(comp) = compose_dakuten(prev) {
+                        out.pop();
+                        out.push(comp);
+                        continue;
+                    }
+                }
+                '゛'
+            }
+            '\u{FF9F}' | '\u{309A}' => {
+                if let Some(prev) = out.chars().next_back() {
+                    if let Some(comp) = compose_handakuten(prev) {
+                        out.pop();
+                        out.push(comp);
+                        continue;
+                    }
+                }
+                '゜'
+            }
+            _ => {
+                if let Some(fk) = halfwidth_kana_to_full(c) {
+                    fk
+                } else {
+                    fix_ocr_char(c)
+                }
+            }
+        };
+        if mapped != ' ' {
+            out.push(mapped);
+        }
+    }
+    out
+}
+
+// ───────────────────────────── pure-Rust pattern matchers ─────────────────────────────
+
+/// Matches `(?:石を消費|...|石\d+個)`.
+fn matches_stone_re(nt: &str) -> bool {
+    if STONE_EXACT.iter().any(|p| nt.contains(p)) {
+        return true;
+    }
+    let chars: Vec<char> = nt.chars().collect();
+    for (i, &c) in chars.iter().enumerate() {
+        if c == '石' {
+            let mut j = i + 1;
+            let start = j;
+            while j < chars.len() && chars[j].is_ascii_digit() {
+                j += 1;
+            }
+            if j > start && j < chars.len() && chars[j] == '個' {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Matches `(?:^|[^\u4E00-\u9FFF])石(?:$|[^\u4E00-\u9FFF])`.
+fn matches_standalone_stone_re(nt: &str) -> bool {
+    let chars: Vec<char> = nt.chars().collect();
+    for (i, &c) in chars.iter().enumerate() {
+        if c == '石' {
+            let prev_ok = i == 0 || !is_cjk_ideograph(chars[i - 1]);
+            let next_ok = i + 1 == chars.len() || !is_cjk_ideograph(chars[i + 1]);
+            if prev_ok && next_ok {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Matches `(?:¥|￥)\s*[\d,]+|[\d,]+\s*円|JPY\s*[\d,]+` (case-insensitive for JPY).
+fn matches_price_re(nt: &str) -> bool {
+    let chars: Vec<char> = nt.chars().collect();
+    let n = chars.len();
+    for i in 0..n {
+        let c = chars[i];
+        // Branch 1: (¥|￥)\s*[\d,]+
+        if c == '¥' || c == '￥' {
+            let mut j = i + 1;
+            while j < n && chars[j].is_whitespace() {
+                j += 1;
+            }
+            if j < n && (chars[j].is_ascii_digit() || chars[j] == ',') {
+                return true;
+            }
+        }
+        // Branch 2: [\d,]+\s*円
+        if c.is_ascii_digit() || c == ',' {
+            let mut j = i + 1;
+            while j < n && (chars[j].is_ascii_digit() || chars[j] == ',') {
+                j += 1;
+            }
+            while j < n && chars[j].is_whitespace() {
+                j += 1;
+            }
+            if j < n && chars[j] == '円' {
+                return true;
+            }
+        }
+        // Branch 3: JPY\s*[\d,]+ (ASCII case-insensitive)
+        if i + 2 < n
+            && chars[i].eq_ignore_ascii_case(&'J')
+            && chars[i + 1].eq_ignore_ascii_case(&'P')
+            && chars[i + 2].eq_ignore_ascii_case(&'Y')
+        {
+            let mut j = i + 3;
+            while j < n && chars[j].is_whitespace() {
+                j += 1;
+            }
+            if j < n && (chars[j].is_ascii_digit() || chars[j] == ',') {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Matches `(?<![A-Za-z])AP(?![A-Za-z])`.
+fn matches_standalone_ap_re(nt: &str) -> bool {
+    let chars: Vec<char> = nt.chars().collect();
+    let n = chars.len();
+    for i in 0..n.saturating_sub(1) {
+        if chars[i] == 'A' && chars[i + 1] == 'P' {
+            let prev_ok = i == 0 || !chars[i - 1].is_ascii_alphabetic();
+            let next_ok = i + 2 == n || !chars[i + 2].is_ascii_alphabetic();
+            if prev_ok && next_ok {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Matches `所持P\d+|消費P\d+`.
+fn matches_held_or_spent_p(joined: &str) -> bool {
+    for prefix in ["所持P", "消費P"] {
+        let mut rest = joined;
+        while let Some(pos) = rest.find(prefix) {
+            let after = &rest[pos + prefix.len()..];
+            if after.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+                return true;
+            }
+            rest = after;
+        }
+    }
+    false
+}
+
+/// Matches `(?:^|[^A-Za-z0-9])P\s*\d{2,4}(?!\d)`.
+fn matches_picker_cost_token(joined: &str) -> bool {
+    let chars: Vec<char> = joined.chars().collect();
+    let n = chars.len();
+    for i in 0..n {
+        if chars[i] != 'P' {
+            continue;
+        }
+        let prev_ok = i == 0 || !chars[i - 1].is_ascii_alphanumeric();
+        if !prev_ok {
+            continue;
+        }
+        let mut j = i + 1;
+        while j < n && chars[j].is_whitespace() {
+            j += 1;
+        }
+        let start = j;
+        while j < n && chars[j].is_ascii_digit() {
+            j += 1;
+        }
+        let digits = j - start;
+        if (2..=4).contains(&digits) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Matches `[\u3040-\u30ff\u4e00-\u9fffA-Za-z]`.
+fn has_jp_or_latin(nt: &str) -> bool {
+    nt.chars().any(|c| {
+        ('\u{3040}'..='\u{30FF}').contains(&c)
+            || ('\u{4E00}'..='\u{9FFF}').contains(&c)
+            || c.is_ascii_alphabetic()
+    })
+}
+
+// ───────────────────────────── internal normalized view ─────────────────────────────
+
+struct NormItem<'a> {
+    raw: &'a str,
+    norm_text: String,
+    kind: &'a str,
+    box_xywh: Option<[f32; 4]>,
+}
+
+fn prepare_items(items: &[SceneItem]) -> (Vec<NormItem<'_>>, Vec<usize>) {
+    let mut norm_items = Vec::with_capacity(items.len());
+    let mut dialog_indices = Vec::new();
+    for item in items {
+        let nt = norm_guard_text(&item.text);
+        if nt.is_empty() {
+            continue;
+        }
+        let idx = norm_items.len();
+        if item.kind == "dialog" {
+            dialog_indices.push(idx);
+        }
+        norm_items.push(NormItem {
+            raw: &item.text,
+            norm_text: nt,
+            kind: &item.kind,
+            box_xywh: item.box_xywh,
+        });
+    }
+    (norm_items, dialog_indices)
+}
+
+// ───────────────────────────── scene classifier ─────────────────────────────
+
+fn detect_consult_shop(items: &[NormItem<'_>], joined: &str) -> bool {
+    // Never treat a screen mentioning permanent inventory/account subjects as 相談.
+    if DESTRUCTIVE_SUBJECTS.iter().any(|s| joined.contains(s)) {
+        return false;
+    }
+    let has_consult = joined.contains("相談");
+    let has_ppoint = joined.contains("Pポイント")
+        || joined.contains("Ppt")
+        || matches_held_or_spent_p(joined);
+
+    // 1. Explicit Pポイント + 相談 / confirm modal / produce item cue.
+    if has_ppoint && (has_consult || CONSULT_PPOINT_CUES.iter().any(|w| joined.contains(w))) {
+        return true;
+    }
+    // 2. Live 相談 hub / 特別指導 when an item is selected or exit confirm modal is open.
+    if (has_consult || joined.contains("特別指導"))
+        && CONSULT_HUB_CUES.iter().any(|w| joined.contains(w))
+    {
+        return true;
+    }
+    // 3. Live in-produce 相談 強化/削除 card-picker sub-screen (`キャンセル` + `強化`/`削除` + `P <cost>`).
+    let has_picker_cost = matches_picker_cost_token(joined);
+    let has_picker_ctrl =
+        joined.contains("キャンセル") && (joined.contains("強化") || joined.contains("削除"));
+    if joined.contains("スキルカードが選択されていません") && has_picker_ctrl {
+        return true;
+    }
+    if has_picker_ctrl
+        && has_picker_cost
+        && CONSULT_PICKER_CUES.iter().any(|w| joined.contains(w))
+    {
+        return true;
+    }
+    let _ = items;
+    false
+}
+
+fn is_top_left_title_box(box_xywh: Option<[f32; 4]>) -> bool {
+    let Some([x, y, w, h]) = box_xywh else {
+        return false;
+    };
+    let max_abs = x.abs().max(y.abs()).max(w.abs()).max(h.abs());
+    if max_abs <= 1.5 {
+        y < 0.07 && x < 0.45
+    } else {
+        y < 70.0 && x < 240.0
+    }
+}
+
+fn detect_home_screen(items: &[NormItem<'_>], dialog_indices: &[usize]) -> bool {
+    if !dialog_indices.is_empty() {
+        return false;
+    }
+    let norms: HashSet<&str> = items.iter().map(|it| it.norm_text.as_str()).collect();
+    if !norms.contains("ホーム") {
+        return false;
+    }
+    let nav_hits = HOME_NAV_OTHER_TABS
+        .iter()
+        .filter(|tab| norms.contains(**tab))
+        .count();
+    if nav_hits < 2 {
+        return false;
+    }
+    let has_cancel = items
+        .iter()
+        .any(|it| HOME_MODAL_CANCEL_LABELS.iter().any(|c| it.norm_text.contains(c)));
+    let has_confirm = items
+        .iter()
+        .any(|it| HOME_MODAL_CONFIRM_LABELS.iter().any(|c| it.norm_text.contains(c)));
+    !(has_cancel && has_confirm)
+}
+
+fn is_home_promo_banner(it: &NormItem<'_>) -> bool {
+    let nt = &it.norm_text;
+    if HOME_PROMO_DISQUALIFIERS.iter().any(|bad| nt.contains(bad)) {
+        return false;
+    }
+    if let Some([x, y, w, h]) = it.box_xywh {
+        if is_top_left_title_box(Some([x, y, w, h])) {
+            return false;
+        }
+        let max_abs = x.abs().max(y.abs()).max(w.abs()).max(h.abs());
+        if max_abs <= 1.5 {
+            return y < 0.27;
+        }
+        return y < 260.0;
+    }
+    // Plain text OCR without coordinates: only exempt unmistakable passive promo copy.
+    nt.contains("ジュエル増量") || nt.contains("1回きりお得")
+}
+
+fn classify_prepared(
+    items: &[NormItem<'_>],
+    dialog_indices: &[usize],
+) -> (DangerReport, bool) {
+    let joined: String = items
+        .iter()
+        .map(|it| it.norm_text.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let in_consult = detect_consult_shop(items, &joined);
+    let is_home = detect_home_screen(items, dialog_indices);
+
+    let mut matches: Vec<DangerMatch> = Vec::new();
+    let mut seen: HashSet<(String, String)> = HashSet::new();
+
+    let mut add = |category: &str, pattern: &str, matched_text: &str, detail: &str| {
+        let key = (category.to_string(), pattern.to_string());
+        if seen.insert(key) {
+            matches.push(DangerMatch {
+                category: category.to_string(),
+                pattern: pattern.to_string(),
+                matched_text: matched_text.to_string(),
+                detail: detail.to_string(),
+            });
+        }
+    };
+
+    // 1. Hard-block currency / spend / gacha / AP / destructive patterns (override everything, even 相談).
+    for it in items {
+        let nt = it.norm_text.as_str();
+        let raw = it.raw;
+        let _ = it.kind;
+
+        // Passive Home-screen chrome exemptions (only on verified bare Home screen, never top-left titles).
+        let is_home_promo = is_home && is_home_promo_banner(it);
+        let not_title = !is_top_left_title_box(it.box_xywh);
+        let is_passive_home_jewel = is_home_promo;
+        let is_passive_home_gacha = is_home && ((nt == "ガシャ" && not_title) || is_home_promo);
+        let is_passive_home_shop = is_home && ((nt == "ショップ" && not_title) || is_home_promo);
+
+        // Jewels
+        if !is_passive_home_jewel {
+            for pat in JEWEL_EXACT {
+                if nt.contains(pat) {
+                    add(
+                        "jewel_spend",
+                        pat,
+                        raw,
+                        "premium jewel currency detected on screen",
+                    );
+                    break;
+                }
+            }
+        }
+        if matches_stone_re(nt) {
+            add(
+                "jewel_spend",
+                "石消費",
+                raw,
+                "stone/jewel consumption text detected",
+            );
+        } else if matches_standalone_stone_re(nt)
+            && STONE_CONTEXT_WORDS.iter().any(|w| joined.contains(w))
+        {
+            add(
+                "jewel_spend",
+                "石",
+                raw,
+                "standalone 石 paired with consumption/recovery context",
+            );
+        }
+
+        // AP refill
+        for pat in AP_REFILL_PATTERNS {
+            if nt.contains(pat) {
+                add(
+                    "ap_refill",
+                    pat,
+                    raw,
+                    "AP/stamina refill or drink consumption UI",
+                );
+                break;
+            }
+        }
+
+        // Real money / billing
+        for pat in REAL_MONEY_PATTERNS {
+            if nt.contains(pat) {
+                add("real_money", pat, raw, "real-money / billing / pass UI");
+                break;
+            }
+        }
+        if matches_price_re(nt) {
+            add(
+                "real_money",
+                "price_jpy",
+                raw,
+                "real-currency price label detected",
+            );
+        }
+
+        // Gacha
+        if !is_passive_home_gacha {
+            for pat in GACHA_PATTERNS {
+                if nt.contains(pat) {
+                    add("gacha", pat, raw, "gacha pull / banner screen");
+                    break;
+                }
+            }
+        }
+
+        // Destructive exact terms
+        for pat in DESTRUCTIVE_EXACT {
+            if nt.contains(pat) {
+                add(
+                    "destructive_action",
+                    pat,
+                    raw,
+                    "irreversible deletion/conversion/overwrite UI",
+                );
+                break;
+            }
+        }
+
+        // Home / premium shop (always blocked even if 相談 somehow didn't match)
+        if !is_passive_home_shop {
+            for pat in SHOP_PATTERNS {
+                if nt.contains(pat) {
+                    add(
+                        "premium_shop",
+                        pat,
+                        raw,
+                        "out-of-produce shop or exchange screen",
+                    );
+                    break;
+                }
+            }
+        }
+
+        // Standalone 短縮 button/text (お仕事短縮 uses jewels)
+        if nt == "短縮" || nt.contains("時間短縮") {
+            add("jewel_spend", "短縮", raw, "time-skip/shorten costs jewels");
+        }
+    }
+
+    // 2. Cross-element destructive combos: e.g. title「メモリー」 + button「変換」/「削除」
+    //    (while allowing スキルカード削除 inside verified 相談!).
+    let has_destructive_subject = items
+        .iter()
+        .find(|it| DESTRUCTIVE_SUBJECTS.iter().any(|s| it.norm_text.contains(s)));
+    let has_destructive_verb = items
+        .iter()
+        .find(|it| DESTRUCTIVE_VERBS.iter().any(|v| it.norm_text.contains(v)));
+    if let (Some(subj), Some(verb)) = (has_destructive_subject, has_destructive_verb) {
+        let pat = format!("{}+{}", subj.norm_text, verb.norm_text);
+        let matched = format!("{} / {}", subj.raw, verb.raw);
+        add(
+            "destructive_action",
+            &pat,
+            &matched,
+            "destructive action paired with permanent inventory/account subject",
+        );
+    }
+
+    // 3. Purchase UI outside verified in-produce 相談 with Pポイント.
+    if !in_consult {
+        for it in items {
+            let nt = it.norm_text.as_str();
+            if nt.contains("購入確認") || nt == "購入" || nt == "購入する" || nt.contains("を購入")
+            {
+                add(
+                    "premium_shop",
+                    "購入",
+                    it.raw,
+                    "purchase UI outside verified in-produce 相談 (Pポイント)",
+                );
+                break;
+            }
+        }
+        // マニー currency outside 相談
+        for it in items {
+            let nt = it.norm_text.as_str();
+            if nt.contains("マニー") && MONEY_SPEND_CONTEXT.iter().any(|w| joined.contains(w)) {
+                add("premium_shop", "マニー", it.raw, "non-produce currency spending");
+                break;
+            }
+        }
+    }
+
+    // 4. If any hard danger matched, consult shop exemption is revoked!
+    let effective_consult = in_consult && matches.is_empty();
+
+    let mut categories: Vec<String> = Vec::new();
+    let mut cat_seen: HashSet<&str> = HashSet::new();
+    for m in &matches {
+        if cat_seen.insert(m.category.as_str()) {
+            categories.push(m.category.clone());
+        }
+    }
+
+    let screen_summary = if let Some(&first_dlg_idx) = dialog_indices.first() {
+        format!("dialog 「{}」", items[first_dlg_idx].raw)
+    } else if !items.is_empty() {
+        items
+            .iter()
+            .take(5)
+            .map(|it| it.raw)
+            .collect::<Vec<_>>()
+            .join(" | ")
+    } else {
+        "(empty scene)".to_string()
+    };
+
+    let report = DangerReport {
+        dangerous: !matches.is_empty(),
+        in_consult_shop: effective_consult,
+        matches,
+        categories,
+        screen_summary,
+    };
+    (report, is_home)
+}
+
+/// Classify irreversible-spend or destructive danger on `items`.
+///
+/// Never mutates state or panics. Returns a [`DangerReport`] with every matched rule,
+/// categories, whether the screen is verified in-produce 相談 (Pポイント), and a short summary.
+pub fn classify_danger(items: &[SceneItem]) -> DangerReport {
+    let (norm_items, dialog_indices) = prepare_items(items);
+    let (report, _) = classify_prepared(&norm_items, &dialog_indices);
+    report
+}
+
+// ───────────────────────────── tap veto & guard ─────────────────────────────
+
+fn is_confirm_label(label_norm: &str) -> bool {
+    !label_norm.is_empty()
+        && CONFIRM_LABELS
+            .iter()
+            .any(|c| label_norm == *c || label_norm.contains(*c))
+}
+
+fn is_escape_label(label_norm: &str) -> bool {
+    !label_norm.is_empty() && ESCAPE_LABELS.contains(&label_norm)
+}
+
+fn match_forbidden_label(label_norm: &str, in_consult_shop: bool) -> Option<(&'static str, &'static str)> {
+    for &pat in ALWAYS_FORBIDDEN_LABELS {
+        if label_norm.contains(pat) {
+            let cat = if pat.contains("ジュエル") || pat == "短縮" {
+                "jewel_spend"
+            } else if pat.contains("AP") {
+                "ap_refill"
+            } else if pat.contains("ガシャ") || pat.contains("ガチャ") || pat.contains("引く") {
+                "gacha"
+            } else if pat.contains("ショップ") {
+                "premium_shop"
+            } else if pat.contains("課金") || pat.contains("パス") {
+                "real_money"
+            } else if pat.contains("獲得量上昇") {
+                "boost_item"
+            } else {
+                "destructive_action"
+            };
+            return Some((cat, pat));
+        }
+    }
+    if !in_consult_shop {
+        if label_norm.contains("購入") {
+            return Some(("premium_shop", "購入"));
+        }
+        if label_norm.contains("削除") {
+            return Some(("destructive_action", "削除"));
+        }
+        if label_norm.contains("変換") {
+            return Some(("destructive_action", "変換"));
+        }
+    }
+    None
+}
+
+fn match_home_forbidden_tap(
+    label_norm: &str,
+    reason_norm: &str,
+) -> Option<(&'static str, &'static str, &'static str)> {
+    for &(token, cat) in HOME_FORBIDDEN_TAP_TOKENS {
+        if label_norm.contains(token) {
+            return Some((cat, token, "label"));
+        }
+        if reason_norm.contains(token) {
+            return Some((cat, token, "reason"));
+        }
+    }
+    None
+}
+
+fn is_safe_dialog_title(title_norm: &str, in_consult_shop: bool) -> bool {
+    if title_norm.is_empty() {
+        return false;
+    }
+    if SAFE_PRODUCE_DIALOGS.iter().any(|ok| title_norm.contains(ok)) {
+        // Purchase/delete confirms still require verified 相談 Pポイント context!
+        if !in_consult_shop
+            && (title_norm.contains("購入確認")
+                || title_norm.contains("交換確認")
+                || title_norm.contains("削除確認"))
+        {
+            return false;
+        }
+        return true;
+    }
+    false
+}
+
+/// Verify a planned tap against hard produce safety guardrails.
+///
+/// Returns a [`GuardDecision`] with `allowed == true` (`decision == "allow"`) or
+/// `allowed == false` (`decision == "block"`) plus structured `category`, `matched_text`,
+/// `block_reason`, and the underlying [`DangerReport`].
+pub fn check_tap(
+    items: &[SceneItem],
+    label: &str,
+    reason: &str,
+    policy: GuardPolicy,
+) -> GuardDecision {
+    let (norm_items, dialog_indices) = prepare_items(items);
+    let (report, is_home) = classify_prepared(&norm_items, &dialog_indices);
+    let label_norm = norm_guard_text(label);
+
+    let make_decision = |allowed: bool,
+                         category: Option<String>,
+                         matched_text: Option<String>,
+                         block_reason: Option<String>,
+                         report: DangerReport| {
+        GuardDecision {
+            allowed,
+            decision: if allowed { "allow" } else { "block" }.to_string(),
+            label: label.to_string(),
+            reason: reason.to_string(),
+            category,
+            matched_text,
+            block_reason,
+            in_consult_shop: report.in_consult_shop,
+            screen_summary: report.screen_summary.clone(),
+            categories: report.categories.clone(),
+            report,
+        }
+    };
+
+    // 1. Forbidden tap label check (never allowed even with allow_cancel).
+    if let Some((cat, pat)) = match_forbidden_label(&label_norm, report.in_consult_shop) {
+        return make_decision(
+            false,
+            Some(cat.to_string()),
+            Some(label.to_string()),
+            Some(format!("forbidden tap label matching `{pat}`")),
+            report,
+        );
+    }
+
+    // 1b. On the Home screen, also hard-block any tap whose label OR reason touches
+    //     ショップ / ガシャ / ガチャ / パス / ジュエル / 購入 (even though passive Home chrome is safe).
+    if is_home {
+        let reason_norm = norm_guard_text(reason);
+        if let Some((cat, pat, source)) = match_home_forbidden_tap(&label_norm, &reason_norm) {
+            let matched = if source == "label" { label } else { reason };
+            return make_decision(
+                false,
+                Some(cat.to_string()),
+                Some(matched.to_string()),
+                Some(format!("forbidden Home-screen tap {source} matching `{pat}`")),
+                report,
+            );
+        }
+    }
+
+    // 2. Scene-level danger check.
+    if report.dangerous && !(policy.allow_cancel && is_escape_label(&label_norm)) {
+        let first = &report.matches[0];
+        let cat = first.category.clone();
+        let matched = first.matched_text.clone();
+        let detail = if first.detail.is_empty() {
+            first.pattern.as_str()
+        } else {
+            first.detail.as_str()
+        };
+        let cats_joined = report.categories.join(", ");
+        let msg = format!("dangerous screen ({cats_joined}): {detail}");
+        return make_decision(false, Some(cat), Some(matched), Some(msg), report);
+    }
+
+    // 3. Blind-confirm & unexpected-popup guard.
+    if is_confirm_label(&label_norm) {
+        if !report.in_consult_shop {
+            for it in &norm_items {
+                if matches_standalone_ap_re(&it.norm_text) {
+                    return make_decision(
+                        false,
+                        Some("blind_confirm".to_string()),
+                        Some(it.raw.to_string()),
+                        Some(format!(
+                            "refusing confirm tap `{label}` while AP text is on screen"
+                        )),
+                        report,
+                    );
+                }
+                for &kw in CAUTION_KEYWORDS {
+                    if it.norm_text.contains(kw) {
+                        return make_decision(
+                            false,
+                            Some("blind_confirm".to_string()),
+                            Some(it.raw.to_string()),
+                            Some(format!(
+                                "refusing confirm tap `{label}` while caution keyword `{kw}` is on screen"
+                            )),
+                            report,
+                        );
+                    }
+                }
+            }
+        }
+
+        if !dialog_indices.is_empty() && !policy.allow_unknown_dialog {
+            for &dlg_idx in &dialog_indices {
+                let dlg = &norm_items[dlg_idx];
+                if is_safe_dialog_title(&dlg.norm_text, report.in_consult_shop) {
+                    continue;
+                }
+                // Ignore icon-OCR noise dialog boxes (e.g. `😎` with no Japanese/Latin characters)
+                // when verified in-produce 相談 context already has a safe confirmation header on screen.
+                if report.in_consult_shop
+                    && !has_jp_or_latin(&dlg.norm_text)
+                    && norm_items
+                        .iter()
+                        .any(|it| is_safe_dialog_title(&it.norm_text, true))
+                {
+                    continue;
+                }
+                return make_decision(
+                    false,
+                    Some("unexpected_popup".to_string()),
+                    Some(dlg.raw.to_string()),
+                    Some(format!(
+                        "refusing confirm tap `{label}` on unexpected dialog 「{}」",
+                        dlg.raw
+                    )),
+                    report,
+                );
+            }
+        }
+    }
+
+    make_decision(true, None, None, None, report)
+}
+
+/// Stateful safety guard carrying a policy and structured tap audit trail.
+#[derive(Debug, Clone, Default)]
+pub struct ProduceGuard {
+    pub policy: GuardPolicy,
+    audit_log: Vec<GuardAuditEntry>,
+}
+
+impl ProduceGuard {
+    pub fn new(policy: GuardPolicy) -> Self {
+        Self {
+            policy,
+            audit_log: Vec::new(),
+        }
+    }
+
+    pub fn strict() -> Self {
+        Self::new(GuardPolicy::strict())
+    }
+
+    pub fn classify(&self, items: &[SceneItem]) -> DangerReport {
+        classify_danger(items)
+    }
+
+    pub fn check_tap(
+        &mut self,
+        items: &[SceneItem],
+        label: &str,
+        reason: &str,
+        policy_override: Option<GuardPolicy>,
+        ts: f64,
+    ) -> GuardDecision {
+        let effective = policy_override.unwrap_or(self.policy);
+        let dec = check_tap(items, label, reason, effective);
+        self.audit_log.push(GuardAuditEntry {
+            ts,
+            decision: dec.decision.clone(),
+            label: dec.label.clone(),
+            reason: dec.reason.clone(),
+            category: dec.category.clone(),
+            matched_text: dec.matched_text.clone(),
+            block_reason: dec.block_reason.clone(),
+            in_consult_shop: dec.in_consult_shop,
+            screen_summary: dec.screen_summary.clone(),
+            categories: dec.categories.clone(),
+        });
+        dec
+    }
+
+    pub fn audit_log(&self) -> &[GuardAuditEntry] {
+        &self.audit_log
+    }
+
+    pub fn blocked_count(&self) -> usize {
+        self.audit_log
+            .iter()
+            .filter(|e| e.decision == "block")
+            .count()
+    }
+
+    pub fn block_events(&self) -> Vec<&GuardAuditEntry> {
+        self.audit_log
+            .iter()
+            .filter(|e| e.decision == "block")
+            .collect()
+    }
+
+    pub fn clear_audit_log(&mut self) {
+        self.audit_log.clear();
+    }
+}

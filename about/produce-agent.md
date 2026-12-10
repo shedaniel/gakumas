@@ -35,15 +35,15 @@ All of this domain logic lives in **`crates/gk-produce`** (`pick.rs`, with zero 
 - **Fast enough for live play:** A 32-deal decision on a 20-card deck completes in **~24–54 ms** in Rust (including P-drink-aware rollouts, cutting drink-pick latency by >40% over the old per-deal Python loop), returning ranked scores and marginal deltas that are logged directly into the produce trace.
 - **`recommend_week_action`:** Scores weekly schedule choices (Vo/Da/Vi/Legend lessons, おいこみ, 授業, 相談, 活動支給, おでかけ, 休む) in Rust against remaining weeks, stamina reserves, upcoming W10 midterm / W18 final exams, idol stat weights, and the 3000 stat cap.
 
-## Hard safety guardrails (`produce_guard.py`)
+## Hard safety guardrails (`gk-produce` / `produce_guard.py`)
 
-Because Produce spends real AP and sits one misclick away from irreversible account actions, **every** screen and tap passes through `ProduceGuard` (`server/gk/agent/produce_guard.py`) as a hard code gate:
+Because Produce spends real AP and sits one misclick away from irreversible account actions, **every** screen and tap passes through the shared Rust guardrail engine in **`crates/gk-produce/src/guard.rs`** (exposed via `gk_py` behind the thin `server/gk/agent/produce_guard.py` facade so desktop automation and future Android companion advisors share one rule set):
 
 | Always blocked (`GuardBlocked` → immediate abort) | Explicitly permitted |
 |---|---|
-| Paid currency / jewel (ジュエル / 石) spends | Verified in-produce **相談** purchases using **Pポイント** |
-| AP回復 / APドリンク / stamina-refill dialogs | Normal produce navigation, card/drink picks, lessons, and exams |
-| Real-money / shop purchases & パス購入 | — |
+| Paid currency / jewel (ジュエル / 石) spends | Verified in-produce **相談** / **特別指導** actions using **Pポイント** (including `交換確認`, `相談終了確認`, and in-produce `強化`/`削除` card pickers) |
+| AP回復 / APドリンク / stamina-refill dialogs | Normal produce navigation, card/drink picks, lessons, exams, and `プロデュース再開` |
+| Real-money / shop purchases & パス購入 | Bare Home screen passive chrome (while taps touching `ショップ`/`ガシャ`/`ガチャ`/`パス`/`ジュエル`/`購入` remain hard-blocked) |
 | ガシャ pulls | — |
 | メモリー削除 / 変換 & サポート変換 | — |
 | おまかせ編成 overwrites & 獲得量上昇アイテム ticks | — |
