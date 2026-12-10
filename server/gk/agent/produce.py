@@ -266,6 +266,7 @@ _WEEK_NUM_RE = re.compile(r"(?:(\d{1,2})\s*週目|WEEK\s*(\d{1,2}))", re.IGNOREC
 _AP_TRANSITION_RE = re.compile(r"(\d{1,3})\s*[→\-ー>]+\s*(\d{1,3})")
 _CARD_PICK_PROMPT_RE = re.compile(r"受け取る.{0,12}(?:スキルカード|カード|ルド|ド).*選")
 _DRINK_PICK_PROMPT_RE = re.compile(r"受け取る.{0,8}(?:Pドリンク|ドリンク).*選")
+_PITEM_PICK_PROMPT_RE = re.compile(r"受け取る.{0,8}(?:Pアイテム|アイテム|アイテ).*選")
 _STAT_GAIN_POPUP_RE = re.compile(r"(?:Vo|Da|Vi)\.?が\d+上昇")
 _RANK_TOKEN_EXACT: frozenset[str] = frozenset({
     "F", "F+", "E", "E+", "D", "D+", "C", "C+", "B", "B+", "A", "A+", "S", "S+", "SS", "SS+",
@@ -661,11 +662,19 @@ def inspect_produce_screen(scene: Any, *, guard: ProduceGuard | None = None) -> 
     popup_hits = [w for w in _POPUP_REWARD_MARKERS if _clean(w) in joined]
     if _STAT_GAIN_POPUP_RE.search(joined):
         popup_hits.append("stat_gain")
+    receive_btn = next(
+        (
+            e for e in v.elements
+            if e.kind == "button" and _clean(e.text) == "受け取る" and e.centre[1] >= 0.75
+        ),
+        None,
+    )
     if (
         not popup_hits
         and not has_schedule_prompt
         and not has_fast_forward
         and not week_action_els
+        and receive_btn is None
         and any(w in joined for w in ("ターン開始時", "レッスン終了時", "営業終了時"))
     ):
         popup_hits.append("pitem_popup")
@@ -749,27 +758,63 @@ def inspect_produce_screen(scene: Any, *, guard: ProduceGuard | None = None) -> 
         return ScreenInfo("consult", danger, cues, "in-produce 相談 shop")
 
     # 9. P-drink / P-item pick / swap modal (check before card_pick when `Pドリンク`/`Pアイテム` is explicit).
+    has_card_chrome = any(w in joined for w in ("獲得ガイド", "カード除去", "力ード除去", "再抽選"))
+
+    pitem_pick_words = ("受け取るPアイテム", "Pアイテム選択", "Pアイテム獲得")
+    pitem_hits = [w for w in pitem_pick_words if _clean(w) in joined]
+    if not pitem_hits and _PITEM_PICK_PROMPT_RE.search(joined):
+        pitem_hits.append("受け取るPアイテム")
+    if pitem_hits:
+        return ScreenInfo("drink_pick", danger, tuple(pitem_hits), "P-item pick")
+
     drink_pick_words = (
         "Pドリンク選択", "Pドリンク獲得", "Pドリンク交換", "獲得するPドリンク", "Pドリンク入れ替え", "受け取るPドリンク",
-        "受け取るPアイテム", "Pアイテム選択", "Pアイテム獲得",
     )
     drink_hits = [w for w in drink_pick_words if _clean(w) in joined]
     if not drink_hits and _DRINK_PICK_PROMPT_RE.search(joined):
         drink_hits.append("受け取るPドリンク")
-    if not drink_hits and "受け取る" in joined and not any(w in joined for w in ("獲得ガイド", "カード除去", "再抽選")):
-        # Selected real P-drink picker (`10b_pdrink_selected.jpg`): `受け取る` primary + matched drink name at top.
-        if parse_drink_offers(v).candidates:
-            drink_hits.append("受け取る+drink")
     if drink_hits:
         return ScreenInfo("drink_pick", danger, tuple(drink_hits), "P-drink pick")
 
     # 10. Card pick modal (3 skill cards + optional skip / reroll / remove / 獲得ガイド).
-    card_pick_words = ("スキルカード選択", "スキルカード獲得", "獲得するスキルカード", "スキルカードチェンジ", "カード獲得", "獲得ガイド", "カード除去")
+    card_pick_words = (
+        "スキルカード選択", "スキルカード獲得", "獲得するスキルカード", "スキルカードチェンジ",
+        "カード獲得", "獲得ガイド", "カード除去", "力ード除去",
+    )
     card_hits = [w for w in card_pick_words if _clean(w) in joined]
     if not card_hits and _CARD_PICK_PROMPT_RE.search(joined):
         card_hits.append("受け取るスキルカード")
+    if not card_hits and receive_btn is not None and "再抽選" in joined:
+        card_hits.append("受け取る+再抽選")
     if card_hits:
         return ScreenInfo("card_pick", danger, tuple(card_hits), "skill card pick")
+
+    # 10b. Headerless selected 2-step picker modals: once an item is selected, the prompt
+    #      `受け取る〇〇を選んでください。` is replaced by the item's name & effect description
+    #      while the bottom `受け取る` button becomes enabled (`primary`).
+    if receive_btn is not None or ("受け取る" in joined and not has_card_chrome):
+        if not has_card_chrome and parse_drink_offers(v).candidates:
+            return ScreenInfo("drink_pick", danger, ("受け取る+drink",), "P-drink pick")
+        if parse_card_offers(v).candidates:
+            return ScreenInfo("card_pick", danger, ("受け取る+card",), "skill card pick")
+        if (
+            receive_btn is not None
+            and not has_card_chrome
+            and not any(w in joined for w in ("プレゼント", "ミッション", "一括"))
+        ):
+            has_produce_hud = (
+                any(
+                    w in joined
+                    for w in ("中間試験", "最終試験", "審査基準", "審查基準", "審査基准", "審查基准", "中間まで", "最終まで")
+                )
+                or _parse_stamina_from_elements(v)[0] is not None
+            )
+            has_modal_preview = any(
+                e.kind == "text" and 0.34 <= e.centre[1] <= 0.62 and len(_clean(e.text)) >= 2
+                for e in v.elements
+            )
+            if has_produce_hud or (receive_btn.state == "primary" and has_modal_preview):
+                return ScreenInfo("drink_pick", danger, ("受け取る+pitem",), "P-item pick")
 
     # 11. Weekly schedule screen.
     if looks_like_week_schedule:
@@ -1325,6 +1370,8 @@ class DrinkPickScreen:
     confirm_el: El | None = None
     replace_els: list[El] = field(default_factory=list)
     slot_count: int = 3
+    is_pitem: bool = False
+    selected_name: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -1334,6 +1381,8 @@ class DrinkPickScreen:
             "confirm_enabled": self.confirm_el is not None and self.confirm_el.state != "dim",
             "replace_slots": len(self.replace_els),
             "slot_count": self.slot_count,
+            "is_pitem": self.is_pitem,
+            "selected_name": self.selected_name,
         }
 
 
@@ -1528,10 +1577,25 @@ def parse_card_offers(scene: Any, *, card_names: Sequence[str] | None = None) ->
     )
 
 
+def _extract_picker_selected_title(v: View) -> str | None:
+    """Extract the centered preview title text (e.g. `はつぼしメダル(橙)`) from a selected 2-step picker modal."""
+    cands = [
+        e for e in v.elements
+        if e.kind == "text" and 0.35 <= e.centre[1] <= 0.43 and 0.20 <= e.centre[0] <= 0.80
+    ]
+    cands.sort(key=lambda e: (e.centre[1], abs(e.centre[0] - 0.5)))
+    for e in cands:
+        txt = e.text.strip()
+        if txt and not _is_ui_or_effect_text(txt):
+            return txt
+    return None
+
+
 def parse_drink_offers(scene: Any, *, drink_names: Sequence[str] | None = None) -> DrinkPickScreen:
-    """Parse candidate P-drinks and action buttons on a P-drink pick / swap screen."""
+    """Parse candidate P-drinks (or P-items) and action buttons on a P-drink / P-item pick / swap screen."""
     v = _as_view(scene)
     names = tuple(drink_names) if drink_names is not None else _drink_names()
+    joined = " ".join(_all_texts(v))
     replace_els = [
         e for e in v.elements
         if e.kind == "button" and any(w in _clean(e.text) for w in ("入れ替え", "交換", "破棄して獲得"))
@@ -1541,12 +1605,35 @@ def parse_drink_offers(scene: Any, *, drink_names: Sequence[str] | None = None) 
         if _clean(e.text) == "NEW" and 0.58 <= e.centre[1] <= 0.66
     ]
     slot_count = 2 if len(new_badges) == 2 and all(0.32 <= b.centre[0] <= 0.68 for b in new_badges) else 3
+    candidates = _extract_offers(v, names, kind="drink", with_prices=False)
+    confirm_el = _find_any(v, ("受け取る", "獲得する", "獲得", "交換する", "交換", "決定する", "決定"), ("button",))
+    explicit_pitem = (
+        any(w in joined for w in ("受け取るPアイテム", "Pアイテム選択", "Pアイテム獲得", "Pアイテム"))
+        or bool(_PITEM_PICK_PROMPT_RE.search(joined))
+    )
+    explicit_drink = (
+        any(w in joined for w in ("Pドリンク", "ドリンク"))
+        or bool(_DRINK_PICK_PROMPT_RE.search(joined))
+    )
+    confirm_receive_primary = (
+        confirm_el is not None and _clean(confirm_el.text) == "受け取る" and confirm_el.state == "primary"
+    )
+    is_pitem = explicit_pitem or (not explicit_drink and not candidates and confirm_receive_primary)
+    selected_name: str | None = None
+    if confirm_receive_primary:
+        selected_name = (
+            _extract_picker_selected_title(v)
+            if is_pitem
+            else (candidates[0].name if candidates else _extract_picker_selected_title(v))
+        )
     return DrinkPickScreen(
-        candidates=_extract_offers(v, names, kind="drink", with_prices=False),
+        candidates=[] if explicit_pitem else candidates,
         skip_el=_find_any(v, ("受け取らない", "スキップ", "SKIP", "破棄"), ("button", "text")),
-        confirm_el=_find_any(v, ("受け取る", "獲得する", "獲得", "交換する", "交換", "決定する", "決定"), ("button",)),
+        confirm_el=confirm_el,
         replace_els=replace_els,
         slot_count=slot_count,
+        is_pitem=is_pitem,
+        selected_name=selected_name,
     )
 
 
@@ -2383,8 +2470,20 @@ def scout_scene(
         dp = parse_drink_offers(v)
         result["parsed"] = dp.to_dict()
         cand_names = [d.name for d in dp.candidates]
-        # Real 2-step P-drink picker: once a drink icon is tapped, `受け取る` turns `primary` (orange).
+        # Real 2-step P-drink / P-item picker: once an icon is tapped, `受け取る` turns `primary` (orange).
         if dp.confirm_el is not None and _clean(dp.confirm_el.text) == "受け取る" and dp.confirm_el.state == "primary":
+            if dp.is_pitem:
+                picked_name = dp.selected_name
+                result["recommendation"] = {
+                    "pick": picked_name,
+                    "action": "confirm_pitem",
+                }
+                result["planned_tap"] = {
+                    "label": dp.confirm_el.text,
+                    "point": list(dp.confirm_el.centre),
+                    "reason": f"confirm selected P-item ({picked_name or 'selected'})",
+                }
+                return result
             picked_name = cand_names[0] if cand_names else None
             resulting = list(st.drinks)
             if picked_name and len(resulting) < produce_pick.DEFAULT_MAX_DRINK_SLOTS:
@@ -2400,7 +2499,7 @@ def scout_scene(
                 "reason": f"confirm selected P-drink ({picked_name or 'selected'})",
             }
             return result
-        if cand_names:
+        if cand_names and not dp.is_pitem:
             ranked = produce_pick.rank_drink_picks(
                 st.to_state_cfg(),
                 cand_names,
@@ -2435,12 +2534,20 @@ def scout_scene(
         elif dp.confirm_el is not None and _clean(dp.confirm_el.text) == "受け取る":
             slots = PICK_SLOT_2_POINTS if dp.slot_count == 2 else PICK_SLOT_3_POINTS
             slot_pt = list(slots[0])
-            result["recommendation"] = {"pick": None, "action": "select_drink_slot"}
-            result["planned_tap"] = {
-                "label": "Pドリンク選択",
-                "point": slot_pt,
-                "reason": f"select P-drink slot 1/{dp.slot_count} (1st tap)",
-            }
+            if dp.is_pitem:
+                result["recommendation"] = {"pick": None, "action": "select_pitem_slot"}
+                result["planned_tap"] = {
+                    "label": "Pアイテム選択",
+                    "point": slot_pt,
+                    "reason": f"select P-item slot 1/{dp.slot_count} (1st tap)",
+                }
+            else:
+                result["recommendation"] = {"pick": None, "action": "select_drink_slot"}
+                result["planned_tap"] = {
+                    "label": "Pドリンク選択",
+                    "point": slot_pt,
+                    "reason": f"select P-drink slot 1/{dp.slot_count} (1st tap)",
+                }
         return result
 
     if info.kind == "consult":

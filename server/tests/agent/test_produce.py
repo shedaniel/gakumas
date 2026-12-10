@@ -1400,5 +1400,94 @@ def test_live_consult_upgrade_delete_pickers_and_tokubetsu_shido():
     assert produce.parse_week_status(effect_noise).options == []
 
 
+def test_post_midterm_pitem_3pick_unselected_and_selected_and_headerless_pickers(tmp_path: Path):
+    # Live regression from `39_midterm_pitem_pick.jpg`: unselected post-midterm P-item 3-pick.
+    pitem_unselected = _view(
+        _el("button", "中間試験 888", 0.044, 0.029, 0.222, 0.092, state="secondary"),
+        _el("button", "300 審查基準", 0.735, 0.029, 0.222, 0.092, state="secondary"),
+        _el("button", "受け取る", 0.322, 0.825, 0.356, 0.062, state="dim"),
+        _el("text", "3/36", 0.465, 0.050, 0.124, 0.030),
+        _el("text", "10", 0.537, 0.083, 0.072, 0.029),
+        _el("text", "受け取るPアイテムを選んでください。", 0.206, 0.479, 0.574, 0.024),
+        ts=1.0,
+    )
+    guard = ProduceGuard()
+    rep_u = produce.scout_scene(pitem_unselected, guard=guard)
+    assert rep_u["screen"] == "drink_pick"
+    assert rep_u["parsed"]["is_pitem"] is True
+    assert rep_u["recommendation"]["action"] == "select_pitem_slot"
+    assert rep_u["planned_tap"]["label"] == "Pアイテム選択"
+    assert rep_u["planned_tap"]["point"] == list(produce.PICK_SLOT_3_POINTS[0])
+    assert guard.check_tap(pitem_unselected, rep_u["planned_tap"]["label"], rep_u["planned_tap"]["reason"])["decision"] == "allow"
+
+    # Live regression from `39b_midterm_pitem_selected.jpg`: prompt replaced by item name + effect,
+    # and bottom `受け取る` button turns `primary`.
+    pitem_selected = _view(
+        _el("button", "中間試験 888", 0.044, 0.029, 0.222, 0.092, state="secondary"),
+        _el("button", "300 審查基準", 0.735, 0.029, 0.222, 0.092, state="secondary"),
+        _el("button", "受け取る", 0.324, 0.826, 0.354, 0.059, state="primary"),
+        _el("text", "3/36", 0.463, 0.050, 0.126, 0.030),
+        _el("text", "10", 0.539, 0.083, 0.070, 0.029),
+        _el("text", "はつぼしメダル(橙)", 0.298, 0.389, 0.385, 0.028),
+        _el("text", "レッスン開始時、スド（R以上）が", 0.157, 0.430, 0.668, 0.028),
+        _el("text", "21枚以上の場合、", 0.152, 0.458, 0.272, 0.029),
+        _el("text", "好調5ターン", 0.285, 0.488, 0.202, 0.025),
+        ts=2.0,
+    )
+    rep_s = produce.scout_scene(pitem_selected, guard=guard)
+    assert rep_s["screen"] == "drink_pick"
+    assert rep_s["parsed"]["is_pitem"] is True
+    assert rep_s["parsed"]["selected_name"] == "はつぼしメダル(橙)"
+    assert rep_s["recommendation"]["action"] == "confirm_pitem"
+    assert rep_s["recommendation"]["pick"] == "はつぼしメダル(橙)"
+    assert "resulting_drinks" not in rep_s["recommendation"]
+    assert rep_s["planned_tap"]["label"] == "受け取る"
+    assert guard.check_tap(pitem_selected, rep_s["planned_tap"]["label"], rep_s["planned_tap"]["reason"])["decision"] == "allow"
+
+    # Selected P-item whose effect mentions `ターン開始時` / `レッスン終了時` must NOT be misclassified as `popup_reward`.
+    pitem_turn_start = _view(
+        _el("button", "中間試験 888", 0.044, 0.029, 0.222, 0.092, state="secondary"),
+        _el("button", "300 審查基準", 0.735, 0.029, 0.222, 0.092, state="secondary"),
+        _el("button", "受け取る", 0.324, 0.826, 0.354, 0.059, state="primary"),
+        _el("text", "はつぼしブレス", 0.298, 0.389, 0.385, 0.028),
+        _el("text", "ターン開始時、好調2ターン", 0.157, 0.430, 0.668, 0.028),
+    )
+    rep_ts = produce.scout_scene(pitem_turn_start)
+    assert rep_ts["screen"] == "drink_pick"
+    assert rep_ts["planned_tap"]["label"] == "受け取る"
+
+    # Live `produce_play` across unselected -> selected P-item taps slot 1 then `受け取る` without adding to `state.drinks`.
+    r = FakeProduceRun(
+        [pitem_unselected, pitem_selected],
+        args={"dry_run": "0", "plan": "センス", "max_steps": "2"},
+        data_dir=tmp_path,
+    )
+    asyncio.run(produce.produce_play(r))
+    assert [lbl for lbl, _, _ in r.taps] == ["Pアイテム選択", "受け取る"]
+    saved = json.loads(next((tmp_path / "produce" / "runs").glob("*.json")).read_text(encoding="utf-8"))
+    assert saved["drinks"] == []
+
+    # Headerless selected skill card picker (prompt replaced by card name, no 獲得ガイド/カード除去/再抽選)
+    # still classifies as `card_pick` and confirms via `受け取る`.
+    card_selected_headerless = _view(
+        _el("button", "中間まで 6週", 0.044, 0.029, 0.222, 0.092, state="secondary"),
+        _el("text", "静かな意志+", 0.380, 0.390, 0.239, 0.031),
+        _el("text", "集中+4", 0.304, 0.462, 0.109, 0.025),
+        _el("button", "受け取る", 0.324, 0.826, 0.354, 0.059, state="primary"),
+    )
+    rep_ch = produce.scout_scene(card_selected_headerless)
+    assert rep_ch["screen"] == "card_pick"
+    assert rep_ch["recommendation"]["pick"] == "静かな意志+"
+    assert rep_ch["planned_tap"]["label"] == "受け取る"
+
+    # Kanji `力ード除去` (PP-OCR `力` for katakana `カ`) still classifies as `card_pick`.
+    card_kanji_ka = _view(
+        _el("button", "力ード除去", 0.074, 0.834, 0.209, 0.040, state="dim"),
+        _el("button", "受け取る", 0.293, 0.823, 0.391, 0.066, state="secondary"),
+    )
+    assert produce.classify_produce_screen(card_kanji_ka) == "card_pick"
+
+
+
 
 
