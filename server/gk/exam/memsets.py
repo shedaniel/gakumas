@@ -60,7 +60,7 @@ from .stage import build
 
 TYPES = ("vo", "da", "vi")
 MAX_SCORE_STAGES = {24}   # as gk.agent.road: stages scored for points, not rank
-RACE_Z = 2.0              # the race resolves the top set once it leads by this many paired SE (memform.equivalent_sets)
+RACE_Z = 2.0
 BIG = 1e9                 # utility weight of reaching the target (above any score)
 RACE_SEED_OFFSET = 100000  # race seeds apart from the greedy screen's: the finalists are re-tested on fresh draws
 # The おすすめ効果 (plan) of the Main → the road schedule family (docs/architecture.md, Master data).

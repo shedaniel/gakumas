@@ -33,7 +33,7 @@ import time
 
 from .sim import REST, State, apply, choice_points, end_turn, legal_actions, playable, shuffle_pile
 
-RACE_Z = 2.5   # the race drops a candidate this many standard errors below the leader (deals.equivalent too)
+RACE_Z = 2.5
 W_FOCUS = 1.0
 W_GOOD = 4.0
 W_PERFECT = 3.0

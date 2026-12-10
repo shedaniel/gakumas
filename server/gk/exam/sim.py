@@ -162,7 +162,7 @@ def new_state(deck: list[Card], turns: list[float], stamina: int, rng: random.Ra
     s.whim = {}
     s.forced = ()
     s.chosen = ()
-    s.known = 0           # the top cards of the draw pile whose order is known (a fixed deal, gk.exam.deals)
+    s.known = 0
     for i, c in enumerate(deck):   # 成長 effects watch from the start
         for e in c.effects:
             if isinstance(e, Growth):
