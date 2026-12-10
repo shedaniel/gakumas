@@ -3910,6 +3910,103 @@ def test_live_clipped_home_screen_classifies_as_lobby_and_plans_resume_produce()
     assert rep["planned_tap"]["point"] == pytest.approx([0.259 + 0.374 / 2, 0.747 + 0.086 / 2], abs=1e-3)
 
 
+def test_live_produce_complete_screen_classified_as_result_and_taps_next_fallback(tmp_path: Path):
+    """Exact live `プロデュース完了` OCR (split top-right `プロデュース` + `完了`, `PLv`, `獲得アイテム`,
+    `プロデース履歴`, white-on-orange `→ 次へ` button missed by RapidOCR) must classify as `result`,
+    plan a guarded fallback tap at `PRODUCE_COMPLETE_NEXT_POINT` (0.50, 0.907), avoid clobbering
+    `score` with the fan count `961,452`, and finish cleanly upon returning to `lobby` with
+    `post_produce=True` without starting a 2nd run.
+    """
+    raw_items = [
+        ("text", "プロデュース", [0.541, 0.008, 0.385, 0.066]),
+        ("text", "完了", [0.683, 0.047, 0.135, 0.044]),
+        ("text", "PLv", [0.541, 0.085, 0.069, 0.023]),
+        ("text", "60", [0.572, 0.11, 0.08, 0.032]),
+        ("text", "あと51,730", [0.796, 0.135, 0.174, 0.029]),
+        ("text", "961,452", [0.739, 0.208, 0.194, 0.031]),
+        ("text", "獲得アイテム", [0.539, 0.41, 0.237, 0.028]),
+        ("text", "イベント", [0.544, 0.466, 0.144, 0.028]),
+        ("text", "プロデュース", [0.552, 0.581, 0.2, 0.024]),
+        ("text", "プロデース履歴", [0.713, 0.895, 0.239, 0.025]),
+    ]
+    live_complete = View([El(kind=k, box=tuple(b), text=t) for k, t, b in raw_items], ts=3100.0)
+
+    guard = ProduceGuard()
+    info = produce.inspect_produce_screen(live_complete, guard=guard)
+    assert info.kind == "result"
+    assert info.danger.dangerous is False
+
+    st = produce.ProduceState(run_id="live-complete", final_rank="A", final_score=8453)
+    rep = produce.scout_scene(live_complete, st, guard=guard)
+    assert rep["screen"] == "result"
+    assert rep["parsed"]["score"] is None
+    assert rep["recommendation"]["action"] == "advance_result"
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "次へ"
+    assert rep["planned_tap"]["point"] == pytest.approx(list(produce.PRODUCE_COMPLETE_NEXT_POINT), abs=1e-4)
+
+    # ProduceGuard must allow the planned tap cleanly on this scene.
+    check = guard.check_tap(live_complete, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])
+    assert check["decision"] == "allow"
+
+    # Layout fallback without the split header (`PLv` + `獲得アイテム` + `プロデース履歴`).
+    no_header = View(
+        [El(kind=k, box=tuple(b), text=t) for k, t, b in raw_items[2:]],
+        ts=3101.0,
+    )
+    rep_layout = produce.scout_scene(no_header, guard=ProduceGuard())
+    assert rep_layout["screen"] == "result"
+    assert rep_layout["planned_tap"] is not None
+    assert rep_layout["planned_tap"]["point"] == pytest.approx(list(produce.PRODUCE_COMPLETE_NEXT_POINT), abs=1e-4)
+
+    # Explicit OCR exit/advance button (`ホームへ`) is preferred over the fallback coordinate.
+    with_explicit_btn = View(
+        [
+            *[El(kind=k, box=tuple(b), text=t) for k, t, b in raw_items],
+            El(kind="button", box=(0.33, 0.87, 0.34, 0.06), text="ホームへ"),
+        ],
+        ts=3102.0,
+    )
+    rep_btn = produce.scout_scene(with_explicit_btn, guard=ProduceGuard())
+    assert rep_btn["screen"] == "result"
+    assert rep_btn["planned_tap"] is not None
+    assert rep_btn["planned_tap"]["label"] == "ホームへ"
+    assert rep_btn["planned_tap"]["point"] == pytest.approx([0.50, 0.90], abs=1e-3)
+
+    # End-to-end `produce_play`: tapping `次へ` on `プロデュース完了` -> `lobby` finishes Run #1
+    # cleanly (`post_produce=True`, `status="done"`) without tapping `プロデュース` for a 2nd run.
+    lobby_after = _view(
+        _el("button", "プロデュース", 0.50, 0.78, 0.30, 0.07, state="primary"),
+        _el("button", "ミッション", 0.80, 0.12, 0.15, 0.04),
+        _el("button", "プレゼント", 0.80, 0.20, 0.15, 0.04),
+        ts=3105.0,
+    )
+    run = FakeProduceRun(
+        [live_complete, lobby_after],
+        args={"dry_run": "0", "max_steps": "10"},
+        data_dir=tmp_path / "live_complete_to_lobby",
+    )
+    summary = asyncio.run(produce.produce_play(run))
+    assert "produce complete" in summary
+    assert len(run.taps) == 1
+    assert run.taps[0][0] == "次へ"
+    assert list(run.taps[0][2]) == pytest.approx(list(produce.PRODUCE_COMPLETE_NEXT_POINT), abs=1e-4)
+
+    saved = json.loads(next((tmp_path / "live_complete_to_lobby" / "produce" / "runs").glob("*.json")).read_text())
+    assert saved["status"] == "done"
+    assert saved["post_produce"] is True
+    assert saved["final_score"] is None
+    assert len(saved["guard_audit"]) == 1
+    assert saved["guard_audit"][0]["decision"] == "allow"
+
+    # `scout_scene` on `lobby` with `post_produce=True` returns `action="finish"` and no tap.
+    rep_lobby = produce.scout_scene(lobby_after, produce.ProduceState(run_id="done", post_produce=True))
+    assert rep_lobby["screen"] == "lobby"
+    assert rep_lobby["recommendation"]["action"] == "finish"
+    assert rep_lobby["planned_tap"] is None
+
+
+
 
 
 

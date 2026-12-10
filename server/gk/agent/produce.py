@@ -74,6 +74,9 @@ LEGEND_TOGGLE_POINT: tuple[float, float] = (round(65 / 539.0, 4), round(590 / 95
 SETUP_NEXT_POINT: tuple[float, float] = (0.50, 0.845)
 EXAM_RANKING_NEXT_POINT: tuple[float, float] = (0.50, 0.886)
 TAP_TO_NEXT_POINT: tuple[float, float] = (0.50, 0.895)
+# Live `プロデュース完了` (540x960) orange bottom-center `→ 次へ` pill button:
+# px bbox x=[175, 365] y=[841, 900], center (270.0, 870.5) -> (0.500, 0.907).
+PRODUCE_COMPLETE_NEXT_POINT: tuple[float, float] = (0.50, 0.907)
 POPUP_DISMISS_POINT: tuple[float, float] = (0.50, 0.81)
 # Safe center-lower tap point for `活動支給` / `差し入れ` gift boxes & static in-produce HUD cutscenes
 # (confirmed from live `45_week13_katsudo_shikyu.jpg`: clears top HUD y<0.13 and bottom bar y>0.90).
@@ -727,6 +730,35 @@ def _is_generated_memory_detail_view(v: View, joined: str) -> bool:
     )
 
 
+def _is_produce_complete_view(v: View, joined: str) -> bool:
+    """Return True for the end-of-produce `プロデュース完了` summary screen.
+
+    RapidOCR splits the top-right header (`プロデュース` / `完了`) across two text elements
+    and may drop the white-on-orange `→ 次へ` pill label at the bottom center.
+    Also matches the `PLv` + `獲得アイテム` + `プロデュース履歴`/`プロデース履歴` layout.
+    """
+    if any(e.kind == "dialog" for e in v.elements):
+        return False
+    has_split_header = (
+        any(
+            e.centre[1] < 0.20 and e.centre[0] >= 0.40 and _clean(e.text) == "プロデュース"
+            for e in v.elements
+        )
+        and any(
+            e.centre[1] < 0.20 and e.centre[0] >= 0.40 and _clean(e.text) == "完了"
+            for e in v.elements
+        )
+    )
+    if has_split_header:
+        return True
+    has_history = any(w in joined for w in ("プロデュース履歴", "プロデース履歴"))
+    if "PLV" in joined.upper() and "獲得アイテム" in joined and has_history:
+        return True
+    if "プロデュース完了" in joined and ("PLV" in joined.upper() or "獲得アイテム" in joined or has_history):
+        return True
+    return False
+
+
 def _is_result_generate_label(label: str) -> bool:
     return _clean(label) in ("生成", "生成する")
 
@@ -996,6 +1028,8 @@ def inspect_produce_screen(
         res_hits.append("MEMORY")
     if not res_hits and _is_generated_memory_detail_view(v, joined):
         res_hits.extend(["generated_memory_detail", "次へ"])
+    if not res_hits and _is_produce_complete_view(v, joined):
+        res_hits.append("プロデュース完了")
     if not res_hits:
         bottom_tap_el = _find_bottom_tap_el(v)
         tap_to_next_res_el = _find_tap_to_next_el(v)
@@ -2879,13 +2913,20 @@ def parse_result_screen(scene: Any) -> dict[str, Any]:
     )
     is_memory_reveal = (bottom_tap_el is not None or tap_to_next_el is not None) and has_memory_ability_cue
     is_generated_memory_detail = _is_generated_memory_detail_view(v, joined)
+    is_produce_complete = _is_produce_complete_view(v, joined)
     is_terminal_text = any(_clean(w) in joined for w in _RESULT_TERMINAL_PHRASES)
     score = None
     if m := _SCORE_RE.search(joined):
         score = int(m.group(1).replace(",", ""))
     elif m := re.search(r"(\d[\d,]{2,7})\s*Pt", joined, re.IGNORECASE):
         score = int(m.group(1).replace(",", ""))
-    elif not (is_memory_photo or is_memory_generate or is_memory_reveal or is_generated_memory_detail):
+    elif not (
+        is_memory_photo
+        or is_memory_generate
+        or is_memory_reveal
+        or is_generated_memory_detail
+        or is_produce_complete
+    ):
         numeric_scores: list[int] = []
         for e in v.elements:
             if e.kind == "button":
@@ -2899,7 +2940,19 @@ def parse_result_screen(scene: Any) -> dict[str, Any]:
         # Strictly target the bottom `次へ` button (y >= 0.82); never tap メモリー変換 / 再生成 / tabs.
         done_el = _find_bottom_next_el(v)
     else:
-        result_btn_words = ("生成", "生成する", "完了", "終了", "プロデュース終了", "次へ", "決定", "OK", "閉じる")
+        result_btn_words = (
+            "生成",
+            "生成する",
+            "完了",
+            "終了",
+            "プロデュース終了",
+            "次へ",
+            "ホームへ",
+            "プロデュースへ",
+            "決定",
+            "OK",
+            "閉じる",
+        )
         result_btn_clean = tuple(_clean(w) for w in result_btn_words)
         bottom_btns = [
             e for e in v.elements
@@ -2913,6 +2966,18 @@ def parse_result_screen(scene: Any) -> dict[str, Any]:
             active_btns = [e for e in v.elements if e.kind == "button" and e.state != "dim"]
             done_el = next(
                 (e for w in result_btn_clean for e in active_btns if _clean(e.text) == w),
+                None,
+            )
+        if done_el is None and is_produce_complete:
+            complete_text_words = tuple(
+                _clean(w) for w in ("終了", "完了", "次へ", "ホームへ", "プロデュースへ", "OK")
+            )
+            bottom_texts = [
+                e for e in v.elements
+                if e.kind == "text" and e.centre[1] >= 0.78
+            ]
+            done_el = next(
+                (e for w in complete_text_words for e in bottom_texts if _clean(e.text) == w),
                 None,
             )
         if done_el is None:
@@ -2929,6 +2994,7 @@ def parse_result_screen(scene: Any) -> dict[str, Any]:
             or is_generated_memory_detail
             or ("メモリー獲得" in joined)
         ),
+        "is_produce_complete": is_produce_complete,
         "is_terminal_text": is_terminal_text,
         "done_el": done_el,
     }
@@ -4477,6 +4543,18 @@ def scout_scene(
                 "label": done_label,
                 "point": list(done_el.centre),
                 "reason": reason,
+            }
+        elif res.get("is_produce_complete"):
+            result["recommendation"] = {
+                "action": "advance_result",
+                "rank": res["rank"],
+                "score": res["score"],
+                "memory_generated": res["memory_generated"],
+            }
+            result["planned_tap"] = {
+                "label": "次へ",
+                "point": list(PRODUCE_COMPLETE_NEXT_POINT),
+                "reason": "advance プロデュース完了 (次へ fallback)",
             }
         elif res.get("is_terminal_text"):
             result["recommendation"] = {
