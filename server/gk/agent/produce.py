@@ -979,6 +979,10 @@ def inspect_produce_screen(scene: Any, *, guard: ProduceGuard | None = None) -> 
                 "挑戦する",
                 "交換",
                 "交換する",
+                "強化",
+                "強化する",
+                "削除",
+                "削除する",
                 "実行",
                 "実行する",
                 "進む",
@@ -2578,6 +2582,7 @@ class ProduceState:
     consult_pending_confirm: dict[str, Any] | None = None
     consult_unupgradeable_slots: list[list[int]] = field(default_factory=list)
     consult_last_upgrade_slot: list[int] | None = None
+    consult_skip_actions: set[str] = field(default_factory=set)
     drink_cap_skip_pending: bool = False
     last_battle_spec: dict[str, Any] | None = None
     final_rank: str | None = None
@@ -2631,6 +2636,7 @@ class ProduceState:
         self.consult_pending_confirm = None
         self.consult_unupgradeable_slots.clear()
         self.consult_last_upgrade_slot = None
+        self.consult_skip_actions.clear()
 
     def mark_consult_slot_bought(self, slot: Sequence[int] | None) -> None:
         if slot is None or len(slot) < 2:
@@ -2966,6 +2972,33 @@ def choose_event_option(
 
 
 _choose_event_option = choose_event_option
+
+
+def _picker_eval_state_cfg(
+    st: ProduceState,
+    visible_cands: Sequence[OfferCandidate],
+    *,
+    sync_threshold: int = 6,
+) -> dict[str, Any]:
+    """Build a `produce_pick` state_cfg for `delete_pick` / `upgrade_pick` from the real visible deck.
+
+    When the picker shows a full deck grid (`>= sync_threshold` visible cards), sync `st.deck`
+    to those visible cards so mid-run resumes drop stale synthetic starter cards. For smaller
+    or partial grids, keep `st.deck` intact and ensure every visible candidate is included in
+    the evaluation deck passed to Rust ranking.
+    """
+    visible_names = [c.name for c in visible_cands if c.name]
+    if len(visible_names) >= sync_threshold:
+        st.deck = list(visible_names)
+    cfg = st.to_state_cfg()
+    eval_deck = list(cfg.get("deck") or ())
+    present = set(eval_deck)
+    for name in visible_names:
+        if name not in present:
+            eval_deck.append(name)
+            present.add(name)
+    cfg["deck"] = eval_deck
+    return cfg
 
 
 def scout_scene(
@@ -3484,7 +3517,7 @@ def scout_scene(
             if cs.upgrade_cost is not None
             else (produce_master.consult_cost("upgrade", count=st.consult_upgrade_count) or 100)
         )
-        if cs.upgrade_el is not None and budget >= up_cost:
+        if "upgrade" not in st.consult_skip_actions and cs.upgrade_el is not None and budget >= up_cost:
             ur = produce_pick.rank_upgrades(st.to_state_cfg(), deals=deals)
             if ur and ur[0].delta_vs_base > 0:
                 actions_ranked.append({
@@ -3501,7 +3534,7 @@ def scout_scene(
             if cs.delete_cost is not None
             else (produce_master.consult_cost("delete", count=st.consult_delete_count) or 100)
         )
-        if cs.delete_el is not None and budget >= del_cost and len(st.deck) > 6:
+        if "delete" not in st.consult_skip_actions and cs.delete_el is not None and budget >= del_cost and len(st.deck) > 6:
             dlr = produce_pick.rank_deletions(st.to_state_cfg(), allow_skip=True, deals=deals)
             top_del = next((x for x in dlr if x.candidate is not None), None)
             if top_del is not None and top_del.delta_vs_base > 0:
@@ -3570,8 +3603,15 @@ def scout_scene(
             if st.consult_last_upgrade_slot not in st.consult_unupgradeable_slots:
                 st.consult_unupgradeable_slots.append(list(st.consult_last_upgrade_slot))
             st.consult_last_upgrade_slot = None
-        if up.confirm_el is not None and up.confirm_el.state == "primary":
-            picked_name = up.candidates[0].name if up.candidates else None
+        eval_cfg = _picker_eval_state_cfg(st, up.candidates)
+        confirm_ready = (
+            up.confirm_el is not None
+            and up.confirm_el.state != "dim"
+            and "スキルカードが選択されていません" not in joined_up
+            and "強化できません" not in joined_up
+        )
+        if confirm_ready and up.confirm_el is not None:
+            picked_name = up.selected_name or (up.candidates[0].name if up.candidates else None)
             result["recommendation"] = {"action": "confirm_upgrade", "upgrade": picked_name}
             result["planned_tap"] = {
                 "label": up.confirm_el.text,
@@ -3582,12 +3622,12 @@ def scout_scene(
         unup_set = {tuple(s) for s in st.consult_unupgradeable_slots}
         avail_cands = [c for c in up.candidates if tuple(_slot_key(c.point)) not in unup_set]
         db = rulelang.card_db()
-        in_deck = [
+        upgradeable = list(dict.fromkeys(
             c.name for c in avail_cands
-            if not c.name.endswith("+") and f"{c.name}+" in db and c.name in st.deck
-        ]
-        if in_deck:
-            ranked = produce_pick.rank_upgrades(st.to_state_cfg(), in_deck, deals=deals)
+            if not c.name.endswith("+") and f"{c.name}+" in db
+        ))
+        if upgradeable:
+            ranked = produce_pick.rank_upgrades(eval_cfg, upgradeable, deals=deals)
             best = ranked[0]
             chosen = next((c for c in avail_cands if c.name == best.candidate), None)
             result["recommendation"] = {
@@ -3611,6 +3651,7 @@ def scout_scene(
                 "reason": f"upgrade {first.name}",
             }
         elif (cancel_el := up.skip_el or _find_bottom_cancel(v)) is not None:
+            st.consult_skip_actions.add("upgrade")
             result["recommendation"] = {"action": "cancel_upgrade", "upgrade": None}
             result["planned_tap"] = {
                 "label": cancel_el.text,
@@ -3623,8 +3664,15 @@ def scout_scene(
         dp = parse_card_offers(v)
         cancel_el = dp.skip_el or _find_bottom_cancel(v)
         result["parsed"] = dp.to_dict()
-        if dp.confirm_el is not None and dp.confirm_el.state == "primary":
-            picked_name = dp.candidates[0].name if dp.candidates else None
+        joined_del = " ".join(_all_texts(v))
+        eval_cfg = _picker_eval_state_cfg(st, dp.candidates)
+        confirm_ready = (
+            dp.confirm_el is not None
+            and dp.confirm_el.state != "dim"
+            and "スキルカードが選択されていません" not in joined_del
+        )
+        if confirm_ready and dp.confirm_el is not None:
+            picked_name = dp.selected_name or (dp.candidates[0].name if dp.candidates else None)
             result["recommendation"] = {"action": "confirm_delete", "delete": picked_name}
             result["planned_tap"] = {
                 "label": dp.confirm_el.text,
@@ -3632,11 +3680,11 @@ def scout_scene(
                 "reason": f"confirm skill card delete ({dp.confirm_el.text})",
             }
             return result
-        in_deck = [c.name for c in dp.candidates if c.name in st.deck]
-        if in_deck:
+        cand_names = list(dict.fromkeys(c.name for c in dp.candidates))
+        if cand_names:
             ranked = produce_pick.rank_deletions(
-                st.to_state_cfg(),
-                in_deck,
+                eval_cfg,
+                cand_names,
                 allow_skip=cancel_el is not None,
                 deals=deals,
             )
@@ -3647,6 +3695,8 @@ def scout_scene(
                 "ranked": [_pick_eval_dict(ev) for ev in ranked],
             }
             if best.candidate is None and cancel_el is not None:
+                st.consult_skip_actions.add("delete")
+                result["recommendation"]["action"] = "cancel_delete"
                 result["planned_tap"] = {
                     "label": cancel_el.text,
                     "point": list(cancel_el.centre),
@@ -3661,11 +3711,12 @@ def scout_scene(
                         "reason": f"delete {chosen.name} (delta={best.delta_vs_base:+.1f})",
                     }
         elif cancel_el is not None:
+            st.consult_skip_actions.add("delete")
             result["recommendation"] = {"action": "cancel_delete", "delete": None}
             result["planned_tap"] = {
                 "label": cancel_el.text,
                 "point": list(cancel_el.centre),
-                "reason": "cancel delete picker (no tracked deck candidate)",
+                "reason": "cancel delete picker (no visible deck candidate)",
             }
         return result
 
@@ -3737,6 +3788,10 @@ def scout_scene(
                 "獲得する",
                 "交換",
                 "交換する",
+                "強化",
+                "強化する",
+                "削除",
+                "削除する",
                 "実行",
                 "実行する",
                 "進む",
@@ -4673,10 +4728,13 @@ async def produce_play(r: Run) -> str:
                             state.consult_last_upgrade_slot = list(rec["slot"])
                         elif rec.get("action") == "cancel_upgrade":
                             state.consult_last_upgrade_slot = None
+                            state.consult_skip_actions.add("upgrade")
                     elif screen == "delete_pick":
                         if rec.get("action") == "confirm_delete" and rec.get("delete"):
                             if state.delete_card(str(rec["delete"])):
                                 state.consult_delete_count += 1
+                        elif rec.get("action") == "cancel_delete":
+                            state.consult_skip_actions.add("delete")
             else:
                 await r.step(f"step {step_idx}: screen={screen} has no planned tap")
                 if not dry_run:

@@ -2699,6 +2699,182 @@ def test_week14_turn_end_confirm_modal_and_garbled_clear_hud():
     assert perfect_score is None
 
 
+def test_week17_delete_pick_syncs_visible_deck_and_confirms_bottom_delete():
+    """Regression for live `48_week17_delete_pick.jpg`:
+    1. Mid-run resumed `ProduceState` with a stale synthetic starter deck (`アピールの基本` x2)
+       must sync `st.deck` from the 20 real visible `tile` cards on `delete_pick`, evaluate all
+       visible cards instead of filtering down to stale starter cards, and select a real visible
+       card to delete (not `キャンセル`).
+    2. Once a card is selected and bottom `削除` becomes enabled (`state != "dim"`), tap bottom
+       `削除` to confirm; any follow-up `スキルカード削除確認` modal is confirmed via `setup_modal`.
+    """
+    st = produce.ProduceState(
+        run_id="t-week17-del",
+        plan="センス",
+        week=17,
+        stats={"vo": 100, "da": 100, "vi": 1670},
+        stamina=31,
+        max_stamina=36,
+        p_points=350,
+    )
+    st.deck = [
+        "表情の基本",
+        "リアクションの基本",
+        "ステージングの基本",
+        "振る舞いの基本",
+        "アピールの基本",
+        "アピールの基本",
+        "ポーズの基本",
+        "ポーズの基本",
+        "願いのカ+",
+        "願いの力+",
+    ]
+
+    visible_tiles = (
+        _el("tile", "ステージングの基本", 0.113, 0.3104, 0.1648, 0.0927),
+        _el("tile", "ステップの基本", 0.3148, 0.3104, 0.1667, 0.0927),
+        _el("tile", "軽い足取り", 0.5204, 0.3104, 0.1648, 0.0927),
+        _el("tile", "トークタイム", 0.7241, 0.3104, 0.1667, 0.0927),
+        _el("tile", "エキサイト", 0.1111, 0.426, 0.1667, 0.0938),
+        _el("tile", "シュプレヒコール", 0.313, 0.426, 0.1685, 0.0927),
+        _el("tile", "成長痛+", 0.5204, 0.426, 0.1667, 0.0938),
+        _el("tile", "成就", 0.7241, 0.426, 0.1667, 0.0927),
+        _el("tile", "至高のエンタメ", 0.113, 0.5417, 0.1648, 0.0927),
+        _el("tile", "花萌ゆ季節", 0.313, 0.5385, 0.1685, 0.0958),
+        _el("tile", "待ち望んだ瞬間", 0.5204, 0.5229, 0.1685, 0.1115),
+        _el("tile", "思考の基本", 0.7259, 0.5323, 0.1667, 0.1021),
+        _el("tile", "ポーズの基本", 0.113, 0.6552, 0.1667, 0.0938),
+        _el("tile", "ひと呼吸", 0.3167, 0.6562, 0.1648, 0.0938),
+        _el("tile", "静かな意志", 0.5222, 0.6552, 0.1648, 0.0938),
+        _el("tile", "静かな意志", 0.7241, 0.6552, 0.1667, 0.0938),
+        _el("tile", "存在感", 0.113, 0.7698, 0.1648, 0.0938),
+        _el("tile", "願いのカ+", 0.3167, 0.7698, 0.1648, 0.0927),
+        _el("tile", "スリリング", 0.5222, 0.7698, 0.1648, 0.0927),
+        _el("tile", "大胆不敵", 0.7259, 0.7698, 0.1648, 0.0938),
+    )
+
+    step1_unselected = _view(
+        _el("button", "区削除", 0.0, 0.0219, 0.3963, 0.0437, state="secondary"),
+        _el("button", "キャンセル", 0.1278, 0.876, 0.3537, 0.0625, state="secondary"),
+        _el("button", "削除", 0.5204, 0.876, 0.3556, 0.0625, state="dim"),
+        _el("button", "125", 0.6019, 0.926, 0.1926, 0.025, state="dim"),
+        _el("text", "スキルカードが選択されていません", 0.2315, 0.174, 0.5426, 0.026),
+        *visible_tiles,
+        ts=300.0,
+    )
+    rep1 = produce.scout_scene(step1_unselected, st, deals=8)
+    assert rep1["screen"] == "delete_pick"
+    assert len(rep1["parsed"]["candidates"]) == 20
+    assert len(st.deck) == 20
+    assert "アピールの基本" not in st.deck
+    assert rep1["recommendation"]["delete"] is not None
+    assert rep1["recommendation"]["delta_vs_base"] > 0
+    assert rep1["planned_tap"] is not None
+    assert rep1["planned_tap"]["label"] != "キャンセル"
+    assert rep1["planned_tap"]["label"] == rep1["recommendation"]["delete"]
+
+    picked = rep1["recommendation"]["delete"]
+    step2_selected = _view(
+        _el("button", "区削除", 0.0, 0.0219, 0.3963, 0.0437, state="secondary"),
+        _el("text", picked, 0.35, 0.14, 0.30, 0.03),
+        _el("button", "キャンセル", 0.1278, 0.876, 0.3537, 0.0625, state="secondary"),
+        _el("button", "削除", 0.5204, 0.876, 0.3556, 0.0625, state="secondary"),
+        _el("button", "125", 0.6019, 0.926, 0.1926, 0.025, state="dim"),
+        *visible_tiles,
+        ts=301.0,
+    )
+    rep2 = produce.scout_scene(step2_selected, st, deals=8)
+    assert rep2["screen"] == "delete_pick"
+    assert rep2["recommendation"]["action"] == "confirm_delete"
+    assert rep2["recommendation"]["delete"] == picked
+    assert rep2["planned_tap"]["label"] == "削除"
+    assert rep2["planned_tap"]["point"][1] >= 0.85
+
+    step3_modal = _view(
+        _el("dialog", "スキルカード削除確認", 0.05, 0.30, 0.90, 0.45),
+        _el("text", "スキルカード削除確認", 0.25, 0.33, 0.50, 0.04),
+        _el("button", "キャンセル", 0.12, 0.80, 0.35, 0.06, state="secondary"),
+        _el("button", "削除", 0.52, 0.80, 0.35, 0.06, state="primary"),
+        ts=302.0,
+    )
+    rep3 = produce.scout_scene(step3_modal, st, deals=8)
+    assert rep3["screen"] == "setup_modal"
+    assert rep3["planned_tap"]["label"] == "削除"
+
+
+def test_consult_cancel_delete_and_upgrade_prevents_reentry_loop(tmp_path: Path):
+    """Cancelling `delete_pick` or `upgrade_pick` back to `相談` marks that action skipped for
+    the current `相談` visit so `相談` moves on to the next best option instead of looping, and
+    leaving `相談` resets the skipped set.
+    """
+    consult_view = _view(
+        _el("text", "相談", 0.05, 0.03, 0.20, 0.04),
+        _el("text", "所持Pポイント 350", 0.60, 0.03, 0.30, 0.04),
+        _el("text", "Pポイントと交換", 0.20, 0.12, 0.50, 0.04),
+        _el("tile", "烏龍茶", 0.74, 0.52, 0.16, 0.10),
+        _el("text", "50P", 0.78, 0.63, 0.08, 0.03),
+        _el("button", "強化 100", 0.10, 0.73, 0.36, 0.06, state="secondary"),
+        _el("button", "区 削除 125", 0.54, 0.73, 0.36, 0.06, state="secondary"),
+        _el("button", "交換する", 0.32, 0.84, 0.36, 0.06, state="dim"),
+        _el("button", "終了", 0.76, 0.84, 0.20, 0.06, state="secondary"),
+        ts=400.0,
+    )
+    # Empty delete picker (no visible candidates) -> taps `キャンセル` and marks `delete` skipped.
+    del_cancel_view = _view(
+        _el("button", "区削除", 0.0, 0.0219, 0.3963, 0.0437, state="secondary"),
+        _el("button", "キャンセル", 0.1278, 0.876, 0.3537, 0.0625, state="secondary"),
+        _el("button", "削除", 0.5204, 0.876, 0.3556, 0.0625, state="dim"),
+        _el("text", "スキルカードが選択されていません", 0.2315, 0.174, 0.5426, 0.026),
+        ts=401.0,
+    )
+    # Unupgradeable picker -> taps `キャンセル` and marks `upgrade` skipped.
+    up_cancel_view = _view(
+        _el("button", "強化", 0.0, 0.022, 0.394, 0.044, state="secondary"),
+        _el("text", "強化できません", 0.376, 0.408, 0.248, 0.025),
+        _el("button", "キャンセル", 0.126, 0.875, 0.356, 0.062, state="secondary"),
+        _el("button", "強化", 0.637, 0.875, 0.237, 0.062, state="dim"),
+        ts=402.0,
+    )
+
+    st = produce.ProduceState(run_id="t-consult-skip", plan="センス", week=17, p_points=350)
+    # 1. Cancel `delete_pick` -> `delete` is skipped on return to `consult`.
+    rep_del = produce.scout_scene(del_cancel_view, st, deals=8)
+    assert rep_del["screen"] == "delete_pick"
+    assert rep_del["planned_tap"]["label"] == "キャンセル"
+    assert "delete" in st.consult_skip_actions
+
+    rep_c1 = produce.scout_scene(consult_view, st, deals=8)
+    assert rep_c1["screen"] == "consult"
+    assert rep_c1["recommendation"]["best"]["kind"] != "delete"
+
+    # 2. Cancel `upgrade_pick` -> both `delete` and `upgrade` are skipped -> moves on to buy_drink or exit.
+    rep_up = produce.scout_scene(up_cancel_view, st, deals=8)
+    assert rep_up["screen"] == "upgrade_pick"
+    assert rep_up["planned_tap"]["label"] == "キャンセル"
+    assert "upgrade" in st.consult_skip_actions
+
+    rep_c2 = produce.scout_scene(consult_view, st, deals=8)
+    assert rep_c2["screen"] == "consult"
+    assert rep_c2["recommendation"]["best"]["kind"] not in ("delete", "upgrade")
+
+    # 3. Leaving `consult` clears `consult_skip_actions`.
+    st.clear_consult_visit()
+    assert not st.consult_skip_actions
+
+    # 4. End-to-end `produce_play`: consult -> delete_pick (cancel) -> consult does NOT tap 削除 again.
+    run = FakeProduceRun(
+        [consult_view, del_cancel_view, consult_view],
+        args={"dry_run": "0", "plan": "センス", "max_steps": "3"},
+        data_dir=tmp_path / "consult_no_loop",
+    )
+    asyncio.run(produce.produce_play(run))
+    tapped = [lbl for lbl, _, _ in run.taps]
+    assert len(tapped) == 3
+    assert tapped[1] == "キャンセル"
+    assert "削除" not in tapped[2]
+
+
+
 
 
 
