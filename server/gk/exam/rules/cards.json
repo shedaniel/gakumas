@@ -16517,11 +16517,11 @@
   },
   "flags": ["once", "unique"],
   "rules": [
-   {"do": "card_mod", "scope": "name:スターンライト", "field": "times", "delta": 1},
-   {"do": "zone", "op": "move_named", "src": "pile", "where": "hand", "name": "スターンライト"},
+   {"do": "card_mod", "scope": "name:スターライト", "field": "times", "delta": 1},
+   {"do": "zone", "op": "move_named", "src": "pile", "where": "hand", "name": "スターライト"},
    {"do": "extra_play"}
   ],
-  "rule_text": "cost 7\nonce, unique\non use: mod name:スターンライト times +1; zone move_named from pile to hand 「スターンライト」; plays +1",
+  "rule_text": "cost 7\nonce, unique\non use: mod name:スターライト times +1; zone move_named from pile to hand 「スターライト」; plays +1",
   "source_text": ["スターライトのパラメータ上昇回数増加+1", "山札か捨札にあるスターライト+1枚を手札に移動", "スキルカード使用数追加+1"],
   "status": "ok",
   "icon": "icons/card/0370.png"
@@ -16537,11 +16537,11 @@
   "flags": ["once", "unique"],
   "rules": [
    {"do": "stance", "kind": "preserve", "level": 2},
-   {"do": "card_mod", "scope": "name:スターンライト", "field": "times", "delta": 1},
-   {"do": "zone", "op": "move_named", "src": "pile", "where": "hand", "name": "スターンライト"},
+   {"do": "card_mod", "scope": "name:スターライト", "field": "times", "delta": 1},
+   {"do": "zone", "op": "move_named", "src": "pile", "where": "hand", "name": "スターライト"},
    {"do": "extra_play"}
   ],
-  "rule_text": "cost 6\nonce, unique\non use: stance preserve2; mod name:スターンライト times +1; zone move_named from pile to hand 「スターンライト」; plays +1",
+  "rule_text": "cost 6\nonce, unique\non use: stance preserve2; mod name:スターライト times +1; zone move_named from pile to hand 「スターライト」; plays +1",
   "source_text": ["温存2段階目に変更", "スターライトのパラメータ上昇回数増加+1", "山札か捨札にあるスターライト+1枚を手札に移動", "スキルカード使用数追加+1"],
   "status": "ok",
   "icon": "icons/card/0833.png"

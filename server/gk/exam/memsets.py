@@ -1033,9 +1033,16 @@ def memories_dir() -> Path:
     return root / "road" / "memories"
 
 
+def default_sub_slots(stage: int) -> int:
+    """Default アイドルへの道 Sub slots by stage tier when `subs_by_stage` has not recorded `stage`:
+    stages 1–9 take 1 Sub, 10–18 take 2, and 19+ take 3."""
+    return 1 if stage <= 9 else 2 if stage <= 18 else 3
+
+
 def sub_slots(cat: dict, stage: int, given: int | None = None) -> int:
-    """Sub slots on a stage: `given` (0 is a real answer), else the catalogue's `subs_by_stage`, else 3."""
+    """Sub slots on a stage: `given` (0 is a real answer), else the catalogue's `subs_by_stage`,
+    else the Idol Road stage tier (`default_sub_slots`)."""
     if given is not None:
         return given
     v = (cat.get("subs_by_stage") or {}).get(str(stage))
-    return int(v) if v is not None else 3
+    return int(v) if v is not None else default_sub_slots(stage)

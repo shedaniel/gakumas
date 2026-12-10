@@ -42,6 +42,24 @@ class MainOnly(Exception):
         self.main = main
 
 
+class SubSlots(Exception):
+    """The picker closed back to the stage setup after `subs` Subs: the stage has only that many Sub slots."""
+
+    def __init__(self, subs: int):
+        super().__init__(f"the stage has {subs} Sub slot(s)")
+        self.subs = subs
+
+
+def record_sub_slots(cat: dict, stage: int, subs: int) -> bool:
+    """Record the stage's observed Sub slot count in `cat["subs_by_stage"]`. Returns whether it changed."""
+    by_stage = cat.setdefault("subs_by_stage", {})
+    key = str(stage)
+    if by_stage.get(key) == subs:
+        return False
+    by_stage[key] = subs
+    return True
+
+
 def mark_main_only(cat: dict, main: str) -> bool:
     """Record in the catalogue that `main`'s plan forms the Main only (no Sub slot), so the ranker enumerates
     only Main-only sets for it (`answers.sub_groups[plan] = []`). Returns whether anything changed."""
@@ -213,10 +231,12 @@ async def form_set(r: Run, idol: str, cat: dict, key: str, commit_last: bool = T
     read: dict = {}
     for i, k in enumerate(order):
         if i:
-            v = await r.scene(lambda v: road.on_picker(v) or road.main_only(v), "the Sub slot")
+            v = await r.scene(lambda v: road.on_picker(v) or road.main_only(v) or road.on_setup(v), "the Sub slot")
             if road.main_only(v):
                 await road.close_main_only(r, v)
                 raise MainOnly(order[0])
+            if road.on_setup(v) and not road.on_picker(v):
+                raise SubSlots(i - 1)
         await M.open_all(r)
         h, t, crops = await M.map_list(r, idol, thumbs=True, until=lambda hs, ts, k=k: keyed(hs, ts, names, k))
         t = M.assign_keys(h, t, names)
@@ -345,6 +365,14 @@ async def form_ranked(r: Run, idol: str, stage: int, state: dict) -> dict:
                 raise Failed(f"{e}, though the catalogue already says so") from None
             cat_p.write_text(json.dumps(cat, ensure_ascii=False, indent=1))
             await r.step(f"{e} on stage {stage}: ranking again with Main-only sets for its plan", "warn")
+            state.pop("chosen", None)
+            await M.back_to_setup(r)
+        except SubSlots as e:
+            cat = json.loads(cat_p.read_text())
+            if not record_sub_slots(cat, stage, e.subs):
+                raise Failed(f"stage {stage} has {e.subs} Sub slot(s), though the catalogue already says so") from None
+            cat_p.write_text(json.dumps(cat, ensure_ascii=False, indent=1))
+            await r.step(f"stage {stage} has {e.subs} Sub slot(s): recorded and ranking again", "warn")
             state.pop("chosen", None)
             await M.back_to_setup(r)
     else:

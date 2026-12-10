@@ -57,7 +57,7 @@ HUD = {
 # Lone digits get lost on a busy canvas: these go in a read of their own, enlarged (the dial inverted).
 DIGITS = {
     "turn": (18, 42, 50, 50, 3, 1),
-    "hp": (425, 155, 55, 35, 2),
+    "hp": (431, 156, 48, 28, 3),  # fallback when hp_box() does not find the green heart
 }
 CARD_Y = 740  # where a hand card is tapped
 AHEAD_AFTER_PLAY = 3.0
@@ -285,6 +285,26 @@ def shield_box(frame: np.ndarray) -> tuple[int, int, int, int] | None:
     return int(x0 + x - 2), int(y0 + y - 2), int(w + 4), int(h + 4)
 
 
+def hp_box(frame: np.ndarray) -> tuple[int, int, int, int] | None:
+    """The 体力 digits right of the yellow-green heart under the stamina bar. The ♥ + number group is
+    centre-aligned around x ≈ 433.5: a 1-digit HP shifts the heart right to x ≈ 412..437 (a fixed x=425 crop
+    sliced half the heart and read it as a leading 2, turning 0/5 into 20/25; at 2 digits the heart's right
+    edge read as a leading 1, turning 35 into 135). Cropping from heart_right + 2 to 871 - heart_left excludes
+    both the heart and background stage lights, and y 156..184 excludes a card preview's -N cost bubble."""
+    x0, y0 = 390, 155
+    hsv = cv2.cvtColor(frame[y0:188, x0:445], cv2.COLOR_BGR2HSV)
+    m = ((hsv[:, :, 0] >= 25) & (hsv[:, :, 0] <= 95) & (hsv[:, :, 1] > 100) & (hsv[:, :, 2] > 120)).astype(np.uint8)
+    n, _, st, _ = cv2.connectedComponentsWithStats(m)
+    hearts = [st[i] for i in range(1, n) if 12 <= st[i][2] <= 32 and 12 <= st[i][3] <= 30]
+    if not hearts:
+        return None
+    x, _, w, _, _ = max(hearts, key=lambda b: b[4])
+    hx0 = x0 + x
+    hx1 = x0 + x + w + 2
+    rx = min(482, max(hx1 + 20, 871 - hx0))
+    return int(hx1), 156, int(rx - hx1), 28
+
+
 def type_by_colour(frame: np.ndarray) -> str | None:
     """This turn's parameter from the colour of its multiplier: Vo pink, Da blue, Vi orange."""
     x, y, w, h = 84, 62, 86, 26
@@ -305,6 +325,8 @@ async def read_hud(r: Run, names: list[str]) -> dict:
     for i, (a, b) in enumerate(rivals):
         regions[f"rival{i}"] = (a, 96, b - a, 28)
     digit_regions = dict(DIGITS)
+    if hb := hp_box(f):
+        digit_regions["hp"] = (*hb, 3)
     if sb := shield_box(f):
         digit_regions["genki"] = (*sb, 3)
     got, digits = await asyncio.gather(ocr_regions(r, f, regions), ocr_regions(r, f, digit_regions))
@@ -462,6 +484,15 @@ def held_dial_shows_next_turn(s: sim.State, hud_type: str | None) -> bool:
     return hud_type in TYPES.values() and nxt == hud_type and have not in ("", "?", hud_type)
 
 
+def plausible_hp(hp: int | None, s: sim.State) -> bool:
+    """Reject obvious extra-digit 体力 misreads (37 → 137, 25 → 250) above max_stamina. A battle resumed
+    without a snapshot may underestimate max_stamina, so modest increases above it stay allowed."""
+    if hp is None:
+        return False
+    mx = getattr(s, "max_stamina", None)
+    return (mx is not None and hp <= mx) or (hp < 100 and hp <= s.stamina + 20)
+
+
 def status_check_due(s: sim.State, hud: dict, turn: int, ev_turns: set[int], last: int, misplay) -> str:
     """Fast mode (road `fast=1`): why the status list must be read at the start of `turn`, or "" to trust the
     mirror. Read on a stage event's turn and the one after (events apply statuses the mirror may get wrong),
@@ -473,7 +504,7 @@ def status_check_due(s: sim.State, hud: dict, turn: int, ev_turns: set[int], las
         return "misplay"
     if turn - last >= 4:
         return "periodic check"
-    if hud.get("hp") is not None and hud["hp"] != s.stamina:
+    if plausible_hp(hud.get("hp"), s) and hud["hp"] != s.stamina:
         return f"体力 {hud['hp']} vs mirror {s.stamina}"
     if hud.get("genki") is not None and hud["genki"] != s.genki:
         return f"元気 {hud['genki']} vs mirror {s.genki}"
@@ -563,7 +594,9 @@ def parse_schedule(pages: list[list[dict]]) -> dict:
 
 
 def _legible(text: str) -> int:
-    return len(re.findall(r"[ぁ-んァ-ヶ一-龯]", text))
+    """How much real event text `text` holds: Japanese characters plus digits (so short real events like
+    「元気1.5倍」 or 「集中2倍」 or 「元気+15」 pass the ≥ 4 floor), provided at least 2 Japanese chars appear."""
+    return len(re.findall(r"[ぁ-んァ-ヶ一-龯\d]", text)) if len(re.findall(r"[ぁ-んァ-ヶ一-龯]", text)) >= 2 else 0
 
 
 def event_text(text: str) -> str:
@@ -966,7 +999,7 @@ class Mirror:
 
     def sync_status(self, st: dict[str, dict] | None, hp: int | None, genki: int | None) -> None:
         s = self.s
-        if hp is not None:
+        if plausible_hp(hp, s):
             s.stamina = hp
         if genki is not None:
             s.genki = genki
@@ -2134,7 +2167,8 @@ async def play_battle(r: Run, budget: float = 2.0) -> str:
                     f"{k} {was[k]} → {now_st[k]}" for k in now_st if now_st[k] != was[k]) or "as the mirror")
             first = hud
             hud = await wait_ready(r, names) or hud
-            log.info("second read T%d%s: %s", total - hud["turns_left"] + 1, "" if st is not None else " (no list)", "; ".join(
+            tl = hud["turns_left"] if hud["turns_left"] and hud["turns_left"] <= turn_seen else turn_seen
+            log.info("second read T%d%s: %s", total - tl + 1, "" if st is not None else " (no list)", "; ".join(
                 f"{k} {first.get(k)} → {hud.get(k)}" for k in ("score", "hp", "genki", "turns_left")
                 if first.get(k) != hud.get(k)) or "as the first")
         elif not fresh:
@@ -2610,18 +2644,20 @@ def setup_event_icons(frame: np.ndarray) -> list[tuple[int, int]]:
 
 
 def parse_setup_events(pages: list[list[dict]]) -> dict[int, str]:
-    """{turn: event text} from what a setup 応援/トラブル icon opens: a 「Nターン目」 header (or 「Nターン」 at a
-    row's start) and the event text under it, up to the next header. A guess at the layout until a frame of it
-    is seen (docs/screens.md, Stage setup); unmatched pages give nothing."""
+    """{turn: event text} from what a setup 応援/トラブル icon opens: a 「Nターン目」 header (or OCR variants
+    「2夕-目」 / 「3タ目」 / 「11タ-目」) and the event text under it, up to the next header. Left-column icon
+    reads and clipped next-turn digits (right edge ≤ 120) and the bottom 「×閉じる」 button (y ≥ 835) are excluded."""
     out: dict[int, str] = {}
     for els in pages:
         rows = sorted(els, key=lambda e: (e["box"][1], e["box"][0]))
         heads = [(e["box"][1], e["box"][3], int(m.group(1))) for e in rows
-                 for m in [re.match(r"(\d+)\s*タ.?ン目", norm(e["text"]))] if m]
+                 for m in [re.match(r"(\d+)\s*[タ夕][一\-ー]?ン?目", norm(e["text"]))]
+                 if m and e["box"][0] < 160 and e["box"][1] < 835]
         for i, (y, h, t) in enumerate(heads):
-            nxt = heads[i + 1][0] if i + 1 < len(heads) else y + 200
+            nxt = heads[i + 1][0] if i + 1 < len(heads) else min(y + 200, 835)
             body = [e for e in rows if y + h * 0.6 < e["box"][1] + e["box"][3] / 2 < nxt - 2
-                    and not re.fullmatch(r"(応援|トラブル|閉じる|OK|×)", norm(e["text"]))]
+                    and e["box"][0] + e["box"][2] > 120 and e["box"][1] + e["box"][3] < 835
+                    and not re.fullmatch(r"(応援|トラブル|閉じる|OK|[×X]閉じる?)", norm(e["text"]))]
             text = event_text("".join(norm(e["text"]) for e in sorted(body, key=lambda e: (round(e["box"][1] / 16), e["box"][0]))))
             if _legible(text) >= max(4, _legible(out.get(t, "")) + 1):
                 out[t] = text

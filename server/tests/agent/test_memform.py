@@ -69,3 +69,12 @@ def test_cached_ranking_needs_the_ranker_depth():
     assert F.current({"rollouts": ROLLOUTS})
     assert not F.current({"rollouts": 32})
     assert not F.current({})
+
+
+def test_record_sub_slots_updates_catalogue_once():
+    cat = {"subs_by_stage": {"11": 2}}
+    assert F.record_sub_slots(cat, 12, 2)
+    assert cat["subs_by_stage"] == {"11": 2, "12": 2}
+    assert not F.record_sub_slots(cat, 12, 2)
+    assert F.record_sub_slots(cat, 12, 1)
+    assert cat["subs_by_stage"]["12"] == 1

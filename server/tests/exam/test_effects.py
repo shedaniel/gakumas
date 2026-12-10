@@ -94,3 +94,25 @@ def test_mental_ban_event_with_an_icon_read():
     got = parse_line("体力が20%以下の場合、M)メンタルスキルカード使用不可(2ター)")
     assert not any(isinstance(e, Unknown) for e in got[0].then)
     assert got[0].then[0].kind == "no_mental" and got[0].then[0].turns == 2
+
+
+def test_overnight_stage_event_and_item_ocr_fixes():
+    from gk.exam.effects import parse_stage_text
+
+    # 2026-12-10, 倉本千奈 stage 15: 「元気1.5倍」 read as 「元気15倍X閉じる」 compiled as ×15 instead of ×1.5
+    assert parse_line("元気15倍X閉じる") == [MulRes("genki", 1.5)]
+    got = parse_line("やる気が40以上の場合元気15倍")
+    assert got == [If(Cond("res", "motivation", ">=", 40), (MulRes("genki", 1.5),))]
+    # 私がスター must not be corrupted to 私がスターン by the ター→ターン rule
+    (item,) = parse_stage_text(["私がスター使用後、Tトラブルカードを除外に移動"])
+    assert isinstance(item, Trigger) and item.event == "used" and item.filter == "name:私がスター"
+    # T13 resume misread (「以降アクティブ…使用C時」), T8 icon/next-header noise, T15/T20 icon noise
+    (t13,) = parse_line("以降アクティブスキルカード使用C時、元気の50%分スコア上昇")
+    assert isinstance(t13, Trigger) and t13.event == "use" and t13.filter == "active"
+    (t8a,) = parse_line("鸿やる気が25以上の場合、以降、夕ン開始後、スキルカードを引く")
+    (t8b,) = parse_line("やる気が25以上の場合、以降、タン開始後、スキルカードを引く11タ-目")
+    assert isinstance(t8a, If) and t8a == t8b and not any(isinstance(x, Unknown) for x in t8a.then[0].then)
+    (t15,) = parse_line("元気が299以下の場合、回気まぐれ1ターン")
+    assert isinstance(t15, If) and t15.then[0].kind == "whim"
+    (t20,) = parse_line("日体力が50%以上の場合、スコア上昇量増加100%(2夕ーン)三X")
+    assert isinstance(t20, If) and len(t20.then) == 1 and t20.then[0].kind == "score_boost" and t20.then[0].turns == 2

@@ -333,7 +333,11 @@ def test_rerank_with_measured_reads(cat):
 def test_sub_slots():
     assert M.sub_slots({"subs_by_stage": {"26": 3}}, 26) == 3
     assert M.sub_slots({"subs_by_stage": {"26": 3}}, 26, 0) == 0
-    assert M.sub_slots({}, 12) == 3
+    assert M.sub_slots({"subs_by_stage": {"11": 2}}, 11) == 2
+    assert M.sub_slots({}, 5) == 1
+    assert M.sub_slots({}, 12) == 2
+    assert M.sub_slots({}, 19) == 3
+    assert M.sub_slots({"subs_by_stage": {"12": 3}}, 12) == 3
 
 
 def test_measured_keys_any_sub_order_and_stray_keys(cat):

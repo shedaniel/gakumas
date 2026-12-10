@@ -1615,9 +1615,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "unknown", "text": "スキルカード獲得時、スターン性+10"}
+   {"do": "unknown", "text": "スキルカード獲得時、スター性+10"}
   ],
-  "rule_text": "?「スキルカード獲得時、スターン性+10」",
+  "rule_text": "?「スキルカード獲得時、スター性+10」",
   "source_text": ["スキルカード獲得時、", "スター性+10", "（プロデュース中20回）"],
   "status": "partial",
   "icon": "icons/item/0156.png"
@@ -5357,9 +5357,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "used", "then": [{"do": "mul_res", "res": "impression", "factor": 1.5}, {"do": "delayed", "turns": 1, "then": [{"do": "unknown", "text": "除外にあるまた、飛べるを手札に移動・固定体力消費2"}]}], "filter": "name:リスターント", "limit": 2, "cond": {"test": "res", "res": "genki", "value": 7}}
+   {"do": "trigger", "event": "used", "then": [{"do": "mul_res", "res": "impression", "factor": 1.5}, {"do": "delayed", "turns": 1, "then": [{"do": "unknown", "text": "除外にあるまた、飛べるを手札に移動・固定体力消費2"}]}], "filter": "name:リスタート", "limit": 2, "cond": {"test": "res", "res": "genki", "value": 7}}
   ],
-  "rule_text": "whenever after card use [name:リスターント], if genki>=7 (max 2): [multiply impression x1.5; next turn: ?「除外にあるまた、飛べるを手札に移動・固定体力消費2」]",
+  "rule_text": "whenever after card use [name:リスタート], if genki>=7 (max 2): [multiply impression x1.5; next turn: ?「除外にあるまた、飛べるを手札に移動・固定体力消費2」]",
   "source_text": ["リスタート使用後、元気が7以上の場合、", "好印象1.5倍", "次のターン、除外にあるまた、飛べるを手札に移動", "固定体力消費2", "（レッスン内2回）"],
   "status": "partial",
   "icon": "icons/item/0315.png"
@@ -5369,9 +5369,9 @@
   "rarity": "SSR",
   "upgraded": true,
   "rules": [
-   {"do": "trigger", "event": "used", "then": [{"do": "mul_res", "res": "impression", "factor": 1.5}, {"do": "delayed", "turns": 1, "then": [{"do": "unknown", "text": "除外にあるまた、飛べるを手札に移動"}]}], "filter": "name:リスターント", "limit": 2, "cond": {"test": "res", "res": "genki", "value": 7}}
+   {"do": "trigger", "event": "used", "then": [{"do": "mul_res", "res": "impression", "factor": 1.5}, {"do": "delayed", "turns": 1, "then": [{"do": "unknown", "text": "除外にあるまた、飛べるを手札に移動"}]}], "filter": "name:リスタート", "limit": 2, "cond": {"test": "res", "res": "genki", "value": 7}}
   ],
-  "rule_text": "whenever after card use [name:リスターント], if genki>=7 (max 2): [multiply impression x1.5; next turn: ?「除外にあるまた、飛べるを手札に移動」]",
+  "rule_text": "whenever after card use [name:リスタート], if genki>=7 (max 2): [multiply impression x1.5; next turn: ?「除外にあるまた、飛べるを手札に移動」]",
   "source_text": ["リスタート使用後、元気が7以上の場合、", "好印象1.5倍", "次のターン、除外にあるまた、飛べるを手札に移動", "（レッスン内2回）"],
   "status": "partial",
   "icon": "icons/item/0316.png"
@@ -7511,9 +7511,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "use", "then": [{"do": "draw"}, {"do": "buff", "kind": "half_cost", "turns": 1}, {"do": "card_mod", "scope": "name:スターンライト", "field": "param", "delta": 10}, {"do": "consume", "res": "stamina", "amount": 1}], "filter": "name:スターンライト", "limit": 3, "cond": {"test": "stance", "name": "preserve"}}
+   {"do": "trigger", "event": "use", "then": [{"do": "draw"}, {"do": "buff", "kind": "half_cost", "turns": 1}, {"do": "card_mod", "scope": "name:スターライト", "field": "param", "delta": 10}, {"do": "consume", "res": "stamina", "amount": 1}], "filter": "name:スターライト", "limit": 3, "cond": {"test": "stance", "name": "preserve"}}
   ],
-  "rule_text": "whenever card use [name:スターンライト], if stance=preserve (max 3): [draw 1; buff half_cost for 1 turns; mod name:スターンライト param +10; consume stamina 1]",
+  "rule_text": "whenever card use [name:スターライト], if stance=preserve (max 3): [draw 1; buff half_cost for 1 turns; mod name:スターライト param +10; consume stamina 1]",
   "source_text": ["スターライト使用時、温存の場合、", "スキルカードを引く", "消費体力減少1ターン", "スターライトのパラメータ値増加+10", "固定体力消費1", "（レッスン内3回）"],
   "status": "ok",
   "icon": "icons/item/0371.png"
@@ -7523,9 +7523,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "use", "then": [{"do": "draw"}, {"do": "buff", "kind": "half_cost", "turns": 1}, {"do": "card_mod", "scope": "name:スターンライト", "field": "param", "delta": 10}, {"do": "consume", "res": "stamina", "amount": 1}], "filter": "name:スターンライト", "limit": 3, "cond": {"test": "stance", "name": "preserve"}}
+   {"do": "trigger", "event": "use", "then": [{"do": "draw"}, {"do": "buff", "kind": "half_cost", "turns": 1}, {"do": "card_mod", "scope": "name:スターライト", "field": "param", "delta": 10}, {"do": "consume", "res": "stamina", "amount": 1}], "filter": "name:スターライト", "limit": 3, "cond": {"test": "stance", "name": "preserve"}}
   ],
-  "rule_text": "whenever card use [name:スターンライト], if stance=preserve (max 3): [draw 1; buff half_cost for 1 turns; mod name:スターンライト param +10; consume stamina 1]",
+  "rule_text": "whenever card use [name:スターライト], if stance=preserve (max 3): [draw 1; buff half_cost for 1 turns; mod name:スターライト param +10; consume stamina 1]",
   "source_text": ["スターライト使用時、温存の場合、", "スキルカードを引く", "消費体力減少1ターン", "スターライトのパラメータ値増加+10", "固定体力消費1", "（レッスン内3回）"],
   "status": "ok",
   "icon": "icons/item/0371.png"
@@ -7535,9 +7535,9 @@
   "rarity": "SSR",
   "upgraded": true,
   "rules": [
-   {"do": "trigger", "event": "use", "then": [{"do": "draw", "n": 2}, {"do": "buff", "kind": "half_cost", "turns": 1}, {"do": "card_mod", "scope": "name:スターンライト", "field": "param", "delta": 10}, {"do": "consume", "res": "stamina", "amount": 1}], "filter": "name:スターンライト", "limit": 3, "cond": {"test": "stance", "name": "preserve"}}
+   {"do": "trigger", "event": "use", "then": [{"do": "draw", "n": 2}, {"do": "buff", "kind": "half_cost", "turns": 1}, {"do": "card_mod", "scope": "name:スターライト", "field": "param", "delta": 10}, {"do": "consume", "res": "stamina", "amount": 1}], "filter": "name:スターライト", "limit": 3, "cond": {"test": "stance", "name": "preserve"}}
   ],
-  "rule_text": "whenever card use [name:スターンライト], if stance=preserve (max 3): [draw 2; buff half_cost for 1 turns; mod name:スターンライト param +10; consume stamina 1]",
+  "rule_text": "whenever card use [name:スターライト], if stance=preserve (max 3): [draw 2; buff half_cost for 1 turns; mod name:スターライト param +10; consume stamina 1]",
   "source_text": ["スターライト使用時、温存の場合、", "スキルカードを2枚引く", "消費体力減少1ターン", "スターライトのパラメータ値増加+10", "固定体力消費1", "（レッスン内3回）"],
   "status": "ok",
   "icon": "icons/item/0372.png"
@@ -7547,9 +7547,9 @@
   "rarity": "SSR",
   "upgraded": true,
   "rules": [
-   {"do": "trigger", "event": "use", "then": [{"do": "draw", "n": 2}, {"do": "buff", "kind": "half_cost", "turns": 1}, {"do": "card_mod", "scope": "name:スターンライト", "field": "param", "delta": 10}, {"do": "consume", "res": "stamina", "amount": 1}], "filter": "name:スターンライト", "limit": 3, "cond": {"test": "stance", "name": "preserve"}}
+   {"do": "trigger", "event": "use", "then": [{"do": "draw", "n": 2}, {"do": "buff", "kind": "half_cost", "turns": 1}, {"do": "card_mod", "scope": "name:スターライト", "field": "param", "delta": 10}, {"do": "consume", "res": "stamina", "amount": 1}], "filter": "name:スターライト", "limit": 3, "cond": {"test": "stance", "name": "preserve"}}
   ],
-  "rule_text": "whenever card use [name:スターンライト], if stance=preserve (max 3): [draw 2; buff half_cost for 1 turns; mod name:スターンライト param +10; consume stamina 1]",
+  "rule_text": "whenever card use [name:スターライト], if stance=preserve (max 3): [draw 2; buff half_cost for 1 turns; mod name:スターライト param +10; consume stamina 1]",
   "source_text": ["スターライト使用時、温存の場合、", "スキルカードを2枚引く", "消費体力減少1ターン", "スターライトのパラメータ値増加+10", "固定体力消費1", "（レッスン内3回）"],
   "status": "ok",
   "icon": "icons/item/0372.png"

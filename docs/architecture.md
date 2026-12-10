@@ -323,7 +323,7 @@ The **Lab** view (`web/src/views/Lab.tsx`, client `web/src/lib/lab.ts`) renders 
 
 ### Card text → effects
 
-`normalise` fixes OCR noise before parsing: full-width brackets and ％, spaces removed, すベ→すべ, 削减→削減, 变更→変更, 絕→絶, 全カ/体カ→全力/体力, パラメー夕/パラメタ/パータ…→パラメータ, 夕-ン/夕一/ター→ターン, スルカード/スキカード/スカド…→スキルカード, ァクティブ/Aアクティブ→アクティブ, Mメンタル→メンタル, 引<→引く, 熟意→熱意, and drops stray icon glyphs (国, 回, 口, ®, @, emoji) that OCR reads off the inline icons. A line with no Japanese is noise (`-`, `C`).
+`normalise` fixes OCR noise before parsing: full-width brackets and ％, spaces removed, すベ→すべ, 削减→削減, 变更→変更, 絕→絶, 全カ/体カ→全力/体力, パラメー夕/パラメタ/パータ…→パラメータ, 夕-ン/夕一/digit+ター/ター(?=目/後/開/終/追/))→ターン (leaving card names like 私がスター untouched), スルカード/スキカード/スカド…→スキルカード, ァクティブ/Aアクティブ→アクティブ, Mメンタル→メンタル, 引<→引く, 熟意→熱意, dropped decimal points before 倍 (e.g. 元気15倍→元気1.5倍; no game multiplier is ≥10×), lost commas after の場合/以降, stray letters in 使用C時, trailing ×閉じる/X閉じる, and drops stray icon glyphs (国, 回, 口, 日, 心, 鸿, ®, @, emoji) that OCR reads off the inline icons. A line with no Japanese is noise (`-`, `C`).
 
 `_join_fragments` re-joins one sentence that OCR split across lines: a line ending in が/、/の/に/時 is joined to the next, or to a later line starting with "N枚以上の場合" (OCR sometimes reorders the two halves).
 
@@ -689,7 +689,7 @@ logs the fit as asked for, not as a missing config. The % does not depend on the
 else `BIG`·[score ≥ target] + score. The mean of the utility therefore ranks by P(rank wanted), then by mean
 score. Every set plays the same seeds.
 
-1. Enumerate every set. A Main takes `sub_slots` Subs: `--subs`, else the catalogue's `subs_by_stage`, else 3.
+1. Enumerate every set. A Main takes `sub_slots` Subs: `--subs`, else the catalogue's `subs_by_stage`, else the Idol Road stage tier (`default_sub_slots`: 1 on stages 1–9, 2 on 10–18, 3 on 19+).
    The Subs come from the groups `answers.sub_groups` lists for the Main's plan, else the Main's plan, or from any
    group with `cross_plan`. An empty list (`[]`, written when the picker showed the main-only notice) means
    that plan's Mains take no Sub. Group names compare by `group_key`: `_key`, small kana as large (がむしゃら / OCR
@@ -1495,6 +1495,8 @@ and plays to the end:
    nearest the mirror's final score) and the others', best first; with at least three others they are appended to
    the stage file's `rivals_seen` as `{t, ours, rivals}`, which sets the next try's `target`.
 
+**体力 (HP) box**: `hp_box` locates the yellow-green heart under the stamina bar by HSV colour (x 390–445, y 155–188) and crops strictly to its right (`heart_right + 2` to `871 − heart_left`, y 156–184, 3× enlarged) using the group's centre-alignment around x ≈ 433.5. A fixed x 425 crop sliced half the heart when HP dropped to 1 digit (reading 0/5 as 20/25), clipped the heart's right edge at 2 digits (reading 35 as 135), and caught both stage spotlights to the right and a card preview's `-N` cost bubble below. `plausible_hp` also rejects extra-digit spikes above `max_stamina` (≥100 or > stamina + 20) in `Mirror.sync_status` and `status_check_due`.
+
 **Rival columns**: `rival_columns` finds the other five columns of the ranking row (our column is framed by two white
 lines ~90 px apart, and a lone white line divides 1st–3rd from 4th–6th; each stretch between holds as many ~54 px
 columns as fit), and `read_hud` reads each column's score (y 96–124) in its own OCR region: `hud["rivals"]`, 1st place
@@ -1516,8 +1518,7 @@ for the battle or a story's SKIP. 応援/トラブル詳細 over the setup (befo
 (by position (270, 845) when unread), logged as a warning, and 挑戦する tapped again, 3 times at most; then the run
 fails with 「応援/トラブル詳細 kept the battle from starting」. `on_setup` is false while that popup or the main-only
 notice is up.
-`parse_setup_events` takes 「Nターン目」 headers and the text under each; that layout is a guess until a frame of the
-popup is seen (2026-12-08: added, not yet run on the live game). The result is kept for that stage's tries
+`parse_setup_events` takes 「Nターン目」 headers (including OCR variants 「2夕-目」 / 「3タ目」 / 「11タ-目」 at x < 160, y < 835) and the text under each, excluding left-column circular icons and clipped next-turn digits (right edge ≤ 120) as well as the bottom 「×閉じる」 button (y ≥ 835). `_legible` counts Japanese characters plus digits (requiring ≥ 2 Japanese chars) so short events like 「元気1.5倍」 or 「集中2倍」 pass the ≥ 4 floor in both `parse_setup_events` and `parse_schedule`. The result is kept for that stage's tries
 (`r.road_setup_events`) and saved as `events_setup`.
 
 **`road-clear`** (params `idol`, `upto`, `rank`, `think`, `objective`, `stage`, `memsets`, `script`, `retire_at`, `retire`: give up doomed
@@ -1548,13 +1549,16 @@ the setup is formed with the set the ranker picks (Memory sets, under Exam engin
    up to about 20 min). `decide` orders them by race mean.
    The baseline stays first unless a set beats it under race: greedy alone misjudged 香名江's stage 24 (the
    baseline raced 390k against the greedy top's 326–344k). The order is cached in `…-chosen.json`.
-   **Main-only stages**: a Main whose plan has no other memory on the stage (月村手毬's アイヴイ, the only 好印象
+   **Main-only and Sub-slot detection**: a Main whose plan has no other memory on the stage (月村手毬's アイヴイ, the only 好印象
    memory) makes the picker show 「このステージに編成可能な「…」のメモリーが複数枚ないため、メイン設定のみの編成になります」
    above OK instead of the Sub slot (`road.main_only`). OK (0.5, 0.847; `close_main_only`) closes the picker with the
    Main alone. When `form_set` meets the notice after a Main it raises `MainOnly`; `form_ranked` writes the plan as
    Main-only into the catalogue (`mark_main_only`: `answers.sub_groups[plan] = []` and the key in `main_only`), which
    changes its mtime, so the ranker runs again and enumerates only Main-only sets for that plan, and the run forms
-   from the new order (up to 4 times). road-memories records the same when its own formations meet the notice
+   from the new order (up to 4 times). Likewise, if the picker closes back to `on_setup` after committing fewer Subs
+   than the ranked set has (the stage has fewer Sub slots than assumed), `form_set` raises `SubSlots(subs)` and
+   `form_ranked` records `subs_by_stage[stage] = subs` (`record_sub_slots`), invalidates the cache via the new mtime,
+   and ranks again instead of falling back to ステージ総合力. road-memories records Main-only the same way when its own formations meet the notice
    (`form_top` returns None, and `subs_by_stage` is then left out, since the stage's Sub slot count is unknown).
    `form_deck`, `back_to_setup`, `open_setup` and `home()` all close the notice with OK; `home()` used to tap the
    picker's 「すべて閉じる」 (it collapses the groups, `close_button` now skips it) 24 times and fail.

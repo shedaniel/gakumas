@@ -531,3 +531,56 @@ def test_card_ban_statuses_sync_the_mirror():
     assert m.s.tbuff["no_mental"] == 2
     m.sync_status({"メンタルスキルカード使用不可": {"turns": 1}}, 25, 5)
     assert m.s.tbuff["no_mental"] == 1
+
+
+def test_hp_box_starts_right_of_the_heart_and_bounds_by_symmetry():
+    import cv2
+    import numpy as np
+
+    # 1-digit HP shifts the yellow-green heart right to x=412..435; crop must start at 438 and stop before x=460
+    f1 = np.full((960, 540, 3), 40, np.uint8)
+    cv2.rectangle(f1, (412, 160), (435, 180), (40, 230, 60), -1)  # bright green in BGR
+    box1 = road.hp_box(f1)
+    assert box1 is not None and box1[0] == 438 and box1[1] == 156 and box1[3] == 28 and box1[0] + box1[2] <= 460
+    # 2-digit HP shifts the heart left to x=405..427; crop starts at 430 and covers two digits (~36 px)
+    f2 = np.full((960, 540, 3), 40, np.uint8)
+    cv2.rectangle(f2, (405, 160), (427, 180), (40, 230, 60), -1)
+    box2 = road.hp_box(f2)
+    assert box2 is not None and box2[0] == 430 and 32 <= box2[2] <= 40
+    # no heart: returns None so read_hud falls back to DIGITS["hp"]
+    assert road.hp_box(np.full((960, 540, 3), 40, np.uint8)) is None
+
+
+def test_plausible_hp_rejects_extra_digit_spikes():
+    from gk.exam.effects import load_cards
+
+    m = road.Mirror(["私がスター"], [10.0] * 10, 40, load_cards())
+    m.s.stamina = 35
+    assert road.plausible_hp(0, m.s) and road.plausible_hp(40, m.s)
+    assert not road.plausible_hp(135, m.s) and not road.plausible_hp(250, m.s)
+    assert not road.status_check_due(m.s, {"hp": 135, "genki": 0, "score": 0}, 2, set(), 1, None)
+    m.sync_status(None, 135, None)
+    assert m.s.stamina == 35
+    m.sync_status(None, 28, None)
+    assert m.s.stamina == 28
+
+
+def test_parse_setup_events_handles_ocr_headers_and_excludes_icons_and_footer():
+    page = [
+        el("1ターン目", 48, 196, 80, 24),
+        el("心", 52, 260, 40, 40),  # left circular icon
+        el("以降、スキルカードが除外に移動した時、眠気を山札の一番上に生成", 125, 250, 360, 24),
+        el("2夕-目", 48, 340, 65, 24),
+        el("+1", 52, 395, 42, 42),  # left +1 icon
+        el("好印象が5以上の場合、スキルカード使用数追加+1", 125, 395, 360, 24),
+        el("12タ-ン目", 48, 660, 95, 24),
+        el("元気1.5倍", 125, 720, 120, 24),
+        el("1", 46, 808, 16, 20),  # clipped top of 15ターン目 below card 12
+        el("X閉じる", 190, 865, 160, 36),  # bottom modal close button
+    ]
+    got = road.parse_setup_events([page])
+    assert got == {
+        1: "以降、スキルカードが除外に移動した時、眠気を山札の一番上に生成",
+        2: "好印象が5以上の場合、スキルカード使用数追加+1",
+        12: "元気1.5倍",
+    }
