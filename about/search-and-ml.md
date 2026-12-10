@@ -31,22 +31,22 @@ A search is only as strong as the rollout policy that finishes each simulated ga
 
 What **did** work is **distilling paired search advantages** (`tools/exam/train_distill.py` → `crates/gk-exam/src/distill.rs`):
 
-- **Architecture:** A compact 319 KB MLP (`82` dense state features + 3-zone pre-projected 32-dim card embeddings across a 1,049-card master vocabulary, hidden layers `128 → 64`), running natively inside the Rust rollout loop with zero Python/NumPy overhead.
+- **Architecture:** A compact 319 KB MLP (`82` dense state features + 3-zone pre-projected 32-dim card embeddings across a 1,049-card master vocabulary, hidden layers `128 → 64`), running natively inside the Rust rollout loop with zero Python/NumPy overhead. Runtime-dispatched AVX2+FMA kernels, interleaved per-card zone tables, fused register-resident Layer-2/Layer-3 (skipping ~65% zeroed ReLU1 units), parent-sibling incremental Layer-1 updates with a 2-slot `turn_over` cache, and zero-allocation `State` reuse push `q_v2` rollout throughput to **1,573–1,827 rollouts/s/thread** under multi-game load (`+48–71%` over the scalar baseline, `2,437–3,672` rollouts/s on a single core — approaching/matching heuristic speed).
 - **Expert iteration:** Two pooled rounds of Rust self-play across all 6 sub-plans (`38,387` decisions / `156,722` actions, strictly excluding evaluation slot 0 and held-out Stage-24 decks), trained with gap-weighted ListNet KL + group-centered advantage MSE on CRN-adjusted Q-values.
 - **Zero-second strength:** Pure greedy play on `q_v2` scores **2.38×** higher than tuned heuristic greedy (`0.4185` vs `0.1760` on `idolroad`), and generalizes +88% on 100% unseen `nia` problems.
 
 ## `gakumas-bench` results vs `hiro-gakumas-hero`
 
-Evaluated on [`gakumas-bench`](https://github.com/matto49/gakumas-bench) `idolroad` (slot 0, geometric mean of `score / best-known`, single worker):
+Evaluated on [`gakumas-bench`](https://github.com/matto49/gakumas-bench) `idolroad` (slot 0, geometric mean of `score / best-known`, single worker; 163 `ok` problems for the AVX2-optimized `0.25s` runs):
 
 | Solver | Budget | Overall vs oracle | Shared vs `hiro` | アノマリー | センス | ロジック |
 |---|---|---|---|---|---|---|
-| `hiro-gakumas-hero` (`baseline-livechain-b1`) | 1.00 s | — | 0.5664 | 0.6036 | 0.4966 | 0.5974 |
+| `hiro-gakumas-hero` (`baseline-livechain-b1`) | 1.00 s | — | 0.5686 | 0.6036 | 0.4966 | 0.6029 |
 | `rust-greedy` (tuned heuristic) | 0.00 s | 0.1760 | 0.1721 | 0.0770 | 0.2444 | 0.3108 |
 | `rust-distill-greedy` (`q_v2`) | 0.00 s | **0.4185** | **0.4161** | **0.4559** | **0.3618** | **0.4374** |
-| `rust-race` (heuristic) | 0.25 s | 0.6152 | 0.6077 | 0.7651 | 0.5106 | 0.5807 |
-| `rust-distill` (`q_v2`) | 0.25 s | **0.6490** | **0.6425** | **0.9061** | **0.5496** | 0.5321 |
-| `rust-hybrid` (`q_v2` アノマリー/センス + heur ロジック) | 0.25 s | **0.6810** | **0.6729** | **0.9561** | **0.5731** | 0.5584 |
+| `rust-race` (heuristic) | 0.25 s | 0.6152 | 0.6076 | 0.7590 | 0.5081 | 0.5893 |
+| `rust-distill` (`q_v2`, AVX2 + inc L1) | 0.25 s | **0.6833** | **0.6761** | **0.9775** | **0.5544** | 0.5720 |
+| `rust-hybrid` (`q_v2` アノマリー/センス + heur ロジック) | 0.25 s | **0.6979** | **0.6900** | **0.9974** | **0.5645** | **0.5865** |
 | `rust-distill` (`q_v2`, fixed 256 rollouts) | ~0.23 s | **0.7058** | **0.6969** | **0.9899** | **0.5894** | **0.5835** |
 
-At **0.25 s per decision**—a quarter of `hiro-gakumas-hero`'s 1 s budget—both `rust-race` (`0.6077`) and `rust-distill` (`0.6425` pure / `0.6729` hybrid) comfortably outperform `hiro` (`0.5664`), and at equal 256 rollouts `q_v2` reaches **0.7058** overall while winning all three plans.
+At **0.25 s per decision**—a quarter of `hiro-gakumas-hero`'s 1 s budget—`rust-distill` reaches **0.6833** overall (`0.6761` on hiro's 161 shared games vs `0.5686`) and `rust-hybrid` reaches **0.6979** (`0.9974` on アノマリー, `0.6900` shared vs hiro), while at equal 256 rollouts `q_v2` reaches **0.7058** overall and wins all three plans.

@@ -570,6 +570,224 @@ fn distill_loads_real_q12_npz_if_present() {
 }
 
 #[test]
+fn distill_incremental_base_matches_raw_single_across_battles() {
+    use gk_exam::{PoolVocabMap, State, end_turn};
+    // 1. Generic (non-128/64) model parity check
+    let weights = DistillWeightsJson {
+        names: vec!["?".into(), "big_hit".into(), "focus_up".into(), "filler".into()],
+        emb: vec![0.0, 0.0, 0.5, -0.5, 0.25, 0.75, -0.3, 0.4],
+        emb_dim: 2,
+        w1: (0..(N_DENSE + 6) * 4).map(|i| ((i % 13) as f32 - 6.0) * 0.02).collect(),
+        b1: vec![0.1, 0.2, -0.1, 0.05],
+        w2: (0..4 * 2).map(|i| ((i % 7) as f32 - 3.0) * 0.1).collect(),
+        b2: vec![0.0, 0.1],
+        w3: vec![1.0, -0.5],
+        b3: 0.25,
+        mu: vec![0.0; N_DENSE],
+        sd: vec![1.0; N_DENSE],
+        ymu: 0.5,
+        ysd: 2.0,
+        qmode: true,
+    };
+    let tiny = DistillModel::from_json_bytes(&serde_json::to_vec(&weights).unwrap()).unwrap();
+    let deck = make_sense_deck();
+    let mut rng = Rng::seed_from_u64(11);
+    let mut s = new_state(&deck, &[1.0, 2.0, 3.0, 4.0, 5.0], 30, &mut rng, None, None, true);
+    let map = tiny.map_pool(&s.pool);
+    let mut sc_base = DistillScratch::new(&tiny);
+    let mut sc_ref = DistillScratch::new(&tiny);
+    let mut tiny_checked = 0usize;
+    let mut tiny_max_diff = 0.0f64;
+    while !s.done {
+        if s.turn_over {
+            end_turn(&mut s, &mut rng);
+            continue;
+        }
+        let acts = legal_actions(&s);
+        tiny.prepare_base(&s, &map, &mut sc_base);
+        let mut best_next = None;
+        let mut best_v = f64::NEG_INFINITY;
+        for a in acts {
+            let mut c = s.clone();
+            apply(&mut c, a, &mut rng);
+            c.chosen.clear();
+            let v_inc = tiny.value_from_base(&s, &c, &map, &mut sc_base);
+            let v_ref = tiny.value_single(&c, &map, &mut sc_ref);
+            tiny_max_diff = tiny_max_diff.max((v_inc - v_ref).abs());
+            tiny_checked += 1;
+            if v_inc > best_v {
+                best_v = v_inc;
+                best_next = Some(c);
+            }
+        }
+        if let Some(nxt) = best_next {
+            s = nxt;
+        }
+    }
+    assert!(tiny_checked >= 10);
+    assert!(
+        tiny_max_diff < 1e-5,
+        "generic raw_from_base diverged from raw_single: max_abs_diff = {tiny_max_diff:.3e}"
+    );
+
+    // 2. Real q_v2.npz (128x64 AVX2+FMA fast path) parity + microbenchmark across all 3 plans
+    let qv2_candidates = [
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/models/q_v2.npz"),
+        PathBuf::from("/home/shedaniel/.t3/projects/gakumas/data/models/q_v2.npz"),
+        PathBuf::from(std::env::var("HOME").unwrap_or_default())
+            .join(".cache/gk-research/q_v2.npz"),
+    ];
+    let Some(qv2) = qv2_candidates.into_iter().find(|p| p.is_file()) else {
+        return;
+    };
+    let model = DistillModel::load(&qv2).expect("load q_v2.npz");
+    assert_eq!(model.hidden_dims(), (128, 64));
+
+    let rules_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../server/gk/exam/rules");
+    let lib = load_cards(&rules_dir).expect("load real rules");
+
+    let decks: [&[&str]; 3] = [
+        // センス (extra play, draw, triggers, focus/good)
+        &[
+            "国民的アイドル+",
+            "魅惑の視線+",
+            "存在感+",
+            "シュプレヒコール+",
+            "ハイタッチ+",
+            "成就+",
+            "静かな意志+",
+            "アピールの基本",
+            "ポーズの基本",
+            "表現の基本",
+        ],
+        // ロジック (genki, motivation, impression, draw, once)
+        &[
+            "200%スマイル+",
+            "手書きのメッセージ+",
+            "星屑センセーション+",
+            "輝くキミへ+",
+            "みんなの応援+",
+            "ラブリーウインク+",
+            "イメトレ+",
+            "アピールの基本",
+            "ポーズの基本",
+            "表現の基本",
+        ],
+        // アノマリー (stances, hold, fullpower, reshuffle)
+        &[
+            "プライド+",
+            "アイドル魂+",
+            "積み重ね+",
+            "全身全霊+",
+            "頂点へ+",
+            "総合芸術+",
+            "カウントダウン+",
+            "アピールの基本",
+            "ポーズの基本",
+            "表現の基本",
+        ],
+    ];
+
+    let mut checked = 0usize;
+    let mut max_diff = 0.0f64;
+    let mut bench_pairs: Vec<(PoolVocabMap, State, Vec<State>)> = Vec::new();
+    for (di, names) in decks.iter().enumerate() {
+        let cards: Vec<Card> = names
+            .iter()
+            .filter_map(|n| lib.get(*n).cloned())
+            .collect();
+        if cards.len() < 6 {
+            continue;
+        }
+        let mut r = Rng::seed_from_u64(100 + di as u64);
+        let mut st = new_state(
+            &cards,
+            &[2.0, 2.0, 3.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0],
+            40,
+            &mut r,
+            None,
+            Some(&lib),
+            true,
+        );
+        let pmap = model.map_pool(&st.pool);
+        let mut sc_i = DistillScratch::new(&model);
+        let mut sc_r = DistillScratch::new(&model);
+        while !st.done {
+            if st.turn_over {
+                end_turn(&mut st, &mut r);
+                continue;
+            }
+            let acts = legal_actions(&st);
+            model.prepare_base(&st, &pmap, &mut sc_i);
+            let mut kids = Vec::with_capacity(acts.len());
+            let mut best_idx = 0usize;
+            let mut best_v = f64::NEG_INFINITY;
+            for (idx, a) in acts.into_iter().enumerate() {
+                let mut c = st.clone();
+                apply(&mut c, a, &mut r);
+                c.chosen.clear();
+                let v_inc = model.value_from_base(&st, &c, &pmap, &mut sc_i);
+                let v_ref = model.value_single(&c, &pmap, &mut sc_r);
+                max_diff = max_diff.max((v_inc - v_ref).abs());
+                checked += 1;
+                if v_inc > best_v {
+                    best_v = v_inc;
+                    best_idx = idx;
+                }
+                kids.push(c);
+            }
+            let next_st = kids[best_idx].clone();
+            if kids.len() >= 2 {
+                bench_pairs.push((pmap.clone(), st.clone(), kids));
+            }
+            st = next_st;
+        }
+    }
+    assert!(checked >= 50, "expected >= 50 checked transitions, got {checked}");
+    assert!(
+        max_diff < 1e-5,
+        "q_v2 raw_from_base diverged from raw_single: max_abs_diff = {max_diff:.3e}"
+    );
+
+    // Quick microbenchmark (visible with `cargo test --release -- --nocapture`)
+    if !bench_pairs.is_empty() {
+        let mut sc = DistillScratch::new(&model);
+        let iters = 200usize;
+        let total_evals: usize = bench_pairs.iter().map(|(_, _, ks)| ks.len()).sum::<usize>() * iters;
+
+        let t0 = std::time::Instant::now();
+        let mut sink = 0.0f64;
+        for _ in 0..iters {
+            for (pmap, _, kids) in &bench_pairs {
+                for c in kids {
+                    sink += model.value_single(c, pmap, &mut sc);
+                }
+            }
+        }
+        let dt_single = t0.elapsed();
+
+        let t1 = std::time::Instant::now();
+        let mut sink2 = 0.0f64;
+        for _ in 0..iters {
+            for (pmap, parent, kids) in &bench_pairs {
+                model.prepare_base(parent, pmap, &mut sc);
+                for c in kids {
+                    sink2 += model.value_from_base(parent, c, pmap, &mut sc);
+                }
+            }
+        }
+        let dt_inc = t1.elapsed();
+        assert!((sink - sink2).abs() / (total_evals as f64) < 1e-5);
+        eprintln!(
+            "[q_v2 microbench] checked={checked} max_abs_diff={max_diff:.3e} | raw_single={:.0} ns/eval | prepare+from_base={:.0} ns/eval ({:.2}x)",
+            dt_single.as_nanos() as f64 / total_evals as f64,
+            dt_inc.as_nanos() as f64 / total_evals as f64,
+            dt_single.as_secs_f64() / dt_inc.as_secs_f64().max(1e-9),
+        );
+    }
+}
+
+#[test]
 fn rollout_decks_coupled_reduces_variance_and_scores_cleanly() {
     let base = make_sense_deck();
     let mut upgraded = base.clone();

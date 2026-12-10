@@ -1326,6 +1326,8 @@ pub fn playout_with_policy<R: ExamRng>(
                     &mut local_scratch
                 }
             };
+            let mut cand_buf = sc.cand_state.take();
+            let mut best_buf = sc.best_state.take();
             let mut ends = 0usize;
             while !s.done {
                 if s.turn_over {
@@ -1335,7 +1337,10 @@ pub fn playout_with_policy<R: ExamRng>(
                         tr.push(s.score);
                     }
                     if horizon > 0 && ends >= horizon && !s.done {
-                        return model.value_single(s, map, sc);
+                        let out = model.value_single(s, map, sc);
+                        sc.cand_state = cand_buf;
+                        sc.best_state = best_buf;
+                        return out;
                     }
                     continue;
                 }
@@ -1350,22 +1355,28 @@ pub fn playout_with_policy<R: ExamRng>(
                     s.chosen.clear();
                     continue;
                 }
-                let mut best_state: Option<State> = None;
+                model.prepare_base(s, map, sc);
+                let cand = cand_buf.get_or_insert_with(|| Box::new(s.clone()));
+                let best = best_buf.get_or_insert_with(|| Box::new(s.clone()));
                 let mut best_v = f64::NEG_INFINITY;
+                let mut has_best = false;
                 for a in acts {
-                    let mut c = s.clone();
-                    apply(&mut c, a, rng);
-                    c.chosen.clear();
-                    let v = model.value_single(&c, map, sc);
+                    cand.clone_from_state(s);
+                    apply(cand, a, rng);
+                    cand.chosen.clear();
+                    let v = model.value_from_base(s, cand, map, sc);
                     if v > best_v {
                         best_v = v;
-                        best_state = Some(c);
+                        std::mem::swap(best, cand);
+                        has_best = true;
                     }
                 }
-                if let Some(nxt) = best_state {
-                    *s = nxt;
+                if has_best {
+                    std::mem::swap(s, best);
                 }
             }
+            sc.cand_state = cand_buf;
+            sc.best_state = best_buf;
             s.score as f64
         }
         RolloutPolicy::Leaf {

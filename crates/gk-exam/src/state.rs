@@ -559,6 +559,201 @@ impl State {
         self.is_lesson && self.perfect_score.is_some_and(|p| self.score >= p)
     }
 
+    /// Copy `src` into `self` while reusing existing heap allocations (`Vec`, `String`, `SmallVec`)
+    /// and avoiding atomic `Arc` refcount churn when `pool` / `reshuffle_u` already point to the
+    /// same allocation. Uses exhaustive destructuring so adding a field to `State` is caught at
+    /// compile time.
+    pub fn clone_from_state(&mut self, src: &State) {
+        let State {
+            pool,
+            cards,
+            mods,
+            deck,
+            hand,
+            discard,
+            removed,
+            held,
+            turn,
+            max_turns,
+            mults,
+            turn_types,
+            score,
+            stamina,
+            max_stamina,
+            genki,
+            impression,
+            focus,
+            motivation,
+            good,
+            perfect,
+            fullpower,
+            fullpower_total,
+            enthusiasm,
+            consumed_genki,
+            consumed_impression,
+            consumed_stamina,
+            stance,
+            stance_level,
+            stance_counts,
+            stance_changes,
+            tbuff,
+            no_tag_buffs,
+            cost_cut,
+            debuff_immune,
+            debuff_order,
+            pct,
+            fresh_res,
+            fresh_tbuff,
+            fresh_no_tag,
+            plays_left,
+            cards_used,
+            turn_uses,
+            turn_active_uses,
+            turn_mental_uses,
+            delayed,
+            triggers,
+            next_trigger_id,
+            repeat,
+            next_cost,
+            next_cost_filter,
+            turn_over,
+            done,
+            trouble,
+            last_type,
+            extra_draw,
+            meta,
+            meta_half,
+            unfresh,
+            whim,
+            known,
+            reshuffle_u,
+            reshuffle_pos,
+            forced,
+            chosen,
+            skipped,
+            drinks,
+            is_lesson,
+            clear_score,
+            perfect_score,
+            fired_log,
+        } = self;
+
+        if !Arc::ptr_eq(pool, &src.pool) {
+            *pool = Arc::clone(&src.pool);
+        }
+        cards.clone_from(&src.cards);
+        mods.clone_from(&src.mods);
+        deck.clone_from(&src.deck);
+        hand.clone_from(&src.hand);
+        discard.clone_from(&src.discard);
+        removed.clone_from(&src.removed);
+        held.clone_from(&src.held);
+
+        *turn = src.turn;
+        *max_turns = src.max_turns;
+        mults.clone_from(&src.mults);
+        turn_types.clone_from(&src.turn_types);
+
+        *score = src.score;
+        *stamina = src.stamina;
+        *max_stamina = src.max_stamina;
+        *genki = src.genki;
+        *impression = src.impression;
+        *focus = src.focus;
+        *motivation = src.motivation;
+        *good = src.good;
+        *perfect = src.perfect;
+        *fullpower = src.fullpower;
+        *fullpower_total = src.fullpower_total;
+        *enthusiasm = src.enthusiasm;
+        *consumed_genki = src.consumed_genki;
+        *consumed_impression = src.consumed_impression;
+        *consumed_stamina = src.consumed_stamina;
+
+        *stance = src.stance;
+        *stance_level = src.stance_level;
+        *stance_counts = src.stance_counts;
+        *stance_changes = src.stance_changes;
+
+        *tbuff = src.tbuff;
+        if !(no_tag_buffs.is_empty() && src.no_tag_buffs.is_empty()) {
+            no_tag_buffs.clone_from(&src.no_tag_buffs);
+        }
+        *cost_cut = src.cost_cut;
+        *debuff_immune = src.debuff_immune;
+        if !(debuff_order.is_empty() && src.debuff_order.is_empty()) {
+            debuff_order.clone_from(&src.debuff_order);
+        }
+        if !(pct.is_empty() && src.pct.is_empty()) {
+            pct.clone_from(&src.pct);
+        }
+
+        *fresh_res = src.fresh_res;
+        *fresh_tbuff = src.fresh_tbuff;
+        if !(fresh_no_tag.is_empty() && src.fresh_no_tag.is_empty()) {
+            fresh_no_tag.clone_from(&src.fresh_no_tag);
+        }
+
+        *plays_left = src.plays_left;
+        *cards_used = src.cards_used;
+        *turn_uses = src.turn_uses;
+        *turn_active_uses = src.turn_active_uses;
+        *turn_mental_uses = src.turn_mental_uses;
+
+        if !(delayed.is_empty() && src.delayed.is_empty()) {
+            delayed.clone_from(&src.delayed);
+        }
+        if !(triggers.is_empty() && src.triggers.is_empty()) {
+            triggers.clone_from(&src.triggers);
+        }
+        *next_trigger_id = src.next_trigger_id;
+        if !(repeat.is_empty() && src.repeat.is_empty()) {
+            repeat.clone_from(&src.repeat);
+        }
+        *next_cost = src.next_cost;
+        if !(next_cost_filter.is_empty() && src.next_cost_filter.is_empty()) {
+            next_cost_filter.clone_from(&src.next_cost_filter);
+        }
+
+        *turn_over = src.turn_over;
+        *done = src.done;
+        *trouble = src.trouble;
+        *last_type = src.last_type;
+        *extra_draw = src.extra_draw;
+        *meta = src.meta;
+        *meta_half = src.meta_half;
+        *unfresh = src.unfresh;
+        if !(whim.is_empty() && src.whim.is_empty()) {
+            whim.clone_from(&src.whim);
+        }
+        *known = src.known;
+        match (reshuffle_u.as_ref(), src.reshuffle_u.as_ref()) {
+            (None, None) => {}
+            (Some(a), Some(b)) if Arc::ptr_eq(a, b) => {}
+            _ => *reshuffle_u = src.reshuffle_u.clone(),
+        }
+        *reshuffle_pos = src.reshuffle_pos;
+
+        if !(forced.is_empty() && src.forced.is_empty()) {
+            forced.clone_from(&src.forced);
+        }
+        if !(chosen.is_empty() && src.chosen.is_empty()) {
+            chosen.clone_from(&src.chosen);
+        }
+        if !(skipped.is_empty() && src.skipped.is_empty()) {
+            skipped.clone_from(&src.skipped);
+        }
+        if !(drinks.is_empty() && src.drinks.is_empty()) {
+            drinks.clone_from(&src.drinks);
+        }
+        *is_lesson = src.is_lesson;
+        *clear_score = src.clear_score;
+        *perfect_score = src.perfect_score;
+        if !(fired_log.is_none() && src.fired_log.is_none()) {
+            fired_log.clone_from(&src.fired_log);
+        }
+    }
+
     pub fn summary(&self) -> String {
         let hand_names: Vec<&str> = self.hand.iter().map(|&i| self.card(i).name.as_str()).collect();
         let stance_str = match self.stance {
