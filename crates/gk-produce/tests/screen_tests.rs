@@ -743,6 +743,32 @@ fn test_event_choices_speaker_filter_and_two_tap_preview() {
         ev2.choice_tooltips.get(&0).map(String::as_str),
         Some("特定のPドリンクを選択して獲得")
     );
+
+    // Exact live Week 6 commu dialogue snapshot: primary-colored speaker nameplate `ことね`
+    // and merged bottom-bar control text `SKIPDD AUTO` (must NOT select `ことね`, and
+    // `skip_el` must target the left `SKIP` pill around x ≈ 0.30, not `ログ` at x ≈ 0.49).
+    let live_commu = vec![
+        el_state("button", "怒りの理由一手毬の場合 こいつらめんどくさ", 0.0222, 0.075, 0.4019, 0.0542, "dim"),
+        el_state("button", "ことね", 0.0556, 0.7073, 0.3926, 0.0344, "primary"),
+        el("text", "ヘビって、あのヘビ?", 0.1019, 0.7625, 0.3685, 0.0271),
+        el("text", "SKIPDD AUTO", 0.2222, 0.9167, 0.5278, 0.0365),
+        el("text", "早送り", 0.8056, 0.925, 0.1278, 0.025),
+    ];
+    let ev_commu = parse_event_choices(&live_commu);
+    assert!(ev_commu.choices.is_empty());
+    assert!(ev_commu.selected_choice.is_none());
+    assert!(ev_commu.has_skip);
+    let skip_target = ev_commu.skip_el.as_ref().expect("skip_el present");
+    assert_eq!(skip_target.text, "SKIP");
+    assert!(
+        skip_target.point[0] < 0.36,
+        "skip_el point[0]={} should target SKIP pill, not ログ",
+        skip_target.point[0]
+    );
+    assert_eq!(
+        classify_produce_screen(&live_commu, &sample_catalog(), InspectOptions::default()),
+        ScreenKind::EventChoice
+    );
 }
 
 #[test]

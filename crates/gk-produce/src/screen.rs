@@ -8163,7 +8163,6 @@ pub fn parse_event_choices(items: &[SceneItem]) -> EventChoices {
         let is_speaker_zone = (0.68..=0.78).contains(&cy)
             && (b[0] as f64) < 0.25
             && (b[2] as f64) < 0.55
-            && e.state != "primary"
             && !has_arrow
             && !matches_event_delta_re(&ct)
             && !CHOICE_EFFECT_KEYWORDS.iter().any(|&k| ct.contains(k));
@@ -8251,7 +8250,30 @@ pub fn parse_event_choices(items: &[SceneItem]) -> EventChoices {
         .iter()
         .map(|&ci| UiTarget::from_item(ci, &items[ci]))
         .collect();
-    let skip_el = skip_idx.map(|i| UiTarget::from_item(i, &items[i]));
+    let skip_el = skip_idx.map(|i| {
+        let mut target = UiTarget::from_item(i, &items[i]);
+        let [bx, by, bw, bh] = target.box_xywh;
+        let cy = (by as f64) + (bh as f64) / 2.0;
+        if bw >= 0.25 && cy >= 0.85 {
+            let ct_up = clean_text(&target.text).to_uppercase();
+            let pill_w = 0.16_f32.min(bw);
+            let at_end = !ct_up.starts_with("SKIP")
+                && !ct_up.starts_with("スキップ")
+                && (ct_up.ends_with("SKIP") || ct_up.ends_with("スキップ"));
+            let new_x = if at_end { bx + bw - pill_w } else { bx };
+            target.box_xywh = [new_x, by, pill_w, bh];
+            target.point = [
+                round4((new_x as f64) + (pill_w as f64) / 2.0),
+                round4(cy),
+            ];
+            target.text = if ct_up.contains("スキップ") {
+                "スキップ".to_string()
+            } else {
+                "SKIP".to_string()
+            };
+        }
+        target
+    });
     let fast_forward_el = fast_idx.map(|i| UiTarget::from_item(i, &items[i]));
     let advance_el = advance_idx.map(|i| UiTarget::from_item(i, &items[i]));
 

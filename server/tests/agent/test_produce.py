@@ -2073,6 +2073,56 @@ def test_dialogue_speaker_name_not_treated_as_event_choice_vs_real_choices():
     assert [c.text for c in ev_real.choices] == ["水分補給もお忘れなく", "わくわくしてますね"]
 
 
+def test_live_week6_commu_primary_speaker_and_merged_skip(tmp_path: Path):
+    """Live Week 6 commu: primary-colored speaker nameplate + merged `SKIPDD AUTO` taps SKIP, not speaker."""
+    guard = produce.ProduceGuard()
+    live_commu = _view(
+        _el("button", "怒りの理由一手毬の場合 こいつらめんどくさ", 0.0222, 0.075, 0.4019, 0.0542, state="dim"),
+        _el("button", "ことね", 0.0556, 0.7073, 0.3926, 0.0344, state="primary"),
+        _el("text", "ヘビって、あのヘビ?", 0.1019, 0.7625, 0.3685, 0.0271),
+        _el("text", "SKIPDD AUTO", 0.2222, 0.9167, 0.5278, 0.0365),
+        _el("text", "早送り", 0.8056, 0.925, 0.1278, 0.025),
+        ts=1.0,
+    )
+    ev = produce.parse_event_screen(live_commu)
+    assert ev.choices == []
+    assert ev.selected_choice is None
+    assert ev.skip_el is not None
+    assert ev.skip_el.centre[0] < 0.36
+
+    rep = produce.scout_scene(live_commu, guard=guard)
+    assert rep["screen"] == "event_choice"
+    assert rep["recommendation"]["action"] == "skip"
+    assert rep["planned_tap"]["label"] == "SKIP"
+    assert rep["planned_tap"]["point"][0] < 0.36
+    audit = guard.check_tap(live_commu, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])
+    assert audit["decision"] == "allow"
+
+    # Fallback when OCR drops SKIP but keeps bottom-bar AUTO/ログ.
+    dropped_skip = _view(
+        _el("button", "手毬", 0.0556, 0.7073, 0.3926, 0.0344, state="primary"),
+        _el("text", "なによ、それ", 0.1019, 0.7625, 0.30, 0.0271),
+        _el("text", "AUTO", 0.62, 0.92, 0.12, 0.03),
+    )
+    rep_fb = produce.scout_scene(dropped_skip, guard=guard)
+    assert rep_fb["recommendation"]["action"] == "skip"
+    assert rep_fb["planned_tap"]["point"][0] < 0.36
+
+    # Advancing dialogue lines across alternating speakers must NOT trip 2-step loop detection.
+    lines = [
+        _view(
+            _el("button", "ことね" if i % 2 == 0 else "手毬", 0.0556, 0.7073, 0.3926, 0.0344, state="primary"),
+            _el("text", f"セリフ{i}", 0.1019, 0.7625, 0.30, 0.0271),
+            _el("text", "SKIPDD AUTO", 0.2222, 0.9167, 0.5278, 0.0365),
+            ts=float(i + 1),
+        )
+        for i in range(6)
+    ]
+    r = FakeProduceRun(lines, args={"dry_run": "0", "deals": "8", "max_steps": "6"}, data_dir=tmp_path)
+    out = asyncio.run(produce.produce_play(r))
+    assert "repeated screen loop" not in out
+
+
 def test_produce_play_persists_terminal_status_on_battle_failure_and_cancel(tmp_path: Path, monkeypatch):
     from gk.agent import road
 

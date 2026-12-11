@@ -1048,6 +1048,19 @@ SUPPLY_GIFT_MAX_STREAK: int = 12
 _BATTERY_PCT_RE = re.compile(r"^\d{1,3}%$")
 
 
+def _event_dialogue_progress_tag(v: View) -> str:
+    """Build a dialogue-line fingerprint (speaker + dialogue text, excluding bottom/top controls)."""
+    parts: list[str] = []
+    for e in v.elements:
+        _, cy = e.centre
+        if not (0.65 <= cy <= 0.88):
+            continue
+        ct = _clean(e.text)
+        if ct:
+            parts.append(ct)
+    return "|".join(parts)[:120]
+
+
 def _supply_gift_progress_tag(v: View) -> str:
     """Build a noise-resistant progress fingerprint for sequential `活動支給` / `差し入れ` gifts.
 
@@ -1784,10 +1797,23 @@ def parse_event_screen(scene: Any) -> EventScreen:
         if (el := _el_from_target(v, t)) is not None
     ]
     tooltips = {int(k): str(val) for k, val in (raw.get("choice_tooltips") or {}).items()}
+    skip_raw = raw.get("skip_el")
+    skip_el = _el_from_target(v, skip_raw)
+    if skip_el is not None and isinstance(skip_raw, Mapping):
+        bx = skip_raw.get("box_xywh")
+        if bx is not None and len(bx) == 4:
+            rbox = (float(bx[0]), float(bx[1]), float(bx[2]), float(bx[3]))
+            if any(abs(a - b) > 1e-4 for a, b in zip(rbox, skip_el.box)):
+                skip_el = El(
+                    kind=str(skip_raw.get("kind") or skip_el.kind),
+                    box=rbox,
+                    text=str(skip_raw.get("text") or skip_el.text),
+                    state=str(skip_raw.get("state") or skip_el.state),
+                )
     return EventScreen(
         choices=choices,
         selected_choice=_el_from_target(v, raw.get("selected_choice")),
-        skip_el=_el_from_target(v, raw.get("skip_el")),
+        skip_el=skip_el,
         fast_forward_el=_el_from_target(v, raw.get("fast_forward_el")),
         advance_el=_el_from_target(v, raw.get("advance_el")),
         choice_tooltips=tooltips,
@@ -4165,6 +4191,22 @@ def scout_scene(
         elif ev.advance_el is not None:
             result["recommendation"] = {"action": "advance"}
             result["planned_tap"] = {"label": ev.advance_el.text, "point": list(ev.advance_el.centre), "reason": "advance event"}
+        else:
+            bottom_ctrl = next(
+                (
+                    e for e in v.elements
+                    if e.centre[1] >= 0.88
+                    and any(tok in _clean(e.text).upper() for tok in ("AUTO", "オート", "ログ"))
+                ),
+                None,
+            )
+            if bottom_ctrl is not None:
+                result["recommendation"] = {"action": "skip"}
+                result["planned_tap"] = {
+                    "label": "SKIP",
+                    "point": [0.30, round(bottom_ctrl.centre[1], 4)],
+                    "reason": "skip dialogue (bottom bar fallback)",
+                }
         return result
 
     if info.kind == "popup_reward":
@@ -7042,6 +7084,10 @@ async def produce_play(r: Run) -> str:
                         supply_tag = _supply_gift_progress_tag(v)
                         cues = (*cues, f"supply:{supply_tag}")
                         coarse_label = f"{label_clean}@{supply_tag}"
+                    elif screen == "event_choice" and rec_action in ("advance", "skip", "fast_forward"):
+                        dlg_tag = _event_dialogue_progress_tag(v)
+                        cues = (*cues, f"dlg:{dlg_tag}")
+                        coarse_label = f"{label_clean}@{dlg_tag}"
                     else:
                         coarse_label = label_clean
                     recent_strict_actions.append((screen, cues, label_clean, coarse_pt))
