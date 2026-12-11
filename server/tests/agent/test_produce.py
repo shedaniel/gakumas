@@ -5652,6 +5652,60 @@ def test_actions_close_dialog_handles_data_update_to_title(monkeypatch):
         assert "タイトルへ" in r.taps[0][0]
 
 
+def test_hif_and_nia_scenario_carousel_switches_toward_hajime_never_taps_header():
+    """Live ADB regression: H.I.F (`初星アイドルフェスティバル`) and N.I.A scenario carousel
+    screens with top-left `プロデュース` header must classify as `scenario_select` (never `lobby`)
+    and tap the left `<` carousel arrow toward `定期公演『初』` instead of tapping the header or
+    entering H.I.F / N.I.A.
+    """
+    hif_carousel = _view(
+        _el("button", "プロデュース", 0.0, 0.0729, 0.3741, 0.0417, state="dim"),
+        _el("button", "B", 0.4204, 0.0729, 0.0796, 0.0271, state="dim"),
+        _el("button", "遊び方", 0.8167, 0.2292, 0.1315, 0.0281, state="dim"),
+        _el("icon", "初星アイドル", 0.5148, 0.2771, 0.2259, 0.0979),
+        _el("icon", "フェステイ", 0.5185, 0.3083, 0.1704, 0.0979),
+        _el("icon", "H.I.F", 0.0611, 0.5677, 0.1296, 0.0719),
+        _el("button", "イベントモード OFF", 0.363, 0.601, 0.3426, 0.0312, state="dim"),
+        _el("icon", "ーナス", 0.0796, 0.5729, 0.1296, 0.0802),
+        _el("button", "20 選抜試験", 0.1222, 0.6813, 0.2852, 0.0833, state="primary"),
+        _el("button", "20 本戦", 0.5926, 0.6813, 0.287, 0.0833, state="primary"),
+        _el("text", "ロテュースセ", 0.7241, 0.1437, 0.1593, 0.0281),
+        _el("text", "HATSUBOSHI IDOLFESTIVAL", 0.5148, 0.4031, 0.2519, 0.0187),
+        _el("text", "スキルカードP評価ランク", 0.1556, 0.8698, 0.2574, 0.0177),
+    )
+    st = produce.ProduceState(run_id="test-hif", scenario="初", difficulty="legend")
+    rep_hif = produce.scout_scene(hif_carousel, st)
+    assert rep_hif["screen"] == "scenario_select"
+    assert "H.I.F" in rep_hif["screen_info"]["cues"]
+    assert rep_hif["recommendation"]["action"] == "switch_scenario"
+    assert rep_hif["recommendation"]["from_scenario"] == "H.I.F"
+    assert rep_hif["planned_tap"] is not None
+    assert rep_hif["planned_tap"]["point"] == list(produce.SCENARIO_PREV_ARROW_POINT)
+    assert rep_hif["planned_tap"]["label"] != "プロデュース"
+    assert "選抜試験" not in rep_hif["planned_tap"]["label"]
+    assert "本戦" not in rep_hif["planned_tap"]["label"]
+
+    nia_carousel = _view(
+        _el("button", "プロデュース", 0.0, 0.0729, 0.3741, 0.0417, state="dim"),
+        _el("button", "遊び方", 0.8167, 0.2292, 0.1315, 0.0281, state="dim"),
+        _el("text", "N.I.A", 0.38, 0.28, 0.24, 0.08),
+        _el("text", "NEXT IDOL AUDITION", 0.25, 0.40, 0.50, 0.03),
+        _el("button", "イベントモード OFF", 0.363, 0.601, 0.3426, 0.0312, state="dim"),
+        _el("button", "プロ PRO 20", 0.15, 0.68, 0.30, 0.08, state="primary"),
+        _el("button", "マスター MASTER 20", 0.55, 0.68, 0.30, 0.08, state="primary"),
+    )
+    rep_nia = produce.scout_scene(nia_carousel, st)
+    assert rep_nia["screen"] == "scenario_select"
+    assert "N.I.A" in rep_nia["screen_info"]["cues"]
+    assert rep_nia["recommendation"]["action"] == "switch_scenario"
+    assert rep_nia["recommendation"]["from_scenario"] == "N.I.A"
+    assert rep_nia["planned_tap"] is not None
+    assert rep_nia["planned_tap"]["point"] == list(produce.SCENARIO_PREV_ARROW_POINT)
+    assert rep_nia["planned_tap"]["label"] != "プロデュース"
+    assert "プロ" not in rep_nia["planned_tap"]["label"]
+    assert "マスター" not in rep_nia["planned_tap"]["label"]
+
+
 
 
 

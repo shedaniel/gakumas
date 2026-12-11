@@ -4536,6 +4536,35 @@ pub fn inspect_produce_screen(
     }
 
     // 12. Scenario selection / difficulty (レジェンド) / produce setup screens.
+    let joined_upper_scen = joined.to_uppercase();
+    let has_top_left_produce_header = items.iter().any(|e| {
+        if clean_text(&e.text) != "プロデュース" {
+            return false;
+        }
+        let Some(b) = e.box_xywh else {
+            return false;
+        };
+        let cx = b[0] as f64 + b[2] as f64 / 2.0;
+        let cy = b[1] as f64 + b[3] as f64 / 2.0;
+        (b[1] as f64) < 0.15 && cy < 0.15 && cx < 0.45
+    });
+    let is_hif_scenario = joined_upper_scen.contains("H.I.F")
+        || joined_upper_scen.contains("HATSUBOSHI IDOL")
+        || joined_upper_scen.contains("HATSUBOSHIIDOL")
+        || joined.contains("初星アイドル")
+        || joined.contains("選抜試験");
+    let is_nia_scenario = joined_upper_scen.contains("N.I.A")
+        || joined_upper_scen.contains("NEXT IDOL AUDITION")
+        || joined_upper_scen.contains("NEXTIDOLAUDITION")
+        || joined.contains("ネクストアイドル");
+    let is_hajime_scenario = joined.contains("定期公演")
+        || joined.contains("『初』")
+        || joined_upper_scen.contains("HAJIME");
+    let has_scenario_carousel_chrome = has_top_left_produce_header
+        && ["遊び方", "イベントモード", "選抜試験", "P評価ランク"]
+            .iter()
+            .any(|&w| joined.contains(w));
+
     const SCENARIO_WORDS: &[&str] = &[
         "定期公演",
         "『初』",
@@ -4551,11 +4580,30 @@ pub fn inspect_produce_screen(
         "フレンド選択",
         "プロデュース設定",
     ];
-    let scen_hits: Vec<String> = SCENARIO_WORDS
-        .iter()
-        .filter(|&&w| joined.contains(&clean_text(w)))
-        .map(|&w| w.to_string())
-        .collect();
+    let mut scen_hits: Vec<String> = Vec::new();
+    if is_hajime_scenario {
+        scen_hits.push("定期公演『初』".to_string());
+    }
+    if is_nia_scenario {
+        scen_hits.push("N.I.A".to_string());
+    }
+    if is_hif_scenario {
+        scen_hits.push("H.I.F".to_string());
+    }
+    for &w in SCENARIO_WORDS {
+        let cw = clean_text(w);
+        let matched = if cw.is_ascii() {
+            joined_upper_scen.contains(&cw.to_uppercase())
+        } else {
+            joined.contains(&cw)
+        };
+        if matched && !scen_hits.iter().any(|h| h == w) {
+            scen_hits.push(w.to_string());
+        }
+    }
+    if scen_hits.is_empty() && has_scenario_carousel_chrome {
+        scen_hits.push("scenario_carousel".to_string());
+    }
     if !scen_hits.is_empty() {
         let first = scen_hits[0].clone();
         return make_screen_info(
@@ -4568,21 +4616,24 @@ pub fn inspect_produce_screen(
     }
 
     // 13. Home / produce lobby.
+    // Never classify the Produce scenario carousel (top-left `プロデュース` header with `遊び方` /
+    // `イベントモード`, or `初星アイドル` containing `"アイドル"`) as Home (`Lobby`).
+    let has_home_nav_or_widget = [
+        "ホーム",
+        "コンテスト",
+        "ミッション",
+        "プレゼント",
+        "活動費",
+        "お仕事",
+    ]
+    .iter()
+    .any(|&w| joined.contains(w))
+        || items.iter().any(|e| clean_text(&e.text) == "アイドル");
     if !is_oshigoto_subscreen
+        && !has_top_left_produce_header
         && (is_home_view(items)
             || is_bare_home
-            || (joined.contains("プロデュース")
-                && [
-                    "ホーム",
-                    "アイドル",
-                    "コンテスト",
-                    "ミッション",
-                    "プレゼント",
-                    "活動費",
-                    "お仕事",
-                ]
-                .iter()
-                .any(|&w| joined.contains(w))))
+            || (joined.contains("プロデュース") && has_home_nav_or_widget))
     {
         return make_screen_info(
             ScreenKind::Lobby,

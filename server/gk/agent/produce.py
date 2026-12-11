@@ -71,12 +71,15 @@ _SKIPPED_DIFFICULTIES: tuple[str, ...] = (
 
 # Calibrated 540x960 normalized/pixel coordinates from live 定期公演『初』 レジェンド captures:
 # - `⇄` Legend mode toggle on 定期公演『初』 RPM lobby: px (65, 590) -> (0.1206, 0.6152)
+# - `<` previous-scenario carousel arrow on Produce scenario selector (H.I.F / N.I.A -> 定期公演『初』):
+#   px bbox x=[15, 39] y=[454, 488], center (27.0, 471.0) on 540x960 -> (0.0500, 0.4906)
 # - `次へ` / `プロデュース開始` center button on setup wizard: px y=[790, 849] -> (0.50, 0.854)
 # - First friend rental card slot fallback on support/memory rental picker: (0.25, 0.36)
 # - Safe dismissal tap on reward/memory/stat-gain popups (avoids card tooltip): (0.50, 0.81)
 # - 2-slot and 3-slot icon rows in real `受け取るPドリンク` / `受け取るスキルカード` pickers: y = 0.688
 # - Bottom-left horizontal P-drink slots in produce lessons & exams (540x960 px): (45, 912), (110, 912), (175, 912)
 LEGEND_TOGGLE_POINT: tuple[float, float] = (round(65 / 539.0, 4), round(590 / 959.0, 4))
+SCENARIO_PREV_ARROW_POINT: tuple[float, float] = (round(27.0 / 540.0, 4), round(471.0 / 960.0, 4))
 SETUP_NEXT_POINT: tuple[float, float] = (0.50, 0.854)
 RENTAL_FIRST_CARD_POINT: tuple[float, float] = (0.25, 0.36)
 EXAM_RANKING_NEXT_POINT: tuple[float, float] = (0.50, 0.886)
@@ -2985,6 +2988,45 @@ def scout_scene(
             return result
         target = None
         reason = ""
+        joined_scen = " ".join(_all_texts(v))
+        joined_scen_upper = joined_scen.upper()
+        on_hajime = (
+            "定期公演『初』" in info.cues
+            or any(w in joined_scen for w in ("定期公演", "『初』"))
+            or "HAJIME" in joined_scen_upper
+        )
+        other_scenario: str | None = None
+        if not on_hajime:
+            if (
+                "H.I.F" in info.cues
+                or any(w in joined_scen_upper for w in ("H.I.F", "HATSUBOSHI IDOL", "HATSUBOSHIIDOL"))
+                or any(w in joined_scen for w in ("初星アイドル", "選抜試験"))
+            ):
+                other_scenario = "H.I.F"
+            elif (
+                "N.I.A" in info.cues
+                or any(w in joined_scen_upper for w in ("N.I.A", "NEXT IDOL AUDITION", "NEXTIDOLAUDITION"))
+                or "ネクストアイドル" in joined_scen
+            ):
+                other_scenario = "N.I.A"
+
+        if st.scenario == "初" and other_scenario is not None:
+            # Carousel order (left -> right): 定期公演『初』 -> N.I.A -> H.I.F.
+            # Tap the left `<` carousel arrow at (0.0500, 0.4906) to step back toward 定期公演『初』.
+            result["recommendation"] = {
+                "action": "switch_scenario",
+                "from_scenario": other_scenario,
+                "scenario": st.scenario,
+                "difficulty": st.difficulty,
+                "label": "前のシナリオ (<)",
+            }
+            result["planned_tap"] = {
+                "label": "前のシナリオ (<)",
+                "point": list(SCENARIO_PREV_ARROW_POINT),
+                "reason": f"switch scenario from {other_scenario} toward 定期公演『初』 (<)",
+            }
+            return result
+
         # Always target 初 レジェンド (LEGEND) exclusively — never select Regular / Pro / Master.
         legend_btn = _find_any(v, ("レジェンド", "LEGEND"), ("button",))
         legend_any = legend_btn or _find_any(v, ("レジェンド", "LEGEND"), ("text",))

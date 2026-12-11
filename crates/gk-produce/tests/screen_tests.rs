@@ -1411,3 +1411,48 @@ fn test_data_update_modal_not_classified_as_event_choice() {
     assert_ne!(info_ocr.kind, ScreenKind::EventChoice);
     assert!(info_ocr.cues.iter().any(|c| c == "データ更新"));
 }
+
+#[test]
+fn test_hif_and_nia_scenario_carousel_classified_as_scenario_select_not_lobby() {
+    let cat = sample_catalog();
+    let opts = InspectOptions::default();
+
+    // Live Android ADB capture of the H.I.F (`初星アイドルフェスティバル`) Produce scenario carousel:
+    // top-left `プロデュース` header + `初星アイドル` (containing `アイドル`) must NEVER classify
+    // as `ScreenKind::Lobby`!
+    let live_hif = vec![
+        el_state("button", "プロデュース", 0.0, 0.0729, 0.3741, 0.0417, "dim"),
+        el_state("button", "B", 0.4204, 0.0729, 0.0796, 0.0271, "dim"),
+        el_state("button", "遊び方", 0.8167, 0.2292, 0.1315, 0.0281, "dim"),
+        el("icon", "初星アイドル", 0.5148, 0.2771, 0.2259, 0.0979),
+        el("icon", "フェステイ", 0.5185, 0.3083, 0.1704, 0.0979),
+        el("icon", "H.I.F", 0.0611, 0.5677, 0.1296, 0.0719),
+        el_state("button", "イベントモード OFF", 0.363, 0.601, 0.3426, 0.0312, "dim"),
+        el("icon", "ーナス", 0.0796, 0.5729, 0.1296, 0.0802),
+        el_state("button", "20 選抜試験", 0.1222, 0.6813, 0.2852, 0.0833, "primary"),
+        el_state("button", "20 本戦", 0.5926, 0.6813, 0.287, 0.0833, "primary"),
+        el("text", "ロテュースセ", 0.7241, 0.1437, 0.1593, 0.0281),
+        el("text", "HATSUBOSHI IDOLFESTIVAL", 0.5148, 0.4031, 0.2519, 0.0187),
+        el("text", "スキルカードP評価ランク", 0.1556, 0.8698, 0.2574, 0.0177),
+    ];
+    let info_hif = inspect_produce_screen(&live_hif, &cat, opts);
+    assert_eq!(info_hif.kind, ScreenKind::ScenarioSelect);
+    assert_ne!(info_hif.kind, ScreenKind::Lobby);
+    assert!(!info_hif.dangerous);
+    assert!(info_hif.cues.iter().any(|c| c == "H.I.F"));
+
+    // N.I.A (`NEXT IDOL AUDITION`) scenario carousel must also classify as `ScenarioSelect`.
+    let nia_carousel = vec![
+        el_state("button", "プロデュース", 0.0, 0.0729, 0.3741, 0.0417, "dim"),
+        el_state("button", "遊び方", 0.8167, 0.2292, 0.1315, 0.0281, "dim"),
+        el("text", "N.I.A", 0.38, 0.28, 0.24, 0.08),
+        el("text", "NEXT IDOL AUDITION", 0.25, 0.40, 0.50, 0.03),
+        el_state("button", "イベントモード OFF", 0.363, 0.601, 0.3426, 0.0312, "dim"),
+        el_state("button", "プロ PRO 20", 0.15, 0.68, 0.30, 0.08, "primary"),
+        el_state("button", "マスター MASTER 20", 0.55, 0.68, 0.30, 0.08, "primary"),
+    ];
+    let info_nia = inspect_produce_screen(&nia_carousel, &cat, opts);
+    assert_eq!(info_nia.kind, ScreenKind::ScenarioSelect);
+    assert_ne!(info_nia.kind, ScreenKind::Lobby);
+    assert!(info_nia.cues.iter().any(|c| c == "N.I.A"));
+}
