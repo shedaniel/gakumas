@@ -1083,6 +1083,7 @@ fn rank_customs_coupled_deals_deterministic_and_prefers_strong_customizations() 
             source_text: Vec::new(),
             status: Some("ok".to_string()),
             icon: None,
+            alias_of: None,
         }
     };
 

@@ -359,7 +359,8 @@
   "rule_text": "cost 2\nonce, unique, starts in hand\non use: gain genki +6; buff debuff_immune 1; plays +1; next turn: zone upgrade_hand",
   "source_text": ["レッスン開始時手札に入る", "元気+6", "低下状態無効1回", "スキルカード使用数追加+1", "次のターン、手札をすべてレッスン中強化"],
   "status": "ok",
-  "icon": "icons/card/0716.png"
+  "icon": "icons/card/0716.png",
+  "alias_of": "アイドル魂+"
  },
  "仕切り直し": {
   "plan": "フリー",
@@ -517,7 +518,8 @@
   "rule_text": "cost 3\nuse if clear<=100%\nonce, unique\non use: score 6; gain genki +6; next turn: draw 1",
   "source_text": ["レッスンCLEARの100%以下の場合、使用可", "パラメータ+6", "元気+6", "次のターン、スキルカードを引く"],
   "status": "ok",
-  "icon": "icons/card/0210.png"
+  "icon": "icons/card/0210.png",
+  "alias_of": "お姉ちゃんだもの！"
  },
  "お姉ちゃんだもの！+": {
   "plan": "フリー",
@@ -561,7 +563,8 @@
   "rule_text": "cost 3\nuse if clear<=100%\nonce, unique\non use: score 10; gain genki +9; next turn: draw 1",
   "source_text": ["レッスンCLEARの100%以下の場合、使用可", "パラメータ+10", "元気+9", "次のターン、スキルカードを引く"],
   "status": "ok",
-  "icon": "icons/card/0673.png"
+  "icon": "icons/card/0673.png",
+  "alias_of": "お姉ちゃんだもの！+"
  },
  "おアツイ視線": {
   "plan": "フリー",
@@ -729,7 +732,8 @@
   "rule_text": "cost 2\nonce, unique\non use: plays +1; next turn: draw 1",
   "source_text": ["スキルカード使用数追加+1", "次のターン、スキルカードを引く"],
   "status": "ok",
-  "icon": "icons/card/0214.png"
+  "icon": "icons/card/0214.png",
+  "alias_of": "全力サポート"
  },
  "全力サポート+": {
   "plan": "フリー",
@@ -765,7 +769,8 @@
   "rule_text": "cost 0\nonce, unique\non use: plays +1; next turn: draw 2",
   "source_text": ["スキルカード使用数追加+1", "次のターン、スキルカードを2枚引く"],
   "status": "ok",
-  "icon": "icons/card/0677.png"
+  "icon": "icons/card/0677.png",
+  "alias_of": "全力サポート+"
  },
  "旬の味わい": {
   "plan": "フリー",
@@ -1178,7 +1183,8 @@
   "rule_text": "cost 4\nonce, unique\non use: score 2; gain genki +2; buff half_cost for 3 turns; next turn: draw 1",
   "source_text": ["パラメータ+2", "元気+2", "消費体力減少3ターン", "次のターン、スキルカードを引く"],
   "status": "ok",
-  "icon": "icons/card/0415.png"
+  "icon": "icons/card/0415.png",
+  "alias_of": "勝負はこれから！"
  },
  "勝負はこれから！+": {
   "plan": "フリー",
@@ -1218,7 +1224,8 @@
   "rule_text": "cost 3\nonce, unique\non use: score 5; gain genki +5; buff half_cost for 3 turns; next turn: draw 1",
   "source_text": ["パラメータ+5", "元気+5", "消費体力減少3ターン", "次のターン、スキルカードを引く"],
   "status": "ok",
-  "icon": "icons/card/0878.png"
+  "icon": "icons/card/0878.png",
+  "alias_of": "勝負はこれから！+"
  },
  "夏夜に咲く思い出": {
   "plan": "フリー",
@@ -1349,7 +1356,8 @@
   "rule_text": "cost 1\nonce, unique\non use: next card costs 0; draw 1; plays +1",
   "source_text": ["次に使用したスキルカードの消費体力を0にする（1回）", "スキルカードを引く", "スキルカード使用数追加+1"],
   "status": "ok",
-  "icon": "icons/card/0881.png"
+  "icon": "icons/card/0881.png",
+  "alias_of": "勝利をつかめ！+"
  },
  "執念キャッチャー": {
   "plan": "フリー",
@@ -2041,7 +2049,8 @@
   "rule_text": "cost 4\nuse if perfect>0\nonce, unique\non use: score 5; gain focus +4; gain good +4",
   "source_text": ["絶好調状態の場合、使用可", "パラメータ+5", "集中+4", "好調4ターン"],
   "status": "ok",
-  "icon": "icons/card/0514.png"
+  "icon": "icons/card/0514.png",
+  "alias_of": "ペース配分+"
  },
  "舞台の支配者": {
   "plan": "センス",
@@ -2331,7 +2340,8 @@
   "rule_text": "cost 5\nunique\non use: score 12; gain genki +7; gain focus +5; buff double_cost for 2 turns",
   "source_text": ["パラメータ+12", "元気+7", "集中+5", "消費体力増加2ターン"],
   "status": "ok",
-  "icon": "icons/card/0125.png"
+  "icon": "icons/card/0125.png",
+  "alias_of": "スタンドプレー"
  },
  "スタンドプレー+": {
   "plan": "センス",
@@ -2702,7 +2712,8 @@
   "rule_text": "cost 6\nonce, unique\non use: score 15; if focus>=3: score 15",
   "source_text": ["パラメータ+15", "集中が3以上の場合、パラメータ+15"],
   "status": "ok",
-  "icon": "icons/card/0227.png"
+  "icon": "icons/card/0227.png",
+  "alias_of": "コール＆レスポンス"
  },
  "コール＆レスポンス+": {
   "plan": "センス",
@@ -2738,7 +2749,8 @@
   "rule_text": "cost 6\nonce, unique\non use: score 15; if focus>=3: score 34 (focus x1.5)",
   "source_text": ["パラメータ+15", "集中が3以上の場合、パラメータ+34（集中効果を1.5倍適用）"],
   "status": "ok",
-  "icon": "icons/card/0690.png"
+  "icon": "icons/card/0690.png",
+  "alias_of": "コール＆レスポンス+"
  },
  "バズワード": {
   "plan": "センス",
@@ -2933,7 +2945,8 @@
   "rule_text": "cost 0, perfect 1\nuse if good>=8\nonce, unique\non use: score 50 (good x2.5); buff score_boost 30 for 1 turns",
   "source_text": ["絶好調消費1好調が8ターン以上の場合、使用可", "パラメータ+50（好調効果を2.5倍適用）", "パラメータ上昇量増加30%（1ターン）"],
   "status": "ok",
-  "icon": "icons/card/0697.png"
+  "icon": "icons/card/0697.png",
+  "alias_of": "話題沸騰+"
  },
  "脚光": {
   "plan": "センス",
@@ -3027,7 +3040,8 @@
   "rule_text": "cost 5\nonce, unique\non use: score 25",
   "source_text": ["パラメータ+25"],
   "status": "ok",
-  "icon": "icons/card/0555.png"
+  "icon": "icons/card/0555.png",
+  "alias_of": "新進気鋭+"
  },
  "意地っ張り": {
   "plan": "センス",
@@ -3404,7 +3418,8 @@
   "rule_text": "cost 2\nonce, unique\non use: score 3; next turn at turn end: score 3x2",
   "source_text": ["パラメータ+3", "次のターンのターン終了時、パラメータ+3（2回）"],
   "status": "ok",
-  "icon": "icons/card/0565.png"
+  "icon": "icons/card/0565.png",
+  "alias_of": "一途な従者+"
  },
  "好きを集める一番星": {
   "plan": "センス",
@@ -3512,7 +3527,8 @@
   "rule_text": "cost 6\nonce, unique\non use: score 18; gain good +3",
   "source_text": ["パラメータ+18", "好調3ターン"],
   "status": "ok",
-  "icon": "icons/card/0196.png"
+  "icon": "icons/card/0196.png",
+  "alias_of": "一番は譲らない"
  },
  "一番は譲らない+": {
   "plan": "センス",
@@ -3548,7 +3564,8 @@
   "rule_text": "cost 6\nonce, unique\non use: score 26; gain good +4",
   "source_text": ["パラメータ+26", "好調4ターン"],
   "status": "ok",
-  "icon": "icons/card/0659.png"
+  "icon": "icons/card/0659.png",
+  "alias_of": "一番は譲らない+"
  },
  "ローン・ウルフ": {
   "plan": "センス",
@@ -4206,7 +4223,8 @@
   "rule_text": "cost 5\nonce, unique\non use: score 8x2; if focus>=3: gain focus +2",
   "source_text": ["パラメータ+8（2回）", "集中が3以上の場合、集中+2"],
   "status": "ok",
-  "icon": "icons/card/0284.png"
+  "icon": "icons/card/0284.png",
+  "alias_of": "悪戯しちゃいますわ！"
  },
  "悪戯しちゃいますわ！+": {
   "plan": "センス",
@@ -4242,7 +4260,8 @@
   "rule_text": "cost 5\nonce, unique\non use: score 10x2; if focus>=3: gain focus +4",
   "source_text": ["パラメータ+10（2回）", "集中が3以上の場合、集中+4"],
   "status": "ok",
-  "icon": "icons/card/0747.png"
+  "icon": "icons/card/0747.png",
+  "alias_of": "悪戯しちゃいますわ！+"
  },
  "おすそわけですっ！": {
   "plan": "センス",
@@ -4278,7 +4297,8 @@
   "rule_text": "cost 7\nonce, unique\non use: gain focus +1; whenever turn start: gain good +2",
   "source_text": ["集中+1", "以降、ターン開始時、好調2ターン"],
   "status": "ok",
-  "icon": "icons/card/0287.png"
+  "icon": "icons/card/0287.png",
+  "alias_of": "おすそわけですっ！"
  },
  "おすそわけですっ！+": {
   "plan": "センス",
@@ -4314,7 +4334,8 @@
   "rule_text": "cost 6\nonce, unique\non use: gain focus +3; whenever turn start: gain good +2",
   "source_text": ["集中+3", "以降、ターン開始時、好調2ターン"],
   "status": "ok",
-  "icon": "icons/card/0750.png"
+  "icon": "icons/card/0750.png",
+  "alias_of": "おすそわけですっ！+"
  },
  "ちょちょいのちょい": {
   "plan": "センス",
@@ -4814,7 +4835,8 @@
   "rule_text": "cost 3\nunique\non use: gain good +2; gain perfect +1; if perfect>=5: score 350% of good",
   "source_text": ["好調2ターン", "絶好調1ターン", "絶好調が5ターン以上の場合、好調の350%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0298.png"
+  "icon": "icons/card/0298.png",
+  "alias_of": "かましちゃえ♪"
  },
  "かましちゃえ♪+": {
   "plan": "センス",
@@ -4852,7 +4874,8 @@
   "rule_text": "cost 3\nunique\non use: gain good +3; gain perfect +2; if perfect>=5: score 350% of good",
   "source_text": ["好調3ターン", "絶好調2ターン", "絶好調が5ターン以上の場合、好調の350%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0761.png"
+  "icon": "icons/card/0761.png",
+  "alias_of": "かましちゃえ♪+"
  },
  "世界一の勇気": {
   "plan": "センス",
@@ -6484,7 +6507,8 @@
   "rule_text": "cost 3\nonce, unique\non use: gain focus +3; whenever card use [active]: gain focus +1",
   "source_text": ["集中+3", "以降、アクティブスキルカード使用時、集中+1"],
   "status": "ok",
-  "icon": "icons/card/0621.png"
+  "icon": "icons/card/0621.png",
+  "alias_of": "願いの力+"
  },
  "眼力": {
   "plan": "センス",
@@ -6714,7 +6738,8 @@
   "rule_text": "cost 5\nonce, unique\non use: gain focus +7; plays +1; draw 1; zone gen_sleepy to random",
   "source_text": ["集中+7", "スキルカード使用数追加+1", "スキルカードを引く", "眠気を山札のランダムな位置に生成"],
   "status": "ok",
-  "icon": "icons/card/0165.png"
+  "icon": "icons/card/0165.png",
+  "alias_of": "一発勝負"
  },
  "一発勝負+": {
   "plan": "センス",
@@ -6754,7 +6779,8 @@
   "rule_text": "cost 4\nonce, unique\non use: gain focus +8; plays +1; draw 1; zone gen_sleepy to random",
   "source_text": ["集中+8", "スキルカード使用数追加+1", "スキルカードを引く", "眠気を山札のランダムな位置に生成"],
   "status": "ok",
-  "icon": "icons/card/0628.png"
+  "icon": "icons/card/0628.png",
+  "alias_of": "一発勝負+"
  },
  "精神統一": {
   "plan": "センス",
@@ -7455,7 +7481,8 @@
   "rule_text": "cost 0\nonce, unique\non use: score 4; if focus>=15: next turn: score 4 (good x2); if good>=12: in 2 turns: score 4 (focus x2)",
   "source_text": ["パラメータ+4", "集中が15以上の場合、次のターン、パラメータ+4（好調効果を2倍適用）", "好調が12ターン以上の場合、2ターン後、パラメータ+4（集中効果を2倍適用）"],
   "status": "ok",
-  "icon": "icons/card/0426.png"
+  "icon": "icons/card/0426.png",
+  "alias_of": "奥義、受け流し！"
  },
  "奥義、受け流し！+": {
   "plan": "センス",
@@ -7493,7 +7520,8 @@
   "rule_text": "cost 0\nonce, unique\non use: score 8; if focus>=15: next turn: score 8 (good x2); if good>=12: in 2 turns: score 8 (focus x2)",
   "source_text": ["パラメータ+8", "集中が15以上の場合、次のターン、パラメータ+8（好調効果を2倍適用）", "好調が12ターン以上の場合、2ターン後、パラメータ+8（集中効果を2倍適用）"],
   "status": "ok",
-  "icon": "icons/card/0889.png"
+  "icon": "icons/card/0889.png",
+  "alias_of": "奥義、受け流し！+"
  },
  "なりきりデビル": {
   "plan": "センス",
@@ -7577,7 +7605,8 @@
   "rule_text": "cost 3\nonce, unique\non use: gain focus +5; whenever every 2 card uses [mental] (max 3): buff boost_focus 10 for 2 turns",
   "source_text": ["集中+5", "以降3回まで、メンタルスキルカードを2回使用するごとに、集中強化10%（2ターン）"],
   "status": "ok",
-  "icon": "icons/card/0428.png"
+  "icon": "icons/card/0428.png",
+  "alias_of": "勝たしてもらうで！"
  },
  "勝たしてもらうで！+": {
   "plan": "センス",
@@ -7613,7 +7642,8 @@
   "rule_text": "cost 1\nonce, unique\non use: gain focus +5; whenever every 2 card uses [mental] (max 3): buff boost_focus 10 for 2 turns",
   "source_text": ["集中+5", "以降3回まで、メンタルスキルカードを2回使用するごとに、集中強化10%（2ターン）"],
   "status": "ok",
-  "icon": "icons/card/0891.png"
+  "icon": "icons/card/0891.png",
+  "alias_of": "勝たしてもらうで！+"
  },
  "可愛い仕草": {
   "plan": "ロジック",
@@ -7702,7 +7732,8 @@
   "rule_text": "cost 3 direct\nonce\non use: score 110% of genki",
   "source_text": ["体力消費3", "元気の110%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0476.png"
+  "icon": "icons/card/0476.png",
+  "alias_of": "気分転換+"
  },
  "ファンサの基本": {
   "plan": "ロジック",
@@ -8256,7 +8287,8 @@
   "rule_text": "cost 3 direct\nonce\non use: score 180% of genki; halve genki",
   "source_text": ["体力消費3", "元気の180%分パラメータ上昇させ、元気を半分にする"],
   "status": "ok",
-  "icon": "icons/card/0596.png"
+  "icon": "icons/card/0596.png",
+  "alias_of": "ハートの合図+"
  },
  "ラブリーウインク": {
   "plan": "ロジック",
@@ -8528,7 +8560,8 @@
   "rule_text": "cost 6\nonce, unique\non use: gain impression +5; score 100% of impression",
   "source_text": ["好印象+5", "好印象の100%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0235.png"
+  "icon": "icons/card/0235.png",
+  "alias_of": "200%スマイル"
  },
  "200%スマイル+": {
   "plan": "ロジック",
@@ -8564,7 +8597,8 @@
   "rule_text": "cost 6\nonce, unique\non use: gain impression +6; score 170% of impression",
   "source_text": ["好印象+6", "好印象の170%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0698.png"
+  "icon": "icons/card/0698.png",
+  "alias_of": "200%スマイル+"
  },
  "開花": {
   "plan": "ロジック",
@@ -8666,7 +8700,8 @@
   "rule_text": "cost 1 direct\nuse if genki>=7\nonce, unique\non use: score 400% of genki; set genki 0",
   "source_text": ["体力消費1元気が7以上の場合、使用可", "元気の400%分パラメータ上昇させ、元気を0にする"],
   "status": "ok",
-  "icon": "icons/card/0700.png"
+  "icon": "icons/card/0700.png",
+  "alias_of": "届いて！+"
  },
  "あのときの約束": {
   "plan": "ロジック",
@@ -8758,7 +8793,8 @@
   "rule_text": "cost 0, motivation 4\nonce, unique\non use: plays +1; whenever card use: score 30% of impression",
   "source_text": ["やる気消費4", "スキルカード使用数追加+1", "以降、スキルカード使用時、好印象の30%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0238.png"
+  "icon": "icons/card/0238.png",
+  "alias_of": "輝くキミへ"
  },
  "輝くキミへ+": {
   "plan": "ロジック",
@@ -8800,7 +8836,8 @@
   "rule_text": "cost 0, motivation 4\nonce, unique\non use: plays +1; whenever card use: score 50% of impression",
   "source_text": ["やる気消費4", "スキルカード使用数追加+1", "以降、スキルカード使用時、好印象の50%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0701.png"
+  "icon": "icons/card/0701.png",
+  "alias_of": "輝くキミへ+"
  },
  "キセキの魔法": {
   "plan": "ロジック",
@@ -8945,7 +8982,8 @@
   "rule_text": "cost 5\nuse if impression>=10\nonce, unique\non use: buff boost_impression 200 for 4 turns; whenever direct impression gained (for 4 turns): score 100% of impression",
   "source_text": ["好印象が10以上の場合、使用可", "好印象強化+200%（4ターン）", "以降の4ターンの間、直接効果で好印象が増加後、好印象の100%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0705.png"
+  "icon": "icons/card/0705.png",
+  "alias_of": "びしっとキメ顔+"
  },
  "アルバイター": {
   "plan": "ロジック",
@@ -9035,7 +9073,8 @@
   "rule_text": "cost 0\nonce, unique\non use: gain genki +4; if motivation>=6: gain genki +5",
   "source_text": ["元気+4", "やる気が6以上の場合、元気+5"],
   "status": "ok",
-  "icon": "icons/card/0567.png"
+  "icon": "icons/card/0567.png",
+  "alias_of": "超高学歴アイドル+"
  },
  "内気系少女": {
   "plan": "ロジック",
@@ -9724,7 +9763,8 @@
   "rule_text": "cost 6\nonce, unique\non use: gain genki +2; gain impression +7",
   "source_text": ["元気+2", "好印象+7"],
   "status": "ok",
-  "icon": "icons/card/0319.png"
+  "icon": "icons/card/0319.png",
+  "alias_of": "よそ見はダメ♪"
  },
  "よそ見はダメ♪+": {
   "plan": "ロジック",
@@ -9760,7 +9800,8 @@
   "rule_text": "cost 6\nonce, unique\non use: gain genki +4; gain impression +9",
   "source_text": ["元気+4", "好印象+9"],
   "status": "ok",
-  "icon": "icons/card/0782.png"
+  "icon": "icons/card/0782.png",
+  "alias_of": "よそ見はダメ♪+"
  },
  "本気の趣味": {
   "plan": "ロジック",
@@ -9978,7 +10019,8 @@
   "rule_text": "cost 5 direct\nonce, unique\non use: score 250% of impression",
   "source_text": ["体力消費5", "好印象の250%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0325.png"
+  "icon": "icons/card/0325.png",
+  "alias_of": "POW！"
  },
  "POW！+": {
   "plan": "ロジック",
@@ -10014,7 +10056,8 @@
   "rule_text": "cost 3 direct\nonce, unique\non use: score 260% of impression",
   "source_text": ["体力消費3", "好印象の260%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0788.png"
+  "icon": "icons/card/0788.png",
+  "alias_of": "POW！+"
  },
  "昼下がりのそよ風": {
   "plan": "ロジック",
@@ -10364,7 +10407,8 @@
   "rule_text": "cost 7\nonce, unique\non use: whenever turn end, if turns left<=3: score 140% of impression",
   "source_text": ["以降、残り3ターン以内のターン終了時、好印象の140%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0335.png"
+  "icon": "icons/card/0335.png",
+  "alias_of": "自慢のお姉ちゃんだぞ"
  },
  "自慢のお姉ちゃんだぞ+": {
   "plan": "ロジック",
@@ -10398,7 +10442,8 @@
   "rule_text": "cost 7\nonce, unique\non use: whenever turn end, if turns left<=3: score 180% of impression",
   "source_text": ["以降、残り3ターン以内のターン終了時、好印象の180%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0798.png"
+  "icon": "icons/card/0798.png",
+  "alias_of": "自慢のお姉ちゃんだぞ+"
  },
  "広がり続ける世界": {
   "plan": "ロジック",
@@ -10512,7 +10557,8 @@
   "rule_text": "cost 12\nonce, unique\non use: plays +1; whenever turn start, if stamina<=50%: [score 30% of genki; heal 5% of max stamina]",
   "source_text": ["スキルカード使用数追加+1", "以降、ターン開始時、体力が50%以下の場合、元気の30%分パラメータ上昇・最大体力の5%分体力回復"],
   "status": "ok",
-  "icon": "icons/card/0337.png"
+  "icon": "icons/card/0337.png",
+  "alias_of": "エウレカ！"
  },
  "エウレカ！+": {
   "plan": "ロジック",
@@ -10548,7 +10594,8 @@
   "rule_text": "cost 12\nonce, unique\non use: plays +1; whenever turn start, if stamina<=50%: [score 40% of genki; heal 10% of max stamina]",
   "source_text": ["スキルカード使用数追加+1", "以降、ターン開始時、体力が50%以下の場合、元気の40%分パラメータ上昇・最大体力の10%分体力回復"],
   "status": "ok",
-  "icon": "icons/card/0800.png"
+  "icon": "icons/card/0800.png",
+  "alias_of": "エウレカ！+"
  },
  "あなたにあげる": {
   "plan": "ロジック",
@@ -10696,7 +10743,8 @@
   "rule_text": "cost 2\nonce, unique\non use: gain impression +3; whenever card use [mental]: gain motivation +1",
   "source_text": ["好印象+3", "以降、メンタルスキルカード使用時、やる気+1"],
   "status": "ok",
-  "icon": "icons/card/0333.png"
+  "icon": "icons/card/0333.png",
+  "alias_of": "メリクリで～す♪"
  },
  "メリクリで～す♪+": {
   "plan": "ロジック",
@@ -10732,7 +10780,8 @@
   "rule_text": "cost 2\nonce, unique\non use: gain impression +5; whenever card use [mental]: gain motivation +1",
   "source_text": ["好印象+5", "以降、メンタルスキルカード使用時、やる気+1"],
   "status": "ok",
-  "icon": "icons/card/0796.png"
+  "icon": "icons/card/0796.png",
+  "alias_of": "メリクリで～す♪+"
  },
  "わたしらしい色": {
   "plan": "ロジック",
@@ -11003,7 +11052,8 @@
   "rule_text": "cost 5\nonce, unique\non use: gain genki +3; gain impression +4; gain motivation +3",
   "source_text": ["元気+3", "好印象+4", "やる気+3"],
   "status": "ok",
-  "icon": "icons/card/0347.png"
+  "icon": "icons/card/0347.png",
+  "alias_of": "爆盛れ最強ルック♪"
  },
  "爆盛れ最強ルック♪+": {
   "plan": "ロジック",
@@ -11041,7 +11091,8 @@
   "rule_text": "cost 5\nonce, unique\non use: gain genki +3; gain impression +6; gain motivation +3",
   "source_text": ["元気+3", "好印象+6", "やる気+3"],
   "status": "ok",
-  "icon": "icons/card/0810.png"
+  "icon": "icons/card/0810.png",
+  "alias_of": "爆盛れ最強ルック♪+"
  },
  "微熱ノスタルジー": {
   "plan": "ロジック",
@@ -11833,7 +11884,8 @@
   "rule_text": "cost 11\nonce, unique\non use: gain impression +2; if impression>=10: next turn: score 300% of impression; if impression>=15: in 2 turns: score 500% of impression",
   "source_text": ["好印象+2", "好印象が10以上の場合、次のターン、好印象の300%分パラメータ上昇", "好印象が15以上の場合、2ターン後、好印象の500%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0361.png"
+  "icon": "icons/card/0361.png",
+  "alias_of": "これぞアイドル！"
  },
  "これぞアイドル！+": {
   "plan": "ロジック",
@@ -11871,7 +11923,8 @@
   "rule_text": "cost 10\nonce, unique\non use: gain impression +2; if impression>=10: next turn: score 440% of impression; if impression>=15: in 2 turns: score 550% of impression",
   "source_text": ["好印象+2", "好印象が10以上の場合、次のターン、好印象の440%分パラメータ上昇", "好印象が15以上の場合、2ターン後、好印象の550%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0824.png"
+  "icon": "icons/card/0824.png",
+  "alias_of": "これぞアイドル！+"
  },
  "出発進行ですわ～♪": {
   "plan": "ロジック",
@@ -11909,7 +11962,8 @@
   "rule_text": "cost 2\nonce, unique\non use: gain genki +7; if motivation>=6: gain genki +5; if motivation>=9: next turn: draw 2",
   "source_text": ["元気+7", "やる気が6以上の場合、元気+5", "やる気が9以上の場合、次のターン、スキルカードを2枚引く"],
   "status": "ok",
-  "icon": "icons/card/0362.png"
+  "icon": "icons/card/0362.png",
+  "alias_of": "出発進行ですわ～♪"
  },
  "出発進行ですわ～♪+": {
   "plan": "ロジック",
@@ -11947,7 +12001,8 @@
   "rule_text": "cost 1\nonce, unique\non use: gain genki +7; if motivation>=6: gain genki +10; if motivation>=9: next turn: draw 2",
   "source_text": ["元気+7", "やる気が6以上の場合、元気+10", "やる気が9以上の場合、次のターン、スキルカードを2枚引く"],
   "status": "ok",
-  "icon": "icons/card/0825.png"
+  "icon": "icons/card/0825.png",
+  "alias_of": "出発進行ですわ～♪+"
  },
  "スイートトラップ♡": {
   "plan": "ロジック",
@@ -11985,7 +12040,8 @@
   "rule_text": "cost 5\nonce, unique\non use: buff debuff_immune 1; plays +1; whenever turn start, if genki>=40: [zone move_random from pile to top 「active」; heal 2]",
   "source_text": ["低下状態無効1回", "スキルカード使用数追加+1", "以降、ターン開始時、元気が40以上の場合、ランダムな山札か捨札のアクティブスキルカードを山札の一番上に移動・体力回復2"],
   "status": "ok",
-  "icon": "icons/card/0365.png"
+  "icon": "icons/card/0365.png",
+  "alias_of": "スイートトラップ♡"
  },
  "スイートトラップ♡+": {
   "plan": "ロジック",
@@ -12023,7 +12079,8 @@
   "rule_text": "cost 2\nonce, unique\non use: buff debuff_immune 1; plays +1; whenever turn start, if genki>=40: [zone move_random from pile to top 「active」; heal 2]",
   "source_text": ["低下状態無効1回", "スキルカード使用数追加+1", "以降、ターン開始時、元気が40以上の場合、ランダムな山札か捨札のアクティブスキルカードを山札の一番上に移動・体力回復2"],
   "status": "ok",
-  "icon": "icons/card/0828.png"
+  "icon": "icons/card/0828.png",
+  "alias_of": "スイートトラップ♡+"
  },
  "目線の基本": {
   "plan": "ロジック",
@@ -13487,7 +13544,8 @@
   "rule_text": "cost 9\nonce, unique\non use: gain impression +1; whenever turn end, if impression>=3: gain impression +3",
   "source_text": ["好印象+1", "以降、ターン終了時、好印象が3以上の場合、好印象+3"],
   "status": "ok",
-  "icon": "icons/card/0265.png"
+  "icon": "icons/card/0265.png",
+  "alias_of": "虹色ドリーマー"
  },
  "虹色ドリーマー+": {
   "plan": "ロジック",
@@ -13619,7 +13677,8 @@
   "rule_text": "cost 0\nonce, unique\non use: gain genki +2; heal 3",
   "source_text": ["元気+2", "体力回復3"],
   "status": "ok",
-  "icon": "icons/card/0220.png"
+  "icon": "icons/card/0220.png",
+  "alias_of": "なに聴いてるの？"
  },
  "なに聴いてるの？+": {
   "plan": "ロジック",
@@ -13655,7 +13714,8 @@
   "rule_text": "cost 0\nonce, unique\non use: gain genki +2; heal 5",
   "source_text": ["元気+2", "体力回復5"],
   "status": "ok",
-  "icon": "icons/card/0683.png"
+  "icon": "icons/card/0683.png",
+  "alias_of": "なに聴いてるの？+"
  },
  "味見はいかが": {
   "plan": "ロジック",
@@ -13729,7 +13789,8 @@
   "rule_text": "cost 4\nonce, unique\non use: gain impression +3; score 90% of impression",
   "source_text": ["好印象+3", "好印象の90%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0221.png"
+  "icon": "icons/card/0221.png",
+  "alias_of": "こうかい……？"
  },
  "こうかい……？+": {
   "plan": "ロジック",
@@ -13765,7 +13826,8 @@
   "rule_text": "cost 4\nonce, unique\non use: gain impression +4; score 100% of impression",
   "source_text": ["好印象+4", "好印象の100%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0684.png"
+  "icon": "icons/card/0684.png",
+  "alias_of": "こうかい……？+"
  },
  "ディテールが肝心": {
   "plan": "ロジック",
@@ -13954,7 +14016,8 @@
   "rule_text": "cost 5 direct\nonce, unique\non use: if impression>=3: score 120% of impression; if motivation>=3: score 50% of genki; plays +1",
   "source_text": ["体力消費5", "好印象が3以上の場合、好印象の120%分パラメータ上昇", "やる気が3以上の場合、元気の50%分パラメータ上昇", "スキルカード使用数追加+1"],
   "status": "ok",
-  "icon": "icons/card/0431.png"
+  "icon": "icons/card/0431.png",
+  "alias_of": "その本、おもしろい？"
  },
  "その本、おもしろい？+": {
   "plan": "ロジック",
@@ -13994,7 +14057,8 @@
   "rule_text": "cost 4 direct\nonce, unique\non use: if impression>=3: score 150% of impression; if motivation>=3: score 70% of genki; plays +1",
   "source_text": ["体力消費4", "好印象が3以上の場合、好印象の150%分パラメータ上昇", "やる気が3以上の場合、元気の70%分パラメータ上昇", "スキルカード使用数追加+1"],
   "status": "ok",
-  "icon": "icons/card/0894.png"
+  "icon": "icons/card/0894.png",
+  "alias_of": "その本、おもしろい？+"
  },
  "ほかほか焼き芋": {
   "plan": "ロジック",
@@ -14204,7 +14268,8 @@
   "rule_text": "cost 3 direct\nuse if motivation>=6\nonce, unique\non use: gain genki +3; score 100% of genki; next turn: draw 2",
   "source_text": ["体力消費3やる気が6以上の場合、使用可", "元気+3", "元気の100%分パラメータ上昇", "次のターン、スキルカードを2枚引く"],
   "status": "ok",
-  "icon": "icons/card/0436.png"
+  "icon": "icons/card/0436.png",
+  "alias_of": "お姉ちゃん、参戦！"
  },
  "お姉ちゃん、参戦！+": {
   "plan": "ロジック",
@@ -14250,7 +14315,8 @@
   "rule_text": "cost 2 direct\nuse if motivation>=6\nonce, unique\non use: gain genki +3; score 130% of genki; next turn: draw 2",
   "source_text": ["体力消費2やる気が6以上の場合、使用可", "元気+3", "元気の130%分パラメータ上昇", "次のターン、スキルカードを2枚引く"],
   "status": "ok",
-  "icon": "icons/card/0899.png"
+  "icon": "icons/card/0899.png",
+  "alias_of": "お姉ちゃん、参戦！+"
  },
  "頭上に注意！": {
   "plan": "ロジック",
@@ -14294,7 +14360,8 @@
   "rule_text": "cost 4\nuse if turn>=3\nonce, unique\non use: gain motivation +3; buff gain_motivation 50 for 3 turns; buff cost_cut 1",
   "source_text": ["3ターン目以降の場合、使用可", "やる気+3", "やる気増加量増加+50%（3ターン）", "消費体力削減1"],
   "status": "ok",
-  "icon": "icons/card/0437.png"
+  "icon": "icons/card/0437.png",
+  "alias_of": "頭上に注意！"
  },
  "頭上に注意！+": {
   "plan": "ロジック",
@@ -14338,7 +14405,8 @@
   "rule_text": "cost 1\nuse if turn>=3\nonce, unique\non use: gain motivation +3; buff gain_motivation 50 for 3 turns; buff cost_cut 1",
   "source_text": ["3ターン目以降の場合、使用可", "やる気+3", "やる気増加量増加+50%（3ターン）", "消費体力削減1"],
   "status": "ok",
-  "icon": "icons/card/0900.png"
+  "icon": "icons/card/0900.png",
+  "alias_of": "頭上に注意！+"
  },
  "お手並み拝見": {
   "plan": "ロジック",
@@ -14771,7 +14839,8 @@
   "rule_text": "cost 2\nonce\non use: score 10; if stance=strength: gain fullpower +4",
   "source_text": ["パラメータ+10", "強気の場合、全力値+4"],
   "status": "ok",
-  "icon": "icons/card/0526.png"
+  "icon": "icons/card/0526.png",
+  "alias_of": "ラッキー♪+"
  },
  "積み重ね": {
   "plan": "アノマリー",
@@ -15106,7 +15175,8 @@
   "rule_text": "cost 5\non use: stance strength; score 12",
   "source_text": ["強気に変更", "パラメータ+12"],
   "status": "ok",
-  "icon": "icons/card/0139.png"
+  "icon": "icons/card/0139.png",
+  "alias_of": "せーのっ！"
  },
  "せーのっ！+": {
   "plan": "アノマリー",
@@ -15142,7 +15212,8 @@
   "rule_text": "cost 5\non use: stance strength; score 22",
   "source_text": ["強気に変更", "パラメータ+22"],
   "status": "ok",
-  "icon": "icons/card/0602.png"
+  "icon": "icons/card/0602.png",
+  "alias_of": "せーのっ！+"
  },
  "理想のテンポ": {
   "plan": "アノマリー",
@@ -15643,7 +15714,8 @@
   "rule_text": "cost 5\nonce\non use: gain fullpower +4; score 150% of fullpower_total\ngrowth, whenever direct fullpower gained: mod self param +6",
   "source_text": ["全力値+4", "累積全力値の150%分パラメータ上昇", "成長：直接効果で全力値が増加後、自身のパラメータ値増加+6"],
   "status": "ok",
-  "icon": "icons/card/0614.png"
+  "icon": "icons/card/0614.png",
+  "alias_of": "ラッシュ+"
  },
  "ブースト": {
   "plan": "アノマリー",
@@ -16035,7 +16107,8 @@
   "rule_text": "cost 0, fullpower 4\nuse if fullpower total>=5\nunique\non use: zone hold_self; next turn: gain fullpower +4; if stance=fullpower: score 5x5\ngrowth, whenever after card use [self], if stance=fullpower: mod self param +6",
   "source_text": ["全力値消費4このレッスン中の累計全力値が5以上の場合、使用可", "自身を保留に移動", "次のターン、全力値+4", "全力の場合、パラメータ+5（5回）", "成長：自身使用後、全力の場合、自身のパラメータ値増加+6"],
   "status": "ok",
-  "icon": "icons/card/0713.png"
+  "icon": "icons/card/0713.png",
+  "alias_of": "羽ばたけ！+"
  },
  "のんびり屋さん": {
   "plan": "アノマリー",
@@ -16107,7 +16180,8 @@
   "rule_text": "cost 4\nonce, unique\non use: stance strength; score 2x2",
   "source_text": ["強気に変更", "パラメータ+2（2回）"],
   "status": "ok",
-  "icon": "icons/card/0115.png"
+  "icon": "icons/card/0115.png",
+  "alias_of": "学園一のアイドル"
  },
  "学園一のアイドル+": {
   "plan": "アノマリー",
@@ -16143,7 +16217,8 @@
   "rule_text": "cost 3\nonce, unique\non use: stance strength; score 4x2",
   "source_text": ["強気に変更", "パラメータ+4（2回）"],
   "status": "ok",
-  "icon": "icons/card/0578.png"
+  "icon": "icons/card/0578.png",
+  "alias_of": "学園一のアイドル+"
  },
  "プライドの塊": {
   "plan": "アノマリー",
@@ -16425,7 +16500,8 @@
   "rule_text": "cost 6\nonce, unique\non use: stance strength; score 3x2\ngrowth, whenever after card use [tag:strength]: [mod self param +10 (max 2); mod self cost +1 (max 2)]",
   "source_text": ["強気に変更", "パラメータ+3（2回）", "成長：強気効果のスキルカード使用後、自身のパラメータ値増加+10・コスト値増加+1（2回まで）"],
   "status": "ok",
-  "icon": "icons/card/0368.png"
+  "icon": "icons/card/0368.png",
+  "alias_of": "一番高い星"
  },
  "一番高い星+": {
   "plan": "アノマリー",
@@ -16463,7 +16539,8 @@
   "rule_text": "cost 6\nonce, unique\non use: stance strength; score 6x2\ngrowth, whenever after card use [tag:strength]: [mod self param +15 (max 2); mod self cost +1 (max 2)]",
   "source_text": ["強気に変更", "パラメータ+6（2回）", "成長：強気効果のスキルカード使用後、自身のパラメータ値増加+15・コスト値増加+1（2回まで）"],
   "status": "ok",
-  "icon": "icons/card/0831.png"
+  "icon": "icons/card/0831.png",
+  "alias_of": "一番高い星+"
  },
  "踏切の先に": {
   "plan": "アノマリー",
@@ -16661,7 +16738,8 @@
   "rule_text": "cost 3\nonce, unique\non use: stance preserve; whenever after card use [tag:strength]: mod tag:strength param +2",
   "source_text": ["温存に変更", "以降、強気効果のスキルカード使用後、強気効果のスキルカードのパラメータ値増加+2"],
   "status": "ok",
-  "icon": "icons/card/0373.png"
+  "icon": "icons/card/0373.png",
+  "alias_of": "受け取ってくれる？"
  },
  "受け取ってくれる？+": {
   "plan": "アノマリー",
@@ -16697,7 +16775,8 @@
   "rule_text": "cost 3\nonce, unique\non use: stance preserve; whenever after card use [tag:strength]: mod tag:strength param +3",
   "source_text": ["温存に変更", "以降、強気効果のスキルカード使用後、強気効果のスキルカードのパラメータ値増加+3"],
   "status": "ok",
-  "icon": "icons/card/0836.png"
+  "icon": "icons/card/0836.png",
+  "alias_of": "受け取ってくれる？+"
  },
  "がんばった、よ": {
   "plan": "アノマリー",
@@ -16927,7 +17006,8 @@
   "rule_text": "cost 8\nonce, unique, starts in hand\non use: whenever turn start, if not stance=strength (for 5 turns): stance strength",
   "source_text": ["レッスン開始時手札に入る", "以降の5ターンの間、ターン開始時、非強気状態の場合、強気に変更"],
   "status": "ok",
-  "icon": "icons/card/0375.png"
+  "icon": "icons/card/0375.png",
+  "alias_of": "おてつき注意！"
  },
  "おてつき注意！+": {
   "plan": "アノマリー",
@@ -16963,7 +17043,8 @@
   "rule_text": "cost 8\nonce, unique, starts in hand\non use: whenever turn start, if not stance=strength (for 5 turns): stance strength; plays +1",
   "source_text": ["レッスン開始時手札に入る", "以降の5ターンの間、ターン開始時、非強気状態の場合、強気に変更", "スキルカード使用数追加+1"],
   "status": "ok",
-  "icon": "icons/card/0838.png"
+  "icon": "icons/card/0838.png",
+  "alias_of": "おてつき注意！+"
  },
  "放課後おしゃべり": {
   "plan": "アノマリー",
@@ -17241,7 +17322,8 @@
   "rule_text": "cost 8\nonce, unique\non use: stance strength; score 10; gain genki +5; next turn: stance preserve\ngrowth, whenever direct enter strength: mod self param +4 (max 4)",
   "source_text": ["強気に変更", "パラメータ+10", "元気+5", "次のターン、温存に変更", "成長：直接効果で強気になった時、自身のパラメータ値増加+4（4回まで）"],
   "status": "ok",
-  "icon": "icons/card/0386.png"
+  "icon": "icons/card/0386.png",
+  "alias_of": "泥臭くあれ！"
  },
  "泥臭くあれ！+": {
   "plan": "アノマリー",
@@ -17283,7 +17365,8 @@
   "rule_text": "cost 6\nonce, unique\non use: stance strength; score 10; gain genki +10; next turn: stance preserve\ngrowth, whenever direct enter strength: mod self param +4 (max 4)",
   "source_text": ["強気に変更", "パラメータ+10", "元気+10", "次のターン、温存に変更", "成長：直接効果で強気になった時、自身のパラメータ値増加+4（4回まで）"],
   "status": "ok",
-  "icon": "icons/card/0849.png"
+  "icon": "icons/card/0849.png",
+  "alias_of": "泥臭くあれ！+"
  },
  "あふれ出る想い": {
   "plan": "アノマリー",
@@ -17852,7 +17935,8 @@
   "rule_text": "cost 8\nonce, unique\non use: plays +1; whenever fullpower ends, if not stance=fullpower (max 2): gain fullpower +9",
   "source_text": ["スキルカード使用数追加+1", "以降2回まで、全力を解除後、非全力状態の場合、全力値+9"],
   "status": "ok",
-  "icon": "icons/card/0394.png"
+  "icon": "icons/card/0394.png",
+  "alias_of": "弱気じゃいられない！"
  },
  "弱気じゃいられない！+": {
   "plan": "アノマリー",
@@ -17888,7 +17972,8 @@
   "rule_text": "cost 6\nonce, unique\non use: plays +1; whenever fullpower ends, if not stance=fullpower (max 2): gain fullpower +10",
   "source_text": ["スキルカード使用数追加+1", "以降2回まで、全力を解除後、非全力状態の場合、全力値+10"],
   "status": "ok",
-  "icon": "icons/card/0857.png"
+  "icon": "icons/card/0857.png",
+  "alias_of": "弱気じゃいられない！+"
  },
  "星を散らせ": {
   "plan": "アノマリー",
@@ -18006,7 +18091,8 @@
   "rule_text": "cost 0, fullpower 2\nunique\non use: buff boost_fullpower 10 for 1 turns; score 2x2 (+120% of fullpower total)",
   "source_text": ["全力値消費2", "全力強化+10%（1ターン）", "パラメータ+2（累積全力値の120%分、パラメータ上昇量増加・2回）"],
   "status": "ok",
-  "icon": "icons/card/0399.png"
+  "icon": "icons/card/0399.png",
+  "alias_of": "わたしは、風！"
  },
  "わたしは、風！+": {
   "plan": "アノマリー",
@@ -18048,7 +18134,8 @@
   "rule_text": "cost 0, fullpower 2\nunique\non use: buff boost_fullpower 10 for 1 turns; score 5x2 (+150% of fullpower total)",
   "source_text": ["全力値消費2", "全力強化+10%（1ターン）", "パラメータ+5（累積全力値の150%分、パラメータ上昇量増加・2回）"],
   "status": "ok",
-  "icon": "icons/card/0862.png"
+  "icon": "icons/card/0862.png",
+  "alias_of": "わたしは、風！+"
  },
  "悪戯ハートジャック": {
   "plan": "アノマリー",
@@ -18084,7 +18171,8 @@
   "rule_text": "cost 5\nonce, unique\non use: score 4x2\ngrowth, whenever every 2 card uses [tag:fullpower]: mod self param +8 (max 3)",
   "source_text": ["パラメータ+4（2回）", "成長：全力効果のスキルカードを2回使用するごとに、自身のパラメータ値増加+8（3回まで）"],
   "status": "ok",
-  "icon": "icons/card/0400.png"
+  "icon": "icons/card/0400.png",
+  "alias_of": "悪戯ハートジャック"
  },
  "悪戯ハートジャック+": {
   "plan": "アノマリー",
@@ -18120,7 +18208,8 @@
   "rule_text": "cost 5\nonce, unique\non use: score 4x2\ngrowth, whenever every 2 card uses [tag:fullpower]: mod self param +15 (max 3)",
   "source_text": ["パラメータ+4（2回）", "成長：全力効果のスキルカードを2回使用するごとに、自身のパラメータ値増加+15（3回まで）"],
   "status": "ok",
-  "icon": "icons/card/0863.png"
+  "icon": "icons/card/0863.png",
+  "alias_of": "悪戯ハートジャック+"
  },
  "噛み合わないプライド": {
   "plan": "アノマリー",
@@ -18414,7 +18503,8 @@
   "rule_text": "cost 3\nonce\non use: stance preserve; gain genki +7",
   "source_text": ["温存に変更", "元気+7"],
   "status": "ok",
-  "icon": "icons/card/0087.png"
+  "icon": "icons/card/0087.png",
+  "alias_of": "ハッピー♪"
  },
  "ハッピー♪+": {
   "plan": "アノマリー",
@@ -18450,7 +18540,8 @@
   "rule_text": "cost 2\nonce\non use: stance preserve; gain genki +10",
   "source_text": ["温存に変更", "元気+10"],
   "status": "ok",
-  "icon": "icons/card/0550.png"
+  "icon": "icons/card/0550.png",
+  "alias_of": "ハッピー♪+"
  },
  "涙の思い出": {
   "plan": "アノマリー",
@@ -19484,7 +19575,8 @@
   "rule_text": "cost 3 direct\nonce, unique\non use: gain genki +4; stance preserve; whenever turn start (for 2 turns): stance preserve",
   "source_text": ["体力消費3", "元気+4", "温存に変更", "以降の2ターンの間、ターン開始時、温存に変更"],
   "status": "ok",
-  "icon": "icons/card/0441.png"
+  "icon": "icons/card/0441.png",
+  "alias_of": "バレンタイン大作戦！"
  },
  "バレンタイン大作戦！+": {
   "plan": "アノマリー",
@@ -19524,7 +19616,8 @@
   "rule_text": "cost 2 direct\nonce, unique\non use: gain genki +8; stance preserve; whenever turn start (for 2 turns): stance preserve",
   "source_text": ["体力消費2", "元気+8", "温存に変更", "以降の2ターンの間、ターン開始時、温存に変更"],
   "status": "ok",
-  "icon": "icons/card/0904.png"
+  "icon": "icons/card/0904.png",
+  "alias_of": "バレンタイン大作戦！+"
  },
  "対戦お願いします！": {
   "plan": "アノマリー",
@@ -19562,7 +19655,8 @@
   "rule_text": "cost 2\nonce, unique\non use: zone hold_pick from pile; draw 1; plays +1",
   "source_text": ["山札か捨札にあるスキルカードを選択し、保留に移動", "スキルカードを引く", "スキルカード使用数追加+1"],
   "status": "ok",
-  "icon": "icons/card/0442.png"
+  "icon": "icons/card/0442.png",
+  "alias_of": "対戦お願いします！"
  },
  "対戦お願いします！+": {
   "plan": "アノマリー",
@@ -19600,7 +19694,8 @@
   "rule_text": "cost 0\nonce, unique\non use: zone hold_pick from pile; draw 1; plays +1",
   "source_text": ["山札か捨札にあるスキルカードを選択し、保留に移動", "スキルカードを引く", "スキルカード使用数追加+1"],
   "status": "ok",
-  "icon": "icons/card/0905.png"
+  "icon": "icons/card/0905.png",
+  "alias_of": "対戦お願いします！+"
  },
  "いたずらサンタさん": {
   "plan": "アノマリー",
@@ -19716,7 +19811,8 @@
   "rule_text": "cost 6\nonce, unique\non use: stance strength; gain fullpower +3; score 3x2; if stance=preserve: draw 1",
   "source_text": ["強気に変更", "全力値+3", "パラメータ+3（2回）", "温存の場合、スキルカードを引く"],
   "status": "ok",
-  "icon": "icons/card/0445.png"
+  "icon": "icons/card/0445.png",
+  "alias_of": "せーのでぱくっ！"
  },
  "せーのでぱくっ！+": {
   "plan": "アノマリー",
@@ -19756,7 +19852,8 @@
   "rule_text": "cost 4\nonce, unique\non use: stance strength; gain fullpower +3; score 3x2; if stance=preserve: draw 2",
   "source_text": ["強気に変更", "全力値+3", "パラメータ+3（2回）", "温存の場合、スキルカードを2枚引く"],
   "status": "ok",
-  "icon": "icons/card/0908.png"
+  "icon": "icons/card/0908.png",
+  "alias_of": "せーのでぱくっ！+"
  },
  "ガタゴトすやすや": {
   "plan": "アノマリー",
@@ -19936,7 +20033,8 @@
   "rule_text": "cost 5 direct\nonce\non use: score 100% of genki",
   "source_text": ["体力消費5", "元気の100％分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0012.png"
+  "icon": "icons/card/0012.png",
+  "alias_of": "気分転換"
  },
  "步": {
   "plan": "アノマリー",
@@ -19953,7 +20051,8 @@
   "rule_text": "cost 4\nonce\non use: score 15",
   "source_text": ["パラメータ+15"],
   "status": "ok",
-  "icon": "icons/card/0062.png"
+  "icon": "icons/card/0062.png",
+  "alias_of": "一歩"
  },
  "新進気銳": {
   "plan": "センス",
@@ -19970,7 +20069,8 @@
   "rule_text": "cost 5\nonce, unique\non use: score 17",
   "source_text": ["パラメータ+17"],
   "status": "ok",
-  "icon": "icons/card/0092.png"
+  "icon": "icons/card/0092.png",
+  "alias_of": "新進気鋭"
  },
  "パラメータ+13": {
   "plan": "センス",
@@ -20006,7 +20106,8 @@
   "rule_text": "cost 0\nonce, unique\non use: gain impression +2; heal 1; if impression>=10: plays +1",
   "source_text": ["好印象+2", "体力回復1", "好印象が10以上の場合、 şスキルカード使用数追加+1"],
   "status": "ok",
-  "icon": "icons/card/0223.png"
+  "icon": "icons/card/0223.png",
+  "alias_of": "草笛ハーモニー"
  },
  "心·技·体": {
   "plan": "アノマリー",
@@ -20026,7 +20127,8 @@
   "rule_text": "cost 8\nonce, unique\non use: stance strength2; score 7; gain fullpower +3; buff half_cost for 2 turns",
   "source_text": ["強気2段階目に変更", "パラメータ+7", "全力値+3", "消費体力減少2ターン"],
   "status": "ok",
-  "icon": "icons/card/0245.png"
+  "icon": "icons/card/0245.png",
+  "alias_of": "心・技・体"
  },
  "步+": {
   "plan": "アノマリー",
@@ -20043,7 +20145,8 @@
   "rule_text": "cost 4\nonce\non use: score 23",
   "source_text": ["パラメータ+23"],
   "status": "ok",
-  "icon": "icons/card/0525.png"
+  "icon": "icons/card/0525.png",
+  "alias_of": "一歩+"
  },
  "草笛ハ一モ二一+": {
   "plan": "ロジック",
@@ -20062,7 +20165,8 @@
   "rule_text": "cost 0\nonce, unique\non use: gain impression +2; heal 3; if impression>=10: plays +1",
   "source_text": ["好印象+2", "体力回復3", "好印象が10以上の場合、 şスキルカード使用数追加+1"],
   "status": "ok",
-  "icon": "icons/card/0686.png"
+  "icon": "icons/card/0686.png",
+  "alias_of": "草笛ハーモニー+"
  },
  "心·技·体+": {
   "plan": "アノマリー",
@@ -20082,6 +20186,7 @@
   "rule_text": "cost 8\nonce, unique\non use: stance strength2; score 16; gain fullpower +4; buff half_cost for 4 turns",
   "source_text": ["強気2段階目に変更", "パラメータ+16", "全力値+4", "消費体力減少4ターン"],
   "status": "ok",
-  "icon": "icons/card/0708.png"
+  "icon": "icons/card/0708.png",
+  "alias_of": "心・技・体+"
  }
 }

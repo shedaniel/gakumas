@@ -707,6 +707,9 @@ pub struct CardRule {
     pub status: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+    /// For an OCR-alias key (`POW!`, `步`): the master name it stands for, the one canonical spelling.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias_of: Option<String>,
 }
 
 impl CardRule {
@@ -788,6 +791,9 @@ pub struct ItemRule {
     pub status: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+    /// For an OCR-alias key (`POW!`, `步`): the master name it stands for, the one canonical spelling.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias_of: Option<String>,
 }
 
 /// One entry in `rules/drinks.json`.
@@ -807,6 +813,9 @@ pub struct DrinkRule {
     pub status: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+    /// For an OCR-alias key (`POW!`, `步`): the master name it stands for, the one canonical spelling.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias_of: Option<String>,
 }
 
 impl DrinkRule {

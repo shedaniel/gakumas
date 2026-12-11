@@ -245,3 +245,44 @@ pub fn stage_rules(config: &StageConfig) -> Result<ParsedStageRules, RulesError>
         custom,
     })
 }
+
+/// OCR-alias key → canonical (master) name for each rule DB (`alias_of` of `cards.json`, `items.json`,
+/// `drinks.json`). One card / item / drink has one canonical spelling everywhere: the master name.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RuleAliases {
+    pub cards: BTreeMap<String, String>,
+    pub items: BTreeMap<String, String>,
+    pub drinks: BTreeMap<String, String>,
+}
+
+impl RuleAliases {
+    /// Read the aliases of the rule DBs under `rules_dir` (missing item / drink files give none).
+    pub fn load(rules_dir: impl AsRef<Path>) -> Result<Self, RulesError> {
+        let dir = rules_dir.as_ref();
+        Ok(Self {
+            cards: load_card_db(dir)?
+                .into_iter()
+                .filter_map(|(k, r)| r.alias_of.map(|a| (k, a)))
+                .collect(),
+            items: load_item_db(dir)?
+                .into_iter()
+                .filter_map(|(k, r)| r.alias_of.map(|a| (k, a)))
+                .collect(),
+            drinks: load_drink_db(dir)?
+                .into_iter()
+                .filter_map(|(k, r)| r.alias_of.map(|a| (k, a)))
+                .collect(),
+        })
+    }
+
+    /// The canonical spelling of a card name (`name` itself unless it is an alias).
+    pub fn card<'a>(&'a self, name: &'a str) -> &'a str {
+        self.cards.get(name).map_or(name, String::as_str)
+    }
+    pub fn item<'a>(&'a self, name: &'a str) -> &'a str {
+        self.items.get(name).map_or(name, String::as_str)
+    }
+    pub fn drink<'a>(&'a self, name: &'a str) -> &'a str {
+        self.drinks.get(name).map_or(name, String::as_str)
+    }
+}

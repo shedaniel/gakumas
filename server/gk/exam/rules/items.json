@@ -452,7 +452,8 @@
   "rule_text": "?「ボーカルレッスン終了時、体力が50%以上の場合、ボーカル上昇+13」",
   "source_text": ["ボーカルレッスン終了時、体力が50%以上の場合、", "ボーカル上昇+13"],
   "status": "partial",
-  "icon": "icons/item/0086.png"
+  "icon": "icons/item/0086.png",
+  "alias_of": "一緒にお昼寝ポプリ"
  },
  "私が見つけた逸材メモ": {
   "plan": "フリー",
@@ -1185,7 +1186,8 @@
   "rule_text": "whenever turn end, if genki>=7 (max 1): [multiply impression x1.5; score 30% of impression]",
   "source_text": ["ターン終了時、元気が7以上の場合、", "好印象1.5倍", "好印象の30%分パラメータ上昇", "（レッスン内1回）"],
   "status": "ok",
-  "icon": "icons/item/0281.png"
+  "icon": "icons/item/0281.png",
+  "alias_of": "夢へのライフログ"
  },
  "夢へのライフログ+": {
   "plan": "ロジック",
@@ -1209,7 +1211,8 @@
   "rule_text": "whenever turn end, if genki>=7 (max 1): [multiply impression x1.5; score 100% of impression]",
   "source_text": ["ターン終了時、元気が7以上の場合、", "好印象1.5倍", "好印象の100%分パラメータ上昇", "（レッスン内1回）"],
   "status": "ok",
-  "icon": "icons/item/0282.png"
+  "icon": "icons/item/0282.png",
+  "alias_of": "夢へのライフログ+"
  },
  "ゲーセンの戦利品": {
   "plan": "センス",
@@ -1461,7 +1464,8 @@
   "rule_text": "whenever turn start, if da turn (max 1): if stamina<=50%: gain genki +10 (fixed)",
   "source_text": ["【ダンスレッスン・ダンスターンのみ】ターン開始時、体力が50%以下の場合、", "固定元気+10", "（レッスン内1回）"],
   "status": "ok",
-  "icon": "icons/item/0456.png"
+  "icon": "icons/item/0456.png",
+  "alias_of": "好き嫌い禁止！"
  },
  "わいわいタンバリン": {
   "plan": "フリー",
@@ -2180,7 +2184,8 @@
   "rule_text": "?「好調効果のスキルカード強化時、ダンスが700以上の場合、ランダムなスキルカードを強化」",
   "source_text": ["好調効果のスキルカード強化時、ダンスが700以上の場合、", "ランダムなスキルカードを強化", "（プロデュース中2回）"],
   "status": "partial",
-  "icon": "icons/item/0102.png"
+  "icon": "icons/item/0102.png",
+  "alias_of": "ギャルめいきんぐ！"
  },
  "お似合いネクタイ": {
   "plan": "センス",
@@ -2298,7 +2303,8 @@
   "rule_text": "?「集中効果のスキルカード獲得時、ビジュアルが400以上の場合、ビジュアル上昇+15・Pポイント+20」",
   "source_text": ["集中効果のスキルカード獲得時、ビジュアルが400以上の場合、", "ビジュアル上昇+15", "Pポイント+20", "（プロデュース中2回）"],
   "status": "partial",
-  "icon": "icons/item/0108.png"
+  "icon": "icons/item/0108.png",
+  "alias_of": "はじめてのけんか？"
  },
  "お洗濯の必需品": {
   "plan": "センス",
@@ -2586,7 +2592,8 @@
   "rule_text": "whenever card use [active] (max 2): gain genki +5 (fixed)",
   "source_text": ["アクティブスキルカード使用時、", "固定元気+5", "（レッスン内2回）"],
   "status": "ok",
-  "icon": "icons/item/0211.png"
+  "icon": "icons/item/0211.png",
+  "alias_of": "う～ら～め～し～や～"
  },
  "う～ら～め～し～や～+": {
   "plan": "センス",
@@ -2610,7 +2617,8 @@
   "rule_text": "whenever card use [active] (max 2): gain genki +7 (fixed)",
   "source_text": ["アクティブスキルカード使用時、", "固定元気+7", "（レッスン内2回）"],
   "status": "ok",
-  "icon": "icons/item/0212.png"
+  "icon": "icons/item/0212.png",
+  "alias_of": "う～ら～め～し～や～+"
  },
  "めりくりライオン": {
   "plan": "センス",
@@ -2882,7 +2890,8 @@
   "rule_text": "?「好調効果のスキルカード獲得時、ファン投票数+2000」",
   "source_text": ["好調効果のスキルカード獲得時、", "ファン投票数+2000", "（プロデュース中5回）"],
   "status": "partial",
-  "icon": "icons/item/0159.png"
+  "icon": "icons/item/0159.png",
+  "alias_of": "N.I.Aバンド（紫）"
  },
  "N.I.Aライト（紫）": {
   "plan": "センス",
@@ -2906,7 +2915,8 @@
   "rule_text": "?「集中効果のスキルカード獲得時、ファン投票数+2000」",
   "source_text": ["集中効果のスキルカード獲得時、", "ファン投票数+2000", "（プロデュース中5回）"],
   "status": "partial",
-  "icon": "icons/item/0160.png"
+  "icon": "icons/item/0160.png",
+  "alias_of": "N.I.Aライト（紫）"
  },
  "「Pっち」": {
   "plan": "センス",
@@ -2966,7 +2976,8 @@
   "rule_text": "whenever turn start, if da turn (max 2): if good>=3: [gain good +3; consume stamina 1]",
   "source_text": ["【ダンスレッスン・ダンスターンのみ】ターン開始時、好調が3ターン以上の場合、", "好調3ターン", "固定体力消費1", "（レッスン内2回）"],
   "status": "ok",
-  "icon": "icons/item/0464.png"
+  "icon": "icons/item/0464.png",
+  "alias_of": "夢へのスタートライン"
  },
  "勝利をその手に": {
   "plan": "センス",
@@ -3168,7 +3179,8 @@
   "rule_text": "whenever after card use [active], if perfect>0 (max 2): [plays +1; draw 1; consume stamina 1]",
   "source_text": ["アクティブスキルカード使用後、絶好調状態の場合、", "スキルカード使用数追加+1", "スキルカードを引く", "固定体力消費1", "（レッスン内2回）"],
   "status": "ok",
-  "icon": "icons/item/0239.png"
+  "icon": "icons/item/0239.png",
+  "alias_of": "フレフレあたし！"
  },
  "フレフレあたし！+": {
   "plan": "センス",
@@ -3192,7 +3204,8 @@
   "rule_text": "whenever after card use [active], if perfect>0 (max 2): [plays +1; draw 2]",
   "source_text": ["アクティブスキルカード使用後、絶好調状態の場合、", "スキルカード使用数追加+1", "スキルカードを2枚引く", "（レッスン内2回）"],
   "status": "ok",
-  "icon": "icons/item/0240.png"
+  "icon": "icons/item/0240.png",
+  "alias_of": "フレフレあたし！+"
  },
  "届けたい想い": {
   "plan": "センス",
@@ -3264,7 +3277,8 @@
   "rule_text": "whenever turn start after the draw, if deck+discard>=12 (max 5): [draw 1; buff score_boost 5; gain good +1]",
   "source_text": ["ターン開始後、山札か捨札にあるスキルカードが12枚以上の場合、", "スキルカードを引く", "パラメータ上昇量増加5%", "好調1ターン", "（レッスン内5回）"],
   "status": "ok",
-  "icon": "icons/item/0161.png"
+  "icon": "icons/item/0161.png",
+  "alias_of": "N.I.Aバンド（金紫）"
  },
  "N.I.Aライト（金紫）": {
   "plan": "センス",
@@ -3288,7 +3302,8 @@
   "rule_text": "whenever turn start after the draw, if deck+discard>=12 (max 5): [draw 1; buff score_boost 5; gain focus +1]",
   "source_text": ["ターン開始後、山札か捨札にあるスキルカードが12枚以上の場合、", "スキルカードを引く", "パラメータ上昇量増加5%", "集中+1", "（レッスン内5回）"],
   "status": "ok",
-  "icon": "icons/item/0162.png"
+  "icon": "icons/item/0162.png",
+  "alias_of": "N.I.Aライト（金紫）"
  },
  "はつぼしメダル（橙）": {
   "plan": "センス",
@@ -3312,7 +3327,8 @@
   "rule_text": "at stage start: if cards (R+)>=21: [gain good +5; zone remove_basic]",
   "source_text": ["レッスン開始時、スキルカード（R以上）が21枚以上の場合、", "好調5ターン", "名前に「基本」を含むスキルカードを除外に移動"],
   "status": "ok",
-  "icon": "icons/item/0163.png"
+  "icon": "icons/item/0163.png",
+  "alias_of": "はつぼしメダル（橙）"
  },
  "ガラスはつみ（橙）": {
   "plan": "センス",
@@ -3336,7 +3352,8 @@
   "rule_text": "at stage start: if cards (R+)>=21: [gain focus +5; zone remove_basic]",
   "source_text": ["レッスン開始時、スキルカード（R以上）が21枚以上の場合、", "集中+5", "名前に「基本」を含むスキルカードを除外に移動"],
   "status": "ok",
-  "icon": "icons/item/0164.png"
+  "icon": "icons/item/0164.png",
+  "alias_of": "ガラスはつみ（橙）"
  },
  "はつぼし手鏡（緑）": {
   "plan": "センス",
@@ -3592,7 +3609,8 @@
   "rule_text": "at stage start: zone pad_deck_basic x22 to random",
   "source_text": ["試験開始時、", "山札にあるスキルカードが22枚になるように、ランダムな名前に「基本」を含むスキルカードを、山札のランダムな位置に生成"],
   "status": "ok",
-  "icon": "icons/item/0165.png"
+  "icon": "icons/item/0165.png",
+  "alias_of": "H.I.F応援棒（紫）"
  },
  "H.I.F応援棒（緑）": {
   "plan": "センス",
@@ -3616,7 +3634,8 @@
   "rule_text": "at stage start: zone pad_deck_basic x22 to random",
   "source_text": ["試験開始時、", "山札にあるスキルカードが22枚になるように、ランダムな名前に「基本」を含むスキルカードを、山札のランダムな位置に生成"],
   "status": "ok",
-  "icon": "icons/item/0166.png"
+  "icon": "icons/item/0166.png",
+  "alias_of": "H.I.F応援棒（緑）"
  },
  "あの頃憧れたヒーロー": {
   "plan": "センス",
@@ -3640,7 +3659,8 @@
   "rule_text": "whenever card use [name:演出計画] (max 1): [plays +1; zone move_named from removed to hand 「ダークヒーローの誕生」; gain good +7; consume stamina 3]",
   "source_text": ["演出計画使用時、", "スキルカード使用数追加+1", "除外にあるダークヒーローの誕生を手札に移動", "好調7ターン", "固定体力消費3", "（レッスン内1回）"],
   "status": "ok",
-  "icon": "icons/item/0245.png"
+  "icon": "icons/item/0245.png",
+  "alias_of": "あの頃憧れたヒーロー"
  },
  "あの頃憧れたヒーロー+": {
   "plan": "センス",
@@ -4740,7 +4760,8 @@
   "rule_text": "?「好印象効果のスキルカード強化時、ボーカルが700以上の場合、ランダムなスキルカードを強化」",
   "source_text": ["好印象効果のスキルカード強化時、ボーカルが700以上の場合、", "ランダムなスキルカードを強化", "（プロデュース中2回）"],
   "status": "partial",
-  "icon": "icons/item/0121.png"
+  "icon": "icons/item/0121.png",
+  "alias_of": "嚙み締めたタオル"
  },
  "へとへとできゅー": {
   "plan": "ロジック",
@@ -4764,7 +4785,8 @@
   "rule_text": "?「好印象効果のスキルカード獲得時、ビジュアルが200以上の場合、スキルカードを選択して強化」",
   "source_text": ["好印象効果のスキルカード獲得時、ビジュアルが200以上の場合、", "スキルカードを選択して強化", "（プロデュース中1回）"],
   "status": "partial",
-  "icon": "icons/item/0122.png"
+  "icon": "icons/item/0122.png",
+  "alias_of": "へとへとできゅー"
  },
  "N.I.Aタオル（白）": {
   "plan": "ロジック",
@@ -4846,7 +4868,8 @@
   "rule_text": "whenever direct motivation gained, if impression>=6 (max 1): [buff pride for 2 turns; gain motivation +4]",
   "source_text": ["直接効果でやる気が増加後、好印象が6以上の場合、", "プライド（2ターン）", "やる気+4", "（レッスン内1回）"],
   "status": "ok",
-  "icon": "icons/item/0074.png"
+  "icon": "icons/item/0074.png",
+  "alias_of": "一筆入魂"
  },
  "一筆入魂+": {
   "plan": "ロジック",
@@ -4870,7 +4893,8 @@
   "rule_text": "whenever direct motivation gained, if impression>=6 (max 1): [buff pride for 3 turns; gain motivation +5]",
   "source_text": ["直接効果でやる気が増加後、好印象が6以上の場合、", "プライド（3ターン）", "やる気+5", "（レッスン内1回）"],
   "status": "ok",
-  "icon": "icons/item/0075.png"
+  "icon": "icons/item/0075.png",
+  "alias_of": "一筆入魂+"
  },
  "お直し刺繍セット": {
   "plan": "ロジック",
@@ -4978,7 +5002,8 @@
   "rule_text": "whenever turn start, if motivation>=5 (max 1): [plays +1; gain motivation +3]",
   "source_text": ["ターン開始時、やる気が5以上の場合、", "スキルカード使用数追加+1", "やる気+3", "（レッスン内1回）"],
   "status": "ok",
-  "icon": "icons/item/0168.png"
+  "icon": "icons/item/0168.png",
+  "alias_of": "マスコット（非公認）"
  },
  "これが、私": {
   "plan": "ロジック",
@@ -5490,7 +5515,8 @@
   "rule_text": "?「好印象効果のスキルカード獲得時、ファン投票数+2000」",
   "source_text": ["好印象効果のスキルカード獲得時、", "ファン投票数+2000", "（プロデュース中5回）"],
   "status": "partial",
-  "icon": "icons/item/0169.png"
+  "icon": "icons/item/0169.png",
+  "alias_of": "N.I.Aバンド（白）"
  },
  "N.I.Aライト（白）": {
   "plan": "ロジック",
@@ -5514,7 +5540,8 @@
   "rule_text": "?「やる気効果のスキルカード獲得時、ファン投票数+2000」",
   "source_text": ["やる気効果のスキルカード獲得時、", "ファン投票数+2000", "（プロデュース中5回）"],
   "status": "partial",
-  "icon": "icons/item/0170.png"
+  "icon": "icons/item/0170.png",
+  "alias_of": "N.I.Aライト（白）"
  },
  "相手への深い愛": {
   "plan": "ロジック",
@@ -5586,7 +5613,8 @@
   "rule_text": "whenever after card use, if impression>=6 (max 3): [gain impression +2; gain motivation +2; consume stamina 1]",
   "source_text": ["スキルカード使用後、好印象が6以上の場合、", "好印象+2", "やる気+2", "固定体力消費1", "（レッスン内3回）"],
   "status": "ok",
-  "icon": "icons/item/0321.png"
+  "icon": "icons/item/0321.png",
+  "alias_of": "一番星の挑戦状"
  },
  "一番星の挑戦状+": {
   "plan": "ロジック",
@@ -5610,7 +5638,8 @@
   "rule_text": "whenever after card use, if impression>=6 (max 3): [gain impression +2; gain motivation +2]",
   "source_text": ["スキルカード使用後、好印象が6以上の場合、", "好印象+2", "やる気+2", "（レッスン内3回）"],
   "status": "ok",
-  "icon": "icons/item/0322.png"
+  "icon": "icons/item/0322.png",
+  "alias_of": "一番星の挑戦状+"
  },
  "お姉さまビッグラブ": {
   "plan": "ロジック",
@@ -5776,7 +5805,8 @@
   "rule_text": "?「2ターンごとのターン終了時、除外にあるスキルカードが8枚以下の場合、好印象強化+70%(3ターン)・固定体力消費1」",
   "source_text": ["2ターンごとのターン終了時、除外にあるスキルカードが8枚以下の場合、", "好印象強化+70%（3ターン）", "固定体力消費1"],
   "status": "partial",
-  "icon": "icons/item/0325.png"
+  "icon": "icons/item/0325.png",
+  "alias_of": "シルヴェスタ出撃！"
  },
  "シルヴェスタ出撃！+": {
   "plan": "ロジック",
@@ -5932,7 +5962,8 @@
   "rule_text": "whenever every 2 card uses in a turn (max 2): [gain genki +5; buff gain_impression 50 for 1 turns; consume stamina 1]",
   "source_text": ["ターン内にスキルカードを2回使用するごとに、", "元気+5", "好印象増加量増加+50%（1ターン）", "固定体力消費1", "（レッスン内2回）"],
   "status": "ok",
-  "icon": "icons/item/0337.png"
+  "icon": "icons/item/0337.png",
+  "alias_of": "高くジャンプ！"
  },
  "高くジャンプ！+": {
   "plan": "ロジック",
@@ -5956,7 +5987,8 @@
   "rule_text": "whenever every 2 card uses in a turn (max 2): [gain genki +7; buff gain_impression 50 for 1 turns]",
   "source_text": ["ターン内にスキルカードを2回使用するごとに、", "元気+7", "好印象増加量増加+50%（1ターン）", "（レッスン内2回）"],
   "status": "ok",
-  "icon": "icons/item/0338.png"
+  "icon": "icons/item/0338.png",
+  "alias_of": "高くジャンプ！+"
  },
  "N.I.Aバンド（金白）": {
   "plan": "ロジック",
@@ -5980,7 +6012,8 @@
   "rule_text": "whenever turn start after the draw, if deck+discard>=12 (max 5): [draw 1; buff score_boost 5; gain impression +1]",
   "source_text": ["ターン開始後、山札か捨札にあるスキルカードが12枚以上の場合、", "スキルカードを引く", "パラメータ上昇量増加5%", "好印象+1", "（レッスン内5回）"],
   "status": "ok",
-  "icon": "icons/item/0171.png"
+  "icon": "icons/item/0171.png",
+  "alias_of": "N.I.Aバンド（金白）"
  },
  "N.I.Aライト（金白）": {
   "plan": "ロジック",
@@ -6004,7 +6037,8 @@
   "rule_text": "whenever turn start after the draw, if deck+discard>=12 (max 5): [draw 1; buff score_boost 5; gain motivation +1]",
   "source_text": ["ターン開始後、山札か捨札にあるスキルカードが12枚以上の場合、", "スキルカードを引く", "パラメータ上昇量増加5%", "やる気+1", "（レッスン内5回）"],
   "status": "ok",
-  "icon": "icons/item/0172.png"
+  "icon": "icons/item/0172.png",
+  "alias_of": "N.I.Aライト（金白）"
  },
  "体力作りの教材？": {
   "plan": "ロジック",
@@ -6028,7 +6062,8 @@
   "rule_text": "?「やる気効果のスキルカード獲得時、ボーカルが400以上の場合、ボーカル上昇+30・体力回復5」",
   "source_text": ["やる気効果のスキルカード獲得時、ボーカルが400以上の場合、", "ボーカル上昇+30", "体力回復5", "（プロデュース中2回）"],
   "status": "partial",
-  "icon": "icons/item/0489.png"
+  "icon": "icons/item/0489.png",
+  "alias_of": "体力作りの教材？"
  },
  "月刊アニメトーク♪": {
   "plan": "ロジック",
@@ -6052,7 +6087,8 @@
   "rule_text": "whenever turn start after the draw, if vi turn (max 1): [gain impression +3; zone move_random from pile to hand 「SSR」]",
   "source_text": ["【ビジュアルレッスン・ビジュアルターンのみ】ターン開始後、", "好印象+3", "ランダムな山札か捨札にあるスキルカード（SSR）を手札に移動", "（レッスン内1回）"],
   "status": "ok",
-  "icon": "icons/item/0490.png"
+  "icon": "icons/item/0490.png",
+  "alias_of": "月刊アニメトーク♪"
  },
  "はつぼしメダル（白）": {
   "plan": "ロジック",
@@ -6076,7 +6112,8 @@
   "rule_text": "at stage start: if cards (R+)>=21: [gain impression +5; zone remove_basic]",
   "source_text": ["レッスン開始時、スキルカード（R以上）が21枚以上の場合、", "好印象+5", "名前に「基本」を含むスキルカードを除外に移動"],
   "status": "ok",
-  "icon": "icons/item/0173.png"
+  "icon": "icons/item/0173.png",
+  "alias_of": "はつぼしメダル（白）"
  },
  "ガラスはつみ（白）": {
   "plan": "ロジック",
@@ -6100,7 +6137,8 @@
   "rule_text": "at stage start: if cards (R+)>=21: [gain motivation +5; zone remove_basic]",
   "source_text": ["レッスン開始時、スキルカード（R以上）が21枚以上の場合、", "やる気+5", "名前に「基本」を含むスキルカードを除外に移動"],
   "status": "ok",
-  "icon": "icons/item/0174.png"
+  "icon": "icons/item/0174.png",
+  "alias_of": "ガラスはつみ（白）"
  },
  "初星チャーム（黄）": {
   "plan": "ロジック",
@@ -6368,7 +6406,8 @@
   "rule_text": "at stage start: zone pad_deck_basic x22 to random",
   "source_text": ["試験開始時、", "山札にあるスキルカードが22枚になるように、ランダムな名前に「基本」を含むスキルカードを、山札のランダムな位置に生成"],
   "status": "ok",
-  "icon": "icons/item/0176.png"
+  "icon": "icons/item/0176.png",
+  "alias_of": "H.I.F応援棒（赤）"
  },
  "だから、おいで": {
   "plan": "ロジック",
@@ -6740,7 +6779,8 @@
   "rule_text": "at stage start: ?「ビジュアルが700以上の場合、体力回復6」",
   "source_text": ["試験・オーディション開始時、ビジュアルが700以上の場合、", "体力回復6", "（プロデュース中4回）"],
   "status": "partial",
-  "icon": "icons/item/0495.png"
+  "icon": "icons/item/0495.png",
+  "alias_of": "たらふくすし放題♪"
  },
  "花海ファームランタン": {
   "plan": "ロジック",
@@ -6776,7 +6816,8 @@
   "rule_text": "?「ロジックのスキルカード獲得時、ボーカルが900以上の場合、ボーカル上昇+25・ランダムなスキルカードを強化」",
   "source_text": ["ロジックのスキルカード獲得時、ボーカルが900以上の場合、", "ボーカル上昇+25", "ランダムなスキルカードを強化", "（プロデュース中2回）"],
   "status": "partial",
-  "icon": "icons/item/0497.png"
+  "icon": "icons/item/0497.png",
+  "alias_of": "過激め？チョイス"
  },
  "初星フラッグ（青）": {
   "plan": "アノマリー",
@@ -7378,7 +7419,8 @@
   "rule_text": "?「試験・オーディション終了時、ボーカルが700以上の場合、ボーカル上昇+20・体力回復5」",
   "source_text": ["試験・オーディション終了時、ボーカルが700以上の場合、", "ボーカル上昇+20", "体力回復5", "（プロデュース中2回）"],
   "status": "partial",
-  "icon": "icons/item/0145.png"
+  "icon": "icons/item/0145.png",
+  "alias_of": "ほっぺたぺたり"
  },
  "限界への挑戦券": {
   "plan": "アノマリー",
@@ -7522,7 +7564,8 @@
   "rule_text": "whenever card use [name:スターライト], if stance=preserve (max 3): [draw 1; buff half_cost for 1 turns; mod name:スターライト param +10; consume stamina 1]",
   "source_text": ["スターライト使用時、温存の場合、", "スキルカードを引く", "消費体力減少1ターン", "スターライトのパラメータ値増加+10", "固定体力消費1", "（レッスン内3回）"],
   "status": "ok",
-  "icon": "icons/item/0371.png"
+  "icon": "icons/item/0371.png",
+  "alias_of": "ボクの一部"
  },
  "ボクの一部+": {
   "plan": "アノマリー",
@@ -7546,7 +7589,8 @@
   "rule_text": "whenever card use [name:スターライト], if stance=preserve (max 3): [draw 2; buff half_cost for 1 turns; mod name:スターライト param +10; consume stamina 1]",
   "source_text": ["スターライト使用時、温存の場合、", "スキルカードを2枚引く", "消費体力減少1ターン", "スターライトのパラメータ値増加+10", "固定体力消費1", "（レッスン内3回）"],
   "status": "ok",
-  "icon": "icons/item/0372.png"
+  "icon": "icons/item/0372.png",
+  "alias_of": "ボクの一部+"
  },
  "きみが見つけた私": {
   "plan": "アノマリー",
@@ -7662,7 +7706,8 @@
   "rule_text": "?「温存効果のスキルカード獲得時、ボーカルが400以上の場合、スキルカードを選択して強化」",
   "source_text": ["温存効果のスキルカード獲得時、ボーカルが400以上の場合、", "スキルカードを選択して強化", "（プロデュース中2回）"],
   "status": "partial",
-  "icon": "icons/item/0500.png"
+  "icon": "icons/item/0500.png",
+  "alias_of": "ぜったいいっぱい！"
  },
  "N.I.Aバンド（黒）": {
   "plan": "アノマリー",
@@ -7686,7 +7731,8 @@
   "rule_text": "?「全力・温存効果のスキルカード獲得時、ファン投票数+2000」",
   "source_text": ["全力・温存効果のスキルカード獲得時、", "ファン投票数+2000", "（プロデュース中5回）"],
   "status": "partial",
-  "icon": "icons/item/0179.png"
+  "icon": "icons/item/0179.png",
+  "alias_of": "N.I.Aバンド（黒）"
  },
  "N.I.Aライト（黒）": {
   "plan": "アノマリー",
@@ -7710,7 +7756,8 @@
   "rule_text": "?「強気・温存効果のスキルカード獲得時、ファン投票数+2000」",
   "source_text": ["強気・温存効果のスキルカード獲得時、", "ファン投票数+2000", "（プロデュース中5回）"],
   "status": "partial",
-  "icon": "icons/item/0180.png"
+  "icon": "icons/item/0180.png",
+  "alias_of": "N.I.Aライト（黒）"
  },
  "あまいくちどけ": {
   "plan": "アノマリー",
@@ -7854,7 +7901,8 @@
   "rule_text": "whenever turn start after the draw, if stance changes>=4 (max 2): [zone move_random from pile to hand 「tag:preserve」; mod name:グーチョキパーデポン times +1; mod name:グーチョキパーデポン param +10; mod name:グーチョキパーデポン cost +4]",
   "source_text": ["ターン開始後、指針を変更した回数が4回以上の場合、", "ランダムな山札か捨札の温存効果のスキルカードを手札に移動", "グーチョキパーデポンのパラメータ上昇回数増加+1・パラメータ値増加+10・コスト値増加+4", "（レッスン内2回）"],
   "status": "ok",
-  "icon": "icons/item/0405.png"
+  "icon": "icons/item/0405.png",
+  "alias_of": "地球とランデブー！"
  },
  "地球とランデブー！+": {
   "plan": "アノマリー",
@@ -7878,7 +7926,8 @@
   "rule_text": "whenever turn start after the draw, if stance changes>=4 (max 2): [zone move_random from pile to hand 「tag:preserve」; mod name:グーチョキパーデポン times +1; mod name:グーチョキパーデポン param +15; mod name:グーチョキパーデポン cost +3]",
   "source_text": ["ターン開始後、指針を変更した回数が4回以上の場合、", "ランダムな山札か捨札の温存効果のスキルカードを手札に移動", "グーチョキパーデポンのパラメータ上昇回数増加+1・パラメータ値増加+15・コスト値増加+3", "（レッスン内2回）"],
   "status": "ok",
-  "icon": "icons/item/0406.png"
+  "icon": "icons/item/0406.png",
+  "alias_of": "地球とランデブー！+"
  },
  "運命の出逢い": {
   "plan": "アノマリー",
@@ -8104,7 +8153,8 @@
   "rule_text": "whenever stamina paid for a cost (max 3): buff gain_enthusiasm 40",
   "source_text": ["スキルカードコストで体力減少時、", "熱意増加+40%", "（レッスン内3回）"],
   "status": "ok",
-  "icon": "icons/item/0397.png"
+  "icon": "icons/item/0397.png",
+  "alias_of": "原点へのチケット"
  },
  "原点へのチケット+": {
   "plan": "アノマリー",
@@ -8128,7 +8178,8 @@
   "rule_text": "whenever stamina paid for a cost (max 3): buff gain_enthusiasm 60",
   "source_text": ["スキルカードコストで体力減少時、", "熱意増加+60%", "（レッスン内3回）"],
   "status": "ok",
-  "icon": "icons/item/0398.png"
+  "icon": "icons/item/0398.png",
+  "alias_of": "原点へのチケット+"
  },
  "夢見る星": {
   "plan": "アノマリー",
@@ -8224,7 +8275,8 @@
   "rule_text": "whenever turn start after the draw, if deck+discard>=18 (max 1): [buff score_boost 25; mod tag:fullpower param +10]",
   "source_text": ["ターン開始後、山札か捨札にあるスキルカードが18枚以上の場合、", "パラメータ上昇量増加25%", "全力効果のスキルカードのパラメータ値増加+10", "（レッスン内1回）"],
   "status": "ok",
-  "icon": "icons/item/0181.png"
+  "icon": "icons/item/0181.png",
+  "alias_of": "N.I.Aバンド（金黒）"
  },
  "N.I.Aライト（金黒）": {
   "plan": "アノマリー",
@@ -8248,7 +8300,8 @@
   "rule_text": "whenever turn start after the draw, if deck+discard>=18 (max 1): [buff score_boost 25; mod tag:strength param +10]",
   "source_text": ["ターン開始後、山札か捨札にあるスキルカードが18枚以上の場合、", "パラメータ上昇量増加25%", "強気効果のスキルカードのパラメータ値増加+10", "（レッスン内1回）"],
   "status": "ok",
-  "icon": "icons/item/0182.png"
+  "icon": "icons/item/0182.png",
+  "alias_of": "N.I.Aライト（金黒）"
  },
  "しぼまない思い出": {
   "plan": "アノマリー",
@@ -8284,7 +8337,8 @@
   "rule_text": "at stage start: if cards (R+)>=21: [mod tag:strength param +10; zone remove_basic]",
   "source_text": ["レッスン開始時、スキルカード（R以上）が21枚以上の場合、", "強気効果のスキルカードのパラメータ値増加+10", "名前に「基本」を含むスキルカードを除外に移動"],
   "status": "ok",
-  "icon": "icons/item/0183.png"
+  "icon": "icons/item/0183.png",
+  "alias_of": "はつぼしメダル（黒）"
  },
  "ガラスはつみ（黒）": {
   "plan": "アノマリー",
@@ -8308,7 +8362,8 @@
   "rule_text": "at stage start: if cards (R+)>=21: [mod tag:fullpower param +10; zone remove_basic]",
   "source_text": ["レッスン開始時、スキルカード（R以上）が21枚以上の場合、", "全力効果のスキルカードのパラメータ値増加+10", "名前に「基本」を含むスキルカードを除外に移動"],
   "status": "ok",
-  "icon": "icons/item/0184.png"
+  "icon": "icons/item/0184.png",
+  "alias_of": "ガラスはつみ（黒）"
  },
  "イヤリング（水色）": {
   "plan": "アノマリー",
@@ -8564,7 +8619,8 @@
   "rule_text": "at stage start: zone pad_deck_basic x22 to random",
   "source_text": ["試験開始時、", "山札にあるスキルカードが22枚になるように、ランダムな名前に「基本」を含むスキルカードを、山札のランダムな位置に生成"],
   "status": "ok",
-  "icon": "icons/item/0185.png"
+  "icon": "icons/item/0185.png",
+  "alias_of": "H.I.F応援棒（青）"
  },
  "H.I.F応援棒（桃）": {
   "plan": "アノマリー",
@@ -8588,7 +8644,8 @@
   "rule_text": "at stage start: zone pad_deck_basic x22 to random",
   "source_text": ["試験開始時、", "山札にあるスキルカードが22枚になるように、ランダムな名前に「基本」を含むスキルカードを、山札のランダムな位置に生成"],
   "status": "ok",
-  "icon": "icons/item/0186.png"
+  "icon": "icons/item/0186.png",
+  "alias_of": "H.I.F応援棒（桃）"
  },
  "交わした約束": {
   "plan": "アノマリー",
@@ -8660,7 +8717,8 @@
   "rule_text": "whenever direct enter strength, if fullpower>=5: [gain genki +4; mod active param +3; consume fullpower 2; next turn: draw 1]",
   "source_text": ["直接効果で強気になった時、全力値が5以上の場合、", "元気+4", "アクティブスキルカードのパラメータ値増加+3", "全力値低下2", "次のターン、スキルカードを引く"],
   "status": "ok",
-  "icon": "icons/item/0411.png"
+  "icon": "icons/item/0411.png",
+  "alias_of": "ユートピアへの誘い"
  },
  "ユートピアへの誘い+": {
   "plan": "アノマリー",
@@ -8684,7 +8742,8 @@
   "rule_text": "whenever direct enter strength, if fullpower>=5: [gain genki +6; mod active param +3; consume fullpower 2; next turn: draw 1]",
   "source_text": ["直接効果で強気になった時、全力値が5以上の場合、", "元気+6", "アクティブスキルカードのパラメータ値増加+3", "全力値低下2", "次のターン、スキルカードを引く"],
   "status": "ok",
-  "icon": "icons/item/0412.png"
+  "icon": "icons/item/0412.png",
+  "alias_of": "ユートピアへの誘い+"
  },
  "あたしたちの約束": {
   "plan": "アノマリー",
@@ -8852,7 +8911,8 @@
   "rule_text": "whenever turn start, if vi turn (max 1): if times preserve>=4: mod active param +22",
   "source_text": ["【ビジュアルレッスン・ビジュアルターンのみ】ターン開始時、温存になった回数が4回以上の場合、", "アクティブスキルカードのパラメータ値増加+22", "（レッスン内1回）"],
   "status": "ok",
-  "icon": "icons/item/0510.png"
+  "icon": "icons/item/0510.png",
+  "alias_of": "注目インタビュー！"
  },
  "夢見る輝き": {
   "plan": "アノマリー",
@@ -9020,7 +9080,8 @@
   "rule_text": "?「特別指導開始時、ダンスが900以下の場合、ボーカル上昇+25・スキルカードを選択して強化・次の特別指導のカスタマイズを20%割引」",
   "source_text": ["特別指導開始時、ダンスが900以下の場合、", "ボーカル上昇+25", "スキルカードを選択して強化", "次の特別指導のカスタマイズを20%割引", "（プロデュース中1回）"],
   "status": "partial",
-  "icon": "icons/item/0511.png"
+  "icon": "icons/item/0511.png",
+  "alias_of": "大満足レポート♪"
  },
  "協力シューティング": {
   "plan": "アノマリー",
@@ -9044,7 +9105,8 @@
   "rule_text": "?「相談選択時、ダンスが400以上の場合、ダンス上昇+20・体力回復3」",
   "source_text": ["相談選択時、ダンスが400以上の場合、", "ダンス上昇+20", "体力回復3", "（プロデュース中2回）"],
   "status": "partial",
-  "icon": "icons/item/0512.png"
+  "icon": "icons/item/0512.png",
+  "alias_of": "協力シューティング"
  },
  "轟く名前": {
   "plan": "アノマリー",
@@ -9080,7 +9142,8 @@
   "rule_text": "whenever every 3 card uses [tag:strength], if times fullpower>=1 (max 2): [stance preserve2; ?「強気強化+30%・元気+14」]",
   "source_text": ["全力になった回数が1回以上の場合、強気効果のスキルカード使用後3回ごとに、", "温存2段階目に変更", "強気強化+30%", "元気+14", "（レッスン内2回）"],
   "status": "partial",
-  "icon": "icons/item/0436.png"
+  "icon": "icons/item/0436.png",
+  "alias_of": "轟く名前+"
  },
  "ポーチ(赤)": {
   "plan": "アノマリー",
