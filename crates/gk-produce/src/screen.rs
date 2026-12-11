@@ -3619,7 +3619,9 @@ pub fn inspect_produce_screen(
     }
     if modal_hits.is_empty()
         && joined.contains("再挑戦が可能ですが本当に終了しますか")
-        && joined.contains("プロデュース終了")
+        && (joined.contains("プロデュース終了")
+            || joined.contains("プロデュス終了")
+            || (joined.contains("プロデュース") && joined.contains("終了")))
     {
         modal_hits.push(RETRY_CONFIRM_MODAL_TITLE.to_string());
     }

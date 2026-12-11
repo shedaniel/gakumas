@@ -3578,6 +3578,79 @@ def test_retry_confirm_modal_over_failed_exam_ranking_taps_end_produce_never_ret
     assert abs(rep_no_title["planned_tap"]["point"][1] - 0.907) < 0.002
 
 
+def test_retry_confirm_modal_live_android_split_ocr_taps_end_produce_and_guard_blocks_retry():
+    """Exact live Android ADB `/api/scene` after tapping `次へ` on `中間試験` `不合格`:
+    RapidOCR splits `[X プロデュース\\n終了]` into `button("X")`, `text("プロデュース")`,
+    and `button("終了")`, and drops `ー` in `プロデュス終了を選択した場合は失敗となります`.
+    Must tap the bottom-left `終了` pill as `プロデュース終了` (NEVER `再挑戦` or
+    `本日あと1回無料`), pass `ProduceGuard.check_tap`, and keep `再挑戦` / mid-run
+    `プロデュース中断` / `あきらめる` strictly blocked.
+    """
+    live_android_scene = {
+        "ts": 1796971744.6895046,
+        "elements": [
+            {"kind": "button", "box": [0.3907, 0.0104, 0.2185, 0.0406], "text": "83%", "state": "dim"},
+            {"kind": "button", "box": [0.063, 0.6687, 0.8759, 0.0458], "text": "再挑戦確認", "state": "dim"},
+            {"kind": "button", "box": [0.5593, 0.8396, 0.2667, 0.0417], "text": "本日あと1回無料", "state": "primary"},
+            {"kind": "button", "box": [0.1463, 0.8823, 0.113, 0.0563], "text": "X", "state": "secondary"},
+            {"kind": "button", "box": [0.2593, 0.8823, 0.2185, 0.0563], "text": "終了", "state": "secondary"},
+            {"kind": "button", "box": [0.5185, 0.8823, 0.3352, 0.0583], "text": "再挑戦", "state": "secondary"},
+            {"kind": "text", "box": [0.1019, 0.2844, 0.0852, 0.0375], "text": "Le"},
+            {"kind": "text", "box": [0.1, 0.7531, 0.6037, 0.0208], "text": "再挑戦が可能ですが本当に終了しますか?"},
+            {"kind": "text", "box": [0.1019, 0.7781, 0.7296, 0.024], "text": "プロデュス終了を選択した場合は失敗となります"},
+            {"kind": "text", "box": [0.2222, 0.8792, 0.2407, 0.0344], "text": "プロデュース"},
+            {"kind": "text", "box": [0.6259, 0.9375, 0.1204, 0.0219], "text": "あと3回"},
+        ],
+    }
+
+    guard = ProduceGuard()
+    rep = produce.scout_scene(live_android_scene, guard=guard)
+    assert rep["screen"] == "setup_modal"
+    assert rep["recommendation"]["action"] == "dismiss_setup_modal"
+    assert rep["recommendation"]["modal"] == "再挑戦確認"
+    tap = rep["planned_tap"]
+    assert tap is not None
+    assert tap["label"] == "プロデュース終了"
+    assert "再挑戦" not in tap["label"]
+    assert "無料" not in tap["label"]
+    assert tap["point"][0] == pytest.approx(0.2593 + 0.2185 / 2, abs=1e-4)
+    assert tap["point"][1] == pytest.approx(0.8823 + 0.0563 / 2, abs=1e-4)
+    assert tap["point"][0] < 0.50
+
+    audit = guard.check_tap(live_android_scene, tap["label"], tap["reason"])
+    assert audit["decision"] == "allow"
+
+    # Dropped-title fallback with `プロデュス終了` OCR typo + split button still works.
+    no_title_scene = {
+        "ts": 1796971745.0,
+        "elements": [e for e in live_android_scene["elements"] if e["text"] != "再挑戦確認"],
+    }
+    rep_nt = produce.scout_scene(no_title_scene, guard=guard)
+    assert rep_nt["screen"] == "setup_modal"
+    assert rep_nt["planned_tap"] is not None
+    assert rep_nt["planned_tap"]["label"] == "プロデュース終了"
+    assert rep_nt["planned_tap"]["point"][0] < 0.50
+
+    # `再挑戦` and mid-run `プロデュース中断` / `あきらめる` remain strictly blocked.
+    with pytest.raises(GuardBlocked):
+        guard.check_tap(live_android_scene, "再挑戦", "retry")
+    for title, body, btn in (
+        ("プロデュース中断", "プロデュースを中断しますか？", "はい"),
+        ("プロデュース中断", "プロデュースを中断しますか？", "中断する"),
+        ("あきらめる", "プロデュースをあきらめますか？", "あきらめる"),
+    ):
+        mid_run = {
+            "ts": 1796971746.0,
+            "elements": [
+                {"kind": "button", "box": [0.06, 0.30, 0.88, 0.05], "text": title, "state": "dim"},
+                {"kind": "text", "box": [0.10, 0.45, 0.80, 0.04], "text": body},
+                {"kind": "button", "box": [0.52, 0.82, 0.33, 0.06], "text": btn, "state": "primary"},
+            ],
+        }
+        with pytest.raises(GuardBlocked):
+            guard.check_tap(mid_run, btn, "test")
+
+
 def test_post_exam_judgement_tap_to_next_banners_classify_as_popup_reward():
     """Exact live `判定 | 不合格 | TAPで次へ` banner (plus `判定 | 合格 | TAPで次へ`,
     dropped-prompt fallback, and `タップで次へ` / `タップして次へ` / `TAP TO NEXT` variants)

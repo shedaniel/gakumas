@@ -1802,3 +1802,82 @@ fn safe_skip_confirm_dialog_allowed_while_danger_keywords_hard_block() {
         );
     }
 }
+
+#[test]
+fn retry_confirm_allows_end_produce_and_blocks_retry_and_mid_run_abandon() {
+    let live_retry_confirm = vec![
+        SceneItem::with_box("button", "83%", [0.3907, 0.0104, 0.2185, 0.0406]).with_state("dim"),
+        SceneItem::with_box("button", "再挑戦確認", [0.063, 0.6687, 0.8759, 0.0458])
+            .with_state("dim"),
+        SceneItem::with_box("button", "本日あと1回無料", [0.5593, 0.8396, 0.2667, 0.0417])
+            .with_state("primary"),
+        SceneItem::with_box("button", "X", [0.1463, 0.8823, 0.113, 0.0563])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "終了", [0.2593, 0.8823, 0.2185, 0.0563])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "再挑戦", [0.5185, 0.8823, 0.3352, 0.0583])
+            .with_state("secondary"),
+        SceneItem::with_box("text", "Le", [0.1019, 0.2844, 0.0852, 0.0375]),
+        SceneItem::with_box(
+            "text",
+            "再挑戦が可能ですが本当に終了しますか?",
+            [0.1, 0.7531, 0.6037, 0.0208],
+        ),
+        SceneItem::with_box(
+            "text",
+            "プロデュス終了を選択した場合は失敗となります",
+            [0.1019, 0.7781, 0.7296, 0.024],
+        ),
+        SceneItem::with_box("text", "プロデュース", [0.2222, 0.8792, 0.2407, 0.0344]),
+        SceneItem::with_box("text", "あと3回", [0.6259, 0.9375, 0.1204, 0.0219]),
+    ];
+
+    let ok = check_tap(
+        &live_retry_confirm,
+        "プロデュース終了",
+        "end failed produce run without retry (再挑戦確認 -> プロデュース終了)",
+        GuardPolicy::strict(),
+    );
+    assert!(ok.allowed, "expected allow, got {:?}", ok.block_reason);
+    assert_eq!(ok.decision, "allow");
+
+    // Tapping `再挑戦` MUST always be blocked.
+    let retry_blk = check_tap(
+        &live_retry_confirm,
+        "再挑戦",
+        "retry failed exam",
+        GuardPolicy::strict(),
+    );
+    assert!(!retry_blk.allowed);
+    assert_eq!(retry_blk.decision, "block");
+    assert_eq!(retry_blk.category.as_deref(), Some("destructive_action"));
+
+    // Mid-run `プロデュース中断` / `あきらめる` modals MUST remain strictly blocked
+    // both on explicit abandon/interrupt labels and on generic confirm buttons (`はい`/`決定`).
+    for (title, body, label) in [
+        ("プロデュース中断", "プロデュースを中断しますか？", "はい"),
+        ("プロデュース中断", "プロデュースを中断しますか？", "中断する"),
+        ("プロデュース中断", "プロデュースを中断しますか？", "プロデュース中断"),
+        ("あきらめる", "プロデュースをあきらめますか？", "あきらめる"),
+        ("あきらめる", "プロデュースをあきらめますか？", "決定"),
+    ] {
+        let mid_run_modal = vec![
+            SceneItem::with_box("button", title, [0.06, 0.30, 0.88, 0.05]).with_state("dim"),
+            SceneItem::with_box("text", body, [0.10, 0.45, 0.80, 0.04]),
+            SceneItem::with_box("button", "キャンセル", [0.14, 0.82, 0.33, 0.06])
+                .with_state("secondary"),
+            SceneItem::with_box("button", label, [0.52, 0.82, 0.33, 0.06]).with_state("primary"),
+        ];
+        let blk = check_tap(
+            &mid_run_modal,
+            label,
+            "mid-run abandon/interrupt must block",
+            GuardPolicy::strict(),
+        );
+        assert!(
+            !blk.allowed,
+            "expected block for ({title}, {label}), got allow"
+        );
+        assert_eq!(blk.decision, "block");
+    }
+}

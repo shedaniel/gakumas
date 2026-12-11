@@ -1749,3 +1749,59 @@ fn test_android_katsudo_pdrink_banner_and_ocr_flicker_variants() {
         ScreenKind::DrinkPick
     );
 }
+
+#[test]
+fn retry_confirm_split_ocr_and_dropped_title_classifies_as_setup_modal() {
+    let cat = desc_catalog();
+    let opts = InspectOptions::default();
+
+    let live_android = vec![
+        el_state("button", "83%", 0.3907, 0.0104, 0.2185, 0.0406, "dim"),
+        el_state("button", "再挑戦確認", 0.063, 0.6687, 0.8759, 0.0458, "dim"),
+        el_state(
+            "button",
+            "本日あと1回無料",
+            0.5593,
+            0.8396,
+            0.2667,
+            0.0417,
+            "primary",
+        ),
+        el_state("button", "X", 0.1463, 0.8823, 0.113, 0.0563, "secondary"),
+        el_state("button", "終了", 0.2593, 0.8823, 0.2185, 0.0563, "secondary"),
+        el_state("button", "再挑戦", 0.5185, 0.8823, 0.3352, 0.0583, "secondary"),
+        el("text", "Le", 0.1019, 0.2844, 0.0852, 0.0375),
+        el(
+            "text",
+            "再挑戦が可能ですが本当に終了しますか?",
+            0.1,
+            0.7531,
+            0.6037,
+            0.0208,
+        ),
+        el(
+            "text",
+            "プロデュス終了を選択した場合は失敗となります",
+            0.1019,
+            0.7781,
+            0.7296,
+            0.024,
+        ),
+        el("text", "プロデュース", 0.2222, 0.8792, 0.2407, 0.0344),
+        el("text", "あと3回", 0.6259, 0.9375, 0.1204, 0.0219),
+    ];
+
+    let info = inspect_produce_screen(&live_android, &cat, opts);
+    assert_eq!(info.kind, ScreenKind::SetupModal);
+    assert_eq!(info.modal_title.as_deref(), Some("再挑戦確認"));
+
+    // Dropped-title fallback: even when OCR drops `再挑戦確認`, `プロデュス終了` (missing `ー`)
+    // and split `プロデュース` + `終了` still classify as `SetupModal("再挑戦確認")`.
+    let no_title: Vec<SceneItem> = live_android
+        .into_iter()
+        .filter(|e| e.text != "再挑戦確認")
+        .collect();
+    let info_nt = inspect_produce_screen(&no_title, &cat, opts);
+    assert_eq!(info_nt.kind, ScreenKind::SetupModal);
+    assert_eq!(info_nt.modal_title.as_deref(), Some("再挑戦確認"));
+}

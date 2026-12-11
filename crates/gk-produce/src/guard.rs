@@ -361,6 +361,10 @@ const ALWAYS_FORBIDDEN_LABELS: &[&str] = &[
     "おまかせ編成",
     "おまかせ",
     "獲得量上昇アイテム",
+    "再挑戦",
+    "あきらめる",
+    "プロデュース中断",
+    "中断する",
 ];
 
 /// Home screen chrome detection & passive-element exemptions.
@@ -456,6 +460,8 @@ const CAUTION_KEYWORDS: &[&str] = &[
     "コンティニュー",
     "再抽選",
     "再挑戦",
+    "あきらめる",
+    "プロデュース中断",
     "引き直す",
     "マニー",
     "コイン",
