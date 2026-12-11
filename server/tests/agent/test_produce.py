@@ -5992,6 +5992,149 @@ def test_hif_and_nia_scenario_carousel_switches_toward_hajime_never_taps_header(
     assert "マスター" not in rep_nia["planned_tap"]["label"]
 
 
+def test_android_status_bar_pill_and_notebook_transition_do_not_trip_unknown_streak(tmp_path: Path, monkeypatch):
+    """Regression for live Android ADB Run #1 Week 2 -> 3 transition:
+    ColorOS top-center charging pill (`96%`, `967%`, `100%`, `100`, `13:17` at `y < 0.06`)
+    and between-week `notebook` / `rotebook` transition art must be treated as loading/transition
+    frames (NOT tripping the 4-frame `unknown_streak` stop), while real unknown screens with
+    main-viewport (`y >= 0.06`) buttons/text MUST still stop safely.
+    """
+    sleeps: list[float] = []
+
+    async def fake_sleep(secs: float) -> None:
+        sleeps.append(secs)
+
+    monkeypatch.setattr(produce.asyncio, "sleep", fake_sleep)
+    guard = ProduceGuard()
+
+    # 1. Exact live Android ColorOS charging-pill & notebook-transition frames.
+    loading_views = [
+        _view(ts=10.0),
+        _view(_el("text", "96%", 0.46, 0.02, 0.08, 0.025), ts=11.0),
+        _view(_el("text", "967%", 0.46, 0.02, 0.08, 0.025), ts=12.0),
+        _view(_el("text", "100%", 0.46, 0.02, 0.08, 0.025), ts=13.0),
+        _view(_el("text", "100", 0.46, 0.02, 0.08, 0.025), ts=14.0),
+        _view(_el("text", "13:17", 0.06, 0.02, 0.10, 0.025), ts=15.0),
+        _view(_el("button", "96%", 0.46, 0.02, 0.08, 0.025), ts=16.0),
+        _view(
+            _el("text", "96%", 0.46, 0.02, 0.08, 0.025),
+            _el("text", "rotebook", 0.36, 0.44, 0.28, 0.05),
+            ts=17.0,
+        ),
+        _view(
+            _el("text", "96%", 0.46, 0.02, 0.08, 0.025),
+            _el("text", "notebook", 0.36, 0.44, 0.28, 0.05),
+            ts=18.0,
+        ),
+        _view(
+            _el("text", "96%", 0.46, 0.02, 0.08, 0.025),
+            _el("text", "NOW LOADING", 0.35, 0.85, 0.30, 0.04),
+            ts=19.0,
+        ),
+    ]
+    for lv in loading_views:
+        assert produce._is_loading_or_transition_scene(lv) is True
+        assert produce._can_animation_skip(lv, danger=guard.classify(lv), post_produce=False) is False
+
+    # 2. Exact live 4-frame sequence (steps 57-60: `96% | rotebook`, `96% | notebook`, `96%`, `967%`)
+    #    followed by two more fade frames and then a normal result screen must NOT stop on unknown_streak.
+    live_transition_seq = [
+        _view(
+            _el("text", "96%", 0.46, 0.02, 0.08, 0.025),
+            _el("text", "rotebook", 0.36, 0.44, 0.28, 0.05),
+            ts=100.0,
+        ),
+        _view(
+            _el("text", "96%", 0.46, 0.02, 0.08, 0.025),
+            _el("text", "notebook", 0.36, 0.44, 0.28, 0.05),
+            ts=101.0,
+        ),
+        _view(_el("text", "96%", 0.46, 0.02, 0.08, 0.025), ts=102.0),
+        _view(_el("text", "967%", 0.46, 0.02, 0.08, 0.025), ts=103.0),
+        _view(_el("text", "95%", 0.46, 0.02, 0.08, 0.025), ts=104.0),
+        _view(_el("text", "100%", 0.46, 0.02, 0.08, 0.025), ts=105.0),
+    ]
+    result_view = _view(
+        _el("text", "95%", 0.46, 0.02, 0.08, 0.025),
+        _el("text", "プロデュース完了", 0.20, 0.10),
+        _el("text", "最終評価 S", 0.20, 0.30),
+        _el("text", "総合評価 16000", 0.20, 0.40),
+        _el("button", "完了", 0.35, 0.86),
+        ts=106.0,
+    )
+    r_ok = FakeProduceRun(
+        [*live_transition_seq, result_view],
+        args={"dry_run": "0", "max_steps": "15"},
+        data_dir=tmp_path / "android_loading_ok",
+    )
+    summary_ok = asyncio.run(produce.produce_play(r_ok))
+    assert "produce complete: rank S, score 16,000" in summary_ok
+    assert [t[0] for t in r_ok.taps] == ["完了"]
+    assert sleeps == [produce.UNKNOWN_LOADING_RETRY_SLEEP_S] * len(live_transition_seq)
+
+    # 3. Safety check: real unknown screens with buttons, dialogs, system interrupts, danger text,
+    #    or arbitrary main-viewport text (`y >= 0.06`) MUST NOT be treated as loading/transition.
+    non_loading_views = [
+        _view(
+            _el("text", "96%", 0.46, 0.02, 0.08, 0.025),
+            _el("button", "決定", 0.35, 0.78, 0.30, 0.06),
+            ts=200.0,
+        ),
+        _view(
+            _el("text", "96%", 0.46, 0.02, 0.08, 0.025),
+            _el("text", "notebook", 0.36, 0.44, 0.28, 0.05),
+            _el("button", "閉じる", 0.35, 0.82, 0.30, 0.06),
+            ts=201.0,
+        ),
+        _view(
+            _el("text", "96%", 0.46, 0.02, 0.08, 0.025),
+            _el("text", "予期しない画面", 0.30, 0.50, 0.40, 0.04),
+            ts=202.0,
+        ),
+        _view(
+            _el("text", "96%", 0.46, 0.50, 0.08, 0.03),  # main viewport, NOT status bar
+            ts=203.0,
+        ),
+        _view(
+            _el("text", "96%", 0.46, 0.02, 0.08, 0.025),
+            _el("dialog", "確認", 0.15, 0.30, 0.70, 0.06),
+            ts=204.0,
+        ),
+        _view(
+            _el("text", "96%", 0.46, 0.02, 0.08, 0.025),
+            _el("text", "データ更新", 0.30, 0.40, 0.40, 0.04),
+            ts=205.0,
+        ),
+        _view(
+            _el("text", "96%", 0.46, 0.02, 0.08, 0.025),
+            _el("text", "無償ジュエルを50消費", 0.20, 0.45, 0.60, 0.04),
+            ts=206.0,
+        ),
+    ]
+    for nlv in non_loading_views:
+        assert produce._is_loading_or_transition_scene(nlv) is False
+
+    # 4. End-to-end: real unknown screen with buttons/text in main viewport (`y >= 0.06`) plus
+    #    ColorOS `96%` pill STILL trips `unknown_streak` (4/4) and stops safely without tapping.
+    sleeps.clear()
+    stuck_with_pill = _view(
+        _el("text", "96%", 0.46, 0.02, 0.08, 0.025),
+        _el("text", "予期しない画面", 0.30, 0.50, 0.40, 0.04),
+        _el("button", "不明なボタン", 0.35, 0.78, 0.30, 0.06),
+        ts=300.0,
+    )
+    r_stuck = FakeProduceRun(
+        [stuck_with_pill],
+        args={"dry_run": "0", "max_steps": "15"},
+        data_dir=tmp_path / "android_stuck_unknown",
+    )
+    summary_stuck = asyncio.run(produce.produce_play(r_stuck))
+    assert summary_stuck == "stopped safely on unknown screen after 4 step(s)"
+    assert r_stuck.taps == []
+    assert sleeps == [produce.UNKNOWN_RETRY_SLEEP_S] * 3
+
+
+
 
 
 

@@ -3609,6 +3609,62 @@ def _is_produce_hud_transition(v: View) -> bool:
     )
 
 
+_ANDROID_STATUS_BAR_MAX_Y = 0.06
+_ANDROID_STATUS_BAR_TEXT_RE = re.compile(
+    r"^(?:[⚡🔋+]?\d{1,3}%|(?:100|[1-9]?\d)|\d{1,2}:\d{2}|5G|4G|LTE|VOLTE|WI-?FI|HD|NFC)$",
+    re.IGNORECASE,
+)
+_TRANSITION_ART_TEXT_RE = re.compile(r"^[rnm]?ot[eo]b[o0]{1,2}k?$", re.IGNORECASE)
+
+
+def _is_android_status_bar_element(e: El) -> bool:
+    """Return True for Android top status-bar / ColorOS charging-pill overlays (`y < 0.06`).
+
+    Examples seen on OnePlus CPH2723 (ColorOS) during black-fade loading screens:
+    `96%`, `100%`, `967%` (OCR glitch of charging pill), `100`, `13:17`, `5G`.
+    Never matches dialogs or anything in the main game viewport (`y >= 0.06`).
+    """
+    if e.kind == "dialog" or e.centre[1] >= _ANDROID_STATUS_BAR_MAX_Y:
+        return False
+    compact = re.sub(r"\s+", "", _clean(e.text))
+    if not compact:
+        return False
+    return bool(_ANDROID_STATUS_BAR_TEXT_RE.match(compact))
+
+
+def _is_transition_art_element(e: El) -> bool:
+    """Return True for non-interactive background-art text on between-week transitions (e.g. `notebook`/`rotebook`)."""
+    if e.kind != "text":
+        return False
+    compact = re.sub(r"\s+", "", _clean(e.text))
+    if not compact:
+        return False
+    return bool(_TRANSITION_ART_TEXT_RE.match(compact))
+
+
+def _is_loading_or_transition_scene(v: View, *, include_loading_text: bool = True) -> bool:
+    """Return True when `v` is an empty/black-fade loading screen or non-interactive transition frame.
+
+    Ignores Android top status-bar / battery-pill elements at `y < 0.06` (`96%`, `100%`, `967%`,
+    `13:17`, etc.) and between-week notebook transition art (`notebook` / `rotebook`) when there
+    are NO interactive buttons, tiles, dialogs, or system interrupts in the main viewport.
+    """
+    if not v.elements:
+        return True
+    if any(e.kind == "dialog" for e in v.elements):
+        return False
+    if _has_system_interrupt_text(v):
+        return False
+    remaining = [e for e in v.elements if not _is_android_status_bar_element(e)]
+    if not remaining:
+        return True
+    if any(e.kind in ("button", "dialog", "tile") for e in remaining):
+        return False
+    if include_loading_text and _has_loading_text(v):
+        return True
+    return all(not _clean(e.text) or _is_transition_art_element(e) for e in remaining)
+
+
 def _has_loading_text(v: View) -> bool:
     """Return True when `v` shows loading/network markers (`NOW LOADING`, `CONNECTING`, `通信中`, etc.)."""
     if not v.elements:
@@ -3639,7 +3695,7 @@ def _can_animation_skip(v: View, *, danger: DangerReport, post_produce: bool) ->
         return False
     if any(e.kind == "dialog" for e in v.elements):
         return False
-    if _has_loading_text(v) or _has_system_interrupt_text(v):
+    if _has_loading_text(v) or _has_system_interrupt_text(v) or _is_loading_or_transition_scene(v):
         return False
     return _is_produce_hud_transition(v)
 
@@ -3882,10 +3938,11 @@ async def produce_play(r: Run) -> str:
                 no_tap_streak = 0
                 state.history.append(event)
                 save_run(data_dir, state, event)
-                is_blank = not v.elements
-                is_loading_text = _has_loading_text(v)
                 is_post_produce_reveal = state.post_produce and not dry_run
-                is_blank_or_loading = is_blank or (is_loading_text and hasattr(r, "tapped_at"))
+                is_blank_or_loading = _is_loading_or_transition_scene(
+                    v,
+                    include_loading_text=hasattr(r, "tapped_at"),
+                )
                 is_hud_transition = (
                     not is_post_produce_reveal
                     and not is_blank_or_loading
