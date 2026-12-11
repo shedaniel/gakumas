@@ -278,6 +278,7 @@ const SETUP_MODAL_TITLES: &[&str] = &[
     "再挑戦確認",
     "ターン終了",
     "夕ーン終了",
+    "フォロー確認",
 ];
 
 const TURN_END_MODAL_TITLES: &[&str] = &["ターン終了", "夕ーン終了"];
@@ -290,6 +291,11 @@ const MEMORY_PHOTO_SAVE_MODAL_TITLE: &str = "メモリーフォト保存確認";
 const MEMORY_PHOTO_SAVE_PHRASES: &[&str] = &[
     "フォトをメモリーとして保存",
     "選択したフォトをメモリー",
+];
+const FOLLOW_CONFIRM_MODAL_TITLE: &str = "フォロー確認";
+const FOLLOW_CONFIRM_PHRASES: &[&str] = &[
+    "フォローしますか",
+    "フォロ-しますか",
 ];
 
 const SETUP_WIZARD_STEPS: &[(&str, &str)] = &[
@@ -308,21 +314,6 @@ const RENTAL_PICKER_TITLES: &[&str] = &[
     "サポートカード選択",
     "フレンド選択",
     "フレンドサポート",
-];
-
-const RENTAL_PICKER_CHROME: &[&str] = &[
-    "フォロー",
-    "フォロ-",
-    "フォロワー",
-    "ゲスト",
-    "リスト更新",
-    "絞り込み",
-    "絞込",
-    "サポートカード",
-    "編成詳細",
-    "プラン適正",
-    "プ適正",
-    "決定",
 ];
 
 const RENTAL_PICKER_IN_PRODUCE_EXCLUSIONS: &[&str] = &[
@@ -3055,11 +3046,22 @@ fn has_plv_token(text: &str) -> bool {
 
 fn detect_rental_picker_title(items: &[SceneItem], joined: &str) -> Option<String> {
     if joined.contains("レンタル可能")
+        || joined.contains("フォロー確認")
+        || joined.contains("フォローする")
+        || FOLLOW_CONFIRM_PHRASES
+            .iter()
+            .any(|&p| joined.contains(&clean_text(p)))
+        || joined.contains("プロデュース完了")
+        || joined.contains("プロデュース終了")
         || has_setup_wizard_chrome(items, joined)
         || RENTAL_PICKER_IN_PRODUCE_EXCLUSIONS
             .iter()
             .any(|&w| joined.contains(&clean_text(w)))
     {
+        return None;
+    }
+    // Real Friend Rental Support/Memory Picker is a full-screen picker, never a modal dialog.
+    if items.iter().any(|e| e.kind == "dialog") {
         return None;
     }
     for &title in RENTAL_PICKER_TITLES {
@@ -3078,10 +3080,30 @@ fn detect_rental_picker_title(items: &[SceneItem], joined: &str) -> Option<Strin
             t.to_string()
         });
     }
+    let has_bottom_cancel = items.iter().any(|e| {
+        matches!(e.kind.as_str(), "button" | "text")
+            && e.centre()[1] >= 0.78
+            && e.centre()[0] < 0.55
+            && clean_text(&e.text).contains("キャンセル")
+    });
+    let has_bottom_confirm = items.iter().any(|e| {
+        matches!(e.kind.as_str(), "button" | "text")
+            && e.centre()[1] >= 0.78
+            && e.centre()[0] >= 0.45
+            && matches!(clean_text(&e.text).as_str(), "決定" | "決定する")
+    });
+    let has_formation_detail = joined.contains("編成詳細");
+    let has_friend_badge = ["フォロー", "フォロ-", "フォロワー", "ゲスト"]
+        .iter()
+        .any(|&w| joined.contains(&clean_text(w)));
+    let has_picker_toolbar = ["リスト更新", "絞り込み", "絞込", "プラン適正", "プ適正"]
+        .iter()
+        .any(|&w| joined.contains(&clean_text(w)));
     if joined.contains("レンタル")
-        && RENTAL_PICKER_CHROME
-            .iter()
-            .any(|&w| joined.contains(&clean_text(w)))
+        && (has_formation_detail
+            || has_picker_toolbar
+            || (has_bottom_confirm
+                && (has_bottom_cancel || has_friend_badge || joined.contains("サポートカード"))))
     {
         return Some("レンタル".to_string());
     }
@@ -3089,52 +3111,33 @@ fn detect_rental_picker_title(items: &[SceneItem], joined: &str) -> Option<Strin
     // top stat preview (`ボーカル`/`ダンス`/`ビジュアル`/`体力`), selected card preview,
     // friend rows (`フォロー`/`フォロ-`, `PLv NN`, skill-card preview icons), floating
     // `編成詳細` + `プラン適正` (`プ適正`) + `Lv` sort, and bottom `キャンセル` + `決定`.
-    let has_dialog = items.iter().any(|e| e.kind == "dialog");
-    if !has_dialog {
-        let has_bottom_cancel = items.iter().any(|e| {
-            matches!(e.kind.as_str(), "button" | "text")
-                && e.centre()[1] >= 0.78
-                && e.centre()[0] < 0.55
-                && clean_text(&e.text).contains("キャンセル")
+    let has_plv = items.iter().any(|e| has_plv_token(&clean_text(&e.text)));
+    let has_plan_fit = joined.contains("プラン適正") || joined.contains("プ適正");
+    let has_lv_sort = items.iter().any(|e| {
+        e.kind == "button"
+            && e.centre()[1] >= 0.76
+            && clean_text(&e.text).eq_ignore_ascii_case("LV")
+    });
+    let has_top_stat_bar = joined.contains("ボーカル")
+        && joined.contains("ダンス")
+        && joined.contains("ビジュアル")
+        && items.iter().any(|e| {
+            e.centre()[1] < 0.14
+                && matches!(clean_text(&e.text).as_str(), "ボーカル" | "ダンス" | "ビジュアル")
         });
-        let has_bottom_confirm = items.iter().any(|e| {
-            matches!(e.kind.as_str(), "button" | "text")
-                && e.centre()[1] >= 0.78
-                && e.centre()[0] >= 0.45
-                && matches!(clean_text(&e.text).as_str(), "決定" | "決定する")
-        });
-        let has_formation_detail = joined.contains("編成詳細");
-        let has_friend_badge = ["フォロー", "フォロ-", "フォロワー", "ゲスト"]
-            .iter()
-            .any(|&w| joined.contains(&clean_text(w)));
-        let has_plv = items.iter().any(|e| has_plv_token(&clean_text(&e.text)));
-        let has_plan_fit = joined.contains("プラン適正") || joined.contains("プ適正");
-        let has_lv_sort = items.iter().any(|e| {
-            e.kind == "button"
-                && e.centre()[1] >= 0.76
-                && clean_text(&e.text).eq_ignore_ascii_case("LV")
-        });
-        let has_top_stat_bar = joined.contains("ボーカル")
-            && joined.contains("ダンス")
-            && joined.contains("ビジュアル")
-            && items.iter().any(|e| {
-                e.centre()[1] < 0.14
-                    && matches!(clean_text(&e.text).as_str(), "ボーカル" | "ダンス" | "ビジュアル")
-            });
 
-        let has_friend_list_cue = has_friend_badge || has_plv || has_plan_fit || has_lv_sort;
-        if (has_bottom_cancel && has_bottom_confirm)
-            && (has_formation_detail
-                || (has_friend_badge && (has_plv || has_plan_fit || has_lv_sort || has_top_stat_bar)))
-        {
-            return Some("フレンドサポート選択".to_string());
-        }
-        if has_formation_detail
-            && (has_bottom_cancel || has_bottom_confirm)
-            && (has_friend_list_cue || has_top_stat_bar)
-        {
-            return Some("フレンドサポート選択".to_string());
-        }
+    let has_friend_list_cue = has_friend_badge || has_plv || has_plan_fit || has_lv_sort;
+    if (has_bottom_cancel && has_bottom_confirm)
+        && (has_formation_detail
+            || (has_friend_badge && (has_plv || has_plan_fit || has_lv_sort || has_top_stat_bar)))
+    {
+        return Some("フレンドサポート選択".to_string());
+    }
+    if has_formation_detail
+        && (has_bottom_cancel || has_bottom_confirm)
+        && (has_friend_list_cue || has_top_stat_bar)
+    {
+        return Some("フレンドサポート選択".to_string());
     }
     None
 }
@@ -3632,6 +3635,18 @@ pub fn inspect_produce_screen(
         && joined.contains("確認")
     {
         modal_hits.push(MEMORY_PHOTO_SAVE_MODAL_TITLE.to_string());
+    }
+    if modal_hits.is_empty()
+        && (FOLLOW_CONFIRM_PHRASES
+            .iter()
+            .any(|&p| joined.contains(&clean_text(p)))
+            || (joined.contains("フォローする")
+                && joined.contains("キャンセル")
+                && (joined.contains("レンタル")
+                    || joined.contains("合計ファン数")
+                    || joined.contains("所属サークル"))))
+    {
+        modal_hits.push(FOLLOW_CONFIRM_MODAL_TITLE.to_string());
     }
     if !modal_hits.is_empty() {
         let title = modal_hits[0].clone();

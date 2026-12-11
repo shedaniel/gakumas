@@ -7367,6 +7367,80 @@ def test_generated_memory_detail_excludes_conversion_and_falls_back_to_next(monk
     )["decision"] == "allow"
 
 
+def test_post_produce_friend_follow_modal_cancels_and_never_misclassifies_as_rental_picker():
+    """Live regression right after `プロデュース完了`: the `フォロー確認` modal for the borrowed
+    rental support card friend (`しょぼぼ`) contains `レンタル`, `サポートカード`, `PLv 90`,
+    and `フォロー` text. It must classify as `setup_modal` (`フォロー確認`), NEVER as
+    `setup_wizard` (`rental_picker`), tap `キャンセル` (NEVER `フォローする`), set
+    `st.post_produce = True`, and pass `ProduceGuard.check_tap -> allow`.
+    """
+    guard = ProduceGuard()
+    st = produce.ProduceState(run_id="test-post-produce-follow")
+    live_follow_modal = _view(
+        _el("dialog", "フォロー確認", 0.0611, 0.1417, 0.8778, 0.7688),
+        _el("button", "フォロー確認", 0.063, 0.1417, 0.7222, 0.0458, state="dim"),
+        _el("icon", "GRADE", 0.7315, 0.5656, 0.1296, 0.0958),
+        _el("button", "13 国", 0.6074, 0.751, 0.287, 0.0917, state="secondary"),
+        _el("button", "キャンセル", 0.1481, 0.8823, 0.3333, 0.0563, state="secondary"),
+        _el("button", "フォローする", 0.5167, 0.8833, 0.3389, 0.0563, state="primary"),
+        _el("text", "火香", 0.0, 0.0156, 0.2889, 0.0979),
+        _el("text", "サポートカードをレンタルしたプロデーサーを", 0.0944, 0.2146, 0.6981, 0.0208),
+        _el("text", "フォローしますか?", 0.0944, 0.2406, 0.287, 0.024),
+        _el("text", "しよぼぼ", 0.1241, 0.4667, 0.1574, 0.0281),
+        _el("text", "のんびり~", 0.1241, 0.501, 0.1019, 0.0187),
+        _el("text", "PLv 90", 0.1037, 0.5531, 0.1296, 0.025),
+        _el("text", "TOP500D", 0.5426, 0.5729, 0.1333, 0.025),
+        _el("text", "合計ファン数", 0.1056, 0.5865, 0.1704, 0.0208),
+        _el("text", "4562万人", 0.1037, 0.6073, 0.1759, 0.025),
+        _el("text", "所属サークル", 0.1056, 0.6406, 0.1685, 0.0219),
+        _el("text", "まじかる*すたー!", 0.1074, 0.6615, 0.3296, 0.0271),
+        _el("text", "サポートカード", 0.2907, 0.726, 0.1907, 0.0208),
+        _el("text", "メモリー", 0.6074, 0.726, 0.1, 0.0187),
+        _el("text", "レンタル", 0.1056, 0.7833, 0.1352, 0.025),
+        El(kind="tile", box=(0.6111, 0.7771, 0.1093, 0.0615), text="アイドルになります", tile_class="card"),
+    )
+
+    rep = produce.scout_scene(live_follow_modal, st, guard=guard)
+    assert rep["screen"] == "setup_modal"
+    assert rep["recommendation"]["action"] == "dismiss_setup_modal"
+    assert rep["recommendation"]["modal"] == "フォロー確認"
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "キャンセル"
+    assert "フォローする" not in rep["planned_tap"]["label"]
+    assert st.post_produce is True
+    assert guard.check_tap(
+        live_follow_modal,
+        rep["planned_tap"]["label"],
+        rep["planned_tap"]["reason"],
+    )["decision"] == "allow"
+
+    # Variant with OCR-prefixed `× キャンセル` and dropped `フォロー確認` header still cancels safely.
+    dropped_header = _view(
+        *(
+            _el("button", "× キャンセル", 0.1481, 0.8823, 0.3333, 0.0563, state="secondary")
+            if e.text == "キャンセル"
+            else e
+            for e in live_follow_modal.elements
+            if e.kind != "dialog" and e.text != "フォロー確認"
+        )
+    )
+    rep_dropped = produce.scout_scene(
+        dropped_header,
+        produce.ProduceState(run_id="test-post-produce-follow-dropped"),
+        guard=guard,
+    )
+    assert rep_dropped["screen"] == "setup_modal"
+    assert rep_dropped["planned_tap"] is not None
+    assert "キャンセル" in rep_dropped["planned_tap"]["label"]
+    assert "フォロー" not in rep_dropped["planned_tap"]["label"]
+    assert guard.check_tap(
+        dropped_header,
+        rep_dropped["planned_tap"]["label"],
+        rep_dropped["planned_tap"]["reason"],
+    )["decision"] == "allow"
+
+
+
 
 
 

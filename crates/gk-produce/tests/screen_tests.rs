@@ -1993,3 +1993,66 @@ fn test_sp_lesson_badges_and_none_expected_gain_for_masterdata_wiring() {
     assert!(in_da.sp);
     assert_eq!(in_da.expected_gain, Some(210.0));
 }
+
+#[test]
+fn test_post_produce_friend_follow_modal_never_misclassifies_as_rental_picker() {
+    let cat = sample_catalog();
+    let opts = InspectOptions::default();
+
+    // Exact live OCR snapshot captured on the post-produce `フォロー確認` modal right after
+    // `プロデュース完了` (borrowing friend `しょぼぼ`'s rental support card).
+    let live_follow_modal = vec![
+        el("dialog", "フォロー確認", 0.0611, 0.1417, 0.8778, 0.7688),
+        el_state("button", "フォロー確認", 0.063, 0.1417, 0.7222, 0.0458, "dim"),
+        el("icon", "GRADE", 0.7315, 0.5656, 0.1296, 0.0958),
+        el_state("button", "13 国", 0.6074, 0.751, 0.287, 0.0917, "secondary"),
+        el_state("button", "キャンセル", 0.1481, 0.8823, 0.3333, 0.0563, "secondary"),
+        el_state("button", "フォローする", 0.5167, 0.8833, 0.3389, 0.0563, "primary"),
+        el("text", "火香", 0.0, 0.0156, 0.2889, 0.0979),
+        el("text", "サポートカードをレンタルしたプロデーサーを", 0.0944, 0.2146, 0.6981, 0.0208),
+        el("text", "フォローしますか?", 0.0944, 0.2406, 0.287, 0.024),
+        el("text", "しよぼぼ", 0.1241, 0.4667, 0.1574, 0.0281),
+        el("text", "のんびり~", 0.1241, 0.501, 0.1019, 0.0187),
+        el("text", "PLv 90", 0.1037, 0.5531, 0.1296, 0.025),
+        el("text", "TOP500D", 0.5426, 0.5729, 0.1333, 0.025),
+        el("text", "合計ファン数", 0.1056, 0.5865, 0.1704, 0.0208),
+        el("text", "4562万人", 0.1037, 0.6073, 0.1759, 0.025),
+        el("text", "所属サークル", 0.1056, 0.6406, 0.1685, 0.0219),
+        el("text", "まじかる*すたー!", 0.1074, 0.6615, 0.3296, 0.0271),
+        el("text", "サポートカード", 0.2907, 0.726, 0.1907, 0.0208),
+        el("text", "メモリー", 0.6074, 0.726, 0.1, 0.0187),
+        el("text", "レンタル", 0.1056, 0.7833, 0.1352, 0.025),
+        el("tile", "アイドルになります", 0.6111, 0.7771, 0.1093, 0.0615).with_tile_class("card"),
+    ];
+
+    let info = inspect_produce_screen(&live_follow_modal, &cat, opts);
+    assert_eq!(info.kind, ScreenKind::SetupModal);
+    assert_eq!(info.modal_title.as_deref(), Some("フォロー確認"));
+    assert_ne!(info.setup_step.as_deref(), Some("rental_picker"));
+
+    // Even if RapidOCR drops both the `dialog` box AND the orange `フォロー確認` header,
+    // the body cues (`フォローしますか?` / `フォローする` + `キャンセル`) must still classify
+    // as `SetupModal` (`フォロー確認`) and NEVER as `SetupWizard` (`rental_picker`).
+    let dropped_title: Vec<_> = live_follow_modal
+        .iter()
+        .filter(|e| e.kind != "dialog" && e.text != "フォロー確認")
+        .cloned()
+        .collect();
+    let info_dropped = inspect_produce_screen(&dropped_title, &cat, opts);
+    assert_eq!(info_dropped.kind, ScreenKind::SetupModal);
+    assert_eq!(info_dropped.modal_title.as_deref(), Some("フォロー確認"));
+    assert_ne!(info_dropped.setup_step.as_deref(), Some("rental_picker"));
+
+    // And a hypothetical post-produce screen mentioning `レンタル` + `サポートカード` + `次へ`
+    // (without picker chrome like `編成詳細` or `決定`) must NOT trigger `rental_picker`.
+    let non_picker_rental = vec![
+        el("text", "サポートカード", 0.29, 0.72, 0.19, 0.02),
+        el("text", "レンタル", 0.10, 0.78, 0.14, 0.03),
+        el("text", "しよぼぼ", 0.12, 0.46, 0.16, 0.03),
+        el("text", "PLv 90", 0.10, 0.55, 0.13, 0.03),
+        el_state("button", "次へ", 0.35, 0.88, 0.30, 0.06, "primary"),
+    ];
+    let info_non_picker = inspect_produce_screen(&non_picker_rental, &cat, opts);
+    assert_ne!(info_non_picker.kind, ScreenKind::SetupWizard);
+    assert_ne!(info_non_picker.setup_step.as_deref(), Some("rental_picker"));
+}

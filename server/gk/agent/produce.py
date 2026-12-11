@@ -616,11 +616,13 @@ _SETUP_MODAL_TITLES: tuple[str, ...] = (
     "再挑戦確認",
     "ターン終了",
     "夕ーン終了",
+    "フォロー確認",
 )
 
 _TURN_END_MODAL_TITLES: frozenset[str] = frozenset({"ターン終了", "夕ーン終了"})
 _RETRY_CONFIRM_MODAL_TITLE = "再挑戦確認"
 _MEMORY_PHOTO_SAVE_MODAL_TITLE = "メモリーフォト保存確認"
+_FOLLOW_CONFIRM_MODAL_TITLE = "フォロー確認"
 
 _RENTAL_PICKER_SKIP_EXACT: frozenset[str] = frozenset(
     _clean(w)
@@ -3300,11 +3302,14 @@ def scout_scene(
         is_turn_end_modal = modal_title in _TURN_END_MODAL_TITLES
         is_retry_confirm_modal = modal_title == _RETRY_CONFIRM_MODAL_TITLE
         is_memory_photo_save_modal = modal_title == _MEMORY_PHOTO_SAVE_MODAL_TITLE
-        if is_memory_photo_save_modal or is_retry_confirm_modal:
+        is_follow_confirm_modal = modal_title == _FOLLOW_CONFIRM_MODAL_TITLE
+        if is_memory_photo_save_modal or is_retry_confirm_modal or is_follow_confirm_modal:
             st.post_produce = True
         modal_words = (
             ("プロデュース終了", "プロデュース 終了", "プロデュス終了")
             if is_retry_confirm_modal
+            else ("キャンセル", "閉じる", "次へ", "ホームへ", "いいえ")
+            if is_follow_confirm_modal
             else ("決定", "決定する")
             if is_memory_photo_save_modal
             else ("閉じる", "キャンセル", "OK", "次へ", "決定", "決定する")
@@ -3342,7 +3347,11 @@ def scout_scene(
         # Prefer active (`state != "dim"`) modal buttons in the lower half (`y >= 0.45`), prioritizing
         # modal footer buttons (`y >= 0.75`) and `primary` buttons so background buttons peeking out
         # above the modal are never tapped.
-        min_btn_y = 0.75 if (is_turn_end_modal or is_retry_confirm_modal) else 0.45
+        min_btn_y = (
+            0.75
+            if (is_turn_end_modal or is_retry_confirm_modal or is_follow_confirm_modal)
+            else 0.45
+        )
         active_bottom_btns = sorted(
             (
                 e for e in v.elements
@@ -3353,6 +3362,10 @@ def scout_scene(
                     not is_retry_confirm_modal
                     or ("再挑戦" not in _clean(e.text) and "無料" not in _clean(e.text))
                 )
+                and (
+                    not is_follow_confirm_modal
+                    or ("フォロー" not in _clean(e.text) and "フォロ-" not in _clean(e.text))
+                )
             ),
             key=lambda e: (e.centre[1] < 0.75, e.state != "primary"),
         )
@@ -3361,7 +3374,17 @@ def scout_scene(
             None,
         )
         if confirm_btn is None:
-            if is_retry_confirm_modal:
+            if is_follow_confirm_modal:
+                confirm_btn = next(
+                    (
+                        e
+                        for w in modal_words
+                        for e in active_bottom_btns
+                        if _clean(w) in _clean(e.text)
+                    ),
+                    None,
+                )
+            elif is_retry_confirm_modal:
                 confirm_btn = _find_exact_or_contains(
                     v, ("プロデュース終了", "プロデュス終了"), ("button",)
                 )
@@ -3419,6 +3442,8 @@ def scout_scene(
                 "reason": (
                     "end failed produce run without retry (再挑戦確認 -> プロデュース終了)"
                     if is_retry_confirm_modal
+                    else f"decline post-produce friend follow (フォロー確認 -> {tap_label})"
+                    if is_follow_confirm_modal
                     else f"close detail modal ({modal_title})"
                     if is_detail_modal
                     else f"confirm setup modal ({modal_title or 'modal'})"
@@ -3433,6 +3458,7 @@ def scout_scene(
             (modal_title in _SETUP_MODAL_TITLES or is_memory_photo_save_modal)
             and not is_detail_modal
             and not is_retry_confirm_modal
+            and not is_follow_confirm_modal
         )
         if is_allowlisted_confirm_modal:
             cancel_btn = next(
