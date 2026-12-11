@@ -5913,6 +5913,14 @@ def test_drinks_preserved_without_bottom_bar_and_recorded_on_confirm(tmp_path: P
     """
     monkeypatch.setattr(produce, "UNKNOWN_RETRY_SLEEP_S", 0.0)
     monkeypatch.setattr(produce, "UNKNOWN_LOADING_RETRY_SLEEP_S", 0.0)
+    # This test is about recording drinks, not valuing them: the consult buys the first drink offered.
+    from types import SimpleNamespace
+
+    def _first_drink_wins(_cfg, names, **_kw):
+        return [SimpleNamespace(candidate=n, delta_vs_base=1.0 - i, mean_score=1.0, win_rate_vs_base=1.0, se=0.0)
+                for i, n in enumerate(names)]
+
+    monkeypatch.setattr(produce.produce_pick, "rank_drink_picks", _first_drink_wins)
 
     # 1. `sync_bottom_bar_drinks` on `相談` and `特別指導` (no bottom drink bar) preserves existing drinks.
     st = produce.ProduceState(

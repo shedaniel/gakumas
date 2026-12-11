@@ -289,15 +289,16 @@ def test_exam_spec_and_score_curve():
     assert mid.weights == {"vo": 0.5, "da": 0.2, "vi": 0.3}
     assert mid.target_score(1) == 12001 and mid.target_score(3) == 5001
     assert mid.gimmicks and mid.gimmicks[0]["text"] == "集中+2"
-    # Linear interpolation at midpoint (250 between 0 and 500):
+    # Curve ‰ at 250 (4000 / 2000 / 3000), the shortfall of Vo and Vi under criteria (factor 700), +100 %,
+    # then × 1.5 (gk-produce PRODUCE_EXAM_MULT_SCALE): 380 / 240 / 310 % → 5.7 / 3.6 / 4.65.
     mults = mid.score_mults(250, 250, 250)
-    assert mults == {"vo": 4.0, "da": 2.0, "vi": 3.0}
+    assert mults == {"vo": 5.7, "da": 3.6, "vi": 4.65}
 
     fin = produce_master.exam_spec("最終試験", idol="i_card-fake-3-001", data=data)
     assert fin is not None
     assert fin.kind == "final" and fin.week == 18 and fin.turns == 12
     assert fin.target_score(1) == 180001
-    assert fin.score_mults(1000, 0, 500) == {"vo": 8.0, "da": 0.5, "vi": 2.25}
+    assert fin.score_mults(1000, 0, 500) == {"vo": 6.3, "da": 1.8, "vi": 2.85}
 
 
 def test_consult_cost_and_rank_thresholds():

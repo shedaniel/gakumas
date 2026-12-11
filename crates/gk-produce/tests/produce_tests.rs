@@ -302,12 +302,21 @@ fn master_queries_match_spec_exactly() {
     assert_eq!(mid.turns, 10);
     assert_eq!(mid.target_score(1), Some(12001));
     assert_eq!(mid.target_score(3), Some(5001));
-    assert_eq!(mid.score_mults(250.0, 250.0, 250.0), StatMap::new(4.0, 2.0, 3.0));
+    // curve ‰ 4000 / 2000 / 3000; Vo and Vi under criteria → factor 1000 − 175 − 125 = 700;
+    // % = ceil((base·0.7 + 1000) / 10) = 380 / 240 / 310, × 1.5 (PRODUCE_EXAM_MULT_SCALE).
+    assert_eq!(mid.score_mults(250.0, 250.0, 250.0), StatMap::new(5.7, 3.6, 4.65));
 
     let fin = m.exam_spec("最終試験", Some("i_card-fake-3-001"), None, None).unwrap();
     assert_eq!(fin.turns, 12);
     assert_eq!(fin.target_score(1), Some(180001));
-    assert_eq!(fin.score_mults(1000.0, 0.0, 500.0), StatMap::new(8.0, 0.5, 2.25));
+    // ‰ 8000 / 500 / 2250, factor 1000 − 175 − 250 − 175 = 400 → % 420 / 120 / 190, × 1.5.
+    assert_eq!(fin.score_mults(1000.0, 0.0, 500.0), StatMap::new(6.3, 1.8, 2.85));
+    // Every stat at its criterion: no shortfall, ‰ 8000 / 4000 / 4000 → % 900 / 500 / 500, × 1.5.
+    assert_eq!(fin.score_mults(2000.0, 1000.0, 1000.0), StatMap::new(13.5, 7.5, 7.5));
+    // Turn types follow the 審査基準 weights (Vo .5 / Da .25 / Vi .25), not the player's multipliers.
+    let tt = gk_produce::exam_turns(fin.weights, 12);
+    assert_eq!(tt.len(), 12);
+    assert_eq!(tt.iter().filter(|t| t.as_str() == "vo").count(), 6);
 
     assert_eq!(m.consult_cost("upgrade", 0, None), Some(100));
     assert_eq!(m.consult_cost("upgrade", 2, None), Some(150));

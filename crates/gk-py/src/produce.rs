@@ -14,7 +14,7 @@ use gk_produce::{
     extract_bottom_bar_drinks as rs_extract_bottom_bar_drinks, fallback_stat_mults,
     find_consult_exit as rs_find_consult_exit,
     find_supply_gift_target as rs_find_supply_gift_target, idol_stat_weights,
-    inspect_produce_screen as rs_inspect_produce_screen, interp_curve, marginal_hp_eval,
+    inspect_produce_screen as rs_inspect_produce_screen, marginal_hp_eval,
     parse_battle_hud as rs_parse_battle_hud, parse_card_offers as rs_parse_card_offers,
     parse_consult_shop as rs_parse_consult_shop, parse_deck_picker as rs_parse_deck_picker,
     parse_drink_offers as rs_parse_drink_offers, parse_event_choices as rs_parse_event_choices,
@@ -531,22 +531,19 @@ impl PyProduceMaster {
     }
 
     #[staticmethod]
+    #[pyo3(signature = (curve, vo, da, vi, criteria=None))]
     fn interp_score_mults<'py>(
         py: Python<'py>,
         curve: Vec<[i32; 4]>,
         vo: f64,
         da: f64,
         vi: f64,
+        criteria: Option<[i32; 3]>,
     ) -> PyResult<Py<PyDict>> {
-        let s = if curve.is_empty() {
-            StatMap::uniform(1.0)
-        } else {
-            StatMap::new(
-                interp_curve(&curve, vo, 1),
-                interp_curve(&curve, da, 2),
-                interp_curve(&curve, vi, 3),
-            )
-        };
+        let crit = criteria
+            .map(|c| gk_produce::StatInts { vo: c[0], da: c[1], vi: c[2] })
+            .unwrap_or_default();
+        let s = gk_produce::exam_score_mults(&curve, crit, vo, da, vi);
         stat_map_to_py(py, s)
     }
 }
