@@ -11,12 +11,14 @@
 //!   and event-choice scoring ([`pick`])
 //! - OCR name → masterdata id resolver with confidence ([`resolve`])
 //! - Exact `評価値` & grade calculators ([`rating`])
+//! - Skill-card offer reroll decision ([`reroll`])
 //! - Fast deterministic 18-week `定期公演『初』 レジェンド` produce emulator ([`sim`])
 
 pub mod guard;
 pub mod master;
 pub mod pick;
 pub mod rating;
+pub mod reroll;
 pub mod resolve;
 pub mod screen;
 pub mod loadout;
@@ -25,7 +27,7 @@ pub mod sim;
 
 pub use guard::{
     DangerMatch, DangerReport, ElementInput, GuardAuditEntry, GuardDecision, GuardPolicy,
-    ProduceGuard, SceneInput, SceneItem, check_tap, classify_danger, norm_guard_text,
+    ProduceGuard, SceneInput, SceneItem, check_card_reroll_tap, check_tap, classify_danger, norm_guard_text,
 };
 
 pub use screen::{
@@ -67,6 +69,7 @@ pub use rating::{
     final_rank_stat_bonus, grade_for_eval, marginal_final_eval, marginal_midterm_eval,
     midterm_eval_legend, midterm_rank_stat_bonus,
 };
+pub use reroll::{RerollDecision, RerollParams, decide_offer_reroll, decide_from_values};
 pub use resolve::{
     CatalogEntry, CatalogKind, Constraints, LOW_CONFIDENCE, ListEntry, ListRole, MasterResolver,
     MatchedBy, Resolution, ResolveQuery,

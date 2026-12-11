@@ -19,7 +19,7 @@ use gk_produce::{
     parse_consult_shop as rs_parse_consult_shop, parse_deck_picker as rs_parse_deck_picker,
     parse_drink_offers as rs_parse_drink_offers, parse_event_choices as rs_parse_event_choices,
     parse_result_screen as rs_parse_result_screen, parse_week_status as rs_parse_week_status,
-    rank_cards, rank_deletes, rank_drinks, rank_event_choices, rank_upgrades,
+    RerollParams, check_card_reroll_tap, decide_offer_reroll, rank_cards, rank_deletes, rank_drinks, rank_event_choices, rank_upgrades,
     recommend_week_action, score_event_choice,
     score_overflow_row_text as rs_score_overflow_row_text,
 };
@@ -699,6 +699,73 @@ pub fn produce_rank_cards(
             )
         })
         .collect())
+}
+
+/// Decide take / skip / reroll for a skill-card offer page (`gk_produce::decide_offer_reroll`).
+/// Returns a dict (`action`, `pick`, `best_delta`, `ev_reroll`, `reserve_cost`, `threshold`, ...).
+#[pyfunction]
+#[pyo3(signature = (lib, spec_json, offers, allow_skip=true, rerolls_left=1, rerolled_this_page=0, deals=32, seed0=5000, workers=1, model=None, master=None, params_json=None))]
+#[allow(clippy::too_many_arguments)]
+pub fn produce_decide_offer_reroll<'py>(
+    py: Python<'py>,
+    lib: &PyLibrary,
+    spec_json: &str,
+    offers: Vec<String>,
+    allow_skip: bool,
+    rerolls_left: u32,
+    rerolled_this_page: u32,
+    deals: usize,
+    seed0: u64,
+    workers: usize,
+    model: Option<&PyDistillModel>,
+    master: Option<&PyProduceMaster>,
+    params_json: Option<&str>,
+) -> PyResult<Py<PyAny>> {
+    let spec = parse_produce_stage_json(spec_json)?;
+    let params: RerollParams = match params_json {
+        Some(j) => serde_json::from_str(j).map_err(|e| PyValueError::new_err(e.to_string()))?,
+        None => RerollParams::default(),
+    };
+    let opts = RolloutOptions {
+        deals: deals.max(1),
+        seed0,
+        workers: workers.max(1),
+    };
+    let cards = Arc::clone(&lib.cards);
+    let drinks = Arc::clone(&lib.drinks);
+    let model_arc = model.map(|m| Arc::clone(&m.inner));
+    let master_arc = master.map(|m| Arc::clone(&m.inner));
+    let dec = py
+        .allow_threads(move || {
+            decide_offer_reroll(
+                &spec,
+                &offers,
+                allow_skip,
+                rerolls_left,
+                rerolled_this_page,
+                &cards,
+                &drinks,
+                master_arc.as_deref(),
+                opts,
+                model_arc.as_deref(),
+                params,
+            )
+        })
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    to_py_json(py, &dec)
+}
+
+/// Strict gate for the free skill-card `再抽選` tap (`gk_produce::check_card_reroll_tap`).
+#[pyfunction]
+#[pyo3(signature = (items, reason=""))]
+pub fn guard_check_card_reroll<'py>(
+    py: Python<'py>,
+    items: Vec<PySceneItem>,
+    reason: &str,
+) -> PyResult<Py<PyDict>> {
+    let scene = py_items_to_scene(items);
+    let dec = check_card_reroll_tap(&scene, reason);
+    guard_decision_to_py(py, &dec)
 }
 
 #[pyfunction]
