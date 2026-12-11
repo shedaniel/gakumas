@@ -14,16 +14,9 @@ Usage quota hit (Antigravity resets ~140 h). Everything that was finished is on 
 `eae1dfb` commu speaker/SKIP loop · `a51a30b` event_choice preview vs popup_reward · `a2f48ab` `gk-exam` `BattleUtility`/`ScoreCurve` · `d7f99a3` `gk-produce` `rating.rs` + `sim.rs` + `produce_sim` CLI · `dadecdb` Week 17 `再挑戦確認` OCR (`プロデース`).
 Earlier in the same session (see `git log`): Lesson PERFECT end‑HP search, slot‑20-only guard, Challenge P‑item recommender, 特別指導, Android read_piles, ColorOS dead band, etc.
 
-## Unfinished: BattleUtility + `v_hp` wiring
+## BattleUtility + `v_hp` wiring (finished on its branch, not merged)
 
-Branch **`t3/battle-utility-vhp-wiring`** (committed as WIP and pushed to origin; worktree `/media/t3-worktrees/gakumas/t3-bce67c6e-7e5d8846eaa05e49`). The delegate died on quota mid-way, so this is **WIP: `cargo check --workspace` passes, but tests/benchmarks were never run**: changes in `gk-produce` (`pick.rs`, `sim.rs`, `lib.rs`, `bin/produce_sim.rs`) and `gk-py` (`lib.rs`, `produce.rs`). Spec for what it should do:
-
-1. `pick.rs`: `marginal_hp_eval(...)` and `battle_utility_for_week(...)` — Midterm uses `ScoreCurve::legend_midterm` (+ `clear_bonus` 504, zero recovery after W10), lessons W12/14/16 use `hp_weight` from `marginal_hp_eval` and `drink_weight=200`, Final uses `legend_final` with `hp_weight=drink_weight=0`.
-2. `recommend_week_action`: use HP marginal value instead of ad‑hoc stamina floor; stop starving Vo/Da (sim baseline had Vo/Da ≈ 200–330 while Vi ≈ 1900 — and the live run had Da 532 vs Vi 1941).
-3. `sim.rs` / `produce_sim`: `use_battle_utility` config, `--compare-hp-opt` (CRN A/B), `--preset agitato-live`.
-4. Live: `gk-py` accepts an optional `battle_utility` dict; `produce.py::_run_battle_handoff` puts it in `battle_spec`; `road.py` forwards it.
-5. Docs: `docs/architecture.md` + `about/` (emulator, `BattleUtility`, `produce_sim`).
-Done‑when: `cargo test --workspace`, `cargo build --release -p gk-py`, `pytest tests/agent/test_produce.py tests/agent/test_road.py`, and a `produce_sim --runs 50 --deals 8 --seed 42 --compare-hp-opt` table for default and `agitato-live` presets.
+Branch **`t3/battle-utility-vhp-wiring`** (worktree `/media/t3-worktrees/gakumas/t3-bce67c6e-7e5d8846eaa05e49`) is finished and tested: `cargo test --workspace`, `cargo build --release -p gk-py`, `pytest tests/agent/test_produce.py tests/agent/test_road.py` (with `GK_DATA` set) all pass. `produce_sim --compare-hp-opt` (50 runs): default +1039 ± 370 評価値, agitato-live +980 ± 491; Vo/Da no longer starved. Ablations: the gain is all the schedule; battle utility is neutral, and pricing HP/drinks in the Midterm was harmful, so both exams now put `hp_weight = drink_weight = 0`. Tables: docs/architecture.md, Produce emulator results. Live path: `battle_spec["battle_utility"]` → `road.play_battle` → `sim.set_battle_utility`; `ProduceState.rest_weeks` feeds `rests_left`. After merge: rebuild `gk-py` and restart `gk-actions`.
 
 ## Emulator baseline (`d7f99a3`, 50 runs, `q_v2.npz`, deals 8)
 
@@ -40,7 +33,7 @@ With the three Challenge P‑items: Midterm pass 82 %, **Final pass 0 %**, 評�
 
 1. `df -h /` ; `systemctl --user is-active gk-gamehost-adb gk-perception gk-actions gk-gateway`.
 2. Look at `/api/frame.jpg`; return the game to Home; confirm no `produce-play` is queued.
-3. Finish the `t3/battle-utility-vhp-wiring` branch (see above), merge, rebuild `gk-py`, restart `gk-actions`.
+3. Merge `t3/battle-utility-vhp-wiring` (finished, see above), rebuild `gk-py`, restart `gk-actions`.
 4. Use `produce_sim` A/B to tune the stat balance and HP policy before spending live runs.
 5. Fix the Vi HUD misread, then start a new slot‑20 Agitato run (`dry_run=0`, `target_preset=20`) — but only after the loadout work below.
 
