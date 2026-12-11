@@ -111,6 +111,38 @@ def master_drink_entry(md: dict, icon: str | None = None) -> dict:
     return d
 
 
+_ALIAS_SIG = ("rules", "cost", "use_if", "upgraded", "type", "plan")
+
+
+def _link_aliases(db: dict[str, dict], master_names: set[str]) -> None:
+    """Mark every OCR-alias entry of a compiled rule DB (a key that is not a master name) with `alias_of`, the
+    master name it stands for, so one card / item / drink has one canonical spelling everywhere (the master
+    name; the agent, the resolver and `ScreenCatalog` map an alias to it). A zukan name paired with a master
+    name already carries it; a zukan leftover (`步`, `気分転换`, `心·技·体`) is linked to the master entry with
+    the same compiled rules when exactly one has them (the closest name among several), else left unlinked."""
+    from difflib import SequenceMatcher
+
+    from .gbench import _norm
+
+    def sig(e: dict) -> str:
+        return json.dumps([e.get(k) for k in _ALIAS_SIG], sort_keys=True, ensure_ascii=False)
+
+    by_sig: dict[str, list[str]] = {}
+    for n in master_names:
+        if n in db:
+            by_sig.setdefault(sig(db[n]), []).append(n)
+    for name, entry in db.items():
+        if name in master_names or entry.get("alias_of"):
+            continue
+        cands = sorted(by_sig.get(sig(entry), ()))
+        if len(cands) > 1:
+            ratio = {c: SequenceMatcher(None, _norm(name), _norm(c)).ratio() for c in cands}
+            best = max(cands, key=lambda c: ratio[c])
+            cands = [best] if ratio[best] >= 0.5 else []
+        if cands:
+            entry["alias_of"] = cands[0]
+
+
 def compile_master_drinks(master_drinks: list[dict], zukan: dict | None = None) -> dict[str, dict]:
     """Pinned master drinks.json → drinks rule DB, attaching icon paths and OCR-name aliases from `zukan`."""
     from .gbench import Pairing
@@ -129,10 +161,11 @@ def compile_master_drinks(master_drinks: list[dict], zukan: dict | None = None) 
         if zname:
             zukan_matched.add(zname)
             if zname != md["name"]:
-                drinks[zname] = dict(compiled)
+                drinks[zname] = {**compiled, "alias_of": md["name"]}
     for zn, ze in zdrinks.items():
         if zn not in zukan_matched and zn not in drinks:
             drinks[zn] = compile_drink(ze)
+    _link_aliases(drinks, {md["name"] for md in master_drinks})
     return drinks
 
 
@@ -166,7 +199,7 @@ def compile_master(master_cards: list[dict], master_items: list[dict], zukan: di
         if zname:
             zukan_matched_cards.add(zname)
             if zname != mc["name"]:
-                cards[zname] = dict(compiled)
+                cards[zname] = {**compiled, "alias_of": mc["name"]}
                 aliases_of.setdefault(mc["name"], []).append(zname)
     for zn, ze in zcards.items():
         if zn not in zukan_matched_cards and zn not in cards:
@@ -194,10 +227,12 @@ def compile_master(master_cards: list[dict], master_items: list[dict], zukan: di
         if zname:
             zukan_matched_items.add(zname)
             if zname != mi["name"]:
-                items[zname] = dict(compiled)
+                items[zname] = {**compiled, "alias_of": mi["name"]}
     for zn, ze in zitems.items():
         if zn not in zukan_matched_items and zn not in items:
             items[zn] = compile_item(ze)
+    _link_aliases(cards, {mc["name"] for mc in master_cards})
+    _link_aliases(items, {mi["name"] for mi in non_tower})
     return cards, items
 
 

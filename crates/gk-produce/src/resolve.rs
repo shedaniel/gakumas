@@ -32,6 +32,10 @@ use crate::master::{MasterError, sequence_matcher_ratio};
 /// still below it is logged and snapped anyway.
 pub const LOW_CONFIDENCE: f64 = 0.6;
 
+/// A plan filter only breaks near-ties: an entry outside the plan that scores more than this above
+/// the plan's best wins (`relaxed`).
+pub const PLAN_TIE_MARGIN: f64 = 0.05;
+
 /// Minimum folded length for a query to be tried as a description fragment.
 const MIN_DESC_QUERY_LEN: usize = 6;
 
@@ -412,8 +416,8 @@ struct Indexed {
     upgraded: bool,
     /// Folded base name (no `+`) and folded aliases.
     folds: Vec<Vec<char>>,
-    /// Raw base name (no `+`).
-    raw: Vec<char>,
+    /// Raw base name (no `+`) and raw aliases.
+    raws: Vec<Vec<char>>,
     /// Folded base name as a string (family key for de-duplication).
     family: String,
     desc_idx: usize,
@@ -436,10 +440,16 @@ impl Catalog {
         for entry in entries {
             let (base, upgraded) = split_upgrade(&entry.name);
             let mut folds: Vec<Vec<char>> = vec![fold_key(base).chars().collect()];
+            let mut raws: Vec<Vec<char>> = vec![raw_key(base).chars().collect()];
             for a in &entry.aliases {
-                let f: Vec<char> = fold_key(split_upgrade(a).0).chars().collect();
+                let a_base = split_upgrade(a).0;
+                let f: Vec<char> = fold_key(a_base).chars().collect();
                 if !f.is_empty() && !folds.contains(&f) {
                     folds.push(f);
+                }
+                let r: Vec<char> = raw_key(a_base).chars().collect();
+                if !r.is_empty() && !raws.contains(&r) {
+                    raws.push(r);
                 }
             }
             let d = desc_fold(&entry.desc);
@@ -449,7 +459,7 @@ impl Catalog {
             });
             out.push(Indexed {
                 upgraded,
-                raw: raw_key(base).chars().collect(),
+                raws,
                 family: fold_key(base),
                 folds,
                 desc_idx,
@@ -584,6 +594,60 @@ impl MasterResolver {
         self.catalogs.insert(kind, Catalog::build(entries));
     }
 
+    /// Register extra spellings (`(alias, canonical name)`) for entries of `kind`: the OCR-alias keys of
+    /// the rule DB (`POW!` → `POW！`, `步` → `一歩`). An alias then matches exactly and resolves to the
+    /// entry it names, whatever the plan filter. Pairs whose canonical name is not in the catalog are
+    /// skipped; returns how many were added.
+    pub fn add_aliases<'a, I>(&mut self, kind: CatalogKind, pairs: I) -> usize
+    where
+        I: IntoIterator<Item = (&'a str, &'a str)>,
+    {
+        let Some(cat) = self.catalogs.get(&kind) else {
+            return 0;
+        };
+        let mut entries: Vec<CatalogEntry> = cat.entries.iter().map(|e| e.entry.clone()).collect();
+        let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
+        for (i, e) in entries.iter().enumerate() {
+            by_name.entry(e.name.clone()).or_default().push(i);
+        }
+        let mut added = 0;
+        for (alias, canonical) in pairs {
+            let alias = alias.trim();
+            if alias.is_empty() || alias == canonical {
+                continue;
+            }
+            let Some(idx) = by_name.get(canonical) else {
+                continue;
+            };
+            for &i in idx {
+                if !entries[i].aliases.iter().any(|a| a == alias) {
+                    entries[i].aliases.push(alias.to_string());
+                }
+            }
+            added += 1;
+        }
+        if added > 0 {
+            self.catalogs.insert(kind, Catalog::build(entries));
+        }
+        added
+    }
+
+    /// Register the rule DB's OCR-alias keys (`alias_of`) for cards, items and drinks.
+    pub fn add_rule_aliases(&mut self, aliases: &gk_rules::RuleAliases) -> usize {
+        let pairs = |m: &'_ BTreeMap<String, String>| -> Vec<(String, String)> {
+            m.iter().map(|(a, c)| (a.clone(), c.clone())).collect()
+        };
+        let mut n = 0;
+        for (kind, m) in [
+            (CatalogKind::Card, pairs(&aliases.cards)),
+            (CatalogKind::Item, pairs(&aliases.items)),
+            (CatalogKind::Drink, pairs(&aliases.drinks)),
+        ] {
+            n += self.add_aliases(kind, m.iter().map(|(a, c)| (a.as_str(), c.as_str())));
+        }
+        n
+    }
+
     pub fn len(&self, kind: CatalogKind) -> usize {
         self.catalogs.get(&kind).map_or(0, |c| c.entries.len())
     }
@@ -631,7 +695,25 @@ impl MasterResolver {
     /// exact (folded) match but an entry outside the plan / rarity / id filters is, that entry wins
     /// with `relaxed` set.
     pub fn resolve(&self, kind: CatalogKind, q: &ResolveQuery, c: &Constraints) -> Option<Resolution> {
-        let res = self.resolve_constrained(kind, q, c)?;
+        let mut res = self.resolve_constrained(kind, q, c)?;
+        if !c.plans.is_empty() && !res.relaxed {
+            // The plan is a hint, never a reason to take a worse name: resolve without it too, and keep
+            // the plan's pick only when it is within PLAN_TIE_MARGIN of the unconstrained best (and that
+            // best is not a name read exactly as written).
+            let no_plan = Constraints {
+                plans: Vec::new(),
+                ..c.clone()
+            };
+            if let Some(mut free) = self.resolve_constrained(kind, q, &no_plan) {
+                let verbatim = |r: &Resolution| r.matched_by == MatchedBy::Exact && r.name_score >= 0.9999;
+                if free.id != res.id
+                    && (free.confidence > res.confidence + PLAN_TIE_MARGIN || (verbatim(&free) && !verbatim(&res)))
+                {
+                    free.relaxed = true;
+                    res = free;
+                }
+            }
+        }
         let filtered = !c.plans.is_empty() || !c.rarities.is_empty() || !c.ids.is_empty();
         if res.matched_by == MatchedBy::Exact || res.relaxed || !filtered {
             return Some(res);
@@ -703,7 +785,7 @@ impl MasterResolver {
                     exact |= *f == qf;
                 }
                 // Raw (unfolded) agreement breaks ties between names the fold merges.
-                let raw = char_ratio(&qr, &e.raw);
+                let raw = e.raws.iter().map(|r| char_ratio(&qr, r)).fold(0.0f64, f64::max);
                 ns = 0.85 * ns + 0.15 * raw;
             }
             let dd = desc_of_desc.get(&e.desc_idx).copied();
@@ -1088,6 +1170,68 @@ mod tests {
         let res = r.resolve_item("王子様隠しかほちや", None, &c).unwrap();
         assert_eq!(res.id, "it-pumpkin");
         assert!(res.relaxed);
+    }
+
+    #[test]
+    fn plan_only_breaks_near_ties() {
+        let mut r = fixture();
+        r.set_catalog(
+            CatalogKind::Card,
+            vec![
+                e("c-tenkan", "気分転換", "ロジック", "N", "元気の100%分パラメータ上昇"),
+                e("c-kiai", "気合十分！", "センス", "N", "元気+2"),
+            ],
+        );
+        let c = Constraints { plans: vec!["センス".into()], ..Default::default() };
+        // `换` (simplified) for `換`: a strong unconstrained name match beats the plan's guess.
+        let res = r.resolve_card("気分転换", None, &c).unwrap();
+        assert_eq!(res.name, "気分転換");
+        assert!(res.relaxed);
+        // Without a plan the same read is the same card.
+        let res = r.resolve_card("気分転换", None, &Constraints::default()).unwrap();
+        assert_eq!(res.name, "気分転換");
+    }
+
+    #[test]
+    fn plan_breaks_a_near_tie() {
+        let mut r = MasterResolver::new();
+        r.set_catalog(
+            CatalogKind::Card,
+            vec![
+                e("c-a", "ハイタッチA", "ロジック", "R", ""),
+                e("c-b", "ハイタッチB", "センス", "R", ""),
+            ],
+        );
+        let c = Constraints { plans: vec!["センス".into()], ..Default::default() };
+        assert_eq!(r.resolve_card("ハイタッチ", None, &c).unwrap().id, "c-b");
+        let c = Constraints { plans: vec!["ロジック".into()], ..Default::default() };
+        assert_eq!(r.resolve_card("ハイタッチ", None, &c).unwrap().id, "c-a");
+    }
+
+    #[test]
+    fn rule_db_aliases_resolve_to_their_entry() {
+        let mut r = MasterResolver::new();
+        r.set_catalog(
+            CatalogKind::Card,
+            vec![
+                e("c-sleepy", "眠気", "フリー", "N", ""),
+                e("c-ippo", "一歩", "アノマリー", "R", "パラメータ+15"),
+                e("c-ippo+", "一歩+", "アノマリー", "R", "パラメータ+23"),
+                e("c-pow", "POW！", "ロジック", "SSR", ""),
+            ],
+        );
+        // Without the alias `步` is nothing like `一歩`.
+        assert_ne!(r.resolve_card("步", None, &Constraints::default()).unwrap().id, "c-ippo");
+        let n = r.add_aliases(CatalogKind::Card, [("步", "一歩"), ("步+", "一歩+"), ("POW!", "POW！"), ("x", "missing")]);
+        assert_eq!(n, 3);
+        let sense = Constraints { plans: vec!["センス".into()], ..Default::default() };
+        for c in [Constraints::default(), sense] {
+            let res = r.resolve_card("步", None, &c).unwrap();
+            assert_eq!((res.id.as_str(), res.matched_by), ("c-ippo", MatchedBy::Exact));
+            assert_eq!(res.confidence, 1.0);
+            assert_eq!(r.resolve_card("步+", None, &c).unwrap().id, "c-ippo+");
+            assert_eq!(r.resolve_card("POW!", None, &c).unwrap().name, "POW！");
+        }
     }
 
     #[test]

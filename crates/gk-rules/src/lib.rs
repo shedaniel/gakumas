@@ -9,7 +9,7 @@ pub use ast::{
     collect_effect_tags, collect_unknowns, walk_effects,
 };
 pub use loader::{
-    ParsedStageRules, RulesError, apply_override, load_card_db, load_cards, load_cards_file,
+    ParsedStageRules, RuleAliases, RulesError, apply_override, load_card_db, load_cards, load_cards_file,
     load_drink_db, load_drinks, load_drinks_file, load_item_db, load_items_file,
     load_overrides_file, load_stage_config, stage_rules,
 };

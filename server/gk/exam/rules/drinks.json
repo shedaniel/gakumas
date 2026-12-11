@@ -158,7 +158,8 @@
   "rule_text": "gain focus +3",
   "source_text": ["集中+3"],
   "status": "ok",
-  "icon": "icons/drink/0003.png"
+  "icon": "icons/drink/0003.png",
+  "alias_of": "アイスコーヒー"
  },
  "スタミナ爆発ドリンク": {
   "plan": "センス",
@@ -229,7 +230,8 @@
   "rule_text": "gain impression +3",
   "source_text": ["好印象+3"],
   "status": "ok",
-  "icon": "icons/drink/0004.png"
+  "icon": "icons/drink/0004.png",
+  "alias_of": "ルイボスティー"
  },
  "ホットコーヒー": {
   "plan": "ロジック",
@@ -251,7 +253,8 @@
   "rule_text": "gain motivation +3",
   "source_text": ["やる気+3"],
   "status": "ok",
-  "icon": "icons/drink/0005.png"
+  "icon": "icons/drink/0005.png",
+  "alias_of": "ホットコーヒー"
  },
  "おしゃれハーブティー": {
   "plan": "ロジック",
@@ -285,7 +288,8 @@
   "rule_text": "whenever turn end: gain impression +1",
   "source_text": ["以降、ターン終了時、好印象+1"],
   "status": "ok",
-  "icon": "icons/drink/0022.png"
+  "icon": "icons/drink/0022.png",
+  "alias_of": "厳選初星ティー"
  },
  "厳選初星ブレンド": {
   "plan": "ロジック",

@@ -131,3 +131,104 @@ fn real_master_support_and_memory_catalogs() {
         .unwrap();
     assert_eq!(res.name, "初めてのライブ");
 }
+
+fn rules_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../server/gk/exam/rules")
+}
+
+/// Every rule-DB key (a master name or an OCR alias such as `步`, `POW!`, `ハッピー♪ +`) resolves to its
+/// canonical rules card — the master name it aliases — with or without a plan filter, never to
+/// another card.
+#[test]
+fn real_rule_keys_resolve_to_their_canonical_card() {
+    let Some(dir) = master_dir() else {
+        return;
+    };
+    let mut r = MasterResolver::from_dir(&dir).unwrap();
+    let aliases = gk_rules::RuleAliases::load(rules_dir()).unwrap();
+    assert!(aliases.cards.len() > 90, "{}", aliases.cards.len());
+    assert!(r.add_rule_aliases(&aliases) > 150);
+    let masters: std::collections::HashSet<String> = {
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("cards.json")).unwrap()).unwrap();
+        raw.as_array().unwrap().iter().map(|r| r["name"].as_str().unwrap().to_string()).collect()
+    };
+    let db = gk_rules::load_card_db(rules_dir()).unwrap();
+    let mut wrong = Vec::new();
+    let mut checked = 0;
+    // Every alias under every plan; master names (`real_master_every_name_resolves_to_itself` covers
+    // them without a plan) under a plan that is not theirs, every 4th to keep the debug build quick.
+    for (n, (key, rule)) in db.iter().enumerate() {
+        let want = aliases.card(key);
+        if !masters.contains(want) {
+            continue; // a zukan-only key with no master entry (`パラメータ+13`)
+        }
+        let plans: Vec<Option<&str>> = if aliases.cards.contains_key(key) {
+            vec![None, Some("センス"), Some("ロジック"), Some("アノマリー")]
+        } else if n % 4 == 0 {
+            vec![Some(if rule.plan == "センス" { "ロジック" } else { "センス" })]
+        } else {
+            continue;
+        };
+        for plan in plans {
+            let c = Constraints {
+                plans: plan.map(|p| vec![p.to_string()]).unwrap_or_default(),
+                ..Default::default()
+            };
+            let res = r.resolve_card(key, None, &c).unwrap();
+            checked += 1;
+            if res.name != want {
+                wrong.push(format!("{key} ({plan:?}) → {} ({})", res.name, res.confidence));
+            }
+        }
+    }
+    assert!(checked > 500, "{checked}");
+    assert!(wrong.is_empty(), "{} wrong: {wrong:?}", wrong.len());
+
+    let res = r.resolve_card("步", None, &sense()).unwrap();
+    assert_eq!((res.name.as_str(), res.confidence), ("一歩", 1.0));
+    assert_eq!(r.resolve_card("步+", None, &sense()).unwrap().name, "一歩+");
+    assert_eq!(r.resolve_card("気分転换", None, &sense()).unwrap().name, "気分転換");
+}
+
+/// Without the rule aliases (a resolver over master data only), a plan filter still never beats a
+/// strong unconstrained name match.
+#[test]
+fn real_plan_filter_never_beats_a_strong_name() {
+    let Some(dir) = master_dir() else {
+        return;
+    };
+    let r = MasterResolver::from_dir(&dir).unwrap();
+    let res = r.resolve_card("気分転换", None, &sense()).unwrap();
+    assert_eq!(res.name, "気分転換");
+    assert!(res.relaxed);
+}
+
+/// The pickers' `ScreenCatalog` returns the same canonical spelling the resolver does.
+#[test]
+fn real_screen_catalog_returns_canonical_spelling() {
+    let cards = gk_rules::load_cards(rules_dir()).unwrap();
+    let drinks = gk_rules::load_drinks(rules_dir()).unwrap();
+    let items = gk_rules::load_item_db(rules_dir()).unwrap();
+    let aliases = gk_rules::RuleAliases::load(rules_dir()).unwrap();
+    let cat = gk_produce::ScreenCatalog::from_rules(&cards, &drinks, &items).with_aliases(&aliases);
+    for (read, want) in [
+        ("POW!", "POW！"),
+        ("POW！", "POW！"),
+        ("ハッピー♪ +", "ハッピー♪+"),
+        ("コール&レスポンス", "コール＆レスポンス"),
+        ("なに聴いてるの?", "なに聴いてるの？"),
+        ("お姉ちゃんだもの!", "お姉ちゃんだもの！"),
+        ("全カサポート", "全力サポート"),
+    ] {
+        let got = cat.match_card(read, 0.6).map(|(n, _)| n);
+        assert_eq!(got.as_deref(), Some(want), "{read}");
+    }
+    // Every name the catalogue can return is a key of the rule DB the engine loads.
+    for key in cards.keys() {
+        if let Some((n, _)) = cat.match_card(key, 0.6) {
+            assert!(cards.contains_key(&n), "{key} → {n}");
+            assert!(!aliases.cards.contains_key(&n), "{key} → alias {n}");
+        }
+    }
+}

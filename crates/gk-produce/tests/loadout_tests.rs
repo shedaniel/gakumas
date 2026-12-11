@@ -38,7 +38,7 @@ fn load_env() -> Option<ProduceSimEnv> {
 fn inventory_fixture_parses_with_nulls() {
     let inv = Inventory::load(fixture_dir()).expect("fixture inventory");
     assert_eq!(inv.supports.supports.len(), 16);
-    assert_eq!(inv.memories.memories.len(), 8);
+    assert_eq!(inv.memories.memories.len(), 10);
     let null_level = inv
         .supports
         .supports
@@ -46,7 +46,7 @@ fn inventory_fixture_parses_with_nulls() {
         .find(|s| s.id.as_deref() == Some("s_card-2-0084"))
         .unwrap();
     assert_eq!(null_level.level, None);
-    let bare = &inv.memories.memories[7];
+    let bare = &inv.memories.memories[9];
     assert!(bare.cards.is_empty() && bare.abilities.is_empty() && bare.plan.is_none());
     assert!(Inventory::load(repo_root().join("crates/gk-produce/src")).is_err());
 }
@@ -105,7 +105,8 @@ fn real_loadout_runs_and_tracks_acquisitions() {
         memories: c.memories.iter().filter(|m| m.idx == 1 || m.idx == 2).cloned().collect(),
     };
     let lo = build_loadout(cats, &spec, "センス").unwrap();
-    assert!(lo.card_upgrade_chance > 0.0);
+    assert_eq!(lo.battle_upgrades.len(), 5);
+    assert!(lo.battle_upgrades.iter().all(|u| u.permil >= 28));
     assert!(lo.sp_rate_by_stat.is_some());
     assert!(!lo.triggers.is_empty());
     assert!(!lo.events.is_empty());
@@ -113,6 +114,8 @@ fn real_loadout_runs_and_tracks_acquisitions() {
     let cfg = ProduceSimConfig {
         support: Some(lo.clone()),
         deals: 1,
+        exam_rollouts: Some(16),
+        lesson_rollouts: Some(8),
         ..ProduceSimConfig::default()
     };
     let r1 = simulate_produce_run(&env, &cfg, None, 7).unwrap();
@@ -132,6 +135,8 @@ fn real_loadout_runs_and_tracks_acquisitions() {
     let cfg = ProduceSimConfig {
         support: Some(SupportLoadout::agitato_live_preset()),
         deals: 1,
+        exam_rollouts: Some(16),
+        lesson_rollouts: Some(8),
         ..ProduceSimConfig::default()
     };
     assert!(simulate_produce_run(&env, &cfg, None, 7).unwrap().eval_score > 0);
@@ -157,6 +162,8 @@ fn tiny_search_completes_plan_legal() {
         .collect();
     let base = ProduceSimConfig {
         deals: 1,
+        exam_rollouts: Some(16),
+        lesson_rollouts: Some(8),
         ..ProduceSimConfig::default()
     };
     let opts = SearchOptions {

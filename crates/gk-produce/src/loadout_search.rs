@@ -283,6 +283,10 @@ pub struct EvalStats {
     pub midterm_pass: f64,
     pub final_pass: f64,
     pub mean_stats: [f64; 3],
+    pub mean_stat_sum: f64,
+    pub mean_midterm_score: f64,
+    pub mean_final_score: f64,
+    pub mean_deck_size: f64,
 }
 
 pub fn eval_stats(rs: &[ProduceRunResult]) -> EvalStats {
@@ -318,6 +322,10 @@ pub fn eval_stats(rs: &[ProduceRunResult]) -> EvalStats {
             .count() as f64
             / n as f64,
         mean_stats: st,
+        mean_stat_sum: st.iter().sum(),
+        mean_midterm_score: rs.iter().map(|r| r.midterm_score as f64).sum::<f64>() / n as f64,
+        mean_final_score: rs.iter().map(|r| r.final_score as f64).sum::<f64>() / n as f64,
+        mean_deck_size: rs.iter().map(|r| r.deck_size as f64).sum::<f64>() / n as f64,
     }
 }
 
@@ -555,6 +563,19 @@ pub fn acquisition_table(
     out
 }
 
+/// Checks against what human players field (docs/research/hiro-produce.md): a センス formation
+/// usually has 2 main-stat + 1 sub-stat SP-rate cards, and memories with customised
+/// 国民的アイドル, 至高のエンタメ, シュプレヒコール, 仕切り直し. Reported, not enforced.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Sanity {
+    /// Winner support cards with an SP-rate skill for Vo / Da / Vi (an all-stat one counts in each).
+    pub sp_rate_cards: [usize; 3],
+    /// Winner SP lesson rate bonus per stat (percentage points).
+    pub sp_rate_pct: [f64; 3],
+    /// Human-typical memory cards: (card, among candidates, in the winner).
+    pub human_memory_cards: Vec<(String, bool, bool)>,
+}
+
 /// The search's JSON report (`produce_sim --search-loadout`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchReport {
@@ -575,6 +596,7 @@ pub struct SearchReport {
     /// Without memory cards (winner's support cards and memory abilities kept).
     pub acquisition: Vec<AcquisitionRow>,
     pub candidates: Candidates,
+    pub sanity: Sanity,
     /// Effects of the winner the simulator does not model.
     pub unmodeled: Vec<String>,
     pub search_runs: usize,
@@ -791,6 +813,40 @@ pub fn search_loadout(
             .then(a.card.cmp(&b.card))
     });
 
+    let mut sanity = Sanity::default();
+    for sup in &spec.supports {
+        if let Some(m) = cats.supports.get(&sup.id) {
+            let mut hit = [false; 3];
+            for sk in &m.skills {
+                if let Some(lv) = sk.level_for(sup.level) {
+                    let k = lv.effect.kind.as_str();
+                    if k == "LessonSpChangeRatePermilAddition" {
+                        hit = [true; 3];
+                    } else if k.starts_with("Lesson") && k.ends_with("SpChangeRatePermilAddition") {
+                        for (i, p) in ["LessonVocal", "LessonDance", "LessonVisual"].iter().enumerate() {
+                            if k.starts_with(p) {
+                                hit[i] = true;
+                            }
+                        }
+                    }
+                }
+            }
+            for i in 0..3 {
+                sanity.sp_rate_cards[i] += hit[i] as usize;
+            }
+        }
+    }
+    if let Some(m) = winner.sp_rate_by_stat {
+        sanity.sp_rate_pct = m.as_array();
+    }
+    for c in ["国民的アイドル", "至高のエンタメ", "シュプレヒコール", "仕切り直し"] {
+        let has = |ms: &[OwnedMemory]| {
+            ms.iter().any(|m| m.card.as_ref().is_some_and(|x| x.name.trim_end_matches('+') == c))
+        };
+        sanity
+            .human_memory_cards
+            .push((c.to_string(), has(&cands.memories), has(&spec.memories)));
+    }
     let mut unmodeled = winner.notes.clone();
     unmodeled.sort();
     unmodeled.dedup();
@@ -814,6 +870,7 @@ pub fn search_loadout(
         acquisition_weeks: weeks,
         acquisition,
         candidates: cands.clone(),
+        sanity,
         unmodeled,
         search_runs: s.runs,
         final_runs: res.len(),

@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use gk_rules::{Card, CardType, Drink, ItemRule};
+use gk_rules::{Card, CardType, Drink, ItemRule, RuleAliases};
 use serde::{Deserialize, Serialize};
 
 use crate::guard::{
@@ -980,6 +980,29 @@ impl ScreenCatalog {
         self
     }
 
+    /// Make every matched name the canonical (master) spelling: an OCR-alias key of the rule DB
+    /// (`POW!`, `ハッピー♪ +`, `步`) still matches what the screen shows, but the catalogue returns the
+    /// name it is an alias of (`POW！`, `ハッピー♪+`, `一歩`), the one spelling produce state, battle specs
+    /// and the resolver use.
+    pub fn with_aliases(mut self, aliases: &RuleAliases) -> Self {
+        for (name, _) in &mut self.card_entries {
+            if let Some(c) = aliases.cards.get(name.as_str()) {
+                *name = c.clone();
+            }
+        }
+        for (name, _) in &mut self.drink_entries {
+            if let Some(c) = aliases.drinks.get(name.as_str()) {
+                *name = c.clone();
+            }
+        }
+        for (name, _) in &mut self.item_entries {
+            if let Some(c) = aliases.items.get(name.as_str()) {
+                *name = c.clone();
+            }
+        }
+        self
+    }
+
     pub fn with_card_names(mut self, card_names: &[String]) -> Self {
         self.card_entries = card_names
             .iter()
@@ -1000,6 +1023,11 @@ impl ScreenCatalog {
             .map(|n| (n.clone(), name_key(n, false)))
             .collect();
         self
+    }
+
+    /// Match an OCR'd card name against this catalogue (as the pickers do).
+    pub fn match_card(&self, text: &str, min_score: f64) -> Option<(String, f64)> {
+        match_catalogue_name(text, &self.card_entries, min_score)
     }
 
     pub fn card_rarity(&self, name: &str) -> &str {

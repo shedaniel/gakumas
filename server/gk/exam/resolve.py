@@ -10,7 +10,12 @@ read is logged and snapped anyway.
 
 The safety `ProduceGuard` never sees resolved names: it keeps inspecting the raw OCR text.
 
-Without the master extract or the Rust module the helpers return their input unchanged (and log once).
+One spelling per card / item / drink: the master name, which is also the rule DB's key. The rule DB keeps
+OCR-alias keys too (`POW!`, `ハッピー♪ +`, `步`), each marked `alias_of` its master name; a read that is
+already such a key maps straight to that name (`rules_canonical`), and the resolver knows the aliases
+(`add_rule_aliases`) so it never snaps one elsewhere. `ScreenCatalog` returns the same spelling.
+
+Without the master extract or the Rust module the helpers only map rule-DB aliases (and log once).
 Tests inject a fixture resolver with `use_resolver()`.
 """
 from __future__ import annotations
@@ -19,17 +24,19 @@ import json
 import logging
 import re
 import threading
+import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import _rust, master
+from . import _rust, master, rulelang
 
 log = logging.getLogger("gk.exam.resolve")
 
 LOW_CONFIDENCE = 0.6
 _FILES = ("cards.json", "items.json", "drinks.json", "produce_hajime_legend.json", "supports.json", "memories.json")
+_RULE_FILES = ("cards.json", "overrides.json", "items.json", "drinks.json")
 
 _LOCK = threading.Lock()
 _CACHE: tuple[tuple, Any] | None = None
@@ -61,8 +68,10 @@ def resolver(master_dir: str | Path | None = None) -> Any | None:
     if _OVERRIDE is not None:
         return None if _OVERRIDE is _DISABLED else _OVERRIDE
     d = Path(master_dir) if master_dir is not None else master.master_dir()
+    rd = rulelang.rules_dir()
     stamp = tuple((f, (d / f).stat().st_mtime if (d / f).is_file() else None) for f in _FILES)
-    key = (str(d), stamp)
+    rstamp = tuple((rd / f).stat().st_mtime if (rd / f).is_file() else None for f in _RULE_FILES)
+    key = (str(d), stamp, str(rd), rstamp)
     with _LOCK:
         if _CACHE is not None and _CACHE[0] == key:
             return _CACHE[1]
@@ -70,6 +79,8 @@ def resolver(master_dir: str | Path | None = None) -> Any | None:
         if any(m is not None for _, m in stamp):
             try:
                 r = _rust.load().PyMasterResolver.from_dir(str(d))
+                if (rd / "cards.json").is_file():
+                    r.add_rule_aliases(str(rd))
             except Exception as exc:  # noqa: BLE001 - no Rust module / unreadable extract: names stay as read
                 if not _WARNED:
                     log.warning("masterdata resolver unavailable (%s): OCR names are kept as read", exc)
@@ -100,9 +111,60 @@ def resolve(kind: str, text: str, desc: str | None = None, *, plan: str | Iterab
     return res
 
 
+_RULE_DBS = {"card": rulelang.card_db, "item": rulelang.item_db, "drink": rulelang.drink_db}
+_ALIAS_CACHE: dict[str, tuple[int, dict[str, str], dict[str, str]]] = {}
+
+
+def _fold(name: str) -> str:
+    """Width / spacing fold for spelling comparisons (`POW!` = `POW！`, `ハッピー♪ +` = `ハッピー♪+`)."""
+    return unicodedata.normalize("NFKC", name).replace(" ", "").replace("\u3000", "")
+
+
+def _rule_names(kind: str) -> tuple[dict[str, str], dict[str, str]]:
+    """(rule-DB key → canonical name, folded key → canonical name) for `kind`, cached per DB object."""
+    load = _RULE_DBS.get(kind)
+    if load is None:
+        return {}, {}
+    try:
+        db = load()
+    except FileNotFoundError:
+        return {}, {}
+    got = _ALIAS_CACHE.get(kind)
+    if got is not None and got[0] == id(db):
+        return got[1], got[2]
+    exact = {k: str(e.get("alias_of") or k) for k, e in db.items()}
+    folded: dict[str, str] = {}
+    for k, c in exact.items():
+        # Prefer a master name's own fold over an alias that folds the same.
+        if k == c or _fold(k) not in folded:
+            folded[_fold(k)] = c
+    _ALIAS_CACHE[kind] = (id(db), exact, folded)
+    return exact, folded
+
+
+def rules_canonical(kind: str, name: str) -> str | None:
+    """The canonical spelling of a name that is already a rule-DB key (or one up to width / spacing):
+    the master name for an OCR alias (`步` → `一歩`, `POW!` → `POW！`), the key itself otherwise; None when
+    the name is not in the rule DB."""
+    n = (name or "").strip()
+    if not n:
+        return None
+    exact, folded = _rule_names(kind)
+    return exact.get(n) or folded.get(_fold(n))
+
+
+def card_key(name: str) -> str:
+    """The one spelling to compare card names by (deck vs picker vs battle read)."""
+    n = (name or "").strip()
+    return rules_canonical("card", n) or _fold(n)
+
+
 def canonical(kind: str, text: str, desc: str | None = None, *, plan: str | Iterable[str] | None = None,
               **constraints: Any) -> str:
-    """The canonical masterdata name for one read, or the read itself when no resolver is available."""
+    """The canonical masterdata name for one read. A read that is already a rule-DB key (or alias) is its
+    canonical name directly; anything else is resolved. Without a resolver the read comes back as is."""
+    if not desc and (hit := rules_canonical(kind, text)):
+        return hit
     res = resolve(kind, text, desc, plan=plan, **constraints)
     return res["name"] if res else (text or "").strip()
 
@@ -110,13 +172,21 @@ def canonical(kind: str, text: str, desc: str | None = None, *, plan: str | Iter
 def canonical_list(kind: str, names: Sequence[str], *, plan: str | Iterable[str] | None = None,
                    unique: bool | None = None) -> list[str]:
     """A read list snapped to canonical names (description fragments and, for unique kinds, duplicates
-    dropped). Unchanged when no resolver is available."""
+    dropped). A row that is already a rule-DB key keeps its canonical name. Without a resolver only rule-DB
+    aliases are mapped."""
     cleaned = [str(n).strip() for n in names if str(n or "").strip()]
     r = resolver()
     if r is None or not cleaned:
-        return cleaned
-    out = r.resolve_list(kind, cleaned, plans=_plans(plan), unique=unique)
-    return [le["resolution"]["name"] for le in out if le["role"] == "entry"]
+        return [rules_canonical(kind, n) or n for n in cleaned]
+    names_out = []
+    for le in r.resolve_list(kind, cleaned, plans=_plans(plan), unique=unique):
+        if le["role"] != "entry":
+            continue
+        res = le["resolution"]
+        hit = rules_canonical(kind, cleaned[le["index"]])
+        # A rule-DB key is its own canonical card, unless the list kept this row as the `+` copy of a pair.
+        names_out.append(hit if hit and hit.endswith("+") == bool(res.get("upgraded")) else res["name"])
+    return names_out
 
 
 def battle_text(desc: str) -> str:
@@ -181,14 +251,23 @@ _MAP_TRIGGER = re.compile(
 )
 
 
+# A trigger that fires inside a battle: the battle's start (`次の試験・ステージ開始時`, `オーディション開始時`,
+# `以降の試験開始時のみ`; 「レッスン」 is how master text says 試験・ステージ), a turn, or a card use.
+_BATTLE_TRIGGER = re.compile(
+    r"(?:試験・ステージ|試験|ステージ|オーディション|レッスン)開始時|ターン開始時|ターン終了時|使用時|使用後"
+)
+
+
 def is_map_only(text: str) -> bool:
     """A P-item whose effect fires on the produce map (強化時, 選択時, 授業・営業終了時, プロデュース中N回, …)
     and never in a battle. Such items stay in the produce state but are left out of a battle's item list
     so the console does not count them as 未対応. An item counts only when none of its compiled rules
-    is a battle rule."""
+    is a battle rule and its text names no battle trigger: `N.I.Aパンフ（白）` 「オーディション開始時、…
+    （プロデュース中3回）」 and `強化バンド` 「授業・営業終了時、…次の試験・ステージ開始時、やる気+2」 are battle
+    items (未対応 while uncompiled)."""
     from .compiler import compile_text
 
-    if not text or not _MAP_TRIGGER.search(text):
+    if not text or not _MAP_TRIGGER.search(text) or _BATTLE_TRIGGER.search(text):
         return False
     rules, _, _ = compile_text(text)
     return not any(rule.get("do") != "unknown" for rule in rules)

@@ -828,6 +828,16 @@ pub fn support_event_window(number: u32) -> (u32, u32) {
     }
 }
 
+/// One support card's in-battle card upgrade (スキルカードサポート): `permil` =
+/// floor(`upgrade_permil` × (1 + Σ その発生率 increases)); `stat` = the card's type (its lesson /
+/// turn type), `None` for assist cards (any). Rolled by `gk_exam` as cards enter the hand.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BattleUpgradeSpec {
+    pub source: String,
+    pub permil: u32,
+    pub stat: Option<usize>,
+}
+
 /// When a [`BattleEnchant`] applies.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "at", rename_all = "snake_case")]
@@ -1366,7 +1376,7 @@ fn base_loadout() -> SupportLoadout {
         support_items: Vec::new(),
         signature_item_upgraded: false,
         sp_rate_by_stat: Some(StatMap::uniform(0.0)),
-        card_upgrade_chance: 0.0,
+        battle_upgrades: Vec::new(),
         triggers: Vec::new(),
         events: Vec::new(),
         battle_enchants: Vec::new(),
@@ -1521,7 +1531,6 @@ pub fn build_loadout(
 ) -> Result<SupportLoadout, ProduceError> {
     let mut out = base_loadout();
     let mut seen = HashSet::new();
-    let mut upgrade_chance = 0.0;
     for s in &spec.supports {
         if !seen.insert(s.id.clone()) {
             return Err(ProduceError::InvalidConfig(format!(
@@ -1547,7 +1556,11 @@ pub fn build_loadout(
                 }
             }
         }
-        upgrade_chance += m.upgrade_permil as f64 / 1000.0 * (1.0 + per.3);
+        out.battle_upgrades.push(BattleUpgradeSpec {
+            source: source.clone(),
+            permil: ((m.upgrade_permil.max(0) as f64) * (1.0 + per.3)).floor() as u32,
+            stat: ["vo", "da", "vi"].iter().position(|k| *k == m.kind),
+        });
         let mut events: Vec<&MasterSupportEvent> =
             m.events.iter().filter(|e| e.card_level <= s.level).collect();
         events.sort_by_key(|e| e.number);
@@ -1568,7 +1581,6 @@ pub fn build_loadout(
             });
         }
     }
-    out.card_upgrade_chance = upgrade_chance.clamp(0.0, 1.0);
 
     for mem in &spec.memories {
         if !plan_allows(plan, &mem.plan) {
@@ -1779,7 +1791,9 @@ mod tests {
         assert!((l.para_bonus_pct.vi - 6.5).abs() < 1e-9);
         assert_eq!(l.initial_stats.vi, 20);
         assert!((l.sp_rate_by_stat.unwrap().vi - 10.5).abs() < 1e-9);
-        assert!((l.card_upgrade_chance - 0.08).abs() < 1e-9);
+        assert_eq!(l.battle_upgrades.len(), 1);
+        assert_eq!(l.battle_upgrades[0].permil, 80);
+        assert_eq!(l.battle_upgrades[0].stat, Some(2));
         assert_eq!(l.events.len(), 3);
         assert!((l.events[1].param_up - 1.0).abs() < 1e-9);
         assert_eq!(l.triggers.len(), 2);

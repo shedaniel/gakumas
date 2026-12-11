@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gk_exam::{
-    BattleUtility, CardPool, DistillModel, ExamRng, ForcedChoice, Objective, OptionKey, Rng,
+    BattleUtility, CardPool, SupportUpgrade, DistillModel, ExamRng, ForcedChoice, Objective, OptionKey, Rng,
     SearchConfig, StageSetup, build_keyed_state, evaluate, legal_actions, lesson_effective_end_hp,
     quantile_sorted, shuffle_pile, step,
 };
@@ -30,11 +30,11 @@ use crate::master::{
 use crate::pick::{
     DEFAULT_MAX_DRINK_SLOTS, EventChoiceInput, EventEvalState, ProduceError, ProduceStageSpec,
     RolloutOptions, WeekHeuristicParams, WeekOptionInput, WeekStatus, add_card_to_deck,
-    battle_utility_for_week, default_turns, idol_stat_weights_from_info, rank_cards, rank_customs,
+    battle_utility_for_week, default_turns, exam_turns, idol_stat_weights_from_info, rank_cards, rank_customs,
     rank_deletes, rank_drinks, rank_event_choices, rank_upgrades, recommend_week_action,
 };
 use crate::loadout::{
-    BattleEnchant, EnchantAt, EventEffect, LoadoutCatalogs, MapEvent, MapTrigger,
+    BattleEnchant, BattleUpgradeSpec, EnchantAt, EventEffect, LoadoutCatalogs, MapEvent, MapTrigger,
     MasterCardIndex, SupportEventSpec, parse_map_item_text, support_event_window,
     SUPPORT_EVENT_FIRE_P,
 };
@@ -868,9 +868,9 @@ pub struct SupportLoadout {
     /// replaces `sp_rate_bonus_pct`.
     #[serde(default)]
     pub sp_rate_by_stat: Option<StatMap>,
-    /// Chance (0..1) that an offered skill card comes upgraded (スキルカードサポート発生率).
+    /// In-battle card upgrades (スキルカードサポート), one per equipped support card.
     #[serde(default)]
-    pub card_upgrade_chance: f64,
+    pub battle_upgrades: Vec<BattleUpgradeSpec>,
     /// Produce-map skills (support card skills, memory abilities).
     #[serde(default)]
     pub triggers: Vec<MapTrigger>,
@@ -906,7 +906,7 @@ impl Default for SupportLoadout {
             support_items: Vec::new(),
             signature_item_upgraded: false,
             sp_rate_by_stat: None,
-            card_upgrade_chance: 0.0,
+            battle_upgrades: Vec::new(),
             triggers: Vec::new(),
             events: Vec::new(),
             battle_enchants: Vec::new(),
@@ -1002,8 +1002,22 @@ pub struct ChallengeLoadout {
     pub items: Vec<String>,
     /// Total `+lesson_limit_up` added to `perfect_score` on `レジェンドレッスン` (`+90` for 3 SSRs).
     pub lesson_limit_up: i32,
-    /// Multiplicative rival score scaling (`1.31` for 3 SSRs: `1 + 0.08 + 0.15 + 0.08`).
+    /// Rival score scaling once every trigger has fired (`2.25` for the 3 SSRs: `1 + 5·0.08 + 3·0.15 + 5·0.08`).
+    /// The game adds each item's `ライバルのスコアがN%増加` per trigger (`（プロデュース中5回）`), so an exam sees
+    /// only the triggers so far: [`ChallengeLoadout::rival_mult_after`].
     pub rival_score_mult: f64,
+    /// Rival % added per trigger of the 17-card item (`メイクアップミラー`: `0.08`).
+    #[serde(default)]
+    pub rival_pct_on_17: f64,
+    /// Rival % added per `school_end` trigger (`はつぼし手鏡（紫）`: `0.15`).
+    #[serde(default)]
+    pub rival_pct_school_end: f64,
+    /// Rival % added per 3-card trigger (`初星名刺ケース（橙）`: `0.08`).
+    #[serde(default)]
+    pub rival_pct_every_3: f64,
+    /// Rival % of items whose trigger is not modelled, applied from the start.
+    #[serde(default)]
+    pub rival_pct_flat: f64,
     /// Primary stat key (`"vo"` / `"da"` / `"vi"`) boosted `+15` up to 5× when acquiring card with `deck.len() >= 17`.
     pub stat_on_17_stat: Option<String>,
     /// Lesson family for Slot 2 `school_end` extra card pick (up to 3×).
@@ -1022,7 +1036,11 @@ impl Default for ChallengeLoadout {
             enabled: true,
             items: Vec::new(),
             lesson_limit_up: 90,
-            rival_score_mult: 1.31,
+            rival_score_mult: 2.25,
+            rival_pct_on_17: 0.08,
+            rival_pct_school_end: 0.15,
+            rival_pct_every_3: 0.08,
+            rival_pct_flat: 0.0,
             stat_on_17_stat: Some("vi".to_string()),
             school_end_family: Some("parameter_buff".to_string()),
             school_end_exam_buff: Some(ChallengeExamBuff::Focus(1)),
@@ -1040,12 +1058,27 @@ impl ChallengeLoadout {
             items: Vec::new(),
             lesson_limit_up: 0,
             rival_score_mult: 1.0,
+            rival_pct_on_17: 0.0,
+            rival_pct_school_end: 0.0,
+            rival_pct_every_3: 0.0,
+            rival_pct_flat: 0.0,
             stat_on_17_stat: None,
             school_end_family: None,
             school_end_exam_buff: None,
             every_3_cards_exam_buff: None,
             every_3_cards_param_up_pct: 0.0,
         }
+    }
+
+    /// Rival score scaling after `on_17` / `school_end` / `every_3` triggers (each item's % once per trigger).
+    pub fn rival_mult_after(&self, on_17: u32, school_end: u32, every_3: u32) -> f64 {
+        if !self.enabled {
+            return 1.0;
+        }
+        1.0 + self.rival_pct_flat
+            + self.rival_pct_on_17 * on_17 as f64
+            + self.rival_pct_school_end * school_end as f64
+            + self.rival_pct_every_3 * every_3 as f64
     }
 
     /// Derive the exact optimal 3 SSR Challenge P-items and their triggers for `info`.
@@ -1064,6 +1097,10 @@ impl ChallengeLoadout {
             items: items.clone(),
             lesson_limit_up: 0,
             rival_score_mult: 1.0,
+            rival_pct_on_17: 0.0,
+            rival_pct_school_end: 0.0,
+            rival_pct_every_3: 0.0,
+            rival_pct_flat: 0.0,
             stat_on_17_stat: None,
             school_end_family: None,
             school_end_exam_buff: None,
@@ -1080,76 +1117,89 @@ impl ChallengeLoadout {
             match name.as_str() {
                 "メイクアップミラー" => {
                     out.lesson_limit_up += 30;
-                    rival_pct += 0.08;
+                    out.rival_pct_on_17 = 0.08;
+                    rival_pct += 0.08 * 5.0;
                     out.stat_on_17_stat = Some("vi".to_string());
                 }
                 "ポータブルスピーカー" => {
                     out.lesson_limit_up += 30;
-                    rival_pct += 0.08;
+                    out.rival_pct_on_17 = 0.08;
+                    rival_pct += 0.08 * 5.0;
                     out.stat_on_17_stat = Some("da".to_string());
                 }
                 "ボイスレコーダー" => {
                     out.lesson_limit_up += 30;
-                    rival_pct += 0.08;
+                    out.rival_pct_on_17 = 0.08;
+                    rival_pct += 0.08 * 5.0;
                     out.stat_on_17_stat = Some("vo".to_string());
                 }
                 "はつぼし手鏡（紫）" => {
                     out.lesson_limit_up += 30;
-                    rival_pct += 0.15;
+                    out.rival_pct_school_end = 0.15;
+                    rival_pct += 0.15 * 3.0;
                     out.school_end_family = Some("parameter_buff".to_string());
                     out.school_end_exam_buff = Some(ChallengeExamBuff::Focus(1));
                 }
                 "プロデュース本（紫）" => {
                     out.lesson_limit_up += 30;
-                    rival_pct += 0.15;
+                    out.rival_pct_school_end = 0.15;
+                    rival_pct += 0.15 * 3.0;
                     out.school_end_family = Some("lesson_buff".to_string());
                     out.school_end_exam_buff = Some(ChallengeExamBuff::Focus(1));
                 }
                 "初星チャーム（黄）" => {
                     out.lesson_limit_up += 30;
-                    rival_pct += 0.15;
+                    out.rival_pct_school_end = 0.15;
+                    rival_pct += 0.15 * 3.0;
                     out.school_end_family = Some("review".to_string());
                     out.school_end_exam_buff = Some(ChallengeExamBuff::Impression(1));
                 }
                 "アイドルレポ（赤）" => {
                     out.lesson_limit_up += 30;
-                    rival_pct += 0.15;
+                    out.rival_pct_school_end = 0.15;
+                    rival_pct += 0.15 * 3.0;
                     out.school_end_family = Some("card_play_aggressive".to_string());
                     out.school_end_exam_buff = Some(ChallengeExamBuff::Motivation(1));
                 }
                 "イヤリング（水色）" => {
                     out.lesson_limit_up += 30;
-                    rival_pct += 0.15;
+                    out.rival_pct_school_end = 0.15;
+                    rival_pct += 0.15 * 3.0;
                     out.school_end_family = Some("concentration".to_string());
                     out.school_end_exam_buff = Some(ChallengeExamBuff::StrengthParam(2));
                 }
                 "業界レポ（水色）" => {
                     out.lesson_limit_up += 30;
-                    rival_pct += 0.15;
+                    out.rival_pct_school_end = 0.15;
+                    rival_pct += 0.15 * 3.0;
                     out.school_end_family = Some("full_power".to_string());
                     out.school_end_exam_buff = Some(ChallengeExamBuff::FullpowerParam(2));
                 }
                 "初星名刺ケース（橙）" => {
                     out.lesson_limit_up += 30;
-                    rival_pct += 0.08;
+                    out.rival_pct_every_3 = 0.08;
+                    rival_pct += 0.08 * 5.0;
                     out.every_3_cards_exam_buff = Some(ChallengeExamBuff::Focus(1));
                     out.every_3_cards_param_up_pct = 3.0;
                 }
                 "初星名刺ケース（白）" => {
                     out.lesson_limit_up += 30;
-                    rival_pct += 0.08;
+                    out.rival_pct_every_3 = 0.08;
+                    rival_pct += 0.08 * 5.0;
                     out.every_3_cards_exam_buff = Some(ChallengeExamBuff::Motivation(1));
                     out.every_3_cards_param_up_pct = 3.0;
                 }
                 "初星名刺ケース（黒）" => {
                     out.lesson_limit_up += 30;
-                    rival_pct += 0.08;
+                    out.rival_pct_every_3 = 0.08;
+                    rival_pct += 0.08 * 5.0;
                     out.every_3_cards_exam_buff = Some(ChallengeExamBuff::FullpowerParam(2));
                     out.every_3_cards_param_up_pct = 3.0;
                 }
                 "ビジュアルの教科書" | "ダンスの教科書" | "ボーカルの教科書" => {
                     out.lesson_limit_up += 10;
                     rival_pct += 0.15;
+                    out.rival_pct_flat += 0.15;
                     if out.school_end_family.is_none() {
                         out.school_end_family = Some(fam.clone());
                     }
@@ -1157,6 +1207,7 @@ impl ChallengeLoadout {
                 _ => {
                     out.lesson_limit_up += 30;
                     rival_pct += 0.08;
+                    out.rival_pct_flat += 0.08;
                 }
             }
         }
@@ -1189,6 +1240,14 @@ pub struct ProduceSimConfig {
     pub use_battle_utility: bool,
     /// Record per-week trace in `ProduceRunResult.trace`.
     pub record_trace: bool,
+    /// Rollouts per decision in the midterm and final (`None`: as lessons). Default 128: at 16 the emulator
+    /// failed 5 of 6 midterms that 128 passed on the same exam state (2026-12-12), and the live agent searches
+    /// for a second per play, far more than either.
+    #[serde(default)]
+    pub exam_rollouts: Option<usize>,
+    /// Rollouts per decision in lessons (`None`: `deals · 2` clamped to 16–48).
+    #[serde(default)]
+    pub lesson_rollouts: Option<usize>,
 }
 
 impl Default for ProduceSimConfig {
@@ -1204,6 +1263,8 @@ impl Default for ProduceSimConfig {
             week_params: WeekHeuristicParams::default(),
             use_battle_utility: true,
             record_trace: false,
+            exam_rollouts: Some(128),
+            lesson_rollouts: None,
         }
     }
 }
@@ -1220,6 +1281,29 @@ pub struct WeekTrace {
     pub p_points: i32,
     pub deck_size: usize,
     pub drinks: Vec<String>,
+}
+
+/// One exam as the emulator played it (`ProduceRunResult.exams`), for failure analysis.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ExamTrace {
+    pub kind: String,
+    /// Stats and 体力 at the exam's start (after the pre-exam 70 % recovery).
+    pub stats: [i32; 3],
+    pub stamina: i32,
+    pub max_stamina: i32,
+    pub deck: Vec<String>,
+    pub drinks: Vec<String>,
+    pub drinks_left: Vec<String>,
+    /// Vo/Da/Vi multipliers and each turn's type.
+    pub mults: [f64; 3],
+    pub turn_types: Vec<String>,
+    pub rival_mult: f64,
+    /// The rivals' drawn (scaled) scores and the score to beat for `rank_threshold`.
+    pub rivals: Vec<i64>,
+    pub pass_line: i64,
+    pub score: i64,
+    pub rank: u8,
+    pub end_stamina: i32,
 }
 
 /// Result of one full (or early-failed at W10) 18-week **定期公演『初』 レジェンド** simulation.
@@ -1246,6 +1330,8 @@ pub struct ProduceRunResult {
     pub final_deck: Vec<String>,
     pub final_drinks: Vec<String>,
     pub trace: Vec<WeekTrace>,
+    #[serde(default)]
+    pub exams: Vec<ExamTrace>,
     /// Every skill card that entered the deck (week 0 = the starting deck).
     #[serde(default)]
     pub acquisitions: Vec<CardAcquisition>,
@@ -1675,6 +1761,8 @@ struct SimState<'a> {
     inner_workers: usize,
     week_params: WeekHeuristicParams,
     use_battle_utility: bool,
+    exam_rollouts: Option<usize>,
+    lesson_rollouts: Option<usize>,
 
     stats: [i32; 3],
     stamina: i32,
@@ -1701,6 +1789,7 @@ struct SimState<'a> {
     exam_start_strength_param: i32,
     exam_start_fullpower_param: i32,
     exam_start_score_boost_pct: f64,
+    exam_log: Vec<ExamTrace>,
 
     // ── real loadout state ──
     seed: u64,
@@ -1721,6 +1810,8 @@ struct SimState<'a> {
     /// P-point gain of the lesson being closed (base for `p_point_pct` triggers).
     lesson_pp_base: i32,
     decision_counter: u64,
+    /// Stat of the lesson being played (in-battle support upgrades).
+    lesson_stat: Option<usize>,
     acquisitions: Vec<CardAcquisition>,
     offers: Vec<CardOffer>,
 }
@@ -1931,25 +2022,17 @@ impl<'a> SimState<'a> {
         self.fire(MapEvent::CardChange(&old));
     }
 
-    /// Three reward cards from the plan pools (world stream), each upgraded with the loadout's
-    /// `card_upgrade_chance`; logged as offers.
+    /// Three reward cards from the plan pools (world stream), logged as offers.
     fn offer_cards(&mut self, family: Option<&str>, allow_legend: bool, max_legend: usize) -> Vec<String> {
         let env = self.env;
-        let mut offers =
+        let offers =
             self.card_pools
                 .sample_3(&mut self.world_rng, family, allow_legend, &self.deck, &env.cards, max_legend);
-        for o in offers.iter_mut() {
+        for o in offers.iter() {
             self.offers.push(CardOffer {
                 card: base_name(o).to_string(),
                 week: self.week,
             });
-            let u = self.world_rng.next_f64();
-            if u < self.support.card_upgrade_chance && !o.ends_with('+') {
-                let up = format!("{o}+");
-                if env.cards.contains_key(&up) {
-                    *o = up;
-                }
-            }
         }
         offers
     }
@@ -2444,13 +2527,30 @@ impl<'a> SimState<'a> {
         if let Some(u) = utility {
             s.set_utility(Some(u));
         }
+        // スキルカードサポート: in a lesson only the supports of its stat (and assists) roll; in
+        // an exam each support rolls on turns of its type.
+        let tt_of = |i: usize| [TurnType::Vo, TurnType::Da, TurnType::Vi][i.min(2)];
+        let ups: Vec<SupportUpgrade> = self
+            .support
+            .battle_upgrades
+            .iter()
+            .filter(|u| !is_lesson || u.stat.is_none() || u.stat == self.lesson_stat)
+            .map(|u| SupportUpgrade {
+                permil: u.permil,
+                turn_type: if is_lesson { None } else { u.stat.map(tt_of) },
+            })
+            .collect();
+        s.set_support_upgrades(&ups);
 
         let obj = if is_lesson {
             Objective::Lesson
         } else {
             Objective::Mean
         };
-        let rollouts_per_decision = (self.deals * 2).clamp(16, 48);
+        let rollouts_per_decision = match self.exam_rollouts {
+            Some(n) if !is_lesson => n.max(1),
+            _ => self.lesson_rollouts.unwrap_or((self.deals * 2).clamp(16, 48)).max(1),
+        };
         let mut hide_rng = Rng::seed_from_u64(battle_seed ^ 0x686964655f736565);
         let mut search_rng = Rng::seed_from_u64(battle_seed ^ 0x7365617263685f30);
 
@@ -2756,7 +2856,8 @@ impl<'a> SimState<'a> {
             None
         };
 
-        let (score, end_hp, _) = self.run_battle(
+self.lesson_stat = Some(chosen_idx);
+                let (score, end_hp, _) = self.run_battle(
             ls.turns as usize,
             mults,
             turn_types,
@@ -2766,6 +2867,7 @@ impl<'a> SimState<'a> {
             Some(eff_perfect),
             util,
         );
+        self.lesson_stat = None;
         self.stamina = end_hp;
         if self.stamina < self.min_hp_reached {
             self.min_hp_reached = self.stamina;
@@ -2778,10 +2880,25 @@ impl<'a> SimState<'a> {
         } else {
             ((score as i32) / 2).max(10)
         };
-        let total_bonus_pct = (self.info.growth_rate_permil.get(&chosen_stat) as f64 / 10.0)
-            + self.support.para_bonus_pct.get(&chosen_stat);
-        let final_stat_gain = ((raw_stat_gain as f64) * (1.0 + total_bonus_pct / 100.0)).round() as i32;
-        self.add_stat(&chosen_stat, final_stat_gain);
+        // レジェンドレッスン (`overflow_split: equal_all_three`): the chosen stat gets the clear score, and the
+        // score past clear is split in thirds over Vo/Da/Vi. SP tier 1 at PERFECT with the +90 cap: 85 + 165/3
+        // = 140 / 55 / 55, the figure human guides quote for W4 (tier 5: 455 + 345/3 = 570 / 115 / 115).
+        let (chosen_raw, each_raw) = if ls.overflow_split == "equal_all_three" && raw_stat_gain > ls.clear_score {
+            let third = (raw_stat_gain - ls.clear_score) / 3;
+            (ls.clear_score + third, third)
+        } else {
+            (raw_stat_gain, 0)
+        };
+        let mut final_stat_gain = 0;
+        for st in ["vo", "da", "vi"] {
+            let raw = if st == chosen_stat { chosen_raw } else { each_raw };
+            let bonus_pct = (self.info.growth_rate_permil.get(st) as f64 / 10.0) + self.support.para_bonus_pct.get(st);
+            let gain = ((raw as f64) * (1.0 + bonus_pct / 100.0)).round() as i32;
+            if st == chosen_stat {
+                final_stat_gain = gain;
+            }
+            self.add_stat(st, gain);
+        }
         let pp = ls.p_point_gain.max(80);
         self.p_points += pp;
         self.lesson_pp_base = pp;
@@ -3210,7 +3327,24 @@ impl<'a> SimState<'a> {
             .expect("exam_spec must exist for midterm/final");
 
         let mults = ex.score_mults(self.stats[0] as f64, self.stats[1] as f64, self.stats[2] as f64);
-        let turn_types = default_turns(mults, ex.turns as usize);
+        let turn_types = exam_turns(ex.weights, ex.turns as usize);
+        let rival_mult = self.challenge.rival_mult_after(
+            self.slot1_triggers,
+            self.school_end_triggers,
+            self.every3_triggers,
+        );
+        let mut rec = ExamTrace {
+            kind: kind.to_string(),
+            stats: self.stats,
+            stamina: self.stamina,
+            max_stamina: self.max_stamina,
+            deck: self.deck.clone(),
+            drinks: self.drinks.clone(),
+            mults: mults.as_array(),
+            turn_types: turn_types.iter().map(|t| t.as_str().to_string()).collect(),
+            rival_mult,
+            ..Default::default()
+        };
         let events = compile_gimmicks(&ex.gimmicks);
         let mut items = self.battle_item_effects(true);
         let enchants = self.enchant_effects(None, Some(kind));
@@ -3224,7 +3358,7 @@ impl<'a> SimState<'a> {
         };
         let fail_score = if kind == "midterm" {
             ex.target_score(ex.rank_threshold)
-                .map(|t| ((t as f64) * self.challenge.rival_score_mult).round() as i64)
+                .map(|t| ((t as f64) * rival_mult).round() as i64)
                 .unwrap_or(0)
         } else {
             0
@@ -3261,7 +3395,16 @@ impl<'a> SimState<'a> {
             self.min_hp_reached = self.stamina;
         }
 
-        let rank = rank_against_rivals(score, &ex, self.challenge.rival_score_mult, &mut self.rng);
+        let (rank, rivals) = rank_against_rivals(score, &ex, rival_mult, &mut self.rng);
+        rec.score = score;
+        rec.rank = rank;
+        rec.end_stamina = self.stamina;
+        rec.drinks_left = self.drinks.clone();
+        let mut sorted = rivals.clone();
+        sorted.sort_unstable_by(|a, b| b.cmp(a));
+        rec.pass_line = sorted.get((ex.rank_threshold as usize).saturating_sub(1)).copied().unwrap_or(0);
+        rec.rivals = rivals;
+        self.exam_log.push(rec);
         self.fire(MapEvent::AuditionEnd);
         (score, rank, ex)
     }
@@ -3385,9 +3528,10 @@ fn stat_jp(k: &str) -> &'static str {
     }
 }
 
-fn rank_against_rivals(score: i64, ex: &ExamSpec, rival_mult: f64, rng: &mut Rng) -> u8 {
+fn rank_against_rivals(score: i64, ex: &ExamSpec, rival_mult: f64, rng: &mut Rng) -> (u8, Vec<i64>) {
+    let mut drawn = Vec::with_capacity(ex.rivals.len());
     if ex.rivals.is_empty() {
-        return 1;
+        return (1, drawn);
     }
     let mut rank: u8 = 1;
     for r in &ex.rivals {
@@ -3401,8 +3545,9 @@ fn rank_against_rivals(score: i64, ex: &ExamSpec, rival_mult: f64, rng: &mut Rng
         if scaled > score {
             rank += 1;
         }
+        drawn.push(scaled);
     }
-    rank
+    (rank, drawn)
 }
 
 // ───────────────────────────── public runners ─────────────────────────────
@@ -3504,6 +3649,8 @@ pub fn simulate_produce_run(
         inner_workers: config.inner_workers.max(1),
         week_params,
         use_battle_utility: config.use_battle_utility,
+        exam_rollouts: config.exam_rollouts,
+        lesson_rollouts: config.lesson_rollouts,
         stats: initial_stats,
         stamina: max_stamina,
         max_stamina,
@@ -3528,6 +3675,7 @@ pub fn simulate_produce_run(
         exam_start_strength_param: 0,
         exam_start_fullpower_param: 0,
         exam_start_score_boost_pct: 0.0,
+        exam_log: Vec::new(),
         seed,
         world_rng: Rng::seed_from_u64(mix_seed(seed, 0, 1)),
         proc_rng: Rng::seed_from_u64(mix_seed(seed, 0, 4)),
@@ -3539,6 +3687,7 @@ pub fn simulate_produce_run(
         event_weeks: BTreeMap::new(),
         lesson_pp_base: 0,
         decision_counter: 0,
+        lesson_stat: None,
         acquisitions,
         offers: Vec::new(),
     };
@@ -3714,6 +3863,7 @@ pub fn simulate_produce_run(
         final_deck: sim.deck,
         final_drinks: sim.drinks,
         trace,
+        exams: sim.exam_log,
         acquisitions: sim.acquisitions,
         offers: sim.offers,
     })
@@ -3746,7 +3896,7 @@ pub fn run_batch(
         let mut out = Vec::with_capacity(n);
         for i in 0..n {
             let mut cfg_i = run_cfg.clone();
-            cfg_i.record_trace = config.record_trace && i == 0;
+            cfg_i.record_trace = config.record_trace;
             out.push(simulate_produce_run(env, &cfg_i, model, seed0 + i as u64)?);
         }
         out
@@ -3761,7 +3911,7 @@ pub fn run_batch(
                     let mut local = Vec::with_capacity(ch.len());
                     for &i in ch {
                         let mut cfg_i = cfg_ref.clone();
-                        cfg_i.record_trace = config.record_trace && i == 0;
+                        cfg_i.record_trace = config.record_trace;
                         local.push(simulate_produce_run(env, &cfg_i, model, seed0 + i as u64)?);
                     }
                     Ok(local)

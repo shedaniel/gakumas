@@ -186,6 +186,8 @@ pub fn new_state_with_pool<R: ExamRng>(
         perfect_score: None,
         fired_log: None,
         utility: None,
+        support_upgrades: None,
+        support_spent: (0, 0),
     };
 
     if start {
@@ -638,6 +640,31 @@ fn reshuffle_discard<R: ExamRng>(s: &mut State, rng: &mut R) {
     rng.shuffle_instances(&mut s.deck);
 }
 
+/// スキルカードサポート: equipped supports may upgrade a card as it enters the hand
+/// (`State::support_upgrades`; at most one success per support per turn).
+fn support_upgrade_roll<R: ExamRng>(s: &mut State, rng: &mut R, inst: usize) {
+    let Some(ups) = s.support_upgrades.clone() else {
+        return;
+    };
+    if s.pool.upgrade_of(s.cards[inst]).is_none() {
+        return;
+    }
+    if s.support_spent.0 != s.turn {
+        s.support_spent = (s.turn, 0);
+    }
+    let tt = s.turn_type(None);
+    for (k, u) in ups.iter().enumerate().take(32) {
+        if s.support_spent.1 & (1 << k) != 0 || u.turn_type.is_some_and(|t| Some(t) != tt) {
+            continue;
+        }
+        if (rng.gen_range(1000) as u32) < u.permil {
+            upgrade_inst(s, inst);
+            s.support_spent.1 |= 1 << k;
+            return;
+        }
+    }
+}
+
 pub fn draw_cards<R: ExamRng>(s: &mut State, rng: &mut R, n: usize) {
     for _ in 0..n {
         if s.deck.is_empty() {
@@ -651,6 +678,7 @@ pub fn draw_cards<R: ExamRng>(s: &mut State, rng: &mut R, n: usize) {
         };
         if s.hand.len() < HAND_MAX {
             s.hand.push(inst);
+            support_upgrade_roll(s, rng, inst);
             fire_triggers(s, rng, TriggerEvent::Move, "hand", 0, None, Some(inst), 0, None, false);
         } else {
             s.discard.push(inst);
