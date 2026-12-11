@@ -425,7 +425,7 @@ class _P:
         return mm
 
     def skip(self):
-        while self.i < len(self.s) and self.s[self.i] in "・,、 +)":
+        while self.i < len(self.s) and self.s[self.i] in "・,、 +)\n":
             self.i += 1
 
 
@@ -670,11 +670,11 @@ def _item(p: _P) -> list[Effect] | None:
         t = _trigger(p, limit=int(mm.group(1)) if mm.group(1) else None, turns=int(mm.group(2)) if mm.group(2) else None)
         return [t] if t else None
     if mm := p.m(r"(?:このターン|次のターン)(のターン終了時)?、?"):
-        return [Delayed(1, tuple(_seq(p)), bool(mm.group(1)))]
+        return [Delayed(1, tuple(_seq_line(p)), bool(mm.group(1)))]
     if mm := p.m(r"(\d+)ターン後(のターン終了時)?、"):
-        return [Delayed(int(mm.group(1)), tuple(_seq(p)), bool(mm.group(2)))]
+        return [Delayed(int(mm.group(1)), tuple(_seq_line(p)), bool(mm.group(2)))]
     if p.m(r"最終ターンのターン終了時、"):
-        return [Delayed(-1, tuple(_seq(p)), True)]
+        return [Delayed(-1, tuple(_seq_line(p)), True)]
     if p.m(r"成長:"):
         ev = _event(p)
         if not ev:
@@ -732,12 +732,14 @@ def _item(p: _P) -> list[Effect] | None:
         return []
     if p.m(r"アイドル固有Pアイテムの発動回数\+\d+"):
         return []  # ASSUMPTION: a no-op for the engine (the idol's own item fires at stage start only)
-    if mm := p.m(r"固定体力消費(\d+)"):
+    if mm := p.m(r"(?:固定体力消費|体力減少)(\d+)"):
         return [Consume("stamina", int(mm.group(1)))]
     if mm := p.m(r"最大体力の(\d+)%分固定体力消費"):
         return [LoseStamina(int(mm.group(1)))]
     if mm := p.m(r"体力消費(\d+)"):
         return [StaminaCostLine(int(mm.group(1)))]
+    if mm := p.m(r"全力値低下(\d+)"):
+        return [Consume("fullpower", int(mm.group(1)))]
     if mm := p.m(rf"({RES_RE})消費(\d+?)(?=\dターン目)") or p.m(rf"({RES_RE})消費(\d+)(?:ターン(?!目))?"):
         return [ResCost(RES[mm.group(1)], int(mm.group(2)))]
 
@@ -865,6 +867,8 @@ def _item(p: _P) -> list[Effect] | None:
         return [Zone("hold_pick", int(mm.group(2) or 1), src="pile" if "捨札" in mm.group(1) else "deck")]
     if mm := p.m(r"(山札か捨札|山札)にあるスキルカード(?:を)?(?:(\d+)枚(?:まで)?)?を?選択し、手札に移動"):
         return [Zone("hand_pick", int(mm.group(2) or 1), src="pile" if "捨札" in mm.group(1) else "deck")]
+    if mm := p.m(r"(山札か捨札|山札)にあるスキルカード(?:を)?(?:(\d+)枚(?:まで)?)?を?選択し、山札の一番上に移動"):
+        return [Zone("top_pick", int(mm.group(2) or 1), src="pile" if "捨札" in mm.group(1) else "deck")]
     if p.m(r"手札を選択し、保留に移動"):
         return [Zone("hold_hand")]
     if p.m(r"自身を保留に移動"):
@@ -877,6 +881,8 @@ def _item(p: _P) -> list[Effect] | None:
         return [Zone("gen_sleepy", int(mm.group(2) or 1) or 1, where="random" if "ランダム" in mm.group(1) else "top")]
     if mm := p.m(r"眠気を捨札に(?:(\d+)枚?)?生成"):
         return [Zone("gen_sleepy", int(mm.group(1) or 1) or 1, where="discard")]
+    if mm := p.m(r"([^・\n]+?)を山札のランダムな位置に(?:(\d+)枚?)?生成"):
+        return [Zone("gen_named", int(mm.group(2) or 1) or 1, where="random", name=mm.group(1))]
     if mm := p.m(r"手札を(\d+)枚まで選択し、山札の一番下に複製"):
         return [Zone("copy_hand_bottom", int(mm.group(1)))]
     if mm := p.m(r"(?:(山札か捨札|山札)の)?トラブルカード(?:(\d+)枚)?を除外に移動"):
@@ -894,19 +900,34 @@ def _item(p: _P) -> list[Effect] | None:
         return [Zone("play_gen_upgraded", src="unique" if mm.group(1) else "", name=mm.group(2) or "")]
     if mm := p.m(r"ランダムな強化済みスキルカード(?:\(([A-Z]+)\))?を、手札に生成"):
         return [Zone("gen_upgraded_to_hand", name=mm.group(1) or "")]
-    if mm := p.m(r"ランダムな(?:山札か捨札(?:にある|の)?)(アクティブ)?スキルカード(?:\((\w+)\))?(?:(\d+)枚)?を山札の一番上に移動"):
-        return [Zone("move_random", int(mm.group(3) or 1), src="pile", where="top", name=(mm.group(1) and "active") or mm.group(2) or "")]
+    if mm := p.m(r"ランダムな(?:山札か捨札(?:にある|の)?)(アクティブ|メンタル|(?:強気|温存|全力|好印象|元気|集中|好調|やる気)効果の)?スキルカード(?:\((\w+)\))?(?:(\d+)枚)?を(山札の一番上|手札)に移動"):
+        flt_raw = mm.group(1) or ""
+        if flt_raw == "アクティブ":
+            flt = "active"
+        elif flt_raw == "メンタル":
+            flt = "mental"
+        elif flt_raw.endswith("効果の"):
+            base = flt_raw[:-3]
+            flt = "tag:" + (STANCES.get(base) or RES[base])
+        else:
+            flt = mm.group(2) or ""
+        where = "hand" if mm.group(4) == "手札" else "top"
+        return [Zone("move_random", int(mm.group(3) or 1), src="pile", where=where, name=flt)]
     if mm := p.m(r"ランダムな手札にある(アクティブ|メンタル)?スキルカード\((\w+)\)(\d+)枚をコストを消費せず使用"):
         flt = ({"アクティブ": "active", "メンタル": "mental"}[mm.group(1)] + "+" if mm.group(1) else "") + mm.group(2)
         return [Zone("play_random_hand", int(mm.group(3)), name=flt)]
-    if mm := p.m(r"除外にある(.+?)(?:\+)?(\d+)枚を手札に移動"):
-        return [Zone("move_named", int(mm.group(2)), src="removed", where="hand", name=mm.group(1))]
-    if mm := p.m(r"山札か捨札にある(.+?)(?:\+)?(\d+)?枚?を手札に移動"):
+    if mm := p.m(r"除外にある([^・\n]+?)(?:\+)?(?:(\d+)枚)?を手札に移動"):
+        return [Zone("move_named", int(mm.group(2) or 1), src="removed", where="hand", name=mm.group(1))]
+    if mm := p.m(r"除外以外にある([^・\n]+?)(?:\+)?(?:(\d+)枚)?を手札に移動"):
+        return [Zone("move_named", int(mm.group(2) or 1), src="non_removed", where="hand", name=mm.group(1))]
+    if mm := p.m(r"山札か捨札にある([^・\n]+?)(?:\+)?(?:(\d+)枚)?を手札に移動"):
         return [Zone("move_named", int(mm.group(2) or 1), src="pile", where="hand", name=mm.group(1))]
-    if mm := p.m(r"(.+?)を山札の一番上に(生成|移動)"):
+    if mm := p.m(r"([^・\n]+?)を山札の一番上に(生成|移動)"):
         return [Zone("gen_named" if mm.group(2) == "生成" else "move_named", where="top", name=mm.group(1))]
-    if mm := p.m(r"([^、・]+?)を保留に移動"):
+    if mm := p.m(r"([^、・\n]+?)を保留に移動"):
         return [Zone("move_named", where="held", name=mm.group(1))]
+    if mm := p.m(r"([^、・\n]+?)を手札に移動"):
+        return [Zone("move_named", where="hand", name=mm.group(1))]
     if mm := p.m(r"次に使用する(アクティブ)?スキルカードの効果をもう(\d+)回発動(?:\((\d+)回(?:・(\d+)ターン)?\))?"):
         # the (N回) can be cut off by the schedule read: then one use, the least the text promises
         return [RepeatNext(int(mm.group(2)), bool(mm.group(1)), int(mm.group(3) or 1), int(mm.group(4)) if mm.group(4) else None)]
@@ -936,6 +957,17 @@ def _item(p: _P) -> list[Effect] | None:
     return None
 
 
+def _seq_line(p: _P) -> list[Effect]:
+    """Parse effects up to the next newline (keeping single-line `・`-joined delayed clauses together,
+    while preventing a separate following bullet line such as `固定体力消費2` from being swallowed)."""
+    nl = p.s.find("\n", p.i)
+    if nl == -1:
+        return _seq(p)
+    sub = _P(p.s[p.i:nl])
+    p.i = nl + 1
+    return _seq(sub)
+
+
 def _seq(p: _P) -> list[Effect]:
     out: list[Effect] = []
     while True:
@@ -946,7 +978,7 @@ def _seq(p: _P) -> list[Effect]:
         r = _item(p)
         if r is None:
             p.i = save
-            out.append(Unknown(p.rest()))
+            out.append(Unknown(p.rest().replace("\n", "・")))
             p.i = len(p.s)
             return out
         out.extend(r)
@@ -966,9 +998,9 @@ def parse_stage_text(text: str | list[str] | tuple[str, ...]) -> list[Effect]:
     lines = [text] if isinstance(text, str) else list(text)
     # a space before 'Nターン後' (or OCR gluing '+1' to '6ターン後') separates two parts
     lines = [re.sub(r"\s+(?=\d+ターン後)", "、", x) for x in lines]
-    s = "・".join(n for x in lines if (n := normalise(x)))
+    s = "\n".join(n for x in lines if (n := normalise(x)))
     s = re.sub(r"(使用数追加\+\d)(?=\d+ターン後)", r"\1、", s)
-    s = s.replace("、・", "、")
+    s = s.replace("、\n", "、")
     s = re.sub(r"【[^】]*?(ボーカル|ダンス|ビジュアル)ターンのみ】", r"\1ターンなら、", s)
     limit = until = None
     for m in _LIMIT.finditer(s):
@@ -976,14 +1008,14 @@ def parse_stage_text(text: str | list[str] | tuple[str, ...]) -> list[Effect]:
             limit = int(m.group(1))
         else:
             until = int(m.group(2))
-    s = _LIMIT.sub("", s).strip("・,、")
+    s = _LIMIT.sub("", s).strip("・,、\n")
     if not s or _junk(s):
         return []
     p = _P(s)
     if p.m(r"(?:試験・ステージ|試験・オーディション|試験|レッスン)開始[時後]、"):
         # each 'Nターン後、' counts from the stage start, so read the parts one by one (not nested)
         body: list[Effect] = []
-        for part in re.split(r"[・、](?=\d+ターン後、)", p.rest()):
+        for part in re.split(r"[・、\n](?=\d+ターン後、)", p.rest()):
             body.extend(_seq(_P(part)))
         return [StageStart(tuple(body))]
     if not s.startswith("以降"):

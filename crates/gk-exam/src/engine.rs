@@ -866,6 +866,34 @@ fn apply_zone<R: ExamRng>(
                 }
             }
         }
+        "gen_named" => {
+            let cid = s.pool.id_by_name(name).or_else(|| {
+                s.pool
+                    .cards()
+                    .iter()
+                    .enumerate()
+                    .find(|(_, c)| c.name.starts_with(name))
+                    .map(|(idx, _)| crate::CardId(idx as u16))
+            });
+            if let Some(cid) = cid {
+                let limit = count.max(1);
+                let is_trouble = s.pool.get(cid).card_type == CardType::Trouble;
+                for _ in 0..limit {
+                    let inst = new_card_inst(s, cid);
+                    if is_trouble {
+                        s.trouble += 1;
+                    }
+                    if where_ == "top" {
+                        s.deck.push(inst);
+                    } else if where_ == "discard" {
+                        s.discard.push(inst);
+                    } else {
+                        let pos = rng.gen_range(s.deck.len() + 1);
+                        s.deck.insert(pos, inst);
+                    }
+                }
+            }
+        }
         "unremove" => {
             let mut moved = Vec::new();
             let mut stay = SmallVec::<[usize; 16]>::new();
@@ -1036,6 +1064,36 @@ fn apply_zone<R: ExamRng>(
                 fire_triggers(s, rng, TriggerEvent::Move, "hand", 0, None, Some(best), 0, None, false);
             }
         }
+        "top_pick" => {
+            let sleepy_id = s.pool.sleepy_id();
+            let mut picked_set = HashSet::new();
+            for _ in 0..count {
+                let raw_pool: Vec<usize> = if src == "deck" {
+                    s.deck.to_vec()
+                } else {
+                    let mut p = Vec::with_capacity(s.deck.len() + s.discard.len());
+                    p.extend_from_slice(&s.deck);
+                    p.extend_from_slice(&s.discard);
+                    p
+                };
+                let pool: Vec<usize> = raw_pool
+                    .into_iter()
+                    .filter(|&i| s.cards[i] != sleepy_id && Some(i) != owner && !picked_set.contains(&i))
+                    .collect();
+                if pool.is_empty() {
+                    break;
+                }
+                let opts: Vec<Option<usize>> = distinct(s, &pool).into_iter().map(Some).collect();
+                let Some(best) = choose(s, rng, op, &opts) else {
+                    break;
+                };
+                picked_set.insert(best);
+                if !remove_one(&mut s.deck, best) {
+                    remove_one(&mut s.discard, best);
+                }
+                s.deck.push(best);
+            }
+        }
         "hold_self" => {
             if let Some(own) = owner {
                 if remove_one(&mut s.discard, own) {
@@ -1141,10 +1199,20 @@ fn apply_zone<R: ExamRng>(
         }
         "move_random" => {
             for _ in 0..count {
+                if where_ == "hand" && s.hand.len() >= HAND_MAX {
+                    break;
+                }
                 let mut pool = Vec::new();
                 for &i in s.deck.iter().chain(s.discard.iter()) {
                     let c = s.card(i);
-                    if name.is_empty() || c.card_type.as_str() == name || c.rarity == name {
+                    let matched = if name.is_empty() {
+                        true
+                    } else if let Some(tag) = name.strip_prefix("tag:") {
+                        c.tags.contains(tag)
+                    } else {
+                        c.card_type.as_str() == name || c.rarity == name
+                    };
+                    if matched {
                         pool.push(i);
                     }
                 }
@@ -1155,7 +1223,12 @@ fn apply_zone<R: ExamRng>(
                 if !remove_one(&mut s.deck, pick) {
                     remove_one(&mut s.discard, pick);
                 }
-                s.deck.push(pick);
+                if where_ == "hand" {
+                    s.hand.push(pick);
+                    fire_triggers(s, rng, TriggerEvent::Move, "hand", 0, None, Some(pick), 0, None, false);
+                } else {
+                    s.deck.push(pick);
+                }
             }
         }
         "move_named" if src == "removed" && (where_ == "hand" || where_ == "held") => {
@@ -1233,6 +1306,27 @@ fn apply_zone<R: ExamRng>(
                         fire_triggers(s, rng, TriggerEvent::Move, "held", 0, None, Some(i), 0, None, false);
                     }
                     moved += 1;
+                }
+            }
+            if where_ == "hand" && (src.is_empty() || src == "non_removed") && moved < limit {
+                let held_copy = s.held.clone();
+                for i in held_copy {
+                    if moved >= limit || s.hand.len() >= HAND_MAX {
+                        break;
+                    }
+                    let matched = if is_idol_unique {
+                        s.card(i).unique
+                    } else {
+                        s.card(i).name.starts_with(name)
+                    };
+                    if matched {
+                        if let Some(pos) = s.held.iter().position(|&x| x == i) {
+                            s.held.remove(pos);
+                        }
+                        s.hand.push(i);
+                        fire_triggers(s, rng, TriggerEvent::Move, "hand", 0, None, Some(i), 0, None, false);
+                        moved += 1;
+                    }
                 }
             }
             if where_ == "held" && moved < limit {

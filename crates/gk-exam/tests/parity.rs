@@ -1707,3 +1707,148 @@ fn hand_trouble_ge_and_agitato_plus() {
     apply(&mut s, Action::Play(sleepy_idx), &mut rng);
     assert_eq!((s.genki, s.score, s.focus), (1, 8, 2));
 }
+
+#[test]
+fn sumika_tsubasa_and_atashitachi_no_yakusoku_items() {
+    use gk_rules::load_item_db;
+
+    let rules_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../server/gk/exam/rules");
+    let lib = load_cards(&rules_dir).expect("load real cards");
+    let items = load_item_db(&rules_dir).expect("load real items");
+
+    // 1. 翼 (Campus mode!! Sumika): after リスタート with genki>=7 -> impression x1.5, immediate -2 stamina,
+    //    next turn move また、飛べる from removed to hand.
+    let tsubasa = &items["翼"];
+    assert_eq!(tsubasa.status.as_deref(), Some("ok"));
+    let deck = vec![
+        lib["また、飛べる"].clone(),
+        lib["リスタート"].clone(),
+        lib["アピールの基本"].clone(),
+        lib["アピールの基本"].clone(),
+    ];
+    let mut rng = Rng::seed_from_u64(11);
+    let mut s = new_state(&deck, &[1.0; 4], 30, &mut rng, None, Some(&lib), false);
+    add_stage(&mut s, &BTreeMap::new(), &[tsubasa.rules.clone()], None, 0, 0);
+    begin(&mut s, &mut rng);
+
+    // Ensure また、飛べる and リスタート are in hand for deterministic test
+    let fly_i = (0..s.cards.len()).find(|&i| s.card(i).name == "また、飛べる").unwrap();
+    let restart_i = (0..s.cards.len()).find(|&i| s.card(i).name == "リスタート").unwrap();
+    s.deck.retain(|x| *x != fly_i && *x != restart_i);
+    s.hand.retain(|x| *x != fly_i && *x != restart_i);
+    s.hand.push(fly_i);
+    s.hand.push(restart_i);
+    s.genki = 12; // また、飛べる (cost 4, +1) -> 9; リスタート (cost 4, +2) -> 7 (>=7) without touching stamina
+    let hp_before = s.stamina;
+
+    apply(&mut s, Action::Play(fly_i), &mut rng);
+    assert!(s.removed.contains(&fly_i), "また、飛べる is once and should be removed");
+    assert_eq!(s.impression, 3);
+    apply(&mut s, Action::Play(restart_i), &mut rng);
+    // impression: 3 + 3 = 6, then x1.5 = 9; immediate fixed stamina cost 2
+    assert_eq!(s.impression, 9);
+    assert_eq!(s.stamina, hp_before - 2, "翼 base must apply 固定体力消費2 immediately");
+    assert!(s.skipped.is_empty(), "翼 had skipped ops: {:?}", s.skipped);
+
+    // Advance to turn 2: また、飛べる should move from removed back into hand
+    end_turn(&mut s, &mut rng);
+    assert!(s.hand.contains(&fly_i), "また、飛べる should be moved from removed to hand next turn");
+    assert!(!s.removed.contains(&fly_i));
+
+    // 2. あたしたちの約束 (ときめきエモーション Sumika): turn end with fullpower_total>=13 ->
+    //    いつもあなたの隣で times +1, immediate -1 stamina, next turn move it to hand (even from held).
+    let yakusoku = &items["あたしたちの約束"];
+    assert_eq!(yakusoku.status.as_deref(), Some("ok"));
+    let deck2 = vec![
+        lib["いつもあなたの隣で"].clone(),
+        lib["アピールの基本"].clone(),
+        lib["アピールの基本"].clone(),
+        lib["アピールの基本"].clone(),
+    ];
+    let mut rng2 = Rng::seed_from_u64(22);
+    let mut s2 = new_state(&deck2, &[1.0; 4], 30, &mut rng2, None, Some(&lib), false);
+    add_stage(&mut s2, &BTreeMap::new(), &[yakusoku.rules.clone()], None, 0, 0);
+    begin(&mut s2, &mut rng2);
+
+    let tonari_i = (0..s2.cards.len()).find(|&i| s2.card(i).name == "いつもあなたの隣で").unwrap();
+    s2.deck.retain(|x| *x != tonari_i);
+    s2.hand.retain(|x| *x != tonari_i);
+    s2.held.push(tonari_i);
+    s2.fullpower_total = 13;
+    let hp2_before = s2.stamina;
+
+    end_turn(&mut s2, &mut rng2);
+    assert_eq!(s2.mods[tonari_i].times, 1);
+    assert_eq!(s2.stamina, hp2_before - 1);
+    assert!(s2.hand.contains(&tonari_i), "いつもあなたの隣で should move from held to hand on next turn");
+    assert!(!s2.held.contains(&tonari_i));
+    assert!(s2.skipped.is_empty(), "あたしたちの約束 had skipped ops: {:?}", s2.skipped);
+}
+
+#[test]
+fn legend_top_pick_gen_named_and_move_random_hand() {
+    let rules_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../server/gk/exam/rules");
+    let lib = load_cards(&rules_dir).expect("load real cards");
+
+    // 1. 好きを集める一番星: top_pick x2 from pile
+    let deck1 = vec![
+        lib["好きを集める一番星"].clone(),
+        lib["アピールの基本"].clone(),
+        lib["ポーズの基本"].clone(),
+        lib["表現の基本"].clone(),
+        lib["アピールの基本+"].clone(),
+    ];
+    let mut rng1 = Rng::seed_from_u64(3);
+    let mut s1 = new_state(&deck1, &[1.0; 3], 30, &mut rng1, None, Some(&lib), true);
+    let star1 = s1.hand.iter().copied().find(|&i| s1.card(i).name == "好きを集める一番星").unwrap();
+    apply(&mut s1, Action::Play(star1), &mut rng1);
+    assert_eq!(s1.focus, 7);
+    assert!(s1.skipped.is_empty(), "好きを集める一番星 skipped: {:?}", s1.skipped);
+
+    // 2. 笑顔を生み出す一番星: gen_named x5 微熱ノスタルジー into deck, next turn move one to hand
+    let deck2 = vec![
+        lib["笑顔を生み出す一番星"].clone(),
+        lib["アピールの基本"].clone(),
+        lib["アピールの基本"].clone(),
+        lib["アピールの基本"].clone(),
+    ];
+    let mut rng2 = Rng::seed_from_u64(4);
+    let mut s2 = new_state(&deck2, &[1.0; 3], 30, &mut rng2, None, Some(&lib), true);
+    let star2 = s2.hand.iter().copied().find(|&i| s2.card(i).name == "笑顔を生み出す一番星").unwrap();
+    let count_before = s2.cards.len();
+    apply(&mut s2, Action::Play(star2), &mut rng2);
+    assert_eq!(s2.cards.len(), count_before + 5, "should generate 5 微熱ノスタルジー instances");
+    assert!(s2.skipped.is_empty(), "笑顔を生み出す一番星 skipped: {:?}", s2.skipped);
+    end_turn(&mut s2, &mut rng2);
+    assert!(
+        s2.hand.iter().any(|&i| s2.card(i).name.starts_with("微熱ノスタルジー")),
+        "next turn should move 微熱ノスタルジー into hand"
+    );
+
+    // 3. move_random to hand with rarity ("SSR") and tag ("tag:strength")
+    let mut ssr_card = mk_card("ssr_strength", vec![Effect::Stance { kind: StanceKind::Strength, level: 1 }]);
+    ssr_card.rarity = "SSR".to_string();
+    ssr_card.tags.insert("strength".to_string());
+    let plain = mk_card("plain", vec![score_eff(1)]);
+    let (mut s3, mut rng3) = make_state(vec![plain.clone(), plain.clone(), plain.clone(), ssr_card], &[1.0; 2], 30, 5, None);
+    let ssr_i = (0..s3.cards.len()).find(|&i| s3.card(i).name == "ssr_strength").unwrap();
+    s3.hand.retain(|x| *x != ssr_i);
+    if !s3.deck.contains(&ssr_i) && !s3.discard.contains(&ssr_i) {
+        s3.discard.push(ssr_i);
+    }
+    apply_effects(
+        &mut s3,
+        &[Effect::Zone {
+            op: "move_random".to_string(),
+            n: 1,
+            src: "pile".to_string(),
+            where_: "hand".to_string(),
+            name: "tag:strength".to_string(),
+        }],
+        &mut rng3,
+        None,
+        0,
+    );
+    assert!(s3.hand.contains(&ssr_i), "move_random tag:strength should move ssr_strength into hand");
+    assert!(s3.skipped.is_empty());
+}

@@ -3418,11 +3418,11 @@
   "rules": [
    {"do": "gain", "res": "focus", "amount": 7},
    {"do": "extra_play"},
-   {"do": "unknown", "text": "山札か捨札にあるスキルカードを2枚まで選択し、山札の一番上に移動"}
+   {"do": "zone", "op": "top_pick", "n": 2, "src": "pile"}
   ],
-  "rule_text": "cost 0\nonce, unique, starts in hand\non use: gain focus +7; plays +1; ?「山札か捨札にあるスキルカードを2枚まで選択し、山札の一番上に移動」",
+  "rule_text": "cost 0\nonce, unique, starts in hand\non use: gain focus +7; plays +1; zone top_pick x2 from pile",
   "source_text": ["レッスン開始時手札に入る", "集中+7", "スキルカード使用数追加+1", "山札か捨札にあるスキルカードを2枚まで選択し、山札の一番上に移動"],
-  "status": "partial"
+  "status": "ok"
  },
  "舞台で輝く一番星": {
   "plan": "センス",
@@ -9433,12 +9433,12 @@
   "rules": [
    {"do": "gain", "res": "impression", "amount": 10},
    {"do": "extra_play"},
-   {"do": "unknown", "text": "微熱ノスタルジーを山札のランダムな位置に5枚生成"},
-   {"do": "delayed", "turns": 1, "then": [{"do": "unknown", "text": "除外以外にある微熱ノスタルジーを手札に移動"}]}
+   {"do": "zone", "op": "gen_named", "n": 5, "where": "random", "name": "微熱ノスタルジー"},
+   {"do": "delayed", "turns": 1, "then": [{"do": "zone", "op": "move_named", "src": "non_removed", "where": "hand", "name": "微熱ノスタルジー"}]}
   ],
-  "rule_text": "cost 0\nonce, unique, starts in hand\non use: gain impression +10; plays +1; ?「微熱ノスタルジーを山札のランダムな位置に5枚生成」; next turn: ?「除外以外にある微熱ノスタルジーを手札に移動」",
+  "rule_text": "cost 0\nonce, unique, starts in hand\non use: gain impression +10; plays +1; zone gen_named x5 to random 「微熱ノスタルジー」; next turn: zone move_named from non_removed to hand 「微熱ノスタルジー」",
   "source_text": ["レッスン開始時手札に入る", "好印象+10", "スキルカード使用数追加+1", "微熱ノスタルジー♡を山札のランダムな位置に5枚生成", "次のターン、除外以外にある微熱ノスタルジーを手札に移動"],
-  "status": "partial"
+  "status": "ok"
  },
  "証明し続ける一番星": {
   "plan": "ロジック",
@@ -9451,9 +9451,9 @@
   "flags": ["once", "unique", "start_in_hand"],
   "rules": [
    {"do": "extra_play"},
-   {"do": "trigger", "event": "gain", "then": [{"do": "zone", "op": "move_named", "where": "top", "name": "ランダムな山札か捨札にあるメンタルスキルカード1枚"}], "filter": "motivation", "turns": 5, "direct": true}
+   {"do": "trigger", "event": "gain", "then": [{"do": "zone", "op": "move_random", "src": "pile", "where": "top", "name": "mental"}], "filter": "motivation", "turns": 5, "direct": true}
   ],
-  "rule_text": "cost 0\nonce, unique, starts in hand\non use: plays +1; whenever direct motivation gained (for 5 turns): zone move_named to top 「ランダムな山札か捨札にあるメンタルスキルカード1枚」",
+  "rule_text": "cost 0\nonce, unique, starts in hand\non use: plays +1; whenever direct motivation gained (for 5 turns): zone move_random from pile to top 「mental」",
   "source_text": ["レッスン開始時手札に入る", "スキルカード使用数追加+1", "以降の5ターンの間、直接効果でやる気が増加後、ランダムな山札か捨札にあるメンタルスキルカード1枚を山札の一番上に移動"],
   "status": "ok"
  },

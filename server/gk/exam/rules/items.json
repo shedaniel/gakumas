@@ -495,11 +495,11 @@
   "rarity": "SR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "unknown", "text": "体力減少1・集中+3"}], "limit": 2, "cond": {"test": "res", "res": "genki", "op": "=="}}
+   {"do": "trigger", "event": "turn_start", "then": [{"do": "consume", "res": "stamina", "amount": 1}, {"do": "gain", "res": "focus", "amount": 3}], "limit": 2, "cond": {"test": "res", "res": "genki", "op": "=="}}
   ],
-  "rule_text": "whenever turn start, if genki=0 (max 2): ?「体力減少1・集中+3」",
+  "rule_text": "whenever turn start, if genki=0 (max 2): [consume stamina 1; gain focus +3]",
   "source_text": ["ターン開始時、元気が0の場合、", "体力減少1", "集中+3", "（レッスン内2回）"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0054.png"
  },
  "私の「初」の楽譜+": {
@@ -507,11 +507,11 @@
   "rarity": "SR",
   "upgraded": true,
   "rules": [
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "unknown", "text": "体力減少1・集中+4"}], "limit": 2, "cond": {"test": "res", "res": "genki", "op": "=="}}
+   {"do": "trigger", "event": "turn_start", "then": [{"do": "consume", "res": "stamina", "amount": 1}, {"do": "gain", "res": "focus", "amount": 4}], "limit": 2, "cond": {"test": "res", "res": "genki", "op": "=="}}
   ],
-  "rule_text": "whenever turn start, if genki=0 (max 2): ?「体力減少1・集中+4」",
+  "rule_text": "whenever turn start, if genki=0 (max 2): [consume stamina 1; gain focus +4]",
   "source_text": ["ターン開始時、元気が0の場合、", "体力減少1", "集中+4", "（レッスン内2回）"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0055.png"
  },
  "お気にのスニーカー": {
@@ -3199,11 +3199,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "unknown", "text": "ランダムな山札か捨札にあるスキルカード(SSR)を手札に移動・好調の20%分集中増加・固定体力消費1"}], "limit": 3, "cond": {"test": "turns_left_le", "value": 3}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "zone", "op": "move_random", "src": "pile", "where": "hand", "name": "SSR"}, {"do": "convert", "src": "good", "pct": 20, "dst": "focus"}, {"do": "consume", "res": "stamina", "amount": 1}], "limit": 3, "cond": {"test": "turns_left_le", "value": 3}}
   ],
-  "rule_text": "whenever turn start after the draw, if turns left<=3 (max 3): ?「ランダムな山札か捨札にあるスキルカード(SSR)を手札に移動・好調の20%分集中増加・固定体力消費1」",
+  "rule_text": "whenever turn start after the draw, if turns left<=3 (max 3): [zone move_random from pile to hand 「SSR」; gain focus +20% of good; consume stamina 1]",
   "source_text": ["残り3ターン以内のターン開始後、", "ランダムな山札か捨札にあるスキルカード（SSR）を手札に移動", "好調の20%分集中増加", "固定体力消費1", "（レッスン内3回）"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0241.png"
  },
  "届けたい想い+": {
@@ -3211,11 +3211,11 @@
   "rarity": "SSR",
   "upgraded": true,
   "rules": [
-   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "unknown", "text": "ランダムな山札か捨札にあるスキルカード(SSR)を手札に移動・好調の30%分集中増加・固定体力消費1"}], "limit": 3, "cond": {"test": "turns_left_le", "value": 3}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "zone", "op": "move_random", "src": "pile", "where": "hand", "name": "SSR"}, {"do": "convert", "src": "good", "pct": 30, "dst": "focus"}, {"do": "consume", "res": "stamina", "amount": 1}], "limit": 3, "cond": {"test": "turns_left_le", "value": 3}}
   ],
-  "rule_text": "whenever turn start after the draw, if turns left<=3 (max 3): ?「ランダムな山札か捨札にあるスキルカード(SSR)を手札に移動・好調の30%分集中増加・固定体力消費1」",
+  "rule_text": "whenever turn start after the draw, if turns left<=3 (max 3): [zone move_random from pile to hand 「SSR」; gain focus +30% of good; consume stamina 1]",
   "source_text": ["残り3ターン以内のターン開始後、", "ランダムな山札か捨札にあるスキルカード（SSR）を手札に移動", "好調の30%分集中増加", "固定体力消費1", "（レッスン内3回）"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0242.png"
  },
  "水も滴る王子様": {
@@ -3623,11 +3623,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "use", "then": [{"do": "extra_play"}, {"do": "unknown", "text": "除外にあるダークヒーローの誕生を手札に移動・好調7ターン・固定体力消費3"}], "filter": "name:演出計画", "limit": 1}
+   {"do": "trigger", "event": "use", "then": [{"do": "extra_play"}, {"do": "zone", "op": "move_named", "src": "removed", "where": "hand", "name": "ダークヒーローの誕生"}, {"do": "gain", "res": "good", "amount": 7}, {"do": "consume", "res": "stamina", "amount": 3}], "filter": "name:演出計画", "limit": 1}
   ],
-  "rule_text": "whenever card use [name:演出計画] (max 1): [plays +1; ?「除外にあるダークヒーローの誕生を手札に移動・好調7ターン・固定体力消費3」]",
+  "rule_text": "whenever card use [name:演出計画] (max 1): [plays +1; zone move_named from removed to hand 「ダークヒーローの誕生」; gain good +7; consume stamina 3]",
   "source_text": ["演出計画使用時、", "スキルカード使用数追加+1", "除外にあるダークヒーローの誕生を手札に移動", "好調7ターン", "固定体力消費3", "（レッスン内1回）"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0245.png"
  },
  "あの頃憧れたヒーロ一": {
@@ -3635,11 +3635,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "use", "then": [{"do": "extra_play"}, {"do": "unknown", "text": "除外にあるダークヒーローの誕生を手札に移動・好調7ターン・固定体力消費3"}], "filter": "name:演出計画", "limit": 1}
+   {"do": "trigger", "event": "use", "then": [{"do": "extra_play"}, {"do": "zone", "op": "move_named", "src": "removed", "where": "hand", "name": "ダークヒーローの誕生"}, {"do": "gain", "res": "good", "amount": 7}, {"do": "consume", "res": "stamina", "amount": 3}], "filter": "name:演出計画", "limit": 1}
   ],
-  "rule_text": "whenever card use [name:演出計画] (max 1): [plays +1; ?「除外にあるダークヒーローの誕生を手札に移動・好調7ターン・固定体力消費3」]",
+  "rule_text": "whenever card use [name:演出計画] (max 1): [plays +1; zone move_named from removed to hand 「ダークヒーローの誕生」; gain good +7; consume stamina 3]",
   "source_text": ["演出計画使用時、", "スキルカード使用数追加+1", "除外にあるダークヒーローの誕生を手札に移動", "好調7ターン", "固定体力消費3", "（レッスン内1回）"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0245.png"
  },
  "あの頃憧れたヒーロー+": {
@@ -3647,11 +3647,11 @@
   "rarity": "SSR",
   "upgraded": true,
   "rules": [
-   {"do": "trigger", "event": "use", "then": [{"do": "extra_play"}, {"do": "unknown", "text": "除外にあるダークヒーローの誕生を手札に移動・好調9ターン"}], "filter": "name:演出計画", "limit": 1}
+   {"do": "trigger", "event": "use", "then": [{"do": "extra_play"}, {"do": "zone", "op": "move_named", "src": "removed", "where": "hand", "name": "ダークヒーローの誕生"}, {"do": "gain", "res": "good", "amount": 9}], "filter": "name:演出計画", "limit": 1}
   ],
-  "rule_text": "whenever card use [name:演出計画] (max 1): [plays +1; ?「除外にあるダークヒーローの誕生を手札に移動・好調9ターン」]",
+  "rule_text": "whenever card use [name:演出計画] (max 1): [plays +1; zone move_named from removed to hand 「ダークヒーローの誕生」; gain good +9]",
   "source_text": ["演出計画使用時、", "スキルカード使用数追加+1", "除外にあるダークヒーローの誕生を手札に移動", "好調9ターン", "（レッスン内1回）"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0246.png"
  },
  "ひろがる未来へ": {
@@ -3659,9 +3659,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "cost_buff", "then": [{"do": "gain", "res": "focus", "amount": 2}, {"do": "delayed", "turns": 1, "then": [{"do": "draw"}, {"do": "res_cost", "res": "good", "amount": 1}]}], "cond": {"test": "res", "res": "good", "value": 3}}
+   {"do": "trigger", "event": "cost_buff", "then": [{"do": "gain", "res": "focus", "amount": 2}, {"do": "delayed", "turns": 1, "then": [{"do": "draw"}]}, {"do": "res_cost", "res": "good", "amount": 1}], "cond": {"test": "res", "res": "good", "value": 3}}
   ],
-  "rule_text": "whenever buff spent for a cost, if good>=3: [gain focus +2; next turn: [draw 1; cost good 1]]",
+  "rule_text": "whenever buff spent for a cost, if good>=3: [gain focus +2; next turn: draw 1; cost good 1]",
   "source_text": ["スキルカードコストで強化状態を消費した時、好調が3ターン以上の場合、", "集中+2", "次のターン、スキルカードを引く", "好調消費1"],
   "status": "ok",
   "icon": "icons/item/0247.png"
@@ -3671,9 +3671,9 @@
   "rarity": "SSR",
   "upgraded": true,
   "rules": [
-   {"do": "trigger", "event": "cost_buff", "then": [{"do": "gain", "res": "focus", "amount": 2}, {"do": "delayed", "turns": 1, "then": [{"do": "draw", "n": 2}, {"do": "res_cost", "res": "good", "amount": 1}]}], "cond": {"test": "res", "res": "good", "value": 3}}
+   {"do": "trigger", "event": "cost_buff", "then": [{"do": "gain", "res": "focus", "amount": 2}, {"do": "delayed", "turns": 1, "then": [{"do": "draw", "n": 2}]}, {"do": "res_cost", "res": "good", "amount": 1}], "cond": {"test": "res", "res": "good", "value": 3}}
   ],
-  "rule_text": "whenever buff spent for a cost, if good>=3: [gain focus +2; next turn: [draw 2; cost good 1]]",
+  "rule_text": "whenever buff spent for a cost, if good>=3: [gain focus +2; next turn: draw 2; cost good 1]",
   "source_text": ["スキルカードコストで強化状態を消費した時、好調が3ターン以上の場合、", "集中+2", "次のターン、スキルカードを2枚引く", "好調消費1"],
   "status": "ok",
   "icon": "icons/item/0248.png"
@@ -5357,11 +5357,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "used", "then": [{"do": "mul_res", "res": "impression", "factor": 1.5}, {"do": "delayed", "turns": 1, "then": [{"do": "unknown", "text": "除外にあるまた、飛べるを手札に移動・固定体力消費2"}]}], "filter": "name:リスタート", "limit": 2, "cond": {"test": "res", "res": "genki", "value": 7}}
+   {"do": "trigger", "event": "used", "then": [{"do": "mul_res", "res": "impression", "factor": 1.5}, {"do": "delayed", "turns": 1, "then": [{"do": "zone", "op": "move_named", "src": "removed", "where": "hand", "name": "また、飛べる"}]}, {"do": "consume", "res": "stamina", "amount": 2}], "filter": "name:リスタート", "limit": 2, "cond": {"test": "res", "res": "genki", "value": 7}}
   ],
-  "rule_text": "whenever after card use [name:リスタート], if genki>=7 (max 2): [multiply impression x1.5; next turn: ?「除外にあるまた、飛べるを手札に移動・固定体力消費2」]",
+  "rule_text": "whenever after card use [name:リスタート], if genki>=7 (max 2): [multiply impression x1.5; next turn: zone move_named from removed to hand 「また、飛べる」; consume stamina 2]",
   "source_text": ["リスタート使用後、元気が7以上の場合、", "好印象1.5倍", "次のターン、除外にあるまた、飛べるを手札に移動", "固定体力消費2", "（レッスン内2回）"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0315.png"
  },
  "翼+": {
@@ -5369,11 +5369,11 @@
   "rarity": "SSR",
   "upgraded": true,
   "rules": [
-   {"do": "trigger", "event": "used", "then": [{"do": "mul_res", "res": "impression", "factor": 1.5}, {"do": "delayed", "turns": 1, "then": [{"do": "unknown", "text": "除外にあるまた、飛べるを手札に移動"}]}], "filter": "name:リスタート", "limit": 2, "cond": {"test": "res", "res": "genki", "value": 7}}
+   {"do": "trigger", "event": "used", "then": [{"do": "mul_res", "res": "impression", "factor": 1.5}, {"do": "delayed", "turns": 1, "then": [{"do": "zone", "op": "move_named", "src": "removed", "where": "hand", "name": "また、飛べる"}]}], "filter": "name:リスタート", "limit": 2, "cond": {"test": "res", "res": "genki", "value": 7}}
   ],
-  "rule_text": "whenever after card use [name:リスタート], if genki>=7 (max 2): [multiply impression x1.5; next turn: ?「除外にあるまた、飛べるを手札に移動」]",
+  "rule_text": "whenever after card use [name:リスタート], if genki>=7 (max 2): [multiply impression x1.5; next turn: zone move_named from removed to hand 「また、飛べる」]",
   "source_text": ["リスタート使用後、元気が7以上の場合、", "好印象1.5倍", "次のターン、除外にあるまた、飛べるを手札に移動", "（レッスン内2回）"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0316.png"
  },
  "選びとった熱": {
@@ -5843,9 +5843,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "turn_start", "then": [{"do": "buff", "kind": "gain_motivation", "value": 50, "turns": 3}, {"do": "delayed", "turns": 1, "then": [{"do": "gain", "res": "genki", "amount": 2}, {"do": "consume", "res": "stamina", "amount": 2}]}], "limit": 1}
+   {"do": "trigger", "event": "turn_start", "then": [{"do": "buff", "kind": "gain_motivation", "value": 50, "turns": 3}, {"do": "delayed", "turns": 1, "then": [{"do": "gain", "res": "genki", "amount": 2}]}, {"do": "consume", "res": "stamina", "amount": 2}], "limit": 1}
   ],
-  "rule_text": "whenever turn start (max 1): [buff gain_motivation 50 for 3 turns; next turn: [gain genki +2; consume stamina 2]]",
+  "rule_text": "whenever turn start (max 1): [buff gain_motivation 50 for 3 turns; next turn: gain genki +2; consume stamina 2]",
   "source_text": ["ターン開始時、", "やる気増加量増加+50%（3ターン）", "次のターン、元気+2", "固定体力消費2", "（レッスン内1回）"],
   "status": "ok",
   "icon": "icons/item/0331.png"
@@ -6035,11 +6035,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "gain", "res": "impression", "amount": 3}, {"do": "unknown", "text": "ランダムな山札か捨札にあるスキルカード(SSR)を手札に移動"}], "limit": 1, "cond": {"test": "turn_type", "name": "vi"}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "gain", "res": "impression", "amount": 3}, {"do": "zone", "op": "move_random", "src": "pile", "where": "hand", "name": "SSR"}], "limit": 1, "cond": {"test": "turn_type", "name": "vi"}}
   ],
-  "rule_text": "whenever turn start after the draw, if vi turn (max 1): [gain impression +3; ?「ランダムな山札か捨札にあるスキルカード(SSR)を手札に移動」]",
+  "rule_text": "whenever turn start after the draw, if vi turn (max 1): [gain impression +3; zone move_random from pile to hand 「SSR」]",
   "source_text": ["【ビジュアルレッスン・ビジュアルターンのみ】ターン開始後、", "好印象+3", "ランダムな山札か捨札にあるスキルカード（SSR）を手札に移動", "（レッスン内1回）"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0490.png"
  },
  "月刊アニメトーク』": {
@@ -6047,11 +6047,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "gain", "res": "impression", "amount": 3}, {"do": "unknown", "text": "ランダムな山札か捨札にあるスキルカード(SSR)を手札に移動"}], "limit": 1, "cond": {"test": "turn_type", "name": "vi"}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "gain", "res": "impression", "amount": 3}, {"do": "zone", "op": "move_random", "src": "pile", "where": "hand", "name": "SSR"}], "limit": 1, "cond": {"test": "turn_type", "name": "vi"}}
   ],
-  "rule_text": "whenever turn start after the draw, if vi turn (max 1): [gain impression +3; ?「ランダムな山札か捨札にあるスキルカード(SSR)を手札に移動」]",
+  "rule_text": "whenever turn start after the draw, if vi turn (max 1): [gain impression +3; zone move_random from pile to hand 「SSR」]",
   "source_text": ["【ビジュアルレッスン・ビジュアルターンのみ】ターン開始後、", "好印象+3", "ランダムな山札か捨札にあるスキルカード（SSR）を手札に移動", "（レッスン内1回）"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0490.png"
  },
  "はつぼしメダル（白）": {
@@ -6875,32 +6875,31 @@
   "rarity": "R",
   "upgraded": false,
   "rules": [
-   {"do": "card_mod", "scope": "name:オーディション開始時、ライバルのスコアが2%増加・強気効果のスキルカード", "field": "param", "delta": 10}
+   {"do": "unknown", "text": "オーディション開始時、ライバルのスコアが2%増加・強気効果のスキルカードのパラメータ値増加+10"}
   ],
-  "rule_text": "mod name:オーディション開始時、ライバルのスコアが2%増加・強気効果のスキルカード param +10",
+  "rule_text": "?「オーディション開始時、ライバルのスコアが2%増加・強気効果のスキルカードのパラメータ値増加+10」",
   "source_text": ["オーディション開始時、", "ライバルのスコアが2%増加", "強気効果のスキルカードのパラメータ値増加+10", "（プロデュース中3回）"],
-  "status": "ok"
+  "status": "partial"
  },
  "N.I.Aディスク（黒）": {
   "plan": "アノマリー",
   "rarity": "R",
   "upgraded": false,
   "rules": [
-   {"do": "card_mod", "scope": "name:オーディション開始時、ライバルのスコアが2%増加・全力効果のスキルカード", "field": "param", "delta": 10}
+   {"do": "unknown", "text": "オーディション開始時、ライバルのスコアが2%増加・全力効果のスキルカードのパラメータ値増加+10"}
   ],
-  "rule_text": "mod name:オーディション開始時、ライバルのスコアが2%増加・全力効果のスキルカード param +10",
+  "rule_text": "?「オーディション開始時、ライバルのスコアが2%増加・全力効果のスキルカードのパラメータ値増加+10」",
   "source_text": ["オーディション開始時、", "ライバルのスコアが2%増加", "全力効果のスキルカードのパラメータ値増加+10", "（プロデュース中3回）"],
-  "status": "ok"
+  "status": "partial"
  },
  "初星ボトル（水色）": {
   "plan": "アノマリー",
   "rarity": "R",
   "upgraded": false,
   "rules": [
-   {"do": "card_mod", "scope": "name:おでかけ終了時、強気関係のスキルカードを選択して獲得・以降の試験開始時のみ、パラメータ上昇量増加5%強気効果のスキルカード", "field": "param", "delta": 6},
-   {"do": "unknown", "text": "ライバルのスコアが5%増加"}
+   {"do": "unknown", "text": "おでかけ終了時、強気関係のスキルカードを選択して獲得・以降の試験開始時のみ、パラメータ上昇量増加5%強気効果のスキルカードのパラメータ値増加+6・ライバルのスコアが5%増加"}
   ],
-  "rule_text": "mod name:おでかけ終了時、強気関係のスキルカードを選択して獲得・以降の試験開始時のみ、パラメータ上昇量増加5%強気効果のスキルカード param +6; ?「ライバルのスコアが5%増加」",
+  "rule_text": "?「おでかけ終了時、強気関係のスキルカードを選択して獲得・以降の試験開始時のみ、パラメータ上昇量増加5%強気効果のスキルカードのパラメータ値増加+6・ライバルのスコアが5%増加」",
   "source_text": ["おでかけ終了時、", "強気関係のスキルカードを選択して獲得", "以降の試験開始時のみ、パラメータ上昇量増加5%強気効果のスキルカードのパラメータ値増加+6", "ライバルのスコアが5%増加", "（プロデュース中3回）"],
   "status": "partial"
  },
@@ -6909,10 +6908,9 @@
   "rarity": "R",
   "upgraded": false,
   "rules": [
-   {"do": "card_mod", "scope": "name:活動支給終了時、強気関係のスキルカードを選択して獲得・以降の試験開始時のみ、パラメータ上昇量増加5%強気効果のスキルカード", "field": "param", "delta": 6},
-   {"do": "unknown", "text": "ライバルのスコアが5%増加"}
+   {"do": "unknown", "text": "活動支給終了時、強気関係のスキルカードを選択して獲得・以降の試験開始時のみ、パラメータ上昇量増加5%強気効果のスキルカードのパラメータ値増加+6・ライバルのスコアが5%増加"}
   ],
-  "rule_text": "mod name:活動支給終了時、強気関係のスキルカードを選択して獲得・以降の試験開始時のみ、パラメータ上昇量増加5%強気効果のスキルカード param +6; ?「ライバルのスコアが5%増加」",
+  "rule_text": "?「活動支給終了時、強気関係のスキルカードを選択して獲得・以降の試験開始時のみ、パラメータ上昇量増加5%強気効果のスキルカードのパラメータ値増加+6・ライバルのスコアが5%増加」",
   "source_text": ["活動支給終了時、", "強気関係のスキルカードを選択して獲得", "以降の試験開始時のみ、パラメータ上昇量増加5%強気効果のスキルカードのパラメータ値増加+6", "ライバルのスコアが5%増加", "（プロデュース中3回）"],
   "status": "partial"
  },
@@ -6921,10 +6919,9 @@
   "rarity": "R",
   "upgraded": false,
   "rules": [
-   {"do": "card_mod", "scope": "name:おでかけ終了時、全力関係のスキルカードを選択して獲得・以降の試験開始時のみ、パラメータ上昇量増加5%全力効果のスキルカード", "field": "param", "delta": 6},
-   {"do": "unknown", "text": "ライバルのスコアが5%増加"}
+   {"do": "unknown", "text": "おでかけ終了時、全力関係のスキルカードを選択して獲得・以降の試験開始時のみ、パラメータ上昇量増加5%全力効果のスキルカードのパラメータ値増加+6・ライバルのスコアが5%増加"}
   ],
-  "rule_text": "mod name:おでかけ終了時、全力関係のスキルカードを選択して獲得・以降の試験開始時のみ、パラメータ上昇量増加5%全力効果のスキルカード param +6; ?「ライバルのスコアが5%増加」",
+  "rule_text": "?「おでかけ終了時、全力関係のスキルカードを選択して獲得・以降の試験開始時のみ、パラメータ上昇量増加5%全力効果のスキルカードのパラメータ値増加+6・ライバルのスコアが5%増加」",
   "source_text": ["おでかけ終了時、", "全力関係のスキルカードを選択して獲得", "以降の試験開始時のみ、パラメータ上昇量増加5%全力効果のスキルカードのパラメータ値増加+6", "ライバルのスコアが5%増加", "（プロデュース中3回）"],
   "status": "partial"
  },
@@ -6933,10 +6930,9 @@
   "rarity": "R",
   "upgraded": false,
   "rules": [
-   {"do": "card_mod", "scope": "name:活動支給終了時、全力関係のスキルカードを選択して獲得・以降の試験開始時のみ、パラメータ上昇量増加5%全力効果のスキルカード", "field": "param", "delta": 6},
-   {"do": "unknown", "text": "ライバルのスコアが5%増加"}
+   {"do": "unknown", "text": "活動支給終了時、全力関係のスキルカードを選択して獲得・以降の試験開始時のみ、パラメータ上昇量増加5%全力効果のスキルカードのパラメータ値増加+6・ライバルのスコアが5%増加"}
   ],
-  "rule_text": "mod name:活動支給終了時、全力関係のスキルカードを選択して獲得・以降の試験開始時のみ、パラメータ上昇量増加5%全力効果のスキルカード param +6; ?「ライバルのスコアが5%増加」",
+  "rule_text": "?「活動支給終了時、全力関係のスキルカードを選択して獲得・以降の試験開始時のみ、パラメータ上昇量増加5%全力効果のスキルカードのパラメータ値増加+6・ライバルのスコアが5%増加」",
   "source_text": ["活動支給終了時、", "全力関係のスキルカードを選択して獲得", "以降の試験開始時のみ、パラメータ上昇量増加5%全力効果のスキルカードのパラメータ値増加+6", "ライバルのスコアが5%増加", "（プロデュース中3回）"],
   "status": "partial"
  },
@@ -7053,22 +7049,22 @@
   "rarity": "SR",
   "upgraded": false,
   "rules": [
-   {"do": "card_mod", "scope": "name:強気効果のスキルカード獲得時、体力が50%以上の場合、体力減少1・ライバルのスコアが5%増加・次のレッスン開始時、すべてのスキルカード", "field": "param", "delta": 4}
+   {"do": "unknown", "text": "強気効果のスキルカード獲得時、体力が50%以上の場合、体力減少1・ライバルのスコアが5%増加・次のレッスン開始時、すべてのスキルカードのパラメータ値増加+4"}
   ],
-  "rule_text": "mod name:強気効果のスキルカード獲得時、体力が50%以上の場合、体力減少1・ライバルのスコアが5%増加・次のレッスン開始時、すべてのスキルカード param +4",
+  "rule_text": "?「強気効果のスキルカード獲得時、体力が50%以上の場合、体力減少1・ライバルのスコアが5%増加・次のレッスン開始時、すべてのスキルカードのパラメータ値増加+4」",
   "source_text": ["強気効果のスキルカード獲得時、体力が50%以上の場合、", "体力減少1", "ライバルのスコアが5%増加", "次のレッスン開始時、すべてのスキルカードのパラメータ値増加+4", "（プロデュース中3回）"],
-  "status": "ok"
+  "status": "partial"
  },
  "強化バー（桃）": {
   "plan": "アノマリー",
   "rarity": "SR",
   "upgraded": false,
   "rules": [
-   {"do": "card_mod", "scope": "name:追い込みレッスン開始時、ターン数が1ターン減少・ライバルのスコアが10%増加・温存に変更すべてのスキルカード", "field": "param", "delta": 5}
+   {"do": "unknown", "text": "追い込みレッスン開始時、ターン数が1ターン減少・ライバルのスコアが10%増加・温存に変更すべてのスキルカードのパラメータ値増加+5"}
   ],
-  "rule_text": "mod name:追い込みレッスン開始時、ターン数が1ターン減少・ライバルのスコアが10%増加・温存に変更すべてのスキルカード param +5",
+  "rule_text": "?「追い込みレッスン開始時、ターン数が1ターン減少・ライバルのスコアが10%増加・温存に変更すべてのスキルカードのパラメータ値増加+5」",
   "source_text": ["追い込みレッスン開始時、", "ターン数が1ターン減少", "ライバルのスコアが10%増加", "温存に変更すべてのスキルカードのパラメータ値増加+5"],
-  "status": "ok"
+  "status": "partial"
  },
  "強化ローラー（桃）": {
   "plan": "アノマリー",
@@ -7259,24 +7255,22 @@
   "rarity": "SR",
   "upgraded": false,
   "rules": [
-   {"do": "card_mod", "scope": "name:特別指導開始時、ライバルのスコアが5%増加・次のオーディション開始時、強気効果のスキルカード", "field": "param", "delta": 4},
-   {"do": "buff", "kind": "cost_cut", "value": 1}
+   {"do": "unknown", "text": "特別指導開始時、ライバルのスコアが5%増加・次のオーディション開始時、強気効果のスキルカードのパラメータ値増加+4消費体力削減1"}
   ],
-  "rule_text": "mod name:特別指導開始時、ライバルのスコアが5%増加・次のオーディション開始時、強気効果のスキルカード param +4; buff cost_cut 1",
+  "rule_text": "?「特別指導開始時、ライバルのスコアが5%増加・次のオーディション開始時、強気効果のスキルカードのパラメータ値増加+4消費体力削減1」",
   "source_text": ["特別指導開始時、", "ライバルのスコアが5%増加", "次のオーディション開始時、強気効果のスキルカードのパラメータ値増加+4消費体力削減1", "（プロデュース中3回）"],
-  "status": "ok"
+  "status": "partial"
  },
  "N.I.Aボトル（黒）": {
   "plan": "アノマリー",
   "rarity": "SR",
   "upgraded": false,
   "rules": [
-   {"do": "card_mod", "scope": "name:特別指導開始時、ライバルのスコアが5%増加・次のオーディション開始時、全力効果のスキルカード", "field": "param", "delta": 4},
-   {"do": "buff", "kind": "cost_cut", "value": 1}
+   {"do": "unknown", "text": "特別指導開始時、ライバルのスコアが5%増加・次のオーディション開始時、全力効果のスキルカードのパラメータ値増加+4消費体力削減1"}
   ],
-  "rule_text": "mod name:特別指導開始時、ライバルのスコアが5%増加・次のオーディション開始時、全力効果のスキルカード param +4; buff cost_cut 1",
+  "rule_text": "?「特別指導開始時、ライバルのスコアが5%増加・次のオーディション開始時、全力効果のスキルカードのパラメータ値増加+4消費体力削減1」",
   "source_text": ["特別指導開始時、", "ライバルのスコアが5%増加", "次のオーディション開始時、全力効果のスキルカードのパラメータ値増加+4消費体力削減1", "（プロデュース中3回）"],
-  "status": "ok"
+  "status": "partial"
  },
  "かごいっぱいの成果": {
   "plan": "アノマリー",
@@ -7583,11 +7577,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "used", "then": [{"do": "card_mod", "scope": "name:保留にあるスキルカードが1枚以上の場合、温存に変更・全力値+2・保留にあるスキルカード", "field": "times", "delta": 1}, {"do": "card_mod", "scope": "name:保留にあるスキルカードが1枚以上の場合、温存に変更・全力値+2・保留にあるスキルカード", "field": "cost", "delta": 2}], "filter": "name:ジャストアピール", "limit": 1}
+   {"do": "trigger", "event": "used", "then": [{"do": "unknown", "text": "保留にあるスキルカードが1枚以上の場合、温存に変更・全力値+2・保留にあるスキルカードのパラメータ上昇回数増加+1・コスト値増加+2"}], "filter": "name:ジャストアピール", "limit": 1}
   ],
-  "rule_text": "whenever after card use [name:ジャストアピール] (max 1): [mod name:保留にあるスキルカードが1枚以上の場合、温存に変更・全力値+2・保留にあるスキルカード times +1; mod name:保留にあるスキルカードが1枚以上の場合、温存に変更・全力値+2・保留にあるスキルカード cost +2]",
+  "rule_text": "whenever after card use [name:ジャストアピール] (max 1): ?「保留にあるスキルカードが1枚以上の場合、温存に変更・全力値+2・保留にあるスキルカードのパラメータ上昇回数増加+1・コスト値増加+2」",
   "source_text": ["ジャストアピール使用後、保留にあるスキルカードが1枚以上の場合、", "温存に変更", "全力値+2", "保留にあるスキルカードのパラメータ上昇回数増加+1・コスト値増加+2", "（レッスン内1回）"],
-  "status": "ok",
+  "status": "partial",
   "icon": "icons/item/0375.png"
  },
  "叶える覚悟+": {
@@ -7595,11 +7589,11 @@
   "rarity": "SSR",
   "upgraded": true,
   "rules": [
-   {"do": "trigger", "event": "used", "then": [{"do": "card_mod", "scope": "name:保留にあるスキルカードが1枚以上の場合、温存2段階目に変更・全力値+4・保留にあるスキルカード", "field": "times", "delta": 1}, {"do": "card_mod", "scope": "name:保留にあるスキルカードが1枚以上の場合、温存2段階目に変更・全力値+4・保留にあるスキルカード", "field": "cost", "delta": 1}], "filter": "name:ジャストアピール", "limit": 1}
+   {"do": "trigger", "event": "used", "then": [{"do": "unknown", "text": "保留にあるスキルカードが1枚以上の場合、温存2段階目に変更・全力値+4・保留にあるスキルカードのパラメータ上昇回数増加+1・コスト値増加+1"}], "filter": "name:ジャストアピール", "limit": 1}
   ],
-  "rule_text": "whenever after card use [name:ジャストアピール] (max 1): [mod name:保留にあるスキルカードが1枚以上の場合、温存2段階目に変更・全力値+4・保留にあるスキルカード times +1; mod name:保留にあるスキルカードが1枚以上の場合、温存2段階目に変更・全力値+4・保留にあるスキルカード cost +1]",
+  "rule_text": "whenever after card use [name:ジャストアピール] (max 1): ?「保留にあるスキルカードが1枚以上の場合、温存2段階目に変更・全力値+4・保留にあるスキルカードのパラメータ上昇回数増加+1・コスト値増加+1」",
   "source_text": ["ジャストアピール使用後、保留にあるスキルカードが1枚以上の場合、", "温存2段階目に変更", "全力値+4", "保留にあるスキルカードのパラメータ上昇回数増加+1・コスト値増加+1", "（レッスン内1回）"],
-  "status": "ok",
+  "status": "partial",
   "icon": "icons/item/0376.png"
  },
  "強化ダンベル（桃）": {
@@ -7607,23 +7601,22 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "card_mod", "scope": "name:追い込みレッスン開始時、最大体力の50%分回復・ライバルのスコアが20%増加・以降、ターン開始後、すべてのスキルカード", "field": "param", "delta": -2},
-   {"do": "draw"}
+   {"do": "unknown", "text": "追い込みレッスン開始時、最大体力の50%分回復・ライバルのスコアが20%増加・以降、ターン開始後、すべてのスキルカードのパラメータ値減少-2スキルカードを引く"}
   ],
-  "rule_text": "mod name:追い込みレッスン開始時、最大体力の50%分回復・ライバルのスコアが20%増加・以降、ターン開始後、すべてのスキルカード param -2; draw 1",
+  "rule_text": "?「追い込みレッスン開始時、最大体力の50%分回復・ライバルのスコアが20%増加・以降、ターン開始後、すべてのスキルカードのパラメータ値減少-2スキルカードを引く」",
   "source_text": ["追い込みレッスン開始時、", "最大体力の50%分回復", "ライバルのスコアが20%増加", "以降、ターン開始後、すべてのスキルカードのパラメータ値減少-2スキルカードを引く"],
-  "status": "ok"
+  "status": "partial"
  },
  "強化ステッパー（桃）": {
   "plan": "アノマリー",
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "card_mod", "scope": "name:SPレッスン開始時、体力が50%以上の場合、ライバルのスコアが10%増加・温存に変更パラメータ上昇量減少20%すべてのスキルカード", "field": "param", "delta": 3}
+   {"do": "unknown", "text": "SPレッスン開始時、体力が50%以上の場合、ライバルのスコアが10%増加・温存に変更パラメータ上昇量減少20%すべてのスキルカードのパラメータ値増加+3"}
   ],
-  "rule_text": "mod name:SPレッスン開始時、体力が50%以上の場合、ライバルのスコアが10%増加・温存に変更パラメータ上昇量減少20%すべてのスキルカード param +3",
+  "rule_text": "?「SPレッスン開始時、体力が50%以上の場合、ライバルのスコアが10%増加・温存に変更パラメータ上昇量減少20%すべてのスキルカードのパラメータ値増加+3」",
   "source_text": ["SPレッスン開始時、体力が50%以上の場合、", "ライバルのスコアが10%増加", "温存に変更パラメータ上昇量減少20%すべてのスキルカードのパラメータ値増加+3"],
-  "status": "ok"
+  "status": "partial"
  },
  "強化ダンベル（青）": {
   "plan": "アノマリー",
@@ -7796,9 +7789,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "stance_enter", "then": [{"do": "card_mod", "scope": "tag:fullpower+active", "field": "param", "delta": 11}, {"do": "delayed", "turns": 1, "then": [{"do": "stance", "kind": "preserve", "level": 2}, {"do": "consume", "res": "stamina", "amount": 2}]}], "filter": "fullpower", "limit": 2, "cond": {"test": "stance_count", "value": 1, "name": "strength"}}
+   {"do": "trigger", "event": "stance_enter", "then": [{"do": "card_mod", "scope": "tag:fullpower+active", "field": "param", "delta": 11}, {"do": "delayed", "turns": 1, "then": [{"do": "stance", "kind": "preserve", "level": 2}]}, {"do": "consume", "res": "stamina", "amount": 2}], "filter": "fullpower", "limit": 2, "cond": {"test": "stance_count", "value": 1, "name": "strength"}}
   ],
-  "rule_text": "whenever enter fullpower, if times strength>=1 (max 2): [mod tag:fullpower+active param +11; next turn: [stance preserve2; consume stamina 2]]",
+  "rule_text": "whenever enter fullpower, if times strength>=1 (max 2): [mod tag:fullpower+active param +11; next turn: stance preserve2; consume stamina 2]",
   "source_text": ["全力になった時、強気になった回数が1回以上の場合、", "全力効果のアクティブスキルカードのパラメータ値増加+11", "次のターン、温存2段階目に変更", "固定体力消費2", "（レッスン内2回）"],
   "status": "ok",
   "icon": "icons/item/0383.png"
@@ -7844,9 +7837,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "card_mod", "scope": "name:ランダムな山札か捨札の温存効果のスキルカードを手札に移動・グーチョキパーデポン", "field": "times", "delta": 1}, {"do": "card_mod", "scope": "name:ランダムな山札か捨札の温存効果のスキルカードを手札に移動・グーチョキパーデポン", "field": "param", "delta": 10}, {"do": "card_mod", "scope": "name:ランダムな山札か捨札の温存効果のスキルカードを手札に移動・グーチョキパーデポン", "field": "cost", "delta": 4}], "limit": 2, "cond": {"test": "stance_changes", "value": 4}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "zone", "op": "move_random", "src": "pile", "where": "hand", "name": "tag:preserve"}, {"do": "card_mod", "scope": "name:グーチョキパーデポン", "field": "times", "delta": 1}, {"do": "card_mod", "scope": "name:グーチョキパーデポン", "field": "param", "delta": 10}, {"do": "card_mod", "scope": "name:グーチョキパーデポン", "field": "cost", "delta": 4}], "limit": 2, "cond": {"test": "stance_changes", "value": 4}}
   ],
-  "rule_text": "whenever turn start after the draw, if stance changes>=4 (max 2): [mod name:ランダムな山札か捨札の温存効果のスキルカードを手札に移動・グーチョキパーデポン times +1; mod name:ランダムな山札か捨札の温存効果のスキルカードを手札に移動・グーチョキパーデポン param +10; mod name:ランダムな山札か捨札の温存効果のスキルカードを手札に移動・グーチョキパーデポン cost +4]",
+  "rule_text": "whenever turn start after the draw, if stance changes>=4 (max 2): [zone move_random from pile to hand 「tag:preserve」; mod name:グーチョキパーデポン times +1; mod name:グーチョキパーデポン param +10; mod name:グーチョキパーデポン cost +4]",
   "source_text": ["ターン開始後、指針を変更した回数が4回以上の場合、", "ランダムな山札か捨札の温存効果のスキルカードを手札に移動", "グーチョキパーデポンのパラメータ上昇回数増加+1・パラメータ値増加+10・コスト値増加+4", "（レッスン内2回）"],
   "status": "ok",
   "icon": "icons/item/0405.png"
@@ -7856,9 +7849,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "card_mod", "scope": "name:ランダムな山札か捨札の温存効果のスキルカードを手札に移動・グーチョキパーデポン", "field": "times", "delta": 1}, {"do": "card_mod", "scope": "name:ランダムな山札か捨札の温存効果のスキルカードを手札に移動・グーチョキパーデポン", "field": "param", "delta": 10}, {"do": "card_mod", "scope": "name:ランダムな山札か捨札の温存効果のスキルカードを手札に移動・グーチョキパーデポン", "field": "cost", "delta": 4}], "limit": 2, "cond": {"test": "stance_changes", "value": 4}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "zone", "op": "move_random", "src": "pile", "where": "hand", "name": "tag:preserve"}, {"do": "card_mod", "scope": "name:グーチョキパーデポン", "field": "times", "delta": 1}, {"do": "card_mod", "scope": "name:グーチョキパーデポン", "field": "param", "delta": 10}, {"do": "card_mod", "scope": "name:グーチョキパーデポン", "field": "cost", "delta": 4}], "limit": 2, "cond": {"test": "stance_changes", "value": 4}}
   ],
-  "rule_text": "whenever turn start after the draw, if stance changes>=4 (max 2): [mod name:ランダムな山札か捨札の温存効果のスキルカードを手札に移動・グーチョキパーデポン times +1; mod name:ランダムな山札か捨札の温存効果のスキルカードを手札に移動・グーチョキパーデポン param +10; mod name:ランダムな山札か捨札の温存効果のスキルカードを手札に移動・グーチョキパーデポン cost +4]",
+  "rule_text": "whenever turn start after the draw, if stance changes>=4 (max 2): [zone move_random from pile to hand 「tag:preserve」; mod name:グーチョキパーデポン times +1; mod name:グーチョキパーデポン param +10; mod name:グーチョキパーデポン cost +4]",
   "source_text": ["ターン開始後、指針を変更した回数が4回以上の場合、", "ランダムな山札か捨札の温存効果のスキルカードを手札に移動", "グーチョキパーデポンのパラメータ上昇回数増加+1・パラメータ値増加+10・コスト値増加+4", "（レッスン内2回）"],
   "status": "ok",
   "icon": "icons/item/0405.png"
@@ -7868,9 +7861,9 @@
   "rarity": "SSR",
   "upgraded": true,
   "rules": [
-   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "card_mod", "scope": "name:ランダムな山札か捨札の温存効果のスキルカードを手札に移動・グーチョキパーデポン", "field": "times", "delta": 1}, {"do": "card_mod", "scope": "name:ランダムな山札か捨札の温存効果のスキルカードを手札に移動・グーチョキパーデポン", "field": "param", "delta": 15}, {"do": "card_mod", "scope": "name:ランダムな山札か捨札の温存効果のスキルカードを手札に移動・グーチョキパーデポン", "field": "cost", "delta": 3}], "limit": 2, "cond": {"test": "stance_changes", "value": 4}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "zone", "op": "move_random", "src": "pile", "where": "hand", "name": "tag:preserve"}, {"do": "card_mod", "scope": "name:グーチョキパーデポン", "field": "times", "delta": 1}, {"do": "card_mod", "scope": "name:グーチョキパーデポン", "field": "param", "delta": 15}, {"do": "card_mod", "scope": "name:グーチョキパーデポン", "field": "cost", "delta": 3}], "limit": 2, "cond": {"test": "stance_changes", "value": 4}}
   ],
-  "rule_text": "whenever turn start after the draw, if stance changes>=4 (max 2): [mod name:ランダムな山札か捨札の温存効果のスキルカードを手札に移動・グーチョキパーデポン times +1; mod name:ランダムな山札か捨札の温存効果のスキルカードを手札に移動・グーチョキパーデポン param +15; mod name:ランダムな山札か捨札の温存効果のスキルカードを手札に移動・グーチョキパーデポン cost +3]",
+  "rule_text": "whenever turn start after the draw, if stance changes>=4 (max 2): [zone move_random from pile to hand 「tag:preserve」; mod name:グーチョキパーデポン times +1; mod name:グーチョキパーデポン param +15; mod name:グーチョキパーデポン cost +3]",
   "source_text": ["ターン開始後、指針を変更した回数が4回以上の場合、", "ランダムな山札か捨札の温存効果のスキルカードを手札に移動", "グーチョキパーデポンのパラメータ上昇回数増加+1・パラメータ値増加+15・コスト値増加+3", "（レッスン内2回）"],
   "status": "ok",
   "icon": "icons/item/0406.png"
@@ -7880,9 +7873,9 @@
   "rarity": "SSR",
   "upgraded": true,
   "rules": [
-   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "card_mod", "scope": "name:ランダムな山札か捨札の温存効果のスキルカードを手札に移動・グーチョキパーデポン", "field": "times", "delta": 1}, {"do": "card_mod", "scope": "name:ランダムな山札か捨札の温存効果のスキルカードを手札に移動・グーチョキパーデポン", "field": "param", "delta": 15}, {"do": "card_mod", "scope": "name:ランダムな山札か捨札の温存効果のスキルカードを手札に移動・グーチョキパーデポン", "field": "cost", "delta": 3}], "limit": 2, "cond": {"test": "stance_changes", "value": 4}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "zone", "op": "move_random", "src": "pile", "where": "hand", "name": "tag:preserve"}, {"do": "card_mod", "scope": "name:グーチョキパーデポン", "field": "times", "delta": 1}, {"do": "card_mod", "scope": "name:グーチョキパーデポン", "field": "param", "delta": 15}, {"do": "card_mod", "scope": "name:グーチョキパーデポン", "field": "cost", "delta": 3}], "limit": 2, "cond": {"test": "stance_changes", "value": 4}}
   ],
-  "rule_text": "whenever turn start after the draw, if stance changes>=4 (max 2): [mod name:ランダムな山札か捨札の温存効果のスキルカードを手札に移動・グーチョキパーデポン times +1; mod name:ランダムな山札か捨札の温存効果のスキルカードを手札に移動・グーチョキパーデポン param +15; mod name:ランダムな山札か捨札の温存効果のスキルカードを手札に移動・グーチョキパーデポン cost +3]",
+  "rule_text": "whenever turn start after the draw, if stance changes>=4 (max 2): [zone move_random from pile to hand 「tag:preserve」; mod name:グーチョキパーデポン times +1; mod name:グーチョキパーデポン param +15; mod name:グーチョキパーデポン cost +3]",
   "source_text": ["ターン開始後、指針を変更した回数が4回以上の場合、", "ランダムな山札か捨札の温存効果のスキルカードを手札に移動", "グーチョキパーデポンのパラメータ上昇回数増加+1・パラメータ値増加+15・コスト値増加+3", "（レッスン内2回）"],
   "status": "ok",
   "icon": "icons/item/0406.png"
@@ -7892,9 +7885,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "gain", "res": "genki", "amount": 10}, {"do": "gain", "res": "fullpower", "amount": 3}, {"do": "card_mod", "scope": "hand", "field": "param", "delta": 10}, {"do": "delayed", "turns": 1, "then": [{"do": "stance", "kind": "preserve"}, {"do": "consume", "res": "stamina", "amount": 3}]}], "limit": 1, "cond": {"test": "stance", "name": "fullpower"}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "gain", "res": "genki", "amount": 10}, {"do": "gain", "res": "fullpower", "amount": 3}, {"do": "card_mod", "scope": "hand", "field": "param", "delta": 10}, {"do": "delayed", "turns": 1, "then": [{"do": "stance", "kind": "preserve"}]}, {"do": "consume", "res": "stamina", "amount": 3}], "limit": 1, "cond": {"test": "stance", "name": "fullpower"}}
   ],
-  "rule_text": "whenever turn start after the draw, if stance=fullpower (max 1): [gain genki +10; gain fullpower +3; mod hand param +10; next turn: [stance preserve; consume stamina 3]]",
+  "rule_text": "whenever turn start after the draw, if stance=fullpower (max 1): [gain genki +10; gain fullpower +3; mod hand param +10; next turn: stance preserve; consume stamina 3]",
   "source_text": ["ターン開始後、全力の場合、", "元気+10", "全力値+3", "手札のパラメータ値増加+10", "次のターン、温存に変更", "固定体力消費3", "（レッスン内1回）"],
   "status": "ok",
   "icon": "icons/item/0389.png"
@@ -8048,22 +8041,22 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "card_mod", "scope": "name:オーディション開始時、所持スキルカードが22枚以上の場合、ライバルのスコアが15%増加・強気効果のスキルカード", "field": "param", "delta": 18}
+   {"do": "unknown", "text": "オーディション開始時、所持スキルカードが22枚以上の場合、ライバルのスコアが15%増加・強気効果のスキルカードのパラメータ値増加+18"}
   ],
-  "rule_text": "mod name:オーディション開始時、所持スキルカードが22枚以上の場合、ライバルのスコアが15%増加・強気効果のスキルカード param +18",
+  "rule_text": "?「オーディション開始時、所持スキルカードが22枚以上の場合、ライバルのスコアが15%増加・強気効果のスキルカードのパラメータ値増加+18」",
   "source_text": ["オーディション開始時、所持スキルカードが22枚以上の場合、", "ライバルのスコアが15%増加", "強気効果のスキルカードのパラメータ値増加+18", "（プロデュース中2回）"],
-  "status": "ok"
+  "status": "partial"
  },
  "N.I.Aバッグ（黒）": {
   "plan": "アノマリー",
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "card_mod", "scope": "name:オーディション開始時、所持スキルカードが22枚以上の場合、ライバルのスコアが15%増加・全力効果のスキルカード", "field": "param", "delta": 18}
+   {"do": "unknown", "text": "オーディション開始時、所持スキルカードが22枚以上の場合、ライバルのスコアが15%増加・全力効果のスキルカードのパラメータ値増加+18"}
   ],
-  "rule_text": "mod name:オーディション開始時、所持スキルカードが22枚以上の場合、ライバルのスコアが15%増加・全力効果のスキルカード param +18",
+  "rule_text": "?「オーディション開始時、所持スキルカードが22枚以上の場合、ライバルのスコアが15%増加・全力効果のスキルカードのパラメータ値増加+18」",
   "source_text": ["オーディション開始時、所持スキルカードが22枚以上の場合、", "ライバルのスコアが15%増加", "全力効果のスキルカードのパラメータ値増加+18", "（プロデュース中2回）"],
-  "status": "ok"
+  "status": "partial"
  },
  "伝説のidol装備": {
   "plan": "アノマリー",
@@ -8322,10 +8315,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "card_mod", "scope": "name:【高難易度】・授業終了時、強気関係のスキルカードを選択して獲得・以降の試験開始時のみ、強気効果のスキルカード", "field": "param", "delta": 2},
-   {"do": "unknown", "text": "ライバルのスコアが15%増加"}
+   {"do": "unknown", "text": "【高難易度】・授業終了時、強気関係のスキルカードを選択して獲得・以降の試験開始時のみ、強気効果のスキルカードのパラメータ値増加+2・ライバルのスコアが15%増加"}
   ],
-  "rule_text": "mod name:【高難易度】・授業終了時、強気関係のスキルカードを選択して獲得・以降の試験開始時のみ、強気効果のスキルカード param +2; ?「ライバルのスコアが15%増加」",
+  "rule_text": "?「【高難易度】・授業終了時、強気関係のスキルカードを選択して獲得・以降の試験開始時のみ、強気効果のスキルカードのパラメータ値増加+2・ライバルのスコアが15%増加」",
   "source_text": ["【高難易度】", "授業終了時、", "強気関係のスキルカードを選択して獲得", "以降の試験開始時のみ、強気効果のスキルカードのパラメータ値増加+2", "ライバルのスコアが15%増加", "（プロデュース中3回）"],
   "status": "partial"
  },
@@ -8334,10 +8326,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "card_mod", "scope": "name:【高難易度】・授業終了時、全力関係のスキルカードを選択して獲得・以降の試験開始時のみ、全力効果のスキルカード", "field": "param", "delta": 2},
-   {"do": "unknown", "text": "ライバルのスコアが15%増加"}
+   {"do": "unknown", "text": "【高難易度】・授業終了時、全力関係のスキルカードを選択して獲得・以降の試験開始時のみ、全力効果のスキルカードのパラメータ値増加+2・ライバルのスコアが15%増加"}
   ],
-  "rule_text": "mod name:【高難易度】・授業終了時、全力関係のスキルカードを選択して獲得・以降の試験開始時のみ、全力効果のスキルカード param +2; ?「ライバルのスコアが15%増加」",
+  "rule_text": "?「【高難易度】・授業終了時、全力関係のスキルカードを選択して獲得・以降の試験開始時のみ、全力効果のスキルカードのパラメータ値増加+2・ライバルのスコアが15%増加」",
   "source_text": ["【高難易度】", "授業終了時、", "全力関係のスキルカードを選択して獲得", "以降の試験開始時のみ、全力効果のスキルカードのパラメータ値増加+2", "ライバルのスコアが15%増加", "（プロデュース中3回）"],
   "status": "partial"
  },
@@ -8346,10 +8337,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "card_mod", "scope": "name:【高難易度】・授業終了時、強気関係のスキルカードを選択して獲得・以降の試験開始時のみ、すべてのスキルカード", "field": "param", "delta": 1},
-   {"do": "unknown", "text": "ライバルのスコアが15%増加"}
+   {"do": "unknown", "text": "【高難易度】・授業終了時、強気関係のスキルカードを選択して獲得・以降の試験開始時のみ、すべてのスキルカードのパラメータ値増加+1・ライバルのスコアが15%増加"}
   ],
-  "rule_text": "mod name:【高難易度】・授業終了時、強気関係のスキルカードを選択して獲得・以降の試験開始時のみ、すべてのスキルカード param +1; ?「ライバルのスコアが15%増加」",
+  "rule_text": "?「【高難易度】・授業終了時、強気関係のスキルカードを選択して獲得・以降の試験開始時のみ、すべてのスキルカードのパラメータ値増加+1・ライバルのスコアが15%増加」",
   "source_text": ["【高難易度】", "授業終了時、", "強気関係のスキルカードを選択して獲得", "以降の試験開始時のみ、すべてのスキルカードのパラメータ値増加+1", "ライバルのスコアが15%増加", "（プロデュース中3回）"],
   "status": "partial"
  },
@@ -8358,10 +8348,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "card_mod", "scope": "name:【高難易度】・授業終了時、全力関係のスキルカードを選択して獲得・以降の試験開始時のみ、すべてのスキルカード", "field": "param", "delta": 1},
-   {"do": "unknown", "text": "ライバルのスコアが15%増加"}
+   {"do": "unknown", "text": "【高難易度】・授業終了時、全力関係のスキルカードを選択して獲得・以降の試験開始時のみ、すべてのスキルカードのパラメータ値増加+1・ライバルのスコアが15%増加"}
   ],
-  "rule_text": "mod name:【高難易度】・授業終了時、全力関係のスキルカードを選択して獲得・以降の試験開始時のみ、すべてのスキルカード param +1; ?「ライバルのスコアが15%増加」",
+  "rule_text": "?「【高難易度】・授業終了時、全力関係のスキルカードを選択して獲得・以降の試験開始時のみ、すべてのスキルカードのパラメータ値増加+1・ライバルのスコアが15%増加」",
   "source_text": ["【高難易度】", "授業終了時、", "全力関係のスキルカードを選択して獲得", "以降の試験開始時のみ、すべてのスキルカードのパラメータ値増加+1", "ライバルのスコアが15%増加", "（プロデュース中3回）"],
   "status": "partial"
  },
@@ -8370,11 +8359,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "card_mod", "scope": "name:【高難易度】・スキルカードを3枚獲得するごとに、以降の試験開始時のみ、強気効果のスキルカード", "field": "param", "delta": 2},
-   {"do": "buff", "kind": "score_boost", "value": 3},
-   {"do": "unknown", "text": "ライバルのスコアが8%増加"}
+   {"do": "unknown", "text": "【高難易度】・スキルカードを3枚獲得するごとに、以降の試験開始時のみ、強気効果のスキルカードのパラメータ値増加+2パラメータ上昇量増加3%・ライバルのスコアが8%増加"}
   ],
-  "rule_text": "mod name:【高難易度】・スキルカードを3枚獲得するごとに、以降の試験開始時のみ、強気効果のスキルカード param +2; buff score_boost 3; ?「ライバルのスコアが8%増加」",
+  "rule_text": "?「【高難易度】・スキルカードを3枚獲得するごとに、以降の試験開始時のみ、強気効果のスキルカードのパラメータ値増加+2パラメータ上昇量増加3%・ライバルのスコアが8%増加」",
   "source_text": ["【高難易度】", "スキルカードを3枚獲得するごとに、", "以降の試験開始時のみ、強気効果のスキルカードのパラメータ値増加+2パラメータ上昇量増加3%", "ライバルのスコアが8%増加", "（プロデュース中5回）"],
   "status": "partial"
  },
@@ -8383,11 +8370,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "card_mod", "scope": "name:【高難易度】・スキルカードを3枚獲得するごとに、以降の試験開始時のみ、全力効果のスキルカード", "field": "param", "delta": 2},
-   {"do": "buff", "kind": "score_boost", "value": 3},
-   {"do": "unknown", "text": "ライバルのスコアが8%増加"}
+   {"do": "unknown", "text": "【高難易度】・スキルカードを3枚獲得するごとに、以降の試験開始時のみ、全力効果のスキルカードのパラメータ値増加+2パラメータ上昇量増加3%・ライバルのスコアが8%増加"}
   ],
-  "rule_text": "mod name:【高難易度】・スキルカードを3枚獲得するごとに、以降の試験開始時のみ、全力効果のスキルカード param +2; buff score_boost 3; ?「ライバルのスコアが8%増加」",
+  "rule_text": "?「【高難易度】・スキルカードを3枚獲得するごとに、以降の試験開始時のみ、全力効果のスキルカードのパラメータ値増加+2パラメータ上昇量増加3%・ライバルのスコアが8%増加」",
   "source_text": ["【高難易度】", "スキルカードを3枚獲得するごとに、", "以降の試験開始時のみ、全力効果のスキルカードのパラメータ値増加+2パラメータ上昇量増加3%", "ライバルのスコアが8%増加", "（プロデュース中5回）"],
   "status": "partial"
  },
@@ -8396,44 +8381,44 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "card_mod", "scope": "name:特別指導開始時、ランダムな名前に「基本」を含むスキルカードを削除・強気・温存関係の強化済みスキルカードを選択して獲得・ライバルのスコアが15%増加・次のオーディション開始時、強気効果のスキルカード", "field": "param", "delta": 9}
+   {"do": "unknown", "text": "特別指導開始時、ランダムな名前に「基本」を含むスキルカードを削除・強気・温存関係の強化済みスキルカードを選択して獲得・ライバルのスコアが15%増加・次のオーディション開始時、強気効果のスキルカードのパラメータ値増加+9"}
   ],
-  "rule_text": "mod name:特別指導開始時、ランダムな名前に「基本」を含むスキルカードを削除・強気・温存関係の強化済みスキルカードを選択して獲得・ライバルのスコアが15%増加・次のオーディション開始時、強気効果のスキルカード param +9",
+  "rule_text": "?「特別指導開始時、ランダムな名前に「基本」を含むスキルカードを削除・強気・温存関係の強化済みスキルカードを選択して獲得・ライバルのスコアが15%増加・次のオーディション開始時、強気効果のスキルカードのパラメータ値増加+9」",
   "source_text": ["特別指導開始時、", "ランダムな名前に「基本」を含むスキルカードを削除", "強気・温存関係の強化済みスキルカードを選択して獲得", "ライバルのスコアが15%増加", "次のオーディション開始時、強気効果のスキルカードのパラメータ値増加+9", "（プロデュース中2回）"],
-  "status": "ok"
+  "status": "partial"
  },
  "N.I.Aバルーン（紺黄）": {
   "plan": "アノマリー",
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "card_mod", "scope": "name:相談終了時、ランダムな名前に「基本」を含むスキルカードを削除・強気・温存関係の強化済みスキルカードを選択して獲得・ライバルのスコアが15%増加・次のオーディション開始時、強気効果のスキルカード", "field": "param", "delta": 9}
+   {"do": "unknown", "text": "相談終了時、ランダムな名前に「基本」を含むスキルカードを削除・強気・温存関係の強化済みスキルカードを選択して獲得・ライバルのスコアが15%増加・次のオーディション開始時、強気効果のスキルカードのパラメータ値増加+9"}
   ],
-  "rule_text": "mod name:相談終了時、ランダムな名前に「基本」を含むスキルカードを削除・強気・温存関係の強化済みスキルカードを選択して獲得・ライバルのスコアが15%増加・次のオーディション開始時、強気効果のスキルカード param +9",
+  "rule_text": "?「相談終了時、ランダムな名前に「基本」を含むスキルカードを削除・強気・温存関係の強化済みスキルカードを選択して獲得・ライバルのスコアが15%増加・次のオーディション開始時、強気効果のスキルカードのパラメータ値増加+9」",
   "source_text": ["相談終了時、", "ランダムな名前に「基本」を含むスキルカードを削除", "強気・温存関係の強化済みスキルカードを選択して獲得", "ライバルのスコアが15%増加", "次のオーディション開始時、強気効果のスキルカードのパラメータ値増加+9", "（プロデュース中2回）"],
-  "status": "ok"
+  "status": "partial"
  },
  "N.I.Aハンカチ（紺青）": {
   "plan": "アノマリー",
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "card_mod", "scope": "name:特別指導開始時、ランダムな名前に「基本」を含むスキルカードを削除・全力・温存関係の強化済みスキルカードを選択して獲得・ライバルのスコアが15%増加・次のオーディション開始時、全力効果のスキルカード", "field": "param", "delta": 9}
+   {"do": "unknown", "text": "特別指導開始時、ランダムな名前に「基本」を含むスキルカードを削除・全力・温存関係の強化済みスキルカードを選択して獲得・ライバルのスコアが15%増加・次のオーディション開始時、全力効果のスキルカードのパラメータ値増加+9"}
   ],
-  "rule_text": "mod name:特別指導開始時、ランダムな名前に「基本」を含むスキルカードを削除・全力・温存関係の強化済みスキルカードを選択して獲得・ライバルのスコアが15%増加・次のオーディション開始時、全力効果のスキルカード param +9",
+  "rule_text": "?「特別指導開始時、ランダムな名前に「基本」を含むスキルカードを削除・全力・温存関係の強化済みスキルカードを選択して獲得・ライバルのスコアが15%増加・次のオーディション開始時、全力効果のスキルカードのパラメータ値増加+9」",
   "source_text": ["特別指導開始時、", "ランダムな名前に「基本」を含むスキルカードを削除", "全力・温存関係の強化済みスキルカードを選択して獲得", "ライバルのスコアが15%増加", "次のオーディション開始時、全力効果のスキルカードのパラメータ値増加+9", "（プロデュース中2回）"],
-  "status": "ok"
+  "status": "partial"
  },
  "N.I.Aバルーン（紺青）": {
   "plan": "アノマリー",
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "card_mod", "scope": "name:相談終了時、ランダムな名前に「基本」を含むスキルカードを削除・全力・温存関係の強化済みスキルカードを選択して獲得・ライバルのスコアが15%増加・次のオーディション開始時、全力効果のスキルカード", "field": "param", "delta": 9}
+   {"do": "unknown", "text": "相談終了時、ランダムな名前に「基本」を含むスキルカードを削除・全力・温存関係の強化済みスキルカードを選択して獲得・ライバルのスコアが15%増加・次のオーディション開始時、全力効果のスキルカードのパラメータ値増加+9"}
   ],
-  "rule_text": "mod name:相談終了時、ランダムな名前に「基本」を含むスキルカードを削除・全力・温存関係の強化済みスキルカードを選択して獲得・ライバルのスコアが15%増加・次のオーディション開始時、全力効果のスキルカード param +9",
+  "rule_text": "?「相談終了時、ランダムな名前に「基本」を含むスキルカードを削除・全力・温存関係の強化済みスキルカードを選択して獲得・ライバルのスコアが15%増加・次のオーディション開始時、全力効果のスキルカードのパラメータ値増加+9」",
   "source_text": ["相談終了時、", "ランダムな名前に「基本」を含むスキルカードを削除", "全力・温存関係の強化済みスキルカードを選択して獲得", "ライバルのスコアが15%増加", "次のオーディション開始時、全力効果のスキルカードのパラメータ値増加+9", "（プロデュース中2回）"],
-  "status": "ok"
+  "status": "partial"
  },
  "N.I.Aデジカメ（紺黄）": {
   "plan": "アノマリー",
@@ -8506,44 +8491,44 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "card_mod", "scope": "name:オーディション終了時、ランダムな名前に「基本」を含むスキルカードを削除・スキルカードを選択してコピー・ライバルのスコアが30%増加・以降のオーディション開始時のみ、強気効果のスキルカード", "field": "param", "delta": 25}
+   {"do": "unknown", "text": "オーディション終了時、ランダムな名前に「基本」を含むスキルカードを削除・スキルカードを選択してコピー・ライバルのスコアが30%増加・以降のオーディション開始時のみ、強気効果のスキルカードのパラメータ値増加+25"}
   ],
-  "rule_text": "mod name:オーディション終了時、ランダムな名前に「基本」を含むスキルカードを削除・スキルカードを選択してコピー・ライバルのスコアが30%増加・以降のオーディション開始時のみ、強気効果のスキルカード param +25",
+  "rule_text": "?「オーディション終了時、ランダムな名前に「基本」を含むスキルカードを削除・スキルカードを選択してコピー・ライバルのスコアが30%増加・以降のオーディション開始時のみ、強気効果のスキルカードのパラメータ値増加+25」",
   "source_text": ["オーディション終了時、", "ランダムな名前に「基本」を含むスキルカードを削除", "スキルカードを選択してコピー", "ライバルのスコアが30%増加", "以降のオーディション開始時のみ、強気効果のスキルカードのパラメータ値増加+25", "（プロデュース中2回）"],
-  "status": "ok"
+  "status": "partial"
  },
  "N.I.Aキャップ（紺黄）": {
   "plan": "アノマリー",
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "card_mod", "scope": "name:オーディション終了時、ランダムな名前に「基本」を含むスキルカードを削除・スキルカードを選択してコピー・ライバルのスコアが30%増加・以降のオーディション開始時のみ、全力効果のスキルカード", "field": "param", "delta": 25}
+   {"do": "unknown", "text": "オーディション終了時、ランダムな名前に「基本」を含むスキルカードを削除・スキルカードを選択してコピー・ライバルのスコアが30%増加・以降のオーディション開始時のみ、全力効果のスキルカードのパラメータ値増加+25"}
   ],
-  "rule_text": "mod name:オーディション終了時、ランダムな名前に「基本」を含むスキルカードを削除・スキルカードを選択してコピー・ライバルのスコアが30%増加・以降のオーディション開始時のみ、全力効果のスキルカード param +25",
+  "rule_text": "?「オーディション終了時、ランダムな名前に「基本」を含むスキルカードを削除・スキルカードを選択してコピー・ライバルのスコアが30%増加・以降のオーディション開始時のみ、全力効果のスキルカードのパラメータ値増加+25」",
   "source_text": ["オーディション終了時、", "ランダムな名前に「基本」を含むスキルカードを削除", "スキルカードを選択してコピー", "ライバルのスコアが30%増加", "以降のオーディション開始時のみ、全力効果のスキルカードのパラメータ値増加+25", "（プロデュース中2回）"],
-  "status": "ok"
+  "status": "partial"
  },
  "N.I.Aポーチ（紺青）": {
   "plan": "アノマリー",
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "card_mod", "scope": "name:オーディション終了時、ランダムな名前に「基本」を含むスキルカードを削除・スキルカードを選択してコピー・ライバルのスコアが30%増加・以降のオーディション開始時のみ、全力効果のスキルカード", "field": "param", "delta": 25}
+   {"do": "unknown", "text": "オーディション終了時、ランダムな名前に「基本」を含むスキルカードを削除・スキルカードを選択してコピー・ライバルのスコアが30%増加・以降のオーディション開始時のみ、全力効果のスキルカードのパラメータ値増加+25"}
   ],
-  "rule_text": "mod name:オーディション終了時、ランダムな名前に「基本」を含むスキルカードを削除・スキルカードを選択してコピー・ライバルのスコアが30%増加・以降のオーディション開始時のみ、全力効果のスキルカード param +25",
+  "rule_text": "?「オーディション終了時、ランダムな名前に「基本」を含むスキルカードを削除・スキルカードを選択してコピー・ライバルのスコアが30%増加・以降のオーディション開始時のみ、全力効果のスキルカードのパラメータ値増加+25」",
   "source_text": ["オーディション終了時、", "ランダムな名前に「基本」を含むスキルカードを削除", "スキルカードを選択してコピー", "ライバルのスコアが30%増加", "以降のオーディション開始時のみ、全力効果のスキルカードのパラメータ値増加+25", "（プロデュース中2回）"],
-  "status": "ok"
+  "status": "partial"
  },
  "N.I.Aキャップ（紺青）": {
   "plan": "アノマリー",
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "card_mod", "scope": "name:オーディション終了時、ランダムな名前に「基本」を含むスキルカードを削除・スキルカードを選択してコピー・ライバルのスコアが30%増加・以降のオーディション開始時のみ、強気効果のスキルカード", "field": "param", "delta": 25}
+   {"do": "unknown", "text": "オーディション終了時、ランダムな名前に「基本」を含むスキルカードを削除・スキルカードを選択してコピー・ライバルのスコアが30%増加・以降のオーディション開始時のみ、強気効果のスキルカードのパラメータ値増加+25"}
   ],
-  "rule_text": "mod name:オーディション終了時、ランダムな名前に「基本」を含むスキルカードを削除・スキルカードを選択してコピー・ライバルのスコアが30%増加・以降のオーディション開始時のみ、強気効果のスキルカード param +25",
+  "rule_text": "?「オーディション終了時、ランダムな名前に「基本」を含むスキルカードを削除・スキルカードを選択してコピー・ライバルのスコアが30%増加・以降のオーディション開始時のみ、強気効果のスキルカードのパラメータ値増加+25」",
   "source_text": ["オーディション終了時、", "ランダムな名前に「基本」を含むスキルカードを削除", "スキルカードを選択してコピー", "ライバルのスコアが30%増加", "以降のオーディション開始時のみ、強気効果のスキルカードのパラメータ値増加+25", "（プロデュース中2回）"],
-  "status": "ok"
+  "status": "partial"
  },
  "完全制覇でポン": {
   "plan": "アノマリー",
@@ -8658,11 +8643,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "stance_enter", "then": [{"do": "gain", "res": "genki", "amount": 4}, {"do": "card_mod", "scope": "active", "field": "param", "delta": 3}, {"do": "unknown", "text": "全力値低下2・次のターン、スキルカードを引く"}], "filter": "strength", "cond": {"test": "res", "res": "fullpower", "value": 5}, "direct": true}
+   {"do": "trigger", "event": "stance_enter", "then": [{"do": "gain", "res": "genki", "amount": 4}, {"do": "card_mod", "scope": "active", "field": "param", "delta": 3}, {"do": "consume", "res": "fullpower", "amount": 2}, {"do": "delayed", "turns": 1, "then": [{"do": "draw"}]}], "filter": "strength", "cond": {"test": "res", "res": "fullpower", "value": 5}, "direct": true}
   ],
-  "rule_text": "whenever direct enter strength, if fullpower>=5: [gain genki +4; mod active param +3; ?「全力値低下2・次のターン、スキルカードを引く」]",
+  "rule_text": "whenever direct enter strength, if fullpower>=5: [gain genki +4; mod active param +3; consume fullpower 2; next turn: draw 1]",
   "source_text": ["直接効果で強気になった時、全力値が5以上の場合、", "元気+4", "アクティブスキルカードのパラメータ値増加+3", "全力値低下2", "次のターン、スキルカードを引く"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0411.png"
  },
  "ユートピアヘの誘い": {
@@ -8670,11 +8655,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "stance_enter", "then": [{"do": "gain", "res": "genki", "amount": 4}, {"do": "card_mod", "scope": "active", "field": "param", "delta": 3}, {"do": "unknown", "text": "全力値低下2・次のターン、スキルカードを引く"}], "filter": "strength", "cond": {"test": "res", "res": "fullpower", "value": 5}, "direct": true}
+   {"do": "trigger", "event": "stance_enter", "then": [{"do": "gain", "res": "genki", "amount": 4}, {"do": "card_mod", "scope": "active", "field": "param", "delta": 3}, {"do": "consume", "res": "fullpower", "amount": 2}, {"do": "delayed", "turns": 1, "then": [{"do": "draw"}]}], "filter": "strength", "cond": {"test": "res", "res": "fullpower", "value": 5}, "direct": true}
   ],
-  "rule_text": "whenever direct enter strength, if fullpower>=5: [gain genki +4; mod active param +3; ?「全力値低下2・次のターン、スキルカードを引く」]",
+  "rule_text": "whenever direct enter strength, if fullpower>=5: [gain genki +4; mod active param +3; consume fullpower 2; next turn: draw 1]",
   "source_text": ["直接効果で強気になった時、全力値が5以上の場合、", "元気+4", "アクティブスキルカードのパラメータ値増加+3", "全力値低下2", "次のターン、スキルカードを引く"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0411.png"
  },
  "ユートピアへの誘い+": {
@@ -8682,11 +8667,11 @@
   "rarity": "SSR",
   "upgraded": true,
   "rules": [
-   {"do": "trigger", "event": "stance_enter", "then": [{"do": "gain", "res": "genki", "amount": 6}, {"do": "card_mod", "scope": "active", "field": "param", "delta": 3}, {"do": "unknown", "text": "全力値低下2・次のターン、スキルカードを引く"}], "filter": "strength", "cond": {"test": "res", "res": "fullpower", "value": 5}, "direct": true}
+   {"do": "trigger", "event": "stance_enter", "then": [{"do": "gain", "res": "genki", "amount": 6}, {"do": "card_mod", "scope": "active", "field": "param", "delta": 3}, {"do": "consume", "res": "fullpower", "amount": 2}, {"do": "delayed", "turns": 1, "then": [{"do": "draw"}]}], "filter": "strength", "cond": {"test": "res", "res": "fullpower", "value": 5}, "direct": true}
   ],
-  "rule_text": "whenever direct enter strength, if fullpower>=5: [gain genki +6; mod active param +3; ?「全力値低下2・次のターン、スキルカードを引く」]",
+  "rule_text": "whenever direct enter strength, if fullpower>=5: [gain genki +6; mod active param +3; consume fullpower 2; next turn: draw 1]",
   "source_text": ["直接効果で強気になった時、全力値が5以上の場合、", "元気+6", "アクティブスキルカードのパラメータ値増加+3", "全力値低下2", "次のターン、スキルカードを引く"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0412.png"
  },
  "ユートピアヘの誘い+": {
@@ -8694,11 +8679,11 @@
   "rarity": "SSR",
   "upgraded": true,
   "rules": [
-   {"do": "trigger", "event": "stance_enter", "then": [{"do": "gain", "res": "genki", "amount": 6}, {"do": "card_mod", "scope": "active", "field": "param", "delta": 3}, {"do": "unknown", "text": "全力値低下2・次のターン、スキルカードを引く"}], "filter": "strength", "cond": {"test": "res", "res": "fullpower", "value": 5}, "direct": true}
+   {"do": "trigger", "event": "stance_enter", "then": [{"do": "gain", "res": "genki", "amount": 6}, {"do": "card_mod", "scope": "active", "field": "param", "delta": 3}, {"do": "consume", "res": "fullpower", "amount": 2}, {"do": "delayed", "turns": 1, "then": [{"do": "draw"}]}], "filter": "strength", "cond": {"test": "res", "res": "fullpower", "value": 5}, "direct": true}
   ],
-  "rule_text": "whenever direct enter strength, if fullpower>=5: [gain genki +6; mod active param +3; ?「全力値低下2・次のターン、スキルカードを引く」]",
+  "rule_text": "whenever direct enter strength, if fullpower>=5: [gain genki +6; mod active param +3; consume fullpower 2; next turn: draw 1]",
   "source_text": ["直接効果で強気になった時、全力値が5以上の場合、", "元気+6", "アクティブスキルカードのパラメータ値増加+3", "全力値低下2", "次のターン、スキルカードを引く"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0412.png"
  },
  "あたしたちの約束": {
@@ -8706,11 +8691,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "turn_end", "then": [{"do": "card_mod", "scope": "name:いつもあなたの隣で", "field": "times", "delta": 1}, {"do": "consume", "res": "stamina", "amount": 1}, {"do": "delayed", "turns": 1, "then": [{"do": "unknown", "text": "いつもあなたの隣でを手札に移動"}]}], "limit": 2, "cond": {"test": "fullpower_total_ge", "value": 13}}
+   {"do": "trigger", "event": "turn_end", "then": [{"do": "card_mod", "scope": "name:いつもあなたの隣で", "field": "times", "delta": 1}, {"do": "consume", "res": "stamina", "amount": 1}, {"do": "delayed", "turns": 1, "then": [{"do": "zone", "op": "move_named", "where": "hand", "name": "いつもあなたの隣で"}]}], "limit": 2, "cond": {"test": "fullpower_total_ge", "value": 13}}
   ],
-  "rule_text": "whenever turn end, if fullpower total>=13 (max 2): [mod name:いつもあなたの隣で times +1; consume stamina 1; next turn: ?「いつもあなたの隣でを手札に移動」]",
+  "rule_text": "whenever turn end, if fullpower total>=13 (max 2): [mod name:いつもあなたの隣で times +1; consume stamina 1; next turn: zone move_named to hand 「いつもあなたの隣で」]",
   "source_text": ["ターン終了時、このレッスン中の累計全力値が13以上の場合、", "いつもあなたの隣でのパラメータ上昇回数増加+1", "固定体力消費1", "次のターン、いつもあなたの隣でを手札に移動", "（レッスン内2回）"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0413.png"
  },
  "あたしたちの約束+": {
@@ -8718,11 +8703,11 @@
   "rarity": "SSR",
   "upgraded": true,
   "rules": [
-   {"do": "trigger", "event": "turn_end", "then": [{"do": "card_mod", "scope": "name:いつもあなたの隣で", "field": "times", "delta": 1}, {"do": "delayed", "turns": 1, "then": [{"do": "unknown", "text": "いつもあなたの隣でを手札に移動"}]}], "limit": 2, "cond": {"test": "fullpower_total_ge", "value": 13}}
+   {"do": "trigger", "event": "turn_end", "then": [{"do": "card_mod", "scope": "name:いつもあなたの隣で", "field": "times", "delta": 1}, {"do": "delayed", "turns": 1, "then": [{"do": "zone", "op": "move_named", "where": "hand", "name": "いつもあなたの隣で"}]}], "limit": 2, "cond": {"test": "fullpower_total_ge", "value": 13}}
   ],
-  "rule_text": "whenever turn end, if fullpower total>=13 (max 2): [mod name:いつもあなたの隣で times +1; next turn: ?「いつもあなたの隣でを手札に移動」]",
+  "rule_text": "whenever turn end, if fullpower total>=13 (max 2): [mod name:いつもあなたの隣で times +1; next turn: zone move_named to hand 「いつもあなたの隣で」]",
   "source_text": ["ターン終了時、このレッスン中の累計全力値が13以上の場合、", "いつもあなたの隣でのパラメータ上昇回数増加+1", "次のターン、いつもあなたの隣でを手札に移動", "（レッスン内2回）"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0414.png"
  },
  "夜空を従える花": {
@@ -8814,9 +8799,9 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "used", "then": [{"do": "card_mod", "scope": "name:手を伸ばした先に", "field": "param", "delta": 100}, {"do": "delayed", "turns": 1, "then": [{"do": "draw"}, {"do": "consume", "res": "stamina", "amount": 3}]}], "filter": "name:手を伸ばした先に", "limit": 2, "cond": {"test": "stance_count", "value": 2, "name": "preserve"}}
+   {"do": "trigger", "event": "used", "then": [{"do": "card_mod", "scope": "name:手を伸ばした先に", "field": "param", "delta": 100}, {"do": "delayed", "turns": 1, "then": [{"do": "draw"}]}, {"do": "consume", "res": "stamina", "amount": 3}], "filter": "name:手を伸ばした先に", "limit": 2, "cond": {"test": "stance_count", "value": 2, "name": "preserve"}}
   ],
-  "rule_text": "whenever after card use [name:手を伸ばした先に], if times preserve>=2 (max 2): [mod name:手を伸ばした先に param +100; next turn: [draw 1; consume stamina 3]]",
+  "rule_text": "whenever after card use [name:手を伸ばした先に], if times preserve>=2 (max 2): [mod name:手を伸ばした先に param +100; next turn: draw 1; consume stamina 3]",
   "source_text": ["手を伸ばした先に使用後、温存になった回数が2回以上の場合、", "手を伸ばした先にのパラメータ値増加+100", "次のターン、スキルカードを引く", "固定体力消費3", "（レッスン内2回）"],
   "status": "ok",
   "icon": "icons/item/0421.png"
@@ -8838,11 +8823,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "if", "cond": {"test": "stance", "name": "preserve"}, "then": [{"do": "gain", "res": "genki", "amount": 3}, {"do": "unknown", "text": "ランダムな山札か捨札の強気効果のスキルカードを手札に移動"}]}], "limit": 3, "cond": {"test": "turn_type", "name": "vi"}}
+   {"do": "trigger", "event": "turn_drawn", "then": [{"do": "if", "cond": {"test": "stance", "name": "preserve"}, "then": [{"do": "gain", "res": "genki", "amount": 3}, {"do": "zone", "op": "move_random", "src": "pile", "where": "hand", "name": "tag:strength"}]}], "limit": 3, "cond": {"test": "turn_type", "name": "vi"}}
   ],
-  "rule_text": "whenever turn start after the draw, if vi turn (max 3): if stance=preserve: [gain genki +3; ?「ランダムな山札か捨札の強気効果のスキルカードを手札に移動」]",
+  "rule_text": "whenever turn start after the draw, if vi turn (max 3): if stance=preserve: [gain genki +3; zone move_random from pile to hand 「tag:strength」]",
   "source_text": ["【ビジュアルレッスン・ビジュアルターンのみ】ターン開始後、温存の場合、", "元気+3", "ランダムな山札か捨札の強気効果のスキルカードを手札に移動", "（レッスン内3回）"],
-  "status": "partial",
+  "status": "ok",
   "icon": "icons/item/0509.png"
  },
  "注目インタビュー！": {
@@ -9102,11 +9087,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "card_mod", "scope": "name:レッスン終了時、体力回復6・次の試験開始時、すべてのスキルカード", "field": "param", "delta": 4}
+   {"do": "unknown", "text": "レッスン終了時、体力回復6・次の試験開始時、すべてのスキルカードのパラメータ値増加+4"}
   ],
-  "rule_text": "mod name:レッスン終了時、体力回復6・次の試験開始時、すべてのスキルカード param +4",
+  "rule_text": "?「レッスン終了時、体力回復6・次の試験開始時、すべてのスキルカードのパラメータ値増加+4」",
   "source_text": ["レッスン終了時、", "体力回復6", "次の試験開始時、すベてのスキルカードの パラメータ値増加+4", "(プロデュース中2回)"],
-  "status": "ok",
+  "status": "partial",
   "icon": "icons/item/0519.png"
  },
  "ポーチ(緑)": {
@@ -9126,11 +9111,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "card_mod", "scope": "name:レッスン終了時、ランダムな特定のPドリンクを獲得・次の試験開始時、すべてのスキルカード", "field": "param", "delta": 4}
+   {"do": "unknown", "text": "レッスン終了時、ランダムな特定のPドリンクを獲得・次の試験開始時、すべてのスキルカードのパラメータ値増加+4"}
   ],
-  "rule_text": "mod name:レッスン終了時、ランダムな特定のPドリンクを獲得・次の試験開始時、すべてのスキルカード param +4",
+  "rule_text": "?「レッスン終了時、ランダムな特定のPドリンクを獲得・次の試験開始時、すべてのスキルカードのパラメータ値増加+4」",
   "source_text": ["レッスン終了時、", "ランダムな特定のPドリンクを獲得", "次の試験開始時、すベてのスキルカードの パラメータ値増加+4", "(プロデュース中2回)"],
-  "status": "ok",
+  "status": "partial",
   "icon": "icons/item/0521.png"
  },
  "ポーチ (緑)": {
@@ -9138,11 +9123,11 @@
   "rarity": "SSR",
   "upgraded": false,
   "rules": [
-   {"do": "card_mod", "scope": "name:レッスン終了時、Pポイント+30・次の試験開始時、すべてのスキルカード", "field": "param", "delta": 4}
+   {"do": "unknown", "text": "レッスン終了時、Pポイント+30・次の試験開始時、すべてのスキルカードのパラメータ値増加+4"}
   ],
-  "rule_text": "mod name:レッスン終了時、Pポイント+30・次の試験開始時、すべてのスキルカード param +4",
+  "rule_text": "?「レッスン終了時、Pポイント+30・次の試験開始時、すべてのスキルカードのパラメータ値増加+4」",
   "source_text": ["レッスン終了時、", "Pポイント+30", "次の試験開始時、すベてのスキルカードの パラメータ値増加+4", "(プロデュース中2回)"],
-  "status": "ok",
+  "status": "partial",
   "icon": "icons/item/0520.png"
  }
 }

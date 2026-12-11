@@ -199,3 +199,70 @@ def test_agitato_hand_named_and_trouble_conds():
         assert item["status"] == "ok", name
         assert not any(r.get("do") == "unknown" for r in item["rules"])
 
+
+def test_sumika_items_and_legend_zone_rules():
+    import json
+    from gk.exam.effects import CardMod, Consume, parse_stage_text
+    from gk.exam.rulelang import RULES_DIR
+
+    # Sumika Campus mode!!: 翼 / 翼+ (固定体力消費2 must NOT be swallowed into Delayed)
+    tsubasa = parse_stage_text([
+        "リスタート使用後、元気が7以上の場合、",
+        "好印象1.5倍",
+        "次のターン、除外にあるまた、飛べるを手札に移動",
+        "固定体力消費2",
+        "（レッスン内2回）",
+    ])
+    assert tsubasa == [
+        Trigger(
+            "used",
+            (
+                MulRes("impression", 1.5),
+                Delayed(1, (Zone("move_named", 1, src="removed", where="hand", name="また、飛べる"),)),
+                Consume("stamina", 2),
+            ),
+            filter="name:リスタート",
+            limit=2,
+            cond=Cond("res", "genki", ">=", 7),
+        )
+    ]
+
+    # Sumika ときめきエモーション: あたしたちの約束 / あたしたちの約束+
+    yakusoku = parse_stage_text([
+        "ターン終了時、このレッスン中の累計全力値が13以上の場合、",
+        "いつもあなたの隣でのパラメータ上昇回数増加+1",
+        "固定体力消費1",
+        "次のターン、いつもあなたの隣でを手札に移動",
+        "（レッスン内2回）",
+    ])
+    assert yakusoku == [
+        Trigger(
+            "turn_end",
+            (
+                CardMod("name:いつもあなたの隣で", "times", 1),
+                Consume("stamina", 1),
+                Delayed(1, (Zone("move_named", 1, where="hand", name="いつもあなたの隣で"),)),
+            ),
+            limit=2,
+            cond=Cond("fullpower_total_ge", op=">=", value=13),
+        )
+    ]
+
+    # Compiled rules DB: all Sumika P-items, newly compiled support P-items, and Legend cards are ok
+    items = json.loads((RULES_DIR / "items.json").read_text())
+    for name in (
+        "翼", "翼+", "あたしたちの約束", "あたしたちの約束+",
+        "月刊アニメトーク♪", "恋心のゆくえ", "届けたい想い", "届けたい想い+",
+        "あの頃憧れたヒーロー", "あの頃憧れたヒーロー+",
+        "私の「初」の楽譜", "私の「初」の楽譜+",
+        "ユートピアへの誘い", "ユートピアへの誘い+",
+        "地球とランデブー！", "地球とランデブー！+",
+    ):
+        assert items[name]["status"] == "ok", name
+        assert not any(r.get("do") == "unknown" for r in items[name]["rules"]), name
+
+    cards = json.loads((RULES_DIR / "cards.json").read_text())
+    for name in ("好きを集める一番星", "笑顔を生み出す一番星", "証明し続ける一番星"):
+        assert cards[name]["status"] == "ok", name
+        assert not any(r.get("do") == "unknown" for r in cards[name]["rules"]), name
+
