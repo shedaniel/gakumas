@@ -40,7 +40,7 @@ from gk.agent.produce_guard import (
     _report_from_rust,
 )
 from gk.agent.scene import El, View, fix_ocr, like, norm
-from gk.exam import _rust, customs, produce_master, produce_pick, rulelang
+from gk.exam import _rust, customs, produce_master, produce_pick, resolve, rulelang
 from gk.proto import envelope
 
 if TYPE_CHECKING:
@@ -1920,7 +1920,7 @@ def sync_bottom_bar_drinks(state: ProduceState, scene: Any) -> list[str]:
     Populates `state.drinks` on mid-run resumes (when `state.drinks` is empty) and refreshes
     whenever the scene sees at least as many drinks as `state.drinks` currently tracks.
     """
-    detected = extract_bottom_bar_drinks(scene)
+    detected = resolve.canonical_list("drink", extract_bottom_bar_drinks(scene), plan=state.plan or None)
     if detected and len(detected) >= len(state.drinks):
         state.drinks = detected[:produce_pick.DEFAULT_MAX_DRINK_SLOTS]
     return list(state.drinks)
@@ -2176,14 +2176,21 @@ class ProduceState:
 
     def add_card(self, name: str) -> None:
         db = rulelang.card_db()
+        name = resolve.canonical("card", name, plan=self.plan or None)
         if name in db:
             self.deck = produce_pick._add_card_to_deck(self.deck, name, db)
             self.infer_plan()
 
     def add_item(self, name: str) -> None:
+        """Add a P-item snapped to its masterdata name; a P-item list holds each item once (its `+` wins)."""
         cleaned = (name or "").strip()
-        if cleaned and cleaned not in self.items:
-            self.items.append(cleaned)
+        if not cleaned:
+            return
+        if resolve.resolver() is None:
+            if cleaned not in self.items:
+                self.items.append(cleaned)
+            return
+        self.items = resolve.canonical_list("item", [*self.items, cleaned], plan=self.plan or None, unique=True)
 
     def upgrade_card(self, base_name: str) -> bool:
         base = base_name[:-1] if base_name.endswith("+") else base_name
@@ -4235,7 +4242,7 @@ def scout_scene(
         card_popup_name = info.acquired_card if "card_popup" in info.cues else None
         if card_popup_name:
             if state is not None:
-                st.deck.append(card_popup_name)
+                st.deck.append(resolve.canonical("card", card_popup_name, plan=st.plan or None))
             result["parsed"]["acquired_card"] = card_popup_name
         tap_next_el = None if is_supply_gift else _find_tap_to_next_el(v)
         is_post_produce_or_judgement = (
@@ -6121,8 +6128,10 @@ def _merge_battle_items(
     incoming: Sequence[str] | None,
     *,
     sig_item: str = "",
+    plan: str | None = None,
 ) -> list[str]:
-    """Merge battle-read P-items while union-preserving the idol's signature P-item (preferring `+`)."""
+    """Merge battle-read P-items while union-preserving the idol's signature P-item (preferring `+`), then snap
+    the list to masterdata names (`gk.exam.resolve`; one entry per item, description fragments dropped)."""
     cleaned_incoming = [str(it).strip() for it in (incoming or ()) if str(it).strip()]
     cleaned_existing = [str(it).strip() for it in existing if str(it).strip()]
     base_items = cleaned_incoming if cleaned_incoming else cleaned_existing
@@ -6150,7 +6159,7 @@ def _merge_battle_items(
             out[by_base[sig_base]] = preferred_sig
         else:
             out.insert(0, preferred_sig)
-    return out
+    return resolve.canonical_list("item", out, plan=plan, unique=True)
 
 
 async def _run_battle_handoff(
@@ -6301,9 +6310,11 @@ async def _run_battle_handoff(
         if idol_info is not None and idol_info.signature_item_name:
             sig_item = idol_info.signature_item_name
             state._applied_sig_item = sig_item
-    known_items = _merge_battle_items(state.items, None, sig_item=sig_item)
+    known_items = _merge_battle_items(state.items, None, sig_item=sig_item, plan=state.plan or None)
     if battle_spec is not None:
         battle_spec["items"] = list(known_items)
+        if state.plan:
+            battle_spec["plan"] = state.plan
 
     state.last_battle_spec = battle_spec
     objective = "lesson" if eff_lesson else "mean"
@@ -6330,14 +6341,16 @@ async def _run_battle_handoff(
     mirror = getattr(r, "road_mirror", None)
     if isinstance(battle_res, Mapping):
         if battle_res.get("drinks") is not None:
-            state.drinks = [str(d) for d in battle_res["drinks"]]
+            state.drinks = resolve.canonical_list(
+                "drink", [str(d) for d in battle_res["drinks"]], plan=state.plan or None)
         if battle_res.get("stamina") is not None:
             state.stamina = max(0, int(battle_res["stamina"]))
         if battle_res.get("max_stamina") is not None:
             state.max_stamina = max(state.max_stamina, int(battle_res["max_stamina"]))
         read_deck_raw = battle_res.get("deck")
         if read_deck_raw:
-            read_deck = [str(c) for c in read_deck_raw if str(c).strip()]
+            read_deck = resolve.canonical_list(
+                "card", [str(c) for c in read_deck_raw if str(c).strip()], plan=state.plan or None)
             read_deck_complete = bool(
                 battle_res.get("deck_complete") or battle_res.get("read_deck_complete")
             )
@@ -6348,6 +6361,7 @@ async def _run_battle_handoff(
                 state.items,
                 battle_res.get("items"),
                 sig_item=state._applied_sig_item,
+                plan=state.plan or None,
             )
     elif mirror is not None and getattr(mirror, "s", None) is not None:
         state.drinks = mirror.remaining_drinks()
@@ -7238,9 +7252,9 @@ async def produce_play(r: Run) -> str:
                                 "confirm_skip_drink",
                             )
                         ):
-                            state.drinks = [str(d) for d in rec["resulting_drinks"]][
-                                :produce_pick.DEFAULT_MAX_DRINK_SLOTS
-                            ]
+                            state.drinks = resolve.canonical_list(
+                                "drink", [str(d) for d in rec["resulting_drinks"]], plan=state.plan or None,
+                            )[:produce_pick.DEFAULT_MAX_DRINK_SLOTS]
                     elif screen == "consult":
                         best_c = rec.get("best") or {}
                         bkind = best_c.get("kind")
@@ -7255,7 +7269,8 @@ async def produce_play(r: Run) -> str:
                                 state.add_card(str(best_c["target"]))
                             elif best_c.get("item_kind") == "buy_drink" and best_c.get("target"):
                                 if len(state.drinks) < produce_pick.DEFAULT_MAX_DRINK_SLOTS:
-                                    state.drinks.append(str(best_c["target"]))
+                                    state.drinks.append(
+                                        resolve.canonical("drink", str(best_c["target"]), plan=state.plan or None))
                             if isinstance(best_c.get("price"), int):
                                 state.p_points = max(0, state.p_points - int(best_c["price"]))
                             state.consult_pending_confirm = None

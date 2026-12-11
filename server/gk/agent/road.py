@@ -40,7 +40,7 @@ from gk.agent import doom
 from gk.agent.ahead import Ahead, search_key
 from gk.agent.scene import El, View, fix_ocr, like, norm
 from gk.agent.timing import clock, nap
-from gk.exam import deals, search, sim, traces
+from gk.exam import deals, resolve, search, sim, traces
 from gk.exam.effects import load_cards, normalise
 
 if TYPE_CHECKING:
@@ -1191,6 +1191,24 @@ def merge_spec_items(
     return merged
 
 
+def battle_plan(battle_spec: dict | None) -> str | None:
+    """The plan that narrows P item resolution: the produce battle spec's (`plan`). アイドルへの道 battles pass
+    none: an idol named by character only does not pin the plan, and a wrong plan filter would snap to a
+    wrong item."""
+    plan = battle_spec.get("plan") if isinstance(battle_spec, dict) else None
+    return str(plan) if plan else None
+
+
+def split_map_items(items: dict[str, str]) -> dict[str, str]:
+    """Move P items whose effect only fires on the produce map (強化時, 選択時, プロデュース中N回, …;
+    `resolve.is_map_only`) out of `items` (in place) and return them: they have no battle rule, so in the
+    battle list they would only show as 未対応. The produce state keeps them."""
+    moved = {k: v for k, v in items.items() if resolve.is_map_only(v)}
+    for k in moved:
+        del items[k]
+    return moved
+
+
 def parse_items(pages: list[list[dict]], names: list[str]) -> dict[str, str]:
     out = {o[1]: clean(o[2]) for o in join_pages([page_entries(p, names, loose=True, bottom=720) for p in pages])
            if o[0] == "entry"}
@@ -1308,8 +1326,12 @@ def _in_piles_grid_mode(v: View) -> bool:
     return len(tiles) >= 3 and any(e.centre[0] > 0.25 for e in tiles)
 
 
-async def read_piles(r: Run, names: list[str], item_names: list[str]) -> dict:
-    """The piles with each card's in-battle text, and the P items (所持Pアイテム tab) with theirs."""
+async def read_piles(r: Run, names: list[str], item_names: list[str], *, plan: str | None = None) -> dict:
+    """The piles with each card's in-battle text, and the P items (所持Pアイテム tab) with theirs.
+
+    The P items are snapped to masterdata (gk.exam.resolve.snap_items): canonical names carrying the master
+    text, description / wrapped-tail rows and second copies dropped. When a row still reads with low
+    confidence the tab is read once more and the better read kept; a still-bad read is snapped anyway."""
     await r.poke(*PILES_AT)
     await nap(r, 0.35)
     v = await r.scene(lambda v: bool(v.find("所持スキルカード")), "所持スキルカード", timeout=10)
@@ -1357,7 +1379,27 @@ async def read_piles(r: Run, names: list[str], item_names: list[str]) -> dict:
     if tab := _find_popup_tab(v, "Pアイテム"):
         await r.tap(tab, "the Pアイテム tab")
         await nap(r, 0.65 if is_adb else 0.45)
-        piles["items"] = parse_items(await read_popup_texts(r, 4, (270, 400), notches=6 if is_adb else 8, to_end=True), item_names)
+        raw_items = parse_items(
+            await read_popup_texts(r, 4, (270, 400), notches=6 if is_adb else 8, to_end=True), item_names)
+        snapped = resolve.snap_items(raw_items, plan=plan)
+        if snapped.low:
+            if hasattr(r, "step"):
+                await r.step(f"read_piles: P items read with low confidence ({', '.join(snapped.low)}); "
+                             "reading the tab again", "warn")
+            await _scroll_piles_top(r)
+            again = resolve.snap_items(parse_items(
+                await read_popup_texts(r, 4, (270, 400), notches=6 if is_adb else 8, to_end=True), item_names),
+                plan=plan)
+            if len(again.low) < len(snapped.low) or (
+                    len(again.low) == len(snapped.low) and len(again.items) > len(snapped.items)):
+                snapped = again
+            if snapped.low and hasattr(r, "step"):
+                await r.step("read_piles: P items still low confidence, snapped anyway: " + "; ".join(snapped.low), "warn")
+        for note in snapped.notes:
+            log.info("P item read: %s", note)
+        piles["items"] = snapped.items
+        piles["item_ids"] = {k: v.get("id") for k, v in snapped.resolutions.items()}
+        piles["item_notes"] = list(snapped.notes)
     else:
         piles["items"] = {}
     for _ in range(5):  # closing can be swallowed while a tab is still animating: check it went
@@ -3286,7 +3328,8 @@ async def play_battle(
     zukan = json.loads((r.service.cfg.data / "zukan" / "zukan.json").read_text())
     item_names = sorted({e["name"] for e in zukan["kinds"]["item"]})
     hud = await wait_ready(r, catalogue)
-    piles = await read_piles(r, catalogue, item_names)
+    plan = battle_plan(battle_spec)
+    piles = await read_piles(r, catalogue, item_names, **({"plan": plan} if plan else {}))
     deck = [n for p in ("手札", "山札", "捨札", "除外") for n in piles[p]]
     want = sum(piles["counts"].values()) if piles["counts"] else None
     await r.step(f"deck {len(deck)}/{want}: {', '.join(deck)}")
@@ -3305,6 +3348,9 @@ async def play_battle(
         zukan_items=zukan.get("kinds", {}).get("item"),
     ):
         await r.step(f"P item {name}: missed on screen, merged from produce spec: {note}", "warn")
+    map_items = split_map_items(items)
+    if map_items:
+        await r.step("P items with produce-map effects only (left out of the battle): " + ", ".join(map_items))
     await r.step("P items: " + "; ".join(f"{k}: {v}" for k, v in items.items()))
     names = sorted(set(deck) | {"眠気"})  # cards a battle can add
     hud = await wait_ready(r, names)
@@ -4028,7 +4074,7 @@ async def play_battle(
         "score": float(m.s.score),
         "drinks": m.remaining_drinks(),
         "deck": list(deck),
-        "items": list(items),
+        "items": list(items) + [k for k in map_items if k not in items],
         "turns": int(total),
         "is_lesson": bool(is_lesson),
     }
@@ -5087,6 +5133,8 @@ async def scout_battle(r: Run, idol: str, stage: int | None) -> dict:
     items = piles.get("items", {})
     for name, note in complete_items(items, r.service.cfg.data / "master" / "items.json"):
         await r.step(f"P item {name}: cut off on screen, completed from master data: {note}", "warn")
+    if map_items := split_map_items(items):
+        await r.step(f"{idol}: P items with produce-map effects only (left out): " + ", ".join(map_items))
     await r.step(f"{idol}: P items: " + "; ".join(f"{k}: {v}" for k, v in items.items()))
     hud = await wait_ready(r, sorted(set(deck) | {"眠気"}))
     sched = await read_schedule(r, hud["turns_left"] or 18)

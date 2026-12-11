@@ -19,6 +19,10 @@ When a lesson or exam begins, `produce.py` hands control directly to `road.play_
 
 Live **定期公演『初』 レジェンド** progress: **Run #1 completed end-to-end** (Weeks 1–18, ending/memory generation & reveal, clean return to Home with 0 guardrail violations), Agitato signature P-item `天性の才能` is compiled in `rules/items.json`, and live battle P-drink execution plus post-battle deck/items/drinks sync are verified.
 
+## OCR names snap to masterdata (`gk-produce::resolve` / `gk/exam/resolve.py`)
+
+OCR misreads names (`王子様隠しかほちや` for `王子様隠しかぼちゃ`) and sometimes reads an item's description line as if it were a name (`名前に「基本」を含むスドを除`). Those strings used to land in the P-item list, failed to match anything in the engine, and showed as `未対応`. Now every name the agent reads is treated as a search query against the game's master data: it always snaps to the closest real card, P item, P drink or idol, using the name, the description text, and filters for plan, rarity and `+`. The agent keeps the canonical name and id plus a confidence score. When the confidence is low, the agent reads the P-item tab once more. If the read is still bad, the agent logs it and snaps it anyway. Description lines and duplicates are dropped, and battle P items use the master description instead of the OCR text. Items that only act on the produce map (such as `王子様隠しかぼちゃ` and `仲良しアルバム`) stay in the produce state but are left out of battles, so they are no longer counted as `未対応`. The safety guard still reads the raw screen text. Details: [docs/architecture.md § OCR names resolve to masterdata](../docs/architecture.md#ocr-names-resolve-to-masterdata).
+
 ## Static masterdata integration (`gk-produce` / `produce_master.py`)
 
 Live **定期公演『初』 レジェンド** runs query compiled static tables from `$GK_DATA/master/produce_hajime_legend.json` via the shared portable Rust crate **`crates/gk-produce`** (`master.rs`, exposed through the thin `server/gk/exam/produce_master.py` facade, falling back gracefully when the file is absent):

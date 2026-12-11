@@ -608,7 +608,31 @@ impl MasterResolver {
 
     /// Snap one read to the closest entry of `kind`. `None` only when the catalog is empty or the
     /// read folds to nothing.
+    ///
+    /// A cleanly read name outranks a guessed constraint: when the constrained winner is not an
+    /// exact (folded) match but an entry outside the plan / rarity / id filters is, that entry wins
+    /// with `relaxed` set.
     pub fn resolve(&self, kind: CatalogKind, q: &ResolveQuery, c: &Constraints) -> Option<Resolution> {
+        let res = self.resolve_constrained(kind, q, c)?;
+        let filtered = !c.plans.is_empty() || !c.rarities.is_empty() || !c.ids.is_empty();
+        if res.matched_by == MatchedBy::Exact || res.relaxed || !filtered {
+            return Some(res);
+        }
+        let open = Constraints {
+            upgraded: c.upgraded,
+            prefer_ids: c.prefer_ids.clone(),
+            ..Default::default()
+        };
+        match self.resolve_constrained(kind, q, &open) {
+            Some(mut free) if free.matched_by == MatchedBy::Exact => {
+                free.relaxed = true;
+                Some(free)
+            }
+            _ => Some(res),
+        }
+    }
+
+    fn resolve_constrained(&self, kind: CatalogKind, q: &ResolveQuery, c: &Constraints) -> Option<Resolution> {
         let cat = self.catalogs.get(&kind)?;
         if cat.entries.is_empty() {
             return None;
@@ -747,17 +771,26 @@ impl MasterResolver {
             .collect();
 
         // Description fragments: fold into the listed entry whose description they are.
+        // A low-confidence name read that occurs in a confidently listed entry's description is
+        // a wrapped tail line (`外に移動`), not an entry either.
+        let is_anchor = |le: &ListEntry| {
+            le.resolution.matched_by != MatchedBy::Description && !le.resolution.low_confidence
+        };
         let anchors: Vec<(usize, String)> = out
             .iter()
-            .filter(|le| le.resolution.matched_by != MatchedBy::Description)
+            .filter(|le| is_anchor(le))
             .map(|le| (le.index, le.resolution.id.clone()))
             .collect();
         for le in out.iter_mut() {
-            if le.resolution.matched_by != MatchedBy::Description {
+            if is_anchor(le) {
                 continue;
             }
+            let tail = le.resolution.matched_by != MatchedBy::Description;
             let (base, _) = split_upgrade(&rows[le.index].text);
             let qf: Vec<char> = fold_key(base).chars().collect();
+            if qf.len() < 3 {
+                continue;
+            }
             let mut best: Option<(f64, usize, usize)> = None; // (score, -distance, index)
             for (ai, aid) in &anchors {
                 let Some(ae) = cat.entries.iter().find(|e| &e.entry.id == aid) else {
@@ -774,7 +807,8 @@ impl MasterResolver {
                 }
             }
             if let Some((s, _, ai)) = best {
-                if s >= 0.6 && s >= le.resolution.desc_score - 0.05 {
+                let need = if tail { 0.85 } else { 0.6f64.max(le.resolution.desc_score - 0.05) };
+                if s >= need {
                     le.role = ListRole::Description;
                     le.of_index = Some(ai);
                 }
@@ -1030,6 +1064,15 @@ mod tests {
     }
 
     #[test]
+    fn exact_name_beats_a_wrong_plan_guess() {
+        let r = fixture();
+        let c = Constraints { plans: vec!["ロジック".into()], ..Default::default() };
+        let res = r.resolve_item("王子様隠しかほちや", None, &c).unwrap();
+        assert_eq!(res.id, "it-pumpkin");
+        assert!(res.relaxed);
+    }
+
+    #[test]
     fn plan_constraint_relaxes_when_empty() {
         let r = fixture();
         let c = Constraints { plans: vec!["ロジック".into()], ids: vec!["it-pumpkin".into()], ..Default::default() };
@@ -1068,6 +1111,30 @@ mod tests {
         assert_eq!(out[5].of_index, Some(3));
         assert_eq!(out[6].role, ListRole::Duplicate);
         assert_eq!(out[6].of_index, Some(1));
+    }
+
+    #[test]
+    fn wrapped_tail_line_is_not_an_item() {
+        let r = fixture();
+        let rows = vec![
+            ResolveQuery::with_desc("はつぼし記章", "試・ステー開始時、スルカード(R以上)が21枚以上の場合、体力回復7"),
+            ResolveQuery::new("外に移動"),
+        ];
+        let out = r.resolve_list(CatalogKind::Item, &rows, &Constraints::default(), None);
+        assert_eq!(out[0].role, ListRole::Entry);
+        assert_eq!(out[0].resolution.id, "it-kisho");
+        assert_eq!(out[1].role, ListRole::Description, "{:?}", out[1]);
+        assert_eq!(out[1].of_index, Some(0));
+    }
+
+    #[test]
+    fn garbled_name_and_text_resolve_by_description() {
+        let r = fixture();
+        // The name line was lost; only the garbled description was read.
+        let res = r
+            .resolve_item("", Some("好調効果のスルド強化時、ダンスが700以上の場合、ダンス上昇+20"), &Constraints::default())
+            .unwrap();
+        assert_eq!(res.id, "it-pumpkin");
     }
 
     #[test]

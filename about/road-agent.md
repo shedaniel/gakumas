@@ -10,7 +10,7 @@ The road agent (`server/gk/agent/road.py`, `memories.py`, `memform.py`) automate
 
 - **`road-scout`:** Walks the アイドルへの道 idol list, records cleared stages and star counts, and optionally inspects an idol's setup, deck, P items, and stage schedule (retiring cleanly for free).
 - **`road-memories`:** Opens the stage memory picker and catalogues every memory an idol owns—reading its ステージ総合力, as-Main stats/%, as-Sub deltas, 6 skill cards (matched visually via P図鑑 icons), items, and `制限`/`重複` flags—in ~3–4.5 minutes per idol.
-- **`road-play`:** Takes over an already-open battle: reads the deck (including in-battle customised card text), P items, and turn schedule, syncs a live Rust mirror on every play, searches for the best card/choice, and streams live rankings to the console's Battle Assist panel.
+- **`road-play`:** Takes over an already-open battle: reads the deck (including in-battle customised card text), P items, and turn schedule, syncs a live Rust mirror on every play, searches for the best card/choice, and streams live rankings to the console's Battle Assist panel. P items read off the 所持Pアイテム tab snap to their master-data entries (canonical name and master text; description lines, wrapped tails and duplicates are dropped, and produce-map-only items are left out of the battle). See [docs/architecture.md § OCR names resolve to masterdata](../docs/architecture.md#ocr-names-resolve-to-masterdata).
 - **`road-clear`:** Drives an idol across stages in sequence—forming the best memory set, probing setup 応援/トラブル icons, playing battles, retrying with alternative lines or equivalent sets on misses, early-retiring doomed attempts, and seamlessly resuming mid-battle if the game restarts.
 
 ## Offline memory-set ranking (`memsets.py`)
