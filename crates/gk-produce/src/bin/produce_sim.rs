@@ -50,6 +50,9 @@ struct CliArgs {
     no_challenge_items: bool,
     no_hp_opt: bool,
     compare_hp_opt: bool,
+    dump: Option<PathBuf>,
+    exam_rollouts: Option<usize>,
+    lesson_rollouts: Option<usize>,
 }
 
 fn print_help() {
@@ -74,6 +77,9 @@ OPTIONS:
     --no-challenge-items     Disable +90 Challenge P-items (ablation mode)
     --no-hp-opt              Disable BattleUtility & dynamic v_hp (baseline ablation mode)
     --compare-hp-opt         Run CRN-paired A/B comparison (baseline vs BattleUtility + v_hp)
+    --exam-rollouts <N>      Search rollouts per decision in the midterm and final (default: 128)
+    --lesson-rollouts <N>    Search rollouts per decision in lessons (default: deals x 2, 16-48)
+    --dump <PATH>            Write every run (week trace + per-exam ExamTrace) as JSON lines to PATH
     -h, --help               Show this help"
     );
 }
@@ -93,6 +99,9 @@ fn parse_args() -> Result<CliArgs, String> {
         no_challenge_items: false,
         no_hp_opt: false,
         compare_hp_opt: false,
+        dump: None,
+        exam_rollouts: None,
+        lesson_rollouts: None,
     };
 
     let args: Vec<String> = env::args().skip(1).collect();
@@ -108,7 +117,7 @@ fn parse_args() -> Result<CliArgs, String> {
             "--no-hp-opt" => cfg.no_hp_opt = true,
             "--compare-hp-opt" => cfg.compare_hp_opt = true,
             flag @ ("--idol" | "--runs" | "--deals" | "--seed" | "--workers" | "--model"
-            | "--data-dir" | "--rules-dir" | "--preset") => {
+            | "--data-dir" | "--rules-dir" | "--preset" | "--dump" | "--exam-rollouts" | "--lesson-rollouts") => {
                 i += 1;
                 let val = args
                     .get(i)
@@ -139,6 +148,13 @@ fn parse_args() -> Result<CliArgs, String> {
                     "--data-dir" => cfg.data_dir = Some(PathBuf::from(val)),
                     "--rules-dir" => cfg.rules_dir = Some(PathBuf::from(val)),
                     "--preset" => cfg.preset = SupportPreset::from_str(val)?,
+                    "--dump" => cfg.dump = Some(PathBuf::from(val)),
+                    "--lesson-rollouts" => {
+                        cfg.lesson_rollouts = Some(val.parse().map_err(|_| format!("invalid --lesson-rollouts `{val}`"))?)
+                    }
+                    "--exam-rollouts" => {
+                        cfg.exam_rollouts = Some(val.parse().map_err(|_| format!("invalid --exam-rollouts `{val}`"))?)
+                    }
                     _ => unreachable!(),
                 }
             }
@@ -277,7 +293,9 @@ fn main() {
         },
         deals: args.deals.max(1),
         use_battle_utility: !args.no_hp_opt,
-        record_trace: args.trace,
+        record_trace: args.trace || args.dump.is_some(),
+        exam_rollouts: args.exam_rollouts.or(ProduceSimConfig::default().exam_rollouts),
+        lesson_rollouts: args.lesson_rollouts,
         ..ProduceSimConfig::default()
     };
 
@@ -290,7 +308,7 @@ fn main() {
     } else if let Some(info) = env.master.idol_plan(&args.idol) {
         let ch = ChallengeLoadout::recommended_for(info);
         format!(
-            "{} (+{} lesson cap, {:.2}x rivals)",
+            "{} (+{} lesson cap, rivals up to {:.2}x)",
             ch.items.join(" + "),
             ch.lesson_limit_up,
             ch.rival_score_mult
@@ -381,6 +399,9 @@ fn main() {
         if args.trace {
             print_trace(&res_opt);
         }
+        if let Some(p) = &args.dump {
+            dump_runs(p, &[("baseline", &res_base), ("hp-opt", &res_opt)]);
+        }
         return;
     }
 
@@ -424,6 +445,9 @@ fn main() {
 
     if args.trace {
         print_trace(&results);
+    }
+    if let Some(p) = &args.dump {
+        dump_runs(p, &[("run", &results)]);
     }
 }
 
@@ -483,6 +507,25 @@ fn print_summary_block(label: &str, summary: &BatchSummary) {
         }
     }
     println!();
+}
+
+fn dump_runs(path: &Path, arms: &[(&str, &[ProduceRunResult])]) {
+    use std::io::Write;
+    let mut out = String::new();
+    for (arm, results) in arms {
+        for r in results.iter() {
+            let mut v = serde_json::to_value(r).unwrap_or_default();
+            if let Some(o) = v.as_object_mut() {
+                o.insert("arm".to_string(), serde_json::Value::from(*arm));
+            }
+            out.push_str(&v.to_string());
+            out.push('\n');
+        }
+    }
+    match std::fs::File::create(path).and_then(|mut f| f.write_all(out.as_bytes())) {
+        Ok(()) => eprintln!("wrote {} runs to {}", arms.iter().map(|a| a.1.len()).sum::<usize>(), path.display()),
+        Err(e) => eprintln!("--dump {}: {e}", path.display()),
+    }
 }
 
 fn print_trace(results: &[ProduceRunResult]) {
