@@ -6643,6 +6643,224 @@ def test_adb_memory_generate_secondary_button_uses_longer_hold_and_escalates(tmp
     ]
 
 
+# ───────────────────────────── step1_idol selection & step3_memory empty preset ─────────────────────────────
+
+def _step1_idol_view(card_bracket: str, char_name: str, *, ts: float = 1.0) -> View:
+    """Build a realistic `step1_idol` view matching `03_idol_select.jpg` header & chrome."""
+    els = [
+        _el("text", "1.アイドル選択", 0.028, 0.027, 0.198, 0.021),
+        _el("text", "2", 0.27, 0.027, 0.03, 0.021),
+        _el("text", "3", 0.33, 0.027, 0.03, 0.021),
+        _el("text", "4", 0.39, 0.027, 0.03, 0.021),
+        _el("text", card_bracket, 0.78, 0.052, 0.18, 0.026),
+        _el("text", char_name, 0.54, 0.082, 0.42, 0.044),
+        _el("text", "親愛度", 0.77, 0.175, 0.09, 0.022),
+        _el("text", "33/37", 0.87, 0.175, 0.09, 0.026),
+        _el("button", "プラン ALL", 0.45, 0.568, 0.18, 0.032, state="secondary"),
+        _el("button", "育成情報", 0.033, 0.830, 0.259, 0.049, state="secondary"),
+        _el("button", "次へ", 0.325, 0.822, 0.350, 0.062, state="primary"),
+        _el("button", "編成詳細", 0.709, 0.830, 0.259, 0.046, state="secondary"),
+    ]
+    return _view(*els, ts=ts)
+
+
+def test_step1_idol_header_parsing_separate_bracketed_card_and_character_boxes():
+    guard = ProduceGuard()
+
+    # Separate `[キミとセミブルー]` + `紫雲 清夏` boxes resolve to exact card `i_card-ssmk-3-001` (ロジック / やる気).
+    v_sumika = _step1_idol_view("[キミとセミブルー]", "紫雲 清夏")
+    st_auto = produce.ProduceState(run_id="t-step1-hdr-sumika")
+    rep = produce.scout_scene(v_sumika, st_auto, guard=guard)
+    assert rep["screen"] == "setup_wizard"
+    assert rep["parsed"]["step"] == "step1_idol"
+    assert rep["parsed"]["detected_idol"] == "紫雲清夏"
+    assert rep["parsed"]["detected_card"] == "紫雲清夏【キミとセミブルー】"
+    assert rep["parsed"]["detected_card_id"] == "i_card-ssmk-3-001"
+    assert rep["parsed"]["detected_plan"] == "ロジック"
+    assert st_auto.plan == "ロジック"
+    assert st_auto.specialty == "やる気"
+    assert st_auto.family == "card_play_aggressive"
+    assert "目線の基本" in st_auto.deck
+    assert "カエル印の扇風機" in st_auto.items
+    assert rep["recommendation"]["action"] == "setup_next"
+    assert rep["planned_tap"]["label"] == "次へ"
+
+    # Separate `[Agitato]` + `葛城 リーリヤ` resolves to `i_card-kllj-3-022` (センス / 好調), NOT default `白線` (ロジック).
+    v_lilja = _step1_idol_view("[Agitato]", "葛城 リーリヤ")
+    st_lilja = produce.ProduceState(run_id="t-step1-hdr-lilja")
+    rep_l = produce.scout_scene(v_lilja, st_lilja, guard=guard)
+    assert rep_l["parsed"]["detected_card_id"] == "i_card-kllj-3-022"
+    assert rep_l["parsed"]["detected_plan"] == "センス"
+    assert st_lilja.plan == "センス"
+    assert st_lilja.specialty == "好調"
+
+
+def test_step1_idol_steps_next_idol_instead_of_falling_through_to_next():
+    guard = ProduceGuard()
+    v_lilja = _step1_idol_view("[Agitato]", "葛城 リーリヤ")
+
+    # 1. Bare character request `紫雲清夏` on `葛城リーリヤ【Agitato】` MUST step `next_idol`, never `次へ`.
+    st_bare = produce.ProduceState(run_id="t-step1-bare", idol="紫雲清夏")
+    rep1 = produce.scout_scene(v_lilja, st_bare, guard=guard)
+    assert rep1["recommendation"]["action"] == "next_idol"
+    assert rep1["planned_tap"]["label"] == "次のアイドル"
+    assert rep1["planned_tap"]["point"] == list(produce.STEP1_NEXT_IDOL_POINT)
+    assert guard.check_tap(v_lilja, rep1["planned_tap"]["label"], rep1["planned_tap"]["reason"])["decision"] == "allow"
+
+    # When carousel lands on `紫雲清夏【キミとセミブルー】` (ロジック), bare `紫雲清夏` (no explicit plan)
+    # matches, refreshes plan/deck/specialty/signature_item, and advances via `次へ`.
+    v_semi = _step1_idol_view("[キミとセミブルー]", "紫雲 清夏", ts=2.0)
+    rep2 = produce.scout_scene(v_semi, st_bare, guard=guard)
+    assert rep2["recommendation"]["action"] == "setup_next"
+    assert rep2["planned_tap"]["label"] == "次へ"
+    assert st_bare.plan == "ロジック"
+    assert st_bare.specialty == "やる気"
+    assert "目線の基本" in st_bare.deck
+    assert "カエル印の扇風機" in st_bare.items
+    assert "ゲーセンの戦利品" not in st_bare.items
+
+    # 2. Exact card request `紫雲清夏【キミとセミブルー】` rejects `葛城リーリヤ【Agitato】` AND
+    # also rejects `紫雲清夏【Tame-Lie-One-Step】`, only advancing on exact card ID match.
+    st_exact = produce.ProduceState(run_id="t-step1-exact", idol="紫雲清夏【キミとセミブルー】")
+    rep_e1 = produce.scout_scene(v_lilja, st_exact, guard=guard)
+    assert rep_e1["recommendation"]["action"] == "next_idol"
+    v_tame = _step1_idol_view("[Tame-Lie-One-Step]", "紫雲 清夏", ts=2.0)
+    rep_e2 = produce.scout_scene(v_tame, st_exact, guard=guard)
+    assert rep_e2["recommendation"]["action"] == "next_idol"
+    assert rep_e2["planned_tap"]["label"] != "次へ"
+    rep_e3 = produce.scout_scene(v_semi, st_exact, guard=guard)
+    assert rep_e3["recommendation"]["action"] == "setup_next"
+    assert rep_e3["planned_tap"]["label"] == "次へ"
+
+
+def test_step1_idol_wrap_around_and_cap_stop_safely(tmp_path: Path):
+    # Wrap-around: carousel visits 3 non-matching idols and wraps back to the first -> `stop_idol_not_found`.
+    scenes = [
+        _step1_idol_view("[Agitato]", "葛城 リーリヤ", ts=1.0),
+        _step1_idol_view("[白線]", "葛城 リーリヤ", ts=2.0),
+        _step1_idol_view("[極光]", "葛城 リーリヤ", ts=3.0),
+        _step1_idol_view("[Agitato]", "葛城 リーリヤ", ts=4.0),  # wrapped back to first seen!
+    ]
+    r = FakeProduceRun(
+        scenes,
+        args={"dry_run": "0", "idol": "紫雲清夏", "max_steps": "10"},
+        data_dir=tmp_path,
+    )
+    summary = asyncio.run(produce.produce_play(r))
+    assert "stopped safely: requested idol 「紫雲清夏」" in summary
+    assert "carousel_wrapped" in summary
+    # Only stepped `次のアイドル` 3 times; NEVER tapped `次へ`!
+    assert [lbl for lbl, _, _ in r.taps] == ["次のアイドル"] * 3
+
+    # Step cap: once `setup_idol_steps >= STEP1_IDOL_MAX_STEPS`, stops safely with `stop_idol_not_found`.
+    st_capped = produce.ProduceState(
+        run_id="t-step1-cap",
+        idol="紫雲清夏",
+        setup_idol_steps=produce.STEP1_IDOL_MAX_STEPS,
+        setup_idol_seen=["i_card-kllj-3-022"],
+    )
+    rep_cap = produce.scout_scene(_step1_idol_view("[白線]", "葛城 リーリヤ"), st_capped)
+    assert rep_cap["recommendation"]["action"] == "stop_idol_not_found"
+    assert rep_cap["recommendation"]["reason"] == "max_steps"
+    assert rep_cap["planned_tap"] is None
+
+
+def test_step1_idol_carousel_stepping_past_5_distinct_idols_avoids_loop_detector(tmp_path: Path):
+    # 6 distinct non-matching idols followed by the requested `紫雲清夏【キミとセミブルー】`.
+    scenes = [
+        _step1_idol_view("[Agitato]", "葛城 リーリヤ", ts=1.0),
+        _step1_idol_view("[白線]", "葛城 リーリヤ", ts=2.0),
+        _step1_idol_view("[冠菊]", "葛城 リーリヤ", ts=3.0),
+        _step1_idol_view("[極光]", "葛城 リーリヤ", ts=4.0),
+        _step1_idol_view("[Atmosphere]", "葛城 リーリヤ", ts=5.0),
+        _step1_idol_view("[Tame-Lie-One-Step]", "紫雲 清夏", ts=6.0),  # wrong plan for explicit ロジック
+        _step1_idol_view("[キミとセミブルー]", "紫雲 清夏", ts=7.0),   # match!
+        _view(
+            _el("text", "プロデュース完了", 0.28, 0.08, 0.44, 0.05),
+            _el("text", "評価 S", 0.35, 0.28, 0.30, 0.06),
+            _el("text", "最終評価 12000", 0.25, 0.38, 0.50, 0.05),
+            ts=8.0,
+        ),
+    ]
+    r = FakeProduceRun(
+        scenes,
+        args={"dry_run": "0", "idol": "紫雲清夏", "plan": "ロジック", "max_steps": "15"},
+        data_dir=tmp_path,
+    )
+    summary = asyncio.run(produce.produce_play(r))
+    assert "repeated screen loop" not in summary
+    assert "produce complete" in summary
+    assert [lbl for lbl, _, _ in r.taps] == ["次のアイドル"] * 6 + ["次へ"]
+
+
+def test_produce_state_bare_idol_with_different_explicit_plan_defers_wrong_ssr_metadata():
+    # Bare `紫雲清夏` defaults to `Tame-Lie-One-Step` (`センス` / `集中` / `ゲーセンの戦利品`).
+    # When explicit `plan="ロジック"` is given, must NOT pollute specialty/family/items from `Tame-Lie-One-Step`.
+    st = produce.ProduceState(run_id="t-bare-plan", idol="紫雲清夏", plan="ロジック")
+    assert st.plan == "ロジック"
+    assert st.plan_explicit is True
+    assert st.specialty == ""
+    assert st.family == ""
+    assert st.items == []
+    assert "目線の基本" in st.deck
+
+    # Once `step1_idol` resolves `紫雲清夏【キミとセミブルー】` (`ロジック`), metadata is populated cleanly.
+    v_semi = _step1_idol_view("[キミとセミブルー]", "紫雲 清夏")
+    rep = produce.scout_scene(v_semi, st)
+    assert rep["recommendation"]["action"] == "setup_next"
+    assert st.plan == "ロジック"
+    assert st.specialty == "やる気"
+    assert st.family == "card_play_aggressive"
+    assert st.items == ["カエル印の扇風機"]
+
+
+def test_step3_memory_empty_preset_swipes_until_populated_or_exhausted():
+    guard = ProduceGuard()
+    st = produce.ProduceState(run_id="t-step3-empty", dry_run=False)
+
+    # Empty preset 1/20 (`リセット` dimmed, empty `+` slots, no memory ranks) -> swipes to next preset.
+    empty_step3 = _view(
+        _el("button", "3.メモリー選択", 0.0537, 0.0708, 0.2519, 0.0312, state="dim"),
+        _el("button", "4", 0.3500, 0.0708, 0.0593, 0.0323, state="dim"),
+        _el("button", "三1/20", 0.0556, 0.5333, 0.1685, 0.0271, state="dim"),
+        _el("button", "+", 0.25, 0.60, 0.08, 0.04, state="secondary"),
+        _el("button", "+", 0.72, 0.60, 0.08, 0.04, state="secondary"),
+        _el("button", "リセット", 0.5481, 0.7729, 0.1574, 0.0302, state="dim"),
+        _el("button", "おまかせ", 0.7296, 0.7729, 0.2074, 0.0302, state="secondary"),
+        _el("button", "次へ", 0.3296, 0.8292, 0.3407, 0.0615, state="primary"),
+    )
+    rep1 = produce.scout_scene(empty_step3, state=st, guard=guard)
+    assert rep1["parsed"]["empty_memory_preset"] is True
+    assert rep1["recommendation"]["action"] == "next_setup_preset"
+    assert rep1["recommendation"]["reason"] == "empty_preset"
+    assert rep1["planned_tap"]["drag_to"] == list(produce.SETUP_PRESET_SWIPE_END)
+
+    # Populated preset 2/20 (has `SS+` rank badge on memory slot) -> advances via `次へ`.
+    populated_step3 = _view(
+        _el("button", "3.メモリー選択", 0.0537, 0.0708, 0.2519, 0.0312, state="dim"),
+        _el("button", "4", 0.3500, 0.0708, 0.0593, 0.0323, state="dim"),
+        _el("button", "三2/20", 0.0556, 0.5333, 0.1685, 0.0271, state="dim"),
+        _el("text", "SS+", 0.52, 0.58, 0.06, 0.03),
+        _el("button", "リセット", 0.5481, 0.7729, 0.1574, 0.0302, state="secondary"),
+        _el("button", "おまかせ", 0.7296, 0.7729, 0.2074, 0.0302, state="secondary"),
+        _el("button", "次へ", 0.3296, 0.8292, 0.3407, 0.0615, state="primary"),
+    )
+    rep2 = produce.scout_scene(populated_step3, state=st, guard=guard)
+    assert rep2["recommendation"]["action"] == "setup_next"
+    assert rep2["planned_tap"]["label"] == "次へ"
+
+    # Exhausted all presets with none populated -> falls back to advancing via `次へ`.
+    st_exhausted = produce.ProduceState(
+        run_id="t-step3-exhausted",
+        dry_run=False,
+        setup_preset_cycles={"step3_memory": produce.SETUP_PRESET_MAX_CYCLES},
+    )
+    rep3 = produce.scout_scene(empty_step3, state=st_exhausted, guard=guard)
+    assert rep3["recommendation"]["action"] == "setup_next"
+    assert rep3["planned_tap"]["label"] == "次へ"
+
+
+
 
 
 

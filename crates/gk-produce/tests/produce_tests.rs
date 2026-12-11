@@ -342,6 +342,87 @@ fn master_queries_match_spec_exactly() {
 }
 
 #[test]
+fn idol_plan_strips_brackets_and_resolves_exact_card_names() {
+    let m = ProduceMaster::from_json(
+        r#"{
+          "idols": {
+            "i_card-kllj-3-000": {
+              "id": "i_card-kllj-3-000",
+              "character_id": "kllj",
+              "character_name": "葛城リーリヤ",
+              "card_name": "白線",
+              "full_name": "葛城リーリヤ【白線】",
+              "rarity": "SSR",
+              "plan": "ロジック",
+              "specialty": "好印象",
+              "family": "review"
+            },
+            "i_card-kllj-3-022": {
+              "id": "i_card-kllj-3-022",
+              "character_id": "kllj",
+              "character_name": "葛城リーリヤ",
+              "card_name": "Agitato",
+              "full_name": "葛城リーリヤ【Agitato】",
+              "rarity": "SSR",
+              "plan": "センス",
+              "specialty": "好調",
+              "family": "parameter_buff"
+            },
+            "i_card-ssmk-3-000": {
+              "id": "i_card-ssmk-3-000",
+              "character_id": "ssmk",
+              "character_name": "紫雲清夏",
+              "card_name": "Tame-Lie-One-Step",
+              "full_name": "紫雲清夏【Tame-Lie-One-Step】",
+              "rarity": "SSR",
+              "plan": "センス",
+              "specialty": "集中",
+              "family": "lesson_buff"
+            },
+            "i_card-ssmk-3-001": {
+              "id": "i_card-ssmk-3-001",
+              "character_id": "ssmk",
+              "character_name": "紫雲清夏",
+              "card_name": "キミとセミブルー",
+              "full_name": "紫雲清夏【キミとセミブルー】",
+              "rarity": "SSR",
+              "plan": "ロジック",
+              "specialty": "やる気",
+              "family": "card_play_aggressive"
+            }
+          }
+        }"#,
+    )
+    .unwrap();
+
+    // Bracketed card-only OCR boxes resolve cleanly to the exact card.
+    assert_eq!(m.idol_plan("[Agitato]").unwrap().id, "i_card-kllj-3-022");
+    assert_eq!(m.idol_plan("【Agitato】").unwrap().id, "i_card-kllj-3-022");
+    assert_eq!(
+        m.idol_plan("[キミとセミブルー]").unwrap().id,
+        "i_card-ssmk-3-001"
+    );
+
+    // Combined character + bracketed card queries resolve to the exact card (not default SSR).
+    assert_eq!(
+        m.idol_plan("紫雲清夏【キミとセミブルー】").unwrap().id,
+        "i_card-ssmk-3-001"
+    );
+    assert_eq!(
+        m.idol_plan("紫雲 清夏[キミとセミブルー]").unwrap().id,
+        "i_card-ssmk-3-001"
+    );
+    assert_eq!(
+        m.idol_plan("葛城 リーリヤ【Agitato】").unwrap().id,
+        "i_card-kllj-3-022"
+    );
+    assert_eq!(
+        m.idol_plan("紫雲清夏【Tame-Lie-One-Step】").unwrap().id,
+        "i_card-ssmk-3-000"
+    );
+}
+
+#[test]
 fn real_hajime_legend_master_loads_if_present() {
     let Some(path) = find_real_master_json() else {
         return;

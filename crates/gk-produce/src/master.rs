@@ -567,10 +567,16 @@ pub struct IdolPlanInfo {
     pub audition_difficulty_id: String,
 }
 
-/// Strip whitespace, slashes, and middots matching `produce_master._norm_text`.
+/// Strip whitespace, slashes, middots, and brackets matching `produce_master._norm_text`.
 pub(crate) fn norm_text(s: &str) -> String {
     s.chars()
-        .filter(|c| !c.is_whitespace() && !matches!(c, '/' | '／' | '・' | '\u{3000}'))
+        .filter(|c| {
+            !c.is_whitespace()
+                && !matches!(
+                    c,
+                    '/' | '／' | '・' | '\u{3000}' | '[' | ']' | '［' | '］' | '【' | '】'
+                )
+        })
         .collect()
 }
 

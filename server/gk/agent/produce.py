@@ -92,6 +92,11 @@ SETUP_PRESET_NEXT_POINT: tuple[float, float] = (0.946, 0.670)
 SETUP_PRESET_SWIPE_START: tuple[float, float] = (0.82, 0.670)
 SETUP_PRESET_SWIPE_END: tuple[float, float] = (0.18, 0.670)
 SETUP_PRESET_MAX_CYCLES: int = 20
+# Next portrait slot immediately to the right of the currently selected card in the
+# `1.アイドル選択` bottom carousel (calibrated from `03_idol_select.jpg`: selected card
+# x≈0.21..0.44, next card x≈0.44..0.615, y≈0.62..0.775; clears filter row y<0.60 and `次へ` y>0.82).
+STEP1_NEXT_IDOL_POINT: tuple[float, float] = (0.525, 0.70)
+STEP1_IDOL_MAX_STEPS: int = 40
 _PLAN_MISMATCH_MARKERS: tuple[str, ...] = ("プラン不一致", "プラ不一致", "フラン不一致", "不一致")
 RENTAL_FIRST_CARD_POINT: tuple[float, float] = (0.25, 0.36)
 # First friend row thumbnail on the live Friend Rental Support Card Picker (below the
@@ -182,6 +187,149 @@ OVERFLOW_ROW_TAP_X = 0.875
 _AP_TRANSITION_RE = re.compile(r"(\d{1,3})\s*[→\-ー>]+\s*(\d{1,3})")
 # Saved preset counter regex for `setup_wizard` `step2_support` / `step3_memory` (`三3/20` -> `3/20`).
 _SETUP_PRESET_INDEX_RE = re.compile(r"(\d{1,2})/(\d{1,2})")
+_BRACKETED_CARD_RE = re.compile(r"[\[［【]([^\]］】]{2,})[\]］】]")
+_STEP1_HEADER_NOISE_RE = re.compile(r"^[\d/+＋\-ー・✦↑→\s%]+$")
+_MEMORY_RANK_RE = re.compile(r"^(?:SSS|SS\+?|S\+?|A\+?|B\+?|C\+?|D|E|F)$", re.IGNORECASE)
+_STEP3_EMPTY_SLOT_TOKENS: frozenset[str] = frozenset({"+", "＋", "未編成", "空き", "空"})
+
+
+def _norm_idol_text(text: str) -> str:
+    """Normalize idol/card names for comparison (strip whitespace, slashes, middots, and brackets)."""
+    return re.sub(r"[\s/／・\u3000\[\]［］【】]+", "", fix_ocr(text or ""))
+
+
+def _is_bare_character_query(query: str, info: produce_master.IdolPlanInfo) -> bool:
+    """Return True when `query` specifies only a character (not a specific card ID/card/full name)."""
+    q = (query or "").strip()
+    if not q or q == info.id:
+        return False
+    qn = _norm_idol_text(q)
+    if not qn:
+        return False
+    return qn == _norm_idol_text(info.character_name) or q == info.character_id
+
+
+def _parse_step1_idol_header(v: View) -> produce_master.IdolPlanInfo | None:
+    """Resolve the highlighted idol card from the `step1_idol` top-right header (`y < 0.22`).
+
+    Combines separate `[CardName]` + character name OCR boxes (e.g. `[Agitato]` + `葛城 リーリヤ`)
+    into `f"{char}【{card}】"` and prefers an exact card match over a bare character match.
+    """
+    header_els: list[El] = []
+    for e in v.elements:
+        cx, cy = e.centre
+        if cy >= 0.22 or cx < 0.35:
+            continue
+        raw = (e.text or "").strip()
+        cleaned = _clean(raw)
+        if len(cleaned) < 2:
+            continue
+        if any(tok in cleaned for tok in ("アイドル選択", "親愛度", "サポート選択", "メモリー選択", "開始確認")):
+            continue
+        if _STEP1_HEADER_NOISE_RE.match(cleaned):
+            continue
+        header_els.append(e)
+    if not header_els:
+        return None
+    header_els.sort(key=lambda el: (el.centre[1], el.centre[0]))
+
+    card_candidates: list[tuple[str, float]] = []
+    char_candidates: list[tuple[str, produce_master.IdolPlanInfo, float]] = []
+    raw_texts: list[str] = []
+    for e in header_els:
+        raw = (e.text or "").strip()
+        raw_texts.append(raw)
+        m = _BRACKETED_CARD_RE.search(raw)
+        if m:
+            inner = m.group(1).strip()
+            if inner:
+                card_candidates.append((inner, e.centre[1]))
+        else:
+            info = produce_master.idol_plan(raw)
+            if info is not None and _is_bare_character_query(raw, info):
+                char_candidates.append((raw, info, e.centre[1]))
+
+    # 1. Combined `f"{char}【{card}】"` resolution (exact card for that character).
+    for char_txt, char_info, _cy in char_candidates:
+        char_norm = _norm_idol_text(char_info.character_name)
+        for card_txt, _card_y in card_candidates:
+            combined = produce_master.idol_plan(f"{char_txt}【{card_txt}】")
+            if combined is not None and _norm_idol_text(combined.character_name) == char_norm:
+                return combined
+
+    # 2. Single-box exact full_name or card_name match (checked for character consistency).
+    known_char_norms = {_norm_idol_text(ci.character_name) for _, ci, _ in char_candidates}
+    for raw in raw_texts:
+        info = produce_master.idol_plan(raw)
+        if info is None:
+            continue
+        rn = _norm_idol_text(raw)
+        is_exact_card = rn in (_norm_idol_text(info.full_name), _norm_idol_text(info.card_name))
+        if is_exact_card:
+            if known_char_norms and _norm_idol_text(info.character_name) not in known_char_norms:
+                continue
+            return info
+
+    # 3. Fallback: bare character match (e.g. OCR missed the `[CardName]` line).
+    if char_candidates:
+        return char_candidates[0][1]
+    for raw in raw_texts:
+        info = produce_master.idol_plan(raw)
+        if info is not None:
+            return info
+    return None
+
+
+def _step1_idol_matches(st: ProduceState, header_info: produce_master.IdolPlanInfo | None) -> bool:
+    """Return True when the `step1_idol` header matches the requested `st.idol` (and explicit plan)."""
+    if not st.idol:
+        return True
+    if header_info is None:
+        return False
+    req_info = produce_master.idol_plan(st.idol)
+    if req_info is not None and not _is_bare_character_query(st.idol, req_info):
+        # Caller requested a specific card (card ID / full name / card name): require exact card ID.
+        return header_info.id == req_info.id
+    target_char = _norm_idol_text(req_info.character_name if req_info is not None else st.idol)
+    if _norm_idol_text(header_info.character_name) != target_char:
+        return False
+    if st.plan_explicit and st.plan:
+        return header_info.plan == st.plan
+    return True
+
+
+def _is_step3_memory_preset_empty(v: View) -> bool:
+    """Return True when a `step3_memory` preset clearly has 0 memories equipped.
+
+    Checks the 2x2 memory slot band (`0.54 <= cy <= 0.75`) for any populated memory cards/ranks.
+    When none are present, confirms emptiness via either a dimmed `リセット` button or explicit
+    empty-slot `+`/`未編成` markers so minimal synthetic test fixtures without slot elements
+    are not falsely treated as empty.
+    """
+    has_empty_marker = False
+    for e in v.elements:
+        cx, cy = e.centre
+        if not (0.54 <= cy <= 0.75 and 0.04 <= cx <= 0.96):
+            continue
+        ct = _clean(e.text)
+        # Skip the `N/20` saved-preset counter pill in the upper-left corner of the band.
+        if cx <= 0.25 and cy <= 0.56 and _SETUP_PRESET_INDEX_RE.search(ct):
+            continue
+        if any(m in ct for m in _PLAN_MISMATCH_MARKERS):
+            continue
+        if e.kind == "tile":
+            return False
+        if ct in _STEP3_EMPTY_SLOT_TOKENS:
+            has_empty_marker = True
+            continue
+        if _MEMORY_RANK_RE.match(ct) or any(tok in ct for tok in ("開", "レンタル")):
+            return False
+        if len(ct) >= 2:
+            return False
+
+    reset_el = _find_exact_or_contains(v, ("リセット",), ("button", "text"))
+    reset_dim = reset_el is not None and reset_el.state == "dim"
+    return reset_dim or has_empty_marker
 
 
 def _extract_setup_preset_index(v: View) -> str | None:
@@ -1277,6 +1425,10 @@ class ProduceState:
     consult_skip_actions: set[str] = field(default_factory=set)
     setup_preset_cycles: dict[str, int] = field(default_factory=dict)
     setup_presets_checked: dict[str, list[str]] = field(default_factory=dict)
+    setup_idol_steps: int = 0
+    setup_idol_seen: list[str] = field(default_factory=list)
+    plan_explicit: bool = False
+    _applied_sig_item: str = field(default="", repr=False)
     drink_cap_skip_pending: bool = False
     last_change_pick_base: str | None = None
     last_change_pick_point: tuple[float, float] | None = None
@@ -1290,8 +1442,10 @@ class ProduceState:
     guard_block: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
+        if self.plan:
+            self.plan_explicit = True
         if self.idol:
-            self.apply_idol(self.idol, override_plan=not bool(self.plan))
+            self.apply_idol(self.idol, override_plan=not self.plan_explicit)
         if not self.plan:
             self.plan = "センス"
         if not self.deck:
@@ -1313,23 +1467,58 @@ class ProduceState:
         )
         if info is None:
             return False
+        # If caller passed a bare character name with an explicit plan that differs from the
+        # character's default first SSR, defer specialty/family/weights/signature_item until
+        # `step1_idol` resolves the actual selected card.
+        if (
+            isinstance(idol_or_info, str)
+            and self.plan_explicit
+            and not override_plan
+            and _is_bare_character_query(idol_or_info, info)
+            and self.plan
+            and info.plan
+            and info.plan != self.plan
+        ):
+            return False
+        old_plan = self.plan
         if not self.idol:
             self.idol = info.character_name or info.full_name
         if override_plan or not self.plan:
             self.plan = info.plan
-        if not self.specialty:
-            self.specialty = info.specialty
-        if not self.family:
-            self.family = info.family
-        # Only replace uniform default weights so explicit caller overrides are respected.
-        if all(abs(float(self.stat_weights.get(k, 1.0)) - 1.0) < 1e-6 for k in ("vo", "da", "vi")):
+        if override_plan:
+            if info.specialty:
+                self.specialty = info.specialty
+            if info.family:
+                self.family = info.family
             w = produce_pick.idol_stat_weights(info)
             if w is not None:
                 self.stat_weights = dict(w)
+            if self.plan and self.plan != old_plan:
+                starter = DEFAULT_STARTER_DECKS.get(self.plan, DEFAULT_STARTER_DECKS["センス"])
+                db = rulelang.card_db()
+                self.deck = [c for c in starter if c in db]
+        else:
+            if not self.specialty:
+                self.specialty = info.specialty
+            if not self.family:
+                self.family = info.family
+            # Only replace uniform default weights so explicit caller overrides are respected.
+            if all(abs(float(self.stat_weights.get(k, 1.0)) - 1.0) < 1e-6 for k in ("vo", "da", "vi")):
+                w = produce_pick.idol_stat_weights(info)
+                if w is not None:
+                    self.stat_weights = dict(w)
         if info.signature_item_name:
+            if (
+                override_plan
+                and self._applied_sig_item
+                and _base_card_name(self._applied_sig_item) != _base_card_name(info.signature_item_name)
+                and self._applied_sig_item in self.items
+            ):
+                self.items.remove(self._applied_sig_item)
             base_sig = _base_card_name(info.signature_item_name)
             if not any(_base_card_name(it) == base_sig for it in self.items):
                 self.add_item(info.signature_item_name)
+                self._applied_sig_item = info.signature_item_name
         return True
 
     def clear_consult_visit(self) -> None:
@@ -3202,31 +3391,88 @@ def scout_scene(
                     "reason": f"swipe saved preset carousel because 次へ is disabled ({step_tag})",
                 }
                 return result
+            if step_tag == "step3_memory" and _is_step3_memory_preset_empty(v):
+                result["parsed"]["empty_memory_preset"] = True
+                checked = _record_checked_preset()
+                cycles = st.setup_preset_cycles.get(step_tag, 0)
+                if not _presets_exhausted(cycles, checked):
+                    st.setup_preset_cycles[step_tag] = cycles + 1
+                    rec_next_empty: dict[str, Any] = {
+                        "action": "next_setup_preset",
+                        "step": step_tag,
+                        "reason": "empty_preset",
+                    }
+                    if preset_index is not None:
+                        rec_next_empty["preset"] = preset_index
+                    result["recommendation"] = rec_next_empty
+                    result["planned_tap"] = {
+                        "label": "次の編成 ›",
+                        "point": list(SETUP_PRESET_SWIPE_START),
+                        "drag_to": list(SETUP_PRESET_SWIPE_END),
+                        "reason": f"swipe saved preset carousel to skip empty memory preset ({step_tag})",
+                    }
+                    return result
             st.setup_preset_cycles.pop(step_tag, None)
             st.setup_presets_checked.pop(step_tag, None)
-        if step_tag == "step1_idol" and not st.idol:
-            # Auto-detect the currently selected idol from step-1 header OCR when `idol` wasn't passed.
-            for e in v.elements:
-                if e.centre[1] < 0.22 and len(_clean(e.text)) >= 2:
-                    info_idol = produce_master.idol_plan(e.text)
-                    if info_idol is not None:
-                        st.apply_idol(info_idol, override_plan=True)
-                        result["parsed"]["detected_idol"] = info_idol.character_name
-                        result["parsed"]["detected_plan"] = info_idol.plan
-                        break
-        if step_tag == "step1_idol" and st.idol:
-            already = any(like(e.text, st.idol) and e.centre[1] < 0.20 for e in v.elements)
-            if not already:
-                idol_el = next(
-                    (e for e in v.elements if e.kind in ("button", "text") and like(e.text, st.idol) and e.state != "selected"),
-                    None,
-                )
-                if idol_el is not None:
-                    result["recommendation"] = {"action": "select_idol", "idol": st.idol}
+        if step_tag == "step1_idol":
+            header_info = _parse_step1_idol_header(v)
+            if header_info is not None:
+                result["parsed"]["detected_idol"] = header_info.character_name
+                result["parsed"]["detected_card"] = header_info.full_name
+                result["parsed"]["detected_card_id"] = header_info.id
+                result["parsed"]["detected_plan"] = header_info.plan
+            if not st.idol:
+                if header_info is not None:
+                    st.apply_idol(header_info, override_plan=True)
+            else:
+                if _step1_idol_matches(st, header_info):
+                    if header_info is not None:
+                        st.apply_idol(header_info, override_plan=True)
+                    st.setup_idol_steps = 0
+                    st.setup_idol_seen.clear()
+                else:
+                    # Requested idol does not match the highlighted header card:
+                    # NEVER fall through to `次へ`; step the bottom carousel instead.
+                    if header_info is not None:
+                        header_key = header_info.id or header_info.full_name or header_info.character_name
+                    else:
+                        header_key = "|".join(
+                            _clean(e.text)
+                            for e in sorted(v.elements, key=lambda el: (el.centre[1], el.centre[0]))
+                            if e.centre[1] < 0.22 and e.centre[0] >= 0.35 and len(_clean(e.text)) >= 2
+                        )
+                    wrapped = (
+                        bool(header_key)
+                        and len(st.setup_idol_seen) >= 2
+                        and header_key == st.setup_idol_seen[0]
+                    )
+                    capped = st.setup_idol_steps >= STEP1_IDOL_MAX_STEPS
+                    if wrapped or capped:
+                        result["recommendation"] = {
+                            "action": "stop_idol_not_found",
+                            "step": step_tag,
+                            "requested_idol": st.idol,
+                            "requested_plan": st.plan if st.plan_explicit else "",
+                            "reason": "carousel_wrapped" if wrapped else "max_steps",
+                            "steps": st.setup_idol_steps,
+                            "seen_idols": list(st.setup_idol_seen),
+                        }
+                        return result
+                    if header_key and header_key not in st.setup_idol_seen:
+                        st.setup_idol_seen.append(header_key)
+                    st.setup_idol_steps += 1
+                    rec_next_idol: dict[str, Any] = {
+                        "action": "next_idol",
+                        "step": step_tag,
+                        "requested_idol": st.idol,
+                    }
+                    if header_key:
+                        rec_next_idol["current_idol"] = header_key
+                    result["recommendation"] = rec_next_idol
                     result["planned_tap"] = {
-                        "label": idol_el.text,
-                        "point": list(idol_el.centre),
-                        "reason": f"select idol {st.idol}",
+                        "label": "次のアイドル",
+                        "point": list(STEP1_NEXT_IDOL_POINT),
+                        "reason": f"step idol carousel toward {st.idol}",
                     }
                     return result
         pt = list(next_el.centre) if next_el is not None else list(SETUP_NEXT_POINT)
@@ -4539,6 +4785,12 @@ async def produce_play(r: Run) -> str:
                     cues = tuple(str(c) for c in (report["screen_info"].get("cues") or ()))
                     rec_action = str((report.get("recommendation") or {}).get("action") or "")
                     preset_tag = str((report.get("parsed") or {}).get("preset") or "")
+                    idol_tag = str(
+                        (report.get("parsed") or {}).get("detected_card_id")
+                        or (report.get("parsed") or {}).get("detected_card")
+                        or (report.get("recommendation") or {}).get("current_idol")
+                        or ""
+                    )
                     is_supply_gift = screen == "popup_reward" and bool(cues) and cues[0] in _SUPPLY_GIFT_CUES
                     if is_supply_gift:
                         supply_gift_streak += 1
@@ -4547,6 +4799,9 @@ async def produce_play(r: Run) -> str:
                     if screen == "setup_wizard" and rec_action == "next_setup_preset" and preset_tag:
                         cues = (*cues, f"preset:{preset_tag}")
                         coarse_label = f"{label_clean}@{preset_tag}"
+                    elif screen == "setup_wizard" and rec_action == "next_idol" and idol_tag:
+                        cues = (*cues, f"idol:{idol_tag}")
+                        coarse_label = f"{label_clean}@{idol_tag}"
                     elif is_supply_gift:
                         supply_tag = _supply_gift_progress_tag(v)
                         cues = (*cues, f"supply:{supply_tag}")
@@ -4660,6 +4915,22 @@ async def produce_play(r: Run) -> str:
             else:
                 rec = report["recommendation"] or {}
                 rec_action = str(rec.get("action") or "")
+                if rec_action == "stop_idol_not_found":
+                    req_idol = str(rec.get("requested_idol") or state.idol or "unknown")
+                    req_plan = str(rec.get("requested_plan") or "")
+                    stop_reason = str(rec.get("reason") or "not_found")
+                    seen = [str(x) for x in (rec.get("seen_idols") or ())]
+                    plan_suffix = f" ({req_plan})" if req_plan else ""
+                    msg = (
+                        f"stopped safely: requested idol 「{req_idol}」{plan_suffix} not found on step1_idol "
+                        f"({stop_reason}; checked {len(seen)} idol(s))"
+                    )
+                    state.status = "stopped"
+                    state.history.append(event)
+                    state.guard_audit = list(guard.audit_log)
+                    save_run(data_dir, state, event)
+                    await r.step(f"step {step_idx}: {msg}", "error")
+                    return msg
                 if rec_action == "stop_no_matching_preset":
                     step_name = str(rec.get("step") or screen)
                     stop_reason = str(rec.get("reason") or "no_valid_preset")
