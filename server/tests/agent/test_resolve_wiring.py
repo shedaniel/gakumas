@@ -26,7 +26,7 @@ DRINKS = [{"id": "d-coffee", "name": "アイスコーヒー", "plan": "センス
 def snapping():
     resolve.use_resolver(resolve.build_resolver({"item": ITEMS, "drink": DRINKS}))
     yield
-    resolve.use_resolver(False)
+    resolve.use_resolver(None)
 
 
 def test_add_item_snaps_and_dedupes(snapping):

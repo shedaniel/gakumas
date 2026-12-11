@@ -4546,6 +4546,7 @@ def test_tomorrow_exam_week_inference_and_infer_exam_kind_final():
     assert produce._infer_exam_kind(v_midterm, st_default) == "midterm"
 
 
+@pytest.mark.usefixtures("no_masterdata_snapping")  # made-up names
 def test_run_battle_handoff_syncs_deck_and_items_from_battle_result(monkeypatch):
     async def fake_play_battle(r, think, **kwargs):
         r.battle_result = {
@@ -4993,6 +4994,7 @@ def test_hud_only_screen_without_schedule_actions_is_not_week_schedule():
     assert produce.classify_produce_screen(hud_only) != "week_schedule"
 
 
+@pytest.mark.usefixtures("no_masterdata_snapping")  # made-up names
 def test_week1_live_trouble_card_reveal_classifies_as_popup_reward_and_records_card():
     """Exact live Week 1 `授業` trouble-card (`眠気`) acquisition reveal overlay must
     classify as `popup_reward` (`card_popup`), append `"眠気"` to `state.deck`, plan a
@@ -7376,6 +7378,7 @@ def test_to_state_cfg_includes_exam_gimmicks_max_stamina_and_late_stat_projectio
     assert cfg_w3["events"]
 
 
+@pytest.mark.usefixtures("no_masterdata_snapping")  # made-up names
 def test_run_battle_handoff_preserves_full_deck_and_signature_item(monkeypatch):
     """Fix 2: `_run_battle_handoff` never wipes a full deck on a partial read, union-preserves
     the idol's signature P-item (preferring `+`), and passes `state.items` inside `battle_spec`.
