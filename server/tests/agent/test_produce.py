@@ -8458,12 +8458,12 @@ def test_own_support_picker_skips_equipped_selects_unequipped_and_cancels_swap_m
         _el("text", "ボーカル", 0.2148, 0.0469, 0.1185, 0.0219),
         _el("text", "ダンス", 0.4130, 0.0490, 0.0852, 0.0177),
         _el("text", "ビジュアル", 0.5722, 0.0458, 0.1389, 0.0240),
-        _el("text", "編成中", 0.10, 0.46, 0.16, 0.03),
-        _el("button", "SSR Lv80 編成済みカード", 0.08, 0.42, 0.22, 0.14),
-        _el("text", "レンタル中", 0.40, 0.46, 0.16, 0.03),
-        _el("button", "SSR Lv75 貸出カード", 0.38, 0.42, 0.22, 0.14),
-        _el("button", "SSR Lv60 空きカードA", 0.68, 0.42, 0.22, 0.14),
-        _el("button", "SR Lv50 空きカードB", 0.08, 0.60, 0.22, 0.14),
+        _el("text", "編成中", 0.10, 0.52, 0.16, 0.03),
+        _el("button", "SSR Lv80 編成済みカード", 0.08, 0.48, 0.22, 0.14),
+        _el("text", "レンタル中", 0.40, 0.52, 0.16, 0.03),
+        _el("button", "SSR Lv75 貸出カード", 0.38, 0.48, 0.22, 0.14),
+        _el("button", "SSR Lv60 空きカードA", 0.68, 0.48, 0.22, 0.14),
+        _el("button", "SR Lv50 空きカードB", 0.08, 0.64, 0.22, 0.14),
         _el("button", "編成詳細", 0.0630, 0.8083, 0.2444, 0.0531, state="secondary"),
         _el("button", "× キャンセル", 0.1481, 0.8823, 0.3315, 0.0583, state="secondary"),
         _el("button", "決定", 0.5222, 0.8833, 0.3333, 0.0552, state="primary"),
@@ -8621,6 +8621,118 @@ def test_step2_support_20_detects_ocr_mismatch_and_opens_picker():
     assert rep["parsed"]["plan_mismatch"] is True
     assert rep["recommendation"]["action"] == "open_support_picker"
     assert rep["recommendation"]["reason"] == "plan_mismatch"
+
+
+def test_support_picker_excludes_toolbar_bleed_and_bad_tokens():
+    """Toolbar controls (`y < 0.50`) and `Lv プラン正`/`✔`/`✓`/`ラ不`/`不ー` never become candidates."""
+    guard = produce.ProduceGuard()
+    st = produce.ProduceState(run_id="t-sp-toolbar-bleed", plan="センス", target_preset=20, dry_run=False)
+    picker_with_toolbar = _view(
+        _el("text", "ボーカル", 0.2148, 0.0469, 0.1185, 0.0219),
+        _el("button", "Lv プラン正", 0.36, 0.445, 0.22, 0.04, state="secondary"),  # cy=0.465
+        _el("button", "✔", 0.62, 0.455, 0.06, 0.03, state="secondary"),  # cy=0.470
+        _el("button", "✓", 0.70, 0.465, 0.06, 0.03, state="secondary"),  # cy=0.480
+        _el("text", "ラ不", 0.10, 0.56, 0.12, 0.03),
+        _el("text", "不ー", 0.40, 0.56, 0.12, 0.03),
+        _el("button", "SSR Lv60 センスあさり先生", 0.68, 0.52, 0.22, 0.14, state="secondary"),
+        _el("button", "編成詳細", 0.0630, 0.8083, 0.2444, 0.0531, state="secondary"),
+        _el("button", "× キャンセル", 0.1481, 0.8823, 0.3315, 0.0583, state="secondary"),
+        _el("button", "決定", 0.5222, 0.8833, 0.3333, 0.0552, state="dim"),
+    )
+    rep = produce.scout_scene(picker_with_toolbar, state=st, guard=guard)
+    assert rep["parsed"]["step"] == "support_picker"
+    assert rep["parsed"]["candidates"] == ["SSR Lv60 センスあさり先生"]
+    assert rep["recommendation"]["action"] == "select_support_card"
+    assert rep["planned_tap"]["label"] == "SSR Lv60 センスあさり先生"
+
+    # Even if `Lv プラン正` / `✔` / `✓` appear below `cy=0.50`, they are still rejected.
+    picker_bad_only = _view(
+        _el("text", "ボーカル", 0.2148, 0.0469, 0.1185, 0.0219),
+        _el("button", "Lv プラン正", 0.36, 0.51, 0.22, 0.04, state="secondary"),
+        _el("button", "✔", 0.62, 0.51, 0.06, 0.03, state="secondary"),
+        _el("button", "✓", 0.70, 0.51, 0.06, 0.03, state="secondary"),
+        _el("button", "編成詳細", 0.0630, 0.8083, 0.2444, 0.0531, state="secondary"),
+        _el("button", "× キャンセル", 0.1481, 0.8823, 0.3315, 0.0583, state="secondary"),
+        _el("button", "決定", 0.5222, 0.8833, 0.3333, 0.0552, state="dim"),
+    )
+    st2 = produce.ProduceState(run_id="t-sp-toolbar-bad-only", plan="センス", target_preset=20, dry_run=False)
+    rep2 = produce.scout_scene(picker_bad_only, state=st2, guard=guard)
+    assert rep2["parsed"]["candidates"] == []
+    assert rep2["planned_tap"]["label"] not in ("Lv プラン正", "✔", "✓")
+
+
+def test_support_picker_grid_cell_fallback_skips_equipped_mismatch_and_tried():
+    """When OCR finds no titled cards in `0.50 <= cy <= 0.84`, grid fallback skips occupied/tried cells."""
+    guard = produce.ProduceGuard()
+    st = produce.ProduceState(run_id="t-sp-grid-fallback", plan="センス", target_preset=20, dry_run=False)
+    st.setup_picker_plan_filtered = True
+
+    grid_only_picker = _view(
+        _el("text", "ボーカル", 0.2148, 0.0469, 0.1185, 0.0219),
+        _el("text", "編成中", 0.11, 0.555, 0.16, 0.03),      # overlaps (0.19, 0.57)
+        _el("text", "レンタル中", 0.42, 0.555, 0.16, 0.03),  # overlaps (0.50, 0.57)
+        _el("text", "ラン不ー致", 0.73, 0.555, 0.16, 0.03),  # overlaps (0.81, 0.57)
+        _el("button", "編成詳細", 0.0630, 0.8083, 0.2444, 0.0531, state="secondary"),
+        _el("button", "× キャンセル", 0.1481, 0.8823, 0.3315, 0.0583, state="secondary"),
+        _el("button", "決定", 0.5222, 0.8833, 0.3333, 0.0552, state="dim"),
+    )
+    rep1 = produce.scout_scene(grid_only_picker, state=st, guard=guard)
+    assert rep1["recommendation"]["action"] == "select_support_card"
+    assert rep1["planned_tap"]["point"] == [0.19, 0.70]
+
+    # If tapping (0.19, 0.70) left `決定` dim, next call marks it tried and picks (0.50, 0.70).
+    rep2 = produce.scout_scene(grid_only_picker, state=st, guard=guard)
+    assert rep2["recommendation"]["action"] == "select_support_card"
+    assert rep2["planned_tap"]["point"] == [0.50, 0.70]
+
+
+def test_step2_support_20_fills_all_5_own_slots_and_waits_on_unreadable_preset():
+    """`20/20` fills all 5 own support slots without hitting attempt cap, and waits if `20/20` is unreadable."""
+    guard = produce.ProduceGuard()
+    st = produce.ProduceState(run_id="t-step2-fill-all-5", plan="センス", target_preset=20, dry_run=False)
+
+    # Transition frame where `20/20` is unreadable must wait (NEVER swipe `次の編成 ›`).
+    unreadable_frame = _view(
+        _el("button", "2.サポート選択", 0.0537, 0.0708, 0.2519, 0.0312, state="dim"),
+        _el("text", "プラン不一致", 0.45, 0.67, 0.19, 0.03),
+        _el("button", "次へ", 0.3296, 0.8292, 0.3407, 0.0635, state="dim"),
+    )
+    rep_wait = produce.scout_scene(unreadable_frame, state=st, guard=guard)
+    assert rep_wait["recommendation"]["action"] == "wait"
+    assert rep_wait["recommendation"]["reason"] == "preset_index_unreadable"
+    assert rep_wait.get("planned_tap") is None
+
+    # Fill all 5 own slots sequentially (even with multiple attempts per slot, well under cap 24).
+    for filled in range(5):
+        filled_els = [
+            _el("text", f"Lv{50 + i}", pt[0] - 0.05, pt[1] - 0.01, 0.10, 0.02)
+            for i, pt in enumerate(produce.STEP2_SUPPORT_SLOT_POINTS[:filled])
+        ]
+        # Simulate 3 retries before each slot fills -> 15 total opens across 5 slots, resetting as slots fill.
+        for _ in range(3):
+            step2_frame = _view(
+                _el("button", "2.サポート選択", 0.0537, 0.0708, 0.2519, 0.0312, state="dim"),
+                _el("text", "三20/20", 0.0537, 0.5281, 0.163, 0.0354),
+                *filled_els,
+                _el("text", "レンタル", 0.8315, 0.676, 0.1037, 0.0187),
+                _el("button", "次へ", 0.3296, 0.8292, 0.3407, 0.0635, state="dim"),
+            )
+            rep_fill = produce.scout_scene(step2_frame, state=st, guard=guard)
+            assert rep_fill["recommendation"]["action"] == "open_support_picker"
+            assert rep_fill["planned_tap"]["point"] == list(produce.STEP2_SUPPORT_SLOT_POINTS[filled])
+        assert st.setup_slot_fill_attempts["step2_support"] == 3
+
+    # Once all 5 own slots are filled and `次へ` is active, advance via `setup_next`.
+    step2_done = _view(
+        _el("button", "2.サポート選択", 0.0537, 0.0708, 0.2519, 0.0312, state="dim"),
+        _el("text", "三20/20", 0.0537, 0.5281, 0.163, 0.0354),
+        *[_el("text", f"Lv{50 + i}", pt[0] - 0.05, pt[1] - 0.01, 0.10, 0.02) for i, pt in enumerate(produce.STEP2_SUPPORT_SLOT_POINTS)],
+        _el("text", "レンタル", 0.8315, 0.676, 0.1037, 0.0187),
+        _el("button", "次へ", 0.3296, 0.8292, 0.3407, 0.0635, state="primary"),
+    )
+    rep_next = produce.scout_scene(step2_done, state=st, guard=guard)
+    assert rep_next["recommendation"]["action"] == "setup_next"
+    assert "step2_support" not in st.setup_slot_fill_attempts
 
 
 

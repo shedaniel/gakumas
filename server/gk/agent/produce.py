@@ -135,6 +135,8 @@ _PLAN_MISMATCH_MARKERS: tuple[str, ...] = (
     "ラン不",
     "プラ不",
     "フラン不",
+    "ラ不",
+    "不一",
     "不一致",
 )
 _PLAN_MISMATCH_SINGLE_CHAR_NOISE: frozenset[str] = frozenset({"致", "不"})
@@ -588,16 +590,18 @@ def _find_empty_setup_slot(
         if unfilled:
             idx, pt = unfilled[0]
             return (f"{slot_prefix}{idx + 1}", pt, "empty_preset")
-        if attempts < len(slot_pts):
-            return (f"{slot_prefix}{attempts + 1}", slot_pts[attempts], "empty_preset")
+        if slot_pts:
+            idx = attempts % len(slot_pts)
+            return (f"{slot_prefix}{idx + 1}", slot_pts[idx], "empty_preset")
 
     if next_dim:
         unfilled = [(idx, pt) for idx, pt in enumerate(slot_pts) if not _slot_has_filled_card(v, pt[0], pt[1])]
         if unfilled:
             idx, pt = unfilled[0]
             return (f"{slot_prefix}{idx + 1}", pt, "next_disabled")
-        if attempts < len(slot_pts):
-            return (f"{slot_prefix}{attempts + 1}", slot_pts[attempts], "next_disabled")
+        if slot_pts:
+            idx = attempts % len(slot_pts)
+            return (f"{slot_prefix}{idx + 1}", slot_pts[idx], "next_disabled")
     return None
 
 
@@ -979,6 +983,9 @@ _RENTAL_PICKER_BAD_SUBSTRINGS: tuple[str, ...] = (
     "ゲスト",
     "プラン適正",
     "プ適正",
+    "プラン正",
+    "✔",
+    "✓",
     "編成詳細",
     "スキルカード",
     "スカード",
@@ -1914,6 +1921,7 @@ class ProduceState:
     setup_preset_cycles: dict[str, int] = field(default_factory=dict)
     setup_presets_checked: dict[str, list[str]] = field(default_factory=dict)
     setup_slot_fill_attempts: dict[str, int] = field(default_factory=dict)
+    setup_slot_filled_count: dict[str, int] = field(default_factory=dict)
     setup_picker_selected: bool = False
     setup_picker_tried_slots: list[tuple[float, float]] = field(default_factory=list)
     setup_picker_last_pick_pt: tuple[float, float] | None = None
@@ -4797,16 +4805,14 @@ def scout_scene(
                     for px, py in st.setup_picker_tried_slots
                 )
 
-            def _is_eligible_slot_card(e: El) -> bool:
+            def _is_titled_grid_card(e: El) -> bool:
                 if e.kind not in ("tile", "button", "text") or e.state == "dim":
                     return False
                 if e.kind == "tile" and e.tile_class in ("card", "item", "drink"):
                     return False
                 cx, cy = e.centre
-                # Grid-only selectable region: exclude top detail preview (`cy < 0.44`) and footer (`cy > 0.84`).
-                if not (0.44 <= cy <= 0.84):
-                    return False
-                if _is_tried_slot(cx, cy):
+                # Grid-only selectable region: exclude top detail preview & toolbar (`cy < 0.50`) and footer (`cy > 0.84`).
+                if not (0.50 <= cy <= 0.84):
                     return False
                 ct = _clean(e.text)
                 if (
@@ -4822,6 +4828,14 @@ def scout_scene(
                 if any(tok in ct for tok in ("編成中", "レンタル中")):
                     return False
                 if _has_plan_mismatch(ct):
+                    return False
+                return True
+
+            def _is_eligible_slot_card(e: El) -> bool:
+                if not _is_titled_grid_card(e):
+                    return False
+                cx, cy = e.centre
+                if _is_tried_slot(cx, cy):
                     return False
                 if any(abs(b.centre[1] - cy) <= 0.10 and abs(b.centre[0] - cx) <= 0.16 for b in bad_badges):
                     return False
@@ -4865,6 +4879,29 @@ def scout_scene(
                 ),
                 None,
             )
+            has_titled_grid_cards = any(_is_titled_grid_card(e) for e in v.elements)
+            grid_fallback_pt: tuple[float, float] | None = None
+            if not slot_candidates and not has_titled_grid_cards:
+                grid_centers: tuple[tuple[float, float], ...] = (
+                    (0.19, 0.57),
+                    (0.50, 0.57),
+                    (0.81, 0.57),
+                    (0.19, 0.70),
+                    (0.50, 0.70),
+                    (0.81, 0.70),
+                )
+                grid_fallback_pt = next(
+                    (
+                        (gx, gy)
+                        for gx, gy in grid_centers
+                        if not _is_tried_slot(gx, gy)
+                        and not any(
+                            abs(b.centre[0] - gx) <= 0.15 and abs(b.centre[1] - gy) <= 0.07
+                            for b in bad_badges
+                        )
+                    ),
+                    None,
+                )
             if confirm_ready and confirm_btn is not None:
                 st.setup_picker_selected = False
                 st.setup_picker_last_pick_pt = None
@@ -4904,6 +4941,21 @@ def scout_scene(
                     "label": plan_filter_btn.text,
                     "point": list(plan_filter_btn.centre),
                     "reason": f"toggle {plan_filter_btn.text} to show plan-compatible {'memories' if is_mem else 'support cards'}",
+                }
+            elif grid_fallback_pt is not None:
+                gx, gy = grid_fallback_pt
+                st.setup_picker_selected = True
+                st.setup_picker_last_pick_pt = (gx, gy)
+                grid_label = f"grid({gx:.2f},{gy:.2f})"
+                result["recommendation"] = {
+                    "action": "select_memory_card" if is_mem else "select_support_card",
+                    "step": step_tag,
+                    "pick": grid_label,
+                }
+                result["planned_tap"] = {
+                    "label": grid_label,
+                    "point": [gx, gy],
+                    "reason": f"grid-cell fallback select {'memory' if is_mem else 'support'} card at {grid_label}",
                 }
             elif st.setup_picker_scrolls < 5:
                 st.setup_picker_scrolls += 1
@@ -5139,11 +5191,16 @@ def scout_scene(
                 is_mem_step = step_tag == "step3_memory"
                 picker_action = "open_memory_picker" if is_mem_step else "open_support_picker"
                 slot_prefix = "メモリー" if is_mem_step else "サポート"
+                slot_pts = STEP3_MEMORY_SLOT_POINTS if is_mem_step else STEP2_SUPPORT_SLOT_POINTS
+                filled_count = sum(1 for pt in slot_pts if _slot_has_filled_card(v, pt[0], pt[1]))
+                if filled_count > st.setup_slot_filled_count.get(step_tag, 0):
+                    st.setup_slot_fill_attempts[step_tag] = 0
+                st.setup_slot_filled_count[step_tag] = filled_count
 
                 if has_plan_mismatch:
                     result["parsed"]["plan_mismatch"] = True
                     attempts = st.setup_slot_fill_attempts.get(step_tag, 0)
-                    if attempts >= 8:
+                    if attempts >= 24:
                         result["recommendation"] = {
                             "action": "stop_no_matching_preset",
                             "step": step_tag,
@@ -5156,9 +5213,9 @@ def scout_scene(
                     tap_pt = (
                         list(mismatch_el.centre)
                         if mismatch_el is not None
-                        else list((STEP3_MEMORY_SLOT_POINTS if is_mem_step else STEP2_SUPPORT_SLOT_POINTS)[attempts % 3])
+                        else list(slot_pts[attempts % len(slot_pts)])
                     )
-                    tap_lbl = mismatch_el.text if mismatch_el is not None else f"{slot_prefix}{(attempts % 3) + 1}"
+                    tap_lbl = mismatch_el.text if mismatch_el is not None else f"{slot_prefix}{(attempts % len(slot_pts)) + 1}"
                     result["recommendation"] = {
                         "action": picker_action,
                         "step": step_tag,
@@ -5188,10 +5245,7 @@ def scout_scene(
                         result["parsed"]["empty_memory_preset"] = True
                     else:
                         result["parsed"]["next_disabled"] = True
-                    max_attempts = 10 if slot_reason == "empty_slot" else len(
-                        STEP3_MEMORY_SLOT_POINTS if is_mem_step else STEP2_SUPPORT_SLOT_POINTS
-                    )
-                    if attempts >= max_attempts:
+                    if attempts >= 24:
                         result["recommendation"] = {
                             "action": "stop_no_matching_preset",
                             "step": step_tag,
@@ -5226,8 +5280,31 @@ def scout_scene(
                     return result
 
                 st.setup_slot_fill_attempts.pop(step_tag, None)
+                st.setup_slot_filled_count.pop(step_tag, None)
+            elif st.target_preset is not None:
+                if rental_slot is not None:
+                    result["parsed"]["empty_rental_slot"] = True
+                    result["recommendation"] = {"action": "open_rental_picker", "step": step_tag}
+                    result["planned_tap"] = {
+                        "label": rental_slot.text,
+                        "point": list(rental_slot.centre),
+                        "reason": f"open empty friend rental slot ({step_tag})",
+                    }
+                    return result
+                next_dim = next_el is not None and next_el.state == "dim"
+                empty_mem = step_tag == "step3_memory" and _is_step3_memory_preset_empty(v)
+                if has_plan_mismatch or next_dim or empty_mem:
+                    # Target preset mode (default `20/20`): never swipe away when the preset
+                    # counter is temporarily unreadable on a transition frame; wait instead.
+                    result["recommendation"] = {
+                        "action": "wait",
+                        "step": step_tag,
+                        "reason": "preset_index_unreadable",
+                        "target_preset": int(st.target_preset),
+                    }
+                    return result
             else:
-                # Read-only cycling mode (`target_preset=None` or missing preset counter):
+                # Read-only cycling mode (`target_preset=None`):
                 # NEVER tap any slot-edit or `リセット` button.
                 if has_plan_mismatch:
                     result["parsed"]["plan_mismatch"] = True
@@ -5334,6 +5411,7 @@ def scout_scene(
             st.setup_challenge_picking_item = ""
             st.setup_challenge_equipped.clear()
             st.setup_slot_fill_attempts.clear()
+            st.setup_slot_filled_count.clear()
             header_info = _parse_step1_idol_header(v)
             if header_info is not None:
                 result["parsed"]["detected_idol"] = header_info.character_name
