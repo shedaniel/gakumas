@@ -2169,3 +2169,36 @@ fn step4_confirm_allows_challenge_p_items_while_blocking_boost_items() {
     assert!(!blk.allowed);
     assert_eq!(blk.category.as_deref(), Some("boost_item"));
 }
+
+#[test]
+fn card_reroll_is_allowed_only_on_the_free_offer_screen() {
+    use gk_produce::check_card_reroll_tap;
+    let offer = |extra: Vec<SceneItem>| {
+        let mut v = vec![
+            SceneItem::with_box("button", "獲得ガイド", [0.746, 0.326, 0.176, 0.031]),
+            SceneItem::with_box("button", "カード除去", [0.07, 0.839, 0.154, 0.036]),
+            SceneItem::with_box("button", "受け取る", [0.322, 0.825, 0.356, 0.061]),
+            SceneItem::with_box("button", "再抽選", [0.772, 0.839, 0.154, 0.036]),
+        ];
+        v.extend(extra);
+        v
+    };
+    // 再抽選 is only a caution keyword for the generic guard: it blocks blind confirms next to it
+    let confirm = check_tap(&offer(vec![]), "決定", "x", GuardPolicy::strict());
+    assert!(!confirm.allowed);
+    assert!(check_card_reroll_tap(&offer(vec![]), "reroll").allowed);
+    let counted = offer(vec![SceneItem::with_box("text", "あと1回", [0.78, 0.80, 0.12, 0.025])]);
+    assert!(check_card_reroll_tap(&counted, "reroll").allowed);
+    // currency cue, dialog, wrong screen, priced button
+    let paid = offer(vec![SceneItem::with_box("text", "ジュエル 50", [0.5, 0.5, 0.2, 0.03])]);
+    assert!(!check_card_reroll_tap(&paid, "reroll").allowed);
+    let dlg = offer(vec![SceneItem::with_box("dialog", "再抽選しますか", [0.1, 0.3, 0.8, 0.3])]);
+    assert!(!check_card_reroll_tap(&dlg, "reroll").allowed);
+    let no_chrome = vec![SceneItem::with_box("button", "再抽選", [0.77, 0.84, 0.15, 0.04])];
+    assert!(!check_card_reroll_tap(&no_chrome, "reroll").allowed);
+    let priced = vec![
+        SceneItem::with_box("button", "獲得ガイド", [0.746, 0.326, 0.176, 0.031]),
+        SceneItem::with_box("button", "再抽選 50", [0.77, 0.84, 0.15, 0.04]),
+    ];
+    assert!(!check_card_reroll_tap(&priced, "reroll").allowed);
+}
