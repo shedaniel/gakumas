@@ -2421,6 +2421,7 @@ def test_in_produce_heal_transition_waits_while_non_hud_unknown_stops(tmp_path: 
     assert summary_stuck == "stopped safely on unknown screen after 4 step(s)"
     assert r_stuck.taps == []
     assert sleeps == [produce.UNKNOWN_RETRY_SLEEP_S] * 3
+
     saved_stuck = json.loads(next((tmp_path / "stuck_non_hud" / "produce" / "runs").glob("*.json")).read_text(encoding="utf-8"))
     assert saved_stuck["status"] == "stopped"
 
@@ -6132,6 +6133,208 @@ def test_android_status_bar_pill_and_notebook_transition_do_not_trip_unknown_str
     assert summary_stuck == "stopped safely on unknown screen after 4 step(s)"
     assert r_stuck.taps == []
     assert sleeps == [produce.UNKNOWN_RETRY_SLEEP_S] * 3
+
+
+def test_katsudo_shikyu_and_sashiire_sequential_gifts_do_not_false_loop(tmp_path: Path):
+    """Live ADB Week 3 regression (`20261211-042616`, `/tmp/adb_katsudo_shikyu.jpg`):
+    sequential `活動支給` and `差し入れ` gift openings (Pポイント -> Pドリンク獲得 -> スキルカード獲得)
+    must NOT trip the 1-step repeat-loop detector while progressing, yet MUST still stop safely
+    if truly stuck on an unchanged frame (even with noisy chrome OCR flicker) or exceeding the cap.
+    """
+    # 1. Exact live Android ADB Week 3 `活動支給` progression (6 sequential taps -> card_pick / done).
+    katsudo_seq = [
+        # Step 11: initial gift screen (P=180)
+        _view(
+            _el("button", "300 審查基准", 0.6278, 0.0688, 0.3056, 0.0875, state="secondary"),
+            _el("text", "活動支給", 0.1167, 0.0781, 0.1148, 0.0208),
+            _el("text", "28/36", 0.4537, 0.0854, 0.1444, 0.0333),
+            _el("text", "180", 0.5056, 0.1177, 0.12, 0.0312),
+            _el("icon", "menu", 0.8481, 0.9313, 0.0704, 0.0396),
+            ts=100.0,
+        ),
+        # Step 12: mid-animation, P still 180, bottom-right `+` icon flickers in
+        _view(
+            _el("button", "300 審查基準", 0.6278, 0.0688, 0.3056, 0.0875, state="secondary"),
+            _el("button", "+", 0.7333, 0.9333, 0.0556, 0.0354, state="dim"),
+            _el("text", "活動支給", 0.1167, 0.0781, 0.1148, 0.0208),
+            _el("text", "28/36", 0.4537, 0.0854, 0.1444, 0.0333),
+            _el("text", "180", 0.5056, 0.1177, 0.12, 0.0312),
+            ts=101.0,
+        ),
+        # Step 13: first gift box opens (`+180` Pポイント)
+        _view(
+            _el("button", "300 審查基準", 0.6278, 0.0688, 0.3056, 0.0875, state="secondary"),
+            _el("button", "+", 0.7333, 0.9333, 0.0556, 0.0354, state="dim"),
+            _el("text", "活動支給", 0.1167, 0.0781, 0.1148, 0.0208),
+            _el("text", "28/36", 0.4537, 0.0854, 0.1444, 0.0333),
+            _el("text", "+180", 0.5056, 0.1177, 0.14, 0.0312),
+            ts=102.0,
+        ),
+        # Step 14: exact `/api/scene` frame (`Pドリンク獲得` banner + P=3601)
+        _view(
+            _el("button", "300 審查基準", 0.6278, 0.0688, 0.3056, 0.0875, state="secondary"),
+            _el("button", "+", 0.7333, 0.9333, 0.0556, 0.0354, state="dim"),
+            _el("text", "活動支給", 0.1167, 0.0781, 0.1148, 0.0208),
+            _el("text", "28/36", 0.4537, 0.0854, 0.1444, 0.0333),
+            _el("text", "3601", 0.5056, 0.1177, 0.15, 0.0312),
+            _el("text", "Pドリンク獲得", 0.3111, 0.55, 0.3722, 0.0406),
+            _el("icon", "menu", 0.8481, 0.9313, 0.0704, 0.0396),
+            ts=103.0,
+        ),
+        # Step 15: after drink banner dismissed, 3rd gift box still on screen (P=360)
+        _view(
+            _el("button", "300 審查基準", 0.6278, 0.0688, 0.3056, 0.0875, state="secondary"),
+            _el("text", "活動支給", 0.1167, 0.0781, 0.1148, 0.0208),
+            _el("text", "28/36", 0.4537, 0.0854, 0.1444, 0.0333),
+            _el("text", "360", 0.5056, 0.1177, 0.12, 0.0312),
+            _el("tile", "ミックススムージー", 0.05, 0.92, 0.08, 0.05),
+            ts=104.0,
+        ),
+        # Step 16: 3rd gift box opens (`スキルカード獲得`)
+        _view(
+            _el("button", "300 審查基準", 0.6278, 0.0688, 0.3056, 0.0875, state="secondary"),
+            _el("text", "活動支給", 0.1167, 0.0781, 0.1148, 0.0208),
+            _el("text", "28/36", 0.4537, 0.0854, 0.1444, 0.0333),
+            _el("text", "360", 0.5056, 0.1177, 0.12, 0.0312),
+            _el("text", "スキルカード獲得", 0.28, 0.55, 0.44, 0.04),
+            _el("tile", "ミックススムージー", 0.05, 0.92, 0.08, 0.05),
+            ts=105.0,
+        ),
+        # Step 17: transitions to card_pick (stops at max_steps=6 or advances cleanly)
+        _view(
+            _el("text", "受け取るスキルカードを選んでください", 0.12, 0.20, 0.76, 0.04),
+            _el("button", "静かな意志", 0.20, 0.65, 0.22, 0.08),
+            _el("button", "受け取る", 0.35, 0.85, 0.30, 0.06, state="primary"),
+            ts=106.0,
+        ),
+    ]
+    r_katsudo = FakeProduceRun(
+        katsudo_seq,
+        args={"dry_run": "0", "max_steps": "7"},
+        data_dir=tmp_path / "katsudo_seq",
+    )
+    summary_k = asyncio.run(produce.produce_play(r_katsudo))
+    assert "repeated screen loop" not in summary_k
+    assert len(r_katsudo.taps) == 7
+    assert r_katsudo.taps[0][0] == "活動支給"
+    assert r_katsudo.taps[3][0] == "Pドリンク獲得"
+    assert r_katsudo.taps[5][0] == "スキルカード獲得"
+
+    # 2. Same sequential gift progression on `差し入れ` (stamina + P-points + drink + card).
+    sashiire_seq = [
+        _view(
+            _el("button", "500 審査基準", 0.63, 0.07, 0.30, 0.09, state="secondary"),
+            _el("text", "差し入れ", 0.11, 0.08, 0.12, 0.02),
+            _el("text", "20/36", 0.45, 0.085, 0.14, 0.03),
+            _el("text", "190", 0.51, 0.118, 0.12, 0.03),
+            ts=200.0,
+        ),
+        _view(
+            _el("button", "500 審査基準", 0.63, 0.07, 0.30, 0.09, state="secondary"),
+            _el("text", "差し入れ", 0.11, 0.08, 0.12, 0.02),
+            _el("text", "32/36", 0.45, 0.085, 0.14, 0.03),
+            _el("text", "190", 0.51, 0.118, 0.12, 0.03),
+            ts=201.0,
+        ),
+        _view(
+            _el("button", "500 審査基準", 0.63, 0.07, 0.30, 0.09, state="secondary"),
+            _el("text", "差し入れ", 0.11, 0.08, 0.12, 0.02),
+            _el("text", "32/36", 0.45, 0.085, 0.14, 0.03),
+            _el("text", "+120", 0.51, 0.118, 0.14, 0.03),
+            ts=202.0,
+        ),
+        _view(
+            _el("button", "500 審査基準", 0.63, 0.07, 0.30, 0.09, state="secondary"),
+            _el("text", "差し入れ", 0.11, 0.08, 0.12, 0.02),
+            _el("text", "32/36", 0.45, 0.085, 0.14, 0.03),
+            _el("text", "310", 0.51, 0.118, 0.12, 0.03),
+            _el("text", "Pドリンク獲得", 0.31, 0.55, 0.38, 0.04),
+            ts=203.0,
+        ),
+        _view(
+            _el("button", "500 審査基準", 0.63, 0.07, 0.30, 0.09, state="secondary"),
+            _el("text", "差し入れ", 0.11, 0.08, 0.12, 0.02),
+            _el("text", "32/36", 0.45, 0.085, 0.14, 0.03),
+            _el("text", "310", 0.51, 0.118, 0.12, 0.03),
+            _el("text", "スキルカード獲得", 0.28, 0.55, 0.44, 0.04),
+            ts=204.0,
+        ),
+    ]
+    r_sashiire = FakeProduceRun(
+        sashiire_seq,
+        args={"dry_run": "0", "max_steps": "5"},
+        data_dir=tmp_path / "sashiire_seq",
+    )
+    summary_s = asyncio.run(produce.produce_play(r_sashiire))
+    assert "repeated screen loop" not in summary_s
+    assert len(r_sashiire.taps) == 5
+
+    # 3. Truly stuck `活動支給` / `差し入れ` with noisy chrome flicker (`審査基準`/`審查基准`, `menu`, `+`, `95%`/`94%`)
+    #    MUST STILL stop safely after 3 taps on the 4th unchanged observation.
+    stuck_chrome_flicker = [
+        _view(
+            _el("text", f"{95 - i}%", 0.50, 0.02, 0.08, 0.025),
+            _el("button", "300 審查基準" if i % 2 == 0 else "300 審查基准", 0.63, 0.07, 0.30, 0.09, state="secondary"),
+            _el("text", "差し入れ", 0.11, 0.08, 0.12, 0.02),
+            _el("text", "28/36", 0.45, 0.085, 0.14, 0.03),
+            _el("text", "180", 0.51, 0.118, 0.12, 0.03),
+            *(
+                [_el("icon", "menu", 0.85, 0.93, 0.07, 0.04)]
+                if i % 2 == 0
+                else [_el("button", "+", 0.73, 0.93, 0.06, 0.04, state="dim")]
+            ),
+            ts=300.0 + i,
+        )
+        for i in range(6)
+    ]
+    r_stuck_flicker = FakeProduceRun(
+        stuck_chrome_flicker,
+        args={"dry_run": "0", "max_steps": "10"},
+        data_dir=tmp_path / "sashiire_stuck_flicker",
+    )
+    summary_stuck = asyncio.run(produce.produce_play(r_stuck_flicker))
+    assert "stopped safely on repeated screen loop" in summary_stuck
+    assert len(r_stuck_flicker.taps) == 3
+
+    # 4. Hard cap (`SUPPLY_GIFT_MAX_STREAK`): even if P-points OCR mutates every single frame on a
+    #    stuck supply-gift screen, `produce_play` stops safely at `SUPPLY_GIFT_MAX_STREAK` taps.
+    noisy_cap_frames = [
+        _view(
+            _el("button", "300 審查基準", 0.63, 0.07, 0.30, 0.09, state="secondary"),
+            _el("text", "活動支給", 0.11, 0.08, 0.12, 0.02),
+            _el("text", "28/36", 0.45, 0.085, 0.14, 0.03),
+            _el("text", str(180 + i), 0.51, 0.118, 0.12, 0.03),
+            ts=400.0 + i,
+        )
+        for i in range(produce.SUPPLY_GIFT_MAX_STREAK + 4)
+    ]
+    r_cap = FakeProduceRun(
+        noisy_cap_frames,
+        args={"dry_run": "0", "max_steps": "25"},
+        data_dir=tmp_path / "katsudo_cap",
+    )
+    summary_cap = asyncio.run(produce.produce_play(r_cap))
+    assert "stopped safely on repeated screen loop" in summary_cap
+    assert len(r_cap.taps) == produce.SUPPLY_GIFT_MAX_STREAK
+
+    # 5. Supply-gift taps use moderate post-tap settle (`SETTLE_MODERATE_S`) so box animations reveal.
+    assert (
+        produce._post_tap_settle_s(
+            "popup_reward",
+            {"action": "dismiss_popup", "cues": ["活動支給"]},
+            {"label": "活動支給"},
+        )
+        == produce.SETTLE_MODERATE_S
+    )
+    assert (
+        produce._post_tap_settle_s(
+            "popup_reward",
+            {"action": "dismiss_popup", "cues": ["差し入れ"]},
+            {"label": "Pドリンク獲得"},
+        )
+        == produce.SETTLE_MODERATE_S
+    )
+
 
 
 

@@ -482,6 +482,33 @@ _POST_PRODUCE_BANNER_MARKERS: tuple[str, ...] = (
     "獲得報酬",
 )
 
+_SUPPLY_GIFT_CUES: frozenset[str] = frozenset({"活動支給", "差し入れ"})
+SUPPLY_GIFT_MAX_STREAK: int = 12
+_BATTERY_PCT_RE = re.compile(r"^\d{1,3}%$")
+
+
+def _supply_gift_progress_tag(v: View) -> str:
+    """Build a noise-resistant progress fingerprint for sequential `活動支給` / `差し入れ` gifts.
+
+    Captures top-center HUD stamina/P-point counters (`0.35 <= cx <= 0.68`, `0.02 <= cy <= 0.18`),
+    main-body reward banners (`0.18 < cy < 0.88`), and bottom-left P-drink tiles
+    (`cx < 0.45`, `cy >= 0.88`), while ignoring noisy chrome (`審査基準`, `menu`, `+`, battery `%`).
+    """
+    tokens: set[str] = set()
+    for e in v.elements:
+        ct = _clean(e.text)
+        if not ct:
+            continue
+        cx, cy = e.centre
+        if e.kind in ("text", "button") and 0.35 <= cx <= 0.68 and 0.02 <= cy <= 0.18:
+            if not _BATTERY_PCT_RE.match(ct):
+                tokens.add(ct)
+        elif e.kind in ("text", "button", "tile") and 0.18 < cy < 0.88:
+            tokens.add(ct)
+        elif e.kind == "tile" and cx < 0.45 and cy >= 0.88:
+            tokens.add(ct)
+    return "|".join(sorted(tokens)) if tokens else "idle"
+
 _RESULT_ADVANCE_LABELS: frozenset[str] = frozenset(
     _clean(w).upper()
     for w in (
@@ -2524,7 +2551,7 @@ def scout_scene(
 
     if info.kind == "popup_reward":
         cue = info.cues[0] if info.cues else "popup"
-        is_supply_gift = cue in ("活動支給", "差し入れ")
+        is_supply_gift = cue in _SUPPLY_GIFT_CUES
         pitem_name = info.acquired_item if "pitem_popup" in info.cues else None
         if pitem_name:
             if state is not None:
@@ -3714,6 +3741,11 @@ def _post_tap_settle_s(
 
     if screen == "event_choice" and action in ("advance", "skip", "fast_forward"):
         return SETTLE_DIALOGUE_S
+    if screen == "popup_reward" and (
+        any(str(c) in _SUPPLY_GIFT_CUES for c in (rec_d.get("cues") or ()))
+        or any(c in label for c in _SUPPLY_GIFT_CUES)
+    ):
+        return SETTLE_MODERATE_S
     if action in _MODERATE_SETTLE_ACTIONS:
         return SETTLE_MODERATE_S
     if screen == "week_schedule" and (
@@ -3885,6 +3917,7 @@ async def produce_play(r: Run) -> str:
     loading_streak = 0
     result_wait_streak = 0
     no_tap_streak = 0
+    supply_gift_streak = 0
     seen_result = False
     steps_taken = 0
 
@@ -4053,6 +4086,7 @@ async def produce_play(r: Run) -> str:
 
             if screen == "lesson_or_exam":
                 no_tap_streak = 0
+                supply_gift_streak = 0
                 recent_strict_actions.clear()
                 recent_coarse_actions.clear()
                 state.history.append(event)
@@ -4068,6 +4102,7 @@ async def produce_play(r: Run) -> str:
 
             if screen == "result":
                 no_tap_streak = 0
+                supply_gift_streak = 0
                 state.clear_consult_visit()
                 state.post_produce = True
                 parsed = report["parsed"]
@@ -4198,9 +4233,18 @@ async def produce_play(r: Run) -> str:
                     cues = tuple(str(c) for c in (report["screen_info"].get("cues") or ()))
                     rec_action = str((report.get("recommendation") or {}).get("action") or "")
                     preset_tag = str((report.get("parsed") or {}).get("preset") or "")
+                    is_supply_gift = screen == "popup_reward" and bool(cues) and cues[0] in _SUPPLY_GIFT_CUES
+                    if is_supply_gift:
+                        supply_gift_streak += 1
+                    else:
+                        supply_gift_streak = 0
                     if screen == "setup_wizard" and rec_action == "next_setup_preset" and preset_tag:
                         cues = (*cues, f"preset:{preset_tag}")
                         coarse_label = f"{label_clean}@{preset_tag}"
+                    elif is_supply_gift:
+                        supply_tag = _supply_gift_progress_tag(v)
+                        cues = (*cues, f"supply:{supply_tag}")
+                        coarse_label = f"{label_clean}@{supply_tag}"
                     else:
                         coarse_label = label_clean
                     recent_strict_actions.append((screen, cues, label_clean, coarse_pt))
@@ -4210,6 +4254,8 @@ async def produce_play(r: Run) -> str:
                     if len(recent_coarse_actions) > 12:
                         recent_coarse_actions.pop(0)
                     loop_kind = _detect_action_loop(recent_strict_actions, recent_coarse_actions)
+                    if loop_kind is None and supply_gift_streak > SUPPLY_GIFT_MAX_STREAK:
+                        loop_kind = "supply-cap"
                     if loop_kind is not None:
                         state.status = "stopped"
                         state.history.append(event)
