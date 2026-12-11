@@ -2147,10 +2147,11 @@ def scout_scene(
             return result
         if cs.is_exchange_confirm and cs.confirm_el is not None:
             pending = st.consult_pending_confirm or st.consult_selected_target or {}
+            item_kind = pending.get("item_kind") or pending.get("kind")
             result["recommendation"] = {
                 "best": {
                     "kind": "confirm_exchange",
-                    "item_kind": pending.get("kind"),
+                    "item_kind": item_kind,
                     "target": pending.get("target") or cs.selected_name,
                     "slot": pending.get("slot"),
                     "price": pending.get("price"),
@@ -3140,10 +3141,17 @@ async def _run_battle_handoff(
             family=state.family or state.specialty or None,
         )
         if lspec is not None:
-            # Prefer clearly read HUD `CLEARまで`/`PERFECTまで`; fall back to exact masterdata.
-            if eff_clear is None:
+            # Prefer clearly read HUD `CLEARまで`/`PERFECTまで`; fall back to exact masterdata
+            # when OCR is missing or implausibly out of range (e.g. truncated `4.0` vs `60.0`).
+            if eff_clear is None or (
+                lspec.clear_score > 0
+                and (eff_clear < 0.5 * lspec.clear_score or eff_clear > 1.5 * lspec.clear_score)
+            ):
                 eff_clear = float(lspec.clear_score)
-            if eff_perfect is None:
+            if eff_perfect is None or (
+                lspec.perfect_score > 0
+                and (eff_perfect < 0.5 * lspec.perfect_score or eff_perfect > 1.5 * lspec.perfect_score)
+            ):
                 eff_perfect = float(lspec.perfect_score)
             battle_spec = {
                 "kind": "lesson",
@@ -3229,6 +3237,7 @@ async def _run_battle_handoff(
 
 
 UNKNOWN_LOADING_MAX_RETRIES = 45
+UNKNOWN_POST_PRODUCE_LOADING_MAX_RETRIES = 130
 UNKNOWN_HUD_MAX_RETRIES = 10
 UNKNOWN_HUD_STATIC_TAP_STREAK = 4
 UNKNOWN_STRICT_MAX_RETRIES = 4
@@ -3479,16 +3488,21 @@ async def produce_play(r: Run) -> str:
                     hud_static_sig = None
                     hud_static_streak = 0
                     loading_streak += 1
+                    loading_limit = (
+                        UNKNOWN_POST_PRODUCE_LOADING_MAX_RETRIES
+                        if state.post_produce
+                        else UNKNOWN_LOADING_MAX_RETRIES
+                    )
                     wait_kind = (
                         "post-produce reveal/transition"
                         if is_post_produce_reveal and not is_blank_or_loading
                         else "loading/transition"
                     )
                     await r.step(
-                        f"step {step_idx}: {wait_kind} ({loading_streak}/{UNKNOWN_LOADING_MAX_RETRIES}): "
+                        f"step {step_idx}: {wait_kind} ({loading_streak}/{loading_limit}): "
                         f"{report['screen_info']['summary']}"
                     )
-                    if loading_streak >= UNKNOWN_LOADING_MAX_RETRIES:
+                    if loading_streak >= loading_limit:
                         state.status = "stopped"
                         state.guard_audit = list(guard.audit_log)
                         save_run(data_dir, state)
@@ -3609,12 +3623,17 @@ async def produce_play(r: Run) -> str:
                     save_run(data_dir, state, event)
                     if not dry_run:
                         result_wait_streak += 1
+                        result_wait_limit = (
+                            UNKNOWN_POST_PRODUCE_LOADING_MAX_RETRIES
+                            if state.post_produce
+                            else UNKNOWN_LOADING_MAX_RETRIES
+                        )
                         await r.step(
                             f"step {step_idx}: waiting for post-produce result transition "
-                            f"({result_wait_streak}/{UNKNOWN_LOADING_MAX_RETRIES}): "
+                            f"({result_wait_streak}/{result_wait_limit}): "
                             f"{report['screen_info']['summary']}"
                         )
-                        if result_wait_streak >= UNKNOWN_LOADING_MAX_RETRIES:
+                        if result_wait_streak >= result_wait_limit:
                             state.status = "stopped"
                             state.guard_audit = list(guard.audit_log)
                             save_run(data_dir, state)
@@ -3766,7 +3785,9 @@ async def produce_play(r: Run) -> str:
                                 "confirm_skip_drink",
                             )
                         ):
-                            state.drinks = [str(d) for d in rec["resulting_drinks"]]
+                            state.drinks = [str(d) for d in rec["resulting_drinks"]][
+                                :produce_pick.DEFAULT_MAX_DRINK_SLOTS
+                            ]
                     elif screen == "consult":
                         best_c = rec.get("best") or {}
                         bkind = best_c.get("kind")

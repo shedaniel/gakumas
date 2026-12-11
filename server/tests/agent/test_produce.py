@@ -4935,6 +4935,233 @@ def test_week15_live_nemuke_card_popup_and_ocr_icon_prefix_variant():
     assert produce.classify_produce_screen(real_event) == "event_choice"
 
 
+def test_post_produce_ending_mv_60_empty_frames_waits_and_finishes_cleanly(tmp_path: Path, monkeypatch):
+    """During the post-Final-Exam ending live concert MV (`state.post_produce=True`), 60+ empty OCR
+    frames must wait cleanly using `UNKNOWN_POST_PRODUCE_LOADING_MAX_RETRIES` (130) instead of
+    timing out at `UNKNOWN_LOADING_MAX_RETRIES` (45), then finish cleanly on `最終プロデュース評価`.
+    """
+    assert produce.UNKNOWN_LOADING_MAX_RETRIES == 45
+    assert produce.UNKNOWN_POST_PRODUCE_LOADING_MAX_RETRIES == 130
+    monkeypatch.setattr(produce, "UNKNOWN_RETRY_SLEEP_S", 0.0)
+
+    views: list[View] = []
+    ts = 2000.0
+    # 1. Intermediate post-exam result screen sets `state.post_produce = True` before the ending MV.
+    views.append(_view(
+        _el("text", "最終試験結果", 0.25, 0.08, 0.50, 0.05),
+        _el("text", "1位", 0.42, 0.28, 0.16, 0.06),
+        _el("text", "TAPで次へ", 0.37, 0.88, 0.26, 0.04),
+        ts=ts,
+    ))
+    ts += 1.0
+    # 2. 60 empty landscape MV frames (> UNKNOWN_LOADING_MAX_RETRIES=45).
+    for _ in range(60):
+        views.append(_view(ts=ts))
+        ts += 1.0
+    # 3. Portrait `最終プロデュース評価` -> terminal `完了`.
+    views.append(produce._as_view({
+        "ts": ts,
+        "elements": [
+            {"kind": "text", "box": [0.22, 0.14, 0.56, 0.045], "text": "最終プロデュース評価"},
+            {"kind": "text", "box": [0.36, 0.36, 0.28, 0.06], "text": "12500"},
+            {"kind": "text", "box": [0.43, 0.25, 0.14, 0.08], "text": "S"},
+            {"kind": "text", "box": [0.3741, 0.876, 0.2537, 0.0385], "text": "TAPで次へ"},
+        ],
+    }))
+    ts += 1.0
+    views.append(_view(
+        _el("text", "プロデュース結果", 0.25, 0.08, 0.50, 0.05),
+        _el("button", "完了", 0.35, 0.87, 0.30, 0.06, state="primary"),
+        ts=ts,
+    ))
+
+    run = FakeProduceRun(views, args={"dry_run": "0", "max_steps": "90"}, data_dir=tmp_path)
+    summary = asyncio.run(produce.produce_play(run))
+    assert "produce complete: rank S, score 12,500" in summary
+    assert [lbl for lbl, _, _ in run.taps] == ["TAPで次へ", "TAPで次へ", "完了"]
+    assert any("(60/130)" in msg for _, msg in run.steps)
+
+
+def test_run_battle_handoff_rejects_implausible_ocr_clear_and_perfect_scores(monkeypatch):
+    """Truncated or implausible OCR `CLEARまで`/`PERFECTまで` values (e.g. `4.0` vs masterdata `60.0`)
+    must fall back to `produce_master.lesson_spec` thresholds in `_run_battle_handoff`.
+    """
+    from gk.agent import road
+    from gk.exam import produce_master
+
+    captured: list[dict] = []
+
+    async def fake_play_battle(
+        r,
+        budget=2.0,
+        *,
+        drinks=None,
+        is_lesson=False,
+        clear_score=None,
+        perfect_score=None,
+        objective=None,
+        guard=None,
+        drink_coords=None,
+        battle_spec=None,
+    ):
+        captured.append({
+            "clear_score": clear_score,
+            "perfect_score": perfect_score,
+            "battle_spec": battle_spec,
+        })
+        return "OK"
+
+    monkeypatch.setattr(road, "play_battle", fake_play_battle)
+
+    st = produce.ProduceState(
+        run_id="t-ocr-clamp",
+        idol="月村手毬",
+        week=4,
+        stamina=30,
+        max_stamina=40,
+        stats={"vo": 800, "da": 500, "vi": 400},
+    )
+    expected_w4 = produce_master.lesson_spec(4, sp=False)
+    assert expected_w4 is not None
+    assert expected_w4.clear_score == 60
+    assert expected_w4.perfect_score == 120
+
+    # 1. Truncated OCR `CLEARまで 4` -> falls back to 60.0 (and perfect falls back to 120.0).
+    hud_truncated = _view(
+        _el("button", "残ター数 8", 0.028, 0.022, 0.222, 0.073),
+        _el("button", "CLEARまで 4", 0.393, 0.034, 0.217, 0.126),
+        _el("button", "SKIP", 0.87, 0.581, 0.104, 0.058),
+    )
+    r = FakeProduceRun([hud_truncated])
+    asyncio.run(produce._run_battle_handoff(r, st, think=0.5, view=hud_truncated))
+    assert captured[0]["clear_score"] == 60.0
+    assert captured[0]["perfect_score"] == 120.0
+    assert captured[0]["battle_spec"]["clear_score"] == 60
+    assert captured[0]["battle_spec"]["perfect_score"] == 120
+
+    # 2. Out-of-range high clear (`600`) and low perfect (`9`) -> both fall back to masterdata.
+    hud_wild = _view(
+        _el("button", "残ター数 8", 0.028, 0.022, 0.222, 0.073),
+        _el("button", "CLEARまで 600", 0.393, 0.034, 0.217, 0.126),
+        _el("button", "PERFECTまで 9", 0.393, 0.16, 0.217, 0.08),
+        _el("button", "SKIP", 0.87, 0.581, 0.104, 0.058),
+    )
+    asyncio.run(produce._run_battle_handoff(r, st, think=0.5, view=hud_wild))
+    assert captured[1]["clear_score"] == 60.0
+    assert captured[1]["perfect_score"] == 120.0
+    assert captured[1]["battle_spec"]["clear_score"] == 60
+    assert captured[1]["battle_spec"]["perfect_score"] == 120
+
+    # 3. Plausible OCR values within [0.5x, 1.5x] of masterdata are preserved.
+    hud_plausible = _view(
+        _el("button", "残ター数 8", 0.028, 0.022, 0.222, 0.073),
+        _el("button", "CLEARまで 65", 0.393, 0.034, 0.217, 0.126),
+        _el("button", "PERFECTまで 125", 0.393, 0.16, 0.217, 0.08),
+        _el("button", "SKIP", 0.87, 0.581, 0.104, 0.058),
+    )
+    asyncio.run(produce._run_battle_handoff(r, st, think=0.5, view=hud_plausible))
+    assert captured[2]["clear_score"] == 65.0
+    assert captured[2]["perfect_score"] == 125.0
+
+
+def test_drinks_preserved_without_bottom_bar_and_recorded_on_confirm(tmp_path: Path, monkeypatch):
+    """`sync_bottom_bar_drinks` must never clear `state.drinks` on screens without a bottom drink bar
+    (`相談` / `特別指導`), and confirming a P-drink in `drink_pick` (`受け取る`) or `consult` (`交換`)
+    must record it cleanly into `state.drinks` up to max 3 drinks.
+    """
+    monkeypatch.setattr(produce, "UNKNOWN_RETRY_SLEEP_S", 0.0)
+
+    # 1. `sync_bottom_bar_drinks` on `相談` and `特別指導` (no bottom drink bar) preserves existing drinks.
+    st = produce.ProduceState(
+        run_id="t-drinks-keep",
+        p_points=250,
+        drinks=["ブーストエキス", "センブリソーダ"],
+    )
+    consult_no_bar = _view(
+        _el("text", "相談", 0.05, 0.04),
+        _el("text", "所持Pポイント 250", 0.60, 0.04),
+        _el("button", "スキルカード強化", 0.10, 0.60),
+        _el("button", "相談を終了", 0.60, 0.88),
+    )
+    special_guidance_no_bar = _view(
+        _el("text", "特別指導", 0.05, 0.04),
+        _el("text", "所持Pポイント 250", 0.60, 0.04),
+        _el("button", "スキルカード強化", 0.10, 0.60),
+        _el("button", "特別指導を終了", 0.60, 0.88),
+    )
+    assert produce.sync_bottom_bar_drinks(st, consult_no_bar) == ["ブーストエキス", "センブリソーダ"]
+    assert st.drinks == ["ブーストエキス", "センブリソーダ"]
+    assert produce.sync_bottom_bar_drinks(st, special_guidance_no_bar) == ["ブーストエキス", "センブリソーダ"]
+    assert st.drinks == ["ブーストエキス", "センブリソーダ"]
+
+    # 2. `drink_pick` (`受け取る`) records the confirmed drink cleanly into `state.drinks`.
+    drink_confirm_view = _view(
+        _el("text", "受け取るPドリンクを選択してください", 0.15, 0.12, 0.70, 0.04),
+        _el("text", "センブリソーダ", 0.20, 0.42, 0.40, 0.04),
+        _el("button", "受け取る", 0.35, 0.86, 0.30, 0.06, state="primary"),
+        ts=100.0,
+    )
+    # 3. `consult` 3-step drink purchase (`select` -> `交換する` -> `交換確認` `交換`) records drink cleanly.
+    consult_select_view = _view(
+        _el("button", "相談", 0.044, 0.019, 0.222, 0.092, state="secondary"),
+        _el("text", "所持Pポイント 300", 0.55, 0.04, 0.40, 0.04),
+        _el("tile", "ブーストエキス", 0.089, 0.56, 0.178, 0.10),
+        _el("text", "50", 0.14, 0.67, 0.08, 0.02),
+        _el("button", "交換する", 0.335, 0.819, 0.332, 0.058, state="dim"),
+        _el("button", "終了", 0.785, 0.817, 0.215, 0.062, state="secondary"),
+        ts=101.0,
+    )
+    consult_tap_exchange_view = _view(
+        _el("button", "相談", 0.044, 0.019, 0.222, 0.092, state="secondary"),
+        _el("text", "所持Pポイント 300", 0.55, 0.04, 0.40, 0.04),
+        _el("text", "ブーストエキス", 0.285, 0.137, 0.25, 0.028),
+        _el("tile", "ブーストエキス", 0.089, 0.56, 0.178, 0.10),
+        _el("text", "50", 0.14, 0.67, 0.08, 0.02),
+        _el("button", "交換する", 0.335, 0.819, 0.332, 0.058, state="primary"),
+        _el("button", "終了", 0.785, 0.817, 0.215, 0.062, state="secondary"),
+        ts=102.0,
+    )
+    consult_confirm_modal = _view(
+        _el("dialog", "交換確認", 0.037, 0.469, 0.926, 0.438),
+        _el("button", "交換確認", 0.037, 0.469, 0.767, 0.049, state="dim"),
+        _el("text", "Pポイントを使用して交換しますか？", 0.067, 0.544, 0.561, 0.025),
+        _el("button", "キャンセル", 0.126, 0.875, 0.356, 0.062, state="secondary"),
+        _el("button", "交換", 0.518, 0.877, 0.356, 0.058, state="primary"),
+        ts=103.0,
+    )
+    # 4. Third drink via `drink_pick`, then a fourth `drink_pick` confirmation must respect max 3 cap.
+    drink_confirm_3 = _view(
+        _el("text", "受け取るPドリンクを選択してください", 0.15, 0.12, 0.70, 0.04),
+        _el("text", "初星水", 0.20, 0.42, 0.40, 0.04),
+        _el("button", "受け取る", 0.35, 0.86, 0.30, 0.06, state="primary"),
+        ts=104.0,
+    )
+    drink_confirm_4_cap = _view(
+        _el("text", "受け取るPドリンクを選択してください", 0.15, 0.12, 0.70, 0.04),
+        _el("text", "烏龍茶", 0.20, 0.42, 0.40, 0.04),
+        _el("button", "受け取る", 0.35, 0.86, 0.30, 0.06, state="primary"),
+        ts=105.0,
+    )
+
+    run = FakeProduceRun(
+        [
+            drink_confirm_view,
+            consult_select_view,
+            consult_tap_exchange_view,
+            consult_confirm_modal,
+            drink_confirm_3,
+            drink_confirm_4_cap,
+        ],
+        args={"dry_run": "0", "max_steps": "6"},
+        data_dir=tmp_path,
+    )
+    asyncio.run(produce.produce_play(run))
+    saved = json.loads(next((tmp_path / "produce" / "runs").glob("*.json")).read_text())
+    assert [lbl for lbl, _, _ in run.taps] == ["受け取る", "ブーストエキス", "交換する", "交換", "受け取る", "受け取る"]
+    assert saved["drinks"] == ["センブリソーダ", "ブーストエキス", "初星水"]
+    assert len(saved["drinks"]) == produce.produce_pick.DEFAULT_MAX_DRINK_SLOTS
+
+
 
 
 
