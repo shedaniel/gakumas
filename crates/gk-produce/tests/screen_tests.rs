@@ -2118,3 +2118,70 @@ fn test_card_pick_and_deck_picker_exclude_held_drink_hud_and_cross_catalog_names
     let def_names: Vec<&str> = def_offers.candidates.iter().map(|c| c.name.as_str()).collect();
     assert_eq!(def_names, vec!["ブースト", "ひと呼吸"]);
 }
+
+#[test]
+fn test_android_consult_dimmed_exit_button_behind_post_purchase_overlay() {
+    let cards: Vec<String> = ["静かな意志"].into_iter().map(String::from).collect();
+    let drinks: Vec<String> = ["パワフル漢方ドリンク"].into_iter().map(String::from).collect();
+    let items: Vec<String> = Vec::new();
+    let cat = ScreenCatalog::from_names(&cards, &drinks, &items);
+
+    // Exact live Android ADB Week 5 `相談` snapshot after buying `パワフル漢方ドリンク`
+    // (18 P-points left): the post-purchase fanfare overlay scrim dims `×終了` to `state="dim"`.
+    let live_android_consult = vec![
+        el_state("button", "相談", 0.0704, 0.0688, 0.2093, 0.0865, "secondary"),
+        el_state("button", "300 審查基準", 0.7222, 0.0688, 0.2093, 0.0865, "secondary"),
+        el_state("button", "ザパワフル漢方ドリンク", 0.1259, 0.6521, 0.7481, 0.0417, "primary"),
+        el_state(
+            "button",
+            "山札か捨札にあるアイドル固有スキルカード1枚を 手札に移動 消費体力減少3ターン",
+            0.1222,
+            0.6937,
+            0.7593,
+            0.0969,
+            "secondary",
+        ),
+        el_state("button", "リフレッシュ", 0.05, 0.8385, 0.2407, 0.0333, "secondary"),
+        el_state("button", "交換する", 0.3407, 0.8271, 0.3185, 0.0583, "dim"),
+        el_state("button", "×終了", 0.7963, 0.8271, 0.2037, 0.0573, "dim"),
+        el("text", "23/36", 0.45, 0.0875, 0.1463, 0.0292),
+        el("text", "18", 0.5352, 0.1198, 0.0685, 0.0292),
+        el("text", "パワフル漢方ドリンク", 0.2963, 0.1812, 0.3704, 0.024),
+        el("text", "山札か捨札にあるアイドル固有スキル", 0.2981, 0.2177, 0.5407, 0.0208),
+        el("text", "カード1枚を手札に移動", 0.2907, 0.2417, 0.3519, 0.026),
+        el("text", "消费体力減少3夕ーン", 0.3574, 0.2698, 0.3074, 0.024),
+        el("text", "SALE", 0.1556, 0.6333, 0.0759, 0.0177),
+        el("text", "あと1回", 0.1111, 0.8146, 0.1241, 0.025),
+        el("icon", "menu", 0.8481, 0.9313, 0.0704, 0.0396),
+        el("tile", "パワフル漢方ドリンク", 0.0889, 0.1823, 0.1944, 0.1094).with_tile_class("drink"),
+        el("tile", "静かな意志", 0.7204, 0.4083, 0.1704, 0.0938).with_tile_class("card"),
+        el("tile", "", 0.1074, 0.4073, 0.1722, 0.0938).with_tile_class("card"),
+    ];
+
+    let info = inspect_produce_screen(&live_android_consult, &cat, InspectOptions::default());
+    assert_eq!(info.kind, ScreenKind::Consult);
+    assert!(!info.dangerous);
+    assert!(info.in_consult_shop);
+
+    let cs = parse_consult_shop(&live_android_consult, &cat, None, 0, 0);
+    assert_eq!(cs.p_points, Some(18));
+    assert!(cs.can_exit);
+    let exit_el = cs.exit_el.expect("expected dimmed bottom-right ×終了 exit_el");
+    assert_eq!(exit_el.text, "×終了");
+    assert!((exit_el.point[0] - 0.8982).abs() < 1e-3);
+    assert!((exit_el.point[1] - 0.8558).abs() < 1e-3);
+
+    // Dimmed `…終了確認` modal header must still NEVER match even if placed in bottom-right.
+    let bad_header = vec![el_state("button", "相談終了確認", 0.70, 0.82, 0.25, 0.06, "dim")];
+    assert!(find_consult_exit(&bad_header, &["相談を終了", "相談終了", "終了", "戻る"]).is_none());
+
+    // Active (`secondary`) exit button is still preferred over any dimmed button.
+    let active_wins = vec![
+        el_state("button", "×終了", 0.7963, 0.8271, 0.2037, 0.0573, "dim"),
+        el_state("button", "終了", 0.785, 0.817, 0.215, 0.062, "secondary"),
+    ];
+    let picked = find_consult_exit(&active_wins, &["相談を終了", "相談終了", "終了", "戻る"])
+        .expect("expected active 終了 button");
+    assert_eq!(picked.text, "終了");
+    assert_eq!(picked.state, "secondary");
+}

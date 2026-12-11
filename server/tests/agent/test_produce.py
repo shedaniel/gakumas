@@ -7612,6 +7612,58 @@ def test_card_pick_ignores_bottom_bar_boost_ekisu_drink_tile():
     assert [c.name for c in cp2.candidates] == ["ひと呼吸", "飛躍+", "成功への道筋"]
 
 
+def test_android_week5_consult_dimmed_exit_button_plans_exit_tap_and_passes_guard():
+    """Live Android ADB Week 5 `相談` regression: after spending down to 18 P-points on
+    `パワフル漢方ドリンク`, the post-purchase fanfare overlay scrim dims `×終了` to `state="dim"`.
+    `parse_consult_screen` / `scout_scene` must still find `×終了` and pass `ProduceGuard`.
+    """
+    live_view = _view(
+        _el("button", "相談", 0.0704, 0.0688, 0.2093, 0.0865, state="secondary"),
+        _el("button", "300 審查基準", 0.7222, 0.0688, 0.2093, 0.0865, state="secondary"),
+        _el("button", "ザパワフル漢方ドリンク", 0.1259, 0.6521, 0.7481, 0.0417, state="primary"),
+        _el(
+            "button",
+            "山札か捨札にあるアイドル固有スキルカード1枚を 手札に移動 消費体力減少3ターン",
+            0.1222,
+            0.6937,
+            0.7593,
+            0.0969,
+            state="secondary",
+        ),
+        _el("button", "リフレッシュ", 0.05, 0.8385, 0.2407, 0.0333, state="secondary"),
+        _el("button", "交換する", 0.3407, 0.8271, 0.3185, 0.0583, state="dim"),
+        _el("button", "×終了", 0.7963, 0.8271, 0.2037, 0.0573, state="dim"),
+        _el("text", "23/36", 0.45, 0.0875, 0.1463, 0.0292),
+        _el("text", "18", 0.5352, 0.1198, 0.0685, 0.0292),
+        _el("text", "パワフル漢方ドリンク", 0.2963, 0.1812, 0.3704, 0.024),
+        _el("text", "山札か捨札にあるアイドル固有スキル", 0.2981, 0.2177, 0.5407, 0.0208),
+        _el("text", "カード1枚を手札に移動", 0.2907, 0.2417, 0.3519, 0.026),
+        _el("text", "消费体力減少3夕ーン", 0.3574, 0.2698, 0.3074, 0.024),
+        _el("text", "SALE", 0.1556, 0.6333, 0.0759, 0.0177),
+        _el("text", "あと1回", 0.1111, 0.8146, 0.1241, 0.025),
+        _el("icon", "menu", 0.8481, 0.9313, 0.0704, 0.0396),
+        El("tile", (0.0889, 0.1823, 0.1944, 0.1094), "パワフル漢方ドリンク", "", False, "drink"),
+        El("tile", (0.7204, 0.4083, 0.1704, 0.0938), "静かな意志", "", False, "card"),
+        El("tile", (0.1074, 0.4073, 0.1722, 0.0938), "", "", False, "card"),
+        ts=7650.0,
+    )
+    st = produce.ProduceState(run_id="t-android-consult-exit", plan="センス", p_points=18)
+    guard = produce.ProduceGuard()
+    rep = produce.scout_scene(live_view, st, guard=guard, deals=8)
+
+    assert rep["screen"] == "consult"
+    assert rep["parsed"]["p_points"] == 18
+    assert rep["parsed"]["can_exit"] is True
+    assert rep["recommendation"]["best"]["kind"] == "exit"
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "×終了"
+    assert rep["planned_tap"]["point"] == pytest.approx([0.89815, 0.85575], abs=1e-4)
+
+    audit = guard.check_tap(live_view, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])
+    assert audit["decision"] == "allow"
+    assert audit["in_consult_shop"] is True
+
+
 
 
 

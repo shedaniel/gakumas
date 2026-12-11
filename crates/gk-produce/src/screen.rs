@@ -1424,6 +1424,10 @@ fn find_exact_or_contains(items: &[SceneItem], words: &[&str], kinds: &[&str]) -
 }
 
 /// Find the active consult / 特別指導 exit button, never matching dimmed `…終了確認` modal headers.
+///
+/// Falls back to a dimmed bottom-right footer button (`cx >= 0.65 && cy >= 0.78`, e.g. `×終了`
+/// behind a post-purchase item-acquired overlay scrim on Android) when no active exit button is
+/// present, still excluding `…終了確認` modal headers.
 pub fn find_consult_exit(items: &[SceneItem], words: &[&str]) -> Option<UiTarget> {
     find_consult_exit_idx(items, words).map(|i| UiTarget::from_item(i, &items[i]))
 }
@@ -1447,6 +1451,35 @@ fn find_consult_exit_idx(items: &[SceneItem], words: &[&str]) -> Option<usize> {
         }
     }
     for &i in &eligible {
+        let ct = clean_text(&items[i].text);
+        if targets.iter().any(|t| !t.is_empty() && ct.contains(t.as_str())) {
+            return Some(i);
+        }
+    }
+    // Fallback: bottom-right consult footer `×終了` / `終了` button that is temporarily dimmed
+    // (e.g. behind a post-purchase drink/card reveal scrim or low-contrast Android pill).
+    let dimmed_footer: Vec<usize> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| {
+            let [cx, cy] = e.centre();
+            let ct = clean_text(&e.text);
+            e.kind == "button"
+                && e.state == "dim"
+                && cx >= 0.65
+                && cy >= 0.78
+                && !ct.contains("終了確認")
+                && ct.chars().count() <= 10
+        })
+        .map(|(i, _)| i)
+        .collect();
+    for &i in &dimmed_footer {
+        let ct = clean_text(&items[i].text);
+        if targets.iter().any(|t| t == &ct) {
+            return Some(i);
+        }
+    }
+    for &i in &dimmed_footer {
         let ct = clean_text(&items[i].text);
         if targets.iter().any(|t| !t.is_empty() && ct.contains(t.as_str())) {
             return Some(i);
