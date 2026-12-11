@@ -80,11 +80,12 @@ class ExamSpec:
         return None
 
     def score_mults(self, vo: float, da: float, vi: float) -> dict[str, float]:
-        """Interpolate exact Vo/Da/Vi exam multipliers from the master score curve (‰ → multiplier)."""
+        """The Vo/Da/Vi exam multipliers the game shows (gk-produce `exam_score_mults`: curve, criteria shortfall, scale)."""
         if not self.curve:
             return {"vo": 1.0, "da": 1.0, "vi": 1.0}
+        crit = [int(self.criteria.get(k, 0)) for k in ("vo", "da", "vi")]
         return _rust.load().PyProduceMaster.interp_score_mults(
-            [list(pt) for pt in self.curve], float(vo), float(da), float(vi),
+            [list(pt) for pt in self.curve], float(vo), float(da), float(vi), crit,
         )
 
 

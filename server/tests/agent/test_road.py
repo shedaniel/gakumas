@@ -4235,3 +4235,15 @@ def test_play_battle_isolates_current_json_across_lesson_and_midterm(tmp_path, m
 
 
 
+
+
+def test_deck_with_spec_fallback_uses_run_deck_when_read_is_short():
+    from gk.agent.road import deck_with_spec_fallback
+    run_deck = ["ステップの基本", "視線の基本", "無自覚チャーム", "眠気"]
+    deck, note = deck_with_spec_fallback([], {"deck": run_deck})
+    assert deck == run_deck and note and "0 cards" in note
+    deck, note = deck_with_spec_fallback(["深呼吸"], {"deck": run_deck})
+    assert deck == run_deck and note
+    full = run_deck + ["スポットライト"]
+    assert deck_with_spec_fallback(full, {"deck": run_deck}) == (full, None)
+    assert deck_with_spec_fallback(["深呼吸"], None) == (["深呼吸"], None)

@@ -6372,6 +6372,8 @@ async def _run_battle_handoff(
         # `plan` narrows the battle's P-item resolution (`road.battle_plan`): only a plan known from the idol.
         if state.resolve_plan():
             battle_spec["plan"] = state.resolve_plan()
+        if state.deck:
+            battle_spec["deck"] = list(state.deck)  # road.deck_with_spec_fallback when the pile read is short
         battle_spec["battle_utility"] = _battle_utility_for(state, battle_spec, eff_lesson)
 
     state.last_battle_spec = battle_spec

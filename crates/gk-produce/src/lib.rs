@@ -45,7 +45,8 @@ pub use master::{
     LegendCardRef, LessonFamilyRecord, LessonKindRecord, LessonSpec, LessonTierRecord,
     LessonsTable, MasterError, ProduceMaster, RankThreshold, RivalEntry, ScenarioMeta,
     ScenarioSettings, StatInts, StatMap, WeekScheduleEntry, challenge_p_item_r_fallback,
-    interp_curve, recommend_challenge_p_items, specialty_to_family,
+    PRODUCE_EXAM_MULT_SCALE, exam_score_mults, interp_curve, recommend_challenge_p_items,
+    specialty_to_family,
 };
 pub use pick::{
     DEFAULT_CONSULT_THRESHOLD, DEFAULT_DEALS, DEFAULT_MAX_DRINK_SLOTS, DEFAULT_MIDTERM_WEEK,
@@ -53,7 +54,7 @@ pub use pick::{
     DEFAULT_TOTAL_WEEKS, DrinkPickEval, EventChoiceInput, EventChoiceScore, EventEvalState,
     NormalizedStage, PickEval, ProduceError, ProduceStageSpec, RolloutOptions, WeekActionScore,
     WeekHeuristicParams, WeekOptionInput, WeekRecommendation, WeekStatus, add_card_to_deck,
-    battle_utility_for_week, default_turns, eval_deck, fallback_stat_mults, idol_stat_weights,
+    battle_utility_for_week, default_turns, eval_deck, exam_turns, fallback_stat_mults, idol_stat_weights,
     idol_stat_weights_from_info, marginal_hp_eval, normalize_stage_spec, paired_stats, rank_cards,
     rank_deletes, rank_drinks, rank_event_choices, rank_upgrades, recommend_week_action,
     score_event_choice,

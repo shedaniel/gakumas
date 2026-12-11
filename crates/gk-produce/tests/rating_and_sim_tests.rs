@@ -237,3 +237,63 @@ fn sim_crn_reproducibility_and_smoke() {
     let r_base = simulate_produce_run(&env, &cfg_base, model.as_ref(), 42).expect("baseline run");
     assert!(r_base.eval_score > 0);
 }
+
+/// Fidelity checks against the live run of 2026-12-11 (葛城リーリヤ【Agitato】, exam config `vida-03`).
+#[test]
+fn sim_exam_fidelity_against_live_reads() {
+    let Some(master_dir) = find_master_dir() else {
+        eprintln!("skipping real masterdata fidelity test (produce_hajime_legend.json not found)");
+        return;
+    };
+    let env = ProduceSimEnv::load(&master_dir, rules_dir()).expect("load ProduceSimEnv");
+    let mid = env
+        .master
+        .exam_spec("midterm", Some("葛城リーリヤ【Agitato】"), None, None)
+        .expect("midterm spec");
+    // The midterm's schedule popup read Da 734 % / Vi 1449 % at HUD stats Vo 589 / Da 264 / Vi 631.
+    let m = mid.score_mults(589.0, 264.0, 631.0);
+    assert!((m.da - 7.34).abs() < 0.01, "da {}", m.da);
+    assert!((m.vi - 14.49).abs() < 0.01, "vi {}", m.vi);
+    // Its turns were Vo 2 / Da 3 / Vi 5, ending Vo, Da, Vi; the final's (12 turns) Vo 3 / Da 4 / Vi 5.
+    for (spec, want) in [(mid.clone(), [2, 3, 5]), (
+        env.master.exam_spec("final", Some("葛城リーリヤ【Agitato】"), None, None).expect("final spec"),
+        [3, 4, 5],
+    )] {
+        let tt = gk_produce::exam_turns(spec.weights, spec.turns as usize);
+        let count = |k: &str| tt.iter().filter(|t| t.as_str() == k).count();
+        assert_eq!([count("vo"), count("da"), count("vi")], want);
+        let tail: Vec<&str> = tt[tt.len() - 3..].iter().map(|t| t.as_str()).collect();
+        assert_eq!(tail, ["vo", "da", "vi"]);
+    }
+
+    // Challenge P-items raise rivals per trigger: none yet → 1.0, all fired → 2.25 (+125 %, as guides say).
+    let info = env.master.idol_plan("葛城リーリヤ【Agitato】").unwrap();
+    let ch = ChallengeLoadout::recommended_for(info);
+    assert!((ch.rival_mult_after(0, 0, 0) - 1.0).abs() < 1e-9);
+    assert!((ch.rival_mult_after(5, 3, 5) - 2.25).abs() < 1e-9);
+    assert!((ch.rival_score_mult - 2.25).abs() < 1e-9);
+
+    // The run records each exam; Legend lessons split the score past clear over all three stats.
+    let cfg = ProduceSimConfig { deals: 4, record_trace: true, exam_rollouts: Some(16), ..ProduceSimConfig::default() };
+    let r = simulate_produce_run(&env, &cfg, None, 42).expect("sim run");
+    let ex = r.exams.first().expect("midterm recorded");
+    assert_eq!(ex.kind, "midterm");
+    assert_eq!(ex.turn_types.len(), 10);
+    assert!(ex.rival_mult >= 1.0 && ex.rival_mult <= 2.25);
+    assert!(ex.pass_line > 0);
+    let w3 = r.trace.iter().find(|w| w.week == 3).unwrap();
+    let w4 = r.trace.iter().find(|w| w.week == 4).unwrap();
+    let grew = (0..3).filter(|&i| w4.stats[i] > w3.stats[i]).count();
+    if w4.detail.contains("score=") && !w4.detail.contains("(+0") {
+        let perfect = w4
+            .detail
+            .split("score=")
+            .nth(1)
+            .and_then(|t| t.split_once('/'))
+            .map(|(a, b)| a.parse::<i64>().unwrap_or(0) >= b.split(' ').next().unwrap_or("0").parse::<i64>().unwrap_or(i64::MAX))
+            .unwrap_or(false);
+        if perfect {
+            assert_eq!(grew, 3, "a PERFECT legend lesson raises all three stats: {:?} -> {:?}", w3.stats, w4.stats);
+        }
+    }
+}

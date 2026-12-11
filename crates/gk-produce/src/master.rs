@@ -381,17 +381,70 @@ impl ExamSpec {
             .map(|r| r.max + 1)
     }
 
-    /// Interpolate exact Vo/Da/Vi exam multipliers from the master score curve (‰ → multiplier).
+    /// The Vo/Da/Vi exam multipliers the game shows for these stats.
+    ///
+    /// Same integer formula as the アイドルへの道 stage % (`server/gk/exam/stagepct.py`, exact on 130+ reads):
+    /// `base_t` = the curve's ‰ at `stat_t` (rounded up), `factor` = 1000 − Σ over stats under their criterion of
+    /// `(250·c − 150·stat) / c`, `% = ceil((base·factor/1000 + 1000) / 10)`; then × [`PRODUCE_EXAM_MULT_SCALE`].
+    /// Without a curve every multiplier is 1.
     pub fn score_mults(&self, vo: f64, da: f64, vi: f64) -> StatMap {
-        if self.curve.is_empty() {
-            return StatMap::uniform(1.0);
-        }
-        StatMap {
-            vo: interp_curve(&self.curve, vo, 1),
-            da: interp_curve(&self.curve, da, 2),
-            vi: interp_curve(&self.curve, vi, 3),
+        exam_score_mults(&self.curve, self.criteria, vo, da, vi)
+    }
+}
+
+/// The exam multipliers for a curve and criteria; see [`ExamSpec::score_mults`].
+pub fn exam_score_mults(curve: &[[i32; 4]], criteria: StatInts, vo: f64, da: f64, vi: f64) -> StatMap {
+    if curve.is_empty() {
+        return StatMap::uniform(1.0);
+    }
+    let stats = [vo, da, vi].map(|v| v.max(0.0).floor() as i64);
+    let crit = [criteria.vo as i64, criteria.da as i64, criteria.vi as i64];
+    let mut short = 0i64;
+    for t in 0..3 {
+        if crit[t] > 0 && stats[t] < crit[t] {
+            short += (250 * crit[t] - 150 * stats[t]).div_euclid(crit[t]);
         }
     }
+    let factor = 1000 - short;
+    let pct = |t: usize| -> f64 {
+        let base = curve_permil_ceil(&curve, stats[t], t + 1);
+        let p = (base * factor).div_euclid(1000) + 1000;
+        let pct = (p + 9).div_euclid(10);
+        round4(pct as f64 / 100.0 * PRODUCE_EXAM_MULT_SCALE)
+    };
+    StatMap { vo: pct(0), da: pct(1), vi: pct(2) }
+}
+
+/// Scale between the アイドルへの道 stage % formula and the % the 初 Legend exam HUD shows.
+///
+/// Calibrated on the live run of 2026-12-11 (葛城リーリヤ【Agitato】, `vida-03`): the midterm's Da and Vi
+/// (stats 264 / 631 → read 734 % / 1449 %) are exactly 1.5 × the stage formula; Vo and the final's Vo / Vi are
+/// within 1.2 % (their HUD stats lagged a little). The cause in the game is unknown. Before this the emulator
+/// used `curve‰ / 1000` alone, 0.63–0.86 × the game.
+pub const PRODUCE_EXAM_MULT_SCALE: f64 = 1.5;
+
+/// The curve's ‰ in column `col` at integer `x`, interpolated and rounded up (as the game does).
+fn curve_permil_ceil(curve: &[[i32; 4]], x: i64, col: usize) -> i64 {
+    let first = curve[0];
+    let last = curve[curve.len() - 1];
+    if x <= first[0] as i64 {
+        return first[col] as i64;
+    }
+    if x >= last[0] as i64 {
+        return last[col] as i64;
+    }
+    for pair in curve.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        if (a[0] as i64) <= x && x <= (b[0] as i64) {
+            if a[0] == b[0] {
+                return b[col] as i64;
+            }
+            let num = (x - a[0] as i64) * (b[col] - a[col]) as i64;
+            let den = (b[0] - a[0]) as i64;
+            return a[col] as i64 + (num + den - 1).div_euclid(den);
+        }
+    }
+    last[col] as i64
 }
 
 #[inline]
