@@ -5808,6 +5808,7 @@ fn extract_offers(
     items: &[SceneItem],
     entries: &[(String, String)],
     descs: &HashMap<String, DescEntry>,
+    other_entries: &[&[(String, String)]],
     kind: &str,
     with_prices: bool,
 ) -> Vec<OfferCandidate> {
@@ -5827,7 +5828,16 @@ fn extract_offers(
         if e.kind == "dialog" {
             continue;
         }
+        // Respect detector tile classification: e.g. a `drink` or `item` tile
+        // must never be extracted as a skill card offer (and vice versa).
+        if e.kind == "tile" && !e.tile_class.is_empty() && e.tile_class != kind {
+            continue;
+        }
         let pt = e.centre();
+        // Exclude bottom HUD / held-drinks bar (`cy >= 0.88`): never a selectable offer.
+        if pt[1] >= 0.88 {
+            continue;
+        }
         let region = if kind == "card" && pt[1] < 0.30 {
             DescRegion::TopPreview
         } else if kind == "drink" && e.kind == "text" && (0.34..=0.48).contains(&pt[1]) {
@@ -5841,6 +5851,16 @@ fn extract_offers(
         else {
             continue;
         };
+        // Reject cross-catalog fuzzy collisions: e.g. known P-drink `ブーストエキス`
+        // must never substring-match the shorter skill card `ブースト` (0.7273).
+        if score < 1.0
+            && other_entries.iter().any(|other| {
+                match_catalogue_name(&e.text, other, 0.85)
+                    .is_some_and(|(_, other_score)| other_score > score)
+            })
+        {
+            continue;
+        }
         if seen_spots
             .iter()
             .any(|s| (pt[0] - s[0]).abs() < 0.05 && (pt[1] - s[1]).abs() < 0.05)
@@ -5968,7 +5988,14 @@ fn find_picker_skip(items: &[SceneItem], extra: &[&str]) -> Option<usize> {
 ///
 /// Exact Rust port of `server/gk/agent/produce.py:parse_card_offers`.
 pub fn parse_card_offers(items: &[SceneItem], catalog: &ScreenCatalog) -> CardOffers {
-    let all_cands = extract_offers(items, &catalog.card_entries, &catalog.card_descs, "card", false);
+    let all_cands = extract_offers(
+        items,
+        &catalog.card_entries,
+        &catalog.card_descs,
+        &[&catalog.drink_entries, &catalog.item_entries],
+        "card",
+        false,
+    );
     let preview_cands: Vec<OfferCandidate> = all_cands
         .iter()
         .filter(|c| items[c.element_index].centre()[1] < 0.30)
@@ -6415,6 +6442,7 @@ pub fn parse_drink_offers(items: &[SceneItem], catalog: &ScreenCatalog) -> Drink
                 items,
                 &catalog.drink_entries,
                 &catalog.drink_descs,
+                &[&catalog.card_entries, &catalog.item_entries],
                 "drink",
                 false,
             ),
@@ -6467,6 +6495,7 @@ pub fn parse_drink_offers(items: &[SceneItem], catalog: &ScreenCatalog) -> Drink
         items,
         &catalog.drink_entries,
         &catalog.drink_descs,
+        &[&catalog.card_entries, &catalog.item_entries],
         "drink",
         false,
     );

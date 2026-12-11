@@ -7568,6 +7568,51 @@ def test_post_produce_friend_follow_modal_cancels_and_never_misclassifies_as_ren
     )["decision"] == "allow"
 
 
+def test_card_pick_ignores_bottom_bar_boost_ekisu_drink_tile():
+    """Regression for Week 2 `葛城リーリヤ【Agitato】` card_pick loop where held P-drink
+    `ブーストエキス` in the bottom HUD (`[0.1074, 0.94165]`, `class="drink"`) fuzzy-matched
+    skill card `ブースト` (ratio 0.7273) and repeatedly opened `Pドリンク詳細`.
+    """
+    guard = ProduceGuard()
+    card_pick_view = _view(
+        _el("text", "受け取るスキルカードを選んでください。", 0.16, 0.49, 0.68, 0.03),
+        El("tile", (0.14, 0.67, 0.20, 0.11), "ひと呼吸", "", False, "card"),
+        El("tile", (0.40, 0.67, 0.20, 0.11), "飛躍+", "", False, "card"),
+        El("tile", (0.66, 0.67, 0.20, 0.11), "成功への道筋", "", False, "card"),
+        El("tile", (0.0648, 0.9083, 0.0852, 0.0667), "ブーストエキス", "", False, "drink"),
+        _el("button", "受け取る", 0.52, 0.84, 0.34, 0.05, state="dim"),
+        ts=7600.0,
+    )
+    cp = produce.parse_card_offers(card_pick_view)
+    assert [c.name for c in cp.candidates] == ["ひと呼吸", "飛躍+", "成功への道筋"]
+
+    st = produce.ProduceState(run_id="test-card-pick-boost-ekisu", week=2, stamina=33, max_stamina=36)
+    rep = produce.scout_scene(card_pick_view, st, guard=guard)
+    assert rep["screen"] == "card_pick"
+    ranked_names = [r["candidate"] for r in rep["recommendation"]["ranked"]]
+    assert "ブースト" not in ranked_names
+    assert set(ranked_names) == {"ひと呼吸", "飛躍+", "成功への道筋"}
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] in ("ひと呼吸", "飛躍+", "成功への道筋")
+    assert rep["planned_tap"]["label"] != "ブーストエキス"
+    assert rep["planned_tap"]["point"][1] < 0.88
+
+    # Even if `ブーストエキス` appeared mid-screen without `tile_class`, cross-catalog
+    # filtering prevents it from substring-matching `ブースト`.
+    no_class_view = _view(
+        _el("text", "受け取るスキルカードを選んでください。", 0.16, 0.49, 0.68, 0.03),
+        _el("text", "ブーストエキス", 0.10, 0.56, 0.28, 0.04),
+        El("tile", (0.14, 0.67, 0.20, 0.11), "ひと呼吸", "", False, "card"),
+        El("tile", (0.40, 0.67, 0.20, 0.11), "飛躍+", "", False, "card"),
+        El("tile", (0.66, 0.67, 0.20, 0.11), "成功への道筋", "", False, "card"),
+        _el("button", "受け取る", 0.52, 0.84, 0.34, 0.05, state="dim"),
+        ts=7601.0,
+    )
+    cp2 = produce.parse_card_offers(no_class_view)
+    assert [c.name for c in cp2.candidates] == ["ひと呼吸", "飛躍+", "成功への道筋"]
+
+
+
 
 
 

@@ -2056,3 +2056,65 @@ fn test_post_produce_friend_follow_modal_never_misclassifies_as_rental_picker() 
     assert_ne!(info_non_picker.kind, ScreenKind::SetupWizard);
     assert_ne!(info_non_picker.setup_step.as_deref(), Some("rental_picker"));
 }
+
+#[test]
+fn test_card_pick_and_deck_picker_exclude_held_drink_hud_and_cross_catalog_names() {
+    let cards: Vec<String> = [
+        "ブースト",
+        "ブースト+",
+        "ひと呼吸",
+        "飛躍+",
+        "成功への道筋",
+        "メイクアップ",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    let drinks: Vec<String> = ["ブーストエキス", "初星水", "烏龍茶"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    let items: Vec<String> = ["メイクアップミラー", "初星ブレス"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    let cat = ScreenCatalog::from_names(&cards, &drinks, &items);
+
+    // Real Week 2 `葛城リーリヤ【Agitato】` card_pick layout: 3 real skill cards +
+    // held bottom-bar P-drink `ブーストエキス` at center [0.1074, 0.94165].
+    let live_card_pick = vec![
+        el("text", "受け取るスキルカードを選んでください。", 0.16, 0.49, 0.68, 0.03),
+        el("tile", "ひと呼吸", 0.14, 0.67, 0.20, 0.11).with_tile_class("card"),
+        el("tile", "飛躍+", 0.40, 0.67, 0.20, 0.11).with_tile_class("card"),
+        el("tile", "成功への道筋", 0.66, 0.67, 0.20, 0.11).with_tile_class("card"),
+        el("tile", "ブーストエキス", 0.0648, 0.9083, 0.0852, 0.0667).with_tile_class("drink"),
+        el_state("button", "受け取る", 0.52, 0.84, 0.34, 0.05, "dim"),
+    ];
+    let offers = parse_card_offers(&live_card_pick, &cat);
+    let names: Vec<&str> = offers.candidates.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, vec!["ひと呼吸", "飛躍+", "成功への道筋"]);
+
+    // Same protection applies to `parse_deck_picker` (`upgrade_pick` / `delete_pick` / `change_pick`).
+    let dp = parse_deck_picker(&live_card_pick, &cat, "upgrade_pick");
+    let dp_names: Vec<&str> = dp.candidates.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(dp_names, vec!["ひと呼吸", "飛躍+", "成功への道筋"]);
+
+    // Defense-in-depth checks:
+    // 1. `tile_class == "drink"` or `"item"` excluded even in mid-screen (`y = 0.50`).
+    // 2. Known P-drink (`ブーストエキス`) and P-item (`メイクアップミラー`) text without
+    //    `tile_class` excluded instead of substring-matching shorter cards (`ブースト`, `メイクアップ`).
+    // 3. Bottom HUD / held-drinks bar (`cy >= 0.88`) elements excluded even if card-named.
+    // 4. The real skill card `ブースト` in the card grid STILL matches cleanly!
+    let defense_items = vec![
+        el("tile", "ブースト", 0.10, 0.91, 0.10, 0.06), // bottom HUD (cy = 0.94 >= 0.88)
+        el("tile", "ブースト", 0.14, 0.50, 0.18, 0.10).with_tile_class("drink"),
+        el("tile", "メイクアップ", 0.40, 0.50, 0.18, 0.10).with_tile_class("item"),
+        el("text", "ブーストエキス", 0.14, 0.58, 0.25, 0.04),
+        el("text", "メイクアップミラー", 0.45, 0.58, 0.28, 0.04),
+        el("tile", "ブースト", 0.14, 0.68, 0.20, 0.11).with_tile_class("card"),
+        el("tile", "ひと呼吸", 0.40, 0.68, 0.20, 0.11).with_tile_class("card"),
+    ];
+    let def_offers = parse_card_offers(&defense_items, &cat);
+    let def_names: Vec<&str> = def_offers.candidates.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(def_names, vec!["ブースト", "ひと呼吸"]);
+}
