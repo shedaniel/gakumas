@@ -273,6 +273,45 @@ def test_adb_injector_control_socket_wheel_and_fallback(tmp_path: Path, monkeypa
     assert adb_calls == [("TEST123", ("shell", "input", "tap", "270", "480"))]
 
 
+def test_adb_injector_horizontal_swipe_under_wm_size_override(tmp_path: Path):
+    """Under `wm size 1080x1920` on a `1216x2640` device (`crop=None`, scrcpy video `540x960`),
+    an interior horizontal swipe `(0.82, 0.67) -> (0.18, 0.67)` sends `ACTION_DOWN`/`ACTION_MOVE`/
+    `ACTION_UP` in `540x960` video coordinates matching scrcpy's `videoSize`.
+    """
+    cfg = Config(root=tmp_path, data=tmp_path / "data", backend="adb", adb_wm_size="1080x1920")
+    disp = adb.AdbDisplay(cfg)
+    disp.serial = "TEST123"
+    disp.physical_size = (1216, 2640)
+    disp.override_size = (1080, 1920)
+    cap = adb.AdbCapture(cfg, disp, on_frame=None, on_change=None)  # type: ignore[arg-type]
+    cap._transform = adb.ViewportTransform.from_video(
+        540, 960, crop_spec="auto", physical_size=disp.active_size, device_crop_portrait=None
+    )
+
+    s_client, s_server = socket.socketpair()
+    s_server.settimeout(1.0)
+    cap._control_sock = s_client
+
+    inj = adb.AdbInjector(cfg, disp, cap, start_worker=False)
+    reg = Region(0, 0, 540, 960, full=False)
+
+    inj.handle(reg, {"kind": "down", "x": 0.82, "y": 0.67})
+    inj.handle(reg, {"kind": "move", "x": 0.50, "y": 0.67})
+    inj.handle(reg, {"kind": "up", "x": 0.18, "y": 0.67})
+
+    raw = s_server.recv(96)
+    s_client.close()
+    s_server.close()
+    assert len(raw) == 96
+    pkts = [struct.unpack(">BBqiiHHHii", raw[i:i + 32]) for i in range(0, 96, 32)]
+    assert [p[1] for p in pkts] == [adb.ACTION_DOWN, adb.ACTION_MOVE, adb.ACTION_UP]
+    # screen_w, screen_h must match scrcpy video size (540, 960)
+    assert all(p[5:7] == (540, 960) for p in pkts)
+    assert pkts[0][3:5] == (round(0.82 * 539), round(0.67 * 959))
+    assert pkts[1][3:5] == (round(0.50 * 539), round(0.67 * 959))
+    assert pkts[2][3:5] == (round(0.18 * 539), round(0.67 * 959))
+
+
 def test_adb_injector_coalesces_wheel_burst(tmp_path: Path):
     cfg = Config(root=tmp_path, data=tmp_path / "data", backend="adb")
     disp = adb.AdbDisplay(cfg)

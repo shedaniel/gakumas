@@ -81,9 +81,14 @@ _SKIPPED_DIFFICULTIES: tuple[str, ...] = (
 LEGEND_TOGGLE_POINT: tuple[float, float] = (round(65 / 539.0, 4), round(590 / 959.0, 4))
 SCENARIO_PREV_ARROW_POINT: tuple[float, float] = (round(27.0 / 540.0, 4), round(471.0 / 960.0, 4))
 SETUP_NEXT_POINT: tuple[float, float] = (0.50, 0.854)
-# Right preset carousel chevron `›` on `2.サポート選択` / `3.メモリー選択` (540x960 px):
-# white chevron bbox x=[0.920, 0.972], y=[0.650, 0.690] -> center (0.946, 0.670).
+# Preset carousel on `2.サポート選択` / `3.メモリー選択` (540x960 px):
+# Tapping the right-edge `›` chevron at x=0.946 falls inside Android's right-edge back-gesture
+# zone (e.g. ColorOS `[1144..1216]` on `1216px` width => x>=0.9408), so switching presets uses an
+# interior leftward swipe across the middle of the 2x3 card grid (well clear of both edge gesture
+# zones and well above `リセット`/`おまかせ` at y~0.785).
 SETUP_PRESET_NEXT_POINT: tuple[float, float] = (0.946, 0.670)
+SETUP_PRESET_SWIPE_START: tuple[float, float] = (0.82, 0.670)
+SETUP_PRESET_SWIPE_END: tuple[float, float] = (0.18, 0.670)
 SETUP_PRESET_MAX_CYCLES: int = 20
 _PLAN_MISMATCH_MARKERS: tuple[str, ...] = ("プラン不一致", "プラ不一致", "フラン不一致", "不一致")
 RENTAL_FIRST_CARD_POINT: tuple[float, float] = (0.25, 0.36)
@@ -1194,6 +1199,7 @@ class ProduceState:
     consult_last_upgrade_slot: list[int] | None = None
     consult_skip_actions: set[str] = field(default_factory=set)
     setup_preset_cycles: dict[str, int] = field(default_factory=dict)
+    setup_presets_checked: dict[str, list[str]] = field(default_factory=dict)
     drink_cap_skip_pending: bool = False
     last_change_pick_base: str | None = None
     last_change_pick_point: tuple[float, float] | None = None
@@ -2816,14 +2822,34 @@ def scout_scene(
 
         # Steps 1-3: on step2/step3, NEVER tap `おまかせ` or `リセット` (guardrail forbids overwriting
         # saved formations). Instead:
-        # 1) If any card shows `プラン不一致` (OCR: `プラ不一致`), cycle to the next saved preset via `›`.
+        # 1) If any card shows `プラン不一致` (OCR: `プラ不一致`), swipe to the next saved preset.
         # 2) Else if the 6th `レンタルのみ` slot is empty, open the friend rental picker.
-        # 3) Else if `次へ` is still disabled (`state == "dim"`), cycle to the next saved preset via `›`.
+        # 3) Else if `次へ` is still disabled (`state == "dim"`), swipe to the next saved preset.
         next_el = _find_any(v, ("次へ",), ("button", "text"))
         if step_tag in ("step2_support", "step3_memory"):
             preset_index = _extract_setup_preset_index(v)
             if preset_index is not None:
                 result["parsed"]["preset"] = preset_index
+            preset_total: int | None = None
+            if preset_index is not None and "/" in preset_index:
+                try:
+                    preset_total = int(preset_index.split("/", 1)[1])
+                except ValueError:
+                    preset_total = None
+
+            def _record_checked_preset() -> list[str]:
+                checked = st.setup_presets_checked.setdefault(step_tag, [])
+                if preset_index is not None and preset_index not in checked:
+                    checked.append(preset_index)
+                return checked
+
+            def _presets_exhausted(cycles_done: int, checked: list[str]) -> bool:
+                if cycles_done >= SETUP_PRESET_MAX_CYCLES:
+                    return True
+                if preset_total is not None and preset_total > 0 and cycles_done >= preset_total and len(checked) >= preset_total:
+                    return True
+                return False
+
             cleaned_joined = _clean(joined_wizard)
             has_plan_mismatch = any(m in cleaned_joined for m in _PLAN_MISMATCH_MARKERS) or any(
                 0.45 <= e.centre[1] <= 0.80 and any(m in _clean(e.text) for m in _PLAN_MISMATCH_MARKERS)
@@ -2831,12 +2857,15 @@ def scout_scene(
             )
             if has_plan_mismatch:
                 result["parsed"]["plan_mismatch"] = True
+                checked = _record_checked_preset()
                 cycles = st.setup_preset_cycles.get(step_tag, 0)
-                if cycles >= SETUP_PRESET_MAX_CYCLES:
+                if _presets_exhausted(cycles, checked):
                     rec_stop: dict[str, Any] = {
                         "action": "stop_no_matching_preset",
                         "step": step_tag,
                         "reason": "plan_mismatch",
+                        "plan": st.plan,
+                        "checked_presets": list(checked),
                     }
                     if preset_index is not None:
                         rec_stop["preset"] = preset_index
@@ -2853,8 +2882,9 @@ def scout_scene(
                 result["recommendation"] = rec_next
                 result["planned_tap"] = {
                     "label": "次の編成 ›",
-                    "point": list(SETUP_PRESET_NEXT_POINT),
-                    "reason": f"cycle saved preset to clear plan mismatch ({step_tag})",
+                    "point": list(SETUP_PRESET_SWIPE_START),
+                    "drag_to": list(SETUP_PRESET_SWIPE_END),
+                    "reason": f"swipe saved preset carousel to clear plan mismatch ({step_tag})",
                 }
                 return result
             rental_slot = next(
@@ -2880,12 +2910,15 @@ def scout_scene(
                 return result
             if next_el is not None and next_el.state == "dim":
                 result["parsed"]["next_disabled"] = True
+                checked = _record_checked_preset()
                 cycles = st.setup_preset_cycles.get(step_tag, 0)
-                if cycles >= SETUP_PRESET_MAX_CYCLES:
+                if _presets_exhausted(cycles, checked):
                     rec_stop_dim: dict[str, Any] = {
                         "action": "stop_no_matching_preset",
                         "step": step_tag,
                         "reason": "next_disabled",
+                        "plan": st.plan,
+                        "checked_presets": list(checked),
                     }
                     if preset_index is not None:
                         rec_stop_dim["preset"] = preset_index
@@ -2902,11 +2935,13 @@ def scout_scene(
                 result["recommendation"] = rec_next_dim
                 result["planned_tap"] = {
                     "label": "次の編成 ›",
-                    "point": list(SETUP_PRESET_NEXT_POINT),
-                    "reason": f"cycle saved preset because 次へ is disabled ({step_tag})",
+                    "point": list(SETUP_PRESET_SWIPE_START),
+                    "drag_to": list(SETUP_PRESET_SWIPE_END),
+                    "reason": f"swipe saved preset carousel because 次へ is disabled ({step_tag})",
                 }
                 return result
             st.setup_preset_cycles.pop(step_tag, None)
+            st.setup_presets_checked.pop(step_tag, None)
         if step_tag == "step1_idol" and not st.idol:
             # Auto-detect the currently selected idol from step-1 header OCR when `idol` wasn't passed.
             for e in v.elements:
@@ -3202,12 +3237,13 @@ async def guarded_tap(
     *,
     dry_run: bool = False,
     point: tuple[float, float] | None = None,
+    drag_to: tuple[float, float] | None = None,
     allow_cancel: bool = False,
     allow_unknown_dialog: bool = False,
     state: ProduceState | None = None,
     data_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Run `ProduceGuard.check_tap` before any tap; abort with error step on `GuardBlocked`."""
+    """Run `ProduceGuard.check_tap` before any tap or drag; abort with error step on `GuardBlocked`."""
     try:
         audit = guard.check_tap(
             view,
@@ -3237,10 +3273,18 @@ async def guarded_tap(
 
     pt = point or el.centre
     if dry_run:
-        await r.step(f"[dry_run] would tap 「{el.text}」 @ ({pt[0]:.3f},{pt[1]:.3f}) · {reason}")
+        if drag_to is not None:
+            await r.step(
+                f"[dry_run] would drag 「{el.text}」 ({pt[0]:.3f},{pt[1]:.3f})→({drag_to[0]:.3f},{drag_to[1]:.3f}) · {reason}"
+            )
+        else:
+            await r.step(f"[dry_run] would tap 「{el.text}」 @ ({pt[0]:.3f},{pt[1]:.3f}) · {reason}")
         return audit
 
-    await r.tap(el, reason, point=pt)
+    if drag_to is not None:
+        await r.drag(pt, drag_to, reason, label=el.text)
+    else:
+        await r.tap(el, reason, point=pt)
     return audit
 
 
@@ -3505,6 +3549,7 @@ _SYSTEM_INTERRUPT_MARKERS: tuple[str, ...] = (
 _MODERATE_SETTLE_ACTIONS: frozenset[str] = frozenset({
     "enter_produce",
     "start_produce",
+    "next_setup_preset",
     "confirm_choice",
     "confirm_card",
     "confirm_drink",
@@ -4120,6 +4165,8 @@ async def produce_play(r: Run) -> str:
                         )
                         return f"stopped safely on repeated screen loop after {steps_taken} step(s)"
                 el = _el_for_planned_tap(v, planned)
+                drag_to_raw = planned.get("drag_to")
+                drag_to = (float(drag_to_raw[0]), float(drag_to_raw[1])) if drag_to_raw else None
                 await guarded_tap(
                     r,
                     guard,
@@ -4128,6 +4175,7 @@ async def produce_play(r: Run) -> str:
                     str(planned.get("reason") or f"handle {screen}"),
                     dry_run=dry_run,
                     point=tuple(planned["point"]),
+                    drag_to=drag_to,
                     state=state,
                     data_dir=data_dir,
                 )
@@ -4203,6 +4251,22 @@ async def produce_play(r: Run) -> str:
             else:
                 rec = report["recommendation"] or {}
                 rec_action = str(rec.get("action") or "")
+                if rec_action == "stop_no_matching_preset":
+                    step_name = str(rec.get("step") or screen)
+                    stop_reason = str(rec.get("reason") or "no_valid_preset")
+                    plan_name = str(rec.get("plan") or state.plan or "unknown")
+                    checked = [str(p) for p in (rec.get("checked_presets") or ())]
+                    checked_str = ", ".join(checked) if checked else str(rec.get("preset") or "none")
+                    msg = (
+                        f"stopped safely: no matching {plan_name} preset on {step_name} "
+                        f"({stop_reason}); checked {len(checked) or 1} preset(s): {checked_str}"
+                    )
+                    state.status = "stopped"
+                    state.history.append(event)
+                    state.guard_audit = list(guard.audit_log)
+                    save_run(data_dir, state, event)
+                    await r.step(f"step {step_idx}: {msg}", "error")
+                    return msg
                 if rec_action in _NO_TAP_INTENTIONAL_ACTIONS:
                     no_tap_streak = 0
                     await r.step(f"step {step_idx}: screen={screen} has no planned tap ({rec_action})")

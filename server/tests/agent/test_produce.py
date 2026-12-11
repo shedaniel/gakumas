@@ -37,6 +37,7 @@ class FakeProduceRun:
         self.idx = 0
         self.args = dict(args or {})
         self.taps: list[tuple[str, str, tuple[float, float] | None]] = []
+        self.drags: list[tuple[str, str, tuple[float, float], tuple[float, float]]] = []
         self.steps: list[tuple[str, str]] = []
         self.service = SimpleNamespace(cfg=SimpleNamespace(data=data_dir)) if data_dir is not None else SimpleNamespace(cfg=None)
 
@@ -51,6 +52,20 @@ class FakeProduceRun:
 
     async def tap(self, el: El, why: str, point: tuple[float, float] | None = None) -> None:
         self.taps.append((el.text, why, point or el.centre))
+
+    async def drag(
+        self,
+        start: tuple[float, float],
+        end: tuple[float, float],
+        why: str,
+        *,
+        label: str = "",
+        steps: int = 12,
+        duration: float = 0.22,
+        hold: float = 0.04,
+    ) -> None:
+        self.drags.append((label, why, start, end))
+        self.taps.append((label, why, start))
 
 
 # ───────────────────────────── screen classification (all 12+ types) ─────────────────────────────
@@ -1000,7 +1015,10 @@ def test_step2_support_plan_mismatch_cycles_preset_then_fills_rental_and_advance
     assert rep1["parsed"]["step"] == "step2_support"
     assert rep1["parsed"]["plan_mismatch"] is True
     assert rep1["recommendation"]["action"] == "next_setup_preset"
-    assert rep1["planned_tap"]["point"] == list(produce.SETUP_PRESET_NEXT_POINT)
+    assert rep1["planned_tap"]["point"] == list(produce.SETUP_PRESET_SWIPE_START)
+    assert rep1["planned_tap"]["drag_to"] == list(produce.SETUP_PRESET_SWIPE_END)
+    assert 0.10 <= rep1["planned_tap"]["point"][0] <= 0.90
+    assert 0.10 <= rep1["planned_tap"]["drag_to"][0] <= 0.90
     assert "おまかせ" not in rep1["planned_tap"]["label"]
     assert guard.check_tap(mismatched_step2, rep1["planned_tap"]["label"], rep1["planned_tap"]["reason"])["decision"] == "allow"
 
@@ -1112,12 +1130,17 @@ def test_setup_preset_cycling_advances_past_6_presets_without_repeat_loop(tmp_pa
     summary = asyncio.run(produce.produce_play(r))
     assert "repeated screen loop" not in summary
     assert "produce complete" in summary
-    # 6 preset taps on step2 + 1 `次へ` + 4 preset taps on step3 + 1 `次へ` = 12 taps
+    # 6 preset swipes on step2 + 1 `次へ` + 4 preset swipes on step3 + 1 `次へ` = 12 actions
     tap_labels = [t[0] for t in r.taps]
     assert tap_labels[:6] == ["次の編成 ›"] * 6
     assert tap_labels[6] == "次へ"
     assert tap_labels[7:11] == ["次の編成 ›"] * 4
     assert tap_labels[11] == "次へ"
+    assert len(r.drags) == 10
+    assert all(
+        start == produce.SETUP_PRESET_SWIPE_START and end == produce.SETUP_PRESET_SWIPE_END
+        for _lbl, _why, start, end in r.drags
+    )
 
 
 def test_setup_preset_stuck_on_same_index_still_trips_repeat_loop(tmp_path: Path):
@@ -1163,7 +1186,69 @@ def test_setup_preset_stuck_on_same_index_still_trips_repeat_loop(tmp_path: Path
     r3 = FakeProduceRun(stuck_step3, args={"dry_run": "0", "max_steps": "15"}, data_dir=d3)
     summary3 = asyncio.run(produce.produce_play(r3))
     assert "repeated screen loop" in summary3
+    assert len(r3.drags) == 3
     assert len(r3.taps) == 3
+
+
+def test_setup_preset_all_20_mismatched_stops_safely_with_checked_list(tmp_path: Path):
+    """When all 20 presets on `step2_support` have `プラン不一致`, `produce_play` must swipe
+    through all 20 presets, NEVER tap `おまかせ` or `リセット`, and stop immediately with a clear
+    message listing the checked presets.
+    """
+    scenes = [
+        _view(
+            _el("button", "2.サポート選択", 0.0537, 0.0708, 0.2519, 0.0312, state="dim"),
+            _el("button", "3", 0.2963, 0.0708, 0.0611, 0.0312, state="dim"),
+            _el("button", "4", 0.3500, 0.0708, 0.0593, 0.0323, state="dim"),
+            _el("text", "親愛度", 0.7537, 0.2177, 0.0963, 0.0229),
+            _el("text", "33/37", 0.8407, 0.2135, 0.0963, 0.0323),
+            _el("button", f"三{((i + 2) % 20) + 1}/20", 0.0556, 0.5333, 0.1685, 0.0271, state="dim"),
+            _el("button", "プラン不一致", 0.1556, 0.6771, 0.1870, 0.0229, state="primary"),
+            _el("button", "リセット", 0.5481, 0.7729, 0.1574, 0.0302, state="secondary"),
+            _el("button", "おまかせ", 0.7296, 0.7729, 0.2074, 0.0302, state="secondary"),
+            _el("button", "次へ", 0.3296, 0.8292, 0.3407, 0.0615, state="dim"),
+            ts=float(i + 1),
+        )
+        for i in range(25)
+    ]
+    r = FakeProduceRun(scenes, args={"dry_run": "0", "plan": "センス", "max_steps": "30"}, data_dir=tmp_path)
+    summary = asyncio.run(produce.produce_play(r))
+    assert "stopped safely: no matching センス preset on step2_support" in summary
+    assert "3/20" in summary and "20/20" in summary and "1/20" in summary and "2/20" in summary
+    assert len(r.drags) == 20
+    assert all("おまかせ" not in t[0] and "リセット" not in t[0] for t in r.taps)
+    run_files = list((tmp_path / "produce" / "runs").glob("*.json"))
+    assert len(run_files) == 1
+    assert json.loads(run_files[0].read_text(encoding="utf-8"))["status"] == "stopped"
+
+
+def test_guarded_drag_blocks_on_danger_screen():
+    """Planned drags (`drag_to`) MUST still pass through `ProduceGuard.check_tap` and hard-abort
+    without sending any drag input if a danger popup (e.g. jewel spend) is present on screen.
+    """
+    danger_view = _view(
+        _el("text", "ジュエルを100消費しますか？", 0.15, 0.40, 0.70, 0.06),
+        _el("button", "次の編成 ›", 0.80, 0.65, 0.10, 0.04),
+    )
+    r = FakeProduceRun([danger_view])
+    guard = ProduceGuard()
+    el = El("button", "次の編成 ›", "", (0.82, 0.67, 0.0, 0.0))
+    with pytest.raises(GuardBlocked):
+        asyncio.run(
+            produce.guarded_tap(
+                r,
+                guard,
+                danger_view,
+                el,
+                "swipe saved preset carousel",
+                dry_run=False,
+                point=produce.SETUP_PRESET_SWIPE_START,
+                drag_to=produce.SETUP_PRESET_SWIPE_END,
+            )
+        )
+    assert r.drags == []
+    assert r.taps == []
+    assert guard.blocked_count == 1
 
 
 def test_event_choices_ignore_rank_circle_and_tooltips_and_use_two_tap_confirmation():

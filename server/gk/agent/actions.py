@@ -134,6 +134,41 @@ class Run:
         x, y = self.point
         await self.service.send(envelope("input", {"kind": "tap", "x": x, "y": y, "source": "action"}))
 
+    async def drag(
+        self,
+        start: tuple[float, float],
+        end: tuple[float, float],
+        why: str,
+        *,
+        label: str = "",
+        steps: int = 12,
+        duration: float = 0.22,
+        hold: float = 0.04,
+    ) -> None:
+        """Drag from normalised `start` (x, y) to `end` (x, y) via interpolated `down`/`move`/`up` events."""
+        x0, y0 = float(start[0]), float(start[1])
+        x1, y1 = float(end[0]), float(end[1])
+        self.point = (x0, y0)
+        tag = f"「{label}」 " if label else ""
+        await self.step(f"drag {tag}({x0:.2f},{y0:.2f})→({x1:.2f},{y1:.2f}) · {why}", "tap")
+        with clock(self).span("drag"):
+            await asyncio.sleep(0.15)
+            self.tapped_at = time.time()
+            await self.service.send(envelope("input", {"kind": "down", "x": x0, "y": y0, "source": "action"}))
+            n_steps = max(2, int(steps))
+            step_delay = max(0.008, float(duration) / n_steps)
+            for i in range(1, n_steps + 1):
+                frac = i / n_steps
+                mx = x0 + (x1 - x0) * frac
+                my = y0 + (y1 - y0) * frac
+                self.point = (mx, my)
+                await asyncio.sleep(step_delay)
+                await self.service.send(envelope("input", {"kind": "move", "x": mx, "y": my, "source": "action"}))
+            if hold > 0:
+                await asyncio.sleep(hold)
+            await self.service.send(envelope("input", {"kind": "up", "x": x1, "y": y1, "source": "action"}))
+            self.tapped_at = time.time()
+
     # --- fast path, for bulk work such as scraping: raw frames and taps, no perception round trip ---
 
     async def frame(self, part: tuple[int, int, int, int] | None = None) -> np.ndarray:
