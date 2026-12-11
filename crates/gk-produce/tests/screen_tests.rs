@@ -878,3 +878,84 @@ fn test_week15_live_nemuke_card_popup_and_ocr_icon_prefix_variant() {
         ScreenKind::EventChoice
     );
 }
+
+#[test]
+fn test_change_pick_clipped_ocr_headers_and_bottom_button() {
+    let mut cat = sample_catalog();
+    cat = cat.with_card_names(&[
+        "無自覚チャーム".to_string(),
+        "花萌ゆ季節".to_string(),
+        "タイミングの基本".to_string(),
+        "タイミングの基本+".to_string(),
+        "ステップの基本".to_string(),
+    ]);
+    let opts = InspectOptions::default();
+
+    // Exact live Week 2 OCR that fell through to `unknown`:
+    // clipped top-left `二 チェン` header + `スキルカードが選択されていません` + deck tiles,
+    // with the dimmed bottom `チェンジ` button missed by OCR.
+    let live_week2 = vec![
+        el_state("button", "二 チェン", 0.0, 0.022, 0.396, 0.044, "secondary"),
+        el("text", "スキルカードが選択されていません", 0.23, 0.17, 0.54, 0.02),
+        el("text", "をよく見ていますね", 0.18, 0.21, 0.40, 0.02),
+        el("tile", "無自覚チャーム", 0.11, 0.35, 0.18, 0.10),
+        el("tile", "花萌ゆ季節", 0.34, 0.35, 0.18, 0.10),
+    ];
+    let info = inspect_produce_screen(&live_week2, &cat, opts);
+    assert_eq!(info.kind, ScreenKind::ChangePick);
+    assert_eq!(info.kind.as_str(), "change_pick");
+
+    let dp = parse_deck_picker(&live_week2, &cat, "change_pick");
+    assert_eq!(dp.selected_name, None);
+    assert_eq!(dp.selected_base_name, None);
+    assert!(!dp.confirm_enabled);
+    assert!(dp.confirm_el.is_none());
+    assert_eq!(dp.selectable_candidates.len(), 2);
+
+    // Other clipped/variant headers (`チェン`, `チエンジ`, `チエン`) also classify as `change_pick`.
+    for hdr in ["チェン", "チエンジ", "チエン"] {
+        let items = vec![
+            el_state("button", hdr, 0.0, 0.022, 0.396, 0.044, "secondary"),
+            el("tile", "タイミングの基本", 0.31, 0.42, 0.16, 0.09),
+        ];
+        assert_eq!(
+            classify_produce_screen(&items, &cat, opts),
+            ScreenKind::ChangePick,
+            "header {hdr:?} should classify as change_pick"
+        );
+    }
+
+    // Step 2: once a card is selected, a clipped primary bottom button (`チェン` / `チエンジ`)
+    // is still parsed as the active confirm button.
+    for btn_label in ["チェン", "チエンジ", "チエン"] {
+        let selected_items = vec![
+            el_state("button", "二 チェン", 0.0, 0.022, 0.396, 0.044, "secondary"),
+            el("text", "タイミングの基本+", 0.35, 0.14, 0.30, 0.03),
+            el("tile", "タイミングの基本", 0.31, 0.42, 0.16, 0.09),
+            el("tile", "ステップの基本", 0.52, 0.31, 0.16, 0.09),
+            el_state("button", btn_label, 0.32, 0.87, 0.35, 0.06, "primary"),
+        ];
+        assert_eq!(
+            classify_produce_screen(&selected_items, &cat, opts),
+            ScreenKind::ChangePick
+        );
+        let dp_sel = parse_deck_picker(&selected_items, &cat, "change_pick");
+        assert_eq!(dp_sel.selected_name.as_deref(), Some("タイミングの基本+"));
+        assert_eq!(dp_sel.selected_base_name.as_deref(), Some("タイミングの基本"));
+        assert!(dp_sel.confirm_enabled);
+        assert_eq!(
+            dp_sel.confirm_el.as_ref().map(|c| c.text.as_str()),
+            Some(btn_label)
+        );
+    }
+
+    // Consult context (`in_consult: true` or top-left `相談`) must NOT classify as `change_pick`.
+    let consult_opts = InspectOptions {
+        post_produce: false,
+        in_consult: true,
+    };
+    assert_ne!(
+        classify_produce_screen(&live_week2, &cat, consult_opts),
+        ScreenKind::ChangePick
+    );
+}

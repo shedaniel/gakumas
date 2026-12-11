@@ -2430,6 +2430,28 @@ fn is_drink_overflow_screen(items: &[SceneItem], joined: &str) -> bool {
     false
 }
 
+fn is_change_header_text(clean: &str) -> bool {
+    !clean.contains("相談")
+        && (clean.contains("チェンジ")
+            || clean.contains("チエンジ")
+            || clean.contains("チェン")
+            || clean.contains("チエン"))
+}
+
+fn is_change_confirm_text(clean: &str) -> bool {
+    matches!(
+        clean,
+        "チェンジ" | "チェンジする" | "チエンジ" | "チエンジする" | "チェン" | "チエン"
+    ) || (clean.chars().count() <= 8
+        && !clean.contains("ガイド")
+        && !clean.contains("ない")
+        && !clean.contains("相談")
+        && (clean.contains("チェンジ")
+            || clean.contains("チエンジ")
+            || clean.contains("チェン")
+            || clean.contains("チエン")))
+}
+
 fn is_picker_modal_chrome(items: &[SceneItem], joined: &str) -> bool {
     if is_drink_overflow_screen(items, joined) {
         return true;
@@ -2440,20 +2462,22 @@ fn is_picker_modal_chrome(items: &[SceneItem], joined: &str) -> bool {
     {
         return true;
     }
+    let has_deck_tiles = items
+        .iter()
+        .any(|e| e.kind == "tile" && e.centre()[1] >= 0.25);
     for e in items {
         let ct = clean_text(&e.text);
         let [cx, cy] = e.centre();
         if e.kind == "button" && cy >= 0.75 && is_acquire_confirm_text(&ct) {
             return true;
         }
-        if e.kind == "button" && cy >= 0.78 && matches!(ct.as_str(), "チェンジ" | "チェンジする")
-        {
+        if e.kind == "button" && cy >= 0.78 && is_change_confirm_text(&ct) {
             return true;
         }
         if cy < 0.12
             && cx < 0.45
-            && ct.contains("チェンジ")
-            && joined.contains("スキルカードが選択されていません")
+            && is_change_header_text(&ct)
+            && (joined.contains("スキルカードが選択されていません") || has_deck_tiles)
         {
             return true;
         }
@@ -3157,9 +3181,10 @@ pub fn inspect_produce_screen(
             CARD_POPUP_EXACT_CHROME.contains(&up.as_str())
                 || (e.kind == "button"
                     && cy >= 0.78
-                    && ["獲得", "決定", "キャンセル", "閉じる", "強化", "削除", "チェンジ"]
+                    && (["獲得", "決定", "キャンセル", "閉じる", "強化", "削除", "チェンジ"]
                         .iter()
-                        .any(|&w| ct.contains(w)))
+                        .any(|&w| ct.contains(w))
+                        || is_change_confirm_text(&ct)))
                 || (up.contains("SELECT") && (cy < 0.20 || cy >= 0.75))
                 || (matches!(ct.as_str(), "手札" | "山札") && (e.kind == "button" || cy >= 0.80))
         });
@@ -3333,7 +3358,7 @@ pub fn inspect_produce_screen(
         .any(|t| t.contains("削除") && !t.contains("相談"));
     let picker_title_change = top_left_picker_texts
         .iter()
-        .any(|t| t.contains("チェンジ") && !t.contains("相談"));
+        .any(|t| is_change_header_text(t));
     let picker_btn_upgrade = bottom_btn_texts
         .iter()
         .any(|t| matches!(t.as_str(), "強化" | "強化する"));
@@ -3342,7 +3367,7 @@ pub fn inspect_produce_screen(
         .any(|t| matches!(t.as_str(), "削除" | "削除する"));
     let picker_btn_change = bottom_btn_texts
         .iter()
-        .any(|t| matches!(t.as_str(), "チェンジ" | "チェンジする"));
+        .any(|t| is_change_confirm_text(t));
     let has_deck_tiles = items
         .iter()
         .any(|e| e.kind == "tile" && e.centre()[1] >= 0.25);
@@ -4719,11 +4744,15 @@ pub fn parse_card_offers(items: &[SceneItem], catalog: &ScreenCatalog) -> CardOf
         "強化する",
         "削除する",
         "チェンジする",
+        "チエンジする",
         "決定する",
         "決定",
         "強化",
         "削除",
         "チェンジ",
+        "チエンジ",
+        "チェン",
+        "チエン",
     ];
     let mut confirm_idx: Option<usize> = None;
     'exact_loop: for &w in CONFIRM_WORDS_EXACT {
@@ -4742,7 +4771,11 @@ pub fn parse_card_offers(items: &[SceneItem], catalog: &ScreenCatalog) -> CardOf
         "強化する",
         "削除する",
         "チェンジする",
+        "チエンジする",
         "チェンジ",
+        "チエンジ",
+        "チェン",
+        "チエン",
         "決定する",
         "決定",
     ];
@@ -5330,15 +5363,20 @@ pub fn parse_deck_picker(items: &[SceneItem], catalog: &ScreenCatalog, kind: &st
         selectable_candidates.push(c.clone());
     }
 
-    let selected_base_name = cp
-        .selected_name
+    let no_card_selected = joined.contains("スキルカードが選択されていません");
+    let selected_name = if no_card_selected {
+        None
+    } else {
+        cp.selected_name
+    };
+    let selected_base_name = selected_name
         .as_deref()
         .map(|s| base_card_name(s).to_string());
     let confirm_enabled = cp
         .confirm_el
         .as_ref()
         .is_some_and(|c| c.state != "dim")
-        && !joined.contains("スキルカードが選択されていません");
+        && !no_card_selected;
     let is_confirm_modal = match canonical_kind {
         "upgrade_pick" => joined.contains("スキルカードを強化しますか"),
         "delete_pick" => joined.contains("スキルカードを削除しますか"),
@@ -5355,7 +5393,7 @@ pub fn parse_deck_picker(items: &[SceneItem], catalog: &ScreenCatalog, kind: &st
         candidates: cp.candidates,
         selectable_candidates,
         trouble_candidates,
-        selected_name: cp.selected_name,
+        selected_name,
         selected_base_name,
         confirm_el: cp.confirm_el,
         confirm_enabled,
