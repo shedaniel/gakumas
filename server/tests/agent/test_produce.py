@@ -9123,3 +9123,23 @@ def test_support_picker_rejects_merged_lv_and_handles_live_pu_sei_snapshot():
 
 
 
+
+
+def test_update_from_week_rejects_one_off_stat_drop():
+    # Live run 20261211-115758: week_schedule HUD read Vi 938 -> 16 (steps 167-203) while the real stat stayed 938+.
+    st = produce.ProduceState(run_id="t-stat-drop", idol="葛城リーリヤ【Agitato】")
+    st.stats.update({"vo": 767, "da": 356, "vi": 938})
+
+    def ws(vi: int) -> produce.WeekStatus:
+        return produce.WeekStatus(stats={"vo": 767, "da": 356, "vi": vi})
+
+    st.update_from_week(ws(16))
+    assert st.stats["vi"] == 938  # a lone drop is OCR noise
+    st.update_from_week(ws(1284))
+    assert st.stats["vi"] == 1284 and not st.stats_suspect
+    st.update_from_week(ws(17))
+    st.update_from_week(ws(1300))  # the glitch did not repeat: the suspect is cleared
+    st.update_from_week(ws(17))
+    assert st.stats["vi"] == 1300
+    st.update_from_week(ws(17))  # the same lower read twice in a row is adopted
+    assert st.stats["vi"] == 17

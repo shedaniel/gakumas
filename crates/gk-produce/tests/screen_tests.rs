@@ -2679,3 +2679,22 @@ fn live_event_choice_preview_with_card_change_desc_stays_event_choice() {
     let info_no_ff = inspect_produce_screen(&items_no_ff, &cat, opts);
     assert_eq!(info_no_ff.kind, ScreenKind::EventChoice);
 }
+
+#[test]
+fn week_status_ring_stats_ignore_plus_gain_previews() {
+    // Android week_schedule HUD has no `Vo/Da/Vi` labels: stats are icon digits above the `/3000` caps. When the
+    // Vi value is missed, a `+16` gain preview in the Vi column must not become the stat (run 20261211-115758).
+    let items = vec![
+        el("text", "20/36", 0.4463, 0.0969, 0.15, 0.0312),
+        el("icon", "767", 0.25, 0.2146, 0.1204, 0.0885),
+        el("icon", "356", 0.437, 0.2021, 0.1426, 0.1),
+        el("text", "+16", 0.6407, 0.2300, 0.1481, 0.04),
+        el("text", "/3000", 0.237, 0.2969, 0.113, 0.024),
+        el("text", "/3000", 0.4537, 0.299, 0.1056, 0.0219),
+        el("text", "/3000", 0.6704, 0.299, 0.1, 0.0219),
+    ];
+    let ws = parse_week_status(&items, 18, 10);
+    assert_eq!(ws.stats.vo, Some(767));
+    assert_eq!(ws.stats.da, Some(356));
+    assert_eq!(ws.stats.vi, None);
+}
