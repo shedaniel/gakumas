@@ -1317,3 +1317,69 @@ fn recommend_challenge_p_items_agitato_liliya_and_all_families() {
         ]
     );
 }
+
+#[test]
+fn marginal_hp_eval_and_battle_utility_for_week() {
+    use gk_exam::ScoreCurve;
+    use gk_produce::{battle_utility_for_week, marginal_hp_eval};
+
+    // Final week: HP is worthless (spend it all).
+    assert_eq!(marginal_hp_eval(18, 18, 10, 20, 36, 2), 0.0);
+    // W9 with HP above the pre-exam +70% heal's free cap: excess HP is erased by the heal.
+    assert_eq!(marginal_hp_eval(9, 18, 10, 30, 36, 2), 0.5);
+    // Low HP is worth more than high HP in the same week, and fewer rests left raises it.
+    for week in [3, 7, 11, 13, 16] {
+        let low = marginal_hp_eval(week, 18, 10, 4, 36, 2);
+        let high = marginal_hp_eval(week, 18, 10, 34, 36, 2);
+        assert!(low > high, "W{week}: low-HP v_hp {low} must exceed high-HP {high}");
+        assert!(marginal_hp_eval(week, 18, 10, 4, 36, 0) >= low);
+    }
+
+    // Lessons: dynamic hp_weight, drink_weight 200, linear score.
+    let lesson = battle_utility_for_week(12, 18, 10, true, 10, 36, 1, 0, None);
+    assert_eq!(lesson.hp_weight, marginal_hp_eval(12, 18, 10, 10, 36, 1));
+    assert_eq!(lesson.drink_weight, 200.0);
+    assert_eq!(lesson.score_curve, ScoreCurve::Linear);
+
+    // Midterm: legend_midterm curve with the fail threshold, +504 clear bonus, no HP/drink price.
+    let mid = battle_utility_for_week(10, 18, 10, false, 20, 36, 2, 12_345, None);
+    assert_eq!(mid.score_curve, ScoreCurve::legend_midterm(12_345));
+    assert_eq!(mid.clear_bonus, 504.0);
+    assert_eq!((mid.hp_weight, mid.drink_weight), (0.0, 0.0));
+
+    // Final: legend_final, HP and drinks worthless.
+    let fin = battle_utility_for_week(18, 18, 10, false, 20, 36, 2, 0, None);
+    assert_eq!(fin.score_curve, ScoreCurve::legend_final());
+    assert_eq!((fin.hp_weight, fin.drink_weight), (0.0, 0.0));
+}
+
+#[test]
+fn recommend_week_action_hp_opt_trains_lagging_stat() {
+    // Vi-heavy idol weights with Vo/Da far behind: the HP/balance-aware schedule must not
+    // keep feeding Vi (the starvation the live run showed: Vo 938 / Da 532 / Vi 1941).
+    let status = WeekStatus {
+        week: 12,
+        total_weeks: Some(18),
+        stamina: Some(30),
+        max_stamina: Some(36),
+        stats: StatMap::new(600.0, 450.0, 1600.0),
+        stat_weights: Some(StatMap::new(0.8, 0.9, 1.3)),
+        p_points: 80,
+        ..Default::default()
+    };
+    let opts = vec![
+        WeekOptionInput { kind: Some("lesson".into()), stat: Some("vo".into()), sp: true, ..Default::default() },
+        WeekOptionInput { kind: Some("lesson".into()), stat: Some("da".into()), sp: true, ..Default::default() },
+        WeekOptionInput { kind: Some("lesson".into()), stat: Some("vi".into()), sp: true, ..Default::default() },
+    ];
+    let rec = recommend_week_action(&status, &opts, None, WeekHeuristicParams::default()).unwrap();
+    assert_eq!(rec.kind, "lesson");
+    assert_eq!(rec.stat.as_deref(), Some("da"));
+
+    // Full HP and no reason to rest: rest must not win over a lesson.
+    let full = WeekStatus { stamina: Some(36), ..status.clone() };
+    let mut opts_rest = opts.clone();
+    opts_rest.push(WeekOptionInput { kind: Some("rest".into()), ..Default::default() });
+    let rec_full = recommend_week_action(&full, &opts_rest, None, WeekHeuristicParams::default()).unwrap();
+    assert_eq!(rec_full.kind, "lesson");
+}

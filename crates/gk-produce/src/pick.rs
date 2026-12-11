@@ -2103,10 +2103,14 @@ pub fn battle_utility_for_week(
             clear_bonus: clear_bonus.unwrap_or(1700.0),
         };
     }
-    let hp_weight = marginal_hp_eval(week, tw, mw, stamina, max_stamina, rests_left);
+    // Midterm: score curve + clear bonus only. `produce_sim --compare-hp-opt` ablations
+    // (150 CRN runs, default and agitato-live presets) showed that pricing surviving HP
+    // (`marginal_hp_eval`, ~20-34 評価値/HP) and unused drinks (160) here made the search
+    // hoard them: Midterm score fell ~4.5k, pass rate 87% -> 72%, net about -1000 評価値.
+    // Zeroing both matched "no BattleUtility at Midterm" within noise.
     BattleUtility {
-        hp_weight,
-        drink_weight: 160.0,
+        hp_weight: 0.0,
+        drink_weight: 0.0,
         score_curve: ScoreCurve::legend_midterm(fail_score.max(0)),
         clear_bonus: clear_bonus.unwrap_or(504.0),
     }

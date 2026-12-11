@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from gk.agent import actions, produce
+from gk.exam import produce_pick
 from gk.agent.produce_guard import GuardBlocked, ProduceGuard
 from gk.agent.scene import El, View
 
@@ -295,12 +296,17 @@ def test_parse_week_status_legend_hud_sp_badge_and_stats():
     assert by_label["相談"].kind == "consult"
     assert by_label["休む"].kind == "rest"
 
-    # Legend cap is 3000 (not Regular's 1500!), so SP Vi at 1510 still has 1490 headroom and wins!
+    # Legend cap is 3000 (not Regular's 1500!), so SP Vi at 1510 still has 1490 headroom and is the
+    # best lesson. With 210 P and an empty drink slot, the HP-aware schedule (W13: no recovery
+    # week left before the Final, so each HP a lesson spends is priced by `marginal_hp_eval`)
+    # ranks 相談 just above it; the cap check is about the lesson order.
     rep = produce.scout_scene(v)
     assert rep["screen"] == "week_schedule"
-    assert rep["recommendation"]["kind"] == "lesson"
-    assert rep["recommendation"]["stat"] == "vi"
-    assert rep["planned_tap"]["label"] == "ビジュアルレッスン"
+    ranked = rep["recommendation"]["ranked"]
+    lessons = [r for r in ranked if r["kind"] == "lesson"]
+    assert lessons[0]["stat"] == "vi" and lessons[0]["sp"] is True
+    assert ranked[0]["kind"] in ("lesson", "consult")
+    assert ranked.index(lessons[0]) < next(i for i, r in enumerate(ranked) if r["kind"] == "rest")
 
 
 def test_parse_week_status_low_stamina_recommends_rest_and_legend_lesson():
@@ -1644,6 +1650,13 @@ def test_run_battle_handoff_lesson_and_exam_masterdata_fallback(monkeypatch):
     assert captured[0]["perfect_score"] == float(expected_w4.perfect_score)
     assert captured[0]["battle_spec"]["turns"] == expected_w4.turns
     assert captured[0]["battle_spec"]["sp"] is False
+    # Lessons price surviving HP at the week's marginal value and keep drinks for the exams.
+    util_w4 = captured[0]["battle_spec"]["battle_utility"]
+    assert util_w4["kind"] == "lesson"
+    assert util_w4["drink_weight"] == 200.0
+    assert util_w4["hp_weight"] == produce_pick.battle_utility_for_week(
+        4, is_lesson=True, stamina=30, max_stamina=40, rests_left=st.rests_left()
+    )["hp_weight"] > 0
 
     # 2. Week 7 SP lesson with missing HUD targets -> both clear & perfect fall back to masterdata.
     st.week = 7
@@ -1683,6 +1696,14 @@ def test_run_battle_handoff_lesson_and_exam_masterdata_fallback(monkeypatch):
         assert got["mults"] == espec.score_mults(800, 500, 400)
         assert len(got["curve"]) > 0
         assert st.last_battle_spec == got
+        util = got["battle_utility"]
+        assert util["kind"] == kind
+        assert util["hp_weight"] == 0.0 and util["drink_weight"] == 0.0
+        if kind == "midterm":
+            assert util["fail_score"] == espec.target_score(espec.rank_threshold)
+            assert util["clear_bonus"] == 504.0
+        else:
+            assert util["fail_score"] == 0
 
 
 def test_consult_price_fallback_and_missing_masterdata_graceful(monkeypatch, tmp_path):
@@ -9123,3 +9144,38 @@ def test_support_picker_rejects_merged_lv_and_handles_live_pu_sei_snapshot():
 
 
 
+
+
+def test_rest_weeks_feed_rests_left_and_battle_utility_round_trips():
+    """A confirmed 休む tile is counted once per week (persisted), `rests_left` reaches the week
+    recommender, and a `battle_utility` dict set on a sim state survives copies (the road mirror)."""
+    from gk.exam import sim
+
+    st = produce.ProduceState(run_id="t-rest", week=5, stamina=8, max_stamina=40)
+    full = st.rests_left()
+    assert full >= 1
+    frame = _view(
+        _el("text", "中間試験まであと5週", 0.05, 0.04),
+        _el("text", "体力 8/40", 0.65, 0.04),
+        _el("button", "Vo.レッスン", 0.10, 0.72, 0.24, 0.08),
+        _el("button", "休む", 0.66, 0.72, 0.24, 0.08, state="selected"),
+    )
+    rep = produce.scout_scene(frame, st)
+    assert rep["recommendation"]["kind"] == "confirm_selected"
+    produce.scout_scene(frame, st)  # a repeated confirm in the same week counts once
+    assert st.rest_weeks == [st.week]
+    assert st.rests_left() == full - 1
+    restored = produce.ProduceState.from_dict(json.loads(json.dumps(st.to_dict())))
+    assert restored.rest_weeks == st.rest_weeks
+    ws = produce.parse_week_status(frame)
+    assert ws.to_status_dict(st)["rests_left"] == full - 1
+
+    util = produce_pick.battle_utility_for_week(12, is_lesson=True, stamina=10, max_stamina=36, rests_left=1)
+    s = sim.new_state([], [1.0] * 8, 20, __import__("random").Random(0), start=False)
+    assert sim.battle_utility(s) is None
+    sim.set_battle_utility(s, util)
+    got = sim.battle_utility(s.copy())
+    assert got is not None and got["kind"] == "linear"
+    assert got["hp_weight"] == util["hp_weight"] and got["drink_weight"] == 200.0
+    sim.set_battle_utility(s, None)
+    assert sim.battle_utility(s) is None

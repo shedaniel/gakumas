@@ -3498,6 +3498,14 @@ async def play_battle(
             now = m.s.turn
             total = max(m.s.max_turns, m.s.turn + (hud["turns_left"] or 1) - 1)
     m.sync_status(st, hud["hp"], hud["genki"])
+    utility = battle_spec.get("battle_utility") if isinstance(battle_spec, dict) else None
+    if isinstance(utility, dict):  # produce: week-aware terminal utility (docs/architecture.md, BattleUtility)
+        sim.set_battle_utility(m.s, utility)
+        await r.step(
+            f"battle utility {utility.get('kind')}: hp {float(utility.get('hp_weight') or 0):.1f}/HP, "
+            f"drink {float(utility.get('drink_weight') or 0):.0f}, clear +{float(utility.get('clear_bonus') or 0):.0f}"
+            + (f", fail < {int(utility['fail_score']):,}" if utility.get("fail_score") else "")
+        )
     feed_source = "produce" if (is_lesson or drinks is not None or guard is not None) else "road"
     feed = LiveFeed(feed_source, config, stg, idol=r.args.get("idol"), stage_no=getattr(r, "road_stage", None),
                     send=r.service.send)  # the console's live assist (docs/architecture.md, Exam live feed)
