@@ -410,6 +410,13 @@ const SUPPLY_GIFT_BANNER_MARKERS: &[&str] = &[
     "タップ",
 ];
 
+const GIFT_REVEAL_BANNER_TITLES: &[&str] = &[
+    "Pドリンク獲得",
+    "スキルカード獲得",
+    "Pアイテム獲得",
+    "Pポイント獲得",
+];
+
 const CONSULT_EXIT_CONFIRM_MARKERS: &[&str] = &[
     "相談終了確認",
     "相談を終了しますか",
@@ -3953,10 +3960,11 @@ pub fn inspect_produce_screen(
             && !ct.contains("一括")
             && e.centre()[1] >= 0.75
     });
-    let has_produce_hud_bar = ["審査基準", "審查基準", "審査基准", "審查基准"]
+    let has_criteria_hud = ["審査基準", "審查基準", "審査基准", "審查基准"]
         .iter()
-        .any(|&w| joined.contains(w))
-        && find_stamina_re(&joined).is_some();
+        .any(|&w| joined.contains(w));
+    let has_stamina_hud = find_stamina_re(&joined).is_some();
+    let has_produce_hud_bar = has_criteria_hud && has_stamina_hud;
     let has_pitem_reveal_context = popup_hits.is_empty()
         && !has_schedule_prompt
         && !has_fast_forward
@@ -4158,15 +4166,27 @@ pub fn inspect_produce_screen(
         None
     });
     let has_body_button_or_dialog = items.iter().any(|e| {
-        e.kind == "dialog"
-            || (e.kind == "button" && {
-                let cy = e.centre()[1];
-                (0.25..0.90).contains(&cy)
-            })
+        if e.kind == "dialog" {
+            return true;
+        }
+        if e.kind == "button" && (0.25..0.90).contains(&e.centre()[1]) {
+            let ct = clean_text(&e.text);
+            let is_banner_btn = ct.is_empty()
+                || GIFT_REVEAL_BANNER_TITLES
+                    .iter()
+                    .any(|&m| ct == clean_text(m) || ct.contains(&clean_text(m)));
+            return !is_banner_btn;
+        }
+        false
     });
-    if popup_hits.is_empty()
-        && supply_header.is_some()
-        && has_produce_hud_bar
+    let supply_banner_target = find_supply_gift_target(items).filter(|t| t.point[1] >= 0.15);
+    let is_explicit_reward_splash = supply_banner_target.as_ref().is_some_and(|t| {
+        let ct = clean_text(&t.text);
+        GIFT_REVEAL_BANNER_TITLES
+            .iter()
+            .any(|&m| ct == clean_text(m) || ct.contains(&clean_text(m)))
+    });
+    let no_picker_or_choice_chrome = popup_hits.is_empty()
         && !has_schedule_prompt
         && !has_fast_forward
         && week_action_els.is_empty()
@@ -4176,9 +4196,34 @@ pub fn inspect_produce_screen(
         && !matches_receive_pick_prompt(&joined, 12, &["スキルカード", "カード", "ルド", "ド"])
         && !matches_receive_pick_prompt(&joined, 8, &["Pドリンク", "ドリンク"])
         && !matches_receive_pick_prompt(&joined, 8, &["Pアイテム", "アイテム", "アイテ"])
+        && !matches_drink_skip_prompt(&joined)
+        && !["受け取らない", "スキップ", "SKIP"]
+            .iter()
+            .any(|&w| joined.contains(w));
+    if no_picker_or_choice_chrome
+        && supply_header.is_some()
+        && (has_produce_hud_bar
+            || (supply_banner_target.is_some()
+                && (has_criteria_hud || has_stamina_hud || has_in_produce_hud)))
     {
         if let Some(sh) = supply_header {
             popup_hits.push(sh.to_string());
+        }
+    } else if no_picker_or_choice_chrome
+        && is_explicit_reward_splash
+        && (has_produce_hud_bar || has_in_produce_hud || has_criteria_hud || has_stamina_hud)
+        && !items
+            .iter()
+            .any(|e| e.kind == "tile" && (0.25..=0.85).contains(&e.centre()[1]))
+        && parse_drink_offers(items, catalog).candidates.is_empty()
+    {
+        if let Some(ref target) = supply_banner_target {
+            let banner_cue = clean_text(&target.text);
+            popup_hits.push(if banner_cue.is_empty() {
+                "Pドリンク獲得".to_string()
+            } else {
+                banner_cue
+            });
         }
     }
     if !popup_hits.is_empty() && !has_schedule_prompt {
@@ -4194,9 +4239,8 @@ pub fn inspect_produce_screen(
         );
         info.acquired_item = extracted_pitem;
         info.acquired_card = extracted_card;
-        if is_supply_gift {
-            info.supply_gift_target =
-                find_supply_gift_target(items).filter(|t| t.point[1] >= 0.15);
+        if is_supply_gift || is_explicit_reward_splash {
+            info.supply_gift_target = supply_banner_target;
         }
         return info;
     }

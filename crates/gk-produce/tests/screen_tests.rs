@@ -1657,3 +1657,95 @@ fn test_pitem_3pick_desc_clauses_not_misclassified_as_card_pick() {
         Some("はつぼしメダル(橙)")
     );
 }
+
+#[test]
+fn test_android_katsudo_pdrink_banner_and_ocr_flicker_variants() {
+    let cat = sample_catalog();
+    let opts = InspectOptions::default();
+
+    // Exact live Android ADB `/api/scene` from Week 3 `活動支給` `Pドリンク獲得` reveal banner.
+    let live_android = vec![
+        el_state("button", "300 審查基準", 0.6278, 0.0688, 0.3056, 0.0875, "secondary"),
+        el("text", "活動支給", 0.1148, 0.0760, 0.1148, 0.0219),
+        el("text", "31/36", 0.4500, 0.0823, 0.1481, 0.0396),
+        el("text", "Y", 0.1481, 0.1031, 0.0519, 0.0375),
+        el("text", "3601", 0.5056, 0.1198, 0.1481, 0.0281),
+        el("text", "Pドリンク獲得", 0.3130, 0.5500, 0.3685, 0.0406),
+        el("icon", "menu", 0.8481, 0.9313, 0.0704, 0.0396),
+    ];
+    let info = inspect_produce_screen(&live_android, &cat, opts);
+    assert_eq!(info.kind, ScreenKind::PopupReward);
+    assert_eq!(info.cues, vec!["活動支給".to_string()]);
+    let target = info
+        .supply_gift_target
+        .expect("expected Pドリンク獲得 target");
+    assert_eq!(target.text, "Pドリンク獲得");
+    assert!((target.point[0] - 0.49725).abs() < 1e-3);
+    assert!((target.point[1] - 0.5703).abs() < 1e-3);
+
+    // Variant 1: `活動支給` top-left header missed by OCR (or non-活動支給 P-drink splash banner).
+    let no_header: Vec<SceneItem> = live_android
+        .iter()
+        .filter(|e| e.text != "活動支給")
+        .cloned()
+        .collect();
+    let info_nh = inspect_produce_screen(&no_header, &cat, opts);
+    assert_eq!(info_nh.kind, ScreenKind::PopupReward);
+    assert_eq!(info_nh.cues, vec!["Pドリンク獲得".to_string()]);
+    assert_eq!(
+        info_nh.supply_gift_target.as_ref().map(|t| t.text.as_str()),
+        Some("Pドリンク獲得")
+    );
+
+    // Variant 2: `31/36` stamina missed by OCR.
+    let no_stamina: Vec<SceneItem> = live_android
+        .iter()
+        .filter(|e| e.text != "31/36")
+        .cloned()
+        .collect();
+    let info_ns = inspect_produce_screen(&no_stamina, &cat, opts);
+    assert_eq!(info_ns.kind, ScreenKind::PopupReward);
+    assert_eq!(info_ns.cues, vec!["活動支給".to_string()]);
+    assert_eq!(
+        info_ns.supply_gift_target.as_ref().map(|t| t.text.as_str()),
+        Some("Pドリンク獲得")
+    );
+
+    // Variant 3: `300 審查基準` missed by OCR.
+    let no_criteria: Vec<SceneItem> = live_android
+        .iter()
+        .filter(|e| !e.text.contains("審查基準"))
+        .cloned()
+        .collect();
+    let info_nc = inspect_produce_screen(&no_criteria, &cat, opts);
+    assert_eq!(info_nc.kind, ScreenKind::PopupReward);
+    assert_eq!(info_nc.cues, vec!["活動支給".to_string()]);
+    assert_eq!(
+        info_nc.supply_gift_target.as_ref().map(|t| t.text.as_str()),
+        Some("Pドリンク獲得")
+    );
+
+    // Variant 4: `Pドリンク獲得` banner boxed as `button` (and/or unlabeled gift-box `button`).
+    let mut btn_banner = live_android.clone();
+    btn_banner[5].kind = "button".to_string();
+    btn_banner.push(el("button", "", 0.52, 0.72, 0.18, 0.10));
+    let info_bb = inspect_produce_screen(&btn_banner, &cat, opts);
+    assert_eq!(info_bb.kind, ScreenKind::PopupReward);
+    assert_eq!(info_bb.cues, vec!["活動支給".to_string()]);
+    assert_eq!(
+        info_bb.supply_gift_target.as_ref().map(|t| t.text.as_str()),
+        Some("Pドリンク獲得")
+    );
+
+    // Real P-drink picker with `Pドリンク獲得` header + drink choices + `スキップ` still classifies as DrinkPick.
+    let real_picker = vec![
+        el("dialog", "Pドリンク獲得", 0.10, 0.10, 0.80, 0.05),
+        el("button", "ブーストエキス", 0.10, 0.45, 0.25, 0.05),
+        el("button", "センブリソーダ", 0.40, 0.45, 0.25, 0.05),
+        el("button", "スキップ", 0.40, 0.84, 0.25, 0.05),
+    ];
+    assert_eq!(
+        inspect_produce_screen(&real_picker, &cat, opts).kind,
+        ScreenKind::DrinkPick
+    );
+}

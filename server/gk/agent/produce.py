@@ -2657,6 +2657,30 @@ def scout_scene(
                     "point": list(dp.skip_el.centre),
                     "reason": "confirm skip P-drink pick (受け取らない)",
                 }
+        elif dp.skip_el is None and dp.confirm_el is None:
+            # Defense-in-depth: if a centered `Pドリンク獲得` / `Pアイテム獲得` splash banner
+            # ever reaches `drink_pick` with no candidates, no `受け取る`, and no `受け取らない`,
+            # tap the banner itself to open/advance the reward.
+            banner_el = next(
+                (
+                    e
+                    for e in v.elements
+                    if e.kind in ("text", "button", "icon", "tile")
+                    and e.state != "dim"
+                    and 0.25 <= e.centre[1] <= 0.80
+                    and any(m in _clean(e.text) for m in ("Pドリンク獲得", "Pアイテム獲得"))
+                    and "受け取らない" not in _clean(e.text)
+                ),
+                None,
+            )
+            if banner_el is not None:
+                lbl = banner_el.text.strip() or "Pドリンク獲得"
+                result["recommendation"] = {"pick": None, "action": "open_drink_banner"}
+                result["planned_tap"] = {
+                    "label": lbl,
+                    "point": list(banner_el.centre),
+                    "reason": f"open {lbl} reward banner",
+                }
         return result
 
     if info.kind == "consult":
@@ -2975,6 +2999,14 @@ def scout_scene(
                 "label": cue,
                 "point": list(HUD_SAFE_TAP_POINT),
                 "reason": f"open {cue} gift/reward",
+            }
+            return result
+        if info.supply_gift_target is not None and info.supply_gift_target.centre[1] >= 0.15:
+            gift_el = info.supply_gift_target
+            result["planned_tap"] = {
+                "label": gift_el.text.strip() or cue,
+                "point": list(gift_el.centre),
+                "reason": f"open {cue} reward banner",
             }
             return result
         if tap_next_el is not None:

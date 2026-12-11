@@ -6860,6 +6860,63 @@ def test_step3_memory_empty_preset_swipes_until_populated_or_exhausted():
     assert rep3["planned_tap"]["label"] == "次へ"
 
 
+def test_android_week3_katsudo_pdrink_banner_and_drink_pick_fallback():
+    """Live Android ADB Week 3 `活動支給` `Pドリンク獲得` reveal banner must always yield a safe planned_tap."""
+    guard = produce.ProduceGuard()
+    live_els = [
+        _el("button", "300 審查基準", 0.6278, 0.0688, 0.3056, 0.0875, state="secondary"),
+        _el("text", "活動支給", 0.1148, 0.0760, 0.1148, 0.0219),
+        _el("text", "31/36", 0.4500, 0.0823, 0.1481, 0.0396),
+        _el("text", "Y", 0.1481, 0.1031, 0.0519, 0.0375),
+        _el("text", "3601", 0.5056, 0.1198, 0.1481, 0.0281),
+        _el("text", "Pドリンク獲得", 0.3130, 0.5500, 0.3685, 0.0406),
+        _el("icon", "menu", 0.8481, 0.9313, 0.0704, 0.0396),
+    ]
+
+    # 1. Exact live `/api/scene` -> popup_reward targeting `Pドリンク獲得` banner.
+    v_live = _view(*live_els)
+    rep = produce.scout_scene(v_live, guard=guard)
+    assert rep["screen"] == "popup_reward"
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "Pドリンク獲得"
+    assert abs(rep["planned_tap"]["point"][0] - 0.49725) < 1e-3
+    assert abs(rep["planned_tap"]["point"][1] - 0.5703) < 1e-3
+    assert guard.check_tap(v_live, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # 2. Missing `活動支給` header (or non-活動支給 P-drink splash) -> popup_reward tapping banner.
+    v_no_hdr = _view(*[e for e in live_els if e.text != "活動支給"])
+    rep_nh = produce.scout_scene(v_no_hdr, guard=guard)
+    assert rep_nh["screen"] == "popup_reward"
+    assert rep_nh["planned_tap"] is not None
+    assert rep_nh["planned_tap"]["label"] == "Pドリンク獲得"
+    assert abs(rep_nh["planned_tap"]["point"][1] - 0.5703) < 1e-3
+    assert guard.check_tap(v_no_hdr, rep_nh["planned_tap"]["label"], rep_nh["planned_tap"]["reason"])["decision"] == "allow"
+
+    # 3. Missing `31/36` or `300 審查基準` -> still popup_reward tapping banner.
+    for drop_text in ("31/36", "300 審查基準"):
+        v_part = _view(*[e for e in live_els if e.text != drop_text])
+        rep_p = produce.scout_scene(v_part, guard=guard)
+        assert rep_p["screen"] == "popup_reward"
+        assert rep_p["planned_tap"] is not None
+        assert rep_p["planned_tap"]["label"] == "Pドリンク獲得"
+        assert guard.check_tap(v_part, rep_p["planned_tap"]["label"], rep_p["planned_tap"]["reason"])["decision"] == "allow"
+
+    # 4. Bare centered `Pドリンク獲得` banner with NO HUD at all -> defense-in-depth fallback in `drink_pick`.
+    v_bare = _view(
+        _el("text", "Pドリンク獲得", 0.3130, 0.5500, 0.3685, 0.0406),
+        _el("icon", "menu", 0.8481, 0.9313, 0.0704, 0.0396),
+    )
+    rep_b = produce.scout_scene(v_bare, guard=guard)
+    assert rep_b["screen"] == "drink_pick"
+    assert rep_b["recommendation"]["action"] == "open_drink_banner"
+    assert rep_b["planned_tap"] is not None
+    assert rep_b["planned_tap"]["label"] == "Pドリンク獲得"
+    assert abs(rep_b["planned_tap"]["point"][0] - 0.49725) < 1e-3
+    assert abs(rep_b["planned_tap"]["point"][1] - 0.5703) < 1e-3
+    assert guard.check_tap(v_bare, rep_b["planned_tap"]["label"], rep_b["planned_tap"]["reason"])["decision"] == "allow"
+
+
+
 
 
 
