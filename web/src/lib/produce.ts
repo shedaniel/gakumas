@@ -124,6 +124,51 @@ export const ProduceRunDetail = z.looseObject({
 });
 export type ProduceRunDetail = z.infer<typeof ProduceRunDetail>;
 
+export const ProduceStatWeights = z.looseObject({
+  vo: z.number().catch(1),
+  da: z.number().catch(1),
+  vi: z.number().catch(1),
+});
+export type ProduceStatWeights = z.infer<typeof ProduceStatWeights>;
+
+/** Live produce telemetry from the `produce` bus topic and `GET /api/produce/live`. */
+export const ProduceLive = z.looseObject({
+  active: z.boolean().catch(false),
+  updated: nullNum,
+  run_id: nullStr,
+  status: z.string().catch("idle"),
+  dry_run: z.boolean().catch(false),
+  scenario: z.string().catch("初"),
+  difficulty: z.string().catch("legend"),
+  idol: z.string().catch(""),
+  plan: z.string().catch(""),
+  specialty: z.string().catch(""),
+  week: z.number().catch(0),
+  total_weeks: z.number().catch(18),
+  midterm_week: z.number().catch(10),
+  weeks_remaining: nullNum,
+  weeks_to_exam: nullNum,
+  stats: ProduceStats.catch({ vo: 0, da: 0, vi: 0 }),
+  stat_weights: ProduceStatWeights.catch({ vo: 1, da: 1, vi: 1 }),
+  stamina: nullNum,
+  max_stamina: nullNum,
+  p_points: nullNum,
+  deck: z.array(z.string()).catch([]),
+  items: z.array(z.string()).catch([]),
+  drinks: z.array(z.string()).catch([]),
+  guard_blocks: z.number().catch(0),
+  guard_block: ProduceGuardEntry.nullish().catch(null),
+  in_battle: z.boolean().catch(false),
+  screen: nullStr,
+  step: z.number().catch(0),
+  recommendation: z.record(z.string(), z.unknown()).nullish().catch(null),
+  planned_tap: ProducePlannedTap.nullish().catch(null),
+  recent_steps: z.array(ProduceEvent).catch([]),
+  final_rank: nullStr,
+  final_score: nullNum,
+});
+export type ProduceLive = z.infer<typeof ProduceLive>;
+
 export function useProduceRuns(tick = 0): Load<ProduceRunList> {
   return useFetched("/api/produce/runs", ProduceRunList, tick);
 }

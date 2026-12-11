@@ -120,7 +120,9 @@ export type InMessage =
   | { topic: "error"; ts: number; payload: { message: string } }
   | { topic: "open-url"; ts: number; payload: { url: string } }
   /** A real battle's assist feed (docs/architecture.md, Exam live feed); parsed by `ExamLive` in lib/exam.ts. */
-  | { topic: "exam-live"; ts: number; payload: unknown };
+  | { topic: "exam-live"; ts: number; payload: unknown }
+  /** Live produce telemetry from `produce-play` (docs/architecture.md, Produce live feed); parsed by `ProduceLive` in lib/produce.ts. */
+  | { topic: "produce"; ts: number; payload: unknown };
 
 const num = z.number();
 const point = z.object({ x: num, y: num });
@@ -245,6 +247,7 @@ const inMessage = z.discriminatedUnion("topic", [
   z.object({ topic: z.literal("error"), ts: num, payload: z.object({ message: z.string() }) }),
   z.object({ topic: z.literal("open-url"), ts: num, payload: z.object({ url: z.string() }) }),
   z.object({ topic: z.literal("exam-live"), ts: z.number().catch(0), payload: z.unknown() }),
+  z.object({ topic: z.literal("produce"), ts: z.number().catch(0), payload: z.unknown() }),
 ]);
 
 /** Parses one /ws/rpc text frame. Unknown topics and malformed frames return null. */

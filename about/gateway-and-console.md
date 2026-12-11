@@ -9,9 +9,9 @@ Everything in the system—game video/audio, touch input, OCR scenes, automated 
 Built on Starlette and uvicorn (`server/gk/gateway/app.py`), `gk-gateway` has no login layer by design because it is only exposed on the private tailnet. It connects four kinds of clients over WebSockets and REST:
 
 - **Internal bus (`/ws/bus`, loopback only):** Connects `gk-gamehost`, `gk-perception`, and `gk-actions`, routing status heartbeats, media packets, taps, scenes, and live battle feeds.
-- **RPC socket (`/ws/rpc`):** Connects browsers and CLI tools—streaming status, scenes, action logs, queue state, and `exam-live` updates while accepting human taps, game start/stop controls, and action requests.
+- **RPC socket (`/ws/rpc`):** Connects browsers and CLI tools—streaming status, scenes, action logs, queue state, `exam-live`, and `produce` live telemetry updates while accepting human taps, game start/stop controls, and action requests.
 - **Per-viewer media socket (`/ws/media`):** Each open browser tab gets its own hardware video encoder (H.264, HEVC, VP9, or JPEG) and optional Opus audio stream. Congestion is measured via per-frame browser ACKs rather than TCP backpressure (since `tailscale serve` buffers locally), so a slow mobile viewer steps down its own bitrate and resolution without affecting anyone else.
-- **Read-only data & emulator APIs:** Serves `/api/frame.jpg`, `/api/zukan`, `/api/memories`, `/api/road/overview`, `/api/road/traces`, `/api/produce/runs`, `/api/lab/summary`, `/api/host/status`, and the in-memory `/api/exam/*` emulator.
+- **Read-only data & emulator APIs:** Serves `/api/frame.jpg`, `/api/zukan`, `/api/memories`, `/api/road/overview`, `/api/road/traces`, `/api/produce/live`, `/api/produce/runs`, `/api/lab/summary`, `/api/host/status`, and the in-memory `/api/exam/*` emulator.
 
 ## FIFO action queue (`gk-actions`)
 
@@ -28,7 +28,7 @@ The React console (`web/`) is styled like a native desktop app—resizable split
 
 | View | Route | What it shows |
 |---|---|---|
-| **Live** | `#/live` | Low-latency WebCodecs (HTTPS) or MSE video + Opus audio, animated blue **Action cursor** showing the bot's taps/scrolls in real time, OCR element overlay, Audit log, Actions launcher & queue, and a collapsible **Battle Assist** panel streaming live rankings and score fan charts during active battles. |
+| **Live** | `#/live` | Low-latency WebCodecs (HTTPS) or MSE video + Opus audio, animated blue **Action cursor** showing the bot's taps/scrolls in real time, OCR element overlay, Audit log, Actions launcher & queue, and a collapsible **Produce / Battle Assist** panel beside the stream that auto-switches between live produce state (week progress, Vo/Da/Vi vitals, drinks/items/deck, ranked picks & deltas, decision log) and live battle rankings/score fan charts during active lessons, exams, or Road stages. |
 | **Road** | `#/road` | All-idol × stages 1–27 star/clear matrix with Stage-24 max-score highlight, rival targets, deal draw-order counts, recent trace links, and one-click `Clear`, `Climb → 27`, `Scout`, and `Memories` actions. |
 | **Produce** | `#/produce` | Persisted M4 `定期公演『初』 レジェンド` runs with quick-launch buttons (`Scout Screen`, `Dry-Run 初 Legend`), weekly Vo/Da/Vi/Stamina/P-points header, active deck & P-drink badges, **Guard Audit** panel highlighting any blocked taps, and chronological pick/step timelines. |
 | **P図鑑** | `#/zukan` | Searchable, filterable Finder grid of scraped skill cards, P items, and P drinks alongside their compiled JSON rules and base/`+` links. |

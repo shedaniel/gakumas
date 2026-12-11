@@ -162,6 +162,7 @@ class Hub:
         self.last_run: dict | None = None  # the latest action-run report
         self.last_queue: dict | None = None  # the latest action-queue snapshot from gk-actions
         self.last_exam_live: dict | None = None  # the latest exam-live message (a real battle's assist feed)
+        self.last_produce: dict | None = None  # the latest produce live telemetry snapshot from gk-actions
 
     async def to_browsers(self, text: str) -> None:
         dead = []
@@ -259,6 +260,8 @@ async def bus_endpoint(ws: WebSocket):
                     hub.last_queue = env
                 if env.get("topic") == "exam-live" and role == "actions":
                     hub.last_exam_live = env
+                if env.get("topic") == "produce" and role == "actions":
+                    hub.last_produce = env
                 if env.get("topic") == "input" and role != "gamehost":
                     await hub.to_layer("gamehost", text)
                 await hub.to_browsers(text)
@@ -281,7 +284,7 @@ async def rpc_endpoint(ws: WebSocket):
         await ws.send_text(json.dumps(hub.last_status))
     if hub.last_scene:
         await ws.send_text(json.dumps(hub.last_scene))
-    for cached in (hub.last_actions, hub.last_run, hub.last_queue, hub.last_exam_live):
+    for cached in (hub.last_actions, hub.last_run, hub.last_queue, hub.last_exam_live, hub.last_produce):
         if cached:
             await ws.send_text(json.dumps(cached))
     try:
@@ -473,6 +476,12 @@ async def host_status(request: Request):
         last_status=hub.last_status,
     )
     return JSONResponse(payload, headers={"Cache-Control": "no-cache"})
+
+
+async def produce_live(_req: Request):
+    """The produce run the agent is playing (or last played), from gk-actions' `produce` bus topic."""
+    env = hub.last_produce
+    return JSONResponse(env["payload"] if env else produceweb.idle_live(), headers={"Cache-Control": "no-cache"})
 
 
 async def produce_runs(_req: Request):
@@ -888,6 +897,7 @@ app = Starlette(
         Route("/api/road/overview", road_overview),
         Route("/api/lab/summary", lab_summary),
         Route("/api/host/status", host_status),
+        Route("/api/produce/live", produce_live),
         Route("/api/produce/runs", produce_runs),
         Route("/api/produce/runs/{run_id}", produce_run),
         Route("/api/road/traces", road_traces),

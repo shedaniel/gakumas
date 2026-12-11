@@ -39,12 +39,14 @@ from gk.agent.produce_guard import (
 )
 from gk.agent.scene import El, View, fix_ocr, like, norm
 from gk.exam import _rust, produce_master, produce_pick, rulelang
+from gk.proto import envelope
 
 if TYPE_CHECKING:
     from gk.agent.actions import Run
 
 log = logging.getLogger("gk.agent.produce")
 
+PRODUCE_LIVE_TOPIC = "produce"
 DEFAULT_SCENARIO = "初"
 DEFAULT_DIFFICULTY = "legend"
 
@@ -1456,6 +1458,155 @@ def _data_dir_for(r: Any) -> Path:
     if cfg is not None and getattr(cfg, "data", None) is not None:
         return Path(cfg.data)
     return Path(os.environ.get("GK_DATA", "data"))
+
+
+def _count_guard_blocks(state: ProduceState) -> int:
+    audit_blocks = sum(
+        1
+        for entry in state.guard_audit
+        if isinstance(entry, Mapping)
+        and (entry.get("decision") == "block" or entry.get("event") == "guard_blocked")
+    )
+    flag_block = 1 if (state.guard_block or state.status == "guard_blocked") else 0
+    return max(audit_blocks, flag_block)
+
+
+def _compact_recommendation(rec: Any) -> dict[str, Any] | None:
+    """Trim heavy ranked/options lists for compact recent-step timeline entries."""
+    if not isinstance(rec, Mapping):
+        return None
+    out: dict[str, Any] = {}
+    for k, v in rec.items():
+        if k in ("ranked", "options"):
+            continue
+        if k == "best" and isinstance(v, Mapping):
+            out[k] = {
+                bk: bv
+                for bk, bv in v.items()
+                if bk not in ("ranked", "options")
+            }
+        else:
+            out[k] = v
+    return out
+
+
+def _compact_recent_step(ev: Mapping[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k in ("ts", "step", "event", "screen", "week", "category", "matched_text", "reason", "label"):
+        if ev.get(k) is not None:
+            out[k] = ev[k]
+    tap = ev.get("planned_tap")
+    if isinstance(tap, Mapping):
+        out["planned_tap"] = {
+            k: tap[k] for k in ("label", "reason") if tap.get(k) is not None
+        }
+    rec = _compact_recommendation(ev.get("recommendation"))
+    if rec:
+        out["recommendation"] = rec
+    return out
+
+
+def build_live_payload(
+    state: ProduceState,
+    *,
+    active: bool,
+    screen: str | None = None,
+    step: int | None = None,
+    recommendation: Mapping[str, Any] | None = None,
+    planned_tap: Mapping[str, Any] | None = None,
+    in_battle: bool = False,
+    max_recent: int = 25,
+) -> dict[str, Any]:
+    """Build a compact `produce` bus payload for the web console's live Produce panel."""
+    last_ev = state.history[-1] if state.history else None
+    eff_step = step
+    if eff_step is None:
+        eff_step = int(last_ev.get("step") or 0) if isinstance(last_ev, Mapping) else 0
+    eff_screen = screen
+    if eff_screen is None and isinstance(last_ev, Mapping):
+        eff_screen = last_ev.get("screen")
+    eff_rec = recommendation
+    if eff_rec is None and isinstance(last_ev, Mapping) and isinstance(last_ev.get("recommendation"), Mapping):
+        eff_rec = last_ev["recommendation"]
+    eff_tap = planned_tap
+    if eff_tap is None and isinstance(last_ev, Mapping) and isinstance(last_ev.get("planned_tap"), Mapping):
+        eff_tap = last_ev["planned_tap"]
+
+    recent = [_compact_recent_step(ev) for ev in state.history[-max_recent:] if isinstance(ev, Mapping)]
+    return {
+        "active": bool(active),
+        "updated": time.time(),
+        "run_id": state.run_id,
+        "status": state.status,
+        "dry_run": bool(state.dry_run),
+        "scenario": state.scenario,
+        "difficulty": state.difficulty,
+        "idol": state.idol,
+        "plan": state.plan,
+        "specialty": state.specialty,
+        "week": int(state.week),
+        "total_weeks": int(state.total_weeks),
+        "midterm_week": int(state.midterm_week),
+        "weeks_remaining": state.weeks_remaining,
+        "weeks_to_exam": state.weeks_to_exam,
+        "stats": {
+            "vo": int(state.stats.get("vo", 0)),
+            "da": int(state.stats.get("da", 0)),
+            "vi": int(state.stats.get("vi", 0)),
+        },
+        "stat_weights": {
+            "vo": round(float(state.stat_weights.get("vo", 1.0)), 3),
+            "da": round(float(state.stat_weights.get("da", 1.0)), 3),
+            "vi": round(float(state.stat_weights.get("vi", 1.0)), 3),
+        },
+        "stamina": state.stamina,
+        "max_stamina": state.max_stamina,
+        "p_points": state.p_points,
+        "deck": list(state.deck),
+        "items": list(state.items),
+        "drinks": list(state.drinks),
+        "guard_blocks": _count_guard_blocks(state),
+        "guard_block": dict(state.guard_block) if isinstance(state.guard_block, Mapping) else None,
+        "in_battle": bool(in_battle),
+        "screen": eff_screen,
+        "step": int(eff_step),
+        "recommendation": dict(eff_rec) if isinstance(eff_rec, Mapping) else None,
+        "planned_tap": dict(eff_tap) if isinstance(eff_tap, Mapping) else None,
+        "recent_steps": recent,
+        "final_rank": state.final_rank,
+        "final_score": state.final_score,
+    }
+
+
+async def _emit_produce_live(
+    r: Any,
+    state: ProduceState,
+    *,
+    active: bool,
+    screen: str | None = None,
+    step: int | None = None,
+    recommendation: Mapping[str, Any] | None = None,
+    planned_tap: Mapping[str, Any] | None = None,
+    in_battle: bool = False,
+) -> dict[str, Any]:
+    """Publish a `produce` bus update without ever raising or slowing down the loop."""
+    payload = build_live_payload(
+        state,
+        active=active,
+        screen=screen,
+        step=step,
+        recommendation=recommendation,
+        planned_tap=planned_tap,
+        in_battle=in_battle,
+    )
+    svc = getattr(r, "service", None)
+    send = getattr(svc, "send", None)
+    if callable(send):
+        try:
+            await send(envelope(PRODUCE_LIVE_TOPIC, payload))
+        except Exception:
+            log.exception("produce live: send")
+    return payload
 
 
 # ───────────────────────────── recommendation engine glue ─────────────────────────────
@@ -3901,6 +4052,7 @@ async def produce_play(r: Run) -> str:
     )
     data_dir = _data_dir_for(r)
     run_file = save_run(data_dir, state)
+    await _emit_produce_live(r, state, active=True, step=0)
     await r.step(
         f"produce-play start: scenario={scenario} difficulty={difficulty} idol={idol or 'auto'} "
         f"plan={state.plan} dry_run={int(dry_run)} max_steps={max_steps} log={run_file.name}"
@@ -3971,6 +4123,15 @@ async def produce_play(r: Run) -> str:
                 no_tap_streak = 0
                 state.history.append(event)
                 save_run(data_dir, state, event)
+                await _emit_produce_live(
+                    r,
+                    state,
+                    active=True,
+                    screen=screen,
+                    step=step_idx,
+                    recommendation=report["recommendation"],
+                    planned_tap=report["planned_tap"],
+                )
                 is_post_produce_reveal = state.post_produce and not dry_run
                 is_blank_or_loading = _is_loading_or_transition_scene(
                     v,
@@ -4092,11 +4253,40 @@ async def produce_play(r: Run) -> str:
                 state.history.append(event)
                 save_run(data_dir, state, event)
                 if dry_run:
+                    await _emit_produce_live(
+                        r,
+                        state,
+                        active=True,
+                        screen=screen,
+                        step=step_idx,
+                        recommendation=report["recommendation"],
+                        planned_tap=report["planned_tap"],
+                    )
                     await r.step(f"[dry_run] step {step_idx}: lesson_or_exam detected -> would hand off to battle loop")
                 else:
+                    await _emit_produce_live(
+                        r,
+                        state,
+                        active=True,
+                        screen=screen,
+                        step=step_idx,
+                        recommendation=report["recommendation"],
+                        planned_tap=report["planned_tap"],
+                        in_battle=True,
+                    )
                     outcome = await _run_battle_handoff(r, state, think=think, guard=guard, view=v)
                     state.guard_audit = list(guard.audit_log)
                     save_run(data_dir, state)
+                    await _emit_produce_live(
+                        r,
+                        state,
+                        active=True,
+                        screen=screen,
+                        step=step_idx,
+                        recommendation=report["recommendation"],
+                        planned_tap=report["planned_tap"],
+                        in_battle=False,
+                    )
                     await r.step(f"step {step_idx}: battle finished ({outcome})")
                 continue
 
@@ -4119,6 +4309,15 @@ async def produce_play(r: Run) -> str:
                 if planned is None and rec_action == "wait_result":
                     state.history.append(event)
                     save_run(data_dir, state, event)
+                    await _emit_produce_live(
+                        r,
+                        state,
+                        active=True,
+                        screen=screen,
+                        step=step_idx,
+                        recommendation=report["recommendation"],
+                        planned_tap=report["planned_tap"],
+                    )
                     if not dry_run:
                         result_wait_streak += 1
                         result_wait_limit = (
@@ -4197,6 +4396,15 @@ async def produce_play(r: Run) -> str:
                     state.history.append(event)
                     state.guard_audit = list(guard.audit_log)
                     save_run(data_dir, state, event)
+                    await _emit_produce_live(
+                        r,
+                        state,
+                        active=True,
+                        screen=screen,
+                        step=step_idx,
+                        recommendation=report["recommendation"],
+                        planned_tap=report["planned_tap"],
+                    )
                     continue
                 state.status = "done"
                 state.history.append(event)
@@ -4400,6 +4608,15 @@ async def produce_play(r: Run) -> str:
             state.history.append(event)
             state.guard_audit = list(guard.audit_log)
             save_run(data_dir, state, event)
+            await _emit_produce_live(
+                r,
+                state,
+                active=True,
+                screen=screen,
+                step=step_idx,
+                recommendation=report["recommendation"],
+                planned_tap=report["planned_tap"],
+            )
 
         state.status = "max_steps"
         state.guard_audit = list(guard.audit_log)
@@ -4432,6 +4649,10 @@ async def produce_play(r: Run) -> str:
             state.status = "stopped"
             state.guard_audit = list(guard.audit_log)
             save_run(data_dir, state)
+        try:
+            await _emit_produce_live(r, state, active=False)
+        except BaseException:
+            pass
 
 
 def procedures(make, param) -> list:

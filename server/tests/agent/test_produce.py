@@ -6336,6 +6336,95 @@ def test_katsudo_shikyu_and_sashiire_sequential_gifts_do_not_false_loop(tmp_path
     )
 
 
+def test_produce_live_payload_and_bus_emit(tmp_path: Path):
+    st = produce.ProduceState(
+        run_id="20261211-120000-初-legend-花海咲季",
+        idol="花海咲季",
+        plan="センス",
+        dry_run=False,
+        week=5,
+        weeks_to_exam=5,
+        stamina=24,
+        max_stamina=40,
+        p_points=190,
+        stats={"vo": 520, "da": 410, "vi": 330},
+        drinks=["初星ブレンド", "プロテイン"],
+        items=["初星ブレス"],
+    )
+    heavy_rec = {
+        "pick": "国民的アイドル",
+        "delta_vs_base": 385.5,
+        "mean_score": 11800.0,
+        "ranked": [
+            {"candidate": "国民的アイドル", "delta_vs_base": 385.5, "mean_score": 11800.0},
+            {"candidate": "ハイタッチ", "delta_vs_base": 110.0, "mean_score": 11524.5},
+        ],
+    }
+    st.history.append({
+        "ts": 1796805000.0,
+        "step": 12,
+        "screen": "card_pick",
+        "week": 5,
+        "recommendation": heavy_rec,
+        "planned_tap": {"label": "国民的アイドル", "point": [0.5, 0.5], "reason": "top pick"},
+    })
+    st.guard_audit.append({"ts": 1796805001.0, "decision": "allow", "label": "国民的アイドル"})
+
+    payload = produce.build_live_payload(
+        st,
+        active=True,
+        screen="card_pick",
+        step=12,
+        recommendation=heavy_rec,
+        planned_tap={"label": "国民的アイドル", "point": [0.5, 0.5], "reason": "top pick"},
+        in_battle=False,
+    )
+    assert payload["active"] is True
+    assert payload["run_id"] == st.run_id
+    assert payload["week"] == 5
+    assert payload["total_weeks"] == 18
+    assert payload["weeks_to_exam"] == 5
+    assert payload["stats"] == {"vo": 520, "da": 410, "vi": 330}
+    assert payload["stamina"] == 24
+    assert payload["max_stamina"] == 40
+    assert payload["p_points"] == 190
+    assert payload["drinks"] == ["初星ブレンド", "プロテイン"]
+    assert payload["guard_blocks"] == 0
+    assert payload["in_battle"] is False
+    # Top-level recommendation preserves full ranked options; recent_steps strips heavy nested arrays.
+    assert len(payload["recommendation"]["ranked"]) == 2
+    assert len(payload["recent_steps"]) == 1
+    assert "ranked" not in payload["recent_steps"][0]["recommendation"]
+    assert payload["recent_steps"][0]["recommendation"]["delta_vs_base"] == 385.5
+
+    # _emit_produce_live sends a valid `produce` bus envelope and never raises on send errors.
+    sent: list[dict] = []
+
+    class _FakeSvc:
+        async def send(self, text: str) -> None:
+            sent.append(json.loads(text))
+
+    class _FakeRun:
+        service = _FakeSvc()
+
+    asyncio.run(produce._emit_produce_live(_FakeRun(), st, active=True, screen="card_pick", step=12))
+    assert len(sent) == 1
+    assert sent[0]["topic"] == "produce"
+    assert sent[0]["payload"]["run_id"] == st.run_id
+    assert sent[0]["payload"]["active"] is True
+
+    class _BrokenSvc:
+        async def send(self, _text: str) -> None:
+            raise RuntimeError("socket closed")
+
+    class _BrokenRun:
+        service = _BrokenSvc()
+
+    # Must not raise even when bus send fails.
+    res = asyncio.run(produce._emit_produce_live(_BrokenRun(), st, active=False))
+    assert res["active"] is False
+
+
 
 
 

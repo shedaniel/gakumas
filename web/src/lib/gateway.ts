@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ExamLive } from "./exam";
+import { ProduceLive } from "./produce";
 import {
   parseInMessage,
   type ActionQueueItem,
@@ -38,6 +39,9 @@ export type Gateway = {
   /** The real battle the agent is playing or last played (the `exam-live` push, replayed on connect). */
   examLive: ExamLive | null;
   setExamLive: (v: ExamLive) => void;
+  /** The produce run the agent is playing or last played (the `produce` push, replayed on connect). */
+  produceLive: ProduceLive | null;
+  setProduceLive: (v: ProduceLive) => void;
 };
 
 function wsUrl(path: string) {
@@ -80,6 +84,7 @@ export function useGateway(): Gateway {
   const [run, setRun] = useState<ActionRun | null>(null);
   const [queue, setQueue] = useState<ActionQueueItem[]>([]);
   const [examLive, setExamLive] = useState<ExamLive | null>(null);
+  const [produceLive, setProduceLive] = useState<ProduceLive | null>(null);
   const loggedUntil = useRef(0);
   const wsRef = useRef<WebSocket | null>(null);
   const logId = useRef(0);
@@ -157,6 +162,11 @@ export function useGateway(): Gateway {
           case "exam-live": {
             const r = ExamLive.safeParse(env.payload);
             if (r.success) setExamLive(r.data);
+            break;
+          }
+          case "produce": {
+            const r = ProduceLive.safeParse(env.payload);
+            if (r.success) setProduceLive(r.data);
             break;
           }
           case "layers":
@@ -265,5 +275,7 @@ export function useGateway(): Gateway {
     onActionInput,
     examLive,
     setExamLive,
+    produceLive,
+    setProduceLive,
   };
 }

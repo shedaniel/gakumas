@@ -1,4 +1,4 @@
-import { PanelRight, ScanSearch, Swords } from "lucide-react";
+import { PanelRight, ScanSearch, Sparkles, Swords } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { usePanelRef, type PanelImperativeHandle } from "react-resizable-panels";
 import { ActionCursor } from "@/components/ActionCursor";
@@ -6,6 +6,7 @@ import { ActionsPanel } from "@/components/Actions";
 import { ActivityTable } from "@/components/ActivityTable";
 import { Inspector } from "@/components/Inspector";
 import { LiveBattle } from "@/components/LiveBattle";
+import { LiveProduce } from "@/components/LiveProduce";
 import { LiveView, type StreamStats } from "@/components/LiveView";
 import { OpenedLink } from "@/components/OpenedLink";
 import { hitTest, SceneOverlay, SceneTable } from "@/components/Scene";
@@ -17,6 +18,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Toggle } from "@/components/ui/toggle";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ExamLive } from "@/lib/exam";
+import { ProduceLive } from "@/lib/produce";
 import type { SceneElement } from "@/lib/proto";
 import { useStored, useStoredLayout } from "@/lib/storage";
 import { useStreamPrefs } from "@/lib/streamPrefs";
@@ -26,7 +28,8 @@ import type { ViewProps } from "./index";
 /** Height of the bottom panel's tab strip; the panel collapses down to it. */
 const STRIP = 36;
 
-type Tab = "audit" | "actions" | "scene" | "battle";
+type Tab = "audit" | "actions" | "scene" | "produce" | "battle";
+type AssistKind = "produce" | "battle";
 
 function toggle(panel: PanelImperativeHandle | null) {
   if (!panel) return;
@@ -55,8 +58,9 @@ export function LivePage({ gw }: ViewProps) {
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const bottomRef = usePanelRef();
   const inspectorRef = usePanelRef();
-  const battleRef = usePanelRef();
-  const [battleOpen, setBattleOpen] = useState(true);
+  const assistRef = usePanelRef();
+  const [assistOpen, setAssistOpen] = useState(true);
+  const [assistMode, setAssistMode] = useState<AssistKind>("produce");
   const mainLayout = useStoredLayout(wide ? "live.main" : "live.main.narrow");
   const sideLayout = useStoredLayout("live.side");
 
@@ -67,38 +71,73 @@ export function LivePage({ gw }: ViewProps) {
   const overlayOn = !!scene && (showOverlay || !!highlight);
 
   const live = gw.examLive;
+  const produce = gw.produceLive;
   const hasBattle = !!live?.view;
-  const { setExamLive } = gw;
+  const hasProduce = !!produce?.run_id;
+  const hasAssist = hasBattle || hasProduce;
+  const bothAssist = hasBattle && hasProduce;
+  const { setExamLive, setProduceLive } = gw;
   useEffect(() => {
-    if (live) return;
-    fetch("/api/exam/live", { cache: "no-cache" })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => {
-        const r = ExamLive.safeParse(d);
-        if (r.success && r.data.view) setExamLive(r.data);
-      })
-      .catch(() => {});
+    if (!live) {
+      fetch("/api/exam/live", { cache: "no-cache" })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          const r = ExamLive.safeParse(d);
+          if (r.success && r.data.view) setExamLive(r.data);
+        })
+        .catch(() => {});
+    }
+    if (!produce) {
+      fetch("/api/produce/live", { cache: "no-cache" })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          const r = ProduceLive.safeParse(d);
+          if (r.success && r.data.run_id) setProduceLive(r.data);
+        })
+        .catch(() => {});
+    }
   }, []);
-  // Open the assist when a battle starts, fold it when none is running (on load and on each change, so a manual
-  // toggle sticks in between).
-  const wasActive = useRef<boolean | null>(null);
-  const active = !!live?.active;
+  // Auto-open and switch the assist panel when a battle or produce run starts/ends; manual toggles stick in between.
+  const prevActive = useRef<{ battle: boolean; produce: boolean } | null>(null);
+  const battleActive = !!live?.active;
+  const produceActive = !!produce?.active;
   useEffect(() => {
-    if (!hasBattle || wasActive.current === active) return;
-    wasActive.current = active;
+    if (!hasAssist) return;
+    if (
+      prevActive.current !== null &&
+      prevActive.current.battle === battleActive &&
+      prevActive.current.produce === produceActive
+    ) {
+      return;
+    }
+    prevActive.current = { battle: battleActive, produce: produceActive };
+    const nextKind: AssistKind | null = battleActive ? "battle" : produceActive ? "produce" : null;
+    if (nextKind) setAssistMode(nextKind);
     const raf = requestAnimationFrame(() => {
       if (wide) {
-        if (active) battleRef.current?.expand();
-        else battleRef.current?.collapse();
-      } else if (active) {
-        setTab("battle");
+        if (nextKind) assistRef.current?.expand();
+        else assistRef.current?.collapse();
+      } else if (nextKind) {
+        setTab(nextKind);
         const b = bottomRef.current;
         if (b && b.getSize().asPercentage < 45) b.resize("50%");
       }
     });
     return () => cancelAnimationFrame(raf);
-  }, [active, hasBattle, wide, battleRef, bottomRef, setTab]);
-  const battleTab = tab === "battle" && !hasBattle ? "audit" : tab;
+  }, [battleActive, produceActive, hasAssist, wide, assistRef, bottomRef, setTab]);
+
+  const shownAssist: AssistKind = !hasProduce ? "battle" : !hasBattle ? "produce" : assistMode;
+  const effectiveTab: Tab =
+    (tab === "battle" && !hasBattle) || (tab === "produce" && !hasProduce) ? "audit" : tab;
+
+  const toggleAssist = (kind: AssistKind) => {
+    if (assistOpen && shownAssist === kind) {
+      assistRef.current?.collapse();
+    } else {
+      setAssistMode(kind);
+      assistRef.current?.expand();
+    }
+  };
 
   const inspector = (className: string) => (
     <Inspector
@@ -164,7 +203,7 @@ export function LivePage({ gw }: ViewProps) {
         collapsedSize={STRIP}
         groupResizeBehavior="preserve-pixel-size"
       >
-        <Tabs value={battleTab} onValueChange={(v) => setTab(v as Tab)} className="flex h-full flex-col gap-0">
+        <Tabs value={effectiveTab} onValueChange={(v) => setTab(v as Tab)} className="flex h-full flex-col gap-0">
           <div className="flex h-9 shrink-0 items-center gap-1 border-b px-2">
             <TabsList
               variant="line"
@@ -182,26 +221,49 @@ export function LivePage({ gw }: ViewProps) {
                 Scene
                 {scene && <span className="text-xs text-muted-foreground tabular-nums">{scene.elements.length}</span>}
               </TabsTrigger>
+              {!wide && hasProduce && (
+                <TabsTrigger value="produce" className="text-[13px]">
+                  Produce
+                  {produceActive && !battleActive && <span className="size-1.5 rounded-full bg-primary" />}
+                </TabsTrigger>
+              )}
               {!wide && hasBattle && (
                 <TabsTrigger value="battle" className="text-[13px]">
                   Battle
-                  {active && <span className="size-1.5 rounded-full bg-primary" />}
+                  {battleActive && <span className="size-1.5 rounded-full bg-primary" />}
                 </TabsTrigger>
               )}
             </TabsList>
             <div className="flex-1" />
+            {wide && hasProduce && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Toggle
+                    size="sm"
+                    pressed={assistOpen && shownAssist === "produce"}
+                    onPressedChange={() => toggleAssist("produce")}
+                    aria-label="Produce"
+                    className="h-7 gap-1.5 px-2 text-[13px]"
+                  >
+                    <Sparkles data-icon="inline-start" /> Produce
+                    {produceActive && !battleActive && <span className="size-1.5 rounded-full bg-primary" />}
+                  </Toggle>
+                </TooltipTrigger>
+                <TooltipContent>Live produce state, vitals, deck, drinks, and ranked decisions</TooltipContent>
+              </Tooltip>
+            )}
             {wide && hasBattle && (
               <Tooltip>
                 <TooltipTrigger asChild>
                   <Toggle
                     size="sm"
-                    pressed={battleOpen}
-                    onPressedChange={() => toggle(battleRef.current)}
+                    pressed={assistOpen && shownAssist === "battle"}
+                    onPressedChange={() => toggleAssist("battle")}
                     aria-label="Battle"
                     className="h-7 gap-1.5 px-2 text-[13px]"
                   >
                     <Swords data-icon="inline-start" /> Battle
-                    {active && <span className="size-1.5 rounded-full bg-primary" />}
+                    {battleActive && <span className="size-1.5 rounded-full bg-primary" />}
                   </Toggle>
                 </TooltipTrigger>
                 <TooltipContent>The battle the agent is playing: the solver's ranking and predictions</TooltipContent>
@@ -256,6 +318,11 @@ export function LivePage({ gw }: ViewProps) {
               onCancel={gw.cancelAction}
             />
           </TabsContent>
+          {!wide && hasProduce && (
+            <TabsContent value="produce" className="min-h-0">
+              <LiveProduce live={produce} />
+            </TabsContent>
+          )}
           {!wide && hasBattle && (
             <TabsContent value="battle" className="min-h-0">
               <LiveBattle live={live} />
@@ -278,20 +345,49 @@ export function LivePage({ gw }: ViewProps) {
       <ResizablePanel id="main" minSize={320}>
         {main}
       </ResizablePanel>
-      {hasBattle && (
+      {hasAssist && (
         <>
-          <ResizableHandle disableDoubleClick onDoubleClick={() => toggle(battleRef.current)} />
+          <ResizableHandle disableDoubleClick onDoubleClick={() => toggle(assistRef.current)} />
           <ResizablePanel
             id="battle"
-            panelRef={battleRef}
+            panelRef={assistRef}
             defaultSize={440}
             minSize={340}
             maxSize={760}
             collapsible
             groupResizeBehavior="preserve-pixel-size"
-            onResize={(s) => setBattleOpen(s.inPixels > 0)}
+            onResize={(s) => setAssistOpen(s.inPixels > 0)}
           >
-            <LiveBattle live={live} />
+            {bothAssist ? (
+              <Tabs
+                value={shownAssist}
+                onValueChange={(v) => setAssistMode(v as AssistKind)}
+                className="flex h-full min-h-0 flex-col gap-0"
+              >
+                <div className="flex h-9 shrink-0 items-center border-b px-2">
+                  <TabsList variant="line" className="h-7">
+                    <TabsTrigger value="produce" className="gap-1.5 text-[13px]">
+                      <Sparkles className="size-3.5" /> Produce
+                      {produceActive && !battleActive && <span className="size-1.5 rounded-full bg-primary" />}
+                    </TabsTrigger>
+                    <TabsTrigger value="battle" className="gap-1.5 text-[13px]">
+                      <Swords className="size-3.5" /> Battle
+                      {battleActive && <span className="size-1.5 rounded-full bg-primary" />}
+                    </TabsTrigger>
+                  </TabsList>
+                </div>
+                <TabsContent value="produce" className="min-h-0 flex-1">
+                  <LiveProduce live={produce} hideHeader />
+                </TabsContent>
+                <TabsContent value="battle" className="min-h-0 flex-1">
+                  <LiveBattle live={live} />
+                </TabsContent>
+              </Tabs>
+            ) : shownAssist === "produce" ? (
+              <LiveProduce live={produce} />
+            ) : (
+              <LiveBattle live={live} />
+            )}
           </ResizablePanel>
         </>
       )}

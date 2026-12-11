@@ -259,3 +259,88 @@ def test_starlette_produce_routes(sample_produce_data: Path, monkeypatch):
     r_trav = client.get("/api/produce/runs/..%2Fsecret")
     assert "application/json" not in r_trav.headers.get("content-type", "")
     assert "secret" not in r_trav.text
+
+
+def test_produce_live_idle_bus_cache_and_rpc_replay(monkeypatch):
+    tc = pytest.importorskip("starlette.testclient")
+    from gk.gateway import app as gw
+    from gk.proto import envelope
+
+    monkeypatch.setattr(gw.hub, "last_produce", None)
+    monkeypatch.setattr(gw, "is_local", lambda _conn: True)
+    client = tc.TestClient(gw.app)
+
+    # Before any broadcast, GET /api/produce/live returns the idle shape.
+    r_idle = client.get("/api/produce/live")
+    assert r_idle.status_code == 200
+    assert r_idle.headers.get("cache-control") == "no-cache"
+    idle_body = r_idle.json()
+    assert idle_body["active"] is False
+    assert idle_body["status"] == "idle"
+    assert idle_body["run_id"] is None
+    assert idle_body["stats"] == {"vo": 0, "da": 0, "vi": 0}
+
+    # Publish a live `produce` message from the `actions` bus layer.
+    live_payload = {
+        "active": True,
+        "updated": 1796805000.0,
+        "run_id": "20261211-120000-初-legend-花海咲季",
+        "status": "running",
+        "dry_run": False,
+        "scenario": "初",
+        "difficulty": "legend",
+        "idol": "花海咲季",
+        "plan": "センス",
+        "specialty": "vo",
+        "week": 4,
+        "total_weeks": 18,
+        "midterm_week": 10,
+        "weeks_remaining": 14,
+        "weeks_to_exam": 6,
+        "stats": {"vo": 420, "da": 380, "vi": 310},
+        "stat_weights": {"vo": 1.2, "da": 1.0, "vi": 0.8},
+        "stamina": 28,
+        "max_stamina": 40,
+        "p_points": 140,
+        "deck": ["表情の基本", "国民的アイドル"],
+        "items": ["初星ブレス"],
+        "drinks": ["初星ブレンド"],
+        "guard_blocks": 0,
+        "guard_block": None,
+        "in_battle": False,
+        "screen": "card_pick",
+        "step": 7,
+        "recommendation": {
+            "pick": "国民的アイドル",
+            "delta_vs_base": 412.5,
+            "ranked": [{"candidate": "国民的アイドル", "delta_vs_base": 412.5, "mean_score": 12450.0}],
+        },
+        "planned_tap": {"label": "国民的アイドル", "point": [0.5, 0.55], "reason": "best card"},
+        "recent_steps": [{"ts": 1796804995.0, "step": 7, "screen": "card_pick", "week": 4}],
+        "final_rank": None,
+        "final_score": None,
+    }
+    with client.websocket_connect("/ws/bus?role=actions") as bus_ws:
+        bus_ws.send_text(envelope("produce", live_payload))
+        # Read back from GET /api/produce/live
+        r_live = client.get("/api/produce/live")
+        assert r_live.status_code == 200
+        assert r_live.headers.get("cache-control") == "no-cache"
+        got = r_live.json()
+        assert got["active"] is True
+        assert got["run_id"] == live_payload["run_id"]
+        assert got["week"] == 4
+        assert got["recommendation"]["delta_vs_base"] == 412.5
+
+        # A newly connected browser on /ws/rpc receives the cached `produce` envelope.
+        with client.websocket_connect("/ws/rpc") as rpc_ws:
+            seen_produce = None
+            for _ in range(8):
+                msg = json.loads(rpc_ws.receive_text())
+                if msg.get("topic") == "produce":
+                    seen_produce = msg
+                    break
+            assert seen_produce is not None
+            assert seen_produce["payload"]["run_id"] == live_payload["run_id"]
+            assert seen_produce["payload"]["idol"] == "花海咲季"
+            assert seen_produce["payload"]["screen"] == "card_pick"

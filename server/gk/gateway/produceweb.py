@@ -178,3 +178,42 @@ def run_detail(data: Path, run_id: str) -> dict[str, Any] | None:
         "snapshot": snap,
         "events": events,
     }
+
+
+def idle_live() -> dict[str, Any]:
+    """What GET /api/produce/live returns before any produce run has broadcast on the bus."""
+    return {
+        "active": False,
+        "updated": None,
+        "run_id": None,
+        "status": "idle",
+        "dry_run": False,
+        "scenario": "初",
+        "difficulty": "legend",
+        "idol": "",
+        "plan": "",
+        "specialty": "",
+        "week": 0,
+        "total_weeks": 18,
+        "midterm_week": 10,
+        "weeks_remaining": None,
+        "weeks_to_exam": None,
+        "stats": {"vo": 0, "da": 0, "vi": 0},
+        "stat_weights": {"vo": 1.0, "da": 1.0, "vi": 1.0},
+        "stamina": None,
+        "max_stamina": None,
+        "p_points": None,
+        "deck": [],
+        "items": [],
+        "drinks": [],
+        "guard_blocks": 0,
+        "guard_block": None,
+        "in_battle": False,
+        "screen": None,
+        "step": 0,
+        "recommendation": None,
+        "planned_tap": None,
+        "recent_steps": [],
+        "final_rank": None,
+        "final_score": None,
+    }
