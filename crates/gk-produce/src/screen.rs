@@ -3087,7 +3087,7 @@ fn has_setup_wizard_chrome(items: &[SceneItem], joined: &str) -> bool {
         || items.iter().any(|e| {
             e.kind == "button" && clean_text(&e.text) == "次へ" && e.centre()[1] >= 0.78
         });
-    if has_bottom_cancel && has_bottom_confirm && !has_explicit_wiz_btn {
+    if (has_bottom_cancel || has_bottom_confirm) && !has_explicit_wiz_btn {
         return false;
     }
     if joined.contains("アイドル選択")

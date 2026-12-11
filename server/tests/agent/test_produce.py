@@ -8954,6 +8954,53 @@ def test_produce_play_step2_support_slot20_next_stuck_retries_unfilled_slot(tmp_
     assert [t[0] for t in r.taps] == ["次へ", "サポート1"]
 
 
+def test_support_picker_rejects_merged_lv_and_handles_live_pu_sei_snapshot():
+    """OCR-merged `Lv プ適正` must never be tapped as `プラン適正`; live `プ正` snapshot is allowed."""
+    guard = produce.ProduceGuard()
+    st = produce.ProduceState(run_id="t-sp-lv-merged", plan="センス", target_preset=20, dry_run=False)
+
+    # 1. OCR-merged `Lv プ適正` must be rejected by `plan_filter_btn` lookup -> falls back to scroll, never taps `Lv プ適正`.
+    merged_lv_view = _view(
+        _el("text", "ボーカル", 0.2148, 0.0469, 0.1185, 0.0219),
+        _el("text", "プラン不一致", 0.7444, 0.4969, 0.1833, 0.025),
+        _el("text", "プラ不一致", 0.163, 0.599, 0.1833, 0.024),
+        _el("button", "1編成詳細", 0.063, 0.8167, 0.2444, 0.0448, state="secondary"),
+        _el("button", "Lv プ適正", 0.56, 0.80, 0.18, 0.03, state="secondary"),
+        _el("button", "×キャンセル", 0.1481, 0.8823, 0.3315, 0.0583, state="secondary"),
+        _el("button", "決定", 0.5222, 0.8833, 0.3296, 0.0552, state="primary"),
+    )
+    rep_merged = produce.scout_scene(merged_lv_view, state=st, guard=guard)
+    assert rep_merged["screen"] == "setup_wizard"
+    assert rep_merged["parsed"]["step"] == "support_picker"
+    assert rep_merged["recommendation"]["action"] != "filter_support_picker_plan"
+    assert rep_merged["planned_tap"]["label"] != "Lv プ適正"
+
+    # 2. Live `/api/scene` snapshot where `プラン適正` was OCR'd as `プ正` -> taps `プ正` (allowed by guard).
+    st_live = produce.ProduceState(run_id="t-sp-live-pusei", plan="センス", target_preset=20, dry_run=False)
+    live_view = _view(
+        _el("text", "ボーカル", 0.2148, 0.0469, 0.1185, 0.0219),
+        _el("text", "花萌ゆ季節", 0.1426, 0.2865, 0.1741, 0.0281),
+        _el("text", "プラン不一致", 0.7444, 0.4969, 0.1833, 0.025),
+        _el("text", "プラ不一致", 0.163, 0.599, 0.1833, 0.024),
+        _el("text", "プラン不ー", 0.0759, 0.8, 0.2241, 0.0229),
+        _el("text", "一致", 0.2981, 0.8042, 0.0481, 0.0208),
+        _el("text", "プ不一致", 0.4574, 0.8031, 0.1815, 0.024),
+        _el("text", "プ正", 0.7722, 0.7906, 0.1556, 0.026),
+        _el("button", "1編成詳細", 0.063, 0.8167, 0.2444, 0.0448, state="secondary"),
+        _el("button", "Lv", 0.6278, 0.8323, 0.1815, 0.0271, state="dim"),
+        _el("button", "×キャンセル", 0.1481, 0.8823, 0.3315, 0.0583, state="secondary"),
+        _el("button", "決定", 0.5222, 0.8833, 0.3296, 0.0552, state="primary"),
+    )
+    rep_live = produce.scout_scene(live_view, state=st_live, guard=guard)
+    assert rep_live["screen"] == "setup_wizard"
+    assert rep_live["parsed"]["step"] == "support_picker"
+    assert rep_live["recommendation"]["action"] == "filter_support_picker_plan"
+    assert rep_live["planned_tap"]["label"] == "プ正"
+    tap_el = next(e for e in live_view.elements if e.text == "プ正")
+    decision = guard.check_tap(live_view, tap_el, rep_live["planned_tap"]["reason"])
+    assert decision["decision"] == "allow"
+
+
 
 
 

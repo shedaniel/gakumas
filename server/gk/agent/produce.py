@@ -1005,6 +1005,7 @@ _RENTAL_PICKER_BAD_SUBSTRINGS: tuple[str, ...] = (
     "ゲスト",
     "プラン適正",
     "プ適正",
+    "プ正",
     "プラン正",
     "プラン適",
     "プラ適正",
@@ -4833,6 +4834,7 @@ def scout_scene(
                     "プラン不一致",
                     "プラ不一致",
                     "不一致",
+                    "一致",
                     "Lv順",
                     "Lv降順",
                     "Lv昇順",
@@ -4926,7 +4928,11 @@ def scout_scene(
                     for e in v.elements
                     if e.kind in ("button", "text")
                     and e.state != "dim"
-                    and any(tok in _clean(e.text) for tok in ("プラン適正", "プ適正"))
+                    and "lv" not in _clean(e.text).lower()
+                    and (
+                        any(tok in _clean(e.text) for tok in ("プラン適正", "プ適正"))
+                        or (_clean(e.text) == "プ正" and e.centre[1] >= 0.74)
+                    )
                 ),
                 None,
             )

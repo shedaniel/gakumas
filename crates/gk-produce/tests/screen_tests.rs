@@ -2521,3 +2521,39 @@ fn formation_detail_overlay_classifies_as_setup_modal_not_step4_confirm() {
     assert_eq!(info.modal_title.as_deref(), Some("編成詳細"));
     assert_eq!(info.setup_step, None);
 }
+
+#[test]
+fn live_support_picker_single_footer_button_never_misclassifies_as_step2_support() {
+    // Live `/api/scene` snapshot of `support_picker` with `1編成詳細`, `Lv`, `プ正`,
+    // `プラン不一致` badges, `×キャンセル`, and `決定`. Even if RapidOCR drops `決定` or
+    // `×キャンセル`, `has_setup_wizard_chrome` must NOT hijack it into `step2_support`.
+    let cat = ScreenCatalog::default();
+    let opts = InspectOptions::default();
+    let base = vec![
+        el_state("button", "1編成詳細", 0.063, 0.8167, 0.2444, 0.0448, "secondary"),
+        el_state("button", "Lv", 0.6278, 0.8323, 0.1815, 0.0271, "dim"),
+        el("text", "プラン不一致", 0.7444, 0.4969, 0.1833, 0.025),
+        el("text", "プラ不一致", 0.163, 0.599, 0.1833, 0.024),
+        el("text", "プラン不ー", 0.0759, 0.8, 0.2241, 0.0229),
+        el("text", "一致", 0.2981, 0.8042, 0.0481, 0.0208),
+        el("text", "プ正", 0.7722, 0.7906, 0.1556, 0.026),
+    ];
+    let mut full = base.clone();
+    full.push(el_state("button", "×キャンセル", 0.1481, 0.8823, 0.3315, 0.0583, "secondary"));
+    full.push(el_state("button", "決定", 0.5222, 0.8833, 0.3296, 0.0552, "primary"));
+    let info_full = inspect_produce_screen(&full, &cat, opts);
+    assert_eq!(info_full.kind, ScreenKind::SetupWizard);
+    assert_eq!(info_full.setup_step.as_deref(), Some("support_picker"));
+
+    let mut cancel_only = base.clone();
+    cancel_only.push(el_state("button", "×キャンセル", 0.1481, 0.8823, 0.3315, 0.0583, "secondary"));
+    let info_cancel_only = inspect_produce_screen(&cancel_only, &cat, opts);
+    assert_eq!(info_cancel_only.kind, ScreenKind::SetupWizard);
+    assert_eq!(info_cancel_only.setup_step.as_deref(), Some("support_picker"));
+
+    let mut confirm_only = base;
+    confirm_only.push(el_state("button", "決定", 0.5222, 0.8833, 0.3296, 0.0552, "primary"));
+    let info_confirm_only = inspect_produce_screen(&confirm_only, &cat, opts);
+    assert_eq!(info_confirm_only.kind, ScreenKind::SetupWizard);
+    assert_eq!(info_confirm_only.setup_step.as_deref(), Some("support_picker"));
+}
