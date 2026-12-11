@@ -59,7 +59,7 @@ Restarting `gk-gamehost` adopts a running X11 game; restarting `gk-gamehost-adb`
   - `gk-rules`: pure-Rust rule AST/loader deserializing `server/gk/exam/rules/{cards,items,drinks}.json` verbatim.
   - `gk-exam`: flat allocation-light battle simulator + CRN racing search (with P-drinks and produce lesson mode) + distilled MLP inference (`PyDistillModel` wrapping `Arc<DistillModel>`) + coupled-deal deck evaluator. A state may carry an optional **`BattleUtility`** (`state.rs`; `State::set_utility`, cloned with the state into every search): `hp_weight` (評価値 per surviving HP), `drink_weight` (per unused P-drink), `clear_bonus`, and a `ScoreCurve` (`Linear`, or `Piecewise` segments with a `fail_score` below which the clear bonus is lost: `ScoreCurve::legend_midterm(fail_score)` and `legend_final()` are the exact 初 レジェンド exam 評価値 curves). Searches then rank by `terminal_utility` (lessons: `lesson_outcome` with the utility's HP/drink weights instead of the defaults 10/200; exams: `BattleUtility::eval`) and `eval_interior` at the horizon. Without one, everything is raw score as before.
   - `gk-produce`: portable (zero Python dependencies, ready for desktop PyO3 and Android JNI/UniFFI) produce core — all 4 Phase 3 pillars complete:
-    - `master.rs`: `ProduceMaster::from_json`/`from_file`, `week_schedule`, `lesson_spec`, `exam_spec` with `score_mults` (the game's exam % formula: curve ‰ rounded up, the 審査基準 shortfall factor, +100 %, × `PRODUCE_EXAM_MULT_SCALE` 1.5; see Produce emulator results) and `target_score`, `consult_cost`, `event_choice_effects` with Ratcliff–Obershelp similarity, `idol_plan`, `rank_for_score`, `scenario_meta`, `stat_cap` 3000.
+    - `master.rs`: `ProduceMaster::from_json`/`from_file`, `week_schedule`, `lesson_spec`, `exam_spec` with `score_mults` (the game's exam % formula: curve ‰ rounded up, the 審査基準 shortfall factor, +100 %, then ceil(× `PRODUCE_EXAM_MULT_SCALE` 1.5); see Produce emulator results, Exam multiplier formula) and `target_score`, `consult_cost`, `event_choice_effects` with Ratcliff–Obershelp similarity, `idol_plan`, `rank_for_score`, `scenario_meta`, `stat_cap` 3000.
     - `pick.rs`: `idol_stat_weights`, `eval_deck`, `rank_cards`, `rank_upgrades`, `rank_deletes`, `rank_drinks` executing coupled-deal rollouts multi-threaded in pure Rust with optional `&DistillModel` and zero Python round-trips (~24–54 ms per 32-deal decision on 20-card decks including P-drinks), `recommend_week_action`, `score_event_choice`, `rank_event_choices`, plus the HP value model:
       - `marginal_hp_eval(week, total_weeks, midterm_week, stamina, max_stamina, rests_left)`: hand-built expected 評価値 of one more HP at this point of a Legend run (pre-Midterm drains and the +70 % pre-exam heal cap; zero recovery after W10 and the W12–W16 budget; `0` in the Final week; scaled up when 休む uses run out).
       - `battle_utility_for_week(week, total_weeks, midterm_week, is_lesson, stamina, max_stamina, rests_left, fail_score, clear_bonus)`: lessons get `hp_weight = marginal_hp_eval(...)`, `drink_weight = 200`, linear score; the Midterm gets `legend_midterm(fail_score)` with `clear_bonus` 504; the Final `legend_final()` with `clear_bonus` 1700. **Both exams put `hp_weight = drink_weight = 0`**: pricing HP at `marginal_hp_eval` (~20–34/HP) and drinks at 160 in the Midterm made the search hoard them (Midterm score −4.5k, pass 87 % → 72 %, net ≈ −1000 評価値 over 150 CRN runs), and zero matched "no utility" within noise.
@@ -732,6 +732,8 @@ the stage's exam config (Master data, exam configs), in integers:
   One stat under its 審査基準 criterion so lowers all three %.
 - `factor` = 1000 − `short`.
 - % = ceil((floor(`base` × `factor` / 1000) + 1000) / 10).
+
+初 Legend midterm and final exams use the same formula, but their HUD shows ceil(1.5 × %) (Produce emulator results, Exam multiplier formula).
 
 Every read the agent has fits exactly (`tools/exam/stagepct_check.py`, 0 misses):
 
@@ -1560,11 +1562,69 @@ The end message is the same with `active: false`, `recommend`/`played` the last 
 
 `produce_sim` (docs/setup.md, Produce emulator; code: `gk-produce` `sim.rs`) on 葛城リーリヤ【Agitato】 with the three Challenge P-items, `q_v2.npz`, `--runs 50 --deals 8 --seed 42`.
 
+### Exam multiplier formula (2026-12-12, branch `t3/mult-reconcile`)
+
+The 初 Legend exam HUD % for each type is the アイドルへの道 stage % (Memory sets, The stage %) times 1.5, rounded up:
+
+- `base` = the exam's `ProduceExamBattleScoreConfig` ‰ for that type at the stat, interpolated and rounded up
+- `factor` = 1000 − Σ, over the types whose stat is under the `ProduceExamBattleConfig` criterion `c`, of floor((250·c − 150·stat) / c)
+- `stage %` = ceil((floor(`base` × `factor` / 1000) + 1000) / 10)
+- HUD % = ceil(1.5 × `stage %`) (`gk_produce::exam_score_mults`, `PRODUCE_EXAM_MULT_SCALE`). `ExamSpec::score_mults` returns HUD % / 100.
+
+This settles a disagreement. The hiro study (docs/research/hiro-produce.md, §2) said 初 has no ○/△/× factor. It said the raw curve (`curve‰ / 1000`) is right, because "the final HUD read 5.7 / 3.7 / 12.4". Those three numbers are not a HUD read. They are the emulator's own `last_battle_spec.mults` (5.692 / 3.674 / 12.3866), which the old raw-curve code had computed and saved in the run file. The HUD reads are in the battle trace, `<data dir>/road/traces/葛城リーリヤ【Agitato】-produce-lesson-1796990358.jsonl` (`type`, `mult` per row), and in `…-1796976617.jsonl`. The trace holds every 初 exam the agent has played. The stats are the run log's last read before the exam (`<data dir>/produce/runs/20261211-080827-…jsonl` and `20261211-115758-…jsonl`). Criteria are midterm Vo 323 / Da 414 / Vi 556 and final 1062 / 1360 / 1827 (`vida-03`, `p_exam_battle_config-vida-03-produce_006_{mid,final}`).
+
+| Exam (run) | Log stats Vo / Da / Vi | HUD % Vo / Da / Vi |
+|---|---|---|
+| Midterm (`080827`) | 532 / 372 / 539 | 896 / 863 / 1245 |
+| Midterm (`115758`) | 589 / 264 / 631 | 1059 / 734 / 1449 |
+| Final (`115758`) | 938 / 532 / 1941 | 750 / 561 / 1448 |
+
+The table gives the residual (HUD − predicted) / HUD at the log stats for each candidate formula:
+
+| Candidate | Mid 080827 Vo / Da / Vi | Mid 115758 Vo / Da / Vi | Final Vo / Da / Vi |
+|---|---|---|---|
+| Raw curve (hiro; old `score_mults`) | +29 / +30 / +25 % | +35 / +37 / +29 % | +24 / +35 / +14 % |
+| Raw curve × 1.5 | −6 / −5 / −12 % | +3 / +6 / −6 % | −14 / +2 / −28 % |
+| Stage % (factor, +100 %), no 1.5 | +34 / +34 / +33 % | +36 / +33 / +33 % | +34 / +37 / +34 % |
+| Stage % with no factor, × 1.5 | −23 / −22 / −25 % | −11 / −14 / −16 % | −34 / −25 / −39 % |
+| **ceil(1.5 × stage %)** | +0.3 / +0.7 / +0.1 % | +3.8 / **0** / **0** | +1.2 / +5.0 / +0.8 % |
+
+Only the last row fits the midterms and the final together. Every residual is ≥ 0, and a stat that lags its true value can only make the prediction low. The run log's stats come from the week screen and lag the exam. For example, the log shows no stat rise from the 115758 midterm itself. Reads like Vi 16 / 17 show that the OCR is noisy. A few points more makes every read exact:
+
+- midterm 080827 at 534 / 375 / 539 (+2 / +3 / 0)
+- midterm 115758 at 624 / 264 / 631 (Vo +35)
+- final at 943 / 572 / 1941 (+5 / +40 / 0).
+
+No other candidate gets close with any stat offset. The raw curve needs the final's Vo at 1325 and Vi at 2459. Raw × 1.5 needs stats *below* the log at the 080827 midterm.
+
+The 1.5 is not in the master tables checked. These are `ProduceExamBattleConfig`, `ProduceExamBattleScoreConfig`, `ProduceStepAuditionDifficulty`, `Produce` (`produce-006`), `ProduceSetting` (`p_setting-6`) and `ExamSetting`. Their 初 Legend rows hold no 1.5 or 1500 except `ExamSetting.examParameterBuffPermil` 1500, which is the 好調 score buff. It is not that buff, for two reasons. First, the HUD % is the same with no 好調 and with 好調 up to 59 turns. The final's turn-1 read 1448 came before any play, and later reads match it. Second, the emulator applies 好調 on top of the multiplier. In road battles the HUD % equals the stage % with no 1.5. For 藤田ことね stage 26 the battle HUD read 569 / 3766 / 1939 %, and the stage file has 5.69 / 37.66 / 19.39. So the 1.5 is specific to produce exams, and its cause in the game is unknown. hiro's code reads 初 multipliers off the screen. Its bench fallback (`exam_env.from_hif_loadout`) uses the stage formula without the 1.5. It calls the server's figures 「已含各种加成」 (already including all bonuses). A new idol or exam config should be checked against its HUD reads before the 1.5 is trusted.
+
+The test is `sim_exam_fidelity_against_live_reads` in gk-produce's rating_and_sim_tests.rs. It needs `<data dir>/master`. For every read above, it checks three things:
+
+- the formula is within 0 to +5.5 % at the log stats
+- the formula is exact at the lagged stats
+- the raw curve is under 0.87 × the HUD.
+
+The emulator results are below, with `--runs 50 --deals 8 --seed 42` and the default 128 exam rollouts.
+
+- "before" is `40a286c`, which used `round4(stage % × 1.5 / 100)`.
+- "after" is this fix. It only changes the rounding, so 733.5 % is now 734 %, as the HUD shows it.
+- "raw curve" is the hiro proposal, measured and rejected.
+
+| preset | formula | Midterm pass | Final pass | 評価値 mean / p10 / p50 / p90 | Midterm / Final mean score |
+|---|---|---|---|---|---|
+| default | before | 98 % | 10 % | 10988 / 8422 / 11154 / 13630 | 31298 / 71808 |
+| default | after | 98 % | 10 % | 10970 / 8422 / 11155 / 13630 | 31246 / 71930 |
+| default | raw curve (rejected) | 96 % | 0 % | 9734 / 6570 / 9878 / 12407 | 20539 / 50321 |
+| agitato-live | before | 100 % | 20 % | 11686 / 8927 / 11988 / 14257 | 38362 / 92995 |
+| agitato-live | after | 100 % | 22 % | 11737 / 8927 / 12006 / 14278 | 39209 / 96124 |
+| agitato-live | raw curve (rejected) | 90 % | 10 % | 10514 / 7497 / 10980 / 12467 | 25478 / 68646 |
+
 ### Exam fidelity fixes (2026-12-12, branch `t3/midterm-research`)
 
 The user has never failed a Legend midterm by hand, yet the emulator failed 12 % of them. Four modelling errors and one search setting were behind it; each was checked against master data, the saved live stages (`<data dir>/road/stages/葛城リーリヤ【Agitato】-produce-{midterm,final}.json`) and the live run log (`<data dir>/produce/runs/20261211-115758-…json`).
 
-1. **Exam multipliers were 0.63–0.86 × the game's.** `ExamSpec::score_mults` returned `curve‰ / 1000`. The game's % is the アイドルへの道 stage formula (`server/gk/exam/stagepct.py`, exact on 130+ reads): `base` = the curve's ‰ rounded up, `factor` = 1000 − Σ over stats under their 審査基準 criterion of `(250·c − 150·stat) / c` (the ○/△/× check guides describe: one stat short lowers every type's multiplier), `% = ceil((base·factor/1000 + 1000) / 10)`, then × 1.5 (`PRODUCE_EXAM_MULT_SCALE`). The 1.5 is calibrated: the live midterm read Da 734 % / Vi 1449 % at HUD stats 264 / 631, exactly 1.5 × the stage formula; Vo and the final's Vo / Vi are within 1.2 % (their HUD stats lagged). No battle config reproduces the reads without it (all 183 produce and road configs tried); its cause in the game is unknown. `exam_score_mults` is shared by the emulator, the live agent's picks (`gk.exam.produce_master.ExamSpec.score_mults`, now passing criteria) and gk-py.
+1. **Exam multipliers were 0.63–0.86 × the game's.** `ExamSpec::score_mults` returned `curve‰ / 1000`. The game's % is the アイドルへの道 stage formula (`server/gk/exam/stagepct.py`, exact on 130+ reads): `base` = the curve's ‰ rounded up, `factor` = 1000 − Σ over stats under their 審査基準 criterion of `(250·c − 150·stat) / c` (the ○/△/× check guides describe: one stat short lowers every type's multiplier), `% = ceil((base·factor/1000 + 1000) / 10)`, then × 1.5 (`PRODUCE_EXAM_MULT_SCALE`). No battle config reproduces the reads without it (all 183 produce and road configs tried). The formula, all nine live reads and the rejected alternatives are in Exam multiplier formula above. `exam_score_mults` is shared by the emulator, the live agent's picks (`gk.exam.produce_master.ExamSpec.score_mults`, now passing criteria) and gk-py.
 2. **Turn types followed the player's multipliers, not the exam.** The game gives the lowest- and middle-weight 審査基準 types `round(n · weight)` turns and the top one the rest, ending `[lo, mid, hi]` (`pick::exam_turns`): both live exams match (`vida-03`, weights .25/.32/.43: midterm Vo 2 / Da 3 / Vi 5, final Vo 3 / Da 4 / Vi 5, each ending Vo, Da, Vi). `default_turns` (42 / 33 / 25 % by multiplier) is kept for non-exam stages.
 3. **Challenge P-item rivals were a flat 1.31×.** Each item's `ライバルのスコアがN%増加` belongs to its triggered effect (`（プロデュース中5回）` / `3回`), so it adds per trigger: 17-card item 8 % × up to 5, `school_end` item 15 % × 3, 3-card item 8 % × 5, 2.25× once all fire, the "+125 %" guides quote for the final. The emulator now scales rivals by the triggers so far (midterm mean 1.63×, final 1.84×): harder than before.
 4. **Legend lessons gave the whole score to one stat.** `overflow_split: equal_all_three` means the clear score goes to the chosen stat and the score past clear is split in thirds over Vo/Da/Vi: SP tier 1 PERFECT with the +90 cap is 85 + 165/3 = 140 / 55 / 55, tier 5 is 570 / 115 / 115, the figures human guides quote.
