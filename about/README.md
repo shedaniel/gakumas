@@ -1,12 +1,12 @@
 # About 学マス Agent
 
-**学マス Agent** is an autonomous player and live AI advisor for *Gakuen Idolmaster* (学園アイドルマスター, DMM PC version). It runs the game headlessly on a Linux machine with an Intel iGPU, reads every screen using vision and OCR, simulates battles in a compiled Rust engine, searches for strong card sequences using statistical racing and a distilled neural policy, and exposes everything through a live web console on `:7000`.
+**学マス Agent** is an autonomous player and live AI advisor for *Gakuen Idolmaster* (学園アイドルマスター). It runs the game headlessly on a USB-connected Android phone over ADB (`gk-gamehost-adb`, `scrcpy-server v5.0.1`)—with the legacy DW-Proton/Xwayland stack kept as a fallback—reads every screen using vision and OCR, simulates battles in a compiled Rust engine, searches for strong card sequences using statistical racing and a distilled neural policy, and exposes everything through a live web console on `:7000`.
 
 > Looking for reproducible machine setup, wire protocols, or low-level debugging notes? Those live in [`docs/`](../docs/architecture.md), which is written for coding agents and operators. This `about/` directory is written for humans.
 
 ## What it does today
 
-- **Runs and streams the game headlessly:** Boots the DMM PC client under DW-Proton on a GPU-backed virtual display, streams low-latency hardware-encoded video (H.264 / HEVC / VP9) and Opus audio to any browser on the tailnet, and injects touch-like mouse input.
+- **Runs and streams the game headlessly:** Drives a USB-connected Android phone over ADB (`gk-gamehost-adb` + `scrcpy-server v5.0.1`, ~5 ms median Unix-socket frame grabs, native `1080×1920 → 540×960` framing, passthrough H.264 + Opus audio, and zero-fling touch injection), with the DW-Proton/Xwayland GPU display kept as a legacy fallback.
 - **Handles daily chores and Contest:** Collects 活動費, claims presents and missions, rotates お仕事 slots, and runs skipped-stage コンテスト battles.
 - **Plays アイドルへの道 (Idol Road) end to end:** Catalogues an idol's memories, ranks memory sets offline with 128-rollout simulations, plays live stages with search-ahead and fixed-deal exploitation, and records full battle traces for replay.
 - **Drives a compiled Rust battle engine & distilled AI:** Compiles master card, item, and P-drink data into typed rules (163/163 clean `idolroad` coverage), runs CRN racing search and known-deal beam search in Rust, and pairs them with the `q_v2` distilled rollout MLP—beating `hiro-gakumas-hero` on `gakumas-bench` `idolroad` at 0.25 s per decision.
@@ -27,10 +27,10 @@
                        │ video/audio/tap │ scene/elements  │ runs/traces
        ┌───────────────┴───┐     ┌───────┴───────┐   ┌─────┴──────────────┐
        │ Display & Host    │     │ Perception    │   │ Agents (gk-actions)│
-       │ gk-compositor     │     │ gk-perception │   │ • Daily / Contest  │
-       │ gk-display (:101) │────▶│ RapidOCR +    │──▶│ • Road Agent       │
-       │ gk-game (Proton)  │frame│ YOLO11s icons │   │ • Produce Agent    │
-       │ gk-gamehost       │     │ (+ Mac helper)│   │   + Safety Guard   │
+       │ gk-gamehost-adb   │────▶│ gk-perception │──▶│ • Daily / Contest  │
+       │ (scrcpy v5.0.1)   │sock │ RapidOCR +    │   │ • Road Agent       │
+       │ or legacy X11/DMM │~5ms │ YOLO11s icons │   │ • Produce Agent    │
+       │                   │     │ (+ Mac helper)│   │   + Safety Guard   │
        └───────────────────┘     └───────────────┘   └─────────┬──────────┘
                                                                │ PyO3
                                                      ┌─────────▼──────────┐
@@ -50,8 +50,8 @@ Read any component on its own—each page explains what it does, how it works, a
 
 | Component | What it covers |
 |---|---|
-| [Display & Game Host](display-and-gamehost.md) | Headless Weston + rootful Xwayland GPU display, DW-Proton + DXVK game execution, VAAPI video & PipeWire Opus audio streaming, and XTest input injection. |
-| [Perception](perception.md) | Direct X11 frame grabbing, RapidOCR (+ optional Apple Silicon Mac helper), generic UI element detection, P図鑑 tile matching, and YOLO11s icon detection. |
+| [Display & Game Host](display-and-gamehost.md) | Primary Android ADB backend (`gk-gamehost-adb`, `scrcpy-server v5.0.1`, headless Unix-socket `Grabber` at ~5 ms median, `1080×1920 → 540×960` framing), plus legacy headless Weston/Xwayland + DW-Proton stack. |
+| [Perception](perception.md) | Headless Unix-socket (~5 ms) or X11 frame grabbing, RapidOCR (+ optional Apple Silicon Mac helper), generic UI element detection, P図鑑 tile matching, and YOLO11s icon detection. |
 | [Exam Engine](exam-engine.md) | Shared Rust workspace (`gk-rules`, `gk-exam`, `gk-py`), `gakumasu-diff` master-data compilation, 163/163 `idolroad` rule coverage, and exact backward Fisher–Yates reshuffle modeling. |
 | [Search & ML](search-and-ml.md) | Common-random-numbers (CRN) racing search, known-deal multi-turn beam search, the `q_v2` distilled rollout MLP, and `gakumas-bench` results vs `hiro-gakumas-hero`. |
 | [Road Agent](road-agent.md) | アイドルへの道 automation (`road-play`, `road-clear`), memory-set ranking, fixed-deal exploitation, battle timing optimizations, and live Stage-24 performance. |

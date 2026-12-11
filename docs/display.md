@@ -189,7 +189,7 @@ Android phone (CPH2723, 1216x2640, Android 16 / SDK 36)
        ├─ H.264 Annex-B ──▶ browser viewers (passthrough, SPS/PPS prepended on IDR)
        ├─ H.264 Annex-B ──▶ persistent ffmpeg bgr24 decoder ──▶ 540×960 / 960×540 BGR buffer
        │                      ├─ /api/frame.jpg (2 fps OpenCV JPEG) & JPEG viewers
-       │                      └─ $GK_DATA/gamehost-frame.sock (Unix IPC, <1 ms BGR grabs for Grabber)
+       │                      └─ $GK_DATA/gamehost-frame.sock (Unix IPC, ~5 ms median BGR grabs for Grabber)
        ├─ Opus 48 kHz stereo ──▶ browser viewers with audio on
        └─ Control socket ◀── AdbInjector (sub-15 ms touch/key, zero-fling wheel drags)
 ```
@@ -197,10 +197,11 @@ Android phone (CPH2723, 1216x2640, Android 16 / SDK 36)
 Key hardware & protocol findings verified on `3B163W00GNN00000` (`OnePlus CPH2723`, Android 16):
 
 - **Physical display & cutout:** `1216×2640` (`19.5:9`, taller than `9:16`), density `560` (override `476`), top display cutout `insets=Rect(0, 135 - 0, 0)`, rounded corners radius `154`.
-- **Canonical `540×960` / `960×540` normalization:**
-  - `GK_ADB_CROP=auto` computes a centered 9:16 physical crop `1216×2160` at `(0, 240)` (automatically below the `135 px` top cutout) and passes `crop=1216:2160:0:240` + `max_size=960` + `min_size_alignment=4` to `scrcpy-server`.
+- **Canonical `540×960` / `960×540` normalization (live `CPH2723` finding):**
+  - On tall (`>16:9`) phones like `CPH2723` (`1216×2640`), Gakumas renders full-screen across the entire display with interactive UI spanning `y ≈ 135..2580`. Using `GK_ADB_CROP=auto` (centered `1216×2160` crop at `(0, 240)`) **clips top and bottom UI** (`Ver.`, `メニュー`).
+  - **Recommended setting for tall (`>16:9`) phones:** `GK_ADB_WM_SIZE=1080x1920` + `GK_ADB_CROP=none`. `AdbDisplay` applies `wm size 1080x1920` on start (and `wm size reset` on clean shutdown), so Unity lays out native `9:16` with **zero clipping** and exact `540×960` (`960×540` landscape) geometry at 2× canonical scale.
   - **`min_size_alignment=4` is required for exact `540×960`:** `540 % 8 == 4`, so scrcpy's default 8 px alignment rounds `540` to `544` or `536`. `c2.qti.avc.encoder` reports a 2 px hardware requirement and encodes exact **`540×960`** (portrait) and **`960×540`** (landscape; `ScreenCapture.java` transposes `crop` automatically on 90°/270° rotation!).
-  - Optional `GK_ADB_WM_SIZE=1080x1920` runs `wm size 1080x1920` on start (exact 9:16, 2× canonical) and `wm size reset` on clean shutdown; `GK_ADB_CROP=host-auto` keeps full-screen scrcpy capture and crops on the host while keeping inverse touch mapping exact inside `ViewportTransform`.
+  - `GK_ADB_CROP=host-auto` remains available for capturing full-screen from scrcpy and cropping on the host while keeping inverse touch mapping exact inside `ViewportTransform`.
 - **`scrcpy-server v5.0.1` wire protocol differences vs v2/v3:**
   - `writeVideoHeader()` writes only the 4-byte codec ID (`b"h264"`), NOT 12 bytes (`width`/`height` moved to session-meta packets).
   - Session metadata arrives as a 12-byte packet with bit 63 (`PACKET_FLAG_SESSION = 1 << 63`) set: `(flags_u32, width_u32, height_u32)` with zero trailing payload, repeated on every display resize/rotation.

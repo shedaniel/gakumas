@@ -1,8 +1,9 @@
 """Read-only host & service diagnostics for the console's Host view (`#/host`, `GET /api/host/status`).
 
 Collects:
-- Systemd user units (`gk-display`, `gk-compositor`, `gk-gamehost`, `gk-perception`,
-  `gk-actions`, `gk-gateway`, `gk-game`) via `systemctl --user show`
+- Systemd user units (`gk-display`, `gk-compositor`, `gk-gamehost`, `gk-gamehost-adb`,
+  `gk-perception`, `gk-actions`, `gk-gateway`, `gk-game`) via `systemctl --user show`
+- Optional Android ADB device health block from `gamehost`'s latest `status` envelope
 - Disk usage via `shutil.disk_usage` (`statvfs` only — never `du`) for `/`, `/tmp`, and `$GK_DATA`
 - RAM usage via `/proc/meminfo`
 - Runtime & Rust `gk_py` extension info, git commit/branch, Python version, action queue length
@@ -27,6 +28,7 @@ UNITS: tuple[str, ...] = (
     "gk-display",
     "gk-compositor",
     "gk-gamehost",
+    "gk-gamehost-adb",
     "gk-perception",
     "gk-actions",
     "gk-gateway",
@@ -43,6 +45,7 @@ RESTART_SAFETY: dict[str, str] = {
     "gk-display": "kills_game",
     "gk-compositor": "kills_game",
     "gk-gamehost": "safe",
+    "gk-gamehost-adb": "safe",
     "gk-perception": "safe",
     "gk-actions": "safe",
     "gk-gateway": "safe",
@@ -50,8 +53,8 @@ RESTART_SAFETY: dict[str, str] = {
 }
 
 RESTART_NOTE = (
-    "Restarting gk-gamehost is safe (adopts running game). "
-    "Restarting gk-display or gk-compositor kills the game."
+    "Restarting gk-gamehost or gk-gamehost-adb is safe (adopts running game / keeps phone state). "
+    "Restarting gk-display or gk-compositor kills the X11 game."
 )
 
 SYSTEMD_PROPS = "ActiveState,SubState,MainPID,MemoryCurrent,ActiveEnterTimestamp"
@@ -401,6 +404,39 @@ def queue_length(last_queue: dict | None) -> int:
     return 0
 
 
+def _adb_section(last_status: dict | None) -> dict | None:
+    """Extract structured Android ADB phone & stream health from gamehost's latest status envelope."""
+    if not isinstance(last_status, dict):
+        return None
+    payload = last_status.get("payload") if isinstance(last_status.get("payload"), dict) else last_status
+    display = payload.get("display") if isinstance(payload.get("display"), dict) else {}
+    capture = payload.get("capture") if isinstance(payload.get("capture"), dict) else {}
+    cap_adb = capture.get("adb") if isinstance(capture.get("adb"), dict) else None
+    if display.get("backend") != "adb" and cap_adb is None:
+        return None
+    cap_adb = cap_adb or {}
+    cap_audio = capture.get("audio") if isinstance(capture.get("audio"), dict) else {}
+    return {
+        "serial": display.get("serial"),
+        "model": display.get("model"),
+        "android_version": display.get("android_version"),
+        "alive": display.get("alive"),
+        "battery_level": display.get("battery_level"),
+        "temperature_c": display.get("temperature_c"),
+        "charging": display.get("charging"),
+        "screen_on": display.get("screen_on"),
+        "physical_size": display.get("physical_size"),
+        "override_size": display.get("override_size"),
+        "cutout_top": display.get("cutout_top"),
+        "viewport_rect": display.get("viewport_rect"),
+        "video_size": cap_adb.get("videoSize"),
+        "video_packets": cap_adb.get("videoPackets"),
+        "decoded_frames": cap_adb.get("decodedFrames"),
+        "audio_source": cap_audio.get("source"),
+        "frame_socket": cap_adb.get("frameSocket"),
+    }
+
+
 def status(
     data_dir: Path | None = None,
     repo_root: Path | None = None,
@@ -409,6 +445,7 @@ def status(
     lines: int = DEFAULT_LOG_LINES,
     last_queue: dict | None = None,
     layers: dict[str, bool] | None = None,
+    last_status: dict | None = None,
 ) -> dict:
     """Build the read-only host status payload for `GET /api/host/status`."""
     now = time.time()
@@ -423,6 +460,7 @@ def status(
         "hostname": socket.gethostname(),
         "restart_note": RESTART_NOTE,
         "systemd": systemd_info,
+        "adb": _adb_section(last_status),
         "disks": _disks_section(ddir),
         "ram": _ram_section(),
         "runtime": {

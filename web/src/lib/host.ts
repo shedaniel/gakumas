@@ -9,11 +9,14 @@ import { z } from "zod";
 
 const nullNum = z.number().nullish().catch(null);
 const nullStr = z.string().nullish().catch(null);
+const nullBool = z.boolean().nullish().catch(null);
+const nullPair = z.tuple([z.number(), z.number()]).nullish().catch(null);
 
 export const HOST_UNITS = [
   "gk-display",
   "gk-compositor",
   "gk-gamehost",
+  "gk-gamehost-adb",
   "gk-perception",
   "gk-actions",
   "gk-gateway",
@@ -100,11 +103,40 @@ export const HostLogs = z.looseObject({
 });
 export type HostLogs = z.infer<typeof HostLogs>;
 
+export const HostAdbViewport = z.looseObject({
+  x: z.number(),
+  y: z.number(),
+  w: z.number(),
+  h: z.number(),
+});
+
+export const HostAdb = z.looseObject({
+  serial: nullStr,
+  model: nullStr,
+  android_version: nullStr,
+  alive: nullBool,
+  battery_level: nullNum,
+  temperature_c: nullNum,
+  charging: nullBool,
+  screen_on: nullBool,
+  physical_size: nullPair,
+  override_size: nullPair,
+  cutout_top: nullNum,
+  viewport_rect: HostAdbViewport.nullish().catch(null),
+  video_size: nullPair,
+  video_packets: nullNum,
+  decoded_frames: nullNum,
+  audio_source: nullStr,
+  frame_socket: nullStr,
+});
+export type HostAdb = z.infer<typeof HostAdb>;
+
 export const HostStatus = z.looseObject({
   ts: z.number().catch(0),
   hostname: z.string().catch(""),
   restart_note: z.string().catch(""),
   systemd: HostSystemd,
+  adb: HostAdb.nullish().catch(null),
   disks: z.array(HostDisk).catch([]),
   ram: HostRam,
   runtime: HostRuntime,

@@ -24,6 +24,8 @@ def _sample_systemctl_stdout(now: float) -> str:
         f"ActiveState=active\nSubState=running\nMainPID=1002\nMemoryCurrent=20971520\nActiveEnterTimestamp=@{t_active}",
         # gk-gamehost
         f"ActiveState=active\nSubState=running\nMainPID=1003\nMemoryCurrent=52428800\nActiveEnterTimestamp=@{t_active}",
+        # gk-gamehost-adb
+        f"ActiveState=active\nSubState=running\nMainPID=1004\nMemoryCurrent=48234496\nActiveEnterTimestamp=@{t_active}",
         # gk-perception
         "ActiveState=failed\nSubState=failed\nMainPID=0\nMemoryCurrent=18446744073709551615\nActiveEnterTimestamp=",
         # gk-actions
@@ -60,6 +62,9 @@ def test_systemd_parsing_and_uptime(monkeypatch):
     assert by_name["gk-display"]["restart_safety"] == "kills_game"
 
     assert by_name["gk-gamehost"]["restart_safety"] == "safe"
+    assert by_name["gk-gamehost-adb"]["active_state"] == "active"
+    assert by_name["gk-gamehost-adb"]["pid"] == 1004
+    assert by_name["gk-gamehost-adb"]["restart_safety"] == "safe"
 
     assert by_name["gk-perception"]["active_state"] == "failed"
     assert by_name["gk-perception"]["pid"] is None
@@ -220,18 +225,26 @@ def test_starlette_host_status_route(tmp_path: Path, monkeypatch):
     client = tc.TestClient(gw.app)
 
     # Base status without logs
+    monkeypatch.setattr(gw.hub, "last_status", None)
     r = client.get("/api/host/status")
     assert r.status_code == 200
     assert r.headers.get("cache-control") == "no-cache"
     body = r.json()
     assert body["systemd"]["available"] is True
-    assert len(body["systemd"]["units"]) == 7
+    assert len(body["systemd"]["units"]) == len(hostweb.UNITS) == 8
+    assert body["adb"] is None
     assert body["logs"] is None
     assert body["runtime"]["queue_len"] == 2
     assert body["runtime"]["git"]["commit"] == "b6676e6"
     assert body["runtime"]["git"]["branch"] == "t3/host-console-status-api"
     assert body["runtime"]["rust"]["loaded"] is True
     assert "gk-gamehost" in body["restart_note"]
+    assert "gk-gamehost-adb" in body["restart_note"]
+
+    # With allowlisted ADB unit + lines
+    r_adb_logs = client.get("/api/host/status?unit=gk-gamehost-adb&lines=20")
+    assert r_adb_logs.status_code == 200
+    assert r_adb_logs.json()["logs"]["unit"] == "gk-gamehost-adb"
 
     # With allowlisted unit + lines
     r_logs = client.get("/api/host/status?unit=gk-actions&lines=40")
@@ -241,6 +254,78 @@ def test_starlette_host_status_route(tmp_path: Path, monkeypatch):
     assert logs["requested_lines"] == 40
     assert len(logs["lines"]) == 1
     assert "WARNING slow frame" in logs["lines"][0]
+
+    # X11 last_status leaves adb=None
+    monkeypatch.setattr(
+        gw.hub,
+        "last_status",
+        {
+            "topic": "status",
+            "payload": {
+                "display": {"name": ":101", "alive": True},
+                "capture": {"audio": {"source": "pipewire:opus"}},
+            },
+        },
+    )
+    assert client.get("/api/host/status").json()["adb"] is None
+
+    # ADB last_status populates structured adb phone health
+    monkeypatch.setattr(
+        gw.hub,
+        "last_status",
+        {
+            "topic": "status",
+            "payload": {
+                "display": {
+                    "name": "adb:3B163W00GNN00000",
+                    "alive": True,
+                    "backend": "adb",
+                    "serial": "3B163W00GNN00000",
+                    "model": "CPH2723",
+                    "android_version": "16",
+                    "battery_level": 84,
+                    "temperature_c": 31.4,
+                    "charging": True,
+                    "screen_on": True,
+                    "physical_size": [1216, 2640],
+                    "override_size": [1080, 1920],
+                    "cutout_top": 0,
+                    "viewport_rect": {"x": 0, "y": 0, "w": 1080, "h": 1920},
+                },
+                "capture": {
+                    "audio": {"source": "scrcpy:opus", "error": None},
+                    "adb": {
+                        "videoSize": [540, 960],
+                        "videoPackets": 4200,
+                        "decodedFrames": 4198,
+                        "frameSocket": "/tmp/gamehost-frame.sock",
+                    },
+                },
+            },
+        },
+    )
+    r_adb = client.get("/api/host/status")
+    assert r_adb.status_code == 200
+    adb = r_adb.json()["adb"]
+    assert adb == {
+        "serial": "3B163W00GNN00000",
+        "model": "CPH2723",
+        "android_version": "16",
+        "alive": True,
+        "battery_level": 84,
+        "temperature_c": 31.4,
+        "charging": True,
+        "screen_on": True,
+        "physical_size": [1216, 2640],
+        "override_size": [1080, 1920],
+        "cutout_top": 0,
+        "viewport_rect": {"x": 0, "y": 0, "w": 1080, "h": 1920},
+        "video_size": [540, 960],
+        "video_packets": 4200,
+        "decoded_frames": 4198,
+        "audio_source": "scrcpy:opus",
+        "frame_socket": "/tmp/gamehost-frame.sock",
+    }
 
     # Disallowed unit rejected with 400
     r_bad_unit = client.get("/api/host/status?unit=sshd")

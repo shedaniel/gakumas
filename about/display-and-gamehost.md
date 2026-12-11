@@ -2,9 +2,33 @@
 
 *Back to [About overview](README.md). Technical runbooks: [docs/display.md](../docs/display.md), [docs/setup.md](../docs/setup.md).*
 
-Running a Windows DMM Unity game with CrackProof anti-tamper on a headless Linux box—with real GPU acceleration, live audio/video streaming, and reliable touch-like input—requires a carefully layered display and supervision stack.
+The game host supports two backends behind `GK_BACKEND`: the **live Android ADB backend** (`gk-gamehost-adb`, primary) running on a USB-connected phone via `scrcpy-server v5.0.1`, and the **legacy headless X11/DW-Proton stack** (`gk-gamehost`, fallback) running the DMM PC version on an Intel iGPU.
 
-## The virtual display stack
+## Primary backend: Android ADB (`gk-gamehost-adb`)
+
+Driving a dedicated Android phone over USB ADB (`server/gk/gamehost/adb.py`) removes Xwayland, Weston, PipeWire, and DW-Proton/CrackProof CPU-starvation exits from the hot path while keeping the exact same canonical `540×960` / `960×540` frame geometry and bus protocol:
+
+```
+Android phone (e.g. CPH2723, Android 16, wm size 1080x1920)
+  └─ scrcpy-server v5.0.1 (hardware H.264 + Opus audio)
+       ├─ H.264 Annex-B ──▶ browser viewers (passthrough)
+       ├─ persistent ffmpeg BGR decoder ──▶ 540×960 / 960×540 frame buffer
+       │    ├─ /api/frame.jpg & JPEG viewers
+       │    └─ $GK_DATA/gamehost-frame.sock (headless Unix-socket Grabber, ~5 ms median)
+       ├─ Opus 48 kHz stereo ──▶ browser viewers with sound on
+       └─ Control socket ◀── AdbInjector (sub-15 ms taps, zero-fling hold-before-release scrolls)
+```
+
+Key design details:
+
+- **Zero-clipping `9:16` framing on tall phones:** On `19.5:9` phones like `CPH2723` (`1216×2640`), Gakumas renders full-screen with UI spanning `y ≈ 135..2580`, so cropping to `9:16` clips top/bottom chrome (`Ver.`, `メニュー`). Setting `GK_ADB_WM_SIZE=1080x1920` + `GK_ADB_CROP=none` lets Unity lay out native `9:16` at 2× canonical resolution with zero clipping (`wm size reset` runs automatically on clean shutdown).
+- **Headless Unix-socket `Grabber` (~5 ms median):** `gk-perception` and `gk-actions` fetch lossless BGR frames directly from `$GK_DATA/gamehost-frame.sock` with no X11 dependency (~5 ms median vs ~28 ms over X11).
+- **Zero-fling Unity scrolling:** `AdbInjector` coalesces rapid wheel bursts into slow-release touch drags with an 80 ms stationary hold before `ACTION_UP` so Unity `ScrollRect` lists move cleanly without momentum fling.
+- **Safe restarts & `#/host` health:** Restarting `gk-gamehost-adb` reconnects `scrcpy-server` without wiping phone state. Live battery, charging, temperature, viewport, audio, and packet/frame counters are exposed in `GET /api/host/status` and rendered in the **Android ADB Device** card on `#/host`.
+
+## Legacy fallback: headless X11 & DW-Proton (`gk-gamehost`)
+
+Running the Windows DMM Unity client with CrackProof anti-tamper on a headless Linux box—with real GPU acceleration, live audio/video streaming, and reliable touch-like input—uses a layered virtual display stack:
 
 *Gakuen Idolmaster* needs an X11 server with hardware **DRI3** and **Present** extensions backed by a real GPU. Software displays like `Xvfb` or `xf86-video-dummy` either crash Mesa's Vulkan WSI during startup or fall back to llvmpipe, burning 10 CPU cores while rendering zero frames.
 
@@ -36,6 +60,6 @@ The game is launched through DMMGamePlayerFastLauncher (`dgp-proton` wrapper) in
 3. **Game audio over PipeWire:** DW-Proton outputs through Wine's native PipeWire driver. `gk-gamehost` creates a lingering `gk-game` PipeWire null sink (linked automatically by WirePlumber) and encodes `gk-game.monitor` to 64 kbps low-delay Opus when a viewer unmutes—costing zero CPU when everyone is muted.
 4. **Input injection:** Translates normalized `(0..1)` coordinates from the console or agent into XTest pointer events on a dedicated thread (median RPC-to-X pointer latency **0.8 ms**). Because Unity polls mouse state once per frame, every tap holds the button for 60 ms by default; mouse wheel events scroll Unity lists by an exact 40 px per notch with no fling.
 
-## Known Proton quirks & what comes next
+## Known Proton quirks
 
-Under heavy box-wide CPU load, CrackProof's anti-tamper timing checks occasionally interpret a starved thread as a debugger and exit the game silently. Mitigating this required isolating offline benchmarks and agent sessions into `CPUWeight=idle` cgroups so the game always gets first claim on CPU cores. Even so, long unattended runs still see occasional Proton exits—which is why [Milestone 2](roadmap.md) moves the primary host onto a dedicated Android phone over ADB (`scrcpy`), retiring DW-Proton and Xwayland from the hot path.
+Under heavy box-wide CPU load, CrackProof's anti-tamper timing checks occasionally interpret a starved thread as a debugger and exit the game silently. Mitigating this required isolating offline benchmarks and agent sessions into `CPUWeight=idle` cgroups so the game always gets first claim on CPU cores. Even so, long unattended runs still saw occasional Proton exits—which is why the primary live host now runs on the Android ADB backend above (`gk-gamehost-adb`), keeping DW-Proton/Xwayland only as a legacy fallback.

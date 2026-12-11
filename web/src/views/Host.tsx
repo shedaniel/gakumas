@@ -11,10 +11,12 @@ import {
   SearchX,
   Server,
   ShieldAlert,
+  Smartphone,
   Terminal,
   X,
+  Zap,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { usePanelRef, type PanelImperativeHandle } from "react-resizable-panels";
 import { Empty, PropList, StatusBadge, type Tone } from "@/components/common";
 import { Button } from "@/components/ui/button";
@@ -27,6 +29,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import {
   HOST_UNITS,
   useHostStatus,
+  type HostAdb,
   type HostDisk,
   type HostRam,
   type HostRuntime,
@@ -209,6 +212,22 @@ export function HostPage({ gw }: ViewProps) {
                 </div>
               )}
             </section>
+
+            {/* Android ADB device health (shown only when gamehost runs on ADB) */}
+            {data.adb && (
+              <section className="flex flex-col gap-2 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                    <Smartphone className="size-3.5" />
+                    Android ADB Device
+                  </span>
+                  <StatusBadge tone={data.adb.alive ? "ok" : "warn"}>
+                    {data.adb.alive ? "online" : "offline"}
+                  </StatusBadge>
+                </div>
+                <AdbCard adb={data.adb} />
+              </section>
+            )}
 
             {/* Disk & RAM */}
             <section className="flex flex-col gap-2.5 p-3">
@@ -524,6 +543,113 @@ function RamBar({ ram }: { ram: HostRam }) {
       detail={detail}
       warn={ram.used_pct >= 90}
       elevated={ram.used_pct >= 75 && ram.used_pct < 90}
+    />
+  );
+}
+
+function fmtDim(size: [number, number] | null | undefined): string | null {
+  return size ? `${size[0]}×${size[1]}` : null;
+}
+
+function AdbCard({ adb }: { adb: HostAdb }) {
+  const deviceLabel = [adb.model, adb.android_version ? `Android ${adb.android_version}` : null]
+    .filter(Boolean)
+    .join(" · ");
+
+  const srcSize =
+    fmtDim(adb.override_size) ??
+    (adb.viewport_rect ? `${adb.viewport_rect.w}×${adb.viewport_rect.h}` : null) ??
+    fmtDim(adb.physical_size);
+  const dstSize = fmtDim(adb.video_size);
+  const viewportText =
+    srcSize && dstSize ? `${srcSize} → ${dstSize}` : (srcSize ?? dstSize ?? "—");
+  const viewportTitle = [
+    adb.physical_size ? `Physical: ${adb.physical_size[0]}×${adb.physical_size[1]}` : null,
+    adb.override_size ? `Override: ${adb.override_size[0]}×${adb.override_size[1]}` : null,
+    adb.cutout_top != null ? `Cutout top: ${adb.cutout_top}px` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  const batteryTone: Tone =
+    adb.battery_level == null ? "muted" : adb.battery_level <= 20 ? "warn" : "ok";
+  const tempTone: Tone =
+    adb.temperature_c == null ? "muted" : adb.temperature_c >= 42 ? "warn" : "ok";
+
+  const pktText =
+    adb.video_packets != null || adb.decoded_frames != null
+      ? `${adb.video_packets?.toLocaleString() ?? "—"} / ${adb.decoded_frames?.toLocaleString() ?? "—"}`
+      : "—";
+
+  return (
+    <PropList
+      rows={[
+        [
+          "Device",
+          <span key="dev" className="font-mono text-xs" title={adb.serial ?? undefined}>
+            {deviceLabel || adb.serial || "—"}
+          </span>,
+        ],
+        ...(adb.serial && deviceLabel
+          ? [
+              [
+                "Serial",
+                <span key="ser" className="font-mono text-xs text-muted-foreground">
+                  {adb.serial}
+                </span>,
+              ] as [string, ReactNode],
+            ]
+          : []),
+        [
+          "Battery",
+          adb.battery_level != null ? (
+            <span key="bat" className="inline-flex items-center gap-1.5 tabular-nums">
+              <span className={cn("font-mono text-xs", batteryTone === "warn" && "text-warning")}>
+                {adb.battery_level}%
+              </span>
+              {adb.charging && (
+                <StatusBadge tone="ok">
+                  <Zap className="size-2.5" />
+                  charging
+                </StatusBadge>
+              )}
+            </span>
+          ) : (
+            "—"
+          ),
+        ],
+        [
+          "Temp",
+          adb.temperature_c != null ? (
+            <span
+              key="tmp"
+              className={cn("font-mono text-xs tabular-nums", tempTone === "warn" && "text-warning")}
+            >
+              {adb.temperature_c.toFixed(1)} °C
+            </span>
+          ) : (
+            "—"
+          ),
+        ],
+        [
+          "Viewport",
+          <span key="vp" className="font-mono text-xs tabular-nums" title={viewportTitle || undefined}>
+            {viewportText}
+          </span>,
+        ],
+        [
+          "Audio",
+          <span key="aud" className="font-mono text-xs">
+            {adb.audio_source || "—"}
+          </span>,
+        ],
+        [
+          "Pkts / frames",
+          <span key="pkts" className="font-mono text-xs tabular-nums">
+            {pktText}
+          </span>,
+        ],
+      ]}
     />
   );
 }

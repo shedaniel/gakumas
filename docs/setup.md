@@ -239,8 +239,8 @@ echo '764eb6f79811d5211fe9df341120882ba9994c7a61b897d7bf3fb662e53bc536  <repo>/d
 | `GK_BACKEND` | `x11` | `adb` for Android phone via `scrcpy-server`, `x11` for DW-Proton/Xwayland |
 | `GK_ADB_SERIAL` | `""` | Device serial; empty auto-picks the single online `adb devices` entry |
 | `GK_ADB_PACKAGE` | `com.bandainamcoent.idolmaster_gakuen` | Android package launched/monitored/force-stopped by `AdbGame` |
-| `GK_ADB_CROP` | `auto` | Viewport normalization to canonical `540×960` / `960×540`: `auto` (on-device 9:16 crop in `scrcpy-server`), `host-auto` (full capture + host 9:16 crop), `none` (stretch), or explicit `x,y,w,h` / `w:h:x:y` |
-| `GK_ADB_WM_SIZE` | `""` | Optional `wm size WxH` (e.g. `1080x1920`) applied on start and reset via `wm size reset` on clean shutdown |
+| `GK_ADB_CROP` | `auto` | Viewport normalization to canonical `540×960` / `960×540`: `none` (recommended with `GK_ADB_WM_SIZE=1080x1920` on tall `>16:9` phones), `auto` (on-device 9:16 crop — clips top/bottom UI on full-screen `19.5:9` phones like `CPH2723`), `host-auto` (full capture + host 9:16 crop), or explicit `x,y,w,h` / `w:h:x:y` |
+| `GK_ADB_WM_SIZE` | `""` | Recommended `1080x1920` for tall (`>16:9`) phones: applies `wm size 1080x1920` on start so Unity renders native `9:16` with zero clipping and exact `540×960` geometry, and runs `wm size reset` on clean shutdown |
 | `GK_ADB_MAX_SIZE` | `960` | `scrcpy-server` `max_size` (with `min_size_alignment=4`, gives exact `540×960` / `960×540`) |
 | `GK_ADB_BITRATE_KBPS` | `4000` | Hardware H.264 stream bitrate on the phone |
 | `GK_ADB_AUDIO` | `1` | Enable Opus audio from `scrcpy-server` (`0` disables; also auto-disables cleanly if device refuses audio) |
@@ -261,7 +261,9 @@ systemctl --user restart gk-perception gk-actions
 To switch back to X11/Proton, remove `~/.config/gk/backend.env`, disable `gk-gamehost-adb`, enable `gk-gamehost`, and restart `gk-perception gk-actions`.
 
 5. **Verify**:
+   - **Framing note for tall (`>16:9`) phones (`CPH2723` finding):** Gakumas renders full-screen across `1216×2640` with interactive UI spanning `y ≈ 135..2580`, so `GK_ADB_CROP=auto` clips top/bottom chrome (`Ver.`, `メニュー`). Use `GK_ADB_WM_SIZE=1080x1920` + `GK_ADB_CROP=none` (the default in [ops/gk-gamehost-adb.env.example](../ops/gk-gamehost-adb.env.example)) so Unity lays out native `9:16` with zero clipping and exact `540×960` frames.
    - `curl -s localhost:7000/api/status | jq '.status.payload | {display, capture: .capture.region}'` should show `"backend": "adb"`, `"alive": true`, battery/temp/charging/screen_on, and `"region": {"x": 0, "y": 0, "w": 540, "h": 960, "full": false}` (or `960×540` in landscape).
+   - `curl -s 'localhost:7000/api/host/status?unit=gk-gamehost-adb&lines=40' | jq '{adb, unit: (.systemd.units[] | select(.unit=="gk-gamehost-adb"))}'` (and `#/host` in the web console) shows live phone health (model, serial, Android version, battery/charging, temperature, `1080×1920 → 540×960` viewport, `scrcpy:opus`, packet/frame counters) and `gk-gamehost-adb` journal tails.
    - `curl -o /tmp/adb.jpg localhost:7000/api/frame.jpg` returns a `540×960` JPEG snapshot.
    - Offline unit tests: `uv run --with pytest --directory server pytest tests/gamehost/ -q`.
 

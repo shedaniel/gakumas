@@ -470,6 +470,7 @@ async def host_status(request: Request):
         lines=lines,
         last_queue=hub.last_queue,
         layers=hub.layer_status(),
+        last_status=hub.last_status,
     )
     return JSONResponse(payload, headers={"Cache-Control": "no-cache"})
 
