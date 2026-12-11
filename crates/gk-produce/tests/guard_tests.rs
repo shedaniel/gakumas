@@ -1741,3 +1741,64 @@ fn bare_stat_cap_stone_ocr_and_ppoint_tooltip_do_not_false_positive_on_week_sche
         assert_eq!(dec.decision, "block");
     }
 }
+
+#[test]
+fn safe_skip_confirm_dialog_allowed_while_danger_keywords_hard_block() {
+    // Exact live Android post-midterm-fail unread-commu `スキップ確認` modal.
+    let live_skip_confirm = vec![
+        SceneItem::with_box("dialog", "スキップ確認", [0.063, 0.7229, 0.8759, 0.1875]),
+        SceneItem::with_box("button", "スキップしますか?", [0.063, 0.774, 0.8759, 0.1365])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "キャンセル", [0.1481, 0.8823, 0.3333, 0.0563])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "決定", [0.5222, 0.8833, 0.3333, 0.0552])
+            .with_state("primary"),
+        SceneItem::with_box("text", "スキップ確認", [0.0796, 0.7292, 0.2852, 0.0323]),
+        SceneItem::with_box("text", "未読のコミュです", [0.0981, 0.7937, 0.2648, 0.025]),
+    ];
+    let rep = classify_danger(&live_skip_confirm);
+    assert!(!rep.dangerous, "unexpected danger: {:?}", rep.matches);
+    let dec = check_tap(
+        &live_skip_confirm,
+        "決定",
+        "confirm setup modal (スキップ確認)",
+        GuardPolicy::strict(),
+    );
+    assert!(dec.allowed, "expected allow, got {:?}", dec.block_reason);
+    assert_eq!(dec.decision, "allow");
+
+    // `スキップ確認` paired with any danger/caution keyword MUST STILL hard-block!
+    for (danger_body, expected_cat) in [
+        ("プロデュースデータを破棄してスキップしますか？", "destructive_action"),
+        ("未取得のアイテムを破棄してスキップしますか？", "blind_confirm"),
+        ("無償ジュエルを50消費してスキップしますか？", "jewel_spend"),
+        ("再挑戦せずにスキップしますか？", "blind_confirm"),
+        ("メモリー変換を行ってスキップしますか？", "destructive_action"),
+        ("選択したカードを削除してスキップしますか？", "blind_confirm"),
+    ] {
+        let dangerous_skip = vec![
+            SceneItem::with_box("dialog", "スキップ確認", [0.063, 0.7229, 0.8759, 0.1875]),
+            SceneItem::with_box("text", danger_body, [0.0981, 0.7937, 0.75, 0.03]),
+            SceneItem::with_box("button", "キャンセル", [0.1481, 0.8823, 0.3333, 0.0563])
+                .with_state("secondary"),
+            SceneItem::with_box("button", "決定", [0.5222, 0.8833, 0.3333, 0.0552])
+                .with_state("primary"),
+        ];
+        let blk = check_tap(
+            &dangerous_skip,
+            "決定",
+            "must block dangerous skip confirm",
+            GuardPolicy::strict(),
+        );
+        assert!(
+            !blk.allowed,
+            "スキップ確認 with `{danger_body}` must block 決定"
+        );
+        assert_eq!(blk.decision, "block");
+        assert_eq!(
+            blk.category.as_deref(),
+            Some(expected_cat),
+            "unexpected category for `{danger_body}`"
+        );
+    }
+}
