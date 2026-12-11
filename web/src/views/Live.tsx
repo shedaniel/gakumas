@@ -325,7 +325,7 @@ export function LivePage({ gw }: ViewProps) {
           )}
           {!wide && hasBattle && (
             <TabsContent value="battle" className="min-h-0">
-              <LiveBattle live={live} />
+              <LiveBattle live={live} produce={produce} />
             </TabsContent>
           )}
           <TabsContent value="scene" className="min-h-0">
@@ -380,13 +380,13 @@ export function LivePage({ gw }: ViewProps) {
                   <LiveProduce live={produce} hideHeader />
                 </TabsContent>
                 <TabsContent value="battle" className="min-h-0 flex-1">
-                  <LiveBattle live={live} />
+                  <LiveBattle live={live} produce={produce} />
                 </TabsContent>
               </Tabs>
             ) : shownAssist === "produce" ? (
               <LiveProduce live={produce} />
             ) : (
-              <LiveBattle live={live} />
+              <LiveBattle live={live} produce={produce} />
             )}
           </ResizablePanel>
         </>
