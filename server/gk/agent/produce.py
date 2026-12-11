@@ -18,6 +18,7 @@ Registered procedures (`actions.py`):
 from __future__ import annotations
 
 import asyncio
+from difflib import SequenceMatcher
 from functools import lru_cache
 import inspect
 import json
@@ -39,7 +40,7 @@ from gk.agent.produce_guard import (
     _report_from_rust,
 )
 from gk.agent.scene import El, View, fix_ocr, like, norm
-from gk.exam import _rust, produce_master, produce_pick, rulelang
+from gk.exam import _rust, customs, produce_master, produce_pick, rulelang
 from gk.proto import envelope
 
 if TYPE_CHECKING:
@@ -58,6 +59,7 @@ LEGEND_MIDTERM_WEEK = 10
 LEGEND_STAT_CAPS: dict[str, int] = {"vo": 3000, "da": 3000, "vi": 3000}
 LEGEND_CONSULT_THRESHOLD = 180
 LEGEND_STAMINA_FLOOR_RATIO = 0.32
+TOKUBETSU_MAX_PER_VISIT = 2
 LEGEND_OIKOMI_FLOOR_RATIO = 0.55
 
 # Non-Legend difficulties that `produce-play` must never select (includes PP-OCR truncations).
@@ -1259,35 +1261,66 @@ class DrinkPickScreen:
 
 
 @dataclass
+class CustomOptionRow:
+    text: str
+    cost: int | None = None
+    dimmed: bool = False
+    selected: bool = False
+    el: El | None = None
+    point: tuple[float, float] = (0.5, 0.5)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "text": self.text,
+            "cost": self.cost,
+            "dimmed": self.dimmed,
+            "selected": self.selected,
+            "point": list(self.point),
+        }
+
+
+@dataclass
 class ConsultScreen:
     p_points: int | None = None
     cards: list[OfferCandidate] = field(default_factory=list)
     drinks: list[OfferCandidate] = field(default_factory=list)
+    custom_options: list[CustomOptionRow] = field(default_factory=list)
     upgrade_el: El | None = None
     delete_el: El | None = None
     exchange_el: El | None = None
+    customize_el: El | None = None
     exit_el: El | None = None
+    cancel_el: El | None = None
     confirm_el: El | None = None
     upgrade_cost: int | None = None
     delete_cost: int | None = None
     selected_name: str | None = None
     is_exchange_confirm: bool = False
+    is_customize_confirm: bool = False
     is_exit_confirm: bool = False
+    is_tokubetsu_shido: bool = False
+    is_custom_picker: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "p_points": self.p_points,
             "cards": [c.to_dict() for c in self.cards],
             "drinks": [d.to_dict() for d in self.drinks],
+            "custom_options": [o.to_dict() for o in self.custom_options],
             "can_upgrade": self.upgrade_el is not None,
             "can_delete": self.delete_el is not None,
             "can_exchange": self.exchange_el is not None,
+            "can_customize": self.customize_el is not None,
             "can_exit": self.exit_el is not None,
+            "can_cancel": self.cancel_el is not None,
             "has_confirm": self.confirm_el is not None,
             "confirm_enabled": self.confirm_el is not None and self.confirm_el.state == "primary",
             "selected_name": self.selected_name,
             "is_exchange_confirm": self.is_exchange_confirm,
+            "is_customize_confirm": self.is_customize_confirm,
             "is_exit_confirm": self.is_exit_confirm,
+            "is_tokubetsu_shido": self.is_tokubetsu_shido,
+            "is_custom_picker": self.is_custom_picker,
             "upgrade_cost": self.upgrade_cost,
             "delete_cost": self.delete_cost,
         }
@@ -1443,6 +1476,32 @@ def parse_drink_offers(scene: Any, *, drink_names: Sequence[str] | None = None) 
     )
 
 
+def _custom_option_from_rust(v: View, raw: Mapping[str, Any]) -> CustomOptionRow:
+    idx = raw.get("element_index")
+    if isinstance(idx, int) and 0 <= idx < len(v.elements):
+        el: El | None = v.elements[idx]
+        point = el.centre
+    else:
+        bx = raw.get("box_xywh") or (0.1, 0.4, 0.8, 0.08)
+        box = (float(bx[0]), float(bx[1]), float(bx[2]), float(bx[3]))
+        pt = raw.get("point") or (box[0] + box[2] / 2.0, box[1] + box[3] / 2.0)
+        point = (float(pt[0]), float(pt[1]))
+        el = El(
+            kind="button",
+            box=box,
+            text=str(raw.get("text") or ""),
+            state=str(raw.get("state") or ""),
+        )
+    return CustomOptionRow(
+        text=str(raw.get("text") or ""),
+        cost=int(raw["cost"]) if raw.get("cost") is not None else None,
+        dimmed=bool(raw.get("dimmed", False)),
+        selected=bool(raw.get("selected", False)),
+        el=el,
+        point=point,
+    )
+
+
 def parse_consult_screen(
     scene: Any,
     *,
@@ -1466,16 +1525,22 @@ def parse_consult_screen(
         p_points=int(raw["p_points"]) if raw.get("p_points") is not None else None,
         cards=[_offer_from_rust(v, c) for c in (raw.get("cards") or ())],
         drinks=[_offer_from_rust(v, d) for d in (raw.get("drinks") or ())],
+        custom_options=[_custom_option_from_rust(v, o) for o in (raw.get("custom_options") or ())],
         upgrade_el=_el_from_target(v, raw.get("upgrade_el")),
         delete_el=_el_from_target(v, raw.get("delete_el")),
         exchange_el=_el_from_target(v, raw.get("exchange_el")),
+        customize_el=_el_from_target(v, raw.get("customize_el")),
         exit_el=_el_from_target(v, raw.get("exit_el")),
+        cancel_el=_el_from_target(v, raw.get("cancel_el")),
         confirm_el=_el_from_target(v, raw.get("confirm_el")),
         upgrade_cost=int(raw["upgrade_cost"]) if raw.get("upgrade_cost") is not None else None,
         delete_cost=int(raw["delete_cost"]) if raw.get("delete_cost") is not None else None,
         selected_name=raw.get("selected_name"),
         is_exchange_confirm=bool(raw.get("is_exchange_confirm", False)),
+        is_customize_confirm=bool(raw.get("is_customize_confirm", False)),
         is_exit_confirm=bool(raw.get("is_exit_confirm", False)),
+        is_tokubetsu_shido=bool(raw.get("is_tokubetsu_shido", False)),
+        is_custom_picker=bool(raw.get("is_custom_picker", False)),
     )
 
 
@@ -1633,6 +1698,7 @@ class ProduceState:
     deck: list[str] = field(default_factory=list)
     items: list[str] = field(default_factory=list)
     drinks: list[str] = field(default_factory=list)
+    custom_cards: dict[str, dict[str, Any]] = field(default_factory=dict)
     consult_upgrade_count: int = 0
     consult_delete_count: int = 0
     consult_bought_slots: list[list[int]] = field(default_factory=list)
@@ -1641,6 +1707,13 @@ class ProduceState:
     consult_unupgradeable_slots: list[list[int]] = field(default_factory=list)
     consult_last_upgrade_slot: list[int] | None = None
     consult_skip_actions: set[str] = field(default_factory=set)
+    tokubetsu_customize_count: int = 0
+    tokubetsu_tried_slots: list[list[int]] = field(default_factory=list)
+    tokubetsu_target_card: str | None = None
+    tokubetsu_target_option: str | None = None
+    tokubetsu_selected_slot: list[int] | None = None
+    tokubetsu_pending_variant: dict[str, Any] | None = None
+    tokubetsu_pending_cost: int | None = None
     setup_preset_cycles: dict[str, int] = field(default_factory=dict)
     setup_presets_checked: dict[str, list[str]] = field(default_factory=dict)
     setup_idol_steps: int = 0
@@ -1771,6 +1844,13 @@ class ProduceState:
         self.consult_unupgradeable_slots.clear()
         self.consult_last_upgrade_slot = None
         self.consult_skip_actions.clear()
+        self.tokubetsu_customize_count = 0
+        self.tokubetsu_tried_slots.clear()
+        self.tokubetsu_target_card = None
+        self.tokubetsu_target_option = None
+        self.tokubetsu_selected_slot = None
+        self.tokubetsu_pending_variant = None
+        self.tokubetsu_pending_cost = None
 
     def mark_consult_slot_bought(self, slot: Sequence[int] | None) -> None:
         if slot is None or len(slot) < 2:
@@ -1872,6 +1952,7 @@ class ProduceState:
             "midterm_week": self.midterm_week,
             "exam_kind": exam_kind,
             "deck": list(self.deck),
+            "custom": {str(k): dict(v) for k, v in self.custom_cards.items()},
             "stats": eval_stats,
             "stamina": exam_stamina,
             "max_stamina": exam_stamina,
@@ -1914,6 +1995,7 @@ class ProduceState:
             "deck": list(self.deck),
             "items": list(self.items),
             "drinks": list(self.drinks),
+            "custom_cards": {str(k): dict(v) for k, v in self.custom_cards.items()},
             "consult_upgrade_count": self.consult_upgrade_count,
             "consult_delete_count": self.consult_delete_count,
             "last_battle_spec": self.last_battle_spec,
@@ -1925,6 +2007,78 @@ class ProduceState:
             "guard_audit": list(self.guard_audit),
             "guard_block": self.guard_block,
         }
+
+    @classmethod
+    def from_dict(cls, raw: Mapping[str, Any]) -> ProduceState:
+        """Restore a persisted `ProduceState` from `to_dict()` JSON."""
+        raw_stats = raw.get("stats")
+        stats = (
+            {str(k): int(v) for k, v in raw_stats.items()}
+            if isinstance(raw_stats, Mapping)
+            else {"vo": 100, "da": 100, "vi": 100}
+        )
+        raw_weights = raw.get("stat_weights")
+        stat_weights = (
+            {str(k): float(v) for k, v in raw_weights.items()}
+            if isinstance(raw_weights, Mapping)
+            else {"vo": 1.0, "da": 1.0, "vi": 1.0}
+        )
+        raw_custom = raw.get("custom_cards")
+        custom_cards = (
+            {str(k): dict(v) for k, v in raw_custom.items() if isinstance(v, Mapping)}
+            if isinstance(raw_custom, Mapping)
+            else {}
+        )
+        st = cls(
+            run_id=str(raw.get("run_id") or "restored"),
+            scenario=str(raw.get("scenario") or DEFAULT_SCENARIO),
+            difficulty=str(raw.get("difficulty") or DEFAULT_DIFFICULTY),
+            idol=str(raw.get("idol") or ""),
+            plan=str(raw.get("plan") or ""),
+            specialty=str(raw.get("specialty") or ""),
+            family=str(raw.get("family") or ""),
+            dry_run=bool(raw.get("dry_run", True)),
+            status=str(raw.get("status") or "running"),
+            started_at=float(raw.get("started_at") or time.time()),
+            updated_at=float(raw.get("updated_at") or time.time()),
+            week=int(raw.get("week") or 1),
+            total_weeks=int(raw.get("total_weeks") or LEGEND_TOTAL_WEEKS),
+            midterm_week=int(raw.get("midterm_week") or LEGEND_MIDTERM_WEEK),
+            weeks_remaining=(
+                int(raw["weeks_remaining"]) if raw.get("weeks_remaining") is not None else None
+            ),
+            weeks_to_exam=(
+                int(raw["weeks_to_exam"]) if raw.get("weeks_to_exam") is not None else None
+            ),
+            stamina=int(raw.get("stamina") if raw.get("stamina") is not None else 30),
+            max_stamina=int(raw.get("max_stamina") if raw.get("max_stamina") is not None else 40),
+            p_points=int(raw.get("p_points") or 0),
+            stats=stats,
+            stat_weights=stat_weights,
+            deck=[str(c) for c in (raw.get("deck") or ())],
+            items=[str(it) for it in (raw.get("items") or ())],
+            drinks=[str(d) for d in (raw.get("drinks") or ())],
+            custom_cards=custom_cards,
+            consult_upgrade_count=int(raw.get("consult_upgrade_count") or 0),
+            consult_delete_count=int(raw.get("consult_delete_count") or 0),
+            last_battle_spec=(
+                dict(raw["last_battle_spec"])
+                if isinstance(raw.get("last_battle_spec"), Mapping)
+                else None
+            ),
+            final_rank=str(raw["final_rank"]) if raw.get("final_rank") is not None else None,
+            final_score=int(raw["final_score"]) if raw.get("final_score") is not None else None,
+            memory_generated=bool(raw.get("memory_generated", False)),
+            post_produce=bool(raw.get("post_produce", False)),
+            history=[dict(h) for h in (raw.get("history") or ()) if isinstance(h, Mapping)],
+            guard_audit=[dict(a) for a in (raw.get("guard_audit") or ()) if isinstance(a, Mapping)],
+            guard_block=(
+                dict(raw["guard_block"])
+                if isinstance(raw.get("guard_block"), Mapping)
+                else None
+            ),
+        )
+        return st
 
 
 def make_run_id(scenario: str = DEFAULT_SCENARIO, idol: str = "", difficulty: str = DEFAULT_DIFFICULTY) -> str:
@@ -2480,6 +2634,469 @@ def _plan_deck_removal_pick(
             "point": list(cancel_el.centre),
             "reason": f"cancel {mode} picker (no visible deck candidate)",
         }
+
+
+def _custom_entry_for_card(card_name: str, mcustoms: Mapping[str, dict[str, Any]]) -> dict[str, Any] | None:
+    if not card_name or not mcustoms:
+        return None
+    return mcustoms.get(customs.fold(card_name))
+
+
+def _current_custom_pick_counts(
+    entry: Mapping[str, Any],
+    rec: Mapping[str, Any] | None,
+) -> list[int]:
+    opts = entry.get("options") or ()
+    n_opts = len(opts)
+    if n_opts == 0:
+        return []
+    if isinstance(rec, Mapping):
+        raw_counts = rec.get("pick_counts")
+        if isinstance(raw_counts, Sequence) and not isinstance(raw_counts, (str, bytes)) and len(raw_counts) == n_opts:
+            return [int(x) for x in raw_counts]
+        raw_picks = rec.get("picks")
+        if isinstance(raw_picks, Sequence) and not isinstance(raw_picks, (str, bytes)) and raw_picks:
+            label = str(raw_picks[0])
+            for v in entry.get("variants") or ():
+                vp = v.get("picks") or ()
+                if len(vp) == n_opts and customs._pick_label(dict(entry), list(vp)) == label:
+                    return [int(x) for x in vp]
+    return [0] * n_opts
+
+
+def _next_custom_steps(
+    card_name: str,
+    entry: Mapping[str, Any],
+    custom_cards: Mapping[str, Any],
+    budget: int,
+) -> list[dict[str, Any]]:
+    opts = entry.get("options") or ()
+    if not opts:
+        return []
+    cur_picks = _current_custom_pick_counts(entry, custom_cards.get(card_name))
+    variants_by_picks = {
+        tuple(int(x) for x in v["picks"]): v
+        for v in (entry.get("variants") or ())
+        if len(v.get("picks") or ()) == len(opts)
+    }
+    steps: list[dict[str, Any]] = []
+    for i, opt in enumerate(opts):
+        cur_lv = cur_picks[i]
+        points = opt.get("points") or ()
+        if cur_lv >= len(points):
+            continue
+        cost = int(points[cur_lv])
+        if cost > budget:
+            continue
+        next_picks = list(cur_picks)
+        next_picks[i] = cur_lv + 1
+        variant = variants_by_picks.get(tuple(next_picks))
+        if variant is None:
+            continue
+        step_label = f"{opt['label']}{'' if len(points) == 1 else f' Lv{cur_lv + 1}'}"
+        record = customs.master_variant(dict(entry), variant)
+        record["pick_counts"] = list(next_picks)
+        steps.append({
+            "option_index": i,
+            "option_label": str(opt["label"]),
+            "step_label": step_label,
+            "cost": cost,
+            "next_picks": next_picks,
+            "variant": variant,
+            "record": record,
+        })
+    return steps
+
+
+def _min_custom_step_cost(
+    card_names: Sequence[str],
+    mcustoms: Mapping[str, dict[str, Any]],
+    custom_cards: Mapping[str, Any],
+) -> int | None:
+    best: int | None = None
+    seen: set[str] = set()
+    for name in card_names:
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        entry = _custom_entry_for_card(name, mcustoms)
+        if not entry:
+            continue
+        for step in _next_custom_steps(name, entry, custom_cards, 10**9):
+            c = int(step["cost"])
+            if best is None or c < best:
+                best = c
+    return best
+
+
+def _match_custom_option_row(
+    row_text: str,
+    steps: Sequence[Mapping[str, Any]],
+) -> dict[str, Any] | None:
+    clean_row = _clean(re.sub(r"P\s*\d+|Lv\s*\d+", "", row_text, flags=re.IGNORECASE))
+    if not clean_row:
+        return None
+    row_base = re.sub(r"[+\-＋－\d]+", "", clean_row)
+    best: tuple[tuple[int, float, int], dict[str, Any]] | None = None
+    for step in steps:
+        label = _clean(str(step.get("option_label") or ""))
+        if not label:
+            continue
+        label_base = label.rstrip("+")
+        if clean_row == label or clean_row.startswith(label):
+            score = (3, 1.0, len(label))
+        elif label in clean_row or (label_base and label_base in clean_row):
+            score = (2, 1.0, len(label))
+        elif len(clean_row) >= 4 and clean_row in label:
+            score = (1, len(clean_row) / max(1, len(label)), len(label))
+        else:
+            ratio = SequenceMatcher(None, row_base or clean_row, label_base or label).ratio()
+            if ratio < 0.70:
+                continue
+            score = (0, ratio, len(label))
+        if best is None or score > best[0]:
+            best = (score, dict(step))
+    return best[1] if best is not None else None
+
+
+def _tokubetsu_fallback_variant_for(
+    card_name: str | None,
+    option_label: str | None,
+    custom_cards: Mapping[str, Any],
+    budget: int,
+) -> dict[str, Any] | None:
+    if not card_name or not option_label:
+        return None
+    mcustoms = customs.master_customs()
+    entry = _custom_entry_for_card(card_name, mcustoms)
+    if not entry:
+        return None
+    steps = _next_custom_steps(card_name, entry, custom_cards, max(budget, 10**6))
+    matched = _match_custom_option_row(option_label, steps)
+    return dict(matched["record"]) if matched is not None else None
+
+
+def _plan_tokubetsu_shido(
+    v: View,
+    cs: ConsultScreen,
+    st: ProduceState,
+    result: dict[str, Any],
+    *,
+    deals: int,
+) -> dict[str, Any]:
+    """Plan the next guarded tap inside 特別指導 (hub, 3-option picker, or confirm modal)."""
+    del v
+    budget = st.p_points
+
+    if cs.is_customize_confirm and cs.confirm_el is not None:
+        target_card = st.tokubetsu_target_card or cs.selected_name
+        variant = st.tokubetsu_pending_variant
+        if variant is None:
+            variant = _tokubetsu_fallback_variant_for(
+                target_card,
+                st.tokubetsu_target_option,
+                st.custom_cards,
+                budget,
+            )
+        result["recommendation"] = {
+            "best": {
+                "kind": "confirm_customize",
+                "target": target_card,
+                "option": st.tokubetsu_target_option,
+                "cost": st.tokubetsu_pending_cost,
+                "variant": variant,
+            },
+            "options": [],
+        }
+        result["planned_tap"] = {
+            "label": cs.confirm_el.text,
+            "point": list(cs.confirm_el.centre),
+            "reason": f"confirm 特別指導 customization ({target_card or 'card'})",
+        }
+        return result
+
+    mcustoms = customs.master_customs()
+
+    if cs.is_custom_picker:
+        card_name = cs.selected_name or st.tokubetsu_target_card
+        entry = _custom_entry_for_card(card_name, mcustoms) if card_name else None
+        steps = (
+            _next_custom_steps(card_name, entry, st.custom_cards, budget)
+            if card_name and entry
+            else []
+        )
+        matched_pairs: list[tuple[CustomOptionRow, dict[str, Any]]] = []
+        used_step_labels: set[str] = set()
+        for row in cs.custom_options:
+            if row.dimmed or (row.cost is not None and row.cost > budget):
+                continue
+            step = _match_custom_option_row(row.text, steps)
+            if step is None or step["step_label"] in used_step_labels:
+                continue
+            used_step_labels.add(step["step_label"])
+            matched_pairs.append((row, step))
+
+        if card_name and matched_pairs:
+            eval_cfg = st.to_state_cfg()
+            if card_name not in eval_cfg["deck"]:
+                eval_cfg["deck"] = list(eval_cfg["deck"]) + [card_name]
+            ranked = produce_pick.rank_customs(
+                eval_cfg,
+                card_name,
+                [(s["step_label"], s["variant"]) for _, s in matched_pairs],
+                allow_skip=True,
+                deals=deals,
+            )
+            options_summary = [
+                {
+                    "kind": "custom_option",
+                    "target": card_name,
+                    "step_label": r.candidate,
+                    "delta_vs_base": round(r.delta_vs_base, 2),
+                }
+                for r in ranked
+                if r.candidate is not None
+            ]
+            top = next((r for r in ranked if r.candidate is not None), None)
+            if top is not None and top.delta_vs_base > 0:
+                best_row, best_step = next(
+                    (row, s) for row, s in matched_pairs if s["step_label"] == top.candidate
+                )
+                eff_cost = best_row.cost if best_row.cost is not None else best_step["cost"]
+                best_payload = {
+                    "kind": "select_custom_option",
+                    "target": card_name,
+                    "option": best_step["option_label"],
+                    "step_label": best_step["step_label"],
+                    "cost": eff_cost,
+                    "variant": best_step["record"],
+                    "delta_vs_base": round(top.delta_vs_base, 2),
+                }
+                confirm_primary = cs.confirm_el is not None and cs.confirm_el.state == "primary"
+                if confirm_primary and (
+                    best_row.selected or st.tokubetsu_target_option == best_step["option_label"]
+                ):
+                    confirm_payload = {**best_payload, "kind": "tap_customize_confirm"}
+                    result["recommendation"] = {"best": confirm_payload, "options": options_summary}
+                    result["planned_tap"] = {
+                        "label": cs.confirm_el.text,
+                        "point": list(cs.confirm_el.centre),
+                        "reason": (
+                            f"apply 特別指導 customization {best_step['step_label']} "
+                            f"on {card_name} (delta={top.delta_vs_base:+.1f})"
+                        ),
+                    }
+                    return result
+                result["recommendation"] = {"best": best_payload, "options": options_summary}
+                result["planned_tap"] = {
+                    "label": best_row.text,
+                    "point": list(best_row.point),
+                    "reason": (
+                        f"select 特別指導 option {best_step['step_label']} "
+                        f"for {card_name} (delta={top.delta_vs_base:+.1f})"
+                    ),
+                }
+                return result
+
+        # No positive affordable option or OCR missed options: mark card slot tried and cancel.
+        if st.tokubetsu_selected_slot is not None and st.tokubetsu_selected_slot not in st.tokubetsu_tried_slots:
+            st.tokubetsu_tried_slots.append(list(st.tokubetsu_selected_slot))
+        st.tokubetsu_selected_slot = None
+        st.tokubetsu_target_card = None
+        st.tokubetsu_target_option = None
+        st.tokubetsu_pending_variant = None
+        st.tokubetsu_pending_cost = None
+        escape_el = cs.cancel_el or cs.exit_el
+        if escape_el is not None:
+            result["recommendation"] = {
+                "best": {
+                    "kind": "cancel_custom_picker",
+                    "target": card_name,
+                    "reason": "no positive affordable customization option",
+                },
+                "options": [],
+            }
+            result["planned_tap"] = {
+                "label": escape_el.text,
+                "point": list(escape_el.centre),
+                "reason": "cancel 特別指導 option picker (no positive affordable option)",
+            }
+        return result
+
+    # Card-selection / hub screen.
+    customize_primary = cs.customize_el is not None and cs.customize_el.state == "primary"
+    if not customize_primary and st.tokubetsu_selected_slot is not None:
+        if st.tokubetsu_selected_slot not in st.tokubetsu_tried_slots:
+            st.tokubetsu_tried_slots.append(list(st.tokubetsu_selected_slot))
+        st.tokubetsu_selected_slot = None
+        st.tokubetsu_target_card = None
+
+    if st.tokubetsu_customize_count >= TOKUBETSU_MAX_PER_VISIT:
+        if cs.exit_el is not None:
+            result["recommendation"] = {
+                "best": {"kind": "exit", "reason": "特別指導 per-visit customization cap reached"},
+                "options": [],
+            }
+            result["planned_tap"] = {
+                "label": cs.exit_el.text,
+                "point": list(cs.exit_el.centre),
+                "reason": "exit 特別指導 (visit cap reached)",
+            }
+        return result
+
+    tried_set = {tuple(s) for s in st.tokubetsu_tried_slots}
+    avail_tiles = [
+        c for c in cs.cards
+        if tuple(_slot_key(c.point)) not in tried_set and c.el.state != "dim"
+    ]
+    eval_cfg = _picker_eval_state_cfg(st, cs.cards) if cs.cards else st.to_state_cfg()
+    if not cs.cards and cs.selected_name and cs.selected_name not in eval_cfg["deck"]:
+        eval_cfg["deck"] = list(eval_cfg["deck"]) + [cs.selected_name]
+
+    candidate_names: list[str] = []
+    if avail_tiles:
+        candidate_names = list(dict.fromkeys(c.name for c in avail_tiles if c.name in eval_cfg["deck"]))
+    elif not cs.cards and cs.selected_name and customize_primary:
+        candidate_names = [cs.selected_name]
+
+    min_custom_cost = _min_custom_step_cost(candidate_names, mcustoms, st.custom_cards)
+    up_active = (
+        "upgrade" not in st.consult_skip_actions
+        and cs.upgrade_el is not None
+        and cs.upgrade_el.state != "dim"
+    )
+    up_cost = (
+        cs.upgrade_cost
+        if cs.upgrade_cost is not None
+        else (produce_master.consult_cost("upgrade", count=st.consult_upgrade_count) or 100)
+    )
+    if (min_custom_cost is None or budget < min_custom_cost) and (not up_active or budget < up_cost):
+        if cs.exit_el is not None:
+            result["recommendation"] = {
+                "best": {"kind": "exit", "reason": "insufficient P-points or no customizable cards left"},
+                "options": [],
+            }
+            result["planned_tap"] = {
+                "label": cs.exit_el.text,
+                "point": list(cs.exit_el.centre),
+                "reason": "exit 特別指導 (budget or options exhausted)",
+            }
+        return result
+
+    actions_ranked: list[dict[str, Any]] = []
+    for card_name in candidate_names:
+        entry = _custom_entry_for_card(card_name, mcustoms)
+        if not entry:
+            continue
+        steps = _next_custom_steps(card_name, entry, st.custom_cards, budget)
+        if not steps:
+            continue
+        cr = produce_pick.rank_customs(
+            eval_cfg,
+            card_name,
+            [(s["step_label"], s["variant"]) for s in steps],
+            allow_skip=True,
+            deals=deals,
+        )
+        top = next((x for x in cr if x.candidate is not None), None)
+        if top is None or top.delta_vs_base <= 0:
+            continue
+        best_step = next(s for s in steps if s["step_label"] == top.candidate)
+        tile = next(
+            (
+                c for c in avail_tiles
+                if c.name == card_name
+                and st.tokubetsu_selected_slot is not None
+                and _slot_key(c.point) == st.tokubetsu_selected_slot
+            ),
+            None,
+        )
+        if tile is None:
+            tile = next((c for c in avail_tiles if c.name == card_name), None)
+        actions_ranked.append({
+            "kind": "customize",
+            "target": card_name,
+            "option": best_step["option_label"],
+            "step_label": best_step["step_label"],
+            "cost": best_step["cost"],
+            "delta_vs_base": round(top.delta_vs_base, 2),
+            "label": tile.el.text if tile is not None else card_name,
+            "point": list(tile.point) if tile is not None else [0.5, 0.5],
+            "slot": _slot_key(tile.point) if tile is not None else None,
+        })
+
+    if up_active and budget >= up_cost:
+        ur = produce_pick.rank_upgrades(eval_cfg, deals=deals)
+        if ur and ur[0].delta_vs_base > 0:
+            actions_ranked.append({
+                "kind": "upgrade",
+                "target": ur[0].candidate,
+                "delta_vs_base": round(ur[0].delta_vs_base, 2),
+                "price": up_cost,
+                "label": cs.upgrade_el.text,
+                "point": list(cs.upgrade_el.centre),
+            })
+
+    actions_ranked.sort(key=lambda a: a["delta_vs_base"], reverse=True)
+
+    if customize_primary and cs.customize_el is not None and actions_ranked and actions_ranked[0]["kind"] == "customize":
+        best_c = actions_ranked[0]
+        sel_matches = (
+            cs.selected_name is not None
+            and road.name_key(cs.selected_name) == road.name_key(str(best_c["target"]))
+        ) or (
+            cs.selected_name is None
+            and st.tokubetsu_selected_slot is not None
+            and st.tokubetsu_target_card is not None
+            and road.name_key(st.tokubetsu_target_card) == road.name_key(str(best_c["target"]))
+        )
+        if sel_matches:
+            tap_payload = {
+                **best_c,
+                "kind": "tap_customize",
+                "target": cs.selected_name or best_c["target"],
+            }
+            result["recommendation"] = {"best": tap_payload, "options": actions_ranked}
+            result["planned_tap"] = {
+                "label": cs.customize_el.text,
+                "point": list(cs.customize_el.centre),
+                "reason": f"open 特別指導 options for selected {tap_payload['target']}",
+            }
+            return result
+
+    if actions_ranked:
+        best_a = actions_ranked[0]
+        if best_a["kind"] == "customize":
+            rec_best = {**best_a, "kind": "select_custom_card"}
+            result["recommendation"] = {"best": rec_best, "options": actions_ranked}
+            result["planned_tap"] = {
+                "label": best_a["label"],
+                "point": best_a["point"],
+                "reason": (
+                    f"特別指導 select {best_a['target']} "
+                    f"({best_a['step_label']}, delta={best_a['delta_vs_base']:+.1f})"
+                ),
+            }
+        else:
+            result["recommendation"] = {"best": best_a, "options": actions_ranked}
+            result["planned_tap"] = {
+                "label": best_a["label"],
+                "point": best_a["point"],
+                "reason": f"特別指導 upgrade {best_a['target']} (delta={best_a['delta_vs_base']:+.1f})",
+            }
+        return result
+
+    if cs.exit_el is not None:
+        result["recommendation"] = {
+            "best": {"kind": "exit", "reason": "no positive affordable 特別指導 option"},
+            "options": [],
+        }
+        result["planned_tap"] = {
+            "label": cs.exit_el.text,
+            "point": list(cs.exit_el.centre),
+            "reason": "exit 特別指導",
+        }
+    return result
 
 
 def scout_scene(
@@ -3062,6 +3679,9 @@ def scout_scene(
                 "reason": f"confirm 相談 P-point exchange ({pending.get('target') or cs.selected_name or 'item'})",
             }
             return result
+
+        if cs.is_tokubetsu_shido or cs.is_custom_picker or cs.is_customize_confirm:
+            return _plan_tokubetsu_shido(v, cs, st, result, deals=deals)
 
         # 2. If we previously tapped a shop tile to select it, and `交換する` is STILL not primary,
         #    that tile was already sold out (`交換済`) or unselectable — mark it bought so we never loop!
@@ -5436,8 +6056,66 @@ async def produce_play(r: Run) -> str:
                             state.consult_selected_target = None
                         elif bkind == "confirm_exit":
                             state.clear_consult_visit()
+                        elif bkind == "select_custom_card":
+                            slot = best_c.get("slot")
+                            state.tokubetsu_selected_slot = list(slot) if slot is not None else None
+                            state.tokubetsu_target_card = (
+                                str(best_c["target"]) if best_c.get("target") else None
+                            )
+                            state.tokubetsu_target_option = None
+                            state.tokubetsu_pending_variant = None
+                            state.tokubetsu_pending_cost = None
+                        elif bkind == "tap_customize":
+                            if best_c.get("target"):
+                                state.tokubetsu_target_card = str(best_c["target"])
+                        elif bkind in ("select_custom_option", "tap_customize_confirm"):
+                            if best_c.get("target"):
+                                state.tokubetsu_target_card = str(best_c["target"])
+                            state.tokubetsu_target_option = (
+                                str(best_c["option"]) if best_c.get("option") else None
+                            )
+                            variant = best_c.get("variant")
+                            state.tokubetsu_pending_variant = (
+                                dict(variant) if isinstance(variant, Mapping) else None
+                            )
+                            cost = best_c.get("cost")
+                            state.tokubetsu_pending_cost = (
+                                int(cost) if isinstance(cost, int) else None
+                            )
+                        elif bkind == "cancel_custom_picker":
+                            if (
+                                state.tokubetsu_selected_slot is not None
+                                and state.tokubetsu_selected_slot not in state.tokubetsu_tried_slots
+                            ):
+                                state.tokubetsu_tried_slots.append(list(state.tokubetsu_selected_slot))
+                            state.tokubetsu_selected_slot = None
+                            state.tokubetsu_target_card = None
+                            state.tokubetsu_target_option = None
+                            state.tokubetsu_pending_variant = None
+                            state.tokubetsu_pending_cost = None
+                        elif bkind == "confirm_customize":
+                            state.tokubetsu_customize_count += 1
+                            target_card = best_c.get("target") or state.tokubetsu_target_card
+                            variant = best_c.get("variant") or state.tokubetsu_pending_variant
+                            if target_card and isinstance(variant, Mapping):
+                                state.custom_cards[str(target_card)] = dict(variant)
+                            cost = best_c.get("cost")
+                            if not isinstance(cost, int):
+                                cost = state.tokubetsu_pending_cost
+                            if isinstance(cost, int):
+                                state.p_points = max(0, state.p_points - int(cost))
+                            state.tokubetsu_selected_slot = None
+                            state.tokubetsu_target_card = None
+                            state.tokubetsu_target_option = None
+                            state.tokubetsu_pending_variant = None
+                            state.tokubetsu_pending_cost = None
                         elif bkind in ("upgrade", "delete", "exit"):
                             state.consult_selected_target = None
+                            state.tokubetsu_selected_slot = None
+                            state.tokubetsu_target_card = None
+                            state.tokubetsu_target_option = None
+                            state.tokubetsu_pending_variant = None
+                            state.tokubetsu_pending_cost = None
                     elif screen == "upgrade_pick":
                         if rec.get("action") == "confirm_upgrade" and rec.get("upgrade"):
                             if state.upgrade_card(str(rec["upgrade"])):

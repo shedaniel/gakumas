@@ -2185,3 +2185,138 @@ fn test_android_consult_dimmed_exit_button_behind_post_purchase_overlay() {
     assert_eq!(picked.text, "終了");
     assert_eq!(picked.state, "secondary");
 }
+
+#[test]
+fn test_tokubetsu_shido_hub_three_option_picker_and_customize_confirm() {
+    let cards: Vec<String> = ["ファンサ+", "前途洋々+", "アピールの基本", "国民的アイドル+"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    let cat = ScreenCatalog::from_names(&cards, &[], &[]);
+    let opts = InspectOptions::default();
+
+    // 1. Hub / card-selection screen (unselected, dim カスタマイズ, active 強化, ×終了).
+    let hub_unselected = vec![
+        el_state("button", "特别指導", 0.044, 0.019, 0.222, 0.092, "secondary"),
+        el("text", "所持Pポイント 200", 0.52, 0.08, 0.35, 0.03),
+        el("text", "カスタマイズするスキルカードを1つ選んでください", 0.107, 0.292, 0.787, 0.021),
+        el("tile", "ファンサ+", 0.10, 0.45, 0.19, 0.10).with_tile_class("card"),
+        el("tile", "前途洋々+", 0.35, 0.45, 0.19, 0.10).with_tile_class("card"),
+        el("tile", "アピールの基本", 0.60, 0.45, 0.19, 0.10).with_tile_class("card"),
+        el_state("button", "スキルカードを強化", 0.05, 0.76, 0.32, 0.05, "secondary"),
+        el("text", "P 100", 0.12, 0.815, 0.15, 0.025),
+        el_state("button", "カスタマイズ", 0.38, 0.82, 0.32, 0.06, "dim"),
+        el_state("button", "×終了", 0.76, 0.82, 0.20, 0.06, "secondary"),
+    ];
+    let info_hub = inspect_produce_screen(&hub_unselected, &cat, opts);
+    assert_eq!(info_hub.kind, ScreenKind::Consult);
+    assert!(!info_hub.dangerous);
+
+    let cs_hub = parse_consult_shop(&hub_unselected, &cat, None, 0, 0);
+    assert!(cs_hub.is_tokubetsu_shido);
+    assert!(!cs_hub.is_custom_picker);
+    assert!(!cs_hub.is_customize_confirm);
+    assert!(!cs_hub.is_exit_confirm);
+    assert_eq!(cs_hub.p_points, Some(200));
+    assert_eq!(cs_hub.selected_name, None);
+    let hub_names: Vec<&str> = cs_hub.cards.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(hub_names, vec!["ファンサ+", "前途洋々+", "アピールの基本"]);
+    assert!(cs_hub.can_customize);
+    assert_eq!(cs_hub.customize_el.as_ref().map(|e| e.state.as_str()), Some("dim"));
+    assert!(cs_hub.can_upgrade);
+    assert_eq!(cs_hub.upgrade_cost, Some(100));
+    assert!(cs_hub.can_exit);
+    assert_eq!(cs_hub.exit_el.as_ref().map(|e| e.text.as_str()), Some("×終了"));
+
+    // 1b. Hub with selected card preview and primary `→カスタマイズ`.
+    let hub_selected = vec![
+        el_state("button", "特別指導", 0.044, 0.019, 0.222, 0.092, "secondary"),
+        el("text", "所持Pポイント 200", 0.52, 0.08, 0.35, 0.03),
+        el("text", "ファンサ+", 0.30, 0.18, 0.30, 0.04),
+        el("tile", "ファンサ+", 0.10, 0.45, 0.19, 0.10).with_tile_class("card"),
+        el("tile", "前途洋々+", 0.35, 0.45, 0.19, 0.10).with_tile_class("card"),
+        el_state("button", "→カスタマイズ", 0.36, 0.82, 0.34, 0.06, "primary"),
+        el_state("button", "終了", 0.76, 0.82, 0.20, 0.06, "secondary"),
+    ];
+    let cs_sel = parse_consult_shop(&hub_selected, &cat, None, 0, 0);
+    assert!(cs_sel.is_tokubetsu_shido);
+    assert_eq!(cs_sel.selected_name.as_deref(), Some("ファンサ+"));
+    assert_eq!(cs_sel.customize_el.as_ref().map(|e| e.state.as_str()), Some("primary"));
+
+    // 2. 3-option customization picker sub-state (with unaffordable row + selected row).
+    let custom_picker = vec![
+        el_state("button", "特別指導", 0.044, 0.019, 0.222, 0.092, "secondary"),
+        el("text", "所持Pポイント 80", 0.52, 0.08, 0.35, 0.03),
+        el("text", "前途洋々+", 0.15, 0.18, 0.35, 0.04),
+        el_state("button", "パラメータ+11", 0.10, 0.43, 0.55, 0.07, "secondary"),
+        el("text", "P 40", 0.72, 0.45, 0.16, 0.03),
+        el_state("button", "元気+13", 0.10, 0.53, 0.55, 0.07, "primary"),
+        el("text", "P 70", 0.72, 0.55, 0.16, 0.03),
+        el_state("button", "パラメータ上昇回数+", 0.10, 0.63, 0.55, 0.07, "secondary"),
+        el("text", "P 100", 0.72, 0.65, 0.16, 0.03),
+        el_state("button", "キャンセル", 0.126, 0.875, 0.356, 0.062, "secondary"),
+        el_state("button", "カスタマイズする", 0.518, 0.875, 0.356, 0.062, "primary"),
+    ];
+    let info_picker = inspect_produce_screen(&custom_picker, &cat, opts);
+    assert_eq!(info_picker.kind, ScreenKind::Consult);
+    assert!(!info_picker.dangerous);
+
+    let cs_picker = parse_consult_shop(&custom_picker, &cat, None, 0, 0);
+    assert!(cs_picker.is_tokubetsu_shido);
+    assert!(cs_picker.is_custom_picker);
+    assert_eq!(cs_picker.selected_name.as_deref(), Some("前途洋々+"));
+    assert_eq!(cs_picker.p_points, Some(80));
+    assert_eq!(cs_picker.custom_options.len(), 3);
+    assert_eq!(cs_picker.custom_options[0].text, "パラメータ+11");
+    assert_eq!(cs_picker.custom_options[0].cost, Some(40));
+    assert!(!cs_picker.custom_options[0].dimmed);
+    assert!(!cs_picker.custom_options[0].selected);
+    assert_eq!(cs_picker.custom_options[1].text, "元気+13");
+    assert_eq!(cs_picker.custom_options[1].cost, Some(70));
+    assert!(!cs_picker.custom_options[1].dimmed);
+    assert!(cs_picker.custom_options[1].selected);
+    assert_eq!(cs_picker.custom_options[2].text, "パラメータ上昇回数+");
+    assert_eq!(cs_picker.custom_options[2].cost, Some(100));
+    assert!(cs_picker.custom_options[2].dimmed); // 100 > p_points (80)
+    assert_eq!(cs_picker.cancel_el.as_ref().map(|e| e.text.as_str()), Some("キャンセル"));
+    assert_eq!(cs_picker.confirm_el.as_ref().map(|e| e.text.as_str()), Some("カスタマイズする"));
+    assert!(cs_picker.confirm_enabled);
+
+    // 2b. Headerless 3-option picker with `戻る` and `決定` also classifies as Consult.
+    let headerless_picker = vec![
+        el("text", "スキルカード", 0.05, 0.03, 0.30, 0.04),
+        el_state("button", "消費体力減少", 0.10, 0.45, 0.78, 0.07, "secondary"),
+        el("text", "P 40", 0.72, 0.47, 0.16, 0.03),
+        el_state("button", "開始時手札に入る", 0.10, 0.56, 0.78, 0.07, "secondary"),
+        el("text", "P 70", 0.72, 0.58, 0.16, 0.03),
+        el_state("button", "戻る", 0.126, 0.875, 0.356, 0.062, "secondary"),
+        el_state("button", "決定", 0.518, 0.875, 0.356, 0.062, "dim"),
+    ];
+    let info_hl = inspect_produce_screen(&headerless_picker, &cat, opts);
+    assert_eq!(info_hl.kind, ScreenKind::Consult);
+    let cs_hl = parse_consult_shop(&headerless_picker, &cat, None, 0, 0);
+    assert!(cs_hl.is_custom_picker);
+    assert_eq!(cs_hl.custom_options.len(), 2);
+    assert_eq!(cs_hl.cancel_el.as_ref().map(|e| e.text.as_str()), Some("戻る"));
+    assert_eq!(cs_hl.confirm_el.as_ref().map(|e| e.text.as_str()), Some("決定"));
+
+    // 3. Customize confirm modal (`スキルカードカスタマイズ確認` / `カスタマイズ確認` + `Pポイント`).
+    for title in ["カスタマイズ確認", "スキルカードカスタマイズ確認"] {
+        let confirm_modal = vec![
+            el("dialog", title, 0.10, 0.62, 0.80, 0.05),
+            el("text", "Pポイントを70消費してカスタマイズしますか？", 0.10, 0.72, 0.80, 0.04),
+            el_state("button", "キャンセル", 0.126, 0.875, 0.356, 0.062, "secondary"),
+            el_state("button", "カスタマイズする", 0.518, 0.875, 0.356, 0.062, "primary"),
+        ];
+        let info_conf = inspect_produce_screen(&confirm_modal, &cat, opts);
+        assert_eq!(info_conf.kind, ScreenKind::Consult);
+        let cs_conf = parse_consult_shop(&confirm_modal, &cat, None, 0, 0);
+        assert!(cs_conf.is_customize_confirm);
+        assert!(cs_conf.is_tokubetsu_shido);
+        assert!(cs_conf.confirm_enabled);
+        assert_eq!(
+            cs_conf.confirm_el.as_ref().map(|e| e.text.as_str()),
+            Some("カスタマイズする")
+        );
+    }
+}

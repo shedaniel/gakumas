@@ -7664,6 +7664,336 @@ def test_android_week5_consult_dimmed_exit_button_plans_exit_tap_and_passes_guar
     assert audit["in_consult_shop"] is True
 
 
+def test_tokubetsu_shido_end_to_end_customizes_records_and_exits(tmp_path: Path):
+    """End-to-end 特別指導 flow via `produce_play`:
+    1. Hub selects best customizable card (`ファンサ+`), taps `カスタマイズ`,
+    2. 3-option picker picks highest positive-delta option, taps `カスタマイズする`,
+    3. `カスタマイズ確認` modal confirms -> records into `custom_cards` and deducts P-points,
+    4. Second customization hits visit cap (`tokubetsu_customize_count >= 2`) -> taps `×終了` -> `終了する`,
+    5. Persisted `custom_cards` survives `to_dict`/`from_dict` and populates `to_state_cfg()["custom"]`.
+    """
+    from gk.exam import compiler
+
+    hub_unselected = _view(
+        _el("button", "特别指導", 0.044, 0.019, 0.222, 0.092, state="secondary"),
+        _el("text", "所持Pポイント 200", 0.52, 0.08, 0.35, 0.03),
+        _el("text", "カスタマイズするスキルカードを1つ選んでください", 0.107, 0.292, 0.787, 0.021),
+        El("tile", (0.10, 0.45, 0.19, 0.10), "ファンサ+", "", False, "card"),
+        El("tile", (0.35, 0.45, 0.19, 0.10), "アピールの基本", "", False, "card"),
+        El("tile", (0.60, 0.45, 0.19, 0.10), "ポーズの基本", "", False, "card"),
+        _el("button", "カスタマイズ", 0.36, 0.82, 0.34, 0.06, state="dim"),
+        _el("button", "×終了", 0.76, 0.82, 0.20, 0.06, state="secondary"),
+        ts=8000.0,
+    )
+    hub_selected = _view(
+        _el("button", "特別指導", 0.044, 0.019, 0.222, 0.092, state="secondary"),
+        _el("text", "所持Pポイント 200", 0.52, 0.08, 0.35, 0.03),
+        _el("text", "ファンサ+", 0.30, 0.18, 0.30, 0.04),
+        El("tile", (0.10, 0.45, 0.19, 0.10), "ファンサ+", "", False, "card"),
+        El("tile", (0.35, 0.45, 0.19, 0.10), "アピールの基本", "", False, "card"),
+        El("tile", (0.60, 0.45, 0.19, 0.10), "ポーズの基本", "", False, "card"),
+        _el("button", "→カスタマイズ", 0.36, 0.82, 0.34, 0.06, state="primary"),
+        _el("button", "×終了", 0.76, 0.82, 0.20, 0.06, state="secondary"),
+        ts=8001.0,
+    )
+    # Determine which option rank_customs prefers for ファンサ+ on the Sense deck.
+    probe_st = produce.ProduceState(run_id="probe", plan="センス", p_points=200)
+    probe_st.add_card("ファンサ+")
+    picker_unselected = _view(
+        _el("button", "特別指導", 0.044, 0.019, 0.222, 0.092, state="secondary"),
+        _el("text", "所持Pポイント 200", 0.52, 0.08, 0.35, 0.03),
+        _el("text", "ファンサ+", 0.15, 0.18, 0.35, 0.04),
+        _el("button", "好調追加", 0.10, 0.43, 0.55, 0.07, state="secondary"),
+        _el("text", "P 70", 0.72, 0.45, 0.16, 0.03),
+        _el("button", "絶好調追加", 0.10, 0.53, 0.55, 0.07, state="secondary"),
+        _el("text", "P 70", 0.72, 0.55, 0.16, 0.03),
+        _el("button", "パラメータ+", 0.10, 0.63, 0.55, 0.07, state="secondary"),
+        _el("text", "P 40", 0.72, 0.65, 0.16, 0.03),
+        _el("button", "キャンセル", 0.126, 0.875, 0.356, 0.062, state="secondary"),
+        _el("button", "カスタマイズする", 0.518, 0.875, 0.356, 0.062, state="dim"),
+        ts=8002.0,
+    )
+    probe_rep = produce.scout_scene(picker_unselected, probe_st, deals=8)
+    best_opt_1 = probe_rep["planned_tap"]["label"]
+    best_cost_1 = int(probe_rep["recommendation"]["best"]["cost"])
+    rem_p_1 = 200 - best_cost_1
+
+    picker_selected = _view(
+        _el("button", "特別指導", 0.044, 0.019, 0.222, 0.092, state="secondary"),
+        _el("text", "所持Pポイント 200", 0.52, 0.08, 0.35, 0.03),
+        _el("text", "ファンサ+", 0.15, 0.18, 0.35, 0.04),
+        _el("button", "好調追加", 0.10, 0.43, 0.55, 0.07, state="primary" if best_opt_1 == "好調追加" else "secondary"),
+        _el("text", "P 70", 0.72, 0.45, 0.16, 0.03),
+        _el("button", "絶好調追加", 0.10, 0.53, 0.55, 0.07, state="primary" if best_opt_1 == "絶好調追加" else "secondary"),
+        _el("text", "P 70", 0.72, 0.55, 0.16, 0.03),
+        _el("button", "パラメータ+", 0.10, 0.63, 0.55, 0.07, state="primary" if best_opt_1 == "パラメータ+" else "secondary"),
+        _el("text", "P 40", 0.72, 0.65, 0.16, 0.03),
+        _el("button", "キャンセル", 0.126, 0.875, 0.356, 0.062, state="secondary"),
+        _el("button", "カスタマイズする", 0.518, 0.875, 0.356, 0.062, state="primary"),
+        ts=8003.0,
+    )
+    confirm_modal_1 = _view(
+        _el("dialog", "スキルカードカスタマイズ確認", 0.10, 0.62, 0.80, 0.05),
+        _el("text", f"Pポイントを{best_cost_1}消費してカスタマイズしますか？", 0.10, 0.72, 0.80, 0.04),
+        _el("button", "キャンセル", 0.126, 0.875, 0.356, 0.062, state="secondary"),
+        _el("button", "カスタマイズする", 0.518, 0.875, 0.356, 0.062, state="primary"),
+        ts=8004.0,
+    )
+
+    # Second round (2nd customization on ファンサ+): simulate remaining P-points.
+    hub_unselected_2 = _view(
+        _el("button", "特別指導", 0.044, 0.019, 0.222, 0.092, state="secondary"),
+        _el("text", f"所持Pポイント {rem_p_1}", 0.52, 0.08, 0.35, 0.03),
+        _el("text", "カスタマイズするスキルカードを1つ選んでください", 0.107, 0.292, 0.787, 0.021),
+        El("tile", (0.10, 0.45, 0.19, 0.10), "ファンサ+", "", False, "card"),
+        El("tile", (0.35, 0.45, 0.19, 0.10), "アピールの基本", "", False, "card"),
+        _el("button", "カスタマイズ", 0.36, 0.82, 0.34, 0.06, state="dim"),
+        _el("button", "×終了", 0.76, 0.82, 0.20, 0.06, state="secondary"),
+        ts=8005.0,
+    )
+    hub_selected_2 = _view(
+        _el("button", "特別指導", 0.044, 0.019, 0.222, 0.092, state="secondary"),
+        _el("text", f"所持Pポイント {rem_p_1}", 0.52, 0.08, 0.35, 0.03),
+        _el("text", "ファンサ+", 0.30, 0.18, 0.30, 0.04),
+        El("tile", (0.10, 0.45, 0.19, 0.10), "ファンサ+", "", False, "card"),
+        El("tile", (0.35, 0.45, 0.19, 0.10), "アピールの基本", "", False, "card"),
+        _el("button", "カスタマイズ", 0.36, 0.82, 0.34, 0.06, state="primary"),
+        _el("button", "×終了", 0.76, 0.82, 0.20, 0.06, state="secondary"),
+        ts=8006.0,
+    )
+    probe_st_2 = produce.ProduceState(
+        run_id="probe2",
+        plan="センス",
+        p_points=rem_p_1,
+        custom_cards={"ファンサ+": dict(probe_rep["recommendation"]["best"]["variant"])},
+    )
+    probe_st_2.add_card("ファンサ+")
+    picker_unselected_2 = _view(
+        _el("button", "特別指導", 0.044, 0.019, 0.222, 0.092, state="secondary"),
+        _el("text", f"所持Pポイント {rem_p_1}", 0.52, 0.08, 0.35, 0.03),
+        _el("text", "ファンサ+", 0.15, 0.18, 0.35, 0.04),
+        _el("button", "好調追加", 0.10, 0.43, 0.55, 0.07, state="secondary"),
+        _el("text", "P 70", 0.72, 0.45, 0.16, 0.03),
+        _el("button", "絶好調追加", 0.10, 0.53, 0.55, 0.07, state="secondary"),
+        _el("text", "P 70", 0.72, 0.55, 0.16, 0.03),
+        _el("button", "パラメータ+", 0.10, 0.63, 0.55, 0.07, state="secondary"),
+        _el("text", "P 40", 0.72, 0.65, 0.16, 0.03),
+        _el("button", "キャンセル", 0.126, 0.875, 0.356, 0.062, state="secondary"),
+        _el("button", "カスタマイズする", 0.518, 0.875, 0.356, 0.062, state="dim"),
+        ts=8007.0,
+    )
+    probe_rep_2 = produce.scout_scene(picker_unselected_2, probe_st_2, deals=8)
+    best_opt_2 = probe_rep_2["planned_tap"]["label"]
+    best_cost_2 = int(probe_rep_2["recommendation"]["best"]["cost"])
+    rem_p_2 = rem_p_1 - best_cost_2
+
+    picker_selected_2 = _view(
+        _el("button", "特別指導", 0.044, 0.019, 0.222, 0.092, state="secondary"),
+        _el("text", f"所持Pポイント {rem_p_1}", 0.52, 0.08, 0.35, 0.03),
+        _el("text", "ファンサ+", 0.15, 0.18, 0.35, 0.04),
+        _el("button", "好調追加", 0.10, 0.43, 0.55, 0.07, state="primary" if best_opt_2 == "好調追加" else "secondary"),
+        _el("text", "P 70", 0.72, 0.45, 0.16, 0.03),
+        _el("button", "絶好調追加", 0.10, 0.53, 0.55, 0.07, state="primary" if best_opt_2 == "絶好調追加" else "secondary"),
+        _el("text", "P 70", 0.72, 0.55, 0.16, 0.03),
+        _el("button", "パラメータ+", 0.10, 0.63, 0.55, 0.07, state="primary" if best_opt_2 == "パラメータ+" else "secondary"),
+        _el("text", "P 40", 0.72, 0.65, 0.16, 0.03),
+        _el("button", "キャンセル", 0.126, 0.875, 0.356, 0.062, state="secondary"),
+        _el("button", "カスタマイズする", 0.518, 0.875, 0.356, 0.062, state="primary"),
+        ts=8008.0,
+    )
+    confirm_modal_2 = _view(
+        _el("dialog", "カスタマイズ確認", 0.10, 0.62, 0.80, 0.05),
+        _el("text", f"Pポイントを{best_cost_2}消費してカスタマイズしますか？", 0.10, 0.72, 0.80, 0.04),
+        _el("button", "キャンセル", 0.126, 0.875, 0.356, 0.062, state="secondary"),
+        _el("button", "決定", 0.518, 0.875, 0.356, 0.062, state="primary"),
+        ts=8009.0,
+    )
+    # After 2nd customization, hub is shown again -> visit cap (>= 2) triggers ×終了 -> 終了する.
+    hub_after_cap = _view(
+        _el("button", "特別指導", 0.044, 0.019, 0.222, 0.092, state="secondary"),
+        _el("text", f"所持Pポイント {rem_p_2}", 0.52, 0.08, 0.35, 0.03),
+        _el("text", "カスタマイズするスキルカードを1つ選んでください", 0.107, 0.292, 0.787, 0.021),
+        El("tile", (0.10, 0.45, 0.19, 0.10), "ファンサ+", "", False, "card"),
+        _el("button", "カスタマイズ", 0.36, 0.82, 0.34, 0.06, state="dim"),
+        _el("button", "×終了", 0.76, 0.82, 0.20, 0.06, state="secondary"),
+        ts=8010.0,
+    )
+    exit_confirm = _view(
+        _el("dialog", "特別指導終了確認", 0.037, 0.708, 0.767, 0.049),
+        _el("text", "特別指導を終了してよろしいですか？", 0.08, 0.812, 0.569, 0.024),
+        _el("button", "キャンセル", 0.128, 0.876, 0.354, 0.062, state="secondary"),
+        _el("button", "終了する", 0.52, 0.878, 0.354, 0.058, state="primary"),
+        ts=8011.0,
+    )
+
+    run = FakeProduceRun(
+        [
+            hub_unselected,
+            hub_selected,
+            picker_unselected,
+            picker_selected,
+            confirm_modal_1,
+            hub_unselected_2,
+            hub_selected_2,
+            picker_unselected_2,
+            picker_selected_2,
+            confirm_modal_2,
+            hub_after_cap,
+            exit_confirm,
+        ],
+        args={"dry_run": "0", "plan": "センス", "deals": "8", "max_steps": "12"},
+        data_dir=tmp_path / "toku_e2e",
+    )
+    asyncio.run(produce.produce_play(run))
+
+    tapped_labels = [lbl for lbl, _, _ in run.taps]
+    assert tapped_labels == [
+        "ファンサ+",
+        "→カスタマイズ",
+        best_opt_1,
+        "カスタマイズする",
+        "カスタマイズする",
+        "ファンサ+",
+        "カスタマイズ",
+        best_opt_2,
+        "カスタマイズする",
+        "決定",
+        "×終了",
+        "終了する",
+    ]
+
+    saved_path = next((tmp_path / "toku_e2e" / "produce" / "runs").glob("*.json"))
+    saved = json.loads(saved_path.read_text(encoding="utf-8"))
+    assert "ファンサ+" in saved["custom_cards"]
+    assert saved["p_points"] == rem_p_2
+    assert all(a["decision"] == "allow" for a in saved["guard_audit"])
+
+    restored = produce.ProduceState.from_dict(saved)
+    assert restored.custom_cards == saved["custom_cards"]
+    cfg = restored.to_state_cfg()
+    assert "ファンサ+" in cfg["custom"]
+    compiled = compiler.compile_stage(cfg)
+    assert "ファンサ+" in compiled["rules"]["custom"]
+    assert compiled["rules"]["partial"] == []
+
+
+def test_tokubetsu_shido_anti_stuck_dim_maxed_budget_and_picker_cancel(tmp_path: Path):
+    """Anti-stuck guards:
+    1. Tapping a tile that leaves `カスタマイズ` `dim` records the slot in `tokubetsu_tried_slots`.
+    2. 3-option picker with no affordable positive option (or missing OCR options) taps `キャンセル`
+       and marks that card slot tried so Hub moves on or exits.
+    3. P-points below `min_affordable_cost` exits via `×終了`.
+    4. `clear_consult_visit()` clears all per-visit `tokubetsu_*` fields.
+    """
+    # 1. Hub where tapping ファンサ+ leaves カスタマイズ dim -> moves to 前途洋々+ (not looping).
+    hub_dim_after_tap = _view(
+        _el("button", "特別指導", 0.044, 0.019, 0.222, 0.092, state="secondary"),
+        _el("text", "所持Pポイント 150", 0.52, 0.08, 0.35, 0.03),
+        El("tile", (0.10, 0.45, 0.19, 0.10), "ファンサ+", "", False, "card"),
+        El("tile", (0.35, 0.45, 0.19, 0.10), "前途洋々+", "", False, "card"),
+        _el("button", "カスタマイズ", 0.36, 0.82, 0.34, 0.06, state="dim"),
+        _el("button", "×終了", 0.76, 0.82, 0.20, 0.06, state="secondary"),
+        ts=8100.0,
+    )
+    st = produce.ProduceState(
+        run_id="t-toku-stuck",
+        plan="センス",
+        p_points=150,
+        deck=["ファンサ+", "前途洋々+"],
+    )
+    st.tokubetsu_selected_slot = produce._slot_key((0.195, 0.50))
+    st.tokubetsu_target_card = "ファンサ+"
+    rep1 = produce.scout_scene(hub_dim_after_tap, st, deals=8)
+    assert produce._slot_key((0.195, 0.50)) in st.tokubetsu_tried_slots
+    assert rep1["planned_tap"] is not None
+    assert rep1["planned_tap"]["label"] == "前途洋々+"
+
+    # 2. 3-option picker where all options exceed budget -> taps キャンセル and marks slot tried.
+    picker_unaffordable = _view(
+        _el("button", "特別指導", 0.044, 0.019, 0.222, 0.092, state="secondary"),
+        _el("text", "所持Pポイント 30", 0.52, 0.08, 0.35, 0.03),
+        _el("text", "前途洋々+", 0.15, 0.18, 0.35, 0.04),
+        _el("button", "パラメータ+11", 0.10, 0.43, 0.55, 0.07, state="secondary"),
+        _el("text", "P 40", 0.72, 0.45, 0.16, 0.03),
+        _el("button", "元気+13", 0.10, 0.53, 0.55, 0.07, state="secondary"),
+        _el("text", "P 70", 0.72, 0.55, 0.16, 0.03),
+        _el("button", "キャンセル", 0.126, 0.875, 0.356, 0.062, state="secondary"),
+        _el("button", "カスタマイズする", 0.518, 0.875, 0.356, 0.062, state="dim"),
+        ts=8101.0,
+    )
+    st.tokubetsu_selected_slot = produce._slot_key((0.445, 0.50))
+    st.tokubetsu_target_card = "前途洋々+"
+    rep_cancel = produce.scout_scene(picker_unaffordable, st, deals=8)
+    assert rep_cancel["planned_tap"] is not None
+    assert rep_cancel["planned_tap"]["label"] == "キャンセル"
+    assert produce._slot_key((0.445, 0.50)) in st.tokubetsu_tried_slots
+
+    # 3. Back on Hub with all slots tried and only 10 P-points -> taps ×終了.
+    hub_low_p = _view(
+        _el("button", "特別指導", 0.044, 0.019, 0.222, 0.092, state="secondary"),
+        _el("text", "所持Pポイント 10", 0.52, 0.08, 0.35, 0.03),
+        El("tile", (0.10, 0.45, 0.19, 0.10), "ファンサ+", "", False, "card"),
+        El("tile", (0.35, 0.45, 0.19, 0.10), "前途洋々+", "", False, "card"),
+        _el("button", "カスタマイズ", 0.36, 0.82, 0.34, 0.06, state="dim"),
+        _el("button", "×終了", 0.76, 0.82, 0.20, 0.06, state="secondary"),
+        ts=8102.0,
+    )
+    rep_exit = produce.scout_scene(hub_low_p, st, deals=8)
+    assert rep_exit["recommendation"]["best"]["kind"] == "exit"
+    assert rep_exit["planned_tap"]["label"] == "×終了"
+
+    # 4. clear_consult_visit resets all tokubetsu_* per-visit fields.
+    st.tokubetsu_customize_count = 2
+    st.tokubetsu_target_card = "ファンサ+"
+    st.tokubetsu_target_option = "パラメータ+"
+    st.clear_consult_visit()
+    assert st.tokubetsu_customize_count == 0
+    assert st.tokubetsu_tried_slots == []
+    assert st.tokubetsu_target_card is None
+    assert st.tokubetsu_target_option is None
+
+
+def test_tokubetsu_shido_compares_upgrade_vs_customize_delta():
+    """When `強化` is active and affordable on 特別指導 hub, compare `rank_upgrades` vs `rank_customs`."""
+    # Case A: No customizable card is available (only unupgraded base cards) -> chooses `スキルカードを強化`.
+    hub_upgrade_wins = _view(
+        _el("button", "特別指導", 0.044, 0.019, 0.222, 0.092, state="secondary"),
+        _el("text", "所持Pポイント 200", 0.52, 0.08, 0.35, 0.03),
+        El("tile", (0.10, 0.45, 0.19, 0.10), "ファンサ", "", False, "card"),
+        El("tile", (0.35, 0.45, 0.19, 0.10), "アピールの基本", "", False, "card"),
+        _el("button", "スキルカードを強化", 0.05, 0.76, 0.32, 0.05, state="secondary"),
+        _el("text", "P 100", 0.12, 0.815, 0.15, 0.025),
+        _el("button", "カスタマイズ", 0.38, 0.82, 0.32, 0.06, state="dim"),
+        _el("button", "×終了", 0.76, 0.82, 0.20, 0.06, state="secondary"),
+        ts=8200.0,
+    )
+    st_a = produce.ProduceState(run_id="t-toku-up", plan="センス", p_points=200, deck=["ファンサ", "アピールの基本"])
+    rep_a = produce.scout_scene(hub_upgrade_wins, st_a, deals=8)
+    assert rep_a["screen"] == "consult"
+    assert rep_a["recommendation"]["best"]["kind"] == "upgrade"
+    assert rep_a["planned_tap"]["label"] == "スキルカードを強化"
+
+    # Case B: `ファンサ+` customization (+66.4) beats upgrading starter cards (+27.9) -> selects `ファンサ+`.
+    hub_custom_wins = _view(
+        _el("button", "特別指導", 0.044, 0.019, 0.222, 0.092, state="secondary"),
+        _el("text", "所持Pポイント 200", 0.52, 0.08, 0.35, 0.03),
+        El("tile", (0.10, 0.45, 0.19, 0.10), "ファンサ+", "", False, "card"),
+        El("tile", (0.35, 0.45, 0.19, 0.10), "視線の基本", "", False, "card"),
+        _el("button", "スキルカードを強化", 0.05, 0.76, 0.32, 0.05, state="secondary"),
+        _el("text", "P 100", 0.12, 0.815, 0.15, 0.025),
+        _el("button", "カスタマイズ", 0.38, 0.82, 0.32, 0.06, state="dim"),
+        _el("button", "×終了", 0.76, 0.82, 0.20, 0.06, state="secondary"),
+        ts=8201.0,
+    )
+    st_b = produce.ProduceState(run_id="t-toku-cust", plan="センス", p_points=200)
+    st_b.add_card("ファンサ+")
+    rep_b = produce.scout_scene(hub_custom_wins, st_b, deals=8)
+    assert rep_b["screen"] == "consult"
+    assert rep_b["recommendation"]["best"]["kind"] == "select_custom_card"
+    assert rep_b["planned_tap"]["label"] == "ファンサ+"
+
+
+
 
 
 

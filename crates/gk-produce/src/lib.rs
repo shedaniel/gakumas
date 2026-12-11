@@ -21,10 +21,10 @@ pub use guard::{
 };
 
 pub use screen::{
-    BattleHud, CardOffers, ConsultShop, DeckPicker, DrinkOffers, EventChoices, InspectOptions,
-    OVERFLOW_ROW_FALLBACK_Y, OVERFLOW_ROW_TAP_X, OfferCandidate, OverflowDrinkRow, ParsedStats,
-    ParsedWeekOption, ParsedWeekStatus, ResultScreen, SCREEN_TYPES, ScreenCatalog, ScreenInfo,
-    ScreenKind, UiTarget, base_card_name, classify_produce_screen, clean_text,
+    BattleHud, CardOffers, ConsultShop, CustomOptionRow, DeckPicker, DrinkOffers, EventChoices,
+    InspectOptions, OVERFLOW_ROW_FALLBACK_Y, OVERFLOW_ROW_TAP_X, OfferCandidate, OverflowDrinkRow,
+    ParsedStats, ParsedWeekOption, ParsedWeekStatus, ResultScreen, SCREEN_TYPES, ScreenCatalog,
+    ScreenInfo, ScreenKind, UiTarget, base_card_name, classify_produce_screen, clean_text,
     extract_bottom_bar_drinks, find_consult_exit, find_supply_gift_target,
     inspect_produce_screen, is_trouble_card, like_text,
     match_catalogue_name, name_key, norm_scene_text, parse_battle_hud, parse_card_offers,

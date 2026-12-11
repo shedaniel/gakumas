@@ -1191,26 +1191,45 @@ pub struct DeckPicker {
     pub is_confirm_modal: bool,
 }
 
+/// Parsed customization option row on the `特別指導` 3-option picker sub-screen.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CustomOptionRow {
+    pub text: String,
+    pub cost: Option<i32>,
+    pub dimmed: bool,
+    pub selected: bool,
+    pub box_xywh: [f32; 4],
+    pub point: [f64; 2],
+    pub element_index: usize,
+    pub state: String,
+}
+
 /// Parsed in-produce 相談 / 特別指導 shop screen (`parse_consult_shop`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ConsultShop {
     pub p_points: Option<i32>,
     pub cards: Vec<OfferCandidate>,
     pub drinks: Vec<OfferCandidate>,
+    pub custom_options: Vec<CustomOptionRow>,
     pub upgrade_el: Option<UiTarget>,
     pub delete_el: Option<UiTarget>,
     pub exchange_el: Option<UiTarget>,
+    pub customize_el: Option<UiTarget>,
     pub exit_el: Option<UiTarget>,
+    pub cancel_el: Option<UiTarget>,
     pub confirm_el: Option<UiTarget>,
     pub upgrade_cost: Option<i32>,
     pub delete_cost: Option<i32>,
     pub selected_name: Option<String>,
     pub is_exchange_confirm: bool,
+    pub is_customize_confirm: bool,
     pub is_exit_confirm: bool,
     pub is_tokubetsu_shido: bool,
+    pub is_custom_picker: bool,
     pub can_upgrade: bool,
     pub can_delete: bool,
     pub can_exchange: bool,
+    pub can_customize: bool,
     pub can_exit: bool,
     pub has_confirm: bool,
     pub confirm_enabled: bool,
@@ -4439,13 +4458,34 @@ pub fn inspect_produce_screen(
         );
     }
 
+    if is_tokubetsu_customize_confirm_text(&joined) {
+        return make_screen_info(
+            ScreenKind::Consult,
+            danger,
+            opts.in_consult,
+            vec!["カスタマイズ確認".to_string()],
+            "in-produce 特別指導 customization confirmation".to_string(),
+        );
+    }
+
+    if detect_custom_picker(items, &joined, None) {
+        return make_screen_info(
+            ScreenKind::Consult,
+            danger,
+            opts.in_consult,
+            vec!["カスタマイズ".to_string()],
+            "in-produce 特別指導 customization picker".to_string(),
+        );
+    }
+
     let has_consult_exchange = joined.contains("Pポイントと交換")
         || joined.contains("カスタマイズするスキルカード")
         || (joined.contains("交換する")
             && (joined.contains("強化") || joined.contains("削除") || joined.contains("リフレッシ")))
+        || (joined.contains("特別指導")
+            && (joined.contains("カスタマイズ") || joined.contains("終了")))
         || (top_left_texts.iter().any(|t| t.contains("特別指導"))
-            && joined.contains("カスタマイズ")
-            && joined.contains("終了"));
+            && (joined.contains("カスタマイズ") || joined.contains("終了")));
 
     let flag_upgrade =
         joined.contains("スキルカード強化") || (has_consult_exchange && joined.contains("強化"));
@@ -6778,6 +6818,500 @@ fn fallback_consult_item_price(
     cost
 }
 
+const CUSTOM_OPTION_KEYWORDS: &[&str] = &[
+    "パラメータ",
+    "元気",
+    "消費体力",
+    "体力消費",
+    "開始時手札",
+    "好印象",
+    "集中",
+    "やる気",
+    "好調",
+    "絶好調",
+    "全力値",
+    "強気",
+    "温存",
+    "コスト値",
+    "保留追加",
+    "スキルカード使用数",
+    "スキルカード強化追加",
+    "レッスン中1回の制限",
+    "制限削除",
+    "持続効果",
+    "効果追加",
+    "効果変更",
+    "条件変更",
+    "成長追加",
+    "成長変更",
+    "上昇回数",
+];
+
+fn is_tokubetsu_customize_confirm_text(joined: &str) -> bool {
+    (joined.contains("カスタマイズ確認")
+        || joined.contains("スキルカードカスタマイズ確認")
+        || joined.contains("カスタマイズしますか"))
+        && joined.contains("Pポイント")
+}
+
+fn is_custom_option_label(ct: &str) -> bool {
+    if ct.is_empty() || ct.chars().count() > 60 {
+        return false;
+    }
+    if [
+        "キャンセル",
+        "戻る",
+        "終了",
+        "カスタマイズするスキルカード",
+        "カスタマイズ確認",
+        "詳細",
+        "閉じる",
+        "ガイド",
+        "特別指導",
+        "強化確認",
+        "スキルカード強化",
+        "スキルカード削除",
+    ]
+    .iter()
+    .any(|&bad| ct.contains(bad))
+    {
+        return false;
+    }
+    CUSTOM_OPTION_KEYWORDS.iter().any(|&kw| ct.contains(kw))
+}
+
+fn parse_p_prefixed_price(ct: &str) -> Option<i32> {
+    for prefix in ["Pポイント", "Ppt", "P"] {
+        if let Some(rest) = ct.strip_prefix(prefix) {
+            let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if (2..=4).contains(&digits.len()) && digits.len() == rest.chars().count() {
+                return digits.parse::<i32>().ok().filter(|&n| (10..=500).contains(&n));
+            }
+        }
+    }
+    None
+}
+
+fn custom_option_price_in_text(raw: &str) -> Option<i32> {
+    let ct = clean_text(raw);
+    if let Some((v, _, _)) = find_price_p_re(&ct) {
+        return Some(v);
+    }
+    if let Some(v) = parse_p_prefixed_price(&ct) {
+        return Some(v);
+    }
+    let toks: Vec<&str> = raw.split_whitespace().collect();
+    if let Some(last) = toks.last() {
+        let lt = clean_text(last);
+        if let Some(v) = parse_p_prefixed_price(&lt) {
+            return Some(v);
+        }
+        if is_pure_int(&lt, 2, 3) {
+            return lt.parse::<i32>().ok().filter(|&n| (10..=500).contains(&n));
+        }
+    }
+    None
+}
+
+fn nearby_custom_option_price(items: &[SceneItem], target_idx: usize) -> Option<i32> {
+    if let Some(v) = custom_option_price_in_text(&items[target_idx].text) {
+        return Some(v);
+    }
+    let [tx, ty] = items[target_idx].centre();
+    let mut best: Option<(u8, f64, i32)> = None;
+    for (j, other) in items.iter().enumerate() {
+        if j == target_idx {
+            continue;
+        }
+        let [ox, oy] = other.centre();
+        let dy = (oy - ty).abs();
+        if dy > 0.045 || oy >= 0.82 || (ox - tx).abs() > 0.75 {
+            continue;
+        }
+        let oct = clean_text(&other.text);
+        if let Some((v, _, _)) = find_price_p_re(&oct) {
+            let key = (0, dy);
+            if best.is_none_or(|b| key < (b.0, b.1)) {
+                best = Some((0, dy, v));
+            }
+        } else if let Some(v) = parse_p_prefixed_price(&oct) {
+            let key = (0, dy);
+            if best.is_none_or(|b| key < (b.0, b.1)) {
+                best = Some((0, dy, v));
+            }
+        } else if ox >= tx && is_pure_int(&oct, 2, 3) {
+            if let Ok(v) = oct.parse::<i32>() {
+                if (10..=500).contains(&v) {
+                    let key = (1, dy);
+                    if best.is_none_or(|b| key < (b.0, b.1)) {
+                        best = Some((1, dy, v));
+                    }
+                }
+            }
+        }
+    }
+    best.map(|(_, _, v)| v)
+}
+
+fn find_custom_picker_cancel_idx(items: &[SceneItem]) -> Option<usize> {
+    if let Some(idx) = find_bottom_cancel(items) {
+        return Some(idx);
+    }
+    for (i, e) in items.iter().enumerate() {
+        if !matches!(e.kind.as_str(), "button" | "text") || e.centre()[1] < 0.72 {
+            continue;
+        }
+        let ct = clean_text(&e.text);
+        if ct.contains("終了確認") || ct.chars().count() > 10 {
+            continue;
+        }
+        let stripped = ct
+            .trim_start_matches(&['×', '✕', 'X', 'x', '←', 'メ', '・', ' '][..])
+            .trim();
+        if matches!(stripped, "キャンセル" | "戻る") || ct.ends_with("キャンセル") {
+            return Some(i);
+        }
+    }
+    None
+}
+
+fn find_custom_picker_confirm_idx(items: &[SceneItem]) -> Option<usize> {
+    let bottom: Vec<usize> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| {
+            let ct = clean_text(&e.text);
+            e.kind == "button"
+                && e.centre()[1] >= 0.78
+                && !ct.contains("キャンセル")
+                && !ct.contains("戻る")
+                && !ct.contains("終了")
+                && !ct.contains("確認")
+                && !ct.contains("ガイド")
+        })
+        .map(|(i, _)| i)
+        .collect();
+    const WORDS: &[&str] = &["カスタマイズする", "カスタマイズ", "決定する", "決定"];
+    for &w in WORDS {
+        let cw = clean_text(w);
+        for &bi in &bottom {
+            let stripped = clean_text(&items[bi].text)
+                .trim_start_matches(&['→', '⇒', '▶', '・', ' '][..])
+                .trim()
+                .to_string();
+            if stripped == cw {
+                return Some(bi);
+            }
+        }
+    }
+    for &w in WORDS {
+        let cw = clean_text(w);
+        for &bi in &bottom {
+            let ct = clean_text(&items[bi].text);
+            if items[bi].centre()[0] >= 0.40 && ct.chars().count() <= 12 && ct.contains(&cw) {
+                return Some(bi);
+            }
+        }
+    }
+    None
+}
+
+fn extract_custom_options(items: &[SceneItem], p_points: Option<i32>) -> Vec<CustomOptionRow> {
+    let mut rows: Vec<(u8, CustomOptionRow)> = Vec::new();
+    for (i, e) in items.iter().enumerate() {
+        if !matches!(e.kind.as_str(), "button" | "text") {
+            continue;
+        }
+        let [cx, cy] = e.centre();
+        if cy < 0.28 || cy > 0.82 || (cy < 0.12 && cx < 0.45) {
+            continue;
+        }
+        let b = e.box_or_default();
+        let mut label_text = e.text.trim().to_string();
+        let mut ct = clean_text(&label_text);
+        if e.kind == "button" && !is_custom_option_label(&ct) && b[2] >= 0.35 {
+            let bx1 = b[0] as f64 - 0.02;
+            let bx2 = (b[0] + b[2]) as f64 + 0.02;
+            let by1 = b[1] as f64 - 0.015;
+            let by2 = (b[1] + b[3]) as f64 + 0.015;
+            for other in items {
+                if other.kind != "text" {
+                    continue;
+                }
+                let [ox, oy] = other.centre();
+                if (bx1..=bx2).contains(&ox) && (by1..=by2).contains(&oy) {
+                    let oct = clean_text(&other.text);
+                    if is_custom_option_label(&oct) {
+                        label_text = other.text.trim().to_string();
+                        ct = oct;
+                        break;
+                    }
+                }
+            }
+        }
+        if !is_custom_option_label(&ct) {
+            continue;
+        }
+        let cost = nearby_custom_option_price(items, i);
+        if e.kind == "text" && (cy < 0.32 || cost.is_none()) {
+            continue;
+        }
+        let mut has_maxed_marker = false;
+        for (j, other) in items.iter().enumerate() {
+            let [ox, oy] = other.centre();
+            if (oy - cy).abs() > 0.045 || ox < 0.04 || ox > 0.96 {
+                continue;
+            }
+            let oct = clean_text(&other.text).to_uppercase();
+            if ["カスタマイズ済", "取得済", "MAX", "上限", "選択不可", "購入済", "SOLD"]
+                .iter()
+                .any(|&m| oct.contains(m))
+            {
+                has_maxed_marker = true;
+                break;
+            }
+            if j != i && e.kind == "text" && other.kind == "button" && other.state == "dim" {
+                has_maxed_marker = true;
+                break;
+            }
+        }
+        let unaffordable = p_points.is_some_and(|p| cost.is_some_and(|c| c > p));
+        let dimmed = e.state == "dim" || has_maxed_marker || unaffordable;
+        let selected = e.state == "primary";
+        let kind_rank = if e.kind == "button" { 0 } else { 1 };
+        rows.push((
+            kind_rank,
+            CustomOptionRow {
+                text: label_text,
+                cost,
+                dimmed,
+                selected,
+                box_xywh: b,
+                point: [round4(cx), round4(cy)],
+                element_index: i,
+                state: e.state.clone(),
+            },
+        ));
+    }
+    rows.sort_by(|a, b| {
+        round2(a.1.point[1])
+            .total_cmp(&round2(b.1.point[1]))
+            .then_with(|| a.0.cmp(&b.0))
+            .then_with(|| a.1.point[0].total_cmp(&b.1.point[0]))
+    });
+    let mut dedup: Vec<CustomOptionRow> = Vec::new();
+    for (_, row) in rows {
+        if let Some(prev) = dedup
+            .iter_mut()
+            .find(|p| (p.point[1] - row.point[1]).abs() < 0.04)
+        {
+            if prev.cost.is_none() && row.cost.is_some() {
+                prev.cost = row.cost;
+            }
+            if row.dimmed {
+                prev.dimmed = true;
+            }
+            if row.selected {
+                prev.selected = true;
+            }
+            continue;
+        }
+        dedup.push(row);
+    }
+    dedup
+}
+
+fn detect_custom_picker(items: &[SceneItem], joined: &str, p_points: Option<i32>) -> bool {
+    if joined.contains("カスタマイズするスキルカード")
+        || is_tokubetsu_customize_confirm_text(joined)
+        || CONSULT_EXIT_CONFIRM_MARKERS
+            .iter()
+            .any(|&w| joined.contains(w))
+    {
+        return false;
+    }
+    let has_cancel = find_custom_picker_cancel_idx(items).is_some();
+    if !has_cancel {
+        return false;
+    }
+    let has_confirm = find_custom_picker_confirm_idx(items).is_some();
+    let options = extract_custom_options(items, p_points);
+    !options.is_empty()
+        || (has_confirm && (joined.contains("特別指導") || joined.contains("カスタマイズ")))
+}
+
+fn find_modal_confirm_idx(
+    items: &[SceneItem],
+    words: &[&str],
+    min_y: f64,
+) -> Option<usize> {
+    let mut bottom: Vec<usize> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| {
+            let ct = clean_text(&e.text);
+            e.kind == "button"
+                && e.centre()[1] >= min_y
+                && e.state != "dim"
+                && !ct.contains("確認")
+                && !ct.contains("キャンセル")
+                && !ct.contains("いいえ")
+        })
+        .map(|(i, _)| i)
+        .collect();
+    if bottom.is_empty() {
+        bottom = items
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| {
+                let ct = clean_text(&e.text);
+                e.kind == "button"
+                    && e.state != "dim"
+                    && !ct.contains("確認")
+                    && !ct.contains("キャンセル")
+                    && !ct.contains("いいえ")
+                    && !ct.contains("特別指導")
+            })
+            .map(|(i, _)| i)
+            .collect();
+    }
+    for &w in words {
+        let cw = clean_text(w);
+        for &bi in &bottom {
+            if clean_text(&items[bi].text) == cw {
+                return Some(bi);
+            }
+        }
+    }
+    for &w in words {
+        let cw = clean_text(w);
+        for &bi in &bottom {
+            if clean_text(&items[bi].text).contains(&cw) {
+                return Some(bi);
+            }
+        }
+    }
+    bottom
+        .iter()
+        .copied()
+        .find(|&bi| items[bi].state == "primary")
+}
+
+fn find_tokubetsu_hub_customize_idx(items: &[SceneItem]) -> Option<usize> {
+    let mut candidates: Vec<(u8, u8, usize)> = Vec::new();
+    for (i, e) in items.iter().enumerate() {
+        if !BUTTON_TEXT_KINDS.contains(&e.kind.as_str()) {
+            continue;
+        }
+        let [cx, cy] = e.centre();
+        if cy < 0.12 && cx < 0.45 {
+            continue;
+        }
+        let ct = clean_text(&e.text);
+        if ct.is_empty()
+            || ct.contains("カスタマイズするスキルカード")
+            || ct.contains("確認")
+            || ct.contains("済")
+        {
+            continue;
+        }
+        let stripped = ct
+            .trim_start_matches(&['→', '⇒', '▶', '・', ' '][..])
+            .trim();
+        let exact_rank = match stripped {
+            "スキルカードをカスタマイズ" | "カスタマイズする" | "カスタマイズ" => Some(0u8),
+            _ if cy >= 0.55 && ct.chars().count() <= 14 && ct.contains("カスタマイズ") => {
+                Some(1u8)
+            }
+            _ => None,
+        };
+        if let Some(rank) = exact_rank {
+            let kind_rank = if e.kind == "button" { 0 } else { 1 };
+            candidates.push((kind_rank, rank, i));
+        }
+    }
+    candidates.sort_by_key(|t| (t.0, t.1));
+    candidates.first().map(|t| t.2)
+}
+
+fn find_tokubetsu_hub_upgrade_idx(items: &[SceneItem]) -> Option<usize> {
+    let mut candidates: Vec<(u8, u8, usize)> = Vec::new();
+    for (i, e) in items.iter().enumerate() {
+        if e.kind != "button" || e.state == "dim" || is_sold_out_el(items, i) {
+            continue;
+        }
+        let [cx, cy] = e.centre();
+        if cy < 0.12 && cx < 0.45 {
+            continue;
+        }
+        let ct = clean_text(&e.text);
+        if ct.is_empty()
+            || ct.contains("確認")
+            || ct.contains("できません")
+            || ct.contains("追加")
+            || ct.contains("カスタマイズ")
+            || ct.contains("終了")
+        {
+            continue;
+        }
+        let stripped = ct
+            .trim_start_matches(&['→', '⇒', '▶', '・', ' '][..])
+            .trim();
+        let exact_rank = match stripped {
+            "スキルカードを強化" | "スキルカード強化" | "強化する" | "強化" => Some(0u8),
+            _ if cy >= 0.55 && ct.chars().count() <= 12 && ct.contains("強化") => Some(1u8),
+            _ => None,
+        };
+        if let Some(rank) = exact_rank {
+            let kind_rank = if e.kind == "button" { 0 } else { 1 };
+            candidates.push((kind_rank, rank, i));
+        }
+    }
+    candidates.sort_by_key(|t| (t.0, t.1));
+    candidates.first().map(|t| t.2)
+}
+
+fn extract_top_preview_card_name(
+    items: &[SceneItem],
+    catalog: &ScreenCatalog,
+    max_y: f64,
+) -> Option<String> {
+    let mut order: Vec<usize> = (0..items.len()).collect();
+    order.sort_by(|&a, &b| {
+        let [ax, ay] = items[a].centre();
+        let [bx, by] = items[b].centre();
+        (items[a].kind != "text")
+            .cmp(&(items[b].kind != "text"))
+            .then_with(|| round2(ay).total_cmp(&round2(by)))
+            .then_with(|| round2(ax).total_cmp(&round2(bx)))
+    });
+    for idx in order {
+        let e = &items[idx];
+        let [cx, cy] = e.centre();
+        if cy >= max_y || e.kind == "dialog" {
+            continue;
+        }
+        if cy < 0.12 && cx < 0.45 && e.kind == "button" {
+            continue;
+        }
+        let ct = clean_text(&e.text);
+        if ct.contains("カスタマイズするスキルカード") || ct.contains("特別指導") {
+            continue;
+        }
+        let desc = collect_nearby_desc(items, idx, DescRegion::TopPreview);
+        if let Some((c_match, _)) = match_catalogue_with_desc(
+            &e.text,
+            desc.as_deref(),
+            &catalog.card_entries,
+            &catalog.card_descs,
+            0.68,
+        ) {
+            return Some(c_match);
+        }
+    }
+    None
+}
+
 /// Parse the in-produce 相談 / 特別指導 shop screen.
 ///
 /// Exact Rust port of `server/gk/agent/produce.py:parse_consult_screen`.
@@ -6794,6 +7328,7 @@ pub fn parse_consult_shop(
         .iter()
         .any(|&w| joined.contains(w));
     let is_exchange_confirm = joined.contains("交換確認") && joined.contains("Pポイント");
+    let is_customize_confirm = is_tokubetsu_customize_confirm_text(&joined);
 
     if is_exit_confirm {
         let mut bottom: Vec<usize> = items
@@ -6839,52 +7374,44 @@ pub fn parse_consult_shop(
             p_points,
             confirm_el,
             is_exit_confirm: true,
+            is_tokubetsu_shido: joined.contains("特別指導"),
             has_confirm,
             confirm_enabled,
             ..ConsultShop::default()
         };
     }
 
-    if joined.contains("カスタマイズするスキルカード")
-        || (joined.contains("特別指導")
-            && joined.contains("カスタマイズ")
-            && joined.contains("終了"))
-    {
-        let exit_el = find_consult_exit(items, &["終了", "戻る"]);
-        let can_exit = exit_el.is_some();
+    if is_customize_confirm {
+        let confirm_el = find_modal_confirm_idx(
+            items,
+            &["カスタマイズする", "カスタマイズ", "決定", "決定する", "はい"],
+            0.78,
+        )
+        .map(|i| UiTarget::from_item(i, &items[i]));
+        let cancel_el = find_custom_picker_cancel_idx(items).map(|i| UiTarget::from_item(i, &items[i]));
+        let has_confirm = confirm_el.is_some();
+        let confirm_enabled = confirm_el.as_ref().is_some_and(|c| c.state == "primary");
+        let selected_name = extract_top_preview_card_name(items, catalog, 0.40);
         return ConsultShop {
             p_points,
-            exit_el,
-            can_exit,
+            cancel_el,
+            confirm_el,
+            selected_name,
+            is_customize_confirm: true,
             is_tokubetsu_shido: true,
+            has_confirm,
+            confirm_enabled,
             ..ConsultShop::default()
         };
     }
 
     if is_exchange_confirm {
-        let bottom: Vec<usize> = items
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| e.kind == "button" && e.centre()[1] >= 0.78 && e.state != "dim")
-            .map(|(i, _)| i)
-            .collect();
-        let mut confirm_idx: Option<usize> = None;
-        'exch_loop: for &w in &["交換", "交換する", "購入", "決定", "はい"] {
-            let cw = clean_text(w);
-            for &bi in &bottom {
-                if clean_text(&items[bi].text) == cw {
-                    confirm_idx = Some(bi);
-                    break 'exch_loop;
-                }
-            }
-        }
-        if confirm_idx.is_none() {
-            confirm_idx = bottom
-                .iter()
-                .copied()
-                .find(|&bi| items[bi].state == "primary");
-        }
-        let confirm_el = confirm_idx.map(|i| UiTarget::from_item(i, &items[i]));
+        let confirm_el = find_modal_confirm_idx(
+            items,
+            &["交換", "交換する", "購入", "決定", "はい"],
+            0.78,
+        )
+        .map(|i| UiTarget::from_item(i, &items[i]));
         let has_confirm = confirm_el.is_some();
         let confirm_enabled = confirm_el.as_ref().is_some_and(|c| c.state == "primary");
         return ConsultShop {
@@ -6893,6 +7420,75 @@ pub fn parse_consult_shop(
             is_exchange_confirm: true,
             has_confirm,
             confirm_enabled,
+            ..ConsultShop::default()
+        };
+    }
+
+    if detect_custom_picker(items, &joined, p_points) {
+        let custom_options = extract_custom_options(items, p_points);
+        let cancel_el =
+            find_custom_picker_cancel_idx(items).map(|i| UiTarget::from_item(i, &items[i]));
+        let confirm_el =
+            find_custom_picker_confirm_idx(items).map(|i| UiTarget::from_item(i, &items[i]));
+        let selected_name = extract_top_preview_card_name(items, catalog, 0.40);
+        let has_confirm = confirm_el.is_some();
+        let confirm_enabled = confirm_el.as_ref().is_some_and(|c| c.state == "primary");
+        return ConsultShop {
+            p_points,
+            custom_options,
+            cancel_el,
+            confirm_el,
+            selected_name,
+            is_tokubetsu_shido: true,
+            is_custom_picker: true,
+            has_confirm,
+            confirm_enabled,
+            ..ConsultShop::default()
+        };
+    }
+
+    if joined.contains("カスタマイズするスキルカード")
+        || (joined.contains("特別指導")
+            && (joined.contains("カスタマイズ") || joined.contains("終了")))
+    {
+        let dp = parse_deck_picker(items, catalog, "upgrade_pick");
+        let cards: Vec<OfferCandidate> = dp
+            .candidates
+            .into_iter()
+            .filter(|c| items[c.element_index].centre()[1] >= 0.30 || items[c.element_index].kind == "tile")
+            .collect();
+        let no_card_selected = joined.contains("スキルカードが選択されていません")
+            || joined.contains("カスタマイズするスキルカードを");
+        let selected_name = if no_card_selected {
+            None
+        } else {
+            dp.selected_name
+                .or_else(|| extract_top_preview_card_name(items, catalog, 0.30))
+        };
+        let customize_el =
+            find_tokubetsu_hub_customize_idx(items).map(|i| UiTarget::from_item(i, &items[i]));
+        let upgrade_idx = find_tokubetsu_hub_upgrade_idx(items);
+        let mut up_price = upgrade_idx.and_then(|i| nearby_price(items, i));
+        if upgrade_idx.is_some() && up_price.is_none() {
+            up_price = master.and_then(|m| m.consult_cost("upgrade", upgrade_count, None));
+        }
+        let upgrade_el = upgrade_idx.map(|i| UiTarget::from_item(i, &items[i]));
+        let exit_el = find_consult_exit(items, &["終了", "戻る"]);
+        let can_customize = customize_el.is_some();
+        let can_upgrade = upgrade_el.is_some();
+        let can_exit = exit_el.is_some();
+        return ConsultShop {
+            p_points,
+            cards,
+            upgrade_el,
+            customize_el,
+            exit_el,
+            upgrade_cost: up_price,
+            selected_name,
+            is_tokubetsu_shido: true,
+            can_upgrade,
+            can_customize,
+            can_exit,
             ..ConsultShop::default()
         };
     }
@@ -7099,20 +7695,26 @@ pub fn parse_consult_shop(
         p_points,
         cards,
         drinks,
+        custom_options: Vec::new(),
         upgrade_el,
         delete_el,
         exchange_el,
+        customize_el: None,
         exit_el,
+        cancel_el: None,
         confirm_el,
         upgrade_cost: up_price,
         delete_cost: del_price,
         selected_name,
         is_exchange_confirm: false,
+        is_customize_confirm: false,
         is_exit_confirm: false,
         is_tokubetsu_shido: false,
+        is_custom_picker: false,
         can_upgrade,
         can_delete,
         can_exchange,
+        can_customize: false,
         can_exit,
         has_confirm,
         confirm_enabled,
