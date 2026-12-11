@@ -5689,6 +5689,10 @@ fn parse_stats_from_elements(items: &[SceneItem]) -> [Option<i32>; 3] {
                         if ct.starts_with('/') && start == 1 {
                             continue;
                         }
+                        // `+16` is a gain preview, not the stat (live run 20261211-115758 read Vi 938 -> 16).
+                        if start > 0 && matches!(chars[start - 1], '+' | '＋') {
+                            continue;
+                        }
                         cands.push(((cy - (cap_y - 0.05)).abs(), val));
                     }
                 }

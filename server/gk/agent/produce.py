@@ -1993,6 +1993,7 @@ class ProduceState:
     setup_idol_last_key: str = ""
     setup_idol_reversed: bool = False
     plan_explicit: bool = False
+    stats_suspect: dict[str, int] = field(default_factory=dict)  # a stat read below the known value, awaiting a repeat
     _applied_sig_item: str = field(default="", repr=False)
     _applied_sig_card: str = field(default="", repr=False)
     drink_cap_skip_pending: bool = False
@@ -2145,8 +2146,22 @@ class ProduceState:
             self.p_points = ws.p_points
         for k in ("vo", "da", "vi"):
             if ws.stats.get(k) is not None:
-                self.stats[k] = int(ws.stats[k])
+                self._accept_stat(k, int(ws.stats[k]))
         self.updated_at = time.time()
+
+    def _accept_stat(self, key: str, value: int) -> None:
+        """Stats never fall during a produce, so a lower HUD read is OCR noise (live run 20261211-115758 read Vi
+        938 -> 16 and 1284 -> 17 on week_schedule, which mis-steered the lessons). A drop is only adopted when the
+        same lower value reads twice in a row (a real change, or a wrong high value locking the state)."""
+        cur = self.stats.get(key)
+        if cur is None or value >= cur:
+            self.stats_suspect.pop(key, None)
+            self.stats[key] = value
+        elif self.stats_suspect.get(key) == value:
+            self.stats_suspect.pop(key, None)
+            self.stats[key] = value
+        else:
+            self.stats_suspect[key] = value
 
     def infer_plan(self) -> str:
         db = rulelang.card_db()
@@ -4675,7 +4690,15 @@ def scout_scene(
 
             start_el = _find_any(v, ("プロデュース開始",), ("button", "text"))
             pt = list(start_el.centre) if start_el is not None else list(SETUP_NEXT_POINT)
-            result["recommendation"] = {"action": "start_produce", "step": step_tag}
+            # Logged so a start without Challenge items is explainable from the run .jsonl alone.
+            result["recommendation"] = {
+                "action": "start_produce",
+                "step": step_tag,
+                "challenge_section_seen": has_challenge_section,
+                "challenge_total_cap": total_cap,
+                "challenge_items_done": st.setup_challenge_items_done,
+                "challenge_empty_slots": len(empty_challenge_slots),
+            }
             result["planned_tap"] = {
                 "label": "プロデュース開始",
                 "point": pt,
