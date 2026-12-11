@@ -52,6 +52,8 @@ fn normalization_matches_ocr_and_nfkc_rules() {
     assert_eq!(norm_guard_text("ﾊﾟｽ購入"), "パス購入");
     assert_eq!(norm_guard_text("￥3,000"), "¥3,000");
     assert_eq!(norm_guard_text("P 100"), "P100");
+    assert_eq!(norm_guard_text("特别指導"), "特別指導");
+    assert_eq!(norm_guard_text("特别指導終了確認"), "特別指導終了確認");
 }
 
 #[test]
@@ -1879,5 +1881,147 @@ fn retry_confirm_allows_end_produce_and_blocks_retry_and_mid_run_abandon() {
             "expected block for ({title}, {label}), got allow"
         );
         assert_eq!(blk.decision, "block");
+    }
+}
+
+#[test]
+fn special_guidance_ocr_hub_custom_picker_and_ppoint_confirm_allowed_while_danger_hard_blocks() {
+    // 1. Live `特别指導` hub (PP-OCR simplified `别` -> `別`).
+    let toku_hub = vec![
+        SceneItem::with_box("button", "特别指導", [0.044, 0.019, 0.222, 0.092]),
+        SceneItem::with_box(
+            "text",
+            "カスタマイズするスキルカードを1つ選んでください",
+            [0.107, 0.292, 0.787, 0.021],
+        ),
+        SceneItem::with_box("text", "所持Pポイント 240", [0.55, 0.08, 0.35, 0.03]),
+        SceneItem::with_box("button", "カスタマイズ", [0.322, 0.817, 0.356, 0.062]),
+        SceneItem::with_box("button", "終了", [0.785, 0.817, 0.215, 0.062]),
+    ];
+    let hub_rep = classify_danger(&toku_hub);
+    assert!(!hub_rep.dangerous, "unexpected danger: {:?}", hub_rep.matches);
+    assert!(hub_rep.in_consult_shop);
+    assert!(check_tap(&toku_hub, "カスタマイズ", "open custom picker", GuardPolicy::strict()).allowed);
+    assert!(check_tap(&toku_hub, "終了", "exit special guidance", GuardPolicy::strict()).allowed);
+
+    // 1b. `特别指導` hub even without explicit `所持Pポイント` text (relies on `特别指導` -> `特別指導` + `カスタマイズ`).
+    let toku_hub_no_ppoint = vec![
+        SceneItem::with_box("button", "特别指導", [0.044, 0.019, 0.222, 0.092]),
+        SceneItem::with_box("button", "カスタマイズ", [0.322, 0.817, 0.356, 0.062]),
+        SceneItem::with_box("button", "終了", [0.785, 0.817, 0.215, 0.062]),
+    ];
+    let hub_no_pp_rep = classify_danger(&toku_hub_no_ppoint);
+    assert!(!hub_no_pp_rep.dangerous);
+    assert!(hub_no_pp_rep.in_consult_shop);
+    assert!(check_tap(&toku_hub_no_ppoint, "カスタマイズ", "open custom picker", GuardPolicy::strict()).allowed);
+
+    // 2. Customization option picker sub-screen (both with `特别指導` header and headerless).
+    let custom_picker_with_header = vec![
+        SceneItem::with_box("button", "特别指導", [0.044, 0.019, 0.222, 0.092]),
+        SceneItem::with_box("text", "前途洋々+", [0.15, 0.18, 0.35, 0.04]),
+        SceneItem::with_box("button", "パラメータ+11", [0.10, 0.45, 0.80, 0.08]),
+        SceneItem::with_box("button", "元気+13", [0.10, 0.55, 0.80, 0.08]),
+        SceneItem::with_box("button", "キャンセル", [0.126, 0.875, 0.356, 0.062]),
+        SceneItem::with_box("button", "カスタマイズする", [0.518, 0.875, 0.356, 0.062]),
+        SceneItem::with_box("text", "P 70", [0.60, 0.925, 0.19, 0.025]),
+    ];
+    let pick_rep = classify_danger(&custom_picker_with_header);
+    assert!(!pick_rep.dangerous);
+    assert!(pick_rep.in_consult_shop);
+    assert!(check_tap(&custom_picker_with_header, "パラメータ+11", "select custom option", GuardPolicy::strict()).allowed);
+    assert!(check_tap(&custom_picker_with_header, "カスタマイズする", "apply custom", GuardPolicy::strict()).allowed);
+
+    let custom_picker_headerless = vec![
+        SceneItem::with_box("text", "スキルカード", [0.05, 0.03, 0.30, 0.04]),
+        SceneItem::with_box("button", "パラメータ+11", [0.10, 0.45, 0.80, 0.08]),
+        SceneItem::with_box("button", "消費体力減少", [0.10, 0.55, 0.80, 0.08]),
+        SceneItem::with_box("button", "キャンセル", [0.126, 0.875, 0.356, 0.062]),
+        SceneItem::with_box("button", "カスタマイズする", [0.518, 0.875, 0.356, 0.062]),
+        SceneItem::with_box("text", "P 70", [0.60, 0.925, 0.19, 0.025]),
+    ];
+    let pick_hl_rep = classify_danger(&custom_picker_headerless);
+    assert!(!pick_hl_rep.dangerous);
+    assert!(pick_hl_rep.in_consult_shop);
+    assert!(check_tap(&custom_picker_headerless, "カスタマイズする", "apply custom", GuardPolicy::strict()).allowed);
+    assert!(check_tap(&custom_picker_headerless, "決定", "confirm custom", GuardPolicy::strict()).allowed);
+
+    // 3. Customization confirmation dialogs WITH P-points are allowed.
+    for title in ["カスタマイズ確認", "スキルカードカスタマイズ確認", "カスタマイズする"] {
+        let confirm = view(&[
+            ("dialog", title),
+            ("text", "Pポイントを70消費してカスタマイズしますか？"),
+            ("button", "キャンセル"),
+            ("button", "決定"),
+            ("button", "カスタマイズする"),
+        ]);
+        let rep = classify_danger(&confirm);
+        assert!(!rep.dangerous, "title={title} unexpected danger: {:?}", rep.matches);
+        assert!(rep.in_consult_shop, "title={title} should be in_consult_shop");
+        assert!(
+            check_tap(&confirm, "決定", "confirm P-point customization", GuardPolicy::strict()).allowed,
+            "title={title} should allow 決定"
+        );
+        assert!(
+            check_tap(&confirm, "カスタマイズする", "confirm P-point customization", GuardPolicy::strict()).allowed,
+            "title={title} should allow カスタマイズする"
+        );
+    }
+
+    // 4. Customization confirmation dialogs WITHOUT P-points / 特別指導 context MUST block!
+    for title in ["カスタマイズ確認", "スキルカードカスタマイズ確認", "カスタマイズする"] {
+        let non_consult_confirm = view(&[
+            ("dialog", title),
+            ("text", "本当にカスタマイズしますか？"),
+            ("button", "キャンセル"),
+            ("button", "決定"),
+            ("button", "カスタマイズする"),
+        ]);
+        let rep = classify_danger(&non_consult_confirm);
+        assert!(!rep.in_consult_shop, "title={title} without P-points must NOT be in_consult_shop");
+        let dec_ok = check_tap(&non_consult_confirm, "決定", "must block without consult", GuardPolicy::strict());
+        assert!(!dec_ok.allowed, "title={title} must block 決定 without consult");
+        assert_eq!(dec_ok.category.as_deref(), Some("unexpected_popup"));
+        let dec_cust = check_tap(
+            &non_consult_confirm,
+            "カスタマイズする",
+            "must block without consult",
+            GuardPolicy::strict(),
+        );
+        assert!(!dec_cust.allowed, "title={title} must block カスタマイズする without consult");
+        assert_eq!(dec_cust.category.as_deref(), Some("unexpected_popup"));
+    }
+
+    // 5. Any jewel / shop / destructive cue on the same screen MUST hard-block and revoke in_consult_shop.
+    for (danger_text, expected_cat) in [
+        ("無償ジュエルを50消費してカスタマイズしますか？", "jewel_spend"),
+        ("石を消費してカスタマイズしますか？", "jewel_spend"),
+        ("ジュエルショップへ移動しますか？", "jewel_spend"),
+        ("ショップで購入しますか？", "premium_shop"),
+        ("メモリー削除を実行しますか？", "destructive_action"),
+        ("選択したメモリーを変換しますか？", "destructive_action"),
+        ("データ削除を行いますか？", "destructive_action"),
+    ] {
+        let mixed = view(&[
+            ("button", "特别指導"),
+            ("dialog", "カスタマイズ確認"),
+            ("text", "所持Pポイント 200"),
+            ("text", danger_text),
+            ("button", "キャンセル"),
+            ("button", "決定"),
+            ("button", "カスタマイズする"),
+        ]);
+        let rep = classify_danger(&mixed);
+        assert!(rep.dangerous, "expected danger for `{danger_text}`");
+        assert!(!rep.in_consult_shop, "in_consult_shop must be revoked for `{danger_text}`");
+        assert!(
+            rep.categories.iter().any(|c| c == expected_cat),
+            "expected {expected_cat} in {:?} for `{danger_text}`",
+            rep.categories
+        );
+        for tap_label in ["決定", "カスタマイズする", "カスタマイズ"] {
+            let blk = check_tap(&mixed, tap_label, "must hard-block danger", GuardPolicy::strict());
+            assert!(!blk.allowed, "expected block for `{tap_label}` on `{danger_text}`");
+            assert_eq!(blk.decision, "block");
+        }
     }
 }

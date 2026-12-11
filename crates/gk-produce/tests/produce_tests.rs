@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use gk_exam::DistillModel;
+use gk_produce::pick::rank_customs;
 use gk_produce::{
     EventChoiceInput, EventEvalState, ProduceError, ProduceMaster, ProduceStageSpec,
     RolloutOptions, SceneItem, StatMap, WeekHeuristicParams, WeekOptionInput, WeekStatus,
@@ -8,7 +9,7 @@ use gk_produce::{
     parse_week_status, rank_cards, rank_deletes, rank_drinks, rank_event_choices, rank_upgrades,
     recommend_week_action, score_event_choice,
 };
-use gk_rules::{TurnType, load_cards, load_drinks};
+use gk_rules::{CardRule, CardType, Cost, Effect, Resource, TurnType, load_cards, load_drinks};
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -1037,4 +1038,178 @@ fn legend_week8_consult_and_sp_lesson_masterdata_tier_gains_end_to_end() {
         vo_score.reason
     );
     assert!(rec_w16.ranked[0].score > vo_score.score + 100.0);
+}
+
+#[test]
+fn rank_customs_coupled_deals_deterministic_and_prefers_strong_customizations() {
+    let cards = load_cards(&rules_dir()).unwrap();
+    let drinks = load_drinks(&rules_dir()).unwrap();
+    let spec = sense_stage_spec(vec![]);
+
+    let make_fansa_rule = |stamina: i32, score_val: i32, extra_genki: Option<f64>| -> CardRule {
+        let mut rules = vec![Effect::Score {
+            value: score_val,
+            times: 1,
+            focus_mult: 1.0,
+            good_mult: 1.0,
+            enth_mult: 1.0,
+            fp_pct: 0,
+            per_used: None,
+        }];
+        if let Some(g) = extra_genki {
+            rules.push(Effect::Gain {
+                res: Resource::Genki,
+                amount: g,
+                mot_mult: 1.0,
+                fixed: false,
+                per_used: None,
+                turns: None,
+            });
+        }
+        CardRule {
+            plan: "センス".to_string(),
+            card_type: CardType::Active,
+            rarity: "R".to_string(),
+            upgraded: false,
+            cost: Cost {
+                stamina,
+                ..Default::default()
+            },
+            flags: Vec::new(),
+            use_if: Vec::new(),
+            rules,
+            rule_text: None,
+            source_text: Vec::new(),
+            status: Some("ok".to_string()),
+            icon: None,
+        }
+    };
+
+    let variants: Vec<(String, CardRule)> = vec![
+        ("パラメータ+".to_string(), make_fansa_rule(2, 24, None)),
+        ("元気+".to_string(), make_fansa_rule(2, 10, Some(10.0))),
+        ("消費体力減少".to_string(), make_fansa_rule(0, 10, None)),
+        ("無変更".to_string(), make_fansa_rule(2, 10, None)),
+    ];
+
+    let opts = RolloutOptions {
+        deals: 24,
+        seed0: 5000,
+        workers: 2,
+    };
+
+    let r1 = rank_customs(&spec, "ファンサ", &variants, true, &cards, &drinks, None, opts, None)
+        .unwrap();
+    let r2 = rank_customs(&spec, "ファンサ", &variants, true, &cards, &drinks, None, opts, None)
+        .unwrap();
+    assert_eq!(r1, r2, "rank_customs must be deterministic across coupled deals");
+    assert_eq!(r1.len(), variants.len() + 1);
+
+    // Sorted descending by delta_vs_base.
+    for w in r1.windows(2) {
+        assert!(w[0].delta_vs_base >= w[1].delta_vs_base);
+    }
+
+    let skip = r1.iter().find(|r| r.candidate.is_none()).unwrap();
+    assert_eq!(skip.delta_vs_base, 0.0);
+    assert_eq!(skip.win_rate_vs_base, 0.5);
+    assert_eq!(skip.se, 0.0);
+
+    // Identical-to-base variant must have exact 0 delta & 0.5 win-rate on coupled deals.
+    let same = r1
+        .iter()
+        .find(|r| r.candidate.as_deref() == Some("無変更"))
+        .unwrap();
+    assert_eq!(same.delta_vs_base, 0.0);
+    assert_eq!(same.win_rate_vs_base, 0.5);
+    assert_eq!(same.se, 0.0);
+
+    // Strong customization (`パラメータ+`) must clearly beat base with positive delta and >0.5 win rate.
+    let param = r1
+        .iter()
+        .find(|r| r.candidate.as_deref() == Some("パラメータ+"))
+        .unwrap();
+    assert!(
+        param.delta_vs_base > 0.0,
+        "expected パラメータ+ delta > 0, got {:.2} (full: {r1:#?})",
+        param.delta_vs_base
+    );
+    assert!(
+        param.win_rate_vs_base > 0.5,
+        "expected パラメータ+ win_rate > 0.5, got {:.3}",
+        param.win_rate_vs_base
+    );
+    assert!(r1[0].delta_vs_base > 0.0);
+
+    // allow_skip=false omits None row.
+    let no_skip =
+        rank_customs(&spec, "ファンサ", &variants, false, &cards, &drinks, None, opts, None)
+            .unwrap();
+    assert_eq!(no_skip.len(), variants.len());
+    assert!(no_skip.iter().all(|r| r.candidate.is_some()));
+
+    // Missing card returns CardNotInDeck.
+    let missing = rank_customs(
+        &spec,
+        "可愛い仕草",
+        &variants,
+        true,
+        &cards,
+        &drinks,
+        None,
+        opts,
+        None,
+    );
+    assert!(matches!(missing, Err(ProduceError::CardNotInDeck(_))));
+
+    // Also works with P-drinks (multi-threaded pure-Rust path) and distilled q_v2 model if present.
+    let spec_drinks = sense_stage_spec(vec!["初星水".to_string()]);
+    let r_dr = rank_customs(
+        &spec_drinks,
+        "ファンサ",
+        &variants[..2],
+        true,
+        &cards,
+        &drinks,
+        None,
+        RolloutOptions {
+            deals: 12,
+            seed0: 5000,
+            workers: 2,
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(r_dr.len(), 3);
+    assert!(r_dr[0].delta_vs_base > 0.0);
+
+    if let Some(model_path) = find_q_v2_npz() {
+        let model = DistillModel::load(&model_path).unwrap();
+        let r_m = rank_customs(
+            &spec_drinks,
+            "ファンサ",
+            &variants[..3],
+            true,
+            &cards,
+            &drinks,
+            None,
+            RolloutOptions {
+                deals: 12,
+                seed0: 5000,
+                workers: 2,
+            },
+            Some(&model),
+        )
+        .unwrap();
+        assert_eq!(r_m.len(), 4);
+        let p_m = r_m
+            .iter()
+            .find(|r| r.candidate.as_deref() == Some("パラメータ+"))
+            .unwrap();
+        assert!(
+            p_m.delta_vs_base > 0.0,
+            "expected パラメータ+ delta > 0 with q_v2 model, got {:.2}",
+            p_m.delta_vs_base
+        );
+    }
 }

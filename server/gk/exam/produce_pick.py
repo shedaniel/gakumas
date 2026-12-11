@@ -7,6 +7,7 @@ round-trips:
 
     rank_card_picks(state_cfg, candidates, allow_skip=True, deals=32)
     rank_upgrades(state_cfg, upgradable, deals=32)
+    rank_customs(state_cfg, card_name, variants, deals=32)
     rank_deletions(state_cfg, removable, deals=32)
     rank_drink_picks(state_cfg, candidates, max_slots=3, deals=32)
     recommend_week_action(status, options)
@@ -306,6 +307,80 @@ def rank_upgrades(
         lib,
         spec_json,
         upgradable=up_arg,
+        deals=max(1, int(deals)),
+        seed0=int(seed0),
+        workers=_rust.rust_workers(workers),
+        model=model,
+        master=rm,
+    )
+    return [PickEval(*row) for row in rows]
+
+
+def _compile_custom_variant(card_name: str, spec: Any, db: Mapping[str, dict]) -> dict[str, Any]:
+    """Ensure a customization variant spec is compiled into a Rust-ready `CardRule` dict."""
+    if isinstance(spec, Mapping):
+        if "rules" in spec:
+            return dict(spec)
+        if "variant" in spec:
+            return compiler.compile_custom(card_name, dict(spec), db)
+        if "lines" in spec:
+            if any(k in spec for k in ("picks", "stamina", "force_stamina", "flags", "cost")):
+                return compiler.compile_custom(card_name, {"variant": dict(spec), "base": card_name}, db)
+            return compiler.compile_custom(card_name, list(spec["lines"]), db)
+        if "effects" in spec:
+            return compiler.compile_custom(card_name, dict(spec), db)
+    elif isinstance(spec, (list, tuple)):
+        return compiler.compile_custom(card_name, list(spec), db)
+    raise TypeError(f"unsupported customization variant spec for {card_name!r}: {spec!r}")
+
+
+def rank_customs(
+    state_cfg: Mapping[str, Any],
+    card_name: str,
+    variants: Mapping[str, Any] | Sequence[tuple[str, Any]] | Sequence[Mapping[str, Any]],
+    *,
+    allow_skip: bool = True,
+    deals: int = DEFAULT_DEALS,
+    seed0: int = DEFAULT_SEED0,
+    workers: int | None = None,
+    policy_path: str | Path | None = None,
+) -> list[PickEval]:
+    """Rank applying each customization variant to `card_name` vs keeping base (`None`) via coupled-deal Rust rollouts.
+
+    `variants` may be a mapping `{label: spec}`, a sequence of `(label, spec)` pairs, or a sequence of
+    dicts containing `"label"` (with either `"rule"` or master/custom variant fields). Each `spec` may
+    already be a compiled `CardRule` dict (containing `"rules"`), or any variant/record/lines input
+    accepted by `compiler.compile_custom`.
+    """
+    mod, lib, spec_json, rm = _stage_payload(state_cfg)
+    db = rulelang.card_db()
+    pairs: list[tuple[str, Any]] = []
+    if isinstance(variants, Mapping):
+        for label, vspec in variants.items():
+            if label:
+                pairs.append((str(label), vspec))
+    else:
+        for item in variants:
+            if isinstance(item, Mapping) and "label" in item:
+                label = str(item["label"])
+                vspec = item["rule"] if "rule" in item else item
+            else:
+                label_raw, vspec = item
+                label = str(label_raw)
+            if label:
+                pairs.append((label, vspec))
+
+    compiled = [
+        [label, _compile_custom_variant(str(card_name), vspec, db)]
+        for label, vspec in pairs
+    ]
+    model = _rust.resolve_policy_model(policy_path, all_plans=True)
+    rows = mod.produce_rank_customs(
+        lib,
+        spec_json,
+        str(card_name),
+        json.dumps(compiled, ensure_ascii=False),
+        allow_skip=bool(allow_skip),
         deals=max(1, int(deals)),
         seed0=int(seed0),
         workers=_rust.rust_workers(workers),

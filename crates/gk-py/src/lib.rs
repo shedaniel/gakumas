@@ -31,8 +31,9 @@ use produce::{
     parse_battle_hud, parse_card_offers, parse_consult_shop, parse_deck_picker, parse_drink_offers,
     parse_event_choices, parse_result_screen, parse_week_status, produce_add_card_to_deck,
     produce_default_turns, produce_eval_deck, produce_fallback_stat_mults, produce_rank_cards,
-    produce_rank_deletes, produce_rank_drinks, produce_rank_event_choices, produce_rank_upgrades,
-    produce_recommend_week, produce_score_event_choice, score_overflow_row_text,
+    produce_rank_customs, produce_rank_deletes, produce_rank_drinks, produce_rank_event_choices,
+    produce_rank_upgrades, produce_recommend_week, produce_score_event_choice,
+    score_overflow_row_text,
 };
 
 // ───────────────────────────── helpers ─────────────────────────────
@@ -3054,6 +3055,7 @@ fn gk_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(produce_eval_deck, m)?)?;
     m.add_function(wrap_pyfunction!(produce_rank_cards, m)?)?;
     m.add_function(wrap_pyfunction!(produce_rank_upgrades, m)?)?;
+    m.add_function(wrap_pyfunction!(produce_rank_customs, m)?)?;
     m.add_function(wrap_pyfunction!(produce_rank_deletes, m)?)?;
     m.add_function(wrap_pyfunction!(produce_rank_drinks, m)?)?;
     m.add_function(wrap_pyfunction!(produce_recommend_week, m)?)?;

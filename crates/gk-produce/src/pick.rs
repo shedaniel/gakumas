@@ -573,33 +573,19 @@ fn resolve_drink_slots(
         .collect())
 }
 
-fn rollout_decks_coupled(
+fn rollout_resolved_decks_coupled(
     norm: &NormalizedStage,
-    decks: &[Vec<String>],
+    resolved_decks: &[Vec<Card>],
     cards: &BTreeMap<String, Card>,
     drinks: &BTreeMap<String, Drink>,
     opts: RolloutOptions,
     model: Option<&DistillModel>,
 ) -> Result<Vec<DeckEvalRow>, ProduceError> {
-    if decks.is_empty() {
+    if resolved_decks.is_empty() {
         return Ok(Vec::new());
     }
     let deals = opts.deals.max(1);
     let workers = opts.workers.max(1);
-
-    let mut resolved_decks: Vec<Vec<Card>> = Vec::with_capacity(decks.len());
-    for deck_names in decks {
-        let mut deck_cards = Vec::with_capacity(deck_names.len());
-        for name in deck_names {
-            let c = norm
-                .custom_cards
-                .get(name)
-                .or_else(|| cards.get(name))
-                .ok_or_else(|| ProduceError::UnknownCards(vec![name.clone()]))?;
-            deck_cards.push(c.clone());
-        }
-        resolved_decks.push(deck_cards);
-    }
 
     let merged_lib;
     let effective_lib = if norm.custom_cards.is_empty() {
@@ -619,7 +605,7 @@ fn rollout_decks_coupled(
     if norm.drinks.is_empty() && !norm.is_lesson {
         return Ok(rollout_decks(
             effective_lib,
-            &resolved_decks,
+            resolved_decks,
             &norm.setup,
             deals,
             opts.seed0,
@@ -633,7 +619,7 @@ fn rollout_decks_coupled(
 
     // Build one shared CardPool & PoolVocabMap across all candidate decks.
     let mut all_deck_cards: Vec<Card> = Vec::new();
-    for d in &resolved_decks {
+    for d in resolved_decks {
         all_deck_cards.extend(d.iter().cloned());
     }
     let (pool, all_ids) = CardPool::build(&all_deck_cards, effective_lib);
@@ -642,7 +628,7 @@ fn rollout_decks_coupled(
 
     let mut deck_id_slices: Vec<&[gk_exam::CardId]> = Vec::with_capacity(resolved_decks.len());
     let mut off = 0;
-    for d in &resolved_decks {
+    for d in resolved_decks {
         deck_id_slices.push(&all_ids[off..off + d.len()]);
         off += d.len();
     }
@@ -684,12 +670,12 @@ fn rollout_decks_coupled(
         summarize_scores(scores)
     };
 
-    let eff_workers = workers.min(decks.len());
+    let eff_workers = workers.min(resolved_decks.len());
     if eff_workers <= 1 {
         return Ok(deck_id_slices.into_iter().map(eval_one).collect());
     }
 
-    let chunk = decks.len().div_ceil(eff_workers);
+    let chunk = resolved_decks.len().div_ceil(eff_workers);
     Ok(std::thread::scope(|scope| {
         let mut handles = Vec::with_capacity(eff_workers);
         for slice_chunk in deck_id_slices.chunks(chunk) {
@@ -706,6 +692,33 @@ fn rollout_decks_coupled(
             .flat_map(|h| h.join().unwrap())
             .collect()
     }))
+}
+
+fn rollout_decks_coupled(
+    norm: &NormalizedStage,
+    decks: &[Vec<String>],
+    cards: &BTreeMap<String, Card>,
+    drinks: &BTreeMap<String, Drink>,
+    opts: RolloutOptions,
+    model: Option<&DistillModel>,
+) -> Result<Vec<DeckEvalRow>, ProduceError> {
+    if decks.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut resolved_decks: Vec<Vec<Card>> = Vec::with_capacity(decks.len());
+    for deck_names in decks {
+        let mut deck_cards = Vec::with_capacity(deck_names.len());
+        for name in deck_names {
+            let c = norm
+                .custom_cards
+                .get(name)
+                .or_else(|| cards.get(name))
+                .ok_or_else(|| ProduceError::UnknownCards(vec![name.clone()]))?;
+            deck_cards.push(c.clone());
+        }
+        resolved_decks.push(deck_cards);
+    }
+    rollout_resolved_decks_coupled(norm, &resolved_decks, cards, drinks, opts, model)
 }
 
 fn rollout_drinks_coupled(
@@ -1260,6 +1273,105 @@ pub fn rank_upgrades(
             paired_stats(&row.scores, base_scores);
         ranked.push(PickEval {
             candidate: Some(name),
+            mean_score,
+            delta_vs_base,
+            win_rate_vs_base,
+            se,
+        });
+    }
+
+    ranked.sort_by(|a, b| {
+        b.delta_vs_base
+            .total_cmp(&a.delta_vs_base)
+            .then_with(|| b.mean_score.total_cmp(&a.mean_score))
+            .then_with(|| b.win_rate_vs_base.total_cmp(&a.win_rate_vs_base))
+    });
+    Ok(ranked)
+}
+
+/// Rank applying each customization variant `(label, CardRule)` to `card_name` in the deck
+/// vs keeping the deck unchanged (`None` when `allow_skip` is true) via coupled-deal rollouts.
+///
+/// Each customized variant preserves `Card.name = card_name` so `DistillModel::map_pool`
+/// maps natively to the card's base vocabulary embedding and `KeyedRng` couples draw order
+/// identically to the base card, while `CardPool::build` assigns a distinct `CardId` for
+/// the customized rule set.
+#[allow(clippy::too_many_arguments)]
+pub fn rank_customs(
+    spec: &ProduceStageSpec,
+    card_name: &str,
+    variants: &[(String, CardRule)],
+    allow_skip: bool,
+    cards: &BTreeMap<String, Card>,
+    drinks: &BTreeMap<String, Drink>,
+    master: Option<&ProduceMaster>,
+    opts: RolloutOptions,
+    model: Option<&DistillModel>,
+) -> Result<Vec<PickEval>, ProduceError> {
+    let norm = normalize_stage_spec(spec, master)?;
+    validate_cards(&norm.deck, cards, &norm.custom_cards)?;
+
+    let Some(idx) = norm.deck.iter().position(|c| c == card_name) else {
+        return Err(ProduceError::CardNotInDeck(card_name.to_string()));
+    };
+
+    let mut seen_labels: HashSet<&str> = HashSet::with_capacity(variants.len());
+    let mut valid_variants: Vec<(&str, &CardRule)> = Vec::with_capacity(variants.len());
+    for (label, rule) in variants {
+        if !label.is_empty() && seen_labels.insert(label.as_str()) {
+            valid_variants.push((label.as_str(), rule));
+        }
+    }
+
+    if valid_variants.is_empty() && !allow_skip {
+        return Ok(Vec::new());
+    }
+
+    let mut base_cards: Vec<Card> = Vec::with_capacity(norm.deck.len());
+    for name in &norm.deck {
+        let c = norm
+            .custom_cards
+            .get(name)
+            .or_else(|| cards.get(name))
+            .ok_or_else(|| ProduceError::UnknownCards(vec![name.clone()]))?;
+        base_cards.push(c.clone());
+    }
+    let base_card = &base_cards[idx];
+
+    let mut resolved_decks: Vec<Vec<Card>> = Vec::with_capacity(valid_variants.len() + 1);
+    resolved_decks.push(base_cards.clone());
+    for &(_label, rule) in &valid_variants {
+        let mut custom_card = rule.to_card(card_name.to_string());
+        if custom_card.plan.is_empty() {
+            custom_card.plan = base_card.plan.clone();
+        }
+        if custom_card.rarity.is_empty() {
+            custom_card.rarity = base_card.rarity.clone();
+        }
+        let mut var_deck = base_cards.clone();
+        var_deck[idx] = custom_card;
+        resolved_decks.push(var_deck);
+    }
+
+    let rows = rollout_resolved_decks_coupled(&norm, &resolved_decks, cards, drinks, opts, model)?;
+    let base_scores = &rows[0].scores;
+    let base_mean = rows[0].mean;
+
+    let mut ranked = Vec::with_capacity(valid_variants.len() + usize::from(allow_skip));
+    if allow_skip {
+        ranked.push(PickEval {
+            candidate: None,
+            mean_score: base_mean,
+            delta_vs_base: 0.0,
+            win_rate_vs_base: 0.5,
+            se: 0.0,
+        });
+    }
+    for ((label, _rule), row) in valid_variants.into_iter().zip(rows.iter().skip(1)) {
+        let (mean_score, delta_vs_base, win_rate_vs_base, se) =
+            paired_stats(&row.scores, base_scores);
+        ranked.push(PickEval {
+            candidate: Some(label.to_string()),
             mean_score,
             delta_vs_base,
             win_rate_vs_base,

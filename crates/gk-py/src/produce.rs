@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+use gk_produce::pick::rank_customs;
 use gk_produce::{
     DangerReport, EventChoiceInput, EventEvalState, GuardAuditEntry, GuardDecision, GuardPolicy,
     InspectOptions, ProduceGuard, ProduceMaster, ProduceStageSpec, RolloutOptions, SceneItem,
@@ -707,6 +708,128 @@ pub fn produce_rank_upgrades(
             rank_upgrades(
                 &spec,
                 upgradable.as_deref(),
+                &cards,
+                &drinks,
+                master_arc.as_deref(),
+                opts,
+                model_arc.as_deref(),
+            )
+        })
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+
+    Ok(ranked
+        .into_iter()
+        .map(|r| {
+            (
+                r.candidate,
+                r.mean_score,
+                r.delta_vs_base,
+                r.win_rate_vs_base,
+                r.se,
+            )
+        })
+        .collect())
+}
+
+fn parse_custom_variants_json(variants_json: &str) -> PyResult<Vec<(String, CardRule)>> {
+    let val: serde_json::Value = serde_json::from_str(variants_json)
+        .map_err(|e| PyValueError::new_err(format!("invalid variants_json: {e}")))?;
+    let mut out = Vec::new();
+    match val {
+        serde_json::Value::Array(arr) => {
+            for item in arr {
+                match item {
+                    serde_json::Value::Array(mut pair) if pair.len() == 2 => {
+                        let rule_val = pair.pop().unwrap();
+                        let label_val = pair.pop().unwrap();
+                        let label = label_val
+                            .as_str()
+                            .ok_or_else(|| {
+                                PyValueError::new_err("variant pair label must be a string")
+                            })?
+                            .to_string();
+                        let rule: CardRule = serde_json::from_value(rule_val).map_err(|e| {
+                            PyValueError::new_err(format!(
+                                "invalid CardRule for variant `{label}`: {e}"
+                            ))
+                        })?;
+                        out.push((label, rule));
+                    }
+                    serde_json::Value::Object(mut obj) => {
+                        let label = obj
+                            .remove("label")
+                            .and_then(|v| v.as_str().map(str::to_string))
+                            .ok_or_else(|| {
+                                PyValueError::new_err("variant object must contain string `label`")
+                            })?;
+                        let rule_val = obj.remove("rule").unwrap_or(serde_json::Value::Object(obj));
+                        let rule: CardRule = serde_json::from_value(rule_val).map_err(|e| {
+                            PyValueError::new_err(format!(
+                                "invalid CardRule for variant `{label}`: {e}"
+                            ))
+                        })?;
+                        out.push((label, rule));
+                    }
+                    _ => {
+                        return Err(PyValueError::new_err(
+                            "each variant entry must be [label, CardRule] or {label, rule}",
+                        ));
+                    }
+                }
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for (label, rule_val) in map {
+                let rule: CardRule = serde_json::from_value(rule_val).map_err(|e| {
+                    PyValueError::new_err(format!("invalid CardRule for variant `{label}`: {e}"))
+                })?;
+                out.push((label, rule));
+            }
+        }
+        _ => {
+            return Err(PyValueError::new_err(
+                "variants_json must be a JSON array of [label, CardRule] or object {label: CardRule}",
+            ));
+        }
+    }
+    Ok(out)
+}
+
+#[pyfunction]
+#[pyo3(signature = (lib, spec_json, card_name, variants_json, allow_skip=true, deals=32, seed0=5000, workers=1, model=None, master=None))]
+#[allow(clippy::too_many_arguments)]
+pub fn produce_rank_customs(
+    py: Python<'_>,
+    lib: &PyLibrary,
+    spec_json: &str,
+    card_name: &str,
+    variants_json: &str,
+    allow_skip: bool,
+    deals: usize,
+    seed0: u64,
+    workers: usize,
+    model: Option<&PyDistillModel>,
+    master: Option<&PyProduceMaster>,
+) -> PyResult<Vec<PyPickEvalRow>> {
+    let spec = parse_produce_stage_json(spec_json)?;
+    let variants = parse_custom_variants_json(variants_json)?;
+    let opts = RolloutOptions {
+        deals: deals.max(1),
+        seed0,
+        workers: workers.max(1),
+    };
+    let card_name = card_name.to_string();
+    let cards = Arc::clone(&lib.cards);
+    let drinks = Arc::clone(&lib.drinks);
+    let model_arc = model.map(|m| Arc::clone(&m.inner));
+    let master_arc = master.map(|m| Arc::clone(&m.inner));
+    let ranked = py
+        .allow_threads(move || {
+            rank_customs(
+                &spec,
+                &card_name,
+                &variants,
+                allow_skip,
                 &cards,
                 &drinks,
                 master_arc.as_deref(),

@@ -159,6 +159,84 @@ def test_rank_upgrades_explicit_and_auto():
         produce_pick.rank_upgrades(cfg, ["存在しないカードではないが未所持" if False else "可愛い仕草"], deals=4)
 
 
+# ───────────────────────────── customizations ─────────────────────────────
+
+def test_rank_customs_compiles_variants_and_ranks_above_base():
+    from gk.exam import compiler
+
+    cfg = _sense_produce_cfg(deck_size=18)
+    assert "ファンサ" in cfg["deck"]
+    db = rulelang.card_db()
+
+    # Mix all supported variant input formats:
+    # 1. Raw master variant dict (compiled via compiler.compile_custom)
+    # 2. Customisation effects record dict (compiled via compiler.compile_custom)
+    # 3. Pre-compiled CardRule dict (passed straight through)
+    # 4. Raw line list (compiled via compiler.compile_custom)
+    # 5. Wrapped {"variant": ..., "base": ...} dict (identical to base -> 0 delta)
+    variants = [
+        (
+            "パラメータ+",
+            {"picks": [1], "lines": ["パラメータ+24"], "flags": [], "stamina": 2, "force_stamina": 0, "cost": None},
+        ),
+        (
+            "消費体力減少",
+            {"effects": [{"kind": "cost", "stamina": 0}]},
+        ),
+        (
+            "元気+",
+            compiler.compile_custom("ファンサ", ["パラメータ+10", "元気+10"], db),
+        ),
+        (
+            "パラメータ+微",
+            ["パラメータ+14"],
+        ),
+        (
+            "無変更",
+            {"base": "ファンサ", "variant": {"lines": ["パラメータ+10"], "flags": [], "stamina": 2}},
+        ),
+    ]
+
+    # Warmup
+    produce_pick.rank_customs(cfg, "ファンサ", variants[:1], deals=4)
+
+    t0 = time.perf_counter()
+    ranked = produce_pick.rank_customs(cfg, "ファンサ", variants, allow_skip=True, deals=24, seed0=5000)
+    elapsed = time.perf_counter() - t0
+    ranked_repeat = produce_pick.rank_customs(cfg, "ファンサ", variants, allow_skip=True, deals=24, seed0=5000)
+    assert ranked == ranked_repeat
+
+    assert len(ranked) == len(variants) + 1
+    assert [r.delta_vs_base for r in ranked] == sorted((r.delta_vs_base for r in ranked), reverse=True)
+
+    by_name = {r.candidate: r for r in ranked}
+    assert by_name[None].delta_vs_base == 0.0
+    assert by_name[None].win_rate_vs_base == 0.5
+    assert by_name[None].se == 0.0
+
+    # Identical-to-base variant matches base identically on coupled deals.
+    assert by_name["無変更"].delta_vs_base == 0.0
+    assert by_name["無変更"].win_rate_vs_base == 0.5
+    assert by_name["無変更"].se == 0.0
+
+    # Strong customization ranks clearly above base.
+    assert by_name["パラメータ+"].delta_vs_base > 0.0
+    assert by_name["パラメータ+"].win_rate_vs_base > 0.5
+    assert by_name["パラメータ+"].delta_vs_base > by_name["パラメータ+微"].delta_vs_base
+
+    # Mapping input format and allow_skip=False work too.
+    ranked_map = produce_pick.rank_customs(
+        cfg, "ファンサ", dict(variants[:2]), allow_skip=False, deals=12, seed0=5000,
+    )
+    assert len(ranked_map) == 2
+    assert all(r.candidate is not None for r in ranked_map)
+
+    with pytest.raises(ValueError, match="not in the current deck"):
+        produce_pick.rank_customs(cfg, "可愛い仕草", variants[:1], deals=4)
+
+    assert elapsed < 0.5, f"rank_customs took {elapsed:.3f}s (expected < 0.5s)"
+
+
 # ───────────────────────────── deletions ─────────────────────────────
 
 def test_rank_deletions_prefers_removing_weak_over_core():

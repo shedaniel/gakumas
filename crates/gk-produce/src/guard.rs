@@ -333,6 +333,7 @@ const CONFIRM_LABELS: &[&str] = &[
     "続行",
     "同意する",
     "承諾",
+    "カスタマイズする",
 ];
 
 /// Forbidden button labels regardless of scene context (outside verified 相談 for 購入/削除).
@@ -499,6 +500,9 @@ const SAFE_PRODUCE_DIALOGS: &[&str] = &[
     "相談終了確認",
     "特別指導開始確認",
     "特別指導終了確認",
+    "カスタマイズ確認",
+    "スキルカードカスタマイズ確認",
+    "カスタマイズする",
     "購入確認",
     "交換確認",
     "削除確認",
@@ -550,6 +554,9 @@ const CONSULT_PPOINT_CUES: &[&str] = &[
     "購入確認",
     "強化確認",
     "削除確認",
+    "カスタマイズ確認",
+    "スキルカードカスタマイズ確認",
+    "カスタマイズする",
 ];
 
 const CONSULT_HUB_CUES: &[&str] = &[
@@ -571,6 +578,9 @@ const CONSULT_PICKER_CUES: &[&str] = &[
     "強化確認",
     "強化できません",
     "カスタマイズ確認",
+    "カスタマイズする",
+    "消費体力",
+    "元気+",
 ];
 
 const CONSULT_DELETE_PICKER_DISQUALIFIERS: &[&str] = &[
@@ -628,6 +638,7 @@ pub(crate) fn fix_ocr_char(c: char) -> char {
         '选' => '選',
         '动' => '動',
         '复' => '複',
+        '别' => '別',
         _ => c,
     }
 }
@@ -1414,10 +1425,13 @@ fn detect_consult_shop(items: &[NormItem<'_>], dialog_indices: &[usize], joined:
     if is_consult_delete_picker(items, dialog_indices, joined) {
         return true;
     }
-    // 4. Live in-produce 相談 強化/削除 card-picker sub-screen (`キャンセル` + `強化`/`削除` + `P <cost>`).
+    // 4. Live in-produce 相談 / 特別指導 強化/削除/カスタマイズ card-picker sub-screen
+    //    (`キャンセル` + `強化`/`削除`/`カスタマイズ` + `P <cost>`).
     let has_picker_cost = matches_picker_cost_token(joined);
-    let has_picker_ctrl =
-        joined.contains("キャンセル") && (joined.contains("強化") || joined.contains("削除"));
+    let has_picker_ctrl = joined.contains("キャンセル")
+        && (joined.contains("強化")
+            || joined.contains("削除")
+            || joined.contains("カスタマイズ"));
     if joined.contains("スキルカードが選択されていません") && has_picker_ctrl {
         return true;
     }
@@ -1944,11 +1958,13 @@ fn is_safe_dialog_title(title_norm: &str, in_consult_shop: bool) -> bool {
         return false;
     }
     if SAFE_PRODUCE_DIALOGS.iter().any(|ok| title_norm.contains(ok)) {
-        // Purchase/delete confirms still require verified 相談 Pポイント context!
+        // Purchase/delete/customize confirms still require verified 相談 / 特別指導 Pポイント context!
         if !in_consult_shop
             && (title_norm.contains("購入確認")
                 || title_norm.contains("交換確認")
-                || title_norm.contains("削除確認"))
+                || title_norm.contains("削除確認")
+                || title_norm.contains("カスタマイズ確認")
+                || title_norm.contains("カスタマイズする"))
         {
             return false;
         }
