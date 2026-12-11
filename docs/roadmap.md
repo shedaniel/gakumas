@@ -1,5 +1,7 @@
 # Roadmap
 
+> **Resuming?** Read [handoff.md](handoff.md) first (current state, unfinished branch, next steps).
+
 End goal: an unattended agent that plays complete **プロデュース (produce)** runs from start to finish at a high grade — setup, weekly schedule, lessons, card picking, upgrading and removing, P items and P drinks, 中間 and 最終 exams, and results — while also handling daily chores, contest and アイドルへの道.
 
 Five large milestones replace the earlier fine-grained M0–M9 list. Earlier items sit inside them as workstreams. For how the live system works today, see [architecture.md](architecture.md).
