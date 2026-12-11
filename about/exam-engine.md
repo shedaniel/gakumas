@@ -19,7 +19,7 @@ At the heart of the agent is a fast, deterministic battle simulator for *Gakuen 
 
 Card, P-item, P-drink, and stage-event Japanese text is **never** regex-parsed during a battle or search:
 
-1. **Master data extraction:** `tools/exam/masterdata.py` extracts card, P-item, P-drink, stage schedule, rival, exam-config, and card-customisation tables from a pinned commit of [`gakumasu-diff`](https://github.com/vertesan/gakumasu-diff) (kept in `data/master/`, never committed to git).
+1. **Master data extraction:** `tools/exam/masterdata.py` extracts card, P-item, P-drink, stage schedule, rival, exam-config, and card-customisation tables, plus the support-card catalog (218 cards with per-level skills and events) and the memory catalog (rollable abilities and pre-made memories), from a pinned commit of [`gakumasu-diff`](https://github.com/vertesan/gakumasu-diff) (kept in `data/master/`, never committed to git).
 2. **Rule compilation:** `tools/exam/compile_rules.py` compiles the extracted text into typed JSON rules (`server/gk/exam/rules/{cards,items,drinks}.json`), attaching P図鑑 icon paths and OCR-name aliases.
 3. **Zero-parser runtime:** `gk-rules` loads those JSON rules directly. Every effect (`score`, `score_pct`, `gain`, `buff`, `stance`, `zone`, `card_mod`, `delayed`, `trigger`, `growth`, `replay`, `if`, etc.) and condition executes as typed Rust enums.
 

@@ -1,8 +1,9 @@
 """Snap OCR'd names to masterdata entries: a thin facade over Rust `gk-produce::resolve`.
 
-Every name the agent reads (skill cards, P-items, P-drinks, idols; memories, support cards and event
+Every name the agent reads (skill cards, P-items, P-drinks, idols, support cards, memories and memory abilities; event
 titles once a catalog is registered) is a *query*: it resolves to the closest masterdata entry of
-`$GK_DATA/master` (`cards.json`, `items.json`, `drinks.json`, the idols of `produce_hajime_legend.json`)
+`$GK_DATA/master` (`cards.json`, `items.json`, `drinks.json`, the idols of `produce_hajime_legend.json`,
+`supports.json`, `memories.json`)
 and the agent carries the canonical name and id forward, never the raw string. A resolution carries a
 `confidence` in 0..1; below `LOW_CONFIDENCE` a caller may re-read once from a fresh frame, and a still-bad
 read is logged and snapped anyway.
@@ -28,7 +29,7 @@ from . import _rust, master
 log = logging.getLogger("gk.exam.resolve")
 
 LOW_CONFIDENCE = 0.6
-_FILES = ("cards.json", "items.json", "drinks.json", "produce_hajime_legend.json")
+_FILES = ("cards.json", "items.json", "drinks.json", "produce_hajime_legend.json", "supports.json", "memories.json")
 
 _LOCK = threading.Lock()
 _CACHE: tuple[tuple, Any] | None = None

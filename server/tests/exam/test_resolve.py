@@ -108,3 +108,31 @@ def test_without_master_reads_pass_through():
 ])
 def test_is_map_only(text, map_only):
     assert resolve.is_map_only(text) is map_only
+
+
+def test_support_and_memory_catalogs_with_plan_and_rarity_constraints():
+    r = resolve.build_resolver({
+        "support": [
+            {"id": "s-a", "name": "可愛いと可愛いで可愛い！", "plan": "フリー", "rarity": "SSR"},
+            {"id": "s-b", "name": "いめーじとれーにんぐ", "plan": "フリー", "rarity": "R"},
+            {"id": "s-c", "name": "朝のランニング", "plan": "センス", "rarity": "SR"},
+        ],
+        "memory_ability": [{"id": "m-a", "name": "ダンスレッスン終了時、30%の確率で体力回復4", "plan": "フリー", "rarity": "R"}],
+        "memory": [{"id": "g-1", "name": "初めてのライブ", "plan": "ロジック", "rarity": "D"}],
+    })
+    resolve.use_resolver(r)
+    try:
+        assert resolve.resolve("support", "可愛いと可愛い可愛い")["id"] == "s-a"
+        assert resolve.resolve("support", "朝のランニンク", rarities=["SR"])["id"] == "s-c"
+        assert resolve.resolve("memory", "初めてのライブ", plan="ロジック")["id"] == "g-1"
+        assert resolve.resolve("memory_ability", "ダンスレッスン終了時、30%の確率で体力回復4")["id"] == "m-a"
+    finally:
+        resolve.use_resolver(None)
+
+
+def test_real_extract_resolves_a_known_support_card():
+    d = resolve.master.master_dir()
+    if not (d / "supports.json").is_file():
+        pytest.skip("no supports.json (run tools/exam/masterdata.py)")
+    res = resolve.resolve("support", "可愛いと可愛いて可愛い！", rarities=["SSR"])
+    assert res and res["id"] == "s_card-3-0010" and res["rarity"] == "SSR"

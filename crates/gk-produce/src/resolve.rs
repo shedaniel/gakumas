@@ -44,17 +44,20 @@ pub enum CatalogKind {
     Drink,
     Idol,
     Memory,
+    /// A memory's rolled ability (masterdata `MemoryAbility`), keyed by its effect text.
+    MemoryAbility,
     Support,
     Event,
 }
 
 impl CatalogKind {
-    pub const ALL: [CatalogKind; 7] = [
+    pub const ALL: [CatalogKind; 8] = [
         CatalogKind::Card,
         CatalogKind::Item,
         CatalogKind::Drink,
         CatalogKind::Idol,
         CatalogKind::Memory,
+        CatalogKind::MemoryAbility,
         CatalogKind::Support,
         CatalogKind::Event,
     ];
@@ -66,6 +69,7 @@ impl CatalogKind {
             CatalogKind::Drink => "drink",
             CatalogKind::Idol => "idol",
             CatalogKind::Memory => "memory",
+            CatalogKind::MemoryAbility => "memory_ability",
             CatalogKind::Support => "support",
             CatalogKind::Event => "event",
         }
@@ -80,6 +84,7 @@ impl CatalogKind {
             "drink" | "drinks" | "p_drink" | "pdrink" | "p-drink" => Some(CatalogKind::Drink),
             "idol" | "idols" | "idol_card" => Some(CatalogKind::Idol),
             "memory" | "memories" => Some(CatalogKind::Memory),
+            "memory_ability" | "memory_abilities" | "ability" => Some(CatalogKind::MemoryAbility),
             "support" | "supports" | "support_card" => Some(CatalogKind::Support),
             "event" | "events" | "event_title" => Some(CatalogKind::Event),
             _ => None,
@@ -541,7 +546,8 @@ impl MasterResolver {
     }
 
     /// Load the masterdata extract written by `tools/exam/masterdata.py`: `cards.json`,
-    /// `items.json`, `drinks.json` and the idol cards of `produce_hajime_legend.json` under `dir`
+    /// `items.json`, `drinks.json`, the idol cards of `produce_hajime_legend.json`, `supports.json`
+    /// (support cards) and `memories.json` (memory gifts and abilities) under `dir`
     /// (`$GK_DATA/master`). Missing files leave that catalog empty.
     pub fn from_dir(dir: impl AsRef<Path>) -> Result<Self, MasterError> {
         let dir = dir.as_ref();
@@ -557,6 +563,18 @@ impl MasterResolver {
         }
         if let Some(v) = read_json(&dir.join("produce_hajime_legend.json"))? {
             r.set_catalog(CatalogKind::Idol, idols_from_legend(&v)?);
+        }
+        // supports.json {supports: [..]} and memories.json {gifts: [..], abilities: [..]}: rows carry
+        // id / name / plan / rarity / lines (docs/architecture.md, "Support card and memory catalogs").
+        for (file, key, kind) in [
+            ("supports.json", "supports", CatalogKind::Support),
+            ("memories.json", "gifts", CatalogKind::Memory),
+            ("memories.json", "abilities", CatalogKind::MemoryAbility),
+        ] {
+            let rows = read_json(&dir.join(file))?.and_then(|mut v| v.get_mut(key).map(serde_json::Value::take));
+            if let Some(rows) = rows {
+                r.set_catalog(kind, rows_from_value(rows)?);
+            }
         }
         Ok(r)
     }

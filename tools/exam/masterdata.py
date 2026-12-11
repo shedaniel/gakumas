@@ -30,6 +30,9 @@ $GK_DATA/master/:
     customs.json {card name: {id, upgrade, max, lines, flags, stamina, force_stamina, cost, options, variants, gaps}}
                  every カスタマイズ option of a card and every pick of them rendered as card text (card_customs);
                  a card without options is {id, upgrade, options: []}
+    supports.json  {commit, supports [support card], level_bonus_permyriad, level_exp, ...}   (support_catalog)
+    memories.json  {commit, abilities [memory ability], gifts [fixed memory], tags, ...}      (memory_catalog)
+                 both documented in docs/architecture.md "Support card and memory catalogs"
     produce_hajime_legend.json {commit, scenario, schedule, lessons, exams, consult, events, idols}
                  static masterdata for 定期公演『初』 レジェンド (produce-006): metadata, 18-week schedule,
                  lesson tiers & gimmicks, midterm/final exam configs/curves/rivals/gimmicks, consult costs,
@@ -74,7 +77,11 @@ TABLES = ("ExamSetting", "Tower", "ProduceExamGimmickEffectGroup", "ProduceExamB
           "Produce", "ProduceGroup", "ProduceSetting", "ProduceGrade", "ProduceStepLesson",
           "ProduceStepLessonLevel", "ProduceStepAuditionDifficulty", "ProduceStepEventDetail",
           "ProduceStepEventSuggestion", "ProduceEffect", "ProduceLegendProduceCard",
-          "IdolCard", "Character")
+          "IdolCard", "Character",
+          "SupportCard", "SupportCardBonus", "SupportCardLevel", "SupportCardLevelLimit",
+          "SupportCardProduceSkillFilter", "SupportCardProduceSkillLevelVocal", "SupportCardProduceSkillLevelDance",
+          "SupportCardProduceSkillLevelVisual", "SupportCardProduceSkillLevelAssist", "ProduceEventSupportCard",
+          "ProduceSkill", "MemoryAbility", "MemoryGift", "MemoryTag")
 PLANS = {"ProducePlanType_Common": "フリー", "ProducePlanType_Plan1": "センス", "ProducePlanType_Plan2": "ロジック",
          "ProducePlanType_Plan3": "アノマリー"}
 EXAM_EFFECT_FAMILIES = {
@@ -241,7 +248,8 @@ def extract(tables: dict[str, list]) -> dict[str, object]:
     road = {"towers": towers, "schedules": schedules, "stage_items": stage_items, "rivals": rivals,
             "constants": constants, "exam_configs": exam_configs(tables)}
     return {"road": road, "cards": cards, "items": items, "drinks": drinks, "customs": card_customs(tables),
-            "produce_hajime_legend": produce_hajime_legend(tables)}
+            "produce_hajime_legend": produce_hajime_legend(tables),
+            "supports": support_catalog(tables), "memories": memory_catalog(tables)}
 
 
 
@@ -852,7 +860,164 @@ def produce_hajime_legend(tables: dict[str, list]) -> dict:
     }
 
 
-EXTRACTS = ("road", "cards", "items", "drinks", "customs", "produce_hajime_legend")
+SUPPORT_TYPES = {"Vocal": "vo", "Dance": "da", "Visual": "vi", "Assist": "assist"}
+SUPPORT_SKILL_TABLES = ("SupportCardProduceSkillLevelVocal", "SupportCardProduceSkillLevelDance",
+                        "SupportCardProduceSkillLevelVisual", "SupportCardProduceSkillLevelAssist")
+
+
+def _rarity(raw: str, prefix: str) -> str:
+    return (raw or "").replace(prefix, "").upper()
+
+
+def _skill_text(skill: dict) -> str:
+    lines, _ = text_lines(skill.get("produceDescriptions") or [])
+    return " / ".join(lines)
+
+
+def _effect_summary(eff: dict | None, names: dict[str, tuple[str, str]]) -> dict:
+    """A ProduceEffect row → {type, min, max, rewards [{kind, id, name}], search, pick} (what a skill or event does)."""
+    if not eff:
+        return {"type": "unknown"}
+    out = {"type": (eff.get("produceEffectType") or "").replace("ProduceEffectType_", ""),
+           "min": eff.get("effectValueMin", 0), "max": eff.get("effectValueMax", 0)}
+    rewards = []
+    for r in eff.get("produceRewards") or []:
+        kind = (r.get("resourceType") or "").replace("ProduceResourceType_", "").replace("ResourceType_", "").lower()
+        rid = r.get("resourceId") or ""
+        rewards.append({"kind": kind, "id": rid, "name": names.get(rid, ("", ""))[0]})
+    if rewards:
+        out["rewards"] = rewards
+    if eff.get("produceCardSearchId"):
+        out["search"] = eff["produceCardSearchId"]
+    if eff.get("pickCountMax"):
+        out["pick"] = [eff.get("pickCountMin", 0), eff["pickCountMax"]]
+    return out
+
+
+def _id_names(tables: dict[str, list]) -> dict[str, tuple[str, str]]:
+    names: dict[str, tuple[str, str]] = {}
+    for t, kind in (("ProduceCard", "card"), ("ProduceItem", "item"), ("ProduceDrink", "drink")):
+        for r in tables.get(t) or []:
+            names.setdefault(r["id"], (r.get("name") or "", kind))
+    return names
+
+
+def support_catalog(tables: dict[str, list]) -> dict:
+    """Support card catalog (supports.json): every card with its type / plan / rarity, level caps per limit
+    break, the per-level passive skills (stat %, SP-lesson rate, initial bonuses, ...) and its events (stat
+    gains, skill-card / P-item rewards, upgrades). Per-instance data (level, limit breaks, owned) is not here:
+    it comes from the inventory scrape."""
+    names = _id_names(tables)
+    effects = {e["id"]: e for e in tables["ProduceEffect"]}
+    skills = {(s["id"], s["level"]): s for s in tables["ProduceSkill"] if s["id"].startswith("p_support_skill")}
+    filters: dict = {}
+    for f in tables["SupportCardProduceSkillFilter"]:
+        for et in f.get("produceEffectTypes") or []:
+            for tr in f.get("produceTriggerIds") or []:
+                filters.setdefault((et, tr), f["title"])
+    by_card: dict[str, dict[str, list]] = {}
+    for t in SUPPORT_SKILL_TABLES:
+        for r in tables[t]:
+            by_card.setdefault(r["supportCardId"], {}).setdefault(r["produceSkillId"], []).append(r)
+    limits: dict[str, list[int]] = {}
+    for r in sorted(tables["SupportCardLevelLimit"], key=lambda x: x["levelLimit"]):
+        limits.setdefault(r["id"], []).append(r["levelLimit"])
+    details = {d["id"]: d for d in tables["ProduceStepEventDetail"] if d.get("supportCardId")}
+    events: dict[str, list] = {}
+    for ev in sorted(tables["ProduceEventSupportCard"], key=lambda x: (x["supportCardId"], x["number"])):
+        d = details.get(ev["produceStepEventDetailId"]) or {}
+        lines, _ = text_lines(d.get("produceDescriptions") or [])
+        events.setdefault(ev["supportCardId"], []).append({
+            "number": ev["number"], "card_level": ev["supportCardLevel"], "detail_id": ev["produceStepEventDetailId"],
+            "primary": d.get("suggestionType") == "ProduceEventSuggestionType_Primary",
+            "text": " ".join(lines),
+            "effects": [_effect_summary(effects.get(e), names) for e in d.get("produceEffectIds") or []]})
+    supports = []
+    for c in tables["SupportCard"]:
+        sk = []
+        for sid, rows in by_card.get(c["id"], {}).items():
+            rows.sort(key=lambda r: r["produceSkillLevel"])
+            levels = []
+            for r in rows:
+                s = skills.get((sid, r["produceSkillLevel"])) or {}
+                levels.append({"skill_level": r["produceSkillLevel"], "card_level": r["supportCardLevel"],
+                               "text": _skill_text(s),
+                               "effect": _effect_summary(effects.get(s.get("produceEffectId1") or ""), names),
+                               "rate_permil": s.get("activationRatePermil1", 0), "count": s.get("activationCount", 0)})
+            first = skills.get((sid, rows[0]["produceSkillLevel"])) or {}
+            et = (effects.get(first.get("produceEffectId1") or "") or {}).get("produceEffectType")
+            sk.append({"skill_id": sid, "order": rows[0]["order"], "kind": filters.get((et, first.get("produceTriggerId1")), ""),
+                       "trigger": (first.get("produceTriggerId1") or "").replace("p_trigger-", ""), "levels": levels})
+        sk.sort(key=lambda x: x["order"])
+        lim = limits.get(c["supportCardLevelLimitId"], [])
+        rarity = _rarity(c["rarity"], "SupportCardRarity_")
+        typ = SUPPORT_TYPES.get(c["type"].replace("SupportCardType_", ""), c["type"])
+        supports.append({
+            "id": c["id"], "name": c["name"], "rarity": rarity, "type": typ,
+            "plan": PLANS.get(c["planType"], c["planType"]), "character_ids": c.get("characterIds") or [],
+            "level_exp_id": c["supportCardLevelId"], "level_caps": lim, "max_level": lim[-1] if lim else 0,
+            "limited": bool(c.get("isLimited")), "free": bool(c.get("isFree")), "order": c.get("order", 0),
+            "upgrade_permil": c.get("produceCardUpgradePermil", 0),
+            "lines": [f"{typ} {rarity}"] + [x["levels"][-1]["text"] for x in sk if x["levels"]],
+            "skills": sk, "events": events.get(c["id"], [])})
+    exp: dict[str, list] = {}
+    for r in tables["SupportCardLevel"]:
+        exp.setdefault(r["id"], []).append([r["level"], r["totalExp"]])
+    bonus: dict[str, dict] = {}
+    for r in tables["SupportCardBonus"]:
+        bonus.setdefault(_rarity(r["rarity"], "SupportCardRarity_"), {})[str(r["level"])] = r["bonusPermyriad"]
+    return {"supports": supports, "level_bonus_permyriad": bonus, "level_exp": exp, "level_caps": limits}
+
+
+def memory_catalog(tables: dict[str, list]) -> dict:
+    """Memory catalog (memories.json): the fixed part of memory (思い出) masterdata. A player's memory is generated
+    by a produce; its instance data (idol card, stats, the carried skill cards / P-items, which abilities it
+    rolled and at what level) is NOT here and comes from the inventory scrape. Fixed here:
+      abilities  every MemoryAbility the game can roll (text, effect, rating points, plan / produce-group limits);
+      gifts      the pre-made memories (MemoryGift: tutorial / event / H.I.F) with their full contents;
+      tags       the memory tag names; groups: produce_group id → name."""
+    names = _id_names(tables)
+    skills = {(s["id"], s["level"]): s for s in tables["ProduceSkill"] if s["id"].startswith("p_memory_skill")}
+    effects = {e["id"]: e for e in tables["ProduceEffect"]}
+    groups = {g["id"]: g["name"] for g in tables["ProduceGroup"]}
+    idols = {i["id"]: i for i in tables.get("IdolCard") or []}
+    abilities = []
+    for a in tables["MemoryAbility"]:
+        s = skills.get((a["skillId"], a["level"])) or skills.get((a["skillId"], 1)) or {}
+        text = _skill_text(s)
+        abilities.append({
+            "id": a["id"], "name": text, "level": a["level"], "plan": PLANS.get(s.get("planType"), "フリー"),
+            "rarity": _rarity(s.get("rarity", ""), "SkillRarity_"), "evaluation": a.get("evaluation", 0),
+            "skill_id": a["skillId"], "trigger": (s.get("produceTriggerId1") or "").replace("p_trigger-", ""),
+            "rate_permil": s.get("activationRatePermil1", 0),
+            "effect": _effect_summary(effects.get(s.get("produceEffectId1") or ""), names),
+            "unique_activation": bool(a.get("isUniqueActivation")),
+            "produce_type": (s.get("produceType") or "").replace("ProduceType_", ""),
+            "produce_group_ids": a.get("produceGroupIds") or [], "lines": [text]})
+
+    def card_ref(c):
+        return {"id": c["id"], "name": names.get(c["id"], ("", ""))[0], "upgrade_count": c.get("upgradeCount", 0),
+                "customizes": c.get("customizes") or [], "free_customizes": c.get("freeCustomizes") or []}
+
+    gifts = []
+    for g in tables["MemoryGift"]:
+        ic = idols.get(g.get("idolCardId") or "", {})
+        gifts.append({
+            "id": g["id"], "name": g["name"], "grade": (g.get("grade") or "").replace("ResultGrade_", ""),
+            "idol_card_id": g.get("idolCardId") or "", "plan": PLANS.get(ic.get("planType"), "フリー"),
+            "phase": (g.get("produceCardPhaseType") or "").replace("ProduceMemoryProduceCardPhaseType_", ""),
+            "stats": {"vo": g.get("vocal", 0), "da": g.get("dance", 0), "vi": g.get("visual", 0),
+                      "stamina": g.get("stamina", 0)},
+            "produce_card": card_ref(g["produceCard"]) if g.get("produceCard") else None,
+            "exam_cards": [card_ref(c) for c in g.get("examBattleProduceCards") or []],
+            "exam_items": [{"id": i, "name": names.get(i, ("", ""))[0]} for i in g.get("examBattleProduceItemIds") or []],
+            "abilities": [{"id": a["id"], "level": a["level"]} for a in g.get("memoryAbilities") or []],
+            "lines": [g["description"]] if g.get("description") else []})
+    return {"abilities": abilities, "gifts": gifts,
+            "tags": {t["id"]: t["defaultName"] for t in tables["MemoryTag"]}, "groups": groups}
+
+
+EXTRACTS = ("road", "cards", "items", "drinks", "customs", "produce_hajime_legend", "supports", "memories")
 
 
 def build(commit: str, out: Path, refetch: bool = False, keep_yaml: bool = False) -> dict:
@@ -866,6 +1031,8 @@ def build(commit: str, out: Path, refetch: bool = False, keep_yaml: bool = False
     ext["road"] = {"commit": commit, **ext["road"]}
     if ext.get("produce_hajime_legend"):
         ext["produce_hajime_legend"] = {"commit": commit, **ext["produce_hajime_legend"]}
+    for k in ("supports", "memories"):
+        ext[k] = {"commit": commit, **ext[k]}
     for name, data in ext.items():
         (out / f"{name}.json").write_text(json.dumps(data, ensure_ascii=False, indent=None) + "\n")
     if not keep_yaml:
@@ -1112,6 +1279,10 @@ def main() -> int:
           f"{len(((hl.get('exams') or {}).get('auditions') or {}))} auditions, "
           f"{len(((hl.get('events') or {}).get('suggestions') or []))} event choices, "
           f"{len(hl.get('idols') or {})} idol cards)")
+    sup, mem = ext["supports"], ext["memories"]
+    print(f"support cards {len(sup['supports'])} ({sum(len(x['skills']) for x in sup['supports'])} skills, "
+          f"{sum(len(x['events']) for x in sup['supports'])} events); memories {len(mem['abilities'])} abilities, "
+          f"{len(mem['gifts'])} gifts, {len(mem['tags'])} tags")
     if commit != COMMIT:
         print(f"note: {commit[:8]} is not the pin {COMMIT[:8]} ({PIN_FILE.relative_to(ROOT)}); --update moves the pin")
     return 0

@@ -83,3 +83,51 @@ fn real_master_every_name_resolves_to_itself() {
     }
     assert!(wrong.is_empty(), "{wrong:?}");
 }
+
+#[test]
+fn real_master_support_and_memory_catalogs() {
+    let Some(dir) = master_dir() else {
+        eprintln!("no master extract; skipping");
+        return;
+    };
+    if !dir.join("supports.json").is_file() || !dir.join("memories.json").is_file() {
+        eprintln!("no supports.json / memories.json (re-run tools/exam/masterdata.py); skipping");
+        return;
+    }
+    let r = MasterResolver::from_dir(&dir).unwrap();
+    assert!(r.len(CatalogKind::Support) > 200);
+    assert!(r.len(CatalogKind::MemoryAbility) > 500);
+    assert!(r.len(CatalogKind::Memory) >= 20);
+
+    // A real SSR Vocal support card (s_card-3-0010), read with two dropped characters.
+    let res = r
+        .resolve_support("可愛いと可愛い可愛い", None, &Constraints::default())
+        .unwrap();
+    assert_eq!(res.name, "可愛いと可愛いで可愛い！");
+    assert_eq!(res.id, "s_card-3-0010");
+    assert_eq!(res.rarity, "SSR");
+
+    // The rarity constraint filters the candidates of a fuzzy read (an exact name outside it still wins).
+    let only_r = Constraints {
+        rarities: vec!["r".into()],
+        ..Default::default()
+    };
+    let res = r.resolve_support("可愛いと可愛い可愛い", None, &only_r).unwrap();
+    assert_eq!(res.rarity, "R");
+
+    // Memory abilities snap by their effect text and carry the plan.
+    let res = r
+        .resolve(
+            CatalogKind::MemoryAbility,
+            &ResolveQuery::new("ダンスレッスン終了時、30%の確率で体力回復4"),
+            &Constraints::default(),
+        )
+        .unwrap();
+    assert_eq!(res.name, "ダンスレッスン終了時、30%の確率で体力回復4");
+
+    // A named memory (MemoryGift).
+    let res = r
+        .resolve_memory("初めてのライブ", None, &Constraints::default())
+        .unwrap();
+    assert_eq!(res.name, "初めてのライブ");
+}
