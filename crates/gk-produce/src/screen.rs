@@ -3044,6 +3044,33 @@ fn has_picker_bottom_cancel_confirm(items: &[SceneItem]) -> (bool, bool) {
     (has_cancel, has_confirm)
 }
 
+fn has_produce_start_cue(items: &[SceneItem], joined: &str) -> bool {
+    items
+        .iter()
+        .any(|e| clean_text(&e.text) == "プロデュース開始")
+        || (joined.contains("プロデュース開始")
+            && !joined.contains("プロデュース開始時から所持"))
+}
+
+fn is_formation_detail_overlay(items: &[SceneItem], joined: &str) -> bool {
+    if SETUP_WIZARD_STEPS
+        .iter()
+        .any(|&(lbl, _)| joined.contains(&clean_text(lbl)))
+        || joined.contains("おまかせ")
+    {
+        return false;
+    }
+    let has_top_left_header = items.iter().any(|e| {
+        let [cx, cy] = e.centre();
+        cy < 0.18 && cx < 0.40 && clean_text(&e.text) == "編成詳細"
+    });
+    let has_detail_cues = joined.contains("プロデュース開始時から所持")
+        || (joined.contains("編成詳細")
+            && (joined.contains("獲得ガイド")
+                || (joined.contains("アビリティ") && joined.contains("イベント"))));
+    has_top_left_header || has_detail_cues
+}
+
 fn has_setup_wizard_chrome(items: &[SceneItem], joined: &str) -> bool {
     if SETUP_WIZARD_STEPS
         .iter()
@@ -3055,7 +3082,7 @@ fn has_setup_wizard_chrome(items: &[SceneItem], joined: &str) -> bool {
     let has_explicit_wiz_btn = joined.contains("おまかせ")
         || joined.contains("リセット")
         || joined.contains("レンタルのみ")
-        || joined.contains("プロデュース開始")
+        || has_produce_start_cue(items, joined)
         || joined.contains("育成情報")
         || items.iter().any(|e| {
             e.kind == "button" && clean_text(&e.text) == "次へ" && e.centre()[1] >= 0.78
@@ -3082,7 +3109,7 @@ fn has_setup_wizard_chrome(items: &[SceneItem], joined: &str) -> bool {
         || joined.contains("レンタルのみ")
         || joined.contains("プラン不一致")
         || joined.contains("プラ不一致")
-        || joined.contains("プロデュース開始")
+        || has_produce_start_cue(items, joined)
         || items.iter().any(|e| {
             e.kind == "button" && clean_text(&e.text) == "次へ" && e.centre()[1] >= 0.78
         });
@@ -3095,7 +3122,7 @@ fn infer_setup_wizard_step(items: &[SceneItem], joined: &str) -> (&'static str, 
             return (step_label, step_tag);
         }
     }
-    if joined.contains("プロデュース開始") || joined.contains("最終確認") {
+    if has_produce_start_cue(items, joined) || joined.contains("最終確認") {
         return ("4.開始確認", "step4_confirm");
     }
     if (joined.contains("サポート選択") && !joined.contains("レンタルサポート"))
@@ -3964,6 +3991,9 @@ pub fn inspect_produce_screen(
             }
             .to_string(),
         );
+    }
+    if modal_hits.is_empty() && is_formation_detail_overlay(items, &joined) {
+        modal_hits.push("編成詳細".to_string());
     }
     if !modal_hits.is_empty() {
         let title = modal_hits[0].clone();

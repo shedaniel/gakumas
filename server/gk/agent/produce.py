@@ -4254,7 +4254,7 @@ def scout_scene(
 
     if info.kind == "setup_modal":
         modal_title = info.cues[0] if info.cues else ""
-        is_detail_modal = modal_title in ("スキルカード詳細", "Pドリンク詳細", "Pアイテム詳細")
+        is_detail_modal = modal_title in ("スキルカード詳細", "Pドリンク詳細", "Pアイテム詳細", "編成詳細")
         is_turn_end_modal = modal_title in _TURN_END_MODAL_TITLES
         is_retry_confirm_modal = modal_title == _RETRY_CONFIRM_MODAL_TITLE
         is_memory_photo_save_modal = modal_title == _MEMORY_PHOTO_SAVE_MODAL_TITLE
@@ -4395,6 +4395,29 @@ def scout_scene(
                         )
             else:
                 confirm_btn = _find_any(v, modal_words, ("button",))
+        if confirm_btn is None and modal_title == "編成詳細":
+            back_el = next(
+                (
+                    e
+                    for e in v.elements
+                    if e.state != "dim"
+                    and e.centre[1] >= 0.85
+                    and e.centre[0] <= 0.30
+                    and (
+                        (e.kind == "icon" and _clean(e.text).lower() == "back")
+                        or _clean(e.text) in ("戻る", "閉じる")
+                    )
+                ),
+                None,
+            )
+            if back_el is not None:
+                result["recommendation"] = {"action": "dismiss_setup_modal", "modal": modal_title}
+                result["planned_tap"] = {
+                    "label": "戻る" if back_el.kind == "icon" else back_el.text,
+                    "point": list(back_el.centre),
+                    "reason": "close detail modal (編成詳細)",
+                }
+                return result
         if confirm_btn is not None:
             tap_label = (
                 "プロデュース終了"

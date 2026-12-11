@@ -2495,3 +2495,29 @@ fn test_own_support_picker_vs_rental_picker_and_swap_modal() {
     assert_eq!(info_mem_swap.kind, ScreenKind::SetupModal);
     assert_eq!(info_mem_swap.modal_title.as_deref(), Some("メモリー入れ替え"));
 }
+
+#[test]
+fn formation_detail_overlay_classifies_as_setup_modal_not_step4_confirm() {
+    // Live Android `/api/scene` snapshot of `編成詳細` overlay:
+    // contains `プロデュース開始時から所持` (substring `プロデュース開始`), `獲得ガイド`,
+    // `カード/アイテム`/`アビリティ`/`イベント` tabs, and bottom-left `icon("back")`.
+    // Must classify as `SetupModal("編成詳細")` and NEVER as `SetupWizard("step4_confirm")`.
+    let cat = ScreenCatalog::default();
+    let opts = InspectOptions::default();
+    let items = vec![
+        el_state("button", "獲得ガイド", 0.7704, 0.0833, 0.1667, 0.0292, "dim"),
+        el("text", "編成詳細", 0.0722, 0.076, 0.1667, 0.0323),
+        el("text", "タイミングの基本", 0.2852, 0.1365, 0.3111, 0.0312),
+        el("text", "元気+5", 0.337, 0.1708, 0.1519, 0.0281),
+        el("text", "プロデュース開始時から所持", 0.063, 0.3531, 0.4852, 0.0271),
+        el("text", "プデス中獲得", 0.063, 0.5604, 0.337, 0.0302),
+        el("text", "カード/アイテム", 0.087, 0.8417, 0.2463, 0.024),
+        el("text", "アビリティ", 0.4111, 0.8406, 0.1778, 0.025),
+        el("text", "イベント", 0.7204, 0.8406, 0.1407, 0.026),
+        el("icon", "back", 0.0704, 0.9271, 0.0815, 0.0458),
+    ];
+    let info = inspect_produce_screen(&items, &cat, opts);
+    assert_eq!(info.kind, ScreenKind::SetupModal);
+    assert_eq!(info.modal_title.as_deref(), Some("編成詳細"));
+    assert_eq!(info.setup_step, None);
+}

@@ -8808,6 +8808,43 @@ def test_support_picker_excludes_tekisei_variants():
         assert rep["planned_tap"]["label"] == "SSR Lv60 あさり先生"
 
 
+def test_formation_detail_overlay_classifies_setup_modal_and_taps_back():
+    """Live `編成詳細` overlay (`プロデュース開始時から所持`) must NOT misclassify as `step4_confirm`."""
+    guard = produce.ProduceGuard()
+    st = produce.ProduceState(run_id="t-formation-detail", scenario="hajime", difficulty="legend", dry_run=False)
+    live_payload = {
+        "ms": 247,
+        "size": [540, 960],
+        "misses": 3,
+        "elements": [
+            {"kind": "button", "box": [0.7704, 0.0833, 0.1667, 0.0292], "text": "獲得ガイド", "score": 0.956, "fill": [121, 202, 13], "state": "dim"},
+            {"kind": "text", "box": [0.0722, 0.076, 0.1667, 0.0323], "text": "編成詳細", "score": 0.995},
+            {"kind": "text", "box": [0.2852, 0.1365, 0.3111, 0.0312], "text": "タイミングの基本", "score": 0.995},
+            {"kind": "text", "box": [0.2222, 0.15, 0.0259, 0.0156], "text": "5", "score": 0.994},
+            {"kind": "text", "box": [0.337, 0.1708, 0.1519, 0.0281], "text": "元気+5", "score": 0.972},
+            {"kind": "text", "box": [0.3389, 0.1938, 0.2333, 0.025], "text": "絶好調1タン", "score": 0.887},
+            {"kind": "text", "box": [0.2833, 0.2177, 0.1889, 0.024], "text": "レッスン中1回", "score": 0.891},
+            {"kind": "text", "box": [0.1185, 0.2625, 0.1185, 0.0219], "text": "強化確認", "score": 0.971},
+            {"kind": "text", "box": [0.063, 0.3531, 0.4852, 0.0271], "text": "プロデュース開始時から所持", "score": 0.955},
+            {"kind": "text", "box": [0.0574, 0.3844, 0.0537, 0.024], "text": "10", "score": 0.979},
+            {"kind": "text", "box": [0.7685, 0.4354, 0.0315, 0.0135], "text": "0", "score": 0.593},
+            {"kind": "text", "box": [0.063, 0.5604, 0.337, 0.0302], "text": "プデス中獲得", "score": 0.981},
+            {"kind": "text", "box": [0.0741, 0.776, 0.3667, 0.0271], "text": "スドスッチ設定", "score": 0.829},
+            {"kind": "text", "box": [0.087, 0.8417, 0.2463, 0.024], "text": "カード/アイテム", "score": 0.911},
+            {"kind": "text", "box": [0.4111, 0.8406, 0.1778, 0.025], "text": "アビリティ", "score": 0.976},
+            {"kind": "text", "box": [0.7204, 0.8406, 0.1407, 0.026], "text": "イベント", "score": 0.958},
+            {"kind": "icon", "box": [0.0704, 0.9271, 0.0815, 0.0458], "text": "back", "score": 0.94},
+        ],
+    }
+    rep = produce.scout_scene(live_payload, state=st, guard=guard)
+    assert rep["screen"] == "setup_modal"
+    assert rep["screen_info"]["cues"] == ["編成詳細"]
+    assert rep["recommendation"] == {"action": "dismiss_setup_modal", "modal": "編成詳細"}
+    assert rep["planned_tap"]["label"] == "戻る"
+    assert rep["planned_tap"]["point"] == pytest.approx([0.1112, 0.95], abs=1e-3)
+    assert guard.check_tap(live_payload, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+
 
 
 
