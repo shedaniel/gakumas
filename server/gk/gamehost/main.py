@@ -1,4 +1,4 @@
-"""Game host: owns the X display, the game process, capture and input. Talks to the gateway bus."""
+"""Game host: owns the display/device, game process, capture and input. Talks to the gateway bus."""
 
 import asyncio
 import json
@@ -18,10 +18,20 @@ log = logging.getLogger("gk.gamehost")
 class GameHost:
     def __init__(self, cfg: Config):
         self.cfg = cfg
-        self.x = XServer(cfg)
-        self.game = Game(cfg, self._on_game)
-        self.capture = Capture(cfg, self._on_frame, self._on_capture_change)
-        self.injector = Injector(cfg)
+        if cfg.backend == "adb":
+            from gk.gamehost.adb import AdbCapture, AdbDisplay, AdbGame, AdbInjector
+
+            self.x = AdbDisplay(cfg)
+            self.game = AdbGame(cfg, self.x, self._on_game)
+            self.capture = AdbCapture(cfg, self.x, self._on_frame, self._on_capture_change)
+            self.injector = AdbInjector(cfg, self.x, self.capture)
+        elif cfg.backend == "x11":
+            self.x = XServer(cfg)
+            self.game = Game(cfg, self._on_game)
+            self.capture = Capture(cfg, self._on_frame, self._on_capture_change)
+            self.injector = Injector(cfg)
+        else:
+            raise ValueError(f"unsupported GK_BACKEND={cfg.backend!r} (expected 'x11' or 'adb')")
         self.ws = None
 
     async def _send(self, msg) -> None:
@@ -34,9 +44,15 @@ class GameHost:
             pass
 
     def status(self) -> dict:
+        if self.cfg.backend == "adb":
+            tf = getattr(self.capture, "transform", None)
+            vp = tf.viewport_rect_physical() if tf is not None else None
+            display_info = self.x.status_dict(viewport_rect=vp)
+        else:
+            display_info = {"name": self.cfg.display_name, "alive": self.x.alive}
         return {
             "game": self.game.s.as_dict(),
-            "display": {"name": self.cfg.display_name, "alive": self.x.alive},
+            "display": display_info,
             "capture": self.capture.status(),
         }
 
@@ -118,7 +134,13 @@ class GameHost:
         await self.x.ensure()
         if autostart:
             self.game.start()
-        await asyncio.gather(self.game.run(), self.capture.run(), self.bus(), self.heartbeat())
+        try:
+            await asyncio.gather(self.game.run(), self.capture.run(), self.bus(), self.heartbeat())
+        finally:
+            if hasattr(self.capture, "stop"):
+                await self.capture.stop()
+            if hasattr(self.x, "cleanup"):
+                await self.x.cleanup()
 
 
 def main() -> None:

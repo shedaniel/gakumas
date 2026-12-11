@@ -217,3 +217,51 @@ Perception finds P図鑑 icons outside grids with a YOLO model in `data/models/i
 3. Copy the export's `best.xml`, `best.bin` and `metadata.yaml` to `data/models/icons/` as `model.xml`, `model.bin` and `metadata.yaml`, then `systemctl --user restart gk-perception`.
 4. Check it: `server/.venv/bin/python tools/detector/eval.py` prints precision and recall and the names it gives the memory-list icons; boxed frames go to `data/detector/eval/`.
 
+## 10. Android ADB backend (optional, replaces X11/Proton)
+
+`gk-gamehost` and `Grabber` (`gk-perception`, `gk-actions`) support running directly against a USB-connected Android phone (`GK_BACKEND=adb`) instead of DW-Proton on Xwayland (`GK_BACKEND=x11`, the legacy fallback). Only `android-tools` (`adb`) and `ffmpeg` are needed on the host; `scrcpy` does not need to be installed system-wide because the backend pushes a cached `scrcpy-server` jar directly to `/data/local/tmp/scrcpy-server.jar`.
+
+1. **Fetch `scrcpy-server-v5.0.1`** into `<repo>/data/bin/` (the default `GK_SCRCPY_SERVER` lookup path; `/usr/share/scrcpy/scrcpy-server` is also checked):
+
+```sh
+mkdir -p <repo>/data/bin
+curl -sSL https://github.com/Genymobile/scrcpy/releases/download/v5.0.1/scrcpy-server-v5.0.1 \
+  -o <repo>/data/bin/scrcpy-server-v5.0.1
+echo '764eb6f79811d5211fe9df341120882ba9994c7a61b897d7bf3fb662e53bc536  <repo>/data/bin/scrcpy-server-v5.0.1' | sha256sum -c
+```
+
+2. **Connect and authorize the phone over USB ADB** (`adb devices -l` should show `device` state). On the reference box, the phone is a OnePlus `CPH2723` (`3B163W00GNN00000`, Android 16 / SDK 36, physical `1216×2640`, 135 px top cutout) with `com.bandainamcoent.idolmaster_gakuen` installed.
+
+3. **Configure environment variables** in `~/.config/gk/backend.env` (see [ops/gk-gamehost-adb.env.example](../ops/gk-gamehost-adb.env.example)). All three services (`gk-gamehost` / `gk-gamehost-adb`, `gk-perception`, `gk-actions`) load `~/.config/gk/backend.env` via `EnvironmentFile=-`:
+
+| Env var | Default | Purpose |
+|---|---|---|
+| `GK_BACKEND` | `x11` | `adb` for Android phone via `scrcpy-server`, `x11` for DW-Proton/Xwayland |
+| `GK_ADB_SERIAL` | `""` | Device serial; empty auto-picks the single online `adb devices` entry |
+| `GK_ADB_PACKAGE` | `com.bandainamcoent.idolmaster_gakuen` | Android package launched/monitored/force-stopped by `AdbGame` |
+| `GK_ADB_CROP` | `auto` | Viewport normalization to canonical `540×960` / `960×540`: `auto` (on-device 9:16 crop in `scrcpy-server`), `host-auto` (full capture + host 9:16 crop), `none` (stretch), or explicit `x,y,w,h` / `w:h:x:y` |
+| `GK_ADB_WM_SIZE` | `""` | Optional `wm size WxH` (e.g. `1080x1920`) applied on start and reset via `wm size reset` on clean shutdown |
+| `GK_ADB_MAX_SIZE` | `960` | `scrcpy-server` `max_size` (with `min_size_alignment=4`, gives exact `540×960` / `960×540`) |
+| `GK_ADB_BITRATE_KBPS` | `4000` | Hardware H.264 stream bitrate on the phone |
+| `GK_ADB_AUDIO` | `1` | Enable Opus audio from `scrcpy-server` (`0` disables; also auto-disables cleanly if device refuses audio) |
+| `GK_SCRCPY_SERVER` | `$GK_DATA/bin/scrcpy-server-v5.0.1` | Path to the `scrcpy-server` jar |
+| `GK_ADB_FRAME_SOCKET` | `$GK_DATA/gamehost-frame.sock` | Local Unix socket serving lossless BGR frames/crops to `Grabber` without X11 |
+
+4. **Switch services** (without needing `gk-display` or `weston`):
+
+```sh
+cp <repo>/ops/gk-gamehost-adb.env.example ~/.config/gk/backend.env
+ln -sf <repo>/ops/gk-gamehost-adb.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user disable --now gk-gamehost
+systemctl --user enable --now gk-gamehost-adb
+systemctl --user restart gk-perception gk-actions
+```
+
+To switch back to X11/Proton, remove `~/.config/gk/backend.env`, disable `gk-gamehost-adb`, enable `gk-gamehost`, and restart `gk-perception gk-actions`.
+
+5. **Verify**:
+   - `curl -s localhost:7000/api/status | jq '.status.payload | {display, capture: .capture.region}'` should show `"backend": "adb"`, `"alive": true`, battery/temp/charging/screen_on, and `"region": {"x": 0, "y": 0, "w": 540, "h": 960, "full": false}` (or `960×540` in landscape).
+   - `curl -o /tmp/adb.jpg localhost:7000/api/frame.jpg` returns a `540×960` JPEG snapshot.
+   - Offline unit tests: `uv run --with pytest --directory server pytest tests/gamehost/ -q`.
+

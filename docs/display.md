@@ -178,3 +178,36 @@ Tried, and why it failed:
 | Calling `MasterGet` ourselves, or reading the keys off the network or out of memory | Ruled out by policy (no interception, never touch the game process), not tried |
 
 Side finding: the `user` save holds the current produce exam as JSON (deck, turn, play log), which could feed the live agent one day. Nothing reads it yet.
+
+## Android ADB backend (`CPH2723` / `scrcpy-server v5.0.1`)
+
+When `GK_BACKEND=adb`, `gk-gamehost` streams directly from a USB-connected Android device via `scrcpy-server` (`server/gk/gamehost/adb.py`), eliminating Xwayland, Weston, DW-Proton, and CrackProof CPU-starvation exits:
+
+```
+Android phone (CPH2723, 1216x2640, Android 16 / SDK 36)
+  └─ scrcpy-server v5.0.1 (c2.qti.avc.encoder + c2.android.opus.encoder)
+       ├─ H.264 Annex-B ──▶ browser viewers (passthrough, SPS/PPS prepended on IDR)
+       ├─ H.264 Annex-B ──▶ persistent ffmpeg bgr24 decoder ──▶ 540×960 / 960×540 BGR buffer
+       │                      ├─ /api/frame.jpg (2 fps OpenCV JPEG) & JPEG viewers
+       │                      └─ $GK_DATA/gamehost-frame.sock (Unix IPC, <1 ms BGR grabs for Grabber)
+       ├─ Opus 48 kHz stereo ──▶ browser viewers with audio on
+       └─ Control socket ◀── AdbInjector (sub-15 ms touch/key, zero-fling wheel drags)
+```
+
+Key hardware & protocol findings verified on `3B163W00GNN00000` (`OnePlus CPH2723`, Android 16):
+
+- **Physical display & cutout:** `1216×2640` (`19.5:9`, taller than `9:16`), density `560` (override `476`), top display cutout `insets=Rect(0, 135 - 0, 0)`, rounded corners radius `154`.
+- **Canonical `540×960` / `960×540` normalization:**
+  - `GK_ADB_CROP=auto` computes a centered 9:16 physical crop `1216×2160` at `(0, 240)` (automatically below the `135 px` top cutout) and passes `crop=1216:2160:0:240` + `max_size=960` + `min_size_alignment=4` to `scrcpy-server`.
+  - **`min_size_alignment=4` is required for exact `540×960`:** `540 % 8 == 4`, so scrcpy's default 8 px alignment rounds `540` to `544` or `536`. `c2.qti.avc.encoder` reports a 2 px hardware requirement and encodes exact **`540×960`** (portrait) and **`960×540`** (landscape; `ScreenCapture.java` transposes `crop` automatically on 90°/270° rotation!).
+  - Optional `GK_ADB_WM_SIZE=1080x1920` runs `wm size 1080x1920` on start (exact 9:16, 2× canonical) and `wm size reset` on clean shutdown; `GK_ADB_CROP=host-auto` keeps full-screen scrcpy capture and crops on the host while keeping inverse touch mapping exact inside `ViewportTransform`.
+- **`scrcpy-server v5.0.1` wire protocol differences vs v2/v3:**
+  - `writeVideoHeader()` writes only the 4-byte codec ID (`b"h264"`), NOT 12 bytes (`width`/`height` moved to session-meta packets).
+  - Session metadata arrives as a 12-byte packet with bit 63 (`PACKET_FLAG_SESSION = 1 << 63`) set: `(flags_u32, width_u32, height_u32)` with zero trailing payload, repeated on every display resize/rotation.
+  - Regular packet headers are 12 bytes (`>QI`): `pts_and_flags` (bit 62 = `CONFIG` SPS/PPS, bit 61 = `KEY_FRAME`) + `packet_size`.
+  - Touch control messages (`TYPE_INJECT_TOUCH_EVENT = 2`, 32 bytes `>BBqiiHHHii`) MUST send `(screenWidth, screenHeight)` equal to the active `SESSION_META` video dimensions, and `(x, y)` in video pixel space — scrcpy's `PositionMapper` drops touches with mismatched dimensions and applies the inverse crop/scale transform on-device.
+- **Zero-fling wheel translation:** `gk-actions` scrolls Unity lists using rapid `wheel` bursts (`dy = ±1`, 40 px/notch). `AdbInjector` coalesces rapid same-direction bursts (20 ms window), keeps drag endpoints inside `[0.08, 0.92]` so Android 16 system edge gestures never trigger, interpolates `ACTION_MOVE` every 12 ms, and holds stationary for **80 ms** before `ACTION_UP` so Unity's `ScrollRect` sees zero release velocity.
+- **FFmpeg low-latency decode gotcha (dead end & fix):**
+  - Passing `-fflags nobuffer` to `ffmpeg -f h264 -i pipe:0` causes `avformat_find_stream_info` to discard the first probed IDR keyframe (`27 KB`), leaving the decoder outputting **0 frames** until the next keyframe arrives (`2 s` later).
+  - Fix: omit `-fflags nobuffer` and use `-avioflags direct -flags low_delay -probesize 32 -analyzeduration 0 -threads 1 -f h264 -i pipe:0 -fps_mode passthrough -f rawvideo -pix_fmt bgr24 -flush_packets 1 pipe:1` alongside `video_codec_options=i-frame-interval=2,repeat-previous-frame-after=100000` on `scrcpy-server`.
+  - Passing `-avioflags direct` with `-f flv` fails (`Packet mismatch / Unable to seek to the next packet`) because the FLV demuxer seeks backwards 4 bytes; raw Annex-B (`-f h264`) works cleanly with `-avioflags direct`.

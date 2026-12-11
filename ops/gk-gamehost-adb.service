@@ -1,0 +1,19 @@
+[Unit]
+Description=学マス game host (Android ADB / scrcpy-server backend)
+Conflicts=gk-gamehost.service
+After=gk-gateway.service
+
+[Service]
+WorkingDirectory=%h/.t3/projects/gakumas/server
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=GK_BACKEND=adb
+EnvironmentFile=-%h/.config/gk/gk.env
+EnvironmentFile=-%h/.config/gk/backend.env
+ExecStart=%h/.t3/projects/gakumas/server/.venv/bin/gk-gamehost
+Restart=on-failure
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=20
+
+[Install]
+WantedBy=default.target

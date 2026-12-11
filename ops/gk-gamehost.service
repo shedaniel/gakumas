@@ -6,6 +6,8 @@ After=gk-gateway.service gk-display.service
 [Service]
 WorkingDirectory=%h/.t3/projects/gakumas/server
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=-%h/.config/gk/gk.env
+EnvironmentFile=-%h/.config/gk/backend.env
 ExecStart=%h/.t3/projects/gakumas/server/.venv/bin/gk-gamehost
 Restart=on-failure
 RestartSec=5

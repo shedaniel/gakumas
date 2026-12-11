@@ -7,6 +7,7 @@ WorkingDirectory=%h/.t3/projects/gakumas/server
 ExecStart=%h/.t3/projects/gakumas/server/.venv/bin/gk-perception
 # GK_OCR_URL=http://<mac>:<port> sends OCR to the Mac helper (docs/setup.md §8).
 EnvironmentFile=-%h/.config/gk/gk.env
+EnvironmentFile=-%h/.config/gk/backend.env
 Restart=on-failure
 RestartSec=5
 # OCR bursts use every core for about a second; the game comes first.
