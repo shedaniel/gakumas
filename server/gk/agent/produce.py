@@ -6341,6 +6341,8 @@ async def _run_battle_handoff(
     known_items = _merge_battle_items(state.items, None, sig_item=sig_item, plan=state.plan or None)
     if battle_spec is not None:
         battle_spec["items"] = list(known_items)
+        if state.deck:
+            battle_spec["deck"] = list(state.deck)  # road.deck_with_spec_fallback when the pile read is short
         if state.plan:
             battle_spec["plan"] = state.plan
         battle_spec["battle_utility"] = _battle_utility_for(state, battle_spec, eff_lesson)
