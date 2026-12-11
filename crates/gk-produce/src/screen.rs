@@ -296,6 +296,7 @@ const SETUP_WIZARD_STEPS: &[(&str, &str)] = &[
     ("2.サポート選択", "step2_support"),
     ("3.メモリー選択", "step3_memory"),
     ("4.開始確認", "step4_confirm"),
+    ("4.最終確認", "step4_confirm"),
 ];
 
 const RENTAL_PICKER_TITLES: &[&str] = &[
@@ -2922,8 +2923,88 @@ fn detect_card_action_announcement(
 
 // ───────────────────────────── screen classifier helpers ─────────────────────────────
 
+fn has_setup_wizard_chrome(items: &[SceneItem], joined: &str) -> bool {
+    if SETUP_WIZARD_STEPS
+        .iter()
+        .any(|&(lbl, _)| joined.contains(&clean_text(lbl)))
+    {
+        return true;
+    }
+    if joined.contains("アイドル選択")
+        || (joined.contains("サポート選択") && !joined.contains("レンタルサポート"))
+        || (joined.contains("メモリー選択") && !joined.contains("レンタルメモリー"))
+    {
+        return true;
+    }
+    let has_wiz_anchor = joined.contains("育成情報")
+        || joined.contains("編成詳細")
+        || joined.contains("Pアイドル設定")
+        || joined.contains("通常・SPレッスン上限")
+        || joined.contains("通常SPレッスン上限");
+    if !has_wiz_anchor {
+        return false;
+    }
+    let has_wiz_control = joined.contains("おまかせ")
+        || joined.contains("リセット")
+        || joined.contains("レンタルのみ")
+        || joined.contains("プラン不一致")
+        || joined.contains("プラ不一致")
+        || joined.contains("プロデュース開始")
+        || items.iter().any(|e| {
+            e.kind == "button" && clean_text(&e.text) == "次へ" && e.centre()[1] >= 0.78
+        });
+    has_wiz_control || (joined.contains("育成情報") && joined.contains("編成詳細"))
+}
+
+fn infer_setup_wizard_step(items: &[SceneItem], joined: &str) -> (&'static str, &'static str) {
+    for &(step_label, step_tag) in SETUP_WIZARD_STEPS {
+        if joined.contains(&clean_text(step_label)) {
+            return (step_label, step_tag);
+        }
+    }
+    if joined.contains("プロデュース開始") || joined.contains("最終確認") {
+        return ("4.開始確認", "step4_confirm");
+    }
+    if (joined.contains("サポート選択") && !joined.contains("レンタルサポート"))
+        || joined.contains("通常・SPレッスン上限")
+        || joined.contains("通常SPレッスン上限")
+    {
+        return ("2.サポート選択", "step2_support");
+    }
+    if joined.contains("メモリー選択") && !joined.contains("レンタルメモリー") {
+        return ("3.メモリー選択", "step3_memory");
+    }
+    if joined.contains("アイドル選択") {
+        return ("1.アイドル選択", "step1_idol");
+    }
+    if joined.contains("おまかせ")
+        || joined.contains("リセット")
+        || joined.contains("レンタルのみ")
+        || joined.contains("プラン不一致")
+        || joined.contains("プラ不一致")
+    {
+        let has_top_pill = |digit: &str| {
+            items.iter().any(|e| {
+                let [cx, cy] = e.centre();
+                cy < 0.14 && cx < 0.45 && clean_text(&e.text) == digit
+            })
+        };
+        if has_top_pill("3") {
+            return ("2.サポート選択", "step2_support");
+        }
+        if has_top_pill("2") && has_top_pill("4") {
+            return ("3.メモリー選択", "step3_memory");
+        }
+        return ("2.サポート選択", "step2_support");
+    }
+    ("1.アイドル選択", "step1_idol")
+}
+
 fn detect_rental_picker_title(items: &[SceneItem], joined: &str) -> Option<String> {
-    if joined.contains("レンタル可能") || joined.contains("スキルカード") {
+    if joined.contains("レンタル可能")
+        || joined.contains("スキルカード")
+        || has_setup_wizard_chrome(items, joined)
+    {
         return None;
     }
     for &title in RENTAL_PICKER_TITLES {
@@ -3633,18 +3714,17 @@ pub fn inspect_produce_screen(
     }
 
     // 5. Produce setup wizard (`1.アイドル選択`..`4.開始確認`) and friend rental picker.
-    for &(step_label, step_tag) in SETUP_WIZARD_STEPS {
-        if joined.contains(&clean_text(step_label)) {
-            let mut info = make_screen_info(
-                ScreenKind::SetupWizard,
-                danger,
-                opts.in_consult,
-                vec![step_label.to_string(), step_tag.to_string()],
-                format!("setup wizard ({step_label})"),
-            );
-            info.setup_step = Some(step_tag.to_string());
-            return info;
-        }
+    if has_setup_wizard_chrome(items, &joined) {
+        let (step_label, step_tag) = infer_setup_wizard_step(items, &joined);
+        let mut info = make_screen_info(
+            ScreenKind::SetupWizard,
+            danger,
+            opts.in_consult,
+            vec![step_label.to_string(), step_tag.to_string()],
+            format!("setup wizard ({step_label})"),
+        );
+        info.setup_step = Some(step_tag.to_string());
+        return info;
     }
     if let Some(rental_title) = detect_rental_picker_title(items, &joined) {
         let summary = format!("setup rental picker ({rental_title})");
@@ -3745,6 +3825,10 @@ pub fn inspect_produce_screen(
         && !has_home_produce_btn
         && !is_bare_home
         && !is_oshigoto_subscreen
+        && !has_setup_wizard_chrome(items, &joined)
+        && !["育成情報", "編成詳細", "Pアイドル設定", "通常・SPレッスン上限"]
+            .iter()
+            .any(|&w| joined.contains(w))
         && !joined.contains("定期公演")
         && !joined.contains("相談")
         && !["シナリオ選択", "難易度選択"]

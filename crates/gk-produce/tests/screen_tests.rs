@@ -299,6 +299,61 @@ fn test_setup_wizard_steps_and_rental_picker() {
 }
 
 #[test]
+fn test_step2_support_with_shinai_do_and_rental_badge_never_misclassifies() {
+    let cat = sample_catalog();
+    let opts = InspectOptions::default();
+
+    // Live ADB regression (`adb_step2_support.jpg`): `2.サポート選択` with idol header `親愛度 33/37`,
+    // filled `レンタル` badge on slot 6, red `プラ不一致` (`プラン不一致`) badge, and dimmed `次へ`.
+    let live_with_pill = vec![
+        el_state("button", "2.サポート選択", 0.0537, 0.0708, 0.2519, 0.0312, "dim"),
+        el_state("button", "3", 0.2963, 0.0708, 0.0611, 0.0312, "dim"),
+        el_state("button", "4", 0.3500, 0.0708, 0.0593, 0.0323, "dim"),
+        el("text", "[Agitato]", 0.7981, 0.0958, 0.1500, 0.0292),
+        el("text", "葛城リーリヤ", 0.5333, 0.1229, 0.4130, 0.0448),
+        el("text", "↑61", 0.5481, 0.2146, 0.1741, 0.0292),
+        el("text", "親愛度", 0.7537, 0.2177, 0.0963, 0.0229),
+        el("text", "33137", 0.8407, 0.2125, 0.0963, 0.0333),
+        el("icon", "Pアイドル 設定", 0.0315, 0.4156, 0.1389, 0.0719),
+        el_state("button", "通常・SPレッスン上限 合計+0", 0.2741, 0.4833, 0.2574, 0.0792, "primary"),
+        el_state("button", "三3/20", 0.0556, 0.5333, 0.1685, 0.0271, "dim"),
+        el_state("button", "プラ不一致", 0.1556, 0.6771, 0.1870, 0.0229, "primary"),
+        el("text", "レンタル", 0.8370, 0.6760, 0.1000, 0.0177),
+        el_state("button", "リセット", 0.5481, 0.7729, 0.1574, 0.0302, "secondary"),
+        el_state("button", "おまかせ", 0.7296, 0.7729, 0.2074, 0.0302, "secondary"),
+        el_state("button", "育成情報", 0.0574, 0.8375, 0.2463, 0.0448, "secondary"),
+        el_state("button", "次へ", 0.3296, 0.8292, 0.3407, 0.0615, "dim"),
+        el_state("button", "国 編成詳細", 0.7000, 0.8385, 0.2407, 0.0417, "secondary"),
+    ];
+    let info_full = inspect_produce_screen(&live_with_pill, &cat, opts);
+    assert_eq!(info_full.kind, ScreenKind::SetupWizard);
+    assert_eq!(info_full.setup_step.as_deref(), Some("step2_support"));
+
+    // Even when OCR drops the top-left `2.サポート選択` pill on a flickering frame,
+    // setup-wizard chrome must still classify as `SetupWizard` (`step2_support`), NEVER
+    // `PopupReward` (`親愛度`) and NEVER `rental_picker`!
+    let live_without_pill: Vec<_> = live_with_pill
+        .iter()
+        .filter(|e| e.text != "2.サポート選択")
+        .cloned()
+        .collect();
+    let info_dropped = inspect_produce_screen(&live_without_pill, &cat, opts);
+    assert_eq!(info_dropped.kind, ScreenKind::SetupWizard);
+    assert_eq!(info_dropped.setup_step.as_deref(), Some("step2_support"));
+
+    // Even if OCR drops both `2.サポート選択` AND `通常・SPレッスン上限` while keeping
+    // `育成情報`/`編成詳細`/`おまかせ`/`親愛度`/`レンタル`, still `SetupWizard` (`step2_support`).
+    let live_minimal: Vec<_> = live_without_pill
+        .iter()
+        .filter(|e| !e.text.contains("通常・SPレッスン上限"))
+        .cloned()
+        .collect();
+    let info_min = inspect_produce_screen(&live_minimal, &cat, opts);
+    assert_eq!(info_min.kind, ScreenKind::SetupWizard);
+    assert_eq!(info_min.setup_step.as_deref(), Some("step2_support"));
+}
+
+#[test]
 fn test_setup_modal_allowlist_and_turn_end_effect_exclusion() {
     let cat = sample_catalog();
     let opts = InspectOptions::default();

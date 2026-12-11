@@ -965,6 +965,93 @@ def test_support_rental_picker_selects_top_card_then_confirms(header_title: str)
     assert guard.check_tap(picker_art_only, rep3["planned_tap"]["label"], rep3["planned_tap"]["reason"])["decision"] == "allow"
 
 
+def test_step2_support_plan_mismatch_cycles_preset_then_fills_rental_and_advances():
+    """Live ADB regression (`adb_step2_support.jpg`): preset `3/20` (`咲季`) has `プラ不一致`
+    (`プラン不一致`), dimmed `次へ`, filled `レンタル` badge, and idol header `親愛度 33/37`.
+    Must classify as `setup_wizard` (`step2_support`), cycle saved presets via `›` (never `おまかせ`),
+    open `rental_picker` if the next preset has an empty `レンタルのみ` slot, and advance via `次へ`
+    once enabled.
+    """
+    guard = ProduceGuard()
+    st = produce.ProduceState(run_id="test-step2-preset-cycle", dry_run=False)
+
+    # Frame 1: live `step2_support` with `親愛度`, `プラ不一致`, dimmed `次へ`, and dropped `2.サポート選択` pill.
+    mismatched_step2 = _view(
+        _el("button", "3", 0.2963, 0.0708, 0.0611, 0.0312, state="dim"),
+        _el("button", "4", 0.3500, 0.0708, 0.0593, 0.0323, state="dim"),
+        _el("text", "[Agitato]", 0.7981, 0.0958, 0.1500, 0.0292),
+        _el("text", "葛城リーリヤ", 0.5333, 0.1229, 0.4130, 0.0448),
+        _el("text", "↑61", 0.5481, 0.2146, 0.1741, 0.0292),
+        _el("text", "親愛度", 0.7537, 0.2177, 0.0963, 0.0229),
+        _el("text", "33137", 0.8407, 0.2125, 0.0963, 0.0333),
+        _el("icon", "Pアイドル 設定", 0.0315, 0.4156, 0.1389, 0.0719),
+        _el("button", "通常・SPレッスン上限 合計+0", 0.2741, 0.4833, 0.2574, 0.0792, state="primary"),
+        _el("button", "三3/20", 0.0556, 0.5333, 0.1685, 0.0271, state="dim"),
+        _el("button", "プラ不一致", 0.1556, 0.6771, 0.1870, 0.0229, state="primary"),
+        _el("text", "レンタル", 0.8370, 0.6760, 0.1000, 0.0177),
+        _el("button", "リセット", 0.5481, 0.7729, 0.1574, 0.0302, state="secondary"),
+        _el("button", "おまかせ", 0.7296, 0.7729, 0.2074, 0.0302, state="secondary"),
+        _el("button", "育成情報", 0.0574, 0.8375, 0.2463, 0.0448, state="secondary"),
+        _el("button", "次へ", 0.3296, 0.8292, 0.3407, 0.0615, state="dim"),
+        _el("button", "国 編成詳細", 0.7000, 0.8385, 0.2407, 0.0417, state="secondary"),
+    )
+    rep1 = produce.scout_scene(mismatched_step2, state=st, guard=guard)
+    assert rep1["screen"] == "setup_wizard"
+    assert rep1["parsed"]["step"] == "step2_support"
+    assert rep1["parsed"]["plan_mismatch"] is True
+    assert rep1["recommendation"]["action"] == "next_setup_preset"
+    assert rep1["planned_tap"]["point"] == list(produce.SETUP_PRESET_NEXT_POINT)
+    assert "おまかせ" not in rep1["planned_tap"]["label"]
+    assert guard.check_tap(mismatched_step2, rep1["planned_tap"]["label"], rep1["planned_tap"]["reason"])["decision"] == "allow"
+
+    # Frame 2: next preset `4/20` matches the idol's plan, but has an empty `レンタルのみ` slot (`次へ` dim).
+    next_preset_empty_rental = _view(
+        _el("button", "2.サポート選択", 0.0537, 0.0708, 0.2519, 0.0312, state="dim"),
+        _el("text", "親愛度", 0.7537, 0.2177, 0.0963, 0.0229),
+        _el("button", "三4/20", 0.0556, 0.5333, 0.1685, 0.0271, state="dim"),
+        _el("button", "レンタルのみ +", 0.668, 0.659, 0.294, 0.094, state="secondary"),
+        _el("button", "リセット", 0.5481, 0.7729, 0.1574, 0.0302, state="secondary"),
+        _el("button", "おまかせ", 0.7296, 0.7729, 0.2074, 0.0302, state="secondary"),
+        _el("button", "育成情報", 0.0574, 0.8375, 0.2463, 0.0448, state="secondary"),
+        _el("button", "次へ", 0.3296, 0.8292, 0.3407, 0.0615, state="dim"),
+        _el("button", "国 編成詳細", 0.7000, 0.8385, 0.2407, 0.0417, state="secondary"),
+    )
+    rep2 = produce.scout_scene(next_preset_empty_rental, state=st, guard=guard)
+    assert rep2["screen"] == "setup_wizard"
+    assert rep2["parsed"]["step"] == "step2_support"
+    assert rep2["recommendation"]["action"] == "open_rental_picker"
+    assert rep2["planned_tap"]["label"] == "レンタルのみ +"
+
+    # Frame 3: rental filled and no `プラン不一致` -> `次へ` enabled (`primary`) -> advances to `step3_memory`.
+    ready_step2 = _view(
+        _el("button", "2.サポート選択", 0.0537, 0.0708, 0.2519, 0.0312, state="dim"),
+        _el("text", "親愛度", 0.7537, 0.2177, 0.0963, 0.0229),
+        _el("text", "レンタル", 0.8370, 0.6760, 0.1000, 0.0177),
+        _el("button", "リセット", 0.5481, 0.7729, 0.1574, 0.0302, state="secondary"),
+        _el("button", "おまかせ", 0.7296, 0.7729, 0.2074, 0.0302, state="secondary"),
+        _el("button", "育成情報", 0.0574, 0.8375, 0.2463, 0.0448, state="secondary"),
+        _el("button", "次へ", 0.3296, 0.8292, 0.3407, 0.0615, state="primary"),
+        _el("button", "国 編成詳細", 0.7000, 0.8385, 0.2407, 0.0417, state="secondary"),
+    )
+    rep3 = produce.scout_scene(ready_step2, state=st, guard=guard)
+    assert rep3["screen"] == "setup_wizard"
+    assert rep3["parsed"]["step"] == "step2_support"
+    assert rep3["recommendation"]["action"] == "setup_next"
+    assert rep3["planned_tap"]["label"] == "次へ"
+    assert guard.check_tap(ready_step2, rep3["planned_tap"]["label"], rep3["planned_tap"]["reason"])["decision"] == "allow"
+
+    # Cap preset cycling at 20 attempts so an account with no matching preset stops cleanly.
+    st_exhausted = produce.ProduceState(
+        run_id="test-step2-exhausted",
+        dry_run=False,
+        setup_preset_cycles={"step2_support": produce.SETUP_PRESET_MAX_CYCLES},
+    )
+    rep_stop = produce.scout_scene(mismatched_step2, state=st_exhausted, guard=guard)
+    assert rep_stop["screen"] == "setup_wizard"
+    assert rep_stop["recommendation"]["action"] == "stop_no_matching_preset"
+    assert rep_stop["planned_tap"] is None
+
+
 def test_event_choices_ignore_rank_circle_and_tooltips_and_use_two_tap_confirmation():
     # Live regression from `07_week1_opening.jpg`: stat rank circle `D` at y=0.202 must NEVER be picked!
     opening = _view(

@@ -81,6 +81,11 @@ _SKIPPED_DIFFICULTIES: tuple[str, ...] = (
 LEGEND_TOGGLE_POINT: tuple[float, float] = (round(65 / 539.0, 4), round(590 / 959.0, 4))
 SCENARIO_PREV_ARROW_POINT: tuple[float, float] = (round(27.0 / 540.0, 4), round(471.0 / 960.0, 4))
 SETUP_NEXT_POINT: tuple[float, float] = (0.50, 0.854)
+# Right preset carousel chevron `›` on `2.サポート選択` / `3.メモリー選択` (540x960 px):
+# white chevron bbox x=[0.920, 0.972], y=[0.650, 0.690] -> center (0.946, 0.670).
+SETUP_PRESET_NEXT_POINT: tuple[float, float] = (0.946, 0.670)
+SETUP_PRESET_MAX_CYCLES: int = 20
+_PLAN_MISMATCH_MARKERS: tuple[str, ...] = ("プラン不一致", "プラ不一致", "フラン不一致", "不一致")
 RENTAL_FIRST_CARD_POINT: tuple[float, float] = (0.25, 0.36)
 EXAM_RANKING_NEXT_POINT: tuple[float, float] = (0.50, 0.886)
 TAP_TO_NEXT_POINT: tuple[float, float] = (0.50, 0.895)
@@ -1165,6 +1170,7 @@ class ProduceState:
     consult_unupgradeable_slots: list[list[int]] = field(default_factory=list)
     consult_last_upgrade_slot: list[int] | None = None
     consult_skip_actions: set[str] = field(default_factory=set)
+    setup_preset_cycles: dict[str, int] = field(default_factory=dict)
     drink_cap_skip_pending: bool = False
     last_change_pick_base: str | None = None
     last_change_pick_point: tuple[float, float] | None = None
@@ -2785,9 +2791,40 @@ def scout_scene(
                 }
             return result
 
-        # Steps 1-3: fill empty `レンタルのみ` slot on step2/step3 before advancing via `次へ`
-        # (never tap `おまかせ` or `リセット`).
+        # Steps 1-3: on step2/step3, NEVER tap `おまかせ` or `リセット` (guardrail forbids overwriting
+        # saved formations). Instead:
+        # 1) If any card shows `プラン不一致` (OCR: `プラ不一致`), cycle to the next saved preset via `›`.
+        # 2) Else if the 6th `レンタルのみ` slot is empty, open the friend rental picker.
+        # 3) Else if `次へ` is still disabled (`state == "dim"`), cycle to the next saved preset via `›`.
+        next_el = _find_any(v, ("次へ",), ("button", "text"))
         if step_tag in ("step2_support", "step3_memory"):
+            cleaned_joined = _clean(joined_wizard)
+            has_plan_mismatch = any(m in cleaned_joined for m in _PLAN_MISMATCH_MARKERS) or any(
+                0.45 <= e.centre[1] <= 0.80 and any(m in _clean(e.text) for m in _PLAN_MISMATCH_MARKERS)
+                for e in v.elements
+            )
+            if has_plan_mismatch:
+                result["parsed"]["plan_mismatch"] = True
+                cycles = st.setup_preset_cycles.get(step_tag, 0)
+                if cycles >= SETUP_PRESET_MAX_CYCLES:
+                    result["recommendation"] = {
+                        "action": "stop_no_matching_preset",
+                        "step": step_tag,
+                        "reason": "plan_mismatch",
+                    }
+                    return result
+                st.setup_preset_cycles[step_tag] = cycles + 1
+                result["recommendation"] = {
+                    "action": "next_setup_preset",
+                    "step": step_tag,
+                    "reason": "plan_mismatch",
+                }
+                result["planned_tap"] = {
+                    "label": "次の編成 ›",
+                    "point": list(SETUP_PRESET_NEXT_POINT),
+                    "reason": f"cycle saved preset to clear plan mismatch ({step_tag})",
+                }
+                return result
             rental_slot = next(
                 (
                     e for e in v.elements
@@ -2809,6 +2846,29 @@ def scout_scene(
                     "reason": f"open empty friend rental slot ({step_tag})",
                 }
                 return result
+            if next_el is not None and next_el.state == "dim":
+                result["parsed"]["next_disabled"] = True
+                cycles = st.setup_preset_cycles.get(step_tag, 0)
+                if cycles >= SETUP_PRESET_MAX_CYCLES:
+                    result["recommendation"] = {
+                        "action": "stop_no_matching_preset",
+                        "step": step_tag,
+                        "reason": "next_disabled",
+                    }
+                    return result
+                st.setup_preset_cycles[step_tag] = cycles + 1
+                result["recommendation"] = {
+                    "action": "next_setup_preset",
+                    "step": step_tag,
+                    "reason": "next_disabled",
+                }
+                result["planned_tap"] = {
+                    "label": "次の編成 ›",
+                    "point": list(SETUP_PRESET_NEXT_POINT),
+                    "reason": f"cycle saved preset because 次へ is disabled ({step_tag})",
+                }
+                return result
+            st.setup_preset_cycles.pop(step_tag, None)
         if step_tag == "step1_idol" and not st.idol:
             # Auto-detect the currently selected idol from step-1 header OCR when `idol` wasn't passed.
             for e in v.elements:
@@ -2834,7 +2894,6 @@ def scout_scene(
                         "reason": f"select idol {st.idol}",
                     }
                     return result
-        next_el = _find_any(v, ("次へ",), ("button", "text"))
         pt = list(next_el.centre) if next_el is not None else list(SETUP_NEXT_POINT)
         result["recommendation"] = {"action": "setup_next", "step": step_tag}
         result["planned_tap"] = {
