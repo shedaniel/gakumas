@@ -6918,6 +6918,134 @@ def test_produce_state_bare_idol_with_different_explicit_plan_defers_wrong_ssr_m
     assert st.items == ["カエル印の扇風機"]
 
 
+def _android_step1_idol_view(
+    card_header: str | None,
+    char_name: str = "葛城リーリヤ",
+    *,
+    sig_card: str | None = None,
+    sig_item: str | None = None,
+    song_line: str = "d初(はじめ)",
+    ts: float = 1.0,
+) -> View:
+    """Build a real Android `540x960` SafeArea-shifted `1. アイドル選択` OCR snapshot."""
+    els = [
+        _el("button", "1.アイドル選択", 0.0, 0.0708, 0.2537, 0.0312, state="secondary"),
+        _el("button", "2", 0.2426, 0.0708, 0.063, 0.0323, state="dim"),
+        _el("button", "3", 0.2981, 0.0708, 0.0593, 0.0323, state="dim"),
+        _el("button", "4", 0.3426, 0.0708, 0.0667, 0.0323, state="dim"),
+    ]
+    if card_header is not None:
+        els.append(_el("text", card_header, 0.7833, 0.0969, 0.163, 0.0281))
+    els.extend([
+        _el("text", char_name, 0.5352, 0.1229, 0.4111, 0.0448),
+        _el("text", song_line, 0.5611, 0.1667, 0.2111, 0.0312),
+        _el("text", "1:0", 0.5796, 0.2146, 0.1407, 0.0292),
+        _el("text", "親爱度", 0.7537, 0.2177, 0.0944, 0.0229),
+        _el("text", "33/37", 0.8463, 0.2146, 0.0852, 0.0292),
+        _el("text", "プランALL", 0.4444, 0.5917, 0.15, 0.025),
+        _el("button", "レアリティ", 0.6259, 0.5917, 0.2056, 0.0271, state="dim"),
+        _el("button", "育成情報", 0.0574, 0.8375, 0.2463, 0.0448, state="secondary"),
+        _el("button", "次へ", 0.4519, 0.8313, 0.2185, 0.0563, state="primary"),
+        _el("button", "国 編成詳細", 0.7, 0.8385, 0.2426, 0.0417, state="secondary"),
+    ])
+    if sig_card:
+        els.append(El("tile", (0.6204, 0.4208, 0.0833, 0.0469), sig_card, tile_class="card"))
+    if sig_item:
+        els.append(El("tile", (0.7204, 0.4219, 0.0778, 0.0458), sig_item, tile_class="item"))
+    return _view(*els, ts=ts)
+
+
+def test_step1_idol_android_safearea_header_and_signature_tiles():
+    guard = ProduceGuard()
+
+    # Live Android `[学園生活]` 葛城リーリヤ snapshot resolves cleanly to `i_card-kllj-1-000`.
+    v_gakuen = _android_step1_idol_view(
+        "[学園生活]",
+        "葛城リーリヤ",
+        sig_card="内気系少女",
+        sig_item="緑のお揃いブレス",
+    )
+    st_gakuen = produce.ProduceState(run_id="t-android-gakuen", idol="葛城リーリヤ【学園生活】")
+    rep_g = produce.scout_scene(v_gakuen, st_gakuen, guard=guard)
+    assert rep_g["parsed"]["detected_card_id"] == "i_card-kllj-1-000"
+    assert rep_g["recommendation"]["action"] == "setup_next"
+    assert rep_g["planned_tap"]["label"] == "次へ"
+
+    # Android step-5 `葛城リーリヤ【Agitato】` resolves to `i_card-kllj-3-022` -> `次へ` even when
+    # PP-OCR drops/mangles `[Agitato]` brackets or drops the header completely (signature tiles).
+    cases = [
+        ("[Agitato]", "無自覚チャーム", "天性の才能"),
+        ("Agitato", None, None),
+        ("[Agitato", None, None),
+        ("Agitato]", None, None),
+        ("IAgitato]", None, None),
+        (None, "無自覚チャーム", "天性の才能"),
+        ("[Ag1tat0]", "無自覚チャーム", "天性の才能"),
+    ]
+    for card_hdr, sig_c, sig_i in cases:
+        v_ag = _android_step1_idol_view(card_hdr, "葛城リーリヤ", sig_card=sig_c, sig_item=sig_i)
+        st_ag = produce.ProduceState(run_id="t-android-ag", idol="葛城リーリヤ【Agitato】", plan="センス")
+        rep = produce.scout_scene(v_ag, st_ag, guard=guard)
+        assert rep["parsed"]["detected_card_id"] == "i_card-kllj-3-022", (card_hdr, rep)
+        assert rep["recommendation"]["action"] == "setup_next", (card_hdr, rep)
+        assert rep["planned_tap"]["label"] == "次へ", (card_hdr, rep)
+
+
+def test_step1_idol_linear_carousel_reverses_at_right_end_and_stops_at_left_end(tmp_path: Path):
+    # Live Android scenario: carousel starts at the right end (`[学園生活]`), first right-tap is a
+    # no-op, reverses to `前のアイドル` (`STEP1_PREV_IDOL_POINT`), and walks left to `[Agitato]`.
+    scenes = [
+        _android_step1_idol_view("[学園生活]", "葛城リーリヤ", sig_card="内気系少女", ts=1.0),
+        _android_step1_idol_view("[学園生活]", "葛城リーリヤ", sig_card="内気系少女", ts=2.0),  # right boundary
+        _android_step1_idol_view("[初心]", "葛城リーリヤ", ts=3.0),
+        _android_step1_idol_view("[一つ踏み出した先に]", "葛城リーリヤ", ts=4.0),
+        _android_step1_idol_view("[極光]", "葛城リーリヤ", ts=5.0),
+        _android_step1_idol_view("[Agitato]", "葛城リーリヤ", sig_card="無自覚チャーム", ts=6.0),
+        _view(
+            _el("text", "プロデュース完了", 0.28, 0.08, 0.44, 0.05),
+            _el("text", "評価 S", 0.35, 0.28, 0.30, 0.06),
+            _el("text", "最終評価 12000", 0.25, 0.38, 0.50, 0.05),
+            ts=7.0,
+        ),
+    ]
+    r = FakeProduceRun(
+        scenes,
+        args={"dry_run": "0", "idol": "葛城リーリヤ【Agitato】", "plan": "センス", "max_steps": "15"},
+        data_dir=tmp_path,
+    )
+    summary = asyncio.run(produce.produce_play(r))
+    assert "produce complete" in summary
+    assert [lbl for lbl, _, _ in r.taps] == [
+        "次のアイドル",
+        "前のアイドル",
+        "前のアイドル",
+        "前のアイドル",
+        "前のアイドル",
+        "次へ",
+    ]
+    assert r.taps[0][2] == produce.STEP1_NEXT_IDOL_POINT
+    assert r.taps[1][2] == produce.STEP1_PREV_IDOL_POINT
+
+    # Linear carousel where target is absent: reverses at right end, stops safely at left end.
+    absent_scenes = [
+        _android_step1_idol_view("[極光]", "葛城リーリヤ", ts=1.0),
+        _android_step1_idol_view("[学園生活]", "葛城リーリヤ", ts=2.0),
+        _android_step1_idol_view("[学園生活]", "葛城リーリヤ", ts=3.0),  # right end -> reverse
+        _android_step1_idol_view("[極光]", "葛城リーリヤ", ts=4.0),
+        _android_step1_idol_view("[Agitato]", "葛城リーリヤ", ts=5.0),
+        _android_step1_idol_view("[Agitato]", "葛城リーリヤ", ts=6.0),  # left end -> exhausted
+    ]
+    r_absent = FakeProduceRun(
+        absent_scenes,
+        args={"dry_run": "0", "idol": "紫雲清夏【キミとセミブルー】", "max_steps": "15"},
+        data_dir=tmp_path,
+    )
+    summary_absent = asyncio.run(produce.produce_play(r_absent))
+    assert "stopped safely: requested idol 「紫雲清夏【キミとセミブルー】」" in summary_absent
+    assert "carousel_exhausted" in summary_absent
+    assert "次へ" not in [lbl for lbl, _, _ in r_absent.taps]
+
+
 def test_step3_memory_empty_preset_swipes_until_populated_or_exhausted():
     guard = ProduceGuard()
     st = produce.ProduceState(run_id="t-step3-empty", dry_run=False)

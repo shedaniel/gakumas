@@ -18,6 +18,7 @@ Registered procedures (`actions.py`):
 from __future__ import annotations
 
 import asyncio
+from functools import lru_cache
 import inspect
 import json
 import logging
@@ -92,10 +93,13 @@ SETUP_PRESET_NEXT_POINT: tuple[float, float] = (0.946, 0.670)
 SETUP_PRESET_SWIPE_START: tuple[float, float] = (0.82, 0.670)
 SETUP_PRESET_SWIPE_END: tuple[float, float] = (0.18, 0.670)
 SETUP_PRESET_MAX_CYCLES: int = 20
-# Next portrait slot immediately to the right of the currently selected card in the
-# `1.アイドル選択` bottom carousel (calibrated from `03_idol_select.jpg`: selected card
-# x≈0.21..0.44, next card x≈0.44..0.615, y≈0.62..0.775; clears filter row y<0.60 and `次へ` y>0.82).
+# Next / previous portrait slots flanking the currently selected card in the `1.アイドル選択`
+# bottom carousel (calibrated from DMM PC `03_idol_select.jpg` and live Android 540x960:
+# selected card x≈0.224..0.437, prev card x≈0.056..0.224, next card x≈0.437..0.611,
+# y≈0.641..0.788; y=0.70 clears filter row y<0.62, ColorOS home-gesture dead band
+# y∈[0.744,0.782], and `次へ` y>0.82; x=0.140 clears Android left-edge back gesture x<0.059).
 STEP1_NEXT_IDOL_POINT: tuple[float, float] = (0.525, 0.70)
+STEP1_PREV_IDOL_POINT: tuple[float, float] = (0.140, 0.70)
 STEP1_IDOL_MAX_STEPS: int = 40
 _PLAN_MISMATCH_MARKERS: tuple[str, ...] = ("プラン不一致", "プラ不一致", "フラン不一致", "不一致")
 RENTAL_FIRST_CARD_POINT: tuple[float, float] = (0.25, 0.36)
@@ -226,6 +230,8 @@ _AP_TRANSITION_RE = re.compile(r"(\d{1,3})\s*[→\-ー>]+\s*(\d{1,3})")
 # Saved preset counter regex for `setup_wizard` `step2_support` / `step3_memory` (`三3/20` -> `3/20`).
 _SETUP_PRESET_INDEX_RE = re.compile(r"(\d{1,2})/(\d{1,2})")
 _BRACKETED_CARD_RE = re.compile(r"[\[［【]([^\]］】]{2,})[\]］】]")
+_OUTER_BRACKET_NOISE_RE = re.compile(r"^[\s\[\]［］【】()（）「」『』|｜]+|[\s\[\]［］【】()（）「」『』|｜]+$")
+_STEP1_HEADER_MAX_Y: float = 0.25
 _STEP1_HEADER_NOISE_RE = re.compile(r"^[\d/+＋\-ー・✦↑→\s%]+$")
 _MEMORY_RANK_RE = re.compile(r"^(?:SSS|SS\+?|S\+?|A\+?|B\+?|C\+?|D|E|F)$", re.IGNORECASE)
 _STEP3_EMPTY_SLOT_TOKENS: frozenset[str] = frozenset({"+", "＋", "未編成", "空き", "空"})
@@ -247,31 +253,94 @@ def _is_bare_character_query(query: str, info: produce_master.IdolPlanInfo) -> b
     return qn == _norm_idol_text(info.character_name) or q == info.character_id
 
 
-def _parse_step1_idol_header(v: View) -> produce_master.IdolPlanInfo | None:
-    """Resolve the highlighted idol card from the `step1_idol` top-right header (`y < 0.22`).
+@lru_cache(maxsize=1)
+def _idol_signature_index() -> tuple[dict[str, str], dict[str, str]]:
+    """Return `(by_card_name, by_item_name)` maps from normalized signature card/item name -> idol ID."""
+    data = produce_master.load_hajime_legend()
+    idols = data.get("idols") if isinstance(data, Mapping) else None
+    by_card: dict[str, str] = {}
+    by_item: dict[str, str] = {}
+    if isinstance(idols, Mapping):
+        for idol_id, entry in idols.items():
+            if not isinstance(entry, Mapping):
+                continue
+            sc = _norm_idol_text(str(entry.get("signature_card_name") or ""))
+            if sc and sc not in by_card:
+                by_card[sc] = str(idol_id)
+            for key in ("signature_item_name", "signature_item_upgraded_name"):
+                si = _norm_idol_text(str(entry.get(key) or ""))
+                if si and si not in by_item:
+                    by_item[si] = str(idol_id)
+    return by_card, by_item
 
-    Combines separate `[CardName]` + character name OCR boxes (e.g. `[Agitato]` + `葛城 リーリヤ`)
-    into `f"{char}【{card}】"` and prefers an exact card match over a bare character match.
+
+def _resolve_step1_idol_from_signature_tiles(
+    v: View,
+    known_char_norms: set[str],
+) -> produce_master.IdolPlanInfo | None:
+    """Identify the highlighted `step1_idol` card from its signature skill card / P-item tiles.
+
+    The info panel displays the idol's unique signature skill card and signature P-item icons in
+    `0.36 <= cy <= 0.52`, `0.50 <= cx <= 0.92`. Every idol card in masterdata has a unique
+    signature card and signature item, so this recovers the exact card when PP-OCR drops or
+    garbles small English `[CardName]` headers (e.g. `[Agitato]`).
+    """
+    by_card, by_item = _idol_signature_index()
+    if not by_card and not by_item:
+        return None
+    for e in v.elements:
+        if e.kind != "tile":
+            continue
+        cx, cy = e.centre
+        if not (0.36 <= cy <= 0.52 and 0.50 <= cx <= 0.92):
+            continue
+        tn = _norm_idol_text(e.text)
+        if not tn:
+            continue
+        idol_id: str | None = None
+        if e.tile_class in ("card", ""):
+            idol_id = by_card.get(tn)
+        if idol_id is None and e.tile_class in ("item", ""):
+            idol_id = by_item.get(tn)
+        if not idol_id:
+            continue
+        info = produce_master.idol_plan(idol_id)
+        if info is None:
+            continue
+        if known_char_norms and _norm_idol_text(info.character_name) not in known_char_norms:
+            continue
+        return info
+    return None
+
+
+def _parse_step1_idol_header(v: View) -> produce_master.IdolPlanInfo | None:
+    """Resolve the highlighted idol card from the `step1_idol` top-right header (`y < 0.25`).
+
+    Combines separate `[CardName]` (including half-/un-bracketed OCR reads) + character name OCR
+    boxes (e.g. `[Agitato]` + `葛城 リーリヤ`) into `f"{char}【{card}】"`, falls back to the
+    unique signature card/item tiles (`y ∈ [0.36, 0.52]`) when `[CardName]` OCR is missing or
+    garbled, and prefers an exact card match over a bare character match.
     """
     header_els: list[El] = []
     for e in v.elements:
         cx, cy = e.centre
-        if cy >= 0.22 or cx < 0.35:
+        if cy >= _STEP1_HEADER_MAX_Y or cx < 0.35:
             continue
         raw = (e.text or "").strip()
         cleaned = _clean(raw)
         if len(cleaned) < 2:
             continue
-        if any(tok in cleaned for tok in ("アイドル選択", "親愛度", "サポート選択", "メモリー選択", "開始確認")):
+        if any(
+            tok in cleaned
+            for tok in ("アイドル選択", "親愛度", "親爱度", "サポート選択", "メモリー選択", "開始確認")
+        ):
             continue
         if _STEP1_HEADER_NOISE_RE.match(cleaned):
             continue
         header_els.append(e)
-    if not header_els:
-        return None
     header_els.sort(key=lambda el: (el.centre[1], el.centre[0]))
 
-    card_candidates: list[tuple[str, float]] = []
+    card_candidates: list[tuple[str, float, bool]] = []
     char_candidates: list[tuple[str, produce_master.IdolPlanInfo, float]] = []
     raw_texts: list[str] = []
     for e in header_els:
@@ -281,19 +350,35 @@ def _parse_step1_idol_header(v: View) -> produce_master.IdolPlanInfo | None:
         if m:
             inner = m.group(1).strip()
             if inner:
-                card_candidates.append((inner, e.centre[1]))
-        else:
-            info = produce_master.idol_plan(raw)
-            if info is not None and _is_bare_character_query(raw, info):
-                char_candidates.append((raw, info, e.centre[1]))
+                card_candidates.append((inner, e.centre[1], True))
+            continue
+        info = produce_master.idol_plan(raw)
+        if info is not None and _is_bare_character_query(raw, info):
+            char_candidates.append((raw, info, e.centre[1]))
+            continue
+        # Half-bracketed or unbracketed card name (e.g. `Agitato`, `[Agitato`, `Agitato]`, `IAgitato]`).
+        stripped = _OUTER_BRACKET_NOISE_RE.sub("", raw).strip()
+        if len(stripped) >= 2:
+            card_candidates.append((stripped, e.centre[1], False))
+            if len(stripped) >= 4 and stripped[0] in ("I", "l", "1") and stripped[1].isupper():
+                card_candidates.append((stripped[1:], e.centre[1], False))
+            if len(stripped) >= 4 and stripped[-1] in ("I", "l", "1") and stripped[-2].islower():
+                card_candidates.append((stripped[:-1], e.centre[1], False))
 
     # 1. Combined `f"{char}【{card}】"` resolution (exact card for that character).
-    for char_txt, char_info, _cy in char_candidates:
+    # Unbracketed candidates must sit above (or on the same line as) the character name so the
+    # song-title pill (`♪ 初(はじめ)`) below the character name is never mistaken for a card name.
+    for char_txt, char_info, char_y in char_candidates:
         char_norm = _norm_idol_text(char_info.character_name)
-        for card_txt, _card_y in card_candidates:
+        for card_txt, card_y, is_bracketed in card_candidates:
+            if not is_bracketed and card_y > char_y + 0.005:
+                continue
             combined = produce_master.idol_plan(f"{char_txt}【{card_txt}】")
-            if combined is not None and _norm_idol_text(combined.character_name) == char_norm:
-                return combined
+            if combined is None or _norm_idol_text(combined.character_name) != char_norm:
+                continue
+            if not is_bracketed and _norm_idol_text(combined.card_name).lower() != _norm_idol_text(card_txt).lower():
+                continue
+            return combined
 
     # 2. Single-box exact full_name or card_name match (checked for character consistency).
     known_char_norms = {_norm_idol_text(ci.character_name) for _, ci, _ in char_candidates}
@@ -308,7 +393,12 @@ def _parse_step1_idol_header(v: View) -> produce_master.IdolPlanInfo | None:
                 continue
             return info
 
-    # 3. Fallback: bare character match (e.g. OCR missed the `[CardName]` line).
+    # 2.5. Signature skill card / P-item tiles (100% unique per idol card in masterdata).
+    tile_info = _resolve_step1_idol_from_signature_tiles(v, known_char_norms)
+    if tile_info is not None:
+        return tile_info
+
+    # 3. Fallback: bare character match (e.g. OCR missed `[CardName]` and no signature tiles present).
     if char_candidates:
         return char_candidates[0][1]
     for raw in raw_texts:
@@ -1555,6 +1645,9 @@ class ProduceState:
     setup_presets_checked: dict[str, list[str]] = field(default_factory=dict)
     setup_idol_steps: int = 0
     setup_idol_seen: list[str] = field(default_factory=list)
+    setup_idol_dir: str = "next"
+    setup_idol_last_key: str = ""
+    setup_idol_reversed: bool = False
     plan_explicit: bool = False
     _applied_sig_item: str = field(default="", repr=False)
     _applied_sig_card: str = field(default="", repr=False)
@@ -3778,6 +3871,9 @@ def scout_scene(
                         st.apply_idol(header_info, override_plan=True)
                     st.setup_idol_steps = 0
                     st.setup_idol_seen.clear()
+                    st.setup_idol_dir = "next"
+                    st.setup_idol_last_key = ""
+                    st.setup_idol_reversed = False
                 else:
                     # Requested idol does not match the highlighted header card:
                     # NEVER fall through to `次へ`; step the bottom carousel instead.
@@ -3787,30 +3883,46 @@ def scout_scene(
                         header_key = "|".join(
                             _clean(e.text)
                             for e in sorted(v.elements, key=lambda el: (el.centre[1], el.centre[0]))
-                            if e.centre[1] < 0.22 and e.centre[0] >= 0.35 and len(_clean(e.text)) >= 2
+                            if e.centre[1] < _STEP1_HEADER_MAX_Y and e.centre[0] >= 0.35 and len(_clean(e.text)) >= 2
                         )
+                    # Linear carousel boundary: if the previous tap did not advance the highlighted
+                    # card, reverse from right (`next`) -> left (`prev`) once; if we also hit the
+                    # left boundary, we have scanned the entire list -> stop safely.
+                    hit_boundary = bool(header_key) and header_key == st.setup_idol_last_key
+                    exhausted = hit_boundary and st.setup_idol_reversed
+                    if hit_boundary and not st.setup_idol_reversed:
+                        st.setup_idol_dir = "prev"
+                        st.setup_idol_reversed = True
                     wrapped = (
-                        bool(header_key)
+                        not st.setup_idol_reversed
+                        and bool(header_key)
                         and len(st.setup_idol_seen) >= 2
                         and header_key == st.setup_idol_seen[0]
                     )
                     capped = st.setup_idol_steps >= STEP1_IDOL_MAX_STEPS
-                    if wrapped or capped:
+                    if exhausted or wrapped or capped:
+                        stop_reason = (
+                            "carousel_exhausted"
+                            if exhausted
+                            else ("carousel_wrapped" if wrapped else "max_steps")
+                        )
                         result["recommendation"] = {
                             "action": "stop_idol_not_found",
                             "step": step_tag,
                             "requested_idol": st.idol,
                             "requested_plan": st.plan if st.plan_explicit else "",
-                            "reason": "carousel_wrapped" if wrapped else "max_steps",
+                            "reason": stop_reason,
                             "steps": st.setup_idol_steps,
                             "seen_idols": list(st.setup_idol_seen),
                         }
                         return result
                     if header_key and header_key not in st.setup_idol_seen:
                         st.setup_idol_seen.append(header_key)
+                    st.setup_idol_last_key = header_key
                     st.setup_idol_steps += 1
+                    is_prev = st.setup_idol_dir == "prev"
                     rec_next_idol: dict[str, Any] = {
-                        "action": "next_idol",
+                        "action": "prev_idol" if is_prev else "next_idol",
                         "step": step_tag,
                         "requested_idol": st.idol,
                     }
@@ -3818,9 +3930,9 @@ def scout_scene(
                         rec_next_idol["current_idol"] = header_key
                     result["recommendation"] = rec_next_idol
                     result["planned_tap"] = {
-                        "label": "次のアイドル",
-                        "point": list(STEP1_NEXT_IDOL_POINT),
-                        "reason": f"step idol carousel toward {st.idol}",
+                        "label": "前のアイドル" if is_prev else "次のアイドル",
+                        "point": list(STEP1_PREV_IDOL_POINT if is_prev else STEP1_NEXT_IDOL_POINT),
+                        "reason": f"step idol carousel {'left' if is_prev else 'toward'} {st.idol}",
                     }
                     return result
         pt = list(next_el.centre) if next_el is not None else list(SETUP_NEXT_POINT)
@@ -5224,7 +5336,7 @@ async def produce_play(r: Run) -> str:
                     if screen == "setup_wizard" and rec_action == "next_setup_preset" and preset_tag:
                         cues = (*cues, f"preset:{preset_tag}")
                         coarse_label = f"{label_clean}@{preset_tag}"
-                    elif screen == "setup_wizard" and rec_action == "next_idol" and idol_tag:
+                    elif screen == "setup_wizard" and rec_action in ("next_idol", "prev_idol") and idol_tag:
                         cues = (*cues, f"idol:{idol_tag}")
                         coarse_label = f"{label_clean}@{idol_tag}"
                     elif is_supply_gift:
