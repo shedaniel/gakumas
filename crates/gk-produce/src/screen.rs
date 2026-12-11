@@ -325,6 +325,37 @@ const POPUP_REWARD_MARKERS: &[&str] = &[
     "合格条件",
 ];
 
+const CARD_ACTION_ANNOUNCEMENT_MARKERS: &[&str] = &[
+    "チェンジしました",
+    "チェジしました",
+    "チエンジしました",
+    "を削除しました",
+    "が削除されました",
+    "を強化しました",
+    "が強化されました",
+    "を獲得しました",
+];
+
+const CARD_CHANGE_TO_MARKERS: &[&str] = &[
+    "にチェンジ",
+    "にチェジ",
+    "にチエンジ",
+];
+
+const MEMORY_ABILITY_ROW_MARKERS: &[&str] = &[
+    "センス専用",
+    "ロジック専用",
+    "アノマリー専用",
+    "パラメータボーナス",
+    "初期ボーカル",
+    "初期ダンス",
+    "初期ビジュアル",
+    "初期Pポイント",
+    "初期体力",
+    "獲得スキルカード",
+    "獲得可能スキルカード",
+];
+
 const TAP_TO_NEXT_SUBSTRINGS: &[&str] = &[
     "TAPで次",
     "タップで次",
@@ -2291,6 +2322,74 @@ fn extract_card_popup_name(items: &[SceneItem], catalog: &ScreenCatalog) -> Opti
     best_name.or(fallback_trouble)
 }
 
+fn extract_changed_card_name(
+    before_marker: &str,
+    items: &[SceneItem],
+    catalog: &ScreenCatalog,
+) -> Option<String> {
+    if let Some((_, after_wo)) = before_marker.rsplit_once('を') {
+        let cand = after_wo.trim_matches(is_pitem_title_trim_char).trim();
+        let cand = strip_trailing_badge_suffix(cand).trim();
+        if cand.chars().count() >= 2 {
+            if let Some((matched, _)) = match_catalogue_name(cand, &catalog.card_entries, 0.75) {
+                return Some(matched);
+            }
+            return Some(cand.to_string());
+        }
+    }
+    extract_card_popup_name(items, catalog)
+}
+
+fn detect_card_action_announcement(
+    items: &[SceneItem],
+    joined: &str,
+    catalog: &ScreenCatalog,
+) -> Option<(String, Option<String>)> {
+    let joined_compact: String = joined.chars().filter(|c| !c.is_whitespace()).collect();
+    let has_mashita = joined_compact.contains("ました");
+
+    // 1. `...を<card>にチェ[ン]?ジ` (+ `ました` or `を` in the same element).
+    for &marker in CARD_CHANGE_TO_MARKERS {
+        let mut matched_before: Option<String> = None;
+        for e in items {
+            let ct = clean_text(&e.text);
+            let compact: String = ct.chars().filter(|c| !c.is_whitespace()).collect();
+            if let Some(pos) = compact.find(marker) {
+                let before = &compact[..pos];
+                if before.contains('を') || has_mashita {
+                    matched_before = Some(before.to_string());
+                    break;
+                }
+            }
+        }
+        if matched_before.is_none() && has_mashita {
+            if let Some(pos) = joined_compact.find(marker) {
+                matched_before = Some(joined_compact[..pos].to_string());
+            }
+        }
+        if let Some(before) = matched_before {
+            let acquired_card = extract_changed_card_name(&before, items, catalog);
+            return Some((marker.to_string(), acquired_card));
+        }
+    }
+
+    // 2. Explicit past-tense card change / delete / upgrade / acquire banners
+    //    (matched on whitespace-stripped text so line-wrapped `...を削除` + `しました` match).
+    for &marker in CARD_ACTION_ANNOUNCEMENT_MARKERS {
+        let cm = clean_text(marker);
+        if joined_compact.contains(&cm) {
+            let acquired_card = if marker.contains("削除") {
+                None
+            } else {
+                extract_card_popup_name(items, catalog)
+            };
+            return Some((marker.to_string(), acquired_card));
+        }
+    }
+
+    None
+}
+
 // ───────────────────────────── screen classifier helpers ─────────────────────────────
 
 fn detect_rental_picker_title(items: &[SceneItem], joined: &str) -> Option<String> {
@@ -3223,6 +3322,37 @@ pub fn inspect_produce_screen(
         });
 
     let event_choices = parse_event_choices(items).choices;
+    let mut extracted_card: Option<String> = None;
+    let has_consult_or_picker_chrome = is_picker_modal_chrome(items, &joined)
+        || [
+            "相談を終了",
+            "相談終了",
+            "交換する",
+            "Pポイントと交換",
+            "スキルカードが選択されていません",
+            "強化するスキルカード",
+            "削除するスキルカード",
+            "チェンジするスキルカード",
+            "スキルカードチェンジ",
+        ]
+        .iter()
+        .any(|&w| joined.contains(w))
+        || items.iter().any(|e| {
+            e.kind == "button" && e.centre()[1] >= 0.78 && {
+                let ct = clean_text(&e.text);
+                ["キャンセル", "強化", "削除", "チェンジ"]
+                    .iter()
+                    .any(|&w| ct.contains(w))
+                    || is_change_confirm_text(&ct)
+            }
+        });
+    if popup_hits.is_empty() && !has_schedule_prompt && !has_consult_or_picker_chrome {
+        if let Some((cue, card_name)) = detect_card_action_announcement(items, &joined, catalog) {
+            popup_hits.push(cue);
+            extracted_card = card_name;
+        }
+    }
+
     let has_card_reveal_context = popup_hits.is_empty()
         && has_in_produce_hud
         && !has_schedule_prompt
@@ -3236,7 +3366,6 @@ pub fn inspect_produce_screen(
         && !has_picker_or_battle_chrome
         && !matches_event_delta_re(&joined);
 
-    let mut extracted_card: Option<String> = None;
     if has_card_reveal_context {
         if let Some(card_popup_name) = extract_card_popup_name(items, catalog) {
             let has_centered_tile = items.iter().any(|e| {
@@ -3926,9 +4055,15 @@ pub fn inspect_produce_screen(
         .filter(|&&w| joined.contains(&clean_text(w)))
         .map(|&w| w.to_string())
         .collect();
-    let has_event_choices = matches_event_delta_re(&joined)
-        || joined.contains("選択肢")
-        || !parse_event_choices(items).choices.is_empty();
+    let is_memory_ability_reveal = event_controls.is_empty()
+        && !joined.contains("選択肢")
+        && MEMORY_ABILITY_ROW_MARKERS
+            .iter()
+            .any(|&w| joined.contains(&clean_text(w)));
+    let has_event_choices = !is_memory_ability_reveal
+        && (matches_event_delta_re(&joined)
+            || joined.contains("選択肢")
+            || !parse_event_choices(items).choices.is_empty());
     if !event_controls.is_empty() || has_event_choices {
         let cues = if !event_controls.is_empty() {
             event_controls
@@ -5828,6 +5963,9 @@ pub fn parse_event_choices(items: &[SceneItem]) -> EventChoices {
             || RANK_TOKEN_EXACT.contains(&ct.to_uppercase().as_str())
             || matches!(ct.as_str(), ">>" | ">" | "»" | "》")
             || is_pure_int(&ct, 1, 4)
+            || MEMORY_ABILITY_ROW_MARKERS
+                .iter()
+                .any(|&m| ct.contains(&clean_text(m)))
         {
             continue;
         }

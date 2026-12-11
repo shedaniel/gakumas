@@ -1018,5 +1018,166 @@ fn test_lesson_target_score_rejects_stamina_fractions_and_percentages() {
         el("text", "CLEARで 85", 0.56, 0.04, 0.20, 0.04),
         el("button", "SKIP", 0.84, 0.58, 0.12, 0.05),
     ];
-    assert_eq!(parse_battle_hud(&mixed).clear_score, Some(85.0));
+    let hud_mixed = parse_battle_hud(&mixed);
+    assert_eq!(hud_mixed.clear_score, Some(85.0));
+}
+
+#[test]
+fn test_post_consult_card_change_reveal_popup_and_non_regression() {
+    let mut cat = sample_catalog();
+    cat = cat.with_card_names(&[
+        "思考の基本".to_string(),
+        "思考の基本+".to_string(),
+        "ひと呼吸".to_string(),
+        "ひと呼吸+".to_string(),
+        "タイミングの基本".to_string(),
+        "ステップの基本".to_string(),
+    ]);
+    let opts = InspectOptions::default();
+
+    // Exact live Run #3 Week 8 post-consult card-change reveal popup:
+    // `思考の基本+をひと呼吸+にチェジ` + `ました` split across two lines.
+    let live_w8_change_reveal = vec![
+        el_state("button", "2週 中間まで", 0.044, 0.029, 0.222, 0.092, "secondary"),
+        el_state("button", "300 審查基准", 0.733, 0.029, 0.222, 0.092, "secondary"),
+        el("text", "36/36", 0.448, 0.050, 0.152, 0.030),
+        el("text", "285", 0.507, 0.083, 0.102, 0.030),
+        el_state(
+            "button",
+            "ひと呼吸+ 重複不可レスン中1回 好調4ター 集中+5",
+            0.100,
+            0.320,
+            0.800,
+            0.102,
+            "secondary",
+        ),
+        el_state("button", "戻す", 0.757, 0.348, 0.120, 0.040, "dim"),
+        el("text", "M", 0.353, 0.585, 0.040, 0.030),
+        el_state("button", "ひと呼吸+", 0.370, 0.606, 0.260, 0.040, "secondary"),
+        el("text", "思考の基本+をひと呼吸+にチェジ", 0.146, 0.757, 0.680, 0.030),
+        el("text", "ました", 0.148, 0.789, 0.150, 0.030),
+    ];
+    let info = inspect_produce_screen(&live_w8_change_reveal, &cat, opts);
+    assert_eq!(info.kind, ScreenKind::PopupReward);
+    assert_eq!(info.acquired_card.as_deref(), Some("ひと呼吸+"));
+
+    // Must still classify as PopupReward when caller has `in_consult: true` right after consult.
+    let info_consult = inspect_produce_screen(
+        &live_w8_change_reveal,
+        &cat,
+        InspectOptions {
+            post_produce: false,
+            in_consult: true,
+        },
+    );
+    assert_eq!(info_consult.kind, ScreenKind::PopupReward);
+    assert_eq!(info_consult.acquired_card.as_deref(), Some("ひと呼吸+"));
+
+    // OCR variants (`にチェンジ` / `にチエンジ`) and delete announcements (`を削除しました` / split).
+    for (line1, line2, expected_card) in [
+        ("思考の基本+をひと呼吸+にチェンジ", "しました", Some("ひと呼吸+")),
+        ("思考の基本+をひと呼吸+にチエンジ", "ました", Some("ひと呼吸+")),
+        ("思考の基本を削除しました", "", None),
+        ("思考の基本を削除", "しました", None),
+    ] {
+        let mut items = vec![
+            el_state("button", "2週 中間まで", 0.044, 0.029, 0.222, 0.092, "secondary"),
+            el("text", "36/36", 0.448, 0.050, 0.152, 0.030),
+            el("text", line1, 0.146, 0.757, 0.680, 0.030),
+        ];
+        if !line2.is_empty() {
+            items.push(el("text", line2, 0.148, 0.789, 0.150, 0.030));
+        }
+        let res = inspect_produce_screen(&items, &cat, opts);
+        assert_eq!(
+            res.kind,
+            ScreenKind::PopupReward,
+            "announcement {line1:?} + {line2:?} should classify as PopupReward"
+        );
+        assert_eq!(res.acquired_card.as_deref(), expected_card);
+    }
+
+    // Actual event choice offering `スキルカードをチェンジ` (without `...を...にチェ...ました`)
+    // must still classify as EventChoice!
+    let event_change_offer = vec![
+        el_state("button", "早送り", 0.66, 0.04, 0.14, 0.04, "secondary"),
+        el_state("button", "スキップ", 0.82, 0.04, 0.14, 0.04, "secondary"),
+        el_state("button", "スキルカードをチェンジ", 0.10, 0.52, 0.80, 0.06, "secondary"),
+        el_state("button", "スキルカードを強化", 0.10, 0.62, 0.80, 0.06, "secondary"),
+    ];
+    assert_eq!(
+        classify_produce_screen(&event_change_offer, &cat, opts),
+        ScreenKind::EventChoice
+    );
+    assert_eq!(parse_event_choices(&event_change_offer).choices.len(), 2);
+
+    // Actual `change_pick` picker (`スキルカードチェンジ` + deck grid) must still classify as ChangePick!
+    let change_picker = vec![
+        el_state("button", "スキルカードチェンジ", 0.02, 0.02, 0.40, 0.04, "secondary"),
+        el("text", "スキルカードが選択されていません", 0.23, 0.17, 0.54, 0.02),
+        el("tile", "タイミングの基本", 0.31, 0.42, 0.16, 0.09),
+        el("tile", "ステップの基本", 0.52, 0.42, 0.16, 0.09),
+        el_state("button", "チェンジ", 0.32, 0.87, 0.35, 0.06, "dim"),
+    ];
+    assert_eq!(
+        classify_produce_screen(&change_picker, &cat, opts),
+        ScreenKind::ChangePick
+    );
+}
+
+#[test]
+fn test_memory_reveal_ability_rows_excluded_from_event_choices() {
+    let cat = sample_catalog();
+    let opts = InspectOptions::default();
+
+    // End-of-produce MEMORY 生成 reveal before bottom `TAP` appears:
+    // ability rows (`【センス専用】` / `【ロジック専用】` / `【アノマリー専用】` / `パラメータボーナス`)
+    // must NOT be parsed as event choices or classified as `EventChoice`.
+    let memory_reveal_pre_tap = vec![
+        el("text", "MEMORY", 0.35, 0.10, 0.30, 0.05),
+        el_state(
+            "button",
+            "【センス専用】レッスン開始時、好調+3",
+            0.10,
+            0.52,
+            0.80,
+            0.05,
+            "secondary",
+        ),
+        el_state(
+            "button",
+            "パラメータボーナス +4.5%",
+            0.10,
+            0.60,
+            0.80,
+            0.05,
+            "secondary",
+        ),
+        el_state(
+            "button",
+            "【ロジック専用】初期ボーカル+15",
+            0.10,
+            0.68,
+            0.80,
+            0.05,
+            "secondary",
+        ),
+        el_state(
+            "button",
+            "【アノマリー専用】初期体力+4",
+            0.10,
+            0.75,
+            0.80,
+            0.05,
+            "secondary",
+        ),
+    ];
+    let ev = parse_event_choices(&memory_reveal_pre_tap);
+    assert!(
+        ev.choices.is_empty(),
+        "memory ability rows must not be parsed as event choices: {:?}",
+        ev.choices
+    );
+    let info = inspect_produce_screen(&memory_reveal_pre_tap, &cat, opts);
+    assert_ne!(info.kind, ScreenKind::EventChoice);
 }
