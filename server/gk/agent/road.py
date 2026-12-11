@@ -52,7 +52,7 @@ log = logging.getLogger("gk.road")
 W, H = 540, 960
 # Regions of the battle HUD (x, y, w, h) in 540x960 frame pixels.
 HUD = {
-    "mult": (84, 38, 90, 74),
+    "mult": (84, 38, 92, 100),
     "score": (160, 96, 380, 30),
     "hand": (0, 818, 540, 42),
     "skip": (468, 584, 64, 50),
@@ -298,24 +298,35 @@ def read_hand(els: list[dict], names: list[str]) -> list[tuple[str, float]]:
 
 # ───────────────────────────── the HUD ─────────────────────────────
 
+def _our_column_band(frame: np.ndarray) -> tuple[int, int, int, int, int] | None:
+    """Our column in the ranking row: `(x0, x1, y0, y1, score_y)`, where `(x0, x1)` are the two white vertical
+    frame lines ~84–96 px apart. Checks DMM PC's band (`y=32..118`, score at `y=94`) first, then Android
+    SafeArea's shifted exam ranking band (`y=55..160`, score at `y=136`)."""
+    for y0, y1, score_y, thresh in ((32, 118, 94, 0.85), (55, 160, 136, 0.80)):
+        g = cv2.cvtColor(frame[y0:y1, 160:540], cv2.COLOR_BGR2GRAY)
+        xs = [int(x) + 160 for x in np.where((g > 235).mean(0) > thresh)[0]]
+        for a in xs:
+            for b in xs:
+                if 84 <= b - a <= 96:
+                    return a, b, y0, y1, score_y
+    return None
+
+
 def our_column(frame: np.ndarray) -> tuple[int, int] | None:
     """Our column in the ranking row: the one framed by two white lines ~90 px apart."""
-    g = cv2.cvtColor(frame[32:118, 160:540], cv2.COLOR_BGR2GRAY)
-    xs = [int(x) + 160 for x in np.where((g > 235).mean(0) > 0.85)[0]]
-    for a in xs:
-        for b in xs:
-            if 84 <= b - a <= 96:
-                return a, b
-    return None
+    band = _our_column_band(frame)
+    return (band[0], band[1]) if band else None
 
 
 def rival_columns(frame: np.ndarray) -> list[tuple[int, int]]:
     """The other five columns of the ranking row, left to right (1st place first): (x0, x1). Ours is framed by
     two white lines; a lone white line splits 1st–3rd from 4th–6th. Each stretch between them holds as many
     ~54 px columns as fit."""
-    g = cv2.cvtColor(frame[32:118, 160:540], cv2.COLOR_BGR2GRAY)
-    xs = [int(x) + 160 for x in np.where((g > 235).mean(0) > 0.85)[0]]
-    ours = our_column(frame)
+    band = _our_column_band(frame)
+    y0, y1, thresh = (band[2], band[3], 0.80 if band[2] > 32 else 0.85) if band else (32, 118, 0.85)
+    g = cv2.cvtColor(frame[y0:y1, 160:540], cv2.COLOR_BGR2GRAY)
+    xs = [int(x) + 160 for x in np.where((g > 235).mean(0) > thresh)[0]]
+    ours = (band[0], band[1]) if band else None
     cuts = [(ours[0] - 2, ours[1] + 3)] if ours else []
     for x in xs:
         if (not ours or not ours[0] - 3 <= x <= ours[1] + 3) and not any(a - 4 <= x <= b + 4 for a, b in cuts):
@@ -328,22 +339,42 @@ def rival_columns(frame: np.ndarray) -> list[tuple[int, int]]:
     return out
 
 
+def turn_dial_box(frame: np.ndarray) -> tuple[int, int, int, int] | None:
+    """Inner digit crop of the dark-blue circular 残りターン dial (exam / road battles), or None on lessons.
+
+    DMM PC places the dial around (x=15..78, y=38..105); Android display-cutout SafeArea shifts it down and
+    inward to (x=23..93, y=56..147) where the static `DIGITS["turn"]` crop (18, 42, 50, 72) clipped the digit.
+    Anchoring on the dark-blue circle centres a clean 48x52 digit crop on both platforms while excluding the
+    `残りターン` header and progress rim."""
+    x0, y0 = 10, 35
+    hsv = cv2.cvtColor(frame[y0:165, x0:110], cv2.COLOR_BGR2HSV)
+    m = ((hsv[:, :, 0] >= 100) & (hsv[:, :, 0] <= 135) & (hsv[:, :, 1] > 60) & (hsv[:, :, 2] < 130)).astype(np.uint8)
+    n, _, st, _ = cv2.connectedComponentsWithStats(m)
+    dials = [st[i] for i in range(1, n) if 45 <= st[i][2] <= 95 and 45 <= st[i][3] <= 105]
+    if not dials:
+        return None
+    x, y, w, h, _ = max(dials, key=lambda b: b[4])
+    cx = int(x0 + x + w // 2)
+    cy = int(y0 + y + h // 2)
+    return max(0, cx - 24), max(0, cy - 26), 48, 52
+
+
 def shield_box(frame: np.ndarray) -> tuple[int, int, int, int] | None:
     """The 元気 shield (cyan, at the stamina bar's right end; where depends on the bar's length).
 
     Two-digit numbers (13, 17, 20, 32) span the shield and split its cyan fill horizontally into a 6–17 px
     top cap and a bottom tip: requiring h ≥ 14 missed `20` completely and returning `h + 4` (21 px) clipped
     the digits' bottom edge, while searching y 122–168 let cyan stage background merge past the shield. The
-    shield's top edge sits at y ≈ 133–134 on DMM PC and shifts down ~14–20 px under Android display-cutout
-    SafeArea (full height 22–24 px, w ≈ 25–28), so anchoring on the top cyan band within y 130–185 (top in
-    131..165) and always returning a 28 px tall box keeps the full digits and excludes both the ranking row
-    above and card-preview +N bubbles below."""
+    shield's top edge sits at y ≈ 133–134 on DMM PC, shifts down to y ≈ 148 on Android lessons, and to
+    y ≈ 175–176 on Android exams under display-cutout SafeArea (full height 21–24 px, w ≈ 24–28), so anchoring
+    on the top cyan band within y 130–215 (top in 131..192) and always returning a 28 px tall box keeps the
+    full digits and excludes both the ranking row above and card-preview +N bubbles below."""
     x0, y0 = 460, 130
-    hsv = cv2.cvtColor(frame[y0:185, x0:540], cv2.COLOR_BGR2HSV)
-    m = ((hsv[:, :, 0] >= 80) & (hsv[:, :, 0] <= 100) & (hsv[:, :, 1] > 80) & (hsv[:, :, 2] > 170)).astype(np.uint8)
+    hsv = cv2.cvtColor(frame[y0:215, x0:540], cv2.COLOR_BGR2HSV)
+    m = ((hsv[:, :, 0] >= 80) & (hsv[:, :, 0] <= 105) & (hsv[:, :, 1] > 80) & (hsv[:, :, 2] > 170)).astype(np.uint8)
     n, _, st, _ = cv2.connectedComponentsWithStats(m)
     shields = [st[i] for i in range(1, n)
-               if 22 <= st[i][2] <= 32 and 4 <= st[i][3] <= 28 and 131 <= y0 + st[i][1] <= 165]
+               if 22 <= st[i][2] <= 32 and 4 <= st[i][3] <= 28 and 131 <= y0 + st[i][1] <= 192]
     if not shields:
         return None
     x, y, w, _, _ = max(shields, key=lambda b: b[4])
@@ -358,10 +389,10 @@ def hp_box(frame: np.ndarray) -> tuple[int, int, int, int] | None:
     sliced half the heart and read it as a leading 2, turning 0/5 into 20/25; at 2 digits the heart's right
     edge read as a leading 1, turning 35 into 135). Cropping from heart_right + 2 to 871 - heart_left excludes
     both the heart and background stage lights, and deriving y dynamically from the heart (`heart_y - 4`,
-    height 28) handles both DMM PC (y 156..184) and Android SafeArea (+14..+22 px) while excluding preview
-    -N cost bubbles."""
+    height 28) handles DMM PC (y 156..184), Android lessons (y 172..200), and Android exams (y 200..228) while
+    excluding preview -N cost bubbles."""
     x0, y0 = 390, 155
-    hsv = cv2.cvtColor(frame[y0:212, x0:445], cv2.COLOR_BGR2HSV)
+    hsv = cv2.cvtColor(frame[y0:235, x0:445], cv2.COLOR_BGR2HSV)
     m = ((hsv[:, :, 0] >= 25) & (hsv[:, :, 0] <= 95) & (hsv[:, :, 1] > 100) & (hsv[:, :, 2] > 120)).astype(np.uint8)
     n, _, st, _ = cv2.connectedComponentsWithStats(m)
     hearts = [st[i] for i in range(1, n) if 12 <= st[i][2] <= 32 and 12 <= st[i][3] <= 30]
@@ -377,7 +408,7 @@ def hp_box(frame: np.ndarray) -> tuple[int, int, int, int] | None:
 
 def type_by_colour(frame: np.ndarray) -> str | None:
     """This turn's parameter from the colour of its multiplier: Vo pink, Da blue, Vi orange."""
-    x, y, w, h = 84, 62, 86, 46
+    x, y, w, h = 84, 62, 86, 72
     hsv = cv2.cvtColor(frame[y:y + h, x:x + w], cv2.COLOR_BGR2HSV)
     m = (hsv[:, :, 1] > 120) & (hsv[:, :, 2] > 150)
     if m.sum() < 30:
@@ -389,14 +420,18 @@ def type_by_colour(frame: np.ndarray) -> str | None:
 async def read_hud(r: Run, names: list[str]) -> dict:
     f = await r.frame()
     regions = dict(HUD)
-    col = our_column(f)
+    band = _our_column_band(f)
+    col = (band[0], band[1]) if band else None
+    score_y = band[4] if band else 94
     if col:
-        regions["score"] = (col[0] + 3, 94, col[1] - col[0] + 3, 32)  # 6 digits run ~4 px past the frame line
+        regions["score"] = (col[0] + 3, score_y, col[1] - col[0] + 3, 32)  # 6 digits run ~4 px past the frame line
     rivals = rival_columns(f)
     for i, (a, b) in enumerate(rivals):
-        regions[f"rival{i}"] = (a, 96, b - a, 28)
+        regions[f"rival{i}"] = (a, score_y + 2, b - a, 28)
     digit_regions = dict(DIGITS)
-    if not col:
+    if tb := turn_dial_box(f):
+        digit_regions["turn"] = (*tb, 3, 1)
+    if not col and not tb:
         digit_regions["lesson_turn"] = LESSON_TURN_REGION
     if hb := hp_box(f):
         digit_regions["hp"] = (*hb, 3)
@@ -1848,21 +1883,29 @@ def tooltip_box(frame: np.ndarray) -> tuple[int, int] | None:
 
 
 async def drag_card(r: Run, x: float, y0: float = CARD_Y, y1: float = PLAY_DRAG_Y,
-                    steps: int = 10, duration: float = 0.22) -> None:
-    """Play a hand card by dragging it straight up from `(x, y0)` into the stage play zone `(x, y1)` with
-    no end-of-drag hold (a long hold cancels card play in Gakumas). Uses `r.poke` `down`/`move`/`up` so it
-    works identically on Android ADB (scrcpy touch drag) and DMM PC (XTest mouse drag)."""
+                    steps: int = 16, duration: float = 0.32,
+                    press_hold: float = 0.04, release_hold: float = 0.05) -> None:
+    """Play a hand card by dragging it straight up from `(x, y0)` into the stage play zone `(x, y1)`.
+
+    Uses a brief `press_hold` after `down` (so Unity's EventSystem registers `OnPointerDown` on a rendered
+    frame before `OnBeginDrag` begins), smooth interpolated `move` steps, and a brief `release_hold` before
+    `up` (so the final play-zone position is processed before `OnEndDrag`/`OnPointerUp`, without triggering
+    a long-hold cancel). Works identically on Android ADB (scrcpy touch drag) and DMM PC (XTest mouse drag)."""
     try:
         await r.poke(x, y0, "down")
     except TypeError:
         await r.poke(x, y0)
         return
+    if press_hold > 0:
+        await nap(r, press_hold)
     n = max(2, int(steps))
     dt = max(0.01, float(duration) / n)
     for i in range(1, n + 1):
         await nap(r, dt)
         my = y0 + (y1 - y0) * (i / n)
         await r.poke(x, my, "move")
+    if release_hold > 0:
+        await nap(r, release_hold)
     await r.poke(x, y1, "up")
 
 
@@ -1945,6 +1988,7 @@ async def landed(r: Run, names: list[str], sig: tuple) -> bool:
 async def _landed(r: Run, names: list[str], sig: tuple) -> bool:
     end = time.time() + 4
     local = True  # the button's pixels end the 0.8 s wait early, until a read disagrees with them
+    hand_changed_streak = 0
     while time.time() < end:
         if local:
             await skip_changes(r, 0.6, shown=False)
@@ -1955,9 +1999,21 @@ async def _landed(r: Run, names: list[str], sig: tuple) -> bool:
             return True  # an animation, a popup or the result: something happened
         local = local and skip_shown(hud["frame"])
         if hud.get("select"):
+            hand_changed_streak = 0
             continue
-        if ([n for n, _ in hud["hand"]], hud["turns_left"] or sig[1]) != sig:
+        # Only a real turn decrement counts as turns_left changing; a misread higher value (e.g. 3 → 17)
+        # must never falsely mark a no-op tap as landed.
+        tl = hud["turns_left"]
+        if tl is not None and sig[1] is not None and tl < sig[1]:
             return True
+        if [n for n, _ in hud["hand"]] != sig[0]:
+            # While SKIP is still visible and turns_left did not drop, require two consecutive reads to agree
+            # that the hand changed so a single-frame OCR flicker (e.g. dropping 覚醒) never skips drag retry.
+            hand_changed_streak += 1
+            if hand_changed_streak >= 2:
+                return True
+        else:
+            hand_changed_streak = 0
     return False
 
 
@@ -2228,13 +2284,23 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
             sig = (hud["turns_left"], tuple((n, round(x / 12)) for n, x in hud["hand"]), hud["hp"])
             if sig == last:  # the same twice in a row: settled
                 return counted(hud, [hud])
-            # A crowded hand (5 overlapping cards) can read a different subset each time, so the same
-            # read never comes twice: settled too when the cards both reads saw sit still, three times running
-            if last and last[0] == sig[0] and last[2] == sig[2] and set(dict(last[1])) & set(dict(sig[1])) and all(
+            # A crowded hand (5 overlapping cards) or a noisy dial/HP crop can read a different subset or
+            # transient None each time, so the exact same sig never comes twice: settled too when the cards
+            # both reads saw sit still and non-None scalars agree, three times running.
+            turns_ok = last is not None and (last[0] == sig[0] or last[0] is None or sig[0] is None)
+            hp_ok = last is not None and (last[2] == sig[2] or last[2] is None or sig[2] is None)
+            if last and turns_ok and hp_ok and set(dict(last[1])) & set(dict(sig[1])) and all(
                     abs(dict(last[1])[n] - x) <= 3 for n, x in sig[1] if n in dict(last[1])):
                 loose.append(hud)
                 if len(loose) >= 3:
-                    return counted(max(loose, key=lambda h: len(h["hand"])), loose)
+                    best = dict(max(loose, key=lambda h: (len(h["hand"]), h.get("turns_left") is not None, h.get("hp") is not None)))
+                    for field in ("turns_left", "hp", "genki", "score", "mult", "type"):
+                        if best.get(field) is None:
+                            for prev in reversed(loose):
+                                if prev.get(field) is not None:
+                                    best[field] = prev[field]
+                                    break
+                    return counted(best, loose)
             else:
                 loose = []
             last = sig
@@ -3178,45 +3244,49 @@ async def play_battle(
                         # going through, and the turn looped; the stage, away from the cards, deselects it
                         await r.poke(270, 250)
                         await nap(r, 0.4)
-                    meant = m.s.cards[a].name
-                    verdict, title = await select_card(r, x, meant, catalogue)
-                    lifts.append([round(x), title, verdict])
-                    if verdict == "wrong":
-                        await r.poke(270, 250)
-                        await nap(r, 0.4)
-                        if wrong_lifts >= 2:
-                            refused[meant] = f"lifted {title or 'another card'} instead"
-                            await r.step(
-                                f"the tap at x {round(x)} lifted {title}, not {meant} "
-                                f"({wrong_lifts + 1}x); refusing {meant} instead of playing wrong card",
-                                "warn",
-                            )
-                            wrong_lifts = 0
-                            ok = None
-                            break
-                        found = None
-                        bands = card_bands(hud["frame"]) if hud.get("frame") is not None else []
-                        for x2 in probe_xs(hand, bands, x, title, catalogue):
-                            v2, t2 = await select_card(r, x2, meant, catalogue)
-                            lifts.append([round(x2), t2, v2])
-                            if v2 == "ok":
-                                found = x2
-                                break
-                            await r.poke(270, 250)
-                            await nap(r, 0.4)
-                        await r.step(f"the tap at x {round(x)} lifted {title}, not {meant}: "
-                                     + (f"{meant} is at x {round(found)}" if found is not None else
-                                        "no other card read as it; reading the hand again"), "warn")
-                        if found is None:
-                            wrong_lifts += 1
-                            ok = None
-                            break
-                        x, verdict = found, "ok"
-                    verified = verdict == "ok"
                     use_drag = (attempt == 0 and prefer_drag) or (attempt == 1 and not prefer_drag) or (attempt == 2)
                     if use_drag:
+                        # Drag directly from the clean unselected card — calling `select_card` first both wastes
+                        # 1.2s on Android (where tap-select tooltips do not open) and can leave the card in a
+                        # tapped/selected state that prevents upward drag-to-play.
+                        verified = False
                         await drag_card(r, x)
                     else:
+                        meant = m.s.cards[a].name
+                        verdict, title = await select_card(r, x, meant, catalogue)
+                        lifts.append([round(x), title, verdict])
+                        if verdict == "wrong":
+                            await r.poke(270, 250)
+                            await nap(r, 0.4)
+                            if wrong_lifts >= 2:
+                                refused[meant] = f"lifted {title or 'another card'} instead"
+                                await r.step(
+                                    f"the tap at x {round(x)} lifted {title}, not {meant} "
+                                    f"({wrong_lifts + 1}x); refusing {meant} instead of playing wrong card",
+                                    "warn",
+                                )
+                                wrong_lifts = 0
+                                ok = None
+                                break
+                            found = None
+                            bands = card_bands(hud["frame"]) if hud.get("frame") is not None else []
+                            for x2 in probe_xs(hand, bands, x, title, catalogue):
+                                v2, t2 = await select_card(r, x2, meant, catalogue)
+                                lifts.append([round(x2), t2, v2])
+                                if v2 == "ok":
+                                    found = x2
+                                    break
+                                await r.poke(270, 250)
+                                await nap(r, 0.4)
+                            await r.step(f"the tap at x {round(x)} lifted {title}, not {meant}: "
+                                         + (f"{meant} is at x {round(found)}" if found is not None else
+                                            "no other card read as it; reading the hand again"), "warn")
+                            if found is None:
+                                wrong_lifts += 1
+                                ok = None
+                                break
+                            x, verdict = found, "ok"
+                        verified = verdict == "ok"
                         await r.poke(x, CARD_Y)
                     if attempt:
                         await nap(r, 0.4)

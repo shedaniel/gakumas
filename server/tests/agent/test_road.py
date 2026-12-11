@@ -2905,6 +2905,270 @@ def test_play_battle_falls_back_to_drag_and_remembers_for_battle(tmp_path, monke
     assert len(up_events) == 2
 
 
+def test_android_exam_hud_detectors_find_shifted_column_dial_hp_and_shield(monkeypatch):
+    """Regression for live Android Week-10 中間試験: display-cutout SafeArea shifts the exam ranking row
+    to y=55..165, the dark-blue turn dial to (x=23..93, y=56..147), the cyan shield to y=176, and the
+    green HP heart to y=204. All four detectors must locate them and `read_hud` must NOT add `lesson_turn`."""
+    import asyncio
+    from types import SimpleNamespace
+
+    import cv2
+    import numpy as np
+
+    f = np.full((960, 540, 3), 40, np.uint8)
+    # Shifted Android exam ranking row (y=55..165): white divider at x=325 and 6th-place frame at x=433..519
+    for x in (325, 326, 433, 434, 519):
+        f[55:165, x] = 250
+    # Shifted Android exam dark-blue circular turn dial at x=23..93, y=56..147
+    cv2.circle(f, (58, 102), 34, (100, 50, 30), -1)  # BGR dark blue -> HSV H~110, S~178, V=100
+    # Shifted Android exam cyan shield at (477, 176) and green heart at (398, 204)
+    cv2.rectangle(f, (477, 176), (501, 196), (255, 240, 60), -1)
+    cv2.rectangle(f, (398, 204), (419, 219), (40, 230, 60), -1)
+
+    assert road.our_column(f) == (433, 519)
+    assert len(road.rival_columns(f)) == 5
+    tb = road.turn_dial_box(f)
+    assert tb is not None and 28 <= tb[0] <= 40 and 70 <= tb[1] <= 90 and tb[2:] == (48, 52)
+    sb = road.shield_box(f)
+    assert sb is not None and 170 <= sb[1] <= 178
+    hb = road.hp_box(f)
+    assert hb is not None and 196 <= hb[1] <= 204
+
+    seen_digit_regions: dict = {}
+    seen_main_regions: dict = {}
+
+    async def fake_ocr_regions(r, frame, regions):
+        if "skip" in regions:
+            seen_main_regions.update(regions)
+            return {
+                "mult": [el("ビジュアル696%", 92, 88, 76, 36)],
+                "score": [el("0", 442, 140, 20, 22)],
+                "hand": [el("軌道修正", 390, 838, 72, 18)],
+                "skip": [el("SKIP", 480, 610, 40, 16)],
+                **{k: [] for k in regions if k.startswith("rival")},
+            }
+        seen_digit_regions.update(regions)
+        return {
+            "turn": [el("4", 46, 90, 24, 30)],
+            "hp": [el("36", 425, 200, 28, 22)],
+            "genki": [el("0", 480, 176, 18, 20)],
+            "genki_inv": [el("0", 480, 176, 18, 20)],
+        }
+
+    monkeypatch.setattr(road, "ocr_regions", fake_ocr_regions)
+
+    async def get_frame():
+        return f
+
+    hud = asyncio.run(road.read_hud(SimpleNamespace(frame=get_frame), ["軌道修正"]))
+    assert "lesson_turn" not in seen_digit_regions
+    assert seen_digit_regions["turn"][:4] == tb
+    assert seen_main_regions["score"][1] == 136
+    assert hud["turns_left"] == 4
+    assert hud["hp"] == 36
+    assert hud["genki"] == 0
+    assert hud["score"] == 0
+    assert hud["mult"] == 696
+    assert hud["type"] == "vi"
+
+
+def test_wait_ready_settles_quickly_with_transient_none_turns_or_hand_flicker(monkeypatch):
+    """Regression for T2 39.40s / 146-OCR settle spin: when `turns_left` transiently reads `None` and a 2-char
+    card (`覚醒`) flickers in/out of `hand`, `_wait_ready` must settle in <= 4 `read_hud` calls and preserve
+    the non-None `turns_left` and full 3-card hand instead of resetting `loose` and spinning."""
+    import asyncio
+    from types import SimpleNamespace
+
+    hand3 = [("覚醒", 116.0), ("ステップの基本+", 270.0), ("国民的アイドル", 424.0)]
+    hand2 = [("ステップの基本+", 270.0), ("国民的アイドル", 424.0)]
+
+    reads = [
+        {"turns_left": 3, "mult": 722, "type": "vo", "hp": 36, "genki": 0, "score": 0,
+         "hand": hand3, "select": False, "skip": True, "rivals": [], "frame": None},
+        {"turns_left": None, "mult": 722, "type": "vo", "hp": None, "genki": 0, "score": 0,
+         "hand": hand2, "select": False, "skip": True, "rivals": [], "frame": None},
+        {"turns_left": 3, "mult": 722, "type": "vo", "hp": 36, "genki": 0, "score": 0,
+         "hand": hand3, "select": False, "skip": True, "rivals": [], "frame": None},
+        {"turns_left": None, "mult": 722, "type": "vo", "hp": 36, "genki": 0, "score": 0,
+         "hand": hand2, "select": False, "skip": True, "rivals": [], "frame": None},
+    ]
+    calls = 0
+
+    async def fake_read_hud(r, names):
+        nonlocal calls
+        out = reads[min(calls, len(reads) - 1)]
+        calls += 1
+        return out
+
+    async def fake_nap(r, secs):
+        return None
+
+    monkeypatch.setattr(road, "read_hud", fake_read_hud)
+    monkeypatch.setattr(road, "nap", fake_nap)
+
+    hud = asyncio.run(road._wait_ready(SimpleNamespace(), ["覚醒", "ステップの基本+", "国民的アイドル"], timeout=10))
+    assert hud is not None
+    assert calls <= 4
+    assert hud["turns_left"] == 3
+    assert hud["hp"] == 36
+    assert [n for n, _ in hud["hand"]] == ["覚醒", "ステップの基本+", "国民的アイドル"]
+
+
+def test_drag_card_includes_press_and_release_holds_and_skips_select_card(tmp_path, monkeypatch):
+    """`drag_card` must dwell briefly after `down` (`press_hold`) and before `up` (`release_hold`) so Unity
+    processes `OnPointerDown` and the final play-zone `OnDrag` frame cleanly, and `play_battle` must skip
+    `select_card` on drag attempts so it drags a clean unselected card."""
+    import asyncio
+    import json
+    from types import SimpleNamespace
+
+    from gk.agent.scene import El, View
+
+    events: list[tuple[str, float]] = []
+
+    async def fake_poke(x, y, kind="tap", **extra):
+        events.append((kind, float(y)))
+
+    async def fake_nap(r, secs):
+        events.append(("sleep", float(secs)))
+
+    monkeypatch.setattr(road, "nap", fake_nap)
+    asyncio.run(road.drag_card(SimpleNamespace(poke=fake_poke), 270.0, steps=4, duration=0.16,
+                               press_hold=0.04, release_hold=0.05))
+    assert events[0] == ("down", float(road.CARD_Y))
+    assert events[1] == ("sleep", 0.04)
+    assert events[-2] == ("sleep", 0.05)
+    assert events[-1] == ("up", float(road.PLAY_DRAG_Y))
+
+    # Also verify play_battle does NOT call select_card when use_drag is True (attempt 1 fallback & T2 prefer_drag).
+    zukan_dir = tmp_path / "zukan"
+    zukan_dir.mkdir(parents=True)
+    (zukan_dir / "zukan.json").write_text(json.dumps({"kinds": {"item": [], "card": []}}))
+    deck = ["表現の基本", "アピールの基本", "ポーズの基本", "大胆不敵", "表情の基本", "ステップの基本"]
+    h1 = {"turns_left": 8, "mult": 100, "type": "vo", "hp": 28, "genki": 0, "score": None,
+          "hand": [("表現の基本", 115.5), ("アピールの基本", 269.5), ("ポーズの基本", 423.5)],
+          "select": False, "skip": True, "rivals": [], "frame": None}
+    h2 = {**h1, "turns_left": 7, "hand": [("アピールの基本", 115.5), ("ポーズの基本", 269.5), ("ステップの基本", 423.5)]}
+
+    select_calls = 0
+
+    async def fake_select_card(r, x, meant, cat):
+        nonlocal select_calls
+        select_calls += 1
+        return ("unknown", None)
+
+    pokes: list[tuple[str, float, float]] = []
+
+    async def fake_poke_battle(x, y, kind="tap", **extra):
+        pokes.append((kind, round(float(x), 1), round(float(y), 1)))
+
+    async def fake_landed(r, names, sig):
+        return bool(pokes) and pokes[-1][0] == "up" and pokes[-1][2] == float(road.PLAY_DRAG_Y)
+
+    huds = iter([h1, h1, h1, h2, h2, None])
+
+    async def fake_wait_ready(r, names, timeout=60, allow_empty=False):
+        return next(huds, None)
+
+    async def fake_read_piles(r, cat, items):
+        return {"手札": deck[:3], "山札": deck[3:], "捨札": [], "除外": [], "counts": {}, "items": {}}
+
+    async def fake_noop(*a, **kw):
+        return {}
+
+    async def fake_none(*a, **kw):
+        return None
+
+    async def fake_true(*a, **kw):
+        return True
+
+    async def fake_master(r, cfg):
+        return cfg
+
+    monkeypatch.setattr(road, "read_piles", fake_read_piles)
+    monkeypatch.setattr(road, "read_customs", fake_noop)
+    monkeypatch.setattr(road, "read_statuses", fake_noop)
+    monkeypatch.setattr(road, "master_check", fake_master)
+    monkeypatch.setattr(road, "select_card", fake_select_card)
+    monkeypatch.setattr(road, "read_refusal", fake_none)
+    monkeypatch.setattr(road, "landed", fake_landed)
+    monkeypatch.setattr(road, "skip_changes", fake_true)
+    monkeypatch.setattr(road, "wait_ready", fake_wait_ready)
+    monkeypatch.setattr(road, "nap", fake_none)
+
+    clear_view = View([El("text", (0.2, 0.25, 0.6, 0.08), "CLEAR")], 10.0)
+
+    async def fake_scene(*a, **kw):
+        return clear_view
+
+    r = SimpleNamespace(
+        args={"idol": "葛城リーリヤ【Agitato】", "fast": "1", "script": "表現の基本;アピールの基本"},
+        road_stage=None,
+        road_trace="test-skip-select-on-drag.jsonl",
+        service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path), send=fake_none, reader=None),
+        step=fake_none,
+        poke=fake_poke_battle,
+        scene=fake_scene,
+        _scene=fake_scene,
+    )
+    res = asyncio.run(road.play_battle(r, budget=0.1, drinks=[], is_lesson=True, clear_score=80, perfect_score=160,
+                                       battle_spec={"kind": "lesson", "turns": 8, "clear_score": 80, "perfect_score": 160}))
+    assert res.startswith("CLEAR:")
+    # select_card ran ONLY on T1 attempt 0 (tap-confirm), NEVER on T1 attempt 1 (drag) or T2 attempt 0 (prefer_drag).
+    assert select_calls == 1
+
+
+def test_landed_ignores_upward_turns_left_misread_and_single_frame_hand_flicker(monkeypatch):
+    """Regression for T2 fake 0.95s landing: a misread higher `turns_left` (3 -> 17) or a single-frame hand
+    flicker while `SKIP` stays shown must NOT return True from `_landed`, while a real turn decrement or
+    disappearing `SKIP` still returns True immediately."""
+    import asyncio
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    blank = np.zeros((960, 540, 3), np.uint8)
+    hand3 = [("覚醒", 116.0), ("ステップの基本+", 270.0), ("国民的アイドル", 424.0)]
+    hand2 = [("ステップの基本+", 270.0), ("国民的アイドル", 424.0)]
+    sig = (["覚醒", "ステップの基本+", "国民的アイドル"], 3)
+
+    # Sequence: 1) upward turns_left misread (17), 2) single-frame hand drop (hand2), 3) hand back to hand3
+    seq = iter([
+        {"turns_left": 17, "hand": hand3, "skip": True, "select": False, "frame": blank},
+        {"turns_left": 3, "hand": hand2, "skip": True, "select": False, "frame": blank},
+        {"turns_left": 3, "hand": hand3, "skip": True, "select": False, "frame": blank},
+    ])
+    t = [0.0]
+
+    def fake_time():
+        return t[0]
+
+    async def fake_read_hud(r, names):
+        t[0] += 1.5
+        return next(seq)
+
+    async def fake_skip_changes(r, limit, shown):
+        return False
+
+    async def fake_nap(r, secs):
+        return None
+
+    monkeypatch.setattr(road.time, "time", fake_time)
+    monkeypatch.setattr(road, "read_hud", fake_read_hud)
+    monkeypatch.setattr(road, "skip_changes", fake_skip_changes)
+    monkeypatch.setattr(road, "nap", fake_nap)
+    monkeypatch.setattr(road, "skip_shown", lambda f: True)
+
+    assert asyncio.run(road._landed(SimpleNamespace(), ["覚醒", "ステップの基本+", "国民的アイドル"], sig)) is False
+
+    # Real play: turns_left decrements 3 -> 2 -> returns True on the first read
+    t[0] = 0.0
+    seq2 = iter([{"turns_left": 2, "hand": hand3, "skip": True, "select": False, "frame": blank}])
+    monkeypatch.setattr(road, "read_hud", lambda r, names: asyncio.sleep(0, result=next(seq2)))
+    assert asyncio.run(road._landed(SimpleNamespace(), ["覚醒", "ステップの基本+", "国民的アイドル"], sig)) is True
+
+
+
 
 
 
