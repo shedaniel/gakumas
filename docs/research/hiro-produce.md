@@ -71,6 +71,8 @@ Those n turns are shuffled at random. The **last three turns are fixed**, from t
 
 **Parameter → multiplier.** The multiplier is the `ProduceExamBattleScoreConfig` curve, interpolated per stat. For tower and H.I.F, hiro also subtracts a shortfall for stats below their criterion (`Σ 0.25 − v/crit·0.15`), adds 1000 and rounds up to 10 ([`bench_bridge/tower.py`](https://github.com/matto49/hiro-gakumas-hero/blob/b9cadb10e049eaee61c8b8ac3296e43f99c6a6b3/src/hiro/bench_bridge/tower.py#L196-L230)). Our exact road version is `gk.exam.stagepct`. **For 初 LEGEND the live HUD matches the raw curve, with no shortfall and no +1000.** The 2026-12-11 run had Vo 938 / Da 532 / Vi 1941 on the `vida-03` final. The HUD read 5.7 / 3.7 / 12.4. The raw curve gives 5.69 / 3.67 / 12.39. With the shortfall it would be about 4.9 / 3.5 / 9.6. So do not port the shortfall to 初. Our `ExamSpec::score_mults` is right.
 
+> **Correction (2026-12-12):** the "HUD read 5.7 / 3.7 / 12.4" above was our emulator's own `last_battle_spec.mults`, not a HUD read. The real HUD reads (battle traces) fit `ceil(1.5 × stage % with the shortfall)` for both midterms and the final; the raw curve misses by 14–37 %. See docs/architecture.md, Exam multiplier formula. Ignore the "do not port" advice here and in the fix table.
+
 **Curve shape (our extract, LEGEND).** Every column rises at the same slope up to its own criterion and then flattens.
 
 | Exam | ‰ per point below the criterion | ‰ per point above |
