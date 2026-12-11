@@ -4,14 +4,15 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gk_exam::{
-    Action, BeamConfig, BeamMode, CardMods, CardPool, DRINK_BASE, DelayedEntry, DistillModel,
-    ExamRng, FRESH_GOOD, FRESH_IMPRESSION, FRESH_PERFECT, FiredRecord, ForcedChoice, MetaPhase,
-    Objective, OptionKey, PctEntry, PctKind, PlanWeights, RACE_Z, REST, RepeatEntry, Rng,
-    RolloutPolicy, SearchConfig, SearchResult, StageSetup, State, TriggerEntry, TurnBuff,
-    add_stage, add_stage_opt, apply, apply_effects_direct, beam_evaluate, begin, choice_points,
-    close_turn, draw_cards, end_turn, evaluate, evaluate_choices, evaluate_spread, legal_actions,
-    new_state, new_state_with_pool, playable, playout_with_policy, projection, rollout_decks,
-    shuffle_pile, sleepy_card, stamina_cost, step, upgrade_inst, value, variants, weights_for,
+    Action, BattleUtility, BeamConfig, BeamMode, CardMods, CardPool, DRINK_BASE, DelayedEntry,
+    DistillModel, ExamRng, FRESH_GOOD, FRESH_IMPRESSION, FRESH_PERFECT, FiredRecord, ForcedChoice,
+    MetaPhase, Objective, OptionKey, PctEntry, PctKind, PlanWeights, RACE_Z, REST, RepeatEntry,
+    Rng, RolloutPolicy, ScoreCurve, SearchConfig, SearchResult, StageSetup, State, TriggerEntry,
+    TurnBuff, add_stage, add_stage_opt, apply, apply_effects_direct, beam_evaluate, begin,
+    choice_points, close_turn, draw_cards, end_turn, evaluate, evaluate_choices, evaluate_spread,
+    legal_actions, new_state, new_state_with_pool, playable, playout_with_policy, projection,
+    rollout_decks, shuffle_pile, sleepy_card, stamina_cost, step, upgrade_inst, value, variants,
+    weights_for,
 };
 use gk_rules::{
     Card, CardRule, CardType, Drink, DrinkRule, Effect, ItemRule, StanceKind, TriggerData,
@@ -30,7 +31,8 @@ use produce::{
     find_supply_gift_target, guard_check_tap, guard_classify_danger, inspect_produce_screen,
     parse_battle_hud, parse_card_offers, parse_consult_shop, parse_deck_picker, parse_drink_offers,
     parse_event_choices, parse_result_screen, parse_week_status, produce_add_card_to_deck,
-    produce_default_turns, produce_eval_deck, produce_fallback_stat_mults, produce_rank_cards,
+    produce_battle_utility_for_week, produce_default_turns, produce_eval_deck,
+    produce_fallback_stat_mults, produce_marginal_hp_eval, produce_rank_cards,
     produce_rank_customs, produce_rank_deletes, produce_rank_drinks, produce_rank_event_choices,
     produce_rank_upgrades, produce_recommend_week, produce_score_event_choice,
     score_overflow_row_text,
@@ -153,6 +155,65 @@ fn py_to_forced_choice(obj: &Bound<'_, PyAny>) -> PyResult<ForcedChoice> {
     Err(PyValueError::new_err(
         "forced choice must be None, card name str, or (name, (param, times, cost, genki))",
     ))
+}
+
+fn parse_battle_utility_py(dict: &Bound<'_, PyDict>) -> PyResult<BattleUtility> {
+    let kind: String = match dict.get_item("kind")? {
+        Some(v) if !v.is_none() => v.extract::<String>()?,
+        _ => "linear".to_string(),
+    };
+    let fail_score: i64 = match dict.get_item("fail_score")? {
+        Some(v) if !v.is_none() => v.extract::<f64>()? as i64,
+        _ => 0,
+    };
+    let hp_weight: f64 = match dict.get_item("hp_weight")? {
+        Some(v) if !v.is_none() => v.extract::<f64>()?,
+        _ => 0.0,
+    };
+    let drink_weight: f64 = match dict.get_item("drink_weight")? {
+        Some(v) if !v.is_none() => v.extract::<f64>()?,
+        _ => 0.0,
+    };
+    let clear_bonus: f64 = match dict.get_item("clear_bonus")? {
+        Some(v) if !v.is_none() => v.extract::<f64>()?,
+        _ => 0.0,
+    };
+    let score_curve = match kind.trim().to_lowercase().as_str() {
+        "midterm" | "legend_midterm" => ScoreCurve::legend_midterm(fail_score.max(0)),
+        "final" | "legend_final" => ScoreCurve::legend_final(),
+        "lesson" | "linear" | "" => ScoreCurve::Linear,
+        other => {
+            return Err(PyValueError::new_err(format!(
+                "unknown battle_utility kind `{other}`"
+            )));
+        }
+    };
+    Ok(BattleUtility {
+        hp_weight,
+        drink_weight,
+        score_curve,
+        clear_bonus,
+    })
+}
+
+fn battle_utility_to_py<'py>(py: Python<'py>, u: &BattleUtility) -> PyResult<Py<PyDict>> {
+    let d = PyDict::new(py);
+    let (kind, fail_score) = match &u.score_curve {
+        ScoreCurve::Linear => ("linear", 0i64),
+        ScoreCurve::Piecewise { fail_score, segments, .. } => {
+            if segments.last().is_some_and(|s| s.2 > 5000.0) {
+                ("final", *fail_score)
+            } else {
+                ("midterm", *fail_score)
+            }
+        }
+    };
+    d.set_item("kind", kind)?;
+    d.set_item("fail_score", fail_score)?;
+    d.set_item("hp_weight", u.hp_weight)?;
+    d.set_item("drink_weight", u.drink_weight)?;
+    d.set_item("clear_bonus", u.clear_bonus)?;
+    Ok(d.unbind())
 }
 
 #[derive(Debug, Deserialize)]
@@ -1752,6 +1813,23 @@ impl PyExam {
     }
 
     #[getter]
+    fn battle_utility<'py>(&self, py: Python<'py>) -> PyResult<Option<Py<PyDict>>> {
+        match self.state.utility() {
+            Some(u) => Ok(Some(battle_utility_to_py(py, u)?)),
+            None => Ok(None),
+        }
+    }
+
+    #[pyo3(signature = (battle_utility=None))]
+    fn set_battle_utility(&mut self, battle_utility: Option<Bound<'_, PyDict>>) -> PyResult<()> {
+        match battle_utility {
+            Some(ref d) => self.state.set_utility(Some(parse_battle_utility_py(d)?)),
+            None => self.state.set_utility(None),
+        }
+        Ok(())
+    }
+
+    #[getter]
     fn card_names(&self) -> Vec<String> {
         self.state
             .cards
@@ -2539,7 +2617,8 @@ impl PyExam {
         only=None,
         collect_traces=true,
         horizon=0,
-        plan_weights=None
+        plan_weights=None,
+        battle_utility=None
     ))]
     #[allow(clippy::too_many_arguments)]
     fn evaluate<'py>(
@@ -2563,6 +2642,7 @@ impl PyExam {
         collect_traces: bool,
         horizon: usize,
         plan_weights: Option<&str>,
+        battle_utility: Option<Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyDict>> {
         let eff_obj = objective.or(if self.state.is_lesson && target.is_none() {
             Some("lesson")
@@ -2589,7 +2669,10 @@ impl PyExam {
             collect_traces,
             horizon,
         };
-        let state_clone = self.state.clone();
+        let mut state_clone = self.state.clone();
+        if let Some(ref bu_dict) = battle_utility {
+            state_clone.set_utility(Some(parse_battle_utility_py(bu_dict)?));
+        }
         let model_arc = model.map(|m| Arc::clone(&m.inner));
         let res = py.allow_threads(move || evaluate(&state_clone, &cfg, model_arc.as_deref()));
         search_result_to_py(py, &res)
@@ -2611,7 +2694,8 @@ impl PyExam {
         collect_traces=true,
         rollout_depth=1,
         mode="auto",
-        plan_weights=None
+        plan_weights=None,
+        battle_utility=None
     ))]
     #[allow(clippy::too_many_arguments)]
     fn beam_evaluate<'py>(
@@ -2633,6 +2717,7 @@ impl PyExam {
         rollout_depth: usize,
         mode: &str,
         plan_weights: Option<&str>,
+        battle_utility: Option<Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyDict>> {
         let eff_obj = objective.or(if self.state.is_lesson && target.is_none() {
             Some("lesson")
@@ -2658,7 +2743,10 @@ impl PyExam {
             rollout_depth: rollout_depth.max(1),
             mode: beam_mode,
         };
-        let state_clone = self.state.clone();
+        let mut state_clone = self.state.clone();
+        if let Some(ref bu_dict) = battle_utility {
+            state_clone.set_utility(Some(parse_battle_utility_py(bu_dict)?));
+        }
         let model_arc = model.map(|m| Arc::clone(&m.inner));
         let res = py.allow_threads(move || beam_evaluate(&state_clone, &cfg, model_arc.as_deref()));
         search_result_to_py(py, &res)
@@ -2673,7 +2761,8 @@ impl PyExam {
         eps=0.0,
         depth=1,
         collect_traces=true,
-        plan_weights=None
+        plan_weights=None,
+        battle_utility=None
     ))]
     #[allow(clippy::too_many_arguments)]
     fn evaluate_spread<'py>(
@@ -2688,6 +2777,7 @@ impl PyExam {
         depth: usize,
         collect_traces: bool,
         plan_weights: Option<&str>,
+        battle_utility: Option<Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyDict>> {
         let cfg = SearchConfig {
             budget_s: budget,
@@ -2700,7 +2790,10 @@ impl PyExam {
             weights: plan_weights.map(PlanWeights::for_plan),
             ..Default::default()
         };
-        let state_clone = self.state.clone();
+        let mut state_clone = self.state.clone();
+        if let Some(ref bu_dict) = battle_utility {
+            state_clone.set_utility(Some(parse_battle_utility_py(bu_dict)?));
+        }
         let start_turn = state_clone.turn;
         let model_arc = model.map(|m| Arc::clone(&m.inner));
         let res =
@@ -2770,7 +2863,8 @@ impl PyExam {
         objective=None,
         workers=1,
         seed=0,
-        model=None
+        model=None,
+        battle_utility=None
     ))]
     #[allow(clippy::too_many_arguments)]
     fn evaluate_choices<'py>(
@@ -2784,6 +2878,7 @@ impl PyExam {
         workers: usize,
         seed: u64,
         model: Option<&PyDistillModel>,
+        battle_utility: Option<Bound<'_, PyDict>>,
     ) -> PyResult<Vec<(Py<PyTuple>, f64, usize, f64)>> {
         let eff_obj = objective.or(if self.state.is_lesson && target.is_none() {
             Some("lesson")
@@ -2800,7 +2895,10 @@ impl PyExam {
             seed,
             ..Default::default()
         };
-        let state_clone = self.state.clone();
+        let mut state_clone = self.state.clone();
+        if let Some(ref bu_dict) = battle_utility {
+            state_clone.set_utility(Some(parse_battle_utility_py(bu_dict)?));
+        }
         let model_arc = model.map(|m| Arc::clone(&m.inner));
         let rows = py.allow_threads(move || {
             evaluate_choices(&state_clone, Action::from_i32(action), &cfg, model_arc.as_deref())
@@ -3059,6 +3157,8 @@ fn gk_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(produce_rank_deletes, m)?)?;
     m.add_function(wrap_pyfunction!(produce_rank_drinks, m)?)?;
     m.add_function(wrap_pyfunction!(produce_recommend_week, m)?)?;
+    m.add_function(wrap_pyfunction!(produce_marginal_hp_eval, m)?)?;
+    m.add_function(wrap_pyfunction!(produce_battle_utility_for_week, m)?)?;
     m.add_function(wrap_pyfunction!(produce_score_event_choice, m)?)?;
     m.add_function(wrap_pyfunction!(produce_rank_event_choices, m)?)?;
     m.add_function(wrap_pyfunction!(guard_classify_danger, m)?)?;

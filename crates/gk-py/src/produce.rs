@@ -4,16 +4,17 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+use gk_exam::ScoreCurve;
 use gk_produce::pick::rank_customs;
 use gk_produce::{
     DangerReport, EventChoiceInput, EventEvalState, GuardAuditEntry, GuardDecision, GuardPolicy,
     InspectOptions, ProduceGuard, ProduceMaster, ProduceStageSpec, RolloutOptions, SceneItem,
     ScreenCatalog, StatMap, WeekHeuristicParams, WeekOptionInput, WeekStatus, add_card_to_deck,
-    check_tap, classify_danger, default_turns, eval_deck,
+    battle_utility_for_week, check_tap, classify_danger, default_turns, eval_deck,
     extract_bottom_bar_drinks as rs_extract_bottom_bar_drinks, fallback_stat_mults,
     find_consult_exit as rs_find_consult_exit,
     find_supply_gift_target as rs_find_supply_gift_target, idol_stat_weights,
-    inspect_produce_screen as rs_inspect_produce_screen, interp_curve,
+    inspect_produce_screen as rs_inspect_produce_screen, interp_curve, marginal_hp_eval,
     parse_battle_hud as rs_parse_battle_hud, parse_card_offers as rs_parse_card_offers,
     parse_consult_shop as rs_parse_consult_shop, parse_deck_picker as rs_parse_deck_picker,
     parse_drink_offers as rs_parse_drink_offers, parse_event_choices as rs_parse_event_choices,
@@ -1009,6 +1010,7 @@ pub fn produce_recommend_week<'py>(
         consult_threshold,
         stamina_floor_ratio,
         oikomi_floor_ratio,
+        ..WeekHeuristicParams::default()
     };
     let rec = recommend_week_action(&status, &options, master.map(|m| m.inner.as_ref()), params)
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
@@ -1033,6 +1035,65 @@ pub fn produce_recommend_week<'py>(
     }
     out.set_item("ranked", ranked)?;
     Ok(out.unbind())
+}
+
+#[pyfunction]
+#[pyo3(signature = (week, total_weeks=18, midterm_week=10, stamina=30, max_stamina=36, rests_left=2))]
+pub fn produce_marginal_hp_eval(
+    week: i32,
+    total_weeks: i32,
+    midterm_week: i32,
+    stamina: i32,
+    max_stamina: i32,
+    rests_left: i32,
+) -> f64 {
+    marginal_hp_eval(week, total_weeks, midterm_week, stamina, max_stamina, rests_left)
+}
+
+#[pyfunction]
+#[pyo3(signature = (week, total_weeks=18, midterm_week=10, is_lesson=false, stamina=30, max_stamina=36, rests_left=2, fail_score=0, clear_bonus=None))]
+#[allow(clippy::too_many_arguments)]
+pub fn produce_battle_utility_for_week<'py>(
+    py: Python<'py>,
+    week: i32,
+    total_weeks: i32,
+    midterm_week: i32,
+    is_lesson: bool,
+    stamina: i32,
+    max_stamina: i32,
+    rests_left: i32,
+    fail_score: i64,
+    clear_bonus: Option<f64>,
+) -> PyResult<Py<PyDict>> {
+    let util = battle_utility_for_week(
+        week,
+        total_weeks,
+        midterm_week,
+        is_lesson,
+        stamina,
+        max_stamina,
+        rests_left,
+        fail_score,
+        clear_bonus,
+    );
+    let kind = if is_lesson {
+        "lesson"
+    } else if week >= total_weeks.max(2) {
+        "final"
+    } else {
+        "midterm"
+    };
+    let eff_fail = match &util.score_curve {
+        ScoreCurve::Piecewise { fail_score, .. } => *fail_score,
+        ScoreCurve::Linear => 0,
+    };
+    let d = PyDict::new(py);
+    d.set_item("kind", kind)?;
+    d.set_item("fail_score", eff_fail)?;
+    d.set_item("hp_weight", util.hp_weight)?;
+    d.set_item("drink_weight", util.drink_weight)?;
+    d.set_item("clear_bonus", util.clear_bonus)?;
+    Ok(d.unbind())
 }
 
 #[pyfunction]

@@ -13,8 +13,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gk_exam::{
-    CardPool, DistillModel, DistillScratch, ExamRng, Rng, RolloutPolicy, StageSetup,
-    build_keyed_state, lesson_effective_end_hp, playout_with_policy, quantile_sorted, weights_for,
+    BattleUtility, CardPool, DistillModel, ExamRng, ForcedChoice, Objective, OptionKey, Rng,
+    SearchConfig, StageSetup, build_keyed_state, evaluate, legal_actions, lesson_effective_end_hp,
+    quantile_sorted, shuffle_pile, step,
 };
 use gk_rules::{
     Card, CardFlag, CardModData, CardRule, CardType, CmpOp, Cond, Drink, Effect, ItemRule,
@@ -29,8 +30,8 @@ use crate::master::{
 use crate::pick::{
     DEFAULT_MAX_DRINK_SLOTS, EventChoiceInput, EventEvalState, ProduceError, ProduceStageSpec,
     RolloutOptions, WeekHeuristicParams, WeekOptionInput, WeekStatus, add_card_to_deck,
-    default_turns, idol_stat_weights_from_info, rank_cards, rank_customs, rank_deletes,
-    rank_drinks, rank_event_choices, rank_upgrades, recommend_week_action,
+    battle_utility_for_week, default_turns, idol_stat_weights_from_info, rank_cards, rank_customs,
+    rank_deletes, rank_drinks, rank_event_choices, rank_upgrades, recommend_week_action,
 };
 use crate::rating::{
     EvalBreakdown, eval_legend, final_rank_stat_bonus, grade_for_eval, midterm_rank_stat_bonus,
@@ -890,6 +891,26 @@ impl SupportLoadout {
             ..Self::default()
         }
     }
+
+    /// Realistic SSR support + Sense memory loadout for `葛城リーリヤ【Agitato】`
+    /// (`+250` init stats, `+8` bonus max stamina = `36`, `+45%` SP rate, `+15%` para bonus,
+    /// and 3 Sense memory cards: `国民的アイドル+`, `コール＆レスポンス+`, `シュプレヒコール+`).
+    pub fn agitato_live_preset() -> Self {
+        Self {
+            initial_stats: StatInts::new(70, 80, 100),
+            initial_p_points: 60,
+            bonus_max_stamina: 8,
+            sp_rate_bonus_pct: 45.0,
+            para_bonus_pct: StatMap::uniform(15.0),
+            memory_cards: vec![
+                "国民的アイドル+".to_string(),
+                "コール＆レスポンス+".to_string(),
+                "シュプレヒコール+".to_string(),
+            ],
+            support_items: Vec::new(),
+            signature_item_upgraded: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1092,6 +1113,9 @@ pub struct ProduceSimConfig {
     pub inner_workers: usize,
     /// Weekly schedule heuristic parameters (`pick::WeekHeuristicParams`).
     pub week_params: WeekHeuristicParams,
+    /// Enable `BattleUtility` (`ScoreCurve` + dynamic `v_hp` + drink conservation) in battles
+    /// and `marginal_hp_eval`-aware schedule decisions (default `true`).
+    pub use_battle_utility: bool,
     /// Record per-week trace in `ProduceRunResult.trace`.
     pub record_trace: bool,
 }
@@ -1107,6 +1131,7 @@ impl Default for ProduceSimConfig {
             deals: 8,
             inner_workers: 1,
             week_params: WeekHeuristicParams::default(),
+            use_battle_utility: true,
             record_trace: false,
         }
     }
@@ -1526,6 +1551,7 @@ struct SimState<'a> {
     deals: usize,
     inner_workers: usize,
     week_params: WeekHeuristicParams,
+    use_battle_utility: bool,
 
     stats: [i32; 3],
     stamina: i32,
@@ -1557,6 +1583,10 @@ struct SimState<'a> {
 impl<'a> SimState<'a> {
     fn stats_map(&self) -> StatMap {
         StatMap::new(self.stats[0] as f64, self.stats[1] as f64, self.stats[2] as f64)
+    }
+
+    fn rests_left(&self) -> i32 {
+        (self.env.master.scenario.max_refresh_count - self.rests_used as i32).max(0)
     }
 
     fn add_stat(&mut self, key: &str, amount: i32) {
@@ -1858,6 +1888,7 @@ impl<'a> SimState<'a> {
         items: Vec<Vec<Effect>>,
         clear_score: Option<i64>,
         perfect_score: Option<i64>,
+        utility: Option<BattleUtility>,
     ) -> (i64, i32, i32) {
         let mut deck_cards: Vec<Card> = Vec::with_capacity(self.deck.len());
         let mut custom_cards: BTreeMap<String, Card> = BTreeMap::new();
@@ -1875,7 +1906,6 @@ impl<'a> SimState<'a> {
         }
         let (pool, deck_ids) = CardPool::build(&deck_cards, &merged_lib);
         let pool = Arc::new(pool);
-        let pool_map = self.model.map(|m| m.map_pool(&pool));
 
         let turn_mults: Vec<f64> = turn_types
             .iter()
@@ -1911,25 +1941,58 @@ impl<'a> SimState<'a> {
         if !drink_slots.is_empty() {
             s.set_drink_slots(drink_slots);
         }
-        if clear_score.is_some() || perfect_score.is_some() {
+        let is_lesson = clear_score.is_some() || perfect_score.is_some();
+        if is_lesson {
             s.set_lesson(clear_score, perfect_score);
         }
+        if let Some(u) = utility {
+            s.set_utility(Some(u));
+        }
 
-        let mut scratch = self.model.map(DistillScratch::new);
-        let policy = match (self.model, pool_map.as_ref()) {
-            (Some(m), Some(map)) => RolloutPolicy::Distilled {
-                model: m,
-                map,
-                eps: 0.0,
-                horizon: 0,
-            },
-            _ => RolloutPolicy::Heuristic {
-                weights: weights_for(&s),
-                eps: 0.0,
-                depth: 1,
-            },
+        let obj = if is_lesson {
+            Objective::Lesson
+        } else {
+            Objective::Mean
         };
-        playout_with_policy(&mut s, &mut brng, policy, scratch.as_mut(), None);
+        let rollouts_per_decision = (self.deals * 2).clamp(16, 48);
+        let mut hide_rng = Rng::seed_from_u64(battle_seed ^ 0x686964655f736565);
+        let mut search_rng = Rng::seed_from_u64(battle_seed ^ 0x7365617263685f30);
+
+        while !s.done {
+            let acts = legal_actions(&s);
+            if acts.is_empty() {
+                break;
+            }
+            let (chosen_action, forced_choices) = if acts.len() == 1 {
+                (acts[0], Vec::new())
+            } else {
+                let mut view = s.clone();
+                shuffle_pile(&mut view, &mut hide_rng);
+                let cfg = SearchConfig {
+                    budget_s: 0.0,
+                    max_rollouts: Some(rollouts_per_decision),
+                    objective: obj,
+                    workers: 1,
+                    seed: search_rng.next_u64(),
+                    collect_traces: false,
+                    ..Default::default()
+                };
+                let res = evaluate(&view, &cfg, self.model);
+                let best = res.best_action;
+                let forced: Vec<ForcedChoice> = res
+                    .best_choices(best)
+                    .iter()
+                    .map(|k| match k {
+                        OptionKey::None => ForcedChoice::None,
+                        OptionKey::Card { .. } => ForcedChoice::Exact(k.clone()),
+                    })
+                    .collect();
+                (best, forced)
+            };
+            s.forced = forced_choices;
+            step(&mut s, chosen_action, &mut brng);
+            s.forced.clear();
+        }
 
         // Sync consumed P-drinks back into inventory.
         let remaining_drinks: Vec<String> = s
@@ -2170,6 +2233,21 @@ impl<'a> SimState<'a> {
         let items = self.battle_item_effects(false);
         let mults = StatMap::uniform(1.0);
         let turn_types = default_turns(mults, ls.turns as usize);
+        let util = if self.use_battle_utility {
+            Some(battle_utility_for_week(
+                week as i32,
+                self.env.master.total_weeks() as i32,
+                self.env.master.midterm_week() as i32,
+                true,
+                self.stamina,
+                self.max_stamina,
+                self.rests_left(),
+                0,
+                None,
+            ))
+        } else {
+            None
+        };
 
         let (score, end_hp, _) = self.run_battle(
             ls.turns as usize,
@@ -2179,6 +2257,7 @@ impl<'a> SimState<'a> {
             items,
             Some(eff_clear),
             Some(eff_perfect),
+            util,
         );
         self.stamina = end_hp;
         if self.stamina < self.min_hp_reached {
@@ -2640,6 +2719,33 @@ impl<'a> SimState<'a> {
         let turn_types = default_turns(mults, ex.turns as usize);
         let events = compile_gimmicks(&ex.gimmicks);
         let items = self.battle_item_effects(true);
+        let week = if kind == "midterm" {
+            self.env.master.midterm_week()
+        } else {
+            self.env.master.final_week()
+        };
+        let fail_score = if kind == "midterm" {
+            ex.target_score(ex.rank_threshold)
+                .map(|t| ((t as f64) * self.challenge.rival_score_mult).round() as i64)
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        let util = if self.use_battle_utility {
+            Some(battle_utility_for_week(
+                week as i32,
+                self.env.master.total_weeks() as i32,
+                self.env.master.midterm_week() as i32,
+                false,
+                self.stamina,
+                self.max_stamina,
+                self.rests_left(),
+                fail_score,
+                None,
+            ))
+        } else {
+            None
+        };
 
         let (score, _, end_stamina) = self.run_battle(
             ex.turns as usize,
@@ -2649,6 +2755,7 @@ impl<'a> SimState<'a> {
             items,
             None,
             None,
+            util,
         );
         // Zero recovery after Midterm; exact remaining stamina carries into W11.
         self.stamina = end_stamina;
@@ -2672,6 +2779,7 @@ impl<'a> SimState<'a> {
             stamina: Some(self.stamina),
             max_stamina: Some(self.max_stamina),
             stamina_floor: None,
+            rests_left: Some(self.rests_left() as u32),
             stats: self.stats_map(),
             stat_caps: Some(StatMap::uniform(self.stat_cap as f64)),
             stat_weights: Some(self.stat_weights),
@@ -2849,6 +2957,9 @@ pub fn simulate_produce_run(
     let card_pools = CardPools::build(&info.plan, &env.cards, &env.master);
     let drink_pools = DrinkPools::build(&info.plan, &env.drinks);
 
+    let mut week_params = config.week_params;
+    week_params.use_hp_opt = config.use_battle_utility;
+
     let mut sim = SimState {
         env,
         info,
@@ -2862,7 +2973,8 @@ pub fn simulate_produce_run(
         rng: Rng::seed_from_u64(seed),
         deals: config.deals.max(1),
         inner_workers: config.inner_workers.max(1),
-        week_params: config.week_params,
+        week_params,
+        use_battle_utility: config.use_battle_utility,
         stats: initial_stats,
         stamina: max_stamina,
         max_stamina,

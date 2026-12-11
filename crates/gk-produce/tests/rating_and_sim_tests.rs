@@ -7,7 +7,8 @@ use gk_produce::rating::{
     marginal_final_eval, marginal_midterm_eval, midterm_eval_legend,
 };
 use gk_produce::sim::{
-    ChallengeLoadout, ProduceSimConfig, ProduceSimEnv, run_batch, simulate_produce_run,
+    ChallengeLoadout, ProduceSimConfig, ProduceSimEnv, SupportLoadout, run_batch,
+    simulate_produce_run,
 };
 
 fn repo_root() -> PathBuf {
@@ -225,4 +226,14 @@ fn sim_crn_reproducibility_and_smoke() {
     let r_no_chal =
         simulate_produce_run(&env, &cfg_no_chal, model.as_ref(), 42).expect("no-chal run");
     assert!(r_no_chal.eval_score > 0);
+
+    // `--no-hp-opt` baseline arm and the `agitato-live` support preset both run.
+    let cfg_base = ProduceSimConfig {
+        use_battle_utility: false,
+        support: Some(SupportLoadout::agitato_live_preset()),
+        deals: 4,
+        ..ProduceSimConfig::default()
+    };
+    let r_base = simulate_produce_run(&env, &cfg_base, model.as_ref(), 42).expect("baseline run");
+    assert!(r_base.eval_score > 0);
 }

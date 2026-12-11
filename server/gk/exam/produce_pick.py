@@ -492,6 +492,7 @@ def _week_status_payload(status: Mapping[str, Any], rm: Any | None) -> dict[str,
         "weeks_to_exam": max(0, int(status["weeks_to_exam"])) if status.get("weeks_to_exam") is not None else None,
         "next_is_oikomi": bool(status.get("next_is_oikomi")),
         "next_is_exam": bool(status.get("next_is_exam")),
+        "rests_left": max(0, int(status["rests_left"])) if status.get("rests_left") is not None else None,
     }
 
 
@@ -552,6 +553,36 @@ def recommend_week_action(
         score=best.score,
         reason=best.reason,
         ranked=ranked,
+    )
+
+
+def battle_utility_for_week(
+    week: int,
+    *,
+    is_lesson: bool,
+    stamina: int,
+    max_stamina: int,
+    rests_left: int = 2,
+    fail_score: int = 0,
+    total_weeks: int = LEGEND_TOTAL_WEEKS,
+    midterm_week: int = LEGEND_MIDTERM_WEEK,
+) -> dict[str, Any]:
+    """Week-aware battle terminal utility from Rust `gk_produce::battle_utility_for_week`.
+
+    Returns the dict `gk_py.PyExam.set_battle_utility` accepts: `kind` (`lesson` / `midterm` /
+    `final`), `fail_score`, `hp_weight`, `drink_weight`, `clear_bonus`.
+    """
+    return dict(
+        _rust.load().produce_battle_utility_for_week(
+            int(week),
+            total_weeks=int(total_weeks),
+            midterm_week=int(midterm_week),
+            is_lesson=bool(is_lesson),
+            stamina=int(stamina),
+            max_stamina=int(max_stamina),
+            rests_left=int(rests_left),
+            fail_score=int(fail_score or 0),
+        )
     )
 
 

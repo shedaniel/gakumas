@@ -10,8 +10,9 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use gk_exam::{
-    CardPool, DeckEvalRow, DistillModel, DistillScratch, RolloutPolicy, StageSetup,
-    build_keyed_state, playout_with_policy, quantile_sorted, rollout_decks, weights_for,
+    BattleUtility, CardPool, DeckEvalRow, DistillModel, DistillScratch, RolloutPolicy, ScoreCurve,
+    StageSetup, build_keyed_state, playout_with_policy, quantile_sorted, rollout_decks,
+    weights_for,
 };
 use gk_rules::{Card, CardRule, CardType, Drink, Effect, Resource, TurnType};
 use serde::{Deserialize, Serialize};
@@ -1683,6 +1684,13 @@ pub struct WeekHeuristicParams {
     pub consult_threshold: i32,
     pub stamina_floor_ratio: f64,
     pub oikomi_floor_ratio: f64,
+    #[serde(default = "default_true")]
+    pub use_hp_opt: bool,
+}
+
+#[inline]
+fn default_true() -> bool {
+    true
 }
 
 impl Default for WeekHeuristicParams {
@@ -1691,6 +1699,7 @@ impl Default for WeekHeuristicParams {
             consult_threshold: DEFAULT_CONSULT_THRESHOLD,
             stamina_floor_ratio: DEFAULT_STAMINA_FLOOR_RATIO,
             oikomi_floor_ratio: DEFAULT_OIKOMI_FLOOR_RATIO,
+            use_hp_opt: true,
         }
     }
 }
@@ -1706,6 +1715,8 @@ pub struct WeekStatus {
     pub stamina: Option<i32>,
     pub max_stamina: Option<i32>,
     pub stamina_floor: Option<i32>,
+    #[serde(default)]
+    pub rests_left: Option<u32>,
     pub stats: StatMap,
     pub stat_caps: Option<StatMap>,
     pub stat_weights: Option<StatMap>,
@@ -1875,12 +1886,243 @@ fn parse_week_option(opt: &WeekOptionInput) -> (String, Option<String>, bool, Op
     (kind, stat, sp, stamina_cost, opt.expected_gain)
 }
 
+/// Dynamic expected-`評価値` marginal value of 1 HP at `week` in 定期公演『初』 レジェンド
+/// (or generic `total_weeks`/`midterm_week` runs).
+///
+/// Accounts for:
+/// - **Pre-Midterm (W1..9):** remaining pre-W10 HP drains (`W6 class: 6 HP`, `W7 lesson: ~14 HP`,
+///   `W4 lesson: ~12 HP`, `W1/W2 class: 5 HP`) and the W10 pre-exam `+floor(0.70 * max_stamina)`
+///   heal cap (so excess HP above `max_stamina - floor(0.70 * max_stamina)` immediately before
+///   W10 has near-zero marginal value).
+/// - **W10 Midterm:** zero post-Midterm recovery and W11–W16 HP budget (~53 HP).
+/// - **Post-Midterm (W11..17):** remaining W12–W16 HP budget with zero recovery weeks after W13,
+///   plus the W18 pre-exam `+floor(0.70 * max_stamina)` heal cap after W16.
+/// - **W18 Final:** `0.0` (spend 100% of HP).
+pub fn marginal_hp_eval(
+    week: i32,
+    total_weeks: i32,
+    midterm_week: i32,
+    stamina: i32,
+    max_stamina: i32,
+    rests_left: i32,
+) -> f64 {
+    let max_hp = max_stamina.max(1);
+    let hp = stamina.clamp(0, max_hp);
+    let tw = total_weeks.max(2);
+    let mw = midterm_week.clamp(2, tw - 1);
+    let rests = rests_left.max(0);
+
+    if week >= tw {
+        return 0.0;
+    }
+
+    let pre_exam_heal = ((max_hp as f64) * 0.70).floor() as i32;
+    let free_cap = (max_hp - pre_exam_heal).max(0);
+    let rest_scarcity = match rests {
+        0 => 1.35,
+        1 => 1.12,
+        _ => 1.0,
+    };
+
+    if week < mw {
+        let rem_to_mid = mw - week;
+        if rem_to_mid <= 2 {
+            // W8..W9: 0 HP drain before W10; excess HP above `free_cap` is erased by W10 +70% heal.
+            if hp >= free_cap {
+                return 0.5;
+            }
+            let deficit_frac = (free_cap - hp) as f64 / free_cap.max(1) as f64;
+            return round2((10.0 + 8.0 * deficit_frac) * rest_scarcity);
+        }
+        if rem_to_mid == 3 {
+            // W7 lesson (~14 HP spend), then 0 drain before W10.
+            let comfort = free_cap + 14;
+            if hp >= comfort {
+                let excess = (hp - comfort) as f64 / (max_hp - comfort).max(1) as f64;
+                return round2((6.0 - 4.0 * excess).max(1.5));
+            }
+            if hp <= free_cap {
+                return round2(
+                    (26.0 + 8.0 * ((free_cap - hp) as f64 / free_cap.max(1) as f64))
+                        * rest_scarcity,
+                );
+            }
+            let frac = (comfort - hp) as f64 / 14.0;
+            return round2((8.0 + 18.0 * frac) * rest_scarcity);
+        }
+
+        // W1..W6: remaining pre-W10 HP needs (W6 class: 6 HP, W7 lesson: ~14 HP).
+        let rem_drain = if mw == 10 {
+            match week {
+                ..=1 => 42.0,
+                2 => 37.0,
+                3 => 32.0,
+                4 | 5 => 20.0,
+                _ => 14.0,
+            }
+        } else {
+            (rem_to_mid - 2).max(1) as f64 * 6.0
+        };
+        let target_hp = (rem_drain + 0.5 * free_cap as f64).min(max_hp as f64);
+        if hp as f64 >= target_hp {
+            let excess = (hp as f64 - target_hp) / (max_hp as f64 - target_hp).max(1.0);
+            return round2((10.0 - 4.0 * excess).max(4.0));
+        }
+        let deficit = (target_hp - hp as f64) / target_hp.max(1.0);
+        let base = if week == mw - 4 || week == mw - 5 {
+            14.0 + 32.0 * deficit
+        } else {
+            12.0 + 24.0 * deficit
+        };
+        return round2((base * rest_scarcity).min(55.0));
+    }
+
+    if week == mw {
+        // W10 Midterm: zero post-Midterm recovery; W11..W16 budget is ~53 HP.
+        let low_frac = ((26 - hp).max(0) as f64 / 26.0).clamp(0.0, 1.0);
+        let v = (20.0 + 14.0 * low_frac) * rest_scarcity;
+        return round2(v.min(44.0));
+    }
+
+    // Post-Midterm (W11..W17)
+    let rem_to_final = tw - week;
+    if rem_to_final <= 1 {
+        // W17: 0 HP drain before W18 Final (+70% pre-exam heal).
+        if hp >= free_cap {
+            return 0.5;
+        }
+        let deficit_frac = (free_cap - hp) as f64 / free_cap.max(1) as f64;
+        return round2(5.0 + 7.0 * deficit_frac);
+    }
+    if rem_to_final == 2 {
+        // W16 lesson: 0 drain after W16 before W18 (+70% pre-exam heal).
+        let comfort = free_cap + 12;
+        if hp >= comfort {
+            return 3.0;
+        }
+        if hp <= free_cap {
+            return round2(16.0 + 6.0 * ((free_cap - hp) as f64 / free_cap.max(1) as f64));
+        }
+        let frac = (comfort - hp) as f64 / 12.0;
+        return round2(4.0 + 12.0 * frac);
+    }
+
+    // W11..W15: remaining drains (W12 ~15 + W14 ~17 + W15 class 8 + W16 ~15 = 55 HP).
+    let (rem_drain, has_recovery_ahead) = if tw == 18 && mw == 10 {
+        match week {
+            11 => (55.0, true),
+            12 => (40.0, true),
+            13 => (40.0, false),
+            14 => (23.0, false),
+            _ => (15.0, false),
+        }
+    } else {
+        let rem = (rem_to_final - 2).max(1) as f64 * 11.0;
+        (rem, rem_to_final >= 6)
+    };
+
+    let expected_future_heal = if has_recovery_ahead && rests > 0 {
+        (max_hp as f64 * 0.60).floor()
+    } else {
+        0.0
+    };
+    let effective_need = (rem_drain - expected_future_heal + 0.5 * free_cap as f64)
+        .clamp(16.0, max_hp as f64);
+
+    if hp as f64 >= effective_need {
+        let excess = (hp as f64 - effective_need) / (max_hp as f64 - effective_need).max(1.0);
+        let floor_v = if has_recovery_ahead { 12.0 } else { 15.0 };
+        return round2((22.0 - 8.0 * excess).max(floor_v));
+    }
+
+    let deficit = (effective_need - hp as f64) / effective_need.max(1.0);
+    let urgency = if has_recovery_ahead {
+        22.0 + 22.0 * deficit
+    } else {
+        26.0 + 28.0 * deficit
+    };
+    round2((urgency * rest_scarcity).min(60.0))
+}
+
+/// Integrated expected-`評価値` of recovering `heal_amount` HP starting from `stamina`.
+fn hp_recovery_eval(
+    week: i32,
+    total_weeks: i32,
+    midterm_week: i32,
+    stamina: i32,
+    max_stamina: i32,
+    rests_left: i32,
+    heal_amount: i32,
+) -> f64 {
+    let max_hp = max_stamina.max(1);
+    let start_hp = stamina.clamp(0, max_hp);
+    let end_hp = (start_hp + heal_amount.max(0)).min(max_hp);
+    let gained = (end_hp - start_hp).max(0);
+    if gained == 0 {
+        return 0.0;
+    }
+    let steps = 4;
+    let mut sum = 0.0;
+    for k in 0..steps {
+        let frac = (k as f64 + 0.5) / steps as f64;
+        let sample_hp = (start_hp as f64 + frac * gained as f64).round() as i32;
+        sum += marginal_hp_eval(week, total_weeks, midterm_week, sample_hp, max_hp, rests_left);
+    }
+    (gained as f64) * (sum / steps as f64)
+}
+
+/// Build a week-aware [`BattleUtility`] for produce lessons, W10 Midterm, or W18 Final exams.
+#[allow(clippy::too_many_arguments)]
+pub fn battle_utility_for_week(
+    week: i32,
+    total_weeks: i32,
+    midterm_week: i32,
+    is_lesson: bool,
+    stamina: i32,
+    max_stamina: i32,
+    rests_left: i32,
+    fail_score: i64,
+    clear_bonus: Option<f64>,
+) -> BattleUtility {
+    let tw = total_weeks.max(2);
+    let mw = midterm_week.clamp(2, tw - 1);
+    if is_lesson {
+        let hp_weight = marginal_hp_eval(week, tw, mw, stamina, max_stamina, rests_left);
+        return BattleUtility {
+            hp_weight,
+            drink_weight: 200.0,
+            score_curve: ScoreCurve::Linear,
+            clear_bonus: clear_bonus.unwrap_or(0.0),
+        };
+    }
+    if week >= tw {
+        return BattleUtility {
+            hp_weight: 0.0,
+            drink_weight: 0.0,
+            score_curve: ScoreCurve::legend_final(),
+            clear_bonus: clear_bonus.unwrap_or(1700.0),
+        };
+    }
+    // Midterm: score curve + clear bonus only. `produce_sim --compare-hp-opt` ablations
+    // (150 CRN runs, default and agitato-live presets) showed that pricing surviving HP
+    // (`marginal_hp_eval`, ~20-34 評価値/HP) and unused drinks (160) here made the search
+    // hoard them: Midterm score fell ~4.5k, pass rate 87% -> 72%, net about -1000 評価値.
+    // Zeroing both matched "no BattleUtility at Midterm" within noise.
+    BattleUtility {
+        hp_weight: 0.0,
+        drink_weight: 0.0,
+        score_curve: ScoreCurve::legend_midterm(fail_score.max(0)),
+        clear_bonus: clear_bonus.unwrap_or(504.0),
+    }
+}
+
 fn stat_marginal_value(
     stat: &str,
     stats: StatMap,
     caps: StatMap,
     weights: StatMap,
     expected_gain: f64,
+    use_balance: bool,
 ) -> (f64, f64, f64) {
     let cur = stats.get(stat).max(0.0);
     let cap = caps.get(stat).max(1.0);
@@ -1895,10 +2137,25 @@ fn stat_marginal_value(
     } else {
         (1.0 - (fill_ratio - 0.80) * 3.2).max(0.20)
     };
-    let w = weights.get(stat).max(0.1);
+    let raw_w = weights.get(stat).max(0.1);
     let avg_stat = (stats.vo + stats.da + stats.vi) / 3.0;
-    let deficit = ((avg_stat - cur) / (avg_stat + 100.0).max(300.0)).clamp(-0.20, 0.25);
-    let balance_factor = 1.0 + 0.45 * deficit;
+    if !use_balance {
+        let deficit = ((avg_stat - cur) / (avg_stat + 100.0).max(300.0)).clamp(-0.20, 0.25);
+        let balance_factor = 1.0 + 0.45 * deficit;
+        return (eff_gain * raw_w * cap_factor * balance_factor, eff_gain, headroom);
+    }
+    // Direct stat 評価値 (2.1/pt) is uniform across Vo/Da/Vi while exam multiplier weights
+    // tilt toward the idol's primary bias. Blending 0.55 + 0.45*w preserves idol bias on
+    // balanced stats while keeping off-stat exam multipliers strong.
+    let w = 0.55 + 0.45 * raw_w;
+    let max_stat = stats.vo.max(stats.da).max(stats.vi);
+    let deficit = ((avg_stat - cur) / (avg_stat + 100.0).max(300.0)).clamp(-0.35, 0.75);
+    let lag_boost = if max_stat >= cur + 350.0 && cur < 1100.0 {
+        ((max_stat - cur - 350.0) / 800.0).clamp(0.0, 0.45)
+    } else {
+        0.0
+    };
+    let balance_factor = (1.0 + 0.75 * deficit + lag_boost).max(0.35);
     (eff_gain * w * cap_factor * balance_factor, eff_gain, headroom)
 }
 
@@ -2017,6 +2274,8 @@ pub fn recommend_week_action(
         .max((max_stamina as f64 * params.oikomi_floor_ratio).round_ties_even() as i32);
     let need_oikomi_prep = next_is_oikomi && stamina < oikomi_floor;
     let low_stamina = stamina < stamina_floor;
+    let rests_left = status.rests_left.unwrap_or(2) as i32;
+    let hp_opt = params.use_hp_opt;
 
     let mut scored = Vec::with_capacity(options.len());
     for (idx, opt) in options.iter().enumerate() {
@@ -2029,7 +2288,8 @@ pub fn recommend_week_action(
             "oikomi" => {
                 let s_key = stat.as_deref().unwrap_or_else(|| best_weighted_stat(weights));
                 let exp_gain = gain.unwrap_or(180.0);
-                let (val, eff_g, head) = stat_marginal_value(s_key, stats, caps, weights, exp_gain);
+                let (val, eff_g, head) =
+                    stat_marginal_value(s_key, stats, caps, weights, exp_gain, hp_opt);
                 score = 220.0 + val;
                 reasons.push(format!(
                     "追い込み {} (+{:.0}, cap left {:.0})",
@@ -2041,7 +2301,22 @@ pub fn recommend_week_action(
             "rest" => {
                 if low_stamina && !next_is_exam {
                     let deficit = (stamina_floor - stamina) as f64;
-                    score = 260.0 + 5.0 * deficit;
+                    let base = 260.0 + 5.0 * deficit;
+                    if hp_opt {
+                        let heal = ((max_stamina as f64) * 0.70).floor() as i32;
+                        let hp_eval = hp_recovery_eval(
+                            week as i32,
+                            total_weeks as i32,
+                            midterm_week as i32,
+                            stamina,
+                            max_stamina,
+                            (rests_left - 1).max(0),
+                            heal,
+                        );
+                        score = base.max(0.45 * hp_eval);
+                    } else {
+                        score = base;
+                    }
                     reasons.push(format!(
                         "stamina {stamina}/{max_stamina} below floor {stamina_floor}"
                     ));
@@ -2054,6 +2329,33 @@ pub fn recommend_week_action(
                 } else if next_is_exam {
                     score = 15.0;
                     reasons.push("exam next week; rest wastes stats/prep".to_string());
+                } else if hp_opt {
+                    let heal = ((max_stamina as f64) * 0.70).floor() as i32;
+                    let hp_eval = hp_recovery_eval(
+                        week as i32,
+                        total_weeks as i32,
+                        midterm_week as i32,
+                        stamina,
+                        max_stamina,
+                        (rests_left - 1).max(0),
+                        heal,
+                    );
+                    let v_hp = marginal_hp_eval(
+                        week as i32,
+                        total_weeks as i32,
+                        midterm_week as i32,
+                        stamina,
+                        max_stamina,
+                        rests_left,
+                    );
+                    score = if stamina >= max_stamina {
+                        5.0
+                    } else {
+                        (0.45 * hp_eval).clamp(5.0, 420.0)
+                    };
+                    reasons.push(format!(
+                        "HP recovery ({stamina}/{max_stamina}, v_hp={v_hp:.1}, eval={hp_eval:.0})"
+                    ));
                 } else if stamina_ratio >= 0.75 {
                     score = 10.0;
                     reasons.push(format!("stamina already high ({stamina}/{max_stamina})"));
@@ -2080,7 +2382,8 @@ pub fn recommend_week_action(
                         .map(|ls| ls.stat_gain_perfect as f64)
                         .unwrap_or(if sp { 110.0 } else { 60.0 })
                 });
-                let (val, eff_g, head) = stat_marginal_value(s_key, stats, caps, weights, exp_gain);
+                let (val, eff_g, head) =
+                    stat_marginal_value(s_key, stats, caps, weights, exp_gain, hp_opt);
                 let mut sc = (if sp { 135.0 } else { 75.0 }) + val;
                 if sp {
                     reasons.push(format!("SP {} (+{:.0})", s_key.to_uppercase(), eff_g));
@@ -2111,6 +2414,18 @@ pub fn recommend_week_action(
                 } else if !next_is_exam && after_hp < (stamina_floor - 4).max(4) {
                     sc -= 45.0;
                     reasons.push(format!("low post-lesson stamina ({after_hp})"));
+                }
+                if hp_opt && !next_is_exam && eff_cost > 0 && stamina >= eff_cost {
+                    let hp_cost = hp_recovery_eval(
+                        week as i32,
+                        total_weeks as i32,
+                        midterm_week as i32,
+                        stamina - eff_cost,
+                        max_stamina,
+                        rests_left,
+                        eff_cost,
+                    );
+                    sc -= 0.25 * hp_cost;
                 }
                 score = sc;
             }
@@ -2150,10 +2465,13 @@ pub fn recommend_week_action(
                 score = sc;
             }
             "allowance" => {
-                let mut sc = 85.0;
+                let mut sc = if hp_opt { 115.0 } else { 85.0 };
                 if p_points < params.consult_threshold {
-                    sc += 35.0;
+                    sc += if hp_opt { 45.0 } else { 35.0 };
                     reasons.push(format!("stock Pポイント ({p_points})"));
+                } else if hp_opt && p_points < params.consult_threshold * 2 {
+                    sc += 15.0;
+                    reasons.push(format!("build Pポイント ({p_points})"));
                 }
                 if drinks_count < max_drinks {
                     sc += 20.0;
@@ -2171,7 +2489,8 @@ pub fn recommend_week_action(
             "class" => {
                 let s_key = stat.as_deref().unwrap_or_else(|| best_weighted_stat(weights));
                 let exp_gain = gain.unwrap_or(55.0);
-                let (val, eff_g, _) = stat_marginal_value(s_key, stats, caps, weights, exp_gain);
+                let (val, eff_g, _) =
+                    stat_marginal_value(s_key, stats, caps, weights, exp_gain, hp_opt);
                 let mut sc = 80.0 + val;
                 reasons.push(format!("授業 {} (+{:.0})", s_key.to_uppercase(), eff_g));
                 if eff_cost > stamina {
@@ -2184,17 +2503,59 @@ pub fn recommend_week_action(
                     sc -= 80.0;
                     reasons.push("hurts 追い込み stamina".to_string());
                 }
+                if hp_opt && !next_is_exam && eff_cost > 0 && stamina >= eff_cost {
+                    let hp_cost = hp_recovery_eval(
+                        week as i32,
+                        total_weeks as i32,
+                        midterm_week as i32,
+                        stamina - eff_cost,
+                        max_stamina,
+                        rests_left,
+                        eff_cost,
+                    );
+                    sc -= 0.25 * hp_cost;
+                }
                 score = sc;
             }
             "outing" => {
                 let mut sc = 70.0;
-                if low_stamina || need_oikomi_prep {
-                    sc += 45.0;
-                    reasons.push("low-risk recovery / event".to_string());
-                }
-                if deck_size >= 18 {
-                    sc += 15.0;
-                    reasons.push("possible card removal/upgrade".to_string());
+                if hp_opt {
+                    if drinks_count < max_drinks {
+                        sc += 12.0;
+                        reasons.push("SR+ P-drink slot open".to_string());
+                    }
+                    if deck_size >= 18 {
+                        sc += 15.0;
+                        reasons.push("possible card removal/upgrade".to_string());
+                    }
+                    if !next_is_exam {
+                        let rec_pct = if is_legend && week > midterm_week {
+                            0.60
+                        } else {
+                            0.40
+                        };
+                        let heal = ((max_stamina as f64) * rec_pct).floor() as i32;
+                        let hp_eval = hp_recovery_eval(
+                            week as i32,
+                            total_weeks as i32,
+                            midterm_week as i32,
+                            stamina,
+                            max_stamina,
+                            rests_left,
+                            heal,
+                        );
+                        sc += 0.45 * hp_eval;
+                        reasons.push(format!("+{:.0}% HP (eval={hp_eval:.0})", rec_pct * 100.0));
+                    }
+                } else {
+                    if low_stamina || need_oikomi_prep {
+                        sc += 45.0;
+                        reasons.push("low-risk recovery / event".to_string());
+                    }
+                    if deck_size >= 18 {
+                        sc += 15.0;
+                        reasons.push("possible card removal/upgrade".to_string());
+                    }
                 }
                 if reasons.is_empty() {
                     reasons.push("event utility".to_string());

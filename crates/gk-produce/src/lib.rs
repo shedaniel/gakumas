@@ -53,9 +53,10 @@ pub use pick::{
     DEFAULT_TOTAL_WEEKS, DrinkPickEval, EventChoiceInput, EventChoiceScore, EventEvalState,
     NormalizedStage, PickEval, ProduceError, ProduceStageSpec, RolloutOptions, WeekActionScore,
     WeekHeuristicParams, WeekOptionInput, WeekRecommendation, WeekStatus, add_card_to_deck,
-    default_turns, eval_deck, fallback_stat_mults, idol_stat_weights, idol_stat_weights_from_info,
-    normalize_stage_spec, paired_stats, rank_cards, rank_deletes, rank_drinks, rank_event_choices,
-    rank_upgrades, recommend_week_action, score_event_choice,
+    battle_utility_for_week, default_turns, eval_deck, fallback_stat_mults, idol_stat_weights,
+    idol_stat_weights_from_info, marginal_hp_eval, normalize_stage_spec, paired_stats, rank_cards,
+    rank_deletes, rank_drinks, rank_event_choices, rank_upgrades, recommend_week_action,
+    score_event_choice,
 };
 pub use rating::{
     EvalBreakdown, PRODUCE_GRADE_THRESHOLDS, apply_exam_rank_stat_bonus, eval_legend,

@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import json
 import random
-from typing import Any
+from typing import Any, Mapping
 
 from . import _rust
 from .effects import Card, Drink, RepeatNext
@@ -691,6 +691,18 @@ def turn_type(s: State, turn: int | None = None) -> str:
     t = (turn or s.turn) - 1
     tts = s.turn_types
     return tts[t] if 0 <= t < len(tts) else ""
+
+
+def set_battle_utility(s: State, utility: Mapping[str, Any] | None) -> None:
+    """Attach a `BattleUtility` (dict: `kind`, `fail_score`, `hp_weight`, `drink_weight`,
+    `clear_bonus`) to `s`, or clear it with `None`. Copies and searches of `s` inherit it."""
+    s._exam.set_battle_utility(dict(utility) if utility else None)
+
+
+def battle_utility(s: State) -> dict[str, Any] | None:
+    """The `BattleUtility` attached to `s` as a dict, or `None`."""
+    u = s._exam.battle_utility
+    return dict(u) if u is not None else None
 
 
 def stamina_cost(s: State, inst: int) -> int:

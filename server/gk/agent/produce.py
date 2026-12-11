@@ -61,6 +61,17 @@ LEGEND_CONSULT_THRESHOLD = 180
 LEGEND_STAMINA_FLOOR_RATIO = 0.32
 TOKUBETSU_MAX_PER_VISIT = 2
 LEGEND_OIKOMI_FLOOR_RATIO = 0.55
+# 休む uses per produce (`scenario.max_refresh_count` in masterdata) when the master file is missing.
+LEGEND_DEFAULT_MAX_REFRESH = 4
+
+def _legend_max_refresh() -> int:
+    data = produce_master.load_hajime_legend()
+    scen = (data or {}).get("scenario") or {}
+    try:
+        return int(scen.get("max_refresh_count") or LEGEND_DEFAULT_MAX_REFRESH)
+    except (TypeError, ValueError):
+        return LEGEND_DEFAULT_MAX_REFRESH
+
 
 # Non-Legend difficulties that `produce-play` must never select (includes PP-OCR truncations).
 _SKIPPED_DIFFICULTIES: tuple[str, ...] = (
@@ -1307,6 +1318,7 @@ class WeekStatus:
             if state.idol:
                 status["idol"] = state.idol
             status["stat_weights"] = dict(state.stat_weights)
+            status["rests_left"] = state.rests_left()
             status["drinks"] = list(state.drinks)
             status["deck"] = list(state.deck)
         else:
@@ -1958,6 +1970,7 @@ class ProduceState:
     custom_cards: dict[str, dict[str, Any]] = field(default_factory=dict)
     consult_upgrade_count: int = 0
     consult_delete_count: int = 0
+    rest_weeks: list[int] = field(default_factory=list)
     consult_bought_slots: list[list[int]] = field(default_factory=list)
     consult_selected_target: dict[str, Any] | None = None
     consult_pending_confirm: dict[str, Any] | None = None
@@ -2262,6 +2275,15 @@ class ProduceState:
             )
         return cfg
 
+    def note_rest(self, kind: Any) -> None:
+        """Record this week as a 休む week when the confirmed schedule tile is a rest (once per week)."""
+        if kind == "rest" and self.week not in self.rest_weeks:
+            self.rest_weeks.append(self.week)
+
+    def rests_left(self) -> int:
+        """休む uses left: masterdata `max_refresh_count` minus the weeks a rest was confirmed."""
+        return max(0, _legend_max_refresh() - len(self.rest_weeks))
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "run_id": self.run_id,
@@ -2291,6 +2313,7 @@ class ProduceState:
             "custom_cards": {str(k): dict(v) for k, v in self.custom_cards.items()},
             "consult_upgrade_count": self.consult_upgrade_count,
             "consult_delete_count": self.consult_delete_count,
+            "rest_weeks": list(self.rest_weeks),
             "last_battle_spec": self.last_battle_spec,
             "final_rank": self.final_rank,
             "final_score": self.final_score,
@@ -2354,6 +2377,7 @@ class ProduceState:
             custom_cards=custom_cards,
             consult_upgrade_count=int(raw.get("consult_upgrade_count") or 0),
             consult_delete_count=int(raw.get("consult_delete_count") or 0),
+            rest_weeks=[int(w) for w in (raw.get("rest_weeks") or ())],
             last_battle_spec=(
                 dict(raw["last_battle_spec"])
                 if isinstance(raw.get("last_battle_spec"), Mapping)
@@ -3469,6 +3493,8 @@ def scout_scene(
             None,
         )
         if selec_el is not None:
+            if st.last_week_pick is not None and st.last_week_pick.get("week") == st.week:
+                st.note_rest(st.last_week_pick.get("kind"))
             st.last_week_pick = None
             pt = [round(selec_el.centre[0], 4), round(max(0.60, selec_el.centre[1] - 0.08), 4)]
             result["recommendation"] = {"kind": "confirm_selected", "reason": "confirm already-selected schedule tile"}
@@ -3476,6 +3502,7 @@ def scout_scene(
             return result
         selected_opt = next((o for o in ws.options if o.kind != "exam" and o.el.state == "selected"), None)
         if selected_opt is not None:
+            st.note_rest(selected_opt.kind)
             st.last_week_pick = None
             result["recommendation"] = {
                 "kind": "confirm_selected",
@@ -3515,6 +3542,7 @@ def scout_scene(
             )
             st.last_week_pick = None
             if matched_opt is not None:
+                st.note_rest(matched_opt.kind)
                 result["recommendation"] = {
                     "kind": "confirm_selected",
                     "stat": matched_opt.stat,
@@ -6315,6 +6343,7 @@ async def _run_battle_handoff(
         battle_spec["items"] = list(known_items)
         if state.plan:
             battle_spec["plan"] = state.plan
+        battle_spec["battle_utility"] = _battle_utility_for(state, battle_spec, eff_lesson)
 
     state.last_battle_spec = battle_spec
     objective = "lesson" if eff_lesson else "mean"
@@ -6369,6 +6398,31 @@ async def _run_battle_handoff(
         state.max_stamina = max(state.max_stamina, int(mirror.s.max_stamina))
     state.updated_at = time.time()
     return outcome
+
+
+def _battle_utility_for(state: ProduceState, battle_spec: Mapping[str, Any], is_lesson: bool) -> dict[str, Any] | None:
+    """Week-aware `BattleUtility` for this battle (Rust `battle_utility_for_week`), or `None` if gk_py lacks it.
+
+    Lessons price surviving HP at `marginal_hp_eval` and unused drinks at 200; the Midterm maps score through
+    the Legend midterm curve with the pass line (`pass_target_score`) and +504 clear bonus; the Final uses the
+    Legend final curve. Midterm/Final put no value on surviving HP or drinks.
+    """
+    week = int(battle_spec.get("week") or state.week)
+    fail_score = 0 if is_lesson else int(battle_spec.get("pass_target_score") or 0)
+    try:
+        return produce_pick.battle_utility_for_week(
+            week,
+            is_lesson=is_lesson,
+            stamina=int(state.stamina),
+            max_stamina=int(state.max_stamina),
+            rests_left=state.rests_left(),
+            fail_score=fail_score if battle_spec.get("kind") == "midterm" else 0,
+            total_weeks=int(state.total_weeks or LEGEND_TOTAL_WEEKS),
+            midterm_week=int(state.midterm_week or LEGEND_MIDTERM_WEEK),
+        )
+    except (AttributeError, TypeError, ValueError) as e:  # an older libgk_py.so without the binding
+        log.warning("battle utility unavailable: %s", e)
+        return None
 
 
 UNKNOWN_LOADING_RETRY_SLEEP_S = 0.55
