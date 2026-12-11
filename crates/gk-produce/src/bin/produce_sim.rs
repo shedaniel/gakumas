@@ -7,8 +7,34 @@ use std::process;
 use gk_exam::DistillModel;
 use gk_produce::rating::PRODUCE_GRADE_THRESHOLDS;
 use gk_produce::sim::{
-    ChallengeLoadout, ProduceSimConfig, ProduceSimEnv, run_batch,
+    BatchSummary, ChallengeLoadout, ProduceRunResult, ProduceSimConfig, ProduceSimEnv,
+    SupportLoadout, run_batch,
 };
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SupportPreset {
+    Default,
+    AgitatoLive,
+}
+
+impl SupportPreset {
+    fn from_str(s: &str) -> Result<Self, String> {
+        match s.trim().to_lowercase().as_str() {
+            "default" | "bare" => Ok(Self::Default),
+            "agitato-live" | "agitato_live" => Ok(Self::AgitatoLive),
+            other => Err(format!(
+                "unknown --preset `{other}` (expected default or agitato-live)"
+            )),
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::AgitatoLive => "agitato-live (+250 stats, 36 HP, +45% SP, +15% para, 3 Sense SSR memories)",
+        }
+    }
+}
 
 struct CliArgs {
     idol: String,
@@ -19,8 +45,11 @@ struct CliArgs {
     model_path: Option<PathBuf>,
     data_dir: Option<PathBuf>,
     rules_dir: Option<PathBuf>,
+    preset: SupportPreset,
     trace: bool,
     no_challenge_items: bool,
+    no_hp_opt: bool,
+    compare_hp_opt: bool,
 }
 
 fn print_help() {
@@ -40,8 +69,11 @@ OPTIONS:
     --model <PATH>           Path to q_v2.npz (auto-detected if omitted)
     --data-dir <PATH>        Path to data/ or data/master/ containing produce_hajime_legend.json
     --rules-dir <PATH>       Path to rules/ containing cards.json/drinks.json/items.json
+    --preset <NAME>          Support preset: default | agitato-live (default: default)
     --trace                  Print the 18-week trace for run 0
     --no-challenge-items     Disable +90 Challenge P-items (ablation mode)
+    --no-hp-opt              Disable BattleUtility & dynamic v_hp (baseline ablation mode)
+    --compare-hp-opt         Run CRN-paired A/B comparison (baseline vs BattleUtility + v_hp)
     -h, --help               Show this help"
     );
 }
@@ -56,8 +88,11 @@ fn parse_args() -> Result<CliArgs, String> {
         model_path: None,
         data_dir: None,
         rules_dir: None,
+        preset: SupportPreset::Default,
         trace: false,
         no_challenge_items: false,
+        no_hp_opt: false,
+        compare_hp_opt: false,
     };
 
     let args: Vec<String> = env::args().skip(1).collect();
@@ -70,8 +105,10 @@ fn parse_args() -> Result<CliArgs, String> {
             }
             "--trace" => cfg.trace = true,
             "--no-challenge-items" => cfg.no_challenge_items = true,
+            "--no-hp-opt" => cfg.no_hp_opt = true,
+            "--compare-hp-opt" => cfg.compare_hp_opt = true,
             flag @ ("--idol" | "--runs" | "--deals" | "--seed" | "--workers" | "--model"
-            | "--data-dir" | "--rules-dir") => {
+            | "--data-dir" | "--rules-dir" | "--preset") => {
                 i += 1;
                 let val = args
                     .get(i)
@@ -101,6 +138,7 @@ fn parse_args() -> Result<CliArgs, String> {
                     "--model" => cfg.model_path = Some(PathBuf::from(val)),
                     "--data-dir" => cfg.data_dir = Some(PathBuf::from(val)),
                     "--rules-dir" => cfg.rules_dir = Some(PathBuf::from(val)),
+                    "--preset" => cfg.preset = SupportPreset::from_str(val)?,
                     _ => unreachable!(),
                 }
             }
@@ -225,31 +263,22 @@ fn main() {
         }
     });
 
-    let cfg = ProduceSimConfig {
+    let support = match args.preset {
+        SupportPreset::Default => None,
+        SupportPreset::AgitatoLive => Some(SupportLoadout::agitato_live_preset()),
+    };
+    let base_cfg = ProduceSimConfig {
         idol: args.idol.clone(),
+        support,
         challenge: if args.no_challenge_items {
             Some(ChallengeLoadout::disabled())
         } else {
             None
         },
         deals: args.deals.max(1),
+        use_battle_utility: !args.no_hp_opt,
         record_trace: args.trace,
         ..ProduceSimConfig::default()
-    };
-
-    let (results, summary) = match run_batch(
-        &env,
-        &cfg,
-        model.as_ref(),
-        args.runs.max(1),
-        args.seed,
-        args.workers,
-    ) {
-        Ok(x) => x,
-        Err(e) => {
-            eprintln!("simulation error: {e}");
-            process::exit(1);
-        }
     };
 
     let policy_label = match (&model, &model_path) {
@@ -270,8 +299,117 @@ fn main() {
         "enabled".to_string()
     };
 
+    if args.compare_hp_opt {
+        let mut cfg_base = base_cfg.clone();
+        cfg_base.use_battle_utility = false;
+        cfg_base.record_trace = false;
+        let mut cfg_opt = base_cfg.clone();
+        cfg_opt.use_battle_utility = true;
+
+        let (res_base, sum_base) = match run_batch(
+            &env,
+            &cfg_base,
+            model.as_ref(),
+            args.runs.max(1),
+            args.seed,
+            args.workers,
+        ) {
+            Ok(x) => x,
+            Err(e) => {
+                eprintln!("simulation error (baseline): {e}");
+                process::exit(1);
+            }
+        };
+        let (res_opt, sum_opt) = match run_batch(
+            &env,
+            &cfg_opt,
+            model.as_ref(),
+            args.runs.max(1),
+            args.seed,
+            args.workers,
+        ) {
+            Ok(x) => x,
+            Err(e) => {
+                eprintln!("simulation error (hp-opt): {e}");
+                process::exit(1);
+            }
+        };
+
+        println!("=== 初 レジェンド CRN A/B Ablation (Baseline vs BattleUtility + v_hp) ===");
+        println!("Idol:      {}", res_opt.first().map(|r| r.idol.as_str()).unwrap_or(&args.idol));
+        println!("Preset:    {}", args.preset.label());
+        println!("Policy:    {policy_label}");
+        println!("Challenge: {challenge_label}");
+        println!(
+            "Runs:      {} (CRN paired, deals={}, seed={}, workers={})",
+            sum_opt.count,
+            args.deals.max(1),
+            args.seed,
+            args.workers
+        );
+        println!();
+        print_summary_block("Baseline (--no-hp-opt)", &sum_base);
+        println!();
+        print_summary_block("BattleUtility + v_hp", &sum_opt);
+        println!();
+
+        let diffs: Vec<f64> = res_opt
+            .iter()
+            .zip(res_base.iter())
+            .map(|(o, b)| (o.eval_score - b.eval_score) as f64)
+            .collect();
+        let n = diffs.len().max(1) as f64;
+        let mean_diff = diffs.iter().sum::<f64>() / n;
+        let var = if diffs.len() > 1 {
+            diffs.iter().map(|d| (d - mean_diff).powi(2)).sum::<f64>() / (diffs.len() - 1) as f64
+        } else {
+            0.0
+        };
+        let se = (var / n).sqrt();
+        let wins = diffs.iter().filter(|&&d| d > 0.0).count();
+        let ties = diffs.iter().filter(|&&d| d == 0.0).count();
+        let losses = diffs.len() - wins - ties;
+        println!(
+            "CRN Paired Delta (BattleUtility+v_hp - Baseline): {mean_diff:+.1} ± {se:.1} 評価値 | W/T/L = {wins}/{ties}/{losses}"
+        );
+        println!(
+            "Midterm Pass Δ: {:+.1}% | Final Pass Δ: {:+.1}% | Mean Rests Δ: {:+.2}",
+            (sum_opt.midterm_pass_rate - sum_base.midterm_pass_rate) * 100.0,
+            (sum_opt.final_pass_rate - sum_base.final_pass_rate) * 100.0,
+            sum_opt.mean_rests_used - sum_base.mean_rests_used,
+        );
+        if args.trace {
+            print_trace(&res_opt);
+        }
+        return;
+    }
+
+    let (results, summary) = match run_batch(
+        &env,
+        &base_cfg,
+        model.as_ref(),
+        args.runs.max(1),
+        args.seed,
+        args.workers,
+    ) {
+        Ok(x) => x,
+        Err(e) => {
+            eprintln!("simulation error: {e}");
+            process::exit(1);
+        }
+    };
+
     println!("=== 初 レジェンド Produce Simulator ===");
     println!("Idol:      {}", results.first().map(|r| r.idol.as_str()).unwrap_or(&args.idol));
+    println!("Preset:    {}", args.preset.label());
+    println!(
+        "Mode:      {}",
+        if base_cfg.use_battle_utility {
+            "BattleUtility + v_hp"
+        } else {
+            "Baseline (--no-hp-opt)"
+        }
+    );
     println!("Policy:    {policy_label}");
     println!("Challenge: {challenge_label}");
     println!(
@@ -282,6 +420,15 @@ fn main() {
         args.workers
     );
     println!();
+    print_summary_block("Results", &summary);
+
+    if args.trace {
+        print_trace(&results);
+    }
+}
+
+fn print_summary_block(label: &str, summary: &BatchSummary) {
+    println!("[{label}]");
     println!(
         "Pass Rates: Midterm {:.1}% ({}/{}) | Final {:.1}% ({}/{})",
         summary.midterm_pass_rate * 100.0,
@@ -324,50 +471,48 @@ fn main() {
         summary.elapsed_secs,
         summary.count as f64 / summary.elapsed_secs.max(1e-6)
     );
-
-    println!();
-    print!("Grades:    ");
+    print!("Grades:     ");
     let mut first = true;
-    for &(_, label) in PRODUCE_GRADE_THRESHOLDS.iter().rev() {
-        if let Some(&cnt) = summary.grade_counts.get(label) {
+    for &(_, glabel) in PRODUCE_GRADE_THRESHOLDS.iter().rev() {
+        if let Some(&cnt) = summary.grade_counts.get(glabel) {
             if !first {
                 print!(" | ");
             }
-            print!("{label}: {cnt}");
+            print!("{glabel}: {cnt}");
             first = false;
         }
     }
     println!();
+}
 
-    if args.trace {
-        if let Some(r0) = results.first() {
-            println!();
+fn print_trace(results: &[ProduceRunResult]) {
+    if let Some(r0) = results.first() {
+        println!();
+        println!(
+            "=== Run 0 Trace (seed={}, eval={} [{}], mid={} #{}, fin={} #{}) ===",
+            r0.seed,
+            r0.eval_score,
+            r0.grade,
+            r0.midterm_score,
+            r0.midterm_rank,
+            r0.final_score,
+            r0.final_rank
+        );
+        for w in &r0.trace {
             println!(
-                "=== Run 0 Trace (seed={}, eval={} [{}], mid={} #{}, fin={} #{}) ===",
-                r0.seed,
-                r0.eval_score,
-                r0.grade,
-                r0.midterm_score,
-                r0.midterm_rank,
-                r0.final_score,
-                r0.final_rank
+                "W{:02} [{:<10}] HP {:>2}/{:<2} P={:<4} Deck={:<2} Vo/Da/Vi={}/{}/{} Drinks={:?} | {}",
+                w.week,
+                w.action,
+                w.stamina,
+                w.max_stamina,
+                w.p_points,
+                w.deck_size,
+                w.stats[0],
+                w.stats[1],
+                w.stats[2],
+                w.drinks,
+                w.detail
             );
-            for w in &r0.trace {
-                println!(
-                    "W{:02} [{:<10}] HP {:>2}/{:<2} P={:<4} Deck={:<2} Vo/Da/Vi={}/{}/{} Drinks={:?} | {}",
-                    w.week,
-                    w.action,
-                    w.stamina,
-                    w.max_stamina,
-                    w.p_points,
-                    w.deck_size,
-                    w.stats[0],
-                    w.stats[1],
-                    w.stats[2],
-                    w.drinks,
-                    w.detail
-                );
-            }
         }
     }
 }
