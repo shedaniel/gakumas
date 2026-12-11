@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gk_exam::{
-    BattleUtility, CardPool, DistillModel, ExamRng, ForcedChoice, Objective, OptionKey, Rng,
+    BattleUtility, CardPool, SupportUpgrade, DistillModel, ExamRng, ForcedChoice, Objective, OptionKey, Rng,
     SearchConfig, StageSetup, build_keyed_state, evaluate, legal_actions, lesson_effective_end_hp,
     quantile_sorted, shuffle_pile, step,
 };
@@ -32,6 +32,11 @@ use crate::pick::{
     RolloutOptions, WeekHeuristicParams, WeekOptionInput, WeekStatus, add_card_to_deck,
     battle_utility_for_week, default_turns, exam_turns, idol_stat_weights_from_info, rank_cards, rank_customs,
     rank_deletes, rank_drinks, rank_event_choices, rank_upgrades, recommend_week_action,
+};
+use crate::loadout::{
+    BattleEnchant, BattleUpgradeSpec, EnchantAt, EventEffect, LoadoutCatalogs, MapEvent, MapTrigger,
+    MasterCardIndex, SupportEventSpec, parse_map_item_text, support_event_window,
+    SUPPORT_EVENT_FIRE_P,
 };
 use crate::rating::{
     EvalBreakdown, eval_legend, final_rank_stat_bonus, grade_for_eval, midterm_rank_stat_bonus,
@@ -178,6 +183,34 @@ impl CustomCatalog {
 
     pub fn get(&self, card_name: &str) -> Option<&CustomCardEntry> {
         self.entries.get(card_name)
+    }
+
+    /// The rule of `card_name` customised to `picks` (option levels, as `customs.json`
+    /// variants), applied one step at a time from `base_rule`. `None` when unreachable.
+    pub fn rule_for_picks(
+        &self,
+        card_name: &str,
+        base_rule: &CardRule,
+        picks: &[usize],
+    ) -> Option<CardRule> {
+        let entry = self.entries.get(card_name)?;
+        if picks.len() != entry.options.len() {
+            return None;
+        }
+        let mut cur = vec![0usize; picks.len()];
+        let mut rule = base_rule.clone();
+        while cur != picks {
+            let i = (0..picks.len()).find(|&i| cur[i] < picks[i])?;
+            let mut want = cur.clone();
+            want[i] += 1;
+            let (_, next, _, r) = self
+                .next_steps(card_name, &rule, &cur, i32::MAX)
+                .into_iter()
+                .find(|s| s.1 == want)?;
+            cur = next;
+            rule = r;
+        }
+        Some(rule)
     }
 
     /// Generate the next single-step customization variants `(step_label, next_picks, cost, CardRule)`
@@ -831,6 +864,34 @@ pub struct SupportLoadout {
     pub support_items: Vec<String>,
     /// Whether the idol's signature P-item starts already upgraded (`+`).
     pub signature_item_upgraded: bool,
+    /// Per-stat SP lesson rate bonus in percentage points (real support cards). When set it
+    /// replaces `sp_rate_bonus_pct`.
+    #[serde(default)]
+    pub sp_rate_by_stat: Option<StatMap>,
+    /// In-battle card upgrades (スキルカードサポート), one per equipped support card.
+    #[serde(default)]
+    pub battle_upgrades: Vec<BattleUpgradeSpec>,
+    /// Produce-map skills (support card skills, memory abilities).
+    #[serde(default)]
+    pub triggers: Vec<MapTrigger>,
+    /// Support events (fire in order, at random weeks; `loadout::support_event_window`).
+    #[serde(default)]
+    pub events: Vec<SupportEventSpec>,
+    /// Memory abilities that put a status on the player at lesson / exam start.
+    #[serde(default)]
+    pub battle_enchants: Vec<BattleEnchant>,
+    /// Customisation picks of memory cards (`customs.json` option levels), by deck name.
+    #[serde(default)]
+    pub memory_customs: BTreeMap<String, Vec<usize>>,
+    /// Memory cards that drop after the midterm (`EndAuditionMid`).
+    #[serde(default)]
+    pub memory_cards_after_midterm: Vec<String>,
+    /// 相談 P-drink discount in %.
+    #[serde(default)]
+    pub drink_discount_pct: f64,
+    /// Effects of the loadout the simulator does not model.
+    #[serde(default)]
+    pub notes: Vec<String>,
 }
 
 impl Default for SupportLoadout {
@@ -844,6 +905,15 @@ impl Default for SupportLoadout {
             memory_cards: Vec::new(),
             support_items: Vec::new(),
             signature_item_upgraded: false,
+            sp_rate_by_stat: None,
+            battle_upgrades: Vec::new(),
+            triggers: Vec::new(),
+            events: Vec::new(),
+            battle_enchants: Vec::new(),
+            memory_customs: BTreeMap::new(),
+            memory_cards_after_midterm: Vec::new(),
+            drink_discount_pct: 0.0,
+            notes: Vec::new(),
         }
     }
 }
@@ -909,6 +979,7 @@ impl SupportLoadout {
             ],
             support_items: Vec::new(),
             signature_item_upgraded: false,
+            ..Self::default()
         }
     }
 }
@@ -1261,6 +1332,31 @@ pub struct ProduceRunResult {
     pub trace: Vec<WeekTrace>,
     #[serde(default)]
     pub exams: Vec<ExamTrace>,
+    /// Every skill card that entered the deck (week 0 = the starting deck).
+    #[serde(default)]
+    pub acquisitions: Vec<CardAcquisition>,
+    /// Every skill card offered (lesson / 授業 / おでかけ / 活動支給 rewards, 相談 shelves,
+    /// challenge picks), base name, by week.
+    #[serde(default)]
+    pub offers: Vec<CardOffer>,
+}
+
+/// A skill card entering the deck.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardAcquisition {
+    /// Base name (no `+`).
+    pub card: String,
+    pub week: u32,
+    pub upgraded: bool,
+    /// `start`, `memory`, `pick`, `shop`, `change`, `event`, `upgrade`.
+    pub source: String,
+}
+
+/// A skill card offered to the player.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardOffer {
+    pub card: String,
+    pub week: u32,
 }
 
 /// Aggregated statistics over a batch of simulated produce runs.
@@ -1379,7 +1475,12 @@ fn rarity_slot(rarity: &str) -> Option<usize> {
 }
 
 impl CardPools {
-    fn build(plan: &str, cards: &BTreeMap<String, Card>, master: &ProduceMaster) -> Self {
+    fn build(
+        plan: &str,
+        cards: &BTreeMap<String, Card>,
+        master: &ProduceMaster,
+        pool_names: Option<&HashSet<String>>,
+    ) -> Self {
         let mut sig_cards: HashSet<String> = HashSet::new();
         for idol in master.idols.values() {
             if !idol.signature_card_name.is_empty() {
@@ -1400,6 +1501,10 @@ impl CardPools {
                 continue;
             }
             if card.plan != plan && card.plan != "フリー" {
+                continue;
+            }
+            // Support-event and idol-own cards never appear in random offers.
+            if pool_names.is_some_and(|p| !p.contains(name.as_str())) {
                 continue;
             }
             let Some(ri) = rarity_slot(&card.rarity) else {
@@ -1581,6 +1686,12 @@ pub struct ProduceSimEnv {
     pub drinks: BTreeMap<String, Drink>,
     pub items: BTreeMap<String, ItemRule>,
     pub customs: Option<CustomCatalog>,
+    /// `master/cards.json` id index (offer pools exclude support-event / idol-own cards).
+    pub card_index: Option<MasterCardIndex>,
+    /// Support card / memory catalogs (`supports.json`, `memories.json`), when extracted.
+    pub catalogs: Option<LoadoutCatalogs>,
+    /// Base names the random rewards can offer (from `card_index`).
+    pub offer_pool: Option<HashSet<String>>,
 }
 
 impl ProduceSimEnv {
@@ -1610,6 +1721,15 @@ impl ProduceSimEnv {
         } else {
             None
         };
+        let card_index = fs::read_to_string(mdir.join("cards.json"))
+            .ok()
+            .and_then(|raw| MasterCardIndex::from_json(&raw).ok());
+        let catalogs = if mdir.join("supports.json").is_file() && mdir.join("memories.json").is_file() {
+            Some(LoadoutCatalogs::load(mdir)?)
+        } else {
+            None
+        };
+        let offer_pool = card_index.as_ref().map(|ix| ix.offer_pool_names());
         Ok(Self {
             master,
             cards,
@@ -1617,6 +1737,9 @@ impl ProduceSimEnv {
             drinks,
             items,
             customs,
+            card_index,
+            catalogs,
+            offer_pool,
         })
     }
 }
@@ -1667,9 +1790,357 @@ struct SimState<'a> {
     exam_start_fullpower_param: i32,
     exam_start_score_boost_pct: f64,
     exam_log: Vec<ExamTrace>,
+
+    // ── real loadout state ──
+    seed: u64,
+    /// World randomness (offers, SP rolls, upgrade rolls, trigger / enchant procs), reseeded
+    /// per week so loadouts compared on the same seed see the same world (CRN).
+    world_rng: Rng,
+    /// Loadout-specific randomness (trigger / enchant procs), its own stream so a loadout's
+    /// extra draws never shift the world stream.
+    proc_rng: Rng,
+    week: u32,
+    trig_counts: Vec<u32>,
+    item_triggers: Vec<MapTrigger>,
+    item_counts: Vec<u32>,
+    /// P-items gained during the produce (support events).
+    held_items: Vec<String>,
+    /// Week → indices into `support.events`.
+    event_weeks: BTreeMap<u32, Vec<usize>>,
+    /// P-point gain of the lesson being closed (base for `p_point_pct` triggers).
+    lesson_pp_base: i32,
+    decision_counter: u64,
+    /// Stat of the lesson being played (in-battle support upgrades).
+    lesson_stat: Option<usize>,
+    acquisitions: Vec<CardAcquisition>,
+    offers: Vec<CardOffer>,
+}
+
+/// SplitMix64 finalizer over `(seed, a, b)`: independent per-week / per-source streams.
+fn mix_seed(seed: u64, a: u64, b: u64) -> u64 {
+    let mut z = seed
+        ^ a.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ b.wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+fn fnv1a(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in s.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+fn base_name(n: &str) -> &str {
+    n.trim_end_matches('+')
 }
 
 impl<'a> SimState<'a> {
+    /// Start `week`: reseed the decision and world streams, then run its support events.
+    fn begin_week(&mut self, week: u32) {
+        self.week = week;
+        self.decision_counter = 0;
+        self.rng = Rng::seed_from_u64(mix_seed(self.seed, week as u64, 0));
+        self.world_rng = Rng::seed_from_u64(mix_seed(self.seed, week as u64, 1));
+        self.proc_rng = Rng::seed_from_u64(mix_seed(self.seed, week as u64, 4));
+        if let Some(evs) = self.event_weeks.get(&week).cloned() {
+            for i in evs {
+                // Events draw (random upgrade / change) from their own stream.
+                let ev_seed = mix_seed(
+                    self.seed,
+                    fnv1a(&self.support.events[i].source),
+                    100 + self.support.events[i].number as u64,
+                );
+                let saved = std::mem::replace(&mut self.world_rng, Rng::seed_from_u64(ev_seed));
+                self.apply_support_event(i);
+                self.world_rng = saved;
+            }
+        }
+    }
+
+    /// Draw which support events fire and when: each card's events in order, each firing with
+    /// `SUPPORT_EVENT_FIRE_P` after the previous one, in its `support_event_window`, never on
+    /// an exam week. Seeded per card so other cards do not shift it.
+    fn schedule_support_events(&mut self) {
+        let mid = self.env.master.midterm_week();
+        let fin = self.env.master.final_week();
+        let mut by_source: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        for (i, e) in self.support.events.iter().enumerate() {
+            by_source.entry(e.source.clone()).or_default().push(i);
+        }
+        for (source, mut idxs) in by_source {
+            idxs.sort_by_key(|&i| self.support.events[i].number);
+            let mut rng = Rng::seed_from_u64(mix_seed(self.seed, fnv1a(&source), 7));
+            let mut prev = 0u32;
+            for i in idxs {
+                let (lo, hi) = support_event_window(self.support.events[i].number);
+                if rng.next_f64() >= SUPPORT_EVENT_FIRE_P {
+                    break;
+                }
+                let weeks: Vec<u32> = (lo.max(prev + 1)..=hi)
+                    .filter(|&w| w != mid && w != fin)
+                    .collect();
+                if weeks.is_empty() {
+                    break;
+                }
+                let w = weeks[rng.gen_range(weeks.len())];
+                self.event_weeks.entry(w).or_default().push(i);
+                prev = w;
+            }
+        }
+    }
+
+    fn apply_support_event(&mut self, i: usize) {
+        let ev = self.support.events[i].clone();
+        for eff in &ev.effects {
+            match eff {
+                EventEffect::Stat { idx, amount } => {
+                    let v = ((*amount as f64) * (1.0 + ev.param_up)).round() as i32;
+                    self.add_stat(["vo", "da", "vi"][(*idx).min(2)], v);
+                }
+                EventEffect::PPoints { amount } => {
+                    self.p_points += ((*amount as f64) * (1.0 + ev.p_point_up)).round() as i32;
+                }
+                EventEffect::Stamina { amount } => {
+                    let v = ((*amount as f64) * (1.0 + ev.stamina_up)).round() as i32;
+                    self.apply_stamina_delta(v);
+                }
+                EventEffect::Card { name } => {
+                    if self.env.cards.contains_key(name) {
+                        self.acquire_card_from(name, "event");
+                    }
+                }
+                EventEffect::Item { name } => self.gain_item(name),
+                EventEffect::Drink { name } => {
+                    if self.drinks.len() < DEFAULT_MAX_DRINK_SLOTS && self.env.drinks.contains_key(name) {
+                        self.drinks.push(name.clone());
+                        self.fire(MapEvent::DrinkGet);
+                    }
+                }
+                EventEffect::Upgrade { select } => self.upgrade_one(*select),
+                EventEffect::ChangeStarter => {
+                    if let Some(pos) = self
+                        .deck
+                        .iter()
+                        .position(|c| c.contains("基本") && !c.ends_with('+'))
+                    {
+                        let offers = self.offer_cards(None, false, 1);
+                        if let Some(new_card) = offers.first().cloned() {
+                            self.change_card(pos, &new_card);
+                        }
+                    }
+                }
+                EventEffect::DeleteTrouble => {
+                    let env = self.env;
+                    if let Some(pos) = self.deck.iter().position(|c| {
+                        env.cards
+                            .get(c.as_str())
+                            .is_some_and(|x| x.card_type == CardType::Trouble)
+                    }) {
+                        let old = self.deck.remove(pos);
+                        self.fire(MapEvent::CardDelete(&old));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Gain a P-item: battle rules join the battle items, a produce-map text becomes a trigger.
+    fn gain_item(&mut self, name: &str) {
+        self.held_items.push(name.to_string());
+        if let Some(ir) = self.env.items.get(name) {
+            let has_unknown = ir.rules.iter().any(|e| matches!(e, Effect::Unknown { .. }));
+            if has_unknown || ir.rules.is_empty() {
+                let text: String = ir.source_text.concat();
+                if let Some(t) = parse_map_item_text(&format!("item:{name}"), &text) {
+                    self.item_triggers.push(t);
+                    self.item_counts.push(0);
+                }
+            }
+        }
+        self.fire(MapEvent::ItemGet);
+    }
+
+    /// Upgrade one non-upgraded card: the best by `rank_upgrades` when `select`, else random.
+    fn upgrade_one(&mut self, select: bool) {
+        let env = self.env;
+        let cands: Vec<usize> = self
+            .deck
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| {
+                !c.ends_with('+')
+                    && env.cards.contains_key(&format!("{c}+"))
+                    && env
+                        .cards
+                        .get(c.as_str())
+                        .is_some_and(|x| x.card_type != CardType::Trouble)
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if cands.is_empty() {
+            return;
+        }
+        let pos = if select {
+            let spec = self.eval_stage_spec(self.week);
+            let opts = self.rollout_opts();
+            rank_upgrades(&spec, None, &env.cards, &env.drinks, Some(&env.master), opts, self.model)
+                .ok()
+                .and_then(|r| r.into_iter().find_map(|x| x.candidate))
+                .and_then(|name| self.deck.iter().position(|c| *c == name))
+                .unwrap_or(cands[0])
+        } else {
+            cands[self.world_rng.gen_range(cands.len())]
+        };
+        self.upgrade_card(pos);
+    }
+
+    fn upgrade_card(&mut self, pos: usize) {
+        let up = format!("{}+", base_name(&self.deck[pos]));
+        self.deck[pos] = up.clone();
+        self.acquisitions.push(CardAcquisition {
+            card: base_name(&up).to_string(),
+            week: self.week,
+            upgraded: true,
+            source: "upgrade".to_string(),
+        });
+        self.fire(MapEvent::CardUpgrade(&up));
+    }
+
+    fn change_card(&mut self, pos: usize, new_card: &str) {
+        let old = std::mem::replace(&mut self.deck[pos], new_card.to_string());
+        self.acquisitions.push(CardAcquisition {
+            card: base_name(new_card).to_string(),
+            week: self.week,
+            upgraded: new_card.ends_with('+'),
+            source: "change".to_string(),
+        });
+        self.fire(MapEvent::CardChange(&old));
+    }
+
+    /// Three reward cards from the plan pools (world stream), logged as offers.
+    fn offer_cards(&mut self, family: Option<&str>, allow_legend: bool, max_legend: usize) -> Vec<String> {
+        let env = self.env;
+        let offers =
+            self.card_pools
+                .sample_3(&mut self.world_rng, family, allow_legend, &self.deck, &env.cards, max_legend);
+        for o in offers.iter() {
+            self.offers.push(CardOffer {
+                card: base_name(o).to_string(),
+                week: self.week,
+            });
+        }
+        offers
+    }
+
+    /// Fire every loadout / held-item trigger listening to `ev`.
+    fn fire(&mut self, ev: MapEvent) {
+        let env = self.env;
+        let card = match ev {
+            MapEvent::CardGet(n)
+            | MapEvent::CardUpgrade(n)
+            | MapEvent::CardDelete(n)
+            | MapEvent::CardChange(n) => env.cards.get(n),
+            _ => None,
+        };
+        for i in 0..self.support.triggers.len() {
+            let t = &self.support.triggers[i];
+            if !t.fires_on(&ev, card) || (t.max_count > 0 && self.trig_counts[i] >= t.max_count) {
+                continue;
+            }
+            let t = t.clone();
+            if self.trigger_fires(&t) {
+                self.trig_counts[i] += 1;
+                self.apply_trigger(&t);
+            }
+        }
+        for i in 0..self.item_triggers.len() {
+            let t = &self.item_triggers[i];
+            if !t.fires_on(&ev, card) || (t.max_count > 0 && self.item_counts[i] >= t.max_count) {
+                continue;
+            }
+            let t = t.clone();
+            if self.trigger_fires(&t) {
+                self.item_counts[i] += 1;
+                self.apply_trigger(&t);
+            }
+        }
+    }
+
+    fn trigger_fires(&mut self, t: &MapTrigger) -> bool {
+        if let Some((idx, n)) = t.stat_min {
+            if self.stats[idx.min(2)] < n {
+                return false;
+            }
+        }
+        if t.deck_min.is_some_and(|n| self.deck.len() < n) {
+            return false;
+        }
+        if let Some((ref f, n)) = t.owned_min {
+            let env = self.env;
+            let have = self
+                .deck
+                .iter()
+                .filter(|c| f.matches(c, env.cards.get(c.as_str())))
+                .count();
+            if have < n {
+                return false;
+            }
+        }
+        // Always draw, so a rate change does not shift the rest of the proc stream.
+        let u = self.proc_rng.next_f64();
+        u < t.rate
+    }
+
+    fn apply_trigger(&mut self, t: &MapTrigger) {
+        for (i, k) in ["vo", "da", "vi"].iter().enumerate() {
+            if t.gains[i] > 0 {
+                self.add_stat(k, t.gains[i]);
+            }
+        }
+        if t.stamina != 0 {
+            self.apply_stamina_delta(t.stamina);
+        }
+        self.p_points += t.p_points;
+        if t.p_point_pct > 0.0 {
+            self.p_points += ((self.lesson_pp_base as f64) * t.p_point_pct / 100.0).round() as i32;
+        }
+        if t.drink_sr_plus && self.drinks.len() < DEFAULT_MAX_DRINK_SLOTS {
+            let d = self.drink_pools.sample_3(&mut self.proc_rng, true, false);
+            if let Some(name) = d.first() {
+                self.drinks.push(name.clone());
+                self.fire(MapEvent::DrinkGet);
+            }
+        }
+    }
+
+    /// Lesson / exam start statuses from memory abilities (rolled on the world stream).
+    fn enchant_effects(&mut self, lesson: Option<(usize, bool)>, exam_kind: Option<&str>) -> Vec<Effect> {
+        let mut out = Vec::new();
+        for i in 0..self.support.battle_enchants.len() {
+            let e = &self.support.battle_enchants[i];
+            let applies = match (&e.at, lesson, exam_kind) {
+                (EnchantAt::Lesson { stat, sp_only }, Some((st, sp)), _) => {
+                    stat.is_none_or(|x| x == st) && (!*sp_only || sp)
+                }
+                (EnchantAt::Exam { kind }, None, Some(k)) => kind.as_deref().is_none_or(|x| x == k),
+                _ => false,
+            };
+            if !applies {
+                continue;
+            }
+            let (rate, effects) = (e.rate, e.effects.clone());
+            if self.proc_rng.next_f64() < rate {
+                out.extend(effects);
+            }
+        }
+        out
+    }
+
     fn stats_map(&self) -> StatMap {
         StatMap::new(self.stats[0] as f64, self.stats[1] as f64, self.stats[2] as f64)
     }
@@ -1759,10 +2230,21 @@ impl<'a> SimState<'a> {
     }
 
     fn acquire_card(&mut self, name: &str) {
+        self.acquire_card_from(name, "pick");
+    }
+
+    fn acquire_card_from(&mut self, name: &str, source: &str) {
         let next = add_card_to_deck(&self.deck, name, &self.env.cards, &BTreeMap::new());
         if next.len() > self.deck.len() || next != self.deck {
             self.deck = next;
+            self.acquisitions.push(CardAcquisition {
+                card: base_name(name).to_string(),
+                week: self.week,
+                upgraded: name.ends_with('+'),
+                source: source.to_string(),
+            });
             self.on_card_acquired();
+            self.fire(MapEvent::CardGet(name));
         }
     }
 
@@ -1786,7 +2268,7 @@ impl<'a> SimState<'a> {
                 }
             }
         }
-        for name in &self.support.support_items {
+        for name in self.support.support_items.iter().chain(self.held_items.iter()) {
             if let Some(ir) = self.env.items.get(name) {
                 let effs: Vec<Effect> = ir
                     .rules
@@ -1904,7 +2386,14 @@ impl<'a> SimState<'a> {
     }
 
     fn rollout_opts(&mut self) -> RolloutOptions {
-        let seed0 = self.rng.next_u64();
+        // Keyed by (week, decision index), not by the stream position, so two loadouts that
+        // reach the same decision score it with the same rollouts.
+        self.decision_counter += 1;
+        let seed0 = mix_seed(
+            self.seed,
+            ((self.week as u64) << 20) | self.decision_counter,
+            3,
+        );
         RolloutOptions {
             deals: self.deals.max(1),
             seed0,
@@ -1963,6 +2452,7 @@ impl<'a> SimState<'a> {
             if let Some(best) = ranked.first() {
                 if best.candidate.is_some() {
                     self.drinks = best.resulting_drinks.clone();
+                    self.fire(MapEvent::DrinkGet);
                 }
             }
         }
@@ -2019,7 +2509,7 @@ impl<'a> SimState<'a> {
             type_counts: None,
             mult_by_type: mults.as_array(),
         };
-        let battle_seed = self.rng.next_u64();
+        let battle_seed = mix_seed(self.seed, ((self.week as u64) << 20) | 0xF_FFFF, 2);
         let (mut s, mut brng) = build_keyed_state(pool, &deck_ids, &setup, battle_seed, false);
 
         let drink_slots: Vec<Option<Arc<Drink>>> = self
@@ -2037,6 +2527,20 @@ impl<'a> SimState<'a> {
         if let Some(u) = utility {
             s.set_utility(Some(u));
         }
+        // スキルカードサポート: in a lesson only the supports of its stat (and assists) roll; in
+        // an exam each support rolls on turns of its type.
+        let tt_of = |i: usize| [TurnType::Vo, TurnType::Da, TurnType::Vi][i.min(2)];
+        let ups: Vec<SupportUpgrade> = self
+            .support
+            .battle_upgrades
+            .iter()
+            .filter(|u| !is_lesson || u.stat.is_none() || u.stat == self.lesson_stat)
+            .map(|u| SupportUpgrade {
+                permil: u.permil,
+                turn_type: if is_lesson { None } else { u.stat.map(tt_of) },
+            })
+            .collect();
+        s.set_support_upgrades(&ups);
 
         let obj = if is_lesson {
             Objective::Lesson
@@ -2222,9 +2726,7 @@ impl<'a> SimState<'a> {
         self.apply_stamina_delta(-cost);
         self.add_stat(st_key, stat_gain);
         if is_get {
-            let offers = self
-                .card_pools
-                .sample_3(&mut self.rng, Some(fam), false, &self.deck, &self.env.cards, 1);
+            let offers = self.offer_cards(Some(fam), false, 1);
             self.pick_card_from_3(week, &offers, true);
         } else {
             // 0-HP choice adds 眠気 and changes one card.
@@ -2237,33 +2739,20 @@ impl<'a> SimState<'a> {
                 .iter()
                 .position(|c| c.contains("の基本") && !c.ends_with('+'))
             {
-                let offers = self.card_pools.sample_3(
-                    &mut self.rng,
-                    Some(fam),
-                    false,
-                    &self.deck,
-                    &self.env.cards,
-                    1,
-                );
+                let offers = self.offer_cards(Some(fam), false, 1);
                 if let Some(new_card) = offers.first() {
-                    self.deck[pos] = new_card.clone();
+                    self.change_card(pos, new_card);
                 }
             }
         }
+        self.fire(MapEvent::SchoolEnd);
 
         // Challenge Slot 2 `school_end` trigger (up to 3×).
         let mut extra_detail = String::new();
         if let Some(ref sc_fam) = self.challenge.school_end_family.clone() {
             if self.school_end_triggers < 3 {
                 self.school_end_triggers += 1;
-                let offers = self.card_pools.sample_3(
-                    &mut self.rng,
-                    Some(sc_fam),
-                    false,
-                    &self.deck,
-                    &self.env.cards,
-                    1,
-                );
+                let offers = self.offer_cards(Some(sc_fam), false, 1);
                 self.pick_card_from_3(week, &offers, false);
                 if let Some(buff) = self.challenge.school_end_exam_buff {
                     self.grant_exam_buff(buff);
@@ -2284,28 +2773,47 @@ impl<'a> SimState<'a> {
     }
 
     fn execute_lesson_week(&mut self, week: u32, base_sp_rate: f64) -> (String, String) {
-        let sp_prob = (base_sp_rate + self.support.sp_rate_bonus_pct / 100.0).clamp(0.0, 1.0);
-        let is_sp = self.rng.next_f64() < sp_prob;
-
-        let ls = self
-            .env
-            .master
-            .lesson_spec(Some(week), is_sp, Some(&self.info.family), None)
-            .or_else(|| self.env.master.lesson_spec(Some(week), false, None, None));
-        let Some(ls) = ls else {
-            return ("レッスン".to_string(), "missing lesson spec".to_string());
+        // SP rolls: one shared roll for a legacy preset, one per stat for real support cards.
+        let sp_flags: [bool; 3] = match self.support.sp_rate_by_stat {
+            Some(by_stat) => {
+                let b = by_stat.as_array();
+                let mut f = [false; 3];
+                for (i, flag) in f.iter_mut().enumerate() {
+                    let p = (base_sp_rate + b[i] / 100.0).clamp(0.0, 1.0);
+                    *flag = self.world_rng.next_f64() < p;
+                }
+                f
+            }
+            None => {
+                let p = (base_sp_rate + self.support.sp_rate_bonus_pct / 100.0).clamp(0.0, 1.0);
+                [self.world_rng.next_f64() < p; 3]
+            }
         };
+        let spec_for = |sp: bool| {
+            self.env
+                .master
+                .lesson_spec(Some(week), sp, Some(&self.info.family), None)
+                .or_else(|| self.env.master.lesson_spec(Some(week), false, None, None))
+        };
+        let specs = [spec_for(sp_flags[0]), spec_for(sp_flags[1]), spec_for(sp_flags[2])];
+        if specs.iter().any(Option::is_none) {
+            return ("レッスン".to_string(), "missing lesson spec".to_string());
+        }
 
         // Pick which stat (Vo/Da/Vi) to train using `recommend_week_action`.
         let opts: Vec<WeekOptionInput> = ["vo", "da", "vi"]
             .iter()
-            .map(|&st| WeekOptionInput {
-                raw_label: None,
-                kind: Some(if is_sp { "sp_lesson" } else { "lesson" }.to_string()),
-                stat: Some(st.to_string()),
-                sp: is_sp,
-                stamina_cost: Some(ls.stamina_cost),
-                expected_gain: Some((ls.perfect_score + self.challenge.lesson_limit_up) as f64),
+            .enumerate()
+            .map(|(i, &st)| {
+                let ls = specs[i].as_ref().expect("checked");
+                WeekOptionInput {
+                    raw_label: None,
+                    kind: Some(if sp_flags[i] { "sp_lesson" } else { "lesson" }.to_string()),
+                    stat: Some(st.to_string()),
+                    sp: sp_flags[i],
+                    stamina_cost: Some(ls.stamina_cost),
+                    expected_gain: Some((ls.perfect_score + self.challenge.lesson_limit_up) as f64),
+                }
             })
             .collect();
         let wstatus = self.week_status(week);
@@ -2318,11 +2826,18 @@ impl<'a> SimState<'a> {
         .ok()
         .and_then(|r| r.stat)
         .unwrap_or_else(|| self.info.stat_bias.first().cloned().unwrap_or_else(|| "vi".to_string()));
+        let chosen_idx = stat_idx(&chosen_stat);
+        let is_sp = sp_flags[chosen_idx];
+        let ls = specs[chosen_idx].clone().expect("checked");
 
         let eff_perfect = (ls.perfect_score + self.challenge.lesson_limit_up) as i64;
         let eff_clear = ls.clear_score as i64;
         let events = compile_gimmicks(&ls.gimmicks);
-        let items = self.battle_item_effects(false);
+        let mut items = self.battle_item_effects(false);
+        let enchants = self.enchant_effects(Some((chosen_idx, is_sp)), None);
+        if !enchants.is_empty() {
+            items.push(enchants);
+        }
         let mults = StatMap::uniform(1.0);
         let turn_types = default_turns(mults, ls.turns as usize);
         let util = if self.use_battle_utility {
@@ -2341,7 +2856,8 @@ impl<'a> SimState<'a> {
             None
         };
 
-        let (score, end_hp, _) = self.run_battle(
+self.lesson_stat = Some(chosen_idx);
+                let (score, end_hp, _) = self.run_battle(
             ls.turns as usize,
             mults,
             turn_types,
@@ -2351,6 +2867,7 @@ impl<'a> SimState<'a> {
             Some(eff_perfect),
             util,
         );
+        self.lesson_stat = None;
         self.stamina = end_hp;
         if self.stamina < self.min_hp_reached {
             self.min_hp_reached = self.stamina;
@@ -2382,24 +2899,25 @@ impl<'a> SimState<'a> {
             }
             self.add_stat(st, gain);
         }
-        self.p_points += ls.p_point_gain.max(80);
+        let pp = ls.p_point_gain.max(80);
+        self.p_points += pp;
+        self.lesson_pp_base = pp;
+        self.fire(MapEvent::LessonEnd {
+            stat: chosen_idx,
+            sp: is_sp,
+        });
+        self.lesson_pp_base = 0;
 
-        let drink_cands = self.drink_pools.sample_3(&mut self.rng, false, is_sp);
+        let drink_cands = self.drink_pools.sample_3(&mut self.world_rng, false, is_sp);
         self.pick_drink_from_3(week, &drink_cands);
 
         let fam = if !self.info.family.is_empty() {
-            Some(self.info.family.as_str())
+            Some(self.info.family.clone())
         } else {
             None
         };
-        let card_cands = self.card_pools.sample_3(
-            &mut self.rng,
-            fam,
-            week >= 12,
-            &self.deck,
-            &self.env.cards,
-            self.env.master.scenario.settings.max_legend_card_count.max(1) as usize,
-        );
+        let max_legend = self.env.master.scenario.settings.max_legend_card_count.max(1) as usize;
+        let card_cands = self.offer_cards(fam.as_deref(), week >= 12, max_legend);
         self.pick_card_from_3(week, &card_cands, true);
 
         (
@@ -2418,7 +2936,7 @@ impl<'a> SimState<'a> {
         let rec_pct = if phase == "early" { 40.0 } else { 60.0 };
         self.recover_pct(rec_pct);
 
-        let drink_cands = self.drink_pools.sample_3(&mut self.rng, true, false);
+        let drink_cands = self.drink_pools.sample_3(&mut self.world_rng, true, false);
         self.pick_drink_from_3(week, &drink_cands);
 
         let fam = specialty_to_family(if !self.info.family.is_empty() {
@@ -2459,15 +2977,9 @@ impl<'a> SimState<'a> {
         let choose_get = ranked.first().is_none_or(|r| r.choice_index == 0) && self.p_points >= 80;
         if choose_get {
             self.p_points -= 80;
-            let cands = self.card_pools.sample_3(
-                &mut self.rng,
-                Some(&fam),
-                false,
-                &self.deck,
-                &self.env.cards,
-                1,
-            );
+            let cands = self.offer_cards(Some(&fam), false, 1);
             self.pick_card_from_3(week, &cands, true);
+            self.fire(MapEvent::ActivityEnd);
             ("おでかけ".to_string(), format!("+{rec_pct:.0}% HP, drink, -80P card"))
         } else {
             if let Some(pos) = self
@@ -2475,53 +2987,41 @@ impl<'a> SimState<'a> {
                 .iter()
                 .position(|c| c.contains("の基本") && !c.ends_with('+'))
             {
-                let cands = self.card_pools.sample_3(
-                    &mut self.rng,
-                    Some(&fam),
-                    false,
-                    &self.deck,
-                    &self.env.cards,
-                    1,
-                );
+                let cands = self.offer_cards(Some(&fam), false, 1);
                 if let Some(new_card) = cands.first() {
-                    self.deck[pos] = new_card.clone();
+                    self.change_card(pos, new_card);
                 }
             }
+            self.fire(MapEvent::ActivityEnd);
             ("おでかけ".to_string(), format!("+{rec_pct:.0}% HP, drink, 0P change"))
         }
     }
 
     fn execute_allowance(&mut self, week: u32) -> (String, String) {
+        self.fire(MapEvent::Present);
         self.p_points += 180;
-        let drink_cands = self.drink_pools.sample_3(&mut self.rng, false, false);
+        let drink_cands = self.drink_pools.sample_3(&mut self.world_rng, false, false);
         self.pick_drink_from_3(week, &drink_cands);
         let fam = if !self.info.family.is_empty() {
-            Some(self.info.family.as_str())
+            Some(self.info.family.clone())
         } else {
             None
         };
-        let card_cands = self.card_pools.sample_3(
-            &mut self.rng,
-            fam,
-            false,
-            &self.deck,
-            &self.env.cards,
-            1,
-        );
+        let card_cands = self.offer_cards(fam.as_deref(), false, 1);
         self.pick_card_from_3(week, &card_cands, true);
         ("活動支給".to_string(), format!("+180P (P={}), drink+card", self.p_points))
     }
 
+    fn drink_price(&self, rarity: &str) -> i32 {
+        let base = self.env.master.consult_cost("drink", 0, Some(rarity)).unwrap_or(50);
+        ((base as f64) * (1.0 - self.support.drink_discount_pct / 100.0)).round() as i32
+    }
+
     fn execute_consult(&mut self, week: u32) -> (String, String) {
-        let mut shop_cards = self.card_pools.sample_3(
-            &mut self.rng,
-            None,
-            week >= 13,
-            &self.deck,
-            &self.env.cards,
-            self.env.master.scenario.settings.max_legend_card_count.max(1) as usize,
-        );
-        let mut shop_drinks = self.drink_pools.sample_3(&mut self.rng, false, false);
+        self.fire(MapEvent::ShopStart);
+        let max_legend = self.env.master.scenario.settings.max_legend_card_count.max(1) as usize;
+        let mut shop_cards = self.offer_cards(None, week >= 13, max_legend);
+        let mut shop_drinks = self.drink_pools.sample_3(&mut self.world_rng, false, false);
         let mut used_upgrade = false;
         let mut used_delete = false;
         let mut actions_taken: Vec<String> = Vec::new();
@@ -2535,8 +3035,7 @@ impl<'a> SimState<'a> {
                 .iter()
                 .filter(|d| {
                     let r = self.env.drinks.get(d.as_str()).map(|x| x.rarity.as_str()).unwrap_or("SR");
-                    let price = self.env.master.consult_cost("drink", 0, Some(r)).unwrap_or(50);
-                    price <= self.p_points
+                    self.drink_price(r) <= self.p_points
                 })
                 .cloned()
                 .collect();
@@ -2557,7 +3056,7 @@ impl<'a> SimState<'a> {
                         if top.delta_vs_base > 0.0 {
                             let name = top.candidate.unwrap();
                             let r = self.env.drinks.get(&name).map(|x| x.rarity.as_str()).unwrap_or("SR");
-                            let price = self.env.master.consult_cost("drink", 0, Some(r)).unwrap_or(50);
+                            let price = self.drink_price(r);
                             best_kind = Some(("drink", name, price, top.delta_vs_base));
                         }
                     }
@@ -2665,18 +3164,20 @@ impl<'a> SimState<'a> {
                 "drink" => {
                     shop_drinks.retain(|d| d != &target);
                     self.pick_drink_from_3(week, &[target.clone()]);
+                    self.fire(MapEvent::ShopBuyDrink);
                     actions_taken.push(format!("buy_drink:{target}(-{price}P)"));
                 }
                 "card" => {
                     shop_cards.retain(|c| c != &target);
-                    self.acquire_card(&target);
+                    self.acquire_card_from(&target, "shop");
+                    self.fire(MapEvent::ShopBuyCard);
                     actions_taken.push(format!("buy_card:{target}(-{price}P)"));
                 }
                 "upgrade" => {
                     used_upgrade = true;
                     self.upgrade_count += 1;
                     if let Some(pos) = self.deck.iter().position(|c| c == &target) {
-                        self.deck[pos] = format!("{target}+");
+                        self.upgrade_card(pos);
                     }
                     actions_taken.push(format!("upgrade:{target}+(-{price}P)"));
                 }
@@ -2684,7 +3185,8 @@ impl<'a> SimState<'a> {
                     used_delete = true;
                     self.delete_count += 1;
                     if let Some(pos) = self.deck.iter().position(|c| c == &target) {
-                        self.deck.remove(pos);
+                        let old = self.deck.remove(pos);
+                        self.fire(MapEvent::CardDelete(&old));
                     }
                     actions_taken.push(format!("delete:{target}(-{price}P)"));
                 }
@@ -2716,6 +3218,7 @@ impl<'a> SimState<'a> {
             .unwrap_or(2)
             .max(1) as usize;
 
+        self.fire(MapEvent::CustomizeStart);
         let mut actions_taken = Vec::new();
         for _ in 0..max_per_visit {
             let budget = self.p_points;
@@ -2789,6 +3292,7 @@ impl<'a> SimState<'a> {
             self.custom_rules.insert(card_name.clone(), rule);
             self.custom_picks.insert(card_name.clone(), next_picks);
             self.custom_count += 1;
+            self.fire(MapEvent::Customize);
             actions_taken.push(format!("{card_name}[{lbl}](-{cost}P)"));
         }
 
@@ -2842,7 +3346,11 @@ impl<'a> SimState<'a> {
             ..Default::default()
         };
         let events = compile_gimmicks(&ex.gimmicks);
-        let items = self.battle_item_effects(true);
+        let mut items = self.battle_item_effects(true);
+        let enchants = self.enchant_effects(None, Some(kind));
+        if !enchants.is_empty() {
+            items.push(enchants);
+        }
         let week = if kind == "midterm" {
             self.env.master.midterm_week()
         } else {
@@ -2897,6 +3405,7 @@ impl<'a> SimState<'a> {
         rec.pass_line = sorted.get((ex.rank_threshold as usize).saturating_sub(1)).copied().unwrap_or(0);
         rec.rivals = rivals;
         self.exam_log.push(rec);
+        self.fire(MapEvent::AuditionEnd);
         (score, rank, ex)
     }
 
@@ -2995,6 +3504,7 @@ impl<'a> SimState<'a> {
                 };
                 self.recover_pct(pct);
                 self.rests_used += 1;
+                self.fire(MapEvent::Rest);
                 ("休む".to_string(), format!("+{pct:.0}% HP -> {}/{}", self.stamina, self.max_stamina))
             }
             _ => self.execute_allowance(week),
@@ -3083,13 +3593,42 @@ pub fn simulate_produce_run(
     if !info.signature_card_name.is_empty() && env.cards.contains_key(&info.signature_card_name) {
         deck = add_card_to_deck(&deck, &info.signature_card_name, &env.cards, &BTreeMap::new());
     }
+    let mut acquisitions: Vec<CardAcquisition> = deck
+        .iter()
+        .map(|c| CardAcquisition {
+            card: base_name(c).to_string(),
+            week: 0,
+            upgraded: c.ends_with('+'),
+            source: "start".to_string(),
+        })
+        .collect();
     for mc in &support.memory_cards {
         if env.cards.contains_key(mc) {
             deck = add_card_to_deck(&deck, mc, &env.cards, &BTreeMap::new());
+            acquisitions.push(CardAcquisition {
+                card: base_name(mc).to_string(),
+                week: 0,
+                upgraded: mc.ends_with('+'),
+                source: "memory".to_string(),
+            });
+        }
+    }
+    let mut custom_rules: BTreeMap<String, CardRule> = BTreeMap::new();
+    let mut custom_picks: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    if let Some(customs) = env.customs.as_ref() {
+        for (name, picks) in &support.memory_customs {
+            if let Some(rule) = env
+                .card_rules
+                .get(name)
+                .and_then(|base| customs.rule_for_picks(name, base, picks))
+            {
+                custom_rules.insert(name.clone(), rule);
+                custom_picks.insert(name.clone(), picks.clone());
+            }
         }
     }
 
-    let card_pools = CardPools::build(&info.plan, &env.cards, &env.master);
+    let card_pools = CardPools::build(&info.plan, &env.cards, &env.master, env.offer_pool.as_ref());
     let drink_pools = DrinkPools::build(&info.plan, &env.drinks);
 
     let mut week_params = config.week_params;
@@ -3119,8 +3658,8 @@ pub fn simulate_produce_run(
         p_points: initial_p,
         deck,
         drinks: Vec::new(),
-        custom_rules: BTreeMap::new(),
-        custom_picks: BTreeMap::new(),
+        custom_rules,
+        custom_picks,
         signature_item_upgraded: support.signature_item_upgraded,
         rests_used: 0,
         upgrade_count: 0,
@@ -3137,7 +3676,22 @@ pub fn simulate_produce_run(
         exam_start_fullpower_param: 0,
         exam_start_score_boost_pct: 0.0,
         exam_log: Vec::new(),
+        seed,
+        world_rng: Rng::seed_from_u64(mix_seed(seed, 0, 1)),
+        proc_rng: Rng::seed_from_u64(mix_seed(seed, 0, 4)),
+        week: 0,
+        trig_counts: vec![0; support.triggers.len()],
+        item_triggers: Vec::new(),
+        item_counts: Vec::new(),
+        held_items: Vec::new(),
+        event_weeks: BTreeMap::new(),
+        lesson_pp_base: 0,
+        decision_counter: 0,
+        lesson_stat: None,
+        acquisitions,
+        offers: Vec::new(),
     };
+    sim.schedule_support_events();
 
     // Pre-W1 start choice (`ブーストエキス` vs `+80 P`).
     match config.start_choice {
@@ -3187,6 +3741,7 @@ pub fn simulate_produce_run(
 
     let total_weeks = env.master.total_weeks();
     for week in 1..=total_weeks {
+        sim.begin_week(week);
         let steps: Vec<String> = env
             .master
             .week_schedule(week)
@@ -3204,6 +3759,11 @@ pub fn simulate_produce_run(
                     sim.add_stat(st_key, bonus);
                 }
                 sim.signature_item_upgraded = true;
+                for mc in support.memory_cards_after_midterm.clone() {
+                    if env.cards.contains_key(&mc) {
+                        sim.acquire_card_from(&mc, "memory");
+                    }
+                }
             } else {
                 failed_week = Some(week);
             }
@@ -3304,6 +3864,8 @@ pub fn simulate_produce_run(
         final_drinks: sim.drinks,
         trace,
         exams: sim.exam_log,
+        acquisitions: sim.acquisitions,
+        offers: sim.offers,
     })
 }
 

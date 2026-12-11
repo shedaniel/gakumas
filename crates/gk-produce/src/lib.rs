@@ -19,6 +19,8 @@ pub mod pick;
 pub mod rating;
 pub mod resolve;
 pub mod screen;
+pub mod loadout;
+pub mod loadout_search;
 pub mod sim;
 
 pub use guard::{
