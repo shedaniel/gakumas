@@ -3470,6 +3470,503 @@ def test_play_battle_wrong_lift_updates_verified_slot_and_researches(tmp_path, m
     assert any("updating slot x 116 to 視線の基本" in s for s in steps)
 
 
+def test_parse_schedule_handles_ocr_yu_me_and_toppa():
+    """OCR misreads like `現在3夕目`, `現在3タ-目`, `3位以上で中間試験突破`, and `3夕ーン後` parse cleanly."""
+    page = [
+        el("現在3夕目", 40, 100),
+        el("3位以上で中間試験突破", 40, 128),
+        el("410% 520% 780%", 60, 170, 420, 30),
+        el("1夕ーン後", 48, 240), el("ビジュアル", 190, 240),
+        el("2タ後", 48, 395), el("ダンス", 190, 395),
+        el("好調が4ターン以上の場合、好調2ターン", 125, 440, 320),
+    ]
+    s = road.parse_schedule([page])
+    assert s["current"] == 3
+    assert s["pass_rank"] == 3
+    assert s["later"] == {1: "vi", 2: "da"}
+    assert s["events"] == {2: "好調が4ターン以上の場合、好調2ターン"}
+
+    for text, want in (("現在3タ目", 3), ("現在3タ-目", 3), ("現在10ターン目", 10), ("現在12ターン", 12)):
+        assert road.parse_schedule([[el(text, 40, 100)]])["current"] == want
+    for text, want in (("3位以上で突破", 3), ("1位以上で最終試験突破", 1), ("3位以上で合格", 3)):
+        assert road.parse_schedule([[el(text, 40, 128)]])["pass_rank"] == want
+
+
+def test_page_entries_and_parse_items_handle_android_safearea_bounds():
+    """Widened `page_entries` x-filter (110..185) and `parse_items` bottom (720) keep Android SafeArea-shifted
+    card & P-item rows (like `天性の才能+`) from being clipped."""
+    card_page = [
+        el("手札(2)", 36, 120, 80, 22),
+        el("無自覚チャーム", 115, 165, 130, 22),
+        el("好調3ターン", 115, 195, 100, 18),
+        el("国民的アイドル+", 180, 260, 140, 22),
+        el("次に使用するスキルカードの効果をもう1回発動", 180, 290, 260, 18),
+    ]
+    piles = road.parse_piles([card_page], ["無自覚チャーム", "国民的アイドル+"])
+    assert piles["手札"] == ["無自覚チャーム", "国民的アイドル+"]
+    assert "好調3ターン" in piles["texts"]["無自覚チャーム"]
+    assert "もう1回発動" in piles["texts"]["国民的アイドル+"]
+
+    item_page = [
+        el("天性の才能+", 116, 655, 140, 24),
+        el("スキルカード使用後、手札の眠気が1枚以上の場合、", 116, 682, 340, 20),
+        el("元気+1好調の50%分パラメータ上昇", 116, 706, 260, 20),
+        el("閉じる", 210, 760, 100, 30),  # below y=720: excluded
+    ]
+    items = road.parse_items([item_page], ["天性の才能", "天性の才能+"])
+    assert "天性の才能+" in items
+    assert "好調の50%分パラメータ上昇" in items["天性の才能+"]
+    assert "閉じる" not in items["天性の才能+"]
+
+
+def test_read_piles_adb_waits_for_scroll_and_retries_incomplete_deck(monkeypatch):
+    """On Android ADB, `read_piles` waits >= 1.4s after top-scroll `-60` and >= 0.65s per page scroll, and
+    retries one clean scroll pass when the first pass reads fewer cards than the pile header counts."""
+    import asyncio
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from gk.agent.scene import El, View
+
+    naps: list[float] = []
+    wheels: list[tuple[float, float, int]] = []
+    steps: list[tuple[str, str]] = []
+
+    async def fake_nap(r, secs):
+        naps.append(float(secs))
+
+    monkeypatch.setattr(road, "nap", fake_nap)
+
+    def mk_frame(val: int) -> np.ndarray:
+        f = np.full((960, 540, 3), val, np.uint8)
+        return f
+
+    # Frame sequence:
+    # - top scroll 1: f_before(10), after-nap(10), settle(10)
+    # - pass 1 (incomplete: only 2/4 cards read before identical page stops to_end):
+    #   page0 frame(20), scroll->frame(30) settle(30), scroll->frame(30) unchanged*4 -> page1==page2 stop
+    # - top scroll 2 (retry): f_before(30), after-nap(40), settle(40)
+    # - pass 2 (complete 4/4):
+    #   page0 frame(40), scroll->frame(50) settle(50), scroll->frame(60) settle(60), scroll->frame(60) unchanged*4
+    # - Pアイテム tab:
+    #   page0 frame(70), scroll->frame(70) unchanged*4
+    frames_iter = iter([
+        mk_frame(10), mk_frame(10), mk_frame(10),
+        mk_frame(20),
+        mk_frame(30), mk_frame(30),
+        mk_frame(30), mk_frame(30), mk_frame(30), mk_frame(30), mk_frame(30),
+        mk_frame(30), mk_frame(40), mk_frame(40),
+        mk_frame(40),
+        mk_frame(50), mk_frame(50),
+        mk_frame(60), mk_frame(60),
+        mk_frame(60), mk_frame(60), mk_frame(60), mk_frame(60), mk_frame(60),
+        mk_frame(70),
+        mk_frame(70), mk_frame(70), mk_frame(70), mk_frame(70), mk_frame(70),
+    ])
+    last_frame = mk_frame(70)
+
+    async def fake_frame(part=None):
+        nonlocal last_frame
+        last_frame = next(frames_iter, last_frame)
+        return last_frame
+
+    def box_norm(x, y, w=120, h=22):
+        return (x / 540, y / 960, w / 540, h / 960)
+
+    ocr_by_val = {
+        20: {"elements": [
+            {"text": "手札(2)", "box": box_norm(40, 120)},
+            {"text": "表情の基本", "box": box_norm(120, 160)},
+            {"text": "目線の基本", "box": box_norm(120, 240)},
+            {"text": "山札(2)", "box": box_norm(40, 320)},
+        ]},
+        30: {"elements": [
+            {"text": "手札(2)", "box": box_norm(40, 120)},
+            {"text": "表情の基本", "box": box_norm(120, 160)},
+            {"text": "目線の基本", "box": box_norm(120, 240)},
+            {"text": "山札(2)", "box": box_norm(40, 320)},
+        ]},
+        40: {"elements": [
+            {"text": "手札(2)", "box": box_norm(40, 120)},
+            {"text": "表情の基本", "box": box_norm(120, 160)},
+            {"text": "目線の基本", "box": box_norm(120, 240)},
+        ]},
+        50: {"elements": [
+            {"text": "山札(2)", "box": box_norm(40, 120)},
+            {"text": "表現の基本", "box": box_norm(120, 160)},
+            {"text": "アピールの基本", "box": box_norm(120, 240)},
+        ]},
+        60: {"elements": [
+            {"text": "山札(2)", "box": box_norm(40, 120)},
+            {"text": "表現の基本", "box": box_norm(120, 160)},
+            {"text": "アピールの基本", "box": box_norm(120, 240)},
+        ]},
+        70: {"elements": [
+            {"text": "天性の才能+", "box": box_norm(116, 655)},
+            {"text": "スキルカード使用後、手札の眠気が1枚以上の場合、元気+1好調の50%分パラメータ上昇", "box": box_norm(116, 685, 340, 22)},
+        ]},
+    }
+
+    def fake_reader(frame):
+        return ocr_by_val[int(frame[0, 0, 0])]
+
+    views = iter([
+        View([El("text", (0.2, 0.05, 0.5, 0.04), "所持スキルカード")], 1.0),
+        View([El("text", (0.2, 0.05, 0.5, 0.04), "所持スキルカード")], 2.0),
+        View([El("button", (0.6, 0.85, 0.25, 0.05), "Pアイテム")], 3.0),
+        View([El("button", (0.4, 0.90, 0.2, 0.05), "閉じる")], 4.0),
+        View([], 5.0),
+    ])
+
+    async def fake_scene(pred=None, what="", timeout=10):
+        return next(views, View([], 6.0))
+
+    async def fake_poke(*a, **kw):
+        pass
+
+    async def fake_tap(*a, **kw):
+        pass
+
+    async def fake_wheel(x, y, notches):
+        wheels.append((x, y, notches))
+
+    async def fake_step(msg, level="info"):
+        steps.append((level, msg))
+
+    r = SimpleNamespace(
+        service=SimpleNamespace(cfg=SimpleNamespace(backend="adb"), reader=fake_reader),
+        frame=fake_frame,
+        scene=fake_scene,
+        poke=fake_poke,
+        tap=fake_tap,
+        wheel=fake_wheel,
+        step=fake_step,
+    )
+    names = ["表情の基本", "目線の基本", "表現の基本", "アピールの基本"]
+    piles = asyncio.run(road.read_piles(r, names, ["天性の才能", "天性の才能+"]))
+
+    assert piles["手札"] == ["表情の基本", "目線の基本"]
+    assert piles["山札"] == ["表現の基本", "アピールの基本"]
+    assert "天性の才能+" in piles["items"]
+    assert any("retrying one clean scroll pass" in msg for _, msg in steps)
+    # Top-scroll `-60` ran twice (initial + retry) and waited >= 1.4s each time; page scrolls waited >= 0.65s.
+    assert wheels.count((270, 450, -60)) == 2
+    assert sum(1 for t in naps if t >= 1.4) >= 2
+    assert any(0.65 <= t < 1.0 for t in naps)
+
+
+def test_merge_spec_items_injects_missing_signature_item_and_skips_non_battle(tmp_path):
+    """`merge_spec_items` injects missed battle-active P-items (`天性の才能+` / `天性の才能`), skips
+    produce-map-only items (`きらめきリボン`), and never duplicates an already-read item family."""
+    import json
+
+    master_dir = tmp_path / "master"
+    master_dir.mkdir()
+    (master_dir / "items.json").write_text(json.dumps([
+        {
+            "id": "pitem_01-3-346-0",
+            "name": "天性の才能",
+            "lines": ["スキルカード使用後、手札の眠気が1枚以上の場合、", "好調の30%分パラメータ上昇"],
+        },
+        {
+            "id": "pitem_01-3-346-1",
+            "name": "天性の才能+",
+            "lines": ["スキルカード使用後、手札の眠気が1枚以上の場合、", "元気+1", "好調の50%分パラメータ上昇"],
+        },
+        {
+            "id": "pitem_prod_only",
+            "name": "きらめきリボン",
+            "lines": ["相談選択時、ほしのきらめき+35（プロデュース中1回）"],
+        },
+    ], ensure_ascii=False))
+
+    # 1) Missed on screen: merges battle-active `天性の才能+`, skips non-battle `きらめきリボン`.
+    items: dict[str, str] = {}
+    merged = road.merge_spec_items(
+        items,
+        battle_spec={"kind": "midterm", "items": ["天性の才能+", "きらめきリボン"]},
+        data_dir=tmp_path,
+    )
+    assert [n for n, _ in merged] == ["天性の才能+"]
+    assert "好調の50%分パラメータ上昇" in items["天性の才能+"]
+    assert "きらめきリボン" not in items
+
+    # 2) Already read on screen (`天性の才能+`): passing base `天性の才能` does NOT duplicate it.
+    merged2 = road.merge_spec_items(
+        items,
+        battle_spec={"kind": "midterm", "signature_item": "天性の才能"},
+        passed_items=["天性の才能"],
+        data_dir=tmp_path,
+    )
+    assert merged2 == []
+    assert list(items) == ["天性の才能+"]
+
+    # 3) Clipped empty text on screen gets completed from zukan when master/items.json is absent.
+    items_clipped = {"天性の才能": ""}
+    zukan_items = [{"name": "天性の才能", "effects": ["スキルカード使用後、手札の眠気が1枚以上の場合、", "好調の30％分パラメータ上昇"]}]
+    merged3 = road.merge_spec_items(
+        items_clipped,
+        passed_items=["天性の才能"],
+        zukan_items=zukan_items,
+    )
+    assert [n for n, _ in merged3] == ["天性の才能"]
+    assert "好調の30％分パラメータ上昇" in items_clipped["天性の才能"]
+
+    # 4) Fallback via `produce_master.idol_plan` when `battle_spec` has no explicit items list.
+    from pathlib import Path
+    import os
+
+    gk_data = Path(os.environ.get("GK_DATA", ""))
+    if (gk_data / "master" / "produce_hajime_legend.json").is_file():
+        items_auto: dict[str, str] = {}
+        merged4 = road.merge_spec_items(
+            items_auto,
+            battle_spec={"kind": "midterm", "turns": 10},
+            idol="葛城リーリヤ【Agitato】",
+            data_dir=gk_data,
+        )
+        assert [n for n, _ in merged4] == ["天性の才能"]
+        assert "好調の30%分パラメータ上昇" in items_auto["天性の才能"]
+
+
+def test_stage_history_key_separates_produce_midterm_final_and_lesson(tmp_path):
+    """Produce stages key by stage kind (`produce-midterm`, `produce-final`, `produce-lesson`) so Final Exam
+    rivals (`175,341`) never poison Midterm (`13,185`), while road stages keep `<idol>-<stage>.json`."""
+    from types import SimpleNamespace
+
+    r = SimpleNamespace(
+        args={"idol": "葛城リーリヤ【Agitato】"},
+        road_stage=None,
+        service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path)),
+    )
+    assert road.stage_history_key(r, {"kind": "midterm"}) == "produce-midterm"
+    assert road.stage_history_key(r, {"kind": "final"}) == "produce-final"
+    assert road.stage_history_key(r, {"kind": "lesson"}, is_lesson=True) == "produce-lesson"
+    assert road.stage_history_key(r, {"kind": "exam", "stage_key": "hajime-midterm"}) == "produce-hajime-midterm"
+    assert road.stage_history_key(r, None, is_lesson=True) == "produce-lesson"
+
+    r_road = SimpleNamespace(args={"idol": "葛城リーリヤ"}, road_stage=19)
+    assert road.stage_history_key(r_road, None) == "19"
+
+    # Save Final Exam rivals -> Midterm must NOT see them.
+    r.road_stage_key = "produce-final"
+    road.save_stage(r, {"idol": "葛城リーリヤ【Agitato】", "stage": None, "stage_key": "produce-final",
+                        "deck": [], "rivals_seen": [{"rivals": [175341, 140000, 100000]}]})
+    assert (tmp_path / "road" / "stages" / "葛城リーリヤ【Agitato】-produce-final.json").is_file()
+    assert road.previous_stage(r, "produce-final")["rivals_seen"][0]["rivals"][0] == 175341
+    assert road.previous_stage(r, "produce-midterm") == {}
+
+    # `known_idols` strips `-produce-final` cleanly.
+    assert road.known_idols(tmp_path) == ["葛城リーリヤ【Agitato】"]
+
+
+def test_apply_battle_spec_gimmicks_and_resolve_battle_target():
+    """`apply_battle_spec_gimmicks` substitutes clean master gimmicks over garbled OCR events (`未対応`) and
+    `resolve_battle_target` prefers `battle_spec["target_score"]` over out-of-band `rivals_seen`."""
+    from gk.exam.compiler import compile_stage
+
+    battle_spec = {
+        "kind": "midterm",
+        "turns": 10,
+        "target_score": 13185,
+        "pass_target_score": 8201,
+        "rivals": [
+            {"place": 1, "min": 12200, "max": 13184},
+            {"place": 2, "min": 9800, "max": 10600},
+            {"place": 3, "min": 7400, "max": 8200},
+        ],
+        "gimmicks": [
+            {"turn": 3, "priority": 1, "positive": True, "text": "好調状態の場合、好調1ターン"},
+            {"turn": 5, "priority": 2, "positive": True, "text": "好調が4ターン以上の場合、好調2ターン"},
+            {"turn": 7, "priority": 3, "positive": True, "text": "好調が9ターン以上の場合、好調4ターン"},
+        ],
+    }
+    cfg = {
+        "deck": ["表情の基本"],
+        "mults": {"vo": 4.0, "da": 5.0, "vi": 7.0},
+        "turns": ["vi"] * 10,
+        "stamina": 28,
+        "items": [],
+        "events": {
+            "4": "好調が4タン以上の場合、2ターン",  # shifted + garbled OCR -> 未対応
+            "5": "好調が4タン以上の場合、2ターン",  # same-turn garbled OCR -> 未対応
+        },
+    }
+    out, notes = road.apply_battle_spec_gimmicks(cfg, battle_spec)
+    assert out["events"] == {
+        "3": "好調状態の場合、好調1ターン",
+        "5": "好調が4ターン以上の場合、好調2ターン",
+        "7": "好調が9ターン以上の場合、好調4ターン",
+    }
+    assert out["events_ocr"]["5"] == "好調が4タン以上の場合、2ターン"
+    assert any("T5 replaced OCR" in n for n in notes)
+    assert any("T4 dropped unparseable OCR" in n for n in notes)
+
+    compiled = compile_stage(out)
+    assert not (compiled.get("rules") or {}).get("partial")
+    assert set((compiled.get("rules") or {}).get("events") or {}) == {"3", "5", "7"}
+
+    # Stale Final Exam target (175,342) is rejected in favor of Midterm `battle_spec["target_score"]` (13,185).
+    assert road.resolve_battle_target(175342, None, battle_spec, rank=1) == (13185, "master", True)
+    assert road.resolve_battle_target(12800, None, battle_spec, rank=1) == (13185, "master", False)
+    assert road.resolve_battle_target(None, None, battle_spec, rank=1) == (13185, "master", False)
+    assert road.resolve_battle_target(175342, None, battle_spec, rank=3) == (8201, "master", True)
+    # Without `rivals`, out-of-band `rivals_seen` still prefers `target_score`.
+    assert road.resolve_battle_target(175342, None, {"kind": "midterm", "target_score": 13185}, rank=1) == (13185, "master", True)
+
+
+def test_play_battle_produce_exam_injects_gimmicks_target_and_signature_item(tmp_path, monkeypatch):
+    """End-to-end produce Midterm exam in `play_battle`:
+    - ignores poisoned `<idol>-x.json` / `<idol>-produce-final.json` rivals (`175,341`),
+    - parses `現在3夕目` + `3位以上で中間試験突破` into `now=3, total=10, pass_rank=3`,
+    - substitutes clean `battle_spec["gimmicks"]` over garbled OCR (`未対応` == []),
+    - merges missed signature P-item `天性の才能+` into battle items and `r.battle_result["items"]`,
+    - writes stage history cleanly to `<idol>-produce-midterm.json`."""
+    import asyncio
+    import json
+    from types import SimpleNamespace
+
+    from gk.agent.scene import El, View
+
+    (tmp_path / "zukan").mkdir()
+    (tmp_path / "zukan" / "zukan.json").write_text(json.dumps({
+        "kinds": {
+            "item": [{
+                "name": "天性の才能+",
+                "effects": ["スキルカード使用後、手札の眠気が1枚以上の場合、", "元気+1", "好調の50％分パラメータ上昇"],
+            }]
+        }
+    }, ensure_ascii=False))
+    stages_dir = tmp_path / "road" / "stages"
+    stages_dir.mkdir(parents=True)
+    (tmp_path / "road" / "traces").mkdir(parents=True)
+    (tmp_path / "logs").mkdir(parents=True)
+
+    # Poisoned legacy `-x.json` and Final Exam `-produce-final.json` files must NOT affect Midterm.
+    poison = json.dumps({"idol": "葛城リーリヤ【Agitato】", "rivals_seen": [{"rivals": [175341, 140000, 100000]}]})
+    (stages_dir / "葛城リーリヤ【Agitato】-x.json").write_text(poison)
+    (stages_dir / "葛城リーリヤ【Agitato】-produce-final.json").write_text(poison)
+
+    deck = ["表情の基本", "目線の基本", "ラブリーウインク", "表現の基本", "アピールの基本", "ポーズの基本"]
+    hand = [("表情の基本", 107.0), ("目線の基本", 270.0), ("ラブリーウインク", 433.0)]
+
+    async def fake_read_piles(r, cat, items):
+        return {"手札": [n for n, _ in hand], "山札": deck[3:], "捨札": [], "除外": [], "counts": {"手札": 3, "山札": 3}, "items": {}}
+
+    async def fake_read_customs(r, piles, deck_, zukan):
+        return {}
+
+    async def fake_read_schedule(r, n):
+        return road.parse_schedule([[
+            el("現在3夕目", 40, 100),
+            el("3位以上で中間試験突破", 40, 128),
+            el("400% 500% 700%", 60, 170, 420, 30),
+            el("2ターン後", 48, 240), el("ビジュアル", 190, 240),
+            el("好調が4タン以上の場合、2ターン", 125, 285, 300),
+        ]])
+
+    async def fake_read_statuses(r):
+        return {}
+
+    async def fake_nap(r, secs):
+        return None
+
+    hud_t3 = {
+        "turns_left": 8, "mult": 700, "type": "vi", "hp": 28, "genki": 0, "score": 1500,
+        "hand": hand, "rivals": [1200, 900, 800], "hand_count": 3, "hand_partial": False, "frame": None,
+    }
+    huds = iter([hud_t3, hud_t3, None])
+
+    async def fake_wait_ready(r, names, timeout=60, allow_empty=False):
+        return next(huds, None)
+
+    monkeypatch.setattr(road, "read_piles", fake_read_piles)
+    monkeypatch.setattr(road, "read_customs", fake_read_customs)
+    monkeypatch.setattr(road, "read_schedule", fake_read_schedule)
+    monkeypatch.setattr(road, "read_statuses", fake_read_statuses)
+    monkeypatch.setattr(road, "wait_ready", fake_wait_ready)
+    monkeypatch.setattr(road, "nap", fake_nap)
+
+    done_view = View([
+        El("text", (0.2, 0.20, 0.6, 0.06), "CLEAR"),
+        El("button", (0.24, 0.30, 0.43, 0.08), "葛城リーリヤ 15,000Pt"),
+        El("button", (0.75, 0.30, 0.15, 0.06), "ログ"),
+        El("text", (0.29, 0.42, 0.20, 0.03), "12,500Pt"),
+        El("text", (0.29, 0.53, 0.20, 0.03), "9,800Pt"),
+        El("text", (0.29, 0.64, 0.20, 0.03), "7,900Pt"),
+    ], 10.0)
+    steps: list[str] = []
+
+    async def step(text, kind="info"):
+        steps.append(text)
+
+    async def poke(x, y):
+        pass
+
+    async def send(msg):
+        pass
+
+    async def scene(pred=None, desc="", timeout=12.0):
+        return done_view
+
+    async def _scene(pred, desc, timeout=12.0):
+        return View([], 1.0)
+
+    battle_spec = {
+        "kind": "midterm",
+        "turns": 10,
+        "rank_threshold": 3,
+        "target_score": 13185,
+        "pass_target_score": 8201,
+        "rivals": [
+            {"place": 1, "min": 12200, "max": 13184},
+            {"place": 2, "min": 9800, "max": 10600},
+            {"place": 3, "min": 7400, "max": 8200},
+        ],
+        "gimmicks": [
+            {"turn": 3, "priority": 1, "positive": True, "text": "好調状態の場合、好調1ターン"},
+            {"turn": 5, "priority": 2, "positive": True, "text": "好調が4ターン以上の場合、好調2ターン"},
+            {"turn": 7, "priority": 3, "positive": True, "text": "好調が9ターン以上の場合、好調4ターン"},
+        ],
+        "items": ["天性の才能+"],
+    }
+
+    r = SimpleNamespace(
+        args={"idol": "葛城リーリヤ【Agitato】", "fast": "1"},
+        road_stage=None,
+        road_trace="test-midterm-spec.jsonl",
+        service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path), send=send, reader=None),
+        step=step,
+        poke=poke,
+        scene=scene,
+        _scene=_scene,
+    )
+    asyncio.run(road.play_battle(r, budget=0.1, drinks=[], is_lesson=False, battle_spec=battle_spec))
+
+    mid_path = stages_dir / "葛城リーリヤ【Agitato】-produce-midterm.json"
+    assert mid_path.is_file()
+    saved = json.loads(mid_path.read_text())
+    assert saved["from_turn"] == 3
+    assert len(saved["turns"]) == 10
+    assert saved["pass_rank"] == 3
+    assert saved["target"] == 13185
+    assert saved["events"] == {
+        "3": "好調状態の場合、好調1ターン",
+        "5": "好調が4ターン以上の場合、好調2ターン",
+        "7": "好調が9ターン以上の場合、好調4ターン",
+    }
+    assert saved["events_ocr"]["5"] == "好調が4タン以上の場合、2ターン"
+    assert not (saved.get("rules") or {}).get("partial")
+    assert any("好調の50％分パラメータ上昇" in txt for txt in saved["items"])
+    assert "天性の才能+" in r.battle_result["items"]
+    assert not any("未対応" in s for s in steps)
+    # Final exam file remained isolated (still only has the original 175,341 rival).
+    final_saved = json.loads((stages_dir / "葛城リーリヤ【Agitato】-produce-final.json").read_text())
+    assert final_saved["rivals_seen"] == [{"rivals": [175341, 140000, 100000]}]
+
+
+
 
 
 

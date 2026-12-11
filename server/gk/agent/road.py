@@ -520,8 +520,86 @@ async def close_popup(r: Run) -> None:
         await _wait_round_x(r, shown=False, limit=0.5)
 
 
+def _is_adb(r: Run) -> bool:
+    """Whether `r` is driving the Android ADB backend (where wheel events expand into multi-step touch drags)."""
+    svc = getattr(r, "service", None)
+    cfg = getattr(svc, "cfg", None)
+    if str(getattr(cfg, "backend", "") or "").strip().lower() == "adb":
+        return True
+    grabber = getattr(svc, "grabber", None)
+    return bool(getattr(grabber, "_use_adb", False))
+
+
+def _frame_changed(
+    a: np.ndarray | None,
+    b: np.ndarray | None,
+    region: tuple[int, int, int, int] = (40, 120, 460, 560),
+    threshold: float = 1.5,
+) -> bool:
+    """Whether two BGR frames differ meaningfully inside `region` (x, y, w, h)."""
+    if not (isinstance(a, np.ndarray) and isinstance(b, np.ndarray) and a.ndim == 3 and a.shape == b.shape):
+        return False
+    x, y, w, h = region
+    ca = a[y:y + h, x:x + w]
+    cb = b[y:y + h, x:x + w]
+    if ca.size == 0:
+        return False
+    return float(np.abs(ca.astype(np.int16) - cb.astype(np.int16)).mean()) > threshold
+
+
+async def _wait_scroll_frame(
+    r: Run,
+    prev_frame: np.ndarray | None,
+    *,
+    notches: int,
+    scroll_wait: float | None = None,
+    expect_change: bool = True,
+) -> np.ndarray:
+    """Wait for a popup wheel scroll to finish and settle, returning the new frame.
+
+    On X11 a wheel notch is synchronous so `nap(r, 0.35)` suffices. On Android ADB each wheel batch
+    expands into touch-drag strokes (~200 ms per stroke: `-60` takes ~1.2 s and `notches=8` takes
+    ~320 ms + deceleration), so wait at least `1.45 s` for top-scrolls and `>= 0.65 s` per page
+    scroll, then poll briefly until the scroll region changes (when expected) and stops moving.
+    """
+    if not _is_adb(r):
+        await nap(r, 0.35 if scroll_wait is None else float(scroll_wait))
+        return await r.frame()
+
+    if scroll_wait is not None:
+        min_wait = float(scroll_wait)
+    elif abs(notches) >= 30:
+        min_wait = max(1.45, 0.25 + (abs(notches) / 10.0) * 0.22)
+    else:
+        min_wait = max(0.65, 0.20 + abs(notches) * 0.06)
+
+    await nap(r, min_wait)
+    cur = await r.frame()
+    if not (isinstance(cur, np.ndarray) and cur.ndim == 3):
+        return cur
+
+    moved = (not expect_change) or (prev_frame is None) or _frame_changed(prev_frame, cur)
+    if expect_change and not moved:
+        for _ in range(4):
+            await nap(r, 0.10)
+            nxt = await r.frame()
+            if _frame_changed(prev_frame, nxt):
+                cur, moved = nxt, True
+                break
+            cur = nxt
+
+    if moved:
+        for _ in range(5):
+            await nap(r, 0.10)
+            nxt = await r.frame()
+            if not _frame_changed(cur, nxt):
+                return nxt
+            cur = nxt
+    return cur
+
+
 async def read_popup_texts(r: Run, scrolls: int, at: tuple[int, int], notches: int = 6,
-                           to_end: bool = False) -> list[list[dict]]:
+                           to_end: bool = False, scroll_wait: float | None = None) -> list[list[dict]]:
     """The popup's OCR elements on each of `scrolls` + 1 screens, scrolling with the wheel in between.
     `to_end`: stop early once a scroll no longer changes the text (the list's foot is on screen).
 
@@ -540,9 +618,9 @@ async def read_popup_texts(r: Run, scrolls: int, at: tuple[int, int], notches: i
         for i in range(scrolls + 1):
             job = asyncio.create_task(asyncio.to_thread(r.service.reader, f))
             if i < scrolls:
+                f_prev = f
                 await r.wheel(*at, notches)
-                await nap(r, 0.35)
-                f = await r.frame()
+                f = await _wait_scroll_frame(r, f_prev, notches=notches, scroll_wait=scroll_wait, expect_change=True)
             with clock(r).span("ocr"):  # only the part of the read the scroll did not hide
                 pages.append(elements(await job))
             job = None
@@ -734,12 +812,12 @@ def parse_schedule(pages: list[list[dict]]) -> dict:
             out["pct"] = dict(zip(("vo", "da", "vi"), (p for _, p in sorted(pcts))))
         for e in rows:
             t = norm(e["text"])
-            if m := re.search(r"現在(\d+)ターン", t):
+            if m := re.search(r"現在\s*(\d+)\s*[タ夕](?:.{0,2}目|[ー\-一]?ン)", t):
                 out["current"] = int(m.group(1))
-            if m := re.search(r"(\d+)位以上で合格", t):
+            if m := re.search(r"(\d+)\s*位以上で(?:合格|.*突破)", t):
                 out["pass_rank"] = int(m.group(1))
         heads = sequence_heads([(e["box"][1], int(m.group(1)) if m.group(1) else None) for e in rows
-                                for m in [re.match(r"(\d*)\s*タ.?ン後", norm(e["text"]))] if m and e["box"][0] < 120])
+                                for m in [re.match(r"(\d*)\s*[タ夕].{0,2}後", norm(e["text"]))] if m and e["box"][0] < 120])
         for i, (y, k) in enumerate(heads):
             typ = next((TYPES[n] for e in rows if abs(e["box"][1] - y) < 25 and e["box"][0] > 140
                         for n in TYPES if n in norm(e["text"]).replace("ピ", "ビ").replace("ヒ", "ビ")), None)
@@ -833,7 +911,7 @@ def page_entries(els: list[dict], names: list[str], loose: bool = False, bottom:
         if m := re.match(r"\+?(手札|山札|捨札|除外)\((\d+)\)", t.replace("（", "(").replace("）", ")")):
             out.append(["pile", m.group(1), int(m.group(2))])
             continue
-        if 130 <= x <= 165 and not is_effect_line_name(t):
+        if 110 <= x <= 185 and not is_effect_line_name(t):
             n, _ = best_name(t, names, 0.8)
             if n and not is_effect_line_name(n) and len(t) >= max(2, len(name_key(n)) - 2):
                 out.append(["entry", n, "", False])
@@ -841,7 +919,7 @@ def page_entries(els: list[dict], names: list[str], loose: bool = False, bottom:
             if loose and loose_name(t) and not (out and out[-1][0] == "entry" and not out[-1][2]):
                 out.append(["entry", t, "", False])
                 continue
-        if out and out[-1][0] == "entry" and x >= 120:
+        if out and out[-1][0] == "entry" and x >= 110:
             out[-1][2] += clean(t)
     for i, o in enumerate(out):
         if o[0] == "entry":
@@ -920,8 +998,135 @@ def complete_items(items: dict[str, str], master_items: Path) -> list[tuple[str,
     return out
 
 
+def _lookup_item_text(name: str, master_items: Path | None, zukan_items: list[dict] | None = None) -> str | None:
+    """Resolve a P-item's full effect text from `master/items.json` (preferred) or `zukan['kinds']['item']`."""
+    want_key = name_key(name)
+    if not want_key:
+        return None
+    if master_items is not None:
+        try:
+            table = json.loads(master_items.read_text())
+        except (OSError, ValueError):
+            table = None
+        if table is not None:
+            rows = table if isinstance(table, list) else list(table.values())
+            exact = ["".join(e.get("lines") or ()) for e in rows if norm(e.get("name", "")) == norm(name)]
+            matches = exact or ["".join(e.get("lines") or ()) for e in rows if name_key(e.get("name", "")) == want_key]
+            for txt in matches:
+                if txt.strip():
+                    return txt.replace("レッスン", "試験・ステージ")
+    if zukan_items:
+        exact = ["".join(e.get("effects") or ()) for e in zukan_items if norm(e.get("name", "")) == norm(name)]
+        matches = exact or ["".join(e.get("effects") or ()) for e in zukan_items if name_key(e.get("name", "")) == want_key]
+        for txt in matches:
+            if txt.strip():
+                return txt.replace("レッスン", "試験・ステージ")
+    return None
+
+
+def _collect_item_candidates(raw) -> list[tuple[str, str]]:
+    """Normalize a list/dict of item specs into `[(name, text_or_empty), ...]`."""
+    out: list[tuple[str, str]] = []
+    if not raw:
+        return out
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            name = norm(str(k or "")).strip()
+            if name:
+                out.append((name, norm(str(v or "")).strip()))
+    elif isinstance(raw, (list, tuple, set)):
+        for entry in raw:
+            if isinstance(entry, str):
+                name = norm(entry).strip()
+                if name:
+                    out.append((name, ""))
+            elif isinstance(entry, dict):
+                name = norm(str(entry.get("name") or "")).strip()
+                if not name:
+                    continue
+                txt = entry.get("text")
+                if not txt and entry.get("lines"):
+                    txt = "".join(str(x) for x in entry["lines"])
+                elif not txt and entry.get("effects"):
+                    txt = "".join(str(x) for x in entry["effects"])
+                out.append((name, norm(str(txt or "")).strip()))
+    return out
+
+
+def merge_spec_items(
+    items: dict[str, str],
+    *,
+    battle_spec: dict | None = None,
+    passed_items: list | dict | None = None,
+    idol: str | None = None,
+    data_dir: Path | None = None,
+    zukan_items: list[dict] | None = None,
+) -> list[tuple[str, str]]:
+    """Merge battle-active P-items known from `passed_items`, `battle_spec`, or the idol's master signature
+    item into `items` (in place) when `read_piles` missed them on the `Pアイテム` tab.
+
+    Non-battle produce-map items (e.g. 相談/営業/レッスン終了時 items whose compiled rules are all `unknown`)
+    are skipped so they never pollute battle simulation or emit spurious `未対応` warnings.
+    Returns `[(name, text), ...]` for each newly merged item.
+    """
+    from gk.exam.compiler import compile_text
+
+    candidates: list[tuple[str, str, bool]] = []
+    for name, txt in _collect_item_candidates(passed_items):
+        candidates.append((name, txt, False))
+    if isinstance(battle_spec, dict):
+        for name, txt in _collect_item_candidates(battle_spec.get("items")):
+            candidates.append((name, txt, False))
+        for key in ("signature_item", "signature_item_upgraded_name", "signature_item_name"):
+            val = battle_spec.get(key)
+            if isinstance(val, str) and val.strip():
+                candidates.append((norm(val).strip(), "", False))
+            elif isinstance(val, dict):
+                for name, txt in _collect_item_candidates([val]):
+                    candidates.append((name, txt, False))
+
+    explicit_bases = {name_key(n).rstrip("+") for n, _, _ in candidates}
+    if battle_spec is not None and idol and data_dir is not None:
+        legend_path = data_dir / "master" / "produce_hajime_legend.json"
+        if legend_path.is_file():
+            try:
+                from gk.exam import produce_master
+
+                legend = produce_master.load_hajime_legend(legend_path)
+                info = produce_master.idol_plan(idol, data=legend) if legend else None
+                if info and info.signature_item_name:
+                    sig_base = name_key(info.signature_item_name).rstrip("+")
+                    if sig_base and sig_base not in explicit_bases:
+                        candidates.append((info.signature_item_name, "", True))
+            except Exception:  # noqa: BLE001 - best-effort fallback when produce master is unavailable
+                pass
+
+    master_items = (data_dir / "master" / "items.json") if data_dir is not None else None
+    merged: list[tuple[str, str]] = []
+    for name, txt, _is_fallback in candidates:
+        k = name_key(name)
+        if not k:
+            continue
+        existing_by_key = {name_key(ek): ek for ek in items}
+        base = k.rstrip("+")
+        # Never duplicate an item family (base vs `+`) already read with non-empty text from screen.
+        if any(ek.rstrip("+") == base and norm(items[orig]).strip() for ek, orig in existing_by_key.items()):
+            continue
+        full_text = txt or _lookup_item_text(name, master_items, zukan_items)
+        if not full_text:
+            continue
+        rules, _, _ = compile_text(full_text)
+        if not rules or not any(rule.get("do") != "unknown" for rule in rules):
+            continue
+        # If the screen read the title with clipped/empty text, fill it in place under the existing key.
+        target_name = existing_by_key.get(k, name)
+        items[target_name] = full_text
+        merged.append((target_name, full_text))
+    return merged
+
+
 def parse_items(pages: list[list[dict]], names: list[str]) -> dict[str, str]:
-    out = {o[1]: clean(o[2]) for o in join_pages([page_entries(p, names, loose=True, bottom=640) for p in pages])
+    out = {o[1]: clean(o[2]) for o in join_pages([page_entries(p, names, loose=True, bottom=720) for p in pages])
            if o[0] == "entry"}
     # An item's last line 「(試験・ステージ内N回)」 can be read as the first line of the next item; leaving it there
     # makes the item fire without its limit (夢へのライフログ+: every turn end instead of once)
@@ -1005,6 +1210,20 @@ async def read_customs(r: Run, piles: dict, deck: list[str], zukan: dict, log: b
     return out
 
 
+def _piles_deck_len(piles: dict) -> int:
+    return sum(len(piles.get(p) or ()) for p in ("手札", "山札", "捨札", "除外"))
+
+
+async def _scroll_piles_top(r: Run) -> None:
+    """Scroll the 所持スキルカード list back to the top and wait for completion (ADB-safe)."""
+    f_before = await r.frame() if (_is_adb(r) and hasattr(r, "frame")) else None
+    await r.wheel(270, 450, -60)
+    if _is_adb(r) and hasattr(r, "frame"):
+        await _wait_scroll_frame(r, f_before, notches=-60, scroll_wait=1.45, expect_change=False)
+    else:
+        await nap(r, 1.45 if _is_adb(r) else 0.25)
+
+
 async def read_piles(r: Run, names: list[str], item_names: list[str]) -> dict:
     """The piles with each card's in-battle text, and the P items (所持Pアイテム tab) with theirs."""
     await r.poke(*PILES_AT)
@@ -1014,18 +1233,36 @@ async def read_piles(r: Run, names: list[str], item_names: list[str]) -> dict:
         await r.tap(tab, "the スキルカード tab")
         await nap(r, 0.35)
         v = await r.scene(timeout=10)
-    await r.wheel(270, 450, -60)
-    await nap(r, 0.25)
+    await _scroll_piles_top(r)
     v = await r.scene(timeout=10)
     if v.find("スキルカードが選択されていません"):  # the grid mode: switch to the list
         await r.poke(486, 724)
         await nap(r, 0.45)
     pages = await read_popup_texts(r, 8, (270, 450), notches=8, to_end=True)
     piles = parse_piles(pages, names)
+    want = sum(piles["counts"].values()) if piles["counts"] else None
+    got_len = _piles_deck_len(piles)
+    if (want is not None and got_len < want) or (want is None and got_len == 0):
+        if hasattr(r, "step"):
+            await r.step(f"read_piles: read {got_len}/{want} cards; retrying one clean scroll pass", "warn")
+        await _scroll_piles_top(r)
+        retry_pages = await read_popup_texts(
+            r,
+            10,
+            (270, 450),
+            notches=6,
+            to_end=True,
+            scroll_wait=0.85 if _is_adb(r) else 0.45,
+        )
+        retry_piles = parse_piles(retry_pages, names)
+        retry_len = _piles_deck_len(retry_piles)
+        retry_want = sum(retry_piles["counts"].values()) if retry_piles["counts"] else None
+        if retry_len > got_len or (retry_len == got_len and (retry_want or 0) > (want or 0)):
+            piles = retry_piles
     v = await r.scene(timeout=10)
     if tab := v.find("Pアイテム", ("button",)):
         await r.tap(tab, "the Pアイテム tab")
-        await nap(r, 0.45)
+        await nap(r, 0.65 if _is_adb(r) else 0.45)
         piles["items"] = parse_items(await read_popup_texts(r, 4, (270, 400), notches=8, to_end=True), item_names)
     else:
         piles["items"] = {}
@@ -1047,8 +1284,33 @@ def trace_state(s) -> dict:
             "plays_left": s.plays_left, "tbuff": dict(s.tbuff), "pct": {k: list(v) for k, v in s.pct.items()}}
 
 
+def stage_history_key(r: Run, battle_spec: dict | None = None, *, is_lesson: bool = False) -> str:
+    """Filename key for `data/road/stages/<idol>-<key>.json` and trace names.
+
+    Road stages keep their integer stage number (`1`..`27`). Produce battles key by stage kind
+    (`produce-lesson`, `produce-midterm`, `produce-final`, or sanitized `battle_spec["stage_key"]`)
+    so Midterm, Final Exam, and Lessons never share `<idol>-x.json` or cross-contaminate rivals.
+    """
+    road_stage = getattr(r, "road_stage", None)
+    if road_stage is not None and battle_spec is None and not is_lesson:
+        return str(road_stage)
+    if battle_spec:
+        explicit = str(battle_spec.get("stage_key") or "").strip()
+        if explicit:
+            clean_key = re.sub(r"[^a-zA-Z0-9_-]+", "_", explicit).strip("_")
+            if clean_key:
+                return clean_key if clean_key.startswith("produce-") else f"produce-{clean_key}"
+        kind = str(battle_spec.get("kind") or ("lesson" if is_lesson else "exam")).strip().lower()
+        clean_kind = re.sub(r"[^a-zA-Z0-9_-]+", "_", kind).strip("_") or "exam"
+        return f"produce-{clean_kind}"
+    if is_lesson:
+        return "produce-lesson"
+    return str(road_stage or getattr(r, "road_stage_key", None) or "x")
+
+
 def trace_name(r: Run) -> str:
-    return f"{norm(r.args.get('idol') or 'unknown')}-{getattr(r, 'road_stage', None) or 'x'}-{int(time.time())}.jsonl"
+    stage = getattr(r, "road_stage", None) or getattr(r, "road_stage_key", None) or "x"
+    return f"{norm(r.args.get('idol') or 'unknown')}-{stage}-{int(time.time())}.jsonl"
 
 
 def trace(r: Run, row: dict) -> None:
@@ -1082,7 +1344,7 @@ def save_stage(r: Run, fields: dict) -> None:
         cur.update(fields)
     r.road_saved = cur
     idol = norm(cur.get("idol") or "unknown")
-    stage = cur.get("stage") or "x"
+    stage = cur.get("stage_key") or cur.get("stage") or getattr(r, "road_stage", None) or getattr(r, "road_stage_key", None) or "x"
     (root / f"{idol}-{stage}.json").write_text(json.dumps(cur, ensure_ascii=False, indent=1))
 
 
@@ -2408,6 +2670,8 @@ async def master_check(r: Run, config: dict) -> dict:
 
     if str(r.args.get("master_check", "1")) == "0":
         return config
+    if str(config.get("stage_key") or "").startswith("produce-"):
+        return config
     road = master.load_road(r.service.cfg.data / "master" / "road.json")
     if not road:
         return config
@@ -2482,16 +2746,151 @@ def result_scores(v: View, hint: int | None = None) -> tuple[int | None, list[in
     return (ours[1] if ours else None), sorted((p for y, p in pts if not ours or y != ours[0]), reverse=True)
 
 
-def previous_stage(r: Run) -> dict:
+def spec_gimmicks_map(battle_spec: dict | None) -> dict[int, str]:
+    """Extract `{turn: clean_text}` from `battle_spec["gimmicks"]` (list of master gimmick dicts or turn->text dict).
+    When multiple gimmick rows share a turn, the lowest `priority` wins (matching `master.schedule`)."""
+    if not isinstance(battle_spec, dict):
+        return {}
+    raw = battle_spec.get("gimmicks")
+    if not raw:
+        return {}
+    if isinstance(raw, dict):
+        out: dict[int, str] = {}
+        for k, v in raw.items():
+            try:
+                t = int(k)
+            except (TypeError, ValueError):
+                continue
+            txt = norm(str(v or "")).strip()
+            if t >= 1 and txt:
+                out[t] = txt
+        return dict(sorted(out.items()))
+    if isinstance(raw, (list, tuple)):
+        picked: dict[int, tuple[int, str]] = {}
+        for g in raw:
+            if not isinstance(g, dict):
+                continue
+            try:
+                t = int(g["turn"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            txt = norm(str(g.get("text") or "")).strip()
+            if t < 1 or not txt:
+                continue
+            prio = int(g.get("priority") or 0)
+            if t not in picked or prio < picked[t][0]:
+                picked[t] = (prio, txt)
+        return {t: txt for t, (_, txt) in sorted(picked.items())}
+    return {}
+
+
+def apply_battle_spec_gimmicks(config: dict, battle_spec: dict | None) -> tuple[dict, list[str]]:
+    """Merge/substitute clean master `battle_spec["gimmicks"]` into `config["events"]` over garbled OCR events.
+
+    Preserves the raw OCR read in `events_ocr` (just like `master.apply_stage_events`). For turns present in
+    `battle_spec["gimmicks"]`, clean master text always replaces or fills the turn. For OCR-only turns absent
+    from `battle_spec["gimmicks"]`, unparseable OCR (`compile_text` != `"ok"`) or off-by-1/2 shifted copies of
+    a master gimmick are dropped so garbled OCR never causes `未対応` or double-firing.
+    """
+    from gk.exam.compiler import compile_text
+
+    spec_events = spec_gimmicks_map(battle_spec)
+    if not spec_events:
+        return config, []
+
+    raw_src = config["events_ocr"] if "events_ocr" in config else (config.get("events") or {})
+    ocr = {str(k): str(v) for k, v in raw_src.items()}
+    merged: dict[str, str] = {}
+    notes: list[str] = []
+
+    def _canon(txt: str) -> str:
+        return normalise(txt).replace("スコア", "パラメータ")
+
+    for t, mv in spec_events.items():
+        tk = str(t)
+        merged[tk] = mv
+        if tk not in ocr:
+            notes.append(f"T{t} filled from battle_spec 「{mv}」")
+        elif _canon(ocr[tk]) != _canon(mv):
+            notes.append(f"T{t} replaced OCR 「{ocr[tk]}」 with battle_spec 「{mv}」")
+
+    for tk, ov in sorted(ocr.items(), key=lambda kv: int(kv[0])):
+        if tk in merged:
+            continue
+        t_int = int(tk)
+        _, _, status = compile_text(ov)
+        if status != "ok":
+            notes.append(f"T{tk} dropped unparseable OCR 「{ov}」")
+            continue
+        shifted = next(
+            (mt for mt, mv in spec_events.items()
+             if abs(mt - t_int) <= 2 and SequenceMatcher(None, _canon(ov), _canon(mv)).ratio() >= 0.55),
+            None,
+        )
+        if shifted is not None:
+            notes.append(f"T{tk} dropped shifted OCR 「{ov}」 (covered by battle_spec T{shifted})")
+            continue
+        merged[tk] = ov
+
+    merged = dict(sorted(merged.items(), key=lambda kv: int(kv[0])))
+    out = {**config, "events": merged, "events_ocr": ocr}
+    if merged != config.get("events"):
+        out.pop("rules", None)
+    return out, notes
+
+
+def resolve_battle_target(
+    read_target: int | None,
+    ref: dict | None,
+    battle_spec: dict | None,
+    rank: int = 1,
+) -> tuple[int | None, str, bool]:
+    """Resolve `(target, source, out_of_band)` for a battle.
+
+    For アイドルへの道 (`battle_spec is None`), delegates to `stage_target(read_target, ref, rank)`.
+    For produce exams (`battle_spec` present), prefers `battle_spec["target_score"]` (or `pass_target_score`
+    for `rank > 1`) over stale/pooled `rivals_seen`, flagging `out_of_band=True` when `read_target` lies
+    outside the master rival band.
+    """
+    if not isinstance(battle_spec, dict):
+        target, source = stage_target(read_target, ref, rank)
+        return target, source, bool(source == "master" and read_target is not None)
+
+    spec_rivals = battle_spec.get("rivals") or []
+    rival_entry = next((rv for rv in spec_rivals if isinstance(rv, dict) and rv.get("place") == rank), None)
+    if rival_entry is None and len(spec_rivals) >= rank and isinstance(spec_rivals[rank - 1], dict):
+        rival_entry = spec_rivals[rank - 1]
+
+    spec_target = battle_spec.get("target_score") if rank == 1 else battle_spec.get("pass_target_score")
+    if spec_target is None and rival_entry is not None and rival_entry.get("max") is not None:
+        spec_target = int(rival_entry["max"]) + 1
+
+    if spec_target is not None:
+        spec_val = int(spec_target)
+        out_of_band = False
+        if read_target is not None:
+            if rival_entry is not None and rival_entry.get("min") is not None and rival_entry.get("max") is not None:
+                lo, hi = int(rival_entry["min"]), int(rival_entry["max"])
+                out_of_band = not (lo + 1 <= read_target <= hi + 1)
+            else:
+                out_of_band = not (int(spec_val * 0.75) <= read_target <= spec_val)
+        return spec_val, "master", out_of_band
+
+    target, source = stage_target(read_target, ref, rank)
+    return target, source, bool(source == "master" and read_target is not None)
+
+
+def previous_stage(r: Run, stage_key: str | int | None = None) -> dict:
     """The stage's saved file from an earlier try (rivals seen on its results), or {}."""
-    p = r.service.cfg.data / "road" / "stages" / f"{norm(r.args.get('idol') or 'unknown')}-{getattr(r, 'road_stage', None) or 'x'}.json"
+    key = stage_key if stage_key is not None else (getattr(r, "road_stage", None) or getattr(r, "road_stage_key", None) or "x")
+    p = r.service.cfg.data / "road" / "stages" / f"{norm(r.args.get('idol') or 'unknown')}-{key}.json"
     try:
         return json.loads(p.read_text())
     except (OSError, ValueError):
         return {}
 
 
-def stage_file(r: Run, stage: int | None) -> dict:
+def stage_file(r: Run, stage: int | str | None) -> dict:
     """A stage's saved file (`previous_stage` for any stage), or {}."""
     p = r.service.cfg.data / "road" / "stages" / f"{norm(r.args.get('idol') or 'unknown')}-{stage or 'x'}.json"
     try:
@@ -2771,6 +3170,7 @@ async def play_battle(
     budget: float = 2.0,
     *,
     drinks: list[str] | None = None,
+    items: list[str] | dict[str, str] | None = None,
     is_lesson: bool = False,
     clear_score: float | None = None,
     perfect_score: float | None = None,
@@ -2784,6 +3184,7 @@ async def play_battle(
     from gk.exam.rulelang import stage_rules
     from gk.exam.stage import plausible, restage, stage_turns, turn_mults
 
+    passed_items = items
     log.info("timing before the battle: %s", clock(r).line())
     lib = load_cards()
     catalogue = sorted(lib)
@@ -2801,6 +3202,15 @@ async def play_battle(
     items = piles.get("items", {})
     for name, note in complete_items(items, r.service.cfg.data / "master" / "items.json"):
         await r.step(f"P item {name}: cut off on screen, completed from master data: {note}", "warn")
+    for name, note in merge_spec_items(
+        items,
+        battle_spec=battle_spec,
+        passed_items=passed_items,
+        idol=r.args.get("idol"),
+        data_dir=r.service.cfg.data,
+        zukan_items=zukan.get("kinds", {}).get("item"),
+    ):
+        await r.step(f"P item {name}: missed on screen, merged from produce spec: {note}", "warn")
     await r.step("P items: " + "; ".join(f"{k}: {v}" for k, v in items.items()))
     names = sorted(set(deck) | {"眠気"})  # cards a battle can add
     hud = await wait_ready(r, names)
@@ -2837,6 +3247,15 @@ async def play_battle(
         hud["turns_left"] = max(sched["later"], default=0) + 1
         if is_lesson and hud["turns_left"] <= 1:
             hud["turns_left"] = int(battle_spec["turns"]) if (battle_spec and battle_spec.get("turns")) else 8
+    if (
+        sched["current"] is None
+        and not is_lesson
+        and battle_spec
+        and battle_spec.get("turns")
+        and hud["turns_left"]
+        and 1 <= hud["turns_left"] <= int(battle_spec["turns"])
+    ):
+        now = int(battle_spec["turns"]) - hud["turns_left"] + 1
     total = now + hud["turns_left"] - 1
     if battle_spec and battle_spec.get("turns") and (not sched["later"] and total < int(battle_spec["turns"])):
         total = int(battle_spec["turns"])
@@ -2869,16 +3288,18 @@ async def play_battle(
     if is_resumed and cur and SequenceMatcher(None, norm(cur.get("idol") or ""), norm(r.args.get("idol") or "")).ratio() >= 0.75:
         # a battle resumed mid-way (game exit, a restart): the setup never showed, so the stage and the trace
         # come from current.json, written when it started; the trace goes on in the same file
-        if getattr(r, "road_stage", None) is None and cur.get("stage"):
+        if battle_spec is None and not is_lesson and getattr(r, "road_stage", None) is None and cur.get("stage"):
             r.road_stage = cur["stage"]
         if cur.get("trace") and cur.get("stage") == getattr(r, "road_stage", None):
             r.road_trace = resumed = cur["trace"]
+    stage_key = stage_history_key(r, battle_spec, is_lesson=is_lesson)
+    r.road_stage_key = stage_key
     setup = getattr(r, "road_setup_events", None)
     setup = setup[1] if setup and setup[0] == getattr(r, "road_stage", None) else {}
     events, notes = merge_setup_events(events, setup, now)
     for n in notes:
         await r.step(f"schedule: {n}")
-    seen = previous_stage(r).get("rivals_seen") or []
+    seen = previous_stage(r, stage_key).get("rivals_seen") or []
     rank = int(r.args.get("rank") or 1)
     read_target = rivals_target(seen, rank)
     await r.step(f"stage: turn {now}/{total}, pass at rank {sched['pass_rank']}, "
@@ -2886,6 +3307,7 @@ async def play_battle(
                  f"events {json.dumps(events, ensure_ascii=False)}")
     config = {  # the text as read; its compiled rules (below) are what the mirror runs from
         "idol": r.args.get("idol"), "stage": getattr(r, "road_stage", None), "saved": time.time(),
+        **({"stage_key": stage_key} if stage_key.startswith("produce-") else {}),
         "stamina": hud["hp"], "pass_rank": sched["pass_rank"], "from_turn": now,
         "mults": stg["mults"], "turns": types,
         "events": {str(k): v for k, v in events.items()}, "items": list(items.values()),
@@ -2896,19 +3318,34 @@ async def play_battle(
         "deck": deck,
         "custom": custom_lines,  # customised cards: {card: gk.exam.customs record}
     }
-    config = await master_check(r, config)
-    # the read target only when master data agrees with it (a misread rival can't set it), else master's
-    target, source = stage_target(read_target, config.get("reference"), rank)
-    if target is None and battle_spec:
-        spec_target = battle_spec.get("target_score") if rank == 1 else battle_spec.get("pass_target_score")
-        if spec_target is not None:
-            target, source = int(spec_target), "master"
+    if battle_spec is not None:
+        if str(r.args.get("master_check", "1")) != "0":
+            config, spec_notes = apply_battle_spec_gimmicks(config, battle_spec)
+            if spec_notes:
+                await r.step(f"battle_spec: using {len(config['events'])} master gimmicks")
+                for n in spec_notes:
+                    await r.step(f"battle_spec: {n}")
+        if battle_spec.get("rivals") and not config.get("reference"):
+            config["reference"] = {
+                "source": "produce_master",
+                "kind": battle_spec.get("kind"),
+                "rivals": list(battle_spec["rivals"]),
+                "target": battle_spec.get("target_score"),
+                "events": dict(config["events"]),
+            }
+    else:
+        config = await master_check(r, config)
+    # the read target only when master data agrees with it (a misread rival can't set it), else master's;
+    # for produce exams (`battle_spec`), prefer `battle_spec["target_score"]` over stale pooled `rivals_seen`.
+    target, source, target_out_of_band = resolve_battle_target(read_target, config.get("reference"), battle_spec, rank)
     if battle_spec and battle_spec.get("rank_threshold") and not config.get("pass_rank"):
         config["pass_rank"] = int(battle_spec["rank_threshold"])
     config["target"] = target
-    if source == "master" and read_target:
+    if source == "master" and read_target and target_out_of_band:
         await r.step(f"target {target:,} from master data (rank {rank}'s max + 1): the read {read_target:,} "
                      f"over {len(seen)} results is out of its range", "warn")
+    elif source == "master" and read_target:
+        await r.step(f"target {target:,} from master data (rank {rank}'s max + 1; seen {read_target:,} over {len(seen)} results)")
     elif source == "master":
         await r.step(f"target {target:,} from master data (rank {rank}'s max + 1; no result of this stage seen)")
     elif target:
@@ -4631,7 +5068,7 @@ async def road_scout(r: Run) -> str:
 
 ROAD_STAGES = 27  # stages per idol (master road.json schedules and rivals run to 27)
 STAGES = tuple(str(n) for n in range(1, ROAD_STAGES + 1))
-RUN_NAME = re.compile(r"-(\d+|x)(-\d+)?$")
+RUN_NAME = re.compile(r"-(\d+|x|produce-[a-zA-Z0-9_-]+)(-\d+)?$")
 
 
 def known_idols(data: Path) -> list[str]:
