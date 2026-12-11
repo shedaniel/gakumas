@@ -556,6 +556,29 @@ def recommend_week_action(
     )
 
 
+def challenge_triggers(
+    items: Sequence[str],
+    counts: Mapping[str, int] | None = None,
+    *,
+    event: str = "none",
+    deck_len: int = 0,
+) -> dict[str, Any]:
+    """Challenge P-item trigger counts after one event, with the rival multiplier (Rust `ChallengeTriggers`).
+
+    `event` is `card` (a card was acquired, `deck_len` the deck size after it), `school` (a 授業 week was
+    taken) or `none`. The same code runs in the emulator, so the live pass line follows its rival boost.
+    Returns `cards_acquired` / `slot1` / `school_end` / `every3` and `rival_mult` (1.0 with no items).
+    """
+    return dict(
+        _rust.load().produce_challenge_triggers(
+            [str(x) for x in items],
+            {str(k): int(v) for k, v in (counts or {}).items()},
+            event,
+            int(deck_len),
+        )
+    )
+
+
 def battle_utility_for_week(
     week: int,
     *,

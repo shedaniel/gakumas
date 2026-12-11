@@ -1854,6 +1854,20 @@ fn retry_confirm_allows_end_produce_and_blocks_retry_and_mid_run_abandon() {
     assert_eq!(retry_blk.decision, "block");
     assert_eq!(retry_blk.category.as_deref(), Some("destructive_action"));
 
+    // The retry is only free while `本日あとN回無料` shows; past it (no such label, a cost label) it must
+    // stay blocked just the same, on the `再挑戦` button and on a bare confirm.
+    let paid_retry_confirm = vec![
+        SceneItem::with_box("button", "再挑戦確認", [0.063, 0.6687, 0.8759, 0.0458])
+            .with_state("dim"),
+        SceneItem::with_box("text", "ジュエル30個を消費して再挑戦しますか?", [0.1, 0.7531, 0.6, 0.0208]),
+        SceneItem::with_box("button", "再挑戦", [0.5185, 0.8823, 0.3352, 0.0583])
+            .with_state("primary"),
+    ];
+    for label in ["再挑戦", "ジュエル30個を消費して再挑戦しますか?"] {
+        let blk = check_tap(&paid_retry_confirm, label, "retry failed exam", GuardPolicy::strict());
+        assert!(!blk.allowed, "retry must stay blocked: {label}");
+    }
+
     // Mid-run `プロデュース中断` / `あきらめる` modals MUST remain strictly blocked
     // both on explicit abandon/interrupt labels and on generic confirm buttons (`はい`/`決定`).
     for (title, body, label) in [

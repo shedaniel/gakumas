@@ -1971,6 +1971,10 @@ class ProduceState:
     consult_upgrade_count: int = 0
     consult_delete_count: int = 0
     rest_weeks: list[int] = field(default_factory=list)
+    # Challenge P-item triggers fired so far (`ChallengeTriggers`: cards_acquired / slot1 / school_end /
+    # every3), each raising the exam rivals' score; persisted in the run JSON.
+    challenge_triggers: dict[str, int] = field(default_factory=dict)
+    school_weeks: list[int] = field(default_factory=list)  # 授業 weeks already counted
     consult_bought_slots: list[list[int]] = field(default_factory=list)
     consult_selected_target: dict[str, Any] | None = None
     consult_pending_confirm: dict[str, Any] | None = None
@@ -2204,6 +2208,7 @@ class ProduceState:
         name = resolve.canonical("card", name, plan=self.resolve_plan())
         if name in db:
             self.deck = produce_pick._add_card_to_deck(self.deck, name, db)
+            self.note_card_acquired()
             self.infer_plan()
 
     def add_item(self, name: str) -> None:
@@ -2301,6 +2306,48 @@ class ProduceState:
         """Record this week as a 休む week when the confirmed schedule tile is a rest (once per week)."""
         if kind == "rest" and self.week not in self.rest_weeks:
             self.rest_weeks.append(self.week)
+        elif kind == "class":
+            self.note_school_week()
+
+    def challenge_items(self) -> list[str]:
+        """The equipped Challenge P-items: those the setup picked, else the recommended three (Legend only)."""
+        if self.difficulty != "legend":
+            return []
+        return list(self.setup_challenge_equipped) or _recommended_challenge_p_items(self)
+
+    def _advance_challenge(self, event: str) -> None:
+        items = self.challenge_items()
+        if not items:
+            return
+        try:
+            out = produce_pick.challenge_triggers(
+                items, self.challenge_triggers, event=event, deck_len=len(self.deck)
+            )
+        except (AttributeError, TypeError, ValueError) as e:  # an older libgk_py.so without the binding
+            log.warning("challenge triggers unavailable: %s", e)
+            return
+        self.challenge_triggers = {k: int(out[k]) for k in ("cards_acquired", "slot1", "school_end", "every3")}
+
+    def note_card_acquired(self) -> None:
+        """A card joined the deck (call after adding it): the 17-card and every-3-cards items may fire."""
+        self._advance_challenge("card")
+
+    def note_school_week(self) -> None:
+        """A 授業 week was taken (once per week): the 授業 item may fire."""
+        if self.week not in self.school_weeks:
+            self.school_weeks.append(self.week)
+            self._advance_challenge("school")
+
+    def rival_mult(self) -> float:
+        """Rival score scaling from the Challenge triggers so far (1.0 without items), as the emulator's."""
+        items = self.challenge_items()
+        if not items:
+            return 1.0
+        try:
+            return float(produce_pick.challenge_triggers(items, self.challenge_triggers)["rival_mult"])
+        except (AttributeError, TypeError, ValueError) as e:
+            log.warning("challenge triggers unavailable: %s", e)
+            return 1.0
 
     def rests_left(self) -> int:
         """休む uses left: masterdata `max_refresh_count` minus the weeks a rest was confirmed."""
@@ -2337,6 +2384,8 @@ class ProduceState:
             "consult_upgrade_count": self.consult_upgrade_count,
             "consult_delete_count": self.consult_delete_count,
             "rest_weeks": list(self.rest_weeks),
+            "challenge_triggers": dict(self.challenge_triggers),
+            "school_weeks": list(self.school_weeks),
             "last_battle_spec": self.last_battle_spec,
             "final_rank": self.final_rank,
             "final_score": self.final_score,
@@ -2401,6 +2450,8 @@ class ProduceState:
             consult_upgrade_count=int(raw.get("consult_upgrade_count") or 0),
             consult_delete_count=int(raw.get("consult_delete_count") or 0),
             rest_weeks=[int(w) for w in (raw.get("rest_weeks") or ())],
+            challenge_triggers={str(k): int(v) for k, v in (raw.get("challenge_triggers") or {}).items()},
+            school_weeks=[int(w) for w in (raw.get("school_weeks") or ())],
             last_battle_spec=(
                 dict(raw["last_battle_spec"])
                 if isinstance(raw.get("last_battle_spec"), Mapping)
@@ -4299,6 +4350,7 @@ def scout_scene(
         if card_popup_name:
             if state is not None:
                 st.deck.append(resolve.canonical("card", card_popup_name, plan=st.resolve_plan()))
+                st.note_card_acquired()
             result["parsed"]["acquired_card"] = card_popup_name
         tap_next_el = None if is_supply_gift else _find_tap_to_next_el(v)
         is_post_produce_or_judgement = (
@@ -6360,6 +6412,9 @@ async def _run_battle_handoff(
                 "audition_difficulty_id": espec.audition_difficulty_id,
             }
 
+    if battle_spec is not None and not eff_lesson:
+        _apply_rival_boost(battle_spec, state.rival_mult())
+
     sig_item = state._applied_sig_item
     if not sig_item and state.idol:
         idol_info = produce_master.idol_plan(state.idol)
@@ -6429,6 +6484,34 @@ async def _run_battle_handoff(
         state.max_stamina = max(state.max_stamina, int(mirror.s.max_stamina))
     state.updated_at = time.time()
     return outcome
+
+
+def _scaled(value: Any, mult: float) -> int:
+    return int(float(value) * mult + 0.5)  # Rust `f64::round` (half away from zero) for scores >= 0
+
+
+def _apply_rival_boost(spec: dict[str, Any], mult: float) -> None:
+    """Scale a produce exam's rival lines by the Challenge P-items' boost, as the emulator does.
+
+    The game adds each item's `ライバルのスコアがN%増加` per trigger, so the 3rd-place pass line, the 1st-place
+    target and the rivals' min/max bands all grow with the triggers so far. The unboosted values stay under
+    `*_base`; `rival_mult` records the factor. No-op at 1.0.
+    """
+    spec["rival_mult"] = round(float(mult), 4)
+    if abs(mult - 1.0) < 1e-9:
+        return
+    for key in ("target_score", "pass_target_score"):
+        if spec.get(key) is not None:
+            spec[f"{key[:-6]}_base"] = int(spec[key])
+            spec[key] = _scaled(spec[key], mult)
+    boosted = []
+    for rv in spec.get("rivals") or ():
+        rv = dict(rv)
+        for k in ("min", "max", "score", "target_score"):
+            if rv.get(k) is not None:
+                rv[k] = _scaled(rv[k], mult)
+        boosted.append(rv)
+    spec["rivals"] = boosted
 
 
 def _battle_utility_for(state: ProduceState, battle_spec: Mapping[str, Any], is_lesson: bool) -> dict[str, Any] | None:
