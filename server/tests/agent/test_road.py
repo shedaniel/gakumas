@@ -2168,4 +2168,299 @@ def test_play_battle_lesson_real_search_advances_and_scores_instead_of_skip_loop
     assert play_rows[-1]["sim_after"]["score"] > 0
 
 
+def test_read_battle_drinks_extracts_scene_tiles_and_frame_icons(tmp_path):
+    """read_battle_drinks reads right-side and bottom-left tile scenes plus circular battle frame icons."""
+    import json
+
+    import cv2
+    import numpy as np
+
+    from gk.agent.scene import El, View
+
+    # 1. Right-side battle drink column (x >= 0.80, 0.35 <= y <= 0.65), sorted top-to-bottom.
+    right_view = View([
+        El("tile", (0.86, 0.53, 0.09, 0.06), "ビタミンドリンク", tile_class="drink"),
+        El("tile", (0.86, 0.40, 0.09, 0.06), "ミックススムージー", tile_class="drink"),
+        El("tile", (0.86, 0.46, 0.09, 0.06), "ビタミンドリンク", tile_class="drink"),
+        El("tile", (0.86, 0.25, 0.09, 0.06), "ブーストエキス", tile_class="drink"),  # outside y range
+        El("tile", (0.86, 0.43, 0.09, 0.06), "表情の基本", tile_class="card"),  # non-drink tile
+    ], 1.0)
+    got_right = road.read_battle_drinks(right_view)
+    assert [(idx, name) for idx, name, _ in got_right] == [
+        (0, "ミックススムージー"),
+        (1, "ビタミンドリンク"),
+        (2, "ビタミンドリンク"),
+    ]
+    assert got_right[0][2][1] < got_right[1][2][1] < got_right[2][2][1]
+
+    # 2. Bottom-left battle drink bar (y >= 0.85, x <= 0.45), sorted left-to-right.
+    bottom_view = View([
+        El("tile", (0.28, 0.90, 0.09, 0.06), "ビタミンドリンク", tile_class="drink"),
+        El("tile", (0.04, 0.90, 0.09, 0.06), "初星ホエイプロテイン", tile_class="drink"),
+        El("tile", (0.16, 0.90, 0.09, 0.06), "ブーストエキス", tile_class="drink"),
+    ], 2.0)
+    got_bottom = road.read_battle_drinks(bottom_view)
+    assert [(idx, name) for idx, name, _ in got_bottom] == [
+        (0, "初星ホエイプロテイン"),
+        (1, "ブーストエキス"),
+        (2, "ビタミンドリンク"),
+    ]
+    assert got_bottom[0][2][0] < got_bottom[1][2][0] < got_bottom[2][2][0]
+
+    # 3. Synthetic 540x960 BGR frame with circular drink icons at DRINK_SLOTS[0..1] and empty slot 2.
+    zroot = tmp_path / "zukan"
+    (zroot / "icons").mkdir(parents=True)
+    icon_a = np.zeros((96, 96, 3), np.uint8)
+    cv2.circle(icon_a, (48, 48), 32, (220, 120, 40), -1)
+    cv2.rectangle(icon_a, (30, 26), (66, 70), (240, 240, 240), -1)
+    icon_b = np.zeros((96, 96, 3), np.uint8)
+    cv2.circle(icon_b, (48, 48), 32, (40, 60, 220), -1)
+    cv2.line(icon_b, (24, 24), (72, 72), (255, 255, 0), 8)
+    cv2.imwrite(str(zroot / "icons" / "a.png"), icon_a)
+    cv2.imwrite(str(zroot / "icons" / "b.png"), icon_b)
+    (zroot / "zukan.json").write_text(json.dumps({
+        "kinds": {
+            "drink": [
+                {"id": "d1", "name": "ミックススムージー", "icon": "icons/a.png"},
+                {"id": "d2", "name": "ビタミンドリンク", "icon": "icons/b.png"},
+            ]
+        }
+    }))
+    frame = np.full((960, 540, 3), 128, np.uint8)
+    for icon, (cx, cy) in ((icon_a, road.DRINK_SLOTS[0]), (icon_b, road.DRINK_SLOTS[1])):
+        patch = cv2.resize(icon, (52, 52), interpolation=cv2.INTER_AREA)
+        frame[cy - 26:cy + 26, cx - 26:cx + 26] = patch
+    got_frame = road.read_battle_drinks(frame, zukan_root=zroot)
+    assert got_frame == [
+        (0, "ミックススムージー", road.DRINK_SLOTS[0]),
+        (1, "ビタミンドリンク", road.DRINK_SLOTS[1]),
+    ]
+
+
+def test_play_battle_populates_drinks_from_live_screen_when_caller_passes_empty(tmp_path, monkeypatch):
+    """When produce.py passes drinks=[] on resume/after 相談, play_battle populates drinks from live battle tiles."""
+    import asyncio
+    import json
+    from types import SimpleNamespace
+
+    from gk.agent.scene import El, View
+    from gk.exam import search
+
+    (tmp_path / "zukan").mkdir()
+    (tmp_path / "zukan" / "zukan.json").write_text(json.dumps({"kinds": {"item": []}}))
+    (tmp_path / "road" / "stages").mkdir(parents=True)
+    (tmp_path / "road" / "traces").mkdir(parents=True)
+    (tmp_path / "logs").mkdir(parents=True)
+
+    deck = ["表情の基本", "目線の基本", "ラブリーウインク", "表現の基本", "アピールの基本", "ポーズの基本"]
+    hand = [("表情の基本", 107.0), ("目線の基本", 270.0), ("ラブリーウインク", 433.0)]
+    seen_drinks: list[list[str | None]] = []
+
+    def fake_eval(s, budget=1.0, rng=None, max_rollouts=None, target=None, solver=None, workers=None, objective=None):
+        seen_drinks.append([d.name if d else None for d in s.drinks])
+        if len(seen_drinks) == 1:
+            st = search.Stats({sim.drink_action(0): (1800.0, 20), sim.REST: (100.0, 20)})
+            st.objective = objective or "mean"
+            st.value = {sim.drink_action(0): 1800.0, sim.REST: 100.0}
+            st.samples = {sim.drink_action(0): [1800.0], sim.REST: [100.0]}
+            return st
+        st = search.Stats({sim.REST: (1800.0, 20)})
+        st.objective = objective or "mean"
+        st.value = {sim.REST: 1800.0}
+        st.samples = {sim.REST: [1800.0]}
+        return st
+
+    async def fake_read_piles(r, cat, items):
+        return {"手札": [n for n, _ in hand], "山札": deck[3:], "捨札": [], "除外": [], "counts": {}, "items": {}}
+
+    async def fake_read_customs(r, piles, deck_, zukan):
+        return {}
+
+    async def fake_read_schedule(r, n):
+        return {"current": 1, "pct": {"vo": 1000, "da": 1000, "vi": 1000}, "later": {1: "da"}, "events": {},
+                "pass_rank": 3}
+
+    async def fake_read_statuses(r):
+        return {}
+
+    async def fake_master_check(r, config):
+        return config
+
+    async def fake_landed(r, names, sig):
+        return True
+
+    async def fake_skip_changes(r, limit, shown):
+        return False
+
+    async def fake_nap(r, secs):
+        pass
+
+    async def fake_settled_result(r):
+        return View([El("text", (0.2, 0.2, 0.6, 0.08), "1位 1800Pt"),
+                     El("text", (0.2, 0.7, 0.6, 0.08), "CLEAR")], 1)
+
+    hud_t1 = {"turns_left": 2, "mult": 1000, "type": "vo", "hp": 30, "genki": 0, "score": 0, "hand": hand,
+              "rivals": [], "hand_count": 3, "hand_partial": False, "frame": None}
+    huds = iter([hud_t1, hud_t1, hud_t1, hud_t1, None])
+
+    async def fake_wait_ready(r, names, timeout=60, allow_empty=False):
+        return next(huds, None)
+
+    monkeypatch.setattr(search, "evaluate", fake_eval)
+    monkeypatch.setattr(road, "read_piles", fake_read_piles)
+    monkeypatch.setattr(road, "read_customs", fake_read_customs)
+    monkeypatch.setattr(road, "read_schedule", fake_read_schedule)
+    monkeypatch.setattr(road, "read_statuses", fake_read_statuses)
+    monkeypatch.setattr(road, "master_check", fake_master_check)
+    monkeypatch.setattr(road, "landed", fake_landed)
+    monkeypatch.setattr(road, "skip_changes", fake_skip_changes)
+    monkeypatch.setattr(road, "settled_result", fake_settled_result)
+    monkeypatch.setattr(road, "wait_ready", fake_wait_ready)
+    monkeypatch.setattr(road, "nap", fake_nap)
+
+    battle_drinks_view = View([
+        El("tile", (0.86, 0.40, 0.09, 0.06), "ビタミンドリンク", tile_class="drink"),
+        El("tile", (0.86, 0.46, 0.09, 0.06), "ビタミンドリンク", tile_class="drink"),
+        El("tile", (0.86, 0.53, 0.09, 0.06), "ビタミンドリンク", tile_class="drink"),
+    ], 1.0)
+
+    pokes: list[tuple[int, int]] = []
+    taps: list[str] = []
+
+    async def step(text, kind="info"):
+        pass
+
+    async def poke(x, y):
+        pokes.append((round(x), round(y)))
+
+    async def tap(el, reason=""):
+        taps.append(el.text)
+
+    async def send(msg):
+        pass
+
+    async def _scene(pred, desc, timeout=12.0):
+        if "confirm" in desc:
+            return View([El("button", (0.35, 0.72, 0.3, 0.08), "使う")], 2.0)
+        return View([El("button", (0.85, 0.58, 0.12, 0.05), "SKIP")], 3.0)
+
+    r = SimpleNamespace(
+        args={"idol": "葛城リーリヤ【Agitato】", "rank": "1", "fast": "1"},
+        road_stage=None,
+        road_trace="test-live-drink-sync.jsonl",
+        service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path), send=send, reader=None, view=battle_drinks_view),
+        step=step,
+        poke=poke,
+        tap=tap,
+        _scene=_scene,
+    )
+    res = asyncio.run(road.play_battle(r, budget=0.1, drinks=[]))
+
+    assert res.startswith("CLEAR")
+    assert seen_drinks[0] == ["ビタミンドリンク", "ビタミンドリンク", "ビタミンドリンク"]
+    assert "使う" in taps
+    assert r.battle_result["drinks"] == ["ビタミンドリンク", "ビタミンドリンク"]
+
+
+def test_drink_screen_coord_and_mirror_slot_compaction_any_order():
+    """Mirror.play_drink tombstones slots while the live UI compacts remaining drinks; drink_screen_coord maps both."""
+    from gk.exam.effects import load_cards
+
+    lib = load_cards()
+    coords = [(45, 900), (110, 900), (174, 900)]
+
+    # Run #2 Week 6 Lesson sequence: ['ミックススムージー', 'ビタミンドリンク', 'ビタミンドリンク'], use slot 1 -> 2 -> 0.
+    m = road.Mirror(["表情の基本"], [10.0] * 6, 30, lib, drinks=["ミックススムージー", "ビタミンドリンク", "ビタミンドリンク"])
+    assert road.drink_screen_coord(m.s.drinks, 1, coords) == (1, (110, 900))
+    assert m.play_drink(1) == "ビタミンドリンク"
+    assert [d.name if d else None for d in m.s.drinks] == ["ミックススムージー", None, "ビタミンドリンク"]
+    # Slot 2 compacted leftward to screen slot 1 (110, 900), NOT empty slot 2 (174, 900)!
+    assert road.drink_screen_coord(m.s.drinks, 2, coords) == (1, (110, 900))
+    assert road.drink_screen_coord(m.s.drinks, 0, coords) == (0, (45, 900))
+    assert m.play_drink(2) == "ビタミンドリンク"
+    assert road.drink_screen_coord(m.s.drinks, 0, coords) == (0, (45, 900))
+    assert m.play_drink(0) == "ミックススムージー"
+    assert m.remaining_drinks() == []
+
+    # Order: slot 1 -> slot 0 -> slot 2.
+    m2 = road.Mirror(["表情の基本"], [10.0] * 6, 30, lib, drinks=["ミックススムージー", "ビタミンドリンク", "ブーストエキス"])
+    assert road.drink_screen_coord(m2.s.drinks, 1, coords) == (1, (110, 900))
+    m2.play_drink(1)
+    assert road.drink_screen_coord(m2.s.drinks, 0, coords) == (0, (45, 900))
+    m2.play_drink(0)
+    assert road.drink_screen_coord(m2.s.drinks, 2, coords) == (0, (45, 900))
+    m2.play_drink(2)
+    assert m2.remaining_drinks() == []
+
+    # Live scan override takes exact coordinate by matching drink name.
+    m3 = road.Mirror(["表情の基本"], [10.0] * 6, 30, lib, drinks=["ミックススムージー", "ビタミンドリンク", "ビタミンドリンク"])
+    m3.play_drink(1)
+    live = [(0, "ミックススムージー", (45, 900)), (1, "ビタミンドリンク", (110, 900))]
+    assert road.drink_screen_coord(m3.s.drinks, 2, coords, live_drinks=live) == (1, (110, 900))
+
+
+def test_use_drink_confirms_secondary_modal_and_dismisses_when_use_missing(monkeypatch):
+    """use_drink confirms secondary `決定` modals and dismisses cleanly when `使う` does not appear."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from gk.agent.produce_guard import ProduceGuard
+    from gk.agent.scene import El, View
+
+    async def fake_nap(r, secs):
+        pass
+
+    monkeypatch.setattr(road, "nap", fake_nap)
+
+    # Case 1: `使う` followed by a secondary `決定` confirmation modal.
+    pokes1: list[tuple[int, int]] = []
+    taps1: list[str] = []
+
+    async def poke1(x, y):
+        pokes1.append((round(x), round(y)))
+
+    async def tap1(el, reason=""):
+        taps1.append(el.text)
+
+    async def scene1(pred, desc, timeout=5.0):
+        if "confirm" in desc:
+            return View([El("button", (0.35, 0.72, 0.3, 0.08), "使う")], 1.0)
+        if "post" in desc:
+            return View([El("button", (0.35, 0.72, 0.3, 0.08), "決定")], 2.0)
+        return View([], 0.0)
+
+    guard = ProduceGuard()
+    r1 = SimpleNamespace(poke=poke1, tap=tap1, _scene=scene1, service=SimpleNamespace(view=None))
+    ok1 = asyncio.run(road.use_drink(
+        r1, 1, "ビタミンドリンク", coord=(110, 900), guard=guard, cur_view=View([], 0.0)
+    ))
+    assert ok1 is True
+    assert pokes1 == [(110, 900)]
+    assert taps1 == ["使う", "決定"]
+    assert len(guard.audit_log) == 3
+
+    # Case 2: `使う` never appears -> dismisses tooltip cleanly (neutral stage tap) and returns False.
+    pokes2: list[tuple[int, int]] = []
+    taps2: list[str] = []
+
+    async def poke2(x, y):
+        pokes2.append((round(x), round(y)))
+
+    async def tap2(el, reason=""):
+        taps2.append(el.text)
+
+    async def scene2(pred, desc, timeout=5.0):
+        v = View([El("text", (0.2, 0.4, 0.6, 0.05), "使用できません")], 1.0)
+        if not pred(v):
+            raise TimeoutError("no 使う")
+        return v
+
+    r2 = SimpleNamespace(poke=poke2, tap=tap2, _scene=scene2, service=SimpleNamespace(view=None))
+    ok2 = asyncio.run(road.use_drink(r2, 2, "ビタミンドリンク", coord=(174, 900)))
+    assert ok2 is False
+    assert pokes2 == [(174, 900), (270, 250)]
+    assert taps2 == []
+
+
+
 
