@@ -1932,7 +1932,7 @@ def sync_bottom_bar_drinks(state: ProduceState, scene: Any) -> list[str]:
     Populates `state.drinks` on mid-run resumes (when `state.drinks` is empty) and refreshes
     whenever the scene sees at least as many drinks as `state.drinks` currently tracks.
     """
-    detected = resolve.canonical_list("drink", extract_bottom_bar_drinks(scene), plan=state.plan or None)
+    detected = resolve.canonical_list("drink", extract_bottom_bar_drinks(scene), plan=state.resolve_plan())
     if detected and len(detected) >= len(state.drinks):
         state.drinks = detected[:produce_pick.DEFAULT_MAX_DRINK_SLOTS]
     return list(state.drinks)
@@ -2006,6 +2006,10 @@ class ProduceState:
     setup_idol_last_key: str = ""
     setup_idol_reversed: bool = False
     plan_explicit: bool = False
+    # The plan as known from the idol (or given explicitly), "" while `plan` is only the センス default or a
+    # deck guess. Only this one narrows masterdata name resolution: a wrong plan filter snaps reads to
+    # unrelated cards / items.
+    known_plan: str = ""
     stats_suspect: dict[str, int] = field(default_factory=dict)  # a stat read below the known value, awaiting a repeat
     _applied_sig_item: str = field(default="", repr=False)
     _applied_sig_card: str = field(default="", repr=False)
@@ -2026,6 +2030,7 @@ class ProduceState:
         explicit_deck = bool(self.deck)
         if self.plan:
             self.plan_explicit = True
+            self.known_plan = self.plan
         if self.idol:
             self.apply_idol(self.idol, override_plan=not self.plan_explicit, _seed_deck=not explicit_deck)
         if not self.plan:
@@ -2070,6 +2075,8 @@ class ProduceState:
             self.idol = info.character_name or info.full_name
         if override_plan or not self.plan:
             self.plan = info.plan
+            if info.plan:
+                self.known_plan = info.plan
         if override_plan:
             if info.specialty:
                 self.specialty = info.specialty
@@ -2187,9 +2194,14 @@ class ProduceState:
             self.plan = max(counts, key=lambda k: counts[k])
         return self.plan
 
+    def resolve_plan(self) -> str | None:
+        """The plan to narrow masterdata name resolution with: only a plan known from the idol (or given
+        explicitly), never the センス default."""
+        return self.known_plan or None
+
     def add_card(self, name: str) -> None:
         db = rulelang.card_db()
-        name = resolve.canonical("card", name, plan=self.plan or None)
+        name = resolve.canonical("card", name, plan=self.resolve_plan())
         if name in db:
             self.deck = produce_pick._add_card_to_deck(self.deck, name, db)
             self.infer_plan()
@@ -2203,22 +2215,32 @@ class ProduceState:
             if cleaned not in self.items:
                 self.items.append(cleaned)
             return
-        self.items = resolve.canonical_list("item", [*self.items, cleaned], plan=self.plan or None, unique=True)
+        self.items = resolve.canonical_list("item", [*self.items, cleaned], plan=self.resolve_plan(), unique=True)
+
+    def _deck_index(self, name: str) -> int | None:
+        """Index of the deck card that is `name` (compared by canonical spelling: `POW!` is `POW！`)."""
+        if name in self.deck:
+            return self.deck.index(name)
+        key = resolve.card_key(name)
+        return next((i for i, c in enumerate(self.deck) if resolve.card_key(c) == key), None)
 
     def upgrade_card(self, base_name: str) -> bool:
-        base = base_name[:-1] if base_name.endswith("+") else base_name
+        base = resolve.card_key(base_name)
+        base = base[:-1] if base.endswith("+") else base
         up = f"{base}+"
         db = rulelang.card_db()
         if up not in db:
             return False
-        if base in self.deck:
-            self.deck[self.deck.index(base)] = up
+        i = self._deck_index(base)
+        if i is not None:
+            self.deck[i] = up
             return True
         return False
 
     def delete_card(self, name: str) -> bool:
-        if name in self.deck and len(self.deck) > 1:
-            self.deck.remove(name)
+        i = self._deck_index(name)
+        if i is not None and len(self.deck) > 1:
+            del self.deck[i]
             return True
         return False
 
@@ -2291,6 +2313,7 @@ class ProduceState:
             "difficulty": self.difficulty,
             "idol": self.idol,
             "plan": self.plan,
+            "known_plan": self.known_plan,
             "specialty": self.specialty,
             "family": self.family,
             "dry_run": self.dry_run,
@@ -2395,6 +2418,8 @@ class ProduceState:
                 else None
             ),
         )
+        # Runs saved before `known_plan` existed: a plan restored next to an idol was the idol's.
+        st.known_plan = str(raw["known_plan"] or "") if "known_plan" in raw else (st.plan if st.idol else "")
         return st
 
 
@@ -2777,11 +2802,14 @@ def _picker_eval_state_cfg(
         st.deck = list(visible_names)
     cfg = st.to_state_cfg()
     eval_deck = list(cfg.get("deck") or ())
-    present = set(eval_deck)
+    # Compare by canonical spelling (a picker's `POW!` is the deck's `POW！`), so a partial grid never adds a
+    # second copy of a card the deck already holds.
+    present = {resolve.card_key(c) for c in eval_deck}
     for name in visible_names:
-        if name not in present:
+        key = resolve.card_key(name)
+        if key not in present:
             eval_deck.append(name)
-            present.add(name)
+            present.add(key)
     cfg["deck"] = eval_deck
     return cfg
 
@@ -4270,7 +4298,7 @@ def scout_scene(
         card_popup_name = info.acquired_card if "card_popup" in info.cues else None
         if card_popup_name:
             if state is not None:
-                st.deck.append(resolve.canonical("card", card_popup_name, plan=st.plan or None))
+                st.deck.append(resolve.canonical("card", card_popup_name, plan=st.resolve_plan()))
             result["parsed"]["acquired_card"] = card_popup_name
         tap_next_el = None if is_supply_gift else _find_tap_to_next_el(v)
         is_post_produce_or_judgement = (
@@ -6338,11 +6366,12 @@ async def _run_battle_handoff(
         if idol_info is not None and idol_info.signature_item_name:
             sig_item = idol_info.signature_item_name
             state._applied_sig_item = sig_item
-    known_items = _merge_battle_items(state.items, None, sig_item=sig_item, plan=state.plan or None)
+    known_items = _merge_battle_items(state.items, None, sig_item=sig_item, plan=state.resolve_plan())
     if battle_spec is not None:
         battle_spec["items"] = list(known_items)
-        if state.plan:
-            battle_spec["plan"] = state.plan
+        # `plan` narrows the battle's P-item resolution (`road.battle_plan`): only a plan known from the idol.
+        if state.resolve_plan():
+            battle_spec["plan"] = state.resolve_plan()
         battle_spec["battle_utility"] = _battle_utility_for(state, battle_spec, eff_lesson)
 
     state.last_battle_spec = battle_spec
@@ -6371,7 +6400,7 @@ async def _run_battle_handoff(
     if isinstance(battle_res, Mapping):
         if battle_res.get("drinks") is not None:
             state.drinks = resolve.canonical_list(
-                "drink", [str(d) for d in battle_res["drinks"]], plan=state.plan or None)
+                "drink", [str(d) for d in battle_res["drinks"]], plan=state.resolve_plan())
         if battle_res.get("stamina") is not None:
             state.stamina = max(0, int(battle_res["stamina"]))
         if battle_res.get("max_stamina") is not None:
@@ -6379,7 +6408,7 @@ async def _run_battle_handoff(
         read_deck_raw = battle_res.get("deck")
         if read_deck_raw:
             read_deck = resolve.canonical_list(
-                "card", [str(c) for c in read_deck_raw if str(c).strip()], plan=state.plan or None)
+                "card", [str(c) for c in read_deck_raw if str(c).strip()], plan=state.resolve_plan())
             read_deck_complete = bool(
                 battle_res.get("deck_complete") or battle_res.get("read_deck_complete")
             )
@@ -6390,7 +6419,7 @@ async def _run_battle_handoff(
                 state.items,
                 battle_res.get("items"),
                 sig_item=state._applied_sig_item,
-                plan=state.plan or None,
+                plan=state.resolve_plan(),
             )
     elif mirror is not None and getattr(mirror, "s", None) is not None:
         state.drinks = mirror.remaining_drinks()
@@ -7307,7 +7336,7 @@ async def produce_play(r: Run) -> str:
                             )
                         ):
                             state.drinks = resolve.canonical_list(
-                                "drink", [str(d) for d in rec["resulting_drinks"]], plan=state.plan or None,
+                                "drink", [str(d) for d in rec["resulting_drinks"]], plan=state.resolve_plan(),
                             )[:produce_pick.DEFAULT_MAX_DRINK_SLOTS]
                     elif screen == "consult":
                         best_c = rec.get("best") or {}
@@ -7324,7 +7353,7 @@ async def produce_play(r: Run) -> str:
                             elif best_c.get("item_kind") == "buy_drink" and best_c.get("target"):
                                 if len(state.drinks) < produce_pick.DEFAULT_MAX_DRINK_SLOTS:
                                     state.drinks.append(
-                                        resolve.canonical("drink", str(best_c["target"]), plan=state.plan or None))
+                                        resolve.canonical("drink", str(best_c["target"]), plan=state.resolve_plan()))
                             if isinstance(best_c.get("price"), int):
                                 state.p_points = max(0, state.p_points - int(best_c["price"]))
                             state.consult_pending_confirm = None
