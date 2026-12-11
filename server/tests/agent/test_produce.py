@@ -1052,6 +1052,120 @@ def test_step2_support_plan_mismatch_cycles_preset_then_fills_rental_and_advance
     assert rep_stop["planned_tap"] is None
 
 
+def test_setup_preset_cycling_advances_past_6_presets_without_repeat_loop(tmp_path: Path):
+    """Cycling through 6+ distinct saved presets (`3/20 → 4/20 → ... → 8/20`) on `step2_support`
+    and `step3_memory` must NOT trip the 1-step repeat-loop detector, and must advance via `次へ`
+    once a compatible preset is reached.
+    """
+    def _step2_frame(preset_num: int, *, mismatch: bool, ts: float) -> View:
+        els = [
+            _el("button", "2.サポート選択", 0.0537, 0.0708, 0.2519, 0.0312, state="dim"),
+            _el("button", "3", 0.2963, 0.0708, 0.0611, 0.0312, state="dim"),
+            _el("button", "4", 0.3500, 0.0708, 0.0593, 0.0323, state="dim"),
+            _el("text", "親愛度", 0.7537, 0.2177, 0.0963, 0.0229),
+            _el("text", "33/37", 0.8407, 0.2135, 0.0963, 0.0323),
+            _el("button", f"三{preset_num}/20", 0.0556, 0.5333, 0.1685, 0.0271, state="dim"),
+            _el("text", "レンタル", 0.8370, 0.6760, 0.1000, 0.0177),
+            _el("button", "リセット", 0.5481, 0.7729, 0.1574, 0.0302, state="secondary"),
+            _el("button", "おまかせ", 0.7296, 0.7729, 0.2074, 0.0302, state="secondary"),
+            _el("button", "次へ", 0.3296, 0.8292, 0.3407, 0.0615, state="dim" if mismatch else "primary"),
+        ]
+        if mismatch:
+            els.append(_el("button", "プラン不一致", 0.1556, 0.6771, 0.1870, 0.0229, state="primary"))
+        return _view(*els, ts=ts)
+
+    def _step3_frame(preset_num: int, *, mismatch: bool, ts: float) -> View:
+        els = [
+            _el("button", "3.メモリー選択", 0.0537, 0.0708, 0.2519, 0.0312, state="dim"),
+            _el("button", "4", 0.3500, 0.0708, 0.0593, 0.0323, state="dim"),
+            _el("button", f"三{preset_num}/20", 0.0556, 0.5333, 0.1685, 0.0271, state="dim"),
+            _el("button", "リセット", 0.5481, 0.7729, 0.1574, 0.0302, state="secondary"),
+            _el("button", "おまかせ", 0.7296, 0.7729, 0.2074, 0.0302, state="secondary"),
+            _el("button", "次へ", 0.3296, 0.8292, 0.3407, 0.0615, state="dim" if mismatch else "primary"),
+        ]
+        if mismatch:
+            els.append(_el("button", "プラン不一致", 0.1556, 0.6771, 0.1870, 0.0229, state="primary"))
+        return _view(*els, ts=ts)
+
+    scenes = [
+        # 6 mismatched presets on step2_support: 3/20 -> 4/20 -> 5/20 -> 6/20 -> 7/20 -> 8/20
+        *[_step2_frame(n, mismatch=True, ts=float(i + 1)) for i, n in enumerate(range(3, 9))],
+        # 9/20 is compatible -> taps `次へ`
+        _step2_frame(9, mismatch=False, ts=10.0),
+        # 4 mismatched presets on step3_memory: 1/20 -> 2/20 -> 3/20 -> 4/20
+        *[_step3_frame(n, mismatch=True, ts=float(11 + i)) for i, n in enumerate(range(1, 5))],
+        # 5/20 is compatible -> taps `次へ`
+        _step3_frame(5, mismatch=False, ts=20.0),
+        # Stop cleanly on step4_confirm with insufficient AP (no tap) or result screen
+        _view(
+            _el("text", "プロデュース完了", 0.28, 0.08, 0.44, 0.05),
+            _el("text", "評価 S", 0.35, 0.28, 0.30, 0.06),
+            _el("text", "最終評価 12000", 0.25, 0.38, 0.50, 0.05),
+            ts=21.0,
+        ),
+    ]
+    r = FakeProduceRun(
+        scenes,
+        args={"dry_run": "0", "max_steps": "25"},
+        data_dir=tmp_path,
+    )
+    summary = asyncio.run(produce.produce_play(r))
+    assert "repeated screen loop" not in summary
+    assert "produce complete" in summary
+    # 6 preset taps on step2 + 1 `次へ` + 4 preset taps on step3 + 1 `次へ` = 12 taps
+    tap_labels = [t[0] for t in r.taps]
+    assert tap_labels[:6] == ["次の編成 ›"] * 6
+    assert tap_labels[6] == "次へ"
+    assert tap_labels[7:11] == ["次の編成 ›"] * 4
+    assert tap_labels[11] == "次へ"
+
+
+def test_setup_preset_stuck_on_same_index_still_trips_repeat_loop(tmp_path: Path):
+    """If the preset index stays stuck on `3/20` across 4 observations (e.g. missed tap on `›`),
+    the 1-step repeat-loop detector MUST still stop safely after 3 taps.
+    """
+    stuck_step2 = [
+        _view(
+            _el("button", "2.サポート選択", 0.0537, 0.0708, 0.2519, 0.0312, state="dim"),
+            _el("button", "3", 0.2963, 0.0708, 0.0611, 0.0312, state="dim"),
+            _el("button", "4", 0.3500, 0.0708, 0.0593, 0.0323, state="dim"),
+            _el("text", "親愛度", 0.7537, 0.2177, 0.0963, 0.0229),
+            _el("text", "33/37", 0.8407, 0.2135, 0.0963, 0.0323),
+            _el("button", "三3/20", 0.0556, 0.5333, 0.1685, 0.0271, state="dim"),
+            _el("button", "プラン不一致", 0.1556, 0.6771, 0.1870, 0.0229, state="primary"),
+            _el("text", "レンタル", 0.8370, 0.6760, 0.1000, 0.0177),
+            _el("button", "次へ", 0.3296, 0.8292, 0.3407, 0.0615, state="dim"),
+            ts=float(i + 1),
+        )
+        for i in range(6)
+    ]
+    d2 = tmp_path / "stuck_step2"
+    r2 = FakeProduceRun(stuck_step2, args={"dry_run": "0", "max_steps": "15"}, data_dir=d2)
+    summary2 = asyncio.run(produce.produce_play(r2))
+    assert "repeated screen loop" in summary2
+    assert len(r2.taps) == 3
+    run_files2 = list((d2 / "produce" / "runs").glob("*.json"))
+    assert len(run_files2) == 1
+    assert json.loads(run_files2[0].read_text(encoding="utf-8"))["status"] == "stopped"
+
+    # Also verify `step3_memory` stuck on `2/20` (dimmed `次へ`) stops safely after 3 taps.
+    stuck_step3 = [
+        _view(
+            _el("button", "3.メモリー選択", 0.0537, 0.0708, 0.2519, 0.0312, state="dim"),
+            _el("button", "4", 0.3500, 0.0708, 0.0593, 0.0323, state="dim"),
+            _el("button", "三2/20", 0.0556, 0.5333, 0.1685, 0.0271, state="dim"),
+            _el("button", "次へ", 0.3296, 0.8292, 0.3407, 0.0615, state="dim"),
+            ts=float(i + 1),
+        )
+        for i in range(6)
+    ]
+    d3 = tmp_path / "stuck_step3"
+    r3 = FakeProduceRun(stuck_step3, args={"dry_run": "0", "max_steps": "15"}, data_dir=d3)
+    summary3 = asyncio.run(produce.produce_play(r3))
+    assert "repeated screen loop" in summary3
+    assert len(r3.taps) == 3
+
+
 def test_event_choices_ignore_rank_circle_and_tooltips_and_use_two_tap_confirmation():
     # Live regression from `07_week1_opening.jpg`: stat rank circle `D` at y=0.202 must NEVER be picked!
     opening = _view(

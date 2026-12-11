@@ -164,6 +164,29 @@ OVERFLOW_ROW_TAP_X = 0.875
 
 # AP transition regex for `setup_wizard` step 4 (`100 → 80`) tap gating.
 _AP_TRANSITION_RE = re.compile(r"(\d{1,3})\s*[→\-ー>]+\s*(\d{1,3})")
+# Saved preset counter regex for `setup_wizard` `step2_support` / `step3_memory` (`三3/20` -> `3/20`).
+_SETUP_PRESET_INDEX_RE = re.compile(r"(\d{1,2})/(\d{1,2})")
+
+
+def _extract_setup_preset_index(v: View) -> str | None:
+    """Extract the `N/20` saved-preset counter on `step2_support` / `step3_memory`.
+
+    Restricted to the left-middle band (`x <= 0.45`, `0.40 <= y <= 0.72`) so top-right
+    `親愛度 33/37` counters (`x > 0.75`, `y < 0.30`) are never mistaken for a preset index.
+    """
+    for e in v.elements:
+        if e.kind not in ("button", "text", "icon"):
+            continue
+        cx, cy = e.centre
+        if cx > 0.45 or not (0.40 <= cy <= 0.72):
+            continue
+        m = _SETUP_PRESET_INDEX_RE.search(_clean(e.text))
+        if not m:
+            continue
+        cur, total = int(m.group(1)), int(m.group(2))
+        if 1 <= cur <= total <= 50 and total >= 2:
+            return f"{cur}/{total}"
+    return None
 
 
 def _base_card_name(name: str | None) -> str:
@@ -2798,6 +2821,9 @@ def scout_scene(
         # 3) Else if `次へ` is still disabled (`state == "dim"`), cycle to the next saved preset via `›`.
         next_el = _find_any(v, ("次へ",), ("button", "text"))
         if step_tag in ("step2_support", "step3_memory"):
+            preset_index = _extract_setup_preset_index(v)
+            if preset_index is not None:
+                result["parsed"]["preset"] = preset_index
             cleaned_joined = _clean(joined_wizard)
             has_plan_mismatch = any(m in cleaned_joined for m in _PLAN_MISMATCH_MARKERS) or any(
                 0.45 <= e.centre[1] <= 0.80 and any(m in _clean(e.text) for m in _PLAN_MISMATCH_MARKERS)
@@ -2807,18 +2833,24 @@ def scout_scene(
                 result["parsed"]["plan_mismatch"] = True
                 cycles = st.setup_preset_cycles.get(step_tag, 0)
                 if cycles >= SETUP_PRESET_MAX_CYCLES:
-                    result["recommendation"] = {
+                    rec_stop: dict[str, Any] = {
                         "action": "stop_no_matching_preset",
                         "step": step_tag,
                         "reason": "plan_mismatch",
                     }
+                    if preset_index is not None:
+                        rec_stop["preset"] = preset_index
+                    result["recommendation"] = rec_stop
                     return result
                 st.setup_preset_cycles[step_tag] = cycles + 1
-                result["recommendation"] = {
+                rec_next: dict[str, Any] = {
                     "action": "next_setup_preset",
                     "step": step_tag,
                     "reason": "plan_mismatch",
                 }
+                if preset_index is not None:
+                    rec_next["preset"] = preset_index
+                result["recommendation"] = rec_next
                 result["planned_tap"] = {
                     "label": "次の編成 ›",
                     "point": list(SETUP_PRESET_NEXT_POINT),
@@ -2850,18 +2882,24 @@ def scout_scene(
                 result["parsed"]["next_disabled"] = True
                 cycles = st.setup_preset_cycles.get(step_tag, 0)
                 if cycles >= SETUP_PRESET_MAX_CYCLES:
-                    result["recommendation"] = {
+                    rec_stop_dim: dict[str, Any] = {
                         "action": "stop_no_matching_preset",
                         "step": step_tag,
                         "reason": "next_disabled",
                     }
+                    if preset_index is not None:
+                        rec_stop_dim["preset"] = preset_index
+                    result["recommendation"] = rec_stop_dim
                     return result
                 st.setup_preset_cycles[step_tag] = cycles + 1
-                result["recommendation"] = {
+                rec_next_dim: dict[str, Any] = {
                     "action": "next_setup_preset",
                     "step": step_tag,
                     "reason": "next_disabled",
                 }
+                if preset_index is not None:
+                    rec_next_dim["preset"] = preset_index
+                result["recommendation"] = rec_next_dim
                 result["planned_tap"] = {
                     "label": "次の編成 ›",
                     "point": list(SETUP_PRESET_NEXT_POINT),
@@ -4056,8 +4094,15 @@ async def produce_play(r: Run) -> str:
                     label_clean = _clean(label_raw)
                     coarse_pt = (round(float(pt[0]) * 20), round(float(pt[1]) * 20))
                     cues = tuple(str(c) for c in (report["screen_info"].get("cues") or ()))
+                    rec_action = str((report.get("recommendation") or {}).get("action") or "")
+                    preset_tag = str((report.get("parsed") or {}).get("preset") or "")
+                    if screen == "setup_wizard" and rec_action == "next_setup_preset" and preset_tag:
+                        cues = (*cues, f"preset:{preset_tag}")
+                        coarse_label = f"{label_clean}@{preset_tag}"
+                    else:
+                        coarse_label = label_clean
                     recent_strict_actions.append((screen, cues, label_clean, coarse_pt))
-                    recent_coarse_actions.append((screen, label_clean, coarse_pt))
+                    recent_coarse_actions.append((screen, coarse_label, coarse_pt))
                     if len(recent_strict_actions) > 12:
                         recent_strict_actions.pop(0)
                     if len(recent_coarse_actions) > 12:
