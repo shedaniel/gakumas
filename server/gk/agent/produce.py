@@ -126,7 +126,36 @@ STEP3_MEMORY_SLOT_POINTS: tuple[tuple[float, float], ...] = (
 STEP1_NEXT_IDOL_POINT: tuple[float, float] = (0.525, 0.70)
 STEP1_PREV_IDOL_POINT: tuple[float, float] = (0.140, 0.70)
 STEP1_IDOL_MAX_STEPS: int = 40
-_PLAN_MISMATCH_MARKERS: tuple[str, ...] = ("プラン不一致", "プラ不一致", "フラン不一致", "不一致")
+_PLAN_MISMATCH_MARKERS: tuple[str, ...] = (
+    "プラン不一致",
+    "プラ不一致",
+    "フラン不一致",
+    "ラン不一致",
+    "プラン不",
+    "ラン不",
+    "プラ不",
+    "フラン不",
+    "不一致",
+)
+_PLAN_MISMATCH_SINGLE_CHAR_NOISE: frozenset[str] = frozenset({"致", "不"})
+
+
+def _norm_plan_mismatch_text(text: str) -> str:
+    """Normalize OCR dash/katakana-prolonged-mark variants of `プラン不一致`."""
+    ct = _clean(text)
+    for dash in ("ー", "-", "−", "―", "‐"):
+        ct = ct.replace(dash, "一")
+    return re.sub(r"\s+", "", ct)
+
+
+def _has_plan_mismatch(text: str, *, allow_single_char: bool = True) -> bool:
+    """Return True when `text` is a `プラン不一致` badge or its OCR-garbled fragment."""
+    compact = _norm_plan_mismatch_text(text)
+    if not compact:
+        return False
+    if allow_single_char and compact in _PLAN_MISMATCH_SINGLE_CHAR_NOISE:
+        return True
+    return any(m in compact for m in _PLAN_MISMATCH_MARKERS)
 RENTAL_FIRST_CARD_POINT: tuple[float, float] = (0.25, 0.36)
 # First friend row thumbnail on the live Friend Rental Support Card Picker (below the
 # selected-card preview at y<0.43, left of the skill-card preview icon at x~0.37..0.48,
@@ -485,7 +514,7 @@ def _is_step3_memory_preset_empty(v: View) -> bool:
         # Skip the `N/20` saved-preset counter pill in the upper-left corner of the band.
         if cx <= 0.25 and cy <= 0.56 and _SETUP_PRESET_INDEX_RE.search(ct):
             continue
-        if any(m in ct for m in _PLAN_MISMATCH_MARKERS):
+        if _has_plan_mismatch(ct):
             continue
         if e.kind == "tile":
             return False
@@ -511,7 +540,7 @@ def _slot_has_filled_card(v: View, sx: float, sy: float) -> bool:
         ct = _clean(e.text)
         if not ct or ct in _STEP3_EMPTY_SLOT_TOKENS:
             continue
-        if _SETUP_PRESET_INDEX_RE.search(ct) or any(m in ct for m in _PLAN_MISMATCH_MARKERS):
+        if _SETUP_PRESET_INDEX_RE.search(ct) or _has_plan_mismatch(ct):
             continue
         if ct in ("リセット", "おまかせ"):
             continue
@@ -1888,6 +1917,8 @@ class ProduceState:
     setup_picker_selected: bool = False
     setup_picker_tried_slots: list[tuple[float, float]] = field(default_factory=list)
     setup_picker_last_pick_pt: tuple[float, float] | None = None
+    setup_picker_plan_filtered: bool = False
+    setup_picker_scrolls: int = 0
     target_preset: int | None = 20
     setup_challenge_items_done: bool = False
     setup_challenge_slot_idx: int = 0
@@ -4743,15 +4774,21 @@ def scout_scene(
                     "プラン不一致",
                     "プラ不一致",
                     "不一致",
+                    "Lv順",
+                    "Lv降順",
+                    "Lv昇順",
+                    "LV順",
+                    "LV降順",
+                    "LV昇順",
+                    "レアリティ",
+                    "スクロール",
                 )
             }
             bad_badges = [
                 e
                 for e in v.elements
-                if any(
-                    tok in _clean(e.text)
-                    for tok in ("プラン不一致", "プラ不一致", "不一致", "編成中", "レンタル中")
-                )
+                if any(tok in _clean(e.text) for tok in ("編成中", "レンタル中"))
+                or _has_plan_mismatch(e.text)
             ]
 
             def _is_tried_slot(cx: float, cy: float) -> bool:
@@ -4766,20 +4803,27 @@ def scout_scene(
                 if e.kind == "tile" and e.tile_class in ("card", "item", "drink"):
                     return False
                 cx, cy = e.centre
-                if not (0.20 <= cy <= 0.77):
+                # Grid-only selectable region: exclude top detail preview (`cy < 0.44`) and footer (`cy > 0.84`).
+                if not (0.44 <= cy <= 0.84):
                     return False
                 if _is_tried_slot(cx, cy):
                     return False
                 ct = _clean(e.text)
-                if not ct or ct in skip_slot_exact or _RENTAL_PAGE_RE.match(ct) or re.fullmatch(r"[+\-＋]\d+", ct):
+                if (
+                    not ct
+                    or ct in skip_slot_exact
+                    or _RENTAL_PAGE_RE.match(ct)
+                    or re.fullmatch(r"[+\-＋]\d+", ct)
+                    or re.fullmatch(r"lv\s*(順|降順|昇順)?", ct, re.IGNORECASE)
+                ):
                     return False
                 if any(bad in ct for bad in _RENTAL_PICKER_BAD_SUBSTRINGS):
                     return False
                 if any(tok in ct for tok in ("編成中", "レンタル中")):
                     return False
-                if any(m in ct for m in _PLAN_MISMATCH_MARKERS):
+                if _has_plan_mismatch(ct):
                     return False
-                if any(abs(b.centre[1] - cy) <= 0.10 and abs(b.centre[0] - cx) <= 0.14 for b in bad_badges):
+                if any(abs(b.centre[1] - cy) <= 0.10 and abs(b.centre[0] - cx) <= 0.16 for b in bad_badges):
                     return False
                 return True
 
@@ -4811,6 +4855,16 @@ def scout_scene(
             result["parsed"]["confirm_ready"] = confirm_ready
             result["parsed"]["candidates"] = [c.text for c in slot_candidates[:6]]
             is_mem = step_tag == "memory_picker"
+            plan_filter_btn = next(
+                (
+                    e
+                    for e in v.elements
+                    if e.kind in ("button", "text")
+                    and e.state != "dim"
+                    and any(tok in _clean(e.text) for tok in ("プラン適正", "プ適正"))
+                ),
+                None,
+            )
             if confirm_ready and confirm_btn is not None:
                 st.setup_picker_selected = False
                 st.setup_picker_last_pick_pt = None
@@ -4836,6 +4890,36 @@ def scout_scene(
                     "label": pick.text,
                     "point": list(pick.centre),
                     "reason": f"select compatible {'memory' if is_mem else 'support'} card ({pick.text})",
+                }
+            elif not st.setup_picker_plan_filtered and plan_filter_btn is not None:
+                st.setup_picker_plan_filtered = True
+                st.setup_picker_tried_slots.clear()
+                st.setup_picker_selected = False
+                st.setup_picker_last_pick_pt = None
+                result["recommendation"] = {
+                    "action": "filter_memory_picker_plan" if is_mem else "filter_support_picker_plan",
+                    "step": step_tag,
+                }
+                result["planned_tap"] = {
+                    "label": plan_filter_btn.text,
+                    "point": list(plan_filter_btn.centre),
+                    "reason": f"toggle {plan_filter_btn.text} to show plan-compatible {'memories' if is_mem else 'support cards'}",
+                }
+            elif st.setup_picker_scrolls < 5:
+                st.setup_picker_scrolls += 1
+                st.setup_picker_tried_slots.clear()
+                st.setup_picker_selected = False
+                st.setup_picker_last_pick_pt = None
+                result["recommendation"] = {
+                    "action": "scroll_memory_picker" if is_mem else "scroll_support_picker",
+                    "step": step_tag,
+                    "scroll": st.setup_picker_scrolls,
+                }
+                result["planned_tap"] = {
+                    "label": "スクロール",
+                    "point": [0.50, 0.78],
+                    "drag_to": [0.50, 0.48],
+                    "reason": f"scroll {step_tag} grid down to reveal compatible cards ({st.setup_picker_scrolls}/5)",
                 }
             elif cancel_btn is not None:
                 result["recommendation"] = {
@@ -4959,6 +5043,8 @@ def scout_scene(
             st.setup_picker_selected = False
             st.setup_picker_tried_slots.clear()
             st.setup_picker_last_pick_pt = None
+            st.setup_picker_plan_filtered = False
+            st.setup_picker_scrolls = 0
             preset_index = _extract_setup_preset_index(v)
             if preset_index is not None:
                 result["parsed"]["preset"] = preset_index
@@ -4983,11 +5069,11 @@ def scout_scene(
                 (
                     e
                     for e in v.elements
-                    if 0.45 <= e.centre[1] <= 0.80 and any(m in _clean(e.text) for m in _PLAN_MISMATCH_MARKERS)
+                    if 0.45 <= e.centre[1] <= 0.80 and _has_plan_mismatch(e.text)
                 ),
                 None,
             )
-            has_plan_mismatch = mismatch_el is not None or any(m in cleaned_joined for m in _PLAN_MISMATCH_MARKERS)
+            has_plan_mismatch = mismatch_el is not None or _has_plan_mismatch(joined_wizard, allow_single_char=False)
             if has_plan_mismatch:
                 result["parsed"]["plan_mismatch"] = True
             rental_slot = next(
@@ -6793,6 +6879,10 @@ async def produce_play(r: Run) -> str:
                     elif screen == "setup_wizard" and rec_action in ("next_idol", "prev_idol") and idol_tag:
                         cues = (*cues, f"idol:{idol_tag}")
                         coarse_label = f"{label_clean}@{idol_tag}"
+                    elif screen == "setup_wizard" and rec_action in ("scroll_support_picker", "scroll_memory_picker"):
+                        scroll_tag = str((report.get("recommendation") or {}).get("scroll") or "")
+                        cues = (*cues, f"scroll:{scroll_tag}")
+                        coarse_label = f"{label_clean}@{scroll_tag}"
                     elif is_supply_gift:
                         supply_tag = _supply_gift_progress_tag(v)
                         cues = (*cues, f"supply:{supply_tag}")

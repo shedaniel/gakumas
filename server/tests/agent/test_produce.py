@@ -8285,8 +8285,8 @@ def test_step2_support_and_step3_memory_slot_20_only_shortest_path_and_fill():
     # 4. `support_picker` selects SSR high-level compatible card (avoiding `スキルカード詳細` tiles) then confirms `決定`.
     support_picker = _view(
         _el("text", "サポートカード編成", 0.06, 0.04, 0.38, 0.04),
-        _el("button", "SR Lv40 ロジックカード", 0.08, 0.28, 0.26, 0.12, state="secondary"),
-        _el("button", "SSR Lv60 センスあさり先生", 0.38, 0.28, 0.26, 0.12, state="secondary"),
+        _el("button", "SR Lv40 ロジックカード", 0.08, 0.46, 0.26, 0.12, state="secondary"),
+        _el("button", "SSR Lv60 センスあさり先生", 0.38, 0.46, 0.26, 0.12, state="secondary"),
         El("tile", (0.70, 0.30, 0.12, 0.08), "夏夜に咲く思い出", "", False, "card"),
         _el("button", "キャンセル", 0.12, 0.85, 0.34, 0.06, state="secondary"),
         _el("button", "決定", 0.54, 0.85, 0.34, 0.06, state="dim"),
@@ -8299,7 +8299,7 @@ def test_step2_support_and_step3_memory_slot_20_only_shortest_path_and_fill():
 
     support_picker_sel = _view(
         _el("text", "サポートカード編成", 0.06, 0.04, 0.38, 0.04),
-        _el("button", "SSR Lv60 センスあさり先生", 0.38, 0.28, 0.26, 0.12, state="selected"),
+        _el("button", "SSR Lv60 センスあさり先生", 0.38, 0.46, 0.26, 0.12, state="selected"),
         _el("button", "キャンセル", 0.12, 0.85, 0.34, 0.06, state="secondary"),
         _el("button", "決定", 0.54, 0.85, 0.34, 0.06, state="primary"),
     )
@@ -8346,8 +8346,8 @@ def test_step2_support_and_step3_memory_slot_20_only_shortest_path_and_fill():
 
     memory_picker = _view(
         _el("text", "メモリー選択", 0.06, 0.04, 0.30, 0.04),
-        _el("button", "A ロジックメモリー", 0.08, 0.36, 0.26, 0.14, state="secondary"),
-        _el("button", "SS+ センスメモリー", 0.38, 0.36, 0.26, 0.14, state="secondary"),
+        _el("button", "A ロジックメモリー", 0.08, 0.46, 0.26, 0.14, state="secondary"),
+        _el("button", "SS+ センスメモリー", 0.38, 0.46, 0.26, 0.14, state="secondary"),
         _el("button", "キャンセル", 0.12, 0.85, 0.34, 0.06, state="secondary"),
         _el("button", "決定", 0.54, 0.85, 0.34, 0.06, state="dim"),
     )
@@ -8458,12 +8458,12 @@ def test_own_support_picker_skips_equipped_selects_unequipped_and_cancels_swap_m
         _el("text", "ボーカル", 0.2148, 0.0469, 0.1185, 0.0219),
         _el("text", "ダンス", 0.4130, 0.0490, 0.0852, 0.0177),
         _el("text", "ビジュアル", 0.5722, 0.0458, 0.1389, 0.0240),
-        _el("text", "編成中", 0.10, 0.40, 0.16, 0.03),
-        _el("button", "SSR Lv80 編成済みカード", 0.08, 0.36, 0.22, 0.14),
-        _el("text", "レンタル中", 0.40, 0.40, 0.16, 0.03),
-        _el("button", "SSR Lv75 貸出カード", 0.38, 0.36, 0.22, 0.14),
-        _el("button", "SSR Lv60 空きカードA", 0.68, 0.36, 0.22, 0.14),
-        _el("button", "SR Lv50 空きカードB", 0.08, 0.56, 0.22, 0.14),
+        _el("text", "編成中", 0.10, 0.46, 0.16, 0.03),
+        _el("button", "SSR Lv80 編成済みカード", 0.08, 0.42, 0.22, 0.14),
+        _el("text", "レンタル中", 0.40, 0.46, 0.16, 0.03),
+        _el("button", "SSR Lv75 貸出カード", 0.38, 0.42, 0.22, 0.14),
+        _el("button", "SSR Lv60 空きカードA", 0.68, 0.42, 0.22, 0.14),
+        _el("button", "SR Lv50 空きカードB", 0.08, 0.60, 0.22, 0.14),
         _el("button", "編成詳細", 0.0630, 0.8083, 0.2444, 0.0531, state="secondary"),
         _el("button", "× キャンセル", 0.1481, 0.8823, 0.3315, 0.0583, state="secondary"),
         _el("button", "決定", 0.5222, 0.8833, 0.3333, 0.0552, state="primary"),
@@ -8511,6 +8511,116 @@ def test_own_support_picker_skips_equipped_selects_unequipped_and_cancels_swap_m
     produce.scout_scene(step2_view, state=st, guard=guard)
     assert st.setup_picker_tried_slots == []
     assert st.setup_picker_selected is False
+
+
+def test_support_picker_rejects_ocr_mismatch_variants_and_top_preview_text():
+    """Live regression (20261211-103955): never pick `ラン不ー致`/`プラン不ー`/`致` or top-panel `咲季の完全食・改`."""
+    guard = produce.ProduceGuard()
+    st = produce.ProduceState(run_id="t-sp-mismatch-ocr", plan="センス", target_preset=20, dry_run=False)
+
+    # Top preview panel (`cy < 0.44`) has `咲季の完全食・改`, sort bar has `Lv` / `絞り込み`,
+    # and all visible grid cards (`0.44 <= cy <= 0.84`) have OCR-garbled `プラン不一致` overlays.
+    for bad_badge in ("ラン不ー致", "プラン不ー", "プラン不ー 一致", "ラン不ー", "致"):
+        picker_bad_only = _view(
+            _el("text", "ボーカル", 0.2148, 0.0469, 0.1185, 0.0219),
+            _el("text", "咲季の完全食・改", 0.14, 0.285, 0.18, 0.031),  # cy=0.3005 < 0.44
+            El("tile", (0.70, 0.30, 0.12, 0.08), "SSRカード", "", False, "card"),
+            _el("button", "Lv", 0.60, 0.44, 0.08, 0.03),
+            _el("button", "絞り込み", 0.72, 0.44, 0.14, 0.03),
+            _el("button", "Lv60", 0.75, 0.62, 0.18, 0.10),
+            _el("text", bad_badge, 0.75, 0.66, 0.18, 0.03),
+            _el("button", "編成詳細", 0.0630, 0.8083, 0.2444, 0.0531, state="secondary"),
+            _el("button", "× キャンセル", 0.1481, 0.8823, 0.3315, 0.0583, state="secondary"),
+            _el("button", "決定", 0.5222, 0.8833, 0.3333, 0.0552, state="primary"),
+        )
+        st_case = produce.ProduceState(run_id="t-sp-bad-case", plan="センス", target_preset=20, dry_run=False)
+        rep = produce.scout_scene(picker_bad_only, state=st_case, guard=guard)
+        assert rep["parsed"]["step"] == "support_picker"
+        assert rep["recommendation"]["action"] == "scroll_support_picker", bad_badge
+        assert rep["planned_tap"]["drag_to"] == [0.50, 0.48]
+
+
+def test_support_picker_toggles_plan_filter_scrolls_and_picks_lv60_card():
+    """When all visible grid cards are `編成中`/`プラン不一致`, toggle `プラン適正`, scroll, then pick `Lv60`."""
+    guard = produce.ProduceGuard()
+    st = produce.ProduceState(run_id="t-sp-filter-scroll", plan="センス", target_preset=20, dry_run=False)
+
+    # 1. All visible grid cards are equipped or mismatched, and `プラン適正` button is visible -> tap `プラン適正` once.
+    page_equipped_only = _view(
+        _el("text", "ボーカル", 0.2148, 0.0469, 0.1185, 0.0219),
+        _el("text", "咲季の完全食・改", 0.14, 0.285, 0.18, 0.031),
+        _el("button", "プラン適正", 0.40, 0.44, 0.16, 0.03, state="secondary"),
+        _el("button", "SSR Lv80", 0.08, 0.52, 0.22, 0.14),
+        _el("text", "編成中", 0.10, 0.56, 0.16, 0.03),
+        _el("button", "SSR Lv70", 0.38, 0.52, 0.22, 0.14),
+        _el("text", "ラン不ー致", 0.40, 0.56, 0.16, 0.03),
+        _el("button", "編成詳細", 0.0630, 0.8083, 0.2444, 0.0531, state="secondary"),
+        _el("button", "× キャンセル", 0.1481, 0.8823, 0.3315, 0.0583, state="secondary"),
+        _el("button", "決定", 0.5222, 0.8833, 0.3333, 0.0552, state="dim"),
+    )
+    rep_filter = produce.scout_scene(page_equipped_only, state=st, guard=guard)
+    assert rep_filter["recommendation"]["action"] == "filter_support_picker_plan"
+    assert rep_filter["planned_tap"]["label"] == "プラン適正"
+    assert st.setup_picker_plan_filtered is True
+
+    # 2. Still no unequipped compatible cards on page 1 -> scroll down via `Run.drag` up to 5 times.
+    for expected_scroll in range(1, 6):
+        rep_scroll = produce.scout_scene(page_equipped_only, state=st, guard=guard)
+        assert rep_scroll["recommendation"]["action"] == "scroll_support_picker"
+        assert rep_scroll["recommendation"]["scroll"] == expected_scroll
+        assert rep_scroll["planned_tap"]["point"] == [0.50, 0.78]
+        assert rep_scroll["planned_tap"]["drag_to"] == [0.50, 0.48]
+
+    # 3. After exhausting filter + 5 scrolls, fall back to `キャンセル`.
+    rep_cancel = produce.scout_scene(page_equipped_only, state=st, guard=guard)
+    assert rep_cancel["recommendation"]["action"] == "cancel_support_picker"
+    assert rep_cancel["planned_tap"]["label"] == "× キャンセル"
+
+    # 4. If a scroll reveals an unequipped `Lv60` card in `0.44 <= cy <= 0.84`, pick it and confirm `決定`.
+    st2 = produce.ProduceState(run_id="t-sp-pick-lv60", plan="センス", target_preset=20, dry_run=False)
+    st2.setup_picker_plan_filtered = True
+    st2.setup_picker_scrolls = 1
+    page_with_lv60 = _view(
+        _el("text", "ボーカル", 0.2148, 0.0469, 0.1185, 0.0219),
+        _el("text", "咲季の完全食・改", 0.14, 0.285, 0.18, 0.031),
+        _el("button", "SR Lv50", 0.08, 0.52, 0.22, 0.14),
+        _el("button", "SSR Lv60", 0.38, 0.52, 0.22, 0.14),
+        _el("button", "編成詳細", 0.0630, 0.8083, 0.2444, 0.0531, state="secondary"),
+        _el("button", "× キャンセル", 0.1481, 0.8823, 0.3315, 0.0583, state="secondary"),
+        _el("button", "決定", 0.5222, 0.8833, 0.3333, 0.0552, state="dim"),
+    )
+    rep_pick = produce.scout_scene(page_with_lv60, state=st2, guard=guard)
+    assert rep_pick["recommendation"]["action"] == "select_support_card"
+    assert rep_pick["planned_tap"]["label"] == "SSR Lv60"
+
+    page_with_lv60_ready = _view(
+        _el("text", "ボーカル", 0.2148, 0.0469, 0.1185, 0.0219),
+        _el("button", "SSR Lv60", 0.38, 0.52, 0.22, 0.14, state="selected"),
+        _el("button", "編成詳細", 0.0630, 0.8083, 0.2444, 0.0531, state="secondary"),
+        _el("button", "× キャンセル", 0.1481, 0.8823, 0.3315, 0.0583, state="secondary"),
+        _el("button", "決定", 0.5222, 0.8833, 0.3333, 0.0552, state="primary"),
+    )
+    rep_confirm = produce.scout_scene(page_with_lv60_ready, state=st2, guard=guard)
+    assert rep_confirm["recommendation"]["action"] == "confirm_support"
+    assert rep_confirm["planned_tap"]["label"] == "決定"
+
+
+def test_step2_support_20_detects_ocr_mismatch_and_opens_picker():
+    """On `20/20`, OCR-garbled `ラン不ー致` triggers `open_support_picker` to replace the mismatched card."""
+    guard = produce.ProduceGuard()
+    st = produce.ProduceState(run_id="t-step2-mismatch-ocr", plan="センス", target_preset=20, dry_run=False)
+    step2_mismatch = _view(
+        _el("button", "2.サポート選択", 0.0537, 0.0708, 0.2519, 0.0312, state="dim"),
+        _el("text", "三20/20", 0.0537, 0.5281, 0.163, 0.0354),
+        _el("button", "ラン不ー致", 0.45, 0.67, 0.19, 0.03, state="primary"),
+        _el("text", "レンタル", 0.8315, 0.676, 0.1037, 0.0187),
+        _el("button", "次へ", 0.3296, 0.8292, 0.3407, 0.0635, state="dim"),
+    )
+    rep = produce.scout_scene(step2_mismatch, state=st, guard=guard)
+    assert rep["parsed"]["step"] == "step2_support"
+    assert rep["parsed"]["plan_mismatch"] is True
+    assert rep["recommendation"]["action"] == "open_support_picker"
+    assert rep["recommendation"]["reason"] == "plan_mismatch"
 
 
 
