@@ -8708,7 +8708,8 @@ def test_step2_support_20_fills_all_5_own_slots_and_waits_on_unreadable_preset()
             _el("text", f"Lv{50 + i}", pt[0] - 0.05, pt[1] - 0.01, 0.10, 0.02)
             for i, pt in enumerate(produce.STEP2_SUPPORT_SLOT_POINTS[:filled])
         ]
-        # Simulate 3 retries before each slot fills -> 15 total opens across 5 slots, resetting as slots fill.
+        # Simulate 3 retries before each slot fills -> cycles across unfilled slots without repeating slot 1.
+        seen_pts: list[list[float]] = []
         for _ in range(3):
             step2_frame = _view(
                 _el("button", "2.サポート選択", 0.0537, 0.0708, 0.2519, 0.0312, state="dim"),
@@ -8719,7 +8720,11 @@ def test_step2_support_20_fills_all_5_own_slots_and_waits_on_unreadable_preset()
             )
             rep_fill = produce.scout_scene(step2_frame, state=st, guard=guard)
             assert rep_fill["recommendation"]["action"] == "open_support_picker"
-            assert rep_fill["planned_tap"]["point"] == list(produce.STEP2_SUPPORT_SLOT_POINTS[filled])
+            pt = rep_fill["planned_tap"]["point"]
+            assert pt in [list(p) for p in produce.STEP2_SUPPORT_SLOT_POINTS[filled:]]
+            if filled < 4 and seen_pts:
+                assert pt != seen_pts[-1]
+            seen_pts.append(pt)
         assert st.setup_slot_fill_attempts["step2_support"] == 3
 
     # Once all 5 own slots are filled and `次へ` is active, advance via `setup_next`.
@@ -8733,6 +8738,74 @@ def test_step2_support_20_fills_all_5_own_slots_and_waits_on_unreadable_preset()
     rep_next = produce.scout_scene(step2_done, state=st, guard=guard)
     assert rep_next["recommendation"]["action"] == "setup_next"
     assert "step2_support" not in st.setup_slot_fill_attempts
+    assert "step2_support" not in st.setup_last_slot_idx
+
+
+def test_step2_support_20_cycles_unfilled_slots_and_resists_ocr_flicker():
+    """`20/20` cycles unfilled slots via `setup_last_slot_idx`, widens card detection, and ignores OCR flicker."""
+    guard = produce.ProduceGuard()
+    st = produce.ProduceState(run_id="t-step2-cycle", plan="センス", target_preset=20, dry_run=False)
+
+    # 1. Slot 1 has a filled card indicator (`R`, `Vo`, `SSR`, or edge-aligned `Lv`), so slot 2 is picked.
+    for indicator in ("R", "Vo", "SSR", "Lv50"):
+        st_ind = produce.ProduceState(run_id=f"t-ind-{indicator}", plan="センス", target_preset=20, dry_run=False)
+        frame = _view(
+            _el("button", "2.サポート選択", 0.0537, 0.0708, 0.2519, 0.0312, state="dim"),
+            _el("text", "三20/20", 0.0537, 0.5281, 0.163, 0.0354),
+            _el("text", indicator, 0.065, 0.580, 0.06, 0.025),
+            _el("text", "レンタル", 0.8315, 0.676, 0.1037, 0.0187),
+            _el("button", "次へ", 0.3296, 0.8292, 0.3407, 0.0635, state="dim"),
+        )
+        rep = produce.scout_scene(frame, state=st_ind, guard=guard)
+        assert rep["recommendation"]["action"] == "open_support_picker"
+        assert rep["planned_tap"]["label"] == "サポート2"
+        assert rep["planned_tap"]["point"] == list(produce.STEP2_SUPPORT_SLOT_POINTS[1])
+
+    # 2. Even if OCR drops all card text on slot 1, repeated calls cycle 1 -> 2 -> 3 -> 4 -> 5.
+    blank_frame = _view(
+        _el("button", "2.サポート選択", 0.0537, 0.0708, 0.2519, 0.0312, state="dim"),
+        _el("text", "三20/20", 0.0537, 0.5281, 0.163, 0.0354),
+        _el("text", "レンタル", 0.8315, 0.676, 0.1037, 0.0187),
+        _el("button", "次へ", 0.3296, 0.8292, 0.3407, 0.0635, state="dim"),
+    )
+    picked_labels = [
+        produce.scout_scene(blank_frame, state=st, guard=guard)["planned_tap"]["label"]
+        for _ in range(5)
+    ]
+    assert picked_labels == ["サポート1", "サポート2", "サポート3", "サポート4", "サポート5"]
+
+    # 3. Noisy OCR flicker (`1 -> 0 -> 1` filled count) must NOT reset `setup_slot_fill_attempts` to 0.
+    st_flicker = produce.ProduceState(run_id="t-flicker", plan="センス", target_preset=20, dry_run=False)
+    one_filled = _view(
+        _el("button", "2.サポート選択", 0.0537, 0.0708, 0.2519, 0.0312, state="dim"),
+        _el("text", "三20/20", 0.0537, 0.5281, 0.163, 0.0354),
+        _el("text", "Lv60", 0.15, 0.61, 0.10, 0.02),
+        _el("button", "次へ", 0.3296, 0.8292, 0.3407, 0.0635, state="dim"),
+    )
+    produce.scout_scene(one_filled, state=st_flicker, guard=guard)  # filled_count=1 -> attempts=1
+    produce.scout_scene(blank_frame, state=st_flicker, guard=guard)  # flicker to 0 -> attempts=2
+    produce.scout_scene(one_filled, state=st_flicker, guard=guard)  # back to 1 (not > high-water 1) -> attempts=3
+    assert st_flicker.setup_slot_filled_count["step2_support"] == 1
+    assert st_flicker.setup_slot_fill_attempts["step2_support"] == 3
+
+
+def test_support_picker_excludes_tekisei_variants():
+    """Toolbar OCR variants `プラ適正`, `Vプン適正`, `プン適正`, `プラン適`, `適正` never become candidates."""
+    guard = produce.ProduceGuard()
+    for variant in ("プラ適正", "Vプン適正", "プン適正", "プラン適", "適正"):
+        st = produce.ProduceState(run_id=f"t-tekisei-{variant}", plan="センス", target_preset=20, dry_run=False)
+        picker = _view(
+            _el("text", "ボーカル", 0.2148, 0.0469, 0.1185, 0.0219),
+            _el("button", variant, 0.72, 0.51, 0.21, 0.035, state="secondary"),
+            _el("button", "SSR Lv60 あさり先生", 0.36, 0.56, 0.22, 0.14, state="secondary"),
+            _el("button", "編成詳細", 0.0630, 0.8083, 0.2444, 0.0531, state="secondary"),
+            _el("button", "× キャンセル", 0.1481, 0.8823, 0.3315, 0.0583, state="secondary"),
+            _el("button", "決定", 0.5222, 0.8833, 0.3333, 0.0552, state="dim"),
+        )
+        rep = produce.scout_scene(picker, state=st, guard=guard)
+        assert rep["parsed"]["step"] == "support_picker"
+        assert variant not in rep["parsed"]["candidates"]
+        assert rep["planned_tap"]["label"] == "SSR Lv60 あさり先生"
 
 
 

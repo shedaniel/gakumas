@@ -533,11 +533,26 @@ def _is_step3_memory_preset_empty(v: View) -> bool:
     return reset_dim or has_empty_marker
 
 
+_SLOT_CARD_INDICATORS: tuple[str, ...] = ("lv", "ssr", "sr", "vo", "da", "vi", "開", "レンタル")
+
+
 def _slot_has_filled_card(v: View, sx: float, sy: float) -> bool:
     """Return True when the setup slot centered near `(sx, sy)` contains a filled card/memory."""
+    slot_x0, slot_x1 = sx - 0.145, sx + 0.145
+    slot_y0, slot_y1 = sy - 0.048, sy + 0.048
     for e in v.elements:
         cx, cy = e.centre
-        if abs(cx - sx) > 0.14 or abs(cy - sy) > 0.045:
+        ex, ey, ew, eh = e.box
+        in_centre = slot_x0 <= cx <= slot_x1 and slot_y0 <= cy <= slot_y1
+        in_box = (
+            ew <= 0.32
+            and eh <= 0.11
+            and ex < slot_x1
+            and (ex + ew) > slot_x0
+            and ey < slot_y1
+            and (ey + eh) > slot_y0
+        )
+        if not (in_centre or in_box):
             continue
         ct = _clean(e.text)
         if not ct or ct in _STEP3_EMPTY_SLOT_TOKENS:
@@ -548,8 +563,10 @@ def _slot_has_filled_card(v: View, sx: float, sy: float) -> bool:
             continue
         if e.kind == "tile" or _SETUP_CARD_LV_RE.search(ct) or _MEMORY_RANK_RE.match(ct):
             return True
-        if any(tok in ct for tok in ("Lv", "開", "レンタル")) or len(ct) >= 2:
+        lower_ct = ct.lower()
+        if lower_ct == "r" or any(tok in lower_ct for tok in _SLOT_CARD_INDICATORS):
             return True
+        return True
     return False
 
 
@@ -559,10 +576,11 @@ def _find_empty_setup_slot(
     is_mem_step: bool,
     next_dim: bool,
     attempts: int,
-) -> tuple[str, tuple[float, float], str] | None:
+    last_slot_idx: int | None = None,
+) -> tuple[str, tuple[float, float], str, int | None] | None:
     """Find the next empty own slot on `step2_support` / `step3_memory` (`20/20`).
 
-    Returns `(label, point, reason_tag)` via explicit `+`/`×`/`空き`/`未編成` OCR markers
+    Returns `(label, point, reason_tag, slot_idx)` via explicit `+`/`×`/`空き`/`未編成` OCR markers
     (including `state="dim"` empty slot buttons) or slot-grid fallback when `次へ` is `dim`
     or a `step3_memory` preset is empty.
     """
@@ -583,25 +601,29 @@ def _find_empty_setup_slot(
         None,
     )
     if empty_el is not None:
-        return (empty_el.text or f"{slot_prefix}1", empty_el.centre, "empty_slot")
+        matched_idx = next(
+            (
+                idx
+                for idx, pt in enumerate(slot_pts)
+                if abs(empty_el.centre[0] - pt[0]) <= 0.145 and abs(empty_el.centre[1] - pt[1]) <= 0.048
+            ),
+            None,
+        )
+        return (empty_el.text or f"{slot_prefix}1", empty_el.centre, "empty_slot", matched_idx)
 
-    if is_mem_step and _is_step3_memory_preset_empty(v):
-        unfilled = [(idx, pt) for idx, pt in enumerate(slot_pts) if not _slot_has_filled_card(v, pt[0], pt[1])]
-        if unfilled:
-            idx, pt = unfilled[0]
-            return (f"{slot_prefix}{idx + 1}", pt, "empty_preset")
+    if (is_mem_step and _is_step3_memory_preset_empty(v)) or next_dim:
+        reason = "empty_preset" if (is_mem_step and _is_step3_memory_preset_empty(v)) else "next_disabled"
         if slot_pts:
-            idx = attempts % len(slot_pts)
-            return (f"{slot_prefix}{idx + 1}", slot_pts[idx], "empty_preset")
-
-    if next_dim:
-        unfilled = [(idx, pt) for idx, pt in enumerate(slot_pts) if not _slot_has_filled_card(v, pt[0], pt[1])]
-        if unfilled:
-            idx, pt = unfilled[0]
-            return (f"{slot_prefix}{idx + 1}", pt, "next_disabled")
-        if slot_pts:
-            idx = attempts % len(slot_pts)
-            return (f"{slot_prefix}{idx + 1}", slot_pts[idx], "next_disabled")
+            unfilled_indices = {
+                idx for idx, pt in enumerate(slot_pts) if not _slot_has_filled_card(v, pt[0], pt[1])
+            }
+            start = 0 if last_slot_idx is None else (last_slot_idx + 1) % len(slot_pts)
+            ordered = [(start + offset) % len(slot_pts) for offset in range(len(slot_pts))]
+            if unfilled_indices:
+                idx = next(i for i in ordered if i in unfilled_indices)
+            else:
+                idx = start if last_slot_idx is not None else (attempts % len(slot_pts))
+            return (f"{slot_prefix}{idx + 1}", slot_pts[idx], reason, idx)
     return None
 
 
@@ -984,6 +1006,10 @@ _RENTAL_PICKER_BAD_SUBSTRINGS: tuple[str, ...] = (
     "プラン適正",
     "プ適正",
     "プラン正",
+    "プラン適",
+    "プラ適正",
+    "プン適正",
+    "適正",
     "✔",
     "✓",
     "編成詳細",
@@ -1922,6 +1948,7 @@ class ProduceState:
     setup_presets_checked: dict[str, list[str]] = field(default_factory=dict)
     setup_slot_fill_attempts: dict[str, int] = field(default_factory=dict)
     setup_slot_filled_count: dict[str, int] = field(default_factory=dict)
+    setup_last_slot_idx: dict[str, int] = field(default_factory=dict)
     setup_picker_selected: bool = False
     setup_picker_tried_slots: list[tuple[float, float]] = field(default_factory=list)
     setup_picker_last_pick_pt: tuple[float, float] | None = None
@@ -5195,7 +5222,7 @@ def scout_scene(
                 filled_count = sum(1 for pt in slot_pts if _slot_has_filled_card(v, pt[0], pt[1]))
                 if filled_count > st.setup_slot_filled_count.get(step_tag, 0):
                     st.setup_slot_fill_attempts[step_tag] = 0
-                st.setup_slot_filled_count[step_tag] = filled_count
+                    st.setup_slot_filled_count[step_tag] = filled_count
 
                 if has_plan_mismatch:
                     result["parsed"]["plan_mismatch"] = True
@@ -5236,9 +5263,10 @@ def scout_scene(
                     is_mem_step=is_mem_step,
                     next_dim=next_dim,
                     attempts=attempts,
+                    last_slot_idx=st.setup_last_slot_idx.get(step_tag),
                 )
                 if empty_slot is not None:
-                    slot_label, slot_pt, slot_reason = empty_slot
+                    slot_label, slot_pt, slot_reason, slot_idx = empty_slot
                     if slot_reason == "empty_slot":
                         result["parsed"]["empty_slot"] = True
                     elif slot_reason == "empty_preset":
@@ -5255,6 +5283,8 @@ def scout_scene(
                         }
                         return result
                     st.setup_slot_fill_attempts[step_tag] = attempts + 1
+                    if slot_idx is not None:
+                        st.setup_last_slot_idx[step_tag] = slot_idx
                     result["recommendation"] = {
                         "action": picker_action,
                         "step": step_tag,
@@ -5281,6 +5311,7 @@ def scout_scene(
 
                 st.setup_slot_fill_attempts.pop(step_tag, None)
                 st.setup_slot_filled_count.pop(step_tag, None)
+                st.setup_last_slot_idx.pop(step_tag, None)
             elif st.target_preset is not None:
                 if rental_slot is not None:
                     result["parsed"]["empty_rental_slot"] = True
@@ -5412,6 +5443,7 @@ def scout_scene(
             st.setup_challenge_equipped.clear()
             st.setup_slot_fill_attempts.clear()
             st.setup_slot_filled_count.clear()
+            st.setup_last_slot_idx.clear()
             header_info = _parse_step1_idol_header(v)
             if header_info is not None:
                 result["parsed"]["detected_idol"] = header_info.character_name
