@@ -3689,6 +3689,39 @@ def test_retry_confirm_modal_live_android_split_ocr_taps_end_produce_and_guard_b
     assert rep_nt["planned_tap"]["label"] == "プロデュース終了"
     assert rep_nt["planned_tap"]["point"][0] < 0.50
 
+    # Week 17 live `/api/scene` variant: `プロデース` + `text("終了")` (not `button`),
+    # or `終了` dropped completely with only `プロデース` / `X` on the left footer.
+    w17_text_end_scene = {
+        "ts": 1796992296.6094701,
+        "elements": [
+            {"kind": "button", "box": [0.063, 0.6687, 0.8759, 0.0458], "text": "再挑戦確認", "state": "dim"},
+            {"kind": "button", "box": [0.5593, 0.8396, 0.2667, 0.0417], "text": "本日あと1回無料", "state": "primary"},
+            {"kind": "button", "box": [0.1463, 0.8823, 0.113, 0.0563], "text": "X", "state": "secondary"},
+            {"kind": "text", "box": [0.2593, 0.8823, 0.2185, 0.0563], "text": "終了", "state": "secondary"},
+            {"kind": "button", "box": [0.5185, 0.8823, 0.3352, 0.0573], "text": "再挑戦", "state": "secondary"},
+            {"kind": "text", "box": [0.5481, 0.0177, 0.0519, 0.026], "text": "43%"},
+            {"kind": "text", "box": [0.0981, 0.751, 0.6056, 0.0229], "text": "再挑戦が可能ですが本当に終了しますか?"},
+            {"kind": "text", "box": [0.1019, 0.7781, 0.7296, 0.024], "text": "プロデュス終了を選択した場合は失敗となります"},
+            {"kind": "text", "box": [0.2222, 0.8792, 0.2407, 0.0344], "text": "プロデース"},
+            {"kind": "text", "box": [0.6241, 0.9365, 0.1259, 0.025], "text": "あと3回"},
+        ],
+    }
+    rep_w17 = produce.scout_scene(w17_text_end_scene, guard=guard)
+    assert rep_w17["screen"] == "setup_modal"
+    assert rep_w17["planned_tap"] is not None
+    assert rep_w17["planned_tap"]["label"] == "プロデュース終了"
+    assert rep_w17["planned_tap"]["point"][0] < 0.50
+
+    w17_no_end_scene = {
+        "ts": 1796992297.0,
+        "elements": [e for e in w17_text_end_scene["elements"] if e["text"] != "終了"],
+    }
+    rep_w17_no_end = produce.scout_scene(w17_no_end_scene, guard=guard)
+    assert rep_w17_no_end["screen"] == "setup_modal"
+    assert rep_w17_no_end["planned_tap"] is not None
+    assert rep_w17_no_end["planned_tap"]["label"] == "プロデュース終了"
+    assert rep_w17_no_end["planned_tap"]["point"][0] < 0.50
+
     # `再挑戦` and mid-run `プロデュース中断` / `あきらめる` remain strictly blocked.
     with pytest.raises(GuardBlocked):
         guard.check_tap(live_android_scene, "再挑戦", "retry")

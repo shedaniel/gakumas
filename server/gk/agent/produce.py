@@ -4314,7 +4314,7 @@ def scout_scene(
         if is_memory_photo_save_modal or is_retry_confirm_modal or is_follow_confirm_modal:
             st.post_produce = True
         modal_words = (
-            ("プロデュース終了", "プロデュース 終了", "プロデュス終了")
+            ("プロデュース終了", "プロデュース 終了", "プロデュス終了", "プロデース終了", "プロデユス終了")
             if is_retry_confirm_modal
             else ("キャンセル", "閉じる", "いいえ")
             if is_swap_confirm_modal
@@ -4395,9 +4395,21 @@ def scout_scene(
                     None,
                 )
             elif is_retry_confirm_modal:
-                confirm_btn = _find_exact_or_contains(
-                    v, ("プロデュース終了", "プロデュス終了"), ("button",)
+                retry_end_labels = (
+                    "プロデュース終了",
+                    "プロデュス終了",
+                    "プロデース終了",
+                    "プロデユス終了",
+                    "プロデュ-ス終了",
                 )
+                retry_produce_tokens = (
+                    "プロデュース",
+                    "プロデュス",
+                    "プロデース",
+                    "プロデユス",
+                    "プロデュ-ス",
+                )
+                confirm_btn = _find_exact_or_contains(v, retry_end_labels, ("button",))
                 if confirm_btn is not None and (
                     confirm_btn.centre[1] < 0.75
                     or "再挑戦" in _clean(confirm_btn.text)
@@ -4406,7 +4418,7 @@ def scout_scene(
                     confirm_btn = None
                 if confirm_btn is None:
                     # Live Android RapidOCR splits the two-line left footer button
-                    # `[X プロデュース\n終了]` into `text("プロデュース")` + `button("終了")`
+                    # `[X プロデュース\n終了]` into `text("プロデュース"/"プロデース")` + `button("終了")`
                     # (with `再挑戦` on the right at x >= 0.50).
                     confirm_btn = next(
                         (
@@ -4417,14 +4429,34 @@ def scout_scene(
                         None,
                     )
                 if confirm_btn is None:
-                    has_produce_word = any(
-                        e.kind in ("button", "text")
-                        and e.centre[0] < 0.50
-                        and e.centre[1] >= 0.75
-                        and any(tok in _clean(e.text) for tok in ("プロデュース", "プロデュス"))
-                        for e in v.elements
+                    confirm_btn = next(
+                        (
+                            e
+                            for e in v.elements
+                            if e.kind in ("button", "text")
+                            and e.state != "dim"
+                            and e.centre[0] < 0.50
+                            and e.centre[1] >= 0.75
+                            and "再挑戦" not in _clean(e.text)
+                            and "無料" not in _clean(e.text)
+                            and any(tok in _clean(e.text) for tok in retry_end_labels)
+                        ),
+                        None,
                     )
-                    if has_produce_word:
+                if confirm_btn is None:
+                    produce_el = next(
+                        (
+                            e
+                            for e in v.elements
+                            if e.kind in ("button", "text")
+                            and e.state != "dim"
+                            and e.centre[0] < 0.50
+                            and e.centre[1] >= 0.75
+                            and any(tok in _clean(e.text) for tok in retry_produce_tokens)
+                        ),
+                        None,
+                    )
+                    if produce_el is not None:
                         confirm_btn = next(
                             (
                                 e
@@ -4435,8 +4467,22 @@ def scout_scene(
                                 and e.centre[1] >= 0.75
                                 and _clean(e.text) == "終了"
                             ),
-                            None,
+                            produce_el,
                         )
+                if confirm_btn is None and any(
+                    e.centre[0] >= 0.50
+                    and e.centre[1] >= 0.75
+                    and "再挑戦" in _clean(e.text)
+                    for e in v.elements
+                ):
+                    confirm_btn = next(
+                        (
+                            e
+                            for e in active_bottom_btns
+                            if e.centre[0] < 0.50 and _clean(e.text) in ("X", "×")
+                        ),
+                        None,
+                    )
             else:
                 confirm_btn = _find_any(v, modal_words, ("button",))
         if confirm_btn is None and modal_title == "編成詳細":
@@ -4465,7 +4511,7 @@ def scout_scene(
         if confirm_btn is not None:
             tap_label = (
                 "プロデュース終了"
-                if is_retry_confirm_modal and _clean(confirm_btn.text) == "終了"
+                if is_retry_confirm_modal and _clean(confirm_btn.text) != "プロデュース終了"
                 else confirm_btn.text
             )
             result["recommendation"] = {"action": "dismiss_setup_modal", "modal": modal_title}

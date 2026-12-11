@@ -1830,6 +1830,32 @@ fn retry_confirm_split_ocr_and_dropped_title_classifies_as_setup_modal() {
     let info_nt = inspect_produce_screen(&no_title, &cat, opts);
     assert_eq!(info_nt.kind, ScreenKind::SetupModal);
     assert_eq!(info_nt.modal_title.as_deref(), Some("再挑戦確認"));
+
+    // Live Week 17 `/api/scene` where OCR reads `プロデース` (missing both `ュ` and `ー`),
+    // even when title `再挑戦確認` and body `プロデュス終了...` are dropped.
+    let w17_live = vec![
+        el_state("button", "再挑戦確認", 0.063, 0.6687, 0.8759, 0.0458, "dim"),
+        el_state("button", "本日あと1回無料", 0.5593, 0.8396, 0.2667, 0.0417, "primary"),
+        el_state("button", "X", 0.1463, 0.8823, 0.113, 0.0563, "secondary"),
+        el_state("button", "終了", 0.2593, 0.8823, 0.2185, 0.0563, "secondary"),
+        el_state("button", "再挑戦", 0.5185, 0.8823, 0.3352, 0.0573, "secondary"),
+        el("text", "43%", 0.5481, 0.0177, 0.0519, 0.026),
+        el("text", "再挑戦が可能ですが本当に終了しますか?", 0.0981, 0.751, 0.6056, 0.0229),
+        el("text", "プロデュス終了を選択した場合は失敗となります", 0.1019, 0.7781, 0.7296, 0.024),
+        el("text", "プロデース", 0.2222, 0.8792, 0.2407, 0.0344),
+        el("text", "あと3回", 0.6241, 0.9365, 0.1259, 0.025),
+    ];
+    let info_w17 = inspect_produce_screen(&w17_live, &cat, opts);
+    assert_eq!(info_w17.kind, ScreenKind::SetupModal);
+    assert_eq!(info_w17.modal_title.as_deref(), Some("再挑戦確認"));
+
+    let w17_dropped: Vec<SceneItem> = w17_live
+        .into_iter()
+        .filter(|e| e.text != "再挑戦確認" && !e.text.contains("失敗となります"))
+        .collect();
+    let info_w17_dropped = inspect_produce_screen(&w17_dropped, &cat, opts);
+    assert_eq!(info_w17_dropped.kind, ScreenKind::SetupModal);
+    assert_eq!(info_w17_dropped.modal_title.as_deref(), Some("再挑戦確認"));
 }
 
 #[test]
