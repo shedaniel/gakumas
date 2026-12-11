@@ -1589,14 +1589,44 @@ Modeled from masterdata:
 - **Produce-map triggers** (`MapTrigger`): レッスン終了時 (per stat, SP / normal, 「所持スキルカードが20枚以上」), Pポイント獲得量増加 (on the lesson's P gain), 授業・営業終了時, おでかけ終了時, 活動支給・差し入れ選択時, 相談選択時, 相談でスキルカード / Pドリンク交換後, 休む選択時, 特別指導開始時, スキルカードカスタマイズ時, 試験・オーディション終了時 (with 「15枚以上」), Pアイテム / Pドリンク獲得時, スキルカード獲得 / 強化 / 削除 / チェンジ時 with their filters (all, アクティブ, メンタル, SSR, トラブル, 「基本」, an effect group, and 「所持している◯◯効果のスキルカードが8枚以上の場合」). Each gives stats, stamina or P, with its rate and プロデュース中N回 count.
 - **Support events**: each card's unlocked events (`card_level` ≤ level) with their effects: stat gains × (1 + event parameter up), P, stamina, a given skill card / P-item / P-drink, 強化 (random, or the best by `rank_upgrades` when the text says 選択), 「基本」 card チェンジ, trouble card 削除. A gained P-item with battle rules joins the battle items; one whose text is a produce-map effect (「活動支給・差し入れ選択時、ボーカルが400以上の場合、ボーカル上昇+20・体力回復3（プロデュース中2回）」) is parsed into a trigger (`parse_map_item_text`).
 - **Memories**: the produce card (upgrade, customisation compiled from `customs.json` picks via `CustomCatalog::rule_for_picks`) in the starting deck (or after the Midterm), and each ability that can fire in 初 (no produce-group limit, or `produce_group-001`; NIA / H.I.F-only abilities are skipped): start-of-produce effects as above, 「レッスン終了時、N%の確率で体力回復」 as a trigger, and 「レッスン開始時、N%の確率で…」 / audition-start abilities as `BattleEnchant`s put on the player at the start of the matching lesson (集中, 好調 / 絶好調 turns, 元気, やる気, 好印象, 全力値, 消費体力減少 turns, 温存, all cards' パラメータ値増加).
-- **Card acquisition**: random offers (lesson rewards, 授業, おでかけ, 活動支給, 相談 shelves, Challenge picks) come only from `act` / `men` master ids of the idol's plan and フリー (`is_offer_pool_id`: support-event `sup`, idol-own `ido`, starters `-0_` and legend `-100_` cards never appear; `ProduceSimEnv::offer_pool`). Every run records `offers` (card, week) and `acquisitions` (card, week, upgraded, source `start` / `memory` / `pick` / `shop` / `change` / `event` / `upgrade`).
+- **Card acquisition**: random offers follow the offer model in Skill-card offers below: lesson rewards, 活動支給 and 相談 shelves from the whole plan pool, 授業 / おでかけ (and the Challenge `school_end` pick) from the chosen family's pool, and one legend card picked after a passed midterm. Every run records `offers` (card, week, upgraded) and `acquisitions` (card, week, upgraded, source `start` / `memory` / `pick` / `shop` / `change` / `event` / `upgrade`).
 
 Approximated (no masterdata for them; change these first when live data says otherwise):
 - Support events: each fires with `SUPPORT_EVENT_FIRE_P` = 0.8, in order (event 2 only after event 1), at a uniform week in its window (event 1 W1–6, event 2 W5–13, event 3 W11–17), never on an exam week, before that week's action. The real triggering and the choice between an event's branches are not in the master.
-- Offer rarity weights (R 52 % / SR 34 % / SSR 14 %), the family restriction of lesson / 活動支給 / 授業 / おでかけ offers to the idol's おすすめ family when that pool is non-empty, and the 35 % legend-card chance are the emulator's earlier guesses: the offer tables are server-side. These drive the acquisition table, so a card's offer probability is only as good as them.
+- Offer rarity mix, upgraded chance and family-pool contents: fitted to live offers, not master data (Skill-card offers below). They drive the acquisition table.
 - Effect groups of a card (for 「好調効果のスキルカード獲得時」 etc.) are read off its compiled effects (`card_effect_groups`), not the master's `effectGroupIds`.
 - The base SP lesson rate 0.25 and the producer level (all cards unlocked) are assumed; memory ability `level` is ignored (the master has level 1 only).
 - Not modeled (listed in the report's `unmodeled`): any support skill / event effect type not named above, P-item texts the map parser does not read, and memory-ability texts that are neither stat / P / growth nor a lesson / audition status.
+
+### Skill-card offers
+
+Code: `sim.rs` (`CardPools`, `OfferSource`, `offer_families`, `OFFER_RARITY_WEIGHTS`, `OFFER_UPGRADED_P`, `legend_pick_after_midterm`). Fit: `tools/agent/offer_fit.py` (docs/setup.md). Up to 2026-12-12 the emulator used guessed weights (R 52 / SR 34 / SSR 14 %), restricted lesson / 活動支給 / 授業 / おでかけ offers to the idol's おすすめ family and gave a legend card with 35 % on lesson rewards from week 12. That made the 好調 cards of a 好調 idol look near-certain (魅惑のパフォーマンス offered by W17 in 80 % of runs, シュプレヒコール 88 %).
+
+**From master data** (gakumasu-diff at the pin; tables read with `tools/exam/masterdata.py`'s download, none committed):
+
+- **Pool**: `ProduceCard` rows of the idol's plan and `ProducePlanType_Common`, `act` / `men` ids, rarity R / SR / SSR (`is_offer_pool_id`). Not offered: N starters (`-0_`), legend cards (`-100_`), support-event cards (`sup`), idol-own cards (`ido`). `isConversion` cards (スリリング, 一発勝負, 大胆不敵, パンプアップ, …) are offered like the rest; the live logs show them.
+- **Family pools for 授業 and おでかけ**: each 授業 / おでかけ choice (`ProduceStepEventSuggestion` `p_s_e_s-event-detail-produce_006-{school,activity}-{early,middle,final}-plan1[-<stat>]-get_<family>` / `change_<family>`) names a reward `p_rd-produce-006-event_{school,activity}-{early,final}-exam_<family>-select-01_01`: the player picks 好調 or 集中 (for センス), and the reward is one card of that family. 授業 get costs 5 / 6 / 8 体力 (early / middle / final), 授業 gives +100 / +150 / +200 to its stat, おでかけ get costs 80 P and recovers 40 % of max 体力 (`stamina_recover_multiple-0400`). The `change_<family>` choices turn a card into one of that family (おでかけ change adds `p_card-00-acc-0_002`).
+- **No family for lesson rewards, 活動支給, 相談**: nothing in the client master names a pool for them (the lesson reward and the 相談 shelf are server-side `p_rd` sets).
+- **Legend cards**: only from the after-midterm event (`ProduceStepEventDetail` `event-detail-002-p_story-001-after-audition-mid-normal-0{1,2,3}`, `ProduceEventCharacterType_AfterAuditionMid1`): Vo / Da / Vi +80 / 40 / 20 by place, a P-item pick (`p_rd-item_set-produce_006-end_mid1_audition`) and `p_rd-card_set-legend-produce_006-all-select`: one of the plan's 5 legend cards (`ProduceLegendProduceCard`, 舞台の支配者 / 最高傑作 / 天下無双 / 完全無欠 / 王者の風格 for センス). `ProduceSetting.maxLegendProduceCardCount` = 1 for `p_setting-6`. The live log shows this pick (5 cards, 「SELECT 獲得」) right after the midterm.
+- **PLv gates**: `ProduceCard.unlockProducerLevel` (2–74 on the センス / フリー pool; 0 = always). The pool cards above PLv 51 are エキサイト 56, 覚醒 53, ペース配分 67, 破竹の勢い 69, 天賦の才 70, 精神統一 74. The player's PLv is not recorded anywhere we read, so the emulator assumes everything is unlocked (the highest gate seen in a live offer is 立ち位置チェック, 51).
+- `p_random_pool-*` (`ProduceCardRandomPool` / `ProduceCardPool`) are the pools of produce *effects* (「ランダムな強化済みスキルカード」, H.I.F create sets), not of rewards; `ProduceCard.effectGroupIds` tag only the effect a card grants, so トークタイム (「好調状態の場合、使用可」) and 国民的アイドル (「好調消費1ターン」) have none although live 好調 offers include them.
+
+**Assumed and fitted** (the `p_rd` reward tables are server-side). `tools/agent/offer_fit.py` over the run logs of 2026-12-11 (15 offers of 葛城リーリヤ【Agitato】, 41 non-legend cards after snapping OCR names and dropping a repeat after a resume):
+
+| | R | SR | SSR | upgraded |
+|---|---|---|---|---|
+| observed | 15 (37 %) | 22 (54 %) | 4 (10 %) | 4 (10 %) |
+| pool, uniform per card | 19 (29 %) | 29 (45 %) | 17 (26 %) | |
+| old guess | 52 % | 34 % | 14 % | 0 |
+| model (`OFFER_RARITY_WEIGHTS`, `OFFER_UPGRADED_P`) | 35 % | 55 % | 10 % | 10 % |
+
+The old R and SR weights are rejected (binomial p 0.034 and 0.008); a uniform draw over the pool would make SSR 26 % (4 of 41 seen, p ≈ 0.01). Family: all 4 live 授業 offers have all three cards in one family (3 × 好調, 1 × 集中, by text mention), which the whole plan pool gives with p ≈ 0.009; the 29 other offers have 19 好調-related cards against a pool share of 57 % (p 0.23), so they are not family-restricted. The model:
+
+- one offer is 3 distinct cards; each draws its rarity from `OFFER_RARITY_WEIGHTS` (a rarity missing from the pool is redrawn), then a card uniformly within it; a `unique` (重複不可) card already held is skipped; each comes upgraded with `OFFER_UPGRADED_P`;
+- `OfferSource::Plan` (lesson rewards, 活動支給, 相談 shelf, support-event 「基本」 change) uses the whole pool; `OfferSource::Family(f)` (授業 and おでかけ get / change, Challenge `school_end`) uses the cards of family `f`: a card is in it when its compiled effects give the status (`classify_card_families`) or its master text names it (`offer_families`: 好調 / 絶好調 → 好調, 集中, 好印象, やる気, 強気 / のんびり, 全力 / 温存). The server's pool lists are unknown; this matches every live 授業 offer;
+- after a passed midterm the emulator offers the plan's legend cards not held (while under `max_legend_card_count`) and picks one with `rank_cards`; lessons and 相談 never offer legend cards.
+
+Rarity by week, lesson tier, SP or PERFECT and by source, and the size and refresh of the 相談 shelf are not resolved by 41 cards; one mix is used for all. Re-run `offer_fit.py` as runs accumulate and update the constants. hiro-gakumas-hero has no 初 offer model to compare with: it reads `ProduceCardPool` only for the H.I.F `produce_007-create_set-*` pools (docs/research/hiro-produce.md).
 
 ### Loadout search
 
@@ -1612,11 +1642,42 @@ Search runs use `search_deals` (2) pick deals; results are cached per (formation
 
 **Acquisition table** (`acquisition[]`, runs with the winner's supports and abilities but **no memory cards**): for every memory candidate's card, every card the winner's support events give, and the 12 most-offered cards: `offer_pool`, `once` (「レッスン中1回」), `rarity`, `p_offered` / `p_acquired` (week → share of runs offered it / holding it by then), `p_acquired_upgraded`, `memory_candidates` (idx), `in_winner_memories`. It is what justifies a memory: a memory card worth a slot is one the produce rarely offers (low `p_offered`) or a version it cannot give (a customisation, an upgrade it rarely reaches).
 
-**Fixture run** (`--search-loadout --inventory crates/gk-produce/tests/fixtures/inventory`, defaults incl. 128 exam rollouts, 12 cores, 2026-12-12, after merging `40a286c`): 14 / 16 supports and 8 / 10 memories are candidates (rejected: the ロジック support `s_card-3-0009`, the ロジック memory #6, the memory with no plan or idol card #7, the lower-level copy of `s_card-3-0064`); 1528 search runs + 192 final runs in 572 s. Winner: `s_card-3-0093` 長旅おつかれさま！ Lv45, `s_card-3-0020` 食欲の秋なんです Lv40, `s_card-3-0041` キラキラして綺麗～っ！ Lv60, `s_card-3-0087` オシャレもメイクも♪ Lv50, `s_card-3-0100` 私たちも成長していくぞ！ Lv60; memories #9 仕切り直し+, #2 国民的アイドル+ (パラメータ追加), #0 魅惑のパフォーマンス, #4 存在感+. On 64 fresh seeds: 評価値 mean 14010 ± 249 (p10 11834 / p50 13529 / p90 16725), Midterm 100 %, **Final 41 %**, final score 154.8k, stats Vo 1235 / Da 1415 / Vi 1605 (sum 4255), deck 21.4; agitato-live 12315 ± 230, Final 25 %, 104.7k, sum 3931, deck 20.2: paired **+1695 ± 343** (W/T/L 46/0/18). Sanity: SP-rate cards Vo/Da/Vi 2/2/3 (+38.5 / 38.5 / 59.5 %); of the human memory cards it took 国民的アイドル and 仕切り直し and left 至高のエンタメ and シュプレヒコール (both candidates). Without memory cards the produce offered 仕切り直し by W17 in 11 % of runs, 国民的アイドル 8 %, 存在感 8 %, 至高のエンタメ 9 %, but シュプレヒコール 88 % and 魅惑のパフォーマンス 80 % (family-restricted offers, see Approximated). Paired gains between the best two candidates of a step are often within one SE (≈ ±300–450 at 36 seeds), so close calls are noise-limited; raise `--first-rung` / `--rungs` for more seeds.
+**Fixture run** (`--search-loadout --inventory crates/gk-produce/tests/fixtures/inventory`, defaults incl. 128 exam rollouts, 12 cores, 2026-12-12, after merging `40a286c`): 14 / 16 supports and 8 / 10 memories are candidates (rejected: the ロジック support `s_card-3-0009`, the ロジック memory #6, the memory with no plan or idol card #7, the lower-level copy of `s_card-3-0064`); 1528 search runs + 192 final runs in 572 s. Winner: `s_card-3-0093` 長旅おつかれさま！ Lv45, `s_card-3-0020` 食欲の秋なんです Lv40, `s_card-3-0041` キラキラして綺麗～っ！ Lv60, `s_card-3-0087` オシャレもメイクも♪ Lv50, `s_card-3-0100` 私たちも成長していくぞ！ Lv60; memories #9 仕切り直し+, #2 国民的アイドル+ (パラメータ追加), #0 魅惑のパフォーマンス, #4 存在感+. On 64 fresh seeds: 評価値 mean 14010 ± 249 (p10 11834 / p50 13529 / p90 16725), Midterm 100 %, **Final 41 %**, final score 154.8k, stats Vo 1235 / Da 1415 / Vi 1605 (sum 4255), deck 21.4; agitato-live 12315 ± 230, Final 25 %, 104.7k, sum 3931, deck 20.2: paired **+1695 ± 343** (W/T/L 46/0/18). Sanity: SP-rate cards Vo/Da/Vi 2/2/3 (+38.5 / 38.5 / 59.5 %); of the human memory cards it took 国民的アイドル and 仕切り直し and left 至高のエンタメ and シュプレヒコール (both candidates). Without memory cards the produce offered 仕切り直し by W17 in 11 % of runs, 国民的アイドル 8 %, 存在感 8 %, 至高のエンタメ 9 %, but シュプレヒコール 88 % and 魅惑のパフォーマンス 80 % (the old family-restricted offers; superseded below). Paired gains between the best two candidates of a step are often within one SE (≈ ±300–450 at 36 seeds), so close calls are noise-limited; raise `--first-rung` / `--rungs` for more seeds.
+
+**Fixture run with the offer model** (Skill-card offers; same command, 2026-12-12, branch `t3/offer-pools`; "before" is `84c989e` on the same box): 1528 search + 192 final runs in 928 s. Winner: `s_card-2-0057` 威風堂々・お昼寝タイム Lv50, `s_card-3-0028` 一時休戦です Lv45, `s_card-3-0041` Lv60, `s_card-3-0093` Lv45, `s_card-3-0100` Lv60; memories #0 魅惑のパフォーマンス, #2 国民的アイドル+, #4 存在感+, #9 仕切り直し+ (before: `s_card-3-0020`, `-0041`, `-0087`, `-0093`, `-0100`; #1 シュプレヒコール+, #2 国民的アイドル+, #3 コール＆レスポンス+, #9 仕切り直し+). 評価値 14205 ± 218, Midterm 100 %, Final 48 %, stats 1258 / 1501 / 1615 (sum 4374), deck 23.6; agitato-live 12831 ± 227, Final 33 %: paired +1374 ± 300 (49/0/15). Acquisition without memory cards, P offered by W9 / W17 and P in the deck by W17 (before → after; the winners' supports differ, which only changes support-event cards):
+
+| card | rarity | offered W9 | offered W17 | in deck W17 |
+|---|---|---|---|---|
+| 魅惑のパフォーマンス | SSR | 62 → 25 % | 81 → 34 % | 62 → 28 % |
+| シュプレヒコール | SR | 70 → 69 % | 88 → 80 % | 41 → 33 % |
+| 国民的アイドル | SSR | 3 → 28 % | 8 → 44 % | 0 → 25 % |
+| 至高のエンタメ | SSR | 5 → 8 % | 8 → 9 % | 0 → 2 % |
+| 仕切り直し | SSR | 8 → 16 % | 12 → 25 % | 3 → 9 % |
+| 存在感 | SR | 6 → 66 % | 8 → 80 % | 3 → 44 % |
+| コール＆レスポンス | SSR | 5 → 6 % | 8 → 16 % | 0 → 0 % |
+
+The old model hid every card its effect classifier did not call 好調 (国民的アイドル, 存在感, 仕切り直し) and over-offered the ones it did (魅惑のパフォーマンス, エキサイト, ペース配分, 天賦の才 at 91–98 %). Now an SSR is offered by W17 in 9–44 % of runs: 国民的アイドル most (it is in the 好調 授業 / おでかけ pool, where the emulator mostly picks 好調), 至高のエンタメ least (集中 pool only). An SR such as シュプレヒコール or 存在感 is still offered in about 80 % of runs but taken in a third to a half, and its upgraded or customised copy only by memory. The legend cards are offered in 97 % of runs (every passed midterm).
 
 ## Produce emulator results
 
 `produce_sim` (docs/setup.md, Produce emulator; code: `gk-produce` `sim.rs`) on 葛城リーリヤ【Agitato】 with the three Challenge P-items, `q_v2.npz`, `--runs 50 --deals 8 --seed 42`. The tables below predate the loadout change (Produce loadouts), which reseeds the streams per week and removes support-event / idol-own cards from the offer pools, so reruns give other absolute numbers.
+
+### Skill-card offer model (2026-12-12, branch `t3/offer-pools`)
+
+The offer model in Skill-card offers (Produce loadouts) replaced the guessed one. `--runs 50 --deals 8 --seed 42`, default 128 exam rollouts, `q_v2.npz`; "before" is `84c989e`. "no legend pick" is the new model with the after-midterm legend pick switched off (an ablation build, not shipped), so the rest of the gain is the legend card.
+
+| preset | build | Midterm pass | Final pass | 評価値 mean / p10 / p50 / p90 | mean Vo / Da / Vi (sum) | Midterm / Final mean score | deck |
+|---|---|---|---|---|---|---|---|
+| default | before | 100 % | 22 % | 11792 / 9530 / 12110 / 13694 | 1096 / 1445 / 1298 (3839) | 33905 / 89949 | 16.3 |
+| default | new offers, no legend pick | 100 % | 12 % | 11594 / 9272 / 12104 / 13120 | 1100 / 1453 / 1324 (3877) | 40175 / 74470 | 17.5 |
+| default | **after** | 100 % | **34 %** | **12853** / 11218 / 12828 / 14167 | 1147 / 1577 / 1380 (4104) | 40175 / 118198 | 18.5 |
+| agitato-live | before | 100 % | 28 % | 12595 / 10514 / 12516 / 14245 | 1182 / 1423 / 1400 (4004) | 41727 / 109916 | 19.8 |
+| agitato-live | new offers, no legend pick | 100 % | 12 % | 12188 / 10924 / 12224 / 13347 | 1167 / 1527 / 1372 (4066) | 43826 / 83180 | 20.3 |
+| agitato-live | **after** | 100 % | **44 %** | **13159** / 11571 / 13078 / 14934 | 1161 / 1537 / 1380 (4079) | 43826 / 134979 | 21.7 |
+
+- Before, a legend card reached the deck in 24 / 50 (default) and 28 / 50 (agitato-live) runs, at W12–W16 from a lesson reward. After, every run that passes the midterm picks one at W10 (天下無双 24–27, 最高傑作 10–17, 舞台の支配者 3–13 of 50), as the game gives it. That is the Final pass gain: without the pick the Final pass falls to 12 %.
+- Without legend cards the new offers alone score a little lower (fewer guaranteed おすすめ-family cards from lessons and 活動支給), but the midterm rises (+6.3k / +2.1k mean score) because SR-heavy offers come early and 授業 offers are family-restricted.
+- Offers per run rose from 54 to 59 (the 5 legend cards); cards picked rose from 466–484 to 543–549 per 50 runs and 相談 purchases from 46–51 to 77–83.
 
 ### Exam multiplier formula (2026-12-12, branch `t3/mult-reconcile`)
 
