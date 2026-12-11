@@ -250,15 +250,31 @@ fn sim_exam_fidelity_against_live_reads() {
         .master
         .exam_spec("midterm", Some("葛城リーリヤ【Agitato】"), None, None)
         .expect("midterm spec");
-    // The midterm's schedule popup read Da 734 % / Vi 1449 % at HUD stats Vo 589 / Da 264 / Vi 631.
-    let m = mid.score_mults(589.0, 264.0, 631.0);
-    assert!((m.da - 7.34).abs() < 0.01, "da {}", m.da);
-    assert!((m.vi - 14.49).abs() < 0.01, "vi {}", m.vi);
+    // The exam multiplier against every live HUD read (docs/architecture.md, Exam multiplier formula):
+    // (exam, run-log stats, HUD %, stats a few points above that give the HUD % exactly; the log lags).
+    let fin = env.master.exam_spec("final", Some("葛城リーリヤ【Agitato】"), None, None).expect("final spec");
+    let reads: [(&gk_produce::ExamSpec, [f64; 3], [i64; 3], [f64; 3]); 3] = [
+        (&mid, [532.0, 372.0, 539.0], [896, 863, 1245], [534.0, 375.0, 539.0]),
+        (&mid, [589.0, 264.0, 631.0], [1059, 734, 1449], [624.0, 264.0, 631.0]),
+        (&fin, [938.0, 532.0, 1941.0], [750, 561, 1448], [943.0, 572.0, 1941.0]),
+    ];
+    for (spec, stats, hud, lagged) in reads {
+        let pct = |m: gk_produce::StatMap| m.as_array().map(|v| (v * 100.0).round() as i64);
+        let at_read = pct(spec.score_mults(stats[0], stats[1], stats[2]));
+        let at_lagged = pct(spec.score_mults(lagged[0], lagged[1], lagged[2]));
+        assert_eq!(at_lagged, hud, "exact a few stat points above the log {stats:?}");
+        for t in 0..3 {
+            assert!(lagged[t] >= stats[t] && lagged[t] - stats[t] <= 45.0);
+            let err = (hud[t] - at_read[t]) as f64 / hud[t] as f64;
+            assert!((0.0..0.055).contains(&err), "{stats:?} type {t}: {} vs HUD {}", at_read[t], hud[t]);
+            // The raw curve (no ○/△/× factor, no +100 %, no 1.5) is 14–37 % under every read.
+            let raw = gk_produce::interp_curve(&spec.curve, stats[t], t + 1) * 100.0;
+            assert!(raw < 0.87 * hud[t] as f64, "raw curve {raw} vs HUD {}", hud[t]);
+        }
+    }
+    assert_eq!(mid.score_mults(589.0, 264.0, 631.0).da, 7.34);
     // Its turns were Vo 2 / Da 3 / Vi 5, ending Vo, Da, Vi; the final's (12 turns) Vo 3 / Da 4 / Vi 5.
-    for (spec, want) in [(mid.clone(), [2, 3, 5]), (
-        env.master.exam_spec("final", Some("葛城リーリヤ【Agitato】"), None, None).expect("final spec"),
-        [3, 4, 5],
-    )] {
+    for (spec, want) in [(mid.clone(), [2, 3, 5]), (fin.clone(), [3, 4, 5])] {
         let tt = gk_produce::exam_turns(spec.weights, spec.turns as usize);
         let count = |k: &str| tt.iter().filter(|t| t.as_str() == k).count();
         assert_eq!([count("vo"), count("da"), count("vi")], want);

@@ -385,8 +385,8 @@ impl ExamSpec {
     ///
     /// Same integer formula as the アイドルへの道 stage % (`server/gk/exam/stagepct.py`, exact on 130+ reads):
     /// `base_t` = the curve's ‰ at `stat_t` (rounded up), `factor` = 1000 − Σ over stats under their criterion of
-    /// `(250·c − 150·stat) / c`, `% = ceil((base·factor/1000 + 1000) / 10)`; then × [`PRODUCE_EXAM_MULT_SCALE`].
-    /// Without a curve every multiplier is 1.
+    /// `(250·c − 150·stat) / c`, `% = ceil((base·factor/1000 + 1000) / 10)`; the HUD shows
+    /// `ceil(% × PRODUCE_EXAM_MULT_SCALE)` ([`PRODUCE_EXAM_MULT_SCALE`]). Without a curve every multiplier is 1.
     pub fn score_mults(&self, vo: f64, da: f64, vi: f64) -> StatMap {
         exam_score_mults(&self.curve, self.criteria, vo, da, vi)
     }
@@ -410,17 +410,18 @@ pub fn exam_score_mults(curve: &[[i32; 4]], criteria: StatInts, vo: f64, da: f64
         let base = curve_permil_ceil(&curve, stats[t], t + 1);
         let p = (base * factor).div_euclid(1000) + 1000;
         let pct = (p + 9).div_euclid(10);
-        round4(pct as f64 / 100.0 * PRODUCE_EXAM_MULT_SCALE)
+        (pct as f64 * PRODUCE_EXAM_MULT_SCALE).ceil() / 100.0
     };
     StatMap { vo: pct(0), da: pct(1), vi: pct(2) }
 }
 
 /// Scale between the アイドルへの道 stage % formula and the % the 初 Legend exam HUD shows.
 ///
-/// Calibrated on the live run of 2026-12-11 (葛城リーリヤ【Agitato】, `vida-03`): the midterm's Da and Vi
-/// (stats 264 / 631 → read 734 % / 1449 %) are exactly 1.5 × the stage formula; Vo and the final's Vo / Vi are
-/// within 1.2 % (their HUD stats lagged a little). The cause in the game is unknown. Before this the emulator
-/// used `curve‰ / 1000` alone, 0.63–0.86 × the game.
+/// Fitted on all nine live HUD reads of 2026-12-11 (葛城リーリヤ【Agitato】, `vida-03`, two midterms and a
+/// final; docs/architecture.md, Produce emulator results, "Exam multiplier formula"): every read is
+/// `ceil(1.5 × stage %)` at the read stats or a few points above them (the run log's stats lag). The raw curve
+/// (`curve‰ / 1000`) is 0.63–0.86 × the HUD and the stage % without the 1.5 is 0.63–0.67 ×. No master table
+/// checked holds the 1.5; it is not 好調 (the HUD % is the same with and without 好調).
 pub const PRODUCE_EXAM_MULT_SCALE: f64 = 1.5;
 
 /// The curve's ‰ in column `col` at integer `x`, interpolated and rounded up (as the game does).
