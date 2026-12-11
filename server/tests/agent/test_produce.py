@@ -6425,6 +6425,123 @@ def test_produce_live_payload_and_bus_emit(tmp_path: Path):
     assert res["active"] is False
 
 
+def test_adb_memory_generate_secondary_button_uses_longer_hold_and_escalates(tmp_path):
+    """Exact live Android ADB `/api/scene` from `/tmp/adb_memory_gen.jpg`:
+    glowing circular `生成` button detected with `state="secondary"` and `fill=[202, 221, 224]`
+    must classify as `result` (`action="generate_memory"`), target dead-center `[0.49725, 0.762]`,
+    plan `hold=MEMORY_GENERATE_TAP_HOLD_S` (0.35s), pass `ProduceGuard`, forward `hold` through
+    `guarded_tap` / `Run.tap`, and escalate to `MEMORY_GENERATE_RETRY_HOLD_S` (0.50s) on retry.
+    """
+    live_adb_memory_gen = {
+        "ts": 1796967353.3611364,
+        "elements": [
+            {
+                "kind": "button",
+                "box": [0.3815, 0.6969, 0.2315, 0.1302],
+                "text": "生成",
+                "score": 1.0,
+                "fill": [202, 221, 224],
+                "state": "secondary",
+            },
+            {
+                "kind": "text",
+                "box": [0.4444, 0.1375, 0.1093, 0.0177],
+                "text": "MEMORY",
+                "score": 0.995,
+            },
+            {
+                "kind": "text",
+                "box": [0.3463, 0.476, 0.3111, 0.0563],
+                "text": "葛城ソーバ",
+                "score": 0.781,
+            },
+        ],
+    }
+    guard = ProduceGuard()
+    rep = produce.scout_scene(live_adb_memory_gen, guard=guard)
+    assert rep["screen"] == "result"
+    assert rep["parsed"]["memory_generated"] is True
+    assert rep["recommendation"]["action"] == "generate_memory"
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "生成"
+    assert abs(rep["planned_tap"]["point"][0] - 0.49725) < 1e-4
+    assert abs(rep["planned_tap"]["point"][1] - 0.762) < 1e-4
+    assert rep["planned_tap"]["hold"] == pytest.approx(produce.MEMORY_GENERATE_TAP_HOLD_S)
+    assert guard.check_tap(live_adb_memory_gen, "生成", rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # Verify `guarded_tap` forwards `hold` when `Run.tap` supports it, and degrades cleanly otherwise.
+    holds_seen: list[float | None] = []
+
+    class _HoldRun(FakeProduceRun):
+        async def tap(
+            self,
+            el: El,
+            why: str,
+            point: tuple[float, float] | None = None,
+            *,
+            hold: float | None = None,
+        ) -> None:
+            holds_seen.append(hold)
+            await super().tap(el, why, point=point)
+
+    v = produce._as_view(live_adb_memory_gen)
+    el = produce._el_for_planned_tap(v, rep["planned_tap"])
+    r_hold = _HoldRun([], data_dir=tmp_path)
+    asyncio.run(
+        produce.guarded_tap(
+            r_hold,
+            guard,
+            v,
+            el,
+            rep["planned_tap"]["reason"],
+            dry_run=False,
+            point=tuple(rep["planned_tap"]["point"]),
+            hold=rep["planned_tap"]["hold"],
+        )
+    )
+    assert holds_seen == [pytest.approx(produce.MEMORY_GENERATE_TAP_HOLD_S)]
+
+    # Mock Run without `hold` parameter still succeeds without TypeError.
+    r_legacy = FakeProduceRun([], data_dir=tmp_path)
+    asyncio.run(
+        produce.guarded_tap(
+            r_legacy,
+            guard,
+            v,
+            el,
+            rep["planned_tap"]["reason"],
+            dry_run=False,
+            point=tuple(rep["planned_tap"]["point"]),
+            hold=rep["planned_tap"]["hold"],
+        )
+    )
+    assert len(r_legacy.taps) == 1
+
+    # End-to-end `produce_play`: first `生成` tap uses 0.35s hold, retry escalates to 0.50s hold,
+    # and once the next scene reaches lobby it finishes cleanly.
+    holds_seen.clear()
+    lobby_after = {
+        "ts": 1796967360.0,
+        "elements": [
+            {"kind": "text", "box": [0.18, 0.05, 0.64, 0.05], "text": "定期公演『初』"},
+            {"kind": "button", "state": "primary", "box": [0.25, 0.80, 0.50, 0.09], "text": "プロデュース開始"},
+        ],
+    }
+    views = [
+        produce._as_view(dict(live_adb_memory_gen, ts=1796967353.36)),
+        produce._as_view(dict(live_adb_memory_gen, ts=1796967355.36)),
+        produce._as_view(lobby_after),
+    ]
+    r_play = _HoldRun(views, args={"dry_run": "0", "max_steps": "6"}, data_dir=tmp_path)
+    out = asyncio.run(produce.produce_play(r_play))
+    assert "produce complete" in out
+    assert holds_seen == [
+        pytest.approx(produce.MEMORY_GENERATE_TAP_HOLD_S),
+        pytest.approx(produce.MEMORY_GENERATE_RETRY_HOLD_S),
+    ]
+
+
+
 
 
 

@@ -99,6 +99,11 @@ TAP_TO_NEXT_POINT: tuple[float, float] = (0.50, 0.895)
 # Live `プロデュース完了` (540x960) orange bottom-center `→ 次へ` pill button:
 # px bbox x=[175, 365] y=[841, 900], center (270.0, 870.5) -> (0.500, 0.907).
 PRODUCE_COMPLETE_NEXT_POINT: tuple[float, float] = (0.50, 0.907)
+# Hold duration (s) for the animated circular `生成` button on the end-of-produce `MEMORY` screen:
+# on Android ADB (30fps), the default 60ms `TAP_HOLD` (~1.8 frames) was delivered dead-center 6x
+# without triggering; both `adb.py` and `inputs.py` honor `"hold"` up to 0.5s.
+MEMORY_GENERATE_TAP_HOLD_S: float = 0.35
+MEMORY_GENERATE_RETRY_HOLD_S: float = 0.50
 POPUP_DISMISS_POINT: tuple[float, float] = (0.50, 0.81)
 # Safe center-lower tap point for `活動支給` / `差し入れ` gift boxes & static in-produce HUD cutscenes
 # (confirmed from live `45_week13_katsudo_shikyu.jpg`: clears top HUD y<0.13 and bottom bar y>0.90).
@@ -3223,11 +3228,14 @@ def scout_scene(
                 "score": res["score"],
                 "memory_generated": res["memory_generated"],
             }
-            result["planned_tap"] = {
+            planned_tap: dict[str, Any] = {
                 "label": done_label,
                 "point": list(done_el.centre),
                 "reason": reason,
             }
+            if action == "generate_memory":
+                planned_tap["hold"] = MEMORY_GENERATE_TAP_HOLD_S
+            result["planned_tap"] = planned_tap
         elif res.get("is_produce_complete"):
             result["recommendation"] = {
                 "action": "advance_result",
@@ -3417,6 +3425,7 @@ async def guarded_tap(
     dry_run: bool = False,
     point: tuple[float, float] | None = None,
     drag_to: tuple[float, float] | None = None,
+    hold: float | None = None,
     allow_cancel: bool = False,
     allow_unknown_dialog: bool = False,
     state: ProduceState | None = None,
@@ -3462,6 +3471,8 @@ async def guarded_tap(
 
     if drag_to is not None:
         await r.drag(pt, drag_to, reason, label=el.text)
+    elif hold is not None and "hold" in inspect.signature(r.tap).parameters:
+        await r.tap(el, reason, point=pt, hold=hold)
     else:
         await r.tap(el, reason, point=pt)
     return audit
@@ -4380,6 +4391,13 @@ async def produce_play(r: Run) -> str:
                                 return f"produce complete: rank {rank_str}, score {score_str} ({steps_taken} steps)"
                             return f"stopped safely on repeated screen loop after {steps_taken} step(s)"
                     el = _el_for_planned_tap(v, planned)
+                    tap_hold = planned.get("hold")
+                    if (
+                        rec_action == "generate_memory"
+                        and len(recent_coarse_actions) >= 2
+                        and recent_coarse_actions[-1] == recent_coarse_actions[-2]
+                    ):
+                        tap_hold = MEMORY_GENERATE_RETRY_HOLD_S
                     await guarded_tap(
                         r,
                         guard,
@@ -4388,6 +4406,7 @@ async def produce_play(r: Run) -> str:
                         str(planned.get("reason") or "finish produce result"),
                         dry_run=dry_run,
                         point=tuple(planned["point"]),
+                        hold=float(tap_hold) if tap_hold is not None else None,
                         state=state,
                         data_dir=data_dir,
                     )

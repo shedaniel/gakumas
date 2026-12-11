@@ -125,14 +125,24 @@ class Run:
                 await self.service.request_read()
             self.service.scene_event.clear()
 
-    async def tap(self, el: El, why: str, point: tuple[float, float] | None = None) -> None:
+    async def tap(
+        self,
+        el: El,
+        why: str,
+        point: tuple[float, float] | None = None,
+        *,
+        hold: float | None = None,
+    ) -> None:
         self.point = point or el.centre
         await self.step(f"tap 「{el.text}」 · {why}", "tap")
         with clock(self).span("tap"):
             await asyncio.sleep(0.3)  # let the console show the ring before the screen changes
         self.tapped_at = time.time()
         x, y = self.point
-        await self.service.send(envelope("input", {"kind": "tap", "x": x, "y": y, "source": "action"}))
+        ev: dict[str, object] = {"kind": "tap", "x": x, "y": y, "source": "action"}
+        if hold is not None:
+            ev["hold"] = float(hold)
+        await self.service.send(envelope("input", ev))
 
     async def drag(
         self,
