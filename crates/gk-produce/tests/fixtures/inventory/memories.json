@@ -1,0 +1,56 @@
+{
+  "scraped_at": "2026-12-12T03:05:00+09:00",
+  "memories": [
+    {"idx": 0, "idol_card_id": "i_card-kllj-3-001", "idol_name": "葛城リーリヤ", "plan": "センス", "rank": "SS+",
+     "stats": {"vo": 1180, "da": 1350, "vi": 1610},
+     "abilities": [
+       {"id": "memory_ability-p_memory_skill-plan1-p_trigger-start_lesson-lesson_visual_sp-exam_status_enchant-exam_turn_timer-exam_parameter_buff-03-001-001", "text": "【センス専用】ビジュアルSPレッスン開始時、90%の確率で好調2ターン", "level": 1, "confidence": 0.95},
+       {"id": null, "text": "ビジュアルパラメータボーナス+2.8%", "level": 1, "confidence": 0.9}],
+     "cards": [
+       {"id": "p_card-01-act-3_010", "name": "魅惑のパフォーマンス", "upgraded": false, "custom": null, "confidence": 0.96},
+       {"id": "p_card-01-act-2_001", "name": "シュプレヒコール", "upgraded": true, "custom": null, "confidence": 0.9}],
+     "items": [{"id": null, "name": "天性の才能", "confidence": 0.9}], "locked": true, "confidence": 0.93, "ocr": null},
+    {"idx": 1, "idol_card_id": "i_card-ttmr-3-000", "idol_name": "月村手毬", "plan": "センス", "rank": "SS",
+     "stats": {"vo": 1550, "da": 1200, "vi": 1100},
+     "abilities": [
+       {"id": "memory_ability-p_memory_skill-plan1-p_trigger-start_lesson-lesson_visual-exam_status_enchant-exam_turn_timer-exam_lesson_buff-03-001-001", "text": null, "level": 1, "confidence": 0.9},
+       {"id": null, "text": "初期ビジュアル上昇+20", "level": 1, "confidence": 0.85}],
+     "cards": [
+       {"id": "p_card-01-act-2_001", "name": "シュプレヒコール", "upgraded": true, "custom": ["集中コスト値-"], "confidence": 0.92}],
+     "items": [], "locked": false, "confidence": 0.9, "ocr": null},
+    {"idx": 2, "idol_card_id": "i_card-hski-3-000", "idol_name": "花海咲季", "plan": "センス", "rank": "S+",
+     "stats": {"vo": 1300, "da": 1500, "vi": 900},
+     "abilities": [
+       {"id": null, "text": "ビジュアルレッスン終了時、60%の確率で体力回復4", "level": 1, "confidence": 0.8}],
+     "cards": [
+       {"id": "p_card-01-men-3_006", "name": "国民的アイドル", "upgraded": true, "custom": null, "confidence": 0.94}],
+     "items": null, "locked": null, "confidence": 0.88, "ocr": null},
+    {"idx": 3, "idol_card_id": "i_card-fktn-3-001", "idol_name": "藤田ことね", "plan": null, "rank": "SS",
+     "stats": {"vo": 1000, "da": 1400, "vi": 1400},
+     "abilities": [
+       {"id": "memory_ability-p_memory_skill-common-p_trigger-start_lesson-lesson_visual_sp-exam_status_enchant-exam_turn_timer-exam_stamina_consumption_down-03-001-001", "text": null, "level": null, "confidence": 0.9}],
+     "cards": [
+       {"id": "p_card-01-act-3_030", "name": "コール＆レスポンス", "upgraded": true, "custom": null, "confidence": 0.9}],
+     "items": [], "locked": false, "confidence": 0.86, "ocr": null},
+    {"idx": 4, "idol_card_id": "i_card-kllj-3-006", "idol_name": "葛城リーリヤ", "plan": "センス", "rank": "S",
+     "stats": {"vo": 900, "da": 1000, "vi": 1300},
+     "abilities": [],
+     "cards": [
+       {"id": "p_card-01-men-2_037", "name": "存在感", "upgraded": true, "custom": null, "confidence": 0.93}],
+     "items": [], "locked": false, "confidence": 0.9, "ocr": null},
+    {"idx": 5, "idol_card_id": "i_card-hski-1-000", "idol_name": "花海咲季", "plan": "センス", "rank": "A+",
+     "stats": {"vo": 700, "da": 800, "vi": 600},
+     "abilities": [
+       {"id": null, "text": "ビジュアルパラメータボーナス+2.8%", "level": 1, "confidence": 0.9}],
+     "cards": [
+       {"id": "p_card-01-act-1_020", "name": "ハイタッチ", "upgraded": false, "custom": null, "confidence": 0.9}],
+     "items": [], "locked": false, "confidence": 0.9, "ocr": null},
+    {"idx": 6, "idol_card_id": "i_card-kcna-1-000", "idol_name": "倉本千奈", "plan": "ロジック", "rank": "SS",
+     "stats": {"vo": 1200, "da": 1300, "vi": 1400},
+     "abilities": [{"id": null, "text": "ビジュアルパラメータボーナス+2.8%", "level": 1, "confidence": 0.9}],
+     "cards": [{"id": "p_card-02-act-1_028", "name": "ゆるふわおしゃべり", "upgraded": true, "custom": null, "confidence": 0.9}],
+     "items": [], "locked": true, "confidence": 0.9, "ocr": null},
+    {"idx": 7, "idol_card_id": null, "idol_name": null, "plan": null, "rank": null,
+     "stats": null, "abilities": null, "cards": null, "items": null, "locked": null, "confidence": 0.2, "ocr": "???"}
+  ]
+}

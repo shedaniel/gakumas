@@ -6,6 +6,8 @@ use std::process;
 
 use gk_exam::DistillModel;
 use gk_produce::rating::PRODUCE_GRADE_THRESHOLDS;
+use gk_produce::loadout::{InvSupport, Inventory, resolve_support};
+use gk_produce::loadout_search::{SearchOptions, SearchReport, search_loadout};
 use gk_produce::sim::{
     BatchSummary, ChallengeLoadout, ProduceRunResult, ProduceSimConfig, ProduceSimEnv,
     SupportLoadout, run_batch,
@@ -46,7 +48,17 @@ struct CliArgs {
     data_dir: Option<PathBuf>,
     rules_dir: Option<PathBuf>,
     preset: SupportPreset,
+    preset_explicit: bool,
     trace: bool,
+    search_loadout: bool,
+    inventory: Option<PathBuf>,
+    rental_support: Option<String>,
+    final_runs: usize,
+    search_deals: usize,
+    first_rung: usize,
+    rungs: usize,
+    swap_rounds: usize,
+    out: Option<PathBuf>,
     no_challenge_items: bool,
     no_hp_opt: bool,
     compare_hp_opt: bool,
@@ -74,6 +86,19 @@ OPTIONS:
     --no-challenge-items     Disable +90 Challenge P-items (ablation mode)
     --no-hp-opt              Disable BattleUtility & dynamic v_hp (baseline ablation mode)
     --compare-hp-opt         Run CRN-paired A/B comparison (baseline vs BattleUtility + v_hp)
+
+LOADOUT SEARCH (support cards + memories from the scraped inventory):
+    --search-loadout         Search the best 5 own support cards + 4 memories (plan-filtered)
+    --inventory <DIR>        Inventory dir with supports.json / memories.json
+                             (default: $GK_DATA/inventory)
+    --rental-support <SPEC>  Also equip a rental support: <id>[:level[:limit_break]]
+    --first-rung <N>         Seeds per candidate in the first racing rung (default: 4)
+    --rungs <N>              Racing rungs, top third kept per rung, seeds x3 (default: 3)
+    --swap-rounds <N>        Single-swap refinement rounds (default: 1)
+    --search-deals <N>       Pick deals during the search (default: 2; final runs use --deals)
+    --final-runs <N>         Winner vs preset runs on fresh seeds (default: 64)
+    --out <PATH>             Write the JSON report there (default: stdout)
+                             The comparison preset is --preset (agitato-live when not given)
     -h, --help               Show this help"
     );
 }
@@ -89,7 +114,17 @@ fn parse_args() -> Result<CliArgs, String> {
         data_dir: None,
         rules_dir: None,
         preset: SupportPreset::Default,
+        preset_explicit: false,
         trace: false,
+        search_loadout: false,
+        inventory: None,
+        rental_support: None,
+        final_runs: 64,
+        search_deals: 2,
+        first_rung: 4,
+        rungs: 3,
+        swap_rounds: 1,
+        out: None,
         no_challenge_items: false,
         no_hp_opt: false,
         compare_hp_opt: false,
@@ -107,8 +142,11 @@ fn parse_args() -> Result<CliArgs, String> {
             "--no-challenge-items" => cfg.no_challenge_items = true,
             "--no-hp-opt" => cfg.no_hp_opt = true,
             "--compare-hp-opt" => cfg.compare_hp_opt = true,
+            "--search-loadout" => cfg.search_loadout = true,
             flag @ ("--idol" | "--runs" | "--deals" | "--seed" | "--workers" | "--model"
-            | "--data-dir" | "--rules-dir" | "--preset") => {
+            | "--data-dir" | "--rules-dir" | "--preset" | "--inventory" | "--rental-support"
+            | "--final-runs" | "--search-deals" | "--first-rung" | "--rungs" | "--swap-rounds"
+            | "--out") => {
                 i += 1;
                 let val = args
                     .get(i)
@@ -138,7 +176,26 @@ fn parse_args() -> Result<CliArgs, String> {
                     "--model" => cfg.model_path = Some(PathBuf::from(val)),
                     "--data-dir" => cfg.data_dir = Some(PathBuf::from(val)),
                     "--rules-dir" => cfg.rules_dir = Some(PathBuf::from(val)),
-                    "--preset" => cfg.preset = SupportPreset::from_str(val)?,
+                    "--preset" => {
+                        cfg.preset = SupportPreset::from_str(val)?;
+                        cfg.preset_explicit = true;
+                    }
+                    "--inventory" => cfg.inventory = Some(PathBuf::from(val)),
+                    "--rental-support" => cfg.rental_support = Some(val.clone()),
+                    "--out" => cfg.out = Some(PathBuf::from(val)),
+                    "--final-runs" | "--search-deals" | "--first-rung" | "--rungs"
+                    | "--swap-rounds" => {
+                        let n: usize = val
+                            .parse()
+                            .map_err(|e| format!("invalid {flag} `{val}`: {e}"))?;
+                        match flag {
+                            "--final-runs" => cfg.final_runs = n,
+                            "--search-deals" => cfg.search_deals = n,
+                            "--first-rung" => cfg.first_rung = n,
+                            "--rungs" => cfg.rungs = n,
+                            _ => cfg.swap_rounds = n,
+                        }
+                    }
                     _ => unreachable!(),
                 }
             }
@@ -298,6 +355,11 @@ fn main() {
     } else {
         "enabled".to_string()
     };
+
+    if args.search_loadout {
+        run_search(&args, &env, model.as_ref(), &base_cfg);
+        return;
+    }
 
     if args.compare_hp_opt {
         let mut cfg_base = base_cfg.clone();
@@ -515,4 +577,171 @@ fn print_trace(results: &[ProduceRunResult]) {
             );
         }
     }
+}
+
+fn run_search(args: &CliArgs, env: &ProduceSimEnv, model: Option<&DistillModel>, base: &ProduceSimConfig) {
+    let inv_dir = args.inventory.clone().or_else(|| {
+        env::var("GK_DATA").ok().map(|d| PathBuf::from(d).join("inventory"))
+    });
+    let Some(inv_dir) = inv_dir else {
+        eprintln!("error: pass --inventory <dir> or set GK_DATA");
+        process::exit(2);
+    };
+    let inv = match Inventory::load(&inv_dir) {
+        Ok(i) => i,
+        Err(e) => {
+            eprintln!("error: {e}");
+            process::exit(1);
+        }
+    };
+    let Some(cats) = env.catalogs.as_ref() else {
+        eprintln!("error: supports.json / memories.json missing in the master dir; rerun tools/exam/masterdata.py");
+        process::exit(1);
+    };
+    let rental = args.rental_support.as_ref().map(|spec| {
+        let mut it = spec.split(':');
+        let id = it.next().unwrap_or("").to_string();
+        let level = it.next().and_then(|x| x.parse().ok());
+        let lb = it.next().and_then(|x| x.parse().ok());
+        match resolve_support(
+            cats,
+            &InvSupport {
+                id: Some(id.clone()),
+                level: level.or(Some(u32::MAX)),
+                limit_break: lb.or(Some(4)),
+                ..Default::default()
+            },
+        ) {
+            Some(o) => o,
+            None => {
+                eprintln!("error: rental support `{id}` not in supports.json");
+                process::exit(2);
+            }
+        }
+    });
+    let info = match env.master.idol_plan(&args.idol) {
+        Some(i) => i,
+        None => {
+            eprintln!("error: unknown idol `{}`", args.idol);
+            process::exit(2);
+        }
+    };
+    let preset = if args.preset_explicit {
+        match args.preset {
+            SupportPreset::AgitatoLive => ("agitato-live".to_string(), SupportLoadout::agitato_live_preset()),
+            SupportPreset::Default => ("default".to_string(), SupportLoadout::for_idol(info)),
+        }
+    } else {
+        ("agitato-live".to_string(), SupportLoadout::agitato_live_preset())
+    };
+    let opts = SearchOptions {
+        first_rung_runs: args.first_rung.max(2),
+        rungs: args.rungs.max(1),
+        swap_rounds: args.swap_rounds,
+        final_runs: args.final_runs.max(2),
+        seed0: args.seed,
+        workers: args.workers,
+        search_deals: args.search_deals.max(1),
+        rental,
+        ..SearchOptions::default()
+    };
+    let report = match search_loadout(env, &inv, base, model, preset, opts) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("search error: {e}");
+            process::exit(1);
+        }
+    };
+    print_search_summary(&report);
+    let json = serde_json::to_string_pretty(&report).expect("report serializes");
+    match &args.out {
+        Some(p) => {
+            if let Err(e) = std::fs::write(p, json) {
+                eprintln!("error writing {}: {e}", p.display());
+                process::exit(1);
+            }
+            eprintln!("report → {}", p.display());
+        }
+        None => println!("{json}"),
+    }
+}
+
+fn print_search_summary(r: &SearchReport) {
+    eprintln!("=== Loadout search: {} ({}) ===", r.idol, r.plan);
+    eprintln!(
+        "Candidates: {} / {} support cards, {} / {} memories ({} rejected)",
+        r.candidates.supports.len(),
+        r.candidates.supports_total,
+        r.candidates.memories.len(),
+        r.candidates.memories_total,
+        r.candidates.rejected.len()
+    );
+    for x in &r.candidates.rejected {
+        eprintln!("  rejected {} {}: {}", x.kind, x.label, x.reason);
+    }
+    for st in &r.steps {
+        eprintln!(
+            "  {} ({} candidates) → {}",
+            st.step,
+            st.candidates,
+            st.chosen.as_deref().unwrap_or("(keep)")
+        );
+        for (lbl, d, se, n) in st.top.iter().take(3) {
+            eprintln!("      {lbl}: {d:+.0} ± {se:.0} ({n} seeds)");
+        }
+    }
+    eprintln!("Winner (preset slot {}):", r.preset_slot);
+    for s in &r.supports {
+        eprintln!("  support {} {} [{} {} {}] Lv{}", s.id, s.name, s.rarity, s.kind, s.plan, s.level);
+    }
+    if let Some(s) = &r.rental_support {
+        eprintln!("  rental  {} {} Lv{}", s.id, s.name, s.level);
+    }
+    for m in &r.memories {
+        eprintln!(
+            "  memory #{} {} [{}] card={}",
+            m.idx,
+            m.idol_name.as_deref().unwrap_or(""),
+            m.plan,
+            m.card.as_ref().map(|c| c.name.as_str()).unwrap_or("-")
+        );
+    }
+    let e = &r.expected;
+    let p = &r.preset_expected;
+    eprintln!(
+        "評価値 winner mean {:.0} ± {:.0} | p10 {:.0} p50 {:.0} p90 {:.0} | midterm {:.0}% final {:.0}%",
+        e.mean, e.se, e.p10, e.p50, e.p90, e.midterm_pass * 100.0, e.final_pass * 100.0
+    );
+    eprintln!(
+        "評価値 {} mean {:.0} ± {:.0} | p10 {:.0} p50 {:.0} p90 {:.0}",
+        r.preset_label, p.mean, p.se, p.p10, p.p50, p.p90
+    );
+    let d = &r.delta_vs_preset;
+    eprintln!(
+        "Paired Δ vs {}: {:+.0} ± {:.0} (W/T/L {}/{}/{}, {} runs)",
+        r.preset_label, d.mean, d.se, d.wins, d.ties, d.losses, d.runs
+    );
+    eprintln!("Card acquisition without memory cards (P offered by W9 / W17, P in deck by W17):");
+    for row in r.acquisition.iter().take(16) {
+        eprintln!(
+            "  {}{} [{}{}{}] offered {:.0}% / {:.0}%, acquired {:.0}%{}",
+            if row.in_winner_memories { "*" } else { " " },
+            row.card,
+            row.rarity,
+            if row.once { ", once" } else { "" },
+            if row.offer_pool { "" } else { ", not in offer pool" },
+            row.p_offered.get(&9).copied().unwrap_or(0.0) * 100.0,
+            row.p_offered.get(&17).copied().unwrap_or(0.0) * 100.0,
+            row.p_acquired.get(&17).copied().unwrap_or(0.0) * 100.0,
+            if row.memory_candidates.is_empty() {
+                String::new()
+            } else {
+                format!(" (memories {:?})", row.memory_candidates)
+            }
+        );
+    }
+    eprintln!(
+        "Runs: {} search + {} final in {:.0}s",
+        r.search_runs, r.final_runs, r.elapsed_secs
+    );
 }
