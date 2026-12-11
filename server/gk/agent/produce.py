@@ -1319,6 +1319,9 @@ class WeekStatus:
                 status["idol"] = state.idol
             status["stat_weights"] = dict(state.stat_weights)
             status["rests_left"] = state.rests_left()
+            if state.difficulty == "legend" and state.setup_challenge_equipped:
+                # The agent equips SSR Challenge P-items, +30 lesson PERFECT each (StatPlanner's future gains).
+                status["lesson_limit_up"] = 30.0 * min(3, len(state.setup_challenge_equipped))
             status["drinks"] = list(state.drinks)
             status["deck"] = list(state.deck)
         else:

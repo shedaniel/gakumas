@@ -493,6 +493,14 @@ def _week_status_payload(status: Mapping[str, Any], rm: Any | None) -> dict[str,
         "next_is_oikomi": bool(status.get("next_is_oikomi")),
         "next_is_exam": bool(status.get("next_is_exam")),
         "rests_left": max(0, int(status["rests_left"])) if status.get("rests_left") is not None else None,
+        # StatPlanner inputs (all optional; Rust defaults when absent).
+        "growth_pct": _stat_triplet(status["growth_pct"], 0.0) if isinstance(status.get("growth_pct"), Mapping) else None,
+        "sp_rate": _stat_triplet(status["sp_rate"], 0.0) if isinstance(status.get("sp_rate"), Mapping) else None,
+        "lesson_limit_up": float(status["lesson_limit_up"]) if status.get("lesson_limit_up") is not None else None,
+        "rival_mult_midterm": (
+            float(status["rival_mult_midterm"]) if status.get("rival_mult_midterm") is not None else None
+        ),
+        "rival_mult_final": float(status["rival_mult_final"]) if status.get("rival_mult_final") is not None else None,
     }
 
 

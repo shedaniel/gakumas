@@ -1724,6 +1724,29 @@ pub struct WeekHeuristicParams {
     pub oikomi_floor_ratio: f64,
     #[serde(default = "default_true")]
     pub use_hp_opt: bool,
+    /// Value lesson / 授業 / 追い込み stat gains with [`StatPlanner`] (expected final 評価値 over the remaining
+    /// schedule) instead of the old `stat_marginal_value` balance factors. Needs Legend master data with the
+    /// exam configs; falls back to the old rule without them.
+    #[serde(default = "default_true")]
+    pub use_stat_plan: bool,
+    #[serde(default = "default_midterm_k")]
+    pub stat_plan_midterm_k: f64,
+    #[serde(default = "default_final_k")]
+    pub stat_plan_final_k: f64,
+    #[serde(default = "default_score_spread")]
+    pub stat_plan_score_spread: f64,
+}
+
+fn default_midterm_k() -> f64 {
+    STAT_PLAN_MIDTERM_K
+}
+
+fn default_final_k() -> f64 {
+    STAT_PLAN_FINAL_K
+}
+
+fn default_score_spread() -> f64 {
+    1.0
 }
 
 #[inline]
@@ -1738,6 +1761,10 @@ impl Default for WeekHeuristicParams {
             stamina_floor_ratio: DEFAULT_STAMINA_FLOOR_RATIO,
             oikomi_floor_ratio: DEFAULT_OIKOMI_FLOOR_RATIO,
             use_hp_opt: true,
+            use_stat_plan: true,
+            stat_plan_midterm_k: STAT_PLAN_MIDTERM_K,
+            stat_plan_final_k: STAT_PLAN_FINAL_K,
+            stat_plan_score_spread: 1.0,
         }
     }
 }
@@ -1765,6 +1792,22 @@ pub struct WeekStatus {
     pub weeks_to_exam: Option<u32>,
     pub next_is_oikomi: bool,
     pub next_is_exam: bool,
+    /// Per-stat parameter bonus % on lesson gains (idol growth + support cards). Default: the idol's growth.
+    #[serde(default)]
+    pub growth_pct: Option<StatMap>,
+    /// Per-stat chance that a lesson of that stat is SP. Default [`STAT_PLAN_DEFAULT_SP_RATE`].
+    #[serde(default)]
+    pub sp_rate: Option<StatMap>,
+    /// `+N` on every Legend lesson's PERFECT (Challenge P-items). Default: read off a lesson option's
+    /// `expected_gain` minus the master PERFECT, else 0.
+    #[serde(default)]
+    pub lesson_limit_up: Option<f64>,
+    /// Expected rival multiplier at the midterm / final. Default [`STAT_PLAN_RIVAL_MULT_MIDTERM`] /
+    /// [`STAT_PLAN_RIVAL_MULT_FINAL`] (the three Challenge P-items).
+    #[serde(default)]
+    pub rival_mult_midterm: Option<f64>,
+    #[serde(default)]
+    pub rival_mult_final: Option<f64>,
 }
 
 /// One candidate weekly schedule option (structured or raw label string).
@@ -2154,6 +2197,361 @@ pub fn battle_utility_for_week(
     }
 }
 
+// ───────────────────────────── stat value planner ─────────────────────────────
+
+/// Median exam score per unit of Σ_turns multiplier (`score ≈ K · Σ_t mult(type_t)`) at the 初 Legend midterm.
+///
+/// Fitted on `produce_sim --runs 50 --deals 8 --seed 42` (default preset, `q_v2.npz`, 128 exam rollouts,
+/// 2026-12-12): median 240 (agitato-live: 300). Weighting later turns more (score ramps up) fits no better.
+pub const STAT_PLAN_MIDTERM_K: f64 = 240.0;
+/// Median final score per unit of Σ_turns multiplier; same fit as [`STAT_PLAN_MIDTERM_K`] (610; agitato-live 720).
+pub const STAT_PLAN_FINAL_K: f64 = 610.0;
+/// ln(score / (K · Σ mult)) of the emulator's exams: the means of 32 equal-count bins of 398 midterms and
+/// finals (default and agitato-live presets, both stat rules; each arm's median removed), 2026-12-12. The left
+/// tail is fatter than a log-normal's (2 % of exams score under 0.27 × the median: weak decks and draws), and
+/// that tail is what fails a midterm.
+pub const STAT_PLAN_SCORE_RESIDUALS: [f64; 32] = [
+    -1.232, -0.830, -0.693, -0.589, -0.450, -0.367, -0.324, -0.281, -0.236, -0.190, -0.156, -0.115, -0.086,
+    -0.054, -0.032, -0.011, 0.005, 0.033, 0.073, 0.104, 0.155, 0.193, 0.225, 0.260, 0.305, 0.359, 0.406, 0.445,
+    0.502, 0.563, 0.678, 0.828,
+];
+/// Expected rival multiplier at the midterm with the three Challenge P-items (emulator mean 1.63×).
+pub const STAT_PLAN_RIVAL_MULT_MIDTERM: f64 = 1.63;
+/// Expected rival multiplier at the final with the three Challenge P-items (emulator mean 1.84×).
+pub const STAT_PLAN_RIVAL_MULT_FINAL: f64 = 1.84;
+/// SP lesson chance per stat when the caller gives none (base 25 % + a typical loadout's SP-rate cards).
+pub const STAT_PLAN_DEFAULT_SP_RATE: f64 = 0.5;
+/// 授業 stat gain by event phase (early W1/W2, middle W6, final W15), as the emulator gives it.
+const STAT_PLAN_CLASS_GAIN: [(&str, f64); 3] = [("early", 100.0), ("middle", 150.0), ("final", 200.0)];
+
+/// One exam as the planner sees it: the score model `K · Σ_t mult(type_t) · e^{spread · r}` over the residuals
+/// `r` of [`STAT_PLAN_SCORE_RESIDUALS`], and the rivals.
+#[derive(Debug, Clone)]
+struct PlanExam {
+    curve: Vec<[i32; 4]>,
+    criteria: crate::master::StatInts,
+    /// Turns of each type (Vo, Da, Vi) from the 審査基準 weights ([`exam_turns`]).
+    turn_counts: [f64; 3],
+    k: f64,
+    /// Rival score ranges, already multiplied by the expected Challenge-item rival multiplier.
+    rivals: Vec<(f64, f64)>,
+    rank_threshold: u8,
+}
+
+impl PlanExam {
+    fn new(spec: &crate::master::ExamSpec, k: f64, rival_mult: f64) -> Option<Self> {
+        if spec.curve.is_empty() {
+            return None;
+        }
+        let mut counts = [0.0; 3];
+        for t in exam_turns(spec.weights, spec.turns as usize) {
+            match t {
+                TurnType::Vo => counts[0] += 1.0,
+                TurnType::Da => counts[1] += 1.0,
+                TurnType::Vi => counts[2] += 1.0,
+            }
+        }
+        Some(Self {
+            curve: spec.curve.clone(),
+            criteria: spec.criteria,
+            turn_counts: counts,
+            k,
+            rivals: spec
+                .rivals
+                .iter()
+                .map(|r| (r.min as f64 * rival_mult, r.max as f64 * rival_mult))
+                .collect(),
+            rank_threshold: spec.rank_threshold.clamp(1, 255) as u8,
+        })
+    }
+
+    /// Σ_t mult(type_t) at `stats` (the game's HUD multipliers, shortfall factor included).
+    fn mult_sum(&self, stats: [f64; 3]) -> f64 {
+        let m = crate::master::exam_score_mults(&self.curve, self.criteria, stats[0], stats[1], stats[2]);
+        self.turn_counts[0] * m.vo + self.turn_counts[1] * m.da + self.turn_counts[2] * m.vi
+    }
+
+    /// P(rank = 1 + i) for a score `x` against independent uniform rivals.
+    fn rank_probs(&self, x: f64) -> [f64; 8] {
+        let mut dist = [0.0; 8];
+        dist[0] = 1.0;
+        for &(lo, hi) in self.rivals.iter().take(7) {
+            let beat = if hi <= lo {
+                if lo > x { 1.0 } else { 0.0 }
+            } else {
+                ((hi - x) / (hi - lo)).clamp(0.0, 1.0)
+            };
+            for i in (0..8).rev() {
+                let stay = dist[i] * (1.0 - beat);
+                let from = if i > 0 { dist[i - 1] * beat } else { 0.0 };
+                dist[i] = stay + from;
+            }
+        }
+        dist
+    }
+}
+
+/// Expected 評価値 of a 初 Legend produce as a function of the stats, for the weekly stat choice.
+///
+/// `J(stats)` = the best expected final 評価値 over every way to spend the remaining schedule's stat gains
+/// (each future レジェンドレッスン to one stat, at its SP chance; 授業 to one of the two top-criterion stats),
+/// where 評価値 = 2.1 × Σ min(stat, 3000) after the exam rank bonuses + the midterm and final score curves +
+/// the final rank bonus. Each exam score is `K · Σ_t mult(type_t)` with the game's multipliers
+/// ([`crate::master::exam_score_mults`]: curve, shortfall factor below the 審査基準, ×1.5), the exam's turn
+/// counts ([`exam_turns`]) and a log-normal spread; rank comes from the rivals (uniform in their master
+/// range × the Challenge-item multiplier). A failed midterm ends the run (2.1 × stats + 0.22 × score).
+#[derive(Debug, Clone)]
+pub struct StatPlanner {
+    cap: f64,
+    growth: [f64; 3],
+    pre: Vec<Vec<[f64; 3]>>,
+    post: Vec<Vec<[f64; 3]>>,
+    mid: Option<PlanExam>,
+    fin: PlanExam,
+    /// Score factors `e^{spread · r}`, equally likely.
+    spread: [f64; STAT_PLAN_SCORE_RESIDUALS.len()],
+}
+
+/// Inputs to [`StatPlanner::new`] beyond the master.
+#[derive(Debug, Clone, Copy)]
+pub struct StatPlanInputs {
+    pub week: u32,
+    pub cap: f64,
+    /// Per-stat parameter bonus % (idol growth + support cards) applied to every lesson / class gain.
+    pub growth_pct: StatMap,
+    /// Per-stat chance that a future lesson of that stat is SP.
+    pub sp_rate: StatMap,
+    /// `+N` on every Legend lesson's PERFECT (Challenge P-items).
+    pub lesson_limit_up: f64,
+    pub rival_mult_midterm: f64,
+    pub rival_mult_final: f64,
+    pub midterm_k: f64,
+    pub final_k: f64,
+    /// Scale on [`STAT_PLAN_SCORE_RESIDUALS`] (1 = the emulator's spread).
+    pub score_spread: f64,
+}
+
+impl StatPlanner {
+    /// Build the planner for the weeks after `inputs.week`, or `None` without the exam master data.
+    pub fn new(master: &ProduceMaster, idol: Option<&str>, inputs: StatPlanInputs) -> Option<Self> {
+        let fin_spec = master.exam_spec("final", idol, None, None)?;
+        let fin = PlanExam::new(&fin_spec, inputs.final_k, inputs.rival_mult_final)?;
+        let mid_week = master.midterm_week();
+        let final_week = master.final_week();
+        let mid = if inputs.week < mid_week {
+            let spec = master.exam_spec("midterm", idol, None, None)?;
+            Some(PlanExam::new(&spec, inputs.midterm_k, inputs.rival_mult_midterm)?)
+        } else {
+            None
+        };
+        let w = fin_spec.weights.as_array();
+        let mut order = [0usize, 1, 2];
+        order.sort_by(|&a, &b| w[b].total_cmp(&w[a]).then_with(|| a.cmp(&b)));
+        let growth = [
+            1.0 + inputs.growth_pct.vo / 100.0,
+            1.0 + inputs.growth_pct.da / 100.0,
+            1.0 + inputs.growth_pct.vi / 100.0,
+        ];
+        let sp = inputs.sp_rate.as_array();
+        let mut pre = Vec::new();
+        let mut post = Vec::new();
+        for wk in (inputs.week + 1)..final_week {
+            let Some(sched) = master.week_schedule(wk) else { continue };
+            let mut alts: Vec<[f64; 3]> = Vec::new();
+            if sched.lesson_tier.is_some() {
+                let normal = master.lesson_spec(Some(wk), false, None, None);
+                let spl = master.lesson_spec(Some(wk), true, None, None);
+                for s in 0..3 {
+                    let p = sp[s].clamp(0.0, 1.0);
+                    let mut v = [0.0; 3];
+                    for (spec, pw) in [(normal.as_ref(), 1.0 - p), (spl.as_ref(), p)] {
+                        if let Some(ls) = spec {
+                            let g = lesson_gain_vector(ls, s, ls.perfect_score as f64 + inputs.lesson_limit_up);
+                            for t in 0..3 {
+                                v[t] += pw * g[t];
+                            }
+                        }
+                    }
+                    alts.push(v);
+                }
+            } else if sched.steps.iter().any(|s| s == "school") {
+                let phase = sched.event_phase.as_deref().unwrap_or("early");
+                let gain = STAT_PLAN_CLASS_GAIN
+                    .iter()
+                    .find(|(p, _)| *p == phase)
+                    .map(|&(_, g)| g)
+                    .unwrap_or(100.0);
+                for &s in &order[..2] {
+                    let mut v = [0.0; 3];
+                    v[s] = gain;
+                    alts.push(v);
+                }
+            }
+            if alts.is_empty() {
+                continue;
+            }
+            for v in alts.iter_mut() {
+                for t in 0..3 {
+                    v[t] *= growth[t];
+                }
+            }
+            if wk < mid_week {
+                pre.push(alts);
+            } else {
+                post.push(alts);
+            }
+        }
+        Some(Self {
+            cap: inputs.cap.max(1.0),
+            growth,
+            pre,
+            post,
+            mid,
+            fin,
+            spread: STAT_PLAN_SCORE_RESIDUALS.map(|r| (inputs.score_spread.max(0.0) * r).exp()),
+        })
+    }
+
+    /// Per-stat multiplier (1 + bonus %) the planner applies to raw lesson gains.
+    pub fn growth(&self) -> [f64; 3] {
+        self.growth
+    }
+
+    fn add_capped(&self, stats: [f64; 3], gain: [f64; 3]) -> [f64; 3] {
+        let mut out = stats;
+        let mut overflow = 0.0;
+        for t in 0..3 {
+            out[t] += gain[t];
+            if out[t] > self.cap {
+                overflow += out[t] - self.cap;
+                out[t] = self.cap;
+            }
+        }
+        if overflow > 0.0 {
+            let open: Vec<usize> = (0..3).filter(|&t| out[t] < self.cap).collect();
+            if !open.is_empty() {
+                let share = overflow / open.len() as f64;
+                for t in open {
+                    out[t] = (out[t] + share).min(self.cap);
+                }
+            }
+        }
+        out
+    }
+
+    fn stat_eval(&self, stats: [f64; 3]) -> f64 {
+        2.1 * stats.iter().map(|&s| s.clamp(0.0, self.cap)).sum::<f64>()
+    }
+
+    /// Distinct sums of one alternative per event (the order of gains within a phase does not matter).
+    fn sums(events: &[Vec<[f64; 3]>]) -> Vec<[f64; 3]> {
+        let mut acc: Vec<[f64; 3]> = vec![[0.0; 3]];
+        for alts in events {
+            let mut next: Vec<[f64; 3]> = Vec::with_capacity(acc.len() * alts.len());
+            for a in &acc {
+                for v in alts {
+                    let s = [a[0] + v[0], a[1] + v[1], a[2] + v[2]];
+                    if !next
+                        .iter()
+                        .any(|n| (n[0] - s[0]).abs() < 0.5 && (n[1] - s[1]).abs() < 0.5 && (n[2] - s[2]).abs() < 0.5)
+                    {
+                        next.push(s);
+                    }
+                }
+            }
+            acc = next;
+        }
+        acc
+    }
+
+    /// Expected 評価値 of the final week onward at `stats` (pre-final stats; midterm part excluded).
+    fn final_value(&self, stats: [f64; 3]) -> f64 {
+        let base = self.fin.k * self.fin.mult_sum(stats);
+        let w = 1.0 / self.spread.len() as f64;
+        let mut ev = 0.0;
+        for &f in &self.spread {
+            let x = base * f;
+            let ranks = self.fin.rank_probs(x);
+            let mut v = crate::rating::final_eval_legend(x as i64) as f64;
+            for (i, &p) in ranks.iter().enumerate() {
+                if p <= 0.0 {
+                    continue;
+                }
+                let rank = (i + 1) as u8;
+                let b = crate::rating::final_rank_stat_bonus(rank) as f64;
+                let after = self.add_capped(stats, [b, b, b]);
+                v += p * (crate::rating::final_rank_bonus(rank) as f64 + self.stat_eval(after));
+            }
+            ev += w * v;
+        }
+        ev
+    }
+
+    /// `J(stats + gain)`, with the gain capped like the game does (overflow past 3000 goes to the others).
+    pub fn value_after(&self, stats: [f64; 3], gain: [f64; 3]) -> f64 {
+        self.value(self.add_capped(stats, gain))
+    }
+
+    /// `J(stats)`: the best expected final 評価値 from `stats` over the remaining schedule.
+    pub fn value(&self, stats: [f64; 3]) -> f64 {
+        let post_sums = Self::sums(&self.post);
+        let best_final = |s: [f64; 3]| -> f64 {
+            post_sums
+                .iter()
+                .map(|g| self.final_value(self.add_capped(s, *g)))
+                .fold(f64::NEG_INFINITY, f64::max)
+        };
+        let Some(mid) = self.mid.as_ref() else {
+            return best_final(stats);
+        };
+        let mut best = f64::NEG_INFINITY;
+        for g in Self::sums(&self.pre) {
+            let s_mid = self.add_capped(stats, g);
+            let base = mid.k * mid.mult_sum(s_mid);
+            let (mut p_pass, mut mid_eval, mut fail_eval, mut bonus) = (0.0, 0.0, 0.0, 0.0);
+            let w = 1.0 / self.spread.len() as f64;
+            for &f in &self.spread {
+                let x = base * f;
+                let ranks = mid.rank_probs(x);
+                for (i, &p) in ranks.iter().enumerate() {
+                    let rank = (i + 1) as u8;
+                    let pw = w * p;
+                    if rank <= mid.rank_threshold {
+                        p_pass += pw;
+                        mid_eval += pw * crate::rating::midterm_eval_legend(x as i64, rank) as f64;
+                        bonus += pw * crate::rating::midterm_rank_stat_bonus(rank) as f64;
+                    } else {
+                        fail_eval += pw * (self.stat_eval(s_mid) + 0.22 * x);
+                    }
+                }
+            }
+            let cont = if p_pass > 1e-9 {
+                let b = bonus / p_pass;
+                p_pass * best_final(self.add_capped(s_mid, [b, b, b]))
+            } else {
+                0.0
+            };
+            best = best.max(mid_eval + cont + fail_eval);
+        }
+        best
+    }
+}
+
+/// Raw stat gain of one Legend lesson of stat `stat` scoring `score` (≤ PERFECT): the chosen stat gets the
+/// clear score, the rest past clear is split in thirds over Vo/Da/Vi (`equal_all_three`).
+fn lesson_gain_vector(ls: &crate::master::LessonSpec, stat: usize, score: f64) -> [f64; 3] {
+    let clear = ls.clear_score as f64;
+    let mut v = [0.0; 3];
+    if ls.overflow_split == "equal_all_three" && score > clear {
+        let third = ((score - clear) / 3.0).floor();
+        v = [third; 3];
+        v[stat] += clear;
+    } else {
+        v[stat] = score;
+    }
+    v
+}
+
 fn stat_marginal_value(
     stat: &str,
     stats: StatMap,
@@ -2195,6 +2593,14 @@ fn stat_marginal_value(
     };
     let balance_factor = (1.0 + 0.75 * deficit + lag_boost).max(0.35);
     (eff_gain * w * cap_factor * balance_factor, eff_gain, headroom)
+}
+
+fn stat_idx_of(key: &str) -> usize {
+    match key {
+        "vo" => 0,
+        "da" => 1,
+        _ => 2,
+    }
 }
 
 fn best_weighted_stat(weights: StatMap) -> &'static str {
@@ -2315,6 +2721,65 @@ pub fn recommend_week_action(
     let rests_left = status.rests_left.unwrap_or(2) as i32;
     let hp_opt = params.use_hp_opt;
 
+    // Stat value: expected final 評価値 of the stats after this week's gain (StatPlanner), in 評価値 / 2.1
+    // ("stat points") so it sits on the same scale as the old balance rule and the fixed option bases.
+    let planner = if params.use_stat_plan && is_legend {
+        master.and_then(|m| {
+            let idol = status.idol.as_deref().filter(|s| !s.is_empty());
+            let growth_pct = status.growth_pct.unwrap_or_else(|| {
+                idol.and_then(|i| m.idol_plan(i))
+                    .map(|info| {
+                        let g = info.growth_rate_permil;
+                        StatMap::new(g.vo as f64 / 10.0, g.da as f64 / 10.0, g.vi as f64 / 10.0)
+                    })
+                    .unwrap_or(StatMap::uniform(0.0))
+            });
+            let limit_up = status.lesson_limit_up.unwrap_or_else(|| {
+                options
+                    .iter()
+                    .filter_map(|o| {
+                        let (kind, _, sp, _, gain) = parse_week_option(o);
+                        let ls = m.lesson_spec(Some(week), sp, None, None)?;
+                        (kind == "lesson").then_some(())?;
+                        Some((gain? - ls.perfect_score as f64).max(0.0))
+                    })
+                    .next()
+                    .unwrap_or(0.0)
+            });
+            StatPlanner::new(
+                m,
+                idol,
+                StatPlanInputs {
+                    week,
+                    cap: caps.vo.min(caps.da).min(caps.vi),
+                    growth_pct,
+                    sp_rate: status.sp_rate.unwrap_or(StatMap::uniform(STAT_PLAN_DEFAULT_SP_RATE)),
+                    lesson_limit_up: limit_up,
+                    rival_mult_midterm: status.rival_mult_midterm.unwrap_or(STAT_PLAN_RIVAL_MULT_MIDTERM),
+                    rival_mult_final: status.rival_mult_final.unwrap_or(STAT_PLAN_RIVAL_MULT_FINAL),
+                    midterm_k: params.stat_plan_midterm_k,
+                    final_k: params.stat_plan_final_k,
+                    score_spread: params.stat_plan_score_spread,
+                },
+            )
+        })
+    } else {
+        None
+    };
+    let plan_base = planner.as_ref().map(|p| p.value(stats.as_array()));
+    // Δ評価値 / 2.1 of a raw gain vector (before the growth bonus).
+    let plan_value = |raw: [f64; 3]| -> Option<f64> {
+        let p = planner.as_ref()?;
+        let g = p.growth();
+        let after = p.value_after(stats.as_array(), [raw[0] * g[0], raw[1] * g[1], raw[2] * g[2]]);
+        Some((after - plan_base?) / 2.1)
+    };
+    let single = |s_key: &str, gain: f64| -> [f64; 3] {
+        let mut v = [0.0; 3];
+        v[stat_idx_of(s_key)] = gain;
+        v
+    };
+
     let mut scored = Vec::with_capacity(options.len());
     for (idx, opt) in options.iter().enumerate() {
         let (kind, stat, sp, cost, gain) = parse_week_option(opt);
@@ -2326,8 +2791,11 @@ pub fn recommend_week_action(
             "oikomi" => {
                 let s_key = stat.as_deref().unwrap_or_else(|| best_weighted_stat(weights));
                 let exp_gain = gain.unwrap_or(180.0);
-                let (val, eff_g, head) =
+                let (mut val, eff_g, head) =
                     stat_marginal_value(s_key, stats, caps, weights, exp_gain, hp_opt);
+                if let Some(v) = plan_value(single(s_key, exp_gain)) {
+                    val = v;
+                }
                 score = 220.0 + val;
                 reasons.push(format!(
                     "追い込み {} (+{:.0}, cap left {:.0})",
@@ -2417,19 +2885,33 @@ pub fn recommend_week_action(
                 let exp_gain = gain.unwrap_or_else(|| {
                     lspec
                         .as_ref()
-                        .map(|ls| ls.stat_gain_perfect as f64)
+                        .map(|ls| ls.stat_gain_perfect as f64 + status.lesson_limit_up.unwrap_or(0.0))
                         .unwrap_or(if sp { 110.0 } else { 60.0 })
                 });
-                let (val, eff_g, head) =
+                let (old_val, eff_g, head) =
                     stat_marginal_value(s_key, stats, caps, weights, exp_gain, hp_opt);
-                let mut sc = (if sp { 135.0 } else { 75.0 }) + val;
+                let gain_vec = match lspec.as_ref() {
+                    Some(ls) => lesson_gain_vector(ls, stat_idx_of(s_key), exp_gain),
+                    None => single(s_key, exp_gain),
+                };
+                let planned = plan_value(gain_vec);
+                let mut sc = match planned {
+                    // The SP gain is in the value already; no flat SP bonus.
+                    Some(v) => 75.0 + v,
+                    None => (if sp { 135.0 } else { 75.0 }) + old_val,
+                };
                 if sp {
                     reasons.push(format!("SP {} (+{:.0})", s_key.to_uppercase(), eff_g));
                 } else {
                     reasons.push(format!("lesson {} (+{:.0})", s_key.to_uppercase(), eff_g));
                 }
+                if let Some(v) = planned {
+                    reasons.push(format!("Δ評価値 {:+.0}", v * 2.1));
+                }
 
-                if head <= 0.0 {
+                if planned.is_some() {
+                    // Caps are inside the planner's value.
+                } else if head <= 0.0 {
                     sc -= 120.0;
                     reasons.push(format!("at stat cap ({})", caps.get(s_key) as i32));
                 } else if eff_g < exp_gain * 0.5 {
@@ -2527,8 +3009,11 @@ pub fn recommend_week_action(
             "class" => {
                 let s_key = stat.as_deref().unwrap_or_else(|| best_weighted_stat(weights));
                 let exp_gain = gain.unwrap_or(55.0);
-                let (val, eff_g, _) =
+                let (mut val, eff_g, _) =
                     stat_marginal_value(s_key, stats, caps, weights, exp_gain, hp_opt);
+                if let Some(v) = plan_value(single(s_key, exp_gain)) {
+                    val = v;
+                }
                 let mut sc = 80.0 + val;
                 reasons.push(format!("授業 {} (+{:.0})", s_key.to_uppercase(), eff_g));
                 if eff_cost > stamina {
