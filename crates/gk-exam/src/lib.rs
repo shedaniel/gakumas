@@ -22,9 +22,9 @@ pub use search::{
     LESSON_DRINK_WEIGHT, LESSON_HP_WEIGHT, MAX_VARIANTS, Objective, PlanWeights, Projection,
     RACE_Z, RolloutPolicy, SearchConfig, SearchResult, SpreadResult, SpreadRow, StageSetup,
     TurnProjection, VariantStats, beam_evaluate, build_keyed_state, calibrated, choose_action,
-    compute_spread_row, evaluate, evaluate_choices, evaluate_spread, lesson_outcome, plan_of,
-    playout, playout_with_policy, projection, quantile_sorted, rollout_decks, value, value_timed,
-    variants, weights_for,
+    compute_spread_row, evaluate, evaluate_choices, evaluate_spread, lesson_effective_end_hp,
+    lesson_outcome, plan_of, playout, playout_with_policy, projection, quantile_sorted,
+    rollout_decks, value, value_timed, variants, weights_for,
 };
 pub use state::{
     ANXIETY_MULT, Action, BAD_MULT, CardMods, ChoiceRecord, DOUBLE_COST_MULT, DRAW_PER_TURN,

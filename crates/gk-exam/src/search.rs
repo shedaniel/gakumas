@@ -18,7 +18,7 @@ use crate::engine::{
 };
 use crate::pool::CardPool;
 use crate::rng::{ExamRng, Rng};
-use crate::state::{Action, ForcedChoice, OptionKey, PctKind, State, TurnBuff};
+use crate::state::{Action, ForcedChoice, OptionKey, PctKind, REST_HEAL, State, TurnBuff};
 
 pub const RACE_Z: f64 = 2.5;
 pub const MAX_VARIANTS: usize = 24;
@@ -275,9 +275,41 @@ pub const LESSON_DRINK_WEIGHT: f64 = 200.0;
 pub const LESSON_VALUE_DRINK_HOLD: f64 = 15.0;
 pub const W_DRINK_HOLD: f64 = 0.5;
 
+/// Effective post-lesson HP accounting for `+REST_HEAL` (+2) per remaining turn
+/// after early `PERFECT` completion, capped at `s.max_stamina`.
+#[inline]
+pub fn lesson_effective_end_hp(s: &State) -> i32 {
+    if s.perfect_score.is_some_and(|p| s.score >= p) {
+        let rem_turns = s.max_turns.saturating_sub(s.turn) as i32;
+        (s.stamina + REST_HEAL * rem_turns).min(s.max_stamina.max(s.stamina))
+    } else {
+        s.stamina
+    }
+}
+
+/// Lesson interior heuristic value: preserves smooth score-progress gradients below `perfect_score`
+/// (avoiding saturation from large `v`) while rewarding remaining HP and unused P-drinks.
+#[inline]
+fn lesson_heuristic_value(s: &State, v: f64, rem_drinks: usize) -> f64 {
+    let est = match s.perfect_score {
+        Some(p) => {
+            let gap = (p as f64 - s.score as f64).max(0.0);
+            let fut = if v > 0.0 {
+                gap * (v / (v + gap.max(1.0)))
+            } else {
+                v
+            };
+            s.score as f64 + fut
+        }
+        None => s.score as f64 + v,
+    };
+    est + 0.3 * s.stamina as f64 + LESSON_VALUE_DRINK_HOLD * rem_drinks as f64
+}
+
 /// Terminal utility for produce lessons (`search.lesson_outcome` in Python):
-/// perfect > clear > raw score, rewarding remaining stamina and unused P-drinks
-/// (which carry over to midterm/final exams).
+/// perfect > clear > raw score, rewarding effective post-lesson stamina (including
+/// `+2 HP` per remaining turn after early `PERFECT` completion, capped at `max_stamina`)
+/// and unused P-drinks (which carry over to midterm/final exams).
 pub fn lesson_outcome(s: &State) -> f64 {
     let goal = s.perfect_score.or(s.clear_score);
     let rem_drinks = s.remaining_drinks() as f64;
@@ -289,10 +321,15 @@ pub fn lesson_outcome(s: &State) -> f64 {
     let tier = 1000.0_f64.max(2.0 * g as f64);
     if let Some(p) = s.perfect_score {
         if s.score >= p {
+            let rem_turns = s.max_turns.saturating_sub(s.turn) as f64;
+            let end_hp = lesson_effective_end_hp(s);
+            // Tiny remaining-turns tiebreaker (0.001/turn << 10.0/HP) ensures early PERFECT
+            // beats resting into a later identical-HP finish instead of tying on `Rest`.
             return 2.0 * tier
                 + p as f64
-                + LESSON_HP_WEIGHT * s.stamina as f64
-                + LESSON_DRINK_WEIGHT * rem_drinks;
+                + LESSON_HP_WEIGHT * end_hp as f64
+                + LESSON_DRINK_WEIGHT * rem_drinks
+                + 1e-3 * rem_turns;
         }
     }
     if let Some(c) = s.clear_score {
@@ -367,14 +404,10 @@ pub fn value(s: &State, w: &PlanWeights) -> f64 {
     if rem_drinks > 0 {
         v += W_DRINK_HOLD * rem_drinks as f64;
     }
-    let mut est = s.score as f64 + m * v;
     if s.is_lesson {
-        if let Some(p) = s.perfect_score {
-            est = est.min(p as f64);
-        }
-        est += 0.3 * s.stamina as f64 + LESSON_VALUE_DRINK_HOLD * rem_drinks as f64;
+        return lesson_heuristic_value(s, m * v, rem_drinks);
     }
-    est
+    s.score as f64 + m * v
 }
 
 fn eval_triggers_val(
@@ -1123,8 +1156,8 @@ pub fn value_timed(s: &State, w: &PlanWeights) -> f64 {
         }
     }
 
-    // Baseline extra-turn value (rewards 私がスター+ etc.)
-    if w.turn_val != 0.0 {
+    // Baseline extra-turn value (rewards 私がスター+ etc. in exams; lessons want early PERFECT)
+    if w.turn_val != 0.0 && !s.is_lesson {
         v += w.turn_val * n_f * max_m;
     }
 
@@ -1192,14 +1225,10 @@ pub fn value_timed(s: &State, w: &PlanWeights) -> f64 {
     if rem_drinks > 0 {
         v += W_DRINK_HOLD * rem_drinks as f64 * avg_m;
     }
-    let mut est = s.score as f64 + v;
     if s.is_lesson {
-        if let Some(p) = s.perfect_score {
-            est = est.min(p as f64);
-        }
-        est += 0.3 * s.stamina as f64 + LESSON_VALUE_DRINK_HOLD * rem_drinks as f64;
+        return lesson_heuristic_value(s, v, rem_drinks);
     }
-    est
+    s.score as f64 + v
 }
 
 #[inline]
@@ -1383,14 +1412,23 @@ pub fn playout_with_policy<R: ExamRng>(
                 model.prepare_base(s, map, sc);
                 let cand = cand_buf.get_or_insert_with(|| Box::new(s.clone()));
                 let best = best_buf.get_or_insert_with(|| Box::new(s.clone()));
+                let mut best_is_perfect = false;
                 let mut best_v = f64::NEG_INFINITY;
                 let mut has_best = false;
                 for a in acts {
                     cand.clone_from_state(s);
                     apply(cand, a, rng);
                     cand.chosen.clear();
-                    let v = model.value_from_base(s, cand, map, sc);
-                    if v > best_v {
+                    let (is_perfect, v) = if s.is_lesson && (cand.done || cand.is_lesson_perfect()) {
+                        (true, lesson_outcome(cand))
+                    } else {
+                        (false, model.value_from_base(s, cand, map, sc))
+                    };
+                    if !has_best
+                        || (is_perfect && !best_is_perfect)
+                        || (is_perfect == best_is_perfect && v > best_v)
+                    {
+                        best_is_perfect = is_perfect;
                         best_v = v;
                         std::mem::swap(best, cand);
                         has_best = true;
@@ -2292,7 +2330,7 @@ pub fn evaluate(s: &State, cfg: &SearchConfig, model: Option<&DistillModel>) -> 
         } else {
             first_um
         };
-        let obj_val = if cfg.objective == Objective::Lesson {
+        let obj_val = if lesson_mode {
             if sum_n > 0 { util_mean } else { f64::NEG_INFINITY }
         } else {
             variant_objective_value(mean, sum_n, &all_samples, cfg.objective)
@@ -2368,7 +2406,7 @@ pub fn evaluate(s: &State, cfg: &SearchConfig, model: Option<&DistillModel>) -> 
                 let vrow = &variant_rows[top_ci];
                 best_choices = vrow.forced.clone();
                 mean = vrow.mean;
-                if cfg.objective == Objective::Lesson {
+                if lesson_mode {
                     util_mean = vrow.objective_value;
                 }
                 rollouts = vrow.rollouts;

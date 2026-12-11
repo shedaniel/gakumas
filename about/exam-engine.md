@@ -32,7 +32,7 @@ The simulator models the full exam loop calibrated against recorded live battle 
 - **All three plans:** センス (集中, 好調, 絶好調, メタモルフォーゼ), ロジック (好印象, やる気, 元気 scaling), and アノマリー (強気 / 温存 / 全力 / のんびり stances, 保留, 熱意, 成長).
 - **Exact status & debuff semantics:** LIFO `低下状態回復` debuff curing, `不安` (×0.667), `不調`, `スランプ`, `気まぐれ`, `低下状態無効`, stackable percentage buffs, and `直接効果で` direct-effect scoping (distinguishing card direct effects from P-item, drink, or gimmick triggers).
 - **Choice points & advanced mechanics:** Interactive copy/hold popups (`初星オブジェ(紫)` etc.), `再演` self-replays, `強化状態コスト増加` resource cost doubling, `ターン追加` (added turns played at dial 1 with the last scheduled turn's type), and card customisations (`カスタマイズ`).
-- **P drinks & Produce lesson mode:** P drinks execute without spending `plays_left` (`direct=False`), and Produce lesson mode (`is_lesson`, `clear_score`, `perfect_score`) terminates immediately on `perfect_score` while preserving remaining stamina and conserving carry-over P-drinks for midterm/final exams unless needed to reach clear/perfect.
+- **P drinks & Produce lesson mode:** P drinks execute without spending `plays_left` (`direct=False`), and Produce lesson mode (`is_lesson`, `clear_score`, `perfect_score`) terminates immediately on `perfect_score` while preserving `State.stamina` in the simulator, valuing post-lesson HP recovery (`+2 HP` per remaining turn after early `PERFECT`, capped at `max_stamina`) in lesson search, and conserving carry-over P-drinks for midterm/final exams unless needed to reach clear/perfect.
 
 Across recorded live traces with customisations applied, the engine achieves **91–92% exact single-play score** and **89–91% exact status parity** against the real game.
 

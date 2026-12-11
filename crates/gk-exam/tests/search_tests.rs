@@ -5,8 +5,9 @@ use gk_exam::{
     Action, BeamConfig, BeamMode, DelayedEntry, DistillModel, DistillScratch, DistillWeightsJson,
     N_DENSE, Objective, OptionKey, PctKind, PlanWeights, Rng, RolloutPolicy, SearchConfig,
     StageSetup, TurnBuff, apply, beam_evaluate, calibrated, choose_action, encode_dense, evaluate,
-    evaluate_choices, evaluate_spread, legal_actions, new_state, plan_of, playout,
-    playout_with_policy, projection, rollout_decks, value, value_timed, variants, weights_for,
+    evaluate_choices, evaluate_spread, legal_actions, lesson_effective_end_hp, lesson_outcome,
+    new_state, plan_of, playout, playout_with_policy, projection, rollout_decks, value, value_timed,
+    variants, weights_for,
 };
 use gk_rules::{
     Card, CardFlag, CardRule, CardType, CmpOp, Cond, Cost, Effect, Resource, ValueSource,
@@ -1220,4 +1221,173 @@ fn exam_still_uses_p_drinks_aggressively() {
         Action::Drink(0),
         "exam distilled search should still spend P-drink for extra play & higher score"
     );
+}
+
+#[test]
+fn lesson_outcome_rewards_remaining_turns_hp_capped_at_max_stamina() {
+    let deck = vec![mk_card("hit", "センス", 0, vec![score_eff(20)])];
+    let mut rng = Rng::seed_from_u64(1);
+    let base = new_state(&deck, &[1.0; 8], 30, &mut rng, None, None, true);
+
+    // Hit PERFECT on T5 of 8 with 22 HP -> 3 remaining turns (T6..T8) -> min(30, 22 + 6) = 28 HP.
+    let mut t5_22hp = base.clone();
+    t5_22hp.set_lesson(Some(60), Some(120));
+    t5_22hp.turn = 5;
+    t5_22hp.score = 120;
+    t5_22hp.stamina = 22;
+    assert_eq!(t5_22hp.turns_left(), 4);
+    assert_eq!(lesson_effective_end_hp(&t5_22hp), 28);
+
+    // Hit PERFECT on T8 of 8 with 24 HP -> 0 remaining turns -> 24 HP.
+    let mut t8_24hp = base.clone();
+    t8_24hp.set_lesson(Some(60), Some(120));
+    t8_24hp.turn = 8;
+    t8_24hp.score = 120;
+    t8_24hp.stamina = 24;
+    assert_eq!(t8_24hp.turns_left(), 1);
+    assert_eq!(lesson_effective_end_hp(&t8_24hp), 24);
+    assert!(
+        lesson_outcome(&t5_22hp) > lesson_outcome(&t8_24hp),
+        "earlier PERFECT with +6 remaining-turn HP (28) must beat later PERFECT (24)"
+    );
+
+    // Heal +4 HP first, finish 1 turn later on T6 -> 26 + 2*2 = 30 HP > 28 HP.
+    let mut t6_26hp = base.clone();
+    t6_26hp.set_lesson(Some(60), Some(120));
+    t6_26hp.turn = 6;
+    t6_26hp.score = 120;
+    t6_26hp.stamina = 26;
+    assert_eq!(lesson_effective_end_hp(&t6_26hp), 30);
+    assert!(lesson_outcome(&t6_26hp) > lesson_outcome(&t5_22hp));
+
+    // Remaining-turn HP recovery must cap at max_stamina (30), with only a tiny
+    // tie-breaker for finishing earlier when both lines cap at max_stamina.
+    let mut t2_26hp = base.clone();
+    t2_26hp.set_lesson(Some(60), Some(120));
+    t2_26hp.turn = 2;
+    t2_26hp.score = 120;
+    t2_26hp.stamina = 26;
+    assert_eq!(lesson_effective_end_hp(&t2_26hp), 30);
+    assert!(lesson_outcome(&t2_26hp) > lesson_outcome(&t6_26hp));
+    assert!((lesson_outcome(&t2_26hp) - lesson_outcome(&t6_26hp)) < 0.1);
+
+    let mut t2_capped_28 = t2_26hp.clone();
+    t2_capped_28.max_stamina = 28;
+    t2_capped_28.stamina = 22;
+    assert_eq!(lesson_effective_end_hp(&t2_capped_28), 28);
+    let mut t7_uncapped_29 = base.clone();
+    t7_uncapped_29.set_lesson(Some(60), Some(120));
+    t7_uncapped_29.turn = 7;
+    t7_uncapped_29.score = 120;
+    t7_uncapped_29.stamina = 27;
+    assert_eq!(lesson_effective_end_hp(&t7_uncapped_29), 29);
+    assert!(lesson_outcome(&t7_uncapped_29) > lesson_outcome(&t2_capped_28));
+
+    // Excess score above perfect_score has zero value; even +1 effective_end_hp dominates +500 raw score.
+    let mut t5_overkill_less_hp = t5_22hp.clone();
+    t5_overkill_less_hp.score = 620;
+    t5_overkill_less_hp.stamina = 21;
+    assert!(lesson_outcome(&t5_22hp) > lesson_outcome(&t5_overkill_less_hp));
+
+    // Natural end after final turn (turn = max_turns + 1) yields 0 remaining turns.
+    let mut t9_natural = t8_24hp.clone();
+    t9_natural.turn = 9;
+    assert_eq!(lesson_effective_end_hp(&t9_natural), 24);
+}
+
+#[test]
+fn lesson_search_maximizes_effective_end_hp_across_turns_and_excess_score() {
+    let model = make_score_greedy_distill_model();
+    let cfg = SearchConfig {
+        max_rollouts: Some(64),
+        objective: Objective::Lesson,
+        seed: 13,
+        ..Default::default()
+    };
+    let bcfg = BeamConfig {
+        max_rollouts: Some(64),
+        objective: Objective::Lesson,
+        width: 16,
+        depth: 4,
+        seed: 13,
+        ..Default::default()
+    };
+
+    // 1. Finishing earlier on T5 (22 HP + 3*2 = 28 HP) beats stalling a turn on T5 (22 HP -> T6 26 HP)
+    //    and beats overkill HP-burning card (score 100, cost 8 -> 14 + 6 = 20 HP).
+    let deck1 = vec![
+        mk_card("finish_cheap", "センス", 0, vec![score_eff(40)]),
+        mk_card("stall_tap", "センス", 0, vec![score_eff(20)]),
+        mk_card("overkill_costly", "センス", 8, vec![score_eff(100)]),
+        mk_card("follow_up", "センス", 0, vec![score_eff(40)]),
+    ];
+    let mut rng = Rng::seed_from_u64(5);
+    let mut s1 = new_state(&deck1, &[1.0; 8], 30, &mut rng, None, None, false);
+    s1.set_lesson(Some(60), Some(120));
+    s1.turn = 5;
+    s1.score = 80;
+    s1.stamina = 22;
+    s1.hand = smallvec::smallvec![0, 1, 2];
+    s1.deck = smallvec::smallvec![3];
+    s1.known = 1;
+
+    assert_eq!(evaluate(&s1, &cfg, None).best_action, Action::Play(0));
+    assert_eq!(evaluate(&s1, &cfg, Some(&model)).best_action, Action::Play(0));
+    assert_eq!(beam_evaluate(&s1, &bcfg, Some(&model)).best_action, Action::Play(0));
+
+    // 2. Healing +4 HP first on T5 and finishing on T6 (26 + 2*2 = 30 HP) beats finishing
+    //    immediately on T5 (22 + 3*2 = 28 HP).
+    let deck2 = vec![
+        mk_card("finish_now", "センス", 0, vec![score_eff(40)]),
+        mk_card("heal_four", "センス", 0, vec![gain_eff(Resource::Stamina, 4.0)]),
+        mk_card("finish_t6", "センス", 0, vec![score_eff(40)]),
+    ];
+    let mut s2 = new_state(&deck2, &[1.0; 8], 30, &mut rng, None, None, false);
+    s2.set_lesson(Some(60), Some(120));
+    s2.turn = 5;
+    s2.score = 80;
+    s2.stamina = 22;
+    s2.hand = smallvec::smallvec![0, 1];
+    s2.deck = smallvec::smallvec![2];
+    s2.known = 1;
+
+    assert_eq!(evaluate(&s2, &cfg, None).best_action, Action::Play(1));
+    assert_eq!(evaluate(&s2, &cfg, Some(&model)).best_action, Action::Play(1));
+    assert_eq!(beam_evaluate(&s2, &bcfg, Some(&model)).best_action, Action::Play(1));
+
+    // 3. Multi-turn Sense lesson from Turn 1 (22/30 HP over 8 turns, and 30/30 HP over 4 turns):
+    //    heuristic & distilled rollouts must NOT stall with Rest due to turn_val saturation,
+    //    must finish early with cheap cards (29 HP vs 22 HP), and still conserve P-drinks.
+    let rules_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../server/gk/exam/rules");
+    let drinks = load_drinks(&rules_dir).expect("load real drinks");
+    let deck3 = vec![
+        mk_card("cheap_45", "センス", 1, vec![score_eff(45)]),
+        mk_card("costly_55", "センス", 8, vec![score_eff(55)]),
+        mk_card("cheap_45_b", "センス", 1, vec![score_eff(45)]),
+        mk_card("cheap_45_c", "センス", 1, vec![score_eff(45)]),
+        mk_card("cheap_45_d", "センス", 1, vec![score_eff(45)]),
+        mk_card("cheap_45_e", "センス", 1, vec![score_eff(45)]),
+    ];
+    let mut s3 = new_state(&deck3, &[1.0; 8], 22, &mut rng, None, None, false);
+    s3.max_stamina = 30;
+    s3.set_lesson(Some(60), Some(120));
+    s3.set_drinks(&[drinks["初星水"].clone(), drinks["烏龍茶"].clone()]);
+    s3.hand = smallvec::smallvec![0, 1];
+    s3.deck = smallvec::smallvec![2, 3, 4, 5];
+    s3.known = 4;
+
+    assert_eq!(evaluate(&s3, &cfg, None).best_action, Action::Play(0));
+    assert_eq!(evaluate(&s3, &cfg, Some(&model)).best_action, Action::Play(0));
+    assert_eq!(beam_evaluate(&s3, &bcfg, Some(&model)).best_action, Action::Play(0));
+
+    let mut s4 = new_state(&deck3, &[1.0; 4], 30, &mut rng, None, None, false);
+    s4.set_lesson(Some(60), Some(120));
+    s4.set_drinks(&[drinks["初星水"].clone(), drinks["烏龍茶"].clone()]);
+    s4.hand = smallvec::smallvec![0, 1];
+    s4.deck = smallvec::smallvec![2, 3, 4, 5];
+    s4.known = 4;
+
+    assert_eq!(evaluate(&s4, &cfg, None).best_action, Action::Play(0));
+    assert_eq!(evaluate(&s4, &cfg, Some(&model)).best_action, Action::Play(0));
+    assert_eq!(beam_evaluate(&s4, &bcfg, Some(&model)).best_action, Action::Play(0));
 }
