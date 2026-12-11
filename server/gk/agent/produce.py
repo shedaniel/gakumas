@@ -113,6 +113,12 @@ PRODUCE_COMPLETE_NEXT_POINT: tuple[float, float] = (0.50, 0.907)
 # without triggering; both `adb.py` and `inputs.py` honor `"hold"` up to 0.5s.
 MEMORY_GENERATE_TAP_HOLD_S: float = 0.35
 MEMORY_GENERATE_RETRY_HOLD_S: float = 0.50
+# ColorOS `InputDispatcherExtImpl` `homegesture_displayid_0` touch dead band under `wm size 1080x1920`
+# on 1216x2640 phones: physical y in [1855, 1920] maps to canonical y_norm in [0.7475, 0.7775]
+# (540x960 y in [718, 747]). The circular `生成` button spans y_norm ~ [0.697, 0.827] with its
+# center (~0.762) smack inside that dead band; aiming at its upper/lower interior clears the band
+# while staying comfortably inside the button on both DMM PC and Android.
+COLOROS_HOMEGESTURE_DEAD_BAND_Y: tuple[float, float] = (0.744, 0.782)
 POPUP_DISMISS_POINT: tuple[float, float] = (0.50, 0.81)
 # Safe center-lower tap point for `活動支給` / `差し入れ` gift boxes & static in-produce HUD cutscenes
 # (confirmed from live `45_week13_katsudo_shikyu.jpg`: clears top HUD y<0.13 and bottom bar y>0.90).
@@ -738,6 +744,36 @@ def _find_tap_to_next_el(v: View) -> El | None:
 
 def _is_result_generate_label(label: str) -> bool:
     return _clean(label) in ("生成", "生成する")
+
+
+def _memory_generate_tap_points(el: El) -> tuple[tuple[float, float], tuple[float, float]]:
+    """Return `(primary_point, retry_point)` for the circular `生成` button on the `MEMORY` screen.
+
+    The circular `生成` button spans `y_norm ~ [0.697, 0.827]` with center `~0.762`, which sits
+    dead-center inside ColorOS's `homegesture_displayid_0` touch dead band `[0.748, 0.778]`
+    (`y in [718, 747]` on 540x960). When the center falls inside `COLOROS_HOMEGESTURE_DEAD_BAND_Y`,
+    aim at the upper interior (`y + 0.25*h`, ~0.729) first and alternate to the lower interior
+    (`y + 0.75*h`, ~0.795) on retry so both points stay well inside the circle and clear the dead band.
+    """
+    _, y, _, h = el.box
+    cx, cy = el.centre
+    cx_r = round(float(cx), 5)
+    cy_r = round(float(cy), 5)
+    dead_lo, dead_hi = COLOROS_HOMEGESTURE_DEAD_BAND_Y
+    if dead_lo <= cy <= dead_hi:
+        if h >= 0.08:
+            y_upper = round(min(y + 0.25 * h, dead_lo - 0.012), 5)
+            y_lower = round(max(y + 0.75 * h, dead_hi + 0.012), 5)
+            # Keep both points safely inside the circular button bounds.
+            y_upper = round(max(y_upper, y + 0.12 * h), 5)
+            y_lower = round(min(y_lower, y + 0.88 * h), 5)
+        else:
+            # OCR matched only the tight `生成` text glyph inside the circular button (~±0.065 radius).
+            y_upper = round(min(cy - 0.033, dead_lo - 0.012), 5)
+            y_lower = round(max(cy + 0.033, dead_hi + 0.012), 5)
+        return (cx_r, y_upper), (cx_r, y_lower)
+    retry_y = round(y + 0.25 * h, 5) if h >= 0.08 else cy_r
+    return (cx_r, cy_r), (cx_r, retry_y)
 
 
 def _is_result_advance_label(label: str) -> bool:
@@ -3634,6 +3670,10 @@ def scout_scene(
                 "reason": reason,
             }
             if action == "generate_memory":
+                primary_pt, retry_pt = _memory_generate_tap_points(done_el)
+                planned_tap["point"] = list(primary_pt)
+                if retry_pt != primary_pt:
+                    planned_tap["retry_point"] = list(retry_pt)
                 planned_tap["hold"] = MEMORY_GENERATE_TAP_HOLD_S
             result["planned_tap"] = planned_tap
         elif res.get("is_produce_complete"):
@@ -4792,12 +4832,16 @@ async def produce_play(r: Run) -> str:
                             return f"stopped safely on repeated screen loop after {steps_taken} step(s)"
                     el = _el_for_planned_tap(v, planned)
                     tap_hold = planned.get("hold")
+                    tap_point = tuple(planned["point"])
                     if (
                         rec_action == "generate_memory"
                         and len(recent_coarse_actions) >= 2
                         and recent_coarse_actions[-1] == recent_coarse_actions[-2]
                     ):
                         tap_hold = MEMORY_GENERATE_RETRY_HOLD_S
+                        retry_pt = planned.get("retry_point")
+                        if retry_pt is not None:
+                            tap_point = tuple(retry_pt)
                     await guarded_tap(
                         r,
                         guard,
@@ -4805,7 +4849,7 @@ async def produce_play(r: Run) -> str:
                         el,
                         str(planned.get("reason") or "finish produce result"),
                         dry_run=dry_run,
-                        point=tuple(planned["point"]),
+                        point=tap_point,
                         hold=float(tap_hold) if tap_hold is not None else None,
                         state=state,
                         data_dir=data_dir,

@@ -58,6 +58,7 @@ CANONICAL_LANDSCAPE = (960, 540)
 
 NAVBAR_GESTURAL_OVERLAY = "com.android.internal.systemui.navbar.gestural"
 NAVBAR_THREEBUTTON_OVERLAY = "com.android.internal.systemui.navbar.threebutton"
+COLOROS_HIDE_NAVBAR_SETTING = "hide_navigationbar_enable"
 
 # scrcpy v5.0.1 Streamer.java packet flags (64-bit big-endian ptsAndFlags)
 PACKET_FLAG_SESSION = 1 << 63
@@ -178,6 +179,20 @@ def parse_gestural_nav_enabled(output: str) -> bool:
         if s.startswith("[x]") and s[3:].strip() == NAVBAR_GESTURAL_OVERLAY:
             return True
     return False
+
+
+def parse_coloros_hide_navbar(output: str) -> str | None:
+    """Return the active ColorOS `settings get secure hide_navigationbar_enable` value if non-zero gesture mode.
+
+    On ColorOS/OPLUS (e.g. CPH2723 / Android 16), `hide_navigationbar_enable=3` keeps
+    `InputDispatcherExtImpl` `homegesture_displayid_0` active in `InvalidRegion` even when
+    AOSP's `threebutton` overlay (`navigation_mode=0`) is already enabled. Returns None for
+    `"0"`, `"null"`, empty, or non-integer output (including non-ColorOS devices).
+    """
+    val = output.strip()
+    if val.isdigit() and int(val) > 0:
+        return val
+    return None
 
 
 def parse_battery(output: str) -> dict[str, Any]:
@@ -786,6 +801,7 @@ class AdbDisplay:
         self._alive: bool = False
         self._wm_size_applied: bool = False
         self._gesture_nav_disabled: bool = False
+        self._prev_coloros_hide_navbar: str | None = None
         self.model: str = ""
         self.android_version: str = ""
         self.sdk_int: int | None = None
@@ -886,6 +902,11 @@ class AdbDisplay:
         Works around ColorOS `InputDispatcherExtImpl` testing untransformed physical touch
         coordinates against logical `homegesture_displayid_0` bounds (which creates a
         horizontal touch dead band around y_norm in [0.748, 0.778]).
+
+        Handles both the AOSP navbar overlay (`gestural` -> `threebutton`) and ColorOS's
+        vendor secure setting (`hide_navigationbar_enable` -> `0`), because ColorOS can
+        keep `homegesture_displayid_0` active in `InvalidRegion` when
+        `hide_navigationbar_enable=3` even if `threebutton` overlay is already enabled.
         """
         if not self.serial:
             return
@@ -895,42 +916,96 @@ class AdbDisplay:
             )
         except Exception as e:
             log.warning("failed to inspect navbar overlays on %s: %s", self.serial, e)
-            return
-        if rc != 0:
+            rc, out, err = -1, b"", b""
+        if rc == 0 and parse_gestural_nav_enabled(out.decode(errors="replace")):
+            try:
+                rc2, _, err2 = await _run_adb(
+                    self.serial, "shell", "cmd", "overlay", "enable-exclusive", NAVBAR_THREEBUTTON_OVERLAY, timeout=5.0
+                )
+            except Exception as e:
+                log.warning("failed to switch navbar overlay to threebutton on %s: %s", self.serial, e)
+            else:
+                if rc2 == 0:
+                    self._gesture_nav_disabled = True
+                    log.info(
+                        "switched navbar overlay %s -> %s on %s",
+                        NAVBAR_GESTURAL_OVERLAY,
+                        NAVBAR_THREEBUTTON_OVERLAY,
+                        self.serial,
+                    )
+                else:
+                    log.warning(
+                        "cmd overlay enable-exclusive %s failed on %s: %s",
+                        NAVBAR_THREEBUTTON_OVERLAY,
+                        self.serial,
+                        err2.decode(errors="replace").strip(),
+                    )
+        elif rc > 0:
             log.warning("cmd overlay list android failed on %s: %s", self.serial, err.decode(errors="replace").strip())
-            return
-        if not parse_gestural_nav_enabled(out.decode(errors="replace")):
-            return
+
         try:
-            rc, _, err = await _run_adb(
-                self.serial, "shell", "cmd", "overlay", "enable-exclusive", NAVBAR_THREEBUTTON_OVERLAY, timeout=5.0
+            rc_s, out_s, err_s = await _run_adb(
+                self.serial, "shell", "settings", "get", "secure", COLOROS_HIDE_NAVBAR_SETTING, timeout=5.0
             )
         except Exception as e:
-            log.warning("failed to switch navbar overlay to threebutton on %s: %s", self.serial, e)
+            log.warning("failed to inspect ColorOS %s on %s: %s", COLOROS_HIDE_NAVBAR_SETTING, self.serial, e)
             return
-        if rc == 0:
-            self._gesture_nav_disabled = True
+        if rc_s != 0:
+            log.debug(
+                "settings get secure %s failed on %s: %s",
+                COLOROS_HIDE_NAVBAR_SETTING,
+                self.serial,
+                err_s.decode(errors="replace").strip(),
+            )
+            return
+        prev_val = parse_coloros_hide_navbar(out_s.decode(errors="replace"))
+        if prev_val is None:
+            return
+        try:
+            rc_p, _, err_p = await _run_adb(
+                self.serial, "shell", "settings", "put", "secure", COLOROS_HIDE_NAVBAR_SETTING, "0", timeout=5.0
+            )
+        except Exception as e:
+            log.warning("failed to set ColorOS %s=0 on %s: %s", COLOROS_HIDE_NAVBAR_SETTING, self.serial, e)
+            return
+        if rc_p == 0:
+            self._prev_coloros_hide_navbar = prev_val
             log.info(
-                "switched navbar overlay %s -> %s on %s",
-                NAVBAR_GESTURAL_OVERLAY,
-                NAVBAR_THREEBUTTON_OVERLAY,
+                "switched ColorOS secure %s %s -> 0 on %s",
+                COLOROS_HIDE_NAVBAR_SETTING,
+                prev_val,
                 self.serial,
             )
         else:
             log.warning(
-                "cmd overlay enable-exclusive %s failed on %s: %s",
-                NAVBAR_THREEBUTTON_OVERLAY,
+                "settings put secure %s 0 failed on %s: %s",
+                COLOROS_HIDE_NAVBAR_SETTING,
                 self.serial,
-                err.decode(errors="replace").strip(),
+                err_p.decode(errors="replace").strip(),
             )
 
     async def cleanup(self) -> None:
-        """Reset `wm size` and restore gestural nav overlay on shutdown if this process changed them."""
+        """Reset `wm size` and restore gestural nav overlay/setting on shutdown if this process changed them."""
         if self._wm_size_applied and self.serial:
             with contextlib.suppress(Exception):
                 await _run_adb(self.serial, "shell", "wm", "size", "reset", timeout=5.0)
                 log.info("reset wm size on %s", self.serial)
             self._wm_size_applied = False
+        if self._prev_coloros_hide_navbar is not None and self.serial:
+            prev_val = self._prev_coloros_hide_navbar
+            with contextlib.suppress(Exception):
+                await _run_adb(
+                    self.serial,
+                    "shell",
+                    "settings",
+                    "put",
+                    "secure",
+                    COLOROS_HIDE_NAVBAR_SETTING,
+                    prev_val,
+                    timeout=5.0,
+                )
+                log.info("restored ColorOS secure %s=%s on %s", COLOROS_HIDE_NAVBAR_SETTING, prev_val, self.serial)
+            self._prev_coloros_hide_navbar = None
         if self._gesture_nav_disabled and self.serial:
             with contextlib.suppress(Exception):
                 await _run_adb(

@@ -84,6 +84,15 @@ def test_parse_gestural_nav_enabled():
     assert adb.parse_gestural_nav_enabled(narrow_only) is False
 
 
+def test_parse_coloros_hide_navbar():
+    assert adb.parse_coloros_hide_navbar("3\n") == "3"
+    assert adb.parse_coloros_hide_navbar("1") == "1"
+    assert adb.parse_coloros_hide_navbar("0\n") is None
+    assert adb.parse_coloros_hide_navbar("null\n") is None
+    assert adb.parse_coloros_hide_navbar("") is None
+    assert adb.parse_coloros_hide_navbar("error") is None
+
+
 def test_adb_display_disables_and_restores_gestural_nav_under_wm_size(tmp_path: Path, monkeypatch):
     calls: list[tuple[str | None, tuple[str, ...]]] = []
     overlay_list = (
@@ -108,6 +117,8 @@ def test_adb_display_disables_and_restores_gestural_nav_under_wm_size(tmp_path: 
             return 0, health_out, b""
         if args == ("shell", "cmd", "overlay", "list", "android"):
             return 0, overlay_list, b""
+        if args == ("shell", "settings", "get", "secure", adb.COLOROS_HIDE_NAVBAR_SETTING):
+            return 0, b"3\n", b""
         return 0, b"", b""
 
     monkeypatch.setattr(adb, "_run_adb", fake_run_adb)
@@ -118,11 +129,16 @@ def test_adb_display_disables_and_restores_gestural_nav_under_wm_size(tmp_path: 
 
     assert disp._wm_size_applied is True
     assert disp._gesture_nav_disabled is True
+    assert disp._prev_coloros_hide_navbar == "3"
     assert ("TEST123", ("shell", "wm", "size", "1080x1920")) in calls
     assert ("TEST123", ("shell", "cmd", "overlay", "list", "android")) in calls
     assert (
         "TEST123",
         ("shell", "cmd", "overlay", "enable-exclusive", adb.NAVBAR_THREEBUTTON_OVERLAY),
+    ) in calls
+    assert (
+        "TEST123",
+        ("shell", "settings", "put", "secure", adb.COLOROS_HIDE_NAVBAR_SETTING, "0"),
     ) in calls
 
     calls.clear()
@@ -130,9 +146,65 @@ def test_adb_display_disables_and_restores_gestural_nav_under_wm_size(tmp_path: 
 
     assert disp._wm_size_applied is False
     assert disp._gesture_nav_disabled is False
+    assert disp._prev_coloros_hide_navbar is None
     assert calls == [
         ("TEST123", ("shell", "wm", "size", "reset")),
+        ("TEST123", ("shell", "settings", "put", "secure", adb.COLOROS_HIDE_NAVBAR_SETTING, "3")),
         ("TEST123", ("shell", "cmd", "overlay", "enable-exclusive", adb.NAVBAR_GESTURAL_OVERLAY)),
+    ]
+
+
+def test_adb_display_disables_coloros_hide_navbar_even_when_threebutton_already_enabled(tmp_path: Path, monkeypatch):
+    """On ColorOS, `threebutton` overlay may already be `[x]` while `hide_navigationbar_enable=3`
+    still keeps `homegesture_displayid_0` active in `InputDispatcherExtImpl`. `ensure()` must still
+    set `hide_navigationbar_enable=0` and `cleanup()` must restore `3` without toggling overlays.
+    """
+    calls: list[tuple[str | None, tuple[str, ...]]] = []
+    overlay_list = (
+        b"android\n"
+        b"[ ] com.android.internal.systemui.navbar.gestural\n"
+        b"[x] com.android.internal.systemui.navbar.threebutton\n"
+    )
+    health_out = (
+        b"CPH2723\n__SEP__\n16\n__SEP__\n36\n__SEP__\n"
+        b"Physical size: 1216x2640\n__SEP__\n"
+        b"Current Battery Service state:\n  level: 95\n__SEP__\n"
+        b"  mWakefulness=Awake\n__SEP__\n"
+        b"  rotation 0\n"
+    )
+
+    async def fake_run_adb(serial: str | None, *args: str, timeout: float = 10.0):
+        del timeout
+        calls.append((serial, args))
+        if args == ("devices",):
+            return 0, b"List of devices attached\nTEST123\tdevice\n", b""
+        if args[:1] == ("shell",) and len(args) == 2 and "__SEP__" in args[1]:
+            return 0, health_out, b""
+        if args == ("shell", "cmd", "overlay", "list", "android"):
+            return 0, overlay_list, b""
+        if args == ("shell", "settings", "get", "secure", adb.COLOROS_HIDE_NAVBAR_SETTING):
+            return 0, b"3\n", b""
+        return 0, b"", b""
+
+    monkeypatch.setattr(adb, "_run_adb", fake_run_adb)
+
+    cfg = Config(root=tmp_path, data=tmp_path / "data", backend="adb", adb_wm_size="1080x1920")
+    disp = adb.AdbDisplay(cfg)
+    asyncio.run(disp.ensure())
+    assert disp._gesture_nav_disabled is False
+    assert disp._prev_coloros_hide_navbar == "3"
+    assert not any("enable-exclusive" in a for _, a in calls)
+    assert (
+        "TEST123",
+        ("shell", "settings", "put", "secure", adb.COLOROS_HIDE_NAVBAR_SETTING, "0"),
+    ) in calls
+
+    calls.clear()
+    asyncio.run(disp.cleanup())
+    assert disp._prev_coloros_hide_navbar is None
+    assert calls == [
+        ("TEST123", ("shell", "wm", "size", "reset")),
+        ("TEST123", ("shell", "settings", "put", "secure", adb.COLOROS_HIDE_NAVBAR_SETTING, "3")),
     ]
 
 
@@ -160,22 +232,26 @@ def test_adb_display_skips_gesture_nav_switch_when_already_threebutton_or_disabl
             return 0, health_out, b""
         if args == ("shell", "cmd", "overlay", "list", "android"):
             return 0, overlay_list, b""
+        if args == ("shell", "settings", "get", "secure", adb.COLOROS_HIDE_NAVBAR_SETTING):
+            return 0, b"null\n", b""
         return 0, b"", b""
 
     monkeypatch.setattr(adb, "_run_adb", fake_run_adb)
 
-    # 1. Already on threebutton -> no enable-exclusive on ensure() or cleanup()
+    # 1. Already on threebutton + non-ColorOS (`null`) -> no enable-exclusive or settings put
     cfg = Config(root=tmp_path, data=tmp_path / "data", backend="adb", adb_wm_size="1080x1920")
     disp = adb.AdbDisplay(cfg)
     asyncio.run(disp.ensure())
     assert disp._wm_size_applied is True
     assert disp._gesture_nav_disabled is False
+    assert disp._prev_coloros_hide_navbar is None
     assert not any("enable-exclusive" in a for _, a in calls)
+    assert not any("put" in a for _, a in calls)
     calls.clear()
     asyncio.run(disp.cleanup())
     assert calls == [("TEST123", ("shell", "wm", "size", "reset"))]
 
-    # 2. GK_ADB_DISABLE_GESTURE_NAV=0 -> never even queries overlays
+    # 2. GK_ADB_DISABLE_GESTURE_NAV=0 -> never queries overlays or settings
     calls.clear()
     cfg_opt_out = Config(
         root=tmp_path,
@@ -188,7 +264,9 @@ def test_adb_display_skips_gesture_nav_switch_when_already_threebutton_or_disabl
     asyncio.run(disp2.ensure())
     assert disp2._wm_size_applied is True
     assert disp2._gesture_nav_disabled is False
+    assert disp2._prev_coloros_hide_navbar is None
     assert not any("overlay" in a for _, a in calls)
+    assert not any("settings" in a for _, a in calls)
 
 
 # ---------------------------------------------------------------------------

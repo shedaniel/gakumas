@@ -4104,7 +4104,7 @@ def test_memory_generate_screen_classifies_as_result_and_taps_generate():
     assert rep["planned_tap"] is not None
     assert rep["planned_tap"]["label"] == "生成"
     assert abs(rep["planned_tap"]["point"][0] - 0.500) < 0.002
-    assert abs(rep["planned_tap"]["point"][1] - 0.763) < 0.002
+    assert 0.699 < rep["planned_tap"]["point"][1] < produce.COLOROS_HOMEGESTURE_DEAD_BAND_Y[0]
     assert guard.check_tap(live_memory_gen, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
 
     # Variant with `メモリー生成` header + active `生成` button also taps `生成` without finishing.
@@ -6603,9 +6603,11 @@ def test_produce_live_payload_and_bus_emit(tmp_path: Path):
 def test_adb_memory_generate_secondary_button_uses_longer_hold_and_escalates(tmp_path):
     """Exact live Android ADB `/api/scene` from `/tmp/adb_memory_gen.jpg`:
     glowing circular `生成` button detected with `state="secondary"` and `fill=[202, 221, 224]`
-    must classify as `result` (`action="generate_memory"`), target dead-center `[0.49725, 0.762]`,
-    plan `hold=MEMORY_GENERATE_TAP_HOLD_S` (0.35s), pass `ProduceGuard`, forward `hold` through
-    `guarded_tap` / `Run.tap`, and escalate to `MEMORY_GENERATE_RETRY_HOLD_S` (0.50s) on retry.
+    must classify as `result` (`action="generate_memory"`), aim at the upper interior outside the
+    ColorOS `homegesture_displayid_0` dead band (`y_norm in [0.744, 0.782]`), plan `retry_point`
+    in the lower interior, plan `hold=MEMORY_GENERATE_TAP_HOLD_S` (0.35s), pass `ProduceGuard`,
+    forward `hold` through `guarded_tap` / `Run.tap`, and escalate to `MEMORY_GENERATE_RETRY_HOLD_S`
+    (0.50s) + `retry_point` on retry.
     """
     live_adb_memory_gen = {
         "ts": 1796967353.3611364,
@@ -6639,13 +6641,21 @@ def test_adb_memory_generate_secondary_button_uses_longer_hold_and_escalates(tmp
     assert rep["recommendation"]["action"] == "generate_memory"
     assert rep["planned_tap"] is not None
     assert rep["planned_tap"]["label"] == "生成"
-    assert abs(rep["planned_tap"]["point"][0] - 0.49725) < 1e-4
-    assert abs(rep["planned_tap"]["point"][1] - 0.762) < 1e-4
+    dead_lo, dead_hi = produce.COLOROS_HOMEGESTURE_DEAD_BAND_Y
+    px, py = rep["planned_tap"]["point"]
+    rx, ry = rep["planned_tap"]["retry_point"]
+    assert abs(px - 0.49725) < 1e-4
+    assert abs(rx - 0.49725) < 1e-4
+    # Primary point clears the dead band above while staying comfortably inside the circle [0.6969, 0.8271]
+    assert 0.6969 < py < dead_lo
+    # Retry point clears the dead band below while staying comfortably inside the circle
+    assert dead_hi < ry < 0.6969 + 0.1302
     assert rep["planned_tap"]["hold"] == pytest.approx(produce.MEMORY_GENERATE_TAP_HOLD_S)
     assert guard.check_tap(live_adb_memory_gen, "生成", rep["planned_tap"]["reason"])["decision"] == "allow"
 
     # Verify `guarded_tap` forwards `hold` when `Run.tap` supports it, and degrades cleanly otherwise.
     holds_seen: list[float | None] = []
+    points_seen: list[tuple[float, float] | None] = []
 
     class _HoldRun(FakeProduceRun):
         async def tap(
@@ -6657,6 +6667,7 @@ def test_adb_memory_generate_secondary_button_uses_longer_hold_and_escalates(tmp
             hold: float | None = None,
         ) -> None:
             holds_seen.append(hold)
+            points_seen.append(point)
             await super().tap(el, why, point=point)
 
     v = produce._as_view(live_adb_memory_gen)
@@ -6692,9 +6703,10 @@ def test_adb_memory_generate_secondary_button_uses_longer_hold_and_escalates(tmp
     )
     assert len(r_legacy.taps) == 1
 
-    # End-to-end `produce_play`: first `生成` tap uses 0.35s hold, retry escalates to 0.50s hold,
-    # and once the next scene reaches lobby it finishes cleanly.
+    # End-to-end `produce_play`: first `生成` tap uses upper interior + 0.35s hold,
+    # retry alternates to lower interior + 0.50s hold, and once lobby is reached it finishes cleanly.
     holds_seen.clear()
+    points_seen.clear()
     lobby_after = {
         "ts": 1796967360.0,
         "elements": [
@@ -6714,6 +6726,22 @@ def test_adb_memory_generate_secondary_button_uses_longer_hold_and_escalates(tmp
         pytest.approx(produce.MEMORY_GENERATE_TAP_HOLD_S),
         pytest.approx(produce.MEMORY_GENERATE_RETRY_HOLD_S),
     ]
+    assert len(points_seen) == 2
+    assert points_seen[0] == pytest.approx((px, py))
+    assert points_seen[1] == pytest.approx((rx, ry))
+
+
+def test_memory_generate_tight_ocr_box_also_clears_coloros_dead_band():
+    """Even when OCR matches only the tight `生成` text glyph (`h < 0.08`) inside the circular button,
+    both primary and retry tap points must clear the ColorOS `homegesture_displayid_0` dead band.
+    """
+    tight_box_el = _el("text", "生成", 0.45, 0.75, 0.10, 0.026)
+    primary, retry = produce._memory_generate_tap_points(tight_box_el)
+    dead_lo, dead_hi = produce.COLOROS_HOMEGESTURE_DEAD_BAND_Y
+    assert primary[0] == pytest.approx(0.5)
+    assert retry[0] == pytest.approx(0.5)
+    assert 0.70 < primary[1] < dead_lo
+    assert dead_hi < retry[1] < 0.82
 
 
 # ───────────────────────────── step1_idol selection & step3_memory empty preset ─────────────────────────────
