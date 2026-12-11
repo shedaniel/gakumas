@@ -63,7 +63,7 @@ DIGITS = {
     "hp": (431, 156, 48, 28, 3),  # fallback when hp_box() does not find the green heart
 }
 LESSON_TURN_REGION = (50, 90, 68, 42, 3, 1)  # 残りターン数 white digit box on lesson screens (DMM PC + Android)
-CARD_Y = 740  # where a hand card is tapped
+CARD_Y = 760  # where a hand card is tapped (center of card art on DMM PC y=661..850 & Android y=676..856; outside ColorOS y=718..747 gesture dead band)
 PLAY_DRAG_Y = 380  # where an upward drag releases a hand card into the stage play zone (Android + DMM PC)
 AHEAD_AFTER_PLAY = 3.0
 MAX_SCORE_STAGES = {24}  # stages scored for points, not rank (docs/roadmap: road solver objectives)

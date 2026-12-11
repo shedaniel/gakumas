@@ -64,6 +64,133 @@ def test_parse_display_wm_power_and_focus():
     assert adb.parse_focused_package(focus) == "com.bandainamcoent.idolmaster_gakuen"
 
 
+def test_parse_gestural_nav_enabled():
+    gestural_on = (
+        "android\n"
+        "[x] com.android.internal.systemui.navbar.gestural\n"
+        "[ ] com.android.internal.systemui.navbar.threebutton\n"
+    )
+    threebutton_on = (
+        "android\n"
+        "[ ] com.android.internal.systemui.navbar.gestural\n"
+        "[x] com.android.internal.systemui.navbar.threebutton\n"
+    )
+    narrow_only = (
+        "android\n"
+        "[x] com.android.internal.systemui.navbar.gestural_narrow_back\n"
+    )
+    assert adb.parse_gestural_nav_enabled(gestural_on) is True
+    assert adb.parse_gestural_nav_enabled(threebutton_on) is False
+    assert adb.parse_gestural_nav_enabled(narrow_only) is False
+
+
+def test_adb_display_disables_and_restores_gestural_nav_under_wm_size(tmp_path: Path, monkeypatch):
+    calls: list[tuple[str | None, tuple[str, ...]]] = []
+    overlay_list = (
+        b"android\n"
+        b"[x] com.android.internal.systemui.navbar.gestural\n"
+        b"[ ] com.android.internal.systemui.navbar.threebutton\n"
+    )
+    health_out = (
+        b"CPH2723\n__SEP__\n16\n__SEP__\n36\n__SEP__\n"
+        b"Physical size: 1216x2640\n__SEP__\n"
+        b"Current Battery Service state:\n  level: 95\n  temperature: 300\n  USB powered: true\n__SEP__\n"
+        b"  mWakefulness=Awake\n__SEP__\n"
+        b"  DisplayCutout{insets=Rect(0, 135 - 0, 0)} rotation 0\n"
+    )
+
+    async def fake_run_adb(serial: str | None, *args: str, timeout: float = 10.0):
+        del timeout
+        calls.append((serial, args))
+        if args == ("devices",):
+            return 0, b"List of devices attached\nTEST123\tdevice\n", b""
+        if args[:1] == ("shell",) and len(args) == 2 and "__SEP__" in args[1]:
+            return 0, health_out, b""
+        if args == ("shell", "cmd", "overlay", "list", "android"):
+            return 0, overlay_list, b""
+        return 0, b"", b""
+
+    monkeypatch.setattr(adb, "_run_adb", fake_run_adb)
+
+    cfg = Config(root=tmp_path, data=tmp_path / "data", backend="adb", adb_wm_size="1080x1920")
+    disp = adb.AdbDisplay(cfg)
+    asyncio.run(disp.ensure())
+
+    assert disp._wm_size_applied is True
+    assert disp._gesture_nav_disabled is True
+    assert ("TEST123", ("shell", "wm", "size", "1080x1920")) in calls
+    assert ("TEST123", ("shell", "cmd", "overlay", "list", "android")) in calls
+    assert (
+        "TEST123",
+        ("shell", "cmd", "overlay", "enable-exclusive", adb.NAVBAR_THREEBUTTON_OVERLAY),
+    ) in calls
+
+    calls.clear()
+    asyncio.run(disp.cleanup())
+
+    assert disp._wm_size_applied is False
+    assert disp._gesture_nav_disabled is False
+    assert calls == [
+        ("TEST123", ("shell", "wm", "size", "reset")),
+        ("TEST123", ("shell", "cmd", "overlay", "enable-exclusive", adb.NAVBAR_GESTURAL_OVERLAY)),
+    ]
+
+
+def test_adb_display_skips_gesture_nav_switch_when_already_threebutton_or_disabled(tmp_path: Path, monkeypatch):
+    calls: list[tuple[str | None, tuple[str, ...]]] = []
+    overlay_list = (
+        b"android\n"
+        b"[ ] com.android.internal.systemui.navbar.gestural\n"
+        b"[x] com.android.internal.systemui.navbar.threebutton\n"
+    )
+    health_out = (
+        b"CPH2723\n__SEP__\n16\n__SEP__\n36\n__SEP__\n"
+        b"Physical size: 1216x2640\n__SEP__\n"
+        b"Current Battery Service state:\n  level: 95\n__SEP__\n"
+        b"  mWakefulness=Awake\n__SEP__\n"
+        b"  rotation 0\n"
+    )
+
+    async def fake_run_adb(serial: str | None, *args: str, timeout: float = 10.0):
+        del timeout
+        calls.append((serial, args))
+        if args == ("devices",):
+            return 0, b"List of devices attached\nTEST123\tdevice\n", b""
+        if args[:1] == ("shell",) and len(args) == 2 and "__SEP__" in args[1]:
+            return 0, health_out, b""
+        if args == ("shell", "cmd", "overlay", "list", "android"):
+            return 0, overlay_list, b""
+        return 0, b"", b""
+
+    monkeypatch.setattr(adb, "_run_adb", fake_run_adb)
+
+    # 1. Already on threebutton -> no enable-exclusive on ensure() or cleanup()
+    cfg = Config(root=tmp_path, data=tmp_path / "data", backend="adb", adb_wm_size="1080x1920")
+    disp = adb.AdbDisplay(cfg)
+    asyncio.run(disp.ensure())
+    assert disp._wm_size_applied is True
+    assert disp._gesture_nav_disabled is False
+    assert not any("enable-exclusive" in a for _, a in calls)
+    calls.clear()
+    asyncio.run(disp.cleanup())
+    assert calls == [("TEST123", ("shell", "wm", "size", "reset"))]
+
+    # 2. GK_ADB_DISABLE_GESTURE_NAV=0 -> never even queries overlays
+    calls.clear()
+    cfg_opt_out = Config(
+        root=tmp_path,
+        data=tmp_path / "data",
+        backend="adb",
+        adb_wm_size="1080x1920",
+        adb_disable_gesture_nav=False,
+    )
+    disp2 = adb.AdbDisplay(cfg_opt_out)
+    asyncio.run(disp2.ensure())
+    assert disp2._wm_size_applied is True
+    assert disp2._gesture_nav_disabled is False
+    assert not any("overlay" in a for _, a in calls)
+
+
 # ---------------------------------------------------------------------------
 # H.264 Annex-B splitter & normalizer
 # ---------------------------------------------------------------------------

@@ -50,6 +50,7 @@ class Config:
     )
     adb_crop: str = field(default_factory=lambda: os.environ.get("GK_ADB_CROP", "auto").strip() or "auto")
     adb_wm_size: str = field(default_factory=lambda: os.environ.get("GK_ADB_WM_SIZE", "").strip())
+    adb_disable_gesture_nav: bool = field(default_factory=lambda: _env_bool("GK_ADB_DISABLE_GESTURE_NAV", True))
     adb_audio: bool = field(default_factory=lambda: _env_bool("GK_ADB_AUDIO", True))
     adb_max_size: int = field(default_factory=lambda: int(os.environ.get("GK_ADB_MAX_SIZE", "960")))
     adb_bitrate_kbps: int = field(default_factory=lambda: int(os.environ.get("GK_ADB_BITRATE_KBPS", "4000")))

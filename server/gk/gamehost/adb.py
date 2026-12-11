@@ -56,6 +56,9 @@ SCRCPY_SYSTEM_PATHS = (
 CANONICAL_PORTRAIT = (540, 960)
 CANONICAL_LANDSCAPE = (960, 540)
 
+NAVBAR_GESTURAL_OVERLAY = "com.android.internal.systemui.navbar.gestural"
+NAVBAR_THREEBUTTON_OVERLAY = "com.android.internal.systemui.navbar.threebutton"
+
 # scrcpy v5.0.1 Streamer.java packet flags (64-bit big-endian ptsAndFlags)
 PACKET_FLAG_SESSION = 1 << 63
 PACKET_FLAG_CONFIG = 1 << 62
@@ -166,6 +169,15 @@ def parse_wm_size(output: str) -> tuple[tuple[int, int] | None, tuple[int, int] 
         if m:
             over = (int(m.group(1)), int(m.group(2)))
     return phys, over
+
+
+def parse_gestural_nav_enabled(output: str) -> bool:
+    """Return True if gestural navigation overlay is enabled in `cmd overlay list android` output."""
+    for line in output.splitlines():
+        s = line.strip()
+        if s.startswith("[x]") and s[3:].strip() == NAVBAR_GESTURAL_OVERLAY:
+            return True
+    return False
 
 
 def parse_battery(output: str) -> dict[str, Any]:
@@ -773,6 +785,7 @@ class AdbDisplay:
         self.serial: str | None = cfg.adb_serial or None
         self._alive: bool = False
         self._wm_size_applied: bool = False
+        self._gesture_nav_disabled: bool = False
         self.model: str = ""
         self.android_version: str = ""
         self.sdk_int: int | None = None
@@ -860,18 +873,77 @@ class AdbDisplay:
                     self._wm_size_applied = True
                     log.info("applied wm size %s on %s", wm, self.serial)
                     await self.refresh_health()
+                    if self.cfg.adb_disable_gesture_nav:
+                        await self._disable_gesture_nav()
                 else:
                     log.warning("wm size %s failed: %s", wm, err.decode(errors="replace").strip())
             else:
                 log.warning("ignoring invalid GK_ADB_WM_SIZE=%r (expected WxH)", self.cfg.adb_wm_size)
 
+    async def _disable_gesture_nav(self) -> None:
+        """Switch gestural nav to 3-button while `wm size` override is active.
+
+        Works around ColorOS `InputDispatcherExtImpl` testing untransformed physical touch
+        coordinates against logical `homegesture_displayid_0` bounds (which creates a
+        horizontal touch dead band around y_norm in [0.748, 0.778]).
+        """
+        if not self.serial:
+            return
+        try:
+            rc, out, err = await _run_adb(
+                self.serial, "shell", "cmd", "overlay", "list", "android", timeout=5.0
+            )
+        except Exception as e:
+            log.warning("failed to inspect navbar overlays on %s: %s", self.serial, e)
+            return
+        if rc != 0:
+            log.warning("cmd overlay list android failed on %s: %s", self.serial, err.decode(errors="replace").strip())
+            return
+        if not parse_gestural_nav_enabled(out.decode(errors="replace")):
+            return
+        try:
+            rc, _, err = await _run_adb(
+                self.serial, "shell", "cmd", "overlay", "enable-exclusive", NAVBAR_THREEBUTTON_OVERLAY, timeout=5.0
+            )
+        except Exception as e:
+            log.warning("failed to switch navbar overlay to threebutton on %s: %s", self.serial, e)
+            return
+        if rc == 0:
+            self._gesture_nav_disabled = True
+            log.info(
+                "switched navbar overlay %s -> %s on %s",
+                NAVBAR_GESTURAL_OVERLAY,
+                NAVBAR_THREEBUTTON_OVERLAY,
+                self.serial,
+            )
+        else:
+            log.warning(
+                "cmd overlay enable-exclusive %s failed on %s: %s",
+                NAVBAR_THREEBUTTON_OVERLAY,
+                self.serial,
+                err.decode(errors="replace").strip(),
+            )
+
     async def cleanup(self) -> None:
-        """Reset `wm size` on shutdown if this process applied an override."""
+        """Reset `wm size` and restore gestural nav overlay on shutdown if this process changed them."""
         if self._wm_size_applied and self.serial:
             with contextlib.suppress(Exception):
                 await _run_adb(self.serial, "shell", "wm", "size", "reset", timeout=5.0)
                 log.info("reset wm size on %s", self.serial)
             self._wm_size_applied = False
+        if self._gesture_nav_disabled and self.serial:
+            with contextlib.suppress(Exception):
+                await _run_adb(
+                    self.serial,
+                    "shell",
+                    "cmd",
+                    "overlay",
+                    "enable-exclusive",
+                    NAVBAR_GESTURAL_OVERLAY,
+                    timeout=5.0,
+                )
+                log.info("restored navbar overlay %s on %s", NAVBAR_GESTURAL_OVERLAY, self.serial)
+            self._gesture_nav_disabled = False
 
     def status_dict(self, viewport_rect: dict[str, int] | None = None) -> dict[str, Any]:
         return {
