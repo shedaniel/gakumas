@@ -185,6 +185,7 @@ pub fn new_state_with_pool<R: ExamRng>(
         clear_score: None,
         perfect_score: None,
         fired_log: None,
+        utility: None,
     };
 
     if start {

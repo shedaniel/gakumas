@@ -2,11 +2,12 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use gk_exam::{
-    Action, BeamConfig, BeamMode, DelayedEntry, DistillModel, DistillScratch, DistillWeightsJson,
-    N_DENSE, Objective, OptionKey, PctKind, PlanWeights, Rng, RolloutPolicy, SearchConfig,
-    StageSetup, TurnBuff, apply, beam_evaluate, calibrated, choose_action, encode_dense, evaluate,
-    evaluate_choices, evaluate_spread, legal_actions, lesson_effective_end_hp, lesson_outcome,
-    new_state, plan_of, playout, playout_with_policy, projection, rollout_decks, value, value_timed,
+    Action, BattleUtility, BeamConfig, BeamMode, DelayedEntry, DistillModel, DistillScratch,
+    DistillWeightsJson, N_DENSE, Objective, OptionKey, PctKind, PlanWeights, Rng, RolloutPolicy,
+    ScoreCurve, SearchConfig, StageSetup, TurnBuff, apply, beam_evaluate, calibrated,
+    choose_action, encode_dense, evaluate, evaluate_choices, evaluate_spread, legal_actions,
+    lesson_effective_end_hp, lesson_outcome, new_state, plan_of, playout, playout_with_policy,
+    projection, rollout_decks, rollout_decks_with_utility, terminal_utility, value, value_timed,
     variants, weights_for,
 };
 use gk_rules::{
@@ -1390,4 +1391,255 @@ fn lesson_search_maximizes_effective_end_hp_across_turns_and_excess_score() {
     assert_eq!(evaluate(&s4, &cfg, None).best_action, Action::Play(0));
     assert_eq!(evaluate(&s4, &cfg, Some(&model)).best_action, Action::Play(0));
     assert_eq!(beam_evaluate(&s4, &bcfg, Some(&model)).best_action, Action::Play(0));
+}
+
+#[test]
+fn score_curve_legend_midterm_and_final_exact_knots() {
+    // 1. Legend Midterm exact knots (no fail cutoff)
+    let mid0 = ScoreCurve::legend_midterm(0);
+    let mid_knots = [
+        (0_i64, 0.0_f64),
+        (5_000, 550.0),
+        (10_000, 1100.0),
+        (15_000, 1500.0),
+        (20_000, 1900.0),
+        (25_000, 2150.0),
+        (30_000, 2400.0),
+        (30_200, 2401.6),
+        (40_000, 2480.0),
+        (50_000, 2510.0),
+        (60_000, 2530.0),
+        (200_000, 2670.0),
+        (500_000, 2670.0),
+    ];
+    let mut prev = -1.0;
+    for (sc, exp) in mid_knots {
+        let got = mid0.eval(sc);
+        assert!(
+            (got - exp).abs() < 1e-9,
+            "midterm({sc}): got={got} expected={exp}"
+        );
+        assert!(got >= prev, "midterm curve must be monotone non-decreasing at {sc}");
+        prev = got;
+    }
+
+    // Check continuity across every Midterm segment boundary
+    for knot in [10_000_i64, 20_000, 30_000, 40_000, 50_000, 60_000, 200_000] {
+        let lo = mid0.eval(knot - 1);
+        let at = mid0.eval(knot);
+        let hi = mid0.eval(knot + 1);
+        assert!(lo <= at && at <= hi);
+        assert!((at - lo) <= 0.12 && (hi - at) <= 0.12);
+    }
+
+    // Fail cutoff: below fail_score uses fail_slope = 0.22 without clear_bonus
+    let mid_fail = BattleUtility {
+        hp_weight: 30.0,
+        drink_weight: 150.0,
+        score_curve: ScoreCurve::legend_midterm(4_000),
+        clear_bonus: 504.0,
+    };
+    assert!((mid_fail.eval(3_000, 0, 0) - 660.0).abs() < 1e-9);
+    assert!((mid_fail.eval(4_000, 0, 0) - (440.0 + 504.0)).abs() < 1e-9);
+    assert!((mid_fail.eval(30_200, 10, 2) - (2401.6 + 504.0 + 300.0 + 300.0)).abs() < 1e-9);
+
+    // 2. Legend Final exact knots
+    let fin = ScoreCurve::legend_final();
+    let fin_knots = [
+        (0_i64, 0.0_f64),
+        (100_000, 1500.0),
+        (300_000, 4500.0),
+        (400_000, 5500.0),
+        (500_000, 6500.0),
+        (600_000, 7300.0),
+        (1_000_000, 7700.0),
+        (2_000_000, 8700.0),
+        (5_000_000, 8700.0),
+    ];
+    let mut prev_f = -1.0;
+    for (sc, exp) in fin_knots {
+        let got = fin.eval(sc);
+        assert!(
+            (got - exp).abs() < 1e-9,
+            "final({sc}): got={got} expected={exp}"
+        );
+        assert!(got >= prev_f, "final curve must be monotone non-decreasing at {sc}");
+        prev_f = got;
+    }
+
+    // Linear default preserves exact raw score + HP/drink weights
+    let lin = BattleUtility::default();
+    assert_eq!(lin.eval(12_345, 20, 2), 12_345.0);
+}
+
+#[test]
+fn midterm_utility_conserves_hp_and_drinks_past_30k_cliff_while_final_spends_all() {
+    let rules_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../server/gk/exam/rules");
+    let drinks = load_drinks(&rules_dir).expect("load real drinks");
+
+    // Midterm scenario past the 30,000 knee (where marginal slope drops 6.25x to 0.008/pt):
+    // Card 0 costs 6 HP and gives +200 score (+1.6 eval, -180 HP eval vs Rest +60 HP eval).
+    // Drink 0 (初星水) gives +10 score (+0.08 eval, -150 drink eval).
+    let costly_hit = mk_card("costly_200", "センス", 6, vec![score_eff(200)]);
+    let filler = mk_card("filler_costly", "センス", 5, vec![score_eff(100)]);
+    let deck = vec![costly_hit, filler.clone(), filler.clone(), filler];
+    let mut rng = Rng::seed_from_u64(31);
+    let mut base = new_state(&deck, &[1.0, 1.0, 1.0], 20, &mut rng, Some(30), None, false);
+    base.turn = 2; // 2 turns left (T2..T3), tests both interior value() and terminal evaluation
+    base.score = 32_000;
+    base.hand = smallvec::smallvec![0, 1];
+    base.deck = smallvec::smallvec![2, 3];
+    base.known = 2;
+    base.set_drinks(&[drinks["初星水"].clone()]);
+
+    let midterm_util = BattleUtility {
+        hp_weight: 30.0,
+        drink_weight: 150.0,
+        score_curve: ScoreCurve::legend_midterm(4_000),
+        clear_bonus: 504.0,
+    };
+    let final_util = BattleUtility {
+        hp_weight: 0.0,
+        drink_weight: 0.0,
+        score_curve: ScoreCurve::legend_final(),
+        clear_bonus: 1700.0,
+    };
+
+    // 1. Heuristic + Distilled + Beam search with Midterm utility conserve HP & drink (choose Rest)
+    let mut s_mid = base.clone();
+    s_mid.set_utility(Some(midterm_util.clone()));
+    let cfg = SearchConfig {
+        max_rollouts: Some(64),
+        seed: 17,
+        ..Default::default()
+    };
+    assert_eq!(
+        choose_action(&s_mid, &cfg, None),
+        Action::Rest,
+        "midterm utility past 30k must rest to conserve HP & drink instead of spending HP for +200 score"
+    );
+
+    let model = make_score_greedy_distill_model();
+    assert_eq!(
+        choose_action(&s_mid, &cfg, Some(&model)),
+        Action::Rest,
+        "distilled search with midterm utility must conserve HP & drink past 30k"
+    );
+
+    let bcfg = BeamConfig {
+        max_rollouts: Some(64),
+        width: 16,
+        depth: 4,
+        seed: 17,
+        ..Default::default()
+    };
+    assert_eq!(
+        beam_evaluate(&s_mid, &bcfg, None).best_action,
+        Action::Rest,
+        "beam search with midterm utility must conserve HP & drink past 30k"
+    );
+
+    // Direct playout_with_policy returns BattleUtility::eval and keeps the drink & HP
+    let mut s_play = s_mid.clone();
+    let w_play = weights_for(&s_play);
+    let mut prng = Rng::seed_from_u64(99);
+    let play_u = playout_with_policy(
+        &mut s_play,
+        &mut prng,
+        RolloutPolicy::Heuristic {
+            weights: w_play,
+            eps: 0.0,
+            depth: 1,
+        },
+        None,
+        None,
+    );
+    assert!(s_play.done);
+    assert_eq!(s_play.remaining_drinks(), 1);
+    assert!(s_play.stamina >= 20, "playout should conserve HP, got {}", s_play.stamina);
+    assert!((play_u - terminal_utility(&s_play)).abs() < 1e-9);
+
+    // 2. With utility = None (raw score) or Final utility (hp_weight = 0.0, drink_weight = 0.0),
+    // search spends the P-drink / HP cards aggressively for higher raw score!
+    let cfg_final = SearchConfig {
+        max_rollouts: Some(64),
+        seed: 17,
+        ..Default::default()
+    };
+    assert_ne!(
+        choose_action(&base, &cfg_final, None),
+        Action::Rest,
+        "utility = None should spend HP/drinks for raw exam score"
+    );
+
+    let mut s_fin = base.clone();
+    s_fin.set_utility(Some(final_util));
+    assert_ne!(
+        choose_action(&s_fin, &cfg_final, None),
+        Action::Rest,
+        "final utility (hp_weight=0, drink_weight=0) should spend HP/drinks for score"
+    );
+    assert_ne!(
+        choose_action(&s_fin, &cfg_final, Some(&model)),
+        Action::Rest,
+        "distilled search with final utility should spend HP/drinks for score"
+    );
+}
+
+#[test]
+fn lesson_and_deck_rollouts_respect_custom_battle_utility() {
+    let deck = vec![
+        mk_card("cheap_hit", "センス", 0, vec![score_eff(20)]),
+        mk_card("costly_hit", "センス", 6, vec![score_eff(60)]),
+    ];
+    let mut rng = Rng::seed_from_u64(5);
+    let mut s_default = new_state(&deck, &[1.0; 6], 20, &mut rng, Some(30), None, false);
+    s_default.set_lesson(Some(40), Some(80));
+    s_default.turn = 4;
+    s_default.score = 80;
+    s_default.stamina = 20;
+
+    // Default (utility = None) uses LESSON_HP_WEIGHT = 10.0 and LESSON_DRINK_WEIGHT = 200.0
+    // effective_end_hp = min(30, 20 + 2*2) = 24
+    assert_eq!(lesson_effective_end_hp(&s_default), 24);
+    let base_out = lesson_outcome(&s_default);
+
+    // Custom utility overrides hp_weight and drink_weight on lesson stages
+    let mut s_custom = s_default.clone();
+    s_custom.set_utility(Some(BattleUtility {
+        hp_weight: 50.0,
+        drink_weight: 400.0,
+        score_curve: ScoreCurve::Linear,
+        clear_bonus: 0.0,
+    }));
+    let custom_out = lesson_outcome(&s_custom);
+    // Difference is (50 - 10) * 24 = 960.0 (0 drinks)
+    assert!(
+        ((custom_out - base_out) - 960.0).abs() < 1e-9,
+        "base={base_out} custom={custom_out}"
+    );
+
+    // rollout_decks_with_utility evaluates decks in 評価値 units
+    let lib: BTreeMap<String, Card> = deck.iter().map(|c| (c.name.clone(), c.clone())).collect();
+    let stage = StageSetup {
+        mults: vec![1.0, 1.0, 1.0],
+        turn_types: Vec::new(),
+        stamina: 20,
+        max_stamina: Some(30),
+        extra_draw: 0,
+        events: BTreeMap::new(),
+        items: Vec::new(),
+        type_counts: None,
+        mult_by_type: [1.0, 1.0, 1.0],
+    };
+    let u = BattleUtility {
+        hp_weight: 30.0,
+        drink_weight: 150.0,
+        score_curve: ScoreCurve::legend_midterm(0),
+        clear_bonus: 504.0,
+    };
+    let rows_raw = rollout_decks(&lib, &[deck.clone()], &stage, 4, 42, true, 1, None);
+    let rows_util = rollout_decks_with_utility(&lib, &[deck], &stage, 4, 42, true, 1, None, Some(&u));
+    assert!(rows_util[0].mean > rows_raw[0].mean);
+    assert!(rows_util[0].mean >= 504.0);
 }

@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use gk_rules::{Card, CardType, Drink, Effect, Resource, StanceKind, TriggerData, TurnType};
+use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
 use crate::pool::{CardId, CardPool};
@@ -382,6 +383,164 @@ pub fn stance_cost_mult(stance: Option<StanceKind>, level: u8) -> f64 {
     }
 }
 
+#[inline]
+fn eval_segments_f64(segments: &[(i64, f64, f64)], score: f64) -> f64 {
+    if segments.is_empty() {
+        return score;
+    }
+    for &(upper, slope, intercept) in segments {
+        if score <= upper as f64 {
+            return slope * score + intercept;
+        }
+    }
+    let &(_, slope, intercept) = segments.last().unwrap();
+    slope * score + intercept
+}
+
+#[inline]
+fn eval_segments_i64(segments: &[(i64, f64, f64)], score: i64) -> f64 {
+    if segments.is_empty() {
+        return score as f64;
+    }
+    for &(upper, slope, intercept) in segments {
+        if score <= upper {
+            return slope * score as f64 + intercept;
+        }
+    }
+    let &(_, slope, intercept) = segments.last().unwrap();
+    slope * score as f64 + intercept
+}
+
+/// Piecewise or linear score-to-評価値 curve used by [`BattleUtility`].
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub enum ScoreCurve {
+    #[default]
+    Linear,
+    Piecewise {
+        segments: Vec<(i64, f64, f64)>,
+        fail_score: i64,
+        fail_slope: f64,
+    },
+}
+
+impl ScoreCurve {
+    /// Exact 定期公演『初』 レジェンド Midterm score curve (`0..=200k` diminishing returns).
+    pub fn legend_midterm(fail_score: i64) -> Self {
+        Self::Piecewise {
+            segments: vec![
+                (10_000, 0.11, 0.0),
+                (20_000, 0.08, 300.0),
+                (30_000, 0.05, 900.0),
+                (40_000, 0.008, 2160.0),
+                (50_000, 0.003, 2360.0),
+                (60_000, 0.002, 2410.0),
+                (200_000, 0.001, 2470.0),
+                (i64::MAX, 0.0, 2670.0),
+            ],
+            fail_score,
+            fail_slope: 0.22,
+        }
+    }
+
+    /// Exact 定期公演『初』 レジェンド Final score curve (`0..=2M` diminishing returns).
+    pub fn legend_final() -> Self {
+        Self::Piecewise {
+            segments: vec![
+                (300_000, 0.015, 0.0),
+                (500_000, 0.01, 1500.0),
+                (600_000, 0.008, 2500.0),
+                (2_000_000, 0.001, 6700.0),
+                (i64::MAX, 0.0, 8700.0),
+            ],
+            fail_score: 0,
+            fail_slope: 0.0,
+        }
+    }
+
+    /// Evaluate `(curve_value, cleared)` at integer `score`.
+    #[inline]
+    pub fn eval_with_clear(&self, score: i64) -> (f64, bool) {
+        match self {
+            ScoreCurve::Linear => (score as f64, true),
+            ScoreCurve::Piecewise {
+                segments,
+                fail_score,
+                fail_slope,
+            } => {
+                if *fail_score > 0 && score < *fail_score {
+                    return (fail_slope * score.max(0) as f64, false);
+                }
+                (eval_segments_i64(segments, score.max(0)), true)
+            }
+        }
+    }
+
+    /// Evaluate the score curve alone (without `clear_bonus`) at `score`.
+    #[inline]
+    pub fn eval(&self, score: i64) -> f64 {
+        self.eval_with_clear(score).0
+    }
+}
+
+/// Parameterized battle terminal utility accounting for score diminishing returns,
+/// surviving HP value, unused P-drink carry-over value, and clear/rank bonus.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BattleUtility {
+    pub hp_weight: f64,
+    pub drink_weight: f64,
+    pub score_curve: ScoreCurve,
+    pub clear_bonus: f64,
+}
+
+impl Default for BattleUtility {
+    fn default() -> Self {
+        Self {
+            hp_weight: 0.0,
+            drink_weight: 0.0,
+            score_curve: ScoreCurve::Linear,
+            clear_bonus: 0.0,
+        }
+    }
+}
+
+impl BattleUtility {
+    #[inline]
+    pub fn eval(&self, score: i64, end_hp: i32, rem_drinks: usize) -> f64 {
+        let (curve_val, cleared) = self.score_curve.eval_with_clear(score);
+        let bonus = if cleared { self.clear_bonus } else { 0.0 };
+        curve_val
+            + bonus
+            + self.hp_weight * end_hp.max(0) as f64
+            + self.drink_weight * rem_drinks as f64
+    }
+
+    /// Smooth monotone non-decreasing evaluation for interior search states.
+    #[inline]
+    pub fn eval_interior(&self, est_score: f64, eff_hp: i32, rem_drinks: usize) -> f64 {
+        let score_val = match &self.score_curve {
+            ScoreCurve::Linear => est_score + self.clear_bonus,
+            ScoreCurve::Piecewise {
+                segments,
+                fail_score,
+                fail_slope,
+            } => {
+                let s = est_score.max(0.0);
+                if *fail_score > 0 && s < *fail_score as f64 {
+                    let pass_at_thr =
+                        eval_segments_f64(segments, *fail_score as f64) + self.clear_bonus;
+                    let eff_slope = (*fail_slope).min(pass_at_thr / (*fail_score as f64));
+                    eff_slope * s
+                } else {
+                    eval_segments_f64(segments, s) + self.clear_bonus
+                }
+            }
+        };
+        score_val
+            + self.hp_weight * eff_hp.max(0) as f64
+            + self.drink_weight * rem_drinks as f64
+    }
+}
+
 /// Flat, allocation-light battle state mirroring `server/gk/exam/sim.py:State`.
 #[derive(Debug, Clone)]
 pub struct State {
@@ -471,6 +630,8 @@ pub struct State {
     pub perfect_score: Option<i64>,
     /// When `Some`, records triggers, delayed effects, and 好印象 turn-end hits as they fire (`None` in search).
     pub fired_log: Option<Vec<FiredRecord>>,
+    /// Optional battle utility override for expected-評価値 search & rollouts (`None` = raw score / lesson defaults).
+    pub utility: Option<Arc<BattleUtility>>,
 }
 
 impl State {
@@ -547,6 +708,15 @@ impl State {
         self.is_lesson = true;
         self.clear_score = clear_score;
         self.perfect_score = perfect_score;
+    }
+
+    pub fn set_utility(&mut self, utility: Option<BattleUtility>) {
+        self.utility = utility.map(Arc::new);
+    }
+
+    #[inline]
+    pub fn utility(&self) -> Option<&BattleUtility> {
+        self.utility.as_deref()
     }
 
     #[inline]
@@ -636,6 +806,7 @@ impl State {
             clear_score,
             perfect_score,
             fired_log,
+            utility,
         } = self;
 
         if !Arc::ptr_eq(pool, &src.pool) {
@@ -751,6 +922,11 @@ impl State {
         *perfect_score = src.perfect_score;
         if !(fired_log.is_none() && src.fired_log.is_none()) {
             fired_log.clone_from(&src.fired_log);
+        }
+        match (utility.as_ref(), src.utility.as_ref()) {
+            (None, None) => {}
+            (Some(a), Some(b)) if Arc::ptr_eq(a, b) => {}
+            _ => *utility = src.utility.clone(),
         }
     }
 

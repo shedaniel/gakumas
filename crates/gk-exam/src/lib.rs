@@ -24,12 +24,13 @@ pub use search::{
     TurnProjection, VariantStats, beam_evaluate, build_keyed_state, calibrated, choose_action,
     compute_spread_row, evaluate, evaluate_choices, evaluate_spread, lesson_effective_end_hp,
     lesson_outcome, plan_of, playout, playout_with_policy, projection, quantile_sorted,
-    rollout_decks, value, value_timed, variants, weights_for,
+    rollout_decks, rollout_decks_with_utility, terminal_utility, value, value_timed, variants,
+    weights_for,
 };
 pub use state::{
-    ANXIETY_MULT, Action, BAD_MULT, CardMods, ChoiceRecord, DOUBLE_COST_MULT, DRAW_PER_TURN,
-    DRINK_BASE, DelayedEntry, FRESH_GOOD, FRESH_IMPRESSION, FRESH_PERFECT, FULLPOWER_AT,
-    FiredRecord, ForcedChoice, GOOD_MULT, HALF_COST_MULT, HAND_MAX, MetaPhase, OptionKey,
-    PERFECT_PER_TURN, PctEntry, PctKind, REST, REST_HEAL, RepeatEntry, State, TriggerEntry,
-    TurnBuff, WHIM_COSTS,
+    ANXIETY_MULT, Action, BAD_MULT, BattleUtility, CardMods, ChoiceRecord, DOUBLE_COST_MULT,
+    DRAW_PER_TURN, DRINK_BASE, DelayedEntry, FRESH_GOOD, FRESH_IMPRESSION, FRESH_PERFECT,
+    FULLPOWER_AT, FiredRecord, ForcedChoice, GOOD_MULT, HALF_COST_MULT, HAND_MAX, MetaPhase,
+    OptionKey, PERFECT_PER_TURN, PctEntry, PctKind, REST, REST_HEAL, RepeatEntry, ScoreCurve,
+    State, TriggerEntry, TurnBuff, WHIM_COSTS,
 };

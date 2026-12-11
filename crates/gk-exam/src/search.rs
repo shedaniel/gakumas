@@ -18,7 +18,9 @@ use crate::engine::{
 };
 use crate::pool::CardPool;
 use crate::rng::{ExamRng, Rng};
-use crate::state::{Action, ForcedChoice, OptionKey, PctKind, REST_HEAL, State, TurnBuff};
+use crate::state::{
+    Action, BattleUtility, ForcedChoice, OptionKey, PctKind, REST_HEAL, State, TurnBuff,
+};
 
 pub const RACE_Z: f64 = 2.5;
 pub const MAX_VARIANTS: usize = 24;
@@ -303,7 +305,15 @@ fn lesson_heuristic_value(s: &State, v: f64, rem_drinks: usize) -> f64 {
         }
         None => s.score as f64 + v,
     };
-    est + 0.3 * s.stamina as f64 + LESSON_VALUE_DRINK_HOLD * rem_drinks as f64
+    let (hp_scale, drink_scale) = match s.utility() {
+        Some(u) => (
+            u.hp_weight / LESSON_HP_WEIGHT,
+            u.drink_weight / LESSON_DRINK_WEIGHT,
+        ),
+        None => (1.0, 1.0),
+    };
+    est + (0.3 * hp_scale) * s.stamina as f64
+        + (LESSON_VALUE_DRINK_HOLD * drink_scale) * rem_drinks as f64
 }
 
 /// Terminal utility for produce lessons (`search.lesson_outcome` in Python):
@@ -311,12 +321,16 @@ fn lesson_heuristic_value(s: &State, v: f64, rem_drinks: usize) -> f64 {
 /// `+2 HP` per remaining turn after early `PERFECT` completion, capped at `max_stamina`)
 /// and unused P-drinks (which carry over to midterm/final exams).
 pub fn lesson_outcome(s: &State) -> f64 {
+    let (hp_weight, drink_weight) = match s.utility() {
+        Some(u) => (u.hp_weight, u.drink_weight),
+        None => (LESSON_HP_WEIGHT, LESSON_DRINK_WEIGHT),
+    };
     let goal = s.perfect_score.or(s.clear_score);
     let rem_drinks = s.remaining_drinks() as f64;
     let Some(g) = goal else {
         return s.score as f64
-            + LESSON_HP_WEIGHT * s.stamina as f64
-            + LESSON_DRINK_WEIGHT * rem_drinks;
+            + hp_weight * s.stamina as f64
+            + drink_weight * rem_drinks;
     };
     let tier = 1000.0_f64.max(2.0 * g as f64);
     if let Some(p) = s.perfect_score {
@@ -327,8 +341,8 @@ pub fn lesson_outcome(s: &State) -> f64 {
             // beats resting into a later identical-HP finish instead of tying on `Rest`.
             return 2.0 * tier
                 + p as f64
-                + LESSON_HP_WEIGHT * end_hp as f64
-                + LESSON_DRINK_WEIGHT * rem_drinks
+                + hp_weight * end_hp as f64
+                + drink_weight * rem_drinks
                 + 1e-3 * rem_turns;
         }
     }
@@ -336,11 +350,39 @@ pub fn lesson_outcome(s: &State) -> f64 {
         if s.score >= c {
             return tier
                 + s.score as f64
-                + 0.5 * s.stamina as f64
-                + 0.75 * LESSON_DRINK_WEIGHT * rem_drinks;
+                + (0.05 * hp_weight) * s.stamina as f64
+                + 0.75 * drink_weight * rem_drinks;
         }
     }
-    s.score as f64 + 0.25 * LESSON_DRINK_WEIGHT * rem_drinks
+    s.score as f64 + 0.25 * drink_weight * rem_drinks
+}
+
+/// Terminal utility for any battle state (lessons use `lesson_outcome`; exams use `s.utility()` if set, else raw `s.score`).
+#[inline]
+pub fn terminal_utility(s: &State) -> f64 {
+    if s.is_lesson {
+        return lesson_outcome(s);
+    }
+    match s.utility() {
+        Some(u) => u.eval(s.score, s.stamina, s.remaining_drinks()),
+        None => s.score as f64,
+    }
+}
+
+/// Interior exam heuristic utility: maps projected raw score + current turn-rest-adjusted HP +
+/// remaining drinks through `s.utility()` when set, or returns raw `s.score + fut_score` when `None`.
+#[inline]
+fn exam_interior_utility(s: &State, fut_score: f64, rem_drinks: usize) -> f64 {
+    let Some(u) = s.utility() else {
+        return s.score as f64 + fut_score;
+    };
+    let est_score = (s.score as f64 + fut_score).max(0.0);
+    let eff_hp = if !s.turn_over {
+        (s.stamina + REST_HEAL).min(s.max_stamina.max(s.stamina))
+    } else {
+        s.stamina
+    };
+    u.eval_interior(est_score, eff_hp, rem_drinks)
 }
 
 /// Heuristic state value with weights `w` (`search.value`).
@@ -354,11 +396,7 @@ pub fn value(s: &State, w: &PlanWeights) -> f64 {
     }
     let left = s.max_turns as i32 - s.turn as i32 + if s.turn_over { 0 } else { 1 };
     if left <= 0 || s.done {
-        return if s.is_lesson {
-            lesson_outcome(s)
-        } else {
-            s.score as f64
-        };
+        return terminal_utility(s);
     }
     let start = s.turn.saturating_sub(1).min(s.mults.len());
     let mults = &s.mults[start..];
@@ -401,13 +439,13 @@ pub fn value(s: &State, w: &PlanWeights) -> f64 {
         v += w.perfect_good * pg * s.good.min(left) as f64;
     }
     let rem_drinks = s.remaining_drinks();
-    if rem_drinks > 0 {
+    if rem_drinks > 0 && !s.utility().is_some_and(|u| u.drink_weight > 0.0) {
         v += W_DRINK_HOLD * rem_drinks as f64;
     }
     if s.is_lesson {
         return lesson_heuristic_value(s, m * v, rem_drinks);
     }
-    s.score as f64 + m * v
+    exam_interior_utility(s, m * v, rem_drinks)
 }
 
 fn eval_triggers_val(
@@ -893,11 +931,7 @@ pub fn value_timed(s: &State, w: &PlanWeights) -> f64 {
     };
     let end = s.max_turns.min(s.mults.len());
     if start >= end || s.done {
-        return if s.is_lesson {
-            lesson_outcome(s)
-        } else {
-            s.score as f64
-        };
+        return terminal_utility(s);
     }
     let fut = &s.mults[start..end];
     let n = fut.len();
@@ -1222,13 +1256,13 @@ pub fn value_timed(s: &State, w: &PlanWeights) -> f64 {
     }
 
     let rem_drinks = s.remaining_drinks();
-    if rem_drinks > 0 {
+    if rem_drinks > 0 && !s.utility().is_some_and(|u| u.drink_weight > 0.0) {
         v += W_DRINK_HOLD * rem_drinks as f64 * avg_m;
     }
     if s.is_lesson {
         return lesson_heuristic_value(s, v, rem_drinks);
     }
-    s.score as f64 + v
+    exam_interior_utility(s, v, rem_drinks)
 }
 
 #[inline]
@@ -1253,6 +1287,16 @@ fn rollout_actions(s: &State) -> Vec<Action> {
     acts
 }
 
+#[inline]
+fn rollout_actions_distilled(s: &State) -> Vec<Action> {
+    let mut acts = legal_actions(s);
+    let conserve_drinks = s.is_lesson || s.utility().is_some_and(|u| u.drink_weight > 0.0);
+    if conserve_drinks && acts.iter().any(|a| !matches!(a, Action::Drink(_))) {
+        acts.retain(|a| !matches!(a, Action::Drink(_)));
+    }
+    acts
+}
+
 fn lookahead_depth2(c: &State, w: &PlanWeights, seed: u64) -> f64 {
     if !c.turn_over || c.done {
         return value(c, w);
@@ -1261,11 +1305,7 @@ fn lookahead_depth2(c: &State, w: &PlanWeights, seed: u64) -> f64 {
     let mut r = Rng::seed_from_u64(seed);
     end_turn(&mut nxt, &mut r);
     if nxt.done {
-        return if nxt.is_lesson {
-            lesson_outcome(&nxt)
-        } else {
-            nxt.score as f64
-        };
+        return terminal_utility(&nxt);
     }
     let mut best = f64::NEG_INFINITY;
     for b in rollout_actions(&nxt) {
@@ -1364,7 +1404,12 @@ pub fn playout_with_policy<R: ExamRng>(
 ) -> f64 {
     match policy {
         RolloutPolicy::Heuristic { weights, eps, depth } => {
-            playout(s, rng, &weights, eps, depth, trace) as f64
+            let raw = playout(s, rng, &weights, eps, depth, trace);
+            if s.is_lesson {
+                raw as f64
+            } else {
+                terminal_utility(s)
+            }
         }
         RolloutPolicy::Distilled {
             model,
@@ -1394,11 +1439,18 @@ pub fn playout_with_policy<R: ExamRng>(
                         let out = model.value_single(s, map, sc);
                         sc.cand_state = cand_buf;
                         sc.best_state = best_buf;
-                        return out;
+                        return if !s.is_lesson && !model.is_qmode() {
+                            match s.utility() {
+                                Some(u) => u.eval_interior(out, s.stamina, s.remaining_drinks()),
+                                None => out,
+                            }
+                        } else {
+                            out
+                        };
                     }
                     continue;
                 }
-                let acts = rollout_actions(s);
+                let acts = rollout_actions_distilled(s);
                 if acts.len() == 1 || (eps > 0.0 && rng_unit_f64(rng) < eps) {
                     let a = if acts.len() == 1 {
                         acts[0]
@@ -1440,7 +1492,11 @@ pub fn playout_with_policy<R: ExamRng>(
             }
             sc.cand_state = cand_buf;
             sc.best_state = best_buf;
-            s.score as f64
+            if s.is_lesson {
+                s.score as f64
+            } else {
+                terminal_utility(s)
+            }
         }
         RolloutPolicy::Leaf {
             weights,
@@ -1465,7 +1521,15 @@ pub fn playout_with_policy<R: ExamRng>(
                         tr.push(s.score);
                     }
                     if ends >= horizon && !s.done {
-                        return model.value_single(s, map, sc);
+                        let out = model.value_single(s, map, sc);
+                        return if !s.is_lesson && !model.is_qmode() {
+                            match s.utility() {
+                                Some(u) => u.eval_interior(out, s.stamina, s.remaining_drinks()),
+                                None => out,
+                            }
+                        } else {
+                            out
+                        };
                     }
                     continue;
                 }
@@ -1489,7 +1553,11 @@ pub fn playout_with_policy<R: ExamRng>(
                     *s = nxt;
                 }
             }
-            s.score as f64
+            if s.is_lesson {
+                s.score as f64
+            } else {
+                terminal_utility(s)
+            }
         }
     }
 }
@@ -1998,11 +2066,16 @@ fn race_worker(
         })
         .unwrap_or(&0);
 
+    let base_mean = if s.is_lesson {
+        s.score as f64
+    } else {
+        terminal_utility(s)
+    };
     let lv = &vals[lead];
     let lm = if !lv.is_empty() {
         lv.iter().sum::<f64>() / lv.len() as f64
     } else {
-        s.score as f64
+        base_mean
     };
     let lu = &util[lead];
     let lum = if !lu.is_empty() {
@@ -2010,7 +2083,7 @@ fn race_worker(
     } else if lesson_mode {
         lesson_outcome(s)
     } else {
-        s.score as f64
+        base_mean
     };
 
     let mut cand_stats = Vec::with_capacity(nc);
@@ -2022,14 +2095,14 @@ fn race_worker(
             let m = if n > 0 {
                 vals[ci].iter().sum::<f64>() / n as f64
             } else {
-                s.score as f64
+                base_mean
             };
             let um = if n > 0 {
                 util[ci].iter().sum::<f64>() / n as f64
             } else if lesson_mode {
                 lesson_outcome(s)
             } else {
-                s.score as f64
+                base_mean
             };
             (m, um)
         } else {
@@ -2139,7 +2212,11 @@ pub fn evaluate(s: &State, cfg: &SearchConfig, model: Option<&DistillModel>) -> 
 
     if acts.len() == 1 && cfg.only.is_none() {
         let a = acts[0];
-        let mean = s.score as f64;
+        let mean = if s.is_lesson {
+            s.score as f64
+        } else {
+            terminal_utility(s)
+        };
         let p_reach = report_target.map(|_| 0.0);
         let obj_val = match cfg.objective {
             Objective::Mean => mean,
@@ -2189,7 +2266,11 @@ pub fn evaluate(s: &State, cfg: &SearchConfig, model: Option<&DistillModel>) -> 
 
     if cands.len() <= 1 {
         let a = cands.first().map(|c| c.action).unwrap_or(acts[0]);
-        let mean = s.score as f64;
+        let mean = if s.is_lesson {
+            s.score as f64
+        } else {
+            terminal_utility(s)
+        };
         return SearchResult {
             objective: cfg.objective,
             best_action: a,
@@ -2205,6 +2286,8 @@ pub fn evaluate(s: &State, cfg: &SearchConfig, model: Option<&DistillModel>) -> 
                         f64::NEG_INFINITY
                     } else if matches!(cfg.objective, Objective::Target(_)) {
                         0.0
+                    } else if matches!(cfg.objective, Objective::Lesson) {
+                        lesson_outcome(s)
                     } else {
                         mean
                     },
@@ -3173,7 +3256,7 @@ fn score_pimc_child(
         node.score = if lesson_mode {
             lesson_outcome(&node.state)
         } else {
-            node.state.score as f64
+            terminal_utility(&node.state)
         };
         if collect_traces {
             node.full_trace = node.trace_prefix.clone();
@@ -3700,7 +3783,7 @@ fn score_shared_node(
             let v = if lesson_mode {
                 lesson_outcome(st)
             } else {
-                st.score as f64
+                terminal_utility(st)
             };
             for _ in 0..nw {
                 node.scores.push(v);
@@ -4316,6 +4399,11 @@ fn finalize_beam_result(
     let nc = cands.len();
     let has_variants = cands.iter().any(|c| !c.forced_keys.is_empty());
 
+    let fallback_mean = if s.is_lesson {
+        s.score as f64
+    } else {
+        terminal_utility(s)
+    };
     let mut variant_rows = Vec::with_capacity(nc);
     let mut min_mean = f64::INFINITY;
     for ci in 0..nc {
@@ -4324,7 +4412,7 @@ fn finalize_beam_result(
         let mean = if n > 0 {
             samples.iter().sum::<f64>() / n as f64
         } else {
-            s.score as f64
+            fallback_mean
         };
         if mean < min_mean {
             min_mean = mean;
@@ -4340,7 +4428,7 @@ fn finalize_beam_result(
         });
     }
     if !min_mean.is_finite() {
-        min_mean = s.score as f64;
+        min_mean = fallback_mean;
     }
 
     let mut action_stats = Vec::with_capacity(acts.len());
@@ -4467,7 +4555,11 @@ pub fn beam_evaluate(s: &State, cfg: &BeamConfig, model: Option<&DistillModel>) 
 
     if acts.len() == 1 && cfg.only.is_none() {
         let a = acts[0];
-        let mean = s.score as f64;
+        let mean = if s.is_lesson {
+            s.score as f64
+        } else {
+            terminal_utility(s)
+        };
         let p_reach = report_target.map(|_| 0.0);
         let obj_val = match cfg.objective {
             Objective::Mean => mean,
@@ -4517,7 +4609,11 @@ pub fn beam_evaluate(s: &State, cfg: &BeamConfig, model: Option<&DistillModel>) 
 
     if cands.len() <= 1 {
         let a = cands.first().map(|c| c.action).unwrap_or(acts[0]);
-        let mean = s.score as f64;
+        let mean = if s.is_lesson {
+            s.score as f64
+        } else {
+            terminal_utility(s)
+        };
         return SearchResult {
             objective: cfg.objective,
             best_action: a,
@@ -4533,6 +4629,8 @@ pub fn beam_evaluate(s: &State, cfg: &BeamConfig, model: Option<&DistillModel>) 
                         f64::NEG_INFINITY
                     } else if matches!(cfg.objective, Objective::Target(_)) {
                         0.0
+                    } else if matches!(cfg.objective, Objective::Lesson) {
+                        lesson_outcome(s)
                     } else {
                         mean
                     },
@@ -5030,6 +5128,22 @@ pub fn rollout_decks(
     workers: usize,
     model: Option<&DistillModel>,
 ) -> Vec<DeckEvalRow> {
+    rollout_decks_with_utility(lib, decks, stage, n_deals, seed0, coupled, workers, model, None)
+}
+
+/// Evaluate a batch of candidate decks over `n_deals` playouts with an optional [`BattleUtility`].
+#[allow(clippy::too_many_arguments)]
+pub fn rollout_decks_with_utility(
+    lib: &BTreeMap<String, Card>,
+    decks: &[Vec<Card>],
+    stage: &StageSetup,
+    n_deals: usize,
+    seed0: u64,
+    coupled: bool,
+    workers: usize,
+    model: Option<&DistillModel>,
+    utility: Option<&BattleUtility>,
+) -> Vec<DeckEvalRow> {
     if decks.is_empty() {
         return Vec::new();
     }
@@ -5041,6 +5155,7 @@ pub fn rollout_decks(
     let (pool, all_ids) = CardPool::build(&all_deck_cards, lib);
     let pool = Arc::new(pool);
     let pool_map = model.map(|m| m.map_pool(&pool));
+    let shared_util = utility.cloned().map(Arc::new);
 
     let mut deck_id_slices: Vec<&[crate::pool::CardId]> = Vec::with_capacity(decks.len());
     let mut off = 0;
@@ -5055,6 +5170,9 @@ pub fn rollout_decks(
         for k in 0..n_deals {
             let (mut s, mut rng) =
                 build_keyed_state(Arc::clone(&pool), deck_ids, stage, seed0 + k as u64, coupled);
+            if let Some(ref u) = shared_util {
+                s.utility = Some(Arc::clone(u));
+            }
             let policy = match (model, pool_map.as_ref()) {
                 (Some(m), Some(map)) => RolloutPolicy::Distilled {
                     model: m,
