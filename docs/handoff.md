@@ -42,4 +42,22 @@ With the three Challenge P‑items: Midterm pass 82 %, **Final pass 0 %**, 評�
 2. Look at `/api/frame.jpg`; return the game to Home; confirm no `produce-play` is queued.
 3. Finish the `t3/battle-utility-vhp-wiring` branch (see above), merge, rebuild `gk-py`, restart `gk-actions`.
 4. Use `produce_sim` A/B to tune the stat balance and HP policy before spending live runs.
-5. Fix the Vi HUD misread, then start a new slot‑20 Agitato run (`dry_run=0`, `target_preset=20`).
+5. Fix the Vi HUD misread, then start a new slot‑20 Agitato run (`dry_run=0`, `target_preset=20`) — but only after the loadout work below.
+
+## User feedback on the last run (2026-12-11 21:58) — drives the next plan
+
+1. **Challenge P-items still not equipped.** `4. 最終確認` showed `チャレンジPアイテム 1 2 3` empty (`+0`). The auto-equip path (`challenge_item_picker`) never fired live on Android. Needs a live repro on the real `4. 最終確認` screen before anything else.
+2. **Support cards were bad (even Lv 1 cards picked).** Next time, **scrape the user's whole support-card inventory first** (id, rarity, level, limit-break, type, effect/abilities), store it under `data/`, and choose from that. Slot 20 only (guard stays).
+3. **Memories were bad.** The choice must come from an **engine calculation over the full-produce simulator**, not heuristics. Memories matter for (a) the parameter-% ability, and (b) the cards they bring, which are the ones that *cannot* be relied on to show up during a produce: `魅惑のパフォーマンス`, customised `シュプレヒコール+`, cards that are not once-per-battle, cards that convert `好調`↔`集中`, `スキルカード使用+1`. We need the simulator to tell us which cards we can expect/not expect to draw from the produce itself, so memory slots go to the ones we won't get otherwise. Also scrape the user's memory inventory (cards + abilities + parameter %) first.
+   → Work item: extend `sim.rs` `SupportLoadout` so a loadout = real support cards + real memories (cards, abilities, param %), add a card-acquisition model (what the produce tends to offer), then search loadouts offline (`produce_sim --search-loadout`) and write the winner to slot 20.
+4. **A produce is too slow** (~26 min, 251 steps ≈ 6 s/step on the last run) because of OCR latency plus recovery from OCR mistakes. Question raised: should we keep this OCR engine? See "OCR decision" below.
+
+## OCR decision (proposal, not yet profiled)
+
+Keep OCR for free text, but stop paying for it on every step. Do these in order and measure after each:
+1. **Profile first**: per-step time split (capture → OCR → parse → tap → settle sleeps). I have not measured it; the 6 s/step may be mostly fixed settle sleeps, not OCR.
+2. **Skip animations** by tapping (the user's earlier request) instead of waiting/OCRing `unknown` frames — the last run logged dozens of `unknown` steps.
+3. **Don't OCR unchanged frames** (frame-hash cache) and OCR only the regions a screen type needs (crop OCR) once the screen type is known.
+4. **Classify fixed UI without OCR**: template/hash match for known screens and buttons (Android capture is a fixed 540×960, so this is reliable), OCR only for variable text (card/drink/item names, numbers).
+5. **Snap OCR text to masterdata** (card/drink/item/idol names from `gakumasu-diff`) so misreads stop causing recovery loops (planned earlier; Rust `gk-produce`).
+6. Only if 1–5 don't get a step under ~1.5 s, evaluate a different OCR model (e.g. PaddleOCR PP-OCRv5 mobile/server vs the current RapidOCR/OpenVINO path, or a small custom digit/name recogniser trained on our own logged crops). Swapping engines first would not fix the sleeps or the misclassification, so it is last.
