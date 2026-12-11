@@ -38,7 +38,8 @@ pub use master::{
     IdolPlanInfo, LEGEND_FINAL_WEEK, LEGEND_MIDTERM_WEEK, LEGEND_STAT_CAP, LEGEND_TOTAL_WEEKS,
     LegendCardRef, LessonFamilyRecord, LessonKindRecord, LessonSpec, LessonTierRecord,
     LessonsTable, MasterError, ProduceMaster, RankThreshold, RivalEntry, ScenarioMeta,
-    ScenarioSettings, StatInts, StatMap, WeekScheduleEntry, interp_curve, specialty_to_family,
+    ScenarioSettings, StatInts, StatMap, WeekScheduleEntry, challenge_p_item_r_fallback,
+    interp_curve, recommend_challenge_p_items, specialty_to_family,
 };
 pub use pick::{
     DEFAULT_CONSULT_THRESHOLD, DEFAULT_DEALS, DEFAULT_MAX_DRINK_SLOTS, DEFAULT_MIDTERM_WEEK,

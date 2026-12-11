@@ -94,7 +94,26 @@ SETUP_NEXT_POINT: tuple[float, float] = (0.50, 0.854)
 SETUP_PRESET_NEXT_POINT: tuple[float, float] = (0.946, 0.670)
 SETUP_PRESET_SWIPE_START: tuple[float, float] = (0.82, 0.670)
 SETUP_PRESET_SWIPE_END: tuple[float, float] = (0.18, 0.670)
+SETUP_PRESET_PREV_SWIPE_START: tuple[float, float] = (0.18, 0.670)
+SETUP_PRESET_PREV_SWIPE_END: tuple[float, float] = (0.82, 0.670)
 SETUP_PRESET_MAX_CYCLES: int = 20
+CHALLENGE_SLOT_POINTS: tuple[tuple[float, float], ...] = (
+    (0.115, 0.695),
+    (0.245, 0.695),
+    (0.375, 0.695),
+)
+STEP2_SUPPORT_SLOT_POINTS: tuple[tuple[float, float], ...] = (
+    (0.17, 0.57),
+    (0.50, 0.57),
+    (0.83, 0.57),
+    (0.17, 0.69),
+    (0.50, 0.69),
+)
+STEP3_MEMORY_SLOT_POINTS: tuple[tuple[float, float], ...] = (
+    (0.28, 0.58),
+    (0.72, 0.58),
+    (0.28, 0.69),
+)
 # Next / previous portrait slots flanking the currently selected card in the `1.アイドル選択`
 # bottom carousel (calibrated from DMM PC `03_idol_select.jpg` and live Android 540x960:
 # selected card x≈0.224..0.437, prev card x≈0.056..0.224, next card x≈0.437..0.611,
@@ -236,7 +255,24 @@ _OUTER_BRACKET_NOISE_RE = re.compile(r"^[\s\[\]［］【】()（）「」『』|
 _STEP1_HEADER_MAX_Y: float = 0.25
 _STEP1_HEADER_NOISE_RE = re.compile(r"^[\d/+＋\-ー・✦↑→\s%]+$")
 _MEMORY_RANK_RE = re.compile(r"^(?:SSS|SS\+?|S\+?|A\+?|B\+?|C\+?|D|E|F)$", re.IGNORECASE)
-_STEP3_EMPTY_SLOT_TOKENS: frozenset[str] = frozenset({"+", "＋", "未編成", "空き", "空"})
+_STEP3_EMPTY_SLOT_TOKENS: frozenset[str] = frozenset({"+", "＋", "未編成", "空き", "空", "空き枠", "未設定", "未装備"})
+_CHALLENGE_TOTAL_RE = re.compile(r"合計\s*[+＋]\s*(\d+)")
+_CHALLENGE_CAP_DELTA_RE = re.compile(r"[+＋]\s*(\d+)")
+_SETUP_CARD_LV_RE = re.compile(r"LV\s*\.?\s*(\d+)", re.IGNORECASE)
+_SETUP_MEMORY_RANK_RE = re.compile(r"\b(SSS|SS\+?|S\+?|A\+?|B\+?|C\+?)\b", re.IGNORECASE)
+_MEMORY_RANK_SCORES: dict[str, float] = {
+    "SSS": 45.0,
+    "SS+": 40.0,
+    "SS": 36.0,
+    "S+": 32.0,
+    "S": 28.0,
+    "A+": 22.0,
+    "A": 18.0,
+    "B+": 12.0,
+    "B": 8.0,
+    "C+": 4.0,
+    "C": 2.0,
+}
 
 
 def _norm_idol_text(text: str) -> str:
@@ -481,6 +517,64 @@ def _extract_setup_preset_index(v: View) -> str | None:
         if 1 <= cur <= total <= 50 and total >= 2:
             return f"{cur}/{total}"
     return None
+
+
+def _parse_preset_ratio(preset_index: str | None) -> tuple[int, int] | None:
+    if not preset_index or "/" not in preset_index:
+        return None
+    try:
+        cur_s, total_s = preset_index.split("/", 1)
+        cur, total = int(cur_s), int(total_s)
+        if 1 <= cur <= total and total >= 2:
+            return cur, total
+    except ValueError:
+        return None
+    return None
+
+
+def _norm_challenge_item_name(text: str) -> str:
+    cleaned = _clean(text).replace("（", "(").replace("）", ")")
+    return re.sub(r"\s+", "", cleaned)
+
+
+def _recommended_challenge_p_items(st: ProduceState) -> list[str]:
+    if st.idol:
+        recs = produce_master.recommend_challenge_p_items(st.idol)
+        if recs:
+            return recs
+    primary_stat = max(("vo", "da", "vi"), key=lambda k: float(st.stat_weights.get(k, 1.0)))
+    return produce_master.recommend_challenge_p_items(
+        "",
+        plan=st.plan or "センス",
+        specialty=st.specialty,
+        family=st.family,
+        primary_stat=primary_stat,
+    )
+
+
+def _score_setup_slot_card(e: El, nearby_texts: Sequence[str], *, target_plan: str) -> tuple[float, float, float]:
+    """Score a candidate support card / memory in `support_picker` or `memory_picker`."""
+    combined = " ".join([_clean(e.text), *(_clean(t) for t in nearby_texts)])
+    score = 5.0 if e.kind in ("button", "tile") else 0.0
+    if target_plan:
+        if target_plan in combined:
+            score += 50.0
+        for other_plan in ("センス", "ロジック", "アノマリー"):
+            if other_plan != target_plan and other_plan in combined:
+                score -= 200.0
+    if "プラン適正" in combined or "プ適正" in combined:
+        score += 20.0
+    if "SSR" in combined.upper():
+        score += 40.0
+    elif "SR" in combined.upper():
+        score += 20.0
+    elif re.search(r"(?<![A-Z])R(?![A-Z])", combined.upper()):
+        score += 5.0
+    if m_lv := _SETUP_CARD_LV_RE.search(combined):
+        score += min(100, int(m_lv.group(1))) * 0.5
+    if m_rank := _SETUP_MEMORY_RANK_RE.search(combined.upper()):
+        score += _MEMORY_RANK_SCORES.get(m_rank.group(1).upper(), 0.0)
+    return (score, -round(e.centre[1], 2), -round(e.centre[0], 2))
 
 
 def _base_card_name(name: str | None) -> str:
@@ -1716,6 +1810,12 @@ class ProduceState:
     tokubetsu_pending_cost: int | None = None
     setup_preset_cycles: dict[str, int] = field(default_factory=dict)
     setup_presets_checked: dict[str, list[str]] = field(default_factory=dict)
+    setup_slot_fill_attempts: dict[str, int] = field(default_factory=dict)
+    target_preset: int | None = 20
+    setup_challenge_items_done: bool = False
+    setup_challenge_slot_idx: int = 0
+    setup_challenge_picking_item: str = ""
+    setup_challenge_equipped: list[str] = field(default_factory=list)
     setup_idol_steps: int = 0
     setup_idol_seen: list[str] = field(default_factory=list)
     setup_idol_dir: str = "next"
@@ -4219,17 +4319,417 @@ def scout_scene(
             result["parsed"]["ap_before"] = ap_before
             result["parsed"]["ap_after"] = ap_after
             result["parsed"]["ap_sufficient"] = ap_ok
-            if ap_ok:
-                start_el = _find_any(v, ("プロデュース開始",), ("button", "text"))
-                pt = list(start_el.centre) if start_el is not None else list(SETUP_NEXT_POINT)
-                result["recommendation"] = {"action": "start_produce", "step": step_tag}
+            if not ap_ok:
+                result["recommendation"] = {"action": "stop_insufficient_ap", "step": step_tag}
+                return result
+
+            cleaned_step4 = _clean(joined_wizard)
+            has_challenge_section = (
+                "チャレンジPアイテム" in cleaned_step4
+                or "チャレンジアイテム" in cleaned_step4
+                or "通常SPレッスン上限" in cleaned_step4
+                or "通常・SPレッスン上限" in joined_wizard
+            )
+            total_cap: int | None = None
+            if m_cap := _CHALLENGE_TOTAL_RE.search(cleaned_step4):
+                total_cap = int(m_cap.group(1))
+            elif m_cap := _CHALLENGE_TOTAL_RE.search(joined_wizard):
+                total_cap = int(m_cap.group(1))
+            result["parsed"]["challenge_total_cap"] = total_cap
+
+            empty_challenge_slots = sorted(
+                (
+                    e
+                    for e in v.elements
+                    if e.kind in ("button", "text", "icon", "tile")
+                    and e.state != "dim"
+                    and e.centre[0] < 0.55
+                    and 0.45 <= e.centre[1] <= 0.78
+                    and not any(tok in _clean(e.text) for tok in ("獲得量上昇", "上昇アイテム", "使う"))
+                    and _clean(e.text) in ("1", "2", "3", "+", "＋", "未装備", "空き", "空", "空き枠", "未設定")
+                ),
+                key=lambda e: (round(e.centre[0], 2), round(e.centre[1], 2)),
+            )
+            challenge_btn = next(
+                (
+                    e
+                    for e in v.elements
+                    if e.kind in ("button", "text")
+                    and e.centre[0] < 0.55
+                    and not any(tok in _clean(e.text) for tok in ("獲得量上昇", "上昇アイテム", "使う"))
+                    and any(tok in _clean(e.text) for tok in ("チャレンジPアイテム", "チャレンジアイテム"))
+                ),
+                None,
+            )
+
+            if st.difficulty == "legend" and not st.setup_challenge_items_done and has_challenge_section:
+                if st.setup_challenge_slot_idx >= 3 or (
+                    total_cap is not None and total_cap >= 90 and not empty_challenge_slots
+                ):
+                    st.setup_challenge_items_done = True
+                elif (
+                    total_cap == 0
+                    or bool(empty_challenge_slots)
+                    or (0 < st.setup_challenge_slot_idx < 3 and (total_cap is None or total_cap < 90))
+                ):
+                    slot_num = min(3, st.setup_challenge_slot_idx + 1)
+                    if empty_challenge_slots:
+                        pick_idx = max(
+                            0,
+                            min(
+                                len(empty_challenge_slots) - 1,
+                                st.setup_challenge_slot_idx - (3 - len(empty_challenge_slots)),
+                            ),
+                        )
+                        target_slot_el = empty_challenge_slots[pick_idx]
+                        tap_label = target_slot_el.text
+                        tap_pt = list(target_slot_el.centre)
+                    elif challenge_btn is not None and st.setup_challenge_slot_idx == 0:
+                        tap_label = challenge_btn.text
+                        tap_pt = list(challenge_btn.centre)
+                    else:
+                        tap_label = f"チャレンジPアイテム {slot_num}"
+                        tap_pt = list(CHALLENGE_SLOT_POINTS[min(st.setup_challenge_slot_idx, 2)])
+                    result["parsed"]["challenge_items_empty"] = True
+                    result["parsed"]["challenge_slot"] = slot_num
+                    result["recommendation"] = {
+                        "action": "open_challenge_item_picker",
+                        "step": step_tag,
+                        "slot": slot_num,
+                    }
+                    result["planned_tap"] = {
+                        "label": tap_label,
+                        "point": tap_pt,
+                        "reason": f"open チャレンジPアイテム slot {slot_num} on step4_confirm (boost items untouched)",
+                    }
+                    return result
+
+            start_el = _find_any(v, ("プロデュース開始",), ("button", "text"))
+            pt = list(start_el.centre) if start_el is not None else list(SETUP_NEXT_POINT)
+            result["recommendation"] = {"action": "start_produce", "step": step_tag}
+            result["planned_tap"] = {
+                "label": "プロデュース開始",
+                "point": pt,
+                "reason": "start 定期公演『初』 レジェンド produce (boost items untouched)",
+            }
+            return result
+
+        if step_tag == "challenge_item_picker":
+            confirm_btn = next(
+                (
+                    e
+                    for e in v.elements
+                    if e.kind in ("button", "text")
+                    and e.centre[1] >= 0.72
+                    and _clean(e.text)
+                    in (
+                        _clean("決定"),
+                        _clean("決定する"),
+                        _clean("装備"),
+                        _clean("装備する"),
+                        _clean("選択"),
+                        _clean("選択する"),
+                    )
+                ),
+                None,
+            )
+            cancel_btn = next(
+                (
+                    e
+                    for e in v.elements
+                    if e.kind in ("button", "text")
+                    and e.centre[1] >= 0.72
+                    and "キャンセル" in _clean(e.text)
+                ),
+                None,
+            )
+            equipped_norms = {_norm_challenge_item_name(n) for n in st.setup_challenge_equipped if n}
+            skip_challenge_exact = {
+                _clean(w)
+                for w in (
+                    "チャレンジPアイテム",
+                    "チャレンジアイテム",
+                    "通常・SPレッスン上限",
+                    "通常SPレッスン上限",
+                    "ライバルスコア",
+                    "キャンセル",
+                    "決定",
+                    "決定する",
+                    "装備",
+                    "装備する",
+                    "選択",
+                    "選択する",
+                    "絞り込み",
+                    "絞込",
+                    "ソート",
+                    "並び替え",
+                    "詳細",
+                    "所持",
+                    "未所持",
+                    "外す",
+                    "選択中",
+                    "装備中",
+                    "編成中",
+                    "未設定",
+                    "合計",
+                )
+            }
+            equipped_markers = [
+                e for e in v.elements if any(tok in _clean(e.text) for tok in ("装備中", "編成中", "セット中", "未所持"))
+            ]
+
+            def _nearby_challenge_texts(el: El) -> list[str]:
+                ex, ey = el.centre
+                return [
+                    o.text
+                    for o in v.elements
+                    if o is not el and abs(o.centre[1] - ey) <= 0.08 and abs(o.centre[0] - ex) <= 0.30
+                ]
+
+            def _is_challenge_item_candidate(e: El) -> bool:
+                if e.kind not in ("tile", "button", "text") or e.state == "dim":
+                    return False
+                _, cy = e.centre
+                if not (0.12 <= cy <= 0.76):
+                    return False
+                ct = _clean(e.text)
+                if not ct or ct in skip_challenge_exact:
+                    return False
+                if any(
+                    bad in ct
+                    for bad in (
+                        "通常・SPレッスン上限",
+                        "通常SPレッスン上限",
+                        "ライバルスコア",
+                        "合計+",
+                        "合計＋",
+                        "キャンセル",
+                        "絞り込",
+                        "装備中",
+                        "編成中",
+                        "未所持",
+                        "Pアイテム詳細",
+                    )
+                ):
+                    return False
+                if _RENTAL_PAGE_RE.match(ct) or re.fullmatch(r"[+\-＋]\d+%?", ct):
+                    return False
+                if _norm_challenge_item_name(e.text) in equipped_norms:
+                    return False
+                ex, ey = e.centre
+                if any(abs(m.centre[1] - ey) <= 0.06 and abs(m.centre[0] - ex) <= 0.25 for m in equipped_markers):
+                    return False
+                return True
+
+            item_candidates = [e for e in v.elements if _is_challenge_item_candidate(e)]
+            selected_el = next((e for e in item_candidates if e.state == "selected"), None)
+            recs = _recommended_challenge_p_items(st)
+            rec_norms = [_norm_challenge_item_name(r) for r in recs]
+
+            def _challenge_item_rank(e: El) -> tuple[int, float, float, float]:
+                ne = _norm_challenge_item_name(e.text)
+                for idx, rn in enumerate(rec_norms):
+                    if rn and (ne == rn or rn in ne or (len(ne) >= 3 and ne in rn)):
+                        return (1000 - idx * 50, 1.0, -round(e.centre[1], 2), -round(e.centre[0], 2))
+                nearby = " ".join(_clean(t) for t in (e.text, *_nearby_challenge_texts(e)))
+                if "+30" in nearby or "＋30" in nearby or "SSR" in nearby.upper():
+                    tier_score = 400.0
+                elif "+20" in nearby or "＋20" in nearby:
+                    tier_score = 300.0
+                elif "の教科書" in nearby or "+10" in nearby or "＋10" in nearby or re.search(r"(?<![A-Z])R(?![A-Z])", nearby.upper()):
+                    tier_score = 200.0
+                else:
+                    tier_score = 100.0 if e.kind in ("tile", "button") else 50.0
+                return (int(tier_score), tier_score, -round(e.centre[1], 2), -round(e.centre[0], 2))
+
+            chosen_el = max(item_candidates, key=_challenge_item_rank) if item_candidates else None
+            has_selected = selected_el is not None or "選択中" in joined_wizard
+            confirm_ready = (
+                confirm_btn is not None
+                and confirm_btn.state != "dim"
+                and (confirm_btn.state == "primary" or has_selected)
+            )
+            chosen_matches_selected = (
+                chosen_el is None
+                or selected_el is None
+                or _norm_challenge_item_name(chosen_el.text) == _norm_challenge_item_name(selected_el.text)
+            )
+            result["parsed"]["recommended_items"] = recs
+            result["parsed"]["candidates"] = [c.text for c in item_candidates[:6]]
+            result["parsed"]["confirm_ready"] = confirm_ready
+
+            if confirm_ready and confirm_btn is not None and (chosen_matches_selected or bool(st.setup_challenge_picking_item)):
+                picked_name = (
+                    selected_el.text
+                    if selected_el is not None
+                    else (st.setup_challenge_picking_item or (chosen_el.text if chosen_el is not None else ""))
+                ).strip()
+                st.setup_challenge_picking_item = ""
+                if picked_name and _norm_challenge_item_name(picked_name) not in equipped_norms:
+                    st.setup_challenge_equipped.append(picked_name)
+                st.setup_challenge_slot_idx += 1
+                if st.setup_challenge_slot_idx >= 3:
+                    st.setup_challenge_items_done = True
+                result["recommendation"] = {
+                    "action": "confirm_challenge_item",
+                    "step": step_tag,
+                    "pick": picked_name,
+                    "slot": st.setup_challenge_slot_idx,
+                }
                 result["planned_tap"] = {
-                    "label": "プロデュース開始",
-                    "point": pt,
-                    "reason": "start 定期公演『初』 レジェンド produce (boost items untouched)",
+                    "label": confirm_btn.text,
+                    "point": list(confirm_btn.centre),
+                    "reason": f"confirm selected チャレンジPアイテム ({picked_name or confirm_btn.text})",
+                }
+                return result
+            if chosen_el is not None:
+                st.setup_challenge_picking_item = chosen_el.text.strip()
+                result["recommendation"] = {
+                    "action": "select_challenge_item",
+                    "step": step_tag,
+                    "pick": chosen_el.text,
+                }
+                result["planned_tap"] = {
+                    "label": chosen_el.text,
+                    "point": list(chosen_el.centre),
+                    "reason": f"select recommended チャレンジPアイテム ({chosen_el.text})",
+                }
+                return result
+            st.setup_challenge_picking_item = ""
+            st.setup_challenge_items_done = True
+            if cancel_btn is not None:
+                result["recommendation"] = {"action": "cancel_challenge_item_picker", "step": step_tag}
+                result["planned_tap"] = {
+                    "label": cancel_btn.text,
+                    "point": list(cancel_btn.centre),
+                    "reason": "no more equippable チャレンジPアイテム; close picker",
                 }
             else:
-                result["recommendation"] = {"action": "stop_insufficient_ap", "step": step_tag}
+                result["recommendation"] = {"action": "stop_challenge_items_done", "step": step_tag}
+            return result
+
+        if step_tag in ("support_picker", "memory_picker"):
+            confirm_btn = next(
+                (
+                    e
+                    for e in v.elements
+                    if e.kind in ("button", "text")
+                    and e.centre[1] >= 0.78
+                    and _clean(e.text) in (_clean("決定"), _clean("決定する"))
+                ),
+                None,
+            )
+            cancel_btn = next(
+                (
+                    e
+                    for e in v.elements
+                    if e.kind in ("button", "text")
+                    and e.centre[1] >= 0.78
+                    and "キャンセル" in _clean(e.text)
+                ),
+                None,
+            )
+            skip_slot_exact = _RENTAL_PICKER_SKIP_EXACT | {
+                _clean(w)
+                for w in (
+                    "サポートカード編成",
+                    "サポート編成",
+                    "サポートカード変更",
+                    "サポート変更",
+                    "サポート選択",
+                    "メモリー編成",
+                    "メモリー変更",
+                    "メモリー選択",
+                    "編成中",
+                    "上限解放",
+                    "所持",
+                    "SSR",
+                    "SR",
+                    "R",
+                    "プラン不一致",
+                    "プラ不一致",
+                    "不一致",
+                )
+            }
+            bad_badges = [
+                e
+                for e in v.elements
+                if any(tok in _clean(e.text) for tok in ("プラン不一致", "プラ不一致", "不一致", "編成中"))
+            ]
+
+            def _is_eligible_slot_card(e: El) -> bool:
+                if e.kind not in ("tile", "button", "text") or e.state == "dim":
+                    return False
+                if e.kind == "tile" and e.tile_class in ("card", "item", "drink"):
+                    return False
+                cx, cy = e.centre
+                if not (0.20 <= cy <= 0.77):
+                    return False
+                ct = _clean(e.text)
+                if not ct or ct in skip_slot_exact or _RENTAL_PAGE_RE.match(ct) or re.fullmatch(r"[+\-＋]\d+", ct):
+                    return False
+                if any(bad in ct for bad in _RENTAL_PICKER_BAD_SUBSTRINGS):
+                    return False
+                if any(m in ct for m in _PLAN_MISMATCH_MARKERS):
+                    return False
+                if any(abs(b.centre[1] - cy) <= 0.06 and abs(b.centre[0] - cx) <= 0.14 for b in bad_badges):
+                    return False
+                return True
+
+            def _nearby_slot_texts(el: El) -> list[str]:
+                ex, ey = el.centre
+                return [
+                    o.text
+                    for o in v.elements
+                    if o is not el and abs(o.centre[1] - ey) <= 0.08 and abs(o.centre[0] - ex) <= 0.22
+                ]
+
+            slot_candidates = sorted(
+                (e for e in v.elements if _is_eligible_slot_card(e)),
+                key=lambda e: _score_setup_slot_card(e, _nearby_slot_texts(e), target_plan=st.plan),
+                reverse=True,
+            )
+            has_selected_card = any(e.state == "selected" for e in slot_candidates) or "選択中" in joined_wizard
+            confirm_ready = (
+                confirm_btn is not None
+                and confirm_btn.state != "dim"
+                and (confirm_btn.state == "primary" or has_selected_card)
+            )
+            result["parsed"]["confirm_ready"] = confirm_ready
+            result["parsed"]["candidates"] = [c.text for c in slot_candidates[:6]]
+            is_mem = step_tag == "memory_picker"
+            if confirm_ready and confirm_btn is not None:
+                result["recommendation"] = {
+                    "action": "confirm_memory" if is_mem else "confirm_support",
+                    "step": step_tag,
+                }
+                result["planned_tap"] = {
+                    "label": confirm_btn.text,
+                    "point": list(confirm_btn.centre),
+                    "reason": f"confirm selected {'memory' if is_mem else 'support'} card (決定)",
+                }
+            elif slot_candidates:
+                pick = slot_candidates[0]
+                result["recommendation"] = {
+                    "action": "select_memory_card" if is_mem else "select_support_card",
+                    "step": step_tag,
+                    "pick": pick.text,
+                }
+                result["planned_tap"] = {
+                    "label": pick.text,
+                    "point": list(pick.centre),
+                    "reason": f"select compatible {'memory' if is_mem else 'support'} card ({pick.text})",
+                }
+            elif cancel_btn is not None:
+                result["recommendation"] = {
+                    "action": "cancel_memory_picker" if is_mem else "cancel_support_picker",
+                    "step": step_tag,
+                }
+                result["planned_tap"] = {
+                    "label": cancel_btn.text,
+                    "point": list(cancel_btn.centre),
+                    "reason": f"no compatible {'memory' if is_mem else 'support'} card found; cancel",
+                }
             return result
 
         if step_tag == "rental_picker":
@@ -4342,12 +4842,8 @@ def scout_scene(
             preset_index = _extract_setup_preset_index(v)
             if preset_index is not None:
                 result["parsed"]["preset"] = preset_index
-            preset_total: int | None = None
-            if preset_index is not None and "/" in preset_index:
-                try:
-                    preset_total = int(preset_index.split("/", 1)[1])
-                except ValueError:
-                    preset_total = None
+            preset_ratio = _parse_preset_ratio(preset_index)
+            preset_total = preset_ratio[1] if preset_ratio is not None else None
 
             def _record_checked_preset() -> list[str]:
                 checked = st.setup_presets_checked.setdefault(step_tag, [])
@@ -4363,42 +4859,17 @@ def scout_scene(
                 return False
 
             cleaned_joined = _clean(joined_wizard)
-            has_plan_mismatch = any(m in cleaned_joined for m in _PLAN_MISMATCH_MARKERS) or any(
-                0.45 <= e.centre[1] <= 0.80 and any(m in _clean(e.text) for m in _PLAN_MISMATCH_MARKERS)
-                for e in v.elements
+            mismatch_el = next(
+                (
+                    e
+                    for e in v.elements
+                    if 0.45 <= e.centre[1] <= 0.80 and any(m in _clean(e.text) for m in _PLAN_MISMATCH_MARKERS)
+                ),
+                None,
             )
+            has_plan_mismatch = mismatch_el is not None or any(m in cleaned_joined for m in _PLAN_MISMATCH_MARKERS)
             if has_plan_mismatch:
                 result["parsed"]["plan_mismatch"] = True
-                checked = _record_checked_preset()
-                cycles = st.setup_preset_cycles.get(step_tag, 0)
-                if _presets_exhausted(cycles, checked):
-                    rec_stop: dict[str, Any] = {
-                        "action": "stop_no_matching_preset",
-                        "step": step_tag,
-                        "reason": "plan_mismatch",
-                        "plan": st.plan,
-                        "checked_presets": list(checked),
-                    }
-                    if preset_index is not None:
-                        rec_stop["preset"] = preset_index
-                    result["recommendation"] = rec_stop
-                    return result
-                st.setup_preset_cycles[step_tag] = cycles + 1
-                rec_next: dict[str, Any] = {
-                    "action": "next_setup_preset",
-                    "step": step_tag,
-                    "reason": "plan_mismatch",
-                }
-                if preset_index is not None:
-                    rec_next["preset"] = preset_index
-                result["recommendation"] = rec_next
-                result["planned_tap"] = {
-                    "label": "次の編成 ›",
-                    "point": list(SETUP_PRESET_SWIPE_START),
-                    "drag_to": list(SETUP_PRESET_SWIPE_END),
-                    "reason": f"swipe saved preset carousel to clear plan mismatch ({step_tag})",
-                }
-                return result
             rental_slot = next(
                 (
                     e for e in v.elements
@@ -4408,74 +4879,286 @@ def scout_scene(
                 ),
                 None,
             )
-            if rental_slot is not None:
-                result["parsed"]["empty_rental_slot"] = True
-                result["recommendation"] = {
-                    "action": "open_rental_picker",
-                    "step": step_tag,
-                }
-                result["planned_tap"] = {
-                    "label": rental_slot.text,
-                    "point": list(rental_slot.centre),
-                    "reason": f"open empty friend rental slot ({step_tag})",
-                }
-                return result
-            if next_el is not None and next_el.state == "dim":
-                result["parsed"]["next_disabled"] = True
-                checked = _record_checked_preset()
-                cycles = st.setup_preset_cycles.get(step_tag, 0)
-                if _presets_exhausted(cycles, checked):
-                    rec_stop_dim: dict[str, Any] = {
+
+            # Slot 20/20-only management mode (default target_preset=20):
+            # NEVER edit or reset presets 1..19; swipe via shortest path toward 20/20 first.
+            if st.target_preset is not None and preset_ratio is not None:
+                cur_slot, total_slots = preset_ratio
+                target_slot = min(max(1, int(st.target_preset)), total_slots)
+                result["parsed"]["target_preset"] = f"{target_slot}/{total_slots}"
+                if cur_slot != target_slot:
+                    cycles = st.setup_preset_cycles.get(step_tag, 0)
+                    if cycles >= SETUP_PRESET_MAX_CYCLES:
+                        result["recommendation"] = {
+                            "action": "stop_no_matching_preset",
+                            "step": step_tag,
+                            "reason": "preset_navigation_exhausted",
+                            "plan": st.plan,
+                            "preset": preset_index,
+                            "target_preset": f"{target_slot}/{total_slots}",
+                        }
+                        return result
+                    fwd = (target_slot - cur_slot) % total_slots
+                    bwd = (cur_slot - target_slot) % total_slots
+                    use_prev = bwd <= fwd
+                    st.setup_preset_cycles[step_tag] = cycles + 1
+                    result["recommendation"] = {
+                        "action": "prev_setup_preset" if use_prev else "next_setup_preset",
+                        "step": step_tag,
+                        "reason": f"navigate_to_preset_{target_slot}",
+                        "preset": preset_index,
+                        "target_preset": f"{target_slot}/{total_slots}",
+                    }
+                    result["planned_tap"] = {
+                        "label": "‹ 前の編成" if use_prev else "次の編成 ›",
+                        "point": list(SETUP_PRESET_PREV_SWIPE_START if use_prev else SETUP_PRESET_SWIPE_START),
+                        "drag_to": list(SETUP_PRESET_PREV_SWIPE_END if use_prev else SETUP_PRESET_SWIPE_END),
+                        "reason": f"swipe preset carousel toward {target_slot}/{total_slots} from {preset_index} ({step_tag})",
+                    }
+                    return result
+
+                # Verified on target slot 20/20: safe to fill rental, empty slots, and replace mismatched cards.
+                st.setup_preset_cycles.pop(step_tag, None)
+                st.setup_presets_checked.pop(step_tag, None)
+                if rental_slot is not None:
+                    result["parsed"]["empty_rental_slot"] = True
+                    result["recommendation"] = {"action": "open_rental_picker", "step": step_tag}
+                    result["planned_tap"] = {
+                        "label": rental_slot.text,
+                        "point": list(rental_slot.centre),
+                        "reason": f"open empty friend rental slot on {preset_index} ({step_tag})",
+                    }
+                    return result
+
+                is_mem_step = step_tag == "step3_memory"
+                picker_action = "open_memory_picker" if is_mem_step else "open_support_picker"
+                slot_prefix = "メモリー" if is_mem_step else "サポート"
+
+                if has_plan_mismatch:
+                    result["parsed"]["plan_mismatch"] = True
+                    attempts = st.setup_slot_fill_attempts.get(step_tag, 0)
+                    if attempts >= 8:
+                        result["recommendation"] = {
+                            "action": "stop_no_matching_preset",
+                            "step": step_tag,
+                            "reason": "plan_mismatch",
+                            "plan": st.plan,
+                            "preset": preset_index,
+                        }
+                        return result
+                    st.setup_slot_fill_attempts[step_tag] = attempts + 1
+                    tap_pt = (
+                        list(mismatch_el.centre)
+                        if mismatch_el is not None
+                        else list((STEP3_MEMORY_SLOT_POINTS if is_mem_step else STEP2_SUPPORT_SLOT_POINTS)[attempts % 3])
+                    )
+                    tap_lbl = mismatch_el.text if mismatch_el is not None else f"{slot_prefix}{(attempts % 3) + 1}"
+                    result["recommendation"] = {
+                        "action": picker_action,
+                        "step": step_tag,
+                        "reason": "plan_mismatch",
+                        "preset": preset_index,
+                    }
+                    result["planned_tap"] = {
+                        "label": tap_lbl,
+                        "point": tap_pt,
+                        "reason": f"replace mismatched {step_tag} card on {preset_index}",
+                    }
+                    return result
+
+                empty_slot_el = next(
+                    (
+                        e
+                        for e in sorted(v.elements, key=lambda el: (round(el.centre[1], 2), round(el.centre[0], 2)))
+                        if e.kind in ("button", "text", "icon", "tile")
+                        and e.state != "dim"
+                        and 0.45 <= e.centre[1] <= 0.76
+                        and not (e.centre[0] <= 0.25 and e.centre[1] <= 0.56 and _SETUP_PRESET_INDEX_RE.search(_clean(e.text)))
+                        and "レンタル" not in _clean(e.text)
+                        and _clean(e.text) in _STEP3_EMPTY_SLOT_TOKENS
+                    ),
+                    None,
+                )
+                if empty_slot_el is not None:
+                    result["parsed"]["empty_slot"] = True
+                    attempts = st.setup_slot_fill_attempts.get(step_tag, 0)
+                    if attempts >= 8:
+                        result["recommendation"] = {
+                            "action": "stop_no_matching_preset",
+                            "step": step_tag,
+                            "reason": "empty_slot_loop",
+                            "plan": st.plan,
+                            "preset": preset_index,
+                        }
+                        return result
+                    st.setup_slot_fill_attempts[step_tag] = attempts + 1
+                    result["recommendation"] = {
+                        "action": picker_action,
+                        "step": step_tag,
+                        "reason": "empty_slot",
+                        "preset": preset_index,
+                    }
+                    result["planned_tap"] = {
+                        "label": empty_slot_el.text or f"{slot_prefix}1",
+                        "point": list(empty_slot_el.centre),
+                        "reason": f"fill empty {step_tag} position on {preset_index}",
+                    }
+                    return result
+
+                if is_mem_step and _is_step3_memory_preset_empty(v):
+                    result["parsed"]["empty_memory_preset"] = True
+                    attempts = st.setup_slot_fill_attempts.get(step_tag, 0)
+                    if attempts < len(STEP3_MEMORY_SLOT_POINTS):
+                        st.setup_slot_fill_attempts[step_tag] = attempts + 1
+                        result["recommendation"] = {
+                            "action": picker_action,
+                            "step": step_tag,
+                            "reason": "empty_preset",
+                            "preset": preset_index,
+                        }
+                        result["planned_tap"] = {
+                            "label": f"メモリー{attempts + 1}",
+                            "point": list(STEP3_MEMORY_SLOT_POINTS[attempts]),
+                            "reason": f"populate empty memory preset on {preset_index}",
+                        }
+                        return result
+
+                if next_el is not None and next_el.state == "dim":
+                    result["parsed"]["next_disabled"] = True
+                    attempts = st.setup_slot_fill_attempts.get(step_tag, 0)
+                    slot_pts = STEP3_MEMORY_SLOT_POINTS if is_mem_step else STEP2_SUPPORT_SLOT_POINTS
+                    if attempts < len(slot_pts):
+                        st.setup_slot_fill_attempts[step_tag] = attempts + 1
+                        result["recommendation"] = {
+                            "action": picker_action,
+                            "step": step_tag,
+                            "reason": "next_disabled",
+                            "preset": preset_index,
+                        }
+                        result["planned_tap"] = {
+                            "label": f"{slot_prefix}{attempts + 1}",
+                            "point": list(slot_pts[attempts]),
+                            "reason": f"fill {step_tag} position on {preset_index} because 次へ is disabled",
+                        }
+                        return result
+                    result["recommendation"] = {
                         "action": "stop_no_matching_preset",
                         "step": step_tag,
                         "reason": "next_disabled",
                         "plan": st.plan,
-                        "checked_presets": list(checked),
+                        "preset": preset_index,
                     }
-                    if preset_index is not None:
-                        rec_stop_dim["preset"] = preset_index
-                    result["recommendation"] = rec_stop_dim
                     return result
-                st.setup_preset_cycles[step_tag] = cycles + 1
-                rec_next_dim: dict[str, Any] = {
-                    "action": "next_setup_preset",
-                    "step": step_tag,
-                    "reason": "next_disabled",
-                }
-                if preset_index is not None:
-                    rec_next_dim["preset"] = preset_index
-                result["recommendation"] = rec_next_dim
-                result["planned_tap"] = {
-                    "label": "次の編成 ›",
-                    "point": list(SETUP_PRESET_SWIPE_START),
-                    "drag_to": list(SETUP_PRESET_SWIPE_END),
-                    "reason": f"swipe saved preset carousel because 次へ is disabled ({step_tag})",
-                }
-                return result
-            if step_tag == "step3_memory" and _is_step3_memory_preset_empty(v):
-                result["parsed"]["empty_memory_preset"] = True
-                checked = _record_checked_preset()
-                cycles = st.setup_preset_cycles.get(step_tag, 0)
-                if not _presets_exhausted(cycles, checked):
+
+                st.setup_slot_fill_attempts.pop(step_tag, None)
+            else:
+                # Read-only cycling mode (`target_preset=None` or missing preset counter):
+                # NEVER tap any slot-edit or `リセット` button.
+                if has_plan_mismatch:
+                    result["parsed"]["plan_mismatch"] = True
+                    checked = _record_checked_preset()
+                    cycles = st.setup_preset_cycles.get(step_tag, 0)
+                    if _presets_exhausted(cycles, checked):
+                        rec_stop: dict[str, Any] = {
+                            "action": "stop_no_matching_preset",
+                            "step": step_tag,
+                            "reason": "plan_mismatch",
+                            "plan": st.plan,
+                            "checked_presets": list(checked),
+                        }
+                        if preset_index is not None:
+                            rec_stop["preset"] = preset_index
+                        result["recommendation"] = rec_stop
+                        return result
                     st.setup_preset_cycles[step_tag] = cycles + 1
-                    rec_next_empty: dict[str, Any] = {
+                    rec_next: dict[str, Any] = {
                         "action": "next_setup_preset",
                         "step": step_tag,
-                        "reason": "empty_preset",
+                        "reason": "plan_mismatch",
                     }
                     if preset_index is not None:
-                        rec_next_empty["preset"] = preset_index
-                    result["recommendation"] = rec_next_empty
+                        rec_next["preset"] = preset_index
+                    result["recommendation"] = rec_next
                     result["planned_tap"] = {
                         "label": "次の編成 ›",
                         "point": list(SETUP_PRESET_SWIPE_START),
                         "drag_to": list(SETUP_PRESET_SWIPE_END),
-                        "reason": f"swipe saved preset carousel to skip empty memory preset ({step_tag})",
+                        "reason": f"swipe saved preset carousel to clear plan mismatch ({step_tag})",
                     }
                     return result
-            st.setup_preset_cycles.pop(step_tag, None)
-            st.setup_presets_checked.pop(step_tag, None)
+                if rental_slot is not None:
+                    result["parsed"]["empty_rental_slot"] = True
+                    result["recommendation"] = {
+                        "action": "open_rental_picker",
+                        "step": step_tag,
+                    }
+                    result["planned_tap"] = {
+                        "label": rental_slot.text,
+                        "point": list(rental_slot.centre),
+                        "reason": f"open empty friend rental slot ({step_tag})",
+                    }
+                    return result
+                if next_el is not None and next_el.state == "dim":
+                    result["parsed"]["next_disabled"] = True
+                    checked = _record_checked_preset()
+                    cycles = st.setup_preset_cycles.get(step_tag, 0)
+                    if _presets_exhausted(cycles, checked):
+                        rec_stop_dim: dict[str, Any] = {
+                            "action": "stop_no_matching_preset",
+                            "step": step_tag,
+                            "reason": "next_disabled",
+                            "plan": st.plan,
+                            "checked_presets": list(checked),
+                        }
+                        if preset_index is not None:
+                            rec_stop_dim["preset"] = preset_index
+                        result["recommendation"] = rec_stop_dim
+                        return result
+                    st.setup_preset_cycles[step_tag] = cycles + 1
+                    rec_next_dim: dict[str, Any] = {
+                        "action": "next_setup_preset",
+                        "step": step_tag,
+                        "reason": "next_disabled",
+                    }
+                    if preset_index is not None:
+                        rec_next_dim["preset"] = preset_index
+                    result["recommendation"] = rec_next_dim
+                    result["planned_tap"] = {
+                        "label": "次の編成 ›",
+                        "point": list(SETUP_PRESET_SWIPE_START),
+                        "drag_to": list(SETUP_PRESET_SWIPE_END),
+                        "reason": f"swipe saved preset carousel because 次へ is disabled ({step_tag})",
+                    }
+                    return result
+                if step_tag == "step3_memory" and _is_step3_memory_preset_empty(v):
+                    result["parsed"]["empty_memory_preset"] = True
+                    checked = _record_checked_preset()
+                    cycles = st.setup_preset_cycles.get(step_tag, 0)
+                    if not _presets_exhausted(cycles, checked):
+                        st.setup_preset_cycles[step_tag] = cycles + 1
+                        rec_next_empty: dict[str, Any] = {
+                            "action": "next_setup_preset",
+                            "step": step_tag,
+                            "reason": "empty_preset",
+                        }
+                        if preset_index is not None:
+                            rec_next_empty["preset"] = preset_index
+                        result["recommendation"] = rec_next_empty
+                        result["planned_tap"] = {
+                            "label": "次の編成 ›",
+                            "point": list(SETUP_PRESET_SWIPE_START),
+                            "drag_to": list(SETUP_PRESET_SWIPE_END),
+                            "reason": f"swipe saved preset carousel to skip empty memory preset ({step_tag})",
+                        }
+                        return result
+                st.setup_preset_cycles.pop(step_tag, None)
+                st.setup_presets_checked.pop(step_tag, None)
         if step_tag == "step1_idol":
+            st.setup_challenge_items_done = False
+            st.setup_challenge_slot_idx = 0
+            st.setup_challenge_picking_item = ""
+            st.setup_challenge_equipped.clear()
+            st.setup_slot_fill_attempts.clear()
             header_info = _parse_step1_idol_header(v)
             if header_info is not None:
                 result["parsed"]["detected_idol"] = header_info.character_name
@@ -5217,6 +5900,7 @@ _MODERATE_SETTLE_ACTIONS: frozenset[str] = frozenset({
     "enter_produce",
     "start_produce",
     "next_setup_preset",
+    "prev_setup_preset",
     "confirm_choice",
     "confirm_card",
     "confirm_drink",
@@ -5529,6 +6213,11 @@ async def produce_play(r: Run) -> str:
     deals = max(4, int(r.args.get("deals", "16") or "16"))
     think = max(0.25, float(r.args.get("think", "1") or "1"))
     plan = str(r.args.get("plan", "") or "").strip()
+    raw_target_preset = r.args.get("target_preset", 20)
+    if raw_target_preset in (None, "", "none", "None", "0", 0):
+        target_preset: int | None = None
+    else:
+        target_preset = int(raw_target_preset)
 
     guard = ProduceGuard()
     state = ProduceState(
@@ -5538,6 +6227,7 @@ async def produce_play(r: Run) -> str:
         idol=idol,
         plan=plan,
         dry_run=dry_run,
+        target_preset=target_preset,
     )
     data_dir = _data_dir_for(r)
     run_file = save_run(data_dir, state)
@@ -5953,7 +6643,7 @@ async def produce_play(r: Run) -> str:
                         supply_gift_streak += 1
                     else:
                         supply_gift_streak = 0
-                    if screen == "setup_wizard" and rec_action == "next_setup_preset" and preset_tag:
+                    if screen == "setup_wizard" and rec_action in ("next_setup_preset", "prev_setup_preset") and preset_tag:
                         cues = (*cues, f"preset:{preset_tag}")
                         coarse_label = f"{label_clean}@{preset_tag}"
                     elif screen == "setup_wizard" and rec_action in ("next_idol", "prev_idol") and idol_tag:

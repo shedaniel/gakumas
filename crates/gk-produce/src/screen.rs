@@ -2997,12 +2997,41 @@ fn detect_card_action_announcement(
 
 // ───────────────────────────── screen classifier helpers ─────────────────────────────
 
+fn has_picker_bottom_cancel_confirm(items: &[SceneItem]) -> (bool, bool) {
+    let has_cancel = items.iter().any(|e| {
+        matches!(e.kind.as_str(), "button" | "text")
+            && e.centre()[1] >= 0.72
+            && clean_text(&e.text).contains("キャンセル")
+    });
+    let has_confirm = items.iter().any(|e| {
+        matches!(e.kind.as_str(), "button" | "text")
+            && e.centre()[1] >= 0.72
+            && matches!(
+                clean_text(&e.text).as_str(),
+                "決定" | "決定する" | "装備" | "装備する" | "選択" | "選択する"
+            )
+    });
+    (has_cancel, has_confirm)
+}
+
 fn has_setup_wizard_chrome(items: &[SceneItem], joined: &str) -> bool {
     if SETUP_WIZARD_STEPS
         .iter()
         .any(|&(lbl, _)| joined.contains(&clean_text(lbl)))
     {
         return true;
+    }
+    let (has_bottom_cancel, has_bottom_confirm) = has_picker_bottom_cancel_confirm(items);
+    let has_explicit_wiz_btn = joined.contains("おまかせ")
+        || joined.contains("リセット")
+        || joined.contains("レンタルのみ")
+        || joined.contains("プロデュース開始")
+        || joined.contains("育成情報")
+        || items.iter().any(|e| {
+            e.kind == "button" && clean_text(&e.text) == "次へ" && e.centre()[1] >= 0.78
+        });
+    if has_bottom_cancel && has_bottom_confirm && !has_explicit_wiz_btn {
+        return false;
     }
     if joined.contains("アイドル選択")
         || (joined.contains("サポート選択") && !joined.contains("レンタルサポート"))
@@ -3116,6 +3145,9 @@ fn detect_rental_picker_title(items: &[SceneItem], joined: &str) -> Option<Strin
     if items.iter().any(|e| e.kind == "dialog") {
         return None;
     }
+    if is_non_rental_support_slot_picker(items, joined) {
+        return None;
+    }
     for &title in RENTAL_PICKER_TITLES {
         if joined.contains(&clean_text(title)) {
             return Some(title.to_string());
@@ -3190,6 +3222,182 @@ fn detect_rental_picker_title(items: &[SceneItem], joined: &str) -> Option<Strin
         && (has_friend_list_cue || has_top_stat_bar)
     {
         return Some("フレンドサポート選択".to_string());
+    }
+    None
+}
+
+fn is_non_rental_support_slot_picker(items: &[SceneItem], joined: &str) -> bool {
+    let has_rental_or_friend = [
+        "レンタル",
+        "フォロー",
+        "フォロ-",
+        "フォロワー",
+        "ゲスト",
+        "フレンド",
+        "リスト更新",
+        "編成詳細",
+        "プラン適正",
+        "プ適正",
+    ]
+    .iter()
+    .any(|&w| joined.contains(&clean_text(w)))
+        || items.iter().any(|e| has_plv_token(&clean_text(&e.text)));
+    if has_rental_or_friend {
+        return false;
+    }
+    let has_slot_picker_cue = ["編成中", "所持", "上限解放", "外す"]
+        .iter()
+        .any(|&w| joined.contains(&clean_text(w)));
+    has_slot_picker_cue && joined.contains(&clean_text("サポートカード選択"))
+}
+
+fn detect_challenge_item_picker(items: &[SceneItem], joined: &str) -> Option<String> {
+    if [
+        "スキルカード詳細",
+        "Pアイテム詳細",
+        "Pドリンク詳細",
+        "フォロー確認",
+        "再挑戦確認",
+        "受け取るPアイテム",
+        "Pアイテム獲得",
+        "受け取るPドリンク",
+        "Pドリンク選択",
+        "Pドリンク獲得",
+        "スキルカード選択",
+        "スキルカード獲得",
+        "相談を終了",
+        "相談終了",
+    ]
+    .iter()
+    .any(|&w| joined.contains(&clean_text(w)))
+    {
+        return None;
+    }
+
+    let has_challenge_title = joined.contains(&clean_text("チャレンジPアイテム"))
+        || joined.contains(&clean_text("チャレンジアイテム"))
+        || joined.contains(&clean_text("チャレジPアイテム"));
+    let has_challenge_stats = joined.contains(&clean_text("通常・SPレッスン上限"))
+        || joined.contains(&clean_text("通常SPレッスン上限"))
+        || joined.contains(&clean_text("ライバルスコア"));
+    if !has_challenge_title && !has_challenge_stats {
+        return None;
+    }
+
+    let (has_bottom_cancel, has_bottom_confirm) = has_picker_bottom_cancel_confirm(items);
+    let matches_buttons = (has_bottom_cancel && has_bottom_confirm)
+        || (has_challenge_title
+            && (has_bottom_cancel || has_bottom_confirm)
+            && !joined.contains("プロデュース開始")
+            && !joined.contains("おまかせ"));
+    if !matches_buttons {
+        return None;
+    }
+
+    if !has_challenge_title && !joined.contains(&clean_text("ライバルスコア")) {
+        let is_rental_or_wizard = [
+            "レンタルサポート",
+            "レンタルメモリー",
+            "フォロー",
+            "フォロ-",
+            "おまかせ",
+            "プロデュース開始",
+        ]
+        .iter()
+        .any(|&w| joined.contains(&clean_text(w)))
+            || items.iter().any(|e| has_plv_token(&clean_text(&e.text)));
+        if is_rental_or_wizard {
+            return None;
+        }
+    }
+
+    Some("チャレンジPアイテム".to_string())
+}
+
+fn detect_support_picker_title(items: &[SceneItem], joined: &str) -> Option<String> {
+    if items.iter().any(|e| e.kind == "dialog")
+        || has_setup_wizard_chrome(items, joined)
+        || RENTAL_PICKER_IN_PRODUCE_EXCLUSIONS
+            .iter()
+            .any(|&w| joined.contains(&clean_text(w)))
+    {
+        return None;
+    }
+    let has_rental_or_friend = [
+        "レンタル",
+        "フォロー",
+        "フォロ-",
+        "フォロワー",
+        "ゲスト",
+        "フレンド",
+        "リスト更新",
+        "プラン適正",
+        "プ適正",
+    ]
+    .iter()
+    .any(|&w| joined.contains(&clean_text(w)))
+        || items.iter().any(|e| has_plv_token(&clean_text(&e.text)));
+    if has_rental_or_friend {
+        return None;
+    }
+    let (has_bottom_cancel, has_bottom_confirm) = has_picker_bottom_cancel_confirm(items);
+    if !(has_bottom_cancel || has_bottom_confirm) {
+        return None;
+    }
+    for &title in &[
+        "サポートカード編成",
+        "サポート編成",
+        "サポートカード変更",
+        "サポート変更",
+        "サポート選択",
+    ] {
+        if joined.contains(&clean_text(title)) {
+            return Some(title.to_string());
+        }
+    }
+    if is_non_rental_support_slot_picker(items, joined) {
+        return Some("サポートカード選択".to_string());
+    }
+    None
+}
+
+fn detect_memory_picker_title(items: &[SceneItem], joined: &str) -> Option<String> {
+    if items.iter().any(|e| e.kind == "dialog")
+        || has_setup_wizard_chrome(items, joined)
+        || RENTAL_PICKER_IN_PRODUCE_EXCLUSIONS
+            .iter()
+            .any(|&w| joined.contains(&clean_text(w)))
+        || ["メモリー生成", "メモリー獲得", "メモリーにするフォト"]
+            .iter()
+            .any(|&w| joined.contains(&clean_text(w)))
+    {
+        return None;
+    }
+    let has_rental_or_friend = [
+        "レンタル",
+        "フォロー",
+        "フォロ-",
+        "フォロワー",
+        "ゲスト",
+        "フレンド",
+        "リスト更新",
+        "プラン適正",
+        "プ適正",
+    ]
+    .iter()
+    .any(|&w| joined.contains(&clean_text(w)))
+        || items.iter().any(|e| has_plv_token(&clean_text(&e.text)));
+    if has_rental_or_friend {
+        return None;
+    }
+    let (has_bottom_cancel, has_bottom_confirm) = has_picker_bottom_cancel_confirm(items);
+    if !(has_bottom_cancel || has_bottom_confirm) {
+        return None;
+    }
+    for &title in &["メモリー編成", "メモリー変更", "メモリー選択"] {
+        if joined.contains(&clean_text(title)) {
+            return Some(title.to_string());
+        }
     }
     None
 }
@@ -3646,6 +3854,21 @@ pub fn inspect_produce_screen(
         );
     }
 
+    // 1c. Challenge P-item picker (`4. 最終確認` -> `チャレンジPアイテム` slot picker).
+    //     Must run before `SetupModal`, `DrinkPick`, `CardPick`, and `has_setup_wizard_chrome`.
+    if let Some(challenge_title) = detect_challenge_item_picker(items, &joined) {
+        let summary = format!("setup challenge item picker ({challenge_title})");
+        let mut info = make_screen_info(
+            ScreenKind::SetupWizard,
+            danger,
+            opts.in_consult,
+            vec![challenge_title, "challenge_item_picker".to_string()],
+            summary,
+        );
+        info.setup_step = Some("challenge_item_picker".to_string());
+        return info;
+    }
+
     // 2. Setup confirmation / settings modals.
     let mut modal_hits: Vec<String> = Vec::new();
     for &w in SETUP_MODAL_TITLES {
@@ -3911,6 +4134,30 @@ pub fn inspect_produce_screen(
             summary,
         );
         info.setup_step = Some("rental_picker".to_string());
+        return info;
+    }
+    if let Some(support_title) = detect_support_picker_title(items, &joined) {
+        let summary = format!("setup support picker ({support_title})");
+        let mut info = make_screen_info(
+            ScreenKind::SetupWizard,
+            danger,
+            opts.in_consult,
+            vec![support_title, "support_picker".to_string()],
+            summary,
+        );
+        info.setup_step = Some("support_picker".to_string());
+        return info;
+    }
+    if let Some(memory_title) = detect_memory_picker_title(items, &joined) {
+        let summary = format!("setup memory picker ({memory_title})");
+        let mut info = make_screen_info(
+            ScreenKind::SetupWizard,
+            danger,
+            opts.in_consult,
+            vec![memory_title, "memory_picker".to_string()],
+            summary,
+        );
+        info.setup_step = Some("memory_picker".to_string());
         return info;
     }
 

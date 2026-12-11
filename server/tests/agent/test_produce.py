@@ -1090,7 +1090,7 @@ def test_step2_support_plan_mismatch_cycles_preset_then_fills_rental_and_advance
     once enabled.
     """
     guard = ProduceGuard()
-    st = produce.ProduceState(run_id="test-step2-preset-cycle", dry_run=False)
+    st = produce.ProduceState(run_id="test-step2-preset-cycle", dry_run=False, target_preset=None)
 
     # Frame 1: live `step2_support` with `親愛度`, `プラ不一致`, dimmed `次へ`, and dropped `2.サポート選択` pill.
     mismatched_step2 = _view(
@@ -1164,6 +1164,7 @@ def test_step2_support_plan_mismatch_cycles_preset_then_fills_rental_and_advance
     st_exhausted = produce.ProduceState(
         run_id="test-step2-exhausted",
         dry_run=False,
+        target_preset=None,
         setup_preset_cycles={"step2_support": produce.SETUP_PRESET_MAX_CYCLES},
     )
     rep_stop = produce.scout_scene(mismatched_step2, state=st_exhausted, guard=guard)
@@ -1226,7 +1227,7 @@ def test_setup_preset_cycling_advances_past_6_presets_without_repeat_loop(tmp_pa
     ]
     r = FakeProduceRun(
         scenes,
-        args={"dry_run": "0", "max_steps": "25"},
+        args={"dry_run": "0", "max_steps": "25", "target_preset": ""},
         data_dir=tmp_path,
     )
     summary = asyncio.run(produce.produce_play(r))
@@ -1313,7 +1314,11 @@ def test_setup_preset_all_20_mismatched_stops_safely_with_checked_list(tmp_path:
         )
         for i in range(25)
     ]
-    r = FakeProduceRun(scenes, args={"dry_run": "0", "plan": "センス", "max_steps": "30"}, data_dir=tmp_path)
+    r = FakeProduceRun(
+        scenes,
+        args={"dry_run": "0", "plan": "センス", "max_steps": "30", "target_preset": ""},
+        data_dir=tmp_path,
+    )
     summary = asyncio.run(produce.produce_play(r))
     assert "stopped safely: no matching センス preset on step2_support" in summary
     assert "3/20" in summary and "20/20" in summary and "1/20" in summary and "2/20" in summary
@@ -7048,7 +7053,7 @@ def test_step1_idol_linear_carousel_reverses_at_right_end_and_stops_at_left_end(
 
 def test_step3_memory_empty_preset_swipes_until_populated_or_exhausted():
     guard = ProduceGuard()
-    st = produce.ProduceState(run_id="t-step3-empty", dry_run=False)
+    st = produce.ProduceState(run_id="t-step3-empty", dry_run=False, target_preset=None)
 
     # Empty preset 1/20 (`リセット` dimmed, empty `+` slots, no memory ranks) -> swipes to next preset.
     empty_step3 = _view(
@@ -7085,6 +7090,7 @@ def test_step3_memory_empty_preset_swipes_until_populated_or_exhausted():
     st_exhausted = produce.ProduceState(
         run_id="t-step3-exhausted",
         dry_run=False,
+        target_preset=None,
         setup_preset_cycles={"step3_memory": produce.SETUP_PRESET_MAX_CYCLES},
     )
     rep3 = produce.scout_scene(empty_step3, state=st_exhausted, guard=guard)
@@ -7991,6 +7997,315 @@ def test_tokubetsu_shido_compares_upgrade_vs_customize_delta():
     assert rep_b["screen"] == "consult"
     assert rep_b["recommendation"]["best"]["kind"] == "select_custom_card"
     assert rep_b["planned_tap"]["label"] == "ファンサ+"
+
+
+def test_recommend_challenge_p_items_exposed_to_python():
+    from gk.exam import produce_master
+    assert produce_master.recommend_challenge_p_items("葛城リーリヤ【Agitato】") == [
+        "メイクアップミラー",
+        "はつぼし手鏡（紫）",
+        "初星名刺ケース（橙）",
+    ]
+    other = produce_master.recommend_challenge_p_items("月村手毬")
+    assert len(other) == 3
+    assert all(isinstance(x, str) and x for x in other)
+
+    fallback = produce_master.recommend_challenge_p_items(
+        "",
+        plan="ロジック",
+        specialty="好印象",
+        family="review",
+        primary_stat="vo",
+    )
+    assert fallback == ["ボイスレコーダー", "初星チャーム（黄）", "初星名刺ケース（白）"]
+
+
+def test_step4_confirm_equips_challenge_p_items_and_never_touches_boost_items(tmp_path: Path):
+    guard = ProduceGuard()
+    st = produce.ProduceState(
+        run_id="t-step4-challenge",
+        idol="葛城リーリヤ【Agitato】",
+        difficulty="legend",
+        dry_run=False,
+    )
+
+    def _step4_view(total_cap: int, empty_boxes: tuple[str, ...], ts: float) -> View:
+        els = [
+            _el("button", "4. 最終確認", 0.05, 0.07, 0.25, 0.03, state="dim"),
+            _el("text", "葛城リーリヤ", 0.53, 0.12, 0.41, 0.04),
+            _el("button", "チャレンジPアイテム", 0.06, 0.48, 0.40, 0.04, state="secondary"),
+            _el("text", f"通常・SPレッスン上限 合計 +{total_cap}", 0.06, 0.53, 0.42, 0.03),
+            _el("text", "獲得量上昇アイテム", 0.55, 0.50, 0.35, 0.04),
+            _el("icon", "使う", 0.73, 0.68, 0.09, 0.07),
+            _el("icon", "使う", 0.85, 0.68, 0.09, 0.07),
+            _el("button", "プロデュース開始", 0.33, 0.83, 0.34, 0.06, state="primary"),
+            _el("button", "100→80", 0.37, 0.88, 0.25, 0.02, state="dim"),
+        ]
+        slot_x = {"1": 0.07, "2": 0.20, "3": 0.33}
+        for box in empty_boxes:
+            els.append(_el("button", box, slot_x[box], 0.66, 0.10, 0.08, state="secondary"))
+        return _view(*els, ts=ts)
+
+    def _picker_view(selected_name: str | None, ts: float, *, extra_items: tuple[str, ...] = ()) -> View:
+        items = extra_items or (
+            "ビジュアルの教科書",
+            "メイクアップミラー",
+            "はつぼし手鏡（紫）",
+            "初星名刺ケース（橙）",
+        )
+        els = [
+            _el("text", "チャレンジPアイテム", 0.08, 0.06, 0.45, 0.04),
+            _el("text", "通常・SPレッスン上限 +30", 0.10, 0.14, 0.65, 0.03),
+            _el("text", "ライバルスコア +8%", 0.10, 0.18, 0.55, 0.03),
+            _el("button", "キャンセル", 0.10, 0.85, 0.35, 0.06, state="secondary"),
+            _el(
+                "button",
+                "決定",
+                0.55,
+                0.85,
+                0.35,
+                0.06,
+                state="primary" if selected_name else "dim",
+            ),
+        ]
+        for idx, name in enumerate(items):
+            y = 0.28 + idx * 0.11
+            els.append(
+                El(
+                    "tile",
+                    (0.10, y, 0.78, 0.09),
+                    name,
+                    "selected" if name == selected_name else "secondary",
+                    False,
+                    "item",
+                )
+            )
+        return _view(*els, ts=ts)
+
+    # Slot 1: step4_confirm (`合計 +0`, boxes 1, 2, 3) -> taps slot `1` (never `獲得量上昇アイテム`).
+    s1 = _step4_view(0, ("1", "2", "3"), ts=1.0)
+    rep1 = produce.scout_scene(s1, state=st, guard=guard)
+    assert rep1["screen"] == "setup_wizard"
+    assert rep1["parsed"]["step"] == "step4_confirm"
+    assert rep1["recommendation"]["action"] == "open_challenge_item_picker"
+    assert rep1["planned_tap"]["label"] == "1"
+    assert rep1["planned_tap"]["point"][0] < 0.50
+    assert "獲得量上昇" not in rep1["planned_tap"]["label"]
+    assert guard.check_tap(s1, rep1["planned_tap"]["label"], rep1["planned_tap"]["reason"])["decision"] == "allow"
+
+    # Picker 1: selects `メイクアップミラー` first, then confirms `決定`.
+    p1_sel = _picker_view(None, ts=2.0)
+    rep_p1_sel = produce.scout_scene(p1_sel, state=st, guard=guard)
+    assert rep_p1_sel["parsed"]["step"] == "challenge_item_picker"
+    assert rep_p1_sel["recommendation"]["action"] == "select_challenge_item"
+    assert rep_p1_sel["planned_tap"]["label"] == "メイクアップミラー"
+    assert guard.check_tap(p1_sel, rep_p1_sel["planned_tap"]["label"], rep_p1_sel["planned_tap"]["reason"])["decision"] == "allow"
+
+    p1_conf = _picker_view("メイクアップミラー", ts=3.0)
+    rep_p1_conf = produce.scout_scene(p1_conf, state=st, guard=guard)
+    assert rep_p1_conf["recommendation"]["action"] == "confirm_challenge_item"
+    assert rep_p1_conf["planned_tap"]["label"] == "決定"
+    assert guard.check_tap(p1_conf, rep_p1_conf["planned_tap"]["label"], rep_p1_conf["planned_tap"]["reason"])["decision"] == "allow"
+
+    # Slot 2: step4_confirm (`合計 +30`, boxes 2, 3) -> taps slot `2`.
+    s2 = _step4_view(30, ("2", "3"), ts=4.0)
+    rep2 = produce.scout_scene(s2, state=st, guard=guard)
+    assert rep2["recommendation"]["action"] == "open_challenge_item_picker"
+    assert rep2["planned_tap"]["label"] == "2"
+
+    # Picker 2: avoids `メイクアップミラー`, selects `はつぼし手鏡（紫）`, confirms `決定`.
+    p2_sel = _picker_view(None, ts=5.0)
+    rep_p2_sel = produce.scout_scene(p2_sel, state=st, guard=guard)
+    assert rep_p2_sel["planned_tap"]["label"] == "はつぼし手鏡（紫）"
+    rep_p2_conf = produce.scout_scene(_picker_view("はつぼし手鏡（紫）", ts=6.0), state=st, guard=guard)
+    assert rep_p2_conf["recommendation"]["action"] == "confirm_challenge_item"
+
+    # Slot 3: step4_confirm (`合計 +60`, box 3) -> taps slot `3`.
+    s3 = _step4_view(60, ("3",), ts=7.0)
+    rep3 = produce.scout_scene(s3, state=st, guard=guard)
+    assert rep3["recommendation"]["action"] == "open_challenge_item_picker"
+    assert rep3["planned_tap"]["label"] == "3"
+
+    # Picker 3: selects `初星名刺ケース（橙）`, confirms `決定`.
+    rep_p3_sel = produce.scout_scene(_picker_view(None, ts=8.0), state=st, guard=guard)
+    assert rep_p3_sel["planned_tap"]["label"] == "初星名刺ケース（橙）"
+    rep_p3_conf = produce.scout_scene(_picker_view("初星名刺ケース（橙）", ts=9.0), state=st, guard=guard)
+    assert rep_p3_conf["recommendation"]["action"] == "confirm_challenge_item"
+    assert st.setup_challenge_items_done is True
+
+    # Final step4_confirm -> taps `プロデュース開始` (never touches `獲得量上昇アイテム`).
+    s_done = _step4_view(90, (), ts=10.0)
+    rep_done = produce.scout_scene(s_done, state=st, guard=guard)
+    assert rep_done["recommendation"]["action"] == "start_produce"
+    assert rep_done["planned_tap"]["label"] == "プロデュース開始"
+    assert guard.check_tap(s_done, rep_done["planned_tap"]["label"], rep_done["planned_tap"]["reason"])["decision"] == "allow"
+
+    # Fallback: when recommended SSRs aren't visible, picks `+30` SSR over `+20` / R item,
+    # and when no items remain, marks done and cancels cleanly.
+    st_fb = produce.ProduceState(run_id="t-step4-fb", idol="葛城リーリヤ【Agitato】", dry_run=False)
+    fb_picker = _view(
+        _el("text", "チャレンジPアイテム", 0.08, 0.06, 0.45, 0.04),
+        _el("text", "通常・SPレッスン上限 +30", 0.10, 0.14, 0.65, 0.03),
+        _el("text", "ライバルスコア +8%", 0.10, 0.18, 0.55, 0.03),
+        _el("button", "ビジュアルの教科書", 0.10, 0.30, 0.55, 0.08, state="secondary"),
+        _el("text", "通常・SPレッスン上限 +20", 0.68, 0.32, 0.25, 0.03),
+        _el("button", "別プランSSRアイテム", 0.10, 0.44, 0.55, 0.08, state="secondary"),
+        _el("text", "SSR 通常・SPレッスン上限 +30", 0.68, 0.46, 0.25, 0.03),
+        _el("button", "キャンセル", 0.10, 0.85, 0.35, 0.06, state="secondary"),
+        _el("button", "決定", 0.55, 0.85, 0.35, 0.06, state="dim"),
+    )
+    rep_fb = produce.scout_scene(fb_picker, state=st_fb, guard=guard)
+    assert rep_fb["planned_tap"]["label"] == "別プランSSRアイテム"
+
+    # If no items are available at all, marks done & cancels picker -> next step4 taps `プロデュース開始`.
+    st_empty_p = produce.ProduceState(run_id="t-step4-none", idol="葛城リーリヤ【Agitato】", dry_run=False)
+    empty_picker = _view(
+        _el("text", "チャレンジPアイテム", 0.08, 0.06, 0.45, 0.04),
+        _el("text", "ライバルスコア +8%", 0.10, 0.18, 0.55, 0.03),
+        _el("button", "キャンセル", 0.10, 0.85, 0.35, 0.06, state="secondary"),
+        _el("button", "決定", 0.55, 0.85, 0.35, 0.06, state="dim"),
+    )
+    rep_none = produce.scout_scene(empty_picker, state=st_empty_p, guard=guard)
+    assert rep_none["recommendation"]["action"] == "cancel_challenge_item_picker"
+    assert st_empty_p.setup_challenge_items_done is True
+    rep_start_after_cancel = produce.scout_scene(_step4_view(0, ("1", "2", "3"), ts=11.0), state=st_empty_p, guard=guard)
+    assert rep_start_after_cancel["recommendation"]["action"] == "start_produce"
+    assert rep_start_after_cancel["planned_tap"]["label"] == "プロデュース開始"
+
+
+def test_step2_support_and_step3_memory_slot_20_only_shortest_path_and_fill():
+    guard = ProduceGuard()
+    st = produce.ProduceState(
+        run_id="t-slot20-setup",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+    )
+    assert st.target_preset == 20
+
+    # 1. On `step2_support` at `1/20` (even with `プラン不一致`, `+`, and `リセット`),
+    #    must swipe PREV `(0.18, 0.670) -> (0.82, 0.670)` in 1 step toward `20/20` and NEVER edit 1/20!
+    step2_slot1 = _view(
+        _el("button", "2.サポート選択", 0.0537, 0.0708, 0.2519, 0.0312, state="dim"),
+        _el("button", "三1/20", 0.0556, 0.5333, 0.1685, 0.0271, state="dim"),
+        _el("button", "プラン不一致", 0.1556, 0.6771, 0.1870, 0.0229, state="primary"),
+        _el("button", "+", 0.45, 0.57, 0.10, 0.06, state="secondary"),
+        _el("button", "リセット", 0.5481, 0.7729, 0.1574, 0.0302, state="secondary"),
+        _el("button", "おまかせ", 0.7296, 0.7729, 0.2074, 0.0302, state="secondary"),
+        _el("button", "次へ", 0.3296, 0.8292, 0.3407, 0.0615, state="dim"),
+    )
+    rep_1 = produce.scout_scene(step2_slot1, state=st, guard=guard)
+    assert rep_1["parsed"]["step"] == "step2_support"
+    assert rep_1["recommendation"]["action"] == "prev_setup_preset"
+    assert rep_1["planned_tap"]["point"] == list(produce.SETUP_PRESET_PREV_SWIPE_START)
+    assert rep_1["planned_tap"]["drag_to"] == list(produce.SETUP_PRESET_PREV_SWIPE_END)
+    assert guard.check_tap(step2_slot1, rep_1["planned_tap"]["label"], rep_1["planned_tap"]["reason"])["decision"] == "allow"
+    # Verify guard also hard-blocks any direct slot edit on `1/20`.
+    with pytest.raises(produce.GuardBlocked):
+        guard.check_tap(step2_slot1, "リセット", "reset")
+    with pytest.raises(produce.GuardBlocked):
+        guard.check_tap(step2_slot1, "サポート1", "edit")
+
+    # 2. From `15/20` on `step2_support`, shortest path to `20/20` is NEXT `(0.82, 0.670) -> (0.18, 0.670)`.
+    step2_slot15 = _view(
+        _el("button", "2.サポート選択", 0.0537, 0.0708, 0.2519, 0.0312, state="dim"),
+        _el("button", "三15/20", 0.0556, 0.5333, 0.1685, 0.0271, state="dim"),
+        _el("button", "次へ", 0.3296, 0.8292, 0.3407, 0.0615, state="primary"),
+    )
+    rep_15 = produce.scout_scene(step2_slot15, state=st, guard=guard)
+    assert rep_15["recommendation"]["action"] == "next_setup_preset"
+    assert rep_15["planned_tap"]["point"] == list(produce.SETUP_PRESET_SWIPE_START)
+    assert rep_15["planned_tap"]["drag_to"] == list(produce.SETUP_PRESET_SWIPE_END)
+
+    # 3. Once on `20/20` (`step2_support`) with empty `+` slot -> opens `support_picker` (never `おまかせ`).
+    step2_slot20_empty = _view(
+        _el("button", "2.サポート選択", 0.0537, 0.0708, 0.2519, 0.0312, state="dim"),
+        _el("button", "三20/20", 0.0556, 0.5333, 0.1685, 0.0271, state="dim"),
+        _el("button", "+", 0.45, 0.57, 0.10, 0.06, state="secondary"),
+        _el("button", "リセット", 0.5481, 0.7729, 0.1574, 0.0302, state="secondary"),
+        _el("button", "おまかせ", 0.7296, 0.7729, 0.2074, 0.0302, state="secondary"),
+        _el("button", "次へ", 0.3296, 0.8292, 0.3407, 0.0615, state="dim"),
+    )
+    rep_20_empty = produce.scout_scene(step2_slot20_empty, state=st, guard=guard)
+    assert rep_20_empty["recommendation"]["action"] == "open_support_picker"
+    assert rep_20_empty["planned_tap"]["label"] == "+"
+    assert guard.check_tap(step2_slot20_empty, rep_20_empty["planned_tap"]["label"], rep_20_empty["planned_tap"]["reason"])["decision"] == "allow"
+
+    # 4. `support_picker` selects SSR high-level compatible card (avoiding `スキルカード詳細` tiles) then confirms `決定`.
+    support_picker = _view(
+        _el("text", "サポートカード編成", 0.06, 0.04, 0.38, 0.04),
+        _el("button", "SR Lv40 ロジックカード", 0.08, 0.28, 0.26, 0.12, state="secondary"),
+        _el("button", "SSR Lv60 センスあさり先生", 0.38, 0.28, 0.26, 0.12, state="secondary"),
+        El("tile", (0.70, 0.30, 0.12, 0.08), "夏夜に咲く思い出", "", False, "card"),
+        _el("button", "キャンセル", 0.12, 0.85, 0.34, 0.06, state="secondary"),
+        _el("button", "決定", 0.54, 0.85, 0.34, 0.06, state="dim"),
+    )
+    rep_sp = produce.scout_scene(support_picker, state=st, guard=guard)
+    assert rep_sp["parsed"]["step"] == "support_picker"
+    assert rep_sp["recommendation"]["action"] == "select_support_card"
+    assert rep_sp["planned_tap"]["label"] == "SSR Lv60 センスあさり先生"
+    assert guard.check_tap(support_picker, rep_sp["planned_tap"]["label"], rep_sp["planned_tap"]["reason"])["decision"] == "allow"
+
+    support_picker_sel = _view(
+        _el("text", "サポートカード編成", 0.06, 0.04, 0.38, 0.04),
+        _el("button", "SSR Lv60 センスあさり先生", 0.38, 0.28, 0.26, 0.12, state="selected"),
+        _el("button", "キャンセル", 0.12, 0.85, 0.34, 0.06, state="secondary"),
+        _el("button", "決定", 0.54, 0.85, 0.34, 0.06, state="primary"),
+    )
+    rep_sp_conf = produce.scout_scene(support_picker_sel, state=st, guard=guard)
+    assert rep_sp_conf["recommendation"]["action"] == "confirm_support"
+    assert rep_sp_conf["planned_tap"]["label"] == "決定"
+    assert guard.check_tap(support_picker_sel, rep_sp_conf["planned_tap"]["label"], rep_sp_conf["planned_tap"]["reason"])["decision"] == "allow"
+
+    # 5. Valid `20/20` on `step2_support` -> advances via `次へ`.
+    step2_slot20_ok = _view(
+        _el("button", "2.サポート選択", 0.0537, 0.0708, 0.2519, 0.0312, state="dim"),
+        _el("button", "三20/20", 0.0556, 0.5333, 0.1685, 0.0271, state="dim"),
+        _el("text", "レンタル", 0.8370, 0.6760, 0.1000, 0.0177),
+        _el("button", "次へ", 0.3296, 0.8292, 0.3407, 0.0615, state="primary"),
+    )
+    rep_20_ok = produce.scout_scene(step2_slot20_ok, state=st, guard=guard)
+    assert rep_20_ok["recommendation"]["action"] == "setup_next"
+    assert rep_20_ok["planned_tap"]["label"] == "次へ"
+
+    # 6. `step3_memory` at `1/20` (empty) swipes PREV straight to `20/20`, then on `20/20` fills empty `+` via `memory_picker`.
+    step3_slot1 = _view(
+        _el("button", "3.メモリー選択", 0.0537, 0.0708, 0.2519, 0.0312, state="dim"),
+        _el("button", "三1/20", 0.0556, 0.5333, 0.1685, 0.0271, state="dim"),
+        _el("button", "+", 0.25, 0.60, 0.08, 0.04, state="secondary"),
+        _el("button", "リセット", 0.5481, 0.7729, 0.1574, 0.0302, state="dim"),
+        _el("button", "次へ", 0.3296, 0.8292, 0.3407, 0.0615, state="primary"),
+    )
+    rep_m1 = produce.scout_scene(step3_slot1, state=st, guard=guard)
+    assert rep_m1["parsed"]["step"] == "step3_memory"
+    assert rep_m1["recommendation"]["action"] == "prev_setup_preset"
+    assert rep_m1["planned_tap"]["drag_to"] == list(produce.SETUP_PRESET_PREV_SWIPE_END)
+
+    step3_slot20_empty = _view(
+        _el("button", "3.メモリー選択", 0.0537, 0.0708, 0.2519, 0.0312, state="dim"),
+        _el("button", "三20/20", 0.0556, 0.5333, 0.1685, 0.0271, state="dim"),
+        _el("button", "+", 0.25, 0.60, 0.08, 0.04, state="secondary"),
+        _el("button", "リセット", 0.5481, 0.7729, 0.1574, 0.0302, state="dim"),
+        _el("button", "次へ", 0.3296, 0.8292, 0.3407, 0.0615, state="primary"),
+    )
+    rep_m20 = produce.scout_scene(step3_slot20_empty, state=st, guard=guard)
+    assert rep_m20["recommendation"]["action"] == "open_memory_picker"
+    assert rep_m20["planned_tap"]["label"] == "+"
+    assert guard.check_tap(step3_slot20_empty, rep_m20["planned_tap"]["label"], rep_m20["planned_tap"]["reason"])["decision"] == "allow"
+
+    memory_picker = _view(
+        _el("text", "メモリー選択", 0.06, 0.04, 0.30, 0.04),
+        _el("button", "A ロジックメモリー", 0.08, 0.36, 0.26, 0.14, state="secondary"),
+        _el("button", "SS+ センスメモリー", 0.38, 0.36, 0.26, 0.14, state="secondary"),
+        _el("button", "キャンセル", 0.12, 0.85, 0.34, 0.06, state="secondary"),
+        _el("button", "決定", 0.54, 0.85, 0.34, 0.06, state="dim"),
+    )
+    rep_mp = produce.scout_scene(memory_picker, state=st, guard=guard)
+    assert rep_mp["parsed"]["step"] == "memory_picker"
+    assert rep_mp["recommendation"]["action"] == "select_memory_card"
+    assert rep_mp["planned_tap"]["label"] == "SS+ センスメモリー"
+    assert guard.check_tap(memory_picker, rep_mp["planned_tap"]["label"], rep_mp["planned_tap"]["reason"])["decision"] == "allow"
+
 
 
 

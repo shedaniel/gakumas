@@ -14,6 +14,7 @@ Public API:
     consult_cost(action, count=0, rarity=None)     → P-point cost for 相談 actions
     event_choice_effects(text, kind=None, ...)     → ranked EventChoiceEffect matches
     idol_plan(name, data=None)                     → IdolPlanInfo (plan, bias, signatures, audition link)
+    recommend_challenge_p_items(idol, ...)         → recommended 3 SSR チャレンジPアイテム names
     rank_for_score(score, data=None)               → evaluation rank ("F" .. "SSSS")
 """
 from __future__ import annotations
@@ -301,3 +302,41 @@ def rank_for_score(score: int, *, data: dict[str, Any] | None = None) -> str | N
     if rm is None:
         return None
     return rm.rank_for_score(int(score))
+
+
+def recommend_challenge_p_items(
+    idol: str | IdolPlanInfo | None = None,
+    *,
+    plan: str | None = None,
+    specialty: str | None = None,
+    family: str | None = None,
+    primary_stat: str | None = None,
+    data: dict[str, Any] | None = None,
+) -> list[str]:
+    """Return the recommended 3 SSR `チャレンジPアイテム` names for `idol` (or plan/family fallback)."""
+    if isinstance(idol, IdolPlanInfo):
+        bias = idol.stat_bias[0] if idol.stat_bias else (primary_stat or "")
+        return list(
+            _rust.load().PyProduceMaster.recommend_challenge_p_items_for(
+                plan=idol.plan,
+                specialty=idol.specialty,
+                family=idol.family,
+                primary_stat=bias,
+            )
+        )
+    if idol and str(idol).strip():
+        rm = _rust_master(data)
+        if rm is not None:
+            hits = rm.recommend_challenge_p_items(str(idol))
+            if hits:
+                return list(hits)
+    if any(x and str(x).strip() for x in (plan, specialty, family, primary_stat)):
+        return list(
+            _rust.load().PyProduceMaster.recommend_challenge_p_items_for(
+                plan=(plan or "").strip(),
+                specialty=(specialty or "").strip(),
+                family=(family or "").strip(),
+                primary_stat=(primary_stat or "").strip(),
+            )
+        )
+    return []

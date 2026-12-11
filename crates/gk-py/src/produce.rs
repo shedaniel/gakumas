@@ -505,6 +505,30 @@ impl PyProduceMaster {
         }
     }
 
+    fn recommend_challenge_p_items(&self, idol: &str) -> Option<Vec<String>> {
+        self.inner.recommend_challenge_p_items(idol)
+    }
+
+    #[staticmethod]
+    #[pyo3(signature = (plan="", specialty="", family="", primary_stat=""))]
+    fn recommend_challenge_p_items_for(
+        plan: &str,
+        specialty: &str,
+        family: &str,
+        primary_stat: &str,
+    ) -> Vec<String> {
+        let mut info = gk_produce::IdolPlanInfo {
+            plan: plan.to_string(),
+            specialty: specialty.to_string(),
+            family: family.to_string(),
+            ..Default::default()
+        };
+        if !primary_stat.trim().is_empty() {
+            info.stat_bias.push(primary_stat.trim().to_string());
+        }
+        gk_produce::recommend_challenge_p_items(&info)
+    }
+
     #[staticmethod]
     fn interp_score_mults<'py>(
         py: Python<'py>,

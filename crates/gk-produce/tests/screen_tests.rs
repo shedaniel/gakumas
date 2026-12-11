@@ -2320,3 +2320,88 @@ fn test_tokubetsu_shido_hub_three_option_picker_and_customize_confirm() {
         );
     }
 }
+
+#[test]
+fn test_challenge_item_picker_and_slot_pickers_classify_before_item_card_and_modal() {
+    let mut cat = sample_catalog();
+    cat = cat.with_item_names(&[
+        "メイクアップミラー".to_string(),
+        "はつぼし手鏡（紫）".to_string(),
+        "初星名刺ケース（橙）".to_string(),
+        "ビジュアルの教科書".to_string(),
+    ]);
+    let opts = InspectOptions::default();
+
+    // 1. Challenge P-item picker with `チャレンジPアイテム` header, `通常・SPレッスン上限`,
+    //    `ライバルスコア`, item list, and bottom `キャンセル` / `決定` (or `装備`/`選択`).
+    for confirm_label in ["決定", "装備", "選択"] {
+        let picker = vec![
+            el("dialog", "チャレンジPアイテム", 0.08, 0.12, 0.84, 0.05),
+            el("text", "通常・SPレッスン上限 +30", 0.12, 0.22, 0.70, 0.03),
+            el("text", "ライバルスコア +8%", 0.12, 0.26, 0.60, 0.03),
+            el("tile", "メイクアップミラー", 0.10, 0.36, 0.22, 0.12).with_tile_class("item"),
+            el("tile", "はつぼし手鏡（紫）", 0.39, 0.36, 0.22, 0.12).with_tile_class("item"),
+            el("tile", "初星名刺ケース（橙）", 0.68, 0.36, 0.22, 0.12).with_tile_class("item"),
+            el_state("button", "キャンセル", 0.12, 0.84, 0.34, 0.06, "secondary"),
+            el_state("button", confirm_label, 0.54, 0.84, 0.34, 0.06, "primary"),
+        ];
+        let info = inspect_produce_screen(&picker, &cat, opts);
+        assert_eq!(info.kind, ScreenKind::SetupWizard);
+        assert_eq!(info.setup_step.as_deref(), Some("challenge_item_picker"));
+    }
+
+    // 1b. Stats-only (`通常・SPレッスン上限` + `ライバルスコア`) + `キャンセル`/`決定` also classifies.
+    let stats_only_picker = vec![
+        el("text", "通常・SPレッスン上限 合計+30", 0.10, 0.16, 0.70, 0.03),
+        el("text", "ライバルスコア増加", 0.10, 0.20, 0.55, 0.03),
+        el("button", "ビジュアルの教科書", 0.12, 0.40, 0.76, 0.08),
+        el_state("button", "キャンセル", 0.12, 0.84, 0.34, 0.06, "secondary"),
+        el_state("button", "決定", 0.54, 0.84, 0.34, 0.06, "dim"),
+    ];
+    let info_stats = inspect_produce_screen(&stats_only_picker, &cat, opts);
+    assert_eq!(info_stats.kind, ScreenKind::SetupWizard);
+    assert_eq!(info_stats.setup_step.as_deref(), Some("challenge_item_picker"));
+
+    // 1c. Step 4 confirm itself (`4. 最終確認` + `チャレンジPアイテム` + `プロデュース開始`) must stay `step4_confirm`.
+    let step4 = vec![
+        el("button", "4. 最終確認", 0.05, 0.07, 0.25, 0.03),
+        el("text", "通常・SPレッスン上限 合計+0", 0.10, 0.50, 0.38, 0.03),
+        el("button", "チャレンジPアイテム", 0.10, 0.55, 0.35, 0.06),
+        el("button", "獲得量上昇アイテム", 0.55, 0.55, 0.35, 0.06),
+        el_state("button", "プロデュース開始", 0.33, 0.83, 0.34, 0.06, "primary"),
+    ];
+    let info_step4 = inspect_produce_screen(&step4, &cat, opts);
+    assert_eq!(info_step4.kind, ScreenKind::SetupWizard);
+    assert_eq!(info_step4.setup_step.as_deref(), Some("step4_confirm"));
+
+    // 1d. `Pアイテム詳細` modal on top of `challenge_item_picker` must remain `SetupModal`.
+    let detail_modal = vec![
+        el("dialog", "Pアイテム詳細", 0.10, 0.22, 0.80, 0.05),
+        el("text", "チャレンジPアイテム", 0.12, 0.32, 0.50, 0.03),
+        el_state("button", "閉じる", 0.35, 0.84, 0.30, 0.06, "secondary"),
+    ];
+    let info_detail = inspect_produce_screen(&detail_modal, &cat, opts);
+    assert_eq!(info_detail.kind, ScreenKind::SetupModal);
+    assert_eq!(info_detail.modal_title.as_deref(), Some("Pアイテム詳細"));
+
+    // 2. Non-rental `support_picker` and `memory_picker` opened from slot `20/20`.
+    let support_picker = vec![
+        el("text", "サポートカード編成", 0.06, 0.04, 0.38, 0.04),
+        el("button", "SSR Lv60 あさり先生", 0.08, 0.36, 0.26, 0.14),
+        el_state("button", "キャンセル", 0.12, 0.85, 0.34, 0.06, "secondary"),
+        el_state("button", "決定", 0.54, 0.85, 0.34, 0.06, "dim"),
+    ];
+    let info_sup = inspect_produce_screen(&support_picker, &cat, opts);
+    assert_eq!(info_sup.kind, ScreenKind::SetupWizard);
+    assert_eq!(info_sup.setup_step.as_deref(), Some("support_picker"));
+
+    let memory_picker = vec![
+        el("text", "メモリー選択", 0.06, 0.04, 0.30, 0.04),
+        el("button", "SS+ センス メモリー", 0.08, 0.36, 0.26, 0.14),
+        el_state("button", "キャンセル", 0.12, 0.85, 0.34, 0.06, "secondary"),
+        el_state("button", "決定", 0.54, 0.85, 0.34, 0.06, "dim"),
+    ];
+    let info_mem = inspect_produce_screen(&memory_picker, &cat, opts);
+    assert_eq!(info_mem.kind, ScreenKind::SetupWizard);
+    assert_eq!(info_mem.setup_step.as_deref(), Some("memory_picker"));
+}
