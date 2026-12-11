@@ -26,7 +26,7 @@ use smallvec::SmallVec;
 mod produce;
 
 use produce::{
-    PyProduceGuard, PyProduceMaster, extract_bottom_bar_drinks, find_consult_exit,
+    PyMasterResolver, PyProduceGuard, PyProduceMaster, extract_bottom_bar_drinks, find_consult_exit,
     find_supply_gift_target, guard_check_tap, guard_classify_danger, inspect_produce_screen,
     parse_battle_hud, parse_card_offers, parse_consult_shop, parse_deck_picker, parse_drink_offers,
     parse_event_choices, parse_result_screen, parse_week_status, produce_add_card_to_deck,
@@ -3081,5 +3081,6 @@ fn gk_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyExam>()?;
     m.add_class::<PyProduceMaster>()?;
     m.add_class::<PyProduceGuard>()?;
+    m.add_class::<PyMasterResolver>()?;
     Ok(())
 }

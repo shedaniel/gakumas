@@ -1702,3 +1702,139 @@ pub fn find_supply_gift_target<'py>(
 pub fn score_overflow_row_text(text: &str) -> f64 {
     rs_score_overflow_row_text(text)
 }
+
+// ───────────────────────────── PyMasterResolver ─────────────────────────────
+
+fn parse_kind(kind: &str) -> PyResult<gk_produce::CatalogKind> {
+    gk_produce::CatalogKind::parse(kind)
+        .ok_or_else(|| PyValueError::new_err(format!("unknown catalog kind {kind:?}")))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn make_constraints(
+    plans: Option<Vec<String>>,
+    rarities: Option<Vec<String>>,
+    upgraded: Option<bool>,
+    ids: Option<Vec<String>>,
+    prefer_ids: Option<Vec<String>>,
+) -> gk_produce::Constraints {
+    gk_produce::Constraints {
+        plans: plans.unwrap_or_default(),
+        rarities: rarities.unwrap_or_default(),
+        upgraded,
+        ids: ids.unwrap_or_default(),
+        prefer_ids: prefer_ids.unwrap_or_default(),
+    }
+}
+
+fn serde_to_py<T: serde::Serialize>(py: Python<'_>, v: &T) -> PyResult<Py<PyAny>> {
+    let val = serde_json::to_value(v).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    json_value_to_py(py, &val)
+}
+
+/// Snap OCR'd names to masterdata entries (`gk-produce::resolve`). Load once with
+/// `from_dir($GK_DATA/master)`; register memory / support / event catalogs with `set_catalog`.
+#[pyclass]
+pub struct PyMasterResolver {
+    pub(crate) inner: gk_produce::MasterResolver,
+}
+
+#[pymethods]
+impl PyMasterResolver {
+    #[new]
+    fn new() -> Self {
+        Self {
+            inner: gk_produce::MasterResolver::new(),
+        }
+    }
+
+    #[staticmethod]
+    fn from_dir(path: &str) -> PyResult<Self> {
+        let inner = gk_produce::MasterResolver::from_dir(path)
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        Ok(Self { inner })
+    }
+
+    /// Replace one catalog from JSON `[{id, name, plan?, rarity?, desc?, aliases?}]`.
+    fn set_catalog(&mut self, kind: &str, entries_json: &str) -> PyResult<usize> {
+        let k = parse_kind(kind)?;
+        let entries: Vec<gk_produce::CatalogEntry> = serde_json::from_str(entries_json)
+            .map_err(|e| PyValueError::new_err(format!("invalid catalog JSON: {e}")))?;
+        let n = entries.len();
+        self.inner.set_catalog(k, entries);
+        Ok(n)
+    }
+
+    fn count(&self, kind: &str) -> PyResult<usize> {
+        Ok(self.inner.len(parse_kind(kind)?))
+    }
+
+    /// The catalog entry with this id as a dict, or None.
+    fn entry(&self, py: Python<'_>, kind: &str, id: &str) -> PyResult<Option<Py<PyAny>>> {
+        match self.inner.entry(parse_kind(kind)?, id) {
+            Some(e) => Ok(Some(serde_to_py(py, e)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Resolve one read; returns the resolution dict (id, name, confidence, …) or None when the
+    /// catalog is empty / the text folds to nothing.
+    #[pyo3(signature = (kind, text, desc=None, plans=None, rarities=None, upgraded=None, ids=None, prefer_ids=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn resolve(
+        &self,
+        py: Python<'_>,
+        kind: &str,
+        text: &str,
+        desc: Option<String>,
+        plans: Option<Vec<String>>,
+        rarities: Option<Vec<String>>,
+        upgraded: Option<bool>,
+        ids: Option<Vec<String>>,
+        prefer_ids: Option<Vec<String>>,
+    ) -> PyResult<Option<Py<PyAny>>> {
+        let k = parse_kind(kind)?;
+        let c = make_constraints(plans, rarities, upgraded, ids, prefer_ids);
+        let q = gk_produce::ResolveQuery {
+            text: text.to_string(),
+            desc,
+        };
+        let res = py.allow_threads(|| self.inner.resolve(k, &q, &c));
+        match res {
+            Some(r) => Ok(Some(serde_to_py(py, &r)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Resolve an on-screen list of `(text, desc_or_None)` rows (or plain strings). Returns
+    /// `[{index, role: entry|description|duplicate, of_index, resolution}]`; `unique=None` uses the
+    /// kind's default (P-items unique, cards/drinks not).
+    #[pyo3(signature = (kind, rows, plans=None, rarities=None, upgraded=None, ids=None, prefer_ids=None, unique=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_list(
+        &self,
+        py: Python<'_>,
+        kind: &str,
+        rows: Vec<Bound<'_, PyAny>>,
+        plans: Option<Vec<String>>,
+        rarities: Option<Vec<String>>,
+        upgraded: Option<bool>,
+        ids: Option<Vec<String>>,
+        prefer_ids: Option<Vec<String>>,
+        unique: Option<bool>,
+    ) -> PyResult<Py<PyAny>> {
+        let k = parse_kind(kind)?;
+        let c = make_constraints(plans, rarities, upgraded, ids, prefer_ids);
+        let mut qs = Vec::with_capacity(rows.len());
+        for row in rows {
+            if let Ok(s) = row.extract::<String>() {
+                qs.push(gk_produce::ResolveQuery { text: s, desc: None });
+            } else {
+                let (text, desc): (String, Option<String>) = row.extract()?;
+                qs.push(gk_produce::ResolveQuery { text, desc });
+            }
+        }
+        let out = py.allow_threads(|| self.inner.resolve_list(k, &qs, &c, unique));
+        serde_to_py(py, &out)
+    }
+}
