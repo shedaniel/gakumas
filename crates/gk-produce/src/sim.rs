@@ -1,0 +1,3235 @@
+//! Fast deterministic 18-week **定期公演『初』 レジェンド** Produce Emulator (`sim.rs`).
+//!
+//! Runs complete W1–W18 produce trajectories offline against `ProduceMaster`,
+//! `gk_rules`, `gk_exam`, and `pick.rs` (`recommend_week_action`, `rank_cards`,
+//! `rank_upgrades`, `rank_deletes`, `rank_drinks`, `rank_customs`,
+//! `rank_event_choices`) so produce policies can be benchmarked and tuned across
+//! 100+ simulated runs in seconds.
+
+use std::collections::{BTreeMap, HashSet};
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Instant;
+
+use gk_exam::{
+    CardPool, DistillModel, DistillScratch, ExamRng, Rng, RolloutPolicy, StageSetup,
+    build_keyed_state, lesson_effective_end_hp, playout_with_policy, quantile_sorted, weights_for,
+};
+use gk_rules::{
+    Card, CardFlag, CardModData, CardRule, CardType, CmpOp, Cond, Drink, Effect, ItemRule,
+    Resource, StanceKind, TurnType, ValueSource,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::master::{
+    ExamSpec, IdolPlanInfo, ProduceMaster, StatInts, StatMap,
+    recommend_challenge_p_items, specialty_to_family,
+};
+use crate::pick::{
+    DEFAULT_MAX_DRINK_SLOTS, EventChoiceInput, EventEvalState, ProduceError, ProduceStageSpec,
+    RolloutOptions, WeekHeuristicParams, WeekOptionInput, WeekStatus, add_card_to_deck,
+    default_turns, idol_stat_weights_from_info, rank_cards, rank_customs, rank_deletes,
+    rank_drinks, rank_event_choices, rank_upgrades, recommend_week_action,
+};
+use crate::rating::{
+    EvalBreakdown, eval_legend, final_rank_stat_bonus, grade_for_eval, midterm_rank_stat_bonus,
+};
+
+// ───────────────────────────── starter decks & challenge items ─────────────────────────────
+
+const SENSE_STARTER_GOOD: &[&str] = &[
+    "ステップの基本",
+    "ステップの基本",
+    "視線の基本",
+    "思考の基本",
+    "タイミングの基本",
+    "ステージングの基本",
+    "眠気",
+];
+
+const SENSE_STARTER_FOCUS: &[&str] = &[
+    "パフォーマンスの基本",
+    "パフォーマンスの基本",
+    "落ち着きの基本",
+    "思考の基本",
+    "タイミングの基本",
+    "リアクションの基本",
+    "眠気",
+];
+
+const LOGIC_STARTER_REVIEW: &[&str] = &[
+    "笑顔の基本",
+    "笑顔の基本",
+    "盛り上げの基本",
+    "セリフの基本",
+    "ファンサの基本",
+    "目線の基本",
+    "眠気",
+];
+
+const LOGIC_STARTER_AGGRESSIVE: &[&str] = &[
+    "距離感の基本",
+    "距離感の基本",
+    "意識の基本",
+    "セルフケアの基本",
+    "アイコンタクトの基本",
+    "仕草の基本",
+    "眠気",
+];
+
+const ANOMALY_STARTER_STRENGTH: &[&str] = &[
+    "挨拶の基本",
+    "挨拶の基本",
+    "魅せ方の基本",
+    "スピーチの基本",
+    "ブランディングの基本",
+    "メントレの基本",
+    "眠気",
+];
+
+const ANOMALY_STARTER_FULLPOWER: &[&str] = &[
+    "イメージの基本",
+    "立ち回りの基本",
+    "ウォームアップの基本",
+    "自己管理の基本",
+    "レスポンスの基本",
+    "アドリブの基本",
+    "眠気",
+];
+
+fn legend_starter_deck(plan: &str, family: &str) -> &'static [&'static str] {
+    match (plan, specialty_to_family(family)) {
+        ("センス", "lesson_buff") => SENSE_STARTER_FOCUS,
+        ("センス", _) => SENSE_STARTER_GOOD,
+        ("ロジック", "card_play_aggressive") => LOGIC_STARTER_AGGRESSIVE,
+        ("ロジック", _) => LOGIC_STARTER_REVIEW,
+        ("アノマリー", "full_power") => ANOMALY_STARTER_FULLPOWER,
+        ("アノマリー", _) => ANOMALY_STARTER_STRENGTH,
+        _ => SENSE_STARTER_GOOD,
+    }
+}
+
+// ───────────────────────────── customs.json catalog ─────────────────────────────
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CustomOptionRecord {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub points: Vec<i32>,
+    #[serde(default)]
+    pub grow: Vec<Vec<(String, i32)>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CustomVariantRecord {
+    #[serde(default)]
+    pub picks: Vec<usize>,
+    #[serde(default)]
+    pub lines: Vec<String>,
+    #[serde(default)]
+    pub flags: Vec<String>,
+    #[serde(default)]
+    pub stamina: Option<i32>,
+    #[serde(default)]
+    pub force_stamina: Option<i32>,
+    #[serde(default)]
+    pub cost: Option<(String, i32)>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CustomCardEntry {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub upgrade: i32,
+    #[serde(default)]
+    pub max: usize,
+    #[serde(default)]
+    pub lines: Vec<String>,
+    #[serde(default)]
+    pub options: Vec<CustomOptionRecord>,
+    #[serde(default)]
+    pub variants: Vec<CustomVariantRecord>,
+}
+
+/// Loaded `$GK_DATA/master/customs.json` catalog for `特別指導` customization simulation.
+#[derive(Debug, Clone, Default)]
+pub struct CustomCatalog {
+    pub entries: BTreeMap<String, CustomCardEntry>,
+}
+
+impl CustomCatalog {
+    pub fn from_json(json_str: &str) -> Result<Self, serde_json::Error> {
+        let entries: BTreeMap<String, CustomCardEntry> = serde_json::from_str(json_str)?;
+        Ok(Self { entries })
+    }
+
+    pub fn from_file(path: impl AsRef<Path>) -> Result<Self, ProduceError> {
+        let raw = fs::read_to_string(path.as_ref())
+            .map_err(|e| ProduceError::InvalidConfig(format!("failed to read customs.json: {e}")))?;
+        Self::from_json(&raw)
+            .map_err(|e| ProduceError::InvalidConfig(format!("failed to parse customs.json: {e}")))
+    }
+
+    pub fn get(&self, card_name: &str) -> Option<&CustomCardEntry> {
+        self.entries.get(card_name)
+    }
+
+    /// Generate the next single-step customization variants `(step_label, next_picks, cost, CardRule)`
+    /// for `card_name` given `cur_picks` and `budget`.
+    pub fn next_steps(
+        &self,
+        card_name: &str,
+        base_rule: &CardRule,
+        cur_picks: &[usize],
+        budget: i32,
+    ) -> Vec<(String, Vec<usize>, i32, CardRule)> {
+        let Some(entry) = self.entries.get(card_name) else {
+            return Vec::new();
+        };
+        if entry.options.is_empty() {
+            return Vec::new();
+        }
+        let n_opts = entry.options.len();
+        let picks_now: Vec<usize> = if cur_picks.len() == n_opts {
+            cur_picks.to_vec()
+        } else {
+            vec![0; n_opts]
+        };
+        let total_used: usize = picks_now.iter().sum();
+        let max_total = if entry.max > 0 { entry.max } else { 2 };
+        if total_used >= max_total {
+            return Vec::new();
+        }
+
+        let mut out = Vec::new();
+        for (opt_idx, opt) in entry.options.iter().enumerate() {
+            let cur_lv = picks_now[opt_idx];
+            if cur_lv >= opt.points.len() {
+                continue;
+            }
+            let cost = opt.points[cur_lv];
+            if cost > budget {
+                continue;
+            }
+            let mut next_picks = picks_now.clone();
+            next_picks[opt_idx] = cur_lv + 1;
+
+            let variant = entry
+                .variants
+                .iter()
+                .find(|v| v.picks == next_picks);
+            let step_label = if opt.points.len() <= 1 {
+                opt.label.clone()
+            } else {
+                format!("{} Lv{}", opt.label, cur_lv + 1)
+            };
+            let compiled = compile_custom_rule(base_rule, entry, opt, cur_lv, variant);
+            out.push((step_label, next_picks, cost, compiled));
+        }
+        out
+    }
+}
+
+fn master_cost_resource(key: &str) -> Option<Resource> {
+    match key {
+        "ExamCardPlayAggressive" => Some(Resource::Motivation),
+        "ExamFullPowerPoint" => Some(Resource::Fullpower),
+        "ExamParameterBuff" => Some(Resource::Good),
+        "ExamLessonBuff" => Some(Resource::Focus),
+        "ExamReview" => Some(Resource::Impression),
+        "ExamParameterBuffMultiplePerTurn" => Some(Resource::Perfect),
+        _ => None,
+    }
+}
+
+fn parse_first_int(s: &str) -> Option<i32> {
+    let mut digits = String::new();
+    for ch in s.chars() {
+        if ch.is_ascii_digit() {
+            digits.push(ch);
+        } else if !digits.is_empty() {
+            break;
+        }
+    }
+    digits.parse::<i32>().ok()
+}
+
+fn parse_added_custom_line(line: &str) -> Option<Effect> {
+    let t = line.trim();
+    if let Some(rest) = t.strip_prefix("パラメータ+") {
+        if let Some(v) = parse_first_int(rest) {
+            let good_mult = if t.contains("好調効果を") {
+                if t.contains("2.5倍") {
+                    2.5
+                } else if t.contains("2倍") {
+                    2.0
+                } else if t.contains("1.5倍") {
+                    1.5
+                } else {
+                    1.0
+                }
+            } else {
+                1.0
+            };
+            let focus_mult = if t.contains("集中効果を") {
+                if t.contains("3倍") {
+                    3.0
+                } else if t.contains("2倍") {
+                    2.0
+                } else {
+                    1.0
+                }
+            } else {
+                1.0
+            };
+            return Some(Effect::Score {
+                value: v,
+                times: 1,
+                focus_mult,
+                good_mult,
+                enth_mult: 1.0,
+                fp_pct: 0,
+                per_used: None,
+            });
+        }
+    }
+    if let Some(rest) = t.strip_prefix("スキルカード使用数追加+") {
+        if let Some(n) = parse_first_int(rest) {
+            return Some(Effect::ExtraPlay { n });
+        }
+    }
+    if t.starts_with("スキルカードを引く") {
+        return Some(Effect::Draw { n: 1 });
+    }
+    if t.starts_with("スキルカードを") && t.contains("枚引く") {
+        if let Some(n) = parse_first_int(t) {
+            return Some(Effect::Draw { n });
+        }
+    }
+    if let Some(rest) = t.strip_prefix("元気+") {
+        if let Some(v) = parse_first_int(rest) {
+            return Some(Effect::Gain {
+                res: Resource::Genki,
+                amount: v as f64,
+                mot_mult: 1.0,
+                fixed: false,
+                per_used: None,
+                turns: None,
+            });
+        }
+    }
+    if let Some(rest) = t.strip_prefix("集中+") {
+        if let Some(v) = parse_first_int(rest) {
+            return Some(Effect::Gain {
+                res: Resource::Focus,
+                amount: v as f64,
+                mot_mult: 1.0,
+                fixed: false,
+                per_used: None,
+                turns: None,
+            });
+        }
+    }
+    if let Some(rest) = t.strip_prefix("好調") {
+        if let Some(v) = parse_first_int(rest) {
+            return Some(Effect::Gain {
+                res: Resource::Good,
+                amount: v as f64,
+                mot_mult: 1.0,
+                fixed: false,
+                per_used: None,
+                turns: None,
+            });
+        }
+    }
+    if let Some(rest) = t.strip_prefix("絶好調") {
+        if let Some(v) = parse_first_int(rest) {
+            return Some(Effect::Gain {
+                res: Resource::Perfect,
+                amount: v as f64,
+                mot_mult: 1.0,
+                fixed: false,
+                per_used: None,
+                turns: None,
+            });
+        }
+    }
+    if let Some(rest) = t.strip_prefix("好印象+") {
+        if let Some(v) = parse_first_int(rest) {
+            return Some(Effect::Gain {
+                res: Resource::Impression,
+                amount: v as f64,
+                mot_mult: 1.0,
+                fixed: false,
+                per_used: None,
+                turns: None,
+            });
+        }
+    }
+    if let Some(rest) = t.strip_prefix("やる気+") {
+        if let Some(v) = parse_first_int(rest) {
+            return Some(Effect::Gain {
+                res: Resource::Motivation,
+                amount: v as f64,
+                mot_mult: 1.0,
+                fixed: false,
+                per_used: None,
+                turns: None,
+            });
+        }
+    }
+    if let Some(rest) = t.strip_prefix("全力値+") {
+        if let Some(v) = parse_first_int(rest) {
+            return Some(Effect::Gain {
+                res: Resource::Fullpower,
+                amount: v as f64,
+                mot_mult: 1.0,
+                fixed: false,
+                per_used: None,
+                turns: None,
+            });
+        }
+    }
+    if let Some(rest) = t.strip_prefix("体力回復") {
+        if let Some(v) = parse_first_int(rest) {
+            return Some(Effect::Heal {
+                amount: v,
+                pct_max: 0.0,
+            });
+        }
+    }
+    if let Some(rest) = t.strip_prefix("消費体力減少") {
+        if let Some(v) = parse_first_int(rest) {
+            return Some(Effect::Buff {
+                kind: "half_cost".to_string(),
+                value: 1.0,
+                turns: Some(v),
+                per: String::new(),
+            });
+        }
+    }
+    None
+}
+
+fn adjust_score_or_push(rules: &mut Vec<Effect>, delta: i32) {
+    for e in rules.iter_mut() {
+        if let Effect::Score { value, .. } = e {
+            *value += delta;
+            return;
+        }
+    }
+    rules.push(Effect::Score {
+        value: delta,
+        times: 1,
+        focus_mult: 1.0,
+        good_mult: 1.0,
+        enth_mult: 1.0,
+        fp_pct: 0,
+        per_used: None,
+    });
+}
+
+fn adjust_gain_or_push(rules: &mut Vec<Effect>, target: Resource, delta: f64) {
+    for e in rules.iter_mut() {
+        if let Effect::Gain { res, amount, .. } = e {
+            if *res == target {
+                *amount += delta;
+                return;
+            }
+        }
+    }
+    rules.push(Effect::Gain {
+        res: target,
+        amount: delta,
+        mot_mult: 1.0,
+        fixed: false,
+        per_used: None,
+        turns: None,
+    });
+}
+
+fn adjust_score_pct_or_push(rules: &mut Vec<Effect>, src: ValueSource, delta_pct: f64) {
+    for e in rules.iter_mut() {
+        if let Effect::ScorePct { res, pct, .. } = e {
+            if *res == src {
+                *pct += delta_pct;
+                return;
+            }
+        }
+    }
+    rules.push(Effect::ScorePct {
+        res: src,
+        pct: delta_pct,
+        per: String::new(),
+    });
+}
+
+fn compile_custom_rule(
+    base: &CardRule,
+    entry: &CustomCardEntry,
+    opt: &CustomOptionRecord,
+    level_idx: usize,
+    variant: Option<&CustomVariantRecord>,
+) -> CardRule {
+    let mut out = base.clone();
+
+    if let Some(v) = variant {
+        out.flags.clear();
+        for f in &v.flags {
+            match f.as_str() {
+                "once" => out.flags.push(CardFlag::Once),
+                "unique" => out.flags.push(CardFlag::Unique),
+                "start_in_hand" => out.flags.push(CardFlag::StartInHand),
+                _ => {}
+            }
+        }
+        if let Some(fs) = v.force_stamina.filter(|&x| x > 0) {
+            out.cost.stamina = fs;
+            out.cost.direct = true;
+        } else if let Some(st) = v.stamina {
+            out.cost.stamina = st;
+            out.cost.direct = false;
+        }
+        if let Some((ref rk, rv)) = v.cost {
+            if let Some(r) = master_cost_resource(rk) {
+                if rv > 0 {
+                    out.cost.resources.insert(r, rv);
+                } else {
+                    out.cost.resources.remove(&r);
+                }
+            }
+        }
+        out.source_text = v.lines.clone();
+    }
+
+    // Apply structured grow commands from this option up to `level_idx`.
+    let grow_cmds = opt
+        .grow
+        .get(level_idx)
+        .or_else(|| opt.grow.last())
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+
+    let mut had_complex = false;
+    for (cmd, val) in grow_cmds {
+        match cmd.as_str() {
+            "LessonAdd" => adjust_score_or_push(&mut out.rules, *val),
+            "BlockAdd" => adjust_gain_or_push(&mut out.rules, Resource::Genki, *val as f64),
+            "LessonBuffAdd" => adjust_gain_or_push(&mut out.rules, Resource::Focus, *val as f64),
+            "ParameterBuffTurnAdd" => adjust_gain_or_push(&mut out.rules, Resource::Good, *val as f64),
+            "ParameterBuffMultiplePerTurnAdd" => {
+                adjust_gain_or_push(&mut out.rules, Resource::Perfect, *val as f64)
+            }
+            "ReviewAdd" => adjust_gain_or_push(&mut out.rules, Resource::Impression, *val as f64),
+            "AggressiveAdd" => {
+                adjust_gain_or_push(&mut out.rules, Resource::Motivation, *val as f64)
+            }
+            "FullPowerPointAdd" => {
+                adjust_gain_or_push(&mut out.rules, Resource::Fullpower, *val as f64)
+            }
+            "StaminaConsumptionDownTurnAdd" => {
+                let mut updated = false;
+                for e in &mut out.rules {
+                    if let Effect::Buff { kind, turns, .. } = e {
+                        if kind == "half_cost" {
+                            *turns = Some(turns.unwrap_or(0) + *val);
+                            updated = true;
+                            break;
+                        }
+                    }
+                }
+                if !updated {
+                    out.rules.push(Effect::Buff {
+                        kind: "half_cost".to_string(),
+                        value: 1.0,
+                        turns: Some(*val),
+                        per: String::new(),
+                    });
+                }
+            }
+            "LessonCountAdd" => {
+                for e in &mut out.rules {
+                    if let Effect::Score { times, .. } = e {
+                        *times += *val;
+                        break;
+                    }
+                }
+            }
+            "LessonDependBlockAdd" => {
+                adjust_score_pct_or_push(&mut out.rules, ValueSource::Genki, *val as f64 / 10.0);
+            }
+            "LessonDependExamCardPlayAggressiveAdd" => {
+                adjust_score_pct_or_push(
+                    &mut out.rules,
+                    ValueSource::Motivation,
+                    *val as f64 / 10.0,
+                );
+            }
+            "LessonDependExamReviewAdd" => {
+                adjust_score_pct_or_push(
+                    &mut out.rules,
+                    ValueSource::Impression,
+                    *val as f64 / 10.0,
+                );
+            }
+            "InitialAdd" => {
+                if !out.flags.contains(&CardFlag::StartInHand) {
+                    out.flags.push(CardFlag::StartInHand);
+                }
+            }
+            "PlayMovePositionTypeChange" => {
+                out.flags.retain(|&f| f != CardFlag::Once);
+            }
+            "CostReduce" | "CostPenetrateReduce" => {
+                out.cost.stamina = (out.cost.stamina - *val).max(0);
+            }
+            "CostAggressiveReduce" => {
+                if let Some(c) = out.cost.resources.get_mut(&Resource::Motivation) {
+                    *c = (*c - *val).max(0);
+                }
+            }
+            "CostReviewReduce" => {
+                if let Some(c) = out.cost.resources.get_mut(&Resource::Impression) {
+                    *c = (*c - *val).max(0);
+                }
+            }
+            "CostLessonBuffReduce" => {
+                if let Some(c) = out.cost.resources.get_mut(&Resource::Focus) {
+                    *c = (*c - *val).max(0);
+                }
+            }
+            "CostParameterBuffReduce" => {
+                if let Some(c) = out.cost.resources.get_mut(&Resource::Good) {
+                    *c = (*c - *val).max(0);
+                }
+            }
+            "CostParameterBuffMultiplePerTurnReduce" => {
+                if let Some(c) = out.cost.resources.get_mut(&Resource::Perfect) {
+                    *c = (*c - *val).max(0);
+                }
+            }
+            "CostFullPowerPointReduce" => {
+                if let Some(c) = out.cost.resources.get_mut(&Resource::Fullpower) {
+                    *c = (*c - *val).max(0);
+                }
+            }
+            _ => {
+                had_complex = true;
+            }
+        }
+    }
+
+    if had_complex {
+        if let Some(v) = variant {
+            for line in &v.lines {
+                if !entry.lines.contains(line) {
+                    if let Some(eff) = parse_added_custom_line(line) {
+                        out.rules.push(eff);
+                    }
+                }
+            }
+            if !v.lines.iter().any(|l| l.contains("使用可")) {
+                out.use_if.clear();
+            }
+        } else {
+            match opt.label.as_str() {
+                "パラメータ追加" => adjust_score_or_push(&mut out.rules, 6),
+                "元気追加" => adjust_gain_or_push(&mut out.rules, Resource::Genki, 4.0),
+                "スキルカード使用数+" => out.rules.push(Effect::ExtraPlay { n: 1 }),
+                "レッスン中1回の制限削除" => out.flags.retain(|&f| f != CardFlag::Once),
+                "開始時手札に入る" => {
+                    if !out.flags.contains(&CardFlag::StartInHand) {
+                        out.flags.push(CardFlag::StartInHand);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    out
+}
+
+// ───────────────────────────── gimmick compiler ─────────────────────────────
+
+fn parse_gimmick_cond(cond: Option<&serde_json::Value>) -> Option<Cond> {
+    let arr = cond?.as_array()?;
+    let tag = arr.first()?.as_str()?;
+    let val = arr.get(1).and_then(|v| v.as_i64()).unwrap_or(0) as f64;
+    match tag {
+        "ParameterBuff" => Some(Cond::Res {
+            res: ValueSource::Good,
+            op: CmpOp::Ge,
+            value: 1.0,
+        }),
+        "ParameterBuffUp" => Some(Cond::Res {
+            res: ValueSource::Good,
+            op: CmpOp::Ge,
+            value: val,
+        }),
+        "LessonBuffUp" => Some(Cond::Res {
+            res: ValueSource::Focus,
+            op: CmpOp::Ge,
+            value: val,
+        }),
+        "ReviewUp" => Some(Cond::Res {
+            res: ValueSource::Impression,
+            op: CmpOp::Ge,
+            value: val,
+        }),
+        "CardPlayAggressiveUp" => Some(Cond::Res {
+            res: ValueSource::Motivation,
+            op: CmpOp::Ge,
+            value: val,
+        }),
+        "BlockUp" => Some(Cond::Res {
+            res: ValueSource::Genki,
+            op: CmpOp::Ge,
+            value: val,
+        }),
+        "FullPowerPointGetSumUp" => Some(Cond::FullpowerTotalGe {
+            op: CmpOp::Ge,
+            value: val as i32,
+            negate: false,
+        }),
+        "ConcentrationChangeCountUp" => Some(Cond::StanceCount {
+            name: StanceKind::Strength,
+            op: CmpOp::Ge,
+            value: val as i32,
+            negate: false,
+        }),
+        "PreservationChangeCountUp" => Some(Cond::StanceCount {
+            name: StanceKind::Preserve,
+            op: CmpOp::Ge,
+            value: val as i32,
+            negate: false,
+        }),
+        "FullPowerChangeCountUp" => Some(Cond::StanceCount {
+            name: StanceKind::Fullpower,
+            op: CmpOp::Ge,
+            value: val as i32,
+            negate: false,
+        }),
+        _ => None,
+    }
+}
+
+fn parse_gimmick_action(text: &str) -> Option<Effect> {
+    let body = text.split("場合、").last().unwrap_or(text).trim();
+    if let Some(rest) = body.strip_prefix("パラメータ上昇量増加") {
+        let pct = parse_first_int(rest)? as f64;
+        return Some(Effect::Buff {
+            kind: "score_boost".to_string(),
+            value: pct,
+            turns: None,
+            per: String::new(),
+        });
+    }
+    if let Some(rest) = body.strip_prefix("すべてのスキルカードのパラメータ値増加+") {
+        let delta = parse_first_int(rest)?;
+        return Some(Effect::CardMod(CardModData {
+            scope: "all".to_string(),
+            field: "param".to_string(),
+            delta,
+            limit: None,
+        }));
+    }
+    if let Some(rest) = body.strip_prefix("熱意追加+") {
+        let amt = parse_first_int(rest)? as f64;
+        return Some(Effect::Gain {
+            res: Resource::Enthusiasm,
+            amount: amt,
+            mot_mult: 1.0,
+            fixed: false,
+            per_used: None,
+            turns: None,
+        });
+    }
+    if body.starts_with("好印象1.3倍") {
+        return Some(Effect::MulRes {
+            res: Resource::Impression,
+            factor: 1.3,
+        });
+    }
+    if let Some(rest) = body.strip_prefix("好印象強化+") {
+        let pct = parse_first_int(rest)? as f64;
+        return Some(Effect::Buff {
+            kind: "gain_impression".to_string(),
+            value: pct,
+            turns: None,
+            per: String::new(),
+        });
+    }
+    parse_added_custom_line(body)
+}
+
+/// Compile `produce_hajime_legend.json` lesson or exam gimmick objects into `StageSetup.events`.
+pub fn compile_gimmicks(gimmicks: &[serde_json::Value]) -> BTreeMap<usize, Vec<Effect>> {
+    let mut events: BTreeMap<usize, Vec<Effect>> = BTreeMap::new();
+    for g in gimmicks {
+        let turn = g.get("turn").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+        let text = g.get("text").and_then(|v| v.as_str()).unwrap_or("");
+        if turn == 0 || text.is_empty() {
+            continue;
+        }
+        let Some(eff) = parse_gimmick_action(text) else {
+            continue;
+        };
+        let wrapped = match parse_gimmick_cond(g.get("cond")) {
+            Some(cond) => Effect::If {
+                cond,
+                then: vec![eff],
+            },
+            None => eff,
+        };
+        events.entry(turn).or_default().push(wrapped);
+    }
+    events
+}
+
+// ───────────────────────────── config & loadout types ─────────────────────────────
+
+/// Pre-W1 produce start choice in **定期公演『初』 レジェンド**.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StartChoice {
+    /// Choose `ブーストエキス` (+0 P).
+    BoostExtract,
+    /// Choose `+80 Pポイント` (no starting drink).
+    ProducePoints80,
+    /// Evaluate via `rank_drinks` on W1 deck and take `ブーストエキス` if positive.
+    Auto,
+}
+
+impl Default for StartChoice {
+    fn default() -> Self {
+        Self::BoostExtract
+    }
+}
+
+/// Support cards & memory loadout contributing starting stats, SP rate, and support items.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SupportLoadout {
+    /// Extra Vo/Da/Vi stats added on top of `IdolPlanInfo.base_stats` at W1 start.
+    pub initial_stats: StatInts,
+    /// Extra starting P-points added at W1 start.
+    pub initial_p_points: i32,
+    /// Bonus max stamina added on top of `IdolPlanInfo.stamina`.
+    pub bonus_max_stamina: i32,
+    /// Additional SP lesson rate percentage points (0..100) added to `base_sp_rate`.
+    pub sp_rate_bonus_pct: f64,
+    /// Support Vo/Da/Vi parameter bonus % added on top of idol `growth_rate_permil / 10`.
+    pub para_bonus_pct: StatMap,
+    /// Memory cards seeded into the W1 starter deck.
+    pub memory_cards: Vec<String>,
+    /// Support P-items (resolved from `items.json`) active in all lessons and exams.
+    pub support_items: Vec<String>,
+    /// Whether the idol's signature P-item starts already upgraded (`+`).
+    pub signature_item_upgraded: bool,
+}
+
+impl Default for SupportLoadout {
+    fn default() -> Self {
+        Self {
+            initial_stats: StatInts::new(100, 100, 140),
+            initial_p_points: 60,
+            bonus_max_stamina: 8,
+            sp_rate_bonus_pct: 40.0,
+            para_bonus_pct: StatMap::new(15.0, 15.0, 20.0),
+            memory_cards: Vec::new(),
+            support_items: Vec::new(),
+            signature_item_upgraded: false,
+        }
+    }
+}
+
+impl SupportLoadout {
+    /// Build a realistic SSR support + memory loadout biased toward `info.stat_bias`.
+    pub fn for_idol(info: &IdolPlanInfo) -> Self {
+        let mut init = StatInts::new(90, 90, 90);
+        let mut bonus = StatMap::uniform(12.0);
+        if let Some(primary) = info.stat_bias.first() {
+            match primary.as_str() {
+                "vo" => {
+                    init.vo = 150;
+                    bonus.vo = 22.0;
+                }
+                "da" => {
+                    init.da = 150;
+                    bonus.da = 22.0;
+                }
+                _ => {
+                    init.vi = 150;
+                    bonus.vi = 22.0;
+                }
+            }
+        }
+        if let Some(secondary) = info.stat_bias.get(1) {
+            match secondary.as_str() {
+                "vo" => {
+                    init.vo = 110;
+                    bonus.vo = 16.0;
+                }
+                "da" => {
+                    init.da = 110;
+                    bonus.da = 16.0;
+                }
+                _ => {
+                    init.vi = 110;
+                    bonus.vi = 16.0;
+                }
+            }
+        }
+        Self {
+            initial_stats: init,
+            para_bonus_pct: bonus,
+            ..Self::default()
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChallengeExamBuff {
+    Focus(i32),
+    Impression(i32),
+    Motivation(i32),
+    StrengthParam(i32),
+    FullpowerParam(i32),
+}
+
+/// **チャレンジPアイテム** loadout (`メイクアップミラー`, `はつぼし手鏡（紫）`, `初星名刺ケース（橙）`, etc.).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChallengeLoadout {
+    /// Set `false` to disable all Challenge P-items (ablation mode: +0 lesson cap, 1.0x rivals).
+    pub enabled: bool,
+    /// Explicit item names; when empty and `enabled == true`, defaults to `recommend_challenge_p_items`.
+    pub items: Vec<String>,
+    /// Total `+lesson_limit_up` added to `perfect_score` on `レジェンドレッスン` (`+90` for 3 SSRs).
+    pub lesson_limit_up: i32,
+    /// Multiplicative rival score scaling (`1.31` for 3 SSRs: `1 + 0.08 + 0.15 + 0.08`).
+    pub rival_score_mult: f64,
+    /// Primary stat key (`"vo"` / `"da"` / `"vi"`) boosted `+15` up to 5× when acquiring card with `deck.len() >= 17`.
+    pub stat_on_17_stat: Option<String>,
+    /// Lesson family for Slot 2 `school_end` extra card pick (up to 3×).
+    pub school_end_family: Option<String>,
+    /// Exam-start resource/card-mod buff granted on each `school_end` trigger (up to 3×).
+    pub school_end_exam_buff: Option<ChallengeExamBuff>,
+    /// Exam-start buff granted every 3 cards acquired (up to 5×, plus `score_boost +3%` per trigger).
+    pub every_3_cards_exam_buff: Option<ChallengeExamBuff>,
+    /// Extra `score_boost %` per 3-card trigger (`3.0` for `初星名刺ケース`).
+    pub every_3_cards_param_up_pct: f64,
+}
+
+impl Default for ChallengeLoadout {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            items: Vec::new(),
+            lesson_limit_up: 90,
+            rival_score_mult: 1.31,
+            stat_on_17_stat: Some("vi".to_string()),
+            school_end_family: Some("parameter_buff".to_string()),
+            school_end_exam_buff: Some(ChallengeExamBuff::Focus(1)),
+            every_3_cards_exam_buff: Some(ChallengeExamBuff::Focus(1)),
+            every_3_cards_param_up_pct: 3.0,
+        }
+    }
+}
+
+impl ChallengeLoadout {
+    /// Disabled challenge loadout (`+0` lesson cap, `1.0x` rivals, no out-of-battle triggers).
+    pub fn disabled() -> Self {
+        Self {
+            enabled: false,
+            items: Vec::new(),
+            lesson_limit_up: 0,
+            rival_score_mult: 1.0,
+            stat_on_17_stat: None,
+            school_end_family: None,
+            school_end_exam_buff: None,
+            every_3_cards_exam_buff: None,
+            every_3_cards_param_up_pct: 0.0,
+        }
+    }
+
+    /// Derive the exact optimal 3 SSR Challenge P-items and their triggers for `info`.
+    pub fn recommended_for(info: &IdolPlanInfo) -> Self {
+        let items = recommend_challenge_p_items(info);
+        Self::from_items(items, info)
+    }
+
+    /// Construct a `ChallengeLoadout` from an explicit list of Challenge P-item names.
+    pub fn from_items(items: Vec<String>, info: &IdolPlanInfo) -> Self {
+        if items.is_empty() {
+            return Self::disabled();
+        }
+        let mut out = Self {
+            enabled: true,
+            items: items.clone(),
+            lesson_limit_up: 0,
+            rival_score_mult: 1.0,
+            stat_on_17_stat: None,
+            school_end_family: None,
+            school_end_exam_buff: None,
+            every_3_cards_exam_buff: None,
+            every_3_cards_param_up_pct: 0.0,
+        };
+        let mut rival_pct = 0.0;
+        let fam = if !info.family.trim().is_empty() {
+            specialty_to_family(info.family.trim()).to_string()
+        } else {
+            specialty_to_family(info.specialty.trim()).to_string()
+        };
+        for name in &items {
+            match name.as_str() {
+                "メイクアップミラー" => {
+                    out.lesson_limit_up += 30;
+                    rival_pct += 0.08;
+                    out.stat_on_17_stat = Some("vi".to_string());
+                }
+                "ポータブルスピーカー" => {
+                    out.lesson_limit_up += 30;
+                    rival_pct += 0.08;
+                    out.stat_on_17_stat = Some("da".to_string());
+                }
+                "ボイスレコーダー" => {
+                    out.lesson_limit_up += 30;
+                    rival_pct += 0.08;
+                    out.stat_on_17_stat = Some("vo".to_string());
+                }
+                "はつぼし手鏡（紫）" => {
+                    out.lesson_limit_up += 30;
+                    rival_pct += 0.15;
+                    out.school_end_family = Some("parameter_buff".to_string());
+                    out.school_end_exam_buff = Some(ChallengeExamBuff::Focus(1));
+                }
+                "プロデュース本（紫）" => {
+                    out.lesson_limit_up += 30;
+                    rival_pct += 0.15;
+                    out.school_end_family = Some("lesson_buff".to_string());
+                    out.school_end_exam_buff = Some(ChallengeExamBuff::Focus(1));
+                }
+                "初星チャーム（黄）" => {
+                    out.lesson_limit_up += 30;
+                    rival_pct += 0.15;
+                    out.school_end_family = Some("review".to_string());
+                    out.school_end_exam_buff = Some(ChallengeExamBuff::Impression(1));
+                }
+                "アイドルレポ（赤）" => {
+                    out.lesson_limit_up += 30;
+                    rival_pct += 0.15;
+                    out.school_end_family = Some("card_play_aggressive".to_string());
+                    out.school_end_exam_buff = Some(ChallengeExamBuff::Motivation(1));
+                }
+                "イヤリング（水色）" => {
+                    out.lesson_limit_up += 30;
+                    rival_pct += 0.15;
+                    out.school_end_family = Some("concentration".to_string());
+                    out.school_end_exam_buff = Some(ChallengeExamBuff::StrengthParam(2));
+                }
+                "業界レポ（水色）" => {
+                    out.lesson_limit_up += 30;
+                    rival_pct += 0.15;
+                    out.school_end_family = Some("full_power".to_string());
+                    out.school_end_exam_buff = Some(ChallengeExamBuff::FullpowerParam(2));
+                }
+                "初星名刺ケース（橙）" => {
+                    out.lesson_limit_up += 30;
+                    rival_pct += 0.08;
+                    out.every_3_cards_exam_buff = Some(ChallengeExamBuff::Focus(1));
+                    out.every_3_cards_param_up_pct = 3.0;
+                }
+                "初星名刺ケース（白）" => {
+                    out.lesson_limit_up += 30;
+                    rival_pct += 0.08;
+                    out.every_3_cards_exam_buff = Some(ChallengeExamBuff::Motivation(1));
+                    out.every_3_cards_param_up_pct = 3.0;
+                }
+                "初星名刺ケース（黒）" => {
+                    out.lesson_limit_up += 30;
+                    rival_pct += 0.08;
+                    out.every_3_cards_exam_buff = Some(ChallengeExamBuff::FullpowerParam(2));
+                    out.every_3_cards_param_up_pct = 3.0;
+                }
+                "ビジュアルの教科書" | "ダンスの教科書" | "ボーカルの教科書" => {
+                    out.lesson_limit_up += 10;
+                    rival_pct += 0.15;
+                    if out.school_end_family.is_none() {
+                        out.school_end_family = Some(fam.clone());
+                    }
+                }
+                _ => {
+                    out.lesson_limit_up += 30;
+                    rival_pct += 0.08;
+                }
+            }
+        }
+        out.rival_score_mult = 1.0 + rival_pct;
+        out
+    }
+}
+
+/// Complete configuration for simulating an 18-week **定期公演『初』 レジェンド** produce run.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProduceSimConfig {
+    /// Idol full name, card name, or ID (default `"葛城リーリヤ【Agitato】"`).
+    pub idol: String,
+    /// Optional explicit support loadout (`None` derives from `SupportLoadout::for_idol`).
+    pub support: Option<SupportLoadout>,
+    /// Optional explicit challenge loadout (`None` derives from `ChallengeLoadout::recommended_for`).
+    pub challenge: Option<ChallengeLoadout>,
+    /// Pre-W1 start choice (`BoostExtract` vs `ProducePoints80` vs `Auto`).
+    pub start_choice: StartChoice,
+    /// Base SP lesson occurrence probability before `support.sp_rate_bonus_pct` (`0.25` default).
+    pub base_sp_rate: f64,
+    /// Coupled deals per `rank_cards` / `rank_drinks` / `rank_upgrades` / `rank_deletes` / `rank_customs` call.
+    pub deals: usize,
+    /// Inner workers passed to `RolloutOptions` (keep `1` when running batch runs in parallel).
+    pub inner_workers: usize,
+    /// Weekly schedule heuristic parameters (`pick::WeekHeuristicParams`).
+    pub week_params: WeekHeuristicParams,
+    /// Record per-week trace in `ProduceRunResult.trace`.
+    pub record_trace: bool,
+}
+
+impl Default for ProduceSimConfig {
+    fn default() -> Self {
+        Self {
+            idol: "葛城リーリヤ【Agitato】".to_string(),
+            support: None,
+            challenge: None,
+            start_choice: StartChoice::default(),
+            base_sp_rate: 0.25,
+            deals: 8,
+            inner_workers: 1,
+            week_params: WeekHeuristicParams::default(),
+            record_trace: false,
+        }
+    }
+}
+
+/// One week's snapshot in `ProduceRunResult.trace`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WeekTrace {
+    pub week: u32,
+    pub action: String,
+    pub detail: String,
+    pub stats: [i32; 3],
+    pub stamina: i32,
+    pub max_stamina: i32,
+    pub p_points: i32,
+    pub deck_size: usize,
+    pub drinks: Vec<String>,
+}
+
+/// Result of one full (or early-failed at W10) 18-week **定期公演『初』 レジェンド** simulation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProduceRunResult {
+    pub seed: u64,
+    pub idol: String,
+    pub eval_score: i32,
+    pub grade: String,
+    pub eval_breakdown: EvalBreakdown,
+    pub stats: [i32; 3],
+    pub midterm_score: i64,
+    pub midterm_rank: u8,
+    pub final_score: i64,
+    pub final_rank: u8,
+    pub rests_used: u32,
+    pub min_hp_reached: i32,
+    pub failed_week: Option<u32>,
+    pub deck_size: usize,
+    pub custom_count: usize,
+    pub upgrade_count: i32,
+    pub delete_count: i32,
+    pub final_p_points: i32,
+    pub final_deck: Vec<String>,
+    pub final_drinks: Vec<String>,
+    pub trace: Vec<WeekTrace>,
+}
+
+/// Aggregated statistics over a batch of simulated produce runs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BatchSummary {
+    pub count: usize,
+    pub midterm_pass_count: usize,
+    pub final_pass_count: usize,
+    pub midterm_pass_rate: f64,
+    pub final_pass_rate: f64,
+    pub grade_counts: BTreeMap<String, usize>,
+    pub rate_s_or_above: f64,
+    pub rate_ss_or_above: f64,
+    pub rate_ss_plus_or_above: f64,
+    pub rate_sss_or_above: f64,
+    pub rate_sss_plus_or_above: f64,
+    pub rate_ssss: f64,
+    pub mean_eval: f64,
+    pub p10_eval: f64,
+    pub p50_eval: f64,
+    pub p90_eval: f64,
+    pub mean_stats: [f64; 3],
+    pub mean_midterm_score: f64,
+    pub mean_final_score: f64,
+    pub mean_rests_used: f64,
+    pub mean_deck_size: f64,
+    pub mean_custom_count: f64,
+    pub elapsed_secs: f64,
+}
+
+// ───────────────────────────── pre-indexed reward pools ─────────────────────────────
+
+#[derive(Debug, Clone)]
+struct CardPools {
+    by_rarity: [Vec<String>; 3], // [R, SR, SSR]
+    by_family: BTreeMap<String, [Vec<String>; 3]>,
+    legend_by_family: BTreeMap<String, Vec<String>>,
+}
+
+fn classify_card_families(card: &Card) -> Vec<&'static str> {
+    let mut fams = Vec::new();
+    let has = |res: Resource| -> bool {
+        let mut found = false;
+        gk_rules::walk_effects(&card.effects, &mut |e| match e {
+            Effect::Gain { res: r, .. } if *r == res => found = true,
+            _ => {}
+        });
+        found
+    };
+    let has_score_pct = |src: ValueSource| -> bool {
+        let mut found = false;
+        gk_rules::walk_effects(&card.effects, &mut |e| match e {
+            Effect::ScorePct { res: r, .. } if *r == src => found = true,
+            _ => {}
+        });
+        found
+    };
+    let has_stance = |kind: StanceKind| -> bool {
+        let mut found = false;
+        gk_rules::walk_effects(&card.effects, &mut |e| match e {
+            Effect::Stance { kind: k, .. } if *k == kind => found = true,
+            _ => {}
+        });
+        found
+    };
+
+    match card.plan.as_str() {
+        "センス" | "フリー" => {
+            if has(Resource::Good) || has(Resource::Perfect) {
+                fams.push("parameter_buff");
+            }
+            if has(Resource::Focus) {
+                fams.push("lesson_buff");
+            }
+        }
+        _ => {}
+    }
+    match card.plan.as_str() {
+        "ロジック" | "フリー" => {
+            if has(Resource::Impression) || has_score_pct(ValueSource::Impression) {
+                fams.push("review");
+            }
+            if has(Resource::Motivation)
+                || has_score_pct(ValueSource::Motivation)
+                || has_score_pct(ValueSource::Genki)
+            {
+                fams.push("card_play_aggressive");
+            }
+        }
+        _ => {}
+    }
+    match card.plan.as_str() {
+        "アノマリー" | "フリー" => {
+            if has_stance(StanceKind::Strength) || has_stance(StanceKind::Leisure) {
+                fams.push("concentration");
+            }
+            if has(Resource::Fullpower) || has_stance(StanceKind::Preserve) {
+                fams.push("full_power");
+            }
+        }
+        _ => {}
+    }
+    fams
+}
+
+fn rarity_slot(rarity: &str) -> Option<usize> {
+    if rarity.eq_ignore_ascii_case("R") {
+        Some(0)
+    } else if rarity.eq_ignore_ascii_case("SR") {
+        Some(1)
+    } else if rarity.eq_ignore_ascii_case("SSR") {
+        Some(2)
+    } else {
+        None
+    }
+}
+
+impl CardPools {
+    fn build(plan: &str, cards: &BTreeMap<String, Card>, master: &ProduceMaster) -> Self {
+        let mut sig_cards: HashSet<String> = HashSet::new();
+        for idol in master.idols.values() {
+            if !idol.signature_card_name.is_empty() {
+                sig_cards.insert(idol.signature_card_name.clone());
+                sig_cards.insert(format!("{}+", idol.signature_card_name));
+            }
+        }
+
+        let mut by_rarity: [Vec<String>; 3] = Default::default();
+        let mut by_family: BTreeMap<String, [Vec<String>; 3]> = BTreeMap::new();
+
+        for (name, card) in cards {
+            if card.upgraded
+                || card.card_type == CardType::Trouble
+                || name.contains("の基本")
+                || sig_cards.contains(name)
+            {
+                continue;
+            }
+            if card.plan != plan && card.plan != "フリー" {
+                continue;
+            }
+            let Some(ri) = rarity_slot(&card.rarity) else {
+                continue;
+            };
+            by_rarity[ri].push(name.clone());
+            for fam in classify_card_families(card) {
+                by_family
+                    .entry(fam.to_string())
+                    .or_default()[ri]
+                    .push(name.clone());
+            }
+        }
+
+        let mut legend_by_family: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (fam, list) in &master.scenario.legend_cards {
+            let names: Vec<String> = list
+                .iter()
+                .map(|c| c.name.clone())
+                .filter(|n| cards.contains_key(n))
+                .collect();
+            if !names.is_empty() {
+                legend_by_family.insert(fam.clone(), names);
+            }
+        }
+
+        Self {
+            by_rarity,
+            by_family,
+            legend_by_family,
+        }
+    }
+
+    fn sample_3(
+        &self,
+        rng: &mut Rng,
+        family: Option<&str>,
+        allow_legend: bool,
+        deck: &[String],
+        cards: &BTreeMap<String, Card>,
+        max_legend: usize,
+    ) -> Vec<String> {
+        let mut picked: Vec<String> = Vec::with_capacity(3);
+        let mut seen: HashSet<String> = HashSet::new();
+        let legend_count = deck
+            .iter()
+            .filter(|n| {
+                cards
+                    .get(n.as_str())
+                    .is_some_and(|c| c.rarity.eq_ignore_ascii_case("legend"))
+            })
+            .count();
+
+        if allow_legend && legend_count < max_legend {
+            if let Some(fam) = family.map(specialty_to_family) {
+                if let Some(leg_list) = self.legend_by_family.get(fam) {
+                    if !leg_list.is_empty() && rng.next_f64() < 0.35 {
+                        let cand = leg_list[rng.gen_range(leg_list.len())].clone();
+                        if !deck.iter().any(|d| d.trim_end_matches('+') == cand) {
+                            seen.insert(cand.clone());
+                            picked.push(cand);
+                        }
+                    }
+                }
+            }
+        }
+
+        let fam_pools = family
+            .map(specialty_to_family)
+            .and_then(|f| self.by_family.get(f));
+
+        let mut attempts = 0;
+        while picked.len() < 3 && attempts < 48 {
+            attempts += 1;
+            let u = rng.next_f64();
+            let ri = if u < 0.52 {
+                0
+            } else if u < 0.86 {
+                1
+            } else {
+                2
+            };
+            let pool = fam_pools
+                .and_then(|fp| if !fp[ri].is_empty() { Some(&fp[ri]) } else { None })
+                .unwrap_or(&self.by_rarity[ri]);
+            let fallback_pool = if pool.is_empty() {
+                &self.by_rarity[0]
+            } else {
+                pool
+            };
+            if fallback_pool.is_empty() {
+                continue;
+            }
+            let cand = fallback_pool[rng.gen_range(fallback_pool.len())].clone();
+            if cards.get(&cand).is_some_and(|c| c.unique)
+                && deck.iter().any(|d| d.trim_end_matches('+') == cand)
+            {
+                continue;
+            }
+            if seen.insert(cand.clone()) {
+                picked.push(cand);
+            }
+        }
+        picked
+    }
+}
+
+#[derive(Debug, Clone)]
+struct DrinkPools {
+    by_rarity: [Vec<String>; 3], // [R, SR, SSR]
+}
+
+impl DrinkPools {
+    fn build(plan: &str, drinks: &BTreeMap<String, Drink>) -> Self {
+        let mut by_rarity: [Vec<String>; 3] = Default::default();
+        for (name, drink) in drinks {
+            if drink.plan != plan && drink.plan != "フリー" {
+                continue;
+            }
+            // Skip duplicate OCR-lookalike keys (`アイスコーヒ一` vs `アイスコーヒー`)
+            if name.ends_with('一') && drinks.contains_key(&format!("{}ー", name.trim_end_matches('一'))) {
+                continue;
+            }
+            if let Some(ri) = rarity_slot(&drink.rarity) {
+                by_rarity[ri].push(name.clone());
+            }
+        }
+        Self { by_rarity }
+    }
+
+    fn sample_3(&self, rng: &mut Rng, sr_plus_only: bool, sp_boost: bool) -> Vec<String> {
+        let mut picked = Vec::with_capacity(3);
+        let mut seen = HashSet::new();
+        let mut attempts = 0;
+        while picked.len() < 3 && attempts < 40 {
+            attempts += 1;
+            let u = rng.next_f64();
+            let ri = if sr_plus_only {
+                if u < 0.72 { 1 } else { 2 }
+            } else if sp_boost {
+                if u < 0.35 {
+                    0
+                } else if u < 0.78 {
+                    1
+                } else {
+                    2
+                }
+            } else if u < 0.52 {
+                0
+            } else if u < 0.87 {
+                1
+            } else {
+                2
+            };
+            let pool = if self.by_rarity[ri].is_empty() {
+                &self.by_rarity[1]
+            } else {
+                &self.by_rarity[ri]
+            };
+            if pool.is_empty() {
+                continue;
+            }
+            let cand = pool[rng.gen_range(pool.len())].clone();
+            if seen.insert(cand.clone()) {
+                picked.push(cand);
+            }
+        }
+        picked
+    }
+}
+
+// ───────────────────────────── shared simulation environment ─────────────────────────────
+
+/// Preloaded static assets shared across all simulated produce runs in a batch.
+pub struct ProduceSimEnv {
+    pub master: ProduceMaster,
+    pub cards: BTreeMap<String, Card>,
+    pub card_rules: BTreeMap<String, CardRule>,
+    pub drinks: BTreeMap<String, Drink>,
+    pub items: BTreeMap<String, ItemRule>,
+    pub customs: Option<CustomCatalog>,
+}
+
+impl ProduceSimEnv {
+    /// Load static data from `master_dir` (`produce_hajime_legend.json` + optional `customs.json`)
+    /// and `rules_dir` (`cards.json`, `overrides.json`, `drinks.json`, `items.json`).
+    pub fn load(
+        master_dir: impl AsRef<Path>,
+        rules_dir: impl AsRef<Path>,
+    ) -> Result<Self, ProduceError> {
+        let mdir = master_dir.as_ref();
+        let rdir = rules_dir.as_ref();
+        let master = ProduceMaster::from_file(mdir.join("produce_hajime_legend.json"))
+            .map_err(|e| ProduceError::InvalidConfig(e.to_string()))?;
+        let card_rules = gk_rules::load_card_db(rdir)
+            .map_err(|e| ProduceError::InvalidConfig(e.to_string()))?;
+        let cards: BTreeMap<String, Card> = card_rules
+            .iter()
+            .map(|(n, r)| (n.clone(), r.to_card(n.clone())))
+            .collect();
+        let drinks = gk_rules::load_drinks(rdir)
+            .map_err(|e| ProduceError::InvalidConfig(e.to_string()))?;
+        let items = gk_rules::load_item_db(rdir)
+            .map_err(|e| ProduceError::InvalidConfig(e.to_string()))?;
+        let customs_path = mdir.join("customs.json");
+        let customs = if customs_path.is_file() {
+            Some(CustomCatalog::from_file(customs_path)?)
+        } else {
+            None
+        };
+        Ok(Self {
+            master,
+            cards,
+            card_rules,
+            drinks,
+            items,
+            customs,
+        })
+    }
+}
+
+// ───────────────────────────── internal run state ─────────────────────────────
+
+struct SimState<'a> {
+    env: &'a ProduceSimEnv,
+    info: &'a IdolPlanInfo,
+    support: SupportLoadout,
+    challenge: ChallengeLoadout,
+    card_pools: CardPools,
+    drink_pools: DrinkPools,
+    model: Option<&'a DistillModel>,
+    stat_weights: StatMap,
+    stat_cap: i32,
+    rng: Rng,
+    deals: usize,
+    inner_workers: usize,
+    week_params: WeekHeuristicParams,
+
+    stats: [i32; 3],
+    stamina: i32,
+    max_stamina: i32,
+    min_hp_reached: i32,
+    p_points: i32,
+    deck: Vec<String>,
+    drinks: Vec<String>,
+    custom_rules: BTreeMap<String, CardRule>,
+    custom_picks: BTreeMap<String, Vec<usize>>,
+    signature_item_upgraded: bool,
+
+    rests_used: u32,
+    upgrade_count: i32,
+    delete_count: i32,
+    custom_count: usize,
+    cards_acquired: u32,
+    slot1_triggers: u32,
+    school_end_triggers: u32,
+    every3_triggers: u32,
+    exam_start_focus: i32,
+    exam_start_impression: i32,
+    exam_start_motivation: i32,
+    exam_start_strength_param: i32,
+    exam_start_fullpower_param: i32,
+    exam_start_score_boost_pct: f64,
+}
+
+impl<'a> SimState<'a> {
+    fn stats_map(&self) -> StatMap {
+        StatMap::new(self.stats[0] as f64, self.stats[1] as f64, self.stats[2] as f64)
+    }
+
+    fn add_stat(&mut self, key: &str, amount: i32) {
+        if amount <= 0 {
+            return;
+        }
+        let idx = match key {
+            "vo" | "VO" | "Vo" => 0,
+            "da" | "DA" | "Da" => 1,
+            _ => 2,
+        };
+        let room = (self.stat_cap - self.stats[idx]).max(0);
+        if amount <= room {
+            self.stats[idx] += amount;
+        } else {
+            self.stats[idx] = self.stat_cap;
+            // Overflow split across remaining uncapped stats (`equal_all_three`).
+            let mut rem = amount - room;
+            let other_idxs: Vec<usize> = (0..3)
+                .filter(|&i| i != idx && self.stats[i] < self.stat_cap)
+                .collect();
+            if !other_idxs.is_empty() {
+                let share = rem / (other_idxs.len() as i32);
+                for &oi in &other_idxs {
+                    let add = share.min(self.stat_cap - self.stats[oi]);
+                    self.stats[oi] += add;
+                    rem -= add;
+                }
+                for &oi in &other_idxs {
+                    if rem <= 0 {
+                        break;
+                    }
+                    let add = rem.min(self.stat_cap - self.stats[oi]);
+                    self.stats[oi] += add;
+                    rem -= add;
+                }
+            }
+        }
+    }
+
+    fn apply_stamina_delta(&mut self, delta: i32) {
+        self.stamina = (self.stamina + delta).clamp(0, self.max_stamina);
+        if self.stamina < self.min_hp_reached {
+            self.min_hp_reached = self.stamina;
+        }
+    }
+
+    fn recover_pct(&mut self, pct: f64) {
+        let amt = ((self.max_stamina as f64) * (pct / 100.0)).floor() as i32;
+        self.apply_stamina_delta(amt);
+    }
+
+    fn on_card_acquired(&mut self) {
+        self.cards_acquired += 1;
+        if let Some(ref st_key) = self.challenge.stat_on_17_stat.clone() {
+            if self.deck.len() >= 17 && self.slot1_triggers < 5 {
+                self.slot1_triggers += 1;
+                self.add_stat(st_key, 15);
+            }
+        }
+        if self.challenge.every_3_cards_exam_buff.is_some()
+            && self.cards_acquired % 3 == 0
+            && self.every3_triggers < 5
+        {
+            self.every3_triggers += 1;
+            self.exam_start_score_boost_pct += self.challenge.every_3_cards_param_up_pct;
+            if let Some(buff) = self.challenge.every_3_cards_exam_buff {
+                self.grant_exam_buff(buff);
+            }
+        }
+    }
+
+    fn grant_exam_buff(&mut self, buff: ChallengeExamBuff) {
+        match buff {
+            ChallengeExamBuff::Focus(n) => self.exam_start_focus += n,
+            ChallengeExamBuff::Impression(n) => self.exam_start_impression += n,
+            ChallengeExamBuff::Motivation(n) => self.exam_start_motivation += n,
+            ChallengeExamBuff::StrengthParam(n) => self.exam_start_strength_param += n,
+            ChallengeExamBuff::FullpowerParam(n) => self.exam_start_fullpower_param += n,
+        }
+    }
+
+    fn acquire_card(&mut self, name: &str) {
+        let next = add_card_to_deck(&self.deck, name, &self.env.cards, &BTreeMap::new());
+        if next.len() > self.deck.len() || next != self.deck {
+            self.deck = next;
+            self.on_card_acquired();
+        }
+    }
+
+    fn battle_item_effects(&self, is_exam: bool) -> Vec<Vec<Effect>> {
+        let mut out: Vec<Vec<Effect>> = Vec::new();
+        let sig_name = if self.signature_item_upgraded && !self.info.signature_item_upgraded_name.is_empty() {
+            self.info.signature_item_upgraded_name.as_str()
+        } else {
+            self.info.signature_item_name.as_str()
+        };
+        if !sig_name.is_empty() {
+            if let Some(ir) = self.env.items.get(sig_name) {
+                let effs: Vec<Effect> = ir
+                    .rules
+                    .iter()
+                    .filter(|e| !matches!(e, Effect::Unknown { .. }))
+                    .cloned()
+                    .collect();
+                if !effs.is_empty() {
+                    out.push(effs);
+                }
+            }
+        }
+        for name in &self.support.support_items {
+            if let Some(ir) = self.env.items.get(name) {
+                let effs: Vec<Effect> = ir
+                    .rules
+                    .iter()
+                    .filter(|e| !matches!(e, Effect::Unknown { .. }))
+                    .cloned()
+                    .collect();
+                if !effs.is_empty() {
+                    out.push(effs);
+                }
+            }
+        }
+        if is_exam {
+            let mut exam_buffs: Vec<Effect> = Vec::new();
+            if self.exam_start_focus > 0 {
+                exam_buffs.push(Effect::Gain {
+                    res: Resource::Focus,
+                    amount: self.exam_start_focus as f64,
+                    mot_mult: 1.0,
+                    fixed: false,
+                    per_used: None,
+                    turns: None,
+                });
+            }
+            if self.exam_start_impression > 0 {
+                exam_buffs.push(Effect::Gain {
+                    res: Resource::Impression,
+                    amount: self.exam_start_impression as f64,
+                    mot_mult: 1.0,
+                    fixed: false,
+                    per_used: None,
+                    turns: None,
+                });
+            }
+            if self.exam_start_motivation > 0 {
+                exam_buffs.push(Effect::Gain {
+                    res: Resource::Motivation,
+                    amount: self.exam_start_motivation as f64,
+                    mot_mult: 1.0,
+                    fixed: false,
+                    per_used: None,
+                    turns: None,
+                });
+            }
+            if self.exam_start_score_boost_pct > 0.0 {
+                exam_buffs.push(Effect::Buff {
+                    kind: "score_boost".to_string(),
+                    value: self.exam_start_score_boost_pct,
+                    turns: None,
+                    per: String::new(),
+                });
+            }
+            if self.exam_start_strength_param > 0 {
+                exam_buffs.push(Effect::CardMod(CardModData {
+                    scope: "tag:strength".to_string(),
+                    field: "param".to_string(),
+                    delta: self.exam_start_strength_param,
+                    limit: None,
+                }));
+            }
+            if self.exam_start_fullpower_param > 0 {
+                exam_buffs.push(Effect::CardMod(CardModData {
+                    scope: "tag:fullpower".to_string(),
+                    field: "param".to_string(),
+                    delta: self.exam_start_fullpower_param,
+                    limit: None,
+                }));
+            }
+            if !exam_buffs.is_empty() {
+                out.push(exam_buffs);
+            }
+        }
+        out
+    }
+
+    /// Build a `ProduceStageSpec` for `pick.rs` evaluation against the upcoming exam.
+    fn eval_stage_spec(&self, week: u32) -> ProduceStageSpec {
+        let midterm_wk = self.env.master.midterm_week();
+        let exam_kind = if week <= midterm_wk { "midterm" } else { "final" };
+        let ex = self
+            .env
+            .master
+            .exam_spec(exam_kind, Some(&self.info.id), None, None);
+        let turns = ex.as_ref().map(|e| e.turns as usize).unwrap_or(12);
+        let exam_hp = (self.stamina + (self.max_stamina * 7) / 10)
+            .min(self.max_stamina)
+            .max(15);
+        ProduceStageSpec {
+            deck: self.deck.clone(),
+            stamina: exam_hp,
+            max_stamina: Some(self.max_stamina),
+            extra_draw: 0,
+            mults: None,
+            stats: Some(self.stats_map()),
+            turns: Vec::new(),
+            turn_mults: Vec::new(),
+            type_counts: None,
+            turn_count: Some(turns),
+            events: ex
+                .as_ref()
+                .map(|e| compile_gimmicks(&e.gimmicks))
+                .unwrap_or_default(),
+            items: self.battle_item_effects(true),
+            custom: self.custom_rules.clone(),
+            drinks: self.drinks.clone(),
+            is_lesson: false,
+            clear_score: None,
+            perfect_score: None,
+            idol: Some(self.info.id.clone()),
+            plan: Some(self.info.plan.clone()),
+            week: Some(week),
+            midterm_week: Some(midterm_wk),
+            exam_kind: Some(exam_kind.to_string()),
+        }
+    }
+
+    fn rollout_opts(&mut self) -> RolloutOptions {
+        let seed0 = self.rng.next_u64();
+        RolloutOptions {
+            deals: self.deals.max(1),
+            seed0,
+            workers: self.inner_workers.max(1),
+        }
+    }
+
+    fn pick_card_from_3(&mut self, week: u32, cands: &[String], allow_skip: bool) {
+        if cands.is_empty() {
+            return;
+        }
+        let spec = self.eval_stage_spec(week);
+        let opts = self.rollout_opts();
+        if let Ok(ranked) = rank_cards(
+            &spec,
+            cands,
+            allow_skip,
+            &self.env.cards,
+            &self.env.drinks,
+            Some(&self.env.master),
+            opts,
+            self.model,
+        ) {
+            if let Some(best) = ranked.first() {
+                if let Some(ref chosen) = best.candidate {
+                    self.acquire_card(chosen);
+                }
+            }
+        }
+    }
+
+    fn pick_drink_from_3(&mut self, week: u32, cands: &[String]) {
+        if cands.is_empty() {
+            return;
+        }
+        let spec = self.eval_stage_spec(week);
+        let opts = self.rollout_opts();
+        let max_slots = self
+            .env
+            .master
+            .scenario
+            .settings
+            .drink_limit
+            .max(DEFAULT_MAX_DRINK_SLOTS as i32) as usize;
+        if let Ok(ranked) = rank_drinks(
+            &spec,
+            cands,
+            max_slots,
+            true,
+            &self.env.cards,
+            &self.env.drinks,
+            Some(&self.env.master),
+            opts,
+            self.model,
+        ) {
+            if let Some(best) = ranked.first() {
+                if best.candidate.is_some() {
+                    self.drinks = best.resulting_drinks.clone();
+                }
+            }
+        }
+    }
+
+    fn run_battle(
+        &mut self,
+        turns: usize,
+        mults: StatMap,
+        turn_types: Vec<TurnType>,
+        events: BTreeMap<usize, Vec<Effect>>,
+        items: Vec<Vec<Effect>>,
+        clear_score: Option<i64>,
+        perfect_score: Option<i64>,
+    ) -> (i64, i32, i32) {
+        let mut deck_cards: Vec<Card> = Vec::with_capacity(self.deck.len());
+        let mut custom_cards: BTreeMap<String, Card> = BTreeMap::new();
+        for (name, rule) in &self.custom_rules {
+            custom_cards.insert(name.clone(), rule.to_card(name.clone()));
+        }
+        let mut merged_lib = self.env.cards.clone();
+        for (k, v) in &custom_cards {
+            merged_lib.insert(k.clone(), v.clone());
+        }
+        for name in &self.deck {
+            if let Some(c) = merged_lib.get(name) {
+                deck_cards.push(c.clone());
+            }
+        }
+        let (pool, deck_ids) = CardPool::build(&deck_cards, &merged_lib);
+        let pool = Arc::new(pool);
+        let pool_map = self.model.map(|m| m.map_pool(&pool));
+
+        let turn_mults: Vec<f64> = turn_types
+            .iter()
+            .map(|tt| match tt {
+                TurnType::Vo => mults.vo,
+                TurnType::Da => mults.da,
+                TurnType::Vi => mults.vi,
+            })
+            .collect();
+        let setup = StageSetup {
+            mults: if turn_mults.is_empty() {
+                vec![1.0; turns]
+            } else {
+                turn_mults
+            },
+            turn_types,
+            stamina: self.stamina.max(1),
+            max_stamina: Some(self.max_stamina),
+            extra_draw: 0,
+            events,
+            items,
+            type_counts: None,
+            mult_by_type: mults.as_array(),
+        };
+        let battle_seed = self.rng.next_u64();
+        let (mut s, mut brng) = build_keyed_state(pool, &deck_ids, &setup, battle_seed, false);
+
+        let drink_slots: Vec<Option<Arc<Drink>>> = self
+            .drinks
+            .iter()
+            .filter_map(|n| self.env.drinks.get(n).cloned().map(|d| Some(Arc::new(d))))
+            .collect();
+        if !drink_slots.is_empty() {
+            s.set_drink_slots(drink_slots);
+        }
+        if clear_score.is_some() || perfect_score.is_some() {
+            s.set_lesson(clear_score, perfect_score);
+        }
+
+        let mut scratch = self.model.map(DistillScratch::new);
+        let policy = match (self.model, pool_map.as_ref()) {
+            (Some(m), Some(map)) => RolloutPolicy::Distilled {
+                model: m,
+                map,
+                eps: 0.0,
+                horizon: 0,
+            },
+            _ => RolloutPolicy::Heuristic {
+                weights: weights_for(&s),
+                eps: 0.0,
+                depth: 1,
+            },
+        };
+        playout_with_policy(&mut s, &mut brng, policy, scratch.as_mut(), None);
+
+        // Sync consumed P-drinks back into inventory.
+        let remaining_drinks: Vec<String> = s
+            .drinks
+            .iter()
+            .filter_map(|slot| slot.as_ref().map(|d| d.name.clone()))
+            .collect();
+        self.drinks = remaining_drinks;
+
+        let eff_hp = if clear_score.is_some() || perfect_score.is_some() {
+            lesson_effective_end_hp(&s)
+        } else {
+            s.stamina
+        };
+        (s.score, eff_hp.clamp(0, self.max_stamina), s.stamina.clamp(0, self.max_stamina))
+    }
+
+    fn execute_school_week(&mut self, week: u32) -> (String, String) {
+        let sched = self.env.master.week_schedule(week);
+        let phase = sched
+            .and_then(|s| s.event_phase.as_deref())
+            .unwrap_or(if week <= 2 {
+                "early"
+            } else if week == 6 {
+                "middle"
+            } else {
+                "final"
+            });
+
+        let hp_cost = match phase {
+            "early" => 5,
+            "middle" => 6,
+            _ => 8,
+        };
+        let stat_gain = match phase {
+            "early" => 100,
+            "middle" => 150,
+            _ => 200,
+        };
+
+        // Pick 2 HP-cost card_select options (on top weighted stats) and 1 0-HP card_change+眠気 option.
+        let mut stat_order = ["vo", "da", "vi"];
+        stat_order.sort_by(|a, b| {
+            self.stat_weights
+                .get(b)
+                .total_cmp(&self.stat_weights.get(a))
+        });
+        let primary_fam = specialty_to_family(if !self.info.family.is_empty() {
+            &self.info.family
+        } else {
+            &self.info.specialty
+        })
+        .to_string();
+        let alt_fam = match (self.info.plan.as_str(), primary_fam.as_str()) {
+            ("センス", "parameter_buff") => "lesson_buff",
+            ("センス", _) => "parameter_buff",
+            ("ロジック", "review") => "card_play_aggressive",
+            ("ロジック", _) => "review",
+            ("アノマリー", "concentration") => "full_power",
+            _ => "concentration",
+        };
+
+        let mut candidates: Vec<(String, i32, &str, bool, Option<String>)> = Vec::new();
+        let school_specs = [
+            (stat_order[0], primary_fam.as_str(), true),
+            (stat_order[1], alt_fam, true),
+            (stat_order[2], primary_fam.as_str(), false),
+        ];
+        for (st, fam, is_get) in school_specs {
+            let action_want = if is_get {
+                format!("get_{fam}")
+            } else {
+                format!("change_{fam}")
+            };
+            let matched = self.env.master.events.suggestions.iter().find(|s| {
+                s.kind.as_deref() == Some("school")
+                    && s.phase.as_deref() == Some(phase)
+                    && s.plan.as_deref() == Some(self.info.plan.as_str())
+                    && s.stat.as_deref() == Some(st)
+                    && s.action.as_deref() == Some(action_want.as_str())
+            });
+            let text = matched.map(|s| s.text.clone());
+            let eff_cost = matched.map(|s| s.stamina_cost).unwrap_or(if is_get { hp_cost } else { 0 });
+            candidates.push((st.to_string(), eff_cost, fam, is_get, text));
+        }
+        // Slight swap when primary stat is already near cap.
+        if self.stats[stat_idx(stat_order[0])] >= self.stat_cap - 100 {
+            candidates.swap(0, 1);
+        }
+
+        let choice_inputs: Vec<EventChoiceInput> = candidates
+            .iter()
+            .map(|(st, cost, fam, is_get, real_text)| {
+                let text = if let Some(rt) = real_text {
+                    if *is_get {
+                        rt.clone()
+                    } else {
+                        format!("{rt} / トラブル追加")
+                    }
+                } else {
+                    let st_jp = stat_jp(st);
+                    if *is_get {
+                        format!("{st_jp}上昇+{stat_gain} / {fam}関係のスキルカードを選択して獲得")
+                    } else {
+                        format!("{st_jp}上昇+{stat_gain} / 異なるスキルカードにチェンジ / トラブル追加")
+                    }
+                };
+                let tooltip = if *cost > 0 {
+                    Some(format!("体力-{cost}"))
+                } else {
+                    None
+                };
+                EventChoiceInput { text, tooltip }
+            })
+            .collect();
+
+        let eval_state = EventEvalState {
+            stamina: self.stamina,
+            max_stamina: self.max_stamina,
+            p_points: self.p_points,
+            drinks_count: self.drinks.len(),
+            max_drinks: DEFAULT_MAX_DRINK_SLOTS,
+            stats: self.stats_map(),
+            stat_weights: self.stat_weights,
+            stat_cap: self.stat_cap as f64,
+            week,
+            plan: Some(self.info.plan.clone()),
+            family: Some(primary_fam.clone()),
+            event_phase: Some(phase.to_string()),
+        };
+        let ranked = rank_event_choices(&choice_inputs, &eval_state, Some(&self.env.master));
+        let chosen_idx = ranked.first().map(|r| r.choice_index).unwrap_or(0);
+        let (ref st_key, cost, fam, is_get, _) = candidates[chosen_idx];
+
+        self.apply_stamina_delta(-cost);
+        self.add_stat(st_key, stat_gain);
+        if is_get {
+            let offers = self
+                .card_pools
+                .sample_3(&mut self.rng, Some(fam), false, &self.deck, &self.env.cards, 1);
+            self.pick_card_from_3(week, &offers, true);
+        } else {
+            // 0-HP choice adds 眠気 and changes one card.
+            if self.env.cards.contains_key("眠気") {
+                self.deck.push("眠気".to_string());
+                self.on_card_acquired();
+            }
+            if let Some(pos) = self
+                .deck
+                .iter()
+                .position(|c| c.contains("の基本") && !c.ends_with('+'))
+            {
+                let offers = self.card_pools.sample_3(
+                    &mut self.rng,
+                    Some(fam),
+                    false,
+                    &self.deck,
+                    &self.env.cards,
+                    1,
+                );
+                if let Some(new_card) = offers.first() {
+                    self.deck[pos] = new_card.clone();
+                }
+            }
+        }
+
+        // Challenge Slot 2 `school_end` trigger (up to 3×).
+        let mut extra_detail = String::new();
+        if let Some(ref sc_fam) = self.challenge.school_end_family.clone() {
+            if self.school_end_triggers < 3 {
+                self.school_end_triggers += 1;
+                let offers = self.card_pools.sample_3(
+                    &mut self.rng,
+                    Some(sc_fam),
+                    false,
+                    &self.deck,
+                    &self.env.cards,
+                    1,
+                );
+                self.pick_card_from_3(week, &offers, false);
+                if let Some(buff) = self.challenge.school_end_exam_buff {
+                    self.grant_exam_buff(buff);
+                }
+                extra_detail = format!(" + challenge school_end(#{})", self.school_end_triggers);
+            }
+        }
+
+        (
+            "授業".to_string(),
+            format!(
+                "{} +{stat_gain}, HP -{cost}, {}{}",
+                st_key.to_uppercase(),
+                if is_get { "card_pick" } else { "change+眠気" },
+                extra_detail
+            ),
+        )
+    }
+
+    fn execute_lesson_week(&mut self, week: u32, base_sp_rate: f64) -> (String, String) {
+        let sp_prob = (base_sp_rate + self.support.sp_rate_bonus_pct / 100.0).clamp(0.0, 1.0);
+        let is_sp = self.rng.next_f64() < sp_prob;
+
+        let ls = self
+            .env
+            .master
+            .lesson_spec(Some(week), is_sp, Some(&self.info.family), None)
+            .or_else(|| self.env.master.lesson_spec(Some(week), false, None, None));
+        let Some(ls) = ls else {
+            return ("レッスン".to_string(), "missing lesson spec".to_string());
+        };
+
+        // Pick which stat (Vo/Da/Vi) to train using `recommend_week_action`.
+        let opts: Vec<WeekOptionInput> = ["vo", "da", "vi"]
+            .iter()
+            .map(|&st| WeekOptionInput {
+                raw_label: None,
+                kind: Some(if is_sp { "sp_lesson" } else { "lesson" }.to_string()),
+                stat: Some(st.to_string()),
+                sp: is_sp,
+                stamina_cost: Some(ls.stamina_cost),
+                expected_gain: Some((ls.perfect_score + self.challenge.lesson_limit_up) as f64),
+            })
+            .collect();
+        let wstatus = self.week_status(week);
+        let chosen_stat = recommend_week_action(
+            &wstatus,
+            &opts,
+            Some(&self.env.master),
+            self.week_params,
+        )
+        .ok()
+        .and_then(|r| r.stat)
+        .unwrap_or_else(|| self.info.stat_bias.first().cloned().unwrap_or_else(|| "vi".to_string()));
+
+        let eff_perfect = (ls.perfect_score + self.challenge.lesson_limit_up) as i64;
+        let eff_clear = ls.clear_score as i64;
+        let events = compile_gimmicks(&ls.gimmicks);
+        let items = self.battle_item_effects(false);
+        let mults = StatMap::uniform(1.0);
+        let turn_types = default_turns(mults, ls.turns as usize);
+
+        let (score, end_hp, _) = self.run_battle(
+            ls.turns as usize,
+            mults,
+            turn_types,
+            events,
+            items,
+            Some(eff_clear),
+            Some(eff_perfect),
+        );
+        self.stamina = end_hp;
+        if self.stamina < self.min_hp_reached {
+            self.min_hp_reached = self.stamina;
+        }
+
+        let raw_stat_gain = if score >= eff_perfect {
+            eff_perfect as i32
+        } else if score >= eff_clear {
+            (score as i32).max(ls.stat_gain_clear).min(eff_perfect as i32)
+        } else {
+            ((score as i32) / 2).max(10)
+        };
+        let total_bonus_pct = (self.info.growth_rate_permil.get(&chosen_stat) as f64 / 10.0)
+            + self.support.para_bonus_pct.get(&chosen_stat);
+        let final_stat_gain = ((raw_stat_gain as f64) * (1.0 + total_bonus_pct / 100.0)).round() as i32;
+        self.add_stat(&chosen_stat, final_stat_gain);
+        self.p_points += ls.p_point_gain.max(80);
+
+        let drink_cands = self.drink_pools.sample_3(&mut self.rng, false, is_sp);
+        self.pick_drink_from_3(week, &drink_cands);
+
+        let fam = if !self.info.family.is_empty() {
+            Some(self.info.family.as_str())
+        } else {
+            None
+        };
+        let card_cands = self.card_pools.sample_3(
+            &mut self.rng,
+            fam,
+            week >= 12,
+            &self.deck,
+            &self.env.cards,
+            self.env.master.scenario.settings.max_legend_card_count.max(1) as usize,
+        );
+        self.pick_card_from_3(week, &card_cands, true);
+
+        (
+            if is_sp { "SPレッスン" } else { "レッスン" }.to_string(),
+            format!(
+                "{} score={score}/{eff_perfect} (+{final_stat_gain} {}), end_hp={}",
+                chosen_stat.to_uppercase(),
+                chosen_stat.to_uppercase(),
+                self.stamina
+            ),
+        )
+    }
+
+    fn execute_outing(&mut self, week: u32) -> (String, String) {
+        let phase = if week <= 10 { "early" } else { "final" };
+        let rec_pct = if phase == "early" { 40.0 } else { 60.0 };
+        self.recover_pct(rec_pct);
+
+        let drink_cands = self.drink_pools.sample_3(&mut self.rng, true, false);
+        self.pick_drink_from_3(week, &drink_cands);
+
+        let fam = specialty_to_family(if !self.info.family.is_empty() {
+            &self.info.family
+        } else {
+            &self.info.specialty
+        })
+        .to_string();
+        let choice_inputs = vec![
+            EventChoiceInput {
+                text: format!(
+                    "最大体力の{rec_pct:.0}%分回復 / Pドリンク（SR以上）を選択して獲得 / 好調関係のスキルカードを選択して獲得"
+                ),
+                tooltip: Some("Pポイント-80".to_string()),
+            },
+            EventChoiceInput {
+                text: format!(
+                    "最大体力の{rec_pct:.0}%分回復 / Pドリンク（SR以上）を選択して獲得 / トラブルカード以外のスキルカードを選択して異なるスキルカードにチェンジ"
+                ),
+                tooltip: None,
+            },
+        ];
+        let eval_state = EventEvalState {
+            stamina: self.stamina,
+            max_stamina: self.max_stamina,
+            p_points: self.p_points,
+            drinks_count: self.drinks.len(),
+            max_drinks: DEFAULT_MAX_DRINK_SLOTS,
+            stats: self.stats_map(),
+            stat_weights: self.stat_weights,
+            stat_cap: self.stat_cap as f64,
+            week,
+            plan: Some(self.info.plan.clone()),
+            family: Some(fam.clone()),
+            event_phase: Some(phase.to_string()),
+        };
+        let ranked = rank_event_choices(&choice_inputs, &eval_state, Some(&self.env.master));
+        let choose_get = ranked.first().is_none_or(|r| r.choice_index == 0) && self.p_points >= 80;
+        if choose_get {
+            self.p_points -= 80;
+            let cands = self.card_pools.sample_3(
+                &mut self.rng,
+                Some(&fam),
+                false,
+                &self.deck,
+                &self.env.cards,
+                1,
+            );
+            self.pick_card_from_3(week, &cands, true);
+            ("おでかけ".to_string(), format!("+{rec_pct:.0}% HP, drink, -80P card"))
+        } else {
+            if let Some(pos) = self
+                .deck
+                .iter()
+                .position(|c| c.contains("の基本") && !c.ends_with('+'))
+            {
+                let cands = self.card_pools.sample_3(
+                    &mut self.rng,
+                    Some(&fam),
+                    false,
+                    &self.deck,
+                    &self.env.cards,
+                    1,
+                );
+                if let Some(new_card) = cands.first() {
+                    self.deck[pos] = new_card.clone();
+                }
+            }
+            ("おでかけ".to_string(), format!("+{rec_pct:.0}% HP, drink, 0P change"))
+        }
+    }
+
+    fn execute_allowance(&mut self, week: u32) -> (String, String) {
+        self.p_points += 180;
+        let drink_cands = self.drink_pools.sample_3(&mut self.rng, false, false);
+        self.pick_drink_from_3(week, &drink_cands);
+        let fam = if !self.info.family.is_empty() {
+            Some(self.info.family.as_str())
+        } else {
+            None
+        };
+        let card_cands = self.card_pools.sample_3(
+            &mut self.rng,
+            fam,
+            false,
+            &self.deck,
+            &self.env.cards,
+            1,
+        );
+        self.pick_card_from_3(week, &card_cands, true);
+        ("活動支給".to_string(), format!("+180P (P={}), drink+card", self.p_points))
+    }
+
+    fn execute_consult(&mut self, week: u32) -> (String, String) {
+        let mut shop_cards = self.card_pools.sample_3(
+            &mut self.rng,
+            None,
+            week >= 13,
+            &self.deck,
+            &self.env.cards,
+            self.env.master.scenario.settings.max_legend_card_count.max(1) as usize,
+        );
+        let mut shop_drinks = self.drink_pools.sample_3(&mut self.rng, false, false);
+        let mut used_upgrade = false;
+        let mut used_delete = false;
+        let mut actions_taken: Vec<String> = Vec::new();
+
+        for _ in 0..4 {
+            let spec = self.eval_stage_spec(week);
+            let mut best_kind: Option<(&str, String, i32, f64)> = None;
+
+            // 1. Drinks
+            let afford_drinks: Vec<String> = shop_drinks
+                .iter()
+                .filter(|d| {
+                    let r = self.env.drinks.get(d.as_str()).map(|x| x.rarity.as_str()).unwrap_or("SR");
+                    let price = self.env.master.consult_cost("drink", 0, Some(r)).unwrap_or(50);
+                    price <= self.p_points
+                })
+                .cloned()
+                .collect();
+            if !afford_drinks.is_empty() {
+                let opts = self.rollout_opts();
+                if let Ok(dr) = rank_drinks(
+                    &spec,
+                    &afford_drinks,
+                    DEFAULT_MAX_DRINK_SLOTS,
+                    true,
+                    &self.env.cards,
+                    &self.env.drinks,
+                    Some(&self.env.master),
+                    opts,
+                    self.model,
+                ) {
+                    if let Some(top) = dr.into_iter().find(|x| x.candidate.is_some()) {
+                        if top.delta_vs_base > 0.0 {
+                            let name = top.candidate.unwrap();
+                            let r = self.env.drinks.get(&name).map(|x| x.rarity.as_str()).unwrap_or("SR");
+                            let price = self.env.master.consult_cost("drink", 0, Some(r)).unwrap_or(50);
+                            best_kind = Some(("drink", name, price, top.delta_vs_base));
+                        }
+                    }
+                }
+            }
+
+            // 2. Cards
+            let afford_cards: Vec<String> = shop_cards
+                .iter()
+                .filter(|c| {
+                    let r = self.env.cards.get(c.as_str()).map(|x| x.rarity.as_str()).unwrap_or("SR");
+                    let price = self.env.master.consult_cost("card", 0, Some(r)).unwrap_or(85);
+                    price <= self.p_points
+                })
+                .cloned()
+                .collect();
+            if !afford_cards.is_empty() {
+                let opts = self.rollout_opts();
+                if let Ok(cr) = rank_cards(
+                    &spec,
+                    &afford_cards,
+                    true,
+                    &self.env.cards,
+                    &self.env.drinks,
+                    Some(&self.env.master),
+                    opts,
+                    self.model,
+                ) {
+                    if let Some(top) = cr.into_iter().find(|x| x.candidate.is_some()) {
+                        if top.delta_vs_base > 0.0
+                            && best_kind.as_ref().is_none_or(|b| top.delta_vs_base > b.3)
+                        {
+                            let name = top.candidate.unwrap();
+                            let r = self.env.cards.get(&name).map(|x| x.rarity.as_str()).unwrap_or("SR");
+                            let price = self.env.master.consult_cost("card", 0, Some(r)).unwrap_or(85);
+                            best_kind = Some(("card", name, price, top.delta_vs_base));
+                        }
+                    }
+                }
+            }
+
+            // 3. Upgrade (max 1 per visit)
+            let up_cost = self
+                .env
+                .master
+                .consult_cost("upgrade", self.upgrade_count, None)
+                .unwrap_or(100 + 25 * self.upgrade_count);
+            if !used_upgrade && self.p_points >= up_cost {
+                let opts = self.rollout_opts();
+                if let Ok(ur) = rank_upgrades(
+                    &spec,
+                    None,
+                    &self.env.cards,
+                    &self.env.drinks,
+                    Some(&self.env.master),
+                    opts,
+                    self.model,
+                ) {
+                    if let Some(top) = ur.first() {
+                        if top.delta_vs_base > 0.0
+                            && best_kind.as_ref().is_none_or(|b| top.delta_vs_base > b.3)
+                        {
+                            if let Some(ref name) = top.candidate {
+                                best_kind = Some(("upgrade", name.clone(), up_cost, top.delta_vs_base));
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 4. Delete (max 1 per visit, keep deck > 6)
+            let del_cost = self
+                .env
+                .master
+                .consult_cost("delete", self.delete_count, None)
+                .unwrap_or(100 + 25 * self.delete_count);
+            if !used_delete && self.p_points >= del_cost && self.deck.len() > 6 {
+                let opts = self.rollout_opts();
+                if let Ok(dlr) = rank_deletes(
+                    &spec,
+                    None,
+                    true,
+                    &self.env.cards,
+                    &self.env.drinks,
+                    Some(&self.env.master),
+                    opts,
+                    self.model,
+                ) {
+                    if let Some(top) = dlr.into_iter().find(|x| x.candidate.is_some()) {
+                        if top.delta_vs_base > 0.0
+                            && best_kind.as_ref().is_none_or(|b| top.delta_vs_base > b.3)
+                        {
+                            let name = top.candidate.unwrap();
+                            best_kind = Some(("delete", name, del_cost, top.delta_vs_base));
+                        }
+                    }
+                }
+            }
+
+            let Some((kind, target, price, _)) = best_kind else {
+                break;
+            };
+            self.p_points -= price;
+            match kind {
+                "drink" => {
+                    shop_drinks.retain(|d| d != &target);
+                    self.pick_drink_from_3(week, &[target.clone()]);
+                    actions_taken.push(format!("buy_drink:{target}(-{price}P)"));
+                }
+                "card" => {
+                    shop_cards.retain(|c| c != &target);
+                    self.acquire_card(&target);
+                    actions_taken.push(format!("buy_card:{target}(-{price}P)"));
+                }
+                "upgrade" => {
+                    used_upgrade = true;
+                    self.upgrade_count += 1;
+                    if let Some(pos) = self.deck.iter().position(|c| c == &target) {
+                        self.deck[pos] = format!("{target}+");
+                    }
+                    actions_taken.push(format!("upgrade:{target}+(-{price}P)"));
+                }
+                "delete" => {
+                    used_delete = true;
+                    self.delete_count += 1;
+                    if let Some(pos) = self.deck.iter().position(|c| c == &target) {
+                        self.deck.remove(pos);
+                    }
+                    actions_taken.push(format!("delete:{target}(-{price}P)"));
+                }
+                _ => break,
+            }
+        }
+
+        (
+            "相談".to_string(),
+            if actions_taken.is_empty() {
+                format!("skip (P={})", self.p_points)
+            } else {
+                actions_taken.join(", ")
+            },
+        )
+    }
+
+    fn execute_special_guidance(&mut self, week: u32) -> (String, String) {
+        let Some(ref customs) = self.env.customs else {
+            return ("特別指導".to_string(), "no customs.json loaded".to_string());
+        };
+        let max_per_visit = self
+            .env
+            .master
+            .consult
+            .customize
+            .as_ref()
+            .map(|c| c.max_per_visit)
+            .unwrap_or(2)
+            .max(1) as usize;
+
+        let mut actions_taken = Vec::new();
+        for _ in 0..max_per_visit {
+            let budget = self.p_points;
+            let mut seen_cards: HashSet<String> = HashSet::new();
+            let spec = self.eval_stage_spec(week);
+            let deck_snapshot = self.deck.clone();
+
+            let mut best: Option<(String, String, Vec<usize>, i32, CardRule, f64)> = None;
+            for card_name in &deck_snapshot {
+                if !seen_cards.insert(card_name.clone()) {
+                    continue;
+                }
+                let base_rule = self
+                    .custom_rules
+                    .get(card_name)
+                    .or_else(|| self.env.card_rules.get(card_name));
+                let Some(base_rule) = base_rule else {
+                    continue;
+                };
+                let cur_picks = self
+                    .custom_picks
+                    .get(card_name)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                let steps = customs.next_steps(card_name, base_rule, cur_picks, budget);
+                if steps.is_empty() {
+                    continue;
+                }
+                let variants: Vec<(String, CardRule)> = steps
+                    .iter()
+                    .map(|(lbl, _, _, rule)| (lbl.clone(), rule.clone()))
+                    .collect();
+                let opts = self.rollout_opts();
+                if let Ok(ranked) = rank_customs(
+                    &spec,
+                    card_name,
+                    &variants,
+                    true,
+                    &self.env.cards,
+                    &self.env.drinks,
+                    Some(&self.env.master),
+                    opts,
+                    self.model,
+                ) {
+                    if let Some(top) = ranked.into_iter().find(|r| r.candidate.is_some()) {
+                        if top.delta_vs_base > 0.0
+                            && best.as_ref().is_none_or(|b| top.delta_vs_base > b.5)
+                        {
+                            let lbl = top.candidate.unwrap();
+                            if let Some((_, next_picks, cost, rule)) =
+                                steps.into_iter().find(|s| s.0 == lbl)
+                            {
+                                best = Some((
+                                    card_name.clone(),
+                                    lbl,
+                                    next_picks,
+                                    cost,
+                                    rule,
+                                    top.delta_vs_base,
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+
+            let Some((card_name, lbl, next_picks, cost, rule, _)) = best else {
+                break;
+            };
+            self.p_points -= cost;
+            self.custom_rules.insert(card_name.clone(), rule);
+            self.custom_picks.insert(card_name.clone(), next_picks);
+            self.custom_count += 1;
+            actions_taken.push(format!("{card_name}[{lbl}](-{cost}P)"));
+        }
+
+        (
+            "特別指導".to_string(),
+            if actions_taken.is_empty() {
+                format!("none (P={})", self.p_points)
+            } else {
+                actions_taken.join(", ")
+            },
+        )
+    }
+
+    fn execute_exam(&mut self, kind: &str) -> (i64, u8, ExamSpec) {
+        let pre_rec_permil = self
+            .env
+            .master
+            .scenario
+            .settings
+            .before_audition_refresh_stamina_recovery_permil;
+        let rec_ratio = if pre_rec_permil > 0 {
+            pre_rec_permil as f64 / 1000.0
+        } else {
+            0.70
+        };
+        self.recover_pct(rec_ratio * 100.0);
+
+        let ex = self
+            .env
+            .master
+            .exam_spec(kind, Some(&self.info.id), None, None)
+            .expect("exam_spec must exist for midterm/final");
+
+        let mults = ex.score_mults(self.stats[0] as f64, self.stats[1] as f64, self.stats[2] as f64);
+        let turn_types = default_turns(mults, ex.turns as usize);
+        let events = compile_gimmicks(&ex.gimmicks);
+        let items = self.battle_item_effects(true);
+
+        let (score, _, end_stamina) = self.run_battle(
+            ex.turns as usize,
+            mults,
+            turn_types,
+            events,
+            items,
+            None,
+            None,
+        );
+        // Zero recovery after Midterm; exact remaining stamina carries into W11.
+        self.stamina = end_stamina;
+        if self.stamina < self.min_hp_reached {
+            self.min_hp_reached = self.stamina;
+        }
+
+        let rank = rank_against_rivals(score, &ex, self.challenge.rival_score_mult, &mut self.rng);
+        (score, rank, ex)
+    }
+
+    fn week_status(&self, week: u32) -> WeekStatus {
+        let total = self.env.master.total_weeks();
+        let mid = self.env.master.midterm_week();
+        WeekStatus {
+            week,
+            total_weeks: Some(total),
+            midterm_week: Some(mid),
+            difficulty: Some("legend".to_string()),
+            idol: Some(self.info.id.clone()),
+            stamina: Some(self.stamina),
+            max_stamina: Some(self.max_stamina),
+            stamina_floor: None,
+            stats: self.stats_map(),
+            stat_caps: Some(StatMap::uniform(self.stat_cap as f64)),
+            stat_weights: Some(self.stat_weights),
+            p_points: self.p_points,
+            drinks_count: self.drinks.len(),
+            max_drinks: Some(DEFAULT_MAX_DRINK_SLOTS),
+            deck_size: Some(self.deck.len()),
+            weeks_to_exam: Some(if week < mid {
+                mid - week
+            } else {
+                total.saturating_sub(week)
+            }),
+            next_is_oikomi: false,
+            next_is_exam: week + 1 == mid || week + 1 == total,
+        }
+    }
+
+    fn execute_choice_week(&mut self, week: u32, steps: &[String]) -> (String, String) {
+        let mut options: Vec<WeekOptionInput> = Vec::new();
+        let mut kinds: Vec<&'static str> = Vec::new();
+        for s in steps {
+            match s.as_str() {
+                "activity" => {
+                    options.push(WeekOptionInput {
+                        kind: Some("outing".to_string()),
+                        ..Default::default()
+                    });
+                    kinds.push("outing");
+                }
+                "allowance" => {
+                    options.push(WeekOptionInput {
+                        kind: Some("allowance".to_string()),
+                        ..Default::default()
+                    });
+                    kinds.push("allowance");
+                }
+                "consult" => {
+                    options.push(WeekOptionInput {
+                        kind: Some("consult".to_string()),
+                        ..Default::default()
+                    });
+                    kinds.push("consult");
+                }
+                _ => {}
+            }
+        }
+        let max_rests = self.env.master.scenario.max_refresh_count.max(0) as u32;
+        if self.rests_used < max_rests && self.stamina < self.max_stamina {
+            options.push(WeekOptionInput {
+                kind: Some("rest".to_string()),
+                ..Default::default()
+            });
+            kinds.push("rest");
+        }
+
+        let wstatus = self.week_status(week);
+        let best_idx = recommend_week_action(
+            &wstatus,
+            &options,
+            Some(&self.env.master),
+            self.week_params,
+        )
+        .map(|r| r.best_index)
+        .unwrap_or(0);
+
+        match kinds.get(best_idx).copied().unwrap_or("allowance") {
+            "outing" => self.execute_outing(week),
+            "consult" => self.execute_consult(week),
+            "rest" => {
+                let rec_permil = self
+                    .env
+                    .master
+                    .scenario
+                    .settings
+                    .refresh_stamina_recovery_permil;
+                let pct = if rec_permil > 0 {
+                    rec_permil as f64 / 10.0
+                } else {
+                    70.0
+                };
+                self.recover_pct(pct);
+                self.rests_used += 1;
+                ("休む".to_string(), format!("+{pct:.0}% HP -> {}/{}", self.stamina, self.max_stamina))
+            }
+            _ => self.execute_allowance(week),
+        }
+    }
+}
+
+fn stat_idx(k: &str) -> usize {
+    match k {
+        "vo" => 0,
+        "da" => 1,
+        _ => 2,
+    }
+}
+
+fn stat_jp(k: &str) -> &'static str {
+    match k {
+        "vo" => "ボーカル",
+        "da" => "ダンス",
+        _ => "ビジュアル",
+    }
+}
+
+fn rank_against_rivals(score: i64, ex: &ExamSpec, rival_mult: f64, rng: &mut Rng) -> u8 {
+    if ex.rivals.is_empty() {
+        return 1;
+    }
+    let mut rank: u8 = 1;
+    for r in &ex.rivals {
+        let span = (r.max - r.min).max(0) as usize;
+        let base_rival = if span == 0 {
+            r.min
+        } else {
+            r.min + rng.gen_range(span + 1) as i64
+        };
+        let scaled = ((base_rival as f64) * rival_mult).round() as i64;
+        if scaled > score {
+            rank += 1;
+        }
+    }
+    rank
+}
+
+// ───────────────────────────── public runners ─────────────────────────────
+
+/// Simulate one full 18-week **定期公演『初』 レジェンド** produce run deterministically from `seed`.
+pub fn simulate_produce_run(
+    env: &ProduceSimEnv,
+    config: &ProduceSimConfig,
+    model: Option<&DistillModel>,
+    seed: u64,
+) -> Result<ProduceRunResult, ProduceError> {
+    let info = env
+        .master
+        .idol_plan(&config.idol)
+        .ok_or_else(|| ProduceError::InvalidConfig(format!("unknown idol `{}`", config.idol)))?;
+
+    let support = config
+        .support
+        .clone()
+        .unwrap_or_else(|| SupportLoadout::for_idol(info));
+    let challenge = config
+        .challenge
+        .clone()
+        .unwrap_or_else(|| ChallengeLoadout::recommended_for(info));
+
+    let stat_weights = idol_stat_weights_from_info(info, &env.master)
+        .unwrap_or_else(|| StatMap::uniform(1.0));
+    let stat_cap = env.master.stat_cap();
+    let max_stamina = (info.stamina + support.bonus_max_stamina).max(10);
+    let initial_stats = [
+        info.base_stats.vo + support.initial_stats.vo,
+        info.base_stats.da + support.initial_stats.da,
+        info.base_stats.vi + support.initial_stats.vi,
+    ];
+    let initial_p = env.master.scenario.settings.initial_produce_point + support.initial_p_points;
+
+    let mut deck: Vec<String> = Vec::new();
+    for &c in legend_starter_deck(&info.plan, &info.family) {
+        if env.cards.contains_key(c) {
+            deck.push(c.to_string());
+        }
+    }
+    if !info.signature_card_name.is_empty() && env.cards.contains_key(&info.signature_card_name) {
+        deck = add_card_to_deck(&deck, &info.signature_card_name, &env.cards, &BTreeMap::new());
+    }
+    for mc in &support.memory_cards {
+        if env.cards.contains_key(mc) {
+            deck = add_card_to_deck(&deck, mc, &env.cards, &BTreeMap::new());
+        }
+    }
+
+    let card_pools = CardPools::build(&info.plan, &env.cards, &env.master);
+    let drink_pools = DrinkPools::build(&info.plan, &env.drinks);
+
+    let mut sim = SimState {
+        env,
+        info,
+        support: support.clone(),
+        challenge,
+        card_pools,
+        drink_pools,
+        model,
+        stat_weights,
+        stat_cap,
+        rng: Rng::seed_from_u64(seed),
+        deals: config.deals.max(1),
+        inner_workers: config.inner_workers.max(1),
+        week_params: config.week_params,
+        stats: initial_stats,
+        stamina: max_stamina,
+        max_stamina,
+        min_hp_reached: max_stamina,
+        p_points: initial_p,
+        deck,
+        drinks: Vec::new(),
+        custom_rules: BTreeMap::new(),
+        custom_picks: BTreeMap::new(),
+        signature_item_upgraded: support.signature_item_upgraded,
+        rests_used: 0,
+        upgrade_count: 0,
+        delete_count: 0,
+        custom_count: 0,
+        cards_acquired: 0,
+        slot1_triggers: 0,
+        school_end_triggers: 0,
+        every3_triggers: 0,
+        exam_start_focus: 0,
+        exam_start_impression: 0,
+        exam_start_motivation: 0,
+        exam_start_strength_param: 0,
+        exam_start_fullpower_param: 0,
+        exam_start_score_boost_pct: 0.0,
+    };
+
+    // Pre-W1 start choice (`ブーストエキス` vs `+80 P`).
+    match config.start_choice {
+        StartChoice::BoostExtract => {
+            if env.drinks.contains_key("ブーストエキス") {
+                sim.drinks.push("ブーストエキス".to_string());
+            }
+        }
+        StartChoice::ProducePoints80 => {
+            sim.p_points += 80;
+        }
+        StartChoice::Auto => {
+            if env.drinks.contains_key("ブーストエキス") {
+                let spec = sim.eval_stage_spec(1);
+                let opts = sim.rollout_opts();
+                let take = rank_drinks(
+                    &spec,
+                    &["ブーストエキス".to_string()],
+                    DEFAULT_MAX_DRINK_SLOTS,
+                    true,
+                    &env.cards,
+                    &env.drinks,
+                    Some(&env.master),
+                    opts,
+                    model,
+                )
+                .ok()
+                .and_then(|r| r.into_iter().next())
+                .is_some_and(|top| top.candidate.is_some());
+                if take {
+                    sim.drinks.push("ブーストエキス".to_string());
+                } else {
+                    sim.p_points += 80;
+                }
+            } else {
+                sim.p_points += 80;
+            }
+        }
+    }
+
+    let mut midterm_score = 0i64;
+    let mut midterm_rank = 6u8;
+    let mut final_score = 0i64;
+    let mut final_rank = 6u8;
+    let mut failed_week: Option<u32> = None;
+    let mut trace: Vec<WeekTrace> = Vec::new();
+
+    let total_weeks = env.master.total_weeks();
+    for week in 1..=total_weeks {
+        let steps: Vec<String> = env
+            .master
+            .week_schedule(week)
+            .map(|s| s.steps.clone())
+            .unwrap_or_default();
+
+        let (action, detail) = if steps.iter().any(|s| s == "midterm_exam") {
+            let (sc, rk, ex) = sim.execute_exam("midterm");
+            midterm_score = sc;
+            midterm_rank = rk;
+            let passed = rk <= ex.rank_threshold as u8;
+            if passed {
+                let bonus = midterm_rank_stat_bonus(rk);
+                for st_key in ["vo", "da", "vi"] {
+                    sim.add_stat(st_key, bonus);
+                }
+                sim.signature_item_upgraded = true;
+            } else {
+                failed_week = Some(week);
+            }
+            (
+                "中間試験".to_string(),
+                format!(
+                    "score={sc}, rank={rk} ({}), end_hp={}",
+                    if passed { "PASS" } else { "FAIL" },
+                    sim.stamina
+                ),
+            )
+        } else if steps.iter().any(|s| s == "final_exam") {
+            let (sc, rk, ex) = sim.execute_exam("final");
+            final_score = sc;
+            final_rank = rk;
+            let passed = rk <= ex.rank_threshold as u8;
+            if !passed {
+                failed_week = Some(week);
+            }
+            let bonus = final_rank_stat_bonus(rk);
+            for st_key in ["vo", "da", "vi"] {
+                sim.add_stat(st_key, bonus);
+            }
+            (
+                "最終試験".to_string(),
+                format!(
+                    "score={sc}, rank={rk} ({}), end_hp={}",
+                    if passed { "PASS" } else { "FAIL" },
+                    sim.stamina
+                ),
+            )
+        } else if steps.iter().any(|s| s == "school") {
+            sim.execute_school_week(week)
+        } else if steps.iter().any(|s| s == "legend_lesson") {
+            sim.execute_lesson_week(week, config.base_sp_rate)
+        } else if steps.iter().any(|s| s == "special_guidance") && !steps.iter().any(|s| s == "consult") {
+            sim.execute_special_guidance(week)
+        } else if steps.iter().any(|s| s == "consult") && steps.iter().any(|s| s == "special_guidance") {
+            // W17: 相談 + 特別指導 (runs both in order).
+            let (a1, d1) = sim.execute_consult(week);
+            let (a2, d2) = sim.execute_special_guidance(week);
+            (format!("{a1}+{a2}"), format!("{d1} | {d2}"))
+        } else if steps.len() == 1 && steps[0] == "consult" {
+            sim.execute_consult(week)
+        } else {
+            sim.execute_choice_week(week, &steps)
+        };
+
+        if config.record_trace {
+            trace.push(WeekTrace {
+                week,
+                action,
+                detail,
+                stats: sim.stats,
+                stamina: sim.stamina,
+                max_stamina: sim.max_stamina,
+                p_points: sim.p_points,
+                deck_size: sim.deck.len(),
+                drinks: sim.drinks.clone(),
+            });
+        }
+
+        if failed_week.is_some() {
+            break;
+        }
+    }
+
+    let eval_breakdown = eval_legend(
+        sim.stats,
+        midterm_score,
+        midterm_rank,
+        final_score,
+        final_rank,
+    );
+    let eval_score = eval_breakdown.total;
+    let grade = grade_for_eval(eval_score).to_string();
+
+    Ok(ProduceRunResult {
+        seed,
+        idol: info.full_name.clone(),
+        eval_score,
+        grade,
+        eval_breakdown,
+        stats: sim.stats,
+        midterm_score,
+        midterm_rank,
+        final_score,
+        final_rank,
+        rests_used: sim.rests_used,
+        min_hp_reached: sim.min_hp_reached,
+        failed_week,
+        deck_size: sim.deck.len(),
+        custom_count: sim.custom_count,
+        upgrade_count: sim.upgrade_count,
+        delete_count: sim.delete_count,
+        final_p_points: sim.p_points,
+        final_deck: sim.deck,
+        final_drinks: sim.drinks,
+        trace,
+    })
+}
+
+/// Run `runs` deterministic simulated produce trajectories (`seed0 + i`) in parallel via
+/// `std::thread::scope`, returning individual [`ProduceRunResult`]s and an aggregated [`BatchSummary`].
+pub fn run_batch(
+    env: &ProduceSimEnv,
+    config: &ProduceSimConfig,
+    model: Option<&DistillModel>,
+    runs: usize,
+    seed0: u64,
+    workers: usize,
+) -> Result<(Vec<ProduceRunResult>, BatchSummary), ProduceError> {
+    let t0 = Instant::now();
+    let n = runs.max(1);
+    let avail = std::thread::available_parallelism()
+        .map(|p| p.get())
+        .unwrap_or(1);
+    let eff_workers = (if workers == 0 { avail } else { workers }).clamp(1, n);
+
+    let mut run_cfg = config.clone();
+    // Avoid oversubscribing threads if caller runs many outer workers.
+    if eff_workers > 1 {
+        run_cfg.inner_workers = 1;
+    }
+
+    let results: Vec<ProduceRunResult> = if eff_workers == 1 {
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            let mut cfg_i = run_cfg.clone();
+            cfg_i.record_trace = config.record_trace && i == 0;
+            out.push(simulate_produce_run(env, &cfg_i, model, seed0 + i as u64)?);
+        }
+        out
+    } else {
+        let chunk = n.div_ceil(eff_workers);
+        let indices: Vec<usize> = (0..n).collect();
+        let mut collected: Vec<Result<Vec<ProduceRunResult>, ProduceError>> = std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(eff_workers);
+            for ch in indices.chunks(chunk) {
+                let cfg_ref = &run_cfg;
+                handles.push(scope.spawn(move || {
+                    let mut local = Vec::with_capacity(ch.len());
+                    for &i in ch {
+                        let mut cfg_i = cfg_ref.clone();
+                        cfg_i.record_trace = config.record_trace && i == 0;
+                        local.push(simulate_produce_run(env, &cfg_i, model, seed0 + i as u64)?);
+                    }
+                    Ok(local)
+                }));
+            }
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let mut out = Vec::with_capacity(n);
+        for res in collected.drain(..) {
+            out.extend(res?);
+        }
+        out
+    };
+
+    let summary = summarize_batch(&results, t0.elapsed().as_secs_f64());
+    Ok((results, summary))
+}
+
+/// Summarize a slice of [`ProduceRunResult`]s into a [`BatchSummary`].
+pub fn summarize_batch(results: &[ProduceRunResult], elapsed_secs: f64) -> BatchSummary {
+    let count = results.len();
+    if count == 0 {
+        return BatchSummary {
+            count: 0,
+            midterm_pass_count: 0,
+            final_pass_count: 0,
+            midterm_pass_rate: 0.0,
+            final_pass_rate: 0.0,
+            grade_counts: BTreeMap::new(),
+            rate_s_or_above: 0.0,
+            rate_ss_or_above: 0.0,
+            rate_ss_plus_or_above: 0.0,
+            rate_sss_or_above: 0.0,
+            rate_sss_plus_or_above: 0.0,
+            rate_ssss: 0.0,
+            mean_eval: 0.0,
+            p10_eval: 0.0,
+            p50_eval: 0.0,
+            p90_eval: 0.0,
+            mean_stats: [0.0; 3],
+            mean_midterm_score: 0.0,
+            mean_final_score: 0.0,
+            mean_rests_used: 0.0,
+            mean_deck_size: 0.0,
+            mean_custom_count: 0.0,
+            elapsed_secs,
+        };
+    }
+
+    let nf = count as f64;
+    let mut mid_pass = 0usize;
+    let mut fin_pass = 0usize;
+    let mut grade_counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut evals: Vec<f64> = Vec::with_capacity(count);
+    let mut sum_stats = [0.0f64; 3];
+    let mut sum_mid = 0.0f64;
+    let mut sum_fin = 0.0f64;
+    let mut sum_rests = 0.0f64;
+    let mut sum_deck = 0.0f64;
+    let mut sum_custom = 0.0f64;
+
+    let mut c_s = 0usize;
+    let mut c_ss = 0usize;
+    let mut c_ssp = 0usize;
+    let mut c_sss = 0usize;
+    let mut c_sssp = 0usize;
+    let mut c_ssss = 0usize;
+
+    for r in results {
+        if r.midterm_rank >= 1 && r.midterm_rank <= 3 {
+            mid_pass += 1;
+        }
+        if r.failed_week.is_none() && r.final_rank >= 1 && r.final_rank <= 3 {
+            fin_pass += 1;
+        }
+        *grade_counts.entry(r.grade.clone()).or_insert(0) += 1;
+        evals.push(r.eval_score as f64);
+        for i in 0..3 {
+            sum_stats[i] += r.stats[i] as f64;
+        }
+        sum_mid += r.midterm_score as f64;
+        sum_fin += r.final_score as f64;
+        sum_rests += r.rests_used as f64;
+        sum_deck += r.deck_size as f64;
+        sum_custom += r.custom_count as f64;
+
+        if r.eval_score >= 13_000 {
+            c_s += 1;
+        }
+        if r.eval_score >= 16_000 {
+            c_ss += 1;
+        }
+        if r.eval_score >= 18_000 {
+            c_ssp += 1;
+        }
+        if r.eval_score >= 20_000 {
+            c_sss += 1;
+        }
+        if r.eval_score >= 23_000 {
+            c_sssp += 1;
+        }
+        if r.eval_score >= 26_000 {
+            c_ssss += 1;
+        }
+    }
+
+    evals.sort_by(|a, b| a.total_cmp(b));
+    let mean_eval = evals.iter().sum::<f64>() / nf;
+    BatchSummary {
+        count,
+        midterm_pass_count: mid_pass,
+        final_pass_count: fin_pass,
+        midterm_pass_rate: mid_pass as f64 / nf,
+        final_pass_rate: fin_pass as f64 / nf,
+        grade_counts,
+        rate_s_or_above: c_s as f64 / nf,
+        rate_ss_or_above: c_ss as f64 / nf,
+        rate_ss_plus_or_above: c_ssp as f64 / nf,
+        rate_sss_or_above: c_sss as f64 / nf,
+        rate_sss_plus_or_above: c_sssp as f64 / nf,
+        rate_ssss: c_ssss as f64 / nf,
+        mean_eval,
+        p10_eval: quantile_sorted(&evals, 0.1),
+        p50_eval: quantile_sorted(&evals, 0.5),
+        p90_eval: quantile_sorted(&evals, 0.9),
+        mean_stats: [sum_stats[0] / nf, sum_stats[1] / nf, sum_stats[2] / nf],
+        mean_midterm_score: sum_mid / nf,
+        mean_final_score: sum_fin / nf,
+        mean_rests_used: sum_rests / nf,
+        mean_deck_size: sum_deck / nf,
+        mean_custom_count: sum_custom / nf,
+        elapsed_secs,
+    }
+}

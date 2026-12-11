@@ -9,11 +9,15 @@
 //! - OCR-box → structured-screen classification and parsers ([`screen`])
 //! - Coupled-deal deck/card/upgrade/delete/drink ranking, weekly schedule recommendation,
 //!   and event-choice scoring ([`pick`])
+//! - Exact `評価値` & grade calculators ([`rating`])
+//! - Fast deterministic 18-week `定期公演『初』 レジェンド` produce emulator ([`sim`])
 
 pub mod guard;
 pub mod master;
 pub mod pick;
+pub mod rating;
 pub mod screen;
+pub mod sim;
 
 pub use guard::{
     DangerMatch, DangerReport, ElementInput, GuardAuditEntry, GuardDecision, GuardPolicy,
@@ -50,4 +54,15 @@ pub use pick::{
     default_turns, eval_deck, fallback_stat_mults, idol_stat_weights, idol_stat_weights_from_info,
     normalize_stage_spec, paired_stats, rank_cards, rank_deletes, rank_drinks, rank_event_choices,
     rank_upgrades, recommend_week_action, score_event_choice,
+};
+pub use rating::{
+    EvalBreakdown, PRODUCE_GRADE_THRESHOLDS, apply_exam_rank_stat_bonus, eval_legend,
+    eval_legend_pre_bonus, eval_regular_pro_master, final_eval_legend, final_rank_bonus,
+    final_rank_stat_bonus, grade_for_eval, marginal_final_eval, marginal_midterm_eval,
+    midterm_eval_legend, midterm_rank_stat_bonus,
+};
+pub use sim::{
+    BatchSummary, ChallengeExamBuff, ChallengeLoadout, CustomCatalog, ProduceRunResult,
+    ProduceSimConfig, ProduceSimEnv, StartChoice, SupportLoadout, WeekTrace, compile_gimmicks,
+    run_batch, simulate_produce_run, summarize_batch,
 };

@@ -1,0 +1,228 @@
+use std::path::{Path, PathBuf};
+
+use gk_exam::DistillModel;
+use gk_produce::rating::{
+    PRODUCE_GRADE_THRESHOLDS, apply_exam_rank_stat_bonus, eval_legend, eval_legend_pre_bonus,
+    eval_regular_pro_master, final_eval_legend, final_rank_bonus, grade_for_eval,
+    marginal_final_eval, marginal_midterm_eval, midterm_eval_legend,
+};
+use gk_produce::sim::{
+    ChallengeLoadout, ProduceSimConfig, ProduceSimEnv, run_batch, simulate_produce_run,
+};
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf()
+}
+
+fn rules_dir() -> PathBuf {
+    repo_root().join("server/gk/exam/rules")
+}
+
+fn find_master_dir() -> Option<PathBuf> {
+    if let Ok(d) = std::env::var("GK_DATA") {
+        let p = Path::new(&d).join("master");
+        if p.join("produce_hajime_legend.json").is_file() {
+            return Some(p);
+        }
+    }
+    let local = repo_root().join("data/master");
+    if local.join("produce_hajime_legend.json").is_file() {
+        return Some(local);
+    }
+    let proj = PathBuf::from("/home/shedaniel/.t3/projects/gakumas/data/master");
+    if proj.join("produce_hajime_legend.json").is_file() {
+        return Some(proj);
+    }
+    None
+}
+
+fn find_q_v2_npz() -> Option<PathBuf> {
+    if let Ok(d) = std::env::var("GK_DATA") {
+        let p = Path::new(&d).join("models/q_v2.npz");
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let local = repo_root().join("data/models/q_v2.npz");
+    if local.is_file() {
+        return Some(local);
+    }
+    let proj = PathBuf::from("/home/shedaniel/.t3/projects/gakumas/data/models/q_v2.npz");
+    if proj.is_file() {
+        return Some(proj);
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let p = Path::new(&home).join(".cache/gk-research/q_v2.npz");
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+#[test]
+fn legend_midterm_eval_breakpoints() {
+    // Failing ranks (>= 4) use 0.22 * score
+    assert_eq!(midterm_eval_legend(0, 4), 0);
+    assert_eq!(midterm_eval_legend(10_000, 4), 2200);
+    assert_eq!(midterm_eval_legend(15_000, 5), 3300);
+
+    // Passing ranks (1..=3) across every piecewise segment
+    assert_eq!(midterm_eval_legend(0, 1), 0);
+    assert_eq!(midterm_eval_legend(5_000, 1), 550);
+    assert_eq!(midterm_eval_legend(10_000, 1), 1100);
+    assert_eq!(midterm_eval_legend(15_000, 2), 1500);
+    assert_eq!(midterm_eval_legend(20_000, 2), 1900);
+    assert_eq!(midterm_eval_legend(25_000, 3), 2150);
+    assert_eq!(midterm_eval_legend(30_000, 1), 2400);
+    assert_eq!(midterm_eval_legend(35_000, 1), 2440);
+    assert_eq!(midterm_eval_legend(40_000, 1), 2480);
+    assert_eq!(midterm_eval_legend(45_000, 1), 2495);
+    assert_eq!(midterm_eval_legend(50_000, 1), 2510);
+    assert_eq!(midterm_eval_legend(55_000, 1), 2520);
+    assert_eq!(midterm_eval_legend(60_000, 1), 2530);
+    assert_eq!(midterm_eval_legend(130_000, 1), 2600);
+    assert_eq!(midterm_eval_legend(200_000, 1), 2670);
+    assert_eq!(midterm_eval_legend(500_000, 1), 2670);
+}
+
+#[test]
+fn legend_final_eval_breakpoints() {
+    assert_eq!(final_eval_legend(-100), 0);
+    assert_eq!(final_eval_legend(0), 0);
+    assert_eq!(final_eval_legend(100_000), 1500);
+    assert_eq!(final_eval_legend(300_000), 4500);
+    assert_eq!(final_eval_legend(400_000), 5500);
+    assert_eq!(final_eval_legend(500_000), 6500);
+    assert_eq!(final_eval_legend(550_000), 6900);
+    assert_eq!(final_eval_legend(600_000), 7300);
+    assert_eq!(final_eval_legend(1_000_000), 7700);
+    assert_eq!(final_eval_legend(2_000_000), 8700);
+    assert_eq!(final_eval_legend(5_000_000), 8700);
+}
+
+#[test]
+fn legend_full_eval_capping_and_bonuses() {
+    assert_eq!(final_rank_bonus(1), 1700);
+    assert_eq!(final_rank_bonus(2), 900);
+    assert_eq!(final_rank_bonus(3), 500);
+    assert_eq!(final_rank_bonus(4), 0);
+
+    // Pre-bonus stats [2900, 2000, 2950] with 1st Midterm (+80) and 1st Final (+160) -> +240 each
+    // -> [3140, 2240, 3190] -> capped at 3000 -> [3000, 2240, 3000], sum = 8240
+    let post = apply_exam_rank_stat_bonus([2900, 2000, 2950], 1, 1);
+    assert_eq!(post, [3140, 2240, 3190]);
+    let b1 = eval_legend(post, 40_000, 1, 500_000, 1);
+    let b2 = eval_legend_pre_bonus([2900, 2000, 2950], 40_000, 1, 500_000, 1);
+    assert_eq!(b1, b2);
+    assert_eq!(b1.capped_stats, [3000, 2240, 3000]);
+    assert_eq!(b1.stats_sum, 8240);
+    assert_eq!(b1.stats_eval, 17_304); // 2.1 * 8240
+    assert_eq!(b1.midterm_eval, 2480);
+    assert_eq!(b1.final_eval, 6500);
+    assert_eq!(b1.rank_bonus, 1700);
+    assert_eq!(b1.total, 17_304 + 2480 + 6500 + 1700);
+    assert_eq!(b1.grade(), "SSSS");
+
+    // Theoretical ceiling: 3000*3 = 9000 -> 18900 + 2670 + 8700 + 1700 = 31970
+    let max_b = eval_legend([3500, 3500, 3500], 300_000, 1, 3_000_000, 1);
+    assert_eq!(max_b.total, 31_970);
+    assert_eq!(max_b.grade(), "SSSS");
+}
+
+#[test]
+fn regular_pro_master_eval_and_grades() {
+    let b = eval_regular_pro_master(1500, [1600, 1200, 1500], 35_000, 1);
+    // capped [1500, 1200, 1500] -> sum 4200 -> floor(2.3 * 4200) = 9660
+    // final 35_000 -> 0.02*35000 + 2850 = 3550
+    // rank 1 -> 1700
+    assert_eq!(b.stats_sum, 4200);
+    assert_eq!(b.stats_eval, 9660);
+    assert_eq!(b.midterm_eval, 0);
+    assert_eq!(b.final_eval, 3550);
+    assert_eq!(b.rank_bonus, 1700);
+    assert_eq!(b.total, 14_910);
+    assert_eq!(b.grade(), "S+");
+
+    // Cap at 200k+ -> 5250
+    let b_cap = eval_regular_pro_master(1800, [1000, 1000, 1000], 250_000, 2);
+    assert_eq!(b_cap.final_eval, 5250);
+    assert_eq!(b_cap.rank_bonus, 900);
+
+    // Every ProduceGrade.yaml threshold exact check
+    assert_eq!(grade_for_eval(-50), "F");
+    for (idx, &(thr, label)) in PRODUCE_GRADE_THRESHOLDS.iter().enumerate() {
+        assert_eq!(grade_for_eval(thr), label);
+        if idx > 0 {
+            assert_eq!(grade_for_eval(thr - 1), PRODUCE_GRADE_THRESHOLDS[idx - 1].1);
+        }
+    }
+}
+
+#[test]
+fn marginal_derivatives_match_piecewise_slopes() {
+    assert!((marginal_midterm_eval(5_000) - 0.11).abs() < 1e-12);
+    assert!((marginal_midterm_eval(15_000) - 0.08).abs() < 1e-12);
+    assert!((marginal_midterm_eval(25_000) - 0.05).abs() < 1e-12);
+    assert!((marginal_midterm_eval(35_000) - 0.008).abs() < 1e-12);
+    assert!((marginal_midterm_eval(45_000) - 0.003).abs() < 1e-12);
+    assert!((marginal_midterm_eval(55_000) - 0.002).abs() < 1e-12);
+    assert!((marginal_midterm_eval(100_000) - 0.001).abs() < 1e-12);
+    assert!((marginal_midterm_eval(250_000) - 0.0).abs() < 1e-12);
+
+    assert!((marginal_final_eval(100_000) - 0.015).abs() < 1e-12);
+    assert!((marginal_final_eval(400_000) - 0.01).abs() < 1e-12);
+    assert!((marginal_final_eval(550_000) - 0.008).abs() < 1e-12);
+    assert!((marginal_final_eval(1_000_000) - 0.001).abs() < 1e-12);
+    assert!((marginal_final_eval(2_500_000) - 0.0).abs() < 1e-12);
+}
+
+#[test]
+fn sim_crn_reproducibility_and_smoke() {
+    let Some(master_dir) = find_master_dir() else {
+        eprintln!("skipping real masterdata sim test (produce_hajime_legend.json not found)");
+        return;
+    };
+    let env = ProduceSimEnv::load(&master_dir, rules_dir()).expect("load ProduceSimEnv");
+    let model = find_q_v2_npz().and_then(|p| DistillModel::load(p).ok());
+
+    let cfg = ProduceSimConfig {
+        idol: "葛城リーリヤ【Agitato】".to_string(),
+        deals: 4,
+        record_trace: true,
+        ..ProduceSimConfig::default()
+    };
+
+    let r1 = simulate_produce_run(&env, &cfg, model.as_ref(), 42).expect("sim run 1");
+    let r2 = simulate_produce_run(&env, &cfg, model.as_ref(), 42).expect("sim run 2");
+    assert_eq!(r1, r2, "same seed must yield bit-identical ProduceRunResult");
+
+    assert!(!r1.trace.is_empty());
+    assert!(r1.stats.iter().all(|&s| s > 0 && s <= 3000));
+    assert!(r1.deck_size >= 7);
+    assert!(r1.eval_score > 0);
+    assert!(!r1.grade.is_empty());
+
+    // 5-run batch smoke test
+    let (batch, summary) =
+        run_batch(&env, &cfg, model.as_ref(), 5, 100, 0).expect("5-run batch");
+    assert_eq!(batch.len(), 5);
+    assert_eq!(summary.count, 5);
+    assert!(summary.mean_eval > 0.0);
+    assert!(summary.elapsed_secs > 0.0);
+
+    // Ablation: no challenge items gives 1.0x rival scaling and +0 lesson cap
+    let cfg_no_chal = ProduceSimConfig {
+        challenge: Some(ChallengeLoadout::disabled()),
+        deals: 4,
+        ..ProduceSimConfig::default()
+    };
+    let r_no_chal =
+        simulate_produce_run(&env, &cfg_no_chal, model.as_ref(), 42).expect("no-chal run");
+    assert!(r_no_chal.eval_score > 0);
+}
