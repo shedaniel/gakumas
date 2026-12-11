@@ -306,10 +306,17 @@ class Run:
     async def close_dialog(self, v: View) -> bool:
         """Close a dialog with 閉じる, or OK when there is nothing to cancel. False if there is no dialog."""
         d = v.dialog
-        if (v.find("日付変更") or v.find("通信エラー")) and (title := v.find("タイトルへ", ("button",))):
+        interrupt_kinds = ("dialog", "icon", "button", "text")
+        if (
+            v.find("日付変更", interrupt_kinds)
+            or v.find("通信エラー", interrupt_kinds)
+            or v.find("データ更新", interrupt_kinds)
+            or v.find("デタ更新", interrupt_kinds)
+        ) and (title := v.find("タイトルへ", ("button",))):
             # 通信エラー: a login on another device (the user playing elsewhere) or an expired token.
+            # データ更新: a server data push requiring a return to the title screen.
             # The daily reset (05:00) interrupts whatever is on screen; the only way on is the title.
-            await self.tap(title, "the day changed: back to the title")
+            await self.tap(title, "return to title (reset/network/data update)")
             await asyncio.sleep(4)  # the popup lingers a moment; a re-read would find it again
             return True
         if not d:

@@ -2116,11 +2116,11 @@ def test_in_produce_heal_transition_waits_while_non_hud_unknown_stops(tmp_path: 
     )
     summary_heal = asyncio.run(produce.produce_play(r_heal))
     assert "produce complete: rank S, score 16,000" in summary_heal
-    assert [t[0] for t in r_heal.taps] == ["SPボーカルレッスン", "完了"]
-    assert len(sleeps) == 5
-    assert all(s >= 1.0 for s in sleeps)
+    assert [t[0] for t in r_heal.taps] == ["アニメーションスキップ"] * 5 + ["SPボーカルレッスン", "完了"]
+    assert all(t[2] == produce.ANIMATION_SKIP_POINT for t in r_heal.taps[:5])
+    assert sleeps == [produce.ANIMATION_SKIP_SLEEP_S] * 5
 
-    # 2. Genuinely stuck non-HUD unknown screen stops safely after 4 retries with >= 1.0s pauses.
+    # 2. Genuinely stuck non-HUD unknown screen stops safely after 4 retries with UNKNOWN_RETRY_SLEEP_S pauses.
     sleeps.clear()
     stuck_unknown = _view(_el("text", "予期しない画面", 0.3, 0.5), ts=200.0)
     assert produce.classify_produce_screen(stuck_unknown) == "unknown"
@@ -2138,8 +2138,8 @@ def test_in_produce_heal_transition_waits_while_non_hud_unknown_stops(tmp_path: 
     saved_stuck = json.loads(next((tmp_path / "stuck_non_hud" / "produce" / "runs").glob("*.json")).read_text(encoding="utf-8"))
     assert saved_stuck["status"] == "stopped"
 
-    # 3. Permanently stuck static HUD transition attempts guarded safe taps at (0.50, 0.72)
-    #    after UNKNOWN_HUD_STATIC_TAP_STREAK (4) static frames and still stops safely at UNKNOWN_HUD_MAX_RETRIES (10).
+    # 3. Permanently stuck static HUD transition caps animation-skip taps at ANIMATION_SKIP_MAX_STREAK
+    #    (using HUD_SAFE_TAP_POINT once static) and still stops safely at UNKNOWN_HUD_MAX_RETRIES (10).
     sleeps.clear()
     r_stuck_hud = FakeProduceRun(
         [heal_frames[0]],
@@ -2148,9 +2148,13 @@ def test_in_produce_heal_transition_waits_while_non_hud_unknown_stops(tmp_path: 
     )
     summary_stuck_hud = asyncio.run(produce.produce_play(r_stuck_hud))
     assert summary_stuck_hud == f"stopped safely on unknown screen after {produce.UNKNOWN_HUD_MAX_RETRIES} step(s)"
-    assert len(r_stuck_hud.taps) == 2
-    assert all(t[2] == produce.HUD_SAFE_TAP_POINT for t in r_stuck_hud.taps)
-    assert sleeps == [produce.UNKNOWN_RETRY_SLEEP_S] * (produce.UNKNOWN_HUD_MAX_RETRIES - 1)
+    assert len(r_stuck_hud.taps) == produce.ANIMATION_SKIP_MAX_STREAK
+    assert r_stuck_hud.taps[0][2] == produce.ANIMATION_SKIP_POINT
+    assert produce.HUD_SAFE_TAP_POINT in [t[2] for t in r_stuck_hud.taps]
+    assert sleeps == (
+        [produce.ANIMATION_SKIP_SLEEP_S] * produce.ANIMATION_SKIP_MAX_STREAK
+        + [produce.UNKNOWN_RETRY_SLEEP_S] * (produce.UNKNOWN_HUD_MAX_RETRIES - 1 - produce.ANIMATION_SKIP_MAX_STREAK)
+    )
 
 
 def test_pdrink_overflow_modal_and_post_lesson_stat_transition(tmp_path: Path):
@@ -2355,7 +2359,7 @@ def test_static_in_produce_hud_tap_to_advance_and_loop_breaker(tmp_path: Path, m
         ts=205.0,
     )
 
-    # 1. After 4 consecutive static frames, performs a guarded safe tap at (0.50, 0.72) and advances.
+    # 1. Safe HUD frames tap ANIMATION_SKIP_POINT first, switching to HUD_SAFE_TAP_POINT at static streak 4.
     r_adv = FakeProduceRun(
         [static_banner, static_banner, static_banner, static_banner, result_view],
         args={"dry_run": "0", "max_steps": "15"},
@@ -2363,15 +2367,16 @@ def test_static_in_produce_hud_tap_to_advance_and_loop_breaker(tmp_path: Path, m
     )
     summary = asyncio.run(produce.produce_play(r_adv))
     assert "produce complete: rank S, score 17,200" in summary
-    assert len(r_adv.taps) == 2
-    assert r_adv.taps[0] == ("次へ", "advance static in-produce HUD screen", produce.HUD_SAFE_TAP_POINT)
-    assert r_adv.taps[1][0] == "完了"
+    assert len(r_adv.taps) == 5
+    assert all(t == ("アニメーションスキップ", "skip in-produce transition animation", produce.ANIMATION_SKIP_POINT) for t in r_adv.taps[:3])
+    assert r_adv.taps[3] == ("次へ", "advance static in-produce HUD screen", produce.HUD_SAFE_TAP_POINT)
+    assert r_adv.taps[4][0] == "完了"
     saved = json.loads(next((tmp_path / "static_hud_advance" / "produce" / "runs").glob("*.json")).read_text(encoding="utf-8"))
     assert saved["status"] == "done"
-    assert len(saved["guard_audit"]) == 2
+    assert len(saved["guard_audit"]) == 5
     assert all(a["decision"] == "allow" for a in saved["guard_audit"])
 
-    # 2. Static HUD frame containing a modal `dialog` must NOT perform the fallback tap.
+    # 2. Static HUD frame containing a modal `dialog` must NOT perform any skip/fallback tap.
     sleeps.clear()
     static_with_dialog = _view(
         _el("dialog", "確認中", 0.20, 0.30),
@@ -2390,7 +2395,7 @@ def test_static_in_produce_hud_tap_to_advance_and_loop_breaker(tmp_path: Path, m
     assert summary_dlg == f"stopped safely on unknown screen after {produce.UNKNOWN_HUD_MAX_RETRIES} step(s)"
     assert r_dlg.taps == []
 
-    # 3. Permanently stuck static HUD screen still stops cleanly (and never loops forever).
+    # 3. Permanently stuck static HUD screen caps skip taps at ANIMATION_SKIP_MAX_STREAK and stops cleanly.
     sleeps.clear()
     r_stuck = FakeProduceRun(
         [static_banner],
@@ -2399,8 +2404,8 @@ def test_static_in_produce_hud_tap_to_advance_and_loop_breaker(tmp_path: Path, m
     )
     summary_stuck = asyncio.run(produce.produce_play(r_stuck))
     assert summary_stuck == f"stopped safely on unknown screen after {produce.UNKNOWN_HUD_MAX_RETRIES} step(s)"
-    assert len(r_stuck.taps) == 2
-    assert all(t[2] == produce.HUD_SAFE_TAP_POINT for t in r_stuck.taps)
+    assert len(r_stuck.taps) == produce.ANIMATION_SKIP_MAX_STREAK
+    assert all(t[2] in (produce.ANIMATION_SKIP_POINT, produce.HUD_SAFE_TAP_POINT) for t in r_stuck.taps)
     saved_stuck = json.loads(next((tmp_path / "static_hud_stuck" / "produce" / "runs").glob("*.json")).read_text(encoding="utf-8"))
     assert saved_stuck["status"] == "stopped"
     assert all(a["decision"] == "allow" for a in saved_stuck["guard_audit"])
@@ -3478,8 +3483,9 @@ def test_ending_cutscene_25_blank_frames_with_ocr_glitches_does_not_abort(tmp_pa
     """A 25+ frame blank ending cutscene (with brief 1-2 frame OCR glitches like `SeP2`, `5er3`)
     must NOT prematurely stop `produce_play` before `最終プロデュース評価` and photo selection appear.
     """
-    assert produce.UNKNOWN_LOADING_MAX_RETRIES == 45
+    assert produce.UNKNOWN_LOADING_MAX_RETRIES * produce.UNKNOWN_LOADING_RETRY_SLEEP_S >= 45.0
     monkeypatch.setattr(produce, "UNKNOWN_RETRY_SLEEP_S", 0.0)
+    monkeypatch.setattr(produce, "UNKNOWN_LOADING_RETRY_SLEEP_S", 0.0)
 
     views: list[View] = []
     ts = 1000.0
@@ -3724,6 +3730,7 @@ def test_full_memory_generation_and_reveal_sequence_completes_without_restarting
     tapping `プロデュース` to start a 2nd run).
     """
     monkeypatch.setattr(produce, "UNKNOWN_RETRY_SLEEP_S", 0.0)
+    monkeypatch.setattr(produce, "UNKNOWN_LOADING_RETRY_SLEEP_S", 0.0)
 
     eval_view = produce._as_view({
         "ts": 1100.0,
@@ -5200,9 +5207,10 @@ def test_post_produce_ending_mv_60_empty_frames_waits_and_finishes_cleanly(tmp_p
     frames must wait cleanly using `UNKNOWN_POST_PRODUCE_LOADING_MAX_RETRIES` (130) instead of
     timing out at `UNKNOWN_LOADING_MAX_RETRIES` (45), then finish cleanly on `最終プロデュース評価`.
     """
-    assert produce.UNKNOWN_LOADING_MAX_RETRIES == 45
-    assert produce.UNKNOWN_POST_PRODUCE_LOADING_MAX_RETRIES == 130
+    assert produce.UNKNOWN_LOADING_MAX_RETRIES * produce.UNKNOWN_LOADING_RETRY_SLEEP_S >= 45.0
+    assert produce.UNKNOWN_POST_PRODUCE_LOADING_MAX_RETRIES * produce.UNKNOWN_LOADING_RETRY_SLEEP_S >= 130.0
     monkeypatch.setattr(produce, "UNKNOWN_RETRY_SLEEP_S", 0.0)
+    monkeypatch.setattr(produce, "UNKNOWN_LOADING_RETRY_SLEEP_S", 0.0)
 
     views: list[View] = []
     ts = 2000.0
@@ -5239,7 +5247,7 @@ def test_post_produce_ending_mv_60_empty_frames_waits_and_finishes_cleanly(tmp_p
     summary = asyncio.run(produce.produce_play(run))
     assert "produce complete: rank S, score 12,500" in summary
     assert [lbl for lbl, _, _ in run.taps] == ["TAPで次へ", "TAPで次へ", "完了"]
-    assert any("(60/130)" in msg for _, msg in run.steps)
+    assert any(f"(60/{produce.UNKNOWN_POST_PRODUCE_LOADING_MAX_RETRIES})" in msg for _, msg in run.steps)
 
 
 def test_run_battle_handoff_rejects_implausible_ocr_clear_and_perfect_scores(monkeypatch):
@@ -5330,6 +5338,7 @@ def test_drinks_preserved_without_bottom_bar_and_recorded_on_confirm(tmp_path: P
     must record it cleanly into `state.drinks` up to max 3 drinks.
     """
     monkeypatch.setattr(produce, "UNKNOWN_RETRY_SLEEP_S", 0.0)
+    monkeypatch.setattr(produce, "UNKNOWN_LOADING_RETRY_SLEEP_S", 0.0)
 
     # 1. `sync_bottom_bar_drinks` on `相談` and `特別指導` (no bottom drink bar) preserves existing drinks.
     st = produce.ProduceState(
@@ -5523,6 +5532,124 @@ def test_run_battle_handoff_fills_master_targets_when_ocr_misses_or_sees_stamina
     assert captured[2]["clear_score"] is None
     assert captured[2]["perfect_score"] is None
     assert captured[2]["battle_spec"] is None
+
+
+def test_animation_skip_tap_policy_guard_and_blocked_frames(tmp_path: Path, monkeypatch):
+    """Verify safe animation-skip tapping fires through ProduceGuard on HUD transitions,
+    caps consecutive taps, and NEVER fires on loading/network/post_produce/danger/dialog/data-update frames.
+    """
+    sleeps: list[float] = []
+
+    async def fake_sleep(secs: float) -> None:
+        sleeps.append(secs)
+
+    monkeypatch.setattr(produce.asyncio, "sleep", fake_sleep)
+    guard = ProduceGuard()
+
+    safe_hud = _view(
+        _el("text", "155 UP!", 0.40, 0.45),
+        _el("text", "/3000", 0.65, 0.50),
+        _el("text", "24/36", 0.45, 0.04),
+        ts=100.0,
+    )
+    assert produce._can_animation_skip(safe_hud, danger=guard.classify(safe_hud), post_produce=False) is True
+
+    # Never fires when post_produce=True (e.g. ending concert MV / save screens).
+    assert produce._can_animation_skip(safe_hud, danger=guard.classify(safe_hud), post_produce=True) is False
+
+    # Never fires on empty, loading, connecting, downloading, dialog, danger, or system interrupt frames.
+    blocked_views = [
+        _view(ts=101.0),
+        _view(_el("text", "NOW LOADING", 0.40, 0.85), _el("text", "24/36", 0.45, 0.04), ts=102.0),
+        _view(_el("text", "CONNECTING", 0.40, 0.85), _el("text", "24/36", 0.45, 0.04), ts=103.0),
+        _view(_el("text", "データダウンロード中", 0.30, 0.50), _el("text", "24/36", 0.45, 0.04), ts=104.0),
+        _view(_el("text", "通信中", 0.40, 0.50), _el("text", "24/36", 0.45, 0.04), ts=105.0),
+        _view(_el("dialog", "確認", 0.20, 0.30), _el("text", "24/36", 0.45, 0.04), ts=106.0),
+        _view(_el("text", "データ更新", 0.30, 0.40), _el("text", "24/36", 0.45, 0.04), ts=107.0),
+        _view(_el("text", "デタ更新", 0.30, 0.40), _el("text", "24/36", 0.45, 0.04), ts=108.0),
+        _view(_el("text", "通信エラー", 0.30, 0.40), _el("text", "24/36", 0.45, 0.04), ts=109.0),
+        _view(_el("text", "日付変更", 0.30, 0.40), _el("text", "24/36", 0.45, 0.04), ts=110.0),
+        _view(_el("text", "無償ジュエルを50消費", 0.20, 0.45), _el("text", "24/36", 0.45, 0.04), ts=111.0),
+    ]
+    for bv in blocked_views:
+        assert produce._can_animation_skip(bv, danger=guard.classify(bv), post_produce=False) is False
+
+    # End-to-end check: consecutive skip taps are capped at ANIMATION_SKIP_MAX_STREAK and audited.
+    r_cap = FakeProduceRun([safe_hud], args={"dry_run": "0", "max_steps": "20"}, data_dir=tmp_path / "cap")
+    summary = asyncio.run(produce.produce_play(r_cap))
+    assert summary == f"stopped safely on unknown screen after {produce.UNKNOWN_HUD_MAX_RETRIES} step(s)"
+    assert len(r_cap.taps) == produce.ANIMATION_SKIP_MAX_STREAK
+    saved = json.loads(next((tmp_path / "cap" / "produce" / "runs").glob("*.json")).read_text(encoding="utf-8"))
+    assert len(saved["guard_audit"]) == produce.ANIMATION_SKIP_MAX_STREAK
+    assert all(a["decision"] == "allow" for a in saved["guard_audit"])
+
+
+def test_action_aware_settle_durations_and_loading_budgets():
+    """Verify dialogue/fast/moderate settle durations, tapped_at alignment, and full loading/MV budgets."""
+    # Dialogue fast-advance
+    assert produce._post_tap_settle_s("event_choice", {"action": "advance"}, {"label": "次へ"}) == produce.SETTLE_DIALOGUE_S
+    assert produce._post_tap_settle_s("event_choice", {"action": "skip"}, {"label": "スキップ"}) == produce.SETTLE_DIALOGUE_S
+    assert produce._post_tap_settle_s("event_choice", {"action": "fast_forward"}, {"label": "早送り"}) == produce.SETTLE_DIALOGUE_S
+
+    # Fast lightweight taps (dismiss_popup, advance_result, 1st-tap previews, setup_step)
+    assert produce._post_tap_settle_s("popup_reward", {"action": "dismiss_popup"}, {"label": "次へ"}) == produce.SETTLE_FAST_S
+    assert produce._post_tap_settle_s("result", {"action": "advance_result"}, {"label": "TAPで次へ"}) == produce.SETTLE_FAST_S
+    assert produce._post_tap_settle_s("event_choice", {"action": "choose"}, {"label": "休む", "reason": "preview event choice (1st tap)"}) == produce.SETTLE_FAST_S
+    assert produce._post_tap_settle_s("week_schedule", {"kind": "lesson"}, {"label": "Vo.レッスン", "reason": "best lesson"}) == produce.SETTLE_FAST_S
+    assert produce._post_tap_settle_s("card_pick", {"action": "select_card_slot"}, {"label": "カード1"}) == produce.SETTLE_FAST_S
+    assert produce._post_tap_settle_s("drink_pick", {"action": "select_drink_slot"}, {"label": "ドリンク1"}) == produce.SETTLE_FAST_S
+    assert produce._post_tap_settle_s("scenario_select", {"action": "setup_step"}, {"label": "レジェンド"}) == produce.SETTLE_FAST_S
+
+    # Moderate heavier screen transitions
+    assert produce._post_tap_settle_s("week_schedule", {"kind": "confirm_selected"}, {"label": "SELECT", "reason": "confirm schedule action (2nd tap)"}) == produce.SETTLE_MODERATE_S
+    assert produce._post_tap_settle_s("card_pick", {"action": "confirm_card"}, {"label": "受け取る"}) == produce.SETTLE_MODERATE_S
+    assert produce._post_tap_settle_s("consult", {"best": {"kind": "confirm_exchange"}}, {"label": "交換"}) == produce.SETTLE_MODERATE_S
+    assert produce._post_tap_settle_s("change_pick", {"action": "confirm_change"}, {"label": "チェンジ"}) == produce.SETTLE_MODERATE_S
+    assert produce._post_tap_settle_s("consult", {"best": {"kind": "confirm_exit"}}, {"label": "終了"}) == produce.SETTLE_MODERATE_S
+    assert produce._post_tap_settle_s("lobby", {"action": "enter_produce"}, {"label": "プロデュース"}) == produce.SETTLE_MODERATE_S
+    assert produce._post_tap_settle_s("setup_wizard", {"action": "start_produce"}, {"label": "プロデュース開始"}) == produce.SETTLE_MODERATE_S
+
+    # Alignment of `r.tapped_at` enforces exact target settle in `Run._scene()` without double-sleeping.
+    fake_run = SimpleNamespace(tapped_at=100.0)
+    produce._apply_post_tap_settle(fake_run, produce.SETTLE_FAST_S)
+    assert fake_run.tapped_at + actions.SETTLE_AFTER_TAP == pytest.approx(100.0 + produce.SETTLE_FAST_S)
+
+    fake_run_mod = SimpleNamespace(tapped_at=100.0)
+    produce._apply_post_tap_settle(fake_run_mod, produce.SETTLE_MODERATE_S)
+    assert fake_run_mod.tapped_at + actions.SETTLE_AFTER_TAP == pytest.approx(100.0 + produce.SETTLE_MODERATE_S)
+
+    # Loading & post-produce ending-MV wall-clock budgets preserved (never shorter than 45s / 130s).
+    assert 0.45 <= produce.UNKNOWN_LOADING_RETRY_SLEEP_S <= 0.65
+    assert produce.UNKNOWN_LOADING_MAX_RETRIES * produce.UNKNOWN_LOADING_RETRY_SLEEP_S >= 45.0
+    assert produce.UNKNOWN_POST_PRODUCE_LOADING_MAX_RETRIES * produce.UNKNOWN_LOADING_RETRY_SLEEP_S >= 130.0
+
+
+def test_actions_close_dialog_handles_data_update_to_title(monkeypatch):
+    """`actions.Run.close_dialog` cleanly taps `× タイトルへ` on `データ更新` / `デタ更新` popups."""
+    async def _noop(_secs: float) -> None:
+        return None
+
+    monkeypatch.setattr(actions.asyncio, "sleep", _noop)
+
+    class StubRun:
+        def __init__(self):
+            self.taps: list[tuple[str, str]] = []
+
+        async def tap(self, el: El, why: str, point=None) -> None:
+            self.taps.append((el.text, why))
+
+    for title_txt in ("データ更新", "デタ更新"):
+        v = _view(
+            _el("dialog", title_txt, 0.15, 0.30, 0.70, 0.06),
+            _el("text", "新しいデータがあります。タイトルへ戻ります。", 0.15, 0.44, 0.70, 0.05),
+            _el("button", "× タイトルへ", 0.30, 0.62, 0.40, 0.06, state="primary"),
+            ts=300.0,
+        )
+        r = StubRun()
+        handled = asyncio.run(actions.Run.close_dialog(r, v))
+        assert handled is True
+        assert len(r.taps) == 1
+        assert "タイトルへ" in r.taps[0][0]
 
 
 

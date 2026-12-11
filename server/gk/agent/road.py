@@ -427,11 +427,27 @@ def find_round_x(frame: np.ndarray, y_from: int = 300, y_to: int = 930) -> tuple
     return at
 
 
+async def _wait_round_x(r: Run, *, shown: bool, limit: float, poll: float = 0.08) -> tuple[int, int] | None:
+    """Poll `find_round_x(frame)` until the round × is `shown` (or gone), at most `limit` s."""
+    end = time.monotonic() + limit
+    at: tuple[int, int] | None = None
+    while True:
+        at = find_round_x(await r.frame())
+        if bool(at) == shown:
+            if shown:
+                await nap(r, 0.10)  # let popup text finish fading in before OCR
+            return at
+        rem = end - time.monotonic()
+        if rem <= 0:
+            return at
+        await nap(r, min(poll, rem))
+
+
 async def close_popup(r: Run) -> None:
     at = find_round_x(await r.frame())
     if at:
         await r.poke(*at)
-        await nap(r, 0.5)
+        await _wait_round_x(r, shown=False, limit=0.5)
 
 
 async def read_popup_texts(r: Run, scrolls: int, at: tuple[int, int], notches: int = 6,
@@ -455,7 +471,7 @@ async def read_popup_texts(r: Run, scrolls: int, at: tuple[int, int], notches: i
             job = asyncio.create_task(asyncio.to_thread(r.service.reader, f))
             if i < scrolls:
                 await r.wheel(*at, notches)
-                await nap(r, 0.5)
+                await nap(r, 0.35)
                 f = await r.frame()
             with clock(r).span("ocr"):  # only the part of the read the scroll did not hide
                 pages.append(elements(await job))
@@ -607,9 +623,7 @@ async def read_statuses(r: Run) -> dict[str, dict] | None:
 
 async def _read_statuses(r: Run) -> dict[str, dict] | None:
     await r.poke(*STATUS_AT)
-    await nap(r, 0.8)
-    f = await r.frame()
-    if not find_round_x(f):
+    if not await _wait_round_x(r, shown=True, limit=0.75):
         return None
     # scroll to the list's foot: on stage 19 (T19–20, ~7 statuses) a fixed 2 scrolls never read 絶好調 or
     # 消費体力減少, which the score shows were on, and the mirror was synced to 0 of each
@@ -693,8 +707,7 @@ def event_text(text: str) -> str:
 
 async def read_schedule(r: Run, turns_left: int) -> dict:
     await r.poke(*EVENT_AT)
-    await nap(r, 0.9)
-    if not find_round_x(await r.frame()):
+    if not await _wait_round_x(r, shown=True, limit=0.9):
         from gk.agent.actions import Failed
 
         raise Failed("the turn schedule did not open")
@@ -913,24 +926,24 @@ async def read_customs(r: Run, piles: dict, deck: list[str], zukan: dict, log: b
 async def read_piles(r: Run, names: list[str], item_names: list[str]) -> dict:
     """The piles with each card's in-battle text, and the P items (所持Pアイテム tab) with theirs."""
     await r.poke(*PILES_AT)
-    await nap(r, 1.0)
+    await nap(r, 0.35)
     v = await r.scene(lambda v: bool(v.find("所持スキルカード")), "所持スキルカード", timeout=10)
     if tab := v.find("スキルカード(", ("button",)):
         await r.tap(tab, "the スキルカード tab")
-        await nap(r, 0.6)
+        await nap(r, 0.35)
         v = await r.scene(timeout=10)
     await r.wheel(270, 450, -60)
-    await nap(r, 0.5)
+    await nap(r, 0.25)
     v = await r.scene(timeout=10)
     if v.find("スキルカードが選択されていません"):  # the grid mode: switch to the list
         await r.poke(486, 724)
-        await nap(r, 0.8)
-    pages = await read_popup_texts(r, 8, (270, 450), notches=8)
+        await nap(r, 0.45)
+    pages = await read_popup_texts(r, 8, (270, 450), notches=8, to_end=True)
     piles = parse_piles(pages, names)
     v = await r.scene(timeout=10)
     if tab := v.find("Pアイテム", ("button",)):
         await r.tap(tab, "the Pアイテム tab")
-        await nap(r, 0.8)
+        await nap(r, 0.45)
         piles["items"] = parse_items(await read_popup_texts(r, 4, (270, 400), notches=8, to_end=True), item_names)
     else:
         piles["items"] = {}
@@ -939,7 +952,7 @@ async def read_piles(r: Run, names: list[str], item_names: list[str]) -> dict:
         if not (b := v.find("閉じる", ("button",))):
             break
         await r.tap(b, "close 所持スキルカード")
-        await nap(r, 0.8)
+        await nap(r, 0.45)
     return piles
 
 
@@ -1744,10 +1757,10 @@ async def empty_hand(r: Run) -> bool:
     return any("手札" in norm(e["text"]) and "0枚" in norm(e["text"]) for e in got["note"])
 
 
-TAP_GAP = 0.7  # from the tap that selects a card to the tap that plays it
+TAP_GAP = 0.55  # from the tap that selects a card to the tap that plays it
 LIFT_WAIT = 1.2  # the most the playing tap waits for the selected card's title read
-SKIP_BACK = 1.0  # wait_ready: how long SKIP may take to come back before the full read looks for a popup
-SKIP_ANIMATION = 3.0  # the same after a full read that found nothing to answer
+SKIP_BACK = 0.8  # wait_ready: how long SKIP may take to come back before the full read looks for a popup
+SKIP_ANIMATION = 2.0  # the same after a full read that found nothing to answer
 
 
 def tooltip_box(frame: np.ndarray) -> tuple[int, int] | None:
@@ -1850,9 +1863,9 @@ async def _landed(r: Run, names: list[str], sig: tuple) -> bool:
     local = True  # the button's pixels end the 0.8 s wait early, until a read disagrees with them
     while time.time() < end:
         if local:
-            await skip_changes(r, 0.8, shown=False)
+            await skip_changes(r, 0.6, shown=False)
         else:
-            await nap(r, 0.8)
+            await nap(r, 0.6)
         hud = await read_hud(r, names)
         if not hud["skip"]:
             return True  # an animation, a popup or the result: something happened
@@ -1923,15 +1936,32 @@ def skip_shown(frame: np.ndarray) -> bool:
 
 
 async def skip_changes(r: Run, limit: float, shown: bool) -> bool:
-    """Wait until skip_shown(frame) is `shown`, at most `limit` s, polling the frame (a few ms) every 0.05 s.
+    """Wait until skip_shown(frame) is `shown`, at most `limit` s, polling the frame (a few ms) every 0.08 s.
     Whether it did."""
     end = time.monotonic() + limit
     while True:
         if skip_shown(await r.frame()) == shown:
             return True
-        if time.monotonic() >= end:
+        rem = end - time.monotonic()
+        if rem <= 0:
             return False
-        await nap(r, 0.05)
+        await nap(r, min(0.08, rem))
+
+
+async def _wait_hand_still(r: Run, hold: float = 0.10, limit: float = 0.35, poll: float = 0.06) -> None:
+    """Wait briefly until the hand label strip (`y=818..854`) stops sliding before paying for `read_hud` OCR."""
+    end = time.monotonic() + limit
+    prev = (await r.frame())[818:854].astype(np.int16)
+    still_since = time.monotonic()
+    while time.monotonic() < end:
+        rem = end - time.monotonic()
+        await nap(r, min(poll, rem))
+        cur = (await r.frame())[818:854].astype(np.int16)
+        if float(np.abs(cur - prev).mean()) > 1.5:
+            still_since = time.monotonic()
+        elif time.monotonic() - still_since >= hold:
+            return
+        prev = cur
 
 
 def choice_label(key) -> str:
@@ -2101,7 +2131,7 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
             # a card left selected: SELECT replaces its label and runs into the next one's, so the read puts
             # that neighbour on the selected card (stage 9: 振る舞いの基本 read at 覚醒's x, never landed)
             await r.poke(270, 250)  # the stage, away from the cards: deselects
-            await nap(r, 0.8)
+            await nap(r, 0.45)
             last, loose = None, []
             continue
         if hud["skip"] and hud["hand"]:
@@ -2120,10 +2150,11 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
             else:
                 loose = []
             last = sig
-            await nap(r, 0.3)
+            await nap(r, 0.18)
             continue
         if not hud["skip"] and quick < 3 and await skip_changes(r, back, shown=True):
             quick += 1
+            await _wait_hand_still(r)
             continue
         quick = 0
         v = await r.scene(timeout=10)
@@ -2139,7 +2170,7 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
         else:
             tapped = False
         back = SKIP_BACK if tapped else SKIP_ANIMATION
-        await nap(r, 0.6 if tapped else 0.2)
+        await nap(r, 0.45 if tapped else 0.15)
     from gk.agent.actions import Failed
 
     f = await r.frame()
@@ -3049,7 +3080,7 @@ async def play_battle(
             for attempt in range(3):  # a tap can be swallowed (an animation, the selected card lifting): check it landed
                 if a == sim.REST:
                     await r.poke(*SKIP_AT)
-                    await nap(r, 0.6)
+                    await nap(r, 0.4)
                     await r.poke(*SKIP_AT)
                 else:
                     x = hand[inst.index(a)][1]
@@ -3057,13 +3088,13 @@ async def play_battle(
                         # another card left selected (stage 24: 覚醒 with 好調 short) keeps taps on the others from
                         # going through, and the turn looped; the stage, away from the cards, deselects it
                         await r.poke(270, 250)
-                        await nap(r, 0.6)
+                        await nap(r, 0.4)
                     meant = m.s.cards[a].name
                     verdict, title = await select_card(r, x, meant, catalogue)
                     lifts.append([round(x), title, verdict])
                     if verdict == "wrong":
                         await r.poke(270, 250)
-                        await nap(r, 0.6)
+                        await nap(r, 0.4)
                         if wrong_lifts >= 2:
                             refused[meant] = f"lifted {title or 'another card'} instead"
                             await r.step(
@@ -3083,7 +3114,7 @@ async def play_battle(
                                 found = x2
                                 break
                             await r.poke(270, 250)
-                            await nap(r, 0.6)
+                            await nap(r, 0.4)
                         await r.step(f"the tap at x {round(x)} lifted {title}, not {meant}: "
                                      + (f"{meant} is at x {round(found)}" if found is not None else
                                         "no other card read as it; reading the hand again"), "warn")
@@ -3129,7 +3160,7 @@ async def play_battle(
             if misses < 2 or (a != sim.REST and len(refused) < MAX_REFUSED and misses < 2 + MAX_REFUSED):
                 continue
             await r.poke(*SKIP_AT)  # this card will not play: end the turn instead
-            await nap(r, 0.6)
+            await nap(r, 0.4)
             await r.poke(*SKIP_AT)
             a = sim.REST
         misses = 0
@@ -3168,7 +3199,7 @@ async def play_battle(
         fresh_status = False
         played = a != sim.REST
         play_idx += 1
-        await skip_changes(r, 1.2, shown=True)
+        await skip_changes(r, 0.8, shown=True)
     from gk.agent.actions import Failed
 
     r.battle_result = {

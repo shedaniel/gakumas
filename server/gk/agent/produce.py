@@ -88,6 +88,9 @@ POPUP_DISMISS_POINT: tuple[float, float] = (0.50, 0.81)
 # Safe center-lower tap point for `活動支給` / `差し入れ` gift boxes & static in-produce HUD cutscenes
 # (confirmed from live `45_week13_katsudo_shikyu.jpg`: clears top HUD y<0.13 and bottom bar y>0.90).
 HUD_SAFE_TAP_POINT: tuple[float, float] = (0.50, 0.72)
+# Safe upper-center dead-zone for skipping in-produce transition animations (above schedule/event/choice
+# cards y>=0.45 and below top HUD counters y<0.13); always gated through `ProduceGuard.check_tap`.
+ANIMATION_SKIP_POINT: tuple[float, float] = (0.50, 0.28)
 PICK_SLOT_2_POINTS: tuple[tuple[float, float], ...] = ((0.404, 0.688), (0.596, 0.688))
 PICK_SLOT_3_POINTS: tuple[tuple[float, float], ...] = ((0.308, 0.688), (0.500, 0.688), (0.692, 0.688))
 PRODUCE_DRINK_SLOTS: tuple[tuple[int, int], ...] = ((45, 912), (110, 912), (175, 912))
@@ -3325,19 +3328,72 @@ async def _run_battle_handoff(
     return outcome
 
 
-UNKNOWN_LOADING_MAX_RETRIES = 45
-UNKNOWN_POST_PRODUCE_LOADING_MAX_RETRIES = 130
+UNKNOWN_LOADING_RETRY_SLEEP_S = 0.55
+UNKNOWN_LOADING_MAX_RETRIES = 85  # ~46.75s >= 45s loading budget
+UNKNOWN_POST_PRODUCE_LOADING_MAX_RETRIES = 240  # ~132s >= 130s ending concert MV budget
 UNKNOWN_HUD_MAX_RETRIES = 10
 UNKNOWN_HUD_STATIC_TAP_STREAK = 4
+ANIMATION_SKIP_MAX_STREAK = 6
+ANIMATION_SKIP_SLEEP_S = 0.40
 UNKNOWN_STRICT_MAX_RETRIES = 4
-UNKNOWN_RETRY_SLEEP_S = 1.0
+UNKNOWN_RETRY_SLEEP_S = 0.85
 NO_PLANNED_TAP_MAX_STREAK = 4
+SETTLE_DIALOGUE_S = 0.35
+SETTLE_FAST_S = 0.38
+SETTLE_MODERATE_S = 0.80
 _NO_TAP_INTENTIONAL_ACTIONS: frozenset[str] = frozenset({
     "wait_result",
     "loading",
     "finish",
     "handoff_battle",
 })
+
+_LOADING_OR_NETWORK_MARKERS: tuple[str, ...] = (
+    "NOWLOADING",
+    "LOADING",
+    "CONNECTING",
+    "データダウンロード中",
+    "ダウンロード中",
+    "移動中",
+    "通信中",
+)
+_SYSTEM_INTERRUPT_MARKERS: tuple[str, ...] = (
+    "データ更新",
+    "デタ更新",
+    "通信エラー",
+    "日付変更",
+)
+_MODERATE_SETTLE_ACTIONS: frozenset[str] = frozenset({
+    "enter_produce",
+    "start_produce",
+    "confirm_choice",
+    "confirm_card",
+    "confirm_drink",
+    "confirm_pitem",
+    "confirm_overflow",
+    "confirm_skip_drink",
+    "confirm_upgrade",
+    "confirm_delete",
+    "confirm_change",
+    "cancel_upgrade",
+    "cancel_delete",
+    "cancel_change",
+    "generate_memory",
+    "finish",
+})
+_MODERATE_SETTLE_LABELS: tuple[str, ...] = (
+    "SELECT",
+    "受け取る",
+    "獲得",
+    "交換",
+    "チェンジ",
+    "終了",
+    "プロデュース開始",
+    "プロデュース終了",
+    "開始する",
+    "再開する",
+    "挑戦する",
+)
 
 _PRODUCE_HUD_TRANSITION_MARKERS: tuple[str, ...] = (
     "審査基準",
@@ -3367,6 +3423,87 @@ def _is_produce_hud_transition(v: View) -> bool:
         or ws.weeks_remaining is not None
         or ws.weeks_to_exam is not None
     )
+
+
+def _has_loading_text(v: View) -> bool:
+    """Return True when `v` shows loading/network markers (`NOW LOADING`, `CONNECTING`, `通信中`, etc.)."""
+    if not v.elements:
+        return False
+    return any(
+        any(tok in _clean(e.text).upper() for tok in _LOADING_OR_NETWORK_MARKERS)
+        for e in v.elements
+    )
+
+
+def _has_system_interrupt_text(v: View) -> bool:
+    """Return True when `v` shows a server/date interruption (`データ更新`, `通信エラー`, `日付変更`)."""
+    if not v.elements:
+        return False
+    return any(
+        any(tok in _clean(e.text) for tok in _SYSTEM_INTERRUPT_MARKERS)
+        for e in v.elements
+    )
+
+
+def _can_animation_skip(v: View, *, danger: DangerReport, post_produce: bool) -> bool:
+    """Return True only when an `unknown` HUD transition frame is safe to skip via `ANIMATION_SKIP_POINT`."""
+    if post_produce:
+        return False
+    if danger.dangerous or danger.matches:
+        return False
+    if not v.elements:
+        return False
+    if any(e.kind == "dialog" for e in v.elements):
+        return False
+    if _has_loading_text(v) or _has_system_interrupt_text(v):
+        return False
+    return _is_produce_hud_transition(v)
+
+
+def _post_tap_settle_s(
+    screen: str,
+    rec: Mapping[str, Any] | None = None,
+    planned: Mapping[str, Any] | None = None,
+) -> float:
+    """Return action-aware post-tap settle duration (dialogue 0.35s, fast 0.38s, moderate 0.80s)."""
+    rec_d = rec if isinstance(rec, Mapping) else {}
+    plan_d = planned if isinstance(planned, Mapping) else {}
+    action = str(rec_d.get("action") or "")
+    label = _clean(str(plan_d.get("label") or ""))
+    reason = str(plan_d.get("reason") or "")
+
+    if screen == "event_choice" and action in ("advance", "skip", "fast_forward"):
+        return SETTLE_DIALOGUE_S
+    if action in _MODERATE_SETTLE_ACTIONS:
+        return SETTLE_MODERATE_S
+    if screen == "week_schedule" and (
+        rec_d.get("kind") in ("confirm_selected", "exam") or "2nd tap" in reason
+    ):
+        return SETTLE_MODERATE_S
+    if screen == "consult":
+        best_kind = str((rec_d.get("best") or {}).get("kind") or "")
+        if best_kind in ("buy_card", "buy_drink"):
+            return SETTLE_FAST_S
+        return SETTLE_MODERATE_S
+    if any(tok in label for tok in _MODERATE_SETTLE_LABELS):
+        return SETTLE_MODERATE_S
+    return SETTLE_FAST_S
+
+
+def _apply_post_tap_settle(r: Run, settle_s: float) -> None:
+    """Align `r.tapped_at` so `Run._scene()` waits `settle_s` instead of blanket `SETTLE_AFTER_TAP`."""
+    if hasattr(r, "tapped_at"):
+        from gk.agent import actions as _actions
+        delta = settle_s - float(_actions.SETTLE_AFTER_TAP)
+        r.tapped_at = float(getattr(r, "tapped_at", 0.0)) + delta
+
+
+def _align_poll_ts(r: Run, v: View) -> None:
+    """Mark `v.ts` as seen so `Run._scene()` requests a fresh frame without adding extra settle sleep."""
+    if hasattr(r, "tapped_at"):
+        from gk.agent import actions as _actions
+        min_tapped = float(getattr(v, "ts", 0.0)) - float(_actions.SETTLE_AFTER_TAP) + 0.05
+        r.tapped_at = max(float(getattr(r, "tapped_at", 0.0)), min_tapped)
 
 
 def _scene_signature(v: View) -> tuple[float, tuple[tuple[str, str], ...]]:
@@ -3502,6 +3639,7 @@ async def produce_play(r: Run) -> str:
     recent_coarse_actions: list[tuple[str, str, tuple[int, int]]] = []
     unknown_streak = 0
     hud_transition_streak = 0
+    animation_skip_streak = 0
     hud_static_sig: tuple[tuple[str, str], ...] | None = None
     hud_static_streak = 0
     loading_streak = 0
@@ -3561,10 +3699,7 @@ async def produce_play(r: Run) -> str:
                 state.history.append(event)
                 save_run(data_dir, state, event)
                 is_blank = not v.elements
-                is_loading_text = (not is_blank) and any(
-                    any(tok in _clean(e.text).upper() for tok in ("LOADING", "ダウンロード中", "移動中", "通信中"))
-                    for e in v.elements
-                )
+                is_loading_text = _has_loading_text(v)
                 is_post_produce_reveal = state.post_produce and not dry_run
                 is_blank_or_loading = is_blank or (is_loading_text and hasattr(r, "tapped_at"))
                 is_hud_transition = (
@@ -3572,8 +3707,11 @@ async def produce_play(r: Run) -> str:
                     and not is_blank_or_loading
                     and _is_produce_hud_transition(v)
                 )
+                sleep_s = UNKNOWN_RETRY_SLEEP_S
+                did_skip_tap = False
                 if (is_post_produce_reveal or is_blank_or_loading) and not dry_run:
                     unknown_streak = 0
+                    animation_skip_streak = 0
                     hud_static_sig = None
                     hud_static_streak = 0
                     loading_streak += 1
@@ -3596,6 +3734,7 @@ async def produce_play(r: Run) -> str:
                         state.guard_audit = list(guard.audit_log)
                         save_run(data_dir, state)
                         return f"stopped safely on unknown screen after {steps_taken} step(s)"
+                    sleep_s = UNKNOWN_LOADING_RETRY_SLEEP_S
                 elif is_hud_transition:
                     hud_transition_streak += 1
                     content_sig = sig[1]
@@ -3613,46 +3752,39 @@ async def produce_play(r: Run) -> str:
                         state.guard_audit = list(guard.audit_log)
                         save_run(data_dir, state)
                         return f"stopped safely on unknown screen after {steps_taken} step(s)"
-                    has_dialog = any(e.kind == "dialog" for e in v.elements)
                     if (
                         not dry_run
-                        and not danger.dangerous
-                        and not danger.matches
-                        and not has_dialog
-                        and hud_static_streak >= UNKNOWN_HUD_STATIC_TAP_STREAK
+                        and _can_animation_skip(v, danger=danger, post_produce=state.post_produce)
+                        and animation_skip_streak < ANIMATION_SKIP_MAX_STREAK
                     ):
-                        px, py = HUD_SAFE_TAP_POINT
-                        coarse_pt = (round(px * 20), round(py * 20))
-                        recent_strict_actions.append(("unknown_hud", (), "次へ", coarse_pt))
-                        recent_coarse_actions.append(("unknown_hud", "次へ", coarse_pt))
-                        if len(recent_strict_actions) > 12:
-                            recent_strict_actions.pop(0)
-                        if len(recent_coarse_actions) > 12:
-                            recent_coarse_actions.pop(0)
-                        loop_kind = _detect_action_loop(recent_strict_actions, recent_coarse_actions)
-                        if loop_kind is not None:
-                            state.status = "stopped"
-                            state.guard_audit = list(guard.audit_log)
-                            save_run(data_dir, state, event)
-                            await r.step(
-                                f"step {step_idx}: detected repeated screen/tap loop ({loop_kind}) on static HUD "
-                                f"(「次へ」); stopping safely",
-                                "error",
-                            )
-                            return f"stopped safely on repeated screen loop after {steps_taken} step(s)"
+                        use_static_pt = hud_static_streak >= UNKNOWN_HUD_STATIC_TAP_STREAK
+                        tap_pt = HUD_SAFE_TAP_POINT if use_static_pt else ANIMATION_SKIP_POINT
+                        px, py = tap_pt
+                        tap_label = "次へ" if use_static_pt else "アニメーションスキップ"
+                        tap_reason = (
+                            "advance static in-produce HUD screen"
+                            if use_static_pt
+                            else "skip in-produce transition animation"
+                        )
                         await guarded_tap(
                             r,
                             guard,
                             v,
-                            El("button", (px - 0.05, py - 0.025, 0.10, 0.05), "次へ"),
-                            "advance static in-produce HUD screen",
+                            El("button", (px - 0.05, py - 0.025, 0.10, 0.05), tap_label),
+                            tap_reason,
                             dry_run=dry_run,
-                            point=HUD_SAFE_TAP_POINT,
+                            point=tap_pt,
                             state=state,
                             data_dir=data_dir,
                         )
-                        hud_static_streak = 0
+                        animation_skip_streak += 1
+                        if use_static_pt:
+                            hud_static_streak = 0
+                        _apply_post_tap_settle(r, ANIMATION_SKIP_SLEEP_S)
+                        sleep_s = ANIMATION_SKIP_SLEEP_S
+                        did_skip_tap = True
                 else:
+                    animation_skip_streak = 0
                     hud_static_sig = None
                     hud_static_streak = 0
                     unknown_streak += 1
@@ -3666,13 +3798,14 @@ async def produce_play(r: Run) -> str:
                         save_run(data_dir, state)
                         return f"stopped safely on unknown screen after {steps_taken} step(s)"
                 if not dry_run:
-                    if hasattr(r, "tapped_at"):
-                        r.tapped_at = max(float(getattr(r, "tapped_at", 0.0)), float(getattr(v, "ts", 0.0)))
-                    await asyncio.sleep(UNKNOWN_RETRY_SLEEP_S)
+                    if not did_skip_tap:
+                        _align_poll_ts(r, v)
+                    await asyncio.sleep(sleep_s)
                 continue
 
             unknown_streak = 0
             hud_transition_streak = 0
+            animation_skip_streak = 0
             hud_static_sig = None
             hud_static_streak = 0
             loading_streak = 0
@@ -3727,9 +3860,8 @@ async def produce_play(r: Run) -> str:
                             state.guard_audit = list(guard.audit_log)
                             save_run(data_dir, state)
                             return f"stopped safely on unknown screen after {steps_taken} step(s)"
-                        if hasattr(r, "tapped_at"):
-                            r.tapped_at = max(float(getattr(r, "tapped_at", 0.0)), float(getattr(v, "ts", 0.0)))
-                        await asyncio.sleep(UNKNOWN_RETRY_SLEEP_S)
+                        _align_poll_ts(r, v)
+                        await asyncio.sleep(UNKNOWN_LOADING_RETRY_SLEEP_S)
                     else:
                         await r.step(f"[dry_run] step {step_idx}: waiting for post-produce result transition")
                     continue
@@ -3783,6 +3915,8 @@ async def produce_play(r: Run) -> str:
                         state=state,
                         data_dir=data_dir,
                     )
+                    if not dry_run:
+                        _apply_post_tap_settle(r, _post_tap_settle_s(screen, rec, planned))
                 if is_intermediate_advance:
                     state.history.append(event)
                     state.guard_audit = list(guard.audit_log)
@@ -3853,6 +3987,7 @@ async def produce_play(r: Run) -> str:
                 )
                 # Update running deck/drink/consult state after live picks.
                 if not dry_run:
+                    _apply_post_tap_settle(r, _post_tap_settle_s(screen, report["recommendation"], planned))
                     rec = report["recommendation"] or {}
                     if screen != "drink_pick":
                         state.drink_cap_skip_pending = False
@@ -3946,9 +4081,8 @@ async def produce_play(r: Run) -> str:
                             f"{NO_PLANNED_TAP_MAX_STREAK} times"
                         )
                 if not dry_run:
-                    if hasattr(r, "tapped_at"):
-                        r.tapped_at = max(float(getattr(r, "tapped_at", 0.0)), float(getattr(v, "ts", 0.0)))
-                    await asyncio.sleep(0.5)
+                    _align_poll_ts(r, v)
+                    await asyncio.sleep(SETTLE_FAST_S)
 
             state.history.append(event)
             state.guard_audit = list(guard.audit_log)
