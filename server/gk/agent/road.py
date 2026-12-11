@@ -52,20 +52,21 @@ log = logging.getLogger("gk.road")
 W, H = 540, 960
 # Regions of the battle HUD (x, y, w, h) in 540x960 frame pixels.
 HUD = {
-    "mult": (84, 38, 90, 52),
+    "mult": (84, 38, 90, 74),
     "score": (160, 96, 380, 30),
-    "hand": (0, 818, 540, 36),
-    "skip": (468, 586, 60, 26),
+    "hand": (0, 818, 540, 42),
+    "skip": (468, 584, 64, 50),
 }
 # Lone digits get lost on a busy canvas: these go in a read of their own, enlarged (the dial inverted).
 DIGITS = {
-    "turn": (18, 42, 50, 50, 3, 1),
+    "turn": (18, 42, 50, 72, 3, 1),
     "hp": (431, 156, 48, 28, 3),  # fallback when hp_box() does not find the green heart
 }
+LESSON_TURN_REGION = (50, 90, 68, 42, 3, 1)  # 残りターン数 white digit box on lesson screens (DMM PC + Android)
 CARD_Y = 740  # where a hand card is tapped
 AHEAD_AFTER_PLAY = 3.0
 MAX_SCORE_STAGES = {24}  # stages scored for points, not rank (docs/roadmap: road solver objectives)
-SKIP_AT = (498, 586)
+SKIP_AT = (498, 604)
 # Standard bottom-left P-drink slot centres on the 540x960 produce battle screen (left to right;
 # DMM PC sits at (45, 900), (110, 900), (174, 900) and Android ADB safe-area shifts inward to
 # (52, 898), (114, 899), (176, 899) — midpoints land inside every 23 px circle on both platforms, and
@@ -98,7 +99,7 @@ _TURN_END_CONFIRM_PHRASES: tuple[str, ...] = (
 )
 STATUS_AT = (33, 200)  # the first status icon under the event icon
 EVENT_AT = (40, 135)
-PILES_AT = (416, 900)
+PILES_AT = (412, 900)
 TYPES = {"ボーカル": "vo", "ダンス": "da", "ビジュアル": "vi"}
 NUM = re.compile(r"\d+")
 
@@ -116,8 +117,14 @@ async def ocr_regions(r: Run, frame: np.ndarray, regions: dict[str, tuple[int, .
         k = reg[4] if len(reg) > 4 else 1
         c = frame[y0:y0 + h, x:x + w]
         if len(reg) > 5 and reg[5]:  # white digits on colour: make them black on white
-            g = cv2.cvtColor(c, cv2.COLOR_BGR2GRAY)
-            c = cv2.cvtColor(np.where(g > 200, 0, 255).astype(np.uint8), cv2.COLOR_GRAY2BGR)
+            if reg[5] == 2:  # white digits inside cyan shield (drop border-connected bright background)
+                bright = (c[:, :, 2] > 195).astype(np.uint8)
+                _, labels = cv2.connectedComponents(bright)
+                border = np.unique(np.concatenate([labels[0, :], labels[-1, :], labels[:, 0], labels[:, -1]]))
+                mask = (labels > 0) & ~np.isin(labels, border)
+            else:
+                mask = cv2.cvtColor(c, cv2.COLOR_BGR2GRAY) > 200
+            c = cv2.cvtColor(np.where(mask, 0, 255).astype(np.uint8), cv2.COLOR_GRAY2BGR)
         crops[name] = (cv2.resize(c, (w * k, h * k), interpolation=cv2.INTER_CUBIC) if k != 1 else c, x, y0, k)
     height = sum(c.shape[0] for c, *_ in crops.values()) + gap * (len(crops) + 1)
     width = max(W, max(c.shape[1] + 10 for c, *_ in crops.values()))
@@ -209,13 +216,17 @@ def split_labels(text: str, names: list[str]) -> list[tuple[str, int]]:
 CATALOGUE: list[str] = []  # every card name, for a hand card the deck read missed
 
 
-def card_bands(frame: np.ndarray, y0: int = 824, y1: int = 852) -> list[float]:
+def card_bands(frame: np.ndarray, y0: int = 824, y1: int = 858) -> list[float]:
     """The hand's card centres from the label strips: columns of the label row that are mostly light with some
-    dark (the label's text and the strip's frame), in runs at least 60 px wide. Overlapping cards (a crowded
-    4–5 card hand) merge into a wide run (> 170 px), which is split into evenly spaced card centres; a
-    selected card sits higher, out of the row."""
-    g = cv2.cvtColor(frame[y0:y1], cv2.COLOR_BGR2GRAY)
-    cols = np.where((g < 120).any(0) & ((g > 200).mean(0) > 0.45))[0]
+    dark (the label's text and the strip's frame), or a dimmed/unplayable card's low-saturation grey strip with
+    dark text, in runs at least 60 px wide. Overlapping cards (a crowded 4–5 card hand) merge into a wide run
+    (> 170 px), which is split into evenly spaced card centres; a selected card sits higher, out of the row."""
+    strip = frame[y0:y1]
+    g = cv2.cvtColor(strip, cv2.COLOR_BGR2GRAY)
+    bright = (g < 120).any(0) & ((g > 200).mean(0) > 0.45)
+    sat = cv2.cvtColor(strip, cv2.COLOR_BGR2HSV)[:, :, 1]
+    dimmed = (g < 60).any(0) & (((g >= 100) & (g <= 145) & (sat < 25)).mean(0) > 0.45)
+    cols = np.where(bright | dimmed)[0]
     out, start, prev = [], None, None
     for c in cols:
         if start is None:
@@ -287,7 +298,7 @@ def read_hand(els: list[dict], names: list[str]) -> list[tuple[str, float]]:
 
 def our_column(frame: np.ndarray) -> tuple[int, int] | None:
     """Our column in the ranking row: the one framed by two white lines ~90 px apart."""
-    g = cv2.cvtColor(frame[12:118, 160:540], cv2.COLOR_BGR2GRAY)
+    g = cv2.cvtColor(frame[32:118, 160:540], cv2.COLOR_BGR2GRAY)
     xs = [int(x) + 160 for x in np.where((g > 235).mean(0) > 0.85)[0]]
     for a in xs:
         for b in xs:
@@ -300,7 +311,7 @@ def rival_columns(frame: np.ndarray) -> list[tuple[int, int]]:
     """The other five columns of the ranking row, left to right (1st place first): (x0, x1). Ours is framed by
     two white lines; a lone white line splits 1st–3rd from 4th–6th. Each stretch between them holds as many
     ~54 px columns as fit."""
-    g = cv2.cvtColor(frame[12:118, 160:540], cv2.COLOR_BGR2GRAY)
+    g = cv2.cvtColor(frame[32:118, 160:540], cv2.COLOR_BGR2GRAY)
     xs = [int(x) + 160 for x in np.where((g > 235).mean(0) > 0.85)[0]]
     ours = our_column(frame)
     cuts = [(ours[0] - 2, ours[1] + 3)] if ours else []
@@ -321,15 +332,16 @@ def shield_box(frame: np.ndarray) -> tuple[int, int, int, int] | None:
     Two-digit numbers (13, 17, 20, 32) span the shield and split its cyan fill horizontally into a 6–17 px
     top cap and a bottom tip: requiring h ≥ 14 missed `20` completely and returning `h + 4` (21 px) clipped
     the digits' bottom edge, while searching y 122–168 let cyan stage background merge past the shield. The
-    shield's top edge is fixed at y ≈ 133–134 and its full height is 24 px (w ≈ 27–28), so anchoring on the
-    top cyan band within y 130–160 and always returning a 28 px tall box keeps the full digits and excludes
-    both the ranking row above and card-preview +N bubbles below."""
+    shield's top edge sits at y ≈ 133–134 on DMM PC and shifts down ~14–20 px under Android display-cutout
+    SafeArea (full height 22–24 px, w ≈ 25–28), so anchoring on the top cyan band within y 130–185 (top in
+    131..165) and always returning a 28 px tall box keeps the full digits and excludes both the ranking row
+    above and card-preview +N bubbles below."""
     x0, y0 = 460, 130
-    hsv = cv2.cvtColor(frame[y0:160, x0:540], cv2.COLOR_BGR2HSV)
+    hsv = cv2.cvtColor(frame[y0:185, x0:540], cv2.COLOR_BGR2HSV)
     m = ((hsv[:, :, 0] >= 80) & (hsv[:, :, 0] <= 100) & (hsv[:, :, 1] > 80) & (hsv[:, :, 2] > 170)).astype(np.uint8)
     n, _, st, _ = cv2.connectedComponentsWithStats(m)
     shields = [st[i] for i in range(1, n)
-               if 22 <= st[i][2] <= 32 and 4 <= st[i][3] <= 28 and 131 <= y0 + st[i][1] <= 136]
+               if 22 <= st[i][2] <= 32 and 4 <= st[i][3] <= 28 and 131 <= y0 + st[i][1] <= 165]
     if not shields:
         return None
     x, y, w, _, _ = max(shields, key=lambda b: b[4])
@@ -343,24 +355,27 @@ def hp_box(frame: np.ndarray) -> tuple[int, int, int, int] | None:
     centre-aligned around x ≈ 433.5: a 1-digit HP shifts the heart right to x ≈ 412..437 (a fixed x=425 crop
     sliced half the heart and read it as a leading 2, turning 0/5 into 20/25; at 2 digits the heart's right
     edge read as a leading 1, turning 35 into 135). Cropping from heart_right + 2 to 871 - heart_left excludes
-    both the heart and background stage lights, and y 156..184 excludes a card preview's -N cost bubble."""
+    both the heart and background stage lights, and deriving y dynamically from the heart (`heart_y - 4`,
+    height 28) handles both DMM PC (y 156..184) and Android SafeArea (+14..+22 px) while excluding preview
+    -N cost bubbles."""
     x0, y0 = 390, 155
-    hsv = cv2.cvtColor(frame[y0:188, x0:445], cv2.COLOR_BGR2HSV)
+    hsv = cv2.cvtColor(frame[y0:212, x0:445], cv2.COLOR_BGR2HSV)
     m = ((hsv[:, :, 0] >= 25) & (hsv[:, :, 0] <= 95) & (hsv[:, :, 1] > 100) & (hsv[:, :, 2] > 120)).astype(np.uint8)
     n, _, st, _ = cv2.connectedComponentsWithStats(m)
     hearts = [st[i] for i in range(1, n) if 12 <= st[i][2] <= 32 and 12 <= st[i][3] <= 30]
     if not hearts:
         return None
-    x, _, w, _, _ = max(hearts, key=lambda b: b[4])
+    x, y, w, _, _ = max(hearts, key=lambda b: b[4])
     hx0 = x0 + x
     hx1 = x0 + x + w + 2
     rx = min(482, max(hx1 + 20, 871 - hx0))
-    return int(hx1), 156, int(rx - hx1), 28
+    ry = max(0, int(y0 + y - 4))
+    return int(hx1), ry, int(rx - hx1), 28
 
 
 def type_by_colour(frame: np.ndarray) -> str | None:
     """This turn's parameter from the colour of its multiplier: Vo pink, Da blue, Vi orange."""
-    x, y, w, h = 84, 62, 86, 26
+    x, y, w, h = 84, 62, 86, 46
     hsv = cv2.cvtColor(frame[y:y + h, x:x + w], cv2.COLOR_BGR2HSV)
     m = (hsv[:, :, 1] > 120) & (hsv[:, :, 2] > 150)
     if m.sum() < 30:
@@ -372,31 +387,46 @@ def type_by_colour(frame: np.ndarray) -> str | None:
 async def read_hud(r: Run, names: list[str]) -> dict:
     f = await r.frame()
     regions = dict(HUD)
-    if col := our_column(f):
+    col = our_column(f)
+    if col:
         regions["score"] = (col[0] + 3, 94, col[1] - col[0] + 3, 32)  # 6 digits run ~4 px past the frame line
     rivals = rival_columns(f)
     for i, (a, b) in enumerate(rivals):
         regions[f"rival{i}"] = (a, 96, b - a, 28)
     digit_regions = dict(DIGITS)
+    if not col:
+        digit_regions["lesson_turn"] = LESSON_TURN_REGION
     if hb := hp_box(f):
         digit_regions["hp"] = (*hb, 3)
     if sb := shield_box(f):
         digit_regions["genki"] = (*sb, 3)
+        digit_regions["genki_inv"] = (*sb, 3, 2)
     got, digits = await asyncio.gather(ocr_regions(r, f, regions), ocr_regions(r, f, digit_regions))
     digits.setdefault("genki", [])
     got.update(digits)
+    turns_left = number(got["turn"])
+    if turns_left is None and "lesson_turn" in got:
+        lt_els = [e for e in got["lesson_turn"] if "%" not in norm(e["text"])]
+        for e in sorted(lt_els, key=lambda o: o["box"][3], reverse=True):
+            t = norm(e["text"])
+            if re.fullmatch(r"\d{1,2}", t) and 1 <= int(t) <= 30:
+                turns_left = int(t)
+                break
+    genki = number(got["genki"])
+    if genki is None:
+        genki = number(got.get("genki_inv", []))
     scores = [(e["box"][3], int(m.group())) for e in got["score"] for m in [re.search(r"\d+", norm(e["text"]))] if m]
     mtext = "".join(norm(e["text"]) for e in got["mult"])
     mult = re.search(r"(\d{2,5})\s*%", mtext)
     mtype = next((TYPES[n] for n in TYPES if n in mtext.replace("ピ", "ビ")), None) or next(
         (TYPES[n] for n in TYPES if SequenceMatcher(None, re.sub(r"[\d%]", "", mtext), n).ratio() > 0.6), None)
     return {
-        "turns_left": number(got["turn"]),
+        "turns_left": turns_left,
         "mult": int(mult.group(1)) if mult else None,
         "type": type_by_colour(f) or mtype,
         "hp": number(got["hp"]),
-        "genki": number(got["genki"]),
-        "score": number(got["score"]) if our_column(f) else None,
+        "genki": genki,
+        "score": number(got["score"]) if col else None,
         "hand": snap_hand(read_hand(got["hand"], names), card_bands(f)),
         "select": any("SELECT" in norm(e["text"]).upper() for e in got["hand"]),  # a card left selected
         "skip": any("SKIP" in norm(e["text"]).upper() for e in got["skip"]),
@@ -1943,13 +1973,17 @@ def drop_refused(s: sim.State, stats: dict, refused: dict[str, str]) -> list[str
 
 
 def skip_shown(frame: np.ndarray) -> bool:
-    """The SKIP button, by its text row (x 476–523, y 592–611, inside the white button): while it shows,
-    those pixels are the same in every frame (white 0.75, dark 0.09 on every frame the OCR read SKIP on),
-    gone they are the stage or an animation. Only ever decides when to read, never what was read."""
-    row = frame[592:612, 476:524].astype(np.int16)
-    white = float((row.min(axis=2) > 200).mean())
-    dark = float((row.max(axis=2) < 110).mean())
-    return 0.65 < white < 0.85 and 0.05 < dark < 0.14
+    """The SKIP button, by its text row (x 476–523, y 592–611 on DMM PC, shifted +10..+22 px down on
+    Android cutout SafeArea): while it shows, those pixels are the same in every frame (white ~0.75–0.80,
+    dark ~0.09–0.11), gone they are the stage or an animation. Only ever decides when to read, never what
+    was read."""
+    for dy in range(0, 21, 4):
+        row = frame[592 + dy:612 + dy, 476:524].astype(np.int16)
+        white = float((row.min(axis=2) > 200).mean())
+        dark = float((row.max(axis=2) < 110).mean())
+        if 0.65 < white < 0.85 and 0.05 < dark < 0.14:
+            return True
+    return False
 
 
 async def skip_changes(r: Run, limit: float, shown: bool) -> bool:
@@ -1966,14 +2000,14 @@ async def skip_changes(r: Run, limit: float, shown: bool) -> bool:
 
 
 async def _wait_hand_still(r: Run, hold: float = 0.10, limit: float = 0.35, poll: float = 0.06) -> None:
-    """Wait briefly until the hand label strip (`y=818..854`) stops sliding before paying for `read_hud` OCR."""
+    """Wait briefly until the hand label strip (`y=818..860`) stops sliding before paying for `read_hud` OCR."""
     end = time.monotonic() + limit
-    prev = (await r.frame())[818:854].astype(np.int16)
+    prev = (await r.frame())[818:860].astype(np.int16)
     still_since = time.monotonic()
     while time.monotonic() < end:
         rem = end - time.monotonic()
         await nap(r, min(poll, rem))
-        cur = (await r.frame())[818:854].astype(np.int16)
+        cur = (await r.frame())[818:860].astype(np.int16)
         if float(np.abs(cur - prev).mean()) > 1.5:
             still_since = time.monotonic()
         elif time.monotonic() - still_since >= hold:

@@ -2562,6 +2562,148 @@ def test_read_battle_drinks_handles_android_shift_ssr_rainbow_border_and_empty_s
     assert abs(got_pc[1][2][0] - 110) <= 1 and abs(got_pc[1][2][1] - 900) <= 1
 
 
+def test_skip_shown_and_skip_region_handle_dmm_pc_and_android_safearea():
+    """SKIP button detection must work on both zero-cutout DMM PC (y=592..612) and Android SafeArea
+    (+14..+20 px vertical shift), while rejecting blank, dimmed, or solid-white frames."""
+    import numpy as np
+
+    def make_skip(dy: int) -> np.ndarray:
+        f = np.full((960, 540, 3), 80, np.uint8)
+        f[:, :, 0] = 200  # bluish stage background, no dark pixels outside SKIP
+        f[592 + dy:612 + dy, 476:524] = 255
+        f[592 + dy:612 + dy, 476:482] = 160
+        f[598 + dy:604 + dy, 492:506] = 30
+        return f
+
+    assert road.skip_shown(make_skip(0))
+    assert road.skip_shown(make_skip(14))
+    assert road.skip_shown(make_skip(18))
+    assert not road.skip_shown(np.full((960, 540, 3), 255, np.uint8))
+    assert not road.skip_shown((make_skip(18) * 0.5).astype(np.uint8))
+    # SKIP_AT sits inside both DMM PC (y=560..616) and Android (y=576..633) hitboxes.
+    sx, sy = road.SKIP_AT
+    assert 476 <= sx <= 524 and 576 <= sy <= 616
+    # HUD["skip"] spans both DMM PC and Android SKIP text bands.
+    rx, ry, rw, rh = road.HUD["skip"]
+    assert rx <= 471 and rx + rw >= 528 and ry <= 586 and ry + rh >= 630
+
+
+def test_hp_box_and_shield_box_follow_android_safearea_shift():
+    """Android SafeArea shifts the stamina bar, cyan shield (+14 px), and green heart (+16..+20 px)
+    downward; `shield_box` and `hp_box` must derive `y` dynamically while keeping DMM PC unchanged."""
+    import cv2
+    import numpy as np
+
+    cyan = (255, 240, 60)
+    green = (40, 230, 60)
+
+    # Android lesson frame geometry: cyan shield at (477..502, 147..169), green stamina bar at y=155..162,
+    # green heart at (399..421, 176..193).
+    f = np.full((960, 540, 3), 40, np.uint8)
+    cv2.rectangle(f, (477, 147), (501, 168), cyan, -1)
+    cv2.rectangle(f, (390, 155), (444, 161), green, -1)  # stamina bar above heart (h=7, must be ignored)
+    cv2.rectangle(f, (399, 176), (420, 192), green, -1)  # heart (w=22, h=17)
+
+    sb = road.shield_box(f)
+    assert sb == (474, 145, 31, 28)
+
+    hb = road.hp_box(f)
+    assert hb is not None
+    assert hb[0] == 423 and hb[1] == 172 and hb[3] == 28 and 40 <= hb[2] <= 55
+
+    # Shifted bisected 2-digit cyan shield on Android (6 px top cap at y=148).
+    f2 = np.full((960, 540, 3), 40, np.uint8)
+    cv2.rectangle(f2, (485, 148), (511, 153), cyan, -1)
+    cv2.rectangle(f2, (492, 166), (504, 170), cyan, -1)
+    assert road.shield_box(f2) == (482, 146, 33, 28)
+
+
+def test_card_bands_detects_android_shifted_bright_and_dimmed_cards():
+    """Android SafeArea shifts hand label strips to y=832..854, and unplayable cards have dimmed grey
+    low-saturation label strips (~118 gray with dark text < 60); all 3 cards must be detected."""
+    import numpy as np
+
+    f = np.full((960, 540, 3), 185, np.uint8)
+    f[:, :, 0] = 210  # slightly tinted background so gaps aren't achromatic dimmed cards
+    # Two bright playable cards at x=50..181 and x=204..335, y=832..855
+    for x0, x1 in ((50, 181), (204, 335)):
+        f[832:856, x0:x1] = 238
+        f[840:848, x0 + 10:x1 - 10] = 45
+    # Third dimmed/unplayable card at x=358..489, y=832..855 (neutral grey ~118 with dark text)
+    f[832:856, 358:489] = 118
+    f[840:848, 368:479] = 25
+
+    bands = road.card_bands(f)
+    assert len(bands) == 3
+    assert abs(bands[0] - 115.5) <= 2 and abs(bands[1] - 269.5) <= 2 and abs(bands[2] - 423.5) <= 2
+
+
+def test_read_hud_lesson_turns_left_and_genki_inv_fallbacks(monkeypatch):
+    """When `DIGITS['turn']` misses on a lesson screen, `read_hud` falls back to `LESSON_TURN_REGION`
+    (ignoring clipped header fragments and `%` values), and when raw `genki` misses on a cyan shield,
+    it falls back to `genki_inv` (preserving 0)."""
+    import asyncio
+    from types import SimpleNamespace
+
+    import cv2
+    import numpy as np
+
+    f = np.full((960, 540, 3), 40, np.uint8)
+    cv2.rectangle(f, (477, 147), (501, 168), (255, 240, 60), -1)  # Android shifted cyan shield
+    cv2.rectangle(f, (399, 176), (420, 192), (40, 230, 60), -1)   # Android shifted green heart
+
+    async def fake_ocr_regions(r, frame, regions):
+        if "skip" in regions:
+            return {
+                "mult": [],
+                "score": [],
+                "hand": [el("静かな意志", 60, 836, 90, 20)],
+                "skip": [el("SKIP", 480, 614, 40, 14)],
+                **{k: [] for k in regions if k.startswith("rival")},
+            }
+        # Digit batch: turn dial missed (lesson screen), lesson_turn has clipped fragment + bold "8",
+        # raw genki missed on JPG cyan shield, genki_inv read "0".
+        assert "lesson_turn" in regions and "genki_inv" in regions
+        return {
+            "turn": [el("残口", 40, 76, 30, 19)],
+            "hp": [el("28", 425, 172, 30, 22)],
+            "lesson_turn": [el("X7", 48, 84, 34, 11), el("8", 78, 99, 20, 26)],
+            "genki": [],
+            "genki_inv": [el("0", 476, 147, 22, 22)],
+        }
+
+    monkeypatch.setattr(road, "ocr_regions", fake_ocr_regions)
+
+    async def get_frame():
+        return f
+
+    r = SimpleNamespace(frame=get_frame)
+    hud = asyncio.run(road.read_hud(r, ["静かな意志"]))
+    assert hud["turns_left"] == 8
+    assert hud["hp"] == 28
+    assert hud["genki"] == 0
+    assert hud["skip"] is True
+    assert [n for n, _ in hud["hand"]] == ["静かな意志"]
+
+
+def test_our_column_and_type_by_colour_handle_android_safearea():
+    """Shifted exam ranking column white dividers (+18 px) and shifted multiplier colour band (+18 px)
+    still match on Android SafeArea while keeping DMM PC behaviour identical."""
+    import numpy as np
+
+    f = np.zeros((960, 540, 3), np.uint8)
+    for x in (328, 329, 330, 443, 533):
+        f[30:136, x] = 255  # shifted +18 px from DMM PC's 12:118
+    assert road.our_column(f) == (443, 533)
+    assert len(road.rival_columns(f)) == 5
+
+    # Orange (Vi) multiplier text shifted down to y=82..104
+    f_vi = np.zeros((960, 540, 3), np.uint8)
+    f_vi[84:102, 95:160] = (0, 140, 255)  # BGR orange -> HSV hue ~17 (vi)
+    assert road.type_by_colour(f_vi) == "vi"
+
+
+
 
 
 
