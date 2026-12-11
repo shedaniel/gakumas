@@ -2583,3 +2583,73 @@ fn live_support_picker_single_footer_button_never_misclassifies_as_step2_support
     assert_eq!(info_confirm_only.kind, ScreenKind::SetupWizard);
     assert_eq!(info_confirm_only.setup_step.as_deref(), Some("support_picker"));
 }
+
+#[test]
+fn live_event_choice_preview_with_card_change_desc_stays_event_choice() {
+    // Live `/api/scene` snapshot from run `20261211-114921-初-legend-葛城リーリヤ_Agitato_`
+    // after 1st tap on `シナモンロール`. Its effect preview bubble contains
+    // `トラブルカード以外のスキルカードを選択して異なる好調関係のスキルカードにチェンジ`
+    // and bottom fast-forward is OCR-clipped to `早送`.
+    // Must stay `ScreenKind::EventChoice` (NOT `PopupReward`), exclude the preview
+    // bubble from `choices`, and expose `シナモンロール` as `selected_choice` for 2nd tap.
+    let cat = ScreenCatalog::default();
+    let opts = InspectOptions::default();
+    let items = vec![
+        el_state("button", "授業", 0.0685, 0.0792, 0.2093, 0.0854, "secondary"),
+        el_state("button", "300 審查基準", 0.7222, 0.0792, 0.2093, 0.0854, "secondary"),
+        el_state("button", "C", 0.2278, 0.2031, 0.1241, 0.075, "dim"),
+        el_state("button", "D", 0.4704, 0.2167, 0.063, 0.0396, "secondary"),
+        el("icon", "422", 0.25, 0.2146, 0.1204, 0.0885),
+        el("icon", "242", 0.437, 0.2021, 0.1426, 0.1),
+        el("icon", "456", 0.6407, 0.2021, 0.1481, 0.101),
+        el_state(
+            "button",
+            "ボーカル上昇+150 トラブルカード以外のスキルカードを選択し て異なる好調関係のスキルカードにチェンジ",
+            0.1,
+            0.4052,
+            0.8037,
+            0.1208,
+            "secondary",
+        ),
+        el_state("button", "县シナモンロール", 0.0852, 0.5417, 0.8296, 0.0542, "primary"),
+        el_state("button", "亀クリームパン", 0.0963, 0.6167, 0.8074, 0.0552, "secondary"),
+        el_state("button", "ようかん", 0.0963, 0.6917, 0.8074, 0.0552, "secondary"),
+        el_state("button", "早送", 0.7926, 0.9208, 0.1704, 0.0354, "primary"),
+        el("text", "20/36", 0.4463, 0.0969, 0.15, 0.0312),
+        el("text", "20", 0.5333, 0.1292, 0.0741, 0.0292),
+        el("text", "+150", 0.2259, 0.1604, 0.1296, 0.0292),
+        el("text", "/3000", 0.237, 0.2969, 0.113, 0.024),
+        el("text", "/3000", 0.4537, 0.299, 0.1056, 0.0219),
+        el("text", "/3000", 0.6704, 0.299, 0.1, 0.0219),
+        el("text", "トラブル追加", 0.6926, 0.5281, 0.2185, 0.025),
+        el("text", "実はあるお菓子のスウェーデン語", 0.1037, 0.7635, 0.5648, 0.0271),
+        el("text", "なんですが、なんだと思いますか?", 0.1074, 0.7948, 0.5815, 0.0208),
+    ];
+
+    let info = inspect_produce_screen(&items, &cat, opts);
+    assert_eq!(info.kind, ScreenKind::EventChoice);
+
+    let ev = parse_event_choices(&items);
+    assert_eq!(ev.choices.len(), 3);
+    assert_eq!(ev.selected_index, Some(0));
+    assert_eq!(
+        ev.selected_choice.as_ref().map(|c| c.text.as_str()),
+        Some("县シナモンロール")
+    );
+    assert!(ev.has_fast_forward);
+    assert!(
+        ev.choice_tooltips
+            .get(&0)
+            .is_some_and(|t| t.contains("にチェンジ")),
+        "expected tooltip attached to choice 0, got {:?}",
+        ev.choice_tooltips
+    );
+
+    // Even if OCR misses `早送` completely, the choice preview text must not hijack as `PopupReward`.
+    let items_no_ff: Vec<SceneItem> = items
+        .into_iter()
+        .filter(|e| e.text != "早送")
+        .collect();
+    let info_no_ff = inspect_produce_screen(&items_no_ff, &cat, opts);
+    assert_eq!(info_no_ff.kind, ScreenKind::EventChoice);
+}

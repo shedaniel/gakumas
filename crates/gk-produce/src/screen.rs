@@ -488,7 +488,7 @@ const SOLD_OUT_MARKERS: &[&str] = &["交換済", "交换済", "SOLDOUT", "SOLD",
 
 const PICKER_SKIP_EXACT: &[&str] = &["スキップ", "skip", "受け取らない", "獲得しない"];
 
-const EVENT_TOOLTIP_MARKERS: &[&str] = &["を選択して獲得", "トラブル追加", "トラプル追加"];
+const EVENT_TOOLTIP_MARKERS: &[&str] = &["を選択して", "トラブル追加", "トラプル追加"];
 
 const WEEK_ACTION_WORDS: &[&str] = &[
     "ボーカルレッスン",
@@ -2991,7 +2991,11 @@ fn detect_card_action_announcement(
             let compact: String = ct.chars().filter(|c| !c.is_whitespace()).collect();
             if let Some(pos) = compact.find(marker) {
                 let before = &compact[..pos];
-                if before.contains('を') || has_mashita {
+                if (before.contains('を') || has_mashita)
+                    && !before.contains("を選択して")
+                    && !before.contains("異なる")
+                    && !(e.kind == "button" && !has_mashita)
+                {
                     matched_before = Some(before.to_string());
                     break;
                 }
@@ -3026,6 +3030,14 @@ fn detect_card_action_announcement(
 }
 
 // ───────────────────────────── screen classifier helpers ─────────────────────────────
+
+fn is_fast_forward_item(e: &SceneItem) -> bool {
+    let ct = clean_text(&e.text);
+    ct.contains("早送り")
+        || (e.kind == "button"
+            && ct == "早送"
+            && (e.centre()[1] >= 0.85 || e.centre()[1] <= 0.15))
+}
 
 fn has_picker_bottom_cancel_confirm(items: &[SceneItem]) -> (bool, bool) {
     let has_cancel = items.iter().any(|e| {
@@ -4145,7 +4157,7 @@ pub fn inspect_produce_screen(
             })
             || joined.contains("行動を選択")
             || joined.contains("定期公演")
-            || items.iter().any(|e| clean_text(&e.text).contains("早送り"));
+            || items.iter().any(is_fast_forward_item);
         if !is_non_result_context {
             if bottom_tap_el.is_some() && (has_memory_ability_cue || opts.post_produce) {
                 res_hits.push("TAP".to_string());
@@ -4263,7 +4275,7 @@ pub fn inspect_produce_screen(
             && items.iter().any(|e| {
                 matches!(clean_text(&e.text).as_str(), "SELECT" | "SELEC") && e.centre()[1] >= 0.75
             }));
-    let has_fast_forward = items.iter().any(|e| clean_text(&e.text).contains("早送り"));
+    let has_fast_forward = items.iter().any(is_fast_forward_item);
     let looks_like_event_choices = has_fast_forward && !parse_event_choices(items).choices.is_empty();
 
     // 7. Reward / memory / stat-gain / P-item / single-card / post-exam judgement / post-produce banners.
@@ -4476,7 +4488,12 @@ pub fn inspect_produce_screen(
                     || is_change_confirm_text(&ct)
             }
         });
-    if popup_hits.is_empty() && !has_schedule_prompt && !has_consult_or_picker_chrome {
+    if popup_hits.is_empty()
+        && !has_schedule_prompt
+        && !has_consult_or_picker_chrome
+        && !has_fast_forward
+        && !looks_like_event_choices
+    {
         if let Some((cue, card_name)) = detect_card_action_announcement(items, &joined, catalog) {
             popup_hits.push(cue);
             extracted_card = card_name;
@@ -5290,11 +5307,14 @@ pub fn inspect_produce_screen(
 
     // 14. Produce event dialogue / choice screen.
     const EVENT_CONTROL_WORDS: &[&str] = &["早送り", "スキップ", "SKIP", "オート", "AUTO", "ログ"];
-    let event_controls: Vec<String> = EVENT_CONTROL_WORDS
+    let mut event_controls: Vec<String> = EVENT_CONTROL_WORDS
         .iter()
         .filter(|&&w| joined.contains(&clean_text(w)))
         .map(|&w| w.to_string())
         .collect();
+    if has_fast_forward && !event_controls.iter().any(|w| w == "早送り") {
+        event_controls.push("早送り".to_string());
+    }
     let is_memory_ability_reveal = event_controls.is_empty()
         && !joined.contains("選択肢")
         && MEMORY_ABILITY_ROW_MARKERS
@@ -8054,9 +8074,7 @@ pub fn parse_consult_shop(
 /// Exact Rust port of `server/gk/agent/produce.py:parse_event_screen`.
 pub fn parse_event_choices(items: &[SceneItem]) -> EventChoices {
     let skip_idx = find_any(items, &["スキップ", "SKIP"], BUTTON_TEXT_ICON_KINDS);
-    let fast_idx = items
-        .iter()
-        .position(|e| clean_text(&e.text).contains("早送り"));
+    let fast_idx = items.iter().position(is_fast_forward_item);
     let advance_idx = find_any(items, &["次へ", "OK", "閉じる"], BUTTON_ONLY_KINDS);
 
     let mut control_indices: HashSet<usize> = HashSet::new();
