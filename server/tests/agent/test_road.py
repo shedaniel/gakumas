@@ -2462,5 +2462,106 @@ def test_use_drink_confirms_secondary_modal_and_dismisses_when_use_missing(monke
     assert taps2 == []
 
 
+def test_read_battle_drinks_handles_android_shift_ssr_rainbow_border_and_empty_slot(tmp_path):
+    """read_battle_drinks matches Android-shifted and DMM-PC slot centres, ignores SSR rainbow borders, and rejects empty slots."""
+    import json
+
+    import cv2
+    import numpy as np
+
+    zroot = tmp_path / "zukan"
+    (zroot / "icons").mkdir(parents=True)
+
+    # Square P図鑑 templates (96x96) with distinct inner drink art + outer square rarity border.
+    icon_a = np.full((96, 96, 3), 240, np.uint8)
+    cv2.rectangle(icon_a, (0, 0), (95, 95), (200, 120, 60), 10)  # square outer border
+    cv2.rectangle(icon_a, (30, 22), (66, 74), (210, 90, 20), -1)  # blue shaker body
+    cv2.circle(icon_a, (48, 50), 12, (255, 255, 255), 3)
+
+    icon_b = np.full((96, 96, 3), 240, np.uint8)
+    cv2.rectangle(icon_b, (0, 0), (95, 95), (40, 180, 250), 10)  # square outer border
+    cv2.rectangle(icon_b, (32, 34), (64, 72), (60, 180, 240), -1)  # yellow/orange cup
+    cv2.circle(icon_b, (48, 52), 11, (200, 90, 210), -1)  # purple emblem
+    cv2.line(icon_b, (52, 34), (68, 18), (220, 80, 80), 4)  # straw
+
+    cv2.imwrite(str(zroot / "icons" / "a.png"), icon_a)
+    cv2.imwrite(str(zroot / "icons" / "b.png"), icon_b)
+    (zroot / "zukan.json").write_text(json.dumps({
+        "kinds": {
+            "drink": [
+                {"id": "d1", "name": "初星ホエイプロテイン", "icon": "icons/a.png"},
+                {"id": "d2", "name": "厳選初星マキアート", "icon": "icons/b.png"},
+            ]
+        }
+    }))
+
+    def draw_battle_circle(canvas: np.ndarray, icon: np.ndarray, center: tuple[int, int], *, ssr_rainbow: bool) -> None:
+        cx, cy = center
+        sz = 50
+        half = sz // 2
+        patch = cv2.resize(icon, (sz, sz), interpolation=cv2.INTER_AREA)
+        yy, xx = np.ogrid[:sz, :sz]
+        c = (sz - 1) / 2.0
+        dist = np.hypot(xx - c, yy - c)
+        inside = dist <= 23.0
+        roi = canvas[cy - half:cy + half, cx - half:cx + half]
+        roi[inside] = patch[inside]
+        if ssr_rainbow:
+            # High-contrast rainbow ring at r in [19.5, 24.0], mimicking live SSR battle P-drink borders.
+            ring = (dist >= 19.5) & (dist <= 24.0)
+            angles = (np.degrees(np.arctan2(yy - c, xx - c)) + 180.0) / 2.0  # OpenCV hue [0, 180)
+            hsv_ring = np.zeros((sz, sz, 3), np.uint8)
+            hsv_ring[:, :, 0] = np.clip(angles, 0, 179).astype(np.uint8)
+            hsv_ring[:, :, 1] = 255
+            hsv_ring[:, :, 2] = 255
+            bgr_ring = cv2.cvtColor(hsv_ring, cv2.COLOR_HSV2BGR)
+            roi[ring] = bgr_ring[ring]
+
+    def draw_empty_slot(canvas: np.ndarray, center: tuple[int, int]) -> None:
+        cx, cy = center
+        cv2.circle(canvas, (cx, cy), 22, (150, 150, 150), 2)
+        cv2.rectangle(canvas, (cx - 7, cy - 6), (cx + 7, cy + 10), (210, 210, 210), 1)
+        cv2.line(canvas, (cx + 2, cy - 6), (cx + 6, cy - 12), (210, 210, 210), 1)
+
+    # 1. Android ADB shifted centres ((52, 898), (114, 899), empty at (176, 899)) with SSR rainbow borders.
+    android_frame = np.full((960, 540, 3), 120, np.uint8)
+    draw_battle_circle(android_frame, icon_a, (52, 898), ssr_rainbow=True)
+    draw_battle_circle(android_frame, icon_b, (114, 899), ssr_rainbow=True)
+    draw_empty_slot(android_frame, (176, 899))
+
+    got_android = road.read_battle_drinks(android_frame, zukan_root=zroot)
+    assert [(idx, name) for idx, name, _ in got_android] == [
+        (0, "初星ホエイプロテイン"),
+        (1, "厳選初星マキアート"),
+    ]
+    assert abs(got_android[0][2][0] - 52) <= 1 and abs(got_android[0][2][1] - 898) <= 1
+    assert abs(got_android[1][2][0] - 114) <= 1 and abs(got_android[1][2][1] - 899) <= 1
+
+    # 2. Non-canonical scaled frame (436x778 Android preview) still returns canonical 540x960 coordinates.
+    scaled_android = cv2.resize(android_frame, (436, 778), interpolation=cv2.INTER_AREA)
+    got_scaled = road.read_battle_drinks(scaled_android, zukan_root=zroot)
+    assert [(idx, name) for idx, name, _ in got_scaled] == [
+        (0, "初星ホエイプロテイン"),
+        (1, "厳選初星マキアート"),
+    ]
+    assert abs(got_scaled[0][2][0] - 52) <= 2 and abs(got_scaled[0][2][1] - 898) <= 2
+    assert abs(got_scaled[1][2][0] - 114) <= 2 and abs(got_scaled[1][2][1] - 899) <= 2
+
+    # 3. DMM PC centres ((45, 900), (110, 900), empty at (174, 900)) also match and refine to PC centres.
+    pc_frame = np.full((960, 540, 3), 90, np.uint8)
+    draw_battle_circle(pc_frame, icon_b, (45, 900), ssr_rainbow=True)
+    draw_battle_circle(pc_frame, icon_a, (110, 900), ssr_rainbow=False)
+    draw_empty_slot(pc_frame, (174, 900))
+
+    got_pc = road.read_battle_drinks(pc_frame, zukan_root=zroot)
+    assert [(idx, name) for idx, name, _ in got_pc] == [
+        (0, "厳選初星マキアート"),
+        (1, "初星ホエイプロテイン"),
+    ]
+    assert abs(got_pc[0][2][0] - 45) <= 1 and abs(got_pc[0][2][1] - 900) <= 1
+    assert abs(got_pc[1][2][0] - 110) <= 1 and abs(got_pc[1][2][1] - 900) <= 1
+
+
+
 
 

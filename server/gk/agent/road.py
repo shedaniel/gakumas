@@ -67,11 +67,14 @@ AHEAD_AFTER_PLAY = 3.0
 MAX_SCORE_STAGES = {24}  # stages scored for points, not rank (docs/roadmap: road solver objectives)
 SKIP_AT = (498, 586)
 # Standard bottom-left P-drink slot centres on the 540x960 produce battle screen (left to right;
-# confirmed on live Midterm Exam / SP Lesson / Lesson battle frames: circles at (45, 900), (110, 900), (174, 900)).
-DRINK_SLOTS: tuple[tuple[int, int], ...] = ((45, 900), (110, 900), (174, 900))
-_DRINK_MATCH_SIZE = 48
-_DRINK_MATCH_SHIFT = 3
-_DRINK_CROP_RADIUS = 26
+# DMM PC sits at (45, 900), (110, 900), (174, 900) and Android ADB safe-area shifts inward to
+# (52, 898), (114, 899), (176, 899) — midpoints land inside every 23 px circle on both platforms, and
+# `read_battle_drinks` refines each slot to the exact matched circle centre via local template search).
+DRINK_SLOTS: tuple[tuple[int, int], ...] = ((49, 899), (112, 899), (175, 899))
+_DRINK_MATCH_SIZE = 50
+_DRINK_SEARCH_DX = 12
+_DRINK_SEARCH_DY = 8
+_DRINK_MASK_RADIUS = 0.36
 _DRINK_MATCH_MIN = 0.55
 _DRINK_ICON_CACHE: dict[Path, list[tuple[str, np.ndarray]]] = {}
 _DRINK_CIRCLE_MASK: np.ndarray | None = None
@@ -1058,19 +1061,20 @@ def record_deal(r: Run) -> None:
 
 
 def _drink_circle_mask() -> np.ndarray:
-    """Circular inner mask (radius 0.36 * S) for matching circular battle P-drink icons against square P図鑑 art."""
+    """Circular inner mask (radius 0.36 * S) for matching circular battle P-drink icons against square P図鑑 art
+    while excluding outer rarity borders (e.g. SSR rainbow rings) and circular-vs-square corners."""
     global _DRINK_CIRCLE_MASK
     if _DRINK_CIRCLE_MASK is None:
         s = _DRINK_MATCH_SIZE
         yy, xx = np.ogrid[:s, :s]
         c = (s - 1) / 2.0
-        m = ((xx - c) ** 2 + (yy - c) ** 2 <= (s * 0.36) ** 2).astype(np.float32)
+        m = ((xx - c) ** 2 + (yy - c) ** 2 <= (s * _DRINK_MASK_RADIUS) ** 2).astype(np.float32)
         _DRINK_CIRCLE_MASK = cv2.merge([m] * 3)
     return _DRINK_CIRCLE_MASK
 
 
 def _load_drink_templates(zukan_root: Path) -> list[tuple[str, np.ndarray]]:
-    """Cached `(canonical_drink_name, resized_icon)` list from `zukan_root/zukan.json`."""
+    """Cached `(canonical_drink_name, resized_icon)` list from `zukan_root/zukan.json` at `_DRINK_MATCH_SIZE`."""
     key = zukan_root.resolve()
     cached = _DRINK_ICON_CACHE.get(key)
     if cached is not None:
@@ -1084,7 +1088,7 @@ def _load_drink_templates(zukan_root: Path) -> list[tuple[str, np.ndarray]]:
         return []
     db = sim.load_drinks()
     by_key = {name_key(k): k for k in db}
-    size = _DRINK_MATCH_SIZE + 2 * _DRINK_MATCH_SHIFT
+    size = _DRINK_MATCH_SIZE
     out: list[tuple[str, np.ndarray]] = []
     for entry in (z.get("kinds") or {}).get("drink") or []:
         icon = entry.get("icon")
@@ -1156,24 +1160,37 @@ def read_battle_drinks(
     sx, sy = fw / W, fh / H
     mask = _drink_circle_mask()
     slot_coords = tuple(slots) if slots else DRINK_SLOTS
+    half = _DRINK_MATCH_SIZE // 2
     found: list[tuple[int, str, tuple[int, int]]] = []
     for cx, cy in slot_coords[:3]:
-        px, py = round(cx * sx), round(cy * sy)
-        rx, ry = max(12, round(_DRINK_CROP_RADIUS * sx)), max(12, round(_DRINK_CROP_RADIUS * sy))
-        x0, y0 = max(0, px - rx), max(0, py - ry)
-        x1, y1 = min(fw, px + rx), min(fh, py + ry)
+        rx0 = max(0, round(cx) - half - _DRINK_SEARCH_DX)
+        ry0 = max(0, round(cy) - half - _DRINK_SEARCH_DY)
+        rx1 = min(W, round(cx) + (_DRINK_MATCH_SIZE - half) + _DRINK_SEARCH_DX)
+        ry1 = min(H, round(cy) + (_DRINK_MATCH_SIZE - half) + _DRINK_SEARCH_DY)
+        roi_w, roi_h = rx1 - rx0, ry1 - ry0
+        if roi_w < _DRINK_MATCH_SIZE or roi_h < _DRINK_MATCH_SIZE:
+            continue
+        x0, y0 = max(0, round(rx0 * sx)), max(0, round(ry0 * sy))
+        x1, y1 = min(fw, round(rx1 * sx)), min(fh, round(ry1 * sy))
         crop = frame_or_scene[y0:y1, x0:x1]
         if crop.shape[0] < 16 or crop.shape[1] < 16:
             continue
-        q = cv2.resize(crop, (_DRINK_MATCH_SIZE, _DRINK_MATCH_SIZE), interpolation=cv2.INTER_AREA).astype(np.float32)
-        best_score, best_drink = -1.0, None
+        roi = (
+            crop.astype(np.float32)
+            if crop.shape[1] == roi_w and crop.shape[0] == roi_h
+            else cv2.resize(crop, (roi_w, roi_h), interpolation=cv2.INTER_AREA).astype(np.float32)
+        )
+        best_score, best_drink, best_coord = -1.0, None, (int(cx), int(cy))
         for dname, ref in templates:
-            res = cv2.matchTemplate(ref, q, cv2.TM_CCOEFF_NORMED, mask=mask)
-            sc = float(np.nan_to_num(res, nan=-1.0, posinf=-1.0, neginf=-1.0).max())
+            res = cv2.matchTemplate(roi, ref, cv2.TM_CCOEFF_NORMED, mask=mask)
+            res = np.nan_to_num(res, nan=-1.0, posinf=-1.0, neginf=-1.0)
+            _, sc, _, loc = cv2.minMaxLoc(res)
             if sc > best_score:
-                best_score, best_drink = sc, dname
+                best_score = float(sc)
+                best_drink = dname
+                best_coord = (int(rx0 + loc[0] + half), int(ry0 + loc[1] + half))
         if best_drink is not None and best_score >= threshold:
-            found.append((len(found), best_drink, (int(cx), int(cy))))
+            found.append((len(found), best_drink, best_coord))
     return found
 
 
@@ -2591,10 +2608,10 @@ async def play_battle(
             live_names = [name for _, name, _ in live_drinks]
             caller_keys = [name_key(d) for d in drinks if isinstance(d, str)]
             live_keys = [name_key(n) for n in live_names]
+            drink_coords = [coord for _, _, coord in live_drinks]
             if not drinks or len(live_names) != len([d for d in drinks if d is not None]) or live_keys != caller_keys:
                 await r.step(f"battle drinks synced from screen: {live_names} (caller passed {list(drinks)})")
                 drinks = live_names
-                drink_coords = [coord for _, _, coord in live_drinks]
     if is_lesson:
         # Produce lessons have a single constant turn type and no ターンスケジュール popup.
         sched = {"current": 1, "pct": {}, "later": {}, "events": {}, "pass_rank": None}
