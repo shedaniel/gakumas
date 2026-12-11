@@ -1160,6 +1160,8 @@ class ProduceState:
     consult_last_upgrade_slot: list[int] | None = None
     consult_skip_actions: set[str] = field(default_factory=set)
     drink_cap_skip_pending: bool = False
+    last_change_pick_base: str | None = None
+    last_change_pick_point: tuple[float, float] | None = None
     last_battle_spec: dict[str, Any] | None = None
     final_rank: str | None = None
     final_score: int | None = None
@@ -1590,6 +1592,17 @@ def _picker_eval_state_cfg(
     return cfg
 
 
+def _is_protected_change_card(name: str | None) -> bool:
+    """Return True for high-value unique/SSR/Legend cards that `change_pick` must not blindly swap."""
+    if not name:
+        return False
+    db = rulelang.card_db()
+    meta = db.get(name) or db.get(_base_card_name(name)) or {}
+    rarity = str(meta.get("rarity") or "").lower()
+    flags = meta.get("flags") or ()
+    return rarity in ("ssr", "legend") or "unique" in flags
+
+
 def _plan_deck_removal_pick(
     v: View,
     st: ProduceState,
@@ -1621,19 +1634,71 @@ def _plan_deck_removal_pick(
     if confirm_ready and dp.confirm_el is not None:
         wrong_selected = False
         if is_change and dp.selected_name is not None and cand_names:
-            ranked = produce_pick.rank_deletions(
-                eval_cfg,
-                cand_names,
-                allow_skip=cancel_el is not None,
-                deals=deals,
-            )
-            if (
-                ranked
-                and ranked[0].candidate is not None
-                and (dp.selected_base_name or _base_card_name(dp.selected_name)) != _base_card_name(ranked[0].candidate)
-            ):
-                wrong_selected = True
+            sel_base = dp.selected_base_name or _base_card_name(dp.selected_name)
+            if st.last_change_pick_base is not None and sel_base == st.last_change_pick_base:
+                # We just tapped this exact card on the previous step: confirm immediately
+                # instead of re-rolling Monte Carlo or tripping on glow-misread tile icons.
+                wrong_selected = False
+            else:
+                rank_cands = list(cand_names)
+                if sel_base and not any(_base_card_name(c) == sel_base for c in rank_cands):
+                    db = rulelang.card_db()
+                    sel_eval_name = (
+                        dp.selected_name
+                        if dp.selected_name in db
+                        else (sel_base if sel_base in db else None)
+                    )
+                    if sel_eval_name is not None:
+                        rank_cands.append(sel_eval_name)
+                        eval_deck = list(eval_cfg.get("deck") or ())
+                        if sel_eval_name not in eval_deck:
+                            eval_deck.append(sel_eval_name)
+                            eval_cfg["deck"] = eval_deck
+                ranked = produce_pick.rank_deletions(
+                    eval_cfg,
+                    rank_cands,
+                    allow_skip=cancel_el is not None,
+                    deals=deals,
+                )
+                if (
+                    ranked
+                    and ranked[0].candidate is not None
+                    and sel_base != _base_card_name(ranked[0].candidate)
+                ):
+                    sel_eval = next(
+                        (
+                            ev
+                            for ev in ranked
+                            if ev.candidate is not None and _base_card_name(ev.candidate) == sel_base
+                        ),
+                        None,
+                    )
+                    sel_protected = _is_protected_change_card(dp.selected_name)
+                    best_protected = _is_protected_change_card(ranked[0].candidate)
+                    if (
+                        sel_eval is None
+                        or (sel_protected and not best_protected)
+                        or (ranked[0].mean_score - sel_eval.mean_score > max(150.0, ranked[0].se))
+                    ):
+                        wrong_selected = True
+                    # Same-tile guard: if we would re-tap the exact tile coordinate we just tapped
+                    # on the previous step (e.g. glow-misread icon) and the previewed card is not
+                    # protected, confirm instead of looping on the same tile.
+                    if wrong_selected and st.last_change_pick_point is not None and not sel_protected:
+                        target_tile = next(
+                            (c for c in dp.selectable_candidates if c.name == ranked[0].candidate),
+                            None,
+                        )
+                        if (
+                            target_tile is not None
+                            and abs(target_tile.point[0] - st.last_change_pick_point[0]) < 0.05
+                            and abs(target_tile.point[1] - st.last_change_pick_point[1]) < 0.05
+                        ):
+                            wrong_selected = False
         if not wrong_selected:
+            if is_change:
+                st.last_change_pick_base = None
+                st.last_change_pick_point = None
             picked_name = dp.selected_name or (dp.candidates[0].name if dp.candidates else None)
             result["recommendation"] = {"action": confirm_action, rec_key: picked_name}
             result["planned_tap"] = {
@@ -1658,7 +1723,10 @@ def _plan_deck_removal_pick(
             "ranked": [_pick_eval_dict(ev) for ev in ranked],
         }
         if best.candidate is None and cancel_el is not None:
-            if not is_change:
+            if is_change:
+                st.last_change_pick_base = None
+                st.last_change_pick_point = None
+            else:
                 st.consult_skip_actions.add("delete")
             result["recommendation"]["action"] = cancel_action
             result["planned_tap"] = {
@@ -1669,13 +1737,19 @@ def _plan_deck_removal_pick(
         else:
             chosen = next((c for c in dp.selectable_candidates if c.name == best.candidate), None)
             if chosen is not None:
+                if is_change:
+                    st.last_change_pick_base = _base_card_name(chosen.name)
+                    st.last_change_pick_point = (float(chosen.point[0]), float(chosen.point[1]))
                 result["planned_tap"] = {
                     "label": chosen.el.text,
                     "point": list(chosen.point),
                     "reason": f"{mode} {chosen.name} (delta={best.delta_vs_base:+.1f})",
                 }
     elif cancel_el is not None:
-        if not is_change:
+        if is_change:
+            st.last_change_pick_base = None
+            st.last_change_pick_point = None
+        else:
             st.consult_skip_actions.add("delete")
         result["recommendation"] = {"action": cancel_action, rec_key: None}
         result["planned_tap"] = {
@@ -1697,6 +1771,9 @@ def scout_scene(
     st = state if state is not None else ProduceState(run_id="scout", dry_run=True)
     info = inspect_produce_screen(v, guard=guard, post_produce=st.post_produce)
     if state is not None:
+        if info.kind != "change_pick":
+            st.last_change_pick_base = None
+            st.last_change_pick_point = None
         sync_bottom_bar_drinks(st, v)
         joined_hud = " ".join(_all_texts(v))
         if "明日は最終試験" in joined_hud:

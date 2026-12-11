@@ -4608,8 +4608,8 @@ def test_live_change_picker_2step_deck_sync_and_confirm_modal():
         reason=rep1["planned_tap"]["reason"],
     )
 
-    # Wrong card previewed at top while bottom `チェンジ` is active -> re-taps `picked` tile.
-    other_card = next(name for name in st.deck if name != picked)
+    # Wrong (protected) card previewed at top while bottom `チェンジ` is active -> re-taps `picked` tile.
+    other_card = "無自覚チャーム"
     step1b_wrong_selected = _view(
         _el("button", "チェンジ", 0.0, 0.022, 0.396, 0.044, state="secondary"),
         _el("text", other_card, 0.35, 0.14, 0.30, 0.03),
@@ -4745,6 +4745,229 @@ def test_week2_change_pick_protects_unique_ssr_and_skips_dimmed_trouble():
     assert rep2["screen"] == "change_pick"
     assert rep2["planned_tap"]["label"] == picked
     assert rep2["planned_tap"]["point"][1] < 0.85
+
+
+def test_change_pick_glow_misread_tile_confirms_without_looping(monkeypatch):
+    """Regression for Run #3 Week 6 steps 100-104:
+    1. Step 1 taps `タイミングの基本` at `(0.8065, 0.4723)`.
+    2. Step 2 has `selected_name="タイミングの基本"`, `confirm_enabled=True`, bottom `チェンジ`
+       primary, and the highlighted tile at `(0.8075, 0.4713)` misread as `ポーズの基本`.
+       Must immediately confirm `チェンジ` (NOT re-tap `(0.8075, 0.4713)`) and clear
+       transient `last_change_pick_*` state.
+    3. Same-tile guard: even if top preview OCR reads a different non-protected card while
+       `rank_deletions` points back to the exact tile we just tapped (`(0.8075, 0.4713)`),
+       confirms `チェンジ` instead of re-tapping the same tile.
+    """
+    st = produce.ProduceState(
+        run_id="t-w6-glow-misread",
+        plan="アノマリー",
+        week=6,
+        stats={"vo": 300, "da": 320, "vi": 280},
+        stamina=28,
+        max_stamina=36,
+        p_points=120,
+    )
+    base_tiles = (
+        _el("tile", "ステージングの基本", 0.113, 0.311, 0.165, 0.093),
+        _el("tile", "ステップの基本", 0.317, 0.311, 0.165, 0.093),
+        _el("tile", "ステップの基本", 0.522, 0.311, 0.165, 0.093),
+        _el("tile", "視線の基本", 0.726, 0.310, 0.165, 0.093),
+        _el("tile", "思考の基本", 0.113, 0.426, 0.165, 0.094),
+        _el("tile", "存在感", 0.317, 0.426, 0.165, 0.094),
+        _el("tile", "無自覚チャーム", 0.522, 0.426, 0.165, 0.094),
+    )
+    step1_tiles = (*base_tiles, _el("tile", "タイミングの基本", 0.724, 0.4253, 0.165, 0.094))
+    step2_tiles_misread = (*base_tiles, _el("tile", "ポーズの基本", 0.725, 0.4243, 0.165, 0.094))
+
+    step1 = _view(
+        _el("button", "チェンジ", 0.0, 0.022, 0.396, 0.044, state="secondary"),
+        _el("button", "チェンジ", 0.324, 0.876, 0.354, 0.062, state="dim"),
+        _el("text", "スキルカードが選択されていません", 0.233, 0.177, 0.537, 0.021),
+        *step1_tiles,
+        ts=6320.0,
+    )
+    guard = ProduceGuard()
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            produce.produce_pick,
+            "rank_deletions",
+            lambda *a, **kw: [
+                produce.produce_pick.PickEval("タイミングの基本", 4200.0, 120.0, 0.60, 100.0),
+                produce.produce_pick.PickEval("視線の基本", 4120.0, 40.0, 0.52, 100.0),
+            ],
+        )
+        rep1 = produce.scout_scene(step1, st, deals=8, guard=guard)
+    assert rep1["screen"] == "change_pick"
+    assert rep1["recommendation"]["change"] == "タイミングの基本"
+    assert rep1["planned_tap"] is not None
+    assert rep1["planned_tap"]["label"] == "タイミングの基本"
+    assert abs(rep1["planned_tap"]["point"][0] - 0.8065) < 0.005
+    assert abs(rep1["planned_tap"]["point"][1] - 0.4723) < 0.005
+    assert st.last_change_pick_base == "タイミングの基本"
+    assert st.last_change_pick_point is not None
+
+    # Step 2: selected preview matches our Step-1 pick, while the glowing tile is misread as ポーズの基本.
+    # Confirm immediately without even re-running `rank_deletions`.
+    def _fail_rank(*args, **kwargs):
+        raise AssertionError("rank_deletions should not be re-run when sel_base == last_change_pick_base")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(produce.produce_pick, "rank_deletions", _fail_rank)
+        step2 = _view(
+            _el("button", "チェンジ", 0.0, 0.022, 0.396, 0.044, state="secondary"),
+            _el("text", "タイミングの基本", 0.35, 0.14, 0.30, 0.03),
+            _el("button", "チェンジ", 0.324, 0.876, 0.354, 0.062, state="primary"),
+            *step2_tiles_misread,
+            ts=6321.0,
+        )
+        rep2 = produce.scout_scene(step2, st, deals=8, guard=guard)
+    assert rep2["screen"] == "change_pick"
+    assert rep2["recommendation"]["action"] == "confirm_change"
+    assert rep2["recommendation"]["change"] == "タイミングの基本"
+    assert rep2["planned_tap"] is not None
+    assert rep2["planned_tap"]["label"] == "チェンジ"
+    assert rep2["planned_tap"]["point"][1] >= 0.85
+    assert st.last_change_pick_base is None
+    assert st.last_change_pick_point is None
+
+    # Same-tile guard: even if selected preview was misread to a different non-protected card
+    # (`視線の基本`, meaningfully worse than `ポーズの基本`), if `ranked[0]` resolves to the exact
+    # tile coordinate we just tapped (`(0.8075, 0.4713)`), confirm instead of looping.
+    st.last_change_pick_base = "タイミングの基本"
+    st.last_change_pick_point = (0.8065, 0.4723)
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            produce.produce_pick,
+            "rank_deletions",
+            lambda *a, **kw: [
+                produce.produce_pick.PickEval("ポーズの基本", 4200.0, 120.0, 0.60, 100.0),
+                produce.produce_pick.PickEval("視線の基本", 3800.0, -280.0, 0.30, 100.0),
+            ],
+        )
+        step2_same_tile = _view(
+            _el("button", "チェンジ", 0.0, 0.022, 0.396, 0.044, state="secondary"),
+            _el("text", "視線の基本", 0.35, 0.14, 0.30, 0.03),
+            _el("button", "チェンジ", 0.324, 0.876, 0.354, 0.062, state="primary"),
+            *step2_tiles_misread,
+            ts=6322.0,
+        )
+        rep_same = produce.scout_scene(step2_same_tile, st, deals=8, guard=guard)
+    assert rep_same["screen"] == "change_pick"
+    assert rep_same["recommendation"]["action"] == "confirm_change"
+    assert rep_same["planned_tap"]["label"] == "チェンジ"
+    assert rep_same["planned_tap"]["point"][1] >= 0.85
+    assert st.last_change_pick_base is None
+    assert st.last_change_pick_point is None
+
+
+def test_change_pick_fresh_state_includes_missing_selected_and_confirms(monkeypatch):
+    """Fresh/restarted `ProduceState` (`last_change_pick_base=None`) with
+    `selected_name="タイミングの基本"` missing from `cand_names` (due to glow-misread tile):
+    `タイミングの基本` is injected into `rank_deletions` (and eval deck), and when it is
+    top-ranked or within Monte Carlo noise of `ranked[0]`, confirms `チェンジ`."""
+    st = produce.ProduceState(
+        run_id="t-w6-fresh-selected",
+        plan="アノマリー",
+        week=6,
+        stats={"vo": 300, "da": 320, "vi": 280},
+        stamina=28,
+        max_stamina=36,
+        p_points=120,
+    )
+    assert st.last_change_pick_base is None
+    assert st.last_change_pick_point is None
+
+    # Grid lacks `タイミングの基本` (the selected tile was misread as `ポーズの基本`).
+    misread_tiles = (
+        _el("tile", "ステージングの基本", 0.113, 0.311, 0.165, 0.093),
+        _el("tile", "ステップの基本", 0.317, 0.311, 0.165, 0.093),
+        _el("tile", "ステップの基本", 0.522, 0.311, 0.165, 0.093),
+        _el("tile", "視線の基本", 0.726, 0.310, 0.165, 0.093),
+        _el("tile", "思考の基本", 0.113, 0.426, 0.165, 0.094),
+        _el("tile", "存在感", 0.317, 0.426, 0.165, 0.094),
+        _el("tile", "無自覚チャーム", 0.522, 0.426, 0.165, 0.094),
+        _el("tile", "ポーズの基本", 0.725, 0.4243, 0.165, 0.094),
+    )
+    seen_removable: list[list[str]] = []
+    real_rank = produce.produce_pick.rank_deletions
+
+    def _spy_rank(cfg, removable=None, **kwargs):
+        seen_removable.append(list(removable or ()))
+        return real_rank(cfg, removable, **kwargs)
+
+    monkeypatch.setattr(produce.produce_pick, "rank_deletions", _spy_rank)
+
+    view_selected = _view(
+        _el("button", "チェンジ", 0.0, 0.022, 0.396, 0.044, state="secondary"),
+        _el("text", "タイミングの基本", 0.35, 0.14, 0.30, 0.03),
+        _el("button", "チェンジ", 0.324, 0.876, 0.354, 0.062, state="primary"),
+        *misread_tiles,
+        ts=6330.0,
+    )
+    rep = produce.scout_scene(view_selected, st, deals=8, guard=ProduceGuard())
+    assert rep["screen"] == "change_pick"
+    assert seen_removable and "タイミングの基本" in seen_removable[0]
+    assert rep["recommendation"]["action"] == "confirm_change"
+    assert rep["recommendation"]["change"] == "タイミングの基本"
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "チェンジ"
+    assert rep["planned_tap"]["point"][1] >= 0.85
+
+
+def test_change_pick_preselected_protected_card_redirects_to_basic():
+    """Protection check preserved: when the game pre-selects a strong/protected card
+    (`無自覚チャーム+`) on a fresh state while basic cards (`ポーズの基本` / `視線の基本`)
+    are available, `wrong_selected` redirects to a weak basic card instead of confirming
+    `無自覚チャーム+` — and leaving `change_pick` clears `last_change_pick_*`."""
+    st = produce.ProduceState(
+        run_id="t-preselected-protected",
+        plan="センス",
+        week=6,
+        stats={"vo": 300, "da": 320, "vi": 280},
+        stamina=30,
+        max_stamina=36,
+        p_points=100,
+    )
+    tiles = (
+        _el("tile", "ポーズの基本", 0.113, 0.311, 0.165, 0.093),
+        _el("tile", "視線の基本", 0.317, 0.311, 0.165, 0.093),
+        _el("tile", "思考の基本", 0.522, 0.311, 0.165, 0.093),
+        _el("tile", "ステップの基本", 0.726, 0.310, 0.165, 0.093),
+        _el("tile", "ステージングの基本", 0.113, 0.426, 0.165, 0.094),
+        _el("tile", "無自覚チャーム", 0.317, 0.426, 0.165, 0.094),
+    )
+    preselected_ssr = _view(
+        _el("button", "チェンジ", 0.0, 0.022, 0.396, 0.044, state="secondary"),
+        _el("text", "無自覚チャーム+", 0.27, 0.09, 0.32, 0.03),
+        _el("button", "チェンジ", 0.324, 0.876, 0.354, 0.062, state="primary"),
+        *tiles,
+        ts=6340.0,
+    )
+    rep = produce.scout_scene(preselected_ssr, st, deals=8, guard=ProduceGuard())
+    assert rep["screen"] == "change_pick"
+    assert rep["recommendation"].get("action") != "confirm_change"
+    picked = rep["recommendation"]["change"]
+    assert picked is not None
+    assert picked != "無自覚チャーム"
+    assert "の基本" in picked
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == picked
+    assert rep["planned_tap"]["point"][1] < 0.85
+    assert st.last_change_pick_base == picked
+    assert st.last_change_pick_point is not None
+
+    # Leaving `change_pick` (e.g. confirm modal) clears transient `last_change_pick_*`.
+    modal = _view(
+        _el("dialog", "チェンジ確認", 0.037, 0.350, 0.928, 0.560),
+        _el("text", "スキルカードをチェンジしますか？", 0.083, 0.450, 0.780, 0.030),
+        _el("button", "キャンセル", 0.130, 0.876, 0.352, 0.060, state="secondary"),
+        _el("button", "決定", 0.520, 0.877, 0.354, 0.059, state="primary"),
+        ts=6341.0,
+    )
+    rep_modal = produce.scout_scene(modal, st, deals=8, guard=ProduceGuard())
+    assert rep_modal["screen"] == "setup_modal"
+    assert st.last_change_pick_base is None
+    assert st.last_change_pick_point is None
 
 
 def test_week5_katsudo_shikyu_gift_box_taps_center_banner_not_header():
