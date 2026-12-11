@@ -2703,6 +2703,209 @@ def test_our_column_and_type_by_colour_handle_android_safearea():
     assert road.type_by_colour(f_vi) == "vi"
 
 
+def test_page_entries_ignores_effect_line_names_like_parameter_plus_13():
+    """Corrupted P図鑑 entries shaped like effect lines (`パラメータ+13`) must never match card effect lines
+    in `所持スキルカード` (`パラメータ+13`, `パラメータ+6`) as card titles; those lines stay effect text."""
+    names = ["ステップの基本", "ステージングの基本+", "パラメータ+13", "国民的アイドル"]
+    page = [
+        el("手札(2)", 30, 140, 80, 20),
+        el("ステップの基本", 142, 180, 110, 20),
+        el("パラメータ+6", 142, 210, 95, 18),
+        el("集中+1", 142, 232, 60, 18),
+        el("ステージングの基本+", 142, 290, 130, 20),
+        el("パラメータ+13", 142, 320, 100, 18),
+    ]
+    piles = road.parse_piles([page], names)
+    assert piles["手札"] == ["ステップの基本", "ステージングの基本+"]
+    assert "パラメータ+13" not in piles["手札"]
+    assert "パラメータ+6" in piles["texts"]["ステップの基本"]
+    assert "パラメータ+13" in piles["texts"]["ステージングの基本+"]
+
+
+def test_tooltip_box_detects_dmm_pc_and_android_safearea():
+    """`tooltip_box` finds both DMM PC tooltips (x=68..470, bottom y≈607) and Android SafeArea shifted/inset
+    tooltips (x=84..456, bottom y≈640), while returning None on frames with no tooltip."""
+    import numpy as np
+
+    # DMM PC tooltip: white box x=68..470, y=420..607
+    f_pc = np.full((960, 540, 3), 60, np.uint8)
+    f_pc[420:608, 68:470] = 248
+    assert road.tooltip_box(f_pc) == (420, 607)
+
+    # Android SafeArea tooltip: shifted down +30 px and inset horizontally to x=84..456, y=450..640
+    f_and = np.full((960, 540, 3), 60, np.uint8)
+    f_and[450:641, 84:456] = 248
+    assert road.tooltip_box(f_and) == (450, 640)
+
+    # Blank stage frame: no tooltip
+    assert road.tooltip_box(np.full((960, 540, 3), 60, np.uint8)) is None
+
+
+def test_snap_hand_preserves_android_narrow_three_card_bands():
+    """When all 3 label strips are detected on Android SafeArea ([115.5, 269.5, 423.5]), `snap_hand` keeps
+    the actual strip centres instead of overwriting them with DMM PC's 163 px spacing ([107, 270, 433])."""
+    hand = [("静かな意志", 112.0), ("ステップの基本", 270.0), ("国民的アイドル", 425.0)]
+    bands = [115.5, 269.5, 423.5]
+    assert road.snap_hand(hand, bands) == [
+        ("静かな意志", 115.5),
+        ("ステップの基本", 269.5),
+        ("国民的アイドル", 423.5),
+    ]
+
+
+def test_drag_card_emits_upward_swipe_sequence(monkeypatch):
+    """`drag_card` sends a clean upward touch/mouse drag (`down` at CARD_Y -> rising `move` -> `up` at PLAY_DRAG_Y)."""
+    import asyncio
+    from types import SimpleNamespace
+
+    events: list[tuple[str, float, float]] = []
+
+    async def fake_poke(x, y, kind="tap", **extra):
+        events.append((kind, float(x), float(y)))
+
+    async def fake_nap(r, secs):
+        return None
+
+    monkeypatch.setattr(road, "nap", fake_nap)
+    r = SimpleNamespace(poke=fake_poke)
+    asyncio.run(road.drag_card(r, 270.0, steps=4, duration=0.1))
+
+    assert events[0] == ("down", 270.0, float(road.CARD_Y))
+    assert events[-1] == ("up", 270.0, float(road.PLAY_DRAG_Y))
+    moves = [y for kind, x, y in events if kind == "move"]
+    assert len(moves) == 4
+    assert all(a > b for a, b in zip(moves, moves[1:]))
+    assert moves[-1] == float(road.PLAY_DRAG_Y)
+
+
+def test_play_battle_falls_back_to_drag_and_remembers_for_battle(tmp_path, monkeypatch):
+    """When tap-confirm fails to land on Android (attempt 0), `play_battle` falls back to upward `drag_card`
+    on attempt 1, and once drag lands it remembers `prefer_drag=True` for subsequent plays in the same battle."""
+    import asyncio
+    import json
+    from types import SimpleNamespace
+
+    from gk.agent.scene import El, View
+
+    zukan_dir = tmp_path / "zukan"
+    zukan_dir.mkdir(parents=True)
+    (zukan_dir / "zukan.json").write_text(json.dumps({"kinds": {"item": [], "card": []}}))
+
+    deck = ["表現の基本", "アピールの基本", "ポーズの基本", "大胆不敵", "表情の基本", "ステップの基本"]
+
+    def lesson_hud(hand_names, turns_left):
+        xs = [115.5, 269.5, 423.5][:len(hand_names)]
+        return {
+            "turns_left": turns_left,
+            "mult": 100,
+            "type": "vo",
+            "hp": 28,
+            "genki": 0,
+            "score": None,
+            "hand": list(zip(hand_names, xs)),
+            "select": False,
+            "skip": True,
+            "rivals": [None, None, None, None, None, None],
+            "frame": None,
+        }
+
+    h1 = lesson_hud(["表現の基本", "アピールの基本", "ポーズの基本"], 8)
+    h2 = lesson_hud(["アピールの基本", "ポーズの基本", "ステップの基本"], 7)
+
+    async def fake_read_piles(r, cat, items):
+        return {"手札": deck[:3], "山札": deck[3:], "捨札": [], "除外": [], "counts": {}, "items": {}}
+
+    async def fake_read_customs(r, piles, deck_, zukan):
+        return {}
+
+    async def fake_read_statuses(r):
+        return {}
+
+    async def fake_master_check(r, config):
+        return config
+
+    async def fake_select_card(r, x, meant, cat):
+        return ("ok", meant)
+
+    async def fake_read_refusal(r):
+        return None
+
+    async def fake_skip_changes(r, limit, shown):
+        return True
+
+    async def fake_nap(r, secs):
+        return None
+
+    pokes: list[tuple[str, float, float]] = []
+
+    async def fake_poke(x, y, kind="tap", **extra):
+        pokes.append((kind, round(float(x), 1), round(float(y), 1)))
+
+    async def fake_landed(r, names, sig):
+        # Simulate Android: only an upward drag (`up` at PLAY_DRAG_Y) lands a card play; tap-confirm never does.
+        return bool(pokes) and pokes[-1][0] == "up" and pokes[-1][2] == float(road.PLAY_DRAG_Y)
+
+    # 2 setup + T1 (表現の基本) + T2 (first+second, アピールの基本) + end
+    huds = iter([h1, h1, h1, h2, h2, None])
+
+    async def fake_wait_ready(r, names, timeout=60, allow_empty=False):
+        return next(huds, None)
+
+    monkeypatch.setattr(road, "read_piles", fake_read_piles)
+    monkeypatch.setattr(road, "read_customs", fake_read_customs)
+    monkeypatch.setattr(road, "read_statuses", fake_read_statuses)
+    monkeypatch.setattr(road, "master_check", fake_master_check)
+    monkeypatch.setattr(road, "select_card", fake_select_card)
+    monkeypatch.setattr(road, "read_refusal", fake_read_refusal)
+    monkeypatch.setattr(road, "landed", fake_landed)
+    monkeypatch.setattr(road, "skip_changes", fake_skip_changes)
+    monkeypatch.setattr(road, "wait_ready", fake_wait_ready)
+    monkeypatch.setattr(road, "nap", fake_nap)
+
+    clear_view = View([El("text", (0.2, 0.25, 0.6, 0.08), "CLEAR")], 10.0)
+    steps: list[str] = []
+
+    async def step(text, kind="info"):
+        steps.append(text)
+
+    async def send(msg):
+        pass
+
+    async def scene(pred=None, desc="", timeout=12.0):
+        return clear_view
+
+    async def _scene(pred, desc, timeout=12.0):
+        return View([], 1.0)
+
+    r = SimpleNamespace(
+        args={"idol": "葛城リーリヤ【Agitato】", "fast": "1", "script": "表現の基本;アピールの基本"},
+        road_stage=None,
+        road_trace="test-android-drag-fallback.jsonl",
+        service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path), send=send, reader=None),
+        step=step,
+        poke=fake_poke,
+        scene=scene,
+        _scene=_scene,
+    )
+    res = asyncio.run(road.play_battle(
+        r,
+        budget=0.1,
+        drinks=[],
+        is_lesson=True,
+        clear_score=80,
+        perfect_score=160,
+        battle_spec={"kind": "lesson", "turns": 8, "clear_score": 80, "perfect_score": 160},
+    ))
+
+    assert res.startswith("CLEAR:")
+    # Turn 1 retried once via drag and learned prefer_drag=True; Turn 2 landed on attempt 0 with zero retries.
+    assert sum("the play did not land; again" in s for s in steps) == 1
+    assert any("using drag-to-play for this battle" in s for s in steps)
+    up_events = [e for e in pokes if e[0] == "up"]
+    assert len(up_events) == 2
+
+
+
 
 
 

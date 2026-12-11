@@ -64,6 +64,7 @@ DIGITS = {
 }
 LESSON_TURN_REGION = (50, 90, 68, 42, 3, 1)  # 残りターン数 white digit box on lesson screens (DMM PC + Android)
 CARD_Y = 740  # where a hand card is tapped
+PLAY_DRAG_Y = 380  # where an upward drag releases a hand card into the stage play zone (Android + DMM PC)
 AHEAD_AFTER_PLAY = 3.0
 MAX_SCORE_STAGES = {24}  # stages scored for points, not rank (docs/roadmap: road solver objectives)
 SKIP_AT = (498, 604)
@@ -251,16 +252,17 @@ def card_bands(frame: np.ndarray, y0: int = 824, y1: int = 858) -> list[float]:
 
 def snap_hand(hand: list[tuple[str, float]], bands: list[float]) -> list[tuple[str, float]]:
     """Each card at its label strip: in order when the counts match (labels' boxes can run into neighbours or
-    blank space), else to the nearest strip within 80 px."""
+    blank space, and Android SafeArea narrows the 3-card spacing from 163 px to ~154 px), else canonical 3-card
+    slots when a dark strip (眠気) hides a band, else to the nearest strip within 80 px."""
     if not bands or not hand:
         return hand
+    if len(bands) == len(hand):
+        return [(n, b) for (n, _), b in zip(hand, bands)]
     n = len(hand)
-    if n <= 3:  # up to 3 cards sit 163 px apart around the centre; a dark strip (眠気) finds no band
+    if n <= 3:  # up to 3 cards sit ~163 px apart around the centre; a dark strip (眠気) finds no band
         slots = [270 + (i - (n - 1) / 2) * 163 for i in range(n)]
         if all(min(abs(b - x) for x in slots) <= 25 for b in bands):
             return [(name, x) for (name, _), x in zip(hand, slots)]
-    if len(bands) == len(hand):
-        return [(n, b) for (n, _), b in zip(hand, bands)]
     out = []
     for n, x in hand:
         b = min(bands, key=lambda b: abs(b - x))
@@ -770,6 +772,18 @@ def loose_name(t: str) -> bool:
             and not re.search(r"を.*に(生成|移動)$|(生成|移動|上昇|回復|増加|減少|無効|発動|獲得)$", bare))
 
 
+_EFFECT_LINE_NAME_RE = re.compile(
+    r"^(?:パラメータ|元気|集中|好調|絶好調|好印象|やる気|体力|消費体力|スキルカード使用数追加|全力値)[+＋\-−]\d+"
+)
+
+
+def is_effect_line_name(text: str) -> bool:
+    """Whether `text` is a card effect line (e.g. `パラメータ+13`, `パラメータ+6`) rather than a card title.
+    Guards `page_entries` against corrupted P図鑑 entries like `パラメータ+13` matching card effect lines in
+    the 所持スキルカード list (which share the same x=130..165 column as card titles)."""
+    return bool(_EFFECT_LINE_NAME_RE.match(name_key(text)))
+
+
 def page_entries(els: list[dict], names: list[str], loose: bool = False, bottom: int = 705) -> list[tuple]:
     """One page of a 所持スキルカード / 所持Pアイテム list, in reading order: ("pile", name, count) for a
     section header, ("entry", name, text, complete) for an entry (its text joined; complete when the next
@@ -784,9 +798,9 @@ def page_entries(els: list[dict], names: list[str], loose: bool = False, bottom:
         if m := re.match(r"\+?(手札|山札|捨札|除外)\((\d+)\)", t.replace("（", "(").replace("）", ")")):
             out.append(["pile", m.group(1), int(m.group(2))])
             continue
-        if 130 <= x <= 165:
+        if 130 <= x <= 165 and not is_effect_line_name(t):
             n, _ = best_name(t, names, 0.8)
-            if n and len(t) >= max(2, len(name_key(n)) - 2):
+            if n and not is_effect_line_name(n) and len(t) >= max(2, len(name_key(n)) - 2):
                 out.append(["entry", n, "", False])
                 continue
             if loose and loose_name(t) and not (out and out[-1][0] == "entry" and not out[-1][2]):
@@ -1812,21 +1826,44 @@ SKIP_ANIMATION = 2.0  # the same after a full read that found nothing to answer
 
 def tooltip_box(frame: np.ndarray) -> tuple[int, int] | None:
     """(top, bottom) of the white detail box a selected card opens above the hand, or None. The box spans x
-    68–470 and ends at y ≈ 607 over a pointer to the card; its height follows the card's text (165–192 px seen).
-    Found by its left margin (x 72–81, never under text) and the row across it, white from y 560–630 up; a
-    pile sheet or a list row is under 90 px of that, or not there at all."""
-    hsv = cv2.cvtColor(frame[300:631], cv2.COLOR_BGR2HSV)
+    68–470 and ends at y ≈ 607 over a pointer to the card on DMM PC, and shifts down (+10..+22 px) and slightly
+    inward horizontally under Android SafeArea; its height follows the card's text (165–192 px seen).
+    Found by its left margin (x 72–81 on DMM PC, or x 86–95 when inset on Android) and the row across it,
+    white from y 560–654 up; a pile sheet or a list row is under 90 px of that, or not there at all."""
+    hsv = cv2.cvtColor(frame[300:655], cv2.COLOR_BGR2HSV)
     white = (hsv[:, :, 1] < 30) & (hsv[:, :, 2] > 225)
-    margin, across = white[:, 72:82].mean(axis=1), white[:, 80:460].mean(axis=1)
-    y = 630 - 300
-    while y > 260 and not (margin[y] > 0.9 and across[y] > 0.8):
-        y -= 1
-    if y <= 260:
-        return None
-    bottom = y
-    while y > 0 and margin[y - 1] > 0.9:
-        y -= 1
-    return (y + 300, bottom + 300) if bottom - y >= 90 else None
+    for mx0, mx1, ax0, ax1 in ((72, 82, 80, 460), (86, 96, 92, 448)):
+        margin, across = white[:, mx0:mx1].mean(axis=1), white[:, ax0:ax1].mean(axis=1)
+        y = 654 - 300
+        while y > 260 and not (margin[y] > 0.9 and across[y] > 0.8):
+            y -= 1
+        if y <= 260:
+            continue
+        bottom = y
+        while y > 0 and margin[y - 1] > 0.9:
+            y -= 1
+        if bottom - y >= 90:
+            return (y + 300, bottom + 300)
+    return None
+
+
+async def drag_card(r: Run, x: float, y0: float = CARD_Y, y1: float = PLAY_DRAG_Y,
+                    steps: int = 10, duration: float = 0.22) -> None:
+    """Play a hand card by dragging it straight up from `(x, y0)` into the stage play zone `(x, y1)` with
+    no end-of-drag hold (a long hold cancels card play in Gakumas). Uses `r.poke` `down`/`move`/`up` so it
+    works identically on Android ADB (scrcpy touch drag) and DMM PC (XTest mouse drag)."""
+    try:
+        await r.poke(x, y0, "down")
+    except TypeError:
+        await r.poke(x, y0)
+        return
+    n = max(2, int(steps))
+    dt = max(0.01, float(duration) / n)
+    for i in range(1, n + 1):
+        await nap(r, dt)
+        my = y0 + (y1 - y0) * (i / n)
+        await r.poke(x, my, "move")
+    await r.poke(x, y1, "up")
 
 
 def lift_verdict(title: str | None, meant: str, names: list[str]) -> str:
@@ -2820,6 +2857,7 @@ async def play_battle(
     tapped = None  # (the card tapped or "SKIP", the hand read before it): checked on the next read (tap_landed)
     prev_landed = None  # that check's answer, for the next trace row
     wrong_lifts = 0  # plays in a row whose select tap lifted another card and whose card was not found
+    prefer_drag = False  # learned per battle when tap-confirm fails and upward drag lands (Android mobile)
     sure = False  # the last play's card was read lifted before its playing tap: which_landed is not asked
     refused: dict[str, str] = {}
     refused_at = None
@@ -3175,7 +3213,11 @@ async def play_battle(
                             break
                         x, verdict = found, "ok"
                     verified = verdict == "ok"
-                    await r.poke(x, CARD_Y)
+                    use_drag = (attempt == 0 and prefer_drag) or (attempt == 1 and not prefer_drag) or (attempt == 2)
+                    if use_drag:
+                        await drag_card(r, x)
+                    else:
+                        await r.poke(x, CARD_Y)
                     if attempt:
                         await nap(r, 0.4)
                         if why := await read_refusal(r):
@@ -3184,6 +3226,9 @@ async def play_battle(
                             ok = False
                             break
                 if await landed(r, names, sig):
+                    if a != sim.REST and use_drag and attempt > 0 and not prefer_drag:
+                        prefer_drag = True
+                        await r.step("card play landed via upward drag; using drag-to-play for this battle")
                     ok = True
                     break
                 await r.step(f"the play did not land; again ({attempt + 1})", "warn")
