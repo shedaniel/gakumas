@@ -1125,4 +1125,89 @@ impl ProduceMaster {
         }
         Some(grade)
     }
+
+    /// Recommend the optimal 3 SSR `【高難易度】` `チャレンジPアイテム` for an idol in `初 レジェンド`.
+    pub fn recommend_challenge_p_items(&self, name: &str) -> Option<Vec<String>> {
+        self.idol_plan(name).map(recommend_challenge_p_items)
+    }
+}
+
+fn primary_stat_key(info: &IdolPlanInfo) -> &'static str {
+    if let Some(first) = info.stat_bias.first() {
+        match first.trim().to_ascii_lowercase().as_str() {
+            "vi" => return "vi",
+            "da" => return "da",
+            "vo" => return "vo",
+            _ => {}
+        }
+    }
+    let g = info.growth_rate_permil;
+    if g.vi >= g.da && g.vi >= g.vo && g.vi > 0 {
+        "vi"
+    } else if g.da >= g.vo && g.da > 0 {
+        "da"
+    } else if g.vo > 0 {
+        "vo"
+    } else {
+        let b = info.base_stats;
+        if b.vi >= b.da && b.vi >= b.vo {
+            "vi"
+        } else if b.da >= b.vo {
+            "da"
+        } else {
+            "vo"
+        }
+    }
+}
+
+/// R-rarity primary-stat fallback `チャレンジPアイテム` (`+10` cap) when an SSR stat item is unavailable.
+pub fn challenge_p_item_r_fallback(info: &IdolPlanInfo) -> &'static str {
+    match primary_stat_key(info) {
+        "vi" => "ビジュアルの教科書",
+        "da" => "ダンスの教科書",
+        _ => "ボーカルの教科書",
+    }
+}
+
+/// Select the optimal 3 SSR `【高難易度】` (`+30` each = `+90` `通常・SPレッスン上限`)
+/// `チャレンジPアイテム` for `初 レジェンド` based on `info.family` and primary stat.
+pub fn recommend_challenge_p_items(info: &IdolPlanInfo) -> Vec<String> {
+    let slot1 = match primary_stat_key(info) {
+        "vi" => "メイクアップミラー",
+        "da" => "ポータブルスピーカー",
+        _ => "ボイスレコーダー",
+    };
+
+    let fam = if !info.family.trim().is_empty() {
+        specialty_to_family(info.family.trim())
+    } else {
+        specialty_to_family(info.specialty.trim())
+    };
+
+    let slot2 = match fam {
+        "parameter_buff" => "はつぼし手鏡（紫）",
+        "lesson_buff" => "プロデュース本（紫）",
+        "review" => "初星チャーム（黄）",
+        "card_play_aggressive" => "アイドルレポ（赤）",
+        "concentration" => "イヤリング（水色）",
+        "full_power" => "業界レポ（水色）",
+        _ => match info.plan.trim() {
+            "ロジック" => "初星チャーム（黄）",
+            "アノマリー" => "業界レポ（水色）",
+            _ => "はつぼし手鏡（紫）",
+        },
+    };
+
+    let slot3 = match fam {
+        "parameter_buff" | "lesson_buff" => "初星名刺ケース（橙）",
+        "review" | "card_play_aggressive" => "初星名刺ケース（白）",
+        "concentration" | "full_power" => "初星名刺ケース（黒）",
+        _ => match info.plan.trim() {
+            "ロジック" => "初星名刺ケース（白）",
+            "アノマリー" => "初星名刺ケース（黒）",
+            _ => "初星名刺ケース（橙）",
+        },
+    };
+
+    vec![slot1.to_string(), slot2.to_string(), slot3.to_string()]
 }

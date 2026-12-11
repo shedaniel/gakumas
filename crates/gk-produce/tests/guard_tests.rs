@@ -2025,3 +2025,133 @@ fn special_guidance_ocr_hub_custom_picker_and_ppoint_confirm_allowed_while_dange
         }
     }
 }
+
+fn setup_step_scene(header: &str, preset: Option<&str>) -> Vec<SceneItem> {
+    let mut items = vec![
+        SceneItem::with_box("button", header, [0.05, 0.07, 0.25, 0.03]),
+        SceneItem::with_box("text", "葛城リーリヤ", [0.53, 0.12, 0.41, 0.04]),
+        SceneItem::with_box("text", "親愛度", [0.75, 0.22, 0.10, 0.02]),
+        SceneItem::with_box("text", "33/37", [0.84, 0.21, 0.10, 0.03]),
+        SceneItem::with_box("button", "レンタルのみ", [0.70, 0.45, 0.22, 0.04]),
+        SceneItem::with_box("button", "リセット", [0.55, 0.77, 0.16, 0.03]),
+        SceneItem::with_box("button", "おまかせ", [0.73, 0.77, 0.21, 0.03]),
+        SceneItem::with_box("button", "次へ", [0.33, 0.83, 0.34, 0.06]),
+        SceneItem::with_box("button", "戻る", [0.06, 0.84, 0.16, 0.05]),
+    ];
+    if let Some(p) = preset {
+        items.push(SceneItem::with_box("button", p, [0.06, 0.53, 0.17, 0.03]));
+    }
+    items
+}
+
+#[test]
+fn setup_step2_and_step3_protect_presets_1_to_19_and_missing_counter() {
+    for preset in [Some("1/20"), Some("19/20"), Some("三3/20"), None] {
+        let scene = setup_step_scene("2.サポート選択", preset);
+        for (label, reason) in [
+            ("リセット", "reset support preset"),
+            ("外す", "remove support card"),
+            ("変更", "change support card"),
+            ("編成変更", "change preset"),
+            ("サポート1", "tap support slot 1"),
+            ("あさり先生", "edit support slot 2"),
+        ] {
+            let dec = check_tap(&scene, label, reason, GuardPolicy::strict());
+            assert!(
+                !dec.allowed,
+                "preset={preset:?}: expected `{label}` to be hard-blocked"
+            );
+            assert_eq!(dec.decision, "block");
+            assert_eq!(dec.category.as_deref(), Some("setup_preset_protected"));
+        }
+
+        // Navigation, rental filter, and preset carousel taps must still be allowed.
+        for (nav_label, nav_reason) in [
+            ("次へ", "advance to next setup step"),
+            ("戻る", "return to previous step"),
+            ("レンタルのみ", "toggle rental-only filter"),
+            ("レンタル", "open rental picker"),
+            (">", "advance preset carousel"),
+            ("1/20", "cycle preset selector"),
+        ] {
+            let dec = check_tap(&scene, nav_label, nav_reason, GuardPolicy::strict());
+            assert!(
+                dec.allowed,
+                "preset={preset:?}: expected `{nav_label}` to be allowed, got {:?}",
+                dec.block_reason
+            );
+        }
+    }
+
+    // Missing counter must NOT be fooled by top-right `親愛度 33/37` or out-of-band `20/20`.
+    let mut out_of_band = setup_step_scene("3.メモリー選択", None);
+    out_of_band.push(SceneItem::with_box("text", "20/20", [0.80, 0.15, 0.12, 0.03]));
+    let blk = check_tap(&out_of_band, "リセット", "reset memory", GuardPolicy::strict());
+    assert!(!blk.allowed);
+    assert_eq!(blk.category.as_deref(), Some("setup_preset_protected"));
+}
+
+#[test]
+fn setup_step2_and_step3_allow_slot_20_of_20_edits_while_blocking_omakase_and_danger() {
+    for (header, slot_label) in [
+        ("2.サポート選択", "サポート1"),
+        ("2. サポートカード選択", "サポートカード2"),
+        ("3.メモリー選択", "メモリー1"),
+        ("メモリー編成", "枠3"),
+    ] {
+        let scene = setup_step_scene(header, Some("20/20"));
+        for (label, reason) in [
+            ("リセット", "reset slot 20/20"),
+            ("外す", "remove card in slot 20/20"),
+            (slot_label, "edit slot on 20/20"),
+        ] {
+            let dec = check_tap(&scene, label, reason, GuardPolicy::strict());
+            assert!(
+                dec.allowed,
+                "header={header}: expected `{label}` on 20/20 to be allowed, got {:?}",
+                dec.block_reason
+            );
+        }
+
+        // おまかせ / おまかせ編成 / 獲得量上昇アイテム remain unconditionally blocked even on 20/20.
+        for forbidden in ["おまかせ", "おまかせ編成", "獲得量上昇アイテム"] {
+            let dec = check_tap(&scene, forbidden, "must remain forbidden", GuardPolicy::strict());
+            assert!(!dec.allowed, "expected `{forbidden}` to be blocked on 20/20");
+        }
+
+        // Jewel / destructive cues on screen still hard-block even on 20/20.
+        let mut with_jewel = scene.clone();
+        with_jewel.push(SceneItem::text("無償ジュエルを50消費"));
+        let blk = check_tap(&with_jewel, "リセット", "reset with jewel cue", GuardPolicy::strict());
+        assert!(!blk.allowed);
+        assert_eq!(blk.category.as_deref(), Some("jewel_spend"));
+    }
+}
+
+#[test]
+fn step4_confirm_allows_challenge_p_items_while_blocking_boost_items() {
+    let step4 = vec![
+        SceneItem::with_box("button", "4. 最終確認", [0.05, 0.07, 0.25, 0.03]),
+        SceneItem::with_box("text", "葛城リーリヤ", [0.53, 0.12, 0.41, 0.04]),
+        SceneItem::with_box("button", "チャレンジPアイテム", [0.10, 0.55, 0.35, 0.06]),
+        SceneItem::with_box("button", "獲得量上昇アイテム", [0.55, 0.55, 0.35, 0.06]),
+        SceneItem::with_box("button", "プロデュース開始", [0.33, 0.83, 0.34, 0.06]),
+    ];
+
+    let allow = check_tap(
+        &step4,
+        "チャレンジPアイテム",
+        "open challenge P-item selector on step 4",
+        GuardPolicy::strict(),
+    );
+    assert!(allow.allowed, "expected チャレンジPアイテム to be allowed, got {:?}", allow.block_reason);
+
+    let blk = check_tap(
+        &step4,
+        "獲得量上昇アイテム",
+        "must never toggle boost items",
+        GuardPolicy::strict(),
+    );
+    assert!(!blk.allowed);
+    assert_eq!(blk.category.as_deref(), Some("boost_item"));
+}

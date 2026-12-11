@@ -441,6 +441,54 @@ const HOME_FORBIDDEN_TAP_TOKENS: &[(&str, &str)] = &[
     ("1回きりお得", "jewel_spend"),
 ];
 
+/// Screen cues identifying step 2 (support cards) or step 3 (memories) in the produce setup wizard.
+const SETUP_PRESET_SCREEN_CUES: &[&str] = &[
+    "2.サポート選択",
+    "2.サポートカード選択",
+    "3.メモリー選択",
+    "サポートカード編成",
+    "メモリー編成",
+    "サポート選択",
+    "メモリー選択",
+];
+
+/// Non-modifying navigation / rental / carousel labels always permitted on setup screens
+/// (assuming no danger cues are on screen).
+const SETUP_ALLOWED_NAV_LABELS: &[&str] = &[
+    "次へ",
+    "戻る",
+    "レンタルのみ",
+    "レンタル",
+    "育成情報",
+    "編成詳細",
+    "キャンセル",
+    "閉じる",
+    "<",
+    ">",
+    "≪",
+    "≫",
+    "◀",
+    "▶",
+    "←",
+    "→",
+    "前へ",
+    "次の編成",
+    "前の編成",
+];
+
+/// Tap label substrings on `step2_support` / `step3_memory` that modify the current preset.
+const SETUP_MODIFICATION_LABELS: &[&str] = &[
+    "リセット",
+    "外す",
+    "編成変更",
+    "変更",
+    "解除",
+    "入れ替え",
+    "空き枠",
+    "スロット",
+    "枠",
+];
+
 /// Softer warning keywords that block blind confirms when NOT in verified 相談 Pポイント mode.
 const CAUTION_KEYWORDS: &[&str] = &[
     "を消費",
@@ -1953,6 +2001,126 @@ fn match_home_forbidden_tap(
     None
 }
 
+fn is_setup_preset_screen(items: &[NormItem<'_>]) -> bool {
+    items.iter().any(|it| {
+        SETUP_PRESET_SCREEN_CUES
+            .iter()
+            .any(|cue| it.norm_text.contains(cue))
+    })
+}
+
+fn parse_nm_ratio(nt: &str) -> Option<(u32, u32)> {
+    let bytes = nt.as_bytes();
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b != b'/' {
+            continue;
+        }
+        let mut left = idx;
+        while left > 0 && bytes[left - 1].is_ascii_digit() {
+            left -= 1;
+        }
+        let mut right = idx + 1;
+        while right < bytes.len() && bytes[right].is_ascii_digit() {
+            right += 1;
+        }
+        if left == idx || right == idx + 1 {
+            continue;
+        }
+        let Ok(cur) = nt[left..idx].parse::<u32>() else {
+            continue;
+        };
+        let Ok(total) = nt[idx + 1..right].parse::<u32>() else {
+            continue;
+        };
+        if total > 0 && cur > 0 {
+            return Some((cur, total));
+        }
+    }
+    None
+}
+
+fn is_left_middle_preset_band(box_xywh: Option<[f32; 4]>) -> Option<bool> {
+    let [x, y, w, h] = box_xywh?;
+    let max_abs = x.abs().max(y.abs()).max(w.abs()).max(h.abs());
+    if max_abs > 1.5 {
+        return Some(false);
+    }
+    let cx = x as f64 + w as f64 / 2.0;
+    let cy = y as f64 + h as f64 / 2.0;
+    Some(cx <= 0.45 && (0.40..=0.72).contains(&cy))
+}
+
+fn detect_setup_preset_counter<'a>(items: &[NormItem<'a>]) -> Option<(u32, u32, &'a str)> {
+    for it in items {
+        if it.norm_text.contains("親愛度") {
+            continue;
+        }
+        if is_left_middle_preset_band(it.box_xywh) == Some(true) {
+            if let Some((cur, total)) = parse_nm_ratio(&it.norm_text) {
+                return Some((cur, total, it.raw));
+            }
+        }
+    }
+    // Unboxed fallback (e.g. boxless unit tests): only when no items carry boxes.
+    if items.iter().all(|it| it.box_xywh.is_none()) {
+        for it in items {
+            if it.norm_text.contains("親愛度") {
+                continue;
+            }
+            if let Some((cur, total)) = parse_nm_ratio(&it.norm_text) {
+                if total == 20 || (cur <= total && total <= 20) {
+                    return Some((cur, total, it.raw));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn is_setup_allowed_nav_label(label_norm: &str) -> bool {
+    if label_norm.is_empty() {
+        return false;
+    }
+    if SETUP_ALLOWED_NAV_LABELS
+        .iter()
+        .any(|nav| label_norm == *nav || label_norm.contains(nav))
+    {
+        return true;
+    }
+    parse_nm_ratio(label_norm).is_some()
+}
+
+fn has_prefix_plus_digit(s: &str, prefix: &str) -> bool {
+    s.strip_prefix(prefix)
+        .is_some_and(|rest| rest.chars().next().is_some_and(|c| c.is_ascii_digit()))
+}
+
+fn is_setup_modification_tap(label_norm: &str, reason_norm: &str) -> bool {
+    if is_setup_allowed_nav_label(label_norm) {
+        return false;
+    }
+    if SETUP_MODIFICATION_LABELS
+        .iter()
+        .any(|pat| label_norm.contains(pat))
+    {
+        return true;
+    }
+    if label_norm == "+" {
+        return true;
+    }
+    if has_prefix_plus_digit(label_norm, "サポート")
+        || has_prefix_plus_digit(label_norm, "サポートカード")
+        || has_prefix_plus_digit(label_norm, "メモリー")
+    {
+        return true;
+    }
+    reason_norm.contains("slot")
+        || reason_norm.contains("スロット")
+        || reason_norm.contains("リセット")
+        || reason_norm.contains("外す")
+        || reason_norm.contains("編成変更")
+}
+
 fn is_safe_dialog_title(title_norm: &str, in_consult_shop: bool) -> bool {
     if title_norm.is_empty() {
         return false;
@@ -2032,6 +2200,40 @@ pub fn check_tap(
                 Some(format!("forbidden Home-screen tap {source} matching `{pat}`")),
                 report,
             );
+        }
+    }
+
+    // 1c. Hard slot-20/20-only guard on step2_support / step3_memory setup screens:
+    //     protect user presets 1..19 (and missing preset counters) from リセット / 外す / 変更 /
+    //     編成変更 / slot edits, while still allowing navigation (次へ / 戻る / レンタルのみ / レンタル / carousel).
+    if is_setup_preset_screen(&norm_items) {
+        let reason_norm = norm_guard_text(reason);
+        if is_setup_modification_tap(&label_norm, &reason_norm) {
+            match detect_setup_preset_counter(&norm_items) {
+                Some((cur, total, _raw)) if cur == 20 && total == 20 => {}
+                Some((cur, total, raw)) => {
+                    return make_decision(
+                        false,
+                        Some("setup_preset_protected".to_string()),
+                        Some(raw.to_string()),
+                        Some(format!(
+                            "refusing setup modification `{label}` on preset `{raw}` ({cur}/{total}); only 20/20 is editable"
+                        )),
+                        report,
+                    );
+                }
+                None => {
+                    return make_decision(
+                        false,
+                        Some("setup_preset_protected".to_string()),
+                        Some(label.to_string()),
+                        Some(format!(
+                            "refusing setup modification `{label}`: preset counter 20/20 not verified on screen"
+                        )),
+                        report,
+                    );
+                }
+            }
         }
     }
 

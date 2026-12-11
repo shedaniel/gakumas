@@ -1,10 +1,11 @@
 use std::path::{Path, PathBuf};
 
 use gk_exam::DistillModel;
+use gk_produce::master::{challenge_p_item_r_fallback, recommend_challenge_p_items};
 use gk_produce::pick::rank_customs;
 use gk_produce::{
-    EventChoiceInput, EventEvalState, ProduceError, ProduceMaster, ProduceStageSpec,
-    RolloutOptions, SceneItem, StatMap, WeekHeuristicParams, WeekOptionInput, WeekStatus,
+    EventChoiceInput, EventEvalState, IdolPlanInfo, ProduceError, ProduceMaster, ProduceStageSpec,
+    RolloutOptions, SceneItem, StatInts, StatMap, WeekHeuristicParams, WeekOptionInput, WeekStatus,
     add_card_to_deck, default_turns, eval_deck, fallback_stat_mults, idol_stat_weights,
     parse_week_status, rank_cards, rank_deletes, rank_drinks, rank_event_choices, rank_upgrades,
     recommend_week_action, score_event_choice,
@@ -1212,4 +1213,107 @@ fn rank_customs_coupled_deals_deterministic_and_prefers_strong_customizations() 
             p_m.delta_vs_base
         );
     }
+}
+
+#[test]
+fn recommend_challenge_p_items_agitato_liliya_and_all_families() {
+    let agitato = IdolPlanInfo {
+        id: "i_card-kllj-3-022".to_string(),
+        character_id: "kllj".to_string(),
+        character_name: "葛城リーリヤ".to_string(),
+        card_name: "Agitato".to_string(),
+        full_name: "葛城リーリヤ【Agitato】".to_string(),
+        rarity: "SSR".to_string(),
+        plan: "センス".to_string(),
+        specialty: "好調".to_string(),
+        family: "parameter_buff".to_string(),
+        base_stats: StatInts::new(55, 55, 65),
+        growth_rate_permil: StatInts::new(140, 160, 180),
+        stat_bias: vec!["vi".to_string(), "da".to_string(), "vo".to_string()],
+        ..Default::default()
+    };
+    assert_eq!(
+        recommend_challenge_p_items(&agitato),
+        vec![
+            "メイクアップミラー".to_string(),
+            "はつぼし手鏡（紫）".to_string(),
+            "初星名刺ケース（橙）".to_string(),
+        ]
+    );
+    assert_eq!(challenge_p_item_r_fallback(&agitato), "ビジュアルの教科書");
+
+    // Verify against real masterdata when present.
+    if let Some(path) = find_real_master_json() {
+        let master = ProduceMaster::from_file(&path).unwrap();
+        let real_agitato = master.idol_plan("i_card-kllj-3-022").unwrap();
+        assert_eq!(
+            recommend_challenge_p_items(real_agitato),
+            vec![
+                "メイクアップミラー".to_string(),
+                "はつぼし手鏡（紫）".to_string(),
+                "初星名刺ケース（橙）".to_string(),
+            ]
+        );
+        assert_eq!(
+            master.recommend_challenge_p_items("葛城リーリヤ【Agitato】"),
+            Some(vec![
+                "メイクアップミラー".to_string(),
+                "はつぼし手鏡（紫）".to_string(),
+                "初星名刺ケース（橙）".to_string(),
+            ])
+        );
+    }
+
+    // Lesson-buff (集中) with Da growth rate primary stat (no stat_bias).
+    let sense_da = IdolPlanInfo {
+        plan: "センス".to_string(),
+        specialty: "集中".to_string(),
+        family: "lesson_buff".to_string(),
+        growth_rate_permil: StatInts::new(100, 220, 120),
+        ..Default::default()
+    };
+    assert_eq!(
+        recommend_challenge_p_items(&sense_da),
+        vec![
+            "ポータブルスピーカー".to_string(),
+            "プロデュース本（紫）".to_string(),
+            "初星名刺ケース（橙）".to_string(),
+        ]
+    );
+    assert_eq!(challenge_p_item_r_fallback(&sense_da), "ダンスの教科書");
+
+    // Logic (review) Vo primary.
+    let logic_vo = IdolPlanInfo {
+        plan: "ロジック".to_string(),
+        specialty: "好印象".to_string(),
+        family: "review".to_string(),
+        growth_rate_permil: StatInts::new(240, 100, 120),
+        ..Default::default()
+    };
+    assert_eq!(
+        recommend_challenge_p_items(&logic_vo),
+        vec![
+            "ボイスレコーダー".to_string(),
+            "初星チャーム（黄）".to_string(),
+            "初星名刺ケース（白）".to_string(),
+        ]
+    );
+    assert_eq!(challenge_p_item_r_fallback(&logic_vo), "ボーカルの教科書");
+
+    // Anomaly (full_power) Vi primary.
+    let anomaly_vi = IdolPlanInfo {
+        plan: "アノマリー".to_string(),
+        specialty: "全力".to_string(),
+        family: "full_power".to_string(),
+        stat_bias: vec!["vi".to_string()],
+        ..Default::default()
+    };
+    assert_eq!(
+        recommend_challenge_p_items(&anomaly_vi),
+        vec![
+            "メイクアップミラー".to_string(),
+            "業界レポ（水色）".to_string(),
+            "初星名刺ケース（黒）".to_string(),
+        ]
+    );
 }
