@@ -878,3 +878,25 @@ def test_extract_bottom_bar_drinks_parity_and_input_formats(rust_mod: Any, rust_
         ]
     }
     assert rust_mod.extract_bottom_bar_drinks(scene_dict, lib=rust_lib) == py_drinks
+
+
+def test_battle_skip_d_and_turn_typos_rust_classification() -> None:
+    """Midterm T1 with `SKIP D` and Lesson with `残り夕 数` classify as `lesson_or_exam`, never `event_choice`."""
+    midterm_skip_d = _view(
+        _el("text", "3rd", 0.30, 0.05, 0.08, 0.03),
+        _el("text", "1245%", 0.25, 0.09, 0.14, 0.03),
+        _el("button", "SKIP D", 0.87, 0.581, 0.104, 0.058),
+    )
+    info = produce.inspect_produce_screen(midterm_skip_d)
+    assert info.kind == "lesson_or_exam"
+
+    lesson_typo = _view(
+        _el("text", "残り夕 数", 0.02, 0.02, 0.18, 0.03),
+        _el("text", "10", 0.80, 0.02, 0.08, 0.04),
+        _el("text", "CLEARまで 120", 0.32, 0.03, 0.30, 0.04),
+        _el("button", "SKIP D", 0.87, 0.581, 0.104, 0.058),
+    )
+    info2 = produce.inspect_produce_screen(lesson_typo)
+    assert info2.kind == "lesson_or_exam"
+    assert info2.battle_turns_left == 10
+    assert info2.lesson_clear_target == 120

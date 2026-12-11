@@ -1578,10 +1578,32 @@ fn is_home_view(items: &[SceneItem]) -> bool {
             || find_el(items, "プレゼント", DEFAULT_FIND_KINDS).is_some())
 }
 
+fn is_battle_skip_control(item: &SceneItem) -> bool {
+    let up = clean_text(&item.text).to_uppercase();
+    let trimmed = up.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 8 {
+        return false;
+    }
+    let [cx, cy] = item.centre();
+    if !(cx >= 0.70 && (0.45..=0.80).contains(&cy)) {
+        return false;
+    }
+    let first = trimmed.split_whitespace().next().unwrap_or("");
+    matches!(trimmed, "SKIP" | "スキップ")
+        || matches!(first, "SKIP" | "スキップ")
+        || (trimmed.starts_with("SKIP") && trimmed.chars().count() <= 6)
+}
+
 fn road_in_battle(items: &[SceneItem]) -> bool {
     let text: String = items.iter().map(|e| norm_scene_text(&e.text)).collect();
-    find_el(items, "SKIP", DEFAULT_FIND_KINDS).is_some()
-        && (text.contains("残りター") || has_battle_rank_re(&text))
+    let has_skip = items.iter().any(is_battle_skip_control)
+        || find_el(items, "SKIP", DEFAULT_FIND_KINDS).is_some();
+    has_skip
+        && (text.contains("残りター")
+            || text.contains("残り夕")
+            || text.contains("残ター")
+            || text.contains("残夕")
+            || has_battle_rank_re(&text))
 }
 
 // ───────────────────────────── pure-Rust pattern matchers ─────────────────────────────
@@ -2453,8 +2475,14 @@ fn find_battle_turns_left_re(s: &str) -> Option<i32> {
                 }
             }
         }
-        // Branch 2: 残り?ター(?:ン|数)?\s*[:：]?\s*(\d{1,2})
-        if let Some(mut j) = starts_with_str(&chars, after_zan, "ター") {
+        // Branch 2: 残り?(?:ター|夕ー|夕)(?:ン|数)?\s*[:：]?\s*(\d{1,2})
+        if let Some(mut j) = starts_with_str(&chars, after_zan, "ター")
+            .or_else(|| starts_with_str(&chars, after_zan, "夕ー"))
+            .or_else(|| starts_with_str(&chars, after_zan, "夕"))
+        {
+            while j < n && chars[j].is_whitespace() {
+                j += 1;
+            }
             if j < n && matches!(chars[j], 'ン' | '数') {
                 j += 1;
             }
@@ -3605,18 +3633,14 @@ fn has_battle_signal(items: &[SceneItem], joined: &str) -> Vec<String> {
         return Vec::new();
     }
     let mut cues = Vec::new();
-    let has_battle_skip = items.iter().any(|e| {
-        let up = clean_text(&e.text).to_uppercase();
-        let [cx, cy] = e.centre();
-        matches!(up.as_str(), "SKIP" | "スキップ") && cx >= 0.70 && (0.45..=0.80).contains(&cy)
-    });
+    let has_battle_skip = items.iter().any(is_battle_skip_control);
     let top_hud_joined: String = items
         .iter()
         .filter(|e| e.centre()[1] < 0.28)
         .map(|e| clean_text(&e.text))
         .collect::<Vec<_>>()
         .join(" ");
-    let has_turns = ["残りター", "残りターン", "残ター数", "残ターン"]
+    let has_turns = ["残りター", "残りターン", "残ター数", "残ターン", "残り夕", "残夕数"]
         .iter()
         .any(|&w| top_hud_joined.contains(w));
     let has_lesson_target = ["CLEARまで", "PERFECTまで", "クリア目標", "パーフェクト"]
@@ -3636,7 +3660,10 @@ fn has_battle_signal(items: &[SceneItem], joined: &str) -> Vec<String> {
             || has_rank_hud
             || ["ターン終了", "手札", "山札"]
                 .iter()
-                .any(|&w| joined.contains(w)))
+                .any(|&w| joined.contains(w))
+            || ["CLEAR", "PERFECT"]
+                .iter()
+                .any(|&w| top_hud_joined.to_uppercase().contains(w)))
     {
         cues.push("battle_hud+skip".to_string());
     } else if has_battle_skip
@@ -3686,7 +3713,11 @@ pub fn parse_battle_hud(items: &[SceneItem]) -> BattleHud {
         let has_turn_label = items.iter().any(|e| {
             e.centre()[1] < 0.25 && {
                 let ct = clean_text(&e.text);
-                ct.contains("残りター") || ct.contains("残りターン") || ct.contains("残ター")
+                ct.contains("残りター")
+                    || ct.contains("残りターン")
+                    || ct.contains("残ター")
+                    || ct.contains("残り夕")
+                    || ct.contains("残夕")
             }
         });
         if has_turn_label {
@@ -5232,7 +5263,16 @@ pub fn inspect_produce_screen(
         && (matches_event_delta_re(&joined)
             || joined.contains("選択肢")
             || !parse_event_choices(items).choices.is_empty());
-    if !event_controls.is_empty() || has_event_choices {
+    let has_non_battle_skip = items.iter().any(|e| {
+        let up = clean_text(&e.text).to_uppercase();
+        (up.contains("SKIP") || up.contains("スキップ")) && !is_battle_skip_control(e)
+    });
+    let only_battle_skip = !event_controls.is_empty()
+        && event_controls.iter().all(|w| w == "SKIP" || w == "スキップ")
+        && items.iter().any(is_battle_skip_control)
+        && !has_non_battle_skip
+        && !has_event_choices;
+    if (!event_controls.is_empty() && !only_battle_skip) || has_event_choices {
         let cues = if !event_controls.is_empty() {
             event_controls
         } else {

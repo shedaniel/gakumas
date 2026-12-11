@@ -3966,6 +3966,267 @@ def test_play_battle_produce_exam_injects_gimmicks_target_and_signature_item(tmp
     assert final_saved["rivals_seen"] == [{"rivals": [175341, 140000, 100000]}]
 
 
+def test_parse_schedule_unscrambles_wide_pct_box_and_prefers_disjoint_page():
+    """Live Midterm Android bug: Page 0 merged `用 1245%` at `x=42, w=458`, making naive `box[0]` put Vi first.
+    Interpolating match centers unscrambles Page 0 AND disjoint Page 1 (`max w=165`) wins over `w=458`."""
+    noisy_p0 = [
+        el("●896%", 72, 204, 108, 38),
+        el("863%", 212, 204, 109, 38),
+        el("用 1245%", 42, 201, 458, 49),
+    ]
+    assert road.parse_schedule([noisy_p0])["pct"] == {"vo": 896, "da": 863, "vi": 1245}
+
+    disjoint_p1 = [
+        el("796%", 70, 204, 165, 38),
+        el("900%", 210, 204, 134, 38),
+        el("1245%", 350, 204, 159, 38),
+    ]
+    swapped_p0 = [
+        el("●896%", 72, 204, 108, 38),
+        el("863%", 212, 204, 109, 38),
+        el("1245% 用", 42, 201, 458, 49),  # left-aligned inside wide box -> would scramble p0 alone
+    ]
+    assert road.parse_schedule([swapped_p0, disjoint_p1])["pct"] == {"vo": 796, "da": 900, "vi": 1245}
+
+
+def test_type_by_colour_skips_android_turn_dial():
+    """When Android SafeArea places the dark-blue dial at x=23..93, `type_by_colour` must shift right
+    and read the Vi orange badge (x=100..170) instead of misreading Da blue from the dial edge."""
+    import cv2
+    import numpy as np
+
+    f = np.zeros((960, 540, 3), np.uint8)
+    # Dark-blue circular turn dial at (23..93, 56..147) so `turn_dial_box(f)` detects it (V < 130).
+    cv2.circle(f, (58, 102), 34, (110, 60, 10), -1)  # BGR dark blue (H≈105, S>60, V=110 < 130)
+    # Vi orange multiplier badge just right of the dial at x=100..168, y=70..115.
+    f[70:115, 100:168] = (20, 140, 245)  # BGR orange (H≈16 in OpenCV HSV)
+    assert road.turn_dial_box(f) is not None
+    assert road.type_by_colour(f) == "vi"
+
+
+def test_page_entries_recovers_wide_container_rows_and_icon_prefix():
+    """Short 1-3 line cards & P-items whose white panel was merged at x=15 (`w >= 180`) still parse cleanly."""
+    els = [
+        {"text": "手札(1)", "box": (40, 120, 80, 24)},
+        {"text": "口幸せのおまじない+ 試験・ステージ中1回 好印象+9", "box": (15, 160, 510, 110)},
+        {"text": "捨札(1)", "box": (40, 290, 80, 24)},
+        {"text": "意地+ パラメータ+6", "box": (15, 340, 480, 105)},
+    ]
+    piles = road.parse_piles([els], ["幸せのおまじない+", "意地+"])
+    assert piles["手札"] == ["幸せのおまじない+"]
+    assert piles["捨札"] == ["意地+"]
+    assert "好印象+9" in piles["texts"]["幸せのおまじない+"]
+    assert "パラメータ+6" in piles["texts"]["意地+"]
+
+    item_els = [
+        {"text": "天性の才能 スキルカード使用後、手札の眠気が1枚以上の場合、好調の30%分パラメータ上昇",
+         "box": (15, 200, 495, 110)},
+    ]
+    items = road.parse_items([item_els], ["天性の才能"])
+    assert "天性の才能" in items
+    assert "好調の30%分パラメータ上昇" in items["天性の才能"]
+
+
+def test_vision_recogniser_unwraps_list_row_panel_containers():
+    """Regression test for `vision.py`: wide white list panels containing thumbnail gap + >=2 stacked lines
+    (e.g. short 2-3 line cards in `所持スキルカード`) unwrap into separate `text` elements at their true x."""
+    import numpy as np
+    from gk.agent import vision
+
+    # Synthetic 540x960 frame with a white panel at (15, 200, 510, 110) and two stacked text boxes at x=145.
+    f_arr = np.full((960, 540, 3), 240, np.uint8)
+    f_arr[195:320, 10:530] = 248
+    # Border around the white card panel so `_button_sized` finds it as a `button`.
+    f_arr[198:200, 15:525] = 200
+    f_arr[310:312, 15:525] = 200
+    f_arr[198:312, 15:17] = 200
+    f_arr[198:312, 523:525] = 200
+
+    rec = vision.Recogniser.__new__(vision.Recogniser)
+    rec.icons = lambda f: []
+
+    title_el = vision.Element("text", (145, 212, 180, 24), "幸せのおまじない+", 0.99)
+    body1_el = vision.Element("text", (145, 246, 260, 22), "試験・ステージ中1回", 0.98)
+    body2_el = vision.Element("text", (145, 276, 120, 22), "好印象+9", 0.98)
+    # Normal bottom button that MUST stay a button (short, centered text):
+    f_arr[790:835, 350:510] = 235
+    f_arr[788:790, 350:510] = 160
+    f_arr[835:837, 350:510] = 160
+    f_arr[788:837, 348:350] = 160
+    f_arr[788:837, 510:512] = 160
+    btn_el = vision.Element("text", (385, 804, 90, 20), "Pアイテム", 0.99)
+
+    rec.ocr = lambda bgr: [title_el, body1_el, body2_el, btn_el]
+    monkey_orig_find_tiles = vision.find_tiles
+    try:
+        vision.find_tiles = lambda f: []
+        out = rec(f_arr)
+    finally:
+        vision.find_tiles = monkey_orig_find_tiles
+
+    titles = [e for e in out if "幸せのおまじない+" in e.text]
+    assert len(titles) == 1
+    assert titles[0].kind == "text"
+    assert 130 <= titles[0].box[0] <= 165  # NOT merged to x≈15!
+    item_btns = [e for e in out if e.text == "Pアイテム"]
+    assert len(item_btns) == 1 and item_btns[0].kind == "button"
+
+
+def test_read_piles_picks_bottom_tab_and_toggles_selected_grid(monkeypatch):
+    """`read_piles` never taps top-left `所持スキルカード` as `スキルカード(` tab, detects grid mode from
+    tiles even when a card is selected (no placeholder text), and switches to list mode."""
+    import asyncio
+    from types import SimpleNamespace
+
+    import numpy as np
+    from gk.agent.scene import El, View
+
+    monkeypatch.setattr(road, "nap", lambda r, s: asyncio.sleep(0))
+    tapped_labels: list[str] = []
+    pokes: list[tuple[float, float]] = []
+
+    frame = np.zeros((960, 540, 3), np.uint8)
+    # Bottom popup: grid screen initially with tiles, NO "スキルカードが選択されていません", plus toggle icon & tabs.
+    v_open = View([
+        El("button", (0.04, 0.03, 0.35, 0.05), "所持スキルカード"),  # top header — must NOT be picked!
+        El("button", (0.14, 0.79, 0.35, 0.05), "スキルカード(2)"),
+        El("button", (0.51, 0.79, 0.35, 0.05), "Pアイテム"),
+        El("button", (0.40, 0.89, 0.20, 0.05), "閉じる"),
+    ], 1.0)
+    v_grid = View([
+        El("text", (0.04, 0.03, 0.35, 0.05), "所持スキルカード"),
+        El("tile", (0.06, 0.22, 0.17, 0.10), ""),
+        El("tile", (0.28, 0.22, 0.17, 0.10), ""),
+        El("tile", (0.50, 0.22, 0.17, 0.10), ""),
+        El("tile", (0.72, 0.22, 0.17, 0.10), ""),
+        El("button", (0.86, 0.72, 0.08, 0.06), "品"),
+        El("button", (0.51, 0.79, 0.35, 0.05), "Pアイテム"),
+    ], 2.0)
+    v_pitem = View([
+        El("button", (0.51, 0.79, 0.35, 0.05), "Pアイテム"),
+        El("button", (0.40, 0.89, 0.20, 0.05), "閉じる"),
+    ], 3.0)
+    views = iter([v_open, v_open, v_grid, v_pitem, v_pitem, View([], 4.0)])
+
+    async def fake_frame():
+        return frame
+
+    async def fake_scene(pred=None, what="", timeout=10):
+        return next(views, View([], 5.0))
+
+    async def fake_poke(x, y):
+        pokes.append((x, y))
+
+    async def fake_tap(el, desc=""):
+        tapped_labels.append(el.text)
+
+    async def fake_wheel(x, y, notches):
+        pass
+
+    ocr_pages = iter([
+        {"elements": [{"text": "手札(1)", "box": (40 / 540, 120 / 960, 80 / 540, 24 / 960)},
+                      {"text": "意地+", "box": (135 / 540, 160 / 960, 120 / 540, 24 / 960)}]},
+        {"elements": [{"text": "手札(1)", "box": (40 / 540, 120 / 960, 80 / 540, 24 / 960)},
+                      {"text": "意地+", "box": (135 / 540, 160 / 960, 120 / 540, 24 / 960)}]},
+        {"elements": [{"text": "天性の才能", "box": (135 / 540, 160 / 960, 140 / 540, 24 / 960)},
+                      {"text": "好調の30%分パラメータ上昇", "box": (135 / 540, 195 / 960, 260 / 540, 24 / 960)},
+                      {"text": "27/40", "box": (250 / 540, 40 / 960, 60 / 540, 20 / 960)}]},
+        {"elements": [{"text": "天性の才能", "box": (135 / 540, 160 / 960, 140 / 540, 24 / 960)},
+                      {"text": "好調の30%分パラメータ上昇", "box": (135 / 540, 195 / 960, 260 / 540, 24 / 960)},
+                      {"text": "27/41", "box": (250 / 540, 40 / 960, 60 / 540, 20 / 960)}]},
+    ])
+
+    r = SimpleNamespace(
+        service=SimpleNamespace(cfg=SimpleNamespace(backend="x11"), reader=lambda f: next(ocr_pages, {"elements": []})),
+        frame=fake_frame,
+        scene=fake_scene,
+        poke=fake_poke,
+        tap=fake_tap,
+        wheel=fake_wheel,
+    )
+    piles = asyncio.run(road.read_piles(r, ["意地+"], ["天性の才能"]))
+    assert "スキルカード(2)" in tapped_labels
+    assert "所持スキルカード" not in tapped_labels
+    assert "品" in tapped_labels  # selected grid switched to list without placeholder text!
+    assert piles["手札"] == ["意地+"]
+    assert "天性の才能" in piles["items"]
+
+
+def test_play_battle_isolates_current_json_across_lesson_and_midterm(tmp_path, monkeypatch):
+    """A stale `current.json` written by `produce-lesson` must NOT resume into `produce-midterm` even if `now=2`,
+    and completing a battle clears `current.json`."""
+    import asyncio
+    import json
+    from types import SimpleNamespace
+
+    from gk.agent.scene import El, View
+
+    (tmp_path / "zukan").mkdir()
+    (tmp_path / "zukan" / "zukan.json").write_text(json.dumps({"kinds": {"item": []}}))
+    (tmp_path / "logs").mkdir()
+    road_dir = tmp_path / "road"
+    (road_dir / "stages").mkdir(parents=True)
+    (road_dir / "traces").mkdir(parents=True)
+    lesson_trace = "葛城リーリヤ【Agitato】-produce-lesson-100.jsonl"
+    (road_dir / "traces" / lesson_trace).write_text("")
+    (road_dir / "current.json").write_text(json.dumps({
+        "idol": "葛城リーリヤ【Agitato】",
+        "stage": None,
+        "trace": lesson_trace,
+        "t": 100.0,
+    }, ensure_ascii=False))
+
+    monkeypatch.setattr(road, "read_piles", lambda r, names, items: asyncio.sleep(0, result={
+        "手札": ["表情の基本"], "山札": ["表情の基本"], "捨札": [], "除外": [],
+        "counts": {"手札": 1, "山札": 1}, "texts": {}, "items": {},
+    }))
+    monkeypatch.setattr(road, "read_customs", lambda r, p, d, z: asyncio.sleep(0, result={}))
+    monkeypatch.setattr(road, "read_schedule", lambda r, tl: asyncio.sleep(0, result={
+        "current": 2, "pass_rank": 3, "pct": {"vo": 896, "da": 863, "vi": 1245}, "later": {1: "vi"}, "events": {},
+    }))
+    monkeypatch.setattr(road, "read_statuses", lambda r: asyncio.sleep(0, result={}))
+    monkeypatch.setattr(road, "nap", lambda r, secs: asyncio.sleep(0))
+
+    resumed_calls: list[str] = []
+
+    async def fake_resume_from_trace(r, *a, **kw):
+        resumed_calls.append(getattr(r, "road_trace", ""))
+
+    monkeypatch.setattr(road, "resume_from_trace", fake_resume_from_trace)
+
+    hud_t2 = {
+        "turns_left": 9, "mult": 863, "type": "da", "hp": 30, "genki": 0,
+        "score": 100, "hand": [("表情の基本", 150.0)], "select": False, "skip": True,
+        "rivals": [100, 90, 80, 70, 60], "hand_count": 1, "hand_partial": False, "frame": None,
+    }
+    huds = iter([hud_t2, hud_t2, None])
+
+    async def seq_wait_ready(r, names, timeout=60, allow_empty=False):
+        return next(huds, None)
+
+    monkeypatch.setattr(road, "wait_ready", seq_wait_ready)
+    done_view = View([
+        El("text", (0.2, 0.2, 0.5, 0.05), "CLEAR"),
+        El("text", (0.29, 0.42, 0.2, 0.03), "5,000Pt"),
+    ], 1.0)
+
+    r = SimpleNamespace(
+        args={"idol": "葛城リーリヤ【Agitato】", "fast": "1"},
+        road_stage=None,
+        service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path), send=lambda m: asyncio.sleep(0), reader=None),
+        step=lambda text, kind="info": asyncio.sleep(0),
+        poke=lambda x, y: asyncio.sleep(0),
+        scene=lambda pred=None, desc="", timeout=12.0: asyncio.sleep(0, result=done_view),
+        _scene=lambda pred, desc, timeout=12.0: asyncio.sleep(0, result=View([], 1.0)),
+    )
+    asyncio.run(road.play_battle(r, budget=0.1, drinks=[], is_lesson=False, battle_spec={"kind": "midterm", "turns": 10}))
+    assert resumed_calls == []  # Midterm MUST NOT resume Lesson's trace!
+    assert r.road_trace != lesson_trace
+    assert "produce-midterm" in r.road_trace
+    assert not (road_dir / "current.json").exists()
+
+
+
 
 
 

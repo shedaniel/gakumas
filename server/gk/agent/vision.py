@@ -546,7 +546,28 @@ class Recogniser:
                 continue
             out.append(el)
             labels[id(el)] = [t]
-        out = [seg for el in out for seg in _segments(el, labels[id(el)])]
+        unwrapped: list[Element] = []
+        for el in out:
+            ts = labels[id(el)]
+            # Wide 1-3 line list rows (所持スキルカード / 所持Pアイテム) have a white panel outline around the
+            # card/item thumbnail on the left and stacked title/effect text on the right; `_button_sized`
+            # captures them as `button`s and `_segments` merges all rows into one x≈15 line. Unwrap those
+            # containers so their constituent lines stay individual `text` elements at their true x columns.
+            if (
+                el.kind == "button"
+                and el.box[0] <= 0.06 * f.w
+                and el.box[2] >= 0.62 * f.w
+                and el.box[3] >= 70
+                and len(ts) >= 2
+                and min(t.box[0] for t in ts) - el.box[0] >= 0.18 * f.w
+                and max(t.box[1] + t.box[3] for t in ts) - min(t.box[1] for t in ts) >= max(t.box[3] for t in ts) * 1.8
+            ):
+                for t in ts:
+                    t.kind = "timer" if TIMER.match(t.text) else "text"
+                    unwrapped.append(t)
+            else:
+                unwrapped.extend(_segments(el, ts))
+        out = unwrapped
         for i, t in enumerate(texts):
             if i not in used:
                 t.kind = "timer" if TIMER.match(t.text) else "text"

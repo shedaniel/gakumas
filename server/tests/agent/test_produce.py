@@ -6004,6 +6004,57 @@ def test_run_battle_handoff_fills_master_targets_when_ocr_misses_or_sees_stamina
     assert captured[2]["battle_spec"] is None
 
 
+def test_battle_handoff_stale_week_recovers_perfect_from_hud_clear(monkeypatch):
+    """When `state.week` is stale (e.g. `6` on entering week-7 Tier 2 SP Lesson), HUD `CLEARまで 120`
+    recovers exact Legend Lesson `perfect_score=210.0`, `battle_spec`, and `turn_type` from `history`."""
+    from gk.agent import road
+    from gk.exam import produce_master
+
+    captured: list[dict] = []
+
+    async def fake_play_battle(r, think, **kw):
+        captured.append(dict(kw))
+        return "PERFECT: score 220 hp 24"
+
+    monkeypatch.setattr(road, "play_battle", fake_play_battle)
+
+    hud_tier2_sp = _view(
+        _el("button", "残りターン数 10", 0.028, 0.022, 0.222, 0.073),
+        _el("text", "CLEARまで 120", 0.34, 0.03, 0.28, 0.04),
+        _el("button", "SKIP", 0.87, 0.581, 0.104, 0.058),
+    )
+    st_stale = produce.ProduceState(
+        run_id="t-w6-stale-w7",
+        idol="葛城リーリヤ【Agitato】",
+        week=6,
+        stamina=32,
+        max_stamina=40,
+        stats={"vo": 500, "da": 650, "vi": 400},
+        history=[
+            {
+                "screen": "week_schedule",
+                "recommendation": {
+                    "kind": "lesson",
+                    "stat": "da",
+                    "label": "Da.レッスン",
+                    "action": {"kind": "lesson", "stat": "da", "sp": True},
+                },
+            }
+        ],
+    )
+    assert produce_master.lesson_spec(6, sp=False) is None
+    asyncio.run(produce._run_battle_handoff(FakeProduceRun([hud_tier2_sp]), st_stale, think=0.5, view=hud_tier2_sp))
+    assert len(captured) == 1
+    assert captured[0]["is_lesson"] is True
+    assert captured[0]["clear_score"] == 120.0
+    assert captured[0]["perfect_score"] == 210.0
+    assert captured[0]["battle_spec"] is not None
+    assert captured[0]["battle_spec"]["tier"] == 2
+    assert captured[0]["battle_spec"]["sp"] is True
+    assert captured[0]["battle_spec"]["perfect_score"] == 210
+    assert captured[0]["battle_spec"]["turn_type"] == "da"
+
+
 def test_animation_skip_tap_policy_guard_and_blocked_frames(tmp_path: Path, monkeypatch):
     """Verify safe animation-skip tapping fires through ProduceGuard on HUD transitions,
     caps consecutive taps, and NEVER fires on loading/network/post_produce/danger/dialog/data-update frames.

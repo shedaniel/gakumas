@@ -5740,11 +5740,65 @@ async def _run_battle_handoff(
     battle_spec: dict[str, Any] | None = None
     if eff_lesson:
         is_sp = _infer_lesson_sp(view, state)
+        family_arg = state.family or state.specialty or None
         lspec = produce_master.lesson_spec(
             state.week,
             sp=is_sp,
-            family=state.family or state.specialty or None,
+            family=family_arg,
         )
+        # When `state.week` is stale (e.g. off by 1 week after a resumed intermediate screen) and HUD
+        # clearly read `CLEARまで` >= 40, recover the exact tier from unique Legend clear thresholds
+        # so `perfect_score` is wired rather than falling back to `None`.
+        if (
+            eff_clear is not None
+            and eff_clear >= 40
+            and (
+                lspec is None
+                or abs(eff_clear - lspec.clear_score) > max(5.0, 0.15 * lspec.clear_score)
+            )
+        ):
+            best_spec = None
+            best_diff: float | None = None
+            for cand_sp in (is_sp, not is_sp):
+                for cand_tier in range(1, 6):
+                    cand = produce_master.lesson_spec(None, sp=cand_sp, family=family_arg, tier=cand_tier)
+                    if cand is None or cand.clear_score <= 0:
+                        continue
+                    diff = abs(eff_clear - cand.clear_score)
+                    if diff <= max(5.0, 0.15 * cand.clear_score) and (best_diff is None or diff < best_diff):
+                        best_diff = diff
+                        best_spec = cand
+            if best_spec is not None:
+                lspec = best_spec
+        lesson_turn_type: str | None = None
+        for ev in reversed(state.history):
+            if ev.get("screen") == "week_schedule":
+                rec = ev.get("recommendation") or {}
+                cand_stat = rec.get("stat")
+                if not cand_stat and isinstance(rec.get("action"), Mapping):
+                    cand_stat = rec["action"].get("stat")
+                if not cand_stat and isinstance(rec.get("ranked"), Sequence) and rec["ranked"]:
+                    first_rec = rec["ranked"][0]
+                    if isinstance(first_rec, Mapping):
+                        cand_stat = first_rec.get("stat")
+                if isinstance(cand_stat, str):
+                    low = cand_stat.strip().lower()
+                    if low in ("vo", "da", "vi"):
+                        lesson_turn_type = low
+                        break
+                lbl = str(rec.get("label") or "")
+                for tok, code in (("ボーカル", "vo"), ("ダンス", "da"), ("ビジュアル", "vi"), ("vo", "vo"), ("da", "da"), ("vi", "vi")):
+                    if tok in lbl.lower():
+                        lesson_turn_type = code
+                        break
+                if lesson_turn_type:
+                    break
+        if lesson_turn_type is None and view is not None:
+            joined_v = " ".join(_all_texts(view))
+            for tok, code in (("ボーカルレッスン", "vo"), ("ダンスレッスン", "da"), ("ビジュアルレッスン", "vi")):
+                if tok in joined_v:
+                    lesson_turn_type = code
+                    break
         if lspec is not None:
             # Prefer clearly read HUD `CLEARまで`/`PERFECTまで`; fall back to exact masterdata
             # when OCR is missing or implausibly out of range (e.g. truncated `4.0` vs `60.0`).
@@ -5770,6 +5824,7 @@ async def _run_battle_handoff(
                 "stat_gain_clear": lspec.stat_gain_clear,
                 "stat_gain_perfect": lspec.stat_gain_perfect,
                 "gimmicks": [dict(g) for g in lspec.gimmicks],
+                **({"turn_type": lesson_turn_type} if lesson_turn_type in ("vo", "da", "vi") else {}),
             }
     else:
         exam_kind = _infer_exam_kind(view, state)

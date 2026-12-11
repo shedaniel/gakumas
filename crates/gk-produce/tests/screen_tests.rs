@@ -2405,3 +2405,38 @@ fn test_challenge_item_picker_and_slot_pickers_classify_before_item_card_and_mod
     assert_eq!(info_mem.kind, ScreenKind::SetupWizard);
     assert_eq!(info_mem.setup_step.as_deref(), Some("memory_picker"));
 }
+
+#[test]
+fn inspect_battle_skip_d_and_ocr_turn_typos() {
+    let cat = ScreenCatalog::default();
+
+    // Live Android Midterm T1 (`17:13:48` bug): `SKIP` button read as `SKIP D` at right mid-screen
+    // while `3rd` is on the top scoreboard -> must classify as LessonOrExam, NEVER EventChoice.
+    let midterm_t1_skip_d = vec![
+        el("text", "3rd", 0.30, 0.05, 0.08, 0.03),
+        el("text", "1245%", 0.25, 0.09, 0.14, 0.03),
+        el_state("button", "SKIP D", 0.87, 0.581, 0.104, 0.058, "secondary"),
+    ];
+    let info_mid = inspect_produce_screen(&midterm_t1_skip_d, &cat, InspectOptions::default());
+    assert_eq!(info_mid.kind, ScreenKind::LessonOrExam);
+
+    // Live Android Lesson HUD with `残り夕 数` OCR typo (`17:09:31` bug) -> LessonOrExam + turns_left=10.
+    let lesson_turn_typo = vec![
+        el("text", "残り夕 数", 0.02, 0.02, 0.18, 0.03),
+        el("text", "10", 0.80, 0.02, 0.08, 0.04),
+        el("text", "PERFECT まで 120", 0.32, 0.03, 0.30, 0.04),
+        el_state("button", "SKIP D", 0.87, 0.581, 0.104, 0.058, "secondary"),
+    ];
+    let info_les = inspect_produce_screen(&lesson_turn_typo, &cat, InspectOptions::default());
+    assert_eq!(info_les.kind, ScreenKind::LessonOrExam);
+    assert_eq!(info_les.battle_turns_left, Some(10));
+
+    // Top-bar dialogue `SKIP` (`y=0.04`) with NO battle cues still classifies as EventChoice.
+    let dialogue_skip = vec![
+        el_state("button", "SKIP", 0.82, 0.04, 0.14, 0.04, "secondary"),
+        el("button", "リーリヤ", 0.06, 0.71, 0.22, 0.04),
+        el("text", "プロデューサーさん、頑張ります！", 0.08, 0.78, 0.84, 0.06),
+    ];
+    let info_dlg = inspect_produce_screen(&dialogue_skip, &cat, InspectOptions::default());
+    assert_eq!(info_dlg.kind, ScreenKind::EventChoice);
+}

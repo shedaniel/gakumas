@@ -408,7 +408,15 @@ def hp_box(frame: np.ndarray) -> tuple[int, int, int, int] | None:
 
 def type_by_colour(frame: np.ndarray) -> str | None:
     """This turn's parameter from the colour of its multiplier: Vo pink, Da blue, Vi orange."""
-    x, y, w, h = 84, 62, 86, 72
+    tb = turn_dial_box(frame)
+    if tb is not None and frame.shape[1] >= 200:
+        # Android SafeArea shifts the dark-blue turn dial to x≈23..93, overlapping x=84..93 of the legacy
+        # crop; shift right of the dial so only the turn-type pill/multiplier badge is sampled.
+        x = min(frame.shape[1] - 78, max(92, tb[0] + tb[2] + 6))
+        y = max(48, tb[1] + 6)
+        w, h = 78, 56
+    else:
+        x, y, w, h = 84, 62, 86, 72
     hsv = cv2.cvtColor(frame[y:y + h, x:x + w], cv2.COLOR_BGR2HSV)
     m = (hsv[:, :, 1] > 120) & (hsv[:, :, 2] > 150)
     if m.sum() < 30:
@@ -460,7 +468,7 @@ async def read_hud(r: Run, names: list[str]) -> dict:
     return {
         "turns_left": turns_left,
         "mult": int(mult.group(1)) if mult else None,
-        "type": type_by_colour(f) or mtype,
+        "type": mtype or type_by_colour(f),
         "hp": number(got["hp"]),
         "genki": genki,
         "score": number(got["score"]) if col else None,
@@ -598,6 +606,11 @@ async def _wait_scroll_frame(
     return cur
 
 
+def _popup_scroll_texts(els: list[dict]) -> list[str]:
+    mid = [norm(e["text"]) for e in els if 80 <= e["box"][1] <= 740]
+    return mid if mid else [norm(e["text"]) for e in els]
+
+
 async def read_popup_texts(r: Run, scrolls: int, at: tuple[int, int], notches: int = 6,
                            to_end: bool = False, scroll_wait: float | None = None) -> list[list[dict]]:
     """The popup's OCR elements on each of `scrolls` + 1 screens, scrolling with the wheel in between.
@@ -624,7 +637,7 @@ async def read_popup_texts(r: Run, scrolls: int, at: tuple[int, int], notches: i
             with clock(r).span("ocr"):  # only the part of the read the scroll did not hide
                 pages.append(elements(await job))
             job = None
-            if to_end and i and [e["text"] for e in pages[-1]] == [e["text"] for e in pages[-2]]:
+            if to_end and i and _popup_scroll_texts(pages[-1]) == _popup_scroll_texts(pages[-2]):
                 break
     finally:
         if job is not None:
@@ -804,12 +817,26 @@ def parse_schedule(pages: list[list[dict]]) -> dict:
     """{"current": turn number now, "pass_rank": N, "pct": {vo, da, vi}, "later": {k: type}, "events": {k: text}}
     from the turn schedule popup, k being 「kターン後」."""
     out: dict = {"current": None, "pass_rank": None, "pct": {}, "later": {}, "events": {}}
+    pct_cands: list[tuple[float, float, dict[str, int]]] = []
     for els in pages:
         rows = sorted(els, key=lambda e: e["box"][1])
-        pcts = [(e["box"][0] + i, int(m.group(1))) for e in rows if 150 < e["box"][1] < 215
-                for i, m in enumerate(re.finditer(r"(\d{2,5})\s*%", norm(e["text"])))]
-        if len(pcts) == 3 and not out["pct"]:
-            out["pct"] = dict(zip(("vo", "da", "vi"), (p for _, p in sorted(pcts))))
+        raw_pcts = []
+        for e in rows:
+            if 150 < e["box"][1] < 225:
+                nt = norm(e["text"])
+                nlen = max(len(nt), 1)
+                for m in re.finditer(r"(\d{2,5})\s*%", nt):
+                    # Interpolate the match's x center inside `e["box"]` so a full-width merged OCR box
+                    # (e.g. `用 1245%` at x=42, w=458) sorts by the number's position, not the box left edge.
+                    cx = e["box"][0] + e["box"][2] * ((m.start() + m.end()) / (2.0 * nlen))
+                    raw_pcts.append((e["box"][2], cx, int(m.group(1))))
+        if len(raw_pcts) == 3:
+            ordered = [p for _, _, p in sorted(raw_pcts, key=lambda item: item[1])]
+            pct_cands.append((
+                max(w for w, _, _ in raw_pcts),
+                sum(w for w, _, _ in raw_pcts),
+                dict(zip(("vo", "da", "vi"), ordered)),
+            ))
         for e in rows:
             t = norm(e["text"])
             if m := re.search(r"現在\s*(\d+)\s*[タ夕](?:.{0,2}目|[ー\-一]?ン)", t):
@@ -833,6 +860,8 @@ def parse_schedule(pages: list[list[dict]]) -> dict:
             # a row at a page's foot is cut off; the next page shows it whole, so keep the longest reading
             if _legible(text) >= max(4, _legible(out["events"].get(k, "")) + 1):
                 out["events"][k] = text
+    if pct_cands:
+        out["pct"] = min(pct_cands, key=lambda item: (item[0], item[1]))[2]
     for k in sorted(out["events"]):  # the same event at k and k+1 (or a cut-off copy of it): the row above took
         nxt = out["events"].get(k + 1)  # it while its own header went unseen; compared as normalised text
         a, b = (re.sub(r"[^ぁ-んァ-ヶ一-龯\d]", "", normalise(x or "")) for x in (out["events"][k], nxt))
@@ -897,6 +926,39 @@ def is_effect_line_name(text: str) -> bool:
     return bool(_EFFECT_LINE_NAME_RE.match(name_key(text)))
 
 
+def _split_wide_entry(t: str, names: list[str], loose: bool) -> tuple[str, str] | None:
+    """Recover `(name, body)` when OCR/element grouping merged a list row at x < 100 into one wide string."""
+    stripped = re.sub(r"^[日口吕囗]+\s*", "", t).strip()
+    if not stripped or stripped.startswith("+") or is_effect_line_name(stripped):
+        return None
+    nk_full = name_key(stripped)
+    if names and nk_full:
+        for cand in sorted(names, key=lambda n: len(name_key(n)), reverse=True):
+            ck = name_key(cand)
+            if ck and len(ck) >= 2 and nk_full.startswith(ck) and not is_effect_line_name(cand):
+                matched = 0
+                end_pos = 0
+                for idx, ch in enumerate(stripped):
+                    if name_key(ch):
+                        matched += 1
+                    if matched >= len(ck):
+                        end_pos = idx + 1
+                        break
+                return (cand, stripped[end_pos:].strip())
+        for parts in (1, 2):
+            toks = stripped.split(None, parts)
+            if len(toks) >= 2:
+                cand_txt = " ".join(toks[:parts])
+                n, _ = best_name(cand_txt, names, 0.8)
+                if n and not is_effect_line_name(n) and len(cand_txt) >= max(2, len(name_key(n)) - 2):
+                    return (n, toks[parts] if len(toks) > parts else "")
+    if loose:
+        toks = stripped.split(None, 1)
+        if len(toks) == 2 and loose_name(toks[0]) and not is_effect_line_name(toks[0]):
+            return (toks[0], toks[1])
+    return None
+
+
 def page_entries(els: list[dict], names: list[str], loose: bool = False, bottom: int = 705) -> list[tuple]:
     """One page of a 所持スキルカード / 所持Pアイテム list, in reading order: ("pile", name, count) for a
     section header, ("entry", name, text, complete) for an entry (its text joined; complete when the next
@@ -905,13 +967,13 @@ def page_entries(els: list[dict], names: list[str], loose: bool = False, bottom:
     out: list = []
     for e in rows:
         t = norm(e["text"])
-        x, y = e["box"][0], e["box"][1]
+        x, y, w = e["box"][0], e["box"][1], e["box"][2]
         if y > bottom:  # the list ends above the view toggle and the tabs
             continue
         if m := re.match(r"\+?(手札|山札|捨札|除外)\((\d+)\)", t.replace("（", "(").replace("）", ")")):
             out.append(["pile", m.group(1), int(m.group(2))])
             continue
-        if 110 <= x <= 185 and not is_effect_line_name(t):
+        if 100 <= x <= 185 and not is_effect_line_name(t):
             n, _ = best_name(t, names, 0.8)
             if n and not is_effect_line_name(n) and len(t) >= max(2, len(name_key(n)) - 2):
                 out.append(["entry", n, "", False])
@@ -919,7 +981,11 @@ def page_entries(els: list[dict], names: list[str], loose: bool = False, bottom:
             if loose and loose_name(t) and not (out and out[-1][0] == "entry" and not out[-1][2]):
                 out.append(["entry", t, "", False])
                 continue
-        if out and out[-1][0] == "entry" and x >= 110:
+        elif x < 100 and w >= 180:
+            if wide := _split_wide_entry(t, names, loose):
+                out.append(["entry", wide[0], clean(wide[1]), False])
+                continue
+        if out and out[-1][0] == "entry" and x >= 100:
             out[-1][2] += clean(t)
     for i, o in enumerate(out):
         if o[0] == "entry":
@@ -1224,21 +1290,49 @@ async def _scroll_piles_top(r: Run) -> None:
         await nap(r, 1.45 if _is_adb(r) else 0.25)
 
 
+def _find_popup_tab(v: View, label: str):
+    """Find a bottom popup tab (`y >= 0.65`) so top headers like `所持スキルカード` are never mistaken."""
+    cands = [e for e in v.all("button") if label in norm(e.text) and e.centre[1] >= 0.65]
+    if cands:
+        return max(cands, key=lambda e: e.centre[1])
+    fallback = v.find(label, ("button",))
+    if fallback is not None and not norm(fallback.text).startswith("所持"):
+        return fallback
+    return None
+
+
+def _in_piles_grid_mode(v: View) -> bool:
+    if v.find("スキルカードが選択されていません"):
+        return True
+    tiles = [e for e in v.elements if e.kind == "tile" and 0.15 <= e.centre[1] <= 0.72]
+    return len(tiles) >= 3 and any(e.centre[0] > 0.25 for e in tiles)
+
+
 async def read_piles(r: Run, names: list[str], item_names: list[str]) -> dict:
     """The piles with each card's in-battle text, and the P items (所持Pアイテム tab) with theirs."""
     await r.poke(*PILES_AT)
     await nap(r, 0.35)
     v = await r.scene(lambda v: bool(v.find("所持スキルカード")), "所持スキルカード", timeout=10)
-    if tab := v.find("スキルカード(", ("button",)):
+    if tab := _find_popup_tab(v, "スキルカード("):
         await r.tap(tab, "the スキルカード tab")
         await nap(r, 0.35)
         v = await r.scene(timeout=10)
     await _scroll_piles_top(r)
     v = await r.scene(timeout=10)
-    if v.find("スキルカードが選択されていません"):  # the grid mode: switch to the list
-        await r.poke(486, 724)
+    if _in_piles_grid_mode(v):  # the grid mode: switch to the list (whether a card is selected or not)
+        toggle = next(
+            (e for e in v.elements
+             if e.kind in ("button", "icon") and 0.80 <= e.centre[0] <= 0.98 and 0.68 <= e.centre[1] <= 0.78),
+            None,
+        )
+        if toggle is not None:
+            await r.tap(toggle, "toggle piles list mode")
+        else:
+            await r.poke(486, 724)
         await nap(r, 0.45)
-    pages = await read_popup_texts(r, 8, (270, 450), notches=8, to_end=True)
+        await _scroll_piles_top(r)
+    is_adb = _is_adb(r)
+    pages = await read_popup_texts(r, 10 if is_adb else 8, (270, 450), notches=6 if is_adb else 8, to_end=True)
     piles = parse_piles(pages, names)
     want = sum(piles["counts"].values()) if piles["counts"] else None
     got_len = _piles_deck_len(piles)
@@ -1252,7 +1346,7 @@ async def read_piles(r: Run, names: list[str], item_names: list[str]) -> dict:
             (270, 450),
             notches=6,
             to_end=True,
-            scroll_wait=0.85 if _is_adb(r) else 0.45,
+            scroll_wait=0.85 if is_adb else 0.45,
         )
         retry_piles = parse_piles(retry_pages, names)
         retry_len = _piles_deck_len(retry_piles)
@@ -1260,10 +1354,10 @@ async def read_piles(r: Run, names: list[str], item_names: list[str]) -> dict:
         if retry_len > got_len or (retry_len == got_len and (retry_want or 0) > (want or 0)):
             piles = retry_piles
     v = await r.scene(timeout=10)
-    if tab := v.find("Pアイテム", ("button",)):
+    if tab := _find_popup_tab(v, "Pアイテム"):
         await r.tap(tab, "the Pアイテム tab")
-        await nap(r, 0.65 if _is_adb(r) else 0.45)
-        piles["items"] = parse_items(await read_popup_texts(r, 4, (270, 400), notches=8, to_end=True), item_names)
+        await nap(r, 0.65 if is_adb else 0.45)
+        piles["items"] = parse_items(await read_popup_texts(r, 4, (270, 400), notches=6 if is_adb else 8, to_end=True), item_names)
     else:
         piles["items"] = {}
     for _ in range(5):  # closing can be swallowed while a tab is still animating: check it went
@@ -3267,8 +3361,12 @@ async def play_battle(
         for k, v in battle_spec["mults"].items():
             if k not in known and v:
                 known[k] = float(v)
+    lesson_turn_type = battle_spec.get("turn_type") if (is_lesson and isinstance(battle_spec, dict)) else None
+    default_lesson_type = lesson_turn_type if lesson_turn_type in TYPES.values() else "vo"
     cur_type = next((TYPES[n] for n in TYPES if hud["mult"] and pct.get(TYPES[n]) == hud["mult"]), None) or hud["type"] or "?"
-    types = ([cur_type if cur_type in TYPES.values() else "vo"] * total) if is_lesson else (["?"] * total)
+    if is_lesson and cur_type not in TYPES.values():
+        cur_type = default_lesson_type
+    types = ([cur_type if cur_type in TYPES.values() else default_lesson_type] * total) if is_lesson else (["?"] * total)
     types[now - 1] = cur_type
     if cur_type in TYPES.values() and hud["mult"] and cur_type not in known:
         known[cur_type] = hud["mult"] / 100
@@ -3278,6 +3376,8 @@ async def play_battle(
     stg = stage_turns({"mults": known, "turns": types})
     mults = turn_mults(stg)
     events = {now + k: t for k, t in sched["events"].items() if now + k <= total}
+    stage_key = stage_history_key(r, battle_spec, is_lesson=is_lesson)
+    r.road_stage_key = stage_key
     cur = current_battle(r)
     resumed = None  # the trace a resumed battle goes on in
     # A battle resumed during added turns (ターン追加) often reads sched["current"]=None (now=1) with turns_left<=2.
@@ -3287,13 +3387,21 @@ async def play_battle(
         sched["current"] is None and (hud.get("turns_left") or 0) <= 2)
     if is_resumed and cur and SequenceMatcher(None, norm(cur.get("idol") or ""), norm(r.args.get("idol") or "")).ratio() >= 0.75:
         # a battle resumed mid-way (game exit, a restart): the setup never showed, so the stage and the trace
-        # come from current.json, written when it started; the trace goes on in the same file
+        # come from current.json, written when it started; the trace goes on in the same file. Require
+        # `stage_key` compatibility so a finished/aborted Lesson's `current.json` never collides with Midterm.
         if battle_spec is None and not is_lesson and getattr(r, "road_stage", None) is None and cur.get("stage"):
             r.road_stage = cur["stage"]
-        if cur.get("trace") and cur.get("stage") == getattr(r, "road_stage", None):
-            r.road_trace = resumed = cur["trace"]
-    stage_key = stage_history_key(r, battle_spec, is_lesson=is_lesson)
-    r.road_stage_key = stage_key
+        cur_trace = str(cur.get("trace") or "")
+        cur_sk = cur.get("stage_key")
+        same_stage = cur.get("stage") == getattr(r, "road_stage", None)
+        same_key = (
+            cur_sk == stage_key if cur_sk
+            else (not stage_key.startswith("produce-")
+                  or f"-{stage_key}-" in cur_trace
+                  or not re.search(r"-produce-(?:lesson|midterm|final)-", cur_trace))
+        )
+        if cur_trace and same_stage and same_key:
+            r.road_trace = resumed = cur_trace
     setup = getattr(r, "road_setup_events", None)
     setup = setup[1] if setup and setup[0] == getattr(r, "road_stage", None) else {}
     events, notes = merge_setup_events(events, setup, now)
@@ -3400,8 +3508,8 @@ async def play_battle(
         if getattr(r, "road_trace", None) is None:  # name the trace now, so a resume can carry on in it
             r.road_trace = trace_name(r)
         (r.service.cfg.data / "road" / "current.json").write_text(json.dumps(
-            {"idol": r.args.get("idol"), "stage": getattr(r, "road_stage", None), "trace": r.road_trace,
-             "t": time.time()}, ensure_ascii=False))
+            {"idol": r.args.get("idol"), "stage": getattr(r, "road_stage", None), "stage_key": stage_key,
+             "trace": r.road_trace, "t": time.time()}, ensure_ascii=False))
     except OSError:
         pass
     deal = await attach_deal(r, m, deck, [n for n, _ in hud["hand"]], now == 1 and not resumed)
@@ -3611,6 +3719,7 @@ async def play_battle(
                       "rank": None, "rivals": None, "mirror": round(m.s.score), "why": why, "prev_landed": None})
             await feed.emit(feed.end, m.s, result="retire")
             record_deal(r)
+            _clear_current_battle(r)
             await retire_battle(r)
             r.road_retired = True
             return f"retired: {why}"
@@ -3941,6 +4050,7 @@ async def play_battle(
                   "score": round(m.s.score), "rank": None, "rivals": None, "mirror": round(m.s.score),
                   "remaining_drinks": m.remaining_drinks(), "stamina": int(m.s.stamina), "prev_landed": None})
         record_deal(r)
+        _clear_current_battle(r)
         await feed.emit(feed.end, m.s, result=outcome)
         return f"{outcome}: score {round(m.s.score)} hp {m.s.stamina}"
 
@@ -3959,6 +4069,7 @@ async def play_battle(
               "score": ours, "rank": r.road_rank, "rivals": others or None, "mirror": round(m.s.score),
               "prev_landed": None})  # the battle's last play: no read after it
     record_deal(r)
+    _clear_current_battle(r)
     await feed.emit(feed.end, m.s, result="合格" if passed else "不合格", rank=r.road_rank)
     for _ in range(4):  # 次へ → CLEAR (stars) → 一覧に戻る back to the idol's map
         if v.find("一覧に戻る") or v.find("CLEAR") or v.find("PERFECT") or v.find("試験終了"):
@@ -4261,6 +4372,18 @@ def current_battle(r: Run) -> dict:
         return json.loads((r.service.cfg.data / "road" / "current.json").read_text())
     except (OSError, ValueError):
         return {}
+
+
+def _clear_current_battle(r: Run) -> None:
+    """Clear `data/road/current.json` when this battle ends so its finished trace never matches a later battle."""
+    try:
+        p = r.service.cfg.data / "road" / "current.json"
+        cur = json.loads(p.read_text())
+        trace_name_cur = getattr(r, "road_trace", None)
+        if not trace_name_cur or cur.get("trace") == trace_name_cur:
+            p.unlink(missing_ok=True)
+    except (OSError, ValueError, AttributeError):
+        pass
 
 
 def cut_idol(r: Run) -> str | None:
