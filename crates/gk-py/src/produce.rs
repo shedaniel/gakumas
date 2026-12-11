@@ -1826,6 +1826,20 @@ impl PyMasterResolver {
         Ok(n)
     }
 
+    /// Register extra spellings `{alias: canonical name}` for entries of `kind`; returns how many applied.
+    fn add_aliases(&mut self, kind: &str, aliases: BTreeMap<String, String>) -> PyResult<usize> {
+        let k = parse_kind(kind)?;
+        Ok(self
+            .inner
+            .add_aliases(k, aliases.iter().map(|(a, c)| (a.as_str(), c.as_str()))))
+    }
+
+    /// Register the OCR-alias keys (`alias_of`) of the rule DBs under `rules_dir` (cards, items, drinks).
+    fn add_rule_aliases(&mut self, rules_dir: &str) -> PyResult<usize> {
+        let a = gk_rules::RuleAliases::load(rules_dir).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        Ok(self.inner.add_rule_aliases(&a))
+    }
+
     fn count(&self, kind: &str) -> PyResult<usize> {
         Ok(self.inner.len(parse_kind(kind)?))
     }

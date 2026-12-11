@@ -884,7 +884,10 @@ impl PyLibrary {
         let cards = load_cards(dir).map_err(|e| PyValueError::new_err(e.to_string()))?;
         let items = load_item_db(dir).map_err(|e| PyValueError::new_err(e.to_string()))?;
         let drinks = load_drinks(dir).map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let catalog = Arc::new(gk_produce::ScreenCatalog::from_rules(&cards, &drinks, &items));
+        let aliases = gk_rules::RuleAliases::load(dir).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let catalog = Arc::new(
+            gk_produce::ScreenCatalog::from_rules(&cards, &drinks, &items).with_aliases(&aliases),
+        );
         let base_pool = Arc::new(CardPool::from_lib(&cards));
         Ok(Self {
             cards: Arc::new(cards),
