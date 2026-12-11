@@ -2107,7 +2107,7 @@ fn is_setup_modification_tap(label_norm: &str, reason_norm: &str) -> bool {
     {
         return true;
     }
-    if label_norm == "+" {
+    if label_norm == "+" || label_norm == "×" || label_norm == "✕" {
         return true;
     }
     if has_prefix_plus_digit(label_norm, "サポート")

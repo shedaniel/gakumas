@@ -8358,6 +8358,95 @@ def test_step2_support_and_step3_memory_slot_20_only_shortest_path_and_fill():
     assert guard.check_tap(memory_picker, rep_mp["planned_tap"]["label"], rep_mp["planned_tap"]["reason"])["decision"] == "allow"
 
 
+def test_live_step2_support_slot20_dim_empty_slots_and_grid_fallback():
+    """Live `20/20` (`葛城リーリヤ【Agitato】`) has `state="dim"` on all 5 empty `+`/`×` slots and `次へ`.
+
+    Must tap empty own slot 1 (never `次へ` or `おまかせ`), pass `ProduceGuard` on `20/20`,
+    and still hard-block slot edits on `1/20` and `19/20`.
+    """
+    guard = ProduceGuard()
+    st = produce.ProduceState(
+        run_id="t-live-slot20",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        target_preset=20,
+        dry_run=False,
+    )
+    live_scene = {
+        "elements": [
+            {"kind": "button", "box": [0.0537, 0.0708, 0.2519, 0.0312], "text": "2.サポート選択", "state": "dim"},
+            {"kind": "button", "box": [0.2741, 0.4833, 0.2574, 0.0792], "text": "通常·SPレス上限 ④合計+0", "state": "primary"},
+            {"kind": "button", "box": [0.6833, 0.4917, 0.113, 0.0635], "text": "2", "state": "dim"},
+            {"kind": "button", "box": [0.8111, 0.4917, 0.1111, 0.0625], "text": "3", "state": "dim"},
+            {"kind": "button", "box": [0.0593, 0.5771, 0.2833, 0.0885], "text": "+", "state": "dim"},
+            {"kind": "button", "box": [0.3593, 0.5771, 0.2815, 0.0885], "text": "+", "state": "dim"},
+            {"kind": "button", "box": [0.6574, 0.5771, 0.2852, 0.0896], "text": "×", "state": "dim"},
+            {"kind": "button", "box": [0.0611, 0.676, 0.2815, 0.0885], "text": "+", "state": "dim"},
+            {"kind": "button", "box": [0.3593, 0.676, 0.2815, 0.0885], "text": "+", "state": "dim"},
+            {"kind": "button", "box": [0.5481, 0.7729, 0.1574, 0.0302], "text": "リセット", "state": "secondary"},
+            {"kind": "button", "box": [0.7296, 0.7729, 0.2074, 0.0302], "text": "おまかせ", "state": "secondary"},
+            {"kind": "button", "box": [0.3296, 0.8292, 0.3407, 0.0635], "text": "次へ", "state": "dim"},
+            {"kind": "text", "box": [0.5333, 0.1229, 0.413, 0.0448], "text": "葛城リーリヤ"},
+            {"kind": "text", "box": [0.8444, 0.2146, 0.0907, 0.0292], "text": "33/37"},
+            {"kind": "text", "box": [0.0537, 0.5281, 0.163, 0.0354], "text": "三20/20"},
+            {"kind": "text", "box": [0.8315, 0.676, 0.1037, 0.0187], "text": "レンタル"},
+            {"kind": "text", "box": [0.6611, 0.7333, 0.1963, 0.0271], "text": "60x***"},
+        ]
+    }
+    rep = produce.scout_scene(live_scene, state=st, guard=guard)
+    assert rep["parsed"]["step"] == "step2_support"
+    assert rep["parsed"]["preset"] == "20/20"
+    assert rep["parsed"]["empty_slot"] is True
+    assert rep["recommendation"]["action"] == "open_support_picker"
+    assert rep["planned_tap"]["label"] == "+"
+    px, py = rep["planned_tap"]["point"]
+    assert 0.15 <= px <= 0.25 and 0.59 <= py <= 0.65
+    assert guard.check_tap(live_scene, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # Guard must still hard-block slot edits on 1/20 and 19/20.
+    for other_preset in ("三1/20", "三19/20"):
+        other_scene = {
+            "elements": [
+                {**el, "text": other_preset} if el.get("text") == "三20/20" else el
+                for el in live_scene["elements"]
+            ]
+        }
+        with pytest.raises(produce.GuardBlocked):
+            guard.check_tap(other_scene, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])
+        with pytest.raises(produce.GuardBlocked):
+            guard.check_tap(other_scene, "×", "fill empty step2_support slot")
+
+    # Slot-grid fallback when OCR drops `+` on slots 2..5 while slot 1 is filled and `次へ` is `dim`.
+    st2 = produce.ProduceState(run_id="t-grid-fallback", plan="センス", target_preset=20, dry_run=False)
+    grid_scene = _view(
+        _el("button", "2.サポート選択", 0.0537, 0.0708, 0.2519, 0.0312, state="dim"),
+        _el("text", "三20/20", 0.0537, 0.5281, 0.163, 0.0354),
+        _el("text", "Lv60", 0.10, 0.62, 0.10, 0.02),
+        _el("text", "レンタル", 0.8315, 0.676, 0.1037, 0.0187),
+        _el("button", "次へ", 0.3296, 0.8292, 0.3407, 0.0635, state="dim"),
+    )
+    rep_grid = produce.scout_scene(grid_scene, state=st2, guard=guard)
+    assert rep_grid["recommendation"]["action"] == "open_support_picker"
+    assert rep_grid["planned_tap"]["label"] == "サポート2"
+    assert rep_grid["planned_tap"]["point"] == list(produce.STEP2_SUPPORT_SLOT_POINTS[1])
+    assert guard.check_tap(grid_scene, rep_grid["planned_tap"]["label"], rep_grid["planned_tap"]["reason"])["decision"] == "allow"
+
+    # `step3_memory` on `20/20` with `state="dim"` `+` slots opens `memory_picker`.
+    st3 = produce.ProduceState(run_id="t-mem-dim", plan="センス", target_preset=20, dry_run=False)
+    mem_scene = _view(
+        _el("button", "3.メモリー選択", 0.0537, 0.0708, 0.2519, 0.0312, state="dim"),
+        _el("text", "三20/20", 0.0537, 0.5281, 0.163, 0.0354),
+        _el("button", "+", 0.14, 0.54, 0.28, 0.08, state="dim"),
+        _el("button", "リセット", 0.5481, 0.7729, 0.1574, 0.0302, state="dim"),
+        _el("button", "次へ", 0.3296, 0.8292, 0.3407, 0.0635, state="dim"),
+    )
+    rep_mem = produce.scout_scene(mem_scene, state=st3, guard=guard)
+    assert rep_mem["recommendation"]["action"] == "open_memory_picker"
+    assert rep_mem["planned_tap"]["label"] == "+"
+    assert guard.check_tap(mem_scene, rep_mem["planned_tap"]["label"], rep_mem["planned_tap"]["reason"])["decision"] == "allow"
+
+
+
 
 
 

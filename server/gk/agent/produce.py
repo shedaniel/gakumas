@@ -102,17 +102,21 @@ CHALLENGE_SLOT_POINTS: tuple[tuple[float, float], ...] = (
     (0.245, 0.695),
     (0.375, 0.695),
 )
+# Calibrated from live 540x960 `step2_support` (`20/20`) OCR boxes:
+# row 1 y=[0.5771..0.6656] (cy=0.621), row 2 y=[0.6760..0.7645] (cy=0.720);
+# cols x=[0.0593..0.3426], [0.3593..0.6408], [0.6574..0.9426] (slot 6 is rental).
 STEP2_SUPPORT_SLOT_POINTS: tuple[tuple[float, float], ...] = (
-    (0.17, 0.57),
-    (0.50, 0.57),
-    (0.83, 0.57),
-    (0.17, 0.69),
-    (0.50, 0.69),
+    (0.201, 0.621),
+    (0.500, 0.621),
+    (0.800, 0.622),
+    (0.202, 0.720),
+    (0.500, 0.720),
 )
 STEP3_MEMORY_SLOT_POINTS: tuple[tuple[float, float], ...] = (
     (0.28, 0.58),
     (0.72, 0.58),
     (0.28, 0.69),
+    (0.72, 0.69),
 )
 # Next / previous portrait slots flanking the currently selected card in the `1.アイドル選択`
 # bottom carousel (calibrated from DMM PC `03_idol_select.jpg` and live Android 540x960:
@@ -255,7 +259,7 @@ _OUTER_BRACKET_NOISE_RE = re.compile(r"^[\s\[\]［］【】()（）「」『』|
 _STEP1_HEADER_MAX_Y: float = 0.25
 _STEP1_HEADER_NOISE_RE = re.compile(r"^[\d/+＋\-ー・✦↑→\s%]+$")
 _MEMORY_RANK_RE = re.compile(r"^(?:SSS|SS\+?|S\+?|A\+?|B\+?|C\+?|D|E|F)$", re.IGNORECASE)
-_STEP3_EMPTY_SLOT_TOKENS: frozenset[str] = frozenset({"+", "＋", "未編成", "空き", "空", "空き枠", "未設定", "未装備"})
+_STEP3_EMPTY_SLOT_TOKENS: frozenset[str] = frozenset({"+", "＋", "×", "✕", "未編成", "空き", "空", "空き枠", "未設定", "未装備"})
 _CHALLENGE_TOTAL_RE = re.compile(r"合計\s*[+＋]\s*(\d+)")
 _CHALLENGE_CAP_DELTA_RE = re.compile(r"[+＋]\s*(\d+)")
 _SETUP_CARD_LV_RE = re.compile(r"LV\s*\.?\s*(\d+)", re.IGNORECASE)
@@ -496,6 +500,76 @@ def _is_step3_memory_preset_empty(v: View) -> bool:
     reset_el = _find_exact_or_contains(v, ("リセット",), ("button", "text"))
     reset_dim = reset_el is not None and reset_el.state == "dim"
     return reset_dim or has_empty_marker
+
+
+def _slot_has_filled_card(v: View, sx: float, sy: float) -> bool:
+    """Return True when the setup slot centered near `(sx, sy)` contains a filled card/memory."""
+    for e in v.elements:
+        cx, cy = e.centre
+        if abs(cx - sx) > 0.14 or abs(cy - sy) > 0.045:
+            continue
+        ct = _clean(e.text)
+        if not ct or ct in _STEP3_EMPTY_SLOT_TOKENS:
+            continue
+        if _SETUP_PRESET_INDEX_RE.search(ct) or any(m in ct for m in _PLAN_MISMATCH_MARKERS):
+            continue
+        if ct in ("リセット", "おまかせ"):
+            continue
+        if e.kind == "tile" or _SETUP_CARD_LV_RE.search(ct) or _MEMORY_RANK_RE.match(ct):
+            return True
+        if any(tok in ct for tok in ("Lv", "開", "レンタル")) or len(ct) >= 2:
+            return True
+    return False
+
+
+def _find_empty_setup_slot(
+    v: View,
+    *,
+    is_mem_step: bool,
+    next_dim: bool,
+    attempts: int,
+) -> tuple[str, tuple[float, float], str] | None:
+    """Find the next empty own slot on `step2_support` / `step3_memory` (`20/20`).
+
+    Returns `(label, point, reason_tag)` via explicit `+`/`×`/`空き`/`未編成` OCR markers
+    (including `state="dim"` empty slot buttons) or slot-grid fallback when `次へ` is `dim`
+    or a `step3_memory` preset is empty.
+    """
+    slot_pts = STEP3_MEMORY_SLOT_POINTS if is_mem_step else STEP2_SUPPORT_SLOT_POINTS
+    slot_prefix = "メモリー" if is_mem_step else "サポート"
+    y_min = 0.54 if is_mem_step else 0.565
+    empty_el = next(
+        (
+            e
+            for e in sorted(v.elements, key=lambda el: (round(el.centre[1], 2), round(el.centre[0], 2)))
+            if e.kind in ("button", "text", "icon", "tile")
+            and y_min <= e.centre[1] <= 0.77
+            and not (e.centre[0] <= 0.25 and e.centre[1] <= 0.56 and _SETUP_PRESET_INDEX_RE.search(_clean(e.text)))
+            and not (not is_mem_step and e.centre[0] >= 0.65 and e.centre[1] >= 0.67)
+            and "レンタル" not in _clean(e.text)
+            and _clean(e.text) in _STEP3_EMPTY_SLOT_TOKENS
+        ),
+        None,
+    )
+    if empty_el is not None:
+        return (empty_el.text or f"{slot_prefix}1", empty_el.centre, "empty_slot")
+
+    if is_mem_step and _is_step3_memory_preset_empty(v):
+        unfilled = [(idx, pt) for idx, pt in enumerate(slot_pts) if not _slot_has_filled_card(v, pt[0], pt[1])]
+        if unfilled:
+            idx, pt = unfilled[0]
+            return (f"{slot_prefix}{idx + 1}", pt, "empty_preset")
+        if attempts < len(slot_pts):
+            return (f"{slot_prefix}{attempts + 1}", slot_pts[attempts], "empty_preset")
+
+    if next_dim:
+        unfilled = [(idx, pt) for idx, pt in enumerate(slot_pts) if not _slot_has_filled_card(v, pt[0], pt[1])]
+        if unfilled:
+            idx, pt = unfilled[0]
+            return (f"{slot_prefix}{idx + 1}", pt, "next_disabled")
+        if attempts < len(slot_pts):
+            return (f"{slot_prefix}{attempts + 1}", slot_pts[attempts], "next_disabled")
+    return None
 
 
 def _extract_setup_preset_index(v: View) -> str | None:
@@ -4966,27 +5040,30 @@ def scout_scene(
                     }
                     return result
 
-                empty_slot_el = next(
-                    (
-                        e
-                        for e in sorted(v.elements, key=lambda el: (round(el.centre[1], 2), round(el.centre[0], 2)))
-                        if e.kind in ("button", "text", "icon", "tile")
-                        and e.state != "dim"
-                        and 0.45 <= e.centre[1] <= 0.76
-                        and not (e.centre[0] <= 0.25 and e.centre[1] <= 0.56 and _SETUP_PRESET_INDEX_RE.search(_clean(e.text)))
-                        and "レンタル" not in _clean(e.text)
-                        and _clean(e.text) in _STEP3_EMPTY_SLOT_TOKENS
-                    ),
-                    None,
+                next_dim = next_el is not None and next_el.state == "dim"
+                attempts = st.setup_slot_fill_attempts.get(step_tag, 0)
+                empty_slot = _find_empty_setup_slot(
+                    v,
+                    is_mem_step=is_mem_step,
+                    next_dim=next_dim,
+                    attempts=attempts,
                 )
-                if empty_slot_el is not None:
-                    result["parsed"]["empty_slot"] = True
-                    attempts = st.setup_slot_fill_attempts.get(step_tag, 0)
-                    if attempts >= 8:
+                if empty_slot is not None:
+                    slot_label, slot_pt, slot_reason = empty_slot
+                    if slot_reason == "empty_slot":
+                        result["parsed"]["empty_slot"] = True
+                    elif slot_reason == "empty_preset":
+                        result["parsed"]["empty_memory_preset"] = True
+                    else:
+                        result["parsed"]["next_disabled"] = True
+                    max_attempts = 10 if slot_reason == "empty_slot" else len(
+                        STEP3_MEMORY_SLOT_POINTS if is_mem_step else STEP2_SUPPORT_SLOT_POINTS
+                    )
+                    if attempts >= max_attempts:
                         result["recommendation"] = {
                             "action": "stop_no_matching_preset",
                             "step": step_tag,
-                            "reason": "empty_slot_loop",
+                            "reason": "empty_slot_loop" if slot_reason == "empty_slot" else slot_reason,
                             "plan": st.plan,
                             "preset": preset_index,
                         }
@@ -4995,52 +5072,18 @@ def scout_scene(
                     result["recommendation"] = {
                         "action": picker_action,
                         "step": step_tag,
-                        "reason": "empty_slot",
+                        "reason": slot_reason,
                         "preset": preset_index,
                     }
                     result["planned_tap"] = {
-                        "label": empty_slot_el.text or f"{slot_prefix}1",
-                        "point": list(empty_slot_el.centre),
-                        "reason": f"fill empty {step_tag} position on {preset_index}",
+                        "label": slot_label,
+                        "point": list(slot_pt),
+                        "reason": f"fill empty {step_tag} slot on {preset_index} ({slot_reason})",
                     }
                     return result
 
-                if is_mem_step and _is_step3_memory_preset_empty(v):
-                    result["parsed"]["empty_memory_preset"] = True
-                    attempts = st.setup_slot_fill_attempts.get(step_tag, 0)
-                    if attempts < len(STEP3_MEMORY_SLOT_POINTS):
-                        st.setup_slot_fill_attempts[step_tag] = attempts + 1
-                        result["recommendation"] = {
-                            "action": picker_action,
-                            "step": step_tag,
-                            "reason": "empty_preset",
-                            "preset": preset_index,
-                        }
-                        result["planned_tap"] = {
-                            "label": f"メモリー{attempts + 1}",
-                            "point": list(STEP3_MEMORY_SLOT_POINTS[attempts]),
-                            "reason": f"populate empty memory preset on {preset_index}",
-                        }
-                        return result
-
-                if next_el is not None and next_el.state == "dim":
+                if next_dim:
                     result["parsed"]["next_disabled"] = True
-                    attempts = st.setup_slot_fill_attempts.get(step_tag, 0)
-                    slot_pts = STEP3_MEMORY_SLOT_POINTS if is_mem_step else STEP2_SUPPORT_SLOT_POINTS
-                    if attempts < len(slot_pts):
-                        st.setup_slot_fill_attempts[step_tag] = attempts + 1
-                        result["recommendation"] = {
-                            "action": picker_action,
-                            "step": step_tag,
-                            "reason": "next_disabled",
-                            "preset": preset_index,
-                        }
-                        result["planned_tap"] = {
-                            "label": f"{slot_prefix}{attempts + 1}",
-                            "point": list(slot_pts[attempts]),
-                            "reason": f"fill {step_tag} position on {preset_index} because 次へ is disabled",
-                        }
-                        return result
                     result["recommendation"] = {
                         "action": "stop_no_matching_preset",
                         "step": step_tag,

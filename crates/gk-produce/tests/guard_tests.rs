@@ -2126,6 +2126,20 @@ fn setup_step2_and_step3_allow_slot_20_of_20_edits_while_blocking_omakase_and_da
         assert!(!blk.allowed);
         assert_eq!(blk.category.as_deref(), Some("jewel_spend"));
     }
+
+    // Empty-slot `+` / OCR-misread `×` / `✕` are allowed on 20/20 and blocked on 1/20 & 19/20.
+    let s20 = setup_step_scene("2.サポート選択", Some("三20/20"));
+    for lbl in ["+", "×", "✕"] {
+        assert!(check_tap(&s20, lbl, "fill empty", GuardPolicy::strict()).allowed);
+    }
+    for preset in ["1/20", "19/20"] {
+        let s_other = setup_step_scene("2.サポート選択", Some(preset));
+        for lbl in ["+", "×", "✕"] {
+            let blk = check_tap(&s_other, lbl, "fill empty", GuardPolicy::strict());
+            assert!(!blk.allowed, "expected `{lbl}` blocked on {preset}");
+            assert_eq!(blk.category.as_deref(), Some("setup_preset_protected"));
+        }
+    }
 }
 
 #[test]
