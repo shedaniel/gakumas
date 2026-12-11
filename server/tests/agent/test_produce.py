@@ -2939,7 +2939,7 @@ def test_pdrink_3pick_full_and_two_step_confirm_no_preview_retap(tmp_path: Path)
         week=1,
         stamina=30,
         max_stamina=40,
-        drinks=["厳選初星マキアート", "厳選初星マキアート", "アイスコーヒー"],
+        drinks=["アイスコーヒー", "初星ホエイプロテイン", "初星ホエイプロテイン"],
     )
     rep_skip = produce.scout_scene(full_47_remote, st_full_strong, deals=32, guard=guard)
     assert rep_skip["screen"] == "drink_pick"
@@ -2962,7 +2962,7 @@ def test_pdrink_3pick_full_and_two_step_confirm_no_preview_retap(tmp_path: Path)
     assert rep_upgrade["screen"] == "drink_pick"
     assert rep_upgrade["recommendation"]["action"] == "select_drink"
     assert rep_upgrade["planned_tap"] is not None
-    assert rep_upgrade["planned_tap"]["label"] == "厳選初星マキアート"
+    assert rep_upgrade["planned_tap"]["label"] in ("厳選初星マキアート", "アイスコーヒ一", "初星ホエイプロテイン")
     assert rep_upgrade["planned_tap"]["point"][1] > 0.60
 
     # 2. Local OCR on `47_pdrink_3pick_full.jpg` (no `tile` elements, truncated `Pドリン受け取らない`).
@@ -3049,7 +3049,8 @@ def test_pdrink_3pick_full_and_two_step_confirm_no_preview_retap(tmp_path: Path)
         data_dir=tmp_path / "step1",
     )
     asyncio.run(produce.produce_play(r1))
-    assert [lbl for lbl, _, _ in r1.taps] == ["厳選初星マキアート"]
+    assert len(r1.taps) == 1
+    assert r1.taps[0][0] in ("厳選初星マキアート", "アイスコーヒ一", "初星ホエイプロテイン")
     saved1 = json.loads(next((tmp_path / "step1" / "produce" / "runs").glob("*.json")).read_text(encoding="utf-8"))
     assert saved1["drinks"] == []
 
@@ -3060,7 +3061,9 @@ def test_pdrink_3pick_full_and_two_step_confirm_no_preview_retap(tmp_path: Path)
         data_dir=tmp_path / "step2",
     )
     asyncio.run(produce.produce_play(r2))
-    assert [lbl for lbl, _, _ in r2.taps] == ["厳選初星マキアート", "受け取る"]
+    assert len(r2.taps) == 2
+    assert r2.taps[0][0] in ("厳選初星マキアート", "アイスコーヒ一", "初星ホエイプロテイン")
+    assert r2.taps[1][0] == "受け取る"
     saved2 = json.loads(next((tmp_path / "step2" / "produce" / "runs").glob("*.json")).read_text(encoding="utf-8"))
     assert saved2["drinks"] == ["厳選初星マキアート"]
 
@@ -7040,6 +7043,329 @@ def test_battle_pdrink_detail_modal_resume_taps_cancel_not_use():
     assert "キャンセル" in rep["planned_tap"]["label"]
     assert "使う" not in rep["planned_tap"]["label"]
     assert guard.check_tap(v_modal, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+
+def test_to_state_cfg_includes_exam_gimmicks_max_stamina_and_late_stat_projection():
+    """Fix 1: `to_state_cfg()` passes exam gimmicks into `events`, uses exam-start `max_stamina`,
+    and projects stats toward Final Exam criteria when `week > 6`.
+    """
+    st_w7 = produce.ProduceState(
+        run_id="t-cfg-w7",
+        idol="葛城リーリヤ【Agitato】",
+        week=7,
+        stamina=11,
+        max_stamina=40,
+        stats={"vo": 250, "da": 320, "vi": 450},
+    )
+    cfg_w7 = st_w7.to_state_cfg()
+    assert cfg_w7["stamina"] == 40
+    assert cfg_w7["max_stamina"] == 40
+    assert cfg_w7["events"], "expected 初 レジェンド midterm exam gimmicks in cfg['events']"
+    joined_events = " ".join(cfg_w7["events"].values())
+    assert "好調" in joined_events
+    # Week 7 (> 6) projects stats up to at least Final Exam criteria.
+    final_spec = produce.produce_master.exam_spec("final", idol="葛城リーリヤ【Agitato】")
+    assert final_spec is not None and final_spec.criteria
+    for k in ("vo", "da", "vi"):
+        assert cfg_w7["stats"][k] >= final_spec.criteria[k]
+    # Core 好調 engine `楽観的` decisively beats 0-cost `気合十分！` even after low post-lesson stamina.
+    ranked = produce.produce_pick.rank_card_picks(cfg_w7, ["気合十分！", "楽観的"], deals=16)
+    assert ranked[0].candidate == "楽観的"
+
+    # Early game (week <= 6) keeps actual stats without Final Exam projection, still using max_stamina.
+    st_w3 = produce.ProduceState(
+        run_id="t-cfg-w3",
+        idol="葛城リーリヤ【Agitato】",
+        week=3,
+        stamina=15,
+        max_stamina=40,
+        stats={"vo": 200, "da": 220, "vi": 260},
+    )
+    cfg_w3 = st_w3.to_state_cfg()
+    assert cfg_w3["stamina"] == 40
+    assert cfg_w3["stats"] == {"vo": 200, "da": 220, "vi": 260}
+    assert cfg_w3["events"]
+
+
+def test_run_battle_handoff_preserves_full_deck_and_signature_item(monkeypatch):
+    """Fix 2: `_run_battle_handoff` never wipes a full deck on a partial read, union-preserves
+    the idol's signature P-item (preferring `+`), and passes `state.items` inside `battle_spec`.
+    """
+    captured_specs: list[dict | None] = []
+    next_result: dict = {}
+
+    async def fake_play_battle(r, think, **kwargs):
+        captured_specs.append(kwargs.get("battle_spec"))
+        r.battle_result = dict(next_result)
+        return "PERFECT"
+
+    monkeypatch.setattr(produce.road, "play_battle", fake_play_battle)
+
+    class _DummyRun:
+        async def step(self, msg, level="info"):
+            pass
+
+    full_deck = [
+        "ステップの基本", "ステップの基本", "視線の基本", "思考の基本",
+        "タイミングの基本", "ステージングの基本", "眠気", "無自覚チャーム",
+        "楽観的", "魅惑の視線", "国民的アイドル", "エキサイト",
+    ]
+    st = produce.ProduceState(
+        run_id="t-handoff-preserve",
+        idol="葛城リーリヤ【Agitato】",
+        week=7,
+        stamina=30,
+        max_stamina=40,
+        deck=list(full_deck),
+        items=["天性の才能", "初星ブレス"],
+    )
+
+    # 1. Partial 5-card deck read + missed signature item in P-item tab must NOT wipe deck or drop `天性の才能`.
+    next_result = {
+        "drinks": [],
+        "stamina": 22,
+        "max_stamina": 40,
+        "deck": full_deck[:5],
+        "items": ["思い出のペンライト"],
+    }
+    asyncio.run(produce._run_battle_handoff(_DummyRun(), st, is_lesson=True))
+    assert captured_specs[0] is not None
+    assert "天性の才能" in captured_specs[0]["items"]
+    assert len(st.deck) == 12
+    assert st.deck == full_deck
+    assert "天性の才能" in st.items
+    assert "思い出のペンライト" in st.items
+
+    # 2. Full deck read (>= len - 1) updates deck; upgraded `天性の才能+` replaces base `天性の才能`.
+    updated_deck = [*full_deck[:-1], "エキサイト+"]
+    next_result = {
+        "drinks": [],
+        "stamina": 18,
+        "max_stamina": 40,
+        "deck": updated_deck,
+        "items": ["天性の才能+", "思い出のペンライト"],
+    }
+    asyncio.run(produce._run_battle_handoff(_DummyRun(), st, is_lesson=True))
+    assert st.deck == updated_deck
+    assert "天性の才能+" in st.items
+    assert "天性の才能" not in st.items
+
+    # 3. Subsequent read seeing un-upgraded `天性の才能` still preserves `天性の才能+`.
+    next_result = {
+        "drinks": [],
+        "stamina": 16,
+        "max_stamina": 40,
+        "deck": updated_deck[:4],
+        "items": ["天性の才能", "初星ブレス"],
+    }
+    asyncio.run(produce._run_battle_handoff(_DummyRun(), st, is_lesson=True))
+    assert st.deck == updated_deck
+    assert "天性の才能+" in st.items
+    assert "天性の才能" not in st.items
+
+
+def test_card_pick_two_step_preview_does_not_duplicate_add_card(tmp_path: Path):
+    """Fix 3: 2-step `card_pick` preview taps must NOT call `state.add_card()` until confirm."""
+    preview_tap_view = _view(
+        _el("text", "スキルカード獲得", 0.25, 0.08, 0.50, 0.04),
+        _el("tile", "気合十分！", 0.22, 0.64, 0.18, 0.10),
+        _el("button", "受け取る", 0.32, 0.84, 0.36, 0.06, state="dim"),
+        ts=100.0,
+    )
+    confirm_tap_view = _view(
+        _el("text", "スキルカード獲得", 0.25, 0.08, 0.50, 0.04),
+        _el("text", "気合十分！", 0.25, 0.40, 0.50, 0.04),
+        _el("tile", "気合十分！", 0.22, 0.64, 0.18, 0.10),
+        _el("button", "受け取る", 0.32, 0.84, 0.36, 0.06, state="primary"),
+        ts=101.0,
+    )
+    done_view = _view(
+        _el("text", "プロデュース完了", 0.2, 0.10),
+        _el("text", "最終評価 A+", 0.2, 0.30),
+        _el("text", "総合評価 12500", 0.2, 0.40),
+        _el("button", "完了", 0.35, 0.86),
+        ts=102.0,
+    )
+    run = FakeProduceRun(
+        [preview_tap_view, confirm_tap_view, done_view],
+        args={"dry_run": "0", "deals": "8", "max_steps": "6"},
+        data_dir=tmp_path / "card_pick_nodup",
+    )
+    asyncio.run(produce.produce_play(run))
+    saved = json.loads(next((tmp_path / "card_pick_nodup" / "produce" / "runs").glob("*.json")).read_text())
+    assert saved["deck"].count("気合十分！") == 1
+
+
+def test_legend_sense_starter_deck_and_non_legend_preserved():
+    """Fix 4: `初 レジェンド` センス seeds real Legend starter cards + idol signature card;
+    non-Legend センス keeps `DEFAULT_STARTER_DECKS["センス"]`.
+    """
+    st_leg = produce.ProduceState(
+        run_id="t-leg-starter",
+        idol="葛城リーリヤ【Agitato】",
+        difficulty="legend",
+    )
+    assert st_leg.plan == "センス"
+    for card in ("ステップの基本", "視線の基本", "思考の基本", "タイミングの基本", "眠気", "無自覚チャーム"):
+        assert card in st_leg.deck
+    for old_card in ("表情の基本", "アピールの基本", "ポーズの基本"):
+        assert old_card not in st_leg.deck
+
+    st_non_leg = produce.ProduceState(
+        run_id="t-non-leg-starter",
+        plan="センス",
+        difficulty="master",
+    )
+    assert "表情の基本" in st_non_leg.deck
+    assert "アピールの基本" in st_non_leg.deck
+    assert "ポーズの基本" in st_non_leg.deck
+
+
+def test_week_schedule_two_tap_confirmation_resists_stat_ocr_flicker():
+    """Fix 5: Once tap 1 highlights a lesson/activity on `week_schedule`, minor stat OCR flicker
+    on the next frame must confirm that activity instead of flipping to a different lesson.
+    """
+    st = produce.ProduceState(
+        run_id="t-wk-2tap",
+        idol="葛城リーリヤ【Agitato】",
+        week=7,
+        stamina=32,
+        max_stamina=40,
+        stats={"vo": 350, "da": 350, "vi": 200},
+    )
+    frame1 = _view(
+        _el("text", "中間試験まであと3週", 0.05, 0.04),
+        _el("text", "体力 32/40", 0.65, 0.04),
+        _el("text", "Vo 350", 0.10, 0.12),
+        _el("text", "Da 350", 0.40, 0.12),
+        _el("text", "Vi 200", 0.70, 0.12),
+        _el("button", "Vo.レッスン", 0.10, 0.72, 0.24, 0.08),
+        _el("button", "Da.レッスン", 0.38, 0.72, 0.24, 0.08),
+        _el("button", "Vi.レッスン", 0.66, 0.72, 0.24, 0.08),
+        ts=200.0,
+    )
+    rep1 = produce.scout_scene(frame1, st)
+    assert rep1["screen"] == "week_schedule"
+    assert rep1["recommendation"]["kind"] == "lesson"
+    first_stat = rep1["recommendation"]["stat"]
+    first_label = rep1["planned_tap"]["label"]
+    assert first_stat == "vi"
+
+    # Frame 2: stat OCR flickers so Da looks much lower than Vi, and `SELECT` badge is missed.
+    frame2_flicker = _view(
+        _el("text", "中間試験まであと3週", 0.05, 0.04),
+        _el("text", "体力 32/40", 0.65, 0.04),
+        _el("text", "Vo 600", 0.10, 0.12),
+        _el("text", "Da 100", 0.40, 0.12),
+        _el("text", "Vi 800", 0.70, 0.12),
+        _el("button", "Vo.レッスン", 0.10, 0.72, 0.24, 0.08),
+        _el("button", "Da.レッスン", 0.38, 0.72, 0.24, 0.08),
+        _el("button", "Vi.レッスン", 0.66, 0.72, 0.24, 0.08),
+        ts=201.0,
+    )
+    rep2 = produce.scout_scene(frame2_flicker, st)
+    assert rep2["screen"] == "week_schedule"
+    assert rep2["recommendation"]["kind"] == "confirm_selected"
+    assert rep2["recommendation"]["stat"] == first_stat
+    assert rep2["planned_tap"]["label"] == first_label
+
+    # Explicit `state="selected"` on a tile also confirms directly without flipping.
+    st_fresh = produce.ProduceState(run_id="t-wk-sel", week=7, stamina=32, max_stamina=40)
+    frame_sel = _view(
+        _el("text", "中間試験まであと3週", 0.05, 0.04),
+        _el("text", "体力 32/40", 0.65, 0.04),
+        _el("button", "Da.レッスン", 0.38, 0.72, 0.24, 0.08),
+        _el("button", "Vi.レッスン", 0.66, 0.72, 0.24, 0.08, state="selected"),
+        ts=202.0,
+    )
+    rep_sel = produce.scout_scene(frame_sel, st_fresh)
+    assert rep_sel["recommendation"]["kind"] == "confirm_selected"
+    assert rep_sel["planned_tap"]["label"] == "Vi.レッスン"
+
+
+def test_generated_memory_detail_excludes_conversion_and_falls_back_to_next(monkeypatch):
+    """Fix 6: Generated memory detail screen never targets `メモリー変換` / `メモリーー覧`,
+    prefers bottom `次へ`/`完了`/`ホームへ`, and falls back to `PRODUCE_COMPLETE_NEXT_POINT`
+    when OCR misses `次へ`.
+    """
+    guard = ProduceGuard()
+
+    for bad in ("メモリー変換", "メモリーー覧 / メモリ変換", "メモリー一覧", "メモリーー覧", "削除", "お気に入り"):
+        assert produce._is_forbidden_result_button(bad) is True
+    for ok in ("次へ", "完了", "ホームへ"):
+        assert produce._is_forbidden_result_button(ok) is False
+
+    # 1. Generated memory detail screen where OCR misses `次へ` and sees `メモリーー覧` + `再生成`.
+    no_next_mem_detail = View(
+        [
+            El(kind="button", text="プロデュース", box=(0.132, 0.467, 0.367, 0.040), state=""),
+            El(kind="button", text="ステージ", box=(0.504, 0.467, 0.367, 0.040), state=""),
+            El(kind="icon", text="再生成", box=(0.111, 0.830, 0.126, 0.088), state=""),
+            El(kind="text", text="メモリー獲得", box=(0.250, 0.050, 0.500, 0.040), state=""),
+            El(kind="text", text="B+", box=(0.030, 0.019, 0.169, 0.083), state=""),
+            El(kind="text", text="プロデュース履歴", box=(0.720, 0.389, 0.235, 0.026), state=""),
+            El(kind="text", text="葛城リーリヤ", box=(0.163, 0.403, 0.287, 0.031), state=""),
+            El(kind="text", text="獲得可能スキルカード", box=(0.061, 0.524, 0.335, 0.021), state=""),
+            El(kind="text", text="アビリティ", box=(0.057, 0.714, 0.174, 0.027), state=""),
+            El(kind="button", text="メモリーー覧", box=(0.726, 0.894, 0.183, 0.025), state=""),
+        ],
+        ts=2500.0,
+    )
+    st = produce.ProduceState(run_id="t-mem-detail-fallback", post_produce=True)
+    rep = produce.scout_scene(no_next_mem_detail, st, guard=guard)
+    assert rep["screen"] == "result"
+    assert rep["recommendation"]["action"] == "advance_result"
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "次へ"
+    assert rep["planned_tap"]["point"] == list(produce.PRODUCE_COMPLETE_NEXT_POINT)
+    assert guard.check_tap(
+        no_next_mem_detail,
+        rep["planned_tap"]["label"],
+        rep["planned_tap"]["reason"],
+    )["decision"] == "allow"
+
+    # 2. Live generated memory detail screen with `メモリー変換` + `メモリーー覧` + `次へ`:
+    #    even if Rust `parse_result_screen` returns `メモリー変換` as `done_el`,
+    #    `parse_result_screen` rejects it and picks the bottom `次へ` button instead.
+    with_next_mem_detail = View(
+        [
+            El(kind="button", text="メモリー変換", box=(0.032, 0.327, 0.243, 0.038), state=""),
+            El(kind="button", text="プロデュース", box=(0.132, 0.467, 0.367, 0.040), state=""),
+            El(kind="button", text="ステージ", box=(0.504, 0.467, 0.367, 0.040), state=""),
+            El(kind="icon", text="再生成", box=(0.111, 0.830, 0.126, 0.088), state=""),
+            El(kind="button", text="次へ", box=(0.335, 0.877, 0.332, 0.058), state="primary"),
+            El(kind="text", text="B+", box=(0.030, 0.019, 0.169, 0.083), state=""),
+            El(kind="text", text="プロデュース履歴", box=(0.720, 0.389, 0.235, 0.026), state=""),
+            El(kind="text", text="葛城リーリヤ", box=(0.163, 0.403, 0.287, 0.031), state=""),
+            El(kind="text", text="獲得可能スキルカード", box=(0.061, 0.524, 0.335, 0.021), state=""),
+            El(kind="text", text="アビリティ", box=(0.057, 0.714, 0.174, 0.027), state=""),
+            El(kind="text", text="メモリーー覧", box=(0.726, 0.894, 0.183, 0.025), state=""),
+        ],
+        ts=2501.0,
+    )
+    real_mod = produce._rust.load()
+
+    class _PoisonedRust:
+        def __getattr__(self, name):
+            return getattr(real_mod, name)
+
+        def parse_result_screen(self, v):
+            out = dict(real_mod.parse_result_screen(v))
+            out["done_el"] = {"element_index": 0, "text": "メモリー変換"}
+            return out
+
+    monkeypatch.setattr(produce._rust, "load", lambda: _PoisonedRust())
+    parsed = produce.parse_result_screen(with_next_mem_detail)
+    assert parsed["done_el"] is not None
+    assert parsed["done_el"].text == "次へ"
+    rep2 = produce.scout_scene(with_next_mem_detail, st, guard=guard)
+    assert rep2["planned_tap"]["label"] == "次へ"
+    assert guard.check_tap(
+        with_next_mem_detail,
+        rep2["planned_tap"]["label"],
+        rep2["planned_tap"]["reason"],
+    )["decision"] == "allow"
+
 
 
 

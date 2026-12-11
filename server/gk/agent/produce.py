@@ -186,6 +186,38 @@ DEFAULT_STARTER_DECKS: dict[str, tuple[str, ...]] = {
     ),
 }
 
+# Realistic 定期公演『初』 レジェンド starter decks (verified against `rules/cards.json`).
+LEGEND_STARTER_DECKS: dict[str, tuple[str, ...]] = {
+    "センス": (
+        "ステップの基本",
+        "ステップの基本",
+        "視線の基本",
+        "思考の基本",
+        "タイミングの基本",
+        "ステージングの基本",
+        "眠気",
+    ),
+}
+
+
+def _starter_deck_for(
+    plan: str,
+    difficulty: str = DEFAULT_DIFFICULTY,
+    *,
+    signature_card: str = "",
+) -> list[str]:
+    """Return initial deck cards for `plan` and `difficulty`, seeding `signature_card` when in DB."""
+    if difficulty == "legend" and plan in LEGEND_STARTER_DECKS:
+        starter = LEGEND_STARTER_DECKS[plan]
+    else:
+        starter = DEFAULT_STARTER_DECKS.get(plan, DEFAULT_STARTER_DECKS["センス"])
+    db = rulelang.card_db()
+    deck = [c for c in starter if c in db]
+    sig = (signature_card or "").strip()
+    if sig and sig in db and not any(_base_card_name(c) == _base_card_name(sig) for c in deck):
+        deck.append(sig)
+    return deck
+
 # Standard checkbox tap X on the `Pドリンク所持上限` overflow modal (`crates/gk-produce/src/screen.rs`).
 OVERFLOW_ROW_TAP_X = 0.875
 
@@ -1378,17 +1410,75 @@ def parse_event_screen(scene: Any) -> EventScreen:
 parse_event_choices = parse_event_screen
 
 
+_RESULT_FORBIDDEN_BUTTON_TOKENS: tuple[str, ...] = (
+    "変換",
+    "メモリー一覧",
+    "メモリーー覧",
+    "メモリ一覧",
+    "メモリー変換",
+    "メモリ変換",
+    "削除",
+    "お気に入り",
+)
+_MEMORY_DETAIL_MARKERS: tuple[str, ...] = (
+    "メモリー変換",
+    "メモリ変換",
+    "メモリー一覧",
+    "メモリーー覧",
+    "メモリ一覧",
+    "獲得可能スキルカード",
+    "再生成",
+)
+
+
+def _is_forbidden_result_button(text: str) -> bool:
+    """Return True when a result-screen element label must never be tapped to advance."""
+    ct = _clean(text)
+    return bool(ct) and any(tok in ct for tok in _RESULT_FORBIDDEN_BUTTON_TOKENS)
+
+
+def _select_safe_result_done_el(v: View, done_el: El | None) -> El | None:
+    """Filter forbidden memory/conversion buttons and prefer a bottom `次へ`/`完了`/`ホームへ` button."""
+    if done_el is not None and not _is_forbidden_result_button(done_el.text):
+        return done_el
+    preferred = ("次へ", "完了", "ホームへ")
+    best: tuple[int, int, float, El] | None = None
+    for e in v.elements:
+        if e.kind not in ("button", "text") or e.state == "dim":
+            continue
+        if e.centre[1] < 0.78:
+            continue
+        if _is_forbidden_result_button(e.text):
+            continue
+        ct = _clean(e.text)
+        if not ct:
+            continue
+        rank: int | None = None
+        for idx, tok in enumerate(preferred):
+            if ct == tok or tok in ct:
+                rank = idx
+                break
+        if rank is None:
+            continue
+        kind_prio = 0 if e.kind == "button" else 1
+        cand = (rank, kind_prio, -e.centre[1], e)
+        if best is None or cand[:3] < best[:3]:
+            best = cand
+    return best[3] if best is not None else None
+
+
 def parse_result_screen(scene: Any) -> dict[str, Any]:
     """Extract final rank, score, memory flags, and exit/next button via Rust `gk-produce::screen::parse_result_screen`."""
     v = _as_view(scene)
     raw = _rust.load().parse_result_screen(v)
+    done_el = _select_safe_result_done_el(v, _el_from_target(v, raw.get("done_el")))
     return {
         "rank": raw.get("rank"),
         "score": int(raw["score"]) if raw.get("score") is not None else None,
         "memory_generated": bool(raw.get("memory_generated", False)),
         "is_produce_complete": bool(raw.get("is_produce_complete", False)),
         "is_terminal_text": bool(raw.get("is_terminal_text", False)),
-        "done_el": _el_from_target(v, raw.get("done_el")),
+        "done_el": done_el,
     }
 
 
@@ -1465,7 +1555,9 @@ class ProduceState:
     setup_idol_seen: list[str] = field(default_factory=list)
     plan_explicit: bool = False
     _applied_sig_item: str = field(default="", repr=False)
+    _applied_sig_card: str = field(default="", repr=False)
     drink_cap_skip_pending: bool = False
+    last_week_pick: dict[str, Any] | None = None
     last_change_pick_base: str | None = None
     last_change_pick_point: tuple[float, float] | None = None
     last_battle_spec: dict[str, Any] | None = None
@@ -1478,22 +1570,26 @@ class ProduceState:
     guard_block: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
+        explicit_deck = bool(self.deck)
         if self.plan:
             self.plan_explicit = True
         if self.idol:
-            self.apply_idol(self.idol, override_plan=not self.plan_explicit)
+            self.apply_idol(self.idol, override_plan=not self.plan_explicit, _seed_deck=not explicit_deck)
         if not self.plan:
             self.plan = "センス"
-        if not self.deck:
-            starter = DEFAULT_STARTER_DECKS.get(self.plan, DEFAULT_STARTER_DECKS["センス"])
-            db = rulelang.card_db()
-            self.deck = [c for c in starter if c in db]
+        if not explicit_deck and not self.deck:
+            self.deck = _starter_deck_for(
+                self.plan,
+                self.difficulty,
+                signature_card=self._applied_sig_card,
+            )
 
     def apply_idol(
         self,
         idol_or_info: str | produce_master.IdolPlanInfo,
         *,
         override_plan: bool = False,
+        _seed_deck: bool = True,
     ) -> bool:
         """Populate `plan`, `specialty`, `family`, and Vo/Da/Vi target weights from `produce_master`."""
         info = (
@@ -1529,10 +1625,12 @@ class ProduceState:
             w = produce_pick.idol_stat_weights(info)
             if w is not None:
                 self.stat_weights = dict(w)
-            if self.plan and self.plan != old_plan:
-                starter = DEFAULT_STARTER_DECKS.get(self.plan, DEFAULT_STARTER_DECKS["センス"])
-                db = rulelang.card_db()
-                self.deck = [c for c in starter if c in db]
+            if _seed_deck and self.plan and self.plan != old_plan:
+                self.deck = _starter_deck_for(
+                    self.plan,
+                    self.difficulty,
+                    signature_card=info.signature_card_name,
+                )
         else:
             if not self.specialty:
                 self.specialty = info.specialty
@@ -1543,6 +1641,20 @@ class ProduceState:
                 w = produce_pick.idol_stat_weights(info)
                 if w is not None:
                     self.stat_weights = dict(w)
+        if info.signature_card_name:
+            sig_card = info.signature_card_name.strip()
+            db = rulelang.card_db()
+            if _seed_deck and self.deck and sig_card in db:
+                if (
+                    override_plan
+                    and self._applied_sig_card
+                    and _base_card_name(self._applied_sig_card) != _base_card_name(sig_card)
+                    and self._applied_sig_card in self.deck
+                ):
+                    self.deck.remove(self._applied_sig_card)
+                if not any(_base_card_name(c) == _base_card_name(sig_card) for c in self.deck):
+                    self.deck.append(sig_card)
+            self._applied_sig_card = sig_card
         if info.signature_item_name:
             if (
                 override_plan
@@ -1554,7 +1666,7 @@ class ProduceState:
             base_sig = _base_card_name(info.signature_item_name)
             if not any(_base_card_name(it) == base_sig for it in self.items):
                 self.add_item(info.signature_item_name)
-                self._applied_sig_item = info.signature_item_name
+            self._applied_sig_item = info.signature_item_name
         return True
 
     def clear_consult_visit(self) -> None:
@@ -1634,6 +1746,30 @@ class ProduceState:
         exam_kind = "midterm" if self.week <= self.midterm_week else "final"
         espec = produce_master.exam_spec(exam_kind, idol=self.idol or None)
         turn_count = espec.turns if espec is not None else (10 if exam_kind == "midterm" else 12)
+        events: dict[str, str] = {}
+        if espec is not None and espec.gimmicks:
+            for g in espec.gimmicks:
+                turn = g.get("turn")
+                text = str(g.get("text") or "").strip()
+                if turn is None or not text:
+                    continue
+                key = str(int(turn))
+                events[key] = f"{events[key]}\n{text}" if key in events else text
+        eval_stats: dict[str, int] = {
+            k: int(self.stats.get(k, 0)) for k in ("vo", "da", "vi")
+        }
+        if self.week > 6:
+            final_spec = (
+                espec
+                if exam_kind == "final"
+                else produce_master.exam_spec("final", idol=self.idol or None)
+            )
+            if final_spec is not None and final_spec.criteria:
+                for k in ("vo", "da", "vi"):
+                    crit = int(final_spec.criteria.get(k, 0) or 0)
+                    if crit > eval_stats[k]:
+                        eval_stats[k] = crit
+        exam_stamina = max(1, int(self.max_stamina), int(self.stamina))
         cfg: dict[str, Any] = {
             "plan": self.plan,
             "idol": self.idol,
@@ -1641,19 +1777,19 @@ class ProduceState:
             "midterm_week": self.midterm_week,
             "exam_kind": exam_kind,
             "deck": list(self.deck),
-            "stats": dict(self.stats),
-            "stamina": max(1, int(self.stamina)),
-            "max_stamina": max(1, int(self.max_stamina)),
+            "stats": eval_stats,
+            "stamina": exam_stamina,
+            "max_stamina": exam_stamina,
             "drinks": list(self.drinks),
             "items": list(self.items),
             "turn_count": turn_count,
-            "events": {},
+            "events": events,
         }
         if espec is not None and espec.curve:
             cfg["mults"] = espec.score_mults(
-                float(self.stats.get("vo", 0)),
-                float(self.stats.get("da", 0)),
-                float(self.stats.get("vi", 0)),
+                float(eval_stats.get("vo", 0)),
+                float(eval_stats.get("da", 0)),
+                float(eval_stats.get("vi", 0)),
             )
         return cfg
 
@@ -2266,6 +2402,8 @@ def scout_scene(
         if info.kind != "change_pick":
             st.last_change_pick_base = None
             st.last_change_pick_point = None
+        if info.kind != "week_schedule":
+            st.last_week_pick = None
         sync_bottom_bar_drinks(st, v)
         joined_hud = " ".join(_all_texts(v))
         if "明日は最終試験" in joined_hud:
@@ -2311,6 +2449,7 @@ def scout_scene(
         result["parsed"] = ws.to_dict()
         exam_opt = ws.exam_option()
         if exam_opt is not None:
+            st.last_week_pick = None
             result["recommendation"] = {
                 "kind": "exam",
                 "label": exam_opt.label,
@@ -2318,13 +2457,72 @@ def scout_scene(
             }
             result["planned_tap"] = {"label": exam_opt.label, "point": list(exam_opt.point), "reason": "enter exam"}
             return result
-        # If a schedule tile is already highlighted (`SELECT`/`SELEC` badge below it), confirm with 2nd tap.
-        selec_el = next((e for e in v.elements if _clean(e.text) in ("SELECT", "SELEC") and e.centre[1] >= 0.75), None)
+        # If a schedule tile is already highlighted (`SELECT`/`SELEC`/`選択中` badge below it or
+        # `state == "selected"`), confirm with 2nd tap without re-ranking against flickered stats.
+        selec_el = next(
+            (e for e in v.elements if _clean(e.text) in ("SELECT", "SELEC", "選択中") and e.centre[1] >= 0.72),
+            None,
+        )
         if selec_el is not None:
+            st.last_week_pick = None
             pt = [round(selec_el.centre[0], 4), round(max(0.60, selec_el.centre[1] - 0.08), 4)]
             result["recommendation"] = {"kind": "confirm_selected", "reason": "confirm already-selected schedule tile"}
             result["planned_tap"] = {"label": "SELECT", "point": pt, "reason": "confirm schedule action (2nd tap)"}
             return result
+        selected_opt = next((o for o in ws.options if o.kind != "exam" and o.el.state == "selected"), None)
+        if selected_opt is not None:
+            st.last_week_pick = None
+            result["recommendation"] = {
+                "kind": "confirm_selected",
+                "stat": selected_opt.stat,
+                "label": selected_opt.label,
+                "reason": f"confirm already-selected schedule tile ({selected_opt.label})",
+                "action": selected_opt.to_pick_dict(),
+            }
+            result["planned_tap"] = {
+                "label": selected_opt.label,
+                "point": list(selected_opt.point),
+                "reason": f"confirm schedule action ({selected_opt.label}, 2nd tap)",
+            }
+            return result
+        # If tap 1 already picked a schedule tile on this same week, stabilize the 2nd confirmation
+        # tap against minor stat OCR flicker between tap 1 and tap 2.
+        if (
+            state is not None
+            and st.last_week_pick is not None
+            and st.last_week_pick.get("week") == st.week
+        ):
+            prev_kind = st.last_week_pick.get("kind")
+            prev_stat = st.last_week_pick.get("stat")
+            prev_label = _clean(str(st.last_week_pick.get("label") or ""))
+            matched_opt = next(
+                (
+                    o
+                    for o in ws.options
+                    if o.kind == prev_kind
+                    and (
+                        (prev_stat is not None and o.stat == prev_stat)
+                        or (prev_stat is None and prev_label and _clean(o.label) == prev_label)
+                        or (prev_stat is None and not prev_label)
+                    )
+                ),
+                None,
+            )
+            st.last_week_pick = None
+            if matched_opt is not None:
+                result["recommendation"] = {
+                    "kind": "confirm_selected",
+                    "stat": matched_opt.stat,
+                    "label": matched_opt.label,
+                    "reason": f"confirm previously selected schedule tile ({matched_opt.label})",
+                    "action": matched_opt.to_pick_dict(),
+                }
+                result["planned_tap"] = {
+                    "label": matched_opt.label,
+                    "point": list(matched_opt.point),
+                    "reason": f"confirm schedule action ({matched_opt.label}, 2nd tap)",
+                }
+                return result
         pick_opts = ws.to_pick_options()
         if pick_opts:
             rec = produce_pick.recommend_week_action(
@@ -2346,9 +2544,19 @@ def scout_scene(
                 ],
             }
             if isinstance(rec.action, Mapping) and rec.action.get("point"):
+                lbl = str(rec.action.get("label") or rec.kind)
+                pt = list(rec.action["point"])
+                if state is not None:
+                    st.last_week_pick = {
+                        "week": st.week,
+                        "kind": rec.kind,
+                        "stat": rec.stat,
+                        "label": lbl,
+                        "point": pt,
+                    }
                 result["planned_tap"] = {
-                    "label": str(rec.action.get("label") or rec.kind),
-                    "point": list(rec.action["point"]),
+                    "label": lbl,
+                    "point": pt,
                     "reason": rec.reason,
                 }
         return result
@@ -2419,6 +2627,8 @@ def scout_scene(
                             "reason": f"confirm selected skill card ({chosen.name})",
                         }
                     else:
+                        if cp.confirm_el is not None:
+                            result["recommendation"]["action"] = "select_card"
                         result["planned_tap"] = {
                             "label": chosen.el.text,
                             "point": list(chosen.point),
@@ -3700,6 +3910,18 @@ def scout_scene(
                 "point": list(PRODUCE_COMPLETE_NEXT_POINT),
                 "reason": "advance メモリーにするフォト (次へ fallback)",
             }
+        elif any(tok in _clean(" ".join(_all_texts(v))) for tok in _MEMORY_DETAIL_MARKERS):
+            result["recommendation"] = {
+                "action": "advance_result",
+                "rank": res["rank"],
+                "score": res["score"],
+                "memory_generated": True,
+            }
+            result["planned_tap"] = {
+                "label": "次へ",
+                "point": list(PRODUCE_COMPLETE_NEXT_POINT),
+                "reason": "advance generated memory detail (次へ fallback)",
+            }
         elif res.get("is_terminal_text"):
             result["recommendation"] = {
                 "action": "finish",
@@ -4012,6 +4234,43 @@ def _play_battle_accepts_spec(fn: Any) -> bool:
     return False
 
 
+def _merge_battle_items(
+    existing: Sequence[str],
+    incoming: Sequence[str] | None,
+    *,
+    sig_item: str = "",
+) -> list[str]:
+    """Merge battle-read P-items while union-preserving the idol's signature P-item (preferring `+`)."""
+    cleaned_incoming = [str(it).strip() for it in (incoming or ()) if str(it).strip()]
+    cleaned_existing = [str(it).strip() for it in existing if str(it).strip()]
+    base_items = cleaned_incoming if cleaned_incoming else cleaned_existing
+    out: list[str] = []
+    by_base: dict[str, int] = {}
+    for it in base_items:
+        b = _base_card_name(it)
+        if b in by_base:
+            idx = by_base[b]
+            if it.endswith("+") and not out[idx].endswith("+"):
+                out[idx] = it
+        else:
+            by_base[b] = len(out)
+            out.append(it)
+    sig_clean = (sig_item or "").strip()
+    if sig_clean:
+        sig_base = _base_card_name(sig_clean)
+        candidates = [sig_clean]
+        for src in (cleaned_existing, cleaned_incoming):
+            for it in src:
+                if _base_card_name(it) == sig_base:
+                    candidates.append(it)
+        preferred_sig = next((c for c in candidates if c.endswith("+")), sig_clean)
+        if sig_base in by_base:
+            out[by_base[sig_base]] = preferred_sig
+        else:
+            out.insert(0, preferred_sig)
+    return out
+
+
 async def _run_battle_handoff(
     r: Run,
     state: ProduceState,
@@ -4099,9 +4358,19 @@ async def _run_battle_handoff(
                 "audition_difficulty_id": espec.audition_difficulty_id,
             }
 
+    sig_item = state._applied_sig_item
+    if not sig_item and state.idol:
+        idol_info = produce_master.idol_plan(state.idol)
+        if idol_info is not None and idol_info.signature_item_name:
+            sig_item = idol_info.signature_item_name
+            state._applied_sig_item = sig_item
+    known_items = _merge_battle_items(state.items, None, sig_item=sig_item)
+    if battle_spec is not None:
+        battle_spec["items"] = list(known_items)
+
     state.last_battle_spec = battle_spec
     objective = "lesson" if eff_lesson else "mean"
-    mode_tag = "lesson" if eff_lesson else (battle_spec["kind"] if battle_spec else "exam")
+    mode_tag = "lesson" if eff_lesson else (str(battle_spec.get("kind") or "exam") if battle_spec else "exam")
     await r.step(
         f"handing off {mode_tag} battle (week {state.week}, plan {state.plan}, "
         f"objective={objective}, clear={eff_clear}, perfect={eff_perfect}, "
@@ -4129,10 +4398,20 @@ async def _run_battle_handoff(
             state.stamina = max(0, int(battle_res["stamina"]))
         if battle_res.get("max_stamina") is not None:
             state.max_stamina = max(state.max_stamina, int(battle_res["max_stamina"]))
-        if battle_res.get("deck"):
-            state.deck = [str(c) for c in battle_res["deck"]]
-        if battle_res.get("items"):
-            state.items = [str(it) for it in battle_res["items"]]
+        read_deck_raw = battle_res.get("deck")
+        if read_deck_raw:
+            read_deck = [str(c) for c in read_deck_raw if str(c).strip()]
+            read_deck_complete = bool(
+                battle_res.get("deck_complete") or battle_res.get("read_deck_complete")
+            )
+            if read_deck and (read_deck_complete or len(read_deck) >= len(state.deck) - 1):
+                state.deck = read_deck
+        if battle_res.get("items") is not None:
+            state.items = _merge_battle_items(
+                state.items,
+                battle_res.get("items"),
+                sig_item=state._applied_sig_item,
+            )
     elif mirror is not None and getattr(mirror, "s", None) is not None:
         state.drinks = mirror.remaining_drinks()
         state.stamina = max(0, int(mirror.s.stamina))
@@ -4970,7 +5249,15 @@ async def produce_play(r: Run) -> str:
                     if screen != "drink_pick":
                         state.drink_cap_skip_pending = False
                     if screen == "card_pick" and rec.get("pick"):
-                        state.add_card(str(rec["pick"]))
+                        act = rec.get("action")
+                        tap_lbl = _clean(str((planned or {}).get("label") or ""))
+                        is_confirm_tap = (
+                            act == "confirm_card"
+                            or _is_acquire_confirm_text(tap_lbl)
+                            or any(tok in tap_lbl for tok in ("決定", "獲得する", "受け取る"))
+                        )
+                        if is_confirm_tap:
+                            state.add_card(str(rec["pick"]))
                     elif screen == "drink_pick":
                         act = rec.get("action")
                         if act == "skip_drink" and rec.get("reason") == "receive_blocked_by_cap":
