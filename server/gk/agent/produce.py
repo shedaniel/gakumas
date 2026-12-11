@@ -38,6 +38,7 @@ from gk.agent.produce_guard import (
     GuardBlocked,
     ProduceGuard,
     _report_from_rust,
+    card_reroll_allowed,
 )
 from gk.agent.scene import El, View, fix_ocr, like, norm
 from gk.exam import _rust, customs, produce_master, produce_pick, resolve, rulelang
@@ -1422,6 +1423,7 @@ class CardPickScreen:
     reroll_el: El | None = None
     recommended_el: El | None = None
     selected_name: str | None = None
+    rerolls_left: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -1430,6 +1432,7 @@ class CardPickScreen:
             "has_confirm": self.confirm_el is not None,
             "confirm_enabled": self.confirm_el is not None and self.confirm_el.state != "dim",
             "has_reroll": self.reroll_el is not None,
+            "rerolls_left": self.rerolls_left,
             "has_recommended": self.recommended_el is not None,
             "selected_name": self.selected_name,
         }
@@ -1647,6 +1650,7 @@ def parse_card_offers(scene: Any, *, card_names: Sequence[str] | None = None) ->
         reroll_el=_el_from_target(v, raw.get("reroll_el")),
         recommended_el=_el_from_target(v, raw.get("recommended_el")),
         selected_name=raw.get("selected_name"),
+        rerolls_left=raw.get("rerolls_left"),
     )
 
 
@@ -2014,6 +2018,9 @@ class ProduceState:
     _applied_sig_item: str = field(default="", repr=False)
     _applied_sig_card: str = field(default="", repr=False)
     drink_cap_skip_pending: bool = False
+    # Skill-card offer rerolls: spent on the current page / over the run (see `_card_offer_decision`).
+    offer_rerolls_page: int = 0
+    offer_rerolls_used: int = 0
     last_week_pick: dict[str, Any] | None = None
     last_change_pick_base: str | None = None
     last_change_pick_point: tuple[float, float] | None = None
@@ -3444,6 +3451,61 @@ def _plan_tokubetsu_shido(
     return result
 
 
+# ───────────────────────────── skill-card offer reroll ─────────────────────────────
+
+def offer_reroll_enabled() -> bool:
+    """Reroll weak skill-card offers (`GK_OFFER_REROLL=0` disables; default on)."""
+    return os.environ.get("GK_OFFER_REROLL", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def offer_rerolls_left(st: ProduceState, cp: CardPickScreen) -> int:
+    """Rerolls we may still spend: the on-screen `あとN回` when read, else a conservative run budget of 1."""
+    if cp.reroll_el is None:
+        return 0
+    if cp.rerolls_left is not None:
+        return max(0, int(cp.rerolls_left))
+    return max(0, 1 - st.offer_rerolls_used)
+
+
+def _offer_decision_summary(d: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        k: (round(d[k], 2) if isinstance(d.get(k), float) else d.get(k))
+        for k in ("action", "best_delta", "ev_reroll", "reserve_cost", "threshold", "rerolls_left", "pool_size", "reason")
+    }
+
+
+def _card_offer_decision(
+    st: ProduceState, cp: CardPickScreen, cand_names: Sequence[str], deals: int, view: View | None = None,
+) -> tuple[list[produce_pick.PickEval], dict[str, Any] | None]:
+    """Rank the offers and (when a free reroll is available) decide take / skip / reroll in Rust.
+
+    A reroll is only considered when the guard's free-reroll gate passes on `view`; a screen that
+    shows any currency/purchase cue or dialog never rerolls (the offers are simply ranked).
+    """
+    allow_skip = cp.skip_el is not None
+    left = offer_rerolls_left(st, cp) if offer_reroll_enabled() else 0
+    if left > 0 and view is not None and not card_reroll_allowed(view)[0]:
+        left = 0
+    if left <= 0 or st.offer_rerolls_page >= 1:
+        return produce_pick.rank_card_picks(st.to_state_cfg(), cand_names, allow_skip=allow_skip, deals=deals), None
+    d = produce_pick.decide_card_offer(
+        st.to_state_cfg(),
+        cand_names,
+        allow_skip=allow_skip,
+        rerolls_left=left,
+        rerolled_this_page=st.offer_rerolls_page,
+        deals=deals,
+    )
+    ranked = [
+        produce_pick.PickEval(r["candidate"], r["mean_score"], r["delta_vs_base"], r["win_rate_vs_base"], r["se"])
+        for r in d.get("ranked") or ()
+    ]
+    ranked.sort(key=lambda e: (e.delta_vs_base, e.mean_score, e.win_rate_vs_base), reverse=True)
+    if not ranked:
+        ranked = produce_pick.rank_card_picks(st.to_state_cfg(), cand_names, allow_skip=allow_skip, deals=deals)
+    return ranked, d
+
+
 def scout_scene(
     scene: Any,
     state: ProduceState | None = None,
@@ -3648,12 +3710,21 @@ def scout_scene(
             }
             return result
         if cand_names:
-            ranked = produce_pick.rank_card_picks(
-                st.to_state_cfg(),
-                cand_names,
-                allow_skip=cp.skip_el is not None,
-                deals=deals,
-            )
+            ranked, offer_decision = _card_offer_decision(st, cp, cand_names, deals, v)
+            if offer_decision is not None and offer_decision["action"] == "reroll" and cp.reroll_el is not None:
+                result["recommendation"] = {
+                    "pick": None,
+                    "action": "reroll_offer",
+                    "reroll": _offer_decision_summary(offer_decision),
+                    "ranked": [_pick_eval_dict(ev) for ev in ranked],
+                }
+                result["planned_tap"] = {
+                    "label": cp.reroll_el.text,
+                    "point": list(cp.reroll_el.centre),
+                    "reason": f"reroll skill card offers ({offer_decision['reason']})",
+                    "card_reroll": True,
+                }
+                return result
             best = ranked[0]
             result["recommendation"] = {
                 "pick": best.candidate,
@@ -3662,7 +3733,10 @@ def scout_scene(
                 "win_rate_vs_base": round(best.win_rate_vs_base, 4),
                 "ranked": [_pick_eval_dict(ev) for ev in ranked],
             }
+            if offer_decision is not None:
+                result["recommendation"]["reroll"] = _offer_decision_summary(offer_decision)
             if best.candidate is None and cp.skip_el is not None:
+                result["recommendation"]["action"] = "skip_card"
                 result["planned_tap"] = {
                     "label": cp.skip_el.text,
                     "point": list(cp.skip_el.centre),
@@ -6037,16 +6111,23 @@ async def guarded_tap(
     allow_unknown_dialog: bool = False,
     state: ProduceState | None = None,
     data_dir: Path | None = None,
+    card_reroll: bool = False,
 ) -> dict[str, Any]:
-    """Run `ProduceGuard.check_tap` before any tap or drag; abort with error step on `GuardBlocked`."""
+    """Run `ProduceGuard.check_tap` before any tap or drag; abort with error step on `GuardBlocked`.
+
+    `card_reroll=True` (the skill-card `再抽選` button) uses the stricter free-reroll gate instead.
+    """
     try:
-        audit = guard.check_tap(
-            view,
-            el.text,
-            reason,
-            allow_cancel=allow_cancel,
-            allow_unknown_dialog=allow_unknown_dialog,
-        )
+        if card_reroll:
+            audit = guard.check_card_reroll(view, reason)
+        else:
+            audit = guard.check_tap(
+                view,
+                el.text,
+                reason,
+                allow_cancel=allow_cancel,
+                allow_unknown_dialog=allow_unknown_dialog,
+            )
     except GuardBlocked as err:
         await r.step(
             f"GUARD BLOCKED [{err.category}]: {err.reason} (matched={err.matched_text!r})",
@@ -7292,6 +7373,7 @@ async def produce_play(r: Run) -> str:
                     drag_to=drag_to,
                     state=state,
                     data_dir=data_dir,
+                    card_reroll=bool(planned.get("card_reroll")),
                 )
                 # Update running deck/drink/consult state after live picks.
                 if not dry_run:
@@ -7311,7 +7393,15 @@ async def produce_play(r: Run) -> str:
                         state.setup_next_stuck_on_preset.clear()
                     if screen != "drink_pick":
                         state.drink_cap_skip_pending = False
-                    if screen == "card_pick" and rec.get("pick"):
+                    if screen == "card_pick" and rec.get("action") == "reroll_offer":
+                        state.offer_rerolls_page += 1
+                        state.offer_rerolls_used += 1
+                        await r.step(
+                            f"rerolled skill card offers ({(rec.get('reroll') or {}).get('reason', '')})"
+                        )
+                    elif screen == "card_pick" and rec.get("action") == "skip_card":
+                        state.offer_rerolls_page = 0
+                    elif screen == "card_pick" and rec.get("pick"):
                         act = rec.get("action")
                         tap_lbl = _clean(str((planned or {}).get("label") or ""))
                         is_confirm_tap = (
@@ -7321,6 +7411,7 @@ async def produce_play(r: Run) -> str:
                         )
                         if is_confirm_tap:
                             state.add_card(str(rec["pick"]))
+                            state.offer_rerolls_page = 0
                     elif screen == "drink_pick":
                         act = rec.get("action")
                         if act == "skip_drink" and rec.get("reason") == "receive_blocked_by_cap":

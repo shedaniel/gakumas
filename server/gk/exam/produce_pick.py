@@ -6,6 +6,7 @@ event-choice scoring to the shared Rust `gk-produce` crate with zero per-candida
 round-trips:
 
     rank_card_picks(state_cfg, candidates, allow_skip=True, deals=32)
+    decide_card_offer(state_cfg, offers, rerolls_left=1, deals=32)   # take / skip / reroll
     rank_upgrades(state_cfg, upgradable, deals=32)
     rank_customs(state_cfg, card_name, variants, deals=32)
     rank_deletions(state_cfg, removable, deals=32)
@@ -288,6 +289,43 @@ def rank_card_picks(
         master=rm,
     )
     return [PickEval(*row) for row in rows]
+
+
+def decide_card_offer(
+    state_cfg: Mapping[str, Any],
+    offers: Sequence[str],
+    *,
+    allow_skip: bool = True,
+    rerolls_left: int = 0,
+    rerolled_this_page: int = 0,
+    deals: int = DEFAULT_DEALS,
+    seed0: int = DEFAULT_SEED0,
+    workers: int | None = None,
+    policy_path: str | Path | None = None,
+    params: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Decide take / skip / reroll for a skill-card offer page in Rust (`gk-produce::reroll`).
+
+    Returns `{action: take|skip|reroll, pick, best_delta, ev_reroll, reserve_cost, threshold,
+    rerolls_left, pool_size, reason, ranked: [PickEval-like dicts for the current offers]}`.
+    With no rerolls left (or the per-page cap hit) it only ranks the offers (no pool rollouts).
+    """
+    mod, lib, spec_json, rm = _stage_payload(state_cfg)
+    model = _rust.resolve_policy_model(policy_path, all_plans=True)
+    return mod.produce_decide_offer_reroll(
+        lib,
+        spec_json,
+        [str(c) for c in offers if c],
+        allow_skip=bool(allow_skip),
+        rerolls_left=max(0, int(rerolls_left)),
+        rerolled_this_page=max(0, int(rerolled_this_page)),
+        deals=max(1, int(deals)),
+        seed0=int(seed0),
+        workers=_rust.rust_workers(workers),
+        model=model,
+        master=rm,
+        params_json=json.dumps(dict(params)) if params else None,
+    )
 
 
 def rank_upgrades(

@@ -284,6 +284,59 @@ def check_tap(
     return entry
 
 
+def card_reroll_allowed(scene: Any) -> tuple[bool, str]:
+    """Non-raising pre-check of the free-reroll gate: `(allowed, reason_if_blocked)`."""
+    raw = _rust.load().guard_check_card_reroll(_scene_to_items(scene), "pre-check")
+    return bool(raw["allowed"]), str(raw.get("block_reason") or "")
+
+
+def check_card_reroll(
+    scene: Any,
+    reason: str = "",
+    *,
+    audit_log: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Strict gate for the skill-card `再抽選` tap (Rust `check_card_reroll_tap`).
+
+    Allows only on the verified skill-card offer screen with no danger, dialog, currency or
+    purchase cue and a bare `再抽選` (optionally `あとN回`) button, so the reroll is provably free
+    (it only spends the limited per-run count). Raises `GuardBlocked` otherwise.
+    """
+    ts = time.time()
+    reason_str = str(reason or "")
+    raw = _rust.load().guard_check_card_reroll(_scene_to_items(scene), reason_str)
+    report = _report_from_rust(raw["report"])
+    category = raw.get("category") or None
+    matched_text = raw.get("matched_text") or None
+    block_reason = raw.get("block_reason") or None
+    entry: dict[str, Any] = {
+        "ts": ts,
+        "decision": str(raw["decision"]),
+        "label": "再抽選",
+        "reason": reason_str,
+        "category": category,
+        "matched_text": matched_text,
+        "block_reason": block_reason,
+        "in_consult_shop": report.in_consult_shop,
+        "screen_summary": report.screen_summary,
+        "categories": list(report.categories),
+    }
+    if audit_log is not None:
+        audit_log.append(entry)
+    if not raw["allowed"]:
+        log.error("GUARD BLOCKED reroll [%s] %s matched=%r", category or "", block_reason or "", matched_text or "")
+        raise GuardBlocked(
+            str(block_reason or "blocked by produce guard"),
+            matched_text=str(matched_text or ""),
+            category=str(category or "danger"),
+            label="再抽選",
+            tap_reason=reason_str,
+            report=report,
+            audit=entry,
+        )
+    return entry
+
+
 class ProduceGuard:
     """Stateful wrapper carrying an audit log for a produce run's taps."""
 
@@ -301,6 +354,9 @@ class ProduceGuard:
 
     def classify(self, scene: Any) -> DangerReport:
         return classify_danger(scene)
+
+    def check_card_reroll(self, scene: Any, reason: str = "") -> dict[str, Any]:
+        return check_card_reroll(scene, reason, audit_log=self.audit_log)
 
     def check_tap(
         self,
