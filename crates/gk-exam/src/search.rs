@@ -271,11 +271,13 @@ pub fn weights_for(s: &State) -> PlanWeights {
 }
 
 pub const LESSON_HP_WEIGHT: f64 = 10.0;
-pub const LESSON_DRINK_WEIGHT: f64 = 2.0;
+pub const LESSON_DRINK_WEIGHT: f64 = 200.0;
+pub const LESSON_VALUE_DRINK_HOLD: f64 = 15.0;
 pub const W_DRINK_HOLD: f64 = 0.5;
 
 /// Terminal utility for produce lessons (`search.lesson_outcome` in Python):
-/// perfect > clear > raw score, rewarding remaining stamina and unused P-drinks once target is hit.
+/// perfect > clear > raw score, rewarding remaining stamina and unused P-drinks
+/// (which carry over to midterm/final exams).
 pub fn lesson_outcome(s: &State) -> f64 {
     let goal = s.perfect_score.or(s.clear_score);
     let rem_drinks = s.remaining_drinks() as f64;
@@ -295,10 +297,13 @@ pub fn lesson_outcome(s: &State) -> f64 {
     }
     if let Some(c) = s.clear_score {
         if s.score >= c {
-            return tier + s.score as f64 + 0.5 * s.stamina as f64 + 0.1 * rem_drinks;
+            return tier
+                + s.score as f64
+                + 0.5 * s.stamina as f64
+                + 0.75 * LESSON_DRINK_WEIGHT * rem_drinks;
         }
     }
-    s.score as f64
+    s.score as f64 + 0.25 * LESSON_DRINK_WEIGHT * rem_drinks
 }
 
 /// Heuristic state value with weights `w` (`search.value`).
@@ -367,7 +372,7 @@ pub fn value(s: &State, w: &PlanWeights) -> f64 {
         if let Some(p) = s.perfect_score {
             est = est.min(p as f64);
         }
-        est += 0.3 * s.stamina as f64 + 0.1 * rem_drinks as f64;
+        est += 0.3 * s.stamina as f64 + LESSON_VALUE_DRINK_HOLD * rem_drinks as f64;
     }
     est
 }
@@ -1192,7 +1197,7 @@ pub fn value_timed(s: &State, w: &PlanWeights) -> f64 {
         if let Some(p) = s.perfect_score {
             est = est.min(p as f64);
         }
-        est += 0.3 * s.stamina as f64 + 0.1 * rem_drinks as f64;
+        est += 0.3 * s.stamina as f64 + LESSON_VALUE_DRINK_HOLD * rem_drinks as f64;
     }
     est
 }
@@ -1203,6 +1208,22 @@ fn rng_unit_f64<R: ExamRng>(rng: &mut R) -> f64 {
     ((rng.next_u64() >> 11) as f64) * (1.0 / ((1u64 << 53) as f64))
 }
 
+/// Legal actions available inside interior rollout steps (`playout` / `playout_with_policy`).
+///
+/// In produce lessons (`s.is_lesson`), P-drinks carry over to later exams (midterm/final),
+/// whereas exam-trained rollout policies (`DistillModel`) treat drinks as free to consume.
+/// Filtering `Action::Drink` out of interior rollout steps (while keeping drinks as root
+/// candidates in `evaluate`/`beam_evaluate`) lets root search cleanly compare "spend a drink
+/// now" against "save all drinks", spending a drink only when needed for a tier jump.
+#[inline]
+fn rollout_actions(s: &State) -> Vec<Action> {
+    let mut acts = legal_actions(s);
+    if s.is_lesson && acts.iter().any(|a| !matches!(a, Action::Drink(_))) {
+        acts.retain(|a| !matches!(a, Action::Drink(_)));
+    }
+    acts
+}
+
 fn lookahead_depth2(c: &State, w: &PlanWeights, seed: u64) -> f64 {
     if !c.turn_over || c.done {
         return value(c, w);
@@ -1211,10 +1232,14 @@ fn lookahead_depth2(c: &State, w: &PlanWeights, seed: u64) -> f64 {
     let mut r = Rng::seed_from_u64(seed);
     end_turn(&mut nxt, &mut r);
     if nxt.done {
-        return nxt.score as f64;
+        return if nxt.is_lesson {
+            lesson_outcome(&nxt)
+        } else {
+            nxt.score as f64
+        };
     }
     let mut best = f64::NEG_INFINITY;
-    for b in legal_actions(&nxt) {
+    for b in rollout_actions(&nxt) {
         let mut d = nxt.clone();
         apply(&mut d, b, &mut r);
         let v = value(&d, w);
@@ -1243,7 +1268,7 @@ pub fn playout<R: ExamRng>(
             }
             continue;
         }
-        let acts = legal_actions(s);
+        let acts = rollout_actions(s);
         if acts.len() == 1 || (eps > 0.0 && rng_unit_f64(rng) < eps) {
             let a = if acts.len() == 1 {
                 acts[0]
@@ -1344,7 +1369,7 @@ pub fn playout_with_policy<R: ExamRng>(
                     }
                     continue;
                 }
-                let acts = legal_actions(s);
+                let acts = rollout_actions(s);
                 if acts.len() == 1 || (eps > 0.0 && rng_unit_f64(rng) < eps) {
                     let a = if acts.len() == 1 {
                         acts[0]
@@ -1406,7 +1431,7 @@ pub fn playout_with_policy<R: ExamRng>(
                     }
                     continue;
                 }
-                let acts = legal_actions(s);
+                let acts = rollout_actions(s);
                 if acts.len() == 1 {
                     apply(s, acts[0], rng);
                     continue;
@@ -3102,11 +3127,16 @@ struct WorldBeamOut {
 fn score_pimc_child(
     node: &mut PimcNode,
     policy: RolloutPolicy<'_>,
+    lesson_mode: bool,
     collect_traces: bool,
     scratch: Option<&mut DistillScratch>,
 ) -> usize {
     if node.state.done {
-        node.score = node.state.score as f64;
+        node.score = if lesson_mode {
+            lesson_outcome(&node.state)
+        } else {
+            node.state.score as f64
+        };
         if collect_traces {
             node.full_trace = node.trace_prefix.clone();
         }
@@ -3126,7 +3156,11 @@ fn score_pimc_child(
         scratch,
         if collect_traces { Some(&mut tr) } else { None },
     );
-    node.score = v;
+    node.score = if lesson_mode {
+        lesson_outcome(&sim_s)
+    } else {
+        v
+    };
     if collect_traces {
         let mut full = Vec::with_capacity(node.trace_prefix.len() + tr.len());
         full.extend_from_slice(&node.trace_prefix);
@@ -3148,6 +3182,8 @@ fn beam_single_world(
     inner_workers: usize,
 ) -> WorldBeamOut {
     let nc = cands.len();
+    let lesson_mode = cfg.objective == Objective::Lesson
+        || (base_state.is_lesson && !matches!(cfg.objective, Objective::Target(_)));
     let mut world_root = base_state.clone();
     {
         let mut drng = Rng::seed_from_u64(world.deck_seed);
@@ -3204,7 +3240,13 @@ fn beam_single_world(
                     };
                     let mut local = 0usize;
                     for n in slice {
-                        local += score_pimc_child(n, policy, cfg.collect_traces, sc.as_mut());
+                        local += score_pimc_child(
+                            n,
+                            policy,
+                            lesson_mode,
+                            cfg.collect_traces,
+                            sc.as_mut(),
+                        );
                     }
                     used_ref.fetch_add(local, Ordering::Relaxed);
                 }));
@@ -3216,7 +3258,13 @@ fn beam_single_world(
         total_rollouts += used.load(Ordering::Relaxed);
     } else {
         for n in &mut root_nodes {
-            total_rollouts += score_pimc_child(n, policy, cfg.collect_traces, scratch.as_mut());
+            total_rollouts += score_pimc_child(
+                n,
+                policy,
+                lesson_mode,
+                cfg.collect_traces,
+                scratch.as_mut(),
+            );
         }
     }
 
@@ -3358,8 +3406,13 @@ fn beam_single_world(
                                     break;
                                 }
                             }
-                            local +=
-                                score_pimc_child(child, policy, cfg.collect_traces, sc.as_mut());
+                            local += score_pimc_child(
+                                child,
+                                policy,
+                                lesson_mode,
+                                cfg.collect_traces,
+                                sc.as_mut(),
+                            );
                         }
                         used_ref.fetch_add(local, Ordering::Relaxed);
                     }));
@@ -3380,8 +3433,13 @@ fn beam_single_world(
                         break;
                     }
                 }
-                total_rollouts +=
-                    score_pimc_child(child, policy, cfg.collect_traces, scratch.as_mut());
+                total_rollouts += score_pimc_child(
+                    child,
+                    policy,
+                    lesson_mode,
+                    cfg.collect_traces,
+                    scratch.as_mut(),
+                );
             }
             if aborted {
                 break;
@@ -3598,8 +3656,14 @@ fn score_shared_node(
     let mut rollouts = 0usize;
 
     if let Some(ref st) = node.state {
+        let lesson_mode =
+            obj == Objective::Lesson || (st.is_lesson && !matches!(obj, Objective::Target(_)));
         if st.done {
-            let v = st.score as f64;
+            let v = if lesson_mode {
+                lesson_outcome(st)
+            } else {
+                st.score as f64
+            };
             for _ in 0..nw {
                 node.scores.push(v);
                 if collect_traces {
@@ -3631,7 +3695,7 @@ fn score_shared_node(
                 if collect_traces { Some(&mut tr) } else { None },
             );
             rollouts += 1;
-            node.scores.push(v);
+            node.scores.push(if lesson_mode { lesson_outcome(&c) } else { v });
             if collect_traces {
                 let mut full = Vec::with_capacity(node.trace_prefix.len() + tr.len());
                 full.extend_from_slice(&node.trace_prefix);
@@ -3640,6 +3704,8 @@ fn score_shared_node(
             }
         }
     } else if let Some((ref pstate, act, ref forced, ref tp, pknown)) = node.frontier_parent {
+        let lesson_mode = obj == Objective::Lesson
+            || (pstate.is_lesson && !matches!(obj, Objective::Target(_)));
         for ew in eval_worlds {
             let mut c = pstate.clone();
             c.known = pknown.min(c.deck.len());
@@ -3669,7 +3735,7 @@ fn score_shared_node(
                 if collect_traces { Some(&mut tr) } else { None },
             );
             rollouts += 1;
-            node.scores.push(v);
+            node.scores.push(if lesson_mode { lesson_outcome(&c) } else { v });
             if collect_traces {
                 let mut full = Vec::with_capacity(tp.len() + tr.len());
                 full.extend_from_slice(tp);

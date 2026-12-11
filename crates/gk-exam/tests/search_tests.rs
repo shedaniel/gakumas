@@ -10,7 +10,7 @@ use gk_exam::{
 };
 use gk_rules::{
     Card, CardFlag, CardRule, CardType, CmpOp, Cond, Cost, Effect, Resource, ValueSource,
-    load_cards,
+    load_cards, load_drinks,
 };
 
 fn mk_card(name: &str, plan: &str, cost: i32, effects: Vec<Effect>) -> Card {
@@ -1035,4 +1035,189 @@ fn beam_respects_budget_and_handles_straddling_reshuffle_u() {
     for a in &res.actions {
         assert!(a.rollouts >= 1, "every legal action must have >= 1 sample");
     }
+}
+
+/// Synthetic Q-model that strongly rewards higher raw score (`dense[0]`) and ignores remaining
+/// drinks — mimicking exam-trained `q_v2.npz` inside rollouts.
+fn make_score_greedy_distill_model() -> DistillModel {
+    let mut w1 = vec![0.0f32; (N_DENSE + 6) * 4];
+    // dense[0] is score/1000; route it positively into hidden unit 0.
+    w1[0] = 2.0;
+    let weights = DistillWeightsJson {
+        names: vec!["?".into()],
+        emb: vec![0.0, 0.0],
+        emb_dim: 2,
+        w1,
+        b1: vec![0.0; 4],
+        w2: vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        b2: vec![0.0, 0.0],
+        w3: vec![1.0, 0.0],
+        b3: 0.0,
+        mu: vec![0.0; N_DENSE],
+        sd: vec![1.0; N_DENSE],
+        ymu: 0.0,
+        ysd: 100.0,
+        qmode: true,
+    };
+    DistillModel::from_json_bytes(&serde_json::to_vec(&weights).unwrap()).unwrap()
+}
+
+#[test]
+fn lesson_conserves_p_drinks_when_cards_reach_perfect() {
+    let rules_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../server/gk/exam/rules");
+    let drinks = load_drinks(&rules_dir).expect("load real drinks");
+
+    // 4-turn lesson, clear=80, perfect=120: 3 card plays of 45 score (cost 4 HP each) comfortably
+    // reach 135 >= 120 without touching either P-drink, even though drinking would save HP or
+    // boost raw score.
+    let deck: Vec<Card> = (0..6)
+        .map(|i| mk_card(&format!("hit_{i}"), "センス", 4, vec![score_eff(45)]))
+        .collect();
+    let mut rng = Rng::seed_from_u64(42);
+    let mut s = new_state(&deck, &[1.0; 4], 30, &mut rng, None, None, true);
+    s.set_lesson(Some(80), Some(120));
+    s.set_drinks(&[
+        drinks["フレッシュビネガー"].clone(),
+        drinks["初星ホエイプロテイン"].clone(),
+        drinks["初星水"].clone(),
+    ]);
+
+    let cfg = SearchConfig {
+        max_rollouts: Some(64),
+        objective: Objective::Lesson,
+        seed: 11,
+        ..Default::default()
+    };
+    let res_heur = evaluate(&s, &cfg, None);
+    assert!(
+        !matches!(res_heur.best_action, Action::Drink(_)),
+        "heuristic lesson search should conserve drinks when cards reach perfect, got {:?}",
+        res_heur.best_action
+    );
+
+    let model = make_score_greedy_distill_model();
+    let res_distill = evaluate(&s, &cfg, Some(&model));
+    assert!(
+        !matches!(res_distill.best_action, Action::Drink(_)),
+        "distilled lesson search should conserve drinks when cards reach perfect, got {:?}",
+        res_distill.best_action
+    );
+
+    // Deterministic beam (known deck, e.g. small early-week lesson) must also conserve drinks.
+    s.known = s.deck.len();
+    let bcfg = BeamConfig {
+        max_rollouts: Some(64),
+        objective: Objective::Lesson,
+        width: 16,
+        depth: 4,
+        seed: 11,
+        ..Default::default()
+    };
+    let res_beam = beam_evaluate(&s, &bcfg, Some(&model));
+    assert!(
+        !matches!(res_beam.best_action, Action::Drink(_)),
+        "beam lesson search should conserve drinks when cards reach perfect, got {:?}",
+        res_beam.best_action
+    );
+}
+
+#[test]
+fn lesson_uses_p_drink_when_needed_for_tier_jump() {
+    let rules_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../server/gk/exam/rules");
+    let drinks = load_drinks(&rules_dir).expect("load real drinks");
+
+    // 1. CLEAR -> PERFECT jump: 1 turn left, mult=2.0, card gives 50*2=100 (< perfect=120),
+    //    drinking 初星水 (+10*2=20) before playing reaches 120 == perfect!
+    let deck = vec![mk_card("hit", "センス", 2, vec![score_eff(50)])];
+    let mut rng = Rng::seed_from_u64(7);
+    let mut s = new_state(&deck, &[2.0], 30, &mut rng, None, None, true);
+    s.set_lesson(Some(80), Some(120));
+    s.set_drinks(&[drinks["初星水"].clone()]);
+
+    let cfg = SearchConfig {
+        max_rollouts: Some(32),
+        objective: Objective::Lesson,
+        seed: 7,
+        ..Default::default()
+    };
+    let res_heur = evaluate(&s, &cfg, None);
+    assert_eq!(
+        res_heur.best_action,
+        Action::Drink(0),
+        "lesson search must use drink to jump from CLEAR to PERFECT"
+    );
+
+    let model = make_score_greedy_distill_model();
+    let res_distill = evaluate(&s, &cfg, Some(&model));
+    assert_eq!(
+        res_distill.best_action,
+        Action::Drink(0),
+        "distilled lesson search must use drink to jump from CLEAR to PERFECT"
+    );
+
+    let bcfg = BeamConfig {
+        max_rollouts: Some(32),
+        objective: Objective::Lesson,
+        width: 8,
+        depth: 3,
+        seed: 7,
+        ..Default::default()
+    };
+    let res_beam = beam_evaluate(&s, &bcfg, Some(&model));
+    assert_eq!(
+        res_beam.best_action,
+        Action::Drink(0),
+        "beam lesson search must use drink to jump from CLEAR to PERFECT"
+    );
+
+    // 2. FAIL -> CLEAR jump: card gives 35*2=70 (< clear=80), 初星水 gives +20 -> 90 >= 80.
+    let deck2 = vec![mk_card("small_hit", "センス", 2, vec![score_eff(35)])];
+    let mut s2 = new_state(&deck2, &[2.0], 30, &mut rng, None, None, true);
+    s2.set_lesson(Some(80), Some(120));
+    s2.set_drinks(&[drinks["初星水"].clone()]);
+    let res2 = evaluate(&s2, &cfg, Some(&model));
+    assert_eq!(
+        res2.best_action,
+        Action::Drink(0),
+        "lesson search must use drink to jump from FAIL to CLEAR"
+    );
+}
+
+#[test]
+fn exam_still_uses_p_drinks_aggressively() {
+    let rules_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../server/gk/exam/rules");
+    let drinks = load_drinks(&rules_dir).expect("load real drinks");
+
+    // In exams (is_lesson == false), P-drinks do not carry over and must still be spent
+    // aggressively for higher exam score (both heuristic and distilled).
+    let deck = vec![
+        mk_card("hit_a", "センス", 2, vec![score_eff(20)]),
+        mk_card("hit_b", "センス", 2, vec![score_eff(20)]),
+        mk_card("hit_c", "センス", 2, vec![score_eff(20)]),
+    ];
+    let mut rng = Rng::seed_from_u64(19);
+    let mut s = new_state(&deck, &[2.0, 2.0], 30, &mut rng, None, None, true);
+    assert!(!s.is_lesson);
+    s.set_drinks(&[drinks["初星ホエイプロテイン"].clone()]);
+
+    let cfg = SearchConfig {
+        max_rollouts: Some(48),
+        objective: Objective::Mean,
+        seed: 19,
+        ..Default::default()
+    };
+    let res_heur = evaluate(&s, &cfg, None);
+    assert_eq!(
+        res_heur.best_action,
+        Action::Drink(0),
+        "exam heuristic search should still spend P-drink for extra play & higher score"
+    );
+
+    let model = make_score_greedy_distill_model();
+    let res_distill = evaluate(&s, &cfg, Some(&model));
+    assert_eq!(
+        res_distill.best_action,
+        Action::Drink(0),
+        "exam distilled search should still spend P-drink for extra play & higher score"
+    );
 }
