@@ -231,6 +231,9 @@ pub struct MasterCardRow {
     pub kind: String,
     #[serde(default, deserialize_with = "null_default")]
     pub rarity: String,
+    /// The card's text lines (the family pools of the offer model read them).
+    #[serde(default, deserialize_with = "null_default")]
+    pub lines: Vec<String>,
 }
 
 /// The id segment that tells where a skill card comes from: `act` / `men` (the random reward
@@ -289,6 +292,12 @@ impl MasterCardIndex {
             .filter(|(id, _)| is_offer_pool_id(id))
             .map(|(_, r)| r.name.clone())
             .collect()
+    }
+
+    /// Text lines of the base card called `name`.
+    pub fn lines_of(&self, name: &str) -> Option<&[String]> {
+        let id = self.id_by_name.get(name)?;
+        self.by_id.get(id).map(|r| r.lines.as_slice())
     }
 
     pub fn name_of(&self, id: &str) -> Option<&str> {
