@@ -3061,6 +3061,8 @@ def scout_scene(
             if is_retry_confirm_modal
             else ("決定", "決定する")
             if is_memory_photo_save_modal
+            else ("閉じる", "キャンセル", "OK", "次へ", "決定", "決定する")
+            if modal_title == "Pドリンク詳細"
             else ("閉じる", "OK", "次へ", "決定", "決定する")
             if is_detail_modal
             else ("はい", "OK", "決定", "決定する")

@@ -6916,6 +6916,32 @@ def test_android_week3_katsudo_pdrink_banner_and_drink_pick_fallback():
     assert guard.check_tap(v_bare, rep_b["planned_tap"]["label"], rep_b["planned_tap"]["reason"])["decision"] == "allow"
 
 
+def test_battle_pdrink_detail_modal_resume_taps_cancel_not_use():
+    """When `produce-play` resumes mid-battle onto an open `Pドリンク詳細` modal (`X キャンセル` + `使う`,
+    as captured on live Android Week 10 中間試験 T2), `scout_scene` must close it via `X キャンセル`
+    so the next tick immediately hands off to `road.play_battle`."""
+    guard = ProduceGuard()
+    # Exact `/api/scene` payload from live Android `/tmp/midterm_t2_stuck.jpg`.
+    v_modal = _view(
+        _el("button", "Pドリンク詳細", 0.063, 0.6667, 0.8759, 0.0479, state="dim"),
+        _el("button", "捨てる", 0.7463, 0.7302, 0.1574, 0.0323, state="dim"),
+        _el("button", "初星水", 0.0963, 0.7354, 0.1611, 0.0906, state="secondary"),
+        _el("button", "X キャンセル", 0.1463, 0.8823, 0.3352, 0.0563, state="secondary"),
+        _el("button", "使う", 0.5185, 0.8833, 0.3352, 0.0583, state="primary"),
+        _el("text", "初星水", 0.2704, 0.7354, 0.1296, 0.0302),
+        _el("text", "スコア+10", 0.2759, 0.7792, 0.163, 0.0208),
+        ts=1796970963.88,
+    )
+    rep = produce.scout_scene(v_modal, guard=guard)
+    assert rep["screen"] == "setup_modal"
+    assert rep["recommendation"]["action"] == "dismiss_setup_modal"
+    assert rep["planned_tap"] is not None
+    assert "キャンセル" in rep["planned_tap"]["label"]
+    assert "使う" not in rep["planned_tap"]["label"]
+    assert guard.check_tap(v_modal, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+
+
 
 
 

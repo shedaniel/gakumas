@@ -1723,7 +1723,7 @@ def test_play_battle_wrong_lifts_never_confirms_wrong_card_and_returns_deck_item
     async def fake_select_card(r, x, meant, cat):
         if meant == "ラブリーウインク":
             selects.append((float(x), meant, "wrong"))
-            return ("wrong", "タイミングの基本")
+            return ("wrong", "未知カードXYZ")
         selects.append((float(x), meant, "ok"))
         return ("ok", meant)
 
@@ -3166,6 +3166,309 @@ def test_landed_ignores_upward_turns_left_misread_and_single_frame_hand_flicker(
     seq2 = iter([{"turns_left": 2, "hand": hand3, "skip": True, "select": False, "frame": blank}])
     monkeypatch.setattr(road, "read_hud", lambda r, names: asyncio.sleep(0, result=next(seq2)))
     assert asyncio.run(road._landed(SimpleNamespace(), ["覚醒", "ステップの基本+", "国民的アイドル"], sig)) is True
+
+
+def test_use_drink_finds_use_on_live_android_modal_and_dismisses_cancel_when_missing(monkeypatch):
+    """Regression for live Android Week 10 中間試験 T2 P-drink modal:
+    1) `use_drink` waits >=5s and confirms `使う` on the exact SafeArea-shifted `Pドリンク詳細` scene.
+    2) When `使う` is absent/dim, `use_drink` taps `X キャンセル` (not neutral backdrop) so the modal never hangs `wait_ready`.
+    3) When the first `_scene` times out on a stale pre-modal `service.view`, the fresh check still catches and dismisses it."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from gk.agent.scene import El, View
+
+    async def fake_nap(r, secs):
+        return None
+
+    monkeypatch.setattr(road, "nap", fake_nap)
+
+    # Exact `/api/scene` elements captured from live Android `/tmp/midterm_t2_stuck.jpg`.
+    live_modal_with_use = View([
+        El("button", (0.063, 0.6667, 0.8759, 0.0479), "Pドリンク詳細", state="dim"),
+        El("button", (0.7463, 0.7302, 0.1574, 0.0323), "捨てる", state="dim"),
+        El("button", (0.0963, 0.7354, 0.1611, 0.0906), "初星水", state="secondary"),
+        El("button", (0.1463, 0.8823, 0.3352, 0.0563), "X キャンセル", state="secondary"),
+        El("button", (0.5185, 0.8833, 0.3352, 0.0583), "使う", state="primary"),
+        El("text", (0.2704, 0.7354, 0.1296, 0.0302), "初星水"),
+        El("text", (0.2759, 0.7792, 0.163, 0.0208), "スコア+10"),
+    ], 100.0)
+
+    # Case 1: Live Android modal with active `使う` button.
+    seen_timeouts: list[float] = []
+    taps1: list[str] = []
+    pokes1: list[tuple[int, int]] = []
+
+    async def poke1(x, y):
+        pokes1.append((round(x), round(y)))
+
+    async def tap1(el, reason=""):
+        taps1.append(el.text)
+
+    async def scene1(pred, desc, timeout=5.0):
+        if "confirm" in desc:
+            seen_timeouts.append(timeout)
+            assert pred(live_modal_with_use)
+            return live_modal_with_use
+        return View([], 101.0)
+
+    r1 = SimpleNamespace(poke=poke1, tap=tap1, _scene=scene1, service=SimpleNamespace(view=None))
+    assert asyncio.run(road.use_drink(r1, 0, "初星水", coord=(49, 899))) is True
+    assert seen_timeouts and seen_timeouts[0] >= 5.0
+    assert pokes1 == [(49, 899)]
+    assert taps1 == ["使う"]
+
+    # Case 2: Modal opens with dimmed `使う` and active `X キャンセル` -> must tap `X キャンセル`, not backdrop.
+    live_modal_dim_use = View([
+        El("button", (0.063, 0.6667, 0.8759, 0.0479), "Pドリンク詳細", state="dim"),
+        El("button", (0.1463, 0.8823, 0.3352, 0.0563), "X キャンセル", state="secondary"),
+        El("button", (0.5185, 0.8833, 0.3352, 0.0583), "使う", state="dim"),
+    ], 102.0)
+    taps2: list[str] = []
+    pokes2: list[tuple[int, int]] = []
+
+    async def poke2(x, y):
+        pokes2.append((round(x), round(y)))
+
+    async def tap2(el, reason=""):
+        taps2.append(el.text)
+
+    async def scene2(pred, desc, timeout=5.0):
+        assert pred(live_modal_dim_use)
+        return live_modal_dim_use
+
+    r2 = SimpleNamespace(poke=poke2, tap=tap2, _scene=scene2, service=SimpleNamespace(view=None))
+    assert asyncio.run(road.use_drink(r2, 0, "初星水", coord=(49, 899))) is False
+    assert pokes2 == [(49, 899)]
+    assert taps2 == ["X キャンセル"]
+
+    # Case 3: First `_scene` times out while `service.view` is stale pre-modal; fresh dismiss check catches modal.
+    taps3: list[str] = []
+    pokes3: list[tuple[int, int]] = []
+
+    async def poke3(x, y):
+        pokes3.append((round(x), round(y)))
+
+    async def tap3(el, reason=""):
+        taps3.append(el.text)
+
+    async def scene3(pred, desc, timeout=5.0):
+        if "confirm" in desc:
+            raise TimeoutError("slow ADB popup")
+        if "dismiss check" in desc:
+            return live_modal_dim_use
+        return View([], 104.0)
+
+    r3 = SimpleNamespace(
+        poke=poke3,
+        tap=tap3,
+        _scene=scene3,
+        service=SimpleNamespace(view=View([El("text", (0.1, 0.1, 0.2, 0.05), "battle")], 99.0)),
+    )
+    assert asyncio.run(road.use_drink(r3, 0, "初星水", coord=(49, 899))) is False
+    assert pokes3 == [(49, 899)]
+    assert taps3 == ["X キャンセル"]
+
+
+def test_wait_ready_dismisses_stale_pdrink_detail_modal(monkeypatch):
+    """If `Pドリンク詳細` is left open (or present on battle resume), `_wait_ready` taps `X キャンセル` to clear it."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from gk.agent.scene import El, View
+
+    modal_view = View([
+        El("button", (0.063, 0.6667, 0.8759, 0.0479), "Pドリンク詳細", state="dim"),
+        El("button", (0.1463, 0.8823, 0.3352, 0.0563), "X キャンセル", state="secondary"),
+        El("button", (0.5185, 0.8833, 0.3352, 0.0583), "使う", state="primary"),
+    ], 10.0)
+    blurred_hud = {
+        "turns_left": None, "mult": None, "type": "da", "hp": None, "genki": None, "score": None,
+        "hand": [], "select": False, "skip": False, "rivals": [None] * 7, "frame": None,
+    }
+    clean_hud = {
+        "turns_left": 8, "mult": 897, "type": "da", "hp": 36, "genki": 0, "score": 0,
+        "hand": [("視線の基本", 116.0), ("ステップの基本", 270.0)], "select": False, "skip": True,
+        "rivals": [], "frame": None,
+    }
+    dismissed = False
+    tapped: list[str] = []
+
+    async def fake_read_hud(r, names):
+        return clean_hud if dismissed else blurred_hud
+
+    async def fake_skip_changes(r, limit, shown):
+        return False
+
+    async def fake_nap(r, secs):
+        return None
+
+    async def fake_scene(timeout=10):
+        return modal_view
+
+    async def fake_tap(el, why=""):
+        nonlocal dismissed
+        tapped.append(el.text)
+        if "キャンセル" in el.text:
+            dismissed = True
+
+    monkeypatch.setattr(road, "read_hud", fake_read_hud)
+    monkeypatch.setattr(road, "skip_changes", fake_skip_changes)
+    monkeypatch.setattr(road, "nap", fake_nap)
+
+    r = SimpleNamespace(scene=fake_scene, tap=fake_tap)
+    hud = asyncio.run(road._wait_ready(r, ["視線の基本", "ステップの基本"], timeout=10))
+    assert hud is not None
+    assert tapped == ["X キャンセル"]
+    assert [n for n, _ in hud["hand"]] == ["視線の基本", "ステップの基本"]
+
+
+def test_play_battle_wrong_lift_updates_verified_slot_and_researches(tmp_path, monkeypatch):
+    """Regression for Week 10 中間試験 T2 (`lifted 視線の基本, not 思考の基本` loop):
+    When hand-row OCR repeatedly misreads slot x=116 as `思考の基本`, lifting it reads `視線の基本`
+    from the crisp tooltip; `play_battle` must remember `(116, 視線の基本)` for the turn and
+    immediately re-search with `視線の基本` instead of looping on `思考の基本`."""
+    import asyncio
+    import json
+    from types import SimpleNamespace
+
+    from gk.agent.scene import El, View
+    from gk.exam import search
+
+    (tmp_path / "zukan").mkdir()
+    (tmp_path / "zukan" / "zukan.json").write_text(json.dumps({"kinds": {"item": []}}))
+    (tmp_path / "road" / "stages").mkdir(parents=True)
+    (tmp_path / "road" / "traces").mkdir(parents=True)
+    (tmp_path / "logs").mkdir(parents=True)
+
+    deck = ["視線の基本", "ステップの基本", "表現の基本", "思考の基本", "アピールの基本", "ポーズの基本"]
+    # Blurry hand-row OCR keeps misreading x=116.0 as 思考の基本.
+    misread_hand = [("思考の基本", 116.0), ("ステップの基本", 270.0), ("表現の基本", 424.0)]
+
+    async def fake_read_piles(r, cat, items):
+        return {
+            "手札": ["視線の基本", "ステップの基本", "表現の基本"],
+            "山札": deck[3:],
+            "捨札": [],
+            "除外": [],
+            "counts": {},
+            "items": {},
+        }
+
+    async def fake_read_customs(r, piles, deck_, zukan):
+        return {}
+
+    async def fake_read_schedule(r, n):
+        return {"current": 1, "pct": {"vo": 884, "da": 897, "vi": 1221}, "later": {1: "da", 2: "vi"},
+                "events": {}, "pass_rank": None}
+
+    async def fake_read_statuses(r):
+        return {}
+
+    async def fake_master_check(r, config):
+        return config
+
+    async def fake_nap(r, secs):
+        return None
+
+    searched_hands: list[list[str]] = []
+
+    def fake_evaluate(s, budget=1.0, rng=None, max_rollouts=None, target=None, solver=None, workers=None, objective=None):
+        names_in_hand = [s.cards[i].name for i in s.hand]
+        searched_hands.append(names_in_hand)
+        out = {}
+        for idx in s.hand:
+            name = s.cards[idx].name
+            # Rank 思考の基本 highest if present, else 視線の基本 highest.
+            val = 1748.0 if name == "思考の基本" else (1600.0 if name == "視線の基本" else 1400.0)
+            out[idx] = (val, 10)
+        out[road.sim.REST] = (0.0, 10)
+        return out
+
+    selects: list[tuple[float, str, str]] = []
+
+    async def fake_poke(x, y):
+        return None
+
+    async def fake_select_card(r, x, meant, cat):
+        if abs(x - 116.0) < 20.0:
+            verdict = "ok" if meant == "視線の基本" else "wrong"
+            selects.append((float(x), meant, verdict))
+            return (verdict, "視線の基本")
+        if abs(x - 270.0) < 20.0:
+            selects.append((float(x), meant, "wrong"))
+            return ("wrong", "ステップの基本")
+        selects.append((float(x), meant, "wrong"))
+        return ("wrong", "表現の基本")
+
+    async def fake_landed(r, names, sig):
+        return True
+
+    async def fake_skip_changes(r, limit, shown):
+        return True
+
+    hud_t1 = {
+        "turns_left": 8, "mult": 897, "type": "da", "hp": 36, "genki": 0, "score": 0,
+        "hand": misread_hand, "rivals": [], "hand_count": 3, "hand_partial": False, "frame": None,
+    }
+    # 2 setup reads + 1 wrong lift + 1 corrected play (視線の基本) + end
+    huds = iter([hud_t1, hud_t1, hud_t1, hud_t1, None])
+
+    async def fake_wait_ready(r, names, timeout=60, allow_empty=False):
+        return next(huds, None)
+
+    monkeypatch.setattr(search, "evaluate", fake_evaluate)
+    monkeypatch.setattr(road, "read_piles", fake_read_piles)
+    monkeypatch.setattr(road, "read_customs", fake_read_customs)
+    monkeypatch.setattr(road, "read_schedule", fake_read_schedule)
+    monkeypatch.setattr(road, "read_statuses", fake_read_statuses)
+    monkeypatch.setattr(road, "master_check", fake_master_check)
+    monkeypatch.setattr(road, "select_card", fake_select_card)
+    monkeypatch.setattr(road, "landed", fake_landed)
+    monkeypatch.setattr(road, "skip_changes", fake_skip_changes)
+    monkeypatch.setattr(road, "wait_ready", fake_wait_ready)
+    monkeypatch.setattr(road, "nap", fake_nap)
+
+    done_view = View([
+        El("text", (0.2, 0.25, 0.6, 0.08), "CLEAR"),
+        El("text", (0.2, 0.40, 0.6, 0.06), "試験終了"),
+    ], 10.0)
+    steps: list[str] = []
+
+    async def step(text, kind="info"):
+        steps.append(text)
+
+    async def send(msg):
+        pass
+
+    async def scene(pred=None, desc="", timeout=12.0):
+        return done_view
+
+    async def _scene(pred, desc, timeout=12.0):
+        return View([], 1.0)
+
+    r = SimpleNamespace(
+        args={"idol": "葛城リーリヤ", "fast": "1"},
+        road_stage=None,
+        road_trace="test-verified-slot.jsonl",
+        service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path), send=send, reader=None),
+        step=step,
+        poke=fake_poke,
+        scene=scene,
+        _scene=_scene,
+    )
+    asyncio.run(road.play_battle(r, budget=0.1, drinks=[], is_lesson=False))
+
+    # First search saw the misread hand; second search immediately saw the tooltip-verified 視線の基本!
+    assert len(searched_hands) == 2
+    assert "思考の基本" in searched_hands[0]
+    assert "視線の基本" in searched_hands[1]
+    assert "思考の基本" not in searched_hands[1]
+    # 思考の基本 was only attempted once (no repeat mismatch loop), then 視線の基本 lifted ok on x=116!
+    assert sum(1 for x, meant, v in selects if abs(x - 116.0) < 20.0 and meant == "思考の基本") == 1
+    assert any(abs(x - 116.0) < 20.0 and meant == "視線の基本" and v == "ok" for x, meant, v in selects)
+    assert any("updating slot x 116 to 視線の基本" in s for s in steps)
+
 
 
 

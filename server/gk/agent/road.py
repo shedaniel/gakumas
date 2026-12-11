@@ -1925,6 +1925,49 @@ def lift_verdict(title: str | None, meant: str, names: list[str]) -> str:
     return "wrong" if score >= 0.7 and mine < score - 0.15 else "unknown"
 
 
+def resolve_tooltip_card(title: str | None, names: list[str], catalogue: list[str]) -> str | None:
+    """Resolve a crisp lifted-card tooltip title to a canonical card name, preferring deck `names`."""
+    if not title:
+        return None
+    deck_got, deck_score = best_name(title, names, 0.7)
+    cat_got, cat_score = best_name(title, catalogue, 0.7)
+    if deck_got is not None and cat_got is not None:
+        if name_key(deck_got).rstrip("+") == name_key(cat_got).rstrip("+"):
+            return deck_got
+        return cat_got if cat_score > deck_score + 0.05 else deck_got
+    return deck_got or cat_got
+
+
+def apply_verified_slots(
+    hand: list[tuple[str, float]],
+    verified_slots: list[tuple[float, str]],
+    tol: float = 35.0,
+) -> list[tuple[str, float]]:
+    """Override blurry hand-row OCR labels with crisp lifted-tooltip identities verified this turn."""
+    if not hand or not verified_slots:
+        return hand
+    out: list[tuple[str, float]] = []
+    for name, x in hand:
+        match = min(
+            ((abs(x - vx), vname) for vx, vname in verified_slots if abs(x - vx) <= tol),
+            key=lambda pair: pair[0],
+            default=None,
+        )
+        out.append((match[1] if match is not None else name, x))
+    return out
+
+
+def record_verified_slot(
+    verified_slots: list[tuple[float, str]],
+    x: float,
+    card_name: str,
+    tol: float = 35.0,
+) -> None:
+    """Remember a tooltip-verified `(x, card_name)` for the current turn, replacing any prior entry near `x`."""
+    verified_slots[:] = [(vx, vn) for vx, vn in verified_slots if abs(vx - x) > tol]
+    verified_slots.append((float(x), card_name))
+
+
 async def select_card(r: Run, x: float, meant: str, names: list[str]) -> tuple[str, str | None]:
     """Tap the card at x once: it lifts and opens its detail box. Read the box's title as soon as the box shows
     (a crop of the frame, one OCR call) and return (lift_verdict, the title read). Returns no sooner than
@@ -2319,6 +2362,8 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
             await pick_choice(r, v)  # a 「手札を1枚まで選択し…」 popup: 決定 does nothing until a card is picked
         elif b := v.find("決定", ("button",)) or (is_turn_end_modal(v) and v.find("はい", ("button",))):
             await r.tap(b, "confirm")
+        elif v.find("Pドリンク詳細") and (b := _drink_modal_close_btn(v)):
+            await r.tap(b, "dismiss stale P-drink modal")
         elif hud["skip"] and not hud["hand"] and v.find("SELECT"):  # a lone selected card: SELECT hides its label
             await r.poke(270, 250)  # the stage, away from the cards: deselects
         else:
@@ -2612,6 +2657,39 @@ def retire_trace_row(m: Mirror, hud: dict, hand: list[tuple[str, float]], st: di
             "sim_before": state, "sim_after": state, **({"misplay": misplay} if misplay else {})}
 
 
+def _drink_modal_use_btn(v: View | None) -> El | None:
+    """Return the active `使う` button on a P-drink confirmation modal, if present."""
+    if v is None:
+        return None
+    btn = v.find("使う", ("button",)) or v.find("使う")
+    if btn is not None and btn.state != "dim":
+        return btn
+    return None
+
+
+def _drink_modal_close_btn(v: View | None) -> El | None:
+    """Return the `閉じる` / `キャンセル` dismiss button on a P-drink modal, if present."""
+    if v is None:
+        return None
+    return (
+        v.find("閉じる", ("button",))
+        or v.find("キャンセル", ("button",))
+        or v.find("閉じる")
+        or v.find("キャンセル")
+    )
+
+
+def _is_drink_modal_view(v: View | None) -> bool:
+    """Whether `v` shows the P-drink detail/confirmation modal."""
+    if v is None:
+        return False
+    return bool(
+        _drink_modal_use_btn(v)
+        or _drink_modal_close_btn(v)
+        or v.find("Pドリンク詳細")
+    )
+
+
 async def use_drink(
     r: Run,
     slot: int,
@@ -2624,7 +2702,7 @@ async def use_drink(
     """Tap P-drink `slot` at `coord` and confirm `使う` (plus any secondary `決定` confirmation modal).
 
     Does NOT end the turn; returns True once `使う` has been tapped, False if the confirm button did not appear
-    (after dismissing any open drink tooltip cleanly).
+    (after dismissing any open drink tooltip/modal cleanly).
     """
     if guard is not None:
         v0 = cur_view
@@ -2636,29 +2714,29 @@ async def use_drink(
     confirm_view: View | None = None
     try:
         confirm_view = await r._scene(
-            lambda v: bool(v.find("使う", ("button",)) or v.find("使う")),
+            _is_drink_modal_view,
             "P-drink confirm",
-            2.5,
+            5.5,
         )
     except Exception:  # noqa: BLE001 - timeout/Failed when confirm popup never appears
         confirm_view = getattr(getattr(r, "service", None), "view", None)
-    use_btn = (
-        (confirm_view.find("使う", ("button",)) or confirm_view.find("使う"))
-        if confirm_view is not None
-        else None
-    )
+        if not _is_drink_modal_view(confirm_view):
+            try:
+                confirm_view = await r._scene(lambda v: True, "P-drink dismiss check", 2.0)
+            except Exception:  # noqa: BLE001
+                confirm_view = getattr(getattr(r, "service", None), "view", None)
+    use_btn = _drink_modal_use_btn(confirm_view)
     if use_btn is None:
-        # Dismiss any open P-drink tooltip/info popup cleanly so the next card play is unobstructed.
-        close_btn = (
-            (confirm_view.find("閉じる", ("button",)) or confirm_view.find("キャンセル", ("button",)))
-            if confirm_view is not None
-            else None
-        )
-        if close_btn is not None and hasattr(r, "tap"):
-            await r.tap(close_btn, f"dismiss P-drink popup ({drink_name})")
+        # Dismiss any open P-drink tooltip/modal cleanly so the next card play is unobstructed.
+        close_btn = _drink_modal_close_btn(confirm_view)
+        if close_btn is not None:
+            if hasattr(r, "tap"):
+                await r.tap(close_btn, f"dismiss P-drink popup ({drink_name})")
+            else:
+                await r.poke(round(close_btn.centre[0] * W), round(close_btn.centre[1] * H))
         else:
             await r.poke(270, 250)
-        await nap(r, 0.3)
+        await nap(r, 0.4)
         return False
     if guard is not None:
         guard.check_tap(confirm_view, use_btn.text, f"confirm P-drink ({drink_name})")
@@ -2923,6 +3001,7 @@ async def play_battle(
     tapped = None  # (the card tapped or "SKIP", the hand read before it): checked on the next read (tap_landed)
     prev_landed = None  # that check's answer, for the next trace row
     wrong_lifts = 0  # plays in a row whose select tap lifted another card and whose card was not found
+    verified_slots: list[tuple[float, str]] = []  # tooltip-verified (x, card_name) for the current turn
     prefer_drag = False  # learned per battle when tap-confirm fails and upward drag lands (Android mobile)
     sure = False  # the last play's card was read lifted before its playing tap: which_landed is not asked
     refused: dict[str, str] = {}
@@ -2974,6 +3053,7 @@ async def play_battle(
                     total += 1
                     await r.step(f"a turn was added (now {total})")
         if hud["turns_left"] < turn_seen or added:
+            verified_slots.clear()
             st = None if fast else await read_statuses(r)
             fresh_status = st is not None
             if check and not sure:
@@ -3074,7 +3154,7 @@ async def play_battle(
                 feed.stage = stg
                 restage(m.s, stg)
                 save_stage(r, {"mults": stg["mults"], "turns": stg["turns"]})
-        hand = hud["hand"]
+        hand = apply_verified_slots(hud["hand"], verified_slots)
         inst = m.sync_hand([n for n, _ in hand])
         m.s.turn_over, m.s.done = False, False  # the game is asking for a play
         m.s.plays_left = max(1, m.s.plays_left)
@@ -3084,7 +3164,7 @@ async def play_battle(
                 again = await wait_ready(r, names, timeout=10, allow_empty=played)
                 if again and len(again["hand"]) >= len(hand):
                     hud = again
-                    hand = hud["hand"]
+                    hand = apply_verified_slots(hud["hand"], verified_slots)
                     inst = m.sync_hand([n for n, _ in hand])
             await ahead.drop()
             why = f"T{m.s.turn} reached retire_at={retire_at} (hand: {', '.join(n for n, _ in hand)})"
@@ -3226,6 +3306,7 @@ async def play_battle(
             fresh_status = False
             misses = 0
             wrong_lifts = 0
+            verified_slots.clear()
             continue
         sig = ([n for n, _ in hand], hud["turns_left"])
         choice = start_choice(m, a, budget, goal, objective)  # raced while the taps land (decide_choice)
@@ -3258,6 +3339,10 @@ async def play_battle(
                         if verdict == "wrong":
                             await r.poke(270, 250)
                             await nap(r, 0.4)
+                            true_card = resolve_tooltip_card(title, names, catalogue)
+                            slot_updated = bool(true_card and name_key(true_card) != name_key(meant))
+                            if slot_updated and true_card is not None:
+                                record_verified_slot(verified_slots, x, true_card)
                             if wrong_lifts >= 2:
                                 refused[meant] = f"lifted {title or 'another card'} instead"
                                 await r.step(
@@ -3276,16 +3361,38 @@ async def play_battle(
                                 if v2 == "ok":
                                     found = x2
                                     break
+                                if t2:
+                                    probe_card = resolve_tooltip_card(t2, names, catalogue)
+                                    if probe_card is not None:
+                                        record_verified_slot(verified_slots, x2, probe_card)
                                 await r.poke(270, 250)
                                 await nap(r, 0.4)
-                            await r.step(f"the tap at x {round(x)} lifted {title}, not {meant}: "
-                                         + (f"{meant} is at x {round(found)}" if found is not None else
-                                            "no other card read as it; reading the hand again"), "warn")
-                            if found is None:
+                            if found is not None:
+                                await r.step(
+                                    f"the tap at x {round(x)} lifted {title}, not {meant}: "
+                                    f"{meant} is at x {round(found)}",
+                                    "warn",
+                                )
+                                x, verdict = found, "ok"
+                            elif slot_updated and true_card is not None:
+                                await r.step(
+                                    f"the tap at x {round(x)} lifted {title}, not {meant}: "
+                                    f"no other card read as it; updating slot x {round(x)} to {true_card} "
+                                    f"and re-searching",
+                                    "warn",
+                                )
                                 wrong_lifts += 1
                                 ok = None
                                 break
-                            x, verdict = found, "ok"
+                            else:
+                                await r.step(
+                                    f"the tap at x {round(x)} lifted {title}, not {meant}: "
+                                    f"no other card read as it; reading the hand again",
+                                    "warn",
+                                )
+                                wrong_lifts += 1
+                                ok = None
+                                break
                         verified = verdict == "ok"
                         await r.poke(x, CARD_Y)
                     if attempt:
@@ -3337,6 +3444,7 @@ async def play_battle(
         m.s.forced, m.s.chosen = forced, ()
         sim.apply(m.s, a, m.rng)
         m.s.forced = ()
+        verified_slots.clear()
         r.road_pre = (check[0].copy(), a)
         r.road_choices = list(m.s.chosen)
         r.road_taken = tuple(m.s.chosen)
