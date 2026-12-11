@@ -53,12 +53,18 @@ With the three Challenge P‑items: Midterm pass 82 %, **Final pass 0 %**, 評�
    → Work item: extend `sim.rs` `SupportLoadout` so a loadout = real support cards + real memories (cards, abilities, param %), add a card-acquisition model (what the produce tends to offer), then search loadouts offline (`produce_sim --search-loadout`) and write the winner to slot 20.
 4. **A produce is too slow** (~26 min, 251 steps ≈ 6 s/step on the last run) because of OCR latency plus recovery from OCR mistakes. Question raised: should we keep this OCR engine? See "OCR decision" below.
 
-## OCR decision (proposal, not yet profiled)
+## OCR / accuracy decision (revised after user correction)
 
-Keep OCR for free text, but stop paying for it on every step. Do these in order and measure after each:
-1. **Profile first**: per-step time split (capture → OCR → parse → tap → settle sleeps). I have not measured it; the 6 s/step may be mostly fixed settle sleeps, not OCR.
-2. **Skip animations** by tapping (the user's earlier request) instead of waiting/OCRing `unknown` frames — the last run logged dozens of `unknown` steps.
-3. **Don't OCR unchanged frames** (frame-hash cache) and OCR only the regions a screen type needs (crop OCR) once the screen type is known.
-4. **Classify fixed UI without OCR**: template/hash match for known screens and buttons (Android capture is a fixed 540×960, so this is reliable), OCR only for variable text (card/drink/item names, numbers).
-5. **Snap OCR text to masterdata** (card/drink/item/idol names from `gakumasu-diff`) so misreads stop causing recovery loops (planned earlier; Rust `gk-produce`).
-6. Only if 1–5 don't get a step under ~1.5 s, evaluate a different OCR model (e.g. PaddleOCR PP-OCRv5 mobile/server vs the current RapidOCR/OpenVINO path, or a small custom digit/name recogniser trained on our own logged crops). Swapping engines first would not fix the sleeps or the misclassification, so it is last.
+The user corrected my framing: **speed is not the problem — OCR mistakes and the long time spent recovering from them are.** (Disregard the earlier "profile step latency first" proposal; keep only the "skip animations by tapping" part as a nice-to-have.)
+
+Direction: **rely on `gakumasu-diff` (pinned masterdata) as the source of truth, and use OCR only to *identify* things, never to *define* them.**
+- Treat every OCR'd name (cards, drinks, P-items, idols, memories, support cards, event titles) as a *query*; resolve it to the nearest masterdata entry (name + description together, plus rarity/plan/family constraints) and carry the **masterdata id** forward. If nothing resolves above a threshold, do not invent an entry — fall back to a safe action / re-read, don't store the garbage string.
+- Derive everything we can from ids instead of reading it: card/item effects, upgrade state, costs, lesson/exam targets, rival ranges, gimmicks, stage per week, what a screen *should* contain at a given week. Use the expected state (from the schedule + our own bookkeeping) to **validate** OCR (e.g. stats can't drop 631 → 16; a deck can't contain a card that isn't in masterdata; a P-item must exist) and re-read on contradiction.
+- Only numbers that masterdata cannot give (current stats, stamina, P-points, scores) need real OCR; add plausibility/monotonic checks on those.
+- Most of this belongs in Rust `gk-produce` (`master.rs` already has `norm_text` + `idol_plan`; extend to a general `resolve_{card,item,drink,memory,support}(ocr_text, desc) -> Option<Id>`), per the Rust-core/Python-glue rule.
+
+## 未対応 in the last produce's battle (what I found; not yet fully diagnosed)
+
+The console's `未対応 n` (`web/src/components/BattleBoard.tsx`) lists lines the engine skips; `road.py` also logs `未対応 (the engine can't run it)` from `config["rules"]["partial"]`. In the failed run (`last_battle_spec`) the P-item list contained **OCR garbage and duplicates**:
+`名前に「基本」を含むスドを除`, `名前に「基本」を含むスカドを除` (a truncated item *description*, not a name), and `王子様隠しかほちや` (a second, misread copy of `王子様隠しかぼちゃ`). None of these resolve in `items.json`, so they are skipped as unsupported — that is the OCR-identity problem above, not an engine gap. The real items (`天性の才能`, `王子様隠しかぼちゃ`, `仲良しアルバム`, `はつぼし記章`) exist in `server/gk/exam/rules/items.json`; **still to check:** which of them (and which deck cards / gimmicks) have `status: partial` and therefore show 未対応 even when read correctly. The run `.jsonl` did not log the 未対応 lines, so reproduce with a replayed battle spec (`last_battle_spec`) through `compile_stage` and list `rules.partial`.
+Fix plan: (1) resolve items via masterdata ids as above and drop unresolved strings; (2) dedupe by id; (3) for genuinely partial real items/cards, implement their rules in `gk-rules`/the compiler (Challenge P-items are also `partial`, see emulator notes).
