@@ -21,8 +21,7 @@ Root causes, biggest first (details and tables: docs/architecture.md, Produce em
 
 Still open:
 - **The final** (10–24 % pass): stats ≈ 3700 at the final vs 4600–5000 for humans, 2 of 3 stats under the final criteria, 17-card decks without memories. Needs the support-card / memory loadout model (other branch) and PERFECT lessons (W16 PERFECT only 43 %; `--lesson-rollouts 128` adds about +200 stats and +700 評価値).
-- Live `pass_target_score` ignores the Challenge rival multiplier (needs a trigger count in `ProduceState`).
-- Retries: master `continue_count` = 3, the live agent skips 再挑戦 and the emulator models none. Check whether 再挑戦 is free before using it.
+- Retries: free only while `本日あとN回無料` shows; cost after that unknown, so the agent keeps ending the run and the guard blocks 再挑戦 (docs/architecture.md, Live pass line and retries). Read the price from a live screen with the allowance spent before enabling it.
 - `PRODUCE_EXAM_MULT_SCALE` = 1.5 rests on 5 reads from one run; check it on the next live exam's schedule popup (HUD stats + read %).
 - One emulator midterm (agitato-live, seed 88) ended at 体力 35/36 with 7613 holding 国民的アイドル+: replay it, it looks like a play or engine fault.
 - Pre-existing failure: `tests/agent/test_produce.py::test_pdrink_3pick_full_and_two_step_confirm_no_preview_retap` fails on `3362daa` too.

@@ -75,7 +75,7 @@ pub use resolve::{
     MatchedBy, Resolution, ResolveQuery,
 };
 pub use sim::{
-    BatchSummary, ChallengeExamBuff, ChallengeLoadout, CustomCatalog, ProduceRunResult,
+    BatchSummary, ChallengeExamBuff, ChallengeLoadout, ChallengeTriggers, CustomCatalog, ProduceRunResult,
     ProduceSimConfig, ProduceSimEnv, StartChoice, SupportLoadout, WeekTrace, compile_gimmicks,
     run_batch, simulate_produce_run, summarize_batch,
 };
