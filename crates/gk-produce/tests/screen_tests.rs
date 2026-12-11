@@ -354,6 +354,101 @@ fn test_step2_support_with_shinai_do_and_rental_badge_never_misclassifies() {
 }
 
 #[test]
+fn test_live_friend_rental_support_picker_never_misclassifies_as_card_or_upgrade_pick() {
+    let mut cat = ScreenCatalog::from_names(
+        &[
+            "夏夜に咲く思い出".to_string(),
+            "放課後おしゃべり".to_string(),
+            "わずかずつの歩み".to_string(),
+            "湧き上がる気持ち".to_string(),
+            "らしさ".to_string(),
+            "眠気".to_string(),
+        ],
+        &[],
+        &["ピークタイムフラッグ".to_string()],
+    );
+    let opts = InspectOptions::default();
+
+    // Exact live ADB capture of the Friend Rental Support Card Picker (no literal `レンタル` header,
+    // with `夏夜に咲く思い出` tooltip + `眠気`, `獲得`, `ランダムなスキルカードを強化`, `編成詳細`,
+    // `フォロー`/`フォロ-`, `PLv 84`/`PLV 90`, `プ適正`, `× キャンセル`, and active `決定`).
+    let live_with_tooltip = vec![
+        el_state("button", "87%", 0.3907, 0.0104, 0.2185, 0.0406, "dim"),
+        el_state("button", "ダス上昇+20", 0.4333, 0.1708, 0.5185, 0.0688, "dim"),
+        el_state("button", "★", 0.4426, 0.2635, 0.0648, 0.0417, "primary"),
+        el_state("button", "ランダなスカード強化", 0.5074, 0.2635, 0.0093, 0.0417, "primary"),
+        el_state("button", "スドポ：ダスッス確率大", 0.0463, 0.3292, 0.9093, 0.0437, "secondary"),
+        el_state("button", "フォロ-", 0.7667, 0.6021, 0.1722, 0.0229, "primary"),
+        el_state("button", "フォロー", 0.7667, 0.7479, 0.1722, 0.0229, "primary"),
+        el_state("button", "編成詳細", 0.0630, 0.8083, 0.2444, 0.0531, "secondary"),
+        el_state("button", "Lv", 0.6296, 0.8333, 0.1778, 0.0271, "dim"),
+        el_state("button", "× キャンセル", 0.1481, 0.8823, 0.3315, 0.0583, "secondary"),
+        el_state("button", "決定", 0.5222, 0.8833, 0.3333, 0.0552, "primary"),
+        el("text", "ボーカル", 0.2148, 0.0469, 0.1185, 0.0219),
+        el("text", "ダンス", 0.4130, 0.0490, 0.0852, 0.0177),
+        el("text", "ビジュアル", 0.5722, 0.0458, 0.1389, 0.0240),
+        el("text", "体力", 0.8204, 0.0458, 0.0667, 0.0240),
+        el("text", "80", 0.2389, 0.0615, 0.0741, 0.0292),
+        el("text", "217+65", 0.4093, 0.0615, 0.1722, 0.0281),
+        el("text", "167", 0.5611, 0.0625, 0.1241, 0.0260),
+        el("text", "36", 0.8204, 0.0688, 0.0685, 0.0292),
+        el("text", "おい、来てやったぞ!", 0.0574, 0.1437, 0.3148, 0.0208),
+        el("text", "獲得", 0.0537, 0.1708, 0.0852, 0.0292),
+        el("text", "ピークタイムフラッグ", 0.0704, 0.2885, 0.3204, 0.0240),
+        el("text", "1/2", 0.4481, 0.4042, 0.1037, 0.0302),
+        el("text", "夏夜に咲く思い出", 0.2093, 0.4479, 0.2593, 0.0240),
+        el("text", "しょぼ", 0.0778, 0.4656, 0.1222, 0.0260),
+        el("text", "ラダな山札か捨札の眠気を", 0.2241, 0.4729, 0.4111, 0.0219),
+        el("text", "除外に移動", 0.2074, 0.4958, 0.1444, 0.0219),
+        el("text", "以降、スカードを5回使用", 0.2278, 0.5646, 0.3981, 0.0177),
+        el("text", "するごとに、パラメータ+4", 0.2074, 0.5844, 0.3352, 0.0219),
+        el("text", "みくじ", 0.0759, 0.6104, 0.1222, 0.0260),
+        el("text", "重複不可レスン中1回", 0.2074, 0.6094, 0.2944, 0.0177),
+        el("text", "PLv 84", 0.5074, 0.6385, 0.1093, 0.0219),
+        el("text", "SyngUp!P", 0.5056, 0.6562, 0.1630, 0.0281),
+        el("text", "デ・ブイイネ", 0.0778, 0.7531, 0.2259, 0.0302),
+        el("text", "PLV 90", 0.5056, 0.7823, 0.1111, 0.0250),
+        el("text", "プ適正", 0.7648, 0.7917, 0.1593, 0.0250),
+        el("tile", "ピークタイムフラッグ", 0.1444, 0.1823, 0.1704, 0.0948).with_tile_class("item"),
+        el("tile", "夏夜に咲く思い出", 0.3704, 0.6646, 0.1111, 0.0625).with_tile_class("card"),
+        el("tile", "夏夜に咲く思い出", 0.3704, 0.8104, 0.1111, 0.0563).with_tile_class("card"),
+        el("tile", "湧き上がる気持ち", 0.0815, 0.4938, 0.1500, 0.0875).with_tile_class("card"),
+    ];
+    let info = inspect_produce_screen(&live_with_tooltip, &cat, opts);
+    assert_eq!(info.kind, ScreenKind::SetupWizard);
+    assert_eq!(info.setup_step.as_deref(), Some("rental_picker"));
+
+    // Clean OCR variant (`ランダムなスキルカードを強化`, `スキルカードサポート`, dimmed `決定`,
+    // and without `編成詳細`) must STILL classify as `SetupWizard` (`rental_picker`), never `CardPick` or `UpgradePick`!
+    let mut live_clean_unselected: Vec<_> = live_with_tooltip
+        .iter()
+        .filter(|e| e.text != "編成詳細")
+        .cloned()
+        .collect();
+    for e in &mut live_clean_unselected {
+        if e.text == "ランダなスカード強化" {
+            e.text = "ランダムなスキルカードを強化".to_string();
+        } else if e.text == "スドポ：ダスッス確率大" {
+            e.text = "スキルカードサポート：ダンスレッスン / 確率大".to_string();
+        } else if e.text == "決定" {
+            e.state = "dim".to_string();
+        }
+    }
+    let info_unselected = inspect_produce_screen(&live_clean_unselected, &cat, opts);
+    assert_eq!(info_unselected.kind, ScreenKind::SetupWizard);
+    assert_eq!(info_unselected.setup_step.as_deref(), Some("rental_picker"));
+
+    // If `スキルカード詳細` modal is opened on top, it must still classify as `SetupModal` so `閉じる` dismisses it.
+    let mut with_detail_modal = live_with_tooltip.clone();
+    with_detail_modal.push(el("dialog", "スキルカード詳細", 0.15, 0.20, 0.70, 0.05));
+    with_detail_modal.push(el_state("button", "閉じる", 0.35, 0.88, 0.30, 0.06, "secondary"));
+    let info_modal = inspect_produce_screen(&with_detail_modal, &cat, opts);
+    assert_eq!(info_modal.kind, ScreenKind::SetupModal);
+    assert_eq!(info_modal.modal_title.as_deref(), Some("スキルカード詳細"));
+    let _ = &mut cat;
+}
+
+#[test]
 fn test_setup_modal_allowlist_and_turn_end_effect_exclusion() {
     let cat = sample_catalog();
     let opts = InspectOptions::default();

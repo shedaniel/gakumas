@@ -312,13 +312,36 @@ const RENTAL_PICKER_TITLES: &[&str] = &[
 
 const RENTAL_PICKER_CHROME: &[&str] = &[
     "フォロー",
+    "フォロ-",
     "フォロワー",
     "ゲスト",
     "リスト更新",
     "絞り込み",
     "絞込",
     "サポートカード",
+    "編成詳細",
+    "プラン適正",
+    "プ適正",
     "決定",
+];
+
+const RENTAL_PICKER_IN_PRODUCE_EXCLUSIONS: &[&str] = &[
+    "スキルカード選択",
+    "スキルカード獲得",
+    "スキルカード強化",
+    "スキルカード削除",
+    "スキルカードチェンジ",
+    "スキルカード購入",
+    "受け取るスキルカード",
+    "強化するスキルカード",
+    "削除するスキルカード",
+    "チェンジするスキルカード",
+    "Pドリンク選択",
+    "Pドリンク獲得",
+    "Pドリンク所持上限",
+    "相談を終了",
+    "相談終了",
+    "交換する",
 ];
 
 const POPUP_REWARD_MARKERS: &[&str] = &[
@@ -3001,10 +3024,34 @@ fn infer_setup_wizard_step(items: &[SceneItem], joined: &str) -> (&'static str, 
     ("1.アイドル選択", "step1_idol")
 }
 
+fn has_plv_token(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    if bytes.len() < 4 {
+        return false;
+    }
+    for i in 0..=bytes.len() - 4 {
+        if bytes[i].eq_ignore_ascii_case(&b'p')
+            && bytes[i + 1].eq_ignore_ascii_case(&b'l')
+            && bytes[i + 2].eq_ignore_ascii_case(&b'v')
+        {
+            let mut j = i + 3;
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j].is_ascii_digit() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn detect_rental_picker_title(items: &[SceneItem], joined: &str) -> Option<String> {
     if joined.contains("レンタル可能")
-        || joined.contains("スキルカード")
         || has_setup_wizard_chrome(items, joined)
+        || RENTAL_PICKER_IN_PRODUCE_EXCLUSIONS
+            .iter()
+            .any(|&w| joined.contains(&clean_text(w)))
     {
         return None;
     }
@@ -3030,6 +3077,57 @@ fn detect_rental_picker_title(items: &[SceneItem], joined: &str) -> Option<Strin
             .any(|&w| joined.contains(&clean_text(w)))
     {
         return Some("レンタル".to_string());
+    }
+    // Live Friend Rental Support Card Picker has no literal `レンタル` header:
+    // top stat preview (`ボーカル`/`ダンス`/`ビジュアル`/`体力`), selected card preview,
+    // friend rows (`フォロー`/`フォロ-`, `PLv NN`, skill-card preview icons), floating
+    // `編成詳細` + `プラン適正` (`プ適正`) + `Lv` sort, and bottom `キャンセル` + `決定`.
+    let has_dialog = items.iter().any(|e| e.kind == "dialog");
+    if !has_dialog {
+        let has_bottom_cancel = items.iter().any(|e| {
+            matches!(e.kind.as_str(), "button" | "text")
+                && e.centre()[1] >= 0.78
+                && e.centre()[0] < 0.55
+                && clean_text(&e.text).contains("キャンセル")
+        });
+        let has_bottom_confirm = items.iter().any(|e| {
+            matches!(e.kind.as_str(), "button" | "text")
+                && e.centre()[1] >= 0.78
+                && e.centre()[0] >= 0.45
+                && matches!(clean_text(&e.text).as_str(), "決定" | "決定する")
+        });
+        let has_formation_detail = joined.contains("編成詳細");
+        let has_friend_badge = ["フォロー", "フォロ-", "フォロワー", "ゲスト"]
+            .iter()
+            .any(|&w| joined.contains(&clean_text(w)));
+        let has_plv = items.iter().any(|e| has_plv_token(&clean_text(&e.text)));
+        let has_plan_fit = joined.contains("プラン適正") || joined.contains("プ適正");
+        let has_lv_sort = items.iter().any(|e| {
+            e.kind == "button"
+                && e.centre()[1] >= 0.76
+                && clean_text(&e.text).eq_ignore_ascii_case("LV")
+        });
+        let has_top_stat_bar = joined.contains("ボーカル")
+            && joined.contains("ダンス")
+            && joined.contains("ビジュアル")
+            && items.iter().any(|e| {
+                e.centre()[1] < 0.14
+                    && matches!(clean_text(&e.text).as_str(), "ボーカル" | "ダンス" | "ビジュアル")
+            });
+
+        let has_friend_list_cue = has_friend_badge || has_plv || has_plan_fit || has_lv_sort;
+        if (has_bottom_cancel && has_bottom_confirm)
+            && (has_formation_detail
+                || (has_friend_badge && (has_plv || has_plan_fit || has_lv_sort || has_top_stat_bar)))
+        {
+            return Some("フレンドサポート選択".to_string());
+        }
+        if has_formation_detail
+            && (has_bottom_cancel || has_bottom_confirm)
+            && (has_friend_list_cue || has_top_stat_bar)
+        {
+            return Some("フレンドサポート選択".to_string());
+        }
     }
     None
 }

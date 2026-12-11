@@ -980,6 +980,108 @@ def test_support_rental_picker_selects_top_card_then_confirms(header_title: str)
     assert guard.check_tap(picker_art_only, rep3["planned_tap"]["label"], rep3["planned_tap"]["reason"])["decision"] == "allow"
 
 
+def test_live_friend_rental_support_picker_confirms_or_selects_safe_row():
+    """Live ADB regression: Friend Rental Support Card Picker has no literal `レンタル` header,
+    shows support-card skill previews (`夏夜に咲く思い出`, `ランダムなスキルカードを強化`, `獲得`),
+    `フォロー`/`フォロ-`, `PLv`, `編成詳細`, `× キャンセル`, and `決定`. Must classify as
+    `setup_wizard` (`rental_picker`) — NEVER `card_pick` or `upgrade_pick` — confirm `決定` when
+    primary, and when unselected pick a safe friend row (never skill-card tiles or `フォロー`).
+    """
+    guard = ProduceGuard()
+
+    live_selected = _view(
+        _el("button", "87%", 0.3907, 0.0104, 0.2185, 0.0406, state="dim"),
+        _el("button", "ダス上昇+20", 0.4333, 0.1708, 0.5185, 0.0688, state="dim"),
+        _el("button", "★", 0.4426, 0.2635, 0.0648, 0.0417, state="primary"),
+        _el("button", "ランダなスカード強化", 0.5074, 0.2635, 0.0093, 0.0417, state="primary"),
+        _el("button", "スドポ：ダスッス確率大", 0.0463, 0.3292, 0.9093, 0.0437, state="secondary"),
+        _el("button", "フォロ-", 0.7667, 0.6021, 0.1722, 0.0229, state="primary"),
+        _el("button", "フォロー", 0.7667, 0.7479, 0.1722, 0.0229, state="primary"),
+        _el("button", "編成詳細", 0.0630, 0.8083, 0.2444, 0.0531, state="secondary"),
+        _el("button", "Lv", 0.6296, 0.8333, 0.1778, 0.0271, state="dim"),
+        _el("button", "× キャンセル", 0.1481, 0.8823, 0.3315, 0.0583, state="secondary"),
+        _el("button", "決定", 0.5222, 0.8833, 0.3333, 0.0552, state="primary"),
+        _el("text", "ボーカル", 0.2148, 0.0469, 0.1185, 0.0219),
+        _el("text", "ダンス", 0.4130, 0.0490, 0.0852, 0.0177),
+        _el("text", "ビジュアル", 0.5722, 0.0458, 0.1389, 0.0240),
+        _el("text", "体力", 0.8204, 0.0458, 0.0667, 0.0240),
+        _el("text", "おい、来てやったぞ!", 0.0574, 0.1437, 0.3148, 0.0208),
+        _el("text", "獲得", 0.0537, 0.1708, 0.0852, 0.0292),
+        _el("text", "ピークタイムフラッグ", 0.0704, 0.2885, 0.3204, 0.0240),
+        _el("text", "1/2", 0.4481, 0.4042, 0.1037, 0.0302),
+        _el("text", "夏夜に咲く思い出", 0.2093, 0.4479, 0.2593, 0.0240),
+        _el("text", "しょぼ", 0.0778, 0.4656, 0.1222, 0.0260),
+        _el("text", "ラダな山札か捨札の眠気を", 0.2241, 0.4729, 0.4111, 0.0219),
+        _el("text", "除外に移動", 0.2074, 0.4958, 0.1444, 0.0219),
+        _el("text", "みくじ", 0.0759, 0.6104, 0.1222, 0.0260),
+        _el("text", "重複不可レスン中1回", 0.2074, 0.6094, 0.2944, 0.0177),
+        _el("text", "PLv 84", 0.5074, 0.6385, 0.1093, 0.0219),
+        _el("text", "SyngUp!P", 0.5056, 0.6562, 0.1630, 0.0281),
+        _el("text", "デ・ブイイネ", 0.0778, 0.7531, 0.2259, 0.0302),
+        _el("text", "PLV 90", 0.5056, 0.7823, 0.1111, 0.0250),
+        _el("text", "プ適正", 0.7648, 0.7917, 0.1593, 0.0250),
+        El("tile", (0.1444, 0.1823, 0.1704, 0.0948), "ピークタイムフラッグ", "", False, "item"),
+        El("tile", (0.3704, 0.6646, 0.1111, 0.0625), "夏夜に咲く思い出", "", False, "card"),
+        El("tile", (0.3704, 0.8104, 0.1111, 0.0563), "夏夜に咲く思い出", "", False, "card"),
+        El("tile", (0.0815, 0.4938, 0.1500, 0.0875), "湧き上がる気持ち", "", False, "card"),
+    )
+    rep_sel = produce.scout_scene(live_selected, guard=guard)
+    assert rep_sel["screen"] == "setup_wizard"
+    assert rep_sel["parsed"]["step"] == "rental_picker"
+    assert rep_sel["parsed"]["confirm_ready"] is True
+    assert rep_sel["recommendation"]["action"] == "confirm_rental"
+    assert rep_sel["planned_tap"]["label"] == "決定"
+    assert guard.check_tap(live_selected, rep_sel["planned_tap"]["label"], rep_sel["planned_tap"]["reason"])["decision"] == "allow"
+
+    # Unselected live Friend Rental Support Card Picker (`決定` dimmed, no tooltip):
+    # must select a safe friend row (`しょぼ` / `みくじ` / `PLv 84`), NEVER the `夏夜に咲く思い出`
+    # skill-card preview tile, NEVER `フォロ-`/`フォロー`, and NEVER the top preview card.
+    live_unselected = View(
+        [
+            El(
+                e.kind,
+                e.box,
+                "ランダムなスキルカードを強化" if e.text == "ランダなスカード強化" else e.text,
+                "dim" if e.text == "決定" else e.state,
+                e.badge,
+                e.tile_class,
+            )
+            for e in live_selected.elements
+            if e.text not in ("夏夜に咲く思い出", "ラダな山札か捨札の眠気を", "除外に移動", "重複不可レスン中1回")
+            or e.kind == "tile"
+        ],
+        0.0,
+    )
+    rep_unsel = produce.scout_scene(live_unselected, guard=guard)
+    assert rep_unsel["screen"] == "setup_wizard"
+    assert rep_unsel["parsed"]["step"] == "rental_picker"
+    assert rep_unsel["parsed"]["confirm_ready"] is False
+    assert rep_unsel["recommendation"]["action"] == "select_rental_card"
+    assert rep_unsel["planned_tap"]["label"] == "しょぼ"
+    px, py = rep_unsel["planned_tap"]["point"]
+    assert py >= 0.44 and not (0.35 <= px <= 0.495) and px < 0.74
+    assert guard.check_tap(live_unselected, rep_unsel["planned_tap"]["label"], rep_unsel["planned_tap"]["reason"])["decision"] == "allow"
+
+    # Art-only live Friend Rental Picker (`決定` dimmed, no friend text OCR'd):
+    # falls back to first friend card thumbnail (below top preview, left of skill-card icon).
+    live_art_only = _view(
+        _el("text", "ボーカル", 0.2148, 0.0469, 0.1185, 0.0219),
+        _el("text", "ダンス", 0.4130, 0.0490, 0.0852, 0.0177),
+        _el("text", "ビジュアル", 0.5722, 0.0458, 0.1389, 0.0240),
+        _el("button", "フォロー", 0.7667, 0.6021, 0.1722, 0.0229, state="primary"),
+        _el("button", "編成詳細", 0.0630, 0.8083, 0.2444, 0.0531, state="secondary"),
+        _el("button", "× キャンセル", 0.1481, 0.8823, 0.3315, 0.0583, state="secondary"),
+        _el("button", "決定", 0.5222, 0.8833, 0.3333, 0.0552, state="dim"),
+        El("tile", (0.3704, 0.6646, 0.1111, 0.0625), "夏夜に咲く思い出", "", False, "card"),
+    )
+    rep_art = produce.scout_scene(live_art_only, guard=guard)
+    assert rep_art["screen"] == "setup_wizard"
+    assert rep_art["parsed"]["step"] == "rental_picker"
+    assert rep_art["recommendation"]["action"] == "select_rental_card"
+    assert rep_art["planned_tap"]["point"] == list(produce.RENTAL_LIVE_FIRST_CARD_POINT)
+    assert guard.check_tap(live_art_only, rep_art["planned_tap"]["label"], rep_art["planned_tap"]["reason"])["decision"] == "allow"
+
+
 def test_step2_support_plan_mismatch_cycles_preset_then_fills_rental_and_advances():
     """Live ADB regression (`adb_step2_support.jpg`): preset `3/20` (`咲季`) has `プラ不一致`
     (`プラン不一致`), dimmed `次へ`, filled `レンタル` badge, and idol header `親愛度 33/37`.

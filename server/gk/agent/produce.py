@@ -94,6 +94,10 @@ SETUP_PRESET_SWIPE_END: tuple[float, float] = (0.18, 0.670)
 SETUP_PRESET_MAX_CYCLES: int = 20
 _PLAN_MISMATCH_MARKERS: tuple[str, ...] = ("プラン不一致", "プラ不一致", "フラン不一致", "不一致")
 RENTAL_FIRST_CARD_POINT: tuple[float, float] = (0.25, 0.36)
+# First friend row thumbnail on the live Friend Rental Support Card Picker (below the
+# selected-card preview at y<0.43, left of the skill-card preview icon at x~0.37..0.48,
+# and far left of the `フォロー` button at x>=0.76).
+RENTAL_LIVE_FIRST_CARD_POINT: tuple[float, float] = (0.22, 0.53)
 EXAM_RANKING_NEXT_POINT: tuple[float, float] = (0.50, 0.886)
 TAP_TO_NEXT_POINT: tuple[float, float] = (0.50, 0.895)
 # Live `プロデュース完了` (540x960) orange bottom-center `→ 次へ` pill button:
@@ -473,8 +477,46 @@ _RENTAL_PICKER_SKIP_EXACT: frozenset[str] = frozenset(
         "Vi",
         "選択中",
         "外す",
+        "フォロー",
+        "フォロ-",
+        "フォロー中",
+        "フォロワー",
+        "ゲスト",
+        "プラン適正",
+        "プ適正",
+        "Lv",
+        "LV",
+        "獲得",
+        "★",
     )
 )
+
+_RENTAL_PICKER_BAD_SUBSTRINGS: tuple[str, ...] = (
+    "リセット",
+    "おまかせ",
+    "絞り込",
+    "リスト更新",
+    "フォロー",
+    "フォロ-",
+    "フォロワー",
+    "ゲスト",
+    "プラン適正",
+    "プ適正",
+    "編成詳細",
+    "スキルカード",
+    "スカード",
+    "スド",
+    "上昇",
+    "確率",
+    "強化",
+    "重複不可",
+    "パラメータ",
+    "除外に移動",
+    "レッスン中",
+    "レスン中",
+)
+_RENTAL_PAGE_RE = re.compile(r"^\d+/\d+$")
+_RENTAL_PLV_RE = re.compile(r"PLV\s*\d+", re.IGNORECASE)
 
 _TAP_TO_NEXT_SUBSTRINGS: tuple[str, ...] = (
     "TAPで次",
@@ -2942,7 +2984,8 @@ def scout_scene(
 
         if step_tag == "rental_picker":
             # Friend rental support / memory picker: select the top eligible rental card,
-            # then confirm `決定` once active/selected (never tap `リセット` or `おまかせ`).
+            # then confirm `決定` once active/selected (never tap `リセット`, `おまかせ`,
+            # `フォロー`, `編成詳細`, or skill-card / P-item detail preview icons).
             confirm_btn = next(
                 (
                     e for e in v.elements
@@ -2952,16 +2995,50 @@ def scout_scene(
                 ),
                 None,
             )
+            cleaned_joined_rental = _clean(joined_wizard)
+            has_friend_list_layout = (
+                "編成詳細" in cleaned_joined_rental
+                or any(w in cleaned_joined_rental for w in ("フォロー", "フォロ-", "フォロワー", "ゲスト", "プラン適正", "プ適正"))
+                or any(_RENTAL_PLV_RE.search(_clean(e.text)) for e in v.elements)
+                or (
+                    "ボーカル" in cleaned_joined_rental
+                    and "ダンス" in cleaned_joined_rental
+                    and "ビジュアル" in cleaned_joined_rental
+                )
+            )
+            y_min = 0.44 if has_friend_list_layout else 0.20
+
+            def _is_eligible_rental_el(e: El) -> bool:
+                if e.kind not in ("tile", "button", "text") or e.state == "dim":
+                    return False
+                # Skill-card / P-item / P-drink preview icons open `スキルカード詳細` modals.
+                if e.kind == "tile" and e.tile_class in ("card", "item", "drink"):
+                    return False
+                cx, cy = e.centre
+                if not (y_min <= cy <= 0.77):
+                    return False
+                if has_friend_list_layout:
+                    # Friend rows place the friend name flush-left (`x < 0.15`) and `PLv`/bio
+                    # in the right-middle column (`0.49 <= x < 0.74`). Exclude the middle zone
+                    # (`0.15 <= x < 0.49`: skill-card preview icons & floating card tooltips)
+                    # and the right-edge `フォロー` / `プラン適正` column (`cx >= 0.74`).
+                    bx0 = e.box[0]
+                    if not (bx0 < 0.15 or (0.49 <= bx0 < 0.74 and cx < 0.74)):
+                        return False
+                ct = _clean(e.text)
+                if (
+                    not ct
+                    or ct in _RENTAL_PICKER_SKIP_EXACT
+                    or _RENTAL_PAGE_RE.match(ct)
+                    or re.fullmatch(r"[+\-]\d+", ct)
+                ):
+                    return False
+                if any(bad in ct for bad in _RENTAL_PICKER_BAD_SUBSTRINGS):
+                    return False
+                return True
+
             card_candidates = sorted(
-                (
-                    e for e in v.elements
-                    if e.kind in ("tile", "button", "text")
-                    and e.state != "dim"
-                    and 0.20 <= e.centre[1] <= 0.77
-                    and _clean(e.text)
-                    and _clean(e.text) not in _RENTAL_PICKER_SKIP_EXACT
-                    and not any(bad in _clean(e.text) for bad in ("リセット", "おまかせ", "絞り込", "リスト更新"))
-                ),
+                (e for e in v.elements if _is_eligible_rental_el(e)),
                 key=lambda e: (round(e.centre[1], 2), round(e.centre[0], 2)),
             )
             has_selected_card = any(e.state == "selected" for e in card_candidates) or "選択中" in joined_wizard
@@ -2992,6 +3069,7 @@ def scout_scene(
                     "reason": f"select top friend rental card ({pick.text})",
                 }
             else:
+                fallback_pt = RENTAL_LIVE_FIRST_CARD_POINT if has_friend_list_layout else RENTAL_FIRST_CARD_POINT
                 result["recommendation"] = {
                     "action": "select_rental_card",
                     "step": step_tag,
@@ -2999,7 +3077,7 @@ def scout_scene(
                 }
                 result["planned_tap"] = {
                     "label": "レンタルカード",
-                    "point": list(RENTAL_FIRST_CARD_POINT),
+                    "point": list(fallback_pt),
                     "reason": "select top friend rental card (grid fallback)",
                 }
             return result
