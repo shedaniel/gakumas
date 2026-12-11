@@ -206,6 +206,18 @@ const STONE_EXACT: &[&str] = &[
 
 const STONE_CONTEXT_WORDS: &[&str] = &["消費", "使用", "不足", "購入", "回復"];
 
+/// In-produce P-point spending tooltip phrases stripped before checking [`STONE_CONTEXT_WORDS`]
+/// so `Pポイントを消費` / `Pポイを消費` does not trigger standalone-`石` false positives.
+/// Deliberately excludes `ジュエル` and `石消費`.
+const PPOINT_SPEND_PHRASES: &[&str] = &[
+    "Pポイントを消費",
+    "Pポイント消費",
+    "Pポイを消費",
+    "Pポイ消費",
+    "ポイントを消費",
+    "ポイント消費",
+];
+
 /// AP refill / stamina-recovery dialogs.
 const AP_REFILL_PATTERNS: &[&str] = &[
     "AP回復",
@@ -845,10 +857,27 @@ fn matches_stone_re(nt: &str) -> bool {
     false
 }
 
+/// Returns true if `nt` is a bare stat-cap OCR garble of the form `石` followed ONLY by a
+/// 4-digit round stat cap multiple of 100 in `1000..=3000` (e.g. `石3000`, `石2800`, `石2500`,
+/// `石2300`, `石2000`, `石1800`, `石1500`, `石1000`) with no trailing unit (`個`/`×`/`消費`/
+/// `使用`/`で`). RapidOCR intermittently reads the tiny stat icon + `/` before `/3000` as `石`.
+fn is_stat_cap_stone_ocr_garble(nt: &str) -> bool {
+    let Some(rest) = nt.strip_prefix('石') else {
+        return false;
+    };
+    if rest.len() != 4 || !rest.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    matches!(rest.parse::<u32>(), Ok(v) if (1000..=3000).contains(&v) && v % 100 == 0)
+}
+
 /// Matches `(?:^|[^\u4E00-\u9FFF])石(?:$|[^\u4E00-\u9FFF])`, excluding stat-cap
 /// icon OCR garbles where `石` is immediately followed by `%`, `％`, `/`, or `／`
-/// (e.g. `石%3000`, `石/3000`).
+/// (e.g. `石%3000`, `石/3000`) or is a bare `石` + 4-digit round stat cap (`石3000`).
 fn matches_standalone_stone_re(nt: &str) -> bool {
+    if is_stat_cap_stone_ocr_garble(nt) {
+        return false;
+    }
     let chars: Vec<char> = nt.chars().collect();
     for (i, &c) in chars.iter().enumerate() {
         if c == '石' {
@@ -1593,6 +1622,12 @@ fn classify_prepared(
         .map(|it| it.norm_text.as_str())
         .collect::<Vec<_>>()
         .join(" ");
+    let stone_ctx_joined: String = PPOINT_SPEND_PHRASES
+        .iter()
+        .fold(joined.clone(), |acc, pat| acc.replace(pat, ""));
+    let has_stone_context = STONE_CONTEXT_WORDS
+        .iter()
+        .any(|w| stone_ctx_joined.contains(w));
     let in_consult = detect_consult_shop(items, dialog_indices, &joined);
     let is_home = detect_home_screen(items, dialog_indices);
     let memory_photo_save = is_memory_photo_save_confirm(&joined);
@@ -1650,9 +1685,7 @@ fn classify_prepared(
                 raw,
                 "stone/jewel consumption text detected",
             );
-        } else if matches_standalone_stone_re(nt)
-            && STONE_CONTEXT_WORDS.iter().any(|w| joined.contains(w))
-        {
+        } else if matches_standalone_stone_re(nt) && has_stone_context {
             add(
                 "jewel_spend",
                 "石",
