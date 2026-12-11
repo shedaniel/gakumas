@@ -5422,6 +5422,110 @@ def test_drinks_preserved_without_bottom_bar_and_recorded_on_confirm(tmp_path: P
     assert len(saved["drinks"]) == produce.produce_pick.DEFAULT_MAX_DRINK_SLOTS
 
 
+def test_run_battle_handoff_fills_master_targets_when_ocr_misses_or_sees_stamina(monkeypatch):
+    """Run #3 Week 4 (`31/36`) and Week 7 (`36/36`) regression:
+    when OCR misses clear/perfect targets next to `クリア` (leaving stamina `31/36` / `36/36`),
+    Rust `parse_battle_hud` returns `None` instead of stamina, and `_run_battle_handoff` fills
+    real targets from `produce_master.lesson_spec` for known lesson weeks (4/7/12/14/16) without
+    fabricating a tier for stale/non-lesson weeks (e.g. `week=1`).
+    """
+    from gk.agent import road
+    from gk.exam import produce_master
+
+    captured: list[dict] = []
+
+    async def fake_play_battle(
+        r,
+        budget=2.0,
+        *,
+        drinks=None,
+        is_lesson=False,
+        clear_score=None,
+        perfect_score=None,
+        objective=None,
+        guard=None,
+        drink_coords=None,
+        battle_spec=None,
+    ):
+        captured.append({
+            "is_lesson": is_lesson,
+            "clear_score": clear_score,
+            "perfect_score": perfect_score,
+            "battle_spec": battle_spec,
+        })
+        return "OK"
+
+    monkeypatch.setattr(road, "play_battle", fake_play_battle)
+
+    # 1. Week 4 normal lesson with `クリア` + stamina `31/36` (no clear/perfect targets).
+    hud_w4 = _view(
+        _el("button", "残ター数 8", 0.028, 0.022, 0.222, 0.073),
+        _el("text", "クリア", 0.39, 0.03, 0.14, 0.04),
+        _el("text", "31/36", 0.55, 0.03, 0.14, 0.04),
+        _el("button", "SKIP", 0.87, 0.581, 0.104, 0.058),
+    )
+    info_w4 = produce.inspect_produce_screen(hud_w4)
+    assert info_w4.lesson_clear_target is None
+    assert info_w4.lesson_perfect_target is None
+
+    st_w4 = produce.ProduceState(
+        run_id="t-w4-stamina",
+        idol="月村手毬",
+        week=4,
+        stamina=31,
+        max_stamina=36,
+        stats={"vo": 500, "da": 400, "vi": 300},
+    )
+    w4_spec = produce_master.lesson_spec(4, sp=False)
+    assert w4_spec is not None
+    asyncio.run(produce._run_battle_handoff(FakeProduceRun([hud_w4]), st_w4, think=0.5, view=hud_w4))
+    assert captured[0]["is_lesson"] is True
+    assert captured[0]["clear_score"] == float(w4_spec.clear_score)
+    assert captured[0]["perfect_score"] == float(w4_spec.perfect_score)
+    assert captured[0]["battle_spec"]["clear_score"] == w4_spec.clear_score
+    assert captured[0]["battle_spec"]["perfect_score"] == w4_spec.perfect_score
+
+    # 2. Week 7 normal lesson with `クリア` + stamina `36/36` -> fills Tier 2 targets from produce_master.
+    hud_w7 = _view(
+        _el("button", "残ター数 8", 0.028, 0.022, 0.222, 0.073),
+        _el("text", "クリア", 0.39, 0.03, 0.14, 0.04),
+        _el("text", "36/36", 0.55, 0.03, 0.14, 0.04),
+        _el("button", "SKIP", 0.87, 0.581, 0.104, 0.058),
+    )
+    st_w7 = produce.ProduceState(
+        run_id="t-w7-stamina",
+        idol="月村手毬",
+        week=7,
+        stamina=36,
+        max_stamina=36,
+        stats={"vo": 700, "da": 500, "vi": 400},
+    )
+    w7_spec = produce_master.lesson_spec(7, sp=False)
+    assert w7_spec is not None
+    asyncio.run(produce._run_battle_handoff(FakeProduceRun([hud_w7]), st_w7, think=0.5, view=hud_w7))
+    assert captured[1]["clear_score"] == float(w7_spec.clear_score)
+    assert captured[1]["perfect_score"] == float(w7_spec.perfect_score)
+    assert captured[1]["battle_spec"]["clear_score"] == w7_spec.clear_score
+    assert captured[1]["battle_spec"]["perfect_score"] == w7_spec.perfect_score
+
+    # 3. Stale/non-lesson week (`week=1` after mid-run resume) must NOT fabricate a wrong tier
+    # and must NOT pass stamina `36.0`.
+    st_w1 = produce.ProduceState(
+        run_id="t-w1-stale",
+        idol="月村手毬",
+        week=1,
+        stamina=36,
+        max_stamina=36,
+        stats={"vo": 700, "da": 500, "vi": 400},
+    )
+    assert produce_master.lesson_spec(1, sp=False) is None
+    asyncio.run(produce._run_battle_handoff(FakeProduceRun([hud_w7]), st_w1, think=0.5, view=hud_w7))
+    assert captured[2]["clear_score"] is None
+    assert captured[2]["perfect_score"] is None
+    assert captured[2]["battle_spec"] is None
+
+
+
 
 
 

@@ -1897,6 +1897,31 @@ fn is_standalone_score_re(s: &str) -> bool {
     false
 }
 
+/// Returns true when the parsed integer ending at `end` is immediately followed by
+/// a fraction slash (`/` / `／`), a percentage sign (`%` / `％`), or a decimal percentage
+/// (e.g. `31.4%`), so stamina fractions like `36/36` / `31/36` and rates like `31.4%`
+/// are never mistaken for a lesson clear/perfect target score.
+fn is_rejected_lesson_target_suffix(chars: &[char], end: usize) -> bool {
+    let n = chars.len();
+    if end >= n {
+        return false;
+    }
+    if matches!(chars[end], '/' | '／' | '%' | '％') {
+        return true;
+    }
+    if chars[end] == '.' {
+        let mut j = end + 1;
+        let start = j;
+        while j < n && chars[j].is_ascii_digit() {
+            j += 1;
+        }
+        if j > start && j < n && matches!(chars[j], '%' | '％') {
+            return true;
+        }
+    }
+    false
+}
+
 /// Matches `(?:クリア(?:目標)?|CLEAR.{0,2}で)\s*[:：]?\s*(\d[\d,]*)` (case-insensitive)
 /// and `(\d[\d,]*)\s*CLEAR.{0,2}で`.
 fn find_lesson_target_score(joined: &str, texts: &[String], is_perfect: bool) -> Option<f64> {
@@ -1952,8 +1977,10 @@ fn find_lesson_target_score(joined: &str, texts: &[String], is_perfect: bool) ->
         while k < n && chars[k].is_whitespace() {
             k += 1;
         }
-        if let Some((val, _)) = parse_comma_int(&chars, k, 0, 12) {
-            return Some(val as f64);
+        if let Some((val, end)) = parse_comma_int(&chars, k, 0, 12) {
+            if !is_rejected_lesson_target_suffix(&chars, end) {
+                return Some(val as f64);
+            }
         }
     }
 
@@ -1965,7 +1992,13 @@ fn find_lesson_target_score(joined: &str, texts: &[String], is_perfect: bool) ->
             if !tc[i].is_ascii_digit() {
                 continue;
             }
+            if i > 0 && (tc[i - 1].is_ascii_digit() || matches!(tc[i - 1], '/' | '／')) {
+                continue;
+            }
             if let Some((val, mut end)) = parse_comma_int(&tc, i, 0, 12) {
+                if is_rejected_lesson_target_suffix(&tc, end) {
+                    continue;
+                }
                 while end < tn && tc[end].is_whitespace() {
                     end += 1;
                 }

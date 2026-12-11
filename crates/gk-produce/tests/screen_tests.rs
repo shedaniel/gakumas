@@ -959,3 +959,64 @@ fn test_change_pick_clipped_ocr_headers_and_bottom_button() {
         ScreenKind::ChangePick
     );
 }
+
+#[test]
+fn test_lesson_target_score_rejects_stamina_fractions_and_percentages() {
+    // Live Run #3 Week 4 / Week 7: RapidOCR missed the clear target number next to `クリア`,
+    // leaving stamina (`36/36` / `31/36`) or percentages (`31.4%`) right after `クリア`.
+    for bad_token in ["36/36", "31/36", "36／36", "31.4%", "50%", "50％"] {
+        let items = vec![
+            el("text", "残りターン 8", 0.05, 0.04, 0.25, 0.04),
+            el("text", "クリア", 0.38, 0.04, 0.14, 0.04),
+            el("text", bad_token, 0.54, 0.04, 0.14, 0.04),
+            el("button", "SKIP", 0.84, 0.58, 0.12, 0.05),
+        ];
+        let hud = parse_battle_hud(&items);
+        assert_eq!(
+            hud.clear_score, None,
+            "stamina/percent token {bad_token:?} must not parse as clear_score"
+        );
+        assert_eq!(hud.perfect_score, None);
+    }
+
+    // Reverse/prefix form with a stamina fraction must also be rejected.
+    let prefix_stamina = vec![
+        el("text", "残りターン 8", 0.05, 0.04, 0.25, 0.04),
+        el("text", "36/36 CLEARで", 0.35, 0.05, 0.30, 0.04),
+        el("button", "SKIP", 0.84, 0.58, 0.12, 0.05),
+    ];
+    assert_eq!(parse_battle_hud(&prefix_stamina).clear_score, None);
+
+    // Real lesson clear / perfect targets continue to parse accurately.
+    let real_jp = vec![
+        el("text", "残りターン 8", 0.05, 0.04, 0.25, 0.04),
+        el("text", "クリア目標 60", 0.35, 0.05, 0.25, 0.04),
+        el("text", "パーフェクト目標 160", 0.35, 0.10, 0.30, 0.04),
+        el("text", "36/36", 0.45, 0.15, 0.14, 0.03),
+        el("button", "SKIP", 0.84, 0.58, 0.12, 0.05),
+    ];
+    let hud_jp = parse_battle_hud(&real_jp);
+    assert_eq!(hud_jp.clear_score, Some(60.0));
+    assert_eq!(hud_jp.perfect_score, Some(160.0));
+
+    let real_en = vec![
+        el("text", "残りターン 8", 0.05, 0.04, 0.25, 0.04),
+        el("text", "CLEARで 85", 0.35, 0.05, 0.25, 0.04),
+        el("text", "PERFECT 210", 0.35, 0.10, 0.25, 0.04),
+        el("button", "SKIP", 0.84, 0.58, 0.12, 0.05),
+    ];
+    let hud_en = parse_battle_hud(&real_en);
+    assert_eq!(hud_en.clear_score, Some(85.0));
+    assert_eq!(hud_en.perfect_score, Some(210.0));
+
+    // When `クリア 36/36` appears before a real `CLEARで 85`, the rejected fraction
+    // does not prevent parsing the real target later in the HUD.
+    let mixed = vec![
+        el("text", "残りターン 8", 0.05, 0.04, 0.25, 0.04),
+        el("text", "クリア", 0.28, 0.04, 0.10, 0.04),
+        el("text", "36/36", 0.40, 0.04, 0.14, 0.04),
+        el("text", "CLEARで 85", 0.56, 0.04, 0.20, 0.04),
+        el("button", "SKIP", 0.84, 0.58, 0.12, 0.05),
+    ];
+    assert_eq!(parse_battle_hud(&mixed).clear_score, Some(85.0));
+}

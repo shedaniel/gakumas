@@ -845,13 +845,17 @@ fn matches_stone_re(nt: &str) -> bool {
     false
 }
 
-/// Matches `(?:^|[^\u4E00-\u9FFF])石(?:$|[^\u4E00-\u9FFF])`.
+/// Matches `(?:^|[^\u4E00-\u9FFF])石(?:$|[^\u4E00-\u9FFF])`, excluding stat-cap
+/// icon OCR garbles where `石` is immediately followed by `%`, `％`, `/`, or `／`
+/// (e.g. `石%3000`, `石/3000`).
 fn matches_standalone_stone_re(nt: &str) -> bool {
     let chars: Vec<char> = nt.chars().collect();
     for (i, &c) in chars.iter().enumerate() {
         if c == '石' {
             let prev_ok = i == 0 || !is_cjk_ideograph(chars[i - 1]);
-            let next_ok = i + 1 == chars.len() || !is_cjk_ideograph(chars[i + 1]);
+            let next_ok = i + 1 == chars.len()
+                || (!is_cjk_ideograph(chars[i + 1])
+                    && !matches!(chars[i + 1], '%' | '％' | '/' | '／'));
             if prev_ok && next_ok {
                 return true;
             }

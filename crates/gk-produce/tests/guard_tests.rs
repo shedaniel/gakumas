@@ -1579,3 +1579,59 @@ fn noisy_dialog_title_resolves_overlapping_header_and_blocks_unknown_or_missing_
     assert_eq!(danger_dec.decision, "block");
     assert_eq!(danger_dec.category.as_deref(), Some("jewel_spend"));
 }
+
+#[test]
+fn stat_cap_ocr_stone_pct_or_slash_does_not_false_positive_with_consult_tooltip() {
+    // Live Run #3 Week 8 `week_schedule` (`相談` tooltip) where the Vi stat-cap `/3000`
+    // icon OCR'd as `石%3000` alongside `Pポイを消費し、`.
+    for garbled_cap in ["石%3000", "石％3000", "石/3000", "石／3000"] {
+        let week8_consult = vec![
+            SceneItem::with_box("text", "中間試験まであと2週", [0.05, 0.03, 0.35, 0.03]),
+            SceneItem::with_box("text", "36/36", [0.45, 0.04, 0.14, 0.03]),
+            SceneItem::with_box("text", "73000", [0.08, 0.11, 0.16, 0.03]),
+            SceneItem::with_box("text", "3000", [0.42, 0.11, 0.16, 0.03]),
+            SceneItem::with_box("text", garbled_cap, [0.76, 0.11, 0.16, 0.03]),
+            SceneItem::with_box(
+                "text",
+                "様々なリット効果を得られます。 Pポイを消費し、",
+                [0.10, 0.62, 0.80, 0.05],
+            ),
+            SceneItem::with_box("button", "相談", [0.68, 0.74, 0.24, 0.08]),
+            SceneItem::with_box("button", "休む", [0.08, 0.74, 0.24, 0.08]),
+        ];
+        let rep = classify_danger(&week8_consult);
+        assert!(
+            !rep.dangerous,
+            "garbled stat cap {garbled_cap:?} with consult tooltip must be safe, got {:?}",
+            rep.categories
+        );
+        let dec = check_tap(&week8_consult, "相談", "enter consult on week 8", GuardPolicy::strict());
+        assert!(dec.allowed, "garbled stat cap {garbled_cap:?} must allow tap");
+        assert_eq!(dec.decision, "allow");
+    }
+
+    // Real jewel/stone spend strings MUST STILL hard-block as `jewel_spend`.
+    for real_spend in [
+        vec!["確認", "石を消費して続行しますか？", "はい"],
+        vec!["確認", "石を使用して回復しますか？", "はい"],
+        vec!["石消費確認", "決定"],
+        vec!["回復確認", "石×100を消費して回復しますか？", "はい"],
+        vec!["回復確認", "石100を消費して回復しますか？", "はい"],
+        vec!["回復確認", "石100個で回復しますか？", "はい"],
+        vec!["回復確認", "石で回復しますか？", "はい"],
+        vec!["ジュエル", "決定"],
+        vec!["有償ジュエル250で解放しますか？", "決定"],
+    ] {
+        let scene = texts(&real_spend);
+        let rep = classify_danger(&scene);
+        assert!(
+            rep.dangerous && rep.categories.iter().any(|c| c == "jewel_spend"),
+            "real spend {real_spend:?} must block as jewel_spend, got {:?}",
+            rep.categories
+        );
+        let dec = check_tap(&scene, "はい", "must block real stone spend", GuardPolicy::strict());
+        assert!(!dec.allowed);
+        assert_eq!(dec.decision, "block");
+        assert_eq!(dec.category.as_deref(), Some("jewel_spend"));
+    }
+}
