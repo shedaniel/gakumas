@@ -8845,6 +8845,115 @@ def test_formation_detail_overlay_classifies_setup_modal_and_taps_back():
     assert guard.check_tap(live_payload, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
 
 
+def test_live_step2_support_slot20_missing_empty_marker_opens_slot_not_next():
+    """Live `step2_support` (`20/20`) with un-OCR'd `+` empty slot must open an unfilled slot, never `次へ`."""
+    guard = produce.ProduceGuard()
+    live_payload = {
+        "ms": 589,
+        "size": [540, 960],
+        "misses": 43,
+        "elements": [
+            {"kind": "button", "box": [0.0556, 0.0708, 0.25, 0.0312], "text": "2.サポート遥択", "score": 0.846, "fill": [121, 132, 136], "state": "dim"},
+            {"kind": "button", "box": [0.2944, 0.0708, 0.063, 0.0323], "text": "3", "score": 0.999, "fill": [177, 195, 195], "state": "dim"},
+            {"kind": "button", "box": [0.35, 0.0708, 0.0593, 0.0323], "text": "4", "score": 0.999, "fill": [79, 94, 104], "state": "dim"},
+            {"kind": "icon", "box": [0.4833, 0.3177, 0.1315, 0.074], "text": "139 18.0%", "score": 0.997},
+            {"kind": "icon", "box": [0.6389, 0.3187, 0.1352, 0.0729], "text": "100 36.0%", "score": 0.991},
+            {"kind": "icon", "box": [0.8, 0.3177, 0.1333, 0.074], "text": "@191 18.0%", "score": 0.781},
+            {"kind": "icon", "box": [0.0296, 0.4073, 0.1407, 0.0802], "text": "Pアイドル 設定", "score": 0.989},
+            {"kind": "button", "box": [0.2741, 0.4833, 0.2574, 0.0792], "text": "通常・SPレス上限 ④合計+0", "score": 0.887, "fill": [244, 92, 123], "state": "primary"},
+            {"kind": "button", "box": [0.6852, 0.4917, 0.1093, 0.0625], "text": "2", "score": 0.995, "fill": [84, 56, 32], "state": "dim"},
+            {"kind": "button", "box": [0.8111, 0.4917, 0.1111, 0.0625], "text": "3", "score": 0.999, "fill": [76, 56, 36], "state": "dim"},
+            {"kind": "button", "box": [0.0556, 0.5333, 0.1685, 0.0271], "text": "三20/20", "score": 0.981, "fill": [132, 58, 51], "state": "dim"},
+            {"kind": "icon", "box": [0.6667, 0.5781, 0.1944, 0.0823], "text": "503838", "score": 0.689},
+            {"kind": "icon", "box": [0.6778, 0.6813, 0.1685, 0.0771], "text": "03338", "score": 0.522},
+            {"kind": "button", "box": [0.5481, 0.7729, 0.1574, 0.0302], "text": "リセット", "score": 0.904, "fill": [253, 251, 254], "state": "secondary"},
+            {"kind": "button", "box": [0.7296, 0.7729, 0.2074, 0.0302], "text": "おまかせ", "score": 0.965, "fill": [251, 253, 251], "state": "secondary"},
+            {"kind": "button", "box": [0.0593, 0.8146, 0.2407, 0.0656], "text": "育成情報", "score": 0.996, "fill": [231, 229, 228], "state": "secondary"},
+            {"kind": "button", "box": [0.3296, 0.8292, 0.3407, 0.0615], "text": "次へ", "score": 0.963, "fill": [183, 97, 76], "state": "dim"},
+            {"kind": "button", "box": [0.7, 0.8385, 0.2389, 0.0417], "text": "国 編成詳細", "score": 0.858, "fill": [248, 247, 248], "state": "secondary"},
+            {"kind": "text", "box": [0.7963, 0.0948, 0.1519, 0.0312], "text": "[Agitato]", "score": 0.995},
+            {"kind": "text", "box": [0.5315, 0.1219, 0.413, 0.0448], "text": "葛城リーリヤ", "score": 0.996},
+            {"kind": "text", "box": [0.5648, 0.1698, 0.1593, 0.0281], "text": "曰Agitato", "score": 0.868},
+            {"kind": "text", "box": [0.5889, 0.2167, 0.1315, 0.026], "text": "6.1", "score": 0.757},
+            {"kind": "text", "box": [0.7537, 0.2177, 0.0944, 0.0229], "text": "親愛度", "score": 0.844},
+            {"kind": "text", "box": [0.8444, 0.2146, 0.0889, 0.0292], "text": "33/37", "score": 0.974},
+            {"kind": "text", "box": [0.8759, 0.2656, 0.0704, 0.0281], "text": "36", "score": 0.998},
+            {"kind": "text", "box": [0.0611, 0.401, 0.0796, 0.0229], "text": "NEW", "score": 0.99},
+            {"kind": "text", "box": [0.8333, 0.676, 0.1037, 0.0187], "text": "レンタル", "score": 0.961},
+            {"kind": "text", "box": [0.0593, 0.7781, 0.2852, 0.0208], "text": "サポートード編成20", "score": 0.815},
+            {"kind": "icon", "box": [0.3556, 0.9271, 0.0815, 0.0458], "text": "back", "score": 0.876},
+            {"kind": "icon", "box": [0.8741, 0.9313, 0.0704, 0.0396], "text": "menu", "score": 0.819, "badge": True},
+            {"kind": "badge", "box": [0.9407, 0.925, 0.0222, 0.0104], "score": 1.0},
+            {"kind": "tile", "box": [0.7204, 0.4219, 0.0778, 0.0458], "detected": 0.966, "class": "item", "text": "天性の才能", "ref": {"kind": "item", "id": 269}, "score": 0.814},
+            {"kind": "tile", "box": [0.6204, 0.4208, 0.0833, 0.0469], "detected": 0.959, "class": "card", "text": "無自覚チャーム", "ref": {"kind": "card", "id": 315}, "score": 0.554},
+        ],
+    }
+    st = produce.ProduceState(run_id="t-live-step2-20", plan="センス", target_preset=20, dry_run=True)
+    rep = produce.scout_scene(live_payload, state=st, guard=guard)
+    assert rep["parsed"]["step"] == "step2_support"
+    assert rep["parsed"]["preset"] == "20/20"
+    assert rep["recommendation"]["action"] == "open_support_picker"
+    assert rep["planned_tap"]["label"] != "次へ"
+    assert guard.check_tap(live_payload, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # Cycling unfilled slots skips slot 3 (`503838`) and hits the real empty slot 4 (`[0.202, 0.720]`).
+    labels = [rep["planned_tap"]["label"]]
+    for _ in range(3):
+        rep_next = produce.scout_scene(live_payload, state=st, guard=guard)
+        assert rep_next["recommendation"]["action"] == "open_support_picker"
+        labels.append(rep_next["planned_tap"]["label"])
+    assert labels == ["サポート1", "サポート2", "サポート4", "サポート5"]
+
+    # Even if `次へ` loses its button outline (`kind="text"`, no `state`) while <5 slots are filled,
+    # never fall through to `setup_next`.
+    import copy
+    text_next_payload = copy.deepcopy(live_payload)
+    for el in text_next_payload["elements"]:
+        if el.get("text") == "次へ":
+            el["kind"] = "text"
+            el.pop("state", None)
+    st_text = produce.ProduceState(run_id="t-live-step2-20-text-next", plan="センス", target_preset=20, dry_run=True)
+    rep_text = produce.scout_scene(text_next_payload, state=st_text, guard=guard)
+    assert rep_text["recommendation"]["action"] == "open_support_picker"
+    assert rep_text["planned_tap"]["label"] != "次へ"
+    assert guard.check_tap(text_next_payload, rep_text["planned_tap"]["label"], rep_text["planned_tap"]["reason"])["decision"] == "allow"
+
+
+def test_produce_play_step2_support_slot20_next_stuck_retries_unfilled_slot(tmp_path):
+    """If `次へ` on `step2_support` (`20/20`) fails to advance, `produce_play` opens an unfilled slot instead of looping."""
+    stuck_frame = _view(
+        _el("button", "2.サポート選択", 0.0556, 0.0708, 0.25, 0.0312, state="dim"),
+        _el("button", "三20/20", 0.0556, 0.5333, 0.1685, 0.0271, state="dim"),
+        _el("icon", "503838", 0.6667, 0.5781, 0.1944, 0.0823),
+        _el("text", "レンタル", 0.8333, 0.676, 0.1037, 0.0187),
+        _el("button", "次へ", 0.3296, 0.8292, 0.3407, 0.0615, state="primary"),
+        ts=1.0,
+    )
+    stuck_frame_2 = _view(
+        _el("button", "2.サポート選択", 0.0556, 0.0708, 0.25, 0.0312, state="dim"),
+        _el("button", "三20/20", 0.0556, 0.5333, 0.1685, 0.0271, state="dim"),
+        _el("icon", "503838", 0.6667, 0.5781, 0.1944, 0.0823),
+        _el("text", "レンタル", 0.8333, 0.676, 0.1037, 0.0187),
+        _el("button", "次へ", 0.3296, 0.8292, 0.3407, 0.0615, state="primary"),
+        ts=2.0,
+    )
+    done_frame = _view(
+        _el("text", "プロデュース完了", 0.28, 0.08, 0.44, 0.05),
+        _el("text", "評価 S", 0.35, 0.28, 0.30, 0.06),
+        _el("text", "最終評価 12000", 0.25, 0.38, 0.50, 0.05),
+        ts=3.0,
+    )
+    r = FakeProduceRun(
+        [stuck_frame, stuck_frame_2, done_frame],
+        args={"dry_run": "0", "max_steps": "10", "target_preset": "20"},
+        data_dir=tmp_path,
+    )
+    summary = asyncio.run(produce.produce_play(r))
+    assert "repeated screen loop" not in summary
+    assert "produce complete" in summary
+    assert [t[0] for t in r.taps] == ["次へ", "サポート1"]
+
+
 
 
 

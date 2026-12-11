@@ -1949,6 +1949,7 @@ class ProduceState:
     setup_slot_fill_attempts: dict[str, int] = field(default_factory=dict)
     setup_slot_filled_count: dict[str, int] = field(default_factory=dict)
     setup_last_slot_idx: dict[str, int] = field(default_factory=dict)
+    setup_next_stuck_on_preset: dict[str, str] = field(default_factory=dict)
     setup_picker_selected: bool = False
     setup_picker_tried_slots: list[tuple[float, float]] = field(default_factory=list)
     setup_picker_last_pick_pt: tuple[float, float] | None = None
@@ -5279,7 +5280,17 @@ def scout_scene(
                     }
                     return result
 
-                next_dim = next_el is not None and next_el.state == "dim"
+                next_stuck = bool(
+                    preset_index is not None
+                    and st.setup_next_stuck_on_preset.get(step_tag) == preset_index
+                )
+                all_slots_filled = filled_count >= len(slot_pts)
+                next_not_primary = next_el is None or next_el.state != "primary"
+                next_dim = (
+                    (next_el is not None and next_el.state == "dim")
+                    or next_stuck
+                    or (not all_slots_filled and next_not_primary)
+                )
                 attempts = st.setup_slot_fill_attempts.get(step_tag, 0)
                 empty_slot = _find_empty_setup_slot(
                     v,
@@ -5296,6 +5307,9 @@ def scout_scene(
                         result["parsed"]["empty_memory_preset"] = True
                     else:
                         result["parsed"]["next_disabled"] = True
+                    if next_stuck:
+                        result["parsed"]["next_stuck"] = True
+                        st.setup_next_stuck_on_preset.pop(step_tag, None)
                     if attempts >= 24:
                         result["recommendation"] = {
                             "action": "stop_no_matching_preset",
@@ -5335,6 +5349,7 @@ def scout_scene(
                 st.setup_slot_fill_attempts.pop(step_tag, None)
                 st.setup_slot_filled_count.pop(step_tag, None)
                 st.setup_last_slot_idx.pop(step_tag, None)
+                st.setup_next_stuck_on_preset.pop(step_tag, None)
             elif st.target_preset is not None:
                 if rental_slot is not None:
                     result["parsed"]["empty_rental_slot"] = True
@@ -5467,6 +5482,7 @@ def scout_scene(
             st.setup_slot_fill_attempts.clear()
             st.setup_slot_filled_count.clear()
             st.setup_last_slot_idx.clear()
+            st.setup_next_stuck_on_preset.clear()
             header_info = _parse_step1_idol_header(v)
             if header_info is not None:
                 result["parsed"]["detected_idol"] = header_info.character_name
@@ -7061,6 +7077,18 @@ async def produce_play(r: Run) -> str:
                 if not dry_run:
                     _apply_post_tap_settle(r, _post_tap_settle_s(screen, report["recommendation"], planned))
                     rec = report["recommendation"] or {}
+                    if (
+                        screen == "setup_wizard"
+                        and rec.get("action") == "setup_next"
+                        and rec.get("step") in ("step2_support", "step3_memory")
+                        and (report.get("parsed") or {}).get("preset")
+                    ):
+                        state.setup_next_stuck_on_preset[str(rec["step"])] = str(report["parsed"]["preset"])
+                    elif screen == "setup_wizard" and (report.get("parsed") or {}).get("step") not in (
+                        "step2_support",
+                        "step3_memory",
+                    ):
+                        state.setup_next_stuck_on_preset.clear()
                     if screen != "drink_pick":
                         state.drink_cap_skip_pending = False
                     if screen == "card_pick" and rec.get("pick"):
