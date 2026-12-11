@@ -2440,3 +2440,58 @@ fn inspect_battle_skip_d_and_ocr_turn_typos() {
     let info_dlg = inspect_produce_screen(&dialogue_skip, &cat, InspectOptions::default());
     assert_eq!(info_dlg.kind, ScreenKind::EventChoice);
 }
+
+#[test]
+fn test_own_support_picker_vs_rental_picker_and_swap_modal() {
+    let cat = ScreenCatalog::default();
+    let opts = InspectOptions::default();
+
+    // Own Support Card Picker has `編成詳細` + `Lv` + `ボーカル`/`ダンス`/`ビジュアル` +
+    // `キャンセル` + active `決定`, and NO friend-rental cues (`フォロー`/`PLv`/`ゲスト`/`レンタル`).
+    // Must classify as `support_picker`, NEVER `rental_picker`!
+    let own_support_picker = vec![
+        el("text", "ボーカル", 0.2148, 0.0469, 0.1185, 0.0219),
+        el("text", "ダンス", 0.4130, 0.0490, 0.0852, 0.0177),
+        el("text", "ビジュアル", 0.5722, 0.0458, 0.1389, 0.0240),
+        el("text", "編成中", 0.10, 0.42, 0.16, 0.03),
+        el("button", "SSR Lv60 いつも頑張ってるね", 0.08, 0.36, 0.24, 0.16),
+        el("button", "SSR Lv50 新しい自分へ", 0.38, 0.36, 0.24, 0.16),
+        el_state("button", "編成詳細", 0.0630, 0.8083, 0.2444, 0.0531, "secondary"),
+        el_state("button", "Lv", 0.6296, 0.8333, 0.1778, 0.0271, "dim"),
+        el_state("button", "× キャンセル", 0.1481, 0.8823, 0.3315, 0.0583, "secondary"),
+        el_state("button", "決定", 0.5222, 0.8833, 0.3333, 0.0552, "primary"),
+    ];
+    let info_own = inspect_produce_screen(&own_support_picker, &cat, opts);
+    assert_eq!(info_own.kind, ScreenKind::SetupWizard);
+    assert_eq!(info_own.setup_step.as_deref(), Some("support_picker"));
+
+    // Friend Rental Picker with `フォロー` + `PLv 84` + `編成詳細` + `キャンセル`/`決定` -> `rental_picker`.
+    let mut friend_rental_picker = own_support_picker.clone();
+    friend_rental_picker.push(el_state("button", "フォロー", 0.7667, 0.6021, 0.1722, 0.0229, "primary"));
+    friend_rental_picker.push(el("text", "PLv 84", 0.5074, 0.6385, 0.1093, 0.0219));
+    let info_rental = inspect_produce_screen(&friend_rental_picker, &cat, opts);
+    assert_eq!(info_rental.kind, ScreenKind::SetupWizard);
+    assert_eq!(info_rental.setup_step.as_deref(), Some("rental_picker"));
+
+    // `サポートカード入れ替え` modal -> `SetupModal` (never `EventChoice`).
+    let swap_support_modal = vec![
+        el("dialog", "サポートカード入れ替え", 0.18, 0.28, 0.64, 0.05),
+        el("text", "すでに同名のサポートカードが編成中です", 0.14, 0.48, 0.72, 0.06),
+        el_state("button", "キャンセル", 0.15, 0.88, 0.32, 0.06, "secondary"),
+        el_state("button", "OK", 0.53, 0.88, 0.32, 0.06, "primary"),
+    ];
+    let info_swap = inspect_produce_screen(&swap_support_modal, &cat, opts);
+    assert_eq!(info_swap.kind, ScreenKind::SetupModal);
+    assert_eq!(info_swap.modal_title.as_deref(), Some("サポートカード入れ替え"));
+
+    // `メモリー入れ替え` modal -> `SetupModal` (never `EventChoice`).
+    let swap_memory_modal = vec![
+        el("dialog", "メモリー入れ替え", 0.22, 0.28, 0.56, 0.05),
+        el("text", "すでに同名のメモリーが編成中です", 0.16, 0.48, 0.68, 0.06),
+        el_state("button", "キャンセル", 0.15, 0.88, 0.32, 0.06, "secondary"),
+        el_state("button", "OK", 0.53, 0.88, 0.32, 0.06, "primary"),
+    ];
+    let info_mem_swap = inspect_produce_screen(&swap_memory_modal, &cat, opts);
+    assert_eq!(info_mem_swap.kind, ScreenKind::SetupModal);
+    assert_eq!(info_mem_swap.modal_title.as_deref(), Some("メモリー入れ替え"));
+}

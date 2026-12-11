@@ -279,6 +279,8 @@ const SETUP_MODAL_TITLES: &[&str] = &[
     "ターン終了",
     "夕ーン終了",
     "フォロー確認",
+    "サポートカード入れ替え",
+    "メモリー入れ替え",
 ];
 
 const TURN_END_MODAL_TITLES: &[&str] = &["ターン終了", "夕ーン終了"];
@@ -3211,7 +3213,8 @@ fn detect_rental_picker_title(items: &[SceneItem], joined: &str) -> Option<Strin
     let has_picker_toolbar = ["リスト更新", "絞り込み", "絞込", "プラン適正", "プ適正"]
         .iter()
         .any(|&w| joined.contains(&clean_text(w)));
-    if joined.contains("レンタル")
+    let joined_no_renting = joined.replace("レンタル中", "");
+    if joined_no_renting.contains("レンタル")
         && (has_formation_detail
             || has_picker_toolbar
             || (has_bottom_confirm
@@ -3223,6 +3226,9 @@ fn detect_rental_picker_title(items: &[SceneItem], joined: &str) -> Option<Strin
     // top stat preview (`ボーカル`/`ダンス`/`ビジュアル`/`体力`), selected card preview,
     // friend rows (`フォロー`/`フォロ-`, `PLv NN`, skill-card preview icons), floating
     // `編成詳細` + `プラン適正` (`プ適正`) + `Lv` sort, and bottom `キャンセル` + `決定`.
+    // Require a friend-rental cue (`フォロー`/`フォロ-`/`フォロワー`/`ゲスト`/`PLv`) so
+    // the Own Support Card Picker (which also has `編成詳細` + `キャンセル`/`決定`) never
+    // misclassifies as `rental_picker`.
     let has_plv = items.iter().any(|e| has_plv_token(&clean_text(&e.text)));
     let has_plan_fit = joined.contains("プラン適正") || joined.contains("プ適正");
     let has_lv_sort = items.iter().any(|e| {
@@ -3238,16 +3244,11 @@ fn detect_rental_picker_title(items: &[SceneItem], joined: &str) -> Option<Strin
                 && matches!(clean_text(&e.text).as_str(), "ボーカル" | "ダンス" | "ビジュアル")
         });
 
-    let has_friend_list_cue = has_friend_badge || has_plv || has_plan_fit || has_lv_sort;
-    if (has_bottom_cancel && has_bottom_confirm)
-        && (has_formation_detail
-            || (has_friend_badge && (has_plv || has_plan_fit || has_lv_sort || has_top_stat_bar)))
-    {
-        return Some("フレンドサポート選択".to_string());
-    }
-    if has_formation_detail
-        && (has_bottom_cancel || has_bottom_confirm)
-        && (has_friend_list_cue || has_top_stat_bar)
+    let has_friend_rental_cue = has_friend_badge || has_plv;
+    if has_friend_rental_cue
+        && ((has_bottom_cancel && has_bottom_confirm)
+            || (has_formation_detail && (has_bottom_cancel || has_bottom_confirm)))
+        && (has_formation_detail || has_plv || has_plan_fit || has_lv_sort || has_top_stat_bar)
     {
         return Some("フレンドサポート選択".to_string());
     }
@@ -3255,6 +3256,7 @@ fn detect_rental_picker_title(items: &[SceneItem], joined: &str) -> Option<Strin
 }
 
 fn is_non_rental_support_slot_picker(items: &[SceneItem], joined: &str) -> bool {
+    let joined_no_renting = joined.replace("レンタル中", "");
     let has_rental_or_friend = [
         "レンタル",
         "フォロー",
@@ -3263,12 +3265,9 @@ fn is_non_rental_support_slot_picker(items: &[SceneItem], joined: &str) -> bool 
         "ゲスト",
         "フレンド",
         "リスト更新",
-        "編成詳細",
-        "プラン適正",
-        "プ適正",
     ]
     .iter()
-    .any(|&w| joined.contains(&clean_text(w)))
+    .any(|&w| joined_no_renting.contains(&clean_text(w)))
         || items.iter().any(|e| has_plv_token(&clean_text(&e.text)));
     if has_rental_or_friend {
         return false;
@@ -3351,6 +3350,7 @@ fn detect_support_picker_title(items: &[SceneItem], joined: &str) -> Option<Stri
     {
         return None;
     }
+    let joined_no_renting = joined.replace("レンタル中", "");
     let has_rental_or_friend = [
         "レンタル",
         "フォロー",
@@ -3359,11 +3359,9 @@ fn detect_support_picker_title(items: &[SceneItem], joined: &str) -> Option<Stri
         "ゲスト",
         "フレンド",
         "リスト更新",
-        "プラン適正",
-        "プ適正",
     ]
     .iter()
-    .any(|&w| joined.contains(&clean_text(w)))
+    .any(|&w| joined_no_renting.contains(&clean_text(w)))
         || items.iter().any(|e| has_plv_token(&clean_text(&e.text)));
     if has_rental_or_friend {
         return None;
@@ -3384,6 +3382,9 @@ fn detect_support_picker_title(items: &[SceneItem], joined: &str) -> Option<Stri
         }
     }
     if is_non_rental_support_slot_picker(items, joined) {
+        return Some("サポートカード選択".to_string());
+    }
+    if joined.contains(&clean_text("編成詳細")) && !joined.contains(&clean_text("メモリー")) {
         return Some("サポートカード選択".to_string());
     }
     None
@@ -3953,6 +3954,16 @@ pub fn inspect_produce_screen(
                     || joined.contains("所属サークル"))))
     {
         modal_hits.push(FOLLOW_CONFIRM_MODAL_TITLE.to_string());
+    }
+    if modal_hits.is_empty() && joined.contains("すでに同名の") {
+        modal_hits.push(
+            if joined.contains("メモリー") {
+                "メモリー入れ替え"
+            } else {
+                "サポートカード入れ替え"
+            }
+            .to_string(),
+        );
     }
     if !modal_hits.is_empty() {
         let title = modal_hits[0].clone();

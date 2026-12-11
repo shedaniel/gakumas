@@ -8446,6 +8446,73 @@ def test_live_step2_support_slot20_dim_empty_slots_and_grid_fallback():
     assert guard.check_tap(mem_scene, rep_mem["planned_tap"]["label"], rep_mem["planned_tap"]["reason"])["decision"] == "allow"
 
 
+def test_own_support_picker_skips_equipped_selects_unequipped_and_cancels_swap_modal():
+    guard = produce.ProduceGuard()
+    st = produce.ProduceState(run_id="t-own-sup-picker", plan="センス", target_preset=20, dry_run=False)
+
+    # 1. Own `support_picker` opens with `決定` already `primary` (pre-selected `編成中` card),
+    # `編成詳細`, and NO friend-rental cues (`フォロー`/`PLv`/`レンタル`).
+    # Must classify as `support_picker`, skip `編成中`/`レンタル中`, and tap an unequipped card
+    # BEFORE ever tapping `決定`!
+    picker_view = _view(
+        _el("text", "ボーカル", 0.2148, 0.0469, 0.1185, 0.0219),
+        _el("text", "ダンス", 0.4130, 0.0490, 0.0852, 0.0177),
+        _el("text", "ビジュアル", 0.5722, 0.0458, 0.1389, 0.0240),
+        _el("text", "編成中", 0.10, 0.40, 0.16, 0.03),
+        _el("button", "SSR Lv80 編成済みカード", 0.08, 0.36, 0.22, 0.14),
+        _el("text", "レンタル中", 0.40, 0.40, 0.16, 0.03),
+        _el("button", "SSR Lv75 貸出カード", 0.38, 0.36, 0.22, 0.14),
+        _el("button", "SSR Lv60 空きカードA", 0.68, 0.36, 0.22, 0.14),
+        _el("button", "SR Lv50 空きカードB", 0.08, 0.56, 0.22, 0.14),
+        _el("button", "編成詳細", 0.0630, 0.8083, 0.2444, 0.0531, state="secondary"),
+        _el("button", "× キャンセル", 0.1481, 0.8823, 0.3315, 0.0583, state="secondary"),
+        _el("button", "決定", 0.5222, 0.8833, 0.3333, 0.0552, state="primary"),
+    )
+    rep1 = produce.scout_scene(picker_view, state=st, guard=guard)
+    assert rep1["parsed"]["step"] == "support_picker"
+    assert rep1["recommendation"]["action"] == "select_support_card"
+    assert rep1["planned_tap"]["label"] == "SSR Lv60 空きカードA"
+    assert st.setup_picker_selected is True
+
+    # 2. If `空きカードA` triggered `サポートカード入れ替え`, tap `キャンセル` (NEVER `OK`)
+    # and mark that slot as tried so the next pick chooses `空きカードB`!
+    swap_modal = _view(
+        _el("dialog", "サポートカード入れ替え", 0.18, 0.28, 0.64, 0.05),
+        _el("text", "すでに同名のサポートカードが編成中です", 0.14, 0.48, 0.72, 0.06),
+        _el("button", "キャンセル", 0.15, 0.88, 0.32, 0.06, state="secondary"),
+        _el("button", "OK", 0.53, 0.88, 0.32, 0.06, state="primary"),
+    )
+    rep2 = produce.scout_scene(swap_modal, state=st, guard=guard)
+    assert rep2["screen"] == "setup_modal"
+    assert rep2["recommendation"]["action"] == "dismiss_setup_modal"
+    assert rep2["planned_tap"]["label"] == "キャンセル"
+    assert st.setup_picker_selected is False
+    assert len(st.setup_picker_tried_slots) == 1
+
+    # 3. Back on `support_picker`, `空きカードA` is skipped and `空きカードB` is selected.
+    rep3 = produce.scout_scene(picker_view, state=st, guard=guard)
+    assert rep3["recommendation"]["action"] == "select_support_card"
+    assert rep3["planned_tap"]["label"] == "SR Lv50 空きカードB"
+    assert st.setup_picker_selected is True
+
+    # 4. Next frame with `setup_picker_selected=True` and active `決定` confirms `決定`.
+    rep4 = produce.scout_scene(picker_view, state=st, guard=guard)
+    assert rep4["recommendation"]["action"] == "confirm_support"
+    assert rep4["planned_tap"]["label"] == "決定"
+    assert st.setup_picker_selected is False
+
+    # 5. Returning to `step2_support` clears per-picker-visit tried slots.
+    step2_view = _view(
+        _el("button", "2.サポート選択", 0.0537, 0.0708, 0.2519, 0.0312, state="dim"),
+        _el("text", "20/20", 0.10, 0.5312, 0.113, 0.0292),
+        _el("button", "+", 0.3593, 0.676, 0.2815, 0.0885, state="dim"),
+        _el("button", "次へ", 0.3296, 0.8292, 0.3463, 0.0635, state="dim"),
+    )
+    produce.scout_scene(step2_view, state=st, guard=guard)
+    assert st.setup_picker_tried_slots == []
+    assert st.setup_picker_selected is False
+
+
 
 
 

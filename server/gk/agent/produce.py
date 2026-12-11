@@ -1885,6 +1885,9 @@ class ProduceState:
     setup_preset_cycles: dict[str, int] = field(default_factory=dict)
     setup_presets_checked: dict[str, list[str]] = field(default_factory=dict)
     setup_slot_fill_attempts: dict[str, int] = field(default_factory=dict)
+    setup_picker_selected: bool = False
+    setup_picker_tried_slots: list[tuple[float, float]] = field(default_factory=list)
+    setup_picker_last_pick_pt: tuple[float, float] | None = None
     target_preset: int | None = 20
     setup_challenge_items_done: bool = False
     setup_challenge_slot_idx: int = 0
@@ -4190,11 +4193,21 @@ def scout_scene(
         is_retry_confirm_modal = modal_title == _RETRY_CONFIRM_MODAL_TITLE
         is_memory_photo_save_modal = modal_title == _MEMORY_PHOTO_SAVE_MODAL_TITLE
         is_follow_confirm_modal = modal_title == _FOLLOW_CONFIRM_MODAL_TITLE
+        is_swap_confirm_modal = modal_title in ("サポートカード入れ替え", "メモリー入れ替え") or (
+            "すでに同名の" in _clean(" ".join(e.text for e in v.elements))
+        )
+        if is_swap_confirm_modal:
+            st.setup_picker_selected = False
+            if st.setup_picker_last_pick_pt is not None:
+                st.setup_picker_tried_slots.append(st.setup_picker_last_pick_pt)
+                st.setup_picker_last_pick_pt = None
         if is_memory_photo_save_modal or is_retry_confirm_modal or is_follow_confirm_modal:
             st.post_produce = True
         modal_words = (
             ("プロデュース終了", "プロデュース 終了", "プロデュス終了")
             if is_retry_confirm_modal
+            else ("キャンセル", "閉じる", "いいえ")
+            if is_swap_confirm_modal
             else ("キャンセル", "閉じる", "次へ", "ホームへ", "いいえ")
             if is_follow_confirm_modal
             else ("決定", "決定する")
@@ -4236,7 +4249,7 @@ def scout_scene(
         # above the modal are never tapped.
         min_btn_y = (
             0.75
-            if (is_turn_end_modal or is_retry_confirm_modal or is_follow_confirm_modal)
+            if (is_turn_end_modal or is_retry_confirm_modal or is_follow_confirm_modal or is_swap_confirm_modal)
             else 0.45
         )
         active_bottom_btns = sorted(
@@ -4329,6 +4342,8 @@ def scout_scene(
                 "reason": (
                     "end failed produce run without retry (再挑戦確認 -> プロデュース終了)"
                     if is_retry_confirm_modal
+                    else f"cancel duplicate swap modal ({modal_title} -> {tap_label})"
+                    if is_swap_confirm_modal
                     else f"decline post-produce friend follow (フォロー確認 -> {tap_label})"
                     if is_follow_confirm_modal
                     else f"close detail modal ({modal_title})"
@@ -4346,6 +4361,7 @@ def scout_scene(
             and not is_detail_modal
             and not is_retry_confirm_modal
             and not is_follow_confirm_modal
+            and not is_swap_confirm_modal
         )
         if is_allowlisted_confirm_modal:
             cancel_btn = next(
@@ -4714,7 +4730,11 @@ def scout_scene(
                     "メモリー編成",
                     "メモリー変更",
                     "メモリー選択",
+                    "編成詳細",
+                    "絞り込み",
+                    "絞込",
                     "編成中",
+                    "レンタル中",
                     "上限解放",
                     "所持",
                     "SSR",
@@ -4728,8 +4748,17 @@ def scout_scene(
             bad_badges = [
                 e
                 for e in v.elements
-                if any(tok in _clean(e.text) for tok in ("プラン不一致", "プラ不一致", "不一致", "編成中"))
+                if any(
+                    tok in _clean(e.text)
+                    for tok in ("プラン不一致", "プラ不一致", "不一致", "編成中", "レンタル中")
+                )
             ]
+
+            def _is_tried_slot(cx: float, cy: float) -> bool:
+                return any(
+                    abs(px - cx) <= 0.06 and abs(py - cy) <= 0.06
+                    for px, py in st.setup_picker_tried_slots
+                )
 
             def _is_eligible_slot_card(e: El) -> bool:
                 if e.kind not in ("tile", "button", "text") or e.state == "dim":
@@ -4739,14 +4768,18 @@ def scout_scene(
                 cx, cy = e.centre
                 if not (0.20 <= cy <= 0.77):
                     return False
+                if _is_tried_slot(cx, cy):
+                    return False
                 ct = _clean(e.text)
                 if not ct or ct in skip_slot_exact or _RENTAL_PAGE_RE.match(ct) or re.fullmatch(r"[+\-＋]\d+", ct):
                     return False
                 if any(bad in ct for bad in _RENTAL_PICKER_BAD_SUBSTRINGS):
                     return False
+                if any(tok in ct for tok in ("編成中", "レンタル中")):
+                    return False
                 if any(m in ct for m in _PLAN_MISMATCH_MARKERS):
                     return False
-                if any(abs(b.centre[1] - cy) <= 0.06 and abs(b.centre[0] - cx) <= 0.14 for b in bad_badges):
+                if any(abs(b.centre[1] - cy) <= 0.10 and abs(b.centre[0] - cx) <= 0.14 for b in bad_badges):
                     return False
                 return True
 
@@ -4758,21 +4791,29 @@ def scout_scene(
                     if o is not el and abs(o.centre[1] - ey) <= 0.08 and abs(o.centre[0] - ex) <= 0.22
                 ]
 
+            if st.setup_picker_selected and (confirm_btn is None or confirm_btn.state == "dim"):
+                # Previous tap did not enable `決定` (e.g. already-equipped slot); advance to next slot.
+                st.setup_picker_selected = False
+                if st.setup_picker_last_pick_pt is not None:
+                    st.setup_picker_tried_slots.append(st.setup_picker_last_pick_pt)
+                    st.setup_picker_last_pick_pt = None
+
             slot_candidates = sorted(
                 (e for e in v.elements if _is_eligible_slot_card(e)),
                 key=lambda e: _score_setup_slot_card(e, _nearby_slot_texts(e), target_plan=st.plan),
                 reverse=True,
             )
-            has_selected_card = any(e.state == "selected" for e in slot_candidates) or "選択中" in joined_wizard
             confirm_ready = (
-                confirm_btn is not None
+                bool(st.setup_picker_selected)
+                and confirm_btn is not None
                 and confirm_btn.state != "dim"
-                and (confirm_btn.state == "primary" or has_selected_card)
             )
             result["parsed"]["confirm_ready"] = confirm_ready
             result["parsed"]["candidates"] = [c.text for c in slot_candidates[:6]]
             is_mem = step_tag == "memory_picker"
             if confirm_ready and confirm_btn is not None:
+                st.setup_picker_selected = False
+                st.setup_picker_last_pick_pt = None
                 result["recommendation"] = {
                     "action": "confirm_memory" if is_mem else "confirm_support",
                     "step": step_tag,
@@ -4784,6 +4825,8 @@ def scout_scene(
                 }
             elif slot_candidates:
                 pick = slot_candidates[0]
+                st.setup_picker_selected = True
+                st.setup_picker_last_pick_pt = (float(pick.centre[0]), float(pick.centre[1]))
                 result["recommendation"] = {
                     "action": "select_memory_card" if is_mem else "select_support_card",
                     "step": step_tag,
@@ -4913,6 +4956,9 @@ def scout_scene(
         # 3) Else if `次へ` is still disabled (`state == "dim"`), swipe to the next saved preset.
         next_el = _find_any(v, ("次へ",), ("button", "text"))
         if step_tag in ("step2_support", "step3_memory"):
+            st.setup_picker_selected = False
+            st.setup_picker_tried_slots.clear()
+            st.setup_picker_last_pick_pt = None
             preset_index = _extract_setup_preset_index(v)
             if preset_index is not None:
                 result["parsed"]["preset"] = preset_index
