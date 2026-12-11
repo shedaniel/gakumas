@@ -1181,3 +1181,233 @@ fn test_memory_reveal_ability_rows_excluded_from_event_choices() {
     let info = inspect_produce_screen(&memory_reveal_pre_tap, &cat, opts);
     assert_ne!(info.kind, ScreenKind::EventChoice);
 }
+
+fn desc_catalog() -> ScreenCatalog {
+    let cards: Vec<String> = [
+        "一発勝負",
+        "一発勝負+",
+        "アピールの基本",
+        "アピールの基本+",
+        "国民的アイドル",
+        "国民的アイドル+",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    let drinks: Vec<String> = [
+        "ブーストエキス",
+        "初星ホエイプロテイン",
+        "烏龍茶",
+        "ミックススムージー",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    let items: Vec<String> = [
+        "ばくおんライオン",
+        "ばくおんライオン+",
+        "美鈴からの贈り物",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+
+    ScreenCatalog::from_names(&cards, &drinks, &items)
+        .with_card_descs([
+            (
+                "一発勝負".to_string(),
+                vec![
+                    "集中+7",
+                    "スキルカード使用数追加+1",
+                    "スキルカードを引く",
+                    "眠気を山札のランダムな位置に生成",
+                ],
+            ),
+            (
+                "一発勝負+".to_string(),
+                vec![
+                    "集中+8",
+                    "スキルカード使用数追加+1",
+                    "スキルカードを引く",
+                    "眠気を山札のランダムな位置に生成",
+                ],
+            ),
+            ("アピールの基本".to_string(), vec!["パラメータ+9"]),
+            ("アピールの基本+".to_string(), vec!["パラメータ+14"]),
+            (
+                "国民的アイドル".to_string(),
+                vec!["次に使用するスキルカードの効果を追加で発動", "スキルカード使用数追加+1"],
+            ),
+            (
+                "国民的アイドル+".to_string(),
+                vec![
+                    "消費体力削減1ターン",
+                    "次に使用するスキルカードの効果を追加で発動",
+                    "スキルカード使用数追加+1",
+                ],
+            ),
+        ])
+        .with_drink_descs([
+            ("烏龍茶".to_string(), vec!["元気+7"]),
+            (
+                "ミックススムージー".to_string(),
+                vec!["手札をすべて入れ替える", "体力回復2"],
+            ),
+            (
+                "初星ホエイプロテイン".to_string(),
+                vec!["元気+5", "スキルカード使用数追加+1"],
+            ),
+        ])
+        .with_item_descs([
+            (
+                "ばくおんライオン".to_string(),
+                vec!["ターン開始時、好調状態の場合、", "パラメータ+6", "（レッスン内1回）"],
+            ),
+            (
+                "ばくおんライオン+".to_string(),
+                vec!["ターン開始時、好調状態の場合、", "パラメータ+11", "（レッスン内1回）"],
+            ),
+            (
+                "美鈴からの贈り物".to_string(),
+                vec!["ボーカルSPレッスン終了時、ボーカルが400以上の場合、", "ランダムなスキルカードを強化"],
+            ),
+        ])
+}
+
+#[test]
+fn test_clipped_title_and_desc_disambiguates_base_vs_plus() {
+    let cat = desc_catalog();
+
+    // Clipped prefix `発勝負` + `一発勝負+` description (`集中+8`) -> resolves `一発勝負+`.
+    let plus_preview = vec![
+        el("text", "スキルカード選択", 0.05, 0.04, 0.35, 0.04),
+        el("text", "発勝負", 0.30, 0.14, 0.35, 0.04),
+        el(
+            "text",
+            "集中+8 スキルカード使用数追加+1 スキルカードを引く 眠気を山札のランダムな位置に生成",
+            0.25,
+            0.21,
+            0.68,
+            0.06,
+        ),
+        el_state("button", "獲得する", 0.35, 0.85, 0.30, 0.06, "primary"),
+    ];
+    let parsed_plus = parse_card_offers(&plus_preview, &cat);
+    assert_eq!(parsed_plus.selected_name.as_deref(), Some("一発勝負+"));
+
+    // Clipped prefix `発勝負` + `一発勝負` base description (`集中+7`) -> resolves `一発勝負`.
+    let base_preview = vec![
+        el("text", "スキルカード選択", 0.05, 0.04, 0.35, 0.04),
+        el("text", "発勝負", 0.30, 0.14, 0.35, 0.04),
+        el(
+            "text",
+            "集中+7 スキルカード使用数追加+1 スキルカードを引く 眠気を山札のランダムな位置に生成",
+            0.25,
+            0.21,
+            0.68,
+            0.06,
+        ),
+        el_state("button", "獲得する", 0.35, 0.85, 0.30, 0.06, "primary"),
+    ];
+    let parsed_base = parse_card_offers(&base_preview, &cat);
+    assert_eq!(parsed_base.selected_name.as_deref(), Some("一発勝負"));
+}
+
+#[test]
+fn test_dropped_plus_suffix_disambiguated_by_desc_across_parsers() {
+    let cat = desc_catalog();
+
+    // Exact base title OCR `一発勝負` (dropped `+`) with upgraded description (`集中+8`) in deck picker.
+    let deck_picker = vec![
+        el("text", "スキルカードチェンジ", 0.05, 0.04, 0.40, 0.04),
+        el("text", "一発勝負", 0.30, 0.14, 0.35, 0.04),
+        el(
+            "text",
+            "集中+8 スキルカード使用数追加+1 スキルカードを引く 眠気を山札のランダムな位置に生成",
+            0.25,
+            0.21,
+            0.68,
+            0.06,
+        ),
+        el("text", "アピールの基本", 0.12, 0.48, 0.24, 0.04),
+        el_state("button", "チェンジする", 0.35, 0.85, 0.30, 0.06, "primary"),
+    ];
+    let dp = parse_deck_picker(&deck_picker, &cat, "change_pick");
+    assert_eq!(dp.selected_name.as_deref(), Some("一発勝負+"));
+
+    // Exact clean title `アピールの基本` with base description (`パラメータ+9`) must NOT remap to `+` or another card.
+    let consult = vec![
+        el("text", "相談", 0.05, 0.04, 0.20, 0.04),
+        el("text", "アピールの基本", 0.30, 0.13, 0.35, 0.04),
+        el("text", "パラメータ+9", 0.30, 0.20, 0.40, 0.04),
+        el("button", "相談を終了", 0.10, 0.88, 0.25, 0.06),
+    ];
+    let shop = parse_consult_shop(&consult, &cat, None, 0, 0);
+    assert_eq!(shop.selected_name.as_deref(), Some("アピールの基本"));
+
+    // Popup reward single card reveal with dropped `+` (`アピールの基本` + `パラメータ+14`) -> `アピールの基本+`.
+    let popup_card = vec![
+        el("button", "中間まで 9 週", 0.04, 0.03, 0.22, 0.09),
+        el("button", "300 審査基準", 0.74, 0.03, 0.22, 0.09),
+        el("text", "36/36", 0.45, 0.05, 0.15, 0.03),
+        el("tile", "", 0.34, 0.42, 0.32, 0.21),
+        el("text", "NEW", 0.10, 0.63, 0.11, 0.03),
+        el("text", "アピールの基本", 0.35, 0.62, 0.30, 0.04),
+        el("text", "パラメータ+14", 0.12, 0.70, 0.76, 0.05),
+    ];
+    let info = inspect_produce_screen(&popup_card, &cat, InspectOptions::default());
+    assert_eq!(info.kind, ScreenKind::PopupReward);
+    assert_eq!(info.acquired_card.as_deref(), Some("アピールの基本+"));
+}
+
+#[test]
+fn test_drink_and_pitem_description_assisted_matching() {
+    let cat = desc_catalog();
+
+    // Clipped drink title `スムージー` + `ミックススムージー` description in drink_pick preview.
+    let drink_pick = vec![
+        el("text", "受け取るPドリンクを選択してください", 0.10, 0.26, 0.80, 0.04),
+        el("text", "スムージー", 0.30, 0.38, 0.40, 0.04),
+        el("text", "手札をすべて入れ替える 体力回復2", 0.20, 0.45, 0.60, 0.05),
+        el_state("button", "受け取る", 0.35, 0.85, 0.30, 0.06, "primary"),
+    ];
+    let offers = parse_drink_offers(&drink_pick, &cat);
+    assert_eq!(offers.selected_name.as_deref(), Some("ミックススムージー"));
+
+    // P-item popup reward with dropped `+` (`ばくおんライオン` + `パラメータ+11`) -> `ばくおんライオン+`.
+    let pitem_popup = vec![
+        el("button", "中間まで 9 週", 0.04, 0.03, 0.22, 0.09),
+        el("button", "ばくおんライオン", 0.25, 0.64, 0.50, 0.05),
+        el("text", "ターン開始時、好調状態の場合、", 0.12, 0.71, 0.75, 0.03),
+        el("text", "パラメータ+11（レッスン内1回）", 0.12, 0.76, 0.75, 0.03),
+    ];
+    let info = inspect_produce_screen(&pitem_popup, &cat, InspectOptions::default());
+    assert_eq!(info.kind, ScreenKind::PopupReward);
+    assert_eq!(info.acquired_item.as_deref(), Some("ばくおんライオン+"));
+}
+
+#[test]
+fn test_data_update_modal_not_classified_as_event_choice() {
+    let cat = sample_catalog();
+    let opts = InspectOptions::default();
+
+    let modal_clean = vec![
+        el("dialog", "データ更新", 0.10, 0.25, 0.80, 0.45),
+        el("text", "データ更新があります。タイトル画面に戻ります。", 0.15, 0.44, 0.70, 0.06),
+        el_state("button", "× タイトルへ", 0.30, 0.62, 0.40, 0.06, "primary"),
+    ];
+    let info_clean = inspect_produce_screen(&modal_clean, &cat, opts);
+    assert_eq!(info_clean.kind, ScreenKind::Unknown);
+    assert_ne!(info_clean.kind, ScreenKind::EventChoice);
+    assert!(info_clean.cues.iter().any(|c| c == "データ更新"));
+
+    // OCR-garbled variant (`デタ更新があります。` + `× タイトルへ`) without `dialog` wrapper.
+    let modal_ocr = vec![
+        el("text", "デタ更新があります。", 0.20, 0.45, 0.60, 0.05),
+        el_state("button", "× タイトルへ", 0.30, 0.62, 0.40, 0.06, "secondary"),
+    ];
+    let info_ocr = inspect_produce_screen(&modal_ocr, &cat, opts);
+    assert_eq!(info_ocr.kind, ScreenKind::Unknown);
+    assert_ne!(info_ocr.kind, ScreenKind::EventChoice);
+    assert!(info_ocr.cues.iter().any(|c| c == "データ更新"));
+}

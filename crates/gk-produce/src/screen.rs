@@ -563,13 +563,258 @@ impl UiTarget {
     }
 }
 
+/// Normalized `source_text` entry used for joint `(OCR name + OCR description)` DB matching.
+#[derive(Debug, Clone, Default)]
+struct DescEntry {
+    norm: String,
+    nums: Vec<String>,
+    bigrams: Vec<(char, char)>,
+}
+
+const DESC_EFFECT_MARKERS: &[&str] = &[
+    "パラメータ",
+    "スコア",
+    "体力",
+    "元気",
+    "好印象",
+    "集中",
+    "やる気",
+    "好調",
+    "絶好調",
+    "全力",
+    "ターン",
+    "重複不可",
+    "レッスン",
+    "試験",
+    "オーディション",
+    "使用",
+    "手札",
+    "山札",
+    "捨札",
+    "除外",
+    "生成",
+    "引く",
+    "%",
+    "％",
+    "消費",
+    "上昇",
+    "増加",
+    "回復",
+    "強化",
+    "削除",
+    "チェンジ",
+    "開始時",
+    "終了時",
+    "選択時",
+    "移動",
+    "指針",
+    "温存",
+    "強気",
+    "熱意",
+    "低下",
+    "軽減",
+    "無効",
+    "ランダム",
+    "スキルカード",
+    "Pポイント",
+    "ほしのきらめき",
+    "ドリンク",
+    "アイテム",
+    "営業",
+    "授業",
+    "お出かけ",
+];
+
+fn looks_like_effect_desc(text: &str) -> bool {
+    let ct = clean_text(text);
+    if ct.chars().count() < 3 {
+        return false;
+    }
+    if is_ui_noise_exact(&ct) {
+        return false;
+    }
+    DESC_EFFECT_MARKERS.iter().any(|&m| ct.contains(m))
+}
+
+fn norm_desc_text(text: &str) -> String {
+    let mut s = clean_text(text);
+    s = s.replace("試験・ステージ", "レッスン");
+    s = s.replace("スコア", "パラメータ");
+    // Strip card-flag phrases that appear in OCR but are stored as flags (not source_text) in cards.json.
+    for pat in ["レッスン中1回", "レッスン中2回", "重複不可"] {
+        s = s.replace(pat, "");
+    }
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len());
+    for (i, &c) in chars.iter().enumerate() {
+        let is_decimal_dot = c == '.'
+            && i > 0
+            && i + 1 < chars.len()
+            && chars[i - 1].is_ascii_digit()
+            && chars[i + 1].is_ascii_digit();
+        if is_decimal_dot {
+            out.push(c);
+            continue;
+        }
+        if c.is_whitespace()
+            || matches!(
+                c,
+                '、' | '。'
+                    | ','
+                    | '.'
+                    | '・'
+                    | '（'
+                    | '）'
+                    | '('
+                    | ')'
+                    | '「'
+                    | '」'
+                    | '『'
+                    | '』'
+                    | '：'
+                    | ':'
+                    | '！'
+                    | '!'
+                    | '？'
+                    | '?'
+                    | '['
+                    | ']'
+                    | '【'
+                    | '】'
+                    | '…'
+                    | '　'
+            )
+        {
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn extract_desc_nums(norm: &str) -> Vec<String> {
+    let chars: Vec<char> = norm.chars().collect();
+    let mut nums = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i].is_ascii_digit() {
+            let start = i;
+            i += 1;
+            while i < chars.len()
+                && (chars[i].is_ascii_digit()
+                    || (chars[i] == '.'
+                        && i + 1 < chars.len()
+                        && chars[i + 1].is_ascii_digit()))
+            {
+                i += 1;
+            }
+            nums.push(chars[start..i].iter().collect());
+        } else {
+            i += 1;
+        }
+    }
+    nums
+}
+
+fn sorted_bigrams(s: &str) -> Vec<(char, char)> {
+    let chars: Vec<char> = s.chars().collect();
+    if chars.len() < 2 {
+        return Vec::new();
+    }
+    let mut out: Vec<(char, char)> = chars.windows(2).map(|w| (w[0], w[1])).collect();
+    out.sort_unstable();
+    out
+}
+
+fn bigram_dice(a: &[(char, char)], b: &[(char, char)]) -> f64 {
+    if a.is_empty() || b.is_empty() {
+        return 0.0;
+    }
+    let (mut i, mut j, mut common) = (0usize, 0usize, 0usize);
+    while i < a.len() && j < b.len() {
+        match a[i].cmp(&b[j]) {
+            std::cmp::Ordering::Equal => {
+                common += 1;
+                i += 1;
+                j += 1;
+            }
+            std::cmp::Ordering::Less => i += 1,
+            std::cmp::Ordering::Greater => j += 1,
+        }
+    }
+    (2.0 * common as f64) / ((a.len() + b.len()) as f64)
+}
+
+fn num_overlap_ratio(a: &[String], b: &[String]) -> f64 {
+    if a.is_empty() || b.is_empty() {
+        return 0.0;
+    }
+    let m = a.len();
+    let n = b.len();
+    let mut prev = vec![0usize; n + 1];
+    let mut curr = vec![0usize; n + 1];
+    for x in a {
+        for (j, y) in b.iter().enumerate() {
+            curr[j + 1] = if x == y {
+                prev[j] + 1
+            } else {
+                prev[j + 1].max(curr[j])
+            };
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    let lcs = prev[n];
+    (2.0 * lcs as f64) / ((m + n) as f64)
+}
+
+impl DescEntry {
+    fn from_text(text: &str) -> Option<Self> {
+        let norm = norm_desc_text(text);
+        if norm.chars().count() < 2 {
+            return None;
+        }
+        let nums = extract_desc_nums(&norm);
+        let bigrams = sorted_bigrams(&norm);
+        Some(Self {
+            norm,
+            nums,
+            bigrams,
+        })
+    }
+
+    fn from_lines(lines: &[String]) -> Option<Self> {
+        if lines.is_empty() {
+            return None;
+        }
+        Self::from_text(&lines.join(""))
+    }
+}
+
+fn desc_similarity(ocr: &DescEntry, db: &DescEntry) -> f64 {
+    if ocr.norm.chars().count() < 4 || db.norm.is_empty() {
+        return 0.0;
+    }
+    let dice = bigram_dice(&ocr.bigrams, &db.bigrams);
+    let seq = sequence_matcher_ratio(&ocr.norm, &db.norm);
+    let text_sim = 0.55 * dice + 0.45 * seq;
+    if !ocr.nums.is_empty() && !db.nums.is_empty() {
+        let n_sim = num_overlap_ratio(&ocr.nums, &db.nums);
+        0.76 * text_sim + 0.24 * n_sim
+    } else {
+        text_sim
+    }
+}
+
 /// Optional catalogue of known card, P-drink, and P-item names plus metadata
-/// (rarities and trouble-card flags) used for fuzzy OCR matching.
+/// (rarities, trouble-card flags, and `source_text` descriptions) used for fuzzy OCR matching.
 #[derive(Debug, Clone, Default)]
 pub struct ScreenCatalog {
     card_entries: Vec<(String, String)>,
     drink_entries: Vec<(String, String)>,
     item_entries: Vec<(String, String)>,
+    card_descs: HashMap<String, DescEntry>,
+    drink_descs: HashMap<String, DescEntry>,
+    item_descs: HashMap<String, DescEntry>,
     trouble_cards: HashSet<String>,
     card_rarities: HashMap<String, String>,
     drink_rarities: HashMap<String, String>,
@@ -596,11 +841,22 @@ impl ScreenCatalog {
                 cat.card_rarities
                     .insert(name.clone(), card.rarity.to_uppercase());
             }
+            if let Some(desc) = DescEntry::from_lines(card.source_text()) {
+                cat.card_descs.insert(name.clone(), desc);
+            }
         }
         for (name, drink) in drinks {
             if !drink.rarity.is_empty() {
                 cat.drink_rarities
                     .insert(name.clone(), drink.rarity.to_uppercase());
+            }
+            if let Some(desc) = DescEntry::from_lines(drink.source_text()) {
+                cat.drink_descs.insert(name.clone(), desc);
+            }
+        }
+        for (name, item) in items {
+            if let Some(desc) = DescEntry::from_lines(&item.source_text) {
+                cat.item_descs.insert(name.clone(), desc);
             }
         }
         cat
@@ -643,10 +899,55 @@ impl ScreenCatalog {
             card_entries,
             drink_entries: dedup_drinks,
             item_entries,
+            card_descs: HashMap::new(),
+            drink_descs: HashMap::new(),
+            item_descs: HashMap::new(),
             trouble_cards: HashSet::new(),
             card_rarities: HashMap::new(),
             drink_rarities: HashMap::new(),
         }
+    }
+
+    pub fn with_card_descs<I, S>(mut self, descs: I) -> Self
+    where
+        I: IntoIterator<Item = (String, Vec<S>)>,
+        S: AsRef<str>,
+    {
+        for (name, lines) in descs {
+            let owned: Vec<String> = lines.into_iter().map(|s| s.as_ref().to_string()).collect();
+            if let Some(d) = DescEntry::from_lines(&owned) {
+                self.card_descs.insert(name, d);
+            }
+        }
+        self
+    }
+
+    pub fn with_drink_descs<I, S>(mut self, descs: I) -> Self
+    where
+        I: IntoIterator<Item = (String, Vec<S>)>,
+        S: AsRef<str>,
+    {
+        for (name, lines) in descs {
+            let owned: Vec<String> = lines.into_iter().map(|s| s.as_ref().to_string()).collect();
+            if let Some(d) = DescEntry::from_lines(&owned) {
+                self.drink_descs.insert(name, d);
+            }
+        }
+        self
+    }
+
+    pub fn with_item_descs<I, S>(mut self, descs: I) -> Self
+    where
+        I: IntoIterator<Item = (String, Vec<S>)>,
+        S: AsRef<str>,
+    {
+        for (name, lines) in descs {
+            let owned: Vec<String> = lines.into_iter().map(|s| s.as_ref().to_string()).collect();
+            if let Some(d) = DescEntry::from_lines(&owned) {
+                self.item_descs.insert(name, d);
+            }
+        }
+        self
     }
 
     pub fn with_card_names(mut self, card_names: &[String]) -> Self {
@@ -2174,6 +2475,215 @@ pub fn match_catalogue_name(
     best.map(|name| (name.to_string(), round4(best_score)))
 }
 
+/// Joint `(OCR name + OCR description)` DB matching against `gakumasu-diff` `source_text`.
+///
+/// - Never remaps an exact clean name to an unrelated entry (only checks its own `+` upgrade
+///   counterpart when the title omitted `+` and the description clearly matches the `+` entry).
+/// - Disambiguates base vs `+` when title OCR drops `+` or clips a prefix (e.g. `発勝負` → `一発勝負+`).
+/// - Recovers a severely clipped/garbled title when `desc_sim >= 0.72` with a clear margin over
+///   the runner-up.
+fn match_catalogue_with_desc(
+    text: &str,
+    desc_text: Option<&str>,
+    entries: &[(String, String)],
+    descs: &HashMap<String, DescEntry>,
+    min_score: f64,
+) -> Option<(String, f64)> {
+    let raw = text.trim();
+    if raw.is_empty() || is_ui_or_effect_text(raw) {
+        return None;
+    }
+    let stripped = raw.trim_matches(&['「', '」', '『', '』', '[', ']', '(', ')', ' '][..]);
+    let stripped = strip_trailing_badge_suffix(stripped);
+    if stripped.is_empty() || is_ui_or_effect_text(stripped) {
+        return None;
+    }
+
+    let key = name_key(stripped, true);
+    if key.chars().count() < 2 {
+        return None;
+    }
+
+    let ocr_desc = desc_text
+        .and_then(DescEntry::from_text)
+        .filter(|d| d.norm.chars().count() >= 4);
+    let Some(ocr_desc) = ocr_desc else {
+        return match_catalogue_name(text, entries, min_score);
+    };
+    if descs.is_empty() {
+        return match_catalogue_name(text, entries, min_score);
+    }
+
+    let want_plus = key.ends_with('+');
+
+    // 1. Exact name match: never remap to an unrelated entry; only check its own `+` pair
+    //    when OCR title omitted `+` and description matches the `+` entry significantly better.
+    if let Some((exact_name, _)) = entries.iter().find(|(_, nkey)| key == *nkey) {
+        if !want_plus {
+            let plus_name = format!("{exact_name}+");
+            if entries.iter().any(|(n, _)| *n == plus_name) {
+                if let (Some(base_d), Some(plus_d)) =
+                    (descs.get(exact_name.as_str()), descs.get(plus_name.as_str()))
+                {
+                    let base_sim = desc_similarity(&ocr_desc, base_d);
+                    let plus_sim = desc_similarity(&ocr_desc, plus_d);
+                    if plus_sim >= 0.60 && plus_sim >= base_sim + 0.04 {
+                        return Some((plus_name, 1.0));
+                    }
+                }
+            }
+        }
+        return Some((exact_name.clone(), 1.0));
+    }
+
+    // 2. Evaluate all entries for name-eligible candidates and desc-recovered candidates.
+    let mut name_cands: Vec<(&str, f64)> = Vec::new();
+    let mut desc_cands: Vec<(&str, f64, f64, f64, bool)> = Vec::new();
+
+    for (name, nkey) in entries {
+        let nkey_base = nkey.trim_end_matches('+');
+        let is_plus_entry = nkey.ends_with('+');
+        let raw_ratio = sequence_matcher_ratio(&key, nkey);
+        let base_ratio = if !want_plus && is_plus_entry {
+            sequence_matcher_ratio(&key, nkey_base)
+        } else {
+            raw_ratio
+        };
+        let penalized_ratio = if want_plus != is_plus_entry {
+            raw_ratio - 0.12
+        } else {
+            raw_ratio
+        };
+        let needed = if nkey.chars().count() <= 3 {
+            0.85
+        } else {
+            min_score
+        };
+        let d_sim = descs
+            .get(name.as_str())
+            .map(|d| desc_similarity(&ocr_desc, d))
+            .unwrap_or(0.0);
+
+        let key_len = key.chars().count();
+        let base_len = nkey_base.chars().count();
+        let is_clipped_sub =
+            key_len >= 2 && base_len >= key_len && nkey_base.contains(&key) && key_len * 2 >= base_len;
+
+        let name_eligible = penalized_ratio >= needed
+            || (!want_plus && is_plus_entry && base_ratio >= needed && d_sim >= 0.55)
+            || (is_clipped_sub && d_sim >= 0.60);
+
+        if name_eligible {
+            let combined = if d_sim > 0.0 {
+                let eff_name = if !want_plus && is_plus_entry && d_sim >= 0.55 {
+                    base_ratio - 0.015
+                } else if is_clipped_sub && d_sim >= 0.60 {
+                    base_ratio - if !want_plus && is_plus_entry { 0.015 } else { 0.0 }
+                } else {
+                    penalized_ratio
+                };
+                0.55 * eff_name + 0.45 * d_sim
+            } else {
+                penalized_ratio
+            };
+            name_cands.push((name.as_str(), combined));
+        }
+
+        if d_sim >= 0.72 {
+            let eff_name = if !want_plus && is_plus_entry {
+                base_ratio - 0.015
+            } else {
+                raw_ratio
+            };
+            let combined = 0.25 * eff_name + 0.75 * d_sim;
+            let has_name_link = base_ratio >= 0.25 || nkey_base.contains(&key);
+            desc_cands.push((name.as_str(), combined, d_sim, base_ratio, has_name_link));
+        }
+    }
+
+    if let Some(&(best_name, best_score)) = name_cands
+        .iter()
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+    {
+        return Some((best_name.to_string(), round4(best_score.min(1.0))));
+    }
+
+    if !desc_cands.is_empty() {
+        desc_cands.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let (best_name, best_combined, best_d, _best_n, has_link) = desc_cands[0];
+        let margin_ok = desc_cands
+            .get(1)
+            .map_or(true, |second| best_combined - second.1 >= 0.04);
+        if best_d >= 0.72 && margin_ok && has_link {
+            return Some((best_name.to_string(), round4(best_combined.min(1.0))));
+        }
+    }
+
+    None
+}
+
+#[derive(Debug, Clone, Copy)]
+enum DescRegion {
+    /// Preview banner at the top (`y < 0.30`) of card/deck/consult screens.
+    TopPreview,
+    /// Preview banner in the middle (`y in 0.34..=0.58`) of drink/P-item pick screens.
+    MidPreview,
+    /// Single offer box in a grid (`y >= 0.30`).
+    OfferBox,
+    /// Single-card / P-item reward popup (`y in 0.50..=0.88`).
+    RewardPopup,
+}
+
+fn collect_nearby_desc(items: &[SceneItem], title_idx: usize, region: DescRegion) -> Option<String> {
+    let [cx, cy] = items[title_idx].centre();
+    let mut lines: Vec<(f64, f64, &str)> = Vec::new();
+    for (i, e) in items.iter().enumerate() {
+        if i == title_idx || e.kind == "dialog" {
+            continue;
+        }
+        let [ex, ey] = e.centre();
+        let in_region = match region {
+            DescRegion::TopPreview => {
+                matches!(e.kind.as_str(), "text" | "button")
+                    && ey >= cy - 0.01
+                    && ey <= 0.31
+                    && (ex - cx).abs() <= 0.50
+            }
+            DescRegion::MidPreview => {
+                e.kind == "text" && ey > cy + 0.005 && ey <= 0.60 && (ex - cx).abs() <= 0.45
+            }
+            DescRegion::OfferBox => {
+                e.kind == "text"
+                    && ey > cy + 0.005
+                    && ey <= cy + 0.24
+                    && (ex - cx).abs() <= 0.16
+            }
+            DescRegion::RewardPopup => {
+                matches!(e.kind.as_str(), "text" | "button")
+                    && ey > cy + 0.005
+                    && ey <= 0.88
+                    && !is_dialogue_prose_text(e, &clean_text(&e.text))
+            }
+        };
+        if !in_region {
+            continue;
+        }
+        if looks_like_effect_desc(&e.text) {
+            lines.push((ey, ex, e.text.trim()));
+        }
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    lines.sort_by(|a, b| round2(a.0).total_cmp(&round2(b.0)).then_with(|| a.1.total_cmp(&b.1)));
+    let joined: String = lines.into_iter().map(|(_, _, s)| s).collect();
+    if joined.is_empty() {
+        None
+    } else {
+        Some(joined)
+    }
+}
+
 fn is_pitem_title_trim_char(c: char) -> bool {
     c.is_whitespace()
         || matches!(
@@ -2213,7 +2723,7 @@ fn is_pitem_title_trim_char(c: char) -> bool {
 fn extract_pitem_popup_name(items: &[SceneItem], catalog: &ScreenCatalog) -> Option<String> {
     let mut best_name: Option<String> = None;
     let mut best_score = 0.0f64;
-    for e in items {
+    for (idx, e) in items.iter().enumerate() {
         if !matches!(e.kind.as_str(), "button" | "text") {
             continue;
         }
@@ -2229,8 +2739,14 @@ fn extract_pitem_popup_name(items: &[SceneItem], catalog: &ScreenCatalog) -> Opt
         if stripped.chars().count() < 2 {
             continue;
         }
-        if let Some((matched, score)) = match_catalogue_name(stripped, &catalog.item_entries, 0.75)
-        {
+        let desc = collect_nearby_desc(items, idx, DescRegion::RewardPopup);
+        if let Some((matched, score)) = match_catalogue_with_desc(
+            stripped,
+            desc.as_deref(),
+            &catalog.item_entries,
+            &catalog.item_descs,
+            0.75,
+        ) {
             if score > best_score {
                 best_name = Some(matched);
                 best_score = score;
@@ -2286,7 +2802,7 @@ fn extract_card_popup_name(items: &[SceneItem], catalog: &ScreenCatalog) -> Opti
     let mut best_score = 0.0f64;
     let mut fallback_trouble: Option<String> = None;
 
-    for e in items {
+    for (idx, e) in items.iter().enumerate() {
         if !matches!(e.kind.as_str(), "button" | "text") {
             continue;
         }
@@ -2303,8 +2819,14 @@ fn extract_card_popup_name(items: &[SceneItem], catalog: &ScreenCatalog) -> Opti
         if stripped.chars().count() < 2 {
             continue;
         }
-        if let Some((matched, score)) = match_catalogue_name(stripped, &catalog.card_entries, 0.75)
-        {
+        let desc = collect_nearby_desc(items, idx, DescRegion::RewardPopup);
+        if let Some((matched, score)) = match_catalogue_with_desc(
+            stripped,
+            desc.as_deref(),
+            &catalog.card_entries,
+            &catalog.card_descs,
+            0.75,
+        ) {
             if score > best_score {
                 best_name = Some(matched);
                 best_score = score;
@@ -2853,6 +3375,27 @@ pub fn inspect_produce_screen(
         return make_screen_info(ScreenKind::Unknown, danger, opts.in_consult, Vec::new(), summary);
     }
 
+    // 1b. Server data-update popup (`データ更新` / `デタ更新` + `タイトルへ`).
+    //     Must never fall through to `ScreenKind::EventChoice`.
+    let has_data_update_title = joined.contains("データ更新") || joined.contains("デタ更新");
+    let has_data_update_cue = joined.contains("タイトルへ")
+        || joined.contains("タイトル画面")
+        || joined.contains("データ更新があります")
+        || joined.contains("デタ更新があります")
+        || items.iter().any(|e| {
+            let ct = clean_text(&e.text);
+            ct == "データ更新" || ct == "デタ更新"
+        });
+    if has_data_update_title && has_data_update_cue {
+        return make_screen_info(
+            ScreenKind::Unknown,
+            danger,
+            opts.in_consult,
+            vec!["データ更新".to_string()],
+            "server data update modal (データ更新)".to_string(),
+        );
+    }
+
     // 2. Setup confirmation / settings modals.
     let mut modal_hits: Vec<String> = Vec::new();
     for &w in SETUP_MODAL_TITLES {
@@ -3390,6 +3933,8 @@ pub fn inspect_produce_screen(
                         let stripped = strip_trailing_badge_suffix(stripped).trim();
                         matches!(ct.as_str(), "レッスン中1回" | "重複不可" | "消去")
                             || name_key(stripped, true) == name_key(&card_popup_name, false)
+                            || name_key(stripped, true)
+                                == name_key(base_card_name(&card_popup_name), false)
                             || match_trouble_card_name(stripped)
                                 == Some(card_popup_name.as_str())
                     }));
@@ -4737,6 +5282,7 @@ fn nearby_price(items: &[SceneItem], target_idx: usize) -> Option<i32> {
 fn extract_offers(
     items: &[SceneItem],
     entries: &[(String, String)],
+    descs: &HashMap<String, DescEntry>,
     kind: &str,
     with_prices: bool,
 ) -> Vec<OfferCandidate> {
@@ -4756,10 +5302,20 @@ fn extract_offers(
         if e.kind == "dialog" {
             continue;
         }
-        let Some((matched, score)) = match_catalogue_name(&e.text, entries, 0.68) else {
+        let pt = e.centre();
+        let region = if kind == "card" && pt[1] < 0.30 {
+            DescRegion::TopPreview
+        } else if kind == "drink" && e.kind == "text" && (0.34..=0.48).contains(&pt[1]) {
+            DescRegion::MidPreview
+        } else {
+            DescRegion::OfferBox
+        };
+        let desc = collect_nearby_desc(items, idx, region);
+        let Some((matched, score)) =
+            match_catalogue_with_desc(&e.text, desc.as_deref(), entries, descs, 0.68)
+        else {
             continue;
         };
-        let pt = e.centre();
         if seen_spots
             .iter()
             .any(|s| (pt[0] - s[0]).abs() < 0.05 && (pt[1] - s[1]).abs() < 0.05)
@@ -4887,7 +5443,7 @@ fn find_picker_skip(items: &[SceneItem], extra: &[&str]) -> Option<usize> {
 ///
 /// Exact Rust port of `server/gk/agent/produce.py:parse_card_offers`.
 pub fn parse_card_offers(items: &[SceneItem], catalog: &ScreenCatalog) -> CardOffers {
-    let all_cands = extract_offers(items, &catalog.card_entries, "card", false);
+    let all_cands = extract_offers(items, &catalog.card_entries, &catalog.card_descs, "card", false);
     let preview_cands: Vec<OfferCandidate> = all_cands
         .iter()
         .filter(|c| items[c.element_index].centre()[1] < 0.30)
@@ -5036,26 +5592,47 @@ pub fn parse_card_offers(items: &[SceneItem], catalog: &ScreenCatalog) -> CardOf
 }
 
 fn extract_picker_selected_title(items: &[SceneItem]) -> Option<String> {
-    let mut cands: Vec<&SceneItem> = items
+    extract_picker_selected_title_idx(items).map(|i| items[i].text.trim().to_string())
+}
+
+fn extract_picker_selected_title_idx(items: &[SceneItem]) -> Option<usize> {
+    let mut cands: Vec<(usize, &SceneItem)> = items
         .iter()
-        .filter(|e| {
+        .enumerate()
+        .filter(|(_, e)| {
             let [cx, cy] = e.centre();
             e.kind == "text" && (0.35..=0.43).contains(&cy) && (0.20..=0.80).contains(&cx)
         })
         .collect();
-    cands.sort_by(|a, b| {
+    cands.sort_by(|(_, a), (_, b)| {
         let [ax, ay] = a.centre();
         let [bx, by] = b.centre();
         ay.total_cmp(&by)
             .then_with(|| (ax - 0.5).abs().total_cmp(&(bx - 0.5).abs()))
     });
-    for e in cands {
+    for (i, e) in cands {
         let txt = e.text.trim();
         if !txt.is_empty() && !is_ui_or_effect_text(txt) {
-            return Some(txt.to_string());
+            return Some(i);
         }
     }
     None
+}
+
+fn extract_picker_selected_pitem_name(items: &[SceneItem], catalog: &ScreenCatalog) -> Option<String> {
+    let idx = extract_picker_selected_title_idx(items)?;
+    let txt = items[idx].text.trim();
+    let desc = collect_nearby_desc(items, idx, DescRegion::MidPreview);
+    if let Some((matched, _)) = match_catalogue_with_desc(
+        txt,
+        desc.as_deref(),
+        &catalog.item_entries,
+        &catalog.item_descs,
+        0.70,
+    ) {
+        return Some(matched);
+    }
+    Some(txt.to_string())
 }
 
 /// Heuristic priority score for a `Pドリンク所持上限` row's effect description.
@@ -5266,7 +5843,14 @@ fn parse_overflow_drink_rows(
             let drink_name = if text.is_empty() {
                 None
             } else {
-                match_catalogue_name(&text, &catalog.drink_entries, 0.68).map(|(n, _)| n)
+                match_catalogue_with_desc(
+                    &text,
+                    Some(&text),
+                    &catalog.drink_entries,
+                    &catalog.drink_descs,
+                    0.68,
+                )
+                .map(|(n, _)| n)
             };
             OverflowDrinkRow {
                 index: i,
@@ -5299,7 +5883,13 @@ pub fn parse_drink_offers(items: &[SceneItem], catalog: &ScreenCatalog) -> Drink
         let confirm_enabled = confirm_el.as_ref().is_some_and(|c| c.state != "dim");
         let slot_count = overflow_rows.len();
         return DrinkOffers {
-            candidates: extract_offers(items, &catalog.drink_entries, "drink", false),
+            candidates: extract_offers(
+                items,
+                &catalog.drink_entries,
+                &catalog.drink_descs,
+                "drink",
+                false,
+            ),
             skip_el: None,
             confirm_el,
             replace_els: Vec::new(),
@@ -5345,7 +5935,13 @@ pub fn parse_drink_offers(items: &[SceneItem], catalog: &ScreenCatalog) -> Drink
         3
     };
 
-    let all_cands = extract_offers(items, &catalog.drink_entries, "drink", false);
+    let all_cands = extract_offers(
+        items,
+        &catalog.drink_entries,
+        &catalog.drink_descs,
+        "drink",
+        false,
+    );
     let bottom_btns: Vec<usize> = items
         .iter()
         .enumerate()
@@ -5470,7 +6066,7 @@ pub fn parse_drink_offers(items: &[SceneItem], catalog: &ScreenCatalog) -> Drink
         };
     if selected_name.is_none() && confirm_receive_enabled {
         selected_name = if is_pitem {
-            extract_picker_selected_title(items)
+            extract_picker_selected_pitem_name(items, catalog)
         } else if let Some(first) = candidates.first() {
             Some(first.name.clone())
         } else {
@@ -5777,8 +6373,21 @@ pub fn parse_consult_shop(
         if e.centre()[1] >= 0.27 || e.kind == "dialog" {
             continue;
         }
-        let c_hit = match_catalogue_name(&e.text, &catalog.card_entries, 0.68);
-        let d_hit = match_catalogue_name(&e.text, &catalog.drink_entries, 0.68);
+        let desc = collect_nearby_desc(items, idx, DescRegion::TopPreview);
+        let c_hit = match_catalogue_with_desc(
+            &e.text,
+            desc.as_deref(),
+            &catalog.card_entries,
+            &catalog.card_descs,
+            0.68,
+        );
+        let d_hit = match_catalogue_with_desc(
+            &e.text,
+            desc.as_deref(),
+            &catalog.drink_entries,
+            &catalog.drink_descs,
+            0.68,
+        );
         let c_score = c_hit.as_ref().map_or(0.0, |(_, s)| *s);
         if let Some((d_match, d_score)) = d_hit {
             if d_score >= c_score {
@@ -5812,8 +6421,21 @@ pub fn parse_consult_shop(
         if is_sold_out_el(items, idx) {
             continue;
         }
-        let c_hit = match_catalogue_name(&e.text, &catalog.card_entries, 0.68);
-        let d_hit = match_catalogue_name(&e.text, &catalog.drink_entries, 0.68);
+        let desc = collect_nearby_desc(items, idx, DescRegion::OfferBox);
+        let c_hit = match_catalogue_with_desc(
+            &e.text,
+            desc.as_deref(),
+            &catalog.card_entries,
+            &catalog.card_descs,
+            0.68,
+        );
+        let d_hit = match_catalogue_with_desc(
+            &e.text,
+            desc.as_deref(),
+            &catalog.drink_entries,
+            &catalog.drink_descs,
+            0.68,
+        );
         if c_hit.is_none() && d_hit.is_none() {
             continue;
         }

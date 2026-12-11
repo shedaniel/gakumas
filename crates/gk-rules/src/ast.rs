@@ -763,6 +763,10 @@ impl Card {
     pub fn parsed(&self) -> bool {
         self.unknown.is_empty()
     }
+
+    pub fn source_text(&self) -> &[String] {
+        &self.lines
+    }
 }
 
 /// One entry in `rules/items.json`.
@@ -833,6 +837,10 @@ pub struct Drink {
 impl Drink {
     pub fn parsed(&self) -> bool {
         self.unknown.is_empty()
+    }
+
+    pub fn source_text(&self) -> &[String] {
+        &self.lines
     }
 }
 

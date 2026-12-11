@@ -147,3 +147,86 @@ def test_compile_stage_takes_the_record_behind_console_lines():
     edited = compile_stage({"custom": {"テストカード+": ["好印象+5", "好印象の80％分パラメータ上昇"]},
                             "custom_effects": records}, DB)
     assert edited["rules"]["custom"]["テストカード+"]["cost"]["stamina"] == 5   # lines edited: the record no longer applies
+
+
+HANAMOYU_MASTER = {
+    "id": "p_card-hanamoyu",
+    "upgrade": 1,
+    "max": 1,
+    "lines": [
+        "ランダムな強化済みスキルカードを、手札に生成",
+        "スキルカード使用数追加+1",
+        "次のターン、スキルカードを引く",
+    ],
+    "flags": ["once", "unique"],
+    "stamina": 0,
+    "force_stamina": 0,
+    "cost": None,
+    "options": [
+        {"id": "opt_genki", "label": "元気追加", "points": [70], "grow": []},
+        {"id": "opt_score", "label": "パラメータ追加", "points": [70], "grow": []},
+    ],
+    "variants": [
+        {
+            "picks": [0, 1],
+            "lines": [
+                "ランダムな強化済みスキルカードを、手札に生成",
+                "スキルカード使用数追加+1",
+                "次のターン、スキルカードを引く",
+                "パラメータ+6",
+            ],
+            "flags": ["once", "unique"],
+            "stamina": 0,
+        },
+        {
+            "picks": [1, 0],
+            "lines": [
+                "ランダムな強化済みスキルカードを、手札に生成",
+                "スキルカード使用数追加+1",
+                "次のターン、スキルカードを引く",
+                "元気+4",
+            ],
+            "flags": ["once", "unique"],
+            "stamina": 0,
+        },
+    ],
+}
+
+
+def test_hanamoyu_live_ocr_slip_and_fuzzy_master_match():
+    base = HANAMOYU_MASTER["lines"]
+
+    # 1. Exact Run #3 live battle OCR slip on uncustomised 花萌ゆ季節+ (leading+trailing レッスン中1回 + `手札にû生成`):
+    #    must be recognised as plain (None), never returning a bogus `read` customisation.
+    live_plain = (
+        "レッスン中1回ランダムな強化済みスキルカードを、手札にû生成"
+        "スキルカード使用数追加+1次のターン、スキルカードを引くレッスン中1回"
+    )
+    assert customs.detect("花萌ゆ季節+", base, live_plain, HANAMOYU_MASTER) is None
+
+    # 2. Same OCR slip (`手札にû生成` + extra Japanese OCR noise) on customised 花萌ゆ季節+ (`パラメータ追加`):
+    #    bounded fuzzy fallback matches the real master pick (`source="master"`).
+    live_custom_slip = (
+        "レッスン中1回ランダムな強化済スキルカードを、手札にûあ生成"
+        "スキルカード使用数追加+1次のターン、スキルカードを引くパラメータ+6レッスン中1回"
+    )
+    rec = customs.detect("花萌ゆ季節+", base, live_custom_slip, HANAMOYU_MASTER)
+    assert rec is not None
+    assert rec["source"] == "master"
+    assert rec["picks"] == ["パラメータ追加"]
+    assert any(e["kind"] == "add" and e["to"] == "パラメータ+6" for e in rec["effects"])
+
+    # 3. Uncustomised card with a 1-char Japanese OCR slip must NOT be falsely customised.
+    uncustomised_slip = (
+        "ランダムな強化済みスキルカードを、手札にあ生成"
+        "スキルカード使用数追加+1次のターン、スキルカードを引く"
+    )
+    assert customs.detect("花萌ゆ季節+", base, uncustomised_slip, HANAMOYU_MASTER) is None
+
+    # 4. Numeric mismatch (`パラメータ+7` vs master `パラメータ+6`) must NOT falsely match master.
+    wrong_num = (
+        "ランダムな強化済みスキルカードを、手札に生成"
+        "スキルカード使用数追加+1次のターン、スキルカードを引くパラメータ+7"
+    )
+    rec_wrong = customs.detect("花萌ゆ季節+", base, wrong_num, HANAMOYU_MASTER)
+    assert rec_wrong is None or rec_wrong["source"] != "master"

@@ -33,14 +33,15 @@ from .effects import normalise
 
 NUM = r"\d+(?:\.\d+)?"
 _PUNCT = re.compile(r"[、,・()（）\s「」]")
+_HEAD = re.compile(r"^(?:レッスン中\d回|重複不可)+")
 _TAIL = re.compile(r"(?:レッスン中\d回|重複不可)+$")
 
 
 def clean(text: str) -> str:
-    """One wording for P図鑑, master and battle text: normalised, レッスン for 試験・ステージ, the trailing
-    レッスン中1回 / 重複不可 tags (flags, not effects) dropped."""
+    """One wording for P図鑑, master and battle text: normalised, レッスン for 試験・ステージ, the leading
+    and trailing レッスン中1回 / 重複不可 tags (flags, not effects) dropped."""
     s = normalise(text).replace("試験・ステージ", "レッスン").replace("スコア", "パラメータ")
-    s = re.sub(r"レッスン中\d回(?=$)", "", s)
+    s = _HEAD.sub("", s)
     return _TAIL.sub("", s)
 
 
@@ -258,6 +259,20 @@ def _plausible(base: list[str], lines: list[str]) -> bool:
     return True
 
 
+def _edit_distance(a: str, b: str) -> int:
+    if a == b:
+        return 0
+    if len(a) < len(b):
+        a, b = b, a
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        curr = [i]
+        for j, cb in enumerate(b, 1):
+            curr.append(min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = curr
+    return prev[-1]
+
+
 def _by_numbers(master: dict, text: str) -> list[dict] | None:
     """The picks whose numbers are the text's, in order, when OCR garbled a word ( 「回スキルカード使用数追加」):
     [] when none, None when it is the plain card's. Only texts within 0.9 of the pick's words count."""
@@ -266,6 +281,55 @@ def _by_numbers(master: dict, text: str) -> list[dict] | None:
     if _numbers("".join(master["lines"])) == nums and close(master["lines"]):
         return None
     return [v for v in master.get("variants") or [] if _numbers("".join(v["lines"])) == nums and close(v["lines"])]
+
+
+def _fuzzy_master(master: dict, text: str) -> list[dict] | None:
+    """Bounded fuzzy fallback against legal master renders for this card when exact match misses.
+
+    Returns:
+      - `None` when the text is clearly an OCR slip on the base uncustomised card,
+      - the matching variant(s) sharing the best rendered text when similarity is high
+        (>= 0.88 or edit distance <= max(2, len // 12)), all numbers match, it clearly beats
+        the base uncustomised card text, and it has a clear margin (>= 0.03) over the
+        second-best distinct rendered variant,
+      - `[]` otherwise.
+    """
+    tk = key(text)
+    if not tk:
+        return []
+    t_nums = _numbers(text)
+    base_k = key("".join(master["lines"]))
+    base_nums = _numbers("".join(master["lines"]))
+    base_sim = SequenceMatcher(None, base_k, tk).ratio()
+    base_dist = _edit_distance(base_k, tk)
+
+    # Group variants by distinct rendered key so picks differing only in stamina/flags share one group.
+    grouped: dict[str, list[dict]] = {}
+    for v in master.get("variants") or []:
+        if _numbers("".join(v["lines"])) != t_nums:
+            continue
+        vk = key("".join(v["lines"]))
+        grouped.setdefault(vk, []).append(v)
+
+    scored: list[tuple[float, int, str, list[dict]]] = []
+    for vk, vs in grouped.items():
+        sim = SequenceMatcher(None, vk, tk).ratio()
+        dist = _edit_distance(vk, tk)
+        scored.append((sim, dist, vk, vs))
+    scored.sort(key=lambda item: (item[0], -item[1]), reverse=True)
+
+    if scored:
+        best_sim, best_dist, best_vk, best_vs = scored[0]
+        second_sim = scored[1][0] if len(scored) > 1 else None
+        sim_ok = best_sim >= 0.88 or best_dist <= max(2, len(best_vk) // 12)
+        beats_base = best_sim > base_sim and (base_nums != t_nums or best_sim - base_sim >= 0.03)
+        margin_ok = second_sim is None or (best_sim - second_sim) >= 0.03
+        if sim_ok and beats_base and margin_ok:
+            return best_vs
+
+    if base_nums == t_nums and (base_sim >= 0.88 or base_dist <= max(2, len(base_k) // 12)):
+        return None
+    return []
 
 
 def detect(name: str, base: list[str], text: str, master: dict | None = None,
@@ -290,6 +354,10 @@ def detect(name: str, base: list[str], text: str, master: dict | None = None,
         hits = [v for v in master.get("variants") or [] if key("".join(v["lines"])) == tk]
         if not hits:
             hits = _by_numbers(master, text)
+            if hits is None:
+                return None
+        if not hits:
+            hits = _fuzzy_master(master, text)
             if hits is None:
                 return None
         if hits:
