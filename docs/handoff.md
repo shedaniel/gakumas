@@ -9,6 +9,24 @@ Usage quota hit (Antigravity resets ~140 h). Everything that was finished is on 
 - Closeout after the failed final (`再挑戦確認` → `プロデュース終了`) was fixed in `dadecdb` and re-queued twice, but I did **not** confirm the game is back on Home: `/api/scene` returned 0 elements and the last two `produce-play` runs only logged `unknown` screens at step 1–4. **First thing next session: look at `/api/frame.jpg`**, get the game to Home manually/by queue, and check whether a stray run state remains.
 - Disk: `~/.t3/worktrees` is now a symlink to `/media/t3-worktrees` (146 stale worktrees deleted, `/` back to ~81 %). Re-check `df -h /` before spawning many worktrees; prune merged ones with `git worktree remove`.
 
+## Why our produce fails exams humans never fail (2026-12-12, branch `t3/midterm-research`)
+
+Root causes, biggest first (details and tables: docs/architecture.md, Produce emulator results):
+
+1. **Emulator exam search was 16 rollouts per decision.** On identical exam states 128 rollouts passed 5 of the 6 failed midterms. Now `exam_rollouts` = 128 by default. This alone takes the emulator's midterm pass from 84–90 % to 98–100 %.
+2. **Exam multipliers were 0.63–0.86 × the game's** (`curve‰/1000` instead of the stage % formula with the 審査基準 shortfall factor, +100 %, × 1.5 calibrated on the live midterm's read %). Fixed in `master::exam_score_mults`; this also changes the live agent's card/drink valuations (`produce_master.ExamSpec.score_mults` passes criteria now; rebuild gk-py).
+3. **Challenge P-item rivals were a flat 1.31×**; in the game each trigger adds 8 % / 15 % / 8 %, up to 2.25× (+125 %). Midterm ≈ 1.6–1.8×, final ≈ 1.8–2.1× now.
+4. **Exam turn types** now follow the 審査基準 weights (both live exams match exactly); **Legend lessons** split the score past clear over all three stats (140 / 55 / 55 at W4 PERFECT, as guides say).
+5. **Live: produce battles played from an empty deck.** The 2026-12-11 midterm's stage file has `deck: []` and a lesson read 1 card of 22: the Android pile read fails in produce battles, so the live search ran without the deck. `road.deck_with_spec_fallback` now plays from the run's deck (`battle_spec["deck"]`) when the read is short. Likely the main reason the live midterm scored 6468, against an emulator median of 21–31k at similar stats. Verify on the next live run (look for the 「deck read N cards」 warn step), and fix the pile read itself.
+
+Still open:
+- **The final** (10–24 % pass): stats ≈ 3700 at the final vs 4600–5000 for humans, 2 of 3 stats under the final criteria, 17-card decks without memories. Needs the support-card / memory loadout model (other branch) and PERFECT lessons (W16 PERFECT only 43 %; `--lesson-rollouts 128` adds about +200 stats and +700 評価値).
+- Live `pass_target_score` ignores the Challenge rival multiplier (needs a trigger count in `ProduceState`).
+- Retries: master `continue_count` = 3, the live agent skips 再挑戦 and the emulator models none. Check whether 再挑戦 is free before using it.
+- `PRODUCE_EXAM_MULT_SCALE` = 1.5 rests on 5 reads from one run; check it on the next live exam's schedule popup (HUD stats + read %).
+- One emulator midterm (agitato-live, seed 88) ended at 体力 35/36 with 7613 holding 国民的アイドル+: replay it, it looks like a play or engine fault.
+- Pre-existing failure: `tests/agent/test_produce.py::test_pdrink_3pick_full_and_two_step_confirm_no_preview_retap` fails on `3362daa` too.
+
 ## Merged this session (all on `origin/main`)
 
 `eae1dfb` commu speaker/SKIP loop · `a51a30b` event_choice preview vs popup_reward · `a2f48ab` `gk-exam` `BattleUtility`/`ScoreCurve` · `d7f99a3` `gk-produce` `rating.rs` + `sim.rs` + `produce_sim` CLI · `dadecdb` Week 17 `再挑戦確認` OCR (`プロデース`).
