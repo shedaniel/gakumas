@@ -2846,6 +2846,18 @@ def scout_scene(
                 "point": list(PRODUCE_COMPLETE_NEXT_POINT),
                 "reason": "advance プロデュース完了 (次へ fallback)",
             }
+        elif info.is_memory_photo_select or any("メモリーにするフォト" in c for c in info.cues):
+            result["recommendation"] = {
+                "action": "advance_result",
+                "rank": res["rank"],
+                "score": res["score"],
+                "memory_generated": res["memory_generated"],
+            }
+            result["planned_tap"] = {
+                "label": "次へ",
+                "point": list(PRODUCE_COMPLETE_NEXT_POINT),
+                "reason": "advance メモリーにするフォト (次へ fallback)",
+            }
         elif res.get("is_terminal_text"):
             result["recommendation"] = {
                 "action": "finish",

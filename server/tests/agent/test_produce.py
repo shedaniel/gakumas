@@ -3437,6 +3437,43 @@ def test_memory_photo_select_screen_classifies_as_result_and_taps_next():
     assert guard.check_tap(live_photo_scene, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
 
 
+def test_memory_photo_select_missing_next_ocr_uses_fallback_tap():
+    """Exact live `メモリーにするフォトを選んでください` OCR where RapidOCR misses the white-on-orange
+    `→ 次へ` pill must still classify as `result` (`is_memory_photo_select=True`), emit
+    `advance_result` with fallback tap `次へ` at `PRODUCE_COMPLETE_NEXT_POINT` (0.50, 0.907)
+    (NEVER `端末保存` / `アルバム保存` or `wait_result`), and pass real `ProduceGuard.check_tap`.
+    """
+    live_photo_no_next = {
+        "ts": 931.0,
+        "elements": [
+            {"kind": "button", "state": "secondary", "box": [0.531, 0.815, 0.161, 0.03], "text": "端末保存"},
+            {"kind": "button", "state": "secondary", "box": [0.715, 0.811, 0.226, 0.038], "text": "アルバム保存"},
+            {"kind": "text", "box": [0.096, 0.264, 0.382, 0.027], "text": "このフォトをアルバムに保存"},
+            {"kind": "text", "box": [0.202, 0.337, 0.602, 0.021], "text": "メモリーにするフォトを選んでください"},
+            {"kind": "text", "box": [0.226, 0.385, 0.096, 0.018], "text": "自動撮影"},
+            {"kind": "text", "box": [0.522, 0.385, 0.098, 0.018], "text": "自動撮影"},
+            {"kind": "text", "box": [0.822, 0.385, 0.083, 0.018], "text": "自動撮影"},
+        ],
+    }
+    guard = ProduceGuard()
+    info = produce.inspect_produce_screen(live_photo_no_next, guard=guard)
+    assert info.kind == "result"
+    assert info.is_memory_photo_select is True
+    assert info.danger.dangerous is False
+
+    rep = produce.scout_scene(live_photo_no_next, guard=guard)
+    assert rep["screen"] == "result"
+    assert rep["recommendation"]["action"] == "advance_result"
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "次へ"
+    assert "保存" not in rep["planned_tap"]["label"]
+    assert rep["planned_tap"]["point"] == pytest.approx(list(produce.PRODUCE_COMPLETE_NEXT_POINT), abs=1e-4)
+    assert rep["planned_tap"]["reason"] == "advance メモリーにするフォト (次へ fallback)"
+
+    check = guard.check_tap(live_photo_no_next, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])
+    assert check["decision"] == "allow"
+
+
 def test_ending_cutscene_25_blank_frames_with_ocr_glitches_does_not_abort(tmp_path: Path, monkeypatch):
     """A 25+ frame blank ending cutscene (with brief 1-2 frame OCR glitches like `SeP2`, `5er3`)
     must NOT prematurely stop `produce_play` before `最終プロデュース評価` and photo selection appear.
