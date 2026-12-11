@@ -173,6 +173,11 @@ const EFFECT_LINE_MARKERS: &[&str] = &[
     "消費して",
     "選択してください",
     "を選んで",
+    "の場合",
+    "枚以上",
+    "枚以下",
+    "開始時",
+    "終了時",
 ];
 
 const RANK_TOKEN_EXACT: &[&str] = &[
@@ -2412,6 +2417,9 @@ fn is_ui_or_effect_text(text: &str) -> bool {
     if is_pure_int(&cleaned, 1, 4) || fullmatch_price_p_re(&cleaned) {
         return true;
     }
+    if cleaned.ends_with('、') || cleaned.ends_with('。') {
+        return true;
+    }
     if EFFECT_LINE_MARKERS.iter().any(|&m| cleaned.contains(m)) {
         return true;
     }
@@ -2589,14 +2597,14 @@ fn match_catalogue_with_desc(
             name_cands.push((name.as_str(), combined));
         }
 
-        if d_sim >= 0.72 {
+        if d_sim >= 0.72 && ocr_desc.norm.chars().count() >= 8 {
             let eff_name = if !want_plus && is_plus_entry {
                 base_ratio - 0.015
             } else {
                 raw_ratio
             };
             let combined = 0.25 * eff_name + 0.75 * d_sim;
-            let has_name_link = base_ratio >= 0.25 || nkey_base.contains(&key);
+            let has_name_link = base_ratio >= 0.45 || (key_len >= 2 && nkey_base.contains(&key));
             desc_cands.push((name.as_str(), combined, d_sim, base_ratio, has_name_link));
         }
     }
@@ -5681,6 +5689,9 @@ fn extract_picker_selected_pitem_name(items: &[SceneItem], catalog: &ScreenCatal
         &catalog.item_descs,
         0.70,
     ) {
+        if name_key(txt, false) == name_key(&matched, false) {
+            return Some(txt.to_string());
+        }
         return Some(matched);
     }
     Some(txt.to_string())

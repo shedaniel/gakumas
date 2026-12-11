@@ -1456,3 +1456,54 @@ fn test_hif_and_nia_scenario_carousel_classified_as_scenario_select_not_lobby() 
     assert_ne!(info_nia.kind, ScreenKind::Lobby);
     assert!(info_nia.cues.iter().any(|c| c == "N.I.A"));
 }
+
+#[test]
+fn test_pitem_3pick_desc_clauses_not_misclassified_as_card_pick() {
+    // Regression: post-midterm P-item 3-pick (`はつぼしメダル(橙)` with description lines
+    // `レッスン開始時、スド（R以上）が` / `21枚以上の場合、` / `好調5ターン`) must NOT
+    // match `21枚以上の場合、` against card `始まりの合図` (`["好調5ターン"]`) via
+    // description-assisted matching, and must preserve `はつぼしメダル(橙)` as `selected_name`.
+    let cat = ScreenCatalog::from_names(
+        &["始まりの合図".to_string(), "始まりの合図+".to_string()],
+        &[],
+        &["はつぼしメダル（橙）".to_string()],
+    )
+    .with_card_descs([
+        ("始まりの合図".to_string(), vec!["好調5ターン"]),
+        ("始まりの合図+".to_string(), vec!["好調7ターン"]),
+    ])
+    .with_item_descs([(
+        "はつぼしメダル（橙）".to_string(),
+        vec![
+            "レッスン開始時、スキルカード（R以上）が21枚以上の場合、",
+            "好調5ターン",
+            "名前に「基本」を含むスキルカードを除外に移動",
+        ],
+    )]);
+
+    let pitem_selected = vec![
+        el_state("button", "中間試験 888", 0.044, 0.029, 0.222, 0.092, "secondary"),
+        el_state("button", "300 審查基準", 0.735, 0.029, 0.222, 0.092, "secondary"),
+        el_state("button", "受け取る", 0.324, 0.826, 0.354, 0.059, "primary"),
+        el("text", "3/36", 0.463, 0.050, 0.126, 0.030),
+        el("text", "10", 0.539, 0.083, 0.070, 0.029),
+        el("text", "はつぼしメダル(橙)", 0.298, 0.389, 0.385, 0.028),
+        el("text", "レッスン開始時、スド（R以上）が", 0.157, 0.430, 0.668, 0.028),
+        el("text", "21枚以上の場合、", 0.152, 0.458, 0.272, 0.029),
+        el("text", "好調5ターン", 0.285, 0.488, 0.202, 0.025),
+    ];
+
+    let card_offers = parse_card_offers(&pitem_selected, &cat);
+    assert!(card_offers.candidates.is_empty());
+    assert_eq!(card_offers.selected_name, None);
+
+    let info = inspect_produce_screen(&pitem_selected, &cat, InspectOptions::default());
+    assert_eq!(info.kind, ScreenKind::DrinkPick);
+
+    let drink_offers = parse_drink_offers(&pitem_selected, &cat);
+    assert!(drink_offers.is_pitem);
+    assert_eq!(
+        drink_offers.selected_name.as_deref(),
+        Some("はつぼしメダル(橙)")
+    );
+}
