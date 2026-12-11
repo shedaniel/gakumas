@@ -4930,13 +4930,25 @@ pub fn classify_produce_screen(
 fn detect_stat_token(text: &str) -> Option<&'static str> {
     let ct = clean_text(text);
     let low = ct.to_lowercase();
-    if ct.contains("ボーカル") || has_ascii_word(&low, "vo") {
+    if ct.contains("ボーカル")
+        || has_ascii_word(&low, "vo")
+        || has_ascii_word(&low, "spvo")
+        || has_ascii_word(&low, "vosp")
+    {
         return Some("vo");
     }
-    if ct.contains("ダンス") || has_ascii_word(&low, "da") {
+    if ct.contains("ダンス")
+        || has_ascii_word(&low, "da")
+        || has_ascii_word(&low, "spda")
+        || has_ascii_word(&low, "dasp")
+    {
         return Some("da");
     }
-    if ct.contains("ビジュアル") || has_ascii_word(&low, "vi") {
+    if ct.contains("ビジュアル")
+        || has_ascii_word(&low, "vi")
+        || has_ascii_word(&low, "spvi")
+        || has_ascii_word(&low, "visp")
+    {
         return Some("vi");
     }
     None
@@ -4983,16 +4995,57 @@ fn parse_ppoints_from_elements(items: &[SceneItem]) -> Option<i32> {
     }
 
     // 3. Top-center P-coin HUD counter directly under stamina bar.
+    // On DMM PC this sits around cy ≈ 0.0875; on Android ADB (cutout_top ≈ 135px)
+    // the top HUD shifts down so P-points sit around cy ≈ 0.122..0.145.
+    // Widening to 0.06..=0.165 covers both while staying safely above body stats (y > 0.17).
+    let stamina_anchor: Option<(f64, i32, i32)> = items
+        .iter()
+        .filter_map(|e| {
+            let cy = e.centre()[1];
+            if cy >= 0.16 {
+                return None;
+            }
+            let (cur, mx) = find_stamina_re(&clean_text(&e.text))?;
+            if 0 <= cur && cur <= mx && mx <= 250 && mx >= 10 {
+                Some((cy, cur, mx))
+            } else {
+                None
+            }
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0));
+
+    let mut hud_p_cands: Vec<(u8, f64, i32)> = Vec::new();
     for e in items {
         let ct = clean_text(&e.text);
-        if is_pure_int(&ct, 1, 4) {
-            let [cx, cy] = e.centre();
-            if (0.38..=0.63).contains(&cx) && (0.06..=0.115).contains(&cy) {
-                if let Ok(val) = ct.parse::<i32>() {
-                    return Some(val);
-                }
-            }
+        if !is_pure_int(&ct, 1, 4) {
+            continue;
         }
+        let [cx, cy] = e.centre();
+        if !(0.38..=0.63).contains(&cx) || !(0.06..=0.165).contains(&cy) {
+            continue;
+        }
+        let Ok(val) = ct.parse::<i32>() else {
+            continue;
+        };
+        if let Some((scy, cur, mx)) = stamina_anchor {
+            // Never confuse a duplicate/split stamina readout on the stamina row with P-points.
+            if (cy - scy).abs() < 0.015 && (val == cur || val == mx) {
+                continue;
+            }
+            let dy = cy - scy;
+            if dy > 0.008 && dy <= 0.095 {
+                // Directly under the stamina bar (ideal anchor match for both DMM PC and Android).
+                hud_p_cands.push((0, (dy - 0.038).abs() + (cx - 0.50).abs() * 0.25, val));
+            } else {
+                hud_p_cands.push((1, (cy - 0.105).abs() + (cx - 0.50).abs() * 0.25, val));
+            }
+        } else {
+            hud_p_cands.push((1, (cy - 0.105).abs() + (cx - 0.50).abs() * 0.25, val));
+        }
+    }
+    if !hud_p_cands.is_empty() {
+        hud_p_cands.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+        return Some(hud_p_cands[0].2);
     }
 
     // 4. Compact HUD `180P` or `P 180` in the top bar (y < 0.35).
@@ -5210,10 +5263,117 @@ fn parse_stats_from_elements(items: &[SceneItem]) -> [Option<i32>; 3] {
     stats
 }
 
+fn is_sp_badge_item(e: &SceneItem) -> bool {
+    if e.centre()[1] < 0.20 {
+        return false;
+    }
+    let up = clean_text(&e.text).to_uppercase();
+    if up.is_empty() || up.chars().count() > 14 {
+        return false;
+    }
+    if up.contains("率")
+        || up.contains("確率")
+        || up.contains("おすすめ")
+        || up.contains("上限")
+        || up.contains('%')
+        || up.contains("UP")
+        || up.contains("上昇")
+        || up.contains("終了")
+    {
+        return false;
+    }
+    let trimmed = up.trim_matches(|c: char| {
+        matches!(
+            c,
+            '!' | '！' | '.' | '・' | '+' | '★' | '☆' | '◆' | '◇' | '[' | ']' | '【' | '】'
+                | '(' | ')' | '（' | '）'
+        )
+    });
+    if trimmed == "SP"
+        || matches!(
+            trimmed,
+            "SP発生"
+                | "SP発生中"
+                | "SPレッスン"
+                | "SPレッス"
+                | "SPレジェンド"
+                | "SPレジェンドレッスン"
+        )
+    {
+        return true;
+    }
+    if let Some(rest) = trimmed.strip_prefix("SP") {
+        let rest = rest.trim_start_matches(|c: char| matches!(c, '.' | '・' | ':' | '：' | '-'));
+        if matches!(
+            rest,
+            "VO" | "DA" | "VI" | "ボーカル" | "ダンス" | "ビジュアル" | "発生" | "発生中"
+        ) || rest.contains("レッスン")
+            || rest.contains("レッス")
+            || rest.contains("発生")
+        {
+            return true;
+        }
+    }
+    if let Some(prefix) = trimmed.strip_suffix("SP") {
+        let prefix = prefix.trim_end_matches(|c: char| matches!(c, '.' | '・' | ':' | '：' | '-'));
+        if matches!(
+            prefix,
+            "VO" | "DA" | "VI" | "ボーカル" | "ダンス" | "ビジュアル"
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
+fn sp_badge_matches_tile(tile: &SceneItem, badge: &SceneItem) -> Option<f64> {
+    let [tx, ty, tw, th] = tile.box_or_default();
+    let [cx, cy] = tile.centre();
+    let [bcx, bcy] = badge.centre();
+    let x_lo = (tx as f64) - 0.06;
+    let x_hi = (tx as f64) + (tw as f64) + 0.06;
+    let y_lo = (ty as f64) - 0.20;
+    let y_hi = (ty as f64) + (th as f64) + 0.10;
+    let in_tile_band = ((bcx >= x_lo && bcx <= x_hi) || (bcx - cx).abs() <= 0.18)
+        && bcy >= y_lo
+        && bcy <= y_hi;
+    if in_tile_band || tile.near(badge, 0.14) {
+        Some((bcx - cx).abs() + (bcy - cy).abs() * 0.5)
+    } else {
+        None
+    }
+}
+
+fn find_explicit_gain(ct: &str) -> Option<f64> {
+    let chars: Vec<char> = ct.chars().collect();
+    for (i, &c) in chars.iter().enumerate() {
+        if c != '+' {
+            continue;
+        }
+        let mut j = i + 1;
+        let start = j;
+        while j < chars.len() && chars[j].is_ascii_digit() {
+            j += 1;
+        }
+        if j == start || (j - start) > 4 {
+            continue;
+        }
+        if j < chars.len() && matches!(chars[j], '%' | '％') {
+            continue;
+        }
+        let num: String = chars[start..j].iter().collect();
+        if let Ok(v) = num.parse::<i32>() {
+            if (20..=2000).contains(&v) {
+                return Some(v as f64);
+            }
+        }
+    }
+    None
+}
+
 fn classify_week_button(
     idx: usize,
     e: &SceneItem,
-    sp_badges: &[&SceneItem],
     all_els: &[SceneItem],
 ) -> Option<ParsedWeekOption> {
     let ct = clean_text(&e.text);
@@ -5230,7 +5390,7 @@ fn classify_week_button(
     let low = ct.to_lowercase();
     let mut stat = detect_stat_token(&ct).map(|s| s.to_string());
     let is_legend_lesson = ct.contains("レジェンドレッスン");
-    let mut sp = is_legend_lesson || low.contains("sp") || sp_badges.iter().any(|b| e.near(b, 0.14));
+    let mut sp = is_legend_lesson || low.contains("sp");
 
     let kind: &'static str;
     if ct.contains("中間試験") || ct.contains("最終試験") {
@@ -5293,14 +5453,12 @@ fn classify_week_button(
         }),
         _ => None,
     };
-    let expected_gain = if is_legend_lesson {
-        Some(220.0)
-    } else if kind == "lesson" && sp {
-        Some(140.0)
-    } else if kind == "lesson" {
-        Some(80.0)
+    // Leave expected_gain as None on lessons when OCR didn't read an explicit `+NNN` gain so
+    // `pick::recommend_week_action` uses `ProduceMaster::lesson_spec(week, sp)` tier gains.
+    let expected_gain = if kind == "lesson" {
+        find_explicit_gain(&ct)
     } else if kind == "oikomi" {
-        Some(260.0)
+        find_explicit_gain(&ct).or(Some(260.0))
     } else {
         None
     };
@@ -5402,14 +5560,10 @@ pub fn parse_week_status(
     let p_points = parse_ppoints_from_elements(items);
     let [vo, da, vi] = parse_stats_from_elements(items);
 
-    let sp_badges: Vec<&SceneItem> = items
+    let sp_badges: Vec<(usize, &SceneItem)> = items
         .iter()
-        .filter(|e| {
-            matches!(
-                clean_text(&e.text).to_uppercase().as_str(),
-                "SP" | "SP発生" | "SPレッスン"
-            )
-        })
+        .enumerate()
+        .filter(|(_, e)| is_sp_badge_item(e))
         .collect();
 
     let mut raw_opts: Vec<ParsedWeekOption> = Vec::new();
@@ -5417,14 +5571,20 @@ pub fn parse_week_status(
         if !matches!(e.kind.as_str(), "button" | "text" | "icon") {
             continue;
         }
-        if let Some(opt) = classify_week_button(idx, e, &sp_badges, items) {
+        if let Some(opt) = classify_week_button(idx, e, items) {
             raw_opts.push(opt);
         }
     }
 
     raw_opts.sort_by_key(|o| {
+        let el = &items[o.element_index];
+        let is_pure_sp_badge_text = o.kind == "lesson"
+            && el.kind != "button"
+            && is_sp_badge_item(el)
+            && detect_stat_token(&el.text).is_none();
         (
-            items[o.element_index].kind != "button",
+            el.kind != "button",
+            is_pure_sp_badge_text,
             !o.sp,
             o.stat.is_none(),
         )
@@ -5432,17 +5592,74 @@ pub fn parse_week_status(
 
     let mut dedup: Vec<ParsedWeekOption> = Vec::new();
     for opt in raw_opts {
-        let [ox, oy] = items[opt.element_index].centre();
-        let dup = dedup.iter().any(|prev| {
+        let opt_el = &items[opt.element_index];
+        let [ox, oy] = opt_el.centre();
+        let is_sp_badge_text = opt.kind == "lesson"
+            && opt_el.kind != "button"
+            && is_sp_badge_item(opt_el);
+        let mut merged_into: Option<usize> = None;
+        for (pi, prev) in dedup.iter().enumerate() {
             let [px, py] = items[prev.element_index].centre();
             let same_spot = (ox - px).abs() < 0.08 && (oy - py).abs() < 0.08;
             let same_action = opt.kind == prev.kind && opt.stat == prev.stat && opt.sp == prev.sp;
-            same_spot || (same_action && !matches!(opt.kind.as_str(), "lesson" | "oikomi"))
-        });
-        if !dup {
+            let badge_over_tile = is_sp_badge_text
+                && prev.kind == "lesson"
+                && (ox - px).abs() < 0.10
+                && (oy - py).abs() < 0.14;
+            if same_spot || badge_over_tile || (same_action && !matches!(opt.kind.as_str(), "lesson" | "oikomi")) {
+                merged_into = Some(pi);
+                break;
+            }
+        }
+        if let Some(pi) = merged_into {
+            let prev = &mut dedup[pi];
+            if prev.kind == "lesson" && opt.kind == "lesson" {
+                if opt.sp && !prev.sp {
+                    prev.sp = true;
+                    if prev.stamina_cost == Some(7) {
+                        prev.stamina_cost = Some(8);
+                    }
+                }
+                if prev.stat.is_none() {
+                    prev.stat = opt.stat;
+                }
+                if prev.expected_gain.is_none() {
+                    prev.expected_gain = opt.expected_gain;
+                }
+            }
+        } else {
             dedup.push(opt);
         }
     }
+
+    // Attach floating SP badges (`SP`, `ＳＰ`, `SP発生`, `SPレッスン`, etc.) to their nearest
+    // matching lesson tile so badges never miss on Android or leak onto adjacent tiles.
+    for (badge_idx, badge) in &sp_badges {
+        if dedup.iter().any(|o| o.element_index == *badge_idx) {
+            continue;
+        }
+        let mut best: Option<(usize, f64)> = None;
+        for (di, opt) in dedup.iter().enumerate() {
+            if opt.kind != "lesson" {
+                continue;
+            }
+            if let Some(dist) = sp_badge_matches_tile(&items[opt.element_index], badge) {
+                if best.is_none_or(|(_, bd)| dist < bd) {
+                    best = Some((di, dist));
+                }
+            }
+        }
+        if let Some((di, _)) = best {
+            let opt = &mut dedup[di];
+            if !opt.sp {
+                opt.sp = true;
+                if opt.stamina_cost == Some(7) {
+                    opt.stamina_cost = Some(8);
+                }
+            }
+        }
+    }
+
     dedup.sort_by(|a, b| {
         let [ax, ay] = items[a.element_index].centre();
         let [bx, by] = items[b.element_index].centre();
@@ -5455,7 +5672,12 @@ pub fn parse_week_status(
     let mut next_is_oikomi = false;
     if let Some(wte) = weeks_to_exam {
         next_is_exam = wte == 1 && !dedup.iter().any(|o| o.kind == "exam");
-        next_is_oikomi = wte == 2 && !dedup.iter().any(|o| o.kind == "oikomi");
+        // In 初 レジェンド (total_weeks >= 18), Week 9 and Week 17 (wte == 1) are 特別指導
+        // (0 stamina cost), NOT 追い込みレッスン. Only Regular/Pro/Master (total_weeks <= 16)
+        // have an 追い込み week directly before exams.
+        next_is_oikomi = total_weeks < LEGEND_TOTAL_WEEKS
+            && wte == 2
+            && !dedup.iter().any(|o| o.kind == "oikomi");
     }
 
     ParsedWeekStatus {

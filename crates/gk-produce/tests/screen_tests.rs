@@ -1805,3 +1805,191 @@ fn retry_confirm_split_ocr_and_dropped_title_classifies_as_setup_modal() {
     assert_eq!(info_nt.kind, ScreenKind::SetupModal);
     assert_eq!(info_nt.modal_title.as_deref(), Some("再挑戦確認"));
 }
+
+#[test]
+fn test_android_safe_area_ppoints_and_dmm_pc_hud_parsing() {
+    // 1. DMM PC HUD: stamina at cy=0.0535, P-points `360` at cy=0.0875.
+    let dmm_pc = vec![
+        el("text", "中間まで 6週", 0.044, 0.019, 0.222, 0.092),
+        el("text", "28/36", 0.446, 0.036, 0.156, 0.035),
+        el("text", "360", 0.511, 0.072, 0.098, 0.031), // cy = 0.0875
+        el("text", "Vo.レッスン", 0.176, 0.831, 0.193, 0.025),
+    ];
+    let ws_pc = parse_week_status(&dmm_pc, 18, 10);
+    assert_eq!(ws_pc.p_points, Some(360));
+    assert_eq!(ws_pc.stamina, Some(28));
+    assert_eq!(ws_pc.max_stamina, Some(36));
+
+    // 2. Android ADB SafeArea-shifted HUD (cutout_top: 135): P-points `620` at cy=0.128.
+    let android_128 = vec![
+        el("text", "中間まで 5週", 0.044, 0.065, 0.222, 0.060),
+        el("text", "30/40", 0.446, 0.075, 0.156, 0.030), // cy = 0.090
+        el("text", "620", 0.500, 0.113, 0.098, 0.030),   // cy = 0.128
+        el("text", "265", 0.460, 0.180, 0.080, 0.030),   // body stat below y=0.17
+        el("button", "相談", 0.400, 0.740, 0.200, 0.060),
+    ];
+    let ws_128 = parse_week_status(&android_128, 18, 10);
+    assert_eq!(ws_128.p_points, Some(620));
+    assert_eq!(ws_128.stamina, Some(30));
+
+    // 3. Android ADB SafeArea-shifted HUD: P-points `700` at cy=0.135.
+    let android_135 = vec![
+        el("text", "中間まで 2週", 0.044, 0.070, 0.222, 0.060),
+        el("text", "18/40", 0.446, 0.080, 0.156, 0.030), // cy = 0.095
+        el("text", "700", 0.490, 0.120, 0.098, 0.030),   // cy = 0.135
+        el("button", "相談", 0.350, 0.740, 0.220, 0.060),
+        el("button", "休む", 0.650, 0.740, 0.220, 0.060),
+    ];
+    let ws_135 = parse_week_status(&android_135, 18, 10);
+    assert_eq!(ws_135.p_points, Some(700));
+    assert_eq!(ws_135.stamina, Some(18));
+    assert_eq!(ws_135.max_stamina, Some(40));
+
+    // 4. Android HUD without stamina OCR still reads shifted P-points `360` at cy=0.128.
+    let android_no_stamina = vec![
+        el("text", "中間まで 5週", 0.044, 0.065, 0.222, 0.060),
+        el("text", "360", 0.500, 0.113, 0.098, 0.030), // cy = 0.128
+        el("button", "相談", 0.400, 0.740, 0.200, 0.060),
+    ];
+    assert_eq!(parse_week_status(&android_no_stamina, 18, 10).p_points, Some(360));
+
+    // 5. Never collides with body stats (y > 0.17) or a split stamina value on the stamina row.
+    let body_stat_only = vec![
+        el("text", "中間まで 5週", 0.044, 0.065, 0.222, 0.060),
+        el("text", "28/36", 0.446, 0.075, 0.156, 0.030), // cy = 0.090
+        el("text", "28", 0.446, 0.075, 0.060, 0.030),    // split stamina cur on same row
+        el("text", "420", 0.480, 0.175, 0.080, 0.030),   // cy = 0.190 (> 0.17 body stat)
+        el("button", "相談", 0.400, 0.740, 0.200, 0.060),
+    ];
+    assert_eq!(parse_week_status(&body_stat_only, 18, 10).p_points, None);
+}
+
+#[test]
+fn test_next_is_oikomi_disabled_for_legend_and_enabled_for_rpm() {
+    // 初 レジェンド Week 8 (中間まで 2週, total_weeks == 18): Week 9 is 特別指導, NOT 追い込み.
+    let legend_w8 = vec![
+        el("text", "中間まで 2週", 0.05, 0.06, 0.25, 0.04),
+        el("text", "18/40", 0.45, 0.08, 0.15, 0.03),
+        el("text", "700", 0.50, 0.12, 0.10, 0.03),
+        el("button", "相談", 0.35, 0.74, 0.22, 0.06),
+        el("button", "休む", 0.65, 0.74, 0.22, 0.06),
+    ];
+    let ws_w8 = parse_week_status(&legend_w8, 18, 10);
+    assert_eq!(ws_w8.week, Some(8));
+    assert_eq!(ws_w8.weeks_to_exam, Some(2));
+    assert!(!ws_w8.next_is_oikomi, "Legend W8 must not set next_is_oikomi");
+    assert!(!ws_w8.next_is_exam);
+
+    // 初 レジェンド Week 16 (最終まで 2週, total_weeks == 18): Week 17 is 特別指導, NOT 追い込み.
+    let legend_w16 = vec![
+        el("text", "最終まで 2週", 0.05, 0.06, 0.25, 0.04),
+        el("text", "24/40", 0.45, 0.08, 0.15, 0.03),
+        el("text", "Vo.レッスン", 0.18, 0.80, 0.19, 0.03),
+        el("button", "休む", 0.70, 0.80, 0.20, 0.05),
+    ];
+    let ws_w16 = parse_week_status(&legend_w16, 18, 10);
+    assert_eq!(ws_w16.week, Some(16));
+    assert_eq!(ws_w16.weeks_to_exam, Some(2));
+    assert!(!ws_w16.next_is_oikomi, "Legend W16 must not set next_is_oikomi");
+
+    // Regular (12 weeks, midterm W6): wte == 2 precedes 追い込みレッスン -> next_is_oikomi == true.
+    let rpm_w4 = vec![
+        el("text", "中間まで 2週", 0.05, 0.04, 0.25, 0.04),
+        el("button", "ボーカルレッスン", 0.15, 0.74, 0.25, 0.06),
+        el("button", "休む", 0.65, 0.74, 0.22, 0.06),
+    ];
+    let ws_reg = parse_week_status(&rpm_w4, 12, 6);
+    assert_eq!(ws_reg.week, Some(4));
+    assert_eq!(ws_reg.weeks_to_exam, Some(2));
+    assert!(ws_reg.next_is_oikomi, "Regular wte==2 must set next_is_oikomi");
+
+    // Pro / Master (16 weeks, midterm W9): wte == 2 precedes 追い込みレッスン -> next_is_oikomi == true.
+    let ws_pro = parse_week_status(&rpm_w4, 16, 9);
+    assert_eq!(ws_pro.week, Some(7));
+    assert_eq!(ws_pro.weeks_to_exam, Some(2));
+    assert!(ws_pro.next_is_oikomi, "Pro/Master wte==2 must set next_is_oikomi");
+
+    // If 追い込みレッスン is already visible on screen, next_is_oikomi stays false even in RPM.
+    let rpm_oikomi_now = vec![
+        el("text", "中間まで 2週", 0.05, 0.04, 0.25, 0.04),
+        el("button", "追い込みレッスン Vo", 0.20, 0.74, 0.30, 0.06),
+    ];
+    assert!(!parse_week_status(&rpm_oikomi_now, 12, 6).next_is_oikomi);
+}
+
+#[test]
+fn test_sp_lesson_badges_and_none_expected_gain_for_masterdata_wiring() {
+    // 1. Android 3-tile schedule with floating `SP` badge above Da.レッス + advice bubble ignored.
+    let android_sp = vec![
+        el("text", "中間まで 6週", 0.044, 0.065, 0.222, 0.060),
+        el("text", "32/40", 0.446, 0.075, 0.156, 0.030),
+        el("text", "420", 0.500, 0.113, 0.098, 0.030),
+        el("button", "SPレッスンがおすすめです", 0.431, 0.165, 0.470, 0.045),
+        el("text", "SP", 0.455, 0.720, 0.075, 0.030),
+        el("text", "Vo.レッスン", 0.176, 0.831, 0.193, 0.025),
+        el("text", "Da.レッス", 0.398, 0.830, 0.202, 0.028),
+        el("icon", "Vi.レッスン", 0.628, 0.752, 0.187, 0.104),
+    ];
+    let ws = parse_week_status(&android_sp, 18, 10);
+    assert_eq!(ws.options.len(), 3);
+    let vo = ws.options.iter().find(|o| o.stat.as_deref() == Some("vo")).unwrap();
+    let da = ws.options.iter().find(|o| o.stat.as_deref() == Some("da")).unwrap();
+    let vi = ws.options.iter().find(|o| o.stat.as_deref() == Some("vi")).unwrap();
+    assert!(!vo.sp, "normal Vo tile must not be marked SP");
+    assert!(da.sp, "Da tile with nearby SP badge must be marked SP");
+    assert!(!vi.sp, "normal Vi tile must not inherit neighbor SP badge");
+    assert_eq!(vo.expected_gain, None, "standard lesson must leave expected_gain None");
+    assert_eq!(da.expected_gain, None, "SP lesson must leave expected_gain None");
+    assert_eq!(vi.expected_gain, None, "standard lesson must leave expected_gain None");
+
+    // 2. Full-width `ＳＰ`, `SP発生`, and `SPレッスン` text badge above lesson button.
+    for badge in ["ＳＰ", "SP発生", "SP発生!", "SPレッスン"] {
+        let items = vec![
+            el("text", "最終まで 4週", 0.05, 0.06, 0.25, 0.04),
+            el("text", badge, 0.66, 0.65, 0.12, 0.03),
+            el("button", "ボーカルレッスン", 0.10, 0.74, 0.24, 0.06),
+            el("button", "ビジュアルレッスン", 0.62, 0.74, 0.24, 0.06),
+        ];
+        let parsed = parse_week_status(&items, 18, 10);
+        assert_eq!(
+            parsed.options.len(),
+            2,
+            "badge `{badge}` must attach to Vi tile without creating a duplicate option: {:?}",
+            parsed.options
+        );
+        let p_vo = parsed.options.iter().find(|o| o.stat.as_deref() == Some("vo")).unwrap();
+        let p_vi = parsed.options.iter().find(|o| o.stat.as_deref() == Some("vi")).unwrap();
+        assert!(!p_vo.sp, "Vo must remain non-SP for badge `{badge}`");
+        assert!(p_vi.sp, "Vi must be SP for badge `{badge}`");
+        assert_eq!(p_vi.expected_gain, None);
+    }
+
+    // 3. `text` `SPレッスン` badge above a `text` `Da.レッス` label merges cleanly (no duplicate).
+    let text_badge_over_text = vec![
+        el("text", "最終まで 4週", 0.05, 0.06, 0.25, 0.04),
+        el("text", "SPレッスン", 0.44, 0.72, 0.12, 0.03),
+        el("text", "Vo.レッスン", 0.176, 0.831, 0.193, 0.025),
+        el("text", "Da.レッス", 0.398, 0.830, 0.202, 0.028),
+    ];
+    let ws_tbt = parse_week_status(&text_badge_over_text, 18, 10);
+    assert_eq!(ws_tbt.options.len(), 2, "must not duplicate Da tile: {:?}", ws_tbt.options);
+    let tbt_vo = ws_tbt.options.iter().find(|o| o.stat.as_deref() == Some("vo")).unwrap();
+    let tbt_da = ws_tbt.options.iter().find(|o| o.stat.as_deref() == Some("da")).unwrap();
+    assert!(!tbt_vo.sp);
+    assert!(tbt_da.sp);
+    assert_eq!(tbt_da.expected_gain, None);
+
+    // 4. Inline `SP Vo.レッスン` resolves both stat and sp, while explicit `+210` is preserved.
+    let inline = vec![
+        el("text", "中間まで 3週", 0.05, 0.06, 0.25, 0.04),
+        el("button", "SP Vo.レッスン", 0.12, 0.74, 0.24, 0.06),
+        el("button", "SPレッスン Da +210", 0.42, 0.74, 0.26, 0.06),
+    ];
+    let ws_inline = parse_week_status(&inline, 18, 10);
+    let in_vo = ws_inline.options.iter().find(|o| o.stat.as_deref() == Some("vo")).unwrap();
+    let in_da = ws_inline.options.iter().find(|o| o.stat.as_deref() == Some("da")).unwrap();
+    assert!(in_vo.sp);
+    assert_eq!(in_vo.expected_gain, None);
+    assert!(in_da.sp);
+    assert_eq!(in_da.expected_gain, Some(210.0));
+}

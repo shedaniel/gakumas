@@ -3,9 +3,10 @@ use std::path::{Path, PathBuf};
 use gk_exam::DistillModel;
 use gk_produce::{
     EventChoiceInput, EventEvalState, ProduceError, ProduceMaster, ProduceStageSpec,
-    RolloutOptions, StatMap, WeekHeuristicParams, WeekOptionInput, WeekStatus, add_card_to_deck,
-    default_turns, eval_deck, fallback_stat_mults, idol_stat_weights, rank_cards, rank_deletes,
-    rank_drinks, rank_event_choices, rank_upgrades, recommend_week_action, score_event_choice,
+    RolloutOptions, SceneItem, StatMap, WeekHeuristicParams, WeekOptionInput, WeekStatus,
+    add_card_to_deck, default_turns, eval_deck, fallback_stat_mults, idol_stat_weights,
+    parse_week_status, rank_cards, rank_deletes, rank_drinks, rank_event_choices, rank_upgrades,
+    recommend_week_action, score_event_choice,
 };
 use gk_rules::{TurnType, load_cards, load_drinks};
 
@@ -870,4 +871,170 @@ fn rank_deletes_protects_unique_ssr_signature_card_over_basic_cards() {
             );
         }
     }
+}
+
+#[test]
+fn legend_week8_consult_and_sp_lesson_masterdata_tier_gains_end_to_end() {
+    let m = ProduceMaster::from_json(
+        r#"{
+          "scenario": {
+            "id": "produce-006",
+            "name": "レジェンド",
+            "total_weeks": 18,
+            "midterm_week": 10,
+            "final_week": 18,
+            "stat_cap": 3000
+          },
+          "schedule": [
+            {"week": 4, "phase": "early", "steps": ["legend_lesson"], "labels": ["レジェンドレッスン"], "lesson_tier": 1, "exam_kind": null, "event_phase": null},
+            {"week": 7, "phase": "early", "steps": ["legend_lesson"], "labels": ["レジェンドレッスン"], "lesson_tier": 2, "exam_kind": null, "event_phase": null},
+            {"week": 8, "phase": "early", "steps": ["consult"], "labels": ["相談"], "lesson_tier": null, "exam_kind": null, "event_phase": null},
+            {"week": 9, "phase": "early", "steps": ["special_guidance"], "labels": ["特別指導"], "lesson_tier": null, "exam_kind": null, "event_phase": null},
+            {"week": 10, "phase": "midterm", "steps": ["midterm_exam"], "labels": ["中間試験"], "lesson_tier": null, "exam_kind": "midterm", "event_phase": null},
+            {"week": 12, "phase": "late", "steps": ["legend_lesson"], "labels": ["レジェンドレッスン"], "lesson_tier": 3, "exam_kind": null, "event_phase": null},
+            {"week": 14, "phase": "late", "steps": ["legend_lesson"], "labels": ["レジェンドレッスン"], "lesson_tier": 4, "exam_kind": null, "event_phase": null},
+            {"week": 16, "phase": "late", "steps": ["legend_lesson"], "labels": ["レジェンドレッスン"], "lesson_tier": 5, "exam_kind": null, "event_phase": null},
+            {"week": 17, "phase": "late", "steps": ["consult", "special_guidance"], "labels": ["相談", "特別指導"], "lesson_tier": null, "exam_kind": null, "event_phase": null},
+            {"week": 18, "phase": "final", "steps": ["final_exam"], "labels": ["最終試験"], "lesson_tier": null, "exam_kind": "final", "event_phase": null}
+          ],
+          "lessons": {
+            "tiers": {
+              "1": {"tier": 1, "week": 4, "turns": 8, "normal": {"clear_score": 60, "perfect_score": 120, "stat_gain_perfect": 120}, "sp": {"clear_score": 85, "perfect_score": 160, "stat_gain_perfect": 160}},
+              "2": {"tier": 2, "week": 7, "turns": 8, "normal": {"clear_score": 80, "perfect_score": 160, "stat_gain_perfect": 160}, "sp": {"clear_score": 105, "perfect_score": 210, "stat_gain_perfect": 210}},
+              "3": {"tier": 3, "week": 12, "turns": 8, "normal": {"clear_score": 120, "perfect_score": 240, "stat_gain_perfect": 240}, "sp": {"clear_score": 155, "perfect_score": 310, "stat_gain_perfect": 310}},
+              "4": {"tier": 4, "week": 14, "turns": 8, "normal": {"clear_score": 190, "perfect_score": 380, "stat_gain_perfect": 380}, "sp": {"clear_score": 230, "perfect_score": 460, "stat_gain_perfect": 460}},
+              "5": {"tier": 5, "week": 16, "turns": 8, "normal": {"clear_score": 315, "perfect_score": 630, "stat_gain_perfect": 630}, "sp": {"clear_score": 355, "perfect_score": 710, "stat_gain_perfect": 710}}
+            }
+          }
+        }"#,
+    )
+    .unwrap();
+
+    // 1. Android Week 8 (`中間まで 2週`, stamina 18/40, P-points 700 shifted to cy=0.135):
+    //    Must parse p_points=700, next_is_oikomi=false, and pick `consult` instead of `rest`.
+    let w8_scene = vec![
+        SceneItem::with_box("text", "中間まで 2週", [0.05, 0.07, 0.25, 0.04]),
+        SceneItem::with_box("text", "18/40", [0.45, 0.08, 0.15, 0.03]),
+        SceneItem::with_box("text", "700", [0.50, 0.12, 0.09, 0.03]), // cy = 0.135
+        SceneItem::with_box("button", "相談", [0.30, 0.74, 0.22, 0.06]),
+        SceneItem::with_box("button", "休む", [0.64, 0.74, 0.22, 0.06]),
+    ];
+    let parsed_w8 = parse_week_status(&w8_scene, 18, 10);
+    assert_eq!(parsed_w8.week, Some(8));
+    assert_eq!(parsed_w8.p_points, Some(700));
+    assert!(!parsed_w8.next_is_oikomi);
+
+    let to_inputs = |opts: &[gk_produce::ParsedWeekOption]| -> Vec<WeekOptionInput> {
+        opts.iter()
+            .map(|o| WeekOptionInput {
+                kind: Some(o.kind.clone()),
+                stat: o.stat.clone(),
+                sp: o.sp,
+                stamina_cost: o.stamina_cost,
+                expected_gain: o.expected_gain,
+                raw_label: None,
+            })
+            .collect()
+    };
+
+    let status_w8 = WeekStatus {
+        week: parsed_w8.week.unwrap(),
+        total_weeks: Some(parsed_w8.total_weeks),
+        midterm_week: Some(parsed_w8.midterm_week),
+        weeks_to_exam: parsed_w8.weeks_to_exam,
+        difficulty: Some("legend".into()),
+        stamina: parsed_w8.stamina,
+        max_stamina: parsed_w8.max_stamina,
+        stats: StatMap::new(500.0, 480.0, 520.0),
+        p_points: parsed_w8.p_points.unwrap_or(0),
+        next_is_oikomi: parsed_w8.next_is_oikomi,
+        next_is_exam: parsed_w8.next_is_exam,
+        ..Default::default()
+    };
+    let rec_w8 = recommend_week_action(
+        &status_w8,
+        &to_inputs(&parsed_w8.options),
+        Some(&m),
+        WeekHeuristicParams::default(),
+    )
+    .unwrap();
+    assert_eq!(rec_w8.kind, "consult", "W8 with 700P must choose 相談 over 休む: {rec_w8:?}");
+
+    // Defense-in-depth: even if caller mistakenly passes next_is_oikomi=true on Legend W8,
+    // `recommend_week_action` checks `master.week_schedule(9)` (特別指導) and still chooses `consult`.
+    let mut forced_flag = status_w8.clone();
+    forced_flag.next_is_oikomi = true;
+    let rec_w8_forced = recommend_week_action(
+        &forced_flag,
+        &to_inputs(&parsed_w8.options),
+        Some(&m),
+        WeekHeuristicParams::default(),
+    )
+    .unwrap();
+    assert_eq!(rec_w8_forced.kind, "consult");
+
+    // 2. Android Week 16 (Tier 5: SP +710 vs Normal +630) with floating `SP` badge above Da.レッス:
+    //    `parse_week_status` sets sp=true and expected_gain=None so `recommend_week_action` uses
+    //    `master.lesson_spec(16, true)` (+710) and strongly prefers SP Da over normal Vo and consult.
+    let w16_scene = vec![
+        SceneItem::with_box("text", "最終まで 2週", [0.05, 0.07, 0.25, 0.04]),
+        SceneItem::with_box("text", "26/40", [0.45, 0.08, 0.15, 0.03]),
+        SceneItem::with_box("text", "620", [0.50, 0.113, 0.09, 0.03]), // cy = 0.128
+        SceneItem::with_box("text", "SP", [0.455, 0.720, 0.075, 0.030]),
+        SceneItem::with_box("text", "Vo.レッスン", [0.176, 0.831, 0.193, 0.025]),
+        SceneItem::with_box("text", "Da.レッス", [0.398, 0.830, 0.202, 0.028]),
+        SceneItem::with_box("button", "相談", [0.680, 0.800, 0.200, 0.050]),
+    ];
+    let parsed_w16 = parse_week_status(&w16_scene, 18, 10);
+    assert_eq!(parsed_w16.week, Some(16));
+    assert_eq!(parsed_w16.p_points, Some(620));
+    assert!(!parsed_w16.next_is_oikomi);
+    let da_opt = parsed_w16
+        .options
+        .iter()
+        .find(|o| o.stat.as_deref() == Some("da"))
+        .unwrap();
+    assert!(da_opt.sp);
+    assert_eq!(da_opt.expected_gain, None);
+
+    let status_w16 = WeekStatus {
+        week: 16,
+        total_weeks: Some(18),
+        midterm_week: Some(10),
+        weeks_to_exam: Some(2),
+        difficulty: Some("legend".into()),
+        stamina: parsed_w16.stamina,
+        max_stamina: parsed_w16.max_stamina,
+        stats: StatMap::new(1400.0, 1400.0, 1400.0),
+        stat_weights: Some(StatMap::new(1.0, 1.0, 1.0)),
+        p_points: parsed_w16.p_points.unwrap_or(0),
+        next_is_oikomi: parsed_w16.next_is_oikomi,
+        next_is_exam: parsed_w16.next_is_exam,
+        ..Default::default()
+    };
+    let rec_w16 = recommend_week_action(
+        &status_w16,
+        &to_inputs(&parsed_w16.options),
+        Some(&m),
+        WeekHeuristicParams::default(),
+    )
+    .unwrap();
+    assert_eq!(rec_w16.kind, "lesson");
+    assert_eq!(rec_w16.stat.as_deref(), Some("da"));
+    assert!(
+        rec_w16.reason.contains("+710"),
+        "W16 SP lesson must use masterdata tier-5 gain (+710), got: {}",
+        rec_w16.reason
+    );
+    let vo_score = rec_w16
+        .ranked
+        .iter()
+        .find(|r| r.kind == "lesson" && r.stat.as_deref() == Some("vo"))
+        .unwrap();
+    assert!(
+        vo_score.reason.contains("+630"),
+        "W16 normal lesson must use masterdata tier-5 gain (+630), got: {}",
+        vo_score.reason
+    );
+    assert!(rec_w16.ranked[0].score > vo_score.score + 100.0);
 }

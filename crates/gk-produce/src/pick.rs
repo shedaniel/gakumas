@@ -1880,7 +1880,20 @@ pub fn recommend_week_action(
     } else {
         None
     };
-    let next_is_oikomi = status.next_is_oikomi;
+    let next_is_oikomi = if is_legend {
+        // 初 レジェンド schedules 特別指導 (0 stamina cost) at W9 and W17 rather than 追い込みレッスン;
+        // only treat next week as 追い込み when masterdata explicitly schedules an oikomi week.
+        next_sched.is_some_and(|s| {
+            s.steps
+                .iter()
+                .any(|st| st.contains("oikomi") || st.contains("spurt"))
+                || s.labels
+                    .iter()
+                    .any(|lb| lb.contains("追い込み") || lb.contains("おいこみ"))
+        })
+    } else {
+        status.next_is_oikomi
+    };
     let next_is_exam = status.next_is_exam
         || next_sched.is_some_and(|s| s.exam_kind.is_some())
         || (weeks_to_exam == 1 && !next_is_oikomi);
