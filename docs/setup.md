@@ -648,6 +648,21 @@ Run `nice -n 15 python3 tools/exam/agitato_levels.py` from the repository root u
 
 **Interrupted lesson diagnostics.** Deploy `road.py`, `battle_targets.py`, `pile_scan.py` and `produce.py` together. When a title is unreadable on the first pass, inspect the paired `$GK_DATA/road/traces/<trace-stem>.lift-<timestamp-ns>.jpg` and `.json` files for the actual preview before recovery. The JSON includes `meant`, the observed `slot_x` for diagnostics only, and the OCR `scene`. Verify with `cd server && GK_DATA="$PWD/../data" uv run --with pytest --with httpx2 -- python -m pytest -q tests/agent/test_w7_recovery.py tests/agent/test_resume_lesson.py tests/agent/test_shop_resume.py tests/agent/test_pile_scan.py tests/agent/test_battle_targets.py tests/agent/test_road.py`. Recovery uses the guarded controller exclusively. Never send the recorded point back to the game.
 
+### Replay Produce scene sequences offline
+
+Use the existing server environment, release extension, master and rules. From the repository root, run the following in Bash. Select an allowed CPU from the current process mask. The regression tool has no game connection and writes run records only into a temporary directory.
+
+```bash
+export GK_DATA="$PWD/data" GK_RUST_WORKERS=1 RAYON_NUM_THREADS=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+cpu=$(awk '/Cpus_allowed_list/ {print $2}' /proc/self/status | cut -d, -f1 | cut -d- -f1)
+nice -n 15 taskset -c "$cpu" server/.venv/bin/python tools/agent/produce_sequences.py
+(cd server && nice -n 15 taskset -c "$cpu" uv run --no-sync --with pytest --with httpx2 -- python -m pytest -q -rx tests/agent/test_produce_sequences.py)
+```
+
+Add `--case final-repeat` to the Python tool to isolate the duplicate advance, or `--case w13-full` to reproduce the four unresolved drink reads. The tool emits one JSON line per case. Exit 1 flags any unexpected input, including the known duplicate. Exit 2 means at least one local capture is missing. The tests skip only affected cases and mark the exact known duplicate as an expected failure.
+
+The checked-in OCR is in `server/tests/agent/fixtures/produce_sequences/`. For `w12-grid` restore `$GK_DATA/produce/reviews/20261212-w12{t3,grid}.{json,jpg}`. For `w13-rewards` and `w13-delay` restore `$GK_DATA/shots/produce/45_week13_katsudo_shikyu.jpg`. The other cases need no archived images or OCR helper. To extend the [replay](architecture.md#offline-produce-scene-sequences), retain the normalized scene elements from a saved payload or from local `Reader(url="")` on a saved screenshot. Add a named list of `Read` observations and assert the exact frame, input kind and target in the test. Never replay logged positions into the game.
+
 ### Offline special training replay
 
 Use the existing server environment, Rust extension, current master/rules, policy model and drink catalogue. From the repository root run `GK_DATA="$PWD/data" GK_RUST_WORKERS=1 nice -n 15 server/.venv/bin/python tools/agent/training_replay.py --deals 512`. It reads the archived `data/produce/reviews/20261212-reopen-w9start.{jpg,json}`, `data/produce/runs/20261212-143532*.{json,jsonl}` and `data/road/traces/*-produce-lesson-1797084408.config.json`. It makes no game connection. Deploy `server/gk/agent/training.py` alongside `produce.py`. From `server/` run `GK_DATA="$PWD/../data" GK_RUST_WORKERS=1 uv run --no-sync --with pytest --with httpx2 -- python -m pytest -q tests/agent/test_training*.py tests/agent/test_produce.py -k 'tokubetsu or training_'`.

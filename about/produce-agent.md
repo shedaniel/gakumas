@@ -43,6 +43,10 @@ When a lesson or exam begins, `produce.py` hands control directly to `road.play_
 
 Live **定期公演『初』 レジェンド** progress: **Run #1 completed end-to-end** (Weeks 1–18, ending/memory generation & reveal, clean return to Home with 0 guardrail violations), Agitato signature P-item `天性の才能` is compiled in `rules/items.json`, and live battle P-drink execution plus post-battle deck/items/drinks sync are verified.
 
+## Replaying interruptions
+
+The [offline checks](../docs/setup.md#replay-produce-scene-sequences-offline) replay saved screens and record which controls the agent would actually use. The Week 13 reward check still opens the box once and closes the detail panel once when the screen fades and the close label arrives late. A full drink inventory can still stall after four unreadable choices. At the final ranking, a fresh copy of the same result can trigger a second **次へ** before the retry prompt arrives. The replay flags that extra action. A changed prompt asking for jewels stops the controller. These checks cover selected moments from saved runs and send no game input.
+
 ## What 未対応 means in a battle
 
 The badge lists card lines and stage rules the battle engine could not interpret. A Challenge item can have a map trigger and an exam bonus. For Agitato, はつぼし手鏡（紫） gives one Focus per class up to three. 初星名刺ケース（橙） gives one Focus and 3% more score per three new cards up to five times. Lessons get neither exam bonus. On an exam replay the agent starts with the earned amounts. A live status reading replaces the estimate, so a resume cannot add it again.
