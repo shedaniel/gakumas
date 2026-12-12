@@ -439,6 +439,19 @@ From the repository root run `nice -n 10 server/.venv/bin/python tools/agent/les
 
 Use the [Agitato fidelity audit](../tools/exam/produce_fidelity.py) inputs plus the earlier Agitato trace ending 1796990358 and the distilled `data/models/q_v2.npz`. Build `gk-py` in release mode and `cargo build --locked -j 1 -p gk-produce --example grade_observation` once. Run `GK_DATA="$PWD/data" nice -n 15 server/.venv/bin/python tools/exam/agitato_criteria.py` from the repo root. This uses one worker, 256 paired final deals starting at 12161000 and 128 paired lessons per assumption with independent final draws. Use `--deals`, `--week-deals` and `--seed` for other sample sizes. Add `--orders` to run only the profile and early schedule check. This varies unknown early slots under two hypothetical distributions and always retains the final three types. The [results and assumptions](../about/agitato-criteria.md) apply to master pin `1d29cc81`. The scripts leave recorded data untouched.
 
+### Test early 最高傑作 in the recorded final
+
+Restore the December 12 deck review stage and trace above, the installed rules, `$GK_DATA/master` and `$GK_DATA/models/q_v2.npz` (SHA-256 `f3e04206618bc4d8c359dacaaa7ed3660842c5ac4c05c724bb632c2d59018fb2`). Use the existing release libraries in `target/release/deps`. On a fresh checkout build them once with `cargo build --release --locked -j 1 -p gk-produce --lib`. The [probe](../tools/exam/agitato_activation.py) expects one matching rlib each for gk_produce, gk_exam and serde_json. It compiles only its [standalone driver](../tools/exam/agitato_activation.rs) in a temporary directory. From the repository root run
+
+```sh
+export GK_DATA="$PWD/data"
+out=$(mktemp -d)
+nice -n 13 server/.venv/bin/python tools/exam/agitato_activation.py --seed 12340000 --pairs 96 --rollouts 128 > "$out/activation.jsonl"
+server/.venv/bin/python tools/exam/agitato_activation.py --summary "$out/activation.jsonl"
+```
+
+One worker runs seven policies on each seed. For a short check use `--pairs 2`. For two independent batches use 48 pairs each starting at 12340000 and 12340048, then pass both output paths to `--summary`. It rejects duplicate or unmatched deals. The [results](../about/agitato-activation.md) explain the seven arms and the limits of the simulated choices. No game or service access is needed.
+
 ### Recheck the parked Agitato W5 shop offline
 
 From the repository root, with the release `gk-py` extension built and the saved data available, run `GK_DATA="$PWD/data" server/.venv/bin/python tools/agent/w5_checkpoint.py --deals 256`. The script reads six `$GK_DATA/produce/runs/20261212-<stamp>-初-legend-葛城リーリヤ_Agitato_.json` snapshots, using stamps 101537, 102424, 104807, 105104, 105918 and 110428. It also needs `$GK_DATA/produce/reviews/20261212-101537-offers/1797073504183.json` and the `20261212-110428-held.json` and `20261212-110428-prestop.json` gateway scenes in the reviews directory. Pass `--out <new-review.json>` to create an offline report. The command refuses to overwrite any file. The original 256-deal review is `data/produce/reviews/20261212-110428-offline-256.json`. From `server/`, run `GK_DATA="$PWD/../data" uv run --no-project --with pytest -- python -m pytest tests/agent/test_w5_checkpoint.py` to check the local evidence.

@@ -58,6 +58,7 @@ Read any component on its own—each page explains what it does, how it works, a
 | [Road Agent](road-agent.md) | アイドルへの道 automation (`road-play`, `road-clear`), memory-set ranking, fixed-deal exploitation, battle timing optimizations, and live Stage-24 performance. |
 | [Produce Agent](produce-agent.md) | 定期公演『初』 レジェンド automation (`produce.py`), coupled-deal Rust decision scoring (`produce_pick.py`), and hard safety guardrails (`produce_guard.py`). |
 | [Agitato redraw study](agitato-rerolls.md) | Matched full runs with zero or five redraws and a fresh replication. |
+| [Agitato final timing](agitato-activation.md) | What early 最高傑作 contributes and whether reserving 好調 or a drink improves the grade. |
 | [Agitato support receipts](agitato-supports.md) | The six equipped supports, fixed bonuses, observed triggers and lesson sensitivity. |
 | [Agitato criteria and turn order](agitato-criteria.md) | Idol-specific exam weights, the Dance shortfall and paired week 16 choices. |
 | [手毬 video ledger](hajime-video-ledger.md) | All 18 weeks of 愛幸P’s 23,565 run, with timestamps, lesson rewards and growth sources. |
