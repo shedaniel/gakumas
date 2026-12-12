@@ -84,6 +84,13 @@ fn candidates_are_plan_filtered_and_resolved() {
     assert_eq!(card.name, "シュプレヒコール+");
     assert_eq!(card.custom_picks, vec![1, 0]);
 
+    // Saved formations use the same plan gate and slot limits.
+    for indices in [&[1, 1][..], &[6], &[0, 1, 2, 3, 4]] {
+        assert!(c.comparison_loadout(cats, "センス", &[], indices, None).is_err());
+    }
+    let six: Vec<_> = c.supports.iter().take(6).map(|s| s.id.clone()).collect();
+    assert!(c.comparison_loadout(cats, "センス", &six, &[], None).is_err());
+
     // A wrong-plan loadout cannot be built.
     let mut logic = c.supports[0].clone();
     logic.plan = "ロジック".into();
@@ -173,6 +180,7 @@ fn tiny_search_completes_plan_legal() {
     };
     let opts = SearchOptions {
         first_rung_runs: 2,
+        workers: 2,
         rungs: 1,
         swap_rounds: 1,
         final_runs: 2,
@@ -306,4 +314,92 @@ fn select_delete_event_deletes_best_card_and_fires_delete_triggers() {
         break;
     }
     assert!(seen, "the event never fired");
+}
+
+#[test]
+fn fast_search_bounds_work_and_scores_on_fresh_seeds() {
+    use gk_produce::loadout_search::{fast_search_loadout, SearchReport};
+    let Some(env) = load_env() else { return };
+    let inv = Inventory::load(fixture_dir()).unwrap();
+    let base = ProduceSimConfig {
+        deals: 1,
+        exam_rollouts: Some(2),
+        lesson_rollouts: Some(2),
+        ..ProduceSimConfig::default()
+    };
+    let opts = SearchOptions {
+        first_rung_runs: 2,
+        workers: 2,
+        rungs: 1,
+        final_runs: 2,
+        search_deals: 1,
+        ..SearchOptions::default()
+    };
+    let preset = SupportLoadout::agitato_live_preset();
+    let r = fast_search_loadout(&env, &inv, &base, None, ("preset".into(), preset.clone()), opts)
+        .expect("fast search");
+    assert_eq!(r.steps.len(), 1);
+    assert!(r.steps[0].candidates <= 6);
+    assert_eq!(r.search_runs, r.steps[0].candidates * 2);
+    assert_eq!(r.final_runs, 6);
+    assert_eq!(r.supports.len(), 5);
+    assert_eq!(r.memories.len(), 4);
+    assert!(r.supports.iter().all(|s| plan_allows("センス", &s.plan)));
+    assert!(r.memories.iter().all(|m| plan_allows("センス", &m.plan)));
+    assert!(r.swaps.is_empty());
+    let json = serde_json::to_string(&r).unwrap();
+    let saved: SearchReport = serde_json::from_str(&json).unwrap();
+    assert_eq!(saved.expected.runs, 2);
+    assert_eq!(saved.preset_slot, 20);
+
+    let cfg = ProduceSimConfig { support: Some(preset), inner_workers: 1, ..base };
+    let expected = (101_002..101_004)
+        .map(|seed| simulate_produce_run(&env, &cfg, None, seed).unwrap().eval_score as f64)
+        .sum::<f64>() / 2.0;
+    assert_eq!(r.preset_expected.mean, expected);
+}
+
+#[test]
+fn cli_compares_with_the_same_rental_and_rejects_duplicates() {
+    use gk_produce::loadout_search::SearchReport;
+    use std::{fs, process::Command};
+
+    let Some(master) = find_master_dir() else { return };
+    // Only one legal formation. The owned 0093 (Lv45) must yield to the Lv60 rental.
+    let dir = std::env::temp_dir().join(format!("gk-loadout-test-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("supports.json"), r#"{"supports":[
+        {"id":"s_card-3-0093","level":45,"limit_break":1},
+        {"id":"s_card-3-0111","level":40,"limit_break":0}
+    ]}"#).unwrap();
+    fs::write(dir.join("memories.json"), r#"{"memories":[]}"#).unwrap();
+    let compare = |formation: &str| {
+        Command::new(env!("CARGO_BIN_EXE_produce_sim"))
+            .arg("--data-dir").arg(&master)
+            .arg("--rules-dir").arg(repo_root().join("server/gk/exam/rules"))
+            .arg("--inventory").arg(&dir)
+            .args([
+                "--search-loadout", "--rental-support", "s_card-3-0093:60:4",
+                "--compare-formation", formation, "--first-rung", "2", "--rungs", "1",
+                "--final-runs", "2", "--deals", "1", "--workers", "2",
+                "--exam-rollouts", "2", "--lesson-rollouts", "2", "--offer-rerolls", "1",
+            ])
+            .output().unwrap()
+    };
+    let ok = compare("s_card-3-0111:");
+    let collision = compare("s_card-3-0111,s_card-3-0093:");
+    let duplicate = compare("s_card-3-0111,s_card-3-0111:");
+    fs::remove_dir_all(dir).unwrap();
+    assert!(ok.status.success(), "{}", String::from_utf8_lossy(&ok.stderr));
+    let report: SearchReport = serde_json::from_slice(&ok.stdout).unwrap();
+    assert_eq!(report.supports.len(), 1);
+    assert_eq!(report.supports[0].id, "s_card-3-0111");
+    assert_eq!(report.rental_support.unwrap().level, 60);
+    assert_eq!(report.candidates.supports.len(), 1);
+    assert_eq!(report.delta_vs_preset.ties, 2);
+    assert_eq!(report.expected, report.preset_expected);
+    for bad in [collision, duplicate] {
+        assert_eq!(bad.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&bad.stderr).contains("equipped twice"));
+    }
 }

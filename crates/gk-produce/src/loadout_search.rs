@@ -1,6 +1,7 @@
 //! Offline **loadout search** over the player's inventory (`produce_sim --search-loadout`).
 //!
-//! Candidates are the inventory's support cards and memories that pass the hard plan filter
+//! The CLI default races a bounded shortlist of complete formations (loadout_fast.rs).
+//! In the original slow search, candidates are the inventory's support cards and memories that pass the hard plan filter
 //! ([`plan_allows`]). Slots are filled by CRN-paired forward selection (each step races every
 //! remaining candidate with successive halving on shared seeds and keeps the best), then
 //! single-swap rounds race every neighbour of the incumbent. A memory take and a swap are only
@@ -23,6 +24,9 @@ use crate::loadout::{
 };
 use crate::pick::ProduceError;
 use crate::sim::{ProduceRunResult, ProduceSimConfig, ProduceSimEnv, SupportLoadout, simulate_produce_run};
+
+#[path = "loadout_fast.rs"]
+mod fast;
 
 /// Search knobs.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -213,6 +217,44 @@ pub fn candidates(
         out.memories.push(o);
     }
     out
+}
+
+impl Candidates {
+    // Reserve the sixth slot before either search enumerates picks or swaps. An
+    // owned copy can be a different level and must never displace the rental.
+    fn reserve_rental(&mut self, rental: Option<&OwnedSupport>) {
+        if let Some(r) = rental {
+            if let Some(i) = self.supports.iter().position(|s| s.id == r.id) {
+                let own = self.supports.remove(i);
+                self.rejected.push(Rejected {
+                    kind: "support".into(),
+                    label: format!("{} {} Lv{}", own.id, own.name, own.level),
+                    reason: "already equipped as rental".into(),
+                });
+            }
+        }
+    }
+
+    fn spec(&self, combo: &Combo, rental: Option<&OwnedSupport>) -> LoadoutSpec {
+        LoadoutSpec {
+            supports: combo.sup.iter().map(|&i| &self.supports[i]).chain(rental).cloned().collect(),
+            memories: combo.mem.iter().map(|&i| self.memories[i].clone()).collect(),
+        }
+    }
+
+    /// Build a saved formation in the supplied slot order, using the same
+    /// rental as the search. build_loadout rejects duplicate support IDs.
+    pub fn comparison_loadout(
+        &self,
+        cats: &LoadoutCatalogs,
+        plan: &str,
+        ids: &[String],
+        indices: &[u32],
+        rental: Option<&OwnedSupport>,
+    ) -> Result<SupportLoadout, ProduceError> {
+        let combo = formation_indices(self, (ids, indices))?;
+        build_loadout(cats, &self.spec(&combo, rental), plan)
+    }
 }
 
 /// A formation as candidate indices (sorted).
@@ -413,17 +455,7 @@ const HOLDOUT_OFFSET: u64 = 1_000_000;
 
 impl<'a> Search<'a> {
     fn spec(&self, c: &Combo) -> LoadoutSpec {
-        let mut supports: Vec<OwnedSupport> =
-            c.sup.iter().map(|&i| self.cands.supports[i].clone()).collect();
-        if let Some(r) = &self.opts.rental {
-            if !supports.iter().any(|s| s.id == r.id) {
-                supports.push(r.clone());
-            }
-        }
-        LoadoutSpec {
-            supports,
-            memories: c.mem.iter().map(|&i| self.cands.memories[i].clone()).collect(),
-        }
+        self.cands.spec(c, self.opts.rental.as_ref())
     }
 
     fn loadout(&mut self, c: &Combo) -> Result<Arc<SupportLoadout>, ProduceError> {
@@ -659,7 +691,36 @@ pub fn search_loadout(
     preset: (String, SupportLoadout),
     opts: SearchOptions,
 ) -> Result<SearchReport, ProduceError> {
+    search_impl(env, inv, base, model, preset, opts, false)
+}
+
+/// Bounded whole-formation race with a lower battle budget before final evaluation.
+pub fn fast_search_loadout(
+    env: &ProduceSimEnv,
+    inv: &Inventory,
+    base: &ProduceSimConfig,
+    model: Option<&DistillModel>,
+    preset: (String, SupportLoadout),
+    opts: SearchOptions,
+) -> Result<SearchReport, ProduceError> {
+    search_impl(env, inv, base, model, preset, opts, true)
+}
+
+fn search_impl(
+    env: &ProduceSimEnv,
+    inv: &Inventory,
+    base: &ProduceSimConfig,
+    model: Option<&DistillModel>,
+    preset: (String, SupportLoadout),
+    opts: SearchOptions,
+    fast: bool,
+) -> Result<SearchReport, ProduceError> {
     let t0 = Instant::now();
+    let mut opts = opts;
+    if fast {
+        opts.swap_rounds = 0;
+        opts.confirm_runs = 0;
+    }
     let cats = env.catalogs.as_ref().ok_or_else(|| {
         ProduceError::InvalidConfig(
             "supports.json / memories.json missing under the master dir (rerun tools/exam/masterdata.py)"
@@ -679,7 +740,8 @@ pub fn search_loadout(
             )));
         }
     }
-    let cands = candidates(env, cats, inv, &plan);
+    let mut cands = candidates(env, cats, inv, &plan);
+    cands.reserve_rental(opts.rental.as_ref());
     let mut s = Search {
         env,
         cats,
@@ -694,9 +756,15 @@ pub fn search_loadout(
         confirms: 0,
     };
     let mut steps = Vec::new();
-    let mut cur = Combo::default();
-    let n_sup = OWN_SUPPORT_SLOTS.min(cands.supports.len());
-    let n_mem = MEMORY_SLOTS.min(cands.memories.len());
+    let (mut cur, n_sup, n_mem) = if fast {
+        s.base.exam_rollouts = Some(base.exam_rollouts.unwrap_or(24).min(24));
+        s.base.lesson_rollouts = Some(base.lesson_rollouts.unwrap_or(8).min(8));
+        let (winner, step) = s.fast_race(info)?;
+        steps.push(step);
+        (winner, 0, 0)
+    } else {
+        (Combo::default(), OWN_SUPPORT_SLOTS.min(cands.supports.len()), MEMORY_SLOTS.min(cands.memories.len()))
+    };
 
     // Forward selection: supports first (their stats set the context memories are judged in).
     for k in 0..n_sup {
@@ -814,7 +882,8 @@ pub fn search_loadout(
 
     // Final: winner vs preset on fresh seeds at full deals; acquisition runs without memory cards.
     let search_seeds = opts.first_rung_runs.max(2) * 3usize.pow(opts.rungs.max(1) as u32 - 1);
-    let fseed = opts.seed0 + search_seeds as u64 + 10_000;
+    // Keep the fast test set separate from the published slow search's test set too.
+    let fseed = opts.seed0 + search_seeds as u64 + if fast { 100_000 } else { 10_000 };
     let seeds: Vec<u64> = (0..opts.final_runs.max(2) as u64).map(|i| fseed + i).collect();
     let winner = s.loadout(&cur)?;
     let pre_lo = s.loadout(&pre_swap)?;
@@ -964,6 +1033,34 @@ pub fn search_loadout(
     })
 }
 
+/// Look up a saved set of support IDs and memory indices under the same plan gate as search.
+fn formation_indices(
+    cands: &Candidates,
+    base_spec: (&[String], &[u32]),
+) -> Result<Combo, ProduceError> {
+    if base_spec.0.len() > OWN_SUPPORT_SLOTS || base_spec.1.len() > MEMORY_SLOTS {
+        return Err(ProduceError::InvalidConfig("too many owned supports or memories".into()));
+    }
+    let mut sup: Vec<usize> = Vec::new();
+    for id in base_spec.0 {
+        let i = cands.supports.iter().position(|s| &s.id == id).ok_or_else(|| {
+            ProduceError::InvalidConfig(format!("support {id} is not a candidate"))
+        })?;
+        sup.push(i);
+    }
+    let mut mem: Vec<usize> = Vec::new();
+    for idx in base_spec.1 {
+        let i = cands.memories.iter().position(|m| m.idx == *idx).ok_or_else(|| {
+            ProduceError::InvalidConfig(format!("memory #{idx} is not a candidate"))
+        })?;
+        if mem.contains(&i) {
+            return Err(ProduceError::InvalidConfig(format!("memory #{idx} equipped twice")));
+        }
+        mem.push(i);
+    }
+    Ok(Combo { sup, mem })
+}
+
 /// One comparison of the CRN noise study.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NoiseRow {
@@ -1000,29 +1097,14 @@ pub fn noise_study(
         .master
         .idol_plan(&base.idol)
         .ok_or_else(|| ProduceError::InvalidConfig(format!("unknown idol `{}`", base.idol)))?;
-    let cands = candidates(env, cats, inv, &info.plan);
-    let mut sup: Vec<usize> = Vec::new();
-    for id in base_spec.0 {
-        let i = cands.supports.iter().position(|s| &s.id == id).ok_or_else(|| {
-            ProduceError::InvalidConfig(format!("support {id} is not a candidate"))
-        })?;
-        sup.push(i);
-    }
-    let mut mem: Vec<usize> = Vec::new();
-    for idx in base_spec.1 {
-        let i = cands.memories.iter().position(|m| m.idx == *idx).ok_or_else(|| {
-            ProduceError::InvalidConfig(format!("memory #{idx} is not a candidate"))
-        })?;
-        mem.push(i);
-    }
-    let build = |sup: &[usize]| -> Result<SupportLoadout, ProduceError> {
-        let spec = LoadoutSpec {
-            supports: sup.iter().map(|&i| cands.supports[i].clone()).collect(),
-            memories: mem.iter().map(|&i| cands.memories[i].clone()).collect(),
-        };
-        build_loadout(cats, &spec, &info.plan)
+    let mut cands = candidates(env, cats, inv, &info.plan);
+    cands.reserve_rental(opts.rental.as_ref());
+    let combo = formation_indices(&cands, base_spec)?;
+    let sup = &combo.sup;
+    let build = |combo: &Combo| {
+        build_loadout(cats, &cands.spec(combo, opts.rental.as_ref()), &info.plan)
     };
-    let base_lo = build(&sup)?;
+    let base_lo = build(&combo)?;
     let mut variants: Vec<(String, SupportLoadout)> = Vec::new();
     let mut vi = base_lo.clone();
     vi.initial_stats.vi += 1;
@@ -1034,8 +1116,8 @@ pub fn noise_study(
     }
     if let Some(&last) = sup.last() {
         for i in (0..cands.supports.len()).filter(|i| !sup.contains(i)).take(max_swaps) {
-            let mut s2 = sup.clone();
-            *s2.last_mut().unwrap() = i;
+            let mut s2 = combo.clone();
+            *s2.sup.last_mut().unwrap() = i;
             variants.push((
                 format!(
                     "support {} → {}",
