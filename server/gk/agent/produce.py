@@ -42,7 +42,7 @@ from gk.agent.produce_guard import (
     card_reroll_allowed,
 )
 from gk.agent.scene import El, View, fix_ocr, like, norm
-from gk.agent import final_visit, training
+from gk.agent import final_visit, legend_reward, training
 from gk.exam import _rust, customs, produce_master, produce_pick, resolve, rulelang
 from gk.proto import envelope
 
@@ -2299,7 +2299,8 @@ class ProduceState:
     def to_state_cfg(self, *, lesson_week: int | None = None) -> dict[str, Any]:
         """Build a `produce_pick` exam evaluation config mirroring this 初 レジェンド produce state."""
         week = self.week if lesson_week is None else lesson_week
-        exam_kind = "midterm" if week <= self.midterm_week else "final"
+        finished_midterm = week == self.midterm_week and self.midterm_result is not None
+        exam_kind = "midterm" if week <= self.midterm_week and not finished_midterm else "final"
         espec = produce_master.exam_spec(exam_kind, idol=self.idol or None)
         turn_count = espec.turns if espec is not None else (10 if exam_kind == "midterm" else 12)
         events: dict[str, str] = {}
@@ -3874,6 +3875,8 @@ def scout_scene(
             return result
         cp = parse_card_offers(v)
         result["parsed"] = cp.to_dict()
+        if legend := legend_reward.card_grid(v, st, cp, result, deals):
+            return legend
         cand_names = [c.name for c in cp.candidates]
         confirm_is_acquire = cp.confirm_el is not None and _is_acquire_confirm_text(cp.confirm_el.text)
         # Real 2-step card picker: once a card is selected, `受け取る` or `獲得` turns `primary` (orange),
@@ -3957,18 +3960,8 @@ def scout_scene(
                             "reason": f"pick card {chosen.name} (delta={best.delta_vs_base:+.1f})",
                         }
         elif confirm_is_acquire and cp.confirm_el is not None:
-            # Unselected real 2-step card picker: tap recommended slot (above `おすすめ`) or slot 1 to preview.
-            if cp.recommended_el is not None:
-                slot_pt = [round(cp.recommended_el.centre[0], 4), PICK_SLOT_3_POINTS[0][1]]
-                reason = "select recommended skill card slot (1st tap)"
-            elif "獲得" in _clean(cp.confirm_el.text):
-                slot_pt = [0.165, 0.375]
-                reason = "select skill card grid slot 1 (1st tap)"
-            else:
-                slot_pt = list(PICK_SLOT_3_POINTS[0])
-                reason = "select skill card slot 1 (1st tap)"
-            result["recommendation"] = {"pick": None, "action": "select_card_slot"}
-            result["planned_tap"] = {"label": "スキルカード選択", "point": slot_pt, "reason": reason}
+            result["recommendation"] = {"pick": None, "action": "wait_reward_tiles",
+                                        "reason": "no verified skill card tile"}
         return result
 
     if info.kind == "drink_pick":
@@ -4586,9 +4579,8 @@ def scout_scene(
             result["parsed"]["item"] = pitem_name
         card_popup_name = info.acquired_card if "card_popup" in info.cues else None
         if card_popup_name:
-            if state is not None:
-                st.deck.append(resolve.canonical("card", card_popup_name, plan=st.resolve_plan()))
-                st.note_card_acquired()
+            if state is not None and not legend_reward.is_receipt(st, card_popup_name):
+                st.add_card(card_popup_name)
             result["parsed"]["acquired_card"] = card_popup_name
         tap_next_el = None if is_supply_gift else _find_tap_to_next_el(v)
         is_post_produce_or_judgement = (
@@ -4601,6 +4593,8 @@ def scout_scene(
             rec_popup["item"] = pitem_name
         if card_popup_name:
             rec_popup["acquired_card"] = card_popup_name
+            if legend_reward.is_receipt(st, card_popup_name):
+                rec_popup["receipt_only"] = True
         result["recommendation"] = rec_popup
         if is_supply_gift:
             gift_el = info.supply_gift_target
@@ -4669,6 +4663,8 @@ def scout_scene(
 
     if info.kind == "setup_modal":
         modal_title = info.cues[0] if info.cues else ""
+        if modal_title == legend_reward.MODAL and st.midterm_result:
+            return legend_reward.confirm(v, st, result)
         if (st.final_visit_pick or st.week == 17) and modal_title in ("相談開始確認", "特別指導開始確認"):
             if final_visit.LABELS[modal_title.removesuffix("開始確認")] != st.final_visit_pick:
                 result["recommendation"] = {"kind": "wait_visit", "reason": "conflicting visit confirmation"}
@@ -6025,6 +6021,25 @@ def _confirmed_lesson(state: ProduceState) -> tuple[int, Mapping[str, Any]] | No
         end -= 1
     while end and history[end - 1].get("screen") in ("unknown", "event_choice"):
         end -= 1
+    # During the fade into a confirmed lesson the same subject can
+    # briefly be seen again, minus its SP icon. Never use that final
+    # clipped tile as a new choice or a source for the lesson difficulty.
+    if end >= 3 and (history[end-2].get("recommendation") or {}).get("kind") == "confirm_selected":
+        original, confirm, repeat = history[end-3:end]
+        first = (original.get("recommendation") or {}).get("action")
+        last = (repeat.get("recommendation") or {}).get("action")
+        spec = state.last_battle_spec or {}
+        if (isinstance(first, Mapping) and isinstance(last, Mapping)
+                and first.get("kind") == last.get("kind") == "lesson"
+                and first.get("stat") in ("vo", "da", "vi")
+                and first["stat"] == last.get("stat") == spec.get("turn_type")
+                and spec.get("kind") == "lesson" and spec.get("week") == state.week
+                and all(e.get("week") == state.week and e.get("screen") == "week_schedule"
+                        and isinstance(e.get("planned_tap"), Mapping) for e in (original, confirm, repeat))
+                and first.get("label") and first["label"] == last.get("label")
+                and first["label"] == original["planned_tap"].get("label") == repeat["planned_tap"].get("label")
+                and original.get("ts", 0) > 0 and original["ts"] < confirm.get("ts", 0) < repeat.get("ts", 0)):
+            end -= 1
     if end < 2:
         return None
     pick, confirm = history[end - 2:end]
@@ -7695,9 +7710,12 @@ async def produce_play(r: Run) -> str:
                             or _is_acquire_confirm_text(tap_lbl)
                             or any(tok in tap_lbl for tok in ("決定", "獲得する", "受け取る"))
                         )
-                        if is_confirm_tap:
+                        if is_confirm_tap and not rec.get("legend"):
                             state.add_card(str(rec["pick"]))
                             state.offer_rerolls_page = 0
+                    elif screen == "setup_modal" and rec.get("action") == "receive_legend":
+                        state.add_card(str(rec["pick"]))
+                        state.offer_rerolls_page = 0
                     elif screen == "drink_pick":
                         act = rec.get("action")
                         if act == "skip_drink" and rec.get("reason") == "receive_blocked_by_cap":

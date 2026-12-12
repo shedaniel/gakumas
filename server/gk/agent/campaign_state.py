@@ -219,6 +219,8 @@ def restore(data_dir: Path, target, *, expected_id: str | None = None, interrupt
         raise ValueError("incomplete campaign checkpoint")
     lineage = _lineage(records, target)
     restored = ProduceState.from_dict(latest)
+    from gk.agent import legend_reward
+    correction = legend_reward.repair_duplicate(lineage, restored)
     proof = None
     if latest.get("campaign_origin") and not latest.get("campaign_parent"):
         proof = _repair_legacy_deck(data_dir, lineage, restored)
@@ -247,4 +249,7 @@ def restore(data_dir: Path, target, *, expected_id: str | None = None, interrupt
         "drinks": "await_battle_read" if interrupted_battle else "persisted",
         "challenge_triggers": "saved_counters_only",
     }
+    if correction:
+        target.resume_evidence["unique_receipt"] = correction
+        target.resume_evidence["challenge_triggers"] = "replayed_single_receipt"
     return latest["run_id"]

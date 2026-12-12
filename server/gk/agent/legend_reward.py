@@ -1,0 +1,115 @@
+"""Ground a post-midterm Legend reward in visible card tiles and its confirmation."""
+from __future__ import annotations
+
+from gk.agent.scene import norm
+from gk.exam import produce_pick, resolve, rulelang
+
+MODAL = "レジェンドスキルカード獲得確認"
+
+
+def _legend(text):
+    name = resolve.rules_canonical("card", text)
+    return name if name and (rulelang.card_db().get(name) or {}).get("rarity", "").lower() == "legend" else None
+
+
+def _plan(report, rec, el=None):
+    report["recommendation"] = rec
+    report["planned_tap"] = None
+    if el is not None:
+        report["planned_tap"] = {"label": el.text, "point": list(el.centre),
+                                 "reason": f"{rec['action']} verified Legend card {rec['pick']}"}
+    return report
+
+
+def _wait(report, reason):
+    return _plan(report, {"action": "wait_legend", "reason": reason})
+
+
+def _last(state):
+    last = state.history[-1] if state.history else {}
+    return (last.get("recommendation") or {}) if last.get("planned_tap") else {}
+
+
+def card_grid(view, state, cp, report, deals):
+    if not state.midterm_result or state.week != state.midterm_week:
+        return None
+    controls = [e for e in view.all("button") if norm(e.text) in ("獲得", "獲得する", "SELECT獲得")]
+    tiles = [e for e in view.all("tile") if e.tile_class == "card"]
+    if not (any("SELECT" in norm(e.text) for e in view.elements) or any(_legend(e.text) for e in tiles)):
+        return None
+    if view.dialog or not controls:
+        return _wait(report, "missing Legend acquisition control")
+    confirm = max(controls, key=lambda e: e.centre[1])
+    if confirm.text != getattr(cp.confirm_el, "text", None) or any(e.centre[1] >= confirm.centre[1] for e in tiles):
+        return _wait(report, "ambiguous Legend controls")
+    intent = _last(state)
+    if confirm.state == "primary" or (confirm.state == "secondary" and cp.selected_name):
+        selected = _legend(cp.selected_name or "")
+        titles = {_legend(e.text) for e in view.elements if e.kind in ("icon", "text", "button")}
+        if (not selected or selected not in titles or intent.get("action") != "select_card"
+                or intent.get("pick") != selected or not intent.get("legend")):
+            return _wait(report, "preview does not match calculated Legend card")
+        return _plan(report, {"action": "confirm_card", "legend": True, "pick": selected}, confirm)
+    if confirm.state != "dim" or not tiles or any(e.state in ("dim", "disabled") for e in tiles):
+        return _wait(report, "await unselected Legend grid")
+    choices = {_legend(e.text): e for e in tiles}
+    if None in choices or len(choices) != len(tiles):
+        return _wait(report, "unknown or duplicate Legend tile")
+    rows = produce_pick.rank_card_picks(state.to_state_cfg(), list(choices), allow_skip=False, deals=deals)
+    if not rows or rows[0].candidate not in choices:
+        return _wait(report, "no legal Legend pick")
+    best = rows[0].candidate
+    return _plan(report, {"action": "select_card", "legend": True, "pick": best,
+                          "ranked": [dict(candidate=r.candidate, mean_score=r.mean_score,
+                                          delta_vs_base=r.delta_vs_base, se=r.se,
+                                          win_rate_vs_base=r.win_rate_vs_base) for r in rows]}, choices[best])
+
+
+def confirm(view, state, report):
+    last = _last(state)
+    card = last.get("pick")
+    titles = [e for e in view.elements if norm(e.text) == MODAL]
+    controls = [e for e in view.all("button") if norm(e.text) == "決定" and e.state == "primary"]
+    if (len(titles) != 1 or len(controls) != 1 or last.get("action") != "confirm_card"
+            or not last.get("legend") or not card or not state.midterm_result):
+        return _wait(report, "unverified Legend acquisition confirmation")
+    lower = titles[0].box[1]
+    matches = {_legend(e.text) for e in view.elements if lower < e.centre[1] < controls[0].centre[1]}
+    if matches - {None} != {card}:
+        return _wait(report, "Legend confirmation does not match preview")
+    return _plan(report, {"action": "receive_legend", "pick": card, "modal": MODAL}, controls[0])
+
+
+def repair_duplicate(lineage, state):
+    """Undo the old double-booking only when three linked receipts prove the entire delta."""
+    from collections import Counter
+
+    if len(lineage) < 2:
+        return None
+    prior = lineage[-2]
+    rows = lineage[-1]["history"]
+    for offer, modal, banner in zip(rows, rows[1:], rows[2:]):
+        request, received, popup = [(r.get("recommendation") or {}) for r in (offer, modal, banner)]
+        name = request.get("pick")
+        if (not name or not request.get("legend") or request.get("action") != "confirm_card"
+                or received.get("action") != "receive_legend" or received.get("pick") != name
+                or popup.get("acquired_card") != name or popup.get("receipt_only")
+                or not all(e.get("planned_tap") for e in (offer, modal, banner))
+                or _legend(name) != name or "unique" not in rulelang.card_db()[name].get("flags", ())):
+            continue
+        old = prior["deck"]
+        counters = prior["challenge_triggers"]
+        if (offer.get("offer_deck") != old or name in old
+                or Counter(state.deck) != Counter([*old, name, name])
+                or state.challenge_triggers.get("cards_acquired") != counters.get("cards_acquired", 0) + 2):
+            continue
+        state.deck.remove(name)
+        state.challenge_triggers = dict(counters)
+        state.note_card_acquired()
+        return {"source": lineage[-1]["run_id"], "unique_card": name, "receipt": "modal_and_banner"}
+    return None
+
+
+def is_receipt(state, name):
+    last = _last(state)
+    return last.get("action") == "receive_legend" and last.get("pick") == name

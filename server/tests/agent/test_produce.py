@@ -2292,8 +2292,7 @@ def test_post_midterm_select_loop_skip_text_detail_modal_and_preview_pane(tmp_pa
         assert rep["planned_tap"]["label"] == btn_label
         assert rep["planned_tap"]["point"][1] >= 0.85
 
-    # 3. Unselected `SELECT 獲得` (bottom `獲得` is `dim`) must tap a grid slot (`y >= 0.35`),
-    #    NEVER the top preview title (`y < 0.30`).
+    # 3. Without a verified grid tile, never tap the preview or guess a slot.
     select_dim = _view(
         _el("button", "SELECT 獲得", 0.000, 0.022, 0.396, 0.044, state="secondary"),
         _el("icon", "王者の風格", 0.263, 0.022, 0.217, 0.091),
@@ -2302,8 +2301,8 @@ def test_post_midterm_select_loop_skip_text_detail_modal_and_preview_pane(tmp_pa
     )
     rep_dim = produce.scout_scene(select_dim)
     assert rep_dim["screen"] == "card_pick"
-    assert rep_dim["recommendation"]["action"] == "select_card_slot"
-    assert rep_dim["planned_tap"]["point"][1] >= 0.35
+    assert rep_dim["recommendation"]["action"] == "wait_reward_tiles"
+    assert rep_dim["planned_tap"] is None
 
     # 4. Live `produce_play` stops cleanly if an identical screen/tap or 2-step cycle repeats.
     loop_a = _view(
