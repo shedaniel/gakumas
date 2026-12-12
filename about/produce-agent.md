@@ -6,6 +6,8 @@ While アイドルへの道 tests pure battle play, **プロデュース (Produc
 
 The M4 produce agent targets **定期公演『初』 レジェンド (LEGEND)** exclusively (18 weeks, Vo/Da/Vi stat cap 3000, レジェンドレッスン / 特別指導; Regular, Pro, and Master are skipped).
 
+Read the [Agitato Legend run review](produce-retrospective.md) for the 15,893 result, [late deck analysis](produce-deck-review.md), [timing breakdown](produce-timing-review.md) and targets for SS and SSS.
+
 ## State-machine controller (`produce.py` + `gk-produce::screen`)
 
 Pure produce screen classification and OCR-box parsing live in **`crates/gk-produce/src/screen.rs`** (zero Python dependencies, exposed via `gk_py`), while `server/gk/agent/produce.py` is a thin desktop tap-planning and control-loop shell exposed as two console procedures:
