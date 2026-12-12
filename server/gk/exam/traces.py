@@ -629,7 +629,8 @@ def _status_pairs(s: sim.State, st: dict) -> dict:
 
 
 def run(rows: list[dict], config: dict, skips: dict[tuple[int, str], str] | None = None, sync_status: bool = False,
-        think: float = 0.0, on_play=None, upto: int | None = None, follow: bool = False) -> list[dict]:
+        think: float = 0.0, on_play=None, upto: int | None = None, follow: bool = False,
+        strict_draws: bool = False) -> list[dict]:
     """Replay a whole road battle in the engine, free-running: the engine keeps its own 体力 / 元気 / score /
     statuses from the start and takes only each row's hand (the draws are luck), the card that really left the
     hand (`played`) and the popup answers (`answers`). A trace that starts mid-battle (a resume filed as its own
@@ -642,7 +643,9 @@ def run(rows: list[dict], config: dict, skips: dict[tuple[int, str], str] | None
     each turn start. `on_play(i, s, act, event)` is called before each play is applied (act None when none);
     `upto` stops before row `upto` is played and returns with the state in the last event's `state` (`upto` =
     len(rows): after the last row's play, before any turn end). `follow` syncs the engine to each row's HUD
-    (体力, 元気, score) and status list before its play, as the road agent's mirror did live (resume_state)."""
+    (体力, 元気, score) and status list before its play, as the road agent's mirror did live (resume_state).
+    With strict_draws, a trace hand requiring an unobserved new card or a pull from discard/exclusion
+    invalidates the fast resume proof. Ordinary replay keeps its historical repair behavior."""
     skips = skips or {}
     first = rows[0]["turn"]
     if first > 1:
@@ -684,6 +687,10 @@ def run(rows: list[dict], config: dict, skips: dict[tuple[int, str], str] | None
         m.observe_turn(row)
         if follow:
             m.sync(row, statuses=True)
+        if strict_draws:
+            pool = collections.Counter(s.cards[i].name for i in s.deck + s.hand)
+            if collections.Counter(row["hand"]) - pool:
+                raise ValueError("trace hand unavailable in the draw pool")
         hand = m.sync_hand(row["hand"])
         s.turn_over = s.done = False
         s.plays_left = max(1, s.plays_left)

@@ -4003,6 +4003,26 @@ def cached_lesson_opening(r: Run, hud: dict, spec: dict) -> dict | None:
         return None
 
 
+def verified_exam_opening(r: Run, hud: dict, spec: dict) -> tuple[dict | None, list | None]:
+    """An optional optimization. Missing evidence always uses the normal fresh scan."""
+    from gk.agent import exam_checkpoint
+
+    try:
+        if getattr(r, "verified_preview", None):
+            raise ValueError("a clipped variant needs independent inventory verification")
+        data = r.service.cfg.data
+        live, complete = battle_drink_read(hud, hud, data / "zukan")
+        if not complete:
+            raise ValueError("incomplete drink toolbar")
+        snapshot = exam_checkpoint.recover(
+            data, current_battle(r), r.exam_resume_scope, r.args["resume_exam"], r.args["idol"],
+            spec, r.verified_exam, r.verified_exam_hud, hud, [n for _, n, _ in live])
+        return snapshot, live
+    except Exception as exc:
+        log.info("exam resume: refreshing inventory (%s)", exc)
+        return None, None
+
+
 async def play_battle(
     r: Run,
     budget: float = 2.0,
@@ -4035,10 +4055,17 @@ async def play_battle(
     opening_hud = hud
     plan = battle_plan(battle_spec)
     cached = cached_lesson_opening(r, hud, battle_spec) if is_lesson and battle_spec else None
+    verified_drinks = None
+    if (not is_lesson and battle_spec and getattr(r, "verified_exam", None)
+            and getattr(r, "exam_resume_scope", None) and drinks is not None):
+        cached, verified_drinks = verified_exam_opening(r, hud, battle_spec)
     if cached:
         opening = cached["deck_read"]
         piles = {**opening["zones"], "counts": opening["counts"], "deck_read": dict(opening)}
-        await r.step("lesson resume: matching opening trace and HUD, reusing battle inventory")
+        if is_lesson:
+            await r.step("lesson resume: matching opening trace and HUD, reusing battle inventory")
+        else:
+            await r.step(f"exam resume: verified opening and replay, skipping inventory scan {opening['resume']}")
     else:
         piles = await read_piles(r, catalogue, item_names, **({"plan": plan} if plan else {}))
     deck = [n for p in ("手札", "山札", "捨札", "除外") for n in piles[p]]
@@ -4104,9 +4131,15 @@ async def play_battle(
     names = sorted(set(deck) | {"眠気"})  # cards a battle can add
     if is_lesson:
         r.road_lesson["perfect_score"] = perfect_score
-    hud = await wait_ready(r, names)
+    if verified_drinks is None:
+        hud = await wait_ready(r, names)
     if drinks is not None:
-        live_drinks, complete_bar = battle_drink_read(hud, opening_hud, r.service.cfg.data / "zukan")
+        if verified_drinks is not None:
+            # There was no intervening input. The exact hand and complete
+            # drink bar were checked together on the current settled frame.
+            live_drinks, complete_bar = verified_drinks, True
+        else:
+            live_drinks, complete_bar = battle_drink_read(hud, opening_hud, r.service.cfg.data / "zukan")
         if live_drinks or complete_bar:
             hud["held_drinks"] = [name for _, name, _ in live_drinks]
         if not complete_bar and not live_drinks and getattr(r.service, "view", None) is not None:
