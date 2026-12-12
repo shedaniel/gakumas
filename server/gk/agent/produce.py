@@ -6337,7 +6337,8 @@ async def _run_battle_handoff(
                 **({"turn_type": lesson_turn_type} if lesson_turn_type in ("vo", "da", "vi") else {}),
             }
     else:
-        exam_kind = _infer_exam_kind(view, state)
+        verified_exam = getattr(r, "verified_exam", None)
+        exam_kind = verified_exam[0] if verified_exam else _infer_exam_kind(view, state)
         battle_spec = _exam_battle_spec(state, exam_kind)
         if battle_spec and state.idol:
             # The popup schedule becomes available only inside road.play_battle.
@@ -6983,11 +6984,23 @@ async def produce_play(r: Run) -> str:
     campaign_id = str(r.args.get("resume_campaign", "") or "").strip()
     lesson_id = str(r.args.get("resume_lesson", "") or "").strip()
     shop_id = str(r.args.get("resume_shop", "") or "").strip()
-    resume_id = lesson_id or shop_id
+    exam_id = str(r.args.get("resume_exam", "") or "").strip()
+    resume_id = lesson_id or shop_id or exam_id
     if campaign_id and resume_id:
         return "stopped safely: specify only one resume source"
     shop_evidence = None
-    if shop_id:
+    if exam_id:
+        if lesson_id or shop_id or not exact_idol(state.idol):
+            return "stopped safely: specify just the interrupted exam and exact idol card"
+        from gk.agent import exam_resume
+
+        try:
+            first_view = await exam_resume.verify(r, data_dir, state, guard, exam_id)
+        except (ValueError, OSError, KeyError, IndexError, TypeError, AttributeError) as exc:
+            return f"stopped safely: exam verification failed ({exc})"
+        if dry_run:
+            return "dry_run: matching interrupted exam checkpoint, schedule not opened"
+    elif shop_id:
         from gk.agent import shop_resume
 
         if lesson_id or not exact_idol(state.idol):
@@ -7162,6 +7175,10 @@ async def produce_play(r: Run) -> str:
                 return "stopped safely: " + event["reason"]
             if screen == "consult" and (training := report["parsed"].get("training")):
                 event["training"] = training
+            if exam_id and step_idx == 1:
+                event["resume_exam"] = exam_id
+                if screen != "lesson_or_exam":
+                    return "stopped safely: lost verified exam HUD"
             if lesson_id and step_idx == 1:
                 event["resume_lesson"] = lesson_id
             if shop_id and step_idx == 1:
@@ -7901,6 +7918,7 @@ def procedures(make, param) -> list:
                 param("think", "Battle search seconds per play", "1", ("0.5", "1", "2")),
                 param("resume_campaign", "Verify the latest map or reward by exact run ID (optional)", ""),
                 param("resume_shop", "Verify a saved shop receipt in produce/reviews (optional)", ""),
+                param("resume_exam", "Verify the latest interrupted exam by exact run ID (optional)", ""),
                 param("resume_lesson", "Continue the latest interrupted lesson by exact run ID (optional)", ""),
                 param("target_preset", "The one formation it edits", "20", ("20",)),
                 param("loadout", "Slot 20: auto ($GK_DATA/produce/loadout.json), a report path, or keep",

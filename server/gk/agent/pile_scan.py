@@ -75,6 +75,25 @@ def grid_toggle(frame: np.ndarray, view: View) -> tuple[int, int] | None:
             return round(cx*w), round(cy*h)
         if len(controls) > 1:
             return None
+    # The surrounding white pill can join the card illustration. Look for
+    # four equally sized dark hollow squares independently of that background.
+    if (not view.dialog and any("所持スキルカード" in norm(e.text) for e in view.elements)
+            and tab_count(view) and view.find("スキルカードが選択されていません")):
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        _, _, boxes, _ = cv2.connectedComponentsWithStats((gray < 155).astype(np.uint8))
+        squares = [(x+a/2, y+b/2, (a+b)/2) for x, y, a, b, area in boxes[1:]
+                   if tx < (x+a/2)/w < tx+tw and 0 < ty-(y+b/2)/h < 1.4*th
+                   and .065*th < a/h < .16*th and .7 < a/b < 1.4 and .22 < area/(a*b) < .88]
+        hits = []
+        for x, y, d in squares:
+            group = [(cx, cy) for cx, cy, side in squares
+                     if .7*d < side < 1.4*d and -.3*d < cx-x < 1.8*d and -.3*d < cy-y < 1.8*d]
+            if (len(group) == 4 and all(any(abs(cx-x-u*d) < .35*d and abs(cy-y-v*d) < .35*d
+                                            for cx, cy in group)
+                                        for u, v in ((1.3, 0), (0, 1.3), (1.3, 1.3)))):
+                hits.append(tuple(round(sum(axis)/4) for axis in zip(*group)))
+        if hits:
+            return hits[0] if len(hits) == 1 else None
     _, _, boxes, _ = cv2.connectedComponentsWithStats((frame.min(axis=2) > 234).astype(np.uint8))
     hits = [(round(x + a/2), round(y + b/2)) for x, y, a, b, area in boxes[1:]
             if .16*tw < a/w < .34*tw and .36*th < b/h < .78*th and area > .54*a*b

@@ -1,0 +1,119 @@
+"""Verify a specifically named interrupted Produce exam before planning any play."""
+from __future__ import annotations
+
+import json
+import asyncio
+from pathlib import Path
+
+from gk.agent import pile_scan, road
+from gk.agent.scene import norm
+from gk.exam import produce_master, resolve
+
+
+def identify(idol, schedule, remaining):
+    """Resolve a real schedule, never the preceding guessed event week."""
+    heading = norm(schedule.get("heading", ""))
+    if "中間試験" in heading and "最終試験" in heading:
+        raise ValueError("contradictory schedule title")
+    current = schedule.get("current")
+    if not remaining or (current is not None and current <= 0):
+        raise ValueError("unreadable turn count")
+    kind = produce_master._rust_master().schedule_exam_kind(
+        idol, heading, current, remaining,
+        {int(k): road.normalise(t) for k, t in schedule["events"].items()})
+    specs = [produce_master.exam_spec(k, idol=idol) for k in ("midterm", "final")]
+    possible = [s for s in specs if s and 0 < remaining <= s.turns and (not current or current+remaining == s.turns+1)]
+    if kind:
+        possible = [s for s in possible if s.kind == kind]
+    elif not current:
+        raise ValueError("schedule lacks title, matching events or current turn")
+    if len(possible) != 1:
+        raise ValueError("inconsistent exam schedule")
+    return possible[0]
+
+
+def entry(data_dir, state, source):
+    if not source or Path(source).name != source:
+        raise ValueError("invalid exam checkpoint")
+    saved = json.loads((data_dir / "produce" / "runs" / (source + ".json")).read_text())
+    event = saved["history"][-1]
+    if (saved.get("dry_run", True) or saved["status"] not in ("failed", "stopped")
+            or not state.campaign_origin or saved.get("campaign_origin") != state.campaign_origin
+            or any(saved[k] != getattr(state, k) for k in ("scenario", "difficulty", "idol", "plan"))
+            or event["screen"] != "lesson_or_exam" or event.get("planned_tap")
+            or event["recommendation"]["action"] != "handoff_battle"
+            or saved["last_battle_spec"]["kind"] not in ("midterm", "final")):
+        raise ValueError("no matching interrupted exam")
+    return saved
+
+
+async def steady_exam(r, names, previous=None):
+    """Allow the schedule animation to settle and normalize exact master aliases."""
+    for _ in range(5):
+        hud = await road.read_hud(r, names)
+        if (hud.get("turns_left") and hud.get("skip") and hud.get("hand") and not hud.get("select")
+                and hud.get("hp") is not None and hud.get("score") is not None):
+            if not previous or (all(hud[k] == previous[k] for k in ("turns_left", "hp", "score"))
+                    and [resolve.card_key(n) for n, _ in hud["hand"]]
+                    == [resolve.card_key(n) for n, _ in previous["hand"]]):
+                return hud
+        await asyncio.sleep(.16)
+    keys = ("turns_left", "hp", "score", "hand", "select", "skip")
+    reads = [{k: row.get(k) for k in keys} for row in (previous or {}, hud)]
+    raise ValueError(f"unresolved exam HUD: expected vs observed {reads}")
+
+
+async def verify(r, data_dir, state, guard, source):
+    from gk.agent import campaign_state, produce as p
+
+    if campaign_state.restore(data_dir, state, expected_id=source, interrupted_battle=True) != source:
+        raise ValueError("exam checkpoint superseded")
+    saved = entry(data_dir, state, source)
+    first = await r.scene(lambda v: v.ts >= state.started_at, what="verify interrupted exam")
+    close = p._interrupted_inventory_close(first)
+    if close:
+        second = await r.scene(lambda v: v.ts > first.ts, what="verify exam inventory")
+        close = p._interrupted_inventory_close(second)
+        count = pile_scan.tab_count(first)
+        if (not close or not count or count != pile_scan.tab_count(second) or second.ts <= first.ts
+                or count < len(state.deck) or guard.classify(second).dangerous):
+            raise ValueError("unverified or changed inventory")
+        if state.dry_run:
+            return None
+        await p.guarded_tap(r, guard, second, close, "close verified interrupted exam inventory",
+                            dry_run=False, state=state, data_dir=data_dir)
+    elif road.status_overlay_close(first, await r.frame()):
+        second = await r.scene(lambda v: v.ts > first.ts, what="verify interrupted exam status")
+        close = road.status_overlay_close(second, await r.frame())
+        if not close or guard.classify(second).dangerous:
+            raise ValueError("unverified status overlay")
+        if state.dry_run:
+            return None
+        await p.guarded_tap(r, guard, second, close, "close verified interrupted exam status",
+                            dry_run=False, state=state, data_dir=data_dir)
+    elif first.dialog or guard.classify(first).dangerous or not p.parse_battle_hud(first).get("is_exam_cue"):
+        raise ValueError("not an exam or its inventory")
+    r.road_produce, r.road_lesson = True, None
+    await r.scene(lambda v: not v.dialog and p.parse_battle_hud(v).get("is_exam_cue")
+                  and not guard.classify(v).dangerous, what="returned exam HUD")
+    if state.dry_run:
+        return None
+    names = sorted(road.load_cards())
+    hud = await steady_exam(r, names)
+    sched = await road.read_schedule(r, hud["turns_left"])
+    spec = identify(state.idol, sched, hud["turns_left"])
+    week = saved["week"]
+    if (week not in (spec.week - 1, spec.week) or
+            spec.kind == "midterm" and (state.midterm_result or state.retry_entry)):
+        raise ValueError(f"schedule {spec.kind} conflicts with checkpoint week {week}")
+    after = await steady_exam(r, names, hud)
+    state.week, state.stamina = spec.week, after["hp"]
+    state.weeks_to_exam = 0
+    state.weeks_remaining = state.total_weeks - spec.week
+    state.last_battle_spec = None
+    r.verified_exam = (spec.kind, sched, after["turns_left"])
+    await r.step(f"verified {spec.kind} schedule: W{spec.week}, {after['turns_left']} remaining, HP {state.stamina}")
+    return await r.scene(lambda v: not v.dialog and p.parse_battle_hud(v).get("is_exam_cue")
+                         and not p._parse_battle_mode(v, state)[0]
+                         and p.inspect_produce_screen(v, guard=guard).kind == "lesson_or_exam",
+                         what="verified exam handoff")

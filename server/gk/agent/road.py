@@ -453,6 +453,23 @@ def dim_card_choices(v: View, frame: np.ndarray, hand: list[tuple[str, float]]) 
     return blocked
 
 
+def visible_exam_slots(view, frame, labels):
+    """A full OCR row may read dark labels more accurately than the grouped strips."""
+    row = battle_targets.hand_and_skip(frame).get("hand")
+    if not row or not battle_skip_button(view) or view.find("SELEC"):
+        return []
+    _, top, _, height = row
+    keys = {resolve.card_key(n): n for n, _ in labels}
+    visible = sorted((e.centre[0]*frame.shape[1], keys[resolve.card_key(e.text)])
+                     for e in view.elements if e.kind in ("text", "button", "icon")
+                     and e.box[2] > 0 and top <= e.centre[1]*frame.shape[0] <= top+height
+                     and resolve.card_key(e.text) in keys)
+    if (Counter(n for _, n in visible) != Counter(n for n, _ in labels)
+            or any(b[0] - a[0] <= height for a, b in zip(visible, visible[1:]))):
+        return []
+    return [(n, x) for x, n in visible]
+
+
 def aligned_hand_labels(view: View, frame_width: int, row: tuple, bands: list[float],
                         labels: list[tuple[str, float]]) -> list[tuple[str, float]]:
     """Ground each exact variant independently, since merged OCR can reverse the two labels."""
@@ -545,6 +562,11 @@ async def read_hud(r: Run, names: list[str]) -> dict:
                         hand=[], select=False, skip=False, rivals=[], frame=f)
         regions, digit_regions = layout
         col = "score" in regions
+        if col:
+            # The ranking portrait behind an opening zero can add a bogus extra digit.
+            # Independently read only the first glyph. A nonzero score has no leading zero.
+            sx, sy, _, sh = regions["score"]
+            digit_regions["leading"] = (max(0, sx-round(.12*sh)), sy, round(.92*sh), sh, 3)
         rivals = [name for name in regions if name.startswith("rival")]
     else:
         regions = dict(HUD)
@@ -576,6 +598,13 @@ async def read_hud(r: Run, names: list[str]) -> dict:
     mtype = next((TYPES[n] for n in TYPES if n in mtext.replace("ピ", "ビ")), None) or next(
         (TYPES[n] for n in TYPES if SequenceMatcher(None, re.sub(r"[\d%]", "", mtext), n).ratio() > 0.6), None)
     skip_label = next((e for e in got["skip"] if "SKIP" in norm(e["text"]).upper()), None)
+    labels = snap_hand(read_hand(got["hand"], names), card_bands(
+        f, regions["hand"][1], regions["hand"][1] + regions["hand"][3]))
+    if dynamic and labels and skip_label:
+        raw = await asyncio.to_thread(r.service.reader, f)
+        slots = visible_exam_slots(View.parse({"ts": time.time(), **raw}), f, labels)
+        if slots:
+            labels = slots
     return {
         "turns_left": turns_left,
         "deselect": (f.shape[1] // 2, round(skip_label["box"][1] * .45)) if skip_label else None,
@@ -583,9 +612,9 @@ async def read_hud(r: Run, names: list[str]) -> dict:
         "type": mtype or type_by_colour(f, regions["mult"] if dynamic else None),
         "hp": number(got["hp"]),
         "genki": genki,
-        "score": number(got["score"]) if col else None,
-        "hand": snap_hand(read_hand(got["hand"], names), card_bands(
-            f, regions["hand"][1], regions["hand"][1] + regions["hand"][3])),
+        "score": (0 if col and "".join(norm(e["text"]) for e in got.get("leading", [])) == "0"
+                  and (number(got["score"]) or 0) < 10 else number(got["score"]) if col else None),
+        "hand": labels,
         "select": any("SELECT" in norm(e["text"]).upper() for e in got["hand"]),  # a card left selected
         "skip": any("SKIP" in norm(e["text"]).upper() for e in got["skip"]),
         "rivals": [number(got[f"rival{i}"]) for i in range(len(rivals))],  # their scores now, 1st place first
@@ -876,12 +905,30 @@ async def read_statuses(r: Run) -> dict[str, dict] | None:
         return await _read_statuses(r)
 
 
+def status_overlay_close(v, frame):
+    if v.dialog or v.find("SKIP") or v.find("決定") or v.find("キャンセル"):
+        return None
+    at = find_round_x(frame)
+    if not at:
+        return None
+    # Recognition alternates between × button, text X and no label.
+    # Use the unique white disc with both diagonals, independent of OCR.
+    x, y = at
+    h, w = frame.shape[:2]
+    close = El("button", (x/w, y/h, 0, 0), "×")
+    text = [norm(e.text) for e in v.elements if e.centre[1] < close.centre[1]]
+    if (not any("スコア上昇量" in t or "パラメータ上昇量" in t for t in text)
+            or not any(t.startswith(("好調", "集中", "やる気", "絶好調", "好印象")) for t in text)):
+        return None
+    return close
+
+
 async def _read_statuses(r: Run) -> dict[str, dict] | None:
     button = battle_targets.status(await r.frame())
     if button is None:  # no visible status to inspect
         return None
     await r.poke(*button)
-    close = await _wait_round_x(r, shown=True, limit=0.75)
+    close = await _wait_round_x(r, shown=True, limit=2.5)
     if close is None:
         return None
     # scroll to the list's foot: on stage 19 (T19–20, ~7 statuses) a fixed 2 scrolls never read 絶好調 or
@@ -1506,7 +1553,12 @@ async def read_piles(r: Run, names: list[str], item_names: list[str], *, plan: s
         log.info("read_piles: %s", json.dumps(report, ensure_ascii=False))
         got_len = report["observed_count"]
         want = tab_count or sum(piles["counts"].values()) or None
-        if report["complete"]:
+        # A resumed exam cannot establish the permanent opening inventory.
+        # When every zone and the tab already agree, do not spend another full
+        # scroll pass trying to prove a footer that cannot change eligibility.
+        resuming = getattr(r, "verified_exam", None)
+        if (report["complete"] or (resuming and resuming[1].get("current", 0) not in (0, None, 1)
+                and got_len == tab_count and report["counts"] == report["observed"])):
             break
     piles, best = max(attempts, key=lambda pair: pile_scan.quality(pair[1]))
     piles["deck_read"] = dict(best, passes=[entry for _, entry in attempts],
@@ -2634,7 +2686,27 @@ async def select_card(r: Run, x: float, meant: str, names: list[str]) -> tuple[s
     (a crop of the frame, one OCR call) and return (lift_verdict, the title read). Returns no sooner than
     TAP_GAP after the tap, the old wait between the two taps, so the playing tap comes no earlier than it did;
     a read still running at LIFT_WAIT is left to finish unused ("unknown")."""
-    y, _ = await _card_motion(r, x)
+    from gk.agent.actions import Failed
+
+    try:
+        y, _ = await _card_motion(r, x)
+    except Failed:
+        # An animated background can briefly merge into the dial or the bag.
+        # Re-read only, and require the same card in the original slot.
+        for _ in range(4):
+            await nap(r, .12)
+            fresh = await read_hud(r, names)
+            frame = fresh["frame"]
+            row = battle_targets.card_row(frame)
+            if (row and fresh.get("skip") and not fresh.get("select") and not battle_targets.tooltip(frame)
+                    and (battle_targets.dial(frame) or lesson_boxes(frame))):
+                slots = [cx for n, cx in fresh["hand"] if resolve.card_key(n) == resolve.card_key(meant)
+                         and abs(cx-x) < (row[1]-row[0])*.32]
+                if len(slots) == 1:
+                    x, y = slots[0], sum(row)/2
+                    break
+        else:
+            raise
     await r.poke(x, y)
     t0 = time.monotonic()
     task, top = None, 0
@@ -2987,6 +3059,7 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
     quick = 0  # reads in a row taken as soon as SKIP's pixels came back, without the full read between
     back = SKIP_BACK  # longer once a full read found no popup to answer: an animation is playing
     preview = None
+    status_recovered = False
     while time.time() < end:
         hud = await read_hud(r, names)
         if hud.get("lesson_dial") and hud["skip"]:
@@ -3033,7 +3106,7 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
         if hud["skip"] and hud["hand"]:
             # positions too: right after a draw the cards still slide into place, and a tap at a read taken
             # mid-slide lands on the neighbour (stage 24: 覚醒 tapped for スリリング+, the turn looped)
-            sig = (hud["turns_left"], tuple((n, round(x / 12)) for n, x in hud["hand"]), hud["hp"])
+            sig = (hud["turns_left"], tuple((resolve.card_key(n), round(x / 12)) for n, x in hud["hand"]), hud["hp"])
             if hud.get("lesson_dial"):
                 sig += (hud["score"],)
             if sig == last:  # the same twice in a row: settled
@@ -3070,6 +3143,12 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
         v = await r.scene(timeout=10)
         if battle_over(v):
             return None
+        if not status_recovered and getattr(r, "road_produce", False):
+            close = status_overlay_close(v, await r.frame())
+            if close:
+                status_recovered = True
+                await r.tap(close, "close verified battle status overlay")
+                continue
         tapped = True
         if v.find("選択されていません") or (v.find("選択") and v.find("キャンセル") and v.find("決定")):
             await pick_choice(r, v)  # a 「手札を1枚まで選択し…」 popup: 決定 does nothing until a card is picked
@@ -3898,7 +3977,16 @@ async def play_battle(
         # Produce lessons have a single constant turn type and no ターンスケジュール popup.
         sched = {"current": 1, "pct": {}, "later": {}, "events": {}, "pass_rank": None}
     else:
-        sched = await read_schedule(r, hud["turns_left"] or 18)
+        verified_exam = getattr(r, "verified_exam", None)
+        if verified_exam:
+            from gk.agent.actions import Failed
+
+            kind, sched, left = verified_exam
+            r.verified_exam = None
+            if not battle_spec or kind != battle_spec["kind"] or left != hud.get("turns_left"):
+                raise Failed("exam identity changed while reading inventory")
+        else:
+            sched = await read_schedule(r, hud["turns_left"] or 18)
         if battle_spec and confirm_exam_spec(battle_spec, r.args.get("idol") or "", sched, hud["turns_left"]):
             await r.step(f"schedule corrected exam to {battle_spec['kind']} before applying master events")
     now = sched["current"] or 1
