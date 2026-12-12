@@ -590,6 +590,10 @@ async def read_hud(r: Run, names: list[str]) -> dict:
     digits.setdefault("genki", [])
     got.update(digits)
     turns_left = number(got["turn"])
+    if dynamic and turns_left is None:
+        # OCR can omit a clear single numeral (W10 T7). Reuse the isolated
+        # glyph match on the current dial only. Never override a numeric read.
+        turns_left = lesson_turn(f, digit_regions, None)
     genki = number(got["genki"])
     if genki is None:
         genki = number(got.get("genki_inv", []))

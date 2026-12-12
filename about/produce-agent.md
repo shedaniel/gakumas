@@ -149,3 +149,5 @@ In the December 12 run, repeated interruptions had reset the remembered deck to 
 A pending deletion expires if the next screen changes unexpectedly. The controller requires the exact card title inside the confirmation and checks any displayed debit against the balance and the game price. The saved Week 5 overlay mixed background cards with an unreadable confirmation button. It now stops safely before another input.
 
 A battle interrupted in play needs its own verified lesson or exam restart. A partial item list after the restart keeps previously confirmed support effects, and a missing stat can use the last valid reading from the same campaign.
+
+The midterm stopped when a fresh drink check lost the remaining-turn count. Two saved images still showed four turns and a five-card hand. When OCR misses the count, the controller checks the numeral shape on the current dial before deciding whether it can proceed.
