@@ -71,3 +71,51 @@ def test_read_piles_advances_past_old_limit_and_preserves_removed(monkeypatch):
     assert report["complete"] and report["pages"] == 14 and len(report["passes"]) == 1
     assert report["zones"]["除外"] == names[20:]
     assert report["observed"] == {"手札": 2, "山札": 18, "捨札": 0, "除外": 6}
+
+
+def _battle_report(cards, *, turn=1, opening=True, repeated=True):
+    zones = {"手札": cards[:2], "山札": cards[2:-1], "捨札": [], "除外": cards[-1:]}
+    counts = {zone: len(names) for zone, names in zones.items()}
+    report = pile_scan.evidence(dict(zones, counts=counts), len(cards), 3, repeated)
+    return dict(report, zones=zones, turn_at_scan=turn, opening=opening, source="piles")
+
+
+def test_battle_handoff_preserves_real_duplicates_and_removed_cards():
+    deck = ["眠気", "存在感+", "楽観的", "眠気", "ステップの基本"]
+    handoff, evidence = pile_scan.permanent_inventory(deck, _battle_report(deck), ["眠気"])
+    assert handoff == deck and handoff is not deck
+    assert evidence == {"status": "verified_opening", "count": 5}
+
+
+def test_battle_handoff_does_not_promote_generated_copies_after_resume():
+    tracked = ["眠気", "存在感", "楽観的", "ステップの基本"]
+    deck = ["眠気", "存在感+", "楽観的", "眠気", "ステップの基本", "眠気"]
+    report = _battle_report(deck, turn=4, opening=False)
+    assert report["complete"]
+    handoff, evidence = pile_scan.permanent_inventory(deck, report, tracked)
+    assert handoff is None
+    assert evidence["status"] == "unknown" and evidence["reason"] == "in_battle"
+    assert evidence["unverified_extra"] == {"眠気": 2}
+    assert evidence["unseen_tracked"] == {}
+    assert tracked.count("眠気") == 1 and deck.count("眠気") == 3
+
+
+@pytest.mark.parametrize("change", [
+    {"opening": False}, {"turn_at_scan": 3}, {"source": "tracked"},
+    {"complete": False}, {"stop": "limit"}, {"tab_count": 8}, {"observed_count": 6},
+])
+def test_incomplete_or_inconsistent_pile_evidence_cannot_replace_inventory(change):
+    deck = ["A", "B", "B", "C"]
+    report = dict(_battle_report(deck), **change)
+    handoff, evidence = pile_scan.permanent_inventory(deck, report, ["A", "D", "B", "C"])
+    assert handoff is None and evidence["status"] == "unknown"
+    assert evidence["unverified_extra"] == {"B": 1}
+    assert evidence["unseen_tracked"] == {"D": 1}
+
+
+def test_battle_handoff_rejects_mismatched_multiset_even_with_equal_counts():
+    deck = ["A", "B", "B", "C"]
+    handoff, evidence = pile_scan.permanent_inventory(
+        ["A", "B", "C", "C"], _battle_report(deck), [],
+    )
+    assert handoff is None and evidence["reason"] == "inconsistent_opening"

@@ -1,6 +1,7 @@
 """Battle inventory anchors and evidence for a single immutable popup scan."""
 from __future__ import annotations
 
+from collections import Counter
 import re
 
 import cv2
@@ -88,3 +89,30 @@ def quality(report: dict) -> tuple:
     if report["tab_count"] is not None:
         over |= report["observed_count"] > report["tab_count"]
     return report["complete"], not over, report["observed_count"], len(counts)
+
+
+def permanent_inventory(deck: list[str], report: dict, tracked: list[str]) -> tuple[list[str] | None, dict]:
+    """A full *current* pile can include generated cards. Only an opening
+    multiset with matching counts can replace a Produce run's inventory.
+
+    Unmatched copies are evidence of uncertainty, never proof that a specific
+    copy was generated. Report them by base name so a temporary + cannot mask
+    a missing instance or manufacture an acquisition.
+    """
+    zones = report.get("zones") or {}
+    scanned = [name for zone in ZONES for name in zones.get(zone, ())]
+    if not report.get("opening") or report.get("turn_at_scan") != 1:
+        reason = "in_battle"
+    elif report.get("source") != "piles" or not report.get("complete"):
+        reason = "unverified_opening"
+    else:
+        verified = evidence({**zones, "counts": report.get("counts")},
+                            report.get("tab_count"), report.get("pages"), report.get("stop") == "repeat")
+        if (verified["complete"] and verified["observed_count"] == report.get("observed_count")
+                and Counter(scanned) == Counter(deck)):
+            return list(deck), {"status": "verified_opening", "count": len(deck)}
+        reason = "inconsistent_opening"
+    prior = Counter(n.removesuffix("+") for n in tracked)
+    current = Counter(n.removesuffix("+") for n in scanned)
+    return None, {"status": "unknown", "reason": reason, "tracked_count": len(tracked),
+                  "unverified_extra": dict(current - prior), "unseen_tracked": dict(prior - current)}

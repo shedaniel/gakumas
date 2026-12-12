@@ -3821,6 +3821,13 @@ async def play_battle(
         hp = battle_spec.get("stamina")
     deck_read["turn_at_scan"] = now
     deck_read["opening"] = now == 1 and not is_resumed
+    # Keep the in-battle multiset for play and audit. A resumed scan may
+    # include generated cards and cannot establish permanent acquisitions.
+    handoff_deck = list(deck)
+    if battle_spec is not None:
+        handoff_deck, deck_read["permanent_inventory"] = pile_scan.permanent_inventory(
+            deck, deck_read, battle_spec.get("deck") or [],
+        )
     config = {  # the text as read; its compiled rules (below) are what the mirror runs from
         "deck_read": deck_read,
         "idol": r.args.get("idol"), "stage": getattr(r, "road_stage", None), "saved": time.time(),
@@ -4459,9 +4466,10 @@ async def play_battle(
         "max_stamina": int(m.s.max_stamina),
         "score": float(m.s.score),
         "drinks": m.remaining_drinks(),
-        "deck": list(deck),
+        "deck": handoff_deck,
+        "battle_deck": list(deck),
         "deck_read": deck_read,
-        "read_deck_complete": bool(deck_read.get("complete") and deck_read["opening"]),
+        "read_deck_complete": bool(handoff_deck and deck_read.get("complete") and deck_read["opening"]),
         "items": list(items) + [k for k in map_items if k not in items],
         "turns": int(total),
         "is_lesson": bool(is_lesson),

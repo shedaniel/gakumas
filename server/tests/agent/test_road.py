@@ -4044,6 +4044,10 @@ def test_play_battle_produce_exam_injects_gimmicks_target_and_signature_item(tmp
     mid_path = stages_dir / "葛城リーリヤ【Agitato】-produce-midterm.json"
     assert mid_path.is_file()
     saved = json.loads(mid_path.read_text())
+    assert r.battle_result["deck"] is None
+    assert not r.battle_result["read_deck_complete"]
+    assert r.battle_result["battle_deck"] == saved["deck"] == deck
+    assert saved["deck_read"]["permanent_inventory"]["status"] == "unknown"
     assert saved["from_turn"] == 3
     assert len(saved["turns"]) == 10
     assert saved["pass_rank"] == 3

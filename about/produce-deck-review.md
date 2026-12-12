@@ -104,6 +104,16 @@ The final's first three hand cards already appear among the 17 recognized names.
 The reader now follows page changes beyond the old eight-scroll limit. It records the hand, draw, discard and excluded piles separately and checks each against its visible count. A simulated 14-page test recovered all 26 names, including six excluded cards, in one pass. This tests the scanning logic. Real-world accuracy and elapsed time on another large final remain to be measured.
 
 
+### Why a resumed pile is not a permanent deck
+
+In the later Agitato run, the archived W4 opening showed 13 cards, with three in hand, ten in draw, zero discarded and zero excluded. A later in-battle scan counted three 眠気. The W4 reward and two W6 accepts account for the increase to the 16 cards shown at W7. Carrying two extra copies from the resumed scan would have brought the player to the 17-card Challenge threshold early in the model. The current battle may use all visible copies. The permanent deck now changes only with verified opening evidence. A genuine duplicate is never deleted simply because of its name. Uncertain copies are marked unknown and kept separate from the tracked inventory.
+
+### W7 Dance or Vocal SP?
+
+The later run's W7 screen showed 755 / 260 / 670 with growth rates of 18% / 21.4% / 18%. Only Dance was short of the midterm criteria, by 154. A normal Dance Perfect reached 817 / 434 / 732 under the reconstructed lesson rule. A Vocal SP Perfect reached 967 / 332 / 740, gaining 56 more stats overall but leaving Dance short by 82.
+
+The [paired check](../docs/setup.md) held the inferred 16-card deck, 初星水, 36 HP, three class triggers and three every-three-card triggers fixed. It used the previous run's ten-turn order. Dance Perfect beat Vocal SP Perfect by 2,456 simulated midterm points (95% interval 2,021 to 2,891). Dance at 190 instead of 250 was about even. A bare clear at 90 lost 659. With just 25 HP, no drinks and one fewer every-three trigger the Perfect advantage remained 1,204 (767 to 1,640). If later rewards add 82 Dance to both arms, the initial comparison becomes −168 (−674 to 337). These fast-policy estimates isolate the stat choice. The exact upgrade states, subsequent spending, new cards and live turn decisions are outside the comparison.
+
 ## Offer access and the redraw experiment
 
 The paired 12080001 runs with ガラスはつみ（橙） and はつぼしメダル（橙） ended identically. Both missed the 21 R+ requirement. They took 224 and 197 seconds on a heavily loaded host with an optimized battle engine and an unoptimized produce wrapper. This measures a single sensitivity check, with little evidence about overall speed or average reward quality.
