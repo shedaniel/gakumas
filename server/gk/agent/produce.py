@@ -2043,6 +2043,7 @@ class ProduceState:
     last_week_pick: dict[str, Any] | None = None
     last_change_pick_base: str | None = None
     last_change_pick_point: tuple[float, float] | None = None
+    resume_lesson: dict[str, Any] | None = None
     last_battle_spec: dict[str, Any] | None = None
     final_rank: str | None = None
     final_score: int | None = None
@@ -5818,6 +5819,29 @@ def _confirmed_lesson(state: ProduceState) -> tuple[int, Mapping[str, Any]] | No
     return end - 2, action
 
 
+def _resume_stopped_lesson(data_dir: Path, state: ProduceState, run_id: str) -> bool:
+    """Restore map context from the explicitly named last interrupted lesson. Never reuse tap plans."""
+    if not state.idol or Path(run_id).name != run_id:
+        return False
+    latest = max(runs_dir(data_dir).glob("*.json"), key=lambda p: p.stat().st_mtime_ns, default=None)
+    if latest is None or latest.stem != run_id:
+        return False
+    previous = ProduceState.from_dict(json.loads(latest.read_text()))
+    spec = previous.last_battle_spec or {}
+    pending = _confirmed_lesson(previous)
+    if (previous.status != "stopped" or previous.dry_run or not pending
+            or previous.history[-1].get("screen") != "lesson_or_exam"
+            or any(getattr(state, k) != getattr(previous, k) for k in ("idol", "plan", "difficulty", "scenario"))
+            or spec.get("kind") != "lesson" or spec.get("week") != previous.week
+            or not produce_master.lesson_spec(previous.week)):
+        return False
+    for key in ("week", "weeks_to_exam", "weeks_remaining", "stats", "max_stamina", "p_points",
+                "setup_challenge_equipped", "challenge_triggers", "custom_cards", "rest_weeks", "items"):
+        setattr(state, key, getattr(previous, key))
+    state.resume_lesson = {**pending[1], "lesson_limit_up": spec.get("lesson_limit_up", 0)}
+    return True
+
+
 def _lesson_context(r: Run, state: ProduceState) -> Mapping[str, Any]:
     """Recover a missing lesson week only from corroborated schedule history."""
     if state.dry_run or state.difficulty != "legend":
@@ -5926,15 +5950,26 @@ async def _run_battle_handoff(
 
     battle_spec: dict[str, Any] | None = None
     if eff_lesson:
-        context = _lesson_context(r, state)
+        resumed = state.resume_lesson is not None
+        context = state.resume_lesson or _lesson_context(r, state)
+        state.resume_lesson = None
         is_sp = bool(context.get("sp")) or _infer_lesson_sp(view, state)
+        if not is_sp and not state.dry_run and hasattr(r, "frame"):
+            from gk.agent.lesson_hud import lesson_sp_visible
+
+            is_sp = lesson_sp_visible(await r.frame())
+        if resumed:
+            # A mid-lesson dial shows the remaining gap, sometimes alongside a projected gap.
+            eff_clear, eff_perfect = clear_score, perfect_score
+        elif clear_score is None and eff_clear == state.stamina:
+            eff_clear = None
         family_arg = state.family or state.specialty or None
         lspec = produce_master.lesson_spec(
             state.week,
             sp=is_sp,
             family=family_arg,
         )
-        if context:
+        if context and not resumed:
             intro, cap = _intro_lesson_targets(state, family_arg)
             if intro and (cap or eff_clear is None or eff_clear < 40 or eff_clear == state.stamina):
                 lspec = intro
@@ -6002,7 +6037,7 @@ async def _run_battle_handoff(
                 and (eff_clear < 0.5 * lspec.clear_score or eff_clear > 1.5 * lspec.clear_score)
             ):
                 eff_clear = float(lspec.clear_score)
-            limit_up = state.lesson_limit_up()
+            limit_up = max(state.lesson_limit_up(), int(context.get("lesson_limit_up", 0)))
             master_perfect = lspec.perfect_score + limit_up
             use_master = eff_perfect is None or (
                 master_perfect > 0 and (eff_perfect < 0.5 * master_perfect or eff_perfect > 1.5 * master_perfect)
@@ -6679,6 +6714,14 @@ async def produce_play(r: Run) -> str:
         target_preset=target_preset,
     )
     data_dir = _data_dir_for(r)
+    resume_id = str(r.args.get("resume_lesson", "") or "").strip()
+    if resume_id and not _resume_stopped_lesson(data_dir, state, resume_id):
+        return "stopped safely: expected the latest stopped lesson for this idol and plan"
+    if resume_id:
+        first_view = await r.scene(what="verify interrupted lesson")
+        if (inspect_produce_screen(first_view, guard=guard).kind != "lesson_or_exam"
+                or not _parse_battle_mode(first_view, state)[0]):
+            return "stopped safely: cannot resume a lesson without a live lesson HUD"
     run_file = save_run(data_dir, state)
     await _emit_produce_live(r, state, active=True, step=0)
     await r.step(
@@ -6703,7 +6746,7 @@ async def produce_play(r: Run) -> str:
 
     try:
         for step_idx in range(1, max_steps + 1):
-            v = await r.scene(what="produce screen")
+            v = first_view if resume_id and step_idx == 1 else await r.scene(what="produce screen")
             sig = _scene_signature(v)
             if dry_run and prev_sig is not None and sig == prev_sig:
                 state.status = "dry_run_done"
@@ -6730,6 +6773,10 @@ async def produce_play(r: Run) -> str:
 
             report = await _scout_live_scene(r, v, state, deals, guard)
             screen = report["screen"]
+            if resume_id and screen in ("lobby", "scenario_select", "setup_wizard"):
+                state.status = "stopped"
+                save_run(data_dir, state)
+                return f"stopped safely: cannot resume a lesson on {screen}"
             steps_taken += 1
 
             event: dict[str, Any] = {
@@ -7476,6 +7523,7 @@ def procedures(make, param) -> list:
                 param("max_steps", "Maximum state-machine steps", "200"),
                 param("deals", "Coupled deals for card/drink ranking", "16", ("8", "16", "32")),
                 param("think", "Battle search seconds per play", "1", ("0.5", "1", "2")),
+                param("resume_lesson", "Continue the latest interrupted lesson by exact run ID (optional)", ""),
                 param("target_preset", "The one formation it edits", "20", ("20",)),
                 param("loadout", "Slot 20: auto ($GK_DATA/produce/loadout.json), a report path, or keep",
                       "auto"),

@@ -291,3 +291,7 @@ The drink row moves between X11 and Android and compacts after a drink is used. 
 ### Selected 授業 title flicker (2026-12-12)
 
 In Agitato W2 the highlight sometimes erased both 授業 and SELECT from OCR. The only central button left was the explanatory bubble containing を消費 and 選択肢. Its classification as an event choice triggered a blind-confirm guard block. Keeping the schedule context and waiting for SELECT allowed the live run to resume. At 19:24:27 the controller found the white frame enclosing the tile picture above SELECT even though the label was missing. Tapping that picture advanced the existing selection.
+
+### Lesson target after interruption (2026-12-12)
+
+Agitato W4 showed the SP icon on the goal dial even though the schedule label read Viレッスン without SP. OCR took stamina 33 for CLEAR. W4 SP requires 85 to clear and 160 for PERFECT before the equipped +90 bonus. In the interrupted lesson the two numbers 164 and 134 on the dial were the gaps before and after a projected +30 play. A resumed lesson must use the full 250 target when interpreting that display.

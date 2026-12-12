@@ -10,6 +10,8 @@ Read the [Agitato Legend run review](produce-retrospective.md) for the 15,893 re
 
 ## State-machine controller (`produce.py` + `gk-produce::screen`)
 
+An interrupted lesson can resume from the latest matching stopped run. The agent carries over the week and lesson choice, checks the SP symbol and computes the total target from the lesson rules and equipped Challenge items. It reads the hand and remaining drinks again before choosing a play.
+
 When a weekly choice glows, its title can disappear from OCR. The agent confirms the choice from its visible schedule label or the framed picture above SELECT. If the picture is ambiguous it waits for another read. The 授業 explanation stays part of the schedule even when the title and SELECT both disappear.
 
 Pure produce screen classification and OCR-box parsing live in **`crates/gk-produce/src/screen.rs`** (zero Python dependencies, exposed via `gk_py`), while `server/gk/agent/produce.py` is a thin desktop tap-planning and control-loop shell exposed as two console procedures:
