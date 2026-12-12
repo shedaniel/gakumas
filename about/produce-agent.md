@@ -16,6 +16,14 @@ The agent aims to compare the moves available now and find stronger plays, inclu
 
 Live → Produce groups repeated screen checks into one Wait row with the step range, number of reads and local times. For an older log, “Between Schedule and Reward” identifies the two screens seen around a gap. The screen during the gap remains uncertain. Actions marked Plan may still be pending. Open the saved Produce timeline for every individual read.
 
+### Reading final evaluation estimates
+
+**The 95% confidence interval measures uncertainty in the simulated average.** An individual run can finish well outside it. The 10th and 90th percentiles show where the middle 80% of the sampled outcomes fell.
+
+After Week 10, supported card, training, drink and shop comparisons combine the actual midterm score and placement with projected stats, a simulated final and its placement. Missing midterm results and too few deals leave the estimate blank. Weekly schedule priorities use their own scale.
+
+The simulation keeps the current inventory after the proposed action and plans for successful future lessons. It may miss rewards that have yet to appear in the stats. Its usual fast player, `q_v2`, can score much lower than live battle search. More samples can narrow the interval while leaving this bias intact. The controller still ranks actions by its existing rules, so its choice can differ from the highest forecast.
+
 ## State-machine controller (`produce.py` + `gk-produce::screen`)
 
 An interrupted exam can resume from its latest checkpoint. The controller verifies which exam is active from the turn schedule and rechecks the current hand, HP and score before play. It can wait through brief animation changes that obscure the turn counter. If a crowded hand hides an upgrade, the agent checks the title on the card preview and compares the options again before playing. An upgrade seen only during battle stays out of the permanent deck. A partial hand prevents using a drink. If the read stays incomplete, the controller can reassess the other actions without spending that drink.

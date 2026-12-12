@@ -299,6 +299,7 @@ mod tests {
 
     fn ev(c: Option<&str>, d: f64, se: f64) -> PickEval {
         PickEval {
+            produce_forecast: None,
             candidate: c.map(str::to_string),
             mean_score: 100.0 + d,
             delta_vs_base: d,

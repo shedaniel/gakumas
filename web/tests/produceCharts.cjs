@@ -80,7 +80,10 @@ async function check(browser) {
   }
 
   async function verifyForecast() {
-    await panel.getByText("Final Produce 評価値").waitFor();
+    const heading = panel.getByText("Final Produce 評価値");
+    await heading.waitFor();
+    assert.match(await heading.getAttribute("aria-description"),
+      /95% CI for simulated mean\. Simulated play may differ from live play\./);
     const text = await panel.innerText();
     assert.doesNotMatch(text, /Win rate|SS\+|±1 SE/);
     for (const [i, row] of replay.recommendation.ranked.entries()) {

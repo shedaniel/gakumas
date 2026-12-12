@@ -6,6 +6,8 @@
 //! (zero Python round-trips, multi-threaded across `workers`, 100% portable
 //! for desktop PyO3 and Android JNI/UniFFI).
 
+pub mod forecast;
+
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
@@ -106,6 +108,8 @@ pub struct PickEval {
     pub delta_vs_base: f64,
     pub win_rate_vs_base: f64,
     pub se: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub produce_forecast: Option<forecast::ProduceForecast>,
 }
 
 /// Ranked outcome for one P-drink pick / replacement / skip option.
@@ -116,6 +120,8 @@ pub struct DrinkPickEval {
     pub delta_vs_base: f64,
     pub win_rate_vs_base: f64,
     pub se: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub produce_forecast: Option<forecast::ProduceForecast>,
     pub replace_slot: Option<usize>,
     pub replaced: Option<String>,
     pub resulting_drinks: Vec<String>,
@@ -179,6 +185,8 @@ pub struct ProduceStageSpec {
     pub midterm_week: Option<u32>,
     #[serde(default)]
     pub exam_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forecast: Option<forecast::ForecastInput>,
 }
 
 /// Resolved stage parameters returned by `normalize_stage_spec`.
@@ -1297,6 +1305,7 @@ pub fn rank_cards(
     model: Option<&DistillModel>,
 ) -> Result<Vec<PickEval>, ProduceError> {
     let norm = normalize_stage_spec(spec, master)?;
+    let projection = forecast::Projection::new(spec, master, &norm, opts.seed0);
     let cands = dedup_preserve_order(candidates);
     let mut check_names = norm.deck.clone();
     check_names.extend(cands.iter().cloned());
@@ -1362,6 +1371,7 @@ pub fn rank_cards(
     let mut ranked = Vec::with_capacity(cands.len() + usize::from(allow_skip));
     if allow_skip {
         ranked.push(PickEval {
+            produce_forecast: projection.as_ref().and_then(|p| p.estimate(base_scores, false)),
             candidate: None,
             mean_score: base_mean,
             delta_vs_base: 0.0,
@@ -1392,6 +1402,7 @@ pub fn rank_cards(
             mean_score = base_mean + delta_vs_base;
         }
         ranked.push(PickEval {
+            produce_forecast: projection.as_ref().and_then(|p| p.estimate(&bare_rows[idx + 1].scores, decks[idx + 1].len() > norm.deck.len())),
             candidate: Some(c),
             mean_score,
             delta_vs_base,
@@ -1421,6 +1432,7 @@ pub fn rank_upgrades(
     model: Option<&DistillModel>,
 ) -> Result<Vec<PickEval>, ProduceError> {
     let norm = normalize_stage_spec(spec, master)?;
+    let projection = forecast::Projection::new(spec, master, &norm, opts.seed0);
     validate_cards(&norm.deck, cards, &norm.custom_cards)?;
 
     let targets: Vec<String> = match upgradable {
@@ -1482,6 +1494,7 @@ pub fn rank_upgrades(
         let (mean_score, delta_vs_base, win_rate_vs_base, se) =
             paired_stats(&row.scores, base_scores);
         ranked.push(PickEval {
+            produce_forecast: projection.as_ref().and_then(|p| p.estimate(&row.scores, false)),
             candidate: Some(name),
             mean_score,
             delta_vs_base,
@@ -1519,6 +1532,7 @@ pub fn rank_customs(
     model: Option<&DistillModel>,
 ) -> Result<Vec<PickEval>, ProduceError> {
     let norm = normalize_stage_spec(spec, master)?;
+    let projection = forecast::Projection::new(spec, master, &norm, opts.seed0);
     validate_cards(&norm.deck, cards, &norm.custom_cards)?;
 
     let Some(idx) = norm.deck.iter().position(|c| c == card_name) else {
@@ -1570,6 +1584,7 @@ pub fn rank_customs(
     let mut ranked = Vec::with_capacity(valid_variants.len() + usize::from(allow_skip));
     if allow_skip {
         ranked.push(PickEval {
+            produce_forecast: projection.as_ref().and_then(|p| p.estimate(base_scores, false)),
             candidate: None,
             mean_score: base_mean,
             delta_vs_base: 0.0,
@@ -1581,6 +1596,7 @@ pub fn rank_customs(
         let (mean_score, delta_vs_base, win_rate_vs_base, se) =
             paired_stats(&row.scores, base_scores);
         ranked.push(PickEval {
+            produce_forecast: projection.as_ref().and_then(|p| p.estimate(&row.scores, false)),
             candidate: Some(label.to_string()),
             mean_score,
             delta_vs_base,
@@ -1645,6 +1661,7 @@ pub fn rank_deletes(
     model: Option<&DistillModel>,
 ) -> Result<Vec<PickEval>, ProduceError> {
     let norm = normalize_stage_spec(spec, master)?;
+    let projection = forecast::Projection::new(spec, master, &norm, opts.seed0);
     validate_cards(&norm.deck, cards, &norm.custom_cards)?;
 
     if norm.deck.len() <= 1 {
@@ -1653,6 +1670,7 @@ pub fn rank_deletes(
         }
         let rows = rollout_decks_coupled(&norm, &[norm.deck.clone()], cards, drinks, opts, model)?;
         return Ok(vec![PickEval {
+            produce_forecast: projection.as_ref().and_then(|p| p.estimate(&rows[0].scores, false)),
             candidate: None,
             mean_score: rows[0].mean,
             delta_vs_base: 0.0,
@@ -1740,6 +1758,7 @@ pub fn rank_deletes(
     let mut ranked = Vec::with_capacity(valid_targets.len() + usize::from(allow_skip));
     if allow_skip {
         ranked.push(PickEval {
+            produce_forecast: projection.as_ref().and_then(|p| p.estimate(base_scores, false)),
             candidate: None,
             mean_score: base_mean,
             delta_vs_base: 0.0,
@@ -1770,6 +1789,7 @@ pub fn rank_deletes(
             mean_score = base_mean + delta_vs_base;
         }
         ranked.push(PickEval {
+            produce_forecast: projection.as_ref().and_then(|p| p.estimate(&bare_rows[idx + 1].scores, false)),
             candidate: Some(name),
             mean_score,
             delta_vs_base,
@@ -1801,6 +1821,7 @@ pub fn rank_drinks(
     model: Option<&DistillModel>,
 ) -> Result<Vec<DrinkPickEval>, ProduceError> {
     let norm = normalize_stage_spec(spec, master)?;
+    let projection = forecast::Projection::new(spec, master, &norm, opts.seed0);
     validate_cards(&norm.deck, cards, &norm.custom_cards)?;
     let current = norm.drinks.clone();
     let cands = dedup_preserve_order(candidates);
@@ -1849,6 +1870,7 @@ pub fn rank_drinks(
     let mut ranked = Vec::with_capacity(options.len());
     if allow_skip {
         ranked.push(DrinkPickEval {
+            produce_forecast: projection.as_ref().and_then(|p| p.estimate(base_scores, false)),
             candidate: None,
             mean_score: base_mean,
             delta_vs_base: 0.0,
@@ -1864,6 +1886,7 @@ pub fn rank_drinks(
         let (mean_score, delta_vs_base, win_rate_vs_base, se) =
             paired_stats(&row.scores, base_scores);
         ranked.push(DrinkPickEval {
+            produce_forecast: projection.as_ref().and_then(|p| p.estimate(&row.scores, false)),
             candidate: cand,
             mean_score,
             delta_vs_base,

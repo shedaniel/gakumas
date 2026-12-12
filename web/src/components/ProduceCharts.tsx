@@ -66,6 +66,7 @@ export function EstimatePlot({ row, scale }: { row: Option; scale: Scale }) {
     <HoverCard open={open} onOpenChange={setOpen} openDelay={100} closeDelay={80}>
       <HoverCardTrigger asChild>
         <button type="button" aria-label={[row.label, ...fields.map(f => f.join(" "))].join(", ")}
+          aria-description={f ? "Simulated play may differ from live play." : undefined}
           onClick={() => setOpen(true)}
           className="block w-full rounded px-1 text-[11px] hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring">
           <svg aria-hidden width="100%" height="24" className={cn("overflow-visible text-primary",
@@ -89,6 +90,7 @@ export function EstimatePlot({ row, scale }: { row: Option; scale: Scale }) {
         {fields.map(([label, n]) => <div key={label} className="flex justify-between gap-2">
           <span className="text-muted-foreground">{label}</span>{n}
         </div>)}
+        {f && <p className="text-muted-foreground">Simulated play may differ from live play.</p>}
       </HoverCardContent>
     </HoverCard>
   );

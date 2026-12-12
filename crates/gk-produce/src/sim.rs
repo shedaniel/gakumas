@@ -2655,6 +2655,7 @@ impl<'a> SimState<'a> {
             week: Some(week),
             midterm_week: Some(midterm_wk),
             exam_kind: Some(exam_kind.to_string()),
+            forecast: None,
         }
     }
 
@@ -4054,7 +4055,7 @@ fn stat_jp(k: &str) -> &'static str {
     }
 }
 
-fn rank_against_rivals(score: i64, ex: &ExamSpec, rival_mult: f64, rng: &mut Rng) -> (u8, Vec<i64>) {
+pub(crate) fn rank_against_rivals(score: i64, ex: &ExamSpec, rival_mult: f64, rng: &mut Rng) -> (u8, Vec<i64>) {
     let mut drawn = Vec::with_capacity(ex.rivals.len());
     if ex.rivals.is_empty() {
         return (1, drawn);

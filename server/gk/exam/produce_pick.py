@@ -75,6 +75,37 @@ class DrinkPickEval(NamedTuple):
     resulting_drinks: tuple[str, ...] = ()
 
 
+# Retain the public tuple lengths, unpacking, hashing and comparison semantics.
+# Only opt-in display rows have this extra attribute.
+class _ForecastPick(PickEval):
+    produce_forecast: dict[str, Any] | None
+
+
+class _ForecastDrink(DrinkPickEval):
+    produce_forecast: dict[str, Any] | None
+
+
+def pick_row(row: Any) -> PickEval:
+    if not isinstance(row, Mapping):
+        return PickEval(*row)
+    out = _ForecastPick(*(row[k] for k in PickEval._fields))
+    out.produce_forecast = row.get("produce_forecast")
+    return out
+
+
+def _drink_row(row: Any) -> DrinkPickEval:
+    if not isinstance(row, Mapping):
+        return DrinkPickEval(*row[:-1], tuple(row[-1]))
+    out = _ForecastDrink(*(row[k] for k in DrinkPickEval._fields[:-1]), tuple(row["resulting_drinks"]))
+    out.produce_forecast = row.get("produce_forecast")
+    return out
+
+
+def forecast_fields(row: PickEval | DrinkPickEval) -> dict[str, Any]:
+    forecast = getattr(row, "produce_forecast", None)
+    return {"produce_forecast": forecast} if forecast else {}
+
+
 @dataclass(frozen=True)
 class WeekActionScore:
     """One scored weekly schedule option."""
@@ -293,7 +324,7 @@ def rank_card_picks(
         model=model,
         master=rm,
     )
-    return [PickEval(*row) for row in rows]
+    return [pick_row(row) for row in rows]
 
 
 def decide_card_offer(
@@ -356,7 +387,7 @@ def rank_upgrades(
         model=model,
         master=rm,
     )
-    return [PickEval(*row) for row in rows]
+    return [pick_row(row) for row in rows]
 
 
 def _compile_custom_variant(card_name: str, spec: Any, db: Mapping[str, dict]) -> dict[str, Any]:
@@ -430,7 +461,7 @@ def rank_customs(
         model=model,
         master=rm,
     )
-    return [PickEval(*row) for row in rows]
+    return [pick_row(row) for row in rows]
 
 
 def rank_deletions(
@@ -458,7 +489,7 @@ def rank_deletions(
         model=model,
         master=rm,
     )
-    return [PickEval(*row) for row in rows]
+    return [pick_row(row) for row in rows]
 
 
 def drink_reserve(state_cfg: Mapping[str, Any]) -> dict[str, Any]:
@@ -494,10 +525,7 @@ def rank_drink_picks(
         model=model,
         master=rm,
     )
-    return [
-        DrinkPickEval(cand, mean_sc, delta, wr, se, slot_idx, replaced, tuple(resulting))
-        for cand, mean_sc, delta, wr, se, slot_idx, replaced, resulting in rows
-    ]
+    return [_drink_row(row) for row in rows]
 
 
 # ───────────────────────────── weekly schedule & event heuristics ─────────────────────────────

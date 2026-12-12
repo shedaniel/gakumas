@@ -2343,6 +2343,13 @@ class ProduceState:
             "turn_count": turn_count,
             "events": events,
         }
+        # Only observed post-midterm stats. A speculative lesson_week override,
+        # missing readings or an unverified past score cannot support a forecast.
+        if (lesson_week is None and self.difficulty == "legend" and self.midterm_result
+                and self.midterm_week < week <= self.total_weeks and not self.post_produce
+                and all(self.stats.get(k) == v and v != 100 for k, v in eval_stats.items())):
+            verified = growth.validated(self.growth_reading, self.idol)
+            cfg["forecast"] = {**self.midterm_result, "growth_pct": verified["growth_pct"] if verified else None}
         if espec is not None and espec.curve:
             cfg["mults"] = espec.score_mults(
                 float(eval_stats.get("vo", 0)),
@@ -2771,6 +2778,7 @@ async def _emit_produce_live(
 
 def _pick_eval_dict(ev: produce_pick.PickEval) -> dict[str, Any]:
     return {
+        **produce_pick.forecast_fields(ev),
         "candidate": ev.candidate,
         "mean_score": round(ev.mean_score, 2),
         "delta_vs_base": round(ev.delta_vs_base, 2),
@@ -2781,6 +2789,7 @@ def _pick_eval_dict(ev: produce_pick.PickEval) -> dict[str, Any]:
 
 def _drink_eval_dict(ev: produce_pick.DrinkPickEval) -> dict[str, Any]:
     return {
+        **produce_pick.forecast_fields(ev),
         "candidate": ev.candidate,
         "mean_score": round(ev.mean_score, 2),
         "delta_vs_base": round(ev.delta_vs_base, 2),
@@ -3392,6 +3401,14 @@ def _plan_tokubetsu_shido(v, cs, st, result, *, deals, frame, pending):
     best = actions[0]
     name = best["target"]
     details = {k: val for k, val in best.items() if k != "kind"}
+    # Training keeps just one preferred variant per card on the hub.
+    forecasts = {(r.get("target"), r["candidate"]): r["produce_forecast"]
+                 for r in audit["ranked"] if "produce_forecast" in r}
+    for action in actions:
+        key = ((action["target"], action["step_label"]) if action["kind"] == "customize"
+               else (None, action["target"]))
+        if key in forecasts:
+            action["produce_forecast"] = forecasts[key]
     if best["kind"] == "upgrade":
         return tap(upgrade, "upgrade", f"特別指導 upgrade {name}", options=actions, **details)
     if not cs.customize_el:
@@ -3453,10 +3470,7 @@ def _card_offer_decision(
         rerolled_this_page=st.offer_rerolls_page,
         deals=deals,
     )
-    ranked = [
-        produce_pick.PickEval(r["candidate"], r["mean_score"], r["delta_vs_base"], r["win_rate_vs_base"], r["se"])
-        for r in d.get("ranked") or ()
-    ]
+    ranked = [produce_pick.pick_row(r) for r in d.get("ranked") or ()]
     ranked.sort(key=lambda e: (e.delta_vs_base, e.mean_score, e.win_rate_vs_base), reverse=True)
     if not ranked:
         ranked = produce_pick.rank_card_picks(st.to_state_cfg(), cand_names, allow_skip=allow_skip, deals=deals)
@@ -4535,6 +4549,7 @@ def scout_scene(
                 avail_cards = reviewed
         dlr = []
         actions_ranked: list[dict[str, Any]] = []
+        option_details: dict[str, dict[str, Any]] = {}
 
         affordable_drinks = [d for d in avail_drinks if d.price is None or d.price <= budget]
         if affordable_drinks:
@@ -4547,6 +4562,7 @@ def scout_scene(
             top_d = next((x for x in dr if x.candidate is not None), None)
             if top_d is not None and top_d.delta_vs_base > 0:
                 cand = next(d for d in affordable_drinks if d.name == top_d.candidate)
+                option_details["buy_drink"] = produce_pick.forecast_fields(top_d)
                 actions_ranked.append({
                     "kind": "buy_drink",
                     "target": cand.name,
@@ -4568,6 +4584,7 @@ def scout_scene(
             top_c = next((x for x in cr if x.candidate is not None), None)
             if top_c is not None and top_c.delta_vs_base > 0:
                 cand = next(c for c in affordable_cards if c.name == top_c.candidate)
+                option_details["buy_card"] = produce_pick.forecast_fields(top_c)
                 actions_ranked.append({
                     "kind": "buy_card",
                     "target": cand.name,
@@ -4586,6 +4603,7 @@ def scout_scene(
         if "upgrade" not in st.consult_skip_actions and cs.upgrade_el is not None and budget >= up_cost:
             ur = produce_pick.rank_upgrades(st.to_state_cfg(), deals=deals)
             if ur and ur[0].delta_vs_base > 0:
+                option_details["upgrade"] = produce_pick.forecast_fields(ur[0])
                 actions_ranked.append({
                     "kind": "upgrade",
                     "target": ur[0].candidate,
@@ -4604,6 +4622,7 @@ def scout_scene(
             dlr = produce_pick.rank_deletions(st.to_state_cfg(), allow_skip=True, deals=deals)
             top_del = next((x for x in dlr if x.candidate is not None), None)
             if top_del is not None and top_del.delta_vs_base > 0:
+                option_details["delete"] = produce_pick.forecast_fields(top_del)
                 actions_ranked.append({
                     "kind": "delete",
                     "target": top_del.candidate,
@@ -4614,6 +4633,10 @@ def scout_scene(
                 })
 
         actions_ranked.sort(key=lambda a: a["delta_vs_base"], reverse=True)
+
+        # The shop exposes one best target per action kind. Only decorate copies
+        # sent to the console, keeping all pricing and receipt inputs unchanged.
+        original_options = [{**a, **option_details[a["kind"]]} for a in actions_ranked]
 
         # 3. If an item is ALREADY selected (`交換する` is `primary`), tap `交換する` instead of
         #    re-tapping the same card (which would open `スキルカード詳細`!).
@@ -4656,7 +4679,7 @@ def scout_scene(
                         "slot": wanted_selected.get("slot"),
                         "price": wanted_selected.get("price"),
                     },
-                    "options": actions_ranked,
+                    "options": original_options,
                 }
                 result["planned_tap"] = {
                     "label": cs.confirm_el.text,
@@ -4665,7 +4688,6 @@ def scout_scene(
                 }
                 return result
 
-        original_options = actions_ranked
         actions_ranked, forecast = shop_target.price(st, actions_ranked, affordable_cards, dlr, deals, _slot_key)
         if actions_ranked:
             best_a = actions_ranked[0]

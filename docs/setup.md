@@ -671,6 +671,26 @@ The screen uses 64 paired deals starting at 12340000. The second command prints 
 
 Use the same archive and model as the Agitato criteria check. From the repository root run `GK_DATA="$PWD/data" nice -n 12 server/.venv/bin/python tools/exam/agitato_search.py --pairs 96 --seed 12281000 --rollouts 128 --raw --seconds 150 --output /tmp/agitato-128.jsonl`. Repeat with `--strong 512 --seconds 360 --output /tmp/agitato-512.jsonl` in place of the last four options starting at `--raw`. Add `--timing` and use `--pairs 8` and a fresh output path for the timing check. The soft deadline ends after a complete opening and all its arms. Pairing uses the same opening deck and game RNG, with a separate search RNG. Single worker only. `--reports /tmp/agitato-128.jsonl /tmp/agitato-512.jsonl` checks exact repeated arms before summarizing. Multiple adjacent seed ranges can also be supplied. No game access or release build is performed. See the [pilot scope](../about/agitato-search.md).
 
+### Replay a final Produce evaluation offline
+
+Use the installed server environment, compiled rules, pinned Legend master and `data/models/q_v2.npz`. Restore the 20261212 Agitato segments `163243` (JSON checkpoint) and `164107` (JSONL events) under `data/produce/runs`, plus `data/road/traces/*-produce-lesson-1797093340.jsonl`. From the project root run the following single-job debug checks. No release installation, game input or service restart is involved.
+
+```sh
+nice -n 18 cargo test --locked -j1 -p gk-produce --lib pick::forecast
+nice -n 18 cargo build --locked -j1 -p gk-py
+(
+  export GK_PY_SO="$PWD/target/debug/libgk_py.so" GK_DATA="$PWD/data" GK_RUST_WORKERS=1
+  export GK_DISTILL_POLICY="$GK_DATA/models/q_v2.npz"
+  nice -n 18 server/.venv/bin/python tools/agent/produce_forecast_replay.py --deals 16 --repetitions 3 --out /tmp/produce-forecast-replay.json
+  cd server
+  nice -n 18 uv run --no-sync --with pytest -- python -m pytest -q tests/agent/test_produce_forecast.py
+)
+```
+
+Use a fresh output path or omit `--out` to print only. The tool replays W14 step 9 as three immediate card choices, without the reroll pool. It checks the original deck, stats and actual W10 result, loads remaining drinks from the preceding lesson and never reads a later result into the model. It compares forecast-on and forecast-off rankings for the same seeds and reports warm single-worker process CPU medians. The output is a single dry-run Produce event suitable for UI tests. New rules can change historical exam scores. The [forecast assumptions](architecture.md#actions) explain how to read these numbers. With the q_v2 model (SHA-256 `f3e04206618bc4d8c359dacaaa7ed3660842c5ac4c05c724bb632c2d59018fb2`), the observed 36,833 first-place W10 result and 16 deals from seed 5000, the W14 replay gave 天真爛漫 a mean of 12,299.19 and a 95% CI for that mean of 11,892.22–12,706.15. Its simulated p10–p90 was 11,351.5–13,293.5. The input stats still predate the W14 lesson reward. This model allows future gains after W14 and omits that unposted change. Seven alternating warm calls per mode took median process CPU times of 2,111 ms without forecasts and 1,938 ms with them on the busy host. This debug comparison does not establish a speedup or the latency of a release build.
+
+To check the chart without replacing the served bundle, run `(cd web && GOMAXPROCS=1 RAYON_NUM_THREADS=1 pnpm typecheck && node --test tests/produceDecision.test.mjs && RAYON_NUM_THREADS=1 pnpm exec vite build --outDir "$PWD/../target/produce-forecast/web")`. Use the Produce chart browser replay above with the JSON output after deploying the matched web, Python and Rust changes through the normal release process.
+
 ### Check final placement reranking offline
 
 With the final search inputs and built `target/debug/examples/grade_observation`, run `nice -n 12 server/.venv/bin/python tools/exam/agitato_placement.py --pairs 40 --seed 12318000 --rollouts 128 --seconds 228 --output /tmp/agitato-placement.jsonl`. Use an unused output path. The soft stop waits for all six arms of the current seed. The prior two-pair smoke test used seed 12317777. From `server/` run `uv run --with pytest -- python -m pytest -q tests/exam/test_agitato_placement.py` for independent probability, score inversion and alternative-choice checks. No runtime policy settings are changed.

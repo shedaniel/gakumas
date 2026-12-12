@@ -60,7 +60,7 @@ export function Scores({ entry }: { entry: Comparison }) {
   const hasDetails = !scale && rows.some(r => r.mean != null || r.se != null);
   const [heading, help] = metrics[metric];
   const explanation = evaluation
-    ? "Dots show estimated mean final Produce evaluation. Whiskers show 95% confidence intervals for the mean. Outcome percentiles, when recorded, describe individual runs."
+    ? "95% CI for simulated mean. Simulated play may differ from live play. Outcome percentiles describe individual runs."
     : [
       entry.lowestOffer ? "Estimated final exam points above the lowest-scoring P-item offer." : help,
       scale?.hasError && "Whiskers show one standard error of the average gain. Individual exam scores can vary more.",

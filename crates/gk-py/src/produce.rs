@@ -138,6 +138,8 @@ struct FlexibleProduceStageJson {
     midterm_week: Option<u32>,
     #[serde(default)]
     exam_kind: Option<String>,
+    #[serde(default)]
+    forecast: Option<serde_json::Value>,
 }
 
 fn map_to_stat_map(m: &HashMap<String, f64>, default: f64) -> StatMap {
@@ -258,6 +260,8 @@ fn parse_produce_stage_json(spec_json: &str) -> PyResult<ProduceStageSpec> {
         week: raw.week,
         midterm_week: raw.midterm_week,
         exam_kind: raw.exam_kind,
+        // Optional display metadata must never invalidate an otherwise legal action.
+        forecast: raw.forecast.and_then(|v| serde_json::from_value(v).ok()),
     })
 }
 
@@ -708,17 +712,17 @@ pub fn produce_final_retry<'py>(
     to_py_json(py, &decision)
 }
 
-type PyPickEvalRow = (Option<String>, f64, f64, f64, f64);
-type PyDrinkPickEvalRow = (
-    Option<String>,
-    f64,
-    f64,
-    f64,
-    f64,
-    Option<usize>,
-    Option<String>,
-    Vec<String>,
-);
+// Keep the existing tuple ABI for callers without a forecast. Structured
+// rows use the same representation as the reroll decision.
+fn pick_rows(py: Python<'_>, ranked: Vec<gk_produce::PickEval>) -> PyResult<Py<PyAny>> {
+    if ranked.iter().any(|r| r.produce_forecast.is_some()) {
+        return to_py_json(py, &ranked);
+    }
+    let rows = ranked.into_iter().map(|r| {
+        (r.candidate, r.mean_score, r.delta_vs_base, r.win_rate_vs_base, r.se)
+    }).collect::<Vec<_>>();
+    Ok(rows.into_pyobject(py)?.into_any().unbind())
+}
 
 #[pyfunction]
 #[pyo3(signature = (lib, spec_json, candidates, allow_skip=true, deals=32, seed0=5000, workers=1, model=None, master=None))]
@@ -734,7 +738,7 @@ pub fn produce_rank_cards(
     workers: usize,
     model: Option<&PyDistillModel>,
     master: Option<&PyProduceMaster>,
-) -> PyResult<Vec<PyPickEvalRow>> {
+) -> PyResult<Py<PyAny>> {
     let spec = parse_produce_stage_json(spec_json)?;
     let opts = RolloutOptions {
         deals: deals.max(1),
@@ -760,18 +764,7 @@ pub fn produce_rank_cards(
         })
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
 
-    Ok(ranked
-        .into_iter()
-        .map(|r| {
-            (
-                r.candidate,
-                r.mean_score,
-                r.delta_vs_base,
-                r.win_rate_vs_base,
-                r.se,
-            )
-        })
-        .collect())
+    pick_rows(py, ranked)
 }
 
 /// Decide take / skip / reroll for a skill-card offer page (`gk_produce::decide_offer_reroll`).
@@ -858,7 +851,7 @@ pub fn produce_rank_upgrades(
     workers: usize,
     model: Option<&PyDistillModel>,
     master: Option<&PyProduceMaster>,
-) -> PyResult<Vec<PyPickEvalRow>> {
+) -> PyResult<Py<PyAny>> {
     let spec = parse_produce_stage_json(spec_json)?;
     let opts = RolloutOptions {
         deals: deals.max(1),
@@ -883,18 +876,7 @@ pub fn produce_rank_upgrades(
         })
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
 
-    Ok(ranked
-        .into_iter()
-        .map(|r| {
-            (
-                r.candidate,
-                r.mean_score,
-                r.delta_vs_base,
-                r.win_rate_vs_base,
-                r.se,
-            )
-        })
-        .collect())
+    pick_rows(py, ranked)
 }
 
 fn parse_custom_variants_json(variants_json: &str) -> PyResult<Vec<(String, CardRule)>> {
@@ -976,7 +958,7 @@ pub fn produce_rank_customs(
     workers: usize,
     model: Option<&PyDistillModel>,
     master: Option<&PyProduceMaster>,
-) -> PyResult<Vec<PyPickEvalRow>> {
+) -> PyResult<Py<PyAny>> {
     let spec = parse_produce_stage_json(spec_json)?;
     let variants = parse_custom_variants_json(variants_json)?;
     let opts = RolloutOptions {
@@ -1005,18 +987,7 @@ pub fn produce_rank_customs(
         })
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
 
-    Ok(ranked
-        .into_iter()
-        .map(|r| {
-            (
-                r.candidate,
-                r.mean_score,
-                r.delta_vs_base,
-                r.win_rate_vs_base,
-                r.se,
-            )
-        })
-        .collect())
+    pick_rows(py, ranked)
 }
 
 #[pyfunction]
@@ -1033,7 +1004,7 @@ pub fn produce_rank_deletes(
     workers: usize,
     model: Option<&PyDistillModel>,
     master: Option<&PyProduceMaster>,
-) -> PyResult<Vec<PyPickEvalRow>> {
+) -> PyResult<Py<PyAny>> {
     let spec = parse_produce_stage_json(spec_json)?;
     let opts = RolloutOptions {
         deals: deals.max(1),
@@ -1059,18 +1030,7 @@ pub fn produce_rank_deletes(
         })
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
 
-    Ok(ranked
-        .into_iter()
-        .map(|r| {
-            (
-                r.candidate,
-                r.mean_score,
-                r.delta_vs_base,
-                r.win_rate_vs_base,
-                r.se,
-            )
-        })
-        .collect())
+    pick_rows(py, ranked)
 }
 
 #[pyfunction]
@@ -1134,7 +1094,7 @@ pub fn produce_rank_drinks(
     workers: usize,
     model: Option<&PyDistillModel>,
     master: Option<&PyProduceMaster>,
-) -> PyResult<Vec<PyDrinkPickEvalRow>> {
+) -> PyResult<Py<PyAny>> {
     let spec = parse_produce_stage_json(spec_json)?;
     let opts = RolloutOptions {
         deals: deals.max(1),
@@ -1161,21 +1121,14 @@ pub fn produce_rank_drinks(
         })
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
 
-    Ok(ranked
-        .into_iter()
-        .map(|r| {
-            (
-                r.candidate,
-                r.mean_score,
-                r.delta_vs_base,
-                r.win_rate_vs_base,
-                r.se,
-                r.replace_slot,
-                r.replaced,
-                r.resulting_drinks,
-            )
-        })
-        .collect())
+    if ranked.iter().any(|r| r.produce_forecast.is_some()) {
+        return to_py_json(py, &ranked);
+    }
+    let rows = ranked.into_iter().map(|r| {
+        (r.candidate, r.mean_score, r.delta_vs_base, r.win_rate_vs_base, r.se,
+         r.replace_slot, r.replaced, r.resulting_drinks)
+    }).collect::<Vec<_>>();
+    Ok(rows.into_pyobject(py)?.into_any().unbind())
 }
 
 #[pyfunction]
