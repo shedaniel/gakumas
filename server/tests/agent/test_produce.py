@@ -1951,7 +1951,7 @@ def test_live_consult_upgrade_delete_pickers_and_tokubetsu_shido():
     )
     rep_toku = produce.scout_scene(toku_screen)
     assert rep_toku["screen"] == "consult"
-    assert rep_toku["planned_tap"]["label"] == "終了"
+    assert rep_toku["planned_tap"] is None  # toolbar alone proves neither cost nor balance
 
     exam_rank = _view(
         _el("text", "1st 葛城リーリヤ 19,601Pt", 0.1, 0.25),
@@ -5648,8 +5648,8 @@ def test_week5_katsudo_shikyu_gift_box_taps_center_banner_not_header():
     assert rep_fb["planned_tap"] is None
 
 
-def test_live_tokubetsu_shido_exit_confirm_modal_taps_shuryo_suru():
-    """Live regression: `特別指導終了確認` modal must tap bottom-right `終了する` (not dimmed header or cancel)."""
+def test_live_tokubetsu_shido_exit_confirm_needs_prior_decision():
+    """A fresh controller cannot accept an unexplained training exit or ignore a remaining-card warning."""
     live_view = _view(
         _el("button", "特別指導終了確認", 0.037, 0.708, 0.767, 0.049, state="dim"),
         _el("button", "メキャンセル", 0.128, 0.876, 0.354, 0.062, state="secondary"),
@@ -5670,12 +5670,9 @@ def test_live_tokubetsu_shido_exit_confirm_modal_taps_shuryo_suru():
     rep = produce.scout_scene(live_view, guard=guard)
     assert rep["screen"] == "consult"
     assert rep["parsed"]["is_exit_confirm"] is True
-    assert rep["planned_tap"] is not None
-    assert rep["planned_tap"]["label"] == "終了する"
-    assert rep["planned_tap"]["point"] == pytest.approx([0.697, 0.907], abs=1e-4)
-
-    audit = guard.check_tap(live_view, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])
-    assert audit["decision"] == "allow"
+    assert rep["planned_tap"] is None
+    st = produce.ProduceState(run_id="training", p_points=670, tokubetsu_pending_confirm=("exit", 6499., 670))
+    assert produce.scout_scene(live_view, st)["planned_tap"] is None
 
     # `_find_consult_exit` must never match a dimmed `…終了確認` modal header as an exit button.
     header_only = _view(
@@ -5684,14 +5681,15 @@ def test_live_tokubetsu_shido_exit_confirm_modal_taps_shuryo_suru():
     )
     assert produce._find_consult_exit(header_only) is None
 
-    # Dialog-kind header variant also taps bottom-right `終了する`.
+    # A verified exit without a contradictory warning can use the real control.
     dialog_view = _view(
         _el("dialog", "特別指導終了確認", 0.037, 0.708, 0.767, 0.049),
         _el("button", "キャンセル", 0.128, 0.876, 0.354, 0.062, state="secondary"),
         _el("button", "終了する", 0.52, 0.878, 0.354, 0.058, state="primary"),
         _el("text", "特別指導を終了してよろしいですか？", 0.08, 0.812, 0.569, 0.024),
     )
-    rep_dialog = produce.scout_scene(dialog_view, guard=guard)
+    st.tokubetsu_pending_confirm = ("exit", dialog_view.ts-1, 670)
+    rep_dialog = produce.scout_scene(dialog_view, st, guard=guard)
     assert rep_dialog["planned_tap"] is not None
     assert rep_dialog["planned_tap"]["label"] == "終了する"
     assert rep_dialog["planned_tap"]["point"] == pytest.approx([0.697, 0.907], abs=1e-4)
@@ -7978,7 +7976,7 @@ def test_tokubetsu_shido_end_to_end_customizes_records_and_exits(tmp_path: Path)
     )
     # Determine which option rank_customs prefers for ファンサ+ on the Sense deck.
     probe_st = produce.ProduceState(run_id="probe", plan="センス", p_points=200)
-    probe_st.add_card("ファンサ+")
+    probe_st.deck += ["ファンサ+", "アピールの基本", "ポーズの基本"]
     picker_unselected = _view(
         _el("button", "特別指導", 0.044, 0.019, 0.222, 0.092, state="secondary"),
         _el("text", "所持Pポイント 200", 0.52, 0.08, 0.35, 0.03),
@@ -8047,7 +8045,7 @@ def test_tokubetsu_shido_end_to_end_customizes_records_and_exits(tmp_path: Path)
         p_points=rem_p_1,
         custom_cards={"ファンサ+": dict(probe_rep["recommendation"]["best"]["variant"])},
     )
-    probe_st_2.add_card("ファンサ+")
+    probe_st_2.deck = probe_st.deck.copy()
     picker_unselected_2 = _view(
         _el("button", "特別指導", 0.044, 0.019, 0.222, 0.092, state="secondary"),
         _el("text", f"所持Pポイント {rem_p_1}", 0.52, 0.08, 0.35, 0.03),
@@ -8062,6 +8060,9 @@ def test_tokubetsu_shido_end_to_end_customizes_records_and_exits(tmp_path: Path)
         _el("button", "カスタマイズする", 0.518, 0.875, 0.356, 0.062, state="dim"),
         ts=8007.0,
     )
+    # Single-use effects from the first pick are disabled on the next visit to the picker.
+    if best_opt_1.endswith("追加"):
+        picker_unselected_2.find(best_opt_1).state = "dim"
     probe_rep_2 = produce.scout_scene(picker_unselected_2, probe_st_2, deals=8)
     best_opt_2 = probe_rep_2["planned_tap"]["label"]
     best_cost_2 = int(probe_rep_2["recommendation"]["best"]["cost"])
@@ -8081,6 +8082,8 @@ def test_tokubetsu_shido_end_to_end_customizes_records_and_exits(tmp_path: Path)
         _el("button", "カスタマイズする", 0.518, 0.875, 0.356, 0.062, state="primary"),
         ts=8008.0,
     )
+    if best_opt_1.endswith("追加"):
+        picker_selected_2.find(best_opt_1).state = "dim"
     confirm_modal_2 = _view(
         _el("dialog", "カスタマイズ確認", 0.10, 0.62, 0.80, 0.05),
         _el("text", f"Pポイントを{best_cost_2}消費してカスタマイズしますか？", 0.10, 0.72, 0.80, 0.04),
@@ -8157,15 +8160,8 @@ def test_tokubetsu_shido_end_to_end_customizes_records_and_exits(tmp_path: Path)
     assert compiled["rules"]["partial"] == []
 
 
-def test_tokubetsu_shido_anti_stuck_dim_maxed_budget_and_picker_cancel(tmp_path: Path):
-    """Anti-stuck guards:
-    1. Tapping a tile that leaves `カスタマイズ` `dim` records the slot in `tokubetsu_tried_slots`.
-    2. 3-option picker with no affordable positive option (or missing OCR options) taps `キャンセル`
-       and marks that card slot tried so Hub moves on or exits.
-    3. P-points below `min_affordable_cost` exits via `×終了`.
-    4. `clear_consult_visit()` clears all per-visit `tokubetsu_*` fields.
-    """
-    # 1. Hub where tapping ファンサ+ leaves カスタマイズ dim -> moves to 前途洋々+ (not looping).
+def test_tokubetsu_shido_waits_on_stale_and_partial_rows():
+    """A settling hub or incomplete picker never excludes a card or authorizes leaving."""
     hub_dim_after_tap = _view(
         _el("button", "特別指導", 0.044, 0.019, 0.222, 0.092, state="secondary"),
         _el("text", "所持Pポイント 150", 0.52, 0.08, 0.35, 0.03),
@@ -8184,11 +8180,9 @@ def test_tokubetsu_shido_anti_stuck_dim_maxed_budget_and_picker_cancel(tmp_path:
     st.tokubetsu_selected_slot = produce._slot_key((0.195, 0.50))
     st.tokubetsu_target_card = "ファンサ+"
     rep1 = produce.scout_scene(hub_dim_after_tap, st, deals=8)
-    assert produce._slot_key((0.195, 0.50)) in st.tokubetsu_tried_slots
-    assert rep1["planned_tap"] is not None
-    assert rep1["planned_tap"]["label"] == "前途洋々+"
+    assert not st.tokubetsu_tried_slots and rep1["planned_tap"] is None
 
-    # 2. 3-option picker where all options exceed budget -> taps キャンセル and marks slot tried.
+    # Two rows of three and a conflicting price are inconclusive even on a low balance.
     picker_unaffordable = _view(
         _el("button", "特別指導", 0.044, 0.019, 0.222, 0.092, state="secondary"),
         _el("text", "所持Pポイント 30", 0.52, 0.08, 0.35, 0.03),
@@ -8204,11 +8198,10 @@ def test_tokubetsu_shido_anti_stuck_dim_maxed_budget_and_picker_cancel(tmp_path:
     st.tokubetsu_selected_slot = produce._slot_key((0.445, 0.50))
     st.tokubetsu_target_card = "前途洋々+"
     rep_cancel = produce.scout_scene(picker_unaffordable, st, deals=8)
-    assert rep_cancel["planned_tap"] is not None
-    assert rep_cancel["planned_tap"]["label"] == "キャンセル"
-    assert produce._slot_key((0.445, 0.50)) in st.tokubetsu_tried_slots
+    assert rep_cancel["planned_tap"] is None and not st.tokubetsu_tried_slots
 
-    # 3. Back on Hub with all slots tried and only 10 P-points -> taps ×終了.
+    # A new, complete hub can establish unaffordability.
+    st.clear_consult_visit()
     hub_low_p = _view(
         _el("button", "特別指導", 0.044, 0.019, 0.222, 0.092, state="secondary"),
         _el("text", "所持Pポイント 10", 0.52, 0.08, 0.35, 0.03),

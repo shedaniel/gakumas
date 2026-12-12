@@ -7,8 +7,9 @@ from gk.agent.scene import El
 from test_produce import FakeProduceRun, _el, _view
 
 
-def _training(*cards):
+def _training(*cards, balance=445):
     return _view(
+        _el("text", f"所持Pポイント {balance}", .52, .08, .35, .03),
         _el("button", "特別指導", .04, .02, .22, .09),
         _el("text", "カスタマイズするスキルカードを1つ選んでください", .1, .3, .8, .02),
         _el("button", "カスタマイズ", .32, .82, .36, .06, state="dim"),
@@ -24,7 +25,7 @@ def test_training_does_not_exit_while_waiting_for_card_tiles():
     assert report["recommendation"]["best"]["kind"] == "wait_training_grid"
     assert report["planned_tap"] is None
     st.p_points = 10
-    assert produce.scout_scene(_training(), st)["recommendation"]["best"]["kind"] == "exit"
+    assert produce.scout_scene(_training(balance=10), st)["planned_tap"] is None
 
 
 def test_training_preserves_hidden_cards_and_records_costs(monkeypatch):
@@ -34,13 +35,13 @@ def test_training_preserves_hidden_cards_and_records_costs(monkeypatch):
 
     def rank(cfg, name, options, **kwargs):
         assert cfg["deck"] == full
-        return [produce.produce_pick.PickEval(options[0][0], 10, 3, .625, .5)]
+        return [produce.produce_pick.PickEval(label, 10, 3, .625, .5) for label, _ in options]
 
     monkeypatch.setattr(produce.produce_pick, "rank_customs", rank)
     report = produce.scout_scene(_training(*tiles), state)
     assert state.deck == full
     audit = report["parsed"]["training"]
-    assert audit["min_cost"] == 20 and len(audit["ranked"]) == 8
+    assert audit["min_cost"] == 20 and {r["target"] for r in audit["ranked"]} == set(tiles)
     assert report["recommendation"]["best"]["kind"] == "select_custom_card"
 
 
