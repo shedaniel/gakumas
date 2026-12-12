@@ -211,6 +211,11 @@ fn tiny_search_completes_plan_legal() {
         assert_eq!(c.runs, 3, "{}", st.step);
         if st.step.starts_with("memory") {
             assert_eq!(st.chosen.is_some(), c.mean > 0.0, "{}", st.step);
+            assert!(!st.confirms.is_empty() && st.confirms.len() <= 3);
+            // Every refused try before the take had no positive gain on its own fresh seeds.
+            let n = st.confirms.len();
+            assert!(st.confirms[..n - 1].iter().all(|(_, d)| d.mean <= 0.0));
+            assert_eq!(st.confirms[n - 1].1, *c);
         } else {
             assert_eq!(st.chosen.is_some(), c.mean > 1.645 * c.se && c.mean > 0.0, "{}", st.step);
         }

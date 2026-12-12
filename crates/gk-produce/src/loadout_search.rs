@@ -380,10 +380,18 @@ pub struct StepLog {
     /// Top candidates: label, paired gain vs the incumbent, its SE, seeds used.
     pub top: Vec<(String, f64, f64, usize)>,
     pub chosen: Option<String>,
-    /// The race's pick re-raced against the incumbent on fresh seeds (memory takes and swaps).
+    /// The race's pick re-raced against the incumbent on fresh seeds (memory takes and swaps):
+    /// the chosen one's, else the last tried.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm: Option<PairedDelta>,
+    /// Every held-out confirmation of this step (label, paired gain), in the order tried.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub confirms: Vec<(String, PairedDelta)>,
 }
+
+/// A memory slot tries the race's top candidates (last rung order) on held-out seeds until one
+/// has a positive gain; with none of these, the slot and the rest stay empty.
+pub const MEMORY_CONFIRM_TRIES: usize = 3;
 
 struct Search<'a> {
     env: &'a ProduceSimEnv,
@@ -477,7 +485,7 @@ impl<'a> Search<'a> {
         &mut self,
         incumbent: &Combo,
         cands: &[(Combo, String)],
-    ) -> Result<Option<(usize, PairedDelta, Vec<(String, f64, f64, usize)>)>, ProduceError> {
+    ) -> Result<Option<(Vec<usize>, PairedDelta, Vec<(String, f64, f64, usize)>)>, ProduceError> {
         if cands.is_empty() {
             return Ok(None);
         }
@@ -510,7 +518,8 @@ impl<'a> Search<'a> {
             .take(5)
             .map(|(i, d)| (cands[*i].1.clone(), d.mean, d.se, d.runs))
             .collect();
-        Ok(last.first().map(|(i, d)| (*i, d.clone(), top)))
+        let ranked: Vec<usize> = last.iter().map(|(i, _)| *i).collect();
+        Ok(last.first().map(|(_, d)| (ranked, d.clone(), top)))
     }
 
     /// Paired `cand − incumbent` on a fresh block of `confirm_runs` held-out seeds.
@@ -695,9 +704,10 @@ pub fn search_loadout(
             .filter(|i| !cur.sup.contains(i))
             .map(|i| (cur.with_sup(i), s.label(&cur, Some((true, i)))))
             .collect();
-        let Some((bi, _d, top)) = s.race(&cur, &pool)? else {
+        let Some((ranked, _d, top)) = s.race(&cur, &pool)? else {
             break;
         };
+        let bi = ranked[0];
         let chosen = pool[bi].1.clone();
         cur = pool[bi].0.clone();
         steps.push(StepLog {
@@ -706,6 +716,7 @@ pub fn search_loadout(
             top,
             chosen: Some(chosen),
             confirm: None,
+            confirms: Vec::new(),
         });
     }
     for k in 0..n_mem {
@@ -713,24 +724,34 @@ pub fn search_loadout(
             .filter(|i| !cur.mem.contains(i))
             .map(|i| (cur.with_mem(i), s.label(&cur, Some((false, i)))))
             .collect();
-        let Some((bi, _d, top)) = s.race(&cur, &pool)? else {
+        let Some((ranked, _d, top)) = s.race(&cur, &pool)? else {
             break;
         };
         // The race's gain is measured on the seeds it was picked on (biased upward); the take is
-        // decided on fresh seeds, where the paired gain over the empty slot is unbiased.
-        let c = s.confirm(&cur, &pool[bi].0)?;
-        let take = c.mean > opts.z_take * c.se;
-        let chosen = take.then(|| pool[bi].1.clone());
+        // decided on fresh seeds, where the paired gain over the empty slot is unbiased. A refused
+        // pick hands over to the race's next best (a memory can hurt where another helps).
+        let mut confirms = Vec::new();
+        let mut taken = None;
+        for &bi in ranked.iter().take(MEMORY_CONFIRM_TRIES) {
+            let c = s.confirm(&cur, &pool[bi].0)?;
+            let ok = c.mean > opts.z_take * c.se;
+            confirms.push((pool[bi].1.clone(), c));
+            if ok {
+                taken = Some(bi);
+                break;
+            }
+        }
         steps.push(StepLog {
             step: format!("memory slot {}", k + 1),
             candidates: pool.len(),
             top,
-            chosen: chosen.clone(),
-            confirm: Some(c),
+            chosen: taken.map(|bi| pool[bi].1.clone()),
+            confirm: confirms.last().map(|x| x.1.clone()),
+            confirms,
         });
-        if !take {
+        let Some(bi) = taken else {
             break;
-        }
+        };
         cur = pool[bi].0.clone();
     }
 
@@ -767,9 +788,10 @@ pub fn search_loadout(
                 ));
             }
         }
-        let Some((bi, d, top)) = s.race(&cur, &pool)? else {
+        let Some((ranked, d, top)) = s.race(&cur, &pool)? else {
             break;
         };
+        let bi = ranked[0];
         // The best of ~60 neighbours on the seeds it was picked on looks better than the
         // incumbent almost always, even when nothing is: re-race it on fresh seeds and accept
         // only a one-sided z_accept (1.645, 5 %) gain there.
@@ -780,6 +802,7 @@ pub fn search_loadout(
             candidates: pool.len(),
             top,
             chosen: accept.then(|| pool[bi].1.clone()),
+            confirms: c.iter().map(|c| (pool[bi].1.clone(), c.clone())).collect(),
             confirm: c,
         });
         if !accept {

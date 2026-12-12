@@ -788,9 +788,9 @@ fn print_search_summary(r: &SearchReport) {
         for (lbl, d, se, n) in st.top.iter().take(3) {
             eprintln!("      {lbl}: {d:+.0} ± {se:.0} ({n} seeds)");
         }
-        if let Some(c) = &st.confirm {
+        for (lbl, c) in &st.confirms {
             eprintln!(
-                "      fresh seeds: pick − incumbent {:+.0} ± {:.0} ({} seeds, W/T/L {}/{}/{})",
+                "      fresh seeds: {lbl} − incumbent {:+.0} ± {:.0} ({} seeds, W/T/L {}/{}/{})",
                 c.mean, c.se, c.runs, c.wins, c.ties, c.losses
             );
         }
