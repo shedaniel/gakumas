@@ -192,3 +192,17 @@ Three 32-deal batches used the same seeds across loadouts. The three-lesson esti
 Yes. The label background is dark even on playable copies. The master lists a cost of zero and a once-per-lesson limit. In Week 7 at one HP and zero shield, the rules admitted both copies of 眠気 and rejected the two other cards with costs of two and four. Replaying one 眠気 added 48 points with 天性の才能 and zero without it. The actual controller skipped that turn and gained two HP. There is no observed alternative result for the lesson.
 
 The midterm supplied a direct check. On turn nine the controller verified 眠気 in a hand of three copies. The next observed score rose from 33,363 to 36,833. The original estimate was only 1,173 because a clipped status list had erased 好調 during replay. Retaining the countdown produced 41 remaining turns at this point. That gave exactly **3,470 points**, and removing 天性の才能 gave zero. The corrected replay matched every recorded score change from turn seven through turn nine. The early first-turn 一発勝負 discrepancy is separate and remains unresolved.
+
+### Week 17 customization sensitivity
+
+On checkpoint 171938, the training screen showed 270 P, 33/36 HP, both drinks and two copies of 楽観的+ in a 26-card deck. The master lists 15 combinations for one copy, up to three upgrades. The evaluation changes just one copy. It keeps the other 25 cards, stats, drinks and effects identical. All rows are simulated final exam point gains over keeping both copies unchanged.
+
+| One-copy change | P cost | First 64 deals | Next 128 deals | Standard error on next 128 |
+|---|---:|---:|---:|---:|
+| パラメータ追加 | 70 | +2,146 | +3,429 | 374 |
+| 好調+ and パラメータ追加 | 110 | +3,857 | +4,638 | 563 |
+| 集中+ twice and パラメータ追加 | 150 | +4,623 | +5,078 | 510 |
+| 集中+ and 好調+ and パラメータ追加 | 150 | +4,608 | +5,623 | 615 |
+| 好調+ twice and パラメータ追加 | 150 | +3,748 | +5,653 | 665 |
+
+The order of the three 150 P combinations changed between batches. Each would leave 120 P. These comparisons do not price a second target or establish that the interface can apply several changes in one transaction. The saved confirmation shows just パラメータ追加, +6 and a change from 270 to 200 P.
