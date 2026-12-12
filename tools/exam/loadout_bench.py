@@ -13,6 +13,8 @@ BIN = ROOT / "target/release/produce_sim"
 FIXTURE = ROOT / "crates/gk-produce/tests/fixtures/inventory"
 # docs/architecture.md, "Fixture run after the review fixes". Preserve candidate order.
 SLOW_WINNER = "s_card-2-0057,s_card-3-0003,s_card-3-0041,s_card-3-0100,s_card-3-0111:0,1,4,9"
+# The previous Agitato formation from the 2026-12-12 scrape, in its saved slot order.
+HAND_PICK = "s_card-3-0111,s_card-3-0007,s_card-3-0025,s_card-3-0070,s_card-3-0017:4,81,54,2"
 
 
 def cpu_seconds():
@@ -31,7 +33,7 @@ def run(*args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["profile", "quality", "fixture", "real"])
+    parser.add_argument("mode", choices=["profile", "quality", "fixture", "real", "hand"])
     parser.add_argument("--out", type=Path, help="save the search report atomically")
     args = parser.parse_args()
     if args.mode == "profile":
@@ -42,10 +44,12 @@ def main():
                       "--exam-rollouts", str(exam), "--lesson-rollouts", str(lesson)), flush=True)
         return
     flags = ["--search-loadout", "--plv", "60"]
-    if args.mode != "real":
+    if args.mode in ("fixture", "quality"):
         flags.extend(["--inventory", str(FIXTURE)])
     if args.mode == "quality":
         flags.extend(["--compare-formation", SLOW_WINNER, "--final-runs", "64", "--exam-rollouts", "128"])
+    if args.mode == "hand":
+        flags.extend(["--compare-formation", HAND_PICK, "--final-runs", "64"])
     report = run(*flags)
     parsed = json.loads(report)
     print(json.dumps({k: parsed[k] for k in ("expected", "preset_expected", "delta_vs_preset",
