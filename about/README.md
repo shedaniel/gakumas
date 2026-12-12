@@ -59,6 +59,7 @@ Read any component on its own—each page explains what it does, how it works, a
 | [Produce Agent](produce-agent.md) | 定期公演『初』 レジェンド automation (`produce.py`), coupled-deal Rust decision scoring (`produce_pick.py`), and hard safety guardrails (`produce_guard.py`). |
 | [Agitato support receipts](agitato-supports.md) | The six equipped supports, fixed bonuses, observed triggers and lesson sensitivity. |
 | [Agitato criteria and turn order](agitato-criteria.md) | Idol-specific exam weights, the Dance shortfall and paired week 16 choices. |
+| [Agitato weekly stats](agitato-week-ledger.md) | Recorded progression, simulation controls and comparable per-lesson gains for 手毬 and 麻央. |
 | [Inventory Scrape](inventory-scrape.md) | Read-only scrape of every owned support card and memory (`inventory-supports`, `inventory-memories`) into masterdata-snapped JSON for loadout choice, with guarded taps and drift-free list sweeping. |
 | [Gateway & Console](gateway-and-console.md) | Starlette hub (`gk-gateway`), FIFO action queue (`gk-actions`), per-viewer adaptive streaming, and the `:7000` web console (`#/road`, `#/produce`, `#/lab`, `#/host`, and more). |
 | [Roadmap](roadmap.md) | Milestones M1–M5, what is done vs in flight, the move to an Android ADB host, and the long-term shared-Rust mobile companion direction. |

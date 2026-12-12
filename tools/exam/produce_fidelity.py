@@ -92,6 +92,23 @@ def item_check(stage: dict, moves: list[dict], midterm_t: float) -> dict:
             "basic_cards_seen_in_final_hands": sorted({n for x in moves for n in x["hand"] if "基本" in n})}
 
 
+def exam_end_reward(run: dict, result: dict, stats: list[int]) -> dict:
+    """Use the post-exam stat popup independently of the evaluation total. The Da OCR has an extra 3."""
+    supports = json.loads(one("master/supports.json").read_text())["supports"]
+    rental, = [s for s in supports if s["id"] == "s_card-3-0099"]
+    event, = [x for x in run["guard_audit"] if x["ts"] > result["t"] and
+              "ジュアル上昇+37" in x["screen_summary"] and "15枚以上" in x["screen_summary"]]
+    text = event["screen_summary"]
+    level, = [level for skill in rental["skills"] if skill["trigger"].startswith("end_audition-")
+              for level in skill["levels"] if "15枚以上" in level["text"] and "ビジュアル上昇+37" in level["text"]]
+    gain = level["effect"]["min"]
+    if ("素敵なお仕事" not in run["items"] or len(run["deck"]) < 15
+            or str(stats[2] + gain) not in text.split(" | ") or str(stats[0]) not in text.split(" | ")):
+        raise ValueError("Missing corroboration of final rental support bonus")
+    return {"support": rental["name"], "effect_level": level["card_level"], "vi_gain": gain,
+            "observed_vi": stats[2] + gain, "time": event["ts"]}
+
+
 def audit(grader: Path | None = None) -> dict:
     run = json.loads(one("produce/runs/20261212-092213-*Agitato*.json").read_text())
     stage = json.loads(one("produce/reviews/20261212-175135.stage.json").read_text())
@@ -114,7 +131,9 @@ def audit(grader: Path | None = None) -> dict:
             raise ValueError("Ranking disagrees with observed scores")
 
     stats = [schedule["stats"][k] for k in ("vo", "da", "vi")]
-    observed = dict(pre_final_stats=stats, midterm=mid[1], final_exam=result, evaluation=run["final_score"])
+    end_reward = exam_end_reward(run, result, stats)
+    # Post-exam reward precedes placement bonuses. Never feed it into the score multipliers.
+    observed = dict(pre_final_stats=[*stats[:2], end_reward["observed_vi"]], midterm=mid[1], final_exam=result, evaluation=run["final_score"])
     audit_grade = subprocess.run(
         [str(grader.resolve())] if grader else [
             "cargo", "run", "-q", "--locked", "-j", "1", "-p", "gk-produce", "--example", "grade_observation",
@@ -123,6 +142,7 @@ def audit(grader: Path | None = None) -> dict:
     )
     grade = json.loads(audit_grade.stdout)
     grade["last_schedule_stats"] = stats
+    grade["exam_end_reward"] = end_reward
     grade["observed_post_final_stats"] = None
     state = ProduceState(run_id="offline", idol=run["idol"], plan=run["plan"], deck=stage["deck"],
                          **{k: schedule[k] for k in ("week", "stamina", "max_stamina", "stats")})

@@ -16,15 +16,16 @@ from gk.exam.stage import observed_turn_type
 KEYS = ("vo", "da", "vi")
 
 
-def lesson_gains(idol, lesson, k, score, vi_bonus=0):
+def lesson_gains(lesson, k, score):
+    # Observed split hypothesis checked independently in agitato_ledger.py.
     raw = min(lesson.perfect_score + 90, score) if score >= lesson.clear_score else max(score//2, 10)
-    third = max(0, raw - lesson.clear_score)//3
-    return [((third + min(raw, lesson.clear_score) * (t == k)) *
-             (1000 + idol.growth_rate_permil[t] + (vi_bonus if t == "vi" else 0)) + 500)//1000 for t in KEYS]
+    third, remainder = divmod(max(0, raw - lesson.clear_score), 3)
+    return [(third + (min(raw, lesson.clear_score) + remainder) * (t == k)) * factor // 1000
+            for t, factor in zip(KEYS, (1180, 1289, 1180), strict=True)]
 
 
 def scenarios(run, spec):
-    """Stat swaps are fixed-total sensitivities. W16 lesson replacements use master split and idol growth."""
+    """Stat swaps are fixed-total sensitivities. W16 lesson replacements use the inferred split and displayed growth."""
     stats = [run["stats"][k] for k in KEYS]
     deficit = spec.criteria["da"] - stats[1]
     assert stats == [1361, 928, 2422] and deficit == 432
@@ -39,10 +40,11 @@ def scenarios(run, spec):
     print("W16 normal/SP clear, PERFECT before +90", [(ls.clear_score, ls.perfect_score)
                                                         for ls in [normal, special]])
 
-    old = lesson_gains(idol, special, "vi", 645)
+    old = lesson_gains(special, "vi", 800)
     for score in (normal.clear_score, 645, normal.perfect_score + 90):
-        new = lesson_gains(idol, normal, "da", score)
-        yield f"Da W16 {score}", [x - prev + now for x, prev, now in zip(stats, old, new)]
+        new = lesson_gains(normal, "da", score)
+        yield f"Da W16 {score}", [x - prev + now - lost for x, prev, now, lost
+                                  in zip(stats, old, new, [0, 0, 30], strict=True)]
 
 
 def week_replay(run, stage, spec, args, model, status):
@@ -65,18 +67,19 @@ def week_replay(run, stage, spec, args, model, status):
                 for k in ("vi", "da")}
     lib, mod = _rust.library(), _rust.load()
 
-    def projected(k, score, vi_bonus=0):
-        return [run["stats"][t]-old+new for t, old, new in zip(
-            KEYS, lesson_gains(idol, variants["vi"], "vi", 645, vi_bonus),
-            lesson_gains(idol, variants[k], k, score, vi_bonus), strict=True)]
+    def projected(k, score, loss=30):
+        before = lesson_gains(variants["vi"], "vi", 800)
+        after = lesson_gains(variants[k], k, score)
+        return [run["stats"][t] - old + new - (loss if k == "da" and t == "vi" else 0)
+                for t, old, new in zip(KEYS, before, after, strict=True)]
 
     def meets(stats):
         return all(n >= spec.criteria[k] for k, n in zip(KEYS, stats, strict=True))
 
-    for vi_bonus in (0, 100, 200):
-        floor = next((n for n in range(395, 721) if meets(projected("da", n, vi_bonus))), None)
-        print("extra Vi growth %", vi_bonus / 10, "Da all criteria at", floor,
-              "Da 645 stats", projected("da", 645, vi_bonus))
+    for loss in (0, 30):
+        floor = next((n for n in range(395, 721) if meets(projected("da", n, loss))), None)
+        print("Vi side gains lost", loss, "Da all criteria at", floor,
+              "Da 645 stats", projected("da", 645, loss))
     for n in (395, 600, 645, 720, 800):
         opts = [dict(kind="lesson", stat=k, sp=(k == "vi"), expected_gain=min(n, ls.perfect_score+90),
                      stamina_cost=8 if k == "vi" else 7) for k, ls in variants.items()]
@@ -100,19 +103,19 @@ def week_replay(run, stage, spec, args, model, status):
         return round(raw)
 
     print("W16 paired draws per HP", args.week_deals)
-    for hp, growth, carry in ((30, 0, True), (36, 0, True), (36, 200, True), (36, 0, False)):
-        print("additional Vi growth %", growth/10, "hold observed other gains", carry)
+    for hp, loss, carry in ((30, 30, True), (36, 30, True), (36, 0, False)):
+        print("Vi side gains lost", loss, "hold other gains", carry)
         results = {}
         for kind, ls in variants.items():
             sample = []
             for i in range(args.week_deals):
                 score = run_lesson(kind, args.seed + 15000 + i, hp)
-                stats = projected(kind, score, growth) if carry else [
-                    status["stats"][k]+gain for k, gain in zip(KEYS, lesson_gains(idol, variants[kind], kind, score, growth), strict=True)]
+                stats = projected(kind, score, loss) if carry else [
+                    status["stats"][k]+gain for k, gain in zip(KEYS, lesson_gains(variants[kind], kind, score), strict=True)]
                 mults = spec.score_mults(*stats)
                 final = mod.produce_eval_deck(lib, json.dumps(dict(stage, mults=mults)), deals=1,
                                                seed0=args.seed+30000+i, workers=1, model=model)["scores"][0]
-                observation = dict(pre_final_stats=stats, midterm=dict(score=74393, rank=1),
+                observation = dict(pre_final_stats=[*stats[:2], stats[2]+37], midterm=dict(score=74393, rank=1),
                                    final_exam=dict(score=round(final), rank=1+sum(v >= final for v in rivals)),
                                    evaluation=run["final_score"])
                 grade = json.loads(subprocess.check_output(
@@ -244,10 +247,15 @@ def main():
     status = {k: ev[k] for k in ("week", "stats", "stamina", "max_stamina", "p_points")}
     status.update(idol=run["idol"], difficulty="legend", total_weeks=18, midterm_week=10,
                   stat_weights=run["stat_weights"])
-    for cap, sp in ((0, False), (60, False), (90, False), (90, True)):
-        choices = [dict(kind="lesson", stat=k, sp=sp and k == "vi", stamina_cost=7) for k in KEYS]
+    for cap, sp, growth in ((0, False, False), (60, False, False), (90, False, False),
+                            (90, True, False), (90, True, True)):
+        choices = [dict(kind="lesson", stat=k, sp=sp and k == "vi",
+                        stamina_cost=8 if sp and k=="vi" else 7) for k in KEYS]
+        if growth:
+            status.update(growth_pct=dict(vo=18, da=28.9, vi=18))
         rec = produce_pick.recommend_week_action(dict(status, lesson_limit_up=cap), choices)
-        print("W16 recommendation, cap", cap, "Vi SP", sp, [(r.stat, round(r.score, 1)) for r in rec.ranked])
+        print("W16 recommendation, cap", cap, "Vi SP", sp, "growth", growth,
+              [(r.stat, round(r.score, 1)) for r in rec.ranked])
 
     lib, mod = _rust.library(), _rust.load()
     model = _rust.resolve_policy_model(DATA / "models/q_v2.npz")
