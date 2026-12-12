@@ -57,6 +57,8 @@ Hover over or tap the info icon for the scoring rule. **All … options** expand
 - **Reroll** compares the expected improvement over the best offer with the margin required to spend a reroll.
 - **Avg. move value** is the solver’s average rating for each move across simulations. It can differ from exam points. Battle comparisons are live only. **Played** identifies the move the agent actually used when available.
 
+**Drink forecast** shows what each drink was worth saving at the start of a lesson. The number beside a drink is its estimated **Keep value** in lesson stat points, adjusted for later offers before the named exam. Higher means more reason to save it. Open **Details** to compare the exam value before that adjustment, the chance of replacement and the weeks with expected offers. The list keeps its original order even after a drink is used. If a lesson resumes, the new forecast starts with the remaining drinks. The forecast also appears in **Live → Battle** during a lesson. Saved lessons show it when the run recorded it.
+
 On a stopped run, the notice above Decisions shows the saved reason when present. For older logs ending in at least three matching plans, it shows how many times the agent planned the same action on the same screen. Plans do not prove the game received a tap.
 
 A reroll leaves the current offers unchecked. Older logs can only show the scores they recorded.

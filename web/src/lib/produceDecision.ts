@@ -1,3 +1,4 @@
+import { z } from "zod";
 import type { ExamLive } from "./exam";
 import type { ProduceEvent } from "./produce";
 
@@ -72,6 +73,33 @@ export type Option = {
   unavailable?: boolean;
 };
 
+// The server's arrays share lesson-start inventory order. Reject mismatched
+// lengths as a unit so a malformed slot can never shift a value onto its neighbor.
+const reserveSchema = z.object({
+  exam_kind: z.enum(["midterm", "final"]),
+  offer_weeks: z.array(z.int().nonnegative()),
+  deals: z.int().positive(),
+  capacity: z.int().positive(),
+  drinks: z.array(z.string().trim().min(1)).nonempty(),
+  exam_values: z.array(z.number().nonnegative()),
+  drink_values: z.array(z.number().nonnegative()),
+  replacement_chance: z.array(z.number().min(0).max(1)),
+}).refine(r => r.drinks.length <= r.capacity &&
+  [r.exam_values, r.drink_values, r.replacement_chance].every(a => a.length === r.drinks.length))
+  .transform(r => ({
+    exam: r.exam_kind === "midterm" ? "Midterm" : "Final",
+    offers: r.offer_weeks, deals: r.deals, capacity: r.capacity,
+    slots: r.drinks.map((name, i) => ({
+      name, examValue: r.exam_values[i], keepValue: r.drink_values[i], replacement: r.replacement_chance[i],
+    })),
+  }));
+
+export type DrinkForecast = z.infer<typeof reserveSchema>;
+
+export function liveDrinkForecast(exam: ExamLive | null | undefined) {
+  return exam?.active && exam.source === "produce" ? reserveSchema.safeParse(exam.drink_reserve).data : undefined;
+}
+
 export type Comparison = {
   id: string;
   context: string;
@@ -81,9 +109,18 @@ export type Comparison = {
   reason?: string | null;
   reroll?: { left: number | null; improvement: number; threshold: number } | null;
   played?: boolean;
+  forecast?: DrinkForecast;
 };
 
 export function comparison(ev: ProduceEvent): Comparison | null {
+  if (ev.screen === "lesson_or_exam" && ev.drink_reserve) {
+    const forecast = reserveSchema.safeParse(ev.drink_reserve).data;
+    if (forecast) return {
+      id: String(ev.step ?? ev.ts),
+      context: [ev.week != null && "W" + ev.week, "Lesson", ev.step != null && "#" + ev.step].filter(Boolean).join(" · "),
+      choice: "Drink forecast", metric: "battle", rows: [], forecast,
+    };
+  }
   const rec = ev.recommendation;
   if (!rec) return null;
   const list = Array.isArray(rec.ranked) ? rec.ranked : rec.options;
@@ -155,11 +192,16 @@ export function comparison(ev: ProduceEvent): Comparison | null {
 
 export function battleComparison(exam: ExamLive | null | undefined): Comparison | null {
   const ranked = exam?.recommend?.ranked;
-  if (!exam?.active || exam.source !== "produce" || !ranked?.length) return null;
+  if (!exam?.active || exam.source !== "produce") return null;
+  const forecast = liveDrinkForecast(exam);
+  if (!ranked?.length) return forecast ? {
+    id: "battle", context: "Lesson · Turn " + (exam.view?.turn ?? "—"),
+    choice: "Drink forecast", metric: "battle", rows: [], forecast,
+  } : null;
   const played = exam.played;
   const choice = played ? ranked.find(r => r.action === played.action) : ranked[0];
   return {
-    id: "battle", context: "Battle · Turn " + (exam.view?.turn ?? "—"),
+    id: "battle", forecast, context: "Battle · Turn " + (exam.view?.turn ?? "—"),
     choice: played?.name || choice?.name || String(played?.action ?? ranked[0].action), metric: "battle", played: !!played,
     rows: ranked.map(r => ({
       label: r.name || String(r.action), value: r.mean, se: r.se,

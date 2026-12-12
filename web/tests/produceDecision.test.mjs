@@ -88,3 +88,45 @@ test("stopped logs prefer the recorded reason and only count consecutive plans o
   assert.equal(stopNotice("stopped", [...repeated, { ...step, planned_tap: { label: "B" } }]), null);
   assert.equal(stopNotice("stopped", [...repeated, {}]), null);
 });
+
+const reserve = {
+  exam_kind: "midterm", capacity: 3, deals: 16, offer_weeks: [4, 5],
+  drinks: ["Drink A", "Drink A", "Drink B"], exam_values: [8, 2, 4],
+  drink_values: [6, 0, 4], replacement_chance: [0.25, 1, 0],
+};
+
+test("lesson forecasts preserve duplicate starting slots across hand changes", () => {
+  const exam = { active: true, source: "produce", drink_reserve: reserve, view: { turn: 2, drinks: ["Drink B"] } };
+  const hand = battleComparison(exam);
+  assert.deepEqual(hand.rows, []);
+  assert.deepEqual(hand.forecast.slots, [
+    { name: "Drink A", examValue: 8, keepValue: 6, replacement: 0.25 },
+    { name: "Drink A", examValue: 2, keepValue: 0, replacement: 1 },
+    { name: "Drink B", examValue: 4, keepValue: 4, replacement: 0 },
+  ]);
+  const ranked = battleComparison({ ...exam, recommend: { ranked: [{ action: "skip", mean: 9, rollouts: 3 }] } });
+  assert.equal(ranked.rows.length, 1);
+  assert.deepEqual(ranked.forecast, hand.forecast);
+  assert.equal(battleComparison({ ...exam, source: "road" }), null);
+  assert.equal(battleComparison({ ...exam, active: false }), null);
+});
+
+test("a saved lesson owns its own forecast, with no fallback from later battles", () => {
+  const ev = { step: 7, screen: "lesson_or_exam", week: 12, drink_reserve: { ...reserve, exam_kind: "final" } };
+  assert.equal(comparison(ev).forecast.exam, "Final");
+  assert.equal(comparison(ev).context, "W12 · Lesson · #7");
+  assert.equal(comparison({ ...ev, screen: "week_schedule" }), null);
+  assert.equal(comparison({ ...ev, drink_reserve: null }), null);
+});
+
+test("incomplete forecasts never shift slot values or obscure valid move scores", () => {
+  for (const invalid of [{ drink_values: [8, 2] }, { replacement_chance: [0, 1.1, 0] },
+    { exam_values: [8, 2, NaN] }, { drinks: ["A", "", "B"] }, { exam_kind: "other" }]) {
+    const drink_reserve = { ...reserve, ...invalid };
+    assert.equal(comparison({ screen: "lesson_or_exam", drink_reserve }), null);
+    const ranked = battleComparison({ active: true, source: "produce", drink_reserve,
+      recommend: { ranked: [{ action: "skip", mean: 9, rollouts: 3 }] } });
+    assert.equal(ranked.rows.length, 1);
+    assert.equal(ranked.forecast, undefined);
+  }
+});

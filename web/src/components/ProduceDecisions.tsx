@@ -7,6 +7,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { cn } from "@/lib/utils";
 import type { ProduceEvent } from "@/lib/produce";
 import { battleComparison, comparison, stopNotice, type Comparison } from "@/lib/produceDecision";
+import { DrinkForecast } from "@/components/DrinkForecast";
 import type { ExamLive } from "@/lib/exam";
 
 const format = new Intl.NumberFormat("en", { maximumFractionDigits: 2 });
@@ -195,7 +196,8 @@ export function ProduceDecisions({ events, exam, current }: {
           ))}
         </SelectContent>
       </Select>
-      <Scores key={entry.id} entry={entry} />
+      {entry.rows.length > 0 && <Scores key={entry.id} entry={entry} />}
+      {entry.forecast && <DrinkForecast key={"forecast-" + entry.id} forecast={entry.forecast} />}
     </section>
   );
 }

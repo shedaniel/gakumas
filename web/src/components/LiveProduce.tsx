@@ -133,6 +133,7 @@ export function LiveProduce({
   // Recent bus entries omit the options. Refresh the saved comparisons on a new scored
   // step, not on every popup. The current full recommendation fills the gap while loading.
   const scored = live?.recent_steps.findLast(ev => {
+    if (ev.screen === "lesson_or_exam" && ev.drink_reserve) return true;
     const rec = ev.recommendation;
     return rec && (rec.score != null || rec.delta_vs_base != null || rec.best || rec.reroll || rec.action === "no_available_choice");
   });

@@ -6,6 +6,8 @@ import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { toAction, type Action, type ExamLive } from "@/lib/exam";
+import { DrinkForecast } from "@/components/DrinkForecast";
+import { liveDrinkForecast } from "@/lib/produceDecision";
 import type { ProduceLive } from "@/lib/produce";
 import { cn } from "@/lib/utils";
 
@@ -192,6 +194,7 @@ export function LiveBattle({ live, produce }: { live: ExamLive | null; produce?:
   const picked = pick && (pick.at === decision || !decided) && inHand(pick.a) ? pick.a : null;
   const selected = picked ?? played ?? toAction(ranking?.ranked[0]?.action);
   const result = live && !live.active ? live.result : null;
+  const forecast = liveDrinkForecast(live);
   const showProduce = !!produce && (produce.active || produce.in_battle) && live?.source !== "road";
 
   const predicted = useMemo(() => {
@@ -224,6 +227,7 @@ export function LiveBattle({ live, produce }: { live: ExamLive | null; produce?:
       {view ? (
         <ScrollArea className="min-h-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:!block">
           {showProduce && produce && <ProduceContextStrip produce={produce} stage={live?.stage} />}
+          {forecast && <div className="border-b px-3 py-2"><DrinkForecast forecast={forecast} /></div>}
           <BattleBoard
             view={view}
             ranking={ranking}
