@@ -3,8 +3,17 @@
 use std::{env, path::PathBuf, time::Instant};
 
 use gk_exam::DistillModel;
-use gk_produce::loadout::{InvSupport, LoadoutSpec, build_loadout, resolve_support};
-use gk_produce::sim::{ChallengeLoadout, ProduceSimConfig, ProduceSimEnv, simulate_produce_run};
+use gk_produce::loadout::{build_loadout, resolve_support, InvSupport, LoadoutSpec};
+use gk_produce::sim::{simulate_produce_run, ChallengeLoadout, ProduceSimConfig, ProduceSimEnv};
+
+#[derive(serde::Deserialize)]
+struct RecordedSetup {
+    rental: InvSupport,
+    week_one_stats: [i32; 3],
+    max_stamina: i32,
+    p_points: i32,
+    confirmed_memory_cards: Vec<String>,
+}
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let data = env::var_os("GK_DATA")
@@ -40,18 +49,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         eprintln!("{} Lv{} LB{}", owned.name, owned.level, lb);
         formation.supports.push(owned);
     }
-    let mut support = build_loadout(catalogs, &formation, &info.plan)?;
-    support.bonus_max_stamina = 45 - info.stamina;
-    support.initial_p_points = 110 - game.master.scenario.settings.initial_produce_point;
-    support.initial_stats.vo = 140 - info.base_stats.vo;
-    support.initial_stats.vi = 323 - info.base_stats.vi;
-    // W1 Da OCR read 3186, beyond the cap. Leave the five-support estimate intact.
-    // Plausible memory cards from observed hands, NOT verified memory identities or enchants.
-    support.memory_cards = vec!["存在感+".into()];
-    support.memory_cards_after_midterm =
-        ["至高のエンタメ+", "シュプレヒコール+", "国民的アイドル+"]
-            .map(String::from)
-            .to_vec();
     let challenge = ChallengeLoadout::from_items(
         [
             "メイクアップミラー",
@@ -62,6 +59,72 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .to_vec(),
         info,
     );
+    let seed = env::args()
+        .nth(1)
+        .unwrap_or_else(|| "12080000".into())
+        .parse::<u64>()?;
+    if let Some(flag) = env::args().nth(2) {
+        if flag != "--rental-range" {
+            return Err(format!("unexpected argument {flag}").into());
+        }
+        let observed: RecordedSetup = serde_json::from_reader(std::io::stdin())?;
+        // Replay confirmed inputs. The two corners vary only an unresolved
+        // rental's level and corresponding limit break, never the RNG seed.
+        for (level, lb) in [(40, 0), (60, 4)] {
+            let mut selected = formation.clone();
+            let rental = InvSupport {
+                level: Some(level),
+                limit_break: Some(lb),
+                ..observed.rental.clone()
+            };
+            let card = resolve_support(catalogs, &rental).ok_or("rental missing")?;
+            if card.level != level {
+                return Err("unexpected rental level cap".into());
+            }
+            eprintln!("Rental {} Lv{} LB{}", card.name, level, lb);
+            selected.supports.push(card);
+            let mut loadout = build_loadout(catalogs, &selected, &info.plan)?;
+            loadout.bonus_max_stamina = observed.max_stamina - info.stamina;
+            loadout.initial_p_points =
+                observed.p_points - game.master.scenario.settings.initial_produce_point;
+            let [vo, da, vi] = observed.week_one_stats;
+            loadout.initial_stats.vo = vo - info.base_stats.vo;
+            loadout.initial_stats.da = da - info.base_stats.da;
+            loadout.initial_stats.vi = vi - info.base_stats.vi;
+            loadout.memory_cards = observed.confirmed_memory_cards.clone();
+            let cfg = ProduceSimConfig {
+                support: Some(loadout),
+                challenge: Some(challenge.clone()),
+                midterm_item: Some("ガラスはつみ（橙）".into()),
+                deals: 8,
+                exam_rollouts: Some(128),
+                lesson_rollouts: Some(16),
+                record_trace: true,
+                ..config.clone()
+            };
+            let start = Instant::now();
+            let run = simulate_produce_run(&game, &cfg, Some(&model), seed)?;
+            eprintln!(
+                "seed={seed} level={level} {:?} evaluation={}",
+                start.elapsed(),
+                run.eval_score
+            );
+            println!("{}", serde_json::to_string(&run)?);
+        }
+        return Ok(());
+    }
+    let mut support = build_loadout(catalogs, &formation, &info.plan)?;
+    support.bonus_max_stamina = 45 - info.stamina;
+    support.initial_p_points = 110 - game.master.scenario.settings.initial_produce_point;
+    support.initial_stats.vo = 140 - info.base_stats.vo;
+    support.initial_stats.vi = 323 - info.base_stats.vi;
+    // Preserve the original control from before the W1 Da audit.
+    // Plausible memory cards from observed hands, NOT verified memory identities or enchants.
+    support.memory_cards = vec!["存在感+".into()];
+    support.memory_cards_after_midterm =
+        ["至高のエンタメ+", "シュプレヒコール+", "国民的アイドル+"]
+            .map(String::from)
+            .to_vec();
     let config = ProduceSimConfig {
         support: Some(support),
         challenge: Some(challenge),
@@ -73,10 +136,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         record_trace: true,
         ..config
     };
-    let seed = env::args()
-        .nth(1)
-        .unwrap_or_else(|| "12080000".into())
-        .parse::<u64>()?;
     let mut mid = None;
     for item in ["ガラスはつみ（橙）", "はつぼしメダル（橙）"] {
         let cfg = ProduceSimConfig {

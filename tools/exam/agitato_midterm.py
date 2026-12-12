@@ -21,6 +21,7 @@ def main() -> None:
     parser.add_argument("run", type=Path, help="JSONL produced by the agitato_pair example")
     parser.add_argument("--deals", type=int, default=192)
     parser.add_argument("--seed", type=int, default=12090000)
+    parser.add_argument("--offers-only", action="store_true", help="compare actual offer alternatives at W10")
     args = parser.parse_args()
     if args.deals < 2:
         parser.error("use at least two deals")
@@ -71,6 +72,21 @@ def main() -> None:
             variants["add " + name] = {**combined, "deck": simulated["deck"] + [name]}
     model = _rust.resolve_policy_model(DATA / "models/q_v2.npz")
     mod, lib = _rust.load(), _rust.library()
+    if args.offers_only:
+        # One retained 楽観的 cannot be attributed to one of the two W1
+        # copies. The weak second offer is a conditional replacement test.
+        early = json.loads(next((DATA / "produce/runs").glob("20261212-082537-*Agitato*.json")).read_text())
+        variants = {"recorded": {}}
+        for step, retained in [(42, "楽観的"), (72, "魅惑のパフォーマンス+"), (95, "大声援")]:
+            offer = early["history"][step - 1]["recommendation"]
+            names = [row["candidate"] for row in offer["ranked"]]
+            assert retained.rstrip("+") in names and len(names) == 3
+            initial = live["deck"].copy()
+            initial.remove(retained)
+            for choice in [None, *names]:
+                variants[f"step {step} {choice or 'skip (counterfactual)'}"] = {
+                    "deck": initial + ([choice] if choice else []),
+                }
     for label, override in variants.items():
         scores = mod.produce_eval_deck(
             lib, json.dumps({**live, **override}), deals=args.deals, seed0=args.seed, workers=1, model=model,

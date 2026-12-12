@@ -226,6 +226,16 @@ This replays a formation estimate. See [deck review](../about/produce-deck-revie
 
 **Card rewards and redraws (simulator only).** For matched runs, build the `produce_sim` binary as above and keep seed, model, loadout, rollouts and `--card-rewards` the same. Compare `--offer-rerolls 0` (default) and `--offer-rerolls 5`. The latter is an experimental budget based on displayed counts. Add `--dump /tmp/produce-redraws.jsonl` to inspect `offer_rerolls`. Redraw pricing adds up to eight sampled pages per eligible offer and costs more CPU. Use `--card-rewards observed` (default) for no free decline on 活動支給 and the Challenge class bonus, `legacy` to restore the old allowance skip for archived controls, or `mandatory` to also require taking cards on unverified ordinary pages. The Agitato paired example pins `legacy` to keep the earlier results reproducible. For the focused budget tests run `cargo test --locked -j 1 -p gk-produce --lib reroll_budget`.
 
+**Recovered setup and offer choices.** Also restore the 20261212-082053 segment under `$GK_DATA/produce/runs/`. Run `GK_DATA="$PWD/data" server/.venv/bin/python tools/exam/agitato_pair.py --setup` to verify the equipment with master supports and the dated guard records. The command alone only prints JSON. To apply the verified rental identity, five own supports, 140/186/323 stats, 45 max stamina, 110 P and 存在感+, build the paired example above and pipe the JSON into it.
+
+```sh
+export GK_DATA="$PWD/data"
+server/.venv/bin/python tools/exam/agitato_pair.py --setup | nice -n 15 target/produce-review/release/examples/agitato_pair 12080001 --rental-range | server/.venv/bin/python tools/exam/agitato_pair.py
+server/.venv/bin/python tools/exam/agitato_midterm.py /tmp/agitato-12080000.jsonl --offers-only --seed 12110000
+```
+
+The rental comparison holds the world seed, 8 deals, 16 lesson rollouts, 128 exam rollouts and ガラスはつみ（橙） fixed. The first result uses Lv40/LB0, the second Lv60/LB4. The actual level is unknown. This variant omits the three unverified memory cards and memory effects, retains the simulator's default opening drink, and applies observed reward eligibility. The second command tests actual W1–W3 alternatives against the W10 exam. It holds all other cards and bonuses fixed and does not recreate a server redraw.
+
 **Taps do nothing and the frame never changes** (two grabs pixel-identical, the game still using CPU): look at `journalctl --user -u gk-perception -u gk-gamehost`. If both log `keepalive ping timeout` and reconnect to the gateway bus every ~40 s, the gateway's websockets are stuck while its HTTP still answers. Seen once on 2026-12-08, right after a console stream closed with "no acks for 20 s". `systemctl --user restart gk-gateway` fixes it (it took ~90 s to stop; the game is unaffected). The cause is not found yet.
 
 The game's first run downloads assets on the title screen ("セットアップ中") and again after the first tap ("データダウンロード中"). Do not restart it during those downloads.

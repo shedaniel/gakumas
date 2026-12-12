@@ -34,7 +34,11 @@ The actual top two scored **387,596 and 256,693**. An extra 81,558 would have be
 
 ## What happened
 
-**Setup.** Slot 20 showed 小悪魔になっちゃえ♪, まるで王子様みたいな, 新たな挑戦の成功ですわ！ and おい、来てやったぞ！ at Lv40, plus ほら、一緒に持と♪ at Lv50. The Challenge items メイクアップミラー, はつぼし手鏡（紫） and 初星名刺ケース（橙） raised the lesson cap by 90 in total. The sixth support and exact four memories were unverified. The fast search report was written after the run began.
+**Setup.** Slot 20 showed 小悪魔になっちゃえ♪, まるで王子様みたいな, 新たな挑戦の成功ですわ！ and おい、来てやったぞ！ at Lv40, plus ほら、一緒に持と♪ at Lv50. The Challenge items メイクアップミラー, はつぼし手鏡（紫） and 初星名刺ケース（橙） raised the lesson cap by 90 in total. The sixth support was もうすぐ本番ですね (s_card-3-0099). The rental's level and limit breaks are unknown. The W1 memory popup confirmed 存在感+ but the full memory set is uncertain. The fast search report was written after the run began.
+
+**Why the rental matters.** The 081731 setup attempts with せら ended in duplicate-swap cancellations. Segment 082053 then confirmed the rental with 素敵なお仕事 at 17:20:56. This item has exactly one matching support in the master catalog. It also appears in the 084016 and 092213 inventories. The label PLV 90 refers to a producer. The later run that received 仲良しアルバム used different equipment.
+
+The opening audit in segment 082537 shows 140 / 182 / 321 before 初星ホエイプロテイン, then **140 / 186 / 323** on two later reads, 45/45 HP and 110 P. This resolves the stray Da reading of 3,186. The earlier simulation used the five confirmed owned supports and their Da estimate. Keep its results as a historical control.
 
 | Week | Decisions and evidence |
 |---|---|
