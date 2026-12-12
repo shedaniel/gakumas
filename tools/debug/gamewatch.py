@@ -58,6 +58,12 @@ def proc_status(pid: int) -> dict:
                 out[k] = int(v.split()[0])
     except OSError:
         pass
+    try:
+        for line in Path(f"/proc/{pid}/limits").read_text().splitlines():
+            if line.startswith("Max realtime timeout"):
+                out["rttime"] = line.split()[3]
+    except OSError:
+        pass
     return out
 
 

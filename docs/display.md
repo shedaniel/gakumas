@@ -60,7 +60,8 @@ Other suspects for the 7 s exit were ruled out. They were DRM tokens, Xvfb serve
 - **Player.log** is readable. It is at `<prefix>/pfx/drive_c/users/steamuser/AppData/LocalLow/BANDAI NAMCO Entertainment Inc_/gakumas/Player.log`. The game's `logs/app_log_*.log` is encrypted.
 - **Launcher output** goes to `data/logs/game.log`. Display logs are `data/logs/weston.log`, and `data/logs/xorg.log` for the dummy display.
 - **gdb cannot attach** to the game. CrackProof re-execs and blocks ptrace, and `ptrace_scope` is 1. Use `WINEDEBUG` channels, or an `LD_PRELOAD` shim such as [exitshim.c](../tools/debug/exitshim.c). It interposes `_XIOError` and prints `xcb_connection_has_error`, which is how the DRI3 cause was found.
-- **[gamewatch.py](../tools/debug/gamewatch.py)** samples load, CPU/memory pressure and the game's RSS/CPU every N seconds into a JSONL file and marks the sample where the game exits. Use it for exits (see Unexplained exits).
+- **[gamewatch.py](../tools/debug/gamewatch.py)** samples load, CPU/memory pressure and the game's RSS/CPU every N seconds into a JSONL file and marks the sample where the game exits. It also logs the game's `RLIMIT_RTTIME` as `rttime`. Use it for exits.
+- **[exitlog.c](../tools/debug/exitlog.c)** is an `LD_PRELOAD` shim that logs how each Wine process ends (`exit` code, signals sent, and with `GK_REAPER=1` the kernel's wait status). It is how the SIGKILL was found (see Solved: the kernel SIGKILLs the game).
 - To list a display's X extensions, use python-xlib. Run `python -c "from Xlib import display; print(display.Display(':101').list_extensions())"`. `xdpyinfo` and `xrandr` are not installed.
 - `gakumas.exe` re-execs itself several times on start (CrackProof). Wait for the PID to settle before measuring anything. The game host waits for 6 stable polls.
 - In a Bash tool call, `pgrep -f 'cli.py …'` matches its own shell. Use `ps -eo args | grep '[c]li.py'`.
@@ -107,7 +108,58 @@ Restarting `pipewire` drops every client's connection, the game's included. That
 - Taps during a transition or reward animation are dropped. The agent waits for perception to report a settled screen before each tap.
 - XTest key presses (Escape for back) do nothing. The game window never gets keyboard focus on this display. Navigate with on-screen buttons instead.
 
-## Unexplained exits
+## Solved: the kernel SIGKILLs the game (RLIMIT_RTTIME = 0)
+
+Found 2026-12-12. This is the most likely cause of the "Unexplained exits" below too.
+
+**Symptom.** After the switch back to x11 (`tools/switch-backend.sh x11`, 13:17), the game exited 22 times in 80 min while it sat idle on the title screen. Each run lasted 62–974 s. `gk-gamehost` logged `game exited after Ns` and relaunched it. There was nothing in `Player.log`, `game.log`, the kernel log or coredumpctl, no OOM and no `ram-watchdog` kill. Box CPU pressure was only 17–25 % (load 12–16), far below the 65 % seen on 2026-12-08.
+
+**What the game's process does when it dies.** This was traced with [exitlog.c](../tools/debug/exitlog.c), an `LD_PRELOAD` shim that the game host injects through `GK_GAME_ENV` (see below):
+
+- Every other Wine process ends through libc `exit`/`_exit`, and the shim logs it. The real `gakumas.exe` never does. It vanishes without calling either.
+- wineserver's first `kill`/`tgkill` comes *after* the death. It sends SIGQUIT to the game's main thread from its fd-poll path, which is cleanup. So Wine is not the killer.
+- `UnityCrashHandler64.exe --attach …` notices the death and exits. It writes no crash report (`%TEMP%` stays empty).
+- In the shim's reaper mode (`GK_REAPER=1`), the launcher's `python3` becomes a child subreaper and `waitid`s every orphan. It recorded `gakumas.exe si_code=2(KILLED) status=9`. The game is **SIGKILLed**, and nobody sends it from user space.
+
+**Cause.** `/proc/<game>/limits` shows `Max realtime timeout 0 0 us`, while every other process has `unlimited`. The game's audio goes through Wine's `winepipewire`, which loads PipeWire's client `libpipewire-module-rt`:
+
+- The user cannot get realtime scheduling (`RLIMIT_RTPRIO` 0), so module-rt falls back to the xdg realtime portal.
+- `rtkit` is not installed (`pacman -Q rtkit` fails). The portal then answers `RTTimeUSecMax = 0`. Check with `busctl --user get-property org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop org.freedesktop.portal.Realtime RTTimeUSecMax`, which prints `x 0`. Its journal also says `Failed to load RealtimeKit property … not activatable`.
+- module-rt clamps `rt.time.soft`/`rt.time.hard` to that value and calls `setrlimit(RLIMIT_RTTIME, {0, 0})` on the whole game process (`rtkit_finish_init` in [module-rt.c at 2f190a15](https://github.com/pipewire/pipewire/blob/2f190a156dbdf050f59dd0ea688b5ae76001a220/src/modules/module-rt.c#L967-L1018)).
+- Any PipeWire client shows this, for example `pw-mon & grep 'realtime timeout' /proc/$!/limits` prints `0 0`.
+- In the kernel, `check_thread_timers()` compares the RT runtime with `RLIMIT_RTTIME` each time a **per-thread CPU-time timer** of the task expires. With a hard limit of 0, `0 >= 0` holds even for a normal (non-RT) thread, so the kernel sends SIGKILL to the whole process. Nothing logs it.
+- [rttime-kill.c](../tools/debug/rttime-kill.c) reproduces it. Run `gcc -o rttime-kill tools/debug/rttime-kill.c && ./rttime-kill 0 thread`. That gives `Killed` (exit 137). `0 none`, `0 process` and `-1 thread` survive.
+- Some thread in the game arms such a timer now and then. It may be CrackProof, Unity or a library. Which one is unknown, and `/proc/<pid>/timers` was empty when sampled. That explains the random 1–16 min lifetimes. It may also be why CPU load seemed to matter on 2026-12-08. A busier box may make the timer path run more often. That last point is inferred, not measured.
+
+**Fix.** The game host sets `DISABLE_RTKIT=1` in the game's environment ([game.py](../server/gk/gamehost/game.py), passed through `systemd-run --setenv`). PipeWire then skips the portal/RTKit path, so module-rt fails to load (it has `nofail`) and never touches `RLIMIT_RTTIME`. The game is still a PipeWire client (`pw-cli ls Client` lists `gakumas.exe`), and sound is unaffected. It never got realtime priority anyway. To check a running game, `grep 'realtime timeout' /proc/$(pgrep -f '^Z:.*gakumas.exe /viewer')/limits` must print `unlimited`. [gamewatch.py](../tools/debug/gamewatch.py) also logs it as `"rttime"`. Installing `rtkit` as root would fix it too, because the portal then reports rtkit's real `RTTimeUSecMax`. That was not done, because the agent has no root.
+
+**Before the code fix was deployed**, the same thing was applied live with a runtime drop-in for `gk-gamehost` (`/run/user/1000/systemd/user/gk-gamehost.service.d/90-disable-rtkit.conf`, `Environment="GK_GAME_ENV=DISABLE_RTKIT=1"`, then `daemon-reload` and restart `gk-gamehost`). It is gone after a reboot.
+
+**Result.** <!-- stability -->
+
+**How to trace an exit like this again:**
+
+```
+gcc -shared -fPIC -O2 -o data/debug/exitlog.so tools/debug/exitlog.c -ldl
+# runtime drop-in for gk-gamehost (Service section):
+Environment="GK_GAME_ENV=LD_PRELOAD=<repo>/data/debug/exitlog.so;GK_EXITLOG=<repo>/data/debug/exitlog.txt;GK_REAPER=1"
+systemctl --user daemon-reload && systemctl --user restart gk-gamehost   # applies from the next launch
+```
+
+`exitlog.txt` gets one line per `exit`/`_exit`, every SIGKILL/SIGQUIT/SIGTERM/SIGABRT sent through `kill()` or `syscall(tgkill)` (with a backtrace), and the reaper's `si_code`/`status` for each child. The game re-execs (CrackProof), so its pid in the log is the one `gk-gamehost` reports. CrackProof tolerated the shim. Remove the drop-in when done, because the shim wraps every `syscall()` call.
+
+Dead ends on 2026-12-12:
+
+| Suspect | Evidence |
+|---|---|
+| CPU starvation (the 2026-12-08 theory) | Exits came with box CPU pressure at 17–25 % and game pressure at 9–12 %. The agents slice was already `CPUWeight=idle` |
+| gk-gamehost's watchdog killing it | `game.py` only scans `/proc` for the pid. The reaper shows a SIGKILL that no Wine or gamehost process sent |
+| Memory / OOM / `ram-watchdog` (`/usr/local/bin/ram-watchdog.sh`, root, kills the biggest RSS at 95 % RAM) | `MemAvailable` was about 15 GB, and `journalctl -u ram-watchdog` shows no kill since 2026-12-04 |
+| Phone session conflicting with the PC | The phone was off `adb devices`. Here the kernel SIGKILLed the game, which a server-side session check cannot do |
+| Regression from `switch-backend.sh` relinking units | The units are the same files as before. The RTTIME clamp lives in the game's own PipeWire client and has been present since pipewire and xdg-desktop-portal started on 2026-12-04 |
+| Game logs | `Player.log` stops at the title screen. `logs/app_log_*.log` is encrypted (`#A#…`) and has nothing near the exit |
+
+## Unexplained exits (2026-12-08, probably the RLIMIT_RTTIME kill above)
 
 The game quits by itself, with no message, when the box's CPUs are saturated. It does not exit when the CPUs are free. On 2026-12-08 it ran 21 h without an exit. Then [tools/exam/bench.py](../tools/exam/bench.py) and `tune.py` runs started, with `--jobs` near the core count. Over the next 4.3 h the game exited 17 times, after 34 s to 77 min. The first exit came at 17:35, during the first bench run of the day (17:33:50–17:35:36).
 
