@@ -1,5 +1,26 @@
 # Does redrawing skill cards help Agitato?
 
+## Corrected baseline with the three post-midterm cards
+
+**32 of 96 starts reached SS+ or higher (33.33%, 95% Wilson interval 24.71–43.24%).** This is the closest current reconstruction of the recorded formation. The earlier five-redraw comparison omitted three memory cards that the player already received. Restoring them corrects a modeling error. The increase cannot be claimed as an improvement over the player.
+
+The 082537 guard record shows 存在感+ at the start. Entries 7–9 of the 085909 audit show 国民的アイドル+, シュプレヒコール+ and 至高のエンタメ+ after the midterm, before the P-item and Legend choice. The [memory review](agitato-memory-review.md) identifies likely inventory entries. The experiment restores only the observed cards. Opening stats and growth already reflect memory bonuses, so those totals stay fixed. Unconfirmed customizations, conditional memory abilities, the starting drink difference and the true redraw distribution are still unresolved.
+
+| 96 matched starts, 128 rollouts, no retry | Final passes | 21 R+ | SS+ or above | SSS or above | SSS+ | Mean evaluation |
+|---|---:|---:|---:|---:|---:|---:|
+| Earlier five-redraw baseline | 54 | 14 | 16 | 6 | 0 | 15,710 |
+| Confirmed cards, fixed forecast | 71 | 61 | 32 | 14 | 0 | 16,863 |
+| Confirmed cards, December 12 order | 67 | 61 | 32 | 11 | 0 | 16,662 |
+| Confirmed cards, earlier order | 70 | 61 | 29 | 12 | 0 | 16,706 |
+
+The fixed-order comparison gained 23 SS+ results and lost seven. The paired change was +16.67 percentage points (bootstrap 95% interval +6.25 to +27.08), and the evaluation change was +1,153 (+599 to +1,711). The original pilot improved 7→12 out of 32. The replication improved 9→20 out of 64. On the 16 seeds with both old and corrected order replays, SS+ changed from 2→4 on the fixed order, 1→5 on the December 12 order and 1→6 on the earlier sequence.
+
+All 96 reproduced the weekly history through W9 and the entire midterm battle before any of the three cards arrived. Each grant uses the simulator's unique-card rule. A higher copy can upgrade an existing card without adding a slot. There were 36 collisions on シュプレヒコール and ten on 国民的アイドル. That left 53 runs gaining three slots, 40 gaining two and three gaining one. A static insertion into the old final decks would have activated the basic-removal item on 43 runs. Replaying later choices reached 61. Both the card effects and later decisions changed, so this does not isolate the value of the 21-card trigger.
+
+The [replay](../docs/setup.md) used the same three Challenge items, 128 final rollouts and up to five calculated redraws. It matched base rival rolls and checked all three orders on every restored deck. The corrected runs had 129 lessons without a card pickup out of 480. The highest-priority remaining check is whether these assumed opportunities to decline a card exist in game. No comparison here establishes a redraw, retry or larger-search benefit on the corrected formation.
+
+## Historical redraw comparison with only the opening card
+
 **Six of 96 runs reached SSS with up to five redraws. None did with zero.** All six won first place and beat the real recorded leader's 387,596. Neither arm reached SSS+. Allowing redraws raised average evaluation in the pooled runs, but the improvement in SS+ was smaller on fresh seeds and the pass rate barely moved. These are simulator results under a fixed turn order, not odds for a live run.
 
 | Batch | Available redraws | Mean evaluation | Passed | SS+ or higher | SSS or higher | SSS+ |
@@ -39,7 +60,7 @@ Every simulated final used Vi, Da, Vo, Vi, Da, Vo, Vi, Da, Vi, Vo, Da, Vi. The l
 
 ## Conditions held fixed
 
-The [reproduction commands](../docs/setup.md) use the [six verified supports](agitato-supports.md), the Lv60 もうすぐ本番ですね rental, 140 / 186 / 323 opening stats, 45 HP, 110 P, 18% / 28.9% / 18% growth and the three recorded Challenge items. Only 存在感+ was verified among the memory cards. We omitted the other three and their ability triggers while pinning the observed opening totals and growth. The simulation starts with ブーストエキス in place of the recorded 初星ホエイプロテイン. It grants the recorded ガラスはつみ（橙） on passing W10. Week 17 permits one visit.
+The [reproduction commands](../docs/setup.md) use the [six verified supports](agitato-supports.md), the Lv60 もうすぐ本番ですね rental, 140 / 186 / 323 opening stats, 45 HP, 110 P, 18% / 28.9% / 18% growth and the three recorded Challenge items. The original experiment included 存在感+ alone. It omitted the three later grants and their ability triggers while pinning the observed opening totals and growth. The simulation starts with ブーストエキス in place of the recorded 初星ホエイプロテイン. It grants the recorded ガラスはつみ（橙） on passing W10. Week 17 permits one visit.
 
 Each arm used the same model, eight deals per choice, 16 lesson rollouts and 128 exam rollouts. Both arms used the same observed skip rules. The five-redraw arm estimated the best fresh page from eight samples, charged the value of keeping a redraw for later and allowed one spend per page. The actual new page was drawn independently of those estimates. This assumes the same pool, level gates, family and rarity rules for both pages. The live replacement distribution and eligibility on other screens remain uncertain.
 

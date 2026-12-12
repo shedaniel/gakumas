@@ -121,7 +121,7 @@ FORK = r"""
 """
 
 
-def build(out, *, final_budget=False, retry_seeds=()):
+def build(out, *, final_budget=False, retry_seeds=(), memory_grants=()):
     if out.exists():
         raise FileExistsError("Use a fresh directory so an existing study is never replaced")
     out.mkdir(parents=True)
@@ -201,6 +201,17 @@ def build(out, *, final_budget=False, retry_seeds=()):
                 sim.exam_log.push(fresh.exam_log.pop().unwrap());
             }'''),
         ]
+    if memory_grants:
+        # The recorded grant popups precede the item and the Legend card.
+        # Keep the ordinary acquisition/collision machinery and all other RNG.
+        grant = '''                for mc in sim.support.memory_cards_after_midterm.clone() {
+                    if env.cards.contains_key(&mc) {
+                        sim.acquire_card_from(&mc, "memory");
+                    }
+                }
+'''
+        before_item = "                if let Some(name) = reward {"
+        edits.extend([(grant, ""), (before_item, grant + before_item)])
     for old, new in edits:
         assert source.count(old) == 1, old
         source = source.replace(old, new)
@@ -228,7 +239,7 @@ def build(out, *, final_budget=False, retry_seeds=()):
                                 let runs: Vec<_> = arms.into_iter().map(|offer_rerolls| {''')
     example = example.replace("});\n                                let seconds", "}).collect();\n                                let seconds", 1)
     example = example.replace("runs[1].eval_score", "runs.last().unwrap().eval_score")
-    if final_budget or retry_seeds:
+    if final_budget or retry_seeds or memory_grants:
         example = example.replace('if env::var_os("GK_AUDIT_CARDS").is_some() { vec![0] } else { vec![0,5] }',
                                   "vec![5]")
         assert "let arms = vec![5]" in example
@@ -236,6 +247,11 @@ def build(out, *, final_budget=False, retry_seeds=()):
         seed_list = json.dumps(list(retry_seeds))
         example = example.replace("seed + i", "AUDIT_SEEDS[i as usize]")
         example = example.replace("fn main()", f"const AUDIT_SEEDS: &[u64] = &{seed_list};\nfn main()")
+    if memory_grants:
+        grant = json.dumps(list(memory_grants), ensure_ascii=False)
+        needle = "loadout.memory_cards = observed.confirmed_memory_cards.clone();"
+        assert example.count(needle) == 1
+        example = example.replace(needle, needle + f"\n            loadout.memory_cards_after_midterm = {grant}.map(String::from).to_vec();")
     (out/"example.rs").write_text(example)
     compile_rust(["example.rs", "-o", "probe"], ["gk_exam", "gk_produce", "serde", "serde_json"])
 
