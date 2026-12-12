@@ -3336,7 +3336,8 @@ def _plan_tokubetsu_shido(v, cs, st, result, *, deals, frame, pending):
         ):
             return wait("contradictory training confirmation")
         return tap(cs.confirm_el, "confirm_customize", f"confirm 特別指導 {target} {option} for {cost}P",
-                   target=target, option=option, cost=cost, variant=matching[0]["record"])
+                   target=target, option=option, cost=cost, variant=matching[0]["record"],
+                   single_title=not st.final_visit_confirmed and st.deck.count(target) == 1)
 
     if pending or v.dialog or any("カスタマイズ確認" in _clean(e.text) for e in v.elements):
         return wait("unresolved training dialog")
@@ -3443,7 +3444,12 @@ def _plan_tokubetsu_shido(v, cs, st, result, *, deals, frame, pending):
                 continue
             return wait(f"unresolved upgrade mark for {card.name}")
         if _slot_key(card.point) not in st.tokubetsu_tried_slots:
-            if card.name not in st.custom_cards:
+            # A standard one-title confirmation tracks levels on the card.
+            # A W17 receipt instead binds one specific copy and its menu.
+            if card.name not in st.custom_cards or (
+                not st.final_visit_confirmed and st.deck.count(card.name) == 1
+                and card.name not in st.custom_card_slots and card.name not in st.custom_receipts
+            ):
                 eligible.setdefault(card.name, card)
     if not eligible and not upgrade:
         return wait("no verified available training cards")
@@ -3807,6 +3813,8 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
         return training_debit.collect(v, state)
     if training_debit.present(v):
         return await training_debit.plan(r, v, state, {"parsed": {}})
+    if reason := training_debit.transition_wait(state, v):
+        return _training_wait({"screen": "consult", "parsed": {}, "screen_info": {"cues": []}}, reason)
     await _recover_visible_drinks(r, state, v)
     await _verify_growth(r, v, state)
     frame = None
@@ -3819,6 +3827,11 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
         except (Failed, OSError, TimeoutError):
             return _training_wait({"screen": "consult", "parsed": {}}, "await training frame")
     report = scout_scene(await _schedule_sp_view(r, v), state, deals=deals, guard=guard, training_frame=frame)
+    if report["screen"] == "consult" and report["parsed"].get("training"):
+        previous = training_debit.last_training_action(state)
+        best = (report.get("recommendation") or {}).get("best") or {}
+        if previous and best.get("kind") == previous.get("kind") and report.get("planned_tap"):
+            return _training_wait(report, "await transition after training action")
     if report["screen"] in ("unknown", "event_choice") and not report.get("planned_tap"):
         if receipt := _lesson_drink_receipt(v, state):
             title, name = receipt
@@ -4612,6 +4625,10 @@ def scout_scene(
             delete_count=st.consult_delete_count,
         )
         if cs.p_points is not None:
+            if cs.is_tokubetsu_shido and cs.p_points != st.p_points:
+                from gk.agent import training_debit
+                if training_debit.last_training_action(st):
+                    return _training_wait(result, "training balance conflicts with the latest transaction")
             st.p_points = cs.p_points
         if (cs.is_tokubetsu_shido or cs.is_custom_picker or cs.is_customize_confirm or pending_training
                 or any("カスタマイズ" in e.text for e in v.elements) and cs.is_exit_confirm):
@@ -8414,7 +8431,7 @@ async def produce_play(r: Run) -> str:
                             target_card = best_c.get("target") or state.tokubetsu_target_card
                             variant = best_c.get("variant") or state.tokubetsu_pending_variant
                             if target_card and isinstance(variant, Mapping):
-                                slot = state.tokubetsu_selected_slot
+                                slot = None if best_c.get("single_title") else state.tokubetsu_selected_slot
                                 if slot and state.custom_card_slots.get(str(target_card)) != slot:
                                     state.custom_card_slots[str(target_card)] = list(slot)
                                     state.tokubetsu_customize_count += 1

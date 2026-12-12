@@ -236,3 +236,7 @@ A free retry can still display a ticket confirmation. The agent checks that the 
 ### Agitato Legend completed after a day change
 
 The final attempt ended sixth at 75,210. The game returned to title during the daily reset. The controller reopened the same week-18 Produce, collected the official **S, 13,607** result, generated the memory and returned to Home. It used one free retry and kept the ticket count unchanged. The grade was visible as artwork, so the original structured record contains the score but no grade label. Future result parsing can recover that label from a single unambiguous final evaluation score. The [run review](agitato-second-review.md) separates the two final attempts.
+
+### Training continuity check
+
+The [W17 controller replay](../docs/setup.md#replay-w17-training-through-final-entry) follows 22 guarded actions from the training grid to final entry. It spends 70, 40 and 40 P on one 楽観的+ while leaving the other copy untouched, then 40 P on 存在感+. The balance falls from 270 to 80 P. Repeated screens and a missing receipt label recover without another charge. A changed price, a conflicting selected card, an absent completion or a stale balance prevents further spending. Some transitions are reconstructed from adjacent screens, so this checks part of an unattended run only.

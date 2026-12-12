@@ -158,15 +158,65 @@ def authorize(state, first, later, frame, deals, *, first_frame=None):
     state.training_authorization = (later.ts, two.centre, measured) if measured else (later.ts, two.centre)
 
 
+def last_training_action(state):
+    """The last actual control input. Ignore polling frames, never look past an unrelated action."""
+    for rows in (state.history, state.prior_history):
+        for event in reversed(rows):
+            if not event.get("planned_tap"):
+                continue
+            if event.get("week") != state.week or event.get("screen") != "consult":
+                return None
+            decision = (event.get("recommendation") or {}).get("best") or {}
+            if event.get("training") or decision.get("kind") == "ack_custom_receipt":
+                return decision
+            return None
+    return None
+
+
+def transition_wait(state, view):
+    """Never spend twice or progress past a missing completion overlay."""
+    previous = last_training_action(state)
+    if not previous:
+        return None
+    if previous.get("kind") == "select_custom_card" and _only(view, "実行する"):
+        # A picker cannot establish which copy the grid actually selected.
+        # Require the earlier bracket-checked Customize action for that slot.
+        return "await verified training slot before opening picker"
+    if (previous.get("kind") == "confirm_customize" and state.final_visit_confirmed
+            and state.week == state.total_weeks - 1):
+        return "await matching training completion after payment"
+    if previous.get("kind") == "tap_customize_confirm" and state.tokubetsu_pending_confirm:
+        # A delayed menu or blank transition is not a confirmation. Keep only
+        # the unspent choice, subject to the original time and balance checks.
+        if not view.elements or (not view.dialog and _only(view, "カスタマイズメニュー")):
+            return "await training debit after selection"
+    return None
+
+
+def _incomplete_debit(view):
+    """Missing fixed layout labels require a completely new pair of observations."""
+    labels = {norm(e.text) for e in view.elements}
+    return not view.dialog and HEADER in labels and not {PROMPT, "実行後", "→"} <= labels
+
+
 async def continue_review(run, state, first, deals):
     """A pending selection can open a debit review once, never repeat a payment."""
     proof, state.tokubetsu_pending_confirm = state.tokubetsu_pending_confirm, None
     if (not proof or proof[0] != "tap_customize_confirm" or not 0 < first.ts - proof[1] <= 30
             or state.p_points != proof[2]):
         return first
+    if _incomplete_debit(first):
+        state.tokubetsu_pending_confirm = proof
+        return first
     first_frame = await run.frame()
     later = await run.scene(lambda v: v.ts > first.ts, "verify selected training debit")
+    if not first.ts < later.ts <= proof[1] + 30:
+        return first
     try:
+        if _incomplete_debit(later):
+            if verify(first, state, quoted_step(state), first_frame):
+                state.tokubetsu_pending_confirm = proof
+            return later
         authorize(state, first, later, await run.frame(), deals, first_frame=first_frame)
     except (KeyError, ValueError, TypeError):
         return first

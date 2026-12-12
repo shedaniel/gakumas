@@ -1,0 +1,13 @@
+{
+  "source": "20261212",
+  "opening": "171526",
+  "ranking_samples": ["170708", "175022", "180739", "182346"],
+  "reconstructed": ["grid", "second_selected", "ack2", "ack3", "finished", "presence1", "ack4", "settled", "exit"],
+  "sequence": "grid custom picker selected debit debit after post second_selected plus plus ack2 third thirdreceipt thirdreceipt ack3 finished remaining presence presence1 presence2 presence3 presence3 ack4 zeroresult settled exit final",
+  "payments": [
+    ["楽観的+", [4,6], [0,0,1], 270,70,200],
+    ["楽観的+", [4,6], [0,1,1], 200,40,160],
+    ["楽観的+", [4,6], [0,2,1], 160,40,120],
+    ["存在感+", [2,6], [1,0], 120,40,80]
+  ]
+}
