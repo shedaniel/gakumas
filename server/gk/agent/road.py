@@ -3776,16 +3776,31 @@ async def play_ranked_drink(r: Run, m: Mirror, a: int, stats: dict, hud: dict, n
 
     # The scene started alongside search can predate the decision. Read both the
     # guard scene and the actual battle HUD again, including the current icon row.
-    since = time.time()
-    view = await r._scene(lambda v: v.ts >= since, "current P-drink inventory", 5.0)
-    if view.ts < since or view.dialog or _is_drink_modal_view(view):
-        raise Failed(f"{name}: stale or obstructed P-drink inventory")
-    current = await read_hud(r, names)
-    if (not current.get("skip") or current.get("select") or not current.get("turns_left")
-            or hud.get("hand_partial") or current.get("hand_partial")
-            or any(current.get(k) != hud.get(k) for k in ("turns_left", "hp", "genki", "score"))
-            or [n for n, _ in current["hand"]] != [m.s.cards[i].name for i in m.s.hand]):
-        raise Failed(f"{name}: battle changed or incomplete after search")
+    if hud.get("hand_partial"):
+        return False
+    expected_hand = [resolve.card_key(m.s.cards[i].name) for i in m.s.hand]
+    for attempt in range(3):
+        since = time.time()
+        view = await r._scene(lambda v: v.ts >= since, "current P-drink inventory", 5.0)
+        if view.ts < since or view.dialog or _is_drink_modal_view(view):
+            raise Failed(f"{name}: stale or obstructed P-drink inventory")
+        current = await read_hud(r, names)
+        if (not current.get("skip") or current.get("select") or not current.get("turns_left")
+                or not current.get("hand") or any(
+                    current.get(k) != hud.get(k) and None not in (current.get(k), hud.get(k))
+                    for k in ("turns_left", "hp", "genki", "score"))):
+            raise Failed(f"{name}: battle changed or incomplete after search")
+        seen = [resolve.card_key(n) for n, _ in current["hand"]]
+        if (not current.get("hand_partial") and seen == expected_hand
+                and all(current.get(k) == hud.get(k) for k in ("turns_left", "hp", "genki", "score"))):
+            break
+        if len(seen) == len(expected_hand) and not current.get("hand_partial") and seen != expected_hand:
+            raise Failed(f"{name}: battle changed (hand mismatch)")
+        if attempt < 2:
+            await nap(r, .15)
+    else:
+        # No game input was sent. Re-read the hand and rank other actions.
+        return False
     frame = current["frame"]
     icons = read_battle_drinks(frame, zukan_root=r.service.cfg.data / "zukan")
     tiles = read_battle_drinks(view)

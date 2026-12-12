@@ -201,3 +201,25 @@ def test_ranked_drink_maps_current_scaled_frame_and_rejects_conflicting_tiles(mo
     point = road.read_battle_drinks(original, zukan_root=CONFIG.data / "zukan")[2][2]
     assert confirm.await_args.kwargs["coord"] == tuple(2 * v for v in point)
     assert m.s.turn == 2 and m.remaining_drinks() == ["初星ホエイプロテイン", "ブーストエキス"]
+
+
+def test_incomplete_drink_proof_preserves_inventory_and_replans(monkeypatch):
+    m = mirror("初星水")
+    a = sim.drink_action(0)
+    hud = dict(turns_left=4, hand=[("表情の基本", 120.)], hp=18, score=11008, genki=5, select=False, skip=True)
+
+    async def scene(*args):
+        return View([], time.time())
+
+    read = AsyncMock(return_value=dict(hud, genki=None))
+    monkeypatch.setattr(road, "read_hud", read)
+    monkeypatch.setattr(road, "nap", AsyncMock())
+    use = AsyncMock()
+    monkeypatch.setattr(road, "use_drink", use)
+    r = SimpleNamespace(_scene=scene)
+    assert not asyncio.run(road.play_ranked_drink(r, m, a, {a: (1., 1)}, hud, [], None))
+    assert read.await_count == 3
+    assert not asyncio.run(road.play_ranked_drink(r, m, a, {a: (1., 1)}, dict(hud, hand_partial=True), [], None))
+    assert read.await_count == 3
+    use.assert_not_awaited()
+    assert m.remaining_drinks() == ["初星水"]
