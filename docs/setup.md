@@ -452,6 +452,19 @@ server/.venv/bin/python tools/exam/agitato_activation.py --summary "$out/activat
 
 One worker runs seven policies on each seed. For a short check use `--pairs 2`. For two independent batches use 48 pairs each starting at 12340000 and 12340048, then pass both output paths to `--summary`. It rejects duplicate or unmatched deals. The [results](../about/agitato-activation.md) explain the seven arms and the limits of the simulated choices. No game or service access is needed.
 
+### Check the W15 and W16 card rankings
+
+Use the existing release libraries and pinned inputs from [the 最高傑作 replay](#test-early-最高傑作-in-the-recorded-final), including the December 12 stage, trace and q_v2 model. Also restore `$GK_DATA/produce/runs/20261212-092213-*Agitato*.json`. From the root run the [offline check](../tools/exam/agitato_offer_check.py) with its [Rust driver](../tools/exam/agitato_offer_check.rs). The driver builds in a temporary directory and uses one search worker. Allow several minutes for the full pilot.
+
+```sh
+export GK_DATA="$PWD/data"
+out=$(mktemp -d)
+nice -n 15 server/.venv/bin/python tools/exam/agitato_offer_check.py --seed 12470000 --pairs 96 --save "$out/offers.json"
+server/.venv/bin/python tools/exam/agitato_offer_check.py --read "$out/offers.json"
+```
+
+Use a new output path. The second command summarizes saved scores without the model or a build. Use `--pairs 2` for a smoke test. Each of five decks gets that many matched fast and 128-rollout searched finals, then 2,048 additional fast deals. The [report](../about/agitato-offer-check.md) explains the paired differences, short screens and limits of the replay.
+
 ### Recheck the parked Agitato W5 shop offline
 
 From the repository root, with the release `gk-py` extension built and the saved data available, run `GK_DATA="$PWD/data" server/.venv/bin/python tools/agent/w5_checkpoint.py --deals 256`. The script reads six `$GK_DATA/produce/runs/20261212-<stamp>-初-legend-葛城リーリヤ_Agitato_.json` snapshots, using stamps 101537, 102424, 104807, 105104, 105918 and 110428. It also needs `$GK_DATA/produce/reviews/20261212-101537-offers/1797073504183.json` and the `20261212-110428-held.json` and `20261212-110428-prestop.json` gateway scenes in the reviews directory. Pass `--out <new-review.json>` to create an offline report. The command refuses to overwrite any file. The original 256-deal review is `data/produce/reviews/20261212-110428-offline-256.json`. From `server/`, run `GK_DATA="$PWD/../data" uv run --no-project --with pytest -- python -m pytest tests/agent/test_w5_checkpoint.py` to check the local evidence.
