@@ -19,6 +19,14 @@ All 96 reproduced the weekly history through W9 and the entire midterm battle be
 
 The [replay](../docs/setup.md) used the same three Challenge items, 128 final rollouts and up to five calculated redraws. It matched base rival rolls and checked all three orders on every restored deck. The corrected runs had 129 lessons without a card pickup out of 480. The highest-priority remaining check is whether these assumed opportunities to decline a card exist in game. No comparison here establishes a redraw, retry or larger-search benefit on the corrected formation.
 
+### Could one removal explain the missed rewards?
+
+The restored model took no card on 129 of 480 lesson pages. That happened 18 times in W4, 38 in W7, 28 in W12, 21 in W14 and 24 in W16. Of 96 starts, 73 skipped at least one and 36 skipped more than one. Even treating the one displayed removal as a full skip would leave 56 unexplained omissions.
+
+The W4 Vi SP captures `1797073489706` and `1797073494213` under `data/produce/reviews/20261212-101537-offers` show no free decline. Selecting 大声援+ activates カード除去 (one remaining) while 再抽選 shows five. The [PLv guide](https://seesaawiki.jp/gakumasu/d/PLv) and [Game8](https://game8.jp/gakuen-idolmaster/661602) describe excluding that one card from later offers. [4Gamer](https://ddo.4gamer.net/games/778/G077853/20241223046/) describes the immediate effect as a replacement of a single slot. This evidence supports distinguishing removal from declining a reward. These captures do not establish every reward type, the cost or the replacement distribution.
+
+The [mandatory sensitivity](../docs/setup.md) used the first eight replication seeds. Requiring a pick on every ordinary reward reduced lesson omissions from 15 to zero. The number reaching SS+ rose from 2/8 to 5/8 (95% Wilson intervals 7–59% and 31–86%), passes rose from five to seven, and mean evaluation rose from 16,374 to 17,917. Each arm had one SSS and zero SSS+. This changes all uncertain ordinary rewards, including class and outing pages, and subsequently changes later decisions. Eight pairs cannot establish a reliable new rate. No live policy was changed.
+
 ## Historical redraw comparison with only the opening card
 
 **Six of 96 runs reached SSS with up to five redraws. None did with zero.** All six won first place and beat the real recorded leader's 387,596. Neither arm reached SSS+. Allowing redraws raised average evaluation in the pooled runs, but the improvement in SS+ was smaller on fresh seeds and the pass rate barely moved. These are simulator results under a fixed turn order, not odds for a live run.

@@ -121,7 +121,7 @@ FORK = r"""
 """
 
 
-def build(out, *, final_budget=False, retry_seeds=(), memory_grants=()):
+def build(out, *, final_budget=False, retry_seeds=(), memory_grants=(), mandatory=False):
     if out.exists():
         raise FileExistsError("Use a fresh directory so an existing study is never replaced")
     out.mkdir(parents=True)
@@ -252,6 +252,10 @@ def build(out, *, final_budget=False, retry_seeds=(), memory_grants=()):
         needle = "loadout.memory_cards = observed.confirmed_memory_cards.clone();"
         assert example.count(needle) == 1
         example = example.replace(needle, needle + f"\n            loadout.memory_cards_after_midterm = {grant}.map(String::from).to_vec();")
+    if mandatory:
+        assert memory_grants
+        example = example.replace("let cfg = ProduceSimConfig {",
+            "let cfg = ProduceSimConfig { reward_policy: gk_produce::sim::RewardPolicy::Mandatory,")
     (out/"example.rs").write_text(example)
     compile_rust(["example.rs", "-o", "probe"], ["gk_exam", "gk_produce", "serde", "serde_json"])
 

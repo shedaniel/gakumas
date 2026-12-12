@@ -135,11 +135,43 @@ def report(path):
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 
+def mandatory_sensitivity(path, regenerate):
+    # Keep the first eight replication seeds independent of runtime order.
+    if regenerate:
+        build(path, memory_grants=grants(), mandatory=True)
+        env = dict(os.environ)
+        env.pop("GK_AUDIT_CARDS", None)
+        with (path/"mandatory.jsonl").open("wb") as f:
+            subprocess.run([path/"probe", "12210000", "--reroll-pairs", "8", "2"],
+                           input=(ARCHIVE/"setup.json").read_bytes(), stdout=f, env=env,
+                           cwd=ROOT, check=True, timeout=330)
+    old = {r["seed"]: r for p, _, _ in LABELS for r, in rows(ARCHIVE/"grants"/f"{p}.jsonl")}
+    rerun = {r["seed"]: r for r, in rows(path/"mandatory.jsonl")}
+    assert set(rerun) == set(range(12210000, 12210008))
+    def no_card(r):
+        picked = {a["week"] for a in r["acquisitions"] if a["source"] == "pick"}
+        return [w["week"] for w in r["trace"] if w["action"] in ("レッスン", "SPレッスン") and w["week"] not in picked]
+    counts = Counter(len(no_card(r)) for r in old.values())
+    a = [outcome(old[i]) for i in sorted(rerun)]
+    b = [outcome(rerun[i]) for i in sorted(rerun)]
+    print(json.dumps({
+        "lesson_no_card_by_week": dict(Counter(w for r in old.values() for w in no_card(r))),
+        "lesson_no_card_per_start": dict(counts),
+        "unchanged_after_one_hypothetical_skip": sum(max(0, n-1)*k for n, k in counts.items()),
+        "observed": summarize(a), "mandatory": summarize(b), "paired": compare(a, b),
+        "paired_omissions": [sum(len(no_card(arm[i])) for i in rerun) for arm in [old, rerun]],
+    }, ensure_ascii=False, indent=2))
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("path", type=Path)
     parser.add_argument("--replay", action="store_true")
+    parser.add_argument("--mandatory", action="store_true", help="eight paired mandatory-reward controls")
     args = parser.parse_args()
+    if args.mandatory:
+        mandatory_sensitivity(args.path.resolve(), args.replay)
+        raise SystemExit(0)
     if args.replay:
         replay(args.path.resolve())
     report(args.path.resolve())
