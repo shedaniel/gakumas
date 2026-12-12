@@ -114,6 +114,8 @@ The controller now reads the grid or list symbol before switching layouts. If it
 
 The Week 13 supply screen can show two chests without a readable button. The controller now locates a visible chest on a verified gift screen. With a drink or card picker in front it leaves the chest alone.
 
+The earlier Week 11 log named ステップの基本 at selection and イメチェン at confirmation. There is no proof of the actual replacement in that log. The controller now requires a matching preview and keeps the old card until it can identify the replacement from the receipt.
+
 ### Prevention priorities
 
 1. **Verify a lifted card before repeating an input.** Use the title, upgrade mark and SELECT position from the same frame. Reject malformed label geometry. If the first preview did not appear, re-read the entire hand and meter. Retry a preview only on an unchanged, unselected hand and a unique matching card. Recheck the outcome after every input. The marker and geometry repairs above address observed failures, but require another full run to measure their benefit.

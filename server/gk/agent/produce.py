@@ -2918,7 +2918,8 @@ def _plan_deck_removal_pick(
         result["parsed"]["incompatible_tiles"] = sorted(rejected)
         visible = [c for c in visible if c.name not in rejected]
         selectable = [c for c in selectable if c.name not in rejected and c.el.state != "dim"]
-    eval_cfg = _picker_eval_state_cfg(st, visible, filtered=is_change and bool(st.deck))
+    locked_deck = bool(st.pending_change or st.campaign_origin or st.campaign_parent)
+    eval_cfg = _picker_eval_state_cfg(st, visible, filtered=is_change and locked_deck)
     cand_names = list(dict.fromkeys(c.name for c in selectable))
     confirm_ready = dp.confirm_enabled
 

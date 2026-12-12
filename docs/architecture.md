@@ -135,6 +135,8 @@ Control actions are:
 
 ### Scenes
 
+For a live card change, `card_change.py` ties the preview to the successfully tapped card and the current deck, including the upgrade suffix. A recent matching guarded preview and explicit selected title must precede the enabled チェンジ control. A follow-up modal must continue that same action. The controller retains the outgoing card until an unambiguous にチェンジ receipt names the replacement. Update one copy in place and record `outgoing`, `replacement` and `deck_count` on the recommendation. A replacement adds no acquisition to the Challenge counter. A changed deck, timeout, customized source, unclear title or conflicting receipt stops automatic acceptance. Pending authority is local to a segment.
+
 For a sequential 活動支給 or 差し入れ gift without a readable banner, the controller looks for a chest only on the corresponding verified popup. Require the exact heading, stamina and criteria, no dialog, active primary action, card selection or acquisition overlay. Match the chest lid, belt and clasp in the current frame. The strongest match becomes the temporary 支給ボックス icon that must pass the regular tap and repetition guards. The heading alone supplies no target.
 
 A grouped control must enclose each text label assigned to it. Its split edges must increase, and each segment must contain its own labels. If those tests fail, the recogniser returns the original valid OCR boxes in reading order as plain text or timers, dropping button state and ignoring empty boxes. This prevents an overlapping narrow button from absorbing neighbouring cards and reversing their geometry.
