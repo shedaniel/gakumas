@@ -4209,7 +4209,8 @@ def test_read_piles_picks_bottom_tab_and_toggles_selected_grid(monkeypatch):
         El("button", (0.51, 0.79, 0.35, 0.05), "Pアイテム"),
         El("button", (0.40, 0.89, 0.20, 0.05), "閉じる"),
     ], 3.0)
-    views = iter([v_open, v_open, v_grid, v_open, v_open, v_pitem, View([], 4.0)])
+    v_list = View(v_open.elements + [El("text", (0.05, 0.13, 0.2, 0.03), "手札(1)")], 2.5)
+    views = iter([v_open, v_open, v_grid, v_list, v_list, v_pitem, View([], 4.0)])
 
     async def fake_frame():
         return frame

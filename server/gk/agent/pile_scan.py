@@ -7,7 +7,7 @@ import re
 import cv2
 import numpy as np
 
-from gk.agent.scene import View, norm
+from gk.agent.scene import El, View, norm
 
 ZONES = ("手札", "山札", "捨札", "除外")
 
@@ -56,6 +56,18 @@ def scroll_anchor(view: View, size: tuple[int, int]) -> tuple[int, int]:
     return round(size[0] * x), round(size[1] * (top + tab.box[1]) / 2)
 
 
+def view_icon(view: View) -> El | None:
+    """An icon describes the current mode. Ambiguous icons must not trigger the legacy toggle."""
+    from gk.agent.actions import Failed
+
+    icons = [e for e in view.all("icon") if e.text in ("view-grid", "view-list")]
+    if not icons:
+        return None
+    if len(icons) != 1 or view.dialog or icons[0].state in ("dim", "disabled"):
+        raise Failed("inventory layout icon is ambiguous or blocked")
+    return icons[0]
+
+
 def grid_toggle(frame: np.ndarray, view: View) -> tuple[int, int] | None:
     """Small white rounded toggle just above the right tab. OCR can miss its four empty squares."""
     tab = next((e for e in view.all("button") if norm(e.text).startswith("Pアイテム")), None)
@@ -63,6 +75,14 @@ def grid_toggle(frame: np.ndarray, view: View) -> tuple[int, int] | None:
         return None
     h, w = frame.shape[:2]
     tx, ty, tw, th = tab.box
+    if icon := view_icon(view):
+        cx, cy = icon.centre
+        if (icon.text == "view-grid" and tab_count(view)
+                and any(norm(e.text).lstrip("口") == "所持スキルカード" for e in view.elements)
+                and tx + tw/2 < cx < tx + tw + th/2 and 0 < ty - cy < 3*th
+                and 0 < icon.box[2] < tw and 0 < icon.box[3] < th):
+            return round(cx*w), round(cy*h)
+        return None
     # The grid icon is four little squares, often recognized as 品. The
     # white button background can merge with a tile below it during glow.
     if (any("所持スキルカード" in norm(e.text) for e in view.elements)

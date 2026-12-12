@@ -1483,12 +1483,27 @@ def _find_popup_tab(v: View, label: str):
 
 
 def _in_piles_grid_mode(v: View) -> bool:
+    if icon := pile_scan.view_icon(v):
+        return icon.text == "view-grid"
     if v.find("スキルカードが選択されていません"):
         return True
     # The grid has multiple card tiles across a row. A list has one thumbnail per row.
     tiles = v.all("tile")
     return any(sum(abs(other.centre[1] - tile.centre[1]) < tile.box[3] / 2 for other in tiles) >= 3
                for tile in tiles)
+
+
+def _confirmed_pile_list(view: View, after: float, count: int | None) -> bool:
+    """Require a newer read of the same inventory. Old helpers may only provide list rows."""
+    if (view.ts <= after or view.dialog or (count and pile_scan.tab_count(view) != count)
+            or not any(norm(e.text).lstrip("口") == "所持スキルカード" for e in view.elements)):
+        return False
+    if icon := pile_scan.view_icon(view):
+        return icon.text == "view-list"
+    if _in_piles_grid_mode(view):
+        return False
+    # A blank panel while the toggle animates is not proof that the list arrived.
+    return any(re.fullmatch(r"[+＋]?(?:手札|山札|捨札|除外)\(\d+\)", norm(e.text)) for e in view.elements)
 
 
 async def read_piles(r: Run, names: list[str], item_names: list[str], *, plan: str | None = None) -> dict:
@@ -1521,13 +1536,16 @@ async def read_piles(r: Run, names: list[str], item_names: list[str], *, plan: s
             settled = await r.scene(lambda fresh: fresh.ts > v.ts, "settled inventory grid", timeout=8)
             if (not settled.dialog and _in_piles_grid_mode(settled) and settled.find("所持スキルカード")
                     and tab_count and pile_scan.tab_count(settled) == tab_count):
-                toggle = pile_scan.grid_toggle(await r.frame(), settled)
+                v = settled
+                toggle = pile_scan.grid_toggle(await r.frame(), v)
         if toggle is None:
             raise Failed("inventory grid visible but no list toggle above the P-item tab")
         await r.poke(*toggle)
         await nap(r, 0.45)
-        v = await r.scene(timeout=10)
-        if _in_piles_grid_mode(v):
+        after = v.ts
+        v = await r.scene(lambda fresh: _confirmed_pile_list(fresh, after, tab_count),
+                          "confirmed inventory list after grid toggle", timeout=10)
+        if not _confirmed_pile_list(v, after, tab_count):
             raise Failed("inventory grid did not switch to list mode")
         at = pile_scan.scroll_anchor(v, (W, H))
         await _scroll_piles_top(r, at)

@@ -110,6 +110,8 @@ Of the 24 later interruptions, **19 were recognition or recovery failures**, two
 
 Week 7 alone accounted for **12 of 24**. All nine selection stops and three inventory misses occurred there. The saved statuses were 17 failed, six stopped and one guard block. Three additional live attempts were refused **before a run was saved**, so they are separate. At 23:35:13 the requested lesson did not match the latest checkpoint. At 23:49:35 and 23:50:51 the exam HUD changed or remained unresolved across schedule verification. Times are attempt starts. The ambiguous shop price at 22:36 and the one-step shop preview at 22:39 were dry runs. The earlier window had no additional live refusals before a save.
 
+The controller now reads the grid or list symbol before switching layouts. If it already sees a list, it leaves the toggle alone. After a switch it must see a newer inventory screen showing a list and a matching count. Offline replays cover the Week 7 grids, the Week 7 list and the midterm grid that had no readable toggle text.
+
 ### Prevention priorities
 
 1. **Verify a lifted card before repeating an input.** Use the title, upgrade mark and SELECT position from the same frame. Reject malformed label geometry. If the first preview did not appear, re-read the entire hand and meter. Retry a preview only on an unchanged, unselected hand and a unique matching card. Recheck the outcome after every input. The marker and geometry repairs above address observed failures, but require another full run to measure their benefit.
