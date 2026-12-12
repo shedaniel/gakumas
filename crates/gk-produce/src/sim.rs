@@ -156,6 +156,8 @@ pub struct CustomVariantRecord {
 #[derive(Debug, Clone, Deserialize)]
 pub struct CustomCardEntry {
     #[serde(default)]
+    pub flags: Vec<String>,
+    #[serde(default)]
     pub id: String,
     #[serde(default)]
     pub upgrade: i32,

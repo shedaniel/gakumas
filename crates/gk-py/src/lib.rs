@@ -3192,6 +3192,7 @@ fn gk_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(parse_p_item, m)?)?;
     m.add_function(wrap_pyfunction!(p_item_challenge_path, m)?)?;
     m.add("CUSTOM_INSTANCES", true)?;
+    m.add("TRAINING_ZERO_TILE", true)?;
     m.add("REST", REST)?;
     m.add("DRINK_BASE", DRINK_BASE)?;
     m.add_function(wrap_pyfunction!(version, m)?)?;

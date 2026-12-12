@@ -221,3 +221,5 @@ One improvement can leave the same card open for another level. The agent confir
 When training leaves the last effect selected, the agent checks the existing upgrade, the next price, the resulting card and the remaining points again. It samples more deals when deciding whether a further level is worthwhile, since the score difference can be small.
 
 The payment check reads actual prices and level limits from the card catalog. For example, 静かな意志+ offers 好調 at 40 P and then 70 P, raising three turns to four and then six. The tests also exercise 存在感+ at 40 P. These are simulated second-card dialogs. The agent still needs to see the actual price, resulting effects and balance change on the selected card.
+
+When an effect removes a card’s cost, the game may show a zero on the artwork and omit the old cost sentence. The payment check now requires visual evidence of that zero on the selected card, a matching change in the catalog and the full point calculation. It also checks that any visible one-use or duplicate restriction is unchanged.

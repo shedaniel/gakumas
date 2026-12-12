@@ -18,6 +18,9 @@ pub struct TrainingDebit {
     /// Independent controller evidence for a retained preview on this same paid copy.
     #[serde(default)]
     pub automatic_preview: bool,
+    /// Normalized measured bounds of the digit on the current, verified result tile.
+    #[serde(default)]
+    pub zero_tile: Option<[f32; 4]>,
 }
 
 impl TrainingDebit {
@@ -118,6 +121,28 @@ pub(crate) fn verified(
     let Some(lines) = quote.expected(catalog, reason) else {
         return false;
     };
+    let entry = catalog.get(&quote.name).unwrap();
+    let variant = entry
+        .variants
+        .iter()
+        .find(|v| v.picks == quote.next)
+        .unwrap();
+    let prior = entry.variants.iter().find(|v| v.picks == quote.previous);
+    let prior_flags = prior.map_or(&entry.flags, |v| &v.flags);
+    let mut visible = lines;
+    if quote.zero_tile.is_some() {
+        let before = prior.map_or(entry.lines.as_slice(), |v| v.lines.as_slice());
+        if before.first().map(String::as_str) != Some("好調消費1ターン")
+            || lines.first().map(String::as_str) != Some("好調消費0ターン")
+            || before[1..] != lines[1..]
+            || lines.len() < 2
+            || !matches!(&variant.cost, Some((res, 0)) if res == "ExamParameterBuff")
+            || quote.automatic_preview
+        {
+            return false;
+        }
+        visible = &lines[1..];
+    }
     let debit = format!("-{}", quote.cost);
     let title = norm(&quote.name);
     let Some(base) = title.strip_suffix('+') else {
@@ -141,6 +166,10 @@ pub(crate) fn verified(
     let mut effects = Vec::new();
     let mut currency = None;
     let mut projection = None;
+    let mut glyph = None;
+    let mut unique = None;
+    let mut once = None;
+    let mut focus_icon = None;
     for item in items {
         let Some([x, y, w, h]) = item.box_xywh else {
             return false;
@@ -177,6 +206,10 @@ pub(crate) fn verified(
         match (item.kind.as_str(), text.as_str()) {
             ("button", label) if label == debit && projection.is_none() => projection = Some(item),
             ("text", "P") if currency.is_none() => currency = Some(item),
+            ("text", "重複不可") if unique.is_none() => unique = Some(item),
+            ("text", "レッスン中1回") if once.is_none() => once = Some(item),
+            ("text", "M") if focus_icon.is_none() => focus_icon = Some(item),
+            ("text", "0") if quote.zero_tile.is_some() && glyph.is_none() => glyph = Some(item),
             ("badge", "")
             | (
                 "text",
@@ -253,6 +286,61 @@ pub(crate) fn verified(
         return false;
     }
 
+    if let Some([x, y, w, h]) = quote.zero_tile {
+        let [tx, ty, tw, th] = tile.box_or_default();
+        if !(x > tx + tw * 0.65
+            && y > ty + th * 0.65
+            && x + w <= tx + tw
+            && y + h <= ty + th
+            && (0.04..0.25).contains(&(w / tw))
+            && (0.06..0.28).contains(&(h / th)))
+        {
+            return false;
+        }
+        if let Some(read) = glyph {
+            let [cx, cy] = read.centre().map(|c| c as f32);
+            if !(x <= cx && cx <= x + w && y <= cy && cy <= y + h) {
+                return false;
+            }
+        }
+    }
+    let last_y = effects
+        .iter()
+        .map(|(item, _)| item.centre()[1])
+        .fold(title.centre()[1], f64::max);
+    for (label, tag) in [(unique, "unique"), (once, "once")] {
+        if let Some(el) = label {
+            if !prior_flags.iter().any(|f| f == tag)
+                || !variant.flags.iter().any(|f| f == tag)
+                || el.centre()[0] <= f64::from(tile.box_or_default()[0] + tile.box_or_default()[2])
+                || el.centre()[1] <= last_y
+                || el.centre()[1] >= arrow.centre()[1]
+            {
+                return false;
+            }
+        } else if quote.zero_tile.is_some() && variant.flags.iter().any(|f| f == tag) {
+            return false;
+        }
+    }
+    if let Some(icon) = focus_icon {
+        let [ix, _, iw, ih] = icon.box_or_default();
+        if iw >= tile.box_or_default()[2] * 0.30
+            || ih >= tile.box_or_default()[3] * 0.25
+            || ix < tile.box_or_default()[0] + tile.box_or_default()[2]
+            || effects
+                .iter()
+                .filter(|(item, text)| {
+                    text.starts_with("集中+")
+                        && aligned(item, icon)
+                        && icon.centre()[0] < item.centre()[0]
+                        && (item.box_or_default()[0] - (ix + iw)).abs() < iw
+                })
+                .count()
+                != 1
+        {
+            return false;
+        }
+    }
     effects.sort_by(|a, b| a.0.centre()[1].total_cmp(&b.0.centre()[1]));
     let mut rows: Vec<Vec<(&SceneItem, String)>> = Vec::new();
     for (item, text) in effects {
@@ -268,10 +356,10 @@ pub(crate) fn verified(
         }
         rows.last_mut().unwrap().push((item, text));
     }
-    if rows.len() != lines.len() {
+    if rows.len() != visible.len() {
         return false;
     }
-    rows.iter_mut().zip(lines).all(|(row, line)| {
+    rows.iter_mut().zip(visible).all(|(row, line)| {
         row.sort_by(|a, b| a.0.centre()[0].total_cmp(&b.0.centre()[0]));
         row.windows(2)
             .all(|p| p[0].0.centre()[0] < p[1].0.centre()[0])

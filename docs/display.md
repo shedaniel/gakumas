@@ -449,3 +449,7 @@ The W17 preview and debit show an added green パラメータ+6 on 楽観的+. T
 ### Retained effect after W17 level two
 
 Segment 180502 confirmed 楽観的+ 好調+ for 40 P and returned to 160 P. The same effect remained highlighted automatically. The game showed the current five turns and a six-turn result together with a 40 P effect price. The −40 HUD projection had disappeared. Segment 180739 opened a review with fee 40 and 160 → 120, still without a signed projection. The review text kept conditional 集中+1 and パラメータ+6. This behavior explains why the first two purchases alone could not establish a reliable rule for retained effects.
+
+### 存在感+ payment in the second training slot
+
+In segment 183019 the proposed 40 P edit leaves 80 P from 120. The field 好調消費0ターン disappears, while a white zero appears in the lower-right corner of the result card. Scene OCR omitted that digit and read the small blue icon beside 集中+5 as M. The 重複不可 line was still visible after スキルカード使用数追加+1. Neither an empty cost line nor a stray numeric reading on another tile proves a zero cost.

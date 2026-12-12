@@ -71,6 +71,7 @@ fn recorded_receipts_check_previous_pick_and_signed_projection() {
             balance,
             cost,
             automatic_preview,
+            zero_tile: None,
         };
         let allow = |v: &[SceneItem], q: &TrainingDebit| {
             check_training_tap(v, "実行する", &reason(q), &cat, q).allowed
@@ -199,11 +200,28 @@ fn simulated_second_card_receipts_match_exact_master_progression() {
             cost,
             balance,
             automatic_preview: false,
+            zero_tile: None,
         };
         let allow = |v: &[SceneItem], q: &TrainingDebit| {
             check_training_tap(v, "実行する", &reason(q), &cat, q).allowed
         };
         assert!(allow(&items, &q), "{}", reason(&q));
+        // The 静かな意志 test card retains once, the 存在感 example retains unique.
+        // Both are decorations only when true before and after the purchase.
+        let mut decorated = items.clone();
+        let (correct, wrong) = if name == "静かな意志+" {
+            ("レッスン中1回", "重複不可")
+        } else {
+            ("重複不可", "レッスン中1回")
+        };
+        decorated.push(SceneItem::with_box(
+            "text",
+            correct,
+            [0.31, 0.54, 0.14, 0.025],
+        ));
+        assert!(allow(&decorated, &q));
+        decorated.last_mut().unwrap().text = wrong.into();
+        assert!(!allow(&decorated, &q));
         for field in effects {
             let mut bad = items.clone();
             bad.iter_mut()
@@ -244,4 +262,73 @@ fn simulated_second_card_receipts_match_exact_master_progression() {
             }
         ));
     }
+}
+
+#[test]
+fn measured_zero_requires_matching_cost_effects_and_unchanged_flags() {
+    let cat = catalog();
+    let items: Vec<SceneItem> =
+        serde_json::from_str(include_str!("fixtures/training-zero.json")).unwrap();
+    let name = "存在感+";
+    // Measured independently inside the upgraded tile in the receipt image.
+    let glyph = [0.23148148, 0.49166667, 0.024074074, 0.015625];
+    let quote = TrainingDebit {
+        name: name.into(),
+        card_id: cat.get(name).unwrap().id.clone(),
+        previous: vec![0, 0],
+        next: vec![1, 0],
+        option: "好調コスト値-".into(),
+        cost: 40,
+        balance: 120,
+        automatic_preview: false,
+        zero_tile: Some(glyph),
+    };
+    let allow = |v: &[SceneItem], q: &TrainingDebit| {
+        check_training_tap(v, "実行する", &reason(q), &cat, q).allowed
+    };
+    assert!(allow(&items, &quote));
+    for bad in [
+        None,
+        Some([0.1, 0.11, 0.02, 0.01]),
+        Some([0.18, 0.46, 0.02, 0.02]),
+    ] {
+        assert!(!allow(
+            &items,
+            &TrainingDebit {
+                zero_tile: bad,
+                ..quote.clone()
+            }
+        ));
+    }
+    for label in [
+        "重複不可",
+        "M",
+        "集中+5",
+        "スキルカード使用数追加+1",
+        "-40",
+        "40",
+        "80",
+        "120",
+        "好調コスト値-",
+    ] {
+        let mut changed = items.clone();
+        changed
+            .iter_mut()
+            .find(|e| e.text == label)
+            .unwrap()
+            .text
+            .push('1');
+        assert!(!allow(&changed, &quote), "{label}");
+        let mut duplicate = items.clone();
+        duplicate.push(items.iter().find(|e| e.text == label).unwrap().clone());
+        assert!(!allow(&duplicate, &quote), "duplicate {label}");
+    }
+    let mut with_ocr = items.clone();
+    with_ocr.push(SceneItem::with_box("text", "0", glyph));
+    assert!(allow(&with_ocr, &quote));
+    with_ocr.last_mut().unwrap().text = "1".into();
+    assert!(!allow(&with_ocr, &quote));
+    let mut stale = cat.clone();
+    stale.entries.get_mut(name).unwrap().flags.clear();
+    assert!(!check_training_tap(&items, "実行する", &reason(&quote), &stale, &quote).allowed);
 }

@@ -383,7 +383,8 @@ class ProduceGuard:
 
         token, state.training_execution = state.training_execution, None
         name = state.tokubetsu_target_card
-        if (token != (view.ts, point, reason) or not state.campaign_origin or not state.final_visit_confirmed
+        if (not token or len(token) not in (3, 4) or token[:3] != (view.ts, point, reason)
+                or not state.campaign_origin or not state.final_visit_confirmed
                 or state.week != state.total_weeks - 1 or not state.tokubetsu_selected_slot
                 or not name or name not in state.deck or not training_debit.present(view) or view.dialog):
             block("unverified training execution")
@@ -405,6 +406,10 @@ class ProduceGuard:
             quote = dict(name=name, card_id=master["id"], previous=previous, option=step["option_label"],
                          next=step["record"]["pick_counts"], cost=step["cost"], balance=state.p_points,
                          automatic_preview=training_debit.automatic_preview(state))
+            if len(token) == 4:
+                if not getattr(_rust.load(), "TRAINING_ZERO_TILE", False) or not token[3]:
+                    block("training cost glyph unavailable")
+                quote["zero_tile"] = list(token[3])
             path = data_dir / "master" / "customs.json"
             raw = _rust.load().guard_check_training(_scene_to_items(view), label, reason, str(path),
                                                      json.dumps(quote, ensure_ascii=False))

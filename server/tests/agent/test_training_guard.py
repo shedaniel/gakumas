@@ -96,3 +96,43 @@ def test_bad_link_never_reaches_execution(change):
     with pytest.raises(produce_guard.GuardBlocked):
         guard.check_training(view, "実行する", reason, point, st, DATA)
     assert st.training_execution is None
+
+
+def test_zero_cost_requires_measured_current_glyph_and_full_receipt():
+    import cv2
+    from gk.exam import _rust
+
+    if not getattr(_rust.load(), "TRAINING_ZERO_TILE", False):
+        pytest.skip("requires zero-cost receipt release")
+    path = DATA / "produce/reviews/20261212-w17presence3.json"
+    if not path.exists() or not path.with_suffix(".jpg").exists():
+        pytest.skip("requires saved W17 second card")
+    view = produce._as_view(json.loads(path.read_text())["payload"])
+    _, st, _, _ = setup_review("plus")
+    # Model the new card independently from the already-trained copy.
+    name = "存在感+"
+    st.deck.append(name)
+    st.p_points = 120
+    st.tokubetsu_target_card = name
+    st.tokubetsu_target_option = "好調コスト値-"
+    st.tokubetsu_selected_slot = [1, 1]
+    step, = (s for s in produce._training_steps(name, st) if s["option_label"] == st.tokubetsu_target_option)
+    st.tokubetsu_pending_variant = step["record"]
+    st.tokubetsu_pending_cost = step["cost"]
+    image = cv2.imread(str(path.with_suffix(".jpg")))
+    marker = training_debit._measured_cost(view, st, step, image)
+    assert marker
+    button = training_debit.verify(view, st, step, image)
+    assert button is not None
+    point = button.centre
+    reason = "confirm verified training at 40P 存在感+ 好調コスト値- 1,0"
+    guard = produce_guard.ProduceGuard()
+    def execute():
+        return guard.check_training(view, button.text, reason, point, st, DATA)
+    st.training_execution = (view.ts, point, reason, marker)
+    assert execute()["decision"] == "allow"
+    for missing_or_conflicting in [(), (view.find("カスタマイズ実行確認").box,)]:
+        st.training_execution = (view.ts, point, reason, *missing_or_conflicting)
+        with pytest.raises(produce_guard.GuardBlocked):
+            execute()
+    assert st.training_execution is None
