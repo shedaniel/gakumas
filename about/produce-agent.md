@@ -8,6 +8,8 @@ The M4 produce agent targets **定期公演『初』 レジェンド (LEGEND)** 
 
 Read the [Agitato Legend run review](produce-retrospective.md) for the 15,893 result, [late deck analysis](produce-deck-review.md), [timing breakdown](produce-timing-review.md) and [a comparison with two SSS+ players](hajime-legend-comparison.md).
 
+The agent aims to compare the moves available now and find stronger plays, including ones people miss. High-scoring human runs give us ideas to test. Some choices still follow fixed rules, such as which challenge items to equip. The [decision policy](../docs/decision-policy.md) explains where those rules matter and how to test alternatives on the same starting conditions.
+
 ## Recent steps
 
 Live → Produce groups repeated screen checks into one Wait row with the step range, number of reads and local times. For an older log, “Between Schedule and Reward” identifies the two screens seen around a gap. The screen during the gap remains uncertain. Actions marked Plan may still be pending. Open the saved Produce timeline for every individual read.

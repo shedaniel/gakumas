@@ -20,6 +20,12 @@ The docs must let a new agent rebuild and run this whole setup from them alone, 
 
 A change is done when someone following the docs on a fresh box would end up with the same result.
 
+## Strategic decisions
+
+Prefer the move with the best calculated outcome among legal alternatives using current evidence. Actively improve evaluations to find stronger moves, including ones people miss. Treat human SS+ runs as hypotheses and comparisons, never as labels, ceilings, required strategies or ground truth. Prioritize higher live scores today and promote changes on evidence from matched tests.
+
+Hardcoded strategic choices are allowed only if you document their scope, rationale, effect and limitations, and how to validate them in [docs/decision-policy.md](docs/decision-policy.md) in the same change. User constraints, game mechanics, legal-action checks and mandatory safety guards define what is allowed and must be respected regardless of score.
+
 ## Language boundary (Rust core vs Python glue)
 
 - **Shared Rust core (`crates/`):** All portable domain logic belongs in Rust crates — battle simulation and search (`gk-rules`, `gk-exam`), distilled ML policy inference (`distill.rs`), and stabilized produce logic (planned `gk-produce`: masterdata loading, decision/scoring, safety guardrails, and pure OCR-box → structured-screen parsing/classification). Exposing one core via `gk-py` (PyO3) for desktop automation and JNI/UniFFI for a future untethered Android companion advisor avoids duplicated effort.

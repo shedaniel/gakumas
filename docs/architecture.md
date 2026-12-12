@@ -2,6 +2,8 @@
 
 The goal is an ML agent that plays 学マス (Gakuen Idolmaster, DMM PC version) on this headless box. It recognises each game screen and decides what to tap.
 
+The [decision policy](decision-policy.md) traces which moves reach search, which scores include fixed assumptions and where desktop confirmation can override a ranking. It also covers simulation-only choices and matched tests for improvements.
+
 ## Milestones
 
 Tracked in [roadmap.md](roadmap.md) (M1 headless host/road baseline `done`, M2 Android ADB host + master rules `in flight`, M3 Rust core, M4 autonomous `定期公演『初』` produce, M5 continuous multi-scenario farming).
