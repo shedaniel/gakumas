@@ -247,6 +247,15 @@ done
 
 **Recovered setup and offer choices.** Also restore the 20261212-082053 segment under `$GK_DATA/produce/runs/`. Run `GK_DATA="$PWD/data" server/.venv/bin/python tools/exam/agitato_pair.py --setup` to verify the equipment with master supports and the dated guard records. The command alone only prints JSON. To apply the verified rental identity, five own supports, 140/186/323 stats, 45 max stamina, 110 P and 存在感+, build the paired example above and pipe the JSON into it.
 
+**Final retry valuation, offline.** With the archived Agitato deck-review and support-receipt inputs, the pinned master, compiled rules and `q_v2.npz`, build the shared library and run the checks below from the repository root. These commands make no game inputs. The [method and results](../about/final-exam-retry.md) distinguish a simulated retry from eligibility.
+
+```sh
+cargo test --locked -j 2 -p gk-produce --lib final_retry
+cargo build --release --locked -j 3 -p gk-py -p gk-produce --lib --bin produce_sim
+GK_DATA="$PWD/data" server/.venv/bin/python tools/exam/agitato_retry.py --controls
+GK_DATA="$PWD/data" server/.venv/bin/python tools/exam/agitato_retry.py --deals 96 --seed 12310000
+```
+
 **Matched reroll study.** The [pilot and replication](../about/agitato-rerolls.md) used committed simulator source `3854507` (exclusive W17, fixed textbook effects) before subsequent shop work. With the pinned rules, supports and setup segments above, build the separate example from the repository root and generate both paired JSONL files. Choose a fresh output directory if you need to keep existing files.
 
 ```sh

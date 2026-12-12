@@ -19,6 +19,7 @@ pub mod master;
 pub mod pick;
 pub mod rating;
 pub mod reroll;
+pub mod retry;
 mod reroll_budget;
 pub mod resolve;
 pub mod screen;

@@ -654,6 +654,37 @@ pub fn produce_eval_deck<'py>(
     Ok(d.unbind())
 }
 
+/// One final retry's expected evaluation, including both improvements and losses.
+#[pyfunction]
+#[pyo3(signature = (lib, spec_json, observed_json, deals=24, seed0=12300000, workers=4, model=None, master=None))]
+#[allow(clippy::too_many_arguments)]
+pub fn produce_final_retry<'py>(
+    py: Python<'py>,
+    lib: &PyLibrary,
+    spec_json: &str,
+    observed_json: &str,
+    deals: usize,
+    seed0: u64,
+    workers: usize,
+    model: Option<&PyDistillModel>,
+    master: Option<&PyProduceMaster>,
+) -> PyResult<Py<PyAny>> {
+    let spec = parse_produce_stage_json(spec_json)?;
+    let observed = serde_json::from_str(observed_json)
+        .map_err(|e| PyValueError::new_err(format!("invalid final observation: {e}")))?;
+    let opts = RolloutOptions { deals, seed0, workers };
+    let cards = Arc::clone(&lib.cards);
+    let drinks = Arc::clone(&lib.drinks);
+    let model = model.map(|m| Arc::clone(&m.inner));
+    let master = master.map(|m| Arc::clone(&m.inner));
+    let decision = py.allow_threads(move || {
+        gk_produce::retry::evaluate_final_retry(
+            &spec, &observed, &cards, &drinks, master.as_deref(), opts, model.as_deref(),
+        )
+    }).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    to_py_json(py, &decision)
+}
+
 type PyPickEvalRow = (Option<String>, f64, f64, f64, f64);
 type PyDrinkPickEvalRow = (
     Option<String>,

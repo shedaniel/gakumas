@@ -2885,7 +2885,7 @@ impl<'a> SimState<'a> {
         // Coupled keyed RNG: shuffles follow card identity and upgrade rolls have their own keyed
         // streams, so two loadouts on one seed deal the same cards unless their decks differ.
         // The upgrades are set before turn 1 is dealt so the opening hand rolls too.
-        let (mut s, mut brng) = build_keyed_state_with(pool, &deck_ids, &setup, battle_seed, true, |s| {
+        let (mut s, brng) = build_keyed_state_with(pool, &deck_ids, &setup, battle_seed, true, |s| {
             s.set_support_upgrades(&ups)
         });
 
@@ -2913,44 +2913,7 @@ impl<'a> SimState<'a> {
             Some(n) if !is_lesson => n.max(1),
             _ => self.lesson_rollouts.unwrap_or((self.deals * 2).clamp(16, 48)).max(1),
         };
-        let mut hide_rng = Rng::seed_from_u64(battle_seed ^ 0x686964655f736565);
-        let mut search_rng = Rng::seed_from_u64(battle_seed ^ 0x7365617263685f30);
-
-        while !s.done {
-            let acts = legal_actions(&s);
-            if acts.is_empty() {
-                break;
-            }
-            let (chosen_action, forced_choices) = if acts.len() == 1 {
-                (acts[0], Vec::new())
-            } else {
-                let mut view = s.clone();
-                shuffle_pile(&mut view, &mut hide_rng);
-                let cfg = SearchConfig {
-                    budget_s: 0.0,
-                    max_rollouts: Some(rollouts_per_decision),
-                    objective: obj,
-                    workers: 1,
-                    seed: search_rng.next_u64(),
-                    collect_traces: false,
-                    ..Default::default()
-                };
-                let res = evaluate(&view, &cfg, self.model);
-                let best = res.best_action;
-                let forced: Vec<ForcedChoice> = res
-                    .best_choices(best)
-                    .iter()
-                    .map(|k| match k {
-                        OptionKey::None => ForcedChoice::None,
-                        OptionKey::Card { .. } => ForcedChoice::Exact(k.clone()),
-                    })
-                    .collect();
-                (best, forced)
-            };
-            s.forced = forced_choices;
-            step(&mut s, chosen_action, &mut brng);
-            s.forced.clear();
-        }
+        let s = play_searched_battle(s, brng, battle_seed, obj, rollouts_per_decision, self.model);
 
         // Sync consumed P-drinks back into inventory.
         let remaining_drinks: Vec<String> = s
@@ -4009,6 +3972,57 @@ self.lesson_stat = Some(chosen_idx);
             _ => self.execute_allowance(week),
         }
     }
+}
+
+/// Race every live-style decision with an independently hidden draw pile.
+/// Shared by full Produce simulations and same-deck final retry estimates.
+pub(crate) fn play_searched_battle(
+    mut s: gk_exam::State,
+    mut brng: gk_exam::KeyedRng,
+    battle_seed: u64,
+    obj: Objective,
+    rollouts_per_decision: usize,
+    model: Option<&DistillModel>,
+) -> gk_exam::State {
+    let mut hide_rng = Rng::seed_from_u64(battle_seed ^ 0x686964655f736565);
+    let mut search_rng = Rng::seed_from_u64(battle_seed ^ 0x7365617263685f30);
+
+    while !s.done {
+        let acts = legal_actions(&s);
+        if acts.is_empty() {
+            break;
+        }
+        let (chosen_action, forced_choices) = if acts.len() == 1 {
+            (acts[0], Vec::new())
+        } else {
+            let mut view = s.clone();
+            shuffle_pile(&mut view, &mut hide_rng);
+            let cfg = SearchConfig {
+                budget_s: 0.0,
+                max_rollouts: Some(rollouts_per_decision),
+                objective: obj,
+                workers: 1,
+                seed: search_rng.next_u64(),
+                collect_traces: false,
+                ..Default::default()
+            };
+            let res = evaluate(&view, &cfg, model);
+            let best = res.best_action;
+            let forced: Vec<ForcedChoice> = res
+                .best_choices(best)
+                .iter()
+                .map(|k| match k {
+                    OptionKey::None => ForcedChoice::None,
+                    OptionKey::Card { .. } => ForcedChoice::Exact(k.clone()),
+                })
+                .collect();
+            (best, forced)
+        };
+        s.forced = forced_choices;
+        step(&mut s, chosen_action, &mut brng);
+        s.forced.clear();
+    }
+    s
 }
 
 fn stat_idx(k: &str) -> usize {

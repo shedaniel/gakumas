@@ -626,7 +626,7 @@ fn summarize_scores(scores: Vec<f64>) -> DeckEvalRow {
 
 // ───────────────────────────── coupled rollout engines ─────────────────────────────
 
-fn resolve_drink_slots(
+pub(crate) fn resolve_drink_slots(
     names: &[String],
     drink_db: &BTreeMap<String, Drink>,
 ) -> Result<Vec<Option<Arc<Drink>>>, ProduceError> {
