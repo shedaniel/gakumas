@@ -168,9 +168,6 @@ def _has_plan_mismatch(text: str, *, allow_single_char: bool = True) -> bool:
         return True
     return any(m in compact for m in _PLAN_MISMATCH_MARKERS)
 TAP_TO_NEXT_POINT: tuple[float, float] = (0.50, 0.895)
-# Live `プロデュース完了` (540x960) orange bottom-center `→ 次へ` pill button:
-# px bbox x=[175, 365] y=[841, 900], center (270.0, 870.5) -> (0.500, 0.907).
-PRODUCE_COMPLETE_NEXT_POINT: tuple[float, float] = (0.50, 0.907)
 # Hold duration (s) for the animated circular `生成` button on the end-of-produce `MEMORY` screen:
 # on Android ADB (30fps), the default 60ms `TAP_HOLD` (~1.8 frames) was delivered dead-center 6x
 # without triggering; both `adb.py` and `inputs.py` honor `"hold"` up to 0.5s.
@@ -3485,6 +3482,11 @@ def _reward_line(v: View, report: Mapping[str, Any]) -> El | None:
                 and not any(_clean(e.text) in ("決定", "キャンセル", "受け取る") for e in v.elements)):
             return primary[0]
         return None
+    if "合格条件" in (report.get("recommendation") or {}).get("cues", ()):
+        conditions = [e for e in v.elements if e.kind == "text" and "合格条件" in _clean(e.text)]
+        if (len(conditions) == 1 and any(re.search(r"\d+位以内", _clean(e.text)) for e in v.elements)
+                and not any(_clean(e.text) in ("再挑戦", "決定", "挑戦する", "キャンセル") for e in v.elements)):
+            return conditions[0]
     labels = [report["parsed"].get(k) for k in ("item", "acquired_card")]
     for e in v.elements:
         if e.kind not in ("text", "button") or e.state == "dim":
@@ -3575,21 +3577,26 @@ def _verified_delete_receipt(view: View, target: str, state: ProduceState, label
 
 async def _ranking_next(r: Run, v: View) -> El | None:
     """Recognize only the advance control, separately from the nearby retry action."""
-    import cv2
-
     if v.dialog or not v.find("ログ"):
         return None
+    return await _next_pill(r, v, v.find("ログ").centre[1])
+
+
+async def _next_pill(r: Run, v: View, below: float) -> El | None:
+    """Only a unique button beneath a verified panel label with a separate 次へ read."""
+    import cv2
+
     frame = await r.frame()
     height, width = frame.shape[:2]
     hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
     stats = cv2.connectedComponentsWithStats(cv2.inRange(hsv, (4, 160, 215), (24, 255, 255)))[2]
     pills = [(int(x), int(y), int(w), int(h)) for x, y, w, h, area in stats[1:]
-             if w > .25*width and 2.3 < w/h < 4.5 and area > .6*w*h and y/height > v.find("ログ").centre[1]]
+             if w > .25*width and 2.3 < w/h < 4.5 and area > .6*w*h and y/height > below]
     if len(pills) != 1:
         return None
     x, y, w, h = pills[0]
-    if any("再挑戦" in e.text and x <= e.centre[0]*width <= x+w and y <= e.centre[1]*height <= y+h
-           for e in v.elements):
+    if any((_is_forbidden_result_button(e.text) or "再挑戦" in e.text or "保存" in e.text or "生成" in e.text)
+           and x <= e.centre[0]*width <= x+w and y <= e.centre[1]*height <= y+h for e in v.elements):
         return None
     labels = await road.ocr_regions(r, frame, {"next": (x+w//3, y, w//2, h, 3, 1)})
     if [_clean(e["text"]) for e in labels["next"]] != ["次へ"]:
@@ -3615,6 +3622,22 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
             v.elements.append(button)
             report["planned_tap"] = {"label": button.text, "point": list(button.centre),
                                      "reason": "advance exam ranking via verified 次へ"}
+    if report["screen"] in ("result", "setup_modal"):
+        texts = [_clean(e.text) for e in v.elements]
+        if ((state.post_produce or any("メモリー" in t for t in texts))
+                and any(any(k in t for k in ("上書き", "入れ替えますか", "置き換えますか")) for t in texts)):
+            report["planned_tap"] = None
+            report["recommendation"] = {"action": "stop_memory_overwrite", "reason": "existing memory needs review"}
+            return report
+    if (report["screen"] == "result" and report["parsed"].get("needs_next")
+            and not v.dialog and hasattr(r, "frame") and getattr(getattr(r, "service", None), "reader", None)):
+        anchors = [e for e in v.elements if e.kind in ("text", "button") and any(
+            t in _clean(e.text) for t in ("メモリーにするフォト", "獲得可能スキルカード", "獲得アイテム", "プロデュース完了"))]
+        if len(anchors) == 1 and (button := await _next_pill(r, v, anchors[0].centre[1])):
+            v.elements.append(button)
+            report["recommendation"]["action"] = "advance_result"
+            report["planned_tap"] = {"label": button.text, "point": list(button.centre),
+                                     "reason": "advance result via independently verified 次へ"}
     from gk.agent import card_change
     if not card_change.confirmation(state, v, report):
         report["recommendation"] = {"action": "wait_change", "reason": "missing matching change preview"}
@@ -4665,7 +4688,15 @@ def scout_scene(
         card_popup_name = info.acquired_card if "card_popup" in info.cues else None
         if card_popup_name:
             if state is not None and not legend_reward.is_receipt(st, card_popup_name):
-                st.add_card(card_popup_name)
+                # The Rust screen catalogue recognizes some trouble titles outside the rule DB.
+                # Preserve an explicit one-use receipt rather than guessing a similar named card.
+                lines = {_clean(e.text).lstrip("・") for e in v.elements if e.kind in ("button", "text")}
+                if (not resolve.rules_canonical("card", card_popup_name) and _clean(card_popup_name) in lines
+                        and "使用時、消去" in lines):
+                    st.deck.append(card_popup_name)
+                    st.note_card_acquired()
+                else:
+                    st.add_card(card_popup_name)
             result["parsed"]["acquired_card"] = card_popup_name
         tap_next_el = None if is_supply_gift else _find_tap_to_next_el(v)
         is_post_produce_or_judgement = (
@@ -5658,41 +5689,13 @@ def scout_scene(
                     planned_tap["retry_point"] = list(retry_pt)
                 planned_tap["hold"] = MEMORY_GENERATE_TAP_HOLD_S
             result["planned_tap"] = planned_tap
-        elif res.get("is_produce_complete"):
+        elif (res.get("is_produce_complete") or info.is_memory_photo_select
+              or any("メモリーにするフォト" in c for c in info.cues)
+              or any(tok in _clean(" ".join(_all_texts(v))) for tok in _MEMORY_DETAIL_MARKERS)):
+            result["parsed"]["needs_next"] = True
             result["recommendation"] = {
-                "action": "advance_result",
-                "rank": res["rank"],
-                "score": res["score"],
-                "memory_generated": res["memory_generated"],
-            }
-            result["planned_tap"] = {
-                "label": "次へ",
-                "point": list(PRODUCE_COMPLETE_NEXT_POINT),
-                "reason": "advance プロデュース完了 (次へ fallback)",
-            }
-        elif info.is_memory_photo_select or any("メモリーにするフォト" in c for c in info.cues):
-            result["recommendation"] = {
-                "action": "advance_result",
-                "rank": res["rank"],
-                "score": res["score"],
-                "memory_generated": res["memory_generated"],
-            }
-            result["planned_tap"] = {
-                "label": "次へ",
-                "point": list(PRODUCE_COMPLETE_NEXT_POINT),
-                "reason": "advance メモリーにするフォト (次へ fallback)",
-            }
-        elif any(tok in _clean(" ".join(_all_texts(v))) for tok in _MEMORY_DETAIL_MARKERS):
-            result["recommendation"] = {
-                "action": "advance_result",
-                "rank": res["rank"],
-                "score": res["score"],
-                "memory_generated": True,
-            }
-            result["planned_tap"] = {
-                "label": "次へ",
-                "point": list(PRODUCE_COMPLETE_NEXT_POINT),
-                "reason": "advance generated memory detail (次へ fallback)",
+                "action": "wait_result", "reason": "await verified result advance control",
+                "rank": res["rank"], "score": res["score"], "memory_generated": res["memory_generated"],
             }
         elif res.get("is_terminal_text"):
             result["recommendation"] = {
@@ -7296,7 +7299,8 @@ async def produce_play(r: Run) -> str:
             if review := report.get("retry_review"):
                 event["final_retry"] = review
                 await r.step(f"final retry · {review['summary']} · {review['payment']['display']}")
-            if (report.get("recommendation") or {}).get("action") in ("stop_final_retry", "stop_unverified_delete"):
+            if (report.get("recommendation") or {}).get("action") in (
+                    "stop_final_retry", "stop_unverified_delete", "stop_memory_overwrite"):
                 state.status = "stopped"
                 event["reason"] = report["recommendation"]["reason"]
                 state.history.append(event)

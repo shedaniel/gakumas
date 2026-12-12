@@ -116,6 +116,8 @@ The Week 13 supply screen can show two chests without a readable button. The con
 
 The earlier Week 11 log named ステップの基本 at selection and イメチェン at confirmation. There is no proof of the actual replacement in that log. The controller now requires a matching preview and keeps the old card until it can identify the replacement from the receipt.
 
+The earlier result sequence repeatedly aimed for a missing Next button. A text-only result now waits. A new frame can establish the button by its shape and a separate read of 次へ. An overwrite prompt pauses the controller. This was tested offline with synthetic buttons and the observed screen text.
+
 ### Prevention priorities
 
 1. **Verify a lifted card before repeating an input.** Use the title, upgrade mark and SELECT position from the same frame. Reject malformed label geometry. If the first preview did not appear, re-read the entire hand and meter. Retry a preview only on an unchanged, unselected hand and a unique matching card. Recheck the outcome after every input. The marker and geometry repairs above address observed failures, but require another full run to measure their benefit.

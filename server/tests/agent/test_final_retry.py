@@ -172,6 +172,9 @@ def test_midterm_identity_and_score_capture():
     st = setup()
     st.last_battle_spec = {"kind": "midterm", "week": 10}
     retry.remember_midterm(st, ranking())
+    assert st.midterm_result is None  # A stale midterm spec cannot relabel a final-week screen.
+    st.week = st.midterm_week
+    retry.remember_midterm(st, ranking())
     assert st.midterm_result == {"midterm_score": 175135, "midterm_rank": 3}
     assert produce.ProduceState.from_dict(st.to_dict()).midterm_result == st.midterm_result
 

@@ -1465,7 +1465,7 @@ def test_popup_reward_and_real_two_step_drink_and_card_pickers():
     assert rep_mem["screen"] == "popup_reward"
     assert rep_mem["planned_tap"]["point"] == list(produce.POPUP_DISMISS_POINT)
 
-    # Unselected real 2-option P-drink picker (`10_pdrink_pick.jpg`): taps slot 1/2.
+    # NEW labels alone do not identify a drink tile.
     drink_unselected = _view(
         _el("button", "中間まで 9 週", 0.044, 0.029, 0.222, 0.092, state="secondary"),
         _el("text", "受け取るPドリンクを選んでください。", 0.202, 0.479, 0.578, 0.024),
@@ -1475,7 +1475,8 @@ def test_popup_reward_and_real_two_step_drink_and_card_pickers():
     )
     rep_d1 = produce.scout_scene(drink_unselected)
     assert rep_d1["screen"] == "drink_pick"
-    assert rep_d1["planned_tap"]["point"] == list(produce.PICK_SLOT_2_POINTS[0])
+    assert rep_d1["planned_tap"] is None
+    assert rep_d1["recommendation"]["action"] == "wait_reward_tiles"
 
     # Selected real P-drink picker (`10b_pdrink_selected.jpg`): confirms via `受け取る`.
     drink_selected = _view(
@@ -1487,7 +1488,7 @@ def test_popup_reward_and_real_two_step_drink_and_card_pickers():
     assert rep_d2["recommendation"]["pick"] == "初星ホエイプロテイン"
     assert rep_d2["planned_tap"]["label"] == "受け取る"
 
-    # Unselected real 3-card picker (`15_card_pick.jpg`): selects slot above `おすすめ`.
+    # A recommendation badge alone cannot identify the card above it.
     card_unselected = _view(
         _el("button", "獲得ガイド", 0.746, 0.326, 0.176, 0.031, state="dim"),
         _el("text", "受け取るスルド選んでください。", 0.176, 0.477, 0.626, 0.027),
@@ -1497,7 +1498,7 @@ def test_popup_reward_and_real_two_step_drink_and_card_pickers():
     )
     rep_c1 = produce.scout_scene(card_unselected)
     assert rep_c1["screen"] == "card_pick"
-    assert rep_c1["planned_tap"]["point"][0] == pytest.approx(0.3085, abs=0.01)
+    assert rep_c1["planned_tap"] is None
 
 
 def test_real_week_schedule_consult_shop_and_lesson_hud_parsing():
@@ -4061,12 +4062,8 @@ def test_memory_photo_select_screen_classifies_as_result_and_taps_next():
     assert guard.check_tap(live_photo_scene, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
 
 
-def test_memory_photo_select_missing_next_ocr_uses_fallback_tap():
-    """Exact live `メモリーにするフォトを選んでください` OCR where RapidOCR misses the white-on-orange
-    `→ 次へ` pill must still classify as `result` (`is_memory_photo_select=True`), emit
-    `advance_result` with fallback tap `次へ` at `PRODUCE_COMPLETE_NEXT_POINT` (0.50, 0.907)
-    (NEVER `端末保存` / `アルバム保存` or `wait_result`), and pass real `ProduceGuard.check_tap`.
-    """
+def test_memory_photo_select_missing_next_ocr_waits_for_visual_proof():
+    """A text-only read cannot invent the missing orange button."""
     live_photo_no_next = {
         "ts": 931.0,
         "elements": [
@@ -4087,15 +4084,8 @@ def test_memory_photo_select_missing_next_ocr_uses_fallback_tap():
 
     rep = produce.scout_scene(live_photo_no_next, guard=guard)
     assert rep["screen"] == "result"
-    assert rep["recommendation"]["action"] == "advance_result"
-    assert rep["planned_tap"] is not None
-    assert rep["planned_tap"]["label"] == "次へ"
-    assert "保存" not in rep["planned_tap"]["label"]
-    assert rep["planned_tap"]["point"] == pytest.approx(list(produce.PRODUCE_COMPLETE_NEXT_POINT), abs=1e-4)
-    assert rep["planned_tap"]["reason"] == "advance メモリーにするフォト (次へ fallback)"
-
-    check = guard.check_tap(live_photo_no_next, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])
-    assert check["decision"] == "allow"
+    assert rep["recommendation"]["action"] == "wait_result"
+    assert rep["parsed"]["needs_next"] and rep["planned_tap"] is None
 
 
 def test_ending_cutscene_25_blank_frames_with_ocr_glitches_does_not_abort(tmp_path: Path, monkeypatch):
@@ -4680,13 +4670,8 @@ def test_live_clipped_home_screen_classifies_as_lobby_and_plans_resume_produce()
     assert rep["planned_tap"]["point"] == pytest.approx([0.259 + 0.374 / 2, 0.747 + 0.086 / 2], abs=1e-3)
 
 
-def test_live_produce_complete_screen_classified_as_result_and_taps_next_fallback(tmp_path: Path):
-    """Exact live `プロデュース完了` OCR (split top-right `プロデュース` + `完了`, `PLv`, `獲得アイテム`,
-    `プロデース履歴`, white-on-orange `→ 次へ` button missed by RapidOCR) must classify as `result`,
-    plan a guarded fallback tap at `PRODUCE_COMPLETE_NEXT_POINT` (0.50, 0.907), avoid clobbering
-    `score` with the fan count `961,452`, and finish cleanly upon returning to `lobby` with
-    `post_produce=True` without starting a 2nd run.
-    """
+def test_live_produce_complete_screen_needs_verified_next(tmp_path: Path):
+    """Wait for an actual Next control and never read the fan count as score."""
     raw_items = [
         ("text", "プロデュース", [0.541, 0.008, 0.385, 0.066]),
         ("text", "完了", [0.683, 0.047, 0.135, 0.044]),
@@ -4710,14 +4695,8 @@ def test_live_produce_complete_screen_classified_as_result_and_taps_next_fallbac
     rep = produce.scout_scene(live_complete, st, guard=guard)
     assert rep["screen"] == "result"
     assert rep["parsed"]["score"] is None
-    assert rep["recommendation"]["action"] == "advance_result"
-    assert rep["planned_tap"] is not None
-    assert rep["planned_tap"]["label"] == "次へ"
-    assert rep["planned_tap"]["point"] == pytest.approx(list(produce.PRODUCE_COMPLETE_NEXT_POINT), abs=1e-4)
-
-    # ProduceGuard must allow the planned tap cleanly on this scene.
-    check = guard.check_tap(live_complete, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])
-    assert check["decision"] == "allow"
+    assert rep["recommendation"]["action"] == "wait_result"
+    assert rep["parsed"]["needs_next"] and rep["planned_tap"] is None
 
     # Layout fallback without the split header (`PLv` + `獲得アイテム` + `プロデース履歴`).
     no_header = View(
@@ -4726,10 +4705,9 @@ def test_live_produce_complete_screen_classified_as_result_and_taps_next_fallbac
     )
     rep_layout = produce.scout_scene(no_header, guard=ProduceGuard())
     assert rep_layout["screen"] == "result"
-    assert rep_layout["planned_tap"] is not None
-    assert rep_layout["planned_tap"]["point"] == pytest.approx(list(produce.PRODUCE_COMPLETE_NEXT_POINT), abs=1e-4)
+    assert rep_layout["planned_tap"] is None
+    assert rep_layout["parsed"]["needs_next"]
 
-    # Explicit OCR exit/advance button (`ホームへ`) is preferred over the fallback coordinate.
     with_explicit_btn = View(
         [
             *[El(kind=k, box=tuple(b), text=t) for k, t, b in raw_items],
@@ -7680,11 +7658,8 @@ def test_week_schedule_two_tap_confirmation_resists_stat_ocr_flicker():
     assert rep_sel["planned_tap"]["label"] == "Vi.レッスン"
 
 
-def test_generated_memory_detail_excludes_conversion_and_falls_back_to_next(monkeypatch):
-    """Fix 6: Generated memory detail screen never targets `メモリー変換` / `メモリーー覧`,
-    prefers bottom `次へ`/`完了`/`ホームへ`, and falls back to `PRODUCE_COMPLETE_NEXT_POINT`
-    when OCR misses `次へ`.
-    """
+def test_generated_memory_detail_excludes_conversion_and_unverified_next(monkeypatch):
+    """A generated memory can advance only on a verified control."""
     guard = ProduceGuard()
 
     for bad in ("メモリー変換", "メモリーー覧 / メモリ変換", "メモリー一覧", "メモリーー覧", "削除", "お気に入り"):
@@ -7711,15 +7686,8 @@ def test_generated_memory_detail_excludes_conversion_and_falls_back_to_next(monk
     st = produce.ProduceState(run_id="t-mem-detail-fallback", post_produce=True)
     rep = produce.scout_scene(no_next_mem_detail, st, guard=guard)
     assert rep["screen"] == "result"
-    assert rep["recommendation"]["action"] == "advance_result"
-    assert rep["planned_tap"] is not None
-    assert rep["planned_tap"]["label"] == "次へ"
-    assert rep["planned_tap"]["point"] == list(produce.PRODUCE_COMPLETE_NEXT_POINT)
-    assert guard.check_tap(
-        no_next_mem_detail,
-        rep["planned_tap"]["label"],
-        rep["planned_tap"]["reason"],
-    )["decision"] == "allow"
+    assert rep["recommendation"]["action"] == "wait_result"
+    assert rep["parsed"]["needs_next"] and rep["planned_tap"] is None
 
     # 2. Live generated memory detail screen with `メモリー変換` + `メモリーー覧` + `次へ`:
     #    even if Rust `parse_result_screen` returns `メモリー変換` as `done_el`,

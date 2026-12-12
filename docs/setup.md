@@ -515,6 +515,8 @@ Run `cd server && uv run --no-sync --with pytest --with httpx2 -- python -m pyte
 
 **Drink targeting checks.** From `server/`, run `GK_DATA="$PWD/../data" uv run --no-sync --with pytest --with httpx2 -- python -m pytest -q tests/agent/test_road_drink_targets.py tests/agent/test_road.py -k drink` with the exam extension built. The optional saved-frame cases use the drink icon catalogue and `$GK_DATA/shots/produce/{22_lesson_battle_hud,37_week10_midterm_hud}.jpg` and `$GK_DATA/produce/reviews/20261212-105104-t5.jpg`. Missing captures skip those cases. A live pile-picker refusal leaves the drink unused. See [display evidence](display.md#p-drink-location-and-confirmation) before enabling it.
 
+From the project root run `cd server && uv run --no-sync --with pytest --with httpx2 -- python -m pytest -q tests/agent/test_result_evidence.py tests/agent/test_produce.py tests/agent/test_final_retry.py -k "photo or memory or result or retry or reward"`. The isolated result check uses a synthetic orange control plus the actual photo-screen wording. No saved memory or live controller is required.
+
 Deploy `server/gk/agent/card_change.py` with `produce.py`. Check the guarded preview and receipt with `cd server && uv run --no-sync --with pytest -- python -m pytest -q tests/agent/test_change_receipt.py tests/agent/test_produce.py -k "change or replacement or receipt"`.
 
 For sequential supply rewards deploy `server/gk/agent/supply.py` and `server/gk/agent/refs/rewards/supply-{gold,rainbow}.png` alongside `produce.py`. Run `cd server && uv run --no-sync --with pytest -- python -m pytest -q tests/agent/test_supply.py tests/agent/test_produce.py -k "supply or katsudo"`. The optional shifted-frame test uses `data/shots/produce/45_week13_katsudo_shikyu.jpg`.
