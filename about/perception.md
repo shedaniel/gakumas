@@ -29,7 +29,7 @@ Rather than hardcoding brittle per-screen templates, `vision.py` turns every fra
 |---|---|
 | `text` / `timer` | RapidOCR lines (`timer` matches `H:MM:SS` patterns) |
 | `button` | Flat-filled shapes or closed outlines around text, tagged `primary`, `secondary`, or `dim` |
-| `icon` | Circular icons (Hough circles) above short labels, or small non-text glyph matches in `refs/` (home, back, menu, `もっとみる`) |
+| `icon` | Circular icons (Hough circles) above short labels, small non-text glyph matches in `refs/` (home, back, menu, `もっとみる`), or the 所持スキルカード grid/list toggle (`view-grid` / `view-list`) |
 | `badge` | Saturated red notification dots attached to the nearest button or icon |
 | `dialog` | Wide white panels under a saturated header band |
 | `tile` | Square inventory/P図鑑 grid tiles, including selection-bracket detection and lock/dimmed states |
