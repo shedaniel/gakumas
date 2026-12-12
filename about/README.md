@@ -61,6 +61,7 @@ Read any component on its own—each page explains what it does, how it works, a
 | [Agitato final timing](agitato-activation.md) | What early 最高傑作 contributes and whether reserving 好調 or a drink improves the grade. |
 | [Agitato support receipts](agitato-supports.md) | The six equipped supports, fixed bonuses, observed triggers and lesson sensitivity. |
 | [Agitato criteria and turn order](agitato-criteria.md) | Idol-specific exam weights, the Dance shortfall and paired week 16 choices. |
+| [Agitato search comparison](agitato-search.md) | What changes when the same deals use the fast policy or search. |
 | [手毬 video ledger](hajime-video-ledger.md) | All 18 weeks of 愛幸P’s 23,565 run, with timestamps, lesson rewards and growth sources. |
 | [Agitato memory review](agitato-memory-review.md) | Which of 177 memories can help before W10 and what each choice displaces in the final. |
 | [Agitato weekly stats](agitato-week-ledger.md) | Recorded progression, simulation controls and comparable per-lesson gains for 手毬 and 麻央. |
