@@ -1705,6 +1705,16 @@ Search runs use `search_deals` (2) pick deals; results are cached per (formation
 
 The old model hid every card its effect classifier did not call 好調 (国民的アイドル, 存在感, 仕切り直し) and over-offered the ones it did (魅惑のパフォーマンス, エキサイト, ペース配分, 天賦の才 at 91–98 %). Now an SSR is offered by W17 in 9–44 % of runs: 国民的アイドル most (it is in the 好調 授業 / おでかけ pool, where the emulator mostly picks 好調), 至高のエンタメ least (集中 pool only). An SR such as シュプレヒコール or 存在感 is still offered in about 80 % of runs but taken in a third to a half, and its upgraded or customised copy only by memory. The legend cards are offered in 97 % of runs (every passed midterm).
 
+**Fixture run after the review fixes** (2026-12-12, branch `t3/loadout-fixes` on `3c757b1`: offer model, StatPlanner, PLv 60; defaults: first rung 6, rungs 3, 48 held-out seeds per confirmation, 1 swap round, 128 exam rollouts; on the shared 12-core box at load ≈ 25 with `cargo test --workspace` running alongside): 2772 search + 192 final runs in 2671 s (the run before the StatPlanner merge, on an idler box: 2526 + 192 in 1192 s). Winner: `s_card-2-0057` 威風堂々・お昼寝タイム Lv50, `s_card-3-0003` お姉ちゃんに任せなさい！ Lv40, `s_card-3-0041` キラキラして綺麗～っ！ Lv60, `s_card-3-0100` 私たちも成長していくぞ！ Lv60, `s_card-3-0111` 小悪魔になっちゃえ♪ Lv60; memories #1 シュプレヒコール+, #0 魅惑のパフォーマンス, #4 存在感+, #9 仕切り直し+. Held-out confirmations: memory takes +1737 ± 396, +915 ± 394, +10 ± 343 (taken: positive, and an empty slot is worth nothing), +626 ± 376; the swap round's pick (`s_card-3-0003` → `s_card-3-0087`, +619 ± 402 on its race seeds) gave −154 ± 434 on fresh seeds and was refused, so the winner is the forward-selection formation. On 64 fresh seeds:
+
+| formation | 評価値 mean ± s.e. | p10 / p50 / p90 | Midterm | Final | final score | Vo / Da / Vi (sum) | deck |
+|---|---|---|---|---|---|---|---|
+| winner | 15740 ± 257 | 13114 / 15786 / 18115 | 100 % | 72 % | 200.5k | 991 / 1460 / 2191 (4642) | 22.3 |
+| pre-swap (no swap accepted: same) | 15740 ± 257 | | | | | | |
+| agitato-live | 13485 ± 275 | 11444 / 13348 / 15883 | | 50 % | 148.9k | 1034 / 1200 / 1880 (4113) | 21.1 |
+
+Paired winner − agitato-live **+2255 ± 328** (W/T/L 52/0/12); winner − pre-swap 0. Sanity: SP-rate cards Vo/Da/Vi 1/1/3 (+28 / 28 / 77 %); of the human memory cards it took シュプレヒコール and 仕切り直し and left 国民的アイドル and 至高のエンタメ. The first version of the confirmation gave up a memory slot after one refusal and left two slots empty (2 memories, +819 ± 312 over the preset before the StatPlanner); the race's next picks are now tried too.
+
 ## Produce emulator results
 
 `produce_sim` (docs/setup.md, Produce emulator; code: `gk-produce` `sim.rs`) on 葛城リーリヤ【Agitato】 with the three Challenge P-items, `q_v2.npz`, `--runs 50 --deals 8 --seed 42`. The tables below predate the loadout change (Produce loadouts), which reseeds the streams per week and removes support-event / idol-own cards from the offer pools, so reruns give other absolute numbers.
