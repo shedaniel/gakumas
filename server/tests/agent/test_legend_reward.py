@@ -77,3 +77,74 @@ def test_legend_matches_preview_and_modal_not_background(monkeypatch):
     modal.all("text")[0].text = names[2]
     assert not produce.scout_scene(modal, s)["planned_tap"]
     assert names[0] not in s.deck
+
+
+def test_confirmed_repeatable_banner_counts_once_and_separate_picks_still_count():
+    s = produce.ProduceState("test", idol=IDOL, week=15, dry_run=False)
+    card = "始まりの合図+"
+    for count in (1, 2):
+        before = list(s.deck)
+        s.add_card(card)
+        event = {"screen": "card_pick", "week": 15, "offer_deck": before,
+                 "recommendation": {"action": "confirm_card", "pick": card},
+                 "planned_tap": {"label": "受け取る"}}
+        s.history.append(event)
+        assert legend_reward.is_receipt(s, card) and not legend_reward.is_receipt(s, "始まりの合図")
+        s.history.append({"week": 15, "screen": "popup_reward",
+                          "recommendation": {"acquired_card": card, "receipt_only": True}})
+        assert legend_reward.is_receipt(s, card) and s.deck.count(card) == count
+        s.history.append({"screen": "week_schedule", "week": 15})
+        assert not legend_reward.is_receipt(s, card)
+
+
+def test_w16_complete_opening_proves_one_duplicate_only(tmp_path):
+    receipt = next((CONFIG.data/"produce/runs").glob("20261212-165708-*Agitato*.json"), None)
+    trace = next((CONFIG.data/"road/traces").glob("*1797094067.config.json"), None)
+    if not receipt or not trace:
+        pytest.skip("requires W15 receipt and W16 opening")
+    snapshot = json.loads(receipt.read_text())
+    for source in [*snapshot["campaign_sources"], snapshot["run_id"]]:
+        (produce.runs_dir(tmp_path)/(source+".json")).symlink_to((receipt.parent/(source+".json")).resolve())
+    folder = tmp_path/"road/traces"
+    folder.mkdir(parents=True)
+    opening = json.loads(trace.read_text())
+    for complete, count in [(False, 26), (True, 25)]:
+        opening["deck_read"]["complete"] = complete
+        (folder/trace.name).write_text(json.dumps(opening))
+        restored = produce.ProduceState("isolated", idol=IDOL, dry_run=True)
+        campaign_state.restore(tmp_path, restored, expected_id=receipt.stem)
+        assert len(restored.deck) == count and restored.deck.count("始まりの合図+") == count-24
+        assert restored.deck.count("楽観的+") == 2
+        assert restored.challenge_triggers["cards_acquired"] == count-8
+        assert restored.challenge_triggers["every3"] == 5
+    restored.add_card("始まりの合図+")
+    assert restored.deck.count("始まりの合図+") == 2
+    restored.dry_run = False
+    produce.save_run(tmp_path, restored)
+    another = produce.ProduceState("next", idol=IDOL, dry_run=True)
+    campaign_state.restore(tmp_path, another, expected_id=restored.run_id)
+    assert another.deck == restored.deck
+
+
+def test_archived_upgrade_badges_before_ranking_and_after_receipt(monkeypatch):
+    root = CONFIG.data/"produce/reviews/20261212-101537-offers"
+    files = [root / (stamp+".json") for stamp in ["1797071226529", "1797073494213", "1797073498551"]]
+    if not all(p.is_file() for p in files):
+        pytest.skip("requires captured allowance and lesson offers")
+    def capture(path):
+        raw = json.loads(path.read_text())
+        return View.parse(raw.get("payload", raw))
+    s = produce.ProduceState("test", idol=IDOL, week=4, dry_run=False)
+    def rank(state, cp, names, deals, view):
+        assert names == ["気合十分！+", "演出計画", "静かな意志+"]
+        return [produce.produce_pick.PickEval(names[-1], 100., 10., .6, 1.)], None
+    monkeypatch.setattr(produce, "_card_offer_decision", rank)
+    chosen = produce.scout_scene(capture(files[0]), s)
+    assert chosen["recommendation"]["pick"] == "静かな意志+"
+    before = list(s.deck)
+    selected = produce.scout_scene(capture(files[1]), s)
+    assert selected["recommendation"]["pick"] == "大声援+"
+    s.add_card("大声援+")
+    s.history.append(dict(selected, week=4, offer_deck=before))
+    earned = produce.scout_scene(capture(files[2]), s)
+    assert earned["recommendation"]["receipt_only"] and s.deck.count("大声援+") == 1

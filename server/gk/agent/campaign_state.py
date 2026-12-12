@@ -193,6 +193,63 @@ def _repair_legacy_deck(data, lineage, state):
             "confidence": "matched_opening_counts", "upgrade_provenance": "observed_in_battle"}
 
 
+def _verified_banner_duplicate(data, lineage, state):
+    """A complete later opening must independently prove one exact excess copy."""
+    if (lineage[-1].get("resume_evidence") or {}).get("duplicate_receipt"):
+        return None
+
+    def bases(cards):
+        return Counter(resolve.card_key(c).removesuffix("+") for c in cards)
+
+    for i in range(len(lineage)-1, 0, -1):
+        segment = lineage[i]
+        events = segment.get("history", [])
+        spec = segment.get("last_battle_spec") or {}
+        if spec.get("kind") != "lesson" or not spec.get("turn_type") or not spec.get("turns"):
+            continue
+        for pick, receipt in zip(events, events[1:]):
+            selected = pick.get("recommendation") or {}
+            popup = receipt.get("recommendation") or {}
+            before, name = pick.get("offer_deck"), selected.get("pick")
+            if (not name or not before or selected.get("action") != "confirm_card" or selected.get("legend")
+                    or popup.get("acquired_card") != name or popup.get("receipt_only")
+                    or pick.get("screen") != "card_pick" or receipt.get("screen") != "popup_reward"
+                    or not pick.get("planned_tap") or not receipt.get("planned_tap")
+                    or pick.get("week") != receipt.get("week") or not receipt.get("ts")
+                    or Counter(segment["deck"]) != Counter([*before, name, name])
+                    or state.deck.count(name) != before.count(name)+2):
+                continue
+            for path in (data / "road" / "traces").glob("*-produce-lesson-*.config.json"):
+                try:
+                    cfg = json.loads(path.read_text())
+                    if (not receipt["ts"] < cfg["saved"] <= segment["updated_at"]
+                            or cfg["idol"] != segment["idol"] or not cfg.get("is_lesson")
+                            or cfg["turns"] != [spec["turn_type"]]*spec["turns"]
+                            or cfg["deck_read"].get("complete") is not True):
+                        continue
+                    opening = _opening(cfg)
+                except (KeyError, OSError, ValueError, TypeError):
+                    continue
+                if not opening or bases(opening) != bases([*before, name]):
+                    continue
+                # Replay only an unbroken series of net acquisitions. Require
+                # the parent and logged Challenge counters to agree on that delta.
+                prior = lineage[i-1]
+                old = prior["challenge_triggers"]
+                actual = state.challenge_triggers
+                recorded = segment["challenge_triggers"]
+                growth = len(segment["deck"])-len(prior["deck"])
+                if (growth < 2 or recorded["cards_acquired"] != old["cards_acquired"] + growth
+                        or any(old.get(k) != recorded.get(k) for k in ("slot1", "school_end", "every3"))
+                        or actual.get("cards_acquired", 0) < recorded["cards_acquired"]):
+                    continue
+                state.deck.remove(name)
+                actual["cards_acquired"] -= 1
+                return {"segment": segment["run_id"], "card": name, "opening": path.name,
+                        "count": len(opening)}
+    return None
+
+
 def restore(data_dir: Path, target, *, expected_id: str | None = None, interrupted_battle: bool = False):
     """Restore the exact latest matching live segment. Raise before changing
     target if any required identity, boundary or lineage check fails."""
@@ -221,6 +278,7 @@ def restore(data_dir: Path, target, *, expected_id: str | None = None, interrupt
     restored = ProduceState.from_dict(latest)
     from gk.agent import legend_reward
     correction = legend_reward.repair_duplicate(lineage, restored)
+    banner = _verified_banner_duplicate(data_dir, lineage, restored)
     proof = None
     if latest.get("campaign_origin") and not latest.get("campaign_parent"):
         proof = _repair_legacy_deck(data_dir, lineage, restored)
@@ -249,6 +307,8 @@ def restore(data_dir: Path, target, *, expected_id: str | None = None, interrupt
         "drinks": "await_battle_read" if interrupted_battle else "persisted",
         "challenge_triggers": "saved_counters_only",
     }
+    if banner or (latest.get("resume_evidence") or {}).get("duplicate_receipt"):
+        target.resume_evidence["duplicate_receipt"] = banner or latest["resume_evidence"]["duplicate_receipt"]
     if correction:
         target.resume_evidence["unique_receipt"] = correction
         target.resume_evidence["challenge_triggers"] = "replayed_single_receipt"

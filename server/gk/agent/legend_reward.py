@@ -111,5 +111,16 @@ def repair_duplicate(lineage, state):
 
 
 def is_receipt(state, name):
-    last = _last(state)
-    return last.get("action") == "receive_legend" and last.get("pick") == name
+    # A second independently confirmed pick of the same repeatable card
+    # is legitimate. Only its immediately following receipt is redundant.
+    events = state.history or state.prior_history
+    if not events or events[-1].get("week") != state.week:
+        return False
+    prev = events[-1]
+    rec = prev.get("recommendation") or {}
+    if rec.get("receipt_only") and rec.get("acquired_card") == name:
+        return True
+    return bool(prev.get("planned_tap") and rec.get("pick") == name and (
+        rec.get("action") == "receive_legend" or (
+            rec.get("action") == "confirm_card" and not rec.get("legend")
+            and prev.get("offer_deck") and state.deck.count(name) == prev["offer_deck"].count(name)+1)))

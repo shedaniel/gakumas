@@ -4060,6 +4060,25 @@ def scout_scene(
         result["parsed"] = cp.to_dict()
         if legend := legend_reward.card_grid(v, st, cp, result, deals):
             return legend
+        if cp.confirm_el and _clean(cp.confirm_el.text) == "受け取る":
+            from gk.agent import shop_target
+            cp.candidates = shop_target.with_badges(v, cp.candidates)
+            result["parsed"] = cp.to_dict()
+            # A just-earned card can cover the old offers while the disabled
+            # receive button is still visible. Never rank this receipt as a new offer.
+            tiles = [e for e in v.all("tile") if e.tile_class == "card"]
+            if cp.confirm_el.state == "dim" and len(tiles) == 1 and not v.dialog:
+                seen = [e for e in v.elements if e.kind in ("text", "button") and e.state != "dim"
+                        and (n := resolve.rules_canonical("card", e.text))
+                        and n.removesuffix("+") == resolve.card_key(tiles[0].text).removesuffix("+")
+                        and legend_reward.is_receipt(st, n)]
+                if len(seen) == 1:
+                    result.update(screen="popup_reward",
+                                  recommendation={"action": "dismiss_popup", "receipt_only": True,
+                                                  "acquired_card": resolve.card_key(seen[0].text)},
+                                  planned_tap={"label": seen[0].text, "point": list(seen[0].centre),
+                                               "reason": "advance matching earned card receipt"})
+                    return result
         cand_names = [c.name for c in cp.candidates]
         confirm_is_acquire = cp.confirm_el is not None and _is_acquire_confirm_text(cp.confirm_el.text)
         # Real 2-step card picker: once a card is selected, `受け取る` or `獲得` turns `primary` (orange),

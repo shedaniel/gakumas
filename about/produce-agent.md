@@ -185,3 +185,9 @@ At Week 13 the shop suggested removing 眠気 but the grid showed only 15 distin
 The shop forecast compares holding points with affordable purchases and deletions when a known card-count reward could activate. It shows how the result changes if the remaining lessons and classes add fewer cards than expected. It does not count unobserved rewards as guaranteed.
 
 With the Week 13 deck, the medal required five more eligible cards. The remaining three scheduled rewards could bring the count only to 19. In an offline example with two offers costing 110 and 130 P, a budget of 230 P reached at most 20 cards. At 240 P both purchases and three eligible rewards reached 21. The forecast compares those cases without assuming every reward arrives. On the ranking screen, a delayed transition now leaves the controller waiting after one press of Next.
+
+### Week 17 decision after correcting the Week 15 reward
+
+The controller recorded 始まりの合図+ on confirmation and again on the receipt banner. Week 16 opened with 25 cards and only one copy. Adding トークタイム yielded 26 cards, including 20 R or better, one short of the medal. The inflated count had activated it in forecasts.
+
+The 32-deal candidate selection and 64-deal evaluation reproduced the original result exactly. With the extra copy, special guidance led by 425 ± 81 standard error. After correction, consultation scored 12,318, special guidance 12,065 and rest 11,845. The 253-point lead had a standard error of 160. The model would have waited for more evidence. Its consultation forecast prices known services only, because the shelf was hidden. These are simulated evaluations, not achieved scores.
