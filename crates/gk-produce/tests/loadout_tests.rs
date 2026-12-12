@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use gk_produce::loadout::{
-    Inventory, LoadoutSpec, build_loadout, plan_allows,
+    EventEffect, Inventory, LoadoutSpec, build_loadout, plan_allows,
 };
 use gk_produce::loadout_search::{SearchOptions, candidates, search_loadout};
 use gk_produce::sim::{ProduceSimConfig, ProduceSimEnv, SupportLoadout, simulate_produce_run};
@@ -177,6 +177,7 @@ fn tiny_search_completes_plan_legal() {
         swap_rounds: 1,
         final_runs: 2,
         search_deals: 1,
+        confirm_runs: 3,
         ..SearchOptions::default()
     };
     let report = search_loadout(
@@ -197,4 +198,107 @@ fn tiny_search_completes_plan_legal() {
     assert!(report.acquisition.iter().any(|r| r.card == "国民的アイドル"));
     let json = serde_json::to_string(&report).unwrap();
     assert!(json.contains("\"preset_slot\":20"));
+    // Memory takes and swaps are decided on fresh held-out seeds, not the race's.
+    for st in &report.steps {
+        if st.step.starts_with("support slot") {
+            assert!(st.confirm.is_none());
+            continue;
+        }
+        let Some(c) = &st.confirm else {
+            assert!(st.step.starts_with("swap") && st.chosen.is_none(), "{}", st.step);
+            continue;
+        };
+        assert_eq!(c.runs, 3, "{}", st.step);
+        if st.step.starts_with("memory") {
+            assert_eq!(st.chosen.is_some(), c.mean > 0.0, "{}", st.step);
+        } else {
+            assert_eq!(st.chosen.is_some(), c.mean > 1.645 * c.se && c.mean > 0.0, "{}", st.step);
+        }
+    }
+    // The winner is compared with the pre-swap formation on the final seeds.
+    assert_eq!(report.pre_swap_expected.runs, 2);
+    if report.swaps.is_empty() {
+        assert_eq!(report.delta_vs_pre_swap.mean, 0.0);
+        assert_eq!(report.pre_swap_expected, report.expected);
+    }
+}
+
+#[test]
+fn ocr_memory_plan_never_overrides_the_idol_card() {
+    let Some(env) = load_env() else {
+        eprintln!("skipping: no masterdata extract");
+        return;
+    };
+    let cats = env.catalogs.as_ref().unwrap();
+    let mut inv = Inventory::load(fixture_dir()).unwrap();
+    // Memory #6 is 倉本千奈 i_card-kcna-1-000 (ロジック); an OCR slip reads it as センス.
+    let m6 = inv.memories.memories.iter_mut().find(|m| m.idx == Some(6)).unwrap();
+    assert_eq!(m6.idol_card_id.as_deref(), Some("i_card-kcna-1-000"));
+    m6.plan = Some("センス".into());
+    let c = candidates(&env, cats, &inv, "センス");
+    assert!(c.memories.iter().all(|m| m.idx != 6), "a ロジック memory passed the センス filter");
+    assert!(c
+        .rejected
+        .iter()
+        .any(|r| r.label.contains("#6") && r.reason.contains("ロジック")));
+    let resolved = gk_produce::loadout::resolve_memory(
+        cats,
+        env.customs.as_ref(),
+        &env.cards,
+        |id| env.master.idols.get(id).map(|i| i.plan.clone()),
+        inv.memories.memories.iter().find(|m| m.idx == Some(6)).unwrap(),
+        6,
+    )
+    .unwrap();
+    assert_eq!(resolved.plan, "ロジック");
+    assert!(resolved.notes.iter().any(|n| n.contains("differs")), "{:?}", resolved.notes);
+}
+
+#[test]
+fn select_delete_event_deletes_best_card_and_fires_delete_triggers() {
+    let Some(env) = load_env() else {
+        eprintln!("skipping: no masterdata extract");
+        return;
+    };
+    let cats = env.catalogs.as_ref().unwrap();
+    let inv = Inventory::load(fixture_dir()).unwrap();
+    let c = candidates(&env, cats, &inv, "センス");
+    let pick = |id: &str| c.supports.iter().find(|s| s.id == id).cloned().unwrap();
+    // s_card-3-0020 Lv40: event 3 「スキルカードを選択して削除」 (search p_card_search-deck_all);
+    // s_card-3-0064: 「スキルカード削除時、ビジュアル上昇+11」.
+    let spec = LoadoutSpec { supports: vec![pick("s_card-3-0020"), pick("s_card-3-0064")], memories: vec![] };
+    let mut lo = build_loadout(cats, &spec, "センス").unwrap();
+    let ev3 = lo
+        .events
+        .iter()
+        .find(|e| e.source == "support:s_card-3-0020" && e.number == 3)
+        .expect("event 3 at Lv40");
+    assert_eq!(ev3.effects, vec![EventEffect::DeleteSelect]);
+    assert!(lo.events.iter().all(|e| !e.effects.contains(&EventEffect::DeleteTrouble)));
+    // Only the delete event, moved to the first window so it fires early.
+    let mut ev = ev3.clone();
+    ev.number = 1;
+    lo.events = vec![ev];
+    let cfg = ProduceSimConfig {
+        support: Some(lo),
+        deals: 1,
+        exam_rollouts: Some(8),
+        lesson_rollouts: Some(4),
+        ..ProduceSimConfig::default()
+    };
+    let mut seen = false;
+    for seed in 1..8 {
+        let r = simulate_produce_run(&env, &cfg, None, seed).unwrap();
+        let Some(fired) = r.support_events.iter().find(|e| e.source == "support:s_card-3-0020") else {
+            continue;
+        };
+        assert_eq!(fired.deleted.len(), 1, "a free choice deletes one card");
+        assert!(r
+            .trigger_fires
+            .iter()
+            .any(|(src, text, n)| src == "support:s_card-3-0064" && text.contains("削除時") && *n >= 1));
+        seen = true;
+        break;
+    }
+    assert!(seen, "the event never fired");
 }

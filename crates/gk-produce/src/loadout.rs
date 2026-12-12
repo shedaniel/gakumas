@@ -234,6 +234,10 @@ pub struct MasterCardRow {
     /// The card's text lines (the family pools of the offer model read them).
     #[serde(default, deserialize_with = "null_default")]
     pub lines: Vec<String>,
+    /// `unlockProducerLevel`: a produce offers the card only from this producer level on
+    /// (0 in an extract older than this field: treated as always unlocked).
+    #[serde(default, deserialize_with = "null_default")]
+    pub unlock_plv: u32,
 }
 
 /// The id segment that tells where a skill card comes from: `act` / `men` (the random reward
@@ -292,6 +296,14 @@ impl MasterCardIndex {
             .filter(|(id, _)| is_offer_pool_id(id))
             .map(|(_, r)| r.name.clone())
             .collect()
+    }
+
+    /// Producer level the base card called `name` needs before a produce offers it (0 = any).
+    pub fn unlock_plv_of(&self, name: &str) -> u32 {
+        self.id_by_name
+            .get(name.trim_end_matches('+'))
+            .and_then(|id| self.by_id.get(id))
+            .map_or(0, |r| r.unlock_plv)
     }
 
     /// Text lines of the base card called `name`.

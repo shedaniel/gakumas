@@ -1315,6 +1315,17 @@ pub struct ProduceSimConfig {
     /// Rollouts per decision in lessons (`None`: `deals · 2` clamped to 16–48).
     #[serde(default)]
     pub lesson_rollouts: Option<usize>,
+    /// Producer level (プロデューサーLv): cards whose `unlockProducerLevel` is above it are never
+    /// offered (e.g. 天賦の才 70, 精神統一 74). Default `DEFAULT_PRODUCER_LEVEL`.
+    #[serde(default = "default_producer_level")]
+    pub producer_level: u32,
+}
+
+/// The user's producer level (2026-12-12).
+pub const DEFAULT_PRODUCER_LEVEL: u32 = 60;
+
+fn default_producer_level() -> u32 {
+    DEFAULT_PRODUCER_LEVEL
 }
 
 impl Default for ProduceSimConfig {
@@ -1332,6 +1343,7 @@ impl Default for ProduceSimConfig {
             record_trace: false,
             exam_rollouts: Some(128),
             lesson_rollouts: None,
+            producer_level: DEFAULT_PRODUCER_LEVEL,
         }
     }
 }
@@ -1409,6 +1421,9 @@ pub struct ProduceRunResult {
     /// Support events as they fired, with the cards they deleted.
     #[serde(default)]
     pub support_events: Vec<SupportEventFired>,
+    /// How often each loadout map trigger fired (`source`, `text`, count; fired ones only).
+    #[serde(default)]
+    pub trigger_fires: Vec<(String, String, u32)>,
 }
 
 /// A support event that fired (`ProduceRunResult.support_events`).
@@ -1614,7 +1629,9 @@ impl CardPools {
         cards: &BTreeMap<String, Card>,
         master: &ProduceMaster,
         index: Option<&MasterCardIndex>,
+        producer_level: u32,
     ) -> Self {
+        let unlocked = |name: &str| index.is_none_or(|ix| ix.unlock_plv_of(name) <= producer_level);
         let mut sig_cards: HashSet<String> = HashSet::new();
         for idol in master.idols.values() {
             if !idol.signature_card_name.is_empty() {
@@ -1643,6 +1660,10 @@ impl CardPools {
             if pool_names.as_ref().is_some_and(|p| !p.contains(name.as_str())) {
                 continue;
             }
+            // Not unlocked at this producer level.
+            if !unlocked(name) {
+                continue;
+            }
             let Some(ri) = rarity_slot(&card.rarity) else {
                 continue;
             };
@@ -1665,6 +1686,7 @@ impl CardPools {
                 list.iter()
                     .map(|c| c.name.clone())
                     .filter(|n| cards.get(n).is_some_and(|c| c.plan == plan || c.plan == "フリー"))
+                    .filter(|n| unlocked(n))
                     .collect()
             })
             .unwrap_or_default();
@@ -3794,7 +3816,14 @@ pub fn simulate_produce_run(
         }
     }
 
-    let card_pools = CardPools::build(&info.plan, &info.family, &env.cards, &env.master, env.card_index.as_ref());
+    let card_pools = CardPools::build(
+        &info.plan,
+        &info.family,
+        &env.cards,
+        &env.master,
+        env.card_index.as_ref(),
+        config.producer_level,
+    );
     let drink_pools = DrinkPools::build(&info.plan, &env.drinks);
 
     let mut week_params = config.week_params;
@@ -4005,6 +4034,14 @@ pub fn simulate_produce_run(
     );
     let eval_score = eval_breakdown.total;
     let grade = grade_for_eval(eval_score).to_string();
+    let trigger_fires: Vec<(String, String, u32)> = sim
+        .support
+        .triggers
+        .iter()
+        .zip(&sim.trig_counts)
+        .filter(|(_, n)| **n > 0)
+        .map(|(t, n)| (t.source.clone(), t.text.clone(), *n))
+        .collect();
 
     Ok(ProduceRunResult {
         seed,
@@ -4032,6 +4069,7 @@ pub fn simulate_produce_run(
         acquisitions: sim.acquisitions,
         offers: sim.offers,
         support_events: sim.support_events,
+        trigger_fires,
     })
 }
 
@@ -4237,7 +4275,7 @@ mod offer_tests {
             eprintln!("skipping: no masterdata extract");
             return;
         };
-        let pools = CardPools::build("センス", "parameter_buff", &env.cards, &env.master, env.card_index.as_ref());
+        let pools = CardPools::build("センス", "parameter_buff", &env.cards, &env.master, env.card_index.as_ref(), 999);
         let pool = env.offer_pool.as_ref().unwrap();
         let mut rng = Rng::seed_from_u64(1);
         let n = 6000;
@@ -4290,7 +4328,7 @@ mod offer_tests {
             eprintln!("skipping: no masterdata extract");
             return;
         };
-        let pools = CardPools::build("センス", "parameter_buff", &env.cards, &env.master, env.card_index.as_ref());
+        let pools = CardPools::build("センス", "parameter_buff", &env.cards, &env.master, env.card_index.as_ref(), 999);
         let held = vec!["魅惑のパフォーマンス+".to_string()];
         assert!(env.cards["魅惑のパフォーマンス"].unique);
         let mut rng = Rng::seed_from_u64(2);
@@ -4303,5 +4341,41 @@ mod offer_tests {
         assert!(legends.contains(&"舞台の支配者".to_string()));
         let with_one = vec![legends[0].clone()];
         assert!(pools.legend_offer(&with_one, &env.cards, 1).is_empty());
+    }
+
+    #[test]
+    fn offer_pools_respect_producer_level() {
+        let Some(env) = load_env() else {
+            eprintln!("skipping: no masterdata extract");
+            return;
+        };
+        let ix = env.card_index.as_ref().expect("card index");
+        if ix.unlock_plv_of("天賦の才") == 0 {
+            eprintln!("skipping: cards.json predates unlock_plv (rerun tools/exam/masterdata.py)");
+            return;
+        }
+        assert_eq!(ix.unlock_plv_of("天賦の才"), 70);
+        let all = |p: &CardPools| -> HashSet<String> {
+            p.by_rarity.iter().chain(p.by_family.values().flatten()).flatten().cloned().collect()
+        };
+        let at = |plv| CardPools::build("センス", "parameter_buff", &env.cards, &env.master, Some(ix), plv);
+        let (p60, p99) = (all(&at(60)), all(&at(99)));
+        for locked in ["天賦の才", "精神統一"] {
+            assert!(p99.contains(locked), "{locked} unlocked at 99");
+            assert!(!p60.contains(locked), "{locked} needs a higher producer level than 60");
+        }
+        assert!(p60.iter().all(|n| ix.unlock_plv_of(n) <= 60));
+        assert!(p60.contains("魅惑のパフォーマンス"));
+        // Every offer of a PLv 60 run is unlocked at 60.
+        let cfg = ProduceSimConfig {
+            deals: 1,
+            exam_rollouts: Some(8),
+            lesson_rollouts: Some(4),
+            ..ProduceSimConfig::default()
+        };
+        assert_eq!(cfg.producer_level, 60);
+        let r = simulate_produce_run(&env, &cfg, None, 3).unwrap();
+        assert!(!r.offers.is_empty());
+        assert!(r.offers.iter().all(|o| ix.unlock_plv_of(&o.card) <= 60), "{:?}", r.offers);
     }
 }

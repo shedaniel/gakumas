@@ -63,6 +63,7 @@ struct CliArgs {
     rungs: usize,
     swap_rounds: usize,
     confirm_runs: usize,
+    plv: u32,
     noise_study: bool,
     noise_base: String,
     noise_swaps: usize,
@@ -99,6 +100,7 @@ OPTIONS:
     --compare-hp-opt         Run CRN-paired A/B comparison (baseline vs BattleUtility + v_hp)
     --exam-rollouts <N>      Search rollouts per decision in the midterm and final (default: 128)
     --lesson-rollouts <N>    Search rollouts per decision in lessons (default: deals x 2, 16-48)
+    --plv <N>                Producer level: cards unlocked above it are never offered (default: 60)
     --dump <PATH>            Write every run (week trace + per-exam ExamTrace) as JSON lines to PATH
 
 LOADOUT SEARCH (support cards + memories from the scraped inventory):
@@ -106,7 +108,7 @@ LOADOUT SEARCH (support cards + memories from the scraped inventory):
     --inventory <DIR>        Inventory dir with supports.json / memories.json
                              (default: $GK_DATA/inventory)
     --rental-support <SPEC>  Also equip a rental support: <id>[:level[:limit_break]]
-    --first-rung <N>         Seeds per candidate in the first racing rung (default: 4)
+    --first-rung <N>         Seeds per candidate in the first racing rung (default: 6)
     --rungs <N>              Racing rungs, top third kept per rung, seeds x3 (default: 3)
     --swap-rounds <N>        Single-swap refinement rounds (default: 1)
     --confirm-runs <N>       Fresh held-out seeds re-racing each memory take / swap (default: 48)
@@ -141,10 +143,11 @@ fn parse_args() -> Result<CliArgs, String> {
         rental_support: None,
         final_runs: 64,
         search_deals: 2,
-        first_rung: 4,
+        first_rung: 6,
         rungs: 3,
         swap_rounds: 1,
         confirm_runs: 48,
+        plv: gk_produce::sim::DEFAULT_PRODUCER_LEVEL,
         noise_study: false,
         noise_base: NOISE_BASE.to_string(),
         noise_swaps: 3,
@@ -175,7 +178,7 @@ fn parse_args() -> Result<CliArgs, String> {
             | "--data-dir" | "--rules-dir" | "--preset" | "--dump" | "--exam-rollouts" | "--lesson-rollouts"
             | "--inventory" | "--rental-support" | "--final-runs" | "--search-deals" | "--first-rung"
             | "--rungs" | "--swap-rounds" | "--out" | "--confirm-runs" | "--noise-base"
-            | "--noise-swaps") => {
+            | "--noise-swaps" | "--plv") => {
                 i += 1;
                 let val = args
                     .get(i)
@@ -220,6 +223,9 @@ fn parse_args() -> Result<CliArgs, String> {
                     "--rental-support" => cfg.rental_support = Some(val.clone()),
                     "--out" => cfg.out = Some(PathBuf::from(val)),
                     "--noise-base" => cfg.noise_base = val.clone(),
+                    "--plv" => {
+                        cfg.plv = val.parse().map_err(|e| format!("invalid --plv `{val}`: {e}"))?;
+                    }
                     "--final-runs" | "--search-deals" | "--first-rung" | "--rungs"
                     | "--swap-rounds" | "--confirm-runs" | "--noise-swaps" => {
                         let n: usize = val
@@ -376,6 +382,7 @@ fn main() {
         record_trace: args.trace || args.dump.is_some(),
         exam_rollouts: args.exam_rollouts.or(ProduceSimConfig::default().exam_rollouts),
         lesson_rollouts: args.lesson_rollouts,
+        producer_level: args.plv,
         ..ProduceSimConfig::default()
     };
 

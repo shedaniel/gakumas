@@ -57,7 +57,7 @@ pub struct SearchOptions {
 impl Default for SearchOptions {
     fn default() -> Self {
         Self {
-            first_rung_runs: 4,
+            first_rung_runs: 6,
             rungs: 3,
             swap_rounds: 1,
             z_accept: 1.645,
