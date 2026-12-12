@@ -69,3 +69,5 @@ Both observed schedules scored lower than the fixed interleave. The difference b
 ## How the desktop planner uses growth
 
 The weekly planner now uses a complete growth row when the final setup or weekly schedule shows it twice for the current idol. Those percentages already include equipped bonuses. The planner passes them through once and keeps exam priorities separate. Partial readings and old saves fall back to the idol rates when no verified row exists. The W16 comparison uses a reconstruction to test the decision. It does not backfill this historical run or make an assumed formation count as equipped.
+
+In the second Agitato run, Week 7 had 755 Vocal, 260 Dance, 670 Visual and 19/36 HP. The controller missed the SP badge over Vocal. Replaying the image through the corrected detector identified only Vocal as SP and recovered the displayed 18.0%, 21.4% and 18.0% growth rates. With the same +90 lesson cap bonus the planner still ranked Dance first at 556.61, ahead of SP Vocal at 540.63 and Visual at 502.70. These are planning scores. The replay cannot tell us the actual outcome of the unplayed Vocal lesson.

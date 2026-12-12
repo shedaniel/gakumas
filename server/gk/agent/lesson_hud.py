@@ -4,6 +4,8 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
+from gk.agent.scene import El
+
 
 def lesson_boxes(frame: np.ndarray) -> dict[str, tuple[int, ...]]:
     """Require the circular white goal with its thin inner ring and a heart below the bar on its right."""
@@ -79,3 +81,46 @@ def lesson_turn(frame: np.ndarray, regions: dict, ocr: int | None) -> int | None
     if len(scores) < 2 or score < .80 or score - scores[1][0] < .15:
         return ocr
     return digit if ocr is None or ocr == digit else None
+
+
+def _sp_medallion(frame: np.ndarray, x: int, y: int, size: int) -> tuple[float, ...] | None:
+    """White-rimmed badge with a cool upper half, warm lower half and white lettering."""
+    h, w = frame.shape[:2]
+    r = round(.20 * size)
+    cx, cy = x - round(.01 * size), y - round(.03 * size)
+    if r < 6 or cx < r or cy < r or cx+r > w or cy+r > h:
+        return None
+    crop = frame[cy-r:cy+r, cx-r:cx+r]
+    hue, sat, val = cv2.split(cv2.cvtColor(crop, cv2.COLOR_BGR2HSV))
+    colour = (sat > 65) & (val > 180)
+    white = (sat < 70) & (val > 210)
+    yy, xx = np.ogrid[-r:r, -r:r]
+    dist = np.hypot(xx, yy) / r
+    inner = dist < .73
+    if (white[(dist > .74) & (dist < .91)].mean() > .34
+            and (colour & (hue >= 90) & (hue < 145))[inner & (yy < 0)].mean() > .38
+            and (colour & ((hue > 145) | (hue < 30)))[inner & (yy > 0)].mean() > .38
+            and white[(abs(yy) < .2*r) & (abs(xx) < .42*r)].mean() > .25):
+        return ((cx-r)/w, (cy-r)/h, 2*r/w, 2*r/h)
+    return None
+
+
+def schedule_sp_badges(frame: np.ndarray, labels: list[El]) -> dict[str, tuple[float, ...]]:
+    """Match each detected tile to one lesson label below it before inspecting the badge."""
+    if not isinstance(frame, np.ndarray) or frame.ndim != 3:
+        return {}
+    h, w = frame.shape[:2]
+    cs, _ = cv2.findContours(cv2.inRange(frame, (215, 215, 215), (255, 255, 255)),
+                             cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+    tiles = [(x, y, a, b) for c in cs for x, y, a, b in [cv2.boundingRect(c)]
+             if 1 < a/b < 1.3 and cv2.contourArea(c) > .87*a*b]
+    result = {}
+    for label in labels:
+        lx, ly = label.centre
+        matches = [(x, y, a) for x, y, a, b in tiles if abs(lx*w - (x+a/2)) < .25*a
+                   and 0 <= ly*h - (y+b) <= .4*a and .6*a < label.box[2]*w < 1.35*a]
+        if len(matches) == 1 and (badge := _sp_medallion(frame, *matches[0])):
+            if badge in result.values() or label.text in result:
+                return {}
+            result[label.text] = badge
+    return result

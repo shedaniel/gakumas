@@ -310,6 +310,8 @@ On the held W4 SP frame, the general exam crops read a phantom 1 remaining and t
 
 In W7 Dance, the third menu bar on a held 演出計画 frame had 76 bright pixels in a 26 × 4 box. Requiring 75% fill broke the inventory anchor. A 70% threshold retains all three aligned bars, the bag outline and its handle. Several orange parts of the illustration also passed the SELECT colour filter. Only a unique marker in the label band beneath the lifted card qualifies. This utility card showed a single remaining 90 and a preview HP of 17. Wait for deselection to read the actual values.
 
+W7 map OCR read the small SP badge above Vocal as 金. Looking for that text by itself would confuse unrelated labels. The badge’s white border, blue-purple upper half and pink lower half distinguish it from ordinary tile art. The same map placed 21.4% in a tall icon box and the other percentages in short text boxes. Their bounding boxes overlap within each row even though their centres differ.
+
 On December 12 at 18:43:40 JST the final setup logged turn 11 as Da. The 18:49:33 action read Da 924%, then 18:49:41 read Vi 924%. Rejecting the number for Vi still allowed its colour label to overwrite Da. The only multiplier matching 924% was Da, also the scheduled type. Keeping it restores the original Vo/Da/Vi counts of 3/4/5.
 
 The next W4 screen (19:53 JST) showed 4 turns remaining. Text OCR consistently omitted that white 4. Comparing its isolated shape with the existing in-game digit templates gave 0.901 for 4 and 0.172 for the runner-up. The anchored reader recovered turn 5, HP 21, shield 0 and 143 points (250 less 107 remaining). Use the same offline check with `data/produce/reviews/20261212-105104-t5.jpg`.

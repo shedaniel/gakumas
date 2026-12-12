@@ -46,12 +46,11 @@ def observation(v: View, idol: str) -> dict | None:
         return None
     rates = {}
     value_row = []
-    row_y = percentages[0][0].centre[1]
     right = 0.0
     for key, (e, text) in zip(AXES, percentages, strict=True):
         match = re.fullmatch(r"(\d{1,2}\.\d)%", text)
         x, y, width, height = e.box
-        if not match or x < right or abs(e.centre[1]-row_y) > height or width <= 0 or height <= 0:
+        if not match or x < right or width <= 0 or height <= 0:
             return None
         # Require a unique number immediately above each percentage. Exclude cap labels.
         anchors = [a for s, a in texts if re.fullmatch(r"\d{2,4}(?:/3000)?", s)
@@ -62,6 +61,9 @@ def observation(v: View, idol: str) -> dict | None:
         value_row.append(anchors[0])
         right = x + width
         rates[key] = float(match[1])
-    if any(abs(a.centre[1] - value_row[0].centre[1]) > a.box[3] for a in value_row):
-        return None
+    # Icon detections include more of the background than tightly boxed text.
+    # Require a common horizontal line through all three boxes in each row.
+    for row in (value_row, [e for e, _ in percentages]):
+        if max(a.box[1] for a in row) >= min(a.box[1] + a.box[3] for a in row):
+            return None
     return validated(dict(source=source, idol_id=info.id, growth_pct=rates), idol)

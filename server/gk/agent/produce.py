@@ -3609,9 +3609,30 @@ async def _verify_growth(r: Run, v: View, state: ProduceState) -> None:
         state.growth_reading = candidate
 
 
+async def _schedule_sp_view(r: Run, v: View) -> View:
+    """Attach measured icons only when the shared parser assigns them to the same tiles."""
+    from gk.agent.lesson_hud import schedule_sp_badges
+
+    if v.dialog or not hasattr(r, "frame") or not any("行動を選択" in e.text for e in v.elements):
+        return v
+    labels = [e for e in v.elements if re.fullmatch(r"(?:Vo|Da|Vi)\.?レッスン", norm(e.text), re.I)]
+    if not labels:
+        return v
+    try:
+        badges = schedule_sp_badges(await r.frame(), labels)
+    except (OSError, TimeoutError):
+        return v
+    if not badges:
+        return v
+    observed = View(v.elements + [El("icon", box, "SP") for box in badges.values()], v.ts)
+    original = {o.label for o in parse_week_status(v).options if o.sp}
+    enriched = {o.label for o in parse_week_status(observed).options if o.sp}
+    return observed if enriched == original.union(badges) else v
+
+
 async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, guard: ProduceGuard) -> dict[str, Any]:
     await _verify_growth(r, v, state)
-    report = scout_scene(v, state, deals=deals, guard=guard)
+    report = scout_scene(await _schedule_sp_view(r, v), state, deals=deals, guard=guard)
     previous, state.pending_delete = state.pending_delete, None
     rec = report.get("recommendation") or {}
     preview = report["screen"] == "delete_pick" and rec.get("action") == "confirm_delete"
