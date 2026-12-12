@@ -719,6 +719,28 @@ Run `nice -n 15 python3 tools/exam/agitato_levels.py` from the repository root u
 
 **Interrupted lesson diagnostics.** Deploy `road.py`, `battle_targets.py`, `pile_scan.py` and `produce.py` together. When a title is unreadable on the first pass, inspect the paired `$GK_DATA/road/traces/<trace-stem>.lift-<timestamp-ns>.jpg` and `.json` files for the actual preview before recovery. The JSON includes `meant`, the observed `slot_x` for diagnostics only, and the OCR `scene`. Verify with `cd server && GK_DATA="$PWD/../data" uv run --with pytest --with httpx2 -- python -m pytest -q tests/agent/test_w7_recovery.py tests/agent/test_resume_lesson.py tests/agent/test_shop_resume.py tests/agent/test_pile_scan.py tests/agent/test_battle_targets.py tests/agent/test_road.py`. Recovery uses the guarded controller exclusively. Never send the recorded point back to the game.
 
+### Check unattended Produce readiness
+
+Use the existing server environment, matching release extension, rules, master data and local archives. From the repository root with the cached pytest and httpx2 dependencies, run
+
+```bash
+(cd server && nice -n 19 uv run --offline --no-sync --with pytest --with httpx2 -- python ../tools/agent/produce_readiness.py)
+(cd server && GK_DATA="$PWD/../data" OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 RAYON_NUM_THREADS=1 GK_RUST_WORKERS=1 nice -n 19 uv run --offline --no-sync --with pytest --with httpx2 -- python -m pytest -q tests/agent/test_produce_readiness.py)
+```
+
+The first command runs selected tests on one worker. Exit 1 with BLOCKED is expected while progression is incomplete, even with pytest=0. The second tests the census, gates and archived controls. Restore the matching `data/produce/{runs,reviews}`, `data/road/traces`, `data/shots/produce` and `data/zukan` from the archive. The Week 16 tests use segment 165708, `20261212-w16post{,2}.json` and the drink delay controls use `20261212-{w18drink3,drinkobs-10554,w18t6}.{json,jpg}` under reviews. Missing or skipped checks cannot qualify. Neither command uses a game service, submits actions or builds the extension.
+
+To verify the pinned ledger from retained user journals on the archive host, use the following from the root. Only this optional step needs journal access.
+
+```bash
+journal=$(mktemp)
+journalctl --user -u gk-actions --no-pager -o json --since '@1797070420' --until '@1797103548' --output-fields=MESSAGE,_PID --grep='produce-play:' > "$journal"
+python3 tools/agent/produce_readiness.py --extract "$journal" --through 20261212-192336 | diff -u server/tests/agent/fixtures/readiness/interruptions.tsv -
+rm "$journal"
+```
+
+For later interruptions extend the export through two seconds after the last finished segment and change `--through` to its UTC ID. Review the diff and classify new rows, update the counts and add regression evidence before moving the cutoff. Keep successful completion outside the interruption ledger. A gap in retained journal history can hide an unsaved attempt. See [evidence limits](architecture.md#unattended-produce-evidence).
+
 ### Replay Produce scene sequences offline
 
 Use the existing server environment, release extension, master and rules. From the repository root, run the following in Bash. Select an allowed CPU from the current process mask. The regression tool has no game connection and writes run records only into a temporary directory.

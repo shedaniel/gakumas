@@ -406,6 +406,10 @@ On 13 December the first Agitato ranking showed 36,833 and first place with the 
 
 In W12 a play was selected at score 60 while the previous hit was still animating. Two later reads had the same hand, six turns, 23 HP and 128 points (190 minus 62 remaining). Recompute that decision on the settled score. An unchanged state with no preview can instead exclude the unavailable action for that hand. The inventory title also alternated between 所持スキルカード and 所持スキルカド. Recheck fresh panel evidence before switching and require a newer matching list read after the switch.
 
+### Week 16 lesson drink banner
+
+The archived `20261212-w16post` and `w16post2` observations show アイスコーヒー, 集中+3 and a clipped 獲得Pポ. Replaying the banner alone produced no action. In segment 165708, step 8 had already acknowledged 獲得Pポイント. Replaying each observation with the history through that step identifies the drink title as the next target. This proves a plan only. [Offline checks](setup.md#check-unattended-produce-readiness).
+
 ### Week-12 score and temporary upgrades
 
 When a lifted card would reach PERFECT, the large goal number becomes zero and the smaller number is the pre-play remainder. In the recorded case, a covered goal label made the same 64 remaining look like 126 points (190 clear minus 64) while lifting and 336 (400 Perfect minus 64) after lowering. The controller compares the remaining amount and unchanged turn before trusting fresh unselected readings. A split title on the raised card can corroborate a temporary upgrade only with a matching full tooltip, that card’s base in the deck, the geometric selection marker and SELECT, and exact flanking text fragments with the upgrade suffix. That temporary variant belongs only to the battle.

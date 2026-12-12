@@ -1,0 +1,75 @@
+utc	status	logged_week	screen	reason
+20261212-101342	stopped	1	unknown	cancelled
+20261212-101537	guard_blocked	2	week_schedule	GUARD BLOCKED [blind_confirm]: refusing confirm tap `主に体カを消費しパラメータを獲得します。 選択肢により様々な効果が発生します。` while caution keyword `を消費` is on screen (ma
+20261212-102424	stopped	4	lesson_or_exam	cancelled
+20261212-104807	failed	4	lesson_or_exam	lesson HUD disagrees after deselection: (5, 21, 86) vs (5, 23, 86)
+20261212-105104	failed	4	lesson_or_exam	the battle did not come back to a play in time
+20261212-105918	stopped	4	unknown	stopped safely: cannot resume a lesson on scenario_select
+20261212-110428	stopped	5	popup_reward	cancelled
+20261212-134007	stopped	5	delete_pick	stopped safely on repeated screen loop after 8 step(s)
+20261212-135100	stopped	6	card_pick	stopped safely: screen=card_pick had no planned tap 4 times
+20261212-135303	failed	7	lesson_or_exam	inventory grid visible but no list toggle above the P-item tab
+20261212-135718	failed	7	lesson_or_exam	inventory grid visible but no list toggle above the P-item tab
+20261212-140507	failed	7	lesson_or_exam	cannot confirm the selected card marker and detail panel
+20261212-141514	failed	7	lesson_or_exam	inventory grid visible but no list toggle above the P-item tab
+20261212-141807	failed	7	lesson_or_exam	cannot confirm the selected card marker and detail panel
+20261212-142012	failed	7	lesson_or_exam	cannot confirm the selected card marker and detail panel
+20261212-142236	failed	7	lesson_or_exam	crashed: 'ts'
+20261212-142331	failed	7	lesson_or_exam	unverified card title for 発勝負: '一発勝負'
+20261212-142514	failed	7	lesson_or_exam	unverified card title for 無自覚チャーム+: None
+20261212-142649	failed	7	lesson_or_exam	unverified card title for 無自覚チャーム+: None
+20261212-142835	failed	7	lesson_or_exam	unverified card title for 無自覚チャーム+: None
+20261212-143202	failed	7	lesson_or_exam	unverified card title for 眠気: None
+20261212-143513	prelog	-	-	stopped safely: expected the latest stopped lesson for this idol and plan
+20261212-143532	failed	9	lesson_or_exam	inventory grid visible but no list toggle above the P-item tab
+20261212-144935	prelog	-	-	stopped safely: exam verification failed (exam HUD changed across schedule read)
+20261212-145051	prelog	-	-	stopped safely: exam verification failed (unresolved or changed exam HUD after five independent reads)
+20261212-145411	failed	10	lesson_or_exam	unselected card row not located
+20261212-145742	failed	10	lesson_or_exam	the battle did not come back to a play in time
+20261212-145954	failed	10	lesson_or_exam	the battle did not come back to a play in time
+20261212-150655	prelog	-	-	stopped safely: exam verification failed (not an exam or its inventory)
+20261212-150935	prelog	-	-	could not locate the turn schedule dial
+20261212-151342	failed	10	lesson_or_exam	初星ホエイプロテイン: battle changed or incomplete after search
+20261212-152259	failed	10	lesson_or_exam	unverified card title for ステップの基本: 'ステップの基本+'
+20261212-153756	prelog	-	-	stopped safely: exam verification failed (exam card preview changed)
+20261212-153944	failed	10	lesson_or_exam	unverified card title for ステージングの基本: 'ステージングの基本+'
+20261212-154357	prelog	-	-	stopped safely: exam verification failed (unresolved exam HUD: expected vs observed [{'turns_left': None, 'hp': None, 'score': None, 'hand
+20261212-154633	stopped	10	exam_ranking	stopped safely: screen=exam_ranking had no planned tap 4 times
+20261212-155300	stopped	10	popup_reward	stopped safely: screen=popup_reward had no planned tap 4 times
+20261212-155535	stopped	10	drink_pick	stopped safely: screen=drink_pick had no planned tap 4 times
+20261212-160120	stopped	10	popup_reward	stopped safely: screen=popup_reward had no planned tap 4 times
+20261212-160414	failed	12	lesson_or_exam	unverified card title for ステップの基本+: None
+20261212-161222	failed	12	lesson_or_exam	inventory grid visible but no list toggle above the P-item tab
+20261212-161535	failed	12	lesson_or_exam	unverified card title for ステージングの基本: 'ステージングの基本+'
+20261212-162024	failed	12	lesson_or_exam	lesson HUD disagrees after deselection: (3, 126) vs (3, 336)
+20261212-162346	stopped	13	popup_reward	stopped safely: screen=popup_reward had no planned tap 4 times
+20261212-162741	stopped	13	delete_pick	stopped safely: Unexpected deletion confirmation
+20261212-163243	failed	14	lesson_or_exam	the battle did not come back to a play in time
+20261212-164107	failed	16	lesson_or_exam	waited 5 s for P-drink post, saw 「389」
+20261212-165128	failed	16	lesson_or_exam	unverified card title for 天下無双: ''
+20261212-165708	stopped	16	event_choice	stopped safely: screen=event_choice had no planned tap 4 times
+20261212-170708	stopped	17	consult	stopped safely: screen=consult had no planned tap 4 times / unresolved training tile identity
+20261212-171526	stopped	17	consult	stopped safely: screen=consult had no planned tap 4 times / unverified training menu context
+20261212-171938	stopped	17	consult	stopped safely: screen=consult had no planned tap 4 times / await verified training effect preview
+20261212-172349	stopped	17	consult	stopped safely: screen=consult had no planned tap 4 times / unverified training picker identity
+20261212-174250	stopped	17	consult	stopped safely: screen=consult had no planned tap 4 times / unresolved training tile identity
+20261212-174437	prelog	-	-	stopped safely: training result verification failed (training receipt inconsistent)
+20261212-174541	stopped	17	consult	stopped safely: screen=consult had no planned tap 4 times / training picker lacks a matching prior selection
+20261212-175022	stopped	17	consult	stopped safely: screen=consult had no planned tap 4 times / fresh training receipt required
+20261212-180502	stopped	17	consult	stopped safely: screen=consult had no planned tap 4 times / training preview does not match the requested effect and debit
+20261212-180739	stopped	17	consult	stopped safely: screen=consult had no planned tap 4 times / fresh training receipt required
+20261212-181929	stopped	17	consult	stopped safely: screen=consult had no planned tap 4 times / unverified training menu context
+20261212-182346	stopped	17	consult	stopped safely: screen=consult had no planned tap 4 times / training menu effect level unverified
+20261212-182558	stopped	17	consult	stopped safely: screen=consult had no planned tap 4 times / training price or label not corroborated
+20261212-183019	stopped	17	consult	stopped safely: screen=consult had no planned tap 4 times / fresh training receipt required
+20261212-184231	failed	17	lesson_or_exam	waited 8 s for verified inventory layout, saw 「12残りターン1st1982%ビジュアル」
+20261212-184534	prelog	-	-	stopped safely: exam verification failed (unresolved exam HUD: expected vs observed [{'turns_left': 12, 'hp': 36, 'score': 0, 'hand': [('静
+20261212-184654	failed	18	lesson_or_exam	waited 5 s for current P-drink inventory, saw 「12残りターン1st1982%ジュアル」
+20261212-185005	failed	18	lesson_or_exam	アイスコーヒ一: battle changed or incomplete after search
+20261212-185437	failed	18	lesson_or_exam	unverified card title for ひと呼吸: 'ひと呼吸+'
+20261212-190031	failed	18	lesson_or_exam	unverified card title for 思考の基本: '思考の基本+'
+20261212-190334	failed	18	lesson_or_exam	the battle did not come back to a play in time
+20261212-191047	failed	18	lesson_or_exam	hand changed during training preview
+20261212-191558	failed	18	lesson_or_exam	unverified training effect on lifted 楽観的+
+20261212-191935	failed	18	lesson_or_exam	hand changed during training preview
+20261212-192336	failed	18	lesson_or_exam	battle observation unresolved without further input: stale scene
