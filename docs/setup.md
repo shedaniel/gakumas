@@ -942,3 +942,9 @@ To verify the free confirmation and transition branch, include `tests/agent/test
 ### Check retry inventory reconciliation
 
 Keep the original `*Agitato*1797101489.config.json` and retry `*Agitato*1797104494.config.json` in `$GK_DATA/road/traces`. Run `cd server && uv run --no-sync --with pytest -- python -m pytest -q tests/agent/test_retry_variants.py tests/agent/test_final_retry.py tests/agent/test_pile_scan.py`. The retry fixture observed 25 cards on a 26-card tab. The tests check two upgrades, unchanged duplicates, rejection of generated cards and that a missing + never comes from the previous battle alone.
+
+### Recover a day change after the final exam
+
+From the project root, the command `(cd server && GK_DATA="$PWD/../data" uv run --with pytest -- python -m pytest -q tests/agent/test_day_reset.py tests/agent/test_card_read_recovery.py tests/agent/test_late_hud.py tests/agent/test_training_instances.py)` replays the control checks. Use `cargo test --locked -p gk-produce --test screen_tests` for result parsing and rebuild the release extension before expecting new Rust behavior in the desktop controller.
+
+When the server interrupts the final result with 日付変更, use the same `produce-play` action with the existing exact idol, preset and `resume_campaign` set to the latest failed final segment. The normal idle and manual-play checks apply. The controller records the trace and prior attempt in `data/produce/reviews/<segment>.rollover.json`. Keep this receipt for any continuation through the title, login bonus and in-progress campaign. Do not use a new Produce, retry or manual game input to clear the interruption. If the latest segment stopped on a completed summary after verified memory generation, the exact `resume_campaign` source can acknowledge the remaining Next button. Stop at Home.

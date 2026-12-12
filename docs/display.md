@@ -490,3 +490,9 @@ The retry also revealed two separate recognition cases. A five-card hand could h
 
 
 On retry turn 9 the hand contained an original 眠気 and generated copies. The generated card lacked the plan and rarity annotations while the title, cost, rules, single-use flag and all other fields matched. Treating raw object inequality as a training difference created a false stop.
+
+### December 13 day change during the final result
+
+At 05:00 JST, after the retry's last play, 日付変更 appeared over the 75,210 HUD before the ranking. The on-screen control was ×タイトルへ. TAP TO START blinked and was sometimes read with a decorative +. The title also displayed the version and publisher marks. The bilingual login-bonus heading was a verified way to advance. The reopening dialog still showed [Agitato]葛城リーリヤ, 初 Legend, week 18 of 18 and 1488 / 1390 / 1896. Reopening yielded the completed retry ranking, with no new exam. The landscape ending scene returned empty OCR for a prolonged interval. No empty-screen taps were needed.
+
+The game showed **S and 13,607**. The grade was a large emblem and its text was missing from OCR. The saved run therefore retains a null rank field. The final summary's orange 次へ button was read as 次 next to プロデース履歴. Repeatedly waiting for the complete word did not improve that reading. Verified summary recognition and button geometry completed the exit. The final segment is `20261212-201257-初-legend-葛城リーリヤ_Agitato_`. The original records were preserved.

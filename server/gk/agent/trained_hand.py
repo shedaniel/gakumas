@@ -12,6 +12,13 @@ from gk.agent.scene import View, norm
 from gk.exam import instances, resolve
 
 
+class CardReadMismatch(Failed):
+    """The proof for this card failed before play; the hand needs to be read again."""
+    def __init__(self,name,x,detail="training preview mismatch"):
+        super().__init__(detail)
+        self.name,self.x=name,x
+
+
 def preview_copy(frame, view, x, name, record):
     """An exact title, marker and full effect lines. Blank trailing space matters for added lines."""
     from gk.agent import road
@@ -63,7 +70,7 @@ async def read_preview(r, x, name, record):
         if value is not None:
             return value
     road.record_lift_observation(r, frame, raw, name, x)
-    raise Failed(f"unverified training effect on lifted {name}")
+    raise CardReadMismatch(name,x,f"unverified training effect on lifted {name}")
 
 
 def mixed(config):
@@ -98,10 +105,10 @@ async def identify(r, s, hud, hand, names, records):
                 or [n for n, _ in hud["hand"]] != [n for n, _ in hand]
                 or [s.cards[i].name for i in s.hand] != [n for n, _ in hand]
                 or battle_targets.tooltip(hud["frame"])):
-            raise Failed(f"incomplete hand for training preview of {name}")
+            raise CardReadMismatch(name,x,f"incomplete hand for training preview of {name}")
         verdict, title = await road.select_card(r, x, name, names)
         if verdict == "wrong" or title and resolve.card_key(title) != resolve.card_key(name):
-            raise Failed(f"training preview title changed: {name} vs {title}")
+            raise CardReadMismatch(name,x,f"training preview title changed: {name} vs {title}")
         try:
             edited = await read_preview(r, x, name, records[name])
         except Failed as exc:
@@ -115,7 +122,7 @@ async def identify(r, s, hud, hand, names, records):
             fresh=await road.observe_late_hud(r,names)
             if (not fresh or any(hud.get(k)!=fresh.get(k) for k in ("hp","score","turns_left","genki"))
                     or [n for n,_ in hand]!=[n for n,_ in fresh["hand"]]):
-                raise Failed("hand changed after unavailable training preview")
+                raise CardReadMismatch(name,x,"hand changed after unavailable training preview")
             hud.update(fresh)
             hand[:] = fresh["hand"]
             return None
@@ -124,7 +131,7 @@ async def identify(r, s, hud, hand, names, records):
         fresh = await road.wait_ready(r, names, timeout=30, prior=hud)
         if not road.same_battle_decision(hud, fresh):
             if not hasattr(r, "scene"):
-                raise Failed("hand changed during training preview")
+                raise CardReadMismatch(name,x,"hand changed during training preview")
             # A just-landed card can settle the score after the previews begin.
             # Reconfirm twice, without selecting again. Never bind a stale hand.
             fresh = await road.observe_late_hud(r, names, prior=hud)
@@ -143,14 +150,14 @@ async def identify(r, s, hud, hand, names, records):
                 or [n for n, _ in fresh["hand"]] != [n for n, _ in hand]
                 or any(abs(a-b) >= fresh["frame"].shape[1]*.04
                        for (_, a), (_, b) in zip(fresh["hand"], hand))):
-            raise Failed("hand changed during training preview")
+            raise CardReadMismatch(name,x,"hand changed during training preview")
         hud = fresh
         hand[:] = fresh["hand"]
     if proof:
         try:
             instances.align_hand(s, proof)
         except ValueError as exc:
-            raise Failed(str(exc)) from exc
+            raise CardReadMismatch(name,x,str(exc)) from exc
         await r.step(f"verified training previews {proof}")
     return proof
 

@@ -8564,6 +8564,24 @@ pub fn parse_result_screen(items: &[SceneItem]) -> ResultScreen {
         score = best;
     }
 
+    // The animated grade emblem is artwork and can be absent from OCR. Infer
+    // it only on the final evaluation panel with one unambiguous point total.
+    if rank.is_none()
+        && items.iter().any(|e| e.kind == "text" && clean_text(&e.text) == "最終プロデュース評価")
+        && !is_memory_photo_select && !is_memory_generate && !is_generated_memory_detail
+        && !is_produce_complete && !is_memory_reveal
+    {
+        let mut totals = items.iter().filter(|e| e.kind == "text")
+            .map(|e| clean_text(&e.text))
+            .filter(|t| is_standalone_score_re(t))
+            .filter_map(|t| t.replace(',', "").parse::<i32>().ok());
+        if let (Some(value), None) = (totals.next(), totals.next()) {
+            if score == Some(i64::from(value)) {
+                rank = Some(crate::rating::grade_for_eval(value).to_owned());
+            }
+        }
+    }
+
     let done_idx = if is_generated_memory_detail {
         find_bottom_next_el(items)
     } else {

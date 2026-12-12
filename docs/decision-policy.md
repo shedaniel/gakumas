@@ -142,3 +142,7 @@ In the old 8-deal final forecast the two slots were worth 49.27 and 4.34. Pricin
 ### Second training card
 
 After the first card reached its cap, the available full grid yielded 存在感+ 好調コスト値- as the largest legal expected gain. The 128-deal estimate was +3,922 final points and a 512-deal replay gave +3,593 versus stopping. This is a conditional estimate for the saved campaign, with the first customized card retained. The engine ranks the observed candidates. There is no forced name or spending rule. Partial tiles are excluded until the title, upgrade and selectable state can be verified. A zero-valued effect recognition rule is restricted to an independently checked master transition and an observed digit.
+
+### Unverified cards and legal alternatives
+
+An ambiguous card can be excluded from the present decision only after a fresh check of the unselected hand. The engine reevaluates the remaining legal options, including SKIP when available. Previously three combined card or drink refusals could cause an unconditional skip. That override has been removed. Timing failures, transaction identity checks and unknown dialogs remain separate from the card evaluator. Test with the independent card-read regressions and verify a legal fourth option survives after three refusals.

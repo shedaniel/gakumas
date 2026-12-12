@@ -496,12 +496,14 @@ async def _verified_lesson_x(r: Run, s: sim.State, index: int, hud: dict,
             or any(hud.get(k) is None or hud[k] != fresh.get(k) for k in ("turns_left", "hp", "score", "genki"))
             or (fresh["hp"], fresh["genki"], fresh["score"]) != (s.stamina, s.genki, s.score)
             or [resolve.card_key(n) for n, _ in fresh["hand"]] != [resolve.card_key(n) for n, _ in hand]):
-        raise Failed("lesson changed or incomplete before card preview")
+        from gk.agent.trained_hand import CardReadMismatch
+        raise CardReadMismatch(*hand[index],"lesson changed or incomplete before card preview")
     frame = fresh["frame"]
     raw = await asyncio.to_thread(r.service.reader, frame)
     x = lesson_label_x(View.parse({"ts": time.time(), **raw}), frame, hand, index)
     if x is None:
-        raise Failed("cannot verify all matching lesson card labels")
+        from gk.agent.trained_hand import CardReadMismatch
+        raise CardReadMismatch(*hand[index],"cannot verify all matching lesson card labels")
     return x
 
 
@@ -2866,11 +2868,29 @@ async def _confirm_lift(r: Run, x: float, meant: str = "") -> None:
 async def _deselect_lift(r: Run) -> None:
     from gk.agent.actions import Failed
 
-    hud = await read_hud(r, CATALOGUE)
-    if not hud["skip"] or not hud.get("deselect"):
-        raise Failed("cannot locate the battle stage for deselection")
-    if hud.get("select") or battle_targets.tooltip(hud["frame"]):
-        await r.poke(*hud["deselect"])
+    # A temporary animation can obscure the skip label on the first frame.
+    # Read again before any input. A disappearing tooltip means there is no
+    # longer a selected card to clear. Never repeat a sent dismissal.
+    for _ in range(5):
+        hud = await read_hud(r, CATALOGUE)
+        if hud["skip"] and hud.get("deselect"):
+            if hud.get("select") or battle_targets.tooltip(hud["frame"]):
+                await r.poke(*hud["deselect"])
+            return
+        if getattr(r,"road_produce",False) and hud.get("frame") is not None:
+            stamp = time.time()
+            frame = await r.frame()
+            v = View.parse({**await asyncio.to_thread(r.service.reader, frame), "ts":stamp})
+            skip = battle_skip_button(v)
+            panel = battle_targets.tooltip(frame)
+            if (skip and panel and not v.dialog and not is_turn_end_modal(v)
+                    and battle_targets.selected_card(frame,None) and panel[1]>0):
+                center_x=panel[0]+panel[2]//2
+                center_y=round(min(panel[1],skip.box[1]*frame.shape[0])*.6)
+                await r.poke(center_x,center_y)
+                return
+        await asyncio.sleep(.15)
+    raise Failed("no unobstructed battle stage for deselection")
 
 
 async def drag_card(r: Run, x: float, y0: float, y1: float,
@@ -3069,7 +3089,8 @@ async def _checked_selection(r, x, meant, catalogue, deck, slots, lifts, hud, na
                         or any(abs(vx-x) < tolerance for vx, _ in slots)
                         or not fresh.get("skip") or not fresh.get("deselect")
                         or fresh.get("turns_left") != hud.get("turns_left")):
-                    raise Failed(f"ambiguous or conflicting variant for {meant}")
+                    from gk.agent.trained_hand import CardReadMismatch
+                    raise CardReadMismatch(meant,x,f"ambiguous or conflicting variant for {meant}")
                 await r.poke(*fresh["deselect"])
                 await nap(r, .45)
                 record_verified_slot(slots, x, variant)
@@ -3095,7 +3116,7 @@ async def reconsider_exam_lift(r, names, before, x):
     panel=battle_targets.tooltip(frame)
     selected=battle_targets.selected_card(frame,None)
     if panel or selected:
-        if not panel or not battle_targets.selected_card(frame,x):
+        if x is None or not panel or not battle_targets.selected_card(frame,x):
             return None
         await _deselect_lift(r)
     after=await observe_late_hud(r,names,prior=before)
@@ -3103,6 +3124,10 @@ async def reconsider_exam_lift(r, names, before, x):
         return "replan"
     if same_battle_decision(before,after):
         return "exclude"
+    if (after.get("turns_left")==before.get("turns_left") and after.get("skip")
+            and not after.get("select") and not after.get("hand_partial") and after.get("hand")
+            and [n for n,_ in after["hand"]]!=[n for n,_ in before["hand"]]):
+        return "replan"
     if (after.get("turns_left") and before.get("turns_left") and after["turns_left"]<before["turns_left"]
             or after.get("score") is not None and before.get("score") is not None
             and after["score"]>before["score"]):
@@ -5184,7 +5209,7 @@ async def play_battle(
             hud = await trained_hand.current_slots(r,hud,names)
         hand = apply_verified_slots(hud["hand"], verified_slots)
         inst = m.sync_hand([n for n, _ in hand])
-        at = (m.s.turn, sorted(n for n, _ in hand))
+        at = (m.s.turn, tuple(n for n, _ in hand), hud.get("hp"), hud.get("genki"), hud.get("score"))
         if at != refused_at:
             refused, refused_at = {}, at
         needed = {n:v for n,v in mixed.items() if n not in refused}
@@ -5192,10 +5217,28 @@ async def play_battle(
         proof = trained_hand.carried_proof(prior_row,hud,hand,needed)
         if proof:
             from gk.exam import instances
-            instances.align_hand(m.s,proof)
-            await r.step("confirmed unchanged training copies from the preceding extra play")
-        elif needed:
-            proof = await trained_hand.identify(r, m.s, hud, hand, names, needed)
+            previous_hand, previous_deck, previous_discard = list(m.s.hand), list(m.s.deck), list(m.s.discard)
+            try:
+                instances.align_hand(m.s,proof)
+            except ValueError:
+                m.s.hand[:],m.s.deck[:],m.s.discard[:] = previous_hand,previous_deck,previous_discard
+                proof = {}
+            else:
+                await r.step("confirmed unchanged training copies from the preceding extra play")
+        if not proof and needed:
+            try:
+                proof = await trained_hand.identify(r, m.s, hud, hand, names, needed)
+            except trained_hand.CardReadMismatch as exc:
+                action = await reconsider_exam_lift(r,names,hud,exc.x)
+                if not action:
+                    raise
+                if action=="exclude":
+                    refused[exc.name] = str(exc)
+                else:
+                    verified_slots.clear()
+                await ahead.drop()
+                await r.step(f"{exc.name}: refreshing hand before ranking")
+                continue
         if proof is None:
             for n,_ in hand:
                 if n in mixed:
@@ -5230,7 +5273,7 @@ async def play_battle(
             log.info("ahead: T%d turn change without the list: the guess %s", m.s.turn,
                      "held" if dry == search_key(m.s) else "missed")
             dry = None
-        at = (m.s.turn, sorted(n for n, _ in hand))
+        at = (m.s.turn, tuple(n for n, _ in hand), hud.get("hp"), hud.get("genki"), hud.get("score"))
         if at != refused_at:
             refused, refused_at = {}, at
         spec_turn = script_turn(script, m.s.turn)
@@ -5272,9 +5315,6 @@ async def play_battle(
             if refused and (gone := drop_refused(m.s, stats, refused)):
                 await r.step("refused by the game, searched without: " + ", ".join(
                     f"{n} ({refused[n]})" for n in gone), "warn")
-            if len(refused) >= MAX_REFUSED:
-                for x in [x for x in stats if x != sim.REST]:
-                    del stats[x]
             if sim.REST not in stats and not any(x != sim.REST for x in stats):
                 stats[sim.REST] = (m.s.score, 0) if goal is None else (m.s.score, 0, float(m.s.score >= goal))
             a = search.best(stats)
@@ -5349,6 +5389,8 @@ async def play_battle(
                     try:
                         x = _playable_card_x(m.s,a,hand,proof)
                     except Failed as exc:
+                        if str(exc).startswith("unmatched or unplayable card instance"):
+                            raise trained_hand.CardReadMismatch(m.s.cards[a].name,None,str(exc)) from exc
                         if not str(exc).startswith(("unverified mixed training copies","cannot distinguish modified copies")):
                             raise
                         refused[m.s.cards[a].name] = str(exc)
@@ -5406,6 +5448,8 @@ async def play_battle(
                             if settled:
                                 if settled=="exclude":
                                     refused[meant]="title unavailable on the same verified hand"
+                                else:
+                                    verified_slots.clear()
                                 await ahead.drop()
                                 await r.step(f"{meant}: unchanged hand or delayed action, ranking again")
                                 ok=None
@@ -5413,7 +5457,7 @@ async def play_battle(
                         if exact_lift and (verdict != "ok" or resolve.card_key(title or "") != resolve.card_key(meant)):
                             from gk.agent.actions import Failed
 
-                            raise Failed(f"cannot verify exact repeated or trouble card title: {meant}")
+                            raise trained_hand.CardReadMismatch(meant,x,f"cannot verify exact repeated or trouble card title: {meant}")
                         if verdict == "wrong":
                             await _deselect_lift(r)
                             await nap(r, 0.4)
@@ -5477,14 +5521,14 @@ async def play_battle(
                         if not verified:
                             from gk.agent.actions import Failed
 
-                            raise Failed(f"unverified card title for {meant}: {title!r}")
+                            raise trained_hand.CardReadMismatch(meant,x,f"unverified card title for {meant}: {title!r}")
                         if meant in mixed:
                             from gk.agent.actions import Failed
 
                             pos = m.s.hand.index(a)
                             if (x != hand[pos][1] or str(pos) not in proof or
                                     await trained_hand.read_preview(r, x, meant, mixed[meant]) != proof[str(pos)]["custom"]):
-                                raise Failed(f"training copy changed for {meant}")
+                                raise trained_hand.CardReadMismatch(meant,x,f"training copy changed for {meant}")
                         await _confirm_lift(r, x, meant)
                     if attempt:
                         await nap(r, 0.4)
@@ -5502,6 +5546,19 @@ async def play_battle(
                 await r.step(f"the play did not land; again ({attempt + 1})", "warn")
             else:
                 ok = False
+        except trained_hand.CardReadMismatch as exc:
+            await settle_task(screen)
+            await settle_task(choice,wait=True)
+            recovery=await reconsider_exam_lift(r,names,hud,exc.x)
+            if not recovery:
+                raise
+            if recovery=="exclude":
+                refused[exc.name]=str(exc)
+            else:
+                verified_slots.clear()
+            await ahead.drop()
+            await r.step(f"{exc.name}: reading fresh hand before another decision")
+            continue
         except BaseException:
             await settle_task(screen)
             await settle_task(choice, wait=True)
@@ -5926,7 +5983,12 @@ def current_battle(r: Run) -> dict:
     """The road battle that started last: {idol, stage, trace, t} (data/road/current.json, written at each battle
     start; stage and trace since 2026-12-09)."""
     try:
-        return json.loads((r.service.cfg.data / "road" / "current.json").read_text())
+        current = json.loads((r.service.cfg.data / "road" / "current.json").read_text())
+        if current.get("stage_key")=="produce-final":
+            from gk.agent.day_reset import completed_trace
+            if completed_trace(r.service.cfg.data,current.get("trace")):
+                return {}
+        return current
     except (OSError, ValueError):
         return {}
 

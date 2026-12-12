@@ -3826,6 +3826,15 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
             report["planned_tap"] = None
             report["recommendation"] = {"action": "stop_memory_overwrite", "reason": "existing memory needs review"}
             return report
+    if (report["screen"]=="result" and state.memory_generated and state.final_score
+            and state.post_produce and not report.get("planned_tap") and hasattr(r,"frame")):
+        from gk.agent import day_reset
+        if day_reset.completed(v):
+            if button:=day_reset.completion_next(v,await r.frame()):
+                report["recommendation"]={"action":"finish_produce","reason":"verified Produce completed"}
+                report["planned_tap"]={"label":button.text,"point":list(button.centre),
+                                       "reason":"leave confirmed completed Produce"}
+                return report
     if (report["screen"] == "result" and report["parsed"].get("needs_next")
             and not v.dialog and hasattr(r, "frame") and getattr(getattr(r, "service", None), "reader", None)):
         anchors = [e for e in v.elements if e.kind in ("text", "button") and any(
@@ -7587,7 +7596,22 @@ async def produce_play(r: Run) -> str:
         # blank (auto setup). Legacy standalone replays may omit it entirely.
         verify_entry = has_records or "idol" in r.args or opening == "reopen"
         from gk.agent import training_debit
-        if campaign_id and any(_clean(e.text)=="再挑戦確認" for e in first_view.elements):
+        from gk.agent import day_reset
+        if campaign_id and day_reset.completed(first_view):
+            try:
+                day_reset.restore_completed(data_dir,state,campaign_id)
+                opening="recovered_shop"
+            except (ValueError,KeyError,TypeError) as exc:
+                return f"stopped safely: incomplete result receipt ({exc})"
+        elif campaign_id and (day_reset.interruption(first_view) or (
+                Path(campaign_id).name==campaign_id and
+                (data_dir/"produce"/"reviews"/(campaign_id+".rollover.json")).exists())):
+            try:
+                first_view=await day_reset.recover(r,data_dir,state,guard,campaign_id,first_view)
+                opening="recovered_shop"
+            except (KeyError,TypeError,ValueError,OSError) as exc:
+                return f"stopped safely: linked reset recovery ({exc})"
+        elif campaign_id and any(_clean(e.text)=="再挑戦確認" for e in first_view.elements):
             from gk.agent import review_resume
             try:
                 campaign_state.restore(data_dir,state,expected_id=campaign_id)

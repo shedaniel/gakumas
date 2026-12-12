@@ -232,3 +232,7 @@ When the battle display arrives late, the agent reads the current hand again wit
 
 
 A free retry can still display a ticket confirmation. The agent checks that the game shows today's free use and unchanged ticket holdings before it proceeds. The second result replaces the first. A pause on the confirmation cannot create another retry allowance.
+
+### Agitato Legend completed after a day change
+
+The final attempt ended sixth at 75,210. The game returned to title during the daily reset. The controller reopened the same week-18 Produce, collected the official **S, 13,607** result, generated the memory and returned to Home. It used one free retry and kept the ticket count unchanged. The grade was visible as artwork, so the original structured record contains the score but no grade label. Future result parsing can recover that label from a single unambiguous final evaluation score. The [run review](agitato-second-review.md) separates the two final attempts.

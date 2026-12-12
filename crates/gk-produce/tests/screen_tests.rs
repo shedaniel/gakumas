@@ -772,6 +772,24 @@ fn test_event_choices_speaker_filter_and_two_tap_preview() {
 }
 
 #[test]
+fn final_grade_artwork_can_be_recovered_from_one_displayed_score() {
+    // Exact text from the Agitato final frame, where the visible S is artwork.
+    let mut items = vec![
+        el("text", "最終プロデュース評価", 0.2, 0.12, 0.6, 0.05),
+        el("text", "13607", 0.37, 0.62, 0.25, 0.04),
+        el("text", "TAPで次へ", 0.33, 0.9, 0.34, 0.05),
+    ];
+    let result = parse_result_screen(&items);
+    assert_eq!(result.score, Some(13_607));
+    assert_eq!(result.rank.as_deref(), Some("S"));
+    items.push(el("text", "18,999", 0.4, 0.71, 0.2, 0.04));
+    assert!(parse_result_screen(&items).rank.is_none());
+    items.remove(0);
+    items.remove(2);
+    assert!(parse_result_screen(&items).rank.is_none());
+}
+
+#[test]
 fn test_result_screens_and_bottom_bar_drinks() {
     let cat = sample_catalog();
 
