@@ -5002,6 +5002,16 @@ def scout_scene(
         # 2) Else if the 6th `レンタルのみ` slot is empty, open the friend rental picker.
         # 3) Else if `次へ` is still disabled (`state == "dim"`), swipe to the next saved preset.
         next_el = _find_any(v, ("次へ",), ("button", "text"))
+        if next_el is None:
+            # The DMM / x11 read often misses the orange 「→ 次へ」 pill (2026-12-12); it sits between
+            # 育成情報 and 編成詳細 on their row, so take it from those two when both are read.
+            left = _find_any(v, ("育成情報",), ("button", "text"))
+            right = _find_any(v, ("編成詳細",), ("button", "text"))
+            if left is not None and right is not None and abs(left.centre[1] - right.centre[1]) < 0.02:
+                x0, x1 = left.box[0] + left.box[2], right.box[0]
+                if x1 - x0 > 0.15:
+                    by, bh = left.box[1], left.box[3]
+                    next_el = El("button", (x0 + 0.02, by, x1 - x0 - 0.04, bh), "次へ")
         if step_tag in ("step2_support", "step3_memory"):
             st.setup_picker_selected = False
             st.setup_picker_tried_slots.clear()
