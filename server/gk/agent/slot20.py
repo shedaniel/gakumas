@@ -358,11 +358,31 @@ CHALLENGE_ITEMS: dict[str, tuple[str, int]] = {  # name → (stat or family, 通
 }
 
 
+_MASTER_CHALLENGE: list[str] | None = None
+
+
+def challenge_names() -> list[str]:
+    """Every Challenge P-item name in the master (`<data>/master/items.json`, ids with 「challenge」, without the
+    generic 名刺ケース rows), plus CHALLENGE_ITEMS. The account owns more than CHALLENGE_ITEMS lists (e.g.
+    プロデュース本（緑）), and snapping to that short list misread them."""
+    global _MASTER_CHALLENGE
+    if _MASTER_CHALLENGE is None:
+        names: list[str] = []
+        try:
+            from gk.config import Config
+            items = json.loads((Config().data / "master" / "items.json").read_text())
+            names = [it["name"] for it in items if "challenge" in str(it.get("id", "")) and it.get("name") != "名刺ケース"]
+        except (OSError, ValueError, KeyError) as e:
+            log.warning("master Challenge items unreadable: %s", e)
+        _MASTER_CHALLENGE = list(dict.fromkeys([*CHALLENGE_ITEMS, *names]))
+    return _MASTER_CHALLENGE
+
+
 def snap_challenge_name(text: str | None) -> str | None:
     t = _n(text).replace("(", "（").replace(")", "）")
     if not t:
         return None
-    best = max(CHALLENGE_ITEMS, key=lambda n: difflib.SequenceMatcher(None, t, _n(n).replace("(", "（").replace(")", "）")).ratio())
+    best = max(challenge_names(), key=lambda n: difflib.SequenceMatcher(None, t, _n(n).replace("(", "（").replace(")", "）")).ratio())
     r = difflib.SequenceMatcher(None, t, _n(best).replace("(", "（").replace(")", "）")).ratio()
     return best if r >= 0.6 else None
 
@@ -634,7 +654,8 @@ class Writer:
     async def _challenge_catalog(self, p: dict) -> list[str]:
         """Tap every row of the picker (scrolling down to the end) and read each item's name."""
         names: list[str] = []
-        for _ in range(4):
+        idle = 0
+        for _ in range(12):  # a drag moves about two rows; the list holds a dozen or more items
             rows = await self._visible_rows(p)
             new = 0
             for row in rows:
@@ -644,9 +665,13 @@ class Writer:
                     names.append(name)
                     new += 1
             cp = challenge_picker(p)
-            if not rows or cp is None or (new == 0 and names):
+            idle = idle + 1 if new == 0 else 0
+            if not rows or cp is None or idle >= 2:
                 break
+            before = [(r.text, round(r.cy, 2)) for r in rows]
             p = await self._scroll_rows(p, down=True)
+            if [(r.text, round(r.cy, 2)) for r in await self._visible_rows(p)] == before:
+                break  # the list did not move: its end
         return names
 
     async def _tap_row(self, p: dict, row: E) -> dict:
