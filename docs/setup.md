@@ -29,6 +29,7 @@ pacman -S --needed vulkan-intel lib32-vulkan-intel vulkan-icd-loader lib32-vulka
 - multilib must be enabled in `/etc/pacman.conf` for the `lib32-*` packages.
 - `intel-media-driver` provides VAAPI H.264 encoding (`/dev/dri/renderD128`). Without it, the stream falls back to JPEG.
 - `wireplumber` and `pipewire-pulse` carry the game's sound to the console (architecture.md, Streaming, Audio). DW-Proton plays through PipeWire, but without a session manager its streams get no ports and are never linked, and ffmpeg records PipeWire only through pipewire-pulse. Without them everything else works and the console's speaker shows no sound. Their user units are enabled in §6.
+- `rtkit` is not installed, and the box does not need it. Without it, the xdg realtime portal reports `RTTimeUSecMax = 0`, and PipeWire's client module-rt in the game sets `RLIMIT_RTTIME` to 0. The kernel then SIGKILLs the game every few minutes. `gk-gamehost` prevents this by launching the game with `DISABLE_RTKIT=1` (display.md, Solved: the kernel SIGKILLs the game). If you launch the game any other way, set that variable yourself.
 - `xorg-server` with `xf86-video-dummy` is only needed for the software fallback display (see [display.md](display.md)).
 - Also install `uv` for Python, `pnpm` and Node for the web UI, `rust` (`cargo`) for the compiled Rust exam search extension, and `gh` to fetch DW-Proton.
 - The user must be able to open `/dev/dri/renderD128`. It is world-accessible on Arch. Check with `ls -l /dev/dri`.

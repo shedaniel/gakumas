@@ -31,7 +31,7 @@ Restarting `gk-gamehost` adopts a running X11 game; restarting `gk-gamehost-adb`
 - [config.py](../server/gk/config.py) holds all settings. Each one can be overridden by env: `GK_DATA`, `GK_DISPLAY`, `DGP_PROTON`, `STEAM_COMPAT_DATA_PATH`, `GK_HOST`, `GK_PORT`, `GK_FPS`, `GK_JPEG_Q`, `GK_AUDIO_SOURCE` (pulse source for game sound, default `gk-game.monitor`; `lavfi:<graph>` such as `lavfi:sine=440` plays a test tone instead) and `GK_AUDIO_KBPS` (Opus bitrate, default 64).
 - [server/gk/gamehost/](../server/gk/gamehost):
   - `display.py` starts `gk-display` and waits for the socket.
-  - `game.py` launches, adopts, kills and auto-restarts the game, with backoff after quick deaths. Extra game env comes from `GK_GAME_ENV="K=V;K2=V2"`.
+  - `game.py` launches, adopts, kills and auto-restarts the game, with backoff after quick deaths. It always sets `DISABLE_RTKIT=1`, so that PipeWire's module-rt does not set the game's `RLIMIT_RTTIME` to 0, which gets it SIGKILLed (display.md). Extra game env comes from `GK_GAME_ENV="K=V;K2=V2"`. Keys outside the pass-through list (`DGP_`, `STEAM_`, `PROTON_`, `WINE*`, `DXVK_`, `LD_` and a few named ones) reach the game only through it.
   - `capture.py` finds the game window (an X root child with "gakumas" in its name/class) and runs ffmpeg on that region. It also handles stream settings and adaptive bitrate, and starts each stream's audio encoder while that viewer has sound on.
   - `audio.py` creates the `gk-game` PipeWire null sink and builds the Opus encoder command (see Streaming, Audio).
   - `inputs.py` injects XTest mouse and keys. The mouse stands in for touch.

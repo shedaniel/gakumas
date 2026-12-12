@@ -77,6 +77,7 @@ class Game:
             GST_PLUGIN_PATH_1_0="/usr/lib/gstreamer-1.0",
             PATH=f"{self.cfg.root / 'tools' / 'game-bin'}:{env.get('PATH', '/usr/bin:/bin')}",
             WINEDLLOVERRIDES="d3d11=n,b;dxgi=n,b",
+            DISABLE_RTKIT="1",
         )
         for item in os.environ.get("GK_GAME_ENV", "").split(";"):
             if "=" in item:
@@ -141,7 +142,7 @@ class Game:
         await self._systemctl("stop", GAME_UNIT)
         await self._systemctl("reset-failed", GAME_UNIT)
         env = self._env()
-        keep = ("PATH", "HOME", "DISPLAY", "GST_PLUGIN_PATH_1_0", "MESA_VK_WSI_DEBUG")
+        keep = ("PATH", "HOME", "DISPLAY", "GST_PLUGIN_PATH_1_0", "MESA_VK_WSI_DEBUG", "DISABLE_RTKIT")
         setenv = [f"--setenv={k}={v}" for k, v in env.items()
                   if k in keep or k.startswith(("DGP_", "STEAM_", "PROTON_", "WINE", "DXVK_", "LD_"))]
         extra_keys = {i.split("=", 1)[0].strip() for i in os.environ.get("GK_GAME_ENV", "").split(";") if "=" in i}
