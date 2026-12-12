@@ -165,3 +165,13 @@ def test_lesson_problem_defaults_flat_multipliers(data_dir):
 
 
 
+
+
+def test_shared_item_name_keeps_requested_id(data_dir):
+    alternate = {**ITEMS[0], "id": "pitem_00-3-010-variant", "lines": ["レッスン終了時、", "体力回復3"]}
+    (data_dir / "master" / "items.json").write_text(json.dumps(ITEMS + [alternate], ensure_ascii=False))
+    gbench._master.cache_clear()
+    p = problem(["p_card-01-act-0_001"])
+    p["loadout"]["produce_item_ids"] = [alternate["id"]]
+    result = gbench.convert(p, 0, DATA)
+    assert result["config"]["items"] == [alternate["lines"]]

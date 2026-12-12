@@ -355,7 +355,8 @@ def normalise(line: str) -> str:
     s = re.sub(r"(?<=\+\d)[^\d%)）回枚倍]$|(?<=\+\d\d)[^\d%)）回枚倍]$", "", s)  # one icon glyph after +N (+1国)
     s = re.sub(r"(?<=\d%)[^)）(（\d]$", "", s)  # …and after N% (増加80%国)
     s = re.sub(r"\([AM]\)?(?=[ァ-ヶ一-龯])|(?<![A-Z])[AM]\)(?=アクティブ|メンタル)|@|＠", "", s)  # icons read as (A), (A, (M), M), @ (not a rarity like (R))
-    s = re.sub(r"(?<=[^+\d])\d+[タ夕][一\-ー]?ン?目(?!以降).*$|(?<=[+\d])\d[タ夕][一\-ー]?ン?目(?!以降).*$", "", s)  # the next row's 「Nターン目」 header glued on (やる気+105タ-目…, …引く11タ-目)
+    if not re.match(r"^\d+ターン目(?:の)?(?:ターン)?開始[時後]、", s):
+        s = re.sub(r"(?<=[^+\d])\d+[タ夕][一\-ー]?ン?目(?!以降).*$|(?<=[+\d])\d[タ夕][一\-ー]?ン?目(?!以降).*$", "", s)  # the next row's 「Nターン目」 header glued on (やる気+105タ-目…, …引く11タ-目)
     s = re.sub(r"[\u00c0-\u024f]", "", s)  # Latin letters with marks (ş): icon noise  # a trailing ×国 (an icon)
     s = re.sub(r"^試験・ステ(?=メタモルフォーゼ)", "試験・ステージ開始後、", s)
     s = re.sub(r"^(国|回|M\)|M\]|M)(?=[぀-ヿ一-鿿])", "", s)

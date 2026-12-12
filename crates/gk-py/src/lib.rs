@@ -3157,8 +3157,23 @@ fn rollout_deck<'py>(
     Ok(list.unbind())
 }
 
+#[pyfunction]
+fn p_item_challenge_path(name: &str, text: &str) -> Option<&'static str> {
+    gk_produce::pitem::challenge_path(name, &gk_produce::pitem::parse(text)?)
+}
+
+/// Structured nonstandard P-item rules plus the exact simulator projection, if any.
+#[pyfunction]
+fn parse_p_item(text: &str) -> PyResult<Option<String>> {
+    let Some(desc) = gk_produce::pitem::parse(text) else { return Ok(None) };
+    let map = gk_produce::loadout::project_map_item("", text, &desc);
+    Ok(Some(serde_json::json!({"description": desc, "map": map}).to_string()))
+}
+
 #[pymodule]
 fn gk_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(parse_p_item, m)?)?;
+    m.add_function(wrap_pyfunction!(p_item_challenge_path, m)?)?;
     m.add("REST", REST)?;
     m.add("DRINK_BASE", DRINK_BASE)?;
     m.add_function(wrap_pyfunction!(version, m)?)?;

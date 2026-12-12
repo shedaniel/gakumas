@@ -26,6 +26,7 @@ mod reroll_budget;
 pub mod resolve;
 pub mod screen;
 pub mod loadout;
+pub mod pitem;
 pub mod loadout_search;
 pub mod sim;
 

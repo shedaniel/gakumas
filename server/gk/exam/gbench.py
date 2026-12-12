@@ -284,7 +284,7 @@ def convert(problem: dict, slot: int = 0, data: dict | None = None) -> dict:
     imap, idb = _names("item")
     dmap, ddb = _names("drink")
 
-    from .compiler import compile_custom
+    from .compiler import compile_custom, compile_item, master_item_entry
 
     deck, customised, gaps, partial = [], {}, {}, []
     custom_cfg: dict[str, dict] = {}
@@ -351,7 +351,7 @@ def convert(problem: dict, slot: int = 0, data: dict | None = None) -> dict:
         if TOWER_ITEM.match(iid):   # a stage's own P item: only its master text exists (like the stage events)
             items.append(list(mi["lines"]))
             item_names.append(f"{mi['name']} (stage)")
-            if _text_status(tuple(mi["lines"])) == "partial":
+            if compile_item(master_item_entry(mi))["status"] == "partial":
                 reasons.append(f"stage P item rules partial: {mi['name']} 「{''.join(mi['lines'])}」")
             continue
         name = imap.get(mi["name"])
@@ -359,6 +359,11 @@ def convert(problem: dict, slot: int = 0, data: dict | None = None) -> dict:
             reasons.append(f"P item not in our rule DB (left out): {mi['name']}")
             continue
         e = idb[name]
+        # The name DB retains one default. A known ID can identify a different
+        # challenge family or stage variant with exactly the same display name.
+        if mi["lines"] != e.get("source_text") and any(
+                other["name"] == mi["name"] and other["id"] != iid for other in mitems.values()):
+            e = compile_item(master_item_entry(mi))
         if e.get("status") == "partial" or _gaps(e.get("rules")):
             reasons.append(f"P item rules partial: {name}")
         items.append(list(e.get("source_text") or []))

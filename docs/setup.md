@@ -495,6 +495,21 @@ The x11 modules import, and the x11 window is the same `540×960` portrait canva
    - Offline unit tests: `uv run --with pytest --directory server pytest tests/gamehost/ -q`.
 
 
+### P-item catalog audit
+
+After master extraction and the P図鑑 scrape, use a current Rust extension. From the repo root the following checks stay offline, use one build job and leave installed rules untouched. The temporary report lists every ID and simulation gap. The audit fails for missing descriptions, inconsistent stage effects or warnings, and stale name DB entries.
+
+```bash
+export GK_DATA="$PWD/data" GK_PY_SO="$PWD/target/debug/libgk_py.so" GK_RUST_WORKERS=1
+cargo build -j1 -p gk-py
+cargo test -j1 -p gk-produce --lib -- pitem:: album_uses map_item_text --test-threads=1
+server/.venv/bin/python -I tools/exam/pitem_coverage.py --out /tmp/pitem-coverage.json
+(cd server && uv run --no-project --with pytest --with httpx -- python -m pytest -q tests/exam/test_pitems.py tests/agent/test_challenge_battle.py tests/exam/test_rules.py tests/exam/test_resolve.py tests/exam/test_gbench.py tests/agent/test_resolve_real.py)
+(cd web && GOMAXPROCS=1 pnpm typecheck && node --test tests/inventory.test.mjs)
+```
+
+The installed pin has 1,129 IDs and 953 distinct descriptions. Expect zero parse failures. The name DB also includes aliases and four old OCR-only pouch entries. To regenerate just the item DB, keep the exports above, run `out=$(mktemp -d)`, then `server/.venv/bin/python -I tools/exam/compile_rules.py --out "$out"`, inspect `"$out/items.json"`, copy it to `server/gk/exam/rules/items.json` and rerun the audit. Use the standard web build and coordinated host update to deploy. Unset `GK_PY_SO` after the offline checks.
+
 ### Check a stopped lesson offline
 
 From the repository root run `nice -n 10 server/.venv/bin/python tools/agent/lesson_hud_check.py --turns 8 --clear 85 --perfect 250 data/produce/reviews/20261212-102424-sp-held.jpg`. The local reader uses the installed OCR models and rules. Supply one or more saved frames and that lesson's actual master turn count, Clear and total Perfect thresholds including observed Challenge bonuses. The December W4 recording should report SP, turn 4, 5 left, preview HP 21, current HP and shield unknown until deselected, 164 before, 134 preview, score 86. The script has no input backend. Run `cd server && uv run --with pytest -- python -m pytest -q tests/agent/test_lesson_hud.py tests/agent/test_road.py -k 'lesson or read_hud or wait_ready or held_dial'` for the regression tests. Restart only the actions service between controller runs when deploying the Python changes.

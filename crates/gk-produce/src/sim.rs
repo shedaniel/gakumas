@@ -2278,18 +2278,25 @@ impl<'a> SimState<'a> {
 
     /// Gain a P-item: battle rules join the battle items, a produce-map text becomes a trigger.
     fn gain_item(&mut self, name: &str) {
-        self.held_items.push(name.to_string());
-        if let Some(ir) = self.env.items.get(name) {
-            let has_unknown = ir.rules.iter().any(|e| matches!(e, Effect::Unknown { .. }));
-            if has_unknown || ir.rules.is_empty() {
-                let text: String = ir.source_text.concat();
-                if let Some(t) = parse_map_item_text(&format!("item:{name}"), &text) {
-                    self.item_triggers.push(t);
-                    self.item_counts.push(0);
-                }
-            }
+        let name = self.env.items.get(name).and_then(|ir| ir.alias_of.as_deref()).unwrap_or(name);
+        if self.held_items.iter().chain(&self.support.support_items).any(|n| n == name) {
+            return;
         }
+        self.held_items.push(name.to_string());
+        self.install_map_item(name);
         self.fire(MapEvent::ItemGet);
+    }
+
+    fn install_map_item(&mut self, name: &str) {
+        let Some(ir) = self.env.items.get(name) else { return };
+        let source = format!("item:{}", ir.alias_of.as_deref().unwrap_or(name));
+        if self.item_triggers.iter().any(|t| t.source == source) {
+            return;
+        }
+        if let Some(t) = parse_map_item_text(&source, &ir.source_text.concat()) {
+            self.item_triggers.push(t);
+            self.item_counts.push(0);
+        }
     }
 
     /// Upgrade one non-upgraded card: the best by `rank_upgrades` when `select`, else random.
@@ -4246,6 +4253,9 @@ fn initial_state<'a>(
         offers: Vec::new(),
         support_events: Vec::new(),
     };
+    for name in &support.support_items {
+        sim.install_map_item(name);
+    }
     sim.schedule_support_events();
 
     // Pre-W1 start choice (`ブーストエキス` vs `+80 P`).
@@ -4698,6 +4708,34 @@ mod offer_tests {
                 assert!(pb_all.contains(&base_name(&o).to_string()), "{o} not 好調");
             }
         }
+    }
+
+    #[test]
+    fn album_uses_only_eligible_present_events_and_never_enters_battle() {
+        let Some(env) = load_env() else { return };
+        let mut state = initial_state(&env, &ProduceSimConfig::default(), None, 2401).unwrap();
+        state.support.triggers.clear();
+        state.stats = [399, 999, 999];
+        state.stamina = state.max_stamina - 4;
+        let before = state.battle_item_effects(true);
+        state.gain_item("仲良しアルバム");
+        state.gain_item("仲良しアルバム");
+        assert_eq!(state.battle_item_effects(true), before);
+        state.fire(MapEvent::Present);
+        assert_eq!(state.stats[0], 399);
+        state.stats[0] = 400;
+        state.fire(MapEvent::ActivityEnd);
+        assert_eq!(state.item_counts, [0]);
+        assert_eq!(state.stamina, state.max_stamina - 4);
+        state.fire(MapEvent::Present);
+        assert_eq!(state.stats, [420, 999, 999]);
+        assert_eq!(state.stamina, state.max_stamina - 1);
+        assert_eq!(state.item_counts, [1]);
+        state.fire(MapEvent::Present);
+        assert_eq!(state.stamina, state.max_stamina);
+        state.fire(MapEvent::Present);
+        assert_eq!(state.stats, [440, 999, 999]);
+        assert_eq!(state.item_counts, [2]);
     }
 
     #[test]

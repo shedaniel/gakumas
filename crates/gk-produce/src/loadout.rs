@@ -458,6 +458,7 @@ pub fn card_effect_groups(card: &Card) -> Vec<&'static str> {
         },
         Effect::Stance { kind, .. } => match kind {
             StanceKind::Preserve => push("preservation"),
+            StanceKind::Strength => push("concentration"),
             StanceKind::Fullpower => push("full_power"),
             _ => {}
         },
@@ -685,81 +686,61 @@ fn parse_trigger_id(trigger: &str) -> Option<(TriggerKind, Option<usize>, Option
 /// ボーカル上昇+20・体力回復3（プロデュース中2回）」) into a trigger. `None` when the text is a
 /// battle effect or a form the simulator does not model.
 pub fn parse_map_item_text(source: &str, text: &str) -> Option<MapTrigger> {
-    let t: String = text
-        .replace('（', "(")
-        .replace('）', ")")
-        .replace('＋', "+")
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .collect();
-    let (head, rest) = t.split_once('、')?;
-    let on = map_trigger_phrase(head)?;
+    let desc = crate::pitem::parse(text)?;
+    project_map_item(source, text, &desc)
+}
+
+/// Project only complete, executable map rules. Do not silently ignore a second
+/// output, a different event filter, or an unmodeled condition.
+pub fn project_map_item(source: &str, text: &str, desc: &crate::pitem::Description) -> Option<MapTrigger> {
+    if desc.domain != "map" || desc.hard || desc.every.is_some() || desc.limit_scope == Some("lesson") {
+        return None;
+    }
+    let on = map_trigger_phrase(&desc.event)?;
     let mut trig = MapTrigger::new(source.to_string(), text.to_string(), on);
-    let mut body = rest.to_string();
-    // condition 「<stat>がN以上の場合、」
-    if let Some((cond, after)) = body.clone().split_once("以上の場合、") {
-        let (st, n) = cond.split_once('が')?;
-        let idx = stat_idx_jp(st)?;
-        trig.stat_min = Some((idx, n.parse().ok()?));
-        body = after.to_string();
-    }
-    // count 「(プロデュース中N回)」
-    if let Some(pos) = body.find("(プロデュース中") {
-        let tail = &body[pos + "(プロデュース中".len()..];
-        let n: String = tail.chars().take_while(|c| c.is_ascii_digit()).collect();
-        trig.max_count = n.parse().unwrap_or(0);
-        body.truncate(pos);
-    }
-    let mut any = false;
-    for part in body.split('・') {
-        if let Some((st, n)) = part.split_once("上昇+") {
-            let idx = stat_idx_jp(st)?;
-            trig.gains[idx] += n.parse::<i32>().ok()?;
-            any = true;
-        } else if let Some(n) = part.strip_prefix("体力回復") {
-            trig.stamina += n.parse::<i32>().ok()?;
-            any = true;
-        } else if let Some(n) = part.strip_prefix("Pポイント+") {
-            trig.p_points += n.parse::<i32>().ok()?;
-            any = true;
-        } else if part.contains("Pドリンク") && part.contains("SR以上") && part.ends_with("獲得") {
-            trig.drink_sr_plus = true;
-            any = true;
+    trig.max_count = desc.limit.unwrap_or_default() as u32;
+    if let Some(c) = &desc.condition {
+        if c.cmp != "ge" { return None; }
+        if c.field == "所持スキルカード" {
+            trig.deck_min = Some(c.value as usize);
         } else {
-            return None;
+            trig.stat_min = Some((stat_idx_jp(&c.field)?, c.value));
         }
     }
-    any.then_some(trig)
+    for e in &desc.effects {
+        if e.timing.is_some() || e.turns.is_some() { return None; }
+        match (e.op, e.target.as_str()) {
+            ("stat", stat) => {
+                let i = stat_idx_jp(stat)?;
+                trig.gains[i] = trig.gains[i].checked_add(e.amount)?;
+            }
+            ("heal", "hp") => trig.stamina = trig.stamina.checked_add(e.amount)?,
+            ("gain", "points") => trig.p_points = trig.p_points.checked_add(e.amount)?,
+            ("random_drink", "sr_plus") if e.amount == 1 && !trig.drink_sr_plus => trig.drink_sr_plus = true,
+            _ => return None,
+        }
+    }
+    Some(trig)
 }
 
 fn map_trigger_phrase(head: &str) -> Option<TriggerKind> {
-    let h = head.trim_end_matches('時');
-    let card_filter = |prefix: &str| -> CardFilter {
-        if prefix.is_empty() {
-            CardFilter::All
-        } else if prefix.contains("好調") {
-            CardFilter::Group("parameter_buff".into())
-        } else if prefix.contains("集中") {
-            CardFilter::Group("lesson_buff".into())
-        } else if prefix.contains("好印象") {
-            CardFilter::Group("review".into())
-        } else if prefix.contains("やる気") {
-            CardFilter::Group("card_play_aggressive".into())
-        } else if prefix.contains("温存") {
-            CardFilter::Group("preservation".into())
-        } else if prefix.contains("全力") {
-            CardFilter::Group("full_power".into())
-        } else if prefix.contains("元気") {
-            CardFilter::Group("block".into())
-        } else if prefix.contains("アクティブ") {
-            CardFilter::Active
-        } else if prefix.contains("メンタル") {
-            CardFilter::Mental
-        } else if prefix.contains("SSR") {
-            CardFilter::Ssr
-        } else {
-            CardFilter::All
-        }
+    let h = head.strip_suffix('時')?;
+    let card_filter = |prefix: &str| -> Option<CardFilter> {
+        Some(match prefix {
+            "" => CardFilter::All,
+            "好調" => CardFilter::Group("parameter_buff".into()),
+            "集中" => CardFilter::Group("lesson_buff".into()),
+            "好印象" => CardFilter::Group("review".into()),
+            "やる気" => CardFilter::Group("card_play_aggressive".into()),
+            "温存" => CardFilter::Group("preservation".into()),
+            "強気" => CardFilter::Group("concentration".into()),
+            "全力" => CardFilter::Group("full_power".into()),
+            "元気" => CardFilter::Group("block".into()),
+            "アクティブ" => CardFilter::Active,
+            "メンタル" => CardFilter::Mental,
+            "SSR" => CardFilter::Ssr,
+            _ => return None,
+        })
     };
     let card_kind = |suffix: &str| -> Option<(String, ())> {
         let pos = h.find("スキルカード")?;
@@ -790,13 +771,13 @@ fn map_trigger_phrase(head: &str) -> Option<TriggerKind> {
                 };
                 TriggerKind::LessonEnd { stat, sp }
             } else if let Some((pre, _)) = card_kind("獲得") {
-                TriggerKind::CardGet { filter: card_filter(&pre) }
+                TriggerKind::CardGet { filter: card_filter(&pre)? }
             } else if let Some((pre, _)) = card_kind("強化") {
-                TriggerKind::CardUpgrade { filter: card_filter(&pre) }
+                TriggerKind::CardUpgrade { filter: card_filter(&pre)? }
             } else if let Some((pre, _)) = card_kind("削除") {
-                TriggerKind::CardDelete { filter: card_filter(&pre) }
+                TriggerKind::CardDelete { filter: card_filter(&pre)? }
             } else if let Some((pre, _)) = card_kind("チェンジ") {
-                TriggerKind::CardChange { filter: card_filter(&pre) }
+                TriggerKind::CardChange { filter: card_filter(&pre)? }
             } else {
                 return None;
             }

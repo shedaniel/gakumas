@@ -11,6 +11,7 @@ the gateway compiles a posted config that has no up-to-date `rules`. Nothing on 
 from __future__ import annotations
 
 import json
+from functools import lru_cache
 from pathlib import Path
 
 from .customs import card_lines, describe
@@ -34,16 +35,92 @@ def compile_card(entry: dict) -> dict:
 
 
 def compile_text(text) -> tuple[list[dict], str, str]:
-    """A P item or stage event text → (rules, rule_text, status)."""
+    """The exam language only. Use compile_item for complete P-item descriptions."""
     eff = parse_stage_text(text)
     return rules_of(eff), render(eff), _status(eff)
 
 
+@lru_cache(maxsize=2)
+def _item_lines(path: Path, mtime_ns: int) -> dict[str, tuple]:
+    """Recover original line boundaries only for an unambiguous full-text match."""
+    from .resolve import battle_text
+
+    index = {}
+    for row in json.loads(path.read_text()):
+        lines = tuple(row.get("lines") or ())
+        text = "".join(lines)
+        for key in (text, battle_text(text)):
+            name = row.get("name", "")
+            prev, prev_name = index.setdefault(key, (lines, name))
+            if prev != lines or name != prev_name:
+                index[key] = (prev if prev == lines else None, "")
+    return index
+
+
+def _canonical_lines(lines):
+    from .master import master_dir
+
+    path = master_dir() / "items.json"
+    if path.is_file():
+        key = "".join(lines).lstrip("？?")
+        try:
+            original, name = _item_lines(path, path.stat().st_mtime_ns).get(key, (None, ""))
+            return original or lines, name
+        except (OSError, ValueError):
+            pass  # an absent or incomplete extract does not block raw OCR
+    return lines, ""
+
+
+def item_parser():
+    from . import _rust
+
+    try:
+        return getattr(_rust.load(), "parse_p_item", None)
+    except RuntimeError:
+        return None
+
+
+def item_description(text, name: str = "") -> dict | None:
+    """Rust P-item grammar. Only complete descriptions return a specification."""
+    parser = item_parser()
+    if parser is None:  # rolling update with an older host extension
+        return None
+    raw = parser("".join(text))
+    if raw is None:
+        return None
+    result = json.loads(raw)
+    spec = {**result["description"], "map_trigger": result["map"] is not None}
+    if name and (spec["hard"] or spec["event"] == "常時"):
+        from . import _rust
+        check = getattr(_rust.load(), "p_item_challenge_path", None)
+        if check and (path := check(name, "".join(text))):
+            spec["challenge_path"] = path
+    return spec
+
+
 def compile_item(entry: dict) -> dict:
-    rules, text, status = compile_text(entry.get("effects") or [])
+    lines = entry.get("effects") or []
+    if isinstance(lines, str):
+        lines = [lines]
+    # Joining +6 and 5ターン後 loses their boundary, and the battle UI
+    # rewrites レッスン even inside effect bodies. Keep source_text as received.
+    canonical, name = _canonical_lines(lines)
+    rules, text, status = compile_text(canonical)
+    spec = None
+    if not rules or status == "partial":
+        spec = item_description(canonical, entry.get("name") or name)
+        if spec:
+            # Keep existing partial battle implementations. Produce and mixed
+            # effects must never leak into the battle as unconditional bonuses.
+            if spec["domain"] != "battle":
+                rules, text = [], ""
+            status = "ok" if spec["map_trigger"] or spec.get("challenge_path") else "partial"
+        else:
+            status = "partial"
     d = {"plan": entry.get("type") or "", "rarity": entry.get("rarity") or "", "upgraded": bool(entry.get("upgraded")),
-         "rules": rules, "rule_text": text, "source_text": list(entry.get("effects") or []),
-         "status": status if rules else "partial"}
+         "rules": rules, "rule_text": text, "source_text": list(lines), "status": status}
+    if spec:
+        d["item_spec"] = spec
     if entry.get("icon"):
         d["icon"] = entry["icon"]
     return d
@@ -111,7 +188,7 @@ def master_drink_entry(md: dict, icon: str | None = None) -> dict:
     return d
 
 
-_ALIAS_SIG = ("rules", "cost", "use_if", "upgraded", "type", "plan")
+_ALIAS_SIG = ("rules", "item_spec", "cost", "use_if", "upgraded", "type", "plan")
 
 
 def _link_aliases(db: dict[str, dict], master_names: set[str]) -> None:
@@ -352,7 +429,7 @@ def compile_stage(config: dict, db: dict | None = None) -> dict:
         if st == "partial":
             partial.append(f"イベント T{t}: {text}")
     challenge = _challenge_rules(config)
-    passives = {}
+    passives, item_specs = {}, {}
     for text in config.get("items") or []:
         key = "".join(text) if isinstance(text, list) else text
         if projected := challenge.pop(key, None):
@@ -361,11 +438,23 @@ def compile_stage(config: dict, db: dict | None = None) -> dict:
             txt = render(effects_of(r)) if r else ("試験のみ" if config.get("is_lesson") else "未発動")
             st = "ok"
         else:
-            r, txt, st = compile_text(text)
+            item = compile_item({"effects": text})
+            r, txt, st = item["rules"], item["rule_text"], item["status"]
+            if spec := item.get("item_spec"):
+                path = spec.get("challenge_path")
+                if path in ("school", "every3"):
+                    # The normal projection above handles known counters, including zero.
+                    # A cold exam cannot infer them from item ownership alone.
+                    st = "partial"
+                elif path == "textbook" and config.get("is_lesson"):
+                    st = "partial"  # produce_sim supplies the boost, standalone lessons do not
+                item_specs[str(len(items))] = spec
         items.append(r)
         item_text.append(txt)
         if st == "partial":
-            partial.append(f"Pアイテム: {' '.join(text) if isinstance(text, list) else text}")
+            scope = item_specs.get(str(len(items) - 1), {}).get("challenge_path")
+            label = "発動履歴なし" if scope in ("school", "every3") else "レッスン補正未反映" if scope == "textbook" else ""
+            partial.append(f"Pアイテム{f' ({label})' if label else ''}: {''.join(text)}")
     custom = {}
     records = config.get("custom_effects") or {}   # the records behind lines the console sends back (as_lines)
     for name, value in (config.get("custom") or {}).items():
@@ -377,6 +466,8 @@ def compile_stage(config: dict, db: dict | None = None) -> dict:
             partial.append(f"{name} (custom): {describe(value)}")
     rules = {"source": stage_source(config), "events": events, "event_text": event_text, "items": items,
              "item_text": item_text, "custom": custom, "partial": partial}
+    if item_specs:
+        rules["item_specs"] = item_specs
     if passives:
         rules["challenge"] = passives
     return {**config, "rules": rules}
@@ -391,7 +482,7 @@ def ensure_compiled(config: dict, db: dict | None = None) -> dict:
 def dumps(data, level: int = 0) -> str:
     """JSON with one rule (an object with `do` or `test`) per line, for readable diffs."""
     pad, inner = " " * level, " " * (level + 1)
-    if isinstance(data, dict) and data and not ("do" in data or "test" in data):
+    if isinstance(data, dict) and data and not ("do" in data or "test" in data or "map_trigger" in data):
         body = ",\n".join(f"{inner}{json.dumps(k, ensure_ascii=False)}: {dumps(v, level + 1)}" for k, v in data.items())
         return "{\n" + body + "\n" + pad + "}"
     if isinstance(data, list) and any(isinstance(x, (dict, list)) for x in data):

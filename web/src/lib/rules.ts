@@ -203,8 +203,23 @@ export function n(v: number | undefined | null): string {
 }
 
 
+/** Rules outside the ordinary exam language. A parsed rule can still be unsimulated. */
+export const ItemSpec = z.object({
+  domain: z.enum(["map", "mixed", "battle"]),
+  event: z.string(),
+  hard: z.boolean(),
+  condition: z.object({ field: z.string(), cmp: z.string(), value: z.number(), text: z.string() }).nullable(),
+  effects: z.array(z.object({ op: z.string(), target: z.string(), amount: z.number(), text: z.string() })),
+  limit: z.number().nullable(),
+  limit_scope: z.enum(["produce", "lesson"]).nullable(),
+  map_trigger: z.boolean(),
+  challenge_path: z.enum(["school", "every3", "deck", "textbook"]).optional(),
+});
+export type ItemSpec = z.infer<typeof ItemSpec>;
+
 /** A P item's compiled entry (rules/items.json). */
 export const ItemRule = z.looseObject({
+  item_spec: ItemSpec.optional(),
   icon: z.string().nullish(),
   upgraded: z.boolean().nullish(),
   plan: z.string().nullish(),
@@ -240,6 +255,7 @@ export function loadRuleDb(): Promise<RuleDb> {
 /** A stage's P item in an emulator view: its text, compiled rules, the P図鑑 item with the same rules
  * (name, icon) and the uses left of each limited top-level trigger. */
 export const StageItem = z.looseObject({
+  item_spec: ItemSpec.optional(),
   text: z.string().catch(""),
   rules: RuleList,
   rule_text: z.string().catch(""),

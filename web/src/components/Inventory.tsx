@@ -2,7 +2,7 @@ import { CupSoda, Gem, Layers } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Empty, Panel } from "@/components/common";
 import { CardIcon } from "@/components/ExamSetup";
-import { LimitPill, RuleBody, RuleCard, WithSource } from "@/components/RuleView";
+import { ItemBody, LimitPill, RuleBody, RuleCard, WithSource } from "@/components/RuleView";
 import { KeyboardStatusHints } from "@/components/StatusInfo";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -89,6 +89,8 @@ export function InventoryRow({
     const rules = stage?.rules.length ? stage.rules : rule?.rules;
     const source = stage?.text ? [stage.text] : rule?.source_text.length ? rule.source_text : entry?.effects ?? [];
     if (card) return <RuleCard card={card} source={!!card.source_text.length} />;
+    const spec = stage ? stage.item_spec : other?.[name]?.item_spec;
+    if (spec) return <WithSource source={source}><ItemBody spec={spec} stage={!!stage} /></WithSource>;
     if (rules?.length) {
       const body = <RuleBody rules={rules} left={uses ? stage?.uses_left : undefined} />;
       return source.length

@@ -15,6 +15,12 @@ At the heart of the agent is a fast, deterministic battle simulator for *Gakuen 
 
 `server/gk/exam/sim.py`, `produce_master.py`, `produce_pick.py`, and `server/gk/agent/produce_guard.py` are thin Python facades over the Rust workspace, and `server/gk/agent/produce.py` delegates all pure screen classification and OCR-box parsing to `gk-produce::screen`—there is no duplicate pure-Python simulator, masterdata query layer, safety guard, screen classifier, or produce ranker left to drift out of sync. On one CPU core, Rust executes **~7,174 heuristic rollouts/second (~127× faster than the old Python interpreter)** and evaluates **~298 coupled decks/second/core**.
 
+## P-items
+
+The collection and inventory show when a P-item activates, what it requires and what it awards. 仲良しアルバム grants 20 Vocal and restores up to 3 HP when you choose 活動支給 or 差し入れ with at least 400 Vocal, twice per run. The produce simulator checks that condition before spending a use.
+
+All 1,129 master entries have readable rules, including 167 upgrades. Fifteen Challenge items use their own simulator rules. An exam joined partway through can lack the history needed to calculate a bonus. The simulator still has gaps for 319 entries. Their warnings remain visible, including items that offer a card choice or change a later audition. [Coverage details](../docs/architecture.md#p-item-descriptions-across-produce-and-battle) explain how the count is checked.
+
 ## Compile once, never parse at runtime
 
 Card, P-item, P-drink, and stage-event Japanese text is **never** regex-parsed during a battle or search:

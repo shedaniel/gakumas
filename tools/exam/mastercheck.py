@@ -25,7 +25,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "server"))
 
-from gk.exam.compiler import compile_card, compile_text  # noqa: E402
+from gk.exam.compiler import compile_card, compile_item  # noqa: E402
 from gk.exam.master import master_dir  # noqa: E402
 from gk.exam.rulelang import RULES_DIR  # noqa: E402
 
@@ -123,8 +123,9 @@ def check_items(db: dict, master: list[dict]) -> list[dict]:
         # several master rows share a name (stage items, upgrades): the one whose text is closest
         db_text = "".join(entry.get("source_text") or [])
         m = max(by_name[mname], key=lambda m: SequenceMatcher(None, "".join(m["lines"]), db_text).ratio())
-        rules, text, status = compile_text(m["lines"])
-        if not same_rules(rules, entry.get("rules") or []):
+        compiled = compile_item({"effects": m["lines"]})
+        rules, text, status = compiled["rules"], compiled["rule_text"], compiled["status"]
+        if not same_rules(rules, entry.get("rules") or []) or compiled.get("item_spec") != entry.get("item_spec"):
             out.append({"name": name, "master": mname, "kind": "rules (master text partial)" if status == "partial"
                         else "rules", "db_text": entry.get("source_text"), "master_text": m["lines"],
                         "status": entry.get("status"), "detail": rule_diff(entry.get("rules") or [], rules),

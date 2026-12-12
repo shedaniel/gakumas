@@ -265,8 +265,12 @@ def is_map_only(text: str) -> bool:
     is a battle rule and its text names no battle trigger: `N.I.Aパンフ（白）` 「オーディション開始時、…
     （プロデュース中3回）」 and `強化バンド` 「授業・営業終了時、…次の試験・ステージ開始時、やる気+2」 are battle
     items (未対応 while uncompiled)."""
-    from .compiler import compile_text
+    from .compiler import compile_text, item_description, item_parser
 
+    if item_parser() is not None:
+        spec = item_description(text) if text else None
+        return bool(spec and spec["domain"] == "map")
+    # Compatibility only while a running host still has the previous extension.
     if not text or not _MAP_TRIGGER.search(text) or _BATTLE_TRIGGER.search(text):
         return False
     rules, _, _ = compile_text(text)

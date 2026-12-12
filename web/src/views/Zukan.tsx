@@ -11,7 +11,7 @@ import { Toggle } from "@/components/ui/toggle";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { RuleBody, RuleCard, WithSource } from "@/components/RuleView";
+import { ItemBody, RuleBody, RuleCard, WithSource } from "@/components/RuleView";
 import { Zukan, type Rarity, type ZukanEntry } from "@/lib/proto";
 import { RARITY_EDGE, useRuleDb } from "@/lib/catalogue";
 import { useStored, useStoredLayout } from "@/lib/storage";
@@ -494,6 +494,10 @@ function Detail({
       <h2 className="text-base leading-snug font-semibold wrap-anywhere">{entry.name || "—"}</h2>
       {card ? (
         <RuleCard card={card} />
+      ) : item?.item_spec ? (
+        <WithSource source={item.source_text}>
+          <ItemBody spec={item.item_spec} />
+        </WithSource>
       ) : item?.rules.length ? (
         <WithSource source={item.source_text} ruleText={item.rule_text}>
           <RuleBody rules={item.rules} />

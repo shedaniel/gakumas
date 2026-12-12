@@ -13,6 +13,7 @@ import {
   CARD_TYPE,
   type CardRule,
   type Cond,
+  type ItemSpec,
   FLAG,
   type Rule,
   STANCE,
@@ -661,6 +662,37 @@ function RuleLine({ r, left }: { r: Rule; left?: number | null }) {
     }
   }
   return null;
+}
+
+/** Map limits are per produce run. Never infer remaining uses from battle triggers. */
+export function ItemBody({ spec, stage = false }: { spec: ItemSpec; stage?: boolean }) {
+  const route = spec.challenge_path;
+  const warning = route
+    ? (stage && (route === "school" || route === "every3") ? "試験ボーナスの発動履歴なし" : null)
+    : spec.map_trigger ? null
+    : spec.domain === "battle" ? "バトル効果の一部未反映"
+    : spec.domain === "mixed" ? "連動効果の一部未反映"
+    : "育成効果の一部未反映";
+  return (
+    <div className="flex flex-col gap-1.5 text-xs">
+      <Row>
+        {spec.hard && <Badge>高難易度</Badge>}
+        <span className="font-medium">{spec.event}</span>
+        {spec.condition && <Tag>{spec.condition.text}</Tag>}
+        {spec.limit != null && <LimitPill>{spec.limit_scope === "produce" ? "プロデュース中" : "レッスン内"}{spec.limit}回</LimitPill>}
+      </Row>
+      <Row className="border-l-2 pl-2">
+        {spec.effects.map((e, i) => (
+          <span key={i}>
+            {e.op === "stat" ? <Tag>{e.target}上昇 <Num>+{e.amount}</Num></Tag>
+              : e.op === "heal" ? <Tag>体力回復 <Num>{e.amount}</Num></Tag>
+              : e.text}
+          </span>
+        ))}
+      </Row>
+      {warning && <span className="text-[11px] text-warning">{warning}</span>}
+    </div>
+  );
 }
 
 /** Effects as rows. `left[i]` is the uses left of the i-th top-level limited trigger. */

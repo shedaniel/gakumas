@@ -470,7 +470,9 @@ def _parser_hash() -> str:
     """The text parser's source: a stage compiled by an older parser is compiled again."""
     global _PARSER
     if _PARSER is None:
-        _PARSER = hashlib.sha1((Path(__file__).parent / "effects.py").read_bytes()).hexdigest()[:8]
+        directory = Path(__file__).parent
+        _PARSER = hashlib.sha1(b"".join((directory / f).read_bytes()
+                                       for f in ("effects.py", "compiler.py"))).hexdigest()[:8]
     return _PARSER
 
 

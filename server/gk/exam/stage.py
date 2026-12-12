@@ -93,15 +93,24 @@ def stage_items(config: dict) -> list[dict]:
     compiled rules are the same (the stage text is the item's effect, not its name), else null."""
     r = config.get("rules") or {}
     by_rules: dict[str, str] = {}
+    by_spec: dict[str, str] = {}
     db = item_db()
     for name, e in db.items():
-        by_rules.setdefault(_rule_key(e.get("rules") or []), name)
+        if spec := e.get("item_spec"):
+            by_spec.setdefault(_rule_key(spec), name)
+        else:
+            by_rules.setdefault(_rule_key(e.get("rules") or []), name)
     out = []
     for i, text in enumerate(config.get("items") or []):
         rules = (r.get("items") or [])[i] if i < len(r.get("items") or []) else []
         name = by_rules.get(_rule_key(rules)) if rules and not any(x.get("do") == "unknown" for x in rules) else None
+        spec = r.get("item_specs", {}).get(str(i))
+        if spec:
+            name = by_spec.get(_rule_key(spec))
         name = r.get("challenge", {}).get(str(i), name)
-        out.append({"text": text, "rules": rules, "rule_text": (r.get("item_text") or [""] * (i + 1))[i],
+        if isinstance(text, list):
+            text = "".join(text)
+        out.append({"text": text, **({"item_spec": spec} if spec else {}), "rules": rules, "rule_text": (r.get("item_text") or [""] * (i + 1))[i],
                     "name": name, "icon": icon_url(db.get(name)) if name else None})
     return out
 
