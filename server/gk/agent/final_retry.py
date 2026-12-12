@@ -70,6 +70,36 @@ def _control(view, modal):
     return buttons[0] if len(buttons) == 1 and buttons[0].state in ("primary", "secondary") else None
 
 
+def _sixth_below_rivals(view, names, log, rivals):
+    """A clipped score has a tighter ceiling only below five distinct, ordered score rows."""
+    if len(names) != 1 or len(rivals) != 5 or view.dialog:
+        return False
+    scores = sorted(((e.centre[1], e.box[3], int(m[1].replace(",", "")))
+                     for e in view.elements if (m := road.PT.search(norm(e.text)))), key=lambda x:x[0])
+    if len(scores) != 5 or [score for _, _, score in scores] != rivals:
+        return False
+    if any(y2-y1 <= (h1+h2)/2 for (y1,h1,_),(y2,h2,_) in zip(scores,scores[1:])):
+        return False
+    last_y, height, _ = scores[-1]
+    if any(e.centre[1]-last_y <= (height+e.box[3])/2 for e in (log, names[0])):
+        return False
+    places = set()
+    for e in view.elements:
+        matched = re.fullmatch(r"([1-6])(?:st|nd|rd|th|位)", norm(e.text).lower())
+        if not matched:
+            continue
+        rank = int(matched[1])
+        if rank == 6:
+            if abs(e.centre[1]-log.centre[1]) > max(e.box[3],log.box[3]):
+                return False
+        else:
+            y, h, _ = scores[rank-1]
+            if abs(e.centre[1]-y) > (h+e.box[3])/2:
+                return False
+        places.add(rank)
+    return {1, 5}.issubset(places)
+
+
 def _ranking(view: View, context):
     # Never substitute the mirror score or an off-screen rank. The Rust
     # evaluator can bound a clipped failure from the visible opponents.
@@ -88,7 +118,7 @@ def _ranking(view: View, context):
     if not 3 <= len(rivals) <= 5 or not any("1st" in t.lower() or "1位" in t for t in labels):
         return None
     if score is None and failed:
-        rank = 4  # best possible failing place, never assume last
+        rank = 6 if _sixth_below_rivals(view, names, logs[0], rivals) else 4
     if not rank or (rank > 3) != failed:
         return None
     return {"score": score, "rank": rank, "rivals": rivals, "semantics": "last",
@@ -271,8 +301,17 @@ async def review(r, root, state, guard, view, report):
         return hold("final ranking or payment changed")
     if not _positive(decision):
         # A negative decision permits only the freshly located ordinary next button.
-        ordinary = [b for b in fresh.all("button") if norm(b.text) == "次へ" and b.state != "dim"]
-        if len(ordinary) != 1:
+        ordinary = [b for b in fresh.all("button") if norm(b.text) == "次へ"]
+        if not ordinary and not modal and hasattr(r, "frame") and getattr(getattr(r, "service", None), "reader", None):
+            from gk.agent import produce
+
+            # The full ranking OCR can miss the separate orange button. Verify
+            # that exact label on a new frame, never borrow an old location.
+            button = await produce._ranking_next(r, fresh)
+            if button is not None:
+                ordinary.append(button)
+                fresh.elements.append(button)
+        if len(ordinary) != 1 or ordinary[0].state in ("dim", "disabled"):
             return hold("no verified next control to keep the final result")
         report["recommendation"] = {"action": "keep_final", "reason": ctx["summary"]}
         report["planned_tap"] = {"label": ordinary[0].text, "point": list(ordinary[0].centre),

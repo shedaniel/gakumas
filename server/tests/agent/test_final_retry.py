@@ -313,3 +313,68 @@ def test_linked_final_recovers_only_a_completely_verified_hidden_prefix():
     state.campaign_sources.pop(-2)
     modified = state.campaign_origin, tuple(state.campaign_sources)
     assert not retry.linked_opening(data,state,trace.name,current,modified)
+
+
+def _archived_ranking(seq):
+    from gk.agent import shop_resume
+    from gk.config import CONFIG
+
+    path = next((CONFIG.data/"produce/reviews").glob(f"20261212-final-evidence-{seq}-*.json"),None)
+    if not path:
+        pytest.skip("requires archived failed final ranking")
+    return path, shop_resume.scene(path)
+
+
+def test_clipped_sixth_requires_five_distinct_higher_scores():
+    from dataclasses import replace
+
+    ctx = {"character":"葛城リーリヤ", "outcome":"不合格", "stats":[1488,1390,1896]}
+    for key in (11031,11032):
+        _, view = _archived_ranking(key)
+        observed = retry._ranking(view,ctx)
+        assert observed["rank"] == 6 and observed["score"] is None
+        assert observed["rivals"] == [395627,251696,136457,122306,119360]
+        assert retry._payment(view)["currency"] == "free"
+        assert retry._control(view,False).text == "再挑戦"
+        pts = sorted((e for e in view.elements if retry.road.PT.search(e.text)), key=lambda e:e.centre[1])
+        fifth = next(e for e in view.elements if e.text == "5th")
+        for replacement in (None, replace(fifth,text="4th")):
+            changed = [e for e in view.elements if e != fifth]
+            if replacement:
+                changed.append(replacement)
+            assert retry._ranking(replace(view,elements=changed),ctx)["rank"] == 4
+        for bad in (replace(pts[-1],box=pts[-2].box),replace(pts[-1],text="333,333Pt")):
+            altered = replace(view,elements=[bad if e==pts[-1] else e for e in view.elements])
+            assert retry._ranking(altered,ctx)["rank"] == 4
+
+
+@pytest.mark.parametrize("ocr", ["次へ", "再挑戦", ""])
+def test_keep_final_rechecks_own_next_button_and_cannot_advance_twice(tmp_path, monkeypatch, ocr):
+    import cv2
+    from types import SimpleNamespace
+
+    _, old = _archived_ranking(11031)
+    path, fresh = _archived_ranking(11032)
+    image = cv2.imread(str(path.with_suffix(".jpg")))
+    assert not any(e.text=="次へ" for e in fresh.all("button"))
+    async def read(r,frame,boxes):
+        assert frame is image and list(boxes)==["next"]
+        return {"next":[{"text":ocr}] if ocr else []}
+    monkeypatch.setattr(retry.road,"ocr_regions",read)
+    monkeypatch.setattr(retry,"_evaluate",lambda *_: dict(retry=False, reason="keep", semantics="last"))
+    state=setup()
+    state.retry_context["outcome"]="不合格"
+    run=Fresh([fresh])
+    run.frame=lambda:asyncio.sleep(0,result=image)
+    run.service=SimpleNamespace(reader=True)
+    report={"screen":"exam_ranking","planned_tap":None}
+    got=asyncio.run(retry.review(run,tmp_path,state,ProduceGuard(),old,report))
+    assert not run.taps
+    if ocr != "次へ":
+        assert not report["planned_tap"]
+        return
+    assert report["recommendation"]["action"]=="keep_final"
+    assert report["planned_tap"]["label"]=="次へ"
+    assert got.find("次へ").centre != got.find("再挑戦").centre
+    state.history.append(dict(report,week=state.week))
+    assert produce._ranking_advanced(state)

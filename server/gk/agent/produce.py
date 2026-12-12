@@ -3732,7 +3732,7 @@ def _ranking_advanced(state: ProduceState) -> bool:
         if event.get("screen") == "lesson_or_exam" or event.get("week") != state.week:
             return False
         if event.get("screen") == "exam_ranking" and event.get("planned_tap"):
-            return (event.get("recommendation") or {}).get("action") == "advance_exam_ranking"
+            return (event.get("recommendation") or {}).get("action") in ("advance_exam_ranking", "keep_final")
     return False
 
 

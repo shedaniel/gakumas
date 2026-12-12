@@ -926,3 +926,5 @@ Run `cd server && uv run --no-sync --with pytest -- python -m pytest -q tests/ag
 ### Verify resumed final retry evidence
 
 With the W18 source chain including segments 185005, 190334 and 192336 under `$GK_DATA/produce/runs` and the original `*Agitato*1797101489.jsonl` plus `.config.json` in `$GK_DATA/road/traces`, run `cd server && uv run --no-sync --with pytest -- python -m pytest -q tests/agent/test_final_retry.py`. The [linked final check](architecture.md#linked-final-retry-after-a-resumed-battle) accepts a recorded T12 view with eleven past turns hidden only when all eleven match the ordered plays. It also checks wrong identities, missing turns, resource conflicts and interrupted chains. Missing archives skip the recording-specific tests. This does not spend a retry.
+
+For clipped failing rankings, add `produce/reviews/20261212-final-evidence-11031-1797104032.{json,jpg}` and `11032-1797104034` with the same path prefix and suffixes. Run the same `test_final_retry.py` command. It tests the ordered scores, last-place upper bound, distinct payment control, fresh Next OCR and suppression of repeated advancement.
