@@ -123,3 +123,7 @@ The controller looks for the current battle controls and card edges. It checks a
 The weekly planner now keeps previously identified Challenge gear when a resumed inventory view shows only part of the list. Finding the third item can raise the lesson cap from +60 to +90. Duplicate names are counted once. A conflicting fourth name cannot add another bonus.
 
 In 相談, the agent checks that a card belongs to the idol’s plan or is available to all plans before considering deletion. The preview must show the card it selected, including any upgrade. If the name changes or a confirmation appears without an earlier selection, the agent stops short of deletion.
+
+### Parked W5 shop
+
+The December 12 Agitato run was paused with 23/36 HP and 330 P. Linked observations recover 533 Vo, 260 Da and 589 Vi. Two class completions and six card acquisitions are estimates from the recorded actions. The 16-card list may include temporary 眠気 from the lesson. The offline review tried one, two and three copies. With 256 paired deals per case, removing 楽観的+ ranked first in each. This is a forecast for the next exam. No purchase or deletion was made. The [reopening checklist](../docs/setup.md#recheck-the-parked-agitato-w5-shop-offline) explains how to compare a restored shop with the saved evidence.

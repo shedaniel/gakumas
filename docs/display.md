@@ -335,3 +335,9 @@ The held W4 SP frame and unselected W4 captures have the same bag and goal layou
 Replaying `data/shots/produce/48_week17_delete_pick.jpg` with the icon detector and catalogue reproduced two invalid reads in a センス run. The icon identified as 待ち望んだ瞬間 scored 0.459 and belongs to アノマリー. Its visible cost was 2 while the master entry costs 4. The icon identified as 成長痛+ scored 0.466 and belongs to ロジック. No replacement identities were assumed. The original 20-tile test retains both observations. Only the 18 plan-compatible readings can populate its recovered deck.
 
 The 16-deal direct final ranker assigned a gain of 1,179 to removing the spurious アノマリー card. Fresh 64- and 128-deal samples still preferred removing it, at +1,191 ± 133 and +1,014 ± 83 respectively. More samples cannot repair an invalid card identity. Regression coverage lives in `server/tests/agent/test_produce.py` under `test_week17_delete_pick_syncs_visible_deck_and_confirms_bottom_delete`.
+
+### W5 shop before game shutdown (2026-12-12 JST)
+
+After the idle controller reload at 20:46:50, the W5 shop still matched the 20:05 capture. No input, active session, queued action, stream, dialog or download was present when Game Host Stop was requested. At 20:55:30 the game process was gone, host state stopped and the console reachable. Display, compositor, gateway and controller remained up. Stop clears the host's running request and leaves the future crash-restart preference intact.
+
+The preserved shop and friend captures are `data/produce/reviews/20261212-110428-{shop,friend,prestop}.jpg`. The W4 reward read 533/260/559 during the +30 Vi animation and the W5 schedule recorded 589 Vi. Two card artwork numbers read 38 and 11. They are not prices. Price tags sit underneath each detected tile. The saved images verify the two joined sale readings 100→70 and 50→35. The captured HP is 23/36.
