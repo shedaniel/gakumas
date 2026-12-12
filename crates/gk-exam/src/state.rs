@@ -504,6 +504,10 @@ pub struct SupportUpgrade {
 pub struct BattleUtility {
     pub hp_weight: f64,
     pub drink_weight: f64,
+    /// Marginal next-exam value in raw lesson stat points by stable inventory slot.
+    /// None keeps legacy score-tier objectives. Exams never consult this vector.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drink_values: Option<Vec<f64>>,
     pub score_curve: ScoreCurve,
     pub clear_bonus: f64,
 }
@@ -513,6 +517,7 @@ impl Default for BattleUtility {
         Self {
             hp_weight: 0.0,
             drink_weight: 0.0,
+            drink_values: None,
             score_curve: ScoreCurve::Linear,
             clear_bonus: 0.0,
         }

@@ -289,11 +289,23 @@ pub fn lesson_effective_end_hp(s: &State) -> i32 {
     }
 }
 
+/// A consumed slot becomes None. Keep values aligned even if a middle drink was used.
+#[inline]
+fn lesson_drink_reserve(s: &State) -> Option<f64> {
+    let u = s.utility()?;
+    let values = u.drink_values.as_ref()?;
+    Some(s.drinks.iter().enumerate().filter(|(_, d)| d.is_some())
+        .map(|(i, _)| values.get(i).copied().unwrap_or(u.drink_weight))
+        .sum())
+}
+
 /// Lesson interior heuristic value: preserves smooth score-progress gradients below `perfect_score`
 /// (avoiding saturation from large `v`) while rewarding remaining HP and unused P-drinks.
 #[inline]
 fn lesson_heuristic_value(s: &State, v: f64, rem_drinks: usize) -> f64 {
-    let est = match s.perfect_score {
+    let reserve = lesson_drink_reserve(s);
+    let cap = s.perfect_score.or_else(|| reserve.and(s.clear_score));
+    let est = match cap {
         Some(p) => {
             let gap = (p as f64 - s.score as f64).max(0.0);
             let fut = if v > 0.0 {
@@ -301,7 +313,7 @@ fn lesson_heuristic_value(s: &State, v: f64, rem_drinks: usize) -> f64 {
             } else {
                 v
             };
-            s.score as f64 + fut
+            s.score.min(p) as f64 + fut
         }
         None => s.score as f64 + v,
     };
@@ -313,7 +325,7 @@ fn lesson_heuristic_value(s: &State, v: f64, rem_drinks: usize) -> f64 {
         None => (1.0, 1.0),
     };
     est + (0.3 * hp_scale) * s.stamina as f64
-        + (LESSON_VALUE_DRINK_HOLD * drink_scale) * rem_drinks as f64
+        + reserve.unwrap_or((LESSON_VALUE_DRINK_HOLD * drink_scale) * rem_drinks as f64)
 }
 
 /// Terminal utility for produce lessons (`search.lesson_outcome` in Python):
@@ -327,24 +339,44 @@ pub fn lesson_outcome(s: &State) -> f64 {
     };
     let goal = s.perfect_score.or(s.clear_score);
     let rem_drinks = s.remaining_drinks() as f64;
+    let reserve = lesson_drink_reserve(s);
+    // When a paired exam forecast exists, both sides are in raw lesson stat points.
+    // A tier bonus would dwarf the actual benefit of a one-point PERFECT upgrade.
+    // Resolve exactly equivalent outcomes in favor of keeping more options.
+    let saved = reserve.map(|v| v + 1e-6 * rem_drinks);
     let Some(g) = goal else {
         return s.score as f64
             + hp_weight * s.stamina as f64
-            + drink_weight * rem_drinks;
+            + saved.unwrap_or(drink_weight * rem_drinks);
     };
     let tier = 1000.0_f64.max(2.0 * g as f64);
     if let Some(p) = s.perfect_score {
         if s.score >= p {
             let rem_turns = s.max_turns.saturating_sub(s.turn) as f64;
             let end_hp = lesson_effective_end_hp(s);
-            // Tiny remaining-turns tiebreaker (0.001/turn << 10.0/HP) ensures early PERFECT
-            // beats resting into a later identical-HP finish instead of tying on `Rest`.
-            return 2.0 * tier
-                + p as f64
-                + hp_weight * end_hp as f64
-                + drink_weight * rem_drinks
-                + 1e-3 * rem_turns;
+            // Produce sets hp_weight to zero so saving HP never competes with score
+            // progress. Once PERFECT is reached, break ties by actual HP after the
+            // unused-turn refund, then by earlier finish and fewer card plays. This
+            // lets Rest win on passive finishes without rewarding a speculative skip.
+            let finish = if hp_weight == 0.0 {
+                let fewer_plays = 1.0 / (2.0 + s.cards_used.max(0) as f64);
+                let early = (rem_turns + fewer_plays) / (s.max_turns as f64 + 1.0);
+                0.1 * (end_hp as f64 + early) / (s.max_stamina.max(end_hp) as f64 + 1.0)
+            } else {
+                hp_weight * end_hp as f64 + 1e-3 * rem_turns
+            };
+            return p as f64 + saved.unwrap_or(2.0 * tier + drink_weight * rem_drinks) + finish;
         }
+    }
+    if let Some(held) = saved {
+        // Same pre-growth gain as produce_sim. Without a known PERFECT do not
+        // extrapolate extra stat gain past the last verified target.
+        let gain = if s.clear_score.is_some_and(|c| s.score < c) {
+            (s.score / 2).max(10)
+        } else {
+            s.score.min(g)
+        };
+        return gain as f64 + held + 0.05 * hp_weight * s.stamina as f64;
     }
     if let Some(c) = s.clear_score {
         if s.score >= c {
@@ -439,7 +471,7 @@ pub fn value(s: &State, w: &PlanWeights) -> f64 {
         v += w.perfect_good * pg * s.good.min(left) as f64;
     }
     let rem_drinks = s.remaining_drinks();
-    if rem_drinks > 0 && !s.utility().is_some_and(|u| u.drink_weight > 0.0) {
+    if rem_drinks > 0 && !s.utility().is_some_and(|u| u.drink_weight > 0.0 || (s.is_lesson && u.drink_values.is_some())) {
         v += W_DRINK_HOLD * rem_drinks as f64;
     }
     if s.is_lesson {
@@ -1256,7 +1288,7 @@ pub fn value_timed(s: &State, w: &PlanWeights) -> f64 {
     }
 
     let rem_drinks = s.remaining_drinks();
-    if rem_drinks > 0 && !s.utility().is_some_and(|u| u.drink_weight > 0.0) {
+    if rem_drinks > 0 && !s.utility().is_some_and(|u| u.drink_weight > 0.0 || (s.is_lesson && u.drink_values.is_some())) {
         v += W_DRINK_HOLD * rem_drinks as f64 * avg_m;
     }
     if s.is_lesson {
@@ -1277,7 +1309,7 @@ fn rng_unit_f64<R: ExamRng>(rng: &mut R) -> f64 {
 /// whereas exam-trained rollout policies (`DistillModel`) treat drinks as free to consume.
 /// Filtering `Action::Drink` out of interior rollout steps (while keeping drinks as root
 /// candidates in `evaluate`/`beam_evaluate`) lets root search cleanly compare "spend a drink
-/// now" against "save all drinks", spending a drink only when needed for a tier jump.
+/// now" against "save all drinks" using the lesson objective and each slot’s opportunity cost.
 #[inline]
 fn rollout_actions(s: &State) -> Vec<Action> {
     let mut acts = legal_actions(s);
@@ -2015,6 +2047,17 @@ fn race_worker(
                 })
                 .unwrap();
             let ul = &util[lead];
+            // A short lucky streak can make "rest, then draw a finisher" look
+            // certain. Keep testing near-tied PERFECT lines against hidden draws
+            // for up to 32 paired worlds, still respecting the search budget.
+            let verify_rest = lesson_mode
+                && s.is_lesson
+                && s.perfect_score.is_some()
+                && s.utility().is_some_and(|u| u.hp_weight == 0.0)
+                && cands[lead].action == Action::Rest
+                && s.turn < s.max_turns
+                && s.known < s.deck.len()
+                && rounds < 32;
             let alive_len = alive.len();
             let mut keep = Vec::with_capacity(alive_len);
             for &ci in &alive {
@@ -2027,7 +2070,7 @@ fn race_worker(
                             sum_d += ul[k] - up[k];
                         }
                         let m = sum_d / n as f64;
-                        if m > 0.0 {
+                        if m > 0.0 && !(verify_rest && m < 0.1) {
                             let mut sum_sq = 0.0;
                             for k in 0..n {
                                 let diff = (ul[k] - up[k]) - m;

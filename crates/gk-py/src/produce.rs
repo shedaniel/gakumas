@@ -997,6 +997,31 @@ pub fn produce_rank_deletes(
 }
 
 #[pyfunction]
+#[pyo3(signature = (lib, spec_json, deals=8, seed0=5000, workers=1, model=None, master=None))]
+#[allow(clippy::too_many_arguments)]
+pub fn produce_drink_reserve<'py>(
+    py: Python<'py>,
+    lib: &PyLibrary,
+    spec_json: &str,
+    deals: usize,
+    seed0: u64,
+    workers: usize,
+    model: Option<&PyDistillModel>,
+    master: Option<&PyProduceMaster>,
+) -> PyResult<Py<PyAny>> {
+    let spec = parse_produce_stage_json(spec_json)?;
+    let opts = RolloutOptions { deals: deals.max(1), seed0, workers: workers.max(1) };
+    let cards = Arc::clone(&lib.cards);
+    let drinks = Arc::clone(&lib.drinks);
+    let model = model.map(|m| Arc::clone(&m.inner));
+    let master = master.map(|m| Arc::clone(&m.inner));
+    let reserve = py.allow_threads(move || {
+        gk_produce::pick::drink_reserve(&spec, &cards, &drinks, master.as_deref(), opts, model.as_deref())
+    }).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    to_py_json(py, &reserve)
+}
+
+#[pyfunction]
 #[pyo3(signature = (lib, spec_json, candidates, max_slots=3, allow_skip=true, deals=32, seed0=5000, workers=1, model=None, master=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn produce_rank_drinks(

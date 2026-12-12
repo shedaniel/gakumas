@@ -33,7 +33,7 @@ use produce::{
     parse_event_choices, parse_result_screen, parse_week_status, produce_add_card_to_deck,
     produce_battle_utility_for_week, produce_challenge_triggers, produce_default_turns, produce_eval_deck,
     produce_fallback_stat_mults, produce_marginal_hp_eval, produce_rank_cards,
-    produce_rank_customs, produce_rank_deletes, produce_rank_drinks, produce_rank_event_choices,
+    produce_rank_customs, produce_rank_deletes, produce_drink_reserve, produce_rank_drinks, produce_rank_event_choices,
     produce_rank_upgrades, produce_recommend_week, produce_score_event_choice,
     score_overflow_row_text,
 };
@@ -188,7 +188,18 @@ fn parse_battle_utility_py(dict: &Bound<'_, PyDict>) -> PyResult<BattleUtility> 
             )));
         }
     };
+    let drink_values = match dict.get_item("drink_values")? {
+        Some(v) if !v.is_none() => {
+            let values: Vec<f64> = v.extract()?;
+            if values.iter().any(|v| !v.is_finite() || *v < 0.0) {
+                return Err(PyValueError::new_err("drink_values must be finite and nonnegative"));
+            }
+            Some(values)
+        }
+        _ => None,
+    };
     Ok(BattleUtility {
+        drink_values,
         hp_weight,
         drink_weight,
         score_curve,
@@ -212,6 +223,9 @@ fn battle_utility_to_py<'py>(py: Python<'py>, u: &BattleUtility) -> PyResult<Py<
     d.set_item("fail_score", fail_score)?;
     d.set_item("hp_weight", u.hp_weight)?;
     d.set_item("drink_weight", u.drink_weight)?;
+    if let Some(values) = &u.drink_values {
+        d.set_item("drink_values", values)?;
+    }
     d.set_item("clear_bonus", u.clear_bonus)?;
     Ok(d.unbind())
 }
@@ -3159,6 +3173,7 @@ fn gk_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(produce_rank_customs, m)?)?;
     m.add_function(wrap_pyfunction!(produce_rank_deletes, m)?)?;
     m.add_function(wrap_pyfunction!(produce_rank_drinks, m)?)?;
+    m.add_function(wrap_pyfunction!(produce_drink_reserve, m)?)?;
     m.add_function(wrap_pyfunction!(produce_recommend_week, m)?)?;
     m.add_function(wrap_pyfunction!(produce_marginal_hp_eval, m)?)?;
     m.add_function(wrap_pyfunction!(produce_battle_utility_for_week, m)?)?;

@@ -760,6 +760,129 @@ fn rollout_decks_coupled(
     rollout_resolved_decks_coupled(norm, &resolved_decks, cards, drinks, opts, model)
 }
 
+/// All values use raw lesson stat units. Each slot remains tied to its original index.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct DrinkReserve {
+    pub exam_kind: String,
+    pub offer_weeks: Vec<u32>,
+    pub capacity: usize,
+    pub deals: usize,
+    pub drinks: Vec<String>,
+    pub exam_values: Vec<f64>,
+    pub drink_values: Vec<f64>,
+    pub replacement_chance: Vec<f64>,
+}
+
+/// For each slot compare the best bag at the exam with vs without this drink.
+/// The capacity-th best *other* drink is the marginal substitute, not necessarily
+/// the best new offer. When a slot stays empty this threshold is zero.
+fn discount_drinks(held: &[f64], capacity: usize, worlds: &[Vec<f64>]) -> (Vec<f64>, Vec<f64>) {
+    let mut values = vec![0.0; held.len()];
+    let mut replaced = vec![0.0; held.len()];
+    for future in worlds {
+        for (i, &v) in held.iter().enumerate() {
+            let mut others = future.clone();
+            others.extend_from_slice(&held[..i]);
+            others.extend_from_slice(&held[i + 1..]);
+            others.sort_unstable_by(|a, b| b.total_cmp(a));
+            let threshold = others.get(capacity - 1).copied().unwrap_or(0.0);
+            values[i] += (v - threshold).max(0.0) / worlds.len() as f64;
+            if threshold > v {
+                replaced[i] += 1.0 / worlds.len() as f64;
+            }
+        }
+    }
+    (values, replaced)
+}
+
+/// Forecast a lesson drink's marginal value at the next exam. Each carried drink
+/// is priced by leaving it out of the actual loadout in coupled deals. Price each
+/// possible future drink once in isolation and reuse across all reward worlds.
+pub fn drink_reserve(
+    spec: &ProduceStageSpec,
+    cards: &BTreeMap<String, Card>,
+    drinks: &BTreeMap<String, Drink>,
+    master: Option<&ProduceMaster>,
+    opts: RolloutOptions,
+    model: Option<&DistillModel>,
+) -> Result<DrinkReserve, ProduceError> {
+    let mut norm = normalize_stage_spec(spec, master)?;
+    norm.is_lesson = false;
+    validate_cards(&norm.deck, cards, &norm.custom_cards)?;
+    validate_drinks(&norm.drinks, drinks)?;
+    let week = spec.week.unwrap_or(0);
+    let midterm = spec.midterm_week.unwrap_or_else(|| {
+        master.map_or(LEGEND_MIDTERM_WEEK, ProduceMaster::midterm_week)
+    });
+    let final_exam = spec.exam_kind.as_deref().map_or(week > midterm, |k| k == "final");
+    let (exam_kind, exam_week, curve) = if final_exam {
+        ("final", master.map_or(LEGEND_TOTAL_WEEKS, ProduceMaster::total_weeks), ScoreCurve::legend_final())
+    } else {
+        ("midterm", midterm, ScoreCurve::legend_midterm(0))
+    };
+    let capacity = master.map_or(DEFAULT_MAX_DRINK_SLOTS, |m| {
+        m.scenario.settings.drink_limit.max(DEFAULT_MAX_DRINK_SLOTS as i32) as usize
+    });
+    // Only count the current and later scheduled lesson rewards. An optional
+    // outing, paid shop purchase or support proc is not a guaranteed refill.
+    let offer_weeks: Vec<_> = (week..exam_week)
+        .filter(|&w| week > 0 && (w == week || master.and_then(|m| m.week_schedule(w))
+            .is_some_and(|row| row.steps.iter().any(|s| s == "legend_lesson"))))
+        .collect();
+    let plan = infer_plan(&norm, &[], cards).unwrap_or_default();
+    let pools = crate::sim::DrinkPools::build(plan, drinks);
+    let mut rng = gk_exam::Rng::seed_from_u64(opts.seed0);
+    // Each reward is one choice out of three, not three additions. Standard
+    // rarity weights give no speculative SP boost. Reuse the simulator's pool.
+    let mut offers = Vec::new();
+    let mut candidates = BTreeSet::new();
+    if !norm.drinks.is_empty() && norm.drinks.len() + offer_weeks.len() > capacity {
+        for _ in 0..64 {
+            let mut world = Vec::new();
+            for _ in &offer_weeks {
+                let offer = pools.sample_3(&mut rng, false, false);
+                candidates.extend(offer.iter().cloned());
+                world.push(offer);
+            }
+            offers.push(world);
+        }
+    }
+    let mut bags = vec![norm.drinks.clone()];
+    for i in 0..norm.drinks.len() {
+        let mut other = norm.drinks.clone();
+        other.remove(i);
+        bags.push(other);
+    }
+    let empty = bags.len();
+    if !candidates.is_empty() {
+        bags.push(Vec::new());
+        bags.extend(candidates.iter().map(|name| vec![name.clone()]));
+    }
+    let rows = rollout_drinks_coupled(&norm, &bags, cards, drinks, opts, model)?;
+    let delta = |with: usize, without: usize| {
+        let sum: f64 = rows[with].scores.iter().zip(&rows[without].scores)
+            .map(|(&a, &b)| curve.eval(a as i64) - curve.eval(b as i64)).sum();
+        // 評価値 awards 2.1 per stat. A drink with negative estimated impact
+        // can simply be left unused at the exam.
+        (sum / opts.deals.max(1) as f64 / 2.1).max(0.0)
+    };
+    let exam_values: Vec<_> = (1..empty).map(|i| delta(0, i)).collect();
+    let prices: BTreeMap<_, _> = candidates.iter().enumerate()
+        .map(|(i, key)| (key, delta(empty + 1 + i, empty))).collect();
+    let worlds: Vec<Vec<f64>> = offers.iter().map(|world| world.iter().map(|offer| {
+        offer.iter().map(|key| prices[key]).fold(0.0, f64::max)
+    }).collect()).collect();
+    let (drink_values, replacement_chance) = if worlds.is_empty() {
+        (exam_values.clone(), vec![0.0; exam_values.len()])
+    } else {
+        discount_drinks(&exam_values, capacity, &worlds)
+    };
+    Ok(DrinkReserve {
+        exam_kind: exam_kind.into(), offer_weeks, capacity, deals: opts.deals.max(1),
+        drinks: norm.drinks, exam_values, drink_values, replacement_chance,
+    })
+}
+
 fn rollout_drinks_coupled(
     norm: &NormalizedStage,
     drink_lists: &[Vec<String>],
@@ -2177,6 +2300,7 @@ pub fn battle_utility_for_week(
         return BattleUtility {
             hp_weight,
             drink_weight: 200.0,
+            drink_values: None,
             score_curve: ScoreCurve::Linear,
             clear_bonus: clear_bonus.unwrap_or(0.0),
         };
@@ -2185,6 +2309,7 @@ pub fn battle_utility_for_week(
         return BattleUtility {
             hp_weight: 0.0,
             drink_weight: 0.0,
+            drink_values: None,
             score_curve: ScoreCurve::legend_final(),
             clear_bonus: clear_bonus.unwrap_or(1700.0),
         };
@@ -2197,6 +2322,7 @@ pub fn battle_utility_for_week(
     BattleUtility {
         hp_weight: 0.0,
         drink_weight: 0.0,
+        drink_values: None,
         score_curve: ScoreCurve::legend_midterm(fail_score.max(0)),
         clear_bonus: clear_bonus.unwrap_or(504.0),
     }

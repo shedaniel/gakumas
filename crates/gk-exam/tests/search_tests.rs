@@ -1186,6 +1186,62 @@ fn lesson_uses_p_drink_when_needed_for_tier_jump() {
 }
 
 #[test]
+fn lesson_compares_actual_capped_gain_to_remaining_drink_value() {
+    let rules = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../server/gk/exam/rules");
+    let drink = load_drinks(&rules).unwrap()["初星水"].clone();
+    let deck = vec![mk_card("hit", "センス", 2, vec![score_eff(50)])];
+    let mut rng = Rng::seed_from_u64(7);
+    let mut s = new_state(&deck, &[2.0], 30, &mut rng, None, None, true);
+    s.set_drinks(&[drink.clone()]);
+    let model = make_score_greedy_distill_model();
+    let cfg = SearchConfig {
+        max_rollouts: Some(64),
+        objective: Objective::Lesson,
+        seed: 7,
+        ..Default::default()
+    };
+    let beam = BeamConfig {
+        max_rollouts: Some(64),
+        objective: Objective::Lesson,
+        width: 8,
+        depth: 3,
+        seed: 7,
+        ..Default::default()
+    };
+
+    // Play alone gives 100. 初星水 then Play gives 120 but earns only 10 more
+    // stat points at a 110 cap. Preserve a 15-point drink even across a tier.
+    for (perfect, reserve, expected) in [
+        (Some(110), 0.0, Action::Drink(0)),
+        (Some(110), 15.0, Action::Play(0)),
+        (Some(130), 5.0, Action::Drink(0)), // productive even without a tier jump
+        (None, 0.0, Action::Play(0)), // no evidence for gain above clear
+    ] {
+        s.set_lesson(Some(80), perfect);
+        s.set_utility(Some(BattleUtility {
+            drink_values: Some(vec![reserve]),
+            ..Default::default()
+        }));
+        for policy in [None, Some(&model)] {
+            let ranked = evaluate(&s, &cfg, policy);
+            assert_eq!(ranked.best_action, expected, "{:?}", ranked.actions);
+            assert!(ranked.action(Action::Drink(0)).is_some());
+            assert_eq!(beam_evaluate(&s, &beam, policy).best_action, expected);
+        }
+    }
+
+    // Consuming a drink leaves a hole, without shifting later prices.
+    s.set_lesson(Some(80), Some(110));
+    s.set_drinks(&[drink.clone(), drink]);
+    s.set_utility(Some(BattleUtility {
+        drink_values: Some(vec![0.0, 15.0]),
+        ..Default::default()
+    }));
+    s.drinks[0] = None;
+    assert_eq!(evaluate(&s, &cfg, None).best_action, Action::Play(0));
+}
+
+#[test]
 fn exam_still_uses_p_drinks_aggressively() {
     let rules_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../server/gk/exam/rules");
     let drinks = load_drinks(&rules_dir).expect("load real drinks");
@@ -1394,6 +1450,87 @@ fn lesson_search_maximizes_effective_end_hp_across_turns_and_excess_score() {
 }
 
 #[test]
+fn lesson_zero_hp_price_skips_only_when_perfect_preserves_resources() {
+    let model = make_score_greedy_distill_model();
+    let cfg = SearchConfig {
+        max_rollouts: Some(128),
+        objective: Objective::Lesson,
+        seed: 13,
+        ..Default::default()
+    };
+    let beam = BeamConfig {
+        max_rollouts: Some(128),
+        objective: Objective::Lesson,
+        mode: BeamMode::Pimc,
+        seed: 13,
+        ..Default::default()
+    };
+    let assert_choice = |state: &gk_exam::State, expected: Action| {
+        for result in [
+            evaluate(state, &cfg, None),
+            evaluate(state, &cfg, Some(&model)),
+            beam_evaluate(state, &beam, Some(&model)),
+        ] {
+            assert_eq!(result.best_action, expected, "{:?}", result.actions);
+            let best = result.actions.iter().find(|a| a.action == expected).unwrap();
+            for other in result.actions.iter().filter(|a| a.action != expected) {
+                assert!(best.objective_value > other.objective_value, "{:?}", result.actions);
+            }
+        }
+    };
+    let mut rng = Rng::seed_from_u64(5);
+    let deck = vec![
+        mk_card("costly_hit", "センス", 5, vec![score_eff(50)]),
+        mk_card("cheap_hit", "センス", 1, vec![score_eff(20)]),
+        mk_card("blank", "センス", 0, vec![]),
+        mk_card("blank", "センス", 0, vec![]),
+        mk_card("blank", "センス", 0, vec![]),
+    ];
+    let mut s = new_state(&deck, &[1.0; 2], 15, &mut rng, Some(30), None, false);
+    s.set_lesson(Some(10), Some(20));
+    s.set_utility(Some(BattleUtility {
+        hp_weight: 0.0,
+        drink_weight: 200.0,
+        drink_values: None,
+        score_curve: ScoreCurve::Linear,
+        clear_bonus: 0.0,
+    }));
+    s.hand = smallvec::smallvec![0];
+    s.deck = smallvec::smallvec![1, 2, 3];
+    s.known = s.deck.len();
+    // Skip +2 then spend 1 vs spend 5 now then receive the +2 early-finish refund.
+    assert_choice(&s, Action::Rest);
+
+    // If the next hit is equally expensive, take the guaranteed earlier PERFECT.
+    s.hand = smallvec::smallvec![1];
+    s.deck = smallvec::smallvec![0, 2, 3];
+    s.stamina = s.max_stamina;
+    s.genki = 5;
+    assert_choice(&s, Action::Play(1));
+
+    // Passive end-of-turn damage finishes at full HP either way. No play needed.
+    s.impression = 20;
+    assert_choice(&s, Action::Rest);
+    s.impression = 0;
+    s.genki = 0;
+    s.stamina = 15;
+    s.hand = smallvec::smallvec![0];
+    s.deck = smallvec::smallvec![1, 2, 3, 4];
+    s.known = 0;
+    // With an unknown draw, skipping can miss the only cheap hit and fail.
+    assert_eq!(evaluate(&s, &cfg, None).best_action, Action::Play(0));
+    assert_eq!(evaluate(&s, &cfg, Some(&model)).best_action, Action::Play(0));
+
+    // On the last turn a mere CLEAR from passive damage is no substitute for PERFECT.
+    s.turn = s.max_turns;
+    s.impression = 10;
+    assert_choice(&s, Action::Play(0));
+    s.impression = 0;
+    s.set_lesson(Some(10), None);
+    assert_choice(&s, Action::Play(0));
+}
+
+#[test]
 fn score_curve_legend_midterm_and_final_exact_knots() {
     // 1. Legend Midterm exact knots (no fail cutoff)
     let mid0 = ScoreCurve::legend_midterm(0);
@@ -1436,6 +1573,7 @@ fn score_curve_legend_midterm_and_final_exact_knots() {
     let mid_fail = BattleUtility {
         hp_weight: 30.0,
         drink_weight: 150.0,
+        drink_values: None,
         score_curve: ScoreCurve::legend_midterm(4_000),
         clear_bonus: 504.0,
     };
@@ -1495,12 +1633,14 @@ fn midterm_utility_conserves_hp_and_drinks_past_30k_cliff_while_final_spends_all
     let midterm_util = BattleUtility {
         hp_weight: 30.0,
         drink_weight: 150.0,
+        drink_values: None,
         score_curve: ScoreCurve::legend_midterm(4_000),
         clear_bonus: 504.0,
     };
     let final_util = BattleUtility {
         hp_weight: 0.0,
         drink_weight: 0.0,
+        drink_values: None,
         score_curve: ScoreCurve::legend_final(),
         clear_bonus: 1700.0,
     };
@@ -1609,6 +1749,7 @@ fn lesson_and_deck_rollouts_respect_custom_battle_utility() {
     s_custom.set_utility(Some(BattleUtility {
         hp_weight: 50.0,
         drink_weight: 400.0,
+        drink_values: None,
         score_curve: ScoreCurve::Linear,
         clear_bonus: 0.0,
     }));
@@ -1635,6 +1776,7 @@ fn lesson_and_deck_rollouts_respect_custom_battle_utility() {
     let u = BattleUtility {
         hp_weight: 30.0,
         drink_weight: 150.0,
+        drink_values: None,
         score_curve: ScoreCurve::legend_midterm(0),
         clear_bonus: 504.0,
     };

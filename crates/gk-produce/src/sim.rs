@@ -1770,12 +1770,12 @@ impl CardPools {
 }
 
 #[derive(Debug, Clone)]
-struct DrinkPools {
+pub(crate) struct DrinkPools {
     by_rarity: [Vec<String>; 3], // [R, SR, SSR]
 }
 
 impl DrinkPools {
-    fn build(plan: &str, drinks: &BTreeMap<String, Drink>) -> Self {
+    pub(crate) fn build(plan: &str, drinks: &BTreeMap<String, Drink>) -> Self {
         let mut by_rarity: [Vec<String>; 3] = Default::default();
         for (name, drink) in drinks {
             if drink.plan != plan && drink.plan != "フリー" {
@@ -1792,7 +1792,7 @@ impl DrinkPools {
         Self { by_rarity }
     }
 
-    fn sample_3(&self, rng: &mut Rng, sr_plus_only: bool, sp_boost: bool) -> Vec<String> {
+    pub(crate) fn sample_3(&self, rng: &mut Rng, sr_plus_only: bool, sp_boost: bool) -> Vec<String> {
         let mut picked = Vec::with_capacity(3);
         let mut seen = HashSet::new();
         let mut attempts = 0;
@@ -3040,7 +3040,7 @@ impl<'a> SimState<'a> {
         let mults = StatMap::uniform(1.0);
         let turn_types = default_turns(mults, ls.turns as usize);
         let util = if self.use_battle_utility {
-            Some(battle_utility_for_week(
+            let mut utility = battle_utility_for_week(
                 week as i32,
                 self.env.master.total_weeks() as i32,
                 self.env.master.midterm_week() as i32,
@@ -3050,7 +3050,23 @@ impl<'a> SimState<'a> {
                 self.rests_left(),
                 0,
                 None,
-            ))
+            );
+            if !self.drinks.is_empty() {
+                // Separate seed stream so forecasting never changes the actual
+                // rewards or the coupled draws for subsequent picker decisions.
+                let opts = RolloutOptions {
+                    seed0: mix_seed(self.seed, week as u64, 9),
+                    deals: self.deals.max(1),
+                    workers: self.inner_workers.max(1),
+                };
+                if let Ok(reserve) = crate::pick::drink_reserve(
+                    &self.eval_stage_spec(week), &self.env.cards, &self.env.drinks,
+                    Some(&self.env.master), opts, self.model,
+                ) {
+                    utility.drink_values = Some(reserve.drink_values);
+                }
+            }
+            Some(utility)
         } else {
             None
         };

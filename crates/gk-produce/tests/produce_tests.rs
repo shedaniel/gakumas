@@ -476,6 +476,43 @@ fn unique_card_deduplication_and_upgrade_replacement() {
 }
 
 #[test]
+fn drink_reserve_forecasts_scheduled_rewards_and_respects_capacity() {
+    use gk_produce::pick::drink_reserve;
+
+    let cards = load_cards(&rules_dir()).unwrap();
+    let drinks = load_drinks(&rules_dir()).unwrap();
+    let mut m = ProduceMaster::from_json(SYNTHETIC_MASTER_JSON).unwrap();
+    for week in [7, 12, 14, 16] {
+        let mut row = m.week_schedule(4).unwrap().clone();
+        row.week = week;
+        m.schedule.push(row);
+    }
+    let opts = RolloutOptions { deals: 3, seed0: 2, workers: 1 };
+    let mut spec = sense_stage_spec(vec!["初星水".into()]);
+    spec.week = Some(4);
+    let price = |s: &ProduceStageSpec| {
+        drink_reserve(s, &cards, &drinks, Some(&m), opts, None).unwrap()
+    };
+    let sparse = price(&spec);
+    assert_eq!(sparse.exam_kind, "midterm");
+    assert_eq!(sparse.offer_weeks, [4, 7]);
+    assert_eq!(sparse.capacity, 3);
+    assert_eq!(sparse.drink_values, sparse.exam_values);
+    assert_eq!(sparse.replacement_chance, [0.0]);
+    spec.week = Some(12);
+    spec.drinks.extend(["ブーストエキス".into(), "センブリソーダ".into()]);
+    let full = price(&spec);
+    assert_eq!(full.exam_kind, "final");
+    assert_eq!(full.offer_weeks, [12, 14, 16]);
+    assert_eq!(full.drinks, spec.drinks);
+    assert_eq!(full, price(&spec));
+    assert!(full.exam_values.iter().any(|v| *v > 0.0));
+    assert!(full.drink_values.iter().zip(&full.exam_values).all(|(v, raw)| *v >= 0.0 && *v <= *raw + 1e-9));
+    assert!(full.drink_values.iter().zip(&full.exam_values).any(|(v, raw)| *v < *raw));
+    assert!(full.replacement_chance.iter().any(|p| *p > 0.0));
+}
+
+#[test]
 fn rank_cards_upgrades_deletes_drinks_and_eval_deck() {
     let cards = load_cards(&rules_dir()).unwrap();
     let drinks = load_drinks(&rules_dir()).unwrap();
