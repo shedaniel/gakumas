@@ -92,10 +92,15 @@ def selected_card(frame: np.ndarray, intended_x: float | None) -> tuple[int, int
         return None
     _, y, w, h = panel
     hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
-    _, _, stats, _ = cv2.connectedComponentsWithStats(cv2.inRange(hsv, (8, 115, 215), (28, 255, 255)))
-    hits = [(int(x+a/2), int((y+h+top)/2)) for x, top, a, b, _ in stats[1:]
-            if y+h < top < bag[1] and .10*w < a < .25*w and .04*w < b < .11*w
-            and .105*w < bag[1] - (top+b/2) < .20*w]
+    # The orange dance floor can join the marker and inflate its connected component.
+    # Retry with the brighter core only on a miss. Never discard an ambiguous match.
+    for low, high in (((8, 115, 215), (28, 255, 255)), ((9, 140, 230), (24, 255, 255))):
+        _, _, stats, _ = cv2.connectedComponentsWithStats(cv2.inRange(hsv, low, high))
+        hits = [(int(x+a/2), int((y+h+top)/2)) for x, top, a, b, _ in stats[1:]
+                if y+h < top < bag[1] and .10*w < a < .25*w and .065*w < b < .115*w
+                and 1.12 < a/b < 2.25 and .105*w < bag[1] - (top+b/2) < .20*w]
+        if hits:
+            break
     if len(hits) != 1 or (intended_x is not None and abs(hits[0][0]-intended_x) >= .2*w):
         return None
     return hits[0]

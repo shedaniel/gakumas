@@ -63,6 +63,18 @@ def test_card_row_and_selection_require_detected_edges(monkeypatch):
     assert abs(top-670) < 3 and abs(bottom-858) < 3
     assert not targets.selected_card(f, 185)
     cv2.rectangle(f, (72, 450), (464, 620), (250, 250, 250), -1)
+    # A short strip of orange flooring fails the marker shape check.
     cv2.rectangle(f, (156, 842), (217, 865), (0, 166, 255), -1)
+    assert targets.selected_card(f, 185) is None
+    cv2.rectangle(f, (156, 842), (217, 865), (0, 0, 0), -1)
+    cv2.rectangle(f, (158, 831), (211, 865), (0, 166, 255), -1)
     assert targets.selected_card(f, 185) is not None
     assert targets.selected_card(f, 350) is None
+    # A floor reflection can be connected to the label under the broader mask.
+    cv2.rectangle(f, (211, 841), (315, 865), (0, 160, 222), -1)
+    assert targets.selected_card(f, 185)
+    assert targets.selected_card(f, 350) is None
+    cv2.rectangle(f, (211, 841), (315, 865), (0, 0, 0), -1)
+    # A second marker visible only to the broader mask must still block confirmation.
+    cv2.rectangle(f, (315, 831), (368, 865), (0, 160, 222), -1)
+    assert targets.selected_card(f, 185) is None

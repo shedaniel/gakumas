@@ -82,4 +82,6 @@ The next SP lesson exposed a timing and scoring issue. The controller thought it
 
 During a later Week 7 Dance lesson, the controller mistook the normal lesson for SP when trying to resume. It now checks the original lesson introduction and recovers the observed 90 CLEAR and 250 PERFECT targets. On turn two it paused safely when an orange illustration obscured the selection cue. It now checks the label position and rereads HP and score after deselecting the card.
 
+On turns four and six, the classroom floor and the orange selection marker blended together. A second check now isolates the brighter part of the marker. The detector found the right card in 19 saved images with one to four cards in hand and rejected 14 unselected or obscured hands. These are replay results. A new background may still cause a safe pause.
+
 At the next turn the text reader missed the digit 4 and stopped. A second check now compares the counter with the game's numeric glyphs. It recovered 4 left and 143 points from the stopped screen. A disagreement with text OCR still blocks play.
