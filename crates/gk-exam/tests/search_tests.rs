@@ -1643,3 +1643,103 @@ fn lesson_and_deck_rollouts_respect_custom_battle_utility() {
     assert!(rows_util[0].mean > rows_raw[0].mean);
     assert!(rows_util[0].mean >= 504.0);
 }
+
+// ───────────── スキルカードサポート with the coupled keyed RNG (produce battles) ─────────────
+
+fn upgrade_deck() -> (gk_exam::CardPool, Vec<gk_exam::CardId>) {
+    let mut lib = BTreeMap::new();
+    let mut deck = Vec::new();
+    for (i, n) in ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"].iter().enumerate() {
+        let base = mk_card(n, "センス", 1, vec![score_eff(5 + i as i32)]);
+        let up = mk_card(&format!("{n}+"), "センス", 1, vec![score_eff(20 + i as i32)]);
+        lib.insert(base.name.clone(), base.clone());
+        lib.insert(up.name.clone(), up);
+        deck.push(base);
+    }
+    gk_exam::CardPool::build(&deck, &lib)
+}
+
+fn upgrade_stage() -> StageSetup {
+    StageSetup {
+        mults: vec![1.0; 8],
+        turn_types: Vec::new(),
+        stamina: 30,
+        max_stamina: None,
+        extra_draw: 0,
+        events: BTreeMap::new(),
+        items: Vec::new(),
+        type_counts: None,
+        mult_by_type: [1.0, 1.0, 1.0],
+    }
+}
+
+fn upgraded_in_hand(s: &gk_exam::State) -> usize {
+    s.hand.iter().filter(|&&i| s.card(i).name.ends_with('+')).count()
+}
+
+#[test]
+fn opening_hand_rolls_support_upgrades() {
+    let (pool, ids) = upgrade_deck();
+    let pool = std::sync::Arc::new(pool);
+    let sure = |key| gk_exam::SupportUpgrade { permil: 1000, turn_type: None, key };
+    let ups = [sure(1), sure(2), sure(3)];
+    for coupled in [true, false] {
+        let (s, _) = gk_exam::build_keyed_state_with(pool.clone(), &ids, &upgrade_stage(), 9, coupled, |s| {
+            s.set_support_upgrades(&ups)
+        });
+        assert!(s.hand.len() >= 3);
+        // Three sure supports, one success each per turn: three upgraded cards in the opening hand.
+        assert_eq!(upgraded_in_hand(&s), 3, "coupled={coupled}");
+    }
+    // Set after the deal (the old order), the opening hand never rolled.
+    let (mut s, _) = gk_exam::build_keyed_state(pool, &ids, &upgrade_stage(), 9, true);
+    s.set_support_upgrades(&ups);
+    assert_eq!(upgraded_in_hand(&s), 0);
+}
+
+#[test]
+fn coupled_draws_do_not_depend_on_support_upgrades() {
+    let (pool, ids) = upgrade_deck();
+    let pool = std::sync::Arc::new(pool);
+    let base_names = |ups: &[gk_exam::SupportUpgrade], seed: u64| -> (Vec<Vec<String>>, usize) {
+        let (mut s, mut rng) =
+            gk_exam::build_keyed_state_with(pool.clone(), &ids, &upgrade_stage(), seed, true, |s| {
+                s.set_support_upgrades(ups)
+            });
+        let mut hands = Vec::new();
+        let mut upgraded = 0;
+        while !s.done {
+            let mut h: Vec<String> =
+                s.hand.iter().map(|&i| s.card(i).name.trim_end_matches('+').to_string()).collect();
+            h.sort();
+            hands.push(h);
+            upgraded += upgraded_in_hand(&s);
+            gk_exam::step(&mut s, Action::Rest, &mut rng);
+        }
+        (hands, upgraded)
+    };
+    let sup = |permil, key| gk_exam::SupportUpgrade { permil, turn_type: None, key };
+    let mut rolled = 0;
+    for seed in 0..8u64 {
+        let (none, n0) = base_names(&[], seed);
+        let (one, _) = base_names(&[sup(400, 11)], seed);
+        let (two, n2) = base_names(&[sup(400, 11), sup(600, 22)], seed);
+        assert_eq!(n0, 0);
+        rolled += n2;
+        // Same deck, same seed: the same cards are dealt every turn whatever the supports.
+        assert_eq!(none, one, "seed {seed}");
+        assert_eq!(none, two, "seed {seed}");
+    }
+    assert!(rolled > 0, "upgrades happened");
+    // A support's own rolls do not move when another support is added before it: support 22's
+    // successes are keyed by its key, not by its position.
+    let first = |ups: &[gk_exam::SupportUpgrade]| {
+        let (s, _) = gk_exam::build_keyed_state_with(pool.clone(), &ids, &upgrade_stage(), 3, true, |s| {
+            s.set_support_upgrades(ups)
+        });
+        s.hand.iter().map(|&i| s.card(i).name.clone()).collect::<Vec<_>>()
+    };
+    let only = first(&[sup(1000, 22)]);
+    let never_then = first(&[sup(0, 11), sup(1000, 22)]);
+    assert_eq!(only, never_then);
+}
