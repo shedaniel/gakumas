@@ -160,3 +160,23 @@ def test_matched_rust_projection_has_real_statistics():
     assert post == weekly.estimate(after, "live")
     changed = dict(after,midterm=dict(midterm_rank=1,midterm_score=74393))
     assert weekly.estimate(changed,"live")["mean"] > post["mean"]
+
+
+def test_legacy_archive_keeps_gaps_and_excludes_final_result():
+    last = next((CONFIG.data/"produce/runs").glob("20261212-092213-*Agitato*.json"), None)
+    if not last:
+        pytest.skip("requires the five unlinked historical segments")
+    legacy = runpy.run_path(str(Path(__file__).resolve().parents[3]/"tools/agent/weekly_forecasts.py"))["legacy_agitato"]
+    observed = []
+    def capture(obs, source):
+        observed.append(obs)
+        return fake_estimate(obs,source)
+    snapshot = legacy(CONFIG.data, last.stem, estimate=capture)
+    assert {w for w in range(1,19)} - {p["week"] for p in observed} == {8,11,14}
+    assert observed[0]["stats"] == {"vo":140, "da":186, "vi":323}
+    assert all("midterm" not in p for p in observed if p["week"] <= 10)
+    assert observed[-1]["stats"] == {"vo":1361, "da":928, "vi":2422}
+    assert observed[-1]["midterm"] == {"midterm_rank":1,"midterm_score":74393}
+    assert snapshot["final_score"] == 15893 and all("final_score" not in p for p in observed)
+    with pytest.raises(ValueError):
+        legacy(CONFIG.data, "unrelated", estimate=capture)

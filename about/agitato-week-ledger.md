@@ -29,6 +29,8 @@ Each row ends after the indicated actions, normally at the following schedule. R
 
 W9 is the last reliable pre-midterm schedule and can include a stale component. W12 combines two adjacent reads. The final triplet is reconstructed. The [ledger tool](../tools/exam/agitato_ledger.py) checks the raw guard entries, including the early Dance misread of 3,186 and the 100 placeholders after resumes.
 
+The [weekly replay](../docs/setup.md#reconstruct-weekly-produce-evaluations) recovers 15 of 18 week entries on this route. W8, W11 and W14 lack trustworthy full readings. W10 carries the last observed stats. Only later entries include the 74,393-point first-place midterm. The W18 forecast used 1,361 / 928 / 2,422 and estimated 14,997 評価値 with a middle 80% range of 13,592–16,364. The measured 15,893 appears separately. The original cumulative Challenge counters were incomplete, so this replay uses the planner’s rival prior.
+
 ## What each lesson paid
 
 These columns separate the lesson from all nearby bonuses. **Only the window totals above are observed changes across complete stat lines.** The live split below is an estimate supported by intermediate stat reads. The trained stat gets Clear, overflow is divided by three, the remainder goes to the trained stat, and each grown value is rounded down. This fits visible partial awards. It is a reconstruction hypothesis, not a confirmed game formula.
