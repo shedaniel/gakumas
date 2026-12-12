@@ -1,21 +1,45 @@
 # Lilja 【Agitato】 · Second Legend run
 
-**Why the five 基本 stayed.** The final opened with 20 qualifying cards. All three items offered after the midterm required 21. Choosing the orange medal instead of either alternative changed nothing at 20. The medal would have excluded the five basics and granted five turns of 好調. It would have left 眠気 in the deck. Upgrading or deleting a basic would still leave 20 qualifying cards. See the [paired medal study](agitato-medal.md) for what changing the deck might have done.
+**Lilja earned S with 13,607.** Lilja finished sixth and failed the final after using one free retry. The game showed 13,607 on three result frames. That is 893 below S+, 2,393 below SS and **4,393 below SS+**.
 
-**Result pending.** At the start of turn 11 the first attempt was sixth at 55,745 against 105,520 in third. The 49,775 gap is a running margin. A final ranking and the accepted produce grade are still needed, including any retry.
+**Why the five 基本 stayed.** The final opened with 20 R-or-higher cards, one short of the 21 required by はつぼしメダル（橙）. All three midterm items shared this requirement. Upgrading a basic or deleting one leaves the qualifying count at 20. With one extra qualifying card the medal would have excluded the five basics and granted five turns of 好調. It leaves 眠気 in play.
 
-## What mattered
+## Why the grade was low
 
-**The missed medal is the strongest measured explanation so far.** The two estimates below are ordered by their potential effect on produce evaluation (評価値). They use different comparisons. Neither measures a loss on the actual deal. The other decisions lack a defensible point estimate.
+The first three rows separate the confirmed score deficit, the strongest measured intervention and the effect of the retry. These quantities overlap. The remaining findings describe specific opportunities or failures without assigning invented point losses.
 
-| Priority | Confirmed finding | Evidence of impact |
+| Priority | What the record establishes | Size and limits of the effect |
 |---|---|---|
-| 1 · Missed medal | Five basics occupied five of 26 slots. The final used タイミングの基本+ on turn 5, 思考の基本+ on 6 and ステップの基本 on 9. | Adding the W5 offer 情熱ターン to the final deck activated the medal. Across 20 paired simulations this averaged **+1,567 evaluation** (approximate 95% interval +824 to +2,310). Excluding basics alone averaged +1,278. Those effects overlap. |
-| 2 · Coffee timing | The first attempt used coffee on turn 4. | [Replaying the same early plays](../tools/exam/coffee_timing.py) suggests 611 extra raw points from earlier use. That would mean **about 9 evaluation** below 300,000 at unchanged placement, if the difference persisted. |
-| Unranked · Deck building | W5 bought nothing. W8 and W11 went to rest. W9 left training without spending. W13 upgraded a different card from the recommendation. | W5 offered 情熱ターン for 50 P with 330 available. Its possible medal benefit is already covered above. We never saw the W8 or W17 shop stock. W9 training could improve existing cards only. |
-| Unranked · Redraws | W2, W6 and W12 redraw dialogs closed without redraws. W16 still showed five left. | Unseen offers are unknown. Swapping one qualifying pick for another keeps the count unchanged. W1 and W3 had no visible free skip. |
+| 1 · Final score and place | The retry ended sixth. The last HUD read 75,210. The official third-place score was 132,195. | The HUD gap to third was 56,985. With the recorded stats and opponents, SS+ required at least 274,467 and second. Of the 4,393 evaluation gap, 1,404 comes from the second-place stat and placement awards and 2,989 from exam score. |
+| 2 · Missed medal | W5 offered 情熱ターン for 50 P with 330 available. The shop bought nothing. W17 ended with 80 P. | The [paired study](agitato-medal.md) found **+1,567 evaluation** on average [824, 2,310] when that one card activated the medal on the original final setup. Exclusion alone averaged +1,278. These are overlapping estimates on 20 simulated pairs. Only 4/20 extra-card trials reached SS+. |
+| 3 · Retry downside | The first attempt was also sixth. Its score was at least 77,125 and at most 119,360. The retry replaced it. | Under the same grade rules the original was worth 13,635–14,269. The replacement therefore cost **28–662 evaluation**. The original also fell below S+. The decision had positive expected gain but explicitly modeled a 29–38% chance of a worse grade. |
+| Unpriced · Draws and timing | On the retry, turn 9 held 存在感+ and three 眠気. Two basics occupied turn 10 and one occupied turn 11. 天下無双 was offered on turn 5 but first played on turn 12. | The record shows limited scoring options late. Changing the timing would change subsequent plays. No controlled estimate establishes that using 天下無双 on turn 5 would improve the final. |
+| Unpriced · Deck building | W8 and W11 went to rest. W9 left training without spending. W13 upgraded a different card from the recommendation. W15 logged one reward twice. | The W5 opportunity is already included above. W8 and W17 shop stock is unknown. W9 training could improve existing cards only. The duplicate W15 receipt made the deck look qualified temporarily. It did not award another physical card. |
+| Unpriced · Incomplete readings | The retry scanned 25/26 cards and fell back to the tracked roster. Both attempts' opening scans showed ステージングの基本+ and 成功への道筋+, but the retry planner used both base names. W2, W6 and W12 redraw dialogs closed without a redraw. | The two weaker card rules and missing redraws were real discrepancies. Effects on final grade are unknown. Replacing one qualifying card with another would not increase the count. |
+| Unpriced · Lesson selection | The W7 detector missed SP Vocal. W16 ranked normal Dance above SP Vocal. | Both Dance choices addressed a Dance deficit. Earlier evidence does not establish a large lesson shortfall or that an SP Dance option existed. |
+| First attempt only · Coffee | Coffee was used on turn 4 of the original attempt. Both drinks were used on turn 2 of the retry. | [Same-play replay](../tools/exam/coffee_timing.py) suggests 611 more early raw points on the original attempt, about nine evaluation if that advantage persisted at the same placement. This cannot explain the retained result. |
 
-The original final opened with **4,774 stats**, 36/36 HP, 集中 8, a 15% boost and zero 好調. All three stats exceeded Lilja’s criteria. Final score and placement determine separate grade awards.
+### What actually cycled
+
+All five basics have the master once-per-exam flag. An unplayed card can return after a discard. Seven of the 26 cards were repeatable, comprising シュプレヒコール+, 無自覚チャーム+, 存在感+, 大胆不敵+, one 楽観的 and two 楽観的+. The late hands show two distinct problems.
+
+- In the original final, the player used タイミングの基本+ on turn 5, 思考の基本+ on 6 and ステップの基本 on 9. None of the nine initial hand slots on turns 10–12 contained 基本. Three contained 眠気.
+- On the retry, the turn 9 scan showed **29 total cards and four 眠気**, three in hand and one discarded. The permanent inventory had one. The extra cards are consistent with a doubled スリリング+ and one 無自覚チャーム+. Playing 存在感+ left only the three 眠気. On turn 10 the solver chose ステップの基本+ from a hand with two basics. On turn 11 it used 大胆不敵+ and 演出計画 while another basic sat in hand. Turn 12 started at **25,124**, then 天下無双 and 無自覚チャーム+ took the last observed score to **75,210**.
+
+### What the game retained
+
+| Evidence | First final | One free retry |
+|---|---|---|
+| Turn order | Vi Da Vi Vo Vi Vi Da Da Vo Vo Da Vi | Da Vo Vo Da Vi Vi Vi Vi Da Vo Da Vi |
+| Opening | 36 HP, two drinks, 集中 8, score boost 15%, 好調 0 | Same resources and counters |
+| Placement | Sixth, failed | Sixth, failed |
+| Ranked rivals | 395,627 / 251,696 / 136,457 / 122,306 / 119,360 | 398,292 / 260,467 / 132,195 / 124,564 / 117,605 |
+| Player score | 77,125–119,360, exact value clipped | 75,210 on the last HUD, exact row clipped |
+| Evaluation | 13,635–14,269 calculated | **13,607 S displayed** |
+
+Both rankings clipped Lilja's numeric score. The first trace truncated 77,125 to 77 on its last decision, invalidating its simulated endpoint of 13,793. The interrupted review issued no retry request. The corrected review used the fifth-place ceiling, then the controller requested and confirmed the same free retry once. The retry's final HUD and simulator agree on 75,210. A daily reset interrupted the ranking animation at 05:00 JST. The table uses the post-reset official ranking after the campaign resumed. The intermediate opponent scores were still changing.
+
+The retained 4,774 stats contribute 10,025. The first-place 36,833-point midterm contributes 2,454. The final contributes 1,128, with zero placement bonus. These sum to **13,607**. Rounding permits a final score from 75,200 to 75,266, consistent with the HUD. All three stats exceeded Lilja's criteria. The prior campaign’s +37 Visual rental bonus did not apply.
 
 ## Weekly record
 
@@ -36,7 +60,7 @@ Stats are **Vocal / Dance / Visual** after each interval, including nearby rewar
 | 15 | Class, 始まりの合図+ once. | 1,361 / 775 / 1,737 | 190 |
 | 16 | Normal Dance, Perfect. Used herbal drink. Iced coffee and トークタイム. | 1,488 / 1,390 / 1,866 | 270 |
 | 17 | Trained one 楽観的+ for 70 + 40 + 40 and 存在感+ for 40. Both card slots used. The final entry showed another 30 Visual. | 1,488 / 1,390 / 1,896 | 80 |
-| 18 | Original attempt used 厳選初星マキアート on turn 1 and アイスコーヒー on turn 4. | Result pending | — |
+| 18 | Sixth after one free retry. Final evaluation 13,607 S. | 1,488 / 1,390 / 1,896 | 80 before exam |
 
 **Budget.** Opening 70 + supplies 180 + five lesson rewards of 80 = 650 P. The shop used 380 and training used 190, leaving 80. A 50 P W5 card fits that budget with later receipts held fixed. The extra card could change draws, later offers and Challenge bonuses. We cannot reconstruct that entire route.
 
@@ -52,3 +76,5 @@ The **4,008** increase from the first schedule includes the **240** first-place 
 Setup to the original final took **8 h 38 min** including pauses. Through the first handoff 29 controller segments ended in failure, 26 stopped and one was blocked. These are interruptions within one campaign. W5 included a shutdown and a gap of over 2½ hours. W17 selection to exam handoff took about 96 minutes. Neither delay carries a demonstrated point penalty.
 
 [Reproduce the evidence](../docs/setup.md#second-agitato-run-review). All segment IDs use 20261212 UTC. Setup 101342 precedes the linked 101537 history. The 50 P offer appears in 134007 step 1. W9 is 143532 steps 35–36, W10 items 160120 step 1, W11 rest 160414 steps 11–13, W13 upgrade 163243 steps 6–12 and W17 payments 174250 through 184231. Match the midterm trace 1797087333 and original final 1797101489 to their own rankings. Older rival history and estimated targets are excluded.
+
+The first final is trace 1797101489 and the retry is 1797104494. In the local 20261212 review archive, `w18t12` and `final-evidence-11032-1797104034` bound the first score. Segments 193028, 193519 and 193930 distinguish the interrupted review, request and confirmation. `r2t9` and the 04:52:43 JST inventory log show the retry hand and four 眠気. `retrytail-11418-1797105617` shows the late score. `final-evidence-11530-1797105991` gives the official ranking, `final-evidence-11538-1797106007` the failure and `final-evidence-11598-1797106126` the S result. Segment 200548 records 13,607. The retained grade is separate from all forecasts and earlier attempts.
