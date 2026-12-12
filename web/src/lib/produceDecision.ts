@@ -33,6 +33,15 @@ function actionLabel(row: Fields) {
     .filter(Boolean).join(" ");
 }
 
+// Older logs assigned zero even when only the option title was read.
+function eventPriority(row: Fields) {
+  const score = num(row.score);
+  if (row.effect_source === "unknown") return null;
+  if (row.effect_source === "master" || row.effect_source === "screen") return score;
+  return score === 0 && !row.matched_effect_id && !row.trouble_penalty &&
+    !str(row.effect_summary) && (!str(row.reason) || str(row.reason) === "Screen text") ? null : score;
+}
+
 const pickKeys = ["pick", "upgrade", "change", "delete"];
 export function parseRecommendation(rec: Fields | null | undefined) {
   if (!rec) return null;
@@ -41,7 +50,9 @@ export function parseRecommendation(rec: Fields | null | undefined) {
   const action = str(rec.action);
   const detail = str(rec.choice) ?? str(rec.label) ?? (str(rec.rank) && "Rank " + rec.rank);
   let summary = "";
-  if (action === "reroll_offer" || action?.startsWith("select_") && action.endsWith("_slot")) {
+  if (action === "wait_event_effects") {
+    summary = "Awaiting event effects";
+  } else if (action === "reroll_offer" || action?.startsWith("select_") && action.endsWith("_slot")) {
     summary = title(action);
   } else if (best) {
     summary = actionLabel(best);
@@ -56,9 +67,13 @@ export function parseRecommendation(rec: Fields | null | undefined) {
   } else if (action) {
     summary = [title(action), detail].filter(Boolean).join(" · ");
   }
+  const selected = rec.choice_index != null && Array.isArray(rec.ranked)
+    && rec.ranked.find(r => object(r)?.choice_index === rec.choice_index);
+  const score = selected ? eventPriority(selected)
+    : action === "choose" ? eventPriority(rec) : num(rec.score) ?? num(rec.mean_score);
   return summary ? {
     summary, reason: str(best?.reason) ?? str(rec.reason),
-    delta: num((best ?? rec).delta_vs_base), score: num(rec.score) ?? num(rec.mean_score),
+    delta: num((best ?? rec).delta_vs_base), score,
   } : null;
 }
 
@@ -96,12 +111,19 @@ function pickSubject(screen: string | null | undefined, action: unknown, candida
     return { kind: "card", name };
 }
 
+// A confidence interval for the mean must come from the Produce evaluator.
+// Outcome quantiles are optional and never substitute for the interval.
+const evaluationSchema = z.object({
+  mean: z.number(), low: z.number(), high: z.number(), n: z.int().min(2),
+  p10: z.number().nullish().catch(null), p90: z.number().nullish().catch(null),
+}).refine(f => f.low <= f.mean && f.mean <= f.high);
+
 export type Option = {
   subject?: DecisionSubject;
   label: string;
   detail?: string;
-  value: number;
-  rate?: number | null;
+  value: number | null;
+  evaluation?: z.infer<typeof evaluationSchema>;
   mean?: number | null;
   se?: number | null;
   chosen: boolean;
@@ -142,6 +164,8 @@ export type Comparison = {
   subject?: DecisionSubject;
   metric: "priority" | "gain" | "battle" | "lesson";
   rows: Option[];
+  lowestOffer?: boolean;
+  eventAction?: string;
   reason?: string | null;
   reroll?: { left: number | null; improvement: number; threshold: number } | null;
   played?: boolean;
@@ -172,14 +196,17 @@ export function comparison(ev: ProduceEvent): Comparison | null {
   for (const raw of list) {
     const r = object(raw);
     if (!r) continue;
-    const value = num(priority ? r.score : r.delta_vs_base);
-    if (value == null) continue;
+    const eventRow = event && r.kind === "event";
+    const value = eventRow ? eventPriority(r) : num(priority ? r.score : r.delta_vs_base);
+    const evaluation = r.produce_forecast == null ? undefined : evaluationSchema.safeParse(r.produce_forecast).data;
+    if (!eventRow && value == null && !evaluation) continue;
     let subject: DecisionSubject | undefined;
     let label: string;
     let matches: boolean;
-    if (event && r.kind === "event") {
+    if (eventRow) {
       label = str(r.target) ?? "Unknown choice";
-      matches = r.available !== false && num(rec.choice_index) != null && rec.choice_index === r.choice_index;
+      matches = rec.action !== "wait_event_effects" && r.available !== false &&
+        num(rec.choice_index) != null && rec.choice_index === r.choice_index;
     } else if ("candidate" in r) {
       if (r.candidate !== null && !str(r.candidate)) continue;
       subject = pickSubject(ev.screen, rec.action, r.candidate);
@@ -199,10 +226,13 @@ export function comparison(ev: ProduceEvent): Comparison | null {
     } else continue;
     const price = num(r.price) ?? num(r.cost);
     const detail = [
-      price != null && price + " P", str(r.reason)?.replaceAll("; ", " · "),
+      price != null && price + " P", str(r.effect_summary) ?? str(r.reason)?.replaceAll("; ", " · "),
     ].filter(Boolean).join(" · ");
+    const se = num(r.se);
     rows.push({
-      subject, label, detail, value, unavailable: r.available === false, rate: num(r.win_rate_vs_base), mean: num(r.mean_score), se: num(r.se),
+      subject, label, detail, value, unavailable: r.available === false, mean: num(r.mean_score),
+      evaluation,
+      se: se != null && se >= 0 ? se : null,
       chosen: !rolling && matches && !rows.some(o => o.chosen),
     });
   }
@@ -216,15 +246,17 @@ export function comparison(ev: ProduceEvent): Comparison | null {
   // A blocked reroll also sends three zero-valued fields. Keep its actual explanation.
   const unavailable = str(reroll?.reason)?.match(/no rerolls|cap reached|too small/);
   const info = parseRecommendation(rec);
+  const lowestOffer = rec.action === "select_pitem_slot";
   const missingExchange = !selected && best?.kind === "tap_exchange";
   return {
     id: String(ev.step ?? ev.ts),
-    context: [ev.week != null && "W" + ev.week, title(ev.screen ?? "decision"), ev.step != null && "#" + ev.step]
+    context: [ev.week != null && "W" + ev.week, lowestOffer ? "P-item" : title(ev.screen ?? "decision"), ev.step != null && "#" + ev.step]
       .filter(Boolean).join(" · "),
-    choice: rolling ? "Reroll" : selected?.label ?? info?.summary ?? ev.planned_tap?.label ?? "Unrecorded",
+    choice: rec.action === "wait_event_effects" ? "Event effects" : rolling ? "Reroll" : selected?.label ?? info?.summary ?? ev.planned_tap?.label ?? "Unrecorded",
     subject: rolling ? "reroll" : selected ? selected.subject : best ? targetSubject(best)
       : key && str(rec[key]) ? pickSubject(ev.screen, rec.action, rec[key]) : undefined,
-    metric: priority ? "priority" : "gain", rows,
+    metric: priority ? "priority" : "gain", rows, lowestOffer,
+    eventAction: event ? str(rec.action) ?? undefined : undefined,
     reason: missingExchange ? "Selected item missing from this ranking"
       : unavailable ? str(reroll?.reason) : !selected?.detail ? info?.reason : null,
     reroll: !unavailable && expected != null && current != null && threshold != null
@@ -380,4 +412,44 @@ export function recentStepRows(events: ProduceEvent[]) {
     start = end;
   }
   return rows.reverse();
+}
+
+export function decisionScale(entry: Comparison) {
+  const intervals = entry.rows.flatMap(r => r.evaluation ?? []);
+  if (intervals.length) {
+    const low = Math.min(...intervals.map(f => f.low));
+    const high = Math.max(...intervals.map(f => f.high));
+    return { kind: "evaluation" as const, low, high };
+  }
+  return entry.metric === "gain" ? gainScale(entry) : null;
+}
+
+/** The score and gain are rounded separately. Reject inconsistent implied baselines. */
+export function gainScale({ rows, lowestOffer }: Comparison) {
+  const bases: number[] = [];
+  let recorded: number | undefined;
+  let extent = 0;
+  let hasError = false;
+  for (const r of rows) {
+    if (r.value == null) continue;
+    extent = Math.max(extent, Math.abs(r.value) + (r.se ?? 0));
+    if (r.se != null && r.se > 0) hasError = true;
+    if (r.mean == null) continue;
+    bases.push(r.mean - r.value);
+    if (r.value === 0 && (r.subject === "skip" || lowestOffer)) recorded = r.mean;
+  }
+  const consistent = bases.length && Math.max(...bases) - Math.min(...bases) <= 0.020001;
+  const baseline = consistent ? recorded ?? bases[0] : null;
+  return { kind: "gain" as const, low: -extent, high: extent, hasError, baseline, approximate: recorded == null, label: lowestOffer ? "Lowest offer" : "Unchanged" };
+}
+
+/** Only complete readings from this run. Zero is the parser's missing-stat placeholder. */
+export function statReadings(events: ProduceEvent[], current?: ProduceEvent) {
+  const readings = new Map<number, { step: number; week?: number | null; vo: number; da: number; vi: number }>();
+  for (const { step, week, stats } of current ? [...events, current] : events) {
+    if (step == null || !Number.isInteger(step) || step < 1 || !stats) continue;
+    const { vo, da, vi } = stats;
+    if ([vo, da, vi].every(n => Number.isFinite(n) && n > 0)) readings.set(step, { step, week, vo, da, vi });
+  }
+  return [...readings.values()].sort((a, b) => a.step - b.step);
 }

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { midterm } from "./midterm.mjs";
-import { battleComparison, comparison, parseRecommendation, stopNotice } from "../src/lib/produceDecision.ts";
+import { battleComparison, comparison, decisionScale, gainScale, statReadings, parseRecommendation, stopNotice } from "../src/lib/produceDecision.ts";
 
 const read = (recommendation, screen = "card_pick") => comparison({ screen, step: 3, week: 4, recommendation });
 const offers = [
@@ -12,7 +12,7 @@ const offers = [
 test("a skip and a reroll are distinct, even when neither takes the first card", () => {
   const skip = read({ pick: null, ranked: offers });
   assert.deepEqual(skip.rows.map(r => r.chosen), [false, true]);
-  assert.equal(skip.rows[0].rate, 0.4);
+  assert.equal(skip.rows[0].value, 20);
   const rec = { action: "reroll_offer", pick: null, ranked: offers,
     reroll: { best_delta: 20, ev_reroll: 40, threshold: 15, rerolls_left: 3 } };
   const roll = read(rec);
@@ -229,4 +229,116 @@ test("offers, upgrades and exchanges look up the target independently of the dis
   assert.equal(shop.subject, shop.rows[0].subject);
   assert.equal(read({ pick: null, ranked: offers }).subject, "skip");
   assert.equal(read({ action: "reroll_offer", pick: null, ranked: offers }).subject, "reroll");
+});
+
+// Selected fields from the 20261212-164107 Agitato run, W14 #9 and W15 #24.
+const cardOffer = {
+  action: "select_card",
+  pick: "天真爛漫",
+  ranked: [
+    { candidate: "天真爛漫", mean_score: 49639.62, delta_vs_base: 2682.19, win_rate_vs_base: 0.5625, se: 4789.75 },
+    { candidate: "仕切り直し", mean_score: 47633.53, delta_vs_base: 676.09, win_rate_vs_base: 0.5, se: 4694.56 },
+    { candidate: "覚醒", mean_score: 39534.12, delta_vs_base: -7423.31, win_rate_vs_base: 0.375, se: 3592.13 },
+  ],
+};
+const eventChoice = {
+  action: "choose",
+  choice: "日 お金を『取る』から",
+  choice_index: 0,
+  score: 0.0,
+  ranked: [
+    { choice_index: 0, score: 0.0, matched_effect_id: null, trouble_penalty: false, kind: "event", target: "日 お金を『取る』から", available: true, reason: "Screen text" },
+    { choice_index: 1, score: 0.0, matched_effect_id: null, trouble_penalty: false, kind: "event", target: "立つ鳥跡を濁さずから", available: true, reason: "Screen text" },
+    { choice_index: 2, score: 0.0, matched_effect_id: null, trouble_penalty: false, kind: "event", target: "Lastly （最後に）から", available: true, reason: "Screen text" },
+  ],
+};
+
+test("paired exam gain includes both sides of every whisker and allows for separate rounding", () => {
+  const c = read(cardOffer);
+  const scale = gainScale(c);
+  assert.equal(scale.label, "Unchanged");
+  assert.equal(scale.approximate, true);
+  assert.equal(scale.baseline.toFixed(2), "46957.43");
+  assert.equal(scale.high.toFixed(2), "11015.44");
+  assert.ok(c.rows[0].se > c.rows[0].value);
+  assert.ok(c.rows[2].value < 0);
+});
+
+test("skip and P-item baselines, incomplete shops and inconsistent estimates", () => {
+  const keep = read({ pick: null, ranked: [...offers.slice(0, 1), { candidate: null, mean_score: 180, delta_vs_base: 0 }] });
+  assert.equal(gainScale(keep).baseline, 180);
+  assert.equal(gainScale(keep).approximate, false);
+  const item = read({ action: "select_pitem_slot", pick: "A", ranked: [
+    { candidate: "A", mean_score: 190, delta_vs_base: 10 },
+    { candidate: "B", mean_score: 180, delta_vs_base: 0 },
+  ] }, "drink_pick");
+  assert.equal(gainScale(item).label, "Lowest offer");
+  assert.equal(gainScale(item).baseline, 180);
+  assert.equal(gainScale(item).hasError, false);
+  assert.match(item.context, /P-item/);
+  const shop = read({ best: { kind: "upgrade" }, options: [{ kind: "upgrade", delta_vs_base: 5, se: -5 }] }, "consult");
+  assert.equal(gainScale(shop).baseline, null);
+  assert.equal(gainScale(shop).hasError, false);
+  assert.equal(shop.rows[0].se, null);
+  keep.rows[0].mean = 999;
+  assert.equal(gainScale(keep).baseline, null);
+});
+
+test("W15 screen titles alone give no priority while verified zero is a score", () => {
+  const c = read(eventChoice, "event_choice");
+  assert.deepEqual(c.rows.map(r => r.value), [null, null, null]);
+  assert.equal(c.choice, eventChoice.choice);
+  assert.equal(c.rows[0].chosen, true);
+  assert.equal(parseRecommendation(eventChoice).score, null);
+  const ranked = [
+    { ...eventChoice.ranked[0], effect_source: "screen", effect_summary: "HP +0" },
+    { ...eventChoice.ranked[1], effect_source: "unknown", score: null },
+    { ...eventChoice.ranked[2], matched_effect_id: "known", reason: "Master data" },
+  ];
+  const newer = read({ ...eventChoice, ranked }, "event_choice");
+  assert.deepEqual(newer.rows.map(r => r.value), [0, null, 0]);
+  assert.equal(newer.rows[0].detail, "HP +0");
+  assert.equal(parseRecommendation({ ...eventChoice, ranked }).score, 0);
+});
+
+test("run history keeps complete readings in step order and updates the live step once", () => {
+  const stats = { vo: 1050, da: 634, vi: 1250 };
+  const rows = statReadings([{ step: 20, stats }, { step: 2, stats }, { step: 7 },
+    { step: 8, stats: { ...stats, vo: 0 } }, { stats }], { step: 20, week: 15, stats: { ...stats, vi: 1720 } });
+  assert.deepEqual(rows.map(p => [p.step, p.vi]), [[2, 1250], [20, 1720]]);
+});
+
+test("a forecast supplies only its own final evaluation interval, even for mixed priorities", () => {
+  const f = { mean: 16000, low: 15900, high: 16100, n: 64, p10: 15400, p90: 16900 };
+  const ranked = [
+    { ...cardOffer.ranked[0], produce_forecast: f },
+    { ...cardOffer.ranked[1], produce_forecast: { mean: 15980, low: 15700, high: 16080, n: 64 } },
+    cardOffer.ranked[2],
+  ];
+  const c = read({ ...cardOffer, ranked });
+  assert.deepEqual(decisionScale(c), { kind: "evaluation", low: 15700, high: 16100 });
+  assert.equal(c.rows[0].evaluation.p10, 15400);
+  assert.equal(c.rows[1].evaluation.p10, undefined);
+  assert.equal(c.rows[2].evaluation, undefined);
+  assert.equal(c.rows[2].value, -7423.31);
+  const priority = read({ kind: "class", ranked: [{ kind: "class", score: 21, produce_forecast: f }] }, "week_schedule");
+  assert.equal(priority.rows[0].value, 21);
+  assert.equal(decisionScale(priority).kind, "evaluation");
+});
+
+test("incomplete confidence intervals never use quantiles, standard errors or exam means", () => {
+  const f = { mean: 16000, n: 32, p10: 13400, p90: 18000 };
+  for (const produce_forecast of [f, { ...f, low: 18000, high: 19900 }, { ...f, low: 1000, high: 19000, n: 1 }]) {
+    const c = read({ pick: "A", ranked: [{ ...offers[0], produce_forecast }] });
+    assert.equal(c.rows[0].evaluation, undefined);
+    assert.equal(decisionScale(c).kind, "gain");
+  }
+});
+
+test("waiting for evidence selects nothing, preview and confirmation stay distinct", () => {
+  const action = a => read({ ...eventChoice, action: a }, "event_choice");
+  assert.equal(action("wait_event_effects").rows.some(r => r.chosen), false);
+  assert.equal(action("preview_choice").eventAction, "preview_choice");
+  assert.equal(action("preview_choice").rows[0].chosen, true);
+  assert.equal(action("confirm_choice").eventAction, "confirm_choice");
 });

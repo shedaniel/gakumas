@@ -87,7 +87,8 @@ export function LiveProduce({
   const scored = live?.recent_steps.findLast(ev => {
     if (ev.screen === "lesson_or_exam" && ev.drink_reserve) return true;
     const rec = ev.recommendation;
-    return rec && (rec.score != null || rec.delta_vs_base != null || rec.best || rec.reroll || rec.action === "no_available_choice");
+    return rec && (rec.score != null || rec.delta_vs_base != null || rec.best || rec.reroll ||
+      rec.action === "preview_choice" || rec.action === "wait_event_effects" || rec.action === "no_available_choice");
   });
   const detail = useProduceRunDetail(live?.run_id ?? null, scored?.step ?? 0);
   const run = detail.state === "ok" && detail.data.run_id === live?.run_id ? detail.data : null;
@@ -329,7 +330,7 @@ export function LiveProduce({
         <ProduceDecisions
           key={live.run_id}
           events={run?.events.length ? run.events : run?.snapshot.history ?? []}
-          current={{ step: live.step, week: live.week, screen: live.screen, recommendation: live.recommendation, planned_tap: live.planned_tap }}
+          current={{ step: live.step, week: live.week, stats: live.stats, screen: live.screen, recommendation: live.recommendation, planned_tap: live.planned_tap }}
           exam={live.active && live.in_battle ? exam : null}
         />
 

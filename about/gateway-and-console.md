@@ -46,14 +46,15 @@ Under **Advanced**, **Sound** shows the incoming rate and queued time including 
 
 ## Reading a Produce decision
 
-Open **Live → Produce** or choose a run in **Produce**. The arrows move between scored decisions. The menu jumps to a week and step. Reading an older choice pauses automatic selection until you return to **Latest**. Routine taps stay in Recent steps or Timeline.
+Open **Live → Produce** or choose a run in **Produce**. The arrows move between decisions. The menu jumps to a week and step. Reading an older choice pauses automatic selection until you return to **Latest**. Routine taps stay in Recent steps or Timeline.
 
-The check marks the recommended option or the move actually played. The number beside its name compares it with the best other available option. Each bar uses the scale for that decision only.
+**Final Produce 評価値** compares the predicted final evaluation of each choice on one scale. The dot is the average across simulations. The whiskers show the 95% confidence interval for that average. The interval reflects sampling uncertainty under the assumed remaining weeks. A single run can finish well outside those whiskers. The agent still follows its recorded decision policy, so the check can appear beside a lower predicted mean. Hover, tap or focus a plot for the number of simulations and, when available, the middle 80% of simulated outcomes (p10–p90). **No estimate** means the run has no usable interval for that choice.
 
-Hover over or tap the info icon for the scoring rule. **All … options** expands longer lists. **Score details** shows the average score and standard error when recorded. A smaller standard error means a more precise estimate.
+The check identifies the option in the recorded decision. **Preview** marks an answer under inspection. **Waiting** means the agent still needs evidence. **Confirmation** identifies the answer chosen after comparison. None of these labels proves receipt of a reward. Open the info icon for scoring details or **All … options** for a longer list.
 
-- **Priority** ranks weekly activities and event responses. Read the factors below each option. A dimmed response is unavailable even if its score is high.
-- **Avg. gain** estimates how many points each option adds compared with keeping the current setup. Negative bars extend left. **Win rate** counts how often it beat that baseline in paired simulations, with half credit for ties. A choice can have a higher average gain and win less often.
+- **Priority** ranks weekly activities and event responses separately. **Unscored** means the agent lacked enough evidence for a rating. Unknown effects can differ even if an older log recorded zero for every title.
+- **Avg. gain vs unchanged** is the estimated change in points for the upcoming exam, usually the midterm until cleared and the final afterwards. It does not measure a single move or the final Produce evaluation. P-item offers use the lowest projected offer as their reference. When a decision lacks final evaluation forecasts, the exam plot shows negative gains to the left, positive gains to the right and, where available, one standard error (±1 SE) around the gain. An ≈ marks a baseline recovered from rounded estimates. The gap beside a recommendation compares it with the best other available option.
+- **Stats** tracks recorded Vo, Da and Vi by step in this run when they change. Hover or tap a point, or focus the chart and use the arrow keys. Home selects the first reading and End returns to the latest.
 - **Reroll** compares the expected improvement over the best offer with the margin required to spend a reroll.
 - **Avg. move value** is the solver’s average rating for each move across simulations. It can differ from exam points. Battle comparisons are live only.
 - **Lesson value** includes the estimated lesson reward and resources saved for later. Saving a drink can make a lower-scoring move the better choice. Small differences between Perfect finishes can reflect remaining HP and how soon the lesson ends. **Score details** shows a separate average score when available.
