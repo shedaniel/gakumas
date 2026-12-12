@@ -42,3 +42,22 @@ The [pilot](../tools/exam/agitato_search.py) used the 25 known cards, omitting t
 The live controller had a time budget, imperfect screen reads, and only 17 names in its archived initial scan. The December journal logged 48–5,812 rollouts, median 256 over 29 actions. Frequency estimates here are conditional on the reconstructed final and the specified search budget. They exclude reaching that deck, stats, opponent set, or result through the full 18-week route.
 
 Both midterm and final in [the full simulator](../crates/gk-produce/src/sim.rs) already search each non-forced action, using 128 rollouts by default, separate game and search randomness, and exam-specific utility. The [fast loadout screen](../crates/gk-produce/src/loadout_search.rs) can use fewer rollouts while eliminating candidates. A standalone [deck evaluation](../crates/gk-produce/src/pick.rs) can use a single fast playout per deal. Treating those different methods as interchangeable creates a misleading gap. Live versus full-route differences also involve card availability, development, support upgrades, draw order and reading errors.
+
+## Does optimizing for SS+ at every move help?
+
+**Reject the direct threshold-first rule.** It delivered fewer SS+ results on both decks in a separate, held-out comparison. On the alternate deck, it also quadrupled the failure rate. The production policy remains unchanged.
+
+The [offline experiment](../tools/exam/agitato_placement.py) compared 40 new matched openings per deck. Each decision used the same 128-rollout search. The alternatives reranked its legal actions and forced choices using expected evaluation (including placement and stat rewards), or probability of at least 18,000 with expected evaluation as a tiebreaker. The rival forecast used the five master ranges and assumed all Challenge triggers had fired (×2.25). The recorded opponents entered the analysis only after the decisions. Score and stat inputs match the earlier trial. The alternative replaces バズワード with the offered 静かな意志.
+
+| Deck and policy | SS+ or higher | Mean evaluation | Lower tenth | Failed | SSS or higher |
+|---|---:|---:|---:|---:|---:|
+| Recorded, current | 15/40 | 16,941 | 14,274 | 7/40 | 1/40 |
+| Recorded, expected evaluation | 13/40 | 16,859 | 14,462 | 6/40 | 2/40 |
+| Recorded, SS+ first | 11/40 | 16,572 | 14,480 | 6/40 | 0/40 |
+| Alternate, current | 17/40 | 17,431 | 15,536 | 3/40 | 4/40 |
+| Alternate, expected evaluation | 14/40 | 17,068 | 14,484 | 5/40 | 3/40 |
+| Alternate, SS+ first | 7/40 | 16,139 | 14,272 | 13/40 | 2/40 |
+
+The SS+ change from threshold-first was −10 percentage points on the recorded deck (approximate paired 95% interval −30.8 to +10.8) and −25 points on the alternate (−41.8 to −8.2). Regrading against the distribution of possible rivals yielded nearly the same SS+ estimates, within 0.2 percentage points. Under that distribution, alternate-deck failure risk was 12.9% for current and 37.5% for threshold-first.
+
+The search allocates samples by mean score-curve value. Reranking afterward can favour a candidate with a lucky hit among just a few draws. That is a plausible explanation, not a demonstrated cause. A future threshold-aware race should compare alternatives on shared draws before eliminating any and then validate on fresh deals. These results do not test all ways of pursuing SS+.

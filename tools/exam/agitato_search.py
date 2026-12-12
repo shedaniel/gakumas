@@ -51,7 +51,7 @@ def initial(stage, seed):
     return s
 
 
-def run(state, seed, n, utility, timing=None):
+def run(state, seed, n, utility, timing=None, chooser=None):
     # Clone the same opening and game RNG. Search sees an independently shuffled unknown pile.
     s = state.copy()
     s._exam = state._exam.clone_exam(seed)
@@ -70,6 +70,9 @@ def run(state, seed, n, utility, timing=None):
         ranked = search.evaluate(view, 1., random.Random(f"search:{seed}:{actions}"), max_rollouts=n,
                                  objective="mean", workers=1, solver="race", policy_path=MODEL)
         action = search.best(ranked)
+        forced = ranked.choices.get(action, ())
+        if chooser is not None:
+            action, forced = chooser(ranked, action, forced)
         if timing is not None:
             timing.append((s.turn, len(ranked), time.monotonic() - tic))
         if s.turn >= 10:
@@ -94,7 +97,7 @@ def run(state, seed, n, utility, timing=None):
                              terminal=max((sc for sc, a in terminal if a != action), default=None),
                              card=s.cards[action].name if action >= 0 else "drink" if action < -1 else "skip"))
         start = s.turn
-        s.forced = ranked.choices.get(action, ())
+        s.forced = forced
         s._flush()
         s._exam.step(action)
         s._invalidate()

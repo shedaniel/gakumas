@@ -79,3 +79,7 @@ Paths are in [crates/gk-produce/src/](../crates/gk-produce/src/). These are mode
 ## Where to check changes
 
 Use [battle search tests](../crates/gk-exam/tests/search_tests.rs), [picker tests](../crates/gk-produce/tests/produce_tests.rs), [simulation tests](../crates/gk-produce/tests/rating_and_sim_tests.rs), [loadout tests](../crates/gk-produce/tests/loadout_tests.rs), [desktop Produce tests](../server/tests/agent/test_produce.py) and [Road tests](../server/tests/agent/test_road.py) for regression cases. The [Agitato comparisons](../about/agitato-search.md) illustrate paired experiments. This inventory covers major strategic branches, defaults and scoring priors. It excludes exhaustive OCR thresholds, rule compilation, individual card mechanics and experimental tool-only policies.
+
+## Rejected final action reranking
+
+The [placement experiment](../tools/exam/agitato_placement.py) is offline only. It uses ordinary final search samples, inverts the score component, adds grade totals by rank from the Rust grader including capped stat rewards, and computes exact discrete rank probabilities for independently sampled rival ranges. A fixed field is used only to evaluate completed runs. Both expected-grade and direct SS+ probability reranking lost SS+ outcomes on two held-out decks at 128 rollouts. Keep production mean search. See the [results and limitations](../about/agitato-search.md#does-optimizing-for-ss-at-every-move-help).
