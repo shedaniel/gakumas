@@ -4822,9 +4822,6 @@ def scout_scene(
                 result["recommendation"] = {"action": "stop_insufficient_ap", "step": step_tag}
                 return result
 
-            # 「4. 開始確認」 shows the Challenge P-item slots read-only (「未設定」 when empty; live 2026-12-12).
-            # They are equipped on steps 1–3 by the slot-20 writer (`gk.agent.slot20.Writer.equip_challenge`).
-            # A Legend produce never starts with an empty Challenge slot.
             from gk.agent import slot20
 
             empty_challenge = slot20.step4_empty_challenge_slots(_view_to_scene(v))
@@ -4941,8 +4938,6 @@ def scout_scene(
             # drop every candidate whose row (from its line down to the next row) carries the badge.
             mismatch_ys = [e.centre[1] for e in v.elements if _has_plan_mismatch(e.text, allow_single_char=False)]
 
-            # Friend rows are anchored by their フォロー buttons (top right of each row): a row runs from one
-            # フォロー down to the next.
             follow_ys = sorted(e.centre[1] for e in v.elements if "フォロ" in _clean(e.text))
 
             def _row_of(y: float) -> int:
@@ -4957,8 +4952,6 @@ def scout_scene(
                 (e for e in v.elements if _is_eligible_rental_el(e) and not _row_mismatched(e)),
                 key=lambda e: (round(e.centre[1], 2), round(e.centre[0], 2)),
             )
-            # 決定 is primary as soon as the picker opens (the first friend's card is preselected), so only
-            # confirm a card this run picked (`setup_rental_picked`).
             confirm_ready = (
                 confirm_btn is not None
                 and confirm_btn.state != "dim"
@@ -5095,8 +5088,6 @@ def scout_scene(
                     return result
 
                 # Verified on target slot 20/20. The own slots are written only by the slot-20 writer
-                # (`gk.agent.slot20`, run by `produce_play` on `write_slot20`) from the loadout search's
-                # winner; this per-scene path never picks a card itself (docs/architecture.md, Slot 20 writer).
                 st.setup_preset_cycles.pop(step_tag, None)
                 st.setup_presets_checked.pop(step_tag, None)
                 if not st.slot20_done.get(step_tag):

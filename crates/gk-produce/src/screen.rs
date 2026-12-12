@@ -3229,9 +3229,6 @@ fn has_plv_token(text: &str) -> bool {
 }
 
 fn is_memory_picker_header(items: &[SceneItem], joined: &str) -> bool {
-    // Live memory picker (2026-12-12): header 「獲得可能スキルカード」 over the tile grid, and the
-    // 所持メモリー / レンタル tabs above キャンセル / 決定. Its レンタル tab and 編成詳細 once made it read as
-    // the friend rental picker (and 決定 kept whatever memory was preselected).
     let (has_cancel, has_confirm) = has_picker_bottom_cancel_confirm(items);
     (has_cancel || has_confirm)
         && !items.iter().any(|e| e.kind == "dialog")
@@ -4008,8 +4005,6 @@ pub fn inspect_produce_screen(
                 modal_hits.push(w.to_string());
             }
         } else if w == "レンタル可能" {
-            // Live step 3 permanently shows 「本日レンタル可能回数3/3」 under the formation: only the modal's own
-            // title (an element reading exactly レンタル可能, 2026-12-12 read) counts.
             if items.iter().any(|e| clean_text(&e.text) == clean_text(w)) {
                 modal_hits.push(w.to_string());
             }

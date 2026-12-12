@@ -854,7 +854,7 @@ def test_setup_wizard_steps_and_step4_never_touches_boost_items():
     # Step 4 confirm (`06_step4_confirm.jpg`): has `獲得量上昇アイテム` + `使う` icons + `100→80`.
     step4_ok = _view(
         _el("button", "4.開始確認", 0.163, 0.021, 0.269, 0.033, state="dim"),
-        _el("button", "④合計 +90", 0.474, 0.381, 0.159, 0.057, state="primary"),  # Challenge slots all set
+        _el("button", "④合計 +90", 0.474, 0.381, 0.159, 0.057, state="primary"),
         _el("text", "獲得量上昇", 0.543, 0.688, 0.157, 0.031),
         _el("text", "アイテム", 0.541, 0.71, 0.126, 0.026),
         _el("icon", "使う", 0.735, 0.706, 0.087, 0.071),
@@ -1031,7 +1031,6 @@ def test_live_friend_rental_support_picker_confirms_or_selects_safe_row():
         El("tile", (0.3704, 0.8104, 0.1111, 0.0563), "夏夜に咲く思い出", "", False, "card"),
         El("tile", (0.0815, 0.4938, 0.1500, 0.0875), "湧き上がる気持ち", "", False, "card"),
     )
-    # 決定 is primary as soon as the picker opens (a card is preselected): the agent picks a row first.
     st_sel = produce.ProduceState(run_id="t-live-rental", plan="センス", dry_run=False)
     rep_pick = produce.scout_scene(live_selected, state=st_sel, guard=guard)
     assert rep_pick["recommendation"]["action"] == "select_rental_card"
@@ -1087,7 +1086,6 @@ def test_live_friend_rental_support_picker_confirms_or_selects_safe_row():
     rep_art = produce.scout_scene(live_art_only, guard=guard)
     assert rep_art["screen"] == "setup_wizard"
     assert rep_art["parsed"]["step"] == "rental_picker"
-    # No friend row read: stop rather than tap a fixed point (AGENTS.md, No hardcoded coordinates).
     assert rep_art["recommendation"]["action"] == "stop_no_rental_card"
     assert rep_art["planned_tap"] is None
 
