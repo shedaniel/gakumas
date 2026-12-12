@@ -85,3 +85,36 @@ During a later Week 7 Dance lesson, the controller mistook the normal lesson for
 On turns four and six, the classroom floor and the orange selection marker blended together. A second check now isolates the brighter part of the marker. The detector found the right card in 19 saved images with one to four cards in hand and rejected 14 unselected or obscured hands. These are replay results. A new background may still cause a safe pause.
 
 At the next turn the text reader missed the digit 4 and stopped. A second check now compares the counter with the game's numeric glyphs. It recovered 4 left and 143 points from the stopped screen. A disagreement with text OCR still blocks play.
+
+## Interruption comparison through the next midterm
+
+The next Agitato run had **24 saved interruptions by the midterm**. The earlier run had **two by the midterm and four before the final score**. A single missed interaction can cause several stops when recovery reaches the same obstacle again. These counts measure how often control returned to the operator. They cannot estimate the failure rate of one fixed software version because the controller changed during both runs.
+
+The comparison starts at the first プロデュース開始 tap in each run. For 12 December 2026, use the following inclusive boundaries. Times in the report are JST. Run IDs use UTC.
+
+| Run | Saved ID range | Observation window | Progress |
+|---|---|---|---|
+| Earlier | 20261212-082537 through 20261212-092213 | 17:26:35–18:53:18 | Final score 15,893. Exclude the photo advance loop after the score. |
+| Later | 20261212-101342 through 20261212-145742 | 19:14:55–23:58:31 | Midterm underway. The next attempt started at 23:59:54, outside this window. |
+
+Of the 24 later interruptions, **19 were recognition or recovery failures**, two involved sensitive decisions and three were cancellations. The 19 include cases where stopping was appropriate until the screen could be verified. The two sensitive decisions were a guard reacting to the description of stamina consumption and a repeated selection in the card deletion flow. Only the second involved deletion. The logs do not establish that a person needed to decide either one. Of the three cancellations, one followed an incorrect turn count. The journal does not give a reason for the other two.
+
+| Cause | Count | Saved IDs after 20261212- | Evidence |
+|---|---:|---|---|
+| Card selection or title | 9 | 140507, 141807, 142012, 142236, 142331, 142514, 142649, 142835, 143202 | Three marker misses, one missing scene timestamp, one 発勝負 alias, three failed lifts of 無自覚チャーム+ and one of 眠気 |
+| Inventory layout | 4 | 135303, 135718, 141514, 143532 | Grid shown but list toggle unrecognized, three in Week 7 and one at midterm entry. The latter snapshot still said Week 9. |
+| Battle readings or readiness | 4 | 104807, 105104, 145411, 145742 | Week 4 preview HP disagreement and unreadable turn, then midterm hand row missing and readiness timeout |
+| Transitions | 2 | 105918, 135100 | Post-lesson transition classified as scenario selection, then a shared no-action count across reward and card screens |
+| Guard and deletion | 2 | 101537, 134007 | Class description contained を消費. The delete picker kept previewing ステージングの基本. |
+| Cancellation | 3 | 101342, 102424, 110428 | Opening transition, Week 4 false turn 11 and Week 5 reward |
+
+Week 7 alone accounted for **12 of 24**. All nine selection stops and three inventory misses occurred there. The saved statuses were 17 failed, six stopped and one guard block. Three additional live attempts were refused **before a run was saved**, so they are separate. At 23:35:13 the requested lesson did not match the latest checkpoint. At 23:49:35 and 23:50:51 the exam HUD changed or remained unresolved across schedule verification. Times are attempt starts. The ambiguous shop price at 22:36 and the one-step shop preview at 22:39 were dry runs. The earlier window had no additional live refusals before a save.
+
+### Prevention priorities
+
+1. **Verify a lifted card before repeating an input.** Use the title, upgrade mark and SELECT position from the same frame. Reject malformed label geometry. If the first preview did not appear, re-read the entire hand and meter. Retry a preview only on an unchanged, unselected hand and a unique matching card. Recheck the outcome after every input. The marker and geometry repairs above address observed failures, but require another full run to measure their benefit.
+2. **Recover the inventory view without guessing.** Check both toolbar glyph and content layout. Re-read a missed glyph on a stable screen. Confirm the resulting list and card count before scrolling. Preserve the last verified permanent deck when the battle shows only some cards or includes generated ones.
+3. **Reset a wait counter when the screen actually changes.** A reward with no action followed by a new card picker merits its own observation window. Retain an overall timeout and the repeated-action detector. During a battle compare two independent reads against the expected turn, HP and score.
+4. **Keep decision guards separate from recovery.** A repeated deletion preview must never authorize deletion. Show the exact missing proof for a stale checkpoint, ambiguous price or changed exam HUD. Correct the observation first and re-evaluate the action against current state.
+
+Reproduce from the Linux host with [the interruption audit](../tools/agent/produce_interruptions.py) and [setup instructions](../docs/setup.md). The audit joins snapshots to the local controller journal. A missing journal range prevents a reliable breakdown.
