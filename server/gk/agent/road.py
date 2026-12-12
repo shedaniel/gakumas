@@ -453,7 +453,7 @@ async def _read_lesson_hud(r: Run, f: np.ndarray, names: list[str], spec: dict) 
 
     x, y, w, h = regions["meter"][:4]
     hand = [e for e in got["hand"] if not norm(e["text"]).isdigit()]
-    selected = "SELEC" in text("hand")
+    selected = "SELEC" in text("hand") or battle_targets.selected_card(f, None) is not None
     label = text("goal")
     target = spec.get("perfect_score") if "PERFECT" in label else spec.get("clear_score") if "CLEAR" in label else None
     left = scalar("meter")
@@ -2869,13 +2869,16 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
         hud = await read_hud(r, names)
         if hud.get("lesson_dial") and hud["skip"]:
             if (not hud["turns_left"] or hud["turns_left"] > (r.road_lesson.get("turns") or 8)
-                    or hud["score"] is None or (not hud["select"] and (
+                    or (hud["score"] is None and not (hud["select"] and hud.get("preview_left") is not None
+                        and hud.get("before_left") is None)) or (not hud["select"] and (
                         hud["hp"] is None or hud["hp"] > (r.road_lesson.get("max_stamina") or 99)))):
                 last, loose = None, []
                 await nap(r, 0.18)
                 continue
             observation = (hud["turns_left"], hud["score"])
-            if preview is not None and preview != observation:
+            # A utility card can have no separate pre-play meter. Only compare known values.
+            if preview is not None and (preview[0] != observation[0] or (
+                    preview[1] is not None and preview[1] != observation[1])):
                 from gk.agent.actions import Failed
 
                 raise Failed(f"lesson HUD disagrees after deselection: {preview} vs {observation}")

@@ -19,7 +19,7 @@ def inventory_button(frame: np.ndarray) -> tuple[int, int] | None:
     parts = [(x + w / 2, y + h / 2, float(w), float(h), area / (w * h))
              for x, y, w, h, area in boxes[1:] if w > .015 * frame.shape[1]]
     bars = [(x, y, w) for x, y, w, h, fill in parts
-            if 4 < w / h < 12 and .032 < w / frame.shape[1] < .065 and fill > .75]
+            if 4 < w / h < 12 and .032 < w / frame.shape[1] < .065 and fill > .70]  # antialiasing can add a sparse fourth row
     hits = set()
     for x, y, w in bars:
         neighbours = [(cy - y) / w for cx, cy, cw in bars if abs(cx - x) < .1 * w and abs(cw - w) < .2 * w]

@@ -82,19 +82,23 @@ def card_row(frame: np.ndarray) -> tuple[int, int] | None:
     return max(pairs, key=lambda p: widths[p[0]] + widths[p[1]], default=None)
 
 
-def selected_card(frame: np.ndarray, intended_x: float) -> tuple[int, int] | None:
+def selected_card(frame: np.ndarray, intended_x: float | None) -> tuple[int, int] | None:
     """The orange SELECT label under the lifted card must agree with the intended position."""
     panel = tooltip(frame)
+    if not panel:
+        return None
     bag = inventory_button(frame)
-    if not panel or not bag:
+    if not bag:
         return None
     _, y, w, h = panel
     hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
     _, _, stats, _ = cv2.connectedComponentsWithStats(cv2.inRange(hsv, (8, 115, 215), (28, 255, 255)))
-    hits = [(int(cx), int((y+h+top)/2)) for x, top, a, b, _ in stats[1:]
+    hits = [(int(x+a/2), int((y+h+top)/2)) for x, top, a, b, _ in stats[1:]
             if y+h < top < bag[1] and .10*w < a < .25*w and .04*w < b < .11*w
-            and abs((cx := x+a/2)-intended_x) < .2*w]
-    return hits[0] if len(hits) == 1 else None
+            and .105*w < bag[1] - (top+b/2) < .20*w]
+    if len(hits) != 1 or (intended_x is not None and abs(hits[0][0]-intended_x) >= .2*w):
+        return None
+    return hits[0]
 
 
 def choice_button(view: View, index: int, count: int) -> El | None:

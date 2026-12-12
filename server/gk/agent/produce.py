@@ -6132,6 +6132,16 @@ def _resume_stopped_lesson(data_dir: Path, state: ProduceState, run_id: str, *, 
         return True
     state.resume_lesson = {**pending[1], "lesson_limit_up": spec.get("lesson_limit_up", 0),
                            "sp": bool(spec.get("sp") or pending[1].get("sp"))}
+    # A later verification-only handoff may have misclassified the icon. Recover the
+    # original selected subject's intro, never the current remaining/preview number.
+    intro, cap = _intro_lesson_targets(segment, segment.family or segment.specialty or None)
+    if (intro and pending[1].get("stat") == battle.get("turn_type") and battle.get("turn_type")
+            and (cap or (intro.clear_score == battle.get("clear_score")
+                         and intro.clear_score not in segment.stats.values()
+                         and intro.clear_score != segment.stamina))):
+        state.resume_lesson.update(sp=intro.kind == "sp", verified_intro=True)
+        if cap:
+            state.resume_lesson["lesson_limit_up"] = cap - intro.perfect_score
     return True
 
 
@@ -6284,8 +6294,9 @@ async def _run_battle_handoff(
         resumed = state.resume_lesson is not None
         context = state.resume_lesson or _lesson_context(r, state)
         state.resume_lesson = None
-        is_sp = bool(context.get("sp")) or _infer_lesson_sp(view, state)
-        if not is_sp and not state.dry_run and hasattr(r, "frame"):
+        verified_intro = resumed and context.get("verified_intro")
+        is_sp = bool(context.get("sp")) or (not verified_intro and _infer_lesson_sp(view, state))
+        if not verified_intro and not is_sp and not state.dry_run and hasattr(r, "frame"):
             from gk.agent.lesson_hud import lesson_sp_visible
 
             is_sp = lesson_sp_visible(await r.frame())
