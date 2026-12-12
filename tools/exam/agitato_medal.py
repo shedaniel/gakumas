@@ -166,6 +166,8 @@ def main():
     p.add_argument("--audit", action="store_true", help="verify archive and openings without search")
     p.add_argument("--output",type=Path)
     p.add_argument("--reports",nargs="+",type=Path)
+    p.add_argument("--observed-field",action="store_true",
+                   help="regrade saved simulations against all five recorded first-attempt rivals")
     p.add_argument("--extend",type=Path,help="replay one extra card against completed control rows")
     a=p.parse_args()
     if a.audit:
@@ -176,7 +178,21 @@ def main():
         assert len(set((r["budget"],r["extra_card"]) for r in rows))==1
         if len(rows) < 2:
             p.error("at least two completed trials are required")
-        return summary(rows,BASE+(("extra",) if rows[0]["extra_card"] else ()))
+        arms = BASE + (("extra",) if rows[0]["extra_card"] else ())
+        if a.observed_field:
+            trace, = (DATA / "road/traces").glob(TRACE + ".jsonl")
+            result, = [r for r in map(json.loads,trace.read_text().splitlines()) if r.get("kind") == "final"]
+            field = result["rivals"]
+            assert len(field) == 5 and field == sorted(field,reverse=True)
+            print("Fixed original rival scores", field)
+            for row in rows:
+                for arm in arms:
+                    score = row[arm]["score"]
+                    place = 1 + sum(n > score for n in field)
+                    row[arm].update(rank=place, evaluation=grade(score, place))
+        return summary(rows,arms)
+    if a.observed_field:
+        p.error("--observed-field requires --reports")
     if a.pairs < 2 or a.rollouts < 1:
         p.error("need two or more pairs and a positive rollout budget")
     cfg=capture()

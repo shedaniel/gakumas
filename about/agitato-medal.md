@@ -19,7 +19,9 @@ At the threshold the medal grants five turns of 好調 and excludes cards contai
 
 The trace recorded ステップの基本 in the first hand with 静かな意志+ and 天下無双. The solver selected タイミングの基本+ on turn 5 and 思考の基本+ on turn 6, both Visual opportunities. The turn 6 preview showed a temporary upgrade. The opening list establishes the permanent rarity.
 
-On turn 8, after 国民的アイドル+, only ステージングの基本+ and ステップの基本+ remained in hand. The solver skipped. On turn 9 it played ステップの基本 after 天下無双. Individual basics could help, and their presence limited other draws. Turn 10 held 成功への道筋+ and two copies of 眠気. Turn 11 opened at 55,745 with 大胆不敵+, 楽観的+ and ひと呼吸. **None of those six late hand slots contained 基本.** The medal alone could not guarantee a strong finish.
+On turn 8, after 国民的アイドル+, only ステージングの基本+ and ステップの基本+ remained in hand. The solver skipped. On turn 9 it played ステップの基本 after 天下無双. Individual basics could help, and their presence limited other draws. Turn 10 held 成功への道筋+ and two copies of 眠気. Turn 11 opened at 55,745 with 大胆不敵+, 楽観的+ and ひと呼吸. After 大胆不敵+ the controller identified and played the trained 楽観的+. Turn 12 began at 63,984 with the untrained 楽観的+, 存在感+ and 眠気. **None of the nine initial hand slots on turns 10–12 contained 基本.** Filtering basic cards would change the earlier draw order, but it could not guarantee a strong finish.
+
+**First attempt only.** The last play was the untrained 楽観的+ with 眠気 left beside it. The pre-play capture shows **77,125**. The final trace truncated that reading to 77, so its simulated endpoint of 13,793 is unusable. The actual ranking showed sixth and an obscured player score. The five rivals posted 395,627 / 251,696 / 136,457 / 122,306 / 119,360. The player's score was therefore between 77,125 and 119,360 inclusive. Even the upper bound falls 17,097 points short of the third-place score. With unchanged post-exam stats that interval corresponds to 13,635–14,269 evaluation. It is separate from any retry outcome.
 
 ## Matched final simulations
 
@@ -36,6 +38,10 @@ These are **20 simulated finals per row**. The first row measures the recorded s
 **Excluding 基本 produced the clearest gain.** It improved 17 of 20 paired grades and added 53,793 exam points on average. Holding the five turns of 好調 constant, exclusion still added 1,260 evaluation points [511, 2,009]. Adding 好調 on top of exclusion changed the mean by +117 [−501, 736]. Adding the SR compared with forcing both effects changed it by +172 [−605, 949]. The evidence supports the threshold benefit more strongly than any particular SR. These changes overlap and must not be summed.
 
 No trial reached SSS. The extra-card SS+ count of 4/20 has a wide Wilson 95% interval of 8–42%. These are conditional final results. They do not estimate an entire run, predict a particular retry or establish exactly how many points the live deal lost.
+
+### Sensitivity to the actual first-attempt rivals
+
+Regrading the same 20 pairs against the observed field above gives +1,122 [660, 1,585] evaluation for exclusion, +130 [−294, 554] for 好調, +1,278 [666, 1,889] for both and +1,487 [852, 2,121] for the added 情熱ターン. That preserves the same main finding. The original choices and simulated plays never used these later opponent observations.
 
 ### Reproduction scope
 

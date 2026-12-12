@@ -914,8 +914,11 @@ Use the archive from the second run review, including segments 134007, 135100, 1
 cargo build --locked -j 1 -p gk-produce --example grade_observation
 server/.venv/bin/python tools/exam/agitato_medal.py --audit
 server/.venv/bin/python tools/exam/agitato_medal.py --reports tools/exam/agitato_medal_trials.jsonl
+server/.venv/bin/python tools/exam/agitato_medal.py --reports tools/exam/agitato_medal_trials.jsonl --observed-field
 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 RAYON_NUM_THREADS=1 GK_RUST_WORKERS=1 nice -n 19 server/.venv/bin/python tools/exam/agitato_medal.py --pairs 20 --seed 12911000 --rollouts 128 --seconds 600 --extra 情熱ターン --output /tmp/gk-medal-replay.jsonl
 ```
+
+The optional `--observed-field` report uses the five opponent scores in the original final trace after the battle ended. It reprices the stored simulations without changing the plays. Check the player’s clipped sixth row in `produce/reviews/20261212-final-evidence-11032-1797104034.jpg` and the last pre-play score in `20261212-w18t12.jpg`.
 
 The [comparison](../about/agitato-medal.md) used a 205-second soft limit for the initial four arms, completing 20 full seeds. An additional `--extend <four-arm.jsonl> --extra 情熱ターン --output <new.jsonl>` run used the same seeds and fields for the fifth arm. The command above generates all five at once. Each JSONL row contains seed, rollout budget, five rival scores and score, place and evaluation per simulated deck. The extra card is an exam-only sensitivity and leaves previous weeks unchanged.
 
