@@ -1370,6 +1370,36 @@ def test_guarded_drag_blocks_on_danger_screen():
     assert guard.blocked_count == 1
 
 
+def test_event_ranking_normalizes_ocr_markers_but_displays_original_text(tmp_path, monkeypatch):
+    monkeypatch.setenv("GK_DATA", str(tmp_path))
+    choices = [_el("button", "続ける"), _el("button", "体力 ＋ 10")]
+    state = produce.ProduceState(run_id="event-ocr", stamina=5)
+    rows = produce._event_options(choices, state, {0: "トラブル 追加"})
+    assert [row["choice_index"] for row in rows] == [1, 0]
+    assert rows[0]["target"] == "体力 ＋ 10" and rows[0]["score"] > 0
+    assert rows[1]["trouble_penalty"] and "トラブル 追加" in rows[1]["reason"]
+
+
+def test_event_rankings_expose_disabled_choices_without_tapping_them():
+    # At 25 P, both 80 P outing options still open previews but cannot be confirmed.
+    outing = _view(
+        _el("button", "映画館に行こうかと", 0.07, 0.52, 0.85, 0.06, state="dim"),
+        _el("button", "街に出ようかと", 0.07, 0.59, 0.85, 0.06, state="dim"),
+        _el("button", "ライブに行きます", 0.07, 0.67, 0.85, 0.06, state="secondary"),
+        _el("button", "早送り", 0.79, 0.92, 0.17, 0.04, state="primary"),
+    )
+    report = produce.scout_scene(outing)
+    rec = report["recommendation"]
+    assert rec["choice_index"] == 2
+    assert report["planned_tap"]["label"] == rec["choice"] == "ライブに行きます"
+    assert [r["available"] for r in sorted(rec["ranked"], key=lambda r: r["choice_index"])] == [False, False, True]
+    assert rec["score"] == next(r["score"] for r in rec["ranked"] if r["available"])
+    outing.elements[2].state = "dim"
+    stopped = produce.scout_scene(outing)
+    assert stopped["planned_tap"] is None
+    assert stopped["recommendation"]["action"] == "no_available_choice"
+
+
 def test_event_choices_ignore_rank_circle_and_tooltips_and_use_two_tap_confirmation():
     # Live regression from `07_week1_opening.jpg`: stat rank circle `D` at y=0.202 must NEVER be picked!
     opening = _view(
@@ -2279,6 +2309,10 @@ def test_post_midterm_select_loop_skip_text_detail_modal_and_preview_pane(tmp_pa
     summary = asyncio.run(produce.produce_play(r_loop))
     assert "repeated screen loop" in summary
     assert len(r_loop.taps) == 5
+    log = next(produce.runs_dir(tmp_path).glob("*.jsonl"))
+    last = json.loads(log.read_text().splitlines()[-1])
+    assert last["reason"] == "Repeated plan for 「閉じる」"
+    assert produce._compact_recent_step(last)["reason"] == last["reason"]
 
 
 def test_select_acquire_confirm_modal_picker_skip_and_jittery_cycle_breaker(tmp_path: Path):
@@ -6345,6 +6379,45 @@ def test_hif_and_nia_scenario_carousel_switches_toward_hajime_never_taps_header(
     assert rep_nia["planned_tap"]["label"] != "プロデュース"
     assert "プロ" not in rep_nia["planned_tap"]["label"]
     assert "マスター" not in rep_nia["planned_tap"]["label"]
+
+
+def test_lesson_download_waits_then_applies_strict_unknown_limit(tmp_path: Path, monkeypatch):
+    """X11 lesson start, steps 36–39. A percentage can look like a button."""
+    sleeps = []
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(produce.asyncio, "sleep", fake_sleep)
+    progress = [
+        _view(_el("text", "J一NO"), _el("button", "53.00%"), _el("text", "データダウンロード中")),
+        _view(_el("text", "J一NO"), _el("text", "76.50%"), _el("button", "データダウロード中")),
+    ]
+    fragments = [_view(_el("text", "-NO")), _view(_el("text", "J-NO"))]
+    for frame in progress:
+        assert produce._is_loading_or_transition_scene(frame)
+        for obstacle in (_el("button", "決定"), _el("dialog", "確認"), _el("text", "通信エラー")):
+            assert not produce._is_loading_or_transition_scene(_view(*frame.elements, obstacle))
+    for frame in fragments:
+        assert not produce._is_loading_or_transition_scene(frame)
+
+    # Two ambiguous fragments alone are below the existing four-frame safety limit.
+    run = FakeProduceRun([*progress, *fragments], args={"dry_run": "0", "max_steps": "4"}, data_dir=tmp_path / "ok")
+    assert "reached max_steps=4" in asyncio.run(produce.produce_play(run))
+    assert not run.taps
+    assert sleeps == [produce.UNKNOWN_LOADING_RETRY_SLEEP_S] * 2 + [produce.UNKNOWN_RETRY_SLEEP_S] * 2
+
+    # A stuck fragment still stops at four unknown frames and saves one final event.
+    run = FakeProduceRun([*progress, *fragments], args={"dry_run": "0", "max_steps": "8"}, data_dir=tmp_path / "stuck")
+    assert "unknown screen after 6 step(s)" in asyncio.run(produce.produce_play(run))
+    assert not run.taps
+    logs = produce.runs_dir(tmp_path / "stuck")
+    events = [json.loads(line) for line in next(logs.glob("*.jsonl")).read_text().splitlines()]
+    snapshot = json.loads(next(logs.glob("*.json")).read_text())
+    assert len(events) == 6
+    assert events[-1] == snapshot["history"][-1]
+    assert "Unknown screen limit reached (4/4)" in events[-1]["reason"]
+    assert "J-NO" in events[-1]["reason"]
 
 
 def test_android_status_bar_pill_and_notebook_transition_do_not_trip_unknown_streak(tmp_path: Path, monkeypatch):

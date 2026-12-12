@@ -1,0 +1,90 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { battleComparison, comparison, parseRecommendation, stopNotice } from "../src/lib/produceDecision.ts";
+
+const read = (recommendation, screen = "card_pick") => comparison({ screen, step: 3, week: 4, recommendation });
+const offers = [
+  { candidate: "A", delta_vs_base: 20, mean_score: 200, win_rate_vs_base: 0.4, se: 9 },
+  { candidate: null, delta_vs_base: 0 },
+];
+
+test("a skip and a reroll are distinct, even when neither takes the first card", () => {
+  const skip = read({ pick: null, ranked: offers });
+  assert.deepEqual(skip.rows.map(r => r.chosen), [false, true]);
+  assert.equal(skip.rows[0].rate, 0.4);
+  const rec = { action: "reroll_offer", pick: null, ranked: offers,
+    reroll: { best_delta: 20, ev_reroll: 40, threshold: 15, rerolls_left: 3 } };
+  const roll = read(rec);
+  assert.equal(parseRecommendation(rec).summary, "Reroll");
+  assert.equal(roll.choice, "Reroll");
+  assert.ok(!roll.rows.some(r => r.chosen));
+  assert.deepEqual(roll.reroll, { improvement: 20, threshold: 15, left: 3 });
+});
+
+test("the same drink replacing different slots selects only the recommended swap", () => {
+  const ranked = [0, 1].map(replace_slot => ({ candidate: "D", replace_slot, delta_vs_base: 10 }));
+  assert.deepEqual(read({ pick: "D", replace_slot: 1, ranked }, "drink_pick").rows.map(r => r.chosen), [false, true]);
+});
+
+test("consult selection includes the action, and all offers remain accessible", () => {
+  const options = Array.from({ length: 12 }, (_, i) => ({ kind: i ? "upgrade" : "delete", target: "A", delta_vs_base: 30 - i }));
+  const result = read({ best: options[1], options }, "consult");
+  assert.equal(result.rows.length, 12);
+  assert.equal(result.rows.filter(r => r.chosen).length, 1);
+  assert.equal(result.choice, "Upgrade A");
+});
+
+test("SP lesson and event availability use the recorded choice identity", () => {
+  const ranked = [false, true].map(sp => ({ kind: "lesson", stat: "vi", sp, score: 200 }));
+  const schedule = read({ kind: "lesson", stat: "vi", action: { sp: true }, ranked }, "week_schedule");
+  assert.equal(schedule.choice, "SP Lesson Vi");
+  assert.equal(schedule.metric, "priority");
+  const event = read({ action: "choose", choice_index: 1, ranked: [
+    { kind: "event", target: "A", score: 30, available: false, choice_index: 0 },
+    { kind: "event", target: "B", score: 0, available: true, choice_index: 1 },
+  ] }, "event_choice");
+  assert.equal(event.choice, "B");
+  assert.ok(event.rows[1].unavailable);
+});
+
+test("compact, malformed and unrelated feeds do not invent scores", () => {
+  assert.equal(read({ action: "confirm_card", pick: "A" }), null);
+  assert.equal(read({ ranked: [null, {}, { candidate: "B", delta_vs_base: "bad" }] }), null);
+  assert.equal(battleComparison({ active: true, source: "road", recommend: { ranked: [{}] } }), null);
+  const battle = battleComparison({ active: true, source: "produce", played: { action: 2, name: "B" },
+    recommend: { ranked: [{ action: 1, name: "A", mean: 2, rollouts: 10 }, { action: 2, name: "B", mean: 1, rollouts: 10 }] } });
+  assert.deepEqual(battle.rows.map(r => r.chosen), [false, true]);
+});
+
+test("unnamed confirmations do not read as skips", () => {
+  assert.equal(parseRecommendation({ action: "confirm_overflow", pick: null }).summary, "Confirm kept drinks");
+  assert.equal(parseRecommendation({ action: "confirm_card", pick: null }).summary, "Confirm card");
+  assert.equal(parseRecommendation({ action: "confirm_skip_drink", pick: null }).summary, "Skip");
+});
+
+test("an exchange with no matching score does not borrow a different item's score", () => {
+  const best = { kind: "tap_exchange", item_kind: "buy_card", target: "A", slot: [8, 4] };
+  const options = [{ kind: "buy_card", target: "B", slot: [8, 4], delta_vs_base: 15 }];
+  const result = read({ best, options }, "consult");
+  assert.equal(result.choice, "Buy card A");
+  assert.equal(result.rows[0].chosen, false);
+  assert.match(result.reason, /missing/);
+});
+
+test("different customizations of a single card have distinct labels", () => {
+  const options = ["Power", "Cost"].map(step_label => ({ kind: "custom_option", target: "A", step_label, delta_vs_base: 50 }));
+  const result = read({ best: { ...options[1], kind: "tap_customize_confirm" }, options }, "consult");
+  assert.equal(result.choice, "Customize A Cost");
+  assert.notEqual(result.rows[0].label, result.rows[1].label);
+});
+
+test("stopped logs prefer the recorded reason and only count consecutive plans on the same screen", () => {
+  const step = { screen: "event_choice", planned_tap: { label: "A", reason: "preview" } };
+  const repeated = Array(4).fill(step);
+  assert.equal(stopNotice("stopped", repeated), "「A」 planned 4 times in a row");
+  assert.equal(stopNotice("stopped", [...repeated, { ...step, reason: "Limit reached" }]), "Limit reached");
+  assert.equal(stopNotice("running", repeated), null);
+  assert.equal(stopNotice("stopped", [...repeated, { ...step, screen: "consult" }, step, step]), null);
+  assert.equal(stopNotice("stopped", [...repeated, { ...step, planned_tap: { label: "B" } }]), null);
+  assert.equal(stopNotice("stopped", [...repeated, {}]), null);
+});

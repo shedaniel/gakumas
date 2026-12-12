@@ -170,10 +170,10 @@ export const ProduceLive = z.looseObject({
 export type ProduceLive = z.infer<typeof ProduceLive>;
 
 export function useProduceRuns(tick = 0): Load<ProduceRunList> {
-  return useFetched("/api/produce/runs", ProduceRunList, tick);
+  return useFetched("/api/produce/runs", ProduceRunList, tick, true);
 }
 
 export function useProduceRunDetail(runId: string | null, tick = 0): Load<ProduceRunDetail> {
   const url = runId ? `/api/produce/runs/${encodeURIComponent(runId)}` : null;
-  return useFetched(url, ProduceRunDetail, tick);
+  return useFetched(url, ProduceRunDetail, tick, true);
 }

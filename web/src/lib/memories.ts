@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { z } from "zod";
 import { Zukan, type ZukanEntry } from "@/lib/proto";
 
@@ -157,12 +157,15 @@ export type Rankings = z.infer<typeof Rankings>;
 export type Load<T> = { state: "loading" } | { state: "none" } | { state: "error" } | { state: "ok"; data: T };
 
 /** GET `url` and parse it with `schema`; 404 is "none". A new `url` refetches, and so does a new `tick`. */
-export function useFetched<T>(url: string | null, schema: z.ZodType<T>, tick = 0): Load<T> {
+export function useFetched<T>(url: string | null, schema: z.ZodType<T>, tick = 0, keepOnRefresh = false): Load<T> {
+  const previousUrl = useRef<string | null>(null);
   const [load, setLoad] = useState<Load<T>>({ state: "loading" });
   useEffect(() => {
+    const refreshing = keepOnRefresh && previousUrl.current === url;
+    previousUrl.current = url;
     if (!url) return setLoad({ state: "none" });
     let live = true;
-    setLoad({ state: "loading" });
+    if (!refreshing) setLoad({ state: "loading" });
     fetch(url, { cache: "no-cache" })
       .then(async (r) => {
         if (!live) return;
@@ -175,7 +178,7 @@ export function useFetched<T>(url: string | null, schema: z.ZodType<T>, tick = 0
     return () => {
       live = false;
     };
-  }, [url, schema, tick]);
+  }, [url, schema, tick, keepOnRefresh]);
   return load;
 }
 

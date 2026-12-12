@@ -2709,87 +2709,34 @@ def _drink_eval_dict(ev: produce_pick.DrinkPickEval) -> dict[str, Any]:
     }
 
 
-_TROUBLE_ADD_MARKERS: tuple[str, ...] = (
-    "トラブル追加",
-    "トラプル追加",
-    "トラブルカードを獲得",
-    "トラブルカードを追加",
-    "トラブル獲得",
-)
-
-
-def _match_event_effect(
-    text: str,
-    *,
-    phase: str | None,
-    plan: str | None,
-) -> produce_master.EventChoiceEffect | None:
-    """Look up `text` in `produce_master.event_choice_effects` with graceful filter relaxation."""
-    for ph, pl in ((phase, plan), (None, plan), (None, None)):
-        hits = produce_master.event_choice_effects(text, phase=ph, plan=pl, limit=1)
-        if hits:
-            return hits[0]
-    return None
-
-
-def _score_event_effect(eff: produce_master.EventChoiceEffect, state: ProduceState) -> float:
-    """Score a structured `EventChoiceEffect` from `produce_master` for the current `ProduceState`."""
-    max_hp = max(1, int(state.max_stamina))
-    hp_ratio = state.stamina / max_hp
-    low_hp = state.stamina < max(10, int(max_hp * 0.40))
-    drink_slots_open = len(state.drinks) < produce_pick.DEFAULT_MAX_DRINK_SLOTS
-    stat_cap = float(LEGEND_STAT_CAPS["vo"])
-
-    gains = 0.0
-    for item in eff.effects:
-        etype = str(item.get("type") or "")
-        if etype == "stamina_recover_pct":
-            pct = float(item.get("pct") or 0.0)
-            if low_hp:
-                gains += pct * 2.2
-            elif hp_ratio < 0.75:
-                gains += pct * 0.55
-            else:
-                gains += pct * 0.15
-        elif etype == "stat_gain":
-            st_key = str(item.get("stat") or "").lower()
-            amt = float(item.get("max") or item.get("min") or 0.0)
-            cur = float(state.stats.get(st_key, 0))
-            headroom = max(0.0, stat_cap - cur)
-            eff_amt = min(amt, headroom)
-            w = float(state.stat_weights.get(st_key, 1.0))
-            gains += eff_amt * 0.35 * w
-        elif etype == "drink_select":
-            min_r = str(item.get("min_rarity") or "").upper()
-            if drink_slots_open:
-                gains += 28.0 + (6.0 if min_r in ("SR", "SSR") else 0.0)
-            else:
-                gains += 8.0
-        elif etype == "card_select":
-            fam = str(item.get("family") or "")
-            gains += 20.0 + (8.0 if state.family and fam == state.family else 0.0)
-        elif etype == "card_change":
-            fam = str(item.get("family") or "")
-            gains += 14.0 + (6.0 if state.family and fam == state.family else 0.0)
-
-    if not eff.always_successful:
-        gains *= max(0.0, min(1.0, float(eff.success_rate)))
-
-    penalties = 0.0
-    if eff.stamina_cost > 0:
-        if eff.stamina_cost >= state.stamina:
-            penalties += 120.0
-        elif low_hp:
-            penalties += eff.stamina_cost * 8.0
-        else:
-            penalties += eff.stamina_cost * 1.5
-    if eff.p_point_cost > 0:
-        if state.p_points < eff.p_point_cost:
-            penalties += 200.0
-        else:
-            penalties += eff.p_point_cost * 0.15
-
-    return gains - penalties
+def _event_options(
+    choices: Sequence[El],
+    state: ProduceState,
+    tooltips: Mapping[int, str] | None,
+) -> list[dict[str, Any]]:
+    """Keep Rust's ranking and original indices together for both tapping and telemetry."""
+    tips = tooltips or {}
+    ranked = produce_pick.rank_event_choices(
+        # OCR can split a marker across words (e.g. トラブル 追加). Keep original text for display.
+        [{"text": _clean(el.text), "tooltip": _clean(tips.get(i, ""))} for i, el in enumerate(choices)],
+        {
+            "stamina": state.stamina, "max_stamina": state.max_stamina, "p_points": state.p_points,
+            "drinks_count": len(state.drinks), "max_drinks": produce_pick.DEFAULT_MAX_DRINK_SLOTS,
+            "stats": state.stats, "stat_weights": state.stat_weights, "stat_cap": LEGEND_STAT_CAPS["vo"],
+            "week": state.week, "plan": state.plan, "family": state.family,
+        },
+    )
+    for row in ranked:
+        idx = row["choice_index"]
+        choice = choices[idx]
+        row.update(
+            kind="event", target=choice.text, available=choice.state != "dim",
+            reason=" · ".join(filter(None, (
+                tips.get(idx), "Master data" if row["matched_effect_id"] else "Screen text",
+                "Trouble card penalty" if row["trouble_penalty"] else None,
+            ))),
+        )
+    return ranked
 
 
 def choose_event_option(
@@ -2797,63 +2744,9 @@ def choose_event_option(
     state: ProduceState,
     *,
     tooltips: Mapping[int, str] | None = None,
-) -> El:
-    """Rank produce event choices using `produce_master.event_choice_effects` + inline tooltips.
-
-    Prefers free stat gains aligned with the idol's Vo/Da/Vi bias (respecting the 3000 stat cap),
-    P-drink / card gains when slots are open, and stamina recovery when HP is low; penalises heavy
-    HP loss when HP is low, unaffordable P-point costs, and trouble cards. Falls back cleanly to
-    inline text heuristics when a choice is not in masterdata.
-    """
-    max_hp = max(1, int(state.max_stamina))
-    low_hp = state.stamina < max(10, int(max_hp * 0.40))
-    drink_slots_open = len(state.drinks) < produce_pick.DEFAULT_MAX_DRINK_SLOTS
-    sched = produce_master.week_schedule(state.week)
-    event_phase = str(sched["event_phase"]) if sched and sched.get("event_phase") else None
-    tip_map = tooltips or {}
-
-    def score_idx(idx: int) -> float:
-        el = choices[idx]
-        raw_text = (el.text or "").strip()
-        tip_text = (tip_map.get(idx) or "").strip()
-        combined = f"{raw_text} / {tip_text}" if tip_text else raw_text
-        ct = _clean(combined)
-
-        eff = _match_event_effect(combined, phase=event_phase, plan=state.plan or None)
-        if eff is None and tip_text:
-            eff = _match_event_effect(tip_text, phase=event_phase, plan=state.plan or None)
-
-        if eff is not None:
-            s = _score_event_effect(eff, state)
-        else:
-            s = 0.0
-            if "体力+" in ct or "体力回復" in ct or "回復" in ct:
-                s += 55.0 if low_hp else 12.0
-            if "体力-" in ct or "体力消費" in ct:
-                s -= 50.0 if low_hp else 6.0
-            if "Pポイント+" in ct:
-                s += 18.0
-            if "Pドリンク" in ct:
-                s += 28.0 if drink_slots_open else 8.0
-            if "スキルカード" in ct:
-                s += 18.0
-            for st_key, markers in (
-                ("vo", ("Vo+", "ボーカル+", "ボーカル上昇")),
-                ("da", ("Da+", "ダンス+", "ダンス上昇")),
-                ("vi", ("Vi+", "ビジュアル+", "ビジュアル上昇")),
-            ):
-                if any(m in ct for m in markers):
-                    head = max(0.0, float(LEGEND_STAT_CAPS[st_key] - state.stats.get(st_key, 0)))
-                    if head > 0:
-                        s += 24.0 * float(state.stat_weights.get(st_key, 1.0))
-
-        # Always penalise explicit trouble-card additions (e.g. visible in preview tooltip).
-        if any(m in ct for m in _TROUBLE_ADD_MARKERS):
-            s -= 50.0
-        return s
-
-    best_idx = max(range(len(choices)), key=score_idx)
-    return choices[best_idx]
+) -> El | None:
+    """Return the highest-rated enabled choice, or no target when all are dimmed."""
+    return next((choices[r["choice_index"]] for r in _event_options(choices, state, tooltips) if r["available"]), None)
 
 
 _choose_event_option = choose_event_option
@@ -4385,7 +4278,7 @@ def scout_scene(
     if info.kind == "event_choice":
         ev = parse_event_screen(v)
         result["parsed"] = ev.to_dict()
-        if ev.selected_choice is not None:
+        if ev.selected_choice is not None and ev.selected_choice.state != "dim":
             # Two-tap confirmation: choice is already previewed (orange `primary` / `>>`), tap again to confirm.
             pick = ev.selected_choice
             result["recommendation"] = {"action": "confirm_choice", "choice": pick.text}
@@ -4395,8 +4288,16 @@ def scout_scene(
                 "reason": "confirm event choice (2nd tap)",
             }
         elif ev.choices:
-            pick = choose_event_option(ev.choices, st, tooltips=ev.choice_tooltips)
-            result["recommendation"] = {"action": "choose", "choice": pick.text}
+            ranked = _event_options(ev.choices, st, ev.choice_tooltips)
+            best = next((row for row in ranked if row["available"]), None)
+            if best is None:
+                result["recommendation"] = {"action": "no_available_choice", "ranked": ranked}
+                return result
+            pick = ev.choices[best["choice_index"]]
+            result["recommendation"] = {
+                "action": "choose", "choice": pick.text, "choice_index": best["choice_index"],
+                "score": best["score"], "ranked": ranked,
+            }
             result["planned_tap"] = {
                 "label": pick.text,
                 "point": list(pick.centre),
@@ -6128,11 +6029,13 @@ _NO_TAP_INTENTIONAL_ACTIONS: frozenset[str] = frozenset({
     "handoff_battle",
 })
 
+_DOWNLOAD_LABELS = ("データダウンロード中", "データダウロード中")
+_DOWNLOAD_PROGRESS_RE = re.compile(r"(?:100|[0-9]{1,2})(?:[.][0-9]+)?%")
 _LOADING_OR_NETWORK_MARKERS: tuple[str, ...] = (
     "NOWLOADING",
     "LOADING",
     "CONNECTING",
-    "データダウンロード中",
+    *_DOWNLOAD_LABELS,
     "ダウンロード中",
     "移動中",
     "通信中",
@@ -6240,6 +6143,17 @@ def _is_transition_art_element(e: El) -> bool:
     return bool(_TRANSITION_ART_TEXT_RE.match(compact))
 
 
+def _is_download_progress(v: View) -> bool:
+    """X11 can present download text as buttons. Never accept other controls or a modal."""
+    if any(e.kind in ("tile", "dialog") for e in v.elements):
+        return False
+    labels = [_clean(e.text) for e in v.elements if e.text or e.kind == "button"]
+    return any(t in _DOWNLOAD_LABELS for t in labels) and all(
+        t in _DOWNLOAD_LABELS or t == "J一NO" or _DOWNLOAD_PROGRESS_RE.fullmatch(t)
+        for t in labels
+    )
+
+
 def _is_loading_or_transition_scene(v: View, *, include_loading_text: bool = True) -> bool:
     """Return True when `v` is an empty/black-fade loading screen or non-interactive transition frame.
 
@@ -6255,6 +6169,8 @@ def _is_loading_or_transition_scene(v: View, *, include_loading_text: bool = Tru
         return False
     remaining = [e for e in v.elements if not _is_android_status_bar_element(e)]
     if not remaining:
+        return True
+    if _is_download_progress(v):
         return True
     if any(e.kind in ("button", "dialog", "tile") for e in remaining):
         return False
@@ -6666,17 +6582,6 @@ async def produce_play(r: Run) -> str:
             if screen == "unknown":
                 result_wait_streak = 0
                 no_tap_streak = 0
-                state.history.append(event)
-                save_run(data_dir, state, event)
-                await _emit_produce_live(
-                    r,
-                    state,
-                    active=True,
-                    screen=screen,
-                    step=step_idx,
-                    recommendation=report["recommendation"],
-                    planned_tap=report["planned_tap"],
-                )
                 is_post_produce_reveal = state.post_produce and not dry_run
                 is_blank_or_loading = _is_loading_or_transition_scene(
                     v,
@@ -6695,7 +6600,8 @@ async def produce_play(r: Run) -> str:
                     hud_static_sig = None
                     hud_static_streak = 0
                     loading_streak += 1
-                    loading_limit = (
+                    attempts = loading_streak
+                    limit = (
                         UNKNOWN_POST_PRODUCE_LOADING_MAX_RETRIES
                         if state.post_produce
                         else UNKNOWN_LOADING_MAX_RETRIES
@@ -6705,33 +6611,45 @@ async def produce_play(r: Run) -> str:
                         if is_post_produce_reveal and not is_blank_or_loading
                         else "loading/transition"
                     )
-                    await r.step(
-                        f"step {step_idx}: {wait_kind} ({loading_streak}/{loading_limit}): "
-                        f"{report['screen_info']['summary']}"
-                    )
-                    if loading_streak >= loading_limit:
-                        state.status = "stopped"
-                        state.guard_audit = list(guard.audit_log)
-                        save_run(data_dir, state)
-                        return f"stopped safely on unknown screen after {steps_taken} step(s)"
                     sleep_s = UNKNOWN_LOADING_RETRY_SLEEP_S
                 elif is_hud_transition:
                     hud_transition_streak += 1
+                    attempts, limit = hud_transition_streak, UNKNOWN_HUD_MAX_RETRIES
+                    wait_kind = "in-produce transition"
                     content_sig = sig[1]
                     if content_sig == hud_static_sig:
                         hud_static_streak += 1
                     else:
                         hud_static_sig = content_sig
                         hud_static_streak = 1
-                    await r.step(
-                        f"step {step_idx}: in-produce transition ({hud_transition_streak}/{UNKNOWN_HUD_MAX_RETRIES}): "
-                        f"{report['screen_info']['summary']}"
-                    )
-                    if hud_transition_streak >= UNKNOWN_HUD_MAX_RETRIES:
-                        state.status = "stopped"
-                        state.guard_audit = list(guard.audit_log)
-                        save_run(data_dir, state)
-                        return f"stopped safely on unknown screen after {steps_taken} step(s)"
+                else:
+                    animation_skip_streak = 0
+                    hud_static_sig = None
+                    hud_static_streak = 0
+                    unknown_streak += 1
+                    attempts, limit = unknown_streak, UNKNOWN_STRICT_MAX_RETRIES
+                    wait_kind = "unknown screen"
+
+                summary = report["screen_info"]["summary"]
+                if attempts >= limit:
+                    state.status = "stopped"
+                    state.guard_audit = list(guard.audit_log)
+                    event["reason"] = f"{wait_kind.capitalize()} limit reached ({attempts}/{limit}) · {summary}"
+                state.history.append(event)
+                save_run(data_dir, state, event)
+                await r.step(f"step {step_idx}: {wait_kind} ({attempts}/{limit}): {summary}")
+                if attempts >= limit:
+                    return f"stopped safely on unknown screen after {steps_taken} step(s)"
+                await _emit_produce_live(
+                    r,
+                    state,
+                    active=True,
+                    screen=screen,
+                    step=step_idx,
+                    recommendation=report["recommendation"],
+                    planned_tap=report["planned_tap"],
+                )
+                if is_hud_transition:
                     if (
                         not dry_run
                         and _can_animation_skip(v, danger=danger, post_produce=state.post_produce)
@@ -6763,20 +6681,6 @@ async def produce_play(r: Run) -> str:
                         _apply_post_tap_settle(r, ANIMATION_SKIP_SLEEP_S)
                         sleep_s = ANIMATION_SKIP_SLEEP_S
                         did_skip_tap = True
-                else:
-                    animation_skip_streak = 0
-                    hud_static_sig = None
-                    hud_static_streak = 0
-                    unknown_streak += 1
-                    await r.step(
-                        f"step {step_idx}: unknown screen ({unknown_streak}/{UNKNOWN_STRICT_MAX_RETRIES}): "
-                        f"{report['screen_info']['summary']}"
-                    )
-                    if unknown_streak >= UNKNOWN_STRICT_MAX_RETRIES:
-                        state.status = "stopped"
-                        state.guard_audit = list(guard.audit_log)
-                        save_run(data_dir, state)
-                        return f"stopped safely on unknown screen after {steps_taken} step(s)"
                 if not dry_run:
                     if not did_skip_tap:
                         _align_poll_ts(r, v)
@@ -6910,6 +6814,8 @@ async def produce_play(r: Run) -> str:
                         loop_kind = _detect_action_loop(recent_strict_actions, recent_coarse_actions)
                         if loop_kind is not None:
                             state.status = "done" if state.final_rank else "stopped"
+                            if state.status == "stopped":
+                                event["reason"] = f"Repeated {loop_kind} result sequence ending at 「{label_raw}」"
                             state.history.append(event)
                             state.guard_audit = list(guard.audit_log)
                             save_run(data_dir, state, event)
@@ -7040,6 +6946,12 @@ async def produce_play(r: Run) -> str:
                         loop_kind = "supply-cap"
                     if loop_kind is not None:
                         state.status = "stopped"
+                        if loop_kind == "supply-cap":
+                            event["reason"] = f"Supply gift limit reached ({SUPPLY_GIFT_MAX_STREAK})"
+                        elif loop_kind == "1-step":
+                            event["reason"] = f"Repeated plan for 「{label_raw}」"
+                        else:
+                            event["reason"] = f"Repeated {loop_kind} sequence ending at 「{label_raw}」"
                         state.history.append(event)
                         state.guard_audit = list(guard.audit_log)
                         save_run(data_dir, state, event)

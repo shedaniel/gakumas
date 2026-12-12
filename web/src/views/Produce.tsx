@@ -20,6 +20,9 @@ import {
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { usePanelRef, type PanelImperativeHandle } from "react-resizable-panels";
 import { Empty, Panel, StatusBadge, type Tone } from "@/components/common";
+import { ProduceDecisions, ProduceStopNotice } from "@/components/ProduceDecisions";
+import { parseRecommendation } from "@/lib/produceDecision";
+import type { ExamLive } from "@/lib/exam";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
@@ -119,90 +122,6 @@ function screenTone(screen: string | null | undefined): Tone {
     return "info";
   }
   return "muted";
-}
-
-type ParsedRec = {
-  summary: string;
-  delta: number | null;
-  score: number | null;
-  reason: string | null;
-};
-
-function parseRecommendation(rec: Record<string, unknown> | null | undefined): ParsedRec | null {
-  if (!rec || typeof rec !== "object") return null;
-
-  const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
-  const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
-
-  // Consult recommendation: { best: { kind, target, delta_vs_base, reason }, options }
-  const best = rec.best && typeof rec.best === "object" ? (rec.best as Record<string, unknown>) : null;
-  if (best) {
-    const kind = str(best.kind) ?? "consult";
-    const target = str(best.target);
-    return {
-      summary: target ? `${kind}: ${target}` : kind,
-      delta: num(best.delta_vs_base),
-      score: null,
-      reason: str(best.reason),
-    };
-  }
-
-  // Card / drink pick: { pick, delta_vs_base, mean_score }
-  if ("pick" in rec) {
-    const pick = str(rec.pick);
-    return {
-      summary: pick ? `Pick ${pick}` : "Skip",
-      delta: num(rec.delta_vs_base),
-      score: num(rec.mean_score),
-      reason: str(rec.reason),
-    };
-  }
-
-  // Upgrade / delete pick
-  if ("upgrade" in rec) {
-    return {
-      summary: `Upgrade ${str(rec.upgrade) ?? "—"}`,
-      delta: num(rec.delta_vs_base),
-      score: null,
-      reason: str(rec.reason),
-    };
-  }
-  if ("delete" in rec) {
-    const del = str(rec.delete);
-    return {
-      summary: del ? `Delete ${del}` : "Skip delete",
-      delta: num(rec.delta_vs_base),
-      score: null,
-      reason: str(rec.reason),
-    };
-  }
-
-  // Week schedule recommendation: { kind, stat, score, reason }
-  const kind = str(rec.kind);
-  if (kind) {
-    const stat = str(rec.stat);
-    const label = str(rec.label);
-    return {
-      summary: [kind, stat?.toUpperCase(), label].filter(Boolean).join(" · "),
-      delta: num(rec.delta_vs_base),
-      score: num(rec.score),
-      reason: str(rec.reason),
-    };
-  }
-
-  // Generic action: { action, choice, rank, score, label, reason }
-  const action = str(rec.action);
-  if (action) {
-    const detail = str(rec.choice) ?? str(rec.label) ?? (str(rec.rank) ? `Rank ${str(rec.rank)}` : null);
-    return {
-      summary: detail ? `${action}: ${detail}` : action,
-      delta: num(rec.delta_vs_base),
-      score: num(rec.score),
-      reason: str(rec.reason),
-    };
-  }
-
-  return null;
 }
 
 /**
@@ -460,7 +379,8 @@ export function ProducePage({ gw }: ViewProps) {
         ) : detailLoad.state === "error" ? (
           <Empty icon={CloudOff}>Run unavailable</Empty>
         ) : detailLoad.state === "ok" ? (
-          <RunDetailBody detail={detailLoad.data} />
+          <RunDetailBody key={detailLoad.data.run_id} detail={detailLoad.data}
+            exam={gw.produceLive?.active && gw.produceLive.in_battle && gw.produceLive.run_id === detailLoad.data.run_id ? gw.examLive : null} />
         ) : (
           <Empty icon={Sparkles}>Select a run</Empty>
         )}
@@ -571,7 +491,7 @@ function DetailHeaderBar({ detail }: { detail: ProduceRunDetail }) {
   );
 }
 
-function RunDetailBody({ detail }: { detail: ProduceRunDetail }) {
+function RunDetailBody({ detail, exam }: { detail: ProduceRunDetail; exam: ExamLive | null }) {
   const { summary, snapshot, events } = detail;
 
   const timeline: ProduceEvent[] = useMemo(() => {
@@ -638,7 +558,7 @@ function RunDetailBody({ detail }: { detail: ProduceRunDetail }) {
       : null;
 
   return (
-    <ScrollArea className="h-full">
+    <ScrollArea className="h-full [&_[data-slot=scroll-area-viewport]>div]:!block">
       <div className="flex flex-col">
         {/* Weekly Vo / Da / Vi / Stamina / P-points header */}
         <div className="grid grid-cols-2 gap-2 border-b bg-stripe/60 p-3 sm:grid-cols-3 lg:grid-cols-6">
@@ -679,6 +599,9 @@ function RunDetailBody({ detail }: { detail: ProduceRunDetail }) {
             icon={<Zap className="size-3.5 text-warning" />}
           />
         </div>
+
+        <ProduceStopNotice status={summary.status} events={timeline} />
+        <ProduceDecisions events={timeline} exam={exam} />
 
         {/* Deck & P-Drinks */}
         <Panel
@@ -887,7 +810,6 @@ function TimelineRow({ ev, idx }: { ev: ProduceEvent; idx: number }) {
 
   const rec = parseRecommendation(ev.recommendation);
   const tap = ev.planned_tap;
-  const isDry = Boolean(ev.dry_run);
 
   return (
     <div
@@ -938,7 +860,7 @@ function TimelineRow({ ev, idx }: { ev: ProduceEvent; idx: number }) {
           {tap && (
             <span className="inline-flex items-center gap-1 text-foreground">
               <Badge variant="outline" className="h-4 px-1 text-[10px] font-normal">
-                {isDry ? "planned" : "tapped"}
+                planned
               </Badge>
               <span>「{tap.label || "tap"}」</span>
             </span>

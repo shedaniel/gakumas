@@ -320,7 +320,7 @@ export function LivePage({ gw }: ViewProps) {
           </TabsContent>
           {!wide && hasProduce && (
             <TabsContent value="produce" className="min-h-0">
-              <LiveProduce live={produce} />
+              <LiveProduce live={produce} exam={live} />
             </TabsContent>
           )}
           {!wide && hasBattle && (
@@ -377,14 +377,14 @@ export function LivePage({ gw }: ViewProps) {
                   </TabsList>
                 </div>
                 <TabsContent value="produce" className="min-h-0 flex-1">
-                  <LiveProduce live={produce} hideHeader />
+                  <LiveProduce live={produce} exam={live} hideHeader />
                 </TabsContent>
                 <TabsContent value="battle" className="min-h-0 flex-1">
                   <LiveBattle live={live} produce={produce} />
                 </TabsContent>
               </Tabs>
             ) : shownAssist === "produce" ? (
-              <LiveProduce live={produce} />
+              <LiveProduce live={produce} exam={live} />
             ) : (
               <LiveBattle live={live} produce={produce} />
             )}

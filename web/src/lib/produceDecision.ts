@@ -1,0 +1,187 @@
+import type { ExamLive } from "./exam";
+import type { ProduceEvent } from "./produce";
+
+type Fields = Record<string, unknown>;
+const object = (x: unknown): Fields | null =>
+  x && typeof x === "object" && !Array.isArray(x) ? x as Fields : null;
+const num = (x: unknown) => typeof x === "number" && Number.isFinite(x) ? x : null;
+const str = (x: unknown) => typeof x === "string" && x.trim() ? x.trim() : null;
+const names: Record<string, string> = {
+  event_choice: "Event", consult: "Consult", rest: "Rest", lesson: "Lesson", class: "Class", oikomi: "Intensive lesson",
+  allowance: "Allowance", outing: "Outing", buy_card: "Buy card", buy_drink: "Buy drink",
+  custom_option: "Customize", customize: "Customize", handoff_battle: "Battle", reroll_offer: "Reroll",
+  week_schedule: "Schedule", card_pick: "Card", drink_pick: "Drink", upgrade_pick: "Upgrade",
+  change_pick: "Change", delete_pick: "Delete", lesson_or_exam: "Battle",
+  confirm_pitem: "Confirm P-item", confirm_overflow: "Confirm kept drinks", select_overflow_drink: "Select drink to keep",
+};
+function title(key: string) {
+  return Object.hasOwn(names, key) ? names[key] : key.replaceAll("_", " ").replace(/^./, c => c.toUpperCase());
+}
+
+function kindOf(row: Fields) {
+  const k = str(row.item_kind) ?? str(row.kind);
+  if (k === "select_custom_card" || k === "tap_customize") return "customize";
+  if (k === "select_custom_option" || k === "tap_customize_confirm") return "custom_option";
+  return k;
+}
+
+function actionLabel(row: Fields) {
+  const kind = kindOf(row);
+  const stat = str(row.stat)?.toLowerCase();
+  return [row.sp === true && "SP", kind && title(kind), stat && title(stat), str(row.target), str(row.step_label)]
+    .filter(Boolean).join(" ");
+}
+
+const pickKeys = ["pick", "upgrade", "change", "delete"];
+export function parseRecommendation(rec: Fields | null | undefined) {
+  if (!rec) return null;
+  const best = object(rec.best);
+  const key = pickKeys.find(k => k in rec);
+  const action = str(rec.action);
+  const detail = str(rec.choice) ?? str(rec.label) ?? (str(rec.rank) && "Rank " + rec.rank);
+  let summary = "";
+  if (action === "reroll_offer" || action?.startsWith("select_") && action.endsWith("_slot")) {
+    summary = title(action);
+  } else if (best) {
+    summary = actionLabel(best);
+  } else if (key) {
+    // A null target on a confirmation means its name was unread, not that it was skipped.
+    const target = str(rec[key]);
+    if (target) summary = title(key) + " " + target;
+    else if (action && !action.includes("skip") && !action.startsWith("cancel_")) summary = title(action);
+    else summary = "Skip";
+  } else if (str(rec.kind)) {
+    summary = actionLabel({ ...rec, sp: object(rec.action)?.sp });
+  } else if (action) {
+    summary = [title(action), detail].filter(Boolean).join(" · ");
+  }
+  return summary ? {
+    summary, reason: str(best?.reason) ?? str(rec.reason),
+    delta: num((best ?? rec).delta_vs_base), score: num(rec.score) ?? num(rec.mean_score),
+  } : null;
+}
+
+export type Option = {
+  label: string;
+  detail?: string;
+  value: number;
+  rate?: number | null;
+  mean?: number | null;
+  se?: number | null;
+  chosen: boolean;
+  unavailable?: boolean;
+};
+
+export type Comparison = {
+  id: string;
+  context: string;
+  choice: string;
+  metric: "priority" | "gain" | "battle";
+  rows: Option[];
+  reason?: string | null;
+  reroll?: { left: number | null; improvement: number; threshold: number } | null;
+  played?: boolean;
+};
+
+export function comparison(ev: ProduceEvent): Comparison | null {
+  const rec = ev.recommendation;
+  if (!rec) return null;
+  const list = Array.isArray(rec.ranked) ? rec.ranked : rec.options;
+  if (!Array.isArray(list) || !list.length) return null;
+  const best = object(rec.best);
+  const key = pickKeys.find(k => k in rec);
+  const event = ev.screen === "event_choice";
+  const priority = event || (!best && !key && !!str(rec.kind));
+  const reroll = object(rec.reroll);
+  const rolling = rec.action === "reroll_offer";
+  const rows: Option[] = [];
+  for (const raw of list) {
+    const r = object(raw);
+    if (!r) continue;
+    const value = num(priority ? r.score : r.delta_vs_base);
+    if (value == null) continue;
+    let label: string;
+    let matches: boolean;
+    if (event && r.kind === "event") {
+      label = str(r.target) ?? "Unknown choice";
+      matches = r.available !== false && num(rec.choice_index) != null && rec.choice_index === r.choice_index;
+    } else if ("candidate" in r) {
+      if (r.candidate !== null && !str(r.candidate)) continue;
+      label = str(r.candidate) ?? "Skip";
+      if (str(r.replaced)) label += " · replaces " + r.replaced;
+      matches = !!key && rec[key] === r.candidate &&
+        (!("replace_slot" in rec) || rec.replace_slot === r.replace_slot) &&
+        (!("replaced" in rec) || rec.replaced === r.replaced);
+    } else if (kindOf(r)) {
+      label = actionLabel(r);
+      const selected = best ?? rec;
+      const sp = object(rec.action)?.sp;
+      matches = kindOf(r) === kindOf(selected) && str(r.target) === str(selected.target) &&
+        str(r.stat) === str(selected.stat) && (!priority || sp == null || sp === r.sp) &&
+        (!selected.step_label || r.step_label === selected.step_label);
+    } else continue;
+    const price = num(r.price) ?? num(r.cost);
+    const detail = [
+      price != null && price + " P", str(r.reason)?.replaceAll("; ", " · "),
+    ].filter(Boolean).join(" · ");
+    rows.push({
+      label, detail, value, unavailable: r.available === false, rate: num(r.win_rate_vs_base), mean: num(r.mean_score), se: num(r.se),
+      chosen: !rolling && matches && !rows.some(o => o.chosen),
+    });
+  }
+  if (!rows.length) return null;
+  // Keep unavailable rows for inspection but rank the actionable choices first.
+  if (event) rows.sort((a, b) => Number(a.unavailable) - Number(b.unavailable));
+  const selected = rows.find(row => row.chosen);
+  const expected = num(reroll?.ev_reroll);
+  const current = num(reroll?.best_delta);
+  const threshold = num(reroll?.threshold);
+  // A blocked reroll also sends three zero-valued fields. Keep its actual explanation.
+  const unavailable = str(reroll?.reason)?.match(/no rerolls|cap reached|too small/);
+  const info = parseRecommendation(rec);
+  const missingExchange = !selected && best?.kind === "tap_exchange";
+  return {
+    id: String(ev.step ?? ev.ts),
+    context: [ev.week != null && "W" + ev.week, title(ev.screen ?? "decision"), ev.step != null && "#" + ev.step]
+      .filter(Boolean).join(" · "),
+    choice: rolling ? "Reroll" : selected?.label ?? info?.summary ?? ev.planned_tap?.label ?? "Unrecorded",
+    metric: priority ? "priority" : "gain", rows,
+    reason: missingExchange ? "Selected item missing from this ranking"
+      : unavailable ? str(reroll?.reason) : !selected?.detail ? info?.reason : null,
+    reroll: !unavailable && expected != null && current != null && threshold != null
+      ? { left: num(reroll?.rerolls_left), improvement: expected - current, threshold } : null,
+  };
+}
+
+export function battleComparison(exam: ExamLive | null | undefined): Comparison | null {
+  const ranked = exam?.recommend?.ranked;
+  if (!exam?.active || exam.source !== "produce" || !ranked?.length) return null;
+  const played = exam.played;
+  const choice = played ? ranked.find(r => r.action === played.action) : ranked[0];
+  return {
+    id: "battle", context: "Battle · Turn " + (exam.view?.turn ?? "—"),
+    choice: played?.name || choice?.name || String(played?.action ?? ranked[0].action), metric: "battle", played: !!played,
+    rows: ranked.map(r => ({
+      label: r.name || String(r.action), value: r.mean, se: r.se,
+      detail: r.rollouts.toLocaleString() + " simulations",
+      chosen: r.action === (played?.action ?? ranked[0].action),
+    })),
+  };
+}
+
+/** Older logs record plans only. A repeated label does not establish that a tap landed. */
+export function stopNotice(status: string, events: ProduceEvent[]): string | null {
+  const last = events.at(-1);
+  if (status !== "stopped" || !last) return null;
+  const reason = str(last.reason);
+  if (reason) return reason;
+  const label = last.planned_tap?.label;
+  if (!str(label) || !str(last.screen)) return null;
+  let count = 1;
+  for (let i = events.length - 2; i >= 0; i--) {
+    const ev = events[i];
+    if (ev.screen !== last.screen || ev.planned_tap?.label !== label) break;
+    count++;
+  }
+  return count >= 3 ? `「${label}」 planned ${count} times in a row` : null;
+}

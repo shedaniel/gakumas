@@ -28,12 +28,29 @@ The React console (`web/`) is styled like a native desktop app—resizable split
 
 | View | Route | What it shows |
 |---|---|---|
-| **Live** | `#/live` | Low-latency WebCodecs (HTTPS) or MSE video + Opus audio, animated blue **Action cursor** showing the bot's taps/scrolls in real time, OCR element overlay, Audit log, Actions launcher & queue, and a collapsible **Produce / Battle Assist** panel beside the stream that auto-switches between live produce state (week progress, Vo/Da/Vi vitals, drinks/items/deck, ranked picks & deltas, decision log) and live battle rankings/score fan charts during active lessons, exams, or Road stages. |
+| **Live** | `#/live` | Low-latency WebCodecs (HTTPS) or MSE video + Opus audio, animated blue **Action cursor** showing the bot's taps/scrolls in real time, OCR element overlay, Audit log, Actions launcher & queue, and a collapsible **Produce / Battle Assist** panel beside the stream that auto-switches between live produce state (week progress, Vo/Da/Vi vitals, drinks/items/deck, scored decisions and recent steps) and live battle rankings/score fan charts during active lessons, exams, or Road stages. |
 | **Road** | `#/road` | All-idol × stages 1–27 star/clear matrix with Stage-24 max-score highlight, rival targets, deal draw-order counts, recent trace links, and one-click `Clear`, `Climb → 27`, `Scout`, and `Memories` actions. |
-| **Produce** | `#/produce` | Persisted M4 `定期公演『初』 レジェンド` runs with quick-launch buttons (`Scout Screen`, `Dry-Run 初 Legend`), weekly Vo/Da/Vi/Stamina/P-points header, active deck & P-drink badges, **Guard Audit** panel highlighting any blocked taps, and chronological pick/step timelines. |
+| **Produce** | `#/produce` | Persisted M4 `定期公演『初』 レジェンド` runs with quick-launch buttons (`Scout Screen`, `Dry-Run 初 Legend`), weekly Vo/Da/Vi/Stamina/P-points header, a **Decisions** comparison, active deck & P-drink badges, **Guard Audit** panel highlighting any blocked taps, and chronological pick/step timelines. |
 | **P図鑑** | `#/zukan` | Searchable, filterable Finder grid of scraped skill cards, P items, and P drinks alongside their compiled JSON rules and base/`+` links. |
 | **Memories** | `#/memories` | Per-idol memory catalogue grouped by P idol, paired with the offline set ranker's cached top sets, greedy/race score ranges, deck diffs vs ステージ総合力, and preview-verified multipliers. |
 | **Emulator** | `#/emulator` | Interactive battle sandbox backed by the Rust engine—load any saved stage or `gakumas-bench` problem, step through turns, override hands, inspect score fan charts, and run live recommendations or autoplay. |
 | **Replays** | `#/replays` | Step-by-step playback of recorded アイドルへの道 traces comparing real HUD readings against the engine's replay, with one-click handoff into `#/emulator` at any exact turn. |
 | **Lab** | `#/lab` | Read-only engine diagnostics: `master_pin.json` sync status and 35 master constants, Rule DB coverage, `gakumas-bench` conversion & solver-vs-`hiro` scorecards, and trace fidelity metrics. |
 | **Host** | `#/host` | Live service and box health: status, PID, RSS, uptime, and restart-safety notes for all 8 `gk-*` systemd units (including `gk-gamehost-adb`), an **Android ADB Device** card (model/serial/Android version, battery & charging, temperature, viewport/override size, audio source, packet/decoded frame counters) when running on ADB, disk/RAM usage, Rust `gk_py` runtime info, and an allowlisted `journalctl` log viewer. |
+
+## Reading a Produce decision
+
+Open **Live → Produce** or choose a run in **Produce**. The arrows move between scored decisions. The menu jumps to a week and step. Reading an older choice pauses automatic selection until you return to **Latest**. Routine taps stay in Recent steps or Timeline.
+
+The check marks the recommended option or the move actually played. The number beside its name compares it with the best other available option. Each bar uses the scale for that decision only.
+
+Hover over or tap the info icon for the scoring rule. **All … options** expands longer lists. **Score details** shows the average score and standard error when recorded. A smaller standard error means a more precise estimate.
+
+- **Priority** ranks weekly activities and event responses. Read the factors below each option. A dimmed response is unavailable even if its score is high.
+- **Avg. gain** estimates how many points each option adds compared with keeping the current setup. Negative bars extend left. **Win rate** counts how often it beat that baseline in paired simulations, with half credit for ties. A choice can have a higher average gain and win less often.
+- **Reroll** compares the expected improvement over the best offer with the margin required to spend a reroll.
+- **Avg. move value** is the solver’s average rating for each move across simulations. It can differ from exam points. Battle comparisons are live only. **Played** identifies the move the agent actually used when available.
+
+On a stopped run, the notice above Decisions shows the saved reason when present. For older logs ending in at least three matching plans, it shows how many times the agent planned the same action on the same screen. Plans do not prove the game received a tap.
+
+A reroll leaves the current offers unchecked. Older logs can only show the scores they recorded.

@@ -269,3 +269,11 @@ Key hardware & protocol findings verified on `3B163W00GNN00000` (`OnePlus CPH272
   - Passing `-fflags nobuffer` to `ffmpeg -f h264 -i pipe:0` causes `avformat_find_stream_info` to discard the first probed IDR keyframe (`27 KB`), leaving the decoder outputting **0 frames** until the next keyframe arrives (`2 s` later).
   - Fix: omit `-fflags nobuffer` and use `-avioflags direct -flags low_delay -probesize 32 -analyzeduration 0 -threads 1 -f h264 -i pipe:0 -fps_mode passthrough -f rawvideo -pix_fmt bgr24 -flush_packets 1 pipe:1` alongside `video_codec_options=i-frame-interval=2,repeat-previous-frame-after=100000` on `scrcpy-server`.
   - Passing `-avioflags direct` with `-f flv` fails (`Packet mismatch / Unable to seek to the next packet`) because the FLV demuxer seeks backwards 4 bytes; raw Annex-B (`-f h264`) works cleanly with `-avioflags direct`.
+
+## Outing choices on X11
+
+With 25 P-points during おでかけ, two 80 P responses still opened reward previews. Repeated taps on 街に出ようかと never confirmed it and triggered the loop stop. Perception reported both unaffordable buttons as `dim` and ライブに行きます as `secondary`. Use the detected button state to exclude dim responses, including during confirmation. The preview alone does not establish availability.
+
+## Lesson downloads on X11
+
+Starting a Vo lesson on 2026-12-12 produced four unclassified frames in a row. The first two showed `J一NO`, `53.00%` with `データダウンロード中`, then `76.50%` with the clipped `データダウロード中`. The final two showed `-NO` and `J-NO`. The old loop hit its four-frame stop. The log preserves text but no element types. Text-only matching misses the clipped spelling and a detected button can also disqualify a real progress screen. The loop now waits through these progress readings without tapping. The fragments alone remain ambiguous and use the normal unknown-screen budget.

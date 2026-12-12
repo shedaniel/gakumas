@@ -1,0 +1,201 @@
+import { useMemo, useState } from "react";
+import { ChartNoAxesColumn, Check, ChevronDown, ChevronLeft, ChevronRight, Info } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { cn } from "@/lib/utils";
+import type { ProduceEvent } from "@/lib/produce";
+import { battleComparison, comparison, stopNotice, type Comparison } from "@/lib/produceDecision";
+import type { ExamLive } from "@/lib/exam";
+
+const format = new Intl.NumberFormat("en", { maximumFractionDigits: 2 });
+const number = (n: number) => format.format(Math.abs(n) < 0.005 ? 0 : n);
+const signed = (n: number) => (n >= 0.005 ? "+" : "") + number(n);
+
+const metrics = {
+  priority: ["Priority", "Higher scores mean a stronger preference among available options."],
+  gain: ["Avg. gain", "Average score change compared with keeping the current setup."],
+  battle: ["Avg. move value", "The solver’s average rating across simulations can differ from exam points."],
+};
+
+function Scores({ entry }: { entry: Comparison }) {
+  const [expanded, setExpanded] = useState(false);
+  const [details, setDetails] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const { metric, rows, reroll } = entry;
+  const picked = rows.find(r => r.chosen);
+  const other = rows.filter(r => !r.chosen && !r.unavailable).sort((a, b) => b.value - a.value)[0];
+  const hasRates = rows.some(r => r.rate != null);
+  const hasDetails = rows.some(r => r.mean != null || r.se != null);
+  const [heading, help] = metrics[metric];
+  const explanation = [
+    help,
+    hasRates && "Win rate compares each option with no change across paired simulations. Ties count as half a win.",
+    hasDetails && "A smaller standard error means a more precise estimate.",
+  ].filter(Boolean).join(" ");
+  const low = Math.min(0, ...rows.map(r => r.value));
+  const span = Math.max(0, ...rows.map(r => r.value)) - low || 1;
+  const zero = -low / span * 100;
+  const visible = expanded ? rows : rows.filter((r, i) => i < 4 || r.chosen);
+  const gap = picked && other ? picked.value - other.value : null;
+  const bestLabel = metric === "priority" ? "Highest priority" : metric === "gain" ? "Best average gain" : "Highest average value";
+  return (
+    <div className="space-y-2 text-xs tabular-nums">
+      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+        <span className="font-medium text-muted-foreground">{entry.played ? "Played" : "Recommendation"}</span>
+        <strong className="text-sm font-semibold text-primary [overflow-wrap:anywhere]">{entry.choice}</strong>
+        {gap != null && other && (
+          <span className="text-muted-foreground [overflow-wrap:anywhere]">
+            {Math.abs(gap) < 0.005 ? "Tied with" : (gap > 0 ? bestLabel + " · " : "") + signed(gap) + " vs"} {other.label}
+          </span>
+        )}
+        {picked && !other && rows.length > 1 && <span className="text-muted-foreground">Only available option</span>}
+      </div>
+      {entry.reason && <div className="text-muted-foreground [overflow-wrap:anywhere]">{entry.reason}</div>}
+      <div className="overflow-hidden rounded-md border">
+        <div className="flex items-center gap-2 border-b bg-stripe px-2 py-1 text-[11px] font-medium text-muted-foreground">
+          <HoverCard open={helpOpen} onOpenChange={setHelpOpen} openDelay={150}>
+            <HoverCardTrigger asChild>
+              <button
+                type="button"
+                aria-description={explanation}
+                className="mr-auto inline-flex min-h-6 items-center gap-1 rounded text-left hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+                onClick={() => setHelpOpen(true)}
+              >
+                {metric === "gain" ? "vs no change" : rows.length + (rows.length === 1 ? " option" : " options")}
+                <Info className="size-3 shrink-0" />
+              </button>
+            </HoverCardTrigger>
+            <HoverCardContent className="text-xs leading-relaxed">{explanation}</HoverCardContent>
+          </HoverCard>
+          <span className="text-right">{heading}</span>
+          {hasRates && <span className="w-14 shrink-0 text-right">Win rate</span>}
+        </div>
+        <ol className="divide-y">
+          {visible.map((r, i) => (
+            <li key={i} className={cn("px-2 py-1.5", r.chosen && "bg-primary-soft/60")}>
+              <div className="flex items-baseline gap-2">
+                <span className="flex w-3 shrink-0 justify-center self-start pt-0.5 text-[10px] text-muted-foreground">
+                  {r.chosen ? <Check aria-label="Selected" className="size-3.5 text-primary" /> : rows.indexOf(r) + 1}
+                </span>
+                <span className={cn("mr-auto min-w-0 [overflow-wrap:anywhere]", r.chosen && "font-semibold")}>{r.label}</span>
+                {r.unavailable && <span className="text-[11px] text-muted-foreground">Unavailable</span>}
+                <span className={cn("shrink-0 font-semibold", r.chosen && "text-primary", r.value < 0 && "text-destructive")}>
+                  {metric === "gain" ? signed(r.value) : number(r.value)}
+                </span>
+                {hasRates && <span className="w-14 shrink-0 text-right text-muted-foreground">
+                  {r.rate == null ? "—" : Math.round(r.rate * 100) + "%"}
+                </span>}
+              </div>
+              <div aria-hidden className="relative my-1 ml-5 h-1 rounded-full bg-muted">
+                <div className={cn("absolute inset-y-0 rounded-full",
+                  r.value < 0 ? "bg-destructive/65" : r.chosen ? "bg-primary" : "bg-muted-foreground/50")}
+                  style={{ left: (Math.min(0, r.value) - low) / span * 100 + "%", width: Math.abs(r.value) / span * 100 + "%" }} />
+                {low < 0 && <div className="absolute -inset-y-0.5 w-px bg-foreground/50" style={{ left: zero + "%" }} />}
+              </div>
+              {r.detail && <div className="ml-5 text-[11px] leading-4 text-muted-foreground [overflow-wrap:anywhere]">{r.detail}</div>}
+              {details && (r.mean != null || r.se != null) && (
+                <div className="ml-5 flex flex-wrap gap-x-3 text-[11px] leading-4 text-muted-foreground">
+                  {r.mean != null && <span>Average score {number(r.mean)}</span>}
+                  {r.se != null && <span>Standard error {number(r.se)}</span>}
+                </div>
+              )}
+            </li>
+          ))}
+        </ol>
+        {(hasDetails || expanded || visible.length < rows.length) && (
+          <div className="flex flex-wrap border-t">
+            {hasDetails && (
+              <Button variant="ghost" size="xs" aria-expanded={details} className="h-7 flex-1 rounded-none text-muted-foreground"
+                onClick={() => setDetails(v => !v)}>
+                Score details
+                <ChevronDown className={cn("transition-transform duration-150 motion-reduce:transition-none", details && "rotate-180")} />
+              </Button>
+            )}
+            {(expanded || visible.length < rows.length) && (
+              <Button variant="ghost" size="xs" aria-expanded={expanded} className="h-7 flex-1 rounded-none text-primary"
+                onClick={() => setExpanded(v => !v)}>
+                {expanded ? "Show fewer" : "All " + rows.length + " options"}
+              </Button>
+            )}
+          </div>
+        )}
+      </div>
+      {reroll && (
+        <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+          <span className="font-medium text-foreground">Reroll{reroll.left != null && " · " + reroll.left + " left"}</span>
+          <span>Expected gain over best offer <b>{signed(reroll.improvement)}</b></span>
+          <span>Required <b>&gt; {signed(reroll.threshold)}</b></span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function ProduceStopNotice({ status, events }: { status: string; events: ProduceEvent[] }) {
+  const message = stopNotice(status, events);
+  if (!message) return null;
+  return (
+    <div role="status" className="flex items-baseline gap-2 border-b bg-stripe px-3 py-2 text-xs">
+      <strong className="shrink-0 font-semibold text-warning">Stopped</strong>
+      <span className="min-w-0 [overflow-wrap:anywhere]">{message}</span>
+    </div>
+  );
+}
+
+/** Follow new comparisons until the viewer chooses an older step. Navigation taps never replace a comparison. */
+export function ProduceDecisions({ events, exam, current }: {
+  events: ProduceEvent[];
+  exam?: ExamLive | null;
+  current?: ProduceEvent;
+}) {
+  const [pinned, setPinned] = useState<string | null>(null);
+  const saved = useMemo(() => events.map(comparison).filter(c => c !== null), [events]);
+  const all = [...saved];
+  const incoming = current && comparison(current);
+  if (incoming && !all.some(c => c.id === incoming.id)) all.push(incoming);
+  const battle = battleComparison(exam);
+  if (battle) all.push(battle);
+  if (!all.length) return null;
+  const latest = all.length - 1;
+  const index = all.findIndex(c => c.id === pinned);
+  const position = index < 0 ? latest : index;
+  const entry = all[position];
+  const jump = (i: number) => setPinned(i === latest ? null : all[i].id);
+  return (
+    <section aria-label="Decision comparison" className="space-y-2 border-b p-3">
+      <div className="flex flex-wrap items-center gap-1">
+        <ChartNoAxesColumn className="size-4 shrink-0 text-primary" />
+        <h3 className="mr-auto text-[13px] font-semibold">Decisions</h3>
+        <span className="px-1 text-[11px] text-muted-foreground tabular-nums">{position + 1} / {all.length}</span>
+        {([-1, 1] as const).map(dir => {
+          const label = dir < 0 ? "Previous decision" : "Next decision";
+          return <Tooltip key={dir}>
+            <TooltipTrigger asChild>
+              <Button size="icon-xs" variant="outline" aria-label={label} disabled={!all[position + dir]} onClick={() => jump(position + dir)}>
+                {dir < 0 ? <ChevronLeft /> : <ChevronRight />}
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>{label}</TooltipContent>
+          </Tooltip>;
+        })}
+        <Button variant="ghost" size="xs" className="text-primary" disabled={position === latest} onClick={() => jump(latest)}>Latest</Button>
+      </div>
+      <Select value={entry.id} onValueChange={id => setPinned(id === all[latest].id ? null : id)}>
+        <SelectTrigger size="sm" aria-label="Scored decision" className="w-full min-w-0 text-xs">
+          <SelectValue>{entry.context}</SelectValue>
+        </SelectTrigger>
+        <SelectContent position="popper" className="max-h-72 w-(--radix-select-trigger-width)">
+          {[...all].reverse().map(c => (
+            <SelectItem key={c.id} value={c.id} className="text-xs *:[span]:last:min-w-0 *:[span]:last:flex-wrap">
+              <span className="shrink-0 text-muted-foreground">{c.context}</span>
+              <span className="min-w-0 [overflow-wrap:anywhere]">{c.choice}</span>
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      <Scores key={entry.id} entry={entry} />
+    </section>
+  );
+}

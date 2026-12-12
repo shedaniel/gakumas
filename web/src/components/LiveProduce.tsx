@@ -15,7 +15,10 @@ import { Empty, Panel, StatusBadge, type Tone } from "@/components/common";
 import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import type { ProduceEvent, ProduceLive } from "@/lib/produce";
+import { useProduceRunDetail, type ProduceEvent, type ProduceLive } from "@/lib/produce";
+import type { ExamLive } from "@/lib/exam";
+import { parseRecommendation } from "@/lib/produceDecision";
+import { ProduceDecisions, ProduceStopNotice } from "@/components/ProduceDecisions";
 import { cn } from "@/lib/utils";
 
 const STAT_CAP = 3000;
@@ -103,176 +106,6 @@ function scenarioLabel(scenario: string, difficulty: string): string {
   return [scenario, diff].filter(Boolean).join(" ");
 }
 
-type ParsedDecision = {
-  summary: string;
-  delta: number | null;
-  score: number | null;
-  reason: string | null;
-};
-
-type RankedOption = {
-  label: string;
-  sub: string | null;
-  delta: number | null;
-  score: number | null;
-  winRate: number | null;
-  chosen: boolean;
-};
-
-const asNum = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
-const asStr = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
-
-function parseDecision(rec: Record<string, unknown> | null | undefined): ParsedDecision | null {
-  if (!rec || typeof rec !== "object") return null;
-
-  const best = rec.best && typeof rec.best === "object" ? (rec.best as Record<string, unknown>) : null;
-  if (best) {
-    const kind = asStr(best.kind) ?? "consult";
-    const target = asStr(best.target);
-    return {
-      summary: target ? `${kind}: ${target}` : kind,
-      delta: asNum(best.delta_vs_base),
-      score: null,
-      reason: asStr(best.reason),
-    };
-  }
-
-  if ("pick" in rec) {
-    const pick = asStr(rec.pick);
-    return {
-      summary: pick ? `Pick ${pick}` : "Skip",
-      delta: asNum(rec.delta_vs_base),
-      score: asNum(rec.mean_score),
-      reason: asStr(rec.reason),
-    };
-  }
-
-  if ("upgrade" in rec) {
-    return {
-      summary: `Upgrade ${asStr(rec.upgrade) ?? "—"}`,
-      delta: asNum(rec.delta_vs_base),
-      score: null,
-      reason: asStr(rec.reason),
-    };
-  }
-
-  if ("delete" in rec) {
-    const del = asStr(rec.delete);
-    return {
-      summary: del ? `Delete ${del}` : "Skip delete",
-      delta: asNum(rec.delta_vs_base),
-      score: null,
-      reason: asStr(rec.reason),
-    };
-  }
-
-  if ("change" in rec) {
-    const ch = asStr(rec.change);
-    return {
-      summary: ch ? `Change ${ch}` : "Skip change",
-      delta: asNum(rec.delta_vs_base),
-      score: null,
-      reason: asStr(rec.reason),
-    };
-  }
-
-  const kind = asStr(rec.kind);
-  if (kind) {
-    const stat = asStr(rec.stat);
-    const label = asStr(rec.label);
-    return {
-      summary: [kind, stat?.toUpperCase(), label].filter(Boolean).join(" · "),
-      delta: asNum(rec.delta_vs_base),
-      score: asNum(rec.score),
-      reason: asStr(rec.reason),
-    };
-  }
-
-  const action = asStr(rec.action);
-  if (action) {
-    const detail = asStr(rec.choice) ?? asStr(rec.label) ?? (asStr(rec.rank) ? `Rank ${asStr(rec.rank)}` : null);
-    return {
-      summary: detail ? `${action}: ${detail}` : action,
-      delta: asNum(rec.delta_vs_base),
-      score: asNum(rec.score),
-      reason: asStr(rec.reason),
-    };
-  }
-
-  return null;
-}
-
-function parseRankedOptions(rec: Record<string, unknown> | null | undefined): RankedOption[] {
-  if (!rec || typeof rec !== "object") return [];
-  const rawList = Array.isArray(rec.ranked)
-    ? rec.ranked
-    : Array.isArray(rec.options)
-      ? rec.options
-      : null;
-  if (!rawList || rawList.length === 0) return [];
-
-  const bestObj = rec.best && typeof rec.best === "object" ? (rec.best as Record<string, unknown>) : null;
-  const chosenName =
-    asStr(rec.pick) ??
-    asStr(rec.upgrade) ??
-    asStr(rec.delete) ??
-    asStr(rec.change) ??
-    asStr(bestObj?.target) ??
-    asStr(bestObj?.kind) ??
-    asStr(rec.kind);
-
-  const out: RankedOption[] = [];
-  for (let i = 0; i < rawList.length && out.length < 8; i++) {
-    const item = rawList[i];
-    if (!item || typeof item !== "object") continue;
-    const row = item as Record<string, unknown>;
-
-    // Card / drink / upgrade / delete / change evaluation row
-    if ("candidate" in row) {
-      const cand = asStr(row.candidate);
-      const replaced = asStr(row.replaced);
-      const sub = replaced ? `replace ${replaced}` : null;
-      const isChosen = (cand !== null && cand === chosenName) || (cand === null && "pick" in rec && rec.pick === null);
-      out.push({
-        label: cand ?? "Skip",
-        sub,
-        delta: asNum(row.delta_vs_base),
-        score: asNum(row.mean_score),
-        winRate: asNum(row.win_rate_vs_base),
-        chosen: isChosen || i === 0,
-      });
-      continue;
-    }
-
-    // Week schedule or consult action row
-    const kind = asStr(row.kind);
-    if (kind) {
-      const target = asStr(row.target);
-      const stat = asStr(row.stat);
-      const sp = row.sp === true;
-      const price = asNum(row.price);
-      const label = target
-        ? `${kind}: ${target}`
-        : [sp ? "SP" : null, kind, stat?.toUpperCase()].filter(Boolean).join(" ");
-      const subParts = [price != null ? `${price}P` : null, asStr(row.reason)].filter(Boolean);
-      const isChosen =
-        (target != null && target === chosenName) ||
-        (bestObj != null && kind === asStr(bestObj.kind) && target === asStr(bestObj.target)) ||
-        (stat != null && kind === asStr(rec.kind) && stat === asStr(rec.stat)) ||
-        i === 0;
-      out.push({
-        label,
-        sub: subParts.length > 0 ? subParts.join(" · ") : null,
-        delta: asNum(row.delta_vs_base),
-        score: asNum(row.score),
-        winRate: null,
-        chosen: isChosen,
-      });
-    }
-  }
-  return out;
-}
-
 /**
  * Live produce assist panel on the Live page (`produce` bus topic / `GET /api/produce/live`).
  * Shows live run header, Vo/Da/Vi vitals, stamina, P-points, held drinks/items/deck,
@@ -280,9 +113,11 @@ function parseRankedOptions(rec: Record<string, unknown> | null | undefined): Ra
  */
 export function LiveProduce({
   live,
+  exam,
   hideHeader = false,
 }: {
   live: ProduceLive | null;
+  exam: ExamLive | null;
   hideHeader?: boolean;
 }) {
   const pill = live ? statusPill(live.status, live.active, live.dry_run) : { label: "idle", tone: "muted" as Tone };
@@ -295,8 +130,15 @@ export function LiveProduce({
     return [...map.entries()];
   }, [live?.deck]);
 
-  const decision = useMemo(() => parseDecision(live?.recommendation), [live?.recommendation]);
-  const ranked = useMemo(() => parseRankedOptions(live?.recommendation), [live?.recommendation]);
+  // Recent bus entries omit the options. Refresh the saved comparisons on a new scored
+  // step, not on every popup. The current full recommendation fills the gap while loading.
+  const scored = live?.recent_steps.findLast(ev => {
+    const rec = ev.recommendation;
+    return rec && (rec.score != null || rec.delta_vs_base != null || rec.best || rec.reroll || rec.action === "no_available_choice");
+  });
+  const detail = useProduceRunDetail(live?.run_id ?? null, scored?.step ?? 0);
+  const run = detail.state === "ok" && detail.data.run_id === live?.run_id ? detail.data : null;
+  const decision = parseRecommendation(live?.recommendation);
 
   const recent = useMemo(() => {
     const rows = live?.recent_steps ?? [];
@@ -522,101 +364,23 @@ export function LiveProduce({
           </div>
         )}
 
-        {/* Current Decision & Ranked Candidates */}
-        <div className="flex flex-col gap-2 border-b px-3 py-2.5">
-          <div className="flex items-center gap-1.5">
-            <span className="text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">
-              Decision
-            </span>
-            {live.screen && <StatusBadge tone={screenTone(live.screen)}>{screenLabel(live.screen)}</StatusBadge>}
-            {decision?.delta != null && (
-              <span
-                className={cn(
-                  "ml-auto text-xs font-semibold tabular-nums",
-                  decision.delta > 0
-                    ? "text-success"
-                    : decision.delta < 0
-                      ? "text-destructive"
-                      : "text-muted-foreground",
-                )}
-              >
-                {fmtDelta(decision.delta)}
-              </span>
-            )}
-            {decision?.delta == null && decision?.score != null && (
-              <span className="ml-auto text-xs font-semibold text-primary tabular-nums">
-                {decision.score.toFixed(1)}
-              </span>
-            )}
-          </div>
-
-          {decision || live.planned_tap ? (
-            <div className="flex flex-col gap-1">
-              <div className="flex items-baseline justify-between gap-2 text-xs">
-                <span className="min-w-0 truncate font-medium">
-                  {decision?.summary ?? live.planned_tap?.label ?? "—"}
-                </span>
-                {live.planned_tap?.label && decision?.summary !== live.planned_tap.label && (
-                  <span className="shrink-0 truncate text-[11px] text-muted-foreground">
-                    → {live.planned_tap.label}
-                  </span>
-                )}
-              </div>
-              {(decision?.reason || live.planned_tap?.reason) && (
-                <div className="truncate text-[11px] text-muted-foreground" title={decision?.reason ?? live.planned_tap?.reason}>
-                  {decision?.reason ?? live.planned_tap?.reason}
-                </div>
-              )}
-            </div>
-          ) : (
-            <div className="text-xs text-muted-foreground">Waiting for screen</div>
-          )}
-
-          {ranked.length > 0 && (
-            <div className="mt-0.5 flex flex-col divide-y overflow-hidden rounded-md border">
-              {ranked.map((opt, idx) => (
-                <div
-                  key={`${opt.label}-${idx}`}
-                  className={cn(
-                    "flex items-center gap-2 px-2 py-1 text-xs",
-                    opt.chosen ? "bg-primary-soft/60 font-medium" : "bg-background",
-                  )}
-                >
-                  <span className="w-4 shrink-0 text-[10px] text-muted-foreground tabular-nums">
-                    #{idx + 1}
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate">{opt.label}</div>
-                    {opt.sub && <div className="truncate text-[10px] text-muted-foreground">{opt.sub}</div>}
-                  </div>
-                  {opt.delta != null ? (
-                    <span
-                      className={cn(
-                        "shrink-0 text-[11px] font-semibold tabular-nums",
-                        opt.delta > 0
-                          ? "text-success"
-                          : opt.delta < 0
-                            ? "text-destructive"
-                            : "text-muted-foreground",
-                      )}
-                    >
-                      {fmtDelta(opt.delta)}
-                    </span>
-                  ) : opt.score != null ? (
-                    <span className="shrink-0 text-[11px] font-semibold text-primary tabular-nums">
-                      {opt.score.toFixed(1)}
-                    </span>
-                  ) : null}
-                  {opt.winRate != null && (
-                    <span className="w-9 shrink-0 text-right text-[10px] text-muted-foreground tabular-nums">
-                      {Math.round(opt.winRate * 100)}%
-                    </span>
-                  )}
-                </div>
-              ))}
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b px-3 py-2 text-xs">
+          <span className="text-muted-foreground">{live.active ? "Now" : "Last step"}</span>
+          <StatusBadge tone={screenTone(live.screen)}>{screenLabel(live.screen)}</StatusBadge>
+          <span className="font-medium [overflow-wrap:anywhere]">{live.planned_tap?.label || decision?.summary || "—"}</span>
+          {!live.in_battle && (live.planned_tap?.reason || decision?.reason) && (
+            <div className="w-full text-[11px] text-muted-foreground [overflow-wrap:anywhere]">
+              {live.planned_tap?.reason || decision?.reason}
             </div>
           )}
         </div>
+        <ProduceStopNotice status={live.status} events={live.recent_steps} />
+        <ProduceDecisions
+          key={live.run_id}
+          events={run?.events.length ? run.events : run?.snapshot.history ?? []}
+          current={{ step: live.step, week: live.week, screen: live.screen, recommendation: live.recommendation, planned_tap: live.planned_tap }}
+          exam={live.active && live.in_battle ? exam : null}
+        />
 
         {/* Held P-Drinks (3 slots) */}
         <div className="flex flex-col gap-1.5 border-b px-3 py-2">
@@ -704,7 +468,7 @@ export function LiveProduce({
         {/* Recent Decision Log */}
         <Panel
           id="live.produce.decisions"
-          title="Decisions"
+          title="Recent steps"
           icon={<History className="size-3.5" />}
           summary={<span className="tabular-nums">{recent.length}</span>}
           defaultOpen={true}
@@ -728,7 +492,7 @@ export function LiveProduce({
 
 function RecentStepRow({ ev }: { ev: ProduceEvent }) {
   const isBlock = ev.event === "guard_blocked";
-  const dec = parseDecision(ev.recommendation);
+  const dec = parseRecommendation(ev.recommendation);
   const label = isBlock
     ? [ev.category, ev.matched_text ?? ev.reason].filter(Boolean).join(": ") || "guard_blocked"
     : dec?.summary ?? ev.planned_tap?.label ?? ev.event ?? "—";
