@@ -174,3 +174,22 @@ def test_extra_same_title_deletion_fails_closed():
     config = cfg()
     result = produce_pick.rank_deletions(config, allow_skip=True, workers=1, deals=2)
     assert {row.candidate for row in result} == {None, "楽観的"}
+
+
+def test_recorded_two_receipts_leave_untrained_twin_unchanged():
+    path = next((ROOT / "data/produce/runs").glob("20261212-184231-*.json"), None)
+    if not path:
+        pytest.skip("local W17 campaign with both success receipts")
+    state = produce.ProduceState.from_dict(json.loads(path.read_text()))
+    config = state.to_state_cfg()
+    assert not config.get("custom_unresolved")
+    assert len(config["custom_instances"]) == 2
+    cards, lib = stage._cards(compiler.compile_stage(config))
+    edited = [c for c in cards if c != lib[c.name]]
+    assert sorted(c.name for c in edited) == sorted([NAME, "存在感+"])
+    assert sum(c == lib[NAME] for c in cards) == 1
+    presence = next(c for c in edited if c.name == "存在感+")
+    assert presence.res_costs == (("good", 0),)
+    assert presence.effects == lib["存在感+"].effects
+    trained = next(c for c in edited if c.name == NAME)
+    assert trained.lines == ("好調6ターン", "好調状態の場合、集中+1", "パラメータ+6")

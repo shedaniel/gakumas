@@ -235,8 +235,10 @@ The settled picker confirmed **200 P remaining**, two further edits available on
 
 The saved Agitato deck contained one 楽観的 and **two 楽観的+**. Only one upgraded copy earned the added score line. The deck comparison and final retry now apply the earned effect once, even if both copies appear together. The solver can consider each copy separately and the trace records which hand slot was played. An unreadable preview leaves the controller unable to verify the intended copy. The [offline replay checks](../docs/setup.md#check-individual-training-copies) cover reversed hand order and conflicting receipts. The broader full-campaign simulator still uses its existing name-based training model.
 
+Segment 184231 confirmed both training receipts and **80 P remaining**. Reconstructing that deck changed exactly two of its 26 cards. One 楽観的+ grants six turns of 好調 and the extra six points. The other grants four turns and no additional points. 存在感+ now costs zero 好調 and still gives 集中+5 and an extra play.
+
 ### Should the agent have saved the Week 16 drink?
 
 The replay favors saving パワフル漢方ドリンク in this hand. It had a spare slot for the next scheduled drink. Pulling 無自覚チャーム+ immediately raised simulated Perfect frequency from 68.0% to 70.9% versus タイミングの基本+, but also raised the estimated chance of missing clear from 10.7% to 11.5%. After accounting for the cap and failure penalty, the drink averaged 624.9 lesson points versus 626.5 for the card. Its estimated remaining final value was another 15.1 points in the same units. The [paired replay](../docs/decision-policy.md#repricing-the-week-16-signature-drink) explains why this is a tentative result.
 
-The simulator had confused cards restricted to one copy with idol signatures. The source correction uses the actual master tag. The new targeting behavior requires a matching compiled extension.
+The simulator had confused cards restricted to one copy with idol signatures. The source correction uses the actual master tag. On the rebuilt extension the signature was retrieved in all 48 shuffled hands, and the paired scores and carry estimates matched the independent exact-name control.

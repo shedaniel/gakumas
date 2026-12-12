@@ -863,3 +863,5 @@ After building the matching release extension, run from the root
 ```
 
 The local image cases use `data/produce/reviews/20261212-w17{remaining,presence,presence2,presence3}.jpg` and their paired JSON files. The small digit template comes from the OCR box labeled 0 on the second tile of `presence2`. Read its source box relative to the detected tile and keep its original grayscale pixels. Never infer a missing digit from a requested cost change.
+
+The two-receipt regression in `tests/agent/test_training_instances.py` uses the local 184231 snapshot. It checks the final combined result against the master, including the ordinary twin and unchanged effects on the card with zero cost. The synchronized extension matched the Week 16 exact-name control on all 48 shuffles, 512 continuations per action and all three reserve sample sizes.
