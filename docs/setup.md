@@ -728,18 +728,18 @@ Use the existing server environment, matching release extension, rules, master d
 (cd server && GK_DATA="$PWD/../data" OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 RAYON_NUM_THREADS=1 GK_RUST_WORKERS=1 nice -n 19 uv run --offline --no-sync --with pytest --with httpx2 -- python -m pytest -q tests/agent/test_produce_readiness.py)
 ```
 
-The first command runs selected tests on one worker. Exit 1 with BLOCKED is expected while progression is incomplete, even with pytest=0. The second tests the census, gates and archived controls. Restore the matching `data/produce/{runs,reviews}`, `data/road/traces`, `data/shots/produce` and `data/zukan` from the archive. The Week 16 tests use segment 165708, `20261212-w16post{,2}.json` and the drink delay controls use `20261212-{w18drink3,drinkobs-10554,w18t6}.{json,jpg}` under reviews. Missing or skipped checks cannot qualify. Neither command uses a game service, submits actions or builds the extension.
+The first command runs selected tests on one worker. Exit 1 with BLOCKED is expected while progression is incomplete, even with pytest=0. The second tests the census, gates and archived controls. Restore the matching `data/produce/{runs,reviews,retries}` (including the 195812 rollover marker and both free retry receipts), `data/road/traces`, `data/shots/produce` and `data/zukan` from the archive. The Week 16 tests use segment 165708, `20261212-w16post{,2}.json` and the drink delay controls use `20261212-{w18drink3,drinkobs-10554,w18t6}.{json,jpg}` under reviews. Missing or skipped checks cannot qualify. Neither command uses a game service, submits actions or builds the extension.
 
 To verify the pinned ledger from retained user journals on the archive host, use the following from the root. Only this optional step needs journal access.
 
 ```bash
 journal=$(mktemp)
-journalctl --user -u gk-actions --no-pager -o json --since '@1797070420' --until '@1797103548' --output-fields=MESSAGE,_PID --grep='produce-play:' > "$journal"
-python3 tools/agent/produce_readiness.py --extract "$journal" --through 20261212-192336 | diff -u server/tests/agent/fixtures/readiness/interruptions.tsv -
+journalctl --user -u gk-actions --no-pager -o json --since '@1797070420' --until '@1797106383' --output-fields=MESSAGE,_PID --grep='produce-play:' > "$journal"
+python3 tools/agent/produce_readiness.py --extract "$journal" --through 20261212-201257 | diff -u server/tests/agent/fixtures/readiness/interruptions.tsv -
 rm "$journal"
 ```
 
-For later interruptions extend the export through two seconds after the last finished segment and change `--through` to its UTC ID. Review the diff and classify new rows, update the counts and add regression evidence before moving the cutoff. Keep successful completion outside the interruption ledger. A gap in retained journal history can hide an unsaved attempt. See [evidence limits](architecture.md#unattended-produce-evidence).
+Use a matching release extension for the Week 6 receipt and grade checks. For an isolated build, set `GK_PY_SO` to the absolute path of its `release/libgk_py.so` before running the two commands. The grade check uses `20261212-final-evidence-11598-1797106126.json` from reviews. The extraction cutoff includes the completed exit. Only interruptions are emitted. Earlier cutoffs can be replayed with `--through`. Investigate any later linked segment before changing the endpoint or its expected source chain. A gap in retained journal history can hide an unsaved attempt. See [evidence limits](architecture.md#unattended-produce-evidence).
 
 ### Replay Produce scene sequences offline
 

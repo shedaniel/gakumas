@@ -73,3 +73,14 @@ utc	status	logged_week	screen	reason
 20261212-191558	failed	18	lesson_or_exam	unverified training effect on lifted 楽観的+
 20261212-191935	failed	18	lesson_or_exam	hand changed during training preview
 20261212-192336	failed	18	lesson_or_exam	battle observation unresolved without further input: stale scene
+20261212-192823	prelog	-	-	stopped safely: exam verification failed (unresolved exam HUD: expected vs observed [{'turns_left': 1, 'hp': 19, 'score': 77125, 'hand': [
+20261212-193028	stopped	18	exam_ranking	stopped safely: no verified next control to keep the final result
+20261212-193519	stopped	18	setup_modal	stopped safely: screen=setup_modal had no planned tap 4 times
+20261212-193930	failed	18	lesson_or_exam	unverified card title for ひと呼吸: 'ひと呼吸+'
+20261212-194613	failed	18	lesson_or_exam	battle observation unresolved without further input: incomplete or selected hand
+20261212-195138	failed	18	lesson_or_exam	unverified mixed training copies of 眠気
+20261212-195427	failed	18	lesson_or_exam	cannot locate the battle stage for deselection
+20261212-195812	failed	18	lesson_or_exam	battle observation unresolved without further input: unresolved dialog
+20261212-200239	prelog	-	-	stopped safely: linked reset recovery (unrecognized daily transition) / after tap 「×タイトルへ」
+20261212-200357	prelog	-	-	stopped safely: linked reset recovery (unrecognized daily transition) / after tap 「TAP TO START」
+20261212-200548	stopped	18	result	cancelled / step 204: waiting for post-produce result transition (100/240): produce result (プロデュース完了)
