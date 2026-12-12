@@ -32,7 +32,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from gk.agent import road
+from gk.agent import road, slot20
 from gk.agent.produce_guard import (
     DangerReport,
     GuardBlocked,
@@ -109,11 +109,6 @@ SETUP_PRESET_SWIPE_END: tuple[float, float] = (0.18, 0.670)
 SETUP_PRESET_PREV_SWIPE_START: tuple[float, float] = (0.18, 0.670)
 SETUP_PRESET_PREV_SWIPE_END: tuple[float, float] = (0.82, 0.670)
 SETUP_PRESET_MAX_CYCLES: int = 20
-CHALLENGE_SLOT_POINTS: tuple[tuple[float, float], ...] = (
-    (0.115, 0.695),
-    (0.245, 0.695),
-    (0.375, 0.695),
-)
 # Calibrated from live 540x960 `step2_support` (`20/20`) OCR boxes:
 # row 1 y=[0.5771..0.6656] (cy=0.621), row 2 y=[0.6760..0.7645] (cy=0.720);
 # cols x=[0.0593..0.3426], [0.3593..0.6408], [0.6574..0.9426] (slot 6 is rental).
@@ -170,11 +165,6 @@ def _has_plan_mismatch(text: str, *, allow_single_char: bool = True) -> bool:
     if allow_single_char and compact in _PLAN_MISMATCH_SINGLE_CHAR_NOISE:
         return True
     return any(m in compact for m in _PLAN_MISMATCH_MARKERS)
-RENTAL_FIRST_CARD_POINT: tuple[float, float] = (0.25, 0.36)
-# First friend row thumbnail on the live Friend Rental Support Card Picker (below the
-# selected-card preview at y<0.43, left of the skill-card preview icon at x~0.37..0.48,
-# and far left of the `フォロー` button at x>=0.76).
-RENTAL_LIVE_FIRST_CARD_POINT: tuple[float, float] = (0.22, 0.53)
 EXAM_RANKING_NEXT_POINT: tuple[float, float] = (0.50, 0.886)
 TAP_TO_NEXT_POINT: tuple[float, float] = (0.50, 0.895)
 # Live `プロデュース完了` (540x960) orange bottom-center `→ 次へ` pill button:
@@ -637,6 +627,26 @@ def _find_empty_setup_slot(
                 idx = start if last_slot_idx is not None else (attempts % len(slot_pts))
             return (f"{slot_prefix}{idx + 1}", slot_pts[idx], reason, idx)
     return None
+
+
+def _preset_swipe(v: View, is_mem: bool, *, prev: bool) -> tuple[tuple[float, float], tuple[float, float]] | None:
+    """A drag across the formation's slot grid (found from the preset counter, リセット and おまかせ) that
+    switches the saved preset: right to left for the next one, left to right for the previous."""
+    from gk.agent import slot20
+
+    grid = slot20.setup_slot_grid(_view_to_scene(v), is_mem)
+    if grid is None:
+        return None
+    x0, _, _, _ = grid.cells[0]
+    x1 = grid.cells[-1][2]
+    y = grid.centre(0)[1]
+    a, b = x0 + 0.15 * (x1 - x0), x1 - 0.15 * (x1 - x0)
+    return ((a, y), (b, y)) if prev else ((b, y), (a, y))
+
+
+def _view_to_scene(v: View) -> dict:
+    return {"ts": v.ts, "elements": [{"kind": e.kind, "box": list(e.box), "text": e.text, "state": e.state}
+                                     for e in v.elements]}
 
 
 def _extract_setup_preset_index(v: View) -> str | None:
@@ -2007,6 +2017,10 @@ class ProduceState:
     setup_picker_plan_filtered: bool = False
     setup_picker_scrolls: int = 0
     target_preset: int | None = 20
+    # Slot-20 writer progress per setup step (`step2_support` / `step3_memory`): True once preset 20 holds the
+    # loadout winner (or the run keeps the preset as it is, `loadout=keep`).
+    slot20_done: dict[str, bool] = field(default_factory=dict)
+    setup_rental_picked: bool = False
     setup_challenge_items_done: bool = False
     setup_challenge_slot_idx: int = 0
     setup_challenge_picking_item: str = ""
@@ -4520,7 +4534,16 @@ def scout_scene(
                 st.setup_picker_last_pick_pt = None
         if is_memory_photo_save_modal or is_retry_confirm_modal or is_follow_confirm_modal:
             st.post_produce = True
-        modal_words = (
+        if modal_title == "キャンセル確認":
+            # Leaving a setup picker unsaved (「…選択状態を保存せずに戻ります」): discard.
+            modal_words_override: tuple[str, ...] | None = ("OK", "oK", "Ok", "ok")
+        elif modal_title == "メモリー編成確認":
+            # 「メモリーを編成可能な未編成の枠があります」: complete only when the slot-20 writer left a slot empty on
+            # purpose (the loadout has fewer than 4 memories); otherwise go back to step 3.
+            modal_words_override = ("完了する",) if st.slot20_done.get("step3_memory") else ("キャンセル",)
+        else:
+            modal_words_override = None
+        modal_words = modal_words_override or (
             ("プロデュース終了", "プロデュース 終了", "プロデュス終了", "プロデース終了", "プロデユス終了")
             if is_retry_confirm_modal
             else ("キャンセル", "閉じる", "いいえ")
@@ -4799,97 +4822,31 @@ def scout_scene(
                 result["recommendation"] = {"action": "stop_insufficient_ap", "step": step_tag}
                 return result
 
-            cleaned_step4 = _clean(joined_wizard)
-            has_challenge_section = (
-                "チャレンジPアイテム" in cleaned_step4
-                or "チャレンジアイテム" in cleaned_step4
-                or "通常SPレッスン上限" in cleaned_step4
-                or "通常・SPレッスン上限" in joined_wizard
-            )
-            total_cap: int | None = None
-            if m_cap := _CHALLENGE_TOTAL_RE.search(cleaned_step4):
-                total_cap = int(m_cap.group(1))
-            elif m_cap := _CHALLENGE_TOTAL_RE.search(joined_wizard):
-                total_cap = int(m_cap.group(1))
-            result["parsed"]["challenge_total_cap"] = total_cap
+            from gk.agent import slot20
 
-            empty_challenge_slots = sorted(
-                (
-                    e
-                    for e in v.elements
-                    if e.kind in ("button", "text", "icon", "tile")
-                    and e.state != "dim"
-                    and e.centre[0] < 0.55
-                    and 0.45 <= e.centre[1] <= 0.78
-                    and not any(tok in _clean(e.text) for tok in ("獲得量上昇", "上昇アイテム", "使う"))
-                    and _clean(e.text) in ("1", "2", "3", "+", "＋", "未装備", "空き", "空", "空き枠", "未設定")
-                ),
-                key=lambda e: (round(e.centre[0], 2), round(e.centre[1], 2)),
-            )
-            challenge_btn = next(
-                (
-                    e
-                    for e in v.elements
-                    if e.kind in ("button", "text")
-                    and e.centre[0] < 0.55
-                    and not any(tok in _clean(e.text) for tok in ("獲得量上昇", "上昇アイテム", "使う"))
-                    and any(tok in _clean(e.text) for tok in ("チャレンジPアイテム", "チャレンジアイテム"))
-                ),
-                None,
-            )
-
-            if st.difficulty == "legend" and not st.setup_challenge_items_done and has_challenge_section:
-                if st.setup_challenge_slot_idx >= 3 or (
-                    total_cap is not None and total_cap >= 90 and not empty_challenge_slots
-                ):
-                    st.setup_challenge_items_done = True
-                elif (
-                    total_cap == 0
-                    or bool(empty_challenge_slots)
-                    or (0 < st.setup_challenge_slot_idx < 3 and (total_cap is None or total_cap < 90))
-                ):
-                    slot_num = min(3, st.setup_challenge_slot_idx + 1)
-                    if empty_challenge_slots:
-                        pick_idx = max(
-                            0,
-                            min(
-                                len(empty_challenge_slots) - 1,
-                                st.setup_challenge_slot_idx - (3 - len(empty_challenge_slots)),
-                            ),
-                        )
-                        target_slot_el = empty_challenge_slots[pick_idx]
-                        tap_label = target_slot_el.text
-                        tap_pt = list(target_slot_el.centre)
-                    elif challenge_btn is not None and st.setup_challenge_slot_idx == 0:
-                        tap_label = challenge_btn.text
-                        tap_pt = list(challenge_btn.centre)
-                    else:
-                        tap_label = f"チャレンジPアイテム {slot_num}"
-                        tap_pt = list(CHALLENGE_SLOT_POINTS[min(st.setup_challenge_slot_idx, 2)])
-                    result["parsed"]["challenge_items_empty"] = True
-                    result["parsed"]["challenge_slot"] = slot_num
-                    result["recommendation"] = {
-                        "action": "open_challenge_item_picker",
-                        "step": step_tag,
-                        "slot": slot_num,
-                    }
-                    result["planned_tap"] = {
-                        "label": tap_label,
-                        "point": tap_pt,
-                        "reason": f"open チャレンジPアイテム slot {slot_num} on step4_confirm (boost items untouched)",
-                    }
-                    return result
-
+            empty_challenge = slot20.step4_empty_challenge_slots(_view_to_scene(v))
+            result["parsed"]["challenge_empty_slots"] = empty_challenge
+            if st.difficulty == "legend" and (empty_challenge is None or empty_challenge > 0):
+                result["recommendation"] = {
+                    "action": "stop_challenge_items_missing",
+                    "step": step_tag,
+                    "challenge_empty_slots": empty_challenge,
+                    "challenge_equipped": list(st.setup_challenge_equipped),
+                    "reason": (
+                        "Challenge P-item panel not found on 開始確認"
+                        if empty_challenge is None
+                        else f"{empty_challenge} Challenge P-item slot(s) 未設定"
+                    ),
+                }
+                return result
             start_el = _find_any(v, ("プロデュース開始",), ("button", "text"))
             pt = list(start_el.centre) if start_el is not None else list(SETUP_NEXT_POINT)
             # Logged so a start without Challenge items is explainable from the run .jsonl alone.
             result["recommendation"] = {
                 "action": "start_produce",
                 "step": step_tag,
-                "challenge_section_seen": has_challenge_section,
-                "challenge_total_cap": total_cap,
-                "challenge_items_done": st.setup_challenge_items_done,
-                "challenge_empty_slots": len(empty_challenge_slots),
+                "challenge_empty_slots": empty_challenge,
+                "challenge_equipped": list(st.setup_challenge_equipped),
             }
             result["planned_tap"] = {
                 "label": "プロデュース開始",
@@ -4898,451 +4855,28 @@ def scout_scene(
             }
             return result
 
-        if step_tag == "challenge_item_picker":
-            confirm_btn = next(
-                (
-                    e
-                    for e in v.elements
-                    if e.kind in ("button", "text")
-                    and e.centre[1] >= 0.72
-                    and _clean(e.text)
-                    in (
-                        _clean("決定"),
-                        _clean("決定する"),
-                        _clean("装備"),
-                        _clean("装備する"),
-                        _clean("選択"),
-                        _clean("選択する"),
-                    )
-                ),
-                None,
-            )
+        if step_tag in ("challenge_item_picker", "support_picker", "memory_picker"):
+            # These pickers are driven only by the slot-20 writer (`gk.agent.slot20`), which reads each
+            # candidate's name before 決定. Met here (a run resumed mid-setup), leave without saving.
             cancel_btn = next(
                 (
                     e
                     for e in v.elements
                     if e.kind in ("button", "text")
-                    and e.centre[1] >= 0.72
                     and "キャンセル" in _clean(e.text)
+                    and "確認" not in _clean(e.text)
                 ),
                 None,
             )
-            equipped_norms = {_norm_challenge_item_name(n) for n in st.setup_challenge_equipped if n}
-            skip_challenge_exact = {
-                _clean(w)
-                for w in (
-                    "チャレンジPアイテム",
-                    "チャレンジアイテム",
-                    "通常・SPレッスン上限",
-                    "通常SPレッスン上限",
-                    "ライバルスコア",
-                    "キャンセル",
-                    "決定",
-                    "決定する",
-                    "装備",
-                    "装備する",
-                    "選択",
-                    "選択する",
-                    "絞り込み",
-                    "絞込",
-                    "ソート",
-                    "並び替え",
-                    "詳細",
-                    "所持",
-                    "未所持",
-                    "外す",
-                    "選択中",
-                    "装備中",
-                    "編成中",
-                    "未設定",
-                    "合計",
-                )
-            }
-            equipped_markers = [
-                e for e in v.elements if any(tok in _clean(e.text) for tok in ("装備中", "編成中", "セット中", "未所持"))
-            ]
-
-            def _nearby_challenge_texts(el: El) -> list[str]:
-                ex, ey = el.centre
-                return [
-                    o.text
-                    for o in v.elements
-                    if o is not el and abs(o.centre[1] - ey) <= 0.08 and abs(o.centre[0] - ex) <= 0.30
-                ]
-
-            def _is_challenge_item_candidate(e: El) -> bool:
-                if e.kind not in ("tile", "button", "text") or e.state == "dim":
-                    return False
-                _, cy = e.centre
-                if not (0.12 <= cy <= 0.76):
-                    return False
-                ct = _clean(e.text)
-                if not ct or ct in skip_challenge_exact:
-                    return False
-                if any(
-                    bad in ct
-                    for bad in (
-                        "通常・SPレッスン上限",
-                        "通常SPレッスン上限",
-                        "ライバルスコア",
-                        "合計+",
-                        "合計＋",
-                        "キャンセル",
-                        "絞り込",
-                        "装備中",
-                        "編成中",
-                        "未所持",
-                        "Pアイテム詳細",
-                    )
-                ):
-                    return False
-                if _RENTAL_PAGE_RE.match(ct) or re.fullmatch(r"[+\-＋]\d+%?", ct):
-                    return False
-                if _norm_challenge_item_name(e.text) in equipped_norms:
-                    return False
-                ex, ey = e.centre
-                if any(abs(m.centre[1] - ey) <= 0.06 and abs(m.centre[0] - ex) <= 0.25 for m in equipped_markers):
-                    return False
-                return True
-
-            item_candidates = [e for e in v.elements if _is_challenge_item_candidate(e)]
-            selected_el = next((e for e in item_candidates if e.state == "selected"), None)
-            recs = _recommended_challenge_p_items(st)
-            rec_norms = [_norm_challenge_item_name(r) for r in recs]
-
-            def _challenge_item_rank(e: El) -> tuple[int, float, float, float]:
-                ne = _norm_challenge_item_name(e.text)
-                for idx, rn in enumerate(rec_norms):
-                    if rn and (ne == rn or rn in ne or (len(ne) >= 3 and ne in rn)):
-                        return (1000 - idx * 50, 1.0, -round(e.centre[1], 2), -round(e.centre[0], 2))
-                nearby = " ".join(_clean(t) for t in (e.text, *_nearby_challenge_texts(e)))
-                if "+30" in nearby or "＋30" in nearby or "SSR" in nearby.upper():
-                    tier_score = 400.0
-                elif "+20" in nearby or "＋20" in nearby:
-                    tier_score = 300.0
-                elif "の教科書" in nearby or "+10" in nearby or "＋10" in nearby or re.search(r"(?<![A-Z])R(?![A-Z])", nearby.upper()):
-                    tier_score = 200.0
-                else:
-                    tier_score = 100.0 if e.kind in ("tile", "button") else 50.0
-                return (int(tier_score), tier_score, -round(e.centre[1], 2), -round(e.centre[0], 2))
-
-            chosen_el = max(item_candidates, key=_challenge_item_rank) if item_candidates else None
-            has_selected = selected_el is not None or "選択中" in joined_wizard
-            confirm_ready = (
-                confirm_btn is not None
-                and confirm_btn.state != "dim"
-                and (confirm_btn.state == "primary" or has_selected)
-            )
-            chosen_matches_selected = (
-                chosen_el is None
-                or selected_el is None
-                or _norm_challenge_item_name(chosen_el.text) == _norm_challenge_item_name(selected_el.text)
-            )
-            result["parsed"]["recommended_items"] = recs
-            result["parsed"]["candidates"] = [c.text for c in item_candidates[:6]]
-            result["parsed"]["confirm_ready"] = confirm_ready
-
-            if confirm_ready and confirm_btn is not None and (chosen_matches_selected or bool(st.setup_challenge_picking_item)):
-                picked_name = (
-                    selected_el.text
-                    if selected_el is not None
-                    else (st.setup_challenge_picking_item or (chosen_el.text if chosen_el is not None else ""))
-                ).strip()
-                st.setup_challenge_picking_item = ""
-                if picked_name and _norm_challenge_item_name(picked_name) not in equipped_norms:
-                    st.setup_challenge_equipped.append(picked_name)
-                st.setup_challenge_slot_idx += 1
-                if st.setup_challenge_slot_idx >= 3:
-                    st.setup_challenge_items_done = True
-                result["recommendation"] = {
-                    "action": "confirm_challenge_item",
-                    "step": step_tag,
-                    "pick": picked_name,
-                    "slot": st.setup_challenge_slot_idx,
-                }
-                result["planned_tap"] = {
-                    "label": confirm_btn.text,
-                    "point": list(confirm_btn.centre),
-                    "reason": f"confirm selected チャレンジPアイテム ({picked_name or confirm_btn.text})",
-                }
+            if cancel_btn is None:
+                result["recommendation"] = {"action": "stop_unexpected_picker", "step": step_tag}
                 return result
-            if chosen_el is not None:
-                st.setup_challenge_picking_item = chosen_el.text.strip()
-                result["recommendation"] = {
-                    "action": "select_challenge_item",
-                    "step": step_tag,
-                    "pick": chosen_el.text,
-                }
-                result["planned_tap"] = {
-                    "label": chosen_el.text,
-                    "point": list(chosen_el.centre),
-                    "reason": f"select recommended チャレンジPアイテム ({chosen_el.text})",
-                }
-                return result
-            st.setup_challenge_picking_item = ""
-            st.setup_challenge_items_done = True
-            if cancel_btn is not None:
-                result["recommendation"] = {"action": "cancel_challenge_item_picker", "step": step_tag}
-                result["planned_tap"] = {
-                    "label": cancel_btn.text,
-                    "point": list(cancel_btn.centre),
-                    "reason": "no more equippable チャレンジPアイテム; close picker",
-                }
-            else:
-                result["recommendation"] = {"action": "stop_challenge_items_done", "step": step_tag}
-            return result
-
-        if step_tag in ("support_picker", "memory_picker"):
-            confirm_btn = next(
-                (
-                    e
-                    for e in v.elements
-                    if e.kind in ("button", "text")
-                    and e.centre[1] >= 0.78
-                    and _clean(e.text) in (_clean("決定"), _clean("決定する"))
-                ),
-                None,
-            )
-            cancel_btn = next(
-                (
-                    e
-                    for e in v.elements
-                    if e.kind in ("button", "text")
-                    and e.centre[1] >= 0.78
-                    and "キャンセル" in _clean(e.text)
-                ),
-                None,
-            )
-            skip_slot_exact = _RENTAL_PICKER_SKIP_EXACT | {
-                _clean(w)
-                for w in (
-                    "サポートカード編成",
-                    "サポート編成",
-                    "サポートカード変更",
-                    "サポート変更",
-                    "サポート選択",
-                    "メモリー編成",
-                    "メモリー変更",
-                    "メモリー選択",
-                    "編成詳細",
-                    "絞り込み",
-                    "絞込",
-                    "編成中",
-                    "レンタル中",
-                    "上限解放",
-                    "所持",
-                    "SSR",
-                    "SR",
-                    "R",
-                    "プラン不一致",
-                    "プラ不一致",
-                    "不一致",
-                    "一致",
-                    "Lv順",
-                    "Lv降順",
-                    "Lv昇順",
-                    "LV順",
-                    "LV降順",
-                    "LV昇順",
-                    "レアリティ",
-                    "スクロール",
-                )
+            result["recommendation"] = {"action": "cancel_setup_picker", "step": step_tag}
+            result["planned_tap"] = {
+                "label": cancel_btn.text,
+                "point": list(cancel_btn.centre),
+                "reason": f"leave the {step_tag} unchanged (only the slot-20 writer picks)",
             }
-            bad_badges = [
-                e
-                for e in v.elements
-                if any(tok in _clean(e.text) for tok in ("編成中", "レンタル中"))
-                or _has_plan_mismatch(e.text)
-            ]
-
-            def _is_tried_slot(cx: float, cy: float) -> bool:
-                return any(
-                    abs(px - cx) <= 0.06 and abs(py - cy) <= 0.06
-                    for px, py in st.setup_picker_tried_slots
-                )
-
-            def _is_titled_grid_card(e: El) -> bool:
-                if e.kind not in ("tile", "button", "text") or e.state == "dim":
-                    return False
-                if e.kind == "tile" and e.tile_class in ("card", "item", "drink"):
-                    return False
-                cx, cy = e.centre
-                # Grid-only selectable region: exclude top detail preview & toolbar (`cy < 0.50`) and footer (`cy > 0.84`).
-                if not (0.50 <= cy <= 0.84):
-                    return False
-                ct = _clean(e.text)
-                if (
-                    not ct
-                    or ct in skip_slot_exact
-                    or _RENTAL_PAGE_RE.match(ct)
-                    or re.fullmatch(r"[+\-＋]\d+", ct)
-                    or re.fullmatch(r"lv\s*(順|降順|昇順)?", ct, re.IGNORECASE)
-                ):
-                    return False
-                if any(bad in ct for bad in _RENTAL_PICKER_BAD_SUBSTRINGS):
-                    return False
-                if any(tok in ct for tok in ("編成中", "レンタル中")):
-                    return False
-                if _has_plan_mismatch(ct):
-                    return False
-                return True
-
-            def _is_eligible_slot_card(e: El) -> bool:
-                if not _is_titled_grid_card(e):
-                    return False
-                cx, cy = e.centre
-                if _is_tried_slot(cx, cy):
-                    return False
-                if any(abs(b.centre[1] - cy) <= 0.10 and abs(b.centre[0] - cx) <= 0.16 for b in bad_badges):
-                    return False
-                return True
-
-            def _nearby_slot_texts(el: El) -> list[str]:
-                ex, ey = el.centre
-                return [
-                    o.text
-                    for o in v.elements
-                    if o is not el and abs(o.centre[1] - ey) <= 0.08 and abs(o.centre[0] - ex) <= 0.22
-                ]
-
-            if st.setup_picker_selected and (confirm_btn is None or confirm_btn.state == "dim"):
-                # Previous tap did not enable `決定` (e.g. already-equipped slot); advance to next slot.
-                st.setup_picker_selected = False
-                if st.setup_picker_last_pick_pt is not None:
-                    st.setup_picker_tried_slots.append(st.setup_picker_last_pick_pt)
-                    st.setup_picker_last_pick_pt = None
-
-            slot_candidates = sorted(
-                (e for e in v.elements if _is_eligible_slot_card(e)),
-                key=lambda e: _score_setup_slot_card(e, _nearby_slot_texts(e), target_plan=st.plan),
-                reverse=True,
-            )
-            confirm_ready = (
-                bool(st.setup_picker_selected)
-                and confirm_btn is not None
-                and confirm_btn.state != "dim"
-            )
-            result["parsed"]["confirm_ready"] = confirm_ready
-            result["parsed"]["candidates"] = [c.text for c in slot_candidates[:6]]
-            is_mem = step_tag == "memory_picker"
-            plan_filter_btn = next(
-                (
-                    e
-                    for e in v.elements
-                    if e.kind in ("button", "text")
-                    and e.state != "dim"
-                    and "lv" not in _clean(e.text).lower()
-                    and (
-                        any(tok in _clean(e.text) for tok in ("プラン適正", "プ適正"))
-                        or (_clean(e.text) == "プ正" and e.centre[1] >= 0.74)
-                    )
-                ),
-                None,
-            )
-            has_titled_grid_cards = any(_is_titled_grid_card(e) for e in v.elements)
-            grid_fallback_pt: tuple[float, float] | None = None
-            if not slot_candidates and not has_titled_grid_cards:
-                grid_centers: tuple[tuple[float, float], ...] = (
-                    (0.19, 0.57),
-                    (0.50, 0.57),
-                    (0.81, 0.57),
-                    (0.19, 0.70),
-                    (0.50, 0.70),
-                    (0.81, 0.70),
-                )
-                grid_fallback_pt = next(
-                    (
-                        (gx, gy)
-                        for gx, gy in grid_centers
-                        if not _is_tried_slot(gx, gy)
-                        and not any(
-                            abs(b.centre[0] - gx) <= 0.15 and abs(b.centre[1] - gy) <= 0.07
-                            for b in bad_badges
-                        )
-                    ),
-                    None,
-                )
-            if confirm_ready and confirm_btn is not None:
-                st.setup_picker_selected = False
-                st.setup_picker_last_pick_pt = None
-                result["recommendation"] = {
-                    "action": "confirm_memory" if is_mem else "confirm_support",
-                    "step": step_tag,
-                }
-                result["planned_tap"] = {
-                    "label": confirm_btn.text,
-                    "point": list(confirm_btn.centre),
-                    "reason": f"confirm selected {'memory' if is_mem else 'support'} card (決定)",
-                }
-            elif slot_candidates:
-                pick = slot_candidates[0]
-                st.setup_picker_selected = True
-                st.setup_picker_last_pick_pt = (float(pick.centre[0]), float(pick.centre[1]))
-                result["recommendation"] = {
-                    "action": "select_memory_card" if is_mem else "select_support_card",
-                    "step": step_tag,
-                    "pick": pick.text,
-                }
-                result["planned_tap"] = {
-                    "label": pick.text,
-                    "point": list(pick.centre),
-                    "reason": f"select compatible {'memory' if is_mem else 'support'} card ({pick.text})",
-                }
-            elif not st.setup_picker_plan_filtered and plan_filter_btn is not None:
-                st.setup_picker_plan_filtered = True
-                st.setup_picker_tried_slots.clear()
-                st.setup_picker_selected = False
-                st.setup_picker_last_pick_pt = None
-                result["recommendation"] = {
-                    "action": "filter_memory_picker_plan" if is_mem else "filter_support_picker_plan",
-                    "step": step_tag,
-                }
-                result["planned_tap"] = {
-                    "label": plan_filter_btn.text,
-                    "point": list(plan_filter_btn.centre),
-                    "reason": f"toggle {plan_filter_btn.text} to show plan-compatible {'memories' if is_mem else 'support cards'}",
-                }
-            elif grid_fallback_pt is not None:
-                gx, gy = grid_fallback_pt
-                st.setup_picker_selected = True
-                st.setup_picker_last_pick_pt = (gx, gy)
-                grid_label = f"grid({gx:.2f},{gy:.2f})"
-                result["recommendation"] = {
-                    "action": "select_memory_card" if is_mem else "select_support_card",
-                    "step": step_tag,
-                    "pick": grid_label,
-                }
-                result["planned_tap"] = {
-                    "label": grid_label,
-                    "point": [gx, gy],
-                    "reason": f"grid-cell fallback select {'memory' if is_mem else 'support'} card at {grid_label}",
-                }
-            elif st.setup_picker_scrolls < 5:
-                st.setup_picker_scrolls += 1
-                st.setup_picker_tried_slots.clear()
-                st.setup_picker_selected = False
-                st.setup_picker_last_pick_pt = None
-                result["recommendation"] = {
-                    "action": "scroll_memory_picker" if is_mem else "scroll_support_picker",
-                    "step": step_tag,
-                    "scroll": st.setup_picker_scrolls,
-                }
-                result["planned_tap"] = {
-                    "label": "スクロール",
-                    "point": [0.50, 0.78],
-                    "drag_to": [0.50, 0.48],
-                    "reason": f"scroll {step_tag} grid down to reveal compatible cards ({st.setup_picker_scrolls}/5)",
-                }
-            elif cancel_btn is not None:
-                result["recommendation"] = {
-                    "action": "cancel_memory_picker" if is_mem else "cancel_support_picker",
-                    "step": step_tag,
-                }
-                result["planned_tap"] = {
-                    "label": cancel_btn.text,
-                    "point": list(cancel_btn.centre),
-                    "reason": f"no compatible {'memory' if is_mem else 'support'} card found; cancel",
-                }
             return result
 
         if step_tag == "rental_picker":
@@ -5400,19 +4934,33 @@ def scout_scene(
                     return False
                 return True
 
+            # A friend's card flagged プラン不一致 (live 2026-12-12: the top row, preselected) is never taken:
+            # drop every candidate whose row (from its line down to the next row) carries the badge.
+            mismatch_ys = [e.centre[1] for e in v.elements if _has_plan_mismatch(e.text, allow_single_char=False)]
+
+            follow_ys = sorted(e.centre[1] for e in v.elements if "フォロ" in _clean(e.text))
+
+            def _row_of(y: float) -> int:
+                return sum(1 for fy in follow_ys if fy <= y + 0.01)
+
+            def _row_mismatched(e: El) -> bool:
+                if follow_ys:
+                    return any(_row_of(my) == _row_of(e.centre[1]) for my in mismatch_ys)
+                return any(0.0 <= my - e.centre[1] <= 0.07 or abs(my - e.centre[1]) <= 0.025 for my in mismatch_ys)
+
             card_candidates = sorted(
-                (e for e in v.elements if _is_eligible_rental_el(e)),
+                (e for e in v.elements if _is_eligible_rental_el(e) and not _row_mismatched(e)),
                 key=lambda e: (round(e.centre[1], 2), round(e.centre[0], 2)),
             )
-            has_selected_card = any(e.state == "selected" for e in card_candidates) or "選択中" in joined_wizard
             confirm_ready = (
                 confirm_btn is not None
                 and confirm_btn.state != "dim"
-                and (confirm_btn.state == "primary" or has_selected_card)
+                and st.setup_rental_picked
             )
             result["parsed"]["confirm_ready"] = confirm_ready
             result["parsed"]["candidates"] = [c.text for c in card_candidates[:6]]
             if confirm_ready and confirm_btn is not None:
+                st.setup_rental_picked = False
                 result["recommendation"] = {"action": "confirm_rental", "step": step_tag}
                 result["planned_tap"] = {
                     "label": confirm_btn.text,
@@ -5421,6 +4969,7 @@ def scout_scene(
                 }
             elif card_candidates:
                 pick = card_candidates[0]
+                st.setup_rental_picked = True
                 result["recommendation"] = {
                     "action": "select_rental_card",
                     "step": step_tag,
@@ -5432,16 +4981,10 @@ def scout_scene(
                     "reason": f"select top friend rental card ({pick.text})",
                 }
             else:
-                fallback_pt = RENTAL_LIVE_FIRST_CARD_POINT if has_friend_list_layout else RENTAL_FIRST_CARD_POINT
                 result["recommendation"] = {
-                    "action": "select_rental_card",
+                    "action": "stop_no_rental_card",
                     "step": step_tag,
-                    "pick": "top_rental_card",
-                }
-                result["planned_tap"] = {
-                    "label": "レンタルカード",
-                    "point": list(fallback_pt),
-                    "reason": "select top friend rental card (grid fallback)",
+                    "reason": "no friend card of the idol's plan found on screen",
                 }
             return result
 
@@ -5527,17 +5070,33 @@ def scout_scene(
                         "preset": preset_index,
                         "target_preset": f"{target_slot}/{total_slots}",
                     }
+                    swipe = _preset_swipe(v, step_tag == "step3_memory", prev=use_prev)
+                    if swipe is None:
+                        result["recommendation"] = {
+                            "action": "stop_no_matching_preset",
+                            "step": step_tag,
+                            "reason": "preset_grid_not_found",
+                            "preset": preset_index,
+                        }
+                        return result
                     result["planned_tap"] = {
                         "label": "‹ 前の編成" if use_prev else "次の編成 ›",
-                        "point": list(SETUP_PRESET_PREV_SWIPE_START if use_prev else SETUP_PRESET_SWIPE_START),
-                        "drag_to": list(SETUP_PRESET_PREV_SWIPE_END if use_prev else SETUP_PRESET_SWIPE_END),
+                        "point": list(swipe[0]),
+                        "drag_to": list(swipe[1]),
                         "reason": f"swipe preset carousel toward {target_slot}/{total_slots} from {preset_index} ({step_tag})",
                     }
                     return result
 
-                # Verified on target slot 20/20: safe to fill rental, empty slots, and replace mismatched cards.
+                # Verified on target slot 20/20. The own slots are written only by the slot-20 writer
                 st.setup_preset_cycles.pop(step_tag, None)
                 st.setup_presets_checked.pop(step_tag, None)
+                if not st.slot20_done.get(step_tag):
+                    result["recommendation"] = {
+                        "action": "write_slot20",
+                        "step": step_tag,
+                        "preset": preset_index,
+                    }
+                    return result
                 if rental_slot is not None:
                     result["parsed"]["empty_rental_slot"] = True
                     result["recommendation"] = {"action": "open_rental_picker", "step": step_tag}
@@ -5547,104 +5106,17 @@ def scout_scene(
                         "reason": f"open empty friend rental slot on {preset_index} ({step_tag})",
                     }
                     return result
-
-                is_mem_step = step_tag == "step3_memory"
-                picker_action = "open_memory_picker" if is_mem_step else "open_support_picker"
-                slot_prefix = "メモリー" if is_mem_step else "サポート"
-                slot_pts = STEP3_MEMORY_SLOT_POINTS if is_mem_step else STEP2_SUPPORT_SLOT_POINTS
-                filled_count = sum(1 for pt in slot_pts if _slot_has_filled_card(v, pt[0], pt[1]))
-                if filled_count > st.setup_slot_filled_count.get(step_tag, 0):
-                    st.setup_slot_fill_attempts[step_tag] = 0
-                    st.setup_slot_filled_count[step_tag] = filled_count
-
                 if has_plan_mismatch:
                     result["parsed"]["plan_mismatch"] = True
-                    attempts = st.setup_slot_fill_attempts.get(step_tag, 0)
-                    if attempts >= 24:
-                        result["recommendation"] = {
-                            "action": "stop_no_matching_preset",
-                            "step": step_tag,
-                            "reason": "plan_mismatch",
-                            "plan": st.plan,
-                            "preset": preset_index,
-                        }
-                        return result
-                    st.setup_slot_fill_attempts[step_tag] = attempts + 1
-                    tap_pt = (
-                        list(mismatch_el.centre)
-                        if mismatch_el is not None
-                        else list(slot_pts[attempts % len(slot_pts)])
-                    )
-                    tap_lbl = mismatch_el.text if mismatch_el is not None else f"{slot_prefix}{(attempts % len(slot_pts)) + 1}"
                     result["recommendation"] = {
-                        "action": picker_action,
+                        "action": "stop_no_matching_preset",
                         "step": step_tag,
                         "reason": "plan_mismatch",
+                        "plan": st.plan,
                         "preset": preset_index,
                     }
-                    result["planned_tap"] = {
-                        "label": tap_lbl,
-                        "point": tap_pt,
-                        "reason": f"replace mismatched {step_tag} card on {preset_index}",
-                    }
                     return result
-
-                next_stuck = bool(
-                    preset_index is not None
-                    and st.setup_next_stuck_on_preset.get(step_tag) == preset_index
-                )
-                all_slots_filled = filled_count >= len(slot_pts)
-                next_not_primary = next_el is None or next_el.state != "primary"
-                next_dim = (
-                    (next_el is not None and next_el.state == "dim")
-                    or next_stuck
-                    or (not all_slots_filled and next_not_primary)
-                )
-                attempts = st.setup_slot_fill_attempts.get(step_tag, 0)
-                empty_slot = _find_empty_setup_slot(
-                    v,
-                    is_mem_step=is_mem_step,
-                    next_dim=next_dim,
-                    attempts=attempts,
-                    last_slot_idx=st.setup_last_slot_idx.get(step_tag),
-                )
-                if empty_slot is not None:
-                    slot_label, slot_pt, slot_reason, slot_idx = empty_slot
-                    if slot_reason == "empty_slot":
-                        result["parsed"]["empty_slot"] = True
-                    elif slot_reason == "empty_preset":
-                        result["parsed"]["empty_memory_preset"] = True
-                    else:
-                        result["parsed"]["next_disabled"] = True
-                    if next_stuck:
-                        result["parsed"]["next_stuck"] = True
-                        st.setup_next_stuck_on_preset.pop(step_tag, None)
-                    if attempts >= 24:
-                        result["recommendation"] = {
-                            "action": "stop_no_matching_preset",
-                            "step": step_tag,
-                            "reason": "empty_slot_loop" if slot_reason == "empty_slot" else slot_reason,
-                            "plan": st.plan,
-                            "preset": preset_index,
-                        }
-                        return result
-                    st.setup_slot_fill_attempts[step_tag] = attempts + 1
-                    if slot_idx is not None:
-                        st.setup_last_slot_idx[step_tag] = slot_idx
-                    result["recommendation"] = {
-                        "action": picker_action,
-                        "step": step_tag,
-                        "reason": slot_reason,
-                        "preset": preset_index,
-                    }
-                    result["planned_tap"] = {
-                        "label": slot_label,
-                        "point": list(slot_pt),
-                        "reason": f"fill empty {step_tag} slot on {preset_index} ({slot_reason})",
-                    }
-                    return result
-
-                if next_dim:
+                if next_el is None or next_el.state == "dim":
                     result["parsed"]["next_disabled"] = True
                     result["recommendation"] = {
                         "action": "stop_no_matching_preset",
@@ -5654,11 +5126,6 @@ def scout_scene(
                         "preset": preset_index,
                     }
                     return result
-
-                st.setup_slot_fill_attempts.pop(step_tag, None)
-                st.setup_slot_filled_count.pop(step_tag, None)
-                st.setup_last_slot_idx.pop(step_tag, None)
-                st.setup_next_stuck_on_preset.pop(step_tag, None)
             elif st.target_preset is not None:
                 if rental_slot is not None:
                     result["parsed"]["empty_rental_slot"] = True
@@ -6960,6 +6427,95 @@ async def produce_scout(r: Run) -> str:
     return f"scout: {screen} -> {detail}"
 
 
+LOADOUT_DEFAULT = Path("produce") / "loadout.json"
+
+
+def _loadout_path(arg: str, data_dir: Path) -> Path | None:
+    """`loadout=auto` → `$GK_DATA/produce/loadout.json`; `keep` → None (keep preset 20 as it is); else a path."""
+    if arg == "keep":
+        return None
+    p = data_dir / LOADOUT_DEFAULT if arg in ("", "auto") else Path(arg)
+    return p if p.is_absolute() else (data_dir / p)
+
+
+async def _slot20_hook(
+    r: Run,
+    guard: ProduceGuard,
+    state: ProduceState,
+    report: dict[str, Any],
+    v: View,
+    loadout_arg: str,
+    data_dir: Path,
+    dry_run: bool,
+) -> str | None:
+    """Run the slot-20 writer when the setup reaches it (docs/architecture.md, Slot 20 writer):
+    the Challenge P-items on step 2 (Legend), then `write_slot20` on step 2 / step 3 of preset 20.
+    Returns what it did (the loop then reads a fresh scene), or None. Raises `slot20.Stop`."""
+    step = str((report.get("parsed") or {}).get("step") or "")
+    rec = report.get("recommendation") or {}
+    scene = _view_to_scene(v)
+    raw = getattr(getattr(r, "service", None), "scene_raw", None)
+    if isinstance(raw, dict) and raw.get("ts") == v.ts:
+        scene = raw
+    say = lambda text: r.step(text)  # noqa: E731
+    if (
+        step == "step2_support"
+        and state.difficulty == "legend"
+        and not state.setup_challenge_items_done
+        and slot20.challenge_panel(scene) is not None
+    ):
+        recs = _recommended_challenge_p_items(state)
+        info = produce_master.idol_plan(state.idol) if state.idol else None
+        order = list(info.stat_bias) if info and info.stat_bias else ["vi", "da", "vo"]
+        if dry_run:
+            await r.step(f"dry_run: would equip Challenge P-items (recommended {', '.join(recs)}; stat order {order})")
+            state.setup_challenge_items_done = True
+            return "challenge_dry_run"
+        w = slot20.Writer(r, guard, state.plan, log_step=say)
+        state.setup_challenge_equipped = await w.equip_challenge(scene, recs, order)
+        state.setup_challenge_items_done = True
+        return "challenge_equipped"
+    if rec.get("action") != "write_slot20" or step not in ("step2_support", "step3_memory"):
+        return None
+    path = _loadout_path(loadout_arg, data_dir)
+    if path is None:
+        await r.step(f"loadout=keep: preset 20 kept as it is on {step}")
+        state.slot20_done[step] = True
+        return "slot20_kept"
+    if not path.exists():
+        raise slot20.Stop(
+            f"no loadout winner at {path}: run `produce_sim --search-loadout --out {path}` "
+            "(docs/setup.md, Loadout search), or pass loadout=keep"
+        )
+    winner = slot20.load_winner(path, data_dir / "inventory")
+    problems = slot20.plan_problems(winner, state.plan)
+    if winner.idol and state.idol and _norm_idol_text(winner.idol) != _norm_idol_text(state.idol):
+        problems.append(f"the loadout is for {winner.idol}, this run is {state.idol}")
+    if problems:
+        raise slot20.Stop("plan guard refused the loadout: " + "; ".join(problems))
+    is_mem = step == "step3_memory"
+    targets = winner.memories if is_mem else winner.supports
+    names = [
+        f"#{m.get('idx')} {slot20.memory_card(m).get('name')}" if is_mem else f"{m.get('name')} Lv{m.get('level')}"
+        for m in targets
+    ]
+    if dry_run:
+        await r.step(f"dry_run: would write preset 20 {step}: {', '.join(names)}")
+        state.slot20_done[step] = True
+        return "slot20_dry_run"
+    await r.step(f"writing preset 20 {step} from {path.name}: {', '.join(names)}")
+    w = slot20.Writer(r, guard, state.plan, log_step=say)
+    if is_mem:
+        inv_mems = json.loads((data_dir / "inventory" / "memories.json").read_text())["memories"]
+        await w.write_memories(
+            scene, targets, inv_mems, lambda t: resolve.resolve("card", t, plan=state.plan) if t else None
+        )
+    else:
+        await w.write_supports(scene, targets, lambda t: resolve.resolve("support", t) if t else None)
+    state.slot20_done[step] = True
+    return "slot20_written"
+
+
 async def produce_play(r: Run) -> str:
     """Guarded state-machine loop driving a 定期公演『初』 produce run.
 
@@ -6975,6 +6531,7 @@ async def produce_play(r: Run) -> str:
     deals = max(4, int(r.args.get("deals", "16") or "16"))
     think = max(0.25, float(r.args.get("think", "1") or "1"))
     plan = str(r.args.get("plan", "") or "").strip()
+    loadout_arg = str(r.args.get("loadout", "auto") or "auto").strip()
     raw_target_preset = r.args.get("target_preset", 20)
     if raw_target_preset in (None, "", "none", "None", "0", 0):
         target_preset: int | None = None
@@ -7058,6 +6615,25 @@ async def produce_play(r: Run) -> str:
                 "recommendation": report["recommendation"],
                 "planned_tap": report["planned_tap"],
             }
+
+            if screen == "setup_wizard":
+                try:
+                    acted = await _slot20_hook(r, guard, state, report, v, loadout_arg, data_dir, dry_run)
+                except slot20.Stop as e:
+                    msg = f"stopped safely: slot 20 setup: {e}"
+                    event["slot20_stop"] = str(e)
+                    state.status = "stopped"
+                    state.history.append(event)
+                    state.guard_audit = list(guard.audit_log)
+                    save_run(data_dir, state, event)
+                    await r.step(f"step {step_idx}: {msg}", "error")
+                    return msg
+                if acted:
+                    event["slot20"] = acted
+                    state.history.append(event)
+                    save_run(data_dir, state, event)
+                    prev_sig = None
+                    continue
 
             if screen == "unknown":
                 result_wait_streak = 0
@@ -7647,6 +7223,14 @@ async def produce_play(r: Run) -> str:
                         f"stopped safely: no matching {plan_name} preset on {step_name} "
                         f"({stop_reason}); checked {len(checked) or 1} preset(s): {checked_str}"
                     )
+                    state.status = "stopped"
+                    state.history.append(event)
+                    state.guard_audit = list(guard.audit_log)
+                    save_run(data_dir, state, event)
+                    await r.step(f"step {step_idx}: {msg}", "error")
+                    return msg
+                if rec_action in ("stop_challenge_items_missing", "stop_no_rental_card", "stop_unexpected_picker"):
+                    msg = f"stopped safely on {rec.get('step') or screen}: {rec.get('reason') or rec_action}"
                     state.status = "stopped"
                     state.history.append(event)
                     state.guard_audit = list(guard.audit_log)

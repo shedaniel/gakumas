@@ -243,6 +243,8 @@ const CARD_POPUP_EFFECT_PHRASES: &[&str] = &[
 
 const SETUP_MODAL_TITLES: &[&str] = &[
     "レンタル可能",
+    "メモリー編成確認",
+    "キャンセル確認",
     "ボイス再生確認",
     "コミュ早送り設定",
     "演出スキップ設定",
@@ -3226,7 +3228,18 @@ fn has_plv_token(text: &str) -> bool {
     false
 }
 
+fn is_memory_picker_header(items: &[SceneItem], joined: &str) -> bool {
+    let (has_cancel, has_confirm) = has_picker_bottom_cancel_confirm(items);
+    (has_cancel || has_confirm)
+        && !items.iter().any(|e| e.kind == "dialog")
+        && (joined.contains(&clean_text("所持メモリー")) || joined.contains(&clean_text("獲得可能")))
+        && !joined.contains(&clean_text("フォロー"))
+}
+
 fn detect_rental_picker_title(items: &[SceneItem], joined: &str) -> Option<String> {
+    if is_memory_picker_header(items, joined) {
+        return None;
+    }
     if joined.contains("レンタル可能")
         || joined.contains("フォロー確認")
         || joined.contains("フォローする")
@@ -3365,6 +3378,7 @@ fn detect_challenge_item_picker(items: &[SceneItem], joined: &str) -> Option<Str
         "スキルカード獲得",
         "相談を終了",
         "相談終了",
+        "保存せず",
     ]
     .iter()
     .any(|&w| joined.contains(&clean_text(w)))
@@ -3472,6 +3486,9 @@ fn detect_memory_picker_title(items: &[SceneItem], joined: &str) -> Option<Strin
             .any(|&w| joined.contains(&clean_text(w)))
     {
         return None;
+    }
+    if is_memory_picker_header(items, joined) {
+        return Some("メモリー選択".to_string());
     }
     let has_rental_or_friend = [
         "レンタル",
@@ -3985,6 +4002,15 @@ pub fn inspect_produce_screen(
                     || (e.kind == "dialog" && ct.contains(&cw))
             });
             if matched && !modal_hits.iter().any(|h| h == w) {
+                modal_hits.push(w.to_string());
+            }
+        } else if w == "レンタル可能" {
+            if items.iter().any(|e| clean_text(&e.text) == clean_text(w)) {
+                modal_hits.push(w.to_string());
+            }
+        } else if w == "キャンセル確認" {
+            // 「キャンセル確認 / チャレンジPアイテムの選択状態を保存せずに戻ります」 over a setup picker.
+            if joined.contains(&clean_text(w)) && joined.contains(&clean_text("保存せず")) {
                 modal_hits.push(w.to_string());
             }
         } else if joined.contains(&clean_text(w)) {
