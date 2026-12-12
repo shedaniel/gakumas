@@ -3341,9 +3341,14 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
                 await nap(r, 0.18)
                 continue
             observation = (hud["turns_left"], hud["score"])
-            # A utility card can have no separate pre-play meter. Only compare known values.
+            # A selected preview can hide CLEAR/PERFECT and includes pending costs.
+            # Require the same turn and pre-play countdown, then trust two stable
+            # unselected reads of the actual goal, score and resources.
             if preview is not None and (preview[0] != observation[0] or (
-                    preview[1] is not None and preview[1] != observation[1])):
+                    not hud["select"] and preview[1] is not None
+                    and not any(target and target - observation[1] == preview[1]
+                                for target in (r.road_lesson.get("clear_score"),
+                                               r.road_lesson.get("perfect_score"))))):
                 from gk.agent.actions import Failed
 
                 raise Failed(f"lesson HUD disagrees after deselection: {preview} vs {observation}")
@@ -3351,7 +3356,7 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
                 if preview is not None:
                     await nap(r, 0.18)
                     continue
-                preview = observation
+                preview = (observation[0], hud.get("before_left"))
                 await r.poke(*hud["deselect"])
                 await nap(r, 0.45)
                 last, loose = None, []

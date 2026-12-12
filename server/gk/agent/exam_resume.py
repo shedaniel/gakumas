@@ -86,6 +86,28 @@ def preview(frame, view, deck):
                     and abs(e.centre[0]*frame.shape[1]-marker[0]) < .10*w
                     and e.centre[1]*frame.shape[0] > marker[1]):
                 matches.add(card)
+    if not matches:
+        # The upgrade badge can bisect the lifted title into two OCR fragments.
+        # Require an exact known title on the detail, SELECT in the same slot,
+        # and a distinct name prefix and upgraded suffix on the raised card.
+        def xy(e):
+            return e.centre[0]*frame.shape[1], e.centre[1]*frame.shape[0]
+        labels = [e for e in view.elements if e.text == "SELECT"
+                  and abs(xy(e)[0]-marker[0]) < .10*w and xy(e)[1] > marker[1]]
+        if len(labels) == 1:
+            sx, sy = xy(labels[0])
+            parts = sorted((xy(e)[0], e.text) for e in view.elements
+                           if e.kind in ("text", "button") and e.text
+                           and abs(xy(e)[0]-sx) < .18*w and 0 < sy-xy(e)[1] < .09*w)
+            if len(parts) == 2 and parts[0][0] < sx < parts[1][0]:
+                prefix, suffix = (part[1] for part in parts)
+                for key in candidates:
+                    name = resolve.rules_canonical("card", key)
+                    if (name and name.endswith("+") and name[:-1] in owned
+                            and len(prefix) >= 2 and len(suffix) >= 3 and suffix.endswith("+")
+                            and name.startswith(prefix) and name.endswith(suffix)
+                            and abs(len(name)-len(prefix)-len(suffix)) <= 2):
+                        matches.add(name)
     if len(matches) != 1:
         return None
     title = matches.pop()
