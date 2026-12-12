@@ -2038,6 +2038,7 @@ class ProduceState:
     # One-use evidence for the very next frame. Never restored across sessions.
     pending_reroll: tuple[float, int | None] | None = None
     last_week_pick: dict[str, Any] | None = None
+    pending_delete: tuple[str, str, float] | None = None  # target, expected next control, scene timestamp
     last_change_pick_base: str | None = None
     last_change_pick_point: tuple[float, float] | None = None
     resume_lesson: dict[str, Any] | None = None
@@ -2851,8 +2852,21 @@ def _plan_deck_removal_pick(
     dp = parse_change_pick(v) if is_change else parse_delete_pick(v)
     cancel_el = dp.skip_el
     result["parsed"] = dp.to_dict()
-    eval_cfg = _picker_eval_state_cfg(st, dp.candidates)
-    cand_names = list(dict.fromkeys(c.name for c in dp.selectable_candidates))
+    visible = dp.candidates
+    selectable = dp.selectable_candidates
+    if not is_change:
+        # An icon match can yield an impossible off-plan card. Keep it in the raw
+        # parse for diagnosis without feeding it to either deck sync or pricing.
+        plan = st.resolve_plan()
+        db = rulelang.card_db()
+        rejected = {c.name for c in visible if plan and not slot20.plan_allows(
+            plan, (db.get(c.name) or db.get(resolve.card_key(c.name)) or {}).get("plan")
+        )}
+        result["parsed"]["incompatible_tiles"] = sorted(rejected)
+        visible = [c for c in visible if c.name not in rejected]
+        selectable = [c for c in selectable if c.name not in rejected and c.el.state != "dim"]
+    eval_cfg = _picker_eval_state_cfg(st, visible)
+    cand_names = list(dict.fromkeys(c.name for c in selectable))
     confirm_ready = dp.confirm_enabled
 
     ranked: list[produce_pick.PickEval] | None = None
@@ -2960,7 +2974,7 @@ def _plan_deck_removal_pick(
                 "reason": "skip card change" if is_change else "skip card deletion",
             }
         else:
-            chosen = next((c for c in dp.selectable_candidates if c.name == best.candidate), None)
+            chosen = next((c for c in selectable if c.name == best.candidate), None)
             if chosen is not None:
                 if is_change:
                     st.last_change_pick_base = _base_card_name(chosen.name)
@@ -3583,7 +3597,33 @@ def _reward_line(v: View, report: Mapping[str, Any]) -> El | None:
 
 async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, guard: ProduceGuard) -> dict[str, Any]:
     report = scout_scene(v, state, deals=deals, guard=guard)
-    if (report["recommendation"] or {}).get("kind") != "locate_selected":
+    previous, state.pending_delete = state.pending_delete, None
+    rec = report.get("recommendation") or {}
+    preview = report["screen"] == "delete_pick" and rec.get("action") == "confirm_delete"
+    modal = report["screen"] == "setup_modal" and rec.get("modal") == "スキルカード削除確認"
+    if preview or modal:
+        # Only an immediately preceding guarded tap can authorize the next stage.
+        # A selected tile alone is ambiguous because the icon and title may disagree.
+        expected = "preview" if preview else "modal"
+        ok = bool(previous and previous[1] == expected and 0 < v.ts - previous[2] <= 30)
+        if previous and preview:
+            name = report["parsed"].get("selected_name")
+            ok = bool(ok and name and name not in report["parsed"].get("incompatible_tiles", ())
+                      and resolve.card_key(name) == resolve.card_key(previous[0])
+                      and any(e.kind == "text" and _clean(e.text) == _clean(name) for e in v.elements))
+        if previous and modal:
+            db = rulelang.card_db()
+            names = [e.text for e in v.elements if e.kind in ("text", "tile") and e.text in db]
+            label = _clean(str((report.get("planned_tap") or {}).get("label") or ""))
+            ok = (ok and label in ("削除", "決定", "はい", "OK")
+                  and all(resolve.card_key(name) == resolve.card_key(previous[0]) for name in names))
+        if not ok:
+            report["planned_tap"] = None
+            report["recommendation"] = {"action": "wait_delete", "reason": "Unverified card deletion target"}
+            return report
+        if modal and previous:
+            rec["delete"] = previous[0]
+    if rec.get("kind") != "locate_selected":
         # Offline planners also describe legacy guessed targets. No guessed point
         # can become a tap in either live procedure, even on a known screen.
         tap = report.get("planned_tap")
@@ -7565,11 +7605,14 @@ async def produce_play(r: Run) -> str:
                             state.consult_last_upgrade_slot = None
                             state.consult_skip_actions.add("upgrade")
                     elif screen == "delete_pick":
-                        if rec.get("action") == "confirm_delete" and rec.get("delete"):
-                            if state.delete_card(str(rec["delete"])):
-                                state.consult_delete_count += 1
+                        if rec.get("delete"):
+                            phase = "modal" if rec.get("action") == "confirm_delete" else "preview"
+                            state.pending_delete = (str(rec["delete"]), phase, v.ts)
                         elif rec.get("action") == "cancel_delete":
                             state.consult_skip_actions.add("delete")
+                    elif screen == "setup_modal" and rec.get("modal") == "スキルカード削除確認" and rec.get("delete"):
+                        if state.delete_card(str(rec["delete"])):
+                            state.consult_delete_count += 1
                     elif screen == "change_pick":
                         if rec.get("action") == "confirm_change" and rec.get("change"):
                             state.delete_card(str(rec["change"]))

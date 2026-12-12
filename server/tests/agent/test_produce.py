@@ -3331,8 +3331,8 @@ def test_week14_turn_end_confirm_modal_and_garbled_clear_hud():
 def test_week17_delete_pick_syncs_visible_deck_and_confirms_bottom_delete():
     """Regression for live `48_week17_delete_pick.jpg`:
     1. Mid-run resumed `ProduceState` with a stale synthetic starter deck (`アピールの基本` x2)
-       must sync `st.deck` from the 20 real visible `tile` cards on `delete_pick`, evaluate all
-       visible cards instead of filtering down to stale starter cards, and select a real visible
+       must sync `st.deck` from compatible candidates among the 20 visible `tile` cards,
+       exclude conflicting icon matches, and select a real visible
        card to delete (not `キャンセル`).
     2. Once a card is selected and bottom `削除` becomes enabled (`state != "dim"`), tap bottom
        `削除` to confirm; any follow-up `スキルカード削除確認` modal is confirmed via `setup_modal`.
@@ -3394,7 +3394,11 @@ def test_week17_delete_pick_syncs_visible_deck_and_confirms_bottom_delete():
     rep1 = produce.scout_scene(step1_unselected, st, deals=16)
     assert rep1["screen"] == "delete_pick"
     assert len(rep1["parsed"]["candidates"]) == 20
-    assert len(st.deck) == 20
+    # Two low-confidence icons are impossible for this plan. Neither can become a tap.
+    assert set(rep1["parsed"]["incompatible_tiles"]) == {"成長痛+", "待ち望んだ瞬間"}
+    assert len(st.deck) == 18
+    assert not {"成長痛+", "待ち望んだ瞬間"}.intersection(st.deck)
+    assert not {"成長痛+", "待ち望んだ瞬間"}.intersection(r["candidate"] for r in rep1["recommendation"]["ranked"])
     assert "アピールの基本" not in st.deck
     assert rep1["recommendation"]["delete"] is not None
     assert rep1["recommendation"]["delete"] != "待ち望んだ瞬間"
@@ -8539,3 +8543,59 @@ def test_drink_ranker_scores_each_distinct_replacement_in_full_inventory():
             assert held[pick.replace_slot] == pick.replaced
             expected[pick.replace_slot] = pick.candidate
         assert list(pick.resulting_drinks) == expected
+
+
+def test_delete_requires_matching_preview_and_immediate_confirmation(tmp_path, monkeypatch):
+    def rank(cfg, candidates, **kwargs):
+        assert "待ち望んだ瞬間" not in candidates
+        assert "成長痛+" not in candidates
+        assert "思考の基本" not in candidates  # dim
+        return [produce_pick.PickEval("ステップの基本", 110, 10, .75, 1)]
+
+    monkeypatch.setattr(produce_pick, "rank_deletions", rank)
+    def grid(preview, ts):
+        return _view(
+            _el("button", "削除", .01, .02),
+            _el("button", "キャンセル", .12, .88, state="secondary"),
+            _el("button", "削除", .52, .88, state="secondary" if preview else "dim"),
+            _el("text", preview or "スキルカードが選択されていません", .3, .14),
+            _el("tile", "ステップの基本", .11, .35, .16, .09),
+            _el("tile", "待ち望んだ瞬間", .31, .35, .16, .09),
+            _el("tile", "成長痛+", .52, .35, .16, .09),
+            _el("tile", "思考の基本", .72, .35, .16, .09, state="dim"),
+            ts=ts,
+        )
+    def modal(name):
+        return _view(
+            _el("dialog", "スキルカード削除確認", .05, .3, .9, .45),
+            _el("text", name, .2, .42),
+            _el("text", "相談 所持Pポイント 350", .2, .58),
+            _el("button", "キャンセル", .12, .8, state="secondary"),
+            _el("button", "削除", .52, .8, state="primary"),
+            ts=3,
+        )
+    good = grid("ステップの基本", 2)
+    valid = modal("ステップの基本")
+    for i, (screens, expected) in enumerate([
+        ([grid(None, 1), good, valid], ["ステップの基本", "削除", "削除"]),
+        ([grid(None, 1), grid("ステップの基本+", 2)], ["ステップの基本"]),
+        ([grid(None, 1), grid("待ち望んだ瞬間", 2)], ["ステップの基本"]),
+        ([grid(None, 1), grid("ステップの基本", 1)], ["ステップの基本"]),
+        ([grid(None, 1), good, modal("思考の基本")], ["ステップの基本", "削除"]),
+        ([good, valid], []),
+        ([valid], []),
+    ]):
+        run = FakeProduceRun(screens, args={"dry_run": "0", "plan": "センス", "max_steps": str(len(screens))},
+                             data_dir=tmp_path / str(i))
+        asyncio.run(produce.produce_play(run))
+        assert [tap[0] for tap in run.taps] == expected, i
+        saved = json.loads(next((tmp_path / str(i) / "produce/runs").glob("*.json")).read_text())
+        assert saved["consult_delete_count"] == (1 if i == 0 else 0)
+
+
+def test_projected_deck_still_protects_the_matching_signature_card():
+    cards = ["ステージングの基本", "ステップの基本", "ステップの基本", "視線の基本", "思考の基本", "無自覚チャーム"]
+    st = produce.ProduceState(run_id="early", week=2, plan="センス", deck=cards)
+    ranked = produce_pick.rank_deletions(st.to_state_cfg(), cards, allow_skip=False, deals=24)
+    assert "の基本" in ranked[0].candidate
+    assert next(r for r in ranked if r.candidate == "無自覚チャーム").delta_vs_base < 0
