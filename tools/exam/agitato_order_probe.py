@@ -121,7 +121,7 @@ FORK = r"""
 """
 
 
-def build(out, *, final_budget=False):
+def build(out, *, final_budget=False, retry_seeds=()):
     if out.exists():
         raise FileExistsError("Use a fresh directory so an existing study is never replaced")
     out.mkdir(parents=True)
@@ -135,7 +135,7 @@ def build(out, *, final_budget=False):
     def literal(order):
         return "vec![" + ",".join(f"TurnType::{i.title()}" for i in order) + "]"
     fork = ""
-    if not final_budget:
+    if not final_budget and not retry_seeds:
         current, earlier, deck = captured_orders()
         print("Corrected orders", current, earlier, flush=True)
         fork = FORK.replace("_CURRENT_", literal(current)).replace("_EARLIER_", literal(earlier))
@@ -165,6 +165,42 @@ def build(out, *, final_budget=False):
             alt.execute_exam("final");
             sim.exam_log.push(alt.exam_log.pop().unwrap());'''
         )]
+    if retry_seeds:
+        # Save exactly the information available to the retry forecaster.
+        # New RNG domains for the realized outcome never enter the quote.
+        edits = [
+            ("pub struct ExamTrace {", "pub struct ExamTrace {\n    pub entry: Option<serde_json::Value>,"),
+            ("struct SimState<'a> {", "struct SimState<'a> {\n    retry_order: bool,"),
+            ("    let mut sim = SimState {", "    let mut sim = SimState {\n        retry_order: false,"),
+            ("let turn_types = exam_turns(ex.weights, ex.turns as usize);",
+             '''let mut turn_types = exam_turns(ex.weights, ex.turns as usize);
+        if self.retry_order {
+            let mut rr = Rng::seed_from_u64(mix_seed(self.seed, 18, 313));
+            let end = turn_types.len()-3;
+            rr.shuffle(&mut turn_types[..end]);
+        }'''),
+            ("        let (score, _, end_stamina) = self.run_battle(",
+             '''        if kind == "final" {
+            rec.entry = Some(serde_json::json!({
+                "idol": self.info.full_name, "plan": self.info.plan, "exam_kind": kind,
+                "week": week, "deck": self.deck, "drinks": self.drinks, "mults": mults,
+                "turns": rec.turn_types, "stamina": self.stamina, "max_stamina": self.max_stamina,
+                "rules": {"items": items, "events": events, "custom": self.custom_rules},
+            }));
+        }
+        let (score, _, end_stamina) = self.run_battle('''),
+            ('            let (sc, rk, ex) = sim.execute_exam("final");',
+             '''            let mut restored = sim.clone();
+            let (sc, rk, ex) = sim.execute_exam("final");
+            restored.seed = mix_seed(seed, 18, 311);
+            restored.rng = Rng::seed_from_u64(mix_seed(seed, 18, 312));
+            for shuffled in [false, true] {
+                let mut fresh = restored.clone();
+                fresh.retry_order = shuffled;
+                fresh.execute_exam("final");
+                sim.exam_log.push(fresh.exam_log.pop().unwrap());
+            }'''),
+        ]
     for old, new in edits:
         assert source.count(old) == 1, old
         source = source.replace(old, new)
@@ -192,10 +228,14 @@ def build(out, *, final_budget=False):
                                 let runs: Vec<_> = arms.into_iter().map(|offer_rerolls| {''')
     example = example.replace("});\n                                let seconds", "}).collect();\n                                let seconds", 1)
     example = example.replace("runs[1].eval_score", "runs.last().unwrap().eval_score")
-    if final_budget:
+    if final_budget or retry_seeds:
         example = example.replace('if env::var_os("GK_AUDIT_CARDS").is_some() { vec![0] } else { vec![0,5] }',
                                   "vec![5]")
         assert "let arms = vec![5]" in example
+    if retry_seeds:
+        seed_list = json.dumps(list(retry_seeds))
+        example = example.replace("seed + i", "AUDIT_SEEDS[i as usize]")
+        example = example.replace("fn main()", f"const AUDIT_SEEDS: &[u64] = &{seed_list};\nfn main()")
     (out/"example.rs").write_text(example)
     compile_rust(["example.rs", "-o", "probe"], ["gk_exam", "gk_produce", "serde", "serde_json"])
 

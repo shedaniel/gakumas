@@ -275,6 +275,17 @@ GK_DATA="$PWD/data" server/.venv/bin/python tools/exam/agitato_retry.py --contro
 GK_DATA="$PWD/data" server/.venv/bin/python tools/exam/agitato_retry.py --deals 96 --seed 12310000
 ```
 
+**Paired one-retry trial.** Use the same release dependencies, model, archived 96-pair files and Rust grading example as the final order study, plus the release `gk-py` binding and the controller's `final_retry.py`. From the root, create a new directory for each run.
+
+```sh
+export GK_DATA="$PWD/data"
+out=$(mktemp -d)
+nice -n 12 server/.venv/bin/python tools/exam/agitato_retry_budget.py "$out/retry" --replay
+nice -n 10 server/.venv/bin/python tools/exam/agitato_retry_budget.py "$out/retry" --decide
+```
+
+The first command compiles a temporary instrumented simulator and generates `paired.jsonl`. The second checks all original outcomes and writes `observations.jsonl`, containing only the first result and original stage, before evaluating the decisions. Forecasts in `decisions.jsonl` are created exclusively to avoid silently replacing them. To recheck the original study without building or rerunning searches, use `server/.venv/bin/python tools/exam/agitato_retry_budget.py "$GK_DATA/produce/reviews/20261212-agitato-redraws/retry"`. See [retry results and limitations](../about/final-exam-retry.md). No game controls are invoked.
+
 **Matched reroll study.** The [pilot and replication](../about/agitato-rerolls.md) used committed simulator source `3854507` (exclusive W17, fixed textbook effects) before subsequent shop work. With the pinned rules, supports and setup segments above, build the separate example from the repository root and generate both paired JSONL files. Choose a fresh output directory if you need to keep existing files.
 
 ```sh

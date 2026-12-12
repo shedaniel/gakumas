@@ -28,3 +28,19 @@ The evaluator restores the exam-entry HP, deck, customized rules, drinks and ite
 The [offline smoke test](../docs/setup.md) recovered the actual 15,893 evaluation at 175,135 in third. On the default sample, the most conservative of four scenarios estimated a 1,059-point average gain and a 417-point lower margin, recommending a retry. A clipped fourth-place failure with the score bounded by third place also qualified. A synthetic first place at 526,936 did not. Each calculation took about nine seconds with four workers on the test host.
 
 An independent 96-deal replay estimated 17,224 in the limiting scenario (original turn order, fresh opponents), an average gain of 1,331 and lower margin of 923. **73 improved, 23 worsened, and 16 of the 96 lost the pass.** Of the 96, 34 reached SS+ and 11 reached SSS. Keeping the better result would inflate the estimate to 17,506. This is a conditional final comparison on the 25 known cards and restored resources, without unverified support upgrades. It gives no full-run retry rate.
+
+## One retry across matched Produce starts
+
+**SS+ stayed at 3 of 24 starts (12.5%) in the primary comparison.** The controller spent the single opportunity in eight starts, all after failed finals. It rescued three passes. Five replacements improved evaluation and three made it worse, with a maximum loss of 652 points. Because it left every passing result alone, this sample cannot measure the risk of losing an existing pass.
+
+| Scenario | SS+ | Passed | Mean evaluation | Paired change (95% interval) |
+|---|---:|---:|---:|---:|
+| Keep the first result | 3/24 | 15/24 | 15,462 | — |
+| Retry if recommended, same turn order | 3/24 | 18/24 | 15,803 | +341 (+23 to +762) |
+| Same decisions, reshuffled prefix | 4/24 | 22/24 | 16,169 | +707 (+268 to +1,195) |
+
+The Wilson interval for 3/24 is 4.3% to 31.0%. Neither replacement scenario reached SSS. The second order was a sensitivity check. We could not choose between outcomes. The controller selected weak first attempts, so the average gain per retry cannot be applied to already good scores.
+
+**Method.** Take the first 24 seeds in SHA-256 order of `one-retry-v1:<seed>` from the [96-run redraw arm](agitato-rerolls.md), with 128 rollouts per final decision. The [replay](../docs/setup.md) reproduced every first-attempt control and saved its entry state and visible score, rank and rivals separately before evaluation. The quote function had no access to replacement outcomes. It used 24 paired forecast deals from its own stream, including the same controller's unsupported-drink and SS+ protection checks. The simulation assumed a complete scan, an available ticket if needed and no timeouts. It did not check a real balance or issue a game input.
+
+Replacement deals and opponent draws use independent seed domains. The primary replay keeps turn order. The sensitivity uses the same new deal and rivals while shuffling the prefix. Both keep the last three turns and restore the same deck, customized cards, entry HP and drinks. The forecast receives the same fields as the controller, including midterm evidence but no unverified post-exam bonus. The actual regrade retains the simulated support trigger. Forecasts took 156 seconds combined, averaging 6.5 seconds each. The paired bootstrap covers only this small sample and the simulated campaign conditions. This study does not estimate combined outcomes at a 512-rollout final budget.
