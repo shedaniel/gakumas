@@ -5,6 +5,7 @@ import random
 import time
 from collections import Counter
 
+import cv2
 import numpy as np
 
 from gk.agent import doom, road
@@ -15,8 +16,19 @@ _NOISE[:, :, 0] = 200
 
 
 def battle_frame() -> np.ndarray:
-    """A busy stand-in for the battle: bluish coloured noise, nothing white above the hand."""
-    return _NOISE.copy()
+    """A synthetic battle with the dial, hand edges, inventory bag and menu that gate a lift."""
+    f = _NOISE.copy()
+    f[:150] = 0
+    cv2.circle(f, (48, 85), 37, (100, 50, 45), -1)
+    cv2.putText(f, "8", (37, 94), cv2.FONT_HERSHEY_SIMPLEX, .8, (255, 255, 255), 3)
+    f[650:] = 0
+    for x in (40, 204, 366):
+        cv2.rectangle(f, (x, 667), (x+134, 854), (250, 250, 250), 2)
+    for y in (888, 898, 908):
+        cv2.rectangle(f, (477, y), (502, y+3), (255, 255, 255), -1)
+    cv2.rectangle(f, (404, 895), (431, 914), (255, 255, 255), 2)
+    cv2.rectangle(f, (411, 884), (424, 891), (255, 255, 255), -1)
+    return f
 
 
 def with_tooltip(f: np.ndarray, top: int, highlight: bool = True) -> np.ndarray:
@@ -25,7 +37,7 @@ def with_tooltip(f: np.ndarray, top: int, highlight: bool = True) -> np.ndarray:
     f = f.copy()
     f[top:608, 68:471] = 255
     for y in range(top + 10, 600, 30):
-        f[y:y + 14, 100:430] = 40
+        f[y:y + 10, 115:372] = 40
     if highlight:
         f[top + 70:top + 90, 84:300] = (250, 225, 200)
     f[608:620, 360:380] = 255
@@ -35,7 +47,7 @@ def with_tooltip(f: np.ndarray, top: int, highlight: bool = True) -> np.ndarray:
 def test_tooltip_box_finds_the_detail_box_of_any_height():
     for top in (415, 442, 500):
         b = road.tooltip_box(with_tooltip(battle_frame(), top))
-        assert b is not None and abs(b[0] - top) <= 1 and 600 <= b[1] <= 608
+        assert b is not None and abs(b[0] - top) <= 1 and b[1] == 619  # include the detail sheet pointer
 
 
 def test_tooltip_box_ignores_the_battle_and_list_rows():
@@ -88,9 +100,9 @@ class Game:
 
 def test_select_card_reads_the_title_within_the_old_gap():
     g = Game("アイドル宣+")
-    t0 = time.monotonic()
     verdict, title = asyncio.run(road.select_card(g, 433, "アイドル宣言+", NAMES))
-    took = time.monotonic() - t0
+    # The lift gap starts at the actual tap, after frame validation.
+    took = time.monotonic() - g.taps[0][2]
     assert (verdict, title) == ("ok", "アイドル宣+")
     assert len(g.taps) == 1 and road.TAP_GAP <= took < road.TAP_GAP + 0.3  # no later than the old second tap
     g = Game("ノートの端の決意")
@@ -101,19 +113,17 @@ def test_select_card_gives_up_on_a_slow_read():
     g = Game("ノートの端の決意", ocr=2.0)
 
     async def timed():
-        t0 = time.monotonic()
         got = await road.select_card(g, 107, "アイドル宣言+", NAMES)
-        return got, time.monotonic() - t0
+        return got, time.monotonic() - g.taps[0][2]
 
     got, took = asyncio.run(timed())
     assert got == ("unknown", None) and took < road.LIFT_WAIT + 0.3
 
 
-def test_select_card_without_a_box_plays_on_as_before():
+def test_select_card_without_a_box_returns_unknown():
     g = Game("x", after=99)
-    t0 = time.monotonic()
     assert asyncio.run(road.select_card(g, 107, "アイドル宣言+", NAMES)) == ("unknown", None)
-    assert time.monotonic() - t0 < road.LIFT_WAIT + 0.3
+    assert time.monotonic() - g.taps[0][2] < road.LIFT_WAIT + 0.3
 
 
 def stage19():
