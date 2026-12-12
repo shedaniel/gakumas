@@ -6730,6 +6730,10 @@ async def _run_battle_handoff(
     else:
         verified_exam = getattr(r, "verified_exam", None)
         exam_kind = verified_exam[0] if verified_exam else _infer_exam_kind(view, state)
+        if verified_exam and exam_kind == "final":
+            from gk.agent import exam_entry
+            if receipt := exam_entry.reconcile(state, verified_exam):
+                await r.step(f"verified final entry stats {receipt['observed']} from {receipt['source']}")
         battle_spec = _exam_battle_spec(state, exam_kind)
         if battle_spec and state.idol:
             # The popup schedule becomes available only inside road.play_battle.

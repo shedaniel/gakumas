@@ -457,3 +457,7 @@ In segment 183019 the proposed 40 P edit leaves 80 P from 120. The field 好調�
 ### The remaining card and an omitted zero
 
 In W17 segment 181929 the first customized card reached its third level and remained above the list, dimmed. The menu showed 120 P and one other card allowed. Eight full tiles were present. The top preview was not a ninth candidate. The grid had reordered since the previous selection. Segment 182346 selected 存在感+. The preview and signed 40 P review remove 好調消費1ターン without printing the zero-valued replacement. The digit 0 is instead visible on the artwork, while 集中+5, the extra play and 重複不可 remain. Other OCR fragments included 31 on the art and M over a stat icon. A test on 39 tiles from 11 images detected only the two expected zeroes. The review template correlation was 0.993 and the previous one-turn card gave 0.403.
+
+### Legend assessment and battle percentages
+
+The 184231 Agitato run's pre-exam card shows Vo 1,488 → 916%, Da 1,390 → 977%, Vi 1,896 → 1,321%. Its transition OCR was empty. Two local reads of the retained image agreed. Battle HUD Vi is 1,982%, precisely ceil(1.5 × 1,321). The schedule in trace 1797101489 confirms all three 1,374%, 1,466%, 1,982%. The earlier schedule Vi of 1,866 instead predicts 1,964%. The 15% challenge buff is a further scoring effect. The first hand's ステップの基本 shows 337 points, matching ceil(ceil((6 + 8 Focus) × 1.15) × 19.82).

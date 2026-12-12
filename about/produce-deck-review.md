@@ -242,3 +242,17 @@ Segment 184231 confirmed both training receipts and **80 P remaining**. Reconstr
 The replay favors saving パワフル漢方ドリンク in this hand. It had a spare slot for the next scheduled drink. Pulling 無自覚チャーム+ immediately raised simulated Perfect frequency from 68.0% to 70.9% versus タイミングの基本+, but also raised the estimated chance of missing clear from 10.7% to 11.5%. After accounting for the cap and failure penalty, the drink averaged 624.9 lesson points versus 626.5 for the card. Its estimated remaining final value was another 15.1 points in the same units. The [paired replay](../docs/decision-policy.md#repricing-the-week-16-signature-drink) explains why this is a tentative result.
 
 The simulator had confused cards restricted to one copy with idol signatures. The source correction uses the actual master tag. On the rebuilt extension the signature was retrieved in all 48 shuffled hands, and the paired scores and carry estimates matched the independent exact-name control.
+
+### Final entry in the second Agitato campaign
+
+The Week 17 record ended at Vi 1,866. The actual final started at 1,896, so the Week 18 chart uses that value from the reconfirmed entry onward. Vo 1,488 and Da 1,390 were unchanged. The 1,024-sample estimate then averaged **15,444** with a 10th–90th percentile range of **13,830–17,368**. This is a forecast made from entry evidence.
+
+With the 36,833-point first-place midterm, the Rust grade calculator gives the following minimum scores conditional on final placement. Rank rewards are included. The previous campaign’s +37 Vi rental credit is excluded.
+
+| Placement | SS+ | SSS | SSS+ |
+|---|---:|---:|---:|
+| First | 187,534 | 331,300 | 1,113,000 |
+| Second | 274,467 | 461,700 | Unreachable |
+| Third | 326,900 | 533,625 | Unreachable |
+
+The actual result also depends on the rival scores needed to attain each place. See the [reproduction steps](../docs/setup.md#check-the-agitato-final-entry).
