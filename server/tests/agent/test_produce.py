@@ -2637,6 +2637,8 @@ def test_in_produce_heal_transition_waits_while_non_hud_unknown_stops(tmp_path: 
     summary_heal = asyncio.run(produce.produce_play(r_heal))
     assert "produce complete: rank S, score 16,000" in summary_heal
     assert [t[0] for t in r_heal.taps] == ["SPボーカルレッスン", "完了"]
+    saved = json.loads(next((tmp_path / "heal_ok" / "produce" / "runs").glob("*.json")).read_text())
+    assert [produce._compact_recent_step(e)["wait_kind"] for e in saved["history"][:5]] == ["in-produce transition"] * 5
     assert sleeps == [produce.UNKNOWN_RETRY_SLEEP_S] * 5
 
     # 2. Genuinely stuck non-HUD unknown screen stops safely after 4 retries with UNKNOWN_RETRY_SLEEP_S pauses.
@@ -2657,6 +2659,8 @@ def test_in_produce_heal_transition_waits_while_non_hud_unknown_stops(tmp_path: 
 
     saved_stuck = json.loads(next((tmp_path / "stuck_non_hud" / "produce" / "runs").glob("*.json")).read_text(encoding="utf-8"))
     assert saved_stuck["status"] == "stopped"
+    last = produce._compact_recent_step(saved_stuck["history"][-1])
+    assert last["wait_kind"] == "unknown screen" and "limit reached" in last["reason"]
 
     # 3. A static HUD without controls receives no taps.
     sleeps.clear()

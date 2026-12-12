@@ -13,9 +13,9 @@ import { Empty, Panel, StatusBadge, type Tone } from "@/components/common";
 import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { useProduceRunDetail, type ProduceEvent, type ProduceLive } from "@/lib/produce";
+import { useProduceRunDetail, type ProduceLive } from "@/lib/produce";
 import type { ExamLive } from "@/lib/exam";
-import { parseRecommendation } from "@/lib/produceDecision";
+import { describeStep, recentStepRows } from "@/lib/produceDecision";
 import { ProduceDecisions, ProduceStopNotice } from "@/components/ProduceDecisions";
 import { cn } from "@/lib/utils";
 
@@ -41,43 +41,6 @@ function statusPill(status: string, active: boolean, dryRun: boolean): { label: 
     default:
       if (dryRun) return { label: "dry_run", tone: "muted" };
       return { label: status || "idle", tone: "muted" };
-  }
-}
-
-function screenLabel(screen: string | null | undefined): string {
-  switch (screen) {
-    case "week_schedule":
-      return "Schedule";
-    case "card_pick":
-      return "Card Pick";
-    case "drink_pick":
-      return "Drink Pick";
-    case "consult":
-      return "相談";
-    case "upgrade_pick":
-      return "Upgrade";
-    case "delete_pick":
-      return "Delete";
-    case "change_pick":
-      return "Change";
-    case "event_choice":
-      return "Event";
-    case "lesson_or_exam":
-      return "Battle";
-    case "popup_reward":
-      return "Reward";
-    case "setup_wizard":
-    case "setup_modal":
-    case "scenario_select":
-      return "Setup";
-    case "lobby":
-      return "Lobby";
-    case "result":
-      return "Result";
-    case "danger":
-      return "Danger";
-    default:
-      return screen || "—";
   }
 }
 
@@ -128,12 +91,10 @@ export function LiveProduce({
   });
   const detail = useProduceRunDetail(live?.run_id ?? null, scored?.step ?? 0);
   const run = detail.state === "ok" && detail.data.run_id === live?.run_id ? detail.data : null;
-  const decision = parseRecommendation(live?.recommendation);
-
-  const recent = useMemo(() => {
-    const rows = live?.recent_steps ?? [];
-    return [...rows].reverse();
-  }, [live?.recent_steps]);
+  const recent = useMemo(() => recentStepRows(live?.recent_steps ?? []), [live?.recent_steps]);
+  const latest = live?.recent_steps.at(-1);
+  const current = live && latest && latest.step === live.step && latest.screen === live.screen && recent[0]
+    ? recent[0] : describeStep({ screen: live?.screen, planned_tap: live?.planned_tap, recommendation: live?.recommendation });
 
   const hasWeights = useMemo(() => {
     const w = live?.stat_weights;
@@ -356,11 +317,11 @@ export function LiveProduce({
 
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b px-3 py-2 text-xs">
           <span className="text-muted-foreground">{live.active ? "Now" : "Last step"}</span>
-          <StatusBadge tone={screenTone(live.screen)}>{screenLabel(live.screen)}</StatusBadge>
-          <span className="font-medium [overflow-wrap:anywhere]">{live.planned_tap?.label || decision?.summary || "—"}</span>
-          {!live.in_battle && (live.planned_tap?.reason || decision?.reason) && (
+          <StatusBadge tone={screenTone(live.screen)}>{current.badge}</StatusBadge>
+          <span className="font-medium [overflow-wrap:anywhere]">{current.summary}</span>
+          {!live.in_battle && current.detail && (
             <div className="w-full text-[11px] text-muted-foreground [overflow-wrap:anywhere]">
-              {live.planned_tap?.reason || decision?.reason}
+              {current.detail}
             </div>
           )}
         </div>
@@ -379,13 +340,13 @@ export function LiveProduce({
           id="live.produce.decisions"
           title="Recent steps"
           icon={<History className="size-3.5" />}
-          summary={<span className="tabular-nums">{recent.length}</span>}
+          summary={<span className="tabular-nums">{live.recent_steps.length}</span>}
           defaultOpen={true}
         >
           {recent.length > 0 ? (
             <div className="flex flex-col divide-y">
-              {recent.map((ev, idx) => (
-                <RecentStepRow key={`${ev.step ?? idx}-${ev.ts ?? idx}`} ev={ev} />
+              {recent.map((row, idx) => (
+                <RecentStepRow key={`${row.ev.step ?? idx}-${row.ev.ts ?? idx}`} row={row} />
               ))}
             </div>
           ) : (
@@ -399,31 +360,23 @@ export function LiveProduce({
   );
 }
 
-function RecentStepRow({ ev }: { ev: ProduceEvent }) {
-  const isBlock = ev.event === "guard_blocked";
-  const dec = parseRecommendation(ev.recommendation);
-  const label = isBlock
-    ? [ev.category, ev.matched_text ?? ev.reason].filter(Boolean).join(": ") || "guard_blocked"
-    : dec?.summary ?? ev.planned_tap?.label ?? ev.event ?? "—";
+function RecentStepRow({ row }: { row: ReturnType<typeof recentStepRows>[number] }) {
+  const { ev, last, count, badge, warning, summary, detail, decision: dec } = row;
+  const range = count > 1 && ev.ts != null && last.ts != null
+    ? [ev.ts, last.ts].map(ts => new Date(ts * 1000).toTimeString().slice(0, 8)).join("–") : null;
+  const grouped = count > 1;
+  const extra = [range && `${count} reads · ${range}`, detail].filter(Boolean).join(" · ");
 
   return (
-    <div
-      className={cn(
-        "flex items-center gap-1.5 px-3 py-1.5 text-[11px]",
-        isBlock && "bg-destructive-soft/70 text-destructive",
-      )}
-    >
-      <span className="w-7 shrink-0 text-[10px] text-muted-foreground tabular-nums">
-        {ev.step != null ? `#${ev.step}` : "—"}
+    <div className={cn("flex flex-wrap items-center gap-x-1.5 gap-y-0.5 px-3 py-1.5 text-[11px]",
+      warning && "bg-destructive-soft/70 text-destructive")}>
+      <span className="shrink-0 text-[10px] text-muted-foreground tabular-nums">
+        {ev.step != null ? `#${ev.step}${grouped ? "–" + last.step : ""}` : "—"}
+        {ev.week != null && ` · W${ev.week}`}
       </span>
-      <span className="w-7 shrink-0 text-[10px] text-muted-foreground tabular-nums">
-        {ev.week != null ? `W${ev.week}` : ""}
-      </span>
-      <StatusBadge tone={isBlock ? "warn" : screenTone(ev.screen)}>
-        {isBlock ? "Block" : screenLabel(ev.screen)}
-      </StatusBadge>
-      <span className="min-w-0 flex-1 truncate" title={label}>
-        {label}
+      <StatusBadge tone={warning ? "warn" : screenTone(ev.screen)}>{badge}</StatusBadge>
+      <span className="min-w-0 flex-[1_1_7rem] [overflow-wrap:anywhere]" title={extra || undefined}>
+        {summary}
       </span>
       {dec?.delta != null ? (
         <span
@@ -437,6 +390,9 @@ function RecentStepRow({ ev }: { ev: ProduceEvent }) {
       ) : dec?.score != null ? (
         <span className="shrink-0 font-semibold text-primary tabular-nums">{dec.score.toFixed(1)}</span>
       ) : null}
+      {extra && (badge === "Wait" || warning) && (
+        <span className="w-full text-[10px] text-muted-foreground tabular-nums [overflow-wrap:anywhere]">{extra}</span>
+      )}
     </div>
   );
 }

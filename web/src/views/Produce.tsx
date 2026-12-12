@@ -19,7 +19,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { usePanelRef, type PanelImperativeHandle } from "react-resizable-panels";
 import { Empty, Panel, StatusBadge, type Tone } from "@/components/common";
 import { ProduceDecisions, ProduceStopNotice } from "@/components/ProduceDecisions";
-import { parseRecommendation } from "@/lib/produceDecision";
+import { describeStep } from "@/lib/produceDecision";
 import type { ExamLive } from "@/lib/exam";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -79,37 +79,6 @@ function runStatusPill(status: string, dryRun: boolean): { label: string; tone: 
     default:
       if (dryRun) return { label: "dry_run", tone: "muted" };
       return { label: status || "unknown", tone: "muted" };
-  }
-}
-
-function screenLabel(screen: string | null | undefined): string {
-  switch (screen) {
-    case "week_schedule":
-      return "Schedule";
-    case "card_pick":
-      return "Card Pick";
-    case "drink_pick":
-      return "Drink Pick";
-    case "consult":
-      return "相談";
-    case "upgrade_pick":
-      return "Upgrade";
-    case "delete_pick":
-      return "Delete";
-    case "event_choice":
-      return "Event";
-    case "lesson_or_exam":
-      return "Battle";
-    case "scenario_select":
-      return "Setup";
-    case "lobby":
-      return "Lobby";
-    case "result":
-      return "Result";
-    case "danger":
-      return "Danger";
-    default:
-      return screen || "unknown";
   }
 }
 
@@ -712,7 +681,7 @@ function TimelineRow({ ev, idx }: { ev: ProduceEvent; idx: number }) {
     );
   }
 
-  const rec = parseRecommendation(ev.recommendation);
+  const { decision: rec, badge, summary, detail } = describeStep(ev);
   const tap = ev.planned_tap;
 
   return (
@@ -729,13 +698,9 @@ function TimelineRow({ ev, idx }: { ev: ProduceEvent; idx: number }) {
         {ev.week != null && (
           <span className="shrink-0 font-medium text-muted-foreground tabular-nums">W{ev.week}</span>
         )}
-        <StatusBadge tone={screenTone(ev.screen)}>{screenLabel(ev.screen)}</StatusBadge>
+        <StatusBadge tone={screenTone(ev.screen)}>{badge}</StatusBadge>
 
-        {rec && (
-          <span className="min-w-0 truncate font-medium text-foreground">
-            {rec.summary}
-          </span>
-        )}
+        <span className="min-w-0 font-medium text-foreground [overflow-wrap:anywhere]">{summary}</span>
 
         {rec?.delta != null && (
           <span
@@ -759,7 +724,7 @@ function TimelineRow({ ev, idx }: { ev: ProduceEvent; idx: number }) {
         </span>
       </div>
 
-      {(tap || rec?.reason) && (
+      {(tap || detail) && (
         <div className="flex flex-wrap items-center gap-2 pl-9 text-[11px] text-muted-foreground">
           {tap && (
             <span className="inline-flex items-center gap-1 text-foreground">
@@ -769,8 +734,8 @@ function TimelineRow({ ev, idx }: { ev: ProduceEvent; idx: number }) {
               <span>「{tap.label || "tap"}」</span>
             </span>
           )}
-          {(tap?.reason || rec?.reason) && (
-            <span className="truncate">{tap?.reason || rec?.reason}</span>
+          {detail && (
+            <span className="truncate">{detail}</span>
           )}
         </div>
       )}

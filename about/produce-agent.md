@@ -8,6 +8,10 @@ The M4 produce agent targets **定期公演『初』 レジェンド (LEGEND)** 
 
 Read the [Agitato Legend run review](produce-retrospective.md) for the 15,893 result, [late deck analysis](produce-deck-review.md), [timing breakdown](produce-timing-review.md) and targets for SS and SSS.
 
+## Recent steps
+
+Live → Produce groups repeated screen checks into one Wait row with the step range, number of reads and local times. For an older log, “Between Schedule and Reward” identifies the two screens seen around a gap. The screen during the gap remains uncertain. Actions marked Plan may still be pending. Open the saved Produce timeline for every individual read.
+
 ## State-machine controller (`produce.py` + `gk-produce::screen`)
 
 An interrupted lesson can resume from the latest matching stopped run. The agent carries over the week and lesson choice, checks the SP symbol and computes the total target from the lesson rules and equipped Challenge items. It reads the hand and remaining drinks again before choosing a play.

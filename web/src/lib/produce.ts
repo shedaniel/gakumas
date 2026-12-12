@@ -69,6 +69,8 @@ export const ProduceEvent = z.looseObject({
   ts: nullNum,
   step: nullNum,
   event: nullStr,
+  wait_kind: nullStr,
+  error: nullStr,
   screen: nullStr,
   week: nullNum,
   stamina: nullNum,

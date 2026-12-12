@@ -246,3 +246,81 @@ export function stopNotice(status: string, events: ProduceEvent[]): string | nul
   }
   return count >= 3 ? `「${label}」 planned ${count} times in a row` : null;
 }
+
+const screens: Record<string, string> = {
+  week_schedule: "Schedule", card_pick: "Card pick", drink_pick: "Drink pick", consult: "相談",
+  upgrade_pick: "Upgrade", delete_pick: "Delete", change_pick: "Change", event_choice: "Event",
+  lesson_or_exam: "Battle", exam_ranking: "Exam ranking", popup_reward: "Reward",
+  setup_wizard: "Setup", setup_modal: "Setup", scenario_select: "Scenario",
+  lobby: "Lobby", result: "Result", danger: "Danger",
+};
+const waits: Record<string, string> = {
+  "loading/transition": "Loading or changing screens",
+  "in-produce transition": "Screen transition",
+  "post-produce reveal/transition": "Results transition",
+  "unknown screen": "Screen unreadable",
+};
+const lookup = (labels: Record<string, string>, key: unknown) =>
+  typeof key === "string" && Object.hasOwn(labels, key) ? labels[key] : null;
+
+function waitRead(ev: ProduceEvent) {
+  return ev.screen === "unknown" && !ev.recommendation && !ev.planned_tap
+    && !ev.reason && !ev.label && !ev.event && !ev.error;
+}
+
+/** The screen name and the action are independent. A planned tap never establishes its outcome. */
+export function describeStep(ev: ProduceEvent, before?: string | null, after?: string | null) {
+  const screen = lookup(screens, ev.screen);
+  const decision = parseRecommendation(ev.recommendation);
+  const tap = str(ev.planned_tap?.label);
+  const reason = str(ev.reason) ?? str(ev.error) ?? str(ev.planned_tap?.reason) ?? decision?.reason;
+  const block = ev.event === "guard_blocked";
+  const terminal = block || ev.event === "failed" || ev.event === "stopped";
+  if (terminal) {
+    const badge = block ? "Blocked" : ev.event === "failed" ? "Failed" : "Stopped";
+    const label = [str(ev.category)?.replaceAll("_", " "), str(ev.matched_text) ?? str(ev.label)].filter(Boolean).join(" · ");
+    return { badge, summary: label || reason || "No reason recorded", detail: label ? reason : null, decision, warning: true };
+  }
+  if (waitRead(ev)) {
+    const context = before && after ? `Between ${before} and ${after}`
+      : before ? `After ${before}` : after ? `Before ${after}` : null;
+    const known = lookup(waits, ev.wait_kind);
+    return { badge: "Wait", summary: known ?? context ?? "Screen unreadable",
+      detail: known ? context : null, decision, warning: false };
+  }
+  const item = str(ev.recommendation?.item) ?? str(ev.recommendation?.acquired_card);
+  const plan = tap ? [screen && "Plan", item ?? decision?.summary ?? tap].filter(Boolean).join(" · ") : null;
+  const event = str(ev.event) ?? str(ev.screen);
+  const fallback = event && event !== "unknown" && !screen ? title(event) : null;
+  const summary = plan ?? decision?.summary ?? str(ev.label) ?? reason ?? fallback ?? "No action recorded";
+  return {
+    badge: screen ?? (plan ? "Plan" : decision ? "Decision" : ev.reason ? "Notice" : "Step"),
+    summary,
+    detail: reason !== summary ? reason : null, decision, warning: ev.screen === "danger",
+  };
+}
+
+/** Group only consecutive, identical no-action reads. The saved timeline retains every observation. */
+export function recentStepRows(events: ProduceEvent[]) {
+  const rows = [];
+  for (let start = 0; start < events.length; start++) {
+    const ev = events[start];
+    let end = start;
+    if (waitRead(ev)) {
+      while (end + 1 < events.length) {
+        const next = events[end + 1];
+        const last = events[end];
+        if (!waitRead(next) || next.wait_kind !== ev.wait_kind || next.week !== ev.week ||
+            next.step == null || last.step == null || next.step !== last.step + 1 ||
+            next.ts == null || last.ts == null || next.ts < last.ts) break;
+        end++;
+      }
+    }
+    const before = lookup(screens, events[start - 1]?.screen);
+    const after = lookup(screens, events[end + 1]?.screen);
+    const last = events[end];
+    rows.push({ ev, last, count: end - start + 1, ...describeStep(ev, before, after) });
+    start = end;
+  }
+  return rows.reverse();
+}

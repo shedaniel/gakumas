@@ -2591,7 +2591,7 @@ def _compact_recommendation(rec: Any) -> dict[str, Any] | None:
 
 def _compact_recent_step(ev: Mapping[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {}
-    for k in ("ts", "step", "event", "screen", "week", "category", "matched_text", "reason", "label"):
+    for k in ("ts", "step", "event", "screen", "week", "category", "matched_text", "reason", "label", "wait_kind", "error"):
         if ev.get(k) is not None:
             out[k] = ev[k]
     tap = ev.get("planned_tap")
@@ -7061,6 +7061,7 @@ async def produce_play(r: Run) -> str:
                     attempts, limit = unknown_streak, UNKNOWN_STRICT_MAX_RETRIES
                     wait_kind = "unknown screen"
 
+                event["wait_kind"] = wait_kind
                 summary = report["screen_info"]["summary"]
                 if attempts >= limit:
                     state.status = "stopped"
