@@ -56,7 +56,11 @@ def test_lesson_preview_never_becomes_current_score(monkeypatch, selected, befor
     r = SimpleNamespace(frame=lambda: asyncio.sleep(0, result=frame),
                         road_lesson={"turns": 8, "clear_score": 85, "perfect_score": 250})
     hud = asyncio.run(road.read_hud(r, ["眠気"]))
-    assert (hud["turns_left"], hud["hp"], hud["genki"], hud["score"]) == (5, 21, 0, score)
+    assert (hud["turns_left"], hud["score"]) == (5, score)
+    if selected:
+        assert hud["preview_hp"] == 21 and hud["hp"] is None and hud["genki"] is None
+    else:
+        assert (hud["hp"], hud["genki"]) == (21, 0)
     assert hud["rivals"] == [] and hud["select"] == selected
 
 
@@ -83,4 +87,16 @@ def test_recheck_after_deselect_blocks_contradiction(monkeypatch):
     run = SimpleNamespace(road_lesson=dict(turns=8), poke=lambda *pt: asyncio.sleep(0, result=taps.append(pt)))
     with pytest.raises(Failed, match="disagrees"):
         asyncio.run(road._wait_ready(run, [], 30))
+    assert taps == [(127, 229)]
+
+def test_preview_hp_cannot_override_two_fresh_unselected_reads(monkeypatch):
+    hud = dict(lesson_dial=True, skip=True, hand=[("眠気", 100)], turns_left=5, hp=23, score=86, select=False)
+    reads = iter([dict(hud, select=True, deselect=(127, 229), hp=None, preview_hp=21),
+                  dict(hud, hp=21), hud, hud])
+    monkeypatch.setattr(road, "read_hud", lambda *_: asyncio.sleep(0, result=next(reads)))
+    monkeypatch.setattr(road, "nap", lambda *_: asyncio.sleep(0))
+    taps = []
+    run = SimpleNamespace(road_lesson=dict(turns=8), poke=lambda *pt: asyncio.sleep(0, result=taps.append(pt)))
+    assert asyncio.run(road._wait_ready(run, [], 30))["hp"] == 23
+    assert list(reads) == []
     assert taps == [(127, 229)]

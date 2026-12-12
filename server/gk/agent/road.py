@@ -476,7 +476,11 @@ async def _read_lesson_hud(r: Run, f: np.ndarray, names: list[str], spec: dict) 
         current = int(target - left)
         if target != spec.get("perfect_score") or current >= (spec.get("clear_score") or 0):
             hud["score"] = current
-    hud.update(turns_left=scalar("turn"), hp=scalar("hp"), genki=number(got["genki"]),
+    # The heart and shield already include costs while a card is lifted.
+    if selected:
+        hud["preview_hp"] = scalar("hp")
+    hud.update(turns_left=scalar("turn"), hp=None if selected else scalar("hp"),
+               genki=None if selected else number(got["genki"]),
                hand=read_hand(hand, names), select=selected, skip="SKIP" in text("skip"),
                deselect=(x + w // 2, y + h + w))
     return hud
@@ -2795,12 +2799,12 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
         hud = await read_hud(r, names)
         if hud.get("lesson_dial") and hud["skip"]:
             if (not hud["turns_left"] or hud["turns_left"] > (r.road_lesson.get("turns") or 8)
-                    or hud["hp"] is None or hud["hp"] > (r.road_lesson.get("max_stamina") or 99)
-                    or hud["score"] is None):
+                    or hud["score"] is None or (not hud["select"] and (
+                        hud["hp"] is None or hud["hp"] > (r.road_lesson.get("max_stamina") or 99)))):
                 last, loose = None, []
                 await nap(r, 0.18)
                 continue
-            observation = (hud["turns_left"], hud["hp"], hud["score"])
+            observation = (hud["turns_left"], hud["score"])
             if preview is not None and preview != observation:
                 from gk.agent.actions import Failed
 
