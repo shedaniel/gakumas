@@ -144,6 +144,10 @@ The December 12 Agitato run was paused with 23/36 HP and 330 P. Linked observati
 
 An explicit shop receipt can restore the parked shop’s recorded week, deck, drinks, stats and counters after two matching observations. It uses the exact idol card and checks both sides of the HP display, the P balance, offers and prices. A different card with the same title, a newer campaign or an unverified exchange stops the check. The archived W5 path passed an offline replay. A real reopening has not been tested.
 
+### Checking what the shop actually changed
+
+In Week 5 the shop recommended removing 楽観的+ and then showed ステージングの基本. In Week 13 it recommended removing 眠気 and showed タイミングの基本. Both deletions were canceled. A separate 100 P upgrade went to タイミングの基本. The intended card, 成功への道筋, received a free upgrade after the shop closed. The [offline replay](../docs/setup.md#replay-the-w5-and-w13-shop-decisions-offline) checks each decision, payment and reward separately so a later reward cannot hide an earlier wrong purchase.
+
 ### Resuming the same Produce
 
 Each restart keeps a link to the original campaign and the previous segment. Inventory, card copies, P points, rest uses and previous decisions stay available across interruptions. The controller checks the exact idol card and refuses an expired automatic match. A named checkpoint can reconnect the same campaign later. Pending purchases and ticket confirmations expire. During an interrupted battle the controller reads remaining drinks again.

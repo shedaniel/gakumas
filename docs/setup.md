@@ -583,6 +583,26 @@ From the repository root, with the release `gk-py` extension built and the saved
 
 After separate authorization and deployment of `server/gk/agent/shop_resume.py` alongside the controller, the optional `resume_shop` parameter accepts the receipt filename under `$GK_DATA/produce/reviews`. Only after verifying the same active card and unselected shop, the guarded read-only check is `server/.venv/bin/python tools/agent/run.py produce-play "idol=葛城リーリヤ【Agitato】" resume_shop=20261212-110428-shop-receipt.json dry_run=1 max_steps=1`. Keep any real continuation separately authorized. A matching receipt cannot prove that the game's server preserved the old session. Do not proceed if the displayed idol, week, inventory or shop differs.
 
+### Replay the W5 and W13 shop decisions offline
+
+With the release extension and master data installed, run the following from the repository root. The test uses an in-memory controller transport and writes run records only under pytest's temporary directory. The committed fixtures work without the original campaign.
+
+```sh
+(cd server && OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 RAYON_NUM_THREADS=1 nice -n 15 uv run --no-project --with pytest -- python -m pytest -q tests/agent/test_shop_journey.py)
+```
+
+To audit the fixtures against the original December 12 archive, run these read-only checks from the repository root. The extractor projects the end decks and selected decision fields from the 134007, 162741 and 163243 Agitato JSON snapshots in `data/produce/runs/`. Its step numbers follow the original one-based history. The five scene files are verbatim gateway records.
+
+```sh
+fixtures=server/tests/agent/fixtures/shop_journey
+python tools/agent/shop_journey_fixture.py | cmp - "$fixtures/history.json"
+for scene in "$fixtures"/20261212-*.json; do
+    cmp "$scene" "data/produce/reviews/$(basename "$scene")" || break
+done
+```
+
+The replay fixes the initial score ranking, disables unrelated offers and uses the recorded W5 shop and selected deletion controls as layout templates. W13 shelves, picker positions, fresh timestamps, upgrade prompts and reward layouts are reconstructed. Candidate lists preserve the recorded ranking where available. Altered card names, levels, balances, prices, duplicated controls and repeated frames test alternative outcomes. The [capture notes](display.md#agitato-shop-confirmations) distinguish proposals from actual receipts. This test measures execution after assessment and does not estimate the best strategy.
+
 ### Compare support payouts at the parked W5 shop
 
 Use the checkpoint above, the pinned master and rule files, and `data/models/q_v2.npz`. Supply the archived 256-deal JSON or create a fresh report with `--out` as above. The command below reads its snapshot and shelf. The new deal count and seed control the Rust comparison independently of the original report’s rankings.

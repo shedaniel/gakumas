@@ -366,6 +366,12 @@ The preserved shop and friend captures are `data/produce/reviews/20261212-110428
 
 The step-4 setup fixture shows 25.0 / 28.5 / 18.0% beneath separate Vo, Da and Vi values. The previous support picker can still show different rates or a merged preview (such as 28.5%+8.518.0%). Reading earlier setup steps as final growth is unreliable. The live reader requires the full confirmed row twice.
 
+### Agitato shop confirmations
+
+Both `20261212-reopen-w5_delete_modal.json` and `20261212-w13delete.json` in `data/produce/reviews/` show a P-point deletion prompt with no detected dialog element. OCR mixes background tile names with the preview and confirmation title. The W5 primary control reads `削除 LUU`. The displayed 330 → 230 and 420 → 320 are proposed charges. The subsequent shop balances remained 330 and 420 respectively.
+
+In 163243 steps 8–9 the planned tile labels were 至高のエンタメ and ポーズの基本. The history cannot establish what the icons actually depicted. Steps 10–12 name タイミングの基本, including the upgrade receipt. The next shop read was 220 P after 320 P. The later 成功への道筋 reward at step 25 followed shop exit at 110 P. The saved deck still lacked its upgrade. See the [offline replay](setup.md#replay-the-w5-and-w13-shop-decisions-offline).
+
 ### Shop evidence across versions
 
 The linked January 2026 W8 and W17 screenshots in the [Mao ledger](../about/hajime-mao-ledger.md) and the December 12 Agitato W5 shop show four drinks and four cards. Sale labels include 50→35, 75→52, 100→70 and 110→77 across those images. The controlled replay takes the displayed sale amount directly. The earlier W17 pair shows another shelf and a spent refresh indicator. The guide describes throwing drinks away at W8. The images alone do not establish refresh cost, disposal cost, whether an immediately discarded drink triggers acquisition, or the rule for generating future stock. The December master sets the normal drink capacity to three. The four-drink maximum and the stamina recovery field in ProduceSetting do not authorize a fourth slot or a shop refresh.

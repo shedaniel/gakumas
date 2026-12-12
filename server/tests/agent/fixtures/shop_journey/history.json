@@ -1,0 +1,448 @@
+{
+  "134007": {
+    "source": "20261212-134007-初-legend-葛城リーリヤ_Agitato_.json",
+    "end_deck": [
+      "大胆不敵+",
+      "思考の基本",
+      "眠気",
+      "無自覚チャーム+",
+      "演出計画",
+      "存在感+",
+      "楽観的+",
+      "楽観的",
+      "タイミングの基本",
+      "眠気",
+      "眠気",
+      "ステージングの基本",
+      "ステップの基本+",
+      "ステップの基本",
+      "一発勝負",
+      "大声援+"
+    ],
+    "events": {
+      "2": {
+        "week": 5,
+        "screen": "consult",
+        "p_points": 330,
+        "best": {
+          "kind": "delete",
+          "target": "楽観的+",
+          "delta_vs_base": 2390.62,
+          "price": 100,
+          "label": "削除 100",
+          "point": [
+            0.7204,
+            0.7577999999999999
+          ]
+        },
+        "tap": "削除 100"
+      },
+      "3": {
+        "week": 5,
+        "screen": "delete_pick",
+        "p_points": 330,
+        "delete": "ステージングの基本",
+        "tap": "ステージングの基本",
+        "ranking": [
+          "ステージングの基本",
+          "楽観的",
+          "ポーズの基本",
+          "眠気",
+          "ステップの基本",
+          "思考の基本",
+          "大声援",
+          "存在感",
+          "一発勝負",
+          "演出計画",
+          "大胆不敵",
+          "無自覚チャーム"
+        ]
+      },
+      "4": {
+        "week": 5,
+        "screen": "delete_pick",
+        "p_points": 330,
+        "action": "confirm_delete",
+        "delete": "ステージングの基本",
+        "tap": "削除"
+      },
+      "5": {
+        "week": 5,
+        "screen": "delete_pick",
+        "p_points": 330,
+        "delete": "ステージングの基本",
+        "tap": "ステージングの基本",
+        "ranking": [
+          "ステージングの基本",
+          "ステップの基本",
+          "静かな意志",
+          null
+        ]
+      },
+      "6": {
+        "week": 5,
+        "screen": "delete_pick",
+        "p_points": 330,
+        "delete": "ステージングの基本",
+        "tap": "ステージングの基本",
+        "ranking": [
+          "ステージングの基本",
+          "ステップの基本",
+          "静かな意志",
+          null
+        ]
+      },
+      "7": {
+        "week": 5,
+        "screen": "delete_pick",
+        "p_points": 330,
+        "delete": "ステージングの基本",
+        "tap": "ステージングの基本",
+        "ranking": [
+          "ステージングの基本",
+          "ステップの基本",
+          "静かな意志",
+          null
+        ]
+      },
+      "8": {
+        "week": 5,
+        "screen": "delete_pick",
+        "p_points": 330,
+        "delete": "ステージングの基本",
+        "tap": "ステージングの基本",
+        "ranking": [
+          "ステージングの基本",
+          "ステップの基本",
+          "静かな意志",
+          null
+        ]
+      }
+    }
+  },
+  "162741": {
+    "source": "20261212-162741-初-legend-葛城リーリヤ_Agitato_.json",
+    "end_deck": [
+      "ステップの基本",
+      "楽観的",
+      "ひと呼吸",
+      "ステージングの基本",
+      "ステップの基本+",
+      "無自覚チャーム+",
+      "演出計画",
+      "存在感+",
+      "大声援+",
+      "一発勝負",
+      "大胆不敵+",
+      "楽観的+",
+      "楽観的+",
+      "思考の基本",
+      "タイミングの基本",
+      "眠気",
+      "スリリング+",
+      "国民的アイドル+",
+      "シュプレヒコール+",
+      "至高のエンタメ+",
+      "天下無双",
+      "成功への道筋"
+    ],
+    "events": {
+      "8": {
+        "week": 13,
+        "screen": "consult",
+        "p_points": 420,
+        "best": {
+          "kind": "delete",
+          "target": "眠気",
+          "delta_vs_base": 4105.81,
+          "price": 100,
+          "label": "区 削除 100",
+          "point": [
+            0.7204,
+            0.7577999999999999
+          ]
+        },
+        "tap": "区 削除 100"
+      },
+      "9": {
+        "week": 13,
+        "screen": "delete_pick",
+        "p_points": 420,
+        "delete": "タイミングの基本",
+        "tap": "タイミングの基本",
+        "ranking": [
+          "タイミングの基本",
+          "大声援",
+          "思考の基本",
+          "存在感",
+          "至高のエンタメ",
+          "ステップの基本",
+          null,
+          "成功への道筋",
+          "ステージングの基本",
+          "演出計画",
+          "一発勝負",
+          "シュプレヒコール",
+          "スリリング",
+          "大胆不敵",
+          "無自覚チャーム",
+          "天下無双"
+        ]
+      },
+      "10": {
+        "week": 13,
+        "screen": "delete_pick",
+        "p_points": 420,
+        "action": "confirm_delete",
+        "delete": "タイミングの基本",
+        "tap": "削除"
+      },
+      "11": {
+        "week": 13,
+        "screen": "delete_pick",
+        "p_points": 420,
+        "action": "stop_unverified_delete",
+        "tap": null
+      }
+    }
+  },
+  "163243": {
+    "source": "20261212-163243-初-legend-葛城リーリヤ_Agitato_.json",
+    "end_deck": [
+      "ステップの基本",
+      "楽観的",
+      "ひと呼吸",
+      "ステージングの基本",
+      "ステップの基本+",
+      "無自覚チャーム+",
+      "演出計画",
+      "存在感+",
+      "大声援+",
+      "一発勝負",
+      "大胆不敵+",
+      "楽観的+",
+      "楽観的+",
+      "思考の基本",
+      "タイミングの基本+",
+      "眠気",
+      "スリリング+",
+      "国民的アイドル+",
+      "シュプレヒコール+",
+      "至高のエンタメ+",
+      "天下無双",
+      "成功への道筋",
+      "静かな意志+"
+    ],
+    "events": {
+      "1": {
+        "week": 13,
+        "screen": "consult",
+        "p_points": 420,
+        "best": {
+          "kind": "buy_drink",
+          "target": "厳選初星マキアート",
+          "delta_vs_base": 2983.88,
+          "price": 100,
+          "label": "厳選初星マキアート",
+          "point": [
+            0.39260000000000006,
+            0.5719000000000001
+          ],
+          "slot": [
+            4,
+            6
+          ]
+        },
+        "tap": "厳選初星マキアート"
+      },
+      "6": {
+        "week": 13,
+        "screen": "consult",
+        "p_points": 320,
+        "best": {
+          "kind": "upgrade",
+          "target": "成功への道筋",
+          "delta_vs_base": 4206.41,
+          "price": 100,
+          "label": "強化 100",
+          "point": [
+            0.2815,
+            0.7577999999999999
+          ]
+        },
+        "tap": "強化 100"
+      },
+      "7": {
+        "week": 13,
+        "screen": "consult",
+        "p_points": 320,
+        "best": {
+          "kind": "upgrade",
+          "target": "成功への道筋",
+          "delta_vs_base": 4206.41,
+          "price": 100,
+          "label": "強化 100",
+          "point": [
+            0.2815,
+            0.7577999999999999
+          ]
+        },
+        "tap": "強化 100"
+      },
+      "8": {
+        "week": 13,
+        "screen": "upgrade_pick",
+        "p_points": 320,
+        "upgrade": "至高のエンタメ",
+        "tap": "至高のエンタメ",
+        "ranking": [
+          "至高のエンタメ",
+          "ひと呼吸",
+          "成功への道筋",
+          "楽観的",
+          "思考の基本",
+          "演出計画",
+          "ポーズの基本",
+          "ステージングの基本",
+          "一発勝負",
+          "シュプレヒコール",
+          "ステップの基本"
+        ]
+      },
+      "9": {
+        "week": 13,
+        "screen": "upgrade_pick",
+        "p_points": 320,
+        "upgrade": "ポーズの基本",
+        "tap": "ポーズの基本",
+        "ranking": [
+          "ポーズの基本",
+          "楽観的",
+          "シュプレヒコール",
+          "成功への道筋",
+          "思考の基本",
+          "ひと呼吸",
+          "ステップの基本",
+          "演出計画",
+          "ステージングの基本",
+          "一発勝負",
+          "ハイテンション"
+        ]
+      },
+      "10": {
+        "week": 13,
+        "screen": "upgrade_pick",
+        "p_points": 320,
+        "action": "confirm_upgrade",
+        "upgrade": "タイミングの基本",
+        "tap": "強化"
+      },
+      "11": {
+        "week": 13,
+        "screen": "upgrade_pick",
+        "p_points": 320,
+        "action": "confirm_upgrade",
+        "upgrade": "タイミングの基本",
+        "tap": "強化"
+      },
+      "12": {
+        "week": 13,
+        "screen": "popup_reward",
+        "p_points": 320,
+        "action": "dismiss_popup",
+        "tap": "タイミングの基本を強化しました"
+      },
+      "13": {
+        "week": 13,
+        "screen": "consult",
+        "p_points": 220,
+        "best": {
+          "kind": "buy_card",
+          "target": "静かな意志",
+          "delta_vs_base": 7753.31,
+          "price": 110,
+          "label": "静かな意志",
+          "point": [
+            0.39260000000000006,
+            0.426
+          ],
+          "slot": [
+            4,
+            4
+          ]
+        },
+        "tap": "静かな意志"
+      },
+      "14": {
+        "week": 13,
+        "screen": "consult",
+        "p_points": 220,
+        "best": {
+          "kind": "tap_exchange",
+          "item_kind": "buy_card",
+          "target": "静かな意志+",
+          "slot": [
+            4,
+            4
+          ],
+          "price": 110
+        },
+        "tap": "交換する"
+      },
+      "15": {
+        "week": 13,
+        "screen": "consult",
+        "p_points": 220,
+        "best": {
+          "kind": "confirm_exchange",
+          "item_kind": "buy_card",
+          "target": "静かな意志+",
+          "slot": [
+            4,
+            4
+          ],
+          "price": 110
+        },
+        "tap": "交換"
+      },
+      "16": {
+        "week": 13,
+        "screen": "consult",
+        "p_points": 110,
+        "best": {
+          "kind": "buy_card",
+          "target": "静かな意志+",
+          "delta_vs_base": 3409.84,
+          "price": 85,
+          "label": "静かな意志+",
+          "point": [
+            0.49905,
+            0.6187499999999999
+          ],
+          "slot": [
+            5,
+            6
+          ]
+        },
+        "tap": "静かな意志+"
+      },
+      "19": {
+        "week": 13,
+        "screen": "consult",
+        "p_points": 110,
+        "best": {
+          "kind": "confirm_exit",
+          "reason": "confirm exiting 相談/特別指導"
+        },
+        "tap": "決定"
+      },
+      "25": {
+        "week": 13,
+        "screen": "popup_reward",
+        "p_points": 110,
+        "action": "dismiss_popup",
+        "tap": "成功への道筋を強化しました"
+      }
+    }
+  }
+}
