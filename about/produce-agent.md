@@ -165,3 +165,5 @@ On an interrupted exam, the controller can skip scrolling through every pile if 
 The December 12 midterm finished first with 36,833 points. The saved deck gained 国民的アイドル+, シュプレヒコール+ and 至高のエンタメ+, followed by 天下無双. Week 12 independently verified 21 cards. Only 15 were R or better, leaving six more for the medal to activate. The old acquisition banner had duplicated the unique Legend card in controller history. Continuation now corrects that exact double receipt while preserving legitimate duplicates.
 
 The 32-deal final forecast ranked 天下無双 at 27,525 and 最高傑作 at 27,217. A fresh 128-deal replay reversed them, at 26,721 and 28,549 respectively. The estimated advantage for 最高傑作 was 1,827 ± 2,488 points at 95% confidence. That leaves the choice unresolved. Both simulations use the deck and stats available during the offer, so these numbers are conditional forecasts rather than actual final scores.
+
+The post-midterm reward sequence verifies each card and item on screen. The agent waits if an item tile cannot be identified. When a lesson score is still changing after a card play, it can re-evaluate the same hand without replaying the original move.

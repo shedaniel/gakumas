@@ -167,7 +167,6 @@ def _has_plan_mismatch(text: str, *, allow_single_char: bool = True) -> bool:
     if allow_single_char and compact in _PLAN_MISMATCH_SINGLE_CHAR_NOISE:
         return True
     return any(m in compact for m in _PLAN_MISMATCH_MARKERS)
-EXAM_RANKING_NEXT_POINT: tuple[float, float] = (0.50, 0.886)
 TAP_TO_NEXT_POINT: tuple[float, float] = (0.50, 0.895)
 # Live `プロデュース完了` (540x960) orange bottom-center `→ 次へ` pill button:
 # px bbox x=[175, 365] y=[841, 900], center (270.0, 870.5) -> (0.500, 0.907).
@@ -2058,6 +2057,7 @@ class ProduceState:
     final_visit_pick: str | None = None
     final_visit_confirmed: bool = False
     restored_shop: dict[str, Any] | None = None
+    pending_change: tuple[str, str, float, tuple[str, ...]] | None = None
     pending_delete: tuple[str, str, float] | None = None  # target, expected next control, scene timestamp
     last_change_pick_base: str | None = None
     last_change_pick_point: tuple[float, float] | None = None
@@ -2918,7 +2918,7 @@ def _plan_deck_removal_pick(
         result["parsed"]["incompatible_tiles"] = sorted(rejected)
         visible = [c for c in visible if c.name not in rejected]
         selectable = [c for c in selectable if c.name not in rejected and c.el.state != "dim"]
-    eval_cfg = _picker_eval_state_cfg(st, visible)
+    eval_cfg = _picker_eval_state_cfg(st, visible, filtered=is_change and bool(st.deck))
     cand_names = list(dict.fromkeys(c.name for c in selectable))
     confirm_ready = dp.confirm_enabled
 
@@ -3473,7 +3473,16 @@ def _anchored_tap(v: View, tap: Mapping[str, Any]) -> bool:
 
 def _reward_line(v: View, report: Mapping[str, Any]) -> El | None:
     """Only a positive, visible reward message can replace a missing advance button."""
-    if v.dialog or any(e.kind == "button" and e.state == "primary" for e in v.elements):
+    if v.dialog:
+        return None
+    primary = [e for e in v.all("button") if e.state == "primary"]
+    if primary:
+        # Rainbow title strip on the earned item is itself detected as a primary button.
+        item = report["parsed"].get("item")
+        if (len(primary) == 1 and item and _clean(primary[0].text) == _clean(item)
+                and resolve.rules_canonical("item", item)
+                and not any(_clean(e.text) in ("決定", "キャンセル", "受け取る") for e in v.elements)):
+            return primary[0]
         return None
     labels = [report["parsed"].get(k) for k in ("item", "acquired_card")]
     for e in v.elements:
@@ -3563,6 +3572,30 @@ def _verified_delete_receipt(view: View, target: str, state: ProduceState, label
     return cost if before == state.p_points and cost and before - after == cost else None
 
 
+async def _ranking_next(r: Run, v: View) -> El | None:
+    """Recognize only the advance control, separately from the nearby retry action."""
+    import cv2
+
+    if v.dialog or not v.find("ログ"):
+        return None
+    frame = await r.frame()
+    height, width = frame.shape[:2]
+    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+    stats = cv2.connectedComponentsWithStats(cv2.inRange(hsv, (4, 160, 215), (24, 255, 255)))[2]
+    pills = [(int(x), int(y), int(w), int(h)) for x, y, w, h, area in stats[1:]
+             if w > .25*width and 2.3 < w/h < 4.5 and area > .6*w*h and y/height > v.find("ログ").centre[1]]
+    if len(pills) != 1:
+        return None
+    x, y, w, h = pills[0]
+    if any("再挑戦" in e.text and x <= e.centre[0]*width <= x+w and y <= e.centre[1]*height <= y+h
+           for e in v.elements):
+        return None
+    labels = await road.ocr_regions(r, frame, {"next": (x+w//3, y, w//2, h, 3, 1)})
+    if [_clean(e["text"]) for e in labels["next"]] != ["次へ"]:
+        return None
+    return El("button", (x/width, y/height, w/width, h/height), "次へ", "primary")
+
+
 async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, guard: ProduceGuard) -> dict[str, Any]:
     await _recover_visible_drinks(r, state, v)
     await _verify_growth(r, v, state)
@@ -3576,6 +3609,16 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
         except (Failed, OSError, TimeoutError):
             return _training_wait({"screen": "consult", "parsed": {}}, "await training frame")
     report = scout_scene(await _schedule_sp_view(r, v), state, deals=deals, guard=guard, training_frame=frame)
+    if report["screen"] == "exam_ranking" and not report.get("planned_tap") and hasattr(r, "frame"):
+        if button := await _ranking_next(r, v):
+            v.elements.append(button)
+            report["planned_tap"] = {"label": button.text, "point": list(button.centre),
+                                     "reason": "advance exam ranking via verified 次へ"}
+    from gk.agent import card_change
+    if not card_change.confirmation(state, v, report):
+        report["recommendation"] = {"action": "wait_change", "reason": "missing matching change preview"}
+        report["planned_tap"] = None
+        return report
     previous, state.pending_delete = state.pending_delete, None
     rec = report.get("recommendation") or {}
     preview = report["screen"] == "delete_pick" and rec.get("action") == "confirm_delete"
@@ -4064,6 +4107,11 @@ def scout_scene(
         if confirm_enabled and dp.confirm_el is not None:
             if dp.is_pitem:
                 picked_name = dp.selected_name
+                last = (st.history[-1].get("recommendation") or {}) if st.history else {}
+                if (last.get("action") == "select_pitem_slot"
+                        and resolve.rules_canonical("item", picked_name or "") != last.get("pick")):
+                    result["recommendation"] = {"action": "wait_pitem_identity"}
+                    return result
                 result["recommendation"] = {
                     "pick": picked_name,
                     "action": "confirm_pitem",
@@ -4184,22 +4232,28 @@ def scout_scene(
                         ),
                     }
         elif confirm_is_receive:
-            slots = PICK_SLOT_2_POINTS if dp.slot_count == 2 else PICK_SLOT_3_POINTS
-            slot_pt = list(slots[0])
-            if dp.is_pitem:
-                result["recommendation"] = {"pick": None, "action": "select_pitem_slot"}
-                result["planned_tap"] = {
-                    "label": "Pアイテム選択",
-                    "point": slot_pt,
-                    "reason": f"select P-item slot 1/{dp.slot_count} (1st tap)",
-                }
-            else:
-                result["recommendation"] = {"pick": None, "action": "select_drink_slot"}
-                result["planned_tap"] = {
-                    "label": "Pドリンク選択",
-                    "point": slot_pt,
-                    "reason": f"select P-drink slot 1/{dp.slot_count} (1st tap)",
-                }
+            # Compare actual detected item tiles and retain the exact label for the guard.
+            # If every conditional bonus is inactive, the observed order breaks ties.
+            result["recommendation"] = {"action": "wait_reward_tiles"}
+            if dp.is_pitem and not v.dialog:
+                tiles = [(e, resolve.rules_canonical("item", e.text)) for e in v.all("tile")
+                         if e.tile_class == "item" and e.state != "dim"]
+                if (len(tiles) == dp.slot_count and all(n for _, n in tiles)
+                        and len({n for _, n in tiles}) == len(tiles)):
+                    offers = sorted(tiles, key=lambda pair: pair[0].centre[0])
+                    cfg = st.to_state_cfg(lesson_week=st.total_weeks)
+                    rows = [{"candidate": name, "mean_score": round(produce_pick.eval_deck(
+                        dict(cfg, items=[*cfg["items"], name]), deals=deals, workers=1)["mean"], 2)}
+                            for _, name in offers]
+                    rows.sort(key=lambda row: row["mean_score"], reverse=True)
+                    top = rows[0]
+                    tile = next(e for e, n in offers if n == top["candidate"])
+                    for row in rows:
+                        row["delta_vs_base"] = row["mean_score"] - rows[-1]["mean_score"]
+                    result["recommendation"] = {**top, "pick": top["candidate"], "action": "select_pitem_slot",
+                                                  "ranked": rows}
+                    result["planned_tap"] = {"label": tile.text, "point": list(tile.centre),
+                                             "reason": "select detected P-item " + top["candidate"]}
         elif dp.skip_el is not None and dp.skip_el.state == "primary" and dp.skip_el.centre[1] >= 0.80:
             # Local OCR on `47_pdrink_3pick_full.jpg` (`[✓] 受け取らない` checked, no `tile` elements):
             # if holding < 3 drinks, select slot 1 instead of skipping; if full, confirm `受け取らない`.
@@ -4572,6 +4626,36 @@ def scout_scene(
     if info.kind == "popup_reward":
         cue = info.cues[0] if info.cues else "popup"
         is_supply_gift = cue in _SUPPLY_GIFT_CUES
+        if "にチェンジ" in info.cues and st.pending_change:
+            from gk.agent import card_change
+            evidence = card_change.receipt(st, v)
+            if evidence:
+                line, result["recommendation"] = evidence
+                result["planned_tap"] = {"label": line.text, "point": list(line.centre),
+                                         "reason": "advance verified card replacement"}
+            else:
+                result["recommendation"] = {"action": "wait_change", "reason": "change receipt incomplete"}
+            return result
+        if "メモリー効果" in info.cues and not v.dialog:
+            headers = [e for e in v.elements if _clean(e.text) == "メモリー効果"]
+            cards = [e for e in v.all("tile") if e.tile_class == "card"]
+            if len(headers) == len(cards) == 1 and headers[0].centre[1] < cards[0].centre[1]:
+                base = resolve.card_key(cards[0].text).removesuffix("+")
+                titles = {name for e in v.elements if e.kind in ("text", "button")
+                          and (name := resolve.rules_canonical("card", e.text))
+                          and name.removesuffix("+") == base}
+                if len(titles) == 1 and not any(_clean(e.text) in ("決定", "選択", "キャンセル")
+                                                for e in v.all("button")):
+                    name = titles.pop()
+                    seen = any(ev.get("week") == st.week and (ev.get("recommendation") or {}).get(
+                        "memory_card") == name for ev in [*st.prior_history, *st.history])
+                    if state is not None and not seen:
+                        st.add_card(name)
+                    result["parsed"]["acquired_card"] = name
+                    result["recommendation"] = {"action": "dismiss_popup", "cues": list(info.cues), "memory_card": name}
+                    result["planned_tap"] = {"label": headers[0].text, "point": list(headers[0].centre),
+                                             "reason": "advance verified memory effect"}
+                    return result
         pitem_name = info.acquired_item if "pitem_popup" in info.cues else None
         if pitem_name:
             if state is not None:
@@ -5526,44 +5610,17 @@ def scout_scene(
 
     if info.kind == "exam_ranking":
         failed = "不合格" in info.cues
-        # Tap bottom `次へ` / `終了` (never bottom-left `再挑戦`, never `ログ`, never a rank row).
-        next_btn = next(
-            (
-                e for e in v.elements
-                if e.kind == "button"
-                and e.centre[1] >= 0.80
-                and e.centre[0] >= 0.30
-                and _clean(e.text) in (_clean("次へ"), _clean("終了"), _clean("完了"))
-                and "再挑戦" not in _clean(e.text)
-            ),
-            None,
-        )
-        if next_btn is None:
-            next_btn = next(
-                (
-                    e for e in v.elements
-                    if e.kind == "button"
-                    and _clean(e.text) in (_clean("次へ"), _clean("終了"), _clean("完了"))
-                    and "再挑戦" not in _clean(e.text)
-                ),
-                None,
-            )
-        label = next_btn.text if next_btn is not None else "次へ"
-        pt = list(next_btn.centre) if next_btn is not None else list(EXAM_RANKING_NEXT_POINT)
+        options = [e for e in v.all("button") if _clean(e.text) in ("次へ", "終了", "完了")
+                   and e.state not in ("disabled", "dim")]
+        next_btn = options[0] if len(options) == 1 else None
         result["parsed"] = {"failed": failed}
         result["recommendation"] = {
             "action": "advance_exam_ranking",
             "failed": failed,
         }
-        result["planned_tap"] = {
-            "label": label,
-            "point": pt,
-            "reason": (
-                "advance exam ranking (不合格 -> 次へ, skipping 再挑戦)"
-                if failed
-                else "advance exam ranking (次へ)"
-            ),
-        }
+        if next_btn:
+            result["planned_tap"] = {"label": next_btn.text, "point": list(next_btn.centre),
+                                     "reason": f"advance exam ranking via verified {next_btn.text}"}
         return result
 
     if info.kind == "result":
@@ -7011,7 +7068,7 @@ async def _slot20_hook(
 def _interrupted_inventory_close(v: View) -> El | None:
     """A lesson inventory is not a reward picker even when it includes 獲得ガイド."""
     labels = [_clean(e.text) for e in v.elements]
-    if (v.dialog or not any(t.lstrip("口") == "所持スキルカード" for t in labels)
+    if (v.dialog or not any(t.lstrip("口") in ("所持スキルカード", "所持スキルカド") for t in labels)
             or not any(re.fullmatch(r"スキルカード\(\d+\)", t) for t in labels)
             or "Pアイテム" not in labels or not any("手札" in t or "山札" in t for t in labels)):
         return None
@@ -7718,6 +7775,8 @@ async def produce_play(r: Run) -> str:
                         state.offer_rerolls_page = 0
                     elif screen == "drink_pick":
                         act = rec.get("action")
+                        if act == "confirm_pitem" and rec.get("pick"):
+                            state.add_item(rec["pick"])
                         if act == "skip_drink" and rec.get("reason") == "receive_blocked_by_cap":
                             state.drink_cap_skip_pending = True
                         elif act in ("confirm_skip_drink", "confirm_drink", "confirm_pitem", "confirm_overflow"):
@@ -7844,8 +7903,8 @@ async def produce_play(r: Run) -> str:
                             state.consult_delete_count += 1
                             state.p_points -= rec["delete_cost"]
                     elif screen == "change_pick":
-                        if rec.get("action") == "confirm_change" and rec.get("change"):
-                            state.delete_card(str(rec["change"]))
+                        from gk.agent import card_change
+                        card_change.remember(state, v, rec)
             else:
                 rec = report["recommendation"] or {}
                 rec_action = str(rec.get("action") or "")

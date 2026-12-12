@@ -1985,10 +1985,8 @@ def test_post_midterm_pitem_3pick_unselected_and_selected_and_headerless_pickers
     rep_u = produce.scout_scene(pitem_unselected, guard=guard)
     assert rep_u["screen"] == "drink_pick"
     assert rep_u["parsed"]["is_pitem"] is True
-    assert rep_u["recommendation"]["action"] == "select_pitem_slot"
-    assert rep_u["planned_tap"]["label"] == "Pアイテム選択"
-    assert rep_u["planned_tap"]["point"] == list(produce.PICK_SLOT_3_POINTS[0])
-    assert guard.check_tap(pitem_unselected, rep_u["planned_tap"]["label"], rep_u["planned_tap"]["reason"])["decision"] == "allow"
+    assert rep_u["recommendation"]["action"] == "wait_reward_tiles"
+    assert rep_u["planned_tap"] is None
 
     # Live regression from `39b_midterm_pitem_selected.jpg`: prompt replaced by item name + effect,
     # and bottom `受け取る` button turns `primary`.
@@ -3510,8 +3508,7 @@ def test_final_exam_fail_ranking_advances_next_never_retry_or_rank_row(tmp_path:
     """Live regression from `49_final_exam_fail_ranking.jpg` (Week 18 最終試験 不合格):
     1. Even when remote OCR drops the orange bottom-center `次へ` button, `不合格` + ranking
        markers (`1st`..`5th`/`Pt`/`再挑戦`/`ログ`) MUST classify as `exam_ranking` (NEVER
-       `event_choice`), tap calibrated `次へ` at `(0.50, 0.886)` (NEVER `再挑戦` or `3rd`),
-       and pass `ProduceGuard.check_tap()` with `decision == "allow"`.
+       `event_choice`), and wait for a verified advance control (never `再挑戦` or `3rd`).
     2. When OCR detects `次へ`, it taps the detected button centre directly.
     3. End-to-end `produce_play` transitions cleanly from `49_final_exam_fail_ranking` ->
        post-exam `result` (`メモリー獲得` / `終了`) and exits with `status == "done"`.
@@ -3538,12 +3535,7 @@ def test_final_exam_fail_ranking_advances_next_never_retry_or_rank_row(tmp_path:
     rep = produce.scout_scene(fail_ranking_no_next, guard=guard)
     assert rep["screen"] == "exam_ranking"
     assert rep["parsed"]["failed"] is True
-    assert rep["planned_tap"] is not None
-    assert rep["planned_tap"]["label"] == "次へ"
-    assert rep["planned_tap"]["point"] == list(produce.EXAM_RANKING_NEXT_POINT)
-    assert rep["planned_tap"]["point"][0] >= 0.40  # never bottom-left `再挑戦` (x ≈ 0.157)
-    audit = guard.check_tap(fail_ranking_no_next, label=rep["planned_tap"]["label"], reason=rep["planned_tap"]["reason"])
-    assert audit["decision"] == "allow"
+    assert rep["planned_tap"] is None
 
     # With local `Reader` detecting the orange `次へ` button explicitly.
     fail_ranking_with_next = _view(

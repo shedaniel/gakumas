@@ -97,12 +97,24 @@ def _ranking(view: View, context):
 
 def remember_midterm(state, view):
     spec = state.last_battle_spec or {}
-    if spec.get("kind") != "midterm" or spec.get("week") != state.midterm_week or not state.campaign_origin:
+    if not state.campaign_origin or state.week != state.midterm_week:
+        return
+    if spec and (spec.get("kind") != "midterm" or spec.get("week") != state.midterm_week):
         return
     info = produce_master.idol_plan(state.idol)
     if not info or state.idol not in (info.id, info.full_name):
         return
     observation = _ranking(view, {"character": norm(info.character_name), "outcome": "合格", "stats": []})
+    if not observation and not view.dialog and "不合格" not in _texts(view):
+        # A passing ranking may display only the placement and the character name.
+        score, others = road.result_scores(view)
+        rank = road.our_rank(view)
+        log = view.find("ログ")
+        if (score and rank and rank <= 3 and len(others) >= 3 and log
+                and any(norm(info.character_name) in norm(e.text)
+                        and abs(e.centre[1]-log.centre[1]) < max(e.box[3], log.box[3]) for e in view.elements)
+                and any("1st" in norm(e.text).lower() for e in view.elements)):
+            observation = {"rank": rank, "score": score}
     if observation and observation["score"] is not None and observation["rank"] <= 3:
         state.midterm_result = {"midterm_score": observation["score"], "midterm_rank": observation["rank"]}
 
