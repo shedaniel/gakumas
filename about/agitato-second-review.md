@@ -6,15 +6,16 @@
 
 ## What mattered
 
-The ranking metric is change in **produce evaluation** (評価値). No exact ordering of lost points is possible yet. A missed opportunity has no measured point value unless we can compare outcomes. These observations overlap. Adding them would count parts of the same final twice.
+**The missed medal is the strongest measured explanation so far.** The two estimates below are ordered by their potential effect on produce evaluation (評価値). They use different comparisons. Neither measures a loss on the actual deal. The other decisions lack a defensible point estimate.
 
-| Importance | Confirmed finding | How much it explains |
+| Priority | Confirmed finding | Evidence of impact |
 |---|---|---|
-| Pending result | The original final opened with 4,774 stats, 36/36 HP, 集中 8, a 15% boost and zero 好調. | All three stats exceeded Lilja’s criteria. The final score and placement determine separate grade awards. |
-| Unranked | Five basics occupied five of 26 slots. The final used タイミングの基本+ on turn 5, 思考の基本+ on 6 and ステップの基本 on 9. | The missing medal changed both the draws and opening buff. Some basics were useful. No individual play establishes the score of a different deck. |
-| Unranked | W5 bought nothing. W8 and W11 went to rest. W9 left training without spending. W13 bought one card and upgraded a different card from the recommendation. | Several chances to improve the deck passed. W5 offered 情熱ターン for 50 P with 330 available. We never saw the W8 or W17 shop stock. W9 training could improve existing cards only. |
-| Unranked | W2, W6 and W12 redraw dialogs closed without redraws. W16 still showed five left. | Unseen offers are unknown. Swapping one qualifying pick for another keeps the count unchanged. W1 and W3 had no visible free skip. |
-| Conditional | The first attempt used coffee on turn 4. [Same-play replay](../tools/exam/coffee_timing.py) estimates about 611 more raw points before then from earlier use. | About nine evaluation points on the low score curve at unchanged placement, if the difference persisted. No full-run loss measured. |
+| 1 · Missed medal | Five basics occupied five of 26 slots. The final used タイミングの基本+ on turn 5, 思考の基本+ on 6 and ステップの基本 on 9. | Adding the W5 offer 情熱ターン to the final deck activated the medal. Across 20 paired simulations this averaged **+1,567 evaluation** (approximate 95% interval +824 to +2,310). Excluding basics alone averaged +1,278. Those effects overlap. |
+| 2 · Coffee timing | The first attempt used coffee on turn 4. | [Replaying the same early plays](../tools/exam/coffee_timing.py) suggests 611 extra raw points from earlier use. That would mean **about 9 evaluation** below 300,000 at unchanged placement, if the difference persisted. |
+| Unranked · Deck building | W5 bought nothing. W8 and W11 went to rest. W9 left training without spending. W13 upgraded a different card from the recommendation. | W5 offered 情熱ターン for 50 P with 330 available. Its possible medal benefit is already covered above. We never saw the W8 or W17 shop stock. W9 training could improve existing cards only. |
+| Unranked · Redraws | W2, W6 and W12 redraw dialogs closed without redraws. W16 still showed five left. | Unseen offers are unknown. Swapping one qualifying pick for another keeps the count unchanged. W1 and W3 had no visible free skip. |
+
+The original final opened with **4,774 stats**, 36/36 HP, 集中 8, a 15% boost and zero 好調. All three stats exceeded Lilja’s criteria. Final score and placement determine separate grade awards.
 
 ## Weekly record
 
