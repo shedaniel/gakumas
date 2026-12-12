@@ -6472,6 +6472,16 @@ async def _slot20_hook(
             state.setup_challenge_items_done = True
             return "challenge_dry_run"
         w = slot20.Writer(r, guard, state.plan, log_step=say)
+        anchor = slot20.challenge_anchor(scene)
+        m = slot20.TOTAL_RE.search(slot20._n(anchor.text)) if anchor else None
+        if (m and int(m.group(1)) >= 90 and slot20.challenge_panel(scene) is None
+                and slot20.challenge_panel(scene, await r.frame()) is None):
+            # all three slots already hold an item (a rerun of the setup): the names are not read back; the
+            # writer equips the recommendation when it fills slots, so assume it
+            await r.step(f"Challenge P-items already equipped (合計 +{m.group(1)}); assuming {', '.join(recs)}")
+            state.setup_challenge_equipped = list(recs)
+            state.setup_challenge_items_done = True
+            return "challenge_kept"
         state.setup_challenge_equipped = await w.equip_challenge(scene, recs, order)
         state.setup_challenge_items_done = True
         return "challenge_equipped"
@@ -7340,6 +7350,9 @@ def procedures(make, param) -> list:
                 param("max_steps", "Maximum state-machine steps", "200"),
                 param("deals", "Coupled deals for card/drink ranking", "16", ("8", "16", "32")),
                 param("think", "Battle search seconds per play", "1", ("0.5", "1", "2")),
+                param("target_preset", "The one formation it edits", "20", ("20",)),
+                param("loadout", "Slot 20: auto ($GK_DATA/produce/loadout.json), a report path, or keep",
+                      "auto"),
             ),
         ),
     ]
