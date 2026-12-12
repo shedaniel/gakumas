@@ -7,8 +7,13 @@ use std::process;
 use gk_exam::DistillModel;
 use gk_produce::pick::WeekHeuristicParams;
 use gk_produce::rating::PRODUCE_GRADE_THRESHOLDS;
-use gk_produce::loadout::{InvSupport, Inventory, resolve_support};
-use gk_produce::loadout_search::{SearchOptions, SearchReport, noise_study, search_loadout};
+use gk_produce::loadout::{
+    InvSupport, Inventory, LoadoutSpec, MEMORY_SLOTS, OWN_SUPPORT_SLOTS, build_loadout, resolve_support,
+};
+use gk_produce::loadout_search::{
+    SearchOptions, SearchReport, candidates, fast_search_loadout, formation_indices, noise_study,
+    search_loadout,
+};
 
 /// Default `--noise-base`: the fixture inventory's search winner (docs/architecture.md, Produce
 /// loadouts, fixture run of 2026-12-12).
@@ -56,6 +61,8 @@ struct CliArgs {
     preset_explicit: bool,
     trace: bool,
     search_loadout: bool,
+    slow_loadout: bool,
+    compare_formation: Option<String>,
     inventory: Option<PathBuf>,
     rental_support: Option<String>,
     final_runs: usize,
@@ -110,15 +117,18 @@ OPTIONS:
 
 LOADOUT SEARCH (support cards + memories from the scraped inventory):
     --search-loadout         Search the best 5 own support cards + 4 memories (plan-filtered)
+                             Race at most 6 formations at up to 24 exam / 8 lesson rollouts
+    --slow-loadout           Original per-slot search, confirmations and swaps
+    --compare-formation <S:M> Compare with comma-separated support IDs : memory indices
     --inventory <DIR>        Inventory dir with supports.json / memories.json
                              (default: $GK_DATA/inventory)
     --rental-support <SPEC>  Also equip a rental support: <id>[:level[:limit_break]]
-    --first-rung <N>         Seeds per candidate in the first racing rung (default: 6)
-    --rungs <N>              Racing rungs, top third kept per rung, seeds x3 (default: 3)
-    --swap-rounds <N>        Single-swap refinement rounds (default: 1)
-    --confirm-runs <N>       Fresh held-out seeds re-racing each memory take / swap (default: 48)
-    --search-deals <N>       Pick deals during the search (default: 2; final runs use --deals)
-    --final-runs <N>         Winner vs preset runs on fresh seeds (default: 64)
+    --first-rung <N>         Seeds per candidate in the first racing rung (default: 4, slow: 6)
+    --rungs <N>              Racing rungs, top third kept per rung, seeds x3 (default: 2, slow: 3)
+    --swap-rounds <N>        Single-swap refinement rounds (slow only, default: 1)
+    --confirm-runs <N>       Fresh held-out seeds re-racing each memory take / swap (slow only, default: 48)
+    --search-deals <N>       Pick deals during the search (default: 1, slow: 2; final runs use --deals)
+    --final-runs <N>         Winner vs preset runs on fresh seeds (default: 12, slow: 64)
     --out <PATH>             Write the JSON report there (default: stdout)
                              The comparison preset is --preset (agitato-live when not given)
     --noise-study            CRN noise study: paired vs unpaired SD of 評価値 differences between
@@ -131,6 +141,8 @@ LOADOUT SEARCH (support cards + memories from the scraped inventory):
 }
 
 fn parse_args() -> Result<CliArgs, String> {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let slow = args.iter().any(|a| a == "--slow-loadout" || a == "--noise-study");
     let mut cfg = CliArgs {
         idol: "葛城リーリヤ【Agitato】".to_string(),
         runs: 50,
@@ -144,14 +156,16 @@ fn parse_args() -> Result<CliArgs, String> {
         preset_explicit: false,
         trace: false,
         search_loadout: false,
+        slow_loadout: slow,
+        compare_formation: None,
         inventory: None,
         rental_support: None,
-        final_runs: 64,
-        search_deals: 2,
-        first_rung: 6,
-        rungs: 3,
-        swap_rounds: 1,
-        confirm_runs: 48,
+        final_runs: if slow { 64 } else { 12 },
+        search_deals: if slow { 2 } else { 1 },
+        first_rung: if slow { 6 } else { 4 },
+        rungs: if slow { 3 } else { 2 },
+        swap_rounds: if slow { 1 } else { 0 },
+        confirm_runs: if slow { 48 } else { 0 },
         plv: gk_produce::sim::DEFAULT_PRODUCER_LEVEL,
         noise_study: false,
         noise_base: NOISE_BASE.to_string(),
@@ -167,7 +181,6 @@ fn parse_args() -> Result<CliArgs, String> {
         lesson_rollouts: None,
     };
 
-    let args: Vec<String> = env::args().skip(1).collect();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -181,11 +194,11 @@ fn parse_args() -> Result<CliArgs, String> {
             "--compare-hp-opt" => cfg.compare_hp_opt = true,
             "--no-stat-plan" => cfg.no_stat_plan = true,
             "--compare-stat-plan" => cfg.compare_stat_plan = true,
-            "--search-loadout" => cfg.search_loadout = true,
+            "--slow-loadout" | "--search-loadout" => cfg.search_loadout = true,
             "--noise-study" => cfg.noise_study = true,
             flag @ ("--idol" | "--runs" | "--deals" | "--seed" | "--workers" | "--model"
             | "--data-dir" | "--rules-dir" | "--preset" | "--dump" | "--exam-rollouts" | "--lesson-rollouts"
-            | "--inventory" | "--rental-support" | "--final-runs" | "--search-deals" | "--first-rung"
+            | "--compare-formation" | "--inventory" | "--rental-support" | "--final-runs" | "--search-deals" | "--first-rung"
             | "--rungs" | "--swap-rounds" | "--out" | "--confirm-runs" | "--noise-base"
             | "--noise-swaps" | "--plv") => {
                 i += 1;
@@ -228,6 +241,7 @@ fn parse_args() -> Result<CliArgs, String> {
                         cfg.preset = SupportPreset::from_str(val)?;
                         cfg.preset_explicit = true;
                     }
+                    "--compare-formation" => cfg.compare_formation = Some(val.clone()),
                     "--inventory" => cfg.inventory = Some(PathBuf::from(val)),
                     "--rental-support" => cfg.rental_support = Some(val.clone()),
                     "--out" => cfg.out = Some(PathBuf::from(val)),
@@ -256,6 +270,12 @@ fn parse_args() -> Result<CliArgs, String> {
             other => return Err(format!("unknown argument `{other}` (use --help)")),
         }
         i += 1;
+    }
+    if !slow && (cfg.swap_rounds != 0 || cfg.confirm_runs != 0) {
+        return Err("--swap-rounds and --confirm-runs require --slow-loadout".into());
+    }
+    if cfg.compare_formation.is_some() && (!cfg.search_loadout || cfg.preset_explicit || cfg.noise_study) {
+        return Err("--compare-formation replaces --preset in a loadout search".into());
     }
     Ok(cfg)
 }
@@ -723,7 +743,32 @@ fn run_search(args: &CliArgs, env: &ProduceSimEnv, model: Option<&DistillModel>,
             process::exit(2);
         }
     };
-    let preset = if args.preset_explicit {
+    let preset = if let Some(spec) = &args.compare_formation {
+        let (sup, mem) = spec.split_once(':').unwrap_or((spec, ""));
+        let ids: Vec<_> = sup.split(',').filter(|x| !x.is_empty()).map(String::from).collect();
+        let indices: Vec<u32> = mem.split(',').filter(|x| !x.is_empty()).map(|x| x.parse().unwrap_or_else(|_| {
+            eprintln!("invalid memory index {x}");
+            process::exit(2);
+        })).collect();
+        if ids.len() > OWN_SUPPORT_SLOTS || indices.len() > MEMORY_SLOTS
+            || indices.iter().enumerate().any(|(i, idx)| indices[..i].contains(idx))
+        {
+            eprintln!("comparison formation has too many cards or duplicate memories");
+            process::exit(2);
+        }
+        let c = candidates(env, cats, &inv, &info.plan);
+        let lo = formation_indices(&c, (&ids, &indices)).and_then(|combo| {
+            let spec = LoadoutSpec {
+                supports: combo.sup.iter().map(|&i| c.supports[i].clone()).collect(),
+                memories: combo.mem.iter().map(|&i| c.memories[i].clone()).collect(),
+            };
+            build_loadout(cats, &spec, &info.plan)
+        }).unwrap_or_else(|e| {
+            eprintln!("comparison formation: {e}");
+            process::exit(2);
+        });
+        (spec.clone(), lo)
+    } else if args.preset_explicit {
         match args.preset {
             SupportPreset::AgitatoLive => ("agitato-live".to_string(), SupportLoadout::agitato_live_preset()),
             SupportPreset::Default => ("default".to_string(), SupportLoadout::for_idol(info)),
@@ -739,7 +784,7 @@ fn run_search(args: &CliArgs, env: &ProduceSimEnv, model: Option<&DistillModel>,
         seed0: args.seed,
         workers: args.workers,
         search_deals: args.search_deals.max(1),
-        confirm_runs: args.confirm_runs.max(2),
+        confirm_runs: args.confirm_runs,
         rental,
         ..SearchOptions::default()
     };
@@ -768,7 +813,8 @@ fn run_search(args: &CliArgs, env: &ProduceSimEnv, model: Option<&DistillModel>,
         }
         return;
     }
-    let report = match search_loadout(env, &inv, base, model, preset, opts) {
+    let search = if args.slow_loadout { search_loadout } else { fast_search_loadout };
+    let report = match search(env, &inv, base, model, preset, opts) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("search error: {e}");

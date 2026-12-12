@@ -307,3 +307,45 @@ fn select_delete_event_deletes_best_card_and_fires_delete_triggers() {
     }
     assert!(seen, "the event never fired");
 }
+
+#[test]
+fn fast_search_bounds_work_and_scores_on_fresh_seeds() {
+    use gk_produce::loadout_search::{fast_search_loadout, SearchReport};
+    let Some(env) = load_env() else { return };
+    let inv = Inventory::load(fixture_dir()).unwrap();
+    let base = ProduceSimConfig {
+        deals: 1,
+        exam_rollouts: Some(2),
+        lesson_rollouts: Some(2),
+        ..ProduceSimConfig::default()
+    };
+    let opts = SearchOptions {
+        first_rung_runs: 2,
+        rungs: 1,
+        final_runs: 2,
+        search_deals: 1,
+        ..SearchOptions::default()
+    };
+    let preset = SupportLoadout::agitato_live_preset();
+    let r = fast_search_loadout(&env, &inv, &base, None, ("preset".into(), preset.clone()), opts)
+        .expect("fast search");
+    assert_eq!(r.steps.len(), 1);
+    assert!(r.steps[0].candidates <= 6);
+    assert_eq!(r.search_runs, r.steps[0].candidates * 2);
+    assert_eq!(r.final_runs, 6);
+    assert_eq!(r.supports.len(), 5);
+    assert_eq!(r.memories.len(), 4);
+    assert!(r.supports.iter().all(|s| plan_allows("センス", &s.plan)));
+    assert!(r.memories.iter().all(|m| plan_allows("センス", &m.plan)));
+    assert!(r.swaps.is_empty());
+    let json = serde_json::to_string(&r).unwrap();
+    let saved: SearchReport = serde_json::from_str(&json).unwrap();
+    assert_eq!(saved.expected.runs, 2);
+    assert_eq!(saved.preset_slot, 20);
+
+    let cfg = ProduceSimConfig { support: Some(preset), inner_workers: 1, ..base };
+    let expected = (101_002..101_004)
+        .map(|seed| simulate_produce_run(&env, &cfg, None, seed).unwrap().eval_score as f64)
+        .sum::<f64>() / 2.0;
+    assert_eq!(r.preset_expected.mean, expected);
+}
