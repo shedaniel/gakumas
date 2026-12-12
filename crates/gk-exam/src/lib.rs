@@ -32,5 +32,5 @@ pub use state::{
     DRAW_PER_TURN, DRINK_BASE, DelayedEntry, FRESH_GOOD, FRESH_IMPRESSION, FRESH_PERFECT,
     FULLPOWER_AT, FiredRecord, ForcedChoice, GOOD_MULT, HALF_COST_MULT, HAND_MAX, MetaPhase,
     OptionKey, PERFECT_PER_TURN, PctEntry, PctKind, REST, REST_HEAL, RepeatEntry, ScoreCurve,
-    State, TriggerEntry, TurnBuff, WHIM_COSTS,
+    State, SupportUpgrade, TriggerEntry, TurnBuff, WHIM_COSTS,
 };

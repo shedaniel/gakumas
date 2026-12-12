@@ -1169,6 +1169,10 @@ pub struct CardOffers {
     pub has_confirm: bool,
     pub confirm_enabled: bool,
     pub has_reroll: bool,
+    /// Rerolls remaining read from an `あとN回` label on/near the `再抽選` button
+    /// (`Some(0)` when the button is dimmed). `None` when no count is visible.
+    #[serde(default)]
+    pub rerolls_left: Option<u32>,
     pub has_recommended: bool,
 }
 
@@ -6581,6 +6585,7 @@ pub fn parse_card_offers(items: &[SceneItem], catalog: &ScreenCatalog) -> CardOf
     let has_confirm = confirm_el.is_some();
     let confirm_enabled = confirm_el.as_ref().is_some_and(|c| c.state != "dim");
     let has_reroll = reroll_el.is_some();
+    let rerolls_left = parse_rerolls_left(items, reroll_el.as_ref());
     let has_recommended = recommended_el.is_some();
 
     CardOffers {
@@ -6596,8 +6601,42 @@ pub fn parse_card_offers(items: &[SceneItem], catalog: &ScreenCatalog) -> CardOf
         has_confirm,
         confirm_enabled,
         has_reroll,
+        rerolls_left,
         has_recommended,
     }
+}
+
+/// Count of rerolls left: `0` when the button is dim, else the `あとN回` text inside the button
+/// or within a small box around it (the card-removal counter sits on the other side of the screen).
+fn parse_rerolls_left(items: &[SceneItem], reroll: Option<&UiTarget>) -> Option<u32> {
+    let rr = reroll?;
+    if rr.state == "dim" {
+        return Some(0);
+    }
+    let parse = |text: &str| -> Option<u32> {
+        let t = clean_text(text);
+        let idx = t.find("あと")?;
+        let digits: String = t[idx + "あと".len()..]
+            .chars()
+            .skip_while(|c| !c.is_ascii_digit())
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        if !t[idx..].contains('回') {
+            return None;
+        }
+        digits.parse().ok()
+    };
+    if let Some(n) = parse(&rr.text) {
+        return Some(n);
+    }
+    let [rx, ry] = rr.point;
+    items
+        .iter()
+        .filter(|e| {
+            let [cx, cy] = e.centre();
+            (cx - rx).abs() < 0.2 && (cy - ry).abs() < 0.12
+        })
+        .find_map(|e| parse(&e.text))
 }
 
 fn extract_picker_selected_title(items: &[SceneItem]) -> Option<String> {

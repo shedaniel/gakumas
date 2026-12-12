@@ -302,12 +302,21 @@ fn master_queries_match_spec_exactly() {
     assert_eq!(mid.turns, 10);
     assert_eq!(mid.target_score(1), Some(12001));
     assert_eq!(mid.target_score(3), Some(5001));
-    assert_eq!(mid.score_mults(250.0, 250.0, 250.0), StatMap::new(4.0, 2.0, 3.0));
+    // curve ‰ 4000 / 2000 / 3000; Vo and Vi under criteria → factor 1000 − 175 − 125 = 700;
+    // % = ceil((base·0.7 + 1000) / 10) = 380 / 240 / 310, × 1.5 (PRODUCE_EXAM_MULT_SCALE).
+    assert_eq!(mid.score_mults(250.0, 250.0, 250.0), StatMap::new(5.7, 3.6, 4.65));
 
     let fin = m.exam_spec("最終試験", Some("i_card-fake-3-001"), None, None).unwrap();
     assert_eq!(fin.turns, 12);
     assert_eq!(fin.target_score(1), Some(180001));
-    assert_eq!(fin.score_mults(1000.0, 0.0, 500.0), StatMap::new(8.0, 0.5, 2.25));
+    // ‰ 8000 / 500 / 2250, factor 1000 − 175 − 250 − 175 = 400 → % 420 / 120 / 190, × 1.5.
+    assert_eq!(fin.score_mults(1000.0, 0.0, 500.0), StatMap::new(6.3, 1.8, 2.85));
+    // Every stat at its criterion: no shortfall, ‰ 8000 / 4000 / 4000 → % 900 / 500 / 500, × 1.5.
+    assert_eq!(fin.score_mults(2000.0, 1000.0, 1000.0), StatMap::new(13.5, 7.5, 7.5));
+    // Turn types follow the 審査基準 weights (Vo .5 / Da .25 / Vi .25), not the player's multipliers.
+    let tt = gk_produce::exam_turns(fin.weights, 12);
+    assert_eq!(tt.len(), 12);
+    assert_eq!(tt.iter().filter(|t| t.as_str() == "vo").count(), 6);
 
     assert_eq!(m.consult_cost("upgrade", 0, None), Some(100));
     assert_eq!(m.consult_cost("upgrade", 2, None), Some(150));
@@ -1383,4 +1392,36 @@ fn recommend_week_action_hp_opt_trains_lagging_stat() {
     opts_rest.push(WeekOptionInput { kind: Some("rest".into()), ..Default::default() });
     let rec_full = recommend_week_action(&full, &opts_rest, None, WeekHeuristicParams::default()).unwrap();
     assert_eq!(rec_full.kind, "lesson");
+}
+
+#[test]
+fn decide_offer_reroll_values_pool_with_real_rollouts() {
+    use gk_produce::{RerollParams, decide_offer_reroll};
+    let cards = load_cards(&rules_dir()).unwrap();
+    let drinks = load_drinks(&rules_dir()).unwrap();
+    let spec = sense_stage_spec(vec![]);
+    let opts = RolloutOptions { deals: 8, seed0: 5000, workers: 2 };
+    let offers = vec!["国民的アイドル+".to_string(), "魅惑の視線+".to_string()];
+    let p = RerollParams::default();
+
+    // No rerolls: only the offers are ranked, no pool is valued.
+    let none = decide_offer_reroll(&spec, &offers, true, 0, 0, &cards, &drinks, None, opts, None, p).unwrap();
+    assert_eq!(none.pool_size, 0);
+    assert_ne!(none.action, "reroll");
+    assert!(none.ranked.iter().any(|r| r.candidate.is_none()));
+
+    // With rerolls left a pool sample is rolled out alongside the offers, deterministically.
+    let a = decide_offer_reroll(&spec, &offers, true, 2, 0, &cards, &drinks, None, opts, None, p).unwrap();
+    let b = decide_offer_reroll(&spec, &offers, true, 2, 0, &cards, &drinks, None, opts, None, p).unwrap();
+    assert!(a.pool_size >= 3, "pool_size={}", a.pool_size);
+    assert_eq!(a, b);
+    assert!(a.ev_reroll.is_finite() && a.ev_reroll >= 0.0, "skip floor keeps EV >= 0");
+    // Offers' Δ equals what rank_cards would give for the same candidate set only up to the
+    // extra pool candidates; the skip row stays at exactly zero.
+    let skip = a.ranked.iter().find(|r| r.candidate.is_none()).unwrap();
+    assert_eq!(skip.delta_vs_base, 0.0);
+    // Per-page cap
+    let capped = decide_offer_reroll(&spec, &offers, true, 2, 1, &cards, &drinks, None, opts, None, p).unwrap();
+    assert_eq!(capped.pool_size, 0);
+    assert_ne!(capped.action, "reroll");
 }

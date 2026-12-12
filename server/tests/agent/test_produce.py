@@ -5915,6 +5915,14 @@ def test_drinks_preserved_without_bottom_bar_and_recorded_on_confirm(tmp_path: P
     """
     monkeypatch.setattr(produce, "UNKNOWN_RETRY_SLEEP_S", 0.0)
     monkeypatch.setattr(produce, "UNKNOWN_LOADING_RETRY_SLEEP_S", 0.0)
+    # This test is about recording drinks, not valuing them: the consult buys the first drink offered.
+    from types import SimpleNamespace
+
+    def _first_drink_wins(_cfg, names, **_kw):
+        return [SimpleNamespace(candidate=n, delta_vs_base=1.0 - i, mean_score=1.0, win_rate_vs_base=1.0, se=0.0)
+                for i, n in enumerate(names)]
+
+    monkeypatch.setattr(produce.produce_pick, "rank_drink_picks", _first_drink_wins)
 
     # 1. `sync_bottom_bar_drinks` on `相談` and `特別指導` (no bottom drink bar) preserves existing drinks.
     st = produce.ProduceState(
@@ -9202,3 +9210,69 @@ def test_rest_weeks_feed_rests_left_and_battle_utility_round_trips():
     assert got["hp_weight"] == util["hp_weight"] and got["drink_weight"] == 200.0
     sim.set_battle_utility(s, None)
     assert sim.battle_utility(s) is None
+
+
+_CHALLENGE_ITEMS = ["メイクアップミラー", "はつぼし手鏡（紫）", "初星名刺ケース（橙）"]
+
+
+def test_challenge_triggers_count_cards_and_school_weeks_and_round_trip():
+    st = produce.ProduceState(run_id="t-chal", idol="月村手毬", week=3)
+    st.setup_challenge_equipped = list(_CHALLENGE_ITEMS)
+    assert st.rival_mult() == 1.0
+    st.deck = ["アピールの基本"] * 15
+    for _ in range(3):  # 16, 17, 18 cards: the 17-card item fires on the last two, the 3-card one on the third
+        st.deck.append("アピールの基本")
+        st.note_card_acquired()
+    assert st.challenge_triggers["cards_acquired"] == 3
+    assert (st.challenge_triggers["slot1"], st.challenge_triggers["every3"]) == (2, 1)
+    st.note_rest("class")
+    st.note_rest("class")  # a repeated confirm in the same week counts once
+    assert st.challenge_triggers["school_end"] == 1
+    assert st.rival_mult() == pytest.approx(1.0 + 0.08 * 2 + 0.15 + 0.08)
+    restored = produce.ProduceState.from_dict(json.loads(json.dumps(st.to_dict())))
+    assert restored.challenge_triggers == st.challenge_triggers and restored.school_weeks == st.school_weeks
+    # caps: 5 / 3 / 5 triggers -> +125 %
+    for wk in range(4, 12):
+        st.week = wk
+        st.note_rest("class")
+    for _ in range(40):
+        st.deck.append("アピールの基本")
+        st.note_card_acquired()
+    assert st.rival_mult() == pytest.approx(2.25)
+    # no Challenge items outside Legend: no boost
+    st.difficulty = "regular"
+    assert st.rival_mult() == 1.0
+
+
+def test_exam_pass_line_follows_the_challenge_rival_boost(monkeypatch):
+    from gk.agent import road
+    from gk.exam import produce_master
+
+    captured: list[dict] = []
+
+    async def fake_play_battle(r, budget=2.0, **kw):
+        captured.append(kw["battle_spec"])
+        return "OK"
+
+    monkeypatch.setattr(road, "play_battle", fake_play_battle)
+    st = produce.ProduceState(run_id="t-pass", idol="月村手毬", week=10, stamina=30, max_stamina=40)
+    st.setup_challenge_equipped = list(_CHALLENGE_ITEMS)
+    st.challenge_triggers = {"cards_acquired": 9, "slot1": 3, "school_end": 2, "every3": 3}
+    mult = 1.0 + 0.08 * 3 + 0.15 * 2 + 0.08 * 3
+    frame = _view(
+        _el("text", "中間試験", 0.05, 0.02),
+        _el("text", "1st 1200Pt", 0.35, 0.08),
+        _el("button", "SKIP", 0.85, 0.58),
+    )
+    asyncio.run(produce._run_battle_handoff(FakeProduceRun([frame]), st, think=0.5, view=frame))
+    espec = produce_master.exam_spec("midterm", idol="月村手毬")
+    got = captured[-1]
+    base = espec.target_score(espec.rank_threshold)
+    assert got["rival_mult"] == pytest.approx(mult, abs=1e-4)
+    assert got["pass_target_base"] == base
+    assert got["pass_target_score"] == int(base * mult + 0.5) > base
+    assert got["target_score"] == int(espec.target_score(1) * mult + 0.5)
+    assert got["battle_utility"]["fail_score"] == got["pass_target_score"]
+    r3 = next(rv for rv in got["rivals"] if rv.get("place") == espec.rank_threshold)
+    base_r3 = next(rv for rv in espec.rivals if rv.get("place") == espec.rank_threshold)
+    assert r3["max"] == int(base_r3["max"] * mult + 0.5)

@@ -1191,6 +1191,21 @@ def merge_spec_items(
     return merged
 
 
+def deck_with_spec_fallback(read: list[str], battle_spec: dict | None) -> tuple[list[str], str | None]:
+    """The deck the mirror plays from: the piles read, or the produce run's own deck (`battle_spec["deck"]`)
+    when the read has fewer cards than that.
+
+    On Android the produce battles' pile read came back empty or nearly so (2026-12-11: the midterm's stage
+    file has `deck: []`, a lesson read 1 card of 22), so the search ran on a deck that was not there. The run
+    keeps its deck from card picks, so it is the better guess whenever the read is short.
+    """
+    spec_deck = [str(c) for c in ((battle_spec or {}).get("deck") or []) if c]
+    if not spec_deck or len(read) >= len(spec_deck):
+        return read, None
+    return spec_deck, (f"deck read {len(read)} cards, the produce run has {len(spec_deck)}: "
+                       f"playing from the run's deck ({', '.join(spec_deck)})")
+
+
 def battle_plan(battle_spec: dict | None) -> str | None:
     """The plan that narrows P item resolution: the produce battle spec's (`plan`). アイドルへの道 battles pass
     none: an idol named by character only does not pin the plan, and a wrong plan filter would snap to a
@@ -3333,6 +3348,9 @@ async def play_battle(
     deck = [n for p in ("手札", "山札", "捨札", "除外") for n in piles[p]]
     want = sum(piles["counts"].values()) if piles["counts"] else None
     await r.step(f"deck {len(deck)}/{want}: {', '.join(deck)}")
+    deck, deck_note = deck_with_spec_fallback(deck, battle_spec)
+    if deck_note:
+        await r.step(deck_note, "warn")
     custom_lines = await read_customs(r, piles, deck, zukan)
     for note in record_customs(r, custom_lines, deck):
         await r.step(f"memory catalogue: {note}")

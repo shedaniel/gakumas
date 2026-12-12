@@ -482,6 +482,17 @@ impl ScoreCurve {
     }
 }
 
+/// One equipped support card's in-battle card upgrade (スキルカードサポート): each card entering
+/// the hand rolls `rng(0..1000) < permil` for every support not yet spent this turn, in support
+/// order; a success upgrades the card for this battle and spends the support for the turn.
+/// `turn_type` limits it to turns of that type (`None` = any; the master's
+/// `produceCardUpgradeLessonParameterType`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SupportUpgrade {
+    pub permil: u32,
+    pub turn_type: Option<TurnType>,
+}
+
 /// Parameterized battle terminal utility accounting for score diminishing returns,
 /// surviving HP value, unused P-drink carry-over value, and clear/rank bonus.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -632,6 +643,10 @@ pub struct State {
     pub fired_log: Option<Vec<FiredRecord>>,
     /// Optional battle utility override for expected-評価値 search & rollouts (`None` = raw score / lesson defaults).
     pub utility: Option<Arc<BattleUtility>>,
+    /// In-battle support card upgrades (`None` = none).
+    pub support_upgrades: Option<Arc<[SupportUpgrade]>>,
+    /// `(turn, mask)`: supports already spent on that turn.
+    pub support_spent: (usize, u32),
 }
 
 impl State {
@@ -708,6 +723,11 @@ impl State {
         self.is_lesson = true;
         self.clear_score = clear_score;
         self.perfect_score = perfect_score;
+    }
+
+    pub fn set_support_upgrades(&mut self, ups: &[SupportUpgrade]) {
+        self.support_upgrades = if ups.is_empty() { None } else { Some(Arc::from(ups)) };
+        self.support_spent = (0, 0);
     }
 
     pub fn set_utility(&mut self, utility: Option<BattleUtility>) {
@@ -807,6 +827,8 @@ impl State {
             perfect_score,
             fired_log,
             utility,
+            support_upgrades,
+            support_spent,
         } = self;
 
         if !Arc::ptr_eq(pool, &src.pool) {
@@ -928,6 +950,12 @@ impl State {
             (Some(a), Some(b)) if Arc::ptr_eq(a, b) => {}
             _ => *utility = src.utility.clone(),
         }
+        match (support_upgrades.as_ref(), src.support_upgrades.as_ref()) {
+            (None, None) => {}
+            (Some(a), Some(b)) if Arc::ptr_eq(a, b) => {}
+            _ => *support_upgrades = src.support_upgrades.clone(),
+        }
+        *support_spent = src.support_spent;
     }
 
     pub fn summary(&self) -> String {

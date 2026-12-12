@@ -11,19 +11,23 @@
 //!   and event-choice scoring ([`pick`])
 //! - OCR name → masterdata id resolver with confidence ([`resolve`])
 //! - Exact `評価値` & grade calculators ([`rating`])
+//! - Skill-card offer reroll decision ([`reroll`])
 //! - Fast deterministic 18-week `定期公演『初』 レジェンド` produce emulator ([`sim`])
 
 pub mod guard;
 pub mod master;
 pub mod pick;
 pub mod rating;
+pub mod reroll;
 pub mod resolve;
 pub mod screen;
+pub mod loadout;
+pub mod loadout_search;
 pub mod sim;
 
 pub use guard::{
     DangerMatch, DangerReport, ElementInput, GuardAuditEntry, GuardDecision, GuardPolicy,
-    ProduceGuard, SceneInput, SceneItem, check_tap, classify_danger, norm_guard_text,
+    ProduceGuard, SceneInput, SceneItem, check_card_reroll_tap, check_tap, classify_danger, norm_guard_text,
 };
 
 pub use screen::{
@@ -45,7 +49,8 @@ pub use master::{
     LegendCardRef, LessonFamilyRecord, LessonKindRecord, LessonSpec, LessonTierRecord,
     LessonsTable, MasterError, ProduceMaster, RankThreshold, RivalEntry, ScenarioMeta,
     ScenarioSettings, StatInts, StatMap, WeekScheduleEntry, challenge_p_item_r_fallback,
-    interp_curve, recommend_challenge_p_items, specialty_to_family,
+    PRODUCE_EXAM_MULT_SCALE, exam_score_mults, interp_curve, recommend_challenge_p_items,
+    specialty_to_family,
 };
 pub use pick::{
     DEFAULT_CONSULT_THRESHOLD, DEFAULT_DEALS, DEFAULT_MAX_DRINK_SLOTS, DEFAULT_MIDTERM_WEEK,
@@ -53,7 +58,7 @@ pub use pick::{
     DEFAULT_TOTAL_WEEKS, DrinkPickEval, EventChoiceInput, EventChoiceScore, EventEvalState,
     NormalizedStage, PickEval, ProduceError, ProduceStageSpec, RolloutOptions, WeekActionScore,
     WeekHeuristicParams, WeekOptionInput, WeekRecommendation, WeekStatus, add_card_to_deck,
-    battle_utility_for_week, default_turns, eval_deck, fallback_stat_mults, idol_stat_weights,
+    battle_utility_for_week, default_turns, eval_deck, exam_turns, fallback_stat_mults, idol_stat_weights,
     idol_stat_weights_from_info, marginal_hp_eval, normalize_stage_spec, paired_stats, rank_cards,
     rank_deletes, rank_drinks, rank_event_choices, rank_upgrades, recommend_week_action,
     score_event_choice,
@@ -64,12 +69,13 @@ pub use rating::{
     final_rank_stat_bonus, grade_for_eval, marginal_final_eval, marginal_midterm_eval,
     midterm_eval_legend, midterm_rank_stat_bonus,
 };
+pub use reroll::{RerollDecision, RerollParams, decide_offer_reroll, decide_from_values};
 pub use resolve::{
     CatalogEntry, CatalogKind, Constraints, LOW_CONFIDENCE, ListEntry, ListRole, MasterResolver,
     MatchedBy, Resolution, ResolveQuery,
 };
 pub use sim::{
-    BatchSummary, ChallengeExamBuff, ChallengeLoadout, CustomCatalog, ProduceRunResult,
+    BatchSummary, ChallengeExamBuff, ChallengeLoadout, ChallengeTriggers, CustomCatalog, ProduceRunResult,
     ProduceSimConfig, ProduceSimEnv, StartChoice, SupportLoadout, WeekTrace, compile_gimmicks,
     run_batch, simulate_produce_run, summarize_batch,
 };

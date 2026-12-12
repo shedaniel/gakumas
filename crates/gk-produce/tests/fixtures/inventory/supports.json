@@ -1,0 +1,21 @@
+{
+  "scraped_at": "2026-12-12T03:00:00+09:00",
+  "supports": [
+    {"id": "s_card-3-0031", "name": "花火、やりませんか……？", "rarity": "SSR", "type": "vi", "plan": "センス", "level": 60, "limit_break": 4, "confidence": 0.97, "ocr": null},
+    {"id": "s_card-3-0111", "name": "小悪魔になっちゃえ♪", "rarity": "SSR", "type": "vi", "plan": "センス", "level": 60, "limit_break": 4, "confidence": 0.95, "ocr": null},
+    {"id": "s_card-3-0064", "name": "いつも頑張ってるね。", "rarity": "SSR", "type": "vi", "plan": "センス", "level": 55, "limit_break": 3, "confidence": 0.93, "ocr": null},
+    {"id": "s_card-3-0064", "name": "いつも頑張ってるね。", "rarity": "SSR", "type": "vi", "plan": "センス", "level": 40, "limit_break": 0, "confidence": 0.90, "ocr": null},
+    {"id": "s_card-3-0097", "name": "……騒々しいお祭りね", "rarity": "SSR", "type": "vi", "plan": "センス", "level": 50, "limit_break": 2, "confidence": 0.91, "ocr": null},
+    {"id": "s_card-3-0093", "name": "長旅おつかれさま！", "rarity": "SSR", "type": "vi", "plan": "センス", "level": 45, "limit_break": 1, "confidence": 0.94, "ocr": null},
+    {"id": "s_card-3-0041", "name": "キラキラして綺麗～っ！", "rarity": "SSR", "type": "da", "plan": "センス", "level": 60, "limit_break": 4, "confidence": 0.96, "ocr": null},
+    {"id": "s_card-3-0085", "name": "自分と向き合う時間だ", "rarity": "SSR", "type": "da", "plan": "センス", "level": 50, "limit_break": 2, "confidence": 0.92, "ocr": null},
+    {"id": "s_card-3-0028", "name": "一時休戦です", "rarity": "SSR", "type": "vo", "plan": "センス", "level": 45, "limit_break": 1, "confidence": 0.9, "ocr": null},
+    {"id": "s_card-3-0003", "name": "お姉ちゃんに任せなさい！", "rarity": "SSR", "type": "vi", "plan": "フリー", "level": 40, "limit_break": 0, "confidence": 0.95, "ocr": null},
+    {"id": "s_card-3-0100", "name": "私たちも成長していくぞ！", "rarity": "SSR", "type": "assist", "plan": "フリー", "level": 60, "limit_break": 4, "confidence": 0.93, "ocr": null},
+    {"id": "s_card-3-0020", "name": "食欲の秋なんです", "rarity": "SSR", "type": "assist", "plan": "フリー", "level": 40, "limit_break": 0, "confidence": 0.88, "ocr": null},
+    {"id": "s_card-2-0057", "name": "威風堂々・お昼寝タイム", "rarity": "SR", "type": "vi", "plan": "センス", "level": 50, "limit_break": 4, "confidence": 0.9, "ocr": null},
+    {"id": "s_card-2-0084", "name": "どたばた、おそうじ", "rarity": "SR", "type": "vi", "plan": "センス", "level": null, "limit_break": null, "confidence": 0.6, "ocr": "どたばた、おそうじ Lv.?"},
+    {"id": null, "name": "オシャレもメイクも♪", "rarity": "SSR", "type": "vi", "plan": null, "level": 50, "limit_break": 2, "confidence": 0.7, "ocr": "オシャレもメイクも♪"},
+    {"id": "s_card-3-0009", "name": "わたしたち、やればできる", "rarity": "SSR", "type": null, "plan": "ロジック", "level": 60, "limit_break": 4, "confidence": 0.95, "ocr": null}
+  ]
+}

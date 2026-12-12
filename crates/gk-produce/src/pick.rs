@@ -293,6 +293,41 @@ pub fn default_turns(mults: StatMap, turn_count: usize) -> Vec<TurnType> {
     body
 }
 
+/// The turn types of a 初 midterm/final from the exam's 審査基準 `weights` (not the player's multipliers).
+///
+/// The lowest- and middle-weight types get `round(n · w)` turns, the top one the rest; the last three turns are
+/// `[lo, mid, hi]`. Matches both live exams of 2026-12-11 (`vida-03`, weights .25/.32/.43): midterm 10 turns
+/// Vo 2 / Da 3 / Vi 5, final 12 turns Vo 3 / Da 4 / Vi 5, each ending Vo, Da, Vi. The order of the earlier
+/// turns is random in the game; here it is a fixed interleave, hi first.
+pub fn exam_turns(weights: StatMap, turn_count: usize) -> Vec<TurnType> {
+    const KINDS: [TurnType; 3] = [TurnType::Vo, TurnType::Da, TurnType::Vi];
+    let w = weights.as_array();
+    let mut order = [0usize, 1, 2];
+    order.sort_by(|&a, &b| w[b].total_cmp(&w[a]).then_with(|| a.cmp(&b)));
+    let n = turn_count.max(1);
+    if n <= 3 {
+        let tail = [KINDS[order[2]], KINDS[order[1]], KINDS[order[0]]];
+        return tail[3 - n..].to_vec();
+    }
+    let lo = ((n as f64) * w[order[2]]).round().max(1.0) as usize;
+    let mid = ((n as f64) * w[order[1]]).round().max(1.0) as usize;
+    let hi = n.saturating_sub(lo + mid).max(1);
+    let mut rem = [hi - 1, mid.saturating_sub(1), lo.saturating_sub(1)];
+    let mut body = Vec::with_capacity(n);
+    while rem.iter().sum::<usize>() > 0 {
+        for idx in 0..3 {
+            if rem[idx] > 0 {
+                body.push(KINDS[order[idx]]);
+                rem[idx] -= 1;
+            }
+        }
+    }
+    body.push(KINDS[order[2]]);
+    body.push(KINDS[order[1]]);
+    body.push(KINDS[order[0]]);
+    body
+}
+
 /// Normalise a `ProduceStageSpec` into a `NormalizedStage` ready for `gk_exam`.
 pub fn normalize_stage_spec(
     spec: &ProduceStageSpec,
@@ -371,7 +406,10 @@ pub fn normalize_stage_spec(
             .turn_count
             .or_else(|| exam_spec.as_ref().map(|e| e.turns as usize))
             .unwrap_or(12);
-        let tt = default_turns(mults, tc);
+        let tt = match exam_spec.as_ref() {
+            Some(ex) => exam_turns(ex.weights, tc),
+            None => default_turns(mults, tc),
+        };
         let tm = tt
             .iter()
             .map(|t| match t {
@@ -873,7 +911,7 @@ const ANOMALY_MATURE_PROXIES: &[&str] = &[
     "せーのっ！+",
 ];
 
-fn infer_plan(
+pub(crate) fn infer_plan(
     norm: &NormalizedStage,
     cands: &[String],
     cards: &BTreeMap<String, Card>,

@@ -237,3 +237,100 @@ fn sim_crn_reproducibility_and_smoke() {
     let r_base = simulate_produce_run(&env, &cfg_base, model.as_ref(), 42).expect("baseline run");
     assert!(r_base.eval_score > 0);
 }
+
+/// Fidelity checks against the live run of 2026-12-11 (葛城リーリヤ【Agitato】, exam config `vida-03`).
+#[test]
+fn sim_exam_fidelity_against_live_reads() {
+    let Some(master_dir) = find_master_dir() else {
+        eprintln!("skipping real masterdata fidelity test (produce_hajime_legend.json not found)");
+        return;
+    };
+    let env = ProduceSimEnv::load(&master_dir, rules_dir()).expect("load ProduceSimEnv");
+    let mid = env
+        .master
+        .exam_spec("midterm", Some("葛城リーリヤ【Agitato】"), None, None)
+        .expect("midterm spec");
+    // The exam multiplier against every live HUD read (docs/architecture.md, Exam multiplier formula):
+    // (exam, run-log stats, HUD %, stats a few points above that give the HUD % exactly; the log lags).
+    let fin = env.master.exam_spec("final", Some("葛城リーリヤ【Agitato】"), None, None).expect("final spec");
+    let reads: [(&gk_produce::ExamSpec, [f64; 3], [i64; 3], [f64; 3]); 3] = [
+        (&mid, [532.0, 372.0, 539.0], [896, 863, 1245], [534.0, 375.0, 539.0]),
+        (&mid, [589.0, 264.0, 631.0], [1059, 734, 1449], [624.0, 264.0, 631.0]),
+        (&fin, [938.0, 532.0, 1941.0], [750, 561, 1448], [943.0, 572.0, 1941.0]),
+    ];
+    for (spec, stats, hud, lagged) in reads {
+        let pct = |m: gk_produce::StatMap| m.as_array().map(|v| (v * 100.0).round() as i64);
+        let at_read = pct(spec.score_mults(stats[0], stats[1], stats[2]));
+        let at_lagged = pct(spec.score_mults(lagged[0], lagged[1], lagged[2]));
+        assert_eq!(at_lagged, hud, "exact a few stat points above the log {stats:?}");
+        for t in 0..3 {
+            assert!(lagged[t] >= stats[t] && lagged[t] - stats[t] <= 45.0);
+            let err = (hud[t] - at_read[t]) as f64 / hud[t] as f64;
+            assert!((0.0..0.055).contains(&err), "{stats:?} type {t}: {} vs HUD {}", at_read[t], hud[t]);
+            // The raw curve (no ○/△/× factor, no +100 %, no 1.5) is 14–37 % under every read.
+            let raw = gk_produce::interp_curve(&spec.curve, stats[t], t + 1) * 100.0;
+            assert!(raw < 0.87 * hud[t] as f64, "raw curve {raw} vs HUD {}", hud[t]);
+        }
+    }
+    assert_eq!(mid.score_mults(589.0, 264.0, 631.0).da, 7.34);
+    // Its turns were Vo 2 / Da 3 / Vi 5, ending Vo, Da, Vi; the final's (12 turns) Vo 3 / Da 4 / Vi 5.
+    for (spec, want) in [(mid.clone(), [2, 3, 5]), (fin.clone(), [3, 4, 5])] {
+        let tt = gk_produce::exam_turns(spec.weights, spec.turns as usize);
+        let count = |k: &str| tt.iter().filter(|t| t.as_str() == k).count();
+        assert_eq!([count("vo"), count("da"), count("vi")], want);
+        let tail: Vec<&str> = tt[tt.len() - 3..].iter().map(|t| t.as_str()).collect();
+        assert_eq!(tail, ["vo", "da", "vi"]);
+    }
+
+    // Challenge P-items raise rivals per trigger: none yet → 1.0, all fired → 2.25 (+125 %, as guides say).
+    let info = env.master.idol_plan("葛城リーリヤ【Agitato】").unwrap();
+    let ch = ChallengeLoadout::recommended_for(info);
+    assert!((ch.rival_mult_after(0, 0, 0) - 1.0).abs() < 1e-9);
+    assert!((ch.rival_mult_after(5, 3, 5) - 2.25).abs() < 1e-9);
+    assert!((ch.rival_score_mult - 2.25).abs() < 1e-9);
+
+    // The shared trigger counter (emulator and live agent): 17-card item needs a 17+ card deck, the 3-card item
+    // fires on every 3rd card, the 授業 item per 授業; each is capped (5 / 3 / 5) and a rival boost of 8 / 15 / 8 %.
+    let mut t = gk_produce::ChallengeTriggers::default();
+    assert_eq!(t.on_card_acquired(&ch, 16), (false, false));
+    assert_eq!(t.on_card_acquired(&ch, 17), (true, false));
+    assert_eq!(t.on_card_acquired(&ch, 18), (true, true));
+    assert!(t.on_school_end(&ch));
+    assert_eq!((t.slot1, t.school_end, t.every3), (2, 1, 1));
+    assert!((t.rival_mult(&ch) - (1.0 + 0.08 * 2.0 + 0.15 + 0.08)).abs() < 1e-9);
+    for _ in 0..30 {
+        t.on_card_acquired(&ch, 30);
+        t.on_school_end(&ch);
+    }
+    assert_eq!((t.slot1, t.school_end, t.every3), (5, 3, 5));
+    assert!((t.rival_mult(&ch) - 2.25).abs() < 1e-9);
+    let off = ChallengeLoadout::disabled();
+    let mut t2 = gk_produce::ChallengeTriggers::default();
+    assert_eq!(t2.on_card_acquired(&off, 20), (false, false));
+    assert!(!t2.on_school_end(&off));
+    assert!((t2.rival_mult(&off) - 1.0).abs() < 1e-9);
+
+    // The run records each exam; Legend lessons split the score past clear over all three stats.
+    let cfg = ProduceSimConfig { deals: 4, record_trace: true, exam_rollouts: Some(16), ..ProduceSimConfig::default() };
+    let r = simulate_produce_run(&env, &cfg, None, 42).expect("sim run");
+    let ex = r.exams.first().expect("midterm recorded");
+    assert_eq!(ex.kind, "midterm");
+    assert_eq!(ex.turn_types.len(), 10);
+    assert!(ex.rival_mult >= 1.0 && ex.rival_mult <= 2.25);
+    assert!(ex.pass_line > 0);
+    let w3 = r.trace.iter().find(|w| w.week == 3).unwrap();
+    let w4 = r.trace.iter().find(|w| w.week == 4).unwrap();
+    let grew = (0..3).filter(|&i| w4.stats[i] > w3.stats[i]).count();
+    if w4.detail.contains("score=") && !w4.detail.contains("(+0") {
+        let perfect = w4
+            .detail
+            .split("score=")
+            .nth(1)
+            .and_then(|t| t.split_once('/'))
+            .map(|(a, b)| a.parse::<i64>().unwrap_or(0) >= b.split(' ').next().unwrap_or("0").parse::<i64>().unwrap_or(i64::MAX))
+            .unwrap_or(false);
+        if perfect {
+            assert_eq!(grew, 3, "a PERFECT legend lesson raises all three stats: {:?} -> {:?}", w3.stats, w4.stats);
+        }
+    }
+}
