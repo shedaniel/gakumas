@@ -230,6 +230,8 @@ This replays a formation estimate. See [deck review](../about/produce-deck-revie
 
 **Textbook check (offline).** Use `cargo test --locked -j 1 -p gk-produce --lib textbook` to verify the three subjects and the mirror tradeoff. Run `GK_DATA="$PWD/data" nice -n 15 server/.venv/bin/python tools/exam/agitato_textbook.py` with the installed rules, model, `$GK_DATA/master/items.json`, `$GK_DATA/master/produce_hajime_legend.json` and dated `$GK_DATA/road/traces/*Agitato*1797064890.{config.json,jsonl}`. It compares 512 matched W4 battle deals starting at seed 12170000, configurable with `--deals` and `--seed`. This isolates the cap and battle score effect before growth, item triggers and exam results.
 
+For a separate final-exam sensitivity check, build the Rust grading example as described under conditional grades. Run `GK_DATA="$PWD/data" nice -n 15 server/.venv/bin/python tools/exam/produce_deck_review.py --textbook --seed 12150000 --deals 4096` using the same archived deck-review inputs. This recomputes the final multipliers and grade after varying only W16 growth, the lost mirror bonus and opponent scaling at capped triggers. Read the assumptions in the [deck review](../about/produce-deck-review.md).
+
 **Conditional grades and redraw pilot.** Use the same archived W18 inputs as the deck review and the release build above. The replay invokes the Rust grading example to find minimum scores in the recorded field, then reports threshold counts, Wilson intervals for SSS, paired percentage-point differences and elapsed time. It assumes ties lose and separately checks the unexplained 77 evaluation points. The two pilot runs compare only the redraw budget on the original `agitato-live` preset. Use unused dump paths to preserve earlier results.
 
 ```sh

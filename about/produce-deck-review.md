@@ -146,3 +146,16 @@ On the separate 36 HP `agitato-live` preset, seed 12080001, the low-budget exper
 Replacing メイクアップミラー with ビジュアルの教科書 raises Visual growth by 8.5 percentage points and boosts scores in every lesson by 10%. It reduces the total lesson cap increase from +90 to +80. It also loses up to five +15 Visual awards, one for each qualifying card acquisition once the deck reaches 17 cards. The textbook raises opponent scores by 15% from the start. The mirror adds 8% per trigger, so the textbook faces stronger opponents until the mirror fires twice. At all trigger caps, the same base opponents scale by 2.00× with the book and 2.25× with the mirror. This is a conditional comparison, with no guarantee of hitting all trigger caps.
 
 On the [W4 lesson check](../docs/setup.md), 512 matched deals using the archived stage and a corrected cap produced 444 Perfects at a 250 cap with the mirror. Lowering the cap to 240 produced 448, and applying the textbook's lesson score boost as well produced 457. The average capped score fell from 239.51 to 233.43, a paired change of −6.08 (95% interval −7.29 to −4.86) before stat growth. The fast lesson comparison measures one archived deck. It cannot establish which item wins a full run. No live loadout change followed.
+
+### If only the last lesson and final field change
+
+For a bounded comparison, keep the 25 known cards, W10 result, earlier lesson gains, drinks and final effects fixed. Assume the three Challenge items reach all trigger caps. The same opponents then scale by 2.00/2.25, moving the leader from 387,596 to about 344,530. Both grades require first place for SSS at these stat levels. The textbook loses all 75 mirror Visual points. Apply the setup growth readings of 18% / 27.5% / 18% and the extra 8.5 Visual percentage points to W16 only. Its clear threshold is 455. Compare unchanged tracked lesson score 645 with a full 10% increase to 709. Both remain below the textbook cap of 790. Actual play and scoring can fall outside these two cases.
+
+| Scenario | Pre-final Vo / Da / Vi | Evaluation at 175,135 | SSS in 4,096 paired deals |
+|---|---|---:|---:|
+| Mirror | 1,361 / 928 / 2,422 | 15,816 | 35 (0.85%) |
+| Change rivals only | 1,361 / 928 / 2,422 | 15,816 | 76 (1.86%) |
+| Textbook, W16 score 645 | 1,361 / 928 / 2,391 | 15,751 | 72 (1.76%) |
+| Textbook, W16 score 709 | 1,386 / 955 / 2,418 | 15,916 | 81 (1.98%) |
+
+The textbook scenarios gained 0.90 percentage points (paired 95% interval 0.61 to 1.19) and 1.12 points (0.79 to 1.45). Most of the gain comes from the assumed weaker opponents. It could disappear if trigger counts or scaling differ. These figures omit earlier cap losses, growth gains and the potential for a harder midterm, and do not establish a whole-run advantage.

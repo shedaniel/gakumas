@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from collections.abc import Callable
 from copy import deepcopy
 import json
 import math
@@ -145,19 +146,12 @@ def policy_replay(deck: list[str], stage: dict, deals: int, seed: int) -> None:
                   (round(delta - ci), round(delta + ci)), hits, flush=True)
 
 
-def grade_replay(deck: list[str], stage: dict, deals: int, seed: int) -> None:
-    """Hold the recorded rivals and W10 result fixed and use the Rust Legend grader."""
+def legend_grade(stats: list[int], rivals: list[int]) -> Callable[[int], int]:
+    """Regrade a fixed W10 result and field. Charge ties as losses."""
     import subprocess
     from functools import cache
-    import time
 
     grader = ROOT / "target/debug/examples/grade_observation"
-    final = next(r for r in stage["rivals_seen"] if r["ours"] == 175135)
-    rivals = final["rivals"]
-    assert rivals[:3] == [387596, 256693, 143025]
-    observed = json.loads(next((DATA / "produce/runs").glob("20261212-092213-*Agitato*.json")).read_text())
-    assert observed["stats"] == {"vo": 1361, "da": 928, "vi": 2422}
-    stats = [observed["stats"][k] for k in ("vo", "da", "vi")]
 
     @cache
     def grade(score: int) -> int:
@@ -167,17 +161,36 @@ def grade_replay(deck: list[str], stage: dict, deals: int, seed: int) -> None:
         result = subprocess.run([grader], input=json.dumps(observation), text=True, capture_output=True, check=True)
         return json.loads(result.stdout)["estimated_post_final"]["total"]
 
+    return grade
+
+
+def minimum_score(grade: Callable[[int], int], target: int) -> int:
+    low, high = 0, 2_000_000
+    while low < high:
+        mid = (low + high) // 2
+        if grade(mid) >= target:
+            high = mid
+        else:
+            low = mid + 1
+    assert grade(low - 1) < target <= grade(low)
+    return low
+
+
+def grade_replay(deck: list[str], stage: dict, deals: int, seed: int) -> None:
+    """Hold the recorded rivals and W10 result fixed and use the Rust Legend grader."""
+    import time
+
+    final = next(r for r in stage["rivals_seen"] if r["ours"] == 175135)
+    rivals = final["rivals"]
+    assert rivals[:3] == [387596, 256693, 143025]
+    observed = json.loads(next((DATA / "produce/runs").glob("20261212-092213-*Agitato*.json")).read_text())
+    assert observed["stats"] == {"vo": 1361, "da": 928, "vi": 2422}
+    stats = [observed["stats"][k] for k in ("vo", "da", "vi")]
+
+    grade = legend_grade(stats, rivals)
     thresholds = {}
     for label, target in [("SS", 16000), ("SS+", 18000), ("SSS", 20000), ("SSS+", 23000)]:
-        low, high = 0, 2_000_000
-        while low < high:
-            mid = (low + high) // 2
-            if grade(mid) >= target:
-                high = mid
-            else:
-                low = mid + 1
-        assert grade(low - 1) < target <= grade(low)
-        thresholds[label] = low
+        thresholds[label] = minimum_score(grade, target)
     residual = 15893 - grade(175135)
     assert grade(182266) + residual < 16000 <= grade(182267) + residual
     assert grade(rivals[0]) + residual < 20000 <= grade(rivals[0] + 1)
@@ -220,7 +233,67 @@ def grade_replay(deck: list[str], stage: dict, deals: int, seed: int) -> None:
                   "seconds", round(time.monotonic() - start, 2), flush=True)
 
 
-def compare(deck: list[str], stage: dict, deals: int, seed: int, offers_only: bool, policy: bool, grades: bool) -> None:
+def textbook_field(deck: list[str], stage: dict, deals: int, seed: int) -> None:
+    """Bound only the final SP lesson and capped rival triggers, freezing earlier lessons."""
+    import re
+    from gk.exam import produce_master, produce_pick
+
+    mod, lib = _rust.load(), _rust.library()
+    model = _rust.resolve_policy_model(DATA / "models/q_v2.npz")
+    rows = json.loads(next((DATA / "produce/runs").glob("20261212-092213-*Agitato*.json")).read_text())
+    setup = json.loads(next((DATA / "produce/runs").glob("20261212-082537-*Agitato*.json")).read_text())
+    observed = [rows["stats"][k] for k in ("vo", "da", "vi")]
+    growth = [float(x) for x in re.findall(r"(\d+\.\d+)%", setup["guard_audit"][0]["screen_summary"])]
+    assert observed == [1361, 928, 2422] and growth == [18, 27.5, 18]
+    ex = produce_master.exam_spec("final", idol=stage["idol"])
+    assert ex.score_mults(*observed) == stage["mults"]
+    rivals = next(r["rivals"] for r in stage["rivals_seen"] if r["ours"] == 175135)
+    slots = ["はつぼし手鏡（紫）", "初星名刺ケース（橙）"]
+    counts = dict(slot1=5, school_end=3, every3=5, cards_acquired=15)
+    mirror, book = "メイクアップミラー", "ビジュアルの教科書"
+    items = {i["name"]: i["lines"] for i in json.loads((DATA / "master/items.json").read_text())}
+    growth_extra = float(items[book][0].split("+")[1].rstrip("%"))
+    lesson_extra = float(items[book][2].split("増加")[-1].rstrip("%"))
+    loss = int(next(x for x in items[mirror] if "ビジュアル上昇" in x).split("+")[1]) * counts["slot1"]
+    scale = {slot: produce_pick.challenge_triggers([slot, *slots], counts)["rival_mult"] for slot in (mirror, book)}
+    print("Capped rival multipliers", scale, "mirror Visual bonus", loss, flush=True)
+    clear = json.loads((DATA / "master/produce_hajime_legend.json").read_text())["lessons"]["tiers"]["5"]["sp"]["clear_score"]
+
+    def w16(score: int, vi_extra: float) -> list[int]:
+        # Sensitivity calculation using sim.rs's equal_all_three and positive round.
+        third = (score - clear) // 3
+        raw = [third, third, clear + third]
+        return [math.floor(v * (1 + (growth[i] + (vi_extra if i == 2 else 0))/100) + 0.5)
+                for i, v in enumerate(raw)]
+
+    baseline = w16(645, 0)
+    for label, slot, score in [
+        ("mirror", mirror, None), ("rivals only", book, None),
+        ("growth only", book, 645), ("growth and boost", book, math.floor(645 * (1 + lesson_extra/100))),
+    ]:
+        stats = observed.copy()
+        if score is not None:
+            stats = [t+a-b for t, a, b in zip(stats, w16(score, growth_extra), baseline, strict=True)]
+            stats[2] -= loss
+        field = [round(x * scale[slot] / scale[mirror]) for x in rivals]
+
+        grade = legend_grade(stats, field)
+        low = minimum_score(grade, 20000)
+        payload = dict(stage, deck=deck, mults=ex.score_mults(*stats))
+        scores = mod.produce_eval_deck(lib, json.dumps(payload), deals=deals,
+                                       seed0=seed, workers=1, model=model)["scores"]
+        hits = [int(v >= low) for v in scores]
+        if slot == mirror:
+            base = hits
+        delta = [100*(a-b) for a, b in zip(hits, base, strict=True)]
+        mean = statistics.mean(delta)
+        half = 1.96 * statistics.stdev(delta) / math.sqrt(deals)
+        print(label, stats, "leader", field[0], "eval at actual score", grade(175135), "SSS threshold", low,
+              "mean final", round(statistics.mean(scores)), "SSS", sum(hits), "/", deals,
+              "paired pp", round(mean, 2), "95% CI", (round(mean-half, 2), round(mean+half, 2)), flush=True)
+
+
+def compare(deck: list[str], stage: dict, deals: int, seed: int, offers_only: bool, policy: bool, grades: bool, textbook: bool) -> None:
     mod, lib = _rust.load(), _rust.library()
     model = _rust.resolve_policy_model(DATA / "models/q_v2.npz")
     spec = deepcopy(stage)
@@ -234,6 +307,9 @@ def compare(deck: list[str], stage: dict, deals: int, seed: int, offers_only: bo
         {"do": "gain", "res": "focus", "amount": 8},
         {"do": "buff", "kind": "score_boost", "value": 15},
     ]}]]
+    if textbook:
+        textbook_field(deck, spec, deals, seed)
+        return
     if grades:
         grade_replay(deck, spec, deals, seed)
         return
@@ -269,6 +345,7 @@ def main() -> None:
     parser.add_argument("--trace", type=Path)
     parser.add_argument("--stage", type=Path, default=DATA / "produce/reviews/20261212-175135.stage.json")
     parser.add_argument("--offers-only", action="store_true")
+    parser.add_argument("--textbook", action="store_true", help="bound W16 growth and capped rival effects")
     parser.add_argument("--grades", action="store_true", help="estimate conditional grade probabilities")
     parser.add_argument("--policy", action="store_true", help="compare final and development pricing")
     parser.add_argument("--deals", type=int, default=768)
@@ -280,7 +357,7 @@ def main() -> None:
     stage = json.loads(args.stage.read_text())
     deck = reconstruct(trace, stage)
     offers()
-    compare(deck, stage, args.deals, args.seed, args.offers_only, args.policy, args.grades)
+    compare(deck, stage, args.deals, args.seed, args.offers_only, args.policy, args.grades, args.textbook)
 
 
 if __name__ == "__main__":
