@@ -273,3 +273,12 @@ def test_play_with_a_choice_and_recommend_rows_carry_it():
     n = len(st.cards)
     s.play(act, [other])
     assert s.state.cards[-1].name == other and len(s.state.cards) == n + 1 and s.state.forced == ()
+
+
+def test_turn_type_reconciles_conflicting_t11_colour_only_with_matching_schedule():
+    known = {"vo": 11.3, "da": 9.24, "vi": 19.85}
+    assert stage.observed_turn_type("da", "vi", 924, known) == "da"
+    assert stage.observed_turn_type("da", "vi", 1985, known) == "vi"
+    assert stage.observed_turn_type("da", "vi", None, known) == "vi"
+    assert stage.observed_turn_type("da", "vi", 924, dict(known, vi=9.24)) == "vi"
+    assert stage.observed_turn_type("vi", "vi", 985, known) == "vi"

@@ -200,6 +200,16 @@ def plausible(read: float, known: float | None, tol: float = 0.2) -> bool:
     return known is None or abs(read / known - 1) <= tol
 
 
+def observed_turn_type(scheduled: str | None, observed: str | None, percent: int | None,
+                       known: dict[str, float]) -> str | None:
+    """A unique exact multiplier agreeing with the schedule beats a conflicting colour or OCR label."""
+    if scheduled in TYPES and observed != scheduled and percent:
+        matches = [k for k, value in known.items() if round(value * 100) == percent]
+        if matches == [scheduled]:
+            return scheduled
+    return observed
+
+
 def restage(s: State, st: dict) -> None:
     """Put `stage_turns` multipliers and types into a running state. Turns an event added past the
     schedule keep the last turn's."""

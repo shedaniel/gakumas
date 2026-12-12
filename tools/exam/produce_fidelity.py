@@ -18,6 +18,7 @@ os.environ.setdefault("GK_DATA", str(DATA))
 from produce_deck_review import ALIASES  # noqa: E402
 from gk.agent.produce import ProduceState  # noqa: E402
 from gk.exam import produce_master, produce_pick, sim  # noqa: E402
+from gk.exam.stage import observed_turn_type  # noqa: E402
 
 
 def one(pattern: str) -> Path:
@@ -132,6 +133,15 @@ def audit(grader: Path | None = None) -> dict:
     measured = ex.score_mults(*stats)
     spec = run["last_battle_spec"]
     top = max(result["rivals"])
+    corrected = list(stage["turns"])
+    conflicts = []
+    for row in moves:
+        idx = row["turn"] - 1
+        kind = observed_turn_type(corrected[idx], row["type"], row["mult"], stage["mults"])
+        if kind and kind != row["type"]:
+            conflicts.append(dict(turn=row["turn"], read=row["type"], percent=row["mult"], retained=kind))
+        if kind:
+            corrected[idx] = kind
     return {
         "grade": grade,
         "post_midterm": item_check(stage, moves, mid[1]["t"]),
@@ -143,7 +153,8 @@ def audit(grader: Path | None = None) -> dict:
             "master_at_last_schedule": measured, "archived_mults": stage["mults"],
             "picker_matches_archive": forecast["mults"] == measured == stage["mults"],
             "picker_turn_override": forecast.get("turns"), "master_weights": ex.weights,
-            "archived_turns": Counter(stage["turns"]),
+            "archived_turns": Counter(stage["turns"]), "reconciled_turns": Counter(corrected),
+            "turn_conflicts": conflicts,
             "picker_stamina": forecast["stamina"], "opening_hud_hp": moves[0]["hud"]["hp"],
             "opening_focus": moves[0]["statuses"]["集中"]["n"],
             "opening_boost_pct": moves[0]["statuses"]["パラメータ上昇量増加"]["pct"],

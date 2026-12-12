@@ -3463,7 +3463,7 @@ async def play_battle(
     from gk.exam.compiler import compile_stage
     from gk.exam.live import LiveFeed
     from gk.exam.rulelang import stage_rules
-    from gk.exam.stage import plausible, restage, stage_turns, turn_mults
+    from gk.exam.stage import observed_turn_type, plausible, restage, stage_turns, turn_mults
 
     r.road_lesson = (dict(battle_spec or {}, clear_score=clear_score, perfect_score=perfect_score)
                      if is_lesson else None)
@@ -3945,8 +3945,14 @@ async def play_battle(
         if not hud["turns_left"] or hud["turns_left"] > turn_seen:  # the re-read after a turn change can miss
             hud["turns_left"] = turn_seen  # the dial or misread it too (「1」 as 8 after an added turn)
         m.s.turn = total - hud["turns_left"] + 1
-        if hud["type"] in TYPES.values() and m.s.turn <= len(stg["turns"]):  # the HUD knows this turn's type
-            new = {"mults": dict(stg["mults"]), "turns": list(stg["turns"])}  # for sure; the schedule may not
+        if not is_lesson and 1 <= m.s.turn <= len(stg["turns"]):
+            kind = observed_turn_type(stg["turns"][m.s.turn - 1], hud["type"], hud["mult"], known)
+            if kind != hud["type"]:
+                log.info("T%d: kept %s, its multiplier %s%% matches despite label %s",
+                         m.s.turn, kind, hud["mult"], hud["type"])
+                hud = {**hud, "type": kind}
+        if hud["type"] in TYPES.values() and m.s.turn <= len(stg["turns"]):
+            new = {"mults": dict(stg["mults"]), "turns": list(stg["turns"])}
             new["turns"][m.s.turn - 1] = hud["type"]
             read = hud["mult"] / 100 if hud["mult"] else None
             if read and plausible(read, known.get(hud["type"])):  # not a misread (670% as 1670%)

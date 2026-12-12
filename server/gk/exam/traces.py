@@ -26,7 +26,7 @@ from pathlib import Path
 from . import search, sim
 from .compiler import compile_stage
 from .rulelang import stage_rules
-from .stage import (TYPES, _cards, _snap, battle_view, catalogue, icon_url, stage_items, stage_turns,
+from .stage import (TYPES, _cards, _snap, battle_view, catalogue, icon_url, observed_turn_type, stage_items, stage_turns,
                     turn_mults, unparsed)
 
 NAME = re.compile(r"^(?P<idol>.+)-(?P<stage>\d+|x)-(?P<start>\d+)\.jsonl$")
@@ -118,13 +118,15 @@ class Mirror:
                 if s.turn_types:
                     s.turn_types = s.turn_types + [s.turn_types[-1]] * (total - s.max_turns)
                 s.max_turns = total
-        mult = self.known.get(row.get("type")) or (row.get("mult") or 0) / 100
+        scheduled = s.turn_types[t] if 0 <= t < len(s.turn_types) else None
+        kind = observed_turn_type(scheduled, row.get("type"), row.get("mult"), self.known)
+        mult = self.known.get(kind) or (row.get("mult") or 0) / 100
         if mult and 0 <= t < len(s.mults):
             s.mults[t] = mult
-        if row.get("type") in TYPES:
+        if kind in TYPES:
             while len(s.turn_types) <= t:
                 s.turn_types.append("")
-            s.turn_types[t] = row["type"]
+            s.turn_types[t] = kind
 
     def end_turn(self) -> None:
         s = self.s
