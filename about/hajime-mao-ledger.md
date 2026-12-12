@@ -87,6 +87,26 @@ That gives **121 Vo** from eleven exchanges. If each purchase also counted as an
 
 **Two differences in the simulator explain why a replay can miss these choices.** At `73df397`, [class generation](../crates/gk-produce/src/sim.rs#L2968) always assigns the lowest-weight subject to a card change with trouble. For 麻央, that is Dance. The author reports that tradeoff in W1 but takes Dance with new cards in W2, W6 and W15. The [shop](../crates/gk-produce/src/sim.rs#L3394) samples three drinks, limits all purchases to four actions per visit and has no second shelf in that visit. It fires the purchase and acquisition effects after buying. The [drink ranking](../crates/gk-produce/src/pick.rs#L1792) compares resulting inventories by battle score before those payouts. Buying just to discard for stats can look worthless. Neither shop visit here fits those limits.
 
+### Could our account repeat those eleven exchanges?
+
+**The two visits in this log cannot produce eleven purchases in the current simulator.** Three drink offers per visit allow six purchases at most. With the same other transactions, W8's upgrade leaves room for three drinks and W17's card and upgrade leave room for two. That makes **five**. The simulator also [forecasts the W17 choice](../crates/gk-produce/src/sim.rs#L3726) with only the guaranteed services visible. It can miss the value of a future drink shelf before choosing where to go.
+
+The live W5 screen has four drink slots and a refresh button. The [controller](../server/gk/agent/produce.py) has no shop refresh action. It can rank a replacement when all three carried slots are full, but both the controller and simulator require a positive battle benefit from the resulting inventory. Neither compares the value of the immediate stat gain with the cost in P when the player would discard the purchase. The [price estimates](../tools/exam/masterdata.py#L775) are another source of error. They assume 30 / 50 / 80 P for R / SR / SSR. The [parked W5 shop](produce-agent.md#parked-w5-shop) showed 50 P for R アイスコーヒー, 75 P for SR ブーストエキス and 35 P for discounted R 初星水.
+
+**A selection does not prove a purchase.** In the earlier Agitato run, segment `20261212-084016`, steps 33–37 recorded five drink selection plans. The balance stayed at 120 P through the exit at step 39. There was no drink exchange confirmation. Across that segment the two recorded exchange confirmations were for cards. A missing active exchange button on the next read can cause the controller to exclude a slot from further consideration, even if the selection never went through. The evidence cannot establish why each attempt failed.
+
+The 99-support inventory snapshot at 12:27 JST on December 12 and the [level-specific master data](../docs/architecture.md#support-card-and-memory-catalogs) give the following comparison for a センス idol. A card absent from this snapshot may still be available as a rental.
+
+| Source | Effect at the stated level | Availability in this snapshot |
+|---|---|---|
+| 夏を楽しみましょう！ Lv60 | +11 Vo per drink exchange | Absent |
+| いつまでも続けばいいのに Lv45 | +4 Da per drink acquired | Absent |
+| いつも頑張ってるね。 Lv60 | +5 Vi per drink acquired | Absent, rented in 麻央’s run |
+| おい、来てやったぞ！ Lv40 | +4 Da per drink acquired | Equipped in Agitato, level cap 40 |
+| キュッと締めて Lv1 | No current payout. +4 Da per exchange unlocks at Lv10, +8 at Lv41 | Owned, level cap 30 |
+
+Eleven exchanges would yield **121 Vo** from 麻央’s purchase effect. If all eleven also triggered acquisition, her gross return rises to **220** and our recorded lineup would gain **44 Da**. Actual activation counts were not visible. These figures exclude bonuses from free rewards and the cost of giving up another support slot. The other owned exchange supports, ブレイクタイムは珈琲で and ゆっくりと過ごしましょう, are ロジック-only.
+
 ## Do the exam figures reconcile?
 
 The [current multiplier calculation](../crates/gk-produce/src/master.rs#L396) with 麻央’s criteria of 1,913 / 1,063 / 1,276 reproduces all three displayed percentages, **2,088 / 1,283 / 1,815%**. W10 shows only 1,692% Vo. The other subjects can affect this value through a shared penalty, so that image cannot establish a midterm stat total or even the size of a midterm lead.
