@@ -1074,6 +1074,27 @@ pub fn produce_rank_deletes(
 }
 
 #[pyfunction]
+#[pyo3(signature = (lib, spec_json, budget, actions_json, master, deals=32, seed0=5000, workers=1, model=None))]
+#[allow(clippy::too_many_arguments)]
+pub fn produce_shop_forecast<'py>(
+    py: Python<'py>, lib: &PyLibrary, spec_json: &str, budget: i32, actions_json: &str,
+    master: &PyProduceMaster, deals: usize, seed0: u64, workers: usize, model: Option<&PyDistillModel>,
+) -> PyResult<Py<PyAny>> {
+    let spec = parse_produce_stage_json(spec_json)?;
+    let offers: Vec<gk_produce::shop_forecast::ShopAction> = serde_json::from_str(actions_json)
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let opts = RolloutOptions { deals: deals.max(1), seed0, workers: workers.max(1) };
+    let cards = Arc::clone(&lib.cards);
+    let drinks = Arc::clone(&lib.drinks);
+    let model = model.map(|m| Arc::clone(&m.inner));
+    let master = Arc::clone(&master.inner);
+    let result = py.allow_threads(move || {
+        gk_produce::shop_forecast::forecast(&spec, budget, &offers, &cards, &drinks, &master, opts, model.as_deref())
+    }).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    to_py_json(py, &result)
+}
+
+#[pyfunction]
 #[pyo3(signature = (lib, spec_json, deals=8, seed0=5000, workers=1, model=None, master=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn produce_drink_reserve<'py>(

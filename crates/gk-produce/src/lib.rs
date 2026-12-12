@@ -17,6 +17,7 @@
 pub mod guard;
 pub mod master;
 pub mod pick;
+pub mod shop_forecast;
 pub mod rating;
 pub mod reroll;
 pub mod retry;
