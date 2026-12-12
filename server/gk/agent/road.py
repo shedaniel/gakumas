@@ -42,7 +42,7 @@ from gk.agent.lesson_hud import lesson_boxes, lesson_turn
 from gk.agent.scene import El, View, fix_ocr, like, norm
 from gk.agent.timing import clock, nap
 from gk.exam import deals, resolve, search, sim, traces
-from gk.exam.effects import load_cards, normalise
+from gk.exam.effects import Zone, load_cards, normalise
 
 if TYPE_CHECKING:
     from gk.agent.actions import Run
@@ -1694,8 +1694,8 @@ def read_battle_drinks(
                 continue
             if e.tile_class and e.tile_class != "drink":
                 continue
-            matched, _ = best_name(e.text, drink_names, 0.72)
-            if not matched:
+            matched, _ = best_name(e.text, drink_names, 1.0)
+            if not matched or e.state in ("disabled", "dim"):
                 continue
             cx, cy = e.centre
             coord = (round(cx * W), round(cy * H))
@@ -1782,7 +1782,10 @@ def drink_screen_coord(
     matches = [entry for entry in live_drinks if name_key(entry[1]) == key]
     occurrence = sum(1 for d in drinks_slots[:mirror_slot]
                      if d is not None and name_key(getattr(d, "name", str(d))) == key)
-    if occurrence >= len(matches):
+    # A missed duplicate makes even the first occurrence ambiguous.
+    expected = sum(d is not None and name_key(getattr(d, "name", str(d))) == key for d in drinks_slots)
+    if (len(matches) != expected or len({entry[0] for entry in live_drinks}) != len(live_drinks)
+            or len({entry[2] for entry in live_drinks}) != len(live_drinks)):
         return None
     slot, _, coord = matches[occurrence]
     return slot, coord
@@ -1855,12 +1858,26 @@ class Mirror:
         self.s.hand = []
         self.known: deals.Known | None = None  # a fixed deal's known draw order (play_battle sets it)
 
-    def play_drink(self, slot: int) -> str | None:
-        """Consume P-drink `slot` on the mirror without advancing the turn; returns its name."""
-        d = self.s.drinks[slot] if 0 <= slot < len(self.s.drinks) else None
-        name = d.name if d is not None else None
-        sim.apply(self.s, sim.drink_action(slot), self.rng)
-        return name
+    def play_drink(self, slot: int, forced: tuple = ()) -> str:
+        """Apply the ranked slot and exact option keys. Rust otherwise samples missing or stale answers."""
+        from gk.agent.actions import Failed
+
+        a = sim.drink_action(slot)
+        if slot < 0 or a not in sim.legal_actions(self.s):
+            raise Failed(f"illegal P-drink slot {slot}")
+        d = self.s.drinks[slot]
+        points = sim.choice_points(self.s, a)
+        if (not isinstance(forced, tuple) or len(points) != len(forced)
+                or any(key not in opts for key, (_, opts, _) in zip(forced, points))):
+            raise Failed(f"{d.name} slot {slot}: missing or stale P-drink target {forced!r}")
+        if not points and _pile_drink(d):
+            raise Failed(f"{d.name} slot {slot}: no available pile target or destination")
+        self.s.forced, self.s.chosen = forced, ()
+        try:
+            sim.apply(self.s, a, self.rng)
+        finally:
+            self.s.forced = ()
+        return d.name
 
     def remaining_drinks(self) -> list[str]:
         """Unconsumed P-drink names remaining in `self.s.drinks`."""
@@ -1869,12 +1886,14 @@ class Mirror:
     def sync_hand(self, names: list[str]) -> list[int]:
         """Make the mirror's hand the cards seen, moving instances from the deck (or discard: a reshuffle)."""
         s = self.s
-        s.deck += s.hand
+        # Keep a same-turn instance (including a fetched or modified copy) ahead of
+        # same-named cards still in the deck. end_turn already drops speculative draws.
+        previous = list(s.hand)
         s.hand = []
         out = []
         pulled_from_discard = False
         for n in names:
-            pool = next((p for p in (s.deck, s.discard, s.removed, s.held)
+            pool = next((p for p in (previous, s.deck, s.discard, s.removed, s.held)
                          if any(s.cards[i].name == n for i in p)), None)
             if pool is None:
                 card = s.lib.get(n)
@@ -1890,6 +1909,7 @@ class Mirror:
             i = next(i for i in pool if s.cards[i].name == n)
             pool.remove(i)
             out.append(i)
+        s.deck += previous
         s.hand = out
         if pulled_from_discard and not s.deck and s.discard:
             s.deck, s.discard = s.discard, []
@@ -3386,25 +3406,45 @@ def retire_trace_row(m: Mirror, hud: dict, hand: list[tuple[str, float]], st: di
             "sim_before": state, "sim_after": state, **({"misplay": misplay} if misplay else {})}
 
 
-def _drink_modal_use_btn(v: View | None) -> El | None:
-    """Return the active `使う` button on a P-drink confirmation modal, if present."""
-    if v is None:
-        return None
-    buttons = [e for e in v.elements if e.kind == "button" and norm(e.text) == "使う"
-               and e.state not in ("dim", "disabled")]
-    return buttons[0] if len(buttons) == 1 else None
+def _playable_card_x(s: sim.State, a: int, hand: list[tuple[str, float]]) -> float:
+    """Keep the ranked instance aligned with the observed slots. Labels alone cannot separate different mods."""
+    from gk.agent.actions import Failed
+
+    if ([n for n, _ in hand] != [s.cards[i].name for i in s.hand]
+            or a not in s.hand or not sim.playable(s, a)):
+        raise Failed(f"unmatched or unplayable card instance {a}")
+    key = sim.option_key(s, a)
+    if any(s.cards[i].name == key[0] and sim.option_key(s, i) != key for i in s.hand):
+        raise Failed(f"cannot distinguish modified copies of {key[0]} by label")
+    return hand[s.hand.index(a)][1]
+
+
+def _pile_drink(drink: sim.Drink) -> bool:
+    # A full hand or an empty pile suppresses the simulated prompt. The drink
+    # still needs a supported picker before the desktop can safely spend it.
+    return any(isinstance(e, Zone) and e.op in ("hand_pick", "hold_pick", "top_pick") for e in drink.effects)
+
+
+def _drink_button(v: View, label: str) -> El | None:
+    buttons = [e for e in v.elements if e.kind == "button" and norm(e.text) == label]
+    return buttons[0] if len(buttons) == 1 and buttons[0].state == "primary" else None
+
+
+def _drink_modal_matches(v: View, name: str) -> bool:
+    # Background inventory tiles do not establish the identity of the open detail.
+    labels = {name_key(e.text) for e in v.elements if e.kind in ("text", "button")}
+    recognized = labels.intersection(name_key(n) for n in sim.load_drinks())
+    return ("Pドリンク詳細" in labels and recognized == {name_key(name)}
+            and not any("選択" in t for t in labels))
 
 
 def _drink_modal_close_btn(v: View | None) -> El | None:
     """Return the `閉じる` / `キャンセル` dismiss button on a P-drink modal, if present."""
     if v is None:
         return None
-    return (
-        v.find("閉じる", ("button",))
-        or v.find("キャンセル", ("button",))
-        or v.find("閉じる")
-        or v.find("キャンセル")
-    )
+    buttons = [e for e in v.elements if e.kind == "button" and e.state in ("primary", "secondary")
+               and norm(e.text) in ("閉じる", "キャンセル", "Xキャンセル", "×キャンセル")]
+    return buttons[0] if len(buttons) == 1 else None
 
 
 def _is_drink_modal_view(v: View | None) -> bool:
@@ -3412,9 +3452,9 @@ def _is_drink_modal_view(v: View | None) -> bool:
     if v is None:
         return False
     return bool(
-        _drink_modal_use_btn(v)
+        _drink_button(v, "使う")
         or _drink_modal_close_btn(v)
-        or v.find("Pドリンク詳細")
+        or any(norm(e.text) == "Pドリンク詳細" for e in v.elements)
     )
 
 
@@ -3427,11 +3467,12 @@ async def use_drink(
     guard: ProduceGuard | None = None,
     cur_view: View | None = None,
 ) -> bool:
-    """Tap P-drink `slot` at `coord` and confirm `使う` (plus any secondary `決定` confirmation modal).
+    """Confirm a supported drink only. After 使う, uncertainty must stop the run, never retry the spend."""
+    from gk.agent.actions import Failed
 
-    Does NOT end the turn; returns True once `使う` has been tapped, False if the confirm button did not appear
-    (after dismissing any open drink tooltip/modal cleanly).
-    """
+    drink = sim.load_drinks().get(drink_name)
+    if drink is None or not drink.parsed or _pile_drink(drink):
+        raise Failed(f"{drink_name}: unsupported P-drink confirmation or pile picker")
     if guard is not None:
         v0 = cur_view
         if v0 is None:
@@ -3451,44 +3492,88 @@ async def use_drink(
             confirm_view = await r._scene(lambda v: True, "P-drink dismiss check", 2.0)
         except Exception:  # noqa: BLE001
             return False
-    use_btn = _drink_modal_use_btn(confirm_view)
-    labels = {name_key(e.text) for e in confirm_view.elements if e.kind in ("text", "button", "tile")}
-    recognized = labels.intersection(name_key(n) for n in sim.load_drinks())
-    if use_btn is None or recognized != {name_key(drink_name)}:
-        # Dismiss any open P-drink tooltip/modal cleanly so the next card play is unobstructed.
-        close_btn = _drink_modal_close_btn(confirm_view)
-        if close_btn is not None:
-            if hasattr(r, "tap"):
-                await r.tap(close_btn, f"dismiss P-drink popup ({drink_name})")
-            else:
-                await r.poke(round(close_btn.centre[0] * W), round(close_btn.centre[1] * H))
-        await nap(r, 0.4)
+    if cur_view is not None and confirm_view.ts <= cur_view.ts:
+        raise Failed(f"{drink_name}: stale P-drink detail")
+    use_btn = _drink_button(confirm_view, "使う")
+    if use_btn is None or not _drink_modal_matches(confirm_view, drink_name):
+        if (any(norm(e.text) == "Pドリンク詳細" for e in confirm_view.elements)
+                and (close_btn := _drink_modal_close_btn(confirm_view))):
+            if guard is not None:
+                guard.check_tap(confirm_view, close_btn.text, f"dismiss P-drink popup ({drink_name})")
+            await r.tap(close_btn, f"dismiss P-drink popup ({drink_name})")
+            await nap(r, 0.4)
         return False
     if guard is not None:
         guard.check_tap(confirm_view, use_btn.text, f"confirm P-drink ({drink_name})")
-    if hasattr(r, "tap"):
-        await r.tap(use_btn, f"use P-drink {drink_name}")
-    else:
-        await r.poke(round(use_btn.centre[0] * W), round(use_btn.centre[1] * H))
+    await r.tap(use_btn, f"use P-drink {drink_name}")
     await nap(r, 0.5)
-    # Handle drinks that pop a secondary `決定` confirmation modal (skip card-pick `選択` modals,
-    # which `wait_ready` -> `pick_choice` resolves on the next loop iteration).
-    try:
-        post_view = await r._scene(lambda v: True, "P-drink post", 2.0)
-    except Exception:  # noqa: BLE001
-        post_view = None
-    if post_view is not None and not (
-        post_view.find("選択されていません") or (post_view.find("選択") and post_view.find("キャンセル"))
-    ):
-        ok_btn = post_view.find("決定", ("button",))
-        if ok_btn is not None:
-            if guard is not None:
-                guard.check_tap(post_view, ok_btn.text, f"confirm P-drink modal ({drink_name})")
-            if hasattr(r, "tap"):
-                await r.tap(ok_btn, f"confirm P-drink {drink_name}")
-            else:
-                await r.poke(round(ok_btn.centre[0] * W), round(ok_btn.centre[1] * H))
-            await nap(r, 0.5)
+    post = await r._scene(lambda v: v.ts > confirm_view.ts, "P-drink post", 5.0)
+    if post.ts <= confirm_view.ts or any("選択" in norm(e.text) for e in post.elements):
+        raise Failed(f"{drink_name}: stale screen or unexpected card choice after 使う")
+    if any(norm(e.text) == "決定" for e in post.elements):
+        ok = _drink_button(post, "決定")
+        if not ok or not _drink_modal_matches(post, drink_name):
+            raise Failed(f"{drink_name}: unverified secondary P-drink confirmation")
+        if guard is not None:
+            guard.check_tap(post, ok.text, f"confirm P-drink modal ({drink_name})")
+        await r.tap(ok, f"confirm P-drink {drink_name}")
+        await nap(r, 0.5)
+        previous_ts = post.ts
+        post = await r._scene(lambda v: v.ts > previous_ts, "P-drink settled", 5.0)
+        if post.ts <= previous_ts or any("選択" in norm(e.text) or norm(e.text) == "決定" for e in post.elements):
+            raise Failed(f"{drink_name}: unresolved secondary P-drink confirmation")
+    if post.dialog or _is_drink_modal_view(post):
+        raise Failed(f"{drink_name}: P-drink detail still open after 使う")
+    return True
+
+
+async def play_ranked_drink(r: Run, m: Mirror, a: int, stats: dict, hud: dict, names: list[str],
+                            guard: ProduceGuard | None) -> bool:
+    """Check the complete searched action before input. Publish its mirror state only after confirmation."""
+    from gk.agent.actions import Failed
+
+    if not sim.is_drink_action(a) or a not in stats:
+        raise Failed(f"unranked P-drink action {a}")
+    slot = sim.drink_slot(a)
+    forced = getattr(stats, "choices", {}).get(a, ())
+    trial = copy.copy(m)
+    trial.s, trial.rng = m.s.copy(), copy.copy(m.rng)
+    name = trial.play_drink(slot, forced)
+    if forced or trial.s.chosen:
+        raise Failed(f"{name} slot {slot} target {forced!r}: no verified pile picker, "
+                     "card identity or selection confirmation; drink untouched")
+
+    # The scene started alongside search can predate the decision. Read both the
+    # guard scene and the actual battle HUD again, including the current icon row.
+    since = time.time()
+    view = await r._scene(lambda v: v.ts >= since, "current P-drink inventory", 5.0)
+    if view.ts < since or view.dialog or _is_drink_modal_view(view):
+        raise Failed(f"{name}: stale or obstructed P-drink inventory")
+    current = await read_hud(r, names)
+    if (not current.get("skip") or current.get("select") or not current.get("turns_left")
+            or hud.get("hand_partial") or current.get("hand_partial")
+            or any(current.get(k) != hud.get(k) for k in ("turns_left", "hp", "genki", "score"))
+            or [n for n, _ in current["hand"]] != [m.s.cards[i].name for i in m.s.hand]):
+        raise Failed(f"{name}: battle changed or incomplete after search")
+    frame = current["frame"]
+    icons = read_battle_drinks(frame, zukan_root=r.service.cfg.data / "zukan")
+    tiles = read_battle_drinks(view)
+    expected = [name_key(n) for n in m.remaining_drinks()]
+    if any([name_key(n) for _, n, _ in row] != expected for row in (icons, tiles) if row):
+        return False
+    live = icons or tiles
+    target = drink_screen_coord(m.s.drinks, slot, live_drinks=live)
+    if target is None:
+        return False
+    screen_slot, (x, y) = target
+    if frame is None or not (0 < x < W and 0 < y < H):
+        return False
+    x, y = round(x * frame.shape[1] / W), round(y * frame.shape[0] / H)
+    if not (0 < x < frame.shape[1] and 0 < y < frame.shape[0]):
+        return False
+    if not await use_drink(r, screen_slot, name, coord=(x, y), guard=guard, cur_view=view):
+        return False
+    m.s, m.rng = trial.s, trial.rng
     return True
 
 
@@ -4170,41 +4255,15 @@ async def play_battle(
             await r.step(f"T{m.s.turn} hp {hud['hp']} 元気 {hud['genki']} 好印象 {m.s.impression} "
                          f"やる気 {m.s.motivation} score {hud['score']}: {desc}")
         if sim.is_drink_action(a):
-            slot = sim.drink_slot(a)
+            await settle_task(screen)
             drink_label = action_name(m.s, a)
-            drink_obj = m.s.drinks[slot] if 0 <= slot < len(m.s.drinks) else None
-            raw_drink_name = drink_obj.name if drink_obj is not None else f"ドリンク{slot + 1}"
-            live_drinks_now = (
-                read_battle_drinks(
-                    hud["frame"],
-                    zukan_root=r.service.cfg.data / "zukan",
-                )
-                if hud.get("frame") is not None
-                else []
-            )
-            cur_view = None
-            if screen is not None:
-                try:
-                    cur_view = await screen
-                except Exception:
-                    cur_view = None
-            if not live_drinks_now and cur_view is not None:
-                live_drinks_now = read_battle_drinks(cur_view)
-            target_drink = drink_screen_coord(m.s.drinks, slot, live_drinks=live_drinks_now)
-            if target_drink is None:
-                refused[drink_label] = "no matching drink on the current screen"
-                await r.step(f"{drink_label}: no matching drink on screen, replanning", "warn")
-                continue
-            screen_slot, coord = target_drink
-            ok_drink = await use_drink(r, screen_slot, raw_drink_name, coord=coord, guard=guard, cur_view=cur_view)
-            if not ok_drink:
-                refused[drink_label] = "P-drink name or confirmation not verified"
-                misses += 1
-                await r.step(f"{drink_label}: drink name or 「使う」 not verified, replanning", "warn")
-                continue
             before = trace_state(m.s)
             pre_state = m.s.copy()
-            m.play_drink(slot)
+            if not await play_ranked_drink(r, m, a, stats, hud, names, guard):
+                refused[drink_label] = "P-drink slot, name or confirmation not verified"
+                misses += 1
+                await r.step(f"{drink_label}: {refused[drink_label]}, replanning", "warn")
+                continue
             await feed.emit(feed.played, m.s, a, pre_state)
             trace(r, {"t": time.time(), "turn": m.s.turn, "turns_left": hud["turns_left"], "type": hud["type"],
                       "mult": hud["mult"], "hud": {k: hud[k] for k in ("hp", "genki", "score", "rivals")},
@@ -4233,7 +4292,7 @@ async def play_battle(
                 if a == sim.REST:
                     await tap_battle_skip(r)
                 else:
-                    x = hand[inst.index(a)][1]
+                    x = _playable_card_x(m.s, a, hand)
                     if attempt or (screen is not None and (await screen).find("SELECT")):
                         # another card left selected (stage 24: 覚醒 with 好調 short) keeps taps on the others from
                         # going through, and the turn looped; the stage, away from the cards, deselects it

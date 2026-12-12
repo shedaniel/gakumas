@@ -1,0 +1,203 @@
+"""Exercise the desktop drink boundary with the Rust engine and saved screens. No live inputs."""
+import asyncio
+import random
+import time
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import cv2
+import pytest
+
+from gk.agent import road
+from gk.agent.actions import Failed
+from gk.agent.scene import El, View
+from gk.config import CONFIG
+from gk.exam import search, sim
+
+
+def mirror(*drinks):
+    m = road.Mirror(["表情の基本", "目線の基本", "ラブリーウインク", "目線の基本", "ポーズの基本"],
+                    [10.] * 6, 30, road.load_cards(), drinks=list(drinks))
+    m.s.turn = 2
+    m.sync_hand(["表情の基本"])
+    m.s.mods[3] = (1, 0, 0, 0)
+    return m
+
+
+@pytest.mark.parametrize("discard", [False, True])
+def test_drink_keeps_exact_instance_on_same_turn_and_reordered_hand(discard):
+    m = mirror("初星黒酢")
+    s = m.s
+    if discard:
+        s.deck.remove(3)
+        s.discard.append(3)
+    target = sim.option_key(s, 3)
+    assert target != sim.option_key(s, 1)
+    plays = s.plays_left
+    assert m.play_drink(0, (target,)) == "初星黒酢"
+    assert s.chosen[0][2] == target and not s.forced
+    assert (s.turn, s.plays_left, s.hand) == (2, plays, [0, 3])
+    assert 3 not in s.discard and 3 not in s.deck and 1 in s.deck
+    hand = [("目線の基本", 125.), ("表情の基本", 310.)]
+    assert m.sync_hand([n for n, _ in hand]) == [3, 0]
+    assert 3 in sim.legal_actions(s)
+    assert road._playable_card_x(s, 3, hand) == hand[0][1]
+    with pytest.raises(Failed, match="unmatched"):
+        road._playable_card_x(s, 1, hand)
+    hand.append(("目線の基本", 412.))
+    assert m.sync_hand([n for n, _ in hand]) == [3, 0, 1]
+    with pytest.raises(Failed, match="modified copies"):
+        road._playable_card_x(s, 3, hand)
+
+
+@pytest.mark.parametrize("name", ["初星黒酢", "ほっと緑茶"])
+def test_ranked_drink_passes_real_search_target_but_stops_before_unseen_picker(name):
+    m = mirror("初星水", name)
+    a = sim.drink_action(1)
+    stats = search.evaluate(m.s, rng=random.Random(44), max_rollouts=64, workers=1)
+    target, = stats.choices[a]
+    before = road.search_key(m.s), m.rng.getstate()
+    # No scene lookup, slot tap or confirmation is allowed, even for a valid target.
+    with pytest.raises(Failed, match="no verified pile picker") as exc:
+        asyncio.run(road.play_ranked_drink(SimpleNamespace(), m, a, stats, {}, [], None))
+    assert repr(target) in str(exc.value)
+    assert (road.search_key(m.s), m.rng.getstate()) == before
+    with pytest.raises(Failed, match="unsupported"):
+        asyncio.run(road.use_drink(SimpleNamespace(), 1, name, coord=(0, 0)))
+
+
+@pytest.mark.parametrize("case", ["missing", "stale", "name_only", "full", "empty", "consumed", "duplicate"])
+def test_drink_never_substitutes_a_random_target(case):
+    m = mirror("初星黒酢", "初星黒酢")
+    a = sim.drink_action(int(case == "duplicate"))
+    stats = search.Stats({a: (1., 1)})
+    target = sim.option_key(m.s, 3)
+    if case == "stale":
+        m.s.mods[3] = (2, 0, 0, 0)
+    if case == "full":
+        m.sync_hand(m.names)
+    if case == "empty":
+        m.s.removed, m.s.deck = list(m.s.deck), []
+    if case == "consumed":
+        m.s.drinks[0] = None
+    if case not in ("missing", "full", "empty"):
+        stats.choices[a] = (target[0] if case == "name_only" else target,)
+    before = road.search_key(m.s)
+    with pytest.raises(Failed, match="target|illegal"):
+        asyncio.run(road.play_ranked_drink(SimpleNamespace(), m, a, stats, {}, [], None))
+    assert road.search_key(m.s) == before
+
+
+def test_drink_duplicate_needs_every_occurrence_and_distinct_detections():
+    drinks = ["初星水", None, "初星水"]
+    one = (0, "初星水", (56, 80))
+    two = (1, "初星水", (112, 80))
+    for live in ([one], [one, one], [one, (1, one[1], one[2])]):
+        assert road.drink_screen_coord(drinks, 0, live_drinks=live) is None
+    assert road.drink_screen_coord(drinks, 2, live_drinks=[one, two]) == (1, two[2])
+
+
+@pytest.mark.parametrize("change", ["scene", "turns_left", "hand", "hp", "select", "skip"])
+def test_drink_rejects_stale_decision_before_poke(change, monkeypatch):
+    m = mirror("初星水")
+    a = sim.drink_action(0)
+    hud = dict(turns_left=5, hand=[("表情の基本", 120.)], hp=30, score=0, select=False, skip=True)
+    current = dict(hud, **{change: dict(turns_left=4, hand=[], hp=24, select=True, skip=False, scene=None)[change]})
+    monkeypatch.setattr(road, "read_hud", AsyncMock(return_value=current))
+
+    async def scene(*args):
+        return View([], 0 if change == "scene" else time.time())
+
+    with pytest.raises(Failed, match="stale|battle changed"):
+        asyncio.run(road.play_ranked_drink(SimpleNamespace(_scene=scene), m, a, {a: (1., 1)}, hud, [], None))
+    assert m.remaining_drinks() == ["初星水"]
+
+
+@pytest.mark.parametrize("case", ["stale", "bare", "choice", "dim", "multiple", "wrong"])
+def test_drink_never_confirms_an_unknown_secondary_dialog(case, monkeypatch):
+    monkeypatch.setattr(road, "nap", AsyncMock())
+    box = (.2, .1, .5, .05)
+    title = El("text", box, "Pドリンク詳細")
+    name = El("text", box, "初星水")
+    ok = El("button", box, "決定", state="dim" if case == "dim" else "primary")
+    first = View([title, name, El("button", box, "使う", state="primary")], 2.)
+    post = View([title, name, ok], 2. if case == "stale" else 3.)
+    if case == "bare":
+        post.elements = [ok]
+    if case == "choice":
+        post.elements.append(El("text", box, "カードを選択"))
+    if case == "multiple":
+        post.elements.append(ok)
+    if case == "wrong":
+        post.elements[1] = El("text", box, "初星黒酢")
+    r = SimpleNamespace(_scene=AsyncMock(side_effect=[first, post]), poke=AsyncMock(), tap=AsyncMock())
+    with pytest.raises(Failed):
+        asyncio.run(road.use_drink(r, 0, "初星水", coord=(1, 1), cur_view=View([], 1.)))
+    assert [c.args[0].text for c in r.tap.await_args_list] == ["使う"]
+
+
+@pytest.mark.parametrize(("path", "expected"), [
+    ("shots/produce/22_lesson_battle_hud.jpg", ["初星ホエイプロテイン", "ブーストエキス"]),
+    ("shots/produce/37_week10_midterm_hud.jpg", ["初星ホエイプロテイン", "ブーストエキス", "ビタミンドリンク"]),
+    ("produce/reviews/20261212-105104-t5.jpg", []),
+])
+def test_drink_rows_from_saved_battles(path, expected):
+    if not (CONFIG.data / path).is_file() or not (CONFIG.data / "zukan/zukan.json").is_file():
+        pytest.skip("saved battle and drink icon catalogue required")
+    frame = cv2.imread(str(CONFIG.data / path))
+    live = road.read_battle_drinks(frame, zukan_root=CONFIG.data / "zukan")
+    assert [name for _, name, _ in live] == expected
+    for slot, _, point in live:
+        assert road.drink_screen_coord(expected, slot, live_drinks=live) == (slot, point)
+
+
+@pytest.mark.parametrize("case", ["stale", "no_header", "background", "unknown", "conflict", "multiple"])
+def test_drink_requires_fresh_identified_detail_and_one_enabled_use(case, monkeypatch):
+    monkeypatch.setattr(road, "nap", AsyncMock())
+    box = (.2, .1, .5, .05)
+    use = El("button", box, "使う", state="" if case == "unknown" else "primary")
+    v = View([El("text", box, "Pドリンク詳細"), El("text", box, "初星水"), use], 2.)
+    if case == "no_header":
+        v.elements.pop(0)
+    if case == "background":
+        v.elements[1].kind = "tile"
+    if case == "conflict":
+        v.elements.append(El("text", box, "ビタミンドリンク"))
+    if case == "multiple":
+        v.elements.append(use)
+    r = SimpleNamespace(_scene=AsyncMock(return_value=v), poke=AsyncMock(), tap=AsyncMock())
+    attempt = road.use_drink(r, 0, "初星水", coord=(1, 1), cur_view=View([], 2. if case == "stale" else 1.))
+    if case == "stale":
+        with pytest.raises(Failed, match="stale"):
+            asyncio.run(attempt)
+    else:
+        assert not asyncio.run(attempt)
+    r.tap.assert_not_awaited()
+
+
+def test_ranked_drink_maps_current_scaled_frame_and_rejects_conflicting_tiles(monkeypatch):
+    path = CONFIG.data / "shots/produce/37_week10_midterm_hud.jpg"
+    if not path.is_file() or not (CONFIG.data / "zukan/zukan.json").is_file():
+        pytest.skip("saved midterm and drink icon catalogue required")
+    original = cv2.imread(str(path))
+    frame = cv2.resize(original, None, fx=2, fy=2, interpolation=cv2.INTER_NEAREST)
+    m = mirror("初星ホエイプロテイン", "ブーストエキス", "ビタミンドリンク")
+    a = sim.drink_action(2)
+    hud = dict(turns_left=5, hand=[("表情の基本", 120.)], hp=30, score=0, select=False, skip=True)
+    monkeypatch.setattr(road, "read_hud", AsyncMock(return_value=dict(hud, frame=frame)))
+    confirm = AsyncMock(return_value=True)
+    monkeypatch.setattr(road, "use_drink", confirm)
+    tiles = [El("tile", (.1, .2, .1, .1), "初星水", tile_class="drink")]
+
+    async def scene(*args):
+        return View(tiles, time.time())
+
+    r = SimpleNamespace(service=SimpleNamespace(cfg=CONFIG), _scene=scene)
+    assert not asyncio.run(road.play_ranked_drink(r, m, a, {a: (1., 1)}, hud, [], None))
+    confirm.assert_not_awaited()
+    tiles.clear()
+    assert asyncio.run(road.play_ranked_drink(r, m, a, {a: (1., 1)}, hud, [], None))
+    assert confirm.await_args.args[1:] == (2, "ビタミンドリンク")
+    point = road.read_battle_drinks(original, zukan_root=CONFIG.data / "zukan")[2][2]
+    assert confirm.await_args.kwargs["coord"] == tuple(2 * v for v in point)
+    assert m.s.turn == 2 and m.remaining_drinks() == ["初星ホエイプロテイン", "ブーストエキス"]

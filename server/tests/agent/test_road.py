@@ -1363,6 +1363,7 @@ def test_play_battle_executes_p_drink_without_ending_turn(tmp_path, monkeypatch)
     """When search picks a P-drink (`a = -2`), play_battle taps the drink slot + 使う (guarded) without ending the turn."""
     import asyncio
     import json
+    import time
     from types import SimpleNamespace
 
     from gk.agent.produce_guard import ProduceGuard
@@ -1431,6 +1432,10 @@ def test_play_battle_executes_p_drink_without_ending_turn(tmp_path, monkeypatch)
     async def fake_wait_ready(r, names, timeout=60, allow_empty=False):
         return next(huds, None)
 
+    async def fake_read_hud(r, names):
+        return dict(hud_t1, skip=True, frame=road.np.zeros((road.H, road.W, 3), dtype=road.np.uint8))
+
+    monkeypatch.setattr(road, "read_hud", fake_read_hud)
     monkeypatch.setattr(search, "evaluate", fake_eval)
     monkeypatch.setattr(road, "read_piles", fake_read_piles)
     monkeypatch.setattr(road, "read_customs", fake_read_customs)
@@ -1458,17 +1463,15 @@ def test_play_battle_executes_p_drink_without_ending_turn(tmp_path, monkeypatch)
     async def send(msg):
         pass
 
-    scene_calls = 0
-
     async def _scene(pred, desc, timeout=12.0):
-        nonlocal scene_calls
-        scene_calls += 1
         if "confirm" in desc:
-            return View([El("text", (0.2, 0.3, 0.6, 0.06), "ブーストエキス"),
-                         El("button", (0.35, 0.72, 0.3, 0.08), "使う")], float(scene_calls))
+            return View([El("text", (0.2, 0.2, 0.6, 0.06), "Pドリンク詳細"),
+                         El("text", (0.2, 0.3, 0.6, 0.06), "ブーストエキス"),
+                         El("button", (0.35, 0.72, 0.3, 0.08), "使う", state="primary")], time.time())
         return View([El("text", (0.05, 0.04, 0.3, 0.05), "残りターン 2"),
                      El("tile", (0.85, 0.39, 0.1, 0.08), "ブーストエキス", tile_class="drink"),
-                     El("button", (0.85, 0.58, 0.12, 0.05), "SKIP")], float(scene_calls))
+                     El("tile", (0.85, 0.49, 0.1, 0.08), "センブリソーダ", tile_class="drink"),
+                     El("button", (0.85, 0.58, 0.12, 0.05), "SKIP")], time.time())
 
     guard = ProduceGuard()
     r = SimpleNamespace(
@@ -1485,6 +1488,7 @@ def test_play_battle_executes_p_drink_without_ending_turn(tmp_path, monkeypatch)
         r,
         budget=0.1,
         drinks=["ブーストエキス", "センブリソーダ"],
+        battle_spec={"kind": "final", "turns": 2},
         guard=guard,
     ))
 
@@ -1497,6 +1501,9 @@ def test_play_battle_executes_p_drink_without_ending_turn(tmp_path, monkeypatch)
     assert all(entry["decision"] == "allow" for entry in guard.audit_log)
     # Mirror consumed slot 0 and preserved slot 1; both actions occurred on turn 1
     assert r.battle_result["drinks"] == ["センブリソーダ"]
+    assert r.road_saved["drinks"] == ["ブーストエキス", "センブリソーダ"]
+    assert r.road_saved["stage"] is None and r.road_saved["from_turn"] == 1
+    assert r.road_saved["stage_key"] == "produce-final"
     rows = [json.loads(line) for line in (tmp_path / "road" / "traces" / "test-drink.jsonl").read_text().splitlines()]
     play_rows = [row for row in rows if row.get("kind") != "final"]
     assert [(row["turn"], row["play"]) for row in play_rows] == [(1, "drink:ブーストエキス"), (1, "SKIP")]
@@ -2311,6 +2318,7 @@ def test_play_battle_populates_drinks_from_live_screen_when_caller_passes_empty(
     """When produce.py passes drinks=[] on resume/after 相談, play_battle populates drinks from live battle tiles."""
     import asyncio
     import json
+    import time
     from types import SimpleNamespace
 
     from gk.agent.scene import El, View
@@ -2376,6 +2384,10 @@ def test_play_battle_populates_drinks_from_live_screen_when_caller_passes_empty(
     async def fake_wait_ready(r, names, timeout=60, allow_empty=False):
         return next(huds, None)
 
+    async def fake_read_hud(r, names):
+        return dict(hud_t1, skip=True, frame=road.np.zeros((road.H, road.W, 3), dtype=road.np.uint8))
+
+    monkeypatch.setattr(road, "read_hud", fake_read_hud)
     monkeypatch.setattr(search, "evaluate", fake_eval)
     monkeypatch.setattr(road, "read_piles", fake_read_piles)
     monkeypatch.setattr(road, "read_customs", fake_read_customs)
@@ -2411,9 +2423,10 @@ def test_play_battle_populates_drinks_from_live_screen_when_caller_passes_empty(
 
     async def _scene(pred, desc, timeout=12.0):
         if "confirm" in desc:
-            return View([El("text", (0.2, 0.28, 0.6, 0.06), "ビタミンドリンク"),
-                         El("button", (0.35, 0.72, 0.3, 0.08), "使う")], 2.0)
-        return View([*battle_drinks_view.elements, El("button", (0.85, 0.58, 0.12, 0.05), "SKIP")], 3.0)
+            return View([El("text", (0.2, 0.2, 0.6, 0.06), "Pドリンク詳細"),
+                         El("text", (0.2, 0.28, 0.6, 0.06), "ビタミンドリンク"),
+                         El("button", (0.35, 0.72, 0.3, 0.08), "使う", state="primary")], time.time())
+        return View([*battle_drinks_view.elements, El("button", (0.85, 0.58, 0.12, 0.05), "SKIP")], time.time())
 
     r = SimpleNamespace(
         args={"idol": "葛城リーリヤ【Agitato】", "rank": "1", "fast": "1"},
@@ -2500,11 +2513,14 @@ def test_use_drink_confirms_secondary_modal_and_dismisses_when_use_missing(monke
 
     async def scene1(pred, desc, timeout=5.0):
         if "confirm" in desc:
-            return View([El("text", (0.20, 0.20, 0.6, 0.06), "ビタミンドリンク"),
-                         El("button", (0.35, 0.72, 0.3, 0.08), "使う")], 1.0)
+            return View([El("text", (0.20, 0.1, 0.6, 0.06), "Pドリンク詳細"),
+                         El("text", (0.20, 0.20, 0.6, 0.06), "ビタミンドリンク"),
+                         El("button", (0.35, 0.72, 0.3, 0.08), "使う", state="primary")], 1.0)
         if "post" in desc:
-            return View([El("button", (0.35, 0.72, 0.3, 0.08), "決定")], 2.0)
-        return View([], 0.0)
+            return View([El("text", (0.20, 0.10, 0.6, 0.06), "Pドリンク詳細"),
+                         El("text", (0.20, 0.20, 0.6, 0.06), "ビタミンドリンク"),
+                         El("button", (0.35, 0.72, 0.3, 0.08), "決定", state="primary")], 2.0)
+        return View([], 3.0)
 
     guard = ProduceGuard()
     r1 = SimpleNamespace(poke=poke1, tap=tap1, _scene=scene1, service=SimpleNamespace(view=None))

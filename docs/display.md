@@ -288,6 +288,8 @@ On 2026-12-12, a stopped download after W12 SELECT led the new run to call the l
 
 The drink row moves between X11 and Android and compacts after a drink is used. Reusing a slot location can select a different drink. Testing the contour detector against four saved X11 lesson frames and one Android lesson frame found both held drinks in each. The Android midterm detail modal obscured the row. The modal itself shows the selected name and 使う or キャンセル, so read those labels before confirming.
 
+The saved lesson and midterm HUDs show bottles, and the Android 初星水 detail shows the name twice (button and text) beside a primary 使う. A background tile cannot identify an open detail. The saved scenes and battle traces inspected on December 12 contain no verified 初星黒酢 or ほっと緑茶 selection sequence. The hand-copy row represents the remaining hand, so its order cannot locate a draw or discard card. Before enabling these drinks, obtain matching captures of the picker before and after selection, including pile labels, scrolling, duplicate names with different modifiers, the enabled confirmation and the resulting same-turn hand or held pile.
+
 ### Agitato Challenge and schedule reads (2026-12-12 JST)
 
 The 17:26–18:54 journal had 12 未対応 lines, two per affected handoff. The 19:13–20:01 window added six, including W4 re-entry at turns 4 and 5. All were the exact master descriptions of はつぼし手鏡（紫） and 初星名刺ケース（橙）. The 0.55 match of the cap header to 美鈴からの贈り物 was a separate OCR issue. At 18:00:43 and 18:43:53 the opening status rows and `sim_before` agreed at 集中 7 with 12% and 集中 13 with 15%. The Challenge cap accounts for at most eight of the latter 13. These observations verify the totals, not the origin of every point.

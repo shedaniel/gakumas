@@ -40,4 +40,6 @@ Evaluation uses 1,361 / 928 / 2,422, a 74,393 first-place midterm, the recorded 
 
 ## Offline and live targeting
 
-[Search](../crates/gk-exam/src/search.rs) evaluates named targets for the current action. Future simulated drink picks can sample a target. The [desktop drink path](../server/gk/agent/road.py#L4207) applies the drink without passing that answer to the mirror. The [popup handler](../server/gk/agent/road.py#L2774) only accepts a verified hand-copy context. This experiment establishes no live ability to choose from draw and discard. No controller or simulator defaults changed.
+[Search](../crates/gk-exam/src/search.rs) chooses a card for the current drink use. Future simulated picks can sample a target. The [desktop controller](../server/gk/agent/road.py) previously dropped that choice. It now checks the chosen card and its modifiers on a copy of the battle before touching a drink.
+
+**Live pile selection remains unverified.** If search picks 初星黒酢 or ほっと緑茶, the controller stops with the drink untouched. We need to see how the game identifies draw and discard cards, distinguishes modified copies and confirms the selection. The existing hand-copy popup cannot establish any of those details. This check leaves search and the experiment policies unchanged.
