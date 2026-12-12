@@ -225,3 +225,5 @@ The payment check reads actual prices and level limits from the card catalog. Fo
 When an effect removes a card’s cost, the game may show a zero on the artwork and omit the old cost sentence. The payment check now requires visual evidence of that zero on the selected card, a matching change in the catalog and the full point calculation. It also checks that any visible one-use or duplicate restriction is unchanged.
 
 A card can show a zero cost on its artwork while dropping the corresponding sentence from its description. For this change the agent checks the actual digit in multiple views, the other card effects and the exact point balance. A missing sentence alone is insufficient.
+
+The agent now waits through slower inventory and schedule animations and checks that the exam has returned to the same hand. If it cannot read a drink before selecting it, it keeps the drink and considers other moves.

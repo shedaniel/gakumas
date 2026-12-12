@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import time
 import asyncio
 from pathlib import Path
 
@@ -49,15 +50,22 @@ def entry(data_dir, state, source):
 
 async def steady_exam(r, names, previous=None):
     """Allow the schedule animation to settle and normalize exact master aliases."""
-    for _ in range(5):
+    deadline = time.monotonic() + (15 if previous else 8)
+    hud = {}
+    # read_hud grabs the live frame on every iteration, never a stored scene.
+    while time.monotonic() < deadline:
+        captured = time.time()
         hud = await road.read_hud(r, names)
+        if captured <= getattr(r,"tapped_at",0):
+            await asyncio.sleep(.16)
+            continue
         if (hud.get("turns_left") and hud.get("skip") and hud.get("hand") and not hud.get("select")
                 and hud.get("hp") is not None and hud.get("score") is not None):
             if not previous or (all(hud[k] == previous[k] for k in ("turns_left", "hp", "score"))
                     and [resolve.card_key(n) for n, _ in hud["hand"]]
                     == [resolve.card_key(n) for n, _ in previous["hand"]]):
                 return hud
-        await asyncio.sleep(.16)
+        await asyncio.sleep(.33 if previous else .16)
     keys = ("turns_left", "hp", "score", "hand", "select", "skip")
     reads = [{k: row.get(k) for k in keys} for row in (previous or {}, hud)]
     raise ValueError(f"unresolved exam HUD: expected vs observed {reads}")
@@ -86,6 +94,40 @@ def preview(frame, view, deck):
                     and abs(e.centre[0]*frame.shape[1]-marker[0]) < .10*w
                     and e.centre[1]*frame.shape[0] > marker[1]):
                 matches.add(card)
+    if not matches:
+        # A temporary upgrade badge can hide the small strip title. The raised
+        # tile must still identify the same base. Require the exact upgraded
+        # tooltip plus its complete matching effect lines before a replan.
+        from gk.exam import rulelang
+        height, width = frame.shape[:2]
+        on_slot = [e for e in view.all("tile") if e.tile_class == "card"
+                   and abs(e.centre[0]*width-marker[0]) < .10*w
+                   and e.box[1]*height < marker[1] < (e.box[1]+e.box[3])*height]
+        for candidate in candidates:
+            info = rulelang.card_db().get(candidate) or {}
+            base = candidate.removesuffix("+")
+            if (not candidate.endswith("+") or not info.get("upgraded") or base not in owned
+                    or len(on_slot)!=1):
+                continue
+            seen = on_slot[0]
+            if seen.text:
+                if resolve.card_key(seen.text).removesuffix("+")!=base:
+                    continue
+            else:
+                # A support badge can occlude the strip. Exact tooltip evidence
+                # then also needs a raised tile and a co-located selection label.
+                peer = [t for t in view.all("tile") if t.tile_class=="card" and t!=seen
+                        and .8*seen.box[2]<t.box[2]<1.2*seen.box[2]]
+                labels = [e for e in view.all("text") if e.text in ("SELECT","SELEC","SELEC1")
+                          and abs(e.centre[0]-seen.centre[0])<.4*seen.box[2]
+                          and 1 < (e.centre[1]-seen.box[1])/seen.box[3] < 1.4]
+                if not peer or len(labels)!=1 or any(t.box[1]<=seen.box[1]+.04*seen.box[3] for t in peer):
+                    continue
+            expected = [norm(t) for t in info.get("source_text",[]) if t]
+            effects = [norm(e.text) for e in sorted(view.all("text"),key=lambda e:e.centre[1])
+                       if left < e.centre[0]*width < left+w and top+.10*w < e.centre[1]*height < top+panel[3]]
+            if len(expected)>=2 and all(effects.count(t)==1 for t in expected):
+                matches.add(candidate)
     if not matches:
         # The upgrade badge can bisect the lifted title into two OCR fragments.
         # Require an exact known title on the detail, SELECT in the same slot,

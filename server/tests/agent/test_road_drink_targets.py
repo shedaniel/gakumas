@@ -223,3 +223,28 @@ def test_incomplete_drink_proof_preserves_inventory_and_replans(monkeypatch):
     assert read.await_count == 3
     use.assert_not_awaited()
     assert m.remaining_drinks() == ["初星水"]
+
+
+def test_preselection_drink_ocr_timeout_replans_without_a_tap():
+    m = mirror("初星水")
+    hud = dict(turns_left=12, hand=[("静かな意志+",107.),("ステップの基本",272.),("天下無双",432.)],
+               hp=36, score=0, select=False, skip=True)
+    a = sim.drink_action(0)
+    async def delayed(want, what, timeout):
+        assert timeout >= 10 and not want(View([],0))
+        raise Failed("waited 5 s for current P-drink inventory")
+    assert not asyncio.run(road.play_ranked_drink(SimpleNamespace(_scene=delayed),m,a,{a:(1.,1)},hud,[],None))
+    assert m.remaining_drinks() == ["初星水"]
+
+
+@pytest.mark.parametrize("current",[{},dict(turns_left=10,hp=32,score=895,skip=True,hand=[("眠気",36)])])
+def test_live_replans_without_input_on_transient_drink_hud(monkeypatch,current):
+    m = mirror("初星水")
+    a = sim.drink_action(0)
+    hud = dict(turns_left=10, hp=32, score=895, skip=True, hand=[("トークタイム",146.)])
+    monkeypatch.setattr(road, "read_hud", AsyncMock(return_value=current))
+    async def scene(*args):
+        return View([], time.time())
+    run=SimpleNamespace(road_produce=True,_scene=scene)
+    assert not asyncio.run(road.play_ranked_drink(run,m,a,{a:(1.,1)},hud,[],None))
+    assert m.remaining_drinks()==["初星水"]

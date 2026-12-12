@@ -461,3 +461,10 @@ In W17 segment 181929 the first customized card reached its third level and rema
 ### Legend assessment and battle percentages
 
 The 184231 Agitato run's pre-exam card shows Vo 1,488 → 916%, Da 1,390 → 977%, Vi 1,896 → 1,321%. Its transition OCR was empty. Two local reads of the retained image agreed. Battle HUD Vi is 1,982%, precisely ceil(1.5 × 1,321). The schedule in trace 1797101489 confirms all three 1,374%, 1,466%, 1,982%. The earlier schedule Vi of 1,866 instead predicts 1,964%. The 15% challenge buff is a further scoring effect. The first hand's ステップの基本 shows 337 points, matching ceil(ceil((6 + 8 Focus) × 1.15) × 19.82).
+
+### W18 transition timing
+
+On the Agitato final, the inventory verification timed out on a stale 12-turn HUD. The next independent read showed the complete 26-card grid. The schedule overlay also briefly hid all HUD fields after closing. Matching the same hand, 36 HP, zero score and 12 remaining turns required longer than the old five short polls. A five-second preselection drink timeout occurred before any input. The controller subsequently rechecked both drinks and confirmed only 厳選初星マキアート at that stage.
+
+
+Two temporary final-exam enhancements had a visible upgraded tooltip despite truncated tile labels. Turn 5's ひと呼吸+ retained its base name on the tile. Turn 6's 思考の基本+ had no tile text and its selection label read SELEC. The colored enhancement badge overlapped the name strip. Exact master effect lines and selection geometry allowed the controller to re-evaluate these slots without upgrading the campaign deck.

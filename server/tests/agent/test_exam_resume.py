@@ -136,3 +136,54 @@ def test_leading_score_still_anchors_the_player_column():
     boxes, _ = battle_targets.exam_regions(frame)
     assert len([name for name in boxes if name.startswith("rival")]) == 5
     assert boxes["score"][0] < boxes["rival0"][0]
+
+
+def test_slow_return_after_final_schedule(monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock
+    from gk.agent import road
+
+    original = dict(turns_left=12,hp=36,score=0,skip=True,
+                    hand=[("静かな意志+",107.),("ステップの基本",272.),("天下無双",432.)])
+    fresh = AsyncMock(side_effect=[{}]*9+[original])
+    monkeypatch.setattr(road, "read_hud", fresh)
+    monkeypatch.setattr(exam_resume.asyncio, "sleep", AsyncMock())
+    assert asyncio.run(exam_resume.steady_exam(None, [], original)) == original
+    assert fresh.await_count == 10
+
+
+def test_temporary_battle_upgrade_requires_matching_tile_and_effects():
+    import cv2
+    from dataclasses import replace
+    from gk.agent import produce
+
+    path=Path(__file__).resolve().parents[3]/"data/produce/reviews/20261212-w18variant.json"
+    if not path.is_file():
+        pytest.skip("requires W18 actual temporary upgrade")
+    import json
+    v=produce._as_view(json.loads(path.read_text())["payload"])
+    image=cv2.imread(str(path.with_suffix(".jpg")))
+    deck=["ひと呼吸","一発勝負","タイミングの基本+"]
+    preview=exam_resume.preview(image,v,deck)
+    assert preview and preview[0]=="ひと呼吸+"
+    for source, other in [("ひと呼吸","一発勝負"),("集中+5","集中+4"),("好調4ターン","好調3ターン")]:
+        altered=replace(v,elements=[replace(e,text=other) if e.text==source else e for e in v.elements])
+        assert exam_resume.preview(image,altered,deck) is None
+    assert not exam_resume.preview(image,v,deck[1:])
+
+
+def test_upgrade_hidden_strip_requires_exact_tooltip_and_raised_slot():
+    import cv2,json
+    from dataclasses import replace
+    from gk.agent import produce
+
+    path=Path(__file__).resolve().parents[3]/"data/produce/reviews/20261212-w18t6.json"
+    if not path.is_file():
+        pytest.skip("requires W18 hidden title strip")
+    v=produce._as_view(json.loads(path.read_text())["payload"])
+    frame=cv2.imread(str(path.with_suffix(".jpg")))
+    deck=["眠気","思考の基本","楽観的+"]
+    assert exam_resume.preview(frame,v,deck)[0]=="思考の基本+"
+    for key in ("SELEC","好調3ターン","集中+3"):
+        altered=replace(v,elements=[e for e in v.elements if e.text!=key])
+        assert exam_resume.preview(frame,altered,deck) is None

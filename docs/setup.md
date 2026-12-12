@@ -869,3 +869,7 @@ The two-receipt regression in `tests/agent/test_training_instances.py` uses the 
 ### Check the Agitato final entry
 
 Run `server/.venv/bin/python tools/agent/verify_exam_entry.py 20261212-184654 20261212-w18 --cutoffs` from the repository root. The grade option requires `cargo build --offline -p gk-produce --example grade_observation`. Local evidence consists of the linked campaign, previous weekly samples and `data/produce/reviews/20261212-w18opening.{jpg,json}`, `20261212-w18judge.json`, and `20261212-w18hud.json`. The opening JSON supplies timing only. Use `--write-sidecar` to publish only the verified later W18 forecast. Run `uv run --no-sync --with pytest --with httpx2 -- python -m pytest -q tests/agent/test_exam_entry.py tests/agent/test_weekly_forecasts.py tests/agent/test_final_retry.py` in `server/` to check chronology, conflicts and idempotence.
+
+### Replay delayed exam transitions
+
+Run `cd server && GK_DATA="$PWD/../data" uv run --with pytest -- python -m pytest -q tests/agent/test_exam_resume.py tests/agent/test_inventory_reentry.py tests/agent/test_road_drink_targets.py`. Use the linked W18 final campaign in `resume_exam` only if the exact previous segment is stopped in its matching exam or inventory. If the current run is active, monitor its result without submitting another job.

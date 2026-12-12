@@ -1602,7 +1602,7 @@ async def _produce_inventory_list(r: Run) -> tuple[View, int, tuple[int, int]]:
 
     stage = "entry"
     expected = None
-    after = -1.
+    after = float(getattr(r,"tapped_at",-1.))
     seen = []
 
     def ready(view):
@@ -1623,7 +1623,7 @@ async def _produce_inventory_list(r: Run) -> tuple[View, int, tuple[int, int]]:
         return _in_piles_grid_mode(view) or _confirmed_pile_list(view, after, expected)
 
     try:
-        deadline = time.monotonic() + 8
+        deadline = time.monotonic() + 20
         for _ in range(5):  # initial observation plus existing bounded grid rechecks
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -4105,11 +4105,11 @@ async def use_drink(
         confirm_view = await r._scene(
             _is_drink_modal_view,
             "P-drink confirm",
-            5.5,
+            15.0,
         )
     except Exception:  # noqa: BLE001 - timeout/Failed when confirm popup never appears
         try:
-            confirm_view = await r._scene(lambda v: True, "P-drink dismiss check", 2.0)
+            confirm_view = await r._scene(lambda v: cur_view is None or v.ts>cur_view.ts, "P-drink dismiss check", 8.0)
         except Exception:  # noqa: BLE001
             return False
     if cur_view is not None and confirm_view.ts <= cur_view.ts:
@@ -4170,7 +4170,13 @@ async def play_ranked_drink(r: Run, m: Mirror, a: int, stats: dict, hud: dict, n
     expected_hand = [resolve.card_key(m.s.cards[i].name) for i in m.s.hand]
     for attempt in range(3):
         since = time.time()
-        view = await r._scene(lambda v: v.ts >= since, "current P-drink inventory", 5.0)
+        try:
+            view = await r._scene(lambda v: v.ts >= since, "current P-drink inventory", 15.0)
+        except Failed as exc:
+            if not str(exc).startswith("waited "):
+                raise
+            # No action yet. Replan without the unverified drink, preserving its slot.
+            return False
         if view.ts < since or view.dialog or _is_drink_modal_view(view):
             raise Failed(f"{name}: stale or obstructed P-drink inventory")
         current = await read_hud(r, names)
@@ -4178,12 +4184,18 @@ async def play_ranked_drink(r: Run, m: Mirror, a: int, stats: dict, hud: dict, n
                 or not current.get("hand") or any(
                     current.get(k) != hud.get(k) and None not in (current.get(k), hud.get(k))
                     for k in ("turns_left", "hp", "genki", "score"))):
+            if getattr(r, "road_produce", False):
+                # Still before input. Never use a slot from the preceding animation.
+                # Discard this search result and let the outer loop read the entire HUD.
+                return False
             raise Failed(f"{name}: battle changed or incomplete after search")
         seen = [resolve.card_key(n) for n, _ in current["hand"]]
         if (not current.get("hand_partial") and seen == expected_hand
                 and all(current.get(k) == hud.get(k) for k in ("turns_left", "hp", "genki", "score"))):
             break
         if len(seen) == len(expected_hand) and not current.get("hand_partial") and seen != expected_hand:
+            if getattr(r, "road_produce", False):
+                return False
             raise Failed(f"{name}: battle changed (hand mismatch)")
         if attempt < 2:
             await nap(r, .15)
