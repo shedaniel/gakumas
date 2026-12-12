@@ -209,3 +209,7 @@ The 32-deal candidate selection and 64-deal evaluation reproduced the original r
 ### Keeping the original purchase decision
 
 The agent follows the chosen card and price across the shop, card picker and payment. It cancels a changed purchase where a clear cancel control is available. In special training it checks the actual result, the before and after P balance and the estimated benefit before spending. An interruption can restore the selected card from the previous run. The agent must verify the current offer again. A displayed cost on the preview does not prove the game has taken the points.
+
+### More than one improvement on a training card
+
+One improvement can leave the same card open for another level. The agent confirms the success message and compares the next options with keeping the improved card. Other copies stay unchanged. When the per-card limit is reached, it checks the list again for another eligible card. A new purchase still needs a recognized price and result.

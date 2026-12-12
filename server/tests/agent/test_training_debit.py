@@ -117,3 +117,96 @@ def test_only_proven_customization_slots_restore():
     assert restored.training_authorization is None
     saved["custom_card_slots"] = {"楽観的+":[4, None], "存在感+":[1,2]}
     assert not p.ProduceState.from_dict(saved).custom_card_slots
+
+
+def level_one():
+    st = context()
+    name = st.tokubetsu_target_card
+    record = st.tokubetsu_pending_variant
+    slot = st.tokubetsu_selected_slot
+    st.custom_cards[name] = record
+    st.custom_card_slots[name] = list(slot)
+    st.custom_receipts[name] = {"slot":list(slot),"variant":record,"copies":2}
+    st.p_points = 200
+    st.tokubetsu_target_option = None
+    st.tokubetsu_pending_cost = None
+    st.tokubetsu_pending_variant = None
+    st.tokubetsu_customize_count = 1
+    return st
+
+
+@pytest.mark.parametrize("invalid",["name","debit","variant","wrong_action","repeated",None])
+def test_completion_uses_attested_debit_only(invalid):
+    st = level_one()
+    st.p_points = 270
+    st.custom_receipts.clear()
+    name = st.tokubetsu_target_card
+    text = ("国民的アイドル+" if invalid=="name" else name)+"をカスタマイズしました"
+    decision = {"kind":"confirm_customize" if invalid!="wrong_action" else "tap_customize",
+                "target":name, "option":"パラメータ追加", "cost":70,
+                "variant":st.custom_cards[name] if invalid!="variant" else {}}
+    st.history = [{"recommendation":{"best":decision}, "week":17, "p_points":270,
+                   "planned_tap":{"label":"実行する"}}]
+    if invalid=="repeated":
+        st.history.append({"planned_tap":{"label":text}})
+    view = p._as_view({"elements":[{"kind":"text", "text":t} for t in
+                                   (text, "270", "-70" if invalid!="debit" else "-80")]})
+    reply = debit.collect(view,st)
+    assert bool(reply["planned_tap"]) == (not invalid)
+    assert st.p_points == (270 if invalid else 200)
+    if not invalid:
+        assert reply["planned_tap"]["label"] == text
+        assert st.custom_receipts[name]["copies"] == 2
+        assert p.ProduceState.from_dict(st.to_dict()).custom_receipts == st.custom_receipts
+
+
+@pytest.mark.parametrize("invalid",["changed_fee","wrong_turn_count","lost_effect",None])
+def test_cumulative_receipt(monkeypatch,invalid):
+    rows = json.loads((ROOT / "crates/gk-produce/tests/fixtures/training-plus.json").read_text())
+    changes = {"changed_fee":("40","80"),"wrong_turn_count":("好調5ターン","好調4ターン"),
+               "lost_effect":("パラメータ+6","")}
+    if invalid:
+        before, after = changes[invalid]
+        for row in rows:
+            if row.get("text")==before:
+                row["text"]=after
+    view = p._as_view({"elements": [dict(row, box=row["box_xywh"], **{"class":"card"}) for row in rows], "ts":120})
+    monkeypatch.setattr(debit.training,"tile_evidence",lambda *_:(True,False))
+    st = level_one()
+    step, = (x for x in p._training_steps("楽観的+",st) if x["option_label"]=="好調+")
+    st.tokubetsu_pending_variant = step["record"]
+    st.tokubetsu_target_option = step["option_label"]
+    st.tokubetsu_pending_cost = step["cost"]
+    el = debit.verify(view, st, step, object())
+    if invalid:
+        assert el is None
+        return
+    assert el
+    st.training_authorization = (view.ts,el.centre)
+    request = asyncio.run(debit.plan(SimpleNamespace(frame=lambda:asyncio.sleep(0,result=object())),
+                                     view,st,{"parsed":{}}))
+    assert request["planned_tap"]["reason"] == "confirm verified training at 40P 楽観的+ 好調+ 0,1,1"
+
+
+@pytest.mark.parametrize("positive",[True, False])
+def test_repeat_ranks_only_one_changed_copy_against_keeping_current(monkeypatch, positive):
+    st = level_one()
+    cfg = dict(st.to_state_cfg(), custom={}, custom_instances={"0":{
+        "name":"楽観的+", "record":st.custom_cards["楽観的+"], "slot":[4,6], "basis":"exchangeable"}})
+    steps = p._training_steps("楽観的+", st)
+
+    def rank(config,name,variants,**kw):
+        assert name=="楽観的+" and not config.get("custom_instances") and not config.get("custom")
+        assert config["deck"].count(name)==2
+        assert variants[-1][0]=="keep_current"
+        return [p.produce_pick.PickEval(label, 2000, gain, .8, .01)
+                for (label,_),gain in zip(variants,[1200,1800,1400 if positive else 2200])]
+    monkeypatch.setattr(p.produce_pick,"rank_customs",rank)
+    audit={"ranked":[]}
+    result=p._rank_training(cfg,"楽観的+",steps,audit,128)
+    assert len(audit["ranked"])==2
+    assert "win_rate_vs_base" not in audit["ranked"][0]
+    if positive:
+        assert result[0]["record"]["pick_counts"]==[0,1,1] and result[1]==400
+    else:
+        assert result is None

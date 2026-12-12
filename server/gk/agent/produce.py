@@ -1990,6 +1990,7 @@ class ProduceState:
     drinks: list[str] = field(default_factory=list)
     custom_cards: dict[str, dict[str, Any]] = field(default_factory=dict)
     custom_card_slots: dict[str, list[int]] = field(default_factory=dict)
+    custom_receipts: dict[str, dict[str, Any]] = field(default_factory=dict)
     consult_upgrade_count: int = 0
     consult_delete_count: int = 0
     rest_weeks: list[int] = field(default_factory=list)
@@ -2465,6 +2466,7 @@ class ProduceState:
             "drinks": list(self.drinks),
             "custom_cards": {str(k): dict(v) for k, v in self.custom_cards.items()},
             "custom_card_slots": {k: list(v) for k, v in self.custom_card_slots.items()},
+            "custom_receipts": {k: dict(v) for k,v in self.custom_receipts.items()},
             "tokubetsu_customize_count": self.tokubetsu_customize_count,
             "consult_upgrade_count": self.consult_upgrade_count,
             "consult_delete_count": self.consult_delete_count,
@@ -2544,6 +2546,12 @@ class ProduceState:
             items=[str(it) for it in (raw.get("items") or ())],
             drinks=[str(d) for d in (raw.get("drinks") or ())],
             custom_cards=custom_cards,
+            custom_receipts={k:dict(v) for k,v in raw["custom_receipts"].items()
+                             if k in custom_cards and isinstance(v, Mapping) and v.get("variant")==custom_cards[k]
+                             and v.get("slot")== (raw.get("custom_card_slots") or {}).get(k)
+                             and type(v.get("copies")) is int and v["copies"] > 0}
+                            if isinstance(raw.get("custom_receipts"), Mapping) and
+                               isinstance(raw.get("custom_card_slots"),Mapping) else {},
             custom_card_slots={k: list(v) for k,v in (raw.get("custom_card_slots") or {}).items()
                                if k in custom_cards and isinstance(v, list) and len(v)==2
                                and all(type(i) is int and i>=0 for i in v)}
@@ -3206,9 +3214,35 @@ def _rank_training(cfg, name, steps, audit, deals):
     by_label = {step["step_label"]: step for step in steps}
     if not steps:
         return None
-    ranked = produce_pick.rank_customs(cfg, name, [(k, s["variant"]) for k, s in by_label.items()],
-                                       allow_skip=True, deals=deals)
-    choices = [r for r in ranked if r.candidate is not None]
+    variants = [(k, s["variant"]) for k, s in by_label.items()]
+    if name in cfg.get("custom_unresolved", []):
+        raise ValueError("missing proof for previous customization")
+    previous = (cfg.get("custom") or {}).get(name)
+    instances = cfg.get("custom_instances") or {}
+    existing = [key for key, record in instances.items() if record["name"] == name]
+    if existing:
+        if len(existing) != 1 or previous:
+            raise ValueError("multiple previous customized copies")
+        instance = instances[existing[0]]
+        if instance.get("basis") != "exchangeable" or not instance.get("record"):
+            raise ValueError("expected a confirmed training instance in a shuffled deck")
+        previous = instance["record"]
+        cfg = dict(cfg, custom_instances={k:v for k,v in instances.items() if k != existing[0]})
+    if previous:
+        entry = _custom_entry_for_card(name, customs.master_customs())
+        counts = _current_custom_pick_counts(entry, previous)
+        prior = next((c for c in entry["variants"] if c["picks"] == counts), None)
+        if prior is None:
+            raise ValueError("missing previous training level")
+        cfg = dict(cfg, custom={k:v for k,v in cfg["custom"].items() if k != name})
+        variants.append(("keep_current", prior))
+    ranked = produce_pick.rank_customs(cfg, name, variants, allow_skip=True, deals=deals)
+    prior_delta = next((r.delta_vs_base for r in ranked if r.candidate == "keep_current"), None)
+    if previous and (prior_delta is None or not math.isfinite(prior_delta)):
+        raise ValueError("missing prior training evaluation")
+    choices = [r for r in ranked if r.candidate not in (None, "keep_current")]
+    if previous:
+        choices = [r._replace(delta_vs_base=r.delta_vs_base-prior_delta) for r in choices]
     if (len(choices) != len(steps) or {r.candidate for r in choices} != set(by_label)
             or any(not math.isfinite(r.delta_vs_base) for r in choices)):
         raise ValueError(f"incomplete rankings for {name}")
@@ -3216,6 +3250,10 @@ def _rank_training(cfg, name, steps, audit, deals):
         step = by_label[r.candidate]
         audit["ranked"].append({"target": name, **_pick_eval_dict(r), "cost": step["cost"],
                                 "effects": step["record"]["effects"]})
+        if previous:
+            # The paired mean gain above compares to the current variant. The raw
+            # hit rate compares to the unmodified card, so don't report it here.
+            audit["ranked"][-1].pop("win_rate_vs_base", None)
     top = max(choices, key=lambda r: (r.delta_vs_base, -by_label[r.candidate]["cost"]))
     return (by_label[top.candidate], top.delta_vs_base) if top.delta_vs_base > 0 else None
 
@@ -3373,12 +3411,14 @@ def _plan_tokubetsu_shido(v, cs, st, result, *, deals, frame, pending):
                 continue
             return wait(f"unresolved upgrade mark for {card.name}")
         if _slot_key(card.point) not in st.tokubetsu_tried_slots:
-            eligible.setdefault(card.name, card)
+            if card.name not in st.custom_cards:
+                eligible.setdefault(card.name, card)
     if not eligible and not upgrade:
         return wait("no verified available training cards")
     cfg = _picker_eval_state_cfg(st, cs.cards, filtered=True)
     audit.update(deck=cfg["deck"], deck_size=len(cfg["deck"]), candidates=list(eligible))
-    if any(cfg["deck"].count(k) > 1 for k in st.custom_cards):
+    if (cfg.get("custom_unresolved") or any(cfg["deck"].count(k) > 1
+            and not training.confirmed_copy(st, k) for k in st.custom_cards)):
         return wait("customized duplicate needs per-copy evidence")
     actions = []
     for name, card in eligible.items():
@@ -3716,6 +3756,8 @@ def _lesson_drink_receipt(v: View, state: ProduceState) -> tuple[El, str] | None
 
 async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, guard: ProduceGuard) -> dict[str, Any]:
     from gk.agent import training_debit
+    if training_debit.success(v):
+        return training_debit.collect(v, state)
     if training_debit.present(v):
         return await training_debit.plan(r, v, state, {"parsed": {}})
     await _recover_visible_drinks(r, state, v)
@@ -7271,6 +7313,48 @@ def _restore_training_menu(data_dir, state, source, views):
         raise ValueError("expected independent training menu reads")
     actions = [e for e in state.prior_history if e.get("planned_tap")]
     recent = list(reversed(actions))
+    for idx, event in enumerate(recent[:3]):
+        receipt = (event.get("recommendation") or {}).get("best") or {}
+        if receipt.get("kind") != "ack_custom_receipt":
+            continue
+        name = receipt.get("target")
+        pending = [(e.get("recommendation") or {}).get("best") or {} for e in reversed(recent[:idx])]
+        if (not name or name not in state.custom_card_slots or name not in state.custom_cards
+                or receipt.get("balance") != state.p_points or event.get("week") != state.week
+                or [d.get("kind") for d in pending] != ["select_custom_option","tap_customize_confirm"][:idx]
+                or any(d.get("target") != name for d in pending)):
+            raise ValueError("unmatched post-debit menu")
+        if idx+1 >= len(recent):
+            raise ValueError("missing debit behind acknowledgement")
+        attested = recent[idx+1]
+        confirmed = (attested.get("recommendation") or {}).get("best") or {}
+        if (confirmed.get("kind") != "confirm_customize" or confirmed.get("target") != name
+                or confirmed.get("variant") != state.custom_cards[name]
+                or attested.get("week") != state.week or confirmed.get("cost") != receipt.get("cost")
+                or attested.get("p_points") != state.p_points+receipt.get("cost")
+                or _clean(event["planned_tap"]["label"]) != _clean(name+"をカスタマイズしました")):
+            raise ValueError("training receipt was not matched to a debit")
+        state.custom_receipts[name] = {"variant":dict(confirmed["variant"]),
+                                       "slot":list(state.custom_card_slots[name]),"copies":state.deck.count(name)}
+        state.tokubetsu_selected_slot = list(state.custom_card_slots[name])
+        state.tokubetsu_target_card = name
+        state.tokubetsu_customize_count = len({tuple(x) for x in state.custom_card_slots.values()})
+        if pending:
+            step = pending[0]
+            if any(any(d.get(k) != step.get(k) for k in ("cost","option","variant")) for d in pending):
+                raise ValueError("training variant changed")
+            state.tokubetsu_pending_cost = step["cost"]
+            state.tokubetsu_target_option = step["option"]
+            state.tokubetsu_pending_variant = step["variant"]
+        from gk.agent.training_debit import present
+        for view in views:
+            if idx == 2 and present(view):
+                continue
+            if (idx == 2 or view.dialog or not view.find("カスタマイズメニュー")
+                    or parse_consult_screen(view).p_points != state.p_points
+                    or inspect_produce_screen(view).danger.dangerous):
+                raise ValueError("unverified continuing training menu")
+        return
     chosen = next((i for i, ev in enumerate(recent)
                    if (ev.get("recommendation") or {}).get("best", {}).get("kind") == "select_custom_card"), None)
     if chosen is None or chosen > 3:
@@ -7282,7 +7366,8 @@ def _restore_training_menu(data_dir, state, source, views):
     choice = steps[0]
     name, slot = choice.get("target"), choice.get("slot")
     if (not name or name not in state.deck or not slot or not choice.get("option")
-            or state.custom_cards or _slot_key(chain[0]["planned_tap"]["point"]) != slot
+            or name in state.custom_cards or any(not training.confirmed_copy(state, k) for k in state.custom_cards)
+            or _slot_key(chain[0]["planned_tap"]["point"]) != slot
             or any(ev.get("screen") != "consult" or ev.get("week") != state.week
                    or ev.get("p_points") != state.p_points for ev in chain)
             or any(step.get("target") != name or step.get("cost") != choice["cost"]
@@ -7308,6 +7393,7 @@ def _restore_training_menu(data_dir, state, source, views):
                 raise ValueError("unexpected training execution state")
         elif not cs.customize_el or cs.customize_el.state != "primary" or cs.is_custom_picker:
             raise ValueError("unverified customize control")
+    state.tokubetsu_customize_count = len({tuple(x) for x in state.custom_card_slots.values()})
     state.tokubetsu_target_card = name
     state.tokubetsu_selected_slot = list(slot)
     state.tokubetsu_target_option = choice["option"]
@@ -7430,7 +7516,16 @@ async def produce_play(r: Run) -> str:
         # blank (auto setup). Legacy standalone replays may omit it entirely.
         verify_entry = has_records or "idol" in r.args or opening == "reopen"
         from gk.agent import training_debit
-        if opening == "consult" and campaign_id and (first_view.find("カスタマイズメニュー") or training_debit.present(first_view)):
+        if campaign_id and training_debit.success(first_view):
+            try:
+                campaign_state.restore(data_dir, state, expected_id=campaign_id)
+                later = await r.scene(lambda v: v.ts > first_view.ts, "second training completion observation")
+                if not all(training_debit.collect(v, state)["planned_tap"] for v in (first_view, later)):
+                    raise ValueError("training receipt inconsistent")
+                first_view, opening = later, "recovered_shop"
+            except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
+                return f"stopped safely: training result verification failed ({exc})"
+        elif campaign_id and (training_debit.present(first_view) or (opening == "consult" and first_view.find("カスタマイズメニュー"))):
             try:
                 later = await r.scene(lambda v: v.ts > first_view.ts, "second training menu observation")
                 _restore_training_menu(data_dir, state, campaign_id, (first_view, later))

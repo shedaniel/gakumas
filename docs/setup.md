@@ -825,3 +825,7 @@ nice -n 15 server/.venv/bin/python tools/exam/training_visit.py --after-add --se
   nice -n 15 "$training_replay" > "$CARGO_TARGET_DIR/after-add.json"
 nice -n 15 cargo test -p gk-produce --test guard_tests -- --test-threads=1
 ```
+
+### Verify repeated training levels
+
+Use the same release and Python replay command as for the first debit above. Include `tests/agent/test_training_grid.py` and `tests/agent/test_training_evidence.py`. The short cumulative receipt fixture is `crates/gk-produce/tests/fixtures/training-plus.json`. Local captures `data/produce/reviews/20261212-w17{after,post,plus}.{jpg,json}` show success, the same-card menu and the proposed next level. A committed execution and a later acknowledgment must agree. If the game was interrupted after acknowledgment, resume only with the latest stopped campaign ID. Do not replay the payment to recover a missing completion popup.

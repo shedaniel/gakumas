@@ -91,6 +91,27 @@ def missing_peer(frame: np.ndarray, tiles: list[El]) -> bool:
     return False
 
 
+def confirmed_copy(st, name):
+    receipt = st.custom_receipts.get(name)
+    return bool(receipt and receipt.get("variant") == st.custom_cards.get(name)
+                and receipt.get("slot") and receipt["slot"] == st.custom_card_slots.get(name)
+                and st.deck.count(name) == receipt.get("copies"))
+
+
+def _return_to_grid(v, st, result, name, reason):
+    from gk.agent import produce
+
+    buttons = [e for e in v.all("button") if norm(e.text) == "一覧に戻る" and e.state == "secondary"]
+    if (len(buttons) != 1 or not confirmed_copy(st, name) or v.dialog
+            or any(e.state == "primary" and norm(e.text) == "実行する" for e in v.elements)
+            or any(re.fullmatch(r"[-−]\d+",norm(e.text)) for e in v.elements)):
+        return produce._training_wait(result, "await verified return to training list")
+    result["recommendation"] = {"best":{"kind":"cancel_custom_picker","target":name,"reason":reason},
+                                "options": result["parsed"]["training"]["ranked"]}
+    result["planned_tap"] = {"label":buttons[0].text, "point":list(buttons[0].centre), "reason":reason}
+    return result
+
+
 def plan_menu(v, cs, st, result, frame, deals):
     """Verify the chosen card and its horizontal price menu before opening the actual picker."""
     from gk.agent import produce, vision
@@ -101,6 +122,14 @@ def plan_menu(v, cs, st, result, frame, deals):
         return None
     execute = [e for e in v.all("button") if norm(e.text) == "実行する"]
     if len(headers) == 1 and execute and any(norm(e.text) == "一覧に戻る" for e in v.all("button")):
+        if not st.tokubetsu_target_card:
+            previous = next((e for e in reversed(st.history) if e.get("planned_tap")), {})
+            ack = (previous.get("recommendation") or {}).get("best") or {}
+            target = ack.get("target")
+            if (ack.get("kind") == "ack_custom_receipt" and ack.get("balance") == st.p_points
+                    and confirmed_copy(st, target)):
+                st.tokubetsu_target_card = target
+                st.tokubetsu_selected_slot = list(st.custom_card_slots[target])
         return _picker(v, cs, st, result, frame, deals, headers[0], execute)
     if cs.is_custom_picker:
         return None
@@ -112,7 +141,7 @@ def plan_menu(v, cs, st, result, frame, deals):
             or not button or button.state != "primary" or norm(button.text) != "カスタマイズ"
             or cs.p_points != st.p_points or st.tokubetsu_customize_count >= produce.TOKUBETSU_MAX_PER_VISIT
             or cs.selected_name and resolve.card_key(cs.selected_name) != name
-            or name in st.custom_cards or any(st.deck.count(k) > 1 for k in st.custom_cards)):
+            or name in st.custom_cards or any(st.deck.count(k) > 1 and not confirmed_copy(st,k) for k in st.custom_cards)):
         return wait("unverified training menu context")
     header = headers[0]
     remaining = [int(m[1]) for e in v.elements
@@ -186,7 +215,7 @@ def _preview_matches(v, tile, name, expected, bottom):
             groups.append([])
         groups[-1].append(e)
     observed = ["".join(norm(e.text) for e in sorted(row, key=lambda e: e.centre[0])) for row in groups]
-    return observed == [norm(t) for t in expected]
+    return [line.removeprefix("←") for line in observed] == [norm(t) for t in expected]
 
 
 def _picker(v, cs, st, result, frame, deals, header, execute):
@@ -196,12 +225,13 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
 
     wait = lambda reason: produce._training_wait(result, reason)
     name = st.tokubetsu_target_card
-    if (not name or name not in st.deck or name in st.custom_cards or not st.tokubetsu_selected_slot
+    repeated = bool(name and name in st.custom_cards and st.custom_card_slots.get(name) == st.tokubetsu_selected_slot)
+    if (not name or name not in st.deck or (name in st.custom_cards and not repeated) or not st.tokubetsu_selected_slot
             or frame is None or len(execute) != 1 or cs.p_points != st.p_points
             or st.week not in (st.midterm_week-1, st.total_weeks-1)
-            or st.tokubetsu_customize_count >= produce.TOKUBETSU_MAX_PER_VISIT
+            or (not repeated and st.tokubetsu_customize_count >= produce.TOKUBETSU_MAX_PER_VISIT)
             or cs.selected_name and resolve.card_key(cs.selected_name) != name
-            or any(st.deck.count(k) > 1 for k in st.custom_cards)):
+            or any(st.deck.count(k) > 1 and not confirmed_copy(st,k) for k in st.custom_cards)):
         return wait("training picker lacks a matching prior selection")
     previews = sorted((e for e in v.all("tile") if e.tile_class == "card" and e.centre[1] < header.box[1]),
                       key=lambda e: e.centre[1])
@@ -211,18 +241,29 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
     if resolve.card_key(tile.text).removesuffix("+") != name.removesuffix("+") or tile_evidence(frame, tile) != (True, False):
         return wait("training card artwork changed")
     entry = produce._custom_entry_for_card(name, customs.master_customs())
-    if not entry or not _preview_matches(v, tile, name, entry["lines"], tile.box[1]+tile.box[3]):
+    if not entry:
+        return wait("missing customization table")
+    counts = produce._current_custom_pick_counts(entry, st.custom_cards.get(name))
+    current = next((c for c in entry["variants"] if c["picks"] == counts), None) if repeated else entry
+    if not current or not _preview_matches(v, tile, name, current["lines"], tile.box[1]+tile.box[3]):
         return wait("training original level changed")
     rows = [e for e in v.elements if e.kind in ("text", "button") and header.centre[1] < e.centre[1] < execute[0].box[1]]
     levels = sorted((e for e in rows if re.fullmatch(r"あと\d+回", norm(e.text))), key=lambda e: e.centre[0])
+    if repeated and sum(counts) == entry["max"]:
+        if len(previews)!=1 or execute[0].state!="dim":
+            return wait("await completed training menu")
+        return _return_to_grid(v, st, result, name, "verified maximum levels on this card")
     steps = produce._training_steps(name, st)
-    if len(levels) != len(steps) or len(steps) != len(entry["options"]) or not levels:
+    exhausted = sum(norm(e.text) == "カスタマイズ上限" for e in rows)
+    if len(levels) != len(steps) or len(steps)+exhausted != len(entry["options"]) or not levels:
         return wait("missing training option levels")
-    if sum(norm(e.text) == f"合計あと{entry['max']}回" for e in rows) != 1:
+    if sum(norm(e.text) == f"合計あと{entry['max']-sum(counts)}回" for e in rows) != 1:
         return wait("training total level not verified")
     hits = {}
-    for level, step, opt in zip(levels, steps, entry["options"]):
-        if norm(level.text) != f"あと{len(opt['points'])}回":
+    for level, step in zip(levels, steps):
+        idx = step["option_index"]
+        opt = entry["options"][idx]
+        if norm(level.text) != f"あと{len(opt['points'])-counts[idx]}回":
             return wait("training level discrepancy")
         column = [e for e in rows if e.centre[1] > level.centre[1]
                   and abs(e.centre[0]-level.centre[0]) < .5*level.box[2]]
@@ -235,6 +276,8 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
     audit.update(visible=[name], candidates=[name], min_cost=min(s["cost"] for s in steps))
     best = produce._rank_training(st.to_state_cfg(), name, [s for s in steps if s["cost"] <= st.p_points], audit, deals)
     if not best:
+        if repeated and len(previews) == 1 and execute[0].state == "dim":
+            return _return_to_grid(v, st, result, name, "no further positive training effect")
         return wait("no verified positive training option")
     step, delta = best
     if st.tokubetsu_target_option and st.tokubetsu_target_option != step["option_label"]:
@@ -254,6 +297,8 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
         box = tuple(round(a*b) for a, b in zip(el.box, (w, h, w, h)))
         if el.kind != "button" or not vision.tile_selected(frame, box, margin=max(1, round(.09*box[2]))):
             return wait("training option bracket missing")
+        if st.custom_cards and not repeated:
+            return wait("second card receipt needs independent verification")
         el, kind, verb = execute[0], "tap_customize_confirm", "review"
     elif (execute[0].state == "dim" and not st.tokubetsu_pending_variant and not fees and len(previews) == 1
           and any(norm(e.text) == "メニューを選択してください" for e in v.elements)):

@@ -35,7 +35,8 @@ def verify(view, state, option, frame):
     if not all((header, prompt, effect, title, arrow, execute)):
         return None
     if (execute.kind != "button" or execute.state != "primary"
-            or effect.kind != "button" or effect.state != "primary"
+            or not ((effect.kind == "button" and effect.state == "primary")
+                    or (cost == 40 and effect.kind == "text" and not effect.state))
             or not header.centre[1] < prompt.centre[1] < effect.centre[1] < title.centre[1]
             < arrow.centre[1] < execute.centre[1]):
         return None
@@ -75,7 +76,8 @@ def authorize(state, first, later, frame, deals):
     from gk.agent import produce as p
 
     state.training_authorization = None
-    if later.ts <= first.ts or state.tokubetsu_customize_count >= p.TOKUBETSU_MAX_PER_VISIT:
+    if later.ts <= first.ts or (state.tokubetsu_customize_count >= p.TOKUBETSU_MAX_PER_VISIT
+            and state.custom_card_slots.get(state.tokubetsu_target_card) != state.tokubetsu_selected_slot):
         raise ValueError("stale or exhausted training confirmation")
     step = quoted_step(state)
     one, two = [verify(v, state, step, frame) for v in (first, later)]
@@ -118,6 +120,52 @@ async def plan(run, view, state, report):
     report["recommendation"] = {"best": dict(kind="confirm_customize", target=state.tokubetsu_target_card,
         option=step["option_label"], variant=step["record"], cost=step["cost"],
         reason="verified training card, price, effect and balance"), "options":[]}
-    report["planned_tap"] = {"label": execute.text, "point":list(execute.centre),
-                              "reason":f"confirm verified training at {step['cost']}P"}
+    reason = f"confirm verified training at {step['cost']}P"
+    if step["cost"] == 40:
+        levels = ",".join(map(str, step["record"]["pick_counts"]))
+        reason += f" {state.tokubetsu_target_card} {step['option_label']} {levels}"
+    report["planned_tap"] = {"label": execute.text, "point":list(execute.centre), "reason":reason}
+    return report
+
+
+SUCCESS_SUFFIX = "をカスタマイズしました"
+
+
+def success(view):
+    return any(norm(e.text).endswith(SUCCESS_SUFFIX) for e in view.elements)
+
+
+def collect(view, state):
+    """The completion popup still shows the previous preview's P balance underneath."""
+    from gk.agent import produce as p
+
+    report = {"screen":"consult", "screen_info":{"cues":[SUCCESS_SUFFIX], "summary":SUCCESS_SUFFIX},
+              "parsed":{}, "planned_tap":None}
+    wait = lambda: p._training_wait(report, "await exact training completion")
+    actions = [e for e in (*state.prior_history, *state.history) if e.get("planned_tap")]
+    if (not actions or not state.final_visit_confirmed or view.dialog or not state.campaign_origin
+            or present(view) or p.inspect_produce_screen(view).danger.dangerous):
+        return wait()
+    event = actions[-1]
+    decision = (event.get("recommendation") or {}).get("best") or {}
+    name, cost, before = decision.get("target"), decision.get("cost"), event.get("p_points")
+    if (decision.get("kind") != "confirm_customize" or event.get("week") != state.week
+            or event["planned_tap"].get("label") != "実行する"
+            or name not in state.deck or not state.custom_card_slots.get(name)
+            or not decision.get("variant") or decision["variant"] != state.custom_cards.get(name)
+            or type(cost) is not int or type(before) is not int or not 0 < cost <= before
+            or state.p_points not in (before, before-cost)):
+        return wait()
+    line = _only(view, norm(name + SUCCESS_SUFFIX))
+    if (not line or line.kind != "text" or not _only(view, f"-{cost}")
+            or not _only(view, str(before)) or not decision.get("option")
+            or any(e.kind=="button" and e.state=="primary" and norm(e.text)=="実行する" for e in view.elements)):
+        return wait()
+    state.custom_receipts[name] = {"variant":dict(decision["variant"]), "slot":list(state.custom_card_slots[name]),
+                                   "copies":state.deck.count(name)}
+    state.p_points = before-cost
+    state.tokubetsu_customize_count = len({tuple(s) for s in state.custom_card_slots.values()})
+    report.update(recommendation={"best":{"kind":"ack_custom_receipt","target":name,
+                  "cost":cost,"balance":state.p_points,"reason":"training completed"}, "options":[]},
+                  planned_tap={"label":line.text, "point":list(line.centre), "reason":"advance verified training result"})
     return report
