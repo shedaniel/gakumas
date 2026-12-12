@@ -86,6 +86,8 @@ struct FlexibleProduceRules {
     items: Vec<Vec<Effect>>,
     #[serde(default)]
     custom: BTreeMap<String, CardRule>,
+    #[serde(default)]
+    custom_instances: BTreeMap<usize, gk_produce::pick::instances::InstanceRule>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -223,6 +225,7 @@ fn parse_produce_stage_json(spec_json: &str) -> PyResult<ProduceStageSpec> {
     let mut events = BTreeMap::new();
     let mut items = Vec::new();
     let mut custom = BTreeMap::new();
+    let mut custom_instances = BTreeMap::new();
     if let Some(r) = raw.rules {
         for (k, effs) in r.events {
             let turn: usize = k
@@ -232,6 +235,7 @@ fn parse_produce_stage_json(spec_json: &str) -> PyResult<ProduceStageSpec> {
         }
         items = r.items;
         custom = r.custom;
+        custom_instances = r.custom_instances;
     }
 
     Ok(ProduceStageSpec {
@@ -251,6 +255,7 @@ fn parse_produce_stage_json(spec_json: &str) -> PyResult<ProduceStageSpec> {
             .then(|| ChallengeLoadout::from_items(raw.challenge_items, &Default::default())),
         challenge_triggers: raw.challenge_triggers,
         custom,
+        custom_instances,
         drinks: raw.drinks,
         is_lesson: raw.is_lesson.unwrap_or(false),
         clear_score: raw.clear_score,

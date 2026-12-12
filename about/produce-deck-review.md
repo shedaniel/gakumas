@@ -230,3 +230,7 @@ The strongest tested pair also led on the separate 128-deal follow-up (+12,847 �
 ### After the first purchase
 
 The settled picker confirmed **200 P remaining**, two further edits available on the same 楽観的+, and the score addition locked. It did not show how many other cards could still be edited. In the [follow-up replay](../docs/setup.md#check-the-settled-200-p-training-menu), one 好調 level gained 1,505 ± 315 final points over stopping, compared with 898 ± 95 for 集中. Buying two 好調 levels gained 2,990 ± 455 on the same 256 deals, assuming the next level still costs 40 P. The extra gain over buying just one was 1,485 ± 291. The payment check requires the selected effect, the existing +6 and the P change to match the requested result. The first 40 P dialog was observed with 200 → 160 P, five turns of 好調, conditional 集中+1 and the retained +6. The next level at 160 → 120 P was tested on a simulated receipt.
+
+### One trained copy in the final
+
+The saved Agitato deck contained one 楽観的 and **two 楽観的+**. Only one upgraded copy earned the added score line. The deck comparison and final retry now apply the earned effect once, even if both copies appear together. The solver can consider each copy separately and the trace records which hand slot was played. An unreadable preview leaves the controller unable to verify the intended copy. The [offline replay checks](../docs/setup.md#check-individual-training-copies) cover reversed hand order and conflicting receipts. The broader full-campaign simulator still uses its existing name-based training model.

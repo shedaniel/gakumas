@@ -1,0 +1,110 @@
+"""Link an earned training effect to a physical hand slot using a live preview."""
+from __future__ import annotations
+
+import asyncio
+import time
+
+import numpy as np
+
+from gk.agent import battle_targets
+from gk.agent.actions import Failed
+from gk.agent.scene import View, norm
+from gk.exam import instances, resolve
+
+
+def preview_copy(frame, view, x, name, record):
+    """An exact title, marker and full effect lines. Blank trailing space matters for added lines."""
+    from gk.agent import road
+
+    panel = battle_targets.tooltip(frame)
+    if (not panel or view.dialog or not road.battle_skip_button(view)
+            or not (battle_targets.selected_card(frame, x) or road.selected_label(frame, view, x, name))):
+        return None
+    left, top, width, height = panel
+    h, w = frame.shape[:2]
+    body, titles = [], []
+    for e in view.elements:
+        if e.kind not in ("text", "button") or not e.text:
+            continue
+        cx, cy = e.centre[0] * w, e.centre[1] * h
+        if not left < cx < left+width or not top < cy < top+height:
+            continue
+        if cy < top + .10*width:
+            titles.append(resolve.card_key(e.text))
+        elif norm(e.text).lower() not in ("mental", "active", "trouble", "↓"):
+            body.append((cy, cx, e.text))
+    if titles != [resolve.card_key(name)] or not body:
+        return None
+    # OCR may emit the right half of a single effect line first.
+    lines = []
+    for y, cx, text in sorted(body):
+        if not lines or y-lines[-1][0] > .03*width:
+            lines.append((y, []))
+        lines[-1][1].append((cx, text))
+    value = instances.matches(name, record, "".join(t for _, row in lines for _, t in sorted(row)))
+    if value is False and any(e["kind"] == "add" for e in record["effects"]):
+        # An OCR omission of the added line cannot turn it into the ordinary card.
+        bottom = top + height
+        if bottom-lines[-1][0] > .135*width:
+            tail = frame[round(lines[-1][0]+.04*width):round(bottom-.05*width),
+                         round(left+.08*width):round(left+.92*width)]
+            if not tail.size or np.mean(np.min(tail, axis=2) < 170) > .006:
+                return None
+    return value
+
+
+async def read_preview(r, x, name, record):
+    from gk.agent import road
+
+    for _ in range(2):
+        frame = await r.frame()
+        raw = {"ts": time.time(), **await asyncio.to_thread(r.service.reader, frame)}
+        value = preview_copy(frame, View.parse(raw), x, name, record)
+        if value is not None:
+            return value
+    road.record_lift_observation(r, frame, raw, name, x)
+    raise Failed(f"unverified training effect on lifted {name}")
+
+
+def mixed(config):
+    return {row["name"]: row["record"] for row in config.get("custom_instances", {}).values()
+            if config["deck"].count(row["name"]) > 1}
+
+
+async def identify(r, s, hud, hand, names, records):
+    """Before ranking, verify the physical copies of same-title cards in the current hand."""
+    from gk.agent import road
+
+    proof = {}
+    for pos, (name, x) in enumerate(hand):
+        if name not in records:
+            continue
+        if (hud.get("select") or not hud.get("skip") or hud.get("hand_partial")
+                or any(hud.get(k) is None for k in ("hp", "score", "turns_left"))
+                or [n for n, _ in hud["hand"]] != [n for n, _ in hand]
+                or [s.cards[i].name for i in s.hand] != [n for n, _ in hand]
+                or battle_targets.tooltip(hud["frame"])):
+            raise Failed(f"incomplete hand for training preview of {name}")
+        verdict, title = await road.select_card(r, x, name, names)
+        if verdict == "wrong" or title and resolve.card_key(title) != resolve.card_key(name):
+            raise Failed(f"training preview title changed: {name} vs {title}")
+        edited = await read_preview(r, x, name, records[name])
+        proof[str(pos)] = {"name": name, "custom": edited}
+        await road._deselect_lift(r)
+        fresh = await road.wait_ready(r, names, timeout=10)
+        if (not fresh or fresh.get("select") or not fresh.get("skip") or fresh.get("hand_partial")
+                or battle_targets.tooltip(fresh["frame"])
+                or any(fresh.get(k) != hud.get(k) for k in ("turns_left", "hp", "score", "genki"))
+                or [n for n, _ in fresh["hand"]] != [n for n, _ in hand]
+                or any(abs(a-b) >= fresh["frame"].shape[1]*.04
+                       for (_, a), (_, b) in zip(fresh["hand"], hand))):
+            raise Failed("hand changed during training preview")
+        hud = fresh
+        hand[:] = fresh["hand"]
+    if proof:
+        try:
+            instances.align_hand(s, proof)
+        except ValueError as exc:
+            raise Failed(str(exc)) from exc
+        await r.step(f"verified training previews {proof}")
+    return proof

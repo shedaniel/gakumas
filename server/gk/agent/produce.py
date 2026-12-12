@@ -2303,6 +2303,8 @@ class ProduceState:
 
     def to_state_cfg(self, *, lesson_week: int | None = None) -> dict[str, Any]:
         """Build a `produce_pick` exam evaluation config mirroring this 初 レジェンド produce state."""
+        from gk.exam import instances
+
         week = self.week if lesson_week is None else lesson_week
         finished_midterm = week == self.midterm_week and self.midterm_result is not None
         exam_kind = "midterm" if week <= self.midterm_week and not finished_midterm else "final"
@@ -2336,7 +2338,8 @@ class ProduceState:
             "midterm_week": self.midterm_week,
             "exam_kind": exam_kind,
             "deck": list(self.deck),
-            "custom": {str(k): dict(v) for k, v in self.custom_cards.items()},
+            **instances.config(self.deck, self.custom_cards, getattr(self, "custom_receipts", {}),
+                               slots=self.custom_card_slots),
             "stats": eval_stats,
             "stamina": exam_stamina,
             "max_stamina": max_hp,
@@ -6739,6 +6742,9 @@ async def _run_battle_handoff(
             battle_spec["plan"] = state.resolve_plan()
         if state.deck:
             battle_spec["deck"] = list(state.deck)  # road.deck_with_spec_fallback when the pile read is short
+        if state.custom_cards:
+            battle_spec.update(custom_cards=dict(state.custom_cards), custom_card_slots=dict(state.custom_card_slots),
+                               custom_receipts=dict(getattr(state, "custom_receipts", {})))
         if eff_lesson:
             battle_spec["battle_utility"] = _battle_utility_for(state, battle_spec, True)
             # The battle loop finishes this input after reading the actual deck and drink slots.

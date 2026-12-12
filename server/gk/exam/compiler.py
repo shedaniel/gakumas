@@ -466,6 +466,20 @@ def compile_stage(config: dict, db: dict | None = None) -> dict:
             partial.append(f"{name} (custom): {describe(value)}")
     rules = {"source": stage_source(config), "events": events, "event_text": event_text, "items": items,
              "item_text": item_text, "custom": custom, "partial": partial}
+    if config.get("custom_instances"):
+        edits = {}
+        for key, row in config["custom_instances"].items():
+            index, name = int(key), row["name"]
+            if (not 0 <= index < len(config["deck"]) or config["deck"][index] != name
+                    or name in custom or str(index) in edits):
+                raise ValueError(f"conflicting or stale customization at index {key}")
+            rule = compile_custom(name, row["record"], db)
+            if rule["status"] != "ok":
+                raise ValueError(f"incomplete customization for {name}")
+            edits[str(index)] = {"name": name, "rule": rule}
+        rules["custom_instances"] = edits
+    if config.get("custom_unresolved"):
+        partial.extend(f"{name} (unverified training copy)" for name in config["custom_unresolved"])
     if item_specs:
         rules["item_specs"] = item_specs
     if passives:

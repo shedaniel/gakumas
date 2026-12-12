@@ -7,6 +7,7 @@
 //! for desktop PyO3 and Android JNI/UniFFI).
 
 pub mod forecast;
+pub mod instances;
 pub mod weekly;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -169,6 +170,8 @@ pub struct ProduceStageSpec {
     #[serde(default)]
     pub custom: BTreeMap<String, CardRule>,
     #[serde(default)]
+    pub custom_instances: BTreeMap<usize, instances::InstanceRule>,
+    #[serde(default)]
     pub drinks: Vec<String>,
     #[serde(default)]
     pub is_lesson: bool,
@@ -202,6 +205,7 @@ pub struct NormalizedStage {
     pub turns: Vec<TurnType>,
     pub plan: Option<String>,
     pub custom_cards: BTreeMap<String, Card>,
+    pub custom_instances: BTreeMap<usize, Card>,
     pub is_lesson: bool,
     pub clear_score: Option<i64>,
     pub perfect_score: Option<i64>,
@@ -486,6 +490,7 @@ pub fn normalize_stage_spec(
         mults,
         turns,
         plan,
+        custom_instances: instances::compile_instances(&spec.deck, &custom_cards, &spec.custom_instances)?,
         custom_cards,
         is_lesson,
         clear_score: spec.clear_score,
@@ -784,16 +789,7 @@ fn rollout_decks_coupled(
     }
     let mut resolved_decks: Vec<Vec<Card>> = Vec::with_capacity(decks.len());
     for deck_names in decks {
-        let mut deck_cards = Vec::with_capacity(deck_names.len());
-        for name in deck_names {
-            let c = norm
-                .custom_cards
-                .get(name)
-                .or_else(|| cards.get(name))
-                .ok_or_else(|| ProduceError::UnknownCards(vec![name.clone()]))?;
-            deck_cards.push(c.clone());
-        }
-        resolved_decks.push(deck_cards);
+        resolved_decks.push(norm.resolve_deck(deck_names, cards)?);
     }
     rollout_resolved_decks_coupled(norm, &resolved_decks, cards, drinks, opts, model)
 }
@@ -935,15 +931,7 @@ fn rollout_drinks_coupled(
     let deals = opts.deals.max(1);
     let workers = opts.workers.max(1);
 
-    let mut deck_cards = Vec::with_capacity(norm.deck.len());
-    for name in &norm.deck {
-        let c = norm
-            .custom_cards
-            .get(name)
-            .or_else(|| cards.get(name))
-            .ok_or_else(|| ProduceError::UnknownCards(vec![name.clone()]))?;
-        deck_cards.push(c.clone());
-    }
+    let deck_cards = norm.resolve_deck(&norm.deck, cards)?;
 
     let merged_lib;
     let effective_lib = if norm.custom_cards.is_empty() {
@@ -1552,15 +1540,12 @@ pub fn rank_customs(
         return Ok(Vec::new());
     }
 
-    let mut base_cards: Vec<Card> = Vec::with_capacity(norm.deck.len());
-    for name in &norm.deck {
-        let c = norm
-            .custom_cards
-            .get(name)
-            .or_else(|| cards.get(name))
-            .ok_or_else(|| ProduceError::UnknownCards(vec![name.clone()]))?;
-        base_cards.push(c.clone());
+    if norm.custom_instances.values().any(|c| c.name == card_name)
+        && norm.deck.iter().filter(|n| *n == card_name).count() > 1
+    {
+        return Err(ProduceError::InvalidConfig(format!("ambiguous customization of {card_name}")));
     }
+    let base_cards = norm.resolve_deck(&norm.deck, cards)?;
     let base_card = &base_cards[idx];
 
     let mut resolved_decks: Vec<Vec<Card>> = Vec::with_capacity(valid_variants.len() + 1);
@@ -1689,6 +1674,11 @@ pub fn rank_deletes(
     let mut valid_targets = Vec::with_capacity(targets.len());
     let mut reduced_decks = Vec::with_capacity(targets.len());
     for name in targets {
+        if norm.custom_instances.values().any(|c| c.name == name)
+            && norm.deck.iter().filter(|n| **n == name).count() > 1
+        {
+            continue;
+        }
         let Some(idx) = norm.deck.iter().position(|c| c == &name) else {
             if explicit {
                 return Err(ProduceError::CardNotInDeck(name));

@@ -273,6 +273,8 @@ def _add_card_to_deck(
 def _stage_payload(state_cfg: Mapping[str, Any]) -> tuple[Any, Any, str, Any | None]:
     cfg = normalize_state_cfg(state_cfg)
     mod = _rust.load()
+    if cfg.get("custom_instances") and not getattr(mod, "CUSTOM_INSTANCES", False):
+        raise ValueError("rebuild gk-py before evaluating a per-copy training receipt")
     lib = _rust.library()
     rm = produce_master._rust_master()
     return mod, lib, json.dumps(cfg, ensure_ascii=False), rm

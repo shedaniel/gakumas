@@ -484,6 +484,9 @@ def stage_source(config: dict) -> str:
     parser that compiled it."""
     src = {"events": {str(k): v for k, v in (config.get("events") or {}).items()},
            "items": list(config.get("items") or []), "custom": config.get("custom") or {}, "parser": _parser_hash()}
+    if config.get("custom_instances") or config.get("custom_unresolved"):
+        src.update(deck=config["deck"], custom_instances=config.get("custom_instances"),
+                   custom_unresolved=config.get("custom_unresolved"))
     if config.get("challenge") or config.get("is_lesson"):
         src.update(challenge=config.get("challenge"), is_lesson=bool(config.get("is_lesson")))
     return hashlib.sha1(json.dumps(src, ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:16]

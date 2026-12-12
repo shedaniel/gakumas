@@ -2648,6 +2648,7 @@ impl<'a> SimState<'a> {
             challenge: Some(self.challenge.clone()),
             challenge_triggers: self.triggers,
             custom: self.custom_rules.clone(),
+            custom_instances: BTreeMap::new(),
             drinks: self.drinks.clone(),
             is_lesson: false,
             clear_score: None,

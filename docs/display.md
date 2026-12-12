@@ -441,3 +441,7 @@ The real 200 → 160 P confirmation in `20261212-w17plus.json` shows 好調+ as 
 ### W17 successful training overlay and next effect
 
 Agitato 174250 showed 楽観的+をカスタマイズしました on top of the previous menu. The visible number was still 270 with −70, and the glow intermittently hid the effect label. Requiring a second reading of that hidden label caused a false stop. After acknowledging the success line in 174541 the game showed 200 P, the same card with パラメータ+6, 合計あと2回, and カスタマイズ上限 for the one-use effect. This confirms the three-level limit belongs to the selected card. In 175022 the next proposed charge showed 200 → 160, 好調5ターン, conditional 集中+1 and the retained +6. OCR returned 好調+ as plain text inside the receipt. Requiring an active button there failed. Only the execution control must be active.
+
+### Matching trained cards to a hand
+
+The W17 preview and debit show an added green パラメータ+6 on 楽観的+. The title remains identical to the other 楽観的+. The training position does not establish the hand order after a shuffle. The controller uses the detected detail panel and SELECT marker for a fresh effect read, and rejects unread lines below the supposed last plain effect. The W17 captures verify the purchase layout. An in-battle tooltip containing this specific addition has yet to be confirmed on the live game.

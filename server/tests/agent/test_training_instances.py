@@ -1,0 +1,176 @@
+"""A verified assignment to one 楽観的+ must not change another same-title copy."""
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from gk.agent import battle_targets, produce, road, trained_hand
+from gk.agent.scene import El, View
+from gk.exam import _rust, compiler, customs, instances, produce_pick, rulelang, sim, stage, traces
+
+
+NAME = "楽観的+"
+ROOT = Path(__file__).resolve().parents[3]
+
+
+def record(counts=(0, 0, 1)):
+    master = customs.master_customs().get(customs.fold(NAME))
+    if not master:
+        pytest.skip("local training master")
+    variant = next(v for v in master["variants"] if v["picks"] == list(counts))
+    return dict(customs.master_variant(master, variant), pick_counts=list(counts))
+
+
+def cfg(counts=(0, 0, 1)):
+    deck = ["楽観的", NAME, NAME]
+    edit = record(counts)
+    receipts = {NAME: {"variant": edit, "copies": 2, "slot": [4, 6]}}
+    opts = instances.config(deck, {NAME: edit}, receipts, slots={NAME: [4, 6]})
+    return compiler.compile_stage(dict(deck=deck, turns=["vi"]*3, stamina=30, mults={"vi": 1.0}, **opts))
+
+
+def test_recorded_w17_one_edit_only():
+    path = next((ROOT / "data/produce/runs").glob("20261212-174250-*.json"), None)
+    if not path:
+        pytest.skip("local W17 snapshot")
+    state = produce.ProduceState.from_dict(json.loads(path.read_text()))
+    assert state.deck.count(NAME) == 2 and state.custom_card_slots[NAME] == [4, 6]
+    assert state.custom_cards[NAME] == record()
+    state.custom_receipts = {NAME: dict(variant=record(), copies=2, slot=[4, 6])}
+    config = state.to_state_cfg()
+    assert not config["custom"] and len(config["custom_instances"]) == 1
+    cards, lib = stage._cards(compiler.compile_stage(config))
+    assert [c.name for c in cards] == state.deck
+    assert sum(c != lib[c.name] for c in cards) == 1
+
+
+@pytest.mark.parametrize("counts", [(0, 0, 1), (0, 1, 1), (0, 2, 1)])
+def test_release_one_copy_and_cumulative_effects(counts):
+    config = cfg(counts)
+    assert not config["rules"]["custom"] and list(config["rules"]["custom_instances"]) == ["1"]
+    assert not rulelang.is_compiled(dict(config, deck=config["deck"][::-1]))
+    with pytest.raises(ValueError):
+        compiler.compile_stage(dict(config, deck=[NAME, "楽観的", NAME]))
+    cards, lib = stage._cards(config)
+    assert cards[1].lines == (f"好調{4+counts[1]}ターン", "好調状態の場合、集中+1", "パラメータ+6")
+    assert cards[2] == lib[NAME] and cards[0] == lib["楽観的"]
+    m = road.Mirror(config["deck"], [1.0]*3, 30, lib, instances=instances.compiled(config))
+    assert m.s.cards == cards
+    m.sync_hand([NAME, NAME])
+    proof = {"0": dict(name=NAME, custom=False), "1": dict(name=NAME, custom=True)}
+    instances.align_hand(m.s, proof)
+    assert m.s.hand == [2, 1]
+    if getattr(_rust.load(), "CUSTOM_INSTANCES", False):
+        assert sim.legal_actions(m.s) == [2, 1, sim.REST]
+    for pos, gain in [(0, 0), (1, 1)]:
+        hand = [NAME, NAME]
+        row = dict(turn=1, turns_left=3, hand=hand, play=NAME, hand_instances=proof, play_slot=pos,
+                   hud=dict(score=0, hp=30, genki=0))
+        events = traces.run([row], config)
+        played = next(e for e in events if e["at"] == "play")
+        assert (played["gain"] > 0) == bool(gain)
+        assert played["ok"]
+    with pytest.raises(ValueError):
+        traces.run([dict(row, play_slot=7)], config)
+    with pytest.raises(ValueError):
+        instances.align_hand(m.s, dict(proof, **{"0": proof["1"]}))
+
+
+def test_no_name_only_fallback_and_stale_receipts():
+    rec = record()
+    for receipt in [None, {"variant": rec, "copies": 1, "slot": [4, 6]},
+                    {"variant": rec, "copies": 2, "slot": [4, 7]},
+                    {"variant": record((0, 1, 1)), "copies": 2, "slot": [4, 6]}]:
+        opts = instances.config([NAME, NAME], {NAME: rec}, {NAME: receipt}, slots={NAME: [4, 6]})
+        assert opts == {"custom": {}, "custom_unresolved": [NAME]}
+    receipt = dict(variant=rec, copies=2, slot=[4, 6])
+    texts = ["好調4ターン好調状態の場合、集中+1", "好調4ターン好調状態の場合、集中+1パラメータ+6"]
+    opts = instances.config([NAME, NAME], {NAME: rec}, {NAME: receipt}, pile_texts=texts)
+    assert opts["custom_instances"]["1"]["basis"] == "pile_text"
+    assert instances.config([NAME, NAME], {NAME: rec}, {NAME: receipt},
+                            pile_texts=[texts[1]]*2)["custom_unresolved"] == [NAME]
+
+
+def test_tooltip_matches_full_effect_and_marker(monkeypatch):
+    frame = np.full((800, 500, 3), 248, np.uint8)
+    monkeypatch.setattr(battle_targets, "tooltip", lambda f: (50, 200, 400, 170))
+    monkeypatch.setattr(battle_targets, "selected_card", lambda f, x: (240, 480) if x == 240 else None)
+    monkeypatch.setattr(road, "selected_label", lambda *a: None)
+    monkeypatch.setattr(road, "battle_skip_button", lambda v: True)
+    def view(name=NAME, added="パラメータ+6"):
+        titles = [name, "Mental", "好調4ターン", "好調状態の場合、集中+1", added]
+        return View([El("text", (.27, (215+26*i)/800, .45, .02), t) for i,t in enumerate(titles) if t], 1)
+    assert trained_hand.preview_copy(frame, view(), 240, NAME, record()) is True
+    assert trained_hand.preview_copy(frame, view("楽観的"), 240, NAME, record()) is None
+    assert trained_hand.preview_copy(frame, view(), 350, NAME, record()) is None
+    assert trained_hand.preview_copy(frame, view(added="パラメータ+7"), 240, NAME, record()) is None
+    assert trained_hand.preview_copy(frame, view(added=""), 240, NAME, record()) is False
+    frame[320:332, 172:258] = 60
+    assert trained_hand.preview_copy(frame, view(added=""), 240, NAME, record()) is None
+
+
+def test_release_forecast_and_stale_index():
+    if not getattr(_rust.load(), "CUSTOM_INSTANCES", False):
+        pytest.skip("requires synchronized extension")
+    config = cfg()
+    mod, lib, payload, master = produce_pick._stage_payload(config)
+    json_input = json.loads(payload)
+    assert mod.PyExam.from_stage_json(lib, payload).card_names == config["deck"]
+    assert len(produce_pick.eval_deck(config, deals=2, workers=1)["scores"]) == 2
+    json_input["rules"]["custom_instances"]["1"]["name"] = "楽観的"
+    with pytest.raises(ValueError, match="stale"):
+        mod.produce_eval_deck(lib, json.dumps(json_input), deals=2, workers=1, master=master)
+    with pytest.raises(ValueError, match="stale"):
+        mod.PyExam.from_stage_json(lib, json.dumps(json_input))
+
+
+def test_live_previews_rebind_swapped_copies_and_rank_slots(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from gk.agent.actions import Failed
+
+    config = cfg()
+    cards, lib = stage._cards(config)
+    mirror = road.Mirror(config["deck"], [1.0]*3, 30, lib, instances=instances.compiled(config))
+    mirror.sync_hand([NAME, NAME])
+    image = np.zeros((480, 320, 3), dtype=np.uint8)
+    hand = [(NAME, 92), (NAME, 230)]
+    hud = dict(select=False, skip=True, hp=30, genki=0, score=0, turns_left=3, hand=hand[:], frame=image)
+    monkeypatch.setattr(battle_targets, "tooltip", lambda f: None)
+    async def noop(*args, **kwargs):
+        pass
+    run = SimpleNamespace(step=noop)
+    async def lift(*args):
+        return "ok", NAME
+    async def check(r, x, name, record):
+        return x == hand[1][1]
+    fresh = dict(hud)
+    async def ready(*args, **kwargs):
+        return fresh
+    monkeypatch.setattr(road, "_deselect_lift", noop)
+    monkeypatch.setattr(road, "select_card", lift)
+    monkeypatch.setattr(trained_hand, "read_preview", check)
+    monkeypatch.setattr(road, "wait_ready", ready)
+    def identify():
+        return asyncio.run(trained_hand.identify(run, mirror.s, hud, hand, [NAME], trained_hand.mixed(config)))
+    proof = identify()
+    assert mirror.s.hand == [2, 1]
+    assert road._playable_card_x(mirror.s, 1, hand, proof) == hand[1][1]
+    with pytest.raises(Failed, match="unverified mixed"):
+        road._playable_card_x(mirror.s, 1, hand)
+    ranked = [(1, (90, 1)), (2, (40, 1))]
+    slots = road._ranked_slots(mirror.s, ranked)
+    ranking = traces._ranking(mirror.s, mirror.s.hand, road.trace_ranked(mirror.s, ranked, {}), slots)
+    assert [r["action"] for r in ranking] == [1, 2]
+    fresh["hp"] = 29
+    with pytest.raises(Failed, match="hand changed"):
+        identify()
+
+
+def test_extra_same_title_deletion_fails_closed():
+    if not getattr(_rust.load(), "CUSTOM_INSTANCES", False):
+        pytest.skip("requires synchronized extension")
+    config = cfg()
+    result = produce_pick.rank_deletions(config, allow_skip=True, workers=1, deals=2)
+    assert {row.candidate for row in result} == {None, "楽観的"}

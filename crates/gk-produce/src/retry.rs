@@ -321,17 +321,7 @@ pub fn evaluate_final_retry(
     if norm.is_lesson || norm.setup.turn_types.len() != 12 || spec.stamina <= 0 {
         return Err(invalid("need the complete twelve-turn Legend exam start"));
     }
-    let deck: Vec<_> = norm
-        .deck
-        .iter()
-        .map(|name| {
-            norm.custom_cards
-                .get(name)
-                .or_else(|| cards.get(name))
-                .cloned()
-                .ok_or_else(|| ProduceError::UnknownCards(vec![name.clone()]))
-        })
-        .collect::<Result<_, _>>()?;
+    let deck = norm.resolve_deck(&norm.deck, cards)?;
     let (pool, ids) = CardPool::build(&deck, cards);
     let pool = Arc::new(pool);
     let slots = resolve_drink_slots(&norm.drinks, drinks)?;

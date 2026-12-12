@@ -140,8 +140,10 @@ def _cards(config: dict) -> tuple[list[Card], dict[str, Card]]:
         raise ConfigError(str(e)) from None
     deck = []
     missing = []
-    for name in config["deck"]:
-        c = custom.get(name) or lib.get(name)
+    from . import instances
+    edits = instances.compiled(config)
+    for index, name in enumerate(config["deck"]):
+        c = edits.get(index) or custom.get(name) or lib.get(name)
         if c is None:
             missing.append(name)
             continue

@@ -695,6 +695,10 @@ def run(rows: list[dict], config: dict, skips: dict[tuple[int, str], str] | None
             if collections.Counter(row["hand"]) - pool:
                 raise ValueError("trace hand unavailable in the draw pool")
         hand = m.sync_hand(row["hand"])
+        if row.get("hand_instances"):
+            from . import instances
+            instances.align_hand(s, row["hand_instances"], strict=strict_draws)
+            hand = list(s.hand)
         s.turn_over = s.done = False
         s.plays_left = max(1, s.plays_left)
         if upto is not None and i == upto:
@@ -715,7 +719,13 @@ def run(rows: list[dict], config: dict, skips: dict[tuple[int, str], str] | None
             act = next((sim.drink_action(k) for k, d in enumerate(s.drinks)
                         if (slot is None or slot == k) and d and d.name == p.removeprefix("drink:")), None)
         elif p:
-            act = sim.REST if p == "SKIP" else in_hand(s, hand, p)
+            if row.get("hand_instances") and p != "SKIP" and p == row["play"]:
+                slot = row.get("play_slot")
+                if type(slot) is not int or not 0 <= slot < len(hand) or s.cards[hand[slot]].name != p:
+                    raise ValueError("unverified training play slot")
+                act = hand[slot]
+            else:
+                act = sim.REST if p == "SKIP" else in_hand(s, hand, p)
         ev = dict(turn=row["turn"], at="play", row=i, card=p if act is not None else None, meant=row["play"],
                   ok=False, gain=0, engine=s.score, hud_next=nxt["hud"].get("score") if nxt else None)
         if p and act is None:
@@ -766,11 +776,11 @@ def run(rows: list[dict], config: dict, skips: dict[tuple[int, str], str] | None
     return out
 
 
-def _ranking(s: sim.State, hand: list[int], ranked: list) -> list[dict]:
+def _ranking(s: sim.State, hand: list[int], ranked: list, slots=None) -> list[dict]:
     """The trace's `ranked` [[name, mean]…] as recommend rows on the engine's hand (insts by name, in order)."""
     left = list(hand)
     out = []
-    for item in ranked or []:
+    for rank, item in enumerate(ranked or []):
         if not isinstance(item, (list, tuple)) or len(item) < 2:
             continue
         name, mean = item[0], item[1]
@@ -778,7 +788,13 @@ def _ranking(s: sim.State, hand: list[int], ranked: list) -> list[dict]:
         if name == "SKIP":
             out.append({"action": "skip", "name": "スキップ", "mean": mean, "rollouts": 0, **q})
             continue
-        x = next((x for x in left if s.cards[x].name == name), None)
+        if slots:
+            pos = slots[rank] if rank < len(slots) else None
+            if type(pos) is not int or not 0 <= pos < len(hand) or hand[pos] not in left or s.cards[hand[pos]].name != name:
+                continue
+            x = hand[pos]
+        else:
+            x = next((x for x in left if s.cards[x].name == name), None)
         if x is None:
             x = next((x for x in left if s.cards[x].name.startswith(name)), None)
         if x is None:
@@ -814,7 +830,7 @@ def replay(rows: list[dict], config: dict, marks: list[dict] = ()) -> dict:
             unparsed_ = unparsed(s, config)
         v = battle_view(s, config, stage, items, entries, unparsed_, rules_cache)
         v.update(id=None, seed=None, turn_over=False, log=[], can_undo=False, timeline=[], projection=None)
-        views[i] = {"view": v, "before": _snap(s), "ranking": _ranking(s, s.hand, rows[i].get("ranked")),
+        views[i] = {"view": v, "before": _snap(s), "ranking": _ranking(s, s.hand, rows[i].get("ranked"), rows[i].get("ranked_slots")),
                     "played": None if act is None else ("skip" if act == sim.REST else act),
                     "icon": None if act in (None, sim.REST) or sim.is_drink_action(act)
                     else icon_url(entries.get(s.cards[act].name))}

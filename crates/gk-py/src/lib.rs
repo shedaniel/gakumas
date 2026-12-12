@@ -258,6 +258,8 @@ struct FlexibleStageRules {
     items: Vec<Vec<Effect>>,
     #[serde(default)]
     custom: BTreeMap<String, CardRule>,
+    #[serde(default)]
+    custom_instances: BTreeMap<usize, gk_produce::pick::instances::InstanceRule>,
 }
 
 fn parse_stage_json(
@@ -334,7 +336,9 @@ fn parse_stage_json(
     let mut events = BTreeMap::new();
     let mut items = Vec::new();
     let mut custom_cards: BTreeMap<String, Card> = BTreeMap::new();
+    let mut instances = BTreeMap::new();
     if let Some(r) = cfg.rules {
+        instances = r.custom_instances;
         for (k, effs) in r.events {
             let turn: usize = k
                 .parse()
@@ -356,6 +360,11 @@ fn parse_stage_json(
         deck.push(card.clone());
     }
 
+    let edits = gk_produce::pick::instances::compile_instances(&cfg.deck, &custom_cards, &instances)
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    for (index, card) in edits {
+        deck[index] = card;
+    }
     let setup = StageSetup {
         mults,
         turn_types,
@@ -3115,9 +3124,17 @@ fn rollout_deck<'py>(
     workers: usize,
     model: Option<&PyDistillModel>,
 ) -> PyResult<Py<PyList>> {
-    let (_base_deck, custom, setup) = parse_stage_json(stage_json, &lib.cards)?;
+    let (base_deck, custom, setup) = parse_stage_json(stage_json, &lib.cards)?;
+    let edited = base_deck.iter().any(|c| custom.get(&c.name).or_else(|| lib.cards.get(&c.name)) != Some(c));
     let mut resolved_decks = Vec::with_capacity(decks.len());
     for deck_names in &decks {
+        if edited {
+            if !base_deck.iter().map(|c| &c.name).eq(deck_names.iter()) {
+                return Err(PyValueError::new_err("instance edits require the original stage deck"));
+            }
+            resolved_decks.push(base_deck.clone());
+            continue;
+        }
         let mut cards = Vec::with_capacity(deck_names.len());
         for name in deck_names {
             let c = custom
@@ -3174,6 +3191,7 @@ fn parse_p_item(text: &str) -> PyResult<Option<String>> {
 fn gk_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(parse_p_item, m)?)?;
     m.add_function(wrap_pyfunction!(p_item_challenge_path, m)?)?;
+    m.add("CUSTOM_INSTANCES", true)?;
     m.add("REST", REST)?;
     m.add("DRINK_BASE", DRINK_BASE)?;
     m.add_function(wrap_pyfunction!(version, m)?)?;

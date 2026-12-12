@@ -1252,6 +1252,7 @@ def join_pages(pages: list[list[tuple]]) -> list[tuple]:  # noqa: C901
 
 def parse_piles(pages: list[list[dict]], names: list[str]) -> dict:
     piles: dict = {"手札": [], "山札": [], "捨札": [], "除外": [], "counts": {}, "texts": {}}
+    texts = {z: [] for z in pile_scan.ZONES}
     cur = None
     for o in join_pages([page_entries(p, names) for p in pages]):
         if o[0] == "pile":
@@ -1259,6 +1260,7 @@ def parse_piles(pages: list[list[dict]], names: list[str]) -> dict:
             piles["counts"][cur] = o[2]
         elif cur:
             piles[cur].append(o[1])
+            texts[cur].append(o[2])
             if o[3] or o[1] not in piles["texts"]:
                 piles["texts"][o[1]] = o[2]
     for p, n in piles["counts"].items():  # overlapping pages read twice: drop repeats beyond the header count
@@ -1268,12 +1270,15 @@ def parse_piles(pages: list[list[dict]], names: list[str]) -> dict:
             if dup is None:
                 break
             lst.pop(dup)
+            texts[p].pop(dup)
         # A pile past its header count drops, from the end, cards another pile already holds: the pile above's
         # tail read again under this header (除外 0 taking 山札's last three on the page where both show).
         others = [c for q in ("手札", "山札", "捨札", "除外") if q != p for c in piles[q]]
         while len(lst) > n and (i := next((i for i in range(len(lst) - 1, -1, -1)
                                             if others.count(lst[i]) >= lst.count(lst[i])), None)) is not None:
             lst.pop(i)
+            texts[p].pop(i)
+    piles["copy_texts"] = [t for z in pile_scan.ZONES for t in texts[z]]
     return piles
 
 
@@ -2190,6 +2195,7 @@ class Mirror:
         lib: dict,
         cards: dict | None = None,
         *,
+        instances: dict | None = None,
         drinks: list | tuple | None = None,
         is_lesson: bool = False,
         clear_score: float | None = None,
@@ -2199,7 +2205,7 @@ class Mirror:
         self.names = deck
         cards = cards or {}
         self.s = sim.new_state(
-            [cards.get(n) or lib[n] for n in deck],
+            [(instances or {}).get(i) or cards.get(n) or lib[n] for i, n in enumerate(deck)],
             mults,
             stamina,
             self.rng,
@@ -2416,6 +2422,10 @@ def format_ranked(s: sim.State, stats: dict, ranked: list[tuple[int, tuple]], li
         else:
             parts.append(f"{name}={mean:.0f}")
     return ", ".join(parts)
+
+
+def _ranked_slots(s, ranked, limit=5):
+    return [s.hand.index(i) if i in s.hand else None for i, _ in ranked[:limit]]
 
 
 def trace_ranked(s: sim.State, ranked: list[tuple[int, tuple]], spread: dict, limit: int = 5) -> list[list]:
@@ -4009,7 +4019,7 @@ def retire_trace_row(m: Mirror, hud: dict, hand: list[tuple[str, float]], st: di
             "sim_before": state, "sim_after": state, **({"misplay": misplay} if misplay else {})}
 
 
-def _playable_card_x(s: sim.State, a: int, hand: list[tuple[str, float]]) -> float:
+def _playable_card_x(s: sim.State, a: int, hand: list[tuple[str, float]], proof=None) -> float:
     """Keep the ranked instance aligned with the observed slots. Labels alone cannot separate different mods."""
     from gk.agent.actions import Failed
 
@@ -4019,6 +4029,13 @@ def _playable_card_x(s: sim.State, a: int, hand: list[tuple[str, float]]) -> flo
     key = sim.option_key(s, a)
     if any(s.cards[i].name == key[0] and sim.option_key(s, i) != key for i in s.hand):
         raise Failed(f"cannot distinguish modified copies of {key[0]} by label")
+    if any(s.cards[i].name == key[0] and s.cards[i] != s.cards[a] for i in s.hand):
+        for pos, i in enumerate(s.hand):
+            if s.cards[i].name != key[0]:
+                continue
+            observed = (proof or {}).get(str(pos))
+            if not observed or observed != {"name": key[0], "custom": s.cards[i] != s.lib[key[0]]}:
+                raise Failed(f"unverified mixed training copies of {key[0]}")
     return hand[s.hand.index(a)][1]
 
 
@@ -4344,7 +4361,35 @@ async def play_battle(
         if deck_read.get("passes"):
             await r.step(f"partial pile read: {deck_read['observed']}, headers {piles['counts']}, "
                          f"using {deck_read['source']}", "warn")
-    custom_lines = cached["custom"] if cached else await read_customs(r, piles, deck, zukan)
+    from gk.agent import trained_hand
+    from gk.exam import instances
+
+    custom_lines = dict(cached["custom"]) if cached else await read_customs(r, piles, deck, zukan)
+    spec = battle_spec or {}
+    copy_cfg = {}
+    if spec.get("custom_cards"):
+        # The inventory reader's title map can contain only one text per name.
+        # Never promote that accidental last row to every copy of a trained card.
+        for name in spec["custom_cards"]:
+            custom_lines.pop(name, None)
+        copy_cfg = instances.config(deck, spec["custom_cards"], spec.get("custom_receipts", {}),
+                                    slots=spec.get("custom_card_slots", {}),
+                                    pile_texts=piles.get("copy_texts") if deck_read.get("source") == "piles" else None)
+        custom_lines.update(copy_cfg.pop("custom"))
+        if cached and cached.get("custom_instances") and not copy_cfg.get("custom_unresolved"):
+            cached_rows = cached["custom_instances"]
+            expected = {v["name"]: (v["record"], v["slot"]) for v in copy_cfg.get("custom_instances", {}).values()}
+            if expected != {v["name"]: (v["record"], v["slot"]) for v in cached_rows.values()}:
+                raise ValueError("verified training receipts changed across resume")
+            copy_cfg["custom_instances"] = cached_rows
+        for idx, row in copy_cfg.get("custom_instances", {}).items():
+            await r.step(f"training {row['name']} ×1, simulation index {idx} ({row['basis']})")
+
+    if battle_spec is not None:
+        for n in list(custom_lines):
+            if deck.count(n) > 1:
+                del custom_lines[n]
+                copy_cfg.setdefault("custom_unresolved", []).append(n)
     for note in record_customs(r, custom_lines, deck):
         await r.step(f"memory catalogue: {note}")
     items = piles.get("items", {})
@@ -4552,6 +4597,7 @@ async def play_battle(
         "extra_draw": None,  # filled below once the status list says whether 応援 is on
         "deck": deck,
         "custom": custom_lines,  # customised cards: {card: gk.exam.customs record}
+        **copy_cfg,
     }
     if battle_spec is not None:
         if str(r.args.get("master_check", "1")) != "0":
@@ -4615,6 +4661,7 @@ async def play_battle(
         hp if hp is not None else 30,
         lib,
         cards,
+        instances=instances.compiled(config),
         drinks=drinks,
         is_lesson=is_lesson,
         clear_score=clear_score,
@@ -4888,6 +4935,10 @@ async def play_battle(
                 await r.step(f"exam preview verified {title} before re-ranking")
         hand = apply_verified_slots(hud["hand"], verified_slots)
         inst = m.sync_hand([n for n, _ in hand])
+        mixed = trained_hand.mixed(config)
+        proof = await trained_hand.identify(r, m.s, hud, hand, names, mixed) if mixed else {}
+        if proof:
+            inst = list(m.s.hand)
         m.s.turn_over, m.s.done = False, False  # the game is asking for a play
         m.s.plays_left = max(1, m.s.plays_left)
         await feed.emit(feed.synced, m.s)  # the new hand shows while the search runs
@@ -5004,6 +5055,7 @@ async def play_battle(
                       "statuses": st if fresh_status else None, "hand": [n for n, _ in hand],
                       "hand_count": hud.get("hand_count", len(hand)), "hand_partial": bool(hud.get("hand_partial")),
                       "play": drink_label,
+                      **({"hand_instances": proof, "ranked_slots": _ranked_slots(pre_state, ranked)} if proof else {}),
                       "drink_slot": sim.drink_slot(a),
                       "drink_slots": [d.name if d else None for d in pre_state.drinks],
                       "ranked": trace_ranked(pre_state, ranked, spread),
@@ -5028,7 +5080,7 @@ async def play_battle(
                 if a == sim.REST:
                     await tap_battle_skip(r)
                 else:
-                    x = _playable_card_x(m.s, a, hand)
+                    x = _playable_card_x(m.s, a, hand, proof)
                     if attempt or (screen is not None and (await screen).find("SELECT")):
                         # another card left selected (stage 24: 覚醒 with 好調 short) keeps taps on the others from
                         # going through, and the turn looped; the stage, away from the cards, deselects it
@@ -5039,7 +5091,7 @@ async def play_battle(
                     if exact_lift:
                         x = await _verified_lesson_x(r, m.s, m.s.hand.index(a), hud, hand, names)
                     use_drag = (attempt == 0 and prefer_drag) or (attempt == 1 and not prefer_drag) or (attempt == 2)
-                    if use_drag and not exact_lift:
+                    if use_drag and not exact_lift and m.s.cards[a].name not in mixed:
                         # Drag directly from the clean unselected card — calling `select_card` first both wastes
                         # 1.2s on Android (where tap-select tooltips do not open) and can leave the card in a
                         # tapped/selected state that prevents upward drag-to-play.
@@ -5142,6 +5194,13 @@ async def play_battle(
                             from gk.agent.actions import Failed
 
                             raise Failed(f"unverified card title for {meant}: {title!r}")
+                        if meant in mixed:
+                            from gk.agent.actions import Failed
+
+                            pos = m.s.hand.index(a)
+                            if (x != hand[pos][1] or str(pos) not in proof or
+                                    await trained_hand.read_preview(r, x, meant, mixed[meant]) != proof[str(pos)]["custom"]):
+                                raise Failed(f"training copy changed for {meant}")
                         await _confirm_lift(r, x, meant)
                     if attempt:
                         await nap(r, 0.4)
@@ -5206,6 +5265,9 @@ async def play_battle(
                   "statuses": st if fresh_status else None, "hand": [n for n, _ in hand],
                   "hand_count": hud.get("hand_count", len(hand)), "hand_partial": bool(hud.get("hand_partial")),
                   "play": "SKIP" if a == sim.REST else m.s.cards[a].name,
+                  **({"hand_instances": proof, "play_slot": check[0].hand.index(a) if a != sim.REST else None,
+                      "ranked_slots": _ranked_slots(check[0], ranked)}
+                     if proof else {}),
                   "ranked": trace_ranked(m.s, ranked, spread),
                   "prev_landed": prev_landed, **({"lifts": lifts} if lifts else {}),
                   "best_final": round(max(finals)) if finals else None, "target": target,

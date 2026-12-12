@@ -561,12 +561,15 @@ pub fn legal_actions(s: &State) -> Vec<Action> {
         return Vec::new();
     }
     let mut acts = Vec::with_capacity(s.hand.len() + s.drinks.len() + 1);
-    let mut seen: SmallVec<[(&str, CardMods); 8]> = SmallVec::new();
+    let mut seen: SmallVec<[usize; 8]> = SmallVec::new();
     for &inst in &s.hand {
         if playable(s, inst) {
-            let key = (s.card(inst).name.as_str(), s.mods[inst]);
-            if !seen.contains(&key) {
-                seen.push(key);
+            // Same title and mods may hide different permanent training effects.
+            if !seen.iter().any(|&i| {
+                s.mods[i] == s.mods[inst]
+                    && (s.cards[i] == s.cards[inst] || s.card(i) == s.card(inst))
+            }) {
+                seen.push(inst);
                 acts.push(Action::Play(inst));
             }
         }

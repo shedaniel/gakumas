@@ -38,6 +38,10 @@ def opening(cfg, spec):
             and not cfg["rules"]["partial"] and cfg["reference"]["kind"] == spec["kind"]
             and len(cfg["turns"]) == spec["turns"] and not cfg.get("is_lesson"),
             "incomplete or different stage rules")
+    records = [(r["name"], r["record"], r["slot"]) for r in cfg.get("custom_instances", {}).values()]
+    receipts = [(name, r["variant"], r["slot"]) for name, r in spec.get("custom_receipts", {}).items()]
+    require(len(records) == len(receipts) and all(r in receipts for r in records),
+            "changed training receipts")
     challenge = cfg.get("challenge") or {}
     require(challenge.get("items", []) == spec.get("challenge_items", [])
             and challenge.get("counts", {}) == spec.get("challenge_triggers", {}),

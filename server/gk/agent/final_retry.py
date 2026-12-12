@@ -173,6 +173,8 @@ def capture(state, stage, result, started):
     restriction = None
     if missing:
         restriction = "unsupported drink or pile choice: " + ", ".join(missing)
+    elif cfg["rules"].get("custom_instances") and not getattr(_rust.load(), "CUSTOM_INSTANCES", False):
+        restriction = "extension lacks per-copy training"
     elif cfg["rules"].get("partial"):
         restriction = "incomplete final rules"
     elif cfg.get("deck_read") and not (cfg["deck_read"].get("opening") and cfg["deck_read"].get("complete")):
