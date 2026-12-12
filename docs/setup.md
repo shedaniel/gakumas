@@ -263,6 +263,17 @@ server/.venv/bin/python tools/exam/agitato_rerolls.py "$out/combined.jsonl"
 
 The arguments after `--reroll-pairs` are the number of independent seeds and outer threads. Every line is a JSON array of the zero-budget and five-budget run for one seed. Completion order varies. The summarizer sorts the pairs, rejects duplicate seeds, verifies the shared offers through each first redraw and checks rival draws before Challenge scaling and week 17 exclusivity. It reports the grade counts across all starts, Wilson intervals, paired 10,000-resample bootstrap intervals and exploratory comparisons. The original measurements used the same simulator source compiled without optimization against already optimized battle and rules libraries. The archived JSONL, inputs, timings and summaries live outside Git under `$GK_DATA/produce/reviews/20261212-agitato-redraws/`.
 
+**Replaying the archived final orders and hands.** Restore the paired study's `pilot.jsonl`, `replication.jsonl` and `setup.json` in `$GK_DATA/produce/reviews/20261212-agitato-redraws/`. Also restore the original W18 stage and traces used in the deck review and `$GK_DATA/road/traces/*Agitato*1796990358.jsonl`. Use the same Rust toolchain that built the local release libraries and the Rust grader above. The probe expects one compatible rlib per dependency in `target/release/deps`. The archived simulator and example come from Git commits `3854507` and `6088828`. The script instruments only temporary files. Run from the root.
+
+```sh
+export GK_DATA="$PWD/data"
+out=$(mktemp -d)
+nice -n 12 server/.venv/bin/python tools/exam/agitato_order_probe.py "$out/probe" --run
+server/.venv/bin/python tools/exam/agitato_order_results.py "$out/probe"
+```
+
+The probe takes a few minutes. To verify the saved evidence without rerunning the simulations, pass `"$GK_DATA/produce/reviews/20261212-agitato-redraws/orders"` to the results script. Each full trajectory has the original midterm, the fixed final and two alternative final records, in that order. The 48 card controls instead contain three simulated endings for the known deck, W16 swap, and swap plus one removal. Ignore their top-level simulated grade because these controls jump straight to W18. The results script uses exam scores and the thresholds for the recorded field. See the [paired evidence](../about/agitato-rerolls.md) for limitations.
+
 **Support receipts.** Run `GK_DATA="$PWD/data" server/.venv/bin/python tools/exam/agitato_supports.py` to print the [six-support ledger](../about/agitato-supports.md), level gates, trigger evidence and lesson controls. Restore the 20261212-082053, 082537, 084016, 085909, 091931 and 092213 Agitato segments in `$GK_DATA/produce/runs`, the matching dated `$GK_DATA/inventory/supports.json`, pinned master supports and Legend extract, and compiled card rules. This is read-only and does not require a fresh Rust build.
 
 For the [owned growth comparison](../about/agitato-supports.md#could-the-owned-cards-deliver-more-growth), also restore the Agitato 20261212-101342 setup segment and master `items.json`. Run `GK_DATA="$PWD/data" nice -n 15 server/.venv/bin/python tools/exam/agitato_growth.py`. The offline enumeration combines equal growth and SP vectors after each owned slot, retaining the largest opening stat sum for each vector. This is exact for the stated fixed-subject objectives only. The report compares both SP tiers, the reference video growth rates and the recorded trigger opportunities. It does not change the game, the loadout search or the preset.

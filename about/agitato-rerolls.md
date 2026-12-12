@@ -21,7 +21,7 @@ The average leading opponent scored 382,150 in the six wins and 378,427 in the 1
 
 Winners averaged 4,684 pre-final stats versus 4,590 elsewhere, 2.67 drinks versus 1.91, 22.3 cards versus 21.4 and 70,944 at midterm versus 57,609. SP lessons averaged 4.17 versus 4.02, W17 net spend 200 versus 195 P, and deletions 1.83 versus 1.86. These small, outcome-selected groups cannot tell us which changes caused a win.
 
-Every simulated final used Vi, Da, Vo, Vi, Da, Vo, Vi, Da, Vi, Vo, Da, Vi. The logs preserve the stage sequence, deck and final score, but omit individual battle actions. The next check is whether the apparent gains survive different legal orders.
+Every simulated final used Vi, Da, Vo, Vi, Da, Vo, Vi, Da, Vi, Vo, Da, Vi. The logs preserve the stage sequence, deck and final score, but omit individual battle actions. The separate replay below tests different legal orders.
 
 ## Conditions held fixed
 
@@ -32,3 +32,35 @@ Each arm used the same model, eight deals per choice, 16 lesson rollouts and 128
 Each pair matched all ordinary offers through the first spend. The same weekly random streams and the same base opponent draws were used, including checks before applying the varying Challenge penalties. After divergence, later legal options, card counts, drinks and triggers can differ. A shared seed cannot force identical choices or card access.
 
 Intervals for individual grade rates use Wilson's method. The difference in mean evaluation uses a paired bootstrap with 10,000 resamples. Each pair is one observation. The intervals cover seed variation only. They do not cover wrong assumptions about the starting deck, final turn ordering, shop contents or event frequency. The initial 32 pairs used seeds 12200000–12200031. The replication used 12210000–12210063 without adjusting the model or policy.
+
+## Replaying the same finals on two actual turn orders
+
+The [order replay](../docs/setup.md) checkpoints the simulated state before the last exam. This keeps the same deck, customs, support cards, drink inventory, HP, stats, rival scores and battle seed. It reruns 128-rollout turn search separately for each order. All fixed-order fields, including scores and receipts, had to reproduce the saved runs exactly.
+
+- Fixed forecast uses **Vi Da Vo Vi Da Vo Vi Da Vi Vo Da Vi**.
+- The December 12 final used **Vi Vi Vi Vo Da Vo Da Vi Da Vo Da Vi**. The observed turn 11 multiplier resolves an inconsistent OCR reading.
+- The earlier Agitato final used **Vi Vi Da Vi Vi Vo Vo Da Da Vo Da Vi**.
+
+All use 3 Vo, 4 Da and 5 Vi turns. The order matters even at identical counts. Among the first 16 pairs from the replication, replacing the fixed order by the average of the two recorded orders cost 597 evaluation points for the zero-budget arm (approximate paired 95% interval −1,227 to +34) and 522 for the five-budget arm (−1,292 to +249). The intervals include zero. This small subset also gave no reliable redraw advantage under any order.
+
+We replayed four extra pairs to cover all six original SSS winners. **Four of those six still reached SSS under both observed orders.** The six selected finals averaged 463,304 with the fixed order, 427,509 on the December 12 order and 362,486 on the earlier order. These cases were selected because they won. They cannot estimate how many other decks would improve on a different order.
+
+### What the hands show
+
+Across the six original fixed-order SSS wins, the best immediately playable attack in the last opening hand averaged 54,977 points, versus 29,486 in the other 30 sampled finals. The winners averaged 67 Focus and 88 好調 at the last opening, versus 49 and 61. On the late Vi turns they made **1.83 attacks versus 2.20**, yet gained approximately **185,020 versus 94,454** points including triggered effects. No held card appeared at a late decision boundary. Points gained measure the full action transition, which can include the next turn's opening passives.
+
+Among decks holding 最高傑作, winners triggered its nine-card effect by turn nine 15 times in five exams (3.00 per holder). Other holders managed 22 in 13 exams (1.69). When 最高傑作 was in hand and left unplayed, insufficient 好調 accounted for zero of 24 winner decision states and eight of 31 among the other holders. A card can appear in several decision states. They are not independent draws. These are associations with the chosen outcomes and do not prove a winning loop.
+
+### Reconstructed final, 48 paired deals
+
+The separate deck check restores the known 25 cards, three captured drinks and current support upgrade rules, then searches the December 12 order with 128 rollouts per decision. It is more expensive and uses different battle decisions than the [fast 4,096-deal checks](produce-deck-review.md). Keep their absolute scores separate.
+
+| W16 and deletion scenario | Mean score | Attack available during T12 | Mean plays T8–12 | Mean late Vi score | T12 Focus / 好調 |
+|---|---:|---:|---:|---:|---:|
+| Recorded choices | 239,799 | 46/48 | 13.58 | 121,477 | 65.6 / 59.8 |
+| Swap バズワード for 静かな意志 | 257,933 | 43/48 | 14.44 | 125,316 | 68.9 / 64.9 |
+| Swap and remove 楽観的 | 275,178 | 41/48 | 14.33 | 134,944 | 70.4 / 62.1 |
+
+The swap gained 18,134 (paired interval −15,021 to +51,289). Adding the conditional removal gained 35,379 against the recorded choices (+5,349 to +65,409). The number of late Vi attack plays barely changed. One of 111 actual 最高傑作 plays in the recorded-choice arm missed the pile threshold. The deck change improved the average without making last-turn attack access more reliable.
+
+An available attack must be legal, have a score effect in its rules and score immediately in a cloned state. The probe uses a separate deterministic random stream for that action and cannot predict every target choice. The archived live final had no such direct attack in its last hand. It is one observation. The replay cannot establish how a particular human would have played the same hand.
