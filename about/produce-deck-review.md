@@ -77,11 +77,11 @@ When the current deck is developed enough to simulate directly and the final is 
 
 With the earlier 20-card W12 snapshot under the same final conditions, taking バズワード beat both actual W13 alternatives on 512 fresh deals. 覚醒 lost 5,413 (−9,792 to −1,035) and 軽い足取り lost 6,894 (−10,627 to −3,161). Removing 国民的アイドル cost 7,051. This stress test freezes an earlier deck through the final and omits subsequent growth.
 
-The held-out swap to 静かな意志 hit 182,267 on 224 of 768 deals versus 205 with バズワード, and 390,000 on 13 versus 9. No variant reached the **1,155,000** needed for SSS+ at 4,711 pre-final stats, the actual midterm score and first place without cap loss. At 5,200 pre-final stats the same formula requires 541,000. These comparisons measure final-deck sensitivity. They do not isolate a whole-run policy improvement. The original W16 decision lacks a complete deck snapshot. Reconstructing the final cards and restoring observed bonuses can itself change which card wins.
+The held-out swap to 静かな意志 hit 182,267 on 224 of 768 deals versus 205 with バズワード, and 390,000 on 13 versus 9. No variant reached the **1,078,000** needed for SSS+ at 4,711 pre-final stats, the actual midterm score and first place without cap loss. At 5,200 pre-final stats the same formula including the rental award requires 531,375. These comparisons measure final-deck sensitivity. They do not isolate a whole-run policy improvement. The original W16 decision lacks a complete deck snapshot. Reconstructing the final cards and restoring observed bonuses can itself change which card wins.
 
 ## Where the pre-midterm simulations diverge
 
-The [matched example and W10 controls](../docs/setup.md) use the five named supports at their observed levels and limit breaks, the three equipped Challenge items, 45 max HP, 110 P, 140 Vo and 323 Vi. The historical simulation uses the five-support Da estimate. Later inspection of the [setup audit](produce-retrospective.md) recovered the W1 Da value of 186 and the rental identity, with its level still unknown. There is no rental or memory enchant. Card proxies from observed hands are 存在感+ at the start, then 至高のエンタメ+, シュプレヒコール+ and 国民的アイドル+ after midterm. The exact memory identities, upgrades and timing are unknown. The simulator uses its default starting drink, schedule policy and new random offers. The example uses 32 deals per pick, 48 lesson rollouts and 128 exam rollouts.
+The [matched example and W10 controls](../docs/setup.md) use the five named supports at their observed levels and limit breaks, the three equipped Challenge items, 45 max HP, 110 P, 140 Vo and 323 Vi. The historical simulation uses the five-support Da estimate. Later inspection of the [setup audit](produce-retrospective.md) recovered the W1 Da value of 186 and the [level 60 rental](agitato-supports.md). There is no rental or memory enchant. Card proxies from observed hands are 存在感+ at the start, then 至高のエンタメ+, シュプレヒコール+ and 国民的アイドル+ after midterm. The exact memory identities, upgrades and timing are unknown. The simulator uses its default starting drink, schedule policy and new random offers. The example uses 32 deals per pick, 48 lesson rollouts and 128 exam rollouts.
 
 Seed 12080000 reached the same broad weekly action types through W10 and then failed fourth at 7,386. Its first opponent scored 23,235, close to the recorded 23,768. The model entered with **37 current / 45 max** HP. The midterm calculation reproduced the observed multipliers exactly from 588 / 458 / 895 (11.75 / 11.99 / 20.40). Model stats of 333 / 297 / 1,101 gave 7.35 / 7.98 / 20.10. Seed 12080001 won its midterm at 55,537 and reached 359,447 in second for 18,469 (SS+) with ガラスはつみ（橙）. Only 18 of its 21 cards were R+, leaving two basics active. These are two individual trajectories, unsuitable for estimating a rank rate.
 
@@ -121,7 +121,7 @@ By contrast, omitting the W2 step 72 card that became 魅惑のパフォーマ�
 
 ## How often would this final reach SSS?
 
-The [grade replay](../docs/setup.md) keeps the 74,393 first-place midterm, 1,361/928/2,422 pre-final stats and actual final opponent scores. It recomputes placement including the per-stat bonus and counts a tie as a loss. The score needed for SSS is **387,597**. Second place at 387,596 earns 19,216 points. One more point wins first and takes the result to 20,520. Even adding the unexplained 77 points on the result screen would leave second short. For SS, using the visible stats gives 187,400, compared with 182,267 when anchored to the actual result. SS+ requires 277,267 and SSS+ requires 1,155,000 under the visible-stat calculation.
+The [grade replay](../docs/setup.md) keeps the 74,393 first-place midterm, 1,361/928/2,422 pre-final stats and actual final opponent scores. The level 60 rental adds 37 Vi after the exam at 15 or more cards, before grading. This accounts for the previously missing 77 evaluation points. The score needed for SSS is **387,597** with ties treated as losses. Second place at 387,596 earns 19,293. One more point wins first and raises the evaluation to 20,597. SS requires 182,267, SS+ 272,134 and SSS+ 1,078,000.
 
 Each entry uses 4,096 paired q_v2 deals starting at 12150000. The second deck variant puts a 眠気 in the unresolved slot. Its identity is unknown.
 
@@ -133,11 +133,13 @@ Each entry uses 4,096 paired q_v2 deals starting at 12150000. The second deck va
 | Remove 楽観的 and バズワード | 128 (3.12%) | 2.63–3.70% | 142 (3.47%) |
 | Also remove 準備運動+ | 173 (4.22%) | 3.65–4.88% | 137 (3.34%) |
 
+The corresponding **SS+ or higher** counts were 267–290 (6.52–7.08%) for the recorded choices, 330–371 (8.06–9.06%) with the W16 swap and 485–507 (11.84–12.38%) with the swap and one removal. Each range spans the two unresolved-slot assumptions.
+
 No deck hit SSS+. The W16 swap plus one cut gained 1.44 percentage points (paired 95% interval +0.90 to +1.98) on the known deck. This points to evaluating the surviving 楽観的 if a legal removal exists and leaves at least 21 R+. A third cut did not improve the extra-眠気 test. The intervals cover sampling noise only. These conditional rates depend on a frozen run, item counters, opponents and fast policy. They are not probabilities of reaching the rank from week one.
 
 ### Matched trajectory checks
 
-The separate rental replay applied 140 / 186 / 323, 45 HP, 110 P, the observed equipment and the single verified memory. On seed 12080001, the Lv40/LB0 assumption reached 14,420 (154,940 final, fourth) and Lv60/LB4 reached 17,285 (249,017 final, second). Neither reached 21 R+ cards. Three unknown memories, the opening drink, rental level, reward randomness and the difference between turn search and fast scoring remain significant sources of uncertainty. One matched seed cannot estimate an average level effect.
+The separate rental comparison applied 140 / 186 / 323, 45 HP, 110 P, the observed equipment and the single verified memory. On seed 12080001, the Lv40/LB0 control reached 14,420 (154,940 final, fourth) and the confirmed Lv60/LB4 reached 17,285 (249,017 final, second). Neither reached 21 R+ cards. Three unknown memories, the opening drink, reward randomness and the difference between turn search and fast scoring remain significant sources of uncertainty. One matched seed cannot estimate an average level effect.
 
 On the separate 36 HP `agitato-live` preset, seed 12080001, the low-budget experimental redraw policy spent two of five opportunities and finished at 12,112 with 64,524 in the final. The zero-budget control finished at 13,368 with 145,514 in the final. Both failed the final. This pilot took about 25 and 10 seconds respectively under load. The feature remains opt-in.
 
@@ -149,13 +151,14 @@ On the [W4 lesson check](../docs/setup.md), 512 matched deals using the archived
 
 ### If only the last lesson and final field change
 
-For a bounded comparison, keep the 25 known cards, W10 result, earlier lesson gains, drinks and final effects fixed. Assume the three Challenge items reach all trigger caps. The same opponents then scale by 2.00/2.25, moving the leader from 387,596 to about 344,530. Both grades require first place for SSS at these stat levels. The textbook loses all 75 mirror Visual points. Apply the setup growth readings of 18% / 27.5% / 18% and the extra 8.5 Visual percentage points to W16 only. Its clear threshold is 455. Compare unchanged tracked lesson score 645 with a full 10% increase to 709. Both remain below the textbook cap of 790. Actual play and scoring can fall outside these two cases.
+Keep the 25 known cards, W10 result, earlier lesson gains, drinks and final effects fixed. Assuming all Challenge items reached their trigger caps, the same opponents scale by 2.00/2.25 and the leader drops from 387,596 to about 344,530. Swap out all 75 mirror points and change the W16 growth only. The visible stat movements support an **800 Perfect** with the mirror. The textbook caps that lesson at 790, with a Visual bonus of 8.5 percentage points. The calculation uses 18% / 28.9% / 18% as the baseline and assigns the two leftover raw points to Vi. It also includes the +37 rental effect after the final. The historical tracker reading of 645 is retained as a sensitivity check only.
 
 | Scenario | Pre-final Vo / Da / Vi | Evaluation at 175,135 | SSS in 4,096 paired deals |
 |---|---|---:|---:|
-| Mirror | 1,361 / 928 / 2,422 | 15,816 | 35 (0.85%) |
-| Change rivals only | 1,361 / 928 / 2,422 | 15,816 | 76 (1.86%) |
-| Textbook, W16 score 645 | 1,361 / 928 / 2,391 | 15,751 | 72 (1.76%) |
-| Textbook, W16 score 709 | 1,386 / 955 / 2,418 | 15,916 | 81 (1.98%) |
+| Mirror, W16 Perfect | 1,361 / 928 / 2,422 | 15,893 | 35 (0.85%) |
+| Change rivals only | 1,361 / 928 / 2,422 | 15,893 | 76 (1.86%) |
+| Textbook, W16 Perfect | 1,356 / 923 / 2,393 | 15,811 | 72 (1.76%) |
+| Tracker sensitivity, textbook 645 | 1,361 / 928 / 2,391 | 15,828 | 72 (1.76%) |
+| Tracker sensitivity, textbook 709 | 1,386 / 955 / 2,419 | 15,996 | 81 (1.98%) |
 
-The textbook scenarios gained 0.90 percentage points (paired 95% interval 0.61 to 1.19) and 1.12 points (0.79 to 1.45). Most of the gain comes from the assumed weaker opponents. It could disappear if trigger counts or scaling differ. These figures omit earlier cap losses, growth gains and the potential for a harder midterm, and do not establish a whole-run advantage.
+The paired Perfect comparison gained 0.90 percentage points (95% interval 0.61 to 1.19). Most of the gain comes from the assumed weaker opponents. It could disappear if trigger counts or scaling differ. Earlier cap losses, growth gains and the potential for a harder midterm are outside this comparison.

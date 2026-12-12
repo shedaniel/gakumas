@@ -234,7 +234,7 @@ This replays a formation estimate. See [deck review](../about/produce-deck-revie
 
 For a separate final-exam sensitivity check, build the Rust grading example as described under conditional grades. Run `GK_DATA="$PWD/data" nice -n 15 server/.venv/bin/python tools/exam/produce_deck_review.py --textbook --seed 12150000 --deals 4096` using the same archived deck-review inputs. This recomputes the final multipliers and grade after varying only W16 growth, the lost mirror bonus and opponent scaling at capped triggers. Read the assumptions in the [deck review](../about/produce-deck-review.md).
 
-**Conditional grades and redraw pilot.** Use the same archived W18 inputs as the deck review and the release build above. The replay invokes the Rust grading example to find minimum scores in the recorded field, then reports threshold counts, Wilson intervals for SSS, paired percentage-point differences and elapsed time. It assumes ties lose and separately checks the unexplained 77 evaluation points. The two pilot runs compare only the redraw budget on the original `agitato-live` preset. Use unused dump paths to preserve earlier results.
+**Conditional grades and redraw pilot.** Use the same archived W18 inputs as the deck review and the release build above. The replay invokes the Rust grading example to find minimum scores in the recorded field, then reports threshold counts, Wilson intervals for SSS, paired percentage-point differences and elapsed time. It assumes ties lose and applies the confirmed +37 Visual rental reward only after the exam, which reconciles the observed evaluation. It requires the same run segments and support data as the equipment check below. The two pilot runs compare only the redraw budget on the original `agitato-live` preset. Use unused dump paths to preserve earlier results.
 
 ```sh
 cargo build --locked -j 1 -p gk-produce --example grade_observation
@@ -246,13 +246,15 @@ done
 
 **Recovered setup and offer choices.** Also restore the 20261212-082053 segment under `$GK_DATA/produce/runs/`. Run `GK_DATA="$PWD/data" server/.venv/bin/python tools/exam/agitato_pair.py --setup` to verify the equipment with master supports and the dated guard records. The command alone only prints JSON. To apply the verified rental identity, five own supports, 140/186/323 stats, 45 max stamina, 110 P and 存在感+, build the paired example above and pipe the JSON into it.
 
+**Support receipts.** Run `GK_DATA="$PWD/data" server/.venv/bin/python tools/exam/agitato_supports.py` to print the [six-support ledger](../about/agitato-supports.md), level gates, trigger evidence and lesson controls. Restore the 20261212-082053, 082537, 084016, 085909, 091931 and 092213 Agitato segments in `$GK_DATA/produce/runs`, the matching dated `$GK_DATA/inventory/supports.json`, pinned master supports and Legend extract, and compiled card rules. This is read-only and does not require a fresh Rust build.
+
 ```sh
 export GK_DATA="$PWD/data"
 server/.venv/bin/python tools/exam/agitato_pair.py --setup | nice -n 15 target/produce-review/release/examples/agitato_pair 12080001 --rental-range | server/.venv/bin/python tools/exam/agitato_pair.py
 server/.venv/bin/python tools/exam/agitato_midterm.py /tmp/agitato-12080000.jsonl --offers-only --seed 12110000
 ```
 
-The rental comparison holds the world seed, 8 deals, 16 lesson rollouts, 128 exam rollouts and ガラスはつみ（橙） fixed. The first result uses Lv40/LB0, the second Lv60/LB4. The actual level is unknown. This variant omits the three unverified memory cards and memory effects, retains the simulator's default opening drink, and applies observed reward eligibility. The second command tests actual W1–W3 alternatives against the W10 exam. It holds all other cards and bonuses fixed and does not recreate a server redraw.
+The rental comparison holds the world seed, 8 deals, 16 lesson rollouts, 128 exam rollouts and ガラスはつみ（橙） fixed. The first result is a Lv40/LB0 sensitivity control. The second uses Lv60/LB4, confirmed by the 37 Visual reward. This variant omits the three unverified memory cards and memory effects, retains the simulator's default opening drink, and applies observed reward eligibility. The second command tests actual W1–W3 alternatives against the W10 exam. It holds all other cards and bonuses fixed and does not recreate a server redraw.
 
 **Taps do nothing and the frame never changes** (two grabs pixel-identical, the game still using CPU): look at `journalctl --user -u gk-perception -u gk-gamehost`. If both log `keepalive ping timeout` and reconnect to the gateway bus every ~40 s, the gateway's websockets are stuck while its HTTP still answers. Seen once on 2026-12-08, right after a console stream closed with "no acks for 20 s". `systemctl --user restart gk-gateway` fixes it (it took ~90 s to stop; the game is unaffected). The cause is not found yet.
 

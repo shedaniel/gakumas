@@ -15,7 +15,7 @@ OBSERVED = {"midterm": 74393, "pre_final": [1361, 928, 2422], "final": 175135,
 
 
 def observed_setup() -> dict:
-    """Evidence for the dated run. Unknown rental level and memory bonuses stay unset."""
+    """Evidence for the dated run. Use the rental trigger to identify its level. Unverified memories stay unset."""
     data = Path(os.environ.get("GK_DATA", ROOT / "data"))
 
     def segment(stamp: str) -> dict:
@@ -26,6 +26,13 @@ def observed_setup() -> dict:
     assert all("素敵なお仕事" in segment(stamp)["items"] for stamp in ("084016", "092213"))
     supports = json.loads((data / "master/supports.json").read_text())["supports"]
     rental, = [s for s in supports if "素敵なお仕事" in json.dumps(s, ensure_ascii=False)]
+    trigger = segment("092213")["guard_audit"][83]["screen_summary"]
+    assert "2459" in trigger and "上昇+37" in trigger and "15枚以上" in trigger
+    level, = [entry["card_level"] for skill in rental["skills"] for entry in skill["levels"]
+              if "試験・オーディション終了時" in entry["text"] and "15枚以上" in entry["text"]
+              and entry["effect"]["min"] == 37]
+    assert level == rental["max_level"] == 60
+    lb = rental["level_caps"].index(level)
     audit = segment("082537")["guard_audit"]
     assert "140 | 182 | 321" in audit[17]["screen_summary"]
     assert "メモリー効果 | 存在感+" in audit[19]["screen_summary"]
@@ -33,8 +40,8 @@ def observed_setup() -> dict:
     assert "初星ホエイプロテイン" in audit[22]["screen_summary"]
     assert all("140 | 186 | 323" in audit[i]["screen_summary"] for i in (23, 28))
     return {
-        "rental": {"id": rental["id"], "name": rental["name"], "level": None,
-                   "limit_break": None, "item": "素敵なお仕事"},
+        "rental": {"id": rental["id"], "name": rental["name"], "level": level,
+                   "limit_break": lb, "item": "素敵なお仕事", "exam_end_vi": 37},
         "before_drink_stats": [140, 182, 321], "week_one_stats": [140, 186, 323],
         "stamina": 45, "max_stamina": 45, "p_points": 110, "drink": "初星ホエイプロテイン",
         "confirmed_memory_cards": ["存在感+"],

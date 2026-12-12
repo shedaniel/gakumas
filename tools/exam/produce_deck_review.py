@@ -135,13 +135,13 @@ def policy_replay(deck: list[str], stage: dict, deals: int, seed: int) -> None:
                 cut = base.copy()
                 cut.remove(card)
                 trials[f"delete {card}"] = cut
-        print("held out", seed, n, "hits ≥182267, ≥390000, ≥541000, ≥1155000")
+        print("held out", seed, n, "hits ≥182267, ≥390000, ≥531375, ≥1078000")
         for label, test_deck in trials.items():
             scores = reference if test_deck == base else evaluate(test_deck)
             paired = [v - r for v, r in zip(scores, reference, strict=True)]
             delta = statistics.mean(paired)
             ci = 1.96 * statistics.stdev(paired) / math.sqrt(n)
-            hits = [sum(s >= t for s in scores) for t in [182267, 390000, 541000, 1155000]]
+            hits = [sum(s >= t for s in scores) for t in [182267, 390000, 531375, 1078000]]
             print(label, round(statistics.mean(scores)), round(delta),
                   (round(delta - ci), round(delta + ci)), hits, flush=True)
 
@@ -151,11 +151,16 @@ def legend_grade(stats: list[int], rivals: list[int]) -> Callable[[int], int]:
     import subprocess
     from functools import cache
 
+    from agitato_pair import observed_setup
     grader = ROOT / "target/debug/examples/grade_observation"
+    # The Lv60 rental fires after the exam. The extra Vi affects grading
+    # only, and must never enter turn multipliers. All variants retain 15+ cards.
+    after_exam = list(stats)
+    after_exam[2] += observed_setup()["rental"]["exam_end_vi"]
 
     @cache
     def grade(score: int) -> int:
-        observation = {"pre_final_stats": stats, "midterm": {"score": 74393, "rank": 1},
+        observation = {"pre_final_stats": after_exam, "midterm": {"score": 74393, "rank": 1},
                        "final_exam": {"score": score, "rank": 1 + sum(x >= score for x in rivals)},
                        "evaluation": 15893}
         result = subprocess.run([grader], input=json.dumps(observation), text=True, capture_output=True, check=True)
@@ -191,9 +196,10 @@ def grade_replay(deck: list[str], stage: dict, deals: int, seed: int) -> None:
     thresholds = {}
     for label, target in [("SS", 16000), ("SS+", 18000), ("SSS", 20000), ("SSS+", 23000)]:
         thresholds[label] = minimum_score(grade, target)
-    residual = 15893 - grade(175135)
-    assert grade(182266) + residual < 16000 <= grade(182267) + residual
-    assert grade(rivals[0]) + residual < 20000 <= grade(rivals[0] + 1)
+    assert grade(175135) == 15893
+    assert grade(182266) < 16000 <= grade(182267)
+    assert grade(272133) < 18000 <= grade(272134)
+    assert grade(rivals[0]) < 20000 <= grade(rivals[0] + 1)
     print("Score thresholds", thresholds, "estimated recorded grade", grade(175135),
           "at first place boundary", grade(rivals[0]), grade(rivals[0] + 1), flush=True)
     mod, lib = _rust.load(), _rust.library()
@@ -212,6 +218,7 @@ def grade_replay(deck: list[str], stage: dict, deals: int, seed: int) -> None:
                 test.remove(name)
             variants[f"remove {n}"] = test
         for label, cards in variants.items():
+            assert len(cards) >= 15
             start = time.monotonic()
             scores = mod.produce_eval_deck(lib, json.dumps(dict(stage, deck=cards)), deals=deals,
                                            seed0=seed, workers=1, model=model)["scores"]
@@ -237,6 +244,7 @@ def textbook_field(deck: list[str], stage: dict, deals: int, seed: int) -> None:
     """Bound only the final SP lesson and capped rival triggers, freezing earlier lessons."""
     import re
     from gk.exam import produce_master, produce_pick
+    from gk.agent.slot20 import challenge_lesson_limit
 
     mod, lib = _rust.load(), _rust.library()
     model = _rust.resolve_policy_model(DATA / "models/q_v2.npz")
@@ -245,6 +253,9 @@ def textbook_field(deck: list[str], stage: dict, deals: int, seed: int) -> None:
     observed = [rows["stats"][k] for k in ("vo", "da", "vi")]
     growth = [float(x) for x in re.findall(r"(\d+\.\d+)%", setup["guard_audit"][0]["screen_summary"])]
     assert observed == [1361, 928, 2422] and growth == [18, 27.5, 18]
+    # The in-lesson Da read includes an extra bonus beyond the setup display.
+    assert "28.9%" in rows["guard_audit"][58]["screen_summary"]
+    growth[1] = 28.9
     ex = produce_master.exam_spec("final", idol=stage["idol"])
     assert ex.score_mults(*observed) == stage["mults"]
     rivals = next(r["rivals"] for r in stage["rivals_seen"] if r["ours"] == 175135)
@@ -257,22 +268,26 @@ def textbook_field(deck: list[str], stage: dict, deals: int, seed: int) -> None:
     loss = int(next(x for x in items[mirror] if "ビジュアル上昇" in x).split("+")[1]) * counts["slot1"]
     scale = {slot: produce_pick.challenge_triggers([slot, *slots], counts)["rival_mult"] for slot in (mirror, book)}
     print("Capped rival multipliers", scale, "mirror Visual bonus", loss, flush=True)
-    clear = json.loads((DATA / "master/produce_hajime_legend.json").read_text())["lessons"]["tiers"]["5"]["sp"]["clear_score"]
+    sp = json.loads((DATA / "master/produce_hajime_legend.json").read_text())["lessons"]["tiers"]["5"]["sp"]
+    clear = sp["clear_score"]
+    caps = {slot: sp["perfect_score"] + challenge_lesson_limit([slot, *slots]) for slot in (mirror, book)}
 
     def w16(score: int, vi_extra: float) -> list[int]:
-        # Sensitivity calculation using sim.rs's equal_all_three and positive round.
-        third = (score - clear) // 3
-        raw = [third, third, clear + third]
-        return [math.floor(v * (1 + (growth[i] + (vi_extra if i == 2 else 0))/100) + 0.5)
+        # Reconstructed on-screen lesson rule. Assign remainder to trained Vi.
+        third, rem = divmod(score - clear, 3)
+        raw = [third, third, clear + third + rem]
+        return [(v * (1000 + round((growth[i] + (vi_extra if i == 2 else 0))*10))) // 1000
                 for i, v in enumerate(raw)]
 
-    baseline = w16(645, 0)
-    for label, slot, score in [
-        ("mirror", mirror, None), ("rivals only", book, None),
-        ("growth only", book, 645), ("growth and boost", book, math.floor(645 * (1 + lesson_extra/100))),
+    for label, slot, original, score in [
+        ("mirror", mirror, None, None), ("rivals only", book, None, None),
+        ("both Perfect", book, caps[mirror], caps[book]),
+        ("645 tracker sensitivity, growth", book, 645, 645),
+        ("645 tracker sensitivity, growth + boost", book, 645, math.floor(645 * (1 + lesson_extra/100))),
     ]:
         stats = observed.copy()
         if score is not None:
+            baseline = w16(original, 0)
             stats = [t+a-b for t, a, b in zip(stats, w16(score, growth_extra), baseline, strict=True)]
             stats[2] -= loss
         field = [round(x * scale[slot] / scale[mirror]) for x in rivals]
