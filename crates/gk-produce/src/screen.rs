@@ -5929,8 +5929,8 @@ fn classify_week_button(
         sp = false;
     } else if ct.contains("レッスン") || ct.contains("レッス") {
         kind = "lesson";
-    } else if ct.contains("特別指導") || ct.contains("特别指導") {
-        kind = "consult";
+    } else if matches!(ct.as_str(), "特別指導" | "特别指導") {
+        kind = "special_guidance";
         stat = None;
         sp = false;
     } else if ct.contains("お出かけ") || ct.contains("おでかけ") {
@@ -5969,7 +5969,7 @@ fn classify_week_button(
     }
 
     let cost = match kind {
-        "rest" | "consult" | "allowance" | "outing" | "exam" | "oikomi" => Some(0),
+        "rest" | "consult" | "special_guidance" | "allowance" | "outing" | "exam" | "oikomi" => Some(0),
         "class" => Some(4),
         "lesson" => Some(if is_legend_lesson {
             10
@@ -6003,9 +6003,42 @@ fn classify_week_button(
     })
 }
 
+/// A final-week price needs a unique label or a number just below
+/// the detected HP fraction. Never use a screen-position-only guess.
+fn visit_budget(items: &[SceneItem], stamina: Option<(i32, i32)>) -> Option<i32> {
+    let mut values = std::collections::BTreeSet::new();
+    for e in items {
+        let text = clean_text(&e.text);
+        if let Some(n) = find_ppoint_label_re(&text).or_else(|| find_ppoint_trailing_re(&text)) {
+            values.insert(n);
+        }
+        let hp = stamina.is_some() && find_stamina_re(&text) == stamina;
+        if !hp && !matches!(text.as_str(), "Pポイント" | "所持Pポイント" | "Ppt") {
+            continue;
+        }
+        let [x, y] = e.centre();
+        let Some(b) = e.box_xywh else { continue };
+        let [_, _, w, h] = b.map(f64::from);
+        for num in items {
+            let [nx, ny] = num.centre();
+            let label = clean_text(&num.text);
+            if !is_pure_int(&label, 1, 4) {
+                continue;
+            }
+            let adjacent = if hp {
+                (nx - x).abs() <= w / 2.0 && ny > y && ny - y <= 2.5 * h
+            } else {
+                (nx - x).abs() <= w && (ny - y).abs() <= h
+            };
+            if adjacent {
+                values.insert(label.parse().ok()?);
+            }
+        }
+    }
+    (values.len() == 1).then(|| *values.first().unwrap())
+}
+
 /// Parse weekly HUD counters (week, stamina, P-points, Vo/Da/Vi) and schedule buttons.
-///
-/// Exact Rust port of `server/gk/agent/produce.py:parse_week_status`.
 pub fn parse_week_status(
     items: &[SceneItem],
     total_weeks: u32,
@@ -6084,7 +6117,11 @@ pub fn parse_week_status(
     }
 
     let (stamina, max_stamina) = parse_stamina_from_elements(items);
-    let p_points = parse_ppoints_from_elements(items);
+    let p_points = if total_weeks == LEGEND_TOTAL_WEEKS && week == Some(17) {
+        visit_budget(items, stamina.zip(max_stamina))
+    } else {
+        parse_ppoints_from_elements(items)
+    };
     let [vo, da, vi] = parse_stats_from_elements(items);
 
     let sp_badges: Vec<(usize, &SceneItem)> = items
@@ -6129,6 +6166,22 @@ pub fn parse_week_status(
             let [px, py] = items[prev.element_index].centre();
             let same_spot = (ox - px).abs() < 0.08 && (oy - py).abs() < 0.08;
             let same_action = opt.kind == prev.kind && opt.stat == prev.stat && opt.sp == prev.sp;
+            // A distinct venue or a second disjoint copy must survive for
+            // the desktop ambiguity check. Only collapse co-located OCR.
+            if matches!(opt.kind.as_str(), "consult" | "special_guidance")
+                || matches!(prev.kind.as_str(), "consult" | "special_guidance")
+            {
+                let prev_el = &items[prev.element_index];
+                let co_located = opt_el.box_xywh.zip(prev_el.box_xywh).is_some_and(|(a, b)| {
+                    (ox - px).abs() <= f64::from(a[2].max(b[2])) / 2.0
+                        && (oy - py).abs() <= f64::from(a[3].max(b[3])) / 2.0
+                });
+                if same_action && co_located && opt_el.state == prev_el.state {
+                    merged_into = Some(pi);
+                    break;
+                }
+                continue;
+            }
             let badge_over_tile = is_sp_badge_text
                 && prev.kind == "lesson"
                 && (ox - px).abs() < 0.10

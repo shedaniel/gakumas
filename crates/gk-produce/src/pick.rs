@@ -2071,6 +2071,9 @@ fn parse_week_option(opt: &WeekOptionInput) -> (String, Option<String>, bool, Op
         if raw.contains("休む") || low == "rest" {
             return ("rest".into(), None, false, Some(0), None);
         }
+        if matches!(low.as_str(), "special_guidance" | "特別指導" | "特别指導") {
+            return ("special_guidance".into(), None, false, Some(0), None);
+        }
         if raw.contains("相談") || low == "consult" || low == "shop" {
             return ("consult".into(), None, false, Some(0), None);
         }
@@ -2094,6 +2097,9 @@ fn parse_week_option(opt: &WeekOptionInput) -> (String, Option<String>, bool, Op
 
     let raw_kind = opt.kind.as_deref().unwrap_or("").trim();
     let low = raw_kind.to_lowercase();
+    if matches!(low.as_str(), "special_guidance" | "特別指導" | "特别指導") {
+        return ("special_guidance".into(), None, false, Some(0), None);
+    }
     let sp = opt.sp || low.contains("sp") || raw_kind.contains("ＳＰ");
     let stat = opt
         .stat
@@ -3142,7 +3148,12 @@ pub fn recommend_week_action(
                 }
                 score = sc;
             }
-            "consult" => {
+            // Preserve the earlier single-venue weeks. The generic status
+            // lacks card identities and cannot compare competing venues.
+            "consult" | "special_guidance" => {
+                if kind == "special_guidance" && options.iter().any(|o| parse_week_option(o).0 == "consult") {
+                    return Err(ProduceError::InvalidConfig("competing venues require a final visit forecast".into()));
+                }
                 let mut sc = if p_points >= params.consult_threshold {
                     let mut bonus = ((p_points - params.consult_threshold) as f64 * 0.45).min(80.0);
                     reasons.push(format!(

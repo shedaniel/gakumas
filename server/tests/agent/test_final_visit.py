@@ -1,0 +1,114 @@
+"""Desktop schedule regressions, with no live input or shared model writes."""
+import pytest
+
+from gk.agent import final_visit, produce
+from gk.exam import _rust
+from test_produce import _el, _view
+
+# Separate action boxes from 092213 steps 107 and 109. The rest of the
+# schedule is reconstructed. The archive has no complete scene for step 107.
+TRAIN = _el("button", "特别指導", .5111, .7281, .2093, .1323)
+SHOP = _el("button", "相談", .337, .7573, .0963, .099)
+REST = _el("button", "休む", .77, .81, .14, .05)
+BUDGET = _el("text", "445", .42, .08, .15, .035)
+
+
+def schedule(*tiles, budget=BUDGET, week="最終まで 1週"):
+    return _view(_el("text", week, .05, .04), _el("text", "32/45", .42, .04, .15, .035),
+                 _el("text", "Vo 1361", .08, .2), _el("text", "Da 928", .41, .2),
+                 _el("text", "Vi 2422", .72, .2), _el("text", "行動を選択してください", .33, .65),
+                 *([budget] if budget else []), *tiles)
+
+
+def state():
+    return produce.ProduceState(run_id="offline", idol="葛城リーリヤ【Agitato】", p_points=999,
+                                deck=["静かな意志+", "眠気"])
+
+
+def choice(monkeypatch, winner):
+    def evaluate(st, rest_available, deals):
+        assert st.p_points == 445 and st.stamina == 32 and rest_available
+        return {"winner": winner, "margin": 120, "margin_se": 5, "ranked": []}
+    monkeypatch.setattr(final_visit, "forecast", evaluate)
+    monkeypatch.setenv("GK_W17_FORECAST", "1")
+
+
+@pytest.mark.parametrize("winner,tile", [("consult", SHOP), ("special_guidance", TRAIN), ("rest", REST)])
+@pytest.mark.parametrize("reverse", [True, False])
+def test_final_visit_092213_both_orders_and_latched_confirmation(monkeypatch, winner, tile, reverse):
+    choice(monkeypatch, winner)
+    st = state()
+    opts = [TRAIN, SHOP, REST]
+    first = produce.scout_scene(schedule(*(opts[::-1] if reverse else opts)), st)
+    assert {o["kind"] for o in first["parsed"]["options"]} == {"consult", "special_guidance", "rest"}
+    assert first["planned_tap"]["point"] == list(tile.centre)
+    assert first["planned_tap"]["label"] == tile.text
+    wrong = SHOP if tile != SHOP else TRAIN
+    badge = lambda el: _el("text", "SELECT", el.centre[0] - .04, .87, .08, .03)
+    for extras in [[], [badge(wrong)], [badge(tile), badge(wrong)]]:
+        assert produce.scout_scene(schedule(*opts, *extras), st)["planned_tap"] is None
+    second = produce.scout_scene(schedule(*opts, badge(tile), budget=None), st)
+    assert second["recommendation"]["kind"] == "confirm_selected"
+    assert second["planned_tap"]["point"] == list(tile.centre)
+    # Step 109 used to rerank the still-visible schedule, choosing the other venue.
+    assert produce.scout_scene(schedule(SHOP, REST), st)["planned_tap"] is None
+    assert produce.scout_scene(schedule(*opts, badge(tile)), st)["planned_tap"] is None
+    assert st.rest_weeks == ([17] if winner == "rest" else [])
+
+
+def test_final_visit_no_guess_or_stale_budget(monkeypatch):
+    monkeypatch.setattr(final_visit, "forecast", lambda *_: pytest.fail("ambiguous state reached ranking"))
+    selected = _el("button", "特別指導", *TRAIN.box, state="selected")
+    for frame in (
+        schedule(SHOP, TRAIN, budget=None), schedule(SHOP, TRAIN, _el("text", "Pポイント 330")),
+        schedule(TRAIN), schedule(SHOP), schedule(SHOP, selected),
+        schedule(SHOP, TRAIN, _el("button", "相談", .05, .76, .1, .05)),
+        schedule(SHOP, _el("button", "特別指導", *SHOP.box)),
+        schedule(SHOP, TRAIN, week="行動を選択してください"),
+    ):
+        assert produce.scout_scene(frame, state())["planned_tap"] is None
+
+
+def test_final_visit_only_enabled_tile_and_early_training():
+    disabled = _el("button", "相談", *SHOP.box, state="dim")
+    assert produce.scout_scene(schedule(disabled, TRAIN), state())["planned_tap"]["label"] == TRAIN.text
+    early = produce.scout_scene(schedule(TRAIN, week="中間まで 1週"), state())
+    assert early["planned_tap"]["label"] == TRAIN.text
+    assert early["recommendation"]["kind"] == "special_guidance"
+    assert not early["recommendation"]["action"]["sp"]
+
+
+def test_final_visit_uncertain_opt_in_and_missing_extension(monkeypatch):
+    frame = schedule(SHOP, TRAIN, REST)
+    choice(monkeypatch, None)
+    assert produce.scout_scene(frame, state())["planned_tap"] is None
+    choice(monkeypatch, "consult")
+    monkeypatch.delenv("GK_W17_FORECAST")
+    report = produce.scout_scene(frame, state())
+    assert report["planned_tap"] is None and report["recommendation"]["winner"] == "consult"
+    monkeypatch.setenv("GK_W17_FORECAST", "1")
+    monkeypatch.delattr(_rust.load(), "produce_final_visit")
+    assert produce.scout_scene(frame, state())["planned_tap"] is None
+
+
+def test_final_visit_selected_state_needs_matching_pick_and_modal(monkeypatch):
+    choice(monkeypatch, "consult")
+    st = state()
+    produce.scout_scene(schedule(SHOP, TRAIN, REST), st)
+    wrong = _el("button", "特別指導", *TRAIN.box, state="selected")
+    assert produce.scout_scene(schedule(SHOP, wrong), st)["planned_tap"] is None
+    selected = _el("button", "相談", *SHOP.box, state="selected")
+    assert produce.scout_scene(schedule(selected, TRAIN), st)["planned_tap"]["label"] == SHOP.text
+    modal = _view(_el("text", "特別指導開始確認", .1, .62),
+                  _el("button", "キャンセル", .126, .875, .356, .062),
+                  _el("button", "開始する", .518, .875, .356, .062, state="primary"))
+    assert produce.scout_scene(modal, st)["planned_tap"] is None
+    exam = _view(_el("button", "最終試験", .3, .75, .4, .08, state="primary"))
+    assert produce.scout_scene(exam, st)["planned_tap"]["label"] == "最終試験"
+
+
+def test_final_visit_rejects_unanchored_rust_index_and_unknown_custom():
+    assert produce._week_option_from_rust(schedule(SHOP), {"element_index": 1000}) is None
+    st = state()
+    st.custom_cards = {"静かな意志+": {"picks": ["unreadable"]}}
+    assert produce.scout_scene(schedule(SHOP, TRAIN), st)["planned_tap"] is None

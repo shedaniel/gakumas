@@ -350,6 +350,10 @@ The step-4 setup fixture shows 25.0 / 28.5 / 18.0% beneath separate Vo, Da and V
 
 The linked January 2026 W8 and W17 screenshots in the [Mao ledger](../about/hajime-mao-ledger.md) and the December 12 Agitato W5 shop show four drinks and four cards. Sale labels include 50→35, 75→52, 100→70 and 110→77 across those images. The controlled replay takes the displayed sale amount directly. The earlier W17 pair shows another shelf and a spent refresh indicator. The guide describes throwing drinks away at W8. The images alone do not establish refresh cost, disposal cost, whether an immediately discarded drink triggers acquisition, or the rule for generating future stock. The December master sets the normal drink capacity to three. The four-drink maximum and the stamina recovery field in ProduceSetting do not authorize a fourth slot or a shop refresh.
 
+### W17 schedule transitions
+
+The 20261212-092213 JSON history records 特别指導 as `consult` at step 107, SELECT at 108 and a new 相談 proposal at 109, all at 445 P. Guard entries 68–72 show the final countdown, the training hub exit and a warning about remaining customizable cards. The 20261210-185004 and 235505 histories also show 相談 → SELECT → 相談 at steps 47–49. A lingering schedule after confirmation is poor evidence for a new choice. These logs save individual action boxes and short summaries. Combining 107 and 109 tests parsing in either order but cannot establish that both titles were readable on one frame. A remembered P balance or a detached SELECT badge is insufficient to authorize a new decision.
+
 ### January Legend video evidence
 
 [愛幸P’s recording](../about/hajime-video-ledger.md) cuts from a different memory preview into play. The opening stats and growth on the schedule agree with the winning run's growth rates. Reading the lesson counter during the growth animation undercounts the reward. The settled three-line reward reproduces all 15 gains with per-subject flooring. The final award changed from 120 per stat in the January data to 160 by May 16, which accounts for a 252-point difference in evaluation on a first-place finish.

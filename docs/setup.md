@@ -229,6 +229,25 @@ This replays a formation estimate. See [deck review](../about/produce-deck-revie
 
 **Exclusive final-week visit.** From the repository root run `GK_DATA="$PWD/data" nice -n 15 cargo test --locked -j 1 -p gk-produce --lib final_visit -- --include-ignored --nocapture --test-threads=1`. Requires the same rules, master extracts including `customs.json`, and `$GK_DATA/models/q_v2.npz`. The offline test fixes the reconstructed deck, 445 P, stats and items from the [Agitato review](../about/hajime-legend-comparison.md), prices purchases on four deals and prints receipts with a 64-deal evaluation starting at 12190000. Only this test executes the old double visit for comparison. Use the archived 20261212-092213 run's W17 guard audit for the actual no-purchase evidence.
 
+### Desktop week 17 offline
+
+From the repository root, use the installed server environment, compiled rules, pinned Legend extract, `customs.json`, card index and `data/models/q_v2.npz`. Restore `data/produce/runs/20261212-092213-*Agitato*.json` and `data/produce/reviews/20261212-175135.stage.json` for the last command. The following subshell uses an isolated optimized debug build. It never installs the extension or starts a service.
+
+```sh
+(
+  set -e
+  export CARGO_TARGET_DIR="$(mktemp -d)" GK_DATA="$PWD/data"
+  export CARGO_PROFILE_DEV_OPT_LEVEL=2 CARGO_PROFILE_DEV_DEBUG=0
+  export GK_PY_SO="$CARGO_TARGET_DIR/debug/libgk_py.so"
+  cargo build --locked -j 2 -p gk-py
+  cargo test --locked -j 2 -p gk-produce --lib --test screen_tests -- final_visit --include-ignored --test-threads=1
+  PYTHONPATH="$PWD/server:$(server/.venv/bin/python -c 'import site; print(site.getsitepackages()[0])')" uv run --no-project --with pytest -- python -m pytest -q server/tests/agent/test_final_visit.py server/tests/agent/test_selected_schedule.py
+  server/.venv/bin/python tools/agent/final_visit.py
+)
+```
+
+The [audit](../tools/agent/final_visit.py) combines two saved action boxes, then checks a partial inventory using the later stage drinks, the archived 17 cards, service-count sensitivity and a zero budget. Allow several seconds. For compatibility verification set `GK_PY_SO` to an older extension and run the audit only. It should report two withheld taps. With the new binding, the ordinary two-venue decision reports estimates and waits by default. Only `GK_W17_FORECAST=1` in the actions process permits a clear forecast to select a venue. Unset it to return to reporting only. Existing guard and no-tap stop rules still apply. A sole enabled tile with the other visibly disabled needs no forecast. No active setting change is required for the offline checks.
+
 **Card rewards and redraws (simulator only).** For matched runs, build the `produce_sim` binary as above and keep seed, model, loadout, rollouts and `--card-rewards` the same. Compare `--offer-rerolls 0` (default) and `--offer-rerolls 5`. The latter is an experimental budget based on displayed counts. Add `--dump /tmp/produce-redraws.jsonl` to inspect `offer_rerolls`. Redraw pricing adds up to eight sampled pages per eligible offer and costs more CPU. Use `--card-rewards observed` (default) for no free decline on 活動支給 and the Challenge class bonus, `legacy` to restore the old allowance skip for archived controls, or `mandatory` to also require taking cards on unverified ordinary pages. The Agitato paired example pins `legacy` to keep the earlier results reproducible. For the focused budget tests run `cargo test --locked -j 1 -p gk-produce --lib reroll_budget`.
 
 **Textbook check (offline).** Use `cargo test --locked -j 1 -p gk-produce --lib textbook` to verify the three subjects and the mirror tradeoff. Run `GK_DATA="$PWD/data" nice -n 15 server/.venv/bin/python tools/exam/agitato_textbook.py` with the installed rules, model, `$GK_DATA/master/items.json`, `$GK_DATA/master/produce_hajime_legend.json` and dated `$GK_DATA/road/traces/*Agitato*1797064890.{config.json,jsonl}`. It compares 512 matched W4 battle deals starting at seed 12170000, configurable with `--deals` and `--seed`. This isolates the cap and battle score effect before growth, item triggers and exam results.

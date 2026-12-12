@@ -560,7 +560,7 @@ fn test_parse_week_status_counters_stats_and_actions() {
     assert_eq!(ws.options[0].kind, "lesson");
     assert_eq!(ws.options[0].stat.as_deref(), Some("vo"));
     assert!(ws.options[0].sp);
-    assert_eq!(ws.options[1].kind, "consult");
+    assert_eq!(ws.options[1].kind, "special_guidance");
     assert_eq!(ws.options[2].kind, "rest");
 
     // "明日は最終試験" & "明日は中間試験"
@@ -2765,4 +2765,33 @@ fn reroll_dialog_is_an_offer_even_when_it_mentions_obtainable_cards() {
     items[0].text = "所持メモリー".to_string();
     items[3].text = "決定".to_string();
     assert_eq!(inspect(&items).setup_step.as_deref(), Some("memory_picker"));
+}
+
+#[test]
+fn final_visit_preserves_distinct_targets_and_requires_anchored_budget() {
+    let mut items = vec![
+        el("text", "最終まで 1週", 0.03, 0.04, 0.2, 0.04),
+        el("text", "32/45", 0.42, 0.04, 0.15, 0.035),
+        el("text", "445", 0.42, 0.08, 0.15, 0.035),
+        el("button", "特别指導", 0.5111, 0.7281, 0.2093, 0.1323),
+        el("button", "相談", 0.337, 0.7573, 0.0963, 0.099),
+        el("text", "先生に相談して、準備を整えてみませんか？", 0.3, 0.4, 0.4, 0.05),
+        el("text", "特別指導開始確認", 0.05, 0.55, 0.3, 0.04),
+    ];
+    for _ in 0..2 {
+        let ws = parse_week_status(&items, 18, 10);
+        assert_eq!(ws.p_points, Some(445));
+        assert_eq!(ws.options.len(), 2);
+        for opt in &ws.options {
+            let label = &items[opt.element_index].text;
+            assert_eq!(opt.kind, if label == "相談" { "consult" } else { "special_guidance" });
+            assert_eq!(opt.stamina_cost, Some(0));
+            assert!(!opt.sp);
+        }
+        items.reverse();
+    }
+    items.push(el("text", "550", 0.45, 0.09, 0.15, 0.035));
+    assert_eq!(parse_week_status(&items, 18, 10).p_points, None);
+    items.remove(1);
+    assert_eq!(parse_week_status(&items, 18, 10).p_points, None);
 }

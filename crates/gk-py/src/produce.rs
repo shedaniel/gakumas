@@ -654,6 +654,29 @@ pub fn produce_eval_deck<'py>(
     Ok(d.unbind())
 }
 
+/// Price only the public services at the two visible W17 venues.
+#[pyfunction]
+#[pyo3(signature = (master_dir, rules_dir, observation_json, deals=16, seed=12180000, model=None))]
+pub fn produce_final_visit<'py>(
+    py: Python<'py>,
+    master_dir: &str,
+    rules_dir: &str,
+    observation_json: &str,
+    deals: usize,
+    seed: u64,
+    model: Option<&PyDistillModel>,
+) -> PyResult<Py<PyAny>> {
+    use gk_produce::sim::{final_visit, ProduceSimEnv};
+    let obs = serde_json::from_str(observation_json)
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let model = model.map(|m| Arc::clone(&m.inner));
+    let result = py.allow_threads(move || {
+        let env = ProduceSimEnv::load(master_dir, rules_dir)?;
+        final_visit::forecast(&env, obs, model.as_deref(), deals, seed)
+    }).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    to_py_json(py, &result)
+}
+
 /// One final retry's expected evaluation, including both improvements and losses.
 #[pyfunction]
 #[pyo3(signature = (lib, spec_json, observed_json, deals=24, seed0=12300000, workers=4, model=None, master=None))]

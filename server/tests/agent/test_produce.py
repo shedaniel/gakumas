@@ -323,7 +323,7 @@ def test_parse_week_status_low_stamina_recommends_rest_and_legend_lesson():
     ws = produce.parse_week_status(low_hp)
     assert ws.week == 6
     assert any(o.sp and o.stat == "vo" for o in ws.options)
-    assert any(o.kind == "consult" and "特別指導" in o.label for o in ws.options)
+    assert any(o.kind == "special_guidance" and "特別指導" in o.label for o in ws.options)
 
     rep = produce.scout_scene(low_hp)
     assert rep["recommendation"]["kind"] == "rest"
@@ -1934,7 +1934,7 @@ def test_live_consult_upgrade_delete_pickers_and_tokubetsu_shido():
         _el("text", "行動を選択してください", 0.344, 0.666, 0.311, 0.021),
         _el("text", "特别指導", 0.426, 0.828, 0.148, 0.029),
     )
-    assert produce.parse_week_status(w9).options[0].kind == "consult"
+    assert produce.parse_week_status(w9).options[0].kind == "special_guidance"
 
     toku_confirm = _view(
         _el("text", "特別指導開始確認", 0.1, 0.62),

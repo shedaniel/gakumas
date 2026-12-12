@@ -1,0 +1,107 @@
+"""Guard the one W17 venue selection across desktop frames."""
+from __future__ import annotations
+
+import json
+import os
+from typing import TYPE_CHECKING, Any
+
+from gk.agent.scene import View, norm
+from gk.exam import _rust, master, produce_master, rulelang
+
+if TYPE_CHECKING:
+    from gk.agent.produce import ProduceState, WeekStatus
+
+VENUES = {"consult", "special_guidance"}
+LABELS = {"相談": "consult", "特別指導": "special_guidance", "休む": "rest"}
+
+
+def forecast(st: ProduceState, rest_available: bool, deals: int, *, seed: int = 12180000) -> dict:
+    if problem := produce_master.stale(produce_master.load_hajime_legend()):
+        raise ValueError(problem)
+    model = _rust.resolve_policy_model(None, all_plans=True)
+    if model is None:
+        raise ValueError("missing rollout model")
+    obs = {
+        "idol": st.idol, "stats": st.stats, "stamina": st.stamina, "max_stamina": st.max_stamina,
+        "p_points": st.p_points, "deck": st.deck, "drinks": st.drinks, "items": st.items,
+        "challenge_items": st.challenge_items(), "challenge_triggers": st.challenge_triggers,
+        "custom_picks": {k: record.get("pick_counts") for k, record in st.custom_cards.items()},
+        "upgrade_count": st.consult_upgrade_count, "delete_count": st.consult_delete_count,
+        "rest_available": rest_available,
+    }
+    return _rust.load().produce_final_visit(
+        str(master.master_dir()), str(rulelang.rules_dir()), json.dumps(obs, ensure_ascii=False),
+        deals=deals, seed=seed, model=model,
+    )
+
+
+def plan(v: View, st: ProduceState, ws: WeekStatus, report: dict[str, Any], deals: int) -> None:
+    """Bind a forecast only to today's visible tile. Never reselect on a settling frame."""
+    def hold(reason: str) -> None:
+        report["recommendation"] = {"kind": "wait_visit", "reason": reason}
+
+    if ws.week != 17 or st.week != 17 or ws.phase != "final":
+        return hold("unverified final visit week")
+    if st.final_visit_confirmed:
+        return hold("waiting for confirmed visit to open")
+
+    if not hasattr(_rust.load(), "produce_final_visit"):
+        return hold("W17 requires updated gk-py")
+
+    tiles = {}
+    for opt in ws.options:
+        x, y, w, h = opt.box
+        if (opt.kind != LABELS.get(norm(opt.el.text).replace("别", "別"))
+                or opt.kind in tiles or not (0 <= x < x + w <= 1 and 0 <= y < y + h <= 1)):
+            return hold("ambiguous final visit labels")
+        for other in tiles.values():
+            a, b, c, d = other.box
+            if x < a + c and a < x + w and y < b + d and b < y + h:
+                return hold("overlapping schedule targets")
+        tiles[opt.kind] = opt
+    active = {k: o for k, o in tiles.items() if o.el.state != "dim"}
+    if not st.rests_left() or (ws.stamina is not None and ws.stamina == ws.max_stamina):
+        active.pop("rest", None)
+    badges = [e for e in v.elements if norm(e.text) in ("SELECT", "SELEC", "選択中")]
+    selected = {k for k, o in tiles.items() if o.el.state == "selected"}
+    if badges:
+        badge = badges[0]
+        matches = {k for k, o in active.items() if o.box[0] <= badge.centre[0] <= o.box[0] + o.box[2]
+                   and 0 <= badge.centre[1] - o.point[1] <= 4 * max(o.box[3], badge.box[3])}
+        if len(badges) != 1 or badge.state == "dim" or len(matches) != 1 or (selected and selected != matches):
+            return hold("unverified schedule badge")
+        selected = matches
+
+    if st.final_visit_pick or selected:
+        if not st.final_visit_pick or selected != {st.final_visit_pick} or st.final_visit_pick not in active:
+            return hold("waiting for matching venue selection")
+        opt = active[st.final_visit_pick]
+        st.final_visit_confirmed = True
+        st.note_rest(opt.kind)
+        reason = f"confirm schedule action ({opt.label}, 2nd tap)"
+        report["recommendation"] = {"kind": "confirm_selected", "action": opt.to_pick_dict(), "reason": reason}
+    else:
+        if not VENUES.issubset(tiles) or not (VENUES & active.keys()):
+            return hold("missing final visit anchor")
+        if len(active) == 1:
+            opt = next(iter(active.values()))
+            reason = "only enabled schedule tile"
+            report["recommendation"] = {"kind": opt.kind, "action": opt.to_pick_dict(), "reason": reason}
+        else:
+            if (not VENUES.issubset(active) or ws.p_points is None or ws.stamina is None
+                    or ws.max_stamina is None or ws.stats != st.stats or st.stats_suspect):
+                return hold("incomplete final visit evidence")
+            try:
+                result = forecast(st, "rest" in active, deals)
+            except (ValueError, TypeError, AttributeError, OSError, RuntimeError) as exc:
+                return hold(f"final visit forecast unavailable ({exc})")
+            winner = result["winner"]
+            if winner not in active or os.getenv("GK_W17_FORECAST") != "1":
+                hold("uncertain final visit" if winner is None else "final visit forecast only")
+                report["recommendation"].update(result)
+                return
+            opt = active[winner]
+            reason = f"paired final evaluation lead {result['margin']:+.1f} ± {result['margin_se']:.1f} SE"
+            report["recommendation"] = {**result, "kind": winner, "action": opt.to_pick_dict(), "reason": reason}
+        st.final_visit_pick = opt.kind
+    report["planned_tap"] = {"label": opt.el.text, "point": list(opt.el.centre), "reason": reason}

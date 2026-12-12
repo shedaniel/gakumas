@@ -42,6 +42,7 @@ from gk.agent.produce_guard import (
     card_reroll_allowed,
 )
 from gk.agent.scene import El, View, fix_ocr, like, norm
+from gk.agent import final_visit
 from gk.exam import _rust, customs, produce_master, produce_pick, resolve, rulelang
 from gk.proto import envelope
 
@@ -1224,7 +1225,7 @@ def classify_produce_screen(
 @dataclass
 class WeekOption:
     """One actionable weekly schedule option with tap target coordinates."""
-    kind: str  # lesson, oikomi, rest, consult, allowance, outing, class, exam
+    kind: str  # lesson, oikomi, rest, consult, special_guidance, allowance, outing, class, exam
     stat: str | None  # vo, da, vi, or None
     sp: bool
     label: str
@@ -1334,18 +1335,13 @@ class WeekStatus:
         return next((o for o in self.options if o.kind == "exam"), None)
 
 
-def _week_option_from_rust(v: View, raw: Mapping[str, Any]) -> WeekOption:
+def _week_option_from_rust(v: View, raw: Mapping[str, Any]) -> WeekOption | None:
     idx = raw.get("element_index")
-    if isinstance(idx, int) and 0 <= idx < len(v.elements):
-        el = v.elements[idx]
-        box = el.box
-        point = el.centre
-    else:
-        bx = raw.get("box_xywh") or (0.1, 0.1, 0.3, 0.04)
-        box = (float(bx[0]), float(bx[1]), float(bx[2]), float(bx[3]))
-        pt = raw.get("point") or (box[0] + box[2] / 2.0, box[1] + box[3] / 2.0)
-        point = (float(pt[0]), float(pt[1]))
-        el = El(kind="button", box=box, text=str(raw.get("label") or ""))
+    if not isinstance(idx, int) or not 0 <= idx < len(v.elements):
+        return None
+    el = v.elements[idx]
+    box = el.box
+    point = el.centre
     return WeekOption(
         kind=str(raw["kind"]),
         stat=raw.get("stat"),
@@ -1384,7 +1380,7 @@ def parse_week_status(
             "da": int(raw_stats["da"]) if raw_stats.get("da") is not None else None,
             "vi": int(raw_stats["vi"]) if raw_stats.get("vi") is not None else None,
         },
-        options=[_week_option_from_rust(v, opt) for opt in (raw.get("options") or ())],
+        options=[o for opt in raw.get("options") or () if (o := _week_option_from_rust(v, opt))],
         next_is_oikomi=bool(raw.get("next_is_oikomi", False)),
         next_is_exam=bool(raw.get("next_is_exam", False)),
     )
@@ -2034,6 +2030,8 @@ class ProduceState:
     # One-use evidence for the very next frame. Never restored across sessions.
     pending_reroll: tuple[float, int | None] | None = None
     last_week_pick: dict[str, Any] | None = None
+    final_visit_pick: str | None = None
+    final_visit_confirmed: bool = False
     restored_shop: dict[str, Any] | None = None
     pending_delete: tuple[str, str, float] | None = None  # target, expected next control, scene timestamp
     last_change_pick_base: str | None = None
@@ -3734,6 +3732,15 @@ def scout_scene(
         result["parsed"] = ws.to_dict()
         if st.growth_reading:
             result["parsed"]["growth_reading"] = growth.validated(st.growth_reading, st.idol)
+        kinds = {o.kind for o in ws.options}
+        if st.difficulty == "legend" and st.total_weeks == 18 and (
+            final_visit.VENUES.issubset(kinds)
+            or (st.final_visit_pick and kinds != {"exam"})
+            or (17 in (prev_week, st.week) and (kinds & final_visit.VENUES or kinds <= {"rest"}))
+            or (ws.week is None and kinds & final_visit.VENUES)
+        ):
+            final_visit.plan(v, st, ws, result, deals)
+            return result
         exam_opt = ws.exam_option()
         if exam_opt is not None:
             st.last_week_pick = None
@@ -4668,6 +4675,11 @@ def scout_scene(
 
     if info.kind == "setup_modal":
         modal_title = info.cues[0] if info.cues else ""
+        if (st.final_visit_pick or st.week == 17) and modal_title in ("相談開始確認", "特別指導開始確認"):
+            if final_visit.LABELS[modal_title.removesuffix("開始確認")] != st.final_visit_pick:
+                result["recommendation"] = {"kind": "wait_visit", "reason": "conflicting visit confirmation"}
+                return result
+            st.final_visit_confirmed = True
         is_detail_modal = modal_title in ("スキルカード詳細", "Pドリンク詳細", "Pアイテム詳細", "編成詳細")
         is_turn_end_modal = modal_title in _TURN_END_MODAL_TITLES
         is_retry_confirm_modal = modal_title == _RETRY_CONFIRM_MODAL_TITLE

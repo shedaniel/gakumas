@@ -8,6 +8,8 @@
 
 #[path = "shop_replay.rs"]
 pub mod shop_replay;
+#[path = "final_visit.rs"]
+pub mod final_visit;
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -3700,6 +3702,11 @@ self.lesson_stat = Some(chosen_idx);
     /// Price the visit on independent, matched final deals. The midterm
     /// contribution is already fixed and its stat bonus is in self.stats.
     fn visit_value(&self, week: u32, opts: RolloutOptions) -> Result<f64, ProduceError> {
+        let values = self.visit_samples(week, opts)?;
+        Ok(values.iter().sum::<f64>() / values.len() as f64)
+    }
+
+    fn visit_samples(&self, week: u32, opts: RolloutOptions) -> Result<Vec<f64>, ProduceError> {
         let exam = self.env.master.exam_spec("final", Some(&self.info.id), None, None)
             .ok_or_else(|| ProduceError::InvalidConfig("missing final exam".into()))?;
         let scores = crate::pick::eval_deck(
@@ -3708,12 +3715,11 @@ self.lesson_stat = Some(chosen_idx);
         )?.scores;
         let mut rng = Rng::seed_from_u64(mix_seed(opts.seed0, week as u64, 113));
         let rival_mult = self.triggers.rival_mult(&self.challenge);
-        let total: f64 = scores.iter().map(|&score| {
+        Ok(scores.iter().map(|&score| {
             let score = score.round() as i64;
             let (rank, _) = rank_against_rivals(score, &exam, rival_mult, &mut rng);
             crate::rating::eval_legend_pre_bonus(self.stats, 0, 0, score, rank).total as f64
-        }).sum();
-        Ok(total / scores.len() as f64)
+        }).collect())
     }
 
     /// Both buttons consume the same weekly slot. Forecast guaranteed
