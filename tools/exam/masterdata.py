@@ -82,7 +82,8 @@ TABLES = ("ExamSetting", "Tower", "ProduceExamGimmickEffectGroup", "ProduceExamB
           "SupportCard", "SupportCardBonus", "SupportCardLevel", "SupportCardLevelLimit",
           "SupportCardProduceSkillFilter", "SupportCardProduceSkillLevelVocal", "SupportCardProduceSkillLevelDance",
           "SupportCardProduceSkillLevelVisual", "SupportCardProduceSkillLevelAssist", "ProduceEventSupportCard",
-          "ProduceSkill", "MemoryAbility", "MemoryGift", "MemoryTag")
+          "ProduceSkill", "MemoryAbility", "MemoryGift", "MemoryTag",
+          "ProduceChallengeSlot", "ProduceItemChallengeGroup")
 PLANS = {"ProducePlanType_Common": "フリー", "ProducePlanType_Plan1": "センス", "ProducePlanType_Plan2": "ロジック",
          "ProducePlanType_Plan3": "アノマリー"}
 EXAM_EFFECT_FAMILIES = {
@@ -616,6 +617,22 @@ def produce_hajime_legend(tables: dict[str, list]) -> dict:
         fam, _ = EXAM_EFFECT_FAMILIES.get(r.get("examEffectType", ""), (r.get("examEffectType", ""), ""))
         legend_cards[fam] = [{"id": cid, "name": card_names.get(cid, cid)} for cid in (r.get("produceCardIds") or [])]
 
+    # Challenge P-item slots: per exam family, the three slots each take only their own group's items
+    # (ProduceChallengeSlot.number → ProduceItemChallengeGroup), with the item's 通常・SPレッスン上限 +N.
+    challenge_groups: dict[str, list[dict]] = {}
+    for r in tables.get("ProduceItemChallengeGroup") or []:
+        if r.get("produceItemId"):
+            challenge_groups.setdefault(r["id"], []).append(
+                {"id": r["produceItemId"], "name": item_names.get(r["produceItemId"], r["produceItemId"]),
+                 "lesson_limit_up": r.get("lessonLimitUpScore", 0)})
+    challenge_slots: dict[str, list[dict]] = {}
+    for r in sorted(tables.get("ProduceChallengeSlot") or [], key=lambda x: (x["id"], x.get("number", 0))):
+        if r.get("produceId") != HAJIME_LEGEND_ID:
+            continue
+        fam = r["id"].removeprefix("challenge_slot-exam_")
+        challenge_slots.setdefault(fam, []).append(
+            {"number": r.get("number", 0), "items": challenge_groups.get(r.get("produceItemChallengeGroupId", ""), [])})
+
     scenario = {
         "id": p6["id"],
         "group_id": HAJIME_GROUP_ID,
@@ -645,6 +662,7 @@ def produce_hajime_legend(tables: dict[str, list]) -> dict:
         },
         "rank_thresholds": rank_thresholds,
         "legend_cards": legend_cards,
+        "challenge_slots": challenge_slots,
     }
 
     schedule = [
