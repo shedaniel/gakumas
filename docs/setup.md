@@ -839,3 +839,7 @@ Use the same release and Python replay command as for the first debit above. Inc
 ### Check individual training copies
 
 After a coordinated `cargo build --release --offline --locked -j 2 -p gk-py -p gk-produce --lib --bin produce_sim` from the root, verify that the extension exposes `CUSTOM_INSTANCES`. In `server/`, run `GK_RUST_WORKERS=1 uv run --no-sync --with pytest --with httpx2 -- python -m pytest -q tests/agent/test_training_instances.py tests/agent/test_exam_checkpoint.py tests/agent/test_road_resume.py tests/agent/test_final_retry.py tests/exam/test_traces.py`. Use the matching `data/master/customs.json`. Tests covering the local 174250 archive skip when it is absent. The repeatable fixture covers a mixed pair and a base copy, reversed hand order and rejection of changed levels, unexpected effects, invalid slots or a changed HUD. Keep the action process on its verified Python and Rust versions as a unit.
+
+### Replay a retained final level
+
+Use `crates/gk-produce/tests/fixtures/training-retained.json` and the debit checks above. Local snapshots `data/produce/reviews/20261212-w17third.{jpg,json}` and `20261212-w17thirdreceipt.{jpg,json}` retain the two observed stages. The shared library and the desktop must both support the typed receipt. A controller running the earlier guard must stay paused on this presentation. Never add a synthesized HUD amount to the observed receipt.

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from gk.agent import training
 from gk.agent.scene import norm
-from gk.exam import resolve
+from gk.exam import resolve, _rust
 
 
 HEADER = "カスタマイズ実行確認"
@@ -17,6 +17,45 @@ def present(view):
 def _only(view, text):
     hits = [e for e in view.elements if norm(e.text) == text]
     return hits[0] if len(hits) == 1 else None
+
+
+def typed_guard():
+    return hasattr(_rust.load(), "guard_check_training")
+
+
+def automatic_preview(state):
+    """Retained selection with linked receipt and matching level on the original slot."""
+    name = state.tokubetsu_target_card
+    if not name or not training.confirmed_copy(state, name):
+        return False
+    if state.tokubetsu_selected_slot != state.custom_card_slots[name]:
+        return False
+    actions = [e for e in (*state.prior_history, *state.history) if e.get("planned_tap")]
+    if len(actions) < 3:
+        return False
+    paid, ack, opened = actions[-3:]
+    before, proof, proposed = [(row.get("recommendation") or {}).get("best") or {}
+                                for row in (paid, ack, opened)]
+    if any(row.get("week") != state.week or row.get("screen") != "consult" for row in (paid, ack, opened)):
+        return False
+    if (before.get("kind") != "confirm_customize" or proof.get("kind") != "ack_custom_receipt"
+            or proposed.get("kind") != "tap_customize_confirm" or proposed.get("automatic_preview") is not True
+            or any(event.get("target") != name for event in (before, proof, proposed))
+            or norm(ack["planned_tap"].get("label","")) != norm(name + SUCCESS_SUFFIX)
+            or any(norm(event["planned_tap"].get("label","")) != "実行する" for event in (paid, opened))
+            or before.get("variant") != state.custom_cards[name] or type(before.get("cost")) is not int
+            or before["cost"] <= 0 or paid.get("p_points") != state.p_points + before["cost"]
+            or proof.get("cost") != before["cost"] or proof.get("balance") != state.p_points
+            or opened.get("p_points") != state.p_points or proposed.get("cost") != state.tokubetsu_pending_cost
+            or proposed.get("variant") != state.tokubetsu_pending_variant
+            or before.get("option") != proposed.get("option")
+            or proposed.get("option") != state.tokubetsu_target_option):
+        return False
+    step = quoted_step(state)
+    idx = step["option_index"]
+    levels = state.custom_cards[name].get("pick_counts") or []
+    return (idx < len(levels) and levels[idx] > 0 and
+            [v + int(i == idx) for i,v in enumerate(levels)] == step["record"]["pick_counts"])
 
 
 def verify(view, state, option, frame):
@@ -36,7 +75,7 @@ def verify(view, state, option, frame):
         return None
     if (execute.kind != "button" or execute.state != "primary"
             or not ((effect.kind == "button" and effect.state == "primary")
-                    or (cost == 40 and effect.kind == "text" and not effect.state))
+                    or ((cost == 40 or typed_guard()) and effect.kind == "text" and not effect.state))
             or not header.centre[1] < prompt.centre[1] < effect.centre[1] < title.centre[1]
             < arrow.centre[1] < execute.centre[1]):
         return None
@@ -50,7 +89,10 @@ def verify(view, state, option, frame):
             and prompt.centre[1] < e.centre[1] < title.centre[1] and effect.box[0] <= e.centre[0] <= effect.box[0]+effect.box[2]]
     amounts = sorted((e for e in view.elements if norm(e.text).isdigit()
                       and abs(e.centre[1]-arrow.centre[1]) < arrow.box[3]/2), key=lambda e:e.centre[0])
-    if (fees != [str(cost)] or not _only(view, f"-{cost}") or len(amounts) != 2
+    signed = [e for e in view.elements if norm(e.text).startswith(("-", "−"))]
+    debit = _only(view, f"-{cost}")
+    retained = (not signed and typed_guard() and automatic_preview(state))
+    if (fees != [str(cost)] or not (debit or retained) or len(amounts) != 2
             or not amounts[0].centre[0] < arrow.centre[0] < amounts[1].centre[0]
             or [norm(e.text) for e in amounts] != [str(state.p_points), str(state.p_points-cost)]):
         return None
@@ -121,10 +163,14 @@ async def plan(run, view, state, report):
         option=step["option_label"], variant=step["record"], cost=step["cost"],
         reason="verified training card, price, effect and balance"), "options":[]}
     reason = f"confirm verified training at {step['cost']}P"
-    if step["cost"] == 40:
+    if step["cost"] == 40 or typed_guard():
         levels = ",".join(map(str, step["record"]["pick_counts"]))
         reason += f" {state.tokubetsu_target_card} {step['option_label']} {levels}"
     report["planned_tap"] = {"label": execute.text, "point":list(execute.centre), "reason":reason}
+    if typed_guard():
+        state.training_execution = (view.ts, execute.centre, reason)
+        if automatic_preview(state):
+            report["recommendation"]["best"]["automatic_preview"] = True
     return report
 
 
@@ -157,8 +203,14 @@ def collect(view, state):
             or state.p_points not in (before, before-cost)):
         return wait()
     line = _only(view, norm(name + SUCCESS_SUFFIX))
-    if (not line or line.kind != "text" or not _only(view, f"-{cost}")
-            or not _only(view, str(before)) or not decision.get("option")
+    signed = [norm(e.text) for e in view.elements if norm(e.text).startswith(("-", "−"))]
+    retained = (not signed and decision.get("automatic_preview") and len(actions) >= 2
+                and actions[-2]["recommendation"]["best"].get("automatic_preview")
+                and actions[-2]["recommendation"]["best"].get("variant") == decision["variant"]
+                and actions[-2]["recommendation"]["best"].get("target") == name)
+    if (not line or line.kind != "text" or not (retained or signed == [f"-{cost}"])
+            or not (_only(view, str(before)) or (retained and _only(view, str(before-cost))))
+            or not decision.get("option")
             or any(e.kind=="button" and e.state=="primary" and norm(e.text)=="実行する" for e in view.elements)):
         return wait()
     state.custom_receipts[name] = {"variant":dict(decision["variant"]), "slot":list(state.custom_card_slots[name]),

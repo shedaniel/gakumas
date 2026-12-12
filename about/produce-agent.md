@@ -217,3 +217,5 @@ The agent follows the chosen card and price across the shop, card picker and pay
 ### More than one improvement on a training card
 
 One improvement can leave the same card open for another level. The agent confirms the success message and compares the next options with keeping the improved card. Other copies stay unchanged. When the per-card limit is reached, it checks the list again for another eligible card. A new purchase still needs a recognized price and result.
+
+When training leaves the last effect selected, the agent checks the existing upgrade, the next price, the resulting card and the remaining points again. It samples more deals when deciding whether a further level is worthwhile, since the score difference can be small.

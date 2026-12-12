@@ -126,3 +126,7 @@ The stateless tap guard has no master catalog or copy history. Limit the new rec
 ### Repeated training options
 
 A subsequent level must beat the actual current version on matching deals. The candidate for keeping that version is scored on one representative copy of the name, the same copy as the proposed effect. The two deltas against an unmodified card are subtracted. The original win rate compares against a different baseline, so it is omitted here. The live controller permits a second card preview but cannot confirm its charge without a supported receipt. That restriction can leave P unused. It comes from verified transaction coverage and does not assert that an unsupported card is less valuable. Review real and contradictory receipts with the Rust guard and the replay suite before extending the supported set.
+
+### Sampling repeated training gains
+
+The minimum for comparing a new level against a previously customized copy is 512 matched deals. In the W17 snapshot with a confirmed 70 P effect, 128 samples of the updated single-copy evaluator favored 集中+ by 87 points. At 256 and 512, 好調+ led by 104 and 106. The floor reduces disagreement on small incremental gains and costs extra scoring time. It cannot prove a particular effect is stronger. The same floor applies to menu choice and revalidation. Validate it on additional campaigns by comparing the same candidate set at higher sample counts and reporting latency and held-out agreement.

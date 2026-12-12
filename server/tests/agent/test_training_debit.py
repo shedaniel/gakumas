@@ -210,3 +210,63 @@ def test_repeat_ranks_only_one_changed_copy_against_keeping_current(monkeypatch,
         assert result[0]["record"]["pick_counts"]==[0,1,1] and result[1]==400
     else:
         assert result is None
+
+
+def retained():
+    st = level_one()
+    name = st.tokubetsu_target_card
+    prior = next(step for step in p._training_steps(name,st) if step["option_label"]=="好調+")
+    st.custom_cards[name] = prior["record"]
+    st.custom_receipts[name]["variant"] = prior["record"]
+    st.p_points = 160
+    next_level = next(step for step in p._training_steps(name,st) if step["option_label"]=="好調+")
+    st.tokubetsu_pending_variant = next_level["record"]
+    st.tokubetsu_target_option = next_level["option_label"]
+    st.tokubetsu_pending_cost = next_level["cost"]
+    def action(kind, label, points, **fields):
+        return {"week":17,"screen":"consult","planned_tap":{"label":label},"p_points":points,
+                "recommendation":{"best":{"kind":kind,"target":name,"cost":40,**fields}}}
+    st.prior_history=[
+        action("confirm_customize","実行する",200,option="好調+",variant=prior["record"]),
+        action("ack_custom_receipt",name+"をカスタマイズしました",160,balance=160),
+        action("tap_customize_confirm","実行する",160,option="好調+",variant=next_level["record"],automatic_preview=True)]
+    return st,next_level
+
+
+@pytest.mark.parametrize("invalid",["different_slot","other_card","lost_ack","changed_effect","stale",
+                                   "unsigned_unsupported","missing_flag","other_option","repeated",None])
+def test_retained_preview_requires_verified_chain(monkeypatch,invalid):
+    st,step=retained()
+    rows=json.loads((ROOT/"crates/gk-produce/tests/fixtures/training-retained.json").read_text())
+    view=p._as_view({"elements":[dict(row,box=row["box_xywh"],**{"class":"card"}) for row in rows],"ts":120})
+    monkeypatch.setattr(debit.training,"tile_evidence",lambda *_:(True,False))
+    monkeypatch.setattr(debit,"typed_guard",lambda:invalid!="unsigned_unsupported")
+    if invalid=="different_slot":
+        st.tokubetsu_selected_slot=[5,6]
+    if invalid=="other_card":
+        st.prior_history[1]["recommendation"]["best"]["target"]="存在感+"
+    if invalid=="lost_ack":
+        del st.prior_history[1]
+    if invalid=="changed_effect":
+        view.elements=[replace(e,text="好調5ターン") if e.text=="好調6ターン" else e for e in view.elements]
+    if invalid=="stale":
+        st.prior_history[0]["p_points"]=270
+    if invalid=="missing_flag":
+        st.prior_history[-1]["recommendation"]["best"].pop("automatic_preview")
+    if invalid=="other_option":
+        st.prior_history[0]["recommendation"]["best"]["option"]="集中+"
+    if invalid=="repeated":
+        st.history=[st.prior_history[-1]]
+    el=debit.verify(view,st,step,object())
+    if invalid:
+        assert el is None
+        return
+    assert el and debit.automatic_preview(st)
+    st.training_authorization=(view.ts,el.centre)
+    request=asyncio.run(debit.plan(SimpleNamespace(frame=lambda:asyncio.sleep(0,result=object())),
+                                   view,st,{"parsed":{}}))
+    reason="confirm verified training at 40P 楽観的+ 好調+ 0,2,1"
+    assert request["planned_tap"]["reason"]==reason
+    assert st.training_execution==(view.ts,el.centre,reason)
+    assert request["recommendation"]["best"]["automatic_preview"]
+    assert "training_execution" not in st.to_dict()

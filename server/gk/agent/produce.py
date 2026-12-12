@@ -3246,6 +3246,9 @@ def _rank_training(cfg, name, steps, audit, deals):
             raise ValueError("missing previous training level")
         cfg = dict(cfg, custom={k:v for k,v in cfg["custom"].items() if k != name})
         variants.append(("keep_current", prior))
+        # A second level changes only one copy. Small samples can reverse the incremental winner.
+        deals = max(512, deals)
+        audit["deals"] = deals
     ranked = produce_pick.rank_customs(cfg, name, variants, allow_skip=True, deals=deals)
     prior_delta = next((r.delta_vs_base for r in ranked if r.candidate == "keep_current"), None)
     if previous and (prior_delta is None or not math.isfinite(prior_delta)):
@@ -7334,9 +7337,16 @@ def _restore_training_menu(data_dir, state, source, views):
             continue
         name = receipt.get("target")
         pending = [(e.get("recommendation") or {}).get("best") or {} for e in reversed(recent[:idx])]
+        if (len(pending)==1 and pending[0].get("kind")=="tap_customize_confirm"
+                and pending[0].get("automatic_preview") and pending[0].get("target")==name):
+            # The game retained the last option after the previous verified purchase.
+            # Require the newly opened receipt below, never reconstruct a missing tap.
+            automatic_review = True
+        else:
+            automatic_review = False
         if (not name or name not in state.custom_card_slots or name not in state.custom_cards
                 or receipt.get("balance") != state.p_points or event.get("week") != state.week
-                or [d.get("kind") for d in pending] != ["select_custom_option","tap_customize_confirm"][:idx]
+                or (not automatic_review and [d.get("kind") for d in pending] != ["select_custom_option","tap_customize_confirm"][:idx])
                 or any(d.get("target") != name for d in pending)):
             raise ValueError("unmatched post-debit menu")
         if idx+1 >= len(recent):
@@ -7363,9 +7373,9 @@ def _restore_training_menu(data_dir, state, source, views):
             state.tokubetsu_pending_variant = step["variant"]
         from gk.agent.training_debit import present
         for view in views:
-            if idx == 2 and present(view):
+            if (idx == 2 or automatic_review) and present(view):
                 continue
-            if (idx == 2 or view.dialog or not view.find("カスタマイズメニュー")
+            if (idx == 2 or automatic_review or view.dialog or not view.find("カスタマイズメニュー")
                     or parse_consult_screen(view).p_points != state.p_points
                     or inspect_produce_screen(view).danger.dangerous):
                 raise ValueError("unverified continuing training menu")

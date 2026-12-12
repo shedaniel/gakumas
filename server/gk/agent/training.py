@@ -284,11 +284,20 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
         return wait("training ranking changed")
     el = hits[step["option_label"]]
     fees = [int(m[1]) for e in v.elements if (m := re.fullmatch(r"[-−](\d+)", norm(e.text)))]
+    automatic = False
     if execute[0].state == "primary":
         from gk.agent import vision
+        last = next((e for e in reversed([*st.prior_history,*st.history]) if e.get("planned_tap")), {})
+        ack = (last.get("recommendation") or {}).get("best") or {}
+        automatic = bool(repeated and confirmed_copy(st, name) and not fees and not st.tokubetsu_pending_cost
+                         and not st.tokubetsu_pending_variant and not st.tokubetsu_target_option
+                         and ack.get("kind")=="ack_custom_receipt" and ack.get("target")==name
+                         and ack.get("balance")==st.p_points and last.get("week")==st.week)
 
-        if (len(previews) != 2 or fees != [step["cost"]] or st.tokubetsu_pending_cost != step["cost"]
-                or st.tokubetsu_pending_variant != step["record"] or st.tokubetsu_target_option != step["option_label"]
+
+        if (len(previews) != 2 or (not automatic and (
+                fees != [step["cost"]] or st.tokubetsu_pending_cost != step["cost"]
+                or st.tokubetsu_pending_variant != step["record"] or st.tokubetsu_target_option != step["option_label"]))
                 or resolve.card_key(previews[1].text).removesuffix("+") != name.removesuffix("+")
                 or tile_evidence(frame, previews[1]) != (True, False)
                 or not _preview_matches(v, previews[1], name, step["variant"]["lines"], header.box[1])):
@@ -297,7 +306,8 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
         box = tuple(round(a*b) for a, b in zip(el.box, (w, h, w, h)))
         if el.kind != "button" or not vision.tile_selected(frame, box, margin=max(1, round(.09*box[2]))):
             return wait("training option bracket missing")
-        if st.custom_cards and not repeated:
+        from gk.agent import training_debit
+        if st.custom_cards and not repeated and not training_debit.typed_guard():
             return wait("second card receipt needs independent verification")
         el, kind, verb = execute[0], "tap_customize_confirm", "review"
     elif (execute[0].state == "dim" and not st.tokubetsu_pending_variant and not fees and len(previews) == 1
@@ -309,5 +319,7 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
     result["recommendation"] = {"best": dict(kind=kind, reason=reason, target=name,
         option=step["option_label"], step_label=step["step_label"], cost=step["cost"], variant=step["record"],
         delta_vs_base=round(delta, 2)), "options": audit["ranked"]}
+    if automatic:
+        result["recommendation"]["best"]["automatic_preview"] = True
     result["planned_tap"] = {"label": el.text, "point": list(el.centre), "reason": reason}
     return result

@@ -445,3 +445,7 @@ Agitato 174250 showed 楽観的+をカスタマイズしました on top of the 
 ### Matching trained cards to a hand
 
 The W17 preview and debit show an added green パラメータ+6 on 楽観的+. The title remains identical to the other 楽観的+. The training position does not establish the hand order after a shuffle. The controller uses the detected detail panel and SELECT marker for a fresh effect read, and rejects unread lines below the supposed last plain effect. The W17 captures verify the purchase layout. An in-battle tooltip containing this specific addition has yet to be confirmed on the live game.
+
+### Retained effect after W17 level two
+
+Segment 180502 confirmed 楽観的+ 好調+ for 40 P and returned to 160 P. The same effect remained highlighted automatically. The game showed the current five turns and a six-turn result together with a 40 P effect price. The −40 HUD projection had disappeared. Segment 180739 opened a review with fee 40 and 160 → 120, still without a signed projection. The review text kept conditional 集中+1 and パラメータ+6. This behavior explains why the first two purchases alone could not establish a reliable rule for retained effects.
