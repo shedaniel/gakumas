@@ -287,6 +287,8 @@ def restore(data_dir: Path, target, *, expected_id: str | None = None, interrupt
             setattr(target, key, deepcopy(getattr(restored, key)))
     # Only an original launch or authenticated shop receipt establishes retry identity.
     target.campaign_origin = latest.get("campaign_origin")
+    from gk.agent import weekly
+    target.weekly_forecasts = weekly.read_saved(data_dir, latest)
     target.campaign_parent = latest["run_id"]
     target.campaign_sources = [r["run_id"] for r in lineage]
     target.prior_history = [h for r in lineage for h in r.get("history", [])]

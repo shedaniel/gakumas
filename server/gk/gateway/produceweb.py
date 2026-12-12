@@ -172,12 +172,19 @@ def run_detail(data: Path, run_id: str) -> dict[str, Any] | None:
     jsonl_path = (p.parent / f"{p.stem}.jsonl").resolve()
     events = _read_jsonl(jsonl_path) if jsonl_path.parent == root else []
     summary = _summarize(p, snap, events)
+    snap = with_weekly(data, snap)
     return {
+        "weekly_forecasts": snap["weekly_forecasts"],
         "run_id": summary["run_id"],
         "summary": summary,
         "snapshot": snap,
         "events": events,
     }
+
+
+def with_weekly(data: Path, snapshot: dict[str, Any]) -> dict[str, Any]:
+    from gk.agent import weekly
+    return {**snapshot, "weekly_forecasts": weekly.read_saved(data, snapshot)}
 
 
 def idle_live() -> dict[str, Any]:
@@ -214,6 +221,25 @@ def idle_live() -> dict[str, Any]:
         "recommendation": None,
         "planned_tap": None,
         "recent_steps": [],
+        "weekly_forecasts": [],
         "final_rank": None,
         "final_score": None,
     }
+
+
+def latest_weekly(data: Path) -> dict[str, Any]:
+    """After a gateway reconnect show the last run as inactive until a new live broadcast arrives."""
+    latest = next((r for r in list_runs(data) if not r["dry_run"]), None)
+    detail = run_detail(data, latest["run_id"]) if latest else None
+    if not detail or not detail["weekly_forecasts"]:
+        return idle_live()
+    snap = detail["snapshot"]
+    live = idle_live()
+    live.update({k: snap[k] for k in live if k in snap})
+    live.update(active=False, in_battle=False, planned_tap=None, updated=latest["updated"],
+                guard_blocks=latest["guard_blocks"], step=latest["steps_count"],
+                recent_steps=detail["events"][-25:])
+    if detail["events"]:
+        last = detail["events"][-1]
+        live.update(screen=last.get("screen"), recommendation=last.get("recommendation"))
+    return live

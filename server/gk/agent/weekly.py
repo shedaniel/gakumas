@@ -1,0 +1,291 @@
+"""Produce forecast transport and immutable, point-in-time archive reconstruction.
+
+This module has no game transport. The grade distribution belongs to Rust.
+Sidecars preserve already recorded segments and can also serve late results
+from the background estimator after an action has stopped.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import math
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+log = logging.getLogger(__name__)
+AXES = ("vo", "da", "vi")
+MODEL = "legend_stats_v1"
+
+
+def _valid_id(s):
+    return isinstance(s, str) and s and not s.startswith(".") and Path(s).name == s and "\\" not in s
+
+
+def _file(data, run_id):
+    if not _valid_id(run_id):
+        raise ValueError("invalid weekly forecast segment")
+    return Path(data) / "produce" / "weekly" / (run_id + ".json")
+
+
+def _valid_stats(stats):
+    return isinstance(stats, dict) and all(type(stats.get(k)) is int and 0 < stats[k] <= 3000 for k in AXES)
+
+
+def _valid_result(result):
+    return (isinstance(result, dict) and type(result.get("midterm_score")) is int and result["midterm_score"] > 0
+            and type(result.get("midterm_rank")) is int and 1 <= result["midterm_rank"] <= 3)
+
+
+def _valid_row(row):
+    return (isinstance(row, dict) and row.get("source") in ("live", "replay")
+            and type(row.get("week")) is int and 1 <= row["week"] <= 18
+            and type(row.get("n")) is int and row["n"] > 0
+            and all(type(row.get(k)) in (int, float) and math.isfinite(row[k]) and row[k] >= 0
+                    for k in ("mean", "p10", "p90", "as_of"))
+            and row["p10"] <= row["p90"])
+
+
+def merge(*groups):
+    by_week = {}
+    for rows in groups:
+        for row in rows if isinstance(rows, list) else ():
+            if not _valid_row(row):
+                continue
+            old = by_week.get(row["week"])
+            if not old or (row["source"] == "live", row["as_of"]) > (old["source"] == "live", old["as_of"]):
+                by_week[row["week"]] = row
+    return [by_week[w] for w in sorted(by_week)]
+
+
+def read_saved(data, snapshot):
+    """Do not mix campaigns, stale origins, identities or dry runs."""
+    if snapshot.get("dry_run"):
+        return []
+    saved = merge(snapshot.get("weekly_forecasts"))
+    own, origin = snapshot.get("run_id"), snapshot.get("campaign_origin")
+    if not _valid_id(own) or not snapshot.get("idol"):
+        return saved
+    sources, parent = snapshot.get("campaign_sources"), snapshot.get("campaign_parent")
+    ancestors = []
+    if (_valid_id(origin) and isinstance(sources, list) and sources
+            and sources[-1] == parent and sources[0] == origin
+            and all(_valid_id(k) for k in sources) and own not in sources):
+        ancestors = sources
+    # Every sidecar is cumulative. Earlier pinned controllers may lack a
+    # sidecar of their own. Only walk backwards through explicit ancestors.
+    for key in (own, *reversed(ancestors)):
+        try:
+            path = _file(data, key)
+            if not path.is_file() or path.is_symlink():
+                continue
+            sidecar = json.loads(path.read_text())
+            if sidecar.get("run_id") != key or any(
+                    sidecar.get(k) != snapshot.get(k) for k in ("idol", "campaign_origin")):
+                continue
+            rows = merge(sidecar["weekly_forecasts"])
+            if key != own:
+                start = snapshot.get("started_at", snapshot.get("updated"))
+                if type(start) not in (float, int):
+                    continue
+                rows = [row for row in rows if row["as_of"] <= start]
+            if rows:
+                return merge(saved, rows)
+        except (OSError, ValueError, AttributeError, KeyError, TypeError):
+            continue
+    return saved
+
+
+def write_saved(data, snapshot, rows):
+    if snapshot.get("dry_run") or not snapshot.get("idol") or not rows:
+        return
+    path = _file(data, snapshot["run_id"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    content = {k: snapshot.get(k) for k in ("run_id", "idol", "campaign_origin")}
+    content["weekly_forecasts"] = merge(rows, read_saved(data, snapshot))
+    with NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as tmp:
+        json.dump(content, tmp, ensure_ascii=False, allow_nan=False)
+    Path(tmp.name).replace(path)
+
+
+def estimate(inputs, source):
+    from gk.exam import _rust, produce_master
+    master = produce_master._rust_master()
+    if master is None:
+        raise ValueError("missing Legend master")
+    backend = _rust.load()
+    if not hasattr(backend, "produce_weekly_forecast"):
+        raise RuntimeError("weekly projection requires a matching release extension")
+    result = backend.produce_weekly_forecast(master, json.dumps(inputs, ensure_ascii=False))
+    if result is None:
+        return None
+    point = dict(result, source=source, model=MODEL, as_of=inputs["as_of"],
+                 week=inputs["week"], phase="post_midterm" if inputs.get("midterm") else "pre_midterm",
+                 assumptions=inputs["assumptions"] + result.get("assumptions", []),
+                 source_run=inputs["source_run"], stats=inputs["stats"])
+    return point if _valid_row(point) else None
+
+
+def observation(event, snapshot, prior, *, midterm=None, growth=None, equipped=(), triggers=None, battle=None):
+    """Only map decisions and verified exam entries, before rewards or results."""
+    if (snapshot.get("scenario") != "初" or snapshot.get("difficulty") != "legend" or not snapshot.get("idol")
+            or snapshot.get("dry_run") or not _valid_id(snapshot.get("run_id"))):
+        return None
+    screen, week = event.get("screen"), event.get("week")
+    ts = event.get("ts")
+    if (type(week) is not int or not 1 <= week <= 18 or type(ts) not in (float, int)
+            or not math.isfinite(ts) or not _valid_stats(event.get("stats"))):
+        return None
+    rec = event.get("recommendation") or {}
+    assumptions = []
+    if screen == "lesson_or_exam":
+        if not battle or battle.get("kind") not in ("midterm", "final"):
+            return None
+        expected = 10 if battle["kind"] == "midterm" else 18
+        if battle.get("week") != expected or week not in (expected-1, expected):
+            return None
+        week = expected
+    elif screen == "week_schedule":
+        if rec.get("kind") in ("wait_visit", "locate_selected") or not event.get("planned_tap"):
+            return None
+        if week == 10 and _valid_result(midterm) and rec.get("kind") in ("outing", "allowance", "rest"):
+            week = 11
+            assumptions.append("post_midterm_map")
+        if week in (10, 18):
+            return None
+    else:
+        return None
+    if week > 10 and not _valid_result(midterm):
+        return None
+    if week <= 10 and midterm:
+        return None
+    if prior and prior[-1]["week"] > week:
+        return None
+    if prior and prior[-1]["week"] == week and (screen != "week_schedule" or rec.get("kind") != "confirm_selected"):
+        return None
+    stats = dict(event["stats"])
+    if all(stats[k] == 100 for k in AXES):
+        return None
+    if prior:
+        for k in AXES:
+            old = prior[-1]["stats"][k]
+            if stats[k] < old:
+                stats[k] = old
+                assumptions.append("last_observed_" + k)
+        if prior[-1]["week"] == week and prior[-1]["stats"] == stats:
+            return None
+    entry = dict(week=week, as_of=ts, source_run=snapshot["run_id"], idol=snapshot["idol"], stats=stats,
+                 assumptions=assumptions, challenge_items=list(equipped or ()))
+    if isinstance(triggers, dict) and all(type(triggers.get(k)) is int and triggers[k] >= 0
+                                          for k in ("slot1", "school_end", "every3")):
+        entry["challenge_triggers"] = dict(triggers)
+    elif week == 18 and equipped:
+        # Without a counter receipt a learned prior is safer than assuming
+        # that the player reached the final with zero Challenge triggers.
+        entry["challenge_items"] = []
+        assumptions.append("missing_challenge_counts")
+    if growth:
+        entry["growth_pct"] = growth
+    if week > 10:
+        entry["midterm"] = dict(midterm)
+        opening = next((p for p in prior if p["week"] == 10), None)
+        if opening:
+            entry["before_midterm"] = opening["stats"]
+    return entry
+
+
+def _context(snapshot):
+    from gk.agent import growth
+    reading = growth.validated(snapshot.get("growth_reading"), snapshot["idol"])
+    return (reading or {}).get("growth_pct"), snapshot.get("setup_challenge_equipped") or []
+
+
+def reconstruct(segments):
+    """Yield only prefixes of history. Segment-end fields become usable on the next segment."""
+    history, midterm, growth, equipped, triggers = [], None, None, [], None
+    for record in segments:
+        events = record.get("history") or []
+        for i, event in enumerate(events):
+            # A multi-battle file stores only the last spec. Earlier handoffs
+            # cannot be annotated with an exam that had not started.
+            battle = None
+            if event.get("screen") == "lesson_or_exam" and not any(
+                    h.get("screen") == "lesson_or_exam" for h in events[i+1:]):
+                battle = record.get("last_battle_spec")
+            point = observation(event, record, history, midterm=midterm, growth=growth,
+                                equipped=equipped, triggers=triggers, battle=battle)
+            if point:
+                if history and history[-1]["week"] == point["week"]:
+                    history.pop()
+                history.append(point)
+        yield record, history.copy()
+        if _valid_result(record.get("midterm_result")):
+            midterm = record["midterm_result"]
+        triggers = record.get("challenge_triggers") or triggers
+        seen_growth, seen_gear = _context(record)
+        growth, equipped = seen_growth or growth, seen_gear or equipped
+
+
+def load_segments(data, run_id):
+    root = (Path(data) / "produce" / "runs").resolve()
+    def load(key):
+        if not _valid_id(key):
+            raise ValueError("invalid run ID")
+        path = (root / (key+".json")).resolve()
+        if path.parent != root:
+            raise ValueError("run outside archive")
+        row = json.loads(path.read_text())
+        if row["run_id"] != key or row.get("dry_run") is not False:
+            raise ValueError("invalid live archive")
+        return row
+    end = load(run_id)
+    keys = [*end.get("campaign_sources", []), run_id]
+    if len(keys) != len(set(keys)):
+        raise ValueError("duplicate segment link")
+    chain = [load(k) for k in keys[:-1]] + [end]
+    for i, row in enumerate(chain):
+        if (any(row.get(k) != end.get(k) for k in ("idol", "plan", "scenario", "difficulty"))
+                or row.get("campaign_origin") not in (None, end.get("campaign_origin"))
+                or i and (row.get("campaign_parent") not in (None, keys[i-1])
+                          or row["started_at"] < chain[i-1]["updated_at"])):
+            raise ValueError("unverified campaign lineage")
+    return chain
+
+
+def queue(r, state, data, event, *, battle=None):
+    """Capture before an activity. The worker cannot tap, alter a decision or block the action loop."""
+    if state.dry_run or state.post_produce or not event or state.status != "running":
+        return
+    try:
+        loop = asyncio.get_running_loop()
+        identity = {key: getattr(state, key) for key in (
+            "run_id", "campaign_origin", "idol", "scenario", "difficulty", "dry_run")}
+        previous = getattr(state, "_weekly_inputs", state.weekly_forecasts)
+        point = observation(event, identity, previous, midterm=state.midterm_result,
+                            growth=(state.growth_reading or {}).get("growth_pct"),
+                            equipped=state.setup_challenge_equipped, triggers=state.challenge_triggers, battle=battle)
+        if not point:
+            return
+        state._weekly_inputs = [p for p in previous if p["week"] != point["week"]] + [point]
+        pending = getattr(state, "_weekly_task", None)
+
+        async def run():
+            try:
+                if pending is not None:
+                    await pending
+                value = await asyncio.to_thread(estimate, point, "live")
+                if value is None:
+                    return
+                state.weekly_forecasts = merge(state.weekly_forecasts, [value])
+                await asyncio.to_thread(write_saved, data, identity, state.weekly_forecasts)
+                latest = getattr(state, "_weekly_payload", None)
+                send = getattr(getattr(r, "service", None), "send", None)
+                if latest and latest.get("active") and state.status == "running" and callable(send):
+                    from gk.proto import envelope
+                    await send(envelope("produce", dict(latest, weekly_forecasts=state.weekly_forecasts)))
+            except Exception:
+                log.exception("weekly forecast unavailable for W%s", point["week"])
+
+        state._weekly_task = loop.create_task(run())
+    except Exception:
+        log.exception("weekly observation unavailable")

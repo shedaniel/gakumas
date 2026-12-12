@@ -33,7 +33,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from gk.agent import campaign_state, final_retry, growth, road, slot20
+from gk.agent import campaign_state, final_retry, growth, road, slot20, weekly
 from gk.agent.produce_guard import (
     DangerReport,
     GuardBlocked,
@@ -2066,6 +2066,7 @@ class ProduceState:
     resume_lesson: dict[str, Any] | None = None
     campaign_origin: str | None = None
     campaign_parent: str | None = None
+    weekly_forecasts: list[dict[str, Any]] = field(default_factory=list)
     campaign_sources: list[str] = field(default_factory=list)
     resume_evidence: dict[str, Any] | None = None
     prior_history: list[dict[str, Any]] = field(default_factory=list, repr=False)  # loaded via sources
@@ -2478,6 +2479,7 @@ class ProduceState:
             "last_battle_spec": self.last_battle_spec,
             "campaign_origin": self.campaign_origin,
             "campaign_parent": self.campaign_parent,
+            "weekly_forecasts": list(self.weekly_forecasts),
             "campaign_sources": list(self.campaign_sources),
             "resume_evidence": self.resume_evidence,
             "offer_rerolls_used": self.offer_rerolls_used,
@@ -2567,6 +2569,7 @@ class ProduceState:
             midterm_result=dict(raw["midterm_result"]) if isinstance(raw.get("midterm_result"), Mapping) else None,
             campaign_origin=str(raw["campaign_origin"]) if raw.get("campaign_origin") else None,
             campaign_parent=str(raw["campaign_parent"]) if raw.get("campaign_parent") else None,
+            weekly_forecasts=weekly.merge(raw.get("weekly_forecasts")),
             campaign_sources=list(raw.get("campaign_sources") or ()),
             resume_evidence=dict(raw["resume_evidence"]) if raw.get("resume_evidence") else None,
             offer_rerolls_used=int(raw.get("offer_rerolls_used") or 0),
@@ -2715,6 +2718,7 @@ def build_live_payload(
         "run_id": state.run_id,
         "campaign_origin": state.campaign_origin,
         "campaign_parent": state.campaign_parent,
+        "weekly_forecasts": list(state.weekly_forecasts),
         "campaign_sources": list(state.campaign_sources),
         "resume_evidence": state.resume_evidence,
         "status": state.status,
@@ -2779,6 +2783,9 @@ async def _emit_produce_live(
         planned_tap=planned_tap,
         in_battle=in_battle,
     )
+    state._weekly_payload = payload
+    if active and screen == "week_schedule" and state.history:
+        weekly.queue(r, state, _data_dir_for(r), state.history[-1])
     svc = getattr(r, "service", None)
     send = getattr(svc, "send", None)
     if callable(send):
@@ -6741,6 +6748,8 @@ async def _run_battle_handoff(
             battle_spec["drink_exam_cfg"] = exam_cfg
 
     state.last_battle_spec = battle_spec
+    if not eff_lesson and state.history:
+        weekly.queue(r, state, _data_dir_for(r), state.history[-1], battle=battle_spec)
     objective = "lesson" if eff_lesson else "mean"
     mode_tag = "lesson" if eff_lesson else (str(battle_spec.get("kind") or "exam") if battle_spec else "exam")
     await r.step(

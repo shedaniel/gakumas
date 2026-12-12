@@ -24,6 +24,10 @@ The [Produce chart](gateway-and-console.md) marks the grade of the mean and ever
 
 After Week 10, supported card, training, drink and shop comparisons combine the actual midterm score and placement with projected stats, a simulated final and its placement. Missing midterm results and too few deals leave the estimate blank. Weekly schedule priorities use their own scale.
 
+**The separate weekly graph estimates the final 評価値 at the start of each week.** Open Produce on the Live page if the sidebar is collapsed. The same graph appears in saved Produce. A filled point was captured during play. A hollow point replays the evidence available at that time. Gaps mean a reliable observation was missing. The shaded area covers the middle 80% of modeled results. The final diamond is the observed grade.
+
+This estimate can start before the midterm because it uses growth, remaining lesson opportunities and historical exam score variation. Once the midterm result is known it replaces the simulated midterm. The graph does not play out the exact deck, drinks or final retries. The controller never uses these readings to pick an action.
+
 The simulation keeps the current inventory after the proposed action and plans for successful future lessons. It may miss rewards that have yet to appear in the stats. Its usual fast player, `q_v2`, can score much lower than live battle search. More samples can narrow the interval while leaving this bias intact. The controller still ranks actions by its existing rules, so its choice can differ from the highest forecast.
 
 ## State-machine controller (`produce.py` + `gk-produce::screen`)

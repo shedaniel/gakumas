@@ -261,12 +261,13 @@ def test_starlette_produce_routes(sample_produce_data: Path, monkeypatch):
     assert "secret" not in r_trav.text
 
 
-def test_produce_live_idle_bus_cache_and_rpc_replay(monkeypatch):
+def test_produce_live_idle_bus_cache_and_rpc_replay(monkeypatch, tmp_path):
     tc = pytest.importorskip("starlette.testclient")
     from gk.gateway import app as gw
     from gk.proto import envelope
 
     monkeypatch.setattr(gw.hub, "last_produce", None)
+    monkeypatch.setattr(gw, "DATA", tmp_path)
     monkeypatch.setattr(gw, "is_local", lambda _conn: True)
     client = tc.TestClient(gw.app)
 

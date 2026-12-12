@@ -261,6 +261,10 @@ async def bus_endpoint(ws: WebSocket):
                 if env.get("topic") == "exam-live" and role == "actions":
                     hub.last_exam_live = env
                 if env.get("topic") == "produce" and role == "actions":
+                    payload = env.get("payload")
+                    if isinstance(payload, dict) and payload.get("campaign_parent") and not payload.get("weekly_forecasts"):
+                        env["payload"] = await asyncio.to_thread(produceweb.with_weekly, DATA, payload)
+                        text = json.dumps(env, ensure_ascii=False)
                     hub.last_produce = env
                 if env.get("topic") == "input" and role != "gamehost":
                     await hub.to_layer("gamehost", text)
@@ -481,7 +485,11 @@ async def host_status(request: Request):
 async def produce_live(_req: Request):
     """The produce run the agent is playing (or last played), from gk-actions' `produce` bus topic."""
     env = hub.last_produce
-    return JSONResponse(env["payload"] if env else produceweb.idle_live(), headers={"Cache-Control": "no-cache"})
+    if env:
+        live = await asyncio.to_thread(produceweb.with_weekly, DATA, env["payload"])
+    else:
+        live = await asyncio.to_thread(produceweb.latest_weekly, DATA)
+    return JSONResponse(live, headers={"Cache-Control": "no-cache"})
 
 
 async def produce_runs(_req: Request):
