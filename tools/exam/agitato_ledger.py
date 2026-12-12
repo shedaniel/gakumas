@@ -139,7 +139,7 @@ def main():
         mao_gain = sum(direct(tier, True, mao, cap, True, (380, 130, 265)))
         print(week, "base, growth, direct, conditional fixed",
               "Agitato", live_choices[i][2], sum(inferred[i])-live_choices[i][2], sum(inferred[i]), [30,4,0,30,30][i],
-              "Temari", cap, sum(temari[i])-cap, sum(temari[i]), "unknown",
+              "Temari", cap, sum(temari[i])-cap, sum(temari[i]), [23,23,30,23,30][i],
               "Mao if Perfect", cap, mao_gain-cap, mao_gain, [36,23,36,36,23][i],
               "five supports", cap, sim_gain-cap, sim_gain, [30,17,17,17,30][i])
     assert 715+sum(map(sum, temari))+550+240+668 == 5232

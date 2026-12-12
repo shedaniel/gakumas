@@ -466,3 +466,5 @@ done
 ```
 
 Pause at the numeric result message after the growth animation. Use the next schedule to count additional rewards. For brief popups sample adjacent frames at quarter-second intervals. Use `run.ja.vtt` for commentary only. Compare the same event ID in the dated master files linked in the ledger. Use the final history's rating to identify the right run. Remove the temporary directory after review.
+
+**Account growth and historical awards.** From the repo root run `python3 tools/exam/agitato_progression.py` with the December Agitato archive, `data/inventory/memories.json` (the complete 2026-12-12 12:39 JST snapshot), the paired setup evidence and extracted support and memory catalogs. It checks candidates against all four memory-card popups. Optional `--awards` downloads three dated public ProduceStepEventDetail YAML files and prints the first-place payouts and their [effect on the January grade](../about/hajime-mao-ledger.md). It leaves the production master pin and the live game untouched.

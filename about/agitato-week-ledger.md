@@ -65,7 +65,7 @@ After the final, guard entry 83 of segment 092213 explicitly shows a 15-card con
 
 ## Same basis across players
 
-The following comparison uses the actual trained subjects for each route. Each cell is **raw award + growth = direct gain**. Base and growth exclude all card, drink, lesson-end and other triggers. 愛幸P's 手毬 values come from the supplied video. They also match the 38.3 / 38.5 / 8.5% growth calculation, rounding down each axis. The [麻央 column](hajime-mao-ledger.md) assumes the listed SP subjects, 38 / 13 / 26.5% growth, and a hypothetical Perfect at W14. Agitato uses the reconstruction above. The original simulated run uses its archived rounding and growth inputs.
+The following comparison uses the actual trained subjects for each route. Each cell is **raw award + growth = direct gain**. Base and growth exclude all card, drink, lesson-end and other triggers. 愛幸P's 手毬 values come from the [supplied video](hajime-video-ledger.md). They also match the 38.3 / 38.5 / 8.5% growth calculation, rounding down each axis. The [麻央 column](hajime-mao-ledger.md) assumes the listed SP subjects, 38 / 13 / 26.5% growth, and a hypothetical Perfect at W14. Agitato uses the reconstruction above. The original simulated run uses its archived rounding and growth inputs.
 
 | Lesson | Agitato estimate | 愛幸P, 手毬 | もりし, 麻央 scenario | 12080001 five supports |
 |---|---:|---:|---:|---:|
@@ -80,4 +80,14 @@ The video route gained more on each lesson under this reconstruction. Its 530-po
 
 Conditional fixed payouts for W4 / W7 / W12 / W14 / W16 are 30 / 4 / 0 / 30 / 30 for Agitato, 36 / 23 / 36 / 36 / 23 for 麻央 and 30 / 17 / 17 / 17 / 30 for the five-support simulator. They are part of the other-gains bucket. The two Vi SP bonuses of 13 plus the ordinary Vi bonus of 4 **make** 30. Never add 13 separately. Including those fixed payouts gives 麻央 an estimated 488-point advantage, or 150 at W14 Clear instead of Perfect. Other triggers and the opening account for the rest of that 662-point comparison.
 
-The [麻央 grade discrepancy](hajime-mao-ledger.md) is separate from the pre-final gap. Under the current rules, 2,029 / 1,336 / 2,008 plus 160 for first gives 2,189 / 1,496 / 2,168, all below 3,000. The Rust grade using 95,521 and 726,851 is 23,982, 252 above the shown grade. A net award of 120 per stat would fit numerically. The pinned `ProduceStepEventDetail` entry `event-detail-002-p_story-001-after-audition-final-normal-01` explicitly gives 160 per stat. No post-award screenshot proves which component differed in January.
+The [video ledger](hajime-video-ledger.md) separately attributes 23 / 23 / 30 / 23 / 30 to 手毬's fixed lesson-end effects. The 129 is inside the 668, so it is excluded from the direct gains above.
+
+The [January first-place award](https://github.com/vertesan/gakumasu-diff/blob/bcdae0d63f5e446e077fff91558f6bbf47dba2bb/ProduceStepEventDetail.yaml#L38347-L38354) was +120 per stat. This reconciles [麻央’s grade](hajime-mao-ledger.md) at 23,730. The later +160 award would inflate it by 252 evaluation. Neither award changes the pre-final comparison.
+
+## Which account bonuses do we actually know?
+
+Agitato's base growth is 14 / 16 / 18%. The six supports [resolved at their observed or inferred levels](produce-deck-review.md) bring this to **14 / 23.5 / 18%**. The support selection screen shows **18 / 27.5 / 18%**. That leaves a four-percentage-point difference each in Vo and Da before memory selection. The stored setup and inventory snapshots do not isolate 特訓, 才能開花 or True End unlocks for this account. The corresponding opening estimate from the idol and known support skills is 55 / 107 / 221 versus 140 / 182 / 321 before the first drink. The gap of 85 / 75 / 100 includes all other effects before this checkpoint.
+
+Memory popups identify 存在感+ at the start and 国民的アイドル+, シュプレヒコール+ and 至高のエンタメ+ after midterm. The [candidate check](../tools/exam/agitato_progression.py) finds eight possible combinations in the recorded inventory. Only #174 / #4 / #54 / #81 contributes the inferred additional 1.4 percentage points of Dance alone, from #54. Its listed starting bonus is 60 / 45 / 50, while the change from support selection to the opening before the drink is 60 / 30 / 50. No combination matches both simple differences. Ownership, acquisition time, OCR uncertainty and other bonuses prevent a definitive equipment match.
+
+The [loadout simulator](../crates/gk-produce/src/loadout.rs) applies known support and memory growth to the idol's master base. It has no separately verified talent, training or True End progression for this account. The [live planner](agitato-criteria.md) can instead consume the full displayed percentage row, verified twice, without stacking any inferred extra bonuses. The 18 / 28.9 / 18% historical analysis remains a reconstruction.
