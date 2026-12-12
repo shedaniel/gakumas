@@ -1,0 +1,236 @@
+"""Sparse archived observations, real Produce loop and guards, inert local transport."""
+import asyncio
+from copy import deepcopy
+import json
+from types import SimpleNamespace
+
+import cv2
+import pytest
+
+from gk.agent import actions, produce as p
+from gk.agent.reader import Reader
+from gk.config import CONFIG
+from test_produce import FakeProduceRun
+
+ARCHIVE = CONFIG.data / "produce"
+CLASS = "135100-offers/17970835"
+
+
+def saved(key):
+    path = ARCHIVE / "reviews" / f"20261212-{key}.json"
+    if not path.exists() or not path.with_suffix(".jpg").exists():
+        pytest.skip("missing capture " + key)
+    view = p._as_view(json.loads(path.read_text())["payload"])
+    image = cv2.imread(str(path.with_suffix(".jpg")))
+    assert image is not None and view.ts > 0
+    return view, image
+
+
+def segment(stamp):
+    path = next((ARCHIVE / "runs").glob(f"20261212-{stamp}-*Agitato*.json"), None)
+    if not path:
+        pytest.skip("missing campaign " + stamp)
+    return json.loads(path.read_text())
+
+
+@pytest.fixture(scope="module")
+def reader():
+    return Reader(url="")  # local OCR only, even on hosts configured for remote reads
+
+
+class Replay(FakeProduceRun):
+    """Run._scene applies the real freshness gate. Every output must hit the observed label."""
+
+    def __init__(self, tmp_path, frames, steps, reader):
+        super().__init__([], args=dict(dry_run="0", max_steps=steps, deals=4, loadout="none"), data_dir=tmp_path)
+        self.frames = iter(frames)
+        self.service.reader = reader
+        self.service.request_read = self.read
+        self.service.scene_event = SimpleNamespace(wait=self.read, clear=lambda: None)
+        self.now = frames[0][0].ts
+        self.tapped_at = self.now - actions.SETTLE_AFTER_TAP
+        self.accepted = []
+
+    async def read(self):
+        self.service.view, self.image = deepcopy(next(self.frames))
+        self.now = max(self.now, self.service.view.ts)
+
+    async def scene(self, want=lambda v: True, what="screen", timeout=actions.WAIT):
+        view = await actions.Run._scene(self, want, what, timeout)
+        self.accepted.append(view.ts)
+        return view
+
+    async def sleep(self, seconds):
+        self.now += seconds
+
+    async def frame(self):
+        return self.image
+
+    async def tap(self, el, why, point=None, *, hold=None):
+        assert hold is None and any(e.text == el.text and e.state not in ("dim", "disabled")
+                                    and e.centre == pytest.approx(point, abs=0.0001) for e in self.service.view.elements), (el, why, point)
+        self.tapped_at = self.now
+        await super().tap(el, why, point)
+
+    def play(self, monkeypatch, resume=None):
+        root = self.service.cfg.data
+        if resume:
+            for key in [*resume["campaign_sources"], resume["run_id"]]:
+                path = ARCHIVE / "runs" / (key + ".json")
+                if not path.exists():
+                    pytest.skip("missing lineage " + key)
+                (p.runs_dir(root) / path.name).write_bytes(path.read_bytes())
+            self.args.update(idol=resume["idol"], resume_campaign=resume["run_id"])
+        existing = set(p.runs_dir(root).glob("*.json"))
+        for mod in (p, actions):
+            monkeypatch.setattr(mod, "time", SimpleNamespace(time=lambda: self.now))
+            monkeypatch.setattr(mod, "asyncio", SimpleNamespace(**dict(vars(asyncio), sleep=self.sleep)))
+        monkeypatch.setattr(p.weekly, "queue", lambda *args, **kwargs: None)  # unrelated background forecasts
+        reason = asyncio.run(p.produce_play(self))
+        assert reason.startswith("reached max_steps"), reason
+        assert next(self.frames, None) is None and not self.drags
+        path, = set(p.runs_dir(root).glob("*.json")) - existing
+        result = json.loads(path.read_text())
+        assert [row["label"] for row in result["guard_audit"] if row["decision"] == "allow"] == [
+            label for label, _, _ in self.taps]
+        return result
+
+
+def test_w6_receive_once_through_class_effects_to_schedule(tmp_path, monkeypatch):
+    # The recorded selection precedes these pairs. Seed its deck and week, without
+    # passing the controller any expected recommendation or the later snapshot deck.
+    source = segment("135100")
+    selected = source["history"][15]
+    assert selected["recommendation"]["action"] == "select_card"
+    init = p.ProduceState.__post_init__
+
+    def opening(state):
+        state.idol = source["idol"]
+        init(state)
+        state.deck = list(selected["offer_deck"])
+        for field in ("week", "stats", "stamina", "max_stamina", "p_points"):
+            setattr(state, field, deepcopy(selected[field]))
+        state.prior_history = source["history"][:16]
+
+    monkeypatch.setattr(p.ProduceState, "__post_init__", opening)
+    frames = [saved(CLASS + suffix) for suffix in ("17166", "18767", "21280", "23582", "33323")]
+    frames += [saved("reopen-w6stop"), saved("reopen-w7start")]
+    assert frames[0][0].ts > selected["ts"]
+    run = Replay(tmp_path, frames, len(frames), None)
+    result = run.play(monkeypatch)
+    assert result["deck"] == [*selected["offer_deck"], "楽観的+"]
+    history = result["history"]
+    decision = history[-1]["recommendation"]
+    assert decision["kind"] == "lesson" and decision["stat"] == decision["ranked"][0]["stat"]
+    assert [t[0] for t in run.taps] == ["受け取る", "楽観的+", decision["action"]["label"]]
+    assert [e["step"] for e in history if e["planned_tap"]] == [1, 3, 7]
+    assert history[2]["recommendation"]["receipt_only"]
+    assert history[4]["wait_kind"] == "in-produce transition"
+    assert history[5]["wait_kind"] == "loading/transition"
+    assert history[6]["screen"] == "week_schedule" and result["week"] == 7
+
+
+def test_w10_local_next_then_memory(tmp_path, monkeypatch, reader):
+    ranking, memory = saved("reopen-w10ranking"), saved("reopen-w10popup")
+    assert not ranking[0].find("次へ")
+    source = segment("154633")
+    run = Replay(tmp_path, [ranking, ranking, memory], 2, reader)
+    result = run.play(monkeypatch, source)
+    assert run.accepted == [ranking[0].ts, memory[0].ts]  # stale redelivery never enters the planner
+    assert [t[0] for t in run.taps] == ["次へ", "メモリー効果"]
+    assert run.taps[0][2] != ranking[0].find("再挑戦").centre
+    assert result["midterm_result"] == {"midterm_score": 36833, "midterm_rank": 1}
+    assert result["deck"] == [*source["deck"], "国民的アイドル+"]
+
+
+def test_w16_linked_points_resume_drink_once(tmp_path, monkeypatch):
+    source = segment("165708")
+    points = next(e for e in source["history"] if e["step"] == 8)
+    assert points["planned_tap"]["label"] == "獲得Pポイント"
+    assert source["guard_audit"][-1]["decision"] == "allow"
+    assert source["guard_audit"][-1]["label"] == points["planned_tap"]["label"]
+    drink, linger = saved("w16post"), saved("w16post2")
+    assert points["ts"] < drink[0].ts < linger[0].ts
+    run = Replay(tmp_path, [drink, drink, linger], 2, None)
+    result = run.play(monkeypatch, source)
+    assert run.accepted == [drink[0].ts, linger[0].ts]
+    assert [t[0] for t in run.taps] == ["アイスコーヒー"]
+    assert not result["history"][-1]["planned_tap"]
+
+
+def test_other_lesson_points_then_w16_drink_control(tmp_path, monkeypatch, reader):
+    # No image of 165708 step 8 survived. This older lesson is a separate control
+    # with a virtual delivery time. It cannot prove continuity with Week 16.
+    path = CONFIG.data / "shots/produce/25_lesson_perfect_ppoints.jpg"
+    if not path.exists():
+        pytest.skip("missing earlier points receipt")
+    image = cv2.imread(str(path))
+    drink, linger = saved("w16post"), saved("w16post2")
+    points = p._as_view(dict(reader(image), ts=drink[0].ts - 2)), image
+    repeated = deepcopy(points)
+    repeated[0].ts += 1  # fault injection, same receipt still visible after the input
+    run = Replay(tmp_path, [points, points, repeated, drink, linger], 4, reader)
+    result = run.play(monkeypatch)
+    assert [t[0] for t in run.taps] == ["獲得Pポイント", "アイスコーヒー"]
+    assert result["history"][1]["recommendation"]["action"] == "wait_reward_transition"
+    assert not result["history"][-1]["planned_tap"]
+
+
+@pytest.mark.parametrize("fault", ["missing tile name", "different tile", "stale receipt", "no confirmation"])
+def test_w6_unverified_receipt_never_becomes_an_event_choice(fault):
+    source = segment("135100")
+    state = p.ProduceState.from_dict(source)
+    state.history = source["history"][:17]
+    view, _ = saved(CLASS + "21280")
+    if fault == "missing tile name":
+        view, _ = saved(CLASS + "23582")
+    elif fault == "different tile":
+        view.all("tile")[0].text = saved(CLASS + "17166")[0].find("アドリブ", ("tile",)).text
+    elif fault == "stale receipt":
+        view.ts = state.history[-1]["ts"]
+    else:
+        state.history.pop()
+    result = asyncio.run(p._scout_live_scene(SimpleNamespace(), view, state, 4, p.ProduceGuard()))
+    assert result["screen"] == "popup_reward" and not result["planned_tap"]
+    assert state.deck == source["deck"]
+
+
+@pytest.mark.parametrize("fault", ["missing log", "disabled next", "conflicting controls", "different image"])
+def test_w10_uncertain_next_never_retries(tmp_path, monkeypatch, reader, fault):
+    ranking, image = saved("reopen-w10ranking")
+    if fault == "missing log":
+        ranking.elements.remove(ranking.find("ログ"))
+    elif fault == "different image":
+        _, image = saved("reopen-w10popup")
+    else:
+        # A conflicting control is an injected fault, never a successful observation.
+        control = deepcopy(ranking.find("再挑戦"))
+        control.text = "次へ"
+        ranking.elements.append(control)
+        if fault == "disabled next":
+            control.state = "dim"
+        else:
+            ranking.elements.append(deepcopy(control))
+    run = Replay(tmp_path, [(ranking, image)], 1, reader)
+    result = run.play(monkeypatch, segment("154633"))
+    assert not run.taps and not result["history"][0]["planned_tap"]
+
+
+@pytest.mark.parametrize("fault", ["old week", "stale drink", "missing effect", "duplicate title", "intervening action"])
+def test_w16_points_authority_is_narrow(fault):
+    source = segment("165708")
+    state = p.ProduceState.from_dict(source)
+    view, _ = saved("w16post")
+    points = next(e for e in state.history if e["step"] == 8)
+    if fault == "old week":
+        state.week += 1
+    elif fault == "stale drink":
+        view.ts = points["ts"]
+    elif fault == "missing effect":
+        view.elements.remove(view.find("集中+3"))
+    elif fault == "duplicate title":
+        view.elements.append(deepcopy(view.find("アイスコーヒー")))
+    else:
+        state.history.append(segment("170708")["history"][0])
+    result = asyncio.run(p._scout_live_scene(SimpleNamespace(), view, state, 4, p.ProduceGuard()))
+    assert not result["planned_tap"]

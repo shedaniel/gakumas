@@ -3738,9 +3738,10 @@ def _ranking_advanced(state: ProduceState) -> bool:
 
 async def _ranking_next(r: Run, v: View) -> El | None:
     """Recognize only the advance control, separately from the nearby retry action."""
-    if v.dialog or not v.find("ログ"):
+    logs = [e for e in v.elements if _clean(e.text) == "ログ"]
+    if (v.dialog or len(logs) != 1 or any(_clean(e.text) in ("次へ", "終了", "完了") for e in v.all("button"))):
         return None
-    return await _next_pill(r, v, v.find("ログ").centre[1])
+    return await _next_pill(r, v, logs[0].centre[1])
 
 
 async def _next_pill(r: Run, v: View, below: float) -> El | None:
@@ -3765,6 +3766,17 @@ async def _next_pill(r: Run, v: View, below: float) -> El | None:
     return El("button", (x/width, y/height, w/width, h/height), "次へ", "primary")
 
 
+def _last_reward_input(state: ProduceState) -> dict[str, Any] | None:
+    """Only intervening unreadable reward frames may separate an input from its receipt."""
+    for event in reversed((state.prior_history + state.history)[-12:]):
+        if (event.get("week") != state.week or event.get("dry_run")
+                or event.get("screen") not in ("popup_reward", "event_choice", "card_pick")):
+            break
+        if event.get("planned_tap"):
+            return event
+    return None
+
+
 def _lesson_drink_receipt(v: View, state: ProduceState) -> tuple[El, str] | None:
     """A drink name and its exact rule in a post-lesson reveal, never a drink picker."""
     if (v.dialog or any(e.state == "primary" for e in v.all("button"))
@@ -3781,9 +3793,12 @@ def _lesson_drink_receipt(v: View, state: ProduceState) -> tuple[El, str] | None
     if not effect or not any(e.centre[1] > title.centre[1] and _clean(e.text) == _clean(effect[0])
                              for e in v.all("text")):
         return None
-    prior = [*state.prior_history, *state.history][-12:]
-    return (title, name) if any(e.get("week") == state.week and "獲得Pポ" in
-        _clean((e.get("planned_tap") or {}).get("label") or "") for e in prior) else None
+    prior = _last_reward_input(state)
+    if (not prior or prior["screen"] != "popup_reward" or not prior.get("ts")
+            or not v.ts > prior["ts"] or _clean(prior["planned_tap"].get("label", "")) != "獲得Pポイント"
+            or (prior.get("recommendation") or {}).get("action") != "dismiss_popup"):
+        return None
+    return title, name
 
 
 async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, guard: ProduceGuard) -> dict[str, Any]:
@@ -3950,6 +3965,18 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
                     report["planned_tap"] = {"label": line.text, "point": list(line.centre),
                                              "reason": "advance via visible reward message"}
                     report.pop("target_unreadable")
+        # Compare the final grounded label, including a reward line that replaced
+        # an unreadable control. A lingering confirmation cannot grant another copy.
+        if report.get("planned_tap") and rec.get("action") in ("confirm_card", "dismiss_popup"):
+            prior = _last_reward_input(state) or {}
+            last = prior.get("recommendation") or {}
+            label = _clean(report["planned_tap"]["label"])
+            if (rec["action"] == last.get("action") and (
+                    rec["action"] == "confirm_card"
+                    or (label in ("メモリー効果", "獲得Pポイント")
+                        and label == _clean(prior["planned_tap"].get("label", ""))
+                        and rec.get("memory_card") == last.get("memory_card")))):
+                report.update(planned_tap=None, recommendation={"action": "wait_reward_transition"})
         return report
     badge = _schedule_badge(v)
     if badge is not None and hasattr(r, "frame"):
@@ -4929,6 +4956,19 @@ def scout_scene(
     if info.kind == "popup_reward":
         cue = info.cues[0] if info.cues else "popup"
         is_supply_gift = cue in _SUPPLY_GIFT_CUES
+        if "class_card_receipt" in info.cues:
+            prior = _last_reward_input(st) or {}
+            pick = prior.get("recommendation") or {}
+            name = info.acquired_card
+            before = prior.get("offer_deck")
+            titles = [e for e in v.all("button") if e.state == "secondary" and _clean(e.text) == name]
+            if (name and len(titles) == 1 and pick.get("action") == "confirm_card" and pick.get("pick") == name
+                    and before and st.deck.count(name) == before.count(name) + 1
+                    and prior.get("ts") and v.ts > prior["ts"]):
+                result["recommendation"] = {"action": "dismiss_popup", "receipt_only": True, "acquired_card": name}
+                result["planned_tap"] = {"label": titles[0].text, "point": list(titles[0].centre),
+                                         "reason": "advance confirmed class card receipt"}
+            return result
         if "にチェンジ" in info.cues and st.pending_change:
             from gk.agent import card_change
             evidence = card_change.receipt(st, v)

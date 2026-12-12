@@ -406,9 +406,13 @@ On 13 December the first Agitato ranking showed 36,833 and first place with the 
 
 In W12 a play was selected at score 60 while the previous hit was still animating. Two later reads had the same hand, six turns, 23 HP and 128 points (190 minus 62 remaining). Recompute that decision on the settled score. An unchanged state with no preview can instead exclude the unavailable action for that hand. The inventory title also alternated between 所持スキルカード and 所持スキルカド. Recheck fresh panel evidence before switching and require a newer matching list read after the switch.
 
+### Week 6 class card and passive rewards
+
+In segment 135100 two different captures showed the same enabled 受け取る. Both previously confirmed 楽観的+ and counted it twice in replay. The next capture showed the title both below the tile and on a blue description strip. Parsing that strip as an event left the choice unresolved. The second reveal lost the tile name. The last frame before the stop showed conditional スキルカード獲得時 bonuses and no card offer. Treating those bonuses as a picker exhausted the no-action limit after three earlier waits. Loading and the Week 7 schedule were captured later. [Offline procedure](setup.md#replay-three-reward-transitions).
+
 ### Week 16 lesson drink banner
 
-The archived `20261212-w16post` and `w16post2` observations show アイスコーヒー, 集中+3 and a clipped 獲得Pポ. Replaying the banner alone produced no action. In segment 165708, step 8 had already acknowledged 獲得Pポイント. Replaying each observation with the history through that step identifies the drink title as the next target. This proves a plan only. [Offline checks](setup.md#check-unattended-produce-readiness).
+The archived `20261212-w16post` and `w16post2` observations show アイスコーヒー, 集中+3 and a clipped 獲得Pポ. Replaying the banner alone produced no action. In segment 165708, step 8 had already acknowledged 獲得Pポイント. Checking each capture separately hid a duplicate tap. Restoring the linked segment and delivering both in order now produces one guarded acknowledgment. The points input survives in the action log and guard audit only. The earlier lesson screenshot in the separate control has a different HUD and uses a virtual delivery time. [Offline checks](setup.md#check-unattended-produce-readiness).
 
 ### Week-12 score and temporary upgrades
 

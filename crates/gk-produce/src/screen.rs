@@ -4551,6 +4551,82 @@ pub fn inspect_produce_screen(
                 || (matches!(ct.as_str(), "手札" | "山札") && (e.kind == "button" || cy >= 0.80))
         });
 
+    // Class rewards leave the 授業 header behind. An effect row mentioning
+    // スキルカード獲得時 is neither an offer nor a button to dismiss.
+    if has_in_produce_hud
+        && !has_schedule_prompt
+        && !has_fast_forward
+        && receive_btn.is_none()
+        && !items
+            .iter()
+            .any(|e| e.kind == "dialog" || e.state == "primary")
+        && items
+            .iter()
+            .any(|e| e.kind == "button" && clean_text(&e.text) == "授業")
+    {
+        if joined.contains("スキルカード獲得時")
+            && joined.contains("上昇+")
+            && !items.iter().any(|e| e.tile_class == "card")
+        {
+            return make_screen_info(
+                ScreenKind::Unknown,
+                danger,
+                opts.in_consult,
+                vec!["class_effects".to_string()],
+                "class reward effects".to_string(),
+            );
+        }
+        // The same title appears under the card and on the secondary
+        // description strip. Only the controller can verify the prior pick.
+        if joined.contains("授業終") && !has_picker_or_battle_chrome {
+            let tiles: Vec<_> = items
+                .iter()
+                .filter(|e| e.kind == "tile" && e.tile_class == "card")
+                .collect();
+            if let [tile] = tiles.as_slice() {
+                let titles: Vec<_> = items
+                    .iter()
+                    .filter(|e| {
+                        if e.kind != "button"
+                            || e.state != "secondary"
+                            || e.centre()[1] <= tile.centre()[1]
+                        {
+                            return false;
+                        }
+                        let title = name_key(&e.text, true);
+                        catalog.card_entries.iter().any(|(_, key)| *key == title)
+                    })
+                    .collect();
+                let mut info = make_screen_info(
+                    ScreenKind::PopupReward,
+                    danger,
+                    opts.in_consult,
+                    vec!["class_card_receipt".to_string()],
+                    "class card receipt".to_string(),
+                );
+                if let [title] = titles.as_slice() {
+                    let name = clean_text(&title.text);
+                    if !tile.text.is_empty()
+                        && base_card_name(&name) == clean_text(&tile.text)
+                        && items
+                            .iter()
+                            .filter(|e| {
+                                e.kind == "text"
+                                    && clean_text(&e.text) == name
+                                    && tile.centre()[1] < e.centre()[1]
+                                    && e.centre()[1] < title.centre()[1]
+                            })
+                            .count()
+                            == 1
+                    {
+                        info.acquired_card = Some(name);
+                    }
+                }
+                return info;
+            }
+        }
+    }
+
     let event_choices = parse_event_choices(items).choices;
     let mut extracted_card: Option<String> = None;
     let has_consult_or_picker_chrome = is_picker_modal_chrome(items, &joined)

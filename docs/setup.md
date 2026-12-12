@@ -719,6 +719,18 @@ Run `nice -n 15 python3 tools/exam/agitato_levels.py` from the repository root u
 
 **Interrupted lesson diagnostics.** Deploy `road.py`, `battle_targets.py`, `pile_scan.py` and `produce.py` together. When a title is unreadable on the first pass, inspect the paired `$GK_DATA/road/traces/<trace-stem>.lift-<timestamp-ns>.jpg` and `.json` files for the actual preview before recovery. The JSON includes `meant`, the observed `slot_x` for diagnostics only, and the OCR `scene`. Verify with `cd server && GK_DATA="$PWD/../data" uv run --with pytest --with httpx2 -- python -m pytest -q tests/agent/test_w7_recovery.py tests/agent/test_resume_lesson.py tests/agent/test_shop_resume.py tests/agent/test_pile_scan.py tests/agent/test_battle_targets.py tests/agent/test_road.py`. Recovery uses the guarded controller exclusively. Never send the recorded point back to the game.
 
+### Replay three reward transitions
+
+From the repository root, use the existing server environment and cached dependencies, local RapidOCR mobile models and the matching Rust extension. To isolate the build and test output, run
+
+```bash
+out=$(mktemp -d)
+CARGO_TARGET_DIR="$out" cargo build --offline --release -p gk-py
+(cd server && GK_PY_SO="$out/release/libgk_py.so" GK_DATA="$PWD/../data" uv run --offline --no-sync --with pytest --with httpx2 -- python -m pytest -q tests/agent/test_reward_transitions.py)
+```
+
+Restore the December 12 Agitato run snapshots for 135100, 154633, 165708 and 170708 and the full parent chains for 154633 and 165708 under `data/produce/runs`. Under `data/produce/reviews` restore the JSON/JPEG pairs `20261212-135100-offers/17970835{17166,18767,21280,23582,33323}`, `20261212-reopen-{w6stop,w7start,w10ranking,w10popup}` and `20261212-w16post{,2}`. The separate points control reads `data/shots/produce/25_lesson_perfect_ppoints.jpg`. Missing archives skip affected tests. The [replay](../server/tests/agent/test_reward_transitions.py) uses an inert input sink and forces any OCR to run locally. No service is required.
+
 ### Check unattended Produce readiness
 
 Use the existing server environment, matching release extension, rules, master data and local archives. From the repository root with the cached pytest and httpx2 dependencies, run
