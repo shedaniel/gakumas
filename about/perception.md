@@ -21,6 +21,8 @@ Text reading is the heaviest part of perception:
 
 ## Generic UI elements, tiles & YOLO11s icons
 
+Overlapping controls can make a card label appear under its neighbour. If the detected button boundaries cannot contain all the labels, the reader keeps the text at its original location and drops the unreliable button. This restored the correct card order in two saved Week 7 lesson frames.
+
 Rather than hardcoding brittle per-screen templates, `vision.py` turns every frame into typed, normalized UI elements:
 
 | Element | How it is detected |

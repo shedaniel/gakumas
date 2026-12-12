@@ -198,6 +198,7 @@ gh repo clone shedaniel/gakumas ~/gakumas
 ```
 
 - `gk-ocr` (`server/gk/agent/ocrserver.py`) loads the same recogniser as `gk-perception`. On a non-x86 machine it uses ONNX Runtime, since OpenVINO is only installed on x86 (`GK_OCR_ENGINE` overrides).
+- Keep `server/gk/agent/vision.py` in sync on the host and any OCR helper. An older remote process can still emit malformed control segments. Run `cd server && uv run --with pytest -- python -m pytest -q tests/agent/test_vision_segments.py tests/agent/test_ocr_cache.py` to check grouping and recognition caching offline. Use the helper update procedure below when idle.
 - It runs from the user's launchd domain, so the Mac must have that user logged in. Logs go to `~/Library/Logs/gakumas/ocr.log`. Port: `GK_OCR_PORT` (default 7001).
 - `mac-ocr.sh remove` uninstalls it. After a `git pull`, run `mac-ocr.sh` again to restart it.
 - If 7001 is taken (AirServer listens on 7001; check `lsof -nP -iTCP:7001 -sTCP:LISTEN`), install with `GK_OCR_PORT=7002 mac-ocr.sh`. Later runs keep the installed port, and `GK_OCR_URL` must use it.
