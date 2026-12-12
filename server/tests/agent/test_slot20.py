@@ -227,6 +227,13 @@ class FakeGame:
     async def drag(self, *a, **k):
         pass
 
+    async def wheel(self, *a, **k):
+        pass
+
+    async def frame(self):
+        import numpy as np
+        return np.zeros((960, 540, 3), np.uint8)  # a list that never moves: one page
+
 
 def test_equip_challenge_flow():
     g = FakeGame(["ボイスレコーダー", "ポータブルスピーカー", "メイクアップミラー"])

@@ -652,26 +652,21 @@ class Writer:
         return cp["rows"] if cp else []
 
     async def _challenge_catalog(self, p: dict) -> list[str]:
-        """Tap every row of the picker (scrolling down to the end) and read each item's name."""
+        """Tap every row of the picker, top to bottom, and read each item's name from the detail panel."""
+        p, _ = await self._scroll_rows(p, down=False, to_end=True)
         names: list[str] = []
-        idle = 0
-        for _ in range(12):  # a drag moves about two rows; the list holds a dozen or more items
+        for _ in range(20):
             rows = await self._visible_rows(p)
-            new = 0
             for row in rows:
                 p = await self._tap_row(p, row)
                 name = (challenge_picker(p) or {}).get("selected")
                 if name and name not in names:
                     names.append(name)
-                    new += 1
-            cp = challenge_picker(p)
-            idle = idle + 1 if new == 0 else 0
-            if not rows or cp is None or idle >= 2:
+            if not rows or challenge_picker(p) is None:
                 break
-            before = [(r.text, round(r.cy, 2)) for r in rows]
-            p = await self._scroll_rows(p, down=True)
-            if [(r.text, round(r.cy, 2)) for r in await self._visible_rows(p)] == before:
-                break  # the list did not move: its end
+            p, moved = await self._scroll_rows(p, down=True)
+            if not moved:
+                break  # the end of the list
         return names
 
     async def _tap_row(self, p: dict, row: E) -> dict:
@@ -679,31 +674,53 @@ class Writer:
         await asyncio.sleep(0.4)
         return await self.read(lambda s: challenge_picker(s) is not None, "the Challenge P-item picker")
 
-    async def _scroll_rows(self, p: dict, down: bool) -> dict:
-        rows = await self._visible_rows(p)
-        if len(rows) < 2:
-            return p
-        a, b = rows[-1].cy, rows[0].cy
+    def _is_adb(self) -> bool:
+        from gk.agent.road import _is_adb
+        return _is_adb(self.r)
+
+    async def _scroll_rows(self, p: dict, down: bool, to_end: bool = False) -> tuple[dict, bool]:
+        """Scroll the list about two rows (or `to_end`, to its top / bottom). Returns the picker and whether the
+        list moved (the frame's list band changed). On the DMM / x11 backend a drag moves the list about one row
+        for three, so the mouse wheel is used there (3 notches ≈ one row); on ADB, a slow drag."""
+        cp = challenge_picker(p)
+        rows = cp["rows"] if cp else []
+        if cp is None or not rows:
+            return p, False
+        f0 = await self.r.frame()
+        h, w = f0.shape[:2]
+        band = (int(cp["heading"].y1 * h), int(cp["cancel"].y0 * h))
         x = rows[0].cx
-        await self.drag(x, a if down else b, b if down else a, "scroll the Challenge P-item list")
-        await asyncio.sleep(0.6)
+        if not self._is_adb():
+            n = 60 if to_end else 6
+            await self.r.wheel(x * (w - 1), (rows[0].cy + rows[-1].cy) / 2 * (h - 1), n if down else -n)
+        else:
+            if len(rows) < 2:
+                return p, False
+            a, b = rows[-1].cy, rows[0].cy
+            for _ in range(8 if to_end else 1):
+                await self.drag(x, a if down else b, b if down else a, "scroll the Challenge P-item list")
+        await asyncio.sleep(0.8)
+        f1 = await self.r.frame()
+        moved = float(np.abs(f0[band[0]:band[1]].astype(np.int16) - f1[band[0]:band[1]].astype(np.int16)).mean()) > 2.0
         self.r.tapped_at = time.time() - 0.4
-        return await self.read(lambda s: challenge_picker(s) is not None, "the Challenge P-item picker")
+        return await self.read(lambda s: challenge_picker(s) is not None, "the Challenge P-item picker"), moved
 
     async def _select_challenge(self, p: dict, target: str) -> dict:
         cp = challenge_picker(p)
         if cp and cp["selected"] == target:
             return p
-        for down in (False, True):  # the list is wherever the catalog left it: look up first, then down
-            for _ in range(4):
-                for row in await self._visible_rows(p):
-                    p = await self._tap_row(p, row)
-                    if (challenge_picker(p) or {}).get("selected") == target:
-                        return p
-                before = [r.cy for r in await self._visible_rows(p)]
-                p = await self._scroll_rows(p, down=down)
-                if [r.cy for r in await self._visible_rows(p)] == before and not down:
-                    break
+        p, _ = await self._scroll_rows(p, down=False, to_end=True)
+        for _ in range(20):
+            rows = await self._visible_rows(p)
+            for row in rows:
+                p = await self._tap_row(p, row)
+                if (challenge_picker(p) or {}).get("selected") == target:
+                    return p
+            if not rows:
+                break
+            p, moved = await self._scroll_rows(p, down=True)
+            if not moved:
+                break
         return p
 
     # ── supports and memories ──
