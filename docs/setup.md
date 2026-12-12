@@ -778,3 +778,13 @@ To reproduce the [W15 inference](display.md#week-15-class-dialogue) from the rep
 **Repeatable reward evidence.** From the repository root run `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 RAYON_NUM_THREADS=1 GK_RUST_WORKERS=1 nice -n 19 server/.venv/bin/python tools/exam/agitato_w17_receipt.py`. The control needs the 170708 run and its linked history, the W16 1797094067 lesson opening, the release extension with the archived final-visit policy and the same rules, master and model. The 32-deal candidate budget is from the original action launch. Both plans are assessed over 64 final deals. Use `--candidate-deals 64` only for a separate sensitivity. Run `cd server && GK_DATA="$PWD/../data" uv run --with pytest -- python -m pytest -q tests/agent/test_legend_reward.py tests/agent/test_campaign_state.py tests/agent/test_postmidterm_receipts.py` for the linked receipt and upgrade badge regressions.
 
 **W17 single-copy check.** From the repository root run `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 GK_RUST_WORKERS=1 RAYON_NUM_THREADS=1 nice -n 16 server/.venv/bin/python tools/exam/agitato_w17_variants.py` with the 171938 Agitato run, master customization catalog, q_v2 and a release extension. It enumerates one copy’s variants and leave-unchanged baseline. Counts are in menu order (集中+, 好調+, パラメータ追加), followed by P cost, mean final points, gain over no change, paired standard error and win fraction. The two batches use distinct seeds, 5000 and 12397000. The [comparison](../about/produce-deck-review.md#week-17-customization-sensitivity) is an offline sensitivity only.
+
+### Replay an interrupted training purchase
+
+From the root, use the release extension built for these sources and run
+
+```sh
+(cd server && GK_DATA="$PWD/../data" uv run --with pytest -- python -m pytest -q tests/agent/test_training_menu.py tests/agent/test_training_debit.py tests/agent/test_shop_journey.py)
+```
+
+The debit tests use the normalized Rust fixture at `crates/gk-produce/tests/fixtures/training-debit.json`. The original unmodified image check additionally reads local `data/produce/reviews/20261212-w17debit.{json,jpg}` when available. Before continuing a real interrupted visit, verify the idle queue, no human input, the same open training review and the most recent stopped campaign ID. Use `produce-play` with `resume_campaign` set to that exact ID and the existing idol and preset. Check in dry run first. A changed title, cost, campaign, interrupted receipt chain or missing proof requires fresh diagnosis. Do not substitute a generic confirm command or reuse an older segment after a debit.

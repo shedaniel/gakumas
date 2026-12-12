@@ -1989,6 +1989,7 @@ class ProduceState:
     items: list[str] = field(default_factory=list)
     drinks: list[str] = field(default_factory=list)
     custom_cards: dict[str, dict[str, Any]] = field(default_factory=dict)
+    custom_card_slots: dict[str, list[int]] = field(default_factory=dict)
     consult_upgrade_count: int = 0
     consult_delete_count: int = 0
     rest_weeks: list[int] = field(default_factory=list)
@@ -2009,6 +2010,7 @@ class ProduceState:
     tokubetsu_selected_slot: list[int] | None = None
     tokubetsu_pending_variant: dict[str, Any] | None = None
     tokubetsu_pending_cost: int | None = None
+    training_authorization: tuple | None = None
     tokubetsu_pending_confirm: tuple[str, float, int] | None = None  # one frame, never restored
     setup_preset_cycles: dict[str, int] = field(default_factory=dict)
     setup_presets_checked: dict[str, list[str]] = field(default_factory=dict)
@@ -2462,6 +2464,7 @@ class ProduceState:
             "items": list(self.items),
             "drinks": list(self.drinks),
             "custom_cards": {str(k): dict(v) for k, v in self.custom_cards.items()},
+            "custom_card_slots": {k: list(v) for k, v in self.custom_card_slots.items()},
             "tokubetsu_customize_count": self.tokubetsu_customize_count,
             "consult_upgrade_count": self.consult_upgrade_count,
             "consult_delete_count": self.consult_delete_count,
@@ -2541,6 +2544,10 @@ class ProduceState:
             items=[str(it) for it in (raw.get("items") or ())],
             drinks=[str(d) for d in (raw.get("drinks") or ())],
             custom_cards=custom_cards,
+            custom_card_slots={k: list(v) for k,v in (raw.get("custom_card_slots") or {}).items()
+                               if k in custom_cards and isinstance(v, list) and len(v)==2
+                               and all(type(i) is int and i>=0 for i in v)}
+                              if isinstance(raw.get("custom_card_slots"), Mapping) else {},
             tokubetsu_customize_count=int(raw.get("tokubetsu_customize_count") or 0),
             consult_upgrade_count=int(raw.get("consult_upgrade_count") or 0),
             consult_delete_count=int(raw.get("consult_delete_count") or 0),
@@ -3708,6 +3715,9 @@ def _lesson_drink_receipt(v: View, state: ProduceState) -> tuple[El, str] | None
 
 
 async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, guard: ProduceGuard) -> dict[str, Any]:
+    from gk.agent import training_debit
+    if training_debit.present(v):
+        return await training_debit.plan(r, v, state, {"parsed": {}})
     await _recover_visible_drinks(r, state, v)
     await _verify_growth(r, v, state)
     frame = None
@@ -7253,6 +7263,63 @@ async def _slot20_hook(
     return "slot20_written"
 
 
+def _restore_training_menu(data_dir, state, source, views):
+    """Restore only the selected training card. Payment authority never survives a restart."""
+    campaign_state.restore(data_dir, state, expected_id=source)
+    if (not state.final_visit_confirmed or state.week != state.total_weeks - 1
+            or not state.campaign_origin or views[1].ts <= views[0].ts):
+        raise ValueError("expected independent training menu reads")
+    actions = [e for e in state.prior_history if e.get("planned_tap")]
+    recent = list(reversed(actions))
+    chosen = next((i for i, ev in enumerate(recent)
+                   if (ev.get("recommendation") or {}).get("best", {}).get("kind") == "select_custom_card"), None)
+    if chosen is None or chosen > 3:
+        raise ValueError("unmatched training selection")
+    chain = list(reversed(recent[:chosen+1]))
+    steps = [(ev.get("recommendation") or {}).get("best") or {} for ev in chain]
+    if [step.get("kind") for step in steps] != ["select_custom_card", "tap_customize", "select_custom_option", "tap_customize_confirm"][:len(chain)]:
+        raise ValueError("interrupted training sequence")
+    choice = steps[0]
+    name, slot = choice.get("target"), choice.get("slot")
+    if (not name or name not in state.deck or not slot or not choice.get("option")
+            or state.custom_cards or _slot_key(chain[0]["planned_tap"]["point"]) != slot
+            or any(ev.get("screen") != "consult" or ev.get("week") != state.week
+                   or ev.get("p_points") != state.p_points for ev in chain)
+            or any(step.get("target") != name or step.get("cost") != choice["cost"]
+                   or step.get("option") != choice["option"] for step in steps)):
+        raise ValueError("missing proven training selection")
+    if chosen and steps[1].get("slot") != slot:
+        raise ValueError("changed training slot")
+    for view in views:
+        if chosen == 3:
+            from gk.agent.training_debit import present
+            if not present(view) or steps[3].get("variant") != steps[2].get("variant"):
+                raise ValueError("changed training receipt")
+            continue
+        if view.dialog or not view.find("カスタマイズメニュー") or inspect_produce_screen(view).danger.dangerous:
+            raise ValueError("unexpected training menu")
+        cs = parse_consult_screen(view)
+        if (not cs.is_tokubetsu_shido or cs.p_points != state.p_points
+                or resolve.card_key(cs.selected_name or "") != name):
+            raise ValueError("training identity or available points changed")
+        if chosen:
+            run = [e for e in view.all("button") if _clean(e.text) == "実行する"]
+            if len(run) != 1 or run[0].state != ("dim" if chosen == 1 else "primary"):
+                raise ValueError("unexpected training execution state")
+        elif not cs.customize_el or cs.customize_el.state != "primary" or cs.is_custom_picker:
+            raise ValueError("unverified customize control")
+    state.tokubetsu_target_card = name
+    state.tokubetsu_selected_slot = list(slot)
+    state.tokubetsu_target_option = choice["option"]
+    if chosen >= 2:
+        variants = [s for s in _training_steps(name, state) if s["option_label"] == choice["option"]
+                    and s["record"] == steps[2].get("variant") and s["cost"] == choice["cost"]]
+        if len(variants) != 1:
+            raise ValueError("training option changed")
+        state.tokubetsu_pending_variant = dict(variants[0]["record"])
+        state.tokubetsu_pending_cost = choice["cost"]
+
+
 def _interrupted_inventory_close(v: View) -> El | None:
     """A lesson inventory is not a reward picker even when it includes 獲得ガイド."""
     labels = [_clean(e.text) for e in v.elements]
@@ -7362,7 +7429,17 @@ async def produce_play(r: Run) -> str:
         # The registered action always supplies the idol parameter, even when
         # blank (auto setup). Legacy standalone replays may omit it entirely.
         verify_entry = has_records or "idol" in r.args or opening == "reopen"
-        if opening == "consult" and (verify_entry or campaign_id):
+        from gk.agent import training_debit
+        if opening == "consult" and campaign_id and (first_view.find("カスタマイズメニュー") or training_debit.present(first_view)):
+            try:
+                later = await r.scene(lambda v: v.ts > first_view.ts, "second training menu observation")
+                _restore_training_menu(data_dir, state, campaign_id, (first_view, later))
+                if training_debit.present(later):
+                    training_debit.authorize(state, first_view, later, await r.frame(), deals)
+                first_view, opening = later, "recovered_shop"
+            except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
+                return f"stopped safely: training menu verification failed ({exc})"
+        elif opening == "consult" and (verify_entry or campaign_id):
             return "stopped safely: an interrupted shop requires an explicit receipt"
         if campaign_id:
             if opening == "delete_pick":
@@ -7421,6 +7498,10 @@ async def produce_play(r: Run) -> str:
     try:
         for step_idx in range(1, max_steps + 1):
             v = first_view if step_idx == 1 and first_view is not None else await r.scene(what="produce screen")
+            if state.tokubetsu_pending_confirm:
+                from gk.agent import training_debit
+                if training_debit.present(v):
+                    v = await training_debit.continue_review(r, state, v, deals)
             sig = _scene_signature(v)
             if dry_run and prev_sig is not None and sig == prev_sig:
                 state.status = "dry_run_done"
@@ -8061,10 +8142,15 @@ async def produce_play(r: Run) -> str:
                             state.tokubetsu_pending_variant = None
                             state.tokubetsu_pending_cost = None
                         elif bkind == "confirm_customize":
-                            state.tokubetsu_customize_count += 1
                             target_card = best_c.get("target") or state.tokubetsu_target_card
                             variant = best_c.get("variant") or state.tokubetsu_pending_variant
                             if target_card and isinstance(variant, Mapping):
+                                slot = state.tokubetsu_selected_slot
+                                if slot and state.custom_card_slots.get(str(target_card)) != slot:
+                                    state.custom_card_slots[str(target_card)] = list(slot)
+                                    state.tokubetsu_customize_count += 1
+                                elif not slot:
+                                    state.tokubetsu_customize_count += 1
                                 state.custom_cards[str(target_card)] = dict(variant)
                             cost = best_c.get("cost")
                             if not isinstance(cost, int):

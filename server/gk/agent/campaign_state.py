@@ -13,7 +13,7 @@ from gk.exam import resolve
 DURABLE = (
     "week", "total_weeks", "midterm_week", "weeks_remaining", "weeks_to_exam",
     "stamina", "max_stamina", "p_points", "stats", "stat_weights", "specialty", "family",
-    "known_plan", "deck", "items", "custom_cards", "consult_upgrade_count",
+    "known_plan", "deck", "items", "custom_cards", "custom_card_slots", "consult_upgrade_count",
     "consult_delete_count", "rest_weeks", "challenge_triggers", "school_weeks",
     "setup_challenge_equipped", "growth_reading", "midterm_result", "offer_rerolls_used",
     "final_visit_confirmed", "slot20_done", "setup_rental_picked", "setup_challenge_items_done",

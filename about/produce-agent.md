@@ -205,3 +205,7 @@ With the Week 13 deck, the medal required five more eligible cards. The remainin
 The controller recorded 始まりの合図+ on confirmation and again on the receipt banner. Week 16 opened with 25 cards and only one copy. Adding トークタイム yielded 26 cards, including 20 R or better, one short of the medal. The inflated count had activated it in forecasts.
 
 The 32-deal candidate selection and 64-deal evaluation reproduced the original result exactly. With the extra copy, special guidance led by 425 ± 81 standard error. After correction, consultation scored 12,318, special guidance 12,065 and rest 11,845. The 253-point lead had a standard error of 160. The model would have waited for more evidence. Its consultation forecast prices known services only, because the shelf was hidden. These are simulated evaluations, not achieved scores.
+
+### Keeping the original purchase decision
+
+The agent follows the chosen card and price across the shop, card picker and payment. It cancels a changed purchase where a clear cancel control is available. In special training it checks the actual result, the before and after P balance and the estimated benefit before spending. An interruption can restore the selected card from the previous run. The agent must verify the current offer again. A displayed cost on the preview does not prove the game has taken the points.
