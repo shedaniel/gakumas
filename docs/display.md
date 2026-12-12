@@ -351,3 +351,7 @@ The linked January 2026 W8 and W17 screenshots in the [Mao ledger](../about/haji
 ### January Legend video evidence
 
 [愛幸P’s recording](../about/hajime-video-ledger.md) cuts from a different memory preview into play. The opening stats and growth on the schedule agree with the winning run's growth rates. Reading the lesson counter during the growth animation undercounts the reward. The settled three-line reward reproduces all 15 gains with per-subject flooring. The final award changed from 120 per stat in the January data to 160 by May 16, which accounts for a 252-point difference in evaluation on a first-place finish.
+
+### Agitato memory timing and overlapping ability reads
+
+The December 12 memory details label the produce card 開始時に獲得 or 中間試験/1次オーディション後に獲得. Matching names alone confuses #54 and #172, both シュプレヒコール+. In #81 the first ability immediately below アビリティ appears again after scrolling with a different OCR spelling. The next two abilities stay in order. Counting the first line twice adds a likely spurious 15 Dance and misses the visible Vi lesson-end heal. In #4 the Da SP 60% Focus +2 spans multiple OCR elements and is missing from the resolved list. Compare the [raw and resolved evidence](../about/agitato-memory-review.md) before attributing an opening discrepancy to account bonuses. Neither the matching card names nor the starting totals identify equipped IDs directly.

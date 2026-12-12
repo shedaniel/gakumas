@@ -484,3 +484,15 @@ done
 Pause at the numeric result message after the growth animation. Use the next schedule to count additional rewards. For brief popups sample adjacent frames at quarter-second intervals. Use `run.ja.vtt` for commentary only. Compare the same event ID in the dated master files linked in the ledger. Use the final history's rating to identify the right run. Remove the temporary directory after review.
 
 **Account growth and historical awards.** From the repo root run `python3 tools/exam/agitato_progression.py` with the December Agitato archive, `data/inventory/memories.json` (the complete 2026-12-12 12:39 JST snapshot), the paired setup evidence and extracted support and memory catalogs. It checks candidates against all four memory-card popups. Optional `--awards` downloads three dated public ProduceStepEventDetail YAML files and prints the first-place payouts and their [effect on the January grade](../about/hajime-mao-ledger.md). It leaves the production master pin and the live game untouched.
+
+### Compare Agitato memories offline
+
+From the repo root use the existing release `gk-py`, exam rules, `data/models/q_v2.npz`, master extract at `1d29cc81` and the December 12 archive. Restore the 12:39 JST `data/inventory/memories.json` and `data/inventory/raw/memories/{004,081}.json`, `data/produce/runs/20261212-<stamp>-*Agitato*.json` for 082537, 085909, 101342 and 101537, `data/produce/reviews/20261212-175135.stage.json`, and Agitato files in `data/road/traces/` ending 1797064890, 1797066028, 1797067443, 1797071374 and 1797072730 (JSONL and companion config JSON). The optional `data/produce/loadout.json` is printed for comparison only. The [report](../about/agitato-memory-review.md) uses the four IDs from the December 12 18:03 file even if the local recommendation changes.
+
+```bash
+export GK_DATA="$PWD/data" OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 RAYON_NUM_THREADS=1 GK_RUST_WORKERS=1
+nice -n 15 server/.venv/bin/python tools/exam/agitato_memory_review.py --screen
+nice -n 15 server/.venv/bin/python tools/exam/agitato_memory_review.py --inventory --grade
+```
+
+The screen uses 64 paired deals starting at 12340000. The second command prints the full eligible list and tests selected swaps on 384 deals from 12350000. Each comparison prints mean, paired change, approximate 95% interval and count at the target (250 lesson, 74,393 midterm, 387,597 final). Expect 58 eligible carriers and a W10 gain of about 9,558 for #172. Omit `--grade` to skip the optional passing-score check if `target/debug/examples/grade_observation` is absent, or build it with `cargo build --locked -j 1 -p gk-produce --example grade_observation`. Override either sample size with `--deals N`. The audit writes no game or inventory data.
