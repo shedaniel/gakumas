@@ -5,6 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import cv2
+import numpy as np
 import pytest
 
 from gk.agent import produce, road
@@ -113,3 +114,49 @@ def test_duplicate_drink_preserves_the_unspent_slot():
     s, _ = traces.resume_state([row], cfg)
     assert [d.name if d else None for d in s.drinks] == [WATER, None]
     assert s.score == 10
+
+
+def test_midterm_turn_four_separates_bottle_rim_from_stage_edges():
+    r, _ = capture("w10t4dial")
+    frame = asyncio.run(r.frame())
+    icons = road.read_battle_drinks(frame, zukan_root=DATA/"zukan", held_row=True)
+    assert [n for _, n, _ in icons] == [WATER, WHEY]
+    assert road.complete_drink_bar(frame, icons)
+    # A missing first bottle is unknown. The second bottle alone cannot establish that it was consumed.
+    assert not road.complete_drink_bar(frame, icons[1:])
+
+
+def test_missing_first_slot_requires_same_hud_and_complete_positive_second_read():
+    r, _ = capture("w10t4dial")
+    frame = asyncio.run(r.frame())
+    icons = road.read_battle_drinks(frame, zukan_root=DATA/"zukan", held_row=True)
+    hand = [("存在感+", 0), ("ひと呼吸", 0), ("楽観的+", 0)]
+    opening = dict(frame=frame, hand=hand, hp=25, score=2169, turns_left=7)
+    obscured = frame.copy()
+    cv2.circle(obscured, icons[0][2], round(.6*road._DRINK_MATCH_SIZE), (40, 40, 40), -1)
+    current = dict(opening, frame=obscured)
+    restored, complete = road.battle_drink_read(current, opening, DATA/"zukan")
+    assert complete and [n for _, n, _ in restored] == [WATER, WHEY]
+    for changed in (dict(turns_left=6), dict(score=2179), dict(hand=hand[::-1])):
+        partial, complete = road.battle_drink_read(current, opening | changed, DATA/"zukan")
+        assert not complete and [n for _, n, _ in partial] == [WHEY]
+
+
+def test_empty_slots_overrule_older_inventory_but_obstruction_cannot():
+    r, v = capture("w10t4dial")
+    old = asyncio.run(r.frame())
+    path = DATA / "produce/reviews/20261212-105104-t5.jpg"
+    if not path.exists():
+        pytest.skip("requires archived empty row")
+    empty = cv2.imread(str(path))
+    st = produce.ProduceState(run_id="empty", drinks=[WATER, WHEY])
+    r.frame = lambda: asyncio.sleep(0, result=np.zeros_like(empty))
+    asyncio.run(produce._recover_visible_drinks(r, st, v, battle=True))
+    assert st.drinks == [WATER, WHEY]
+    r.frame = lambda: asyncio.sleep(0, result=empty)
+    asyncio.run(produce._recover_visible_drinks(r, st, v, battle=True))
+    assert st.drinks == []
+    hud = dict(frame=empty, turns_left=5, hand=[("a", 0)], score=5, hp=10)
+    assert road.battle_drink_read(hud, dict(hud, frame=old), DATA/"zukan") == ([], True)
+    hidden = dict(hud, frame=np.zeros_like(empty))
+    assert road.battle_drink_read(hidden, dict(hud, frame=old), DATA/"zukan") == ([], False)

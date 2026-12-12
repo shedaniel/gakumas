@@ -1866,6 +1866,21 @@ def read_battle_drinks(
             continue
         if not any(abs(cx - ax) <= _DRINK_SEARCH_DX and abs(cy - ay) <= _DRINK_SEARCH_DY for ax, ay in anchors):
             anchors.append((cx, cy))
+    if bag:
+        # Stage animation can connect a bottle's rim to a background edge.
+        # Find intact circular arcs even if Canny produced an oversized contour.
+        size = _DRINK_MATCH_SIZE
+        top = max(0, bag[1] - size)
+        strip = frame[top:bag[1]+size, :max(0, bag[0]-size)]
+        if strip.size:
+            circles = cv2.HoughCircles(cv2.cvtColor(strip, cv2.COLOR_BGR2GRAY), cv2.HOUGH_GRADIENT,
+                                       1., .92*size, param1=95, param2=26,
+                                       minRadius=round(.42*size), maxRadius=round(.56*size))
+            for x, y, _ in circles[0] if circles is not None else ():
+                cx, cy = round(float(x)), top + round(float(y))
+                if (abs(cy - bag[1]) <= _DRINK_SEARCH_DY and not any(
+                        abs(cx-ax) <= _DRINK_SEARCH_DX and abs(cy-ay) <= _DRINK_SEARCH_DY for ax, ay in anchors)):
+                    anchors.append((cx, cy))
     mask = _drink_circle_mask()
     found: list[tuple[float, str, tuple[int, int]]] = []
     for cx, cy in anchors:
@@ -1904,6 +1919,56 @@ def read_battle_drinks(
     row = [hit for hit in found if abs(hit[2][1] - row_y) <= _DRINK_SEARCH_DY]
     row.sort(key=lambda hit: hit[2][0])
     return [(i, name, coord) for i, (_, name, coord) in enumerate(row[:3])]
+
+
+def complete_drink_bar(frame: np.ndarray, icons: list) -> bool:
+    """A shorter row proves consumption only when each other slot shows an empty cup."""
+    if not isinstance(frame, np.ndarray) or frame.ndim != 3:
+        return False
+    frame = cv2.resize(frame, (W, H), interpolation=cv2.INTER_AREA)
+    bag = pile_scan.inventory_button(frame)
+    if not bag:
+        return False
+    size = _DRINK_MATCH_SIZE
+    top = max(0, bag[1] - size)
+    strip = frame[top:bag[1]+size, :max(0, bag[0]-size)]
+    template = cv2.imread(str(Path(__file__).with_name("refs") / "inventory/empty-drink.png"), cv2.IMREAD_GRAYSCALE)
+    if template is None or any(a < b for a, b in zip(strip.shape, template.shape)):
+        return False
+    slots = [xy for _, _, xy in icons]
+    h, w = template.shape
+    scores = cv2.matchTemplate(cv2.cvtColor(strip, cv2.COLOR_BGR2GRAY), template, cv2.TM_CCOEFF_NORMED)
+    for _ in range(3):
+        _, score, _, (x, y) = cv2.minMaxLoc(scores)
+        if score < .66:
+            break
+        slots.append((x + w//2, top + y + h//2))
+        scores[:, max(0, x-size//2):x+size//2] = -1
+    if len(slots) != 3 or any(abs(y-bag[1]) > _DRINK_SEARCH_DY for x, y in slots):
+        return False
+    # The game compacts held drinks leftwards. A hole before a positive
+    # detection indicates a partial read, even when the cup template fired.
+    a, b, c = sorted(x for x, _ in slots)
+    return (all(x == expected for (x, _), expected in zip(slots[:len(icons)], (a, b, c)))
+            and .95*size < b-a < 1.6*size and abs((c-b) - (b-a)) < .12*size)
+
+
+def battle_drink_read(hud: dict, opening: dict, zukan_root: Path) -> tuple[list, bool]:
+    """The only inputs between these two hand reads are inventory inspection and closure."""
+    frame = hud.get("frame")
+    icons = read_battle_drinks(frame, zukan_root=zukan_root, held_row=True)
+    if complete_drink_bar(frame, icons):
+        return icons, True
+    if (icons and opening.get("frame") is not None and opening["frame"] is not frame
+            and hud.get("hand") and not hud.get("hand_partial") and not opening.get("hand_partial")
+            and all(hud.get(k) is not None and hud[k] == opening.get(k) for k in ("turns_left", "hp", "score"))
+            and [n for n, _ in hud["hand"]] == [n for n, _ in opening.get("hand", [])]):
+        before = read_battle_drinks(opening["frame"], zukan_root=zukan_root, held_row=True)
+        if (complete_drink_bar(opening["frame"], before) and all(
+                any(n == prev and abs(x-px) <= _DRINK_SEARCH_DX and abs(y-py) <= _DRINK_SEARCH_DY
+                    for _, prev, (px, py) in before) for _, n, (x, y) in icons)):
+            return before, True
+    return icons, False
 
 
 def drink_screen_coord(
@@ -3802,7 +3867,9 @@ async def play_ranked_drink(r: Run, m: Mirror, a: int, stats: dict, hud: dict, n
         # No game input was sent. Re-read the hand and rank other actions.
         return False
     frame = current["frame"]
-    icons = read_battle_drinks(frame, zukan_root=r.service.cfg.data / "zukan")
+    icons = read_battle_drinks(frame, zukan_root=r.service.cfg.data / "zukan", held_row=True)
+    if not icons and complete_drink_bar(frame, icons):
+        return False
     tiles = read_battle_drinks(view)
     expected = [name_key(n) for n in m.remaining_drinks()]
     if any([name_key(n) for _, n, _ in row] != expected for row in (icons, tiles) if row):
@@ -3993,22 +4060,18 @@ async def play_battle(
         r.road_lesson["perfect_score"] = perfect_score
     hud = await wait_ready(r, names)
     if drinks is not None:
-        live_drinks: list[tuple[int, str, tuple[int, int]]] = []
-        if hud.get("frame") is not None:
-            live_drinks = read_battle_drinks(
-                hud["frame"], zukan_root=r.service.cfg.data / "zukan", held_row=True,
-            )
-            if live_drinks:
-                hud["held_drinks"] = [name for _, name, _ in live_drinks]
-        if not live_drinks and getattr(r.service, "view", None) is not None:
+        live_drinks, complete_bar = battle_drink_read(hud, opening_hud, r.service.cfg.data / "zukan")
+        if live_drinks or complete_bar:
+            hud["held_drinks"] = [name for _, name, _ in live_drinks]
+        if not complete_bar and not live_drinks and getattr(r.service, "view", None) is not None:
             live_drinks = read_battle_drinks(r.service.view)
-        if not live_drinks and not drinks and hasattr(r, "_scene"):
+        if not complete_bar and not live_drinks and not drinks and hasattr(r, "_scene"):
             try:
                 v_drinks = await r._scene(lambda v: True, "battle drinks", 2.0)
                 live_drinks = read_battle_drinks(v_drinks)
             except Exception:  # noqa: BLE001
                 live_drinks = []
-        if live_drinks:
+        if complete_bar or live_drinks:
             live_names = [name for _, name, _ in live_drinks]
             caller_keys = [name_key(d) for d in drinks if isinstance(d, str)]
             live_keys = [name_key(n) for n in live_names]

@@ -1949,8 +1949,6 @@ async def _recover_visible_drinks(r: Run, state: ProduceState, view: View, *, ba
         if (not any("審査基準" in t or "審查基準" in t for t in texts)
                 or not any(re.fullmatch(r"\d{1,2}/\d{1,2}", t) for t in texts)):
             return
-    if len(state.drinks) >= produce_pick.DEFAULT_MAX_DRINK_SLOTS and not battle:
-        return
     try:
         frame = await r.frame()
     except (OSError, TimeoutError):
@@ -1961,7 +1959,7 @@ async def _recover_visible_drinks(r: Run, state: ProduceState, view: View, *, ba
     names = [name for _, name, _ in icons]
     # An incomplete map read must not throw away an already known drink.
     # Battle replay independently reads what remains after any consumption.
-    if names and len(names) >= len(state.drinks):
+    if (names and len(names) >= len(state.drinks)) or road.complete_drink_bar(frame, icons):
         state.drinks = names
 
 
