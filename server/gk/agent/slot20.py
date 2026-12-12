@@ -249,29 +249,53 @@ def challenge_anchor(scene: dict) -> E | None:
 
 
 def challenge_slots_from_frame(frame: np.ndarray, anchor: E) -> tuple[tuple[float, float], ...] | None:
-    """The three empty Challenge slots as dark squares right of the panel, when OCR found no slot number (the
-    DMM / x11 backend reads none). The dark run spans the three slots and two gaps; centres at 1/6, 3/6, 5/6."""
+    """The three Challenge slot centres from the frame, when OCR found no slot number (the DMM / x11 backend reads
+    none). An empty slot is a dark square right of the panel (median luminance < 80 across the panel's rows).
+    Slots fill from the left, so the empty ones are the last; the pitch is the empty squares' spacing (one empty
+    square: its width × 1.16, the live slot + gap)."""
     h, w = frame.shape[:2]
     y0, y1 = int(anchor.y0 * h), int(anchor.y1 * h)
     x_from = int((anchor.x1 - 0.005) * w)
     if y1 - y0 < 5 or x_from >= w:
         return None
     lum = np.median(frame[y0:y1, x_from:].astype(np.float32).mean(axis=2), axis=0)
-    dark = np.flatnonzero(lum < 80)
-    if dark.size == 0:
+    side = (anchor.y1 - anchor.y0) * h * 0.75  # an empty slot is about ¾ of the panel's height, in px
+    runs: list[tuple[int, int]] = []
+    start = None
+    for x, d in enumerate(np.append(lum < 80, False)):
+        if d and start is None:
+            start = x
+        elif not d and start is not None:
+            runs.append((start, x - 1))
+            start = None
+    # merge breaks of a few px (the + and highlights), then split runs that span several slots
+    merged: list[list[int]] = []
+    for a, b in runs:
+        if merged and a - merged[-1][1] <= 0.1 * side:
+            merged[-1][1] = b
+        else:
+            merged.append([a, b])
+    squares: list[tuple[float, float]] = []  # (centre px, width px)
+    for a, b in merged:
+        n = round((b - a + 1) / (side * 1.16))
+        if n < 1 or n > 3:
+            continue
+        wd = (b - a + 1) / n
+        squares += [(a + wd * (k + 0.5), wd) for k in range(n)]
+    squares = [q for q in squares if 0.6 * side < q[1] < 1.5 * side]
+    if not squares or len(squares) > 3:
         return None
-    start = int(dark[0])
-    end, gap_max = start, int(0.03 * w)
-    for x in dark[1:]:
-        if x - end > gap_max:
-            break
-        end = int(x)
-    span = (end - start + 1) / w
-    slot_h = (anchor.y1 - anchor.y0) * h / w * 0.75
-    if not (2.5 * slot_h < span < 4.5 * slot_h) or start > 0.08 * w:
+    pitch = (float(np.median(np.diff([q[0] for q in squares]))) if len(squares) > 1
+             else squares[0][1] * 1.16)
+    last = squares[-1][0]
+    xs = [last - pitch * (len(squares) - 1 - k) for k in range(len(squares))]
+    if any(abs(a - b[0]) > 0.25 * pitch for a, b in zip(xs, squares)):
         return None
-    x0 = (x_from + start) / w
-    return tuple((x0 + span * f, anchor.cy) for f in (1 / 6, 3 / 6, 5 / 6))
+    third = last  # slots fill from the left: the last empty square is slot 3
+    centres = [third - pitch * (2 - k) for k in range(3)]
+    if centres[0] < 0 or (x_from + centres[2]) / w > 1.0:
+        return None
+    return tuple(((x_from + c) / w, anchor.cy) for c in centres)
 
 
 def challenge_panel(scene: dict, frame: np.ndarray | None = None) -> ChallengePanel | None:
@@ -350,6 +374,7 @@ def challenge_picker(scene: dict) -> dict | None:
     known Challenge items, or None (「…選択されていません」)."""
     heading = first(find(scene, lambda t: "アイテム選択" in t or ("チャレンジ" in t and "選択" in t and "されて" not in t)))
     cancel = first(find(scene, lambda t: "キャンセル" in t and "確認" not in t, ("button",)))
+    cancel = cancel or first(find(scene, lambda t: "キャンセル" in t and "確認" not in t and len(t) <= 7, ("text",)))
     confirm = first(find(scene, lambda t: t == "決定", ("button",)))
     if heading is None or cancel is None:
         return None
@@ -541,6 +566,7 @@ class Writer:
     async def _cancel_picker(self, scene: dict, what: str) -> dict:
         """Leave a picker without saving: キャンセル, and on 「キャンセル確認 … 保存せずに戻ります」 its OK."""
         cancel = first(find(scene, lambda t: "キャンセル" in t and "確認" not in t, ("button",)))
+        cancel = cancel or first(find(scene, lambda t: "キャンセル" in t and "確認" not in t and len(t) <= 7, ("text",)))
         if cancel is None:
             raise Stop(f"no キャンセル on the {what}")
         await self.tap_el(scene, cancel, f"leave the {what} unchanged")
