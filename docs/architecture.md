@@ -2218,6 +2218,8 @@ It also adds up inclusive phases: `settle` (`wait_ready`), `landed`, `statuses` 
 
 [stage_time.py](../tools/agent/stage_time.py) reads the gk-actions journal (`tools/agent/stage_time.py --since -6h [--plays]`). For each battle it prints the phases and the seconds per play. It splits turn changes into those with a status read and those without. When a run has timing lines, it also prints their means.
 
+**Timing across Produce restarts.** [produce_time.py](../tools/agent/produce_time.py) joins consecutive run snapshots with journal timestamps. It starts at the recorded プロデュース開始 tap, clips the first interval there and ends each segment at its last saved update. Gaps are outside the controller. The `phases` partition of active time uses handoff, setup flush, last move flush and battle completion as boundaries. It separates interrupted battles and the tail after the final battle. `exclusive` uses the actual clock flushes instead. A `between` flush can contain a previous result. `unclocked` is the active time outside these flushes. `inclusive`, the landscape interval and retry windows overlap both breakdowns. The deck retry window ends at the P-item tab tap and includes any wait to detect it. Item retry windows end at the repeated low-confidence warning. See the [worked review](../about/produce-timing-review.md).
+
 **Before (2026-12-10).** These are 藤田ことね's stages 24 and 26, with remote OCR on the Mac helper. A stage took about 13–15 min.
 
 | Phase | Seconds | What is in it |

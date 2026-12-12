@@ -1,0 +1,73 @@
+# Where the Agitato Legend run spent its time
+
+[Run review](produce-retrospective.md) · [Produce agent](produce-agent.md)
+
+On 12 December 2026, **86 minutes 43 seconds** elapsed from the start button to the stop on the memory photo sequence. The controller ran for **66 minutes 27 seconds** across five segments. The four gaps between them took **20 minutes 16 seconds**. The last segment alone lasted 31 minutes 4 seconds.
+
+The most promising speed improvements are keeping the controller running through transitions and reducing how long it waits for the screen to be read. Foreground search waits during 99 battle moves totaled just **33.4 seconds**.
+
+## Five segments
+
+All times are JST. A gap begins at the previous run’s last saved update. It can include debugging, manual play, downloads and restarting the controller. We cannot tell how much of each gap the game needed.
+
+| Local time | Active | Gap before | What ended the segment |
+|---|---:|---:|---|
+| 17:26:35–17:33:37 | 7:02 | — | Four unclassified 移動中 screens after the W4 download |
+| 17:40:16–17:58:06 | 17:49 | 6:40 | Midterm turn schedule failed to open |
+| 17:59:10–18:07:55 | 8:46 | 1:04 | Repeated an outing preview with 25 P for an 80 P choice |
+| 18:19:31–18:21:17 | 1:46 | 11:36 | Stopped during the W12 lesson download |
+| 18:22:14–18:53:18 | 31:04 | 0:57 | Repeated the advance plan during the memory photo transition |
+
+The snapshots contain 523 steps, including six before the recorded プロデュース開始 tap. The table excludes 57.3 seconds of preset checks before that tap and earlier setup attempts. It ends at the controller stop. The game showed the final evaluation of 15,893 about 26 seconds earlier. Durations are rounded separately.
+
+## Active time, counted once
+
+| Phase | Time | Share |
+|---|---:|---:|
+| Weekly decisions, navigation, dialogue, loading and rewards outside battles | 30:40 | 46.2% |
+| Seven battle setups through the first ready hand | 9:15 | 13.9% |
+| Playing cards, using drinks and skipping, including waits between moves | 19:52 | 29.9% |
+| Last move through each battle result | 2:53 | 4.3% |
+| Interrupted midterm attempt before the restart | 1:04 | 1.6% |
+| After the final ranking through the photo stop | 2:43 | 4.1% |
+
+The last row includes 97.5 seconds of landscape playback between two observed orientation changes. An empty OCR scene during that playback does not mean the game has stalled.
+
+| Battle | Setup | Moves | Result | Total | Actions |
+|---|---:|---:|---:|---:|---:|
+| W4 | 71 s | 97 s | 24 s | 3:12 | 9 |
+| W7 | 66 s | 56 s | 26 s | 2:28 | 6 |
+| W10 midterm, successful attempt | 73 s | 287 s | 34 s | 6:35 | 23 |
+| W12 | 89 s | 102 s | 15 s | 3:26 | 7 |
+| W14 | 78 s | 146 s | 29 s | 4:12 | 13 |
+| W16 | 89 s | 124 s | 14 s | 3:47 | 12 |
+| W18 final | 89 s | 380 s | 32 s | 8:21 | 29 |
+
+The logs called both midterm attempts “final.” The table uses the actual order and ranking screens. An action is a logged move, so several can occur on one turn.
+
+## What the controller waited for
+
+The timing counters give a second view of the same run. They cover 50:40 of the 66:27 active, leaving **15:47 without a detailed breakdown**. The clock flushes at battle boundaries and after plays. A “before the battle” line can include the previous battle’s result. Whole segments with no battle, interrupted work and end-of-run waits can lack a flush. The table below is independent of the phase table.
+
+| Exclusive seconds | Full scene | Region or popup OCR | Fixed sleeps | Foreground search | Tap delay | Other |
+|---|---:|---:|---:|---:|---:|---:|
+| Before battle handoffs | 1,053.3 | 148.5 | 38.5 | 0.6 | 48.8 | 3.0 |
+| Completed setups | 158.4 | 269.5 | 95.3 | 0 | 7.2 | 24.6 |
+| 99 moves | 122.0 | 753.1 | 280.2 | 33.4 | 3.6 | <0.1 |
+
+The 411 full-scene waits averaged 3.25 seconds. The 1,848 region and popup reads averaged 0.63 seconds. Together they account for **41:45 of active time**. The 11:48 spent waiting for a playable hand, 2:16 reading statuses and 1:51 checking whether a play landed overlap these categories. Five plays needed an input retry. Search ran ahead successfully 24 times and discarded 29 predictions. Its background CPU time is separate from the time it blocked a move.
+
+## What to improve first
+
+These are estimates from one run. The options overlap, so adding them would overstate the savings.
+
+1. **Prevent avoidable stops.** The two transition stops alone preceded 7:36 of gaps. The outing stop preceded another 11:36. Recognize progress and moving screens, verify affordability before previewing a choice, and recheck a missing schedule before restarting. Keep the guard on unknown dialogs. The gaps are ceilings on the possible gain. Some transition and affordability handling has already changed since this recording.
+2. **Shorten scene waits.** A 25% reduction in recorded full-scene waits would save about 5:33. Request a new scene on a detected screen change, coalesce concurrent requests, and reuse a result only for the same unchanged frame. Require a fresh read after an input. Measure the full-frame service separately from popup OCR.
+3. **Reduce repeated OCR.** A 25% reduction in recorded region and popup waits would save about 4:53. First avoid rereading a known non-item header. Seven retries of 通常・SPレッスン上限 still produced the same low-confidence item and occupied 65.9 seconds. Four repeat deck scans took at most 85.9 seconds until the next tab tap. Only one improved the count, from 16 to 17 of 25. Reuse a verified deck only when the acquisition history and visible count agree. Otherwise keep a fresh scan.
+4. **Wait on positive visual changes.** Replacing a quarter of the fixed sleep time with earlier verified readiness would save up to 1:43. Keep a timeout and a positive check for a changed hand, resolved input or identified modal. There is no evidence that arbitrary taps would safely shorten the concert.
+
+Even removing all four gaps leaves 66:27 of controller work. Reaching **30 minutes** would still require saving 36:27, about 55% of active time. Halving both measured screen-reading categories alone would leave about 45:35.
+
+### Existing settings
+
+This run used `think=1` and `deals=16`. The Produce console offers `think=0.5`, `1` or `2` seconds per battle decision and `deals=8`, `16` or `32` for offer comparisons. Cutting the battle budget in half would save about 17 seconds if the recorded foreground waits scaled linearly. It may weaken close decisions. The logs do not isolate offer ranking time, so there is no measured saving for changing `deals`. The battle loop already defaults to `fast=1` and skipped 17 status checks while retaining 33 reads. The [setup guide](../docs/setup.md) covers the optional remote OCR helper and how to [reproduce the timing report](../tools/agent/produce_time.py).
