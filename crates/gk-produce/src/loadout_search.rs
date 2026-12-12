@@ -955,7 +955,8 @@ pub struct NoiseRow {
 }
 
 /// CRN noise study (`produce_sim --noise-study`): how well common seeds pair `base` with
-/// variants of it: Vi +1 at the start, and `base` with its last support replaced by each of
+/// variants of it: Vi +1 at the start, the last support's in-battle upgrade removed (nothing
+/// else changes), and `base` with its last support replaced by each of
 /// up to `max_swaps` unused candidates. A low paired SD next to the unpaired one means the
 /// shared seeds cancel the luck; a support change used to shift every battle's shuffle.
 pub fn noise_study(
@@ -1003,6 +1004,11 @@ pub fn noise_study(
     let mut vi = base_lo.clone();
     vi.initial_stats.vi += 1;
     variants.push(("Vi +1".into(), vi));
+    // Only the in-battle upgrade rolls change: isolates the battle RNG's pairing.
+    let mut no_up = base_lo.clone();
+    if let Some(u) = no_up.battle_upgrades.pop() {
+        variants.push((format!("no スキルカードサポート from {}", u.source), no_up));
+    }
     if let Some(&last) = sup.last() {
         for i in (0..cands.supports.len()).filter(|i| !sup.contains(i)).take(max_swaps) {
             let mut s2 = sup.clone();
