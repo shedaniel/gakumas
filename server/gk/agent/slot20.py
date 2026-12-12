@@ -408,19 +408,21 @@ def challenge_picker(scene: dict) -> dict | None:
             "selected_text": name.text if name else None}
 
 
-def choose_challenge_items(owned: list[str], recommended: list[str], stat_order: list[str]) -> list[str]:
-    """Three distinct owned items: the master recommendation first (`recommend_challenge_p_items`, in order),
-    then +30 stat items in the idol's stat order, other +30 items, the textbooks (+20) in stat order."""
-    owned = [o for o in owned if o in CHALLENGE_ITEMS]
+def choose_challenge_items(owned: list[str], recommended: list[str], stat_order: list[str],
+                           exclude: list[str] = (), n: int = 3) -> list[str]:
+    """`n` distinct owned items not in `exclude`: the master recommendation first (`recommend_challenge_p_items`,
+    in order), then +30 stat items in the idol's stat order, other +30 items, the textbooks (+20) in stat order,
+    then any other owned item in list order."""
     order = list(recommended)
     order += [n for s in stat_order for n, (k, c) in CHALLENGE_ITEMS.items() if k == s and c == 30]
     order += [n for n, (_, c) in CHALLENGE_ITEMS.items() if c == 30]
     order += [n for s in stat_order for n, (k, c) in CHALLENGE_ITEMS.items() if k == s and c == 20]
+    order += list(owned)
     out: list[str] = []
-    for n in order:
-        if n in owned and n not in out:
-            out.append(n)
-    return out[:3]
+    for name in order:
+        if name in owned and name not in out and name not in exclude:
+            out.append(name)
+    return out[:n]
 
 
 # Support / memory pickers
@@ -607,13 +609,14 @@ class Writer:
     # ── Challenge P-items ──
 
     async def equip_challenge(self, step_scene: dict, recommended: list[str], stat_order: list[str]) -> list[str]:
-        """Equip three Challenge P-items from a setup step that shows the panel. Returns their names."""
+        """Equip three Challenge P-items from a setup step that shows the panel. Returns their names.
+        Each slot has its own list (live, 2026-12-12: slot 1 the stat items — textbooks, ボイスレコーダー,
+        ポータブルスピーカー, メイクアップミラー; slot 2 the plan items — 初星ハット / ボールペン, はつぼし手鏡,
+        プロデュース本; slot 3 a third group), so each slot is catalogued and chosen on its own."""
         panel = challenge_panel(step_scene) or challenge_panel(step_scene, await self.r.frame())
         if panel is None:
             raise Stop("no Challenge P-item panel (通常・SPレッスン上限 / slots) on this setup step")
         slots = panel.slots  # an equipped slot shows item art, so its centre is kept from the empty panel
-        chosen: list[str] | None = None
-        owned: list[str] = []
         equipped: list[str] = []
         s = step_scene
         for k in range(3):
@@ -622,19 +625,15 @@ class Writer:
             x, y = slots[k]
             await self.tap(s, x, y, f"チャレンジPアイテム{k + 1}", f"open Challenge P-item slot {k + 1}")
             p = await self.read(lambda s: challenge_picker(s) is not None, "the Challenge P-item picker")
-            if chosen is None:
-                owned = await self._challenge_catalog(p)
-                chosen = choose_challenge_items(owned, recommended, stat_order)
-                await self.say(f"Challenge P-items owned: {', '.join(owned) or 'none'}; equipping "
-                               f"{', '.join(chosen) or 'none'}")
-                if not chosen:
-                    await self._cancel_picker(await self.read(what="the picker"), "Challenge P-item picker")
-                    raise Stop("no Challenge P-item could be read in the picker")
-                p = await self.read(lambda s: challenge_picker(s) is not None, "the Challenge P-item picker")
-            if k >= len(chosen):
+            owned = await self._challenge_catalog(p)
+            chosen = choose_challenge_items(owned, recommended, stat_order, exclude=equipped, n=1)
+            await self.say(f"Challenge slot {k + 1} lists: {', '.join(owned) or 'none'}; equipping "
+                           f"{', '.join(chosen) or 'none'}")
+            p = await self.read(lambda s: challenge_picker(s) is not None, "the Challenge P-item picker")
+            if not chosen:
                 s = await self._cancel_picker(p, "Challenge P-item picker")
-                break
-            target = chosen[k]
+                continue
+            target = chosen[0]
             p = await self._select_challenge(p, target)
             cp = challenge_picker(p)
             if cp is None or cp["selected"] != target or cp["confirm"] is None:
