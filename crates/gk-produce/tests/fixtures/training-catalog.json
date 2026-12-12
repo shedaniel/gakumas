@@ -1,0 +1,655 @@
+{
+ "楽観的+": {
+  "id": "p_card-01-men-1_025",
+  "upgrade": 1,
+  "max": 3,
+  "lines": [
+   "好調4ターン",
+   "好調状態の場合、集中+1"
+  ],
+  "flags": [],
+  "stamina": 2,
+  "force_stamina": 0,
+  "cost": null,
+  "options": [
+   {
+    "id": "p_card_custom-040_040_070-g_effect-lesson_buff_add-1-g_effect-lesson_buff_add-2-g_effect-lesson_buff_add-4",
+    "label": "集中+",
+    "points": [
+     40,
+     40,
+     70
+    ],
+    "grow": [
+     [
+      [
+       "LessonBuffAdd",
+       1
+      ]
+     ],
+     [
+      [
+       "LessonBuffAdd",
+       2
+      ]
+     ],
+     [
+      [
+       "LessonBuffAdd",
+       4
+      ]
+     ]
+    ]
+   },
+   {
+    "id": "p_card_custom-040_040_070-g_effect-parameter_buff_turn_add-1-g_effect-parameter_buff_turn_add-2-g_effect-parameter_buff_turn_add-4",
+    "label": "好調+",
+    "points": [
+     40,
+     40,
+     70
+    ],
+    "grow": [
+     [
+      [
+       "ParameterBuffTurnAdd",
+       1
+      ]
+     ],
+     [
+      [
+       "ParameterBuffTurnAdd",
+       2
+      ]
+     ],
+     [
+      [
+       "ParameterBuffTurnAdd",
+       4
+      ]
+     ]
+    ]
+   },
+   {
+    "id": "p_card_custom-070-g_effect-effect_add-e_effect-exam_lesson-0006-01",
+    "label": "パラメータ追加",
+    "points": [
+     70
+    ],
+    "grow": [
+     [
+      [
+       "EffectAdd",
+       0
+      ]
+     ]
+    ]
+   }
+  ],
+  "variants": [
+   {
+    "picks": [
+     0,
+     0,
+     1
+    ],
+    "lines": [
+     "好調4ターン",
+     "好調状態の場合、集中+1",
+     "パラメータ+6"
+    ],
+    "flags": [],
+    "stamina": 2,
+    "force_stamina": 0,
+    "cost": null
+   },
+   {
+    "picks": [
+     0,
+     1,
+     0
+    ],
+    "lines": [
+     "好調5ターン",
+     "好調状態の場合、集中+1"
+    ],
+    "flags": [],
+    "stamina": 2,
+    "force_stamina": 0,
+    "cost": null
+   },
+   {
+    "picks": [
+     0,
+     1,
+     1
+    ],
+    "lines": [
+     "好調5ターン",
+     "好調状態の場合、集中+1",
+     "パラメータ+6"
+    ],
+    "flags": [],
+    "stamina": 2,
+    "force_stamina": 0,
+    "cost": null
+   },
+   {
+    "picks": [
+     0,
+     2,
+     0
+    ],
+    "lines": [
+     "好調6ターン",
+     "好調状態の場合、集中+1"
+    ],
+    "flags": [],
+    "stamina": 2,
+    "force_stamina": 0,
+    "cost": null
+   },
+   {
+    "picks": [
+     0,
+     2,
+     1
+    ],
+    "lines": [
+     "好調6ターン",
+     "好調状態の場合、集中+1",
+     "パラメータ+6"
+    ],
+    "flags": [],
+    "stamina": 2,
+    "force_stamina": 0,
+    "cost": null
+   },
+   {
+    "picks": [
+     0,
+     3,
+     0
+    ],
+    "lines": [
+     "好調8ターン",
+     "好調状態の場合、集中+1"
+    ],
+    "flags": [],
+    "stamina": 2,
+    "force_stamina": 0,
+    "cost": null
+   },
+   {
+    "picks": [
+     1,
+     0,
+     0
+    ],
+    "lines": [
+     "好調4ターン",
+     "好調状態の場合、集中+2"
+    ],
+    "flags": [],
+    "stamina": 2,
+    "force_stamina": 0,
+    "cost": null
+   },
+   {
+    "picks": [
+     1,
+     0,
+     1
+    ],
+    "lines": [
+     "好調4ターン",
+     "好調状態の場合、集中+2",
+     "パラメータ+6"
+    ],
+    "flags": [],
+    "stamina": 2,
+    "force_stamina": 0,
+    "cost": null
+   },
+   {
+    "picks": [
+     1,
+     1,
+     0
+    ],
+    "lines": [
+     "好調5ターン",
+     "好調状態の場合、集中+2"
+    ],
+    "flags": [],
+    "stamina": 2,
+    "force_stamina": 0,
+    "cost": null
+   },
+   {
+    "picks": [
+     1,
+     1,
+     1
+    ],
+    "lines": [
+     "好調5ターン",
+     "好調状態の場合、集中+2",
+     "パラメータ+6"
+    ],
+    "flags": [],
+    "stamina": 2,
+    "force_stamina": 0,
+    "cost": null
+   },
+   {
+    "picks": [
+     1,
+     2,
+     0
+    ],
+    "lines": [
+     "好調6ターン",
+     "好調状態の場合、集中+2"
+    ],
+    "flags": [],
+    "stamina": 2,
+    "force_stamina": 0,
+    "cost": null
+   },
+   {
+    "picks": [
+     2,
+     0,
+     0
+    ],
+    "lines": [
+     "好調4ターン",
+     "好調状態の場合、集中+3"
+    ],
+    "flags": [],
+    "stamina": 2,
+    "force_stamina": 0,
+    "cost": null
+   },
+   {
+    "picks": [
+     2,
+     0,
+     1
+    ],
+    "lines": [
+     "好調4ターン",
+     "好調状態の場合、集中+3",
+     "パラメータ+6"
+    ],
+    "flags": [],
+    "stamina": 2,
+    "force_stamina": 0,
+    "cost": null
+   },
+   {
+    "picks": [
+     2,
+     1,
+     0
+    ],
+    "lines": [
+     "好調5ターン",
+     "好調状態の場合、集中+3"
+    ],
+    "flags": [],
+    "stamina": 2,
+    "force_stamina": 0,
+    "cost": null
+   },
+   {
+    "picks": [
+     3,
+     0,
+     0
+    ],
+    "lines": [
+     "好調4ターン",
+     "好調状態の場合、集中+5"
+    ],
+    "flags": [],
+    "stamina": 2,
+    "force_stamina": 0,
+    "cost": null
+   }
+  ],
+  "gaps": []
+ },
+ "静かな意志+": {
+  "id": "p_card-01-men-2_035",
+  "upgrade": 1,
+  "max": 2,
+  "lines": [
+   "レッスン開始時手札に入る",
+   "集中+4",
+   "好調3ターン"
+  ],
+  "flags": [
+   "once",
+   "start_in_hand"
+  ],
+  "stamina": 4,
+  "force_stamina": 0,
+  "cost": null,
+  "options": [
+   {
+    "id": "p_card_custom-070-g_effect-effect_add-e_effect-exam_block-0009",
+    "label": "元気追加",
+    "points": [
+     70
+    ],
+    "grow": [
+     [
+      [
+       "EffectAdd",
+       0
+      ]
+     ]
+    ]
+   },
+   {
+    "id": "p_card_custom-040_070-g_effect-parameter_buff_turn_add-1-g_effect-parameter_buff_turn_add-3",
+    "label": "好調+",
+    "points": [
+     40,
+     70
+    ],
+    "grow": [
+     [
+      [
+       "ParameterBuffTurnAdd",
+       1
+      ]
+     ],
+     [
+      [
+       "ParameterBuffTurnAdd",
+       3
+      ]
+     ]
+    ]
+   },
+   {
+    "id": "p_card_custom-040_070-g_effect-lesson_buff_add-1-g_effect-lesson_buff_add-3",
+    "label": "集中+",
+    "points": [
+     40,
+     70
+    ],
+    "grow": [
+     [
+      [
+       "LessonBuffAdd",
+       1
+      ]
+     ],
+     [
+      [
+       "LessonBuffAdd",
+       3
+      ]
+     ]
+    ]
+   }
+  ],
+  "variants": [
+   {
+    "picks": [
+     0,
+     0,
+     1
+    ],
+    "lines": [
+     "レッスン開始時手札に入る",
+     "集中+5",
+     "好調3ターン"
+    ],
+    "flags": [
+     "once",
+     "start_in_hand"
+    ],
+    "stamina": 4,
+    "force_stamina": 0,
+    "cost": null
+   },
+   {
+    "picks": [
+     0,
+     0,
+     2
+    ],
+    "lines": [
+     "レッスン開始時手札に入る",
+     "集中+7",
+     "好調3ターン"
+    ],
+    "flags": [
+     "once",
+     "start_in_hand"
+    ],
+    "stamina": 4,
+    "force_stamina": 0,
+    "cost": null
+   },
+   {
+    "picks": [
+     0,
+     1,
+     0
+    ],
+    "lines": [
+     "レッスン開始時手札に入る",
+     "集中+4",
+     "好調4ターン"
+    ],
+    "flags": [
+     "once",
+     "start_in_hand"
+    ],
+    "stamina": 4,
+    "force_stamina": 0,
+    "cost": null
+   },
+   {
+    "picks": [
+     0,
+     1,
+     1
+    ],
+    "lines": [
+     "レッスン開始時手札に入る",
+     "集中+5",
+     "好調4ターン"
+    ],
+    "flags": [
+     "once",
+     "start_in_hand"
+    ],
+    "stamina": 4,
+    "force_stamina": 0,
+    "cost": null
+   },
+   {
+    "picks": [
+     0,
+     2,
+     0
+    ],
+    "lines": [
+     "レッスン開始時手札に入る",
+     "集中+4",
+     "好調6ターン"
+    ],
+    "flags": [
+     "once",
+     "start_in_hand"
+    ],
+    "stamina": 4,
+    "force_stamina": 0,
+    "cost": null
+   },
+   {
+    "picks": [
+     1,
+     0,
+     0
+    ],
+    "lines": [
+     "レッスン開始時手札に入る",
+     "集中+4",
+     "好調3ターン",
+     "元気+9"
+    ],
+    "flags": [
+     "once",
+     "start_in_hand"
+    ],
+    "stamina": 4,
+    "force_stamina": 0,
+    "cost": null
+   },
+   {
+    "picks": [
+     1,
+     0,
+     1
+    ],
+    "lines": [
+     "レッスン開始時手札に入る",
+     "集中+5",
+     "好調3ターン",
+     "元気+9"
+    ],
+    "flags": [
+     "once",
+     "start_in_hand"
+    ],
+    "stamina": 4,
+    "force_stamina": 0,
+    "cost": null
+   },
+   {
+    "picks": [
+     1,
+     1,
+     0
+    ],
+    "lines": [
+     "レッスン開始時手札に入る",
+     "集中+4",
+     "好調4ターン",
+     "元気+9"
+    ],
+    "flags": [
+     "once",
+     "start_in_hand"
+    ],
+    "stamina": 4,
+    "force_stamina": 0,
+    "cost": null
+   }
+  ],
+  "gaps": []
+ },
+ "存在感+": {
+  "id": "p_card-01-men-2_037",
+  "upgrade": 1,
+  "max": 1,
+  "lines": [
+   "好調消費1ターン",
+   "集中+5",
+   "スキルカード使用数追加+1"
+  ],
+  "flags": [
+   "unique"
+  ],
+  "stamina": 0,
+  "force_stamina": 0,
+  "cost": [
+   "ExamParameterBuff",
+   1
+  ],
+  "options": [
+   {
+    "id": "p_card_custom-040-g_effect-cost_parameter_buff_reduce-1",
+    "label": "好調コスト値-",
+    "points": [
+     40
+    ],
+    "grow": [
+     [
+      [
+       "CostParameterBuffReduce",
+       1
+      ]
+     ]
+    ]
+   },
+   {
+    "id": "p_card_custom-070-g_effect-effect_add-e_effect-exam_card_upgrade-p_card_search-hand-all-0_0",
+    "label": "スキルカード強化追加",
+    "points": [
+     70
+    ],
+    "grow": [
+     [
+      [
+       "EffectAdd",
+       0
+      ]
+     ]
+    ]
+   }
+  ],
+  "variants": [
+   {
+    "picks": [
+     0,
+     1
+    ],
+    "lines": [
+     "好調消費1ターン",
+     "集中+5",
+     "スキルカード使用数追加+1",
+     "手札をすべてレッスン中強化"
+    ],
+    "flags": [
+     "unique"
+    ],
+    "stamina": 0,
+    "force_stamina": 0,
+    "cost": [
+     "ExamParameterBuff",
+     1
+    ]
+   },
+   {
+    "picks": [
+     1,
+     0
+    ],
+    "lines": [
+     "好調消費0ターン",
+     "集中+5",
+     "スキルカード使用数追加+1"
+    ],
+    "flags": [
+     "unique"
+    ],
+    "stamina": 0,
+    "force_stamina": 0,
+    "cost": [
+     "ExamParameterBuff",
+     0
+    ]
+   }
+  ],
+  "gaps": []
+ }
+}

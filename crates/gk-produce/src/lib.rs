@@ -29,6 +29,7 @@ pub mod loadout;
 pub mod pitem;
 pub mod loadout_search;
 pub mod sim;
+pub mod training_receipt;
 
 pub use guard::{
     DangerMatch, DangerReport, ElementInput, GuardAuditEntry, GuardDecision, GuardPolicy,

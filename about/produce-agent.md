@@ -219,3 +219,5 @@ The agent follows the chosen card and price across the shop, card picker and pay
 One improvement can leave the same card open for another level. The agent confirms the success message and compares the next options with keeping the improved card. Other copies stay unchanged. When the per-card limit is reached, it checks the list again for another eligible card. A new purchase still needs a recognized price and result.
 
 When training leaves the last effect selected, the agent checks the existing upgrade, the next price, the resulting card and the remaining points again. It samples more deals when deciding whether a further level is worthwhile, since the score difference can be small.
+
+The payment check reads actual prices and level limits from the card catalog. For example, 静かな意志+ offers 好調 at 40 P and then 70 P, raising three turns to four and then six. The tests also exercise 存在感+ at 40 P. These are simulated second-card dialogs. The agent still needs to see the actual price, resulting effects and balance change on the selected card.

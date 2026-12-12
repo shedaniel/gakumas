@@ -1,0 +1,98 @@
+"""The desktop bridge consumes a single-use execution token and rechecks the master."""
+import json
+from pathlib import Path
+
+import pytest
+
+from gk.agent import produce, produce_guard, training_debit
+
+
+ROOT = Path(__file__).resolve().parents[3]
+NAME = "楽観的+"
+DATA = ROOT / "data"
+
+
+def setup_review(source):
+    if not (DATA / "master/customs.json").is_file():
+        pytest.skip("local training master")
+    rows = json.loads((ROOT / "crates/gk-produce/tests/fixtures" / f"training-{source}.json").read_text())
+    view = produce._as_view({"ts": 1234, "elements": [dict(e, box=e["box_xywh"]) for e in rows]})
+    st = produce.ProduceState(run_id="test", idol="葛城リーリヤ【Agitato】", plan="センス")
+    st.campaign_origin = "parent"
+    st.final_visit_confirmed = True
+    st.week = st.total_weeks - 1
+    st.deck = [NAME, NAME]
+    st.p_points = {"debit": 270, "plus": 200, "retained": 160}[source]
+    st.tokubetsu_target_card = NAME
+    st.tokubetsu_selected_slot = [4, 6]
+
+    def choose(label):
+        step, = (s for s in produce._training_steps(NAME, st) if s["option_label"] == label)
+        return step
+
+    if source != "debit":
+        record = choose("パラメータ追加")["record"]
+        st.custom_cards[NAME] = record
+        if source == "retained":
+            record = choose("好調+")["record"]
+            st.custom_cards[NAME] = record
+        st.custom_card_slots[NAME] = [4, 6]
+        st.custom_receipts[NAME] = {"variant": record, "copies": 2, "slot": [4, 6]}
+        st.tokubetsu_customize_count = 1
+    step = choose("パラメータ追加" if source == "debit" else "好調+")
+    st.tokubetsu_target_option = step["option_label"]
+    st.tokubetsu_pending_variant = step["record"]
+    st.tokubetsu_pending_cost = step["cost"]
+    if source == "retained":
+        def action(kind, label, budget, **kw):
+            return {"screen": "consult", "week": st.week, "p_points": budget, "planned_tap": {"label": label},
+                    "recommendation": {"best": dict(target=NAME, cost=40, option="好調+", kind=kind, **kw)}}
+        st.prior_history = [
+            action("confirm_customize", "実行する", 200, variant=record),
+            action("ack_custom_receipt", NAME+"をカスタマイズしました", 160, balance=160),
+            action("tap_customize_confirm", "実行する", 160, variant=step["record"], automatic_preview=True),
+        ]
+        assert training_debit.automatic_preview(st)
+    counts = ",".join(map(str, step["record"]["pick_counts"]))
+    reason = f"confirm verified training at {step['cost']}P {NAME} {step['option_label']} {counts}"
+    point = view.find("実行する").centre
+    st.training_execution = (view.ts, point, reason)
+    return view, st, point, reason
+
+
+@pytest.mark.parametrize("source", ["debit", "plus", "retained"])
+def test_bound_training_is_one_shot(source):
+    if not training_debit.typed_guard():
+        pytest.skip("needs the typed training release")
+    view, st, point, reason = setup_review(source)
+    guard = produce_guard.ProduceGuard()
+    def attempt():
+        return guard.check_training(view, "実行する", reason, point, st, DATA)
+    assert attempt()["decision"] == "allow"
+    assert st.training_execution is None and st.to_dict().get("training_execution") is None
+    with pytest.raises(produce_guard.GuardBlocked):
+        attempt()
+    st.training_execution = (view.ts, point, reason)
+    st.p_points += 1
+    with pytest.raises(produce_guard.GuardBlocked):
+        attempt()
+    assert st.training_execution is None
+
+
+@pytest.mark.parametrize("change", ["point", "time", "other_slot", "missing_receipt", "stale_proof"])
+def test_bad_link_never_reaches_execution(change):
+    view, st, point, reason = setup_review("retained")
+    guard = produce_guard.ProduceGuard()
+    if change == "point":
+        point = view.find("メキャンセル").centre
+    elif change == "time":
+        view.ts += 1
+    elif change == "other_slot":
+        st.tokubetsu_selected_slot = [4, 7]
+    elif change == "missing_receipt":
+        st.custom_receipts = {}
+    else:
+        st.prior_history.pop()
+    with pytest.raises(produce_guard.GuardBlocked):
+        guard.check_training(view, "実行する", reason, point, st, DATA)
+    assert st.training_execution is None

@@ -1,0 +1,280 @@
+//! A quoted transition is an expectation, never proof that an edit succeeded.
+//! The desktop controller separately binds the campaign, tile, previous receipt,
+//! before/after frames and a single-use execution token.
+use crate::guard::{norm_guard_text as norm, SceneItem};
+use crate::sim::CustomCatalog;
+use serde::Deserialize;
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrainingDebit {
+    pub name: String,
+    pub card_id: String,
+    pub previous: Vec<usize>,
+    pub option: String,
+    pub next: Vec<usize>,
+    pub cost: i32,
+    pub balance: i32,
+    /// Independent controller evidence for a retained preview on this same paid copy.
+    #[serde(default)]
+    pub automatic_preview: bool,
+}
+
+impl TrainingDebit {
+    fn expected<'a>(&self, catalog: &'a CustomCatalog, reason: &str) -> Option<&'a [String]> {
+        let entry = catalog.get(&self.name)?;
+        let total = self
+            .next
+            .iter()
+            .try_fold(0usize, |n, &v| n.checked_add(v))?;
+        if self.name.strip_suffix('+')?.is_empty()
+            || entry.upgrade != 1
+            || entry.id.is_empty()
+            || self.card_id != entry.id
+            || self.cost <= 0
+            || self.balance < self.cost
+            || self.previous.len() != entry.options.len()
+            || self.next.len() != entry.options.len()
+            || total == 0
+            || total > entry.max
+        {
+            return None;
+        }
+        let mut matching = entry
+            .options
+            .iter()
+            .enumerate()
+            .filter(|(_, op)| op.label == self.option);
+        let (index, option) = matching.next()?;
+        let level = self.previous[index];
+        if self.automatic_preview && (level == 0 || total != entry.max) {
+            return None;
+        }
+        if matching.next().is_some()
+            || option.label.is_empty()
+            || option.points.get(level) != Some(&self.cost)
+            || option.grow.get(level)?.is_empty()
+            || self.next.iter().enumerate().any(|(i, &v)| {
+                entry.options[i].points.len() < v
+                    || self.previous[i].checked_add(usize::from(i == index)) != Some(v)
+            })
+        {
+            return None;
+        }
+        let levels = self
+            .next
+            .iter()
+            .map(usize::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        if reason
+            != format!(
+                "confirm verified training at {}P {} {} {}",
+                self.cost, self.name, self.option, levels
+            )
+        {
+            return None;
+        }
+        let variant = |picks: &[usize]| {
+            let mut matches = entry.variants.iter().filter(|v| v.picks == picks);
+            let result = matches.next()?;
+            matches.next().is_none().then_some(result)
+        };
+        let prev = if total == 1 {
+            &entry.lines
+        } else {
+            &variant(&self.previous)?.lines
+        };
+        let lines = &variant(&self.next)?.lines;
+        // Cost-only or flag-only transitions require separate proof of those
+        // fields. Identical rendered lines cannot establish the new levels.
+        if lines.is_empty()
+            || lines == prev
+            || lines == &entry.lines
+            || lines.iter().any(|s| norm(s).is_empty())
+            || entry
+                .variants
+                .iter()
+                .any(|v| v.picks != self.next && &v.lines == lines)
+        {
+            return None;
+        }
+        Some(lines)
+    }
+}
+
+fn aligned(a: &SceneItem, b: &SceneItem) -> bool {
+    (a.centre()[1] - b.centre()[1]).abs() < f64::from(a.box_or_default()[3]) / 2.0
+}
+
+/// Match every nondecorative element against the quoted transaction. The sole
+/// action is the enabled control next to Cancel, never the price description.
+pub(crate) fn verified(
+    items: &[SceneItem],
+    reason: &str,
+    catalog: &CustomCatalog,
+    quote: &TrainingDebit,
+) -> bool {
+    let Some(lines) = quote.expected(catalog, reason) else {
+        return false;
+    };
+    let debit = format!("-{}", quote.cost);
+    let title = norm(&quote.name);
+    let Some(base) = title.strip_suffix('+') else {
+        return false;
+    };
+    let option = norm(&quote.option);
+    let required = [
+        ("button", "カスタマイズ実行確認"),
+        ("text", "Pポイントを消費して以下のカスタマイズを実行します"),
+        ("option", option.as_str()),
+        ("text", "実行後"),
+        ("text", title.as_str()),
+        ("tile", base),
+        ("button", "→"),
+        ("button", "キャンセル"),
+        ("button", "実行する"),
+    ];
+    let mut fields = required.map(|_| None);
+    let mut balances = Vec::new();
+    let mut nums = Vec::new();
+    let mut effects = Vec::new();
+    let mut currency = None;
+    let mut projection = None;
+    for item in items {
+        let Some([x, y, w, h]) = item.box_xywh else {
+            return false;
+        };
+        if ![x, y, w, h].iter().all(|v| v.is_finite())
+            || x < 0.0
+            || y < 0.0
+            || w <= 0.0
+            || h <= 0.0
+            || x + w > 1.001
+            || y + h > 1.001
+        {
+            return false;
+        }
+        let mut text = norm(&item.text);
+        if item.kind == "button"
+            && matches!(
+                text.as_str(),
+                "Xキャンセル" | "メキャンセル" | "×キャンセル"
+            )
+        {
+            text = "キャンセル".into();
+        }
+        if let Some(i) = required.iter().position(|&(kind, label)| {
+            label == text
+                && (kind == item.kind
+                    || kind == "option" && matches!(item.kind.as_str(), "button" | "text"))
+        }) {
+            if fields[i].replace(item).is_some() {
+                return false;
+            }
+            continue;
+        }
+        match (item.kind.as_str(), text.as_str()) {
+            ("button", label) if label == debit && projection.is_none() => projection = Some(item),
+            ("text", "P") if currency.is_none() => currency = Some(item),
+            ("badge", "")
+            | (
+                "text",
+                "↓"
+                | "次回以降表示しない"
+                | "「メニュー>設定」からいつでも変更できます。"
+                | "「メ二ュ>設定」からいつでも変更できます。",
+            ) => (),
+            ("text", s)
+                if s.split_once('/')
+                    .is_some_and(|(a, b)| a.parse::<u32>().is_ok() && b.parse::<u32>().is_ok()) =>
+            {
+                ()
+            }
+            ("text" | "button", s) if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) => {
+                let Ok(n) = s.parse::<i32>() else {
+                    return false;
+                };
+                if item.kind == "button" && item.state == "secondary" {
+                    balances.push((item, n));
+                } else if item.kind == "text" {
+                    nums.push((item, n));
+                } else {
+                    return false;
+                }
+            }
+            ("text", s) if !s.is_empty() => effects.push((item, text)),
+            _ => return false,
+        }
+    }
+    if fields.iter().any(Option::is_none) {
+        return false;
+    }
+    let [header, payment, option, result, title, tile, arrow, cancel, confirm] =
+        fields.map(Option::unwrap);
+    nums.sort_by(|a, b| a.0.centre()[1].total_cmp(&b.0.centre()[1]));
+    balances.sort_by(|a, b| a.0.centre()[0].total_cmp(&b.0.centre()[0]));
+    let [(hud, balance), (fee, cost)] = nums[..] else {
+        return false;
+    };
+    let [(before, from), (after, to)] = balances[..] else {
+        return false;
+    };
+    let ordered = [
+        hud, header, payment, option, fee, result, title, arrow, confirm,
+    ];
+    let [ox, _, ow, _] = option.box_or_default();
+    if !(ordered
+        .windows(2)
+        .all(|p| p[0].centre()[1] < p[1].centre()[1])
+        && confirm.state == "primary"
+        && cancel.state == "secondary"
+        && ((option.kind == "button" && option.state == "primary")
+            || (option.kind == "text" && option.state.is_empty()))
+        && currency.is_none_or(|p| aligned(hud, p) && p.centre()[0] < hud.centre()[0])
+        && cancel.centre()[0] < confirm.centre()[0]
+        && aligned(confirm, cancel)
+        && aligned(arrow, before)
+        && aligned(arrow, after)
+        && before.centre()[0] < arrow.centre()[0]
+        && arrow.centre()[0] < after.centre()[0]
+        && projection.map_or(quote.automatic_preview, |p| {
+            p.centre()[1] < header.centre()[1]
+        })
+        && tile.centre()[0] < title.centre()[0]
+        && tile.centre()[1] > result.centre()[1]
+        && tile.centre()[1] < arrow.centre()[1]
+        && (f64::from(ox)..=f64::from(ox + ow)).contains(&fee.centre()[0])
+        && balance == quote.balance
+        && from == balance
+        && cost == quote.cost
+        && from.checked_sub(to) == Some(cost))
+    {
+        return false;
+    }
+
+    effects.sort_by(|a, b| a.0.centre()[1].total_cmp(&b.0.centre()[1]));
+    let mut rows: Vec<Vec<(&SceneItem, String)>> = Vec::new();
+    for (item, text) in effects {
+        let [x, y] = item.centre();
+        if x <= f64::from(tile.box_or_default()[0] + tile.box_or_default()[2])
+            || y <= title.centre()[1]
+            || y >= arrow.centre()[1]
+        {
+            return false;
+        }
+        if !rows.last().is_some_and(|row| aligned(row[0].0, item)) {
+            rows.push(Vec::new());
+        }
+        rows.last_mut().unwrap().push((item, text));
+    }
+    if rows.len() != lines.len() {
+        return false;
+    }
+    rows.iter_mut().zip(lines).all(|(row, line)| {
+        row.sort_by(|a, b| a.0.centre()[0].total_cmp(&b.0.centre()[0]));
+        row.windows(2)
+            .all(|p| p[0].0.centre()[0] < p[1].0.centre()[0])
+            && row.iter().map(|(_, t)| t.as_str()).collect::<String>() == norm(line)
+    })
+}

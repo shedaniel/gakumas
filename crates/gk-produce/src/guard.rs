@@ -2283,6 +2283,28 @@ pub fn check_tap(
     reason: &str,
     policy: GuardPolicy,
 ) -> GuardDecision {
+    check_tap_inner(items, label, reason, policy, None)
+}
+
+/// Recheck a single observed training step against the catalog. A failing
+/// typed quote cannot fall back to the legacy untyped receipt.
+pub fn check_training_tap(
+    items: &[SceneItem],
+    label: &str,
+    reason: &str,
+    catalog: &crate::sim::CustomCatalog,
+    quote: &crate::training_receipt::TrainingDebit,
+) -> GuardDecision {
+    check_tap_inner(items, label, reason, GuardPolicy::strict(), Some((catalog, quote)))
+}
+
+fn check_tap_inner(
+    items: &[SceneItem],
+    label: &str,
+    reason: &str,
+    policy: GuardPolicy,
+    transition: Option<(&crate::sim::CustomCatalog, &crate::training_receipt::TrainingDebit)>,
+) -> GuardDecision {
     let (norm_items, dialog_indices) = prepare_items(items);
     let (mut report, is_home, memory_photo_save) = classify_prepared(&norm_items, &dialog_indices);
     let label_norm = norm_guard_text(label);
@@ -2388,8 +2410,11 @@ pub fn check_tap(
         return make_decision(false, Some(cat), Some(matched), Some(msg), report);
     }
 
-    if (training || reason.starts_with("confirm verified training at ")) && is_confirm_label(&label_norm) {
-        if training && label_norm == "実行する" && verified_training_debit(items, reason) {
+    if transition.is_some() || (training || reason.starts_with("confirm verified training at ")) && is_confirm_label(&label_norm) {
+        if training && label_norm == "実行する" && match transition {
+            Some((catalog, quote)) => crate::training_receipt::verified(items, reason, catalog, quote),
+            None => verified_training_debit(items, reason),
+        } {
             report.in_consult_shop = true;
             return make_decision(true, None, None, None, report);
         }

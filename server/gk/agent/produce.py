@@ -2012,6 +2012,7 @@ class ProduceState:
     tokubetsu_pending_variant: dict[str, Any] | None = None
     tokubetsu_pending_cost: int | None = None
     training_authorization: tuple | None = None
+    training_execution: tuple | None = None
     tokubetsu_pending_confirm: tuple[str, float, int] | None = None  # one frame, never restored
     setup_preset_cycles: dict[str, int] = field(default_factory=dict)
     setup_presets_checked: dict[str, list[str]] = field(default_factory=dict)
@@ -6124,8 +6125,17 @@ async def guarded_tap(
 
     `card_reroll=True` (the skill-card `再抽選` button) uses the stricter free-reroll gate instead.
     """
+    from gk.agent import training_debit
+
     try:
-        if verified_retry:
+        if (reason.startswith("confirm verified training at ")
+                or _clean(el.text) == "実行する" and training_debit.present(view)) and training_debit.typed_guard():
+            if dry_run or drag_to or state is None or data_dir is None or not point or card_reroll or verified_retry:
+                if state is not None:
+                    state.training_execution = None
+                raise GuardBlocked("invalid training request", category="training", label=el.text)
+            audit = guard.check_training(view, el.text, reason, point, state, data_dir)
+        elif verified_retry:
             if dry_run or drag_to or state is None or data_dir is None or not point:
                 raise GuardBlocked("invalid retry request", category="final_retry", label=el.text)
             audit = final_retry.authorize(data_dir, state, guard, view, el, point)

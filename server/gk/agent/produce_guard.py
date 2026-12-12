@@ -15,6 +15,7 @@ AP / destructive signals anywhere on screen) is permitted to tap purchase/confir
 """
 from __future__ import annotations
 
+import json
 import logging
 import time
 from dataclasses import dataclass
@@ -239,6 +240,10 @@ def check_tap(
         bool(allow_cancel),
         bool(allow_unknown_dialog),
     )
+    return _audit_decision(raw, label_raw, reason_str, ts, audit_log)
+
+
+def _audit_decision(raw, label_raw, reason_str, ts, audit_log):
     report = _report_from_rust(raw["report"])
     decision = str(raw["decision"])
     category = raw.get("category") or None
@@ -367,6 +372,45 @@ class ProduceGuard:
 
     def check_card_reroll(self, scene: Any, reason: str = "", *, prior_count: int | None = None) -> dict[str, Any]:
         return check_card_reroll(scene, reason, prior_count=prior_count, audit_log=self.audit_log)
+
+    def check_training(self, view, label, reason, point, state, data_dir):
+        """Consume an authorization bound to the latest independently checked dialog."""
+        from gk.agent import training, training_debit
+        from gk.exam import customs
+
+        def block(message):
+            raise GuardBlocked(message, label=label, category="training", tap_reason=reason)
+
+        token, state.training_execution = state.training_execution, None
+        name = state.tokubetsu_target_card
+        if (token != (view.ts, point, reason) or not state.campaign_origin or not state.final_visit_confirmed
+                or state.week != state.total_weeks - 1 or not state.tokubetsu_selected_slot
+                or not name or name not in state.deck or not training_debit.present(view) or view.dialog):
+            block("unverified training execution")
+        controls = [e for e in view.all("button") if e.text == label and e.state == "primary"]
+        if len(controls) != 1 or controls[0].centre != point:
+            block("training control changed")
+        try:
+            step = training_debit.quoted_step(state)
+            master = customs.master_customs(data_dir)[customs.fold(name)]
+            previous = [0] * len(master["options"])
+            if name in state.custom_cards:
+                if (not training.confirmed_copy(state, name)
+                        or state.custom_card_slots[name] != state.tokubetsu_selected_slot):
+                    block("training slot changed")
+                previous = state.custom_receipts[name]["variant"]["pick_counts"]
+            elif (name in state.custom_receipts or name in state.custom_card_slots or
+                  state.tokubetsu_selected_slot in state.custom_card_slots.values()):
+                block("training receipt conflicts with slot")
+            quote = dict(name=name, card_id=master["id"], previous=previous, option=step["option_label"],
+                         next=step["record"]["pick_counts"], cost=step["cost"], balance=state.p_points,
+                         automatic_preview=training_debit.automatic_preview(state))
+            path = data_dir / "master" / "customs.json"
+            raw = _rust.load().guard_check_training(_scene_to_items(view), label, reason, str(path),
+                                                     json.dumps(quote, ensure_ascii=False))
+        except (AttributeError, KeyError, IndexError, OSError, TypeError, ValueError) as exc:
+            block(f"cannot verify training transition: {exc}")
+        return _audit_decision(raw, label, reason, time.time(), self.audit_log)
 
     def check_tap(
         self,
