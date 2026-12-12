@@ -1,0 +1,846 @@
+"""Write the loadout search's winner into preset slot 20 and equip the Challenge P-items (docs/architecture.md,
+Slot 20 writer).
+
+The produce setup (Home → プロデュース → レジェンド) shows the Challenge P-item panel (「通常・SPレッスン上限 合計 +N」
+and three slots) on steps 1–3; 「4. 開始確認」 only shows it read-only (「未設定」). Its picker lists the owned items by
+their effect lines only: an item's name shows in the detail panel once its row is selected. The support and memory
+pickers are grids of art tiles without names: the selected tile's name is in the header (support: the line above
+「獲得」; memory: the produce card under 「獲得可能スキルカード」, its abilities on header page 2). So every pick here
+is tap a candidate, read the header, resolve it, and only then 決定.
+
+Every target is found on the current frame (AGENTS.md, No hardcoded coordinates): text from perception, layout
+derived from found anchors (the preset counter, リセット / おまかせ, the header page indicator, the picker heading),
+and the tile grid from the frame's white gutters inside an anchor-derived band. When a target is not found the
+run stops with the reason; nothing falls back to a fixed point.
+"""
+from __future__ import annotations
+
+import asyncio
+import difflib
+import json
+import logging
+import re
+import time
+import unicodedata
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Callable
+
+import cv2
+import numpy as np
+
+from gk.agent import inventory as inv
+from gk.agent.scene import El, View, fix_ocr
+
+if TYPE_CHECKING:
+    from gk.agent.actions import Run
+    from gk.agent.produce_guard import ProduceGuard
+
+log = logging.getLogger("gk.slot20")
+
+PLANS = ("センス", "ロジック", "アノマリー")
+FREE = "フリー"
+TARGET_PRESET = 20
+
+# Words a tap here must never carry. The inventory scrape's list (inv.FORBIDDEN_TAPS) minus what setting a
+# formation needs: 決定 (a picker's confirm), OK (only on the キャンセル確認 dialog, see `_cancel_picker`), and
+# 編成 (no tap carries it; 編成詳細 is never tapped either).
+SETUP_ALLOWED = ("決定", "OK", "編成")
+FORBIDDEN_TAPS = tuple(w for w in inv.FORBIDDEN_TAPS if w not in SETUP_ALLOWED) + (
+    "おまかせ", "リセット", "編成詳細", "外す", "プロデュース開始", "使う", "フォロー", "レンタル")
+
+
+def forbidden_label(label: str) -> str | None:
+    t = _n(label)
+    return next((w for w in FORBIDDEN_TAPS if _n(w) in t), None)
+
+
+# ───────────────────────────── the winner ─────────────────────────────
+
+@dataclass
+class Winner:
+    idol: str
+    plan: str
+    supports: list[dict]  # supports.json records (id, name, plan, level, …), in the report's order
+    memories: list[dict]  # memories.json records (idx, plan, cards, abilities, …)
+    source: str = ""
+    notes: list[str] = field(default_factory=list)
+
+
+def plan_allows(idol_plan: str, entry_plan: str | None) -> bool:
+    """The loadout search's rule (`loadout.rs` `plan_allows`): the idol's plan or フリー; unknown is refused."""
+    return bool(entry_plan) and (entry_plan == idol_plan or entry_plan == FREE)
+
+
+def load_winner(path: Path, inventory_dir: Path) -> Winner:
+    """The loadout search's report (`produce_sim --search-loadout --out`, `SearchReport`) joined with the scraped
+    inventory. Supports by `supports[].id` (a string list works too), memories by `memories[].idx` (or ints)."""
+    rep = json.loads(Path(path).read_text())
+    sup_inv = {s.get("id"): s for s in json.loads((inventory_dir / "supports.json").read_text())["supports"]}
+    mem_inv = {m.get("idx"): m for m in json.loads((inventory_dir / "memories.json").read_text())["memories"]}
+    notes: list[str] = []
+    sups = []
+    for s in rep.get("supports") or []:
+        sid = s if isinstance(s, str) else s.get("id")
+        rec = sup_inv.get(sid)
+        if rec is None:
+            notes.append(f"support {sid} is not in supports.json")
+            rec = {"id": sid, "name": None if isinstance(s, str) else s.get("name"),
+                   "plan": None if isinstance(s, str) else s.get("plan")}
+        sups.append(rec)
+    mems = []
+    for m in rep.get("memories") or []:
+        idx = m if isinstance(m, int) else m.get("idx")
+        rec = mem_inv.get(idx)
+        if rec is None:
+            notes.append(f"memory #{idx} is not in memories.json")
+            rec = {"idx": idx, "plan": None if isinstance(m, int) else m.get("plan"), "cards": []}
+        mems.append(rec)
+    return Winner(idol=str(rep.get("idol") or ""), plan=str(rep.get("plan") or ""), supports=sups,
+                  memories=mems, source=str(path), notes=notes)
+
+
+def plan_problems(w: Winner, idol_plan: str) -> list[str]:
+    """Why this winner must not be written for an idol of `idol_plan` (empty: fine). The plan guard: every
+    support and memory must be the idol's plan or フリー (memories carry a plan, never フリー)."""
+    out = list(w.notes)
+    if not idol_plan:
+        out.append("the idol's plan is unknown")
+    if w.plan and idol_plan and w.plan != idol_plan:
+        out.append(f"the loadout was searched for {w.plan}, the idol is {idol_plan}")
+    if len(w.supports) > 5:
+        out.append(f"{len(w.supports)} supports (5 own slots)")
+    if len(w.memories) > 4:
+        out.append(f"{len(w.memories)} memories (4 slots)")
+    ids = [s.get("id") for s in w.supports]
+    if len(set(ids)) != len(ids):
+        out.append("a support card twice")
+    for s in w.supports:
+        if not plan_allows(idol_plan, s.get("plan")):
+            out.append(f"support {s.get('name') or s.get('id')} is {s.get('plan') or 'of unknown plan'}")
+    for m in w.memories:
+        if not plan_allows(idol_plan, m.get("plan")):
+            out.append(f"memory #{m.get('idx')} ({memory_card(m).get('name')}) is "
+                       f"{m.get('plan') or 'of unknown plan'}")
+    return out
+
+
+def memory_card(m: dict) -> dict:
+    """The card a memory brings into a produce: `produce: true`, else the first (loadout.rs rule)."""
+    cards = m.get("cards") or []
+    return next((c for c in cards if c.get("produce")), cards[0] if cards else {})
+
+
+# ───────────────────────────── scene helpers (pure) ─────────────────────────────
+
+def _n(text: str | None) -> str:
+    t = unicodedata.normalize("NFKC", fix_ocr(text or ""))
+    return re.sub(r"\s+", "", t)
+
+
+@dataclass(frozen=True)
+class E:
+    kind: str
+    text: str
+    x0: float
+    y0: float
+    x1: float
+    y1: float
+    state: str = ""
+
+    @property
+    def cx(self) -> float:
+        return (self.x0 + self.x1) / 2
+
+    @property
+    def cy(self) -> float:
+        return (self.y0 + self.y1) / 2
+
+    @property
+    def w(self) -> float:
+        return self.x1 - self.x0
+
+
+def els(scene: dict, kinds=("text", "button", "icon")) -> list[E]:
+    out = []
+    for e in scene.get("elements", []):
+        if e.get("kind") not in kinds or not (e.get("text") or "").strip():
+            continue
+        x, y, w, h = e["box"]
+        out.append(E(e["kind"], e["text"], x, y, x + w, y + h, e.get("state") or ""))
+    return out
+
+
+def find(scene: dict, pred: Callable[[str], bool], kinds=("text", "button", "icon")) -> list[E]:
+    return [e for e in els(scene, kinds) if pred(_n(e.text))]
+
+
+def first(found: list[E]) -> E | None:
+    return min(found, key=lambda e: (e.cy, e.cx)) if found else None
+
+
+PRESET_RE = re.compile(r"(\d{1,2})\s*[/／]\s*(\d{1,2})")
+
+
+def preset_counter(scene: dict) -> tuple[E, int, int] | None:
+    """The saved-formation counter (「三20/20」) on steps 2 and 3: the left-half element reading n/total."""
+    for e in sorted(els(scene), key=lambda e: e.cy):
+        m = PRESET_RE.search(_n(e.text))
+        if m and e.cx < 0.5 and 0.3 < e.cy < 0.8 and int(m.group(2)) >= 2 and "親" not in e.text:
+            return e, int(m.group(1)), int(m.group(2))
+    return None
+
+
+@dataclass(frozen=True)
+class SlotGrid:
+    cells: tuple[tuple[float, float, float, float], ...]  # x0, y0, x1, y1 per slot, reading order
+
+    def centre(self, i: int) -> tuple[float, float]:
+        x0, y0, x1, y1 = self.cells[i]
+        return (x0 + x1) / 2, (y0 + y1) / 2
+
+
+def setup_slot_grid(scene: dict, memory: bool) -> SlotGrid | None:
+    """Slots of a step 2 / step 3 formation, from anchors: the preset counter (top left; the grid starts under
+    it), リセット (the grid ends above it) and おまかせ (its right edge is the grid's). Supports: 3 × 2 (the sixth,
+    bottom right, is the rental slot); memories: 2 × 2."""
+    pc = preset_counter(scene)
+    reset = first(find(scene, lambda t: t == "リセット", ("button", "text")))
+    omakase = first(find(scene, lambda t: "おまかせ" in t, ("button", "text")))
+    if not pc or not reset or not omakase:
+        return None
+    left, top, right, bottom = pc[0].x0, pc[0].y1, omakase.x1, reset.y0
+    if not (right - left > 0.5 and 0.08 < bottom - top < 0.4):
+        return None
+    cols, rows = (2, 2) if memory else (3, 2)
+    cw, rh = (right - left) / cols, (bottom - top) / rows
+    cells = tuple((left + c * cw, top + r * rh, left + (c + 1) * cw, top + (r + 1) * rh)
+                  for r in range(rows) for c in range(cols))
+    return SlotGrid(cells)
+
+
+EMPTY_SLOT = {"+", "＋", "×", "x", "X"}
+
+
+def slot_is_empty(scene: dict, grid: SlotGrid, i: int) -> bool:
+    x0, y0, x1, y1 = grid.cells[i]
+    return any(x0 <= e.cx <= x1 and y0 <= e.cy <= y1 and _n(e.text).split("メ")[0].strip() in EMPTY_SLOT
+               for e in els(scene, ("button", "text", "icon")))
+
+
+# Challenge panel (steps 1–3): 「通常・SPレッスン上限 合計 +N」 then slots 1 2 3 to its right.
+TOTAL_RE = re.compile(r"合[計叶計]?\D{0,3}[+＋]\s*(\d{1,3})")
+
+
+def _is_cap_panel(t: str) -> bool:
+    return "上限" in t and ("合" in t or "+" in t)
+
+
+@dataclass(frozen=True)
+class ChallengePanel:
+    anchor: E
+    total: int | None
+    slots: tuple[tuple[float, float], ...]  # centres of slots 1..3
+
+
+def challenge_panel(scene: dict) -> ChallengePanel | None:
+    """The Challenge P-item panel of setup steps 1–3. Slot centres come from the numbered slot buttons that OCR
+    found (「2」「3」; 「1」 is often missed) and the panel's right edge: with slot width w and gap g, slot k's left
+    edge is right + k·g + (k−1)·w."""
+    anchor = first([e for e in find(scene, _is_cap_panel, ("button",)) if 0.3 < e.cy < 0.8])
+    if anchor is None:
+        return None
+    m = TOTAL_RE.search(_n(anchor.text))
+    total = int(m.group(1)) if m else None
+    found: dict[int, E] = {}
+    for e in els(scene, ("button",)):
+        t = _n(e.text)
+        if t in ("1", "2", "3") and abs(e.cy - anchor.cy) < 0.04 and e.x0 > anchor.x1 - 0.01:
+            found.setdefault(int(t), e)
+    if not found:
+        return None
+    gaps, widths = [], []
+    for k, e in found.items():
+        widths.append(e.w)
+        gaps.append((e.x0 - anchor.x1 - (k - 1) * e.w) / k)
+    w, g = float(np.median(widths)), float(np.median(gaps))
+    if g <= 0 or w <= 0.03:
+        return None
+    cy = float(np.median([e.cy for e in found.values()]))
+    slots = tuple((found[k].cx, found[k].cy) if k in found else (anchor.x1 + k * g + (k - 1) * w + w / 2, cy)
+                  for k in (1, 2, 3))
+    if slots[2][0] > 1.0:
+        return None
+    return ChallengePanel(anchor, total, slots)
+
+
+def step4_empty_challenge_slots(scene: dict) -> int | None:
+    """「4. 開始確認」 shows the Challenge slots read-only: how many read 「未設定」 (OCR 「未股定」), next to the
+    「合計」 panel. None when the panel is not found."""
+    anchor = first([e for e in find(scene, lambda t: bool(TOTAL_RE.search(t)), ("button", "text"))
+                    if 0.25 < e.cy < 0.6])
+    if anchor is None:
+        return None
+    unset = [e for e in els(scene, ("button", "text")) if _n(e.text).startswith("未") and "定" in _n(e.text)
+             and abs(e.cy - anchor.cy) < 0.05 and e.x0 > anchor.x1 - 0.01]
+    # the button and its caption can both be read: count distinct slots by x
+    xs: list[float] = []
+    for e in sorted(unset, key=lambda e: e.cx):
+        if not xs or e.cx - xs[-1] > 0.05:
+            xs.append(e.cx)
+    return len(xs)
+
+
+# Challenge picker
+CHALLENGE_ITEMS: dict[str, tuple[str, int]] = {  # name → (stat or family, 通常・SPレッスン上限 +N)
+    "メイクアップミラー": ("vi", 30), "ポータブルスピーカー": ("da", 30), "ボイスレコーダー": ("vo", 30),
+    "はつぼし手鏡（紫）": ("parameter_buff", 30), "プロデュース本（紫）": ("lesson_buff", 30),
+    "初星チャーム（黄）": ("review", 30), "アイドルレポ（赤）": ("card_play_aggressive", 30),
+    "イヤリング（水色）": ("concentration", 30), "業界レポ（水色）": ("full_power", 30),
+    "初星名刺ケース（橙）": ("every3", 30), "初星名刺ケース（白）": ("every3", 30), "初星名刺ケース（黒）": ("every3", 30),
+    "ビジュアルの教科書": ("vi", 20), "ダンスの教科書": ("da", 20), "ボーカルの教科書": ("vo", 20),
+}
+
+
+def snap_challenge_name(text: str | None) -> str | None:
+    t = _n(text).replace("(", "（").replace(")", "）")
+    if not t:
+        return None
+    best = max(CHALLENGE_ITEMS, key=lambda n: difflib.SequenceMatcher(None, t, _n(n).replace("(", "（").replace(")", "）")).ratio())
+    r = difflib.SequenceMatcher(None, t, _n(best).replace("(", "（").replace(")", "）")).ratio()
+    return best if r >= 0.6 else None
+
+
+def challenge_picker(scene: dict) -> dict | None:
+    """The Challenge P-item picker: `{heading, cancel, confirm, rows, selected}`. Rows are the list buttons with
+    an effect line (each row reads 「… ライバルのスコア」) between the heading 「チャレンジPアイテム選択」 and the
+    キャンセル / 決定 bar; `selected` is the item named in the detail panel (above the heading), snapped to the
+    known Challenge items, or None (「…選択されていません」)."""
+    heading = first(find(scene, lambda t: "アイテム選択" in t or ("チャレンジ" in t and "選択" in t and "されて" not in t)))
+    cancel = first(find(scene, lambda t: "キャンセル" in t and "確認" not in t, ("button",)))
+    confirm = first(find(scene, lambda t: t == "決定", ("button",)))
+    if heading is None or cancel is None:
+        return None
+    rows = [e for e in els(scene, ("button",)) if "ライバル" in _n(e.text) or "上昇" in _n(e.text)
+            if e.y0 >= heading.y1 - 0.005 and e.y1 <= cancel.y0 + 0.005 and e.cx < 0.6]
+    panel = [e for e in els(scene, ("text",)) if e.y1 <= heading.y0 and e.y0 > 0.13 and e.cx > 0.3
+             and "上限" not in e.text and "+" not in e.text and "【" not in e.text]
+    name = first(panel)
+    return {"heading": heading, "cancel": cancel, "confirm": confirm, "rows": sorted(rows, key=lambda e: e.cy),
+            "selected": snap_challenge_name(name.text) if name else None,
+            "selected_text": name.text if name else None}
+
+
+def choose_challenge_items(owned: list[str], recommended: list[str], stat_order: list[str]) -> list[str]:
+    """Three distinct owned items: the master recommendation first (`recommend_challenge_p_items`, in order),
+    then +30 stat items in the idol's stat order, other +30 items, the textbooks (+20) in stat order."""
+    owned = [o for o in owned if o in CHALLENGE_ITEMS]
+    order = list(recommended)
+    order += [n for s in stat_order for n, (k, c) in CHALLENGE_ITEMS.items() if k == s and c == 30]
+    order += [n for n, (_, c) in CHALLENGE_ITEMS.items() if c == 30]
+    order += [n for s in stat_order for n, (k, c) in CHALLENGE_ITEMS.items() if k == s and c == 20]
+    out: list[str] = []
+    for n in order:
+        if n in owned and n not in out:
+            out.append(n)
+    return out[:3]
+
+
+# Support / memory pickers
+PAGE_RE = re.compile(r"^([12])[/／1l|I]([12])$")
+
+
+def page_indicator(scene: dict) -> E | None:
+    """The header's page indicator (「1/2」, OCR 「212」), centred under the header: anchors the list band and
+    the page arrows."""
+    found = [e for e in els(scene, ("text",)) if PAGE_RE.match(_n(e.text)) and 0.4 < e.cx < 0.6 and e.cy < 0.6]
+    return first(found)
+
+
+def support_header_name(scene: dict) -> str | None:
+    """The selected support card's name: the line right above the 「獲得」 tag in the header."""
+    tag = first([e for e in find(scene, lambda t: t == "獲得") if e.cy < 0.35 and e.cx < 0.3])
+    if tag is None:
+        return None
+    cands = [e for e in els(scene, ("text",)) if e.y1 <= tag.y0 + 0.006 and e.cy > tag.cy - 0.07 and e.cx < 0.6]
+    name = max(cands, key=lambda e: len(e.text), default=None)
+    return fix_ocr(name.text).strip() if name else None
+
+
+def memory_header(scene: dict) -> dict | None:
+    """The selected memory's produce card (header page 1): `{card, upgraded, phase, plan}`."""
+    tag = first(find(scene, lambda t: "獲得可能" in t))
+    if tag is None:
+        return None
+    cands = [e for e in els(scene, ("text", "button")) if e.y0 >= tag.y1 - 0.006 and e.cy < tag.cy + 0.065
+             and "のみ" not in e.text and "制限" not in e.text]
+    card = first(cands)
+    phase_el = first([e for e in els(scene) if abs(e.cy - tag.cy) < 0.03 and e.x0 > tag.x1 - 0.02])
+    ptxt = _n(phase_el.text) if phase_el else ""
+    plan_el = first([e for e in els(scene) if ("のみ" in e.text or "制限" in e.text) and e.cy < tag.cy + 0.12])
+    plan = None
+    if plan_el is not None:
+        p = _n(plan_el.text)
+        plan = next((x for x in PLANS if x in p), FREE if "制限" in p else None)
+    name = fix_ocr(card.text).strip() if card else None
+    return {"card": name, "upgraded": bool(name and name.rstrip().endswith(("+", "＋"))),
+            "phase": "ProduceStart" if "開始" in ptxt else ("EndAuditionMid" if ptxt else None), "plan": plan}
+
+
+def memory_header_abilities(scene: dict) -> list[str]:
+    """Header page 2 of a memory: its ability lines (between the stat row and the page indicator)."""
+    pi = page_indicator(scene)
+    bottom = pi.y0 if pi else 0.42
+    return [fix_ocr(e.text) for e in sorted(els(scene, ("text", "button")), key=lambda e: (e.cy, e.cx))
+            if 0.13 < e.cy < bottom and len(_n(e.text)) >= 5]
+
+
+def list_band(scene: dict) -> tuple[float, float] | None:
+    """The picker's tile list (normalised y range): under the page indicator, above the first of the overlays
+    (プラン適正 / 編成詳細 / the Lv sort pill / 所持メモリー)."""
+    pi = page_indicator(scene)
+    if pi is None:
+        return None
+    lows = [e.y0 for e in els(scene) if e.cy > pi.y1 + 0.1 and (
+        "適正" in e.text or "編成詳細" in _n(e.text) or "所持メモリー" in _n(e.text) or _n(e.text).startswith("Lv"))]
+    if not lows:
+        return None
+    top, bottom = pi.y1, min(lows)
+    return (top, bottom) if bottom - top > 0.15 else None
+
+
+def tile_badges(scene: dict, tile: tuple[float, float, float, float]) -> set[str]:
+    """Badges read inside a tile (normalised x0, y0, x1, y1): 編成中 (in this formation) and プラン不一致."""
+    x0, y0, x1, y1 = tile
+    out = set()
+    for e in els(scene, ("text", "button", "icon")):
+        if x0 <= e.cx <= x1 and y0 <= e.cy <= y1:
+            t = _n(e.text)
+            if "編成中" in t or "成中" in t:
+                out.add("編成中")
+            if "不一致" in t or "不ー致" in t:
+                out.add("プラン不一致")
+            if "レンタル中" in t:
+                out.add("レンタル中")
+    return out
+
+
+def grid_tiles(frame: np.ndarray, band: tuple[float, float]) -> list[tuple[float, float, float, float]]:
+    """Whole tiles of a picker grid inside the band, normalised (x0, y0, x1, y1). The frame is scaled to 540 px
+    wide (the inventory scrape's tile finder works at that scale); the columns are the runs of non-white x in
+    the band (the white gutters between them), the rows `inv.full_tiles`."""
+    h, w = frame.shape[:2]
+    s = 540 / w
+    f = cv2.resize(frame, (540, round(h * s))) if w != 540 else frame
+    fh = f.shape[0]
+    y0, y1 = round(band[0] * fh), round(band[1] * fh)
+    nw = 1 - inv._white(f)[y0:y1].mean(axis=0)
+    cols, x = [], 0
+    while x < 540:
+        if nw[x] > 0.3:
+            st = x
+            while x < 540 and nw[x] > 0.3:
+                x += 1
+            if x - st > 100:
+                cols.append((st, x))
+        x += 1
+    if len(cols) < 2:
+        return []
+    geom = inv.ListGeom(band=(y0, y1), drag_at=(270, (y0 + y1) // 2), cols=tuple(cols))
+    return [(tx / 540, ty / fh, (tx + tw) / 540, (ty + th) / fh) for tx, ty, tw, th in inv.full_tiles(f, geom)]
+
+
+def list_shift(before: np.ndarray, after: np.ndarray, band: tuple[float, float]) -> int | None:
+    """How far the list moved up (px at 540 wide), `inv.measure_shift` on the scaled frames."""
+    def scale(f):
+        h, w = f.shape[:2]
+        return cv2.resize(f, (540, round(h * 540 / w))) if w != 540 else f
+    a, b = scale(before), scale(after)
+    fh = a.shape[0]
+    geom = inv.ListGeom(band=(round(band[0] * fh), round(band[1] * fh)), drag_at=(270, 0))
+    return inv.measure_shift(a, b, geom)
+
+
+# ───────────────────────────── live flow ─────────────────────────────
+
+class Stop(Exception):
+    """Setting slot 20 cannot go on safely; the message says why (the produce run stops with it)."""
+
+
+@dataclass
+class Writer:
+    r: Run
+    guard: ProduceGuard
+    idol_plan: str
+    log_step: Callable[[str], Any] | None = None
+    taps: int = 0
+    scraper: inv.Scraper = field(init=False)
+
+    def __post_init__(self):
+        self.scraper = inv.Scraper(self.r, self.guard)
+
+    async def say(self, text: str) -> None:
+        log.info(text)
+        if self.log_step is not None:
+            await self.log_step(text)
+
+    async def read(self, want: Callable[[dict], bool] = lambda s: True, what: str = "the screen",
+                   allow_dialog: bool = False, timeout: float = 12.0) -> dict:
+        from gk.agent.actions import Failed
+        try:
+            return await self.scraper.read(want, what, timeout=timeout, allow_dialog=allow_dialog)
+        except Failed as e:
+            raise Stop(str(e)) from e
+
+    async def tap(self, scene: dict, x: float, y: float, label: str, why: str) -> None:
+        """A guarded tap at normalised (x, y): the never-tap words, then ProduceGuard on `scene`."""
+        if (w := forbidden_label(label)):
+            raise Stop(f"refused to tap 「{label}」 ({w})")
+        self.guard.check_tap(scene, label, why)
+        self.taps += 1
+        await self.r.tap(El("icon", (x - 0.01, y - 0.01, 0.02, 0.02), label), why, point=(x, y))
+
+    async def tap_el(self, scene: dict, e: E, why: str) -> None:
+        await self.tap(scene, e.cx, e.cy, e.text, why)
+
+    async def drag(self, x: float, y0: float, y1: float, why: str) -> None:
+        await self.r.drag((x, y0), (x, y1), why, steps=20, duration=0.6, hold=0.4)
+
+    async def _cancel_picker(self, scene: dict, what: str) -> dict:
+        """Leave a picker without saving: キャンセル, and on 「キャンセル確認 … 保存せずに戻ります」 its OK."""
+        cancel = first(find(scene, lambda t: "キャンセル" in t and "確認" not in t, ("button",)))
+        if cancel is None:
+            raise Stop(f"no キャンセル on the {what}")
+        await self.tap_el(scene, cancel, f"leave the {what} unchanged")
+        s = await self.read(lambda s: True, f"the screen after leaving the {what}", allow_dialog=True)
+        if any(e.get("kind") == "dialog" for e in s.get("elements", [])) or find(s, lambda t: "キャンセル確認" in t):
+            if not find(s, lambda t: "保存せず" in t):
+                raise Stop(f"unexpected dialog after leaving the {what}: {View.parse(s).name}")
+            ok = first(find(s, lambda t: t.upper() == "OK", ("button",)))
+            if ok is None:
+                raise Stop("no OK on キャンセル確認")
+            self.guard.check_tap(s, "OK", "discard the picker's unsaved selection")
+            self.taps += 1
+            await self.r.tap(El("icon", (ok.cx - 0.01, ok.cy - 0.01, 0.02, 0.02), "OK"),
+                             "discard the picker's unsaved selection (キャンセル確認)", point=(ok.cx, ok.cy))
+            s = await self.read(lambda s: True, "the setup step")
+        return s
+
+    # ── Challenge P-items ──
+
+    async def equip_challenge(self, step_scene: dict, recommended: list[str], stat_order: list[str]) -> list[str]:
+        """Equip three Challenge P-items from a setup step that shows the panel. Returns their names."""
+        panel = challenge_panel(step_scene)
+        if panel is None:
+            raise Stop("no Challenge P-item panel (通常・SPレッスン上限 / slots) on this setup step")
+        chosen: list[str] | None = None
+        owned: list[str] = []
+        equipped: list[str] = []
+        s = step_scene
+        for k in range(3):
+            panel = challenge_panel(s)
+            if panel is None:
+                raise Stop("lost the Challenge P-item panel")
+            x, y = panel.slots[k]
+            await self.tap(s, x, y, f"チャレンジPアイテム{k + 1}", f"open Challenge P-item slot {k + 1}")
+            p = await self.read(lambda s: challenge_picker(s) is not None, "the Challenge P-item picker")
+            if chosen is None:
+                owned = await self._challenge_catalog(p)
+                chosen = choose_challenge_items(owned, recommended, stat_order)
+                await self.say(f"Challenge P-items owned: {', '.join(owned) or 'none'}; equipping "
+                               f"{', '.join(chosen) or 'none'}")
+                if not chosen:
+                    await self._cancel_picker(await self.read(what="the picker"), "Challenge P-item picker")
+                    raise Stop("no Challenge P-item could be read in the picker")
+                p = await self.read(lambda s: challenge_picker(s) is not None, "the Challenge P-item picker")
+            if k >= len(chosen):
+                s = await self._cancel_picker(p, "Challenge P-item picker")
+                break
+            target = chosen[k]
+            p = await self._select_challenge(p, target)
+            cp = challenge_picker(p)
+            if cp is None or cp["selected"] != target or cp["confirm"] is None:
+                raise Stop(f"could not select {target} in the Challenge P-item picker")
+            await self.tap_el(p, cp["confirm"], f"equip {target} in Challenge slot {k + 1}")
+            equipped.append(target)
+            s = await self.read(lambda s: challenge_panel(s) is not None, "the setup step")
+        await self.say(f"Challenge P-items equipped: {', '.join(equipped)} (合計 +{challenge_panel(s).total if challenge_panel(s) else '?'})")
+        return equipped
+
+    async def _visible_rows(self, p: dict) -> list[E]:
+        cp = challenge_picker(p)
+        return cp["rows"] if cp else []
+
+    async def _challenge_catalog(self, p: dict) -> list[str]:
+        """Tap every row of the picker (scrolling down to the end) and read each item's name."""
+        names: list[str] = []
+        for _ in range(4):
+            rows = await self._visible_rows(p)
+            new = 0
+            for row in rows:
+                p = await self._tap_row(p, row)
+                name = (challenge_picker(p) or {}).get("selected")
+                if name and name not in names:
+                    names.append(name)
+                    new += 1
+            cp = challenge_picker(p)
+            if not rows or cp is None or (new == 0 and names):
+                break
+            p = await self._scroll_rows(p, down=True)
+        return names
+
+    async def _tap_row(self, p: dict, row: E) -> dict:
+        await self.tap(p, row.cx, row.cy, "チャレンジPアイテム行", "select a Challenge P-item row to read its name")
+        await asyncio.sleep(0.4)
+        return await self.read(lambda s: challenge_picker(s) is not None, "the Challenge P-item picker")
+
+    async def _scroll_rows(self, p: dict, down: bool) -> dict:
+        rows = await self._visible_rows(p)
+        if len(rows) < 2:
+            return p
+        a, b = rows[-1].cy, rows[0].cy
+        x = rows[0].cx
+        await self.drag(x, a if down else b, b if down else a, "scroll the Challenge P-item list")
+        await asyncio.sleep(0.6)
+        self.r.tapped_at = time.time() - 0.4
+        return await self.read(lambda s: challenge_picker(s) is not None, "the Challenge P-item picker")
+
+    async def _select_challenge(self, p: dict, target: str) -> dict:
+        cp = challenge_picker(p)
+        if cp and cp["selected"] == target:
+            return p
+        for down in (False, True):  # the list is wherever the catalog left it: look up first, then down
+            for _ in range(4):
+                for row in await self._visible_rows(p):
+                    p = await self._tap_row(p, row)
+                    if (challenge_picker(p) or {}).get("selected") == target:
+                        return p
+                before = [r.cy for r in await self._visible_rows(p)]
+                p = await self._scroll_rows(p, down=down)
+                if [r.cy for r in await self._visible_rows(p)] == before and not down:
+                    break
+        return p
+
+    # ── supports and memories ──
+
+    async def _picker_grid(self, scene: dict) -> tuple[tuple[float, float], list[tuple[float, float, float, float]]]:
+        band = list_band(scene)
+        if band is None:
+            raise Stop("no list band in the picker (page indicator / overlays not found)")
+        tiles = grid_tiles(await self.r.frame(), band)
+        if not tiles:
+            raise Stop("no tiles found in the picker list")
+        return band, tiles
+
+    async def _scroll_grid(self, band: tuple[float, float], down: bool) -> int | None:
+        before = await self.r.frame()
+        y0, y1 = band[0] + 0.75 * (band[1] - band[0]), band[0] + 0.25 * (band[1] - band[0])
+        await self.drag(0.5, y0 if down else y1, y1 if down else y0, "scroll the picker list")
+        await asyncio.sleep(0.6)
+        after = await self.r.frame()
+        return list_shift(before, after, band) if down else list_shift(after, before, band)
+
+    async def _search_grid(self, scene: dict, matches, what: str) -> dict | None:
+        """Tap the picker's tiles from the top of the list until `await matches(scene)` is true for the header;
+        that scene, or None when the list ended without a match. Skips tiles badged 編成中 / プラン不一致 /
+        レンタル中. Tiles are keyed by (column, content y): the content offset grows by each scroll's measured
+        shift, so no tile is tapped twice."""
+        if await matches(scene):
+            return scene
+        band, _ = await self._picker_grid(scene)
+        for _ in range(12):  # to the top of the list
+            if (await self._scroll_grid(band, down=False)) in (0, None):
+                break
+        self.r.tapped_at = time.time() - 0.4
+        s = await self.read(what=f"the {what} picker")
+        seen: list[tuple[float, float]] = []
+        offset, still = 0.0, 0
+        for _ in range(40):
+            band, tiles = await self._picker_grid(s)
+            for t in tiles:
+                key = (t[0], t[1] + offset)
+                if any(abs(key[0] - a) < 0.03 and abs(key[1] - b) < 0.03 for a, b in seen):
+                    continue
+                seen.append(key)
+                if tile_badges(s, t):
+                    continue
+                await self.tap(s, (t[0] + t[2]) / 2, (t[1] + t[3]) / 2, f"{what}タイル",
+                               f"select a {what} tile to read it")
+                await asyncio.sleep(0.3)
+                s = await self.read(what=f"the {what} picker")
+                if await matches(s):
+                    return s
+            frame = await self.r.frame()
+            fh = frame.shape[0] * 540 / frame.shape[1]
+            shift = await self._scroll_grid(band, down=True)
+            if shift is None:
+                raise Stop(f"lost track of the {what} list while scrolling")
+            if shift == 0:
+                still += 1
+                if still >= 2:
+                    return None
+                continue
+            still = 0
+            offset += shift / fh
+            self.r.tapped_at = time.time() - 0.4
+            s = await self.read(what=f"the {what} picker")
+        return None
+
+    async def _open_slot(self, s: dict, grid: SlotGrid, i: int, what: str, ready: Callable[[dict], bool]) -> dict:
+        pc = preset_counter(s)
+        if pc is None or pc[1] != TARGET_PRESET:
+            raise Stop(f"not on preset {TARGET_PRESET} (read {pc[1] if pc else 'nothing'}): slot 20 only")
+        x, y = grid.centre(i)
+        await self.tap(s, x, y, f"{what}{i + 1}", f"open {what} slot {i + 1} of preset {TARGET_PRESET}")
+        return await self.read(ready, f"the {what} picker")
+
+    async def write_supports(self, step_scene: dict, targets: list[dict], resolve_name: Callable[[str], dict | None]) -> None:
+        """Make the five own support slots of preset 20 exactly `targets` (supports.json records)."""
+        grid = setup_slot_grid(step_scene, memory=False)
+        if grid is None:
+            raise Stop("support slots not found (preset counter / リセット / おまかせ)")
+        want = {t["id"]: t for t in targets}
+        ready = lambda s: support_header_name(s) is not None and list_band(s) is not None  # noqa: E731
+        s = step_scene
+        current: list[str | None] = []
+        for i in range(5):
+            if slot_is_empty(s, grid, i):
+                current.append(None)
+                continue
+            p = await self._open_slot(s, grid, i, "support", ready)
+            name = support_header_name(p)
+            res = resolve_name(name or "")
+            current.append(res["id"] if res else None)
+            await self.say(f"support slot {i + 1}: {name} → {res['id'] if res else 'unresolved'}")
+            s = await self._cancel_picker(p, "support picker")
+        keep: dict[int, str] = {}
+        for i, cid in enumerate(current):
+            if cid in want and cid not in keep.values():
+                keep[i] = cid
+        missing = [t for tid, t in want.items() if tid not in keep.values()]
+        todo = [i for i in range(5) if i not in keep]
+        await self.say(f"supports: keep slots {sorted(k + 1 for k in keep)}, write "
+                       f"{', '.join(t.get('name') or t['id'] for t in missing) or 'nothing'}")
+        for i, t in zip(todo, missing):
+            grid = setup_slot_grid(s, memory=False) or grid
+            p = await self._open_slot(s, grid, i, "support", ready)
+
+            async def is_target(scene: dict, tid=t["id"]) -> bool:
+                res = resolve_name(support_header_name(scene) or "")
+                return bool(res and res["id"] == tid)
+
+            hit = await self._search_grid(p, is_target, "support")
+            if hit is None:
+                await self._cancel_picker(await self.read(what="the support picker"), "support picker")
+                raise Stop(f"support {t.get('name')} ({t['id']}) not found in the picker")
+            if not plan_allows(self.idol_plan, t.get("plan")):
+                raise Stop(f"plan guard: support {t.get('name')} is {t.get('plan')}, the idol is {self.idol_plan}")
+            confirm = first(find(hit, lambda x: x == "決定", ("button",)))
+            if confirm is None:
+                raise Stop("no 決定 on the support picker")
+            await self.tap_el(hit, confirm, f"put {t.get('name')} in support slot {i + 1} of preset 20")
+            s = await self.read(lambda s: setup_slot_grid(s, False) is not None, "step 2 after the pick", allow_dialog=True)
+            if any(e.get("kind") == "dialog" for e in s.get("elements", [])):
+                raise Stop(f"unexpected dialog after picking {t.get('name')}: {View.parse(s).name}")
+
+    async def write_memories(self, step_scene: dict, targets: list[dict], inventory: list[dict],
+                             resolve_card: Callable[[str], dict | None]) -> None:
+        """Make the four memory slots of preset 20 exactly `targets` (memories.json records)."""
+        grid = setup_slot_grid(step_scene, memory=True)
+        if grid is None:
+            raise Stop("memory slots not found (preset counter / リセット / おまかせ)")
+        ready = lambda s: memory_header(s) is not None and list_band(s) is not None  # noqa: E731
+        s = step_scene
+        current: list[int | None] = []
+        for i in range(4):
+            if slot_is_empty(s, grid, i):
+                current.append(None)
+                continue
+            p = await self._open_slot(s, grid, i, "memory", ready)
+            idx = await self._identify_memory(p, inventory, resolve_card)
+            current.append(idx)
+            await self.say(f"memory slot {i + 1}: {(memory_header(p) or {}).get('card')} → #{idx}")
+            s = await self._cancel_picker(await self.read(what="the memory picker"), "memory picker")
+        want = [m["idx"] for m in targets]
+        keep: dict[int, int] = {}
+        for i, idx in enumerate(current):
+            if idx in want and idx not in keep.values():
+                keep[i] = idx
+        missing = [m for m in targets if m["idx"] not in keep.values()]
+        todo = [i for i in range(4) if i not in keep]
+        await self.say(f"memories: keep slots {sorted(k + 1 for k in keep)}, write "
+                       f"{', '.join('#%s %s' % (m['idx'], memory_card(m).get('name')) for m in missing) or 'nothing'}")
+        for i, m in zip(todo, missing):
+            grid = setup_slot_grid(s, memory=True) or grid
+            p = await self._open_slot(s, grid, i, "memory", ready)
+            own = first(find(p, lambda t: "所持メモリー" in t, ("button",)))
+            if own is None:
+                raise Stop("no 所持メモリー tab on the memory picker")
+
+            async def check(scene: dict, target=m) -> bool:
+                return (await self._identify_memory(scene, inventory, resolve_card)) == target["idx"]
+
+            hit = await self._search_grid(p, check, "memory")
+            if hit is None:
+                await self._cancel_picker(await self.read(what="the memory picker"), "memory picker")
+                raise Stop(f"memory #{m['idx']} ({memory_card(m).get('name')}) not found in the picker")
+            hdr = memory_header(hit) or {}
+            if hdr.get("plan") and not plan_allows(self.idol_plan, hdr["plan"]):
+                raise Stop(f"plan guard: memory #{m['idx']} reads {hdr['plan']}のみ, the idol is {self.idol_plan}")
+            if not plan_allows(self.idol_plan, m.get("plan")):
+                raise Stop(f"plan guard: memory #{m['idx']} is {m.get('plan')}, the idol is {self.idol_plan}")
+            confirm = first(find(hit, lambda x: x == "決定", ("button",)))
+            if confirm is None:
+                raise Stop("no 決定 on the memory picker")
+            await self.tap_el(hit, confirm, f"put memory #{m['idx']} in slot {i + 1} of preset 20")
+            s = await self.read(lambda s: setup_slot_grid(s, True) is not None, "step 3 after the pick", allow_dialog=True)
+            if any(e.get("kind") == "dialog" for e in s.get("elements", [])):
+                raise Stop(f"unexpected dialog after picking memory #{m['idx']}: {View.parse(s).name}")
+
+    async def _identify_memory(self, scene: dict, inventory: list[dict],
+                               resolve_card: Callable[[str], dict | None]) -> int | None:
+        """The inventory idx of the memory selected in the picker: its produce card (name, upgrade, phase); when
+        several owned memories share it, header page 2's ability lines decide (best text match)."""
+        hdr = memory_header(scene)
+        if not hdr or not hdr.get("card"):
+            return None
+        res = resolve_card(hdr["card"])
+        base = res["name"].rstrip("+＋") if res else hdr["card"].rstrip("+＋")
+        cands = []
+        for m in inventory:
+            c = memory_card(m)
+            if not c.get("name"):
+                continue
+            up = bool(c.get("upgraded")) or str(c.get("name")).endswith("+")
+            if str(c["name"]).rstrip("+＋") == base and up == hdr["upgraded"]:
+                if hdr.get("phase") and m.get("phase") and hdr["phase"] != m["phase"]:
+                    continue
+                if hdr.get("plan") and m.get("plan") and hdr["plan"] != m["plan"]:
+                    continue
+                cands.append(m)
+        if len(cands) <= 1:
+            return cands[0]["idx"] if cands else None
+        pi = page_indicator(scene)
+        if pi is None:
+            return None
+        # the header's › arrow sits right of the page indicator, about 1.6 of its widths from its centre
+        await self.tap(scene, pi.cx + 1.6 * pi.w, pi.cy, "›", "show the memory's abilities (header page 2)")
+        await asyncio.sleep(0.4)
+        s2 = await self.read(lambda s: bool(page_indicator(s)) and _n(page_indicator(s).text).startswith("2"),
+                             "header page 2", timeout=6.0)
+        lines = memory_header_abilities(s2)
+        pi2 = page_indicator(s2) or pi
+        await self.tap(s2, pi2.cx - 1.6 * pi2.w, pi2.cy, "‹", "back to the memory's header page 1")
+        await asyncio.sleep(0.4)
+        await self.read(lambda s: memory_header(s) is not None, "header page 1", timeout=6.0)
+
+        def score(m: dict) -> float:
+            texts = [_n(a.get("text")) for a in m.get("abilities") or []]
+            return sum(max((difflib.SequenceMatcher(None, _n(l), t).ratio() for t in texts), default=0) for l in lines)
+
+        ranked = sorted(cands, key=score, reverse=True)
+        if len(ranked) > 1 and score(ranked[0]) - score(ranked[1]) < 0.3:
+            return None
+        return ranked[0]["idx"]
+
+
