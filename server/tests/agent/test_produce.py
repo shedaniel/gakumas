@@ -8422,3 +8422,65 @@ def test_exam_pass_line_follows_the_challenge_rival_boost(monkeypatch):
     r3 = next(rv for rv in got["rivals"] if rv.get("place") == espec.rank_threshold)
     base_r3 = next(rv for rv in espec.rivals if rv.get("place") == espec.rank_threshold)
     assert r3["max"] == int(base_r3["max"] * mult + 0.5)
+
+
+def _schedule_pair(week: int, kind: str, *, sp=False):
+    return [
+        {"screen": "week_schedule", "week": week, "planned_tap": {"label": kind},
+         "recommendation": {"kind": kind, "action": {"kind": kind, "stat": "vi", "sp": sp}}},
+        {"screen": "week_schedule", "week": week, "planned_tap": {"label": "SELECT"},
+         "recommendation": {"kind": "confirm_selected"}},
+    ]
+
+
+def test_lesson_resume_after_stopped_download_requires_matching_run(tmp_path, monkeypatch):
+    async def battle(r, think, **kw):
+        return "PERFECT"
+
+    monkeypatch.setattr(produce.road, "play_battle", battle)
+    prior = produce.ProduceState(run_id="prior", week=12, idol="葛城リーリヤ", dry_run=False, status="stopped",
+                                 stamina=45, max_stamina=45, setup_challenge_equipped=_CHALLENGE_ITEMS,
+                                 history=[*_schedule_pair(12, "lesson"), {"screen": "unknown"}])
+    produce.save_run(tmp_path, prior)
+    r = FakeProduceRun([], data_dir=tmp_path)
+    for idol, age, expected in [("葛城リーリヤ", 58, True), ("葛城リーリヤ", 3600, False), ("月村手毬", 58, False)]:
+        st = produce.ProduceState(run_id="new", idol=idol, dry_run=False, started_at=prior.updated_at + age,
+                                  history=[{"screen": "event_choice"}, {"screen": "unknown"},
+                                           {"screen": "lesson_or_exam"}])
+        asyncio.run(produce._run_battle_handoff(r, st, is_lesson=True, clear_score=45))
+        spec = st.last_battle_spec
+        if expected:
+            assert (st.week, spec["clear_score"], spec["perfect_score"]) == (12, 155, 330)
+            assert (spec["stamina"], spec["max_stamina"], spec["turn_type"]) == (45, 45, "vi")
+        else:
+            assert st.week == 1 and spec is None
+
+
+def test_lesson_intro_corrects_stale_week_and_sp_without_double_counting(monkeypatch):
+    async def battle(r, think, **kw):
+        return "PERFECT"
+
+    monkeypatch.setattr(produce.road, "play_battle", battle)
+    intro = _view(_el("text", "残り夕", .12, .19), _el("text", "280", .45, .34))
+    hints = produce._lesson_intro_hint(intro)
+    assert hints == [280]
+    st = produce.ProduceState(run_id="stale", week=13, dry_run=False, items=_CHALLENGE_ITEMS,
+                              history=[*_schedule_pair(13, "allowance"), {"screen": "popup_reward"},
+                                       *_schedule_pair(13, "lesson"), {"screen": "unknown", "lesson_clear_hints": hints},
+                                       {"screen": "lesson_or_exam"}])
+    r = FakeProduceRun([])
+    asyncio.run(produce._run_battle_handoff(r, st, is_lesson=True, clear_score=12))
+    spec = st.last_battle_spec
+    assert (st.week, spec["sp"], spec["clear_score"], spec["perfect_score"]) == (14, True, 280, 550)
+    st.week = 16
+    st.history = [*_schedule_pair(16, "lesson"),
+                  {"screen": "event_choice", "recommendation": {"choice": "PERFECT上限UP 710→ 800"}},
+                  {"screen": "lesson_or_exam"}]
+    asyncio.run(produce._run_battle_handoff(r, st, is_lesson=True))
+    spec = st.last_battle_spec
+    assert (spec["sp"], spec["clear_score"], spec["perfect_score"]) == (True, 455, 800)
+    assert not spec["perfect_from_master"]
+    st.week = 13
+    st.history = [*_schedule_pair(13, "lesson"), {"screen": "lesson_or_exam"}]
+    asyncio.run(produce._run_battle_handoff(r, st, is_lesson=True, clear_score=12))
+    assert st.week == 13 and st.last_battle_spec is None

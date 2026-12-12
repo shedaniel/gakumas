@@ -1124,6 +1124,27 @@ def test_rivals_advanced():
     assert not road.rivals_advanced(None, [1000])
 
 
+def _skip_view():
+    from gk.agent.scene import El, View
+
+    return View([El("button", (0.35, 0.44, 0.10, 0.06), "SKIP")], 1.0)
+
+
+async def _tap_skip(el, reason):
+    assert el == _skip_view().elements[0]
+
+
+def test_battle_skip_requires_unambiguous_current_button():
+    from gk.agent.scene import El, View
+
+    skip = _skip_view().elements[0]
+    assert road.battle_skip_button(_skip_view()) == skip
+    for other in (El("dialog", skip.box, "確認"), El("text", skip.box, "ターン終了"), skip):
+        assert road.battle_skip_button(View([skip, other], 1.0)) is None
+    for button in (El("button", skip.box, "SKIP", "disabled"), El("text", skip.box, "SKIPする")):
+        assert road.battle_skip_button(View([button], 1.0)) is None
+
+
 def _run_scripted_battle(tmp_path, monkeypatch, *, huds, later, script, trace_name, extra_args=None):
     import asyncio
     import json
@@ -1197,7 +1218,7 @@ def _run_scripted_battle(tmp_path, monkeypatch, *, huds, later, script, trace_na
         pass
 
     async def scene(pred, desc, timeout=12.0):
-        return View([], 1)
+        return _skip_view()
 
     args = {"idol": "葛城リーリヤ", "rank": "1", "fast": "1", "script": script, **(extra_args or {})}
     r = SimpleNamespace(
@@ -1207,6 +1228,7 @@ def _run_scripted_battle(tmp_path, monkeypatch, *, huds, later, script, trace_na
         service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path), send=send, reader=None),
         step=step,
         poke=poke,
+        tap=_tap_skip,
         _scene=scene,
     )
     res = asyncio.run(road.play_battle(r, budget=0.1))
@@ -1892,7 +1914,7 @@ def test_play_battle_lesson_advances_turns_with_unreadable_hud(tmp_path, monkeyp
         return perfect_view
 
     async def _scene(pred, desc, timeout=12.0):
-        return View([], 1.0)
+        return _skip_view()
 
     r = SimpleNamespace(
         args={"idol": "葛城リーリヤ【Agitato】", "fast": "1", "script": "表情の基本;SKIP;SKIP;アピールの基本"},
@@ -1901,6 +1923,7 @@ def test_play_battle_lesson_advances_turns_with_unreadable_hud(tmp_path, monkeyp
         service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path), send=send, reader=None),
         step=step,
         poke=poke,
+        tap=_tap_skip,
         scene=scene,
         _scene=_scene,
     )
@@ -2016,7 +2039,7 @@ def test_play_battle_lesson_extra_play_and_swallowed_play_stay_on_same_turn(tmp_
         return perfect_view
 
     async def _scene(pred, desc, timeout=12.0):
-        return View([], 1.0)
+        return _skip_view()
 
     r = SimpleNamespace(
         args={"idol": "葛城リーリヤ【Agitato】", "fast": "1", "script": "大胆不敵,表情の基本,SKIP;表現の基本"},
@@ -2025,6 +2048,7 @@ def test_play_battle_lesson_extra_play_and_swallowed_play_stay_on_same_turn(tmp_
         service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path), send=send, reader=None),
         step=step,
         poke=poke,
+        tap=_tap_skip,
         scene=scene,
         _scene=_scene,
     )
@@ -2580,9 +2604,6 @@ def test_skip_shown_and_skip_region_handle_dmm_pc_and_android_safearea():
     assert road.skip_shown(make_skip(18))
     assert not road.skip_shown(np.full((960, 540, 3), 255, np.uint8))
     assert not road.skip_shown((make_skip(18) * 0.5).astype(np.uint8))
-    # SKIP_AT sits inside both DMM PC (y=560..616) and Android (y=576..633) hitboxes.
-    sx, sy = road.SKIP_AT
-    assert 476 <= sx <= 524 and 576 <= sy <= 616
     # HUD["skip"] spans both DMM PC and Android SKIP text bands.
     rx, ry, rw, rh = road.HUD["skip"]
     assert rx <= 471 and rx + rw >= 528 and ry <= 586 and ry + rh >= 630

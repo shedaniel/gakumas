@@ -22,6 +22,7 @@ import logging
 import re
 import time
 import unicodedata
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
@@ -356,6 +357,12 @@ CHALLENGE_ITEMS: dict[str, tuple[str, int]] = {  # name → (stat or family, 通
     "初星名刺ケース（橙）": ("every3", 30), "初星名刺ケース（白）": ("every3", 30), "初星名刺ケース（黒）": ("every3", 30),
     "ビジュアルの教科書": ("vi", 20), "ダンスの教科書": ("da", 20), "ボーカルの教科書": ("vo", 20),
 }
+
+
+def challenge_lesson_limit(items: Iterable[str]) -> int:
+    """Total lesson cap from distinct equipped Challenge items with known effects."""
+    bonuses = [CHALLENGE_ITEMS[name][1] for name in dict.fromkeys(items) if name in CHALLENGE_ITEMS]
+    return sum(bonuses[:3])
 
 
 _MASTER_CHALLENGE: list[str] | None = None

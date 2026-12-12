@@ -279,3 +279,7 @@ With 25 P-points during おでかけ, two 80 P responses still opened reward pre
 ## Lesson downloads on X11
 
 Starting a Vo lesson on 2026-12-12 produced four unclassified frames in a row. The first two showed `J一NO`, `53.00%` with `データダウンロード中`, then `76.50%` with the clipped `データダウロード中`. The final two showed `-NO` and `J-NO`. The old loop hit its four-frame stop. The log preserves text but no element types. Text-only matching misses the clipped spelling and a detected button can also disqualify a real progress screen. The loop now waits through these progress readings without tapping. The fragments alone remain ambiguous and use the normal unknown-screen budget.
+
+## Lesson targets on X11
+
+On 2026-12-12, a stopped download after W12 SELECT led the new run to call the lesson W1 with CLEAR 45 (also the last known HP). After W13 allowance rewards, the next schedule still read W13 and the handoff gave CLEAR 12, although the preceding turn display showed 280. On W16 the Vi schedule label omitted SP. The intro showed 455 and then 「PERFECT上限UP 710→800」, and the result showed +455. The schedule label alone would have selected 395/630. Check the brief intro and cap transition against the master tier. Lesson HP was often unreadable, so use the last known produce stamina when that happens.

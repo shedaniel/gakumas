@@ -1330,9 +1330,8 @@ class WeekStatus:
                 status["idol"] = state.idol
             status["stat_weights"] = dict(state.stat_weights)
             status["rests_left"] = state.rests_left()
-            if state.difficulty == "legend" and state.setup_challenge_equipped:
-                # The agent equips SSR Challenge P-items, +30 lesson PERFECT each (StatPlanner's future gains).
-                status["lesson_limit_up"] = 30.0 * min(3, len(state.setup_challenge_equipped))
+            if state.difficulty == "legend" and (bonus := state.lesson_limit_up()):
+                status["lesson_limit_up"] = float(bonus)
             status["drinks"] = list(state.drinks)
             status["deck"] = list(state.deck)
         else:
@@ -2333,6 +2332,10 @@ class ProduceState:
         elif kind == "class":
             self.note_school_week()
 
+    def lesson_limit_up(self) -> int:
+        # Never count merely recommended items as equipped on a resumed run.
+        return slot20.challenge_lesson_limit(self.setup_challenge_equipped or self.items)
+
     def challenge_items(self) -> list[str]:
         """The equipped Challenge P-items: those the setup picked, else the recommended three (Legend only)."""
         if self.difficulty != "legend":
@@ -2409,6 +2412,7 @@ class ProduceState:
             "consult_delete_count": self.consult_delete_count,
             "rest_weeks": list(self.rest_weeks),
             "challenge_triggers": dict(self.challenge_triggers),
+            "setup_challenge_equipped": list(self.setup_challenge_equipped),
             "school_weeks": list(self.school_weeks),
             "last_battle_spec": self.last_battle_spec,
             "final_rank": self.final_rank,
@@ -2474,6 +2478,7 @@ class ProduceState:
             consult_upgrade_count=int(raw.get("consult_upgrade_count") or 0),
             consult_delete_count=int(raw.get("consult_delete_count") or 0),
             rest_weeks=[int(w) for w in (raw.get("rest_weeks") or ())],
+            setup_challenge_equipped=list(raw.get("setup_challenge_equipped") or ()),
             challenge_triggers={str(k): int(v) for k, v in (raw.get("challenge_triggers") or {}).items()},
             school_weeks=[int(w) for w in (raw.get("school_weeks") or ())],
             last_battle_spec=(
@@ -5643,6 +5648,8 @@ def _infer_lesson_sp(view: View | None, state: ProduceState) -> bool:
             act = rec.get("action")
             if isinstance(act, Mapping) and act.get("sp") is not None:
                 return bool(act["sp"])
+            if rec.get("kind") == "confirm_selected":
+                continue  # SELECT alone often has no lesson metadata. Look at the preceding pick.
             ranked = rec.get("ranked")
             if isinstance(ranked, Sequence) and ranked and isinstance(ranked[0], Mapping):
                 if ranked[0].get("sp") is not None:
@@ -5740,6 +5747,109 @@ def _merge_battle_items(
     return resolve.canonical_list("item", out, plan=plan, unique=True)
 
 
+def _confirmed_lesson(state: ProduceState) -> tuple[int, Mapping[str, Any]] | None:
+    """A lesson pick followed by SELECT and only the transition into battle."""
+    history = state.history
+    end = len(history)
+    if end and history[-1].get("screen") == "lesson_or_exam":
+        end -= 1
+    while end and history[end - 1].get("screen") in ("unknown", "event_choice"):
+        end -= 1
+    if end < 2:
+        return None
+    pick, confirm = history[end - 2:end]
+    if any(e.get("screen") != "week_schedule" or not e.get("planned_tap") for e in (pick, confirm)):
+        return None
+    action = (pick.get("recommendation") or {}).get("action")
+    if not isinstance(action, Mapping) or action.get("kind") != "lesson":
+        return None
+    if (confirm.get("recommendation") or {}).get("kind") != "confirm_selected":
+        return None
+    return end - 2, action
+
+
+def _lesson_context(r: Run, state: ProduceState) -> Mapping[str, Any]:
+    """Recover a missing lesson week only from corroborated schedule history."""
+    if state.dry_run or state.difficulty != "legend":
+        return {}
+    current = _confirmed_lesson(state)
+    if current:
+        index, action = current
+        # After receiving W13 allowance the next schedule can still show the old week.
+        # Require the matching prior action, SELECT, a reward, and a lesson next on the calendar.
+        steps = (produce_master.week_schedule(state.week) or {}).get("steps") or []
+        if produce_master.lesson_spec(state.week) is None and produce_master.lesson_spec(state.week + 1):
+            before = state.history[:index]
+            prior = [i for i, e in enumerate(before) if e.get("screen") == "week_schedule"]
+            if len(prior) >= 2:
+                pick, confirm = (before[i] for i in prior[-2:])
+                if (pick.get("week") == confirm.get("week") == state.week
+                        and pick.get("planned_tap") and confirm.get("planned_tap")
+                        and (pick.get("recommendation") or {}).get("kind") in steps
+                        and (confirm.get("recommendation") or {}).get("kind") == "confirm_selected"
+                        and any(e.get("screen") == "popup_reward" for e in before[prior[-1] + 1:])):
+                    state.week += 1
+                    if state.weeks_to_exam is not None:
+                        state.weeks_to_exam = max(0, state.weeks_to_exam - 1)
+        return action
+    # A new live run may begin directly on the lesson after a stopped transition.
+    if (state.week != 1 or not state.idol or not state.history
+            or state.history[-1].get("screen") != "lesson_or_exam"
+            or any(e.get("screen") not in ("unknown", "event_choice") for e in state.history[:-1])):
+        return {}
+    root = _data_dir_for(r) / "produce" / "runs"
+    try:
+        latest = max((p for p in root.glob("*.json") if p.stem != state.run_id),
+                     key=lambda p: p.stat().st_mtime_ns, default=None)
+        if latest is None:
+            return {}
+        saved = json.loads(latest.read_text())
+        if (saved.get("status") != "stopped" or saved.get("dry_run", True)
+                or not 0 <= state.started_at - float(saved["updated_at"]) <= 600
+                or any(saved.get(k) != getattr(state, k) for k in ("idol", "scenario", "difficulty", "plan"))):
+            return {}
+        previous = ProduceState.from_dict(saved)
+        pending = _confirmed_lesson(previous)
+        if (not pending or previous.history[-1].get("screen") != "unknown"
+                or not produce_master.lesson_spec(previous.week)):
+            return {}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return {}
+    state.week = previous.week
+    state.weeks_to_exam = previous.weeks_to_exam
+    state.stamina, state.max_stamina = previous.stamina, previous.max_stamina
+    state.setup_challenge_equipped = previous.setup_challenge_equipped
+    return pending[1]
+
+
+def _lesson_intro_hint(v: View) -> list[int]:
+    """During the lesson intro, the turn counter and unlabeled CLEAR can precede SKIP."""
+    labels = [norm(e.text) for e in v.elements]
+    if not any(re.search("残り[夕タ]", t) for t in labels):
+        return []
+    return [int(t) for t in labels if re.fullmatch(r"[0-9]{2,3}", t)]
+
+
+def _intro_lesson_targets(state: ProduceState, family: str | None) -> tuple[produce_master.LessonSpec | None, int | None]:
+    """Match intro cues against the two exact master tiers for this confirmed lesson week."""
+    candidates = [s for sp in (False, True)
+                  if (s := produce_master.lesson_spec(state.week, sp=sp, family=family))]
+    hints = set()
+    for ev in reversed(state.history[:-1]):
+        if ev.get("screen") not in ("unknown", "event_choice"):
+            break
+        hints.update(ev.get("lesson_clear_hints") or ())
+        choice = (ev.get("recommendation") or {}).get("choice") or ""
+        cap = re.search(r"PERFECT上限UP([0-9]+)→([0-9]+)", norm(choice))
+        if cap:
+            before, after = map(int, cap.groups())
+            for spec in candidates:
+                if before == spec.perfect_score and 0 < after - before <= 90:
+                    return spec, after
+    matches = [s for s in candidates if s.clear_score in hints]
+    return (matches[0], None) if len(matches) == 1 else (None, None)
+
+
 async def _run_battle_handoff(
     r: Run,
     state: ProduceState,
@@ -5767,13 +5877,21 @@ async def _run_battle_handoff(
 
     battle_spec: dict[str, Any] | None = None
     if eff_lesson:
-        is_sp = _infer_lesson_sp(view, state)
+        context = _lesson_context(r, state)
+        is_sp = bool(context.get("sp")) or _infer_lesson_sp(view, state)
         family_arg = state.family or state.specialty or None
         lspec = produce_master.lesson_spec(
             state.week,
             sp=is_sp,
             family=family_arg,
         )
+        if context:
+            intro, cap = _intro_lesson_targets(state, family_arg)
+            if intro and (cap or eff_clear is None or eff_clear < 40 or eff_clear == state.stamina):
+                lspec = intro
+                eff_clear = float(intro.clear_score)
+                if cap:
+                    eff_perfect = float(cap)
         # When `state.week` is stale (e.g. off by 1 week after a resumed intermediate screen) and HUD
         # clearly read `CLEARまで` >= 40, recover the exact tier from unique Legend clear thresholds
         # so `perfect_score` is wired rather than falling back to `None`.
@@ -5798,7 +5916,7 @@ async def _run_battle_handoff(
                         best_spec = cand
             if best_spec is not None:
                 lspec = best_spec
-        lesson_turn_type: str | None = None
+        lesson_turn_type: str | None = context.get("stat")
         for ev in reversed(state.history):
             if ev.get("screen") == "week_schedule":
                 rec = ev.get("recommendation") or {}
@@ -5835,11 +5953,13 @@ async def _run_battle_handoff(
                 and (eff_clear < 0.5 * lspec.clear_score or eff_clear > 1.5 * lspec.clear_score)
             ):
                 eff_clear = float(lspec.clear_score)
-            if eff_perfect is None or (
-                lspec.perfect_score > 0
-                and (eff_perfect < 0.5 * lspec.perfect_score or eff_perfect > 1.5 * lspec.perfect_score)
-            ):
-                eff_perfect = float(lspec.perfect_score)
+            limit_up = state.lesson_limit_up()
+            master_perfect = lspec.perfect_score + limit_up
+            use_master = eff_perfect is None or (
+                master_perfect > 0 and (eff_perfect < 0.5 * master_perfect or eff_perfect > 1.5 * master_perfect)
+            )
+            if use_master:
+                eff_perfect = float(master_perfect)
             battle_spec = {
                 "kind": "lesson",
                 "week": lspec.week if lspec.week is not None else state.week,
@@ -5849,6 +5969,10 @@ async def _run_battle_handoff(
                 "clear_score": int(eff_clear),
                 "perfect_score": int(eff_perfect),
                 "stamina_cost": lspec.stamina_cost,
+                "stamina": state.stamina,
+                "max_stamina": state.max_stamina,
+                "lesson_limit_up": limit_up,
+                "perfect_from_master": use_master,
                 "stat_gain_clear": lspec.stat_gain_clear,
                 "stat_gain_perfect": lspec.stat_gain_perfect,
                 "gimmicks": [dict(g) for g in lspec.gimmicks],
@@ -5921,6 +6045,9 @@ async def _run_battle_handoff(
     }
     if battle_spec is not None and _play_battle_accepts_spec(road.play_battle):
         call_kwargs["battle_spec"] = battle_spec
+    # A produce run contains several independent battles. Only road.current_battle
+    # may reattach a trace for an actual resume.
+    r.road_trace = None
     outcome = await road.play_battle(r, think, **call_kwargs)
     battle_res = getattr(r, "battle_result", None)
     mirror = getattr(r, "road_mirror", None)
@@ -6580,6 +6707,8 @@ async def produce_play(r: Run) -> str:
                     continue
 
             if screen == "unknown":
+                if hints := _lesson_intro_hint(v):
+                    event["lesson_clear_hints"] = hints
                 result_wait_streak = 0
                 no_tap_streak = 0
                 is_post_produce_reveal = state.post_produce and not dry_run
@@ -6724,6 +6853,7 @@ async def produce_play(r: Run) -> str:
                         in_battle=True,
                     )
                     outcome = await _run_battle_handoff(r, state, think=think, guard=guard, view=v)
+                    event["week"] = state.week
                     state.guard_audit = list(guard.audit_log)
                     save_run(data_dir, state)
                     await _emit_produce_live(

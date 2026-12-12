@@ -210,7 +210,13 @@ class FakeRun:
         return np.zeros((960, 540, 3), np.uint8)
 
     async def _scene(self, want=lambda v: True, what="the screen", timeout=12.0):
-        return SimpleNamespace(find=lambda *a, **kw: None)
+        from gk.agent.scene import El, View
+
+        return View([El("button", (0.4, 0.5, 0.1, 0.06), "SKIP")], 1.0)
+
+    async def tap(self, el, why):
+        assert el.text == "SKIP"
+        self.pokes.append(el.centre)
 
 
 def test_play_battle_scripted_skips_search_and_retires_at_turn(tmp_path, monkeypatch):

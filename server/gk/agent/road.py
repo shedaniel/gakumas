@@ -67,7 +67,6 @@ CARD_Y = 760  # where a hand card is tapped (center of card art on DMM PC y=661.
 PLAY_DRAG_Y = 380  # where an upward drag releases a hand card into the stage play zone (Android + DMM PC)
 AHEAD_AFTER_PLAY = 3.0
 MAX_SCORE_STAGES = {24}  # stages scored for points, not rank (docs/roadmap: road solver objectives)
-SKIP_AT = (498, 604)
 # Standard bottom-left P-drink slot centres on the 540x960 produce battle screen (left to right;
 # DMM PC sits at (45, 900), (110, 900), (174, 900) and Android ADB safe-area shifts inward to
 # (52, 898), (114, 899), (176, 899) — midpoints land inside every 23 px circle on both platforms, and
@@ -2188,6 +2187,26 @@ def which_landed(pre: sim.State, meant: int, hud: dict, st: dict[str, dict] | No
 
 # ───────────────────────────── playing ─────────────────────────────
 
+def battle_skip_button(v: View) -> El | None:
+    """Only an unambiguous, enabled SKIP on the current battle screen can end a turn."""
+    if v.dialog or is_turn_end_modal(v):
+        return None
+    matches = [e for e in v.elements if e.kind in ("button", "text", "icon")
+               and e.state not in ("disabled", "dim") and norm(e.text).upper() == "SKIP"]
+    return matches[0] if len(matches) == 1 else None
+
+
+async def tap_battle_skip(r: Run) -> None:
+    from gk.agent.actions import Failed
+
+    v = await r._scene(lambda scene: battle_skip_button(scene) is not None, "a visible battle SKIP", 5.0)
+    button = battle_skip_button(v)
+    if button is None:
+        raise Failed("battle SKIP is unavailable or ambiguous")
+    # A separate ターン終了 prompt is handled by wait_ready after the screen changes.
+    await r.tap(button, "end this turn (SKIP)")
+
+
 def is_turn_end_modal(v: View) -> bool:
     """Whether the in-battle `ターン終了` / PP-OCR `夕ーン終了` confirm modal is open."""
     for e in v.elements:
@@ -2723,9 +2742,7 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
         if hud["skip"] and not hud["hand"] and await empty_hand(r):
             if allow_empty:
                 return counted(hud, [])  # another play allowed but no cards: the only move is SKIP
-            await r.poke(*SKIP_AT)  # e.g. resumed onto an empty hand: SKIP is the only move, twice confirms
-            await nap(r, 0.4)
-            await r.poke(*SKIP_AT)
+            await tap_battle_skip(r)
             await nap(r, 1.5)
             continue
         if hud["skip"] and hud["hand"] and hud.get("select"):
@@ -3367,6 +3384,17 @@ async def play_battle(
         zukan_items=zukan.get("kinds", {}).get("item"),
     ):
         await r.step(f"P item {name}: missed on screen, merged from produce spec: {note}", "warn")
+    if is_lesson and battle_spec and battle_spec.get("perfect_from_master") and perfect_score is not None:
+        from gk.agent.slot20 import challenge_lesson_limit
+
+        # A resumed lesson may reveal Challenge items only in the piles. Count them before
+        # splitting out map-only items, and never add a bonus to an observed HUD target.
+        seen_limit = challenge_lesson_limit(items)
+        known_limit = battle_spec.get("lesson_limit_up", 0)
+        if seen_limit > known_limit:
+            perfect_score += seen_limit - known_limit
+            battle_spec.update(lesson_limit_up=seen_limit, perfect_score=int(perfect_score))
+            await r.step(f"lesson PERFECT {perfect_score:g} with +{seen_limit} from equipped Challenge items")
     map_items = split_map_items(items)
     if map_items:
         await r.step("P items with produce-map effects only (left out of the battle): " + ", ".join(map_items))
@@ -3478,10 +3506,13 @@ async def play_battle(
     await r.step(f"stage: turn {now}/{total}, pass at rank {sched['pass_rank']}, "
                  f"mults {' '.join(f'{k} {v:g}' for k, v in stg['mults'].items())}, turns {' '.join(types)}; "
                  f"events {json.dumps(events, ensure_ascii=False)}")
+    hp = hud["hp"]
+    if hp is None and is_lesson and battle_spec:
+        hp = battle_spec.get("stamina")
     config = {  # the text as read; its compiled rules (below) are what the mirror runs from
         "idol": r.args.get("idol"), "stage": getattr(r, "road_stage", None), "saved": time.time(),
         **({"stage_key": stage_key} if stage_key.startswith("produce-") else {}),
-        "stamina": hud["hp"], "pass_rank": sched["pass_rank"], "from_turn": now,
+        "stamina": hp, "pass_rank": sched["pass_rank"], "from_turn": now,
         "mults": stg["mults"], "turns": types,
         "events": {str(k): v for k, v in events.items()}, "items": list(items.values()),
         "events_setup": {str(k): v for k, v in setup.items()},  # read off the setup's 応援/トラブル icons
@@ -3545,7 +3576,7 @@ async def play_battle(
     m = Mirror(
         deck,
         mults,
-        hud["hp"] or 30,
+        hp if hp is not None else 30,
         lib,
         cards,
         drinks=drinks,
@@ -3553,6 +3584,8 @@ async def play_battle(
         clear_score=clear_score,
         perfect_score=perfect_score,
     )
+    if is_lesson and battle_spec and battle_spec.get("max_stamina"):
+        m.s.max_stamina = max(m.s.stamina, int(battle_spec["max_stamina"]))
     m.s.turn = now
     st = await read_statuses(r)
     sim.add_stage(m.s, ev_rules, item_rules, types, extra_draw=1 if st and "応援" in st else 0, now=now)
@@ -3934,9 +3967,7 @@ async def play_battle(
         try:
             for attempt in range(3):  # a tap can be swallowed (an animation, the selected card lifting): check it landed
                 if a == sim.REST:
-                    await r.poke(*SKIP_AT)
-                    await nap(r, 0.4)
-                    await r.poke(*SKIP_AT)
+                    await tap_battle_skip(r)
                 else:
                     x = hand[inst.index(a)][1]
                     if attempt or (screen is not None and (await screen).find("SELECT")):
@@ -4051,9 +4082,7 @@ async def play_battle(
                          f"{[(n, round(x)) for n, x in hand]}); frame {shot.name}", "warn")
             if misses < 2 or (a != sim.REST and len(refused) < MAX_REFUSED and misses < 2 + MAX_REFUSED):
                 continue
-            await r.poke(*SKIP_AT)  # this card will not play: end the turn instead
-            await nap(r, 0.4)
-            await r.poke(*SKIP_AT)
+            await tap_battle_skip(r)
             a = sim.REST
         misses = 0
         before = trace_state(m.s)
