@@ -799,8 +799,11 @@ pub enum EventEffect {
     Upgrade { select: bool },
     /// Change a random 「基本」 card into another card.
     ChangeStarter,
-    /// Delete a random trouble card.
+    /// Delete a random trouble card (search `p_card_search-trouble-*`).
     DeleteTrouble,
+    /// 「スキルカードを選択して削除」 (search `p_card_search-deck_all`): delete the card whose
+    /// removal `rank_deletes` values most (forced: the event deletes one).
+    DeleteSelect,
 }
 
 /// One support event (number 1..3) of an equipped support card.
@@ -1266,8 +1269,8 @@ fn custom_picks(
     }
 }
 
-/// Resolve one scraped memory. `None` without a plan we can trust (the scrape's, else the idol
-/// card's from `idol_plan`).
+/// Resolve one scraped memory. Its plan is the idol card's from `idol_plan` (the master), else
+/// the scraped one (a differing scrape is a note); `None` without either.
 pub fn resolve_memory(
     cats: &LoadoutCatalogs,
     customs: Option<&CustomCatalog>,
@@ -1277,18 +1280,15 @@ pub fn resolve_memory(
     fallback_idx: u32,
 ) -> Option<OwnedMemory> {
     let mut notes = Vec::new();
-    let plan = inv
-        .plan
-        .clone()
-        .filter(|p| !p.trim().is_empty())
-        .or_else(|| inv.idol_card_id.as_deref().and_then(&idol_plan))?;
-    if let (Some(p), Some(id)) = (inv.plan.as_deref(), inv.idol_card_id.as_deref()) {
-        if let Some(ip) = idol_plan(id) {
-            if ip != p {
-                notes.push(format!("scraped plan {p} differs from idol card {id}'s {ip}"));
-            }
+    // The master idol card's plan wins over the OCR'd one; the scrape is only a fallback.
+    let master_plan = inv.idol_card_id.as_deref().and_then(&idol_plan);
+    let scraped = inv.plan.clone().filter(|p| !p.trim().is_empty());
+    if let (Some(p), Some(ip), Some(id)) = (scraped.as_deref(), master_plan.as_deref(), inv.idol_card_id.as_deref()) {
+        if ip != p {
+            notes.push(format!("scraped plan {p} differs from idol card {id}'s {ip}; using {ip}"));
         }
     }
+    let plan = master_plan.or(scraped)?;
     let pick = inv
         .cards
         .iter()
@@ -1515,7 +1515,15 @@ fn event_effects(cats: &LoadoutCatalogs, ev: &MasterSupportEvent) -> (Vec<EventE
                 select: ev.text.contains("選択"),
             }),
             "ProduceCardChange" => out.push(EventEffect::ChangeStarter),
-            "ProduceCardDelete" => out.push(EventEffect::DeleteTrouble),
+            "ProduceCardDelete" => {
+                if e.search.contains("trouble") {
+                    out.push(EventEffect::DeleteTrouble)
+                } else if e.search == "p_card_search-deck_all" || e.search.is_empty() {
+                    out.push(EventEffect::DeleteSelect)
+                } else {
+                    notes.push(format!("delete search {} not modeled ({})", e.search, ev.text))
+                }
+            }
             other => notes.push(format!("event effect {other} not modeled ({})", ev.text)),
         }
     }

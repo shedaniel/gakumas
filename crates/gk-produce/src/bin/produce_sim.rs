@@ -7,7 +7,11 @@ use std::process;
 use gk_exam::DistillModel;
 use gk_produce::rating::PRODUCE_GRADE_THRESHOLDS;
 use gk_produce::loadout::{InvSupport, Inventory, resolve_support};
-use gk_produce::loadout_search::{SearchOptions, SearchReport, search_loadout};
+use gk_produce::loadout_search::{SearchOptions, SearchReport, noise_study, search_loadout};
+
+/// Default `--noise-base`: the fixture inventory's search winner (docs/architecture.md, Produce
+/// loadouts, fixture run of 2026-12-12).
+const NOISE_BASE: &str = "s_card-3-0093,s_card-3-0020,s_card-3-0041,s_card-3-0087,s_card-3-0100:9,2,0,4";
 use gk_produce::sim::{
     BatchSummary, ChallengeLoadout, ProduceRunResult, ProduceSimConfig, ProduceSimEnv,
     SupportLoadout, run_batch,
@@ -58,6 +62,10 @@ struct CliArgs {
     first_rung: usize,
     rungs: usize,
     swap_rounds: usize,
+    confirm_runs: usize,
+    noise_study: bool,
+    noise_base: String,
+    noise_swaps: usize,
     out: Option<PathBuf>,
     no_challenge_items: bool,
     no_hp_opt: bool,
@@ -101,10 +109,16 @@ LOADOUT SEARCH (support cards + memories from the scraped inventory):
     --first-rung <N>         Seeds per candidate in the first racing rung (default: 4)
     --rungs <N>              Racing rungs, top third kept per rung, seeds x3 (default: 3)
     --swap-rounds <N>        Single-swap refinement rounds (default: 1)
+    --confirm-runs <N>       Fresh held-out seeds re-racing each memory take / swap (default: 48)
     --search-deals <N>       Pick deals during the search (default: 2; final runs use --deals)
     --final-runs <N>         Winner vs preset runs on fresh seeds (default: 64)
     --out <PATH>             Write the JSON report there (default: stdout)
                              The comparison preset is --preset (agitato-live when not given)
+    --noise-study            CRN noise study: paired vs unpaired SD of 評価値 differences between
+                             a base formation and Vi+1 / one-support variants (--runs seeds)
+    --noise-base <S:M>       Base formation: comma-separated support ids : memory idx
+                             (default: the fixture search winner)
+    --noise-swaps <N>        Support variants in the noise study (default: 3)
     -h, --help               Show this help"
     );
 }
@@ -130,6 +144,10 @@ fn parse_args() -> Result<CliArgs, String> {
         first_rung: 4,
         rungs: 3,
         swap_rounds: 1,
+        confirm_runs: 48,
+        noise_study: false,
+        noise_base: NOISE_BASE.to_string(),
+        noise_swaps: 3,
         out: None,
         no_challenge_items: false,
         no_hp_opt: false,
@@ -152,10 +170,12 @@ fn parse_args() -> Result<CliArgs, String> {
             "--no-hp-opt" => cfg.no_hp_opt = true,
             "--compare-hp-opt" => cfg.compare_hp_opt = true,
             "--search-loadout" => cfg.search_loadout = true,
+            "--noise-study" => cfg.noise_study = true,
             flag @ ("--idol" | "--runs" | "--deals" | "--seed" | "--workers" | "--model"
             | "--data-dir" | "--rules-dir" | "--preset" | "--dump" | "--exam-rollouts" | "--lesson-rollouts"
             | "--inventory" | "--rental-support" | "--final-runs" | "--search-deals" | "--first-rung"
-            | "--rungs" | "--swap-rounds" | "--out") => {
+            | "--rungs" | "--swap-rounds" | "--out" | "--confirm-runs" | "--noise-base"
+            | "--noise-swaps") => {
                 i += 1;
                 let val = args
                     .get(i)
@@ -199,8 +219,9 @@ fn parse_args() -> Result<CliArgs, String> {
                     "--inventory" => cfg.inventory = Some(PathBuf::from(val)),
                     "--rental-support" => cfg.rental_support = Some(val.clone()),
                     "--out" => cfg.out = Some(PathBuf::from(val)),
+                    "--noise-base" => cfg.noise_base = val.clone(),
                     "--final-runs" | "--search-deals" | "--first-rung" | "--rungs"
-                    | "--swap-rounds" => {
+                    | "--swap-rounds" | "--confirm-runs" | "--noise-swaps" => {
                         let n: usize = val
                             .parse()
                             .map_err(|e| format!("invalid {flag} `{val}`: {e}"))?;
@@ -209,6 +230,8 @@ fn parse_args() -> Result<CliArgs, String> {
                             "--search-deals" => cfg.search_deals = n,
                             "--first-rung" => cfg.first_rung = n,
                             "--rungs" => cfg.rungs = n,
+                            "--confirm-runs" => cfg.confirm_runs = n,
+                            "--noise-swaps" => cfg.noise_swaps = n,
                             _ => cfg.swap_rounds = n,
                         }
                     }
@@ -374,7 +397,7 @@ fn main() {
         "enabled".to_string()
     };
 
-    if args.search_loadout {
+    if args.search_loadout || args.noise_study {
         run_search(&args, &env, model.as_ref(), &base_cfg);
         return;
     }
@@ -685,9 +708,35 @@ fn run_search(args: &CliArgs, env: &ProduceSimEnv, model: Option<&DistillModel>,
         seed0: args.seed,
         workers: args.workers,
         search_deals: args.search_deals.max(1),
+        confirm_runs: args.confirm_runs.max(2),
         rental,
         ..SearchOptions::default()
     };
+    if args.noise_study {
+        let (sup, mem) = args.noise_base.split_once(':').unwrap_or((args.noise_base.as_str(), ""));
+        let sup: Vec<String> = sup.split(',').filter(|x| !x.is_empty()).map(String::from).collect();
+        let mem: Vec<u32> = mem.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+        let t0 = std::time::Instant::now();
+        match noise_study(env, &inv, base, model, (&sup, &mem), args.runs, args.noise_swaps, &opts) {
+            Ok(rows) => {
+                eprintln!("=== CRN noise study: {} seeds, search deals {} ===", args.runs, opts.search_deals);
+                eprintln!("{:<44} {:>9} {:>10} {:>12}", "variant", "mean Δ", "paired SD", "unpaired SD");
+                for r in &rows {
+                    eprintln!(
+                        "{:<44} {:>+9.0} {:>10.0} {:>12.0}",
+                        r.label, r.mean_delta, r.paired_sd, r.unpaired_sd
+                    );
+                }
+                eprintln!("{:.0}s", t0.elapsed().as_secs_f64());
+                println!("{}", serde_json::to_string_pretty(&rows).expect("rows serialize"));
+            }
+            Err(e) => {
+                eprintln!("noise study error: {e}");
+                process::exit(1);
+            }
+        }
+        return;
+    }
     let report = match search_loadout(env, &inv, base, model, preset, opts) {
         Ok(r) => r,
         Err(e) => {
@@ -731,6 +780,12 @@ fn print_search_summary(r: &SearchReport) {
         );
         for (lbl, d, se, n) in st.top.iter().take(3) {
             eprintln!("      {lbl}: {d:+.0} ± {se:.0} ({n} seeds)");
+        }
+        if let Some(c) = &st.confirm {
+            eprintln!(
+                "      fresh seeds: pick − incumbent {:+.0} ± {:.0} ({} seeds, W/T/L {}/{}/{})",
+                c.mean, c.se, c.runs, c.wins, c.ties, c.losses
+            );
         }
     }
     eprintln!("Winner (preset slot {}):", r.preset_slot);
@@ -784,6 +839,18 @@ fn print_search_summary(r: &SearchReport) {
         "Paired Δ vs {}: {:+.0} ± {:.0} (W/T/L {}/{}/{}, {} runs)",
         r.preset_label, d.mean, d.se, d.wins, d.ties, d.losses, d.runs
     );
+    if r.swaps.is_empty() {
+        eprintln!("No swap accepted: the winner is the forward-selection formation");
+    } else {
+        let q = &r.pre_swap_expected;
+        let d = &r.delta_vs_pre_swap;
+        let dp = &r.pre_swap_delta_vs_preset;
+        eprintln!("Swaps: {}", r.swaps.join("; "));
+        eprintln!(
+            "評価値 pre-swap mean {:.0} ± {:.0} | final {:.0}% | winner − pre-swap {:+.0} ± {:.0} (W/T/L {}/{}/{}) | pre-swap − {} {:+.0} ± {:.0}",
+            q.mean, q.se, q.final_pass * 100.0, d.mean, d.se, d.wins, d.ties, d.losses, r.preset_label, dp.mean, dp.se
+        );
+    }
     eprintln!("Card acquisition without memory cards (P offered by W9 / W17, P in deck by W17):");
     for row in r.acquisition.iter().take(16) {
         eprintln!(

@@ -14,7 +14,7 @@ use std::time::Instant;
 
 use gk_exam::{
     BattleUtility, CardPool, SupportUpgrade, DistillModel, ExamRng, ForcedChoice, Objective, OptionKey, Rng,
-    SearchConfig, StageSetup, build_keyed_state, evaluate, legal_actions, lesson_effective_end_hp,
+    SearchConfig, StageSetup, build_keyed_state_with, evaluate, legal_actions, lesson_effective_end_hp,
     quantile_sorted, shuffle_pile, step,
 };
 use gk_rules::{
@@ -1339,6 +1339,19 @@ pub struct ProduceRunResult {
     /// challenge picks), base name, by week.
     #[serde(default)]
     pub offers: Vec<CardOffer>,
+    /// Support events as they fired, with the cards they deleted.
+    #[serde(default)]
+    pub support_events: Vec<SupportEventFired>,
+}
+
+/// A support event that fired (`ProduceRunResult.support_events`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SupportEventFired {
+    pub week: u32,
+    pub source: String,
+    pub number: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deleted: Vec<String>,
 }
 
 /// A skill card entering the deck.
@@ -1814,6 +1827,7 @@ struct SimState<'a> {
     lesson_stat: Option<usize>,
     acquisitions: Vec<CardAcquisition>,
     offers: Vec<CardOffer>,
+    support_events: Vec<SupportEventFired>,
 }
 
 /// SplitMix64 finalizer over `(seed, a, b)`: independent per-week / per-source streams.
@@ -1896,6 +1910,7 @@ impl<'a> SimState<'a> {
 
     fn apply_support_event(&mut self, i: usize) {
         let ev = self.support.events[i].clone();
+        let mut deleted = Vec::new();
         for eff in &ev.effects {
             match eff {
                 EventEffect::Stat { idx, amount } => {
@@ -1943,10 +1958,41 @@ impl<'a> SimState<'a> {
                     }) {
                         let old = self.deck.remove(pos);
                         self.fire(MapEvent::CardDelete(&old));
+                        deleted.push(old);
+                    }
+                }
+                EventEffect::DeleteSelect => {
+                    if let Some(old) = self.delete_best() {
+                        deleted.push(old);
                     }
                 }
             }
         }
+        self.support_events.push(SupportEventFired {
+            week: self.week,
+            source: ev.source.clone(),
+            number: ev.number,
+            deleted,
+        });
+    }
+
+    /// 「スキルカードを選択して削除」: delete the card `rank_deletes` values most to lose (the
+    /// event deletes one, so no skip), firing the 削除時 triggers.
+    fn delete_best(&mut self) -> Option<String> {
+        if self.deck.len() <= 1 {
+            return None;
+        }
+        let env = self.env;
+        let spec = self.eval_stage_spec(self.week);
+        let opts = self.rollout_opts();
+        let pos = rank_deletes(&spec, None, false, &env.cards, &env.drinks, Some(&env.master), opts, self.model)
+            .ok()
+            .and_then(|r| r.into_iter().find_map(|x| x.candidate))
+            .and_then(|name| self.deck.iter().position(|c| *c == name))
+            .unwrap_or(0);
+        let old = self.deck.remove(pos);
+        self.fire(MapEvent::CardDelete(&old));
+        Some(old)
     }
 
     /// Gain a P-item: battle rules join the battle items, a produce-map text becomes a trigger.
@@ -2510,25 +2556,10 @@ impl<'a> SimState<'a> {
             mult_by_type: mults.as_array(),
         };
         let battle_seed = mix_seed(self.seed, ((self.week as u64) << 20) | 0xF_FFFF, 2);
-        let (mut s, mut brng) = build_keyed_state(pool, &deck_ids, &setup, battle_seed, false);
-
-        let drink_slots: Vec<Option<Arc<Drink>>> = self
-            .drinks
-            .iter()
-            .filter_map(|n| self.env.drinks.get(n).cloned().map(|d| Some(Arc::new(d))))
-            .collect();
-        if !drink_slots.is_empty() {
-            s.set_drink_slots(drink_slots);
-        }
         let is_lesson = clear_score.is_some() || perfect_score.is_some();
-        if is_lesson {
-            s.set_lesson(clear_score, perfect_score);
-        }
-        if let Some(u) = utility {
-            s.set_utility(Some(u));
-        }
         // スキルカードサポート: in a lesson only the supports of its stat (and assists) roll; in
-        // an exam each support rolls on turns of its type.
+        // an exam each support rolls on turns of its type. Each support's rolls are keyed by its
+        // id (`SupportUpgrade::key`).
         let tt_of = |i: usize| [TurnType::Vo, TurnType::Da, TurnType::Vi][i.min(2)];
         let ups: Vec<SupportUpgrade> = self
             .support
@@ -2538,9 +2569,30 @@ impl<'a> SimState<'a> {
             .map(|u| SupportUpgrade {
                 permil: u.permil,
                 turn_type: if is_lesson { None } else { u.stat.map(tt_of) },
+                key: fnv1a(&u.source),
             })
             .collect();
-        s.set_support_upgrades(&ups);
+        // Coupled keyed RNG: shuffles follow card identity and upgrade rolls have their own keyed
+        // streams, so two loadouts on one seed deal the same cards unless their decks differ.
+        // The upgrades are set before turn 1 is dealt so the opening hand rolls too.
+        let (mut s, mut brng) = build_keyed_state_with(pool, &deck_ids, &setup, battle_seed, true, |s| {
+            s.set_support_upgrades(&ups)
+        });
+
+        let drink_slots: Vec<Option<Arc<Drink>>> = self
+            .drinks
+            .iter()
+            .filter_map(|n| self.env.drinks.get(n).cloned().map(|d| Some(Arc::new(d))))
+            .collect();
+        if !drink_slots.is_empty() {
+            s.set_drink_slots(drink_slots);
+        }
+        if is_lesson {
+            s.set_lesson(clear_score, perfect_score);
+        }
+        if let Some(u) = utility {
+            s.set_utility(Some(u));
+        }
 
         let obj = if is_lesson {
             Objective::Lesson
@@ -3690,6 +3742,7 @@ pub fn simulate_produce_run(
         lesson_stat: None,
         acquisitions,
         offers: Vec::new(),
+        support_events: Vec::new(),
     };
     sim.schedule_support_events();
 
@@ -3866,6 +3919,7 @@ pub fn simulate_produce_run(
         exams: sim.exam_log,
         acquisitions: sim.acquisitions,
         offers: sim.offers,
+        support_events: sim.support_events,
     })
 }
 

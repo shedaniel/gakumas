@@ -3,8 +3,9 @@
 //! Candidates are the inventory's support cards and memories that pass the hard plan filter
 //! ([`plan_allows`]). Slots are filled by CRN-paired forward selection (each step races every
 //! remaining candidate with successive halving on shared seeds and keeps the best), then
-//! single-swap rounds race every neighbour of the incumbent and accept a swap only when its
-//! paired gain beats `z × SE`. The winner and the current preset are then scored on fresh seeds
+//! single-swap rounds race every neighbour of the incumbent. A memory take and a swap are only
+//! accepted after the race's pick is re-raced against the incumbent on **fresh held-out seeds**
+//! (the race's own seeds are the ones it was selected on, so its gain is biased upward). The winner and the current preset are then scored on fresh seeds
 //! with the full simulator, and a card-acquisition table (what the produce offers on its own,
 //! with the winner's support cards and no memory cards) justifies the memory choice.
 
@@ -25,6 +26,7 @@ use crate::sim::{ProduceRunResult, ProduceSimConfig, ProduceSimEnv, SupportLoado
 
 /// Search knobs.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SearchOptions {
     /// Seeds per candidate in the first racing rung (the next rungs ×3 each).
     pub first_rung_runs: usize,
@@ -32,8 +34,14 @@ pub struct SearchOptions {
     pub rungs: usize,
     /// Single-swap refinement rounds after forward selection.
     pub swap_rounds: usize,
-    /// Accept a swap only when paired gain > `z × SE`.
+    /// Accept a swap only when its paired gain on `confirm_runs` fresh seeds is > `z × SE`
+    /// (one test per round on unselected seeds: 1.645 = one-sided 5 %).
     pub z_accept: f64,
+    /// Take a memory only when its paired gain over the empty slot on fresh seeds is
+    /// > `z_take × SE` (0: the unbiased estimate must be positive).
+    pub z_take: f64,
+    /// Fresh held-out seeds per confirmation (memory take or swap), never reused.
+    pub confirm_runs: usize,
     /// Runs for the final winner-vs-preset comparison and the acquisition table.
     pub final_runs: usize,
     /// Seeds used by the search start here; the final comparison uses fresh seeds after them.
@@ -52,7 +60,9 @@ impl Default for SearchOptions {
             first_rung_runs: 4,
             rungs: 3,
             swap_rounds: 1,
-            z_accept: 1.0,
+            z_accept: 1.645,
+            z_take: 0.0,
+            confirm_runs: 48,
             final_runs: 64,
             seed0: 1_000,
             workers: 0,
@@ -370,6 +380,9 @@ pub struct StepLog {
     /// Top candidates: label, paired gain vs the incumbent, its SE, seeds used.
     pub top: Vec<(String, f64, f64, usize)>,
     pub chosen: Option<String>,
+    /// The race's pick re-raced against the incumbent on fresh seeds (memory takes and swaps).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<PairedDelta>,
 }
 
 struct Search<'a> {
@@ -383,7 +396,12 @@ struct Search<'a> {
     cache: HashMap<(Combo, u64), f64>,
     loadouts: HashMap<Combo, Arc<SupportLoadout>>,
     runs: usize,
+    /// Confirmations done so far (each takes its own block of held-out seeds).
+    confirms: u64,
 }
+
+/// First held-out seed (offset from `seed0`): far past the race and final seeds.
+const HOLDOUT_OFFSET: u64 = 1_000_000;
 
 impl<'a> Search<'a> {
     fn spec(&self, c: &Combo) -> LoadoutSpec {
@@ -494,6 +512,16 @@ impl<'a> Search<'a> {
             .collect();
         Ok(last.first().map(|(i, d)| (*i, d.clone(), top)))
     }
+
+    /// Paired `cand − incumbent` on a fresh block of `confirm_runs` held-out seeds.
+    fn confirm(&mut self, incumbent: &Combo, cand: &Combo) -> Result<PairedDelta, ProduceError> {
+        let n = self.opts.confirm_runs.max(2) as u64;
+        let start = self.opts.seed0 + HOLDOUT_OFFSET + self.confirms * n;
+        self.confirms += 1;
+        let seeds: Vec<u64> = (start..start + n).collect();
+        let scores = self.eval(&[cand.clone(), incumbent.clone()], &seeds)?;
+        Ok(paired_delta(&scores[0], &scores[1]))
+    }
 }
 
 /// Card availability under a loadout: per card, the fraction of runs in which it was offered /
@@ -591,6 +619,14 @@ pub struct SearchReport {
     pub preset_label: String,
     pub preset_expected: EvalStats,
     pub delta_vs_preset: PairedDelta,
+    /// Swaps accepted after forward selection (empty: the winner is the forward pick).
+    pub swaps: Vec<String>,
+    /// The forward-selection formation (before swaps) on the same fresh seeds.
+    pub pre_swap_expected: EvalStats,
+    /// Winner − pre-swap formation (all zero when no swap was accepted).
+    pub delta_vs_pre_swap: PairedDelta,
+    /// Pre-swap formation − preset.
+    pub pre_swap_delta_vs_preset: PairedDelta,
     pub steps: Vec<StepLog>,
     pub acquisition_weeks: Vec<u32>,
     /// Without memory cards (winner's support cards and memory abilities kept).
@@ -646,6 +682,7 @@ pub fn search_loadout(
         cache: HashMap::new(),
         loadouts: HashMap::new(),
         runs: 0,
+        confirms: 0,
     };
     let mut steps = Vec::new();
     let mut cur = Combo::default();
@@ -668,6 +705,7 @@ pub fn search_loadout(
             candidates: pool.len(),
             top,
             chosen: Some(chosen),
+            confirm: None,
         });
     }
     for k in 0..n_mem {
@@ -675,17 +713,20 @@ pub fn search_loadout(
             .filter(|i| !cur.mem.contains(i))
             .map(|i| (cur.with_mem(i), s.label(&cur, Some((false, i)))))
             .collect();
-        let Some((bi, d, top)) = s.race(&cur, &pool)? else {
+        let Some((bi, _d, top)) = s.race(&cur, &pool)? else {
             break;
         };
-        // An empty memory slot beats a memory that measurably hurts.
-        let take = d.mean > 0.0 || d.mean > -opts.z_accept * d.se;
+        // The race's gain is measured on the seeds it was picked on (biased upward); the take is
+        // decided on fresh seeds, where the paired gain over the empty slot is unbiased.
+        let c = s.confirm(&cur, &pool[bi].0)?;
+        let take = c.mean > opts.z_take * c.se;
         let chosen = take.then(|| pool[bi].1.clone());
         steps.push(StepLog {
             step: format!("memory slot {}", k + 1),
             candidates: pool.len(),
             top,
             chosen: chosen.clone(),
+            confirm: Some(c),
         });
         if !take {
             break;
@@ -694,6 +735,8 @@ pub fn search_loadout(
     }
 
     // Single-swap refinement.
+    let pre_swap = cur.clone();
+    let mut swaps: Vec<String> = Vec::new();
     for round in 0..opts.swap_rounds {
         let mut pool: Vec<(Combo, String)> = Vec::new();
         for (slot, &old) in cur.sup.iter().enumerate() {
@@ -727,16 +770,22 @@ pub fn search_loadout(
         let Some((bi, d, top)) = s.race(&cur, &pool)? else {
             break;
         };
-        let accept = d.mean > opts.z_accept * d.se && d.mean > 0.0;
+        // The best of ~60 neighbours on the seeds it was picked on looks better than the
+        // incumbent almost always, even when nothing is: re-race it on fresh seeds and accept
+        // only a one-sided z_accept (1.645, 5 %) gain there.
+        let c = if d.mean > 0.0 { Some(s.confirm(&cur, &pool[bi].0)?) } else { None };
+        let accept = c.as_ref().is_some_and(|c| c.mean > opts.z_accept * c.se && c.mean > 0.0);
         steps.push(StepLog {
             step: format!("swap round {}", round + 1),
             candidates: pool.len(),
             top,
             chosen: accept.then(|| pool[bi].1.clone()),
+            confirm: c,
         });
         if !accept {
             break;
         }
+        swaps.push(pool[bi].1.clone());
         cur = pool[bi].0.clone();
     }
 
@@ -745,6 +794,8 @@ pub fn search_loadout(
     let fseed = opts.seed0 + search_seeds as u64 + 10_000;
     let seeds: Vec<u64> = (0..opts.final_runs.max(2) as u64).map(|i| fseed + i).collect();
     let winner = s.loadout(&cur)?;
+    let pre_lo = s.loadout(&pre_swap)?;
+    let swapped = pre_swap != cur;
     let mut no_cards = (*winner).clone();
     no_cards.memory_cards.clear();
     no_cards.memory_cards_after_midterm.clear();
@@ -752,7 +803,11 @@ pub fn search_loadout(
     let preset_lo = Arc::new(preset.1.clone());
     let no_cards = Arc::new(no_cards);
     let mut jobs = Vec::new();
-    for lo in [&winner, &preset_lo, &no_cards] {
+    let mut finals = vec![&winner, &preset_lo, &no_cards];
+    if swapped {
+        finals.push(&pre_lo);
+    }
+    for lo in finals {
         for &sd in &seeds {
             jobs.push((lo.clone(), sd));
         }
@@ -760,9 +815,12 @@ pub fn search_loadout(
     let res = run_jobs(env, base, model, &jobs, opts.workers)?;
     let n = seeds.len();
     let (w_runs, rest) = res.split_at(n);
-    let (p_runs, nc_runs) = rest.split_at(n);
+    let (p_runs, rest) = rest.split_at(n);
+    let (nc_runs, pre_runs) = rest.split_at(n);
+    let pre_runs = if swapped { pre_runs } else { w_runs };
     let w_ev: Vec<f64> = w_runs.iter().map(|r| r.eval_score as f64).collect();
     let p_ev: Vec<f64> = p_runs.iter().map(|r| r.eval_score as f64).collect();
+    let pre_ev: Vec<f64> = pre_runs.iter().map(|r| r.eval_score as f64).collect();
 
     // Acquisition table: every candidate memory card, the winner's support-event cards and the
     // most-offered cards.
@@ -866,6 +924,10 @@ pub fn search_loadout(
         preset_label: preset.0,
         preset_expected: eval_stats(p_runs),
         delta_vs_preset: paired_delta(&w_ev, &p_ev),
+        swaps,
+        pre_swap_expected: eval_stats(pre_runs),
+        delta_vs_pre_swap: paired_delta(&w_ev, &pre_ev),
+        pre_swap_delta_vs_preset: paired_delta(&pre_ev, &p_ev),
         steps,
         acquisition_weeks: weeks,
         acquisition,
@@ -877,4 +939,120 @@ pub fn search_loadout(
         elapsed_secs: t0.elapsed().as_secs_f64(),
         options: opts,
     })
+}
+
+/// One comparison of the CRN noise study.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NoiseRow {
+    pub label: String,
+    pub runs: usize,
+    /// Mean of `variant − base` on common seeds.
+    pub mean_delta: f64,
+    /// SD of the per-seed `variant − base` on common seeds (what racing sees).
+    pub paired_sd: f64,
+    /// SD of `variant(seed + runs) − base(seed)`: the same comparison on independent seeds.
+    pub unpaired_sd: f64,
+}
+
+/// CRN noise study (`produce_sim --noise-study`): how well common seeds pair `base` with
+/// variants of it: Vi +1 at the start, and `base` with its last support replaced by each of
+/// up to `max_swaps` unused candidates. A low paired SD next to the unpaired one means the
+/// shared seeds cancel the luck; a support change used to shift every battle's shuffle.
+pub fn noise_study(
+    env: &ProduceSimEnv,
+    inv: &Inventory,
+    base: &ProduceSimConfig,
+    model: Option<&DistillModel>,
+    base_spec: (&[String], &[u32]),
+    runs: usize,
+    max_swaps: usize,
+    opts: &SearchOptions,
+) -> Result<Vec<NoiseRow>, ProduceError> {
+    let cats = env
+        .catalogs
+        .as_ref()
+        .ok_or_else(|| ProduceError::InvalidConfig("supports.json / memories.json missing".into()))?;
+    let info = env
+        .master
+        .idol_plan(&base.idol)
+        .ok_or_else(|| ProduceError::InvalidConfig(format!("unknown idol `{}`", base.idol)))?;
+    let cands = candidates(env, cats, inv, &info.plan);
+    let mut sup: Vec<usize> = Vec::new();
+    for id in base_spec.0 {
+        let i = cands.supports.iter().position(|s| &s.id == id).ok_or_else(|| {
+            ProduceError::InvalidConfig(format!("support {id} is not a candidate"))
+        })?;
+        sup.push(i);
+    }
+    let mut mem: Vec<usize> = Vec::new();
+    for idx in base_spec.1 {
+        let i = cands.memories.iter().position(|m| m.idx == *idx).ok_or_else(|| {
+            ProduceError::InvalidConfig(format!("memory #{idx} is not a candidate"))
+        })?;
+        mem.push(i);
+    }
+    let build = |sup: &[usize]| -> Result<SupportLoadout, ProduceError> {
+        let spec = LoadoutSpec {
+            supports: sup.iter().map(|&i| cands.supports[i].clone()).collect(),
+            memories: mem.iter().map(|&i| cands.memories[i].clone()).collect(),
+        };
+        build_loadout(cats, &spec, &info.plan)
+    };
+    let base_lo = build(&sup)?;
+    let mut variants: Vec<(String, SupportLoadout)> = Vec::new();
+    let mut vi = base_lo.clone();
+    vi.initial_stats.vi += 1;
+    variants.push(("Vi +1".into(), vi));
+    if let Some(&last) = sup.last() {
+        for i in (0..cands.supports.len()).filter(|i| !sup.contains(i)).take(max_swaps) {
+            let mut s2 = sup.clone();
+            *s2.last_mut().unwrap() = i;
+            variants.push((
+                format!(
+                    "support {} → {}",
+                    cands.supports[last].id, cands.supports[i].id
+                ),
+                build(&s2)?,
+            ));
+        }
+    }
+    let n = runs.max(2) as u64;
+    let seeds: Vec<u64> = (opts.seed0..opts.seed0 + n).collect();
+    let shifted: Vec<u64> = (opts.seed0 + n..opts.seed0 + 2 * n).collect();
+    let mut los = vec![Arc::new(base_lo)];
+    los.extend(variants.iter().map(|(_, l)| Arc::new(l.clone())));
+    let mut jobs = Vec::new();
+    for lo in &los {
+        for &sd in seeds.iter().chain(&shifted) {
+            jobs.push((lo.clone(), sd));
+        }
+    }
+    let mut cfg = base.clone();
+    cfg.deals = opts.search_deals.max(1);
+    let res = run_jobs(env, &cfg, model, &jobs, opts.workers)?;
+    let ev: Vec<f64> = res.iter().map(|r| r.eval_score as f64).collect();
+    let block = 2 * n as usize;
+    let base_ev = &ev[..n as usize];
+    let base_shift = &ev[n as usize..block];
+    let sd = |d: &PairedDelta| d.se * (d.runs as f64).sqrt();
+    let mut out = vec![NoiseRow {
+        label: "base (seed vs seed + runs)".into(),
+        runs: n as usize,
+        mean_delta: 0.0,
+        paired_sd: 0.0,
+        unpaired_sd: sd(&paired_delta(base_shift, base_ev)),
+    }];
+    for (k, (label, _)) in variants.iter().enumerate() {
+        let v = &ev[(k + 1) * block..(k + 2) * block];
+        let paired = paired_delta(&v[..n as usize], base_ev);
+        let unpaired = paired_delta(&v[n as usize..], base_ev);
+        out.push(NoiseRow {
+            label: label.clone(),
+            runs: n as usize,
+            mean_delta: paired.mean,
+            paired_sd: sd(&paired),
+            unpaired_sd: sd(&unpaired),
+        });
+    }
+    Ok(out)
 }
