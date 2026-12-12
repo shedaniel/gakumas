@@ -3527,6 +3527,43 @@ async def _schedule_sp_view(r: Run, v: View) -> View:
     return observed if enriched == original.union(badges) else v
 
 
+def _verified_delete_receipt(view: View, target: str, state: ProduceState, label: str) -> int | None:
+    """Read only the confirmation body. A faded background tile never identifies the card."""
+    if (not view.dialog or _clean(view.dialog.text) != "スキルカード削除確認"
+            or target not in rulelang.card_db() or state._deck_index(target) is None
+            or label not in ("削除", "決定", "はい", "OK")):
+        return None
+    controls = [e for e in view.all("button") if _clean(e.text) == label and e.state != "dim"]
+    if len(controls) != 1:
+        return None
+    x, y, width, height = view.dialog.box
+    body = [e for e in view.all("text") if x <= e.centre[0] <= x + width
+            and y <= e.centre[1] <= min(y + height, controls[0].centre[1])]
+    prompts = [e for e in body if "スキルカードを削除しますか" in _clean(e.text)]
+    if len(prompts) > 1:
+        return None
+    if prompts:
+        body = [e for e in body if e.centre[1] > prompts[0].centre[1]]
+    names = [resolve.rules_canonical("card", e.text) for e in body]
+    if [n for n in names if n] != [resolve.card_key(target)]:
+        return None
+    arrows = [e for e in body if _clean(e.text) == "→"]
+    if not arrows and not prompts:
+        if any("使用" in e.text or "消費" in e.text or _clean(e.text).isdigit() for e in body):
+            return None
+        return 0  # structured deletion dialog with no debit requested
+    if len(arrows) != 1:
+        return None
+    arrow = arrows[0]
+    row = sorted((e for e in body if _clean(e.text).isdigit()
+                  and abs(e.centre[1] - arrow.centre[1]) <= max(e.box[3], arrow.box[3])), key=lambda e: e.centre[0])
+    if len(row) != 2 or not row[0].centre[0] < arrow.centre[0] < row[1].centre[0]:
+        return None
+    before, after = (int(_clean(e.text)) for e in row)
+    cost = produce_master.consult_cost("delete", count=state.consult_delete_count)
+    return cost if before == state.p_points and cost and before - after == cost else None
+
+
 async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, guard: ProduceGuard) -> dict[str, Any]:
     await _recover_visible_drinks(r, state, v)
     await _verify_growth(r, v, state)
@@ -3544,6 +3581,11 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
     rec = report.get("recommendation") or {}
     preview = report["screen"] == "delete_pick" and rec.get("action") == "confirm_delete"
     modal = report["screen"] == "setup_modal" and rec.get("modal") == "スキルカード削除確認"
+    payment = any("スキルカードを削除しますか" in _clean(e.text) for e in v.elements)
+    if (payment and not modal) or (previous and not (preview or modal)):
+        report["planned_tap"] = None
+        report["recommendation"] = {"action": "stop_unverified_delete", "reason": "Unexpected deletion confirmation"}
+        return report
     if preview or modal:
         # Only an immediately preceding guarded tap can authorize the next stage.
         # A selected tile alone is ambiguous because the icon and title may disagree.
@@ -3555,14 +3597,15 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
                       and resolve.card_key(name) == resolve.card_key(previous[0])
                       and any(e.kind == "text" and _clean(e.text) == _clean(name) for e in v.elements))
         if previous and modal:
-            db = rulelang.card_db()
-            names = [e.text for e in v.elements if e.kind in ("text", "tile") and e.text in db]
             label = _clean(str((report.get("planned_tap") or {}).get("label") or ""))
-            ok = (ok and label in ("削除", "決定", "はい", "OK")
-                  and all(resolve.card_key(name) == resolve.card_key(previous[0]) for name in names))
+            cost = _verified_delete_receipt(v, previous[0], state, label)
+            ok = ok and cost is not None
+            if ok:
+                rec["delete_cost"] = cost
         if not ok:
             report["planned_tap"] = None
-            report["recommendation"] = {"action": "wait_delete", "reason": "Unverified card deletion target"}
+            report["recommendation"] = {"action": "stop_unverified_delete",
+                                        "reason": "Unverified card deletion target or debit"}
             return report
         if modal and previous:
             rec["delete"] = previous[0]
@@ -7166,7 +7209,7 @@ async def produce_play(r: Run) -> str:
             if review := report.get("retry_review"):
                 event["final_retry"] = review
                 await r.step(f"final retry · {review['summary']} · {review['payment']['display']}")
-            if (report.get("recommendation") or {}).get("action") == "stop_final_retry":
+            if (report.get("recommendation") or {}).get("action") in ("stop_final_retry", "stop_unverified_delete"):
                 state.status = "stopped"
                 event["reason"] = report["recommendation"]["reason"]
                 state.history.append(event)
@@ -7767,6 +7810,7 @@ async def produce_play(r: Run) -> str:
                     elif screen == "setup_modal" and rec.get("modal") == "スキルカード削除確認" and rec.get("delete"):
                         if state.delete_card(str(rec["delete"])):
                             state.consult_delete_count += 1
+                            state.p_points -= rec["delete_cost"]
                     elif screen == "change_pick":
                         if rec.get("action") == "confirm_change" and rec.get("change"):
                             state.delete_card(str(rec["change"]))
