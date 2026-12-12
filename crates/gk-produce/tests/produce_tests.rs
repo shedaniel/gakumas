@@ -621,8 +621,7 @@ fn recommend_week_action_and_event_choices() {
     assert_eq!(rec.kind, "rest");
     assert_eq!(rec.best_index, 1);
 
-    // 2. Legend 3000 stat cap avoids nearly-capped stat (old balance rule; the StatPlanner lets a gain past the
-    //    cap overflow to the other stats as the emulator does, so it has no such penalty)
+    // 2. Legend 3000 stat cap avoids nearly-capped stat (old rule and StatPlanner alike)
     let capped = WeekStatus {
         week: 14,
         difficulty: Some("legend".into()),
@@ -638,10 +637,11 @@ fn recommend_week_action_and_event_choices() {
         WeekOptionInput { kind: Some("lesson".into()), stat: Some("da".into()), sp: false, ..Default::default() },
         WeekOptionInput { kind: Some("rest".into()), ..Default::default() },
     ];
-    let old_rule = WeekHeuristicParams { use_stat_plan: false, ..WeekHeuristicParams::default() };
-    let rec2 = recommend_week_action(&capped, &opts2, Some(&m), old_rule).unwrap();
-    assert_eq!(rec2.kind, "lesson");
-    assert_eq!(rec2.stat.as_deref(), Some("da"));
+    for params in [WeekHeuristicParams::default(), WeekHeuristicParams { use_stat_plan: false, ..WeekHeuristicParams::default() }] {
+        let rec2 = recommend_week_action(&capped, &opts2, Some(&m), params).unwrap();
+        assert_eq!(rec2.kind, "lesson");
+        assert_eq!(rec2.stat.as_deref(), Some("da"), "{params:?}: {rec2:?}");
+    }
 
     // 3. Event choice scoring: low HP prefers recovery; tooltip trouble penalty penalizes bad choice
     let low_ev_state = EventEvalState {
@@ -1347,9 +1347,9 @@ fn marginal_hp_eval_and_battle_utility_for_week() {
         assert!(marginal_hp_eval(week, 18, 10, 4, 36, 0) >= low);
     }
 
-    // Lessons: dynamic hp_weight, drink_weight 200, linear score.
+    // Lessons: no HP price (it made the search miss PERFECT), drink_weight 200, linear score.
     let lesson = battle_utility_for_week(12, 18, 10, true, 10, 36, 1, 0, None);
-    assert_eq!(lesson.hp_weight, marginal_hp_eval(12, 18, 10, 10, 36, 1));
+    assert_eq!(lesson.hp_weight, 0.0);
     assert_eq!(lesson.drink_weight, 200.0);
     assert_eq!(lesson.score_curve, ScoreCurve::Linear);
 
@@ -1430,10 +1430,11 @@ fn stat_planner_prices_stats_and_the_criterion_jump() {
     let da = p.value_after(s, [0.0, 60.0, 0.0]) - base;
     let vi = p.value_after(s, [0.0, 0.0, 60.0]) - base;
     assert!(da > vi + 50.0, "Da crossing {da:.1} vs Vi {vi:.1}");
-    // Past the 3000 cap the gain overflows to the other stats (as the emulator applies it), never lost.
+    // Past the 3000 cap the planner counts the gain as lost (it never relies on the emulator's overflow).
     let capped = [2990.0, 1500.0, 1500.0];
     let over = p.value_after(capped, [100.0, 0.0, 0.0]) - p.value(capped);
-    assert!(over >= 2.1 * 100.0 - 1e-6, "overflow Δ{over:.1}");
+    let open = p.value_after(capped, [0.0, 100.0, 0.0]) - p.value(capped);
+    assert!(over < open && over < 2.1 * 20.0, "capped Δ{over:.1} vs open Δ{open:.1}");
 }
 
 #[test]
@@ -1464,6 +1465,7 @@ fn recommend_week_action_uses_stat_planner_on_legend() {
     let old = WeekHeuristicParams { use_stat_plan: false, ..WeekHeuristicParams::default() };
     let rec_old = recommend_week_action(&status, &opts, Some(&m), old).unwrap();
     assert!(!rec_old.reason.contains("Δ評価値"));
+}
 
 #[test]
 fn decide_offer_reroll_values_pool_with_real_rollouts() {
