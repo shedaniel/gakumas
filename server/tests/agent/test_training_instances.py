@@ -193,3 +193,54 @@ def test_recorded_two_receipts_leave_untrained_twin_unchanged():
     assert presence.effects == lib["存在感+"].effects
     trained = next(c for c in edited if c.name == NAME)
     assert trained.lines == ("好調6ターン", "好調状態の場合、集中+1", "パラメータ+6")
+
+
+def test_reanchor_reduced_hand_from_fresh_panel():
+    import asyncio,cv2,json
+    from pathlib import Path
+    from types import SimpleNamespace
+    from gk.agent import trained_hand
+    root=Path(__file__).resolve().parents[3]/"data/produce/reviews"
+    path=root/"20261212-w18copy.json"
+    if not path.exists():
+        pytest.skip("requires real T11 two-card frame")
+    raw=json.loads(path.read_text())["payload"]
+    img=cv2.imread(str(path.with_suffix(".jpg")))
+    async def frame():
+        return img
+    r=SimpleNamespace(frame=frame,service=SimpleNamespace(reader=lambda _:raw))
+    before={"hand":[("楽観的+",109.505),("ひと呼吸",432.)]}
+    after=asyncio.run(trained_hand.current_slots(r,before,[]))["hand"]
+    assert [n for n,_ in after]==["楽観的+","ひと呼吸"]
+    assert [x for _,x in after]==pytest.approx([189.,352.],abs=2)
+
+
+def test_same_turn_copy_evidence_cannot_cross_draw_or_substitution():
+    from gk.agent import trained_hand
+    hand=[("楽観的+",0),("眠気",0)]
+    hud=dict(turns_left=1,score=77125,hp=19,genki=9,skip=True)
+    proof={"0":{"name":"楽観的+","custom":False}}
+    row=dict(turns_left=1,hand=["楽観的+","存在感+","眠気"],hand_count=3,hand_partial=False,
+             play_slot=1,play="存在感+",hud={"score":63984},hand_instances=proof,
+             sim_after={"stamina":19,"genki":9,"plays_left":1})
+    records={"楽観的+":1}
+    assert trained_hand.carried_proof(row,hud,hand,records)==proof
+    assert not trained_hand.carried_proof(row,dict(hud,turns_left=2),hand,records)
+    assert not trained_hand.carried_proof(row,hud,list(reversed(hand)),records)
+    assert not trained_hand.carried_proof(dict(row,play="スリリング+",hand=["楽観的+","スリリング+","眠気"]),hud,hand,records)
+
+
+def test_generated_sleepy_metadata_is_not_a_training_effect(monkeypatch):
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from gk.agent import road
+    from gk.agent.actions import Failed
+    from gk.exam import sim
+    ordinary=sim.load_cards()["眠気"]
+    s=SimpleNamespace(cards=[ordinary,sim.SLEEPY,sim.SLEEPY],hand=[0,1,2],mods=[None]*3,lib={"眠気":ordinary})
+    monkeypatch.setattr(sim,"playable",lambda *_:True)
+    hand=[("眠気",i) for i in s.hand]
+    assert road._playable_card_x(s,1,hand)==hand[1][1]
+    s.cards[2]=replace(ordinary,cost=1)
+    with pytest.raises(Failed,match="unverified mixed"):
+        road._playable_card_x(s,1,hand)

@@ -152,6 +152,16 @@ def number(els: list[dict]) -> int | None:
 
 # ───────────────────────────── card names ─────────────────────────────
 
+def exam_score_number(els):
+    """An isolated player score can contain either OCR thousands separator."""
+    text="".join(norm(e["text"]) for e in els)
+    if re.fullmatch(r"\d{1,3}(?:[.,]\d{3})+",text):
+        return int(re.sub(r"[.,]","",text))
+    if ("," in text or "." in text) and len(NUM.findall(text))>1:
+        return None
+    return number(els)
+
+
 def name_key(text: str) -> str:
     """A name to compare: the kanji 一 after katakana is the long-vowel ー (P図鑑's OCR named the base cards
     スタンドプレ一 and 虹色ドリーマ一, so the battle's 「スタンドプレー」 matched the + card closer)."""
@@ -614,6 +624,34 @@ async def _read_lesson_hud(r: Run, f: np.ndarray, names: list[str], spec: dict) 
     return hud
 
 
+def shield_digits(frame, box):
+    """Count complete, separated foreground digits inside the detected shield."""
+    if not box:
+        return None
+    x,y,w,h = box[:4]
+    region=frame[y:y+h,x:x+w,2]
+    if region.shape!=(h,w):
+        return None
+    counts=[]
+    for level in (195,210):
+        _,_,parts,_=cv2.connectedComponentsWithStats((region>level).astype(np.uint8))
+        glyphs=sorted((a,b,width,height) for a,b,width,height,area in parts[1:]
+                      if 0<a and a+width<w and 0<b and b+height<h
+                      and .4*h<height<.8*h and area>.025*h*w)
+        if not glyphs or any(a[0]+a[2]>b[0] for a,b in zip(glyphs,glyphs[1:])):
+            return None
+        counts.append(len(glyphs))
+    return counts[0] if counts[0]==counts[1] else None
+
+
+def shield_value(got,count):
+    choices=[number(got.get(k,[])) for k in ("genki","genki_inv","genki_alt")]
+    if count and count>1:
+        valid={v for v in choices if v is not None and len(str(v))==count}
+        return valid.pop() if len(valid)==1 else None
+    return next((v for v in choices if v is not None),None)
+
+
 async def read_hud(r: Run, names: list[str]) -> dict:
     f = await r.frame()
     if (spec := getattr(r, "road_lesson", None)) is not None:
@@ -625,6 +663,9 @@ async def read_hud(r: Run, names: list[str]) -> dict:
             return dict(turns_left=None, mult=None, type=None, hp=None, genki=None, score=None,
                         hand=[], select=False, skip=False, rivals=[], frame=f)
         regions, digit_regions = layout
+        shield_count=shield_digits(f,digit_regions.get("genki"))
+        if shield_count and shield_count>1:
+            digit_regions["genki_alt"]=(*digit_regions["genki"][:4], 4, 2)
         col = "score" in regions
         if col:
             # The ranking portrait behind an opening zero can add a bogus extra digit.
@@ -660,9 +701,7 @@ async def read_hud(r: Run, names: list[str]) -> dict:
         # OCR can omit a clear single numeral (W10 T7). Reuse the isolated
         # glyph match on the current dial only. Never override a numeric read.
         turns_left = lesson_turn(f, digit_regions, None)
-    genki = number(got["genki"])
-    if genki is None:
-        genki = number(got.get("genki_inv", []))
+    genki = shield_value(got, shield_count if dynamic else None)
     mtext = "".join(norm(e["text"]) for e in got["mult"])
     mult = re.search(r"(\d{2,5})\s*%", mtext)
     mtype = next((TYPES[n] for n in TYPES if n in mtext.replace("ピ", "ビ")), None) or next(
@@ -693,7 +732,7 @@ async def read_hud(r: Run, names: list[str]) -> dict:
         "hp": number(got["hp"]),
         "genki": genki,
         "score": (0 if col and "".join(norm(e["text"]) for e in got.get("leading", [])) == "0"
-                  and (number(got["score"]) or 0) < 10 else number(got["score"]) if col else None),
+                  and (exam_score_number(got["score"]) or 0) < 10 else exam_score_number(got["score"]) if col else None),
         "hand": labels,
         "select": any("SELECT" in norm(e["text"]).upper() for e in got["hand"]),  # a card left selected
         "skip": any("SKIP" in norm(e["text"]).upper() for e in got["skip"]),
@@ -2563,6 +2602,8 @@ async def resume_from_trace(r: Run, m: Mirror, config: dict, now: int, hud: dict
                 # named one duplicate incorrectly. Require their previews too.
                 from gk.agent import trained_hand
                 m.replayed_training = trained_hand.mixed(cfg)
+                if n==len(rows):
+                    m.last_verified_row = rows[n-1]
             if rows and not n:
                 note = (f"the trace starts at turn {rows[0]['turn']} ({rows[0].get('turns_left')} left), "
                         f"past turn {now} ({hud.get('turns_left')} left): not replayed")
@@ -3048,6 +3089,27 @@ async def _checked_selection(r, x, meant, catalogue, deck, slots, lifts, hud, na
         x = retry_x
 
 
+async def reconsider_exam_lift(r, names, before, x):
+    """A missing or unsupported tooltip must not become a play, including an upgraded variant."""
+    frame=await r.frame()
+    panel=battle_targets.tooltip(frame)
+    selected=battle_targets.selected_card(frame,None)
+    if panel or selected:
+        if not panel or not battle_targets.selected_card(frame,x):
+            return None
+        await _deselect_lift(r)
+    after=await observe_late_hud(r,names,prior=before)
+    if not after:
+        return "replan"
+    if same_battle_decision(before,after):
+        return "exclude"
+    if (after.get("turns_left") and before.get("turns_left") and after["turns_left"]<before["turns_left"]
+            or after.get("score") is not None and before.get("score") is not None
+            and after["score"]>before["score"]):
+        return "replan"
+    return None
+
+
 def settled_preview_decision(before: dict, first: dict, second: dict, meant: str) -> str | None:
     """A delayed hit invalidates the ranking, not the selected card."""
     if not before.get("lesson_dial") or before.get("score") is None:
@@ -3430,6 +3492,94 @@ def counted(hud: dict, reads: list[dict]) -> dict:
     return {**hud, "hand_count": n, "hand_partial": n > len(hud["hand"])}
 
 
+def same_battle_decision(a, b):
+    """True only for a complete unselected HUD with matching resources, hand and slot ordering."""
+    if not a or not b or any(x.get("select") or not x.get("skip") or x.get("hand_partial") for x in (a,b)):
+        return False
+    if any(a.get(k) is None or a.get(k)!=b.get(k) for k in ("turns_left","score","hp")):
+        return False
+    if any(a.get(k)!=b.get(k) for k in ("genki","type","mult")):
+        return False
+    if not a.get("hand") or len(a["hand"])!=len(b.get("hand") or []):
+        return False
+    width=b["frame"].shape[1] if b.get("frame") is not None else W
+    return all(resolve.card_key(n)==resolve.card_key(m) and abs(x-y)<.035*width
+               for (n,x),(m,y) in zip(a["hand"],b["hand"]))
+
+
+async def observe_late_hud(r, names, *, prior=None, expected=None, preview=None, allow_empty=False):
+    """Observe only. A late transition must never replay a card, confirm, SKIP or panel input."""
+    from gk.agent.actions import Failed
+
+    start = time.monotonic()
+    deadline = start + 18
+    last_ts = max(time.time(),getattr(r,"tapped_at",0) or 0)
+    previous = None
+    reason = "no fresh HUD"
+    for _ in range(6):
+        left = deadline-time.monotonic()
+        if left<=0:
+            break
+        try:
+            if hasattr(getattr(r,"service",None),"reader") and hasattr(r,"frame"):
+                stamp = time.time()
+                frame = await r.frame()
+                raw = await asyncio.to_thread(r.service.reader, frame)
+                scene = View.parse({**raw,"ts":stamp})
+            else:
+                scene=await r.scene(lambda v:v.ts>last_ts, "fresh battle transition",timeout=min(6,left))
+        except Failed as exc:
+            if not str(exc).startswith("waited "):
+                raise
+            previous=None
+            reason="stale scene"
+            continue
+        if scene.ts<=last_ts or scene.ts<=(getattr(r,"tapped_at",0) or 0):
+            previous=None
+            reason="stale scene"
+            continue
+        last_ts=scene.ts
+        if is_turn_end_modal(scene) or _is_drink_modal_view(scene) or pile_scan.card_panel(scene):
+            previous=None
+            reason="unresolved panel"
+            continue
+        if battle_over(scene):
+            if expected is not None:
+                raise Failed("battle ended while verifying the selected copy")
+            return None
+        if scene.dialog:
+            previous=None
+            reason="unresolved dialog"
+            continue
+        hud=await read_hud(r,names)
+        if (not hud.get("turns_left") or not hud.get("skip") or hud.get("select")
+                or hud.get("hand_partial") or hud.get("score") is None or hud.get("hp") is None
+                or not hud.get("hand") or (getattr(r,"tapped_at",0) or 0)>=last_ts):
+            previous=None
+            reason="incomplete or selected hand"
+            continue
+        if hud.get("lesson_dial") and preview is not None:
+            if preview[0]!=hud["turns_left"] or (preview[1] is not None and not any(
+                    target and target-hud["score"]==preview[1] for target in
+                    (r.road_lesson.get("clear_score"),r.road_lesson.get("perfect_score")))):
+                previous=None
+                reason="lesson count changed during preview"
+                continue
+        if same_battle_decision(previous,hud):
+            if expected is not None and not same_battle_decision(expected,hud):
+                reason="hand or resources changed after preview"
+                previous=hud
+                continue
+            checks=counted(hud,[previous,hud])
+            if not checks.get("hand_partial"):
+                log.info("late HUD settled after %.2fs (%s)",time.monotonic()-start,
+                         "same decision" if same_battle_decision(prior,hud) else "new observation")
+                return checks
+        previous=hud
+        reason="hand not stable"
+    raise Failed(f"battle observation unresolved without further input: {reason}")
+
+
 async def wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty: bool = False,
                      *, prior: dict | None = None) -> dict | None:
     """The HUD once the battle waits for a play (SKIP showing, hand read); None when the battle is over. The
@@ -3584,8 +3734,8 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
 
     f = await r.frame()
     cv2.imwrite(str(r.service.cfg.logs / "road-wait.png"), f)
-    log.warning("wait_ready gave up; last hud %s", {k: v for k, v in (hud or {}).items() if k != "frame"})
-    raise Failed("the battle did not come back to a play in time")
+    log.info("battle transition needs fresh independent observations; last hud %s", {k: v for k, v in (hud or {}).items() if k != "frame"})
+    return await observe_late_hud(r,names,prior=hud,preview=preview,allow_empty=allow_empty)
 
 
 async def follow_landed(r: Run, m: Mirror, check: tuple, hud: dict, st: dict[str, dict] | None,
@@ -4034,7 +4184,17 @@ def _playable_card_x(s: sim.State, a: int, hand: list[tuple[str, float]], proof=
     key = sim.option_key(s, a)
     if any(s.cards[i].name == key[0] and sim.option_key(s, i) != key for i in s.hand):
         raise Failed(f"cannot distinguish modified copies of {key[0]} by label")
-    if any(s.cards[i].name == key[0] and s.cards[i] != s.cards[a] for i in s.hand):
+    def comparison_card(card):
+        # Generated 眠気 can lack the catalogue metadata on an older simulator.
+        # Normalize those two blank fields only after every other field agrees.
+        if card == sim.SLEEPY and card.name in s.lib:
+            from dataclasses import replace
+            canonical = s.lib[card.name]
+            if replace(card,plan=canonical.plan,rarity=canonical.rarity)==canonical:
+                return canonical
+        return card
+    if any(s.cards[i].name == key[0] and comparison_card(s.cards[i]) != comparison_card(s.cards[a])
+           for i in s.hand):
         for pos, i in enumerate(s.hand):
             if s.cards[i].name != key[0]:
                 continue
@@ -5009,10 +5169,29 @@ async def play_battle(
             if len(slots) == 1:
                 record_verified_slot(verified_slots, slots[0][1], title)
                 await r.step(f"exam preview verified {title} before re-ranking")
+        mixed = getattr(m, "replayed_training", None) or trained_hand.mixed(config)
+        if mixed and any(n in mixed for n,_ in hud["hand"]) and not hud.get("select"):
+            hud = await trained_hand.current_slots(r,hud,names)
         hand = apply_verified_slots(hud["hand"], verified_slots)
         inst = m.sync_hand([n for n, _ in hand])
-        mixed = getattr(m, "replayed_training", None) or trained_hand.mixed(config)
-        proof = await trained_hand.identify(r, m.s, hud, hand, names, mixed) if mixed else {}
+        at = (m.s.turn, sorted(n for n, _ in hand))
+        if at != refused_at:
+            refused, refused_at = {}, at
+        needed = {n:v for n,v in mixed.items() if n not in refused}
+        prior_row = getattr(m,"last_verified_row",None)
+        proof = trained_hand.carried_proof(prior_row,hud,hand,needed)
+        if proof:
+            from gk.exam import instances
+            instances.align_hand(m.s,proof)
+            await r.step("confirmed unchanged training copies from the preceding extra play")
+        elif needed:
+            proof = await trained_hand.identify(r, m.s, hud, hand, names, needed)
+        if proof is None:
+            for n,_ in hand:
+                if n in mixed:
+                    refused[n] = "training effect unavailable on the unchanged hand"
+            await ahead.drop()
+            proof = {}
         if proof:
             inst = list(m.s.hand)
         m.s.turn_over, m.s.done = False, False  # the game is asking for a play
@@ -5156,7 +5335,17 @@ async def play_battle(
                 if a == sim.REST:
                     await tap_battle_skip(r)
                 else:
-                    x = _playable_card_x(m.s, a, hand, proof)
+                    from gk.agent.actions import Failed
+                    try:
+                        x = _playable_card_x(m.s,a,hand,proof)
+                    except Failed as exc:
+                        if not str(exc).startswith(("unverified mixed training copies","cannot distinguish modified copies")):
+                            raise
+                        refused[m.s.cards[a].name] = str(exc)
+                        await ahead.drop()
+                        await r.step("ambiguous duplicate, ranking other available moves","warn")
+                        ok=None
+                        break
                     if attempt or (screen is not None and (await screen).find("SELECT")):
                         # another card left selected (stage 24: 覚醒 with 好調 short) keeps taps on the others from
                         # going through, and the turn looped; the stage, away from the cards, deselects it
@@ -5201,6 +5390,15 @@ async def play_battle(
                                     await r.step(f"{meant}: no preview, ranking remaining actions", "warn")
                                 await ahead.drop()
                                 ok = None
+                                break
+                        if not is_lesson and verdict=="unknown" and getattr(r,"road_produce",False):
+                            settled=await reconsider_exam_lift(r,names,hud,x)
+                            if settled:
+                                if settled=="exclude":
+                                    refused[meant]="title unavailable on the same verified hand"
+                                await ahead.drop()
+                                await r.step(f"{meant}: unchanged hand or delayed action, ranking again")
+                                ok=None
                                 break
                         if exact_lift and (verdict != "ok" or resolve.card_key(title or "") != resolve.card_key(meant)):
                             from gk.agent.actions import Failed

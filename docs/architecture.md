@@ -2887,3 +2887,19 @@ The resumed schedule can have `?` for earlier turns only. Every omitted turn nee
 For a failed Legend final the controller can infer sixth place only when the verified idol and ログ row are both below five distinct, nonoverlapping Pt rows ordered from highest to lowest. The first and fifth place labels must align. Any other visible rank label must agree too. A missing player score remains null. Rust prices a sixth-place result at its conservative fifth-place upper bound. Less complete clipping evidence retains the best failing rank assumption. Retry eligibility, the single-use reservation and the second fresh observation of price, identity and ranking are unchanged.
 
 After a decision to keep the result, the fresh ranking can omit 次へ in the full OCR. The controller separately checks the text on the unique orange control below ログ and rejects a retry overlap. A previous `keep_final` suppresses a second Next on lingering rankings.
+
+### Observation-only battle recovery
+
+All callers of `road.wait_ready` share a final observation-only phase if ordinary animation handling reaches its deadline. It discards stale, selected, partial and obscured hands and restarts agreement after an intervening overlay. Where the local reader exists it captures and reads a new frame for every observation. It requires matching slot order, card identities, turn, score and HP. It recognizes a finished battle without tapping again. The independent check uses at most six attempts over an 18-second decision window. A blocked panel or inconsistent evidence remains an explicit stop.
+
+A shield crop with multiple visible digit shapes must agree with the count at two brightness thresholds. The normal and isolated readings include a larger second scale. A truncated final digit cannot override a complete read. For mixed training copies the controller realigns card centers before selecting, and verifies the hand after closing the detail. A prior confirmed copy can be carried through a same-turn extra play when the verified move changed no other card, hand order is intact, no duplicate can be confused and resources agree. Missing proof excludes uncertain options while the hand remains unchanged.
+
+
+### Free final retry confirmation
+
+A free retry request can open a second dialog with the ordinary ticket explanation. An existing reservation is mandatory. The observed daily-free label, two equal holdings, remaining attempts, dedicated retry title, opponent and draw notice, primary decision and secondary cancel must agree across fresh readings. The confirmation receives a separate exclusive claim associated with the original one. Existing claims cannot be spent again. While the transition is in progress, the previous ranking and confirmation cannot advance the result a second time.
+
+`gk.agent.review_resume` reopens an interrupted evaluation only on a matching result, named latest stopped segment, confirmed previous ranking and traced final. A reserved free prompt can resume only through the claim, prior positive assessment, matched original setup and independently verified free confirmation. An earlier false terminal flag is recoverable only for a specific stopped free-review history or an authenticated return to a later final battle. The restarted exam retains its original HP and drink quantities and takes the new draw from the actual game.
+
+
+The live slot comparison normalizes only missing catalogue metadata for the exact generated 眠気 definition after comparing every gameplay field. A genuinely distinct unverified copy is excluded from the current hand's alternatives. The controller does not substitute a copy or change the game state to verify a choice.

@@ -187,3 +187,40 @@ def test_upgrade_hidden_strip_requires_exact_tooltip_and_raised_slot():
     for key in ("SELEC","好調3ターン","集中+3"):
         altered=replace(v,elements=[e for e in v.elements if e.text!=key])
         assert exam_resume.preview(frame,altered,deck) is None
+
+
+def test_upgrade_in_crowded_hand_without_tile_still_verifies():
+    import cv2, json
+    from gk.agent import produce
+    data=Path(__file__).resolve().parents[3]/"data"
+    path=next((data/"road/traces").glob("*1797104694181402706.json"),None)
+    if not path:
+        pytest.skip("requires real retry T5 preview")
+    record=json.loads(path.read_text())
+    v=produce._as_view(record["scene"])
+    image=cv2.imread(str(path.with_suffix(".jpg")))
+    name,x=exam_resume.preview(image,v,["ひと呼吸"])
+    assert name=="ひと呼吸+" and abs(x-record["slot_x"])<.06*image.shape[1]
+    assert exam_resume.preview(image,v,["発声練習"]) is None
+
+
+def test_independent_score_fallback():
+    from gk.agent import road
+    for observed in ("77.125","77,125","７７，１２５","77125"):
+        assert road.exam_score_number([{"text":observed}])==77125
+    assert road.exam_score_number([{"text":"77.12"}]) is None
+
+
+def test_status_close_is_not_a_diagonal_text_glyph():
+    import cv2,json
+    from gk.agent import produce, road
+    path=Path(__file__).resolve().parents[3]/"data/produce/reviews/20261212-r2t9.json"
+    if not path.is_file():
+        pytest.skip("requires scrolled retry status overlay")
+    view=produce._as_view(json.loads(path.read_text())["payload"])
+    frame=cv2.imread(str(path.with_suffix(".jpg")))
+    observed=road.status_overlay_close(view,frame)
+    assert observed
+    marker,=[e for e in view.all("text") if e.text=="×"] or [e for e in view.elements if e.text=="×"]
+    assert abs(marker.centre[0]-observed.centre[0]) < marker.box[2]
+    assert abs(marker.centre[1]-observed.centre[1]) < marker.box[3]

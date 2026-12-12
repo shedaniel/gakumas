@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import time
+import re
 import asyncio
 from pathlib import Path
 
@@ -48,6 +49,21 @@ def entry(data_dir, state, source):
     return saved
 
 
+def full_score(frame, view):
+    layout=battle_targets.exam_regions(frame)
+    if not layout or "score" not in layout[0] or view.dialog:
+        return None
+    x,y,w,h=layout[0]["score"][:4]
+    height,width=frame.shape[:2]
+    scores=[]
+    for e in view.all("text"):
+        if (x-.1*w<=e.centre[0]*width<=x+w and y<=e.centre[1]*height<=y+h
+                and e.box[0]*width>=x-.18*w and (e.box[0]+e.box[2])*width<=x+1.15*w
+                and re.fullmatch(r"\d{1,6}|\d{1,3}[,.]\d{3}",norm(e.text))):
+            scores.append(int(re.sub(r"[,.]","",norm(e.text))))
+    return scores[0] if len(scores)==1 else None
+
+
 async def steady_exam(r, names, previous=None):
     """Allow the schedule animation to settle and normalize exact master aliases."""
     deadline = time.monotonic() + (15 if previous else 8)
@@ -59,6 +75,10 @@ async def steady_exam(r, names, previous=None):
         if captured <= getattr(r,"tapped_at",0):
             await asyncio.sleep(.16)
             continue
+        if (hud.get("turns_left") and hud.get("skip") and not hud.get("select")
+                and hud.get("score") is None and hud.get("frame") is not None):
+            raw = await asyncio.to_thread(r.service.reader,hud["frame"])
+            hud["score"] = full_score(hud["frame"], View.parse({**raw,"ts":captured}))
         if (hud.get("turns_left") and hud.get("skip") and hud.get("hand") and not hud.get("select")
                 and hud.get("hp") is not None and hud.get("score") is not None):
             if not previous or (all(hud[k] == previous[k] for k in ("turns_left", "hp", "score"))
@@ -128,6 +148,24 @@ def preview(frame, view, deck):
                        if left < e.centre[0]*width < left+w and top+.10*w < e.centre[1]*height < top+panel[3]]
             if len(expected)>=2 and all(effects.count(t)==1 for t in expected):
                 matches.add(candidate)
+    if not matches:
+        # A crowded hand may have no detected card tile. Require independently
+        # anchored marker, matching visible title prefix, complete upgraded
+        # effect rows and an independently recognized selection label.
+        from gk.exam import rulelang
+        body = [norm(e.text) for e in view.all("text") if left<e.centre[0]*frame.shape[1]<left+w
+                and top+.10*w <e.centre[1]*frame.shape[0]<top+panel[3]]
+        nearby = [e for e in view.elements if e.centre[1]*frame.shape[0]>marker[1]
+                  and abs(e.centre[0]*frame.shape[1]-marker[0])<.19*w]
+        signals = [e for e in nearby if re.fullmatch("SELE[A-Z0-9]{1,2}",norm(e.text))]
+        for key in candidates:
+            info=rulelang.card_db().get(key) or {}
+            effects=[norm(t) for t in info.get("source_text",[]) if t]
+            if (not info.get("upgraded") or key.removesuffix("+") not in owned or len(signals)!=1
+                    or len(effects)<2 or not all(body.count(t)==1 for t in effects)):
+                continue
+            if any(e.text and norm(key).startswith(norm(e.text)) and e.centre[1]<signals[0].centre[1] for e in nearby):
+                matches.add(key)
     if not matches:
         # The upgrade badge can bisect the lifted title into two OCR fragments.
         # Require an exact known title on the detail, SELECT in the same slot,

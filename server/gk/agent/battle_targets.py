@@ -213,6 +213,7 @@ def popup_close(frame: np.ndarray) -> tuple[int, int] | None:
     h, w = gray.shape
     _, _, stats, _ = cv2.connectedComponentsWithStats((gray < 140).astype(np.uint8))
     hits = []
+    strong = []
     for x, y, a, b, area in stats[1:]:
         if not (.025*w < a < .055*w and abs(a-b) < .15*a and .15*a*b < area < .55*a*b):
             continue
@@ -226,4 +227,9 @@ def popup_close(frame: np.ndarray) -> tuple[int, int] | None:
         if ((margin > 215).mean() > .85 and (patch[r+lines, r+lines] < 155).mean() > .65
                 and (patch[r+lines, r-lines] < 155).mean() > .65):
             hits.append((cx, cy))
+            if ((margin>215).mean()>.94 and (patch[r+lines,r+lines]<155).mean()>.92
+                    and (patch[r+lines,r-lines]<155).mean()>.92):
+                strong.append((cx,cy))
+    if len(hits)>1 and len(strong)==1:
+        return strong[0]
     return hits[0] if len(hits) == 1 else None

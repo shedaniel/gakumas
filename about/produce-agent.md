@@ -227,3 +227,8 @@ When an effect removes a card’s cost, the game may show a zero on the artwork 
 A card can show a zero cost on its artwork while dropping the corresponding sentence from its description. For this change the agent checks the actual digit in multiple views, the other card effects and the exact point balance. A missing sentence alone is insufficient.
 
 The agent now waits through slower inventory and schedule animations and checks that the exam has returned to the same hand. If it cannot read a drink before selecting it, it keeps the drink and considers other moves.
+
+When the battle display arrives late, the agent reads the current hand again without playing the previous action twice. It checks the digits on the shield, follows cards that shift after another play and distinguishes improvements on individual copies. If the view stays ambiguous, the agent reports the specific conflict.
+
+
+A free retry can still display a ticket confirmation. The agent checks that the game shows today's free use and unchanged ticket holdings before it proceeds. The second result replaces the first. A pause on the confirmation cannot create another retry allowance.

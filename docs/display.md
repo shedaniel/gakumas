@@ -478,3 +478,15 @@ The Agitato W18 opening showed coffee to the right of the macchiato. After the m
 ### Agitato delayed-read checks
 
 The second campaign had five journal entries saying “the battle did not come back to a play in time”. W4 T5 lacked a turn digit, W10 T2 had a noisy hand, W10 T4 showed a status panel, W14 T2 had no recognized cards despite three visible labels and W18 T11 was unable to corroborate its hand during training verification. The final shield showed 12 while a clipped read yielded 2. On both T11 frames, the detected region contains two digits. Using the complete reading recovers 12 without padding a one-digit value. A later attempt saw two cards after 大胆不敵+ but tried to lift 楽観的+ at the previous three-card location. A fresh read of both visible titles corrected the displacement. See [offline tests and captures](setup.md#replay-delayed-battle-observations). The tests simulate fresh deliveries. They cannot verify future capture latency.
+
+### Final hand observations
+
+A temporary training-copy preview on T11 triggered a 10-second settle failure even after the HUD returned. In the next read the shield varied between 2 and 12 while both archived frames contained two full digits. After 大胆不敵+ moved the cards, the old three-slot location could miss a remaining tile. Reacquiring the complete two-slot row confirmed the trained 楽観的+. On T12 the other copy was verified as ordinary before 存在感+. The latter added one play and drew no new cards. Its score settled at 77,125. The narrow crop could return nothing even when the separate full frame read this score in the correct column.
+
+
+The final retry prompted with a nominal ticket description, a free-use badge and 239 → 239 holdings, despite the request already being marked free. The game states that skill-card draw order and rival actions are rerolled. The initial exam opened on Visual, the retry on Dance. A stale ranking appeared briefly while the retry was connecting. The retried exam started with 36 HP and both drinks restored.
+
+The retry also revealed two separate recognition cases. A five-card hand could hide the entire OCR tile while retaining a visible title prefix, effect lines and selection marker. This suffices to correct a candidate for reranking only. The status overlay could have two diagonal-cross candidates because a text glyph resembled the close control. With several weak candidates only a single high-coverage white disc and two complete diagonals can resolve the tie. An ambiguous pair still receives no input.
+
+
+On retry turn 9 the hand contained an original 眠気 and generated copies. The generated card lacked the plan and rarity annotations while the title, cost, rules, single-use flag and all other fields matched. Treating raw object inequality as a training difference created a false stop.

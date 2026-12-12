@@ -931,3 +931,10 @@ Run `cd server && uv run --no-sync --with pytest -- python -m pytest -q tests/ag
 With the W18 source chain including segments 185005, 190334 and 192336 under `$GK_DATA/produce/runs` and the original `*Agitato*1797101489.jsonl` plus `.config.json` in `$GK_DATA/road/traces`, run `cd server && uv run --no-sync --with pytest -- python -m pytest -q tests/agent/test_final_retry.py`. The [linked final check](architecture.md#linked-final-retry-after-a-resumed-battle) accepts a recorded T12 view with eleven past turns hidden only when all eleven match the ordered plays. It also checks wrong identities, missing turns, resource conflicts and interrupted chains. Missing archives skip the recording-specific tests. This does not spend a retry.
 
 For clipped failing rankings, add `produce/reviews/20261212-final-evidence-11031-1797104032.{json,jpg}` and `11032-1797104034` with the same path prefix and suffixes. Run the same `test_final_retry.py` command. It tests the ordered scores, last-place upper bound, distinct payment control, fresh Next OCR and suppression of repeated advancement.
+
+### Verify late battle reads
+
+From the repository root run `cd server && GK_DATA="$PWD/../data" uv run --with pytest -- python -m pytest -q tests/agent/test_late_hud.py tests/agent/test_exam_resume.py tests/agent/test_training_instances.py tests/agent/test_final_retry.py`. Local regression evidence uses archived `data/produce/reviews/20261212-w18{t11,t11b,t12,copy,variant}.jpg` plus the paired JSON files. A normal controller runs these checks in process. A fresh campaign must never be used to recover a delayed turn.
+
+
+To verify the free confirmation and transition branch, include `tests/agent/test_review_resume.py` with `tests/agent/test_final_retry.py`. The local captured confirmation is `data/produce/reviews/20261212-afterretry.json`. Before resuming an interrupted final review through `resume_campaign`, verify the latest stopped ID and the same live review or confirmation. Never remove a claim or submit a new retry to clear an incomplete confirmation. The controller rechecks the campaign, reservation, original battle, observed balance and current screen.

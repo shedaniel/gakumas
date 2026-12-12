@@ -6823,7 +6823,10 @@ async def _run_battle_handoff(
     battle_res = getattr(r, "battle_result", None)
     mirror = getattr(r, "road_mirror", None)
     if isinstance(battle_res, Mapping):
-        final_retry.capture(state, battle_res.get("entry"), battle_res, battle_started)
+        original = final_retry.linked_opening(_data_dir_for(r), state, getattr(r, "road_trace", None),
+                                              battle_res.get("entry"), r.exam_resume_scope) if r.exam_resume_scope else None
+        entry, started = original or (battle_res.get("entry"), battle_started)
+        final_retry.capture(state, entry, battle_res, started)
         if battle_res.get("drinks") is not None:
             state.drinks = resolve.canonical_list(
                 "drink", [str(d) for d in battle_res["drinks"]], plan=state.resolve_plan())
@@ -7584,7 +7587,15 @@ async def produce_play(r: Run) -> str:
         # blank (auto setup). Legacy standalone replays may omit it entirely.
         verify_entry = has_records or "idol" in r.args or opening == "reopen"
         from gk.agent import training_debit
-        if campaign_id and training_debit.success(first_view):
+        if campaign_id and any(_clean(e.text)=="再挑戦確認" for e in first_view.elements):
+            from gk.agent import review_resume
+            try:
+                campaign_state.restore(data_dir,state,expected_id=campaign_id)
+                first_view=await review_resume.confirm_free(r,data_dir,state,campaign_id,first_view,guard)
+                opening="recovered_shop"
+            except (KeyError,ValueError,TypeError,OSError) as exc:
+                return f"stopped safely: unverified retry continuation ({exc})"
+        elif campaign_id and training_debit.success(first_view):
             try:
                 campaign_state.restore(data_dir, state, expected_id=campaign_id)
                 later = await r.scene(lambda v: v.ts > first_view.ts, "second training completion observation")
@@ -7625,6 +7636,12 @@ async def produce_play(r: Run) -> str:
                 return f"stopped safely: campaign verification failed ({exc})"
             if not _campaign_week_matches(first_view, opening, state):
                 return "stopped safely: observed week disagrees with campaign checkpoint"
+            if opening=="exam_ranking" and not dry_run:
+                from gk.agent import review_resume
+                try:
+                    first_view=await review_resume.recover(r,data_dir,state,campaign_id,first_view,guard)
+                except (KeyError,TypeError,ValueError,OSError) as exc:
+                    return f"stopped safely: unable to verify final review ({exc})"
             if dry_run:
                 return "dry_run: matching campaign checkpoint"
             resume_id = campaign_id
@@ -7690,7 +7707,13 @@ async def produce_play(r: Run) -> str:
                     data_dir=data_dir,
                 )
 
-            if (state.retry_context or {}).get("pending_ticket") and any(_clean(e.text) == "再挑戦確認" for e in v.elements):
+            if state.retry_entry and (any(_clean(e.text)=="再挑戦確認" for e in v.elements)
+                    or inspect_produce_screen(v,guard=guard).kind=="exam_ranking") and not (
+                    (state.retry_context or {}).get("pending_ticket")
+                    and any(_clean(e.text)=="再挑戦確認" for e in v.elements)):
+                report = {"screen":"exam_ranking", "screen_info":{"cues":["retry transition"]}, "parsed":{},
+                          "recommendation":{"action":"wait_exam_transition"}, "planned_tap":None}
+            elif (state.retry_context or {}).get("pending_ticket") and any(_clean(e.text) == "再挑戦確認" for e in v.elements):
                 report = {"screen": "setup_modal", "screen_info": {"cues": ["再挑戦確認"]},
                           "parsed": {}, "recommendation": None, "planned_tap": None}
             else:
@@ -7899,6 +7922,8 @@ async def produce_play(r: Run) -> str:
                             state.status = "stopped"
                             save_run(data_dir, state)
                             return "stopped safely: expected the repeated final"
+                        state.post_produce = False
+                        state.retry_context = None
                         state.stamina = state.retry_entry["stamina"]
                         state.drinks = state.retry_entry["drinks"]
                         state.retry_entry = None

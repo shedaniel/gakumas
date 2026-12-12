@@ -71,6 +71,20 @@ def mixed(config):
             if config["deck"].count(row["name"]) > 1}
 
 
+async def current_slots(r, hud, names):
+    """A crowded hand can slide during a draw. Verify every label again before the first lift."""
+    from gk.agent import road
+    frame = await r.frame()
+    view = View.parse({"ts":time.time(), **await asyncio.to_thread(r.service.reader,frame)})
+    if view.dialog or battle_targets.tooltip(frame):
+        raise Failed("mixed card hand covered before selection")
+    live = road.visible_exam_slots(view,frame,hud["hand"])
+    if live and [n for n,_ in live] == [n for n,_ in hud["hand"]]:
+        hud["hand"] = live
+        hud["frame"] = frame
+    return hud
+
+
 async def identify(r, s, hud, hand, names, records):
     """Before ranking, verify the physical copies of same-title cards in the current hand."""
     from gk.agent import road
@@ -88,10 +102,41 @@ async def identify(r, s, hud, hand, names, records):
         verdict, title = await road.select_card(r, x, name, names)
         if verdict == "wrong" or title and resolve.card_key(title) != resolve.card_key(name):
             raise Failed(f"training preview title changed: {name} vs {title}")
-        edited = await read_preview(r, x, name, records[name])
+        try:
+            edited = await read_preview(r, x, name, records[name])
+        except Failed as exc:
+            if not str(exc).startswith("unverified training effect"):
+                raise
+            latest = await r.frame()
+            if battle_targets.tooltip(latest):
+                if not battle_targets.selected_card(latest,x):
+                    raise
+                await road._deselect_lift(r)
+            fresh=await road.observe_late_hud(r,names)
+            if (not fresh or any(hud.get(k)!=fresh.get(k) for k in ("hp","score","turns_left","genki"))
+                    or [n for n,_ in hand]!=[n for n,_ in fresh["hand"]]):
+                raise Failed("hand changed after unavailable training preview")
+            hud.update(fresh)
+            hand[:] = fresh["hand"]
+            return None
         proof[str(pos)] = {"name": name, "custom": edited}
         await road._deselect_lift(r)
-        fresh = await road.wait_ready(r, names, timeout=10)
+        fresh = await road.wait_ready(r, names, timeout=30, prior=hud)
+        if not road.same_battle_decision(hud, fresh):
+            if not hasattr(r, "scene"):
+                raise Failed("hand changed during training preview")
+            # A just-landed card can settle the score after the previews begin.
+            # Reconfirm twice, without selecting again. Never bind a stale hand.
+            fresh = await road.observe_late_hud(r, names, prior=hud)
+            if fresh and fresh.get("turns_left")==hud.get("turns_left") and fresh["turns_left"]>0:
+                if (all(fresh.get(k) is not None for k in ("hp","genki","score"))
+                        and [n for n,_ in fresh["hand"]]==[n for n,_ in hand]
+                        and not any(abs(a-b)>=fresh["frame"].shape[1]*.04
+                                    for (_,a),(_,b) in zip(fresh["hand"],hand))):
+                    if any(fresh.get(k)!=hud.get(k) for k in ("hp","genki","score")):
+                        await r.step("freshly verified resources after a delayed effect; reranking")
+                        s.stamina, s.genki, s.score = fresh["hp"], fresh["genki"], fresh["score"]
+                        hud.update(fresh)
         if (not fresh or fresh.get("select") or not fresh.get("skip") or fresh.get("hand_partial")
                 or battle_targets.tooltip(fresh["frame"])
                 or any(fresh.get(k) != hud.get(k) for k in ("turns_left", "hp", "score", "genki"))
@@ -108,3 +153,39 @@ async def identify(r, s, hud, hand, names, records):
             raise Failed(str(exc)) from exc
         await r.step(f"verified training previews {proof}")
     return proof
+
+
+def carried_proof(row, hud, hand, records):
+    """Carry identity through an extra play only if no effect can draw or change the other cards."""
+    from gk.exam import rulelang
+
+    if (not row or row.get("turns_left") != hud.get("turns_left") or row.get("hand_partial") is not False
+            or hud.get("select") or hud.get("hand_partial") or not hud.get("skip")
+            or row.get("misplay") or row.get("choices") or not row.get("hand_instances")):
+        return {}
+    slots = list(row.get("hand") or [])
+    move = row.get("play_slot")
+    if (type(move) is not int or not 0<=move<len(slots) or slots[move]!=row.get("play")
+            or row["hand_count"]!=len(slots) or slots[move] in records):
+        return {}
+    rules=(rulelang.card_db().get(slots[move]) or {}).get("rules", [])
+    if (not any(r.get("do")=="extra_play" for r in rules)
+            or any(r.get("do") not in ("gain","extra_play") for r in rules)):
+        return {}
+    after=row.get("sim_after") or {}
+    if (not after.get("plays_left") or after.get("stamina")!=hud.get("hp")
+            or after.get("genki")!=hud.get("genki") or hud.get("score") is None
+            or hud.get("score") < (row.get("hud") or {}).get("score", 0)):
+        return {}
+    survivors = [(i,n) for i,n in enumerate(slots) if i!=move]
+    if [n for _,n in survivors]!=[n for n,_ in hand]:
+        return {}
+    result={}
+    for new,(old,name) in enumerate(survivors):
+        if name not in records:
+            continue
+        item=row["hand_instances"].get(str(old),{})
+        if item.get("name")!=name or type(item.get("custom")) is not bool or slots.count(name)!=1:
+            return {}
+        result[str(new)]=dict(item)
+    return result

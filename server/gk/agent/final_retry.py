@@ -29,6 +29,9 @@ def _texts(view):
 
 
 def _payment(view):
+    from gk.agent.review_resume import free_dialog
+    if free_dialog(view):
+        return {"currency":"free","amount":0,"display":FREE}
     labels = _texts(view)
     if any(word in "".join(labels) for word in BLOCK):
         return None
@@ -48,6 +51,9 @@ def _payment(view):
 
 
 def _control(view, modal):
+    from gk.agent.review_resume import free_dialog
+    if modal and (verified:=free_dialog(view)):
+        return verified[0]
     labels = _texts(view)
     if modal:
         # The failed-exit warning also says 再挑戦確認. Its other button ends
@@ -274,7 +280,13 @@ async def review(r, root, state, guard, view, report):
     if not payment or not button:
         return hold("unverified retry button or payment")
     if modal:
-        if (payment["currency"] != ctx["payment"]["currency"] or payment["amount"] != 1
+        from gk.agent.review_resume import free_dialog
+        proof=free_dialog(view)
+        if proof:
+            if payment!=ctx["payment"] or ctx.get("free_receipt",proof[1:])!=proof[1:]:
+                return hold("free retry balance changed")
+            ctx["free_receipt"]=proof[1:]
+        elif (payment["currency"] != ctx["payment"]["currency"] or payment["amount"] != 1
                 or not 0 < view.ts - ctx["sent"] <= 30
                 or (ctx["payment"].get("balance") is not None and payment.get("balance") != ctx["payment"]["balance"])):
             return hold("ticket confirmation changed")
@@ -295,6 +307,11 @@ async def review(r, root, state, guard, view, report):
     since = time.time()
     fresh = await r.scene(lambda v: v.ts >= since, what="reverify final result and retry terms")
     target = _control(fresh, modal)
+    if modal and ctx.get("free_receipt"):
+        from gk.agent.review_resume import free_dialog
+        proof=free_dialog(fresh)
+        if not proof or proof[1:]!=ctx["free_receipt"]:
+            return hold("free retry receipt changed")
     if (not target or guard.classify(fresh).dangerous or _payment(fresh) != payment
             or not view.ts < fresh.ts or not since <= fresh.ts <= time.time()
             or (not modal and _ranking(fresh, ctx) != ctx["observation"])):
@@ -346,7 +363,10 @@ def authorize(root, state, guard, view, el, point):
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         destination = path.with_suffix(".confirmation.json") if modal else path
-        if modal and (not ctx.get("pending_ticket") or ctx["payment"]["amount"] != 1
+        from gk.agent.review_resume import free_dialog
+        free=free_dialog(view) if modal else None
+        if modal and (not ctx.get("pending_ticket") or (ctx["payment"]["amount"] != 1 and not (
+                      free and free[1:]==ctx.get("free_receipt") and ctx["payment"]["amount"]==0))
                       or json.loads(path.read_text()) != ctx["reservation"]):
             raise ValueError("confirmation without matching reservation")
         with destination.open("x", encoding="utf-8") as f:
@@ -362,7 +382,7 @@ def authorize(root, state, guard, view, el, point):
         raise GuardBlocked("retry already reserved or unavailable", category="final_retry",
                            label=el.text, report=danger) from exc
     state.retry_context = None
-    if not modal and ctx["payment"]["amount"] == 1:
+    if not modal and ctx["payment"]["amount"] in (0,1):
         state.retry_context = dict(ctx, pending_ticket=True, sent=view.ts, reservation=audit)
     state.retry_entry = {"drinks": list(ctx["config"]["drinks"]), "stamina": ctx["config"]["stamina"]}
     guard.audit_log.append(audit)

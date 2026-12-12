@@ -43,9 +43,39 @@ def _identity(row, target):
             and all(row.get(k) == getattr(target, k) for k in ("scenario", "difficulty", "plan")))
 
 
+def _pending_free_review(row):
+    history = row.get("history") or []
+    # Legacy handling mistook the final retry ticket dialog for the exit warning.
+    return bool(row.get("status")=="stopped" and len(history)>1
+                and history[0].get("screen")=="exam_ranking"
+                and (history[0].get("recommendation") or {}).get("action")=="retry_final"
+                and (history[0].get("planned_tap") or {}).get("label")=="再挑戦"
+                and ((history[0].get("final_retry") or {}).get("payment") or {}).get("currency")=="free"
+                and history[-1].get("screen")=="setup_modal"
+                and all(h.get("screen") in ("setup_modal","exam_ranking") and not h.get("planned_tap") for h in history[1:]))
+
+
+def _confirmed_return(row):
+    """The old dialog classifier set post_produce on a still-visible confirmation."""
+    history=row.get("history") or []
+    if not history or history[-1].get("screen")!="lesson_or_exam":
+        return False
+    request=history[0]
+    review=request.get("final_retry") or {}
+    return (request.get("screen")=="setup_modal"
+            and (request.get("recommendation") or {}).get("action")=="confirm_final_ticket"
+            and (request.get("planned_tap") or {}).get("label")=="決定"
+            and (review.get("payment") or {}).get("currency")=="free"
+            and (row.get("last_battle_spec") or {}).get("kind")=="final"
+            and (history[-1].get("recommendation") or {}).get("action")=="handoff_battle"
+            and any(e.get("phase")=="confirm" and e.get("origin")==row.get("campaign_origin")
+                    and (e.get("payment") or {}).get("currency")=="free" for e in row.get("guard_audit", [])))
+
+
 def _ongoing(row):
     return (row.get("status") in {"running", "stopped", "failed", "guard_blocked", "max_steps"}
-            and not any(row.get(k) for k in ("post_produce", "memory_generated", "final_rank", "final_score"))
+            and (not row.get("post_produce") or _pending_free_review(row) or _confirmed_return(row))
+            and not any(row.get(k) for k in ("memory_generated", "final_rank", "final_score"))
             and not any(h.get("screen") == "result" for h in row.get("history", [])))
 
 
