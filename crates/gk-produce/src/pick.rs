@@ -7,6 +7,7 @@
 //! for desktop PyO3 and Android JNI/UniFFI).
 
 pub mod forecast;
+pub mod weekly;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;

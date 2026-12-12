@@ -1034,6 +1034,17 @@ pub fn produce_rank_deletes(
 }
 
 #[pyfunction]
+pub fn produce_weekly_forecast<'py>(
+    py: Python<'py>, master: &PyProduceMaster, observation: &str,
+) -> PyResult<Py<PyAny>> {
+    let input: gk_produce::pick::weekly::Observation = serde_json::from_str(observation)
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let master = Arc::clone(&master.inner);
+    let result = py.allow_threads(move || gk_produce::pick::weekly::project(&master, &input));
+    to_py_json(py, &result)
+}
+
+#[pyfunction]
 #[pyo3(signature = (lib, spec_json, budget, actions_json, master, deals=32, seed0=5000, workers=1, model=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn produce_shop_forecast<'py>(
