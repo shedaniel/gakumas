@@ -169,7 +169,8 @@ export function LiveBattle({ live, produce }: { live: ExamLive | null; produce?:
   const [pick, setPick] = useState<{ a: Action; at: string | null } | null>(null);
   const inHand = (a: Action | null) => a === "skip" || (a != null && !!view?.hand.some((c) => c.inst === a));
   const picked = pick && (pick.at === decision || !decided) && inHand(pick.a) ? pick.a : null;
-  const selected = picked ?? played ?? toAction(ranking?.ranked[0]?.action);
+  // A chosen drink has no selectable hand row, even when a card ranked first.
+  const selected = picked ?? (decided && live?.played ? played : toAction(ranking?.ranked[0]?.action));
   const result = live && !live.active ? live.result : null;
   // Produce uses its complete move list, including wire actions such as drink:1.
   // Only cards and skip have selectable previews in the hand below.

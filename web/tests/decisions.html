@@ -1,0 +1,31 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Produce and Battle decision replay</title>
+<div id="root" style="display:flex;flex-wrap:wrap;align-items:start;height:100vh;overflow:auto"></div>
+<script type="module">
+  import { createElement as h } from "react";
+  import { createRoot } from "react-dom/client";
+  import { TooltipProvider } from "@/components/ui/tooltip";
+  import { ProduceDecisions } from "@/components/ProduceDecisions";
+  import { LiveBattle } from "@/components/LiveBattle";
+  import { ExamLive } from "@/lib/exam";
+  import "@/index.css";
+  import { midterm } from "./midterm.mjs";
+
+  const exam = ExamLive.parse(midterm);
+  const events = [
+    { screen: "consult", step: 1, recommendation: {
+      best: { kind: "upgrade", target: "一発勝負" },
+      options: [
+        { kind: "upgrade", target: "一発勝負", delta_vs_base: 1234.5 },
+        { kind: "buy_drink", target: "アイスコーヒ一", delta_vs_base: 1074.44 },
+        { kind: "buy_item", target: "ばくおんライオン+", delta_vs_base: 750 },
+      ],
+    } },
+  ];
+  createRoot(document.getElementById("root")).render(h(TooltipProvider, {},
+    h("div", { style: { width: "min(100%, 300px)" } }, h(ProduceDecisions, { events, exam })),
+    h("div", { style: { width: "min(100%, 440px)", height: "100%" } }, h(LiveBattle, { live: exam })),
+  ));
+</script>

@@ -1,12 +1,16 @@
 import { useMemo, useState } from "react";
-import { ChartNoAxesColumn, Check, ChevronDown, ChevronLeft, ChevronRight, Info } from "lucide-react";
+import {
+  Bed, ChartNoAxesColumn, Check, ChevronDown, ChevronLeft, ChevronRight, Coins, Dices,
+  Dumbbell, Footprints, GraduationCap, Info, ShoppingBag, SkipForward,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
+import { InventoryRow, useInventory } from "@/components/Inventory";
 import type { ProduceEvent } from "@/lib/produce";
-import { battleComparison, comparison, stopNotice, type Comparison } from "@/lib/produceDecision";
+import { battleComparison, comparison, stopNotice, type Comparison, type DecisionSubject } from "@/lib/produceDecision";
 import { DrinkForecast } from "@/components/DrinkForecast";
 import type { ExamLive } from "@/lib/exam";
 
@@ -21,7 +25,29 @@ const metrics = {
   battle: ["Avg. move value", "The solver’s average rating across simulations can differ from exam points."],
 };
 
+const actionIcons = {
+  skip: SkipForward, reroll: Dices, rest: Bed, lesson: Dumbbell, consult: ShoppingBag,
+  class: GraduationCap, outing: Footprints, allowance: Coins,
+};
+
+function DecisionLabel({ catalogue, subject, label }: {
+  catalogue: ReturnType<typeof useInventory>;
+  subject?: DecisionSubject;
+  label: string;
+}) {
+  if (!subject) return label;
+  if (typeof subject === "string") {
+    const Icon = actionIcons[subject];
+    return <span className="inline-flex items-center gap-1.5 align-middle">
+      <Icon aria-hidden className="mx-1 size-4 shrink-0 text-muted-foreground" />{label}
+    </span>;
+  }
+  return <InventoryRow key={subject.kind + ":" + subject.slot + ":" + subject.name}
+    catalogue={catalogue} {...subject} decisionLabel={label} />;
+}
+
 export function Scores({ entry }: { entry: Comparison }) {
+  const catalogue = useInventory();
   const [expanded, setExpanded] = useState(false);
   const [details, setDetails] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
@@ -49,9 +75,11 @@ export function Scores({ entry }: { entry: Comparison }) {
   const bestLabel = metric === "priority" ? "Highest priority" : metric === "gain" ? "Best average gain" : "Highest average value";
   return (
     <div className="space-y-2 text-xs tabular-nums">
-      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
         <span className="font-medium text-muted-foreground">{entry.played ? "Played" : entry.pending ? "Pending" : "Recommendation"}</span>
-        <strong className="text-sm font-semibold text-primary [overflow-wrap:anywhere]">{entry.choice}</strong>
+        <strong className="min-w-0 text-sm font-semibold text-primary wrap-anywhere">
+          <DecisionLabel catalogue={catalogue} subject={entry.subject} label={entry.choice} />
+        </strong>
         {gap != null && other && (
           <span className="text-muted-foreground [overflow-wrap:anywhere]">
             {metric === "lesson" && gap === 0 ? "Same reported value as" : !precise && Math.abs(gap) < 0.005
@@ -83,18 +111,24 @@ export function Scores({ entry }: { entry: Comparison }) {
         <ol className="divide-y">
           {visible.map((r, i) => (
             <li key={i} className={cn("px-2 py-1.5", r.chosen && "bg-primary-soft/60")}>
-              <div className="flex items-baseline gap-2">
-                <span className="flex w-3 shrink-0 justify-center self-start pt-0.5 text-[10px] text-muted-foreground">
-                  {r.chosen ? <Check aria-label="Selected" className="size-3.5 text-primary" /> : rows.indexOf(r) + 1}
-                </span>
-                <span className={cn("mr-auto min-w-0 [overflow-wrap:anywhere]", r.chosen && "font-semibold")}>{r.label}</span>
-                {r.unavailable && <span className="text-[11px] text-muted-foreground">Unavailable</span>}
-                <span className={cn("shrink-0 font-semibold", r.chosen && "text-primary", r.value < 0 && "text-destructive")}>
-                  {metric === "gain" ? signed(r.value) : showValue(r.value)}
-                </span>
-                {hasRates && <span className="w-14 shrink-0 text-right text-muted-foreground">
-                  {r.rate == null ? "—" : Math.round(r.rate * 100) + "%"}
-                </span>}
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <div className="flex min-w-0 flex-[1_1_9rem] items-center gap-2">
+                  <span className="flex w-3 shrink-0 justify-center text-[10px] text-muted-foreground">
+                    {r.chosen ? <Check aria-label="Selected" className="size-3.5 text-primary" /> : rows.indexOf(r) + 1}
+                  </span>
+                  <span className={cn("min-w-0 wrap-anywhere", r.chosen && "font-semibold")}>
+                    <DecisionLabel catalogue={catalogue} subject={r.subject} label={r.label} />
+                  </span>
+                </div>
+                <div className="ml-auto flex flex-wrap items-center justify-end gap-x-2">
+                  {r.unavailable && <span className="text-[11px] text-muted-foreground">Unavailable</span>}
+                  <span className={cn("shrink-0 font-semibold", r.chosen && "text-primary", r.value < 0 && "text-destructive")}>
+                    {metric === "gain" ? signed(r.value) : showValue(r.value)}
+                  </span>
+                  {hasRates && <span className="w-14 shrink-0 text-right text-muted-foreground">
+                    {r.rate == null ? "—" : Math.round(r.rate * 100) + "%"}
+                  </span>}
+                </div>
               </div>
               <div aria-hidden className="relative my-1 ml-5 h-1 rounded-full bg-muted">
                 <div className={cn("absolute inset-y-0 rounded-full",

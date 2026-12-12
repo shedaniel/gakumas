@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { midterm } from "./midterm.mjs";
 import { battleComparison, comparison, parseRecommendation, stopNotice } from "../src/lib/produceDecision.ts";
 
 const read = (recommendation, screen = "card_pick") => comparison({ screen, step: 3, week: 4, recommendation });
@@ -169,4 +170,63 @@ test("only lesson utilities replace means, and beam estimates are not repeated a
     assert.equal(ordinary.metric, "battle");
     assert.equal(ordinary.rows[0].value, 50.1);
   }
+});
+
+test("the captured midterm keeps its order, scores, raw names, drink slots and selected card", () => {
+  const replay = battleComparison(midterm);
+  assert.deepEqual(replay.rows.slice(0, 4).map(r => [r.label, r.value, r.detail]), [
+    ["発勝負", 2668.5, "587 simulations"],
+    ["Drink 1 · 初星水", 2659.7, "36 simulations"],
+    ["Drink 2 · 初星ホエイプロテイン", 2621.1, "555 simulations"],
+    ["ステップの基本+", 2610, "587 simulations"],
+  ]);
+  assert.equal(replay.subject, replay.rows[0].subject);
+  assert.deepEqual(replay.rows.map(r => r.subject), [
+    { kind: "card", name: "発勝負", hand: midterm.view.hand[1] },
+    { kind: "drink", name: "初星水", slot: 0 },
+    { kind: "drink", name: "初星ホエイプロテイン", slot: 1 },
+    { kind: "card", name: "ステップの基本+", hand: midterm.view.hand[0] },
+    "skip",
+  ]);
+  const landed = battleComparison({ ...midterm, played: midterm.recommend.ranked[2],
+    history: [{ action: "drink:1", pending: false }] });
+  assert.equal(landed.subject, landed.rows[2].subject);
+  assert.equal(landed.rows[0].subject.hand, undefined);
+});
+
+test("catalogue identity comes from the typed action, never a substring or a changed hand", () => {
+  const ranked = [2, "drink:0", "drink:2", "drink:?", "skip"].map(action =>
+    ({ action, name: "アイスコーヒ一", mean: 1, rollouts: 10 }));
+  const { rows } = battleComparison({ ...midterm, recommend: { ranked } });
+  assert.equal(rows[0].subject.hand, undefined);
+  assert.equal(rows[0].subject.kind, "card");
+  assert.deepEqual(rows.slice(1).map(r => r.subject), [
+    { kind: "drink", name: "アイスコーヒ一", slot: 0 },
+    { kind: "drink", name: "アイスコーヒ一", slot: 2 },
+    undefined, "skip",
+  ]);
+  const event = read({ choice_index: 1, ranked: [
+    { kind: "event", target: "初星水", score: 7, choice_index: 1 },
+  ] }, "event_choice");
+  assert.equal(event.subject, undefined);
+  assert.equal(event.rows[0].subject, undefined);
+});
+
+test("offers, upgrades and exchanges look up the target independently of the display text", () => {
+  const ranked = [{ candidate: "初星水", replaced: "初星ホエイプロテイン", delta_vs_base: 1 }];
+  assert.deepEqual(read({ pick: "初星水", ranked }, "drink_pick").subject, { kind: "drink", name: "初星水" });
+  const options = [
+    { kind: "buy_item", target: "ばくおんライオン+", delta_vs_base: 2 },
+    { kind: "upgrade", target: "一発勝負", delta_vs_base: 1 },
+    { kind: "custom_option", target: "発勝負＋", step_label: "集中+ Lv1", delta_vs_base: 0 },
+  ];
+  const shop = read({ best: options[0], options }, "consult");
+  assert.deepEqual(shop.rows.map(r => r.subject), [
+    { kind: "item", name: "ばくおんライオン+" },
+    { kind: "card", name: "一発勝負" },
+    { kind: "card", name: "発勝負+" },
+  ]);
+  assert.equal(shop.subject, shop.rows[0].subject);
+  assert.equal(read({ pick: null, ranked: offers }).subject, "skip");
+  assert.equal(read({ action: "reroll_offer", pick: null, ranked: offers }).subject, "reroll");
 });

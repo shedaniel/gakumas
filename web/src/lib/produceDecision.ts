@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { ExamLive } from "./exam";
+import type { ExamLive, HandCard } from "./exam";
 import type { ProduceEvent } from "./produce";
 
 type Fields = Record<string, unknown>;
@@ -62,7 +62,42 @@ export function parseRecommendation(rec: Fields | null | undefined) {
   } : null;
 }
 
+// Keep catalogue identity separate from translated labels, prices and replacement text.
+export type DecisionSubject = {
+  kind: "card" | "drink" | "item";
+  name: string;
+  slot?: number;
+  hand?: HandCard;
+} | "skip" | "reroll" | "rest" | "lesson" | "consult" | "class" | "outing" | "allowance";
+
+function targetSubject(row: Fields): DecisionSubject | undefined {
+  const name = str(row.target)?.replaceAll("＋", "+");
+  const kind = kindOf(row);
+  switch (kind) {
+    case "buy_card": case "upgrade": case "delete": case "change": case "customize": case "custom_option":
+      return name ? { kind: "card", name } : undefined;
+    case "buy_drink": return name ? { kind: "drink", name } : undefined;
+    case "buy_item": case "buy_pitem": case "item": case "pitem":
+      return name ? { kind: "item", name } : undefined;
+    case "skip": case "rest": case "lesson": case "consult": case "class": case "outing": case "allowance":
+      return kind;
+    case "oikomi": return "lesson";
+  }
+}
+
+function pickSubject(screen: string | null | undefined, action: unknown, candidate: unknown): DecisionSubject | undefined {
+  if (candidate === null) return "skip";
+  const name = str(candidate)?.replaceAll("＋", "+");
+  if (!name) return;
+  if (screen === "item_pick" || screen === "pitem_pick" || action === "confirm_pitem" || action === "select_pitem_slot")
+    return { kind: "item", name };
+  if (screen === "drink_pick") return { kind: "drink", name };
+  if (screen && ["card_pick", "upgrade_pick", "delete_pick", "change_pick"].includes(screen))
+    return { kind: "card", name };
+}
+
 export type Option = {
+  subject?: DecisionSubject;
   label: string;
   detail?: string;
   value: number;
@@ -104,6 +139,7 @@ export type Comparison = {
   id: string;
   context: string;
   choice: string;
+  subject?: DecisionSubject;
   metric: "priority" | "gain" | "battle" | "lesson";
   rows: Option[];
   reason?: string | null;
@@ -138,6 +174,7 @@ export function comparison(ev: ProduceEvent): Comparison | null {
     if (!r) continue;
     const value = num(priority ? r.score : r.delta_vs_base);
     if (value == null) continue;
+    let subject: DecisionSubject | undefined;
     let label: string;
     let matches: boolean;
     if (event && r.kind === "event") {
@@ -145,12 +182,14 @@ export function comparison(ev: ProduceEvent): Comparison | null {
       matches = r.available !== false && num(rec.choice_index) != null && rec.choice_index === r.choice_index;
     } else if ("candidate" in r) {
       if (r.candidate !== null && !str(r.candidate)) continue;
+      subject = pickSubject(ev.screen, rec.action, r.candidate);
       label = str(r.candidate) ?? "Skip";
       if (str(r.replaced)) label += " · replaces " + r.replaced;
       matches = !!key && rec[key] === r.candidate &&
         (!("replace_slot" in rec) || rec.replace_slot === r.replace_slot) &&
         (!("replaced" in rec) || rec.replaced === r.replaced);
     } else if (kindOf(r)) {
+      subject = targetSubject(r);
       label = actionLabel(r);
       const selected = best ?? rec;
       const sp = object(rec.action)?.sp;
@@ -163,7 +202,7 @@ export function comparison(ev: ProduceEvent): Comparison | null {
       price != null && price + " P", str(r.reason)?.replaceAll("; ", " · "),
     ].filter(Boolean).join(" · ");
     rows.push({
-      label, detail, value, unavailable: r.available === false, rate: num(r.win_rate_vs_base), mean: num(r.mean_score), se: num(r.se),
+      subject, label, detail, value, unavailable: r.available === false, rate: num(r.win_rate_vs_base), mean: num(r.mean_score), se: num(r.se),
       chosen: !rolling && matches && !rows.some(o => o.chosen),
     });
   }
@@ -183,12 +222,31 @@ export function comparison(ev: ProduceEvent): Comparison | null {
     context: [ev.week != null && "W" + ev.week, title(ev.screen ?? "decision"), ev.step != null && "#" + ev.step]
       .filter(Boolean).join(" · "),
     choice: rolling ? "Reroll" : selected?.label ?? info?.summary ?? ev.planned_tap?.label ?? "Unrecorded",
+    subject: rolling ? "reroll" : selected ? selected.subject : best ? targetSubject(best)
+      : key && str(rec[key]) ? pickSubject(ev.screen, rec.action, rec[key]) : undefined,
     metric: priority ? "priority" : "gain", rows,
     reason: missingExchange ? "Selected item missing from this ranking"
       : unavailable ? str(reroll?.reason) : !selected?.detail ? info?.reason : null,
     reroll: !unavailable && expected != null && current != null && threshold != null
       ? { left: num(reroll?.rerolls_left), improvement: expected - current, threshold } : null,
   };
+}
+
+function battleOption(action: number | string, raw: string, hand?: HandCard[]): Pick<Option, "label" | "subject"> {
+  const name = str(raw) ?? "";
+  if (action === "skip") return { label: name || "Skip", subject: "skip" };
+  if (typeof action === "string" && /^drink:\d+$/.test(action)) {
+    const slot = Number(action.slice(6));
+    return {
+      label: "Drink " + (slot + 1) + (name ? " · " + name : ""),
+      subject: name ? { kind: "drink", name, slot } : undefined,
+    };
+  }
+  if (typeof action === "number" && name) {
+    const card = hand?.find(c => c.inst === action && c.name === name);
+    return { label: name, subject: { kind: "card", name: name.replaceAll("＋", "+"), hand: card } };
+  }
+  return { label: name || String(action) };
 }
 
 export function battleComparison(exam: ExamLive | null | undefined): Comparison | null {
@@ -210,22 +268,21 @@ export function battleComparison(exam: ExamLive | null | undefined): Comparison 
   // The race solver reports lesson scores separately. Beam can report the same
   // utility twice, with the mean rounded to one decimal. Omit redundant estimates.
   const showScore = lesson && ranked.some(r => Math.abs(r.mean - r.value!) > 0.050001);
-  const rows = ranked.map(r => {
-    const slot = typeof r.action === "string" && /^drink:\d+$/.test(r.action)
-      ? Number(r.action.slice(6)) + 1 : null;
-    return {
-      label: slot == null ? r.name || String(r.action) : "Drink " + slot + " · " + r.name,
-      value: lesson ? r.value! : r.mean,
-      mean: showScore ? r.mean : undefined,
-      se: lesson && !showScore ? undefined : r.se,
-      detail: r.rollouts.toLocaleString() + " simulations",
-      chosen: r.action === chosen,
-    };
-  });
+  // Only a pending decision ranks the current hand. After landing, its instances may have changed.
+  const hand = last?.pending ? exam.view?.hand : undefined;
+  const rows = ranked.map(r => ({
+    ...battleOption(r.action, r.name, hand),
+    value: lesson ? r.value! : r.mean,
+    mean: showScore ? r.mean : undefined,
+    se: lesson && !showScore ? undefined : r.se,
+    detail: r.rollouts.toLocaleString() + " simulations",
+    chosen: r.action === chosen,
+  }));
+  const selected = rows.find(r => r.chosen) ?? battleOption(chosen, move?.name ?? "", hand);
   return {
     id: "battle", forecast,
     context: (lesson ? "Lesson" : "Battle") + " · Turn " + (last?.turn ?? exam.view?.turn ?? "—"),
-    choice: rows.find(r => r.chosen)?.label || move?.name || String(chosen),
+    choice: selected.label, subject: selected.subject,
     metric: lesson ? "lesson" : "battle", played: landed, pending: !!move && !landed, rows,
   };
 }
