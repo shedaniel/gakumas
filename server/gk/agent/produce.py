@@ -1331,8 +1331,6 @@ class WeekStatus:
             status["stat_weights"] = dict(state.stat_weights)
             status["rests_left"] = state.rests_left()
             if state.difficulty == "legend" and state.setup_challenge_equipped:
-                # The equipped items' own 通常・SPレッスン上限 (textbooks +20, SSR +30) and their expected rival
-                # multipliers, from the emulator's ChallengeLoadout (StatPlanner's future gains and ranks).
                 ch = produce_master.challenge_loadout(state.idol or "", list(state.setup_challenge_equipped))
                 if ch:
                     status["lesson_limit_up"] = float(ch["lesson_limit_up"])
@@ -2030,8 +2028,6 @@ class ProduceState:
     setup_challenge_slot_idx: int = 0
     setup_challenge_picking_item: str = ""
     setup_challenge_equipped: list[str] = field(default_factory=list)
-    # The writer's result per Challenge slot 1–3 (None: the account owns nothing that slot takes); empty until
-    # the writer ran. 開始確認 accepts exactly the None slots as 未設定.
     setup_challenge_slots: list[str | None] = field(default_factory=list)
     setup_idol_steps: int = 0
     setup_idol_seen: list[str] = field(default_factory=list)
@@ -4834,7 +4830,6 @@ def scout_scene(
 
             empty_challenge = slot20.step4_empty_challenge_slots(_view_to_scene(v))
             result["parsed"]["challenge_empty_slots"] = empty_challenge
-            # Slots the writer left empty because the account owns nothing they take may read 未設定.
             unfillable = sum(1 for x in st.setup_challenge_slots if x is None)
             if st.difficulty == "legend" and (empty_challenge is None or empty_challenge > unfillable):
                 result["recommendation"] = {

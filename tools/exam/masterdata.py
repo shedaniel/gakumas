@@ -617,8 +617,6 @@ def produce_hajime_legend(tables: dict[str, list]) -> dict:
         fam, _ = EXAM_EFFECT_FAMILIES.get(r.get("examEffectType", ""), (r.get("examEffectType", ""), ""))
         legend_cards[fam] = [{"id": cid, "name": card_names.get(cid, cid)} for cid in (r.get("produceCardIds") or [])]
 
-    # Challenge P-item slots: per exam family, the three slots each take only their own group's items
-    # (ProduceChallengeSlot.number → ProduceItemChallengeGroup), with the item's 通常・SPレッスン上限 +N.
     challenge_groups: dict[str, list[dict]] = {}
     for r in tables.get("ProduceItemChallengeGroup") or []:
         if r.get("produceItemId"):

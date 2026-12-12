@@ -424,8 +424,6 @@ fn challenge_slots_and_owned_chooser() {
     assert!(mid > 1.0 && mid < 1.67 && fin > mid && fin < 2.01);
     assert_eq!(ChallengeLoadout::for_owned(&env.master, info, None).expected_rival_mults(), (1.67, 2.01));
 
-    // A textbook: +20, rivals +15 % from the start, its stat's parameter bonus +8.5 %, +10 % at lesson start;
-    // no 授業 trigger. Three 17-card items each raise their own stat and add 8 % per trigger.
     let book = ChallengeLoadout::from_items_with(vec!["ビジュアルの教科書".into()], info, |n| env.master.challenge_lesson_limit_up(n));
     assert_eq!(book.lesson_limit_up, 20);
     assert!((book.rival_mult_after(0, 0, 0) - 1.15).abs() < 1e-9);
