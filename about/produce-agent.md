@@ -173,3 +173,5 @@ The 32-deal final forecast ranked 天下無双 at 27,525 and 最高傑作 at 27,
 The post-midterm reward sequence verifies each card and item on screen. The agent waits if an item tile cannot be identified. When a lesson score is still changing after a card play, it can re-evaluate the same hand without replaying the original move.
 
 A Week 12 inventory restart lost the grid control. In offline replay the controller now waits through a missing tab, a missing count and a delayed layout switch, then confirms the new list without tapping again. It records the last readings if verification fails. The original 21-card opening took 82 seconds to prepare, including 41 seconds across 19 list pages. A later 22-card battle inventory included a generated card. The permanent count therefore cannot be used alone to skip opening scans.
+
+A raised card can reveal an upgrade hidden in the hand. The Week 12 capture split the upgraded title around its badge. Lesson, exam and Road checks now handle a verified change after either the first selection or a missed-input retry. A changed card triggers a fresh decision and leaves the permanent collection alone.

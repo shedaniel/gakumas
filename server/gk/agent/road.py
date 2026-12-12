@@ -2907,13 +2907,65 @@ def record_lift_observation(r: Run, f, payload: dict, meant: str, x: float) -> N
 
 
 def unchanged_unselected_hand(hud: dict, fresh: dict, meant: str) -> float | None:
-    """After a swallowed preview request, re-find the same card in a fresh unchanged lesson."""
-    if (not fresh.get("lesson_dial") or fresh.get("select") or not fresh.get("skip")
+    """A retry requires an unchanged, unselected hand and complete resources."""
+    if bool(hud.get("lesson_dial")) != bool(fresh.get("lesson_dial")):
+        return None
+    if not fresh.get("lesson_dial") and any(hud.get(k) is None or hud[k] != fresh.get(k) for k in ("type", "mult")):
+        return None
+    if (hud.get("hand_partial") or fresh.get("hand_partial") or fresh.get("select") or not fresh.get("skip")
             or any(hud.get(k) is None or hud[k] != fresh.get(k) for k in ("turns_left", "hp", "score", "genki"))
             or [resolve.card_key(n) for n, _ in fresh["hand"]] != [resolve.card_key(n) for n, _ in hud["hand"]]):
         return None
     slots = [x for n, x in fresh["hand"] if resolve.card_key(n) == resolve.card_key(meant)]
     return slots[0] if len(slots) == 1 else None
+
+
+async def _checked_selection(r, x, meant, catalogue, deck, slots, lifts, hud, names):
+    """Verify the initial lift and one swallowed-input retry through the same path.
+
+    A changed variant is never a play. Correct only the observed hand slot
+    and ask the caller to rank again. A battle enhancement is not inventory.
+    """
+    from gk.agent.actions import Failed
+    from gk.agent.exam_resume import preview
+
+    for attempt in range(2):
+        verdict, title = await select_card(r, x, meant, catalogue)
+        lifts.append([round(x), title, verdict])
+        if verdict != "unknown":
+            return x, verdict, title
+        fresh = await read_hud(r, names)
+        frame = fresh["frame"]
+        raw = {"ts": time.time(), **await asyncio.to_thread(r.service.reader, frame)}
+        record_lift_observation(r, frame, raw, meant, x)
+        view = View.parse(raw)
+        if view.dialog or is_turn_end_modal(view):
+            raise Failed("a dialog interrupted card verification")
+        evidence = preview(frame, view, deck)
+        if evidence and (not title or resolve.card_key(title) == evidence[0]):
+            variant = verified_variant(meant, evidence[0], [*deck, evidence[0]])
+            if variant:
+                tolerance = .06 * frame.shape[1]
+                if (abs(evidence[1]-x) >= tolerance
+                        or sum(abs(cx-evidence[1]) < tolerance for _, cx in hud["hand"]) != 1
+                        or not battle_targets.selected_card(frame, x)
+                        or any(abs(vx-x) < tolerance for vx, _ in slots)
+                        or not fresh.get("skip") or not fresh.get("deselect")
+                        or fresh.get("turns_left") != hud.get("turns_left")):
+                    raise Failed(f"ambiguous or conflicting variant for {meant}")
+                await r.poke(*fresh["deselect"])
+                await nap(r, .45)
+                record_verified_slot(slots, x, variant)
+                await r.step(f"verified {variant} instead of {meant}, re-ranking this hand")
+                return x, "replan", variant
+        if not title and selected_label(frame, view, x, meant):
+            lifts.append([round(x), meant, "ok"])
+            return x, "ok", meant
+        retry_x = unchanged_unselected_hand(hud, fresh, meant)
+        if (attempt or title or retry_x is None or view.find("SELEC")
+                or battle_targets.tooltip(frame) or battle_targets.selected_card(frame, None)):
+            return x, verdict, title
+        x = retry_x
 
 
 def settled_preview_decision(before: dict, first: dict, second: dict, meant: str) -> str | None:
@@ -4931,45 +4983,11 @@ async def play_battle(
                         await drag_card(r, x, y0, y1)
                     else:
                         meant = m.s.cards[a].name
-                        verdict, title = await select_card(r, x, meant, catalogue)
-                        lifts.append([round(x), title, verdict])
-                        variant = verified_variant(meant, title, deck) if verdict == "unknown" else None
-                        if verdict == "unknown" and not variant and title and not is_lesson:
-                            from gk.agent.exam_resume import preview
-
-                            frame = await r.frame()
-                            raw = await asyncio.to_thread(r.service.reader, frame)
-                            evidence = preview(frame, View.parse({"ts": time.time(), **raw}), deck)
-                            if evidence and abs(evidence[1]-x) < .06*frame.shape[1]:
-                                variant = verified_variant(meant, title, [*deck, evidence[0]])
-                        if variant:
-                            frame = await r.frame()
-                            if not battle_targets.selected_card(frame, x) or any(abs(vx-x) < 35 for vx, _ in verified_slots):
-                                from gk.agent.actions import Failed
-
-                                raise Failed(f"ambiguous or conflicting variant for {meant}")
-                            await _deselect_lift(r)
-                            await nap(r, .45)
-                            record_verified_slot(verified_slots, x, variant)
-                            await r.step(f"verified {variant} instead of {meant}, re-ranking this hand")
+                        x, verdict, title = await _checked_selection(
+                            r, x, meant, catalogue, deck, verified_slots, lifts, hud, names)
+                        if verdict == "replan":
                             ok = None
                             break
-                        if is_lesson and verdict == "unknown":
-                            fresh_hud = await read_hud(r, names)
-                            frame = fresh_hud["frame"]
-                            raw = {"ts": time.time(), **await asyncio.to_thread(r.service.reader, frame)}
-                            record_lift_observation(r, frame, raw, meant, x)
-                            view = View.parse(raw)
-                            retry_x = unchanged_unselected_hand(hud, fresh_hud, meant)
-                            if selected_label(frame, view, x, meant):
-                                title, verdict = meant, "ok"
-                                lifts.append([round(x), title, verdict])
-                            elif (not title and retry_x is not None and not view.dialog
-                                  and not view.find("SELEC") and not battle_targets.tooltip(frame)
-                                  and not battle_targets.selected_card(frame, None)):
-                                x = retry_x
-                                verdict, title = await select_card(r, x, meant, catalogue)
-                                lifts.append([round(x), title, verdict])
                         if is_lesson and verdict == "unknown" and not title:
                             # Only a known preview may be dismissed. An unseen change to the
                             # hand, health or turn is never grounds for a second click.
