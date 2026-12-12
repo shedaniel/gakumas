@@ -416,6 +416,18 @@ From the repository root, with the release `gk-py` extension built and the saved
 
 **Future reopening.** The game alone stopped through Game Host Stop at 20:55:30 JST. Its server-side save still needs verification. On authorization to reopen, first check that the actions queue is empty and no one is controlling the game. Use Live → Game → Start and inspect the fresh frame. Continue only the existing プロデュース中 / プロデュース再開 session after verifying the exact 葛城リーリヤ【Agitato】 identity. Stop at any new production, AP, retry, boost, purchase or ambiguous prompt. If the existing 相談 shop returns, save `curl -fsS http://127.0.0.1:7000/api/scene -o /tmp/gk-reopened-shop.json`. Add `--verify-scene /tmp/gk-reopened-shop.json` to the offline command above. A difference requires another review. Confirm the deck and Challenge counters separately. The report never issues game commands. Keep automation paused until the controller can explicitly restore the verified shop context. A plain `produce-play` loses W5 state and `resume_lesson` expects a lesson or its stat gain banner.
 
+### Compare support payouts at the parked W5 shop
+
+Use the checkpoint above, the pinned master and rule files, and `data/models/q_v2.npz`. Supply the archived 256-deal JSON or create a fresh report with `--out` as above. The command below reads its snapshot and shelf. The new deal count and seed control the Rust comparison independently of the original report’s rankings.
+
+```sh
+export GK_DATA="$PWD/data"
+cargo test -p gk-produce --lib -- shop_replay final_visit
+cargo run -p gk-produce --example shop_replay -- 128 12170000 < "$GK_DATA/produce/reviews/20261212-110428-offline-256.json"
+```
+
+Expect six JSON lines on standard output. `owned_0070` uses おい、来てやったぞ！ at Lv40. `historical_effects_only` borrows only the drink effects from the Mao ledger’s three supports, at their recorded levels. Each case compares inventory-only pricing, exchange-only payouts, and exchange plus acquisition. The command uses no game connection, never writes the loadout and makes no changes to default simulations.
+
 ### Reconstruct the December Agitato stats
 
 Run `python3 tools/exam/agitato_ledger.py` at the repository root. It reads `$GK_DATA/master/produce_hajime_legend.json` and `$GK_DATA/produce/runs` (defaults to repo `data`), segments 082537, 084016, 085909, 091931 and 092213 from 20261212. It verifies the weekly evidence, prints stats after each measured window, and reconciles support and lesson totals against [frozen historical controls](../tools/exam/agitato_week_controls.json). To check raw simulator logs, pass `--controls <seed-12080000.jsonl> <seed-12080001.jsonl> <rental-range-12080001.jsonl>` from the agitato_pair example above, with glass first and rentals ordered 40 then 60. Optional `--export <new-file.json>` writes the reduced controls. New policy versions can change the historical results. See the [week-by-week comparison](../about/agitato-week-ledger.md) for assumptions. For the final evaluation check also supply the support catalog and run the fidelity audit above.

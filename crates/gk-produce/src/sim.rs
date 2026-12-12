@@ -6,6 +6,9 @@
 //! `rank_event_choices`) so produce policies can be benchmarked and tuned across
 //! 100+ simulated runs in seconds.
 
+#[path = "shop_replay.rs"]
+pub mod shop_replay;
+
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::Path;
@@ -3392,10 +3395,25 @@ self.lesson_stat = Some(chosen_idx);
     }
 
     fn consult_visit(&mut self, week: u32, reveal_shelf: bool) -> (String, String) {
-        self.fire(MapEvent::ShopStart);
+        self.shop_visit(week, reveal_shelf, None).expect("only recorded shelves need validation")
+    }
+
+    fn shop_visit(
+        &mut self,
+        week: u32,
+        reveal_shelf: bool,
+        replay: Option<&shop_replay::Shelf>,
+    ) -> Result<(String, String), ProduceError> {
+        // A recorded checkpoint already includes any shop-entry effects.
+        if replay.is_none() {
+            self.fire(MapEvent::ShopStart);
+        }
+        let shelf = replay.filter(|_| reveal_shelf);
         // Prices for deletion and strengthening are public. The shelf is
         // unknown until we actually enter the shop.
-        let (mut shop_cards, mut shop_drinks) = if reveal_shelf {
+        let (mut shop_cards, mut shop_drinks) = if let Some(stock) = shelf {
+            (stock.cards.keys().cloned().collect(), stock.drinks.keys().cloned().collect())
+        } else if reveal_shelf {
             let cards = self.offer_cards(OfferSource::Plan);
             let drinks = self.drink_pools.sample_3(&mut self.world_rng, false, false);
             (cards, drinks)
@@ -3406,7 +3424,9 @@ self.lesson_stat = Some(chosen_idx);
         let mut used_delete = false;
         let mut actions_taken: Vec<String> = Vec::new();
 
-        for _ in 0..4 {
+        // One sale per recorded slot plus at most one of each service. No second shelf.
+        let max_actions = shelf.map_or(4, |s| s.cards.len() + s.drinks.len() + 2);
+        for _ in 0..max_actions {
             let spec = self.eval_stage_spec(week);
             let mut best_kind: Option<(&str, String, i32, f64)> = None;
 
@@ -3421,11 +3441,26 @@ self.lesson_stat = Some(chosen_idx);
                 .iter()
                 .filter(|d| {
                     let r = self.env.drinks.get(d.as_str()).map(|x| x.rarity.as_str()).unwrap_or("SR");
+                    if let Some(stock) = shelf {
+                        return self.drinks.len() < DEFAULT_MAX_DRINK_SLOTS && stock.drinks[*d] <= self.p_points;
+                    }
                     self.drink_price(r) <= self.p_points
                 })
                 .cloned()
                 .collect();
-            if !afford_drinks.is_empty() {
+            if let Some(stock) = shelf {
+                if !afford_drinks.is_empty() {
+                    let quotes = shop_replay::price_drinks(self, &afford_drinks, opts, stock.mode)?;
+                    if let Some(top) = quotes.iter().filter(|q| q.delta > 0.0)
+                        .max_by(|a, b| a.delta.total_cmp(&b.delta))
+                    {
+                        let mut held = self.drinks.clone();
+                        held.push(top.name.clone());
+                        drink_result = Some(held);
+                        best_kind = Some(("drink", top.name.clone(), stock.drinks[&top.name], top.delta));
+                    }
+                }
+            } else if !afford_drinks.is_empty() {
                 if let Ok(dr) = rank_drinks(
                     &spec,
                     &afford_drinks,
@@ -3453,6 +3488,10 @@ self.lesson_stat = Some(chosen_idx);
             let afford_cards: Vec<String> = shop_cards
                 .iter()
                 .filter(|c| {
+                    if let Some(stock) = shelf {
+                        return stock.cards[*c] <= self.p_points
+                            && add_card_to_deck(&self.deck, c, &self.env.cards, &BTreeMap::new()) != self.deck;
+                    }
                     let r = self.env.cards.get(c.as_str()).map(|x| x.rarity.as_str()).unwrap_or("SR");
                     let price = self.env.master.consult_cost("card", 0, Some(r)).unwrap_or(85);
                     price <= self.p_points
@@ -3477,6 +3516,7 @@ self.lesson_stat = Some(chosen_idx);
                             let name = top.candidate.unwrap();
                             let r = self.env.cards.get(&name).map(|x| x.rarity.as_str()).unwrap_or("SR");
                             let price = self.env.master.consult_cost("card", 0, Some(r)).unwrap_or(85);
+                            let price = shelf.map_or(price, |s| s.cards[&name]);
                             best_kind = Some(("card", name, price, top.delta_vs_base));
                         }
                     }
@@ -3489,6 +3529,7 @@ self.lesson_stat = Some(chosen_idx);
                 .master
                 .consult_cost("upgrade", self.upgrade_count, None)
                 .unwrap_or(100 + 25 * self.upgrade_count);
+            let up_cost = shelf.map_or(up_cost, |s| s.upgrade);
             if !used_upgrade && self.p_points >= up_cost {
                 if let Ok(ur) = rank_upgrades(
                     &spec,
@@ -3517,6 +3558,7 @@ self.lesson_stat = Some(chosen_idx);
                 .master
                 .consult_cost("delete", self.delete_count, None)
                 .unwrap_or(100 + 25 * self.delete_count);
+            let del_cost = shelf.map_or(del_cost, |s| s.delete);
             if !used_delete && self.p_points >= del_cost && self.deck.len() > 6 {
                 if let Ok(dlr) = rank_deletes(
                     &spec,
@@ -3547,7 +3589,9 @@ self.lesson_stat = Some(chosen_idx);
                 "drink" => {
                     shop_drinks.retain(|d| d != &target);
                     self.drinks = drink_result.expect("chosen drink has a ranked inventory");
-                    self.fire(MapEvent::DrinkGet);
+                    if shelf.is_none_or(|s| s.mode.acquisition()) {
+                        self.fire(MapEvent::DrinkGet);
+                    }
                     self.fire(MapEvent::ShopBuyDrink);
                     actions_taken.push(format!("buy_drink:{target}(-{price}P)"));
                 }
@@ -3578,14 +3622,14 @@ self.lesson_stat = Some(chosen_idx);
             }
         }
 
-        (
+        Ok((
             "相談".to_string(),
             if actions_taken.is_empty() {
                 format!("skip (P={})", self.p_points)
             } else {
                 actions_taken.join(", ")
             },
-        )
+        ))
     }
 
     fn execute_special_guidance(&mut self, week: u32) -> (String, String) {

@@ -107,6 +107,21 @@ The 99-support inventory snapshot at 12:27 JST on December 12 and the [level-spe
 
 Eleven exchanges would yield **121 Vo** from 麻央’s purchase effect. If all eleven also triggered acquisition, her gross return rises to **220** and our recorded lineup would gain **44 Da**. Actual activation counts were not visible. These figures exclude bonuses from free rewards and the cost of giving up another support slot. The other owned exchange supports, ブレイクタイムは珈琲で and ゆっくりと過ごしましょう, are ロジック-only.
 
+### Would those purchase bonuses change a decision on our account?
+
+**They raise the value of a modest drink, but did not change the winning purchases here.** The [offline W5 comparison](../docs/setup.md#compare-support-payouts-at-the-parked-w5-shop) replays the December Agitato shop at 330 P, 23/36 HP, 533 / 260 / 589 and one 初星水 already held. It uses the displayed prices of four cards and four drinks. We held the same 16 recorded cards and Challenge counters across 128 paired deals, seed 12170000. Temporary 眠気 in that list remain a source of uncertainty.
+
+For another 初星水 priced at 35 P, the baseline gain was **340 ± 82** predicted midterm points. The final column isolates what the support adds over keeping the same drink alone. The intervals below are one paired standard error.
+
+| Drink effects priced | Immediate Vo / Da / Vi | Extra midterm points from the support |
+|---|---:|---:|
+| Owned おい、来てやったぞ！ Lv40, exchange alone | 0 / 0 / 0 | 0 |
+| Same card if acquiring also triggers | 0 / 4 / 0 | +40 ± 3 |
+| Historical supports, exchange alone | 11 / 0 / 0 | +33 ± 4 |
+| Historical supports if acquiring also triggers | 11 / 4 / 5 | +125 ± 5 |
+
+The historical rows transplant only the drink effects onto our run. They assume no ownership of the three cards. The additional payout could justify a weaker drink if it covers the difference to the best alternative and a slot is available. All six comparisons here chose to remove 楽観的+, buy ひと呼吸+ and upgrade 演出計画 for 100 P each. The remaining 30 P could not buy even the discounted water. The replay compares consecutive choices for the next exam. It does not optimize the entire shopping list, predict the final grade or assign a price to keeping P for a later week. It never refreshes or discards a drink. The January run’s full eleven exchanges therefore remain outside this test.
+
 ## Do the exam figures reconcile?
 
 The [current multiplier calculation](../crates/gk-produce/src/master.rs#L396) with 麻央’s criteria of 1,913 / 1,063 / 1,276 reproduces all three displayed percentages, **2,088 / 1,283 / 1,815%**. W10 shows only 1,692% Vo. The other subjects can affect this value through a shared penalty, so that image cannot establish a midterm stat total or even the size of a midterm lead.
