@@ -2166,9 +2166,14 @@ pub fn battle_utility_for_week(
     clear_bonus: Option<f64>,
 ) -> BattleUtility {
     let tw = total_weeks.max(2);
-    let mw = midterm_week.clamp(2, tw - 1);
     if is_lesson {
-        let hp_weight = marginal_hp_eval(week, tw, mw, stamina, max_stamina, rests_left);
+        // Surviving HP is not priced in lessons. At `marginal_hp_eval` (4–50 評価値 / HP) the lesson search kept
+        // HP instead of reaching PERFECT (W16 misses ended with 12–23 HP that the +70 % pre-final heal makes
+        // worthless); おでかけ / 休む buy HP back cheaper. 150 CRN runs per preset (seed 1000, `t3/stat-balance`):
+        // 0 beat `marginal_hp_eval` by +233 ± 155 (default) and +298 ± 193 (agitato-live), half of it by −42 / +108,
+        // and pricing the HP left at the next week's value by −93 / −31. The schedule still prices HP.
+        let _ = (midterm_week, rests_left, stamina, max_stamina);
+        let hp_weight = 0.0;
         return BattleUtility {
             hp_weight,
             drink_weight: 200.0,
@@ -2201,31 +2206,39 @@ pub fn battle_utility_for_week(
 
 /// Median exam score per unit of Σ_turns multiplier (`score ≈ K · Σ_t mult(type_t)`) at the 初 Legend midterm.
 ///
-/// Fitted on `produce_sim --runs 50 --deals 8 --seed 42` (default preset, `q_v2.npz`, 128 exam rollouts,
-/// 2026-12-12): median 240 (agitato-live: 300). Weighting later turns more (score ramps up) fits no better.
-pub const STAT_PLAN_MIDTERM_K: f64 = 240.0;
-/// Median final score per unit of Σ_turns multiplier; same fit as [`STAT_PLAN_MIDTERM_K`] (610; agitato-live 720).
-pub const STAT_PLAN_FINAL_K: f64 = 610.0;
-/// ln(score / (K · Σ mult)) of the emulator's exams: the means of 32 equal-count bins of 398 midterms and
-/// finals (default and agitato-live presets, both stat rules; each arm's median removed), 2026-12-12. The left
-/// tail is fatter than a log-normal's (2 % of exams score under 0.27 × the median: weak decks and draws), and
-/// that tail is what fails a midterm.
-pub const STAT_PLAN_SCORE_RESIDUALS: [f64; 32] = [
-    -1.232, -0.830, -0.693, -0.589, -0.450, -0.367, -0.324, -0.281, -0.236, -0.190, -0.156, -0.115, -0.086,
-    -0.054, -0.032, -0.011, 0.005, 0.033, 0.073, 0.104, 0.155, 0.193, 0.225, 0.260, 0.305, 0.359, 0.406, 0.445,
-    0.502, 0.563, 0.678, 0.828,
+/// Fitted on `produce_sim --runs 50 --deals 8 --seed 42` on `293f5f9` (masterdata offer model; `q_v2.npz`,
+/// 128 exam rollouts, both stat rules): default preset 246–263, agitato-live 308–320; this is the pooled
+/// median. Weighting later turns more (the score ramps up) fits no better than every turn alike.
+pub const STAT_PLAN_MIDTERM_K: f64 = 280.0;
+/// Median final score per unit of Σ_turns multiplier; same fit as [`STAT_PLAN_MIDTERM_K`] (default 679–742,
+/// agitato-live 867–898).
+pub const STAT_PLAN_FINAL_K: f64 = 800.0;
+/// ln(score / (K · Σ mult)) of the emulator's midterms: the means of 32 equal-count bins of 800 midterms
+/// (`293f5f9`, default and agitato-live presets, both stat rules, seeds 42 ×50 and 1000 ×150; each arm's median
+/// removed). The left tail is fatter than a log-normal's (3 % score under 0.28 × the median: weak decks and
+/// draws), and that tail is what fails a midterm.
+pub const STAT_PLAN_MIDTERM_RESIDUALS: [f64; 32] = [
+    -1.461, -0.979, -0.753, -0.641, -0.548, -0.477, -0.416, -0.358, -0.308, -0.265, -0.218, -0.180, -0.129,
+    -0.077, -0.039, -0.012, 0.013, 0.058, 0.102, 0.144, 0.179, 0.212, 0.256, 0.301, 0.342, 0.388, 0.430, 0.485,
+    0.541, 0.616, 0.712, 0.963,
 ];
-/// Expected rival multiplier at the midterm with the three Challenge P-items (emulator mean 1.63×).
-pub const STAT_PLAN_RIVAL_MULT_MIDTERM: f64 = 1.63;
-/// Expected rival multiplier at the final with the three Challenge P-items (emulator mean 1.84×).
-pub const STAT_PLAN_RIVAL_MULT_FINAL: f64 = 1.84;
+/// The same for the 793 finals of those runs.
+pub const STAT_PLAN_FINAL_RESIDUALS: [f64; 32] = [
+    -1.090, -0.820, -0.668, -0.569, -0.502, -0.417, -0.362, -0.310, -0.261, -0.217, -0.168, -0.129, -0.100,
+    -0.076, -0.043, -0.012, 0.011, 0.042, 0.070, 0.098, 0.130, 0.160, 0.187, 0.221, 0.262, 0.310, 0.358, 0.405,
+    0.442, 0.495, 0.581, 0.761,
+];
+/// Expected rival multiplier at the midterm with the three Challenge P-items (emulator mean 1.67× on `293f5f9`).
+pub const STAT_PLAN_RIVAL_MULT_MIDTERM: f64 = 1.67;
+/// Expected rival multiplier at the final with the three Challenge P-items (emulator mean 2.01×).
+pub const STAT_PLAN_RIVAL_MULT_FINAL: f64 = 2.01;
 /// SP lesson chance per stat when the caller gives none (base 25 % + a typical loadout's SP-rate cards).
 pub const STAT_PLAN_DEFAULT_SP_RATE: f64 = 0.5;
 /// 授業 stat gain by event phase (early W1/W2, middle W6, final W15), as the emulator gives it.
 const STAT_PLAN_CLASS_GAIN: [(&str, f64); 3] = [("early", 100.0), ("middle", 150.0), ("final", 200.0)];
 
-/// One exam as the planner sees it: the score model `K · Σ_t mult(type_t) · e^{spread · r}` over the residuals
-/// `r` of [`STAT_PLAN_SCORE_RESIDUALS`], and the rivals.
+/// One exam as the planner sees it: the score model `K · Σ_t mult(type_t) · e^{spread · r}` over the exam's
+/// residuals `r` ([`STAT_PLAN_MIDTERM_RESIDUALS`], [`STAT_PLAN_FINAL_RESIDUALS`]), and the rivals.
 #[derive(Debug, Clone)]
 struct PlanExam {
     curve: Vec<[i32; 4]>,
@@ -2236,10 +2249,18 @@ struct PlanExam {
     /// Rival score ranges, already multiplied by the expected Challenge-item rival multiplier.
     rivals: Vec<(f64, f64)>,
     rank_threshold: u8,
+    /// Score factors `e^{spread · r}`, equally likely.
+    factors: [f64; 32],
 }
 
 impl PlanExam {
-    fn new(spec: &crate::master::ExamSpec, k: f64, rival_mult: f64) -> Option<Self> {
+    fn new(
+        spec: &crate::master::ExamSpec,
+        k: f64,
+        rival_mult: f64,
+        residuals: &[f64; 32],
+        spread: f64,
+    ) -> Option<Self> {
         if spec.curve.is_empty() {
             return None;
         }
@@ -2262,6 +2283,7 @@ impl PlanExam {
                 .map(|r| (r.min as f64 * rival_mult, r.max as f64 * rival_mult))
                 .collect(),
             rank_threshold: spec.rank_threshold.clamp(1, 255) as u8,
+            factors: residuals.map(|r| (spread.max(0.0) * r).exp()),
         })
     }
 
@@ -2294,7 +2316,8 @@ impl PlanExam {
 /// Expected 評価値 of a 初 Legend produce as a function of the stats, for the weekly stat choice.
 ///
 /// `J(stats)` = the best expected final 評価値 over every way to spend the remaining schedule's stat gains
-/// (each future レジェンドレッスン to one stat, at its SP chance; 授業 to one of the two top-criterion stats),
+/// (each future レジェンドレッスン to one stat, at its SP chance; 授業 to one of the two top-criterion stats; gains
+/// past the 3000 cap are lost),
 /// where 評価値 = 2.1 × Σ min(stat, 3000) after the exam rank bonuses + the midterm and final score curves +
 /// the final rank bonus. Each exam score is `K · Σ_t mult(type_t)` with the game's multipliers
 /// ([`crate::master::exam_score_mults`]: curve, shortfall factor below the 審査基準, ×1.5), the exam's turn
@@ -2308,8 +2331,6 @@ pub struct StatPlanner {
     post: Vec<Vec<[f64; 3]>>,
     mid: Option<PlanExam>,
     fin: PlanExam,
-    /// Score factors `e^{spread · r}`, equally likely.
-    spread: [f64; STAT_PLAN_SCORE_RESIDUALS.len()],
 }
 
 /// Inputs to [`StatPlanner::new`] beyond the master.
@@ -2327,7 +2348,7 @@ pub struct StatPlanInputs {
     pub rival_mult_final: f64,
     pub midterm_k: f64,
     pub final_k: f64,
-    /// Scale on [`STAT_PLAN_SCORE_RESIDUALS`] (1 = the emulator's spread).
+    /// Scale on the score residuals (1 = the emulator's spread).
     pub score_spread: f64,
 }
 
@@ -2335,12 +2356,24 @@ impl StatPlanner {
     /// Build the planner for the weeks after `inputs.week`, or `None` without the exam master data.
     pub fn new(master: &ProduceMaster, idol: Option<&str>, inputs: StatPlanInputs) -> Option<Self> {
         let fin_spec = master.exam_spec("final", idol, None, None)?;
-        let fin = PlanExam::new(&fin_spec, inputs.final_k, inputs.rival_mult_final)?;
+        let fin = PlanExam::new(
+            &fin_spec,
+            inputs.final_k,
+            inputs.rival_mult_final,
+            &STAT_PLAN_FINAL_RESIDUALS,
+            inputs.score_spread,
+        )?;
         let mid_week = master.midterm_week();
         let final_week = master.final_week();
         let mid = if inputs.week < mid_week {
             let spec = master.exam_spec("midterm", idol, None, None)?;
-            Some(PlanExam::new(&spec, inputs.midterm_k, inputs.rival_mult_midterm)?)
+            Some(PlanExam::new(
+                &spec,
+                inputs.midterm_k,
+                inputs.rival_mult_midterm,
+                &STAT_PLAN_MIDTERM_RESIDUALS,
+                inputs.score_spread,
+            )?)
         } else {
             None
         };
@@ -2408,7 +2441,6 @@ impl StatPlanner {
             post,
             mid,
             fin,
-            spread: STAT_PLAN_SCORE_RESIDUALS.map(|r| (inputs.score_spread.max(0.0) * r).exp()),
         })
     }
 
@@ -2417,24 +2449,12 @@ impl StatPlanner {
         self.growth
     }
 
+    /// Gains clipped at the cap. The emulator lets a gain past 3000 overflow to the other stats; whether the
+    /// game does is unconfirmed, so the planner never counts on it (the old rule's "avoid a capped stat").
     fn add_capped(&self, stats: [f64; 3], gain: [f64; 3]) -> [f64; 3] {
         let mut out = stats;
-        let mut overflow = 0.0;
         for t in 0..3 {
-            out[t] += gain[t];
-            if out[t] > self.cap {
-                overflow += out[t] - self.cap;
-                out[t] = self.cap;
-            }
-        }
-        if overflow > 0.0 {
-            let open: Vec<usize> = (0..3).filter(|&t| out[t] < self.cap).collect();
-            if !open.is_empty() {
-                let share = overflow / open.len() as f64;
-                for t in open {
-                    out[t] = (out[t] + share).min(self.cap);
-                }
-            }
+            out[t] = (out[t] + gain[t]).min(self.cap.max(stats[t]));
         }
         out
     }
@@ -2467,9 +2487,9 @@ impl StatPlanner {
     /// Expected 評価値 of the final week onward at `stats` (pre-final stats; midterm part excluded).
     fn final_value(&self, stats: [f64; 3]) -> f64 {
         let base = self.fin.k * self.fin.mult_sum(stats);
-        let w = 1.0 / self.spread.len() as f64;
+        let w = 1.0 / self.fin.factors.len() as f64;
         let mut ev = 0.0;
-        for &f in &self.spread {
+        for &f in &self.fin.factors {
             let x = base * f;
             let ranks = self.fin.rank_probs(x);
             let mut v = crate::rating::final_eval_legend(x as i64) as f64;
@@ -2487,7 +2507,7 @@ impl StatPlanner {
         ev
     }
 
-    /// `J(stats + gain)`, with the gain capped like the game does (overflow past 3000 goes to the others).
+    /// `J(stats + gain)`, with each stat clipped at the cap.
     pub fn value_after(&self, stats: [f64; 3], gain: [f64; 3]) -> f64 {
         self.value(self.add_capped(stats, gain))
     }
@@ -2509,8 +2529,8 @@ impl StatPlanner {
             let s_mid = self.add_capped(stats, g);
             let base = mid.k * mid.mult_sum(s_mid);
             let (mut p_pass, mut mid_eval, mut fail_eval, mut bonus) = (0.0, 0.0, 0.0, 0.0);
-            let w = 1.0 / self.spread.len() as f64;
-            for &f in &self.spread {
+            let w = 1.0 / mid.factors.len() as f64;
+            for &f in &mid.factors {
                 let x = base * f;
                 let ranks = mid.rank_probs(x);
                 for (i, &p) in ranks.iter().enumerate() {

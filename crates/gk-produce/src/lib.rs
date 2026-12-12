@@ -58,7 +58,7 @@ pub use pick::{
     DEFAULT_TOTAL_WEEKS, DrinkPickEval, EventChoiceInput, EventChoiceScore, EventEvalState,
     NormalizedStage, PickEval, ProduceError, ProduceStageSpec, RolloutOptions, STAT_PLAN_DEFAULT_SP_RATE,
     STAT_PLAN_FINAL_K, STAT_PLAN_MIDTERM_K, STAT_PLAN_RIVAL_MULT_FINAL, STAT_PLAN_RIVAL_MULT_MIDTERM,
-    STAT_PLAN_SCORE_RESIDUALS, StatPlanInputs, StatPlanner, WeekActionScore,
+    STAT_PLAN_FINAL_RESIDUALS, STAT_PLAN_MIDTERM_RESIDUALS, StatPlanInputs, StatPlanner, WeekActionScore,
     WeekHeuristicParams, WeekOptionInput, WeekRecommendation, WeekStatus, add_card_to_deck,
     battle_utility_for_week, default_turns, eval_deck, exam_turns, fallback_stat_mults, idol_stat_weights,
     idol_stat_weights_from_info, marginal_hp_eval, normalize_stage_spec, paired_stats, rank_cards,
