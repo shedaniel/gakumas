@@ -2319,9 +2319,8 @@ class ProduceState:
         for k, cap in LEGEND_STAT_CAPS.items():
             value = int(self.stats.get(k) or 0)
             if not 0 < value <= cap:
-                # Sparse resumes can lack a stat. Prefer the last valid reading in this run
-                # and otherwise use the same unknown-stat prior as a fresh ProduceState.
-                value = next((v for row in reversed(self.history)
+                # Sparse resumes can lack a stat. Use only readings linked to this campaign.
+                value = next((v for row in reversed(self.prior_history + self.history)
                               if 0 < (v := int((row.get("stats") or {}).get(k) or 0)) <= cap), 100)
             eval_stats[k] = value
         max_hp = max(1, int(self.max_stamina), int(self.stamina))
@@ -2399,13 +2398,14 @@ class ProduceState:
         if week in self.school_weeks and self.difficulty == "legend":
             # Both early classes can read W1. A card reward after a prior confirmation
             # distinguishes the next class from a repeated SELECT on the same one.
-            last = next((i for i, e in reversed(list(enumerate(self.history)))
+            history = self.prior_history + self.history
+            last = next((i for i, e in reversed(list(enumerate(history)))
                          if e.get("screen") == "week_schedule" and e.get("planned_tap")
                          and (e.get("recommendation") or {}).get("kind") == "confirm_selected"), None)
-            if (last is not None and self.history[last].get("week") == week
+            if (last is not None and history[last].get("week") == week
                     and any(e.get("screen") == "card_pick" and e.get("planned_tap")
                             and (e.get("recommendation") or {}).get("action") == "confirm_card"
-                            for e in self.history[last + 1:])
+                            for e in history[last + 1:])
                     and (produce_master.week_schedule(week + 1) or {}).get("steps") == ["school"]):
                 week += 1
         if week not in self.school_weeks:
@@ -6467,9 +6467,13 @@ async def _run_battle_handoff(
                         not state.campaign_parent or not Counter(state.deck) - Counter(read_deck)))):
                 state.deck = read_deck
         if battle_res.get("items") is not None:
+            incoming = list(battle_res["items"])
+            if state.campaign_parent:
+                # A clipped battle tab can omit the permanent map and support effects.
+                incoming.extend(name for name in state.items if name not in slot20.CHALLENGE_ITEMS)
             state.items = _merge_battle_items(
                 state.items,
-                battle_res.get("items"),
+                incoming,
                 sig_item=state._applied_sig_item,
                 plan=state.resolve_plan(),
             )
@@ -7106,7 +7110,7 @@ async def produce_play(r: Run) -> str:
             if not exact_idol(state.idol):
                 return "stopped safely: direct continuation requires an exact idol card"
             if not _resume_challenge(data_dir, state, opening) and not state.campaign_origin:
-                return "stopped safely: no matching recent campaign checkpoint, verify the latest exact resume ID"
+                return "stopped safely: verify the latest exact resume ID and use the dedicated mode for a battle"
         elif verify_entry and opening in ("unknown", "setup_modal", "danger", "delete_pick"):
             return "stopped safely: ambiguous entry, preserving the previous checkpoint"
         if not campaign_id and state.campaign_parent and not _campaign_week_matches(first_view, opening, state):

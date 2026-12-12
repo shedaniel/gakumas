@@ -147,3 +147,5 @@ Each restart keeps a link to the original campaign and the previous segment. Inv
 In the December 12 run, repeated interruptions had reset the remembered deck to nine cards by the midterm. A matched opening scan and one confirmed reward recovered the 17 slots seen in the exam. The scan establishes what was visible in battle. It cannot prove that each upgrade is permanent or recover every missing Challenge trigger.
 
 A pending deletion expires if the next screen changes unexpectedly. The controller requires the exact card title inside the confirmation and checks any displayed debit against the balance and the game price. The saved Week 5 overlay mixed background cards with an unreadable confirmation button. It now stops safely before another input.
+
+A battle interrupted in play needs its own verified lesson or exam restart. A partial item list after the restart keeps previously confirmed support effects, and a missing stat can use the last valid reading from the same campaign.

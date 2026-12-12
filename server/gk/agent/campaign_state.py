@@ -72,7 +72,10 @@ def _lineage(records, target):
         receipt = (first.get("resume_shop") or {}).get("sources", [])
         if receipt:
             break
-        explicit = child.get("campaign_parent") or first.get("resume_exam") or first.get("resume_lesson")
+        links = {v for v in (child.get("campaign_parent"), first.get("resume_exam"), first.get("resume_lesson")) if v}
+        if len(links) > 1:
+            raise ValueError("conflicting campaign links")
+        explicit = next(iter(links), None)
         if not origin and not child.get("campaign_parent"):
             break
         if explicit and explicit != older["run_id"]:
@@ -205,6 +208,10 @@ def restore(data_dir: Path, target, *, expected_id: str | None = None, interrupt
         raise ValueError("automatic campaign continuation expired")
     if not _identity(latest, target) or not _ongoing(latest):
         raise ValueError("wrong or completed Produce campaign")
+    if not expected_id and interrupted_battle:
+        last = next((event for event in reversed(latest.get("history", [])) if event.get("screen") != "unknown"), {})
+        if last.get("screen") == "lesson_or_exam":
+            raise ValueError("interrupted battle requires its own verified resume")
     if target.campaign_origin and target.campaign_origin != latest.get("campaign_origin"):
         raise ValueError("different campaign already attached")
     if (not latest.get("deck") or not latest.get("stats")

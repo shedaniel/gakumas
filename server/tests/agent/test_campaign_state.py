@@ -182,3 +182,44 @@ def test_attached_campaign_ignores_partial_grid_with_same_count_and_missing_upgr
     p._picker_eval_state_cfg(st, [SimpleNamespace(name=n.removesuffix("+")) for n in old.deck],
                              sync_threshold=1)
     assert st.deck == old.deck
+
+
+def test_battle_interruption_cannot_skip_dedicated_verification(tmp_path):
+    st = checkpoint(tmp_path, status="failed")
+    st.history.extend([{"screen": "lesson_or_exam", "recommendation": {"action": "handoff_battle"}},
+                       {"screen": "unknown"}])
+    p.save_run(tmp_path, st)
+    fresh = state("new")
+    assert not p._resume_challenge(tmp_path, fresh, "lesson_or_exam")
+    assert fresh.campaign_parent is None
+    assert cs.restore(tmp_path, fresh, expected_id=st.run_id, interrupted_battle=True) == st.run_id
+    assert fresh.deck == st.deck and not fresh.drinks
+
+
+def test_partial_battle_preserves_prior_item_effects_and_last_valid_stats(tmp_path, monkeypatch):
+    st = checkpoint(tmp_path)
+    st.history.append({"screen": "week_schedule", "stats": st.stats.copy()})
+    st.stats["vi"] = 9999
+    st.items.append("仲良しアルバム")
+    p.save_run(tmp_path, st)
+    fresh = state("new")
+    cs.restore(tmp_path, fresh)
+    assert fresh.to_state_cfg()["stats"]["vi"] == 716
+
+    async def battle(run, *args, **kwargs):
+        run.battle_result = {"items": ["天性の才能"], "deck": ["眠気"] * len(st.deck)}
+        return "PERFECT"
+
+    monkeypatch.setattr(p.road, "play_battle", battle)
+    asyncio.run(p._run_battle_handoff(FakeProduceRun([], data_dir=tmp_path), fresh, is_lesson=True))
+    assert "仲良しアルバム" in fresh.items and fresh.deck == st.deck
+
+
+def test_conflicting_event_and_parent_links_are_not_used(tmp_path):
+    checkpoint(tmp_path)
+    st = state("second")
+    cs.restore(tmp_path, st)
+    st.history = [{"screen": "lesson_or_exam", "resume_exam": "other-campaign"}]
+    p.save_run(tmp_path, st)
+    with pytest.raises(ValueError, match="conflicting campaign"):
+        cs.restore(tmp_path, state("third"), expected_id=st.run_id)
