@@ -535,6 +535,88 @@ def _segments(el: Element, texts: list[Element]) -> list[Element]:
                     el.badge) for g, x0, x1 in zip(groups, edges, edges[1:])]
 
 
+def _glyph_holes(gray: np.ndarray, box: Box) -> list[tuple[int, int, int, int]]:
+    """The enclosed light holes of a small dark line glyph, as (x, y, w, h) at 4x scale: a 2x2 grid icon has four
+    square ones, a list icon two wide ones. Holes touching the box edge are open, not enclosed."""
+    x, y, w, h = box
+    c = cv2.resize(gray[y:y + h, x:x + w], None, fx=4, fy=4, interpolation=cv2.INTER_CUBIC)
+    white = np.percentile(gray[max(0, y - 4):y + h + 4, max(0, x - 4):x + w + 4], 90)
+    light = (c >= white - 45).astype(np.uint8)
+    _, _, stats, _ = cv2.connectedComponentsWithStats(light, connectivity=4)
+    H, W = light.shape
+    return [(int(sx), int(sy), int(sw), int(sh)) for sx, sy, sw, sh, a in stats[1:]
+            if sx > 0 and sy > 0 and sx + sw < W and sy + sh < H and a >= 6]
+
+
+def _view_mode(holes: list[tuple[int, int, int, int]]) -> str | None:
+    """grid for four square holes in two rows and two columns, list for two wide holes one above the other.
+    A soft or blurred grid can also enclose the gap where its four squares meet: a fifth hole at the centre."""
+    if len(holes) == 5:
+        mx = np.mean([x + w / 2 for x, _, w, _ in holes])
+        my = np.mean([y + h / 2 for _, y, _, h in holes])
+        centre = min(holes, key=lambda b: np.hypot(b[0] + b[2] / 2 - mx, b[1] + b[3] / 2 - my))
+        holes = [b for b in holes if b is not centre]
+    if len(holes) == 4 and all(0.6 <= w / h <= 1.6 for _, _, w, h in holes):
+        cx = sorted(x + w / 2 for x, _, w, _ in holes)
+        cy = sorted(y + h / 2 for _, y, _, h in holes)
+        size = np.median([max(w, h) for *_, w, h in holes])
+        if cx[1] - cx[0] < size / 2 and cx[3] - cx[2] < size / 2 and cx[2] - cx[1] > size / 2 \
+                and cy[1] - cy[0] < size / 2 and cy[3] - cy[2] < size / 2 and cy[2] - cy[1] > size / 2:
+            return "grid"
+    if len(holes) == 2 and all(w / h >= 2.5 for _, _, w, h in holes):
+        (ax, ay, aw, ah), (bx, by, bw, bh) = sorted(holes, key=lambda b: b[1])
+        if by >= ay + ah and min(ax + aw, bx + bw) - max(ax, bx) > 0.7 * min(aw, bw):
+            return "list"
+    return None
+
+
+def find_view_toggle(f: Frame, elements: list[Element]) -> Element | None:
+    """The grid/list view toggle of the 所持スキルカード / 所持Pアイテム panel: a white pill just above the right
+    end of the panel's スキルカード ✦ Pアイテム tab bar, holding a line glyph OCR reads as 品, 吕, □□ or nothing.
+    Anchored on that tab bar in this frame (both tabs side by side), never on fixed coordinates. The glyph shows
+    the panel's CURRENT layout: four squares → text "view-grid", two stacked bars → "view-list"."""
+    tabs = [e for e in elements if e.kind in ("button", "text") and e.text and e.box[1] > f.h / 2]
+    item = next((e for e in tabs if "Pアイテム" in e.text.replace(" ", "")), None)
+    if item is None:
+        return None
+    tx, ty, tw, th = item.box
+    if not any("スキルカード" in e.text and e.box[0] + e.box[2] <= tx + th // 2
+               and abs((e.box[1] + e.box[3] / 2) - (ty + th / 2)) < th / 2 for e in tabs):
+        return None
+    x0, x1 = tx + tw // 2, min(f.w, tx + tw + th // 2)
+    y0, y1 = max(0, ty - 3 * th), ty
+    gray = cv2.cvtColor(f.bgr, cv2.COLOR_BGR2GRAY)
+    band = gray[y0:y1, x0:x1]
+    if band.size == 0:
+        return None
+    paper = float(np.percentile(band, 99))  # the pill's white, whatever the frame's brightness
+    white = band > paper - 30
+    blobs = cv2.dilate((band < paper - 60).astype(np.uint8), np.ones((5, 5), np.uint8))
+    _, _, stats, _ = cv2.connectedComponentsWithStats(blobs)
+    best = None
+    for bx, by, bw, bh, _ in stats[1:].tolist():
+        if not (0.15 * th <= bw <= 0.6 * th and 0.15 * th <= bh <= 0.6 * th and 0.6 <= bw / bh <= 1.6):
+            continue
+        px, py = int(0.6 * bw), int(0.4 * bh)
+        rx, ry = max(0, bx - px), max(0, by - py)
+        around = white[ry:by + bh + py, rx:bx + bw + px].copy().astype(float)
+        around[by - ry:by - ry + bh, bx - rx:bx - rx + bw] = np.nan  # the margin only, not the glyph itself
+        ring = float(np.nanmean(around))
+        if ring < 0.85:  # the glyph sits on the white pill, not on card art
+            continue
+        mode = _view_mode(_glyph_holes(gray, (x0 + bx, y0 + by, bw, bh)))
+        if mode and (best is None or ring > best[0]):
+            best = (ring, mode, x0 + bx, y0 + by, bw, bh)
+    if best is None:
+        return None
+    ring, mode, gx, gy, gw, gh = best
+    # Report the pill around the glyph (about 3 glyphs wide, 1.7 tall), so a tap lands on the control.
+    px, py = int(round(1.1 * gw)), int(round(0.35 * gh))
+    x, y = max(0, gx - px), max(0, gy - py)
+    return Element("icon", (x, y, min(f.w, gx + gw + px) - x, min(f.h, gy + gh + py) - y), f"view-{mode}",
+                   round(ring, 3))
+
+
 class Recogniser:
     def __init__(self):
         self.ocr = Ocr()
@@ -583,7 +665,10 @@ class Recogniser:
             if i not in used:
                 t.kind = "timer" if TIMER.match(t.text) else "text"
                 out.append(t)
-        for icon in self.icons(f):
+        icons = self.icons(f)
+        if toggle := find_view_toggle(f, out):
+            icons.append(toggle)
+        for icon in icons:
             # A known icon is surer than OCR's reading of it; drop element boxes of about its size there.
             size = icon.box[2] * icon.box[3]
             out = [o for o in out if not (_overlap(icon.box, o.box) > 0.5 and o.box[2] * o.box[3] < 3 * size)]
