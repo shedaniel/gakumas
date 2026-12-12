@@ -818,7 +818,7 @@ The debit tests use the normalized Rust fixture at `crates/gk-produce/tests/fixt
 
 ### Check the settled 200 P training menu
 
-With the same shell and binary as the [two-card replay](#week-17-two-card-training-replay), run the following from the repository root. The first command reconstructs the recorded `20261212-w17post.jpg` picker from the earlier unchanged stage, with a single confirmed score addition. Only that copy is eligible. Use `--single` to restrict the replay to immediate choices. The guard tests use the original 70 P receipt plus synthetic 40 P variations. These tests never contact the game.
+With the same shell and binary as the [two-card replay](#week-17-two-card-training-replay), run the following from the repository root. The first command reconstructs the recorded `20261212-w17post.jpg` picker from the earlier unchanged stage, with a single confirmed score addition. Only that copy is eligible. Use `--single` to restrict the replay to immediate choices. The guard tests use the original 70 P receipt, the captured 200 → 160 P confirmation in `crates/gk-produce/tests/fixtures/training-plus.json`, and synthetic further levels. Run `cargo test --offline -p gk-produce --test guard_tests training` to check the receipts. These tests never contact the game.
 
 ```bash
 nice -n 15 server/.venv/bin/python tools/exam/training_visit.py --after-add --seed 45713000 --deals 256 |

@@ -2362,3 +2362,29 @@ fn repeated_training_checks_requested_option_levels_and_p_only_arithmetic() {
         }
     }
 }
+
+#[test]
+fn live_short_training_label_requires_exact_levels_and_verified_balance() {
+    let mut items: Vec<SceneItem> = serde_json::from_str(include_str!("fixtures/training-plus.json")).unwrap();
+    let allow = |items: &[SceneItem], reason: &str| check_tap(items, "実行する", reason, GuardPolicy::strict()).allowed;
+    let first = "confirm verified training at 40P 楽観的+ 好調+ 0,1,1";
+    let next = "confirm verified training at 40P 楽観的+ 好調+ 0,2,1";
+    assert!(allow(&items, first));
+    assert!(!allow(&items, next));
+    for field in ["好調+", "好調5ターン", "集中+1", "パラメータ+6", "200", "160", "40", "-40"] {
+        let mut bad = items.clone();
+        bad.retain(|it| it.text != field);
+        assert!(!allow(&bad, first), "missing {field}");
+    }
+    let mut bad = items.clone();
+    bad.iter_mut().find(|it| it.text == "P").unwrap().text = "有償ジュエル".into();
+    assert!(!allow(&bad, first));
+    // Synthetic next level. The actual capture above only verifies the first.
+    for item in &mut items {
+        item.text = match item.text.as_str() {
+            "200" => "160", "160" => "120", "好調5ターン" => "好調6ターン", _ => continue,
+        }.into();
+    }
+    assert!(allow(&items, next));
+    assert!(!allow(&items, first));
+}

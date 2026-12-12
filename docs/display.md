@@ -433,3 +433,7 @@ W17 segments 170708, 171526, 171938 and 172349 show four separate stages. The se
 ### Settled Week 17 picker after the 70 P addition
 
 `20261212-w17post.jpg` finally shows 200 P, a green level 1 on 楽観的+, the retained パラメータ+6, 合計あと2回, and both 40 P buffs with あと3回. パラメータ追加 is dim and marked カスタマイズ上限. This proves another edit is offered on the same copy. The individual counters exceed the total allowance, so the tighter limit governs. The inactive 実行する is not a debit dialog. OCR joined the dim option with its price and read a left arrow before the score effect. This frame does not show the grid's remaining card allowance or the next confirmation's actual OCR layout.
+
+### Week 17 short option label
+
+The real 200 → 160 P confirmation in `20261212-w17plus.json` shows 好調+ as plain text above 40 and the P symbol as its own text element beside the HUD balance. The longer 70 P パラメータ追加 had been classified as a button. Replacing its text in a test fixture did not reproduce this segmentation. Both dialogs show a separate primary 実行する. The 40 P proposal retains パラメータ+6 and 集中+1, with 好調5ターン. The proposal alone cannot establish a successful edit.

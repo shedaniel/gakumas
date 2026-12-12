@@ -2184,6 +2184,11 @@ fn training_quote(reason: &str) -> Option<TrainingQuote<'_>> {
 
 fn verified_training_debit(items: &[SceneItem], reason: &str) -> bool {
     let Some(quote) = training_quote(reason) else { return false };
+    // The shorter 40P label may be segmented as bare text above its
+    // price. It is descriptive. Only the primary 実行する is actionable.
+    let text_option = quote.cost == 40 && items.iter().any(|i| {
+        i.kind == "text" && norm_guard_text(&i.text) == quote.option
+    });
     let price = quote.cost.to_string();
     let projected = format!("-{}", quote.cost);
     let turns = format!("好調{}ターン", quote.good);
@@ -2191,7 +2196,7 @@ fn verified_training_debit(items: &[SceneItem], reason: &str) -> bool {
     let required = [
         ("button", "カスタマイズ実行確認"),
         ("text", "Pポイントを消費して以下のカスタマイズを実行します"),
-        ("button", quote.option),
+        (if text_option { "text" } else { "button" }, quote.option),
         ("text", price.as_str()),
         ("text", "実行後"),
         ("text", "楽観的+"),
@@ -2205,6 +2210,7 @@ fn verified_training_debit(items: &[SceneItem], reason: &str) -> bool {
         ("button", "実行する"),
         ("button", projected.as_str()),
     ];
+    let mut currency = None;
     let mut fields = required.map(|_| None);
     let mut balances = Vec::new();
     let mut hud = None;
@@ -2220,6 +2226,9 @@ fn verified_training_debit(items: &[SceneItem], reason: &str) -> bool {
             continue;
         }
         match (item.kind.as_str(), label.as_str()) {
+            ("text", "P") if quote.cost == 40 && item.box_xywh.is_some() && currency.is_none() => {
+                currency = Some(item);
+            }
             ("badge", "") | ("text", "↓" | "次回以降表示しない"
                 | "「メニュー>設定」からいつでも変更できます。"
                 | "「メ二ュ>設定」からいつでも変更できます。") => (),
@@ -2250,7 +2259,9 @@ fn verified_training_debit(items: &[SceneItem], reason: &str) -> bool {
     };
     let ordered = [balance, header, payment, option, cost, result, name, good, condition, effect, arrow, confirm];
     ordered.windows(2).all(|p| p[0].centre()[1] < p[1].centre()[1])
-        && confirm.state == "primary" && cancel.state == "secondary" && option.state == "primary"
+        && confirm.state == "primary" && cancel.state == "secondary"
+        && (option.state == "primary" || (text_option && option.state.is_empty()))
+        && currency.is_none_or(|p| aligned(balance, p) && p.centre()[0] < balance.centre()[0])
         && cancel.centre()[0] < confirm.centre()[0] && aligned(confirm, cancel)
         && aligned(arrow, before) && aligned(arrow, after)
         && before.centre()[0] < arrow.centre()[0] && arrow.centre()[0] < after.centre()[0]
