@@ -127,9 +127,14 @@ fn real_loadout_runs_and_tracks_acquisitions() {
         .iter()
         .any(|a| a.card == "シュプレヒコール" && a.week == 0 && a.source == "memory" && a.upgraded));
     assert!(!r1.offers.is_empty());
-    // No offered card comes from a support event or an idol's own pool.
+    // No offered card comes from a support event or an idol's own pool; legend cards come only
+    // from the after-midterm pick.
     let pool = env.offer_pool.as_ref().unwrap();
-    assert!(r1.offers.iter().all(|o| pool.contains(&o.card)), "offers outside the pool");
+    let is_legend = |c: &str| env.cards.get(c).is_some_and(|x| x.rarity.eq_ignore_ascii_case("legend"));
+    assert!(
+        r1.offers.iter().all(|o| pool.contains(&o.card) || (is_legend(&o.card) && o.week == 10)),
+        "offers outside the pool"
+    );
 
     // The legacy preset still runs.
     let cfg = ProduceSimConfig {
