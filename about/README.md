@@ -8,6 +8,7 @@
 
 - **Runs and streams the game headlessly:** Drives a USB-connected Android phone over ADB (`gk-gamehost-adb` + `scrcpy-server v5.0.1`, ~5 ms median Unix-socket frame grabs, native `1080×1920 → 540×960` framing, passthrough H.264 + Opus audio, and zero-fling touch injection), with the DW-Proton/Xwayland GPU display kept as a legacy fallback.
 - **Handles daily chores and Contest:** Collects 活動費, claims presents and missions, rotates お仕事 slots, and runs skipped-stage コンテスト battles.
+- **Knows the player's inventory:** Scrapes every owned support card (level, limit breaks) and memory (idol, stats, abilities, cards, P-items) read-only into masterdata ids for loadout search.
 - **Plays アイドルへの道 (Idol Road) end to end:** Catalogues an idol's memories, ranks memory sets offline with 128-rollout simulations, plays live stages with search-ahead and fixed-deal exploitation, and records full battle traces for replay.
 - **Drives a compiled Rust battle engine & distilled AI:** Compiles master card, item, and P-drink data into typed rules (163/163 clean `idolroad` coverage), runs CRN racing search and known-deal beam search in Rust, and pairs them with the `q_v2` distilled rollout MLP—beating `hiro-gakumas-hero` on `gakumas-bench` `idolroad` at 0.25 s per decision.
 - **Brings up guarded 定期公演『初』 レジェンド Produce automation:** Evaluates card picks, upgrades, deletions, and P drinks in milliseconds via coupled-deal Rust rollouts, hands lessons and exams off to the battle loop, and enforces hard safety guardrails against accidental jewel spends or destructive taps.
@@ -56,5 +57,6 @@ Read any component on its own—each page explains what it does, how it works, a
 | [Search & ML](search-and-ml.md) | Common-random-numbers (CRN) racing search, known-deal multi-turn beam search, the `q_v2` distilled rollout MLP, and `gakumas-bench` results vs `hiro-gakumas-hero`. |
 | [Road Agent](road-agent.md) | アイドルへの道 automation (`road-play`, `road-clear`), memory-set ranking, fixed-deal exploitation, battle timing optimizations, and live Stage-24 performance. |
 | [Produce Agent](produce-agent.md) | 定期公演『初』 レジェンド automation (`produce.py`), coupled-deal Rust decision scoring (`produce_pick.py`), and hard safety guardrails (`produce_guard.py`). |
+| [Inventory Scrape](inventory-scrape.md) | Read-only scrape of every owned support card and memory (`inventory-supports`, `inventory-memories`) into masterdata-snapped JSON for loadout choice, with guarded taps and drift-free list sweeping. |
 | [Gateway & Console](gateway-and-console.md) | Starlette hub (`gk-gateway`), FIFO action queue (`gk-actions`), per-viewer adaptive streaming, and the `:7000` web console (`#/road`, `#/produce`, `#/lab`, `#/host`, and more). |
 | [Roadmap](roadmap.md) | Milestones M1–M5, what is done vs in flight, the move to an Android ADB host, and the long-term shared-Rust mobile companion direction. |

@@ -21,7 +21,7 @@ import cv2
 import numpy as np
 import websockets
 
-from gk.agent import contest, memories, produce, produce_guard, road, zukan
+from gk.agent import contest, inventory, memories, produce, produce_guard, road, zukan
 from gk.agent.frames import Grabber, Region, region_from_status
 from gk.agent.reader import Reader
 from gk.agent.scene import El, Home, View, like, norm
@@ -583,6 +583,7 @@ PROCEDURES = [
     *road.procedures(Procedure, Param),
     *memories.procedures(Procedure, Param),
     *produce.procedures(Procedure, Param),
+    *inventory.procedures(Procedure, Param),
 ]
 
 
@@ -602,6 +603,7 @@ class Actions:
         self.cfg = cfg
         self.ws: websockets.ClientConnection | None = None
         self.view: View | None = None
+        self.scene_raw: dict = {}  # the latest scene as sent (tile names, scores), for procedures that need it
         self.scene_event = asyncio.Event()
         self.hints: dict[str, str] = {}
         self.current: Run | None = None
@@ -748,6 +750,7 @@ class Actions:
                 self.task.cancel()
         elif topic == "scene":
             self.view = View.parse(p)
+            self.scene_raw = p
             self.scene_event.set()
             if self.view.is_home:
                 hints = Home.read(self.view).hints()
