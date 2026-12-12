@@ -1,0 +1,16 @@
+# Retrying the 初 LEGEND final exam
+
+**User confirmation, 12 December 2026.** The second result replaces the first even when worse. The player cannot choose between results or keep the better score. A pass can be lost. The user's limit is **one final-exam retry per produce**, free or using a ticket. This is a ceiling, not a requirement to retry.
+
+## What the game documents
+
+[試験の流れ](https://stat.game-gakuen-idolmaster.jp/html/help/c6b4e29fae184f1405f50b3bf53c1b74c2dcff351fa8d56e35551e779be2dc60/index.html) describes a repeat under the same conditions. The midterm and final share **three retries per produce**. One retry per day is free across runs. After that, [each retry costs one 再挑戦チケット](https://game8.jp/gakuen-idolmaster/609810). The [LEGEND rules](https://stat.game-gakuen-idolmaster.jp/html/help/5dd00aab0d7ffed9b9cac7c8faf053ea818ceb9c9df130eaefb3f858dd4ab763/index.html) list no exception. The [scenario settings](https://github.com/vertesan/gakumasu-diff/blob/1d29cc81e23515c1c78a525de4c7b5ef0909e92a/ProduceSetting.yaml#L86-L95) and [daily allowance](https://github.com/vertesan/gakumasu-diff/blob/1d29cc81e23515c1c78a525de4c7b5ef0909e92a/Setting.yaml#L138-L139) agree.
+
+Ticket acquisition is separate. [Daily exchange help](https://stat.game-gakuen-idolmaster.jp/html/help/c8963d9e3cc422e9b420544f6b65282a8531b7ab7579a041d11a3ef1b383c276/index.html) lists AP and mentions jewels for refreshing exchange limits. [A player recorded](https://note.com/gadget_hack/n/n13f9721c45bf) 10 AP or 1,000 マニー per ticket. Current exchange prices and any direct jewel fallback are unverified.
+
+## What players recorded
+
+- **LEGEND.** [黒咲くるみ’s January 2026 run, around 2h 48m 35s](https://www.youtube.com/watch?v=AcM0XIVLgQs&t=10115s) shows a first-place finish with 13 HP and empty drink slots. The retry starts with 12 turns, zero scores, 30 HP, three drinks, opening P-item effects and a new deal. This supports restoring exam-entry state. Exact deck order, guaranteed opening cards and every item counter were not independently checked.
+- **Earlier 初.** [Ano’s February 2025 account](https://ano-manablo.hatenablog.com/entry/2025/02/19/070000) shows [second with 6,982](https://cdn-ak.f.st-hatena.com/images/fotolife/a/anogra/20250216/20250216173007.jpg), then [sixth with 1,206 and no retries left](https://cdn-ak.f.st-hatena.com/images/fotolife/a/anogra/20250216/20250216173012.jpg) and a failed ending. Draw timing changed. The same five rivals appeared with different scores. [Famitsu’s launch preview](https://app.famitsu.com/20240513_2227423/) records the reverse improvement from second to first and the same daily and run limits. No subsequent change to those rules was identified.
+
+[Exam help](https://stat.game-gakuen-idolmaster.jp/html/help/b56b3fcbe0ed538326d734a36802ef02bf8b3f1be04d10935150d55a557ff2b0/index.html) describes random Vo/Da/Vi turns. Whether a retry rerolls their order or changes the LEGEND rival lineup remains unknown. [N.I.A auditions](https://stat.game-gakuen-idolmaster.jp/html/help/8950993e0f2566d3e973153c130b924328e964cc4f716cef106c88f27d70efed/index.html) require first place and [H.I.F finals](https://stat.game-gakuen-idolmaster.jp/html/help/3848927b5372f010a0387005b003cb271d475eacc3a4b07a1afb8d823a33411d/index.html) combine two rounds. Neither establishes 初 retry behavior.
