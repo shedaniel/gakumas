@@ -85,3 +85,25 @@ def test_exam_dial_with_varying_stage_background(name, visible):
         pytest.skip("requires W10 and W7 captures")
     frame = cv2.imread(str(path))
     assert bool(battle_targets.exam_regions(frame)) == visible
+
+
+def test_known_upgrade_requires_repricing_instead_of_confirmation():
+    from gk.agent import road
+    owned = ["ステップの基本", "ステップの基本+"]
+    assert road.verified_variant(owned[0], owned[1], owned) == owned[1]
+    assert not road.verified_variant(owned[0], owned[1], owned[:1])
+    assert not road.verified_variant(owned[0], owned[0], owned)
+    assert not road.verified_variant("思考の基本", owned[1], owned)
+    assert not road.verified_variant(owned[0], None, owned)
+    assert road.lift_verdict(owned[1], owned[0], owned) == "unknown"
+
+
+@pytest.mark.parametrize("name,selected", [("w10t7", False), ("w10t7b", True), ("w10t7c", True)])
+def test_preview_independent_of_select_spelling(name, selected):
+    path = Path(__file__).resolve().parents[3] / f"data/produce/reviews/20261212-reopen-{name}.json"
+    if not path.exists():
+        pytest.skip("requires held and unselected W10 T7 captures")
+    frame = cv2.imread(str(path.with_suffix(".jpg")))
+    v = shop_resume.scene(path)
+    assert bool(exam_resume.preview(frame, v, ["ステップの基本+"])) == selected
+    assert not exam_resume.preview(frame, v, ["ステップの基本"])

@@ -5,7 +5,7 @@ import json
 import asyncio
 from pathlib import Path
 
-from gk.agent import pile_scan, road
+from gk.agent import battle_targets, pile_scan, road
 from gk.agent.scene import norm
 from gk.exam import produce_master, resolve
 
@@ -63,6 +63,28 @@ async def steady_exam(r, names, previous=None):
     raise ValueError(f"unresolved exam HUD: expected vs observed {reads}")
 
 
+def preview(frame, view, deck):
+    """Recognize a lifted card using its tooltip, actual slot marker and the saved deck."""
+    panel = battle_targets.tooltip(frame)
+    if not panel or view.dialog or not road.battle_skip_button(view):
+        return None
+    left, top, w, _ = panel
+    candidates = {resolve.card_key(e.text) for e in view.elements
+                  if left < e.centre[0]*frame.shape[1] < left+w
+                  and top < e.centre[1]*frame.shape[0] < top+.10*w}
+    owned = {resolve.card_key(n) for n in deck}
+    matches = candidates & owned
+    if len(matches) != 1:
+        return None
+    title = matches.pop()
+    marker = battle_targets.selected_card(frame, None)
+    # SELECT may OCR as SELEC1. The independent geometric detector already
+    # requires a unique, lifted orange marker below the verified title panel.
+    if marker:
+        return title, marker[0]
+    return None
+
+
 async def verify(r, data_dir, state, guard, source):
     from gk.agent import campaign_state, produce as p
 
@@ -99,6 +121,19 @@ async def verify(r, data_dir, state, guard, source):
     if state.dry_run:
         return None
     names = sorted(road.load_cards())
+    frame = await r.frame()
+    if battle_targets.tooltip(frame):
+        lifted = preview(frame, first, state.deck)
+        if not lifted:
+            raise ValueError("unverified preview on exam entry")
+        fresh = await r.scene(lambda v: v.ts > first.ts, what="matching selected card")
+        other = preview(await r.frame(), fresh, state.deck)
+        if (not other or other[0] != lifted[0] or abs(other[1]-lifted[1]) > frame.shape[1]*.04
+                or guard.classify(fresh).dangerous):
+            raise ValueError("exam card preview changed")
+        await road._deselect_lift(r)
+        await asyncio.sleep(.45)
+        r.verified_preview = other
     hud = await steady_exam(r, names)
     sched = await road.read_schedule(r, hud["turns_left"])
     spec = identify(state.idol, sched, hud["turns_left"])
@@ -111,6 +146,7 @@ async def verify(r, data_dir, state, guard, source):
     state.weeks_to_exam = 0
     state.weeks_remaining = state.total_weeks - spec.week
     state.last_battle_spec = None
+    r.verified_exam_hud = after
     r.verified_exam = (spec.kind, sched, after["turns_left"])
     await r.step(f"verified {spec.kind} schedule: W{spec.week}, {after['turns_left']} remaining, HP {state.stamina}")
     return await r.scene(lambda v: not v.dialog and p.parse_battle_hud(v).get("is_exam_cue")

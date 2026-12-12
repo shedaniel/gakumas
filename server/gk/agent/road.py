@@ -2717,6 +2717,16 @@ def lift_verdict(title: str | None, meant: str, names: list[str]) -> str:
     return "wrong" if score >= 0.7 and mine < score - 0.15 else "unknown"
 
 
+def verified_variant(meant, title, deck):
+    """Only an exact title for the same base and an owned variant permits a replan."""
+    found = resolve.rules_canonical("card", title or "")
+    expected = resolve.card_key(meant)
+    if (found and found != expected and found.removesuffix("+") == expected.removesuffix("+")
+            and found in {resolve.card_key(n) for n in deck}):
+        return found
+    return None
+
+
 def resolve_tooltip_card(title: str | None, names: list[str], catalogue: list[str]) -> str | None:
     """Resolve a crisp lifted-card tooltip title to a canonical card name, preferring deck `names`."""
     if not title:
@@ -4574,6 +4584,14 @@ async def play_battle(
                 feed.stage = stg
                 restage(m.s, stg)
                 save_stage(r, {"mults": stg["mults"], "turns": stg["turns"]})
+        if lifted := getattr(r, "verified_preview", None):
+            r.verified_preview = None
+            title, centre = lifted
+            slots = [(n, cx) for n, cx in hud["hand"]
+                     if verified_variant(n, title, deck) and abs(cx-centre) < 35]
+            if len(slots) == 1:
+                record_verified_slot(verified_slots, slots[0][1], title)
+                await r.step(f"exam preview verified {title} before re-ranking")
         hand = apply_verified_slots(hud["hand"], verified_slots)
         inst = m.sync_hand([n for n, _ in hand])
         m.s.turn_over, m.s.done = False, False  # the game is asking for a play
@@ -4741,6 +4759,18 @@ async def play_battle(
                         meant = m.s.cards[a].name
                         verdict, title = await select_card(r, x, meant, catalogue)
                         lifts.append([round(x), title, verdict])
+                        if verdict == "unknown" and (variant := verified_variant(meant, title, deck)):
+                            frame = await r.frame()
+                            if not battle_targets.selected_card(frame, x) or any(abs(vx-x) < 35 for vx, _ in verified_slots):
+                                from gk.agent.actions import Failed
+
+                                raise Failed(f"ambiguous or conflicting variant for {meant}")
+                            await _deselect_lift(r)
+                            await nap(r, .45)
+                            record_verified_slot(verified_slots, x, variant)
+                            await r.step(f"verified {variant} instead of {meant}, re-ranking this hand")
+                            ok = None
+                            break
                         if is_lesson and verdict == "unknown":
                             fresh_hud = await read_hud(r, names)
                             frame = fresh_hud["frame"]
