@@ -26,6 +26,7 @@ import logging
 import os
 import re
 import time
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -2040,6 +2041,8 @@ class ProduceState:
     # Skill-card offer rerolls: spent on the current page / over the run (see `_card_offer_decision`).
     offer_rerolls_page: int = 0
     offer_rerolls_used: int = 0
+    # One-use evidence for the very next frame. Never restored across sessions.
+    pending_reroll: tuple[float, int | None] | None = None
     last_week_pick: dict[str, Any] | None = None
     last_change_pick_base: str | None = None
     last_change_pick_point: tuple[float, float] | None = None
@@ -2767,27 +2770,33 @@ def _picker_eval_state_cfg(
     visible_cands: Sequence[OfferCandidate],
     *,
     sync_threshold: int = 6,
+    filtered: bool = False,
 ) -> dict[str, Any]:
-    """Build a `produce_pick` state_cfg for `delete_pick` / `upgrade_pick` from the real visible deck.
-
-    When the picker shows a full deck grid (`>= sync_threshold` visible cards), sync `st.deck`
-    to those visible cards so mid-run resumes drop stale synthetic starter cards. For smaller
-    or partial grids, keep `st.deck` intact and ensure every visible candidate is included in
-    the evaluation deck passed to Rust ranking.
-    """
+    """A filtered grid is a list of possible actions, never proof of a smaller deck."""
     visible_names = [c.name for c in visible_cands if c.name]
-    if len(visible_names) >= sync_threshold:
+    if not filtered and len(visible_names) >= max(sync_threshold, len(st.deck)):
         st.deck = list(visible_names)
     cfg = st.to_state_cfg()
     eval_deck = list(cfg.get("deck") or ())
-    # Compare by canonical spelling (a picker's `POW!` is the deck's `POW！`), so a partial grid never adds a
-    # second copy of a card the deck already holds.
-    present = {resolve.card_key(c) for c in eval_deck}
+    # Match known copies one-to-one. A visible upgrade can explain an old base card,
+    # but a missing + on a tile must not erase a known upgrade in persistent state.
+    remaining = Counter(resolve.card_key(c) for c in eval_deck)
+    missing = []
     for name in visible_names:
         key = resolve.card_key(name)
-        if key not in present:
+        if remaining[key]:
+            remaining[key] -= 1
+        else:
+            missing.append(name)
+    for name in missing:
+        base = resolve.card_key(_base_card_name(name))
+        replace = next((i for i, c in enumerate(eval_deck)
+                        if remaining[resolve.card_key(c)] and resolve.card_key(_base_card_name(c)) == base), None)
+        if replace is None:
             eval_deck.append(name)
-            present.add(key)
+        else:
+            remaining[resolve.card_key(eval_deck[replace])] -= 1
+            eval_deck[replace] = name
     cfg["deck"] = eval_deck
     return cfg
 
@@ -3108,7 +3117,6 @@ def _plan_tokubetsu_shido(
     deals: int,
 ) -> dict[str, Any]:
     """Plan the next guarded tap inside 特別指導 (hub, 3-option picker, or confirm modal)."""
-    del v
     budget = st.p_points
 
     if cs.is_customize_confirm and cs.confirm_el is not None:
@@ -3272,13 +3280,13 @@ def _plan_tokubetsu_shido(
         c for c in cs.cards
         if tuple(_slot_key(c.point)) not in tried_set and c.el.state != "dim"
     ]
-    eval_cfg = _picker_eval_state_cfg(st, cs.cards) if cs.cards else st.to_state_cfg()
+    eval_cfg = _picker_eval_state_cfg(st, cs.cards, filtered=True) if cs.cards else st.to_state_cfg()
     if not cs.cards and cs.selected_name and cs.selected_name not in eval_cfg["deck"]:
         eval_cfg["deck"] = list(eval_cfg["deck"]) + [cs.selected_name]
 
     candidate_names: list[str] = []
     if avail_tiles:
-        candidate_names = list(dict.fromkeys(c.name for c in avail_tiles if c.name in eval_cfg["deck"]))
+        candidate_names = list(dict.fromkeys(c.name for c in avail_tiles if c.name))
     elif not cs.cards and cs.selected_name and customize_primary:
         candidate_names = [cs.selected_name]
 
@@ -3293,7 +3301,21 @@ def _plan_tokubetsu_shido(
         if cs.upgrade_cost is not None
         else (produce_master.consult_cost("upgrade", count=st.consult_upgrade_count) or 100)
     )
+    audit = {"budget": budget, "visible": [c.name for c in cs.cards], "candidates": candidate_names,
+             "deck_size": len(eval_cfg["deck"]), "min_cost": min_custom_cost, "ranked": []}
+    result["parsed"]["training"] = audit
     if (min_custom_cost is None or budget < min_custom_cost) and (not up_active or budget < up_cost):
+        # The blank first render on entry is not evidence that nothing can be bought.
+        # Wait for another scene when the budget still covers a possible customization.
+        minimum = min((int(cost) for entry in mcustoms.values() for opt in entry.get("options", ())
+                       for cost in opt.get("points", ())), default=None)
+        if (minimum is not None and budget >= minimum and not tried_set and not cs.selected_name
+                and (not cs.cards or (not min_custom_cost and any(e.kind == "tile" and not e.text
+                                                                 for e in v.elements)))):
+            result["recommendation"] = {"best": {"kind": "wait_training_grid",
+                                                   "reason": "await readable 特別指導 cards"},
+                                        "options": [], "training": audit}
+            return result
         if cs.exit_el is not None:
             result["recommendation"] = {
                 "best": {"kind": "exit", "reason": "insufficient P-points or no customizable cards left"},
@@ -3321,6 +3343,7 @@ def _plan_tokubetsu_shido(
             allow_skip=True,
             deals=deals,
         )
+        audit["ranked"].extend({"target": card_name, **_pick_eval_dict(x)} for x in cr if x.candidate is not None)
         top = next((x for x in cr if x.candidate is not None), None)
         if top is None or top.delta_vs_base <= 0:
             continue
@@ -3344,7 +3367,7 @@ def _plan_tokubetsu_shido(
             "cost": best_step["cost"],
             "delta_vs_base": round(top.delta_vs_base, 2),
             "label": tile.el.text if tile is not None else card_name,
-            "point": list(tile.point) if tile is not None else [0.5, 0.5],
+            "point": list(tile.point) if tile is not None else list(cs.customize_el.centre),
             "slot": _slot_key(tile.point) if tile is not None else None,
         })
 
@@ -3532,6 +3555,7 @@ def scout_scene(
     v = _as_view(scene)
     st = state if state is not None else ProduceState(run_id="scout", dry_run=True)
     info = inspect_produce_screen(v, guard=guard, post_produce=st.post_produce)
+    pending_reroll, st.pending_reroll = st.pending_reroll, None
     if state is not None:
         if info.kind != "change_pick":
             st.last_change_pick_base = None
@@ -3702,6 +3726,27 @@ def scout_scene(
         return result
 
     if info.kind == "card_pick":
+        if "reroll_confirm" in info.cues:
+            # An intervening scene, duplicate/stale frame or resumed session cannot authorize a tap.
+            if not pending_reroll or not 0 < v.ts - pending_reroll[0] <= 15:
+                result["recommendation"] = {"action": "wait_reroll", "reason": "no fresh reroll request"}
+                return result
+            count = pending_reroll[1]
+            allowed = (count is not None and count > 0 and offer_reroll_enabled()
+                       and card_reroll_allowed(v, prior_count=count)[0])
+            labels = ("再抽選する",) if allowed else ("キャンセル", "Xキャンセル", "×キャンセル", "メキャンセル")
+            controls = [e for e in v.elements if e.kind == "button" and e.state != "dim" and _clean(e.text) in labels]
+            result["recommendation"] = {"action": "confirm_reroll" if allowed else "cancel_reroll",
+                                        "prior_count": count}
+            if len(controls) == 1:
+                el = controls[0]
+                result["planned_tap"] = {
+                    "label": el.text,
+                    "point": list(el.centre),
+                    "reason": "confirm verified skill card reroll" if allowed else "cancel unverified reroll",
+                    **({"card_reroll": True, "prior_count": count} if allowed else {}),
+                }
+            return result
         cp = parse_card_offers(v)
         result["parsed"] = cp.to_dict()
         cand_names = [c.name for c in cp.candidates]
@@ -5609,6 +5654,7 @@ async def guarded_tap(
     state: ProduceState | None = None,
     data_dir: Path | None = None,
     card_reroll: bool = False,
+    prior_count: int | None = None,
 ) -> dict[str, Any]:
     """Run `ProduceGuard.check_tap` before any tap or drag; abort with error step on `GuardBlocked`.
 
@@ -5616,7 +5662,7 @@ async def guarded_tap(
     """
     try:
         if card_reroll:
-            audit = guard.check_card_reroll(view, reason)
+            audit = guard.check_card_reroll(view, reason, prior_count=prior_count)
         else:
             audit = guard.check_tap(
                 view,
@@ -5823,22 +5869,36 @@ def _resume_stopped_lesson(data_dir: Path, state: ProduceState, run_id: str) -> 
     """Restore map context from the explicitly named last interrupted lesson. Never reuse tap plans."""
     if not state.idol or Path(run_id).name != run_id:
         return False
-    latest = max(runs_dir(data_dir).glob("*.json"), key=lambda p: p.stat().st_mtime_ns, default=None)
-    if latest is None or latest.stem != run_id:
+    recent = sorted(runs_dir(data_dir).glob("*.json"), key=lambda p: p.stat().st_mtime_ns, reverse=True)
+    if not recent or recent[0].stem != run_id:
         return False
-    previous = ProduceState.from_dict(json.loads(latest.read_text()))
+    previous = ProduceState.from_dict(json.loads(recent[0].read_text()))
     spec = previous.last_battle_spec or {}
-    pending = _confirmed_lesson(previous)
-    if (previous.status != "stopped" or previous.dry_run or not pending
-            or previous.history[-1].get("screen") != "lesson_or_exam"
-            or any(getattr(state, k) != getattr(previous, k) for k in ("idol", "plan", "difficulty", "scenario"))
-            or spec.get("kind") != "lesson" or spec.get("week") != previous.week
-            or not produce_master.lesson_spec(previous.week)):
+    # A failed verification on entry creates a segment with just the handoff.
+    # Follow only consecutive matching segments back to an actual confirmed lesson.
+    for i, path in enumerate(recent):
+        segment = previous if not i else ProduceState.from_dict(json.loads(path.read_text()))
+        battle = segment.last_battle_spec or {}
+        if (segment.status not in ("stopped", "failed") or segment.dry_run or not segment.history
+                or segment.history[-1].get("screen") != "lesson_or_exam"
+                or any(getattr(state, k) != getattr(segment, k) for k in ("idol", "plan", "difficulty", "scenario"))
+                or battle.get("kind") != "lesson" or battle.get("week") != segment.week
+                or segment.week != previous.week or battle.get("turn_type") != spec.get("turn_type")
+                or not produce_master.lesson_spec(segment.week)):
+            return False
+        pending = _confirmed_lesson(segment)
+        if pending:
+            break
+        if (len(segment.history) != 1 or segment.history[0].get("planned_tap")
+                or (segment.history[0].get("recommendation") or {}).get("action") != "handoff_battle"):
+            return False
+    else:
         return False
-    for key in ("week", "weeks_to_exam", "weeks_remaining", "stats", "max_stamina", "p_points",
+    for key in ("week", "weeks_to_exam", "weeks_remaining", "stats", "max_stamina", "p_points", "deck",
                 "setup_challenge_equipped", "challenge_triggers", "custom_cards", "rest_weeks", "items"):
         setattr(state, key, getattr(previous, key))
-    state.resume_lesson = {**pending[1], "lesson_limit_up": spec.get("lesson_limit_up", 0)}
+    state.resume_lesson = {**pending[1], "lesson_limit_up": spec.get("lesson_limit_up", 0),
+                           "sp": bool(spec.get("sp") or pending[1].get("sp"))}
     return True
 
 
@@ -6160,7 +6220,7 @@ async def _run_battle_handoff(
             read_deck_complete = bool(
                 battle_res.get("deck_complete") or battle_res.get("read_deck_complete")
             )
-            if read_deck and (read_deck_complete or len(read_deck) >= len(state.deck) - 1):
+            if read_deck and (read_deck_complete or len(read_deck) >= len(state.deck)):
                 state.deck = read_deck
         if battle_res.get("items") is not None:
             state.items = _merge_battle_items(
@@ -6793,6 +6853,13 @@ async def produce_play(r: Run) -> str:
                 "planned_tap": report["planned_tap"],
             }
 
+            if screen == "consult" and (training := report["parsed"].get("training")):
+                event["training"] = training
+            if resume_id and step_idx == 1:
+                event["resume_lesson"] = resume_id
+            if screen == "card_pick":
+                event["offer_deck"] = list(state.deck)
+                event["rerolls_left"] = report["parsed"].get("rerolls_left")
             if screen == "setup_wizard":
                 try:
                     acted = await _slot20_hook(r, guard, state, report, v, loadout_arg, data_dir, dry_run)
@@ -7219,6 +7286,7 @@ async def produce_play(r: Run) -> str:
                     state=state,
                     data_dir=data_dir,
                     card_reroll=bool(planned.get("card_reroll")),
+                    prior_count=planned.get("prior_count"),
                 )
                 # Update running deck/drink/consult state after live picks.
                 if not dry_run:
@@ -7240,10 +7308,13 @@ async def produce_play(r: Run) -> str:
                         state.drink_cap_skip_pending = False
                     if screen == "card_pick" and rec.get("action") == "reroll_offer":
                         state.offer_rerolls_page += 1
+                        state.pending_reroll = (v.ts, report["parsed"].get("rerolls_left"))
+                        # Reserve the unknown-count budget until a known cancellation.
                         state.offer_rerolls_used += 1
-                        await r.step(
-                            f"rerolled skill card offers ({(rec.get('reroll') or {}).get('reason', '')})"
-                        )
+                        await r.step(f"requested reroll ({(rec.get('reroll') or {}).get('reason', '')})")
+                    elif screen == "card_pick" and rec.get("action") == "cancel_reroll":
+                        state.offer_rerolls_used = max(0, state.offer_rerolls_used - 1)
+                        await r.step("cancelled unverified reroll, keeping original offers")
                     elif screen == "card_pick" and rec.get("action") == "skip_card":
                         state.offer_rerolls_page = 0
                     elif screen == "card_pick" and rec.get("pick"):

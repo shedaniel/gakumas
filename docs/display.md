@@ -303,3 +303,9 @@ On the held W4 SP frame, the general exam crops read a phantom 1 remaining and t
 On December 12 at 18:43:40 JST the final setup logged turn 11 as Da. The 18:49:33 action read Da 924%, then 18:49:41 read Vi 924%. Rejecting the number for Vi still allowed its colour label to overwrite Da. The only multiplier matching 924% was Da, also the scheduled type. Keeping it restores the original Vo/Da/Vi counts of 3/4/5.
 
 The next W4 screen (19:53 JST) showed 4 turns remaining. Text OCR consistently omitted that white 4. Comparing its isolated shape with the existing in-game digit templates gave 0.901 for 4 and 0.172 for the runner-up. The anchored reader recovered turn 5, HP 21, shield 0 and 143 points (250 less 107 remaining). Use the same offline check with `data/produce/reviews/20261212-105104-t5.jpg`.
+
+### Offer and training dialogs (2026-12-12)
+
+The W16 reroll guard audit in 092213 shows スキルカード再抽選確認, キャンセル, 再抽選する and 獲得可能なスキルカードの候補を再抽選しますか？. The old setup classifier matched 獲得可能 and cancelled a memory picker. The W2 replay in 102424 shows 31/36 and 70 alongside the same header. Those are HUD values. A matching free count on the confirmation was not recorded, so this evidence alone cannot authorize a reroll.
+
+W17 with 445 P exited to まだカスタマイズ可能なスキルカードがあります. The old log lacks the actual grid. On the archived 35_tokubetsu_shido frame, bare grid detection found zero cells while icon detection and catalogue matching identified eight upgraded cards. Evaluating those eight as a complete deck removed ten hidden cards in an 18-card replay. The filtered grid now preserves the rest of the deck and a blank first read with sufficient P cannot trigger exit.

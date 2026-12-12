@@ -2375,6 +2375,58 @@ pub fn check_tap(
     make_decision(true, None, None, None, report)
 }
 
+/// Authorize only the exact skill-card confirmation for a known free allowance.
+/// The controller supplies the positive, observed count from the immediately
+/// preceding guarded offer tap. Bare HUD numbers are never a second proof.
+pub fn check_card_reroll_confirm(
+    items: &[SceneItem],
+    reason: &str,
+    prior_count: u32,
+) -> GuardDecision {
+    let report = classify_danger(items);
+    let mut titles = 0;
+    let mut confirms = 0;
+    let mut cancels = 0;
+    let mut counts = 0;
+    let mut unexpected = None;
+    let left = format!("あと{prior_count}回");
+    let rest = format!("残り{prior_count}回");
+    for item in items {
+        let norm = norm_guard_text(&item.text);
+        match norm.as_str() {
+            "スキルカード再抽選確認" => titles += 1,
+            _ if item.kind == "dialog" => unexpected = Some(item.text.clone()),
+            "再抽選する" if item.kind == "button" && item.state == "primary" => confirms += 1,
+            "キャンセル" | "Xキャンセル" | "×キャンセル" | "メキャンセル"
+                if item.kind == "button" && item.state != "dim" => cancels += 1,
+            t if t == left || t == rest => counts += 1,
+            "無料" | "再抽選しますか?" | "スキルカードを再抽選しますか?"
+            | "獲得可能なスキルカードの候補を再抽選しますか?" => (),
+            "" if item.kind != "button" => (),
+            t if item.box_xywh.is_some_and(|b| b[1] + b[3] <= 0.15)
+                && t.chars().all(|c| c.is_ascii_digit() || c == '/') => (),
+            _ => unexpected = Some(item.text.clone()),
+        }
+    }
+    let allowed = !report.dangerous
+        && prior_count > 0
+        && (titles, confirms, cancels, counts) == (1, 1, 1, 1)
+        && unexpected.is_none();
+    GuardDecision {
+        allowed,
+        decision: if allowed { "allow" } else { "block" }.to_string(),
+        label: "再抽選する".to_string(),
+        reason: reason.to_string(),
+        category: (!allowed).then(|| "reroll_unverified".to_string()),
+        matched_text: unexpected,
+        block_reason: (!allowed).then(|| "unverified reroll dialog or remaining count".to_string()),
+        in_consult_shop: report.in_consult_shop,
+        screen_summary: report.screen_summary.clone(),
+        categories: report.categories.clone(),
+        report,
+    }
+}
+
 /// Currency / purchase cues that would make a `再抽選` tap potentially paid.
 const REROLL_COST_CUES: &[&str] = &[
     "ジュエル", "有償", "無償", "課金", "マニー", "コイン", "チケット", "購入", "AP", "円", "¥",

@@ -99,3 +99,7 @@ Because Produce spends real AP and sits one misclick away from irreversible acco
 | Blind confirms (`はい` / `OK` / `決定`) on unexpected or caution popups | — |
 
 If `check_tap` or `classify_danger` triggers, it raises `GuardBlocked` with the matched text, danger category, and reason, records a structured entry in the run's **Guard Audit** log, and cleanly aborts the procedure before any tap is sent to the game.
+
+### Checking offers and training choices
+
+The card offer log preserves the deck seen by the evaluator. A reroll request can open a second dialog. Confirmation requires the same positive remaining count on both screens. If the dialog lacks that proof the agent leaves the original offers in place. Special training records every evaluated customization, including negative scores. It keeps cards outside the visible grid in its evaluation and waits when an affordable grid has yet to load.

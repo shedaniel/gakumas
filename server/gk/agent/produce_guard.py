@@ -284,9 +284,16 @@ def check_tap(
     return entry
 
 
-def card_reroll_allowed(scene: Any) -> tuple[bool, str]:
+def _reroll_gate(scene: Any, reason: str, prior_count: int | None = None) -> dict[str, Any]:
+    gate = _rust.load().guard_check_card_reroll
+    if prior_count is None:
+        return gate(_scene_to_items(scene), reason)
+    return gate(_scene_to_items(scene), reason, prior_count)
+
+
+def card_reroll_allowed(scene: Any, *, prior_count: int | None = None) -> tuple[bool, str]:
     """Non-raising pre-check of the free-reroll gate: `(allowed, reason_if_blocked)`."""
-    raw = _rust.load().guard_check_card_reroll(_scene_to_items(scene), "pre-check")
+    raw = _reroll_gate(scene, "pre-check", prior_count)
     return bool(raw["allowed"]), str(raw.get("block_reason") or "")
 
 
@@ -294,17 +301,20 @@ def check_card_reroll(
     scene: Any,
     reason: str = "",
     *,
+    prior_count: int | None = None,
     audit_log: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Strict gate for the skill-card `再抽選` tap (Rust `check_card_reroll_tap`).
 
-    Allows only on the verified skill-card offer screen with no danger, dialog, currency or
+    With a real prior count, requires the exact free-count confirmation modal.
+    Otherwise allows only on the verified skill-card offer screen with no danger, dialog, currency or
     purchase cue and a bare `再抽選` (optionally `あとN回`) button, so the reroll is provably free
     (it only spends the limited per-run count). Raises `GuardBlocked` otherwise.
     """
     ts = time.time()
     reason_str = str(reason or "")
-    raw = _rust.load().guard_check_card_reroll(_scene_to_items(scene), reason_str)
+    raw = _reroll_gate(scene, reason_str, prior_count)
+    label = "再抽選" if prior_count is None else "再抽選する"
     report = _report_from_rust(raw["report"])
     category = raw.get("category") or None
     matched_text = raw.get("matched_text") or None
@@ -312,7 +322,7 @@ def check_card_reroll(
     entry: dict[str, Any] = {
         "ts": ts,
         "decision": str(raw["decision"]),
-        "label": "再抽選",
+        "label": label,
         "reason": reason_str,
         "category": category,
         "matched_text": matched_text,
@@ -329,7 +339,7 @@ def check_card_reroll(
             str(block_reason or "blocked by produce guard"),
             matched_text=str(matched_text or ""),
             category=str(category or "danger"),
-            label="再抽選",
+            label=label,
             tap_reason=reason_str,
             report=report,
             audit=entry,
@@ -355,8 +365,8 @@ class ProduceGuard:
     def classify(self, scene: Any) -> DangerReport:
         return classify_danger(scene)
 
-    def check_card_reroll(self, scene: Any, reason: str = "") -> dict[str, Any]:
-        return check_card_reroll(scene, reason, audit_log=self.audit_log)
+    def check_card_reroll(self, scene: Any, reason: str = "", *, prior_count: int | None = None) -> dict[str, Any]:
+        return check_card_reroll(scene, reason, prior_count=prior_count, audit_log=self.audit_log)
 
     def check_tap(
         self,

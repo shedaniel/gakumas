@@ -139,3 +139,56 @@ def test_live_play_taps_reroll_once_then_picks_from_the_new_offers(tmp_path: Pat
     saved = json.loads(next((tmp_path / "produce" / "runs").glob("*.json")).read_text(encoding="utf-8"))
     assert any(a["label"] == "再抽選" and a["decision"] == "allow" for a in saved["guard_audit"])
     assert len(calls) == 1
+
+
+def _reroll_dialog(*extra, ts=11.0):
+    return _view(
+        _el("button", "スキルカード再抽選確認", .1, .2, .8, .06),
+        _el("button", "X キャンセル", .12, .88, .34, .06, state="secondary"),
+        _el("button", "再抽選する", .54, .88, .34, .06, state="primary"),
+        _el("text", "31/36", .4, .03, .2, .04),
+        _el("text", "70", .4, .08, .2, .04),
+        *extra, ts=ts,
+    )
+
+
+@pytest.mark.parametrize("count,extra,expected", [
+    (5, ("あと5回",), "再抽選する"),
+    (5, ("あと4回",), "X キャンセル"),
+    (None, ("あと5回",), "X キャンセル"),
+    (5, ("あと5回", "50ジュエル"), None),
+    (5, ("あと5回", "獲得可能スキルカード"), "X キャンセル"),
+    (5, (), "X キャンセル"),
+])
+def test_reroll_confirmation_needs_two_matching_counts(count, extra, expected):
+    st = produce.ProduceState(run_id="rr", pending_reroll=(10.0, count), offer_rerolls_page=1)
+    frame = _reroll_dialog(*[_el("text", text, .4, .5) for text in extra])
+    report = produce.scout_scene(frame, st)
+    if expected is None:
+        assert report["screen"] == "danger" and report["planned_tap"] is None
+        return
+    assert report["screen"] == "card_pick"
+    assert report["planned_tap"]["label"] == expected
+    assert st.pending_reroll is None
+    assert produce.scout_scene(frame, st)["planned_tap"] is None
+
+
+def test_reroll_token_never_survives_stale_or_intervening_scene():
+    for ts in (9., 10., 26.):
+        st = produce.ProduceState(run_id="rr", pending_reroll=(10., 5))
+        assert produce.scout_scene(_reroll_dialog(_el("text", "あと5回", .4, .5), ts=ts), st)["planned_tap"] is None
+    st = produce.ProduceState(run_id="rr", pending_reroll=(10., 5))
+    produce.scout_scene(_view(_el("text", "NOW LOADING", .3, .5), ts=10.5), st)
+    assert produce.scout_scene(_reroll_dialog(_el("text", "あと5回", .4, .5)), st)["planned_tap"] is None
+
+
+def test_guarded_reroll_confirmation_checks_modal_then_caps_page(tmp_path, monkeypatch):
+    monkeypatch.setattr(produce_pick, "decide_card_offer", _fake_decide("reroll", []))
+    left = _el("text", "あと5回", .78, .8, .12, .025)
+    frames = [_offer_scene(extra=(left,), ts=10.), _reroll_dialog(left), _offer_scene(extra=(left,), ts=12.)]
+    r = FakeProduceRun(frames, args={"dry_run": "0", "max_steps": "3", "deals": "4"}, data_dir=tmp_path)
+    asyncio.run(produce.produce_play(r))
+    assert [t[0] for t in r.taps[:2]] == ["再抽選", "再抽選する"]
+    assert len(r.taps) == 3 and "再抽選" not in r.taps[2][0]
+    log = json.loads(next((tmp_path / "produce" / "runs").glob("*.json")).read_text())
+    assert log["guard_audit"][1]["label"] == "再抽選する"

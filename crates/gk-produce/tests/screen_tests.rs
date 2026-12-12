@@ -2749,3 +2749,20 @@ fn class_preview_without_title_or_select_keeps_week_context() {
     assert_eq!(info.kind, ScreenKind::WeekSchedule);
     assert!(parse_week_status(&items, 18, 10).options.is_empty());
 }
+
+#[test]
+fn reroll_dialog_is_an_offer_even_when_it_mentions_obtainable_cards() {
+    let mut items = [
+        el("button", "スキルカード再抽選確認", 0.1, 0.2, 0.8, 0.1),
+        el("text", "獲得可能スキルカード", 0.1, 0.5, 0.5, 0.06),
+        el("button", "X キャンセル", 0.12, 0.88, 0.34, 0.06),
+        el("button", "再抽選する", 0.54, 0.88, 0.34, 0.06),
+    ];
+    let inspect = |els: &[SceneItem]| inspect_produce_screen(els, &sample_catalog(), InspectOptions::default());
+    let result = inspect(&items);
+    assert_eq!(result.kind, ScreenKind::CardPick);
+    assert!(result.cues.iter().any(|c| c == "reroll_confirm"));
+    items[0].text = "所持メモリー".to_string();
+    items[3].text = "決定".to_string();
+    assert_eq!(inspect(&items).setup_step.as_deref(), Some("memory_picker"));
+}

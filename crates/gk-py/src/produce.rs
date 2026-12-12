@@ -764,14 +764,18 @@ pub fn produce_decide_offer_reroll<'py>(
 
 /// Strict gate for the free skill-card `再抽選` tap (`gk_produce::check_card_reroll_tap`).
 #[pyfunction]
-#[pyo3(signature = (items, reason=""))]
+#[pyo3(signature = (items, reason="", prior_count=None))]
 pub fn guard_check_card_reroll<'py>(
     py: Python<'py>,
     items: Vec<PySceneItem>,
     reason: &str,
+    prior_count: Option<u32>,
 ) -> PyResult<Py<PyDict>> {
     let scene = py_items_to_scene(items);
-    let dec = check_card_reroll_tap(&scene, reason);
+    let dec = match prior_count {
+        Some(count) => gk_produce::guard::check_card_reroll_confirm(&scene, reason, count),
+        None => check_card_reroll_tap(&scene, reason),
+    };
     guard_decision_to_py(py, &dec)
 }
 

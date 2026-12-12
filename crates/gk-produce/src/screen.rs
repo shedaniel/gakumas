@@ -3237,7 +3237,7 @@ fn is_memory_picker_header(items: &[SceneItem], joined: &str) -> bool {
     let (has_cancel, has_confirm) = has_picker_bottom_cancel_confirm(items);
     (has_cancel || has_confirm)
         && !items.iter().any(|e| e.kind == "dialog")
-        && (joined.contains(&clean_text("所持メモリー")) || joined.contains(&clean_text("獲得可能")))
+        && joined.contains(&clean_text("所持メモリー"))
         && !joined.contains(&clean_text("フォロー"))
 }
 
@@ -3949,6 +3949,18 @@ pub fn inspect_produce_screen(
             danger.screen_summary
         );
         return make_screen_info(ScreenKind::Danger, danger, opts.in_consult, cues, summary);
+    }
+
+    // The reroll dialog describes 獲得可能 cards. Its controls belong to the
+    // offer, even when OCR reads the title as a button instead of a dialog.
+    if joined.contains("スキルカード再抽選確認") || joined.contains("再抽選する") {
+        return make_screen_info(
+            ScreenKind::CardPick,
+            danger,
+            opts.in_consult,
+            vec!["reroll_confirm".to_string()],
+            "skill-card reroll confirmation".to_string(),
+        );
     }
 
     let is_bare_home = is_bare_home_scene(items);

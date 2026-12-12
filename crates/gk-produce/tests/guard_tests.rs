@@ -2216,3 +2216,28 @@ fn card_reroll_is_allowed_only_on_the_free_offer_screen() {
     ];
     assert!(!check_card_reroll_tap(&priced, "reroll").allowed);
 }
+
+#[test]
+fn reroll_confirm_requires_the_exact_count_and_no_other_terms() {
+    use gk_produce::guard::check_card_reroll_confirm;
+    let mut items = vec![
+        SceneItem::with_box("button", "スキルカード再抽選確認", [0.1, 0.22, 0.8, 0.1]),
+        SceneItem::with_box("button", "X キャンセル", [0.1, 0.88, 0.3, 0.06]),
+        SceneItem::with_box("button", "再抽選する", [0.5, 0.88, 0.3, 0.06]).with_state("primary"),
+        SceneItem::with_box("text", "31/36", [0.4, 0.03, 0.2, 0.04]),
+        SceneItem::with_box("text", "70", [0.4, 0.08, 0.2, 0.04]),
+    ];
+    let allows = |items: &[SceneItem], n| check_card_reroll_confirm(items, "offer", n).allowed;
+    assert!(!allows(&items, 5));
+    items.push(SceneItem::with_box("text", "あと5回", [0.4, 0.52, 0.2, 0.04]));
+    assert!(allows(&items, 5));
+    assert!(!allows(&items, 0));
+    assert!(!allows(&items, 4));
+    for other in ["チケット", "ジュエル50", "Pポイント", "50", "不明", "あと5回"] {
+        let mut paid = items.clone();
+        paid.push(SceneItem::with_box("text", other, [0.3, 0.6, 0.2, 0.1]));
+        assert!(!allows(&paid, 5), "{other}");
+    }
+    items[2].state = "dim".into();
+    assert!(!allows(&items, 5));
+}

@@ -60,3 +60,18 @@ def test_resume_refuses_a_home_frame_without_taps(tmp_path):
                        args={"dry_run": "0", "idol": prior.idol, "resume_lesson": "prior"}, data_dir=tmp_path)
     assert "cannot resume" in asyncio.run(produce.produce_play(r))
     assert not r.taps
+
+
+def test_verification_only_resume_links_only_to_confirmed_matching_lesson(tmp_path):
+    prior = _prior(tmp_path)
+    failed = produce.ProduceState(run_id="failed", idol=prior.idol, dry_run=False, status="failed", week=4,
+                                  last_battle_spec={**prior.last_battle_spec, "sp": True},
+                                  history=[{"screen": "lesson_or_exam",
+                                            "recommendation": {"action": "handoff_battle"}}])
+    produce.save_run(tmp_path, failed)
+    st = produce.ProduceState(run_id="new", idol=prior.idol, dry_run=False)
+    assert produce._resume_stopped_lesson(tmp_path, st, "failed")
+    assert st.resume_lesson["sp"] and st.week == 4
+    failed.history.insert(0, {"screen": "lobby"})
+    produce.save_run(tmp_path, failed)
+    assert not produce._resume_stopped_lesson(tmp_path, st, "failed")
