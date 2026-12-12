@@ -625,7 +625,8 @@ def challenge_triggers(
 
     `event` is `card` (a card was acquired, `deck_len` the deck size after it), `school` (a 授業 week was
     taken) or `none`. The same code runs in the emulator, so the live pass line follows its rival boost.
-    Returns `cards_acquired` / `slot1` / `school_end` / `every3` and `rival_mult` (1.0 with no items).
+    Returns the four counts, `rival_mult`, and (with a current binding) `has_exam_buff` and
+    `exam_effects`, the cumulative exam-start rules for this loadout.
     """
     return dict(
         _rust.load().produce_challenge_triggers(

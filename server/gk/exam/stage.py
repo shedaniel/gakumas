@@ -100,6 +100,7 @@ def stage_items(config: dict) -> list[dict]:
     for i, text in enumerate(config.get("items") or []):
         rules = (r.get("items") or [])[i] if i < len(r.get("items") or []) else []
         name = by_rules.get(_rule_key(rules)) if rules and not any(x.get("do") == "unknown" for x in rules) else None
+        name = r.get("challenge", {}).get(str(i), name)
         out.append({"text": text, "rules": rules, "rule_text": (r.get("item_text") or [""] * (i + 1))[i],
                     "name": name, "icon": icon_url(db.get(name)) if name else None})
     return out

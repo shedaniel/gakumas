@@ -359,6 +359,18 @@ impl PyProduceMaster {
         Ok(Some(d.unbind()))
     }
 
+    #[pyo3(signature = (idol, heading, current, remaining, events))]
+    fn schedule_exam_kind(
+        &self,
+        idol: &str,
+        heading: &str,
+        current: Option<u32>,
+        remaining: Option<u32>,
+        events: BTreeMap<u32, String>,
+    ) -> Option<&'static str> {
+        self.inner.schedule_exam_kind(idol, heading, current, remaining, &events)
+    }
+
     #[pyo3(signature = (kind="final", idol=None, audition_id=None, battle_config_id=None))]
     fn exam_spec<'py>(
         &self,
@@ -1190,6 +1202,12 @@ pub fn produce_challenge_triggers<'py>(
     d.set_item("school_end", t.school_end)?;
     d.set_item("every3", t.every3)?;
     d.set_item("rival_mult", t.rival_mult(&loadout))?;
+    // A supported passive with zero hits is distinct from an unmodelled item.
+    d.set_item(
+        "has_exam_buff",
+        loadout.school_end_exam_buff.is_some() || loadout.every_3_cards_exam_buff.is_some(),
+    )?;
+    d.set_item("exam_effects", to_py_json(py, &t.exam_effects(&loadout))?)?;
     Ok(d.unbind())
 }
 

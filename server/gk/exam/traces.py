@@ -105,6 +105,8 @@ class Mirror:
         events, items, _ = stage_rules(config)
         sim.add_stage(s, events, items, types,
                       extra_draw=int(config.get("extra_draw") or 0), now=first_turn)
+        sim.seed_challenge(s, config, items, self.rng)
+        self.challenge = bool(config["rules"].get("challenge"))
 
     def observe_turn(self, row: dict, turn: int | None = None) -> None:
         """This turn's type and multiplier as the HUD shows them (the schedule read can miss a turn). The
@@ -171,6 +173,8 @@ class Mirror:
         if not statuses or st is None:
             return
         for name, (key, which) in STATUS.items():
+            if self.challenge and name not in st and key in ("focus", "impression", "motivation", "pct:score_boost"):
+                continue  # a clipped list is not evidence that a persistent gain expired
             v = read_value(st[name], which) if name in st else 0
             if v is None:
                 # Permanent/∞-turn turn-buffs (e.g. 不安/不調 with empty line on stages 23/26/27)

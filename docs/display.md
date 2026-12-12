@@ -288,6 +288,12 @@ On 2026-12-12, a stopped download after W12 SELECT led the new run to call the l
 
 The drink row moves between X11 and Android and compacts after a drink is used. Reusing a slot location can select a different drink. Testing the contour detector against four saved X11 lesson frames and one Android lesson frame found both held drinks in each. The Android midterm detail modal obscured the row. The modal itself shows the selected name and 使う or キャンセル, so read those labels before confirming.
 
+### Agitato Challenge and schedule reads (2026-12-12 JST)
+
+The 17:26–18:54 journal had 12 未対応 lines, two per affected handoff. The 19:13–20:01 window added six, including W4 re-entry at turns 4 and 5. All were the exact master descriptions of はつぼし手鏡（紫） and 初星名刺ケース（橙）. The 0.55 match of the cap header to 美鈴からの贈り物 was a separate OCR issue. At 18:00:43 and 18:43:53 the opening status rows and `sim_before` agreed at 集中 7 with 12% and 集中 13 with 15%. The Challenge cap accounts for at most eight of the latter 13. These observations verify the totals, not the origin of every point.
+
+The 18:00 ten-turn midterm was saved as `produce-final-1797066028`. The final preset replaced the correct T3/T5/T7 OCR and invented T9. At 18:43 the actual final had OCR 好調2タン and 集中+46, correctly replaced by 好調2ターン and 集中+4. No event produced a journal warning. Split older traces at final markers, since the 18:43 final shares the lesson file ending in 1797067443. Two early class confirmations in 082537 had week 1 with intervening card rewards. Segment 102424 opened on SELECT at week 2 after a guard stop. A confirmed class can therefore be lost by trusting just the week number or the current segment's last pick.
+
 ### Selected 授業 title flicker (2026-12-12)
 
 In Agitato W2 the highlight sometimes erased both 授業 and SELECT from OCR. The only central button left was the explanatory bubble containing を消費 and 選択肢. Its classification as an event choice triggered a blind-confirm guard block. Keeping the schedule context and waiting for SELECT allowed the live run to resume. At 19:24:27 the controller found the white frame enclosing the tile picture above SELECT even though the label was missing. Tapping that picture advanced the existing selection.

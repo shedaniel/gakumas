@@ -960,7 +960,10 @@ async def read_schedule(r: Run, turns_left: int) -> dict:
         (r.service.cfg.logs / "road-schedule.json").write_text(json.dumps(pages, ensure_ascii=False))
     except Exception:  # noqa: BLE001
         pass
-    return parse_schedule(pages)
+    schedule = parse_schedule(pages)
+    schedule["heading"] = " ".join(norm(e["text"]) for page in pages for e in page
+                                   if "試験" in e["text"] and "突破" in e["text"])
+    return schedule
 
 
 JUNK = re.compile(r"[→←↓↑口吕囗]")
@@ -1963,7 +1966,7 @@ class Mirror:
             if k in st:
                 if stacks := _pct_stacks(k):
                     s.pct[key] = stacks
-            else:
+            elif key != "score_boost" or not any(t is None for _, t in s.pct.get(key, ())):
                 s.pct.pop(key, None)
         for k, attr in (("不調", "bad"), ("不安", "anxiety")):
             if k in st:
@@ -3060,6 +3063,26 @@ def spec_gimmicks_map(battle_spec: dict | None) -> dict[int, str]:
     return {}
 
 
+def confirm_exam_spec(spec: dict, idol: str, schedule: dict, remaining: int | None) -> bool:
+    """Replace the handoff guess in place, before choosing a history key or any master rules."""
+    from gk.exam import produce_master
+
+    alternate = spec.pop("alternate_exam", None)
+    if not alternate:
+        return False
+    master = produce_master._rust_master()
+    if not hasattr(master, "schedule_exam_kind"):
+        return False
+    kind = master.schedule_exam_kind(
+        idol, schedule.get("heading", ""), schedule.get("current"), remaining,
+        {int(k): normalise(t) for k, t in schedule["events"].items()},
+    )
+    if kind != alternate["kind"]:
+        return False
+    spec.update(alternate)
+    return True
+
+
 def apply_battle_spec_gimmicks(config: dict, battle_spec: dict | None) -> tuple[dict, list[str]]:
     """Merge/substitute clean master `battle_spec["gimmicks"]` into `config["events"]` over garbled OCR events.
 
@@ -3535,6 +3558,21 @@ async def play_battle(
             perfect_score += seen_limit - known_limit
             battle_spec.update(lesson_limit_up=seen_limit, perfect_score=int(perfect_score))
             await r.step(f"lesson PERFECT {perfect_score:g} with +{seen_limit} from equipped Challenge items")
+    challenge = None
+    if battle_spec and "challenge_triggers" in battle_spec:
+        from gk.agent.slot20 import CHALLENGE_ITEMS
+
+        # The pile may recover equipped items on a resume. Keep their descriptions in
+        # the stage for replay and the console, including when this is only a lesson.
+        equipped = list(dict.fromkeys([*battle_spec.get("challenge_items", []), *items]))
+        equipped = [name for name in equipped if name in CHALLENGE_ITEMS]
+        if equipped:
+            challenge = {"items": equipped, "counts": battle_spec["challenge_triggers"]}
+            for name in equipped:
+                if name not in items:
+                    text = _lookup_item_text(name, r.service.cfg.data / "master" / "items.json")
+                    if text and not resolve.is_map_only(text):
+                        items[name] = text
     map_items = split_map_items(items)
     if map_items:
         await r.step("P items with produce-map effects only (left out of the battle): " + ", ".join(map_items))
@@ -3570,6 +3608,8 @@ async def play_battle(
         sched = {"current": 1, "pct": {}, "later": {}, "events": {}, "pass_rank": None}
     else:
         sched = await read_schedule(r, hud["turns_left"] or 18)
+        if battle_spec and confirm_exam_spec(battle_spec, r.args.get("idol") or "", sched, hud["turns_left"]):
+            await r.step(f"schedule corrected exam to {battle_spec['kind']} before applying master events")
     now = sched["current"] or 1
     if hud.get("lesson_dial"):
         from gk.agent.actions import Failed
@@ -3724,6 +3764,8 @@ async def play_battle(
             config["perfect_score"] = int(round(perfect_score))
     if drinks is not None:
         config["drinks"] = list(drinks)
+    if challenge:
+        config["challenge"] = challenge
     config = compile_stage(config)
     save_stage(r, config)
     for what in (config.get("rules") or {}).get("partial") or []:  # 未対応: the engine skips it, so plans ignore it
@@ -3745,6 +3787,7 @@ async def play_battle(
     m.s.turn = now
     st = await read_statuses(r)
     sim.add_stage(m.s, ev_rules, item_rules, types, extra_draw=1 if st and "応援" in st else 0, now=now)
+    sim.seed_challenge(m.s, config, item_rules, m.rng)
     save_stage(r, {"extra_draw": 1 if st and "応援" in st else 0})
     if resumed:
         await resume_from_trace(r, m, config, now, hud)

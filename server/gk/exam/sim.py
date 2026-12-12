@@ -790,6 +790,16 @@ def run(
     s._invalidate()
 
 
+def seed_challenge(s: State, config: dict, items, rng: random.Random) -> None:
+    """An already open battle skips turn-one effects in add_stage. Seed only its persistent
+    Challenge effects before status observations overwrite the estimates. A turn-zero
+    simulator instead runs these same item rules through begin()."""
+    if s.turn > 0 and not config.get("is_lesson"):
+        for index in config["rules"].get("challenge", {}):
+            if effects := items[int(index)]:
+                run(s, effects, rng)
+
+
 def apply(s: State, action: int, rng: random.Random) -> None:
     """Play card instance `action` from hand, use a P-drink (`DRINK_BASE - slot`), or REST."""
     s._flush()

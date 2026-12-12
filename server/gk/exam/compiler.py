@@ -16,7 +16,7 @@ from pathlib import Path
 from .customs import card_lines, describe
 from .effects import Unknown, _walk, load_entries, parse_card, parse_stage_text, zukan_path
 from .rulelang import (
-    apply_override, card_db, card_to_rule, render, rules_of, stage_source,
+    apply_override, card_db, card_to_rule, effects_of, item_db, render, rules_of, stage_source,
 )
 
 
@@ -312,6 +312,33 @@ def compile_custom(name: str, lines, db: dict | None = None) -> dict:
     return d
 
 
+def _challenge_rules(config: dict) -> dict[str, tuple[str, list[dict]]]:
+    """Only exact equipped descriptions can consume the map's trigger counts."""
+    context = config.get("challenge") or {}
+    counts = context.get("counts")
+    lesson = config.get("is_lesson")
+    if not lesson and not counts:
+        return {}  # no acquisition history on a cold exam attach
+    texts = {t if isinstance(t, str) else "".join(t) for t in config.get("items") or ()}
+    texts = {t for t in texts if "以降の試験開始時のみ" in t}
+    if not texts:
+        return {}
+    from . import produce_pick
+
+    db = item_db()
+    out = {}
+    # An archived lesson can establish the exam-only scope from the exact item
+    # description even if the old recorder did not save names or counters.
+    for name in context.get("items", db if lesson else ()):
+        text = "".join(db.get(name, {}).get("source_text") or ())
+        if text not in texts:
+            continue
+        projection = produce_pick.challenge_triggers([name], counts)
+        if projection.get("has_exam_buff"):
+            out[text] = (name, [] if lesson else projection["exam_effects"])
+    return out
+
+
 def compile_stage(config: dict, db: dict | None = None) -> dict:
     """The config with a `rules` section: per-turn events, P items and customised cards as rules.
 
@@ -324,8 +351,17 @@ def compile_stage(config: dict, db: dict | None = None) -> dict:
         events[str(t)], event_text[str(t)] = r, txt
         if st == "partial":
             partial.append(f"イベント T{t}: {text}")
+    challenge = _challenge_rules(config)
+    passives = {}
     for text in config.get("items") or []:
-        r, txt, st = compile_text(text)
+        key = "".join(text) if isinstance(text, list) else text
+        if projected := challenge.pop(key, None):
+            name, r = projected
+            passives[str(len(items))] = name
+            txt = render(effects_of(r)) if r else ("試験のみ" if config.get("is_lesson") else "未発動")
+            st = "ok"
+        else:
+            r, txt, st = compile_text(text)
         items.append(r)
         item_text.append(txt)
         if st == "partial":
@@ -341,6 +377,8 @@ def compile_stage(config: dict, db: dict | None = None) -> dict:
             partial.append(f"{name} (custom): {describe(value)}")
     rules = {"source": stage_source(config), "events": events, "event_text": event_text, "items": items,
              "item_text": item_text, "custom": custom, "partial": partial}
+    if passives:
+        rules["challenge"] = passives
     return {**config, "rules": rules}
 
 

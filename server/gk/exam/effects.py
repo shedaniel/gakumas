@@ -331,7 +331,7 @@ def normalise(line: str) -> str:
     # stray icon glyphs OCR'd as symbols
     s = re.sub(r"[🌸😊🌳®@?*?şû〜~`■□◆◇]", "", s)
     # an inline resource icon read as letters/katakana right before the resource name
-    s = re.sub(r"(^|[、,)])(?:M|G|C|ビジア?ル|(?:ボーカル)+|(?:ダンス)+)(?=集中|好調|好印象|やる気|元気|消費体力|固定|ターン追加|スキルカード|パラメータ|スコア|以降)", r"\1", s)
+    s = re.sub(r"(^|[、,)])(?:M|G|C|ビジュ?ア?ル|(?:ボーカル)+|(?:ダンス)+)(?=集中|好調|好印象|やる気|元気|消費体力|固定|ターン追加|スキルカード|パラメータ|スコア|以降)", r"\1", s)
     s = re.sub(r"(^|[、,)])(?:日|回|口|国|心|鸿)(?=集中|好調|好印象|やる気|元気|体力|気まぐれ|以降|消費体力|スキルカード|パラメータ|スコア|アクティブ|メンタル)", r"\1", s)
     # stray leading OCR icon glyphs before a condition / trigger start (never strip 非)
     s = re.sub(
@@ -369,7 +369,7 @@ def normalise(line: str) -> str:
     s = re.sub(r"(?<=[)）\d])[A-Za-z]+$", "", s)  # icon junk read as letters after the closing (…回) (WAIAIN)
     s = s.replace("∞ターン", "99ターン")  # for the rest of the stage
     s = re.sub(r"(発動|移動|生成|強化)[一-龯]{1,2}[三二一]?$", r"\1", s)  # icon junk after a closing verb (発動司三)
-    s = re.sub(r"(?<=[^、,の])[A-Za-z]?(?:ボーカル|ダンス|ビジュ?ア?ル)$", "", s)  # …with an icon letter (上昇Cビジュアル)
+    s = re.sub(r"(?<=[^、,の])[A-Za-z]?(?:ボーカル|ダンス|ビジュ?ア?ル)+$", "", s)  # …with an icon letter (上昇Cビジュアル)
     s = re.sub(r"(^|[、,])日[MGC]?(?=スコア|パラメータ|集中|好調|好印象|やる気|元気)", r"\1", s)  # an icon read as 日
     s = re.sub(r"(?<=上昇量)[MGC日](?=増加|減少)", "", s)  # …and inside the status name (スコア上昇量M増加)
     # the condition read into the middle of the effect (「スコア上昇量集中が25以上の場合、増加300%」)
@@ -396,6 +396,17 @@ def normalise(line: str) -> str:
     if m := re.fullmatch(r"([^、]+?(?:\d+倍|\+\d+|\d+ターン|\d+回))((?:集中|好調|絶好調|好印象|やる気|元気|体力|スコア)"
                          r"[^、]*の場合、)[三二一]?", s):
         s = m.group(2) + m.group(1)
+    # Saved schedule rows sometimes read the ban duration before the condition, or
+    # interleave the two lines. Require the whole condition and numeric effect.
+    s = re.sub(r"^(不可\(\d+ターン\))(直前に(?:メンタル|アクティブ)スキルカードを使用していた場合、"
+               r"(?:メンタル|アクティブ)スキルカード使用)$", r"\2\1", s)
+    s = re.sub(r"^(ターン追加)((?:やる気|好印象|集中|元気)が\d+以上の場合、)(\+\d+)$", r"\2\1\3", s)
+    s = s.replace("山札のー番下", "山札の一番下").replace("、タン追加+", "、ターン追加+")
+    s = re.sub(r"(^|、|すべての)日(?=(?:すべての)?低下状態回復)", r"\1", s)
+    s = s.replace("、ぐ元気増加無効", "、元気増加無効").replace("、の絶好調", "、絶好調")
+    s = re.sub(r"^(低下状態回復\d+)((?:集中|やる気|好印象|元気)が\d+以上の場合、)$", r"\2\1", s)
+    s = re.sub(r"(低下状態回復\d+|消費体力追加\d+|スキルカード使用数追加\+\d+)[自X]?三$", r"\1", s)
+    s = re.sub(r"スキルカー(\+\d+)ド使用数追加\1$", r"スキルカード使用数追加\1", s)
     s = s.strip("・, ")
     s = re.sub(r"(?<=[上下満])の場合$", "の場合、", s)
     return s

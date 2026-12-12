@@ -871,6 +871,51 @@ impl ProduceMaster {
         })
     }
 
+    /// Identify a live exam before applying master events. The schedule title is
+    /// direct evidence. Without it require two distinct matching rows, including
+    /// their offsets from the current turn. A short dial alone can be a late final.
+    pub fn schedule_exam_kind(
+        &self,
+        idol: &str,
+        heading: &str,
+        current: Option<u32>,
+        remaining: Option<u32>,
+        events: &BTreeMap<u32, String>,
+    ) -> Option<&'static str> {
+        match (heading.contains("中間試験"), heading.contains("最終試験")) {
+            (true, false) => return Some("midterm"),
+            (false, true) => return Some("final"),
+            _ => {}
+        }
+        let mut matched = None;
+        for kind in ["midterm", "final"] {
+            let exam = self.exam_spec(kind, Some(idol), None, None)?;
+            let now = match (current, remaining) {
+                (Some(n), Some(left)) if n.checked_add(left) != Some(exam.turns + 1) => continue,
+                (Some(n), _) => n,
+                (None, Some(left)) if left <= exam.turns => exam.turns + 1 - left,
+                _ => continue,
+            };
+            let hits = events
+                .iter()
+                .filter(|(offset, text)| {
+                    let turn = u64::from(now) + u64::from(**offset);
+                    exam.gimmicks.iter().any(|row| {
+                        row["turn"].as_u64() == Some(turn)
+                            && row["text"].as_str() == Some(text.as_str())
+                    })
+                })
+                .count();
+            if hits >= 2 {
+                if matched.is_some() {
+                    return None;
+                }
+                matched = Some(kind);
+            }
+        }
+        matched
+    }
+
     /// Return the `ExamSpec` for 中間試験 (`kind="midterm"`) or 最終試験 (`kind="final"`).
     pub fn exam_spec(
         &self,
