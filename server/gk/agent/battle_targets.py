@@ -15,13 +15,21 @@ def dial(frame: np.ndarray) -> tuple[int, int, int] | None:
     dark = cv2.inRange(hsv, (100, 60, 0), (135, 255, 130))
     _, _, stats, _ = cv2.connectedComponentsWithStats(dark)
     matches = []
+    ink = (frame.min(axis=2) > 210).astype(np.uint8)
+    glyphs = cv2.connectedComponentsWithStats(ink)[2][1:]
     for x, y, w, h, area in stats[1:]:
         if not (.09 * width < w < .18 * width and .8 * w < h < 1.25 * w
-                and .4 * w * h < area < .86 * w * h and x < w):
+                and .35 * w * h < area < .86 * w * h and x < w):
             continue
-        ink = frame[y+h//4:y+3*h//4, x+w//4:x+3*w//4].min(axis=2) > 210
-        if .02 < ink.mean() < .6:
-            matches.append((int(x+w//2), int(y+h//2), int(w)))
+        # A dark animation can join the dial to its heading. Centre on
+        # the white remaining-count glyphs inside the detected dark disc.
+        numbers = [(a + c/2, b + d/2) for a,b,c,d,fill in glyphs
+                   if .20*w < d < .42*w and .08*w < c < .37*w and fill > .15*c*d
+                   and abs(a+c/2 - (x+w/2)) < .23*w and abs(b+d/2 - (y+h/2)) < .20*w]
+        if 1 <= len(numbers) <= 2:
+            cx, cy = map(lambda group: round(sum(group)/len(group)), zip(*numbers))
+            if abs(cx-(x+w/2)) < .1*w:
+                matches.append((int(x+w//2), int(y+h//2) if abs(w-h) < .08*w else cy, int(w)))
     return matches[0] if len(matches) == 1 else None
 
 

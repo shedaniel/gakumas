@@ -1030,8 +1030,13 @@ def event_text(text: str) -> str:
 async def read_schedule(r: Run, turns_left: int) -> dict:
     from gk.agent.actions import Failed
 
-    dial = battle_targets.dial(await r.frame())
-    if not dial:
+    for _ in range(5):
+        frame = await r.frame()
+        dial = battle_targets.dial(frame)
+        if dial and battle_targets.hand_and_skip(frame) and not battle_targets.tooltip(frame):
+            break
+        await nap(r, .16)
+    else:
         raise Failed("could not locate the turn schedule dial")
     await r.poke(*dial[:2])
     # 0.9 s was too short on the loaded DMM / x11 box (2026-12-12): the popup was open a moment later

@@ -73,3 +73,15 @@ def test_status_overlay_requires_circle_and_status_lines(name, expected):
     view = shop_resume.scene(path)
     frame = cv2.imread(str(path.with_suffix(".jpg")))
     assert bool(road.status_overlay_close(view, frame)) == expected
+
+
+@pytest.mark.parametrize("name,visible", [("w10prep", True), ("w10schedule", True),
+                                         ("w10t2", True), ("w10t4dial", True),
+                                         ("w10stop", False), ("w10t4now", False), ("w7t7", False)])
+def test_exam_dial_with_varying_stage_background(name, visible):
+    from gk.agent import battle_targets
+    path = Path(__file__).resolve().parents[3] / f"data/produce/reviews/20261212-reopen-{name}.jpg"
+    if not path.is_file():
+        pytest.skip("requires W10 and W7 captures")
+    frame = cv2.imread(str(path))
+    assert bool(battle_targets.exam_regions(frame)) == visible

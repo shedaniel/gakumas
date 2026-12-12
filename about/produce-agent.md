@@ -18,7 +18,7 @@ Live → Produce groups repeated screen checks into one Wait row with the step r
 
 ## State-machine controller (`produce.py` + `gk-produce::screen`)
 
-An interrupted exam can resume from its latest checkpoint. The controller verifies which exam is active from the turn schedule and rechecks the current hand, HP and score before play.
+An interrupted exam can resume from its latest checkpoint. The controller verifies which exam is active from the turn schedule and rechecks the current hand, HP and score before play. It can wait through brief animation changes that obscure the turn counter.
 
 An interrupted lesson can resume from the latest matching stopped run. The agent carries over the week and lesson choice, checks the SP symbol and computes the total target from the lesson rules and equipped Challenge items. It reads the hand and remaining drinks again before choosing a play. It can reuse the starting deck when the current hand, turn, HP, shield and score agree with the saved battle. If a selected card blends into the background, the controller checks its name and SELECT label together.
 
