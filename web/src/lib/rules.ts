@@ -205,6 +205,8 @@ export function n(v: number | undefined | null): string {
 
 /** A P item's compiled entry (rules/items.json). */
 export const ItemRule = z.looseObject({
+  icon: z.string().nullish(),
+  upgraded: z.boolean().nullish(),
   plan: z.string().nullish(),
   rarity: z.string().nullish(),
   rules: RuleList,
@@ -217,19 +219,20 @@ export type ItemRule = z.infer<typeof ItemRule>;
 export const RuleDb = z.object({
   cards: z.record(z.string(), CardRule).catch({}),
   items: z.record(z.string(), ItemRule).catch({}),
+  drinks: z.record(z.string(), ItemRule).catch({}),
 });
 export type RuleDb = z.infer<typeof RuleDb>;
 
 let ruleDb: Promise<RuleDb> | null = null;
 
-/** The compiled card and P item rules (`GET /api/exam/rules`), fetched once per page load. */
+/** The compiled card, P item and P drink rules (`GET /api/exam/rules`), fetched once per page load. */
 export function loadRuleDb(): Promise<RuleDb> {
   ruleDb ??= fetch("/api/exam/rules", { cache: "no-cache" })
     .then((r) => (r.ok ? r.json() : { cards: {}, items: {} }))
     .then((d) => RuleDb.parse(d))
     .catch(() => {
       ruleDb = null;
-      return { cards: {}, items: {} };
+      return { cards: {}, items: {}, drinks: {} };
     });
   return ruleDb;
 }

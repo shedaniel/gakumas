@@ -1,12 +1,10 @@
+import { ProduceInventory } from "@/components/Inventory";
 import {
   Activity,
   CloudOff,
   Compass,
-  CupSoda,
-  FlaskConical,
   Heart,
   History,
-  Layers,
   Loader2,
   PanelLeft,
   Play,
@@ -544,14 +542,6 @@ function RunDetailBody({ detail, exam }: { detail: ProduceRunDetail; exam: ExamL
     return { blockedEntries: blocked, allowedEntries: allowed };
   }, [snapshot.guard_audit, snapshot.guard_block, timeline]);
 
-  const deckCounts = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const card of snapshot.deck) {
-      map.set(card, (map.get(card) ?? 0) + 1);
-    }
-    return [...map.entries()];
-  }, [snapshot.deck]);
-
   const staminaPct =
     summary.stamina != null && summary.max_stamina && summary.max_stamina > 0
       ? Math.min(100, Math.max(0, Math.round((summary.stamina / summary.max_stamina) * 100)))
@@ -603,93 +593,7 @@ function RunDetailBody({ detail, exam }: { detail: ProduceRunDetail; exam: ExamL
         <ProduceStopNotice status={summary.status} events={timeline} />
         <ProduceDecisions events={timeline} exam={exam} />
 
-        {/* Deck & P-Drinks */}
-        <Panel
-          id="produce.deck"
-          title="Deck & P-Drinks"
-          icon={<Layers />}
-          summary={
-            <span className="tabular-nums">
-              {snapshot.deck.length} cards · {snapshot.drinks.length} drinks
-            </span>
-          }
-        >
-          <div className="flex flex-col gap-3">
-            <div>
-              <div className="mb-1.5 flex items-center justify-between text-xs text-muted-foreground">
-                <span>Deck</span>
-                <span className="tabular-nums">{snapshot.deck.length}</span>
-              </div>
-              {deckCounts.length === 0 ? (
-                <div className="text-xs text-muted-foreground">—</div>
-              ) : (
-                <div className="flex flex-wrap gap-1.5">
-                  {deckCounts.map(([name, count]) => {
-                    const upgraded = name.endsWith("+");
-                    return (
-                      <Badge
-                        key={name}
-                        variant="outline"
-                        className={cn(
-                          "h-6 gap-1 px-2 text-xs font-normal",
-                          upgraded && "border-primary/40 bg-primary-soft/60 text-primary font-medium",
-                        )}
-                      >
-                        <span>{name}</span>
-                        {count > 1 && (
-                          <span className="text-[11px] opacity-75 tabular-nums">×{count}</span>
-                        )}
-                      </Badge>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            <div>
-              <div className="mb-1.5 flex items-center justify-between text-xs text-muted-foreground">
-                <span className="inline-flex items-center gap-1">
-                  <CupSoda className="size-3.5" />
-                  P-Drinks
-                </span>
-                <span className="tabular-nums">{snapshot.drinks.length}</span>
-              </div>
-              {snapshot.drinks.length === 0 ? (
-                <div className="text-xs text-muted-foreground">None</div>
-              ) : (
-                <div className="flex flex-wrap gap-1.5">
-                  {snapshot.drinks.map((drink, i) => (
-                    <Badge
-                      key={`${drink}-${i}`}
-                      className="h-6 border-transparent bg-secondary px-2 text-xs font-medium text-foreground"
-                    >
-                      {drink}
-                    </Badge>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {snapshot.items.length > 0 && (
-              <div>
-                <div className="mb-1.5 flex items-center justify-between text-xs text-muted-foreground">
-                  <span className="inline-flex items-center gap-1">
-                    <FlaskConical className="size-3.5" />
-                    P-Items
-                  </span>
-                  <span className="tabular-nums">{snapshot.items.length}</span>
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {snapshot.items.map((item, i) => (
-                    <Badge key={`${item}-${i}`} variant="outline" className="h-6 px-2 text-xs font-normal">
-                      {item}
-                    </Badge>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-        </Panel>
+        <ProduceInventory run={snapshot} exam={exam} />
 
         {/* Guard Audit */}
         <Panel

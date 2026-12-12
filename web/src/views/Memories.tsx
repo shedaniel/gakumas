@@ -32,15 +32,14 @@ import {
   imageUrl,
   splitKey,
   useFetched,
-  useZukanIndex,
   type Dist,
   type MemCard,
   type Memory,
   type Read,
   type SetRow,
   type StageRanking,
-  type ZukanIndex,
 } from "@/lib/memories";
+import { useZukanIndex, type ZukanIndex } from "@/lib/catalogue";
 import { useStatusCatalogue } from "@/lib/statuses";
 import { useStored, useStoredLayout } from "@/lib/storage";
 import { useMedia } from "@/lib/useMedia";

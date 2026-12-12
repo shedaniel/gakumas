@@ -1,15 +1,15 @@
 import { CircleAlert, Flag, Layers, Package, ScrollText } from "lucide-react";
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Empty, Panel } from "@/components/common";
-import { CardPreview, HandList, ItemList, StatusStrip, StatusTags, fmt } from "@/components/ExamBoard";
+import { CardPreview, HandList, StatusStrip, StatusTags, fmt } from "@/components/ExamBoard";
 import { ScoreTimeline } from "@/components/ExamTimeline";
 import { CardIcon, MultFields, TYPE_BG, TYPE_LABEL, TYPE_TEXT } from "@/components/ExamSetup";
-import { RuleBody, RuleCard, WithSource } from "@/components/RuleView";
+import { RuleBody, WithSource } from "@/components/RuleView";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { TURN_TYPES, turnType, type Action, type ExamView, type Ranking, type StagePatch } from "@/lib/exam";
-import { loadRuleDb, type RuleDb } from "@/lib/rules";
+import { InventoryList, StageItems } from "@/components/Inventory";
 import { cn } from "@/lib/utils";
 
 /*
@@ -213,19 +213,6 @@ export function BattleBoard({
   );
 }
 
-/** The rule DB once loaded, for pile hovers. */
-function useRuleDb(): RuleDb | null {
-  const [db, setDb] = useState<RuleDb | null>(null);
-  useEffect(() => {
-    let live = true;
-    void loadRuleDb().then((d) => live && setDb(d));
-    return () => {
-      live = false;
-    };
-  }, []);
-  return db;
-}
-
 const TURN_DOT: Record<string, string> = { vo: "bg-vo", da: "bg-da", vi: "bg-vi" };
 
 export type SideSection = "items" | "events" | "log" | "piles";
@@ -236,7 +223,6 @@ export type SideSection = "items" | "events" | "log" | "piles";
  * scrolling to the parent.
  */
 export function BattleSide({ view, sections = ["items", "events", "log", "piles"], scroll = true }: { view: ExamView; sections?: SideSection[]; scroll?: boolean }) {
-  const db = useRuleDb();
   const icons = useMemo(() => new Map(view.hand.map((c) => [c.name, c.icon])), [view.hand]);
   const piles: [string, string[]][] = [
     ["山札", view.deck],
@@ -249,7 +235,7 @@ export function BattleSide({ view, sections = ["items", "events", "log", "piles"
     <Scroller scroll={scroll}>
       {sections.includes("items") && view.items.length > 0 && (
         <Panel id="exam.items" title="Pアイテム" icon={<Package />} summary={view.items.length}>
-          <ItemList items={view.items} />
+          <StageItems items={view.items} />
         </Panel>
       )}
       {sections.includes("events") && view.events_ahead.length > 0 && (
@@ -305,32 +291,7 @@ export function BattleSide({ view, sections = ["items", "events", "log", "piles"
       )}
       {sections.includes("piles") && piles.map(([title, pile]) => (
         <Panel key={title} id={`exam.pile.${title}`} title={title} icon={<Layers />} summary={pile.length} defaultOpen={title === "山札"}>
-          {pile.length ? (
-            <div className="flex flex-col">
-              {pile.map((n, i) => {
-                const rule = db?.cards[n];
-                const row = (
-                  <div className="flex h-7 cursor-default items-center gap-2 rounded px-1 text-xs hover:bg-accent/60">
-                    <CardIcon src={icons.get(n) ?? (rule?.icon ? `/zukan/${rule.icon}` : null)} name={n} className="size-5" />
-                    <span className="min-w-0 truncate">{n}</span>
-                  </div>
-                );
-                return rule ? (
-                  <HoverCard key={i} openDelay={300} closeDelay={50}>
-                    <HoverCardTrigger asChild>{row}</HoverCardTrigger>
-                    <HoverCardContent side="left" className="w-80 p-3">
-                      <div className="mb-2 text-[13px] font-semibold">{n}</div>
-                      <RuleCard card={rule} />
-                    </HoverCardContent>
-                  </HoverCard>
-                ) : (
-                  <div key={i}>{row}</div>
-                );
-              })}
-            </div>
-          ) : (
-            <Empty icon={Layers}>Empty</Empty>
-          )}
+          <InventoryList kind="card" names={pile} pileIcons={icons} />
         </Panel>
       ))}
     </Scroller>

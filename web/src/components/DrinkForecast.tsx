@@ -2,13 +2,17 @@ import { useState } from "react";
 import { ChevronDown, CupSoda, Info } from "lucide-react";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import type { DrinkForecast as Forecast } from "@/lib/produceDecision";
+import { InventoryRow, useInventory } from "@/components/Inventory";
+import { drinkUsed } from "@/lib/inventory";
+import type { ExamLive } from "@/lib/exam";
 import { cn } from "@/lib/utils";
 
 const explanation = "Keep value adjusts the estimated exam gain for possible replacement. Both use lesson stat points.";
 const value = new Intl.NumberFormat("en", { maximumFractionDigits: 2, signDisplay: "exceptZero" });
 
 /** Keep the starting slots visible even after a drink has been consumed. */
-export function DrinkForecast({ forecast }: { forecast: Forecast }) {
+export function DrinkForecast({ forecast, history = [] }: { forecast: Forecast; history?: ExamLive["history"] }) {
+  const catalogue = useInventory();
   const [details, setDetails] = useState(false);
   const [help, setHelp] = useState(false);
   return (
@@ -38,12 +42,10 @@ export function DrinkForecast({ forecast }: { forecast: Forecast }) {
       </div>
       <ol className="divide-y px-2">
         {forecast.slots.map((slot, i) => (
-          <li key={i} className="py-1">
-            <div className="flex items-baseline gap-1.5">
-              <span className="text-muted-foreground">{i + 1}</span>
-              <span className="mr-auto min-w-0 [overflow-wrap:anywhere]">{slot.name}</span>
-              <strong className="font-semibold">{value.format(slot.keepValue)}</strong>
-            </div>
+          <li key={i + ":" + slot.name} className="py-0.5">
+            <InventoryRow catalogue={catalogue} kind="drink" name={slot.name} slot={i}
+              used={drinkUsed(history, i, slot.name)}
+              trailing={<strong className="font-semibold">{value.format(slot.keepValue)}</strong>} />
             {details && <div className="flex flex-wrap justify-between gap-x-2 text-[11px] text-muted-foreground">
               <span>Exam value {value.format(slot.examValue)}</span>
               <span>Replacement chance {Math.round(slot.replacement * 100)}%</span>

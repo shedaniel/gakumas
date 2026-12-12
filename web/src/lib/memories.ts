@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import { z } from "zod";
-import { Zukan, type ZukanEntry } from "@/lib/proto";
 
 /**
  * Client for the memory routes (`/api/memories*`, `server/gk/gateway/memweb.py`; docs/architecture.md, Console):
@@ -188,41 +187,6 @@ export const idolUrl = (idol: string) => `/api/memories/${encodeURIComponent(ido
 /** A catalogue path under road/ (`memories/<idol>/<key>.png`) as a URL; `#` and `?` in keys are escaped. */
 export const imageUrl = (rel: string, v?: number | null) =>
   `/road/${rel.split("/").map(encodeURIComponent).join("/")}${v ? `?v=${v}` : ""}`;
-
-export type ZukanIndex = { cards: Map<number, ZukanEntry>; items: Map<number, ZukanEntry>; byName: Map<string, ZukanEntry>; v: string };
-
-let zukanIndex: Promise<ZukanIndex | null> | null = null;
-
-/** The P図鑑 catalogue indexed by id (cards, items) and card name, fetched once per page. null without a scrape. */
-export function useZukanIndex(): ZukanIndex | null {
-  const [idx, setIdx] = useState<ZukanIndex | null>(null);
-  useEffect(() => {
-    zukanIndex ??= fetch("/api/zukan", { cache: "no-cache" })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => {
-        if (!d) return null;
-        const z = Zukan.parse(d);
-        const byName = new Map<string, ZukanEntry>();
-        for (const e of z.kinds.card) if (!byName.has(e.name)) byName.set(e.name, e);
-        return {
-          cards: new Map(z.kinds.card.map((e) => [e.id, e])),
-          items: new Map(z.kinds.item.map((e) => [e.id, e])),
-          byName,
-          v: `?v=${z.updated}`,
-        };
-      })
-      .catch(() => {
-        zukanIndex = null;
-        return null;
-      });
-    let live = true;
-    void zukanIndex.then((x) => live && setIdx(x));
-    return () => {
-      live = false;
-    };
-  }, []);
-  return idx;
-}
 
 /** `Main + Sub + …` → [Main, Sub, …]. */
 export const splitKey = (key: string) => key.split(" + ").map((s) => s.trim()).filter(Boolean);

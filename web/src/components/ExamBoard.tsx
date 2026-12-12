@@ -1,11 +1,11 @@
-import { Crown, LoaderCircle, Package, Play, Zap } from "lucide-react";
+import { Crown, LoaderCircle, Play, Zap } from "lucide-react";
 import type { ReactNode } from "react";
 import { CardIcon } from "@/components/ExamSetup";
-import { CostPill, LimitPill, RuleBody, RuleCard, StatusChip, WithSource } from "@/components/RuleView";
+import { CostPill, RuleCard, StatusChip } from "@/components/RuleView";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { Action, ExamView, HandCard, Ranking } from "@/lib/exam";
-import { CARD_TYPE, FLAG, STANCE, type StageItem, TURN_SHORT, TURN_STATUS, buffInfo, isStatus, n, statusLabel } from "@/lib/rules";
+import { CARD_TYPE, FLAG, STANCE, TURN_SHORT, TURN_STATUS, buffInfo, isStatus, n, statusLabel } from "@/lib/rules";
 import { cn } from "@/lib/utils";
 
 /**
@@ -402,38 +402,6 @@ export function CardPreview({ card }: { card: HandCard }) {
           </ul>
         )}
       </div>
-    </div>
-  );
-}
-
-function limits(it: StageItem): (number | null)[] {
-  return it.rules.flatMap((r) => (r.do === "trigger" && r.limit != null ? [r.limit] : []));
-}
-
-/** The stage's P items as inspector rows: icon, name, uses left, then the rule. */
-export function ItemList({ items }: { items: StageItem[] }) {
-  return (
-    <div className="flex flex-col divide-y">
-      {items.map((it, i) => {
-        const lim = limits(it);
-        const spent = it.uses_left.length > 0 && it.uses_left.every((x) => x === 0);
-        return (
-          <div key={i} className={cn("flex flex-col gap-1.5 py-2 first:pt-0 last:pb-0", spent && "opacity-50")}>
-            <div className="flex items-center gap-2">
-              {it.icon ? (
-                <CardIcon src={it.icon} name={it.name ?? ""} className="size-6" />
-              ) : (
-                <Package className="size-5 text-muted-foreground" />
-              )}
-              <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{it.name ?? "Pアイテム"}</span>
-              {it.uses_left.length === 1 && <LimitPill limit={lim[0]} left={it.uses_left[0]} />}
-            </div>
-            <WithSource source={[it.text]} ruleText={it.rule_text}>
-              <RuleBody rules={it.rules} left={it.uses_left.length > 1 ? it.uses_left : undefined} />
-            </WithSource>
-          </div>
-        );
-      })}
     </div>
   );
 }

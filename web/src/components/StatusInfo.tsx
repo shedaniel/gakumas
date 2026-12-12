@@ -1,5 +1,5 @@
 import { Cpu, ExternalLink } from "lucide-react";
-import { useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useId, useRef, useState, type ReactNode } from "react";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { ENGINE, FALLBACK, type StatusEntry, type StatusVals, useStatusCatalogue } from "@/lib/statuses";
 import { n } from "@/lib/rules";
@@ -10,6 +10,9 @@ import { cn } from "@/lib/utils";
  * through these: the icon replaces the dot when the catalogue has one, and hovering (or tapping, on
  * touch) shows the game's own explanation, the values it has now and how the engine models it.
  */
+
+// Only opt in inside pinned previews. Other chips may already be inside a button.
+export const KeyboardStatusHints = createContext(false);
 
 /** The status icon, sized to the text (1.15em); `fallback` when there is none. */
 export function StatusIcon({ entry, fallback, className }: { entry: StatusEntry | undefined; fallback?: ReactNode; className?: string }) {
@@ -63,6 +66,8 @@ export function StatusHover({ name, vals = {}, detail, children }: { name: strin
   const { byName, page } = useStatusCatalogue();
   const [open, setOpen] = useState(false);
   const touch = useRef(false);
+  const keyboard = useContext(KeyboardStatusHints);
+  const hintId = useId();
   const entry = name ? byName.get(name) : undefined;
   const fallback = name ? FALLBACK[name] : undefined;
   const engine = name ? ENGINE[name] : undefined;
@@ -72,7 +77,9 @@ export function StatusHover({ name, vals = {}, detail, children }: { name: strin
     <HoverCard open={open} onOpenChange={setOpen} openDelay={250} closeDelay={80}>
       <HoverCardTrigger asChild>
         <span
-          className="cursor-help rounded-sm decoration-muted-foreground/50 decoration-dotted underline-offset-2 hover:underline"
+          tabIndex={keyboard ? 0 : undefined}
+          aria-describedby={keyboard && open ? hintId : undefined}
+          className="cursor-help rounded-sm decoration-muted-foreground/50 decoration-dotted underline-offset-2 hover:bg-accent hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
           onPointerDown={(e) => {
             touch.current = e.pointerType !== "mouse";
           }}
@@ -86,7 +93,7 @@ export function StatusHover({ name, vals = {}, detail, children }: { name: strin
           {children}
         </span>
       </HoverCardTrigger>
-      <HoverCardContent side="top" className="flex w-72 flex-col gap-2 p-3 text-[13px] leading-relaxed" onClick={(e) => e.stopPropagation()}>
+      <HoverCardContent id={hintId} side="top" collisionPadding={8} className="flex max-h-(--radix-hover-card-content-available-height) w-72 max-w-[calc(100vw-1rem)] flex-col overflow-y-auto gap-2 p-3 text-[13px] leading-relaxed" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center gap-2">
           {entry?.iconUrl && <img src={entry.iconUrl} alt="" aria-hidden className="size-7 shrink-0" />}
           <span className={cn("font-medium", entry?.bad && "text-destructive")}>{name}</span>

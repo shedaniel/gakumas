@@ -204,7 +204,7 @@ export function ProduceDecisions({ events, exam, current }: {
         </SelectContent>
       </Select>
       {entry.rows.length > 0 && <Scores key={entry.id} entry={entry} />}
-      {entry.forecast && <DrinkForecast key={"forecast-" + entry.id} forecast={entry.forecast} />}
+      {entry.forecast && <DrinkForecast key={"forecast-" + entry.id} forecast={entry.forecast} history={entry === battle ? exam?.history : undefined} />}
     </section>
   );
 }

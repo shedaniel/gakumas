@@ -4,13 +4,13 @@ import { BattleBoard, BattleSide } from "@/components/BattleBoard";
 import { Empty, StatusBadge, type Tone } from "@/components/common";
 import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { toAction, type Action, type ExamLive } from "@/lib/exam";
 import { DrinkForecast } from "@/components/DrinkForecast";
 import { battleComparison } from "@/lib/produceDecision";
 import { Scores } from "@/components/ProduceDecisions";
 import type { ProduceLive } from "@/lib/produce";
-import { cn } from "@/lib/utils";
+import { InventoryList } from "@/components/Inventory";
+import { spentSlots } from "@/lib/inventory";
 
 const resultTone = (r: string): Tone => (r === "合格" ? "ok" : r === "不合格" || r === "failed" ? "warn" : "muted");
 const sourceLabel = (s: string) => (s === "road" ? "Road" : s === "produce" ? "Produce" : s);
@@ -55,7 +55,8 @@ function classifyBattleKind(stage: string | number | null | undefined, produce: 
 }
 
 /** Compact produce run context shown above the battle board during an active produce run. */
-function ProduceContextStrip({ produce, stage }: { produce: ProduceLive; stage: string | number | null | undefined }) {
+function ProduceContextStrip({ produce, live }: { produce: ProduceLive; live: ExamLive }) {
+  const used = spentSlots(produce.drinks, produce.in_battle ? live : null);
   const examPhase = produce.week <= produce.midterm_week ? "中間" : "最終";
   const weeksToExam =
     produce.weeks_to_exam != null
@@ -65,7 +66,7 @@ function ProduceContextStrip({ produce, stage }: { produce: ProduceLive; stage: 
         : Math.max(0, produce.total_weeks - produce.week);
 
   const planParts = [produce.plan, produce.specialty].filter((s) => s && s.trim());
-  const battleKind = classifyBattleKind(stage, produce);
+  const battleKind = classifyBattleKind(live.stage, produce);
   const runLabel = scenarioLabel(produce.scenario, produce.difficulty);
 
   return (
@@ -128,44 +129,19 @@ function ProduceContextStrip({ produce, stage }: { produce: ProduceLive; stage: 
           {produce.items.length > 0 && (
             <div className="flex flex-wrap items-center gap-1">
               <Gem className="size-3 shrink-0 text-muted-foreground" />
-              {produce.items.map((item, idx) => (
-                <Badge key={`${item}-${idx}`} variant="outline" className="h-4.5 px-1.5 text-[10px] font-normal">
-                  {item}
-                </Badge>
-              ))}
+              <span className="text-[11px] text-muted-foreground tabular-nums">{produce.items.length}</span>
+              <InventoryList kind="item" names={produce.items} compact />
             </div>
           )}
           {produce.drinks.length > 0 && (
             <div className="flex flex-wrap items-center gap-1">
               <CupSoda className="size-3 shrink-0 text-muted-foreground" />
-              {produce.drinks.map((drink, idx) => (
-                <span
-                  key={`${drink}-${idx}`}
-                  className={cn(
-                    "inline-flex h-4.5 items-center rounded-md border px-1.5 text-[10px]",
-                    battleKind === "lesson"
-                      ? "border-dashed bg-secondary/40 text-muted-foreground"
-                      : battleKind === "exam"
-                        ? "border-primary/40 bg-primary-soft/60 font-medium text-foreground"
-                        : "bg-background text-foreground",
-                  )}
-                >
-                  {drink}
-                </span>
-              ))}
+              <span className="text-[11px] text-muted-foreground tabular-nums">{used.filter(u => !u).length}/3</span>
+              <InventoryList kind="drink" names={produce.drinks} compact used={used} />
               {battleKind && (
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <span>
-                      <StatusBadge tone={battleKind === "exam" ? "info" : "muted"}>
-                        {battleKind === "exam" ? "使用可" : "温存"}
-                      </StatusBadge>
-                    </span>
-                  </TooltipTrigger>
-                  <TooltipContent>
-                    {battleKind === "exam" ? "試験中はPドリンク使用可" : "レッスン中はPドリンク温存"}
-                  </TooltipContent>
-                </Tooltip>
+                <StatusBadge tone={battleKind === "exam" ? "info" : "muted"}>
+                  {battleKind === "exam" ? "試験" : "レッスン"}
+                </StatusBadge>
               )}
             </div>
           )}
@@ -235,9 +211,9 @@ export function LiveBattle({ live, produce }: { live: ExamLive | null; produce?:
       </div>
       {view ? (
         <ScrollArea className="min-h-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:!block">
-          {showProduce && produce && <ProduceContextStrip produce={produce} stage={live?.stage} />}
+          {showProduce && produce && live && <ProduceContextStrip produce={produce} live={live} />}
           {showMoves && <div className="border-b p-3"><Scores entry={comparison} /></div>}
-          {forecast && <div className="border-b px-3 py-2"><DrinkForecast forecast={forecast} /></div>}
+          {forecast && <div className="border-b px-3 py-2"><DrinkForecast forecast={forecast} history={live?.history} /></div>}
           <BattleBoard
             view={view}
             ranking={showMoves ? null : ranking}
@@ -250,7 +226,7 @@ export function LiveBattle({ live, produce }: { live: ExamLive | null; produce?:
             yFloor={yFloor}
           />
           <div className="border-t">
-            <BattleSide view={view} sections={["items", "events", "log"]} scroll={false} />
+            <BattleSide view={view} scroll={false} />
           </div>
         </ScrollArea>
       ) : (

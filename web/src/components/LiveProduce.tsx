@@ -1,9 +1,7 @@
+import { ProduceInventory } from "@/components/Inventory";
 import {
-  CupSoda,
-  Gem,
   Heart,
   History,
-  Layers,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
@@ -22,7 +20,6 @@ import { ProduceDecisions, ProduceStopNotice } from "@/components/ProduceDecisio
 import { cn } from "@/lib/utils";
 
 const STAT_CAP = 3000;
-const DRINK_SLOTS = 3;
 
 const fmtDelta = (n: number) => (n > 0 ? `+${n.toFixed(1)}` : n < 0 ? `−${Math.abs(n).toFixed(1)}` : "±0.0");
 
@@ -121,14 +118,6 @@ export function LiveProduce({
   hideHeader?: boolean;
 }) {
   const pill = live ? statusPill(live.status, live.active, live.dry_run) : { label: "idle", tone: "muted" as Tone };
-
-  const deckCounts = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const card of live?.deck ?? []) {
-      map.set(card, (map.get(card) ?? 0) + 1);
-    }
-    return [...map.entries()];
-  }, [live?.deck]);
 
   // Recent bus entries omit the options. Refresh the saved comparisons on a new scored
   // step, not on every popup. The current full recommendation fills the gap while loading.
@@ -383,88 +372,7 @@ export function LiveProduce({
           exam={live.active && live.in_battle ? exam : null}
         />
 
-        {/* Held P-Drinks (3 slots) */}
-        <div className="flex flex-col gap-1.5 border-b px-3 py-2">
-          <div className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">
-            <CupSoda className="size-3" />
-            <span>P-Drinks</span>
-            <span className="ml-auto font-normal tabular-nums">
-              {live.drinks.length}/{DRINK_SLOTS}
-            </span>
-          </div>
-          <div className="grid grid-cols-3 gap-1.5">
-            {Array.from({ length: DRINK_SLOTS }, (_, i) => {
-              const drink = live.drinks[i] ?? null;
-              return (
-                <div
-                  key={i}
-                  title={drink ?? undefined}
-                  className={cn(
-                    "truncate rounded-md border px-2 py-1 text-[11px]",
-                    drink
-                      ? "bg-background font-medium text-foreground"
-                      : "border-dashed bg-stripe/50 text-muted-foreground",
-                  )}
-                >
-                  {drink ?? "—"}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* P-Items */}
-        {live.items.length > 0 && (
-          <Panel
-            id="live.produce.items"
-            title="P-Items"
-            icon={<Gem className="size-3.5" />}
-            summary={<span className="tabular-nums">{live.items.length}</span>}
-            defaultOpen={live.items.length <= 6}
-          >
-            <div className="flex flex-wrap gap-1 px-3 py-2">
-              {live.items.map((item, idx) => (
-                <Badge key={`${item}-${idx}`} variant="outline" className="h-5 px-1.5 text-[11px] font-normal">
-                  {item}
-                </Badge>
-              ))}
-            </div>
-          </Panel>
-        )}
-
-        {/* Deck */}
-        <Panel
-          id="live.produce.deck"
-          title="Deck"
-          icon={<Layers className="size-3.5" />}
-          summary={<span className="tabular-nums">{live.deck.length}</span>}
-          defaultOpen={false}
-        >
-          {deckCounts.length > 0 ? (
-            <div className="flex flex-wrap gap-1 px-3 py-2">
-              {deckCounts.map(([card, count]) => {
-                const upgraded = card.endsWith("+");
-                return (
-                  <span
-                    key={card}
-                    className={cn(
-                      "inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px]",
-                      upgraded
-                        ? "border-primary/40 bg-primary-soft/50 text-primary"
-                        : "bg-background text-foreground",
-                    )}
-                  >
-                    <Layers className="size-2.5 shrink-0 opacity-60" />
-                    <span className="max-w-[160px] truncate">{card}</span>
-                    {count > 1 && <span className="text-[10px] text-muted-foreground tabular-nums">×{count}</span>}
-                  </span>
-                );
-              })}
-            </div>
-          ) : (
-            <div className="px-3 py-2 text-xs text-muted-foreground">Empty deck</div>
-          )}
-        </Panel>
+        <ProduceInventory run={live} live exam={live.active && live.in_battle ? exam : null} />
 
         {/* Recent Decision Log */}
         <Panel

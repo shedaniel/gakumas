@@ -116,8 +116,8 @@ function Plain({ children }: { children: ReactNode }) {
 /** Things that are not statuses (draws, plays, flags): plain text, an optional muted icon. */
 function Tag({ icon: Icon, children, className }: { icon?: LucideIcon; children: ReactNode; className?: string }) {
   return (
-    <span className={cn(chip, className)}>
-      {Icon && <Icon className="size-3 text-muted-foreground" />}
+    <span className={cn("inline-flex min-w-0 items-center gap-1 wrap-anywhere", className)}>
+      {Icon && <Icon className="size-3 shrink-0 text-muted-foreground" />}
       <span>{children}</span>
     </span>
   );
@@ -674,7 +674,7 @@ export function RuleBody({ rules, left }: { rules: Rule[]; left?: (number | null
         ) : (
           <Row key={i}>
             {g.map((r, j) => (
-              <span key={j} className="inline-flex items-center gap-1">
+              <span key={j} className="inline-flex max-w-full flex-wrap items-center gap-1">
                 <Atom r={r} />
               </span>
             ))}
@@ -711,6 +711,7 @@ export function WithSource({ source, ruleText, children }: { source: string[]; r
         ).map(([m, l]) => (
           <button
             key={m}
+            aria-pressed={mode === m}
             onClick={(e) => {
               e.stopPropagation();
               setMode(m);

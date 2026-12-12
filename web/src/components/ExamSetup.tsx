@@ -47,8 +47,9 @@ export const EMPTY_STAGE: StageConfig = {
 
 /** Card icon, or a lettered square when the catalogue has none. */
 export function CardIcon({ src, name, className }: { src?: string | null; name: string; className?: string }) {
-  return src ? (
-    <img src={src} alt="" draggable={false} loading="lazy" className={cn("shrink-0 rounded-sm bg-muted object-cover", className)} />
+  const [failed, setFailed] = useState<string>();
+  return src && src !== failed ? (
+    <img src={src} onError={() => setFailed(src)} alt="" draggable={false} loading="lazy" className={cn("shrink-0 rounded-sm bg-muted object-cover", className)} />
   ) : (
     <span
       aria-hidden

@@ -58,6 +58,10 @@ Hover over or tap the info icon for the scoring rule. **All … options** expand
 - **Avg. move value** is the solver’s average rating for each move across simulations. It can differ from exam points. Battle comparisons are live only.
 - **Lesson value** includes the estimated lesson reward and resources saved for later. Saving a drink can make a lower-scoring move the better choice. Small differences between Perfect finishes can reflect remaining HP and how soon the lesson ends. **Score details** shows a separate average score when available.
 
+In **Produce** and **Live → Produce**, expand **Deck**, **P-Items** or **P-Drinks**. A deck row groups identical copies and keeps upgrades separate. The header counts every card. **Live → Battle** keeps the order of each pile and shows remaining uses on limited items. A confirmed drink use marks its slot **Used** during the battle, even if another slot holds the same drink.
+
+Hover an icon or row to see its effects. Click, tap or press Enter to keep the preview open. Tab to a status for its explanation or select **原文** for the game text when available. Escape or a click outside dismisses the preview.
+
 In **Live → Battle** the same Produce move list includes cards, drinks and Skip. **Pending** means the agent has picked a move. **Played** appears after confirmation and follows any change to the move.
 
 **Drink forecast** shows what each drink was worth saving at the start of a lesson. The number beside a drink is its estimated **Keep value** in lesson stat points, adjusted for later offers before the named exam. Higher means more reason to save it. Open **Details** to compare the exam value before that adjustment, the chance of replacement and the weeks with expected offers. The list keeps its original order even after a drink is used. If a lesson resumes, the new forecast starts with the remaining drinks. The forecast also appears in **Live → Battle** during a lesson. Saved lessons show it when the run recorded it.

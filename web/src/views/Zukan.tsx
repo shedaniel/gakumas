@@ -13,7 +13,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { RuleBody, RuleCard, WithSource } from "@/components/RuleView";
 import { Zukan, type Rarity, type ZukanEntry } from "@/lib/proto";
-import { loadRuleDb, type RuleDb } from "@/lib/rules";
+import { RARITY_EDGE, useRuleDb } from "@/lib/catalogue";
 import { useStored, useStoredLayout } from "@/lib/storage";
 import { useMedia } from "@/lib/useMedia";
 import { cn } from "@/lib/utils";
@@ -39,16 +39,6 @@ const planType = (raw: string) => TYPES.find((t) => fold(raw).includes(fold(t).r
 const RARITY_RANK: Record<Rarity, number> = { trouble: 0, N: 1, R: 2, SR: 3, SSR: 4, legend: 5 };
 const RARITY_LABEL: Record<Rarity, string> = { N: "N", R: "R", SR: "SR", SSR: "SSR", legend: "Legend", trouble: "Trouble" };
 const RARITY_FILTER: Rarity[] = ["N", "R", "SR", "SSR", "legend"];
-/** Thin edge under a tile's icon and the swatch in the detail panel. */
-const RARITY_EDGE: Record<Rarity, string> = {
-  N: "bg-rarity-n",
-  R: "bg-rarity-r",
-  SR: "bg-rarity-sr",
-  SSR: "bg-linear-to-r from-rarity-ssr to-rarity-ssr-2",
-  legend: "bg-rarity-legend",
-  trouble: "bg-rarity-trouble",
-};
-
 type CardType = "active" | "mental" | "trouble";
 const CARD_TYPES: { value: CardType; short: string; label: string }[] = [
   { value: "active", short: "A", label: "アクティブ" },
@@ -450,19 +440,6 @@ function Grid({
   );
 }
 
-/** The compiled rule DB, once loaded; null before (or when the exam routes are missing). */
-function useRuleDb(): RuleDb | null {
-  const [db, setDb] = useState<RuleDb | null>(null);
-  useEffect(() => {
-    let live = true;
-    void loadRuleDb().then((d) => live && setDb(d));
-    return () => {
-      live = false;
-    };
-  }, []);
-  return db;
-}
-
 function Detail({
   entry,
   twin,
@@ -479,12 +456,8 @@ function Detail({
   const r = rarityOf(entry);
   const c = entry.card;
   const db = useRuleDb();
-  const rule =
-    kind === "card" && db?.cards[entry.name]
-      ? ({ kind: "card", card: db.cards[entry.name] } as const)
-      : kind === "item" && db?.items[entry.name]
-        ? ({ kind: "item", item: db.items[entry.name] } as const)
-        : null;
+  const card = kind === "card" ? db?.cards[entry.name] : null;
+  const item = kind === "item" ? db?.items[entry.name] : kind === "drink" ? db?.drinks[entry.name] : null;
   const unlock = c?.unlock_plv ?? entry.unlock;
   const rows: [string, ReactNode][] = [];
   if (r)
@@ -519,11 +492,11 @@ function Detail({
         className="aspect-[512/220] w-full rounded-md border bg-background object-contain"
       />
       <h2 className="text-base leading-snug font-semibold wrap-anywhere">{entry.name || "—"}</h2>
-      {rule?.kind === "card" ? (
-        <RuleCard card={rule.card} />
-      ) : rule?.kind === "item" ? (
-        <WithSource source={rule.item.source_text} ruleText={rule.item.rule_text}>
-          <RuleBody rules={rule.item.rules} />
+      {card ? (
+        <RuleCard card={card} />
+      ) : item?.rules.length ? (
+        <WithSource source={item.source_text} ruleText={item.rule_text}>
+          <RuleBody rules={item.rules} />
         </WithSource>
       ) : entry.effects.length > 0 && (
         <ul className="flex flex-col gap-1.5 text-[13px]">
