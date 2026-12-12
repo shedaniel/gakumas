@@ -853,3 +853,13 @@ Regenerate the pinned extract using `server/.venv/bin/python tools/exam/masterda
 With the local 164107 campaign snapshot and 1797094067 lesson trace present, run `GK_RUST_WORKERS=1 nice -n 15 server/.venv/bin/python tools/exam/kampo_replay.py --reserves` at the repo root. The first arm uses the installed extension, so preserving the old extension via `GK_PY_SO` reproduces the original error. The second arm uses a private copy of the rules with the single observed tagged name as a control, including in the final carry forecast. The fixed engine should agree with that control. Pass `--blocks 0` and omit `--reserves` for draw counts only. No campaign data or live rules are written.
 
 The zero-cost checks use the observed OCR fixture `crates/gk-produce/tests/fixtures/training-zero.json` and measured digit bounds from the 183019 payment image. Run the typed receipt checks above and verify that `tests/agent/test_training_guard.py::test_zero_cost_requires_measured_current_glyph_and_full_receipt` actually runs on a host with `data/produce/reviews/20261212-w17presence3.{jpg,json}`. Use matched card rules, controller sources and extension. Release builds lacking `TRAINING_ZERO_TILE` must remain paused on that presentation.
+
+### Check zero-turn training receipts
+
+After building the matching release extension, run from the root
+
+```sh
+(cd server && GK_DATA="$PWD/../data" uv run --with pytest -- python -m pytest -q tests/agent/test_training_zero.py tests/agent/test_training_guard.py tests/agent/test_training_debit.py tests/agent/test_training_menu.py)
+```
+
+The local image cases use `data/produce/reviews/20261212-w17{remaining,presence,presence2,presence3}.jpg` and their paired JSON files. The small digit template comes from the OCR box labeled 0 on the second tile of `presence2`. Read its source box relative to the detected tile and keep its original grayscale pixels. Never infer a missing digit from a requested cost change.

@@ -156,7 +156,8 @@ def plan_menu(v, cs, st, result, frame, deals):
             or tile_evidence(frame, preview[0]) != (True, False)):
         return wait("training menu preview lacks a unique upgraded title")
     entry = produce._custom_entry_for_card(name, customs.master_customs())
-    lines = sorted((e for e in v.all("text") if titles[0].centre[1] < e.centre[1] < header.box[1]),
+    lines = sorted((e for e in v.all("text") if titles[0].centre[1] < e.centre[1] < header.box[1]
+                    and e.centre[0]>preview[0].box[0]+preview[0].box[2] and norm(e.text) not in ("重複不可","↓")),
                    key=lambda e: (e.box[1], e.box[0]))
     # An unchanged 40P price can also describe the second level. Check the
     # displayed card text against the original effects before assuming level zero.
@@ -174,15 +175,22 @@ def plan_menu(v, cs, st, result, frame, deals):
             or tile_evidence(frame, selected[0]) != (True, False)):
         return wait("training menu bracket does not match the selected slot")
     steps = produce._training_steps(name, st)
-    controls = [e for e in v.all("button") if header.centre[1] < e.centre[1] < min(t.box[1] for t in grid)]
-    if len(controls) != len(steps) or not controls:
-        return wait("incomplete training menu prices")
-    for el, step in zip(sorted(controls, key=lambda e: e.centre[0]), steps):
-        # OCR joins a leading P icon, effect and fee into one button.
+    menu = [e for e in v.elements if header.centre[1] < e.centre[1] < min(t.box[1] for t in grid)]
+    hits = []
+    for step in steps:
         expected = re.escape(norm(step["option_label"]))
-        if (el.state not in ("primary", "dim") or not re.fullmatch(rf"P?{expected}P?{step['cost']}", norm(el.text))
-                or el.state == "dim" and step["cost"] <= st.p_points):
+        controls = [e for e in menu if e.kind=="button" and e.state in ("primary","dim")
+                    and re.fullmatch(rf"P?{expected}P?{step['cost']}", norm(e.text))]
+        if not controls:
+            controls = [e for e in menu if e.kind=="text" and norm(e.text)==norm(step["option_label"])
+                        and [norm(x.text) for x in menu if x.centre[1]>e.centre[1] and norm(x.text).isdigit()
+                             and e.box[0] <= x.centre[0] <= e.box[0]+e.box[2]] == [str(step["cost"])]]
+        if len(controls)!=1 or controls[0].state=="dim" and step["cost"]<=st.p_points:
             return wait("training menu effect or price differs from master")
+        hits.append(controls[0])
+    if (not hits or hits!=sorted(hits,key=lambda e:e.centre[0])
+            or any(e.kind=="button" and e not in hits for e in menu)):
+        return wait("incomplete training menu prices")
     audit = result["parsed"]["training"]
     audit.update(visible=[name], candidates=[name], min_cost=min(s["cost"] for s in steps))
     affordable = [s for s in steps if s["cost"] <= st.p_points]
@@ -200,12 +208,17 @@ def plan_menu(v, cs, st, result, frame, deals):
     return result
 
 
-def _preview_matches(v, tile, name, expected, bottom):
+def _preview_matches(v, tile, name, expected, bottom, *, cost_icon=False):
     """Verify the exact card and ordered effect lines, joining fragments on one baseline."""
     from gk.exam import resolve
 
     lines = [e for e in v.elements if e.kind in ("text", "button") and e.centre[0] > tile.box[0]+tile.box[2]
-             and tile.box[1]-.1*tile.box[3] < e.centre[1] < bottom and norm(e.text) not in ("↓", "`")]
+             and tile.box[1]-.1*tile.box[3] < e.centre[1] < bottom and norm(e.text) not in ("↓", "`", "重複不可")]
+    if cost_icon:
+        # A blue stat pictogram alongside its effect can be read as M.
+        lines = [e for e in lines if not (norm(e.text)=="M" and any(
+            norm(peer.text).startswith("集中+") and abs(peer.centre[1]-e.centre[1])<peer.box[3]/2
+            and 0 < peer.box[0]-e.centre[0] < e.box[2] for peer in lines))]
     titles = [e for e in lines if resolve.rules_canonical("card", e.text)]
     if len(titles) != 1 or resolve.card_key(titles[0].text) != name:
         return False
@@ -216,6 +229,21 @@ def _preview_matches(v, tile, name, expected, bottom):
         groups[-1].append(e)
     observed = ["".join(norm(e.text) for e in sorted(row, key=lambda e: e.centre[0])) for row in groups]
     return [line.removeprefix("←") for line in observed] == [norm(t) for t in expected]
+
+
+def _changed_preview(v, tile, name, old_lines, new_lines, bottom):
+    """The before/after picker may show zero on the tile. Never use this for a debit."""
+    if _preview_matches(v, tile, name, new_lines, bottom):
+        return True
+    if old_lines.count("好調消費1ターン") != 1 or new_lines.count("好調消費0ターン") != 1:
+        return False
+    remaining = [line for line in new_lines if line!="好調消費0ターン"]
+    if [line for line in old_lines if line!="好調消費1ターン"] != remaining:
+        return False
+    x,y,w,h = tile.box
+    costs = [norm(e.text) for e in v.all("text") if x+w/2 < e.centre[0] < x+w
+             and y+h/2 < e.centre[1] < y+h and norm(e.text).isdigit()]
+    return costs==["0"] and _preview_matches(v,tile,name,remaining,bottom)
 
 
 def _picker(v, cs, st, result, frame, deals, header, execute):
@@ -245,7 +273,7 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
         return wait("missing customization table")
     counts = produce._current_custom_pick_counts(entry, st.custom_cards.get(name))
     current = next((c for c in entry["variants"] if c["picks"] == counts), None) if repeated else entry
-    if not current or not _preview_matches(v, tile, name, current["lines"], tile.box[1]+tile.box[3]):
+    if not current or not _verified_current(v,frame,tile,name,current["lines"],tile.box[1]+tile.box[3]):
         return wait("training original level changed")
     rows = [e for e in v.elements if e.kind in ("text", "button") and header.centre[1] < e.centre[1] < execute[0].box[1]]
     levels = sorted((e for e in rows if re.fullmatch(r"あと\d+回", norm(e.text))), key=lambda e: e.centre[0])
@@ -267,7 +295,7 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
             return wait("training level discrepancy")
         column = [e for e in rows if e.centre[1] > level.centre[1]
                   and abs(e.centre[0]-level.centre[0]) < .5*level.box[2]]
-        options = [e for e in column if norm(e.text) == norm(step["option_label"]) and e.state not in ("dim", "disabled")]
+        options = [e for e in column if norm(e.text) in (norm(step["option_label"]), norm(step["option_label"])+"P") and e.state not in ("dim", "disabled")]
         values = [norm(e.text) for e in column if re.fullmatch(r"\d+", norm(e.text))]
         if len(options) != 1 or values != [str(step["cost"])]:
             return wait("training price or label not corroborated")
@@ -300,7 +328,7 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
                 or st.tokubetsu_pending_variant != step["record"] or st.tokubetsu_target_option != step["option_label"]))
                 or resolve.card_key(previews[1].text).removesuffix("+") != name.removesuffix("+")
                 or tile_evidence(frame, previews[1]) != (True, False)
-                or not _preview_matches(v, previews[1], name, step["variant"]["lines"], header.box[1])):
+                or not _changed_preview(v, previews[1], name, current["lines"], step["variant"]["lines"], header.box[1])):
             return wait("training preview does not match the requested effect and debit")
         h, w = frame.shape[:2]
         box = tuple(round(a*b) for a, b in zip(el.box, (w, h, w, h)))
@@ -323,3 +351,78 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
         result["recommendation"]["best"]["automatic_preview"] = True
     result["planned_tap"] = {"label": el.text, "point": list(el.centre), "reason": reason}
     return result
+
+
+def _verified_current(view,frame,tile,name,expected,bottom):
+    if _preview_matches(view,tile,name,expected,bottom):
+        return True
+    return bool(expected[:1]==["好調消費0ターン"] and zero_cost_glyph(frame,tile)
+                and _preview_matches(view,tile,name,expected[1:],bottom,cost_icon=True))
+
+
+def exhausted_grid(view, cs, st):
+    """Both slots paid and independently confirmed, no remaining customization or other service."""
+    from gk.agent import produce
+    if (view.dialog or not cs.is_tokubetsu_shido or cs.p_points!=st.p_points or cs.upgrade_el or
+            len(st.custom_receipts)!=produce.TOKUBETSU_MAX_PER_VISIT or not cs.exit_el
+            or any(not confirmed_copy(st,name) for name in st.custom_receipts)
+            or len({tuple(row["slot"]) for row in st.custom_receipts.values()})!=produce.TOKUBETSU_MAX_PER_VISIT):
+        return False
+    remaining=[int(m[1]) for e in view.elements if (m:=re.fullmatch(r"カスタマイズ可能スキルカードあと(\d+)枚",norm(e.text)))]
+    return (remaining==[0] and cs.exit_el.state!="dim" and norm(cs.exit_el.text) in ("×終了","X終了","メ終了","終了")
+            and not any(e.state=="primary" and norm(e.text)=="実行する" for e in view.elements))
+
+
+def completed_grid(view, cs, st):
+    """After the last level the completed preview stays visible above other available tiles."""
+    from gk.agent import produce
+    from gk.exam import resolve, customs
+    if (view.dialog or not cs.is_tokubetsu_shido or not cs.customize_el or cs.customize_el.state!="dim"
+            or cs.p_points!=st.p_points or not cs.selected_name or not cs.cards):
+        return False
+    name=resolve.card_key(cs.selected_name)
+    if not confirmed_copy(st,name):
+        return False
+    last=next((e for e in reversed([*st.prior_history,*st.history]) if e.get("planned_tap")),{})
+    best=(last.get("recommendation") or {}).get("best") or {}
+    if (best.get("kind")!="cancel_custom_picker" or best.get("target")!=name or last.get("p_points")!=st.p_points
+            or last.get("week")!=st.week or norm(last["planned_tap"]["label"])!="一覧に戻る"):
+        return False
+    record=st.custom_cards[name]
+    entry=produce._custom_entry_for_card(name,customs.master_customs())
+    headers=[e for e in view.elements if norm(e.text)=="カスタマイズメニュー"]
+    if not entry or len(headers)!=1 or sum(record["pick_counts"])!=entry["max"]:
+        return False
+    expected=next((v["lines"] for v in entry["variants"] if v["picks"]==record["pick_counts"]),None)
+    previews=[e for e in view.all("tile") if e.tile_class=="card" and e.centre[1]<headers[0].box[1]]
+    remaining=[int(m[1]) for e in view.elements if (m:=re.fullmatch(r"カスタマイズ可能スキルカードあと(\d+)枚",norm(e.text)))]
+    return bool(expected and len(previews)==1 and _preview_matches(view,previews[0],name,expected,headers[0].box[1])
+                and remaining==[produce.TOKUBETSU_MAX_PER_VISIT-len(st.custom_card_slots)]
+                and sum(norm(e.text).count("カスタマイズ上限") for e in view.elements)==len(entry["options"]))
+
+
+def zero_cost_glyph(frame, tile):
+    """Match the cost digit inside this upgraded tile, independent of the screen layout."""
+    from pathlib import Path
+    if frame is None or tile_evidence(frame,tile)!=(True,False):
+        return None
+    shape = cv2.imread(str(Path(__file__).parent/"refs/training/free-cost.png"),cv2.IMREAD_GRAYSCALE)
+    if shape is None:
+        return None
+    height,width=frame.shape[:2]
+    x,y,w,h=(round(a*b) for a,b in zip(tile.box,(width,height,width,height)))
+    crop=cv2.cvtColor(frame[y:y+h,x:x+w],cv2.COLOR_BGR2GRAY)
+    # The reference was observed on a 110-pixel tile. Keep a small, scale-relative tolerance.
+    best=None
+    for scale in (.96,1,1.04):
+        tw,th=(round(m*scale*min(w,h)/110) for m in shape.shape[::-1])
+        if min(tw,th)<7:
+            continue
+        template=cv2.resize(shape,(tw,th))
+        scores=cv2.matchTemplate(crop,template,cv2.TM_CCOEFF_NORMED)
+        _,score,_,(left,top)=cv2.minMaxLoc(scores)
+        if score < .90 or not (.69*w<left+tw/2<.95*w and .72*h<top+th/2<.96*h):
+            continue
+        if best is None or score>best[0]:
+            best=(score,((x+left)/width,(y+top)/height,tw/width,th/height))
+    return best[1] if best else None

@@ -58,6 +58,24 @@ def automatic_preview(state):
             [v + int(i == idx) for i,v in enumerate(levels)] == step["record"]["pick_counts"])
 
 
+def _measured_cost(view, state, step, frame):
+    from gk.agent import produce as p
+    from gk.exam import customs
+
+    lines=step["variant"]["lines"]
+    if (not getattr(_rust.load(), "TRAINING_ZERO_TILE", False) or lines[:1]!=["好調消費0ターン"]
+            or any(norm(e.text)=="好調消費0ターン" for e in view.elements)):
+        return None
+    name=state.tokubetsu_target_card
+    entry=p._custom_entry_for_card(name, customs.master_customs())
+    if not entry or name in state.custom_cards or entry["lines"]!=["好調消費1ターン",*lines[1:]]:
+        return None
+    tiles=[e for e in view.all("tile") if e.tile_class=="card"]
+    if len(tiles)!=1:
+        return None
+    return training.zero_cost_glyph(frame,tiles[0])
+
+
 def verify(view, state, option, frame):
     from gk.agent import produce as p
 
@@ -80,10 +98,12 @@ def verify(view, state, option, frame):
             < arrow.centre[1] < execute.centre[1]):
         return None
     tiles = [e for e in view.all("tile") if e.tile_class == "card"]
+    measured=_measured_cost(view,state,option,frame)
+    lines=option["variant"]["lines"][1:] if measured else option["variant"]["lines"]
     if (len(tiles) != 1 or resolve.card_key(tiles[0].text) != name.removesuffix("+")
             or training.tile_evidence(frame, tiles[0]) != (True, False)
             or not title.centre[1] < tiles[0].centre[1] < arrow.centre[1]
-            or not training._preview_matches(view, tiles[0], name, option["variant"]["lines"], arrow.box[1])):
+            or not training._preview_matches(view, tiles[0], name, lines, arrow.box[1], cost_icon=bool(measured))):
         return None
     fees = [norm(e.text) for e in view.elements if e.kind == "text" and e.text.isdigit()
             and prompt.centre[1] < e.centre[1] < title.centre[1] and effect.box[0] <= e.centre[0] <= effect.box[0]+effect.box[2]]
@@ -113,7 +133,7 @@ def quoted_step(state):
     return hits[0]
 
 
-def authorize(state, first, later, frame, deals):
+def authorize(state, first, later, frame, deals, *, first_frame=None):
     """Bind a newly ranked W17 choice to two independent views of this debit."""
     from gk.agent import produce as p
 
@@ -122,7 +142,12 @@ def authorize(state, first, later, frame, deals):
             and state.custom_card_slots.get(state.tokubetsu_target_card) != state.tokubetsu_selected_slot):
         raise ValueError("stale or exhausted training confirmation")
     step = quoted_step(state)
-    one, two = [verify(v, state, step, frame) for v in (first, later)]
+    one=verify(first,state,step,first_frame if first_frame is not None else frame)
+    two=verify(later,state,step,frame)
+    measured=_measured_cost(later,state,step,frame)
+    if measured and (first_frame is None or first_frame is frame
+                     or measured!=_measured_cost(first,state,step,first_frame)):
+        raise ValueError("cost icon was not stable in two fresh captures")
     if not one or not two or any(abs(one.centre[i]-two.centre[i]) > two.box[i+2]/10 for i in (0,1)):
         raise ValueError("unverified training debit or effect")
     quote = p._rank_training(state.to_state_cfg(), state.tokubetsu_target_card,
@@ -130,7 +155,7 @@ def authorize(state, first, later, frame, deals):
                              {"ranked": []}, max(deals, 128))
     if not quote or quote[0]["record"] != step["record"]:
         raise ValueError("training choice no longer leads")
-    state.training_authorization = (later.ts, two.centre)
+    state.training_authorization = (later.ts, two.centre, measured) if measured else (later.ts, two.centre)
 
 
 async def continue_review(run, state, first, deals):
@@ -139,9 +164,10 @@ async def continue_review(run, state, first, deals):
     if (not proof or proof[0] != "tap_customize_confirm" or not 0 < first.ts - proof[1] <= 30
             or state.p_points != proof[2]):
         return first
+    first_frame = await run.frame()
     later = await run.scene(lambda v: v.ts > first.ts, "verify selected training debit")
     try:
-        authorize(state, first, later, await run.frame(), deals)
+        authorize(state, first, later, await run.frame(), deals, first_frame=first_frame)
     except (KeyError, ValueError, TypeError):
         return first
     return later
@@ -155,7 +181,11 @@ async def plan(run, view, state, report):
     if not authorization or authorization[0] != view.ts or not present(view):
         return p._training_wait(report, "fresh training receipt required")
     step = quoted_step(state)
-    execute = verify(view, state, step, await run.frame())
+    frame = await run.frame()
+    measured = _measured_cost(view,state,step,frame)
+    if measured!=(authorization[2] if len(authorization)==3 else None):
+        return p._training_wait(report, "cost icon changed")
+    execute = verify(view,state,step,frame)
     if not execute or execute.centre != authorization[1]:
         return p._training_wait(report, "training debit changed before submission")
     report["parsed"]["training"] = {"budget": state.p_points, "deck_size": len(state.deck)}
@@ -168,7 +198,7 @@ async def plan(run, view, state, report):
         reason += f" {state.tokubetsu_target_card} {step['option_label']} {levels}"
     report["planned_tap"] = {"label": execute.text, "point":list(execute.centre), "reason":reason}
     if typed_guard():
-        state.training_execution = (view.ts, execute.centre, reason)
+        state.training_execution = (view.ts, execute.centre, reason, measured) if measured else (view.ts, execute.centre, reason)
         if automatic_preview(state):
             report["recommendation"]["best"]["automatic_preview"] = True
     return report

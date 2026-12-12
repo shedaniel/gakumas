@@ -223,3 +223,5 @@ When training leaves the last effect selected, the agent checks the existing upg
 The payment check reads actual prices and level limits from the card catalog. For example, 静かな意志+ offers 好調 at 40 P and then 70 P, raising three turns to four and then six. The tests also exercise 存在感+ at 40 P. These are simulated second-card dialogs. The agent still needs to see the actual price, resulting effects and balance change on the selected card.
 
 When an effect removes a card’s cost, the game may show a zero on the artwork and omit the old cost sentence. The payment check now requires visual evidence of that zero on the selected card, a matching change in the catalog and the full point calculation. It also checks that any visible one-use or duplicate restriction is unchanged.
+
+A card can show a zero cost on its artwork while dropping the corresponding sentence from its description. For this change the agent checks the actual digit in multiple views, the other card effects and the exact point balance. A missing sentence alone is insufficient.

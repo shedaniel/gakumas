@@ -453,3 +453,7 @@ Segment 180502 confirmed 楽観的+ 好調+ for 40 P and returned to 160 P. The 
 ### 存在感+ payment in the second training slot
 
 In segment 183019 the proposed 40 P edit leaves 80 P from 120. The field 好調消費0ターン disappears, while a white zero appears in the lower-right corner of the result card. Scene OCR omitted that digit and read the small blue icon beside 集中+5 as M. The 重複不可 line was still visible after スキルカード使用数追加+1. Neither an empty cost line nor a stray numeric reading on another tile proves a zero cost.
+
+### The remaining card and an omitted zero
+
+In W17 segment 181929 the first customized card reached its third level and remained above the list, dimmed. The menu showed 120 P and one other card allowed. Eight full tiles were present. The top preview was not a ninth candidate. The grid had reordered since the previous selection. Segment 182346 selected 存在感+. The preview and signed 40 P review remove 好調消費1ターン without printing the zero-valued replacement. The digit 0 is instead visible on the artwork, while 集中+5, the extra play and 重複不可 remain. Other OCR fragments included 31 on the art and M over a stat icon. A test on 39 tiles from 11 images detected only the two expected zeroes. The review template correlation was 0.993 and the previous one-turn card gave 0.403.

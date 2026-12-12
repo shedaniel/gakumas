@@ -3329,7 +3329,10 @@ def _plan_tokubetsu_shido(v, cs, st, result, *, deals, frame, pending):
         return wait("unresolved training dialog")
     if cs.p_points is None:
         return wait("unknown training balance")
-    if menu := training.plan_menu(v, cs, st, result, frame, deals):
+    if training.exhausted_grid(v, cs, st):
+        return tap(cs.exit_el, "exit", "both customizations acknowledged and no further cards available")
+    completed = training.completed_grid(v, cs, st)
+    if not completed and (menu := training.plan_menu(v, cs, st, result, frame, deals)):
         return menu
     if cs.is_custom_picker:
         name = cs.selected_name
@@ -3394,6 +3397,8 @@ def _plan_tokubetsu_shido(v, cs, st, result, *, deals, frame, pending):
     if frame is not None and (not st.deck or st.week not in (st.midterm_week-1, st.total_weeks-1)):
         return wait("missing campaign deck or training week")
     tiles = [e for e in v.all("tile") if e.tile_class in ("", "card")]
+    if completed:
+        tiles = [e for e in tiles if any(e == c.el for c in cs.cards)]
     if frame is not None and training.missing_peer(frame, tiles):
         return wait("unmatched training upgrade mark")
     if (len(tiles) != len(cs.cards) or len({c.box for c in cs.cards}) != len(tiles)
@@ -3482,7 +3487,7 @@ def _plan_tokubetsu_shido(v, cs, st, result, *, deals, frame, pending):
                 or not any(e.kind == "text" and _clean(e.text) == _clean(name) for e in v.elements)):
             return wait("unverified training preview")
         return tap(cs.customize_el, "tap_customize", f"open 特別指導 options for {name}", options=actions, **details)
-    if st.tokubetsu_selected_slot or cs.selected_name:
+    if st.tokubetsu_selected_slot or (cs.selected_name and not completed):
         return wait("await training card selection")
     return tap(eligible[name].el, "select_custom_card", f"特別指導 select {name} ({best['step_label']})",
                options=actions, **details)
@@ -7341,8 +7346,15 @@ def _restore_training_menu(data_dir, state, source, views):
         raise ValueError("expected independent training menu reads")
     actions = [e for e in state.prior_history if e.get("planned_tap")]
     recent = list(reversed(actions))
+    if recent and ((recent[0].get("recommendation") or {}).get("best") or {}).get("kind")=="cancel_custom_picker":
+        if not all(training.completed_grid(v,parse_consult_screen(v),state) or training.exhausted_grid(v,parse_consult_screen(v),state) for v in views):
+            raise ValueError("unverified completed training grid")
+        state.tokubetsu_customize_count=len(state.custom_card_slots)
+        return
     for idx, event in enumerate(recent[:3]):
         receipt = (event.get("recommendation") or {}).get("best") or {}
+        if receipt.get("kind") == "select_custom_card":
+            break
         if receipt.get("kind") != "ack_custom_receipt":
             continue
         name = receipt.get("target")
@@ -7562,10 +7574,11 @@ async def produce_play(r: Run) -> str:
                 return f"stopped safely: training result verification failed ({exc})"
         elif campaign_id and (training_debit.present(first_view) or (opening == "consult" and first_view.find("カスタマイズメニュー"))):
             try:
+                first_frame = await r.frame() if training_debit.present(first_view) else None
                 later = await r.scene(lambda v: v.ts > first_view.ts, "second training menu observation")
                 _restore_training_menu(data_dir, state, campaign_id, (first_view, later))
                 if training_debit.present(later):
-                    training_debit.authorize(state, first_view, later, await r.frame(), deals)
+                    training_debit.authorize(state, first_view, later, await r.frame(), deals, first_frame=first_frame)
                 first_view, opening = later, "recovered_shop"
             except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
                 return f"stopped safely: training menu verification failed ({exc})"
