@@ -30,6 +30,7 @@ import re
 import time
 from collections import Counter
 from difflib import SequenceMatcher
+from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -175,6 +176,24 @@ def split_names(text: str, names: list[str]) -> list[str]:
     return [n for n, _ in split_labels(text, names)]
 
 
+@lru_cache(maxsize=4)
+def _whole_labels(names: tuple[str, ...]):
+    """Exact full-width matches in the same order as the fuzzy splitter.
+
+    A complete match scores one and consumes every character. No later
+    candidate can improve either criterion. Include the existing clipped
+    prefixes to preserve the first match even for upgraded variants.
+    """
+    exact = {}
+    for name in names:
+        key = name_key(name)
+        if len(key) >= 2:
+            exact.setdefault(key, name)
+        for size in range(max(3, min(4, len(key)-1)), len(key)):
+            exact.setdefault(key[:size], name)
+    return exact
+
+
 def split_labels(text: str, names: list[str]) -> list[tuple[str, int]]:
     """split_names with each label's length in the box. A crowded hand cuts each label off at the next card
     (「シプレヒリクションスリリン花萌季…」), so a name's prefix (4+ characters, or 3 for a short name) counts
@@ -182,6 +201,9 @@ def split_labels(text: str, names: list[str]) -> list[tuple[str, int]]:
     t = name_key(text)
     out = []
     while len(t) >= 2:
+        if found := _whole_labels(tuple(names)).get(t):
+            out.append((found, len(t)))
+            break
         best, score, used = None, 0.0, 0
         for n in names:
             k = name_key(n)
@@ -1547,6 +1569,75 @@ def _confirmed_pile_list(view: View, after: float, count: int | None) -> bool:
     return any(re.fullmatch(r"[+＋]?(?:手札|山札|捨札|除外)\(\d+\)", norm(e.text)) for e in view.elements)
 
 
+async def _produce_inventory_list(r: Run) -> tuple[View, int, tuple[int, int]]:
+    """Resolve an already opened card tab by observation. Switch modes at most once."""
+    from gk.agent.actions import Failed
+
+    stage = "entry"
+    expected = None
+    after = -1.
+    seen = []
+
+    def ready(view):
+        nonlocal expected
+        if view.ts <= after:
+            return False
+        observed = pile_scan.panel_evidence(view)
+        seen.append(observed)
+        if view.dialog:
+            raise Failed("unexpected dialog over card inventory")
+        if not pile_scan.card_panel(view):
+            return False
+        if expected and observed["count"] != expected:
+            raise Failed("inventory count changed while checking layout")
+        expected = observed["count"]
+        if stage == "after_toggle":
+            return _confirmed_pile_list(view, after, expected)
+        return _in_piles_grid_mode(view) or _confirmed_pile_list(view, after, expected)
+
+    try:
+        deadline = time.monotonic() + 8
+        for _ in range(5):  # initial observation plus existing bounded grid rechecks
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise Failed("inventory layout did not settle")
+            v = await r.scene(ready, "verified inventory layout", timeout=remaining)
+            if not pile_scan.card_panel(v) or v.ts <= after or pile_scan.tab_count(v) != expected:
+                raise Failed("unverified card inventory")
+            if not _in_piles_grid_mode(v):
+                break
+            stage = "grid"
+            after = v.ts
+            toggle = pile_scan.grid_toggle(await r.frame(), v)
+            if toggle is None:
+                continue
+            stage = "after_toggle"
+            await r.poke(*toggle)
+            await nap(r, .45)
+            v = await r.scene(ready, "confirmed inventory list after grid toggle", timeout=10)
+            break
+        else:
+            raise Failed("inventory grid visible but no list toggle above the P-item tab")
+        if not pile_scan.card_panel(v) or not _confirmed_pile_list(v, after, expected):
+            raise Failed("inventory list not verified")
+        at = pile_scan.scroll_anchor(v, (W, H))
+        if not pile_scan.at_hand_header(v):
+            stage = "rewind"
+            await _scroll_piles_top(r, at)
+        return v, expected, at
+    except (Failed, OSError, TimeoutError) as exc:
+        proof = {"stage": stage, "expected_count": expected, "after": after, "frames": seen[-8:],
+                 "reason": str(exc), "trace": getattr(r, "road_trace", None)}
+        log.warning("inventory verification failed: %s", json.dumps(proof, ensure_ascii=False))
+        try:
+            folder = r.service.cfg.data / "road" / "observations"
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / f"inventory-{time.time_ns()}.json").write_text(json.dumps(proof, ensure_ascii=False))
+        except (OSError, AttributeError):
+            log.warning("could not persist inventory evidence", exc_info=True)
+        raise
+
+
 async def read_piles(r: Run, names: list[str], item_names: list[str], *, plan: str | None = None) -> dict:
     """The piles with each card's in-battle text, and the P items (所持Pアイテム tab) with theirs.
 
@@ -1561,42 +1652,45 @@ async def read_piles(r: Run, names: list[str], item_names: list[str], *, plan: s
         raise Failed("inventory bag and menu not found together")
     await r.poke(*button)
     await nap(r, 0.35)
-    v = await r.scene(lambda v: bool(v.find("所持スキルカード")), "所持スキルカード", timeout=10)
-    tab_count = pile_scan.tab_count(v)
-    if tab := _find_popup_tab(v, "スキルカード("):
-        await r.tap(tab, "the スキルカード tab")
-        await nap(r, 0.35)
-        v = await r.scene(timeout=10)
-    at = pile_scan.scroll_anchor(v, (W, H))
-    await _scroll_piles_top(r, at)
-    v = await r.scene(timeout=10)
-    tab_count = pile_scan.tab_count(v) or tab_count
-    if _in_piles_grid_mode(v):
-        toggle = pile_scan.grid_toggle(await r.frame(), v)
-        for _ in range(4):
-            if toggle is not None:
-                break
-            settled = await r.scene(lambda fresh: fresh.ts > v.ts, "settled inventory grid", timeout=8)
-            v = settled
-            if v.dialog or (icon := pile_scan.view_icon(v)) and icon.text == "view-list":
-                break
-            count = pile_scan.tab_count(v)
-            if (tab_count and count and tab_count != count):
-                break
-            if _in_piles_grid_mode(v) and v.find("所持スキルカード") and count:
-                tab_count = count
-                toggle = pile_scan.grid_toggle(await r.frame(), v)
-        if toggle is None:
-            raise Failed("inventory grid visible but no list toggle above the P-item tab")
-        await r.poke(*toggle)
-        await nap(r, 0.45)
-        after = v.ts
-        v = await r.scene(lambda fresh: _confirmed_pile_list(fresh, after, tab_count),
-                          "confirmed inventory list after grid toggle", timeout=10)
-        if not _confirmed_pile_list(v, after, tab_count):
-            raise Failed("inventory grid did not switch to list mode")
+    if getattr(r, "road_produce", False):
+        v, tab_count, at = await _produce_inventory_list(r)
+    else:
+        v = await r.scene(lambda v: bool(v.find("所持スキルカード")), "所持スキルカード", timeout=10)
+        tab_count = pile_scan.tab_count(v)
+        if tab := _find_popup_tab(v, "スキルカード("):
+            await r.tap(tab, "the スキルカード tab")
+            await nap(r, 0.35)
+            v = await r.scene(timeout=10)
         at = pile_scan.scroll_anchor(v, (W, H))
         await _scroll_piles_top(r, at)
+        v = await r.scene(timeout=10)
+        tab_count = pile_scan.tab_count(v) or tab_count
+        if _in_piles_grid_mode(v):
+            toggle = pile_scan.grid_toggle(await r.frame(), v)
+            for _ in range(4):
+                if toggle is not None:
+                    break
+                settled = await r.scene(lambda fresh: fresh.ts > v.ts, "settled inventory grid", timeout=8)
+                v = settled
+                if v.dialog or (icon := pile_scan.view_icon(v)) and icon.text == "view-list":
+                    break
+                count = pile_scan.tab_count(v)
+                if (tab_count and count and tab_count != count):
+                    break
+                if _in_piles_grid_mode(v) and v.find("所持スキルカード") and count:
+                    tab_count = count
+                    toggle = pile_scan.grid_toggle(await r.frame(), v)
+            if toggle is None:
+                raise Failed("inventory grid visible but no list toggle above the P-item tab")
+            await r.poke(*toggle)
+            await nap(r, 0.45)
+            after = v.ts
+            v = await r.scene(lambda fresh: _confirmed_pile_list(fresh, after, tab_count),
+                              "confirmed inventory list after grid toggle", timeout=10)
+            if not _confirmed_pile_list(v, after, tab_count):
+                raise Failed("inventory grid did not switch to list mode")
+            at = pile_scan.scroll_anchor(v, (W, H))
+            await _scroll_piles_top(r, at)
     is_adb = _is_adb(r)
     # A large deck can outgrow the former 8/10-scroll budgets. One page per card and one
     # per header is a generous bound. A repeated page normally ends the pass much earlier.

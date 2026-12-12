@@ -167,3 +167,34 @@ def permanent_inventory(deck: list[str], report: dict, tracked: list[str]) -> tu
     current = Counter(n.removesuffix("+") for n in scanned)
     return None, {"status": "unknown", "reason": reason, "tracked_count": len(tracked),
                   "unverified_extra": dict(current - prior), "unseen_tracked": dict(prior - current)}
+
+
+def panel_evidence(view: View) -> dict:
+    """Retain the actual OCR anchors, whether or not they resolved a valid panel."""
+    return {"ts": view.ts, "dialog": view.dialog.text if view.dialog else None,
+            "title": [e.text for e in view.elements if norm(e.text).lstrip("口").startswith("所持")],
+            "card_tab": [e.text for e in view.all("button") if norm(e.text).startswith("スキルカード")],
+            "item_tab": [e.text for e in view.all("button") if norm(e.text).startswith("Pアイテム")],
+            "modes": [{"text": e.text, "state": e.state, "box": e.box} for e in view.all("icon")
+                      if e.text.startswith("view-")],
+            "count": tab_count(view),
+            "headers": [e.text for e in view.elements if any(z in e.text for z in ZONES)]}
+
+
+def card_panel(view: View) -> bool:
+    """Both tabs must belong to the same row below the card inventory heading."""
+    titles = [e for e in view.elements if norm(e.text).lstrip("口") in ("所持スキルカード", "所持スキルカド")]
+    cards = [e for e in view.all("button") if re.fullmatch(r"スキルカード\(\d+\)", norm(e.text))]
+    items = [e for e in view.all("button") if norm(e.text) == "Pアイテム"]
+    if view.dialog or not tab_count(view) or not len(titles) == len(cards) == len(items) == 1:
+        return False
+    left, right = cards[0], items[0]
+    return (left.centre[0] < right.centre[0] and titles[0].centre[1] < min(left.box[1], right.box[1])
+            and abs(left.centre[1] - right.centre[1]) < min(left.box[3], right.box[3])/2)
+
+
+def at_hand_header(view: View) -> bool:
+    """A single full hand header above the tabs proves the beginning of the scrollable list."""
+    tab = next((e for e in view.all("button") if norm(e.text) == "Pアイテム"), None)
+    headers = [e for e in view.elements if re.fullmatch(r"[+＋]?手札\(\d+\)", norm(e.text))]
+    return bool(tab and len(headers) == 1 and headers[0].centre[1] < tab.box[1])
