@@ -17,6 +17,8 @@ def main():
     parser.add_argument("--deals", type=int, default=32)
     parser.add_argument("--seed", type=int, default=5000)
     parser.add_argument("--focus", type=int, default=11)
+    parser.add_argument("--after-add", action="store_true",
+                        help="use the settled 200 P picker and restrict offers to that copy")
     parser.add_argument("--single", action="store_true", help="limit each copy to one edit")
     parser.add_argument("--screen", type=Path, help="earlier training_replay output for a held-out comparison")
     parser.add_argument("--rows", type=int, nargs="+", help="zero-based screened ranks, reference first")
@@ -42,6 +44,13 @@ def main():
             menus.append(dict(index=index, name=name, picks=[0] * len(prices), prices=prices,
                               remaining=1 if args.single else entry["max"]))
     request = dict(menus=menus, budget=state.p_points, cards_left=2, focus=args.focus)
+    if args.after_add:
+        # Reconstruct the successful first edit visible in 20261212-w17post.jpg.
+        # Other card slots are deliberately excluded until their menus are known.
+        request.update(budget=200, cards_left=1, menus=[
+            dict(index=args.focus, name="楽観的+", picks=[0, 0, 1],
+                 prices=[[40, 40], [40, 40], []], remaining=1 if args.single else 2)
+        ])
     if args.screen:
         screen = json.loads(args.screen.read_text())
         prev = screen["options"]

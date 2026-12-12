@@ -118,3 +118,7 @@ The Agitato replay uses 26 cards, 270 P and index 11 as the selected 楽観的+ 
 ### Desktop training debit review
 
 The confirmation stage rechecks a positive gain against skipping and requires the same top effect on the selected card, using at least 128 matched deals. This fixed sampling floor reduces conflicting low-sample results but may still reorder close choices. It does not prove the best whole visit or authorize another copy of the same card. Compare paired gains and runtime with larger held-out samples before changing the floor. Exact identity, balance and no-charge-on-ambiguity rules restrict legal inputs independently of the ranking. The debit recognizer covers only evidenced presentations. An unsupported receipt receives no automatic payment.
+
+### Scope of the repeat training guard
+
+The stateless tap guard has no master catalog or copy history. Limit the new receipt grammar to 楽観的+ after the photographed score addition, with one or two buff levels at 40 P each. The base values, per-level effects and prices match `customs.json` and the settled picker. Balances are verified arithmetically. This gate does not rank options. Supporting another effect grammar requires independently checked master transitions and receipt evidence. The unobserved second price and dialog layout remain hypotheses until the controller sees them. Validate both buff orders, totals, currency, layout, retained effects and mismatched reasons with the focused guard tests and compare any new saved confirmation against those cases.

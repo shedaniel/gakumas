@@ -815,3 +815,13 @@ From the root, use the release extension built for these sources and run
 ```
 
 The debit tests use the normalized Rust fixture at `crates/gk-produce/tests/fixtures/training-debit.json`. The original unmodified image check additionally reads local `data/produce/reviews/20261212-w17debit.{json,jpg}` when available. Before continuing a real interrupted visit, verify the idle queue, no human input, the same open training review and the most recent stopped campaign ID. Use `produce-play` with `resume_campaign` set to that exact ID and the existing idol and preset. Check in dry run first. A changed title, cost, campaign, interrupted receipt chain or missing proof requires fresh diagnosis. Do not substitute a generic confirm command or reuse an older segment after a debit.
+
+### Check the settled 200 P training menu
+
+With the same shell and binary as the [two-card replay](#week-17-two-card-training-replay), run the following from the repository root. The first command reconstructs the recorded `20261212-w17post.jpg` picker from the earlier unchanged stage, with a single confirmed score addition. Only that copy is eligible. Use `--single` to restrict the replay to immediate choices. The guard tests use the original 70 P receipt plus synthetic 40 P variations. These tests never contact the game.
+
+```bash
+nice -n 15 server/.venv/bin/python tools/exam/training_visit.py --after-add --seed 45713000 --deals 256 |
+  nice -n 15 "$training_replay" > "$CARGO_TARGET_DIR/after-add.json"
+nice -n 15 cargo test -p gk-produce --test guard_tests -- --test-threads=1
+```

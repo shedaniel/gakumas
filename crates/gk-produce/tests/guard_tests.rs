@@ -2314,3 +2314,51 @@ fn training_debit_requires_one_complete_p_only_receipt() {
     v.iter_mut().find(|t| t.text == "実行する").unwrap().state = "dim".into();
     assert!(!decision(&v, "実行する").allowed);
 }
+
+#[test]
+fn repeated_training_checks_requested_option_levels_and_p_only_arithmetic() {
+    // Mutate the saved 70P dialog. These are contract cases, not observed purchases.
+    let source: Vec<SceneItem> = serde_json::from_str(include_str!("fixtures/training-debit.json")).unwrap();
+    let allow = |items: &[SceneItem], reason: &str| check_tap(items, "実行する", reason, GuardPolicy::strict()).allowed;
+    for (option, counts, after_good, after_focus, from, to) in [
+        ("好調+", "0,1,1", "好調5ターン", "集中+1", "200", "160"),
+        ("集中+", "1,0,1", "好調4ターン", "集中+2", "200", "160"),
+        ("好調+", "0,2,1", "好調6ターン", "集中+1", "160", "120"),
+        ("集中+", "2,0,1", "好調4ターン", "集中+3", "160", "120"),
+        ("好調+", "1,1,1", "好調5ターン", "集中+2", "197", "157"),
+        ("集中+", "1,1,1", "好調5ターン", "集中+2", "160", "120"),
+    ] {
+        let reason = format!("confirm verified training at 40P 楽観的+ {option} {counts}");
+        let mut items = source.clone();
+        for item in &mut items {
+            item.text = match item.text.as_str() {
+                "パラメータ追加" => option, "-70" => "-40", "70" => "40", "270" => from,
+                "200" => to, "好調4ターン" => after_good, "集中+1" => after_focus,
+                _ => continue,
+            }.into();
+        }
+        assert!(allow(&items, &reason), "{reason}");
+        assert!(!allow(&source, &reason));
+        let other = if option == "好調+" { "集中+" } else { "好調+" };
+        for wrong in ["", "training", "confirm verified training at 40P", &reason.replace(option, other),
+            &reason.replace(counts, "1,2,1"), &reason.replace(counts, "0,0,1"), &reason.replace(counts, "1,1,0"),
+            &reason.replace("40P", "70P"), &reason.replace("楽観的+", "楽観的")] {
+            assert!(!allow(&items, wrong), "{wrong}");
+        }
+        for (field, wrong) in [(option, other), (after_good, "好調7ターン"), (after_focus, "集中+4"),
+            ("パラメータ+6", "パラメータ+5"), ("40", "41"), ("-40", "-41"), (from, "199"),
+            (to, "121"), ("楽観的+", "楽観的"), ("カスタマイズ実行確認", "確認")] {
+            let mut bad = items.clone();
+            bad.iter_mut().find(|i| i.text == field).unwrap().text = wrong.into();
+            assert!(!allow(&bad, &reason), "{field} -> {wrong}");
+        }
+        let mut bad = items.clone();
+        bad.push(SceneItem::text("有償ジュエル"));
+        assert!(!allow(&bad, &reason));
+        for field in ["パラメータ+6", option, "40", "-40", "→", "実行する"] {
+            let mut bad = items.clone();
+            bad.retain(|it| it.text != field);
+            assert!(!allow(&bad, &reason), "missing {field}");
+        }
+    }
+}

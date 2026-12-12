@@ -2143,28 +2143,69 @@ fn is_safe_dialog_title(title_norm: &str, in_consult_shop: bool) -> bool {
     false
 }
 
-/// A completed, itemized skill customization preview, distinct from an ordinary shop.
-/// Only the photographed parameter-add receipt is supported. The controller checks
-/// the campaign, source card, master variant and outstanding one-shot request.
-fn verified_training_debit(items: &[SceneItem]) -> bool {
-    const FIELDS: &[(&str, &str)] = &[
+/// Expected receipt fields, independent of the OCR values they must match.
+/// This guard has no master handle. Only the verified 楽観的+ effect grammar
+/// with parameter addition is understood. The controller also verifies the
+/// starting copy, paid levels, current balance and exact master transition.
+struct TrainingQuote<'a> {
+    option: &'a str,
+    cost: u32,
+    good: u32,
+    focus: u32,
+}
+
+fn training_quote(reason: &str) -> Option<TrainingQuote<'_>> {
+    const PREFIX: &str = "confirm verified training at 40P 楽観的+ ";
+    let Some(rest) = reason.strip_prefix(PREFIX) else {
+        // Keep the existing parameter-add receipt. A malformed continuation
+        // must never fall back to the old 70P confirmation.
+        if reason.starts_with("confirm verified training at ") && reason != "confirm verified training at 70P" {
+            return None;
+        }
+        return Some(TrainingQuote {option:"パラメータ追加", cost:70, good:4, focus:1});
+    };
+    let (option, levels) = rest.split_once(' ')?;
+    let [f, b',', g, b',', b'1'] = *levels.as_bytes() else { return None };
+    if !(b'0'..=b'2').contains(&f) || !(b'0'..=b'2').contains(&g) {
+        return None;
+    }
+    let (focus, good) = (u32::from(f - b'0'), u32::from(g - b'0'));
+    // The retained +6 uses one of three levels. Either buff's first two
+    // levels cost 40 each and increase its value by one per level.
+    if focus + good > 2 || !match option {
+        "集中+" => focus > 0,
+        "好調+" => good > 0,
+        _ => false,
+    } {
+        return None;
+    }
+    Some(TrainingQuote { option, cost:40, good:4 + good, focus:1 + focus })
+}
+
+fn verified_training_debit(items: &[SceneItem], reason: &str) -> bool {
+    let Some(quote) = training_quote(reason) else { return false };
+    let price = quote.cost.to_string();
+    let projected = format!("-{}", quote.cost);
+    let turns = format!("好調{}ターン", quote.good);
+    let concentration = format!("集中+{}", quote.focus);
+    let required = [
         ("button", "カスタマイズ実行確認"),
         ("text", "Pポイントを消費して以下のカスタマイズを実行します"),
-        ("button", "パラメータ追加"),
-        ("text", "70"),
+        ("button", quote.option),
+        ("text", price.as_str()),
         ("text", "実行後"),
         ("text", "楽観的+"),
         ("tile", "楽観的"),
-        ("text", "好調4ターン"),
+        ("text", turns.as_str()),
         ("text", "好調状態の場合、"),
-        ("text", "集中+1"),
+        ("text", concentration.as_str()),
         ("text", "パラメータ+6"),
         ("button", "→"),
         ("button", "キャンセル"),
         ("button", "実行する"),
-        ("button", "-70"),
+        ("button", projected.as_str()),
     ];
-    let mut fields = [None; FIELDS.len()];
+    let mut fields = required.map(|_| None);
     let mut balances = Vec::new();
     let mut hud = None;
     for item in items {
@@ -2172,7 +2213,7 @@ fn verified_training_debit(items: &[SceneItem]) -> bool {
         if item.kind == "button" && matches!(label.as_str(), "Xキャンセル" | "×キャンセル" | "メキャンセル") {
             label = "キャンセル".into();
         }
-        if let Some(index) = FIELDS.iter().position(|&(kind, text)| item.kind == kind && label == text) {
+        if let Some(index) = required.iter().position(|&(kind, text)| item.kind == kind && label == text) {
             if fields[index].replace(item).is_some() || item.box_xywh.is_none() {
                 return false;
             }
@@ -2214,7 +2255,10 @@ fn verified_training_debit(items: &[SceneItem]) -> bool {
         && aligned(arrow, before) && aligned(arrow, after)
         && before.centre()[0] < arrow.centre()[0] && arrow.centre()[0] < after.centre()[0]
         && debit.centre()[1] < header.centre()[1] && tile.centre()[0] < name.centre()[0]
-        && aligned(condition, focus) && amount == from && from.checked_sub(to) == Some(70)
+        && aligned(condition, focus) && condition.centre()[0] < focus.centre()[0]
+        && option.box_or_default()[0] as f64 <= cost.centre()[0]
+        && cost.centre()[0] <= (option.box_or_default()[0] + option.box_or_default()[2]) as f64
+        && amount == from && from.checked_sub(to) == Some(quote.cost)
 }
 
 /// Verify a planned tap against hard produce safety guardrails.
@@ -2333,8 +2377,8 @@ pub fn check_tap(
         return make_decision(false, Some(cat), Some(matched), Some(msg), report);
     }
 
-    if training && is_confirm_label(&label_norm) {
-        if label_norm == "実行する" && verified_training_debit(items) {
+    if (training || reason.starts_with("confirm verified training at ")) && is_confirm_label(&label_norm) {
+        if training && label_norm == "実行する" && verified_training_debit(items, reason) {
             report.in_consult_shop = true;
             return make_decision(true, None, None, None, report);
         }

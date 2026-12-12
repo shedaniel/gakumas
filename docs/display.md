@@ -429,3 +429,7 @@ Both `20261212-w17after.jpg` and `20261212-w17second.jpg` show 楽観的+をカ�
 W13 segment 163243 exposed a 100 P error. The shop suggested 成功への道筋, the picker changed candidates, and タイミングの基本 received the paid upgrade instead. The later free conversion of 成功への道筋 is a separate event. The recommendation and debit need identity checks across screens. Cancelling only the modal was insufficient because the previous card remained selected.
 
 W17 segments 170708, 171526, 171938 and 172349 show four separate stages. The selected 楽観的+ opens an effect picker. Selecting パラメータ追加 displays a 70 P debit and +6 on the result. The first 実行する opens カスタマイズ実行確認 with 270 → 200 and an independent second 実行する. This screen alone is evidence of a proposal. The former generic caution guard returned blind_confirm because it could not identify this training transaction. A button label match alone cannot establish the currency or selected effect.
+
+### Settled Week 17 picker after the 70 P addition
+
+`20261212-w17post.jpg` finally shows 200 P, a green level 1 on 楽観的+, the retained パラメータ+6, 合計あと2回, and both 40 P buffs with あと3回. パラメータ追加 is dim and marked カスタマイズ上限. This proves another edit is offered on the same copy. The individual counters exceed the total allowance, so the tighter limit governs. The inactive 実行する is not a debit dialog. OCR joined the dim option with its price and read a left arrow before the score effect. This frame does not show the grid's remaining card allowance or the next confirmation's actual OCR layout.

@@ -226,3 +226,7 @@ The table shows selected plans on another 256 deals. Gains are simulated final e
 | 0/2/1 | 静かな意志+ 好調 twice | 150 + 110 | 10 | +14,382 ± 1,624 |
 
 The strongest tested pair also led on the separate 128-deal follow-up (+12,847 ± 1,728). Keeping 静かな意志+ at the same two levels, investing another 80 P in 好調 on the first card gained **2,456 ± 535** on the 256 deals. There is little separation between the top two estimates. A second card could cost at most 150 P in this deck. Reserving 200 P cannot buy a larger second card here. The simulator models the resulting card effects. It gives no authority to buy, and the controller still needs to verify each debit and the next available menu.
+
+### After the first purchase
+
+The settled picker confirmed **200 P remaining**, two further edits available on the same 楽観的+, and the score addition locked. It did not show how many other cards could still be edited. In the [follow-up replay](../docs/setup.md#check-the-settled-200-p-training-menu), one 好調 level gained 1,505 ± 315 final points over stopping, compared with 898 ± 95 for 集中. Buying two 好調 levels gained 2,990 ± 455 on the same 256 deals, assuming the next level still costs 40 P. The extra gain over buying just one was 1,485 ± 291. The payment check requires the selected effect, the existing +6 and the P change to match the requested result. The 40 P dialog tests use simulated versions of the original receipt.
