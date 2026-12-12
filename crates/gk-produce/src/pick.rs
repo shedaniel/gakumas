@@ -18,6 +18,7 @@ use gk_rules::{Card, CardRule, CardType, Drink, Effect, Resource, TurnType};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::sim::{ChallengeLoadout, ChallengeTriggers};
 use crate::master::{
     EventChoiceEffect, IdolPlanInfo, LEGEND_MIDTERM_WEEK, LEGEND_STAT_CAP, LEGEND_TOTAL_WEEKS,
     ProduceMaster, StatMap,
@@ -152,6 +153,12 @@ pub struct ProduceStageSpec {
     pub events: BTreeMap<usize, Vec<Effect>>,
     #[serde(default)]
     pub items: Vec<Vec<Effect>>,
+    /// Challenge passives are derived separately from the static rules, since
+    /// an actual acquisition can fire the next "every three cards" trigger.
+    #[serde(default)]
+    pub challenge: Option<ChallengeLoadout>,
+    #[serde(default)]
+    pub challenge_triggers: ChallengeTriggers,
     #[serde(default)]
     pub custom: BTreeMap<String, CardRule>,
     #[serde(default)]
@@ -178,6 +185,8 @@ pub struct ProduceStageSpec {
 #[derive(Debug, Clone)]
 pub struct NormalizedStage {
     pub setup: StageSetup,
+    /// Alternate exam setup only when gaining a card changes an exam passive.
+    pub after_acquisition: Option<StageSetup>,
     pub deck: Vec<String>,
     pub drinks: Vec<String>,
     pub mults: StatMap,
@@ -428,7 +437,7 @@ pub fn normalize_stage_spec(
 
     let is_lesson = spec.is_lesson || spec.clear_score.is_some() || spec.perfect_score.is_some();
 
-    let setup = StageSetup {
+    let mut setup = StageSetup {
         mults: turn_mults,
         turn_types: turns.clone(),
         stamina,
@@ -440,8 +449,24 @@ pub fn normalize_stage_spec(
         mult_by_type: mults.as_array(),
     };
 
+    let mut after_acquisition = None;
+    if let Some(challenge) = spec.challenge.as_ref().filter(|_| !is_lesson) {
+        let mut projected = spec.challenge_triggers;
+        let (_, fires) = projected.on_card_acquired(challenge, spec.deck.len() + 1);
+        if fires {
+            let mut acquired = setup.clone();
+            acquired.items.push(projected.exam_effects(challenge));
+            after_acquisition = Some(acquired);
+        }
+        let current = spec.challenge_triggers.exam_effects(challenge);
+        if !current.is_empty() {
+            setup.items.push(current);
+        }
+    }
+
     Ok(NormalizedStage {
         setup,
+        after_acquisition,
         deck: spec.deck.clone(),
         drinks: spec
             .drinks
@@ -641,7 +666,7 @@ fn rollout_resolved_decks_coupled(
     };
 
     // Fast direct delegation to `gk_exam::rollout_decks` when no drinks or lesson flags apply.
-    if norm.drinks.is_empty() && !norm.is_lesson {
+    if norm.drinks.is_empty() && !norm.is_lesson && norm.after_acquisition.is_none() {
         return Ok(rollout_decks(
             effective_lib,
             resolved_decks,
@@ -679,6 +704,10 @@ fn rollout_resolved_decks_coupled(
     let seed0 = opts.seed0;
 
     let eval_one = |deck_ids: &[gk_exam::CardId]| -> DeckEvalRow {
+        // An unchanged duplicate, upgrade, deletion or skip doesn't advance
+        // acquisition counters. Only the actual added copy gets the next buff.
+        let setup = norm.after_acquisition.as_ref()
+            .filter(|_| deck_ids.len() > norm.deck.len()).unwrap_or(setup);
         let mut scratch = model.map(DistillScratch::new);
         let mut scores = Vec::with_capacity(deals);
         for k in 0..deals {
@@ -1184,7 +1213,27 @@ fn build_projected_mature_stage(
         mature.setup.turn_types = tt;
         mature.setup.mults = tm;
     }
+    if let Some(ref mut acquired) = mature.after_acquisition {
+        let items = std::mem::take(&mut acquired.items);
+        *acquired = mature.setup.clone();
+        acquired.items = items;
+    }
     Some(mature)
+}
+
+/// Once the last exam is the only scoring horizon and the current deck is
+/// developed enough to simulate directly, the full battle already prices the
+/// specific copy's draw, reshuffle, resource costs and pile-size conditions.
+/// A second price based on rarity or mental count can reverse that estimate.
+/// Keep the existing development priors for lessons, projected decks, and
+/// earlier or unknown horizons.
+fn direct_final_value(spec: &ProduceStageSpec, norm: &NormalizedStage, projected: bool) -> bool {
+    !norm.is_lesson
+        && !projected
+        && match spec.exam_kind.as_deref().filter(|k| !k.is_empty()) {
+            Some(kind) => kind == "final",
+            None => spec.week.is_some_and(|wk| wk > spec.midterm_week.unwrap_or(LEGEND_MIDTERM_WEEK)),
+        }
 }
 
 fn apply_mental_diminishing_returns(
@@ -1338,9 +1387,8 @@ pub fn rank_cards(
             win_rate_vs_base = (1.0 - w) * win_rate_vs_base + w * m_wr;
             se = (((1.0 - w) * se).powi(2) + (w * m_se * scale.abs()).powi(2)).sqrt();
         }
-        let adj_delta = apply_mental_diminishing_returns(&c, &norm, cards, base_mean, delta_vs_base);
-        if (adj_delta - delta_vs_base).abs() > f64::EPSILON {
-            delta_vs_base = adj_delta;
+        if !direct_final_value(spec, &norm, mature_eval.is_some()) {
+            delta_vs_base = apply_mental_diminishing_returns(&c, &norm, cards, base_mean, delta_vs_base);
             mean_score = base_mean + delta_vs_base;
         }
         ranked.push(PickEval {
@@ -1717,9 +1765,8 @@ pub fn rank_deletes(
             win_rate_vs_base = (1.0 - w) * win_rate_vs_base + w * m_wr;
             se = (((1.0 - w) * se).powi(2) + (w * m_se * scale.abs()).powi(2)).sqrt();
         }
-        let adj_delta = apply_delete_protection(&name, &norm, cards, base_mean, delta_vs_base);
-        if (adj_delta - delta_vs_base).abs() > f64::EPSILON {
-            delta_vs_base = adj_delta;
+        if !direct_final_value(spec, &norm, mature_eval.is_some()) {
+            delta_vs_base = apply_delete_protection(&name, &norm, cards, base_mean, delta_vs_base);
             mean_score = base_mean + delta_vs_base;
         }
         ranked.push(PickEval {

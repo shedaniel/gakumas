@@ -56,3 +56,25 @@ These trials hold stats, drinks, turn multipliers, stage effects and Challenge t
 - Rank alternatives by expected evaluation and chance of reaching the chosen grade, including placement and the rest of the schedule. For SS the extra consistency matters. For SSS also prioritize stat gains and first-place scoring potential.
 
 The [offline script](../tools/exam/produce_deck_review.py) and [setup instructions](../docs/setup.md#7-check-it-works) reproduce the estimates from the saved local evidence. This review changes no live decisions.
+
+## What changed in the picker
+
+When the current deck is developed enough to simulate directly and the final is the next exam, the picker now ranks each resulting deck by its paired battle scores. That includes skip when available, the pool used to price a reroll and the option to remove a card. A unique SSR previously carried a deletion charge of 55% of the deck's average score plus a 75% discount on positive gains. A third 静かな意志 on the 24-card reconstruction cost another 7.875% of the average because of the duplicate and number of mental cards. Both adjustments could override the battle result. They still apply during earlier development and to projections.
+
+**The midterm reward matters.** The recorded ガラスはつみ（橙） grants 5 Focus and sets aside cards containing 基本 before the opening draw when there are at least 21 R-or-better cards. Other N cards such as 眠気 remain in play. Dropping below 21 brings the basics back. 最高傑作 checks a different count, at least nine cards in the draw and discard piles at play time. The simulator applies both conditions independently. After a passed midterm it now grants a compatible item and evaluates the legend card against the final. Its default cycles through eligible items across seeds because the actual offer probabilities are unknown. Replays can pin the observed item. A passed midterm no longer automatically upgrades the signature item.
+
+**Fresh check.** With [the replay commands](../docs/setup.md) and 768 new paired deals starting at 12060000, the 25-card reconstruction scored 150,087. The intervals below are approximate 95% paired intervals. Each comparison holds the final stage fixed and changes one decision. Skip and deletion rows are counterfactual.
+
+| Alternative | Mean change | 95% interval |
+|---|---:|---:|
+| Take 静かな意志 instead of バズワード | +8,856 | +2,000 to +15,711 |
+| Take 大声援 instead | +817 | −5,345 to +6,979 |
+| Skip or remove バズワード | +14,914 | +8,518 to +21,310 |
+| Remove 楽観的 | +20,288 | +14,117 to +26,458 |
+| Remove 国民的アイドル+ | −15,850 | −21,560 to −10,140 |
+| Remove 魅惑のパフォーマンス+ | −30,322 | −36,163 to −24,480 |
+| Remove 最高傑作 | −39,651 | −44,894 to −34,407 |
+
+With the earlier 20-card W12 snapshot under the same final conditions, taking バズワード beat both actual W13 alternatives on 512 fresh deals. 覚醒 lost 5,413 (−9,792 to −1,035) and 軽い足取り lost 6,894 (−10,627 to −3,161). Removing 国民的アイドル cost 7,051. This stress test freezes an earlier deck through the final and omits subsequent growth.
+
+The held-out swap to 静かな意志 hit 182,267 on 224 of 768 deals versus 205 with バズワード, and 390,000 on 13 versus 9. No variant reached the **1,155,000** needed for SSS+ at 4,711 pre-final stats, the actual midterm score and first place without cap loss. At 5,200 pre-final stats the same formula requires 541,000. These comparisons measure final-deck sensitivity. They do not isolate a whole-run policy improvement. The original W16 decision lacks a complete deck snapshot. Reconstructing the final cards and restoring observed bonuses can itself change which card wins.

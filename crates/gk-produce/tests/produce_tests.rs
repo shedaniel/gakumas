@@ -783,6 +783,42 @@ fn rank_cards_starter_sense_deck_values_active_finishers() {
 }
 
 #[test]
+fn developed_final_offers_match_the_same_decks_played_directly() {
+    let cards = load_cards(&rules_dir()).unwrap();
+    let drinks = load_drinks(&rules_dir()).unwrap();
+    let mut spec = sense_stage_spec(vec![]);
+    spec.exam_kind = Some("final".into());
+    spec.deck = [
+        "静かな意志+", "静かな意志", "眠気", "最高傑作", "魅惑のパフォーマンス+", "覚醒+",
+        "至高のエンタメ+", "シュプレヒコール+", "準備運動+", "勢い任せ+", "エキサイト+",
+        "無自覚チャーム+", "国民的アイドル+", "鳴り止まない拍手+", "なりきりデビル+",
+        "スポットライト", "ひと呼吸+", "大声援", "アイドル宣言", "一発勝負", "存在感+",
+        "始まりの合図", "楽観的", "スリリング",
+    ].into_iter().map(String::from).collect();
+    let opts = RolloutOptions { deals: 8, seed0: 10501, workers: 1 };
+    let candidates = ["静かな意志", "バズワード", "大声援"].map(String::from);
+    let base = eval_deck(&spec, &cards, &drinks, None, opts, None).unwrap();
+    let ranked = rank_cards(&spec, &candidates, true, &cards, &drinks, None, opts, None).unwrap();
+    for option in &ranked {
+        let mut chosen = spec.clone();
+        if let Some(ref name) = option.candidate {
+            chosen.deck.push(name.clone());
+        }
+        let added = eval_deck(&chosen, &cards, &drinks, None, opts, None).unwrap();
+        assert_eq!(option.mean_score, added.mean);
+        assert!((option.delta_vs_base - (added.mean - base.mean)).abs() < 1e-6);
+        // Removing the same card must undo the gain, even for a unique SSR.
+        if option.candidate.as_deref() == Some("バズワード") {
+            let deleted = rank_deletes(
+                &chosen, Some(&["バズワード".into()]), false, &cards, &drinks, None, opts, None,
+            ).unwrap();
+            assert_eq!(deleted[0].mean_score, base.mean);
+            assert_eq!(deleted[0].delta_vs_base, -option.delta_vs_base);
+        }
+    }
+}
+
+#[test]
 fn rank_cards_penalizes_third_duplicate_mental_card_vs_active_finisher() {
     let cards = load_cards(&rules_dir()).unwrap();
     let drinks = load_drinks(&rules_dir()).unwrap();
@@ -1534,4 +1570,66 @@ fn decide_offer_reroll_values_pool_with_real_rollouts() {
     let capped = decide_offer_reroll(&spec, &offers, true, 2, 1, &cards, &drinks, None, opts, None, p).unwrap();
     assert_eq!(capped.pool_size, 0);
     assert_ne!(capped.action, "reroll");
+}
+#[test]
+fn midterm_reward_removes_basics_before_draw_only_at_twenty_one_r_plus() {
+    use gk_exam::{CardPool, build_keyed_state};
+    use gk_produce::pick::normalize_stage_spec;
+    use std::sync::Arc;
+    let cards = load_cards(&rules_dir()).unwrap();
+    let items = gk_rules::load_item_db(rules_dir()).unwrap();
+    let mut spec = sense_stage_spec(vec![]);
+    spec.items = vec![items["ガラスはつみ（橙）"].rules.clone()];
+    spec.deck = vec!["楽観的".into(); 20];
+    spec.deck.extend(["ステップの基本", "視線の基本+", "眠気"].map(String::from));
+    for count in [20, 21] {
+        if count == 21 {
+            spec.deck.push("最高傑作".into());
+        }
+        let norm = normalize_stage_spec(&spec, None).unwrap();
+        let deck: Vec<_> = norm.deck.iter().map(|n| cards[n].clone()).collect();
+        let (pool, ids) = CardPool::build(&deck, &cards);
+        let (state, _) = build_keyed_state(Arc::new(pool), &ids, &norm.setup, 31, true);
+        assert_eq!(state.focus, if count == 21 { 5 } else { 0 });
+        assert_eq!(state.removed.len(), if count == 21 { 2 } else { 0 });
+        assert!(state.removed.iter().all(|&i| state.card(i).name.contains("基本")));
+        assert!(state.hand.iter().chain(&state.deck).any(|&i| state.card(i).name == "眠気"));
+        assert_eq!(state.hand.len(), 3);
+    }
+}
+
+#[test]
+fn exam_triggers_are_priced_only_when_an_extra_card_enters_the_deck() {
+    use gk_produce::{ChallengeLoadout, ChallengeTriggers};
+    use gk_produce::pick::normalize_stage_spec;
+    let cards = load_cards(&rules_dir()).unwrap();
+    let drinks = load_drinks(&rules_dir()).unwrap();
+    let mut spec = sense_stage_spec(vec![]);
+    spec.exam_kind = Some("final".into());
+    spec.deck = vec!["楽観的".into(); 16];
+    spec.deck.push("バズワード".into());
+    spec.challenge = Some(ChallengeLoadout::from_items(
+        vec!["はつぼし手鏡（紫）".into(), "初星名刺ケース（橙）".into()],
+        &Default::default(),
+    ));
+    spec.challenge_triggers = ChallengeTriggers {
+        cards_acquired: 14, school_end: 3, every3: 4, ..Default::default()
+    };
+    let norm = normalize_stage_spec(&spec, None).unwrap();
+    let after = norm.after_acquisition.unwrap();
+    let effects = after.items.last().unwrap();
+    assert!(matches!(effects[0], Effect::Gain { res: Resource::Focus, amount: 8.0, .. }));
+    assert!(matches!(effects[1], Effect::Buff { value: 15.0, .. }));
+    let opts = RolloutOptions { deals: 4, seed0: 72, workers: 1 };
+    let ranked = rank_cards(
+        &spec, &["バズワード".into(), "最高傑作".into()], true, &cards, &drinks, None, opts, None,
+    ).unwrap();
+    let get = |name| ranked.iter().find(|r| r.candidate.as_deref() == Some(name)).unwrap();
+    assert_eq!(get("バズワード").delta_vs_base, 0.0);
+    spec.deck.push("最高傑作".into());
+    spec.challenge_triggers.on_card_acquired(spec.challenge.as_ref().unwrap(), spec.deck.len());
+    assert_eq!(get("最高傑作").mean_score, eval_deck(&spec, &cards, &drinks, None, opts, None).unwrap().mean);
+    assert!(normalize_stage_spec(&spec, None).unwrap().after_acquisition.is_none());
+    spec.is_lesson = true;
+    assert!(normalize_stage_spec(&spec, None).unwrap().setup.items.is_empty());
 }

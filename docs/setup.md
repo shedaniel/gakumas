@@ -202,6 +202,14 @@ For viewer playback, use Node 22.18+ and run `cd web && node --test tests/audioP
 
 **Agitato final deck review (offline).** From the repo root, after building `gk-py` and installing the rules and `$GK_DATA/models/q_v2.npz`, run `GK_DATA="$PWD/data" server/.venv/bin/python tools/exam/produce_deck_review.py`. It prints the reconstructed deck, hands, choices and 768 paired trials per deck starting at seed 12030000. Use `--offers-only` for the actual swaps and `--deals 256 --seed 12026000` for the earlier sample. The [report](../about/produce-deck-review.md) requires local historical inputs outside Git. Restore `$GK_DATA/produce/runs/20261212-{082537,084016,092213}-*Agitato*.json`, `$GK_DATA/road/traces/*Agitato*1797067443.jsonl` (lines 36–65 hold the final), and `$GK_DATA/produce/reviews/20261212-175135.stage.json`. The last file is the archived `road/stages/葛城リーリヤ【Agitato】-produce-final.json` saved at 1797068620.73 before later runs overwrite it. Use `--stage PATH --trace PATH` to supply other copies of the same capture. The lesson trace's adjacent config belongs to an earlier battle.
 
+**Policy replay.** Also restore `$GK_DATA/produce/runs/20261212-091931-*Agitato*.json` for the earlier deck. From the project root, use the commands below for a separate build, leaving the active Python extension untouched. The second command runs the two 32-deal rankings and independent paired comparisons in the [deck review](../about/produce-deck-review.md). The last one replays the recorded choice of midterm P-item on a simulated trajectory. Omit `--midterm-item` to rotate compatible items across consecutive seeds.
+
+```sh
+CARGO_TARGET_DIR=target/produce-review cargo build --locked --release -j 1 -p gk-py -p gk-produce
+GK_PY_SO="$PWD/target/produce-review/release/libgk_py.so" GK_DATA="$PWD/data" server/.venv/bin/python tools/exam/produce_deck_review.py --policy --seed 12060000
+target/produce-review/release/produce_sim --preset agitato-live --runs 1 --seed 42 --workers 1 --trace --midterm-item 'ガラスはつみ（橙）'
+```
+
 **Taps do nothing and the frame never changes** (two grabs pixel-identical, the game still using CPU): look at `journalctl --user -u gk-perception -u gk-gamehost`. If both log `keepalive ping timeout` and reconnect to the gateway bus every ~40 s, the gateway's websockets are stuck while its HTTP still answers. Seen once on 2026-12-08, right after a console stream closed with "no acks for 20 s". `systemctl --user restart gk-gateway` fixes it (it took ~90 s to stop; the game is unaffected). The cause is not found yet.
 
 The game's first run downloads assets on the title screen ("セットアップ中") and again after the first tap ("データダウンロード中"). Do not restart it during those downloads.

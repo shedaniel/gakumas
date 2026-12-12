@@ -1054,6 +1054,54 @@ impl ChallengeTriggers {
         false
     }
 
+    /// Rebuild exam effects from observed counters, using only equipped items.
+    /// Both the simulator and the desktop picker consume this same calculation.
+    pub fn exam_effects(&self, loadout: &ChallengeLoadout) -> Vec<Effect> {
+        if !loadout.enabled {
+            return Vec::new();
+        }
+        let school = self.school_end.min(Self::MAX_SCHOOL_END) as i32;
+        let every3 = self.every3.min(Self::MAX_EVERY_3) as i32;
+        let mut gains = [0; 5];
+        for (buff, hits) in [
+            (loadout.school_end_exam_buff, school),
+            (loadout.every_3_cards_exam_buff, every3),
+        ] {
+            match buff {
+                Some(ChallengeExamBuff::Focus(n)) => gains[0] += n * hits,
+                Some(ChallengeExamBuff::Impression(n)) => gains[1] += n * hits,
+                Some(ChallengeExamBuff::Motivation(n)) => gains[2] += n * hits,
+                Some(ChallengeExamBuff::StrengthParam(n)) => gains[3] += n * hits,
+                Some(ChallengeExamBuff::FullpowerParam(n)) => gains[4] += n * hits,
+                None => {}
+            }
+        }
+        let mut effects = Vec::new();
+        for (res, amount) in [Resource::Focus, Resource::Impression, Resource::Motivation]
+            .into_iter().zip(gains)
+        {
+            if amount > 0 {
+                effects.push(Effect::Gain {
+                    res, amount: amount as f64, mot_mult: 1.0, fixed: false, per_used: None, turns: None,
+                });
+            }
+        }
+        let value = loadout.every_3_cards_param_up_pct * every3 as f64;
+        if value > 0.0 {
+            effects.push(Effect::Buff {
+                kind: "score_boost".to_string(), value, turns: None, per: String::new(),
+            });
+        }
+        for (tag, delta) in [("strength", gains[3]), ("fullpower", gains[4])] {
+            if delta > 0 {
+                effects.push(Effect::CardMod(CardModData {
+                    scope: format!("tag:{tag}"), field: "param".to_string(), delta, limit: None,
+                }));
+            }
+        }
+        effects
+    }
+
     /// Rival score scaling for the exam now, from the triggers so far.
     pub fn rival_mult(&self, loadout: &ChallengeLoadout) -> f64 {
         loadout.rival_mult_after(self.slot1, self.school_end, self.every3)
@@ -1292,6 +1340,10 @@ pub struct ProduceSimConfig {
     pub support: Option<SupportLoadout>,
     /// Optional explicit challenge loadout (`None` derives from `ChallengeLoadout::recommended_for`).
     pub challenge: Option<ChallengeLoadout>,
+    /// Fix the item chosen after a passed midterm for a replay. Without a
+    /// recording, rotate compatible rewards across seeds for sensitivity.
+    #[serde(default)]
+    pub midterm_item: Option<String>,
     /// Pre-W1 start choice (`BoostExtract` vs `ProducePoints80` vs `Auto`).
     pub start_choice: StartChoice,
     /// Base SP lesson occurrence probability before `support.sp_rate_bonus_pct` (`0.25` default).
@@ -1334,6 +1386,7 @@ impl Default for ProduceSimConfig {
             idol: "葛城リーリヤ【Agitato】".to_string(),
             support: None,
             challenge: None,
+            midterm_item: None,
             start_choice: StartChoice::default(),
             base_sp_rate: 0.25,
             deals: 8,
@@ -1937,12 +1990,6 @@ struct SimState<'a> {
     delete_count: i32,
     custom_count: usize,
     triggers: ChallengeTriggers,
-    exam_start_focus: i32,
-    exam_start_impression: i32,
-    exam_start_motivation: i32,
-    exam_start_strength_param: i32,
-    exam_start_fullpower_param: i32,
-    exam_start_score_boost_pct: f64,
     exam_log: Vec<ExamTrace>,
 
     // ── real loadout state ──
@@ -2399,27 +2446,11 @@ impl<'a> SimState<'a> {
     }
 
     fn on_card_acquired(&mut self) {
-        let (fire_17, fire_3) = self.triggers.on_card_acquired(&self.challenge, self.deck.len());
+        let (fire_17, _) = self.triggers.on_card_acquired(&self.challenge, self.deck.len());
         if fire_17 {
             if let Some(ref st_key) = self.challenge.stat_on_17_stat.clone() {
                 self.add_stat(st_key, 15);
             }
-        }
-        if fire_3 {
-            self.exam_start_score_boost_pct += self.challenge.every_3_cards_param_up_pct;
-            if let Some(buff) = self.challenge.every_3_cards_exam_buff {
-                self.grant_exam_buff(buff);
-            }
-        }
-    }
-
-    fn grant_exam_buff(&mut self, buff: ChallengeExamBuff) {
-        match buff {
-            ChallengeExamBuff::Focus(n) => self.exam_start_focus += n,
-            ChallengeExamBuff::Impression(n) => self.exam_start_impression += n,
-            ChallengeExamBuff::Motivation(n) => self.exam_start_motivation += n,
-            ChallengeExamBuff::StrengthParam(n) => self.exam_start_strength_param += n,
-            ChallengeExamBuff::FullpowerParam(n) => self.exam_start_fullpower_param += n,
         }
     }
 
@@ -2476,61 +2507,7 @@ impl<'a> SimState<'a> {
             }
         }
         if is_exam {
-            let mut exam_buffs: Vec<Effect> = Vec::new();
-            if self.exam_start_focus > 0 {
-                exam_buffs.push(Effect::Gain {
-                    res: Resource::Focus,
-                    amount: self.exam_start_focus as f64,
-                    mot_mult: 1.0,
-                    fixed: false,
-                    per_used: None,
-                    turns: None,
-                });
-            }
-            if self.exam_start_impression > 0 {
-                exam_buffs.push(Effect::Gain {
-                    res: Resource::Impression,
-                    amount: self.exam_start_impression as f64,
-                    mot_mult: 1.0,
-                    fixed: false,
-                    per_used: None,
-                    turns: None,
-                });
-            }
-            if self.exam_start_motivation > 0 {
-                exam_buffs.push(Effect::Gain {
-                    res: Resource::Motivation,
-                    amount: self.exam_start_motivation as f64,
-                    mot_mult: 1.0,
-                    fixed: false,
-                    per_used: None,
-                    turns: None,
-                });
-            }
-            if self.exam_start_score_boost_pct > 0.0 {
-                exam_buffs.push(Effect::Buff {
-                    kind: "score_boost".to_string(),
-                    value: self.exam_start_score_boost_pct,
-                    turns: None,
-                    per: String::new(),
-                });
-            }
-            if self.exam_start_strength_param > 0 {
-                exam_buffs.push(Effect::CardMod(CardModData {
-                    scope: "tag:strength".to_string(),
-                    field: "param".to_string(),
-                    delta: self.exam_start_strength_param,
-                    limit: None,
-                }));
-            }
-            if self.exam_start_fullpower_param > 0 {
-                exam_buffs.push(Effect::CardMod(CardModData {
-                    scope: "tag:fullpower".to_string(),
-                    field: "param".to_string(),
-                    delta: self.exam_start_fullpower_param,
-                    limit: None,
-                }));
-            }
+            let exam_buffs = self.triggers.exam_effects(&self.challenge);
             if !exam_buffs.is_empty() {
                 out.push(exam_buffs);
             }
@@ -2565,7 +2542,9 @@ impl<'a> SimState<'a> {
                 .as_ref()
                 .map(|e| compile_gimmicks(&e.gimmicks))
                 .unwrap_or_default(),
-            items: self.battle_item_effects(true),
+            items: self.battle_item_effects(false),
+            challenge: Some(self.challenge.clone()),
+            challenge_triggers: self.triggers,
             custom: self.custom_rules.clone(),
             drinks: self.drinks.clone(),
             is_lesson: false,
@@ -2953,9 +2932,6 @@ impl<'a> SimState<'a> {
             if self.triggers.on_school_end(&self.challenge) {
                 let offers = self.offer_cards(OfferSource::Family(sc_fam));
                 self.pick_card_from_3(week, &offers, false);
-                if let Some(buff) = self.challenge.school_end_exam_buff {
-                    self.grant_exam_buff(buff);
-                }
                 extra_detail = format!(" + challenge school_end(#{})", self.triggers.school_end);
             }
         }
@@ -3772,6 +3748,39 @@ fn rank_against_rivals(score: i64, ex: &ExamSpec, rival_mult: f64, rng: &mut Rng
 
 // ───────────────────────────── public runners ─────────────────────────────
 
+fn removes_basics(item: &ItemRule) -> bool {
+    let mut found = false;
+    gk_rules::walk_effects(&item.rules, &mut |effect| {
+        found |= matches!(effect, Effect::Zone { op, .. } if op == "remove_basic");
+    });
+    found
+}
+
+/// The Legend midterm reward set is server-side. The local rules identify
+/// seven conditional basic-removal items, three usable by any given plan.
+/// Stratify by seed, independently of the other world draws. This is a
+/// sensitivity sweep, not an estimate of the in-game offer probabilities.
+fn midterm_reward<'a>(
+    items: &'a BTreeMap<String, ItemRule>,
+    plan: &str,
+    selected: Option<&str>,
+    seed: u64,
+) -> Result<Option<&'a str>, ProduceError> {
+    let choices: Vec<_> = items.iter().filter_map(|(name, item)| {
+        if item.alias_of.is_some() || (item.plan != plan && item.plan != "フリー") {
+            return None;
+        }
+        removes_basics(item).then_some(name.as_str())
+    }).collect();
+    if let Some(name) = selected {
+        let canonical = items.get(name).and_then(|i| i.alias_of.as_deref()).unwrap_or(name);
+        return choices.into_iter().find(|c| *c == canonical).map(Some).ok_or_else(|| {
+            ProduceError::InvalidConfig(format!("invalid midterm item {name:?} for {plan}"))
+        });
+    }
+    Ok((!choices.is_empty()).then(|| choices[(seed % choices.len() as u64) as usize]))
+}
+
 /// Simulate one full 18-week **定期公演『初』 レジェンド** produce run deterministically from `seed`.
 pub fn simulate_produce_run(
     env: &ProduceSimEnv,
@@ -3793,6 +3802,8 @@ pub fn simulate_produce_run(
         .clone()
         .unwrap_or_else(|| ChallengeLoadout::recommended_for(info));
 
+    let reward = midterm_reward(&env.items, &info.plan, config.midterm_item.as_deref(), seed)?
+        .filter(|_| !support.support_items.iter().any(|name| env.items.get(name).is_some_and(removes_basics)));
     let stat_weights = idol_stat_weights_from_info(info, &env.master)
         .unwrap_or_else(|| StatMap::uniform(1.0));
     let stat_cap = env.master.stat_cap();
@@ -3893,12 +3904,6 @@ pub fn simulate_produce_run(
         delete_count: 0,
         custom_count: 0,
         triggers: ChallengeTriggers::default(),
-        exam_start_focus: 0,
-        exam_start_impression: 0,
-        exam_start_motivation: 0,
-        exam_start_strength_param: 0,
-        exam_start_fullpower_param: 0,
-        exam_start_score_boost_pct: 0.0,
         exam_log: Vec::new(),
         seed,
         world_rng: Rng::seed_from_u64(mix_seed(seed, 0, 1)),
@@ -3983,8 +3988,12 @@ pub fn simulate_produce_run(
                 for st_key in ["vo", "da", "vi"] {
                     sim.add_stat(st_key, bonus);
                 }
-                sim.signature_item_upgraded = true;
-                sim.legend_pick_after_midterm(week);
+                if let Some(name) = reward {
+                    sim.gain_item(name);
+                }
+                // The exam just finished. Price the legend pick against the final.
+                // Logging and the decision RNG still use the real acquisition week.
+                sim.legend_pick_after_midterm(week + 1);
                 for mc in support.memory_cards_after_midterm.clone() {
                     if env.cards.contains_key(&mc) {
                         sim.acquire_card_from(&mc, "memory");
@@ -3996,9 +4005,10 @@ pub fn simulate_produce_run(
             (
                 "中間試験".to_string(),
                 format!(
-                    "score={sc}, rank={rk} ({}), end_hp={}",
+                    "score={sc}, rank={rk} ({}), end_hp={}, midterm_item={}",
                     if passed { "PASS" } else { "FAIL" },
-                    sim.stamina
+                    sim.stamina,
+                    if passed { reward.unwrap_or("none") } else { "none" }
                 ),
             )
         } else if steps.iter().any(|s| s == "final_exam") {
@@ -4352,6 +4362,21 @@ mod offer_tests {
                 assert!(pb_all.contains(&base_name(&o).to_string()), "{o} not 好調");
             }
         }
+    }
+
+    #[test]
+    fn midterm_reward_uses_canonical_compatible_items_and_explicit_replay() {
+        let Some(env) = load_env() else { return };
+        let pick = |plan, given, seed| midterm_reward(&env.items, plan, given, seed);
+        for plan in ["センス", "ロジック", "アノマリー"] {
+            let names: HashSet<_> = (0..3).map(|s| pick(plan, None, s).unwrap().unwrap()).collect();
+            assert_eq!(names.len(), 3);
+            assert!(names.contains("はつぼし記章"));
+            assert!(names.iter().all(|name| env.items[*name].alias_of.is_none()));
+            assert_eq!(pick(plan, None, 3).unwrap(), pick(plan, None, 0).unwrap());
+        }
+        assert_eq!(pick("センス", Some("ガラスはつみ（橙）"), 1).unwrap(), Some("ガラスはつみ（橙）"));
+        assert!(pick("センス", Some("ガラスはつみ（白）"), 0).is_err());
     }
 
     #[test]

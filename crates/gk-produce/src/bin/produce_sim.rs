@@ -70,6 +70,7 @@ struct CliArgs {
     noise_swaps: usize,
     out: Option<PathBuf>,
     no_challenge_items: bool,
+    midterm_item: Option<String>,
     no_hp_opt: bool,
     compare_hp_opt: bool,
     no_stat_plan: bool,
@@ -98,6 +99,7 @@ OPTIONS:
     --rules-dir <PATH>       Path to rules/ containing cards.json/drinks.json/items.json
     --preset <NAME>          Support preset: default | agitato-live (default: default)
     --trace                  Print the 18-week trace for run 0
+    --midterm-item <NAME>    Replay a specific midterm reward (default: rotate by seed)
     --no-challenge-items     Disable +90 Challenge P-items (ablation mode)
     --no-hp-opt              Disable BattleUtility & dynamic v_hp (baseline ablation mode)
     --compare-hp-opt         Run CRN-paired A/B comparison (baseline vs BattleUtility + v_hp)
@@ -158,6 +160,7 @@ fn parse_args() -> Result<CliArgs, String> {
         noise_swaps: 3,
         out: None,
         no_challenge_items: false,
+        midterm_item: None,
         no_hp_opt: false,
         compare_hp_opt: false,
         no_stat_plan: false,
@@ -187,13 +190,14 @@ fn parse_args() -> Result<CliArgs, String> {
             | "--data-dir" | "--rules-dir" | "--preset" | "--dump" | "--exam-rollouts" | "--lesson-rollouts"
             | "--inventory" | "--rental-support" | "--final-runs" | "--search-deals" | "--first-rung"
             | "--rungs" | "--swap-rounds" | "--out" | "--confirm-runs" | "--noise-base"
-            | "--noise-swaps" | "--plv") => {
+            | "--noise-swaps" | "--plv" | "--midterm-item") => {
                 i += 1;
                 let val = args
                     .get(i)
                     .ok_or_else(|| format!("missing value for {flag}"))?;
                 match flag {
                     "--idol" => cfg.idol = val.clone(),
+                    "--midterm-item" => cfg.midterm_item = Some(val.clone()),
                     "--runs" => {
                         cfg.runs = val
                             .parse()
@@ -380,6 +384,7 @@ fn main() {
     };
     let base_cfg = ProduceSimConfig {
         idol: args.idol.clone(),
+        midterm_item: args.midterm_item.clone(),
         support,
         challenge: if args.no_challenge_items {
             Some(ChallengeLoadout::disabled())

@@ -72,7 +72,66 @@ def offers() -> None:
                 ])
 
 
-def compare(deck: list[str], stage: dict, deals: int, seed: int, offers_only: bool) -> None:
+def policy_replay(deck: list[str], stage: dict, deals: int, seed: int) -> None:
+    """Ablate only the horizon-dependent price adjustments. Explicit turns, effects, multiplier
+    and policy stay identical for both rankers and the fresh, independent final deals.
+    """
+    mod, lib = _rust.load(), _rust.library()
+    model = _rust.resolve_policy_model(DATA / "models/q_v2.npz")
+    w12 = json.loads(next((DATA / "produce/runs").glob("20261212-091931-*Agitato*.json")).read_text())
+    last = json.loads(next((DATA / "produce/runs").glob("20261212-092213-*Agitato*.json")).read_text())
+    for label, base, step, n in [
+        ("W16 known final cards", deck.copy(), 95, deals),
+        ("W13 earlier deck stress test", w12["deck"] + ["バズワード"], 36, min(deals, 512)),
+    ]:
+        offers = last["history"][step - 1]["recommendation"]
+        candidates = [x["candidate"] for x in offers["ranked"]]
+        assert offers["action"] == "select_card" and "バズワード" in candidates
+        before = base.copy()
+        before.remove("バズワード")
+        removable = [name for name in base if name.rstrip("+") in (
+            "バズワード", "楽観的", "国民的アイドル", "魅惑のパフォーマンス", "最高傑作",
+        )]
+        print(label, "recorded", offers["pick"], "ranking", offers["ranked"], flush=True)
+        for horizon in [None, "final"]:
+            spec = dict(stage, deck=before, plan="センス", exam_kind=horizon)
+            opts = dict(seed0=5000, deals=32, workers=1, model=model)
+            ranked = mod.produce_rank_cards(lib, json.dumps(spec), candidates, allow_skip=True, **opts)
+            delete = mod.produce_rank_deletes(
+                lib, json.dumps(dict(spec, deck=base)), removable=removable, allow_skip=True, **opts,
+            )
+            for kind, rows in [("add", ranked), ("delete", delete)]:
+                print(horizon or "development", kind, "delta +/- SE",
+                      [(r[0], round(r[2]), round(r[4])) for r in rows], flush=True)
+
+        def evaluate(cards: list[str]) -> list[float]:
+            return mod.produce_eval_deck(
+                lib, json.dumps(dict(stage, deck=cards)), deals=n, seed0=seed, workers=1, model=model,
+            )["scores"]
+
+        reference = evaluate(base)
+        # Same physical deck whether skipping this offer or cutting the just-added card.
+        trials = {"keep バズワード": base, "skip / delete バズワード": before}
+        for card in candidates:
+            if card != "バズワード":
+                trials[f"take {card}"] = before + [card]
+        for card in removable:
+            if card != "バズワード":
+                cut = base.copy()
+                cut.remove(card)
+                trials[f"delete {card}"] = cut
+        print("held out", seed, n, "hits ≥182267, ≥390000, ≥541000, ≥1155000")
+        for label, test_deck in trials.items():
+            scores = reference if test_deck == base else evaluate(test_deck)
+            paired = [v - r for v, r in zip(scores, reference, strict=True)]
+            delta = statistics.mean(paired)
+            ci = 1.96 * statistics.stdev(paired) / math.sqrt(n)
+            hits = [sum(s >= t for s in scores) for t in [182267, 390000, 541000, 1155000]]
+            print(label, round(statistics.mean(scores)), round(delta),
+                  (round(delta - ci), round(delta + ci)), hits, flush=True)
+
+
+def compare(deck: list[str], stage: dict, deals: int, seed: int, offers_only: bool, policy: bool) -> None:
     mod, lib = _rust.load(), _rust.library()
     model = _rust.resolve_policy_model(DATA / "models/q_v2.npz")
     spec = deepcopy(stage)
@@ -86,6 +145,9 @@ def compare(deck: list[str], stage: dict, deals: int, seed: int, offers_only: bo
         {"do": "gain", "res": "focus", "amount": 8},
         {"do": "buff", "kind": "score_boost", "value": 15},
     ]}]]
+    if policy:
+        policy_replay(deck, spec, deals, seed)
+        return
     for extra in [[], ["眠気"]]:
         print("Unresolved slot", extra or "omitted", "deals", deals, "seed", seed, "thresholds", TARGETS)
         trials = [(cut, None) for cut in (CUTS[:1] if offers_only else CUTS)]
@@ -115,6 +177,7 @@ def main() -> None:
     parser.add_argument("--trace", type=Path)
     parser.add_argument("--stage", type=Path, default=DATA / "produce/reviews/20261212-175135.stage.json")
     parser.add_argument("--offers-only", action="store_true")
+    parser.add_argument("--policy", action="store_true", help="compare final and development pricing")
     parser.add_argument("--deals", type=int, default=768)
     parser.add_argument("--seed", type=int, default=12030000)
     args = parser.parse_args()
@@ -124,7 +187,7 @@ def main() -> None:
     stage = json.loads(args.stage.read_text())
     deck = reconstruct(trace, stage)
     offers()
-    compare(deck, stage, args.deals, args.seed, args.offers_only)
+    compare(deck, stage, args.deals, args.seed, args.offers_only, args.policy)
 
 
 if __name__ == "__main__":

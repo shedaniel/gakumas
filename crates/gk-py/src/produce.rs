@@ -117,6 +117,10 @@ struct FlexibleProduceStageJson {
     #[serde(default)]
     rules: Option<FlexibleProduceRules>,
     #[serde(default)]
+    challenge_items: Vec<String>,
+    #[serde(default)]
+    challenge_triggers: ChallengeTriggers,
+    #[serde(default)]
     drinks: Vec<String>,
     #[serde(default)]
     is_lesson: Option<bool>,
@@ -241,6 +245,9 @@ fn parse_produce_stage_json(spec_json: &str) -> PyResult<ProduceStageSpec> {
         turn_count,
         events,
         items,
+        challenge: (!raw.challenge_items.is_empty())
+            .then(|| ChallengeLoadout::from_items(raw.challenge_items, &Default::default())),
+        challenge_triggers: raw.challenge_triggers,
         custom,
         drinks: raw.drinks,
         is_lesson: raw.is_lesson.unwrap_or(false),
