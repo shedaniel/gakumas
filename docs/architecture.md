@@ -2594,6 +2594,10 @@ The measurement scripts are in `tools/latency/`. `slow_viewer.py <kbps> <seconds
 
 For a single lesson counter glyph, `lesson_hud.lesson_turn` uses the game digit templates from `gk.agent.cards` to cross-check OCR. A match needs normalized correlation ≥0.80 and a lead ≥0.15. A conflict invalidates the reading. If the shape is ambiguous or missing, keep the text OCR result. Unselected card positions are refined from nearby, unambiguous card label strips.
 
+### Observe a Produce controller stopping
+
+`tools/agent/watch_produce_stop.py` only receives existing `/ws/rpc` envelopes on loopback port 7000. It pairs `action-run` reports by action ID and start time, ignoring older cached reports in `--next` mode. The associated `produce` event identifies the run, week, last screen and step. A terminal action report works without a saved run file. A safe-stop message overrides an action-layer `done`. Allow one second for an inactive Produce report and the corresponding final action reason to arrive separately. A different action, an actions-layer disconnect or a lost socket ends the watcher with an alert. In current mode three seconds without a matching cached action reports idle. A quiet advisory indicates missing progress only. Wait on the supervised command so its final line reaches the operator. It creates no service, sends no game or controller commands, and never retries a stopped action.
+
 ### Evidence for a battle deck
 
 The inventory opener locates the bag handle and outline beside the menu bars. The scroll origin uses the current title and bottom tab seam. A grid requires the rounded list toggle above the item tab and a fresh view confirming the change. Missing anchors stop the scan. Each pass reads until the scrollable text repeats, with a safety limit of one scroll per advertised card plus one per pile, bounded to 10–48 scrolls (28 if the tab is unreadable). Keep the existing ADB scroll waits. Retry once at six notches if incomplete. Select a single pass, preferring complete coverage, then no overcounts and the most names. Never join two scans as if they were independent card acquisitions.

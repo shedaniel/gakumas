@@ -6,6 +6,8 @@ While アイドルへの道 tests pure battle play, **プロデュース (Produc
 
 The M4 produce agent targets **定期公演『初』 レジェンド (LEGEND)** exclusively (18 weeks, Vo/Da/Vi stat cap 3000, レジェンドレッスン / 特別指導; Regular, Pro, and Master are skipped).
 
+The [stop watcher](../tools/agent/watch_produce_stop.py) reports the last screen, week and reason when a controller stops. It can also report failures before the first save. It is read-only. A quiet alert means progress has paused long enough to check the controller. It does not establish that the run failed.
+
 Read the [Agitato Legend run review](produce-retrospective.md) for the 15,893 result, [late deck analysis](produce-deck-review.md), [timing breakdown](produce-timing-review.md) and [a comparison with two SSS+ players](hajime-legend-comparison.md).
 
 The agent aims to compare the moves available now and find stronger plays, including ones people miss. High-scoring human runs give us ideas to test. Some choices still follow fixed rules, such as which challenge items to equip. The [decision policy](../docs/decision-policy.md) explains where those rules matter and how to test alternatives on the same starting conditions.
