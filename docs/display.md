@@ -135,7 +135,7 @@ Found 2026-12-12. This is the most likely cause of the "Unexplained exits" below
 
 **Before the code fix was deployed**, the same thing was applied live with a runtime drop-in for `gk-gamehost` (`/run/user/1000/systemd/user/gk-gamehost.service.d/90-disable-rtkit.conf`, `Environment="GK_GAME_ENV=DISABLE_RTKIT=1"`, then `daemon-reload` and restart `gk-gamehost`). It is gone after a reboot.
 
-**Result.** <!-- stability -->
+**Result.** Before the fix, the game exited 7 times in 38 min (14:39–15:17) with box CPU pressure peaking at 52 %. With `DISABLE_RTKIT=1`, the game launched at 15:17:34 and ran for 32 min with no exit (gamewatch, 311 samples, one pid). That includes about 15 min at load 35–48, box CPU pressure up to 66 % and game pressure up to 34 %. Those are the 2026-12-08 levels that used to bring exits. The frame stayed live on the title screen.
 
 **How to trace an exit like this again:**
 
