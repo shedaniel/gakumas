@@ -89,3 +89,180 @@ def missing_peer(frame: np.ndarray, tiles: list[El]) -> bool:
         if peers and not any(e.box[0] <= cx <= e.box[0] + e.box[2] for e in peers):
             return True
     return False
+
+
+def plan_menu(v, cs, st, result, frame, deals):
+    """Verify the chosen card and its horizontal price menu before opening the actual picker."""
+    from gk.agent import produce, vision
+    from gk.exam import customs, resolve
+
+    headers = [e for e in v.elements if norm(e.text) == "カスタマイズメニュー"]
+    if not headers or v.dialog:
+        return None
+    execute = [e for e in v.all("button") if norm(e.text) == "実行する"]
+    if len(headers) == 1 and execute and any(norm(e.text) == "一覧に戻る" for e in v.all("button")):
+        return _picker(v, cs, st, result, frame, deals, headers[0], execute)
+    if cs.is_custom_picker:
+        return None
+    wait = lambda reason: produce._training_wait(result, reason)
+    name, slot = st.tokubetsu_target_card, st.tokubetsu_selected_slot
+    button = cs.customize_el
+    if (len(headers) != 1 or frame is None or not name or not slot or not name.endswith("+")
+            or name not in st.deck or st.week not in (st.midterm_week-1, st.total_weeks-1)
+            or not button or button.state != "primary" or norm(button.text) != "カスタマイズ"
+            or cs.p_points != st.p_points or st.tokubetsu_customize_count >= produce.TOKUBETSU_MAX_PER_VISIT
+            or cs.selected_name and resolve.card_key(cs.selected_name) != name
+            or name in st.custom_cards or any(st.deck.count(k) > 1 for k in st.custom_cards)):
+        return wait("unverified training menu context")
+    header = headers[0]
+    remaining = [int(m[1]) for e in v.elements
+                 if (m := re.fullmatch(r"カスタマイズ可能スキルカードあと(\d+)枚", norm(e.text)))]
+    if remaining != [produce.TOKUBETSU_MAX_PER_VISIT - st.tokubetsu_customize_count]:
+        return wait("training menu count disagrees")
+    titles = [e for e in v.all("text") if e.centre[1] < header.box[1] and resolve.rules_canonical("card", e.text)]
+    tiles = [e for e in v.all("tile") if e.tile_class == "card"]
+    preview = [e for e in tiles if e.centre[1] < header.box[1]]
+    if (len(titles) != 1 or resolve.card_key(titles[0].text) != name or len(preview) != 1
+            or resolve.card_key(preview[0].text).removesuffix("+") != name[:-1]
+            or tile_evidence(frame, preview[0]) != (True, False)):
+        return wait("training menu preview lacks a unique upgraded title")
+    entry = produce._custom_entry_for_card(name, customs.master_customs())
+    lines = sorted((e for e in v.all("text") if titles[0].centre[1] < e.centre[1] < header.box[1]),
+                   key=lambda e: (e.box[1], e.box[0]))
+    # An unchanged 40P price can also describe the second level. Check the
+    # displayed card text against the original effects before assuming level zero.
+    if not entry or not lines or "".join(norm(e.text) for e in lines) != "".join(norm(t) for t in entry["lines"]):
+        return wait("training menu effect level unverified")
+    height, width = frame.shape[:2]
+    selected = []
+    grid = [e for e in tiles if header.centre[1] < e.centre[1] < button.box[1]]
+    for e in grid:
+        box = tuple(round(a*b) for a,b in zip(e.box, (width,height,width,height)))
+        if vision.tile_selected(frame, box, margin=max(1, round(box[2]*.07))):
+            selected.append(e)
+    if (len(selected) != 1 or produce._slot_key(selected[0].centre) != slot
+            or resolve.card_key(selected[0].text).removesuffix("+") != name[:-1]
+            or tile_evidence(frame, selected[0]) != (True, False)):
+        return wait("training menu bracket does not match the selected slot")
+    steps = produce._training_steps(name, st)
+    controls = [e for e in v.all("button") if header.centre[1] < e.centre[1] < min(t.box[1] for t in grid)]
+    if len(controls) != len(steps) or not controls:
+        return wait("incomplete training menu prices")
+    for el, step in zip(sorted(controls, key=lambda e: e.centre[0]), steps):
+        # OCR joins a leading P icon, effect and fee into one button.
+        expected = re.escape(norm(step["option_label"]))
+        if (el.state not in ("primary", "dim") or not re.fullmatch(rf"P?{expected}P?{step['cost']}", norm(el.text))
+                or el.state == "dim" and step["cost"] <= st.p_points):
+            return wait("training menu effect or price differs from master")
+    audit = result["parsed"]["training"]
+    audit.update(visible=[name], candidates=[name], min_cost=min(s["cost"] for s in steps))
+    affordable = [s for s in steps if s["cost"] <= st.p_points]
+    best = produce._rank_training(st.to_state_cfg(), name, affordable, audit, deals)
+    if not best:
+        return wait("no verified positive training option")
+    step, delta = best
+    if st.tokubetsu_target_option and st.tokubetsu_target_option != step["option_label"]:
+        return wait("training menu evaluation changed")
+    reason = f"open verified training options for {name}"
+    result["recommendation"] = {"best": dict(kind="tap_customize", reason=reason, target=name, slot=slot,
+        option=step["option_label"], step_label=step["step_label"], cost=step["cost"], delta_vs_base=round(delta, 2)),
+        "options": audit["ranked"]}
+    result["planned_tap"] = {"label": button.text, "point": list(button.centre), "reason": reason}
+    return result
+
+
+def _preview_matches(v, tile, name, expected, bottom):
+    """Verify the exact card and ordered effect lines, joining fragments on one baseline."""
+    from gk.exam import resolve
+
+    lines = [e for e in v.elements if e.kind in ("text", "button") and e.centre[0] > tile.box[0]+tile.box[2]
+             and tile.box[1]-.1*tile.box[3] < e.centre[1] < bottom and norm(e.text) not in ("↓", "`")]
+    titles = [e for e in lines if resolve.rules_canonical("card", e.text)]
+    if len(titles) != 1 or resolve.card_key(titles[0].text) != name:
+        return False
+    groups = []
+    for e in sorted((e for e in lines if e not in titles), key=lambda e: e.centre[1]):
+        if not groups or e.centre[1]-groups[-1][0].centre[1] > e.box[3]/2:
+            groups.append([])
+        groups[-1].append(e)
+    observed = ["".join(norm(e.text) for e in sorted(row, key=lambda e: e.centre[0])) for row in groups]
+    return observed == [norm(t) for t in expected]
+
+
+def _picker(v, cs, st, result, frame, deals, header, execute):
+    """The horizontal option picker after Customize. Clicking an effect only previews it."""
+    from gk.agent import produce
+    from gk.exam import customs, resolve
+
+    wait = lambda reason: produce._training_wait(result, reason)
+    name = st.tokubetsu_target_card
+    if (not name or name not in st.deck or name in st.custom_cards or not st.tokubetsu_selected_slot
+            or frame is None or len(execute) != 1 or cs.p_points != st.p_points
+            or st.week not in (st.midterm_week-1, st.total_weeks-1)
+            or st.tokubetsu_customize_count >= produce.TOKUBETSU_MAX_PER_VISIT
+            or cs.selected_name and resolve.card_key(cs.selected_name) != name
+            or any(st.deck.count(k) > 1 for k in st.custom_cards)):
+        return wait("training picker lacks a matching prior selection")
+    previews = sorted((e for e in v.all("tile") if e.tile_class == "card" and e.centre[1] < header.box[1]),
+                      key=lambda e: e.centre[1])
+    if not previews:
+        return wait("training card preview missing")
+    tile = previews[0]
+    if resolve.card_key(tile.text).removesuffix("+") != name.removesuffix("+") or tile_evidence(frame, tile) != (True, False):
+        return wait("training card artwork changed")
+    entry = produce._custom_entry_for_card(name, customs.master_customs())
+    if not entry or not _preview_matches(v, tile, name, entry["lines"], tile.box[1]+tile.box[3]):
+        return wait("training original level changed")
+    rows = [e for e in v.elements if e.kind in ("text", "button") and header.centre[1] < e.centre[1] < execute[0].box[1]]
+    levels = sorted((e for e in rows if re.fullmatch(r"あと\d+回", norm(e.text))), key=lambda e: e.centre[0])
+    steps = produce._training_steps(name, st)
+    if len(levels) != len(steps) or len(steps) != len(entry["options"]) or not levels:
+        return wait("missing training option levels")
+    if sum(norm(e.text) == f"合計あと{entry['max']}回" for e in rows) != 1:
+        return wait("training total level not verified")
+    hits = {}
+    for level, step, opt in zip(levels, steps, entry["options"]):
+        if norm(level.text) != f"あと{len(opt['points'])}回":
+            return wait("training level discrepancy")
+        column = [e for e in rows if e.centre[1] > level.centre[1]
+                  and abs(e.centre[0]-level.centre[0]) < .5*level.box[2]]
+        options = [e for e in column if norm(e.text) == norm(step["option_label"]) and e.state not in ("dim", "disabled")]
+        values = [norm(e.text) for e in column if re.fullmatch(r"\d+", norm(e.text))]
+        if len(options) != 1 or values != [str(step["cost"])]:
+            return wait("training price or label not corroborated")
+        hits[step["option_label"]] = options[0]
+    audit = result["parsed"]["training"]
+    audit.update(visible=[name], candidates=[name], min_cost=min(s["cost"] for s in steps))
+    best = produce._rank_training(st.to_state_cfg(), name, [s for s in steps if s["cost"] <= st.p_points], audit, deals)
+    if not best:
+        return wait("no verified positive training option")
+    step, delta = best
+    if st.tokubetsu_target_option and st.tokubetsu_target_option != step["option_label"]:
+        return wait("training ranking changed")
+    el = hits[step["option_label"]]
+    fees = [int(m[1]) for e in v.elements if (m := re.fullmatch(r"[-−](\d+)", norm(e.text)))]
+    if execute[0].state == "primary":
+        from gk.agent import vision
+
+        if (len(previews) != 2 or fees != [step["cost"]] or st.tokubetsu_pending_cost != step["cost"]
+                or st.tokubetsu_pending_variant != step["record"] or st.tokubetsu_target_option != step["option_label"]
+                or resolve.card_key(previews[1].text).removesuffix("+") != name.removesuffix("+")
+                or tile_evidence(frame, previews[1]) != (True, False)
+                or not _preview_matches(v, previews[1], name, step["variant"]["lines"], header.box[1])):
+            return wait("training preview does not match the requested effect and debit")
+        h, w = frame.shape[:2]
+        box = tuple(round(a*b) for a, b in zip(el.box, (w, h, w, h)))
+        if el.kind != "button" or not vision.tile_selected(frame, box, margin=max(1, round(.09*box[2]))):
+            return wait("training option bracket missing")
+        el, kind, verb = execute[0], "tap_customize_confirm", "review"
+    elif (execute[0].state == "dim" and not st.tokubetsu_pending_variant and not fees and len(previews) == 1
+          and any(norm(e.text) == "メニューを選択してください" for e in v.elements)):
+        kind, verb = "select_custom_option", "preview"
+    else:
+        return wait("await verified training effect preview")
+    reason = f"{verb} {name} {step['option_label']} for {step['cost']}P"
+    result["recommendation"] = {"best": dict(kind=kind, reason=reason, target=name,
+        option=step["option_label"], step_label=step["step_label"], cost=step["cost"], variant=step["record"],
+        delta_vs_base=round(delta, 2)), "options": audit["ranked"]}
+    result["planned_tap"] = {"label": el.text, "point": list(el.centre), "reason": reason}
+    return result

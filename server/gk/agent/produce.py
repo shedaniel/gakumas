@@ -3270,6 +3270,8 @@ def _plan_tokubetsu_shido(v, cs, st, result, *, deals, frame, pending):
         return wait("unresolved training dialog")
     if cs.p_points is None:
         return wait("unknown training balance")
+    if menu := training.plan_menu(v, cs, st, result, frame, deals):
+        return menu
     if cs.is_custom_picker:
         name = cs.selected_name
         if (not name or name not in st.deck or (target and target != name) or not cs.custom_options
