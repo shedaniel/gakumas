@@ -6,7 +6,7 @@ While アイドルへの道 tests pure battle play, **プロデュース (Produc
 
 The M4 produce agent targets **定期公演『初』 レジェンド (LEGEND)** exclusively (18 weeks, Vo/Da/Vi stat cap 3000, レジェンドレッスン / 特別指導; Regular, Pro, and Master are skipped).
 
-Read the [Agitato Legend run review](produce-retrospective.md) for the 15,893 result, [late deck analysis](produce-deck-review.md), [timing breakdown](produce-timing-review.md) and targets for SS and SSS.
+Read the [Agitato Legend run review](produce-retrospective.md) for the 15,893 result, [late deck analysis](produce-deck-review.md), [timing breakdown](produce-timing-review.md) and [a comparison with two SSS+ players](hajime-legend-comparison.md).
 
 ## Recent steps
 
