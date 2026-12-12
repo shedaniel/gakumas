@@ -45,7 +45,7 @@ export type StreamStats = {
   backlog: number | null;
   resets: number;
   /** Game sound, while it is on: received kbps and how far ahead of the speaker it is queued. */
-  audio: { kbps: number; queuedMs: number } | null;
+  audio: ReturnType<AudioPlayer["stats"]> | null;
 };
 
 const KEYS = [

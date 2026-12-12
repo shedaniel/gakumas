@@ -38,6 +38,12 @@ The React console (`web/`) is styled like a native desktop app—resizable split
 | **Lab** | `#/lab` | Read-only engine diagnostics: `master_pin.json` sync status and 35 master constants, Rule DB coverage, `gakumas-bench` conversion & solver-vs-`hiro` scorecards, and trace fidelity metrics. |
 | **Host** | `#/host` | Live service and box health: status, PID, RSS, uptime, and restart-safety notes for all 8 `gk-*` systemd units (including `gk-gamehost-adb`), an **Android ADB Device** card (model/serial/Android version, battery & charging, temperature, viewport/override size, audio source, packet/decoded frame counters) when running on ADB, disk/RAM usage, Rust `gk_py` runtime info, and an allowlisted `journalctl` log viewer. |
 
+## Listening to the game
+
+On **Live**, use the speaker over HTTPS to turn sound on for this tab. Audio starts about 280 ms behind the picture so short bursts of late packets can play smoothly. Video and input stay live. The buffer grows after a gap and gradually shrinks when playback settles.
+
+Under **Advanced**, **Sound** shows the incoming rate and queued time including speaker latency. **Audio buffer** shows the target delay, how often the player had to refill and how many decoded chunks it skipped to catch up. These counters reset when the player is recreated. If audio still crackles with steady counters, check the [Linux game audio path](display-and-gamehost.md).
+
 ## Reading a Produce decision
 
 Open **Live → Produce** or choose a run in **Produce**. The arrows move between scored decisions. The menu jumps to a week and step. Reading an older choice pauses automatic selection until you return to **Latest**. Routine taps stay in Recent steps or Timeline.

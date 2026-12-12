@@ -1,9 +1,10 @@
 """Game audio checks over /ws/media.
 
-  audio.py viewer <ws url> <seconds> [out.opus]
+  audio.py viewer <ws url> <seconds> [out.opus] [--playout]
       Joins as a viewer with audio on (and a tiny JPEG video, to keep the encode cheap). Prints the
       Opus packet rate, capture→arrival age and arrival gaps, and writes the packets to an Ogg Opus
       file you can play or inspect (`ffmpeg -i out.opus -af volumedetect -f null -`).
+      Add --playout to replay packet arrival times against the web scheduler using Node.
       e.g. audio.py viewer ws://127.0.0.1:7000/ws/media 10 /tmp/game.opus
 
   audio.py host
@@ -16,7 +17,9 @@ Run with the server venv: server/.venv/bin/python tools/latency/audio.py …
 
 import asyncio
 import json
+from pathlib import Path
 import statistics
+import subprocess
 import struct
 import sys
 import time
@@ -67,7 +70,7 @@ def write_opus(path: str, packets: list[bytes]) -> None:
         f.write(b"".join(pages))
 
 
-async def viewer(url: str, seconds: float, out: str | None) -> None:
+async def viewer(url: str, seconds: float, out: str | None, playout: bool = False) -> None:
     settings = {"codec": "jpeg", "fps": 5, "scale": 0.25, "jpegQuality": 20, "auto": False, "audio": True}
     packets, ages, arrivals = [], [], []
     async with websockets.connect(f"{url}?s={urllib.parse.quote(json.dumps(settings))}", max_size=None) as ws:
@@ -86,7 +89,7 @@ async def viewer(url: str, seconds: float, out: str | None) -> None:
             now = time.time()
             packets.append(m[HEADER.size:])
             ages.append((now - ts) * 1000)
-            arrivals.append(now)
+            arrivals.append(time.monotonic())
     if not packets:
         print("no audio packets")
         return
@@ -98,6 +101,11 @@ async def viewer(url: str, seconds: float, out: str | None) -> None:
           f"max {max(ages):.1f}")
     if gaps:
         print(f"gap ms: median {statistics.median(gaps):.1f}, max {max(gaps):.1f}")
+    if playout:
+        subprocess.run(
+            ["node", str(Path(__file__).with_name("audio_playout.mjs"))],
+            input=json.dumps([at - arrivals[0] for at in arrivals]), text=True, check=True,
+        )
     if out:
         write_opus(out, packets)
         print(f"wrote {out}")
@@ -139,7 +147,8 @@ async def host() -> None:
 
 def main() -> None:
     if sys.argv[1:2] == ["viewer"]:
-        asyncio.run(viewer(sys.argv[2], float(sys.argv[3]), sys.argv[4] if len(sys.argv) > 4 else None))
+        args = [arg for arg in sys.argv[4:] if arg != "--playout"]
+        asyncio.run(viewer(sys.argv[2], float(sys.argv[3]), args[0] if args else None, "--playout" in sys.argv[4:]))
     elif sys.argv[1:2] == ["host"]:
         asyncio.run(host())
     else:

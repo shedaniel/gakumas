@@ -94,6 +94,8 @@ Dead ends:
 | `pw-record` / `pw-cat` | Not installed | Arch ships them in `pipewire-audio`, not `pipewire` |
 | ffmpeg PipeWire input | None | ffmpeg has `pulse` and `alsa` inputs only, so recording goes through pipewire-pulse |
 
+On 2026-12-12, crackling under load had two measurable contributors. A local viewer saw gaps up to 241.5 ms, beyond the original 60 ms buffer. PipeWire also reported scheduling errors on both Wine streams before encoding. During eight `pw-top -b` snapshots per setting the two `gakumas.exe` ERR counters rose by 97/101 at 256 frames, 13/14 at 512 and 0/0 at 1024. In two further 13-snapshot windows at 1024 under heavy CPU load they rose by 7/7 and 4/4 respectively, with zero increases on the sink and recorders. These counters indicate scheduling trouble, not a count of audible clicks. The [optional user rule](setup.md#proton-audio-under-load) forces 1024 only while the game sink is active. The measurements used a temporary session-wide override. The rule takes effect at the next PipeWire start.
+
 What runs now is in architecture.md, Streaming, Audio.
 
 Restarting `pipewire` drops every client's connection, the game's included. That was not tried with the game running, and nothing here needs it. Starting WirePlumber or pipewire-pulse does not restart PipeWire.

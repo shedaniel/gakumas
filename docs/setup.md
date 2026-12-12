@@ -128,6 +128,21 @@ Then open `https://<machine>.<tailnet>.ts.net:7443`. Plain `http://<ip>:7000` ke
 
 The unit files hard-code the repo at `%h/.t3/projects/gakumas`. On another checkout path, edit `WorkingDirectory`/`ExecStart` in every `ops/gk-*.service` that has them, and the `--log=` path in `ops/gk-compositor.service`.
 
+### Proton audio under load
+
+On a dedicated Linux game box, opt in to 1,024 frames per PipeWire cycle while `gk-game` is active. This affects other clients on the same graph. Android capture needs no PipeWire change. From the repository root, install the rule before the next normal boot (or before the first PipeWire start). **Do not restart PipeWire during a game.**
+
+```sh
+install -Dm644 ops/gk-game-quantum.conf ~/.config/pipewire/pipewire.conf.d/80-gk-game-quantum.conf
+pw-config -N -r merge node.rules
+```
+
+Expect a `node.name` match for `gk-game` and `node.force-quantum` of 1024. Remove that drop-in to revert at the next daemon start. Once game sound is playing, run `python tools/latency/audio_quantum.py -n 13` for a read-only sample. Check the sink's effective QUANT and ERR increases for each stream. A follower's requested quantum can still read 480. Use `pw-metadata -n settings 0 clock.force-quantum` to check for a separate session override.
+
+Only on a dedicated test session, `python tools/latency/audio_quantum.py --compare` temporarily forces **all user audio** to 256, 512 and 1024 frames in turn. It collects eight snapshots per size, ignores the initial empty snapshot and restores the prior numeric override on exit or interruption. Record the old value first in case of a hard kill, then restore it if needed with `pw-metadata -n settings 0 clock.force-quantum <old-value>` (0 clears the override). Compare only samples where the sink actually used the requested size. Run `python -m unittest discover -s tools/latency -p test_audio_quantum.py` for mocked checks with no session changes.
+
+For viewer playback, use Node 22.18+ and run `cd web && node --test tests/audioPlayout.test.mjs`. From the repository root, `server/.venv/bin/python tools/latency/audio.py viewer ws://127.0.0.1:7000/ws/media 30 --playout` sends measured arrival times to `tools/latency/audio_playout.mjs` for replay through the viewer scheduler. This measures transport jitter without browser decoding or speaker output.
+
 ## 7. Check it works
 
 | Check | Command | Expect |
@@ -139,7 +154,7 @@ The unit files hard-code the repo at `%h/.t3/projects/gakumas`. On another check
 | Frame rate | `ffmpeg -f x11grab -framerate 30 -video_size WxH -i :101+X,Y -t 10 -f framemd5 - \| grep -v '^#' \| cut -d, -f6 \| sort -u \| wc -l` (region from `/api/status`) | about 180 distinct frames in 10 s on an animated screen (GPU). Software rendering gave 0 |
 | Console | open `http://<tailnet-ip>:7000` | live view, Game panel shows `running` |
 | Sound path | `pw-link -l \| grep -A2 gakumas` and `pactl list short sources \| grep gk-game` (pactl is in `libpulse`) | the game's `output_FL`/`output_FR` linked to `gk-game:playback_FL`/`FR`; a `gk-game.monitor` source. Before any viewer turned sound on, the sink may not exist yet |
-| Sound | `server/.venv/bin/python tools/latency/audio.py viewer ws://127.0.0.1:7000/ws/media 10 /tmp/game.opus`, then `ffmpeg -i /tmp/game.opus -af volumedetect -f null - 2>&1 \| grep volume` | about 50 packets/s, age a few ms; a mean volume well above −91 dB while the game plays sound (BGM, unless muted in its own settings). In the console (HTTPS URL), the speaker button turns sound on; Advanced → Sound shows kbps and the queue |
+| Sound | `server/.venv/bin/python tools/latency/audio.py viewer ws://127.0.0.1:7000/ws/media 10 /tmp/game.opus`, then `ffmpeg -i /tmp/game.opus -af volumedetect -f null - 2>&1 \| grep volume` | about 50 packets/s, age a few ms; a mean volume well above −91 dB while the game plays sound (BGM, unless muted in its own settings). In the console (HTTPS URL), the speaker button turns sound on; Advanced → Sound shows kbps and the queue, Audio buffer shows target, refills and drops |
 | Perception | `curl -s localhost:7000/api/scene \| head -c 300` | a scene with `elements`, a few seconds after the screen settles |
 | Recogniser | `server/.venv/bin/python tools/agent/recognise.py live` | element list, and a boxed copy in `data/shots/boxed/live.png` |
 | Actions | `server/.venv/bin/python tools/agent/run.py home` | steps ending in `done`, the game on its home screen |

@@ -169,6 +169,9 @@ export function Inspector({
                   : `${rate(stats.audio.kbps)} · ${stats.audio.queuedMs} ms queued`
                 : "off",
             ],
+            ...(stats?.audio
+              ? ([["Audio buffer", `${stats.audio.targetMs} ms target · ${stats.audio.underruns} refills · ${stats.audio.dropped} drops`]] as [string, string][])
+              : []),
             ["Viewers", viewers],
             ["Clock offset", `${(clockOffset * 1000).toFixed(0)} ms`],
           ]}
