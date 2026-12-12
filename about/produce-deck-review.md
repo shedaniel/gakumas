@@ -175,7 +175,7 @@ The paired Perfect comparison gained 0.90 percentage points (95% interval 0.61 t
 
 ## Second run midterm drink choice
 
-The solver used 初星ホエイプロテイン on turn seven. Its displayed value tied 大胆不敵+ at 2,557. In 768 paired replays, playing the card first gave identical outcomes and still spent both drinks before the midterm ended. Holding whey out of the midterm cost **82.69 modeled grade points** on average, with a paired standard error of 0.31. This is a simulation of one position. The live trace saved rounded rankings only.
+The solver used 初星ホエイプロテイン on turn seven. Its displayed value tied 大胆不敵+ at 2,557. In 768 paired replays, playing the card first gave identical outcomes and still spent both drinks before the midterm ended. Holding whey out of the midterm cost **37.63 modeled grade points** on average, with a paired standard error of 0.53. The original replay lost 33 turns of 好調 and overestimated the cost at 82.69. This is a simulation of one position. The live trace saved rounded rankings only.
 
 What could saving whey buy at finals? The comparison below fixes the 17-card opening deck and current Challenge counters. One row uses current stats, the other borrows a previous run’s pre-final stats as a sensitivity check. Each forecast compares final scores with and without whey, then discounts its contribution when better drinks could fill the three slots. All columns show estimated grade points.
 
@@ -185,3 +185,10 @@ What could saving whey buy at finals? The comparison below fixes the 17-card ope
 | 1,361 / 928 / 2,422 | 51.52 | 16.69 | 11.37 |
 
 Three 32-deal batches used the same seeds across loadouts. The three-lesson estimates for whey ranged from 4.37 to 13.03 at current stats and 2.19 to 26.37 in the higher-stat scenario. Water was worth under 0.20 after the same offers. Each reward provides one choice from three. The second forecast models an ordinary W11 allowance reward. Neither assumes W13 outing or allowance rewards, W17 purchases, support events or future deck improvements. The forecast uses the final score curve and omits changes in placement bonuses. These estimates do not establish a universal drink policy. See [the decision audit](../docs/decision-policy.md#midterm-drink-carry-and-race-ties).
+
+
+## Can a dark 眠気 card be played?
+
+Yes. The label background is dark even on playable copies. The master lists a cost of zero and a once-per-lesson limit. In Week 7 at one HP and zero shield, the rules admitted both copies of 眠気 and rejected the two other cards with costs of two and four. Replaying one 眠気 added 48 points with 天性の才能 and zero without it. The actual controller skipped that turn and gained two HP. There is no observed alternative result for the lesson.
+
+The midterm supplied a direct check. On turn nine the controller verified 眠気 in a hand of three copies. The next observed score rose from 33,363 to 36,833. The original estimate was only 1,173 because a clipped status list had erased 好調 during replay. Retaining the countdown produced 41 remaining turns at this point. That gave exactly **3,470 points**, and removing 天性の才能 gave zero. The corrected replay matched every recorded score change from turn seven through turn nine. The early first-turn 一発勝負 discrepancy is separate and remains unresolved.

@@ -182,8 +182,11 @@ class Mirror:
         if not statuses or st is None:
             return
         for name, (key, which) in STATUS.items():
-            if self.challenge and name not in st and key in ("focus", "impression", "motivation", "pct:score_boost"):
-                continue  # a clipped list is not evidence that a persistent gain expired
+            # Match live Mirror.sync_status. The engine spends and ticks these itself.
+            # Only an observed number (including an explicit zero) overrides the model.
+            if name not in st and (key in ("good", "perfect", "focus", "impression", "motivation")
+                                   or (self.challenge and key == "pct:score_boost")):
+                continue
             v = read_value(st[name], which) if name in st else 0
             if v is None:
                 # Permanent/∞-turn turn-buffs (e.g. 不安/不調 with empty line on stages 23/26/27)

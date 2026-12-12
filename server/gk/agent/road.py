@@ -435,22 +435,42 @@ def lesson_trace_fits(path: Path, now: int, total: int, spec: dict) -> bool:
         return False
 
 
-def dim_card_choices(v: View, frame: np.ndarray, hand: list[tuple[str, float]]) -> set[str]:
-    """Exclude only a label whose every copy is explicitly disabled on a fresh, playable HUD."""
+def lesson_label_x(view: View, frame: np.ndarray, hand: list[tuple[str, float]], index: int) -> float | None:
+    """Resolve the ranked copy by label order. A dark title strip says nothing about playability."""
     row = lesson_boxes(frame).get("hand")
-    if not row or not battle_skip_button(v) or v.find("SELEC") or battle_targets.tooltip(frame):
-        return set()
+    if (not row or not battle_skip_button(view) or view.find("SELEC") or battle_targets.tooltip(frame)
+            or not 0 <= index < len(hand)):
+        return None
     _, top, _, height = row[:4]
-    blocked = set()
-    keys = Counter(resolve.card_key(n) for n, _ in hand)
-    for n, _ in hand:
-        key = resolve.card_key(n)
-        seen = [e for e in v.elements if e.kind in ("button", "text", "icon")
-                and top <= e.centre[1]*frame.shape[0] < top+height and resolve.card_key(e.text) == key]
-        if (len(seen) == keys[key] == len({e.centre for e in seen})
-                and all(e.state in ("dim", "disabled") for e in seen)):
-            blocked.add(n)
-    return blocked
+    keys = [resolve.card_key(n) for n, _ in hand]
+    key = keys[index]
+    matches = sorted(e.centre[0] * frame.shape[1] for e in view.elements
+                     if e.kind in ("button", "text", "icon") and e.box[2] > 0 and e.box[3] > 0
+                     and top <= e.centre[1]*frame.shape[0] < top + height and resolve.card_key(e.text) == key)
+    if len(matches) != keys.count(key) or any(b-a <= height*.6 for a, b in zip(matches, matches[1:])):
+        return None
+    return matches[keys[:index].count(key)]
+
+
+async def _verified_lesson_x(r: Run, s: sim.State, index: int, hud: dict,
+                             hand: list[tuple[str, float]], names: list[str]) -> float:
+    """Before lifting an ambiguous card, recheck the hand and the resources used for the search."""
+    from gk.agent.actions import Failed
+
+    fresh = await read_hud(r, names)
+    if (not fresh.get("lesson_dial") or not fresh.get("skip") or fresh.get("select")
+            or s.done or s.turn_over or s.plays_left < 1 or not sim.playable(s, s.hand[index])
+            or hud.get("hand_partial") or fresh.get("hand_partial")
+            or any(hud.get(k) is None or hud[k] != fresh.get(k) for k in ("turns_left", "hp", "score", "genki"))
+            or (fresh["hp"], fresh["genki"], fresh["score"]) != (s.stamina, s.genki, s.score)
+            or [resolve.card_key(n) for n, _ in fresh["hand"]] != [resolve.card_key(n) for n, _ in hand]):
+        raise Failed("lesson changed or incomplete before card preview")
+    frame = fresh["frame"]
+    raw = await asyncio.to_thread(r.service.reader, frame)
+    x = lesson_label_x(View.parse({"ts": time.time(), **raw}), frame, hand, index)
+    if x is None:
+        raise Failed("cannot verify all matching lesson card labels")
+    return x
 
 
 def visible_exam_slots(view, frame, labels):
@@ -4692,13 +4712,6 @@ async def play_battle(
                 await settle_task(screen)
                 raise
             took = time.perf_counter() - t0
-            if (is_lesson and hud.get("lesson_dial") and hud.get("frame") is not None
-                    and (len(set(n for n, _ in hand)) < len(hand)
-                         or any(getattr(m.s.cards[i], "card_type", None) == "trouble" for i in m.s.hand))):
-                raw = await asyncio.to_thread(r.service.reader, hud["frame"])
-                visible = View.parse({"ts": time.time(), **raw})
-                for n in dim_card_choices(visible, hud["frame"], hand):
-                    refused[n] = "all matching labels are dim on the current hand"
             if refused and (gone := drop_refused(m.s, stats, refused)):
                 await r.step("refused by the game, searched without: " + ", ".join(
                     f"{n} ({refused[n]})" for n in gone), "warn")
@@ -4780,8 +4793,12 @@ async def play_battle(
                         # going through, and the turn looped; the stage, away from the cards, deselects it
                         await _deselect_lift(r)
                         await nap(r, 0.4)
+                    exact_lift = is_lesson and hud.get("lesson_dial") and (
+                        m.s.cards[a].card_type == "trouble" or sum(n == m.s.cards[a].name for n, _ in hand) > 1)
+                    if exact_lift:
+                        x = await _verified_lesson_x(r, m.s, m.s.hand.index(a), hud, hand, names)
                     use_drag = (attempt == 0 and prefer_drag) or (attempt == 1 and not prefer_drag) or (attempt == 2)
-                    if use_drag:
+                    if use_drag and not exact_lift:
                         # Drag directly from the clean unselected card — calling `select_card` first both wastes
                         # 1.2s on Android (where tap-select tooltips do not open) and can leave the card in a
                         # tapped/selected state that prevents upward drag-to-play.
@@ -4829,6 +4846,10 @@ async def play_battle(
                                 x = retry_x
                                 verdict, title = await select_card(r, x, meant, catalogue)
                                 lifts.append([round(x), title, verdict])
+                        if exact_lift and (verdict != "ok" or resolve.card_key(title or "") != resolve.card_key(meant)):
+                            from gk.agent.actions import Failed
+
+                            raise Failed(f"cannot verify exact repeated or trouble card title: {meant}")
                         if verdict == "wrong":
                             await _deselect_lift(r)
                             await nap(r, 0.4)

@@ -198,7 +198,7 @@ def test_band_identity_ignores_reversed_boxes_and_preserves_upgrade(size):
     assert not road.aligned_hand_labels(v, 540, row, bands, labels)
 
 
-def test_disabled_duplicates_must_all_be_observed():
+def test_duplicate_dark_title_centres_must_all_be_observed():
     import cv2
     from gk.agent import road, shop_resume
 
@@ -208,6 +208,12 @@ def test_disabled_duplicates_must_all_be_observed():
     v = shop_resume.scene(path)
     frame = cv2.imread(str(path.with_suffix(".jpg")))
     hand = [(e.text, e.centre[0]*frame.shape[1]) for e in v.elements if e.text == "眠気"]
-    assert road.dim_card_choices(v, frame, hand) == {"眠気"}
+    assert len(hand) == 2 and v.find("眠気").state == "dim"
+    assert road.lesson_label_x(v, frame, hand, 0) == hand[0][1]
+    assert road.lesson_label_x(v, frame, hand, 1) == hand[1][1]
     v.find("眠気").state = "primary"
-    assert not road.dim_card_choices(v, frame, hand)
+    assert road.lesson_label_x(v, frame, hand, 0) == hand[0][1]
+    v.elements.remove(v.find("眠気"))
+    assert road.lesson_label_x(v, frame, hand, 0) is None
+    v.elements.append(v.find("眠気"))
+    assert road.lesson_label_x(v, frame, hand, 0) is None

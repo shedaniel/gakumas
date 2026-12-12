@@ -36,7 +36,10 @@ def position():
     s.drinks = road.resolve_drinks(row["drink_slots"])
     sim.set_battle_utility(s, cfg["battle_utility"])
     assert [s.cards[i].name for i in s.hand] == row["hand"]
-    assert json.loads(json.dumps(road.trace_state(s))) == row["sim_before"]
+    # The historical mirror reset a clipped 好調 row. Keep that recorded state
+    # as a separate control and retain the corrected replay counter here.
+    assert s.good == 33 and row["sim_before"]["good"] == 0
+    assert json.loads(json.dumps(road.trace_state(s))) == dict(row["sim_before"], good=s.good)
     assert cfg["battle_utility"]["drink_weight"] == 0 and not s.is_lesson
     return s, cfg, row
 
@@ -106,5 +109,8 @@ if __name__ == "__main__":
     if not MODEL.is_file():
         raise SystemExit(f"Missing {MODEL}")
     s, cfg, row = position()
-    print(json.dumps(dict(logged=row["ranked"][:2], comparison=paired(s, cfg, row), carry=carry(cfg, row, 12) + carry(cfg, row, 11)),
+    historical = s.copy()
+    historical.good = row["sim_before"]["good"]
+    print(json.dumps(dict(logged=row["ranked"][:2], comparison=paired(historical, cfg, row),
+                          corrected=paired(s, cfg, row), carry=carry(cfg, row, 12) + carry(cfg, row, 11)),
                      ensure_ascii=False, indent=2))
