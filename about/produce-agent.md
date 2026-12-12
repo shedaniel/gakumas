@@ -119,3 +119,5 @@ Live controls need a current visual target. The agent waits when a transition ha
 ### Checking the screen before playing
 
 The controller looks for the current battle controls and card edges. It checks a lifted card's title and selection marker before confirming it. A retry by drag requires a fresh reading of the card. If a popup cannot be matched to the expected choices, the controller stops. This can require intervention when a tooltip or button is obscured. Saved desktop screenshots cover the most common controls. Android and a complete live run still need verification with this change.
+
+The weekly planner now keeps previously identified Challenge gear when a resumed inventory view shows only part of the list. Finding the third item can raise the lesson cap from +60 to +90. Duplicate names are counted once. A conflicting fourth name cannot add another bonus.

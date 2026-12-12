@@ -2336,13 +2336,16 @@ class ProduceState:
 
     def lesson_limit_up(self) -> int:
         # Never count merely recommended items as equipped on a resumed run.
-        return slot20.challenge_lesson_limit(self.setup_challenge_equipped or self.items)
+        return slot20.challenge_lesson_limit(self.challenge_items())
 
     def challenge_items(self) -> list[str]:
         """Only equipped items can contribute to an exam or a rival forecast."""
         if self.difficulty != "legend":
             return []
-        return [n for n in dict.fromkeys(self.setup_challenge_equipped or self.items) if n in slot20.CHALLENGE_ITEMS]
+        # A resumed setup can hold only the first scan's two items. A later pile read
+        # can recover the third. Never count duplicates or combine contradictory sets.
+        equipped = [n for n in dict.fromkeys(self.setup_challenge_equipped) if n in slot20.CHALLENGE_ITEMS]
+        return _known_challenge_items(equipped, self.items)
 
     def _advance_challenge(self, event: str) -> None:
         items = self.challenge_items()
@@ -5883,6 +5886,13 @@ def _play_battle_accepts_spec(fn: Any) -> bool:
     return False
 
 
+def _known_challenge_items(previous: Sequence[str], observed: Sequence[str]) -> list[str]:
+    """Persistent Challenge gear cannot be consumed. Keep corroborated names up to three slots."""
+    known = [n for n in dict.fromkeys(previous) if n in slot20.CHALLENGE_ITEMS]
+    union = list(dict.fromkeys([*known, *(n for n in observed if n in slot20.CHALLENGE_ITEMS)]))
+    return union if len(union) <= 3 else known if len(known) <= 3 else []
+
+
 def _merge_battle_items(
     existing: Sequence[str],
     incoming: Sequence[str] | None,
@@ -5895,6 +5905,10 @@ def _merge_battle_items(
     cleaned_incoming = [str(it).strip() for it in (incoming or ()) if str(it).strip()]
     cleaned_existing = [str(it).strip() for it in existing if str(it).strip()]
     base_items = cleaned_incoming if cleaned_incoming else cleaned_existing
+    if cleaned_incoming:
+        # A clipped P-item list must not erase known gear between weekly decisions.
+        base_items = [n for n in cleaned_incoming if n not in slot20.CHALLENGE_ITEMS]
+        base_items.extend(_known_challenge_items(cleaned_existing, cleaned_incoming))
     out: list[str] = []
     by_base: dict[str, int] = {}
     for it in base_items:
