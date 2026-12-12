@@ -292,14 +292,19 @@ def step4_empty_challenge_slots(scene: dict) -> int | None:
 
 
 # Challenge picker
-CHALLENGE_ITEMS: dict[str, tuple[str, int]] = {  # name → (stat or family, 通常・SPレッスン上限 +N)
-    "メイクアップミラー": ("vi", 30), "ポータブルスピーカー": ("da", 30), "ボイスレコーダー": ("vo", 30),
-    "はつぼし手鏡（紫）": ("parameter_buff", 30), "プロデュース本（紫）": ("lesson_buff", 30),
-    "初星チャーム（黄）": ("review", 30), "アイドルレポ（赤）": ("card_play_aggressive", 30),
-    "イヤリング（水色）": ("concentration", 30), "業界レポ（水色）": ("full_power", 30),
-    "初星名刺ケース（橙）": ("every3", 30), "初星名刺ケース（白）": ("every3", 30), "初星名刺ケース（黒）": ("every3", 30),
-    "ビジュアルの教科書": ("vi", 20), "ダンスの教科書": ("da", 20), "ボーカルの教科書": ("vo", 20),
-}
+# Every 初 レジェンド Challenge P-item (master `ProduceItemChallengeGroup`, produce-006), to snap OCR'd names to.
+CHALLENGE_ITEMS: tuple[str, ...] = (
+    "ボーカルの教科書", "ダンスの教科書", "ビジュアルの教科書", "ボイスレコーダー", "ポータブルスピーカー", "メイクアップミラー",
+    "初星ハット（緑）", "初星ボールペン（緑）", "初星ハット（紫）", "初星ボールペン（紫）",
+    "はつぼし手鏡（緑）", "プロデュース本（緑）", "はつぼし手鏡（紫）", "プロデュース本（紫）",
+    "リップグロス（黄）", "初星ストラップ（黄）", "リップグロス（赤）", "初星ストラップ（赤）",
+    "初星チャーム（黄）", "アイドルレポ（黄）", "初星チャーム（赤）", "アイドルレポ（赤）",
+    "初星ボトル（水色）", "バインダー（水色）", "初星ボトル（ピンク）", "バインダー（ピンク）",
+    "イヤリング（水色）", "業界レポ（水色）", "イヤリング（ピンク）", "業界レポ（ピンク）",
+    "初星マーカー（橙）", "初星ステッカー（橙）", "初星ネクタイ（橙）", "初星名刺ケース（橙）",
+    "初星マーカー（白）", "初星ステッカー（白）", "初星ネクタイ（白）", "初星名刺ケース（白）",
+    "初星マーカー（黒）", "初星ステッカー（黒）", "初星ネクタイ（黒）", "初星名刺ケース（黒）",
+)
 
 
 def snap_challenge_name(text: str | None) -> str | None:
@@ -331,19 +336,13 @@ def challenge_picker(scene: dict) -> dict | None:
             "selected_text": name.text if name else None}
 
 
-def choose_challenge_items(owned: list[str], recommended: list[str], stat_order: list[str]) -> list[str]:
-    """Three distinct owned items: the master recommendation first (`recommend_challenge_p_items`, in order),
-    then +30 stat items in the idol's stat order, other +30 items, the textbooks (+20) in stat order."""
-    owned = [o for o in owned if o in CHALLENGE_ITEMS]
-    order = list(recommended)
-    order += [n for s in stat_order for n, (k, c) in CHALLENGE_ITEMS.items() if k == s and c == 30]
-    order += [n for n, (_, c) in CHALLENGE_ITEMS.items() if c == 30]
-    order += [n for s in stat_order for n, (k, c) in CHALLENGE_ITEMS.items() if k == s and c == 20]
-    out: list[str] = []
-    for n in order:
-        if n in owned and n not in out:
-            out.append(n)
-    return out[:3]
+def choose_challenge_items(idol: str, owned: list[str] | None) -> list[str | None]:
+    """Per slot 1–3 the owned item to equip, or None: the shared Rust chooser (`gk_produce::choose_challenge_items`,
+    via `produce_master`), the one the emulator and the loadout search use. Each slot takes only its own master
+    group (slot 1: the textbooks and ボイスレコーダー / ポータブルスピーカー / メイクアップミラー; slots 2 and 3:
+    the plan family's items), so an account that owns only slot-1 items fills slot 1 alone."""
+    from gk.exam import produce_master
+    return produce_master.choose_challenge_items(idol, owned)
 
 
 # Support / memory pickers
@@ -467,6 +466,17 @@ class Stop(Exception):
     """Setting slot 20 cannot go on safely; the message says why (the produce run stops with it)."""
 
 
+def save_owned_challenge(path: Path, items: list[str]) -> None:
+    """Record the Challenge P-items the account owns (read off the slot pickers) where the emulator and the
+    loadout search read them (`$GK_DATA/inventory/challenge_items.json`; docs/architecture.md)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    doc = {"updated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "source": "slot-20 writer (Challenge slot pickers)",
+           "items": list(items)}
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=1) + "\n")
+    tmp.replace(path)
+
+
 @dataclass
 class Writer:
     r: Run
@@ -528,14 +538,15 @@ class Writer:
 
     # ── Challenge P-items ──
 
-    async def equip_challenge(self, step_scene: dict, recommended: list[str], stat_order: list[str]) -> list[str]:
-        """Equip three Challenge P-items from a setup step that shows the panel. Returns their names."""
+    async def equip_challenge(self, step_scene: dict, idol: str) -> list[str | None]:
+        """Fill the three Challenge P-item slots from a setup step that shows the panel. Each slot's picker lists
+        only the items that slot takes (its master group), so each slot's list is read and the shared chooser
+        picks from it; a slot whose list is empty is left empty. Returns the item per slot (None = empty)."""
         panel = challenge_panel(step_scene)
         if panel is None:
             raise Stop("no Challenge P-item panel (通常・SPレッスン上限 / slots) on this setup step")
-        chosen: list[str] | None = None
-        owned: list[str] = []
-        equipped: list[str] = []
+        self.owned_challenge: list[str] = []
+        equipped: list[str | None] = []
         s = step_scene
         for k in range(3):
             panel = challenge_panel(s)
@@ -544,19 +555,18 @@ class Writer:
             x, y = panel.slots[k]
             await self.tap(s, x, y, f"チャレンジPアイテム{k + 1}", f"open Challenge P-item slot {k + 1}")
             p = await self.read(lambda s: challenge_picker(s) is not None, "the Challenge P-item picker")
-            if chosen is None:
-                owned = await self._challenge_catalog(p)
-                chosen = choose_challenge_items(owned, recommended, stat_order)
-                await self.say(f"Challenge P-items owned: {', '.join(owned) or 'none'}; equipping "
-                               f"{', '.join(chosen) or 'none'}")
-                if not chosen:
-                    await self._cancel_picker(await self.read(what="the picker"), "Challenge P-item picker")
-                    raise Stop("no Challenge P-item could be read in the picker")
-                p = await self.read(lambda s: challenge_picker(s) is not None, "the Challenge P-item picker")
-            if k >= len(chosen):
+            rows = await self._visible_rows(p)
+            owned = await self._challenge_catalog(p) if rows else []
+            if rows and not owned:
+                raise Stop(f"Challenge slot {k + 1}: {len(rows)} rows but no item name could be read")
+            self.owned_challenge += [o for o in owned if o not in self.owned_challenge]
+            target = choose_challenge_items(idol, owned)[k] if owned else None
+            await self.say(f"Challenge slot {k + 1} owns: {', '.join(owned) or 'none'}; equipping {target or 'nothing'}")
+            p = await self.read(lambda s: challenge_picker(s) is not None, "the Challenge P-item picker")
+            if target is None:
                 s = await self._cancel_picker(p, "Challenge P-item picker")
-                break
-            target = chosen[k]
+                equipped.append(None)
+                continue
             p = await self._select_challenge(p, target)
             cp = challenge_picker(p)
             if cp is None or cp["selected"] != target or cp["confirm"] is None:
@@ -564,7 +574,9 @@ class Writer:
             await self.tap_el(p, cp["confirm"], f"equip {target} in Challenge slot {k + 1}")
             equipped.append(target)
             s = await self.read(lambda s: challenge_panel(s) is not None, "the setup step")
-        await self.say(f"Challenge P-items equipped: {', '.join(equipped)} (合計 +{challenge_panel(s).total if challenge_panel(s) else '?'})")
+        panel = challenge_panel(s)
+        await self.say(f"Challenge P-items equipped: {', '.join(e or '—' for e in equipped)} "
+                       f"(合計 +{panel.total if panel and panel.total is not None else '?'})")
         return equipped
 
     async def _visible_rows(self, p: dict) -> list[E]:

@@ -15,6 +15,8 @@ Public API:
     event_choice_effects(text, kind=None, ...)     → ranked EventChoiceEffect matches
     idol_plan(name, data=None)                     → IdolPlanInfo (plan, bias, signatures, audition link)
     recommend_challenge_p_items(idol, ...)         → recommended 3 SSR チャレンジPアイテム names
+    choose_challenge_items(idol, owned)            → per slot 1–3 the owned item to equip (or None)
+    challenge_loadout(idol, items)                 → lesson_limit_up / rival multipliers of equipped items
     rank_for_score(score, data=None)               → evaluation rank ("F" .. "SSSS")
 """
 from __future__ import annotations
@@ -303,6 +305,30 @@ def rank_for_score(score: int, *, data: dict[str, Any] | None = None) -> str | N
     if rm is None:
         return None
     return rm.rank_for_score(int(score))
+
+
+def choose_challenge_items(
+    idol: str, owned: list[str] | None = None, *, data: dict[str, Any] | None = None
+) -> list[str | None]:
+    """The Challenge P-item to equip per slot 1–3 for `idol` from `owned` (None: every item), None where the
+    account owns nothing that slot takes. The one chooser shared with the emulator and the loadout search
+    (`gk_produce::choose_challenge_items`; docs/architecture.md, Challenge P-items)."""
+    rm = _rust_master(data)
+    if rm is None:
+        raise RuntimeError("Rust produce master not available (build gk-py: cargo build --release -p gk-py)")
+    got = rm.choose_challenge_items(str(idol), None if owned is None else [str(o) for o in owned])
+    if got is None:
+        raise ValueError(f"unknown idol {idol!r}")
+    return list(got)
+
+
+def challenge_loadout(idol: str, items: list[str], *, data: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """What equipped Challenge P-items give: `{items, lesson_limit_up, rival_score_mult, rival_mult_midterm,
+    rival_mult_final}` (the emulator's `ChallengeLoadout`; StatPlanner inputs). None without the Rust master."""
+    rm = _rust_master(data)
+    if rm is None:
+        return None
+    return dict(rm.challenge_loadout(str(idol or ""), [str(i) for i in items]))
 
 
 def recommend_challenge_p_items(

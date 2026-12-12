@@ -1331,8 +1331,13 @@ class WeekStatus:
             status["stat_weights"] = dict(state.stat_weights)
             status["rests_left"] = state.rests_left()
             if state.difficulty == "legend" and state.setup_challenge_equipped:
-                # The agent equips SSR Challenge P-items, +30 lesson PERFECT each (StatPlanner's future gains).
-                status["lesson_limit_up"] = 30.0 * min(3, len(state.setup_challenge_equipped))
+                # The equipped items' own 通常・SPレッスン上限 (textbooks +20, SSR +30) and their expected rival
+                # multipliers, from the emulator's ChallengeLoadout (StatPlanner's future gains and ranks).
+                ch = produce_master.challenge_loadout(state.idol or "", list(state.setup_challenge_equipped))
+                if ch:
+                    status["lesson_limit_up"] = float(ch["lesson_limit_up"])
+                    status["rival_mult_midterm"] = float(ch["rival_mult_midterm"])
+                    status["rival_mult_final"] = float(ch["rival_mult_final"])
             status["drinks"] = list(state.drinks)
             status["deck"] = list(state.deck)
         else:
@@ -2025,6 +2030,9 @@ class ProduceState:
     setup_challenge_slot_idx: int = 0
     setup_challenge_picking_item: str = ""
     setup_challenge_equipped: list[str] = field(default_factory=list)
+    # The writer's result per Challenge slot 1–3 (None: the account owns nothing that slot takes); empty until
+    # the writer ran. 開始確認 accepts exactly the None slots as 未設定.
+    setup_challenge_slots: list[str | None] = field(default_factory=list)
     setup_idol_steps: int = 0
     setup_idol_seen: list[str] = field(default_factory=list)
     setup_idol_dir: str = "next"
@@ -4826,12 +4834,15 @@ def scout_scene(
 
             empty_challenge = slot20.step4_empty_challenge_slots(_view_to_scene(v))
             result["parsed"]["challenge_empty_slots"] = empty_challenge
-            if st.difficulty == "legend" and (empty_challenge is None or empty_challenge > 0):
+            # Slots the writer left empty because the account owns nothing they take may read 未設定.
+            unfillable = sum(1 for x in st.setup_challenge_slots if x is None)
+            if st.difficulty == "legend" and (empty_challenge is None or empty_challenge > unfillable):
                 result["recommendation"] = {
                     "action": "stop_challenge_items_missing",
                     "step": step_tag,
                     "challenge_empty_slots": empty_challenge,
                     "challenge_equipped": list(st.setup_challenge_equipped),
+                    "challenge_unfillable_slots": unfillable,
                     "reason": (
                         "Challenge P-item panel not found on 開始確認"
                         if empty_challenge is None
@@ -5255,6 +5266,7 @@ def scout_scene(
             st.setup_challenge_slot_idx = 0
             st.setup_challenge_picking_item = ""
             st.setup_challenge_equipped.clear()
+            st.setup_challenge_slots.clear()
             st.setup_slot_fill_attempts.clear()
             st.setup_slot_filled_count.clear()
             st.setup_last_slot_idx.clear()
@@ -6464,16 +6476,23 @@ async def _slot20_hook(
         and not state.setup_challenge_items_done
         and slot20.challenge_panel(scene) is not None
     ):
-        recs = _recommended_challenge_p_items(state)
-        info = produce_master.idol_plan(state.idol) if state.idol else None
-        order = list(info.stat_bias) if info and info.stat_bias else ["vi", "da", "vo"]
         if dry_run:
-            await r.step(f"dry_run: would equip Challenge P-items (recommended {', '.join(recs)}; stat order {order})")
+            await r.step("dry_run: would read each Challenge slot's items and equip the shared chooser's pick "
+                         f"(recommended {', '.join(_recommended_challenge_p_items(state))})")
             state.setup_challenge_items_done = True
             return "challenge_dry_run"
+        if not state.idol:
+            raise slot20.Stop("Challenge P-items: the idol is not known, so the chooser cannot pick")
         w = slot20.Writer(r, guard, state.plan, log_step=say)
-        state.setup_challenge_equipped = await w.equip_challenge(scene, recs, order)
+        slots = await w.equip_challenge(scene, state.idol)
+        state.setup_challenge_slots = list(slots)
+        state.setup_challenge_equipped = [x for x in slots if x]
         state.setup_challenge_items_done = True
+        if w.owned_challenge:
+            try:
+                slot20.save_owned_challenge(data_dir / "inventory" / "challenge_items.json", w.owned_challenge)
+            except OSError as e:
+                log.warning("could not save the owned Challenge P-items: %s", e)
         return "challenge_equipped"
     if rec.get("action") != "write_slot20" or step not in ("step2_support", "step3_memory"):
         return None

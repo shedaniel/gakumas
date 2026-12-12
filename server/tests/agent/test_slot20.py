@@ -55,16 +55,41 @@ def test_challenge_picker(name, item):
     assert all(cp["heading"].y1 <= r.y0 + 0.01 and r.y1 <= cp["cancel"].y0 + 0.01 for r in cp["rows"])
 
 
+OWNED = ["ボーカルの教科書", "ダンスの教科書", "ビジュアルの教科書", "ボイスレコーダー", "ポータブルスピーカー",
+         "メイクアップミラー"]  # the live account, 2026-12-12: all six are slot-1 items
+
+
 def test_choose_challenge_items_from_what_the_player_owns():
-    owned = ["ボーカルの教科書", "ダンスの教科書", "ビジュアルの教科書", "ボイスレコーダー", "ポータブルスピーカー",
-             "メイクアップミラー"]  # the live account, 2026-12-12
-    recs = ["メイクアップミラー", "はつぼし手鏡（紫）", "初星名刺ケース（橙）"]
-    assert z.choose_challenge_items(owned, recs, ["vi", "da", "vo"]) == [
-        "メイクアップミラー", "ポータブルスピーカー", "ボイスレコーダー"]
-    assert z.choose_challenge_items(owned + ["はつぼし手鏡（紫）"], recs, ["vi", "da", "vo"])[:2] == [
-        "メイクアップミラー", "はつぼし手鏡（紫）"]
-    assert z.choose_challenge_items(["ダンスの教科書", "ビジュアルの教科書"], recs, ["vi", "da", "vo"]) == [
-        "ビジュアルの教科書", "ダンスの教科書"]
+    idol = "葛城リーリヤ【Agitato】"
+    # Each slot takes only its master group: the six owned items all go in slot 1, so slots 2 and 3 stay empty.
+    assert z.choose_challenge_items(idol, OWNED) == ["メイクアップミラー", None, None]
+    assert z.choose_challenge_items(idol, None) == ["メイクアップミラー", "はつぼし手鏡（紫）", "初星名刺ケース（橙）"]
+    assert z.choose_challenge_items(idol, OWNED + ["はつぼし手鏡（紫）"]) == [
+        "メイクアップミラー", "はつぼし手鏡（紫）", None]
+    # +30 before +20, then the idol's stat order (Agitato: Vi first)
+    assert z.choose_challenge_items(idol, ["ダンスの教科書", "ポータブルスピーカー"])[0] == "ポータブルスピーカー"
+    assert z.choose_challenge_items(idol, ["ダンスの教科書", "ビジュアルの教科書"])[0] == "ビジュアルの教科書"
+    assert z.choose_challenge_items(idol, []) == [None, None, None]
+
+
+def test_challenge_loadout_lesson_limit_from_the_items():
+    from gk.exam import produce_master
+    one = produce_master.challenge_loadout("葛城リーリヤ【Agitato】", ["メイクアップミラー"])
+    assert one["lesson_limit_up"] == 30 and abs(one["rival_score_mult"] - 1.40) < 1e-9
+    assert one["rival_mult_final"] < 1.4
+    book = produce_master.challenge_loadout("葛城リーリヤ【Agitato】", ["ビジュアルの教科書"])
+    assert book["lesson_limit_up"] == 20 and abs(book["rival_score_mult"] - 1.15) < 1e-9
+    three = produce_master.challenge_loadout(
+        "葛城リーリヤ【Agitato】", ["メイクアップミラー", "はつぼし手鏡（紫）", "初星名刺ケース（橙）"])
+    assert three["lesson_limit_up"] == 90 and abs(three["rival_mult_final"] - 2.01) < 1e-9
+
+
+def test_status_lesson_limit_up_from_the_equipped_items():
+    st = produce.ProduceState(run_id="t", idol="葛城リーリヤ【Agitato】", plan="センス", dry_run=False)
+    st.difficulty = "legend"
+    st.setup_challenge_equipped = ["メイクアップミラー"]
+    status = produce.WeekStatus(week=5, stats={"vo": 400, "da": 400, "vi": 500}).to_status_dict(st)
+    assert status["lesson_limit_up"] == 30.0 and status["rival_mult_final"] < 1.4
 
 
 def test_setup_slot_grids_from_anchors():
@@ -171,17 +196,28 @@ def test_rental_picker_skips_plan_mismatch_row():
 
 
 
-class FakeGame:
-    """Plays the setup from fixtures: a step screen whose slots open the picker; rows select items."""
+def without_rows(sc: dict) -> dict:
+    """A Challenge picker whose list is empty (a slot whose group the account owns nothing of)."""
+    rows = {(r.x0, r.y0) for r in z.challenge_picker(sc)["rows"]}
+    out = [e for e in sc["elements"] if not (e.get("kind") == "button" and (e["box"][0], e["box"][1]) in rows)]
+    sc = {**sc, "elements": out}
+    assert z.challenge_picker(sc) is not None and not z.challenge_picker(sc)["rows"]
+    return sc
 
-    def __init__(self, row_items: list[str]):
-        self.row_items = row_items
+
+class FakeGame:
+    """Plays the setup from fixtures: a step screen whose slots open the picker; rows select items. `slot_rows`
+    lists each slot's items (slot 1 holds the six common items; the live account owns nothing for 2 and 3)."""
+
+    def __init__(self, slot_rows: dict[int, list[str]]):
+        self.slot_rows = slot_rows
         self.pickers = {"メイクアップミラー": "challenge-picker-mirror", "ポータブルスピーカー": "challenge-picker-speaker",
                         "ボイスレコーダー": "challenge-picker-recorder"}
         self.current = "step2-support-20"
+        self.slot = 0
         self.ts = 1.0
         self.taps: list[str] = []
-        self.equipped: list[str] = []
+        self.equipped: dict[int, str] = {}
         self.selected: str | None = None
         self.tapped_at = 0.0
         self.service = SimpleNamespace(scene_raw=None, cfg=SimpleNamespace(data=Path("/tmp")))
@@ -190,6 +226,8 @@ class FakeGame:
     def raw(self) -> dict:
         self.ts += 1
         s = scene(self.current, self.ts)
+        if self.current.startswith("challenge") and not self.slot_rows.get(self.slot):
+            s = without_rows(s)
         self.service.scene_raw = s
         return s
 
@@ -204,14 +242,18 @@ class FakeGame:
         x, y = point
         if self.current.startswith("step"):
             assert 0.5 < y < 0.56 and x > 0.55, (x, y)
+            self.slot = 1 + min(range(3), key=lambda k: abs(x - (0.61, 0.74, 0.87)[k]))
             self.current = "challenge-picker-empty"
+            self.selected = None
         elif el.text == "決定":
-            self.equipped.append(self.selected)
+            self.equipped[self.slot] = self.selected
+            self.current = "step2-support-20"
+        elif "キャンセル" in el.text:
             self.current = "step2-support-20"
         else:
             rows = z.challenge_picker(scene(self.current))["rows"]
             i = min(range(len(rows)), key=lambda k: abs(rows[k].cy - y))
-            self.selected = self.row_items[i]
+            self.selected = self.slot_rows[self.slot][i]
             self.current = self.pickers[self.selected]
 
     async def drag(self, *a, **k):
@@ -219,13 +261,30 @@ class FakeGame:
 
 
 def test_equip_challenge_flow():
-    g = FakeGame(["ボイスレコーダー", "ポータブルスピーカー", "メイクアップミラー"])
+    g = FakeGame({1: ["ボイスレコーダー", "ポータブルスピーカー", "メイクアップミラー"]})
     w = z.Writer(g, ProduceGuard(), "センス")
-    got = asyncio.run(w.equip_challenge(scene("step2-support-20"), ["メイクアップミラー", "はつぼし手鏡（紫）",
-                                                                     "初星名刺ケース（橙）"], ["vi", "da", "vo"]))
-    assert got == ["メイクアップミラー", "ポータブルスピーカー", "ボイスレコーダー"]
-    assert g.equipped == got
+    got = asyncio.run(w.equip_challenge(scene("step2-support-20"), "葛城リーリヤ【Agitato】"))
+    assert got == ["メイクアップミラー", None, None]
+    assert g.equipped == {1: "メイクアップミラー"}
+    assert w.owned_challenge == ["ボイスレコーダー", "ポータブルスピーカー", "メイクアップミラー"]
     assert not any(z.forbidden_label(t) for t in g.taps)
+
+
+def test_step4_accepts_only_the_unfillable_empty_slots():
+    st = produce.ProduceState(run_id="t", idol="葛城リーリヤ【Agitato】", plan="センス", dry_run=False)
+    st.difficulty = "legend"
+    st.setup_challenge_slots = ["メイクアップミラー", None, None]
+    rep = produce.scout_scene(scene("step4-confirm"), state=st, guard=ProduceGuard())
+    assert rep["recommendation"]["action"] == "stop_challenge_items_missing"  # the fixture reads 未設定 ×3
+    st.setup_challenge_slots = [None, None, None]
+    rep = produce.scout_scene(scene("step4-confirm"), state=st, guard=ProduceGuard())
+    assert rep["recommendation"]["action"] != "stop_challenge_items_missing"
+
+
+def test_save_owned_challenge(tmp_path):
+    p = tmp_path / "inventory" / "challenge_items.json"
+    z.save_owned_challenge(p, OWNED)
+    assert json.loads(p.read_text())["items"] == OWNED
 
 
 class FakePicker:
