@@ -3826,6 +3826,18 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
             report["planned_tap"] = None
             report["recommendation"] = {"action": "stop_memory_overwrite", "reason": "existing memory needs review"}
             return report
+    if state.post_produce and state.final_score and report.get("planned_tap"):
+        # The grade and memory are already bound to this campaign. A delayed
+        # redraw of the same enabled button must not submit the operation twice.
+        last = next((event for event in reversed(state.history) if event.get("planned_tap")), {})
+        previous = last.get("recommendation") or {}
+        current = report.get("recommendation") or {}
+        repeated_generation = previous.get("action") == current.get("action") == "generate_memory"
+        repeated_photo = previous.get("modal") == current.get("modal") == "メモリーフォト保存確認"
+        if repeated_generation or repeated_photo:
+            report.update(screen="result", planned_tap=None,
+                          recommendation={"action":"wait_result", "reason":"await memory transition"})
+            return report
     if (report["screen"]=="result" and state.memory_generated and state.final_score
             and state.post_produce and not report.get("planned_tap") and hasattr(r,"frame")):
         from gk.agent import day_reset

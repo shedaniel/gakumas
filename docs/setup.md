@@ -972,3 +972,13 @@ Each process uses one simulation worker. Keep the starting seed and four-start b
 ### Replay the retry through its next action
 
 From `server/`, run `uv run --no-sync --with pytest --with httpx2 -- python -m pytest -q tests/agent/test_exam_recovery_journey.py tests/agent/test_card_read_recovery.py tests/agent/test_training_instances.py tests/agent/test_late_hud.py tests/agent/test_road_resume.py tests/agent/test_exam_checkpoint.py tests/agent/test_preview_matrix.py tests/agent/test_road.py::test_play_battle_wrong_lift_updates_verified_slot_and_researches`. The retry sequence needs the `1797104494` final trace and configuration plus the local `retrytail` JPEG and JSON pairs numbered 11383, 11407 and 11409–11412. Treat a skipped recording as missing evidence. The test writes only to pytest's temporary folder and uses a simulated transport.
+
+### Replay the archived Agitato ending offline
+
+From the project root, with the release extension and original local campaign archive, run
+
+```sh
+(cd server && GK_DATA="$PWD/../data" uv run --with pytest -- python -m pytest -q -rs tests/agent/test_post_exam_run.py)
+```
+
+The checks need both final traces under `data/road/traces`, the linked segments in `data/produce/runs` and the original `20261212-*` review images, OCR and rollover receipt. Missing local captures cannot be counted as a passing replay. The test uses a temporary ledger and an inert driver. It performs no network requests, game actions, service changes or writes to the original campaign. The first decision uses its archived forecast. The battle itself is an explicit gap before the post-battle replay.

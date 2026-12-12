@@ -19,3 +19,9 @@ A passing component test establishes one behavior. A sequence demonstrates a lim
 ### Retry through the next verified play
 
 The offline controller replay now restores the 22 preceding actions of the second final. It uses the saved last hand, a held 楽観的+ preview, 天下無双's confirmation and two observations of the reduced hand. A second case removes the Focus line from the training preview and ranks that unreadable copy first. Both cases dismiss the preview once, confirm 天下無双 once and reproduce the recorded 25,124 → 53,725. The test substitutes recorded HUD values and rankings for live recognition and search. It verifies this sequence through the next play, leaving full unattended completion unproven.
+
+### Evidence for the return to Home
+
+The [Agitato ending replay](../docs/setup.md#replay-the-archived-agitato-ending-offline) now links one verified free retry request and confirmation to an offline controller sequence from the daily reset through completion. The recorded outcome was S, 13,607. The controller dismisses the reset, matches the title and bonus, resumes the linked campaign, advances the official failure and grade, saves the memory photo, generates one memory and leaves the summary. Repeated photo and generation prompts produce no duplicate action. A changed fee and a memory overwrite are refused.
+
+The original battle is represented by its trace, and the model decision uses its saved forecast. The ranking's independently read Next label and the generation screen were reconstructed from the original action journal. The replay omits intervening animation and reward pages. Home is checked separately with a synthetic lobby after the saved completion. It establishes that the controller issues no new play there. No continuous real-frame recording exists for this whole route, so unattended completion remains unproven.
