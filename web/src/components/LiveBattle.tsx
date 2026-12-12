@@ -7,7 +7,8 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { toAction, type Action, type ExamLive } from "@/lib/exam";
 import { DrinkForecast } from "@/components/DrinkForecast";
-import { liveDrinkForecast } from "@/lib/produceDecision";
+import { battleComparison } from "@/lib/produceDecision";
+import { Scores } from "@/components/ProduceDecisions";
 import type { ProduceLive } from "@/lib/produce";
 import { cn } from "@/lib/utils";
 
@@ -194,14 +195,22 @@ export function LiveBattle({ live, produce }: { live: ExamLive | null; produce?:
   const picked = pick && (pick.at === decision || !decided) && inHand(pick.a) ? pick.a : null;
   const selected = picked ?? played ?? toAction(ranking?.ranked[0]?.action);
   const result = live && !live.active ? live.result : null;
-  const forecast = liveDrinkForecast(live);
+  // Produce uses its complete move list, including wire actions such as drink:1.
+  // Only cards and skip have selectable previews in the hand below.
+  const comparison = battleComparison(live);
+  const forecast = comparison?.forecast;
+  const showMoves = comparison && comparison.rows.length > 0;
   const showProduce = !!produce && (produce.active || produce.in_battle) && live?.source !== "road";
 
   const predicted = useMemo(() => {
-    if (decided || !live) return undefined;
+    if (!live) return undefined;
+    if (decided) {
+      if (!showMoves) return undefined;
+      return ranking?.ranked.find(r => r.action === live.played?.action) ?? ranking?.ranked[0] ?? null;
+    }
     const h = [...live.history].reverse().find((r) => !r.pending && r.predicted != null);
     return h ? { mean: h.predicted!, p10: h.p10, p90: h.p90 } : null;
-  }, [decided, live]);
+  }, [decided, live, ranking, showMoves]);
   const yFloor = useMemo(() => Math.max(0, ...(live?.history ?? []).flatMap((h) => (h.p90 != null && Number.isFinite(h.p90) ? [h.p90] : []))), [live]);
 
   return (
@@ -227,16 +236,17 @@ export function LiveBattle({ live, produce }: { live: ExamLive | null; produce?:
       {view ? (
         <ScrollArea className="min-h-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:!block">
           {showProduce && produce && <ProduceContextStrip produce={produce} stage={live?.stage} />}
+          {showMoves && <div className="border-b p-3"><Scores entry={comparison} /></div>}
           {forecast && <div className="border-b px-3 py-2"><DrinkForecast forecast={forecast} /></div>}
           <BattleBoard
             view={view}
-            ranking={ranking}
+            ranking={showMoves ? null : ranking}
             selected={selected}
             onSelect={(a) => setPick({ a, at: decision })}
-            played={played}
+            played={showMoves ? null : played}
             timeline
             predicted={predicted}
-            waiting={view.done ? undefined : view.turn_over ? "ターン終了" : FOOTER[phase]}
+            waiting={view.done || (showMoves && decided) ? undefined : view.turn_over ? "ターン終了" : FOOTER[phase]}
             yFloor={yFloor}
           />
           <div className="border-t">

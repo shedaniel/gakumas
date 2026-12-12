@@ -130,3 +130,43 @@ test("incomplete forecasts never shift slot values or obscure valid move scores"
     assert.equal(ranked.forecast, undefined);
   }
 });
+
+test("lesson order and tiny Perfect tie-breaks use solver value while mean stays a score forecast", () => {
+  const exam = { active: true, source: "produce", drink_reserve: reserve, view: { turn: 4 },
+    history: [{ turn: 3, action: "skip", pending: true }],
+    played: { action: "skip", name: "スキップ" },
+    recommend: { objective: "lesson", ranked: [
+      { action: "skip", name: "スキップ", value: 90.001231, mean: 85, se: 1, rollouts: 10 },
+      { action: "drink:1", name: "Drink A", value: 90.00123, mean: 91, se: 2, rollouts: 10 },
+    ] } };
+  const pending = battleComparison(exam);
+  assert.equal(pending.metric, "lesson");
+  assert.equal(pending.played, false);
+  assert.equal(pending.pending, true);
+  assert.equal(pending.context, "Lesson · Turn 3");
+  assert.deepEqual(pending.rows.map(r => [r.value, r.mean, r.se]), [[90.001231, 85, 1], [90.00123, 91, 2]]);
+  assert.equal(pending.rows[0].chosen, true);
+
+  const landed = battleComparison({ ...exam, history: [{ turn: 3, action: "drink:1", pending: false }],
+    played: { action: "drink:1", name: "Drink A" } });
+  assert.equal(landed.played, true);
+  assert.equal(landed.pending, false);
+  assert.equal(landed.choice, "Drink 2 · Drink A");
+  assert.deepEqual(landed.rows.map(r => r.chosen), [false, true]);
+  assert.equal(battleComparison({ ...exam, recommend: null }).rows.length, 0);
+});
+
+test("only lesson utilities replace means, and beam estimates are not repeated as separate scores", () => {
+  const exam = { active: true, source: "produce" };
+  const ranked = [{ action: 4, value: 50.12345, mean: 50.1, rollouts: 10, se: 0.2 }];
+  const lesson = battleComparison({ ...exam, recommend: { objective: "lesson", ranked } });
+  assert.equal(lesson.metric, "lesson");
+  assert.equal(lesson.rows[0].value, 50.12345);
+  assert.equal(lesson.rows[0].mean, undefined);
+  assert.equal(lesson.rows[0].se, undefined);
+  for (const objective of ["mean", "target", undefined]) {
+    const ordinary = battleComparison({ ...exam, recommend: { objective, ranked } });
+    assert.equal(ordinary.metric, "battle");
+    assert.equal(ordinary.rows[0].value, 50.1);
+  }
+});

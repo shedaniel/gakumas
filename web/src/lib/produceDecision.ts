@@ -104,11 +104,12 @@ export type Comparison = {
   id: string;
   context: string;
   choice: string;
-  metric: "priority" | "gain" | "battle";
+  metric: "priority" | "gain" | "battle" | "lesson";
   rows: Option[];
   reason?: string | null;
   reroll?: { left: number | null; improvement: number; threshold: number } | null;
   played?: boolean;
+  pending?: boolean;
   forecast?: DrinkForecast;
 };
 
@@ -198,16 +199,34 @@ export function battleComparison(exam: ExamLive | null | undefined): Comparison 
     id: "battle", context: "Lesson · Turn " + (exam.view?.turn ?? "—"),
     choice: "Drink forecast", metric: "battle", rows: [], forecast,
   } : null;
-  const played = exam.played;
-  const choice = played ? ranked.find(r => r.action === played.action) : ranked[0];
-  return {
-    id: "battle", forecast, context: "Battle · Turn " + (exam.view?.turn ?? "—"),
-    choice: played?.name || choice?.name || String(played?.action ?? ranked[0].action), metric: "battle", played: !!played,
-    rows: ranked.map(r => ({
-      label: r.name || String(r.action), value: r.mean, se: r.se,
+  // The wire field "played" already exists at decision time, before the tap lands.
+  const last = exam.history?.at(-1);
+  const move = exam.played;
+  const chosen = move?.action ?? ranked[0].action;
+  const landed = !!move && last?.pending === false && last.action === chosen;
+  const objective = exam.recommend?.objective;
+  const lesson = (objective === "lesson" || (objective == null && !!forecast))
+    && ranked.every(r => num(r.value) != null);
+  // The race solver reports lesson scores separately. Beam can report the same
+  // utility twice, with the mean rounded to one decimal. Omit redundant estimates.
+  const showScore = lesson && ranked.some(r => Math.abs(r.mean - r.value!) > 0.050001);
+  const rows = ranked.map(r => {
+    const slot = typeof r.action === "string" && /^drink:\d+$/.test(r.action)
+      ? Number(r.action.slice(6)) + 1 : null;
+    return {
+      label: slot == null ? r.name || String(r.action) : "Drink " + slot + " · " + r.name,
+      value: lesson ? r.value! : r.mean,
+      mean: showScore ? r.mean : undefined,
+      se: lesson && !showScore ? undefined : r.se,
       detail: r.rollouts.toLocaleString() + " simulations",
-      chosen: r.action === (played?.action ?? ranked[0].action),
-    })),
+      chosen: r.action === chosen,
+    };
+  });
+  return {
+    id: "battle", forecast,
+    context: (lesson ? "Lesson" : "Battle") + " · Turn " + (last?.turn ?? exam.view?.turn ?? "—"),
+    choice: rows.find(r => r.chosen)?.label || move?.name || String(chosen),
+    metric: lesson ? "lesson" : "battle", played: landed, pending: !!move && !landed, rows,
   };
 }
 

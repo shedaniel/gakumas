@@ -55,7 +55,10 @@ Hover over or tap the info icon for the scoring rule. **All … options** expand
 - **Priority** ranks weekly activities and event responses. Read the factors below each option. A dimmed response is unavailable even if its score is high.
 - **Avg. gain** estimates how many points each option adds compared with keeping the current setup. Negative bars extend left. **Win rate** counts how often it beat that baseline in paired simulations, with half credit for ties. A choice can have a higher average gain and win less often.
 - **Reroll** compares the expected improvement over the best offer with the margin required to spend a reroll.
-- **Avg. move value** is the solver’s average rating for each move across simulations. It can differ from exam points. Battle comparisons are live only. **Played** identifies the move the agent actually used when available.
+- **Avg. move value** is the solver’s average rating for each move across simulations. It can differ from exam points. Battle comparisons are live only.
+- **Lesson value** includes the estimated lesson reward and resources saved for later. Saving a drink can make a lower-scoring move the better choice. Small differences between Perfect finishes can reflect remaining HP and how soon the lesson ends. **Score details** shows a separate average score when available.
+
+In **Live → Battle** the same Produce move list includes cards, drinks and Skip. **Pending** means the agent has picked a move. **Played** appears after confirmation and follows any change to the move.
 
 **Drink forecast** shows what each drink was worth saving at the start of a lesson. The number beside a drink is its estimated **Keep value** in lesson stat points, adjusted for later offers before the named exam. Higher means more reason to save it. Open **Details** to compare the exam value before that adjustment, the chance of replacement and the weeks with expected offers. The list keeps its original order even after a drink is used. If a lesson resumes, the new forecast starts with the remaining drinks. The forecast also appears in **Live → Battle** during a lesson. Saved lessons show it when the run recorded it.
 

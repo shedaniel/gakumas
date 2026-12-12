@@ -229,12 +229,14 @@ export const ExamView = z.looseObject({
 export type ExamView = z.infer<typeof ExamView>;
 
 export const Ranking = z.looseObject({
+  objective: z.string().optional().catch(undefined),
   ranked: z
     .array(
       z.looseObject({
         action: z.union([z.number(), z.string()]),
         name: z.string().catch(""),
         mean: z.number().catch(0),
+        value: z.number().optional().catch(undefined),
         rollouts: z.number().catch(0),
         /** Outcome spread of this play's rollouts (draw luck), and the standard error of `mean`. */
         p10: z.number().nullish().catch(null),

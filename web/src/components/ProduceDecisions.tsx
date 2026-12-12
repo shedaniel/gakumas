@@ -17,10 +17,11 @@ const signed = (n: number) => (n >= 0.005 ? "+" : "") + number(n);
 const metrics = {
   priority: ["Priority", "Higher scores mean a stronger preference among available options."],
   gain: ["Avg. gain", "Average score change compared with keeping the current setup."],
+  lesson: ["Lesson value", "The solver ranks moves by lesson rewards and resources kept for later. Small differences can reflect HP and an earlier Perfect finish."],
   battle: ["Avg. move value", "The solver’s average rating across simulations can differ from exam points."],
 };
 
-function Scores({ entry }: { entry: Comparison }) {
+export function Scores({ entry }: { entry: Comparison }) {
   const [expanded, setExpanded] = useState(false);
   const [details, setDetails] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
@@ -33,6 +34,8 @@ function Scores({ entry }: { entry: Comparison }) {
   const explanation = [
     help,
     hasRates && "Win rate compares each option with no change across paired simulations. Ties count as half a win.",
+    metric === "lesson" && entry.forecast && "The drink forecast counts the value of drinks still held at the end of the lesson.",
+    metric === "lesson" && hasDetails && "Average score and standard error refer to the separate score forecast.",
     hasDetails && "A smaller standard error means a more precise estimate.",
   ].filter(Boolean).join(" ");
   const low = Math.min(0, ...rows.map(r => r.value));
@@ -40,15 +43,19 @@ function Scores({ entry }: { entry: Comparison }) {
   const zero = -low / span * 100;
   const visible = expanded ? rows : rows.filter((r, i) => i < 4 || r.chosen);
   const gap = picked && other ? picked.value - other.value : null;
+  const precise = metric === "lesson" && gap != null && gap !== 0 && Math.abs(gap) < 0.01;
+  const showValue = precise ? (v: number) => v.toLocaleString("en", { maximumFractionDigits: 6 }) : number;
+  const difference = gap == null ? "" : precise ? (gap > 0 ? "+" : "") + showValue(gap) : signed(gap);
   const bestLabel = metric === "priority" ? "Highest priority" : metric === "gain" ? "Best average gain" : "Highest average value";
   return (
     <div className="space-y-2 text-xs tabular-nums">
       <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-        <span className="font-medium text-muted-foreground">{entry.played ? "Played" : "Recommendation"}</span>
+        <span className="font-medium text-muted-foreground">{entry.played ? "Played" : entry.pending ? "Pending" : "Recommendation"}</span>
         <strong className="text-sm font-semibold text-primary [overflow-wrap:anywhere]">{entry.choice}</strong>
         {gap != null && other && (
           <span className="text-muted-foreground [overflow-wrap:anywhere]">
-            {Math.abs(gap) < 0.005 ? "Tied with" : (gap > 0 ? bestLabel + " · " : "") + signed(gap) + " vs"} {other.label}
+            {metric === "lesson" && gap === 0 ? "Same reported value as" : !precise && Math.abs(gap) < 0.005
+              ? "Tied with" : (gap > 0 ? bestLabel + " · " : "") + difference + " vs"} {other.label}
           </span>
         )}
         {picked && !other && rows.length > 1 && <span className="text-muted-foreground">Only available option</span>}
@@ -83,7 +90,7 @@ function Scores({ entry }: { entry: Comparison }) {
                 <span className={cn("mr-auto min-w-0 [overflow-wrap:anywhere]", r.chosen && "font-semibold")}>{r.label}</span>
                 {r.unavailable && <span className="text-[11px] text-muted-foreground">Unavailable</span>}
                 <span className={cn("shrink-0 font-semibold", r.chosen && "text-primary", r.value < 0 && "text-destructive")}>
-                  {metric === "gain" ? signed(r.value) : number(r.value)}
+                  {metric === "gain" ? signed(r.value) : showValue(r.value)}
                 </span>
                 {hasRates && <span className="w-14 shrink-0 text-right text-muted-foreground">
                   {r.rate == null ? "—" : Math.round(r.rate * 100) + "%"}
