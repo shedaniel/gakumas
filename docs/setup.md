@@ -266,6 +266,8 @@ done
 
 **Recovered setup and offer choices.** Also restore the 20261212-082053 segment under `$GK_DATA/produce/runs/`. Run `GK_DATA="$PWD/data" server/.venv/bin/python tools/exam/agitato_pair.py --setup` to verify the equipment with master supports and the dated guard records. The command alone only prints JSON. To apply the verified rental identity, five own supports, 140/186/323 stats, 45 max stamina, 110 P and 存在感+, build the paired example above and pipe the JSON into it.
 
+**Guarded final retry integration.** Include `server/gk/agent/final_retry.py` with the matching `produce.py`, `road.py`, `shop_resume.py`, and the Rust extension exporting `produce_final_retry`. Use the same installed rules, master and model as the offline valuation. From `server/`, run `GK_DATA="$PWD/../data" uv run --no-project --with pytest -- python -m pytest tests/agent/test_final_retry.py tests/agent/test_road_drink_targets.py`. These tests use simulated frames and no game input. Check the run log’s `final_retry` section and the single-use receipts in `$GK_DATA/produce/retries/`. Keep that directory with the run archives across upgrades and restores. Never clear an uncertain reservation to retry again. A crash after reservation can forfeit the one opportunity. No external purchase is part of this mechanism.
+
 **Final retry valuation, offline.** With the archived Agitato deck-review and support-receipt inputs, the pinned master, compiled rules and `q_v2.npz`, build the shared library and run the checks below from the repository root. These commands make no game inputs. The [method and results](../about/final-exam-retry.md) distinguish a simulated retry from eligibility.
 
 ```sh

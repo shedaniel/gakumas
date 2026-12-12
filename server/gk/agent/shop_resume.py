@@ -191,6 +191,9 @@ def recover_archive(archive: Path, receipt: dict, idol: str, *, verify: Path | N
     state.week = saved["week"]
     for _ in range(hits):
         state.note_card_acquired()
+    if not state.campaign_origin and logs[0]["history"][0].get("week") == 1:
+        # Old archives predate campaign_origin. Use only a verified chain from the start.
+        state.campaign_origin = ids[0]
     state.clear_consult_visit()
     state.growth_reading = growth.validated(saved.get("growth_reading"), state.idol)
     return state, shop, {"sources": ids, "recorded_stats": original, "observed_stats": stats.stats,
@@ -218,7 +221,7 @@ def validate_resume(data_dir: Path, target: p.ProduceState, name: str, views: tu
         require(shop_key(v) == shop, "shop or balance changed")
         held = p.extract_bottom_bar_drinks(v)
         require(not held or held == state.drinks, "held drinks changed")
-    for key in ("week", "weeks_to_exam", "weeks_remaining", "stats", "stat_weights", "stamina", "max_stamina",
+    for key in ("campaign_origin", "midterm_result", "week", "weeks_to_exam", "weeks_remaining", "stats", "stat_weights", "stamina", "max_stamina",
                 "p_points", "deck", "drinks", "items", "setup_challenge_equipped", "growth_reading",
                 "challenge_triggers", "school_weeks", "custom_cards", "rest_weeks", "consult_upgrade_count",
                 "consult_delete_count"):

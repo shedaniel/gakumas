@@ -1,0 +1,316 @@
+"""Single-use authorization for a verified Legend final. Ordinary retry taps remain forbidden."""
+from __future__ import annotations
+
+import asyncio
+import copy
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import time
+
+from gk.agent import road
+from gk.agent.produce_guard import GuardBlocked
+from gk.agent.scene import View, norm
+from gk.exam import _rust, produce_master, resolve, sim
+
+FREE = "本日あと1回無料"
+BLOCK = ("ガシャ", "ガチャ", "購入", "不足", "チャージ", "補充", "ショップ", "交換", "ジュエル",
+         "マニー", "コイン", "有償", "無償", "AP", "回復する", "同じ編成", "中間試験", "レッスン終了",
+         "アイドルへの道", "一覧に戻る", "あきらめる", "リタイア", "￥", "¥", "円", "あと0回")
+TICKET_LINE = re.compile(r"再挑戦チケット(?:を)?(?:[x×]1|1枚)(?:消費(?:して再挑戦しますか[?]?)?)?[?。]?")
+TICKET_BALANCE = re.compile(r"(?:所持(?:数|枚数)?[:：]?|所持チケット[:：]?)([0-9]+)枚?")
+
+
+def _texts(view):
+    return [norm(e.text) for e in view.elements if e.text]
+
+
+def _payment(view):
+    labels = _texts(view)
+    if any(word in "".join(labels) for word in BLOCK):
+        return None
+    ticket = [t for t in labels if "チケット" in t or "消費" in t or "無料" in t]
+    if ticket == [FREE]:
+        return {"currency": "free", "amount": 0, "display": FREE}
+    proof = [t for t in ticket if TICKET_LINE.fullmatch(t)]
+    if len(proof) != 1 or any(t != proof[0] and not TICKET_BALANCE.fullmatch(t) for t in ticket):
+        return None
+    balances = [int(m[1]) for t in labels if (m := TICKET_BALANCE.fullmatch(t))]
+    if any(t.startswith("所持") and not TICKET_BALANCE.fullmatch(t) for t in labels):
+        return None
+    if len(balances) > 1 or balances == [0]:
+        return None
+    return {"currency": "item-produce_continue-1", "amount": 1, "display": proof[0],
+            "balance": balances[0] if balances else None}
+
+
+def _control(view, modal):
+    labels = _texts(view)
+    if modal:
+        # The failed-exit warning also says 再挑戦確認. Its other button ends
+        # Produce, so it cannot serve as a ticket authorization.
+        if ("再挑戦確認" not in labels or not any("キャンセル" in t for t in labels)
+                or any("終了" in t for t in labels)):
+            return None
+        for t in labels:
+            if t in ("再挑戦確認", "再挑戦", "決定", "OK", "はい", "キャンセル", "×キャンセル", "Xキャンセル",
+                     "再挑戦しますか?", "最終試験を再挑戦しますか?", "最終試験に再挑戦しますか?"):
+                continue
+            if not (TICKET_LINE.fullmatch(t) or TICKET_BALANCE.fullmatch(t)):
+                return None
+        words = ("再挑戦", "決定", "はい", "OK")
+    else:
+        if view.dialog or any("確認" in t or "終了" in t for t in labels):
+            return None
+        words = ("再挑戦",)
+    buttons = [e for e in view.all("button") if norm(e.text) in words]
+    return buttons[0] if len(buttons) == 1 and buttons[0].state in ("primary", "secondary") else None
+
+
+def _ranking(view: View, context):
+    # Never substitute the mirror score or an off-screen rank. The Rust
+    # evaluator can bound a clipped failure from the visible opponents.
+    labels = _texts(view)
+    logs = [e for e in view.elements if norm(e.text) == "ログ"]
+    if len(logs) != 1 or not any(context["character"] in t for t in labels):
+        return None
+    names = [e for e in view.elements if context["character"] in norm(e.text)]
+    if not any(abs(e.centre[1] - logs[0].centre[1]) <= max(e.box[3], logs[0].box[3]) for e in names):
+        return None
+    failed = "不合格" in labels
+    if failed == ("合格" in labels) or failed != (context["outcome"] == "不合格"):
+        return None
+    score, rivals = road.result_scores(view)
+    rank = road.our_rank(view)
+    if not 3 <= len(rivals) <= 5 or not any("1st" in t.lower() or "1位" in t for t in labels):
+        return None
+    if score is None and failed:
+        rank = 4  # best possible failing place, never assume last
+    if not rank or (rank > 3) != failed:
+        return None
+    return {"score": score, "rank": rank, "rivals": rivals, "semantics": "last",
+            "pre_final_stats": context["stats"], **context.get("earlier", {})}
+
+
+def remember_midterm(state, view):
+    spec = state.last_battle_spec or {}
+    if spec.get("kind") != "midterm" or spec.get("week") != state.midterm_week or not state.campaign_origin:
+        return
+    info = produce_master.idol_plan(state.idol)
+    if not info or state.idol not in (info.id, info.full_name):
+        return
+    observation = _ranking(view, {"character": norm(info.character_name), "outcome": "合格", "stats": []})
+    if observation and observation["score"] is not None and observation["rank"] <= 3:
+        state.midterm_result = {"midterm_score": observation["score"], "midterm_rank": observation["rank"]}
+
+
+def summarize(decision, rank):
+    scenarios = decision.get("scenarios") or []
+    def rates(key):
+        values = [s.get(key) for s in scenarios]
+        if not values or any(v is None for v in values):
+            return None
+        return [min(values), max(values)]
+    odds = rates("ss_plus_probability") if decision.get("midterm_included") else None
+    risk = rates("worse_probability")
+    decision["ss_plus_range"] = odds
+    decision["worse_range"] = risk
+    if (rank <= 3 and odds and not decision.get("score_is_bound") and decision.get("current_evaluation", 0) >= 18_000
+            and odds[0] < 1 and decision.get("retry")):
+        decision["retry"] = False
+        decision["reason"] = "keep confirmed SS+ because the replacement can fall below 18,000"
+    def show(pair):
+        if not pair:
+            return "unavailable"
+        return f"{pair[0]:.0%}" if pair[0] == pair[1] else f"{pair[0]:.0%}–{pair[1]:.0%}"
+    return f"{decision['reason']} · SS+ {show(odds)} · worse {show(risk)}"
+
+
+def capture(state, stage, result, started):
+    """Retain the original complete exam setup only for this active controller and exact card."""
+    state.retry_context = None
+    spec = state.last_battle_spec or {}
+    if (not state.campaign_origin or state.dry_run or state.scenario != "初" or state.difficulty != "legend"
+            or state.week not in (state.total_weeks - 1, state.total_weeks) or state.post_produce
+            or spec.get("kind") != "final" or spec.get("week") != state.total_weeks
+            or spec.get("turns") != 12 or state.total_weeks != 18 or not isinstance(stage, dict)
+            or stage.get("stage_key") != "produce-final" or stage.get("is_lesson")
+            or stage.get("from_turn") != 1 or not stage.get("deck") or not stage.get("rules")
+            or not isinstance(stage.get("drinks"), list) or len(stage.get("turns", [])) != 12
+            or not all(0 < (stage.get("mults") or {}).get(k, 0) for k in ("vo", "da", "vi"))
+            or any(t not in ("vo", "da", "vi") for t in stage["turns"])
+            or not stage.get("stamina") or not started <= float(stage.get("saved") or 0) <= time.time()
+            or result.get("is_lesson") is not False or result.get("outcome") not in ("合格", "不合格")):
+        return
+    info = produce_master.idol_plan(state.idol)
+    if not info or state.idol not in (info.id, info.full_name) or stage.get("idol") not in (info.id, info.full_name):
+        return
+    if (info.plan != state.plan or state.stats == {"vo": 100, "da": 100, "vi": 100}
+            or any(not 0 < state.stats.get(k, 0) <= 3000 for k in ("vo", "da", "vi"))):
+        return
+    cfg = dict(copy.deepcopy(stage), exam_kind="final", week=state.total_weeks, plan=state.plan,
+               max_stamina=max(stage["stamina"], state.max_stamina))
+    missing = []
+    for name in cfg["drinks"]:
+        drink = sim.load_drinks().get(resolve.rules_canonical("drink", name) or name)
+        if not drink or not drink.parsed or road._pile_drink(drink):
+            missing.append(name)
+    restriction = None
+    if missing:
+        restriction = "unsupported drink or pile choice: " + ", ".join(missing)
+    elif cfg["rules"].get("partial"):
+        restriction = "incomplete final rules"
+    elif cfg.get("deck_read") and not (cfg["deck_read"].get("opening") and cfg["deck_read"].get("complete")):
+        restriction = "incomplete opening deck scan"
+    # The compiled opening rules already include the Challenge passives.
+    cfg.pop("challenge_items", None)
+    cfg.pop("challenge_triggers", None)
+    earlier = dict(state.midterm_result or {})
+    if state.challenge_items() and state.challenge_triggers:
+        earlier["rival_mult"] = state.rival_mult()
+    state.retry_context = {"config": cfg, "restriction": restriction, "outcome": result["outcome"], "character": norm(info.character_name),
+                           "stats": [state.stats[k] for k in ("vo", "da", "vi")], "origin": state.campaign_origin,
+                           "finished": time.time(), "idol": state.idol, "earlier": earlier}
+
+
+def _evaluate(context, observation):
+    model = _rust.resolve_policy_model(None, all_plans=True)
+    return _rust.load().produce_final_retry(
+        _rust.library(), json.dumps(context["config"], ensure_ascii=False),
+        json.dumps(observation, ensure_ascii=False), deals=24, workers=4,
+        model=model, master=produce_master._rust_master())
+
+
+def _claim_path(root, origin):
+    return Path(root) / "produce" / "retries" / (hashlib.sha256(origin.encode()).hexdigest() + ".json")
+
+
+def _positive(decision):
+    return (decision.get("retry") is True and decision.get("semantics") == "last"
+            and all(isinstance(decision.get(k), (float, int)) and math.isfinite(decision[k]) and decision[k] > 0
+                    for k in ("delta", "lower_gain")))
+
+
+async def review(r, root, state, guard, view, report):
+    """Return the fresh frame for a checked retry. Unrelated steps use the ordinary planner."""
+    ctx = state.retry_context
+    if not ctx or state.dry_run:
+        return view
+    modal = ctx.get("pending_ticket", False)
+    labels = _texts(view)
+    if report["screen"] != "exam_ranking" and not modal:
+        if report["screen"] != "unknown":
+            state.retry_context = None
+        return view
+    if modal and "再挑戦確認" not in labels:
+        state.retry_context = None
+        return view
+    if not modal and not any("再挑戦" in t for t in labels):
+        state.retry_context = None
+        return view
+    state.retry_context = None
+    if not modal and _claim_path(root, ctx["origin"]).exists():
+        return view
+
+    def hold(why):
+        report["planned_tap"] = None
+        report["recommendation"] = {"action": "stop_final_retry", "reason": why}
+        return view
+
+    if ctx.get("restriction"):
+        return hold(ctx["restriction"])
+    payment = _payment(view)
+    button = _control(view, modal)
+    if (ctx["origin"] != state.campaign_origin or state.idol != ctx["idol"]
+            or not 0 <= time.time() - ctx["finished"] <= 90 or guard.classify(view).dangerous):
+        return hold("stale or unsafe final result")
+    if not payment or not button:
+        return hold("unverified retry button or payment")
+    if modal:
+        if (payment["currency"] != ctx["payment"]["currency"] or payment["amount"] != 1
+                or not 0 < view.ts - ctx["sent"] <= 30
+                or (ctx["payment"].get("balance") is not None and payment.get("balance") != ctx["payment"]["balance"])):
+            return hold("ticket confirmation changed")
+        decision = ctx["decision"]
+        ctx["payment"] = payment
+    else:
+        observation = _ranking(view, ctx)
+        if not observation:
+            return hold("unverified final ranking")
+        try:
+            decision = await asyncio.to_thread(_evaluate, ctx, observation)
+        except (ValueError, RuntimeError, AttributeError, TypeError, OSError) as exc:
+            return hold(f"final retry forecast unavailable ({exc})")
+        ctx.update(observation=observation, decision=decision, payment=payment, summary=summarize(decision, observation["rank"]))
+    report["retry_review"] = {"payment": payment, "forecast": decision, "observed": ctx["observation"],
+                              "summary": ctx["summary"]}
+    # Force a new result read after the model finishes. No old coordinates are retained.
+    since = time.time()
+    fresh = await r.scene(lambda v: v.ts >= since, what="reverify final result and retry terms")
+    target = _control(fresh, modal)
+    if (not target or guard.classify(fresh).dangerous or _payment(fresh) != payment
+            or not view.ts < fresh.ts or not since <= fresh.ts <= time.time()
+            or (not modal and _ranking(fresh, ctx) != ctx["observation"])):
+        return hold("final ranking or payment changed")
+    if not _positive(decision):
+        # A negative decision permits only the freshly located ordinary next button.
+        ordinary = [b for b in fresh.all("button") if norm(b.text) == "次へ" and b.state != "dim"]
+        if len(ordinary) != 1:
+            return hold("no verified next control to keep the final result")
+        report["recommendation"] = {"action": "keep_final", "reason": ctx["summary"]}
+        report["planned_tap"] = {"label": ordinary[0].text, "point": list(ordinary[0].centre),
+                                 "reason": ctx["summary"]}
+        return fresh
+    report["recommendation"] = {"action": "confirm_final_ticket" if modal else "retry_final",
+                                "reason": ctx["summary"], "payment": payment}
+    report["planned_tap"] = {"label": target.text, "point": list(target.centre),
+                             "reason": ctx["summary"], "final_retry": True}
+    state.retry_context = dict(ctx, phase="confirm" if modal else "request", verified=fresh.ts)
+    return fresh
+
+
+def authorize(root, state, guard, view, el, point):
+    """Narrow alternative to generic retry rejection. Consume the allowance before sending input."""
+    ctx = state.retry_context
+    modal = bool(ctx and ctx.get("phase") == "confirm")
+    target = _control(view, modal)
+    danger = guard.classify(view)
+    if (not ctx or not target or target is not el or tuple(point) != target.centre or state.dry_run
+            or ctx.get("phase") not in ("request", "confirm") or ctx.get("restriction")
+            or state.campaign_origin != ctx["origin"] or state.idol != ctx["idol"]
+            or state.post_produce or danger.dangerous or ctx["verified"] != view.ts
+            or not 0 <= time.time() - view.ts <= 5 or not _positive(ctx["decision"])
+            or _payment(view) != ctx["payment"] or (not modal and _ranking(view, ctx) != ctx["observation"])):
+        raise GuardBlocked("unverified final retry", category="final_retry", label=el.text, report=danger)
+    path = _claim_path(root, ctx["origin"])
+    audit = {"decision": "allow", "label": el.text, "reason": "verified final retry",
+             "phase": ctx["phase"], "payment": ctx["payment"], "ts": time.time(),
+             "origin": state.campaign_origin, "run_id": state.run_id, "idol": state.idol,
+             "screen_summary": danger.screen_summary}
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        destination = path.with_suffix(".confirmation.json") if modal else path
+        if modal and (not ctx.get("pending_ticket") or ctx["payment"]["amount"] != 1
+                      or json.loads(path.read_text()) != ctx["reservation"]):
+            raise ValueError("confirmation without matching reservation")
+        with destination.open("x", encoding="utf-8") as f:
+            json.dump(audit, f, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except (OSError, ValueError) as exc:
+        raise GuardBlocked("retry already reserved or unavailable", category="final_retry",
+                           label=el.text, report=danger) from exc
+    state.retry_context = None
+    if not modal and ctx["payment"]["amount"] == 1:
+        state.retry_context = dict(ctx, pending_ticket=True, sent=view.ts, reservation=audit)
+    state.retry_entry = {"drinks": list(ctx["config"]["drinks"]), "stamina": ctx["config"]["stamina"]}
+    guard.audit_log.append(audit)
+    return audit

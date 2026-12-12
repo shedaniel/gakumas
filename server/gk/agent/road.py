@@ -4505,6 +4505,16 @@ async def play_battle(
     record_deal(r)
     _clear_current_battle(r)
     await feed.emit(feed.end, m.s, result="合格" if passed else "不合格", rank=r.road_rank)
+    # Produce owns the result controls, including the single final retry.
+    # Preserve the original HP, drinks, deck and compiled rules. Only substitute
+    # confirmed turn readings gathered during the just-completed battle.
+    if stage_key in ("produce-midterm", "produce-final") and battle_spec is not None:
+        r.battle_result["entry"] = {
+            **config, "turns": list(stg["turns"]), "mults": dict(stg["mults"]),
+            "extra_draw": (r.road_saved or {}).get("extra_draw", 0),
+        }
+        outcome = "CLEAR" if passed and v.find("CLEAR") else r.battle_result["outcome"]
+        return f"{outcome}: " + " / ".join(rows)[:200]
     for _ in range(4):  # 次へ → CLEAR (stars) → 一覧に戻る back to the idol's map
         if v.find("一覧に戻る") or v.find("CLEAR") or v.find("PERFECT") or v.find("試験終了"):
             break

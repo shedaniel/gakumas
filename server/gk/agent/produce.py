@@ -33,7 +33,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from gk.agent import growth, road, slot20
+from gk.agent import final_retry, growth, road, slot20
 from gk.agent.produce_guard import (
     DangerReport,
     GuardBlocked,
@@ -2037,6 +2037,10 @@ class ProduceState:
     last_change_pick_base: str | None = None
     last_change_pick_point: tuple[float, float] | None = None
     resume_lesson: dict[str, Any] | None = None
+    campaign_origin: str | None = None
+    midterm_result: dict[str, int] | None = None
+    retry_context: dict[str, Any] | None = None  # fresh final result only, never restored
+    retry_entry: dict[str, Any] | None = None  # original inventory until the battle reread
     last_battle_spec: dict[str, Any] | None = None
     final_rank: str | None = None
     final_score: int | None = None
@@ -2425,6 +2429,8 @@ class ProduceState:
             "growth_reading": growth.validated(self.growth_reading, self.idol),
             "school_weeks": list(self.school_weeks),
             "last_battle_spec": self.last_battle_spec,
+            "campaign_origin": self.campaign_origin,
+            "midterm_result": self.midterm_result,
             "final_rank": self.final_rank,
             "final_score": self.final_score,
             "memory_generated": self.memory_generated,
@@ -2492,6 +2498,8 @@ class ProduceState:
             growth_reading=growth.validated(raw.get("growth_reading"), str(raw.get("idol") or "")),
             challenge_triggers={str(k): int(v) for k, v in (raw.get("challenge_triggers") or {}).items()},
             school_weeks=[int(w) for w in (raw.get("school_weeks") or ())],
+            midterm_result=dict(raw["midterm_result"]) if isinstance(raw.get("midterm_result"), Mapping) else None,
+            campaign_origin=str(raw["campaign_origin"]) if raw.get("campaign_origin") else None,
             last_battle_spec=(
                 dict(raw["last_battle_spec"])
                 if isinstance(raw.get("last_battle_spec"), Mapping)
@@ -5818,13 +5826,18 @@ async def guarded_tap(
     data_dir: Path | None = None,
     card_reroll: bool = False,
     prior_count: int | None = None,
+    verified_retry: bool = False,
 ) -> dict[str, Any]:
     """Run `ProduceGuard.check_tap` before any tap or drag; abort with error step on `GuardBlocked`.
 
     `card_reroll=True` (the skill-card `再抽選` button) uses the stricter free-reroll gate instead.
     """
     try:
-        if card_reroll:
+        if verified_retry:
+            if dry_run or drag_to or state is None or data_dir is None or not point:
+                raise GuardBlocked("invalid retry request", category="final_retry", label=el.text)
+            audit = final_retry.authorize(data_dir, state, guard, view, el, point)
+        elif card_reroll:
             audit = guard.check_card_reroll(view, reason, prior_count=prior_count)
         else:
             audit = guard.check_tap(
@@ -6059,6 +6072,8 @@ def _resume_challenge(data_dir: Path, state: ProduceState, screen: str) -> str |
         previous = ProduceState.from_dict(saved)
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return None
+    state.campaign_origin = previous.campaign_origin
+    state.midterm_result = previous.midterm_result
     state.setup_challenge_equipped = previous.challenge_items()
     state.growth_reading = previous.growth_reading
     state.challenge_triggers = previous.challenge_triggers
@@ -6108,7 +6123,7 @@ def _resume_stopped_lesson(data_dir: Path, state: ProduceState, run_id: str, *, 
             return False
     else:
         return False
-    for key in ("week", "weeks_to_exam", "weeks_remaining", "stats", "max_stamina", "p_points", "deck",
+    for key in ("campaign_origin", "midterm_result", "week", "weeks_to_exam", "weeks_remaining", "stats", "max_stamina", "p_points", "deck",
                 "setup_challenge_equipped", "growth_reading", "challenge_triggers", "school_weeks", "custom_cards",
                 "rest_weeks", "items"):
         setattr(state, key, getattr(previous, key))
@@ -6167,6 +6182,8 @@ def _lesson_context(r: Run, state: ProduceState) -> Mapping[str, Any]:
             return {}
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return {}
+    state.campaign_origin = previous.campaign_origin
+    state.midterm_result = previous.midterm_result
     state.week = previous.week
     state.weeks_to_exam = previous.weeks_to_exam
     state.stamina, state.max_stamina = previous.stamina, previous.max_stamina
@@ -6437,10 +6454,12 @@ async def _run_battle_handoff(
     # A produce run contains several independent battles. Only road.current_battle
     # may reattach a trace for an actual resume.
     r.road_trace = None
+    battle_started = time.time()
     outcome = await road.play_battle(r, think, **call_kwargs)
     battle_res = getattr(r, "battle_result", None)
     mirror = getattr(r, "road_mirror", None)
     if isinstance(battle_res, Mapping):
+        final_retry.capture(state, battle_res.get("entry"), battle_res, battle_started)
         if battle_res.get("drinks") is not None:
             state.drinks = resolve.canonical_list(
                 "drink", [str(d) for d in battle_res["drinks"]], plan=state.resolve_plan())
@@ -7091,8 +7110,16 @@ async def produce_play(r: Run) -> str:
                 opening = inspect_produce_screen(v, guard=guard).kind
                 if source := _resume_challenge(data_dir, state, opening):
                     await r.step(f"Challenge counters from {source}: {state.challenge_triggers}")
-            report = await _scout_live_scene(r, v, state, deals, guard)
+            if (state.retry_context or {}).get("pending_ticket") and any(_clean(e.text) == "再挑戦確認" for e in v.elements):
+                report = {"screen": "setup_modal", "screen_info": {"cues": ["再挑戦確認"]},
+                          "parsed": {}, "recommendation": None, "planned_tap": None}
+            else:
+                report = await _scout_live_scene(r, v, state, deals, guard)
             screen = report["screen"]
+            if screen == "exam_ranking" and not dry_run:
+                final_retry.remember_midterm(state, v)
+            if state.retry_context:
+                v = await final_retry.review(r, data_dir, state, guard, v, report)
             if screen == "setup_wizard" and (report.get("parsed") or {}).get("detected_card_id"):
                 resolved = exact_idol(state.idol)
                 if resolved and resolved.id == report["parsed"]["detected_card_id"]:
@@ -7123,6 +7150,16 @@ async def produce_play(r: Run) -> str:
                 "planned_tap": report["planned_tap"],
             }
 
+            if review := report.get("retry_review"):
+                event["final_retry"] = review
+                await r.step(f"final retry · {review['summary']} · {review['payment']['display']}")
+            if (report.get("recommendation") or {}).get("action") == "stop_final_retry":
+                state.status = "stopped"
+                event["reason"] = report["recommendation"]["reason"]
+                state.history.append(event)
+                state.guard_audit = list(guard.audit_log)
+                save_run(data_dir, state, event)
+                return "stopped safely: " + event["reason"]
             if screen == "consult" and (training := report["parsed"].get("training")):
                 event["training"] = training
             if lesson_id and step_idx == 1:
@@ -7265,6 +7302,14 @@ async def produce_play(r: Run) -> str:
                         planned_tap=report["planned_tap"],
                         in_battle=True,
                     )
+                    if state.retry_entry is not None:
+                        if _parse_battle_mode(v, state)[0] or _infer_exam_kind(v, state) != "final":
+                            state.status = "stopped"
+                            save_run(data_dir, state)
+                            return "stopped safely: expected the repeated final"
+                        state.stamina = state.retry_entry["stamina"]
+                        state.drinks = state.retry_entry["drinks"]
+                        state.retry_entry = None
                     state.last_battle_spec = None
                     try:
                         outcome = await _run_battle_handoff(r, state, think=think, guard=guard, view=v)
@@ -7525,11 +7570,15 @@ async def produce_play(r: Run) -> str:
                     data_dir=data_dir,
                     card_reroll=bool(planned.get("card_reroll")),
                     prior_count=planned.get("prior_count"),
+                    verified_retry=bool(planned.get("final_retry")),
                 )
                 # Update running deck/drink/consult state after live picks.
                 if not dry_run:
                     _apply_post_tap_settle(r, _post_tap_settle_s(screen, report["recommendation"], planned))
                     rec = report["recommendation"] or {}
+                    if (screen == "setup_wizard" and rec.get("action") == "start_produce"
+                            and exact_idol(state.idol) and not state.campaign_origin):
+                        state.campaign_origin = state.run_id
                     # Re-entry at SELECT has no prior pick. Only infer a class on an
                     # explicitly read, school-only week after a successful confirmation.
                     if (step_idx == 1 and screen == "week_schedule" and rec.get("kind") == "confirm_selected"

@@ -1,0 +1,254 @@
+"""The final-only retry budget is durable, independent of attempt outcome, and spent before input."""
+import asyncio
+import json
+import time
+
+import pytest
+
+from gk.agent import final_retry as retry, produce
+from gk.agent.produce_guard import GuardBlocked, ProduceGuard
+from test_produce import FakeProduceRun, _el, _view
+
+
+IDOL = "葛城リーリヤ【Agitato】"
+TICKET = "再挑戦チケット×1"
+
+
+def ranking(cost=retry.FREE, *extra, shift=0., failed=False):
+    return _view(
+        _el("text", "不合格" if failed else "合格", .05, .1),
+        _el("text", "1st 紫雲清夏 384,400Pt", .08, .2),
+        _el("text", "2nd 有村麻央 207,000Pt", .08, .3),
+        _el("text", "葛城リーリヤ" if failed else "3rd 葛城リーリヤ 175,135Pt", .08, .75 if failed else .4),
+        _el("button", "ログ", .71, .75 if failed else .4, state="dim"),
+        _el("text", "3rd 篠澤広 174,000Pt" if failed else "4th 篠澤広 78,400Pt", .08, .5),
+        _el("text", "5th 赤羽カオリ 56,626Pt", .08, .6),
+        _el("button", "再挑戦", .08 + shift, .86, .19, .05, state="secondary"),
+        _el("button", "次へ", .42, .87, .3, .05, state="primary"),
+        _el("text", cost, .06, .8),
+        *extra, ts=time.time(),
+    )
+
+
+def confirm(*extra):
+    return _view(
+        _el("dialog", "再挑戦確認", .1, .45),
+        _el("text", "再挑戦チケットを1枚消費して再挑戦しますか？", .2, .58),
+        _el("button", "キャンセル", .12, .88, state="secondary"),
+        _el("button", "再挑戦", .55, .88, state="primary"),
+        *extra, ts=time.time(),
+    )
+
+
+def setup(*, dry=False, **stage_edits):
+    st = produce.ProduceState("segment", idol=IDOL, week=17, dry_run=dry, campaign_origin="original-start",
+                              stats={"vo": 1361, "da": 928, "vi": 2422})
+    st.last_battle_spec = {"kind": "final", "week": 18, "turns": 12}
+    started = time.time() - 2
+    cfg = dict(idol=IDOL, mults={"vo": 11.3, "da": 9.24, "vi": 19.85}, stage_key="produce-final", saved=time.time(), from_turn=1,
+               stamina=42, deck=["存在感+"], rules={"items": []}, drinks=["初星水"],
+               turns=["vo", "da", "vi"]*4, challenge_items=["テスト"], challenge_triggers={"every3": 1})
+    cfg.update(stage_edits)
+    retry.capture(st, cfg, {"is_lesson": False, "outcome": "合格"}, started)
+    return st
+
+
+def forecast(context, observed):
+    assert observed["semantics"] == "last"
+    assert "challenge_items" not in context["config"]
+    return dict(retry=True, reason="positive lower bound", semantics="last", delta=900, lower_gain=330,
+                midterm_included=True, current_evaluation=17000, score_is_bound=False,
+                scenarios=[dict(ss_plus_probability=.4, worse_probability=.25),
+                           dict(ss_plus_probability=.6, worse_probability=.2)])
+
+
+class Fresh(FakeProduceRun):
+    async def scene(self, *args, **kwargs):
+        view = await super().scene(*args, **kwargs)
+        view.ts = time.time()
+        return view
+
+
+def plan(st, root, view, next_view=None):
+    run = Fresh([next_view or ranking()])
+    report = {"screen": "setup_modal" if "再挑戦確認" in retry._texts(view) else "exam_ranking",
+              "recommendation": {}, "planned_tap": None}
+    fresh = asyncio.run(retry.review(run, root, st, ProduceGuard(), view, report))
+    return report, fresh
+
+
+def authorize(st, root, report, fresh, guard=None):
+    tap = report["planned_tap"]
+    el = produce._el_for_planned_tap(fresh, tap)
+    return retry.authorize(root, st, guard or ProduceGuard(), fresh, el, tap["point"])
+
+
+def test_free_retry_uses_new_controls_once_and_survives_resume(monkeypatch, tmp_path):
+    monkeypatch.setattr(retry, "_evaluate", forecast)
+    st = setup()
+    report, fresh = plan(st, tmp_path, ranking(), ranking(shift=.1))
+    assert report["planned_tap"]["point"] == list(next(e for e in fresh.elements if e.text == "再挑戦").centre)
+    assert report["retry_review"]["forecast"]["ss_plus_range"] == [.4, .6]
+    assert report["retry_review"]["forecast"]["worse_range"] == [.2, .25]
+    other = setup()
+    other_report, other_fresh = plan(other, tmp_path, ranking())
+    assert authorize(st, tmp_path, report, fresh)["payment"]["amount"] == 0
+    assert st.retry_entry == {"stamina": 42, "drinks": ["初星水"]}
+    with pytest.raises(GuardBlocked):
+        authorize(other, tmp_path, other_report, other_fresh)
+    restarted = produce.ProduceState.from_dict(st.to_dict())
+    assert restarted.campaign_origin == st.campaign_origin and not restarted.retry_context
+    another = setup()
+    another.run_id = "restart"
+    assert plan(another, tmp_path, ranking())[0]["planned_tap"] is None
+    with pytest.raises(GuardBlocked):
+        ProduceGuard().check_tap(fresh, "再挑戦", "generic")
+
+
+def test_ticket_confirmation_requires_the_same_pending_reservation(tmp_path, monkeypatch):
+    monkeypatch.setattr(retry, "_evaluate", forecast)
+    st = setup()
+    report, fresh = plan(st, tmp_path, ranking(TICKET), ranking(TICKET))
+    assert authorize(st, tmp_path, report, fresh)["payment"]["amount"] == 1
+    modal, fresh = plan(st, tmp_path, confirm(), confirm())
+    assert modal["recommendation"]["action"] == "confirm_final_ticket"
+    assert authorize(st, tmp_path, modal, fresh)["phase"] == "confirm"
+    assert not st.retry_context
+    assert len(list((tmp_path / "produce/retries").glob("*.json"))) == 2
+    assert plan(setup(), tmp_path, confirm(), confirm())[0]["planned_tap"] is None
+
+
+@pytest.mark.parametrize("cost", ["", "あと3回", "再挑戦チケット×2", "再挑戦チケット×10", "ジュエル50",
+                                  "再挑戦チケット購入", "チケット不足", "本日あと0回無料"])
+def test_unverified_payment_has_no_action(tmp_path, cost):
+    report, _ = plan(setup(), tmp_path, ranking(cost))
+    assert report["planned_tap"] is None
+    assert not (tmp_path / "produce/retries").exists()
+
+
+def test_wrong_stage_or_identity_is_never_eligible():
+    for kwargs in (dict(stage_key="produce-midterm"), dict(is_lesson=True), dict(idol="葛城リーリヤ"),
+                   dict(idol="葛城リーリヤ【白線】"), dict(from_turn=2), dict(saved=1),
+                   dict(turns=["vi"]*10), dict(turns=["?"]*12), dict(dry=True)):
+        st = setup(**kwargs)
+        assert not st.retry_context
+
+
+def test_unreadable_or_changed_result_cannot_spend(monkeypatch, tmp_path):
+    monkeypatch.setattr(retry, "_evaluate", forecast)
+    for extra in ("中間試験", "再挑戦チケットを購入", "ショップ", "あと0回", "プロデュース終了", "無料"):
+        assert plan(setup(), tmp_path, ranking(retry.FREE, _el("text", extra)))[0]["planned_tap"] is None
+    unreadable = ranking()
+    unreadable.elements = [e for e in unreadable.elements if e.text != "合格"]
+    for new in (unreadable, ranking(TICKET), ranking(failed=True), ranking(retry.FREE, _el("button", "再挑戦"))):
+        assert plan(setup(), tmp_path, ranking(), new)[0]["planned_tap"] is None
+    st = setup()
+    st.retry_context["outcome"] = "不合格"
+    report, _ = plan(st, tmp_path, ranking(failed=True), ranking(failed=True))
+    assert report["retry_review"]["observed"]["score"] is None
+    assert report["retry_review"]["observed"]["rank"] == 4
+
+
+def test_failed_exit_warning_is_not_ticket_confirmation(monkeypatch, tmp_path):
+    monkeypatch.setattr(retry, "_evaluate", forecast)
+    st = setup()
+    report, fresh = plan(st, tmp_path, ranking(TICKET), ranking(TICKET))
+    authorize(st, tmp_path, report, fresh)
+    warning = confirm(_el("text", "再挑戦が可能ですが本当に終了しますか？"))
+    assert plan(st, tmp_path, warning, confirm())[0]["planned_tap"] is None
+
+
+def test_protect_confirmed_ss_plus_and_reject_wrong_semantics(tmp_path, monkeypatch):
+    for update in ({"current_evaluation": 18000}, {"lower_gain": -10}, {"semantics": "best"}, {"retry": False}):
+        monkeypatch.setattr(retry, "_evaluate", lambda c, o: {**forecast(c, o), **update})
+        report, _ = plan(setup(), tmp_path, ranking())
+        assert report["planned_tap"]["label"] == "次へ"
+        assert not (tmp_path / "produce/retries").exists()
+    decision = dict(forecast({"config": {}}, {"semantics": "last"}), midterm_included=False)
+    assert "SS+ unavailable" in retry.summarize(decision, 3)
+
+
+def test_midterm_identity_and_score_capture():
+    st = setup()
+    st.last_battle_spec = {"kind": "midterm", "week": 10}
+    retry.remember_midterm(st, ranking())
+    assert st.midterm_result == {"midterm_score": 175135, "midterm_rank": 3}
+    assert produce.ProduceState.from_dict(st.to_dict()).midterm_result == st.midterm_result
+
+
+@pytest.mark.parametrize("extra", [{"drinks": ["初星黒酢"]}, {"drinks": ["ほっと緑茶"]},
+                                     {"drinks": ["unrecognized"]}, {"rules": {"partial": ["unread effect"]}},
+                                     {"deck_read": {"complete": False, "opening": True}}])
+def test_unplayable_opening_setup_blocks_before_spending(tmp_path, monkeypatch, extra):
+    def never(*args):
+        raise AssertionError("unplayable stage reached the policy")
+    monkeypatch.setattr(retry, "_evaluate", never)
+    report, _ = plan(setup(**extra), tmp_path, ranking())
+    assert report["planned_tap"] is None
+    assert not (tmp_path / "produce/retries").exists()
+
+
+def test_controller_retries_only_once_and_restores_opening_inventory(tmp_path, monkeypatch):
+    calls = []
+    def start(_dir, state, _screen):
+        state.campaign_origin = "verified-run"
+        state.week = state.total_weeks
+        state.stats = {"vo": 1361, "da": 928, "vi": 2422}
+    async def battle(r, think, **kw):
+        calls.append((kw["drinks"],kw["battle_spec"]["kind"]))
+        r.battle_result = {
+            "outcome":"合格", "stamina":9, "is_lesson":False, "drinks":[],
+            "entry":{"mults":{"vo":11.3, "da":9.24, "vi":19.85}, "stage_key":"produce-final", "idol":IDOL, "from_turn":1, "turns":["vo","da","vi"]*4,
+                     "deck":["存在感+"], "rules":{"items":[]}, "stamina":42, "drinks":["初星水"], "saved":time.time()},
+        }
+        return "合格"
+    monkeypatch.setattr(produce, "_resume_challenge", start)
+    monkeypatch.setattr(produce.road, "play_battle", battle)
+    monkeypatch.setattr(retry, "_evaluate", forecast)
+    hud = _view(_el("text","最終試験",.2,.12), _el("text","残りターン 12",.05,.04),
+                _el("button","SKIP",.85,.58))
+    r = Fresh([hud, ranking(), ranking(shift=.1), hud, ranking()],
+              args={"dry_run":"0", "idol":IDOL, "max_steps":"4"}, data_dir=tmp_path)
+    asyncio.run(produce.produce_play(r))
+    assert [a[0] for a in r.taps] == ["再挑戦", "次へ"]
+    assert calls == [([], "final"), (["初星水"], "final")]
+    saved = json.loads(next((tmp_path / "produce/runs").glob("*.json")).read_text())
+    assert saved["history"][1]["final_retry"]["forecast"]["ss_plus_range"] == [.4,.6]
+    assert len(list((tmp_path / "produce/retries").glob("*.json"))) == 1
+
+
+def test_eligibility_holds_for_unverified_stages_and_failed_exit_screen(monkeypatch, tmp_path):
+    monkeypatch.setattr(retry, "_evaluate", forecast)
+    st = setup()
+    st.campaign_origin = "other"
+    assert plan(st, tmp_path, ranking())[0]["planned_tap"] is None
+    unavailable = ranking(TICKET, _el("text", "所持枚数0枚"))
+    assert plan(setup(), tmp_path, unavailable)[0]["planned_tap"] is None
+    old = setup()
+    old.retry_context["finished"] -= 91
+    assert plan(old, tmp_path, ranking())[0]["planned_tap"] is None
+    assert not (tmp_path / "produce/retries").exists()
+
+
+def test_grade_floor_allows_upside_when_no_tested_sample_loses_ss_plus():
+    decision = forecast({"config": {}}, {"semantics": "last"})
+    decision["current_evaluation"] = 18100
+    for s in decision["scenarios"]:
+        s["ss_plus_probability"] = 1.
+    retry.summarize(decision, 2)
+    assert decision["retry"] is True
+    decision["scenarios"][0]["ss_plus_probability"] = .875
+    retry.summarize(decision, 2)
+    assert decision["retry"] is False
+
+
+def test_dry_run_never_consumes_permission(tmp_path, monkeypatch):
+    monkeypatch.setattr(retry, "_evaluate", forecast)
+    st = setup()
+    report, fresh = plan(st, tmp_path, ranking())
+    st.dry_run = True
+    with pytest.raises(GuardBlocked):
+        authorize(st, tmp_path, report, fresh)
+    run = Fresh([ranking()], args={"dry_run": "1", "max_steps": "1", "idol": IDOL}, data_dir=tmp_path)
+    asyncio.run(produce.produce_play(run))
+    assert not run.taps and not (tmp_path / "produce/retries").exists()
