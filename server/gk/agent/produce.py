@@ -3612,6 +3612,16 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
         # can become a tap in either live procedure, even on a known screen.
         tap = report.get("planned_tap")
         rec = report.get("recommendation") or {}
+        if not tap and report["screen"] == "popup_reward" and hasattr(r, "frame"):
+            from gk.agent import supply
+
+            cue = next(iter(rec.get("cues") or ()), "")
+            if supply.supply_screen(v, cue):
+                box = supply.chest(await r.frame(), v, cue)
+                if box:
+                    v.elements.append(box)
+                    tap = report["planned_tap"] = {"label": box.text, "point": list(box.centre),
+                                                   "reason": f"open detected {cue} reward box"}
         if tap and report["screen"] == "setup_wizard":
             action = rec.get("action")
             if action in ("next_setup_preset", "prev_setup_preset"):

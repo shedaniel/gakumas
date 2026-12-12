@@ -112,6 +112,8 @@ Week 7 alone accounted for **12 of 24**. All nine selection stops and three inve
 
 The controller now reads the grid or list symbol before switching layouts. If it already sees a list, it leaves the toggle alone. After a switch it must see a newer inventory screen showing a list and a matching count. Offline replays cover the Week 7 grids, the Week 7 list and the midterm grid that had no readable toggle text.
 
+The Week 13 supply screen can show two chests without a readable button. The controller now locates a visible chest on a verified gift screen. With a drink or card picker in front it leaves the chest alone.
+
 ### Prevention priorities
 
 1. **Verify a lifted card before repeating an input.** Use the title, upgrade mark and SELECT position from the same frame. Reject malformed label geometry. If the first preview did not appear, re-read the entire hand and meter. Retry a preview only on an unchanged, unselected hand and a unique matching card. Recheck the outcome after every input. The marker and geometry repairs above address observed failures, but require another full run to measure their benefit.
