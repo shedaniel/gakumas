@@ -10,10 +10,10 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { cn } from "@/lib/utils";
 import { InventoryRow, useInventory } from "@/components/Inventory";
 import type { ProduceEvent } from "@/lib/produce";
-import { battleComparison, comparison, decisionScale, stopNotice, type Comparison, type DecisionSubject } from "@/lib/produceDecision";
+import { battleComparison, comparison, decisionScale, gradeAt, stopNotice, type Comparison, type DecisionSubject } from "@/lib/produceDecision";
 import { DrinkForecast } from "@/components/DrinkForecast";
 import type { ExamLive } from "@/lib/exam";
-import { EstimateAxis, EstimatePlot, StatHistory, number, signed } from "@/components/ProduceCharts";
+import { EstimateAxis, EstimatePlot, StatHistory, evaluationNumber, number, signed } from "@/components/ProduceCharts";
 
 const metrics = {
   priority: ["Priority", "Higher scores mean a stronger preference among available options."],
@@ -60,7 +60,7 @@ export function Scores({ entry }: { entry: Comparison }) {
   const hasDetails = !scale && rows.some(r => r.mean != null || r.se != null);
   const [heading, help] = metrics[metric];
   const explanation = evaluation
-    ? "95% CI for simulated mean. Simulated play may differ from live play. Outcome percentiles describe individual runs."
+    ? "95% CI for simulated mean. Simulated play may differ from live play. Dashed lines mark grade cutoffs. Outcome percentiles describe individual runs."
     : [
       entry.lowestOffer ? "Estimated final exam points above the lowest-scoring P-item offer." : help,
       scale?.hasError && "Whiskers show one standard error of the average gain. Individual exam scores can vary more.",
@@ -130,7 +130,7 @@ export function Scores({ entry }: { entry: Comparison }) {
                   {r.unavailable && <span className="text-[11px] text-muted-foreground">Unavailable</span>}
                   <span className={cn("shrink-0 font-semibold", r.chosen && "text-primary",
                     !evaluation && (r.value ?? 0) < 0 && "text-destructive")}>
-                    {evaluation ? r.evaluation ? number(r.evaluation.mean) : "No estimate"
+                    {evaluation ? r.evaluation ? gradeAt(r.evaluation.mean).grade + " · " + evaluationNumber(r.evaluation.mean) : "No estimate"
                       : r.value == null ? "Unscored" : scale ? signed(r.value) : showValue(r.value)}
                   </span>
                 </div>

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import grades from "./produceGrades.json" with { type: "json" };
 import type { ExamLive, HandCard } from "./exam";
 import type { ProduceEvent } from "./produce";
 
@@ -414,12 +415,35 @@ export function recentStepRows(events: ProduceEvent[]) {
   return rows.reverse();
 }
 
+// Compare the original samples' statistics before rounding for display.
+// F is the floor, including for a confidence bound below zero.
+export function gradeAt(value: number) {
+  return grades.findLast(g => value >= g.threshold) ?? grades[0];
+}
+
+export function gradeRange(low: number, high: number) {
+  const start = gradeAt(low);
+  const crossed = grades.filter(g => low < g.threshold && g.threshold <= high && g !== grades[0]);
+  return { start, crossed };
+}
+
+export function nextGrade(value: number) {
+  return grades.find(g => g.threshold > value && g !== grades[0]);
+}
+
 export function decisionScale(entry: Comparison) {
   const intervals = entry.rows.flatMap(r => r.evaluation ?? []);
   if (intervals.length) {
     const low = Math.min(...intervals.map(f => f.low));
     const high = Math.max(...intervals.map(f => f.high));
-    return { kind: "evaluation" as const, low, high };
+    // Include nearby cutoffs, but never more than double the whiskers' span.
+    const margin = (high - low) / 2;
+    const before = gradeAt(low).threshold;
+    const after = nextGrade(high)?.threshold;
+    const left = before >= low - margin && before <= low ? before : low;
+    const right = after != null && after <= high + margin ? after : high;
+    const markers = grades.filter(g => left <= g.threshold && g.threshold <= right);
+    return { kind: "evaluation" as const, low: left, high: right, markers };
   }
   return entry.metric === "gain" ? gainScale(entry) : null;
 }

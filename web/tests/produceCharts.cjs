@@ -3,6 +3,12 @@ const assert = require("node:assert/strict");
 const { chromium } = require("playwright");
 const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
+const grades = require("../src/lib/produceGrades.json");
+const grade = value => grades.findLast(g => g.threshold <= value) ?? grades[0];
+const span = (low, high) => {
+  const crossed = grades.slice(grades.indexOf(grade(low)), grades.indexOf(grade(high)) + 1);
+  return crossed.map(g => g.grade).join(" → ") + (crossed.length === 1 ? " only" : "");
+};
 const url = "http://127.0.0.1:7000";
 const run = "20261212-164107";
 const fmt = new Intl.NumberFormat("en", { maximumFractionDigits: 2 });
@@ -16,6 +22,7 @@ async function check(browser) {
   assert.ok(saved, "Missing Agitato run " + run);
   const fixture = await (await fetch(url + "/api/produce/runs/" + encodeURIComponent(saved.run_id))).json();
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 950 }, hasTouch: true });
+  ctx.setDefaultTimeout(45000);
   const card = fixture.events.find(e => e.step === 9);
   const live = replay || card;
   const page = await ctx.newPage();
@@ -51,6 +58,8 @@ async function check(browser) {
   assert.doesNotMatch(await panel.innerText(), /Tied with/);
   await backTo(9);
   assert.doesNotMatch(await panel.innerText(), /Win rate/);
+  const axis = panel.getByRole("group", { name: "Grade cutoffs" });
+  assert.equal(await axis.count(), 0);
   const slider = page.getByRole("slider", { name: "Recorded stats by step" });
   await slider.press("Home");
   assert.match(await slider.getAttribute("aria-valuetext"), /#1, Vo 1050/);
@@ -85,16 +94,35 @@ async function check(browser) {
     assert.match(await heading.getAttribute("aria-description"),
       /95% CI for simulated mean\. Simulated play may differ from live play\./);
     const text = await panel.innerText();
-    assert.doesNotMatch(text, /Win rate|SS\+|±1 SE/);
+    assert.doesNotMatch(text, /Win rate|±1 SE/);
+    await axis.waitFor();
+    assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth));
+    assert.ok(await axis.evaluate(el => el.scrollWidth <= el.clientWidth));
     for (const [i, row] of replay.recommendation.ranked.entries()) {
       const { mean, low, high, n, p10, p90 } = row.produce_forecast;
       const option = panel.getByRole("listitem").nth(i);
       const button = option.locator("button[aria-label*='Mean final']");
       const accessible = await button.getAttribute("aria-label");
       for (const value of [mean, low, high, n, p10, p90]) assert.ok(accessible.includes(fmt.format(value)));
+      const label = grade(mean).grade;
+      assert.ok((await option.innerText()).includes(label + " · " + fmt.format(mean)));
+      assert.ok(accessible.includes("CI grades " + span(low, high)));
+      assert.ok(accessible.includes("Outcome grades " + span(p10, p90)));
+      assert.ok((await option.innerText()).includes(span(low, high)));
       assert.ok((await option.innerText()).includes("95% CI " + fmt.format(low) + "–" + fmt.format(high)));
     }
     const plot = panel.locator("li button[aria-label*='Mean final']").first();
+    if (replay.recommendation.ranked[0].produce_forecast.mean === 12299.1875) {
+      assert.deepEqual(await plot.locator("svg line[stroke-dasharray]").evaluateAll(
+        lines => lines.map(line => line.getAttribute("x1"))), ["0%", "100%"]);
+      assert.match(await axis.innerText(), /A\+ 11,500[\s\S]*S 13,000/);
+      assert.match(await plot.getAttribute("aria-label"), /CI grades A\+ only, Next grade S 13,000 · 700.81 to go/);
+      assert.match(await plot.getAttribute("aria-label"), /Outcome grades A → A\+ → S/);
+    }
+    await plot.press("Enter");
+    await page.getByText("CI grades").waitFor();
+    await page.keyboard.press("Escape");
+    await page.getByText("CI grades").waitFor({ state: "hidden" });
     await plot.tap();
     await page.getByText("Outcomes p10–p90").waitFor();
     await page.keyboard.press("Escape");
@@ -104,11 +132,37 @@ async function check(browser) {
   if (replay) {
     assert.equal(replay.step, card.step);
     fixture.events = fixture.events.map(e => e.step === 9 ? replay : e);
+    await page.setViewportSize({ width: 340, height: 950 });
     await page.reload();
     await panel.waitFor();
     await backTo(9);
     await verifyForecast();
     if (out) await panel.screenshot({ path: join(out, "produce-forecast-saved.png") });
+
+    // Synthetic cases stay inside this archived page. Live retains the original replay.
+    const synthetic = structuredClone(replay);
+    const examples = [[15999, 18000, 23000], [18000, 18000, 18000], [25999, 26000, 26001], [17999, 17999.999, 18000]];
+    synthetic.recommendation.ranked = examples.map(([low, mean, high], i) => ({
+      ...(replay.recommendation.ranked[i] ?? { candidate: "Near miss" }), produce_forecast: { low, mean, high, n: 16 },
+    }));
+    fixture.events = fixture.events.map(e => e.step === 9 ? synthetic : e);
+    await page.reload();
+    await panel.waitFor();
+    await backTo(9);
+    await axis.waitFor();
+    const labels = await axis.innerText();
+    for (const g of grades.slice(-6)) assert.ok(labels.includes(g.grade + " " + fmt.format(g.threshold)));
+    assert.ok(await axis.evaluate(el => el.scrollWidth <= el.clientWidth));
+    assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth));
+    const plots = panel.locator("li button[aria-label*='Mean final']");
+    const markers = await plots.nth(0).locator("svg line[stroke-dasharray]").evaluateAll(
+      lines => lines.map(line => parseFloat(line.getAttribute("x1"))));
+    assert.deepEqual(markers, grades.slice(-6).map(g => (g.threshold - 14500) / (26001 - 14500) * 100));
+    assert.match(await plots.nth(0).getAttribute("aria-label"), /18,000 · SS\+, .*CI grades S\+ → SS → SS\+ → SSS → SSS\+/);
+    assert.match(await plots.nth(1).getAttribute("aria-label"), /CI grades SS\+ only/);
+    assert.doesNotMatch(await plots.nth(2).getAttribute("aria-label"), /Next grade|Outcome/);
+    assert.match(await plots.nth(3).getAttribute("aria-label"), /<18,000 · SS, .*CI grades SS → SS\+, Next grade SS\+ 18,000 · <0.01 to go/);
+    if (out) await panel.screenshot({ path: join(out, "produce-forecast-crossings.png") });
   }
 
   await page.setViewportSize({ width: 1400, height: 950 });

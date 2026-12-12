@@ -1,0 +1,18 @@
+[
+  {"grade": "F", "threshold": 0},
+  {"grade": "E", "threshold": 1000},
+  {"grade": "D", "threshold": 2000},
+  {"grade": "C", "threshold": 3000},
+  {"grade": "C+", "threshold": 4500},
+  {"grade": "B", "threshold": 6000},
+  {"grade": "B+", "threshold": 8000},
+  {"grade": "A", "threshold": 10000},
+  {"grade": "A+", "threshold": 11500},
+  {"grade": "S", "threshold": 13000},
+  {"grade": "S+", "threshold": 14500},
+  {"grade": "SS", "threshold": 16000},
+  {"grade": "SS+", "threshold": 18000},
+  {"grade": "SSS", "threshold": 20000},
+  {"grade": "SSS+", "threshold": 23000},
+  {"grade": "SSSS", "threshold": 26000}
+]

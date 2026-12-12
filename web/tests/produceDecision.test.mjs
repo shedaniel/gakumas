@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import grades from "../src/lib/produceGrades.json" with { type: "json" };
 import { midterm } from "./midterm.mjs";
-import { battleComparison, comparison, decisionScale, gainScale, statReadings, parseRecommendation, stopNotice } from "../src/lib/produceDecision.ts";
+import { battleComparison, comparison, decisionScale, gainScale, gradeAt, gradeRange, nextGrade, statReadings, parseRecommendation, stopNotice } from "../src/lib/produceDecision.ts";
 
 const read = (recommendation, screen = "card_pick") => comparison({ screen, step: 3, week: 4, recommendation });
 const offers = [
@@ -316,7 +318,7 @@ test("a forecast supplies only its own final evaluation interval, even for mixed
     cardOffer.ranked[2],
   ];
   const c = read({ ...cardOffer, ranked });
-  assert.deepEqual(decisionScale(c), { kind: "evaluation", low: 15700, high: 16100 });
+  assert.deepEqual(decisionScale(c), { kind: "evaluation", low: 15700, high: 16100, markers: [{ grade: "SS", threshold: 16000 }] });
   assert.equal(c.rows[0].evaluation.p10, 15400);
   assert.equal(c.rows[1].evaluation.p10, undefined);
   assert.equal(c.rows[2].evaluation, undefined);
@@ -341,4 +343,37 @@ test("waiting for evidence selects nothing, preview and confirmation stay distin
   assert.equal(action("preview_choice").eventAction, "preview_choice");
   assert.equal(action("preview_choice").rows[0].chosen, true);
   assert.equal(action("confirm_choice").eventAction, "confirm_choice");
+});
+
+test("the pinned 初 grade extract matches every threshold used by gk-produce", () => {
+  const source = readFileSync(new URL("../../crates/gk-produce/src/rating.rs", import.meta.url), "utf8");
+  const table = source.split("pub const PRODUCE_GRADE_THRESHOLDS:")[1].split("];")[0];
+  const rows = [...table.matchAll(/\(([\d_]+), "(.*?)"\)/g)];
+  assert.deepEqual(grades, rows.map(([, score, grade]) => ({ grade, threshold: Number(score.replaceAll("_", "")) })));
+});
+
+test("all cutoffs include equality, no false crossings at the lower endpoint or F floor", () => {
+  for (const [i, g] of grades.entries()) {
+    const t = g.threshold;
+    const before = grades[i - 1] ?? grades[0];
+    assert.deepEqual(gradeAt(t - 0.001), before);
+    assert.deepEqual(gradeAt(t), g);
+    assert.deepEqual(gradeAt(t + 0.001), g);
+    assert.deepEqual(nextGrade(t), grades[i + 1]);
+    assert.deepEqual(gradeRange(t - 1, t), { start: before, crossed: i ? [g] : [] });
+    assert.deepEqual(gradeRange(t, t + 1), { start: g, crossed: [] });
+    assert.deepEqual(gradeRange(t, t), { start: g, crossed: [] });
+  }
+  assert.deepEqual(gradeRange(-1, 30000), { start: grades[0], crossed: grades.slice(1) });
+});
+
+test("shared scale includes adjacent A+ and S on W14, but preserves tight comparisons and point intervals", () => {
+  const scale = (low, high) => decisionScale({ rows: [{ evaluation: { low, high } }] });
+  assert.deepEqual(scale(11749.948246922882, 12706.151585056405), {
+    kind: "evaluation", low: 11500, high: 13000, markers: grades.slice(8, 10),
+  });
+  assert.deepEqual(scale(17998, 17999), { kind: "evaluation", low: 17998, high: 17999, markers: [] });
+  assert.deepEqual(scale(18000, 18000).markers, [{ grade: "SS+", threshold: 18000 }]);
+  assert.deepEqual(scale(27000, 27000).markers, []);
+  assert.deepEqual(scale(0, 30000).markers, grades);
 });

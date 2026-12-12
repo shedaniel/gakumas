@@ -20,6 +20,8 @@ Live → Produce groups repeated screen checks into one Wait row with the step r
 
 **The 95% confidence interval measures uncertainty in the simulated average.** An individual run can finish well outside it. The 10th and 90th percentiles show where the middle 80% of the sampled outcomes fell.
 
+The [Produce chart](gateway-and-console.md) marks the grade of the mean and every grade its interval reaches. For example, a mean of 17,950 is SS. An interval of 17,900–18,000 reaches SS+ exactly. These labels describe final 評価値 and give no probability of earning a grade.
+
 After Week 10, supported card, training, drink and shop comparisons combine the actual midterm score and placement with projected stats, a simulated final and its placement. Missing midterm results and too few deals leave the estimate blank. Weekly schedule priorities use their own scale.
 
 The simulation keeps the current inventory after the proposed action and plans for successful future lessons. It may miss rewards that have yet to appear in the stats. Its usual fast player, `q_v2`, can score much lower than live battle search. More samples can narrow the interval while leaving this bias intact. The controller still ranks actions by its existing rules, so its choice can differ from the highest forecast.
