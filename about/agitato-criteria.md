@@ -65,3 +65,7 @@ The two recorded finals began with Visual and ended Vocal, Dance, Visual. Their 
 | Shuffled, any first | 137,294 | +751 (−8,977 to +10,478) | +24,644 |
 
 Both observed schedules scored lower than the fixed interleave. The difference between the shuffles was +2,915 for allowing any first turn (−7,303 to +13,133), too uncertain to select a default. The benefit of reaching the Dance criterion persisted in all five cases. The trial uses a separate seed per deal for turn order, shared between the two stat lines. No game or simulator defaults changed.
+
+## How the desktop planner uses growth
+
+The weekly planner now uses a complete growth row when the final setup or weekly schedule shows it twice for the current idol. Those percentages already include equipped bonuses. The planner passes them through once and keeps exam priorities separate. Partial readings and old saves fall back to the idol rates when no verified row exists. The W16 comparison uses a reconstruction to test the decision. It does not backfill this historical run or make an assumed formation count as equipped.

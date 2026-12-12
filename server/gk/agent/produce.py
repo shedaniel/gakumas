@@ -33,7 +33,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from gk.agent import road, slot20
+from gk.agent import growth, road, slot20
 from gk.agent.produce_guard import (
     DangerReport,
     GuardBlocked,
@@ -1323,6 +1323,10 @@ class WeekStatus:
             if state.idol:
                 status["idol"] = state.idol
             status["stat_weights"] = dict(state.stat_weights)
+            verified = growth.validated(state.growth_reading, state.idol)
+            if state.difficulty == "legend" and verified:
+                # The screen shows final totals. Rust uses these instead of its base-rate fallback.
+                status["growth_pct"] = verified["growth_pct"]
             status["rests_left"] = state.rests_left()
             if state.difficulty == "legend" and (bonus := state.lesson_limit_up()):
                 status["lesson_limit_up"] = float(bonus)
@@ -2018,6 +2022,7 @@ class ProduceState:
     setup_challenge_slot_idx: int = 0
     setup_challenge_picking_item: str = ""
     setup_challenge_equipped: list[str] = field(default_factory=list)
+    growth_reading: dict | None = None  # two matching full displayed rows for this idol card
     setup_idol_steps: int = 0
     setup_idol_seen: list[str] = field(default_factory=list)
     setup_idol_dir: str = "next"
@@ -2436,6 +2441,7 @@ class ProduceState:
             "rest_weeks": list(self.rest_weeks),
             "challenge_triggers": dict(self.challenge_triggers),
             "setup_challenge_equipped": list(self.setup_challenge_equipped),
+            "growth_reading": growth.validated(self.growth_reading, self.idol),
             "school_weeks": list(self.school_weeks),
             "last_battle_spec": self.last_battle_spec,
             "final_rank": self.final_rank,
@@ -2502,6 +2508,7 @@ class ProduceState:
             consult_delete_count=int(raw.get("consult_delete_count") or 0),
             rest_weeks=[int(w) for w in (raw.get("rest_weeks") or ())],
             setup_challenge_equipped=list(raw.get("setup_challenge_equipped") or ()),
+            growth_reading=growth.validated(raw.get("growth_reading"), str(raw.get("idol") or "")),
             challenge_triggers={str(k): int(v) for k, v in (raw.get("challenge_triggers") or {}).items()},
             school_weeks=[int(w) for w in (raw.get("school_weeks") or ())],
             last_battle_spec=(
@@ -3595,7 +3602,26 @@ def _reward_line(v: View, report: Mapping[str, Any]) -> El | None:
     return None
 
 
+async def _verify_growth(r: Run, v: View, state: ProduceState) -> None:
+    """Read a changed complete row twice. An unreadable frame cannot create or update growth rates."""
+    if state.difficulty != "legend" or not state.idol:
+        return
+    candidate = growth.observation(v, state.idol)
+    if not candidate or candidate == state.growth_reading:
+        return
+    reader = getattr(getattr(r, "service", None), "reader", None)
+    if not reader or not hasattr(r, "frame"):
+        return
+    try:
+        fresh = _as_view(await asyncio.to_thread(reader, await r.frame()))
+    except (OSError, TimeoutError, ValueError):
+        return
+    if growth.observation(fresh, state.idol) == candidate:
+        state.growth_reading = candidate
+
+
 async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, guard: ProduceGuard) -> dict[str, Any]:
+    await _verify_growth(r, v, state)
     report = scout_scene(v, state, deals=deals, guard=guard)
     previous, state.pending_delete = state.pending_delete, None
     rec = report.get("recommendation") or {}
@@ -3723,6 +3749,8 @@ def scout_scene(
             if st.week <= st.midterm_week:
                 st.weeks_to_exam = max(0, st.midterm_week - st.week)
         result["parsed"] = ws.to_dict()
+        if st.growth_reading:
+            result["parsed"]["growth_reading"] = growth.validated(st.growth_reading, st.idol)
         exam_opt = ws.exam_option()
         if exam_opt is not None:
             st.last_week_pick = None
@@ -4928,6 +4956,8 @@ def scout_scene(
 
     if info.kind == "setup_wizard":
         step_tag = info.cues[1] if len(info.cues) > 1 else ""
+        if step_tag != "step4_confirm":
+            st.growth_reading = None  # revisiting support or memory setup invalidates prior totals
         joined_wizard = " ".join(_all_texts(v))
         result["parsed"] = {"step": step_tag, "label": info.cues[0] if info.cues else ""}
         if step_tag == "step4_confirm":
@@ -6018,6 +6048,7 @@ def _resume_challenge(data_dir: Path, state: ProduceState, screen: str) -> str |
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return None
     state.setup_challenge_equipped = previous.challenge_items()
+    state.growth_reading = previous.growth_reading
     state.challenge_triggers = previous.challenge_triggers
     state.school_weeks = previous.school_weeks
     return previous.run_id
@@ -6066,7 +6097,8 @@ def _resume_stopped_lesson(data_dir: Path, state: ProduceState, run_id: str, *, 
     else:
         return False
     for key in ("week", "weeks_to_exam", "weeks_remaining", "stats", "max_stamina", "p_points", "deck",
-                "setup_challenge_equipped", "challenge_triggers", "school_weeks", "custom_cards", "rest_weeks", "items"):
+                "setup_challenge_equipped", "growth_reading", "challenge_triggers", "school_weeks", "custom_cards",
+                "rest_weeks", "items"):
         setattr(state, key, getattr(previous, key))
     if reward is not None:
         state.stamina, state.drinks = previous.stamina, previous.drinks
@@ -6127,6 +6159,7 @@ def _lesson_context(r: Run, state: ProduceState) -> Mapping[str, Any]:
     state.weeks_to_exam = previous.weeks_to_exam
     state.stamina, state.max_stamina = previous.stamina, previous.max_stamina
     state.setup_challenge_equipped = previous.challenge_items()
+    state.growth_reading = previous.growth_reading
     state.challenge_triggers = previous.challenge_triggers
     state.school_weeks = previous.school_weeks
     return pending[1]
