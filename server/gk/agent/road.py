@@ -513,19 +513,41 @@ def visible_exam_slots(view, frame, labels):
 
 
 def aligned_hand_labels(view: View, frame_width: int, row: tuple, bands: list[float],
-                        labels: list[tuple[str, float]]) -> list[tuple[str, float]]:
+                        labels: list[tuple[str, float]], *, raw_labels=()) -> list[tuple[str, float]]:
     """Ground each exact variant independently, since merged OCR can reverse the two labels."""
     _, top, _, height = row[:4]
     ordered = []
     for band in bands:
-        matches = {resolve.card_key(e.text) for e in view.elements if e.kind in ("text", "icon", "button")
+        visible = [norm(e.text) for e in view.elements if e.kind in ("text", "icon", "button")
                    and top <= e.centre[1] * row[4] < top + height
-                   and abs(e.centre[0]*frame_width - band) < height*.55 and e.text}
-        candidates = {n for n, _ in labels if resolve.card_key(n) in matches}
-        if len(candidates) != 1:
+                   and abs(e.centre[0]*frame_width - band) < height*.55 and e.text]
+        keys = set()
+        for name in visible:
+            exact = resolve.rules_canonical("card", name)
+            if not exact and name.endswith("++") and not name.endswith("+++"):
+                # A temporary reinforcement adds a second coloured + on top of
+                # an upgraded card. Its playable rule is the known + version.
+                exact = resolve.rules_canonical("card", name[:-1])
+            if exact:
+                keys.add(exact)
+        if len(keys) != 1:
             return []
-        ordered.append((candidates.pop(), band))
-    return ordered if Counter(n for n, _ in ordered) == Counter(n for n, _ in labels) else []
+        ordered.append((keys.pop(), band))
+    # The rack read is biased toward the pre-lesson deck and can lose upgrades.
+    # Full-frame labels can recover a + but must agree on all base identities.
+    found = Counter(n for n, _ in ordered)
+    if found == Counter(resolve.card_key(n) for n, _ in labels):
+        return ordered
+    separate = Counter()
+    for e in raw_labels:
+        name = norm(e["text"])
+        exact = resolve.rules_canonical("card", name)
+        if not exact and name.endswith("++") and not name.endswith("+++"):
+            exact = resolve.rules_canonical("card", name[:-1])
+        if exact:
+            separate[exact] += 1
+    bases = Counter(resolve.card_key(n).rstrip("+") for n, _ in labels)
+    return ordered if found == separate and Counter(n.rstrip("+") for n, _ in ordered) == bases else []
 
 
 async def _read_lesson_hud(r: Run, f: np.ndarray, names: list[str], spec: dict) -> dict:
@@ -578,7 +600,7 @@ async def _read_lesson_hud(r: Run, f: np.ndarray, names: list[str], spec: dict) 
             else:
                 raw = await asyncio.to_thread(r.service.reader, f)
                 labels = aligned_hand_labels(View.parse({"ts": time.time(), **raw}), f.shape[1],
-                                             (*regions["hand"][:4], f.shape[0]), bands, labels)
+                                             (*regions["hand"][:4], f.shape[0]), bands, labels, raw_labels=hand)
         else:
             # A dark 眠気 label can be invisible to the band detector.
             for band in bands:
@@ -2920,6 +2942,45 @@ def unchanged_unselected_hand(hud: dict, fresh: dict, meant: str) -> float | Non
     return slots[0] if len(slots) == 1 else None
 
 
+def recovered_lift_x(frame, view, hand, meant, title):
+    """Resolve a title from an independently marked, uniquely named lifted card.
+
+    A grouped row can put the tapped point near the right edge of the label.
+    Use the actual marker centre, never the previous box, to confirm the card.
+    """
+    if view.dialog or not battle_skip_button(view):
+        return None
+    marker = battle_targets.selected_card(frame, None)
+    panel = battle_targets.tooltip(frame)
+    if not marker or not panel:
+        return None
+    key = resolve.card_key(meant)
+    options = [resolve.card_key(n) for n, _ in hand]
+    if options.count(key) != 1 or title and resolve.rules_canonical("card", title) not in (None, key):
+        return None
+    x = marker[0]
+    if selected_label(frame, view, x, meant):
+        return x
+    left, top, w, _ = panel
+    height, width = frame.shape[:2]
+    titles = [e.text for e in view.elements if e.kind in ("text", "button")
+              and left < e.centre[0]*width < left+w and top < e.centre[1]*height < top+.10*w]
+    if len(titles) != 1 or not titles[0].strip():
+        return None
+    observed = resolve.card_key(titles[0])
+    if resolve.rules_canonical("card", titles[0]) not in (None, key) or observed.endswith("+") != key.endswith("+"):
+        return None
+    strip = [e for e in view.elements if e.kind in ("text", "button", "icon")
+             and abs(e.centre[0]*width-x) < .14*w and e.centre[1]*height > marker[1]
+             and resolve.card_key(e.text) == key]
+    match, similarity = best_name(observed, options)
+    if (len(strip) == 1 and match == key and similarity >= .85
+            and all(similarity - SequenceMatcher(None, name_key(observed), name_key(n)).ratio() >= .1
+                    for n in options if n != key)):
+        return x
+    return None
+
+
 async def _checked_selection(r, x, meant, catalogue, deck, slots, lifts, hud, names):
     """Verify the initial lift and one swallowed-input retry through the same path.
 
@@ -2958,6 +3019,10 @@ async def _checked_selection(r, x, meant, catalogue, deck, slots, lifts, hud, na
                 record_verified_slot(slots, x, variant)
                 await r.step(f"verified {variant} instead of {meant}, re-ranking this hand")
                 return x, "replan", variant
+        if fresh.get("turns_left") == hud.get("turns_left") and (slot := recovered_lift_x(
+                frame, view, hud["hand"], meant, title)) is not None:
+            lifts.append([round(slot), meant, "ok"])
+            return slot, "ok", meant
         if not title and selected_label(frame, view, x, meant):
             lifts.append([round(x), meant, "ok"])
             return x, "ok", meant
@@ -4045,7 +4110,7 @@ async def use_drink(
         guard.check_tap(confirm_view, use_btn.text, f"confirm P-drink ({drink_name})")
     await r.tap(use_btn, f"use P-drink {drink_name}")
     await nap(r, 0.5)
-    post = await r._scene(lambda v: v.ts > confirm_view.ts, "P-drink post", 5.0)
+    post = await r._scene(lambda v: v.ts > confirm_view.ts, "P-drink post", 15.0)
     if post.ts <= confirm_view.ts or any("選択" in norm(e.text) for e in post.elements):
         raise Failed(f"{drink_name}: stale screen or unexpected card choice after 使う")
     if any(norm(e.text) == "決定" for e in post.elements):
@@ -4057,7 +4122,7 @@ async def use_drink(
         await r.tap(ok, f"confirm P-drink {drink_name}")
         await nap(r, 0.5)
         previous_ts = post.ts
-        post = await r._scene(lambda v: v.ts > previous_ts, "P-drink settled", 5.0)
+        post = await r._scene(lambda v: v.ts > previous_ts, "P-drink settled", 15.0)
         if post.ts <= previous_ts or any("選択" in norm(e.text) or norm(e.text) == "決定" for e in post.elements):
             raise Failed(f"{drink_name}: unresolved secondary P-drink confirmation")
     if post.dialog or _is_drink_modal_view(post):

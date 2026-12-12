@@ -59,5 +59,8 @@ def test_earned_primary_title_may_advance_without_another_control():
     st = _state()
     tap = _scout(v, st)["planned_tap"]
     assert produce._clean(tap["label"]) == "はつぼしメダル(橙)"
+    title = v.find(tap["label"])
+    title.text = "©" + title.text
+    assert produce._reward_line(v, {"parsed":{"item":"はつぼしメダル（橙）"}}) == title
     v.elements += [e for e in _view("items").elements if e.text == "受け取る"]
     assert _scout(v, st)["planned_tap"] is None

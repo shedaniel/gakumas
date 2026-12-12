@@ -2055,6 +2055,7 @@ class ProduceState:
     final_visit_confirmed: bool = False
     restored_shop: dict[str, Any] | None = None
     pending_change: tuple[str, str, float, tuple[str, ...]] | None = None
+    consult_upgrade_request: dict[str, Any] | None = None
     consult_delete_request: dict[str, Any] | None = None  # only this shop visit, never restored
     pending_delete: tuple[str, str, float] | None = None  # target, expected next control, scene timestamp
     last_change_pick_base: str | None = None
@@ -2174,6 +2175,7 @@ class ProduceState:
         self.consult_bought_slots.clear()
         self.restored_shop = None
         self.consult_selected_target = None
+        self.consult_upgrade_request = None
         self.consult_delete_request = None
         self.consult_pending_confirm = None
         self.consult_unupgradeable_slots.clear()
@@ -3518,7 +3520,7 @@ def _reward_line(v: View, report: Mapping[str, Any]) -> El | None:
     if primary:
         # Rainbow title strip on the earned item is itself detected as a primary button.
         item = report["parsed"].get("item")
-        if (len(primary) == 1 and item and _clean(primary[0].text) == _clean(item)
+        if (len(primary) == 1 and item and _clean(primary[0].text).lstrip("©Ⓟ☆★") == _clean(item)
                 and resolve.rules_canonical("item", item)
                 and not any(_clean(e.text) in ("決定", "キャンセル", "受け取る") for e in v.elements)):
             return primary[0]
@@ -3668,6 +3670,27 @@ async def _next_pill(r: Run, v: View, below: float) -> El | None:
     return El("button", (x/width, y/height, w/width, h/height), "次へ", "primary")
 
 
+def _lesson_drink_receipt(v: View, state: ProduceState) -> tuple[El, str] | None:
+    """A drink name and its exact rule in a post-lesson reveal, never a drink picker."""
+    if (v.dialog or any(e.state == "primary" for e in v.all("button"))
+            or not any("レッスン" in e.text for e in v.all("button"))
+            or not any("獲得Pポ" in _clean(e.text) for e in v.elements)
+            or any(any(word in _clean(e.text) for word in ("選択", "決定", "使う", "キャンセル", "交換", "受け取"))
+                   for e in v.elements)):
+        return None
+    items = [(e, name) for e in v.all("text") if (name := resolve.rules_canonical("drink", e.text))]
+    if len(items) != 1:
+        return None
+    title, name = items[0]
+    effect = (rulelang.drink_db().get(name) or {}).get("source_text", [])
+    if not effect or not any(e.centre[1] > title.centre[1] and _clean(e.text) == _clean(effect[0])
+                             for e in v.all("text")):
+        return None
+    prior = [*state.prior_history, *state.history][-12:]
+    return (title, name) if any(e.get("week") == state.week and "獲得Pポ" in
+        _clean((e.get("planned_tap") or {}).get("label") or "") for e in prior) else None
+
+
 async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, guard: ProduceGuard) -> dict[str, Any]:
     await _recover_visible_drinks(r, state, v)
     await _verify_growth(r, v, state)
@@ -3681,6 +3704,12 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
         except (Failed, OSError, TimeoutError):
             return _training_wait({"screen": "consult", "parsed": {}}, "await training frame")
     report = scout_scene(await _schedule_sp_view(r, v), state, deals=deals, guard=guard, training_frame=frame)
+    if report["screen"] in ("unknown", "event_choice") and not report.get("planned_tap"):
+        if receipt := _lesson_drink_receipt(v, state):
+            title, name = receipt
+            report.update(screen="popup_reward", recommendation={"action": "dismiss_popup", "drink": name},
+                          planned_tap={"label": title.text, "point": list(title.centre),
+                                       "reason": f"advance observed lesson drink {name}"})
     if report["screen"] == "exam_ranking" and _ranking_advanced(state):
         report.update(planned_tap=None, recommendation={"action": "wait_exam_transition",
                                                         "reason": "already advanced this exam ranking"})
@@ -3710,6 +3739,11 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
     if not card_change.confirmation(state, v, report):
         report["recommendation"] = {"action": "wait_change", "reason": "missing matching change preview"}
         report["planned_tap"] = None
+        return report
+    from gk.agent import upgrade_receipt
+    if upgrade_receipt.debit_prompt(v):
+        report.update(screen="upgrade_pick", planned_tap=None)
+        upgrade_receipt.plan(v, state, None, report)
         return report
     previous, state.pending_delete = state.pending_delete, None
     rec = report.get("recommendation") or {}
@@ -4638,6 +4672,13 @@ def scout_scene(
     if info.kind == "upgrade_pick":
         up = parse_upgrade_pick(v)
         result["parsed"] = up.to_dict()
+        if "upgrade" in st.consult_skip_actions:
+            result["recommendation"] = {"action": "wait_upgrade"}
+            return result
+        if st.consult_upgrade_request:
+            from gk.agent import upgrade_receipt
+            upgrade_receipt.plan(v, st, up, result)
+            return result
         joined_up = " ".join(_all_texts(v))
         if "強化できません" in joined_up and st.consult_last_upgrade_slot is not None:
             if st.consult_last_upgrade_slot not in st.consult_unupgradeable_slots:
@@ -4795,6 +4836,16 @@ def scout_scene(
             or any(sub in _clean(c).upper() for c in info.cues for sub in _TAP_TO_NEXT_SUBSTRINGS)
         )
         rec_popup: dict[str, Any] = {"action": "dismiss_popup", "cues": list(info.cues)}
+        earned = [resolve.rules_canonical("card", text.removesuffix("を強化しました"))
+                  for el in v.elements if (text := _clean(el.text)).endswith("を強化しました")]
+        if state is not None and len(earned) == 1 and earned[0] and not v.dialog:
+            name = earned[0]
+            rec_popup["upgrade_receipt"] = name
+            # A paid upgrade already changed the deck. Only apply a new
+            # receipt to an unambiguous remaining base card.
+            if (st.deck.count(name) == 1 and name+"+" not in st.deck and not name.endswith("+")
+                    and st.upgrade_card(name)):
+                rec_popup["earned_upgrade"] = name
         if pitem_name:
             rec_popup["item"] = pitem_name
         if card_popup_name:
@@ -7271,10 +7322,21 @@ async def produce_play(r: Run) -> str:
         if opening == "consult" and (verify_entry or campaign_id):
             return "stopped safely: an interrupted shop requires an explicit receipt"
         if campaign_id:
-            if opening not in campaign_state.DIRECT_SCREENS or opening == "lesson_or_exam":
+            if opening == "delete_pick":
+                from gk.agent import shop_cancel
+                try:
+                    campaign_state.restore(data_dir, state, expected_id=campaign_id)
+                    first_view = await shop_cancel.recover(r, guard, first_view, state)
+                except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
+                    return f"stopped safely: shop cancellation failed ({exc})"
+                if dry_run:
+                    return "dry_run: matching unverified deletion, no cancellation sent"
+                opening = "recovered_shop"
+            if opening != "recovered_shop" and (opening not in campaign_state.DIRECT_SCREENS or opening == "lesson_or_exam"):
                 return "stopped safely: expected an in-Produce map or reward"
             try:
-                campaign_state.restore(data_dir, state, expected_id=campaign_id)
+                if opening != "recovered_shop":
+                    campaign_state.restore(data_dir, state, expected_id=campaign_id)
             except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
                 return f"stopped safely: campaign verification failed ({exc})"
             if not _campaign_week_matches(first_view, opening, state):
@@ -7810,7 +7872,7 @@ async def produce_play(r: Run) -> str:
                     drag_to=drag_to,
                     state=state,
                     data_dir=data_dir,
-                    allow_cancel=bool(planned.get("missing_delete_target")),
+                    allow_cancel=bool(planned.get("missing_delete_target") or planned.get("missing_upgrade_target")),
                     card_reroll=bool(planned.get("card_reroll")),
                     prior_count=planned.get("prior_count"),
                     verified_retry=bool(planned.get("final_retry")),
@@ -7972,6 +8034,7 @@ async def produce_play(r: Run) -> str:
                             state.tokubetsu_pending_variant = None
                             state.tokubetsu_pending_cost = None
                         elif bkind in ("upgrade", "delete", "exit"):
+                            state.consult_upgrade_request = dict(best_c, ts=v.ts) if bkind == "upgrade" else None
                             state.consult_delete_request = dict(best_c) if bkind == "delete" else None
                             state.consult_selected_target = None
                             state.tokubetsu_selected_slot = None
@@ -7980,7 +8043,10 @@ async def produce_play(r: Run) -> str:
                             state.tokubetsu_pending_variant = None
                             state.tokubetsu_pending_cost = None
                     elif screen == "upgrade_pick":
-                        if rec.get("action") == "confirm_upgrade" and rec.get("upgrade"):
+                        if state.consult_upgrade_request:
+                            from gk.agent import upgrade_receipt
+                            upgrade_receipt.record(state, rec, v.ts)
+                        elif rec.get("action") == "confirm_upgrade" and rec.get("upgrade"):
                             if state.upgrade_card(str(rec["upgrade"])):
                                 state.consult_upgrade_count += 1
                             state.consult_last_upgrade_slot = None
