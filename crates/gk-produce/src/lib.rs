@@ -43,14 +43,15 @@ pub use screen::{
 };
 
 pub use master::{
-    AuditionExamRecord, BattleConfigRecord, ConsultActionCost, ConsultCustomizeConfig,
+    AuditionExamRecord, BattleConfigRecord, ChallengeSlot, ChallengeSlotItem, ConsultActionCost, ConsultCustomizeConfig,
     ConsultTable, EventChoiceEffect, EventSuggestionRecord, EventsTable, ExamSpec, ExamsTable,
     IdolPlanInfo, LEGEND_FINAL_WEEK, LEGEND_MIDTERM_WEEK, LEGEND_STAT_CAP, LEGEND_TOTAL_WEEKS,
     LegendCardRef, LessonFamilyRecord, LessonKindRecord, LessonSpec, LessonTierRecord,
     LessonsTable, MasterError, ProduceMaster, RankThreshold, RivalEntry, ScenarioMeta,
     ScenarioSettings, StatInts, StatMap, WeekScheduleEntry, challenge_p_item_r_fallback,
     PRODUCE_EXAM_MULT_SCALE, exam_score_mults, interp_curve, recommend_challenge_p_items,
-    specialty_to_family,
+    specialty_to_family, challenge_item_stat, challenge_lesson_limit_up_by_name, choose_challenge_items,
+    fallback_challenge_slots,
 };
 pub use pick::{
     DEFAULT_CONSULT_THRESHOLD, DEFAULT_DEALS, DEFAULT_MAX_DRINK_SLOTS, DEFAULT_MIDTERM_WEEK,

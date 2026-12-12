@@ -1024,7 +1024,7 @@ impl ChallengeTriggers {
         let mut fire_17 = false;
         let mut fire_3 = false;
         if loadout.enabled
-            && loadout.stat_on_17_stat.is_some()
+            && !loadout.stats_on_17.is_empty()
             && deck_len >= 17
             && self.slot1 < Self::MAX_ON_17
         {
@@ -1061,19 +1061,22 @@ impl ChallengeTriggers {
 }
 
 /// **チャレンジPアイテム** loadout (`メイクアップミラー`, `はつぼし手鏡（紫）`, `初星名刺ケース（橙）`, etc.).
+///
+/// Effects from the master's `ProduceItem` rows (gakumasu-diff 2026-12-08), `通常・SPレッスン上限` from
+/// `ProduceItemChallengeGroup.lessonLimitUpScore` (textbooks +20, SSR items +30).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChallengeLoadout {
     /// Set `false` to disable all Challenge P-items (ablation mode: +0 lesson cap, 1.0x rivals).
     pub enabled: bool,
     /// Explicit item names; when empty and `enabled == true`, defaults to `recommend_challenge_p_items`.
     pub items: Vec<String>,
-    /// Total `+lesson_limit_up` added to `perfect_score` on `レジェンドレッスン` (`+90` for 3 SSRs).
+    /// Total `+lesson_limit_up` added to `perfect_score` on `レジェンドレッスン` (sum of the items' +20 / +30).
     pub lesson_limit_up: i32,
     /// Rival score scaling once every trigger has fired (`2.25` for the 3 SSRs: `1 + 5·0.08 + 3·0.15 + 5·0.08`).
     /// The game adds each item's `ライバルのスコアがN%増加` per trigger (`（プロデュース中5回）`), so an exam sees
     /// only the triggers so far: [`ChallengeLoadout::rival_mult_after`].
     pub rival_score_mult: f64,
-    /// Rival % added per trigger of the 17-card item (`メイクアップミラー`: `0.08`).
+    /// Rival % added per 17-card trigger, summed over the 17-card items (`0.08` each).
     #[serde(default)]
     pub rival_pct_on_17: f64,
     /// Rival % added per `school_end` trigger (`はつぼし手鏡（紫）`: `0.15`).
@@ -1082,11 +1085,14 @@ pub struct ChallengeLoadout {
     /// Rival % added per 3-card trigger (`初星名刺ケース（橙）`: `0.08`).
     #[serde(default)]
     pub rival_pct_every_3: f64,
-    /// Rival % of items whose trigger is not modelled, applied from the start.
+    /// Rival % from the start (教科書 `ライバルのスコアが15%増加` at produce start) or of items whose trigger
+    /// is not modelled.
     #[serde(default)]
     pub rival_pct_flat: f64,
-    /// Primary stat key (`"vo"` / `"da"` / `"vi"`) boosted `+15` up to 5× when acquiring card with `deck.len() >= 17`.
-    pub stat_on_17_stat: Option<String>,
+    /// Stats (`"vo"` / `"da"` / `"vi"`) each raised `+15` (up to 5×) on a card acquired with 17+ cards, one
+    /// entry per 17-card item (ボイスレコーダー / ポータブルスピーカー / メイクアップミラー).
+    #[serde(default)]
+    pub stats_on_17: Vec<String>,
     /// Lesson family for Slot 2 `school_end` extra card pick (up to 3×).
     pub school_end_family: Option<String>,
     /// Exam-start resource/card-mod buff granted on each `school_end` trigger (up to 3×).
@@ -1095,6 +1101,12 @@ pub struct ChallengeLoadout {
     pub every_3_cards_exam_buff: Option<ChallengeExamBuff>,
     /// Extra `score_boost %` per 3-card trigger (`3.0` for `初星名刺ケース`).
     pub every_3_cards_param_up_pct: f64,
+    /// Parameter bonus % added per stat [Vo, Da, Vi] (教科書: `パラメータボーナス+8.5%`).
+    #[serde(default)]
+    pub para_bonus_pct: [f64; 3],
+    /// `パラメータ上昇量増加 N%` put on the player at every Legend lesson start (教科書: 10 each).
+    #[serde(default)]
+    pub lesson_score_boost_pct: f64,
 }
 
 impl Default for ChallengeLoadout {
@@ -1108,14 +1120,20 @@ impl Default for ChallengeLoadout {
             rival_pct_school_end: 0.15,
             rival_pct_every_3: 0.08,
             rival_pct_flat: 0.0,
-            stat_on_17_stat: Some("vi".to_string()),
+            stats_on_17: vec!["vi".to_string()],
             school_end_family: Some("parameter_buff".to_string()),
             school_end_exam_buff: Some(ChallengeExamBuff::Focus(1)),
             every_3_cards_exam_buff: Some(ChallengeExamBuff::Focus(1)),
             every_3_cards_param_up_pct: 3.0,
+            para_bonus_pct: [0.0; 3],
+            lesson_score_boost_pct: 0.0,
         }
     }
 }
+
+/// Rival multipliers the StatPlanner's constants were fitted on ([`crate::pick::STAT_PLAN_RIVAL_MULT_MIDTERM`] /
+/// `_FINAL`), with the three recommended SSR items whose full rival % is 1.25.
+const FITTED_RIVAL_PCT_MAX: f64 = 1.25;
 
 impl ChallengeLoadout {
     /// Disabled challenge loadout (`+0` lesson cap, `1.0x` rivals, no out-of-battle triggers).
@@ -1129,11 +1147,13 @@ impl ChallengeLoadout {
             rival_pct_school_end: 0.0,
             rival_pct_every_3: 0.0,
             rival_pct_flat: 0.0,
-            stat_on_17_stat: None,
+            stats_on_17: Vec::new(),
             school_end_family: None,
             school_end_exam_buff: None,
             every_3_cards_exam_buff: None,
             every_3_cards_param_up_pct: 0.0,
+            para_bonus_pct: [0.0; 3],
+            lesson_score_boost_pct: 0.0,
         }
     }
 
@@ -1148,137 +1168,132 @@ impl ChallengeLoadout {
             + self.rival_pct_every_3 * every_3 as f64
     }
 
+    /// Expected rival multiplier at the midterm and the final, for the StatPlanner: the fitted values of the
+    /// three recommended SSRs ([`crate::pick::STAT_PLAN_RIVAL_MULT_MIDTERM`] / `_FINAL`) scaled by this
+    /// loadout's full rival % over theirs (1.25). One メイクアップミラー (0.40) gives 1.21 / 1.32.
+    pub fn expected_rival_mults(&self) -> (f64, f64) {
+        if !self.enabled {
+            return (1.0, 1.0);
+        }
+        let share = (self.rival_score_mult - 1.0).max(0.0) / FITTED_RIVAL_PCT_MAX;
+        (
+            1.0 + (crate::pick::STAT_PLAN_RIVAL_MULT_MIDTERM - 1.0) * share,
+            1.0 + (crate::pick::STAT_PLAN_RIVAL_MULT_FINAL - 1.0) * share,
+        )
+    }
+
     /// Derive the exact optimal 3 SSR Challenge P-items and their triggers for `info`.
     pub fn recommended_for(info: &IdolPlanInfo) -> Self {
         let items = recommend_challenge_p_items(info);
         Self::from_items(items, info)
     }
 
-    /// Construct a `ChallengeLoadout` from an explicit list of Challenge P-item names.
+    /// The loadout the chooser ([`crate::master::choose_challenge_items`]) equips from `owned` (None: every
+    /// item owned), with the master's lesson limits. The emulator, the loadout search and the live writer use
+    /// this one rule.
+    pub fn for_owned(master: &ProduceMaster, info: &IdolPlanInfo, owned: Option<&[String]>) -> Self {
+        let slots = master.challenge_slots(info);
+        let items: Vec<String> =
+            crate::master::choose_challenge_items(info, &slots, owned).into_iter().flatten().collect();
+        Self::from_items_with(items, info, |n| master.challenge_lesson_limit_up(n))
+    }
+
+    /// Construct a `ChallengeLoadout` from an explicit list of Challenge P-item names (lesson limits by name).
     pub fn from_items(items: Vec<String>, info: &IdolPlanInfo) -> Self {
+        Self::from_items_with(items, info, |_| None)
+    }
+
+    /// As [`Self::from_items`], with `limit(name)` giving an item's `通常・SPレッスン上限` (None: by name, +20 for
+    /// the R items, else +30).
+    pub fn from_items_with(items: Vec<String>, info: &IdolPlanInfo, limit: impl Fn(&str) -> Option<i32>) -> Self {
         if items.is_empty() {
             return Self::disabled();
         }
         let mut out = Self {
             enabled: true,
             items: items.clone(),
-            lesson_limit_up: 0,
-            rival_score_mult: 1.0,
-            rival_pct_on_17: 0.0,
-            rival_pct_school_end: 0.0,
-            rival_pct_every_3: 0.0,
-            rival_pct_flat: 0.0,
-            stat_on_17_stat: None,
-            school_end_family: None,
-            school_end_exam_buff: None,
-            every_3_cards_exam_buff: None,
-            every_3_cards_param_up_pct: 0.0,
-        };
-        let mut rival_pct = 0.0;
-        let fam = if !info.family.trim().is_empty() {
-            specialty_to_family(info.family.trim()).to_string()
-        } else {
-            specialty_to_family(info.specialty.trim()).to_string()
+            ..Self::disabled()
         };
         for name in &items {
+            out.lesson_limit_up +=
+                limit(name).unwrap_or_else(|| crate::master::challenge_lesson_limit_up_by_name(name));
             match name.as_str() {
-                "メイクアップミラー" => {
-                    out.lesson_limit_up += 30;
-                    out.rival_pct_on_17 = 0.08;
-                    rival_pct += 0.08 * 5.0;
-                    out.stat_on_17_stat = Some("vi".to_string());
-                }
-                "ポータブルスピーカー" => {
-                    out.lesson_limit_up += 30;
-                    out.rival_pct_on_17 = 0.08;
-                    rival_pct += 0.08 * 5.0;
-                    out.stat_on_17_stat = Some("da".to_string());
-                }
-                "ボイスレコーダー" => {
-                    out.lesson_limit_up += 30;
-                    out.rival_pct_on_17 = 0.08;
-                    rival_pct += 0.08 * 5.0;
-                    out.stat_on_17_stat = Some("vo".to_string());
+                "メイクアップミラー" | "ポータブルスピーカー" | "ボイスレコーダー" => {
+                    out.rival_pct_on_17 += 0.08;
+                    let stat = crate::master::challenge_item_stat(name).unwrap_or("vi");
+                    out.stats_on_17.push(stat.to_string());
                 }
                 "はつぼし手鏡（紫）" => {
-                    out.lesson_limit_up += 30;
-                    out.rival_pct_school_end = 0.15;
-                    rival_pct += 0.15 * 3.0;
+                    out.rival_pct_school_end += 0.15;
                     out.school_end_family = Some("parameter_buff".to_string());
                     out.school_end_exam_buff = Some(ChallengeExamBuff::Focus(1));
                 }
                 "プロデュース本（紫）" => {
-                    out.lesson_limit_up += 30;
-                    out.rival_pct_school_end = 0.15;
-                    rival_pct += 0.15 * 3.0;
+                    out.rival_pct_school_end += 0.15;
                     out.school_end_family = Some("lesson_buff".to_string());
                     out.school_end_exam_buff = Some(ChallengeExamBuff::Focus(1));
                 }
                 "初星チャーム（黄）" => {
-                    out.lesson_limit_up += 30;
-                    out.rival_pct_school_end = 0.15;
-                    rival_pct += 0.15 * 3.0;
+                    out.rival_pct_school_end += 0.15;
                     out.school_end_family = Some("review".to_string());
                     out.school_end_exam_buff = Some(ChallengeExamBuff::Impression(1));
                 }
                 "アイドルレポ（赤）" => {
-                    out.lesson_limit_up += 30;
-                    out.rival_pct_school_end = 0.15;
-                    rival_pct += 0.15 * 3.0;
+                    out.rival_pct_school_end += 0.15;
                     out.school_end_family = Some("card_play_aggressive".to_string());
                     out.school_end_exam_buff = Some(ChallengeExamBuff::Motivation(1));
                 }
                 "イヤリング（水色）" => {
-                    out.lesson_limit_up += 30;
-                    out.rival_pct_school_end = 0.15;
-                    rival_pct += 0.15 * 3.0;
+                    out.rival_pct_school_end += 0.15;
                     out.school_end_family = Some("concentration".to_string());
                     out.school_end_exam_buff = Some(ChallengeExamBuff::StrengthParam(2));
                 }
                 "業界レポ（水色）" => {
-                    out.lesson_limit_up += 30;
-                    out.rival_pct_school_end = 0.15;
-                    rival_pct += 0.15 * 3.0;
+                    out.rival_pct_school_end += 0.15;
                     out.school_end_family = Some("full_power".to_string());
                     out.school_end_exam_buff = Some(ChallengeExamBuff::FullpowerParam(2));
                 }
                 "初星名刺ケース（橙）" => {
-                    out.lesson_limit_up += 30;
-                    out.rival_pct_every_3 = 0.08;
-                    rival_pct += 0.08 * 5.0;
+                    out.rival_pct_every_3 += 0.08;
                     out.every_3_cards_exam_buff = Some(ChallengeExamBuff::Focus(1));
                     out.every_3_cards_param_up_pct = 3.0;
                 }
                 "初星名刺ケース（白）" => {
-                    out.lesson_limit_up += 30;
-                    out.rival_pct_every_3 = 0.08;
-                    rival_pct += 0.08 * 5.0;
+                    out.rival_pct_every_3 += 0.08;
                     out.every_3_cards_exam_buff = Some(ChallengeExamBuff::Motivation(1));
                     out.every_3_cards_param_up_pct = 3.0;
                 }
                 "初星名刺ケース（黒）" => {
-                    out.lesson_limit_up += 30;
-                    out.rival_pct_every_3 = 0.08;
-                    rival_pct += 0.08 * 5.0;
+                    out.rival_pct_every_3 += 0.08;
                     out.every_3_cards_exam_buff = Some(ChallengeExamBuff::FullpowerParam(2));
                     out.every_3_cards_param_up_pct = 3.0;
                 }
-                "ビジュアルの教科書" | "ダンスの教科書" | "ボーカルの教科書" => {
-                    out.lesson_limit_up += 10;
-                    rival_pct += 0.15;
+                // `p_trigger-produce_start`: パラメータボーナス+8.5% on its stat, ライバルのスコアが15%増加, and
+                // 「以降のレッスン開始時のみ、パラメータ上昇量増加10%」 (ExamLessonValueMultiple 100‰, every lesson).
+                "ボーカルの教科書" | "ダンスの教科書" | "ビジュアルの教科書" => {
                     out.rival_pct_flat += 0.15;
-                    if out.school_end_family.is_none() {
-                        out.school_end_family = Some(fam.clone());
-                    }
+                    let k = match crate::master::challenge_item_stat(name) {
+                        Some("vo") => 0,
+                        Some("da") => 1,
+                        _ => 2,
+                    };
+                    out.para_bonus_pct[k] += 8.5;
+                    out.lesson_score_boost_pct += 10.0;
                 }
                 _ => {
-                    out.lesson_limit_up += 30;
-                    rival_pct += 0.08;
                     out.rival_pct_flat += 0.08;
                 }
             }
         }
-        out.rival_score_mult = 1.0 + rival_pct;
+        let max_17 = ChallengeTriggers::MAX_ON_17 as f64;
+        let max_school = ChallengeTriggers::MAX_SCHOOL_END as f64;
+        let max_3 = ChallengeTriggers::MAX_EVERY_3 as f64;
+        out.rival_score_mult = 1.0
+            + out.rival_pct_flat
+            + out.rival_pct_on_17 * max_17
+            + out.rival_pct_school_end * max_school
+            + out.rival_pct_every_3 * max_3;
+        let _ = info;
         out
     }
 }
@@ -1290,8 +1305,12 @@ pub struct ProduceSimConfig {
     pub idol: String,
     /// Optional explicit support loadout (`None` derives from `SupportLoadout::for_idol`).
     pub support: Option<SupportLoadout>,
-    /// Optional explicit challenge loadout (`None` derives from `ChallengeLoadout::recommended_for`).
+    /// Optional explicit challenge loadout (`None`: `ChallengeLoadout::for_owned` with `owned_challenge_items`).
     pub challenge: Option<ChallengeLoadout>,
+    /// Challenge P-items the account owns (`$GK_DATA/inventory/challenge_items.json`); `None` = every item, i.e.
+    /// the master recommendation. Used only when `challenge` is `None`.
+    #[serde(default)]
+    pub owned_challenge_items: Option<Vec<String>>,
     /// Pre-W1 start choice (`BoostExtract` vs `ProducePoints80` vs `Auto`).
     pub start_choice: StartChoice,
     /// Base SP lesson occurrence probability before `support.sp_rate_bonus_pct` (`0.25` default).
@@ -1334,6 +1353,7 @@ impl Default for ProduceSimConfig {
             idol: "葛城リーリヤ【Agitato】".to_string(),
             support: None,
             challenge: None,
+            owned_challenge_items: None,
             start_choice: StartChoice::default(),
             base_sp_rate: 0.25,
             deals: 8,
@@ -2401,8 +2421,8 @@ impl<'a> SimState<'a> {
     fn on_card_acquired(&mut self) {
         let (fire_17, fire_3) = self.triggers.on_card_acquired(&self.challenge, self.deck.len());
         if fire_17 {
-            if let Some(ref st_key) = self.challenge.stat_on_17_stat.clone() {
-                self.add_stat(st_key, 15);
+            for st_key in self.challenge.stats_on_17.clone() {
+                self.add_stat(&st_key, 15);
             }
         }
         if fire_3 {
@@ -3638,8 +3658,8 @@ self.lesson_stat = Some(chosen_idx);
                 None => StatMap::uniform((0.25 + self.support.sp_rate_bonus_pct / 100.0).clamp(0.0, 1.0)),
             }),
             lesson_limit_up: Some(self.challenge.lesson_limit_up as f64),
-            rival_mult_midterm: (!self.challenge.enabled).then_some(1.0),
-            rival_mult_final: (!self.challenge.enabled).then_some(1.0),
+            rival_mult_midterm: Some(self.challenge.expected_rival_mults().0),
+            rival_mult_final: Some(self.challenge.expected_rival_mults().1),
         }
     }
 
@@ -3768,14 +3788,33 @@ pub fn simulate_produce_run(
         .idol_plan(&config.idol)
         .ok_or_else(|| ProduceError::InvalidConfig(format!("unknown idol `{}`", config.idol)))?;
 
-    let support = config
+    let mut support = config
         .support
         .clone()
         .unwrap_or_else(|| SupportLoadout::for_idol(info));
-    let challenge = config
-        .challenge
-        .clone()
-        .unwrap_or_else(|| ChallengeLoadout::recommended_for(info));
+    let challenge = config.challenge.clone().unwrap_or_else(|| {
+        ChallengeLoadout::for_owned(&env.master, info, config.owned_challenge_items.as_deref())
+    });
+    if challenge.enabled {
+        // 教科書: パラメータボーナス on its stat, and パラメータ上昇量増加 at every lesson start.
+        support.para_bonus_pct.vo += challenge.para_bonus_pct[0];
+        support.para_bonus_pct.da += challenge.para_bonus_pct[1];
+        support.para_bonus_pct.vi += challenge.para_bonus_pct[2];
+        if challenge.lesson_score_boost_pct > 0.0 {
+            support.battle_enchants.push(BattleEnchant {
+                source: "challenge".to_string(),
+                text: format!("以降のレッスン開始時のみ、パラメータ上昇量増加{}%", challenge.lesson_score_boost_pct),
+                at: EnchantAt::Lesson { stat: None, sp_only: false },
+                rate: 1.0,
+                effects: vec![Effect::Buff {
+                    kind: "score_boost".to_string(),
+                    value: challenge.lesson_score_boost_pct,
+                    turns: None,
+                    per: String::new(),
+                }],
+            });
+        }
+    }
 
     let stat_weights = idol_stat_weights_from_info(info, &env.master)
         .unwrap_or_else(|| StatMap::uniform(1.0));

@@ -624,6 +624,9 @@ pub struct SearchReport {
     pub supports: Vec<OwnedSupport>,
     pub rental_support: Option<OwnedSupport>,
     pub memories: Vec<OwnedMemory>,
+    /// Challenge P-items every run of the search equipped (the chooser on the owned items; empty: disabled).
+    #[serde(default)]
+    pub challenge_items: Vec<String>,
     pub expected: EvalStats,
     pub preset_label: String,
     pub preset_expected: EvalStats,
@@ -943,6 +946,11 @@ pub fn search_loadout(
         supports,
         rental_support: opts.rental.clone(),
         memories: spec.memories,
+        challenge_items: match &base.challenge {
+            Some(c) => c.items.clone(),
+            None => crate::sim::ChallengeLoadout::for_owned(&env.master, info, base.owned_challenge_items.as_deref())
+                .items,
+        },
         expected: eval_stats(w_runs),
         preset_label: preset.0,
         preset_expected: eval_stats(p_runs),

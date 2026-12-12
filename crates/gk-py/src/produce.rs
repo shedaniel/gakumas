@@ -510,6 +510,49 @@ impl PyProduceMaster {
         self.inner.recommend_challenge_p_items(idol)
     }
 
+    /// The shared Challenge P-item chooser (`gk_produce::choose_challenge_items`): per slot 1–3 the item to
+    /// equip from `owned` (None: every item), or None when the account owns nothing that slot takes.
+    #[pyo3(signature = (idol, owned=None))]
+    fn choose_challenge_items(&self, idol: &str, owned: Option<Vec<String>>) -> Option<Vec<Option<String>>> {
+        self.inner.choose_challenge_items(idol, owned.as_deref())
+    }
+
+    /// Items each Challenge slot (1–3) takes for `idol`: `[[{id, name, lesson_limit_up}]]` (master groups).
+    fn challenge_slots<'py>(&self, py: Python<'py>, idol: &str) -> PyResult<Option<Py<PyList>>> {
+        let Some(info) = self.inner.idol_plan(idol) else {
+            return Ok(None);
+        };
+        let out = PyList::empty(py);
+        for slot in self.inner.challenge_slots(info) {
+            let items = PyList::empty(py);
+            for i in slot.items {
+                let d = PyDict::new(py);
+                d.set_item("id", i.id)?;
+                d.set_item("name", i.name)?;
+                d.set_item("lesson_limit_up", i.lesson_limit_up)?;
+                items.append(d)?;
+            }
+            out.append(items)?;
+        }
+        Ok(Some(out.unbind()))
+    }
+
+    /// What equipped Challenge P-items `items` give `idol`: `{items, lesson_limit_up, rival_score_mult,
+    /// rival_mult_midterm, rival_mult_final}` (the emulator's `ChallengeLoadout`; the StatPlanner inputs).
+    fn challenge_loadout<'py>(&self, py: Python<'py>, idol: &str, items: Vec<String>) -> PyResult<Py<PyDict>> {
+        let info = self.inner.idol_plan(idol).cloned().unwrap_or_default();
+        let m = &self.inner;
+        let ch = ChallengeLoadout::from_items_with(items, &info, |n| m.challenge_lesson_limit_up(n));
+        let (mid, fin) = ch.expected_rival_mults();
+        let d = PyDict::new(py);
+        d.set_item("items", ch.items.clone())?;
+        d.set_item("lesson_limit_up", ch.lesson_limit_up)?;
+        d.set_item("rival_score_mult", ch.rival_score_mult)?;
+        d.set_item("rival_mult_midterm", mid)?;
+        d.set_item("rival_mult_final", fin)?;
+        Ok(d.unbind())
+    }
+
     #[staticmethod]
     #[pyo3(signature = (plan="", specialty="", family="", primary_stat=""))]
     fn recommend_challenge_p_items_for(

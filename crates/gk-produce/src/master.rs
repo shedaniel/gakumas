@@ -33,7 +33,7 @@ pub enum MasterError {
     Json(#[from] serde_json::Error),
 }
 
-fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+pub(crate) fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     T: Default + Deserialize<'de>,
     D: Deserializer<'de>,
@@ -157,6 +157,26 @@ pub struct LegendCardRef {
     pub name: String,
 }
 
+/// One Challenge P-item a slot accepts (`ProduceItemChallengeGroup`), with its `通常・SPレッスン上限 +N`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ChallengeSlotItem {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub lesson_limit_up: i32,
+}
+
+/// One of the three Challenge P-item slots (`ProduceChallengeSlot`): it takes only its own group's items.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ChallengeSlot {
+    #[serde(default)]
+    pub number: u32,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub items: Vec<ChallengeSlotItem>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ScenarioSettings {
     #[serde(default)]
@@ -217,6 +237,9 @@ pub struct ScenarioMeta {
     pub rank_thresholds: Vec<RankThreshold>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub legend_cards: BTreeMap<String, Vec<LegendCardRef>>,
+    /// Challenge P-item slots per exam family (`parameter_buff`, …), slot 1 to 3.
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub challenge_slots: BTreeMap<String, Vec<ChallengeSlot>>,
 }
 
 /// One row of the 18-week schedule table.
@@ -1184,6 +1207,122 @@ impl ProduceMaster {
     pub fn recommend_challenge_p_items(&self, name: &str) -> Option<Vec<String>> {
         self.idol_plan(name).map(recommend_challenge_p_items)
     }
+
+    /// The three Challenge P-item slots for `info`'s exam family, from the master
+    /// (`scenario.challenge_slots`); an extract without them gets [`fallback_challenge_slots`].
+    pub fn challenge_slots(&self, info: &IdolPlanInfo) -> Vec<ChallengeSlot> {
+        let fam = idol_family(info);
+        match self.scenario.challenge_slots.get(fam) {
+            Some(slots) if !slots.is_empty() => slots.clone(),
+            _ => fallback_challenge_slots(info),
+        }
+    }
+
+    /// `通常・SPレッスン上限 +N` of a Challenge P-item by name (master slot groups), or None.
+    pub fn challenge_lesson_limit_up(&self, name: &str) -> Option<i32> {
+        self.scenario
+            .challenge_slots
+            .values()
+            .flatten()
+            .flat_map(|s| s.items.iter())
+            .find(|i| i.name == name)
+            .map(|i| i.lesson_limit_up)
+    }
+
+    /// The Challenge P-items to equip, per slot, for idol `name` from the `owned` items (None: all owned).
+    pub fn choose_challenge_items(&self, name: &str, owned: Option<&[String]>) -> Option<Vec<Option<String>>> {
+        let info = self.idol_plan(name)?;
+        Some(choose_challenge_items(info, &self.challenge_slots(info), owned))
+    }
+}
+
+fn idol_family(info: &IdolPlanInfo) -> &str {
+    if !info.family.trim().is_empty() {
+        specialty_to_family(info.family.trim())
+    } else {
+        specialty_to_family(info.specialty.trim())
+    }
+}
+
+/// `通常・SPレッスン上限 +N` of a Challenge P-item when the master is not at hand: the R items
+/// (教科書, ハット, ボールペン, リップグロス, ストラップ, ボトル, バインダー, マーカー, ステッカー) +20, the rest +30
+/// (`ProduceItemChallengeGroup.lessonLimitUpScore`, gakumasu-diff 2026-12-08).
+pub fn challenge_lesson_limit_up_by_name(name: &str) -> i32 {
+    const R_ITEMS: [&str; 9] =
+        ["教科書", "ハット", "ボールペン", "リップグロス", "ストラップ", "ボトル", "バインダー", "マーカー", "ステッカー"];
+    if R_ITEMS.iter().any(|k| name.contains(k)) { 20 } else { 30 }
+}
+
+/// Slots for an extract without `challenge_slots`: slot 1 takes the six common items, slots 2 and 3 the
+/// family's recommended item only.
+pub fn fallback_challenge_slots(info: &IdolPlanInfo) -> Vec<ChallengeSlot> {
+    let item = |n: &str| ChallengeSlotItem {
+        id: String::new(),
+        name: n.to_string(),
+        lesson_limit_up: challenge_lesson_limit_up_by_name(n),
+    };
+    let rec = recommend_challenge_p_items(info);
+    let common = ["ボーカルの教科書", "ダンスの教科書", "ビジュアルの教科書", "ボイスレコーダー", "ポータブルスピーカー", "メイクアップミラー"];
+    vec![
+        ChallengeSlot { number: 1, items: common.iter().map(|n| item(n)).collect() },
+        ChallengeSlot { number: 2, items: vec![item(&rec[1])] },
+        ChallengeSlot { number: 3, items: vec![item(&rec[2])] },
+    ]
+}
+
+/// The stat a common Challenge P-item works on (`vo` / `da` / `vi`), or None.
+pub fn challenge_item_stat(name: &str) -> Option<&'static str> {
+    match name {
+        "ボーカルの教科書" | "ボイスレコーダー" => Some("vo"),
+        "ダンスの教科書" | "ポータブルスピーカー" => Some("da"),
+        "ビジュアルの教科書" | "メイクアップミラー" => Some("vi"),
+        _ => None,
+    }
+}
+
+/// **The Challenge P-item chooser** shared by the emulator, the loadout search and the live slot-20 writer
+/// (through `gk-py`). Per slot (`slots`, 1 to 3; each takes only its own group, `ProduceChallengeSlot`), the
+/// owned item (`owned` None = every item) ranked by: the master recommendation
+/// ([`recommend_challenge_p_items`]) first, then the higher `通常・SPレッスン上限`, then the item's stat in the
+/// idol's stat order (`stat_bias`, else growth), then master order. A slot with no owned item is None.
+pub fn choose_challenge_items(
+    info: &IdolPlanInfo,
+    slots: &[ChallengeSlot],
+    owned: Option<&[String]>,
+) -> Vec<Option<String>> {
+    let rec = recommend_challenge_p_items(info);
+    let mut order: Vec<&str> = info
+        .stat_bias
+        .iter()
+        .map(|s| match s.trim().to_ascii_lowercase().as_str() {
+            "vo" => "vo",
+            "da" => "da",
+            _ => "vi",
+        })
+        .collect();
+    for k in [primary_stat_key(info), "vi", "da", "vo"] {
+        if !order.contains(&k) {
+            order.push(k);
+        }
+    }
+    let stat_rank = |n: &str| challenge_item_stat(n).and_then(|s| order.iter().position(|o| *o == s)).unwrap_or(3);
+    let mut out: Vec<Option<String>> = Vec::new();
+    for slot in slots.iter().take(3) {
+        let best = slot
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| owned.is_none_or(|o| o.iter().any(|x| x == &i.name)))
+            .min_by_key(|(k, i)| {
+                (!rec.iter().any(|r| r == &i.name), -i.lesson_limit_up, stat_rank(&i.name), *k)
+            })
+            .map(|(_, i)| i.name.clone());
+        out.push(best);
+    }
+    while out.len() < 3 {
+        out.push(None);
+    }
+    out
 }
 
 fn primary_stat_key(info: &IdolPlanInfo) -> &'static str {

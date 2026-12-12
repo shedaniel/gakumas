@@ -1101,6 +1101,28 @@ pub struct Inventory {
     pub memories: MemoryInventory,
 }
 
+/// `$GK_DATA/inventory/challenge_items.json`: `{updated_at, source, items: [name]}`, the Challenge P-items
+/// the account owns (read off the slot pickers by the slot-20 writer, or written by hand).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ChallengeInventory {
+    #[serde(default)]
+    pub updated_at: Option<String>,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default, deserialize_with = "crate::master::deserialize_null_default")]
+    pub items: Vec<String>,
+}
+
+impl ChallengeInventory {
+    /// Read `path` (a `challenge_items.json`).
+    pub fn load(path: impl AsRef<Path>) -> Result<Self, ProduceError> {
+        let p = path.as_ref();
+        let s = fs::read_to_string(p)
+            .map_err(|e| ProduceError::InvalidConfig(format!("failed to read {}: {e}", p.display())))?;
+        serde_json::from_str(&s).map_err(|e| ProduceError::InvalidConfig(format!("{}: {e}", p.display())))
+    }
+}
+
 impl Inventory {
     /// Load `supports.json` and `memories.json` from `dir` (a missing file is an empty list).
     pub fn load(dir: impl AsRef<Path>) -> Result<Self, ProduceError> {

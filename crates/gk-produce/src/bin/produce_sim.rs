@@ -7,7 +7,7 @@ use std::process;
 use gk_exam::DistillModel;
 use gk_produce::pick::WeekHeuristicParams;
 use gk_produce::rating::PRODUCE_GRADE_THRESHOLDS;
-use gk_produce::loadout::{InvSupport, Inventory, resolve_support};
+use gk_produce::loadout::{ChallengeInventory, InvSupport, Inventory, resolve_support};
 use gk_produce::loadout_search::{SearchOptions, SearchReport, noise_study, search_loadout};
 
 /// Default `--noise-base`: the fixture inventory's search winner (docs/architecture.md, Produce
@@ -70,6 +70,9 @@ struct CliArgs {
     noise_swaps: usize,
     out: Option<PathBuf>,
     no_challenge_items: bool,
+    owned_challenge: Option<String>,
+    challenge_items: Option<String>,
+    compare_challenge: bool,
     no_hp_opt: bool,
     compare_hp_opt: bool,
     no_stat_plan: bool,
@@ -98,7 +101,12 @@ OPTIONS:
     --rules-dir <PATH>       Path to rules/ containing cards.json/drinks.json/items.json
     --preset <NAME>          Support preset: default | agitato-live (default: default)
     --trace                  Print the 18-week trace for run 0
-    --no-challenge-items     Disable +90 Challenge P-items (ablation mode)
+    --no-challenge-items     Disable the Challenge P-items (ablation mode)
+    --owned-challenge <PATH> Challenge P-items the account owns (challenge_items.json); the shared chooser
+                             equips one per slot from them. `all` = every item (the master recommendation).
+                             (default: $GK_DATA/inventory/challenge_items.json when present, else all)
+    --challenge-items <LIST> Equip exactly these Challenge P-items (comma-separated names)
+    --compare-challenge      CRN-paired A/B: every item owned (recommendation) vs the owned items
     --no-hp-opt              Disable BattleUtility & dynamic v_hp (baseline ablation mode)
     --compare-hp-opt         Run CRN-paired A/B comparison (baseline vs BattleUtility + v_hp)
     --no-stat-plan           Weekly stat choice by the old balance rule instead of the StatPlanner
@@ -158,6 +166,9 @@ fn parse_args() -> Result<CliArgs, String> {
         noise_swaps: 3,
         out: None,
         no_challenge_items: false,
+        owned_challenge: None,
+        challenge_items: None,
+        compare_challenge: false,
         no_hp_opt: false,
         compare_hp_opt: false,
         no_stat_plan: false,
@@ -177,6 +188,7 @@ fn parse_args() -> Result<CliArgs, String> {
             }
             "--trace" => cfg.trace = true,
             "--no-challenge-items" => cfg.no_challenge_items = true,
+            "--compare-challenge" => cfg.compare_challenge = true,
             "--no-hp-opt" => cfg.no_hp_opt = true,
             "--compare-hp-opt" => cfg.compare_hp_opt = true,
             "--no-stat-plan" => cfg.no_stat_plan = true,
@@ -187,7 +199,7 @@ fn parse_args() -> Result<CliArgs, String> {
             | "--data-dir" | "--rules-dir" | "--preset" | "--dump" | "--exam-rollouts" | "--lesson-rollouts"
             | "--inventory" | "--rental-support" | "--final-runs" | "--search-deals" | "--first-rung"
             | "--rungs" | "--swap-rounds" | "--out" | "--confirm-runs" | "--noise-base"
-            | "--noise-swaps" | "--plv") => {
+            | "--noise-swaps" | "--plv" | "--owned-challenge" | "--challenge-items") => {
                 i += 1;
                 let val = args
                     .get(i)
@@ -230,6 +242,8 @@ fn parse_args() -> Result<CliArgs, String> {
                     }
                     "--inventory" => cfg.inventory = Some(PathBuf::from(val)),
                     "--rental-support" => cfg.rental_support = Some(val.clone()),
+                    "--owned-challenge" => cfg.owned_challenge = Some(val.clone()),
+                    "--challenge-items" => cfg.challenge_items = Some(val.clone()),
                     "--out" => cfg.out = Some(PathBuf::from(val)),
                     "--noise-base" => cfg.noise_base = val.clone(),
                     "--plv" => {
@@ -378,14 +392,22 @@ fn main() {
         SupportPreset::Default => None,
         SupportPreset::AgitatoLive => Some(SupportLoadout::agitato_live_preset()),
     };
+    let owned_challenge = resolve_owned_challenge(args.owned_challenge.as_deref());
+    let idol_info = env.master.idol_plan(&args.idol).cloned();
     let base_cfg = ProduceSimConfig {
         idol: args.idol.clone(),
         support,
         challenge: if args.no_challenge_items {
             Some(ChallengeLoadout::disabled())
+        } else if let Some(list) = &args.challenge_items {
+            let items: Vec<String> =
+                list.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
+            let info = idol_info.clone().unwrap_or_default();
+            Some(ChallengeLoadout::from_items_with(items, &info, |n| env.master.challenge_lesson_limit_up(n)))
         } else {
             None
         },
+        owned_challenge_items: owned_challenge.as_ref().map(|(_, items)| items.clone()),
         deals: args.deals.max(1),
         use_battle_utility: !args.no_hp_opt,
         record_trace: args.trace || args.dump.is_some(),
@@ -403,16 +425,20 @@ fn main() {
         (Some(_), Some(p)) => format!("Distilled ({})", p.display()),
         _ => "Heuristic".to_string(),
     };
+    let describe = |ch: &ChallengeLoadout| {
+        format!("{} (+{} lesson cap, rivals up to {:.2}x)", ch.items.join(" + "), ch.lesson_limit_up, ch.rival_score_mult)
+    };
+    let owned_label = match &owned_challenge {
+        Some((src, items)) => format!("owned {} from {src}", items.len()),
+        None => "every item owned".to_string(),
+    };
     let challenge_label = if args.no_challenge_items {
         "DISABLED (+0 lesson cap, 1.00x rivals)".to_string()
-    } else if let Some(info) = env.master.idol_plan(&args.idol) {
-        let ch = ChallengeLoadout::recommended_for(info);
-        format!(
-            "{} (+{} lesson cap, rivals up to {:.2}x)",
-            ch.items.join(" + "),
-            ch.lesson_limit_up,
-            ch.rival_score_mult
-        )
+    } else if let Some(ch) = &base_cfg.challenge {
+        format!("{} [--challenge-items]", describe(ch))
+    } else if let Some(info) = &idol_info {
+        let ch = ChallengeLoadout::for_owned(&env.master, info, base_cfg.owned_challenge_items.as_deref());
+        format!("{} [{owned_label}]", describe(&ch))
     } else {
         "enabled".to_string()
     };
@@ -422,11 +448,20 @@ fn main() {
         return;
     }
 
-    if args.compare_hp_opt || args.compare_stat_plan {
+    if args.compare_challenge && base_cfg.owned_challenge_items.is_none() {
+        eprintln!("error: --compare-challenge needs owned items (--owned-challenge or $GK_DATA/inventory/challenge_items.json)");
+        process::exit(2);
+    }
+    if args.compare_hp_opt || args.compare_stat_plan || args.compare_challenge {
         let mut cfg_base = base_cfg.clone();
         cfg_base.record_trace = args.dump.is_some();
         let mut cfg_opt = base_cfg.clone();
-        let (title, base_label, opt_label, base_arm, opt_arm) = if args.compare_stat_plan {
+        let (title, base_label, opt_label, base_arm, opt_arm) = if args.compare_challenge {
+            cfg_base.challenge = None;
+            cfg_base.owned_challenge_items = None;
+            cfg_opt.challenge = None;
+            ("Every Challenge P-item owned vs the owned ones", "Recommendation (every item owned)", "Owned items", "all-items", "owned")
+        } else if args.compare_stat_plan {
             cfg_base.week_params.use_stat_plan = false;
             cfg_opt.week_params.use_stat_plan = true;
             ("Old balance rule vs StatPlanner", "Old balance rule (--no-stat-plan)", "StatPlanner", "balance", "stat-plan")
@@ -672,6 +707,28 @@ fn print_trace(results: &[ProduceRunResult]) {
                 w.drinks,
                 w.detail
             );
+        }
+    }
+}
+
+/// `--owned-challenge`: `all` = None; a path, else `$GK_DATA/inventory/challenge_items.json` when present.
+fn resolve_owned_challenge(arg: Option<&str>) -> Option<(String, Vec<String>)> {
+    let path = match arg {
+        Some("all") => return None,
+        Some(p) => PathBuf::from(p),
+        None => {
+            let p = PathBuf::from(env::var("GK_DATA").ok()?).join("inventory").join("challenge_items.json");
+            if !p.is_file() {
+                return None;
+            }
+            p
+        }
+    };
+    match ChallengeInventory::load(&path) {
+        Ok(inv) => Some((path.display().to_string(), inv.items)),
+        Err(e) => {
+            eprintln!("error: {e}");
+            process::exit(2);
         }
     }
 }

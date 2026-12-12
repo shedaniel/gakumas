@@ -382,3 +382,70 @@ fn stat_planner_on_real_master_w16() {
         assert!(r.reason.contains("Δ評価値"), "{}", r.reason);
     }
 }
+
+/// Challenge P-items against the master (gakumasu-diff 2026-12-08): each slot takes only its own group, the
+/// textbooks are +20 and the SSR items +30, and the chooser equips what the account owns (2026-12-12: the six
+/// slot-1 items only).
+#[test]
+fn challenge_slots_and_owned_chooser() {
+    let Some(master_dir) = find_master_dir() else {
+        eprintln!("skipping Challenge slot test (produce_hajime_legend.json not found)");
+        return;
+    };
+    let env = ProduceSimEnv::load(&master_dir, rules_dir()).expect("load ProduceSimEnv");
+    let info = env.master.idol_plan("葛城リーリヤ【Agitato】").unwrap();
+    let slots = env.master.challenge_slots(info);
+    assert_eq!(slots.len(), 3);
+    let names = |k: usize| slots[k].items.iter().map(|i| i.name.as_str()).collect::<Vec<_>>();
+    assert_eq!(
+        names(0),
+        ["ボーカルの教科書", "ダンスの教科書", "ビジュアルの教科書", "ボイスレコーダー", "ポータブルスピーカー", "メイクアップミラー"]
+    );
+    assert!(names(1).contains(&"はつぼし手鏡（紫）") && !names(1).contains(&"メイクアップミラー"));
+    assert!(names(2).contains(&"初星名刺ケース（橙）"));
+    assert_eq!(env.master.challenge_lesson_limit_up("ビジュアルの教科書"), Some(20));
+    assert_eq!(env.master.challenge_lesson_limit_up("メイクアップミラー"), Some(30));
+
+    let owned: Vec<String> = ["ボーカルの教科書", "ダンスの教科書", "ビジュアルの教科書", "ボイスレコーダー", "ポータブルスピーカー", "メイクアップミラー"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let pick = gk_produce::choose_challenge_items(info, &slots, Some(&owned));
+    assert_eq!(pick, vec![Some("メイクアップミラー".to_string()), None, None]);
+    let all = gk_produce::choose_challenge_items(info, &slots, None);
+    assert_eq!(all.into_iter().flatten().collect::<Vec<_>>(), gk_produce::recommend_challenge_p_items(info));
+
+    // The owned loadout: one mirror, +30, rivals up to 1.40, planner rivals scaled down from the fitted 3-item ones.
+    let ch = ChallengeLoadout::for_owned(&env.master, info, Some(&owned));
+    assert_eq!(ch.items, ["メイクアップミラー"]);
+    assert_eq!(ch.lesson_limit_up, 30);
+    assert!((ch.rival_score_mult - 1.40).abs() < 1e-9);
+    let (mid, fin) = ch.expected_rival_mults();
+    assert!(mid > 1.0 && mid < 1.67 && fin > mid && fin < 2.01);
+    assert_eq!(ChallengeLoadout::for_owned(&env.master, info, None).expected_rival_mults(), (1.67, 2.01));
+
+    // A textbook: +20, rivals +15 % from the start, its stat's parameter bonus +8.5 %, +10 % at lesson start;
+    // no 授業 trigger. Three 17-card items each raise their own stat and add 8 % per trigger.
+    let book = ChallengeLoadout::from_items_with(vec!["ビジュアルの教科書".into()], info, |n| env.master.challenge_lesson_limit_up(n));
+    assert_eq!(book.lesson_limit_up, 20);
+    assert!((book.rival_mult_after(0, 0, 0) - 1.15).abs() < 1e-9);
+    assert_eq!(book.para_bonus_pct, [0.0, 0.0, 8.5]);
+    assert_eq!(book.lesson_score_boost_pct, 10.0);
+    assert!(book.school_end_family.is_none());
+    let three = ChallengeLoadout::from_items(
+        vec!["メイクアップミラー".into(), "ポータブルスピーカー".into(), "ボイスレコーダー".into()],
+        info,
+    );
+    assert_eq!(three.stats_on_17, ["vi", "da", "vo"]);
+    assert!((three.rival_mult_after(5, 0, 0) - 2.2).abs() < 1e-9);
+
+    // The emulator equips the owned loadout when no explicit one is given.
+    let cfg = ProduceSimConfig {
+        deals: 2,
+        exam_rollouts: Some(8),
+        owned_challenge_items: Some(owned.clone()),
+        ..ProduceSimConfig::default()
+    };
+    let r = simulate_produce_run(&env, &cfg, None, 7).expect("sim run");
+    assert!(r.exams.iter().all(|e| e.rival_mult <= 1.40 + 1e-9));
+}
