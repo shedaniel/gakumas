@@ -57,6 +57,7 @@ Read any component on its own—each page explains what it does, how it works, a
 | [Search & ML](search-and-ml.md) | Common-random-numbers (CRN) racing search, known-deal multi-turn beam search, the `q_v2` distilled rollout MLP, and `gakumas-bench` results vs `hiro-gakumas-hero`. |
 | [Road Agent](road-agent.md) | アイドルへの道 automation (`road-play`, `road-clear`), memory-set ranking, fixed-deal exploitation, battle timing optimizations, and live Stage-24 performance. |
 | [Produce Agent](produce-agent.md) | 定期公演『初』 レジェンド automation (`produce.py`), coupled-deal Rust decision scoring (`produce_pick.py`), and hard safety guardrails (`produce_guard.py`). |
+| [Agitato criteria and turn order](agitato-criteria.md) | Idol-specific exam weights, the Dance shortfall and paired week 16 choices. |
 | [Inventory Scrape](inventory-scrape.md) | Read-only scrape of every owned support card and memory (`inventory-supports`, `inventory-memories`) into masterdata-snapped JSON for loadout choice, with guarded taps and drift-free list sweeping. |
 | [Gateway & Console](gateway-and-console.md) | Starlette hub (`gk-gateway`), FIFO action queue (`gk-actions`), per-viewer adaptive streaming, and the `:7000` web console (`#/road`, `#/produce`, `#/lab`, `#/host`, and more). |
 | [Roadmap](roadmap.md) | Milestones M1–M5, what is done vs in flight, the move to an Android ADB host, and the long-term shared-Rust mobile companion direction. |
