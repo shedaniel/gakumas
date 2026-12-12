@@ -381,3 +381,9 @@ The December 12 memory details label the produce card 開始時に獲得 or 中�
 ### 特別指導 grid on 12 December 2026
 
 At 23:39 JST the W9 grid showed 410P, six bright upgraded tiles and two shaded cards. Scene labels omitted every + and emitted only two generic badges. Trusting labels or badge counts lost options. The JPEG's bright tiles have near-white highlights and a small red cross with a gold lower stroke near the right edge of each detected square. The shaded pair peaks around half brightness, including an upgraded signature. Use tile-relative colour and component evidence, retaining the signature in the deck only. The partially clipped next row supplies no action targets. In run `20261212-143532*`, step 35 logged a null minimum and no evaluated cards. The journal records exit at 23:39:10 and confirmation at 23:39:14. This capture contains no actual option picker or payment confirmation.
+
+## Post-midterm reward and lesson recovery on X11
+
+On 13 December the first Agitato ranking showed 36,833 and first place with the orange 次へ omitted by whole-screen OCR. A single orange pill below ログ is an advance target only when a separate read of the pill says 次へ. The three メモリー効果 screens showed a named card tile below the heading. The P-item reward title was itself a rainbow primary button, and rejecting every primary label left the result visible indefinitely.
+
+In W12 a play was selected at score 60 while the previous hit was still animating. Two later reads had the same hand, six turns, 23 HP and 128 points (190 minus 62 remaining). Recompute that decision on the settled score. An unchanged state with no preview can instead exclude the unavailable action for that hand. The inventory title also alternated between 所持スキルカード and 所持スキルカド. Recheck fresh panel evidence before switching and require a newer matching list read after the switch.

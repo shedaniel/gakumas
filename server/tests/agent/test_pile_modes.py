@@ -118,3 +118,17 @@ def test_controller_toggles_at_most_once_and_waits_for_list(monkeypatch, initial
     assert len(pokes) == (2 if initial == "view-grid" else 1)
     if initial == "view-grid":
         assert pokes[-1] == pile_scan.grid_toggle(frame, current)
+
+
+def test_grid_icon_with_cropped_inventory_title():
+    from gk.agent import produce
+    v = panel("view-grid")
+    v.elements[0].text = "所持スキルカド"
+    v.elements.extend([El("text", (.05, .4, .1, .04), "手札(2)"),
+                       El("button", (.35, .87, .35, .06), "閉じる")])
+    assert produce._interrupted_inventory_close(v)
+    frame = np.zeros((960, 540, 3), np.uint8)
+    assert pile_scan.grid_toggle(frame,v)
+    assert pile_scan.scroll_anchor(v,(540,960))
+    v.elements[3].text = "view-list"
+    assert road._confirmed_pile_list(v,0,16)

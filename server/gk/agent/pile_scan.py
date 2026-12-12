@@ -45,7 +45,7 @@ def scroll_anchor(view: View, size: tuple[int, int]) -> tuple[int, int]:
     """Inside the list, vertically between the title and the tabs and horizontally at the tab seam."""
     from gk.agent.actions import Failed
 
-    title = next((e for e in view.elements if norm(e.text).lstrip("口").startswith(("所持スキルカード", "所持Pアイテム"))), None)
+    title = next((e for e in view.elements if norm(e.text).lstrip("口").startswith(("所持スキルカード", "所持スキルカド", "所持Pアイテム"))), None)
     right = next((e for e in view.all("button") if norm(e.text).startswith("Pアイテム")), None)
     left = next((e for e in view.all("button") if norm(e.text).startswith("スキルカード(")), None)
     tab = right or left
@@ -78,7 +78,7 @@ def grid_toggle(frame: np.ndarray, view: View) -> tuple[int, int] | None:
     if icon := view_icon(view):
         cx, cy = icon.centre
         if (icon.text == "view-grid" and tab_count(view)
-                and any(norm(e.text).lstrip("口") == "所持スキルカード" for e in view.elements)
+                and any(norm(e.text).lstrip("口") in ("所持スキルカード", "所持スキルカド") for e in view.elements)
                 and tx + tw/2 < cx < tx + tw + th/2 and 0 < ty - cy < 3*th
                 and 0 < icon.box[2] < tw and 0 < icon.box[3] < th):
             return round(cx*w), round(cy*h)

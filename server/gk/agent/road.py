@@ -1537,7 +1537,7 @@ def _in_piles_grid_mode(v: View) -> bool:
 def _confirmed_pile_list(view: View, after: float, count: int | None) -> bool:
     """Require a newer read of the same inventory. Old helpers may only provide list rows."""
     if (view.ts <= after or view.dialog or (count and pile_scan.tab_count(view) != count)
-            or not any(norm(e.text).lstrip("口") == "所持スキルカード" for e in view.elements)):
+            or not any(norm(e.text).lstrip("口") in ("所持スキルカード", "所持スキルカド") for e in view.elements)):
         return False
     if icon := pile_scan.view_icon(view):
         return icon.text == "view-list"
@@ -1573,11 +1573,18 @@ async def read_piles(r: Run, names: list[str], item_names: list[str], *, plan: s
     tab_count = pile_scan.tab_count(v) or tab_count
     if _in_piles_grid_mode(v):
         toggle = pile_scan.grid_toggle(await r.frame(), v)
-        if toggle is None:
+        for _ in range(4):
+            if toggle is not None:
+                break
             settled = await r.scene(lambda fresh: fresh.ts > v.ts, "settled inventory grid", timeout=8)
-            if (not settled.dialog and _in_piles_grid_mode(settled) and settled.find("所持スキルカード")
-                    and tab_count and pile_scan.tab_count(settled) == tab_count):
-                v = settled
+            v = settled
+            if v.dialog or (icon := pile_scan.view_icon(v)) and icon.text == "view-list":
+                break
+            count = pile_scan.tab_count(v)
+            if (tab_count and count and tab_count != count):
+                break
+            if _in_piles_grid_mode(v) and v.find("所持スキルカード") and count:
+                tab_count = count
                 toggle = pile_scan.grid_toggle(await r.frame(), v)
         if toggle is None:
             raise Failed("inventory grid visible but no list toggle above the P-item tab")
@@ -2813,6 +2820,24 @@ def unchanged_unselected_hand(hud: dict, fresh: dict, meant: str) -> float | Non
         return None
     slots = [x for n, x in fresh["hand"] if resolve.card_key(n) == resolve.card_key(meant)]
     return slots[0] if len(slots) == 1 else None
+
+
+def settled_preview_decision(before: dict, first: dict, second: dict, meant: str) -> str | None:
+    """A delayed hit invalidates the ranking, not the selected card."""
+    if not before.get("lesson_dial") or before.get("score") is None:
+        return None
+    for row in (before, first, second):
+        if (not row.get("lesson_dial") or row.get("hand_partial") or row.get("select")
+                or not row.get("skip") or row.get("score") is None
+                or any(before.get(k) is None or row.get(k) != before[k]
+                       for k in ("turns_left", "hp", "genki"))
+                or [resolve.card_key(n) for n, _ in row["hand"]]
+                != [resolve.card_key(n) for n, _ in before["hand"]]):
+            return None
+    if (first["score"] != second["score"] or first["score"] < before["score"]
+            or not any(resolve.card_key(n) == resolve.card_key(meant) for n, _ in second["hand"])):
+        return None
+    return "replan" if first["score"] > before["score"] else "refuse"
 
 
 async def select_card(r: Run, x: float, meant: str, names: list[str]) -> tuple[str, str | None]:
@@ -4846,6 +4871,27 @@ async def play_battle(
                                 x = retry_x
                                 verdict, title = await select_card(r, x, meant, catalogue)
                                 lifts.append([round(x), title, verdict])
+                        if is_lesson and verdict == "unknown" and not title:
+                            # Only a known preview may be dismissed. An unseen change to the
+                            # hand, health or turn is never grounds for a second click.
+                            frame = await r.frame()
+                            if battle_targets.tooltip(frame) and battle_targets.selected_card(frame, x):
+                                await _deselect_lift(r)
+                                await nap(r, .35)
+                            first = await read_hud(r, names)
+                            second = await read_hud(r, names)
+                            outcome = settled_preview_decision(hud, first, second, meant)
+                            if outcome and not any(battle_targets.tooltip(h["frame"])
+                                                   or battle_targets.selected_card(h["frame"], None)
+                                                   for h in (first, second)):
+                                if outcome == "replan":
+                                    await r.step(f"{meant}: score settled at {second['score']}, re-ranking hand")
+                                else:
+                                    refused[meant] = "no preview after verified unchanged hand"
+                                    await r.step(f"{meant}: no preview, ranking remaining actions", "warn")
+                                await ahead.drop()
+                                ok = None
+                                break
                         if exact_lift and (verdict != "ok" or resolve.card_key(title or "") != resolve.card_key(meant)):
                             from gk.agent.actions import Failed
 
@@ -4907,14 +4953,6 @@ async def play_battle(
                                     "warn",
                                 )
                                 wrong_lifts += 1
-                                ok = None
-                                break
-                        if is_lesson and verdict == "unknown" and not title:
-                            check_hud = await read_hud(r, names)
-                            if (unchanged_unselected_hand(hud, check_hud, meant) is not None
-                                    and not battle_targets.tooltip(check_hud["frame"])):
-                                refused[meant] = "no preview after verified unchanged hand"
-                                await r.step(f"{meant}: no preview, ranking remaining actions", "warn")
                                 ok = None
                                 break
                         verified = verdict == "ok"
