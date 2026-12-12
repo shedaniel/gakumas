@@ -172,3 +172,16 @@ Keep the 25 known cards, W10 result, earlier lesson gains, drinks and final effe
 | Tracker sensitivity, textbook 709 | 1,386 / 955 / 2,419 | 15,996 | 81 (1.98%) |
 
 The paired Perfect comparison gained 0.90 percentage points (95% interval 0.61 to 1.19). Most of the gain comes from the assumed weaker opponents. It could disappear if trigger counts or scaling differ. Earlier cap losses, growth gains and the potential for a harder midterm are outside this comparison.
+
+## Second run midterm drink choice
+
+The solver used 初星ホエイプロテイン on turn seven. Its displayed value tied 大胆不敵+ at 2,557. In 768 paired replays, playing the card first gave identical outcomes and still spent both drinks before the midterm ended. Holding whey out of the midterm cost **82.69 modeled grade points** on average, with a paired standard error of 0.31. This is a simulation of one position. The live trace saved rounded rankings only.
+
+What could saving whey buy at finals? The comparison below fixes the 17-card opening deck and current Challenge counters. One row uses current stats, the other borrows a previous run’s pre-final stats as a sensitivity check. Each forecast compares final scores with and without whey, then discounts its contribution when better drinks could fill the three slots. All columns show estimated grade points.
+
+| Vo / Da / Vi | Before future rewards | With W12, W14, W16 lesson offers | Also taking W11 活動支給 |
+|---|---:|---:|---:|
+| 832 / 466 / 764 | 26.19 | 7.80 | 4.01 |
+| 1,361 / 928 / 2,422 | 51.52 | 16.69 | 11.37 |
+
+Three 32-deal batches used the same seeds across loadouts. The three-lesson estimates for whey ranged from 4.37 to 13.03 at current stats and 2.19 to 26.37 in the higher-stat scenario. Water was worth under 0.20 after the same offers. Each reward provides one choice from three. The second forecast models an ordinary W11 allowance reward. Neither assumes W13 outing or allowance rewards, W17 purchases, support events or future deck improvements. The forecast uses the final score curve and omits changes in placement bonuses. These estimates do not establish a universal drink policy. See [the decision audit](../docs/decision-policy.md#midterm-drink-carry-and-race-ties).
