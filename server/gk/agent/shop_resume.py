@@ -48,10 +48,15 @@ def _offers(v):
         if tile.tile_class not in ("card", "drink") or not tile.text:
             continue
         x, y, w, h = tile.box
-        prices = [e for e in v.all("button") if x <= e.centre[0] <= x + w
-                  and y+h <= e.centre[1] < y+1.5*h and re.fullmatch(r"P?\d+", norm(e.text))]
+        below = [e for e in v.elements if x <= e.centre[0] <= x + w
+                 and y+h <= e.centre[1] < y+1.5*h and e.kind in ("button", "text")]
+        prices = [e for e in below if e.kind == "button" and re.fullmatch(r"[P?]?\d+", norm(e.text))]
+        # OCR can separate the currency icon from both sale numbers. Require the
+        # matching P pill and a single price line directly underneath this tile.
+        if not prices and any(e.kind == "button" and norm(e.text) == "P" for e in below):
+            prices = [e for e in below if e.kind == "text" and norm(e.text).isdigit()]
         require(len(prices) == 1, "missing or ambiguous price for " + tile.text)
-        raw = norm(prices[0].text).removeprefix("P")
+        raw = norm(prices[0].text).lstrip("P?")
         if len(raw) > 3:
             # A sale label must supply one unambiguous before/after pair.
             split = [(int(raw[:i]), int(raw[i:])) for i in range(2, len(raw) - 1)
@@ -85,8 +90,8 @@ def price_restored_offers(key, v, cs):
         return False
     if not cards and not drinks or cs.is_tokubetsu_shido:
         return False
-    if any((c.name, c.price) not in key["cards"] for c in cards):
-        return False
+    # A faded upgrade marker never authorizes buying the base version.
+    cards = [c for c in cards if (c.name, c.price) in key["cards"]]
     if any((c.name, c.price) not in key["drinks"] for c in drinks):
         return False
     cs.cards, cs.drinks = cards, drinks
@@ -217,8 +222,15 @@ def validate_resume(data_dir: Path, target: p.ProduceState, name: str, views: tu
     now = time.time()
     require(before.ts < views[0].ts < views[1].ts <= now and max(target.started_at, now - 30) <= views[0].ts,
             "fresh shop observations required")
+    eligible = set(shop["cards"])
     for v in views:
-        require(shop_key(v) == shop, "shop or balance changed")
+        observed = shop_key(v)
+        # Every base identity, slot and price must still match. A missed +
+        # excludes just that card from consideration for the whole visit.
+        for (item, price), (expected, cost) in zip(observed["cards"], shop["cards"], strict=True):
+            require(price == cost and item in (expected, expected.removesuffix("+")), "shop card changed")
+        eligible.intersection_update(observed["cards"])
+        require({**observed, "cards": shop["cards"]} == shop, "shop or balance changed")
         held = p.extract_bottom_bar_drinks(v)
         require(not held or held == state.drinks, "held drinks changed")
     for key in ("campaign_origin", "midterm_result", "week", "weeks_to_exam", "weeks_remaining", "stats", "stat_weights", "stamina", "max_stamina",
@@ -226,4 +238,6 @@ def validate_resume(data_dir: Path, target: p.ProduceState, name: str, views: tu
                 "challenge_triggers", "school_weeks", "custom_cards", "rest_weeks", "consult_upgrade_count",
                 "consult_delete_count"):
         setattr(target, key, getattr(state, key))
+    target.restored_shop = {**shop, "cards": [card for card in shop["cards"] if card in eligible]}
+    evidence["excluded_cards"] = [name for name, cost in shop["cards"] if (name, cost) not in eligible]
     return evidence

@@ -6126,6 +6126,7 @@ def _resume_stopped_lesson(data_dir: Path, state: ProduceState, run_id: str, *, 
             previous.history.pop()
     # A failed verification on entry creates a segment with just the handoff.
     # Follow only consecutive matching segments back to an actual confirmed lesson.
+    windows = []
     for i, path in enumerate(recent):
         segment = previous if not i else ProduceState.from_dict(json.loads(path.read_text()))
         battle = segment.last_battle_spec or {}
@@ -6136,6 +6137,8 @@ def _resume_stopped_lesson(data_dir: Path, state: ProduceState, run_id: str, *, 
                 or segment.week != previous.week or battle.get("turn_type") != spec.get("turn_type")
                 or not produce_master.lesson_spec(segment.week)):
             return False
+        if previous.campaign_origin and previous.campaign_origin == segment.campaign_origin:
+            windows.append((segment.started_at, segment.updated_at))
         pending = _confirmed_lesson(segment)
         if pending:
             break
@@ -6151,7 +6154,7 @@ def _resume_stopped_lesson(data_dir: Path, state: ProduceState, run_id: str, *, 
     if reward is not None:
         state.stamina, state.drinks = previous.stamina, previous.drinks
         return True
-    state.resume_lesson = {**pending[1], "lesson_limit_up": spec.get("lesson_limit_up", 0),
+    state.resume_lesson = {**pending[1], "trace_windows": windows, "lesson_limit_up": spec.get("lesson_limit_up", 0),
                            "sp": bool(spec.get("sp") or pending[1].get("sp"))}
     # A later verification-only handoff may have misclassified the icon. Recover the
     # original selected subject's intro, never the current remaining/preview number.
@@ -6485,6 +6488,7 @@ async def _run_battle_handoff(
         call_kwargs["battle_spec"] = battle_spec
     # A produce run contains several independent battles. Only road.current_battle
     # may reattach a trace for an actual resume.
+    r.lesson_trace_windows = context.get("trace_windows") if eff_lesson and resumed else None
     r.road_trace = None
     battle_started = time.time()
     outcome = await road.play_battle(r, think, **call_kwargs)
@@ -7021,6 +7025,17 @@ async def _slot20_hook(
     return "slot20_written"
 
 
+def _interrupted_inventory_close(v: View) -> El | None:
+    """A lesson inventory is not a reward picker even when it includes 獲得ガイド."""
+    labels = [_clean(e.text) for e in v.elements]
+    if (v.dialog or not any(t.lstrip("口") == "所持スキルカード" for t in labels)
+            or not any(re.fullmatch(r"スキルカード\(\d+\)", t) for t in labels)
+            or "Pアイテム" not in labels or not any("手札" in t or "山札" in t for t in labels)):
+        return None
+    found = [e for e in v.all("button") if _clean(e.text) == "閉じる" and e.state != "dim"]
+    return found[0] if len(found) == 1 else None
+
+
 async def produce_play(r: Run) -> str:
     """Guarded state-machine loop driving a 定期公演『初』 produce run.
 
@@ -7068,11 +7083,23 @@ async def produce_play(r: Run) -> str:
             _align_poll_ts(r, first)
             first_view = await r.scene(lambda v: v.ts > first.ts, what="second independent shop observation")
             shop_evidence = shop_resume.validate_resume(data_dir, state, shop_id, (first, first_view))
-            state.restored_shop = shop_resume.shop_key(first_view)
         except (ValueError, OSError, KeyError, IndexError, TypeError, AttributeError) as exc:
             return f"stopped safely: shop verification failed ({exc})"
     elif lesson_id:
         first_view = await r.scene(what="verify interrupted lesson")
+        if _interrupted_inventory_close(first_view):
+            if not _resume_stopped_lesson(data_dir, state, lesson_id) or not state.campaign_origin:
+                return "stopped safely: no matching interrupted campaign for the inventory"
+            later = await r.scene(lambda v: v.ts > first_view.ts, what="verify open lesson inventory")
+            close = _interrupted_inventory_close(later)
+            if not close or later.ts <= first_view.ts:
+                return "stopped safely: inventory changed"
+            await guarded_tap(r, guard, later, close, "close verified interrupted lesson inventory",
+                              dry_run=dry_run, state=state, data_dir=data_dir)
+            if dry_run:
+                return "dry_run: verified open lesson inventory"
+            first_view = await r.scene(lambda v: inspect_produce_screen(v, guard=guard).kind == "lesson_or_exam",
+                                       what="underlying lesson after inventory")
         first_info = inspect_produce_screen(first_view, guard=guard)
         reward = first_view if first_info.kind == "popup_reward" and "stat_gain" in first_info.cues else None
         if reward is None and (first_info.kind != "lesson_or_exam" or not _parse_battle_mode(first_view, state)[0]):
@@ -7197,7 +7224,8 @@ async def produce_play(r: Run) -> str:
             if lesson_id and step_idx == 1:
                 event["resume_lesson"] = lesson_id
             if shop_id and step_idx == 1:
-                event["resume_shop"] = {"receipt": shop_id, "sources": shop_evidence["sources"]}
+                event["resume_shop"] = {"receipt": shop_id, "sources": shop_evidence["sources"],
+                                        "excluded_cards": shop_evidence["excluded_cards"]}
             if screen == "card_pick":
                 event["offer_deck"] = list(state.deck)
                 event["rerolls_left"] = report["parsed"].get("rerolls_left")

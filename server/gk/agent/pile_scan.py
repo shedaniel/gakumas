@@ -45,7 +45,7 @@ def scroll_anchor(view: View, size: tuple[int, int]) -> tuple[int, int]:
     """Inside the list, vertically between the title and the tabs and horizontally at the tab seam."""
     from gk.agent.actions import Failed
 
-    title = next((e for e in view.elements if norm(e.text).startswith(("所持スキルカード", "所持Pアイテム"))), None)
+    title = next((e for e in view.elements if norm(e.text).lstrip("口").startswith(("所持スキルカード", "所持Pアイテム"))), None)
     right = next((e for e in view.all("button") if norm(e.text).startswith("Pアイテム")), None)
     left = next((e for e in view.all("button") if norm(e.text).startswith("スキルカード(")), None)
     tab = right or left
@@ -63,6 +63,18 @@ def grid_toggle(frame: np.ndarray, view: View) -> tuple[int, int] | None:
         return None
     h, w = frame.shape[:2]
     tx, ty, tw, th = tab.box
+    # The grid icon is four little squares, often recognized as 品. The
+    # white button background can merge with a tile below it during glow.
+    if (any("所持スキルカード" in norm(e.text) for e in view.elements)
+            and any(norm(e.text).startswith("スキルカード(") for e in view.all("button"))):
+        controls = [e for e in view.all("button") if norm(e.text) == "品" and e.state != "dim"
+                    and tx < e.centre[0] < tx + tw and 0 < ty - e.centre[1] < 1.4 * th
+                    and e.box[2] < tw and e.box[3] < th]
+        if len(controls) == 1:
+            cx, cy = controls[0].centre
+            return round(cx*w), round(cy*h)
+        if len(controls) > 1:
+            return None
     _, _, boxes, _ = cv2.connectedComponentsWithStats((frame.min(axis=2) > 234).astype(np.uint8))
     hits = [(round(x + a/2), round(y + b/2)) for x, y, a, b, area in boxes[1:]
             if .16*tw < a/w < .34*tw and .36*th < b/h < .78*th and area > .54*a*b

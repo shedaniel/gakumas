@@ -12,7 +12,7 @@ DECK = ["本番前夜", "鮮やかに咲く花+", "幸せのおまじない+", "
 
 # The state-machine tests stub the click transport. Image-target tests exercise the real resolvers.
 def mock_card_transport(monkeypatch):
-    async def confirm(r, x):
+    async def confirm(r, x, meant):
         await r.poke(x, 748)
 
     async def clear(r):

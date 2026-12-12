@@ -435,6 +435,40 @@ def lesson_trace_fits(path: Path, now: int, total: int, spec: dict) -> bool:
         return False
 
 
+def dim_card_choices(v: View, frame: np.ndarray, hand: list[tuple[str, float]]) -> set[str]:
+    """Exclude only a label whose every copy is explicitly disabled on a fresh, playable HUD."""
+    row = lesson_boxes(frame).get("hand")
+    if not row or not battle_skip_button(v) or v.find("SELEC") or battle_targets.tooltip(frame):
+        return set()
+    _, top, _, height = row[:4]
+    blocked = set()
+    keys = Counter(resolve.card_key(n) for n, _ in hand)
+    for n, _ in hand:
+        key = resolve.card_key(n)
+        seen = [e for e in v.elements if e.kind in ("button", "text", "icon")
+                and top <= e.centre[1]*frame.shape[0] < top+height and resolve.card_key(e.text) == key]
+        if (len(seen) == keys[key] == len({e.centre for e in seen})
+                and all(e.state in ("dim", "disabled") for e in seen)):
+            blocked.add(n)
+    return blocked
+
+
+def aligned_hand_labels(view: View, frame_width: int, row: tuple, bands: list[float],
+                        labels: list[tuple[str, float]]) -> list[tuple[str, float]]:
+    """Ground each exact variant independently, since merged OCR can reverse the two labels."""
+    _, top, _, height = row[:4]
+    ordered = []
+    for band in bands:
+        matches = {resolve.card_key(e.text) for e in view.elements if e.kind in ("text", "icon", "button")
+                   and top <= e.centre[1] * row[4] < top + height
+                   and abs(e.centre[0]*frame_width - band) < height*.55 and e.text}
+        candidates = {n for n, _ in labels if resolve.card_key(n) in matches}
+        if len(candidates) != 1:
+            return []
+        ordered.append((candidates.pop(), band))
+    return ordered if Counter(n for n, _ in ordered) == Counter(n for n, _ in labels) else []
+
+
 async def _read_lesson_hud(r: Run, f: np.ndarray, names: list[str], spec: dict) -> dict:
     """A lesson has a count of turns left and a goal countdown, never ranking columns."""
     hud = dict(turns_left=None, mult=None, type=None, hp=None, genki=None, score=None,
@@ -475,12 +509,23 @@ async def _read_lesson_hud(r: Run, f: np.ndarray, names: list[str], spec: dict) 
     if not selected and labels and "hand" in regions:
         _, top, _, height = regions["hand"][:4]
         bands = card_bands(f, top + round(.43 * height), top + round(.94 * height))
-        # A dark 眠気 label can be invisible to the band detector. Anchor the other labels
-        # only when the matching band is unambiguous, preserving a dark card's OCR location.
-        for band in bands:
-            near = [i for i, (_, cx) in enumerate(labels) if abs(cx - band) < .65 * w]
-            if len(near) == 1:
-                labels[near[0]] = (labels[near[0]][0], band)
+        # An OCR line can be wider than the strip or even reverse card names.
+        # Re-read the full scene and match exact variants, never zip by counts.
+        if bands and len(bands) == len(labels):
+            by_band = [[n for n, cx in labels if abs(cx - band) < .65*w] for band in bands]
+            if all(len(pair) == 1 for pair in by_band) and Counter(pair[0] for pair in by_band) == Counter(
+                    n for n, _ in labels):
+                labels = [(pair[0], band) for pair, band in zip(by_band, bands)]
+            else:
+                raw = await asyncio.to_thread(r.service.reader, f)
+                labels = aligned_hand_labels(View.parse({"ts": time.time(), **raw}), f.shape[1],
+                                             (*regions["hand"][:4], f.shape[0]), bands, labels)
+        else:
+            # A dark 眠気 label can be invisible to the band detector.
+            for band in bands:
+                near = [i for i, (_, cx) in enumerate(labels) if abs(cx - band) < .65 * w]
+                if len(near) == 1:
+                    labels[near[0]] = (labels[near[0]][0], band)
     hud.update(turns_left=lesson_turn(f, regions, scalar("turn")), hp=None if selected else scalar("hp"),
                genki=None if selected else number(got["genki"]),
                hand=labels, select=selected, skip="SKIP" in text("skip"),
@@ -1425,6 +1470,11 @@ async def read_piles(r: Run, names: list[str], item_names: list[str], *, plan: s
     tab_count = pile_scan.tab_count(v) or tab_count
     if _in_piles_grid_mode(v):
         toggle = pile_scan.grid_toggle(await r.frame(), v)
+        if toggle is None:
+            settled = await r.scene(lambda fresh: fresh.ts > v.ts, "settled inventory grid", timeout=8)
+            if (not settled.dialog and _in_piles_grid_mode(settled) and settled.find("所持スキルカード")
+                    and tab_count and pile_scan.tab_count(settled) == tab_count):
+                toggle = pile_scan.grid_toggle(await r.frame(), settled)
         if toggle is None:
             raise Failed("inventory grid visible but no list toggle above the P-item tab")
         await r.poke(*toggle)
@@ -2406,10 +2456,39 @@ async def _card_motion(r: Run, x: float, *, drag_name: str | None = None) -> tup
     return (top + bottom) / 2, top - 1.5 * (bottom - top)
 
 
-async def _confirm_lift(r: Run, x: float) -> None:
+def selected_label(frame, view: View, x: float, meant: str) -> tuple[int, int] | None:
+    """Validate SELECT and the intended title together when the marker blends into the stage."""
+    panel = battle_targets.tooltip(frame)
+    bag = pile_scan.inventory_button(frame)
+    if not panel or not bag or view.dialog:
+        return None
+    left, top, width, height = panel
+    h, w = frame.shape[:2]
+    titles = [e for e in view.elements if resolve.card_key(e.text) == resolve.card_key(meant)
+              and left < e.centre[0]*w < left + width and top < e.centre[1]*h < top + .10*width]
+    labels = [e for e in view.elements if norm(e.text) == "SELECT"]
+    if len(titles) != 1 or len(labels) != 1:
+        return None
+    cx, cy = labels[0].centre
+    if abs(cx*w-x) >= .15*width or not .09*width < bag[1]-cy*h < .22*width or cy*h <= top + height:
+        return None
+    return round(cx*w), round((top + height + cy*h)/2)
+
+
+async def _confirm_lift(r: Run, x: float, meant: str = "") -> None:
     from gk.agent.actions import Failed
 
     target = battle_targets.selected_card(await r.frame(), x)
+    for _ in range(3):
+        if target:
+            break
+        await nap(r, 0.12)
+        target = battle_targets.selected_card(await r.frame(), x)
+    if not target and meant:
+        f = await r.frame()
+        ts = time.time()
+        view = View.parse({"ts": ts, **await asyncio.to_thread(r.service.reader, f)})
+        target = selected_label(f, view, x, meant)
     if not target:
         raise Failed("cannot confirm the selected card marker and detail panel")
     await r.poke(*target)
@@ -2453,6 +2532,10 @@ def lift_verdict(title: str | None, meant: str, names: list[str]) -> str:
     deck) or "unknown" (no read, no deck name, or only a + apart: the two are taken as one, as before)."""
     if not title:
         return "unknown"
+    # OCR may drop a leading stroke in the short hand label. Only use explicit
+    # master aliases, keeping upgrade levels distinct and no fuzzy fallback here.
+    if resolve.card_key(title) == resolve.card_key(meant):
+        return "ok"
     got, score = best_name(title, names)
     if got is None:
         return "unknown"
@@ -2505,6 +2588,31 @@ def record_verified_slot(
     """Remember a tooltip-verified `(x, card_name)` for the current turn, replacing any prior entry near `x`."""
     verified_slots[:] = [(vx, vn) for vx, vn in verified_slots if abs(vx - x) > tol]
     verified_slots.append((float(x), card_name))
+
+
+def record_lift_observation(r: Run, f, payload: dict, meant: str, x: float) -> None:
+    """Preserve the failed preview itself, before any further input or animation."""
+    if not getattr(r, "road_produce", False) or not getattr(r, "road_trace", None):
+        return
+    try:
+        path = r.service.cfg.data / "road" / "traces" / Path(r.road_trace).name
+        stem = path.stem + f".lift-{time.time_ns()}"
+        path.with_name(stem + ".json").write_text(json.dumps(
+            {"meant": meant, "slot_x": x, "scene": payload}, ensure_ascii=False))
+        cv2.imwrite(str(path.with_name(stem + ".jpg")), f)
+        log.info("saved unverified preview %s", stem)
+    except (OSError, TypeError, cv2.error):
+        log.warning("cannot save preview evidence", exc_info=True)
+
+
+def unchanged_unselected_hand(hud: dict, fresh: dict, meant: str) -> float | None:
+    """After a swallowed preview request, re-find the same card in a fresh unchanged lesson."""
+    if (not fresh.get("lesson_dial") or fresh.get("select") or not fresh.get("skip")
+            or any(hud.get(k) is None or hud[k] != fresh.get(k) for k in ("turns_left", "hp", "score", "genki"))
+            or [resolve.card_key(n) for n, _ in fresh["hand"]] != [resolve.card_key(n) for n, _ in hud["hand"]]):
+        return None
+    slots = [x for n, x in fresh["hand"] if resolve.card_key(n) == resolve.card_key(meant)]
+    return slots[0] if len(slots) == 1 else None
 
 
 async def select_card(r: Run, x: float, meant: str, names: list[str]) -> tuple[str, str | None]:
@@ -3605,6 +3713,48 @@ async def _lesson_drink_reserve(r: Run, battle_spec: dict, config: dict, s: sim.
     await r.step(f"drink forecast: {json.dumps(reserve, ensure_ascii=False)}")
 
 
+def cached_lesson_opening(r: Run, hud: dict, spec: dict) -> dict | None:
+    """Reuse the battle-local opening, never a permanent inventory or an input plan."""
+    windows = getattr(r, "lesson_trace_windows", None)
+    if not windows or not hud.get("lesson_dial") or hud.get("select") or not hud.get("hand"):
+        return None
+    try:
+        cur = current_battle(r)
+        if (cur["idol"] != r.args["idol"] or cur["stage_key"] != "produce-lesson"
+                or Path(cur["trace"]).name != cur["trace"]):
+            return None
+        path = r.service.cfg.data / "road" / "traces" / cur["trace"]
+        now = lesson_position(hud["turns_left"], spec["turns"])
+        if now <= 1 or not lesson_trace_fits(path, now, spec["turns"], spec):
+            return None
+        cfg = json.loads(traces.snapshot_path(path).read_text())
+        rows, _ = traces.read_file(path)
+        report = cfg["deck_read"]
+        if (cfg["idol"] != cur["idol"] or cfg["stage_key"] != cur["stage_key"]
+                or cfg["turns"] != [spec["turn_type"]] * spec["turns"]
+                or not any(a <= cfg["saved"] <= rows[0]["t"] <= b for a, b in windows)
+                or not any(a <= rows[-1]["t"] <= b for a, b in windows)
+                or not report["opening"] or report["source"] != "piles" or report["turn_at_scan"] != 1):
+            return None
+        deck = cfg["deck"]
+        zones = report["zones"]
+        counts = {z: len(zones[z]) for z in pile_scan.ZONES}
+        if (deck != [c for z in pile_scan.ZONES for c in zones[z]]
+                or report["tab_count"] != len(deck) or report["counts"] != counts
+                or (not report["complete"] and sum(
+                    p["counts"] == p["observed"] == counts and p["tab_count"] == len(deck)
+                    for p in report["passes"]) < 2)):
+            return None
+        after = rows[-1]["sim_after"]
+        if (rows[-1]["turn"] + int(after["plays_left"] == 0 or rows[-1].get("play") == "SKIP") != now or after["stamina"] != hud["hp"]
+                or after["score"] != hud["score"] or after["genki"] != hud["genki"]
+                or Counter(resolve.card_key(n) for n, _ in hud["hand"]) - Counter(map(resolve.card_key, deck))):
+            return None
+        return cfg
+    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        return None
+
+
 async def play_battle(
     r: Run,
     budget: float = 2.0,
@@ -3636,13 +3786,19 @@ async def play_battle(
     hud = await wait_ready(r, catalogue)
     opening_hud = hud
     plan = battle_plan(battle_spec)
-    piles = await read_piles(r, catalogue, item_names, **({"plan": plan} if plan else {}))
+    cached = cached_lesson_opening(r, hud, battle_spec) if is_lesson and battle_spec else None
+    if cached:
+        opening = cached["deck_read"]
+        piles = {**opening["zones"], "counts": opening["counts"], "deck_read": dict(opening)}
+        await r.step("lesson resume: matching opening trace and HUD, reusing battle inventory")
+    else:
+        piles = await read_piles(r, catalogue, item_names, **({"plan": plan} if plan else {}))
     deck = [n for p in ("手札", "山札", "捨札", "除外") for n in piles[p]]
     deck_read = piles.get("deck_read") or {}
     want = deck_read.get("tab_count") or sum(piles["counts"].values()) or None
     await r.step(f"deck {len(deck)}/{want}: {', '.join(deck)}")
-    deck_read["source"] = "piles"
-    if not deck_read.get("complete"):
+    deck_read["source"] = "opening_trace" if cached else "piles"
+    if not cached and not deck_read.get("complete"):
         tracked = (battle_spec or {}).get("deck") or []
         if want is None or len(tracked) <= want:
             deck, deck_note = deck_with_spec_fallback(deck, battle_spec)
@@ -3652,7 +3808,7 @@ async def play_battle(
         if deck_read.get("passes"):
             await r.step(f"partial pile read: {deck_read['observed']}, headers {piles['counts']}, "
                          f"using {deck_read['source']}", "warn")
-    custom_lines = await read_customs(r, piles, deck, zukan)
+    custom_lines = cached["custom"] if cached else await read_customs(r, piles, deck, zukan)
     for note in record_customs(r, custom_lines, deck):
         await r.step(f"memory catalogue: {note}")
     items = piles.get("items", {})
@@ -3837,7 +3993,7 @@ async def play_battle(
         **({"stage_key": stage_key} if stage_key.startswith("produce-") else {}),
         "stamina": hp, "pass_rank": sched["pass_rank"], "from_turn": now,
         "mults": stg["mults"], "turns": types,
-        "events": {str(k): v for k, v in events.items()}, "items": list(items.values()),
+        "events": {str(k): v for k, v in events.items()}, "items": cached["items"] if cached else list(items.values()),
         "events_setup": {str(k): v for k, v in setup.items()},  # read off the setup's 応援/トラブル icons
         "rivals_seen": seen,  # the others' final Pt on each result of this stage (result_scores)
         "target": read_target,  # beats the rival at the wanted rank in every result seen; None before one
@@ -4229,6 +4385,13 @@ async def play_battle(
                 await settle_task(screen)
                 raise
             took = time.perf_counter() - t0
+            if (is_lesson and hud.get("lesson_dial") and hud.get("frame") is not None
+                    and (len(set(n for n, _ in hand)) < len(hand)
+                         or any(getattr(m.s.cards[i], "card_type", None) == "trouble" for i in m.s.hand))):
+                raw = await asyncio.to_thread(r.service.reader, hud["frame"])
+                visible = View.parse({"ts": time.time(), **raw})
+                for n in dim_card_choices(visible, hud["frame"], hand):
+                    refused[n] = "all matching labels are dim on the current hand"
             if refused and (gone := drop_refused(m.s, stats, refused)):
                 await r.step("refused by the game, searched without: " + ", ".join(
                     f"{n} ({refused[n]})" for n in gone), "warn")
@@ -4320,6 +4483,22 @@ async def play_battle(
                         meant = m.s.cards[a].name
                         verdict, title = await select_card(r, x, meant, catalogue)
                         lifts.append([round(x), title, verdict])
+                        if is_lesson and verdict == "unknown":
+                            fresh_hud = await read_hud(r, names)
+                            frame = fresh_hud["frame"]
+                            raw = {"ts": time.time(), **await asyncio.to_thread(r.service.reader, frame)}
+                            record_lift_observation(r, frame, raw, meant, x)
+                            view = View.parse(raw)
+                            retry_x = unchanged_unselected_hand(hud, fresh_hud, meant)
+                            if selected_label(frame, view, x, meant):
+                                title, verdict = meant, "ok"
+                                lifts.append([round(x), title, verdict])
+                            elif (not title and retry_x is not None and not view.dialog
+                                  and not view.find("SELEC") and not battle_targets.tooltip(frame)
+                                  and not battle_targets.selected_card(frame, None)):
+                                x = retry_x
+                                verdict, title = await select_card(r, x, meant, catalogue)
+                                lifts.append([round(x), title, verdict])
                         if verdict == "wrong":
                             await _deselect_lift(r)
                             await nap(r, 0.4)
@@ -4379,12 +4558,20 @@ async def play_battle(
                                 wrong_lifts += 1
                                 ok = None
                                 break
+                        if is_lesson and verdict == "unknown" and not title:
+                            check_hud = await read_hud(r, names)
+                            if (unchanged_unselected_hand(hud, check_hud, meant) is not None
+                                    and not battle_targets.tooltip(check_hud["frame"])):
+                                refused[meant] = "no preview after verified unchanged hand"
+                                await r.step(f"{meant}: no preview, ranking remaining actions", "warn")
+                                ok = None
+                                break
                         verified = verdict == "ok"
                         if not verified:
                             from gk.agent.actions import Failed
 
                             raise Failed(f"unverified card title for {meant}: {title!r}")
-                        await _confirm_lift(r, x)
+                        await _confirm_lift(r, x, meant)
                     if attempt:
                         await nap(r, 0.4)
                         if why := await read_refusal(r):
