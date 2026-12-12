@@ -309,6 +309,12 @@ def compile_master(master_cards: list[dict], master_items: list[dict], zukan: di
         if zn not in zukan_matched_items and zn not in items:
             items[zn] = compile_item(ze)
     _link_aliases(cards, {mc["name"] for mc in master_cards})
+    # OCR aliases inherit the master's actual search constraint. An SSR
+    # having a one-copy deck limit is not sufficient to identify a signature.
+    signatures = {c["name"] for c in master_cards if c.get("search_tag") == "idol-unique"}
+    for name, rule in cards.items():
+        if rule.get("alias_of", name) in signatures:
+            rule["search_tag"] = "idol-unique"
     _link_aliases(items, {mi["name"] for mi in non_tower})
     return cards, items
 
@@ -374,11 +380,16 @@ def compile_custom(name: str, lines, db: dict | None = None) -> dict:
             "stamina": v.get("stamina", 0), "force_stamina": v.get("force_stamina", 0),
             "cost": v.get("cost"), "flags": v.get("flags") or [], "lines": v.get("lines") or [],
         }
-        return compile_card(master_card_entry(mc, base.get("icon")))
+        result = compile_card(master_card_entry(mc, base.get("icon")))
+        if base.get("search_tag") == "idol-unique":
+            result["search_tag"] = "idol-unique"
+        return result
 
     base = all_db.get(name) or {}
     lines, meta, missing = lines_of(lines, list(base.get("source_text") or []))
     d = compile_card(_entry_from_rule(name, base, lines, meta))
+    if base.get("search_tag") == "idol-unique":
+        d["search_tag"] = "idol-unique"
     if missing:
         d["status"] = "partial"
         d["custom_missing"] = missing

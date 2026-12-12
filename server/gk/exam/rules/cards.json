@@ -3006,7 +3006,8 @@
   ],
   "rule_text": "cost 5\nonce, unique\non use: score 17",
   "source_text": ["パラメータ+17"],
-  "status": "ok"
+  "status": "ok",
+  "search_tag": "idol-unique"
  },
  "新進気鋭+": {
   "plan": "センス",
@@ -3023,7 +3024,8 @@
   "rule_text": "cost 5\nonce, unique\non use: score 25",
   "source_text": ["パラメータ+25"],
   "status": "ok",
-  "icon": "icons/card/0555.png"
+  "icon": "icons/card/0555.png",
+  "search_tag": "idol-unique"
  },
  "新進気銳+": {
   "plan": "センス",
@@ -3041,7 +3043,8 @@
   "source_text": ["パラメータ+25"],
   "status": "ok",
   "icon": "icons/card/0555.png",
-  "alias_of": "新進気鋭+"
+  "alias_of": "新進気鋭+",
+  "search_tag": "idol-unique"
  },
  "意地っ張り": {
   "plan": "センス",
@@ -3059,7 +3062,8 @@
   "rule_text": "cost 6\nonce, unique\non use: score 7; gain focus +3",
   "source_text": ["パラメータ+7", "集中+3"],
   "status": "ok",
-  "icon": "icons/card/0093.png"
+  "icon": "icons/card/0093.png",
+  "search_tag": "idol-unique"
  },
  "意地っ張り+": {
   "plan": "センス",
@@ -3077,7 +3081,8 @@
   "rule_text": "cost 6\nonce, unique\non use: score 7; gain focus +5",
   "source_text": ["パラメータ+7", "集中+5"],
   "status": "ok",
-  "icon": "icons/card/0556.png"
+  "icon": "icons/card/0556.png",
+  "search_tag": "idol-unique"
  },
  "リトル・プリンス": {
   "plan": "センス",
@@ -3095,7 +3100,8 @@
   "rule_text": "cost 3\nonce, unique\non use: score 8; if good>0: score 3",
   "source_text": ["パラメータ+8", "好調状態の場合、パラメータ+3"],
   "status": "ok",
-  "icon": "icons/card/0094.png"
+  "icon": "icons/card/0094.png",
+  "search_tag": "idol-unique"
  },
  "リトル・プリンス+": {
   "plan": "センス",
@@ -3113,7 +3119,8 @@
   "rule_text": "cost 3\nonce, unique\non use: score 13; if good>0: score 5",
   "source_text": ["パラメータ+13", "好調状態の場合、パラメータ+5"],
   "status": "ok",
-  "icon": "icons/card/0557.png"
+  "icon": "icons/card/0557.png",
+  "search_tag": "idol-unique"
  },
  "包容力": {
   "plan": "センス",
@@ -3132,7 +3139,8 @@
   "rule_text": "cost 0\nonce, unique\non use: score 2; gain genki +1; heal 2",
   "source_text": ["パラメータ+2", "元気+1", "体力回復2"],
   "status": "ok",
-  "icon": "icons/card/0095.png"
+  "icon": "icons/card/0095.png",
+  "search_tag": "idol-unique"
  },
  "包容力+": {
   "plan": "センス",
@@ -3151,7 +3159,8 @@
   "rule_text": "cost 0\nonce, unique\non use: score 3; gain genki +4; heal 2",
   "source_text": ["パラメータ+3", "元気+4", "体力回復2"],
   "status": "ok",
-  "icon": "icons/card/0558.png"
+  "icon": "icons/card/0558.png",
+  "search_tag": "idol-unique"
  },
  "フレンドリー": {
   "plan": "センス",
@@ -3169,7 +3178,8 @@
   "rule_text": "cost 6\nonce, unique\non use: score 10; if focus>=6: score 10",
   "source_text": ["パラメータ+10", "集中が6以上の場合、パラメータ+10"],
   "status": "ok",
-  "icon": "icons/card/0096.png"
+  "icon": "icons/card/0096.png",
+  "search_tag": "idol-unique"
  },
  "フレンドリー+": {
   "plan": "センス",
@@ -3186,7 +3196,8 @@
   "rule_text": "cost 6\nonce, unique\non use: score 12x2",
   "source_text": ["パラメータ+12（2回）"],
   "status": "ok",
-  "icon": "icons/card/0559.png"
+  "icon": "icons/card/0559.png",
+  "search_tag": "idol-unique"
  },
  "初めてのご褒美": {
   "plan": "センス",
@@ -3204,7 +3215,8 @@
   "rule_text": "cost 4\nonce, unique\non use: gain good +3; gain perfect +2",
   "source_text": ["好調3ターン", "絶好調2ターン"],
   "status": "ok",
-  "icon": "icons/card/0097.png"
+  "icon": "icons/card/0097.png",
+  "search_tag": "idol-unique"
  },
  "初めてのご褒美+": {
   "plan": "センス",
@@ -3222,7 +3234,8 @@
   "rule_text": "cost 4\nonce, unique\non use: gain good +4; gain perfect +3",
   "source_text": ["好調4ターン", "絶好調3ターン"],
   "status": "ok",
-  "icon": "icons/card/0560.png"
+  "icon": "icons/card/0560.png",
+  "search_tag": "idol-unique"
  },
  "初めての地平": {
   "plan": "センス",
@@ -3239,7 +3252,8 @@
   "rule_text": "cost 2\nonce, unique\non use: score 200% of good",
   "source_text": ["好調の200%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0098.png"
+  "icon": "icons/card/0098.png",
+  "search_tag": "idol-unique"
  },
  "初めての地平+": {
   "plan": "センス",
@@ -3256,7 +3270,8 @@
   "rule_text": "cost 2\nonce, unique\non use: score 250% of good",
   "source_text": ["好調の250%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0561.png"
+  "icon": "icons/card/0561.png",
+  "search_tag": "idol-unique"
  },
  "初めての色": {
   "plan": "センス",
@@ -3274,7 +3289,8 @@
   "rule_text": "cost 2\nonce, unique\non use: gain genki +5; gain perfect +2",
   "source_text": ["元気+5", "絶好調2ターン"],
   "status": "ok",
-  "icon": "icons/card/0099.png"
+  "icon": "icons/card/0099.png",
+  "search_tag": "idol-unique"
  },
  "初めての色+": {
   "plan": "センス",
@@ -3292,7 +3308,8 @@
   "rule_text": "cost 2\nonce, unique\non use: gain genki +5; gain perfect +3",
   "source_text": ["元気+5", "絶好調3ターン"],
   "status": "ok",
-  "icon": "icons/card/0562.png"
+  "icon": "icons/card/0562.png",
+  "search_tag": "idol-unique"
  },
  "初めてのたのしみ": {
   "plan": "センス",
@@ -3310,7 +3327,8 @@
   "rule_text": "cost 3\nonce, unique\non use: score 6 (focus x1.5); if stamina<=50%: gain genki +4",
   "source_text": ["パラメータ+6（集中効果を1.5倍適用）", "体力が50%以下の場合、元気+4"],
   "status": "ok",
-  "icon": "icons/card/0100.png"
+  "icon": "icons/card/0100.png",
+  "search_tag": "idol-unique"
  },
  "初めてのたのしみ+": {
   "plan": "センス",
@@ -3328,7 +3346,8 @@
   "rule_text": "cost 3\nonce, unique\non use: score 8 (focus x2); if stamina<=50%: gain genki +7",
   "source_text": ["パラメータ+8（集中効果を2倍適用）", "体力が50%以下の場合、元気+7"],
   "status": "ok",
-  "icon": "icons/card/0563.png"
+  "icon": "icons/card/0563.png",
+  "search_tag": "idol-unique"
  },
  "初めての神降臨": {
   "plan": "センス",
@@ -3346,7 +3365,8 @@
   "rule_text": "cost 2\nonce, unique\non use: gain focus +2; gain good +2",
   "source_text": ["集中+2", "好調2ターン"],
   "status": "ok",
-  "icon": "icons/card/0101.png"
+  "icon": "icons/card/0101.png",
+  "search_tag": "idol-unique"
  },
  "初めての神降臨+": {
   "plan": "センス",
@@ -3364,7 +3384,8 @@
   "rule_text": "cost 1\nonce, unique\non use: gain focus +2; gain good +3",
   "source_text": ["集中+2", "好調3ターン"],
   "status": "ok",
-  "icon": "icons/card/0564.png"
+  "icon": "icons/card/0564.png",
+  "search_tag": "idol-unique"
  },
  "一途な従者": {
   "plan": "センス",
@@ -3382,7 +3403,8 @@
   "rule_text": "cost 5\nonce, unique\non use: score 3; next turn at turn end: score 3x2",
   "source_text": ["パラメータ+3", "次のターンのターン終了時、パラメータ+3（2回）"],
   "status": "ok",
-  "icon": "icons/card/0102.png"
+  "icon": "icons/card/0102.png",
+  "search_tag": "idol-unique"
  },
  "一途な従者+": {
   "plan": "センス",
@@ -3400,7 +3422,8 @@
   "rule_text": "cost 2\nonce, unique\non use: score 3; next turn at turn end: score 3x2",
   "source_text": ["パラメータ+3", "次のターンのターン終了時、パラメータ+3（2回）"],
   "status": "ok",
-  "icon": "icons/card/0565.png"
+  "icon": "icons/card/0565.png",
+  "search_tag": "idol-unique"
  },
  "途な従者+": {
   "plan": "センス",
@@ -3419,7 +3442,8 @@
   "source_text": ["パラメータ+3", "次のターンのターン終了時、パラメータ+3（2回）"],
   "status": "ok",
   "icon": "icons/card/0565.png",
-  "alias_of": "一途な従者+"
+  "alias_of": "一途な従者+",
+  "search_tag": "idol-unique"
  },
  "好きを集める一番星": {
   "plan": "センス",
@@ -3509,7 +3533,8 @@
   "rule_text": "cost 6\nonce, unique\non use: score 18; gain good +3",
   "source_text": ["パラメータ+18", "好調3ターン"],
   "status": "ok",
-  "icon": "icons/card/0196.png"
+  "icon": "icons/card/0196.png",
+  "search_tag": "idol-unique"
  },
  "番は譲らない": {
   "plan": "センス",
@@ -3528,7 +3553,8 @@
   "source_text": ["パラメータ+18", "好調3ターン"],
   "status": "ok",
   "icon": "icons/card/0196.png",
-  "alias_of": "一番は譲らない"
+  "alias_of": "一番は譲らない",
+  "search_tag": "idol-unique"
  },
  "一番は譲らない+": {
   "plan": "センス",
@@ -3546,7 +3572,8 @@
   "rule_text": "cost 6\nonce, unique\non use: score 26; gain good +4",
   "source_text": ["パラメータ+26", "好調4ターン"],
   "status": "ok",
-  "icon": "icons/card/0659.png"
+  "icon": "icons/card/0659.png",
+  "search_tag": "idol-unique"
  },
  "番は譲らない+": {
   "plan": "センス",
@@ -3565,7 +3592,8 @@
   "source_text": ["パラメータ+26", "好調4ターン"],
   "status": "ok",
   "icon": "icons/card/0659.png",
-  "alias_of": "一番は譲らない+"
+  "alias_of": "一番は譲らない+",
+  "search_tag": "idol-unique"
  },
  "ローン・ウルフ": {
   "plan": "センス",
@@ -3583,7 +3611,8 @@
   "rule_text": "cost 5\nonce, unique\non use: score 12; if focus>=3: score 12",
   "source_text": ["パラメータ+12", "集中が3以上の場合、パラメータ+12"],
   "status": "ok",
-  "icon": "icons/card/0197.png"
+  "icon": "icons/card/0197.png",
+  "search_tag": "idol-unique"
  },
  "ローン・ウルフ+": {
   "plan": "センス",
@@ -3601,7 +3630,8 @@
   "rule_text": "cost 2\nonce, unique\non use: score 12; if focus>=3: score 12",
   "source_text": ["パラメータ+12", "集中が3以上の場合、パラメータ+12"],
   "status": "ok",
-  "icon": "icons/card/0660.png"
+  "icon": "icons/card/0660.png",
+  "search_tag": "idol-unique"
  },
  "らしさ": {
   "plan": "センス",
@@ -3619,7 +3649,8 @@
   "rule_text": "cost 0\nonce, unique\non use: score 4; if good>0: gain focus +3",
   "source_text": ["パラメータ+4", "好調状態の場合、集中+3"],
   "status": "ok",
-  "icon": "icons/card/0198.png"
+  "icon": "icons/card/0198.png",
+  "search_tag": "idol-unique"
  },
  "らしさ+": {
   "plan": "センス",
@@ -3637,7 +3668,8 @@
   "rule_text": "cost 0\nonce, unique\non use: score 6; if good>0: gain focus +4",
   "source_text": ["パラメータ+6", "好調状態の場合、集中+4"],
   "status": "ok",
-  "icon": "icons/card/0661.png"
+  "icon": "icons/card/0661.png",
+  "search_tag": "idol-unique"
  },
  "寄り添う気持ち": {
   "plan": "センス",
@@ -3655,7 +3687,8 @@
   "rule_text": "cost 6\nonce, unique\non use: gain genki +10; gain focus +4",
   "source_text": ["元気+10", "集中+4"],
   "status": "ok",
-  "icon": "icons/card/0199.png"
+  "icon": "icons/card/0199.png",
+  "search_tag": "idol-unique"
  },
  "寄り添う気持ち+": {
   "plan": "センス",
@@ -3673,7 +3706,8 @@
   "rule_text": "cost 5\nonce, unique\non use: gain genki +12; gain focus +5",
   "source_text": ["元気+12", "集中+5"],
   "status": "ok",
-  "icon": "icons/card/0662.png"
+  "icon": "icons/card/0662.png",
+  "search_tag": "idol-unique"
  },
  "勇気の一歩": {
   "plan": "センス",
@@ -3690,7 +3724,8 @@
   "rule_text": "cost 3\nonce, unique\non use: score 17 (focus x2)",
   "source_text": ["パラメータ+17（集中効果を2倍適用）"],
   "status": "ok",
-  "icon": "icons/card/0200.png"
+  "icon": "icons/card/0200.png",
+  "search_tag": "idol-unique"
  },
  "勇気の一歩+": {
   "plan": "センス",
@@ -3707,7 +3742,8 @@
   "rule_text": "cost 3\nonce, unique\non use: score 24 (focus x2.5)",
   "source_text": ["パラメータ+24（集中効果を2.5倍適用）"],
   "status": "ok",
-  "icon": "icons/card/0663.png"
+  "icon": "icons/card/0663.png",
+  "search_tag": "idol-unique"
  },
  "忠義を胸に": {
   "plan": "センス",
@@ -3726,7 +3762,8 @@
   "rule_text": "cost 4\nonce, unique\non use: gain good +4; gain focus +1; gain perfect +1",
   "source_text": ["好調4ターン", "集中+1", "絶好調1ターン"],
   "status": "ok",
-  "icon": "icons/card/0201.png"
+  "icon": "icons/card/0201.png",
+  "search_tag": "idol-unique"
  },
  "忠義を胸に+": {
   "plan": "センス",
@@ -3745,7 +3782,8 @@
   "rule_text": "cost 1\nonce, unique\non use: gain good +4; gain focus +1; gain perfect +1",
   "source_text": ["好調4ターン", "集中+1", "絶好調1ターン"],
   "status": "ok",
-  "icon": "icons/card/0664.png"
+  "icon": "icons/card/0664.png",
+  "search_tag": "idol-unique"
  },
  "絶対に負けない": {
   "plan": "センス",
@@ -3762,7 +3800,8 @@
   "rule_text": "cost 6\nonce, unique\non use: score 34",
   "source_text": ["パラメータ+34"],
   "status": "ok",
-  "icon": "icons/card/0272.png"
+  "icon": "icons/card/0272.png",
+  "search_tag": "idol-unique"
  },
  "絶対に負けない+": {
   "plan": "センス",
@@ -3779,7 +3818,8 @@
   "rule_text": "cost 6\nonce, unique\non use: score 48",
   "source_text": ["パラメータ+48"],
   "status": "ok",
-  "icon": "icons/card/0735.png"
+  "icon": "icons/card/0735.png",
+  "search_tag": "idol-unique"
  },
  "それぞれの道": {
   "plan": "センス",
@@ -3797,7 +3837,8 @@
   "rule_text": "cost 7\nonce, unique\non use: score 14; gain focus +5",
   "source_text": ["パラメータ+14", "集中+5"],
   "status": "ok",
-  "icon": "icons/card/0273.png"
+  "icon": "icons/card/0273.png",
+  "search_tag": "idol-unique"
  },
  "それぞれの道+": {
   "plan": "センス",
@@ -3815,7 +3856,8 @@
   "rule_text": "cost 4\nonce, unique\non use: score 15; gain focus +5",
   "source_text": ["パラメータ+15", "集中+5"],
   "status": "ok",
-  "icon": "icons/card/0736.png"
+  "icon": "icons/card/0736.png",
+  "search_tag": "idol-unique"
  },
  "盛装の華形": {
   "plan": "センス",
@@ -3833,7 +3875,8 @@
   "rule_text": "cost 5\nonce, unique\non use: score 12; if good>0: score 14",
   "source_text": ["パラメータ+12", "好調状態の場合、パラメータ+14"],
   "status": "ok",
-  "icon": "icons/card/0274.png"
+  "icon": "icons/card/0274.png",
+  "search_tag": "idol-unique"
  },
  "盛装の華形+": {
   "plan": "センス",
@@ -3851,7 +3894,8 @@
   "rule_text": "cost 5\nonce, unique\non use: score 18; if good>0: score 20",
   "source_text": ["パラメータ+18", "好調状態の場合、パラメータ+20"],
   "status": "ok",
-  "icon": "icons/card/0737.png"
+  "icon": "icons/card/0737.png",
+  "search_tag": "idol-unique"
  },
  "距離感": {
   "plan": "センス",
@@ -3869,7 +3913,8 @@
   "rule_text": "cost 4\nonce, unique\non use: gain focus +4; heal 4",
   "source_text": ["集中+4", "体力回復4"],
   "status": "ok",
-  "icon": "icons/card/0275.png"
+  "icon": "icons/card/0275.png",
+  "search_tag": "idol-unique"
  },
  "距離感+": {
   "plan": "センス",
@@ -3887,7 +3932,8 @@
   "rule_text": "cost 3\nonce, unique\non use: gain focus +5; heal 5",
   "source_text": ["集中+5", "体力回復5"],
   "status": "ok",
-  "icon": "icons/card/0738.png"
+  "icon": "icons/card/0738.png",
+  "search_tag": "idol-unique"
  },
  "ワンモアステップ": {
   "plan": "センス",
@@ -3905,7 +3951,8 @@
   "rule_text": "cost 4\nonce, unique\non use: score 7x2; if focus>=6: score 7",
   "source_text": ["パラメータ+7（2回）", "集中が6以上の場合、パラメータ+7"],
   "status": "ok",
-  "icon": "icons/card/0276.png"
+  "icon": "icons/card/0276.png",
+  "search_tag": "idol-unique"
  },
  "ワンモアステップ+": {
   "plan": "センス",
@@ -3923,7 +3970,8 @@
   "rule_text": "cost 3\nonce, unique\non use: score 9x2; if focus>=6: score 9",
   "source_text": ["パラメータ+9（2回）", "集中が6以上の場合、パラメータ+9"],
   "status": "ok",
-  "icon": "icons/card/0739.png"
+  "icon": "icons/card/0739.png",
+  "search_tag": "idol-unique"
  },
  "アドレナリン全開": {
   "plan": "センス",
@@ -3941,7 +3989,8 @@
   "rule_text": "cost 4\nonce, unique\non use: gain good +3; gain perfect +4",
   "source_text": ["好調3ターン", "絶好調4ターン"],
   "status": "ok",
-  "icon": "icons/card/0277.png"
+  "icon": "icons/card/0277.png",
+  "search_tag": "idol-unique"
  },
  "アドレナリン全開+": {
   "plan": "センス",
@@ -3959,7 +4008,8 @@
   "rule_text": "cost 4\nonce, unique\non use: gain good +4; gain perfect +5",
   "source_text": ["好調4ターン", "絶好調5ターン"],
   "status": "ok",
-  "icon": "icons/card/0740.png"
+  "icon": "icons/card/0740.png",
+  "search_tag": "idol-unique"
  },
  "入道雲と、きみ": {
   "plan": "センス",
@@ -3978,7 +4028,8 @@
   "rule_text": "cost 6\nonce, unique\non use: repeat next active card +1 (1 turns); gain good +3; buff half_cost for 2 turns",
   "source_text": ["次に使用するアクティブスキルカードの効果をもう1回発動（1回・1ターン）", "好調3ターン", "消費体力減少2ターン"],
   "status": "ok",
-  "icon": "icons/card/0279.png"
+  "icon": "icons/card/0279.png",
+  "search_tag": "idol-unique"
  },
  "入道雲と、きみ+": {
   "plan": "センス",
@@ -3997,7 +4048,8 @@
   "rule_text": "cost 5\nonce, unique\non use: repeat next active card +1 (1 turns); gain good +5; buff half_cost for 2 turns",
   "source_text": ["次に使用するアクティブスキルカードの効果をもう1回発動（1回・1ターン）", "好調5ターン", "消費体力減少2ターン"],
   "status": "ok",
-  "icon": "icons/card/0742.png"
+  "icon": "icons/card/0742.png",
+  "search_tag": "idol-unique"
  },
  "バスに揺られて": {
   "plan": "センス",
@@ -4015,7 +4067,8 @@
   "rule_text": "cost 2\nonce, unique\non use: score 5 (focus x2.3); if stamina<=50%: gain genki +6",
   "source_text": ["パラメータ+5（集中効果を2.3倍適用）", "体力が50%以下の場合、元気+6"],
   "status": "ok",
-  "icon": "icons/card/0280.png"
+  "icon": "icons/card/0280.png",
+  "search_tag": "idol-unique"
  },
  "バスに揺られて+": {
   "plan": "センス",
@@ -4033,7 +4086,8 @@
   "rule_text": "cost 2\nonce, unique\non use: score 8 (focus x2.6); if stamina<=50%: gain genki +12",
   "source_text": ["パラメータ+8（集中効果を2.6倍適用）", "体力が50%以下の場合、元気+12"],
   "status": "ok",
-  "icon": "icons/card/0743.png"
+  "icon": "icons/card/0743.png",
+  "search_tag": "idol-unique"
  },
  "ひんやり一休み": {
   "plan": "センス",
@@ -4050,7 +4104,8 @@
   "rule_text": "cost 8\nonce, unique\non use: score 9x3",
   "source_text": ["パラメータ+9（3回）"],
   "status": "ok",
-  "icon": "icons/card/0278.png"
+  "icon": "icons/card/0278.png",
+  "search_tag": "idol-unique"
  },
  "ひんやり一休み+": {
   "plan": "センス",
@@ -4067,7 +4122,8 @@
   "rule_text": "cost 8\nonce, unique\non use: score 14x3",
   "source_text": ["パラメータ+14（3回）"],
   "status": "ok",
-  "icon": "icons/card/0741.png"
+  "icon": "icons/card/0741.png",
+  "search_tag": "idol-unique"
  },
  "はじめてのラムネ": {
   "plan": "センス",
@@ -4088,7 +4144,8 @@
   "rule_text": "cost 4\nuse if good>0\nonce, unique\non use: score 9; score 200% of good",
   "source_text": ["好調状態の場合、使用可", "パラメータ+9", "好調の200%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0281.png"
+  "icon": "icons/card/0281.png",
+  "search_tag": "idol-unique"
  },
  "はじめてのラムネ+": {
   "plan": "センス",
@@ -4109,7 +4166,8 @@
   "rule_text": "cost 4\nuse if good>0\nonce, unique\non use: score 12; score 300% of good",
   "source_text": ["好調状態の場合、使用可", "パラメータ+12", "好調の300%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0744.png"
+  "icon": "icons/card/0744.png",
+  "search_tag": "idol-unique"
  },
  "お茶会へようこそ♪": {
   "plan": "センス",
@@ -4129,7 +4187,8 @@
   "rule_text": "cost 4\nonce, unique\non use: gain genki +3; gain perfect +2; plays +1; draw 1",
   "source_text": ["元気+3", "絶好調2ターン", "スキルカード使用数追加+1", "スキルカードを引く"],
   "status": "ok",
-  "icon": "icons/card/0282.png"
+  "icon": "icons/card/0282.png",
+  "search_tag": "idol-unique"
  },
  "お茶会へようこそ♪+": {
   "plan": "センス",
@@ -4149,7 +4208,8 @@
   "rule_text": "cost 3\nonce, unique\non use: gain genki +5; gain perfect +3; plays +1; draw 1",
   "source_text": ["元気+5", "絶好調3ターン", "スキルカード使用数追加+1", "スキルカードを引く"],
   "status": "ok",
-  "icon": "icons/card/0745.png"
+  "icon": "icons/card/0745.png",
+  "search_tag": "idol-unique"
  },
  "正確無比な看板づくり": {
   "plan": "センス",
@@ -4168,7 +4228,8 @@
   "rule_text": "cost 6\nonce, unique, starts in hand\non use: gain good +3; buff debuff_immune 1; plays +1",
   "source_text": ["レッスン開始時手札に入る", "好調3ターン", "低下状態無効1回", "スキルカード使用数追加+1"],
   "status": "ok",
-  "icon": "icons/card/0285.png"
+  "icon": "icons/card/0285.png",
+  "search_tag": "idol-unique"
  },
  "正確無比な看板づくり+": {
   "plan": "センス",
@@ -4187,7 +4248,8 @@
   "rule_text": "cost 6\nonce, unique, starts in hand\non use: gain good +5; buff debuff_immune 1; plays +1",
   "source_text": ["レッスン開始時手札に入る", "好調5ターン", "低下状態無効1回", "スキルカード使用数追加+1"],
   "status": "ok",
-  "icon": "icons/card/0748.png"
+  "icon": "icons/card/0748.png",
+  "search_tag": "idol-unique"
  },
  "悪戯しちゃいますわ！": {
   "plan": "センス",
@@ -4205,7 +4267,8 @@
   "rule_text": "cost 5\nonce, unique\non use: score 8x2; if focus>=3: gain focus +2",
   "source_text": ["パラメータ+8（2回）", "集中が3以上の場合、集中+2"],
   "status": "ok",
-  "icon": "icons/card/0284.png"
+  "icon": "icons/card/0284.png",
+  "search_tag": "idol-unique"
  },
  "悪戯しちゃいますわ!": {
   "plan": "センス",
@@ -4224,7 +4287,8 @@
   "source_text": ["パラメータ+8（2回）", "集中が3以上の場合、集中+2"],
   "status": "ok",
   "icon": "icons/card/0284.png",
-  "alias_of": "悪戯しちゃいますわ！"
+  "alias_of": "悪戯しちゃいますわ！",
+  "search_tag": "idol-unique"
  },
  "悪戯しちゃいますわ！+": {
   "plan": "センス",
@@ -4242,7 +4306,8 @@
   "rule_text": "cost 5\nonce, unique\non use: score 10x2; if focus>=3: gain focus +4",
   "source_text": ["パラメータ+10（2回）", "集中が3以上の場合、集中+4"],
   "status": "ok",
-  "icon": "icons/card/0747.png"
+  "icon": "icons/card/0747.png",
+  "search_tag": "idol-unique"
  },
  "悪戯しちゃいますわ!+": {
   "plan": "センス",
@@ -4261,7 +4326,8 @@
   "source_text": ["パラメータ+10（2回）", "集中が3以上の場合、集中+4"],
   "status": "ok",
   "icon": "icons/card/0747.png",
-  "alias_of": "悪戯しちゃいますわ！+"
+  "alias_of": "悪戯しちゃいますわ！+",
+  "search_tag": "idol-unique"
  },
  "おすそわけですっ！": {
   "plan": "センス",
@@ -4279,7 +4345,8 @@
   "rule_text": "cost 7\nonce, unique\non use: gain focus +1; whenever turn start: gain good +2",
   "source_text": ["集中+1", "以降、ターン開始時、好調2ターン"],
   "status": "ok",
-  "icon": "icons/card/0287.png"
+  "icon": "icons/card/0287.png",
+  "search_tag": "idol-unique"
  },
  "おすそわけですっ!": {
   "plan": "センス",
@@ -4298,7 +4365,8 @@
   "source_text": ["集中+1", "以降、ターン開始時、好調2ターン"],
   "status": "ok",
   "icon": "icons/card/0287.png",
-  "alias_of": "おすそわけですっ！"
+  "alias_of": "おすそわけですっ！",
+  "search_tag": "idol-unique"
  },
  "おすそわけですっ！+": {
   "plan": "センス",
@@ -4316,7 +4384,8 @@
   "rule_text": "cost 6\nonce, unique\non use: gain focus +3; whenever turn start: gain good +2",
   "source_text": ["集中+3", "以降、ターン開始時、好調2ターン"],
   "status": "ok",
-  "icon": "icons/card/0750.png"
+  "icon": "icons/card/0750.png",
+  "search_tag": "idol-unique"
  },
  "おすそわけですっ!+": {
   "plan": "センス",
@@ -4335,7 +4404,8 @@
   "source_text": ["集中+3", "以降、ターン開始時、好調2ターン"],
   "status": "ok",
   "icon": "icons/card/0750.png",
-  "alias_of": "おすそわけですっ！+"
+  "alias_of": "おすそわけですっ！+",
+  "search_tag": "idol-unique"
  },
  "ちょちょいのちょい": {
   "plan": "センス",
@@ -4353,7 +4423,8 @@
   "rule_text": "cost 4\nonce, unique\non use: gain good +2; whenever turn end (for 3 turns): score 4",
   "source_text": ["好調2ターン", "以降の3ターンの間、ターン終了時、パラメータ+4"],
   "status": "ok",
-  "icon": "icons/card/0286.png"
+  "icon": "icons/card/0286.png",
+  "search_tag": "idol-unique"
  },
  "ちょちょいのちょい+": {
   "plan": "センス",
@@ -4371,7 +4442,8 @@
   "rule_text": "cost 4\nonce, unique\non use: gain good +2; whenever turn end (for 5 turns): score 4",
   "source_text": ["好調2ターン", "以降の5ターンの間、ターン終了時、パラメータ+4"],
   "status": "ok",
-  "icon": "icons/card/0749.png"
+  "icon": "icons/card/0749.png",
+  "search_tag": "idol-unique"
  },
  "こくりとひとくち": {
   "plan": "センス",
@@ -4389,7 +4461,8 @@
   "rule_text": "cost 5\nonce, unique, starts in hand\non use: gain focus +3; plays +1",
   "source_text": ["レッスン開始時手札に入る", "集中+3", "スキルカード使用数追加+1"],
   "status": "ok",
-  "icon": "icons/card/0283.png"
+  "icon": "icons/card/0283.png",
+  "search_tag": "idol-unique"
  },
  "こくりとひとくち+": {
   "plan": "センス",
@@ -4408,7 +4481,8 @@
   "rule_text": "cost 5\nonce, unique, starts in hand\non use: gain focus +4; buff half_cost for 1 turns; plays +1",
   "source_text": ["レッスン開始時手札に入る", "集中+4", "消費体力減少1ターン", "スキルカード使用数追加+1"],
   "status": "ok",
-  "icon": "icons/card/0746.png"
+  "icon": "icons/card/0746.png",
+  "search_tag": "idol-unique"
  },
  "これまでもこれからも": {
   "plan": "センス",
@@ -4428,7 +4502,8 @@
   "rule_text": "cost 6\nuse if good>=4\nonce, unique\non use: score 40 (good x2.5)",
   "source_text": ["好調が4ターン以上の場合、使用可", "パラメータ+40（好調効果を2.5倍適用）"],
   "status": "ok",
-  "icon": "icons/card/0288.png"
+  "icon": "icons/card/0288.png",
+  "search_tag": "idol-unique"
  },
  "これまでもこれからも+": {
   "plan": "センス",
@@ -4448,7 +4523,8 @@
   "rule_text": "cost 6\nuse if good>=4\nonce, unique\non use: score 55 (good x3)",
   "source_text": ["好調が4ターン以上の場合、使用可", "パラメータ+55（好調効果を3倍適用）"],
   "status": "ok",
-  "icon": "icons/card/0751.png"
+  "icon": "icons/card/0751.png",
+  "search_tag": "idol-unique"
  },
  "嫌いな自分にバイバイ": {
   "plan": "センス",
@@ -4466,7 +4542,8 @@
   "rule_text": "cost 4\nonce, unique\non use: gain focus +5; last turn at turn end: score 15 (focus x2.5)",
   "source_text": ["集中+5", "最終ターンのターン終了時、パラメータ+15（集中効果を2.5倍適用）"],
   "status": "ok",
-  "icon": "icons/card/0289.png"
+  "icon": "icons/card/0289.png",
+  "search_tag": "idol-unique"
  },
  "嫌いな自分にバイバイ+": {
   "plan": "センス",
@@ -4484,7 +4561,8 @@
   "rule_text": "cost 4\nonce, unique\non use: gain focus +7; last turn at turn end: score 15 (focus x2.5)",
   "source_text": ["集中+7", "最終ターンのターン終了時、パラメータ+15（集中効果を2.5倍適用）"],
   "status": "ok",
-  "icon": "icons/card/0752.png"
+  "icon": "icons/card/0752.png",
+  "search_tag": "idol-unique"
  },
  "いつか見た景色": {
   "plan": "センス",
@@ -4505,7 +4583,8 @@
   "rule_text": "cost 6\nuse if focus>=6\nonce, unique\non use: multiply focus x1.3; next turn: score 9x3 (focus x1.5)",
   "source_text": ["集中が6以上の場合、使用可", "集中1.3倍", "次のターン、パラメータ+9（3回・集中効果を1.5倍適用）"],
   "status": "ok",
-  "icon": "icons/card/0291.png"
+  "icon": "icons/card/0291.png",
+  "search_tag": "idol-unique"
  },
  "いつか見た景色+": {
   "plan": "センス",
@@ -4526,7 +4605,8 @@
   "rule_text": "cost 5\nuse if focus>=6\nonce, unique\non use: multiply focus x1.5; next turn: score 9x3 (focus x1.5)",
   "source_text": ["集中が6以上の場合、使用可", "集中1.5倍", "次のターン、パラメータ+9（3回・集中効果を1.5倍適用）"],
   "status": "ok",
-  "icon": "icons/card/0754.png"
+  "icon": "icons/card/0754.png",
+  "search_tag": "idol-unique"
  },
  "夢はまだ続く": {
   "plan": "センス",
@@ -4548,7 +4628,8 @@
   "rule_text": "cost 4\nuse if good>0\nunique\non use: score 100% of good; gain good +1; plays +1",
   "source_text": ["好調状態の場合、使用可", "好調の100%分パラメータ上昇", "好調1ターン", "スキルカード使用数追加+1"],
   "status": "ok",
-  "icon": "icons/card/0290.png"
+  "icon": "icons/card/0290.png",
+  "search_tag": "idol-unique"
  },
  "夢はまだ続く+": {
   "plan": "センス",
@@ -4570,7 +4651,8 @@
   "rule_text": "cost 4\nuse if good>0\nunique\non use: score 150% of good; gain good +3; plays +1",
   "source_text": ["好調状態の場合、使用可", "好調の150%分パラメータ上昇", "好調3ターン", "スキルカード使用数追加+1"],
   "status": "ok",
-  "icon": "icons/card/0753.png"
+  "icon": "icons/card/0753.png",
+  "search_tag": "idol-unique"
  },
  "ヒーローとの出会い": {
   "plan": "センス",
@@ -4590,7 +4672,8 @@
   "rule_text": "cost 6\nonce, unique\non use: gain good +4; gain focus +1; if good>=4: next turn: plays +1; if good>=12: in 2 turns: plays +1",
   "source_text": ["好調4ターン", "集中+1", "好調が4ターン以上の場合、次のターン、スキルカード使用数追加+1", "好調が12ターン以上の場合、2ターン後、スキルカード使用数追加+1"],
   "status": "ok",
-  "icon": "icons/card/0292.png"
+  "icon": "icons/card/0292.png",
+  "search_tag": "idol-unique"
  },
  "ヒーローとの出会い+": {
   "plan": "センス",
@@ -4610,7 +4693,8 @@
   "rule_text": "cost 4\nonce, unique\non use: gain good +4; gain focus +2; if good>=4: next turn: plays +1; if good>=12: in 2 turns: plays +1",
   "source_text": ["好調4ターン", "集中+2", "好調が4ターン以上の場合、次のターン、スキルカード使用数追加+1", "好調が12ターン以上の場合、2ターン後、スキルカード使用数追加+1"],
   "status": "ok",
-  "icon": "icons/card/0755.png"
+  "icon": "icons/card/0755.png",
+  "search_tag": "idol-unique"
  },
  "希望が届くまで": {
   "plan": "センス",
@@ -4627,7 +4711,8 @@
   "rule_text": "cost 8\nonce, unique\non use: whenever card removed: gain good +2",
   "source_text": ["以降、スキルカードが除外に移動した時、好調2ターン"],
   "status": "ok",
-  "icon": "icons/card/0293.png"
+  "icon": "icons/card/0293.png",
+  "search_tag": "idol-unique"
  },
  "希望が届くまで+": {
   "plan": "センス",
@@ -4644,7 +4729,8 @@
   "rule_text": "cost 5\nonce, unique\non use: whenever card removed: gain good +2",
   "source_text": ["以降、スキルカードが除外に移動した時、好調2ターン"],
   "status": "ok",
-  "icon": "icons/card/0756.png"
+  "icon": "icons/card/0756.png",
+  "search_tag": "idol-unique"
  },
  "どんな世界でも": {
   "plan": "センス",
@@ -4662,7 +4748,8 @@
   "rule_text": "cost 4\nonce, unique\non use: score 7 (focus x2); plays +1",
   "source_text": ["パラメータ+7（集中効果を2倍適用）", "スキルカード使用数追加+1"],
   "status": "ok",
-  "icon": "icons/card/0294.png"
+  "icon": "icons/card/0294.png",
+  "search_tag": "idol-unique"
  },
  "どんな世界でも+": {
   "plan": "センス",
@@ -4680,7 +4767,8 @@
   "rule_text": "cost 4\nonce, unique\non use: score 17 (focus x2); plays +1",
   "source_text": ["パラメータ+17（集中効果を2倍適用）", "スキルカード使用数追加+1"],
   "status": "ok",
-  "icon": "icons/card/0757.png"
+  "icon": "icons/card/0757.png",
+  "search_tag": "idol-unique"
  },
  "もうためらわない": {
   "plan": "センス",
@@ -4698,7 +4786,8 @@
   "rule_text": "cost 6 direct\nonce, unique\non use: whenever direct focus gained (>=7): score 12 (focus x1.5)",
   "source_text": ["体力消費6", "以降、直接効果で集中が7以上増加後、パラメータ+12（集中効果を1.5倍適用）"],
   "status": "ok",
-  "icon": "icons/card/0295.png"
+  "icon": "icons/card/0295.png",
+  "search_tag": "idol-unique"
  },
  "もうためらわない+": {
   "plan": "センス",
@@ -4716,7 +4805,8 @@
   "rule_text": "cost 3 direct\nonce, unique\non use: whenever direct focus gained (>=7): score 12 (focus x1.5)",
   "source_text": ["体力消費3", "以降、直接効果で集中が7以上増加後、パラメータ+12（集中効果を1.5倍適用）"],
   "status": "ok",
-  "icon": "icons/card/0758.png"
+  "icon": "icons/card/0758.png",
+  "search_tag": "idol-unique"
  },
  "朝が満たすまで": {
   "plan": "センス",
@@ -4738,7 +4828,8 @@
   "rule_text": "cost 0, good 2\nonce, unique\non use: gain focus +3; in 3 turns: gain good +5; in 4 turns: plays +1",
   "source_text": ["好調消費2ターン", "集中+3", "3ターン後、好調5ターン", "4ターン後、スキルカード使用数追加+1"],
   "status": "ok",
-  "icon": "icons/card/0296.png"
+  "icon": "icons/card/0296.png",
+  "search_tag": "idol-unique"
  },
  "朝が満たすまで+": {
   "plan": "センス",
@@ -4760,7 +4851,8 @@
   "rule_text": "cost 0, good 2\nonce, unique\non use: gain focus +5; in 3 turns: gain good +7; in 4 turns: plays +1",
   "source_text": ["好調消費2ターン", "集中+5", "3ターン後、好調7ターン", "4ターン後、スキルカード使用数追加+1"],
   "status": "ok",
-  "icon": "icons/card/0759.png"
+  "icon": "icons/card/0759.png",
+  "search_tag": "idol-unique"
  },
  "自己肯定感爆上げ↑↑": {
   "plan": "センス",
@@ -4778,7 +4870,8 @@
   "rule_text": "cost 3 direct\nonce, unique\non use: whenever card use [mental]: gain focus +2",
   "source_text": ["体力消費3", "以降、メンタルスキルカード使用時、集中+2"],
   "status": "ok",
-  "icon": "icons/card/0297.png"
+  "icon": "icons/card/0297.png",
+  "search_tag": "idol-unique"
  },
  "自己肯定感爆上げ↑↑+": {
   "plan": "センス",
@@ -4797,7 +4890,8 @@
   "rule_text": "cost 2 direct\nonce, unique\non use: gain focus +1; whenever card use [mental]: gain focus +2",
   "source_text": ["体力消費2", "集中+1", "以降、メンタルスキルカード使用時、集中+2"],
   "status": "ok",
-  "icon": "icons/card/0760.png"
+  "icon": "icons/card/0760.png",
+  "search_tag": "idol-unique"
  },
  "かましちゃえ♪": {
   "plan": "センス",
@@ -4816,7 +4910,8 @@
   "rule_text": "cost 3\nunique\non use: gain good +2; gain perfect +1; if perfect>=5: score 350% of good",
   "source_text": ["好調2ターン", "絶好調1ターン", "絶好調が5ターン以上の場合、好調の350%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0298.png"
+  "icon": "icons/card/0298.png",
+  "search_tag": "idol-unique"
  },
  "かましちゃえ』": {
   "plan": "センス",
@@ -4836,7 +4931,8 @@
   "source_text": ["好調2ターン", "絶好調1ターン", "絶好調が5ターン以上の場合、好調の350%分パラメータ上昇"],
   "status": "ok",
   "icon": "icons/card/0298.png",
-  "alias_of": "かましちゃえ♪"
+  "alias_of": "かましちゃえ♪",
+  "search_tag": "idol-unique"
  },
  "かましちゃえ♪+": {
   "plan": "センス",
@@ -4855,7 +4951,8 @@
   "rule_text": "cost 3\nunique\non use: gain good +3; gain perfect +2; if perfect>=5: score 350% of good",
   "source_text": ["好調3ターン", "絶好調2ターン", "絶好調が5ターン以上の場合、好調の350%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0761.png"
+  "icon": "icons/card/0761.png",
+  "search_tag": "idol-unique"
  },
  "かましちゃえ♪ +": {
   "plan": "センス",
@@ -4875,7 +4972,8 @@
   "source_text": ["好調3ターン", "絶好調2ターン", "絶好調が5ターン以上の場合、好調の350%分パラメータ上昇"],
   "status": "ok",
   "icon": "icons/card/0761.png",
-  "alias_of": "かましちゃえ♪+"
+  "alias_of": "かましちゃえ♪+",
+  "search_tag": "idol-unique"
  },
  "世界一の勇気": {
   "plan": "センス",
@@ -4893,7 +4991,8 @@
   "rule_text": "cost 3\nonce, unique\non use: score 1100% of good; set good 0",
   "source_text": ["好調の1100%分パラメータ上昇させ、好調を0にする"],
   "status": "ok",
-  "icon": "icons/card/0299.png"
+  "icon": "icons/card/0299.png",
+  "search_tag": "idol-unique"
  },
  "世界一の勇気+": {
   "plan": "センス",
@@ -4911,7 +5010,8 @@
   "rule_text": "cost 0\nonce, unique\non use: score 1100% of good; set good 0",
   "source_text": ["好調の1100%分パラメータ上昇させ、好調を0にする"],
   "status": "ok",
-  "icon": "icons/card/0762.png"
+  "icon": "icons/card/0762.png",
+  "search_tag": "idol-unique"
  },
  "見つけた世界で": {
   "plan": "センス",
@@ -4928,7 +5028,8 @@
   "rule_text": "cost 4\nonce, unique\non use: gain focus +100% of good",
   "source_text": ["好調の100%分集中増加"],
   "status": "ok",
-  "icon": "icons/card/0300.png"
+  "icon": "icons/card/0300.png",
+  "search_tag": "idol-unique"
  },
  "見つけた世界で+": {
   "plan": "センス",
@@ -4945,7 +5046,8 @@
   "rule_text": "cost 1\nonce, unique\non use: gain focus +100% of good",
   "source_text": ["好調の100%分集中増加"],
   "status": "ok",
-  "icon": "icons/card/0763.png"
+  "icon": "icons/card/0763.png",
+  "search_tag": "idol-unique"
  },
  "ダークヒーローの誕生": {
   "plan": "センス",
@@ -4963,7 +5065,8 @@
   "rule_text": "cost 2\nonce, unique, starts in hand\non use: buff score_boost 10; last turn at turn end: score 30 (good x2)",
   "source_text": ["レッスン開始時手札に入る", "パラメータ上昇量増加10%", "最終ターンのターン終了時、パラメータ+30（好調効果を2倍適用）"],
   "status": "ok",
-  "icon": "icons/card/0301.png"
+  "icon": "icons/card/0301.png",
+  "search_tag": "idol-unique"
  },
  "ダークヒーローの誕生+": {
   "plan": "センス",
@@ -4981,7 +5084,8 @@
   "rule_text": "cost 2\nonce, unique, starts in hand\non use: buff score_boost 10; last turn at turn end: score 50 (good x2)",
   "source_text": ["レッスン開始時手札に入る", "パラメータ上昇量増加10%", "最終ターンのターン終了時、パラメータ+50（好調効果を2倍適用）"],
   "status": "ok",
-  "icon": "icons/card/0764.png"
+  "icon": "icons/card/0764.png",
+  "search_tag": "idol-unique"
  },
  "どきどきはそのまま": {
   "plan": "センス",
@@ -5002,7 +5106,8 @@
   "rule_text": "cost 0, good 2\nunique\non use: gain focus +2; if focus>=10: score 40 (focus x5)",
   "source_text": ["好調消費2ターン", "集中+2", "集中が10以上の場合、パラメータ+40（集中効果を5倍適用）"],
   "status": "ok",
-  "icon": "icons/card/0302.png"
+  "icon": "icons/card/0302.png",
+  "search_tag": "idol-unique"
  },
  "どきどきはそのまま+": {
   "plan": "センス",
@@ -5023,7 +5128,8 @@
   "rule_text": "cost 0, good 2\nunique\non use: gain focus +2; if focus>=10: score 67 (focus x5.5)",
   "source_text": ["好調消費2ターン", "集中+2", "集中が10以上の場合、パラメータ+67（集中効果を5.5倍適用）"],
   "status": "ok",
-  "icon": "icons/card/0765.png"
+  "icon": "icons/card/0765.png",
+  "search_tag": "idol-unique"
  },
  "狂い咲け！": {
   "plan": "センス",
@@ -5042,7 +5148,8 @@
   "rule_text": "cost 3\nunique\non use: gain focus +1; plays +1; if removed>=4: score 5",
   "source_text": ["集中+1", "スキルカード使用数追加+1", "除外にあるスキルカードが4枚以上の場合、パラメータ+5"],
   "status": "ok",
-  "icon": "icons/card/0303.png"
+  "icon": "icons/card/0303.png",
+  "search_tag": "idol-unique"
  },
  "狂い咲け！+": {
   "plan": "センス",
@@ -5061,7 +5168,8 @@
   "rule_text": "cost 3\nunique\non use: gain focus +3; plays +1; if removed>=4: score 5",
   "source_text": ["集中+3", "スキルカード使用数追加+1", "除外にあるスキルカードが4枚以上の場合、パラメータ+5"],
   "status": "ok",
-  "icon": "icons/card/0766.png"
+  "icon": "icons/card/0766.png",
+  "search_tag": "idol-unique"
  },
  "いつかあなたの隣で": {
   "plan": "センス",
@@ -5079,7 +5187,8 @@
   "rule_text": "cost 8\nunique\non use: gain good +7; next turn: score 100% of good",
   "source_text": ["好調7ターン", "次のターン、好調の100%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0304.png"
+  "icon": "icons/card/0304.png",
+  "search_tag": "idol-unique"
  },
  "いつかあなたの隣で+": {
   "plan": "センス",
@@ -5097,7 +5206,8 @@
   "rule_text": "cost 5\nunique\non use: gain good +7; next turn: score 100% of good",
   "source_text": ["好調7ターン", "次のターン、好調の100%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0767.png"
+  "icon": "icons/card/0767.png",
+  "search_tag": "idol-unique"
  },
  "先生でアイドル！": {
   "plan": "センス",
@@ -5115,7 +5225,8 @@
   ],
   "rule_text": "cost 0\nonce, unique, starts in hand\non use: plays +1; repeat next card +1; ?「山札か捨札にあるスキルカードを1枚選択し、コストを消費せず使用」",
   "source_text": ["レッスン開始時手札に入る", "スキルカード使用数追加+1", "次に使用するスキルカードの効果をもう1回発動（1回）", "山札か捨札にあるスキルカードを1枚選択し、コストを消費せず使用"],
-  "status": "partial"
+  "status": "partial",
+  "search_tag": "idol-unique"
  },
  "先生でアイドル！+": {
   "plan": "センス",
@@ -5133,7 +5244,8 @@
   ],
   "rule_text": "cost 0\nonce, unique, starts in hand\non use: plays +1; repeat next card +1; ?「山札か捨札にあるスキルカードを1枚選択し、コストを消費せず使用」",
   "source_text": ["レッスン開始時手札に入る", "スキルカード使用数追加+1", "次に使用するスキルカードの効果をもう1回発動（1回）", "山札か捨札にあるスキルカードを1枚選択し、コストを消費せず使用"],
-  "status": "partial"
+  "status": "partial",
+  "search_tag": "idol-unique"
  },
  "お姉さんの感覚": {
   "plan": "センス",
@@ -5156,7 +5268,8 @@
   "rule_text": "cost 6 direct\nuse if good>=4\nonce, unique\non use: gain good +4; heal 10% of max stamina\nreplay self, whenever after card use, if hand has 1x 自然体の魅力 (max 4, 1 per turn)",
   "source_text": ["体力消費6好調が4ターン以上の場合、使用可", "好調4ターン", "最大体力の10%分体力回復", "再演：スキルカード使用後、手札にある自然体の魅力が1枚以上の場合、自身を再使用（4回まで・ターン内1回まで）"],
   "status": "ok",
-  "icon": "icons/card/0305.png"
+  "icon": "icons/card/0305.png",
+  "search_tag": "idol-unique"
  },
  "お姉さんの感覚+": {
   "plan": "センス",
@@ -5179,7 +5292,8 @@
   "rule_text": "cost 6 direct\nuse if good>=4\nonce, unique\non use: gain good +6; heal 10% of max stamina\nreplay self, whenever after card use, if hand has 1x 自然体の魅力 (max 4, 1 per turn)",
   "source_text": ["体力消費6好調が4ターン以上の場合、使用可", "好調6ターン", "最大体力の10%分体力回復", "再演：スキルカード使用後、手札にある自然体の魅力が1枚以上の場合、自身を再使用（4回まで・ターン内1回まで）"],
   "status": "ok",
-  "icon": "icons/card/0768.png"
+  "icon": "icons/card/0768.png",
+  "search_tag": "idol-unique"
  },
  "わたしだけの思い出": {
   "plan": "センス",
@@ -5200,7 +5314,8 @@
   "rule_text": "cost 5 direct\nonce, unique, starts in hand\non use: draw 1; buff boost_focus 5; whenever turn end (for 2 turns): gain focus +2\nreplay self, whenever every 2 turns, if stamina>=80% (max 2, 1 per turn)",
   "source_text": ["体力消費5レッスン開始時手札に入る", "スキルカードを引く", "集中強化5%", "以降の2ターンの間、ターン終了時、集中+2", "再演：2ターンごとに、体力が80%以上の場合、自身を再使用（2回まで・ターン内1回まで）"],
   "status": "ok",
-  "icon": "icons/card/0307.png"
+  "icon": "icons/card/0307.png",
+  "search_tag": "idol-unique"
  },
  "わたしだけの思い出+": {
   "plan": "センス",
@@ -5221,7 +5336,8 @@
   "rule_text": "cost 3 direct\nonce, unique, starts in hand\non use: draw 1; buff boost_focus 5; whenever turn end (for 2 turns): gain focus +2\nreplay self, whenever every 2 turns, if stamina>=80% (max 2, 1 per turn)",
   "source_text": ["体力消費3レッスン開始時手札に入る", "スキルカードを引く", "集中強化5%", "以降の2ターンの間、ターン終了時、集中+2", "再演：2ターンごとに、体力が80%以上の場合、自身を再使用（2回まで・ターン内1回まで）"],
   "status": "ok",
-  "icon": "icons/card/0770.png"
+  "icon": "icons/card/0770.png",
+  "search_tag": "idol-unique"
  },
  "自然体の魅力": {
   "plan": "センス",
@@ -5246,7 +5362,8 @@
   "rule_text": "cost 0, focus 5\nuse if good>=12\nonce, unique\non use: heal 10% of max stamina; score 800% of stamina; score 2 (+9 per 1 cards used)",
   "source_text": ["集中消費5好調が12ターン以上の場合、使用可", "最大体力の10%分体力回復", "体力の800%分パラメータ上昇", "パラメータ+2（レッスン中に使用したスキルカード1枚につき、パラメータ上昇量+9）"],
   "status": "ok",
-  "icon": "icons/card/0306.png"
+  "icon": "icons/card/0306.png",
+  "search_tag": "idol-unique"
  },
  "自然体の魅力+": {
   "plan": "センス",
@@ -5271,7 +5388,8 @@
   "rule_text": "cost 0, focus 5\nuse if good>=12\nonce, unique\non use: heal 20% of max stamina; score 1000% of stamina; score 2 (+14 per 1 cards used)",
   "source_text": ["集中消費5好調が12ターン以上の場合、使用可", "最大体力の20%分体力回復", "体力の1000%分パラメータ上昇", "パラメータ+2（レッスン中に使用したスキルカード1枚につき、パラメータ上昇量+14）"],
   "status": "ok",
-  "icon": "icons/card/0769.png"
+  "icon": "icons/card/0769.png",
+  "search_tag": "idol-unique"
  },
  "あなたがくれた夢": {
   "plan": "センス",
@@ -5291,7 +5409,8 @@
   "rule_text": "cost 7 direct\nunique, starts in hand\non use: heal 20% of max stamina; buff add_focus 2 for 2 turns; if stamina>=80%: plays +1",
   "source_text": ["体力消費7レッスン開始時手札に入る", "最大体力の20%分体力回復", "集中増加量追加+2（2ターン）", "体力が80%以上の場合、スキルカード使用数追加+1"],
   "status": "ok",
-  "icon": "icons/card/0308.png"
+  "icon": "icons/card/0308.png",
+  "search_tag": "idol-unique"
  },
  "あなたがくれた夢+": {
   "plan": "センス",
@@ -5311,7 +5430,8 @@
   "rule_text": "cost 4 direct\nunique, starts in hand\non use: heal 20% of max stamina; buff add_focus 2 for 2 turns; if stamina>=80%: plays +1",
   "source_text": ["体力消費4レッスン開始時手札に入る", "最大体力の20%分体力回復", "集中増加量追加+2（2ターン）", "体力が80%以上の場合、スキルカード使用数追加+1"],
   "status": "ok",
-  "icon": "icons/card/0771.png"
+  "icon": "icons/card/0771.png",
+  "search_tag": "idol-unique"
  },
  "奪われる心": {
   "plan": "センス",
@@ -5328,7 +5448,8 @@
   "rule_text": "cost 3\nonce, unique\non use: whenever every 2 card uses [active] (max 3): score 150% of good",
   "source_text": ["以降3回まで、アクティブスキルカード使用後2回ごとに、好調の150%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0309.png"
+  "icon": "icons/card/0309.png",
+  "search_tag": "idol-unique"
  },
  "奪われる心+": {
   "plan": "センス",
@@ -5345,7 +5466,8 @@
   "rule_text": "cost 3\nonce, unique\non use: whenever every 2 card uses [active] (max 3): score 200% of good",
   "source_text": ["以降3回まで、アクティブスキルカード使用後2回ごとに、好調の200%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0772.png"
+  "icon": "icons/card/0772.png",
+  "search_tag": "idol-unique"
  },
  "伝説への挑戦": {
   "plan": "センス",
@@ -5363,7 +5485,8 @@
   "rule_text": "cost 5\nonce, unique\non use: score 4; if perfect>0: score 10 (good x3)",
   "source_text": ["パラメータ+4", "絶好調状態の場合、パラメータ+10（好調効果を3倍適用）"],
   "status": "ok",
-  "icon": "icons/card/0310.png"
+  "icon": "icons/card/0310.png",
+  "search_tag": "idol-unique"
  },
  "伝説への挑戦+": {
   "plan": "センス",
@@ -5381,7 +5504,8 @@
   "rule_text": "cost 5\nonce, unique\non use: score 8; if perfect>0: score 20 (good x3)",
   "source_text": ["パラメータ+8", "絶好調状態の場合、パラメータ+20（好調効果を3倍適用）"],
   "status": "ok",
-  "icon": "icons/card/0773.png"
+  "icon": "icons/card/0773.png",
+  "search_tag": "idol-unique"
  },
  "見惚れる横顔": {
   "plan": "センス",
@@ -5400,7 +5524,8 @@
   "rule_text": "cost 1\nonce, unique\non use: gain focus +1; buff boost_focus 15 for 3 turns; if focus>=3: score 13 (focus x1.5)",
   "source_text": ["集中+1", "集中強化15%（3ターン）", "集中が3以上の場合、パラメータ+13（集中効果を1.5倍適用）"],
   "status": "ok",
-  "icon": "icons/card/0311.png"
+  "icon": "icons/card/0311.png",
+  "search_tag": "idol-unique"
  },
  "見惚れる横顔+": {
   "plan": "センス",
@@ -5419,7 +5544,8 @@
   "rule_text": "cost 1\nonce, unique\non use: gain focus +3; buff boost_focus 15 for 3 turns; if focus>=3: score 13 (focus x1.5)",
   "source_text": ["集中+3", "集中強化15%（3ターン）", "集中が3以上の場合、パラメータ+13（集中効果を1.5倍適用）"],
   "status": "ok",
-  "icon": "icons/card/0774.png"
+  "icon": "icons/card/0774.png",
+  "search_tag": "idol-unique"
  },
  "波間に揺れる光": {
   "plan": "センス",
@@ -5441,7 +5567,8 @@
   "rule_text": "cost 0, focus 2\nunique\non use: score 3 (focus x2); buff add_focus 1 for 4 turns; next turn: draw 2",
   "source_text": ["集中消費2", "パラメータ+3（集中効果を2倍適用）", "集中増加量追加+1（4ターン）", "次のターン、スキルカードを2枚引く"],
   "status": "ok",
-  "icon": "icons/card/0312.png"
+  "icon": "icons/card/0312.png",
+  "search_tag": "idol-unique"
  },
  "波間に揺れる光+": {
   "plan": "センス",
@@ -5463,7 +5590,8 @@
   "rule_text": "cost 0, focus 1\nunique\non use: score 7 (focus x2); buff add_focus 1 for 4 turns; next turn: draw 2",
   "source_text": ["集中消費1", "パラメータ+7（集中効果を2倍適用）", "集中増加量追加+1（4ターン）", "次のターン、スキルカードを2枚引く"],
   "status": "ok",
-  "icon": "icons/card/0775.png"
+  "icon": "icons/card/0775.png",
+  "search_tag": "idol-unique"
  },
  "応えたい気持ち": {
   "plan": "センス",
@@ -5481,7 +5609,8 @@
   "rule_text": "cost 4\nonce, unique\non use: score 10 (focus x2); gain focus +5",
   "source_text": ["パラメータ+10（集中効果を2倍適用）", "集中+5"],
   "status": "ok",
-  "icon": "icons/card/0313.png"
+  "icon": "icons/card/0313.png",
+  "search_tag": "idol-unique"
  },
  "応えたい気持ち+": {
   "plan": "センス",
@@ -5499,7 +5628,8 @@
   "rule_text": "cost 4\nonce, unique\non use: score 20 (focus x2); gain focus +6",
   "source_text": ["パラメータ+20（集中効果を2倍適用）", "集中+6"],
   "status": "ok",
-  "icon": "icons/card/0776.png"
+  "icon": "icons/card/0776.png",
+  "search_tag": "idol-unique"
  },
  "受け止める光": {
   "plan": "センス",
@@ -5519,7 +5649,8 @@
   "rule_text": "cost 9\nuse if good>=8\nonce, unique\non use: score 100",
   "source_text": ["好調が8ターン以上の場合、使用可", "パラメータ+100"],
   "status": "ok",
-  "icon": "icons/card/0314.png"
+  "icon": "icons/card/0314.png",
+  "search_tag": "idol-unique"
  },
  "受け止める光+": {
   "plan": "センス",
@@ -5539,7 +5670,8 @@
   "rule_text": "cost 9\nuse if good>=8\nonce, unique\non use: score 140",
   "source_text": ["好調が8ターン以上の場合、使用可", "パラメータ+140"],
   "status": "ok",
-  "icon": "icons/card/0777.png"
+  "icon": "icons/card/0777.png",
+  "search_tag": "idol-unique"
  },
  "無自覚チャーム": {
   "plan": "センス",
@@ -5562,7 +5694,8 @@
   "rule_text": "cost 2\nuse if good>=8\nunique\non use: gain good +10; zone gen_sleepy to top; next turn: [draw 2; plays +1]; in 2 turns: draw 1",
   "source_text": ["好調が8ターン以上の場合、使用可", "好調10ターン", "眠気を山札の一番上に生成", "次のターン、スキルカードを2枚引く・スキルカード使用数追加+1", "2ターン後、スキルカードを引く"],
   "status": "ok",
-  "icon": "icons/card/0315.png"
+  "icon": "icons/card/0315.png",
+  "search_tag": "idol-unique"
  },
  "無自覚チャーム+": {
   "plan": "センス",
@@ -5585,7 +5718,8 @@
   "rule_text": "cost 0\nuse if good>=8\nunique\non use: gain good +10; zone gen_sleepy to top; next turn: [draw 2; plays +1]; in 2 turns: draw 2",
   "source_text": ["好調が8ターン以上の場合、使用可", "好調10ターン", "眠気を山札の一番上に生成", "次のターン、スキルカードを2枚引く・スキルカード使用数追加+1", "2ターン後、スキルカードを2枚引く"],
   "status": "ok",
-  "icon": "icons/card/0778.png"
+  "icon": "icons/card/0778.png",
+  "search_tag": "idol-unique"
  },
  "獲物はあなた": {
   "plan": "センス",
@@ -5608,7 +5742,8 @@
   "rule_text": "cost 3\nuse if focus>=6\nonce, unique\non use: gain focus +4; plays +1; if turns left<=5: score 5; if last turn: score 10",
   "source_text": ["集中が6以上の場合、使用可", "集中+4", "スキルカード使用数追加+1", "残り5ターン以内の場合、パラメータ+5", "最終ターンの場合、パラメータ+10"],
   "status": "ok",
-  "icon": "icons/card/0316.png"
+  "icon": "icons/card/0316.png",
+  "search_tag": "idol-unique"
  },
  "獲物はあなた+": {
   "plan": "センス",
@@ -5631,7 +5766,8 @@
   "rule_text": "cost 2\nuse if focus>=6\nonce, unique\non use: gain focus +6; plays +1; if turns left<=5: score 5; if last turn: score 10",
   "source_text": ["集中が6以上の場合、使用可", "集中+6", "スキルカード使用数追加+1", "残り5ターン以内の場合、パラメータ+5", "最終ターンの場合、パラメータ+10"],
   "status": "ok",
-  "icon": "icons/card/0779.png"
+  "icon": "icons/card/0779.png",
+  "search_tag": "idol-unique"
  },
  "柔らかな光の中で": {
   "plan": "センス",
@@ -5653,7 +5789,8 @@
   "rule_text": "cost 5\nuse if focus>=3\nonce, unique\non use: plays +1; next turn at turn end: score 2x2; in 2 turns at turn end: score 2x3",
   "source_text": ["集中が3以上の場合、使用可", "スキルカード使用数追加+1", "次のターンのターン終了時、パラメータ+2（2回）", "2ターン後のターン終了時、パラメータ+2（3回）"],
   "status": "ok",
-  "icon": "icons/card/0317.png"
+  "icon": "icons/card/0317.png",
+  "search_tag": "idol-unique"
  },
  "柔らかな光の中で+": {
   "plan": "センス",
@@ -5676,7 +5813,8 @@
   "rule_text": "cost 4\nuse if focus>=3\nonce, unique\non use: plays +1; score 2; next turn at turn end: score 2x2; in 2 turns at turn end: score 2x3",
   "source_text": ["集中が3以上の場合、使用可", "スキルカード使用数追加+1", "パラメータ+2", "次のターンのターン終了時、パラメータ+2（2回）", "2ターン後のターン終了時、パラメータ+2（3回）"],
   "status": "ok",
-  "icon": "icons/card/0780.png"
+  "icon": "icons/card/0780.png",
+  "search_tag": "idol-unique"
  },
  "噛み合わない理屈": {
   "plan": "センス",
@@ -5695,7 +5833,8 @@
   "rule_text": "cost 3 direct\nonce, unique\non use: plays +1; whenever direct good gained (>=7) (max 2): [gain good +6; cost focus 1]",
   "source_text": ["体力消費3", "スキルカード使用数追加+1", "以降2回まで、直接効果で好調が7以上増加後、好調6ターン・集中消費1"],
   "status": "ok",
-  "icon": "icons/card/0318.png"
+  "icon": "icons/card/0318.png",
+  "search_tag": "idol-unique"
  },
  "噛み合わない理屈+": {
   "plan": "センス",
@@ -5714,7 +5853,8 @@
   "rule_text": "cost 1 direct\nonce, unique\non use: plays +1; whenever direct good gained (>=7) (max 2): [gain good +6; cost focus 1]",
   "source_text": ["体力消費1", "スキルカード使用数追加+1", "以降2回まで、直接効果で好調が7以上増加後、好調6ターン・集中消費1"],
   "status": "ok",
-  "icon": "icons/card/0781.png"
+  "icon": "icons/card/0781.png",
+  "search_tag": "idol-unique"
  },
  "スーパースターの光": {
   "plan": "センス",
@@ -5734,7 +5874,8 @@
   ],
   "rule_text": "cost 3\nuse if focus>=6\nonce, unique\non use: gain focus +5; heal 7",
   "source_text": ["集中が6以上の場合、使用可", "集中+5", "体力回復7"],
-  "status": "ok"
+  "status": "ok",
+  "search_tag": "idol-unique"
  },
  "スーパースターの光+": {
   "plan": "センス",
@@ -5754,7 +5895,8 @@
   ],
   "rule_text": "cost 2\nuse if focus>=6\nonce, unique\non use: gain focus +7; heal 7",
   "source_text": ["集中が6以上の場合、使用可", "集中+7", "体力回復7"],
-  "status": "ok"
+  "status": "ok",
+  "search_tag": "idol-unique"
  },
  "私のなりたい姿": {
   "plan": "センス",
@@ -5771,7 +5913,8 @@
   ],
   "rule_text": "cost 5\nonce, unique\non use: score 10x2; if focus>=10: score 3 (focus x2)",
   "source_text": ["パラメータ+10（2回）", "集中が10以上の場合、パラメータ+3（集中効果を2倍適用）"],
-  "status": "ok"
+  "status": "ok",
+  "search_tag": "idol-unique"
  },
  "私のなりたい姿+": {
   "plan": "センス",
@@ -5788,7 +5931,8 @@
   ],
   "rule_text": "cost 3\nonce, unique\non use: score 10x2; if focus>=10: score 6 (focus x2)",
   "source_text": ["パラメータ+10（2回）", "集中が10以上の場合、パラメータ+6（集中効果を2倍適用）"],
-  "status": "ok"
+  "status": "ok",
+  "search_tag": "idol-unique"
  },
  "振る舞いの基本": {
   "plan": "センス",
@@ -9001,7 +9145,8 @@
   "rule_text": "cost 6\nonce, unique\non use: score 2; gain impression +5",
   "source_text": ["パラメータ+2", "好印象+5"],
   "status": "ok",
-  "icon": "icons/card/0103.png"
+  "icon": "icons/card/0103.png",
+  "search_tag": "idol-unique"
  },
  "アルバイター+": {
   "plan": "ロジック",
@@ -9019,7 +9164,8 @@
   "rule_text": "cost 6\nonce, unique\non use: score 6; gain impression +6",
   "source_text": ["パラメータ+6", "好印象+6"],
   "status": "ok",
-  "icon": "icons/card/0566.png"
+  "icon": "icons/card/0566.png",
+  "search_tag": "idol-unique"
  },
  "超高学歴アイドル": {
   "plan": "ロジック",
@@ -9037,7 +9183,8 @@
   "rule_text": "cost 0\nonce, unique\non use: gain genki +2; if motivation>=6: gain genki +3",
   "source_text": ["元気+2", "やる気が6以上の場合、元気+3"],
   "status": "ok",
-  "icon": "icons/card/0104.png"
+  "icon": "icons/card/0104.png",
+  "search_tag": "idol-unique"
  },
  "超高学歴アイドル+": {
   "plan": "ロジック",
@@ -9055,7 +9202,8 @@
   "rule_text": "cost 0\nonce, unique\non use: gain genki +4; if motivation>=6: gain genki +5",
   "source_text": ["元気+4", "やる気が6以上の場合、元気+5"],
   "status": "ok",
-  "icon": "icons/card/0567.png"
+  "icon": "icons/card/0567.png",
+  "search_tag": "idol-unique"
  },
  "超高学アイドル+": {
   "plan": "ロジック",
@@ -9074,7 +9222,8 @@
   "source_text": ["元気+4", "やる気が6以上の場合、元気+5"],
   "status": "ok",
   "icon": "icons/card/0567.png",
-  "alias_of": "超高学歴アイドル+"
+  "alias_of": "超高学歴アイドル+",
+  "search_tag": "idol-unique"
  },
  "内気系少女": {
   "plan": "ロジック",
@@ -9092,7 +9241,8 @@
   "rule_text": "cost 3\nonce, unique\non use: gain impression +1; whenever turn end: gain impression +1",
   "source_text": ["好印象+1", "以降、ターン終了時、好印象+1"],
   "status": "ok",
-  "icon": "icons/card/0105.png"
+  "icon": "icons/card/0105.png",
+  "search_tag": "idol-unique"
  },
  "内気系少女+": {
   "plan": "ロジック",
@@ -9110,7 +9260,8 @@
   "rule_text": "cost 2\nonce, unique\non use: gain impression +2; whenever turn end: gain impression +1",
   "source_text": ["好印象+2", "以降、ターン終了時、好印象+1"],
   "status": "ok",
-  "icon": "icons/card/0568.png"
+  "icon": "icons/card/0568.png",
+  "search_tag": "idol-unique"
  },
  "元気いっぱい": {
   "plan": "ロジック",
@@ -9130,7 +9281,8 @@
   "rule_text": "cost 4 direct\nonce, unique\non use: gain genki +2; score 50% of genki; gain motivation +2",
   "source_text": ["体力消費4", "元気+2", "元気の50%分パラメータ上昇", "やる気+2"],
   "status": "ok",
-  "icon": "icons/card/0106.png"
+  "icon": "icons/card/0106.png",
+  "search_tag": "idol-unique"
  },
  "元気いっぱい+": {
   "plan": "ロジック",
@@ -9150,7 +9302,8 @@
   "rule_text": "cost 4 direct\nonce, unique\non use: gain genki +2; score 70% of genki; gain motivation +3",
   "source_text": ["体力消費4", "元気+2", "元気の70%分パラメータ上昇", "やる気+3"],
   "status": "ok",
-  "icon": "icons/card/0569.png"
+  "icon": "icons/card/0569.png",
+  "search_tag": "idol-unique"
  },
  "未完の大器": {
   "plan": "ロジック",
@@ -9168,7 +9321,8 @@
   "rule_text": "cost 3 direct\nonce, unique\non use: gain genki +2 (+3 per 1 cards used)",
   "source_text": ["体力消費3", "元気+2（レッスン中に使用したスキルカード1枚につき、元気増加量+3）"],
   "status": "ok",
-  "icon": "icons/card/0107.png"
+  "icon": "icons/card/0107.png",
+  "search_tag": "idol-unique"
  },
  "未完の大器+": {
   "plan": "ロジック",
@@ -9186,7 +9340,8 @@
   "rule_text": "cost 3 direct\nonce, unique\non use: gain genki +4 (+4 per 1 cards used)",
   "source_text": ["体力消費3", "元気+4（レッスン中に使用したスキルカード1枚につき、元気増加量+4）"],
   "status": "ok",
-  "icon": "icons/card/0570.png"
+  "icon": "icons/card/0570.png",
+  "search_tag": "idol-unique"
  },
  "初めての未来": {
   "plan": "ロジック",
@@ -9204,7 +9359,8 @@
   "rule_text": "cost 5 direct\nonce, unique\non use: score 190% of impression",
   "source_text": ["体力消費5", "好印象の190%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0108.png"
+  "icon": "icons/card/0108.png",
+  "search_tag": "idol-unique"
  },
  "初めての未来+": {
   "plan": "ロジック",
@@ -9222,7 +9378,8 @@
   "rule_text": "cost 3 direct\nonce, unique\non use: score 200% of impression",
   "source_text": ["体力消費3", "好印象の200%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0571.png"
+  "icon": "icons/card/0571.png",
+  "search_tag": "idol-unique"
  },
  "初めての場所": {
   "plan": "ロジック",
@@ -9239,7 +9396,8 @@
   "rule_text": "cost 6\nonce, unique\non use: gain impression +6",
   "source_text": ["好印象+6"],
   "status": "ok",
-  "icon": "icons/card/0109.png"
+  "icon": "icons/card/0109.png",
+  "search_tag": "idol-unique"
  },
  "初めての場所+": {
   "plan": "ロジック",
@@ -9256,7 +9414,8 @@
   "rule_text": "cost 6\nonce, unique\non use: gain impression +8",
   "source_text": ["好印象+8"],
   "status": "ok",
-  "icon": "icons/card/0572.png"
+  "icon": "icons/card/0572.png",
+  "search_tag": "idol-unique"
  },
  "初めての結晶": {
   "plan": "ロジック",
@@ -9274,7 +9433,8 @@
   "rule_text": "cost 4\nonce, unique\non use: score 80% of impression; gain motivation +3",
   "source_text": ["好印象の80%分パラメータ上昇", "やる気+3"],
   "status": "ok",
-  "icon": "icons/card/0111.png"
+  "icon": "icons/card/0111.png",
+  "search_tag": "idol-unique"
  },
  "初めての結晶+": {
   "plan": "ロジック",
@@ -9292,7 +9452,8 @@
   "rule_text": "cost 4\nonce, unique\non use: score 120% of impression; gain motivation +3",
   "source_text": ["好印象の120%分パラメータ上昇", "やる気+3"],
   "status": "ok",
-  "icon": "icons/card/0574.png"
+  "icon": "icons/card/0574.png",
+  "search_tag": "idol-unique"
  },
  "初めての想い": {
   "plan": "ロジック",
@@ -9311,7 +9472,8 @@
   "rule_text": "cost 2 direct\nonce, unique\non use: gain motivation +4; if motivation>=6: gain motivation +3",
   "source_text": ["体力消費2", "やる気+4", "やる気が6以上の場合、やる気+3"],
   "status": "ok",
-  "icon": "icons/card/0112.png"
+  "icon": "icons/card/0112.png",
+  "search_tag": "idol-unique"
  },
  "初めての想い+": {
   "plan": "ロジック",
@@ -9330,7 +9492,8 @@
   "rule_text": "cost 2 direct\nonce, unique\non use: gain motivation +6; if motivation>=6: gain motivation +3",
   "source_text": ["体力消費2", "やる気+6", "やる気が6以上の場合、やる気+3"],
   "status": "ok",
-  "icon": "icons/card/0575.png"
+  "icon": "icons/card/0575.png",
+  "search_tag": "idol-unique"
  },
  "初めてのお相手": {
   "plan": "ロジック",
@@ -9350,7 +9513,8 @@
   "rule_text": "cost 4 direct\nonce, unique\non use: gain genki +2 (motivation x1.5); score 40% of genki; buff cost_cut 1",
   "source_text": ["体力消費4", "元気+2（やる気効果を1.5倍適用）", "元気の40%分パラメータ上昇", "消費体力削減1"],
   "status": "ok",
-  "icon": "icons/card/0110.png"
+  "icon": "icons/card/0110.png",
+  "search_tag": "idol-unique"
  },
  "初めてのお相手+": {
   "plan": "ロジック",
@@ -9370,7 +9534,8 @@
   "rule_text": "cost 3 direct\nonce, unique\non use: gain genki +2 (motivation x1.5); score 50% of genki; buff cost_cut 1",
   "source_text": ["体力消費3", "元気+2（やる気効果を1.5倍適用）", "元気の50%分パラメータ上昇", "消費体力削減1"],
   "status": "ok",
-  "icon": "icons/card/0573.png"
+  "icon": "icons/card/0573.png",
+  "search_tag": "idol-unique"
  },
  "初めての息": {
   "plan": "ロジック",
@@ -9388,7 +9553,8 @@
   "rule_text": "cost 2\nonce, unique\non use: gain genki +5; gain motivation +2",
   "source_text": ["元気+5", "やる気+2"],
   "status": "ok",
-  "icon": "icons/card/0113.png"
+  "icon": "icons/card/0113.png",
+  "search_tag": "idol-unique"
  },
  "初めての息+": {
   "plan": "ロジック",
@@ -9406,7 +9572,8 @@
   "rule_text": "cost 2\nonce, unique\non use: gain genki +7; gain motivation +3",
   "source_text": ["元気+7", "やる気+3"],
   "status": "ok",
-  "icon": "icons/card/0576.png"
+  "icon": "icons/card/0576.png",
+  "search_tag": "idol-unique"
  },
  "初めての野望": {
   "plan": "ロジック",
@@ -9423,7 +9590,8 @@
   "rule_text": "cost 6\nonce, unique\non use: whenever turn end (for 2 turns): score 50% of genki",
   "source_text": ["以降の2ターンの間、ターン終了時、元気の50%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0114.png"
+  "icon": "icons/card/0114.png",
+  "search_tag": "idol-unique"
  },
  "初めての野望+": {
   "plan": "ロジック",
@@ -9440,7 +9608,8 @@
   "rule_text": "cost 6\nonce, unique\non use: whenever turn end (for 3 turns): score 50% of genki",
   "source_text": ["以降の3ターンの間、ターン終了時、元気の50%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0577.png"
+  "icon": "icons/card/0577.png",
+  "search_tag": "idol-unique"
  },
  "先陣を切る一番星": {
   "plan": "ロジック",
@@ -9528,7 +9697,8 @@
   "rule_text": "cost 4\nonce, unique\non use: gain impression +6",
   "source_text": ["好印象+6"],
   "status": "ok",
-  "icon": "icons/card/0202.png"
+  "icon": "icons/card/0202.png",
+  "search_tag": "idol-unique"
  },
  "Colorful Cute!+": {
   "plan": "ロジック",
@@ -9545,7 +9715,8 @@
   "rule_text": "cost 4\nonce, unique\non use: gain impression +8",
   "source_text": ["好印象+8"],
   "status": "ok",
-  "icon": "icons/card/0665.png"
+  "icon": "icons/card/0665.png",
+  "search_tag": "idol-unique"
  },
  "苦しいのが好き": {
   "plan": "ロジック",
@@ -9563,7 +9734,8 @@
   "rule_text": "cost 4\nonce, unique\non use: gain genki +6; score 250% of motivation",
   "source_text": ["元気+6", "やる気の250%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0203.png"
+  "icon": "icons/card/0203.png",
+  "search_tag": "idol-unique"
  },
  "苦しいのが好き+": {
   "plan": "ロジック",
@@ -9581,7 +9753,8 @@
   "rule_text": "cost 4\nonce, unique\non use: gain genki +7; score 350% of motivation",
   "source_text": ["元気+7", "やる気の350%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0666.png"
+  "icon": "icons/card/0666.png",
+  "search_tag": "idol-unique"
  },
  "純白の妖精": {
   "plan": "ロジック",
@@ -9599,7 +9772,8 @@
   "rule_text": "cost 3\nonce, unique\non use: gain impression +2; score 120% of impression",
   "source_text": ["好印象+2", "好印象の120%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0204.png"
+  "icon": "icons/card/0204.png",
+  "search_tag": "idol-unique"
  },
  "純白の妖精+": {
   "plan": "ロジック",
@@ -9617,7 +9791,8 @@
   "rule_text": "cost 3\nonce, unique\non use: gain impression +2; score 160% of impression",
   "source_text": ["好印象+2", "好印象の160%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0667.png"
+  "icon": "icons/card/0667.png",
+  "search_tag": "idol-unique"
  },
  "いっしょけんめい": {
   "plan": "ロジック",
@@ -9635,7 +9810,8 @@
   "rule_text": "cost 2\nonce, unique\non use: gain genki +1; gain motivation +5",
   "source_text": ["元気+1", "やる気+5"],
   "status": "ok",
-  "icon": "icons/card/0205.png"
+  "icon": "icons/card/0205.png",
+  "search_tag": "idol-unique"
  },
  "いっしょけんめい+": {
   "plan": "ロジック",
@@ -9653,7 +9829,8 @@
   "rule_text": "cost 2\nonce, unique\non use: gain genki +4; gain motivation +6",
   "source_text": ["元気+4", "やる気+6"],
   "status": "ok",
-  "icon": "icons/card/0668.png"
+  "icon": "icons/card/0668.png",
+  "search_tag": "idol-unique"
  },
  "打倒お姉ちゃん": {
   "plan": "ロジック",
@@ -9672,7 +9849,8 @@
   "rule_text": "cost 4 direct\nonce, unique\non use: gain genki +3; score 100% of genki",
   "source_text": ["体力消費4", "元気+3", "元気の100%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0206.png"
+  "icon": "icons/card/0206.png",
+  "search_tag": "idol-unique"
  },
  "打倒お姉ちゃん+": {
   "plan": "ロジック",
@@ -9691,7 +9869,8 @@
   "rule_text": "cost 4 direct\nonce, unique\non use: gain genki +3; score 140% of genki",
   "source_text": ["体力消費4", "元気+3", "元気の140%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0669.png"
+  "icon": "icons/card/0669.png",
+  "search_tag": "idol-unique"
  },
  "紫電一閃": {
   "plan": "ロジック",
@@ -9709,7 +9888,8 @@
   "rule_text": "cost 7\nonce, unique\non use: gain impression +2; whenever turn end, if motivation>=6 (max 4): score 80% of impression",
   "source_text": ["好印象+2", "以降4回まで、ターン終了時、やる気が6以上の場合、好印象の80%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0207.png"
+  "icon": "icons/card/0207.png",
+  "search_tag": "idol-unique"
  },
  "紫電一閃+": {
   "plan": "ロジック",
@@ -9727,7 +9907,8 @@
   "rule_text": "cost 6\nonce, unique\non use: gain impression +4; whenever turn end, if motivation>=6 (max 4): score 80% of impression",
   "source_text": ["好印象+4", "以降4回まで、ターン終了時、やる気が6以上の場合、好印象の80%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0670.png"
+  "icon": "icons/card/0670.png",
+  "search_tag": "idol-unique"
  },
  "よそ見はダメ♪": {
   "plan": "ロジック",
@@ -9745,7 +9926,8 @@
   "rule_text": "cost 6\nonce, unique\non use: gain genki +2; gain impression +7",
   "source_text": ["元気+2", "好印象+7"],
   "status": "ok",
-  "icon": "icons/card/0319.png"
+  "icon": "icons/card/0319.png",
+  "search_tag": "idol-unique"
  },
  "よそ見はダメ』": {
   "plan": "ロジック",
@@ -9764,7 +9946,8 @@
   "source_text": ["元気+2", "好印象+7"],
   "status": "ok",
   "icon": "icons/card/0319.png",
-  "alias_of": "よそ見はダメ♪"
+  "alias_of": "よそ見はダメ♪",
+  "search_tag": "idol-unique"
  },
  "よそ見はダメ♪+": {
   "plan": "ロジック",
@@ -9782,7 +9965,8 @@
   "rule_text": "cost 6\nonce, unique\non use: gain genki +4; gain impression +9",
   "source_text": ["元気+4", "好印象+9"],
   "status": "ok",
-  "icon": "icons/card/0782.png"
+  "icon": "icons/card/0782.png",
+  "search_tag": "idol-unique"
  },
  "よそ見はダメ』 +": {
   "plan": "ロジック",
@@ -9801,7 +9985,8 @@
   "source_text": ["元気+4", "好印象+9"],
   "status": "ok",
   "icon": "icons/card/0782.png",
-  "alias_of": "よそ見はダメ♪+"
+  "alias_of": "よそ見はダメ♪+",
+  "search_tag": "idol-unique"
  },
  "本気の趣味": {
   "plan": "ロジック",
@@ -9819,7 +10004,8 @@
   "rule_text": "cost 0\nonce, unique\non use: gain genki +5; if motivation>=3: gain genki +4",
   "source_text": ["元気+5", "やる気が3以上の場合、元気+4"],
   "status": "ok",
-  "icon": "icons/card/0320.png"
+  "icon": "icons/card/0320.png",
+  "search_tag": "idol-unique"
  },
  "本気の趣味+": {
   "plan": "ロジック",
@@ -9837,7 +10023,8 @@
   "rule_text": "cost 0\nonce, unique\non use: gain genki +7; if motivation>=3: gain genki +7",
   "source_text": ["元気+7", "やる気が3以上の場合、元気+7"],
   "status": "ok",
-  "icon": "icons/card/0783.png"
+  "icon": "icons/card/0783.png",
+  "search_tag": "idol-unique"
  },
  "もう怖くないから": {
   "plan": "ロジック",
@@ -9855,7 +10042,8 @@
   "rule_text": "cost 3\nonce, unique\non use: gain impression +3; whenever turn end: gain impression +1",
   "source_text": ["好印象+3", "以降、ターン終了時、好印象+1"],
   "status": "ok",
-  "icon": "icons/card/0321.png"
+  "icon": "icons/card/0321.png",
+  "search_tag": "idol-unique"
  },
  "もう怖くないから+": {
   "plan": "ロジック",
@@ -9873,7 +10061,8 @@
   "rule_text": "cost 2\nonce, unique\non use: gain impression +4; whenever turn end: gain impression +1",
   "source_text": ["好印象+4", "以降、ターン終了時、好印象+1"],
   "status": "ok",
-  "icon": "icons/card/0784.png"
+  "icon": "icons/card/0784.png",
+  "search_tag": "idol-unique"
  },
  "お嬢様の晴れ舞台": {
   "plan": "ロジック",
@@ -9893,7 +10082,8 @@
   "rule_text": "cost 4 direct\nonce, unique\non use: gain genki +2; score 100% of genki; gain motivation +2",
   "source_text": ["体力消費4", "元気+2", "元気の100%分パラメータ上昇", "やる気+2"],
   "status": "ok",
-  "icon": "icons/card/0322.png"
+  "icon": "icons/card/0322.png",
+  "search_tag": "idol-unique"
  },
  "お嬢様の晴れ舞台+": {
   "plan": "ロジック",
@@ -9913,7 +10103,8 @@
   "rule_text": "cost 4 direct\nonce, unique\non use: gain genki +5; score 120% of genki; gain motivation +3",
   "source_text": ["体力消費4", "元気+5", "元気の120%分パラメータ上昇", "やる気+3"],
   "status": "ok",
-  "icon": "icons/card/0785.png"
+  "icon": "icons/card/0785.png",
+  "search_tag": "idol-unique"
  },
  "絡まる想い": {
   "plan": "ロジック",
@@ -9930,7 +10121,8 @@
   "rule_text": "cost 8\nonce, unique, starts in hand\non use: gain impression +8",
   "source_text": ["レッスン開始時手札に入る", "好印象+8"],
   "status": "ok",
-  "icon": "icons/card/0323.png"
+  "icon": "icons/card/0323.png",
+  "search_tag": "idol-unique"
  },
  "絡まる想い+": {
   "plan": "ロジック",
@@ -9947,7 +10139,8 @@
   "rule_text": "cost 8\nonce, unique, starts in hand\non use: gain impression +10",
   "source_text": ["レッスン開始時手札に入る", "好印象+10"],
   "status": "ok",
-  "icon": "icons/card/0786.png"
+  "icon": "icons/card/0786.png",
+  "search_tag": "idol-unique"
  },
  "おっきなおにぎり": {
   "plan": "ロジック",
@@ -9965,7 +10158,8 @@
   "rule_text": "cost 3 direct\nonce, unique\non use: gain genki +2 (+5 per 1 cards used)",
   "source_text": ["体力消費3", "元気+2（レッスン中に使用したスキルカード1枚につき、元気増加量+5）"],
   "status": "ok",
-  "icon": "icons/card/0324.png"
+  "icon": "icons/card/0324.png",
+  "search_tag": "idol-unique"
  },
  "おっきなおにぎり+": {
   "plan": "ロジック",
@@ -9983,7 +10177,8 @@
   "rule_text": "cost 3 direct\nonce, unique\non use: gain genki +2 (+8 per 1 cards used)",
   "source_text": ["体力消費3", "元気+2（レッスン中に使用したスキルカード1枚につき、元気増加量+8）"],
   "status": "ok",
-  "icon": "icons/card/0787.png"
+  "icon": "icons/card/0787.png",
+  "search_tag": "idol-unique"
  },
  "POW！": {
   "plan": "ロジック",
@@ -10001,7 +10196,8 @@
   "rule_text": "cost 5 direct\nonce, unique\non use: score 250% of impression",
   "source_text": ["体力消費5", "好印象の250%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0325.png"
+  "icon": "icons/card/0325.png",
+  "search_tag": "idol-unique"
  },
  "POW!": {
   "plan": "ロジック",
@@ -10020,7 +10216,8 @@
   "source_text": ["体力消費5", "好印象の250%分パラメータ上昇"],
   "status": "ok",
   "icon": "icons/card/0325.png",
-  "alias_of": "POW！"
+  "alias_of": "POW！",
+  "search_tag": "idol-unique"
  },
  "POW！+": {
   "plan": "ロジック",
@@ -10038,7 +10235,8 @@
   "rule_text": "cost 3 direct\nonce, unique\non use: score 260% of impression",
   "source_text": ["体力消費3", "好印象の260%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0788.png"
+  "icon": "icons/card/0788.png",
+  "search_tag": "idol-unique"
  },
  "POW!+": {
   "plan": "ロジック",
@@ -10057,7 +10255,8 @@
   "source_text": ["体力消費3", "好印象の260%分パラメータ上昇"],
   "status": "ok",
   "icon": "icons/card/0788.png",
-  "alias_of": "POW！+"
+  "alias_of": "POW！+",
+  "search_tag": "idol-unique"
  },
  "昼下がりのそよ風": {
   "plan": "ロジック",
@@ -10076,7 +10275,8 @@
   "rule_text": "cost 3 direct\nonce, unique\non use: gain motivation +7; if motivation>=6: gain motivation +3",
   "source_text": ["体力消費3", "やる気+7", "やる気が6以上の場合、やる気+3"],
   "status": "ok",
-  "icon": "icons/card/0326.png"
+  "icon": "icons/card/0326.png",
+  "search_tag": "idol-unique"
  },
  "昼下がりのそよ風+": {
   "plan": "ロジック",
@@ -10095,7 +10295,8 @@
   "rule_text": "cost 3 direct\nonce, unique\non use: gain motivation +8; if motivation>=3: gain motivation +5",
   "source_text": ["体力消費3", "やる気+8", "やる気が3以上の場合、やる気+5"],
   "status": "ok",
-  "icon": "icons/card/0789.png"
+  "icon": "icons/card/0789.png",
+  "search_tag": "idol-unique"
  },
  "夏の宵の線香花火": {
   "plan": "ロジック",
@@ -10115,7 +10316,8 @@
   "rule_text": "cost 4 direct\nonce, unique, starts in hand\non use: gain impression +3; gain motivation +2; whenever after card use [tag:genki]: gain impression +1",
   "source_text": ["体力消費4レッスン開始時手札に入る", "好印象+3", "やる気+2", "以降、元気効果のスキルカード使用後、好印象+1"],
   "status": "ok",
-  "icon": "icons/card/0328.png"
+  "icon": "icons/card/0328.png",
+  "search_tag": "idol-unique"
  },
  "夏の宵の線香花火+": {
   "plan": "ロジック",
@@ -10135,7 +10337,8 @@
   "rule_text": "cost 4 direct\nonce, unique, starts in hand\non use: gain impression +4; gain motivation +3; whenever after card use [tag:genki]: gain impression +1",
   "source_text": ["体力消費4レッスン開始時手札に入る", "好印象+4", "やる気+3", "以降、元気効果のスキルカード使用後、好印象+1"],
   "status": "ok",
-  "icon": "icons/card/0791.png"
+  "icon": "icons/card/0791.png",
+  "search_tag": "idol-unique"
  },
  "金魚すくいで勝負": {
   "plan": "ロジック",
@@ -10155,7 +10358,8 @@
   "rule_text": "cost 2 direct\nonce, unique\non use: gain impression +3; plays +1; draw 1",
   "source_text": ["体力消費2", "好印象+3", "スキルカード使用数追加+1", "スキルカードを引く"],
   "status": "ok",
-  "icon": "icons/card/0327.png"
+  "icon": "icons/card/0327.png",
+  "search_tag": "idol-unique"
  },
  "金魚すくいで勝負+": {
   "plan": "ロジック",
@@ -10175,7 +10379,8 @@
   "rule_text": "cost 2 direct\nonce, unique\non use: gain impression +5; plays +1; draw 1",
   "source_text": ["体力消費2", "好印象+5", "スキルカード使用数追加+1", "スキルカードを引く"],
   "status": "ok",
-  "icon": "icons/card/0790.png"
+  "icon": "icons/card/0790.png",
+  "search_tag": "idol-unique"
  },
  "月夜のランウェイ": {
   "plan": "ロジック",
@@ -10193,7 +10398,8 @@
   "rule_text": "cost 6\nonce, unique\non use: gain motivation +3; whenever after card use [tag:impression]: score 30% of impression",
   "source_text": ["やる気+3", "以降、好印象効果のスキルカード使用後、好印象の30%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0330.png"
+  "icon": "icons/card/0330.png",
+  "search_tag": "idol-unique"
  },
  "月夜のランウェイ+": {
   "plan": "ロジック",
@@ -10211,7 +10417,8 @@
   "rule_text": "cost 6\nonce, unique\non use: gain motivation +3; whenever after card use [tag:impression]: score 50% of impression",
   "source_text": ["やる気+3", "以降、好印象効果のスキルカード使用後、好印象の50%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0793.png"
+  "icon": "icons/card/0793.png",
+  "search_tag": "idol-unique"
  },
  "悪戦苦闘ハンドメイド": {
   "plan": "ロジック",
@@ -10231,7 +10438,8 @@
   "rule_text": "cost 4 direct\nonce, unique\non use: gain impression +4; gain motivation +4; if impression>=3: plays +1",
   "source_text": ["体力消費4", "好印象+4", "やる気+4", "好印象が3以上の場合、スキルカード使用数追加+1"],
   "status": "ok",
-  "icon": "icons/card/0331.png"
+  "icon": "icons/card/0331.png",
+  "search_tag": "idol-unique"
  },
  "悪戦苦闘ハンドメイド+": {
   "plan": "ロジック",
@@ -10251,7 +10459,8 @@
   "rule_text": "cost 4 direct\nonce, unique\non use: gain impression +6; gain motivation +5; if impression>=3: plays +1",
   "source_text": ["体力消費4", "好印象+6", "やる気+5", "好印象が3以上の場合、スキルカード使用数追加+1"],
   "status": "ok",
-  "icon": "icons/card/0794.png"
+  "icon": "icons/card/0794.png",
+  "search_tag": "idol-unique"
  },
  "また、明日": {
   "plan": "ロジック",
@@ -10274,7 +10483,8 @@
   "rule_text": "cost 6\nuse if impression>=1\nonce, unique\non use: heal 10% of max stamina; gain impression +3; gain genki +5; plays +1",
   "source_text": ["好印象が1以上の場合、使用可", "最大体力の10%分体力回復", "好印象+3", "元気+5", "スキルカード使用数追加+1"],
   "status": "ok",
-  "icon": "icons/card/0332.png"
+  "icon": "icons/card/0332.png",
+  "search_tag": "idol-unique"
  },
  "また、明日+": {
   "plan": "ロジック",
@@ -10297,7 +10507,8 @@
   "rule_text": "cost 6\nuse if impression>=1\nonce, unique\non use: heal 10% of max stamina; gain impression +5; gain genki +10; plays +1",
   "source_text": ["好印象が1以上の場合、使用可", "最大体力の10%分体力回復", "好印象+5", "元気+10", "スキルカード使用数追加+1"],
   "status": "ok",
-  "icon": "icons/card/0795.png"
+  "icon": "icons/card/0795.png",
+  "search_tag": "idol-unique"
  },
  "愛を込めて": {
   "plan": "ロジック",
@@ -10315,7 +10526,8 @@
   "rule_text": "cost 6\nonce, unique\non use: gain genki +4 (motivation x1.8); score 300% of motivation",
   "source_text": ["元気+4（やる気効果を1.8倍適用）", "やる気の300%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0334.png"
+  "icon": "icons/card/0334.png",
+  "search_tag": "idol-unique"
  },
  "愛を込めて+": {
   "plan": "ロジック",
@@ -10333,7 +10545,8 @@
   "rule_text": "cost 6\nonce, unique\non use: gain genki +6 (motivation x2); score 400% of motivation",
   "source_text": ["元気+6（やる気効果を2倍適用）", "やる気の400%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0797.png"
+  "icon": "icons/card/0797.png",
+  "search_tag": "idol-unique"
  },
  "さっぱりひといき": {
   "plan": "ロジック",
@@ -10353,7 +10566,8 @@
   "rule_text": "cost 5 direct\nonce, unique\non use: gain genki +2 (motivation x2.3); score 50% of genki; buff cost_cut 1",
   "source_text": ["体力消費5", "元気+2（やる気効果を2.3倍適用）", "元気の50%分パラメータ上昇", "消費体力削減1"],
   "status": "ok",
-  "icon": "icons/card/0329.png"
+  "icon": "icons/card/0329.png",
+  "search_tag": "idol-unique"
  },
  "さっぱりひといき+": {
   "plan": "ロジック",
@@ -10373,7 +10587,8 @@
   "rule_text": "cost 4 direct\nonce, unique\non use: gain genki +2 (motivation x2.3); score 90% of genki; buff cost_cut 1",
   "source_text": ["体力消費4", "元気+2（やる気効果を2.3倍適用）", "元気の90%分パラメータ上昇", "消費体力削減1"],
   "status": "ok",
-  "icon": "icons/card/0792.png"
+  "icon": "icons/card/0792.png",
+  "search_tag": "idol-unique"
  },
  "自慢のお姉ちゃんだぞ": {
   "plan": "ロジック",
@@ -10390,7 +10605,8 @@
   "rule_text": "cost 7\nonce, unique\non use: whenever turn end, if turns left<=3: score 140% of impression",
   "source_text": ["以降、残り3ターン以内のターン終了時、好印象の140%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0335.png"
+  "icon": "icons/card/0335.png",
+  "search_tag": "idol-unique"
  },
  "自慢のお姉ちやんだぞ": {
   "plan": "ロジック",
@@ -10408,7 +10624,8 @@
   "source_text": ["以降、残り3ターン以内のターン終了時、好印象の140%分パラメータ上昇"],
   "status": "ok",
   "icon": "icons/card/0335.png",
-  "alias_of": "自慢のお姉ちゃんだぞ"
+  "alias_of": "自慢のお姉ちゃんだぞ",
+  "search_tag": "idol-unique"
  },
  "自慢のお姉ちゃんだぞ+": {
   "plan": "ロジック",
@@ -10425,7 +10642,8 @@
   "rule_text": "cost 7\nonce, unique\non use: whenever turn end, if turns left<=3: score 180% of impression",
   "source_text": ["以降、残り3ターン以内のターン終了時、好印象の180%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0798.png"
+  "icon": "icons/card/0798.png",
+  "search_tag": "idol-unique"
  },
  "自慢のお姉ちやんだぞ+": {
   "plan": "ロジック",
@@ -10443,7 +10661,8 @@
   "source_text": ["以降、残り3ターン以内のターン終了時、好印象の180%分パラメータ上昇"],
   "status": "ok",
   "icon": "icons/card/0798.png",
-  "alias_of": "自慢のお姉ちゃんだぞ+"
+  "alias_of": "自慢のお姉ちゃんだぞ+",
+  "search_tag": "idol-unique"
  },
  "広がり続ける世界": {
   "plan": "ロジック",
@@ -10463,7 +10682,8 @@
   "rule_text": "cost 3 direct\nonce, unique\non use: gain motivation +4; next turn: gain genki +5; last turn at turn end: score 130% of genki",
   "source_text": ["体力消費3", "やる気+4", "次のターン、元気+5", "最終ターンのターン終了時、元気の130%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0336.png"
+  "icon": "icons/card/0336.png",
+  "search_tag": "idol-unique"
  },
  "広がり続ける世界+": {
   "plan": "ロジック",
@@ -10483,7 +10703,8 @@
   "rule_text": "cost 3 direct\nonce, unique\non use: gain motivation +6; next turn: gain genki +8; last turn at turn end: score 130% of genki",
   "source_text": ["体力消費3", "やる気+6", "次のターン、元気+8", "最終ターンのターン終了時、元気の130%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0799.png"
+  "icon": "icons/card/0799.png",
+  "search_tag": "idol-unique"
  },
  "また、飛べる": {
   "plan": "ロジック",
@@ -10502,7 +10723,8 @@
   "rule_text": "cost 4\nonce, unique\non use: gain genki +1; gain impression +3; plays +1",
   "source_text": ["元気+1", "好印象+3", "スキルカード使用数追加+1"],
   "status": "ok",
-  "icon": "icons/card/0338.png"
+  "icon": "icons/card/0338.png",
+  "search_tag": "idol-unique"
  },
  "また、飛べる+": {
   "plan": "ロジック",
@@ -10521,7 +10743,8 @@
   "rule_text": "cost 4\nonce, unique\non use: gain genki +2; gain impression +5; plays +1",
   "source_text": ["元気+2", "好印象+5", "スキルカード使用数追加+1"],
   "status": "ok",
-  "icon": "icons/card/0801.png"
+  "icon": "icons/card/0801.png",
+  "search_tag": "idol-unique"
  },
  "エウレカ！": {
   "plan": "ロジック",
@@ -10539,7 +10762,8 @@
   "rule_text": "cost 12\nonce, unique\non use: plays +1; whenever turn start, if stamina<=50%: [score 30% of genki; heal 5% of max stamina]",
   "source_text": ["スキルカード使用数追加+1", "以降、ターン開始時、体力が50%以下の場合、元気の30%分パラメータ上昇・最大体力の5%分体力回復"],
   "status": "ok",
-  "icon": "icons/card/0337.png"
+  "icon": "icons/card/0337.png",
+  "search_tag": "idol-unique"
  },
  "エウレカ!": {
   "plan": "ロジック",
@@ -10558,7 +10782,8 @@
   "source_text": ["スキルカード使用数追加+1", "以降、ターン開始時、体力が50%以下の場合、元気の30%分パラメータ上昇・最大体力の5%分体力回復"],
   "status": "ok",
   "icon": "icons/card/0337.png",
-  "alias_of": "エウレカ！"
+  "alias_of": "エウレカ！",
+  "search_tag": "idol-unique"
  },
  "エウレカ！+": {
   "plan": "ロジック",
@@ -10576,7 +10801,8 @@
   "rule_text": "cost 12\nonce, unique\non use: plays +1; whenever turn start, if stamina<=50%: [score 40% of genki; heal 10% of max stamina]",
   "source_text": ["スキルカード使用数追加+1", "以降、ターン開始時、体力が50%以下の場合、元気の40%分パラメータ上昇・最大体力の10%分体力回復"],
   "status": "ok",
-  "icon": "icons/card/0800.png"
+  "icon": "icons/card/0800.png",
+  "search_tag": "idol-unique"
  },
  "エウレカ!+": {
   "plan": "ロジック",
@@ -10595,7 +10821,8 @@
   "source_text": ["スキルカード使用数追加+1", "以降、ターン開始時、体力が50%以下の場合、元気の40%分パラメータ上昇・最大体力の10%分体力回復"],
   "status": "ok",
   "icon": "icons/card/0800.png",
-  "alias_of": "エウレカ！+"
+  "alias_of": "エウレカ！+",
+  "search_tag": "idol-unique"
  },
  "あなたにあげる": {
   "plan": "ロジック",
@@ -10612,7 +10839,8 @@
   "rule_text": "cost 8\nonce, unique\non use: whenever turn end (for 3 turns): score 60% of genki",
   "source_text": ["以降の3ターンの間、ターン終了時、元気の60%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0339.png"
+  "icon": "icons/card/0339.png",
+  "search_tag": "idol-unique"
  },
  "あなたにあげる+": {
   "plan": "ロジック",
@@ -10629,7 +10857,8 @@
   "rule_text": "cost 8\nonce, unique\non use: whenever turn end (for 3 turns): score 80% of genki",
   "source_text": ["以降の3ターンの間、ターン終了時、元気の80%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0802.png"
+  "icon": "icons/card/0802.png",
+  "search_tag": "idol-unique"
  },
  "ちいさなおひさま": {
   "plan": "ロジック",
@@ -10651,7 +10880,8 @@
   "rule_text": "cost 0, motivation 1\nunique\non use: gain impression +3; next turn: draw 1; if impression>=10: score 140% of impression",
   "source_text": ["やる気消費1", "好印象+3", "次のターン、スキルカードを引く", "好印象が10以上の場合、好印象の140%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0340.png"
+  "icon": "icons/card/0340.png",
+  "search_tag": "idol-unique"
  },
  "ちいさなおひさま+": {
   "plan": "ロジック",
@@ -10673,7 +10903,8 @@
   "rule_text": "cost 0, motivation 1\nunique\non use: gain impression +3; next turn: draw 1; if impression>=10: score 220% of impression",
   "source_text": ["やる気消費1", "好印象+3", "次のターン、スキルカードを引く", "好印象が10以上の場合、好印象の220%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0803.png"
+  "icon": "icons/card/0803.png",
+  "search_tag": "idol-unique"
  },
  "湧き上がる気持ち": {
   "plan": "ロジック",
@@ -10690,7 +10921,8 @@
   "rule_text": "cost 6\nonce, unique\non use: buff gain_impression 100 for 3 turns",
   "source_text": ["好印象増加量増加+100%（3ターン）"],
   "status": "ok",
-  "icon": "icons/card/0341.png"
+  "icon": "icons/card/0341.png",
+  "search_tag": "idol-unique"
  },
  "湧き上がる気持ち+": {
   "plan": "ロジック",
@@ -10707,7 +10939,8 @@
   "rule_text": "cost 3\nonce, unique\non use: buff gain_impression 100 for 3 turns",
   "source_text": ["好印象増加量増加+100%（3ターン）"],
   "status": "ok",
-  "icon": "icons/card/0804.png"
+  "icon": "icons/card/0804.png",
+  "search_tag": "idol-unique"
  },
  "メリクリで～す♪": {
   "plan": "ロジック",
@@ -10725,7 +10958,8 @@
   "rule_text": "cost 2\nonce, unique\non use: gain impression +3; whenever card use [mental]: gain motivation +1",
   "source_text": ["好印象+3", "以降、メンタルスキルカード使用時、やる気+1"],
   "status": "ok",
-  "icon": "icons/card/0333.png"
+  "icon": "icons/card/0333.png",
+  "search_tag": "idol-unique"
  },
  "メリクリで~す』": {
   "plan": "ロジック",
@@ -10744,7 +10978,8 @@
   "source_text": ["好印象+3", "以降、メンタルスキルカード使用時、やる気+1"],
   "status": "ok",
   "icon": "icons/card/0333.png",
-  "alias_of": "メリクリで～す♪"
+  "alias_of": "メリクリで～す♪",
+  "search_tag": "idol-unique"
  },
  "メリクリで～す♪+": {
   "plan": "ロジック",
@@ -10762,7 +10997,8 @@
   "rule_text": "cost 2\nonce, unique\non use: gain impression +5; whenever card use [mental]: gain motivation +1",
   "source_text": ["好印象+5", "以降、メンタルスキルカード使用時、やる気+1"],
   "status": "ok",
-  "icon": "icons/card/0796.png"
+  "icon": "icons/card/0796.png",
+  "search_tag": "idol-unique"
  },
  "メリクリで~す♪ +": {
   "plan": "ロジック",
@@ -10781,7 +11017,8 @@
   "source_text": ["好印象+5", "以降、メンタルスキルカード使用時、やる気+1"],
   "status": "ok",
   "icon": "icons/card/0796.png",
-  "alias_of": "メリクリで～す♪+"
+  "alias_of": "メリクリで～す♪+",
+  "search_tag": "idol-unique"
  },
  "わたしらしい色": {
   "plan": "ロジック",
@@ -10800,7 +11037,8 @@
   "rule_text": "cost 2\nonce, unique\non use: multiply motivation x1.5; buff debuff_cure 1; next turn: gain genki +4",
   "source_text": ["やる気1.5倍", "低下状態回復1", "次のターン、元気+4"],
   "status": "ok",
-  "icon": "icons/card/0342.png"
+  "icon": "icons/card/0342.png",
+  "search_tag": "idol-unique"
  },
  "わたしらしい色+": {
   "plan": "ロジック",
@@ -10819,7 +11057,8 @@
   "rule_text": "cost 2\nonce, unique\non use: multiply motivation x1.5; buff debuff_cure 2; next turn: gain genki +8",
   "source_text": ["やる気1.5倍", "低下状態回復2", "次のターン、元気+8"],
   "status": "ok",
-  "icon": "icons/card/0805.png"
+  "icon": "icons/card/0805.png",
+  "search_tag": "idol-unique"
  },
  "憧れのアイドル": {
   "plan": "ロジック",
@@ -10839,7 +11078,8 @@
   "rule_text": "cost 2 direct\nonce, unique\non use: gain motivation +2; next turn: gain genki +3; whenever direct genki gained (>=30): score 20% of genki",
   "source_text": ["体力消費2", "やる気+2", "次のターン、元気+3", "以降、直接効果で元気が30以上増加後、元気の20%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0344.png"
+  "icon": "icons/card/0344.png",
+  "search_tag": "idol-unique"
  },
  "憧れのアイドル+": {
   "plan": "ロジック",
@@ -10859,7 +11099,8 @@
   "rule_text": "cost 2 direct\nonce, unique\non use: gain motivation +3; next turn: gain genki +3; whenever direct genki gained (>=30): score 30% of genki",
   "source_text": ["体力消費2", "やる気+3", "次のターン、元気+3", "以降、直接効果で元気が30以上増加後、元気の30%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0807.png"
+  "icon": "icons/card/0807.png",
+  "search_tag": "idol-unique"
  },
  "戦う理由": {
   "plan": "ロジック",
@@ -10878,7 +11119,8 @@
   "rule_text": "cost 1\nunique\non use: gain genki +2; gain impression +3; multiply impression x1.1",
   "source_text": ["元気+2", "好印象+3", "好印象1.1倍"],
   "status": "ok",
-  "icon": "icons/card/0343.png"
+  "icon": "icons/card/0343.png",
+  "search_tag": "idol-unique"
  },
  "戦う理由+": {
   "plan": "ロジック",
@@ -10897,7 +11139,8 @@
   "rule_text": "cost 1\nunique\non use: gain genki +3; gain impression +4; multiply impression x1.1",
   "source_text": ["元気+3", "好印象+4", "好印象1.1倍"],
   "status": "ok",
-  "icon": "icons/card/0806.png"
+  "icon": "icons/card/0806.png",
+  "search_tag": "idol-unique"
  },
  "つかみ取った未来": {
   "plan": "ロジック",
@@ -10915,7 +11158,8 @@
   "rule_text": "cost 7\nonce, unique\non use: gain genki +2 (+5 per 1 cards used); gain impression +2",
   "source_text": ["元気+2（レッスン中に使用したスキルカード1枚につき、元気増加量+5）", "好印象+2"],
   "status": "ok",
-  "icon": "icons/card/0345.png"
+  "icon": "icons/card/0345.png",
+  "search_tag": "idol-unique"
  },
  "つかみ取った未来+": {
   "plan": "ロジック",
@@ -10933,7 +11177,8 @@
   "rule_text": "cost 7\nonce, unique\non use: gain genki +2 (+8 per 1 cards used); gain impression +2",
   "source_text": ["元気+2（レッスン中に使用したスキルカード1枚につき、元気増加量+8）", "好印象+2"],
   "status": "ok",
-  "icon": "icons/card/0808.png"
+  "icon": "icons/card/0808.png",
+  "search_tag": "idol-unique"
  },
  "私は、決して": {
   "plan": "ロジック",
@@ -10956,7 +11201,8 @@
   "rule_text": "cost 6\nuse if motivation>=9\nonce, unique\non use: buff pride for 5 turns; plays +1; gain impression +8; draw 1",
   "source_text": ["やる気が9以上の場合、使用可", "プライド（5ターン）", "スキルカード使用数追加+1", "好印象+8", "スキルカードを引く"],
   "status": "ok",
-  "icon": "icons/card/0350.png"
+  "icon": "icons/card/0350.png",
+  "search_tag": "idol-unique"
  },
  "私は、決して+": {
   "plan": "ロジック",
@@ -10979,7 +11225,8 @@
   "rule_text": "cost 4\nuse if motivation>=9\nonce, unique\non use: buff pride for 5 turns; plays +1; gain impression +9; draw 1",
   "source_text": ["やる気が9以上の場合、使用可", "プライド（5ターン）", "スキルカード使用数追加+1", "好印象+9", "スキルカードを引く"],
   "status": "ok",
-  "icon": "icons/card/0813.png"
+  "icon": "icons/card/0813.png",
+  "search_tag": "idol-unique"
  },
  "ドラマチックホリデー": {
   "plan": "ロジック",
@@ -10996,7 +11243,8 @@
   "rule_text": "cost 5\nonce, unique\non use: whenever every 2 card uses [active], if motivation>=6: gain genki +7",
   "source_text": ["以降、やる気が6以上の場合、アクティブスキルカードを2回使用するごとに、元気+7"],
   "status": "ok",
-  "icon": "icons/card/0346.png"
+  "icon": "icons/card/0346.png",
+  "search_tag": "idol-unique"
  },
  "ドラマチックホリデー+": {
   "plan": "ロジック",
@@ -11014,7 +11262,8 @@
   "rule_text": "cost 5\nonce, unique\non use: gain motivation +3; whenever every 2 card uses [active], if motivation>=6: gain genki +8",
   "source_text": ["やる気+3", "以降、やる気が6以上の場合、アクティブスキルカードを2回使用するごとに、元気+8"],
   "status": "ok",
-  "icon": "icons/card/0809.png"
+  "icon": "icons/card/0809.png",
+  "search_tag": "idol-unique"
  },
  "爆盛れ最強ルック♪": {
   "plan": "ロジック",
@@ -11033,7 +11282,8 @@
   "rule_text": "cost 5\nonce, unique\non use: gain genki +3; gain impression +4; gain motivation +3",
   "source_text": ["元気+3", "好印象+4", "やる気+3"],
   "status": "ok",
-  "icon": "icons/card/0347.png"
+  "icon": "icons/card/0347.png",
+  "search_tag": "idol-unique"
  },
  "爆盛れ最強ルック』": {
   "plan": "ロジック",
@@ -11053,7 +11303,8 @@
   "source_text": ["元気+3", "好印象+4", "やる気+3"],
   "status": "ok",
   "icon": "icons/card/0347.png",
-  "alias_of": "爆盛れ最強ルック♪"
+  "alias_of": "爆盛れ最強ルック♪",
+  "search_tag": "idol-unique"
  },
  "爆盛れ最強ルック♪+": {
   "plan": "ロジック",
@@ -11072,7 +11323,8 @@
   "rule_text": "cost 5\nonce, unique\non use: gain genki +3; gain impression +6; gain motivation +3",
   "source_text": ["元気+3", "好印象+6", "やる気+3"],
   "status": "ok",
-  "icon": "icons/card/0810.png"
+  "icon": "icons/card/0810.png",
+  "search_tag": "idol-unique"
  },
  "爆盛れ最強ルック♪ +": {
   "plan": "ロジック",
@@ -11092,7 +11344,8 @@
   "source_text": ["元気+3", "好印象+6", "やる気+3"],
   "status": "ok",
   "icon": "icons/card/0810.png",
-  "alias_of": "爆盛れ最強ルック♪+"
+  "alias_of": "爆盛れ最強ルック♪+",
+  "search_tag": "idol-unique"
  },
  "微熱ノスタルジー": {
   "plan": "ロジック",
@@ -11116,7 +11369,8 @@
   "rule_text": "cost 7 direct\nuse if impression>=10\nonce, unique\non use: gain genki +2; gain motivation +2; gain impression +2 (2 per 1 cards in deck+discard); plays +1",
   "source_text": ["体力消費7好印象が10以上の場合、使用可", "元気+2", "やる気+2", "山札か捨札にあるスキルカード1枚につき、好印象+2", "スキルカード使用数追加+1"],
   "status": "ok",
-  "icon": "icons/card/0348.png"
+  "icon": "icons/card/0348.png",
+  "search_tag": "idol-unique"
  },
  "微熱ノスタルジー+": {
   "plan": "ロジック",
@@ -11140,7 +11394,8 @@
   "rule_text": "cost 5 direct\nuse if impression>=10\nonce, unique\non use: gain genki +6; gain motivation +4; gain impression +2 (2 per 1 cards in deck+discard); plays +1",
   "source_text": ["体力消費5好印象が10以上の場合、使用可", "元気+6", "やる気+4", "山札か捨札にあるスキルカード1枚につき、好印象+2", "スキルカード使用数追加+1"],
   "status": "ok",
-  "icon": "icons/card/0811.png"
+  "icon": "icons/card/0811.png",
+  "search_tag": "idol-unique"
  },
  "空まで一直線": {
   "plan": "ロジック",
@@ -11160,7 +11415,8 @@
   "rule_text": "cost 1\nunique\non use: gain impression +3; buff boost_impression 20; plays +1; buff double_cost for 1 turns",
   "source_text": ["好印象+3", "好印象強化+20%", "スキルカード使用数追加+1", "消費体力増加1ターン"],
   "status": "ok",
-  "icon": "icons/card/0349.png"
+  "icon": "icons/card/0349.png",
+  "search_tag": "idol-unique"
  },
  "空まで一直線+": {
   "plan": "ロジック",
@@ -11180,7 +11436,8 @@
   "rule_text": "cost 0\nunique\non use: gain impression +4; buff boost_impression 20; plays +1; buff double_cost for 1 turns",
   "source_text": ["好印象+4", "好印象強化+20%", "スキルカード使用数追加+1", "消費体力増加1ターン"],
   "status": "ok",
-  "icon": "icons/card/0812.png"
+  "icon": "icons/card/0812.png",
+  "search_tag": "idol-unique"
  },
  "夢と現の境界線": {
   "plan": "ロジック",
@@ -11199,7 +11456,8 @@
   "rule_text": "cost 4\nunique\non use: plays +1; if motivation<=8: multiply impression x1.1; if motivation>=9: score 140% of impression",
   "source_text": ["スキルカード使用数追加+1", "やる気が8以下の場合、好印象1.1倍", "やる気が9以上の場合、好印象の140%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0351.png"
+  "icon": "icons/card/0351.png",
+  "search_tag": "idol-unique"
  },
  "夢と現の境界線+": {
   "plan": "ロジック",
@@ -11218,7 +11476,8 @@
   "rule_text": "cost 4\nunique\non use: plays +1; if motivation<=8: multiply impression x1.1; if motivation>=9: score 250% of impression",
   "source_text": ["スキルカード使用数追加+1", "やる気が8以下の場合、好印象1.1倍", "やる気が9以上の場合、好印象の250%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0814.png"
+  "icon": "icons/card/0814.png",
+  "search_tag": "idol-unique"
  },
  "心が跳ねるままに": {
   "plan": "ロジック",
@@ -11242,7 +11501,8 @@
   "rule_text": "cost 0, motivation 2\nunique\non use: gain impression +1; next turn: draw 2; if stamina>=50%: gain impression +1; if stamina>=80%: gain impression +2; if stamina=100%: score 220% of impression",
   "source_text": ["やる気消費2", "好印象+1", "次のターン、スキルカードを2枚引く", "体力が50%以上の場合、好印象+1", "体力が80%以上の場合、好印象+2", "体力が100%の場合、好印象の220%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0352.png"
+  "icon": "icons/card/0352.png",
+  "search_tag": "idol-unique"
  },
  "心が跳ねるままに+": {
   "plan": "ロジック",
@@ -11266,7 +11526,8 @@
   "rule_text": "cost 0, motivation 2\nunique\non use: gain impression +1; next turn: draw 2; if stamina>=50%: gain impression +1; if stamina>=80%: gain impression +2; if stamina=100%: score 320% of impression",
   "source_text": ["やる気消費2", "好印象+1", "次のターン、スキルカードを2枚引く", "体力が50%以上の場合、好印象+1", "体力が80%以上の場合、好印象+2", "体力が100%の場合、好印象の320%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0815.png"
+  "icon": "icons/card/0815.png",
+  "search_tag": "idol-unique"
  },
  "私を超えて": {
   "plan": "ロジック",
@@ -11284,7 +11545,8 @@
   "rule_text": "cost 6\nonce, unique, starts in hand\non use: plays +1; whenever every 2 card uses [tag:genki]: zone gen_named to top 「私を超えて(翔)」",
   "source_text": ["レッスン開始時手札に入る", "スキルカード使用数追加+1", "以降、元気効果のスキルカードを2回使用するごとに、私を超えて（翔）を山札の一番上に生成"],
   "status": "ok",
-  "icon": "icons/card/0353.png"
+  "icon": "icons/card/0353.png",
+  "search_tag": "idol-unique"
  },
  "私を超えて+": {
   "plan": "ロジック",
@@ -11302,7 +11564,8 @@
   "rule_text": "cost 3\nonce, unique, starts in hand\non use: plays +1; whenever every 2 card uses [tag:genki]: zone gen_named to top 「私を超えて(翔)」",
   "source_text": ["レッスン開始時手札に入る", "スキルカード使用数追加+1", "以降、元気効果のスキルカードを2回使用するごとに、私を超えて（翔）を山札の一番上に生成"],
   "status": "ok",
-  "icon": "icons/card/0816.png"
+  "icon": "icons/card/0816.png",
+  "search_tag": "idol-unique"
  },
  "虜になあれ": {
   "plan": "ロジック",
@@ -11320,7 +11583,8 @@
   "rule_text": "cost 3\nonce, unique\non use: gain impression +3; buff boost_impression 50 for 5 turns",
   "source_text": ["好印象+3", "好印象強化+50%（5ターン）"],
   "status": "ok",
-  "icon": "icons/card/0354.png"
+  "icon": "icons/card/0354.png",
+  "search_tag": "idol-unique"
  },
  "虜になあれ+": {
   "plan": "ロジック",
@@ -11338,7 +11602,8 @@
   "rule_text": "cost 3\nonce, unique\non use: gain impression +5; buff boost_impression 50 for 5 turns",
   "source_text": ["好印象+5", "好印象強化+50%（5ターン）"],
   "status": "ok",
-  "icon": "icons/card/0817.png"
+  "icon": "icons/card/0817.png",
+  "search_tag": "idol-unique"
  },
  "鮮やかに咲く花": {
   "plan": "ロジック",
@@ -11355,7 +11620,8 @@
   "rule_text": "cost 5\nonce, unique, starts in hand\non use: whenever every 3 card uses [tag:impression], if impression>=6: buff impression_extra 1 for 3 turns",
   "source_text": ["レッスン開始時手札に入る", "以降、好印象が6以上の場合、好印象効果のスキルカードを3回使用するごとに、好印象追加発動+1（3ターン）"],
   "status": "ok",
-  "icon": "icons/card/0355.png"
+  "icon": "icons/card/0355.png",
+  "search_tag": "idol-unique"
  },
  "鮮やかに咲く花+": {
   "plan": "ロジック",
@@ -11372,7 +11638,8 @@
   "rule_text": "cost 2\nonce, unique, starts in hand\non use: whenever every 3 card uses [tag:impression], if impression>=6: buff impression_extra 1 for 3 turns",
   "source_text": ["レッスン開始時手札に入る", "以降、好印象が6以上の場合、好印象効果のスキルカードを3回使用するごとに、好印象追加発動+1（3ターン）"],
   "status": "ok",
-  "icon": "icons/card/0818.png"
+  "icon": "icons/card/0818.png",
+  "search_tag": "idol-unique"
  },
  "あたしがいるよ": {
   "plan": "ロジック",
@@ -11391,7 +11658,8 @@
   "rule_text": "cost 6\nonce, unique\non use: gain genki +2; gain motivation +1; whenever turn start, if genki=0 (max 3): gain genki +80% of consumed_genki",
   "source_text": ["元気+2", "やる気+1", "以降3回まで、ターン開始時、元気が0の場合、レッスン中に消費した元気の80%分元気増加"],
   "status": "ok",
-  "icon": "icons/card/0356.png"
+  "icon": "icons/card/0356.png",
+  "search_tag": "idol-unique"
  },
  "あたしがいるよ+": {
   "plan": "ロジック",
@@ -11410,7 +11678,8 @@
   "rule_text": "cost 5\nonce, unique\non use: gain genki +2; gain motivation +3; whenever turn start, if genki=0 (max 3): gain genki +80% of consumed_genki",
   "source_text": ["元気+2", "やる気+3", "以降3回まで、ターン開始時、元気が0の場合、レッスン中に消費した元気の80%分元気増加"],
   "status": "ok",
-  "icon": "icons/card/0819.png"
+  "icon": "icons/card/0819.png",
+  "search_tag": "idol-unique"
  },
  "私を超えて（翔）": {
   "plan": "ロジック",
@@ -11432,7 +11701,8 @@
   ],
   "rule_text": "cost 1 direct\nuse if genki>=15\nonce, unique\non use: score 80% of genki; plays +1; draw 1",
   "source_text": ["体力消費1元気が15以上の場合、使用可", "元気の80%分パラメータ上昇", "スキルカード使用数追加+1", "スキルカードを引く"],
-  "status": "ok"
+  "status": "ok",
+  "search_tag": "idol-unique"
  },
  "私を超えて（翔）+": {
   "plan": "ロジック",
@@ -11454,7 +11724,8 @@
   ],
   "rule_text": "cost 1 direct\nuse if genki>=15\nonce, unique\non use: score 130% of genki; plays +1; draw 1",
   "source_text": ["体力消費1元気が15以上の場合、使用可", "元気の130%分パラメータ上昇", "スキルカード使用数追加+1", "スキルカードを引く"],
-  "status": "ok"
+  "status": "ok",
+  "search_tag": "idol-unique"
  },
  "あさり推し♡": {
   "plan": "ロジック",
@@ -11472,7 +11743,8 @@
   ],
   "rule_text": "cost 0\nonce, unique, starts in hand\non use: plays +1; repeat next card +1; ?「山札か捨札にあるスキルカードを1枚選択し、コストを消費せず使用」",
   "source_text": ["レッスン開始時手札に入る", "スキルカード使用数追加+1", "次に使用するスキルカードの効果をもう1回発動（1回）", "山札か捨札にあるスキルカードを1枚選択し、コストを消費せず使用"],
-  "status": "partial"
+  "status": "partial",
+  "search_tag": "idol-unique"
  },
  "あさり推し♡+": {
   "plan": "ロジック",
@@ -11490,7 +11762,8 @@
   ],
   "rule_text": "cost 0\nonce, unique, starts in hand\non use: plays +1; repeat next card +1; ?「山札か捨札にあるスキルカードを1枚選択し、コストを消費せず使用」",
   "source_text": ["レッスン開始時手札に入る", "スキルカード使用数追加+1", "次に使用するスキルカードの効果をもう1回発動（1回）", "山札か捨札にあるスキルカードを1枚選択し、コストを消費せず使用"],
-  "status": "partial"
+  "status": "partial",
+  "search_tag": "idol-unique"
  },
  "クールすぎるアイドル": {
   "plan": "ロジック",
@@ -11510,7 +11783,8 @@
   "rule_text": "cost 3\nonce, unique\non use: gain motivation +4; zone move_named to top 「燃え盛る青い炎」; buff double_cost for 1 turns\nreplay self, whenever after card use [name:燃え盛る青い炎] (max 2, 1 per turn)",
   "source_text": ["やる気+4", "燃え盛る青い炎を山札の一番上に移動", "消費体力増加1ターン", "再演：燃え盛る青い炎使用後、自身を再使用（2回まで・ターン内1回まで）"],
   "status": "ok",
-  "icon": "icons/card/0357.png"
+  "icon": "icons/card/0357.png",
+  "search_tag": "idol-unique"
  },
  "クールすぎるアイドル+": {
   "plan": "ロジック",
@@ -11530,7 +11804,8 @@
   "rule_text": "cost 3\nonce, unique\non use: gain motivation +5; zone move_named to top 「燃え盛る青い炎」; buff double_cost for 1 turns\nreplay self, whenever after card use [name:燃え盛る青い炎] (max 2, 1 per turn)",
   "source_text": ["やる気+5", "燃え盛る青い炎を山札の一番上に移動", "消費体力増加1ターン", "再演：燃え盛る青い炎使用後、自身を再使用（2回まで・ターン内1回まで）"],
   "status": "ok",
-  "icon": "icons/card/0820.png"
+  "icon": "icons/card/0820.png",
+  "search_tag": "idol-unique"
  },
  "わたしを支える言葉": {
   "plan": "ロジック",
@@ -11550,7 +11825,8 @@
   "rule_text": "cost 5\nonce, unique\non use: gain motivation +3; buff add_motivation 1 for 2 turns; next turn: draw 1\nreplay self, whenever direct motivation gained 5 times (max 2, 1 per turn)",
   "source_text": ["やる気+3", "やる気増加量追加+1（2ターン）", "次のターン、スキルカードを引く", "再演：直接効果でやる気が5回増加時、自身を再使用（2回まで・ターン内1回まで）"],
   "status": "ok",
-  "icon": "icons/card/0359.png"
+  "icon": "icons/card/0359.png",
+  "search_tag": "idol-unique"
  },
  "わたしを支える言葉+": {
   "plan": "ロジック",
@@ -11570,7 +11846,8 @@
   "rule_text": "cost 2\nonce, unique\non use: gain motivation +3; buff add_motivation 1 for 2 turns; next turn: draw 1\nreplay self, whenever direct motivation gained 5 times (max 2, 1 per turn)",
   "source_text": ["やる気+3", "やる気増加量追加+1（2ターン）", "次のターン、スキルカードを引く", "再演：直接効果でやる気が5回増加時、自身を再使用（2回まで・ターン内1回まで）"],
   "status": "ok",
-  "icon": "icons/card/0822.png"
+  "icon": "icons/card/0822.png",
+  "search_tag": "idol-unique"
  },
  "光り輝く道しるべ": {
   "plan": "ロジック",
@@ -11593,7 +11870,8 @@
   "rule_text": "cost 0, impression 5\nonce, unique\non use: gain impression +3; gain motivation +1; plays +1\nreplay self, whenever turn start after the draw, if last turn (max 3, 1 per turn)",
   "source_text": ["好印象消費5", "好印象+3", "やる気+1", "スキルカード使用数追加+1", "再演：最終ターンのターン開始後、自身を再使用（3回まで・ターン内1回まで）"],
   "status": "ok",
-  "icon": "icons/card/0363.png"
+  "icon": "icons/card/0363.png",
+  "search_tag": "idol-unique"
  },
  "光り輝く道しるべ+": {
   "plan": "ロジック",
@@ -11616,7 +11894,8 @@
   "rule_text": "cost 0, impression 5\nonce, unique\non use: gain impression +4; gain motivation +3; plays +1\nreplay self, whenever turn start after the draw, if last turn (max 3, 1 per turn)",
   "source_text": ["好印象消費5", "好印象+4", "やる気+3", "スキルカード使用数追加+1", "再演：最終ターンのターン開始後、自身を再使用（3回まで・ターン内1回まで）"],
   "status": "ok",
-  "icon": "icons/card/0826.png"
+  "icon": "icons/card/0826.png",
+  "search_tag": "idol-unique"
  },
  "ありのままのわたし": {
   "plan": "ロジック",
@@ -11635,7 +11914,8 @@
   "rule_text": "cost 7\nonce, unique\non use: gain genki +3; buff boost_impression 50\nreplay self, whenever direct impression gained 3 times (max 2, 1 per turn)",
   "source_text": ["元気+3", "好印象強化+50%", "再演：直接効果で好印象が3回増加時、自身を再使用（2回まで・ターン内1回まで）"],
   "status": "ok",
-  "icon": "icons/card/0366.png"
+  "icon": "icons/card/0366.png",
+  "search_tag": "idol-unique"
  },
  "ありのままのわたし+": {
   "plan": "ロジック",
@@ -11654,7 +11934,8 @@
   "rule_text": "cost 5\nonce, unique\non use: gain genki +4; buff boost_impression 50\nreplay self, whenever direct impression gained 3 times (max 2, 1 per turn)",
   "source_text": ["元気+4", "好印象強化+50%", "再演：直接効果で好印象が3回増加時、自身を再使用（2回まで・ターン内1回まで）"],
   "status": "ok",
-  "icon": "icons/card/0829.png"
+  "icon": "icons/card/0829.png",
+  "search_tag": "idol-unique"
  },
  "燃え盛る青い炎": {
   "plan": "ロジック",
@@ -11673,7 +11954,8 @@
   "rule_text": "cost 10\nonce, unique\non use: gain genki +15; gain motivation +5; last turn at turn end: score 150% of genki",
   "source_text": ["元気+15", "やる気+5", "最終ターンのターン終了時、元気の150%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0358.png"
+  "icon": "icons/card/0358.png",
+  "search_tag": "idol-unique"
  },
  "燃え盛る青い炎+": {
   "plan": "ロジック",
@@ -11692,7 +11974,8 @@
   "rule_text": "cost 10\nonce, unique\non use: gain genki +27; gain motivation +5; last turn at turn end: score 150% of genki",
   "source_text": ["元気+27", "やる気+5", "最終ターンのターン終了時、元気の150%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0821.png"
+  "icon": "icons/card/0821.png",
+  "search_tag": "idol-unique"
  },
  "理想に手が届く日まで": {
   "plan": "ロジック",
@@ -11711,7 +11994,8 @@
   "rule_text": "cost 4\nunique\non use: gain motivation +1; plays +1; whenever moved to hand: gain motivation +3",
   "source_text": ["やる気+1", "スキルカード使用数追加+1移動時効果：手札に移動した時、", "やる気+3"],
   "status": "ok",
-  "icon": "icons/card/0360.png"
+  "icon": "icons/card/0360.png",
+  "search_tag": "idol-unique"
  },
  "理想に手が届く日まで+": {
   "plan": "ロジック",
@@ -11730,7 +12014,8 @@
   "rule_text": "cost 3\nunique\non use: gain motivation +3; plays +1; whenever moved to hand: gain motivation +3",
   "source_text": ["やる気+3", "スキルカード使用数追加+1移動時効果：手札に移動した時、", "やる気+3"],
   "status": "ok",
-  "icon": "icons/card/0823.png"
+  "icon": "icons/card/0823.png",
+  "search_tag": "idol-unique"
  },
  "先へ進む姿": {
   "plan": "ロジック",
@@ -11751,7 +12036,8 @@
   "rule_text": "cost 0, impression 4\nunique\non use: gain impression +85% of consumed_impression; score 180% of impression",
   "source_text": ["好印象消費4", "レッスン中に消費した好印象の85%分好印象増加", "好印象の180%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0364.png"
+  "icon": "icons/card/0364.png",
+  "search_tag": "idol-unique"
  },
  "先へ進む姿+": {
   "plan": "ロジック",
@@ -11772,7 +12058,8 @@
   "rule_text": "cost 0, impression 4\nunique\non use: gain impression +85% of consumed_impression; score 270% of impression",
   "source_text": ["好印象消費4", "レッスン中に消費した好印象の85%分好印象増加", "好印象の270%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0827.png"
+  "icon": "icons/card/0827.png",
+  "search_tag": "idol-unique"
  },
  "認めてくれるひと": {
   "plan": "ロジック",
@@ -11791,7 +12078,8 @@
   "rule_text": "cost 6\nunique\non use: gain impression +3; if removed>=7: gain impression +5; if removed>=11: score 170% of impression",
   "source_text": ["好印象+3", "除外にあるスキルカードが7枚以上の場合、好印象+5", "除外にあるスキルカードが11枚以上の場合、好印象の170%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0367.png"
+  "icon": "icons/card/0367.png",
+  "search_tag": "idol-unique"
  },
  "認めてくれるひと+": {
   "plan": "ロジック",
@@ -11810,7 +12098,8 @@
   "rule_text": "cost 6\nunique\non use: gain impression +3; if removed>=7: gain impression +5; if removed>=11: score 280% of impression",
   "source_text": ["好印象+3", "除外にあるスキルカードが7枚以上の場合、好印象+5", "除外にあるスキルカードが11枚以上の場合、好印象の280%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0830.png"
+  "icon": "icons/card/0830.png",
+  "search_tag": "idol-unique"
  },
  "微熱ノスタルジー♡": {
   "plan": "ロジック",
@@ -11828,7 +12117,8 @@
   ],
   "rule_text": "cost 0\nonce, unique\non use: gain impression +2; buff boost_impression 20 for 3 turns; plays +1",
   "source_text": ["好印象+2", "好印象強化+20%（3ターン）", "スキルカード使用数追加+1"],
-  "status": "ok"
+  "status": "ok",
+  "search_tag": "idol-unique"
  },
  "微熱ノスタルジー♡+": {
   "plan": "ロジック",
@@ -11846,7 +12136,8 @@
   ],
   "rule_text": "cost 0\nonce, unique\non use: gain impression +4; buff boost_impression 20 for 4 turns; plays +1",
   "source_text": ["好印象+4", "好印象強化+20%（4ターン）", "スキルカード使用数追加+1"],
-  "status": "ok"
+  "status": "ok",
+  "search_tag": "idol-unique"
  },
  "これぞアイドル！": {
   "plan": "ロジック",
@@ -11865,7 +12156,8 @@
   "rule_text": "cost 11\nonce, unique\non use: gain impression +2; if impression>=10: next turn: score 300% of impression; if impression>=15: in 2 turns: score 500% of impression",
   "source_text": ["好印象+2", "好印象が10以上の場合、次のターン、好印象の300%分パラメータ上昇", "好印象が15以上の場合、2ターン後、好印象の500%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0361.png"
+  "icon": "icons/card/0361.png",
+  "search_tag": "idol-unique"
  },
  "これぞアイドル!": {
   "plan": "ロジック",
@@ -11885,7 +12177,8 @@
   "source_text": ["好印象+2", "好印象が10以上の場合、次のターン、好印象の300%分パラメータ上昇", "好印象が15以上の場合、2ターン後、好印象の500%分パラメータ上昇"],
   "status": "ok",
   "icon": "icons/card/0361.png",
-  "alias_of": "これぞアイドル！"
+  "alias_of": "これぞアイドル！",
+  "search_tag": "idol-unique"
  },
  "これぞアイドル！+": {
   "plan": "ロジック",
@@ -11904,7 +12197,8 @@
   "rule_text": "cost 10\nonce, unique\non use: gain impression +2; if impression>=10: next turn: score 440% of impression; if impression>=15: in 2 turns: score 550% of impression",
   "source_text": ["好印象+2", "好印象が10以上の場合、次のターン、好印象の440%分パラメータ上昇", "好印象が15以上の場合、2ターン後、好印象の550%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0824.png"
+  "icon": "icons/card/0824.png",
+  "search_tag": "idol-unique"
  },
  "これぞアイドル!+": {
   "plan": "ロジック",
@@ -11924,7 +12218,8 @@
   "source_text": ["好印象+2", "好印象が10以上の場合、次のターン、好印象の440%分パラメータ上昇", "好印象が15以上の場合、2ターン後、好印象の550%分パラメータ上昇"],
   "status": "ok",
   "icon": "icons/card/0824.png",
-  "alias_of": "これぞアイドル！+"
+  "alias_of": "これぞアイドル！+",
+  "search_tag": "idol-unique"
  },
  "出発進行ですわ～♪": {
   "plan": "ロジック",
@@ -11943,7 +12238,8 @@
   "rule_text": "cost 2\nonce, unique\non use: gain genki +7; if motivation>=6: gain genki +5; if motivation>=9: next turn: draw 2",
   "source_text": ["元気+7", "やる気が6以上の場合、元気+5", "やる気が9以上の場合、次のターン、スキルカードを2枚引く"],
   "status": "ok",
-  "icon": "icons/card/0362.png"
+  "icon": "icons/card/0362.png",
+  "search_tag": "idol-unique"
  },
  "出発進行ですわ~』": {
   "plan": "ロジック",
@@ -11963,7 +12259,8 @@
   "source_text": ["元気+7", "やる気が6以上の場合、元気+5", "やる気が9以上の場合、次のターン、スキルカードを2枚引く"],
   "status": "ok",
   "icon": "icons/card/0362.png",
-  "alias_of": "出発進行ですわ～♪"
+  "alias_of": "出発進行ですわ～♪",
+  "search_tag": "idol-unique"
  },
  "出発進行ですわ～♪+": {
   "plan": "ロジック",
@@ -11982,7 +12279,8 @@
   "rule_text": "cost 1\nonce, unique\non use: gain genki +7; if motivation>=6: gain genki +10; if motivation>=9: next turn: draw 2",
   "source_text": ["元気+7", "やる気が6以上の場合、元気+10", "やる気が9以上の場合、次のターン、スキルカードを2枚引く"],
   "status": "ok",
-  "icon": "icons/card/0825.png"
+  "icon": "icons/card/0825.png",
+  "search_tag": "idol-unique"
  },
  "出発進行ですわ~』 +": {
   "plan": "ロジック",
@@ -12002,7 +12300,8 @@
   "source_text": ["元気+7", "やる気が6以上の場合、元気+10", "やる気が9以上の場合、次のターン、スキルカードを2枚引く"],
   "status": "ok",
   "icon": "icons/card/0825.png",
-  "alias_of": "出発進行ですわ～♪+"
+  "alias_of": "出発進行ですわ～♪+",
+  "search_tag": "idol-unique"
  },
  "スイートトラップ♡": {
   "plan": "ロジック",
@@ -12021,7 +12320,8 @@
   "rule_text": "cost 5\nonce, unique\non use: buff debuff_immune 1; plays +1; whenever turn start, if genki>=40: [zone move_random from pile to top 「active」; heal 2]",
   "source_text": ["低下状態無効1回", "スキルカード使用数追加+1", "以降、ターン開始時、元気が40以上の場合、ランダムな山札か捨札のアクティブスキルカードを山札の一番上に移動・体力回復2"],
   "status": "ok",
-  "icon": "icons/card/0365.png"
+  "icon": "icons/card/0365.png",
+  "search_tag": "idol-unique"
  },
  "スイートトラップ": {
   "plan": "ロジック",
@@ -12041,7 +12341,8 @@
   "source_text": ["低下状態無効1回", "スキルカード使用数追加+1", "以降、ターン開始時、元気が40以上の場合、ランダムな山札か捨札のアクティブスキルカードを山札の一番上に移動・体力回復2"],
   "status": "ok",
   "icon": "icons/card/0365.png",
-  "alias_of": "スイートトラップ♡"
+  "alias_of": "スイートトラップ♡",
+  "search_tag": "idol-unique"
  },
  "スイートトラップ♡+": {
   "plan": "ロジック",
@@ -12060,7 +12361,8 @@
   "rule_text": "cost 2\nonce, unique\non use: buff debuff_immune 1; plays +1; whenever turn start, if genki>=40: [zone move_random from pile to top 「active」; heal 2]",
   "source_text": ["低下状態無効1回", "スキルカード使用数追加+1", "以降、ターン開始時、元気が40以上の場合、ランダムな山札か捨札のアクティブスキルカードを山札の一番上に移動・体力回復2"],
   "status": "ok",
-  "icon": "icons/card/0828.png"
+  "icon": "icons/card/0828.png",
+  "search_tag": "idol-unique"
  },
  "スイートトラップ+": {
   "plan": "ロジック",
@@ -12080,7 +12382,8 @@
   "source_text": ["低下状態無効1回", "スキルカード使用数追加+1", "以降、ターン開始時、元気が40以上の場合、ランダムな山札か捨札のアクティブスキルカードを山札の一番上に移動・体力回復2"],
   "status": "ok",
   "icon": "icons/card/0828.png",
-  "alias_of": "スイートトラップ♡+"
+  "alias_of": "スイートトラップ♡+",
+  "search_tag": "idol-unique"
  },
  "目線の基本": {
   "plan": "ロジック",
@@ -16126,7 +16429,8 @@
   "rule_text": "cost 5\nonce, unique\non use: gain fullpower +1; whenever turn start after the draw, if stance=preserve: stance leisure",
   "source_text": ["全力値+1", "以降、ターン開始後、温存の場合、のんびりに変更"],
   "status": "ok",
-  "icon": "icons/card/0116.png"
+  "icon": "icons/card/0116.png",
+  "search_tag": "idol-unique"
  },
  "のんびり屋さん+": {
   "plan": "アノマリー",
@@ -16144,7 +16448,8 @@
   "rule_text": "cost 5\nonce, unique\non use: gain fullpower +3; whenever turn start after the draw, if stance=preserve: stance leisure",
   "source_text": ["全力値+3", "以降、ターン開始後、温存の場合、のんびりに変更"],
   "status": "ok",
-  "icon": "icons/card/0579.png"
+  "icon": "icons/card/0579.png",
+  "search_tag": "idol-unique"
  },
  "学園一のアイドル": {
   "plan": "アノマリー",
@@ -16162,7 +16467,8 @@
   "rule_text": "cost 4\nonce, unique\non use: stance strength; score 2x2",
   "source_text": ["強気に変更", "パラメータ+2（2回）"],
   "status": "ok",
-  "icon": "icons/card/0115.png"
+  "icon": "icons/card/0115.png",
+  "search_tag": "idol-unique"
  },
  "学園ーのアイドル": {
   "plan": "アノマリー",
@@ -16181,7 +16487,8 @@
   "source_text": ["強気に変更", "パラメータ+2（2回）"],
   "status": "ok",
   "icon": "icons/card/0115.png",
-  "alias_of": "学園一のアイドル"
+  "alias_of": "学園一のアイドル",
+  "search_tag": "idol-unique"
  },
  "学園一のアイドル+": {
   "plan": "アノマリー",
@@ -16199,7 +16506,8 @@
   "rule_text": "cost 3\nonce, unique\non use: stance strength; score 4x2",
   "source_text": ["強気に変更", "パラメータ+4（2回）"],
   "status": "ok",
-  "icon": "icons/card/0578.png"
+  "icon": "icons/card/0578.png",
+  "search_tag": "idol-unique"
  },
  "学園ーのアイドル+": {
   "plan": "アノマリー",
@@ -16218,7 +16526,8 @@
   "source_text": ["強気に変更", "パラメータ+4（2回）"],
   "status": "ok",
   "icon": "icons/card/0578.png",
-  "alias_of": "学園一のアイドル+"
+  "alias_of": "学園一のアイドル+",
+  "search_tag": "idol-unique"
  },
  "プライドの塊": {
   "plan": "アノマリー",
@@ -16239,7 +16548,8 @@
   "rule_text": "cost 4\nuse if stance=preserve\nonce, unique\non use: stance strength; score 5x2",
   "source_text": ["温存の場合、使用可", "強気に変更", "パラメータ+5（2回）"],
   "status": "ok",
-  "icon": "icons/card/0117.png"
+  "icon": "icons/card/0117.png",
+  "search_tag": "idol-unique"
  },
  "プライドの塊+": {
   "plan": "アノマリー",
@@ -16260,7 +16570,8 @@
   "rule_text": "cost 4\nuse if stance=preserve\nonce, unique\non use: stance strength; score 8x2",
   "source_text": ["温存の場合、使用可", "強気に変更", "パラメータ+8（2回）"],
   "status": "ok",
-  "icon": "icons/card/0580.png"
+  "icon": "icons/card/0580.png",
+  "search_tag": "idol-unique"
  },
  "高みへ羽ばたく一番星": {
   "plan": "アノマリー",
@@ -16370,7 +16681,8 @@
   "rule_text": "cost 6\nonce, unique, starts in hand\non use: stance preserve; whenever turn start after the draw, if stance=preserve: stance leisure",
   "source_text": ["レッスン開始時手札に入る", "温存に変更", "以降、ターン開始後、温存の場合、のんびりに変更"],
   "status": "ok",
-  "icon": "icons/card/0209.png"
+  "icon": "icons/card/0209.png",
+  "search_tag": "idol-unique"
  },
  "休み休み、前へ+": {
   "plan": "アノマリー",
@@ -16388,7 +16700,8 @@
   "rule_text": "cost 3\nonce, unique, starts in hand\non use: stance preserve; whenever turn start after the draw, if stance=preserve: stance leisure",
   "source_text": ["レッスン開始時手札に入る", "温存に変更", "以降、ターン開始後、温存の場合、のんびりに変更"],
   "status": "ok",
-  "icon": "icons/card/0672.png"
+  "icon": "icons/card/0672.png",
+  "search_tag": "idol-unique"
  },
  "王者の御出まし": {
   "plan": "アノマリー",
@@ -16406,7 +16719,8 @@
   "rule_text": "cost 3\nonce, unique\non use: gain fullpower +4; buff half_cost for 2 turns",
   "source_text": ["全力値+4", "消費体力減少2ターン"],
   "status": "ok",
-  "icon": "icons/card/0208.png"
+  "icon": "icons/card/0208.png",
+  "search_tag": "idol-unique"
  },
  "王者の御出まし+": {
   "plan": "アノマリー",
@@ -16424,7 +16738,8 @@
   "rule_text": "cost 3\nonce, unique\non use: gain fullpower +5; buff half_cost for 3 turns",
   "source_text": ["全力値+5", "消費体力減少3ターン"],
   "status": "ok",
-  "icon": "icons/card/0671.png"
+  "icon": "icons/card/0671.png",
+  "search_tag": "idol-unique"
  },
  "屋上からの景色": {
   "plan": "アノマリー",
@@ -16443,7 +16758,8 @@
   "rule_text": "cost 7\nonce, unique, starts in hand\non use: gain fullpower +2; mod tag:fullpower param +4; whenever turn start after the draw, if stance=preserve: stance leisure",
   "source_text": ["レッスン開始時手札に入る", "全力値+2", "全力効果のスキルカードのパラメータ値増加+4", "以降、ターン開始後、温存の場合、のんびりに変更"],
   "status": "ok",
-  "icon": "icons/card/0381.png"
+  "icon": "icons/card/0381.png",
+  "search_tag": "idol-unique"
  },
  "屋上からの景色+": {
   "plan": "アノマリー",
@@ -16462,7 +16778,8 @@
   "rule_text": "cost 7\nonce, unique, starts in hand\non use: gain fullpower +3; mod tag:fullpower param +9; whenever turn start after the draw, if stance=preserve: stance leisure",
   "source_text": ["レッスン開始時手札に入る", "全力値+3", "全力効果のスキルカードのパラメータ値増加+9", "以降、ターン開始後、温存の場合、のんびりに変更"],
   "status": "ok",
-  "icon": "icons/card/0844.png"
+  "icon": "icons/card/0844.png",
+  "search_tag": "idol-unique"
  },
  "一番高い星": {
   "plan": "アノマリー",
@@ -16481,7 +16798,8 @@
   "rule_text": "cost 6\nonce, unique\non use: stance strength; score 3x2\ngrowth, whenever after card use [tag:strength]: [mod self param +10 (max 2); mod self cost +1 (max 2)]",
   "source_text": ["強気に変更", "パラメータ+3（2回）", "成長：強気効果のスキルカード使用後、自身のパラメータ値増加+10・コスト値増加+1（2回まで）"],
   "status": "ok",
-  "icon": "icons/card/0368.png"
+  "icon": "icons/card/0368.png",
+  "search_tag": "idol-unique"
  },
  "番高い星": {
   "plan": "アノマリー",
@@ -16501,7 +16819,8 @@
   "source_text": ["強気に変更", "パラメータ+3（2回）", "成長：強気効果のスキルカード使用後、自身のパラメータ値増加+10・コスト値増加+1（2回まで）"],
   "status": "ok",
   "icon": "icons/card/0368.png",
-  "alias_of": "一番高い星"
+  "alias_of": "一番高い星",
+  "search_tag": "idol-unique"
  },
  "一番高い星+": {
   "plan": "アノマリー",
@@ -16520,7 +16839,8 @@
   "rule_text": "cost 6\nonce, unique\non use: stance strength; score 6x2\ngrowth, whenever after card use [tag:strength]: [mod self param +15 (max 2); mod self cost +1 (max 2)]",
   "source_text": ["強気に変更", "パラメータ+6（2回）", "成長：強気効果のスキルカード使用後、自身のパラメータ値増加+15・コスト値増加+1（2回まで）"],
   "status": "ok",
-  "icon": "icons/card/0831.png"
+  "icon": "icons/card/0831.png",
+  "search_tag": "idol-unique"
  },
  "番高い星+": {
   "plan": "アノマリー",
@@ -16540,7 +16860,8 @@
   "source_text": ["強気に変更", "パラメータ+6（2回）", "成長：強気効果のスキルカード使用後、自身のパラメータ値増加+15・コスト値増加+1（2回まで）"],
   "status": "ok",
   "icon": "icons/card/0831.png",
-  "alias_of": "一番高い星+"
+  "alias_of": "一番高い星+",
+  "search_tag": "idol-unique"
  },
  "踏切の先に": {
   "plan": "アノマリー",
@@ -16561,7 +16882,8 @@
   "rule_text": "cost 3\nuse if stance=fullpower\nonce, unique\non use: score 10x3; next turn: stance preserve2",
   "source_text": ["全力の場合、使用可", "パラメータ+10（3回）", "次のターン、温存2段階目に変更"],
   "status": "ok",
-  "icon": "icons/card/0369.png"
+  "icon": "icons/card/0369.png",
+  "search_tag": "idol-unique"
  },
  "踏切の先に+": {
   "plan": "アノマリー",
@@ -16582,7 +16904,8 @@
   "rule_text": "cost 3\nuse if stance=fullpower\nonce, unique\non use: score 16x3; next turn: stance preserve2",
   "source_text": ["全力の場合、使用可", "パラメータ+16（3回）", "次のターン、温存2段階目に変更"],
   "status": "ok",
-  "icon": "icons/card/0832.png"
+  "icon": "icons/card/0832.png",
+  "search_tag": "idol-unique"
  },
  "手にした答え": {
   "plan": "アノマリー",
@@ -16601,7 +16924,8 @@
   "rule_text": "cost 7\nonce, unique\non use: mod name:スターライト times +1; zone move_named from pile to hand 「スターライト」; plays +1",
   "source_text": ["スターライトのパラメータ上昇回数増加+1", "山札か捨札にあるスターライト+1枚を手札に移動", "スキルカード使用数追加+1"],
   "status": "ok",
-  "icon": "icons/card/0370.png"
+  "icon": "icons/card/0370.png",
+  "search_tag": "idol-unique"
  },
  "手にした答え+": {
   "plan": "アノマリー",
@@ -16621,7 +16945,8 @@
   "rule_text": "cost 6\nonce, unique\non use: stance preserve2; mod name:スターライト times +1; zone move_named from pile to hand 「スターライト」; plays +1",
   "source_text": ["温存2段階目に変更", "スターライトのパラメータ上昇回数増加+1", "山札か捨札にあるスターライト+1枚を手札に移動", "スキルカード使用数追加+1"],
   "status": "ok",
-  "icon": "icons/card/0833.png"
+  "icon": "icons/card/0833.png",
+  "search_tag": "idol-unique"
  },
  "アイドルにしてくれた": {
   "plan": "アノマリー",
@@ -16642,7 +16967,8 @@
   "rule_text": "cost 3\nuse if times fullpower>=1\nonce, unique\non use: score 20\ngrowth, whenever enter fullpower: mod self times +1 (max 4)",
   "source_text": ["全力になった回数が1回以上の場合、使用可", "パラメータ+20", "成長：全力になった時、自身のパラメータ上昇回数増加+1（4回まで）"],
   "status": "ok",
-  "icon": "icons/card/0371.png"
+  "icon": "icons/card/0371.png",
+  "search_tag": "idol-unique"
  },
  "アイドルにしてくれた+": {
   "plan": "アノマリー",
@@ -16663,7 +16989,8 @@
   "rule_text": "cost 2\nuse if times fullpower>=1\nonce, unique\non use: score 25\ngrowth, whenever enter fullpower: mod self times +1 (max 4)",
   "source_text": ["全力になった回数が1回以上の場合、使用可", "パラメータ+25", "成長：全力になった時、自身のパラメータ上昇回数増加+1（4回まで）"],
   "status": "ok",
-  "icon": "icons/card/0834.png"
+  "icon": "icons/card/0834.png",
+  "search_tag": "idol-unique"
  },
  "新たなステージ": {
   "plan": "アノマリー",
@@ -16682,7 +17009,8 @@
   "rule_text": "cost 3\nunique\non use: zone hold_pick from pile; gain fullpower +1; plays +1",
   "source_text": ["山札か捨札にあるスキルカードを選択し、保留に移動", "全力値+1", "スキルカード使用数追加+1"],
   "status": "ok",
-  "icon": "icons/card/0372.png"
+  "icon": "icons/card/0372.png",
+  "search_tag": "idol-unique"
  },
  "新たなステージ+": {
   "plan": "アノマリー",
@@ -16702,7 +17030,8 @@
   "rule_text": "cost 3\nunique\non use: zone hold_pick from pile; gain fullpower +2; plays +1; mod held param +5",
   "source_text": ["山札か捨札にあるスキルカードを選択し、保留に移動", "全力値+2", "スキルカード使用数追加+1", "保留にあるスキルカードのパラメータ値増加+5"],
   "status": "ok",
-  "icon": "icons/card/0835.png"
+  "icon": "icons/card/0835.png",
+  "search_tag": "idol-unique"
  },
  "受け取ってくれる？": {
   "plan": "アノマリー",
@@ -16720,7 +17049,8 @@
   "rule_text": "cost 3\nonce, unique\non use: stance preserve; whenever after card use [tag:strength]: mod tag:strength param +2",
   "source_text": ["温存に変更", "以降、強気効果のスキルカード使用後、強気効果のスキルカードのパラメータ値増加+2"],
   "status": "ok",
-  "icon": "icons/card/0373.png"
+  "icon": "icons/card/0373.png",
+  "search_tag": "idol-unique"
  },
  "受け取ってくれる?": {
   "plan": "アノマリー",
@@ -16739,7 +17069,8 @@
   "source_text": ["温存に変更", "以降、強気効果のスキルカード使用後、強気効果のスキルカードのパラメータ値増加+2"],
   "status": "ok",
   "icon": "icons/card/0373.png",
-  "alias_of": "受け取ってくれる？"
+  "alias_of": "受け取ってくれる？",
+  "search_tag": "idol-unique"
  },
  "受け取ってくれる？+": {
   "plan": "アノマリー",
@@ -16757,7 +17088,8 @@
   "rule_text": "cost 3\nonce, unique\non use: stance preserve; whenever after card use [tag:strength]: mod tag:strength param +3",
   "source_text": ["温存に変更", "以降、強気効果のスキルカード使用後、強気効果のスキルカードのパラメータ値増加+3"],
   "status": "ok",
-  "icon": "icons/card/0836.png"
+  "icon": "icons/card/0836.png",
+  "search_tag": "idol-unique"
  },
  "受け取ってくれる?+": {
   "plan": "アノマリー",
@@ -16776,7 +17108,8 @@
   "source_text": ["温存に変更", "以降、強気効果のスキルカード使用後、強気効果のスキルカードのパラメータ値増加+3"],
   "status": "ok",
   "icon": "icons/card/0836.png",
-  "alias_of": "受け取ってくれる？+"
+  "alias_of": "受け取ってくれる？+",
+  "search_tag": "idol-unique"
  },
  "がんばった、よ": {
   "plan": "アノマリー",
@@ -16795,7 +17128,8 @@
   "rule_text": "cost 5\nonce, unique\non use: gain fullpower +4; zone hold_pick from pile; whenever turn start, if stance=fullpower: mod all param +2",
   "source_text": ["全力値+4", "山札か捨札にあるスキルカードを選択し、保留に移動", "以降、ターン開始時、全力の場合、すべてのスキルカードのパラメータ値増加+2"],
   "status": "ok",
-  "icon": "icons/card/0374.png"
+  "icon": "icons/card/0374.png",
+  "search_tag": "idol-unique"
  },
  "がんばった、よ+": {
   "plan": "アノマリー",
@@ -16814,7 +17148,8 @@
   "rule_text": "cost 3\nonce, unique\non use: gain fullpower +5; zone hold_pick from pile; whenever turn start, if stance=fullpower: mod all param +2",
   "source_text": ["全力値+5", "山札か捨札にあるスキルカードを選択し、保留に移動", "以降、ターン開始時、全力の場合、すべてのスキルカードのパラメータ値増加+2"],
   "status": "ok",
-  "icon": "icons/card/0837.png"
+  "icon": "icons/card/0837.png",
+  "search_tag": "idol-unique"
  },
  "きらきらプリズム": {
   "plan": "アノマリー",
@@ -16835,7 +17170,8 @@
   "rule_text": "cost 6\nuse if stance=preserve\nonce, unique\non use: stance strength2; whenever card use [mental], if stance=strength2: mod tag:strength param +7",
   "source_text": ["温存の場合、使用可", "強気2段階目に変更", "以降、メンタルスキルカード使用時、強気2段階目の場合、強気効果のスキルカードのパラメータ値増加+7"],
   "status": "ok",
-  "icon": "icons/card/0377.png"
+  "icon": "icons/card/0377.png",
+  "search_tag": "idol-unique"
  },
  "きらきらプリズム+": {
   "plan": "アノマリー",
@@ -16856,7 +17192,8 @@
   "rule_text": "cost 4\nuse if stance=preserve\nonce, unique\non use: stance strength2; whenever card use [mental], if stance=strength2: mod tag:strength param +8",
   "source_text": ["温存の場合、使用可", "強気2段階目に変更", "以降、メンタルスキルカード使用時、強気2段階目の場合、強気効果のスキルカードのパラメータ値増加+8"],
   "status": "ok",
-  "icon": "icons/card/0840.png"
+  "icon": "icons/card/0840.png",
+  "search_tag": "idol-unique"
  },
  "頬張る3色": {
   "plan": "アノマリー",
@@ -16876,7 +17213,8 @@
   "rule_text": "cost 7\nonce, unique\non use: stance strength; gain fullpower +5; mod tag:fullpower+active param +2; next turn: stance preserve",
   "source_text": ["強気に変更", "全力値+5", "全力効果のアクティブスキルカードのパラメータ値増加+2", "次のターン、温存に変更"],
   "status": "ok",
-  "icon": "icons/card/0376.png"
+  "icon": "icons/card/0376.png",
+  "search_tag": "idol-unique"
  },
  "頬張る3色+": {
   "plan": "アノマリー",
@@ -16896,7 +17234,8 @@
   "rule_text": "cost 5\nonce, unique\non use: stance strength; gain fullpower +5; mod tag:fullpower+active param +4; next turn: stance preserve",
   "source_text": ["強気に変更", "全力値+5", "全力効果のアクティブスキルカードのパラメータ値増加+4", "次のターン、温存に変更"],
   "status": "ok",
-  "icon": "icons/card/0839.png"
+  "icon": "icons/card/0839.png",
+  "search_tag": "idol-unique"
  },
  "グーチョキパーデポン": {
   "plan": "アノマリー",
@@ -16915,7 +17254,8 @@
   "rule_text": "cost 5\nonce, unique\non use: stance strength; score 8\ngrowth, whenever direct enter strength: mod self param +5",
   "source_text": ["強気に変更", "パラメータ+8", "成長：直接効果で強気になった時、自身のパラメータ値増加+5"],
   "status": "ok",
-  "icon": "icons/card/0387.png"
+  "icon": "icons/card/0387.png",
+  "search_tag": "idol-unique"
  },
  "グーチョキパーデポン+": {
   "plan": "アノマリー",
@@ -16934,7 +17274,8 @@
   "rule_text": "cost 3\nonce, unique\non use: stance strength; score 10\ngrowth, whenever direct enter strength: mod self param +5",
   "source_text": ["強気に変更", "パラメータ+10", "成長：直接効果で強気になった時、自身のパラメータ値増加+5"],
   "status": "ok",
-  "icon": "icons/card/0850.png"
+  "icon": "icons/card/0850.png",
+  "search_tag": "idol-unique"
  },
  "あの日、この場所で": {
   "plan": "アノマリー",
@@ -16953,7 +17294,8 @@
   "rule_text": "cost 6 direct\nonce, unique\non use: gain fullpower +10; zone hold_pick from pile",
   "source_text": ["体力消費6", "全力値+10", "山札か捨札にあるスキルカードを選択し、保留に移動"],
   "status": "ok",
-  "icon": "icons/card/0379.png"
+  "icon": "icons/card/0379.png",
+  "search_tag": "idol-unique"
  },
  "あの日、この場所で+": {
   "plan": "アノマリー",
@@ -16972,7 +17314,8 @@
   "rule_text": "cost 4 direct\nonce, unique\non use: gain fullpower +10; zone hold_pick x2 from pile",
   "source_text": ["体力消費4", "全力値+10", "山札か捨札にあるスキルカードを2枚選択し、保留に移動"],
   "status": "ok",
-  "icon": "icons/card/0842.png"
+  "icon": "icons/card/0842.png",
+  "search_tag": "idol-unique"
  },
  "おてつき注意！": {
   "plan": "アノマリー",
@@ -16989,7 +17332,8 @@
   "rule_text": "cost 8\nonce, unique, starts in hand\non use: whenever turn start, if not stance=strength (for 5 turns): stance strength",
   "source_text": ["レッスン開始時手札に入る", "以降の5ターンの間、ターン開始時、非強気状態の場合、強気に変更"],
   "status": "ok",
-  "icon": "icons/card/0375.png"
+  "icon": "icons/card/0375.png",
+  "search_tag": "idol-unique"
  },
  "おてつき注意!": {
   "plan": "アノマリー",
@@ -17007,7 +17351,8 @@
   "source_text": ["レッスン開始時手札に入る", "以降の5ターンの間、ターン開始時、非強気状態の場合、強気に変更"],
   "status": "ok",
   "icon": "icons/card/0375.png",
-  "alias_of": "おてつき注意！"
+  "alias_of": "おてつき注意！",
+  "search_tag": "idol-unique"
  },
  "おてつき注意！+": {
   "plan": "アノマリー",
@@ -17025,7 +17370,8 @@
   "rule_text": "cost 8\nonce, unique, starts in hand\non use: whenever turn start, if not stance=strength (for 5 turns): stance strength; plays +1",
   "source_text": ["レッスン開始時手札に入る", "以降の5ターンの間、ターン開始時、非強気状態の場合、強気に変更", "スキルカード使用数追加+1"],
   "status": "ok",
-  "icon": "icons/card/0838.png"
+  "icon": "icons/card/0838.png",
+  "search_tag": "idol-unique"
  },
  "おてつき注意!+": {
   "plan": "アノマリー",
@@ -17044,7 +17390,8 @@
   "source_text": ["レッスン開始時手札に入る", "以降の5ターンの間、ターン開始時、非強気状態の場合、強気に変更", "スキルカード使用数追加+1"],
   "status": "ok",
   "icon": "icons/card/0838.png",
-  "alias_of": "おてつき注意！+"
+  "alias_of": "おてつき注意！+",
+  "search_tag": "idol-unique"
  },
  "放課後おしゃべり": {
   "plan": "アノマリー",
@@ -17062,7 +17409,8 @@
   "rule_text": "cost 7\nonce, unique\non use: gain fullpower +2; next turn: score 8 (+300% of fullpower total)",
   "source_text": ["全力値+2", "次のターン、パラメータ+8（累積全力値の300%分、パラメータ上昇量増加）"],
   "status": "ok",
-  "icon": "icons/card/0378.png"
+  "icon": "icons/card/0378.png",
+  "search_tag": "idol-unique"
  },
  "放課後おしゃべり+": {
   "plan": "アノマリー",
@@ -17080,7 +17428,8 @@
   "rule_text": "cost 6\nonce, unique\non use: gain fullpower +5; next turn: score 8 (+300% of fullpower total)",
   "source_text": ["全力値+5", "次のターン、パラメータ+8（累積全力値の300%分、パラメータ上昇量増加）"],
   "status": "ok",
-  "icon": "icons/card/0841.png"
+  "icon": "icons/card/0841.png",
+  "search_tag": "idol-unique"
  },
  "あたらしい光": {
   "plan": "アノマリー",
@@ -17098,7 +17447,8 @@
   "rule_text": "cost 4\nonce, unique\non use: stance preserve2; gain enthusiasm +5",
   "source_text": ["温存2段階目に変更", "熱意追加+5"],
   "status": "ok",
-  "icon": "icons/card/0380.png"
+  "icon": "icons/card/0380.png",
+  "search_tag": "idol-unique"
  },
  "あたらしい光+": {
   "plan": "アノマリー",
@@ -17116,7 +17466,8 @@
   "rule_text": "cost 4\nonce, unique\non use: stance preserve2; gain enthusiasm +8",
   "source_text": ["温存2段階目に変更", "熱意追加+8"],
   "status": "ok",
-  "icon": "icons/card/0843.png"
+  "icon": "icons/card/0843.png",
+  "search_tag": "idol-unique"
  },
  "次こそは、必ず": {
   "plan": "アノマリー",
@@ -17135,7 +17486,8 @@
   "rule_text": "cost 6 direct\nonce, unique, starts in hand\non use: stance preserve; mod mental genki +8",
   "source_text": ["体力消費6レッスン開始時手札に入る", "温存に変更", "メンタルスキルカードの元気値増加+8"],
   "status": "ok",
-  "icon": "icons/card/0382.png"
+  "icon": "icons/card/0382.png",
+  "search_tag": "idol-unique"
  },
  "次こそは、必ず+": {
   "plan": "アノマリー",
@@ -17154,7 +17506,8 @@
   "rule_text": "cost 6 direct\nonce, unique, starts in hand\non use: stance preserve; mod mental genki +11",
   "source_text": ["体力消費6レッスン開始時手札に入る", "温存に変更", "メンタルスキルカードの元気値増加+11"],
   "status": "ok",
-  "icon": "icons/card/0845.png"
+  "icon": "icons/card/0845.png",
+  "search_tag": "idol-unique"
  },
  "日が差す方へ": {
   "plan": "アノマリー",
@@ -17179,7 +17532,8 @@
   "rule_text": "cost 1 direct\nuse if stance=strength\nunique\non use: stance preserve; gain genki +5; gain enthusiasm +8; mod mental cost +1; mod mental stamina_cost +1",
   "source_text": ["体力消費1強気の場合、使用可", "温存に変更", "元気+5", "熱意追加+8", "メンタルスキルカードのコスト値増加+1・体力消費コスト値増加+1"],
   "status": "ok",
-  "icon": "icons/card/0383.png"
+  "icon": "icons/card/0383.png",
+  "search_tag": "idol-unique"
  },
  "日が差す方へ+": {
   "plan": "アノマリー",
@@ -17204,7 +17558,8 @@
   "rule_text": "cost 1 direct\nuse if stance=strength\nunique\non use: stance preserve; gain genki +8; gain enthusiasm +10; mod mental cost +1; mod mental stamina_cost +1",
   "source_text": ["体力消費1強気の場合、使用可", "温存に変更", "元気+8", "熱意追加+10", "メンタルスキルカードのコスト値増加+1・体力消費コスト値増加+1"],
   "status": "ok",
-  "icon": "icons/card/0846.png"
+  "icon": "icons/card/0846.png",
+  "search_tag": "idol-unique"
  },
  "待ち望んだ瞬間": {
   "plan": "アノマリー",
@@ -17222,7 +17577,8 @@
   "rule_text": "cost 4\nonce, unique\non use: stance preserve2; whenever direct fullpower gained, if stance=preserve: gain fullpower +1",
   "source_text": ["温存2段階目に変更", "以降、直接効果で全力値が増加後、温存の場合、全力値+1"],
   "status": "ok",
-  "icon": "icons/card/0384.png"
+  "icon": "icons/card/0384.png",
+  "search_tag": "idol-unique"
  },
  "待ち望んだ瞬間+": {
   "plan": "アノマリー",
@@ -17240,7 +17596,8 @@
   "rule_text": "cost 1\nonce, unique\non use: stance preserve2; whenever direct fullpower gained, if stance=preserve: gain fullpower +1",
   "source_text": ["温存2段階目に変更", "以降、直接効果で全力値が増加後、温存の場合、全力値+1"],
   "status": "ok",
-  "icon": "icons/card/0847.png"
+  "icon": "icons/card/0847.png",
+  "search_tag": "idol-unique"
  },
  "でこれーとまじっく": {
   "plan": "アノマリー",
@@ -17260,7 +17617,8 @@
   "rule_text": "cost 1 direct\nonce, unique\non use: gain fullpower +2; gain genki +6; score 100% of fullpower_total",
   "source_text": ["体力消費1", "全力値+2", "元気+6", "累積全力値の100%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0385.png"
+  "icon": "icons/card/0385.png",
+  "search_tag": "idol-unique"
  },
  "でこれーとまじっく+": {
   "plan": "アノマリー",
@@ -17280,7 +17638,8 @@
   "rule_text": "cost 1 direct\nonce, unique\non use: gain fullpower +2; gain genki +9; score 150% of fullpower_total",
   "source_text": ["体力消費1", "全力値+2", "元気+9", "累積全力値の150%分パラメータ上昇"],
   "status": "ok",
-  "icon": "icons/card/0848.png"
+  "icon": "icons/card/0848.png",
+  "search_tag": "idol-unique"
  },
  "泥臭くあれ！": {
   "plan": "アノマリー",
@@ -17301,7 +17660,8 @@
   "rule_text": "cost 8\nonce, unique\non use: stance strength; score 10; gain genki +5; next turn: stance preserve\ngrowth, whenever direct enter strength: mod self param +4 (max 4)",
   "source_text": ["強気に変更", "パラメータ+10", "元気+5", "次のターン、温存に変更", "成長：直接効果で強気になった時、自身のパラメータ値増加+4（4回まで）"],
   "status": "ok",
-  "icon": "icons/card/0386.png"
+  "icon": "icons/card/0386.png",
+  "search_tag": "idol-unique"
  },
  "泥臭くあれ!": {
   "plan": "アノマリー",
@@ -17323,7 +17683,8 @@
   "source_text": ["強気に変更", "パラメータ+10", "元気+5", "次のターン、温存に変更", "成長：直接効果で強気になった時、自身のパラメータ値増加+4（4回まで）"],
   "status": "ok",
   "icon": "icons/card/0386.png",
-  "alias_of": "泥臭くあれ！"
+  "alias_of": "泥臭くあれ！",
+  "search_tag": "idol-unique"
  },
  "泥臭くあれ！+": {
   "plan": "アノマリー",
@@ -17344,7 +17705,8 @@
   "rule_text": "cost 6\nonce, unique\non use: stance strength; score 10; gain genki +10; next turn: stance preserve\ngrowth, whenever direct enter strength: mod self param +4 (max 4)",
   "source_text": ["強気に変更", "パラメータ+10", "元気+10", "次のターン、温存に変更", "成長：直接効果で強気になった時、自身のパラメータ値増加+4（4回まで）"],
   "status": "ok",
-  "icon": "icons/card/0849.png"
+  "icon": "icons/card/0849.png",
+  "search_tag": "idol-unique"
  },
  "泥臭くあれ!+": {
   "plan": "アノマリー",
@@ -17366,7 +17728,8 @@
   "source_text": ["強気に変更", "パラメータ+10", "元気+10", "次のターン、温存に変更", "成長：直接効果で強気になった時、自身のパラメータ値増加+4（4回まで）"],
   "status": "ok",
   "icon": "icons/card/0849.png",
-  "alias_of": "泥臭くあれ！+"
+  "alias_of": "泥臭くあれ！+",
+  "search_tag": "idol-unique"
  },
  "あふれ出る想い": {
   "plan": "アノマリー",
@@ -17388,7 +17751,8 @@
   "rule_text": "cost 0, fullpower 6\nunique\non use: plays +1; next turn: gain fullpower +2; whenever turn end, if fullpower<=9 (max 3): score 2 (+100% of fullpower total)",
   "source_text": ["全力値消費6", "スキルカード使用数追加+1", "次のターン、全力値+2", "以降3回まで、ターン終了時、全力値が9以下の場合、パラメータ+2（累積全力値の100%分、パラメータ上昇量増加）"],
   "status": "ok",
-  "icon": "icons/card/0388.png"
+  "icon": "icons/card/0388.png",
+  "search_tag": "idol-unique"
  },
  "あふれ出る想い+": {
   "plan": "アノマリー",
@@ -17410,7 +17774,8 @@
   "rule_text": "cost 0, fullpower 4\nunique\non use: plays +1; next turn: gain fullpower +3; whenever turn end, if fullpower<=9 (max 3): score 2 (+100% of fullpower total)",
   "source_text": ["全力値消費4", "スキルカード使用数追加+1", "次のターン、全力値+3", "以降3回まで、ターン終了時、全力値が9以下の場合、パラメータ+2（累積全力値の100%分、パラメータ上昇量増加）"],
   "status": "ok",
-  "icon": "icons/card/0851.png"
+  "icon": "icons/card/0851.png",
+  "search_tag": "idol-unique"
  },
  "置き去りな自分": {
   "plan": "アノマリー",
@@ -17430,7 +17795,8 @@
   "rule_text": "cost 5\nonce, unique\non use: stance preserve; gain fullpower +2; mod tag:fullpower+active param +40; mod tag:fullpower+active cost +8",
   "source_text": ["温存に変更", "全力値+2", "全力効果のアクティブスキルカードのパラメータ値増加+40・コスト値増加+8"],
   "status": "ok",
-  "icon": "icons/card/0389.png"
+  "icon": "icons/card/0389.png",
+  "search_tag": "idol-unique"
  },
  "置き去りな自分+": {
   "plan": "アノマリー",
@@ -17450,7 +17816,8 @@
   "rule_text": "cost 5\nonce, unique\non use: stance preserve; gain fullpower +2; mod tag:fullpower+active param +50; mod tag:fullpower+active cost +8",
   "source_text": ["温存に変更", "全力値+2", "全力効果のアクティブスキルカードのパラメータ値増加+50・コスト値増加+8"],
   "status": "ok",
-  "icon": "icons/card/0852.png"
+  "icon": "icons/card/0852.png",
+  "search_tag": "idol-unique"
  },
  "踊り狂え！": {
   "plan": "アノマリー",
@@ -17471,7 +17838,8 @@
   "rule_text": "cost 5\nunique\non use: stance strength; score 2; gain genki +2; gain fullpower +2\ngrowth, whenever direct enter strength: [mod self param +2; mod self genki +1]",
   "source_text": ["強気に変更", "パラメータ+2", "元気+2", "全力値+2", "成長：直接効果で強気になった時、自身のパラメータ値増加+2・元気値増加+1"],
   "status": "ok",
-  "icon": "icons/card/0390.png"
+  "icon": "icons/card/0390.png",
+  "search_tag": "idol-unique"
  },
  "踊り狂え！+": {
   "plan": "アノマリー",
@@ -17492,7 +17860,8 @@
   "rule_text": "cost 5\nunique\non use: stance strength; score 2x2; gain genki +2; gain fullpower +2\ngrowth, whenever direct enter strength: [mod self param +2; mod self genki +1]",
   "source_text": ["強気に変更", "パラメータ+2（2回）", "元気+2", "全力値+2", "成長：直接効果で強気になった時、自身のパラメータ値増加+2・元気値増加+1"],
   "status": "ok",
-  "icon": "icons/card/0853.png"
+  "icon": "icons/card/0853.png",
+  "search_tag": "idol-unique"
  },
  "いつもあなたの隣で": {
   "plan": "アノマリー",
@@ -17512,7 +17881,8 @@
   "rule_text": "cost 6\nunique\non use: stance strength; score 7; gain genki +7\ngrowth, whenever direct enter preserve: mod self param +7 (max 2)",
   "source_text": ["強気に変更", "パラメータ+7", "元気+7", "成長：直接効果で温存になった時、自身のパラメータ値増加+7（2回まで）"],
   "status": "ok",
-  "icon": "icons/card/0391.png"
+  "icon": "icons/card/0391.png",
+  "search_tag": "idol-unique"
  },
  "いつもあなたの隣で+": {
   "plan": "アノマリー",
@@ -17532,7 +17902,8 @@
   "rule_text": "cost 3\nunique\non use: stance strength; score 7; gain genki +7\ngrowth, whenever direct enter preserve: mod self param +7 (max 2)",
   "source_text": ["強気に変更", "パラメータ+7", "元気+7", "成長：直接効果で温存になった時、自身のパラメータ値増加+7（2回まで）"],
   "status": "ok",
-  "icon": "icons/card/0854.png"
+  "icon": "icons/card/0854.png",
+  "search_tag": "idol-unique"
  },
  "教えてあげる": {
   "plan": "アノマリー",
@@ -17552,7 +17923,8 @@
   "rule_text": "cost 3\nunique\non use: stance strength; score 6; gain enthusiasm +2 (2 turns); next turn: draw 2",
   "source_text": ["強気に変更", "パラメータ+6", "熱意追加+2（2ターン）", "次のターン、スキルカードを2枚引く"],
   "status": "ok",
-  "icon": "icons/card/0392.png"
+  "icon": "icons/card/0392.png",
+  "search_tag": "idol-unique"
  },
  "教えてあげる+": {
   "plan": "アノマリー",
@@ -17572,7 +17944,8 @@
   "rule_text": "cost 0\nunique\non use: stance strength; score 6; gain enthusiasm +2 (2 turns); next turn: draw 2",
   "source_text": ["強気に変更", "パラメータ+6", "熱意追加+2（2ターン）", "次のターン、スキルカードを2枚引く"],
   "status": "ok",
-  "icon": "icons/card/0855.png"
+  "icon": "icons/card/0855.png",
+  "search_tag": "idol-unique"
  },
  "NEOインパクト": {
   "plan": "アノマリー",
@@ -17590,7 +17963,8 @@
   ],
   "rule_text": "cost 0\nonce, unique, starts in hand\non use: plays +1; repeat next card +1; ?「山札か捨札にあるスキルカードを1枚選択し、コストを消費せず使用」",
   "source_text": ["レッスン開始時手札に入る", "スキルカード使用数追加+1", "次に使用するスキルカードの効果をもう1回発動（1回）", "山札か捨札にあるスキルカードを1枚選択し、コストを消費せず使用"],
-  "status": "partial"
+  "status": "partial",
+  "search_tag": "idol-unique"
  },
  "NEOインパクト+": {
   "plan": "アノマリー",
@@ -17608,7 +17982,8 @@
   ],
   "rule_text": "cost 0\nonce, unique, starts in hand\non use: plays +1; repeat next card +1; ?「山札か捨札にあるスキルカードを1枚選択し、コストを消費せず使用」",
   "source_text": ["レッスン開始時手札に入る", "スキルカード使用数追加+1", "次に使用するスキルカードの効果をもう1回発動（1回）", "山札か捨札にあるスキルカードを1枚選択し、コストを消費せず使用"],
-  "status": "partial"
+  "status": "partial",
+  "search_tag": "idol-unique"
  },
  "手を伸ばした先に": {
   "plan": "アノマリー",
@@ -17631,7 +18006,8 @@
   "rule_text": "cost 6\nuse if times preserve>=2\nonce, unique\non use: score 1 (enthusiasm x2); gain genki +1; if stance=strength: stance preserve\nreplay self, whenever turn end, if turns left<=3 (max 3, 1 per turn)",
   "source_text": ["温存になった回数が2回以上の場合、使用可", "パラメータ+1（熱意効果を2倍適用）", "元気+1", "強気の場合、温存に変更", "再演：残り3ターン以内のターン終了時、自身を再使用（3回まで・ターン内1回まで）"],
   "status": "ok",
-  "icon": "icons/card/0395.png"
+  "icon": "icons/card/0395.png",
+  "search_tag": "idol-unique"
  },
  "手を伸ばした先に+": {
   "plan": "アノマリー",
@@ -17654,7 +18030,8 @@
   "rule_text": "cost 5\nuse if times preserve>=2\nonce, unique\non use: score 1 (enthusiasm x2); gain genki +1; if stance=strength: stance preserve2\nreplay self, whenever turn end, if turns left<=3 (max 3, 1 per turn)",
   "source_text": ["温存になった回数が2回以上の場合、使用可", "パラメータ+1（熱意効果を2倍適用）", "元気+1", "強気の場合、温存2段階目に変更", "再演：残り3ターン以内のターン終了時、自身を再使用（3回まで・ターン内1回まで）"],
   "status": "ok",
-  "icon": "icons/card/0858.png"
+  "icon": "icons/card/0858.png",
+  "search_tag": "idol-unique"
  },
  "なにかを続ける尊さ": {
   "plan": "アノマリー",
@@ -17673,7 +18050,8 @@
   "rule_text": "cost 7\nonce, unique\non use: gain fullpower +1; plays +1\nreplay self, whenever every 2 card uses in a turn, if stance=fullpower (max 3, 1 per turn)",
   "source_text": ["全力値+1", "スキルカード使用数追加+1", "再演：全力の場合、ターン内にスキルカードを2回使用するごとに、自身を再使用（3回まで・ターン内1回まで）"],
   "status": "ok",
-  "icon": "icons/card/0403.png"
+  "icon": "icons/card/0403.png",
+  "search_tag": "idol-unique"
  },
  "なにかを続ける尊さ+": {
   "plan": "アノマリー",
@@ -17692,7 +18070,8 @@
   "rule_text": "cost 5\nonce, unique\non use: gain fullpower +2; plays +1\nreplay self, whenever every 2 card uses in a turn, if stance=fullpower (max 3, 1 per turn)",
   "source_text": ["全力値+2", "スキルカード使用数追加+1", "再演：全力の場合、ターン内にスキルカードを2回使用するごとに、自身を再使用（3回まで・ターン内1回まで）"],
   "status": "ok",
-  "icon": "icons/card/0866.png"
+  "icon": "icons/card/0866.png",
+  "search_tag": "idol-unique"
  },
  "結果としての今": {
   "plan": "アノマリー",
@@ -17718,7 +18097,8 @@
   "rule_text": "cost 0, fullpower 2\nuse if fullpower total>=10\nonce, unique\non use: stance strength; heal 4; next turn at turn end: buff enthusiasm_extend for 1 turns\nreplay self, whenever turn start after the draw (max 1, 1 per turn)",
   "source_text": ["全力値消費2このレッスン中の累計全力値が10以上の場合、使用可", "強気に変更", "体力回復4", "このターンのターン終了時、熱意延長（1ターン）", "再演：ターン開始後、自身を再使用（1回まで・ターン内1回まで）"],
   "status": "ok",
-  "icon": "icons/card/0401.png"
+  "icon": "icons/card/0401.png",
+  "search_tag": "idol-unique"
  },
  "結果としての今+": {
   "plan": "アノマリー",
@@ -17744,7 +18124,8 @@
   "rule_text": "cost 0, fullpower 2\nuse if fullpower total>=10\nonce, unique\non use: stance strength; heal 7; next turn at turn end: buff enthusiasm_extend for 1 turns\nreplay self, whenever turn start after the draw (max 1, 1 per turn)",
   "source_text": ["全力値消費2このレッスン中の累計全力値が10以上の場合、使用可", "強気に変更", "体力回復7", "このターンのターン終了時、熱意延長（1ターン）", "再演：ターン開始後、自身を再使用（1回まで・ターン内1回まで）"],
   "status": "ok",
-  "icon": "icons/card/0864.png"
+  "icon": "icons/card/0864.png",
+  "search_tag": "idol-unique"
  },
  "わたしの人生を込めて": {
   "plan": "アノマリー",
@@ -17764,7 +18145,8 @@
   "rule_text": "cost 7\nonce, unique\non use: stance strength; mod name:手を伸ばした先に genki +5; mod name:手を伸ばした先に times +2; next turn: stance preserve",
   "source_text": ["強気に変更", "手を伸ばした先にの元気値増加+5・パラメータ上昇回数増加+2", "次のターン、温存に変更"],
   "status": "ok",
-  "icon": "icons/card/0396.png"
+  "icon": "icons/card/0396.png",
+  "search_tag": "idol-unique"
  },
  "わたしの人生を込めて+": {
   "plan": "アノマリー",
@@ -17784,7 +18166,8 @@
   "rule_text": "cost 4\nonce, unique\non use: stance strength; mod name:手を伸ばした先に genki +5; mod name:手を伸ばした先に times +2; next turn: stance preserve",
   "source_text": ["強気に変更", "手を伸ばした先にの元気値増加+5・パラメータ上昇回数増加+2", "次のターン、温存に変更"],
   "status": "ok",
-  "icon": "icons/card/0859.png"
+  "icon": "icons/card/0859.png",
+  "search_tag": "idol-unique"
  },
  "わずかずつの歩み": {
   "plan": "アノマリー",
@@ -17803,7 +18186,8 @@
   "rule_text": "cost 8 direct\nonce, unique\non use: zone unhold_to_hand; plays +3",
   "source_text": ["体力消費8", "保留にあるスキルカードを手札に移動", "スキルカード使用数追加+3"],
   "status": "ok",
-  "icon": "icons/card/0404.png"
+  "icon": "icons/card/0404.png",
+  "search_tag": "idol-unique"
  },
  "わずかずつの歩み+": {
   "plan": "アノマリー",
@@ -17823,7 +18207,8 @@
   "rule_text": "cost 5 direct\nonce, unique\non use: gain genki +1; zone unhold_to_hand; plays +3",
   "source_text": ["体力消費5", "元気+1", "保留にあるスキルカードを手札に移動", "スキルカード使用数追加+3"],
   "status": "ok",
-  "icon": "icons/card/0867.png"
+  "icon": "icons/card/0867.png",
+  "search_tag": "idol-unique"
  },
  "ファンが望むこと": {
   "plan": "アノマリー",
@@ -17842,7 +18227,8 @@
   "rule_text": "cost 7 direct\nonce, unique, starts in hand\non use: stance preserve; whenever direct enter strength: gain fullpower +2",
   "source_text": ["体力消費7レッスン開始時手札に入る", "温存に変更", "以降、直接効果で強気になった時、全力値+2"],
   "status": "ok",
-  "icon": "icons/card/0402.png"
+  "icon": "icons/card/0402.png",
+  "search_tag": "idol-unique"
  },
  "ファンが望むこと+": {
   "plan": "アノマリー",
@@ -17861,7 +18247,8 @@
   "rule_text": "cost 4 direct\nonce, unique, starts in hand\non use: stance preserve; whenever direct enter strength: gain fullpower +2",
   "source_text": ["体力消費4レッスン開始時手札に入る", "温存に変更", "以降、直接効果で強気になった時、全力値+2"],
   "status": "ok",
-  "icon": "icons/card/0865.png"
+  "icon": "icons/card/0865.png",
+  "search_tag": "idol-unique"
  },
  "甘く溶ける心": {
   "plan": "アノマリー",
@@ -17880,7 +18267,8 @@
   "rule_text": "cost 2\nonce, unique\non use: stance strength; draw 1; whenever after card use [active], if stance=strength2 (max 3): stance preserve",
   "source_text": ["強気に変更", "スキルカードを引く", "以降3回まで、アクティブスキルカード使用後、強気2段階目の場合、温存に変更"],
   "status": "ok",
-  "icon": "icons/card/0393.png"
+  "icon": "icons/card/0393.png",
+  "search_tag": "idol-unique"
  },
  "甘く溶ける心+": {
   "plan": "アノマリー",
@@ -17899,7 +18287,8 @@
   "rule_text": "cost 2\nonce, unique\non use: stance strength; draw 1; whenever after card use [active], if stance=strength2 (max 3): stance preserve2",
   "source_text": ["強気に変更", "スキルカードを引く", "以降3回まで、アクティブスキルカード使用後、強気2段階目の場合、温存2段階目に変更"],
   "status": "ok",
-  "icon": "icons/card/0856.png"
+  "icon": "icons/card/0856.png",
+  "search_tag": "idol-unique"
  },
  "弱気じゃいられない！": {
   "plan": "アノマリー",
@@ -17917,7 +18306,8 @@
   "rule_text": "cost 8\nonce, unique\non use: plays +1; whenever fullpower ends, if not stance=fullpower (max 2): gain fullpower +9",
   "source_text": ["スキルカード使用数追加+1", "以降2回まで、全力を解除後、非全力状態の場合、全力値+9"],
   "status": "ok",
-  "icon": "icons/card/0394.png"
+  "icon": "icons/card/0394.png",
+  "search_tag": "idol-unique"
  },
  "弱気じゃいられない!": {
   "plan": "アノマリー",
@@ -17936,7 +18326,8 @@
   "source_text": ["スキルカード使用数追加+1", "以降2回まで、全力を解除後、非全力状態の場合、全力値+9"],
   "status": "ok",
   "icon": "icons/card/0394.png",
-  "alias_of": "弱気じゃいられない！"
+  "alias_of": "弱気じゃいられない！",
+  "search_tag": "idol-unique"
  },
  "弱気じゃいられない！+": {
   "plan": "アノマリー",
@@ -17954,7 +18345,8 @@
   "rule_text": "cost 6\nonce, unique\non use: plays +1; whenever fullpower ends, if not stance=fullpower (max 2): gain fullpower +10",
   "source_text": ["スキルカード使用数追加+1", "以降2回まで、全力を解除後、非全力状態の場合、全力値+10"],
   "status": "ok",
-  "icon": "icons/card/0857.png"
+  "icon": "icons/card/0857.png",
+  "search_tag": "idol-unique"
  },
  "弱気じゃいられない!+": {
   "plan": "アノマリー",
@@ -17973,7 +18365,8 @@
   "source_text": ["スキルカード使用数追加+1", "以降2回まで、全力を解除後、非全力状態の場合、全力値+10"],
   "status": "ok",
   "icon": "icons/card/0857.png",
-  "alias_of": "弱気じゃいられない！+"
+  "alias_of": "弱気じゃいられない！+",
+  "search_tag": "idol-unique"
  },
  "星を散らせ": {
   "plan": "アノマリー",
@@ -17991,7 +18384,8 @@
   "rule_text": "cost 2\nonce, unique\non use: zone hold_pick from pile; whenever card use, if stance=fullpower (max 2): gain fullpower +5",
   "source_text": ["山札か捨札にあるスキルカードを選択し、保留に移動", "以降2回まで、スキルカード使用時、全力の場合、全力値+5"],
   "status": "ok",
-  "icon": "icons/card/0397.png"
+  "icon": "icons/card/0397.png",
+  "search_tag": "idol-unique"
  },
  "星を散らせ+": {
   "plan": "アノマリー",
@@ -18009,7 +18403,8 @@
   "rule_text": "cost 2\nonce, unique\non use: zone hold_pick from pile; whenever card use, if stance=fullpower (max 3): gain fullpower +5",
   "source_text": ["山札か捨札にあるスキルカードを選択し、保留に移動", "以降3回まで、スキルカード使用時、全力の場合、全力値+5"],
   "status": "ok",
-  "icon": "icons/card/0860.png"
+  "icon": "icons/card/0860.png",
+  "search_tag": "idol-unique"
  },
  "夏風の通り道": {
   "plan": "アノマリー",
@@ -18029,7 +18424,8 @@
   "rule_text": "cost 5\nonce, unique\non use: stance preserve; gain genki +5; if stance=strength: next turn: stance strength2; whenever direct enter strength2 (max 2): next card costs 0",
   "source_text": ["温存に変更", "元気+5", "強気の場合、次のターン、強気2段階目に変更", "以降2回まで、直接効果で強気2段階目になった時、次に使用したスキルカードの消費体力を0にする（1回）"],
   "status": "ok",
-  "icon": "icons/card/0398.png"
+  "icon": "icons/card/0398.png",
+  "search_tag": "idol-unique"
  },
  "夏風の通り道+": {
   "plan": "アノマリー",
@@ -18049,7 +18445,8 @@
   "rule_text": "cost 5\nonce, unique\non use: stance preserve; gain genki +13; if stance=strength: next turn: stance strength2; whenever direct enter strength2 (max 2): next card costs 0",
   "source_text": ["温存に変更", "元気+13", "強気の場合、次のターン、強気2段階目に変更", "以降2回まで、直接効果で強気2段階目になった時、次に使用したスキルカードの消費体力を0にする（1回）"],
   "status": "ok",
-  "icon": "icons/card/0861.png"
+  "icon": "icons/card/0861.png",
+  "search_tag": "idol-unique"
  },
  "わたしは、風！": {
   "plan": "アノマリー",
@@ -18070,7 +18467,8 @@
   "rule_text": "cost 0, fullpower 2\nunique\non use: buff boost_fullpower 10 for 1 turns; score 2x2 (+120% of fullpower total)",
   "source_text": ["全力値消費2", "全力強化+10%（1ターン）", "パラメータ+2（累積全力値の120%分、パラメータ上昇量増加・2回）"],
   "status": "ok",
-  "icon": "icons/card/0399.png"
+  "icon": "icons/card/0399.png",
+  "search_tag": "idol-unique"
  },
  "わたしは、風!": {
   "plan": "アノマリー",
@@ -18092,7 +18490,8 @@
   "source_text": ["全力値消費2", "全力強化+10%（1ターン）", "パラメータ+2（累積全力値の120%分、パラメータ上昇量増加・2回）"],
   "status": "ok",
   "icon": "icons/card/0399.png",
-  "alias_of": "わたしは、風！"
+  "alias_of": "わたしは、風！",
+  "search_tag": "idol-unique"
  },
  "わたしは、風！+": {
   "plan": "アノマリー",
@@ -18113,7 +18512,8 @@
   "rule_text": "cost 0, fullpower 2\nunique\non use: buff boost_fullpower 10 for 1 turns; score 5x2 (+150% of fullpower total)",
   "source_text": ["全力値消費2", "全力強化+10%（1ターン）", "パラメータ+5（累積全力値の150%分、パラメータ上昇量増加・2回）"],
   "status": "ok",
-  "icon": "icons/card/0862.png"
+  "icon": "icons/card/0862.png",
+  "search_tag": "idol-unique"
  },
  "わたしは、風!+": {
   "plan": "アノマリー",
@@ -18135,7 +18535,8 @@
   "source_text": ["全力値消費2", "全力強化+10%（1ターン）", "パラメータ+5（累積全力値の150%分、パラメータ上昇量増加・2回）"],
   "status": "ok",
   "icon": "icons/card/0862.png",
-  "alias_of": "わたしは、風！+"
+  "alias_of": "わたしは、風！+",
+  "search_tag": "idol-unique"
  },
  "悪戯ハートジャック": {
   "plan": "アノマリー",
@@ -18153,7 +18554,8 @@
   "rule_text": "cost 5\nonce, unique\non use: score 4x2\ngrowth, whenever every 2 card uses [tag:fullpower]: mod self param +8 (max 3)",
   "source_text": ["パラメータ+4（2回）", "成長：全力効果のスキルカードを2回使用するごとに、自身のパラメータ値増加+8（3回まで）"],
   "status": "ok",
-  "icon": "icons/card/0400.png"
+  "icon": "icons/card/0400.png",
+  "search_tag": "idol-unique"
  },
  "悪戯ハートジヤック": {
   "plan": "アノマリー",
@@ -18172,7 +18574,8 @@
   "source_text": ["パラメータ+4（2回）", "成長：全力効果のスキルカードを2回使用するごとに、自身のパラメータ値増加+8（3回まで）"],
   "status": "ok",
   "icon": "icons/card/0400.png",
-  "alias_of": "悪戯ハートジャック"
+  "alias_of": "悪戯ハートジャック",
+  "search_tag": "idol-unique"
  },
  "悪戯ハートジャック+": {
   "plan": "アノマリー",
@@ -18190,7 +18593,8 @@
   "rule_text": "cost 5\nonce, unique\non use: score 4x2\ngrowth, whenever every 2 card uses [tag:fullpower]: mod self param +15 (max 3)",
   "source_text": ["パラメータ+4（2回）", "成長：全力効果のスキルカードを2回使用するごとに、自身のパラメータ値増加+15（3回まで）"],
   "status": "ok",
-  "icon": "icons/card/0863.png"
+  "icon": "icons/card/0863.png",
+  "search_tag": "idol-unique"
  },
  "悪戯ハートジヤック+": {
   "plan": "アノマリー",
@@ -18209,7 +18613,8 @@
   "source_text": ["パラメータ+4（2回）", "成長：全力効果のスキルカードを2回使用するごとに、自身のパラメータ値増加+15（3回まで）"],
   "status": "ok",
   "icon": "icons/card/0863.png",
-  "alias_of": "悪戯ハートジャック+"
+  "alias_of": "悪戯ハートジャック+",
+  "search_tag": "idol-unique"
  },
  "噛み合わないプライド": {
   "plan": "アノマリー",
@@ -18229,7 +18634,8 @@
   "rule_text": "cost 4\nonce, unique\non use: stance strength; score 8; if stance=preserve: draw 1\ngrowth, whenever enter fullpower: [mod self times +1 (max 1); mod self param +10 (max 1)]",
   "source_text": ["強気に変更", "パラメータ+8", "温存の場合、スキルカードを引く", "成長：全力になった時、自身のパラメータ上昇回数増加+1・パラメータ値増加+10（1回まで）"],
   "status": "ok",
-  "icon": "icons/card/0405.png"
+  "icon": "icons/card/0405.png",
+  "search_tag": "idol-unique"
  },
  "噛み合わないプライド+": {
   "plan": "アノマリー",
@@ -18249,7 +18655,8 @@
   "rule_text": "cost 4\nonce, unique\non use: stance strength; score 13; if stance=preserve: draw 1\ngrowth, whenever enter fullpower: [mod self times +1 (max 1); mod self param +15 (max 1)]",
   "source_text": ["強気に変更", "パラメータ+13", "温存の場合、スキルカードを引く", "成長：全力になった時、自身のパラメータ上昇回数増加+1・パラメータ値増加+15（1回まで）"],
   "status": "ok",
-  "icon": "icons/card/0868.png"
+  "icon": "icons/card/0868.png",
+  "search_tag": "idol-unique"
  },
  "メントレの基本": {
   "plan": "アノマリー",
@@ -20070,7 +20477,8 @@
   "source_text": ["パラメータ+17"],
   "status": "ok",
   "icon": "icons/card/0092.png",
-  "alias_of": "新進気鋭"
+  "alias_of": "新進気鋭",
+  "search_tag": "idol-unique"
  },
  "パラメータ+13": {
   "plan": "センス",

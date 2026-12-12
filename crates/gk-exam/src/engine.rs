@@ -1273,7 +1273,7 @@ fn apply_zone<R: ExamRng>(
                     break;
                 }
                 let matched = if is_idol_unique {
-                    s.card(i).unique
+                    s.card(i).tags.contains("idol-unique")
                 } else {
                     s.card(i).name.starts_with(name)
                 };
@@ -1302,7 +1302,7 @@ fn apply_zone<R: ExamRng>(
                     break;
                 }
                 let matched = if is_idol_unique {
-                    s.card(i).unique
+                    s.card(i).tags.contains("idol-unique")
                 } else {
                     s.card(i).name.starts_with(name)
                 };
@@ -1324,7 +1324,7 @@ fn apply_zone<R: ExamRng>(
                     break;
                 }
                 let matched = if is_idol_unique {
-                    s.card(i).unique
+                    s.card(i).tags.contains("idol-unique")
                 } else {
                     s.card(i).name.starts_with(name)
                 };
@@ -1347,7 +1347,7 @@ fn apply_zone<R: ExamRng>(
                         break;
                     }
                     let matched = if is_idol_unique {
-                        s.card(i).unique
+                        s.card(i).tags.contains("idol-unique")
                     } else {
                         s.card(i).name.starts_with(name)
                     };
@@ -1368,7 +1368,7 @@ fn apply_zone<R: ExamRng>(
                         break;
                     }
                     let matched = if is_idol_unique {
-                        s.card(i).unique
+                        s.card(i).tags.contains("idol-unique")
                     } else {
                         s.card(i).name.starts_with(name)
                     };

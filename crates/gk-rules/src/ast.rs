@@ -679,6 +679,9 @@ pub struct Cost {
 /// One entry in `rules/cards.json` (or `StageRules.custom`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CardRule {
+    /// Master ProduceCard.searchTag. Distinct from noDeckDuplication.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub search_tag: String,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub plan: String,
     #[serde(rename = "type", default, deserialize_with = "deserialize_null_default")]
@@ -719,7 +722,10 @@ impl CardRule {
 
     pub fn to_card(&self, name: impl Into<String>) -> Card {
         let unknown = collect_unknowns(&self.rules);
-        let tags = collect_effect_tags(&self.rules);
+        let mut tags = collect_effect_tags(&self.rules);
+        if self.search_tag == "idol-unique" {
+            tags.insert(self.search_tag.clone());
+        }
         Card {
             name: name.into(),
             plan: self.plan.clone(),

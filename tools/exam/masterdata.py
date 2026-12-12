@@ -24,7 +24,7 @@ $GK_DATA/master/:
                  constants (ExamSetting), exam_configs {"<criteria>-<excellent>": {criteria, curve}}}
                 event = {turn, priority, positive, cond: [field type, value], text}; rival = {place, min, max}
     cards.json  [{id, name (with + for upgrade 1), upgrade, plan, type, rarity, stamina, force_stamina, cost,
-                 flags, lines, unlock_plv}]  (upgrade 0 and 1 only; the ++ / +++ customisations are left out;
+                 flags, lines, search_tag, unlock_plv}]  (upgrade 0 and 1 only; the ++ / +++ customisations are left out;
                  unlock_plv = unlockProducerLevel, the producer level a card needs before a produce offers it)
     items.json  [{id, name, plan, rarity, lines}]
     drinks.json [{id, name, plan, rarity, lines}]
@@ -240,6 +240,7 @@ def extract(tables: dict[str, list]) -> dict[str, object]:
                       "rarity": (c.get("rarity") or "").replace("ProduceCardRarity_", ""),
                       "stamina": c.get("stamina", 0), "force_stamina": c.get("forceStamina", 0), "cost": cost,
                       "flags": sorted(set(flags)), "lines": lines,
+                      "search_tag": c.get("searchTag") or "",
                       "unlock_plv": c.get("unlockProducerLevel", 0) or 0})
     drinks = []
     for d in tables.get("ProduceDrink") or []:

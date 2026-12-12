@@ -347,6 +347,8 @@ def card_to_rule(c: Card) -> dict:
     d["rules"] = rules_of(c.effects)
     d["rule_text"] = render_card(c)
     d["source_text"] = list(c.lines)
+    if "idol-unique" in c.tags:
+        d["search_tag"] = "idol-unique"
     return d
 
 
@@ -363,7 +365,8 @@ def card_from_rule(name: str, d: dict) -> Card:
             effects=effects, once="once" in flags, unique="unique" in flags, start_in_hand="start_in_hand" in flags,
             lines=tuple(d.get("source_text") or ()),
             unknown=tuple(e.text for e in _walk(effects) if isinstance(e, Unknown)),
-            tags=frozenset(_effect_tags(effects)),
+            tags=frozenset(_effect_tags(effects)) | (frozenset({"idol-unique"})
+                    if d.get("search_tag") == "idol-unique" else frozenset()),
         )
     except RuleError as e:
         raise RuleError(f"{name}: {e}") from None

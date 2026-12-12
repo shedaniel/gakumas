@@ -1188,6 +1188,7 @@ fn rank_customs_coupled_deals_deterministic_and_prefers_strong_customizations() 
             status: Some("ok".to_string()),
             icon: None,
             alias_of: None,
+            search_tag: String::new(),
         }
     };
 

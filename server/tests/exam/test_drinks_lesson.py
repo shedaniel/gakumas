@@ -128,14 +128,14 @@ def test_special_drinks_hand_pick_extra_play_extra_turn_and_ssr_gen():
     gen = s2.cards[s2.hand[1]]
     assert gen.upgraded and gen.rarity == "SSR"
 
-    # パワフル漢方ドリンク moves a unique card from deck/discard to hand
+    # パワフル漢方ドリンク targets the signature even when a unique SSR comes first.
     s3, rng3 = _state([_card("a", [Score(1)])], [1.0] * 3, 30, filler=0, lib=lib,
                       drinks=[drinks["パワフル漢方ドリンク"]])
-    s3.cards.append(pick_me)
-    s3.mods.append((0, 0, 0, 0))
-    s3.deck = [1]
+    s3.cards.extend([pick_me, lib["無自覚チャーム+"]])
+    s3.mods.extend([(0, 0, 0, 0)] * 2)
+    s3.deck, s3.discard = [1], [2]
     sim.step(s3, sim.drink_action(0), rng3)
-    assert 1 in s3.hand and s3.tbuff.get("half_cost") == 3
+    assert 2 in s3.hand and 1 in s3.deck and s3.tbuff.get("half_cost") == 3
 
 
 # ── produce lesson mode ──
