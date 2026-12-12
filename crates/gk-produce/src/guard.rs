@@ -2143,6 +2143,80 @@ fn is_safe_dialog_title(title_norm: &str, in_consult_shop: bool) -> bool {
     false
 }
 
+/// A completed, itemized skill customization preview, distinct from an ordinary shop.
+/// Only the photographed parameter-add receipt is supported. The controller checks
+/// the campaign, source card, master variant and outstanding one-shot request.
+fn verified_training_debit(items: &[SceneItem]) -> bool {
+    const FIELDS: &[(&str, &str)] = &[
+        ("button", "カスタマイズ実行確認"),
+        ("text", "Pポイントを消費して以下のカスタマイズを実行します"),
+        ("button", "パラメータ追加"),
+        ("text", "70"),
+        ("text", "実行後"),
+        ("text", "楽観的+"),
+        ("tile", "楽観的"),
+        ("text", "好調4ターン"),
+        ("text", "好調状態の場合、"),
+        ("text", "集中+1"),
+        ("text", "パラメータ+6"),
+        ("button", "→"),
+        ("button", "キャンセル"),
+        ("button", "実行する"),
+        ("button", "-70"),
+    ];
+    let mut fields = [None; FIELDS.len()];
+    let mut balances = Vec::new();
+    let mut hud = None;
+    for item in items {
+        let mut label = norm_guard_text(&item.text);
+        if item.kind == "button" && matches!(label.as_str(), "Xキャンセル" | "×キャンセル" | "メキャンセル") {
+            label = "キャンセル".into();
+        }
+        if let Some(index) = FIELDS.iter().position(|&(kind, text)| item.kind == kind && label == text) {
+            if fields[index].replace(item).is_some() || item.box_xywh.is_none() {
+                return false;
+            }
+            continue;
+        }
+        match (item.kind.as_str(), label.as_str()) {
+            ("badge", "") | ("text", "↓" | "次回以降表示しない"
+                | "「メニュー>設定」からいつでも変更できます。"
+                | "「メ二ュ>設定」からいつでも変更できます。") => (),
+            ("text", t) if t.split_once('/').is_some_and(|(a, b)| {
+                a.parse::<u32>().is_ok() && b.parse::<u32>().is_ok()
+            }) => (),
+            ("button" | "text", t) if !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()) => {
+                let (Some(_), Ok(n)) = (item.box_xywh, t.parse::<u32>()) else { return false };
+                if item.kind == "button" && item.state == "secondary" {
+                    balances.push((item, n));
+                } else if item.kind != "text" || hud.replace((item, n)).is_some() {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    if fields.iter().any(Option::is_none) || balances.len() != 2 {
+        return false;
+    }
+    let [header, payment, option, cost, result, name, tile, good, condition, focus, effect, arrow,
+        cancel, confirm, debit] = fields.map(Option::unwrap);
+    let Some((balance, amount)) = hud else { return false };
+    balances.sort_by(|a, b| a.0.centre()[0].total_cmp(&b.0.centre()[0]));
+    let [(before, from), (after, to)] = balances[..] else { return false };
+    let aligned = |a: &SceneItem, b: &SceneItem| {
+        (a.centre()[1] - b.centre()[1]).abs() < 0.5 * a.box_or_default()[3] as f64
+    };
+    let ordered = [balance, header, payment, option, cost, result, name, good, condition, effect, arrow, confirm];
+    ordered.windows(2).all(|p| p[0].centre()[1] < p[1].centre()[1])
+        && confirm.state == "primary" && cancel.state == "secondary" && option.state == "primary"
+        && cancel.centre()[0] < confirm.centre()[0] && aligned(confirm, cancel)
+        && aligned(arrow, before) && aligned(arrow, after)
+        && before.centre()[0] < arrow.centre()[0] && arrow.centre()[0] < after.centre()[0]
+        && debit.centre()[1] < header.centre()[1] && tile.centre()[0] < name.centre()[0]
+        && aligned(condition, focus) && amount == from && from.checked_sub(to) == Some(70)
+}
+
 /// Verify a planned tap against hard produce safety guardrails.
 ///
 /// Returns a [`GuardDecision`] with `allowed == true` (`decision == "allow"`) or
@@ -2155,8 +2229,13 @@ pub fn check_tap(
     policy: GuardPolicy,
 ) -> GuardDecision {
     let (norm_items, dialog_indices) = prepare_items(items);
-    let (report, is_home, memory_photo_save) = classify_prepared(&norm_items, &dialog_indices);
+    let (mut report, is_home, memory_photo_save) = classify_prepared(&norm_items, &dialog_indices);
     let label_norm = norm_guard_text(label);
+    let training = norm_items.iter().any(|it| it.norm_text == "カスタマイズ実行確認");
+    if training {
+        // Never grant a broader purchase or deletion exception on this screen.
+        report.in_consult_shop = false;
+    }
 
     let make_decision = |allowed: bool,
                          category: Option<String>,
@@ -2252,6 +2331,17 @@ pub fn check_tap(
         let cats_joined = report.categories.join(", ");
         let msg = format!("dangerous screen ({cats_joined}): {detail}");
         return make_decision(false, Some(cat), Some(matched), Some(msg), report);
+    }
+
+    if training && is_confirm_label(&label_norm) {
+        if label_norm == "実行する" && verified_training_debit(items) {
+            report.in_consult_shop = true;
+            return make_decision(true, None, None, None, report);
+        }
+        return make_decision(
+            false, Some("blind_confirm".into()), Some(label.to_string()),
+            Some("unverified training payment or wrong confirmation".into()), report,
+        );
     }
 
     // 3. Blind-confirm & unexpected-popup guard.

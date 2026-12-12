@@ -36,6 +36,8 @@ An interrupted lesson can resume from the latest matching stopped run. The agent
 
 On the recorded Week 17 menu, the 128-deal comparison favored adding パラメータ+6 to 楽観的+ for 70P. The estimated gains were 6,839 final exam points for the added effect, 2,287 for another turn of 好調 and 1,010 for another point of 集中. The controller checks the selected copy and displayed prices again before requesting payment review. These estimates depend on the tracked deck and simulator.
 
+The payment guard recognizes the complete 70P 楽観的+ receipt with the added six-point effect. The card choice still comes from the calculation. Consent to spend cannot be inferred from the orange button, price or character alone. Unrecognized receipt layouts and conflicting balances pause the controller.
+
 When a weekly choice glows, its title can disappear from OCR. The agent confirms the choice from its visible schedule label or the framed picture above SELECT. If the picture is ambiguous it waits for another read. The 授業 explanation stays part of the schedule even when the title and SELECT both disappear.
 
 Pure produce screen classification and OCR-box parsing live in **`crates/gk-produce/src/screen.rs`** (zero Python dependencies, exposed via `gk_py`), while `server/gk/agent/produce.py` is a thin desktop tap-planning and control-loop shell exposed as two console procedures:

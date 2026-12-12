@@ -320,6 +320,8 @@ The archived Week 13 活動支給 frame shows two glowing chests, but OCR saw on
 
 The Week 17 selected grid included the preview image as an extra card. The menu showed P 集中+ 40, P 好調+ 40 and パラメータ追加 70. After カスタマイズ, OCR put the three prices below their labels in separate boxes. The selected option added a second card with green パラメータ+6, a bracket and a separate −70 debit while the original balance stayed 270. A primary button colour alone does not identify the selected effect.
 
+The W17 カスタマイズ実行確認 receipt had no 特別指導 heading. The old guard treated the exact P-point instruction as an unverified cost. The captured screen showed a 270P balance above the title, a −70 debit, the effect and 70 fee, then a 270 → 200 balance row. OCR read the cancel icon as メ. The source fixture retains the observed labels, kinds, states and bounding boxes.
+
 In segment 162346, the W12 offer displayed あと5回. The confirmation said プロデュース中にあと5回 and included the limit, rarity, count and notification instructions. The old guard cancelled this request despite a matching count. Replacing that count alone in the archived scene still failed because the remaining lines were unfamiliar. The new guard recognizes that whole template. An unknown price or extra unrecognized text still blocks submission.
 
 The earlier memory photo sequence repeatedly planned 次へ when only photo and storage controls were readable. An advance button can be missed because white-on-orange OCR has low contrast. The new check isolates the orange control beneath a matching heading, enlarges its text, and requires 次へ. The historical final photo pixels were unavailable, so the button detector was checked against synthetic frames, ambiguous pairs and actual transcribed labels.

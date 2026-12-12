@@ -2279,3 +2279,38 @@ fn reroll_confirm_expanded_w12_requires_complete_free_allowance() {
     items[2].state = "dim".into();
     assert!(!allows(&items, 5));
 }
+
+#[test]
+fn training_debit_requires_one_complete_p_only_receipt() {
+    let items: Vec<SceneItem> = serde_json::from_str(include_str!("fixtures/training-debit.json")).unwrap();
+    let decision = |v: &[SceneItem], label| check_tap(v, label, "training", GuardPolicy::strict());
+    let ok = decision(&items, "実行する");
+    assert!(ok.allowed && ok.in_consult_shop);
+    for label in ["購入", "削除", "交換", "実行", "決定", "OK"] {
+        assert!(!decision(&items, label).allowed, "{label}");
+    }
+    for extra in ["ジュエル50", "有償", "チケット1枚", "マニー", "コイン", "100P", "不明", "確認", "AP回復"] {
+        let mut v = items.clone();
+        v.push(SceneItem::text(extra));
+        assert!(!decision(&v, "実行する").allowed, "{extra}");
+    }
+    for item in ["カスタマイズ実行確認", "70", "-70", "楽観的+", "楽観的", "集中+1", "パラメータ+6",
+                 "パラメータ追加", "実行後", "実行する", "メキャンセル", "→", "270", "200"] {
+        let mut v = items.clone();
+        let index = v.iter().position(|t| t.text == item).unwrap();
+        v.remove(index);
+        assert!(!decision(&v, "実行する").allowed, "missing {item}");
+        let mut v = items.clone();
+        v.push(v[index].clone());
+        assert!(!decision(&v, "実行する").allowed, "duplicate {item}");
+    }
+    for (from, to) in [("200", "201"), ("270", "269"), ("70", "60"), ("-70", "-60"),
+                       ("楽観的+", "楽観的"), ("パラメータ+6", "パラメータ+5")] {
+        let mut v = items.clone();
+        v.iter_mut().find(|t| t.text == from).unwrap().text = to.into();
+        assert!(!decision(&v, "実行する").allowed, "{from} -> {to}");
+    }
+    let mut v = items.clone();
+    v.iter_mut().find(|t| t.text == "実行する").unwrap().state = "dim".into();
+    assert!(!decision(&v, "実行する").allowed);
+}

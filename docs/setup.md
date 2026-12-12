@@ -535,6 +535,8 @@ Run `cd server && uv run --no-sync --with pytest --with httpx2 -- python -m pyte
 
 Run `cd server && GK_RUST_WORKERS=1 uv run --no-sync --with pytest -- python -m pytest -q tests/agent/test_training_menu.py tests/agent/test_training_grid.py tests/agent/test_training_evidence.py` after deploying `training.py` with the chooser in `produce.py`. The archived horizontal menu tests use the run beginning `20261212-170708` and the `data/produce/reviews/20261212-w17{custom,picker,selected}.{jpg,json}` pairs. Missing captures skip the associated tests.
 
+Check the Rust payment screen independently with `cargo test -p gk-produce --test guard_tests training_debit_requires_one_complete_p_only_receipt`. The regression uses `crates/gk-produce/tests/fixtures/training-debit.json` from the saved W17 scene, including negative checks for missing and duplicate fields, wrong prices, changed cards or effects, unrelated labels and secondary currency. Rebuild the Python extension via the combined release procedure before relying on that recognition.
+
 From the project root run `cd server && uv run --no-sync --with pytest --with httpx2 -- python -m pytest -q tests/agent/test_result_evidence.py tests/agent/test_produce.py tests/agent/test_final_retry.py -k "photo or memory or result or retry or reward"`. The isolated result check uses a synthetic orange control plus the actual photo-screen wording. No saved memory or live controller is required.
 
 Deploy `server/gk/agent/card_change.py` with `produce.py`. Check the guarded preview and receipt with `cd server && uv run --no-sync --with pytest -- python -m pytest -q tests/agent/test_change_receipt.py tests/agent/test_produce.py -k "change or replacement or receipt"`.

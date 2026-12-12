@@ -8,6 +8,8 @@ User instructions such as a chosen idol or a scripted experiment constrain the t
 
 ## How to test a proposed improvement
 
+**Receipt validation.** The W17 Rust guard recognizes the specific 楽観的+ / パラメータ追加 +6 / 70P receipt captured during testing. This is a spending boundary, independent of the score ranking. Other offers are still compared, but this receipt cannot authorize a different purchase. Validate another receipt format against a separate capture, conflicting transactions and missing-field cases before accepting it. The independent controller checks remain required.
+
 1. Save the same starting evidence for both policies, including the visible choices, uncertainty, inventory, deck, custom levels, HP, week and objective. Check that both receive the same observations and legal moves. A solver cannot recover a choice lost during parsing.
 2. Vary one decision at a time. Pair runs by starting state and random seed, keep the model and computation budget fixed, and hide future draws and unopened stock. Use fresh held-out seeds for confirmation after choosing the candidate. Include positions where the human and the engine disagree and alternatives neither tried.
 3. Report paired changes in final 評価値 and raw score, uncertainty, pass rate, resource use and latency. Include failures. Inspect mismatches between the proposed, confirmed and observed move on saved scenes. Compare forecasts with actual results from authorized runs before claiming a live gain. A higher simulated average alone leaves live benefit unverified.
