@@ -185,3 +185,50 @@ def test_lesson_transition_must_match_preview_before_countdown(monkeypatch):
     r = host(monkeypatch, [scene]*2, [hud]*2)
     r.road_lesson = dict(clear_score=280, perfect_score=550)
     assert asyncio.run(road.observe_late_hud(r, [], preview=(7, 253)))["score"] == 27
+
+
+@pytest.mark.parametrize("changed", ["settled", "hand", "turn"])
+def test_second_t12_decision_rechecks_delayed_score_without_playing(monkeypatch, changed):
+    """Use the prior trace to identify the dark remaining tile. A changed hand must never inherit proof."""
+    import json
+    from gk.agent import trained_hand
+
+    scene, frame = saved("w18t12")
+    trace = next((CONFIG.data/"road/traces").glob("*Agitato*1797101489.jsonl"), None)
+    if trace is None:
+        pytest.skip("requires the original W18 final trace")
+    played = next(row for row in map(json.loads,trace.read_text().splitlines())
+                  if row.get("turn") == 12 and row.get("play") == "存在感+")
+    assert played["hand"] == ["楽観的+", "存在感+", "眠気"]
+    assert played["hand_instances"]["0"]["custom"] is False
+    # This is a fixture label, not permission to resolve arbitrary OCR aliases.
+    hand = []
+    for label,name in (("楽観的+", "楽観的+"), ("民氨", "眠気")):
+        el, = [e for e in scene.elements if e.text == label]
+        hand.append((name, el.centre[0]*frame.shape[1]))
+    score = int(scene.find("77125").text)
+    stale = dict(frame=frame, hand=list(hand), turns_left=1, hp=19, genki=9, score=played["hud"]["score"],
+                 select=False, skip=True, type="vi", mult=1982)
+    fresh = dict(stale, score=score)
+    if changed == "hand":
+        fresh["hand"] = list(reversed(hand))
+    if changed == "turn":
+        fresh["turns_left"] += 1
+    r = host(monkeypatch, [scene]*2, [fresh, fresh])
+    log = []
+    r.step = lambda text: asyncio.sleep(0, result=log.append(text))
+    s = SimpleNamespace(hand=[0,1], cards=[SimpleNamespace(name=n) for n,_ in hand],
+                        score=stale["score"], stamina=19, genki=9)
+    monkeypatch.setattr(road, "select_card", lambda *_: asyncio.sleep(0, result=("ok", hand[0][0])))
+    monkeypatch.setattr(trained_hand, "read_preview", lambda *_: asyncio.sleep(0, result=False))
+    monkeypatch.setattr(road, "_deselect_lift", lambda *_: asyncio.sleep(0))
+    monkeypatch.setattr(road, "wait_ready", lambda *a, **kw: asyncio.sleep(0, result=fresh))
+    monkeypatch.setattr(trained_hand.instances, "align_hand", lambda *_: None)
+    decision = trained_hand.identify(r, s, stale, hand, [n for n,_ in hand], {hand[0][0]: {}})
+    if changed == "settled":
+        assert asyncio.run(decision) == {"0": {"name": "楽観的+", "custom": False}}
+        assert s.score == stale["score"] == score
+    else:
+        with pytest.raises(Failed):
+            asyncio.run(decision)
+        assert s.score == played["hud"]["score"]
