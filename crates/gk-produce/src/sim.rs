@@ -993,6 +993,73 @@ pub enum ChallengeExamBuff {
     FullpowerParam(i32),
 }
 
+/// How many times each Challenge P-item trigger has fired in a run (the game's `（プロデュース中N回）` caps).
+///
+/// Shared by the emulator and the live agent (via `gk-py`), so both raise the rival score the same way:
+/// each trigger adds the item's `ライバルのスコアがN%増加` (see [`ChallengeLoadout::rival_mult_after`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChallengeTriggers {
+    /// Cards acquired this run (starter deck excluded); every 3rd fires the 3-card item.
+    #[serde(default)]
+    pub cards_acquired: u32,
+    /// 17-card item triggers (a card acquired with the deck at 17+ cards), at most [`Self::MAX_ON_17`].
+    #[serde(default)]
+    pub slot1: u32,
+    /// 授業 triggers, at most [`Self::MAX_SCHOOL_END`].
+    #[serde(default)]
+    pub school_end: u32,
+    /// 3-card item triggers, at most [`Self::MAX_EVERY_3`].
+    #[serde(default)]
+    pub every3: u32,
+}
+
+impl ChallengeTriggers {
+    pub const MAX_ON_17: u32 = 5;
+    pub const MAX_SCHOOL_END: u32 = 3;
+    pub const MAX_EVERY_3: u32 = 5;
+
+    /// A card was acquired and the deck now holds `deck_len` cards. Returns `(fired 17-card, fired 3-card)`.
+    pub fn on_card_acquired(&mut self, loadout: &ChallengeLoadout, deck_len: usize) -> (bool, bool) {
+        self.cards_acquired += 1;
+        let mut fire_17 = false;
+        let mut fire_3 = false;
+        if loadout.enabled
+            && loadout.stat_on_17_stat.is_some()
+            && deck_len >= 17
+            && self.slot1 < Self::MAX_ON_17
+        {
+            self.slot1 += 1;
+            fire_17 = true;
+        }
+        if loadout.enabled
+            && loadout.every_3_cards_exam_buff.is_some()
+            && self.cards_acquired % 3 == 0
+            && self.every3 < Self::MAX_EVERY_3
+        {
+            self.every3 += 1;
+            fire_3 = true;
+        }
+        (fire_17, fire_3)
+    }
+
+    /// A 授業 week ended. Returns whether the 授業 item fired.
+    pub fn on_school_end(&mut self, loadout: &ChallengeLoadout) -> bool {
+        if loadout.enabled
+            && loadout.school_end_family.is_some()
+            && self.school_end < Self::MAX_SCHOOL_END
+        {
+            self.school_end += 1;
+            return true;
+        }
+        false
+    }
+
+    /// Rival score scaling for the exam now, from the triggers so far.
+    pub fn rival_mult(&self, loadout: &ChallengeLoadout) -> f64 {
+        loadout.rival_mult_after(self.slot1, self.school_end, self.every3)
+    }
+}
+
 /// **チャレンジPアイテム** loadout (`メイクアップミラー`, `はつぼし手鏡（紫）`, `初星名刺ケース（橙）`, etc.).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChallengeLoadout {
@@ -1370,6 +1437,9 @@ pub struct CardAcquisition {
 pub struct CardOffer {
     pub card: String,
     pub week: u32,
+    /// Offered already upgraded (`+`).
+    #[serde(default)]
+    pub upgraded: bool,
 }
 
 /// Aggregated statistics over a batch of simulated produce runs.
@@ -1400,13 +1470,63 @@ pub struct BatchSummary {
     pub elapsed_secs: f64,
 }
 
-// ───────────────────────────── pre-indexed reward pools ─────────────────────────────
+// ───────────────────────────── skill-card offer model ─────────────────────────────
+//
+// What master data fixes (gakumasu-diff, docs/architecture.md "Skill-card offers"):
+// - the pool: `act` / `men` cards of the idol's plan and フリー, R / SR / SSR (`is_offer_pool_id`);
+// - 授業 / おでかけ offer from a family pool the player picks (`ProduceStepEventSuggestion`
+//   `…-get_parameter_buff` / `…-get_lesson_buff` → `p_rd-produce-006-event_{school,activity}-…-exam_<family>`),
+//   lesson rewards, 活動支給 and 相談 name no family;
+// - legend cards come only from the after-midterm event (`ProduceStepEventDetail`
+//   `…after-audition-mid-normal-0N` → `p_rd-card_set-legend-produce_006-all`, the plan's
+//   `ProduceLegendProduceCard` set, pick one; `ProduceSetting.maxLegendProduceCardCount` = 1).
+// The `p_rd-*` reward tables themselves (rarity rates, upgrade chance, family pool contents) are
+// server-side. The constants below are fitted to the live offers (tools/produce/offer_fit.py).
+
+/// Rarity mix of one offered card, [R, SR, SSR]. Fitted to the 41 non-legend cards the live runs of
+/// 2026-12-11 were offered (R 15 / SR 22 / SSR 4); assumption, not master data.
+pub const OFFER_RARITY_WEIGHTS: [f64; 3] = [0.35, 0.55, 0.10];
+
+/// Chance an offered card comes already upgraded (`+`). Fitted: 4 of 41 live offers; assumption.
+pub const OFFER_UPGRADED_P: f64 = 0.10;
+
+/// Where an offer comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OfferSource<'a> {
+    /// Whole plan pool: lesson reward, 活動支給, 相談 shelf, support-event 「基本」 change.
+    Plan,
+    /// One family's pool (授業 / おでかけ get or change, Challenge `school_end`).
+    Family(&'a str),
+}
+
+/// Card families a card belongs to for the family pools: its compiled effects
+/// (`classify_card_families`) plus any mention of the family's status in its master text
+/// (「好調状態の場合、使用可」, 「好調消費1ターン」 count for 好調). The server's pools are not in
+/// the master; this is the assumption (checked against the three live 授業 offers, all 好調).
+pub fn offer_families(card: &Card, lines: &[String]) -> Vec<&'static str> {
+    let mut fams = classify_card_families(card);
+    let words: &[(&str, &[&str])] = &[
+        ("parameter_buff", &["好調"]),
+        ("lesson_buff", &["集中"]),
+        ("review", &["好印象"]),
+        ("card_play_aggressive", &["やる気"]),
+        ("concentration", &["強気", "のんびり"]),
+        ("full_power", &["全力", "温存"]),
+    ];
+    for (fam, ws) in words {
+        if !fams.contains(fam) && lines.iter().any(|l| ws.iter().any(|w| l.contains(w))) {
+            fams.push(fam);
+        }
+    }
+    fams
+}
 
 #[derive(Debug, Clone)]
 struct CardPools {
     by_rarity: [Vec<String>; 3], // [R, SR, SSR]
     by_family: BTreeMap<String, [Vec<String>; 3]>,
-    legend_by_family: BTreeMap<String, Vec<String>>,
+    /// The plan's legend cards (after-midterm pick).
+    legend: Vec<String>,
 }
 
 fn classify_card_families(card: &Card) -> Vec<&'static str> {
@@ -1490,9 +1610,10 @@ fn rarity_slot(rarity: &str) -> Option<usize> {
 impl CardPools {
     fn build(
         plan: &str,
+        family: &str,
         cards: &BTreeMap<String, Card>,
         master: &ProduceMaster,
-        pool_names: Option<&HashSet<String>>,
+        index: Option<&MasterCardIndex>,
     ) -> Self {
         let mut sig_cards: HashSet<String> = HashSet::new();
         for idol in master.idols.values() {
@@ -1501,6 +1622,8 @@ impl CardPools {
                 sig_cards.insert(format!("{}+", idol.signature_card_name));
             }
         }
+        let pool_names = index.map(|ix| ix.offer_pool_names());
+        let no_lines: Vec<String> = Vec::new();
 
         let mut by_rarity: [Vec<String>; 3] = Default::default();
         let mut by_family: BTreeMap<String, [Vec<String>; 3]> = BTreeMap::new();
@@ -1517,14 +1640,15 @@ impl CardPools {
                 continue;
             }
             // Support-event and idol-own cards never appear in random offers.
-            if pool_names.is_some_and(|p| !p.contains(name.as_str())) {
+            if pool_names.as_ref().is_some_and(|p| !p.contains(name.as_str())) {
                 continue;
             }
             let Some(ri) = rarity_slot(&card.rarity) else {
                 continue;
             };
             by_rarity[ri].push(name.clone());
-            for fam in classify_card_families(card) {
+            let lines = index.and_then(|ix| ix.lines_of(name)).unwrap_or(&no_lines);
+            for fam in offer_families(card, lines) {
                 by_family
                     .entry(fam.to_string())
                     .or_default()[ri]
@@ -1532,96 +1656,94 @@ impl CardPools {
             }
         }
 
-        let mut legend_by_family: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for (fam, list) in &master.scenario.legend_cards {
-            let names: Vec<String> = list
-                .iter()
-                .map(|c| c.name.clone())
-                .filter(|n| cards.contains_key(n))
-                .collect();
-            if !names.is_empty() {
-                legend_by_family.insert(fam.clone(), names);
-            }
-        }
+        let legend: Vec<String> = master
+            .scenario
+            .legend_cards
+            .get(specialty_to_family(family))
+            .or_else(|| master.scenario.legend_cards.values().next())
+            .map(|list| {
+                list.iter()
+                    .map(|c| c.name.clone())
+                    .filter(|n| cards.get(n).is_some_and(|c| c.plan == plan || c.plan == "フリー"))
+                    .collect()
+            })
+            .unwrap_or_default();
 
         Self {
             by_rarity,
             by_family,
-            legend_by_family,
+            legend,
         }
     }
 
+    /// Three distinct cards from `source`'s pool: rarity by `OFFER_RARITY_WEIGHTS` (a rarity the pool
+    /// lacks is redrawn), then uniform within it; a `unique` card already held is skipped; each comes
+    /// upgraded with `OFFER_UPGRADED_P`.
     fn sample_3(
         &self,
         rng: &mut Rng,
-        family: Option<&str>,
-        allow_legend: bool,
+        source: OfferSource,
         deck: &[String],
         cards: &BTreeMap<String, Card>,
-        max_legend: usize,
     ) -> Vec<String> {
+        let pools = match source {
+            OfferSource::Family(f) => self
+                .by_family
+                .get(specialty_to_family(f))
+                .filter(|p| p.iter().any(|v| !v.is_empty()))
+                .unwrap_or(&self.by_rarity),
+            OfferSource::Plan => &self.by_rarity,
+        };
         let mut picked: Vec<String> = Vec::with_capacity(3);
         let mut seen: HashSet<String> = HashSet::new();
-        let legend_count = deck
-            .iter()
-            .filter(|n| {
-                cards
-                    .get(n.as_str())
-                    .is_some_and(|c| c.rarity.eq_ignore_ascii_case("legend"))
-            })
-            .count();
-
-        if allow_legend && legend_count < max_legend {
-            if let Some(fam) = family.map(specialty_to_family) {
-                if let Some(leg_list) = self.legend_by_family.get(fam) {
-                    if !leg_list.is_empty() && rng.next_f64() < 0.35 {
-                        let cand = leg_list[rng.gen_range(leg_list.len())].clone();
-                        if !deck.iter().any(|d| d.trim_end_matches('+') == cand) {
-                            seen.insert(cand.clone());
-                            picked.push(cand);
-                        }
-                    }
-                }
-            }
-        }
-
-        let fam_pools = family
-            .map(specialty_to_family)
-            .and_then(|f| self.by_family.get(f));
-
         let mut attempts = 0;
-        while picked.len() < 3 && attempts < 48 {
+        while picked.len() < 3 && attempts < 64 {
             attempts += 1;
             let u = rng.next_f64();
-            let ri = if u < 0.52 {
+            let ri = if u < OFFER_RARITY_WEIGHTS[0] {
                 0
-            } else if u < 0.86 {
+            } else if u < OFFER_RARITY_WEIGHTS[0] + OFFER_RARITY_WEIGHTS[1] {
                 1
             } else {
                 2
             };
-            let pool = fam_pools
-                .and_then(|fp| if !fp[ri].is_empty() { Some(&fp[ri]) } else { None })
-                .unwrap_or(&self.by_rarity[ri]);
-            let fallback_pool = if pool.is_empty() {
-                &self.by_rarity[0]
-            } else {
-                pool
-            };
-            if fallback_pool.is_empty() {
+            let pool = &pools[ri];
+            if pool.is_empty() {
                 continue;
             }
-            let cand = fallback_pool[rng.gen_range(fallback_pool.len())].clone();
+            let cand = pool[rng.gen_range(pool.len())].clone();
             if cards.get(&cand).is_some_and(|c| c.unique)
                 && deck.iter().any(|d| d.trim_end_matches('+') == cand)
             {
                 continue;
             }
-            if seen.insert(cand.clone()) {
+            if !seen.insert(cand.clone()) {
+                continue;
+            }
+            let up = format!("{cand}+");
+            if rng.next_f64() < OFFER_UPGRADED_P && cards.contains_key(&up) {
+                picked.push(up);
+            } else {
                 picked.push(cand);
             }
         }
         picked
+    }
+
+    /// The after-midterm legend pick: every plan legend card not yet held, while under `max_legend`.
+    fn legend_offer(&self, deck: &[String], cards: &BTreeMap<String, Card>, max_legend: usize) -> Vec<String> {
+        let held = deck
+            .iter()
+            .filter(|n| cards.get(n.as_str()).is_some_and(|c| c.rarity.eq_ignore_ascii_case("legend")))
+            .count();
+        if held >= max_legend {
+            return Vec::new();
+        }
+        self.legend
+            .iter()
+            .filter(|l| !deck.iter().any(|d| d.trim_end_matches('+') == l.as_str()))
+            .cloned()
+            .collect()
     }
 }
 
@@ -1792,10 +1914,7 @@ struct SimState<'a> {
     upgrade_count: i32,
     delete_count: i32,
     custom_count: usize,
-    cards_acquired: u32,
-    slot1_triggers: u32,
-    school_end_triggers: u32,
-    every3_triggers: u32,
+    triggers: ChallengeTriggers,
     exam_start_focus: i32,
     exam_start_impression: i32,
     exam_start_motivation: i32,
@@ -1943,7 +2062,7 @@ impl<'a> SimState<'a> {
                         .iter()
                         .position(|c| c.contains("基本") && !c.ends_with('+'))
                     {
-                        let offers = self.offer_cards(None, false, 1);
+                        let offers = self.offer_cards(OfferSource::Plan);
                         if let Some(new_card) = offers.first().cloned() {
                             self.change_card(pos, &new_card);
                         }
@@ -2068,19 +2187,31 @@ impl<'a> SimState<'a> {
         self.fire(MapEvent::CardChange(&old));
     }
 
-    /// Three reward cards from the plan pools (world stream), logged as offers.
-    fn offer_cards(&mut self, family: Option<&str>, allow_legend: bool, max_legend: usize) -> Vec<String> {
+    /// Three reward cards from `source`'s pool (world stream), logged as offers.
+    fn offer_cards(&mut self, source: OfferSource) -> Vec<String> {
         let env = self.env;
-        let offers =
-            self.card_pools
-                .sample_3(&mut self.world_rng, family, allow_legend, &self.deck, &env.cards, max_legend);
-        for o in offers.iter() {
+        let offers = self.card_pools.sample_3(&mut self.world_rng, source, &self.deck, &env.cards);
+        self.log_offers(&offers);
+        offers
+    }
+
+    fn log_offers(&mut self, offers: &[String]) {
+        for o in offers {
             self.offers.push(CardOffer {
                 card: base_name(o).to_string(),
                 week: self.week,
+                upgraded: o.ends_with('+'),
             });
         }
-        offers
+    }
+
+    /// After a passed midterm (`AfterAuditionMid1`): pick one of the plan's legend cards.
+    fn legend_pick_after_midterm(&mut self, week: u32) {
+        let env = self.env;
+        let max_legend = env.master.scenario.settings.max_legend_card_count.max(1) as usize;
+        let offers = self.card_pools.legend_offer(&self.deck, &env.cards, max_legend);
+        self.log_offers(&offers);
+        self.pick_card_from_3(week, &offers, false);
     }
 
     /// Fire every loadout / held-item trigger listening to `ev`.
@@ -2246,18 +2377,13 @@ impl<'a> SimState<'a> {
     }
 
     fn on_card_acquired(&mut self) {
-        self.cards_acquired += 1;
-        if let Some(ref st_key) = self.challenge.stat_on_17_stat.clone() {
-            if self.deck.len() >= 17 && self.slot1_triggers < 5 {
-                self.slot1_triggers += 1;
+        let (fire_17, fire_3) = self.triggers.on_card_acquired(&self.challenge, self.deck.len());
+        if fire_17 {
+            if let Some(ref st_key) = self.challenge.stat_on_17_stat.clone() {
                 self.add_stat(st_key, 15);
             }
         }
-        if self.challenge.every_3_cards_exam_buff.is_some()
-            && self.cards_acquired % 3 == 0
-            && self.every3_triggers < 5
-        {
-            self.every3_triggers += 1;
+        if fire_3 {
             self.exam_start_score_boost_pct += self.challenge.every_3_cards_param_up_pct;
             if let Some(buff) = self.challenge.every_3_cards_exam_buff {
                 self.grant_exam_buff(buff);
@@ -2778,7 +2904,7 @@ impl<'a> SimState<'a> {
         self.apply_stamina_delta(-cost);
         self.add_stat(st_key, stat_gain);
         if is_get {
-            let offers = self.offer_cards(Some(fam), false, 1);
+            let offers = self.offer_cards(OfferSource::Family(fam));
             self.pick_card_from_3(week, &offers, true);
         } else {
             // 0-HP choice adds 眠気 and changes one card.
@@ -2791,7 +2917,7 @@ impl<'a> SimState<'a> {
                 .iter()
                 .position(|c| c.contains("の基本") && !c.ends_with('+'))
             {
-                let offers = self.offer_cards(Some(fam), false, 1);
+                let offers = self.offer_cards(OfferSource::Family(fam));
                 if let Some(new_card) = offers.first() {
                     self.change_card(pos, new_card);
                 }
@@ -2802,14 +2928,13 @@ impl<'a> SimState<'a> {
         // Challenge Slot 2 `school_end` trigger (up to 3×).
         let mut extra_detail = String::new();
         if let Some(ref sc_fam) = self.challenge.school_end_family.clone() {
-            if self.school_end_triggers < 3 {
-                self.school_end_triggers += 1;
-                let offers = self.offer_cards(Some(sc_fam), false, 1);
+            if self.triggers.on_school_end(&self.challenge) {
+                let offers = self.offer_cards(OfferSource::Family(sc_fam));
                 self.pick_card_from_3(week, &offers, false);
                 if let Some(buff) = self.challenge.school_end_exam_buff {
                     self.grant_exam_buff(buff);
                 }
-                extra_detail = format!(" + challenge school_end(#{})", self.school_end_triggers);
+                extra_detail = format!(" + challenge school_end(#{})", self.triggers.school_end);
             }
         }
 
@@ -2963,13 +3088,8 @@ self.lesson_stat = Some(chosen_idx);
         let drink_cands = self.drink_pools.sample_3(&mut self.world_rng, false, is_sp);
         self.pick_drink_from_3(week, &drink_cands);
 
-        let fam = if !self.info.family.is_empty() {
-            Some(self.info.family.clone())
-        } else {
-            None
-        };
-        let max_legend = self.env.master.scenario.settings.max_legend_card_count.max(1) as usize;
-        let card_cands = self.offer_cards(fam.as_deref(), week >= 12, max_legend);
+        // Lesson rewards name no family: the whole plan pool (master: no family in the reward).
+        let card_cands = self.offer_cards(OfferSource::Plan);
         self.pick_card_from_3(week, &card_cands, true);
 
         (
@@ -3029,7 +3149,7 @@ self.lesson_stat = Some(chosen_idx);
         let choose_get = ranked.first().is_none_or(|r| r.choice_index == 0) && self.p_points >= 80;
         if choose_get {
             self.p_points -= 80;
-            let cands = self.offer_cards(Some(&fam), false, 1);
+            let cands = self.offer_cards(OfferSource::Family(&fam));
             self.pick_card_from_3(week, &cands, true);
             self.fire(MapEvent::ActivityEnd);
             ("おでかけ".to_string(), format!("+{rec_pct:.0}% HP, drink, -80P card"))
@@ -3039,7 +3159,7 @@ self.lesson_stat = Some(chosen_idx);
                 .iter()
                 .position(|c| c.contains("の基本") && !c.ends_with('+'))
             {
-                let cands = self.offer_cards(Some(&fam), false, 1);
+                let cands = self.offer_cards(OfferSource::Family(&fam));
                 if let Some(new_card) = cands.first() {
                     self.change_card(pos, new_card);
                 }
@@ -3054,12 +3174,7 @@ self.lesson_stat = Some(chosen_idx);
         self.p_points += 180;
         let drink_cands = self.drink_pools.sample_3(&mut self.world_rng, false, false);
         self.pick_drink_from_3(week, &drink_cands);
-        let fam = if !self.info.family.is_empty() {
-            Some(self.info.family.clone())
-        } else {
-            None
-        };
-        let card_cands = self.offer_cards(fam.as_deref(), false, 1);
+        let card_cands = self.offer_cards(OfferSource::Plan);
         self.pick_card_from_3(week, &card_cands, true);
         ("活動支給".to_string(), format!("+180P (P={}), drink+card", self.p_points))
     }
@@ -3071,8 +3186,7 @@ self.lesson_stat = Some(chosen_idx);
 
     fn execute_consult(&mut self, week: u32) -> (String, String) {
         self.fire(MapEvent::ShopStart);
-        let max_legend = self.env.master.scenario.settings.max_legend_card_count.max(1) as usize;
-        let mut shop_cards = self.offer_cards(None, week >= 13, max_legend);
+        let mut shop_cards = self.offer_cards(OfferSource::Plan);
         let mut shop_drinks = self.drink_pools.sample_3(&mut self.world_rng, false, false);
         let mut used_upgrade = false;
         let mut used_delete = false;
@@ -3381,9 +3495,9 @@ self.lesson_stat = Some(chosen_idx);
         let mults = ex.score_mults(self.stats[0] as f64, self.stats[1] as f64, self.stats[2] as f64);
         let turn_types = exam_turns(ex.weights, ex.turns as usize);
         let rival_mult = self.challenge.rival_mult_after(
-            self.slot1_triggers,
-            self.school_end_triggers,
-            self.every3_triggers,
+            self.triggers.slot1,
+            self.triggers.school_end,
+            self.triggers.every3,
         );
         let mut rec = ExamTrace {
             kind: kind.to_string(),
@@ -3680,7 +3794,7 @@ pub fn simulate_produce_run(
         }
     }
 
-    let card_pools = CardPools::build(&info.plan, &env.cards, &env.master, env.offer_pool.as_ref());
+    let card_pools = CardPools::build(&info.plan, &info.family, &env.cards, &env.master, env.card_index.as_ref());
     let drink_pools = DrinkPools::build(&info.plan, &env.drinks);
 
     let mut week_params = config.week_params;
@@ -3717,10 +3831,7 @@ pub fn simulate_produce_run(
         upgrade_count: 0,
         delete_count: 0,
         custom_count: 0,
-        cards_acquired: 0,
-        slot1_triggers: 0,
-        school_end_triggers: 0,
-        every3_triggers: 0,
+        triggers: ChallengeTriggers::default(),
         exam_start_focus: 0,
         exam_start_impression: 0,
         exam_start_motivation: 0,
@@ -3812,6 +3923,7 @@ pub fn simulate_produce_run(
                     sim.add_stat(st_key, bonus);
                 }
                 sim.signature_item_upgraded = true;
+                sim.legend_pick_after_midterm(week);
                 for mc in support.memory_cards_after_midterm.clone() {
                     if env.cards.contains_key(&mc) {
                         sim.acquire_card_from(&mc, "memory");
@@ -4098,5 +4210,98 @@ pub fn summarize_batch(results: &[ProduceRunResult], elapsed_secs: f64) -> Batch
         mean_deck_size: sum_deck / nf,
         mean_custom_count: sum_custom / nf,
         elapsed_secs,
+    }
+}
+
+#[cfg(test)]
+mod offer_tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn load_env() -> Option<ProduceSimEnv> {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut cands = Vec::new();
+        if let Ok(d) = std::env::var("GK_DATA") {
+            cands.push(PathBuf::from(d).join("master"));
+        }
+        cands.push(root.join("data/master"));
+        let m = cands
+            .into_iter()
+            .find(|p| p.join("produce_hajime_legend.json").is_file() && p.join("cards.json").is_file())?;
+        Some(ProduceSimEnv::load(&m, root.join("server/gk/exam/rules")).expect("load env"))
+    }
+
+    #[test]
+    fn offer_model_plan_pool_rarity_upgrade_and_families() {
+        let Some(env) = load_env() else {
+            eprintln!("skipping: no masterdata extract");
+            return;
+        };
+        let pools = CardPools::build("センス", "parameter_buff", &env.cards, &env.master, env.card_index.as_ref());
+        let pool = env.offer_pool.as_ref().unwrap();
+        let mut rng = Rng::seed_from_u64(1);
+        let n = 6000;
+        let (mut by_r, mut up, mut total) = ([0usize; 3], 0usize, 0usize);
+        let mut seen: HashSet<String> = HashSet::new();
+        for _ in 0..n {
+            let offer = pools.sample_3(&mut rng, OfferSource::Plan, &[], &env.cards);
+            assert_eq!(offer.len(), 3);
+            let bases: HashSet<&str> = offer.iter().map(|o| base_name(o)).collect();
+            assert_eq!(bases.len(), 3, "an offer repeats a card: {offer:?}");
+            for o in &offer {
+                let b = base_name(o);
+                assert!(pool.contains(b), "{b} is not an offer-pool card");
+                let c = &env.cards[b];
+                assert!(c.plan == "センス" || c.plan == "フリー", "{b} has plan {}", c.plan);
+                by_r[rarity_slot(&c.rarity).unwrap()] += 1;
+                up += o.ends_with('+') as usize;
+                total += 1;
+                seen.insert(b.to_string());
+            }
+        }
+        // Distinct-per-offer sampling flattens the mix slightly toward the rarer slots.
+        for (i, w) in OFFER_RARITY_WEIGHTS.iter().enumerate() {
+            let share = by_r[i] as f64 / total as f64;
+            assert!((share - w).abs() < 0.03, "rarity {i}: {share:.3} vs {w}");
+        }
+        let up_share = up as f64 / total as f64;
+        assert!((up_share - OFFER_UPGRADED_P).abs() < 0.02, "upgraded {up_share:.3}");
+        // Lesson rewards are not restricted to the おすすめ family: 集中-only cards show up.
+        assert!(seen.contains("成功への道筋") && seen.contains("意地"));
+        assert!(!seen.iter().any(|n| env.cards[n].rarity.eq_ignore_ascii_case("legend")));
+
+        // 授業 / おでかけ 好調 pool: cards that give or mention 好調.
+        let pb = &pools.by_family["parameter_buff"];
+        let pb_all: HashSet<&String> = pb.iter().flatten().collect();
+        for name in ["トークタイム", "国民的アイドル", "立ち位置チェック", "魅惑のパフォーマンス", "スポットライト"] {
+            assert!(pb_all.contains(&name.to_string()), "{name} missing from the 好調 pool");
+        }
+        assert!(!pb_all.contains(&"意地".to_string()));
+        for _ in 0..500 {
+            for o in pools.sample_3(&mut rng, OfferSource::Family("好調"), &[], &env.cards) {
+                assert!(pb_all.contains(&base_name(&o).to_string()), "{o} not 好調");
+            }
+        }
+    }
+
+    #[test]
+    fn offer_model_unique_cards_and_legend_pick() {
+        let Some(env) = load_env() else {
+            eprintln!("skipping: no masterdata extract");
+            return;
+        };
+        let pools = CardPools::build("センス", "parameter_buff", &env.cards, &env.master, env.card_index.as_ref());
+        let held = vec!["魅惑のパフォーマンス+".to_string()];
+        assert!(env.cards["魅惑のパフォーマンス"].unique);
+        let mut rng = Rng::seed_from_u64(2);
+        for _ in 0..3000 {
+            let offer = pools.sample_3(&mut rng, OfferSource::Plan, &held, &env.cards);
+            assert!(offer.iter().all(|o| base_name(o) != "魅惑のパフォーマンス"));
+        }
+        let legends = pools.legend_offer(&[], &env.cards, 1);
+        assert_eq!(legends.len(), 5, "{legends:?}");
+        assert!(legends.contains(&"舞台の支配者".to_string()));
+        let with_one = vec![legends[0].clone()];
+        assert!(pools.legend_offer(&with_one, &env.cards, 1).is_empty());
     }
 }
