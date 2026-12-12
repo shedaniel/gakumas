@@ -2039,6 +2039,7 @@ impl ProduceSimEnv {
 
 // ───────────────────────────── internal run state ─────────────────────────────
 
+#[derive(Clone)]
 struct SimState<'a> {
     env: &'a ProduceSimEnv,
     info: &'a IdolPlanInfo,
@@ -3387,9 +3388,20 @@ self.lesson_stat = Some(chosen_idx);
     }
 
     fn execute_consult(&mut self, week: u32) -> (String, String) {
+        self.consult_visit(week, true)
+    }
+
+    fn consult_visit(&mut self, week: u32, reveal_shelf: bool) -> (String, String) {
         self.fire(MapEvent::ShopStart);
-        let mut shop_cards = self.offer_cards(OfferSource::Plan);
-        let mut shop_drinks = self.drink_pools.sample_3(&mut self.world_rng, false, false);
+        // Prices for deletion and strengthening are public. The shelf is
+        // unknown until we actually enter the shop.
+        let (mut shop_cards, mut shop_drinks) = if reveal_shelf {
+            let cards = self.offer_cards(OfferSource::Plan);
+            let drinks = self.drink_pools.sample_3(&mut self.world_rng, false, false);
+            (cards, drinks)
+        } else {
+            (Vec::new(), Vec::new())
+        };
         let mut used_upgrade = false;
         let mut used_delete = false;
         let mut actions_taken: Vec<String> = Vec::new();
@@ -3397,6 +3409,12 @@ self.lesson_stat = Some(chosen_idx);
         for _ in 0..4 {
             let spec = self.eval_stage_spec(week);
             let mut best_kind: Option<(&str, String, i32, f64)> = None;
+
+            // Compare unlike purchases on the same deals. Retain the exact
+            // drink replacement selected by the ranker instead of paying and
+            // then running a second vote that can decline the purchase.
+            let opts = self.rollout_opts();
+            let mut drink_result = None;
 
             // 1. Drinks
             let afford_drinks: Vec<String> = shop_drinks
@@ -3408,7 +3426,6 @@ self.lesson_stat = Some(chosen_idx);
                 .cloned()
                 .collect();
             if !afford_drinks.is_empty() {
-                let opts = self.rollout_opts();
                 if let Ok(dr) = rank_drinks(
                     &spec,
                     &afford_drinks,
@@ -3425,6 +3442,7 @@ self.lesson_stat = Some(chosen_idx);
                             let name = top.candidate.unwrap();
                             let r = self.env.drinks.get(&name).map(|x| x.rarity.as_str()).unwrap_or("SR");
                             let price = self.drink_price(r);
+                            drink_result = Some(top.resulting_drinks);
                             best_kind = Some(("drink", name, price, top.delta_vs_base));
                         }
                     }
@@ -3442,7 +3460,6 @@ self.lesson_stat = Some(chosen_idx);
                 .cloned()
                 .collect();
             if !afford_cards.is_empty() {
-                let opts = self.rollout_opts();
                 if let Ok(cr) = rank_cards(
                     &spec,
                     &afford_cards,
@@ -3473,7 +3490,6 @@ self.lesson_stat = Some(chosen_idx);
                 .consult_cost("upgrade", self.upgrade_count, None)
                 .unwrap_or(100 + 25 * self.upgrade_count);
             if !used_upgrade && self.p_points >= up_cost {
-                let opts = self.rollout_opts();
                 if let Ok(ur) = rank_upgrades(
                     &spec,
                     None,
@@ -3502,7 +3518,6 @@ self.lesson_stat = Some(chosen_idx);
                 .consult_cost("delete", self.delete_count, None)
                 .unwrap_or(100 + 25 * self.delete_count);
             if !used_delete && self.p_points >= del_cost && self.deck.len() > 6 {
-                let opts = self.rollout_opts();
                 if let Ok(dlr) = rank_deletes(
                     &spec,
                     None,
@@ -3531,7 +3546,8 @@ self.lesson_stat = Some(chosen_idx);
             match kind {
                 "drink" => {
                     shop_drinks.retain(|d| d != &target);
-                    self.pick_drink_from_3(week, &[target.clone()]);
+                    self.drinks = drink_result.expect("chosen drink has a ranked inventory");
+                    self.fire(MapEvent::DrinkGet);
                     self.fire(MapEvent::ShopBuyDrink);
                     actions_taken.push(format!("buy_drink:{target}(-{price}P)"));
                 }
@@ -3573,6 +3589,7 @@ self.lesson_stat = Some(chosen_idx);
     }
 
     fn execute_special_guidance(&mut self, week: u32) -> (String, String) {
+        self.fire(MapEvent::CustomizeStart);
         let Some(ref customs) = self.env.customs else {
             return ("特別指導".to_string(), "no customs.json loaded".to_string());
         };
@@ -3586,7 +3603,6 @@ self.lesson_stat = Some(chosen_idx);
             .unwrap_or(2)
             .max(1) as usize;
 
-        self.fire(MapEvent::CustomizeStart);
         let mut actions_taken = Vec::new();
         for _ in 0..max_per_visit {
             let budget = self.p_points;
@@ -3595,6 +3611,7 @@ self.lesson_stat = Some(chosen_idx);
             let deck_snapshot = self.deck.clone();
 
             let mut best: Option<(String, String, Vec<usize>, i32, CardRule, f64)> = None;
+            let opts = self.rollout_opts();
             for card_name in &deck_snapshot {
                 if !seen_cards.insert(card_name.clone()) {
                     continue;
@@ -3619,7 +3636,6 @@ self.lesson_stat = Some(chosen_idx);
                     .iter()
                     .map(|(lbl, _, _, rule)| (lbl.clone(), rule.clone()))
                     .collect();
-                let opts = self.rollout_opts();
                 if let Ok(ranked) = rank_customs(
                     &spec,
                     card_name,
@@ -3672,6 +3688,61 @@ self.lesson_stat = Some(chosen_idx);
                 actions_taken.join(", ")
             },
         )
+    }
+
+    /// Price the visit on independent, matched final deals. The midterm
+    /// contribution is already fixed and its stat bonus is in self.stats.
+    fn visit_value(&self, week: u32, opts: RolloutOptions) -> Result<f64, ProduceError> {
+        let exam = self.env.master.exam_spec("final", Some(&self.info.id), None, None)
+            .ok_or_else(|| ProduceError::InvalidConfig("missing final exam".into()))?;
+        let scores = crate::pick::eval_deck(
+            &self.eval_stage_spec(week), &self.env.cards, &self.env.drinks,
+            Some(&self.env.master), opts, self.model,
+        )?.scores;
+        let mut rng = Rng::seed_from_u64(mix_seed(opts.seed0, week as u64, 113));
+        let rival_mult = self.triggers.rival_mult(&self.challenge);
+        let total: f64 = scores.iter().map(|&score| {
+            let score = score.round() as i64;
+            let (rank, _) = rank_against_rivals(score, &exam, rival_mult, &mut rng);
+            crate::rating::eval_legend_pre_bonus(self.stats, 0, 0, score, rank).total as f64
+        }).sum();
+        Ok(total / scores.len() as f64)
+    }
+
+    /// Both buttons consume the same weekly slot. Forecast guaranteed
+    /// services only, then enter exactly one venue on the real state.
+    fn execute_final_visit(&mut self, week: u32) -> Result<(String, String), ProduceError> {
+        let before = self.p_points;
+        let opts = RolloutOptions {
+            deals: self.deals.max(8),
+            seed0: mix_seed(self.seed, week as u64, 111),
+            workers: self.inner_workers,
+        };
+        let mut preview = self.clone();
+        // Do not reveal future trigger rolls or advance the real streams.
+        preview.proc_rng = Rng::seed_from_u64(mix_seed(self.seed, week as u64, 112));
+        preview.world_rng = Rng::seed_from_u64(mix_seed(self.seed, week as u64, 114));
+        let mut shop = preview.clone();
+        shop.consult_visit(week, false);
+        let shop_value = shop.visit_value(week, opts)?;
+        let mut training = preview.clone();
+        training.execute_special_guidance(week);
+        let training_value = training.visit_value(week, opts)?;
+        preview.fire(MapEvent::CustomizeStart);
+        let exit_value = preview.visit_value(week, opts)?;
+        // A tie keeps the opportunity to see and decline the hidden shelf.
+        let (action, receipt) = if shop_value >= training_value.max(exit_value) {
+            self.execute_consult(week)
+        } else if training_value > exit_value {
+            self.execute_special_guidance(week)
+        } else {
+            self.fire(MapEvent::CustomizeStart);
+            ("特別指導".to_string(), "exit without purchase".to_string())
+        };
+        Ok((action, format!(
+            "{receipt} | P={before}→{} | projected eval excluding midterm: shop={shop_value:.1}, training={training_value:.1}, training_exit={exit_value:.1}",
+            self.p_points
+        )))
     }
 
     fn execute_exam(&mut self, kind: &str) -> (i64, u8, ExamSpec) {
@@ -3969,13 +4040,12 @@ fn midterm_reward<'a>(
     Ok((!choices.is_empty()).then(|| choices[(seed % choices.len() as u64) as usize]))
 }
 
-/// Simulate one full 18-week **定期公演『初』 レジェンド** produce run deterministically from `seed`.
-pub fn simulate_produce_run(
-    env: &ProduceSimEnv,
+fn initial_state<'a>(
+    env: &'a ProduceSimEnv,
     config: &ProduceSimConfig,
-    model: Option<&DistillModel>,
+    model: Option<&'a DistillModel>,
     seed: u64,
-) -> Result<ProduceRunResult, ProduceError> {
+) -> Result<SimState<'a>, ProduceError> {
     let info = env
         .master
         .idol_plan(&config.idol)
@@ -3991,8 +4061,6 @@ pub fn simulate_produce_run(
         .unwrap_or_else(|| ChallengeLoadout::recommended_for(info));
 
     let textbook_lesson_effects = challenge.apply_textbooks(&env.items, &mut support)?;
-    let reward = midterm_reward(&env.items, &info.plan, config.midterm_item.as_deref(), seed)?
-        .filter(|_| !support.support_items.iter().any(|name| env.items.get(name).is_some_and(removes_basics)));
     let stat_weights = idol_stat_weights_from_info(info, &env.master)
         .unwrap_or_else(|| StatMap::uniform(1.0));
     let stat_cap = env.master.stat_cap();
@@ -4155,6 +4223,19 @@ pub fn simulate_produce_run(
         }
     }
 
+    Ok(sim)
+}
+
+/// Simulate one full 18-week **定期公演『初』 レジェンド** produce run deterministically from `seed`.
+pub fn simulate_produce_run(
+    env: &ProduceSimEnv,
+    config: &ProduceSimConfig,
+    model: Option<&DistillModel>,
+    seed: u64,
+) -> Result<ProduceRunResult, ProduceError> {
+    let mut sim = initial_state(env, config, model, seed)?;
+    let reward = midterm_reward(&env.items, &sim.info.plan, config.midterm_item.as_deref(), seed)?
+        .filter(|_| !sim.support.support_items.iter().any(|name| env.items.get(name).is_some_and(removes_basics)));
     let mut midterm_score = 0i64;
     let mut midterm_rank = 6u8;
     let mut final_score = 0i64;
@@ -4187,7 +4268,7 @@ pub fn simulate_produce_run(
                 // The exam just finished. Price the legend pick against the final.
                 // Logging and the decision RNG still use the real acquisition week.
                 sim.legend_pick_after_midterm(week + 1);
-                for mc in support.memory_cards_after_midterm.clone() {
+                for mc in sim.support.memory_cards_after_midterm.clone() {
                     if env.cards.contains_key(&mc) {
                         sim.acquire_card_from(&mc, "memory");
                     }
@@ -4231,10 +4312,7 @@ pub fn simulate_produce_run(
         } else if steps.iter().any(|s| s == "special_guidance") && !steps.iter().any(|s| s == "consult") {
             sim.execute_special_guidance(week)
         } else if steps.iter().any(|s| s == "consult") && steps.iter().any(|s| s == "special_guidance") {
-            // W17: 相談 + 特別指導 (runs both in order).
-            let (a1, d1) = sim.execute_consult(week);
-            let (a2, d2) = sim.execute_special_guidance(week);
-            (format!("{a1}+{a2}"), format!("{d1} | {d2}"))
+            sim.execute_final_visit(week)?
         } else if steps.len() == 1 && steps[0] == "consult" {
             sim.execute_consult(week)
         } else {
@@ -4280,7 +4358,7 @@ pub fn simulate_produce_run(
 
     Ok(ProduceRunResult {
         seed,
-        idol: info.full_name.clone(),
+        idol: sim.info.full_name.clone(),
         eval_score,
         grade,
         eval_breakdown,
@@ -4556,6 +4634,116 @@ mod offer_tests {
                 assert!(pb_all.contains(&base_name(&o).to_string()), "{o} not 好調");
             }
         }
+    }
+
+    #[test]
+    fn final_visit_commits_only_one_entry_and_no_phantom_spending() {
+        let Some(env) = load_env() else { return };
+        let options = &env.master.week_schedule(17).unwrap().steps;
+        assert_eq!(options, &["consult", "special_guidance"]);
+        let mut state = initial_state(&env, &ProduceSimConfig::default(), None, 2401).unwrap();
+        state.begin_week(17);
+        state.p_points = 0;
+        state.support.triggers = vec![
+            parse_map_item_text("shop", "相談選択時、ビジュアル上昇+10").unwrap(),
+            parse_map_item_text("training", "特別指導開始時、ダンス上昇+10").unwrap(),
+        ];
+        state.trig_counts = vec![0, 0];
+        let before = state.stats;
+        let (action, receipt) = state.execute_final_visit(17).unwrap();
+        assert_eq!(state.p_points, 0);
+        assert!(receipt.contains("P=0→0"), "{receipt}");
+        assert!(state.custom_picks.is_empty());
+        assert_eq!(state.trig_counts.iter().sum::<u32>(), 1);
+        if action == "相談" {
+            assert_eq!(state.stats, [before[0], before[1], before[2] + 10]);
+            assert_eq!(state.trig_counts, [1, 0]);
+        } else {
+            assert_eq!(action, "特別指導");
+            assert_eq!(state.stats, [before[0], before[1] + 10, before[2]]);
+            assert_eq!(state.trig_counts, [0, 1]);
+            assert!(state.offers.is_empty());
+        }
+    }
+
+    #[test]
+    fn final_visit_no_customizations_on_unupgraded_cards() {
+        let Some(env) = load_env() else { return };
+        let mut state = initial_state(&env, &ProduceSimConfig::default(), None, 2402).unwrap();
+        state.begin_week(17);
+        state.deck = vec!["楽観的".into(), "最高傑作".into(), "静かな意志".into()];
+        state.p_points = 445;
+        let (_, receipt) = state.execute_special_guidance(17);
+        assert_eq!(state.p_points, 445);
+        assert_eq!(state.custom_count, 0);
+        assert_eq!(receipt, "none (P=445)");
+        assert!(!env.customs.as_ref().unwrap().get("静かな意志+").unwrap().options.is_empty());
+    }
+
+    #[test]
+    #[ignore = "offline replay requiring local master data and q_v2.npz"]
+    fn final_visit_agitato_paired_receipts() {
+        let env = load_env().expect("masterdata");
+        let data = std::env::var_os("GK_DATA").map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data"));
+        let model = DistillModel::load(data.join("models/q_v2.npz")).unwrap();
+        let config = ProduceSimConfig { deals: 4, ..Default::default() };
+        let mut state = initial_state(&env, &config, Some(&model), 12180000).unwrap();
+        state.begin_week(17);
+        state.stats = [1361, 928, 2422];
+        state.stamina = 32;
+        state.max_stamina = 45;
+        state.p_points = 445;
+        state.deck = [
+            "静かな意志+", "静かな意志", "眠気", "最高傑作", "魅惑のパフォーマンス+", "バズワード",
+            "覚醒+", "至高のエンタメ+", "シュプレヒコール+", "準備運動+", "勢い任せ+", "エキサイト+",
+            "無自覚チャーム+", "国民的アイドル+", "鳴り止まない拍手+", "なりきりデビル+",
+            "スポットライト", "ひと呼吸+", "大声援", "アイドル宣言", "一発勝負", "存在感+",
+            "始まりの合図", "楽観的", "スリリング",
+        ].into_iter().map(String::from).collect();
+        state.drinks = ["初星スペシャル青汁", "スタミナ爆発ドリンク", "アイスコーヒー"]
+            .map(String::from).to_vec();
+        state.held_items = vec!["ガラスはつみ（橙）".into(), "夢にあふれた大荷物".into()];
+        state.upgrade_count = 2;
+        state.delete_count = 1;
+        state.triggers = ChallengeTriggers { slot1: 5, school_end: 3, every3: 5, cards_acquired: 15 };
+        let opts = RolloutOptions { deals: 64, seed0: 12190000, workers: 1 };
+        let mut shop = state.clone();
+        let (_, shop_receipt) = shop.execute_consult(17);
+        let mut training = state.clone();
+        let (_, training_receipt) = training.execute_special_guidance(17);
+        let mut exit = state.clone();
+        exit.fire(MapEvent::CustomizeStart);
+        let mut double = shop.clone();
+        let (_, second) = double.execute_special_guidance(17);
+        let mut chosen = state.clone();
+        let (action, receipt) = chosen.execute_final_visit(17).unwrap();
+        let expected = if action == "相談" { &shop } else if receipt.contains("exit without") { &exit } else { &training };
+        assert_eq!(chosen.p_points, expected.p_points);
+        assert_eq!(chosen.deck, expected.deck);
+        assert_eq!(chosen.drinks, expected.drinks);
+        assert_eq!(chosen.custom_picks, expected.custom_picks);
+        assert_eq!(chosen.offers, expected.offers);
+        assert_eq!(chosen.trig_counts, expected.trig_counts);
+        assert_eq!(chosen.stamina, expected.stamina);
+        assert_eq!(chosen.stats, expected.stats);
+        assert_eq!(chosen.world_rng, expected.world_rng);
+        assert_eq!(chosen.proc_rng, expected.proc_rng);
+        assert_eq!(chosen.decision_counter, expected.decision_counter);
+        for (label, branch, detail) in [
+            ("exit", &exit, "no purchases".to_string()),
+            ("shop", &shop, shop_receipt.clone()),
+            ("training", &training, training_receipt),
+            ("invalid double control", &double, format!("{shop_receipt}, {second}")),
+            ("chosen", &chosen, format!("{action} {receipt}")),
+        ] {
+            let value = branch.visit_value(17, opts).unwrap();
+            eprintln!("{label} held-out eval excluding midterm={value:.1} HP={} P={} deck={} customs={} {detail}",
+                branch.stamina, branch.p_points, branch.deck.len(), branch.custom_count);
+            assert!((0..=445).contains(&branch.p_points));
+        }
+        assert!(shop.p_points < 445 || training.p_points < 445);
+        assert_eq!(exit.p_points, 445);
     }
 
     #[test]
