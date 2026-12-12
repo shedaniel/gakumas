@@ -199,11 +199,16 @@ def normalize_state_cfg(state_cfg: Mapping[str, Any]) -> dict[str, Any]:
 
     turns = cfg.get("turns")
     type_counts = cfg.get("type_counts")
-    if not turns and not type_counts:
-        turn_count = int(cfg.get("turn_count") or (exam_spec_obj.turns if exam_spec_obj is not None else 12))
-        cfg["turns"] = list(mod.produce_default_turns(mults["vo"], mults["da"], mults["vi"], turn_count))
-    elif isinstance(turns, int):
-        cfg["turns"] = list(mod.produce_default_turns(mults["vo"], mults["da"], mults["vi"], turns))
+    if (not turns and not type_counts) or isinstance(turns, int):
+        turn_count = int(turns or cfg.get("turn_count") or (exam_spec_obj.turns if exam_spec_obj else 12))
+        if exam_spec_obj is not None and not cfg.get("is_lesson"):
+            # Rust normalize_stage_spec has the master and uses exam_turns(weights).
+            # Supplying a default list here overrides that distribution with the strongest stat.
+            cfg.pop("turns", None)
+            cfg["turn_count"] = turn_count
+            cfg["exam_kind"] = exam_kind
+        else:
+            cfg["turns"] = list(mod.produce_default_turns(mults["vo"], mults["da"], mults["vi"], turn_count))
 
     cfg["events"] = dict(cfg.get("events") or {})
     cfg["items"] = _normalise_items(cfg.get("items"))

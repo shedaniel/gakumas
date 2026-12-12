@@ -62,3 +62,13 @@ The actual top two scored **387,596 and 256,693**. An extra 81,558 would have be
 One start at 17:26:35 JST, four resumes and 523 controller steps. Stops occurred at W4 classification, midterm schedule opening, W11 outing and W12 download. The result appeared at 18:52:50. The controller stopped on repeated photo advances at 18:53:18. A saved frame at 18:54:13 showed ひと呼吸+ on the memory selection screen. Final acceptance is unverified.
 
 The local evidence is the 12 December `data/produce/runs/` archives starting 082537, 084016, 085909, 091931 and 092213 UTC, the `gk-actions` journal, and `data/road/traces/` Produce files ending 1797064890, 1797066028 and 1797067443. Match by time, turn resets and schedule. A single lesson file includes the final, and some resumes restarted at week 1 with 100/100/100 stats.
+
+## Checking the recording against the simulator
+
+The [offline audit](../tools/exam/produce_fidelity.py) passes the last schedule and both rankings into the Rust grader. Third place adds 40 to each stat. The estimated total is **15,816**, 77 below the observed 15,893. The missing post-final stat breakdown prevents an exact check. No adjustment was fitted.
+
+The week 17 picker previously projected Dance from 928 to 1,360. That pushed the Vo / Da / Vi multipliers to 12.98 / 14.48 / 23.01. Using the actual schedule gives **11.30 / 9.24 / 19.85**, matching the archived final. The picker now uses current stats, estimated exam recovery, and exam weights while the schedule is unknown. Week-by-week growth remains part of the full simulator.
+
+The post-midterm reward popup confirmed ガラスはつみ（橙）. With at least 21 R-or-better cards it gives five Focus and excludes cards whose names contain 基本. The stage saved 17 cards and the isolated Rust item test gave zero Focus. Adding names inferred from later hands gives 25 cards, including 24 R or better, and five Focus. Neither list contained a 基本 card. That leaves the number actually excluded unknown. The N card 眠気 still appeared in the final.
+
+The midterm mirror finished at 71,198 versus the ranking’s 74,393. The final matched 175,135 after nine differences between successive predicted and refreshed scores. The largest was 1,430 to 14,301 on turn 4. The resumed rival model capped first at 306,254 and the actual winner scored 387,596. These gaps keep the strict check open.

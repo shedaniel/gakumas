@@ -573,7 +573,7 @@ def test_normalize_state_cfg_auto_detects_idol_plan_and_exam_curve():
     cfg_raw["week"] = 18
     cfg = produce_pick.normalize_state_cfg(cfg_raw)
     assert cfg["plan"] == "ロジック"
-    assert len(cfg["turns"]) == 12
+    assert cfg["turn_count"] == 12 and "turns" not in cfg
     # Exact exam curve multipliers for 藤田ことね (Da > Vi > Vo)
     assert cfg["mults"]["da"] > cfg["mults"]["vi"] > cfg["mults"]["vo"] > 1.0
 

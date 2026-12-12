@@ -7432,46 +7432,54 @@ def test_battle_pdrink_detail_modal_resume_taps_cancel_not_use():
     assert guard.check_tap(v_modal, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
 
 
-def test_to_state_cfg_includes_exam_gimmicks_max_stamina_and_late_stat_projection():
-    """Fix 1: `to_state_cfg()` passes exam gimmicks into `events`, uses exam-start `max_stamina`,
-    and projects stats toward Final Exam criteria when `week > 6`.
-    """
-    st_w7 = produce.ProduceState(
-        run_id="t-cfg-w7",
-        idol="葛城リーリヤ【Agitato】",
-        week=7,
-        stamina=11,
-        max_stamina=40,
-        stats={"vo": 250, "da": 320, "vi": 450},
+def test_to_state_cfg_matches_upcoming_exam_inputs():
+    st = produce.ProduceState(
+        run_id="t-cfg-w7", idol="葛城リーリヤ【Agitato】", week=7, stamina=11,
+        max_stamina=40, stats={"vo": 250, "da": 320, "vi": 450},
     )
-    cfg_w7 = st_w7.to_state_cfg()
-    assert cfg_w7["stamina"] == 40
-    assert cfg_w7["max_stamina"] == 40
-    assert cfg_w7["events"], "expected 初 レジェンド midterm exam gimmicks in cfg['events']"
-    joined_events = " ".join(cfg_w7["events"].values())
-    assert "好調" in joined_events
-    # Week 7 (> 6) projects stats up to at least Final Exam criteria.
-    final_spec = produce.produce_master.exam_spec("final", idol="葛城リーリヤ【Agitato】")
-    assert final_spec is not None and final_spec.criteria
-    for k in ("vo", "da", "vi"):
-        assert cfg_w7["stats"][k] >= final_spec.criteria[k]
-    # Core 好調 engine `楽観的` decisively beats 0-cost `気合十分！` even after low post-lesson stamina.
-    ranked = produce.produce_pick.rank_card_picks(cfg_w7, ["気合十分！", "楽観的"], deals=16)
+    cfg = st.to_state_cfg()
+    assert cfg["stamina"] == 39 and cfg["max_stamina"] == 40
+    assert "好調" in " ".join(cfg["events"].values())
+    assert cfg["exam_kind"] == "midterm" and cfg["turn_count"] == 10
+    assert cfg["stats"] == st.stats
+    mid = produce.produce_master.exam_spec("midterm", idol=st.idol)
+    assert cfg["mults"] == mid.score_mults(250, 320, 450)
+    ranked = produce.produce_pick.rank_card_picks(cfg, ["気合十分！", "楽観的"], deals=16)
     assert ranked[0].candidate == "楽観的"
+    assert st.to_state_cfg(lesson_week=3)["stats"] == st.stats
 
-    # Early game (week <= 6) keeps actual stats without Final Exam projection, still using max_stamina.
-    st_w3 = produce.ProduceState(
-        run_id="t-cfg-w3",
-        idol="葛城リーリヤ【Agitato】",
-        week=3,
-        stamina=15,
-        max_stamina=40,
-        stats={"vo": 200, "da": 220, "vi": 260},
+
+def test_to_state_cfg_agitato_w17_preserves_shortfall_and_explicit_challenge():
+    st = produce.ProduceState(
+        run_id="w17", idol="葛城リーリヤ【Agitato】", week=17, stamina=32, max_stamina=45,
+        stats={"vo": 1361, "da": 928, "vi": 2422}, challenge_triggers={"every3": 1},
+        setup_challenge_equipped=["初星名刺ケース（橙）"],
     )
-    cfg_w3 = st_w3.to_state_cfg()
-    assert cfg_w3["stamina"] == 40
-    assert cfg_w3["stats"] == {"vo": 200, "da": 220, "vi": 260}
-    assert cfg_w3["events"]
+    cfg = produce.produce_pick.normalize_state_cfg(st.to_state_cfg())
+    assert cfg["stats"] == st.stats and cfg["stamina"] == 45
+    assert cfg["mults"] == {"vo": 11.30, "da": 9.24, "vi": 19.85}
+    assert cfg["turn_count"] == 12 and "turns" not in cfg
+    assert cfg["challenge_triggers"] == {"every3": 1}
+    assert cfg["challenge_items"] == ["初星名刺ケース（橙）"]
+    observed = ["vi", "vi", "vi", "vo", "da", "vo", "da", "vi", "da", "vo", "vi", "vi"]
+    assert produce.produce_pick.normalize_state_cfg(dict(st.to_state_cfg(), turns=observed))["turns"] == observed
+
+
+def test_to_state_cfg_sparse_resume_uses_only_this_runs_valid_stats():
+    st = produce.ProduceState(
+        run_id="partial", week=17, stamina=2, max_stamina=45, stats={"vo": 1361, "da": 3186},
+        history=[{"stats": {"da": 928}}, {"stats": {"da": 3186}}],
+        items=["ガラスはつみ（橙）"],
+    )
+    st._accept_stat("vo", 4200)
+    st._accept_stat("vo", 16)
+    cfg = st.to_state_cfg()
+    assert cfg["stats"] == {"vo": 1361, "da": 928, "vi": 100}
+    assert cfg["stamina"] == 33 and cfg["max_stamina"] == 45
+    assert cfg["challenge_items"] == ["ガラスはつみ（橙）"]
+    assert st.stats == {"vo": 1361, "da": 3186}
+    st.difficulty = "pro"
+    assert st.to_state_cfg()["challenge_items"] == []
 
 
 @pytest.mark.usefixtures("no_masterdata_snapping")  # made-up names

@@ -2199,6 +2199,8 @@ class ProduceState:
         """Stats never fall during a produce, so a lower HUD read is OCR noise (live run 20261211-115758 read Vi
         938 -> 16 and 1284 -> 17 on week_schedule, which mis-steered the lessons). A drop is only adopted when the
         same lower value reads twice in a row (a real change, or a wrong high value locking the state)."""
+        if self.difficulty == "legend" and not 0 < value <= LEGEND_STAT_CAPS[key]:
+            return
         cur = self.stats.get(key)
         if cur is None or value >= cur:
             self.stats_suspect.pop(key, None)
@@ -2286,21 +2288,19 @@ class ProduceState:
                     continue
                 key = str(int(turn))
                 events[key] = f"{events[key]}\n{text}" if key in events else text
-        eval_stats: dict[str, int] = {
-            k: int(self.stats.get(k, 0)) for k in ("vo", "da", "vi")
-        }
-        if week > 6:
-            final_spec = (
-                espec
-                if exam_kind == "final"
-                else produce_master.exam_spec("final", idol=self.idol or None)
-            )
-            if final_spec is not None and final_spec.criteria:
-                for k in ("vo", "da", "vi"):
-                    crit = int(final_spec.criteria.get(k, 0) or 0)
-                    if crit > eval_stats[k]:
-                        eval_stats[k] = crit
-        exam_stamina = max(1, int(self.max_stamina), int(self.stamina))
+        # Match SimState::eval_stage_spec. Value the deck as it stands for the upcoming
+        # exam. Criteria are thresholds in score_mults, not guaranteed future growth.
+        eval_stats = {}
+        for k, cap in LEGEND_STAT_CAPS.items():
+            value = int(self.stats.get(k) or 0)
+            if not 0 < value <= cap:
+                # Sparse resumes can lack a stat. Prefer the last valid reading in this run
+                # and otherwise use the same unknown-stat prior as a fresh ProduceState.
+                value = next((v for row in reversed(self.history)
+                              if 0 < (v := int((row.get("stats") or {}).get(k) or 0)) <= cap), 100)
+            eval_stats[k] = value
+        max_hp = max(1, int(self.max_stamina), int(self.stamina))
+        exam_stamina = min(max_hp, max(15, int(self.stamina) + max_hp * 7 // 10))
         cfg: dict[str, Any] = {
             "plan": self.plan,
             "idol": self.idol,
@@ -2311,9 +2311,11 @@ class ProduceState:
             "custom": {str(k): dict(v) for k, v in self.custom_cards.items()},
             "stats": eval_stats,
             "stamina": exam_stamina,
-            "max_stamina": exam_stamina,
+            "max_stamina": max_hp,
             "drinks": list(self.drinks),
             "items": list(self.items),
+            "challenge_triggers": dict(self.challenge_triggers),
+            "challenge_items": list(self.setup_challenge_equipped or self.items) if self.difficulty == "legend" else [],
             "turn_count": turn_count,
             "events": events,
         }
