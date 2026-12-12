@@ -1,6 +1,6 @@
 # Can a short card ranking discard the best Agitato offer?
 
-[Reproduce this check](../docs/setup.md#check-the-w15-and-w16-card-rankings) · [Recorded deck](produce-deck-review.md) · [Turn search comparison](agitato-search.md)
+[Reproduce this check](../docs/setup.md#check-the-w15-and-w16-card-rankings) · [Adaptive budget test](agitato-adaptive.md) · [Recorded deck](produce-deck-review.md) · [Turn search comparison](agitato-search.md)
 
 **Keep close offers in contention.** On both pages, the highest mean with 2,048 fast deals also had the highest mean with 96 searched deals. But the default 32-deal screen put the W15 leader, 天真爛漫, **last**. The strongest evidence for selective rescoring here is instability across small samples. The search estimates are too imprecise to establish a different best card.
 
