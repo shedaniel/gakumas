@@ -450,3 +450,19 @@ Expect six JSON lines on standard output. `owned_0070` uses おい、来てや�
 Run `python3 tools/exam/agitato_ledger.py` at the repository root. It reads `$GK_DATA/master/produce_hajime_legend.json` and `$GK_DATA/produce/runs` (defaults to repo `data`), segments 082537, 084016, 085909, 091931 and 092213 from 20261212. It verifies the weekly evidence, prints stats after each measured window, and reconciles support and lesson totals against [frozen historical controls](../tools/exam/agitato_week_controls.json). To check raw simulator logs, pass `--controls <seed-12080000.jsonl> <seed-12080001.jsonl> <rental-range-12080001.jsonl>` from the agitato_pair example above, with glass first and rentals ordered 40 then 60. Optional `--export <new-file.json>` writes the reduced controls. New policy versions can change the historical results. See the [week-by-week comparison](../about/agitato-week-ledger.md) for assumptions. For the final evaluation check also supply the support catalog and run the fidelity audit above.
 
 **Growth handoff.** Deploy `server/gk/agent/growth.py` with `produce.py`. No new build or configuration is needed for this Python change with the existing weekly Rust planner. From `server/` run `uv run --with pytest --with httpx2 -- python -m pytest -q tests/agent/test_growth_handoff.py tests/agent/test_resume_lesson.py tests/agent/test_challenge_cap.py tests/agent/test_challenge_battle.py tests/agent/test_selected_schedule.py`. Verify `growth_reading` in a saved run only when the full confirmation or weekly row was readable twice. Old runs with no field keep the idol fallback.
+
+### Check the January Legend video
+
+For [愛幸P’s stat ledger](../about/hajime-video-ledger.md), use the public player at the linked times or inspect full frames locally. The following Bash commands use Arch packages `uv`, `nodejs` and `ffmpeg`. Run from the repository root. Download availability and automatic captions can vary. Keep media outside the checkout.
+
+```bash
+review=$(mktemp -d /tmp/hajime-video.XXXXXXXX)
+uvx --from 'yt-dlp[default]' yt-dlp --no-cache-dir --js-runtimes node -f '299/135' -o "$review/run.%(ext)s" D3V4Hja1tZ8
+uvx yt-dlp --no-cache-dir --write-auto-subs --sub-langs ja --skip-download -o "$review/run.%(ext)s" D3V4Hja1tZ8
+for t in 154 158 167 293 354.25 521 596.5 684.75 813 815.25 854 894.25 1001.5 1059 1092 1152.5 1162 1268.75 1694
+do
+  ffmpeg -v error -ss "$t" -i "$review/run.mp4" -frames:v 1 "$review/$t.png"
+done
+```
+
+Pause at the numeric result message after the growth animation. Use the next schedule to count additional rewards. For brief popups sample adjacent frames at quarter-second intervals. Use `run.ja.vtt` for commentary only. Compare the same event ID in the dated master files linked in the ledger. Use the final history's rating to identify the right run. Remove the temporary directory after review.

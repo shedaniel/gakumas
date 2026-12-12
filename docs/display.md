@@ -347,3 +347,7 @@ The step-4 setup fixture shows 25.0 / 28.5 / 18.0% beneath separate Vo, Da and V
 ### Shop evidence across versions
 
 The linked January 2026 W8 and W17 screenshots in the [Mao ledger](../about/hajime-mao-ledger.md) and the December 12 Agitato W5 shop show four drinks and four cards. Sale labels include 50→35, 75→52, 100→70 and 110→77 across those images. The controlled replay takes the displayed sale amount directly. The earlier W17 pair shows another shelf and a spent refresh indicator. The guide describes throwing drinks away at W8. The images alone do not establish refresh cost, disposal cost, whether an immediately discarded drink triggers acquisition, or the rule for generating future stock. The December master sets the normal drink capacity to three. The four-drink maximum and the stamina recovery field in ProduceSetting do not authorize a fourth slot or a shop refresh.
+
+### January Legend video evidence
+
+[愛幸P’s recording](../about/hajime-video-ledger.md) cuts from a different memory preview into play. The opening stats and growth on the schedule agree with the winning run's growth rates. Reading the lesson counter during the growth animation undercounts the reward. The settled three-line reward reproduces all 15 gains with per-subject flooring. The final award changed from 120 per stat in the January data to 160 by May 16, which accounts for a 252-point difference in evaluation on a first-place finish.
