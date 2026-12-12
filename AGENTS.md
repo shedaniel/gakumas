@@ -2,6 +2,12 @@
 
 An ML agent that plays 学マス (Gakuen Idolmaster, DMM PC version) on this headless Arch box. The game runs under DW-Proton on a GPU-backed virtual display. A game host captures and drives it, and a gateway serves a web console on `:7000`.
 
+## Stakeholder reports
+
+Use one table with the columns `Workstream | Since the last report | Now and why | Next`. Give every requested workstream its own row, including completed, active and pending work.
+
+In plain business language, state the concrete results since the last report, what is happening now, why it matters and the expected benefit. Leave out engineering and build details. In **Next**, give the next real action or use an em dash (—) when the work is complete or there is no genuine next step. Never invent follow-ups.
+
 ## Document everything
 
 The docs must let a new agent rebuild and run this whole setup from them alone, without reading code. Treat docs as part of every change:
