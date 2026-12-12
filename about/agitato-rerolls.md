@@ -107,3 +107,8 @@ The separate deck check restores the known 25 cards, three captured drinks and c
 The swap gained 18,134 (paired interval −15,021 to +51,289). Adding the conditional removal gained 35,379 against the recorded choices (+5,349 to +65,409). The number of late Vi attack plays barely changed. One of 111 actual 最高傑作 plays in the recorded-choice arm missed the pile threshold. The deck change improved the average without making last-turn attack access more reliable.
 
 An available attack must be legal, have a score effect in its rules and score immediately in a cloned state. The probe uses a separate deterministic random stream for that action and cannot predict every target choice. The archived live final had no such direct attack in its last hand. It is one observation. The replay cannot establish how a particular human would have played the same hand.
+
+
+## Week 12 confirmation
+
+In the later Agitato run the solver wanted to redraw, but the controller cancelled even though five attempts remained. The confirmation described the allowance in a full sentence and explained the limit, rarity changes and notification settings. The guard now recognizes that exact dialog when it matches the preceding offer. A different count, unexplained cost or ambiguous control still prevents a redraw. This fixes a missed opportunity to apply the existing calculation. The outcome of that unplayed redraw is unknown.

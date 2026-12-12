@@ -2391,6 +2391,19 @@ pub fn check_card_reroll_confirm(
     let mut unexpected = None;
     let left = format!("あと{prior_count}回");
     let rest = format!("残り{prior_count}回");
+    // The expanded confirmation is one exact template. An explanatory line by
+    // itself cannot make another screen, a truncated count or a paid offer safe.
+    let expanded_count = format!("プロデュース中にあと{prior_count}回");
+    let details = [
+        "プロデュース中の再抽選可能回数には制限があります",
+        "レアリティも再抽選になります",
+        "再抽選可能回数",
+        "次回以降表示しない",
+        "「メニュー>設定」からいつでも変更できます。",
+    ];
+    let mut expanded = 0;
+    let mut question = 0;
+    let mut seen = [0; 5];
     for item in items {
         let norm = norm_guard_text(&item.text);
         match norm.as_str() {
@@ -2400,8 +2413,17 @@ pub fn check_card_reroll_confirm(
             "キャンセル" | "Xキャンセル" | "×キャンセル" | "メキャンセル"
                 if item.kind == "button" && item.state != "dim" => cancels += 1,
             t if t == left || t == rest => counts += 1,
-            "無料" | "再抽選しますか?" | "スキルカードを再抽選しますか?"
-            | "獲得可能なスキルカードの候補を再抽選しますか?" => (),
+            t if t == expanded_count && item.kind == "text" => {
+                counts += 1;
+                expanded += 1;
+            }
+            "獲得可能なスキルカードの候補を再抽選しますか?" => question += 1,
+            "無料" | "再抽選しますか?" | "スキルカードを再抽選しますか?" => (),
+            t if item.kind == "text" && details.contains(&t) => {
+                if let Some(index) = details.iter().position(|s| *s == t) {
+                    seen[index] += 1;
+                }
+            }
             "" if item.kind != "button" => (),
             t if item.box_xywh.is_some_and(|b| b[1] + b[3] <= 0.15)
                 && t.chars().all(|c| c.is_ascii_digit() || c == '/') => (),
@@ -2411,6 +2433,7 @@ pub fn check_card_reroll_confirm(
     let allowed = !report.dangerous
         && prior_count > 0
         && (titles, confirms, cancels, counts) == (1, 1, 1, 1)
+        && ((expanded == 0 && seen == [0; 5]) || (expanded == 1 && question == 1 && seen == [1; 5]))
         && unexpected.is_none();
     GuardDecision {
         allowed,

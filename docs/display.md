@@ -314,6 +314,8 @@ The orange floor and SELECT marker joined into a single shape on Dance turns 4 a
 
 The archived Week 13 活動支給 frame shows two glowing chests, but OCR saw only the heading, criteria, HP and P. The two reference crops come from the chest locks, identified as white vertical components near a 3:4 aspect with the lid and ribbon around them. Dark-outline matching on the normalized frame also located the gold chest after translation. The test rejects a blank frame and a foreground picker.
 
+In segment 162346, the W12 offer displayed あと5回. The confirmation said プロデュース中にあと5回 and included the limit, rarity, count and notification instructions. The old guard cancelled this request despite a matching count. Replacing that count alone in the archived scene still failed because the remaining lines were unfamiliar. The new guard recognizes that whole template. An unknown price or extra unrecognized text still blocks submission.
+
 The earlier memory photo sequence repeatedly planned 次へ when only photo and storage controls were readable. An advance button can be missed because white-on-orange OCR has low contrast. The new check isolates the orange control beneath a matching heading, enlarges its text, and requires 次へ. The historical final photo pixels were unavailable, so the button detector was checked against synthetic frames, ambiguous pairs and actual transcribed labels.
 
 W7 and W9 map scenes returned zero drink tiles despite visible icons. Matching the row immediately left of the detected inventory controls gave 初星水 on W7 and 初星水 plus 初星ホエイプロテイン on W9. On the W7 inventory popup a full-frame drink match falsely returned 初星黒酢. The toolbar requirement rejects that candidate. A partial map read cannot erase other known slots.

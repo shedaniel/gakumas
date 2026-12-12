@@ -2241,3 +2241,41 @@ fn reroll_confirm_requires_the_exact_count_and_no_other_terms() {
     items[2].state = "dim".into();
     assert!(!allows(&items, 5));
 }
+
+#[test]
+fn reroll_confirm_expanded_w12_requires_complete_free_allowance() {
+    use gk_produce::guard::check_card_reroll_confirm;
+    let mut items = vec![
+        SceneItem::with_box("button", "スキルカード再抽選確認", [0.037, 0.494, 0.769, 0.05]).with_state("dim"),
+        SceneItem::with_box("button", "X キャンセル", [0.128, 0.876, 0.354, 0.063]).with_state("secondary"),
+        SceneItem::with_box("button", "再抽選する", [0.520, 0.878, 0.354, 0.058]).with_state("primary"),
+    ];
+    items.extend(texts(&[
+        "獲得可能なスキルカードの候補を再抽選しますか？",
+        "プロデュース中の再抽選可能回数には制限があります",
+        "レアリティも再抽選になります",
+        "再抽選可能回数",
+        "プロデュース中にあと5回",
+        "次回以降表示しない",
+        "「メニュー>設定」からいつでも変更できます。",
+    ]));
+    let allows = |rows: &[SceneItem], n| check_card_reroll_confirm(rows, "offer", n).allowed;
+    assert!(allows(&items, 5));
+    assert!(!allows(&items, 4));
+    assert!(!allows(&items, 0));
+    for i in 0..items.len() {
+        let mut partial = items.clone();
+        partial.remove(i);
+        assert!(!allows(&partial, 5), "missing field {i}");
+        partial = items.clone();
+        partial.push(items[i].clone());
+        assert!(!allows(&partial, 5), "duplicate field {i}");
+    }
+    for more in ["チケット", "ジュエル50", "Pポイント", "50", "不明", "あと5回"] {
+        let mut paid = items.clone();
+        paid.push(SceneItem::with_box("text", more, [0.3, 0.6, 0.2, 0.1]));
+        assert!(!allows(&paid, 5), "{more}");
+    }
+    items[2].state = "dim".into();
+    assert!(!allows(&items, 5));
+}
