@@ -248,6 +248,8 @@ done
 
 **Support receipts.** Run `GK_DATA="$PWD/data" server/.venv/bin/python tools/exam/agitato_supports.py` to print the [six-support ledger](../about/agitato-supports.md), level gates, trigger evidence and lesson controls. Restore the 20261212-082053, 082537, 084016, 085909, 091931 and 092213 Agitato segments in `$GK_DATA/produce/runs`, the matching dated `$GK_DATA/inventory/supports.json`, pinned master supports and Legend extract, and compiled card rules. This is read-only and does not require a fresh Rust build.
 
+For the [owned growth comparison](../about/agitato-supports.md#could-the-owned-cards-deliver-more-growth), also restore the Agitato 20261212-101342 setup segment and master `items.json`. Run `GK_DATA="$PWD/data" nice -n 15 server/.venv/bin/python tools/exam/agitato_growth.py`. The offline enumeration combines equal growth and SP vectors after each owned slot, retaining the largest opening stat sum for each vector. This is exact for the stated fixed-subject objectives only. The report compares both SP tiers, the reference video growth rates and the recorded trigger opportunities. It does not change the game, the loadout search or the preset.
+
 ```sh
 export GK_DATA="$PWD/data"
 server/.venv/bin/python tools/exam/agitato_pair.py --setup | nice -n 15 target/produce-review/release/examples/agitato_pair 12080001 --rental-range | server/.venv/bin/python tools/exam/agitato_pair.py

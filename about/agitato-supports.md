@@ -28,3 +28,25 @@ There are nine mental and five active named card confirmations. If each triggere
 - The inferred direct lesson awards sum to **2,529**, excluding card pickups, support triggers, exams and placement. The W4 score of 179 is reconstructed from the visible gains. The W16 gain matches an 800 Perfect much more closely than the tracker reading of 645. With the observed subjects, perfecting W4 would add about **86**. Making W7 and W12 SP as well adds another **147** if both reach Perfect. These isolate possible effects and do not imply SP availability.
 - The replay assigns leftover points after splitting the excess to the trained stat and floors each growth-adjusted gain. This matches the recorded W7, W12, W14 and W16 movements. On the same route, the simulator's previous rounding and discarded remainder add just five in total. Rounding cannot explain a multi-hundred-point gap.
 - The last schedule shows 4,711. One reconciliation is 649 after the starting drink + 550 from four classes + 2,529 direct lessons + 240 from winning the midterm + 37 after the midterm + 706 other gains. The 706 includes support and item effects above. Adding them again would double count them. The second +37 arrives **after the final**, followed by +120 for third, giving the exact 4,868 total used for the 15,893 result.
+
+## Could the owned cards deliver more growth?
+
+**Yes, but replacing a support purely for growth has no clear advantage.** The [offline sweep](../docs/setup.md) evaluated 7,624,512 five-card combinations from the 64 センス or Free cards among the 99 dated inventory entries. It used their actual levels, fixed the 0099 rental and held growth outside the six supports constant. Dropping the uncertain OCR match 3-0004 did not change the best totals. There were 63,093 distinct growth and SP combinations.
+
+Using +90 caps and all five SP Perfects lets us compare the same raw points. The recorded Agitato subjects were Vi / Da / Vo / Vi / Vi. The reference player took Vo / Vo / Da / Vo / Da. These are controlled lesson yields, not measured run totals.
+
+| Growth and subjects | W4 | W7 | W12 | W14 | W16 | Sum |
+|---|---:|---:|---:|---:|---:|---:|
+| Agitato 18 / 28.9 / 18%, recorded subjects | 299 | 372 | 478 | 658 | 955 | 2,762 |
+| Reference 38.3 / 38.5 / 8.5%, Agitato subjects | 303 | 396 | 530 | 649 | 936 | 2,814 |
+| Reference rates and reference subjects | 328 | 396 | 531 | 732 | 1,072 | 3,059 |
+| Replace 3-0025 with 2-0000, Agitato subjects | 306 | 376 | 482 | 678 | 986 | 2,828 |
+| Highest owned growth yield, Agitato subjects | 329 | 388 | 512 | 733 | 1,069 | 3,031 |
+
+The reference rates alone added 52 on Agitato's subjects. Matching the reference route added another 245 with those rates. This comparison excludes differences in the idol, exam multipliers and support rewards.
+
+**Opportunity cost.** The largest lesson total used 3-0005, 3-0017, 3-0003, 3-0011 and 2-0000. It gives 26 / 28.9 / 36.4% growth. It also loses all 208 opening stats from owned supports and drops Da / Vi SP bonuses from 21 / 63 to 0 / 21 points. Assuming the simulator's 25% base SP chance, Perfect in either tier and no subject switches, the expectation for lessons plus support opening stats falls from 2,844 to 2,771. The best such narrow estimate, 2,913, replaces both Da supports with 3-0011 and 2-0000, losing 40 opening P, Da growth and Da SP chance. Keeping all SP bonuses can still give 2,865 on guaranteed SP Perfects but sacrifices 7.5 Da growth points and 40 P. None of these totals prices HP, event rewards or the effect of the stat mix on the final.
+
+**The cleanest one-card test** replaces 新たな挑戦の成功ですわ！ (3-0025) with 体当たりのラブコール (2-0000, SR Lv40, three limit breaks). Vi rises from 18% to 23.4%, with the same SP chances. At the inferred actual lesson scores that adds 63 Vi. Deduct 52 starting Vi, add 21 from three SP triggers and 18 across two exams. Deduct the original 12 from three Vi lessons and 10 assuming five recorded active confirmations triggered gains. The original item appeared before the W2 class, so one confirmed to three possible class activations are worth 15–45 Vi and 2–6 HP. If both cards' second events fire, the SR awards 26 instead of 30. That puts the swap **between −30 and 0 Vi entering the final, or −21 to +9 after the final**. The extra card お姉ちゃんだもの！ and lost random upgrade could change the result further. A matched experiment would be useful, but the numbers do not justify a live switch.
+
+**Other observed rental.** In the second setup, the 101342 audit entries 21–23 show a 65 Vo increase when selecting the friend with 仲良しアルバム, consistent with 3-0122 at Lv60. The owned copy was only Lv50. That rental adds 21 points of Vo SP chance and 65 starting Vo, with no growth increase. It gives up 9 max HP, +37 Vi per qualifying exam, up to +117 Vi on basic changes and the Vi SP heal. Its own conditional Vo and HP gains depend on the route.
