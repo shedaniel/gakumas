@@ -4588,7 +4588,7 @@ async def play_battle(
             r.verified_preview = None
             title, centre = lifted
             slots = [(n, cx) for n, cx in hud["hand"]
-                     if verified_variant(n, title, deck) and abs(cx-centre) < 35]
+                     if verified_variant(n, title, [*deck, title]) and abs(cx-centre) < 35]
             if len(slots) == 1:
                 record_verified_slot(verified_slots, slots[0][1], title)
                 await r.step(f"exam preview verified {title} before re-ranking")
@@ -4759,7 +4759,16 @@ async def play_battle(
                         meant = m.s.cards[a].name
                         verdict, title = await select_card(r, x, meant, catalogue)
                         lifts.append([round(x), title, verdict])
-                        if verdict == "unknown" and (variant := verified_variant(meant, title, deck)):
+                        variant = verified_variant(meant, title, deck) if verdict == "unknown" else None
+                        if verdict == "unknown" and not variant and title and not is_lesson:
+                            from gk.agent.exam_resume import preview
+
+                            frame = await r.frame()
+                            raw = await asyncio.to_thread(r.service.reader, frame)
+                            evidence = preview(frame, View.parse({"ts": time.time(), **raw}), deck)
+                            if evidence and abs(evidence[1]-x) < .06*frame.shape[1]:
+                                variant = verified_variant(meant, title, [*deck, evidence[0]])
+                        if variant:
                             frame = await r.frame()
                             if not battle_targets.selected_card(frame, x) or any(abs(vx-x) < 35 for vx, _ in verified_slots):
                                 from gk.agent.actions import Failed

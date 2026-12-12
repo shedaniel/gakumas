@@ -180,6 +180,16 @@ def exam_regions(frame: np.ndarray) -> tuple[dict, dict] | None:
     white = frame[y0:y1, x0:].min(axis=2) > 232
     edges = np.flatnonzero(white.mean(axis=0) > .8) + x0
     borders = [(int(a), int(b)) for a in edges for b in edges if 1.12*d <= b-a <= 1.3*d]
+    if not borders:
+        # A five-digit score overlays the bottom part of a ranking border.
+        # Require high coverage above the score and one unique column pair.
+        coverage = white.mean(axis=0)
+        upper = white[:round(.72*len(white))].mean(axis=0)
+        visible = np.flatnonzero((coverage > .65) & (upper > .85))
+        paired = [(int(a+x0), int(b+x0)) for a in visible for b in visible
+                  if 1.15*d <= b-a <= 1.27*d and max(coverage[a], coverage[b]) > .85]
+        if paired and max(a for a, _ in paired)-min(a for a, _ in paired) < .1*d:
+            borders = paired
     if borders:
         left, right = borders[0]
         y = cy+round(.365*d)

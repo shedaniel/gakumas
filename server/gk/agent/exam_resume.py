@@ -74,10 +74,21 @@ def preview(frame, view, deck):
                   and top < e.centre[1]*frame.shape[0] < top+.10*w}
     owned = {resolve.card_key(n) for n in deck}
     matches = candidates & owned
+    marker = battle_targets.selected_card(frame, None)
+    if not marker:
+        return None
+    if not matches:
+        # A temporary enhancement can exist only in this battle. Require
+        # the same exact upgraded title both in the sheet and on its own strip.
+        for e in view.elements:
+            card = resolve.rules_canonical("card", e.text)
+            if (card and card.endswith("+") and card in candidates and card[:-1] in owned
+                    and abs(e.centre[0]*frame.shape[1]-marker[0]) < .10*w
+                    and e.centre[1]*frame.shape[0] > marker[1]):
+                matches.add(card)
     if len(matches) != 1:
         return None
     title = matches.pop()
-    marker = battle_targets.selected_card(frame, None)
     # SELECT may OCR as SELEC1. The independent geometric detector already
     # requires a unique, lifted orange marker below the verified title panel.
     if marker:

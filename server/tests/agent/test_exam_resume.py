@@ -106,4 +106,33 @@ def test_preview_independent_of_select_spelling(name, selected):
     frame = cv2.imread(str(path.with_suffix(".jpg")))
     v = shop_resume.scene(path)
     assert bool(exam_resume.preview(frame, v, ["ステップの基本+"])) == selected
+    assert not exam_resume.preview(frame, v, ["思考の基本"])
+    # A base-only deck cannot confer the upgrade by itself. Require both
+    # the title and selected strip, even if a transient + is permitted.
+    labels = [e for e in v.elements if e.text == "ステップの基本+"]
+    if labels:
+        v.elements.remove(max(labels, key=lambda e: e.centre[1]))
     assert not exam_resume.preview(frame, v, ["ステップの基本"])
+
+
+def test_live_upgrade_is_battle_only_and_requires_independent_title():
+    path = Path(__file__).resolve().parents[3] / "data/produce/reviews/20261212-reopen-w10t7d.json"
+    if not path.exists():
+        pytest.skip("requires active T7 upgrade capture")
+    frame = cv2.imread(str(path.with_suffix(".jpg")))
+    v = shop_resume.scene(path)
+    deck = ["ステージングの基本"]
+    assert exam_resume.preview(frame, v, deck)[0] == "ステージングの基本+"
+    assert deck == ["ステージングの基本"]
+    assert not exam_resume.preview(frame, v, ["ステップの基本"])
+
+
+def test_leading_score_still_anchors_the_player_column():
+    from gk.agent import battle_targets
+    path = Path(__file__).resolve().parents[3] / "data/produce/reviews/20261212-reopen-w10t7e.jpg"
+    if not path.exists():
+        pytest.skip("requires W10 T7 19,271-point screenshot")
+    frame = cv2.imread(str(path))
+    boxes, _ = battle_targets.exam_regions(frame)
+    assert len([name for name in boxes if name.startswith("rival")]) == 5
+    assert boxes["score"][0] < boxes["rival0"][0]
