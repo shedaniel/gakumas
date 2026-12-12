@@ -65,6 +65,7 @@ Read any component on its own—each page explains what it does, how it works, a
 | [Agitato criteria and turn order](agitato-criteria.md) | Idol-specific exam weights, the Dance shortfall and paired week 16 choices. |
 | [Support level priorities](agitato-support-levels.md) | Current star limits, EXP gaps and tradeoffs for the owned Agitato support cards. |
 | [Agitato search comparison](agitato-search.md) | What changes when the same deals use the fast policy or search. |
+| [Agitato medal comparison](agitato-medal.md) | Five basic cards, the 21-card threshold and paired final outcomes on the second campaign. |
 | [手毬 video ledger](hajime-video-ledger.md) | All 18 weeks of 愛幸P’s 23,565 run, with timestamps, lesson rewards and growth sources. |
 | [Agitato memory review](agitato-memory-review.md) | Which of 177 memories can help before W10 and what each choice displaces in the final. |
 | [Agitato weekly stats](agitato-week-ledger.md) | Recorded progression, simulation controls and comparable per-lesson gains for 手毬 and 麻央. |

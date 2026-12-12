@@ -883,3 +883,16 @@ For the recorded final, run `GK_RUST_WORKERS=1 server/.venv/bin/python tools/exa
 From the repository root run `python tools/exam/agitato_second_review.py` with the archived data root in `GK_DATA` (default `data`). This offline report uses `produce/runs/20261212-*-初-legend-*Agitato*.json` from 101342 through 184231, excluding the 133938 dry run, and `road/traces/*Agitato*-produce-*` pairs (`.config.json`, `.jsonl`) ending in 1797071374, 1797072730, 1797084408, 1797087333, 1797091626, 1797093340, 1797094067 and 1797101489. These are the two W4 fragments and W7, W10, W12, W14, W16 and the original W18. Keep resumes in timestamp order. Compare with `journalctl --user -u gk-actions --since '@1797070422' -o cat --no-pager` on the recording host. Journal times are JST. Use completed actions and receipts to resolve conflicting proposals.
 
 For the [review](../about/agitato-second-review.md), inspect `produce/reviews/20261212-*.jpg` with suffixes `101537-class`, `110428-shop`, `reopen-w5_delete_modal`, `reopen-w6`, `reopen-w7start`, `reopen-w9start`, `reopen-w10ranking`, `w10reward15`, `w10postitem`, `w12smoothie`, `w13delete`, `w16post`, `w17zeroresult`, `w18opening` `w18t11` and `w18t11b`. Check the W5 offer against `master/cards.json`, the three rewards against `master/items.json` and the schedule, lesson limits, audition difficulty for `i_card-kllj-3-022` and grade thresholds against `master/produce_hajime_legend.json`. A trace's estimated ending score, forecast, historical rival list or running rank cannot substitute for the accepted ranking and grade.
+
+### Replay the second Agitato medal
+
+Use the archive from the second run review, including segments 134007, 135100, 184231 and 190334, `produce/reviews/20261212-reopen-shop_after_cancel.jpg`, and both files for the original final trace ending in 1797101489. From the repository root, with the release extension supporting individual trained copies and q_v2 installed, run the following offline checks. The archived sample needs no game input. Use an unused path for new output.
+
+```sh
+cargo build --locked -j 1 -p gk-produce --example grade_observation
+server/.venv/bin/python tools/exam/agitato_medal.py --audit
+server/.venv/bin/python tools/exam/agitato_medal.py --reports tools/exam/agitato_medal_trials.jsonl
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 RAYON_NUM_THREADS=1 GK_RUST_WORKERS=1 nice -n 19 server/.venv/bin/python tools/exam/agitato_medal.py --pairs 20 --seed 12911000 --rollouts 128 --seconds 600 --extra 情熱ターン --output /tmp/gk-medal-replay.jsonl
+```
+
+The [comparison](../about/agitato-medal.md) used a 205-second soft limit for the initial four arms, completing 20 full seeds. An additional `--extend <four-arm.jsonl> --extra 情熱ターン --output <new.jsonl>` run used the same seeds and fields for the fifth arm. The command above generates all five at once. Each JSONL row contains seed, rollout budget, five rival scores and score, place and evaluation per simulated deck. The extra card is an exam-only sensitivity and leaves previous weeks unchanged.
