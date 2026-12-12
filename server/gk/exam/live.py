@@ -102,6 +102,8 @@ class LiveFeed:
                 self._last_view = self._view(s)
             except Exception:
                 log.exception("live feed: view")
+        if self.config.get("drink_reserve"):
+            p["drink_reserve"] = self.config["drink_reserve"]
         p["view"] = self._last_view
         return p
 
@@ -119,7 +121,8 @@ class LiveFeed:
         except Exception:
             log.exception("live feed: ranking")
             ranked = []
-        self.recommend = {"ranked": ranked, "took": round(took, 3) if took is not None else None}
+        self.recommend = {"ranked": ranked, "objective": getattr(stats, "objective", "mean"),
+                          "took": round(took, 3) if took is not None else None}
         try:
             self.projection = project(s, stats, action)
         except Exception:

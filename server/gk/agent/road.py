@@ -67,11 +67,6 @@ CARD_Y = 760  # where a hand card is tapped (center of card art on DMM PC y=661.
 PLAY_DRAG_Y = 380  # where an upward drag releases a hand card into the stage play zone (Android + DMM PC)
 AHEAD_AFTER_PLAY = 3.0
 MAX_SCORE_STAGES = {24}  # stages scored for points, not rank (docs/roadmap: road solver objectives)
-# Standard bottom-left P-drink slot centres on the 540x960 produce battle screen (left to right;
-# DMM PC sits at (45, 900), (110, 900), (174, 900) and Android ADB safe-area shifts inward to
-# (52, 898), (114, 899), (176, 899) — midpoints land inside every 23 px circle on both platforms, and
-# `read_battle_drinks` refines each slot to the exact matched circle centre via local template search).
-DRINK_SLOTS: tuple[tuple[int, int], ...] = ((49, 899), (112, 899), (175, 899))
 _DRINK_MATCH_SIZE = 50
 _DRINK_SEARCH_DX = 12
 _DRINK_SEARCH_DY = 8
@@ -1602,16 +1597,12 @@ def read_battle_drinks(
     frame_or_scene: np.ndarray | View | dict | None,
     *,
     zukan_root: Path | None = None,
-    slots: tuple[tuple[int, int], ...] | list[tuple[int, int]] | None = None,
     threshold: float = _DRINK_MATCH_MIN,
 ) -> list[tuple[int, str, tuple[int, int]]]:
     """Read held P-drinks on the live battle screen as `[(slot_idx, drink_name, (px, py)), ...]`.
 
-    Supports both:
-    - a `View` / scene `dict` (extracting `tile` elements in the bottom-left battle drink bar
-      `y >= 0.85, x <= 0.45` left-to-right, or the right-side drink column `x >= 0.80, 0.35 <= y <= 0.65`
-      top-to-bottom), and
-    - a BGR battle frame `np.ndarray` (matching circular crops at `slots` against P図鑑 drink icons).
+    A scene supplies a row or column of detected drink tiles. On BGR frames, match detected
+    icon contours against P図鑑 drink art. The returned pixels use the canonical battle frame.
     """
     if frame_or_scene is None:
         return []
@@ -1620,8 +1611,7 @@ def read_battle_drinks(
             {"ts": frame_or_scene.get("ts", 0.0), "elements": frame_or_scene.get("elements", [])}
         )
         drink_names = sorted(sim.load_drinks())
-        bottom: list[tuple[float, str, tuple[int, int]]] = []
-        right: list[tuple[float, str, tuple[int, int]]] = []
+        tiles = []
         for e in v.elements:
             if e.kind != "tile" or not e.text:
                 continue
@@ -1632,12 +1622,16 @@ def read_battle_drinks(
                 continue
             cx, cy = e.centre
             coord = (round(cx * W), round(cy * H))
-            if cy >= 0.85 and cx <= 0.45:
-                bottom.append((cx, matched, coord))
-            elif cx >= 0.80 and 0.35 <= cy <= 0.65:
-                right.append((cy, matched, coord))
-        chosen = sorted(bottom, key=lambda x: x[0]) if bottom else sorted(right, key=lambda x: x[0])
-        return [(i, name, coord) for i, (_, name, coord) in enumerate(chosen[:3])]
+            tiles.append((matched, coord))
+        if not tiles:
+            return []
+        # The closest group of up to three tiles identifies the held inventory.
+        xs, ys = zip(*(coord for _, coord in tiles))
+        axis = int(max(ys) - min(ys) > max(xs) - min(xs))
+        tiles.sort(key=lambda tile: tile[1][axis])
+        groups = [tiles[i:i + 3] for i in range(max(1, len(tiles) - 2))]
+        row = min(groups, key=lambda group: group[-1][1][axis] - group[0][1][axis])
+        return [(i, name, coord) for i, (name, coord) in enumerate(row)]
 
     if not isinstance(frame_or_scene, np.ndarray) or frame_or_scene.ndim != 3:
         return []
@@ -1648,13 +1642,19 @@ def read_battle_drinks(
     templates = _load_drink_templates(zukan_root)
     if not templates:
         return []
-    fh, fw = frame_or_scene.shape[:2]
-    sx, sy = fw / W, fh / H
-    mask = _drink_circle_mask()
-    slot_coords = tuple(slots) if slots else DRINK_SLOTS
+    frame = cv2.resize(frame_or_scene, (W, H), interpolation=cv2.INTER_AREA)
+    contours, _ = cv2.findContours(cv2.Canny(frame, 35, 95), cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+    anchors: list[tuple[int, int]] = []
     half = _DRINK_MATCH_SIZE // 2
-    found: list[tuple[int, str, tuple[int, int]]] = []
-    for cx, cy in slot_coords[:3]:
+    for x, y, w, h in map(cv2.boundingRect, contours):
+        if not (0.8 * _DRINK_MATCH_SIZE <= min(w, h) <= max(w, h) <= 1.15 * _DRINK_MATCH_SIZE):
+            continue
+        cx, cy = x + w // 2, y + h // 2
+        if not any(abs(cx - ax) <= _DRINK_SEARCH_DX and abs(cy - ay) <= _DRINK_SEARCH_DY for ax, ay in anchors):
+            anchors.append((cx, cy))
+    mask = _drink_circle_mask()
+    found: list[tuple[float, str, tuple[int, int]]] = []
+    for cx, cy in anchors:
         rx0 = max(0, round(cx) - half - _DRINK_SEARCH_DX)
         ry0 = max(0, round(cy) - half - _DRINK_SEARCH_DY)
         rx1 = min(W, round(cx) + (_DRINK_MATCH_SIZE - half) + _DRINK_SEARCH_DX)
@@ -1662,18 +1662,18 @@ def read_battle_drinks(
         roi_w, roi_h = rx1 - rx0, ry1 - ry0
         if roi_w < _DRINK_MATCH_SIZE or roi_h < _DRINK_MATCH_SIZE:
             continue
-        x0, y0 = max(0, round(rx0 * sx)), max(0, round(ry0 * sy))
-        x1, y1 = min(fw, round(rx1 * sx)), min(fh, round(ry1 * sy))
-        crop = frame_or_scene[y0:y1, x0:x1]
-        if crop.shape[0] < 16 or crop.shape[1] < 16:
-            continue
-        roi = (
-            crop.astype(np.float32)
-            if crop.shape[1] == roi_w and crop.shape[0] == roi_h
-            else cv2.resize(crop, (roi_w, roi_h), interpolation=cv2.INTER_AREA).astype(np.float32)
-        )
-        best_score, best_drink, best_coord = -1.0, None, (int(cx), int(cy))
-        for dname, ref in templates:
+        roi = frame[ry0:ry1, rx0:rx1].astype(np.float32)
+        # Shortlist by the square inside the circle. Masked correlation is much slower,
+        # so only run it on the closest candidates to reject borders and empty slots.
+        inset = _DRINK_MATCH_SIZE // 5
+        inner = roi[inset:-inset, inset:-inset]
+
+        def similarity(entry):
+            ref = entry[1][inset:-inset, inset:-inset]
+            return cv2.minMaxLoc(cv2.matchTemplate(inner, ref, cv2.TM_CCOEFF_NORMED))[1]
+
+        best_score, best_drink, best_coord = -1.0, None, None
+        for dname, ref in sorted(templates, key=similarity, reverse=True)[:3]:
             res = cv2.matchTemplate(roi, ref, cv2.TM_CCOEFF_NORMED, mask=mask)
             res = np.nan_to_num(res, nan=-1.0, posinf=-1.0, neginf=-1.0)
             _, sc, _, loc = cv2.minMaxLoc(res)
@@ -1681,43 +1681,34 @@ def read_battle_drinks(
                 best_score = float(sc)
                 best_drink = dname
                 best_coord = (int(rx0 + loc[0] + half), int(ry0 + loc[1] + half))
-        if best_drink is not None and best_score >= threshold:
-            found.append((len(found), best_drink, best_coord))
-    return found
+        if best_drink is not None and best_coord is not None and best_score >= threshold:
+            found.append((best_score, best_drink, best_coord))
+    if not found:
+        return []
+    # The held drinks form one horizontal row. Anchor it on the strongest icon.
+    _, _, (_, row_y) = max(found)
+    row = [hit for hit in found if abs(hit[2][1] - row_y) <= _DRINK_SEARCH_DY]
+    row.sort(key=lambda hit: hit[2][0])
+    return [(i, name, coord) for i, (_, name, coord) in enumerate(row[:3])]
 
 
 def drink_screen_coord(
     drinks_slots: list | tuple,
     mirror_slot: int,
-    coords: list[tuple[int, int]] | tuple[tuple[int, int], ...] | None = None,
     *,
-    live_drinks: list[tuple[int, str, tuple[int, int]]] | None = None,
-) -> tuple[int, tuple[int, int]]:
-    """Map a mirror P-drink slot index (which keeps `None` tombstones for consumed drinks) to the live screen's
-    compacted `(screen_slot, (x, y))` tap coordinate.
-
-    When `live_drinks` (from `read_battle_drinks`) is provided and contains the target drink name, its live
-    coordinate is preferred so order or slot-shift discrepancies cannot tap an empty slot.
-    """
-    screen_slot = sum(1 for d in drinks_slots[:mirror_slot] if d is not None)
-    target = drinks_slots[mirror_slot] if 0 <= mirror_slot < len(drinks_slots) else None
-    target_name = getattr(target, "name", target) if target is not None else None
-    if live_drinks and isinstance(target_name, str):
-        tkey = name_key(target_name)
-        matches = [entry for entry in live_drinks if name_key(entry[1]) == tkey]
-        if matches:
-            occ = sum(
-                1
-                for d in drinks_slots[:mirror_slot]
-                if d is not None and name_key(getattr(d, "name", str(d))) == tkey
-            )
-            chosen = matches[min(occ, len(matches) - 1)]
-            return chosen[0], chosen[2]
-    eff_coords = coords if coords else DRINK_SLOTS
-    if 0 <= screen_slot < len(eff_coords):
-        return screen_slot, eff_coords[screen_slot]
-    fallback = eff_coords[-1] if eff_coords else DRINK_SLOTS[min(max(0, screen_slot), len(DRINK_SLOTS) - 1)]
-    return screen_slot, fallback
+    live_drinks: list[tuple[int, str, tuple[int, int]]],
+) -> tuple[int, tuple[int, int]] | None:
+    """Resolve a mirror slot against current detections, accounting for duplicates and consumed slots."""
+    if not 0 <= mirror_slot < len(drinks_slots) or drinks_slots[mirror_slot] is None:
+        return None
+    key = name_key(getattr(drinks_slots[mirror_slot], "name", str(drinks_slots[mirror_slot])))
+    matches = [entry for entry in live_drinks if name_key(entry[1]) == key]
+    occurrence = sum(1 for d in drinks_slots[:mirror_slot]
+                     if d is not None and name_key(getattr(d, "name", str(d))) == key)
+    if occurrence >= len(matches):
+        return None
+    slot, _, coord = matches[occurrence]
+    return slot, coord
 
 
 def resolve_drinks(drinks: list | tuple | None) -> list:
@@ -3229,10 +3220,9 @@ def _drink_modal_use_btn(v: View | None) -> El | None:
     """Return the active `使う` button on a P-drink confirmation modal, if present."""
     if v is None:
         return None
-    btn = v.find("使う", ("button",)) or v.find("使う")
-    if btn is not None and btn.state != "dim":
-        return btn
-    return None
+    buttons = [e for e in v.elements if e.kind == "button" and norm(e.text) == "使う"
+               and e.state not in ("dim", "disabled")]
+    return buttons[0] if len(buttons) == 1 else None
 
 
 def _drink_modal_close_btn(v: View | None) -> El | None:
@@ -3287,14 +3277,14 @@ async def use_drink(
             5.5,
         )
     except Exception:  # noqa: BLE001 - timeout/Failed when confirm popup never appears
-        confirm_view = getattr(getattr(r, "service", None), "view", None)
-        if not _is_drink_modal_view(confirm_view):
-            try:
-                confirm_view = await r._scene(lambda v: True, "P-drink dismiss check", 2.0)
-            except Exception:  # noqa: BLE001
-                confirm_view = getattr(getattr(r, "service", None), "view", None)
+        try:
+            confirm_view = await r._scene(lambda v: True, "P-drink dismiss check", 2.0)
+        except Exception:  # noqa: BLE001
+            return False
     use_btn = _drink_modal_use_btn(confirm_view)
-    if use_btn is None:
+    labels = {name_key(e.text) for e in confirm_view.elements if e.kind in ("text", "button", "tile")}
+    recognized = labels.intersection(name_key(n) for n in sim.load_drinks())
+    if use_btn is None or recognized != {name_key(drink_name)}:
         # Dismiss any open P-drink tooltip/modal cleanly so the next card play is unobstructed.
         close_btn = _drink_modal_close_btn(confirm_view)
         if close_btn is not None:
@@ -3302,8 +3292,6 @@ async def use_drink(
                 await r.tap(close_btn, f"dismiss P-drink popup ({drink_name})")
             else:
                 await r.poke(round(close_btn.centre[0] * W), round(close_btn.centre[1] * H))
-        else:
-            await r.poke(270, 250)
         await nap(r, 0.4)
         return False
     if guard is not None:
@@ -3334,6 +3322,31 @@ async def use_drink(
     return True
 
 
+async def _lesson_drink_reserve(r: Run, battle_spec: dict, config: dict, s: sim.State) -> None:
+    """Value the actual remaining inventory once, after the piles and any trace resume."""
+    from gk.exam import produce_pick
+
+    exam = battle_spec.pop("drink_exam_cfg", None)
+    utility = battle_spec.get("battle_utility")
+    names = [d.name for d in s.drinks if d is not None]
+    if not exam or not isinstance(utility, dict) or not names:
+        return
+    exam.update(deck=config["deck"], drinks=names, items=config["items"],
+                custom={**exam.get("custom", {}), **config.get("custom", {})})
+    try:
+        reserve = await asyncio.to_thread(produce_pick.drink_reserve, exam)
+        if reserve["drinks"] != names or len(reserve["drink_values"]) != len(names):
+            raise ValueError("drink forecast does not match the live inventory")
+    except (AttributeError, KeyError, TypeError, ValueError, RuntimeError) as exc:
+        await r.step(f"drink forecast unavailable, using default battle utility: {exc}", "warn")
+        return
+    # A replay keeps holes at consumed slots. Mirror.play_drink never compacts the list.
+    values = iter(reserve["drink_values"])
+    utility["drink_values"] = [next(values) if d is not None else 0.0 for d in s.drinks]
+    battle_spec["drink_reserve"] = config["drink_reserve"] = reserve
+    await r.step(f"drink forecast: {json.dumps(reserve, ensure_ascii=False)}")
+
+
 async def play_battle(
     r: Run,
     budget: float = 2.0,
@@ -3345,7 +3358,6 @@ async def play_battle(
     perfect_score: float | None = None,
     objective: str | None = None,
     guard: ProduceGuard | None = None,
-    drink_coords: list[tuple[int, int]] | None = None,
     battle_spec: dict | None = None,
 ) -> str:
     from gk.exam.compiler import compile_stage
@@ -3420,7 +3432,6 @@ async def play_battle(
             live_names = [name for _, name, _ in live_drinks]
             caller_keys = [name_key(d) for d in drinks if isinstance(d, str)]
             live_keys = [name_key(n) for n in live_names]
-            drink_coords = [coord for _, _, coord in live_drinks]
             if not drinks or len(live_names) != len([d for d in drinks if d is not None]) or live_keys != caller_keys:
                 await r.step(f"battle drinks synced from screen: {live_names} (caller passed {list(drinks)})")
                 drinks = live_names
@@ -3596,12 +3607,17 @@ async def play_battle(
             now = m.s.turn
             total = max(m.s.max_turns, m.s.turn + (hud["turns_left"] or 1) - 1)
     m.sync_status(st, hud["hp"], hud["genki"])
+    if is_lesson and battle_spec:
+        await _lesson_drink_reserve(r, battle_spec, config, m.s)
+        if "drink_reserve" in config:
+            save_stage(r, {"drink_reserve": config["drink_reserve"]})
     utility = battle_spec.get("battle_utility") if isinstance(battle_spec, dict) else None
     if isinstance(utility, dict):  # produce: week-aware terminal utility (docs/architecture.md, BattleUtility)
         sim.set_battle_utility(m.s, utility)
+        drink_value = utility.get("drink_values", utility.get("drink_weight", 0))
         await r.step(
             f"battle utility {utility.get('kind')}: hp {float(utility.get('hp_weight') or 0):.1f}/HP, "
-            f"drink {float(utility.get('drink_weight') or 0):.0f}, clear +{float(utility.get('clear_bonus') or 0):.0f}"
+            f"drink {drink_value}, clear +{float(utility.get('clear_bonus') or 0):.0f}"
             + (f", fail < {int(utility['fail_score']):,}" if utility.get("fail_score") else "")
         )
     feed_source = "produce" if (is_lesson or drinks is not None or guard is not None) else "road"
@@ -3920,23 +3936,25 @@ async def play_battle(
                 if hud.get("frame") is not None
                 else []
             )
-            screen_slot, coord = drink_screen_coord(
-                m.s.drinks,
-                slot,
-                drink_coords if drink_coords else DRINK_SLOTS,
-                live_drinks=live_drinks_now,
-            )
             cur_view = None
             if screen is not None:
                 try:
                     cur_view = await screen
                 except Exception:
                     cur_view = None
+            if not live_drinks_now and cur_view is not None:
+                live_drinks_now = read_battle_drinks(cur_view)
+            target_drink = drink_screen_coord(m.s.drinks, slot, live_drinks=live_drinks_now)
+            if target_drink is None:
+                refused[drink_label] = "no matching drink on the current screen"
+                await r.step(f"{drink_label}: no matching drink on screen, replanning", "warn")
+                continue
+            screen_slot, coord = target_drink
             ok_drink = await use_drink(r, screen_slot, raw_drink_name, coord=coord, guard=guard, cur_view=cur_view)
             if not ok_drink:
-                refused[drink_label] = "P-drink confirm not shown"
+                refused[drink_label] = "P-drink name or confirmation not verified"
                 misses += 1
-                await r.step(f"{drink_label}: 「使う」 confirmation not found; skipping drink", "warn")
+                await r.step(f"{drink_label}: drink name or 「使う」 not verified, replanning", "warn")
                 continue
             before = trace_state(m.s)
             pre_state = m.s.copy()

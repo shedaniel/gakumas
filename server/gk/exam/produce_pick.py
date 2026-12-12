@@ -456,6 +456,13 @@ def rank_deletions(
     return [PickEval(*row) for row in rows]
 
 
+def drink_reserve(state_cfg: Mapping[str, Any]) -> dict[str, Any]:
+    """Per-slot expected exam value after the intervening lesson rewards, in lesson points."""
+    mod, lib, spec_json, rm = _stage_payload(state_cfg)
+    model = _rust.resolve_policy_model(None, all_plans=True)
+    return dict(mod.produce_drink_reserve(lib, spec_json, model=model, master=rm))
+
+
 def rank_drink_picks(
     state_cfg: Mapping[str, Any],
     candidates: Sequence[str],

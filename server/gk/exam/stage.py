@@ -396,10 +396,11 @@ def rank_rows(s: State, rows: dict) -> list[dict]:
     ranked = sorted(rows.items(), key=lambda kv: (kv[1].get("value", -math.inf), kv[1]["mean"], kv[1]["rollouts"]),
                     reverse=True)
     out = []
+    value_digits = 6 if obj == "lesson" else 3 if obj == "target" else 1
     for a, r in ranked:
         act, name = _action_label(s, a)
         out.append({"action": act, "name": name,
-                    **{k: (v if k == "rollouts" else round(v, 3 if k == "p_reach" or (k == "value" and obj == "target") else 1))
+                    **{k: (v if k == "rollouts" else round(v, value_digits if k == "value" else 3 if k == "p_reach" else 1))
                        for k, v in r.items()},
                     **({"choice": [None if k is None else k[0] for k in choices[a]]} if choices.get(a) else {})})
     return out

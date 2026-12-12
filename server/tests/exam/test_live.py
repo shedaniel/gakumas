@@ -144,3 +144,20 @@ def test_envelope_drops_nan():
     from gk.proto import envelope
     msg = json.loads(envelope("t", {"a": float("nan"), "b": [1.0, float("inf")], "c": 2}))
     assert msg["payload"] == {"a": None, "b": [1.0, None], "c": 2}
+
+
+def test_live_drink_forecast_survives_decisions_and_end():
+    config = cfg()
+    forecast = {"drinks": ["ブーストエキス"], "exam_kind": "final", "drink_values": [29.]}
+    config["drink_reserve"] = forecast
+    s, _ = stage.build(config, seed=2)
+    feed = feed_for(config, [])
+    stats = search.Stats({REST: (100, 2)})
+    stats.objective = "lesson"
+    stats.value = {REST: 100.000157}
+    start = feed.start(s)
+    decision = feed.decide(s, stats, REST)
+    assert decision["recommend"]["objective"] == "lesson"
+    assert decision["recommend"]["ranked"][0]["value"] == 100.000157
+    for payload in (start, decision, feed.end(s, result="CLEAR")):
+        assert payload["drink_reserve"] == forecast

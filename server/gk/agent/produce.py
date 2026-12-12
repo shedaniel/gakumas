@@ -190,7 +190,6 @@ HUD_SAFE_TAP_POINT: tuple[float, float] = (0.50, 0.72)
 ANIMATION_SKIP_POINT: tuple[float, float] = (0.50, 0.28)
 PICK_SLOT_2_POINTS: tuple[tuple[float, float], ...] = ((0.404, 0.688), (0.596, 0.688))
 PICK_SLOT_3_POINTS: tuple[tuple[float, float], ...] = ((0.308, 0.688), (0.500, 0.688), (0.692, 0.688))
-PRODUCE_DRINK_SLOTS: tuple[tuple[int, int], ...] = ((45, 912), (110, 912), (175, 912))
 
 SCREEN_TYPES: tuple[str, ...] = (
     "danger",
@@ -2272,9 +2271,10 @@ class ProduceState:
             return True
         return False
 
-    def to_state_cfg(self) -> dict[str, Any]:
+    def to_state_cfg(self, *, lesson_week: int | None = None) -> dict[str, Any]:
         """Build a `produce_pick` exam evaluation config mirroring this 初 レジェンド produce state."""
-        exam_kind = "midterm" if self.week <= self.midterm_week else "final"
+        week = self.week if lesson_week is None else lesson_week
+        exam_kind = "midterm" if week <= self.midterm_week else "final"
         espec = produce_master.exam_spec(exam_kind, idol=self.idol or None)
         turn_count = espec.turns if espec is not None else (10 if exam_kind == "midterm" else 12)
         events: dict[str, str] = {}
@@ -2289,7 +2289,7 @@ class ProduceState:
         eval_stats: dict[str, int] = {
             k: int(self.stats.get(k, 0)) for k in ("vo", "da", "vi")
         }
-        if self.week > 6:
+        if week > 6:
             final_spec = (
                 espec
                 if exam_kind == "final"
@@ -2304,7 +2304,7 @@ class ProduceState:
         cfg: dict[str, Any] = {
             "plan": self.plan,
             "idol": self.idol,
-            "week": self.week,
+            "week": week,
             "midterm_week": self.midterm_week,
             "exam_kind": exam_kind,
             "deck": list(self.deck),
@@ -2580,6 +2580,8 @@ def _compact_recent_step(ev: Mapping[str, Any]) -> dict[str, Any]:
         out["planned_tap"] = {
             k: tap[k] for k in ("label", "reason") if tap.get(k) is not None
         }
+    if ev.get("drink_reserve"):
+        out["drink_reserve"] = ev["drink_reserve"]
     rec = _compact_recommendation(ev.get("recommendation"))
     if rec:
         out["recommendation"] = rec
@@ -5860,7 +5862,6 @@ async def _run_battle_handoff(
     is_lesson: bool | None = None,
     clear_score: float | None = None,
     perfect_score: float | None = None,
-    drink_coords: list[tuple[int, int]] | None = None,
 ) -> str:
     """Delegate an active produce lesson or exam battle to `road.play_battle` and sync drinks/stamina back.
 
@@ -6006,6 +6007,12 @@ async def _run_battle_handoff(
                 "audition_difficulty_id": espec.audition_difficulty_id,
             }
 
+    if eff_lesson and battle_spec is None:
+        # An unknown tier still has drinks and a deck. The last known phase selects
+        # the exam, but we cannot count any future lesson offers without a week.
+        battle_spec = {"kind": "lesson", "stamina": state.stamina, "max_stamina": state.max_stamina}
+        if eff_clear is not None and (eff_clear < 40 or eff_clear == state.stamina):
+            eff_clear = None
     if battle_spec is not None and not eff_lesson:
         _apply_rival_boost(battle_spec, state.rival_mult())
 
@@ -6024,6 +6031,12 @@ async def _run_battle_handoff(
         if state.deck:
             battle_spec["deck"] = list(state.deck)  # road.deck_with_spec_fallback when the pile read is short
         battle_spec["battle_utility"] = _battle_utility_for(state, battle_spec, eff_lesson)
+        if eff_lesson:
+            # The battle loop finishes this input after reading the actual deck and drink slots.
+            exam_cfg = state.to_state_cfg(lesson_week=battle_spec.get("week"))
+            if "week" not in battle_spec:
+                exam_cfg["week"] = 0
+            battle_spec["drink_exam_cfg"] = exam_cfg
 
     state.last_battle_spec = battle_spec
     objective = "lesson" if eff_lesson else "mean"
@@ -6033,7 +6046,6 @@ async def _run_battle_handoff(
         f"objective={objective}, clear={eff_clear}, perfect={eff_perfect}, "
         f"drinks={list(state.drinks)}, think={think}s)"
     )
-    eff_drink_coords = list(drink_coords) if drink_coords is not None else list(PRODUCE_DRINK_SLOTS)
     call_kwargs: dict[str, Any] = {
         "drinks": list(state.drinks),
         "is_lesson": eff_lesson,
@@ -6041,7 +6053,6 @@ async def _run_battle_handoff(
         "perfect_score": eff_perfect,
         "objective": objective,
         "guard": guard,
-        "drink_coords": eff_drink_coords,
     }
     if battle_spec is not None and _play_battle_accepts_spec(road.play_battle):
         call_kwargs["battle_spec"] = battle_spec
@@ -6114,7 +6125,7 @@ def _apply_rival_boost(spec: dict[str, Any], mult: float) -> None:
 def _battle_utility_for(state: ProduceState, battle_spec: Mapping[str, Any], is_lesson: bool) -> dict[str, Any] | None:
     """Week-aware `BattleUtility` for this battle (Rust `battle_utility_for_week`), or `None` if gk_py lacks it.
 
-    Lessons price surviving HP at `marginal_hp_eval` and unused drinks at 200; the Midterm maps score through
+    Lessons attach per-slot exam values after reading the live inventory. The Midterm maps score through
     the Legend midterm curve with the pass line (`pass_target_score`) and +504 clear bonus; the Final uses the
     Legend final curve. Midterm/Final put no value on surviving HP or drinks.
     """
@@ -6829,7 +6840,9 @@ async def produce_play(r: Run) -> str:
                 recent_strict_actions.clear()
                 recent_coarse_actions.clear()
                 state.history.append(event)
-                save_run(data_dir, state, event)
+                # The JSON snapshot shows a handoff immediately. Append exactly one JSONL
+                # row when it resolves, including the forecast used by the saved Decisions panel.
+                save_run(data_dir, state, event if dry_run else None)
                 if dry_run:
                     await _emit_produce_live(
                         r,
@@ -6852,10 +6865,15 @@ async def produce_play(r: Run) -> str:
                         planned_tap=report["planned_tap"],
                         in_battle=True,
                     )
-                    outcome = await _run_battle_handoff(r, state, think=think, guard=guard, view=v)
-                    event["week"] = state.week
-                    state.guard_audit = list(guard.audit_log)
-                    save_run(data_dir, state)
+                    state.last_battle_spec = None
+                    try:
+                        outcome = await _run_battle_handoff(r, state, think=think, guard=guard, view=v)
+                    finally:
+                        event["week"] = (state.last_battle_spec or {}).get("week", state.week)
+                        if reserve := (state.last_battle_spec or {}).get("drink_reserve"):
+                            event["drink_reserve"] = reserve
+                        state.guard_audit = list(guard.audit_log)
+                        save_run(data_dir, state, event)
                     await _emit_produce_live(
                         r,
                         state,

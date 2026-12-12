@@ -535,6 +535,7 @@ def test_produce_play_live_mode_executes_guarded_taps_and_battle_handoff(tmp_pat
 
     async def fake_battle(r, state, *, think=1.0, **_kw):
         battles.append(state.week)
+        state.last_battle_spec = {"week": 7, "drink_reserve": {"drink_values": [12.5]}}
         return "lesson cleared"
 
     monkeypatch.setattr(produce, "_run_battle_handoff", fake_battle)
@@ -571,6 +572,10 @@ def test_produce_play_live_mode_executes_guarded_taps_and_battle_handoff(tmp_pat
 
     assert "SS" in summary
     assert battles == [7]  # midterm week 10 - 3 = week 7
+    rows = next((tmp_path / "produce" / "runs").glob("*.jsonl")).read_text().splitlines()
+    events = [json.loads(row) for row in rows]
+    lessons = [e for e in events if e.get("screen") == "lesson_or_exam"]
+    assert len(lessons) == 1 and lessons[0]["drink_reserve"]["drink_values"] == [12.5]
     assert [lbl for lbl, _, _ in r.taps] == ["SPダンスレッスン", "ブーストエキス", "完了"]
 
     saved = json.loads(next((tmp_path / "produce" / "runs").glob("*.json")).read_text(encoding="utf-8"))
@@ -6155,7 +6160,10 @@ def test_run_battle_handoff_fills_master_targets_when_ocr_misses_or_sees_stamina
     asyncio.run(produce._run_battle_handoff(FakeProduceRun([hud_w7]), st_w1, think=0.5, view=hud_w7))
     assert captured[2]["clear_score"] is None
     assert captured[2]["perfect_score"] is None
-    assert captured[2]["battle_spec"] is None
+    unknown = captured[2]["battle_spec"]
+    assert "tier" not in unknown and "week" not in unknown
+    assert unknown["drink_exam_cfg"]["week"] == 0
+    assert unknown["battle_utility"]["kind"] == "lesson"
 
 
 def test_battle_handoff_stale_week_recovers_perfect_from_hud_clear(monkeypatch):
@@ -6204,6 +6212,7 @@ def test_battle_handoff_stale_week_recovers_perfect_from_hud_clear(monkeypatch):
     assert captured[0]["perfect_score"] == 210.0
     assert captured[0]["battle_spec"] is not None
     assert captured[0]["battle_spec"]["tier"] == 2
+    assert captured[0]["battle_spec"]["drink_exam_cfg"]["week"] == 7
     assert captured[0]["battle_spec"]["sp"] is True
     assert captured[0]["battle_spec"]["perfect_score"] == 210
     assert captured[0]["battle_spec"]["turn_type"] == "da"
@@ -8453,7 +8462,7 @@ def test_lesson_resume_after_stopped_download_requires_matching_run(tmp_path, mo
             assert (st.week, spec["clear_score"], spec["perfect_score"]) == (12, 155, 330)
             assert (spec["stamina"], spec["max_stamina"], spec["turn_type"]) == (45, 45, "vi")
         else:
-            assert st.week == 1 and spec is None
+            assert st.week == 1 and "tier" not in spec and "perfect_score" not in spec
 
 
 def test_lesson_intro_corrects_stale_week_and_sp_without_double_counting(monkeypatch):
@@ -8483,4 +8492,6 @@ def test_lesson_intro_corrects_stale_week_and_sp_without_double_counting(monkeyp
     st.week = 13
     st.history = [*_schedule_pair(13, "lesson"), {"screen": "lesson_or_exam"}]
     asyncio.run(produce._run_battle_handoff(r, st, is_lesson=True, clear_score=12))
-    assert st.week == 13 and st.last_battle_spec is None
+    assert st.week == 13 and "tier" not in st.last_battle_spec
+    assert st.last_battle_spec["drink_exam_cfg"]["week"] == 0
+    assert st.last_battle_spec["drink_exam_cfg"]["exam_kind"] == "final"

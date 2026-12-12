@@ -283,3 +283,7 @@ Starting a Vo lesson on 2026-12-12 produced four unclassified frames in a row. T
 ## Lesson targets on X11
 
 On 2026-12-12, a stopped download after W12 SELECT led the new run to call the lesson W1 with CLEAR 45 (also the last known HP). After W13 allowance rewards, the next schedule still read W13 and the handoff gave CLEAR 12, although the preceding turn display showed 280. On W16 the Vi schedule label omitted SP. The intro showed 455 and then 「PERFECT上限UP 710→800」, and the result showed +455. The schedule label alone would have selected 395/630. Check the brief intro and cap transition against the master tier. Lesson HP was often unreadable, so use the last known produce stamina when that happens.
+
+## P-drink location and confirmation
+
+The drink row moves between X11 and Android and compacts after a drink is used. Reusing a slot location can select a different drink. Testing the contour detector against four saved X11 lesson frames and one Android lesson frame found both held drinks in each. The Android midterm detail modal obscured the row. The modal itself shows the selected name and 使う or キャンセル, so read those labels before confirming.

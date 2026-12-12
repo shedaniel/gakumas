@@ -256,6 +256,26 @@ def test_rank_deletions_prefers_removing_weak_over_core():
 
 # ───────────────────────────── P-drink picks ─────────────────────────────
 
+def test_drink_reserve_preserves_rust_slot_values_through_state_copy():
+    import random
+
+    from gk.exam import sim
+
+    names = ["ブーストエキス", "ビタミンドリンク"]
+    cfg = {**_sense_produce_cfg(drinks=names), "week": 14, "exam_kind": "final"}
+    result = produce_pick.drink_reserve(cfg)
+    assert result["drinks"] == names
+    assert result["offer_weeks"] == [14, 16]
+    assert len(result["drink_values"]) == len(names)
+    assert all(0 <= v <= raw for v, raw in zip(result["drink_values"], result["exam_values"]))
+    utility = produce_pick.battle_utility_for_week(14, is_lesson=True, stamina=25, max_stamina=36)
+    utility["drink_values"] = result["drink_values"]
+    s = sim.new_state([], [1.0] * 8, 25, random.Random(0), start=False, is_lesson=True,
+                      drinks=[sim.load_drinks()[n] for n in names])
+    sim.set_battle_utility(s, utility)
+    assert sim.battle_utility(s.copy())["drink_values"] == result["drink_values"]
+
+
 def test_rank_drink_picks_empty_slot_and_speed():
     cfg = _sense_produce_cfg(deck_size=20, drinks=[])
     candidates = ["初星水", "ブーストエキス", "センブリソーダ"]
