@@ -3171,14 +3171,19 @@ fn infer_setup_wizard_step(items: &[SceneItem], joined: &str) -> (&'static str, 
     if has_produce_start_cue(items, joined) || joined.contains("最終確認") {
         return ("4.開始確認", "step4_confirm");
     }
-    if (joined.contains("サポート選択") && !joined.contains("レンタルサポート"))
-        || joined.contains("通常・SPレッスン上限")
-        || joined.contains("通常SPレッスン上限")
-    {
+    if joined.contains("サポート選択") && !joined.contains("レンタルサポート") {
         return ("2.サポート選択", "step2_support");
     }
-    if joined.contains("メモリー選択") && !joined.contains("レンタルメモリー") {
+    // Step 3 shows the Challenge panel too (steps 1–3), so 「本日レンタル可能回数」 under its memory grid
+    // must win over the panel: on the DMM / x11 read the step chip often misses, and step 3 was taken for
+    // step 2 (2026-12-12), so memories were never written.
+    if (joined.contains("メモリー選択") && !joined.contains("レンタルメモリー"))
+        || joined.contains("レンタル可能回数")
+    {
         return ("3.メモリー選択", "step3_memory");
+    }
+    if joined.contains("通常・SPレッスン上限") || joined.contains("通常SPレッスン上限") {
+        return ("2.サポート選択", "step2_support");
     }
     if joined.contains("アイドル選択") {
         return ("1.アイドル選択", "step1_idol");

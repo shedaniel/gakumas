@@ -884,7 +884,8 @@ def event_text(text: str) -> str:
 
 async def read_schedule(r: Run, turns_left: int) -> dict:
     await r.poke(*EVENT_AT)
-    if not await _wait_round_x(r, shown=True, limit=0.9):
+    # 0.9 s was too short on the loaded DMM / x11 box (2026-12-12): the popup was open a moment later
+    if not await _wait_round_x(r, shown=True, limit=3.0):
         from gk.agent.actions import Failed
 
         raise Failed("the turn schedule did not open")
