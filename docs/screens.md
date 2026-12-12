@@ -137,6 +137,8 @@ Also there: 研修 (training, N/25), 編成, スキルカードスイッチ, P�
 
 Picking a difficulty opens a 4-step setup (progress chips top left; True End条件 top right):
 
+Steps 1–3 also show the **チャレンジPアイテム** panel under the stats (「通常・SPレッスン上限 合計 +N」, slots 1 2 3); step 4 shows it read-only (「未設定」). Its picker lists items by effect lines only; the name shows in the detail panel once a row is tapped (docs/architecture.md, Slot 20 writer).
+
 1. **アイドル選択**: a carousel of produce idol cards (each with plan, unique card, stats Vo/Da/Vi
    with growth %, stamina, おすすめ効果), filters プラン / 特訓段階 / sort, 一覧, Pアイドル設定.
    次へ (270,818).
