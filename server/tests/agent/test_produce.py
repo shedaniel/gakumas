@@ -540,6 +540,13 @@ def test_produce_play_live_mode_executes_guarded_taps_and_battle_handoff(tmp_pat
 
     monkeypatch.setattr(produce, "_run_battle_handoff", fake_battle)
 
+    # Exercise the take path independently of the solver's tie-break on this sparse deck.
+    def take(cfg, offers, **kwargs):
+        assert offers == ["ブーストエキス"] and kwargs["allow_skip"]
+        return [produce.produce_pick.DrinkPickEval(offers[0], 101, 1, .75, .2, resulting_drinks=(offers[0],))]
+
+    monkeypatch.setattr(produce.produce_pick, "rank_drink_picks", take)
+
     screens = [
         _view(
             _el("text", "中間試験まであと3週", 0.05, 0.04),
@@ -922,7 +929,10 @@ def test_step2_support_empty_rental_slot_opens_rental_picker_before_next():
     assert rep_filled["screen"] == "setup_wizard"
     assert rep_filled["recommendation"]["action"] == "setup_next"
     assert rep_filled["planned_tap"]["label"] == "次へ"
-    assert rep_filled["planned_tap"]["point"] == list(produce.SETUP_NEXT_POINT)
+    # The preview proposes the gap between the two visible controls.
+    assert rep_filled["planned_tap"]["point"][0] == pytest.approx((.033 + .259 + .709) / 2)
+    assert asyncio.run(produce._scout_live_scene(object(), filled_step2, produce.ProduceState(run_id="support"),
+                                                4, guard))["planned_tap"] is None
     assert guard.check_tap(filled_step2, rep_filled["planned_tap"]["label"], rep_filled["planned_tap"]["reason"])["decision"] == "allow"
 
     # Step 3 memory with an empty `レンタルのみ` slot also opens the rental picker first.
@@ -1254,8 +1264,9 @@ def test_setup_preset_cycling_advances_past_6_presets_without_repeat_loop(tmp_pa
     assert tap_labels[11] == "次へ"
     assert len(r.drags) == 10
     assert all(
-        start == produce.SETUP_PRESET_SWIPE_START and end == produce.SETUP_PRESET_SWIPE_END
-        for _lbl, _why, start, end in r.drags
+        (start, end) == produce._preset_swipe(_step2_frame(1, mismatch=True, ts=1), False, prev=False)
+        if i < 6 else (start, end) == produce._preset_swipe(_step3_frame(1, mismatch=True, ts=1), True, prev=False)
+        for i, (_lbl, _why, start, end) in enumerate(r.drags)
     )
 
 
@@ -2016,14 +2027,14 @@ def test_post_midterm_pitem_3pick_unselected_and_selected_and_headerless_pickers
     assert rep_ts["screen"] == "drink_pick"
     assert rep_ts["planned_tap"]["label"] == "受け取る"
 
-    # Live `produce_play` across unselected -> selected P-item taps slot 1 then `受け取る` without adding to `state.drinks`.
+    # A picker without an observed slot gets no tap. A subsequent visible confirmation can proceed.
     r = FakeProduceRun(
         [pitem_unselected, pitem_selected],
         args={"dry_run": "0", "plan": "センス", "max_steps": "2"},
         data_dir=tmp_path,
     )
     asyncio.run(produce.produce_play(r))
-    assert [lbl for lbl, _, _ in r.taps] == ["Pアイテム選択", "受け取る"]
+    assert [lbl for lbl, _, _ in r.taps] == ["受け取る"]
     saved = json.loads(next((tmp_path / "produce" / "runs").glob("*.json")).read_text(encoding="utf-8"))
     assert saved["drinks"] == []
 
@@ -2625,9 +2636,8 @@ def test_in_produce_heal_transition_waits_while_non_hud_unknown_stops(tmp_path: 
     )
     summary_heal = asyncio.run(produce.produce_play(r_heal))
     assert "produce complete: rank S, score 16,000" in summary_heal
-    assert [t[0] for t in r_heal.taps] == ["アニメーションスキップ"] * 5 + ["SPボーカルレッスン", "完了"]
-    assert all(t[2] == produce.ANIMATION_SKIP_POINT for t in r_heal.taps[:5])
-    assert sleeps == [produce.ANIMATION_SKIP_SLEEP_S] * 5
+    assert [t[0] for t in r_heal.taps] == ["SPボーカルレッスン", "完了"]
+    assert sleeps == [produce.UNKNOWN_RETRY_SLEEP_S] * 5
 
     # 2. Genuinely stuck non-HUD unknown screen stops safely after 4 retries with UNKNOWN_RETRY_SLEEP_S pauses.
     sleeps.clear()
@@ -2648,8 +2658,7 @@ def test_in_produce_heal_transition_waits_while_non_hud_unknown_stops(tmp_path: 
     saved_stuck = json.loads(next((tmp_path / "stuck_non_hud" / "produce" / "runs").glob("*.json")).read_text(encoding="utf-8"))
     assert saved_stuck["status"] == "stopped"
 
-    # 3. Permanently stuck static HUD transition caps animation-skip taps at ANIMATION_SKIP_MAX_STREAK
-    #    (using HUD_SAFE_TAP_POINT once static) and still stops safely at UNKNOWN_HUD_MAX_RETRIES (10).
+    # 3. A static HUD without controls receives no taps.
     sleeps.clear()
     r_stuck_hud = FakeProduceRun(
         [heal_frames[0]],
@@ -2658,13 +2667,8 @@ def test_in_produce_heal_transition_waits_while_non_hud_unknown_stops(tmp_path: 
     )
     summary_stuck_hud = asyncio.run(produce.produce_play(r_stuck_hud))
     assert summary_stuck_hud == f"stopped safely on unknown screen after {produce.UNKNOWN_HUD_MAX_RETRIES} step(s)"
-    assert len(r_stuck_hud.taps) == produce.ANIMATION_SKIP_MAX_STREAK
-    assert r_stuck_hud.taps[0][2] == produce.ANIMATION_SKIP_POINT
-    assert produce.HUD_SAFE_TAP_POINT in [t[2] for t in r_stuck_hud.taps]
-    assert sleeps == (
-        [produce.ANIMATION_SKIP_SLEEP_S] * produce.ANIMATION_SKIP_MAX_STREAK
-        + [produce.UNKNOWN_RETRY_SLEEP_S] * (produce.UNKNOWN_HUD_MAX_RETRIES - 1 - produce.ANIMATION_SKIP_MAX_STREAK)
-    )
+    assert r_stuck_hud.taps == []
+    assert sleeps == [produce.UNKNOWN_RETRY_SLEEP_S] * (produce.UNKNOWN_HUD_MAX_RETRIES - 1)
 
 
 def test_pdrink_overflow_modal_and_post_lesson_stat_transition(tmp_path: Path):
@@ -2788,10 +2792,7 @@ def test_katsudo_shikyu_and_sashiire_reward_tap_screen_and_overlay_guards(tmp_pa
     rep = produce.scout_scene(katsudo_view, guard=guard)
     assert rep["screen"] == "popup_reward"
     assert rep["screen_info"]["cues"] == ["活動支給"]
-    assert rep["planned_tap"] is not None
-    assert rep["planned_tap"]["label"] == "活動支給"
-    assert rep["planned_tap"]["point"] == list(produce.HUD_SAFE_TAP_POINT)
-    assert guard.check_tap(katsudo_view, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+    assert rep["planned_tap"] is None
 
     # 2. `差し入れ` variant with standard `審査基準` + stamina HUD.
     sashiire_view = _view(
@@ -2804,8 +2805,7 @@ def test_katsudo_shikyu_and_sashiire_reward_tap_screen_and_overlay_guards(tmp_pa
     rep_s = produce.scout_scene(sashiire_view, guard=guard)
     assert rep_s["screen"] == "popup_reward"
     assert rep_s["screen_info"]["cues"] == ["差し入れ"]
-    assert rep_s["planned_tap"]["point"] == list(produce.HUD_SAFE_TAP_POINT)
-    assert guard.check_tap(sashiire_view, rep_s["planned_tap"]["label"], rep_s["planned_tap"]["reason"])["decision"] == "allow"
+    assert rep_s["planned_tap"] is None
 
     # 3. Overlay picker opened FROM `活動支給` must NOT be misclassified as `popup_reward`.
     katsudo_drink_picker = _view(
@@ -2837,13 +2837,12 @@ def test_katsudo_shikyu_and_sashiire_reward_tap_screen_and_overlay_guards(tmp_pa
         data_dir=tmp_path / "katsudo_loop",
     )
     summary_loop = asyncio.run(produce.produce_play(r_loop))
-    assert "stopped safely on repeated screen loop" in summary_loop
-    assert len(r_loop.taps) == 3
-    assert all(t[2] == produce.HUD_SAFE_TAP_POINT for t in r_loop.taps)
+    assert "stopped safely" in summary_loop
+    assert r_loop.taps == []
 
 
 def test_static_in_produce_hud_tap_to_advance_and_loop_breaker(tmp_path: Path, monkeypatch):
-    """Static in-produce HUD screens tap safely at (0.50, 0.72) after >=4 static checks, guarded by ProduceGuard."""
+    """Static HUD content never supplies a skip target."""
     sleeps: list[float] = []
 
     async def fake_sleep(secs: float) -> None:
@@ -2869,7 +2868,7 @@ def test_static_in_produce_hud_tap_to_advance_and_loop_breaker(tmp_path: Path, m
         ts=205.0,
     )
 
-    # 1. Safe HUD frames tap ANIMATION_SKIP_POINT first, switching to HUD_SAFE_TAP_POINT at static streak 4.
+    # 1. Only the resulting 完了 control gets tapped.
     r_adv = FakeProduceRun(
         [static_banner, static_banner, static_banner, static_banner, result_view],
         args={"dry_run": "0", "max_steps": "15"},
@@ -2877,13 +2876,10 @@ def test_static_in_produce_hud_tap_to_advance_and_loop_breaker(tmp_path: Path, m
     )
     summary = asyncio.run(produce.produce_play(r_adv))
     assert "produce complete: rank S, score 17,200" in summary
-    assert len(r_adv.taps) == 5
-    assert all(t == ("アニメーションスキップ", "skip in-produce transition animation", produce.ANIMATION_SKIP_POINT) for t in r_adv.taps[:3])
-    assert r_adv.taps[3] == ("次へ", "advance static in-produce HUD screen", produce.HUD_SAFE_TAP_POINT)
-    assert r_adv.taps[4][0] == "完了"
+    assert [t[0] for t in r_adv.taps] == ["完了"]
     saved = json.loads(next((tmp_path / "static_hud_advance" / "produce" / "runs").glob("*.json")).read_text(encoding="utf-8"))
     assert saved["status"] == "done"
-    assert len(saved["guard_audit"]) == 5
+    assert len(saved["guard_audit"]) == 1
     assert all(a["decision"] == "allow" for a in saved["guard_audit"])
 
     # 2. Static HUD frame containing a modal `dialog` must NOT perform any skip/fallback tap.
@@ -2914,8 +2910,7 @@ def test_static_in_produce_hud_tap_to_advance_and_loop_breaker(tmp_path: Path, m
     )
     summary_stuck = asyncio.run(produce.produce_play(r_stuck))
     assert summary_stuck == f"stopped safely on unknown screen after {produce.UNKNOWN_HUD_MAX_RETRIES} step(s)"
-    assert len(r_stuck.taps) == produce.ANIMATION_SKIP_MAX_STREAK
-    assert all(t[2] in (produce.ANIMATION_SKIP_POINT, produce.HUD_SAFE_TAP_POINT) for t in r_stuck.taps)
+    assert r_stuck.taps == []
     saved_stuck = json.loads(next((tmp_path / "static_hud_stuck" / "produce" / "runs").glob("*.json")).read_text(encoding="utf-8"))
     assert saved_stuck["status"] == "stopped"
     assert all(a["decision"] == "allow" for a in saved_stuck["guard_audit"])
@@ -3016,7 +3011,7 @@ def test_pdrink_overflow_checkbox_x_and_picker_warning_pill():
     assert rep_detail["planned_tap"]["label"] == "閉じる"
 
 
-def test_pdrink_3pick_full_and_two_step_confirm_no_preview_retap(tmp_path: Path):
+def test_pdrink_3pick_full_and_two_step_confirm_no_preview_retap(tmp_path: Path, monkeypatch):
     """Regression for live `47_pdrink_3pick_full.jpg` and 2-step `受け取るPドリンク` picker:
 
     1. When `[✓] 受け取らない` is checked on `47_pdrink_3pick_full.jpg`, two `受け取らない`
@@ -3062,7 +3057,14 @@ def test_pdrink_3pick_full_and_two_step_confirm_no_preview_retap(tmp_path: Path)
         max_stamina=40,
         drinks=["アイスコーヒー", "初星ホエイプロテイン", "初星ホエイプロテイン"],
     )
-    rep_skip = produce.scout_scene(full_47_remote, st_full_strong, deals=32, guard=guard)
+    # Keep the skip-confirmation check independent of which replacement wins a fresh simulation.
+    def skip(cfg, offers, **kwargs):
+        assert len(offers) == 3 and kwargs["allow_skip"] and len(cfg["drinks"]) == 3
+        return [produce.produce_pick.DrinkPickEval(None, 100, 0, .5, 0, resulting_drinks=tuple(cfg["drinks"]))]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(produce.produce_pick, "rank_drink_picks", skip)
+        rep_skip = produce.scout_scene(full_47_remote, st_full_strong, deals=32, guard=guard)
     assert rep_skip["screen"] == "drink_pick"
     assert rep_skip["recommendation"]["action"] == "confirm_skip_drink"
     assert rep_skip["planned_tap"] is not None
@@ -3559,7 +3561,7 @@ def test_final_exam_fail_ranking_advances_next_never_retry_or_rank_row(tmp_path:
         ts=502.0,
     )
     run = FakeProduceRun(
-        [fail_ranking_no_next, result_view],
+        [fail_ranking_no_next, fail_ranking_with_next, result_view],
         args={"dry_run": "0", "max_steps": "5"},
         data_dir=tmp_path / "fail_exam_to_result",
     )
@@ -4752,7 +4754,7 @@ def test_live_produce_complete_screen_classified_as_result_and_taps_next_fallbac
         ts=3105.0,
     )
     run = FakeProduceRun(
-        [live_complete, lobby_after],
+        [live_complete, _view(*live_complete.elements, _el("button", "次へ", .2, .83, .34, .08, state="primary")), lobby_after],
         args={"dry_run": "0", "max_steps": "10"},
         data_dir=tmp_path / "live_complete_to_lobby",
     )
@@ -4760,7 +4762,7 @@ def test_live_produce_complete_screen_classified_as_result_and_taps_next_fallbac
     assert "produce complete" in summary
     assert len(run.taps) == 1
     assert run.taps[0][0] == "次へ"
-    assert list(run.taps[0][2]) == pytest.approx(list(produce.PRODUCE_COMPLETE_NEXT_POINT), abs=1e-4)
+    assert list(run.taps[0][2]) == pytest.approx([.37, .87])
 
     saved = json.loads(next((tmp_path / "live_complete_to_lobby" / "produce" / "runs").glob("*.json")).read_text())
     assert saved["status"] == "done"
@@ -5636,11 +5638,7 @@ def test_week5_katsudo_shikyu_gift_box_taps_center_banner_not_header():
     )
     rep_fb = produce.scout_scene(no_banner_view, guard=guard)
     assert rep_fb["screen"] == "popup_reward"
-    assert rep_fb["planned_tap"] is not None
-    assert rep_fb["planned_tap"]["point"][1] >= 0.15
-    el_fb = produce._el_for_planned_tap(no_banner_view, rep_fb["planned_tap"])
-    assert el_fb.centre[1] >= 0.15
-    assert guard.check_tap(no_banner_view, rep_fb["planned_tap"]["label"], rep_fb["planned_tap"]["reason"])["decision"] == "allow"
+    assert rep_fb["planned_tap"] is None
 
 
 def test_live_tokubetsu_shido_exit_confirm_modal_taps_shuryo_suru():
@@ -6236,10 +6234,10 @@ def test_animation_skip_tap_policy_guard_and_blocked_frames(tmp_path: Path, monk
         _el("text", "24/36", 0.45, 0.04),
         ts=100.0,
     )
-    assert produce._can_animation_skip(safe_hud, danger=guard.classify(safe_hud), post_produce=False) is True
+    assert produce._animation_control(safe_hud, danger=guard.classify(safe_hud), post_produce=False) is None
 
     # Never fires when post_produce=True (e.g. ending concert MV / save screens).
-    assert produce._can_animation_skip(safe_hud, danger=guard.classify(safe_hud), post_produce=True) is False
+    assert produce._animation_control(safe_hud, danger=guard.classify(safe_hud), post_produce=True) is None
 
     # Never fires on empty, loading, connecting, downloading, dialog, danger, or system interrupt frames.
     blocked_views = [
@@ -6256,15 +6254,18 @@ def test_animation_skip_tap_policy_guard_and_blocked_frames(tmp_path: Path, monk
         _view(_el("text", "無償ジュエルを50消費", 0.20, 0.45), _el("text", "24/36", 0.45, 0.04), ts=111.0),
     ]
     for bv in blocked_views:
-        assert produce._can_animation_skip(bv, danger=guard.classify(bv), post_produce=False) is False
+        assert produce._animation_control(bv, danger=guard.classify(bv), post_produce=False) is None
 
-    # End-to-end check: consecutive skip taps are capped at ANIMATION_SKIP_MAX_STREAK and audited.
+    # An explicit enabled button can be used. A plain HUD cannot.
+    control = _el("button", "演出スキップ", .21, .34, .23, .09, state="secondary")
+    visible = _view(*safe_hud.elements, control)
+    assert produce._animation_control(visible, danger=guard.classify(visible), post_produce=False) is control
     r_cap = FakeProduceRun([safe_hud], args={"dry_run": "0", "max_steps": "20"}, data_dir=tmp_path / "cap")
     summary = asyncio.run(produce.produce_play(r_cap))
     assert summary == f"stopped safely on unknown screen after {produce.UNKNOWN_HUD_MAX_RETRIES} step(s)"
-    assert len(r_cap.taps) == produce.ANIMATION_SKIP_MAX_STREAK
+    assert not r_cap.taps
     saved = json.loads(next((tmp_path / "cap" / "produce" / "runs").glob("*.json")).read_text(encoding="utf-8"))
-    assert len(saved["guard_audit"]) == produce.ANIMATION_SKIP_MAX_STREAK
+    assert not saved["guard_audit"]
     assert all(a["decision"] == "allow" for a in saved["guard_audit"])
 
 
@@ -6471,7 +6472,7 @@ def test_android_status_bar_pill_and_notebook_transition_do_not_trip_unknown_str
     ]
     for lv in loading_views:
         assert produce._is_loading_or_transition_scene(lv) is True
-        assert produce._can_animation_skip(lv, danger=guard.classify(lv), post_produce=False) is False
+        assert produce._animation_control(lv, danger=guard.classify(lv), post_produce=False) is None
 
     # 2. Exact live 4-frame sequence (steps 57-60: `96% | rotebook`, `96% | notebook`, `96%`, `967%`)
     #    followed by two more fade frames and then a normal result screen must NOT stop on unknown_streak.
@@ -6651,10 +6652,7 @@ def test_katsudo_shikyu_and_sashiire_sequential_gifts_do_not_false_loop(tmp_path
     )
     summary_k = asyncio.run(produce.produce_play(r_katsudo))
     assert "repeated screen loop" not in summary_k
-    assert len(r_katsudo.taps) == 7
-    assert r_katsudo.taps[0][0] == "活動支給"
-    assert r_katsudo.taps[3][0] == "Pドリンク獲得"
-    assert r_katsudo.taps[5][0] == "スキルカード獲得"
+    assert [label for label, _, _ in r_katsudo.taps] == ["Pドリンク獲得", "スキルカード獲得", "受け取る"]
 
     # 2. Same sequential gift progression on `差し入れ` (stamina + P-points + drink + card).
     sashiire_seq = [
@@ -6703,7 +6701,7 @@ def test_katsudo_shikyu_and_sashiire_sequential_gifts_do_not_false_loop(tmp_path
     )
     summary_s = asyncio.run(produce.produce_play(r_sashiire))
     assert "repeated screen loop" not in summary_s
-    assert len(r_sashiire.taps) == 5
+    assert [label for label, _, _ in r_sashiire.taps] == ["Pドリンク獲得", "スキルカード獲得"]
 
     # 3. Truly stuck `活動支給` / `差し入れ` with noisy chrome flicker (`審査基準`/`審查基准`, `menu`, `+`, `95%`/`94%`)
     #    MUST STILL stop safely after 3 taps on the 4th unchanged observation.
@@ -6729,8 +6727,8 @@ def test_katsudo_shikyu_and_sashiire_sequential_gifts_do_not_false_loop(tmp_path
         data_dir=tmp_path / "sashiire_stuck_flicker",
     )
     summary_stuck = asyncio.run(produce.produce_play(r_stuck_flicker))
-    assert "stopped safely on repeated screen loop" in summary_stuck
-    assert len(r_stuck_flicker.taps) == 3
+    assert "stopped safely" in summary_stuck
+    assert not r_stuck_flicker.taps
 
     # 4. Hard cap (`SUPPLY_GIFT_MAX_STREAK`): even if P-points OCR mutates every single frame on a
     #    stuck supply-gift screen, `produce_play` stops safely at `SUPPLY_GIFT_MAX_STREAK` taps.
@@ -6740,6 +6738,7 @@ def test_katsudo_shikyu_and_sashiire_sequential_gifts_do_not_false_loop(tmp_path
             _el("text", "活動支給", 0.11, 0.08, 0.12, 0.02),
             _el("text", "28/36", 0.45, 0.085, 0.14, 0.03),
             _el("text", str(180 + i), 0.51, 0.118, 0.12, 0.03),
+            _el("text", "Pドリンク獲得", 0.31, 0.55, 0.38, 0.04),
             ts=400.0 + i,
         )
         for i in range(produce.SUPPLY_GIFT_MAX_STREAK + 4)
@@ -7010,6 +7009,8 @@ def test_memory_generate_tight_ocr_box_also_clears_coloros_dead_band():
 def _step1_idol_view(card_bracket: str, char_name: str, *, ts: float = 1.0) -> View:
     """Build a realistic `step1_idol` view matching `03_idol_select.jpg` header & chrome."""
     els = [
+        _el("button", "次のアイドル", .71, .605, .16, .09, state="secondary"),
+        _el("button", "前のアイドル", .07, .61, .18, .1, state="secondary"),
         _el("text", "1.アイドル選択", 0.028, 0.027, 0.198, 0.021),
         _el("text", "2", 0.27, 0.027, 0.03, 0.021),
         _el("text", "3", 0.33, 0.027, 0.03, 0.021),
@@ -7187,6 +7188,8 @@ def _android_step1_idol_view(
 ) -> View:
     """Build a real Android `540x960` SafeArea-shifted `1. アイドル選択` OCR snapshot."""
     els = [
+        _el("button", "次のアイドル", .71, .605, .16, .09, state="secondary"),
+        _el("button", "前のアイドル", .07, .61, .18, .1, state="secondary"),
         _el("button", "1.アイドル選択", 0.0, 0.0708, 0.2537, 0.0312, state="secondary"),
         _el("button", "2", 0.2426, 0.0708, 0.063, 0.0323, state="dim"),
         _el("button", "3", 0.2981, 0.0708, 0.0593, 0.0323, state="dim"),
@@ -7281,8 +7284,8 @@ def test_step1_idol_linear_carousel_reverses_at_right_end_and_stops_at_left_end(
         "前のアイドル",
         "次へ",
     ]
-    assert r.taps[0][2] == produce.STEP1_NEXT_IDOL_POINT
-    assert r.taps[1][2] == produce.STEP1_PREV_IDOL_POINT
+    assert r.taps[0][2] == pytest.approx((.79, .65))
+    assert r.taps[1][2] == pytest.approx((.16, .66))
 
     # Linear carousel where target is absent: reverses at right end, stops safely at left end.
     absent_scenes = [
@@ -7476,7 +7479,8 @@ def test_to_state_cfg_sparse_resume_uses_only_this_runs_valid_stats():
     cfg = st.to_state_cfg()
     assert cfg["stats"] == {"vo": 1361, "da": 928, "vi": 100}
     assert cfg["stamina"] == 33 and cfg["max_stamina"] == 45
-    assert cfg["challenge_items"] == ["ガラスはつみ（橙）"]
+    assert "ガラスはつみ（橙）" in cfg["items"]
+    assert cfg["challenge_items"] == []  # ordinary midterm reward
     assert st.stats == {"vo": 1361, "da": 3186}
     st.difficulty = "pro"
     assert st.to_state_cfg()["challenge_items"] == []
@@ -8503,3 +8507,31 @@ def test_lesson_intro_corrects_stale_week_and_sp_without_double_counting(monkeyp
     assert st.week == 13 and "tier" not in st.last_battle_spec
     assert st.last_battle_spec["drink_exam_cfg"]["week"] == 0
     assert st.last_battle_spec["drink_exam_cfg"]["exam_kind"] == "final"
+
+
+def test_drink_ranker_prefers_skip_on_exact_tie():
+    # No attack can use the boost. Equal coupled scores retain the inventory.
+    state = produce.ProduceState(run_id="tie", week=7, stamina=35, max_stamina=40, deck=["眠気"] * 8)
+    ranked = produce.produce_pick.rank_drink_picks(state.to_state_cfg(), ["ブーストエキス"], deals=8)
+    assert [r.candidate for r in ranked] == [None, "ブーストエキス"]
+    assert ranked[0].mean_score == ranked[1].mean_score
+    assert ranked[1].delta_vs_base == ranked[1].se == 0
+
+
+def test_drink_ranker_scores_each_distinct_replacement_in_full_inventory():
+    held = ["アイスコーヒー", "初星ホエイプロテイン", "初星ホエイプロテイン"]
+    state = produce.ProduceState(run_id="full", week=1, plan="センス", stamina=30, max_stamina=40, drinks=held)
+    offers = ["厳選初星マキアート", "アイスコーヒー", "初星ホエイプロテイン"]
+    ranked = produce.produce_pick.rank_drink_picks(state.to_state_cfg(), offers, deals=32)
+    skip = next(r for r in ranked if r.candidate is None)
+    assert len(ranked) == 5
+    assert len({tuple(sorted(r.resulting_drinks)) for r in ranked}) == 5
+    assert [r.delta_vs_base for r in ranked] == sorted((r.delta_vs_base for r in ranked), reverse=True)
+    assert ranked[0].mean_score >= skip.mean_score
+    for pick in ranked:
+        assert pick.delta_vs_base == pytest.approx(pick.mean_score - skip.mean_score)
+        expected = held.copy()
+        if pick.candidate is not None:
+            assert held[pick.replace_slot] == pick.replaced
+            expected[pick.replace_slot] = pick.candidate
+        assert list(pick.resulting_drinks) == expected

@@ -75,3 +75,22 @@ def test_verification_only_resume_links_only_to_confirmed_matching_lesson(tmp_pa
     failed.history.insert(0, {"screen": "lobby"})
     produce.save_run(tmp_path, failed)
     assert not produce._resume_stopped_lesson(tmp_path, st, "failed")
+
+
+def test_resume_after_verified_stat_gain_matches_multiple_totals(tmp_path):
+    prior = _prior(tmp_path)
+    prior.stats = {"vo": 469, "da": 190, "vi": 346}
+    prior.history.append({"screen": "unknown"})
+    produce.save_run(tmp_path, prior)
+    state = produce.ProduceState(run_id="next", idol=prior.idol, dry_run=False)
+    lines = [
+        _el("text", "县Vo.が64上昇した!", .17, .74),
+        _el("text", "Da.が66上昇した!", .27, .81),
+        _el("text", "Vi.が165上昇した!", .17, .86),
+        _el("text", "533", .17, .44),
+    ]
+    assert not produce._resume_stopped_lesson(tmp_path, state, prior.run_id, reward=_view(*lines))
+    view = _view(*lines, _el("text", "511", .75, .44))
+    assert produce._resume_stopped_lesson(tmp_path, state, prior.run_id, reward=view)
+    assert state.week == 4 and state.resume_lesson is None and state.stamina == prior.stamina
+    assert produce.scout_scene(view, state)["planned_tap"]["point"] == list(lines[1].centre)

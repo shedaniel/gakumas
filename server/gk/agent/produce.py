@@ -183,12 +183,6 @@ MEMORY_GENERATE_RETRY_HOLD_S: float = 0.50
 # while staying comfortably inside the button on both DMM PC and Android.
 COLOROS_HOMEGESTURE_DEAD_BAND_Y: tuple[float, float] = (0.744, 0.782)
 POPUP_DISMISS_POINT: tuple[float, float] = (0.50, 0.81)
-# Safe center-lower tap point for `活動支給` / `差し入れ` gift boxes & static in-produce HUD cutscenes
-# (confirmed from live `45_week13_katsudo_shikyu.jpg`: clears top HUD y<0.13 and bottom bar y>0.90).
-HUD_SAFE_TAP_POINT: tuple[float, float] = (0.50, 0.72)
-# Safe upper-center dead-zone for skipping in-produce transition animations (above schedule/event/choice
-# cards y>=0.45 and below top HUD counters y<0.13); always gated through `ProduceGuard.check_tap`.
-ANIMATION_SKIP_POINT: tuple[float, float] = (0.50, 0.28)
 PICK_SLOT_2_POINTS: tuple[tuple[float, float], ...] = ((0.404, 0.688), (0.596, 0.688))
 PICK_SLOT_3_POINTS: tuple[tuple[float, float], ...] = ((0.308, 0.688), (0.500, 0.688), (0.692, 0.688))
 
@@ -3549,9 +3543,71 @@ def _schedule_badge(v: View) -> El | None:
     return badges[0] if len(badges) == 1 else None
 
 
+def _anchored_tap(v: View, tap: Mapping[str, Any]) -> bool:
+    """Check the planned label and every tap endpoint against the current scene."""
+    label = _clean(str(tap.get("label") or ""))
+    point = tap.get("point")
+    if not label or not point or tap.get("drag_to"):
+        return False
+    for e in v.elements:
+        if e.state == "dim" or not e.text or _clean(e.text) != label:
+            continue
+        # A real generated-memory button can have an interior alternate target.
+        if _is_result_generate_label(label):
+            x, y, w, h = e.box
+            if all(x <= px <= x + w and y <= py <= y + h for px, py in (point, tap.get("retry_point", point))):
+                return True
+        if all(abs(a - b) < 0.001 for a, b in zip(point, e.centre, strict=True)) and "retry_point" not in tap:
+            return True
+    return False
+
+
+def _reward_line(v: View, report: Mapping[str, Any]) -> El | None:
+    """Only a positive, visible reward message can replace a missing advance button."""
+    if v.dialog or any(e.kind == "button" and e.state == "primary" for e in v.elements):
+        return None
+    labels = [report["parsed"].get(k) for k in ("item", "acquired_card")]
+    for e in v.elements:
+        if e.kind not in ("text", "button") or e.state == "dim":
+            continue
+        text = _clean(e.text)
+        if (any(word in text for word in ("獲得しました", "にチェンジ", "を強化しました", "獲得Pポイント",
+                                          "が上昇しました", "上昇した!"))
+                or any(name and _clean(name) == text for name in labels)):
+            return e
+    return None
+
+
 async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, guard: ProduceGuard) -> dict[str, Any]:
     report = scout_scene(v, state, deals=deals, guard=guard)
     if (report["recommendation"] or {}).get("kind") != "locate_selected":
+        # Offline planners also describe legacy guessed targets. No guessed point
+        # can become a tap in either live procedure, even on a known screen.
+        tap = report.get("planned_tap")
+        rec = report.get("recommendation") or {}
+        if tap and report["screen"] == "setup_wizard":
+            action = rec.get("action")
+            if action in ("next_setup_preset", "prev_setup_preset"):
+                swipe = _preset_swipe(v, rec.get("step") == "step3_memory", prev=action == "prev_setup_preset")
+                if swipe is not None:
+                    tap.update(point=list(swipe[0]), drag_to=list(swipe[1]))
+                    return report
+            if action in ("next_idol", "prev_idol"):
+                arrows = [e for e in v.elements if e.kind == "button" and e.state != "dim"
+                          and _clean(e.text) == _clean(tap["label"])]
+                if len(arrows) == 1:
+                    tap["point"] = list(arrows[0].centre)
+        if tap is not None and not _anchored_tap(v, tap):
+            report["planned_tap"] = None
+            report["target_unreadable"] = True
+            if report["screen"] == "result":
+                report["recommendation"] = {**rec, "action": "wait_result", "reason": "await visible result control"}
+            if report["screen"] == "popup_reward":
+                line = _reward_line(v, report)
+                if line is not None:
+                    report["planned_tap"] = {"label": line.text, "point": list(line.centre),
+                                             "reason": "advance via visible reward message"}
+                    report.pop("target_unreadable")
         return report
     badge = _schedule_badge(v)
     if badge is not None and hasattr(r, "frame"):
@@ -4485,11 +4541,7 @@ def scout_scene(
                     "reason": f"open {cue} gift/reward",
                 }
                 return result
-            result["planned_tap"] = {
-                "label": cue,
-                "point": list(HUD_SAFE_TAP_POINT),
-                "reason": f"open {cue} gift/reward",
-            }
+            # The title alone does not locate a gift box.
             return result
         if info.supply_gift_target is not None and info.supply_gift_target.centre[1] >= 0.15:
             gift_el = info.supply_gift_target
@@ -4505,6 +4557,13 @@ def scout_scene(
                 "point": list(tap_next_el.centre),
                 "reason": f"advance popup ({cue})",
             }
+            return result
+        if "stat_gain" in info.cues:
+            lines = [e for e in v.elements if e.kind in ("button", "text") and "上昇した" in _clean(e.text)]
+            if lines:
+                line = sorted(lines, key=lambda e: e.centre[1])[len(lines) // 2]
+                result["planned_tap"] = {"label": line.text, "point": list(line.centre),
+                                         "reason": "dismiss observed stat gain banner"}
             return result
         if is_post_produce_or_judgement:
             banner_btn_words = ("次へ", "閉じる", "OK", "完了", "終了")
@@ -5910,7 +5969,7 @@ def _resume_challenge(data_dir: Path, state: ProduceState, screen: str) -> str |
     return previous.run_id
 
 
-def _resume_stopped_lesson(data_dir: Path, state: ProduceState, run_id: str) -> bool:
+def _resume_stopped_lesson(data_dir: Path, state: ProduceState, run_id: str, *, reward: View | None = None) -> bool:
     """Restore map context from the explicitly named last interrupted lesson. Never reuse tap plans."""
     if not state.idol or Path(run_id).name != run_id:
         return False
@@ -5919,6 +5978,19 @@ def _resume_stopped_lesson(data_dir: Path, state: ProduceState, run_id: str) -> 
         return False
     previous = ProduceState.from_dict(json.loads(recent[0].read_text()))
     spec = previous.last_battle_spec or {}
+    if reward is not None:
+        # Match the displayed post-lesson totals against the saved pre-lesson stats.
+        numbers = {_clean(e.text) for e in reward.elements}
+        matching = set()
+        for text in numbers:
+            if match := re.search(r"(Vo|Da|Vi)\.?が(\d+)上昇した", text, re.IGNORECASE):
+                key = match[1].lower()
+                if str(previous.stats.get(key, 0) + int(match[2])) in numbers:
+                    matching.add(key)
+        if len(matching) < 2 or previous.status != "stopped":
+            return False
+        while previous.history and previous.history[-1]["screen"] == "unknown":
+            previous.history.pop()
     # A failed verification on entry creates a segment with just the handoff.
     # Follow only consecutive matching segments back to an actual confirmed lesson.
     for i, path in enumerate(recent):
@@ -5942,6 +6014,9 @@ def _resume_stopped_lesson(data_dir: Path, state: ProduceState, run_id: str) -> 
     for key in ("week", "weeks_to_exam", "weeks_remaining", "stats", "max_stamina", "p_points", "deck",
                 "setup_challenge_equipped", "challenge_triggers", "school_weeks", "custom_cards", "rest_weeks", "items"):
         setattr(state, key, getattr(previous, key))
+    if reward is not None:
+        state.stamina, state.drinks = previous.stamina, previous.drinks
+        return True
     state.resume_lesson = {**pending[1], "lesson_limit_up": spec.get("lesson_limit_up", 0),
                            "sp": bool(spec.get("sp") or pending[1].get("sp"))}
     return True
@@ -6355,7 +6430,6 @@ UNKNOWN_LOADING_RETRY_SLEEP_S = 0.55
 UNKNOWN_LOADING_MAX_RETRIES = 85  # ~46.75s >= 45s loading budget
 UNKNOWN_POST_PRODUCE_LOADING_MAX_RETRIES = 240  # ~132s >= 130s ending concert MV budget
 UNKNOWN_HUD_MAX_RETRIES = 10
-UNKNOWN_HUD_STATIC_TAP_STREAK = 4
 ANIMATION_SKIP_MAX_STREAK = 6
 ANIMATION_SKIP_SLEEP_S = 0.40
 UNKNOWN_STRICT_MAX_RETRIES = 4
@@ -6541,19 +6615,14 @@ def _has_system_interrupt_text(v: View) -> bool:
     )
 
 
-def _can_animation_skip(v: View, *, danger: DangerReport, post_produce: bool) -> bool:
-    """Return True only when an `unknown` HUD transition frame is safe to skip via `ANIMATION_SKIP_POINT`."""
-    if post_produce:
-        return False
-    if danger.dangerous or danger.matches:
-        return False
-    if not v.elements:
-        return False
-    if any(e.kind == "dialog" for e in v.elements):
-        return False
-    if _has_loading_text(v) or _has_system_interrupt_text(v) or _is_loading_or_transition_scene(v):
-        return False
-    return _is_produce_hud_transition(v)
+def _animation_control(v: View, *, danger: DangerReport, post_produce: bool) -> El | None:
+    """An unknown transition may advance only through a single explicit enabled skip control."""
+    if (post_produce or danger.dangerous or danger.matches or v.dialog or _has_loading_text(v)
+            or _has_system_interrupt_text(v) or not _is_produce_hud_transition(v)):
+        return None
+    controls = [e for e in v.elements if e.kind == "button" and e.state != "dim"
+                and _clean(e.text) in ("演出スキップ", "アニメーションスキップ")]
+    return controls[0] if len(controls) == 1 else None
 
 
 def _post_tap_settle_s(
@@ -6836,13 +6905,14 @@ async def produce_play(r: Run) -> str:
     )
     data_dir = _data_dir_for(r)
     resume_id = str(r.args.get("resume_lesson", "") or "").strip()
-    if resume_id and not _resume_stopped_lesson(data_dir, state, resume_id):
-        return "stopped safely: expected the latest stopped lesson for this idol and plan"
     if resume_id:
         first_view = await r.scene(what="verify interrupted lesson")
-        if (inspect_produce_screen(first_view, guard=guard).kind != "lesson_or_exam"
-                or not _parse_battle_mode(first_view, state)[0]):
+        first_info = inspect_produce_screen(first_view, guard=guard)
+        reward = first_view if first_info.kind == "popup_reward" and "stat_gain" in first_info.cues else None
+        if reward is None and (first_info.kind != "lesson_or_exam" or not _parse_battle_mode(first_view, state)[0]):
             return "stopped safely: cannot resume a lesson without a live lesson HUD"
+        if not _resume_stopped_lesson(data_dir, state, resume_id, reward=reward):
+            return "stopped safely: expected the latest stopped lesson for this idol and plan"
     run_file = save_run(data_dir, state)
     await _emit_produce_live(r, state, active=True, step=0)
     await r.step(
@@ -6856,8 +6926,6 @@ async def produce_play(r: Run) -> str:
     unknown_streak = 0
     hud_transition_streak = 0
     animation_skip_streak = 0
-    hud_static_sig: tuple[tuple[str, str], ...] | None = None
-    hud_static_streak = 0
     loading_streak = 0
     result_wait_streak = 0
     no_tap_streak = 0
@@ -6899,6 +6967,12 @@ async def produce_play(r: Run) -> str:
             report = await _scout_live_scene(r, v, state, deals, guard)
             screen = report["screen"]
             if resume_id and screen in ("lobby", "scenario_select", "setup_wizard"):
+                # A transient title during the fade out of PERFECT can look like scenario selection.
+                if screen == "scenario_select" and no_tap_streak < 2:
+                    no_tap_streak += 1
+                    _align_poll_ts(r, v)
+                    await asyncio.sleep(SETTLE_FAST_S)
+                    continue
                 state.status = "stopped"
                 save_run(data_dir, state)
                 return f"stopped safely: cannot resume a lesson on {screen}"
@@ -6964,8 +7038,6 @@ async def produce_play(r: Run) -> str:
                 if (is_post_produce_reveal or is_blank_or_loading) and not dry_run:
                     unknown_streak = 0
                     animation_skip_streak = 0
-                    hud_static_sig = None
-                    hud_static_streak = 0
                     loading_streak += 1
                     attempts = loading_streak
                     limit = (
@@ -6983,16 +7055,8 @@ async def produce_play(r: Run) -> str:
                     hud_transition_streak += 1
                     attempts, limit = hud_transition_streak, UNKNOWN_HUD_MAX_RETRIES
                     wait_kind = "in-produce transition"
-                    content_sig = sig[1]
-                    if content_sig == hud_static_sig:
-                        hud_static_streak += 1
-                    else:
-                        hud_static_sig = content_sig
-                        hud_static_streak = 1
                 else:
                     animation_skip_streak = 0
-                    hud_static_sig = None
-                    hud_static_streak = 0
                     unknown_streak += 1
                     attempts, limit = unknown_streak, UNKNOWN_STRICT_MAX_RETRIES
                     wait_kind = "unknown screen"
@@ -7016,35 +7080,12 @@ async def produce_play(r: Run) -> str:
                     recommendation=report["recommendation"],
                     planned_tap=report["planned_tap"],
                 )
-                if is_hud_transition:
-                    if (
-                        not dry_run
-                        and _can_animation_skip(v, danger=danger, post_produce=state.post_produce)
-                        and animation_skip_streak < ANIMATION_SKIP_MAX_STREAK
-                    ):
-                        use_static_pt = hud_static_streak >= UNKNOWN_HUD_STATIC_TAP_STREAK
-                        tap_pt = HUD_SAFE_TAP_POINT if use_static_pt else ANIMATION_SKIP_POINT
-                        px, py = tap_pt
-                        tap_label = "次へ" if use_static_pt else "アニメーションスキップ"
-                        tap_reason = (
-                            "advance static in-produce HUD screen"
-                            if use_static_pt
-                            else "skip in-produce transition animation"
-                        )
-                        await guarded_tap(
-                            r,
-                            guard,
-                            v,
-                            El("button", (px - 0.05, py - 0.025, 0.10, 0.05), tap_label),
-                            tap_reason,
-                            dry_run=dry_run,
-                            point=tap_pt,
-                            state=state,
-                            data_dir=data_dir,
-                        )
+                if is_hud_transition and not dry_run and animation_skip_streak < ANIMATION_SKIP_MAX_STREAK:
+                    skip = _animation_control(v, danger=danger, post_produce=state.post_produce)
+                    if skip is not None:
+                        await guarded_tap(r, guard, v, skip, "skip via detected animation control",
+                                          state=state, data_dir=data_dir)
                         animation_skip_streak += 1
-                        if use_static_pt:
-                            hud_static_streak = 0
                         _apply_post_tap_settle(r, ANIMATION_SKIP_SLEEP_S)
                         sleep_s = ANIMATION_SKIP_SLEEP_S
                         did_skip_tap = True
@@ -7057,8 +7098,6 @@ async def produce_play(r: Run) -> str:
             unknown_streak = 0
             hud_transition_streak = 0
             animation_skip_streak = 0
-            hud_static_sig = None
-            hud_static_streak = 0
             loading_streak = 0
 
             if screen == "lesson_or_exam":

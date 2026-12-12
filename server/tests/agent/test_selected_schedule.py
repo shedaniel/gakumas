@@ -46,3 +46,32 @@ def test_selected_tile_uses_visible_picture_even_without_title(scale, shift):
     assert tap["point"] == pytest.approx([(270 + shift) / 540, 737 / 960], abs=0.002)
     assert guard.check_tap(view, tap["label"], tap["reason"])["decision"] == "allow"
     assert produce._schedule_tile_centre(np.zeros_like(frame), badge) is None
+
+
+def test_live_plan_discards_unanchored_targets_and_stale_offsets(monkeypatch):
+    control = _el("button", "次へ", .7, .7, .2, .08, state="primary")
+    v = _view(control)
+    state = produce.ProduceState(run_id="anchor", dry_run=False)
+    guard = ProduceGuard()
+    for label, point, allow in [("次へ", list(control.centre), True), ("次へ", [.4, .7], False),
+                                ("戻る", list(control.centre), False)]:
+        plan = {"screen": "result", "recommendation": {}, "planned_tap": {"label": label, "point": point}}
+        monkeypatch.setattr(produce, "scout_scene", lambda *a, **kw: plan)
+        report = asyncio.run(produce._scout_live_scene(object(), v, state, 8, guard))
+        assert bool(report["planned_tap"]) is allow
+
+
+def test_unknown_shop_button_never_receives_a_tap(tmp_path, monkeypatch):
+    from test_produce import FakeProduceRun
+
+    async def fast(_seconds):
+        pass
+
+    monkeypatch.setattr(produce.asyncio, "sleep", fast)
+    view = _view(_el("button", "相談", .044, .022, .22, .09),
+                 _el("text", "所持Pポイント 330", .41, .051, .21, .03),
+                 _el("button", "判読不能", .56, .82, .36, .06, state="primary"))
+    run = FakeProduceRun([view], args={"dry_run": "0", "max_steps": "15"}, data_dir=tmp_path)
+    summary = asyncio.run(produce.produce_play(run))
+    assert "stopped safely" in summary
+    assert not run.taps and not run.drags
