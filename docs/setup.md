@@ -253,18 +253,62 @@ echo '764eb6f79811d5211fe9df341120882ba9994c7a61b897d7bf3fb662e53bc536  <repo>/d
 | `GK_SCRCPY_SERVER` | `$GK_DATA/bin/scrcpy-server-v5.0.1` | Path to the `scrcpy-server` jar |
 | `GK_ADB_FRAME_SOCKET` | `$GK_DATA/gamehost-frame.sock` | Local Unix socket serving lossless BGR frames/crops to `Grabber` without X11 |
 
-4. **Switch services** (without needing `gk-display` or `weston`):
+4. **Switch services** with one command. It is the same command in both directions, and it is idempotent:
 
 ```sh
-cp <repo>/ops/gk-gamehost-adb.env.example ~/.config/gk/backend.env
-ln -sf <repo>/ops/gk-gamehost-adb.service ~/.config/systemd/user/
-systemctl --user daemon-reload
-systemctl --user disable --now gk-gamehost
-systemctl --user enable --now gk-gamehost-adb
-systemctl --user restart gk-perception gk-actions
+tools/switch-backend.sh --dry-run adb   # print what it would change, change nothing
+tools/switch-backend.sh adb             # phone
+tools/switch-backend.sh x11             # back to DMM PC under DW-Proton on gk-display
 ```
 
-To switch back to X11/Proton, remove `~/.config/gk/backend.env`, disable `gk-gamehost-adb`, enable `gk-gamehost`, and restart `gk-perception gk-actions`.
+What it does:
+
+- It links `ops/gk-*.service` from `$GK_REPO` (default `~/.t3/projects/gakumas`, the path the unit files hard-code) into `~/.config/systemd/user/`. It runs `daemon-reload` only when a link changed. It enables `gk-gateway`, `gk-perception` and `gk-actions`, because on the reference box `gk-gateway` had been linked but never enabled.
+- **adb:** it first refuses unless `adb devices` lists a phone in `device` state (`--force` skips this check). Then:
+  - It puts `~/.config/gk/backend.env` back from `backend.env.adb`, or copies `ops/gk-gamehost-adb.env.example` when there is none. A `backend.env` without `GK_BACKEND=adb` is first moved aside to `backend.env.<timestamp>`.
+  - It runs `disable --now gk-gamehost` and stops `gk-game`, `gk-display`, `gk-compositor` and `gk-display-dummy`.
+  - It enables and starts `gk-gamehost-adb`.
+- **x11:** it moves `backend.env` to `~/.config/gk/backend.env.adb` and never deletes it. If a different `backend.env.adb` already exists, the file goes to `backend.env.adb.<timestamp>` instead. This step is needed because every `gk-*` unit reads `backend.env`, and a `GK_BACKEND=adb` left in it would make `gk-gamehost` run the adb backend. Then:
+  - It runs `disable --now gk-gamehost-adb`. That stop runs `wm size reset` and restores gesture navigation when the phone is still alive.
+  - It stops `gk-display-dummy`, then enables and starts `gk-gamehost`. Starting `gk-gamehost` pulls in `gk-display` and `gk-compositor`. The script never restarts those two when they are already up, because a restart kills the Linux game.
+  - It deletes a leftover `$GK_DATA/gamehost-frame.sock` once `gk-gamehost-adb` is down. `Grabber` takes the adb frame-socket path whenever that socket file exists, whatever `GK_BACKEND` says (`server/gk/agent/frames.py`). A socket left behind by a crashed adb host would therefore send perception and actions to a dead socket.
+- It restarts `gk-perception gk-actions` only when it changed the backend, or with `--force`. A no-op run leaves a running procedure alone.
+- It then polls `/api/status` and `/api/frame.jpg` until two reads in a row show all of the following, with the same region both times:
+  - the wanted backend;
+  - `game.state == running`;
+  - a capture region;
+  - a JPEG over 8 kB.
+
+  The timeout is 420 s for x11 (the launcher waits up to 180 s for CrackProof) and 120 s for adb. Change it with `--timeout`. The exit code is 0 for a live frame and 1 on timeout.
+- `systemctl --user disable` on a unit that is linked rather than copied also removes its link from `~/.config/systemd/user/`. That is expected: the next switch links it again.
+
+The x11 game launches with the DMM token in `~/.dmmgameplayerfastlauncher/token.json` (§3). If the launch fails with a login error, run the §3 paste-code login. The token from 2026-12-07 still worked on 2026-12-12.
+
+**Fallback drill, 2026-12-12.** The phone reached 0 % (it was not gaining charge over USB) and left `adb devices`. `tools/switch-backend.sh x11` then brought the DMM game from cold to its title screen in under a minute, with a live `540×960` frame on `:7000` and no login needed. The window first appears at `542×962`, then settles at `540×960` (x 690, y 73). To go back once the phone is charged, run `tools/switch-backend.sh adb`.
+
+**X11 audit after the ADB switch (2026-12-12).**
+
+These were present and matched this file:
+
+- the `ops/` units `gk-compositor`, `gk-display`, `gk-display-dummy` and `gk-gamehost`, plus `xorg-dummy.conf`;
+- `~/games/gakumas` (v3.6.1, with the DXVK `d3d11.dll`/`dxgi.dll`);
+- `~/.dmmgameplayerfastlauncher` (DW-Proton 11.0-18, the `proton-fork` prefix, `token.json`);
+- `<repo>/DMMGamePlayerFastLauncher`;
+- `weston`, `Xwayland`, `Xorg` and `ffmpeg`.
+
+The x11 modules import, and the x11 window is the same `540×960` portrait canvas as the phone. Frames and normalised taps are shared, so the perception and produce/exam parsers are not phone-only. These are what still break or are untested on x11:
+
+- **Stale frame socket:** see above. The switch script handles it, and a hand-run x11 start does not.
+- **Scroll distances are calibrated on the phone.** On x11 a `wheel` is one X button-4/5 click. `AdbInjector` turns it into slow touch drags, so the pixels moved per notch differ. Re-measure these on x11:
+  - the `inventory.py` `ListGeom` drag of 180 px (`steps=20, duration=0.6, hold=0.4`) and its `wheel(270, 700, ±10/12)` page scrolls;
+  - `memories.NOTCH = 40`;
+  - `road._wait_scroll_frame`, which falls back to a 0.35 s nap on x11.
+- **Key events do nothing on x11.** XTest keys never reach the unfocused window ([display.md](display.md)), so a `kind:"key"` such as BACK silently does nothing. Current flows navigate with on-screen buttons.
+- **Phone-only code that is harmless on x11:**
+  - the ColorOS gesture dead band in `produce.py` (`COLOROS_HOMEGESTURE_DEAD_BAND_Y`) and in `road.CARD_Y = 760`;
+  - the adb swipe and long-press paths in `gamehost/adb.py`.
+- **Not yet run on x11:** the produce agent, the inventory scrape and the 2026-12-11 deck fallback were developed on the phone only. The Rust crates (`loadout*.rs`, `pick.rs`, `screen.rs`) hold no frame geometry.
+- **Fixed pixel positions** (`AGENTS.md`, no hardcoded coordinates) hold on x11 only because the window is exactly `540×960`. A different window size would misplace all of them: `road.py` ≈ 41 sites, `produce.py` ≈ 28, `inventory.py` ≈ 22, `memories.py` ≈ 12, `zukan.py` 5, and `actions.py`/`contest.py`/`cards.py` ≈ 15.
 
 5. **Verify**:
    - **Framing & ColorOS gesture dead-band note for tall (`>16:9`) phones (`CPH2723` finding):** Gakumas renders full-screen across `1216×2640` with interactive UI spanning `y ≈ 135..2580`, so `GK_ADB_CROP=auto` clips top/bottom chrome (`Ver.`, `メニュー`). Use `GK_ADB_WM_SIZE=1080x1920` + `GK_ADB_CROP=none` (the default in [ops/gk-gamehost-adb.env.example](../ops/gk-gamehost-adb.env.example)) so Unity lays out native `9:16` with zero clipping and exact `540×960` frames. On ColorOS with gestural navigation enabled, `wm size 1080x1920` triggers an `InputDispatcherExtImpl` `homegesture_displayid_0` dead band at `y ∈ [718, 747]` (`540×960`); `AdbDisplay` automatically switches to `com.android.internal.systemui.navbar.threebutton` while `wm size` is active and restores `gestural` on clean shutdown (see [docs/display.md](display.md)).
