@@ -645,7 +645,7 @@ pub(crate) fn resolve_drink_slots(
         .collect())
 }
 
-fn rollout_resolved_decks_coupled(
+pub(crate) fn rollout_resolved_decks_coupled(
     norm: &NormalizedStage,
     resolved_decks: &[Vec<Card>],
     cards: &BTreeMap<String, Card>,

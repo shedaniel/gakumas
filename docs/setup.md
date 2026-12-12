@@ -779,6 +779,33 @@ To reproduce the [W15 inference](display.md#week-15-class-dialogue) from the rep
 
 **W17 single-copy check.** From the repository root run `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 GK_RUST_WORKERS=1 RAYON_NUM_THREADS=1 nice -n 16 server/.venv/bin/python tools/exam/agitato_w17_variants.py` with the 171938 Agitato run, master customization catalog, q_v2 and a release extension. It enumerates one copy’s variants and leave-unchanged baseline. Counts are in menu order (集中+, 好調+, パラメータ追加), followed by P cost, mean final points, gain over no change, paired standard error and win fraction. The two batches use distinct seeds, 5000 and 12397000. The [comparison](../about/produce-deck-review.md#week-17-customization-sensitivity) is an offline sensitivity only.
 
+### Week 17 two-card training replay
+
+Run from the repository root with the same data as the [single-copy check](../about/produce-deck-review.md#week-17-customization-sensitivity). The archive must include `produce/runs/20261212-171938-*Agitato*.json`, `master/customs.json`, the usual Legend master extract and `models/q_v2.npz`. The exporter uses the existing server virtual environment and installed Rust extension for the compiled stage. The separate Rust binary reads that stage and the checked-in exam rules. No services or game input are needed.
+
+```bash
+export GK_DATA="${GK_DATA:-$PWD/data}" CARGO_BUILD_JOBS=1
+export CARGO_TARGET_DIR="$(mktemp -d)" OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 GK_RUST_WORKERS=1 RAYON_NUM_THREADS=1
+nice -n 15 cargo test -p gk-produce --lib sim::training::tests -- --test-threads=1
+nice -n 15 cargo build -p gk-produce --release --bin training_replay
+training_replay="$CARGO_TARGET_DIR/release/training_replay"
+nice -n 15 server/.venv/bin/python tools/exam/training_visit.py --seed 5000 --deals 32 |
+  nice -n 15 "$training_replay" > "$CARGO_TARGET_DIR/screen.json"
+```
+
+Use `--single` to restrict each copy to one new edit or `--focus 12` for the other copy. The default uses index 11 and models all extracted forward prices as available. Each scenario depends on its assumed menu availability. Output fields and support limits are in [architecture](architecture.md#copy-specific-training-comparison). To compare specific plans on new deals, pass `--screen "$CARGO_TARGET_DIR/screen.json" --rows` followed by their zero-based ranks, reference first, and a new seed range. The exporter rejects overlapping seeds. Inspect the edits at each rank before reusing ranks from a different run.
+
+The archived screen at seed 5000 ranked 791 cases. Reproduce the two follow-up batches with the same shell variables. Row 227 is パラメータ追加 plus 静かな意志+ 好調 once. Row 7 holds the same first choice and adds 好調 twice on 静かな意志+. The second comparison changes the reference to isolate the benefit of buying more on the first card.
+
+```bash
+nice -n 15 server/.venv/bin/python tools/exam/training_visit.py --seed 12397000 --deals 128 \
+  --screen "$CARGO_TARGET_DIR/screen.json" --rows 227 0 1 2 7 16 19 37 67 109 217 266 429 510 547 637 |
+  nice -n 15 "$training_replay" > "$CARGO_TARGET_DIR/paired.json"
+nice -n 15 server/.venv/bin/python tools/exam/training_visit.py --seed 41015000 --deals 256 \
+  --screen "$CARGO_TARGET_DIR/screen.json" --rows 7 0 1 2 19 74 109 217 227 266 429 547 |
+  nice -n 15 "$training_replay" > "$CARGO_TARGET_DIR/reserve.json"
+```
+
 ### Replay an interrupted training purchase
 
 From the root, use the release extension built for these sources and run

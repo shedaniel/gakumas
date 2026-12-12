@@ -418,6 +418,12 @@ The wordplay points to リーリヤ's トリ, story `p_story-event-001_kllj_scho
 
 Segment 092213 step 66 has the same labels. Step 69 offered 準備運動, 天真爛漫 and 飛躍+, consistent with the 集中 selection in variants 05 and 08. Reusing the previous answer map would give incorrect rewards. Compare the current previews every time. The [offline audit](setup.md#event-preview-checks) reconstructs the two cases.
 
+### Week 17 training counters and price evidence
+
+In the Agitato review series `20261212-w17{custom,picker,selected,debit}.jpg`, the grid says カスタマイズ可能スキルカード あと2枚 and shows two distinct 楽観的+ tiles. The picker says 合計あと3回, with あと3回, あと3回 and あと1回 over the options. The 70 P selection still shows the same counters. Its confirmation lists one effect, パラメータ+6, and 270 → 200 P. The preview alone proves neither settlement nor the ability to queue edits. The scenario export gives 2 for both card-count fields. The extractor also defaults both to 2 if absent, so the visible 枚 matters. The master card cap is 3. Prices of 40, 40, 70 for successive levels of each buff and 70 once for added score are master forecasts beyond what the first menu displays. Never infer a second editable copy or a repeat control from the projected balance alone.
+
+Both `20261212-w17after.jpg` and `20261212-w17second.jpg` show 楽観的+をカスタマイズしました and a single green level marker. Segment 174250 records one パラメータ追加. The animation still shows the old 270 and projected −70 behind it. This confirms the first customization only. Its obscured controls cannot establish the next balance, card count or repeat availability.
+
 ### Agitato consultation and training receipts
 
 W13 segment 163243 exposed a 100 P error. The shop suggested 成功への道筋, the picker changed candidates, and タイミングの基本 received the paid upgrade instead. The later free conversion of 成功への道筋 is a separate event. The recommendation and debit need identity checks across screens. Cancelling only the modal was insufficient because the previous card remained selected.

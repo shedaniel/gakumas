@@ -10,6 +10,8 @@
 pub mod shop_replay;
 #[path = "final_visit.rs"]
 pub mod final_visit;
+#[path = "training.rs"]
+pub mod training;
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;

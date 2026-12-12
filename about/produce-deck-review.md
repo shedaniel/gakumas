@@ -206,3 +206,23 @@ On checkpoint 171938, the training screen showed 270 P, 33/36 HP, both drinks an
 | 好調+ twice and パラメータ追加 | 150 | +3,748 | +5,653 | 665 |
 
 The order of the three 150 P combinations changed between batches. Each would leave 120 P. These comparisons do not price a second target or establish that the interface can apply several changes in one transaction. The saved confirmation shows just パラメータ追加, +6 and a change from 270 to 200 P.
+
+### Spending the same 270 P across two cards
+
+The [two-card replay](../docs/setup.md#week-17-two-card-training-replay) tested 791 possibilities on 32 deals, including skipping and changing only one card. It kept the two copies of 楽観的+ separate. Each pair included the selected copy and one other already upgraded card. The screen used all master options as possible future choices. The initial menu alone cannot prove those choices will stay available after spending.
+
+The table shows selected plans on another 256 deals. Gains are simulated final exam points over skipping, with one paired standard error. For 楽観的+ the three numbers count 集中+, 好調+ and パラメータ追加 in that order.
+
+| First 楽観的+ | Other card | Spend | P left | Gain |
+|---|---|---:|---:|---:|
+| 0/0/1 | None | 70 | 200 | +3,460 ± 278 |
+| 0/0/1 | Other 楽観的+ 0/0/1 | 70 + 70 | 130 | +7,196 ± 393 |
+| 0/0/1 | Other 楽観的+ 1/2/0 | 70 + 120 | 80 | +6,318 ± 612 |
+| 0/0/1 | Other 楽観的+ 0/2/1 | 70 + 150 | 50 | +9,342 ± 687 |
+| 0/2/1 | Other 楽観的+ 1/2/0 | 150 + 120 | 0 | +9,663 ± 931 |
+| 0/0/1 | 静かな意志+ 好調 twice | 70 + 110 | 90 | +11,926 ± 1,525 |
+| 2/0/1 | 静かな意志+ 好調 twice | 150 + 110 | 10 | +13,141 ± 1,573 |
+| 1/1/1 | 静かな意志+ 好調 twice | 150 + 110 | 10 | +14,064 ± 1,606 |
+| 0/2/1 | 静かな意志+ 好調 twice | 150 + 110 | 10 | +14,382 ± 1,624 |
+
+The strongest tested pair also led on the separate 128-deal follow-up (+12,847 ± 1,728). Keeping 静かな意志+ at the same two levels, investing another 80 P in 好調 on the first card gained **2,456 ± 535** on the 256 deals. There is little separation between the top two estimates. A second card could cost at most 150 P in this deck. Reserving 200 P cannot buy a larger second card here. The simulator models the resulting card effects. It gives no authority to buy, and the controller still needs to verify each debit and the next available menu.
