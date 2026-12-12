@@ -1,0 +1,243 @@
+"""Restore durable Produce state across controller segments, never pending UI authorizations."""
+from __future__ import annotations
+
+from collections import Counter
+from copy import deepcopy
+import json
+from pathlib import Path
+
+from gk.exam import resolve
+
+# Transient selections, confirmations, shop controls, dead-man timers, battle
+# contexts and HUD state are deliberately absent. History remains segment-local.
+DURABLE = (
+    "week", "total_weeks", "midterm_week", "weeks_remaining", "weeks_to_exam",
+    "stamina", "max_stamina", "p_points", "stats", "stat_weights", "specialty", "family",
+    "known_plan", "deck", "items", "custom_cards", "consult_upgrade_count",
+    "consult_delete_count", "rest_weeks", "challenge_triggers", "school_weeks",
+    "setup_challenge_equipped", "growth_reading", "midterm_result", "offer_rerolls_used",
+    "final_visit_confirmed", "slot20_done", "setup_rental_picked", "setup_challenge_items_done",
+)
+
+
+DIRECT_SCREENS = {"reopen", "week_schedule", "event_choice", "lesson_or_exam", "card_pick", "drink_pick",
+                  "popup_reward", "upgrade_pick", "change_pick", "exam_ranking"}
+
+
+def fresh_id(data, stem):
+    """Two starts in the same second must never overwrite a previous checkpoint."""
+    folder = data / "produce" / "runs"
+    candidate = stem
+    suffix = 0
+    while any((folder / (candidate + ext)).exists() for ext in (".json", ".jsonl")):
+        suffix += 1
+        candidate = f"{stem}-{suffix}"
+    return candidate
+
+
+def _identity(row, target):
+    from gk.agent.produce import exact_idol
+    card = exact_idol(row.get("idol") or "")
+    wanted = exact_idol(target.idol)
+    return (card and wanted and card.id == wanted.id and card.plan == target.plan
+            and all(row.get(k) == getattr(target, k) for k in ("scenario", "difficulty", "plan")))
+
+
+def _ongoing(row):
+    return (row.get("status") in {"running", "stopped", "failed", "guard_blocked", "max_steps"}
+            and not any(row.get(k) for k in ("post_produce", "memory_generated", "final_rank", "final_score"))
+            and not any(h.get("screen") == "result" for h in row.get("history", [])))
+
+
+def segments(data, target):
+    files = []
+    for path in (data / "produce" / "runs").glob("*.json"):
+        if path.stem == target.run_id:
+            continue
+        row = json.loads(path.read_text())
+        if row.get("dry_run") is False:
+            if row.get("run_id") != path.stem:
+                raise ValueError("campaign filename and id disagree")
+            files.append(row)
+    return sorted(files, key=lambda r: (float(r["started_at"]), float(r["updated_at"])))
+
+
+def _lineage(records, target):
+    newest = records[-1]
+    origin = newest.get("campaign_origin")
+    lineage = [newest]
+    for older in reversed(records[:-1]):
+        child = lineage[0]
+        first = (child.get("history") or [{}])[0]
+        receipt = (first.get("resume_shop") or {}).get("sources", [])
+        if receipt:
+            break
+        explicit = child.get("campaign_parent") or first.get("resume_exam") or first.get("resume_lesson")
+        if not origin and not child.get("campaign_parent"):
+            break
+        if explicit and explicit != older["run_id"]:
+            raise ValueError("campaign parent is not the preceding live segment")
+        if not explicit and (not origin or older.get("campaign_origin") != origin):
+            break
+        if (not _identity(older, target) or not _ongoing(older)
+                or older.get("campaign_origin") != origin):
+            raise ValueError("inconsistent campaign lineage")
+        lineage.insert(0, older)
+    # A shop receipt independently verified the retained earlier segments.
+    first = (lineage[0].get("history") or [{}])[0]
+    prior = (first.get("resume_shop") or {}).get("sources", [])
+    if prior and origin and prior[0] == origin:
+        if lineage[0].get("campaign_parent") not in (None, prior[-1]):
+            raise ValueError("wrong receipt parent")
+        prefix = records[:-len(lineage)][-len(prior):]
+        if ([x["run_id"] for x in prefix] == prior
+                and all(_identity(x, target) and _ongoing(x) for x in prefix)):
+            lineage = prefix + lineage
+        else:
+            raise ValueError("missing shop lineage")
+    elif lineage[0].get("campaign_parent"):
+        raise ValueError("missing campaign parent")
+    for i, row in enumerate(lineage):
+        if row.get("campaign_sources") and row["campaign_sources"] != [r["run_id"] for r in lineage[:i]]:
+            raise ValueError("campaign source list disagrees with parent")
+    return lineage
+
+
+def attach_shop(data, state, sources):
+    """The shop verifier already reconciled balances, deck and counters against a receipt."""
+    records = segments(data, state)[-len(sources):]
+    if not sources or [r["run_id"] for r in records] != sources:
+        raise ValueError("shop receipt superseded")
+    state.campaign_parent = sources[-1]
+    state.campaign_sources = list(sources)
+    state.prior_history = [h for r in records for h in r.get("history", [])]
+    state.resume_evidence = {"segment": sources[-1], "deck": {"source": "shop_receipt"}}
+    for key in ("offer_rerolls_used", "final_visit_confirmed", "slot20_done", "setup_rental_picked",
+                "setup_challenge_items_done"):
+        if key in records[-1]:
+            setattr(state, key, deepcopy(records[-1][key]))
+
+
+def _opening(snapshot):
+    report = snapshot.get("deck_read") or {}
+    zones = ("手札", "山札", "捨札", "除外")
+    counts = {z: len(report.get("zones", {}).get(z, [])) for z in zones}
+    cards = [c for z in zones for c in report.get("zones", {}).get(z, [])]
+    if (report.get("source") != "piles" or not report.get("opening") or report.get("turn_at_scan") != 1
+            or snapshot.get("from_turn") != 1 or not cards or report.get("counts") != counts
+            or report.get("observed") != counts or report.get("tab_count") != len(cards)
+            or Counter(cards) != Counter(snapshot.get("deck", []))):
+        return None
+    passes = report.get("passes", [])
+    if not report.get("complete") and (len(passes) < 2 or any(
+        p.get("tab_count") != len(cards) or p.get("counts") != counts or p.get("observed") != counts
+        for p in passes
+    )):
+        return None
+    resolved = [resolve.rules_canonical("card", n) for n in cards]
+    return resolved if all(resolved) else None
+
+
+def _repair_legacy_deck(data, lineage, state):
+    """Only an opening linked by identity, lesson and exact segment time can
+    repair a legacy reset. Reapply a confirmed reward once against that base."""
+    windows = []
+    for row in lineage:
+        spec = row.get("last_battle_spec") or {}
+        if (spec.get("kind") == "lesson" and spec.get("turn_type") and isinstance(spec.get("turns"), int)
+                and row.get("campaign_origin")):
+            windows.append((row, spec))
+    if not windows:
+        return None
+    choices = []
+    for path in (data / "road" / "traces").glob("*-produce-lesson-*.config.json"):
+        try:
+            cfg = json.loads(path.read_text())
+            stamp = float(cfg["saved"])
+        except (ValueError, KeyError, OSError, TypeError):
+            continue
+        for row, spec in windows:
+            if (row["started_at"] <= stamp <= row["updated_at"] and row["idol"] == cfg.get("idol")
+                    and cfg.get("stage_key") == "produce-lesson" and cfg.get("is_lesson")
+                    and cfg.get("turns") == [spec["turn_type"]] * spec["turns"]
+                    and cfg.get("clear_score") == spec.get("clear_score")
+                    and cfg.get("perfect_score") == spec.get("perfect_score")):
+                deck = _opening(cfg)
+                if deck:
+                    choices.append((stamp, path.name, deck))
+    if not choices:
+        return None
+    stamp, source, deck = max(choices)
+    confirmed = []
+    for row in lineage:
+        for step in row.get("history", []):
+            if step.get("ts", 0) <= stamp:
+                continue
+            rec = step.get("recommendation") or {}
+            action = rec.get("action")
+            if action in ("confirm_change", "confirm_delete", "confirm_upgrade", "confirm_exchange"):
+                return None
+            if action == "confirm_card" and step.get("planned_tap"):
+                name = resolve.rules_canonical("card", rec.get("pick") or "")
+                if not name or name not in row["deck"]:
+                    return None
+                confirmed.append(name)
+    if (len(deck) + len(confirmed) < len(state.deck) or Counter(confirmed) - Counter(state.deck)
+            or len(deck) + len(confirmed) == len(state.deck) and Counter(deck + confirmed) != Counter(state.deck)):
+        return None
+    state.deck = deck + confirmed
+    return {"source": source, "opening_count": len(deck), "reward_cards": confirmed,
+            "confidence": "matched_opening_counts", "upgrade_provenance": "observed_in_battle"}
+
+
+def restore(data_dir: Path, target, *, expected_id: str | None = None, interrupted_battle: bool = False):
+    """Restore the exact latest matching live segment. Raise before changing
+    target if any required identity, boundary or lineage check fails."""
+    from gk.agent.produce import ProduceState
+    if ((target.dry_run and expected_id is None) or
+            (expected_id is not None and (not expected_id or Path(expected_id).name != expected_id))):
+        raise ValueError("invalid campaign resume request")
+    records = segments(data_dir, target)
+    if not records or expected_id and records[-1]["run_id"] != expected_id:
+        raise ValueError("expected latest live campaign segment")
+    latest = records[-1]
+    if not expected_id and not 0 <= target.started_at - float(latest["updated_at"]) <= 900:
+        raise ValueError("automatic campaign continuation expired")
+    if not _identity(latest, target) or not _ongoing(latest):
+        raise ValueError("wrong or completed Produce campaign")
+    if target.campaign_origin and target.campaign_origin != latest.get("campaign_origin"):
+        raise ValueError("different campaign already attached")
+    if (not latest.get("deck") or not latest.get("stats")
+            or any(latest.get(k) is None for k in ("week", "p_points", "stamina", "max_stamina", "items", "drinks"))):
+        raise ValueError("incomplete campaign checkpoint")
+    lineage = _lineage(records, target)
+    restored = ProduceState.from_dict(latest)
+    proof = None
+    if latest.get("campaign_origin") and not latest.get("campaign_parent"):
+        proof = _repair_legacy_deck(data_dir, lineage, restored)
+    for key in DURABLE:
+        if key in latest or key == "deck" and proof:
+            setattr(target, key, deepcopy(getattr(restored, key)))
+    # Only an original launch or authenticated shop receipt establishes retry identity.
+    target.campaign_origin = latest.get("campaign_origin")
+    target.campaign_parent = latest["run_id"]
+    target.campaign_sources = [r["run_id"] for r in lineage]
+    target.prior_history = [h for r in lineage for h in r.get("history", [])]
+    for row in target.prior_history:
+        rec = row.get("recommendation") or {}
+        week = row.get("week")
+        tap = row.get("planned_tap")
+        if (row.get("screen") == "setup_modal" and rec.get("modal") == "休み確認"
+                and isinstance(tap, dict) and tap.get("label") == "休む" and isinstance(week, int)
+                and 0 < week < restored.week and week not in target.rest_weeks):
+            target.rest_weeks.append(week)
+    last = (latest.get("history") or [{}])[-1]
+    interrupted_battle |= last.get("screen") == "lesson_or_exam" and latest.get("status") != "stopped"
+    target.drinks = [] if interrupted_battle else list(restored.drinks)
+    target.resume_evidence = {
+        "segment": latest["run_id"],
+        "deck": proof or (latest.get("resume_evidence") or {}).get("deck") or {"source": "persisted"},
+        "drinks": "await_battle_read" if interrupted_battle else "persisted",
+        "challenge_triggers": "saved_counters_only",
+    }
+    return latest["run_id"]

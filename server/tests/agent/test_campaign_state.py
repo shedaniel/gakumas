@@ -1,0 +1,184 @@
+"""Cross-process continuity, using only local JSON and an in-memory controller."""
+import asyncio
+from collections import Counter
+import json
+import shutil
+
+import pytest
+
+from gk.agent import campaign_state as cs, final_retry, produce as p
+from gk.config import CONFIG
+from test_produce import FakeProduceRun, _el, _view
+
+IDOL = "葛城リーリヤ【Agitato】"
+
+
+def state(name, **kw):
+    return p.ProduceState(name, idol=IDOL, dry_run=False, **kw)
+
+
+def checkpoint(root, **kw):
+    st = state("first", campaign_origin="first", week=10, stamina=0, max_stamina=36,
+               weeks_remaining=8, weeks_to_exam=0, p_points=445, stats=dict(vo=810, da=415, vi=716),
+               school_weeks=[1, 2, 6], rest_weeks=[8], offer_rerolls_used=3,
+               deck=["楽観的+", "楽観的+", "無自覚チャーム", "眠気", "スリリング+"],
+               custom_cards={"楽観的+": {"variant": "test"}}, drinks=["初星水", "初星水"],
+               setup_challenge_equipped=["初星名刺ケース（橙）"], challenge_triggers={"cards_acquired": 9},
+               slot20_done={"step3_memory": True}, setup_rental_picked=True, setup_challenge_items_done=True,
+               consult_delete_count=1, consult_upgrade_count=2, final_visit_confirmed=True,
+               midterm_result={"score": 74393}, last_battle_spec={"kind": "final"},
+               retry_context={"pending_ticket": True}, pending_delete=("眠気", "modal", 1.0),
+               history=[{"week": 10, "screen": "card_pick", "planned_tap": {"label": "受け取る"},
+                         "recommendation": {"action": "confirm_card", "pick": "スリリング+"}}], **kw)
+    p.save_run(root, st)
+    return st
+
+
+@pytest.mark.parametrize("status", ["stopped", "running", "max_steps", "guard_blocked", "failed"])
+def test_repeated_reentry_keeps_durable_values_without_replaying_actions(tmp_path, status):
+    old = checkpoint(tmp_path, status=status)
+    token = final_retry._claim_path(tmp_path, old.campaign_origin)
+    token.parent.mkdir(parents=True)
+    token.write_text("{}")
+    p.save_run(tmp_path, p.ProduceState("dry", idol=IDOL, dry_run=True))
+    fresh = state("second")
+    assert p._resume_challenge(tmp_path, fresh, "card_pick") == old.run_id
+    assert not fresh.history and not fresh.guard_audit
+    assert not fresh.pending_delete and not fresh.retry_context and not fresh.last_battle_spec
+    assert not fresh.tokubetsu_pending_confirm and not fresh.pending_reroll
+    for key in (*cs.DURABLE, "drinks"):
+        assert getattr(fresh, key) == getattr(old, key), key
+    assert fresh.prior_history == old.history
+    fresh.history.append({"week": 10, "screen": "popup_reward"})
+    fresh.status = "stopped"
+    path = p.save_run(tmp_path, fresh)
+    row = json.loads(path.read_text())
+    assert row["history"] == fresh.history and "prior_history" not in row
+    assert row["campaign_parent"] == old.run_id
+    after = state("third")
+    assert cs.restore(tmp_path, after, expected_id="second") == "second"
+    assert after.campaign_sources == ["first", "second"]
+    assert after.prior_history == old.history + fresh.history
+    assert after.deck == old.deck and after.challenge_triggers == old.challenge_triggers
+    assert final_retry._claim_path(tmp_path, after.campaign_origin) == token
+    live = p.build_live_payload(after, active=True)
+    assert live["campaign_sources"] == after.campaign_sources and live["planned_tap"] is None
+    assert cs.fresh_id(tmp_path, "second") != "second"
+
+
+@pytest.mark.parametrize("change", [
+    {"status": "done"}, {"history": [{"screen": "result"}]}, {"post_produce": True},
+    {"memory_generated": True}, {"final_rank": "S"}, {"final_score": 1}, {"dry_run": True},
+    {"idol": "葛城リーリヤ【白線】"}, {"plan": "ロジック"}, {"scenario": "NIA"},
+    {"difficulty": "pro"}, {"campaign_parent": "missing"}, {"campaign_sources": ["wrong"]},
+])
+def test_rejects_unrelated_or_completed_without_mutating_target(tmp_path, change):
+    old = checkpoint(tmp_path)
+    (tmp_path / "produce/runs/first.json").write_text(json.dumps({**old.to_dict(), **change}))
+    target = state("new")
+    initial = target.to_dict()
+    with pytest.raises(ValueError):
+        cs.restore(tmp_path, target, expected_id="first")
+    assert target.to_dict() == initial
+
+
+def test_newer_live_segment_blocks_named_request_and_wrong_lineage(tmp_path):
+    checkpoint(tmp_path)
+    p.save_run(tmp_path, state("other", campaign_origin="other", campaign_parent="first"))
+    for name in ("first", "other", "../other"):
+        with pytest.raises(ValueError):
+            cs.restore(tmp_path, state("new"), expected_id=name)
+
+
+def test_guarded_direct_restore_precedes_initial_write_and_avoids_stale_or_dry_input(tmp_path, monkeypatch):
+    old = checkpoint(tmp_path)
+    view = _view(_el("text", "Vo.が64上昇した!"), _el("text", "Da.が66上昇した!"),
+                 _el("text", "Vi.が165上昇した!"))
+    assert p.inspect_produce_screen(view).kind == "popup_reward"
+    args = {"max_steps": "1", "dry_run": "1", "idol": IDOL, "resume_campaign": old.run_id}
+    run = FakeProduceRun([view], args=args, data_dir=tmp_path)
+    assert "dry_run" in asyncio.run(p.produce_play(run))
+    assert not run.taps and len(list(p.runs_dir(tmp_path).glob("*.json"))) == 1
+    before = []
+    save = p.save_run
+
+    def capture(path, target, *a, **kw):
+        before.append(target.to_dict())
+        return save(path, target, *a, **kw)
+    monkeypatch.setattr(p, "save_run", capture)
+    monkeypatch.setattr(p, "make_run_id", lambda *args: old.run_id)
+    run = FakeProduceRun([view], args={**args, "dry_run": "0", "resume_campaign": ""}, data_dir=tmp_path)
+    asyncio.run(p.produce_play(run))
+    assert before[0]["campaign_parent"] == "first" and before[0]["deck"] == old.deck
+    assert before[0]["run_id"] != "first" and before[0]["history"] == []
+    bad = FakeProduceRun([view], args={**args, "dry_run": "0"}, data_dir=tmp_path)
+    assert "stopped safely" in asyncio.run(p.produce_play(bad)) and not bad.taps
+
+
+def test_w7_to_w10_joins_complete_opening_and_exactly_one_post_lesson_reward(tmp_path):
+    trace = next((CONFIG.data / "road/traces").glob("*-produce-lesson-*1797084408.config.json"), None)
+    if trace is None:
+        pytest.skip("requires archived W7 opening")
+    files = [f for f in (CONFIG.data / "produce/runs").glob("20261212-*.json")
+             if "20261212-101537" <= f.stem[:15] <= "20261212-143532"]
+    for src in files:
+        shutil.copyfile(src, p.runs_dir(tmp_path) / src.name)
+    folder = tmp_path / "road/traces"
+    folder.mkdir(parents=True)
+    shutil.copyfile(trace, folder / trace.name)
+    source = max(files).stem
+    st = state("new")
+    assert cs.restore(tmp_path, st, expected_id=source, interrupted_battle=True) == source
+    assert st.week == 9 and st.rest_weeks == [8] and not st.drinks
+    assert st.campaign_origin == min(files).stem
+    assert len(st.deck) == 17 and Counter(st.deck)["楽観的+"] == 2
+    assert st.resume_evidence["deck"]["reward_cards"] == ["スリリング+"]
+    assert st.resume_evidence["deck"]["opening_count"] == 16 and st.deck.count("スリリング+") == 1
+    assert st.challenge_triggers["cards_acquired"] == 9
+    cfg = json.loads(trace.read_text())
+    cfg["deck_read"]["tab_count"] -= 1
+    assert cs._opening(cfg) is None
+    p.save_run(tmp_path, st)
+    again = state("last")
+    cs.restore(tmp_path, again, expected_id=st.run_id)
+    assert again.deck == st.deck and again.rest_weeks == [8]
+    assert again.prior_history == st.prior_history
+
+
+def test_lobby_missing_expired_or_conflicting_identity_never_creates_a_segment(tmp_path):
+    args = {"idol": IDOL, "max_steps": "1", "dry_run": "0"}
+    lobby = _view(_el("button", "プロデュース中"), _el("button", "ミッション"), _el("text", "10週目"))
+    popup = _view(_el("text", "Vo.が64上昇した!"), _el("text", "Da.が66上昇した!"), _el("text", "Vi.が165上昇した!"))
+    for view in (lobby, popup):
+        run = FakeProduceRun([view], args=args, data_dir=tmp_path)
+        assert "stopped safely" in asyncio.run(p.produce_play(run))
+        assert not run.taps and not list(p.runs_dir(tmp_path).glob("*.json"))
+    first = checkpoint(tmp_path)
+    snapshot = first.to_dict()
+    snapshot["updated_at"] -= 901
+    path = p.runs_dir(tmp_path) / "first.json"
+    path.write_text(json.dumps(snapshot))
+    run = FakeProduceRun([lobby], args=args, data_dir=tmp_path)
+    assert "stopped safely" in asyncio.run(p.produce_play(run))
+    assert not run.taps and len(list(p.runs_dir(tmp_path).glob("*.json"))) == 1
+    lobby.elements[-1].text = "3週目"
+    named = {**args, "resume_campaign": first.run_id}
+    run = FakeProduceRun([lobby], args=named, data_dir=tmp_path)
+    assert "stopped safely" in asyncio.run(p.produce_play(run))
+    assert not run.taps and len(list(p.runs_dir(tmp_path).glob("*.json"))) == 1
+    lobby.elements[-1].text = "10週目"
+    run = FakeProduceRun([lobby], args=named, data_dir=tmp_path)
+    asyncio.run(p.produce_play(run))
+    assert [tap[0] for tap in run.taps] == ["プロデュース中"]
+    latest = cs.segments(tmp_path, state("next"))[-1]
+    assert latest["campaign_parent"] == "first" and latest["deck"] == first.deck
+
+
+def test_attached_campaign_ignores_partial_grid_with_same_count_and_missing_upgrade(tmp_path):
+    from types import SimpleNamespace
+    old = checkpoint(tmp_path)
+    st = state("new")
+    cs.restore(tmp_path, st)
+    p._picker_eval_state_cfg(st, [SimpleNamespace(name=n.removesuffix("+")) for n in old.deck],
+                             sync_threshold=1)
+    assert st.deck == old.deck

@@ -33,7 +33,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from gk.agent import final_retry, growth, road, slot20
+from gk.agent import campaign_state, final_retry, growth, road, slot20
 from gk.agent.produce_guard import (
     DangerReport,
     GuardBlocked,
@@ -2065,6 +2065,10 @@ class ProduceState:
     last_change_pick_point: tuple[float, float] | None = None
     resume_lesson: dict[str, Any] | None = None
     campaign_origin: str | None = None
+    campaign_parent: str | None = None
+    campaign_sources: list[str] = field(default_factory=list)
+    resume_evidence: dict[str, Any] | None = None
+    prior_history: list[dict[str, Any]] = field(default_factory=list, repr=False)  # loaded via sources
     midterm_result: dict[str, int] | None = None
     retry_context: dict[str, Any] | None = None  # fresh final result only, never restored
     retry_entry: dict[str, Any] | None = None  # original inventory until the battle reread
@@ -2195,6 +2199,8 @@ class ProduceState:
             self.consult_bought_slots.append(key)
 
     def update_from_week(self, ws: WeekStatus) -> None:
+        if self.campaign_parent and ws.week is not None and ws.week < self.week:
+            return  # a stale map or truncated read cannot roll an attached campaign backwards
         if ws.week is not None:
             self.week = ws.week
         if ws.weeks_remaining is not None:
@@ -2459,6 +2465,14 @@ class ProduceState:
             "school_weeks": list(self.school_weeks),
             "last_battle_spec": self.last_battle_spec,
             "campaign_origin": self.campaign_origin,
+            "campaign_parent": self.campaign_parent,
+            "campaign_sources": list(self.campaign_sources),
+            "resume_evidence": self.resume_evidence,
+            "offer_rerolls_used": self.offer_rerolls_used,
+            "final_visit_confirmed": self.final_visit_confirmed,
+            "slot20_done": dict(self.slot20_done),
+            "setup_rental_picked": self.setup_rental_picked,
+            "setup_challenge_items_done": self.setup_challenge_items_done,
             "midterm_result": self.midterm_result,
             "final_rank": self.final_rank,
             "final_score": self.final_score,
@@ -2530,6 +2544,14 @@ class ProduceState:
             school_weeks=[int(w) for w in (raw.get("school_weeks") or ())],
             midterm_result=dict(raw["midterm_result"]) if isinstance(raw.get("midterm_result"), Mapping) else None,
             campaign_origin=str(raw["campaign_origin"]) if raw.get("campaign_origin") else None,
+            campaign_parent=str(raw["campaign_parent"]) if raw.get("campaign_parent") else None,
+            campaign_sources=list(raw.get("campaign_sources") or ()),
+            resume_evidence=dict(raw["resume_evidence"]) if raw.get("resume_evidence") else None,
+            offer_rerolls_used=int(raw.get("offer_rerolls_used") or 0),
+            final_visit_confirmed=bool(raw.get("final_visit_confirmed")),
+            slot20_done=dict(raw.get("slot20_done") or {}),
+            setup_rental_picked=bool(raw.get("setup_rental_picked")),
+            setup_challenge_items_done=bool(raw.get("setup_challenge_items_done")),
             last_battle_spec=(
                 dict(raw["last_battle_spec"])
                 if isinstance(raw.get("last_battle_spec"), Mapping)
@@ -2663,11 +2685,16 @@ def build_live_payload(
     if eff_tap is None and isinstance(last_ev, Mapping) and isinstance(last_ev.get("planned_tap"), Mapping):
         eff_tap = last_ev["planned_tap"]
 
-    recent = [_compact_recent_step(ev) for ev in state.history[-max_recent:] if isinstance(ev, Mapping)]
+    tail = (state.prior_history[-max_recent:] + state.history[-max_recent:])[-max_recent:]
+    recent = [_compact_recent_step(ev) for ev in tail if isinstance(ev, Mapping)]
     return {
         "active": bool(active),
         "updated": time.time(),
         "run_id": state.run_id,
+        "campaign_origin": state.campaign_origin,
+        "campaign_parent": state.campaign_parent,
+        "campaign_sources": list(state.campaign_sources),
+        "resume_evidence": state.resume_evidence,
         "status": state.status,
         "dry_run": bool(state.dry_run),
         "scenario": state.scenario,
@@ -2817,7 +2844,8 @@ def _picker_eval_state_cfg(
 ) -> dict[str, Any]:
     """A filtered grid is a list of possible actions, never proof of a smaller deck."""
     visible_names = [c.name for c in visible_cands if c.name]
-    if not filtered and len(visible_names) >= max(sync_threshold, len(st.deck)):
+    if (not filtered and len(visible_names) >= max(sync_threshold, len(st.deck))
+            and (not st.campaign_parent or not Counter(st.deck) - Counter(visible_names))):
         st.deck = list(visible_names)
     cfg = st.to_state_cfg()
     eval_deck = list(cfg.get("deck") or ())
@@ -5959,43 +5987,42 @@ def _confirmed_lesson(state: ProduceState) -> tuple[int, Mapping[str, Any]] | No
     return end - 2, action
 
 
+_REOPEN_LABELS = {"プロデュース中", "プロデュース再開", "再開する"}
+
+
+def _campaign_reopen(view: View) -> bool:
+    labels = {_clean(e.text) for e in view.elements}
+    return bool(labels & {"プロデュース中", "プロデュース再開"})
+
+
+def _campaign_week_matches(view: View, opening: str, state: ProduceState) -> bool:
+    if opening not in ("reopen", "week_schedule"):
+        return True
+    visible = {int(m[1]) for el in view.elements if (m := re.fullmatch(r"(\d+)週目", _clean(el.text)))}
+    return not visible or visible in ({state.week}, {state.week + 1})
+
+
 def _resume_challenge(data_dir: Path, state: ProduceState, screen: str) -> str | None:
-    """Carry counters across a direct live re-entry, never through setup or a completed run."""
-    if (state.dry_run or state.difficulty != "legend" or not exact_idol(state.idol)
-            or screen not in ("lesson_or_exam", "event_choice", "week_schedule")):
+    """Direct re-entry is recent and in-Produce. Exact named resumes have their own preflights."""
+    if state.dry_run or screen not in campaign_state.DIRECT_SCREENS:
         return None
     try:
-        latest = max((p for p in runs_dir(data_dir).glob("*.json") if p.stem != state.run_id),
-                     key=lambda p: p.stat().st_mtime_ns, default=None)
-        if latest is None:
-            return None
-        saved = json.loads(latest.read_text())
-        if (saved.get("status") not in ("stopped", "failed", "guard_blocked") or saved.get("dry_run", True)
-                or not 0 <= state.started_at - float(saved["updated_at"]) <= 900
-                or any(saved.get(k) != getattr(state, k) for k in ("idol", "scenario", "difficulty", "plan"))
-                or saved.get("post_produce") or saved.get("memory_generated") or saved.get("final_rank")
-                or any(e.get("screen") == "result" for e in saved["history"])):
-            return None
-        previous = ProduceState.from_dict(saved)
+        return campaign_state.restore(data_dir, state, interrupted_battle=screen == "lesson_or_exam")
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return None
-    state.campaign_origin = previous.campaign_origin
-    state.midterm_result = previous.midterm_result
-    state.setup_challenge_equipped = previous.challenge_items()
-    state.growth_reading = previous.growth_reading
-    state.challenge_triggers = previous.challenge_triggers
-    state.school_weeks = previous.school_weeks
-    return previous.run_id
 
 
 def _resume_stopped_lesson(data_dir: Path, state: ProduceState, run_id: str, *, reward: View | None = None) -> bool:
     """Restore map context from the explicitly named last interrupted lesson. Never reuse tap plans."""
     if not exact_idol(state.idol) or Path(run_id).name != run_id:
         return False
-    recent = sorted(runs_dir(data_dir).glob("*.json"), key=lambda p: p.stat().st_mtime_ns, reverse=True)
-    if not recent or recent[0].stem != run_id:
+    try:
+        recent = campaign_state.segments(data_dir, state)[::-1]
+        if not recent or recent[0]["run_id"] != run_id:
+            return False
+        previous = ProduceState.from_dict(recent[0])
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return False
-    previous = ProduceState.from_dict(json.loads(recent[0].read_text()))
     spec = previous.last_battle_spec or {}
     if reward is not None:
         # Match the displayed post-lesson totals against the saved pre-lesson stats.
@@ -6013,8 +6040,13 @@ def _resume_stopped_lesson(data_dir: Path, state: ProduceState, run_id: str, *, 
     # A failed verification on entry creates a segment with just the handoff.
     # Follow only consecutive matching segments back to an actual confirmed lesson.
     windows = []
-    for i, path in enumerate(recent):
-        segment = previous if not i else ProduceState.from_dict(json.loads(path.read_text()))
+    for i, row in enumerate(recent):
+        segment = previous if not i else ProduceState.from_dict(row)
+        if i:
+            child = recent[i - 1]
+            link = child.get("campaign_parent") or child["history"][0].get("resume_lesson")
+            if (link and link != segment.run_id) or previous.campaign_origin != segment.campaign_origin:
+                return False
         battle = segment.last_battle_spec or {}
         if (segment.status not in ("stopped", "failed") or segment.dry_run or not segment.history
                 or segment.history[-1].get("screen") != "lesson_or_exam"
@@ -6033,12 +6065,11 @@ def _resume_stopped_lesson(data_dir: Path, state: ProduceState, run_id: str, *, 
             return False
     else:
         return False
-    for key in ("campaign_origin", "midterm_result", "week", "weeks_to_exam", "weeks_remaining", "stats", "max_stamina", "p_points", "deck",
-                "setup_challenge_equipped", "growth_reading", "challenge_triggers", "school_weeks", "custom_cards",
-                "rest_weeks", "items"):
-        setattr(state, key, getattr(previous, key))
+    try:
+        campaign_state.restore(data_dir, state, expected_id=run_id, interrupted_battle=reward is None)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return False
     if reward is not None:
-        state.stamina, state.drinks = previous.stamina, previous.drinks
         return True
     state.resume_lesson = {**pending[1], "trace_windows": windows, "lesson_limit_up": spec.get("lesson_limit_up", 0),
                            "sp": bool(spec.get("sp") or pending[1].get("sp"))}
@@ -6080,37 +6111,27 @@ def _lesson_context(r: Run, state: ProduceState) -> Mapping[str, Any]:
                         state.weeks_to_exam = max(0, state.weeks_to_exam - 1)
         return action
     # A new live run may begin directly on the lesson after a stopped transition.
-    if (state.week != 1 or not exact_idol(state.idol) or not state.history
+    if ((state.week != 1 and not state.campaign_parent) or not exact_idol(state.idol) or not state.history
             or state.history[-1].get("screen") != "lesson_or_exam"
             or any(e.get("screen") not in ("unknown", "event_choice") for e in state.history[:-1])):
         return {}
-    root = _data_dir_for(r) / "produce" / "runs"
+    data_dir = _data_dir_for(r)
     try:
-        latest = max((p for p in root.glob("*.json") if p.stem != state.run_id),
-                     key=lambda p: p.stat().st_mtime_ns, default=None)
-        if latest is None:
+        records = campaign_state.segments(data_dir, state)
+        if not records:
             return {}
-        saved = json.loads(latest.read_text())
-        if (saved.get("status") != "stopped" or saved.get("dry_run", True)
-                or not 0 <= state.started_at - float(saved["updated_at"]) <= 600
-                or any(saved.get(k) != getattr(state, k) for k in ("idol", "scenario", "difficulty", "plan"))):
-            return {}
-        previous = ProduceState.from_dict(saved)
+        previous = ProduceState.from_dict(records[-1])
         pending = _confirmed_lesson(previous)
-        if (not pending or previous.history[-1].get("screen") != "unknown"
+        if (previous.status != "stopped" or not pending or previous.history[-1].get("screen") != "unknown"
+                or not 0 <= state.started_at - previous.updated_at <= 600
                 or not produce_master.lesson_spec(previous.week)):
+            return {}
+        if not state.campaign_parent:
+            campaign_state.restore(data_dir, state, interrupted_battle=True)
+        elif state.campaign_parent != previous.run_id:
             return {}
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return {}
-    state.campaign_origin = previous.campaign_origin
-    state.midterm_result = previous.midterm_result
-    state.week = previous.week
-    state.weeks_to_exam = previous.weeks_to_exam
-    state.stamina, state.max_stamina = previous.stamina, previous.max_stamina
-    state.setup_challenge_equipped = previous.challenge_items()
-    state.growth_reading = previous.growth_reading
-    state.challenge_triggers = previous.challenge_triggers
-    state.school_weeks = previous.school_weeks
     return pending[1]
 
 
@@ -6397,7 +6418,9 @@ async def _run_battle_handoff(
             read_deck_complete = bool(
                 battle_res.get("deck_complete") or battle_res.get("read_deck_complete")
             )
-            if read_deck and (read_deck_complete or len(read_deck) >= len(state.deck)):
+            if read_deck and (read_deck_complete or (
+                    len(read_deck) >= len(state.deck) and (
+                        not state.campaign_parent or not Counter(state.deck) - Counter(read_deck)))):
                 state.deck = read_deck
         if battle_res.get("items") is not None:
             state.items = _merge_battle_items(
@@ -6956,9 +6979,13 @@ async def produce_play(r: Run) -> str:
         target_preset=target_preset,
     )
     data_dir = _data_dir_for(r)
+    state.run_id = campaign_state.fresh_id(data_dir, state.run_id)
+    campaign_id = str(r.args.get("resume_campaign", "") or "").strip()
     lesson_id = str(r.args.get("resume_lesson", "") or "").strip()
     shop_id = str(r.args.get("resume_shop", "") or "").strip()
     resume_id = lesson_id or shop_id
+    if campaign_id and resume_id:
+        return "stopped safely: specify only one resume source"
     shop_evidence = None
     if shop_id:
         from gk.agent import shop_resume
@@ -6970,6 +6997,7 @@ async def produce_play(r: Run) -> str:
             _align_poll_ts(r, first)
             first_view = await r.scene(lambda v: v.ts > first.ts, what="second independent shop observation")
             shop_evidence = shop_resume.validate_resume(data_dir, state, shop_id, (first, first_view))
+            campaign_state.attach_shop(data_dir, state, shop_evidence["sources"])
         except (ValueError, OSError, KeyError, IndexError, TypeError, AttributeError) as exc:
             return f"stopped safely: shop verification failed ({exc})"
     elif lesson_id:
@@ -6993,16 +7021,40 @@ async def produce_play(r: Run) -> str:
             return "stopped safely: cannot resume a lesson without a live lesson HUD"
         if not _resume_stopped_lesson(data_dir, state, resume_id, reward=reward):
             return "stopped safely: expected the latest stopped lesson for this idol and plan"
-    elif not dry_run and runs_dir(data_dir).is_dir() and any(runs_dir(data_dir).glob("*.json")):
+    elif campaign_id or not dry_run:
         # Check an interrupted shop before writing a segment. A failed preflight must never
         # supersede the real checkpoint or turn into a new Week 1.
         first_view = await r.scene(what="verify entry screen")
         opening = inspect_produce_screen(first_view, guard=guard).kind
-        if opening == "consult":
+        has_records = any(runs_dir(data_dir).glob("*.json"))
+        if _campaign_reopen(first_view):
+            opening = "reopen"
+        # The registered action always supplies the idol parameter, even when
+        # blank (auto setup). Legacy standalone replays may omit it entirely.
+        verify_entry = has_records or "idol" in r.args or opening == "reopen"
+        if opening == "consult" and (verify_entry or campaign_id):
             return "stopped safely: an interrupted shop requires an explicit receipt"
-        if (not exact_idol(state.idol) and opening in ("lesson_or_exam", "week_schedule", "event_choice")
-                and any(not f.name.startswith(".") for f in runs_dir(data_dir).glob("*.json"))):
-            return "stopped safely: direct continuation requires an exact idol card"
+        if campaign_id:
+            if opening not in campaign_state.DIRECT_SCREENS or opening == "lesson_or_exam":
+                return "stopped safely: expected an in-Produce map or reward"
+            try:
+                campaign_state.restore(data_dir, state, expected_id=campaign_id)
+            except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
+                return f"stopped safely: campaign verification failed ({exc})"
+            if not _campaign_week_matches(first_view, opening, state):
+                return "stopped safely: observed week disagrees with campaign checkpoint"
+            if dry_run:
+                return "dry_run: matching campaign checkpoint"
+            resume_id = campaign_id
+        elif opening in campaign_state.DIRECT_SCREENS and verify_entry:
+            if not exact_idol(state.idol):
+                return "stopped safely: direct continuation requires an exact idol card"
+            if not _resume_challenge(data_dir, state, opening) and not state.campaign_origin:
+                return "stopped safely: no matching recent campaign checkpoint, verify the latest exact resume ID"
+        elif verify_entry and opening in ("unknown", "setup_modal", "danger", "delete_pick"):
+            return "stopped safely: ambiguous entry, preserving the previous checkpoint"
+        if not campaign_id and state.campaign_parent and not _campaign_week_matches(first_view, opening, state):
+            return "stopped safely: observed week disagrees with campaign checkpoint"
     else:
         first_view = None
     run_file = save_run(data_dir, state)
@@ -7052,10 +7104,6 @@ async def produce_play(r: Run) -> str:
                     data_dir=data_dir,
                 )
 
-            if step_idx == 1 and not resume_id and not dry_run:
-                opening = inspect_produce_screen(v, guard=guard).kind
-                if source := _resume_challenge(data_dir, state, opening):
-                    await r.step(f"Challenge counters from {source}: {state.challenge_triggers}")
             if (state.retry_context or {}).get("pending_ticket") and any(_clean(e.text) == "再挑戦確認" for e in v.elements):
                 report = {"screen": "setup_modal", "screen_info": {"cues": ["再挑戦確認"]},
                           "parsed": {}, "recommendation": None, "planned_tap": None}
@@ -7070,7 +7118,13 @@ async def produce_play(r: Run) -> str:
                 resolved = exact_idol(state.idol)
                 if resolved and resolved.id == report["parsed"]["detected_card_id"]:
                     r.args["idol"] = state.idol
-            if resume_id and screen in ("lobby", "scenario_select", "setup_wizard"):
+            if _campaign_reopen(v) and not dry_run:
+                if not state.campaign_parent:
+                    return "stopped safely: missing matching campaign checkpoint"
+                if _clean(str((report.get("planned_tap") or {}).get("label") or "")) not in _REOPEN_LABELS:
+                    return "stopped safely: ambiguous resume control"
+            elif (resume_id or state.campaign_parent) and not state.post_produce and screen in (
+                    "lobby", "scenario_select", "setup_wizard"):
                 # A transient title during the fade out of PERFECT can look like scenario selection.
                 if screen == "scenario_select" and no_tap_streak < 2:
                     no_tap_streak += 1
@@ -7526,6 +7580,8 @@ async def produce_play(r: Run) -> str:
                     if (screen == "setup_wizard" and rec.get("action") == "start_produce"
                             and exact_idol(state.idol) and not state.campaign_origin):
                         state.campaign_origin = state.run_id
+                    if screen == "setup_modal" and rec.get("modal") == "休み確認" and _clean(el.text) == "休む":
+                        state.note_rest("rest")
                     # Re-entry at SELECT has no prior pick. Only infer a class on an
                     # explicitly read, school-only week after a successful confirmation.
                     if (step_idx == 1 and screen == "week_schedule" and rec.get("kind") == "confirm_selected"
@@ -7843,6 +7899,7 @@ def procedures(make, param) -> list:
                 param("max_steps", "Maximum state-machine steps", "200"),
                 param("deals", "Coupled deals for card/drink ranking", "16", ("8", "16", "32")),
                 param("think", "Battle search seconds per play", "1", ("0.5", "1", "2")),
+                param("resume_campaign", "Verify the latest map or reward by exact run ID (optional)", ""),
                 param("resume_shop", "Verify a saved shop receipt in produce/reviews (optional)", ""),
                 param("resume_lesson", "Continue the latest interrupted lesson by exact run ID (optional)", ""),
                 param("target_preset", "The one formation it edits", "20", ("20",)),
