@@ -151,3 +151,9 @@ A pending deletion expires if the next screen changes unexpectedly. The controll
 A battle interrupted in play needs its own verified lesson or exam restart. A partial item list after the restart keeps previously confirmed support effects, and a missing stat can use the last valid reading from the same campaign.
 
 The midterm stopped when a fresh drink check lost the remaining-turn count. Two saved images still showed four turns and a five-card hand. When OCR misses the count, the controller checks the numeral shape on the current dial before deciding whether it can proceed.
+
+### Why some exam turns took so long
+
+At the December 12 midterm, turn 5 spent 43.63 of 50.64 seconds waiting for a stable screen. About 21.7 seconds came after checking the status list, with the same recorded values as before. The first play of turn 6 spent 21.31 of 27.49 seconds waiting, including 9.8 seconds after that check. The second reading lost the shield value. The logs cannot say which individual observations failed in between.
+
+Six archived midterm frames showed how hand positions could jump. One three-card hand produced two visual strips and another produced four. Reading the center of each separately recognized title removed four of six extra full-screen reads in offline replay, reducing recognition requests from 18 to 14 while keeping the same order and names. Both crowded turn 7 images still needed full verification. The clipped first label hid its upgrade, so the lifted title remains essential. A complete match after a status check can also save one HUD read. The reduction in live seconds is still unmeasured.

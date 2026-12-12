@@ -1,0 +1,65 @@
+"""Evidence shared by consecutive reads of a Produce exam hand."""
+from __future__ import annotations
+
+from collections import defaultdict
+from itertools import combinations
+
+from gk.exam import resolve
+
+
+def isolated_labels(elements, labels, row):
+    """Use the unmerged label boxes directly only when every variant is exact.
+
+    On dark cards the coloured strips can disappear. On bright backgrounds
+    multiple strips can join. Neither is a reason to shift an exact OCR box.
+    """
+    if not elements or len(elements) != len(labels):
+        return []
+    left, top, width, height = row[:4]
+    right = left
+    slots = []
+    for e, (name, _) in zip(elements, labels):
+        x, y, w, h = e["box"]
+        if (resolve.rules_canonical("card", e["text"]) != resolve.card_key(name)
+                or x < right or x+w > left+width or w <= 0 or h <= 0
+                or not top <= y+h/2 <= top+height or (slots and x+w/2 - slots[-1][1] <= height)):
+            return []
+        slots.append((name, x+w/2))
+        right = x+w
+    return slots
+
+
+def compatible_slots(before, after):
+    """Match each shared card identity in position order, including multiple copies.
+
+    A dropped label can be absent from the shorter read. A different slot
+    cannot stand in for two copies. Inputs use the existing 12 px buckets.
+    """
+    def positions(row):
+        result = defaultdict(list)
+        for name, x in row:
+            result[name].append(x)
+        return result
+    old, new = positions(before), positions(after)
+    shared = old.keys() & new.keys()
+    for name in shared:
+        short, long = sorted((old[name], new[name]), key=len)
+        if not any(all(abs(a-b) <= 3 for a, b in zip(short, subset))
+                   for subset in combinations(long, len(short))):
+            return False
+    return bool(shared)
+
+
+def repeated_exam(before, after):
+    """Can a fresh post-status HUD corroborate the preceding settled exam read?"""
+    for hud in (before, after):
+        if (not hud.get("exact_slots") or not hud.get("skip") or not hud.get("hand")
+                or hud.get("select") or hud.get("hand_partial") or hud.get("lesson_dial")
+                or not hud.get("turns_left") or not hud.get("type") or not hud.get("mult")):
+            return False
+    if any(before.get(k) is None or before[k] != after.get(k)
+           for k in ("turns_left", "hp", "genki", "score", "type", "mult", "rivals")):
+        return False
+    return (len(before["hand"]) == len(after["hand"])
+            and all(resolve.card_key(n) == resolve.card_key(m) and round(x/12) == round(y/12)
+                    for (n, x), (m, y) in zip(before["hand"], after["hand"])))

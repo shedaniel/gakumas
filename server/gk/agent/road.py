@@ -36,7 +36,7 @@ from typing import TYPE_CHECKING
 import cv2
 import numpy as np
 
-from gk.agent import battle_targets, doom, pile_scan
+from gk.agent import battle_targets, doom, exam_observation, pile_scan
 from gk.agent.ahead import Ahead, search_key
 from gk.agent.lesson_hud import lesson_boxes, lesson_turn
 from gk.agent.scene import El, View, fix_ocr, like, norm
@@ -586,7 +586,9 @@ async def read_hud(r: Run, names: list[str]) -> dict:
         if sb := shield_box(f):
             digit_regions["genki"] = (*sb, 3)
             digit_regions["genki_inv"] = (*sb, 3, 2)
+    started = time.monotonic()
     got, digits = await asyncio.gather(ocr_regions(r, f, regions), ocr_regions(r, f, digit_regions))
+    roi_ms = round(1000 * (time.monotonic() - started))
     digits.setdefault("genki", [])
     got.update(digits)
     turns_left = number(got["turn"])
@@ -602,14 +604,24 @@ async def read_hud(r: Run, names: list[str]) -> dict:
     mtype = next((TYPES[n] for n in TYPES if n in mtext.replace("ピ", "ビ")), None) or next(
         (TYPES[n] for n in TYPES if SequenceMatcher(None, re.sub(r"[\d%]", "", mtext), n).ratio() > 0.6), None)
     skip_label = next((e for e in got["skip"] if "SKIP" in norm(e["text"]).upper()), None)
-    labels = snap_hand(read_hand(got["hand"], names), card_bands(
+    detected = read_hand(got["hand"], names)
+    slots = (exam_observation.isolated_labels(got["hand"], detected, regions["hand"])
+             if dynamic and skip_label else [])
+    labels = slots or snap_hand(detected, card_bands(
         f, regions["hand"][1], regions["hand"][1] + regions["hand"][3]))
-    if dynamic and labels and skip_label:
-        raw = await asyncio.to_thread(r.service.reader, f)
+    slot_source = "labels" if slots else "strips"
+    scene_ms = 0
+    if dynamic and labels and skip_label and not slots:
+        started = time.monotonic()
+        with clock(r).span("ocr"):
+            raw = await asyncio.to_thread(r.service.reader, f)
+        scene_ms = round(1000 * (time.monotonic() - started))
         slots = visible_exam_slots(View.parse({"ts": time.time(), **raw}), f, labels)
         if slots:
             labels = slots
+            slot_source = "scene"
     return {
+        "exact_slots": bool(slots), "slot_source": slot_source, "roi_ms": roi_ms, "scene_ms": scene_ms,
         "turns_left": turns_left,
         "deselect": (f.shape[1] // 2, round(skip_label["box"][1] * .45)) if skip_label else None,
         "mult": int(mult.group(1)) if mult else None,
@@ -3137,14 +3149,21 @@ def counted(hud: dict, reads: list[dict]) -> dict:
     return {**hud, "hand_count": n, "hand_partial": n > len(hud["hand"])}
 
 
-async def wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty: bool = False) -> dict | None:
+async def wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty: bool = False,
+                     *, prior: dict | None = None) -> dict | None:
     """The HUD once the battle waits for a play (SKIP showing, hand read); None when the battle is over. The
     HUD carries `hand_count` and `hand_partial` (counted)."""
     with clock(r).phase("settle"):
-        return await _wait_ready(r, names, timeout, allow_empty)
+        checks = Counter()
+        try:
+            return await _wait_ready(r, names, timeout, allow_empty, prior=prior, checks=checks)
+        finally:
+            if getattr(r, "road_produce", False) and not getattr(r, "road_lesson", None):
+                log.info("exam settle: %s", dict(checks))
 
 
-async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty: bool = False) -> dict | None:
+async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty: bool = False,
+                      *, prior: dict | None = None, checks: Counter | None = None) -> dict | None:
     end = time.time() + timeout
     last, hud = None, None
     loose: list[dict] = []  # reads that agree with the previous one on every card both saw
@@ -3152,8 +3171,18 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
     back = SKIP_BACK  # longer once a full read found no popup to answer: an animation is playing
     preview = None
     status_recovered = False
+    if checks is None:
+        checks = Counter()
     while time.time() < end:
         hud = await read_hud(r, names)
+        checks[hud.get("slot_source", "unlocated")] += 1
+        checks["roi_ms"] += hud.get("roi_ms", 0)
+        checks["scene_ms"] += hud.get("scene_ms", 0)
+        if prior is not None:
+            if exam_observation.repeated_exam(prior, hud):
+                checks["post_status_match"] += 1
+                return counted(hud, [hud])
+            prior = None  # any uncertainty requires the usual independent checks
         if hud.get("lesson_dial") and hud["skip"]:
             if (not hud["turns_left"] or hud["turns_left"] > (r.road_lesson.get("turns") or 8)
                     or (hud["score"] is None and not (hud["select"] and hud.get("preview_left") is not None
@@ -3178,6 +3207,8 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
                 await nap(r, 0.45)
                 last, loose = None, []
                 continue
+        if not hud["skip"] or not hud["hand"]:
+            last, loose = None, []  # never count reads spanning an intervening overlay
         if hud["skip"] and not hud["hand"] and await empty_hand(r):
             if allow_empty:
                 return counted(hud, [])  # another play allowed but no cards: the only move is SKIP
@@ -3210,8 +3241,12 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
             if hud.get("lesson_dial"):
                 turns_ok = turns_ok and last[-1] == sig[-1]
             hp_ok = last is not None and (last[2] == sig[2] or last[2] is None or sig[2] is None)
-            if last and turns_ok and hp_ok and set(dict(last[1])) & set(dict(sig[1])) and all(
-                    abs(dict(last[1])[n] - x) <= 3 for n, x in sig[1] if n in dict(last[1])):
+            if last:
+                for key, changed in (("turn_changed", last[0] != sig[0]), ("hp_changed", last[2] != sig[2]),
+                                     ("hand_changed", last[1] != sig[1])):
+                    if changed:
+                        checks[key] += 1
+            if last and turns_ok and hp_ok and exam_observation.compatible_slots(last[1], sig[1]):
                 loose.append(hud)
                 if len(loose) >= 3:
                     best = dict(max(loose, key=lambda h: (len(h["hand"]), h.get("turns_left") is not None, h.get("hp") is not None)))
@@ -3227,6 +3262,7 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
             last = sig
             await nap(r, 0.18)
             continue
+        checks["no_skip" if not hud["skip"] else "no_hand"] += 1
         if not hud["skip"] and quick < 3 and await skip_changes(r, back, shown=True):
             quick += 1
             await _wait_hand_still(r)
@@ -4473,7 +4509,10 @@ async def play_battle(
                 log.info("statuses T%d: %s", total - hud["turns_left"] + 1, "; ".join(
                     f"{k} {was[k]} → {now_st[k]}" for k in now_st if now_st[k] != was[k]) or "as the mirror")
             first = hud
-            hud = await wait_ready(r, names) or hud
+            if not is_lesson and first.get("exact_slots") and raw_turns_left == first.get("turns_left"):
+                hud = await wait_ready(r, names, prior=first) or first
+            else:
+                hud = await wait_ready(r, names) or hud
             if hud.get("lesson_dial") and hud["turns_left"] != turn_seen:
                 from gk.agent.actions import Failed
 
