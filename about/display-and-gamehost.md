@@ -28,6 +28,8 @@ Key design details:
 
 ## Legacy fallback: headless X11 & DW-Proton (`gk-gamehost`)
 
+Switching between the two backends is one command: `tools/switch-backend.sh {adb|x11}`. It is idempotent and has a `--dry-run` mode. It links and enables the right units and stops the other backend. It parks `~/.config/gk/backend.env` as `backend.env.adb` while x11 runs, then waits for a live frame on `:7000`. On 2026-12-12 the phone's battery died, and this command brought the DMM PC game back to its title screen in under a minute, with no re-login. The x11 window is the same `540×960` canvas as the phone, so perception and the agents work unchanged. Scroll distances are the exception: they were tuned on the phone's touch drags. The full audit is in [docs/setup.md](../docs/setup.md) §10.
+
 Running the Windows DMM Unity client with CrackProof anti-tamper on a headless Linux box—with real GPU acceleration, live audio/video streaming, and reliable touch-like input—uses a layered virtual display stack:
 
 *Gakuen Idolmaster* needs an X11 server with hardware **DRI3** and **Present** extensions backed by a real GPU. Software displays like `Xvfb` or `xf86-video-dummy` either crash Mesa's Vulkan WSI during startup or fall back to llvmpipe, burning 10 CPU cores while rendering zero frames.

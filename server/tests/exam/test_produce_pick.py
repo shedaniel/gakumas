@@ -493,30 +493,33 @@ def test_recommend_week_action_legend_3000_cap_and_idol_weights():
     rec = produce_pick.recommend_week_action(status_capped, options)
     assert rec.kind == "lesson"
     assert rec.stat == "da"
+    assert "Δ評価値" in rec.reason
 
-    # When Vo is already at 3000 cap, even an SP Vo lesson loses to allowance.
+    # When Vo is already at the 3000 cap, an SP Vo lesson keeps only the part past clear that the Legend lesson
+    # splits over all three stats, so a normal Da lesson beats it.
     at_cap = {**status_capped, "stats": {"vo": 3000, "da": 1400, "vi": 1350}}
     rec_at_cap = produce_pick.recommend_week_action(
         at_cap,
-        [{"kind": "lesson", "stat": "vo", "sp": True}, {"kind": "allowance"}],
+        [{"kind": "lesson", "stat": "vo", "sp": True}, {"kind": "lesson", "stat": "da", "sp": False}],
     )
-    assert rec_at_cap.kind == "allowance"
+    assert rec_at_cap.stat == "da"
 
-    # When all stats are uncapped and equal, idol bias from produce_master breaks the tie:
-    # 月村手毬 favours Vo; 藤田ことね favours Da (final exam weight 0.45 Da > 0.30 Vi > 0.25 Vo).
-    equal_stats = {"vo": 500, "da": 500, "vi": 500}
+    # With equal stats at W16 (the last lesson) the idol's final exam decides through the StatPlanner: the gain
+    # goes to the stat with the most turns and the highest criterion. 月村手毬 → Vo; 藤田ことね → Da
+    # (final 審査基準 weight 0.45 Da > 0.30 Vi > 0.25 Vo).
+    equal_stats = {"vo": 1500, "da": 1500, "vi": 1500}
     lesson_opts = [
         {"kind": "lesson", "stat": "vo", "sp": False},
         {"kind": "lesson", "stat": "da", "sp": False},
         {"kind": "lesson", "stat": "vi", "sp": False},
     ]
     rec_temari = produce_pick.recommend_week_action(
-        {"week": 4, "difficulty": "legend", "idol": "月村手毬", "stamina": 32, "max_stamina": 40, "stats": equal_stats},
+        {"week": 16, "difficulty": "legend", "idol": "月村手毬", "stamina": 32, "max_stamina": 40, "stats": equal_stats},
         lesson_opts,
     )
     assert rec_temari.stat == "vo"
     rec_kotone = produce_pick.recommend_week_action(
-        {"week": 4, "difficulty": "legend", "idol": "藤田ことね", "stamina": 32, "max_stamina": 40, "stats": equal_stats},
+        {"week": 16, "difficulty": "legend", "idol": "藤田ことね", "stamina": 32, "max_stamina": 40, "stats": equal_stats},
         lesson_opts,
     )
     assert rec_kotone.stat == "da"

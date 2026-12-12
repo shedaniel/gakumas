@@ -32,6 +32,10 @@ A change is done when someone following the docs on a fresh box would end up wit
 | Detailed milestone exit criteria and workstreams (M1–M5) | Agents | [docs/roadmap.md](docs/roadmap.md) |
 | Web console UI work | Agents | [web/AGENTS.md](web/AGENTS.md) |
 
+## No hardcoded coordinates
+
+Never tap, crop or read at a fixed pixel position. Find every target on the current frame: by OCR text from perception or `/api/scene`, by template or detector match, or by layout derived from detected anchors (for example, a row's offset from a found header). Hardcoded points break when the backend (Android vs DW-Proton), the resolution, the device or the game's layout changes, and the account is real, so a mis-tap can spend things. If a target can't be found, stop and report; never fall back to a fixed point. Existing hardcoded coordinates are debt: replace them when you touch that code.
+
 ## Working on the live box
 
 - The game may be mid-download (セットアップ中 / データダウンロード中). Check `/api/frame.jpg` before restarting the game or the display.

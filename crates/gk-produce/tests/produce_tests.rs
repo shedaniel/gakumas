@@ -8,7 +8,7 @@ use gk_produce::{
     RolloutOptions, SceneItem, StatInts, StatMap, WeekHeuristicParams, WeekOptionInput, WeekStatus,
     add_card_to_deck, default_turns, eval_deck, fallback_stat_mults, idol_stat_weights,
     parse_week_status, rank_cards, rank_deletes, rank_drinks, rank_event_choices, rank_upgrades,
-    recommend_week_action, score_event_choice,
+    StatPlanInputs, StatPlanner, recommend_week_action, score_event_choice,
 };
 use gk_rules::{CardRule, CardType, Cost, Effect, Resource, TurnType, load_cards, load_drinks};
 
@@ -621,7 +621,7 @@ fn recommend_week_action_and_event_choices() {
     assert_eq!(rec.kind, "rest");
     assert_eq!(rec.best_index, 1);
 
-    // 2. Legend 3000 stat cap avoids nearly-capped stat
+    // 2. Legend 3000 stat cap avoids nearly-capped stat (old rule and StatPlanner alike)
     let capped = WeekStatus {
         week: 14,
         difficulty: Some("legend".into()),
@@ -637,9 +637,11 @@ fn recommend_week_action_and_event_choices() {
         WeekOptionInput { kind: Some("lesson".into()), stat: Some("da".into()), sp: false, ..Default::default() },
         WeekOptionInput { kind: Some("rest".into()), ..Default::default() },
     ];
-    let rec2 = recommend_week_action(&capped, &opts2, Some(&m), WeekHeuristicParams::default()).unwrap();
-    assert_eq!(rec2.kind, "lesson");
-    assert_eq!(rec2.stat.as_deref(), Some("da"));
+    for params in [WeekHeuristicParams::default(), WeekHeuristicParams { use_stat_plan: false, ..WeekHeuristicParams::default() }] {
+        let rec2 = recommend_week_action(&capped, &opts2, Some(&m), params).unwrap();
+        assert_eq!(rec2.kind, "lesson");
+        assert_eq!(rec2.stat.as_deref(), Some("da"), "{params:?}: {rec2:?}");
+    }
 
     // 3. Event choice scoring: low HP prefers recovery; tooltip trouble penalty penalizes bad choice
     let low_ev_state = EventEvalState {
@@ -1345,9 +1347,9 @@ fn marginal_hp_eval_and_battle_utility_for_week() {
         assert!(marginal_hp_eval(week, 18, 10, 4, 36, 0) >= low);
     }
 
-    // Lessons: dynamic hp_weight, drink_weight 200, linear score.
+    // Lessons: no HP price (it made the search miss PERFECT), drink_weight 200, linear score.
     let lesson = battle_utility_for_week(12, 18, 10, true, 10, 36, 1, 0, None);
-    assert_eq!(lesson.hp_weight, marginal_hp_eval(12, 18, 10, 10, 36, 1));
+    assert_eq!(lesson.hp_weight, 0.0);
     assert_eq!(lesson.drink_weight, 200.0);
     assert_eq!(lesson.score_curve, ScoreCurve::Linear);
 
@@ -1392,6 +1394,77 @@ fn recommend_week_action_hp_opt_trains_lagging_stat() {
     opts_rest.push(WeekOptionInput { kind: Some("rest".into()), ..Default::default() });
     let rec_full = recommend_week_action(&full, &opts_rest, None, WeekHeuristicParams::default()).unwrap();
     assert_eq!(rec_full.kind, "lesson");
+}
+
+fn synthetic_plan_inputs(week: u32) -> StatPlanInputs {
+    StatPlanInputs {
+        week,
+        cap: 3000.0,
+        growth_pct: StatMap::uniform(0.0),
+        sp_rate: StatMap::uniform(0.5),
+        lesson_limit_up: 0.0,
+        rival_mult_midterm: 1.0,
+        rival_mult_final: 1.0,
+        midterm_k: 240.0,
+        final_k: 610.0,
+        score_spread: 1.0,
+    }
+}
+
+#[test]
+fn stat_planner_prices_stats_and_the_criterion_jump() {
+    let m = ProduceMaster::from_json(SYNTHETIC_MASTER_JSON).unwrap();
+    // W17: only the final is left (synthetic final criteria Vo 2000 / Da 1000 / Vi 1000).
+    let p = StatPlanner::new(&m, Some("架空花子"), synthetic_plan_inputs(17)).expect("planner");
+    let s = [1500.0, 950.0, 1200.0];
+    let base = p.value(s);
+    // Every stat point is worth at least its direct 2.1 評価値 (the exam can only add).
+    for t in 0..3 {
+        let mut g = [0.0; 3];
+        g[t] = 40.0;
+        let d = p.value_after(s, g) - base;
+        assert!(d >= 2.1 * 40.0 - 1e-6, "stat {t}: Δ{d:.1} < direct 84");
+    }
+    // Da 950 → 1010 crosses its 審査基準 (the shortfall factor drops for every type): worth more than the same
+    // gain on Vi, which is already past its criterion.
+    let da = p.value_after(s, [0.0, 60.0, 0.0]) - base;
+    let vi = p.value_after(s, [0.0, 0.0, 60.0]) - base;
+    assert!(da > vi + 50.0, "Da crossing {da:.1} vs Vi {vi:.1}");
+    // Past the 3000 cap the planner counts the gain as lost (it never relies on the emulator's overflow).
+    let capped = [2990.0, 1500.0, 1500.0];
+    let over = p.value_after(capped, [100.0, 0.0, 0.0]) - p.value(capped);
+    let open = p.value_after(capped, [0.0, 100.0, 0.0]) - p.value(capped);
+    assert!(over < open && over < 2.1 * 20.0, "capped Δ{over:.1} vs open Δ{open:.1}");
+}
+
+#[test]
+fn recommend_week_action_uses_stat_planner_on_legend() {
+    let m = ProduceMaster::from_json(SYNTHETIC_MASTER_JSON).unwrap();
+    let status = WeekStatus {
+        week: 16,
+        total_weeks: Some(18),
+        midterm_week: Some(10),
+        difficulty: Some("legend".into()),
+        idol: Some("架空花子".into()),
+        stamina: Some(30),
+        max_stamina: Some(40),
+        stats: StatMap::new(1500.0, 950.0, 1200.0),
+        // Weights tilted hard toward Vi: the old rule follows them, the planner follows the criteria.
+        stat_weights: Some(StatMap::new(1.0, 0.5, 1.5)),
+        growth_pct: Some(StatMap::uniform(0.0)),
+        p_points: 0,
+        ..Default::default()
+    };
+    let opts = vec![
+        WeekOptionInput { kind: Some("lesson".into()), stat: Some("da".into()), expected_gain: Some(60.0), ..Default::default() },
+        WeekOptionInput { kind: Some("lesson".into()), stat: Some("vi".into()), expected_gain: Some(60.0), ..Default::default() },
+    ];
+    let rec = recommend_week_action(&status, &opts, Some(&m), WeekHeuristicParams::default()).unwrap();
+    assert_eq!(rec.stat.as_deref(), Some("da"), "{rec:?}");
+    assert!(rec.reason.contains("Δ評価値"), "{}", rec.reason);
+    let old = WeekHeuristicParams { use_stat_plan: false, ..WeekHeuristicParams::default() };
+    let rec_old = recommend_week_action(&status, &opts, Some(&m), old).unwrap();
+    assert!(!rec_old.reason.contains("Δ評価値"));
 }
 
 #[test]
