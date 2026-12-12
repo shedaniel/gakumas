@@ -60,3 +60,22 @@ def lesson_sp_visible(frame: np.ndarray) -> bool:
     crop = frame[y:y+h, x:x+w]
     saturation = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)[:, :, 1]
     return float((saturation[:, round(.59*w):round(.84*w)] > 70).mean()) > .10
+
+
+def lesson_turn(frame: np.ndarray, regions: dict, ocr: int | None) -> int | None:
+    """Cross-check a single counter digit with the game's white cost glyphs. OCR often omits 4."""
+    from gk.agent.cards import DIGITS, glyphs
+
+    if not DIGITS or "turn" not in regions:
+        return ocr
+    x, y, w, h = regions["turn"][:4]
+    digits = glyphs(frame[y:y + h, x:x + w], digits_only=True)
+    if len(digits) != 1:
+        return ocr
+    glyph = digits[0].astype(np.float32)
+    scores = sorted(((float(cv2.matchTemplate(glyph, ref, cv2.TM_CCOEFF_NORMED)[0, 0]), int(k))
+                     for k, ref in DIGITS.items()), reverse=True)
+    score, digit = scores[0]
+    if len(scores) < 2 or score < .80 or score - scores[1][0] < .15:
+        return ocr
+    return digit if ocr is None or ocr == digit else None

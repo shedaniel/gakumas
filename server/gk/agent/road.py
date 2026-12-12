@@ -38,7 +38,7 @@ import numpy as np
 
 from gk.agent import doom
 from gk.agent.ahead import Ahead, search_key
-from gk.agent.lesson_hud import lesson_boxes
+from gk.agent.lesson_hud import lesson_boxes, lesson_turn
 from gk.agent.scene import El, View, fix_ocr, like, norm
 from gk.agent.timing import clock, nap
 from gk.exam import deals, resolve, search, sim, traces
@@ -479,9 +479,19 @@ async def _read_lesson_hud(r: Run, f: np.ndarray, names: list[str], spec: dict) 
     # The heart and shield already include costs while a card is lifted.
     if selected:
         hud["preview_hp"] = scalar("hp")
-    hud.update(turns_left=scalar("turn"), hp=None if selected else scalar("hp"),
+    labels = read_hand(hand, names)
+    if not selected and labels and "hand" in regions:
+        _, top, _, height = regions["hand"][:4]
+        bands = card_bands(f, top + round(.43 * height), top + round(.94 * height))
+        # A dark 眠気 label can be invisible to the band detector. Anchor the other labels
+        # only when the matching band is unambiguous, preserving a dark card's OCR location.
+        for band in bands:
+            near = [i for i, (_, cx) in enumerate(labels) if abs(cx - band) < .65 * w]
+            if len(near) == 1:
+                labels[near[0]] = (labels[near[0]][0], band)
+    hud.update(turns_left=lesson_turn(f, regions, scalar("turn")), hp=None if selected else scalar("hp"),
                genki=None if selected else number(got["genki"]),
-               hand=read_hand(hand, names), select=selected, skip="SKIP" in text("skip"),
+               hand=labels, select=selected, skip="SKIP" in text("skip"),
                deselect=(x + w // 2, y + h + w))
     return hud
 

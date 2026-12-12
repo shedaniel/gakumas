@@ -79,3 +79,5 @@ The item reader now excludes the Challenge cap summary before matching names. Al
 ## Lesson reads after the review
 
 The next SP lesson exposed a timing and scoring issue. The controller thought it was on turn 11 of 8 when the screen showed five turns remaining. Lessons now use their own goal dial and stamina heart to locate the numbers and combine the readings in one OCR request per frame. On the held W4 screen a selected card projected 30 more points. The actual score was 86. The card preview showed 21 HP after the cost. Two readings without a selected card determine the HP available to spend (23 in this example). The controller checks again after deselection and rejects conflicting observations or an incompatible battle trace. This change still needs a timed full run.
+
+At the next turn the text reader missed the digit 4 and stopped. A second check now compares the counter with the game's numeric glyphs. It recovered 4 left and 143 points from the stopped screen. A disagreement with text OCR still blocks play.

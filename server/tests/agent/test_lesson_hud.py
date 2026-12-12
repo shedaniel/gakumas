@@ -100,3 +100,16 @@ def test_preview_hp_cannot_override_two_fresh_unselected_reads(monkeypatch):
     assert asyncio.run(road._wait_ready(run, [], 30))["hp"] == 23
     assert list(reads) == []
     assert taps == [(127, 229)]
+
+
+def test_counter_template_recovers_omitted_four_and_rejects_conflict():
+    from gk.agent.cards import DIGITS
+    from gk.agent.lesson_hud import lesson_turn
+
+    frame = np.zeros((60, 70, 3), np.uint8)
+    regions = {"turn": (5, 8, 47, 37)}
+    assert lesson_turn(frame, regions, None) is None
+    frame[16:32, 25:37] = cv2.cvtColor(((DIGITS["4"] > 128) * 255).astype(np.uint8), cv2.COLOR_GRAY2BGR)
+    assert lesson_turn(frame, regions, None) == 4
+    assert lesson_turn(frame, regions, 4) == 4
+    assert lesson_turn(frame, regions, 1) is None
