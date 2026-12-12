@@ -284,6 +284,17 @@ server/.venv/bin/python tools/exam/agitato_order_results.py "$out/probe"
 
 The probe takes a few minutes. To verify the saved evidence without rerunning the simulations, pass `"$GK_DATA/produce/reviews/20261212-agitato-redraws/orders"` to the results script. Each full trajectory has the original midterm, the fixed final and two alternative final records, in that order. The 48 card controls instead contain three simulated endings for the known deck, W16 swap, and swap plus one removal. Ignore their top-level simulated grade because these controls jump straight to W18. The results script uses exam scores and the thresholds for the recorded field. See the [paired evidence](../about/agitato-rerolls.md) for limitations.
 
+**End-to-end SS+ by final search budget.** The [matched budget replay](../about/agitato-rerolls.md) uses the same archived `pilot.jsonl`, `replication.jsonl`, `setup.json`, release dependencies and grading example as the order replay. It repeats all 96 starts on the calculated redraw arm with three workers. Within each trajectory it clones the state immediately before the last exam. Only that exam's search budget changes. The first two exam entries in the raw JSONL and the top-level grade belong to the 128-rollout control. The optional third exam is the 512-rollout ending. The analyzer reproduces every control field, checks the paired exam inputs and recalculates each placement and grade before reporting rates over all starts, including failures.
+
+```sh
+export GK_DATA="$PWD/data"
+out=$(mktemp -d)
+nice -n 12 server/.venv/bin/python tools/exam/agitato_order_probe.py "$out/budget" --final-budget --run
+server/.venv/bin/python tools/exam/agitato_budget_results.py "$out/budget"
+```
+
+The raw budget replay and `summary.json` are saved under `$GK_DATA/produce/reviews/20261212-agitato-redraws/budget/`. To recheck without rerunning any search, pass that directory to the analyzer. Neither arm includes a retry.
+
 **Support receipts.** Run `GK_DATA="$PWD/data" server/.venv/bin/python tools/exam/agitato_supports.py` to print the [six-support ledger](../about/agitato-supports.md), level gates, trigger evidence and lesson controls. Restore the 20261212-082053, 082537, 084016, 085909, 091931 and 092213 Agitato segments in `$GK_DATA/produce/runs`, the matching dated `$GK_DATA/inventory/supports.json`, pinned master supports and Legend extract, and compiled card rules. This is read-only and does not require a fresh Rust build.
 
 For the [owned growth comparison](../about/agitato-supports.md#could-the-owned-cards-deliver-more-growth), also restore the Agitato 20261212-101342 setup segment and master `items.json`. Run `GK_DATA="$PWD/data" nice -n 15 server/.venv/bin/python tools/exam/agitato_growth.py`. The offline enumeration combines equal growth and SP vectors after each owned slot, retaining the largest opening stat sum for each vector. This is exact for the stated fixed-subject objectives only. The report compares both SP tiers, the reference video growth rates and the recorded trigger opportunities. It does not change the game, the loadout search or the preset.
@@ -475,21 +486,6 @@ server/.venv/bin/python tools/exam/agitato_offer_check.py --read "$out/offers.js
 ```
 
 Use a new output path. The second command summarizes saved scores without the model or a build. Use `--pairs 2` for a smoke test. Each of five decks gets that many matched fast and 128-rollout searched finals, then 2,048 additional fast deals. The [report](../about/agitato-offer-check.md) explains the paired differences, short screens and limits of the replay.
-
-### Compare adaptive and fixed offer budgets
-
-Use the [W15 and W16 replay](#check-the-w15-and-w16-card-rankings) inputs, release libraries and server Python environment with NumPy. Run from the repository root. Each stage uses one worker. Allow roughly 15 minutes total on the December host.
-
-```sh
-export GK_DATA="$PWD/data" OPENBLAS_NUM_THREADS=1
-out=$(mktemp -d)
-nice -n 15 server/.venv/bin/python tools/exam/agitato_adaptive.py --test
-nice -n 15 server/.venv/bin/python tools/exam/agitato_offer_check.py --seed 13080000 --pairs 96 --save "$out/search.json"
-nice -n 15 server/.venv/bin/python tools/exam/agitato_adaptive.py --seed 13200000 --blocks 512 --save "$out/quick.json"
-nice -n 15 server/.venv/bin/python tools/exam/agitato_adaptive.py --read "$out/quick.json" --search "$out/search.json" --timing 16
-```
-
-The [analysis](../tools/exam/agitato_adaptive.py) compiles its [standalone Rust driver](../tools/exam/agitato_adaptive.rs) in a temporary directory for each command. Use new output paths. Each quick block is 256 keyed deals for each of five decks. Another 8,192 per deck are reserved for independent quick comparisons. The analysis rejects overlapping quick and search seeds. It uses only the searched scores from the search file. With `--timing N` it also reruns the first N long blocks incrementally for both pages, checking picks, costs and stopping depths against the cached replay. Omit timing to analyze saved files without the model or captures. For a smoke test use `--pairs 2`, `--blocks 2` and `--timing 1`. See the [results](../about/agitato-adaptive.md) for the stopping rules, matched budgets and limits.
 
 ### Recheck the parked Agitato W5 shop offline
 

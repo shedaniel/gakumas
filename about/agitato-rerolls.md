@@ -15,6 +15,20 @@ The pilot's mean change was +793 (paired 95% interval −28 to +1,652). The repl
 
 The common failure was losing the final, 42 times in each arm. One zero-budget run also failed the midterm. Across starts with five available, 19 spent all five and one spent none. Only 12 control finals and 14 treatment finals reached 21 R+ cards. Missing memory cards limit how well this can represent the live activation rate.
 
+## Does a larger final search help reach SS+?
+
+**SS+ stayed at 16 of 96 starts when the final search grew from 128 to 512 rollouts per decision.** Six runs newly reached SS+ and six lost it. The paired change was zero percentage points, with a 95% bootstrap interval of −7.29 to +7.29. The larger search increased passes and average evaluation without improving the measured SS+ rate.
+
+| Full Produce strategy | SS+ or higher | 95% Wilson interval | Passed | Mean evaluation | SSS or higher | SSS+ |
+|---|---:|---:|---:|---:|---:|---:|
+| No redraws, 128 | 11/96 (11.46%) | 6.52–19.36% | 53 | 15,203 | 0 | 0 |
+| Up to five redraws, 128 | 16/96 (16.67%) | 10.53–25.37% | 54 | 15,710 | 6 | 0 |
+| Up to five redraws, 512 | 16/96 (16.67%) | 10.53–25.37% | 63 | 16,057 | 4 | 0 |
+
+With redraws, increasing the budget changed the pilot's SS+ count from 7 to 5 and the fresh sample from 9 to 11. Across all 96, mean evaluation rose by 347 (paired 95% interval +60 to +633). The final score rose from 193,547 to 212,118. All 33 failures under 512 occurred at the final. Compared with zero redraws and 128, the joint change to redraws and 512 was +5.21 percentage points for SS+ (−4.17 to +14.58). None of the strategies included an exam retry.
+
+The [replay](../docs/setup.md) reproduced all earlier 128-rollout controls exactly, then forked the same state before final healing and draw. Only the final search budget varied. It checked identical stats, HP, deck, drinks, turn types, multipliers, opponents and pass lines in each pair. All starts count, including failures. This is distinct from [replaying the one recorded final deck](agitato-search.md) on 96 different openings, where SS+ rose from 32 to 42. The end-to-end test covers weaker decks and different weekly decisions, still subject to the fixed order and missing-memory limitations below.
+
 ## Why the six wins deserve a closer look
 
 The average leading opponent scored 382,150 in the six wins and 378,427 in the 185 other finals. The winning exams scored 407,148–572,976. All six beat their actual simulated field. The first three winning decks shared six cards and all visited the shop in W17. None of the three fresh winners had that whole set, and all three visited special guidance. All six held 大胆不敵, but 143 other finalists held it too. Five held 最高傑作, compared with 86 of 185 other finalists. Two met the basic-removal item's 21 R+ requirement.

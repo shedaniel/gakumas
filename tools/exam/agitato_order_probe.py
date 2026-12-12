@@ -121,7 +121,7 @@ FORK = r"""
 """
 
 
-def build(out):
+def build(out, *, final_budget=False):
     if out.exists():
         raise FileExistsError("Use a fresh directory so an existing study is never replaced")
     out.mkdir(parents=True)
@@ -132,12 +132,14 @@ def build(out):
         target = out / Path(path).relative_to(src)
         target.parent.mkdir(exist_ok=True, parents=True)
         target.write_bytes(subprocess.check_output(["git", "show", f"{REVISION}:{path}"], cwd=ROOT))
-    current, earlier, deck = captured_orders()
-    print("Corrected orders", current, earlier, flush=True)
     def literal(order):
         return "vec![" + ",".join(f"TurnType::{i.title()}" for i in order) + "]"
-    fork = FORK.replace("_CURRENT_", literal(current)).replace("_EARLIER_", literal(earlier))
-    fork = fork.replace("_DECK_", json.dumps(deck, ensure_ascii=False))
+    fork = ""
+    if not final_budget:
+        current, earlier, deck = captured_orders()
+        print("Corrected orders", current, earlier, flush=True)
+        fork = FORK.replace("_CURRENT_", literal(current)).replace("_EARLIER_", literal(earlier))
+        fork = fork.replace("_DECK_", json.dumps(deck, ensure_ascii=False))
     source = (out/"sim.rs").read_text()
     edits = [
         ("pub struct ExamTrace {", "pub struct ExamTrace {\n    pub moves: Vec<serde_json::Value>,"),
@@ -151,6 +153,18 @@ def build(out):
         ("        sim.begin_week(week);",
          '        if std::env::var_os("GK_AUDIT_CARDS").is_some() && week < total_weeks { continue; }\n        sim.begin_week(week);'),
     ]
+    if final_budget:
+        # Clone before recovery, item activation, card draws or rival randomness.
+        # Only the final search budget changes. Retain the original 128 run as
+        # the top-level result so the analyzer can enforce exact field parity.
+        edits = [(
+            '            let (sc, rk, ex) = sim.execute_exam("final");',
+            '''            let mut alt = sim.clone();
+            let (sc, rk, ex) = sim.execute_exam("final");
+            alt.exam_rollouts = Some(512);
+            alt.execute_exam("final");
+            sim.exam_log.push(alt.exam_log.pop().unwrap());'''
+        )]
     for old, new in edits:
         assert source.count(old) == 1, old
         source = source.replace(old, new)
@@ -178,6 +192,10 @@ def build(out):
                                 let runs: Vec<_> = arms.into_iter().map(|offer_rerolls| {''')
     example = example.replace("});\n                                let seconds", "}).collect();\n                                let seconds", 1)
     example = example.replace("runs[1].eval_score", "runs.last().unwrap().eval_score")
+    if final_budget:
+        example = example.replace('if env::var_os("GK_AUDIT_CARDS").is_some() { vec![0] } else { vec![0,5] }',
+                                  "vec![5]")
+        assert "let arms = vec![5]" in example
     (out/"example.rs").write_text(example)
     compile_rust(["example.rs", "-o", "probe"], ["gk_exam", "gk_produce", "serde", "serde_json"])
 
@@ -185,22 +203,27 @@ def build(out):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--run", action="store_true", help="also generate the 20 paired and 48 control traces")
+    parser.add_argument("--run", action="store_true", help="run the selected comparison after building its temporary probe")
+    parser.add_argument("--final-budget", action="store_true", help="pair 128 and 512 only at the final on the redraw arm")
     args = parser.parse_args()
     out = args.output.resolve()
-    build(out)
+    build(out, final_budget=args.final_budget)
     if args.run:
         setup = (DATA / "produce/reviews/20261212-agitato-redraws/setup.json").read_bytes()
 
-        def generate(label, seed, count, cards=False):
+        def generate(label, seed, count, cards=False, jobs=4, limit=260):
             env = dict(os.environ)
             env.pop("GK_AUDIT_CARDS", None)
             if cards:
                 env["GK_AUDIT_CARDS"] = "1"
             with (out / f"{label}.jsonl").open("wb") as file:
-                subprocess.run([out / "probe", str(seed), "--reroll-pairs", str(count), "4"],
-                               input=setup, stdout=file, cwd=ROOT, env=env, check=True, timeout=260)
+                subprocess.run([out / "probe", str(seed), "--reroll-pairs", str(count), str(jobs)],
+                               input=setup, stdout=file, cwd=ROOT, env=env, check=True, timeout=limit)
 
+        if args.final_budget:
+            generate("pilot", 12200000, 32, jobs=3, limit=400)
+            generate("replication", 12210000, 64, jobs=3, limit=750)
+            raise SystemExit(0)
         generate("representative", 12210000, 16)
         for number in [12200000, 12200019, 12200031, 12210042]:
             generate(f"winner-{number}", number, 1)
