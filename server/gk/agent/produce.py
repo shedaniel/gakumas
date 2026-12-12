@@ -2055,6 +2055,7 @@ class ProduceState:
     final_visit_confirmed: bool = False
     restored_shop: dict[str, Any] | None = None
     pending_change: tuple[str, str, float, tuple[str, ...]] | None = None
+    consult_delete_request: dict[str, Any] | None = None  # only this shop visit, never restored
     pending_delete: tuple[str, str, float] | None = None  # target, expected next control, scene timestamp
     last_change_pick_base: str | None = None
     last_change_pick_point: tuple[float, float] | None = None
@@ -2173,6 +2174,7 @@ class ProduceState:
         self.consult_bought_slots.clear()
         self.restored_shop = None
         self.consult_selected_target = None
+        self.consult_delete_request = None
         self.consult_pending_confirm = None
         self.consult_unupgradeable_slots.clear()
         self.consult_last_upgrade_slot = None
@@ -2916,7 +2918,17 @@ def _plan_deck_removal_pick(
         visible = [c for c in visible if c.name not in rejected]
         selectable = [c for c in selectable if c.name not in rejected and c.el.state != "dim"]
     locked_deck = bool(st.pending_change or st.campaign_origin or st.campaign_parent)
-    eval_cfg = _picker_eval_state_cfg(st, visible, filtered=is_change and locked_deck)
+    if not is_change and st.consult_delete_request:
+        from gk.agent.shop_target import plan_delete
+        plan_delete(v, st, dp, selectable, result)
+        return
+    if not is_change and locked_deck:
+        # Seeing a base icon is not evidence that a tracked upgrade disappeared.
+        # Keep the complete campaign model, and price only exact known copies.
+        eval_cfg = st.to_state_cfg()
+        selectable = [c for c in selectable if c.name in st.deck]
+    else:
+        eval_cfg = _picker_eval_state_cfg(st, visible, filtered=is_change and locked_deck)
     cand_names = list(dict.fromkeys(c.name for c in selectable))
     confirm_ready = dp.confirm_enabled
 
@@ -3666,6 +3678,9 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
             label = _clean(str((report.get("planned_tap") or {}).get("label") or ""))
             cost = _verified_delete_receipt(v, previous[0], state, label)
             ok = ok and cost is not None
+            if state.consult_delete_request:
+                ok = (ok and previous[0] == state.consult_delete_request.get("target")
+                      and cost == state.consult_delete_request.get("price"))
             if ok:
                 rec["delete_cost"] = cost
         if not ok:
@@ -4357,7 +4372,8 @@ def scout_scene(
             return result
         if cs.is_exchange_confirm and cs.confirm_el is not None:
             pending = st.consult_pending_confirm or st.consult_selected_target or {}
-            if st.restored_shop and (not st.consult_pending_confirm or not pending.get("target")
+            if (st.restored_shop or st.campaign_origin or st.campaign_parent) and (
+                                     not st.consult_pending_confirm or not pending.get("target")
                                      or not pending.get("price") or pending["price"] > st.p_points
                                      or (cs.selected_name and _clean(cs.selected_name) != _clean(pending["target"]))):
                 result["recommendation"] = {"action": "wait_shop", "reason": "unverified shop confirmation"}
@@ -4475,8 +4491,11 @@ def scout_scene(
         # 3. If an item is ALREADY selected (`交換する` is `primary`), tap `交換する` instead of
         #    re-tapping the same card (which would open `スキルカード詳細`!).
         if confirm_primary and cs.confirm_el is not None:
-            if st.restored_shop and (not st.consult_selected_target or not cs.selected_name
-                    or resolve.card_key(cs.selected_name) != resolve.card_key(st.consult_selected_target.get("target") or "")):
+            if (st.restored_shop or st.campaign_origin or st.campaign_parent) and (
+                    not st.consult_selected_target or not cs.selected_name
+                    or resolve.card_key(cs.selected_name) != resolve.card_key(st.consult_selected_target.get("target") or "")
+                    or not st.consult_selected_target.get("price")
+                    or st.consult_selected_target["price"] > st.p_points):
                 result["recommendation"] = {"action": "wait_shop", "reason": "unverified exchange preview"}
                 return result
             sel_norm = road.name_key(cs.selected_name or "").rstrip("+")
@@ -7720,6 +7739,7 @@ async def produce_play(r: Run) -> str:
                     drag_to=drag_to,
                     state=state,
                     data_dir=data_dir,
+                    allow_cancel=bool(planned.get("missing_delete_target")),
                     card_reroll=bool(planned.get("card_reroll")),
                     prior_count=planned.get("prior_count"),
                     verified_retry=bool(planned.get("final_retry")),
@@ -7881,6 +7901,7 @@ async def produce_play(r: Run) -> str:
                             state.tokubetsu_pending_variant = None
                             state.tokubetsu_pending_cost = None
                         elif bkind in ("upgrade", "delete", "exit"):
+                            state.consult_delete_request = dict(best_c) if bkind == "delete" else None
                             state.consult_selected_target = None
                             state.tokubetsu_selected_slot = None
                             state.tokubetsu_target_card = None
@@ -7902,8 +7923,10 @@ async def produce_play(r: Run) -> str:
                             phase = "modal" if rec.get("action") == "confirm_delete" else "preview"
                             state.pending_delete = (str(rec["delete"]), phase, v.ts)
                         elif rec.get("action") == "cancel_delete":
+                            state.consult_delete_request = None
                             state.consult_skip_actions.add("delete")
                     elif screen == "setup_modal" and rec.get("modal") == "スキルカード削除確認" and rec.get("delete"):
+                        state.consult_delete_request = None
                         if state.delete_card(str(rec["delete"])):
                             state.consult_delete_count += 1
                             state.p_points -= rec["delete_cost"]
