@@ -1854,6 +1854,20 @@ fn retry_confirm_allows_end_produce_and_blocks_retry_and_mid_run_abandon() {
     assert_eq!(retry_blk.decision, "block");
     assert_eq!(retry_blk.category.as_deref(), Some("destructive_action"));
 
+    // The retry is only free while `本日あとN回無料` shows; past it (no such label, a cost label) it must
+    // stay blocked just the same, on the `再挑戦` button and on a bare confirm.
+    let paid_retry_confirm = vec![
+        SceneItem::with_box("button", "再挑戦確認", [0.063, 0.6687, 0.8759, 0.0458])
+            .with_state("dim"),
+        SceneItem::with_box("text", "ジュエル30個を消費して再挑戦しますか?", [0.1, 0.7531, 0.6, 0.0208]),
+        SceneItem::with_box("button", "再挑戦", [0.5185, 0.8823, 0.3352, 0.0583])
+            .with_state("primary"),
+    ];
+    for label in ["再挑戦", "ジュエル30個を消費して再挑戦しますか?"] {
+        let blk = check_tap(&paid_retry_confirm, label, "retry failed exam", GuardPolicy::strict());
+        assert!(!blk.allowed, "retry must stay blocked: {label}");
+    }
+
     // Mid-run `プロデュース中断` / `あきらめる` modals MUST remain strictly blocked
     // both on explicit abandon/interrupt labels and on generic confirm buttons (`はい`/`決定`).
     for (title, body, label) in [
@@ -2168,4 +2182,37 @@ fn step4_confirm_allows_challenge_p_items_while_blocking_boost_items() {
     );
     assert!(!blk.allowed);
     assert_eq!(blk.category.as_deref(), Some("boost_item"));
+}
+
+#[test]
+fn card_reroll_is_allowed_only_on_the_free_offer_screen() {
+    use gk_produce::check_card_reroll_tap;
+    let offer = |extra: Vec<SceneItem>| {
+        let mut v = vec![
+            SceneItem::with_box("button", "獲得ガイド", [0.746, 0.326, 0.176, 0.031]),
+            SceneItem::with_box("button", "カード除去", [0.07, 0.839, 0.154, 0.036]),
+            SceneItem::with_box("button", "受け取る", [0.322, 0.825, 0.356, 0.061]),
+            SceneItem::with_box("button", "再抽選", [0.772, 0.839, 0.154, 0.036]),
+        ];
+        v.extend(extra);
+        v
+    };
+    // 再抽選 is only a caution keyword for the generic guard: it blocks blind confirms next to it
+    let confirm = check_tap(&offer(vec![]), "決定", "x", GuardPolicy::strict());
+    assert!(!confirm.allowed);
+    assert!(check_card_reroll_tap(&offer(vec![]), "reroll").allowed);
+    let counted = offer(vec![SceneItem::with_box("text", "あと1回", [0.78, 0.80, 0.12, 0.025])]);
+    assert!(check_card_reroll_tap(&counted, "reroll").allowed);
+    // currency cue, dialog, wrong screen, priced button
+    let paid = offer(vec![SceneItem::with_box("text", "ジュエル 50", [0.5, 0.5, 0.2, 0.03])]);
+    assert!(!check_card_reroll_tap(&paid, "reroll").allowed);
+    let dlg = offer(vec![SceneItem::with_box("dialog", "再抽選しますか", [0.1, 0.3, 0.8, 0.3])]);
+    assert!(!check_card_reroll_tap(&dlg, "reroll").allowed);
+    let no_chrome = vec![SceneItem::with_box("button", "再抽選", [0.77, 0.84, 0.15, 0.04])];
+    assert!(!check_card_reroll_tap(&no_chrome, "reroll").allowed);
+    let priced = vec![
+        SceneItem::with_box("button", "獲得ガイド", [0.746, 0.326, 0.176, 0.031]),
+        SceneItem::with_box("button", "再抽選 50", [0.77, 0.84, 0.15, 0.04]),
+    ];
+    assert!(!check_card_reroll_tap(&priced, "reroll").allowed);
 }

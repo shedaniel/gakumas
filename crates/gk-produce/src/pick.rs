@@ -911,7 +911,7 @@ const ANOMALY_MATURE_PROXIES: &[&str] = &[
     "せーのっ！+",
 ];
 
-fn infer_plan(
+pub(crate) fn infer_plan(
     norm: &NormalizedStage,
     cands: &[String],
     cards: &BTreeMap<String, Card>,

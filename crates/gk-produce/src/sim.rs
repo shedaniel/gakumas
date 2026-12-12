@@ -993,6 +993,73 @@ pub enum ChallengeExamBuff {
     FullpowerParam(i32),
 }
 
+/// How many times each Challenge P-item trigger has fired in a run (the game's `（プロデュース中N回）` caps).
+///
+/// Shared by the emulator and the live agent (via `gk-py`), so both raise the rival score the same way:
+/// each trigger adds the item's `ライバルのスコアがN%増加` (see [`ChallengeLoadout::rival_mult_after`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChallengeTriggers {
+    /// Cards acquired this run (starter deck excluded); every 3rd fires the 3-card item.
+    #[serde(default)]
+    pub cards_acquired: u32,
+    /// 17-card item triggers (a card acquired with the deck at 17+ cards), at most [`Self::MAX_ON_17`].
+    #[serde(default)]
+    pub slot1: u32,
+    /// 授業 triggers, at most [`Self::MAX_SCHOOL_END`].
+    #[serde(default)]
+    pub school_end: u32,
+    /// 3-card item triggers, at most [`Self::MAX_EVERY_3`].
+    #[serde(default)]
+    pub every3: u32,
+}
+
+impl ChallengeTriggers {
+    pub const MAX_ON_17: u32 = 5;
+    pub const MAX_SCHOOL_END: u32 = 3;
+    pub const MAX_EVERY_3: u32 = 5;
+
+    /// A card was acquired and the deck now holds `deck_len` cards. Returns `(fired 17-card, fired 3-card)`.
+    pub fn on_card_acquired(&mut self, loadout: &ChallengeLoadout, deck_len: usize) -> (bool, bool) {
+        self.cards_acquired += 1;
+        let mut fire_17 = false;
+        let mut fire_3 = false;
+        if loadout.enabled
+            && loadout.stat_on_17_stat.is_some()
+            && deck_len >= 17
+            && self.slot1 < Self::MAX_ON_17
+        {
+            self.slot1 += 1;
+            fire_17 = true;
+        }
+        if loadout.enabled
+            && loadout.every_3_cards_exam_buff.is_some()
+            && self.cards_acquired % 3 == 0
+            && self.every3 < Self::MAX_EVERY_3
+        {
+            self.every3 += 1;
+            fire_3 = true;
+        }
+        (fire_17, fire_3)
+    }
+
+    /// A 授業 week ended. Returns whether the 授業 item fired.
+    pub fn on_school_end(&mut self, loadout: &ChallengeLoadout) -> bool {
+        if loadout.enabled
+            && loadout.school_end_family.is_some()
+            && self.school_end < Self::MAX_SCHOOL_END
+        {
+            self.school_end += 1;
+            return true;
+        }
+        false
+    }
+
+    /// Rival score scaling for the exam now, from the triggers so far.
+    pub fn rival_mult(&self, loadout: &ChallengeLoadout) -> f64 {
+        loadout.rival_mult_after(self.slot1, self.school_end, self.every3)
+    }
+}
+
 /// **チャレンジPアイテム** loadout (`メイクアップミラー`, `はつぼし手鏡（紫）`, `初星名刺ケース（橙）`, etc.).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChallengeLoadout {
@@ -1779,10 +1846,7 @@ struct SimState<'a> {
     upgrade_count: i32,
     delete_count: i32,
     custom_count: usize,
-    cards_acquired: u32,
-    slot1_triggers: u32,
-    school_end_triggers: u32,
-    every3_triggers: u32,
+    triggers: ChallengeTriggers,
     exam_start_focus: i32,
     exam_start_impression: i32,
     exam_start_motivation: i32,
@@ -2200,18 +2264,13 @@ impl<'a> SimState<'a> {
     }
 
     fn on_card_acquired(&mut self) {
-        self.cards_acquired += 1;
-        if let Some(ref st_key) = self.challenge.stat_on_17_stat.clone() {
-            if self.deck.len() >= 17 && self.slot1_triggers < 5 {
-                self.slot1_triggers += 1;
+        let (fire_17, fire_3) = self.triggers.on_card_acquired(&self.challenge, self.deck.len());
+        if fire_17 {
+            if let Some(ref st_key) = self.challenge.stat_on_17_stat.clone() {
                 self.add_stat(st_key, 15);
             }
         }
-        if self.challenge.every_3_cards_exam_buff.is_some()
-            && self.cards_acquired % 3 == 0
-            && self.every3_triggers < 5
-        {
-            self.every3_triggers += 1;
+        if fire_3 {
             self.exam_start_score_boost_pct += self.challenge.every_3_cards_param_up_pct;
             if let Some(buff) = self.challenge.every_3_cards_exam_buff {
                 self.grant_exam_buff(buff);
@@ -2750,14 +2809,13 @@ impl<'a> SimState<'a> {
         // Challenge Slot 2 `school_end` trigger (up to 3×).
         let mut extra_detail = String::new();
         if let Some(ref sc_fam) = self.challenge.school_end_family.clone() {
-            if self.school_end_triggers < 3 {
-                self.school_end_triggers += 1;
+            if self.triggers.on_school_end(&self.challenge) {
                 let offers = self.offer_cards(Some(sc_fam), false, 1);
                 self.pick_card_from_3(week, &offers, false);
                 if let Some(buff) = self.challenge.school_end_exam_buff {
                     self.grant_exam_buff(buff);
                 }
-                extra_detail = format!(" + challenge school_end(#{})", self.school_end_triggers);
+                extra_detail = format!(" + challenge school_end(#{})", self.triggers.school_end);
             }
         }
 
@@ -3329,9 +3387,9 @@ self.lesson_stat = Some(chosen_idx);
         let mults = ex.score_mults(self.stats[0] as f64, self.stats[1] as f64, self.stats[2] as f64);
         let turn_types = exam_turns(ex.weights, ex.turns as usize);
         let rival_mult = self.challenge.rival_mult_after(
-            self.slot1_triggers,
-            self.school_end_triggers,
-            self.every3_triggers,
+            self.triggers.slot1,
+            self.triggers.school_end,
+            self.triggers.every3,
         );
         let mut rec = ExamTrace {
             kind: kind.to_string(),
@@ -3681,10 +3739,7 @@ pub fn simulate_produce_run(
         upgrade_count: 0,
         delete_count: 0,
         custom_count: 0,
-        cards_acquired: 0,
-        slot1_triggers: 0,
-        school_end_triggers: 0,
-        every3_triggers: 0,
+        triggers: ChallengeTriggers::default(),
         exam_start_focus: 0,
         exam_start_impression: 0,
         exam_start_motivation: 0,

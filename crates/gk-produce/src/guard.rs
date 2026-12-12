@@ -2375,6 +2375,105 @@ pub fn check_tap(
     make_decision(true, None, None, None, report)
 }
 
+/// Currency / purchase cues that would make a `再抽選` tap potentially paid.
+const REROLL_COST_CUES: &[&str] = &[
+    "ジュエル", "有償", "無償", "課金", "マニー", "コイン", "チケット", "購入", "AP", "円", "¥",
+    "消費して", "不足", "確認", "はい", "いいえ",
+];
+
+/// Strict, scene-verified gate for the in-produce skill-card `再抽選` button.
+///
+/// `再抽選` is only a caution keyword for the generic [`check_tap`] (it blocks blind confirm taps
+/// while `再抽選` is on screen) and is not a forbidden label, so a plain tap would pass. The reroll
+/// path must nevertheless prove the reroll is free, so it uses this gate. It allows only when ALL hold: no danger on the scene; the
+/// screen is the skill-card offer (`獲得ガイド` or `カード除去` chrome plus the button); the button
+/// text is just `再抽選` (optionally with an `あとN回` count); no currency/purchase cue and no
+/// dialog other than the `スキルカード獲得` header. Anything else is blocked with category `reroll_unverified`.
+pub fn check_card_reroll_tap(items: &[SceneItem], reason: &str) -> GuardDecision {
+    let label = "再抽選";
+    let (norm_items, dialog_indices) = prepare_items(items);
+    let (report, _, _) = classify_prepared(&norm_items, &dialog_indices);
+    let block = |cat: &str, matched: String, why: String, report: DangerReport| GuardDecision {
+        allowed: false,
+        decision: "block".to_string(),
+        label: label.to_string(),
+        reason: reason.to_string(),
+        category: Some(cat.to_string()),
+        matched_text: Some(matched),
+        block_reason: Some(why),
+        in_consult_shop: report.in_consult_shop,
+        screen_summary: report.screen_summary.clone(),
+        categories: report.categories.clone(),
+        report,
+    };
+    if report.dangerous {
+        let first = &report.matches[0];
+        let (cat, m) = (first.category.clone(), first.matched_text.clone());
+        let why = format!("dangerous screen ({})", report.categories.join(", "));
+        return block(&cat, m, why, report);
+    }
+    let has_chrome = norm_items.iter().any(|it| {
+        it.norm_text.contains("獲得ガイド")
+            || it.norm_text.contains("カード除去")
+            || it.norm_text.contains("力ード除去")
+    });
+    let btn = norm_items
+        .iter()
+        .find(|it| it.kind == "button" && it.norm_text.starts_with("再抽選"));
+    let Some(btn) = btn.filter(|_| has_chrome) else {
+        return block(
+            "reroll_unverified",
+            label.to_string(),
+            "not the skill-card offer screen (no 獲得ガイド/カード除去 chrome + 再抽選 button)".into(),
+            report,
+        );
+    };
+    let rest = btn.norm_text.trim_start_matches("再抽選");
+    if !(rest.is_empty() || (rest.starts_with("あと") && rest.ends_with('回'))) {
+        return block(
+            "reroll_unverified",
+            btn.raw.to_string(),
+            format!("reroll button carries extra text 「{}」", btn.raw),
+            report,
+        );
+    }
+    // The offer header itself is often OCR'd as a `dialog` (`スキルカード獲得`); any other dialog blocks.
+    if let Some(&dlg) = dialog_indices
+        .iter()
+        .find(|&&i| !norm_items[i].norm_text.contains("スキルカード獲得"))
+    {
+        return block(
+            "reroll_unverified",
+            norm_items[dlg].raw.to_string(),
+            "dialog open on the offer screen".into(),
+            report,
+        );
+    }
+    for it in &norm_items {
+        if let Some(cue) = REROLL_COST_CUES.iter().find(|c| it.norm_text.contains(**c)) {
+            return block(
+                "reroll_unverified",
+                it.raw.to_string(),
+                format!("cost/confirm cue `{cue}` on the offer screen"),
+                report,
+            );
+        }
+    }
+    GuardDecision {
+        allowed: true,
+        decision: "allow".to_string(),
+        label: label.to_string(),
+        reason: reason.to_string(),
+        category: None,
+        matched_text: None,
+        block_reason: None,
+        in_consult_shop: report.in_consult_shop,
+        screen_summary: report.screen_summary.clone(),
+        categories: report.categories.clone(),
+        report,
+    }
+}
+
 /// Stateful safety guard carrying a policy and structured tap audit trail.
 #[derive(Debug, Clone, Default)]
 pub struct ProduceGuard {
@@ -2408,6 +2507,24 @@ impl ProduceGuard {
     ) -> GuardDecision {
         let effective = policy_override.unwrap_or(self.policy);
         let dec = check_tap(items, label, reason, effective);
+        self.audit_log.push(GuardAuditEntry {
+            ts,
+            decision: dec.decision.clone(),
+            label: dec.label.clone(),
+            reason: dec.reason.clone(),
+            category: dec.category.clone(),
+            matched_text: dec.matched_text.clone(),
+            block_reason: dec.block_reason.clone(),
+            in_consult_shop: dec.in_consult_shop,
+            screen_summary: dec.screen_summary.clone(),
+            categories: dec.categories.clone(),
+        });
+        dec
+    }
+
+    /// Audited variant of [`check_card_reroll_tap`].
+    pub fn check_card_reroll(&mut self, items: &[SceneItem], reason: &str, ts: f64) -> GuardDecision {
+        let dec = check_card_reroll_tap(items, reason);
         self.audit_log.push(GuardAuditEntry {
             ts,
             decision: dec.decision.clone(),

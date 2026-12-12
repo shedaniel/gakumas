@@ -1464,4 +1464,35 @@ fn recommend_week_action_uses_stat_planner_on_legend() {
     let old = WeekHeuristicParams { use_stat_plan: false, ..WeekHeuristicParams::default() };
     let rec_old = recommend_week_action(&status, &opts, Some(&m), old).unwrap();
     assert!(!rec_old.reason.contains("Δ評価値"));
+
+#[test]
+fn decide_offer_reroll_values_pool_with_real_rollouts() {
+    use gk_produce::{RerollParams, decide_offer_reroll};
+    let cards = load_cards(&rules_dir()).unwrap();
+    let drinks = load_drinks(&rules_dir()).unwrap();
+    let spec = sense_stage_spec(vec![]);
+    let opts = RolloutOptions { deals: 8, seed0: 5000, workers: 2 };
+    let offers = vec!["国民的アイドル+".to_string(), "魅惑の視線+".to_string()];
+    let p = RerollParams::default();
+
+    // No rerolls: only the offers are ranked, no pool is valued.
+    let none = decide_offer_reroll(&spec, &offers, true, 0, 0, &cards, &drinks, None, opts, None, p).unwrap();
+    assert_eq!(none.pool_size, 0);
+    assert_ne!(none.action, "reroll");
+    assert!(none.ranked.iter().any(|r| r.candidate.is_none()));
+
+    // With rerolls left a pool sample is rolled out alongside the offers, deterministically.
+    let a = decide_offer_reroll(&spec, &offers, true, 2, 0, &cards, &drinks, None, opts, None, p).unwrap();
+    let b = decide_offer_reroll(&spec, &offers, true, 2, 0, &cards, &drinks, None, opts, None, p).unwrap();
+    assert!(a.pool_size >= 3, "pool_size={}", a.pool_size);
+    assert_eq!(a, b);
+    assert!(a.ev_reroll.is_finite() && a.ev_reroll >= 0.0, "skip floor keeps EV >= 0");
+    // Offers' Δ equals what rank_cards would give for the same candidate set only up to the
+    // extra pool candidates; the skip row stays at exactly zero.
+    let skip = a.ranked.iter().find(|r| r.candidate.is_none()).unwrap();
+    assert_eq!(skip.delta_vs_base, 0.0);
+    // Per-page cap
+    let capped = decide_offer_reroll(&spec, &offers, true, 2, 1, &cards, &drinks, None, opts, None, p).unwrap();
+    assert_eq!(capped.pool_size, 0);
+    assert_ne!(capped.action, "reroll");
 }

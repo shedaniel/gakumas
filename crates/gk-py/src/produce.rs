@@ -10,7 +10,7 @@ use gk_produce::{
     DangerReport, EventChoiceInput, EventEvalState, GuardAuditEntry, GuardDecision, GuardPolicy,
     InspectOptions, ProduceGuard, ProduceMaster, ProduceStageSpec, RolloutOptions, SceneItem,
     ScreenCatalog, StatMap, WeekHeuristicParams, WeekOptionInput, WeekStatus, add_card_to_deck,
-    battle_utility_for_week, check_tap, classify_danger, default_turns, eval_deck,
+    ChallengeLoadout, ChallengeTriggers, battle_utility_for_week, check_tap, classify_danger, default_turns, eval_deck,
     extract_bottom_bar_drinks as rs_extract_bottom_bar_drinks, fallback_stat_mults,
     find_consult_exit as rs_find_consult_exit,
     find_supply_gift_target as rs_find_supply_gift_target, idol_stat_weights,
@@ -19,7 +19,7 @@ use gk_produce::{
     parse_consult_shop as rs_parse_consult_shop, parse_deck_picker as rs_parse_deck_picker,
     parse_drink_offers as rs_parse_drink_offers, parse_event_choices as rs_parse_event_choices,
     parse_result_screen as rs_parse_result_screen, parse_week_status as rs_parse_week_status,
-    rank_cards, rank_deletes, rank_drinks, rank_event_choices, rank_upgrades,
+    RerollParams, check_card_reroll_tap, decide_offer_reroll, rank_cards, rank_deletes, rank_drinks, rank_event_choices, rank_upgrades,
     recommend_week_action, score_event_choice,
     score_overflow_row_text as rs_score_overflow_row_text,
 };
@@ -701,6 +701,73 @@ pub fn produce_rank_cards(
         .collect())
 }
 
+/// Decide take / skip / reroll for a skill-card offer page (`gk_produce::decide_offer_reroll`).
+/// Returns a dict (`action`, `pick`, `best_delta`, `ev_reroll`, `reserve_cost`, `threshold`, ...).
+#[pyfunction]
+#[pyo3(signature = (lib, spec_json, offers, allow_skip=true, rerolls_left=1, rerolled_this_page=0, deals=32, seed0=5000, workers=1, model=None, master=None, params_json=None))]
+#[allow(clippy::too_many_arguments)]
+pub fn produce_decide_offer_reroll<'py>(
+    py: Python<'py>,
+    lib: &PyLibrary,
+    spec_json: &str,
+    offers: Vec<String>,
+    allow_skip: bool,
+    rerolls_left: u32,
+    rerolled_this_page: u32,
+    deals: usize,
+    seed0: u64,
+    workers: usize,
+    model: Option<&PyDistillModel>,
+    master: Option<&PyProduceMaster>,
+    params_json: Option<&str>,
+) -> PyResult<Py<PyAny>> {
+    let spec = parse_produce_stage_json(spec_json)?;
+    let params: RerollParams = match params_json {
+        Some(j) => serde_json::from_str(j).map_err(|e| PyValueError::new_err(e.to_string()))?,
+        None => RerollParams::default(),
+    };
+    let opts = RolloutOptions {
+        deals: deals.max(1),
+        seed0,
+        workers: workers.max(1),
+    };
+    let cards = Arc::clone(&lib.cards);
+    let drinks = Arc::clone(&lib.drinks);
+    let model_arc = model.map(|m| Arc::clone(&m.inner));
+    let master_arc = master.map(|m| Arc::clone(&m.inner));
+    let dec = py
+        .allow_threads(move || {
+            decide_offer_reroll(
+                &spec,
+                &offers,
+                allow_skip,
+                rerolls_left,
+                rerolled_this_page,
+                &cards,
+                &drinks,
+                master_arc.as_deref(),
+                opts,
+                model_arc.as_deref(),
+                params,
+            )
+        })
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    to_py_json(py, &dec)
+}
+
+/// Strict gate for the free skill-card `再抽選` tap (`gk_produce::check_card_reroll_tap`).
+#[pyfunction]
+#[pyo3(signature = (items, reason=""))]
+pub fn guard_check_card_reroll<'py>(
+    py: Python<'py>,
+    items: Vec<PySceneItem>,
+    reason: &str,
+) -> PyResult<Py<PyDict>> {
+    let scene = py_items_to_scene(items);
+    let dec = check_card_reroll_tap(&scene, reason);
+    guard_decision_to_py(py, &dec)
+}
+
 #[pyfunction]
 #[pyo3(signature = (lib, spec_json, upgradable=None, deals=32, seed0=5000, workers=1, model=None, master=None))]
 #[allow(clippy::too_many_arguments)]
@@ -1045,6 +1112,49 @@ pub fn produce_marginal_hp_eval(
     rests_left: i32,
 ) -> f64 {
     marginal_hp_eval(week, total_weeks, midterm_week, stamina, max_stamina, rests_left)
+}
+
+/// Advance the Challenge P-item trigger counts by one event and return the counts with the rival multiplier.
+///
+/// `counts` holds `cards_acquired` / `slot1` / `school_end` / `every3` (missing keys are 0). `event` is
+/// `"card"` (a card was acquired; `deck_len` is the deck size after it), `"school"` (a 授業 week ended) or
+/// `"none"` (only compute the multiplier). Runs the emulator's own `ChallengeTriggers`, so the live
+/// pass line and the emulator raise the rivals identically (`rival_mult` is 1.0 with no items).
+#[pyfunction]
+#[pyo3(signature = (items, counts=None, event="none", deck_len=0))]
+pub fn produce_challenge_triggers<'py>(
+    py: Python<'py>,
+    items: Vec<String>,
+    counts: Option<BTreeMap<String, u32>>,
+    event: &str,
+    deck_len: usize,
+) -> PyResult<Py<PyDict>> {
+    let loadout = ChallengeLoadout::from_items(items, &Default::default());
+    let c = counts.unwrap_or_default();
+    let get = |k: &str| c.get(k).copied().unwrap_or(0);
+    let mut t = ChallengeTriggers {
+        cards_acquired: get("cards_acquired"),
+        slot1: get("slot1"),
+        school_end: get("school_end"),
+        every3: get("every3"),
+    };
+    match event {
+        "card" => {
+            t.on_card_acquired(&loadout, deck_len);
+        }
+        "school" => {
+            t.on_school_end(&loadout);
+        }
+        "none" => {}
+        other => return Err(PyValueError::new_err(format!("unknown challenge event `{other}`"))),
+    }
+    let d = PyDict::new(py);
+    d.set_item("cards_acquired", t.cards_acquired)?;
+    d.set_item("slot1", t.slot1)?;
+    d.set_item("school_end", t.school_end)?;
+    d.set_item("every3", t.every3)?;
+    d.set_item("rival_mult", t.rival_mult(&loadout))?;
+    Ok(d.unbind())
 }
 
 #[pyfunction]

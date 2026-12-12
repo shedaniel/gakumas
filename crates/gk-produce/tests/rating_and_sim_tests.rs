@@ -289,6 +289,27 @@ fn sim_exam_fidelity_against_live_reads() {
     assert!((ch.rival_mult_after(5, 3, 5) - 2.25).abs() < 1e-9);
     assert!((ch.rival_score_mult - 2.25).abs() < 1e-9);
 
+    // The shared trigger counter (emulator and live agent): 17-card item needs a 17+ card deck, the 3-card item
+    // fires on every 3rd card, the 授業 item per 授業; each is capped (5 / 3 / 5) and a rival boost of 8 / 15 / 8 %.
+    let mut t = gk_produce::ChallengeTriggers::default();
+    assert_eq!(t.on_card_acquired(&ch, 16), (false, false));
+    assert_eq!(t.on_card_acquired(&ch, 17), (true, false));
+    assert_eq!(t.on_card_acquired(&ch, 18), (true, true));
+    assert!(t.on_school_end(&ch));
+    assert_eq!((t.slot1, t.school_end, t.every3), (2, 1, 1));
+    assert!((t.rival_mult(&ch) - (1.0 + 0.08 * 2.0 + 0.15 + 0.08)).abs() < 1e-9);
+    for _ in 0..30 {
+        t.on_card_acquired(&ch, 30);
+        t.on_school_end(&ch);
+    }
+    assert_eq!((t.slot1, t.school_end, t.every3), (5, 3, 5));
+    assert!((t.rival_mult(&ch) - 2.25).abs() < 1e-9);
+    let off = ChallengeLoadout::disabled();
+    let mut t2 = gk_produce::ChallengeTriggers::default();
+    assert_eq!(t2.on_card_acquired(&off, 20), (false, false));
+    assert!(!t2.on_school_end(&off));
+    assert!((t2.rival_mult(&off) - 1.0).abs() < 1e-9);
+
     // The run records each exam; Legend lessons split the score past clear over all three stats.
     let cfg = ProduceSimConfig { deals: 4, record_trace: true, exam_rollouts: Some(16), ..ProduceSimConfig::default() };
     let r = simulate_produce_run(&env, &cfg, None, 42).expect("sim run");

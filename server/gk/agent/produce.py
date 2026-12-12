@@ -38,6 +38,7 @@ from gk.agent.produce_guard import (
     GuardBlocked,
     ProduceGuard,
     _report_from_rust,
+    card_reroll_allowed,
 )
 from gk.agent.scene import El, View, fix_ocr, like, norm
 from gk.exam import _rust, customs, produce_master, produce_pick, resolve, rulelang
@@ -1425,6 +1426,7 @@ class CardPickScreen:
     reroll_el: El | None = None
     recommended_el: El | None = None
     selected_name: str | None = None
+    rerolls_left: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -1433,6 +1435,7 @@ class CardPickScreen:
             "has_confirm": self.confirm_el is not None,
             "confirm_enabled": self.confirm_el is not None and self.confirm_el.state != "dim",
             "has_reroll": self.reroll_el is not None,
+            "rerolls_left": self.rerolls_left,
             "has_recommended": self.recommended_el is not None,
             "selected_name": self.selected_name,
         }
@@ -1650,6 +1653,7 @@ def parse_card_offers(scene: Any, *, card_names: Sequence[str] | None = None) ->
         reroll_el=_el_from_target(v, raw.get("reroll_el")),
         recommended_el=_el_from_target(v, raw.get("recommended_el")),
         selected_name=raw.get("selected_name"),
+        rerolls_left=raw.get("rerolls_left"),
     )
 
 
@@ -1974,6 +1978,10 @@ class ProduceState:
     consult_upgrade_count: int = 0
     consult_delete_count: int = 0
     rest_weeks: list[int] = field(default_factory=list)
+    # Challenge P-item triggers fired so far (`ChallengeTriggers`: cards_acquired / slot1 / school_end /
+    # every3), each raising the exam rivals' score; persisted in the run JSON.
+    challenge_triggers: dict[str, int] = field(default_factory=dict)
+    school_weeks: list[int] = field(default_factory=list)  # 授業 weeks already counted
     consult_bought_slots: list[list[int]] = field(default_factory=list)
     consult_selected_target: dict[str, Any] | None = None
     consult_pending_confirm: dict[str, Any] | None = None
@@ -2017,6 +2025,9 @@ class ProduceState:
     _applied_sig_item: str = field(default="", repr=False)
     _applied_sig_card: str = field(default="", repr=False)
     drink_cap_skip_pending: bool = False
+    # Skill-card offer rerolls: spent on the current page / over the run (see `_card_offer_decision`).
+    offer_rerolls_page: int = 0
+    offer_rerolls_used: int = 0
     last_week_pick: dict[str, Any] | None = None
     last_change_pick_base: str | None = None
     last_change_pick_point: tuple[float, float] | None = None
@@ -2207,6 +2218,7 @@ class ProduceState:
         name = resolve.canonical("card", name, plan=self.resolve_plan())
         if name in db:
             self.deck = produce_pick._add_card_to_deck(self.deck, name, db)
+            self.note_card_acquired()
             self.infer_plan()
 
     def add_item(self, name: str) -> None:
@@ -2304,6 +2316,48 @@ class ProduceState:
         """Record this week as a 休む week when the confirmed schedule tile is a rest (once per week)."""
         if kind == "rest" and self.week not in self.rest_weeks:
             self.rest_weeks.append(self.week)
+        elif kind == "class":
+            self.note_school_week()
+
+    def challenge_items(self) -> list[str]:
+        """The equipped Challenge P-items: those the setup picked, else the recommended three (Legend only)."""
+        if self.difficulty != "legend":
+            return []
+        return list(self.setup_challenge_equipped) or _recommended_challenge_p_items(self)
+
+    def _advance_challenge(self, event: str) -> None:
+        items = self.challenge_items()
+        if not items:
+            return
+        try:
+            out = produce_pick.challenge_triggers(
+                items, self.challenge_triggers, event=event, deck_len=len(self.deck)
+            )
+        except (AttributeError, TypeError, ValueError) as e:  # an older libgk_py.so without the binding
+            log.warning("challenge triggers unavailable: %s", e)
+            return
+        self.challenge_triggers = {k: int(out[k]) for k in ("cards_acquired", "slot1", "school_end", "every3")}
+
+    def note_card_acquired(self) -> None:
+        """A card joined the deck (call after adding it): the 17-card and every-3-cards items may fire."""
+        self._advance_challenge("card")
+
+    def note_school_week(self) -> None:
+        """A 授業 week was taken (once per week): the 授業 item may fire."""
+        if self.week not in self.school_weeks:
+            self.school_weeks.append(self.week)
+            self._advance_challenge("school")
+
+    def rival_mult(self) -> float:
+        """Rival score scaling from the Challenge triggers so far (1.0 without items), as the emulator's."""
+        items = self.challenge_items()
+        if not items:
+            return 1.0
+        try:
+            return float(produce_pick.challenge_triggers(items, self.challenge_triggers)["rival_mult"])
+        except (AttributeError, TypeError, ValueError) as e:
+            log.warning("challenge triggers unavailable: %s", e)
+            return 1.0
 
     def rests_left(self) -> int:
         """休む uses left: masterdata `max_refresh_count` minus the weeks a rest was confirmed."""
@@ -2340,6 +2394,8 @@ class ProduceState:
             "consult_upgrade_count": self.consult_upgrade_count,
             "consult_delete_count": self.consult_delete_count,
             "rest_weeks": list(self.rest_weeks),
+            "challenge_triggers": dict(self.challenge_triggers),
+            "school_weeks": list(self.school_weeks),
             "last_battle_spec": self.last_battle_spec,
             "final_rank": self.final_rank,
             "final_score": self.final_score,
@@ -2404,6 +2460,8 @@ class ProduceState:
             consult_upgrade_count=int(raw.get("consult_upgrade_count") or 0),
             consult_delete_count=int(raw.get("consult_delete_count") or 0),
             rest_weeks=[int(w) for w in (raw.get("rest_weeks") or ())],
+            challenge_triggers={str(k): int(v) for k, v in (raw.get("challenge_triggers") or {}).items()},
+            school_weeks=[int(w) for w in (raw.get("school_weeks") or ())],
             last_battle_spec=(
                 dict(raw["last_battle_spec"])
                 if isinstance(raw.get("last_battle_spec"), Mapping)
@@ -3447,6 +3505,61 @@ def _plan_tokubetsu_shido(
     return result
 
 
+# ───────────────────────────── skill-card offer reroll ─────────────────────────────
+
+def offer_reroll_enabled() -> bool:
+    """Reroll weak skill-card offers (`GK_OFFER_REROLL=0` disables; default on)."""
+    return os.environ.get("GK_OFFER_REROLL", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def offer_rerolls_left(st: ProduceState, cp: CardPickScreen) -> int:
+    """Rerolls we may still spend: the on-screen `あとN回` when read, else a conservative run budget of 1."""
+    if cp.reroll_el is None:
+        return 0
+    if cp.rerolls_left is not None:
+        return max(0, int(cp.rerolls_left))
+    return max(0, 1 - st.offer_rerolls_used)
+
+
+def _offer_decision_summary(d: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        k: (round(d[k], 2) if isinstance(d.get(k), float) else d.get(k))
+        for k in ("action", "best_delta", "ev_reroll", "reserve_cost", "threshold", "rerolls_left", "pool_size", "reason")
+    }
+
+
+def _card_offer_decision(
+    st: ProduceState, cp: CardPickScreen, cand_names: Sequence[str], deals: int, view: View | None = None,
+) -> tuple[list[produce_pick.PickEval], dict[str, Any] | None]:
+    """Rank the offers and (when a free reroll is available) decide take / skip / reroll in Rust.
+
+    A reroll is only considered when the guard's free-reroll gate passes on `view`; a screen that
+    shows any currency/purchase cue or dialog never rerolls (the offers are simply ranked).
+    """
+    allow_skip = cp.skip_el is not None
+    left = offer_rerolls_left(st, cp) if offer_reroll_enabled() else 0
+    if left > 0 and view is not None and not card_reroll_allowed(view)[0]:
+        left = 0
+    if left <= 0 or st.offer_rerolls_page >= 1:
+        return produce_pick.rank_card_picks(st.to_state_cfg(), cand_names, allow_skip=allow_skip, deals=deals), None
+    d = produce_pick.decide_card_offer(
+        st.to_state_cfg(),
+        cand_names,
+        allow_skip=allow_skip,
+        rerolls_left=left,
+        rerolled_this_page=st.offer_rerolls_page,
+        deals=deals,
+    )
+    ranked = [
+        produce_pick.PickEval(r["candidate"], r["mean_score"], r["delta_vs_base"], r["win_rate_vs_base"], r["se"])
+        for r in d.get("ranked") or ()
+    ]
+    ranked.sort(key=lambda e: (e.delta_vs_base, e.mean_score, e.win_rate_vs_base), reverse=True)
+    if not ranked:
+        ranked = produce_pick.rank_card_picks(st.to_state_cfg(), cand_names, allow_skip=allow_skip, deals=deals)
+    return ranked, d
+
+
 def scout_scene(
     scene: Any,
     state: ProduceState | None = None,
@@ -3651,12 +3764,21 @@ def scout_scene(
             }
             return result
         if cand_names:
-            ranked = produce_pick.rank_card_picks(
-                st.to_state_cfg(),
-                cand_names,
-                allow_skip=cp.skip_el is not None,
-                deals=deals,
-            )
+            ranked, offer_decision = _card_offer_decision(st, cp, cand_names, deals, v)
+            if offer_decision is not None and offer_decision["action"] == "reroll" and cp.reroll_el is not None:
+                result["recommendation"] = {
+                    "pick": None,
+                    "action": "reroll_offer",
+                    "reroll": _offer_decision_summary(offer_decision),
+                    "ranked": [_pick_eval_dict(ev) for ev in ranked],
+                }
+                result["planned_tap"] = {
+                    "label": cp.reroll_el.text,
+                    "point": list(cp.reroll_el.centre),
+                    "reason": f"reroll skill card offers ({offer_decision['reason']})",
+                    "card_reroll": True,
+                }
+                return result
             best = ranked[0]
             result["recommendation"] = {
                 "pick": best.candidate,
@@ -3665,7 +3787,10 @@ def scout_scene(
                 "win_rate_vs_base": round(best.win_rate_vs_base, 4),
                 "ranked": [_pick_eval_dict(ev) for ev in ranked],
             }
+            if offer_decision is not None:
+                result["recommendation"]["reroll"] = _offer_decision_summary(offer_decision)
             if best.candidate is None and cp.skip_el is not None:
+                result["recommendation"]["action"] = "skip_card"
                 result["planned_tap"] = {
                     "label": cp.skip_el.text,
                     "point": list(cp.skip_el.centre),
@@ -4302,6 +4427,7 @@ def scout_scene(
         if card_popup_name:
             if state is not None:
                 st.deck.append(resolve.canonical("card", card_popup_name, plan=st.resolve_plan()))
+                st.note_card_acquired()
             result["parsed"]["acquired_card"] = card_popup_name
         tap_next_el = None if is_supply_gift else _find_tap_to_next_el(v)
         is_post_produce_or_judgement = (
@@ -6040,16 +6166,23 @@ async def guarded_tap(
     allow_unknown_dialog: bool = False,
     state: ProduceState | None = None,
     data_dir: Path | None = None,
+    card_reroll: bool = False,
 ) -> dict[str, Any]:
-    """Run `ProduceGuard.check_tap` before any tap or drag; abort with error step on `GuardBlocked`."""
+    """Run `ProduceGuard.check_tap` before any tap or drag; abort with error step on `GuardBlocked`.
+
+    `card_reroll=True` (the skill-card `再抽選` button) uses the stricter free-reroll gate instead.
+    """
     try:
-        audit = guard.check_tap(
-            view,
-            el.text,
-            reason,
-            allow_cancel=allow_cancel,
-            allow_unknown_dialog=allow_unknown_dialog,
-        )
+        if card_reroll:
+            audit = guard.check_card_reroll(view, reason)
+        else:
+            audit = guard.check_tap(
+                view,
+                el.text,
+                reason,
+                allow_cancel=allow_cancel,
+                allow_unknown_dialog=allow_unknown_dialog,
+            )
     except GuardBlocked as err:
         await r.step(
             f"GUARD BLOCKED [{err.category}]: {err.reason} (matched={err.matched_text!r})",
@@ -6363,6 +6496,9 @@ async def _run_battle_handoff(
                 "audition_difficulty_id": espec.audition_difficulty_id,
             }
 
+    if battle_spec is not None and not eff_lesson:
+        _apply_rival_boost(battle_spec, state.rival_mult())
+
     sig_item = state._applied_sig_item
     if not sig_item and state.idol:
         idol_info = produce_master.idol_plan(state.idol)
@@ -6432,6 +6568,34 @@ async def _run_battle_handoff(
         state.max_stamina = max(state.max_stamina, int(mirror.s.max_stamina))
     state.updated_at = time.time()
     return outcome
+
+
+def _scaled(value: Any, mult: float) -> int:
+    return int(float(value) * mult + 0.5)  # Rust `f64::round` (half away from zero) for scores >= 0
+
+
+def _apply_rival_boost(spec: dict[str, Any], mult: float) -> None:
+    """Scale a produce exam's rival lines by the Challenge P-items' boost, as the emulator does.
+
+    The game adds each item's `ライバルのスコアがN%増加` per trigger, so the 3rd-place pass line, the 1st-place
+    target and the rivals' min/max bands all grow with the triggers so far. The unboosted values stay under
+    `*_base`; `rival_mult` records the factor. No-op at 1.0.
+    """
+    spec["rival_mult"] = round(float(mult), 4)
+    if abs(mult - 1.0) < 1e-9:
+        return
+    for key in ("target_score", "pass_target_score"):
+        if spec.get(key) is not None:
+            spec[f"{key[:-6]}_base"] = int(spec[key])
+            spec[key] = _scaled(spec[key], mult)
+    boosted = []
+    for rv in spec.get("rivals") or ():
+        rv = dict(rv)
+        for k in ("min", "max", "score", "target_score"):
+            if rv.get(k) is not None:
+                rv[k] = _scaled(rv[k], mult)
+        boosted.append(rv)
+    spec["rivals"] = boosted
 
 
 def _battle_utility_for(state: ProduceState, battle_spec: Mapping[str, Any], is_lesson: bool) -> dict[str, Any] | None:
@@ -7295,6 +7459,7 @@ async def produce_play(r: Run) -> str:
                     drag_to=drag_to,
                     state=state,
                     data_dir=data_dir,
+                    card_reroll=bool(planned.get("card_reroll")),
                 )
                 # Update running deck/drink/consult state after live picks.
                 if not dry_run:
@@ -7314,7 +7479,15 @@ async def produce_play(r: Run) -> str:
                         state.setup_next_stuck_on_preset.clear()
                     if screen != "drink_pick":
                         state.drink_cap_skip_pending = False
-                    if screen == "card_pick" and rec.get("pick"):
+                    if screen == "card_pick" and rec.get("action") == "reroll_offer":
+                        state.offer_rerolls_page += 1
+                        state.offer_rerolls_used += 1
+                        await r.step(
+                            f"rerolled skill card offers ({(rec.get('reroll') or {}).get('reason', '')})"
+                        )
+                    elif screen == "card_pick" and rec.get("action") == "skip_card":
+                        state.offer_rerolls_page = 0
+                    elif screen == "card_pick" and rec.get("pick"):
                         act = rec.get("action")
                         tap_lbl = _clean(str((planned or {}).get("label") or ""))
                         is_confirm_tap = (
@@ -7324,6 +7497,7 @@ async def produce_play(r: Run) -> str:
                         )
                         if is_confirm_tap:
                             state.add_card(str(rec["pick"]))
+                            state.offer_rerolls_page = 0
                     elif screen == "drink_pick":
                         act = rec.get("action")
                         if act == "skip_drink" and rec.get("reason") == "receive_blocked_by_cap":

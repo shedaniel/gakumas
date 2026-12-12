@@ -2698,3 +2698,40 @@ fn week_status_ring_stats_ignore_plus_gain_previews() {
     assert_eq!(ws.stats.da, Some(356));
     assert_eq!(ws.stats.vi, None);
 }
+
+#[test]
+fn card_offers_reads_rerolls_left_near_reroll_button_only() {
+    let cat = sample_catalog();
+    let base = |extra: Vec<SceneItem>, state: &str| {
+        let mut v = vec![
+            el("button", "獲得ガイド", 0.746, 0.326, 0.176, 0.031),
+            el("button", "国民的アイドル+", 0.1, 0.45, 0.25, 0.05),
+            el("button", "魅惑の視線+", 0.4, 0.45, 0.25, 0.05),
+            el("button", "スキップ", 0.2, 0.90, 0.25, 0.04),
+            el_state("button", "再抽選", 0.772, 0.839, 0.154, 0.036, state),
+            // card-removal counter on the opposite side must not be read as rerolls
+            el("text", "あと1回", 0.11, 0.80, 0.12, 0.025),
+        ];
+        v.extend(extra);
+        v
+    };
+    let none = parse_card_offers(&base(vec![], "secondary"), &cat);
+    assert!(none.has_reroll);
+    assert_eq!(none.rerolls_left, None);
+    let two = parse_card_offers(
+        &base(vec![el("text", "あと2回", 0.78, 0.80, 0.12, 0.025)], "secondary"),
+        &cat,
+    );
+    assert_eq!(two.rerolls_left, Some(2));
+    let in_btn = parse_card_offers(
+        &[
+            el("button", "獲得ガイド", 0.746, 0.326, 0.176, 0.031),
+            el("button", "国民的アイドル+", 0.1, 0.45, 0.25, 0.05),
+            el("button", "再抽選 あと3回", 0.772, 0.839, 0.154, 0.036),
+        ],
+        &cat,
+    );
+    assert_eq!(in_btn.rerolls_left, Some(3));
+    let dim = parse_card_offers(&base(vec![], "dim"), &cat);
+    assert_eq!(dim.rerolls_left, Some(0));
+}
