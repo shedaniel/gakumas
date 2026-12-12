@@ -145,7 +145,82 @@ def policy_replay(deck: list[str], stage: dict, deals: int, seed: int) -> None:
                   (round(delta - ci), round(delta + ci)), hits, flush=True)
 
 
-def compare(deck: list[str], stage: dict, deals: int, seed: int, offers_only: bool, policy: bool) -> None:
+def grade_replay(deck: list[str], stage: dict, deals: int, seed: int) -> None:
+    """Hold the recorded rivals and W10 result fixed and use the Rust Legend grader."""
+    import subprocess
+    from functools import cache
+    import time
+
+    grader = ROOT / "target/debug/examples/grade_observation"
+    final = next(r for r in stage["rivals_seen"] if r["ours"] == 175135)
+    rivals = final["rivals"]
+    assert rivals[:3] == [387596, 256693, 143025]
+    observed = json.loads(next((DATA / "produce/runs").glob("20261212-092213-*Agitato*.json")).read_text())
+    assert observed["stats"] == {"vo": 1361, "da": 928, "vi": 2422}
+    stats = [observed["stats"][k] for k in ("vo", "da", "vi")]
+
+    @cache
+    def grade(score: int) -> int:
+        observation = {"pre_final_stats": stats, "midterm": {"score": 74393, "rank": 1},
+                       "final_exam": {"score": score, "rank": 1 + sum(x >= score for x in rivals)},
+                       "evaluation": 15893}
+        result = subprocess.run([grader], input=json.dumps(observation), text=True, capture_output=True, check=True)
+        return json.loads(result.stdout)["estimated_post_final"]["total"]
+
+    thresholds = {}
+    for label, target in [("SS", 16000), ("SS+", 18000), ("SSS", 20000), ("SSS+", 23000)]:
+        low, high = 0, 2_000_000
+        while low < high:
+            mid = (low + high) // 2
+            if grade(mid) >= target:
+                high = mid
+            else:
+                low = mid + 1
+        assert grade(low - 1) < target <= grade(low)
+        thresholds[label] = low
+    residual = 15893 - grade(175135)
+    assert grade(182266) + residual < 16000 <= grade(182267) + residual
+    assert grade(rivals[0]) + residual < 20000 <= grade(rivals[0] + 1)
+    print("Score thresholds", thresholds, "estimated recorded grade", grade(175135),
+          "at first place boundary", grade(rivals[0]), grade(rivals[0] + 1), flush=True)
+    mod, lib = _rust.load(), _rust.library()
+    model = _rust.resolve_policy_model(DATA / "models/q_v2.npz")
+    for extra in ([], ["眠気"]):
+        variants = {"as played": deck + extra}
+        alt = deck + extra
+        alt.remove("バズワード")
+        variants["W16 swap"] = alt + ["静かな意志"]
+        combined = variants["W16 swap"].copy()
+        combined.remove("楽観的")
+        variants["W16 swap + one cut"] = combined
+        for n in [2, 3]:
+            test = deck + extra
+            for name in CUTS[n + 1]:
+                test.remove(name)
+            variants[f"remove {n}"] = test
+        for label, cards in variants.items():
+            start = time.monotonic()
+            scores = mod.produce_eval_deck(lib, json.dumps(dict(stage, deck=cards)), deals=deals,
+                                           seed0=seed, workers=1, model=model)["scores"]
+            hits = {k: sum(v >= t for v in scores) for k, t in thresholds.items()}
+            flags = [int(v >= thresholds["SSS"]) for v in scores]
+            if label == "as played":
+                reference = flags
+            paired = [100 * (x - y) for x, y in zip(flags, reference, strict=True)]
+            pp, margin = statistics.mean(paired), 1.96 * statistics.stdev(paired) / math.sqrt(deals)
+            # Wilson score interval for the conditional SSS probability.
+            p, z = hits["SSS"] / deals, 1.96
+            den = 1 + z*z/deals
+            center = (p + z*z/(2*deals)) / den
+            half = z * math.sqrt((p*(1-p) + z*z/(4*deals))/deals) / den
+            print(extra or "omitted", label, "deals", deals, "mean", round(statistics.mean(scores)),
+                  "grade hits", hits, "SSS %", round(100*p, 2),
+                  "95% interval %", [round(100*t, 2) for t in (center-half, center+half)],
+                  "paired pp", round(pp, 2), "95% CI", [round(pp - margin, 2), round(pp + margin, 2)],
+                  "seconds", round(time.monotonic() - start, 2), flush=True)
+
+
+def compare(deck: list[str], stage: dict, deals: int, seed: int, offers_only: bool, policy: bool, grades: bool) -> None:
     mod, lib = _rust.load(), _rust.library()
     model = _rust.resolve_policy_model(DATA / "models/q_v2.npz")
     spec = deepcopy(stage)
@@ -159,6 +234,9 @@ def compare(deck: list[str], stage: dict, deals: int, seed: int, offers_only: bo
         {"do": "gain", "res": "focus", "amount": 8},
         {"do": "buff", "kind": "score_boost", "value": 15},
     ]}]]
+    if grades:
+        grade_replay(deck, spec, deals, seed)
+        return
     if policy:
         policy_replay(deck, spec, deals, seed)
         return
@@ -191,6 +269,7 @@ def main() -> None:
     parser.add_argument("--trace", type=Path)
     parser.add_argument("--stage", type=Path, default=DATA / "produce/reviews/20261212-175135.stage.json")
     parser.add_argument("--offers-only", action="store_true")
+    parser.add_argument("--grades", action="store_true", help="estimate conditional grade probabilities")
     parser.add_argument("--policy", action="store_true", help="compare final and development pricing")
     parser.add_argument("--deals", type=int, default=768)
     parser.add_argument("--seed", type=int, default=12030000)
@@ -201,7 +280,7 @@ def main() -> None:
     stage = json.loads(args.stage.read_text())
     deck = reconstruct(trace, stage)
     offers()
-    compare(deck, stage, args.deals, args.seed, args.offers_only, args.policy)
+    compare(deck, stage, args.deals, args.seed, args.offers_only, args.policy, args.grades)
 
 
 if __name__ == "__main__":

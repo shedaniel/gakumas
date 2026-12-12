@@ -118,3 +118,25 @@ The [optional redraw experiment](../docs/setup.md) compares the best current cho
 A separate 192-deal replay starting at seed 12110000 compared the actual W1, W2 and W3 pages against the recorded W10 deck with fixed bonuses. The same deals were used for every alternative. At W1 step 42, a hypothetical free skip beat retaining 楽観的 by 5,281 (approximate paired 95% interval 1,840 to 8,723). The other displayed choices scored lower. Two copies had been acquired and one later deleted, so the attribution of the survivor to step 42 is uncertain. At W3 step 95, a hypothetical free skip beat retaining 大声援 by 3,599 (406 to 6,791). Again, neither visible alternative improved the mean. Treating those skips as free would overstate the model's options.
 
 By contrast, omitting the W2 step 72 card that became 魅惑のパフォーマンス+ cost 14,390 (11,072 to 17,709). Using the base card instead cost 2,343, with an interval spanning zero. The evidence supports considering a redraw on weak pages while preserving strong choices. These comparisons do not tell us what replacement the server would have offered.
+
+## How often would this final reach SSS?
+
+The [grade replay](../docs/setup.md) keeps the 74,393 first-place midterm, 1,361/928/2,422 pre-final stats and actual final opponent scores. It recomputes placement including the per-stat bonus and counts a tie as a loss. The score needed for SSS is **387,597**. Second place at 387,596 earns 19,216 points. One more point wins first and takes the result to 20,520. Even adding the unexplained 77 points on the result screen would leave second short. For SS, using the visible stats gives 187,400, compared with 182,267 when anchored to the actual result. SS+ requires 277,267 and SSS+ requires 1,155,000 under the visible-stat calculation.
+
+Each entry uses 4,096 paired q_v2 deals starting at 12150000. The second deck variant puts a 眠気 in the unresolved slot. Its identity is unknown.
+
+| Change | SSS with 25 known cards | 95% Wilson interval | SSS with extra 眠気 |
+|---|---:|---:|---:|
+| Recorded choices | 35 (0.85%) | 0.62–1.19% | 35 (0.85%) |
+| W16 静かな意志 instead of バズワード | 62 (1.51%) | 1.18–1.94% | 43 (1.05%) |
+| W16 swap and remove 楽観的 | 94 (2.29%) | 1.88–2.80% | 97 (2.37%) |
+| Remove 楽観的 and バズワード | 128 (3.12%) | 2.63–3.70% | 142 (3.47%) |
+| Also remove 準備運動+ | 173 (4.22%) | 3.65–4.88% | 137 (3.34%) |
+
+No deck hit SSS+. The W16 swap plus one cut gained 1.44 percentage points (paired 95% interval +0.90 to +1.98) on the known deck. This points to evaluating the surviving 楽観的 if a legal removal exists and leaves at least 21 R+. A third cut did not improve the extra-眠気 test. The intervals cover sampling noise only. These conditional rates depend on a frozen run, item counters, opponents and fast policy. They are not probabilities of reaching the rank from week one.
+
+### Matched trajectory checks
+
+The separate rental replay applied 140 / 186 / 323, 45 HP, 110 P, the observed equipment and the single verified memory. On seed 12080001, the Lv40/LB0 assumption reached 14,420 (154,940 final, fourth) and Lv60/LB4 reached 17,285 (249,017 final, second). Neither reached 21 R+ cards. Three unknown memories, the opening drink, rental level, reward randomness and the difference between turn search and fast scoring remain significant sources of uncertainty. One matched seed cannot estimate an average level effect.
+
+On the separate 36 HP `agitato-live` preset, seed 12080001, the low-budget experimental redraw policy spent two of five opportunities and finished at 12,112 with 64,524 in the final. The zero-budget control finished at 13,368 with 145,514 in the final. Both failed the final. This pilot took about 25 and 10 seconds respectively under load. The feature remains opt-in.

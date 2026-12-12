@@ -227,6 +227,16 @@ This replays a formation estimate. See [deck review](../about/produce-deck-revie
 
 **Card rewards and redraws (simulator only).** For matched runs, build the `produce_sim` binary as above and keep seed, model, loadout, rollouts and `--card-rewards` the same. Compare `--offer-rerolls 0` (default) and `--offer-rerolls 5`. The latter is an experimental budget based on displayed counts. Add `--dump /tmp/produce-redraws.jsonl` to inspect `offer_rerolls`. Redraw pricing adds up to eight sampled pages per eligible offer and costs more CPU. Use `--card-rewards observed` (default) for no free decline on 活動支給 and the Challenge class bonus, `legacy` to restore the old allowance skip for archived controls, or `mandatory` to also require taking cards on unverified ordinary pages. The Agitato paired example pins `legacy` to keep the earlier results reproducible. For the focused budget tests run `cargo test --locked -j 1 -p gk-produce --lib reroll_budget`.
 
+**Conditional grades and redraw pilot.** Use the same archived W18 inputs as the deck review and the release build above. The replay invokes the Rust grading example to find minimum scores in the recorded field, then reports threshold counts, Wilson intervals for SSS, paired percentage-point differences and elapsed time. It assumes ties lose and separately checks the unexplained 77 evaluation points. The two pilot runs compare only the redraw budget on the original `agitato-live` preset. Use unused dump paths to preserve earlier results.
+
+```sh
+cargo build --locked -j 1 -p gk-produce --example grade_observation
+GK_DATA="$PWD/data" GK_PY_SO="$PWD/target/produce-review/release/libgk_py.so" nice -n 15 server/.venv/bin/python tools/exam/produce_deck_review.py --grades --seed 12150000 --deals 4096
+for budget in 0 5; do
+  nice -n 15 target/produce-review/release/produce_sim --preset agitato-live --idol '葛城リーリヤ【Agitato】' --model data/models/q_v2.npz --workers 1 --runs 1 --seed 12080001 --deals 4 --lesson-rollouts 16 --exam-rollouts 128 --midterm-item 'ガラスはつみ（橙）' --card-rewards observed --offer-rerolls "$budget" --dump "/tmp/gk-early-access-$budget.jsonl"
+done
+```
+
 **Recovered setup and offer choices.** Also restore the 20261212-082053 segment under `$GK_DATA/produce/runs/`. Run `GK_DATA="$PWD/data" server/.venv/bin/python tools/exam/agitato_pair.py --setup` to verify the equipment with master supports and the dated guard records. The command alone only prints JSON. To apply the verified rental identity, five own supports, 140/186/323 stats, 45 max stamina, 110 P and 存在感+, build the paired example above and pipe the JSON into it.
 
 ```sh
