@@ -13,6 +13,8 @@ struct RecordedSetup {
     max_stamina: i32,
     p_points: i32,
     confirmed_memory_cards: Vec<String>,
+    #[serde(default)]
+    grants: Vec<String>,
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -64,13 +66,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_else(|| "12080000".into())
         .parse::<u64>()?;
     if let Some(flag) = env::args().nth(2) {
-        if flag != "--rental-range" && flag != "--reroll-pairs" {
+        let shops = flag == "--early-shops";
+        if flag != "--rental-range" && flag != "--reroll-pairs" && !shops {
             return Err(format!("unexpected argument {flag}").into());
         }
         let observed: RecordedSetup = serde_json::from_reader(std::io::stdin())?;
         // The historical rental stress retains its original Lv40 control.
         // The redraw pilot replays only the level verified by the W18 receipt.
-        let pilot = flag == "--reroll-pairs";
+        let pilot = flag == "--reroll-pairs" || shops;
         let levels = if pilot {
             &[(60, 4)][..]
         } else {
@@ -106,6 +109,39 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 loadout.para_bonus_pct.vo = 18.0 - info.growth_rate_permil.vo as f64 / 10.0;
                 loadout.para_bonus_pct.da = 28.9 - info.growth_rate_permil.da as f64 / 10.0;
                 loadout.para_bonus_pct.vi = 18.0 - info.growth_rate_permil.vi as f64 / 10.0;
+            }
+            if shops {
+                use gk_produce::sim::early_shop::{run, Policy};
+                let n = env::args().nth(3).ok_or("missing starts")?.parse::<u64>()?;
+                if n == 0 || observed.grants.len() != 3 {
+                    return Err("supply positive starts and three verified grants".into());
+                }
+                loadout.memory_cards_after_midterm = observed.grants.clone();
+                let cfg = ProduceSimConfig {
+                    support: Some(loadout),
+                    challenge: Some(challenge.clone()),
+                    deals: 2,
+                    exam_rollouts: Some(128),
+                    lesson_rollouts: Some(8),
+                    offer_rerolls: 5,
+                    record_trace: true,
+                    ..config.clone()
+                };
+                for i in 0..n {
+                    let mut reports = vec![];
+                    for policy in [Policy::Current, Policy::Cheapest, Policy::Forecast] {
+                        let report = run(&game, &cfg, Some(&model), seed + i, policy, i % 4 == 3)?;
+                        eprintln!(
+                            "seed={} {policy:?} grade={} {:.2}s",
+                            seed + i,
+                            report.run.eval_score,
+                            report.seconds
+                        );
+                        reports.push(report);
+                    }
+                    println!("{}", serde_json::to_string(&reports)?);
+                }
+                return Ok(());
             }
             let cfg = ProduceSimConfig {
                 support: Some(loadout),

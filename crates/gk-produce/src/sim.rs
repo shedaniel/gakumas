@@ -6,6 +6,8 @@
 //! `rank_event_choices`) so produce policies can be benchmarked and tuned across
 //! 100+ simulated runs in seconds.
 
+#[path = "early_shop.rs"]
+pub mod early_shop;
 #[path = "shop_replay.rs"]
 pub mod shop_replay;
 #[path = "final_visit.rs"]
@@ -2177,16 +2179,28 @@ impl<'a> SimState<'a> {
             let mut prev = 0u32;
             for i in idxs {
                 let (lo, hi) = support_event_window(self.support.events[i].number);
-                if rng.next_f64() >= SUPPORT_EVENT_FIRE_P {
-                    break;
+                // A forecast keeps only observed events. Condition the next
+                // event on its absence so far, without reading its hidden date.
+                if let Some(observed) = self.support_events.iter().find(|e|
+                    e.source == source && e.number == self.support.events[i].number)
+                {
+                    prev = observed.week;
+                    continue;
                 }
                 let weeks: Vec<u32> = (lo.max(prev + 1)..=hi)
                     .filter(|&w| w != mid && w != fin)
                     .collect();
-                if weeks.is_empty() {
+                let remaining = &weeks[weeks.partition_point(|w| *w <= self.week)..];
+                if remaining.is_empty() {
                     break;
                 }
-                let w = weeks[rng.gen_range(weeks.len())];
+                let future = SUPPORT_EVENT_FIRE_P * remaining.len() as f64 / weeks.len() as f64;
+                let probability = if self.week == 0 { SUPPORT_EVENT_FIRE_P }
+                    else { future / (1.0 - SUPPORT_EVENT_FIRE_P + future) };
+                if rng.next_f64() >= probability {
+                    break;
+                }
+                let w = remaining[rng.gen_range(remaining.len())];
                 self.event_weeks.entry(w).or_default().push(i);
                 prev = w;
             }
@@ -3389,7 +3403,7 @@ self.lesson_stat = Some(chosen_idx);
         let shelf = replay.filter(|_| reveal_shelf);
         // Prices for deletion and strengthening are public. The shelf is
         // unknown until we actually enter the shop.
-        let (mut shop_cards, mut shop_drinks) = if let Some(stock) = shelf {
+        let (shop_cards, shop_drinks) = if let Some(stock) = shelf {
             (stock.cards.keys().cloned().collect(), stock.drinks.keys().cloned().collect())
         } else if reveal_shelf {
             let cards = self.offer_cards(OfferSource::Plan);
@@ -3398,6 +3412,16 @@ self.lesson_stat = Some(chosen_idx);
         } else {
             (Vec::new(), Vec::new())
         };
+        self.shop_stock(week, shelf, shop_cards, shop_drinks)
+    }
+
+    fn shop_stock(
+        &mut self,
+        week: u32,
+        shelf: Option<&shop_replay::Shelf>,
+        mut shop_cards: Vec<String>,
+        mut shop_drinks: Vec<String>,
+    ) -> Result<(String, String), ProduceError> {
         let mut used_upgrade = false;
         let mut used_delete = false;
         let mut actions_taken: Vec<String> = Vec::new();
@@ -3920,7 +3944,12 @@ self.lesson_stat = Some(chosen_idx);
         }
     }
 
-    fn execute_choice_week(&mut self, week: u32, steps: &[String]) -> (String, String) {
+    fn execute_choice_week(
+        &mut self,
+        week: u32,
+        steps: &[String],
+        experiment: Option<&mut early_shop::Trial>,
+    ) -> Result<(String, String), ProduceError> {
         let mut options: Vec<WeekOptionInput> = Vec::new();
         let mut kinds: Vec<&'static str> = Vec::new();
         for s in steps {
@@ -3968,9 +3997,9 @@ self.lesson_stat = Some(chosen_idx);
         .map(|r| r.best_index)
         .unwrap_or(0);
 
-        match kinds.get(best_idx).copied().unwrap_or("allowance") {
+        Ok(match kinds.get(best_idx).copied().unwrap_or("allowance") {
             "outing" => self.execute_outing(week),
-            "consult" => self.execute_consult(week),
+            "consult" => return early_shop::visit(self, experiment),
             "rest" => {
                 let rec_permil = self
                     .env
@@ -3989,7 +4018,7 @@ self.lesson_stat = Some(chosen_idx);
                 ("休む".to_string(), format!("+{pct:.0}% HP -> {}/{}", self.stamina, self.max_stamina))
             }
             _ => self.execute_allowance(week),
-        }
+        })
     }
 }
 
@@ -4102,12 +4131,7 @@ fn midterm_reward<'a>(
     selected: Option<&str>,
     seed: u64,
 ) -> Result<Option<&'a str>, ProduceError> {
-    let choices: Vec<_> = items.iter().filter_map(|(name, item)| {
-        if item.alias_of.is_some() || (item.plan != plan && item.plan != "フリー") {
-            return None;
-        }
-        removes_basics(item).then_some(name.as_str())
-    }).collect();
+    let choices = removal_rewards(items, plan);
     if let Some(name) = selected {
         let canonical = items.get(name).and_then(|i| i.alias_of.as_deref()).unwrap_or(name);
         return choices.into_iter().find(|c| *c == canonical).map(Some).ok_or_else(|| {
@@ -4115,6 +4139,15 @@ fn midterm_reward<'a>(
         });
     }
     Ok((!choices.is_empty()).then(|| choices[(seed % choices.len() as u64) as usize]))
+}
+
+fn removal_rewards<'a>(items: &'a BTreeMap<String, ItemRule>, plan: &str) -> Vec<&'a str> {
+    items.iter().filter_map(|(name, item)| {
+        if item.alias_of.is_some() || (item.plan != plan && item.plan != "フリー") {
+            return None;
+        }
+        removes_basics(item).then_some(name.as_str())
+    }).collect()
 }
 
 fn initial_state<'a>(
@@ -4313,9 +4346,22 @@ pub fn simulate_produce_run(
     model: Option<&DistillModel>,
     seed: u64,
 ) -> Result<ProduceRunResult, ProduceError> {
-    let mut sim = initial_state(env, config, model, seed)?;
+    let sim = initial_state(env, config, model, seed)?;
     let reward = midterm_reward(&env.items, &sim.info.plan, config.midterm_item.as_deref(), seed)?
         .filter(|_| !sim.support.support_items.iter().any(|name| env.items.get(name).is_some_and(removes_basics)));
+    finish_run(sim, config.base_sp_rate, config.record_trace, reward, None)
+}
+
+// Both ordinary runs and independent continuations start before the midterm.
+fn finish_run(
+    mut sim: SimState<'_>,
+    base_sp_rate: f64,
+    record_trace: bool,
+    reward: Option<&str>,
+    mut experiment: Option<&mut early_shop::Trial>,
+) -> Result<ProduceRunResult, ProduceError> {
+    let env = sim.env;
+    let seed = sim.seed;
     let mut midterm_score = 0i64;
     let mut midterm_rank = 6u8;
     let mut final_score = 0i64;
@@ -4324,7 +4370,7 @@ pub fn simulate_produce_run(
     let mut trace: Vec<WeekTrace> = Vec::new();
 
     let total_weeks = env.master.total_weeks();
-    for week in 1..=total_weeks {
+    for week in sim.week + 1..=total_weeks {
         sim.begin_week(week);
         let steps: Vec<String> = env
             .master
@@ -4388,18 +4434,18 @@ pub fn simulate_produce_run(
         } else if steps.iter().any(|s| s == "school") {
             sim.execute_school_week(week)
         } else if steps.iter().any(|s| s == "legend_lesson") {
-            sim.execute_lesson_week(week, config.base_sp_rate)
+            sim.execute_lesson_week(week, base_sp_rate)
         } else if steps.iter().any(|s| s == "special_guidance") && !steps.iter().any(|s| s == "consult") {
             sim.execute_special_guidance(week)
         } else if steps.iter().any(|s| s == "consult") && steps.iter().any(|s| s == "special_guidance") {
             sim.execute_final_visit(week)?
         } else if steps.len() == 1 && steps[0] == "consult" {
-            sim.execute_consult(week)
+            early_shop::visit(&mut sim, experiment.as_deref_mut())?
         } else {
-            sim.execute_choice_week(week, &steps)
+            sim.execute_choice_week(week, &steps, experiment.as_deref_mut())?
         };
 
-        if config.record_trace {
+        if record_trace {
             trace.push(WeekTrace {
                 week,
                 action,
@@ -4650,7 +4696,7 @@ mod offer_tests {
     use super::*;
     use std::path::PathBuf;
 
-    fn load_env() -> Option<ProduceSimEnv> {
+    pub(super) fn load_env() -> Option<ProduceSimEnv> {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         let mut cands = Vec::new();
         if let Ok(d) = std::env::var("GK_DATA") {

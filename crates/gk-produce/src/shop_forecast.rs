@@ -54,8 +54,12 @@ pub struct ShopForecast {
 }
 
 fn threshold(spec: &ProduceStageSpec) -> Option<usize> {
+    removal_threshold(&spec.items)
+}
+
+pub(crate) fn removal_threshold(items: &[Vec<Effect>]) -> Option<usize> {
     // Require the actual compiled item condition and effect together.
-    for item in &spec.items {
+    for item in items {
         for effect in item {
             if let Effect::StageStart { then } = effect {
                 for nested in then {
@@ -86,7 +90,7 @@ fn threshold(spec: &ProduceStageSpec) -> Option<usize> {
     None
 }
 
-fn rare(card: &Card) -> bool {
+pub(crate) fn rare(card: &Card) -> bool {
     matches!(
         card.rarity.to_ascii_uppercase().as_str(),
         "R" | "SR" | "SSR" | "LEGEND"

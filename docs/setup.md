@@ -949,6 +949,26 @@ From the project root, the command `(cd server && GK_DATA="$PWD/../data" uv run 
 
 When the server interrupts the final result with 日付変更, use the same `produce-play` action with the existing exact idol, preset and `resume_campaign` set to the latest failed final segment. The normal idle and manual-play checks apply. The controller records the trace and prior attempt in `data/produce/reviews/<segment>.rollover.json`. Keep this receipt for any continuation through the title, login bonus and in-progress campaign. Do not use a new Produce, retry or manual game input to clear the interruption. If the latest segment stopped on a completed summary after verified memory generation, the exact `resume_campaign` source can acknowledge the remaining Next button. Stop at Home.
 
+### Offline first shop pilot
+
+Use the repository root, the same master data, compiled rules, q_v2 model and recorded Agitato formation as the matched reroll study. Also supply the 20261212-085909 Agitato run JSON with the three verified grant receipts under `$GK_DATA/produce/runs`. The setup helper reads those receipts and the earlier formation segments. It needs only Python 3.10+ and the standard library. Build the example and tests in an isolated target directory. No extension install or service is needed.
+
+```sh
+export GK_DATA="$PWD/data"
+out=$(mktemp -d)
+nice -n 12 cargo test --release --locked -j 1 --target-dir "$out" -p gk-produce --lib -- --test-threads=1
+nice -n 12 cargo build --release --locked -j 1 --target-dir "$out" -p gk-produce --example agitato_pair
+python3 tools/exam/agitato_early_shop.py --setup > "$out/setup.json"
+nice -n 12 "$out/release/examples/agitato_pair" 13164000 --early-shops 4 < "$out/setup.json" > "$out/first.jsonl"
+nice -n 12 "$out/release/examples/agitato_pair" 13165000 --early-shops 4 < "$out/setup.json" > "$out/holdout.jsonl"
+python3 tools/exam/agitato_early_shop.py "$out/holdout.jsonl"
+python3 tools/exam/agitato_early_shop.py "$out/first.jsonl" "$out/holdout.jsonl"
+python3 tools/exam/agitato_early_shop.py --compact "$out/first.jsonl" "$out/holdout.jsonl" > "$out/compact.jsonl"
+python3 tools/exam/agitato_early_shop.py tools/exam/agitato_early_shop_trials.jsonl
+```
+
+Each process uses one simulation worker. Keep the starting seed and four-start batch boundaries for exact reproduction. The example rotates the three compatible items by seed and withholds the removal reward on every fourth start in each batch. The full JSONL check verifies common initial evidence, opponent draws before Challenge scaling, item scenarios, purchase receipts and identical runs when plans coincide. Compact rows retain the measured outcomes and timings for [the report](../about/agitato-medal.md#early-shop-pilot). The pilot used optimized battle and rules libraries with unoptimized simulator code and up to two simultaneous single-worker batches on a shared host. Release times will differ.
+
 ### Replay the retry through its next action
 
 From `server/`, run `uv run --no-sync --with pytest --with httpx2 -- python -m pytest -q tests/agent/test_exam_recovery_journey.py tests/agent/test_card_read_recovery.py tests/agent/test_training_instances.py tests/agent/test_late_hud.py tests/agent/test_road_resume.py tests/agent/test_exam_checkpoint.py tests/agent/test_preview_matrix.py tests/agent/test_road.py::test_play_battle_wrong_lift_updates_verified_slot_and_researches`. The retry sequence needs the `1797104494` final trace and configuration plus the local `retrytail` JPEG and JSON pairs numbered 11383, 11407 and 11409–11412. Treat a skipped recording as missing evidence. The test writes only to pytest's temporary folder and uses a simulated transport.

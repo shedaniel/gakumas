@@ -52,3 +52,19 @@ Each arm uses the release battle engine, the final utility, a hidden-pile shuffl
 ### What the retry actually saw
 
 The free retry reshuffled the turn order. Its scan read 25 of 26 cards. A fallback used the older base titles for ステージングの基本+ and 成功への道筋+ despite both upgrades being visible again in the retry inventory. An [offline regression](../docs/setup.md#check-retry-inventory-reconciliation) now checks that both attempts independently confirm an upgrade before using it to correct the battle plan. The correction was not active during this run. No score effect has been established. The [campaign review](agitato-second-review.md) distinguishes the accepted S grade from the first attempt and from the modeled results above.
+
+## Early shop pilot
+
+**Keep the existing policy.** A new forecast reached SS+ on 1 of 8 starts, the same count as ordinary shopping. It lost one SS+ result and gained another, passed one fewer campaign and took about 36 extra seconds per run. Buying just the cheapest eligible card reached SS+ on 3 of 8. That small lead is worth investigating, but eight starts cannot justify an automatic purchase.
+
+| First shop strategy | SS+ or better, first four | SS+ or better, held-out four | Passed overall | Removal active | Mean evaluation | Lowest evaluation | Mean seconds |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Ordinary shopping | 0 | 1 | 5/8 | 4/8 | 14,827 | 6,632 | 4.74 |
+| Cheapest qualifying card, then leave | 1 | 2 | 7/8 | 5/8 | 17,920 | 14,754 | 4.94 |
+| Forecast | 0 | 1 | 4/8 | 5/8 | 14,353 | 6,632 | 40.78 |
+
+No strategy reached SSS+. The 95% Wilson intervals for SS+ are 2–47% for 1/8 and 14–69% for 3/8. Against ordinary shopping the forecast changed mean evaluation by −474 (paired standard error 920) and mean final points by −10,025 (37,531). Against the cheapest card it lost two SS+ results and gained none, with changes of −3,567 (1,356) and −127,681 (38,499). All starts count, including one midterm failure each for ordinary shopping and the forecast, scored as zero final points. Mean unspent P was 94, 131 and 147 respectively.
+
+The forecast bought one card four times, saved twice and used ordinary shopping twice. It activated removal more often than ordinary shopping, yet its only SS+ came without the item. On seed 13164000, a 50 P purchase led to **20 qualifying cards** and training in week 17. Saving led to 24 and training. Ordinary shopping led to 21 and another shop. Later choices changed the deck enough to reverse the apparent one-card advantage.
+
+The [eight matched starts](../tools/exam/agitato_early_shop_trials.jsonl) use the first campaign's reconstructed formation with the three confirmed midterm memory grants, five possible redraws and no retry. They test the second campaign's hypothesis under a different formation. Each start used two deals per choice, eight lesson rollouts and 128 exam rollouts per move. All entered the shop in week 5. The forecast tried one future per possible removal item and one without it. These four futures are a noisy estimate, especially with shorter battle searches. The held-out batch used the same unchanged policy. Timings are shared-host measurements. See the [reproduction instructions](../docs/setup.md#offline-first-shop-pilot) and [decision rules](../docs/decision-policy.md#experimental-first-shop-before-the-midterm).
