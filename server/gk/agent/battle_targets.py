@@ -1,0 +1,202 @@
+"""Locate live battle controls, returning no target on an ambiguous or changed screen."""
+from __future__ import annotations
+
+import cv2
+import numpy as np
+
+from gk.agent.pile_scan import inventory_button
+from gk.agent.scene import El, View, norm
+
+
+def dial(frame: np.ndarray) -> tuple[int, int, int] | None:
+    """Dark circular dial with a white numeral. It sits left of the ranking columns."""
+    width = frame.shape[1]
+    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+    dark = cv2.inRange(hsv, (100, 60, 0), (135, 255, 130))
+    _, _, stats, _ = cv2.connectedComponentsWithStats(dark)
+    matches = []
+    for x, y, w, h, area in stats[1:]:
+        if not (.09 * width < w < .18 * width and .8 * w < h < 1.25 * w
+                and .4 * w * h < area < .86 * w * h and x < w):
+            continue
+        ink = frame[y+h//4:y+3*h//4, x+w//4:x+3*w//4].min(axis=2) > 210
+        if .02 < ink.mean() < .6:
+            matches.append((int(x+w//2), int(y+h//2), int(w)))
+    return matches[0] if len(matches) == 1 else None
+
+
+def status(frame: np.ndarray) -> tuple[int, int] | None:
+    """A filled cyan/red status diamond. Ignore circular event icons and the card row."""
+    from gk.agent.lesson_hud import lesson_boxes
+
+    if lesson := lesson_boxes(frame):
+        x, y, w, h = lesson["turn"][:4]
+        unit, baseline = w / .43, y + h
+        lane = x + w/2 - .35*unit
+        side = round(unit * .33)
+    elif found := dial(frame):
+        x, y, d = found
+        lane, baseline, side = x - .19*d, y + 1.35*d, round(.55*d)
+    else:
+        return None
+    if side < 8:
+        return None
+    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+    hue, sat, val = cv2.split(hsv)
+    colour = (((hue >= 88) & (hue <= 111)) | (hue <= 6) | (hue >= 172)) & (sat > 100) & (val > 180)
+    yy, xx = np.ogrid[-side//2:side//2, -side//2:side//2]
+    dist = np.abs(xx) + np.abs(yy)
+    rim = ((dist < .49*side) & (dist > .34*side)).astype(np.float32)
+    outer = (dist > .61*side).astype(np.float32)
+    score = cv2.matchTemplate(colour.astype(np.float32), rim/rim.sum()-outer/outer.sum(), cv2.TM_CCORR)
+    ys, xs = np.nonzero(score > .52)
+    hits = [(int(cx), int(cy), float(score[j, i])) for j, i in zip(ys, xs)
+            if abs((cx := i+side//2)-lane) < .26*side
+            and baseline+.48*side < (cy := j+side//2) < baseline+8*side]
+    if not hits:
+        return None
+    return max(hits, key=lambda hit: hit[2])[:2]
+
+
+def tooltip(frame: np.ndarray) -> tuple[int, int, int, int] | None:
+    """The white card detail sheet. Require a long solid fill and a plausible aspect ratio."""
+    width = frame.shape[1]
+    white = cv2.inRange(frame, (225, 225, 225), (255, 255, 255))
+    _, _, stats, _ = cv2.connectedComponentsWithStats(white)
+    panels = [(int(x), int(y), int(w), int(h)) for x, y, w, h, area in stats[1:]
+              if .58 * width < w < .87 * width and .23 * w < h < .9 * w and area > .62*w*h]
+    return panels[0] if len(panels) == 1 else None
+
+
+def card_row(frame: np.ndarray) -> tuple[int, int] | None:
+    """Locate the top and bottom seams of the cards immediately above the inventory row."""
+    bag = inventory_button(frame)
+    if not bag:
+        return None
+    w = frame.shape[1]
+    edges = cv2.Canny(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), 35, 100)
+    widths = (edges > 0).sum(axis=1)
+    rows = np.flatnonzero(widths > w*.15)
+    pairs = [(int(t), int(b)) for b in rows if .05*w < bag[1]-b < .17*w
+             for t in rows if .30*w < b-t < .40*w]
+    return max(pairs, key=lambda p: widths[p[0]] + widths[p[1]], default=None)
+
+
+def selected_card(frame: np.ndarray, intended_x: float) -> tuple[int, int] | None:
+    """The orange SELECT label under the lifted card must agree with the intended position."""
+    panel = tooltip(frame)
+    bag = inventory_button(frame)
+    if not panel or not bag:
+        return None
+    _, y, w, h = panel
+    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+    _, _, stats, _ = cv2.connectedComponentsWithStats(cv2.inRange(hsv, (8, 115, 215), (28, 255, 255)))
+    hits = [(int(cx), int((y+h+top)/2)) for x, top, a, b, _ in stats[1:]
+            if y+h < top < bag[1] and .10*w < a < .25*w and .04*w < b < .11*w
+            and abs((cx := x+a/2)-intended_x) < .2*w]
+    return hits[0] if len(hits) == 1 else None
+
+
+def choice_button(view: View, index: int, count: int) -> El | None:
+    """Require one aligned row of selectable tiles between the choice prompt and confirmation."""
+    confirm = view.find("決定", ("button",))
+    prompt = next((e for e in view.elements if "選択" in norm(e.text)), None)
+    if not confirm or not prompt or not 0 <= index < count:
+        return None
+    choices = sorted((e for e in view.all("tile") if prompt.centre[1] < e.centre[1] < confirm.box[1]),
+                     key=lambda e: e.centre[0])
+    if len(choices) != count or any(abs(e.centre[1]-choices[0].centre[1]) > e.box[3]/3 for e in choices):
+        return None
+    return choices[index] if choices[index].state not in ("disabled", "dim") else None
+
+
+def hand_and_skip(frame: np.ndarray) -> dict[str, tuple[int, int, int, int]]:
+    """Locate the label row and SKIP relative to the inventory controls on this frame."""
+    bag = inventory_button(frame)
+    if not bag:
+        return {}
+    h, w = frame.shape[:2]
+    x, y = bag
+    boxes = {
+        "hand": (0, y - round(.152*w), w, round(.078*w)),
+        "skip": (x + round(.093*w), y - round(.585*w), round(.119*w), round(.093*w)),
+    }
+    if any(a < 0 or b < 0 or a+c > w or b+d > h for a, b, c, d in boxes.values()):
+        return {}
+    return boxes
+
+
+def exam_regions(frame: np.ndarray) -> tuple[dict, dict] | None:
+    """Read the exam layout from the turn dial, stamina heart, ranking dividers and bag row."""
+    clock = dial(frame)
+    regions = hand_and_skip(frame)
+    if not clock or not regions:
+        return None
+    cx, cy, d = clock
+    h, w = frame.shape[:2]
+    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+    _, _, components, _ = cv2.connectedComponentsWithStats(cv2.inRange(hsv, (25, 125, 143), (88, 255, 255)))
+    hearts = [(int(x), int(y), int(a)) for x, y, a, b, area in components[1:]
+              if 4*d < x-cx < 5.6*d and 1.04*d < y-cy < 1.65*d
+              and .2*d < a < .42*d and .18*d < b < .35*d and area > .4*a*b]
+    if len(hearts) != 1:
+        return None
+    hx, hy, hw = hearts[0]
+    digits = {
+        "turn": (cx-round(.33*d), cy-round(.35*d), round(.65*d), round(.70*d), 3, 1),
+        "hp": (hx+hw+round(.03*d), hy-round(.05*d), round(.5*d), round(.38*d), 3),
+    }
+    _, _, cyan, _ = cv2.connectedComponentsWithStats(cv2.inRange(hsv, (80, 80, 170), (105, 255, 255)))
+    shields = [(int(x), int(y), int(a)) for x, y, a, b, _ in cyan[1:]
+               if x > hx+hw and .16*d < hy-y < .55*d and .26*d < a < .48*d and .05*d < b < .42*d]
+    if len(shields) == 1:
+        x, y, a = shields[0]
+        box = (x-round(.04*d), y-round(.03*d), a+round(.08*d), round(.38*d), 3)
+        digits.update(genki=box, genki_inv=(*box, 2))
+    regions["mult"] = (cx+round(.5*d), cy-round(.40*d), round(1.13*d), round(1.0*d))
+    # The player's column has two bright borders. Derive their height and the start of
+    # the ranking strip from the dial, then divide only the space occupied by rivals.
+    y0, y1 = cy-round(.47*d), cy+round(.69*d)
+    x0 = cx+round(1.53*d)
+    if min(y0, x0) < 0 or y1 > h or x0 >= w:
+        return None
+    white = frame[y0:y1, x0:].min(axis=2) > 232
+    edges = np.flatnonzero(white.mean(axis=0) > .8) + x0
+    borders = [(int(a), int(b)) for a in edges for b in edges if 1.12*d <= b-a <= 1.3*d]
+    if borders:
+        left, right = borders[0]
+        y = cy+round(.365*d)
+        regions["score"] = (left+round(.04*d), y, min(w-left-round(.04*d), right-left+round(.04*d)), round(.43*d))
+        extra = round(.075*d)
+        index = 0
+        for start, stop in [(x0+extra, left), (right+round(.04*d), w)]:
+            n = round((stop-start) / (.725*d))
+            for i in range(n):
+                a, b = (round(start + k*(stop-start)/n) for k in (i, i+1))
+                regions[f"rival{index}"] = (a, y, b-a, round(.42*d))
+                index += 1
+    if any(a < 0 or b < 0 or a+c > w or b+e > h for a, b, c, e, *_ in (*regions.values(), *digits.values())):
+        return None
+    return regions, digits
+
+
+def popup_close(frame: np.ndarray) -> tuple[int, int] | None:
+    """Find a dark X on a white disc anywhere. Require both diagonals and white cardinal margins."""
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    h, w = gray.shape
+    _, _, stats, _ = cv2.connectedComponentsWithStats((gray < 140).astype(np.uint8))
+    hits = []
+    for x, y, a, b, area in stats[1:]:
+        if not (.025*w < a < .055*w and abs(a-b) < .15*a and .15*a*b < area < .55*a*b):
+            continue
+        cx, cy, r = int(x+a//2), int(y+b//2), int(a)
+        if not (r <= cx < w-r and r <= cy < h-r):
+            continue
+        patch = gray[cy-r:cy+r+1, cx-r:cx+r+1]
+        yy, xx = np.ogrid[-r:r+1, -r:r+1]
+        margin = patch[(xx*xx+yy*yy < (.82*r)**2) & (xx*xx+yy*yy > (.65*r)**2)]
+        lines = np.arange(round(-.38*r), round(.38*r))
+        if ((margin > 215).mean() > .85 and (patch[r+lines, r+lines] < 155).mean() > .65
+                and (patch[r+lines, r-lines] < 155).mean() > .65):
+            hits.append((cx, cy))
+    return hits[0] if len(hits) == 1 else None

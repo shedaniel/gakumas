@@ -36,7 +36,7 @@ from typing import TYPE_CHECKING
 import cv2
 import numpy as np
 
-from gk.agent import doom, pile_scan
+from gk.agent import battle_targets, doom, pile_scan
 from gk.agent.ahead import Ahead, search_key
 from gk.agent.lesson_hud import lesson_boxes, lesson_turn
 from gk.agent.scene import El, View, fix_ocr, like, norm
@@ -63,8 +63,6 @@ DIGITS = {
     "turn": (18, 42, 50, 72, 3, 1),
     "hp": (431, 156, 48, 28, 3),  # fallback when hp_box() does not find the green heart
 }
-CARD_Y = 760  # where a hand card is tapped (center of card art on DMM PC y=661..850 & Android y=676..856; outside ColorOS y=718..747 gesture dead band)
-PLAY_DRAG_Y = 380  # where an upward drag releases a hand card into the stage play zone (Android + DMM PC)
 AHEAD_AFTER_PLAY = 3.0
 MAX_SCORE_STAGES = {24}  # stages scored for points, not rank (docs/roadmap: road solver objectives)
 _DRINK_MATCH_SIZE = 50
@@ -92,8 +90,6 @@ _TURN_END_CONFIRM_PHRASES: tuple[str, ...] = (
     "本当にターン終了しますか",
     "まだスキルカードを使用",
 )
-STATUS_AT = (33, 200)  # the first status icon under the event icon
-EVENT_AT = (40, 135)
 TYPES = {"ボーカル": "vo", "ダンス": "da", "ビジュアル": "vi"}
 NUM = re.compile(r"\d+")
 
@@ -245,17 +241,12 @@ def card_bands(frame: np.ndarray, y0: int = 824, y1: int = 858) -> list[float]:
 
 def snap_hand(hand: list[tuple[str, float]], bands: list[float]) -> list[tuple[str, float]]:
     """Each card at its label strip: in order when the counts match (labels' boxes can run into neighbours or
-    blank space, and Android SafeArea narrows the 3-card spacing from 163 px to ~154 px), else canonical 3-card
-    slots when a dark strip (眠気) hides a band, else to the nearest strip within 80 px."""
+    blank space, and Android SafeArea narrows the 3-card spacing from 163 px to ~154 px), else to the
+    nearest detected strip within 80 px."""
     if not bands or not hand:
         return hand
     if len(bands) == len(hand):
         return [(n, b) for (n, _), b in zip(hand, bands)]
-    n = len(hand)
-    if n <= 3:  # up to 3 cards sit ~163 px apart around the centre; a dark strip (眠気) finds no band
-        slots = [270 + (i - (n - 1) / 2) * 163 for i in range(n)]
-        if all(min(abs(b - x) for x in slots) <= 25 for b in bands):
-            return [(name, x) for (name, _), x in zip(hand, slots)]
     out = []
     for n, x in hand:
         b = min(bands, key=lambda b: abs(b - x))
@@ -399,10 +390,12 @@ def hp_box(frame: np.ndarray) -> tuple[int, int, int, int] | None:
     return int(hx1), ry, int(rx - hx1), 28
 
 
-def type_by_colour(frame: np.ndarray) -> str | None:
+def type_by_colour(frame: np.ndarray, anchor=None) -> str | None:
     """This turn's parameter from the colour of its multiplier: Vo pink, Da blue, Vi orange."""
-    tb = turn_dial_box(frame)
-    if tb is not None and frame.shape[1] >= 200:
+    tb = None if anchor else turn_dial_box(frame)
+    if anchor:
+        x, y, w, h = anchor
+    elif tb is not None and frame.shape[1] >= 200:
         # Android SafeArea shifts the dark-blue turn dial to x≈23..93, overlapping x=84..93 of the legacy
         # crop; shift right of the dial so only the turn-type pill/multiplier badge is sampled.
         x = min(frame.shape[1] - 78, max(92, tb[0] + tb[2] + 6))
@@ -499,23 +492,33 @@ async def read_hud(r: Run, names: list[str]) -> dict:
     f = await r.frame()
     if (spec := getattr(r, "road_lesson", None)) is not None:
         return await _read_lesson_hud(r, f, names, spec)
-    regions = dict(HUD)
-    band = _our_column_band(f)
-    col = (band[0], band[1]) if band else None
-    score_y = band[4] if band else 94
-    if col:
-        regions["score"] = (col[0] + 3, score_y, col[1] - col[0] + 3, 32)  # 6 digits run ~4 px past the frame line
-    rivals = rival_columns(f)
-    for i, (a, b) in enumerate(rivals):
-        regions[f"rival{i}"] = (a, score_y + 2, b - a, 28)
-    digit_regions = dict(DIGITS)
-    if tb := turn_dial_box(f):
-        digit_regions["turn"] = (*tb, 3, 1)
-    if hb := hp_box(f):
-        digit_regions["hp"] = (*hb, 3)
-    if sb := shield_box(f):
-        digit_regions["genki"] = (*sb, 3)
-        digit_regions["genki_inv"] = (*sb, 3, 2)
+    dynamic = getattr(r, "road_produce", False)
+    if dynamic:
+        layout = battle_targets.exam_regions(f)
+        if not layout:
+            return dict(turns_left=None, mult=None, type=None, hp=None, genki=None, score=None,
+                        hand=[], select=False, skip=False, rivals=[], frame=f)
+        regions, digit_regions = layout
+        col = "score" in regions
+        rivals = [name for name in regions if name.startswith("rival")]
+    else:
+        regions = dict(HUD)
+        band = _our_column_band(f)
+        col = (band[0], band[1]) if band else None
+        score_y = band[4] if band else 94
+        if col:
+            regions["score"] = (col[0] + 3, score_y, col[1] - col[0] + 3, 32)  # 6 digits run ~4 px past the frame line
+        rivals = rival_columns(f)
+        for i, (a, b) in enumerate(rivals):
+            regions[f"rival{i}"] = (a, score_y + 2, b - a, 28)
+        digit_regions = dict(DIGITS)
+        if tb := turn_dial_box(f):
+            digit_regions["turn"] = (*tb, 3, 1)
+        if hb := hp_box(f):
+            digit_regions["hp"] = (*hb, 3)
+        if sb := shield_box(f):
+            digit_regions["genki"] = (*sb, 3)
+            digit_regions["genki_inv"] = (*sb, 3, 2)
     got, digits = await asyncio.gather(ocr_regions(r, f, regions), ocr_regions(r, f, digit_regions))
     digits.setdefault("genki", [])
     got.update(digits)
@@ -523,7 +526,6 @@ async def read_hud(r: Run, names: list[str]) -> dict:
     genki = number(got["genki"])
     if genki is None:
         genki = number(got.get("genki_inv", []))
-    scores = [(e["box"][3], int(m.group())) for e in got["score"] for m in [re.search(r"\d+", norm(e["text"]))] if m]
     mtext = "".join(norm(e["text"]) for e in got["mult"])
     mult = re.search(r"(\d{2,5})\s*%", mtext)
     mtype = next((TYPES[n] for n in TYPES if n in mtext.replace("ピ", "ビ")), None) or next(
@@ -533,11 +535,12 @@ async def read_hud(r: Run, names: list[str]) -> dict:
         "turns_left": turns_left,
         "deselect": (f.shape[1] // 2, round(skip_label["box"][1] * .45)) if skip_label else None,
         "mult": int(mult.group(1)) if mult else None,
-        "type": mtype or type_by_colour(f),
+        "type": mtype or type_by_colour(f, regions["mult"] if dynamic else None),
         "hp": number(got["hp"]),
         "genki": genki,
         "score": number(got["score"]) if col else None,
-        "hand": snap_hand(read_hand(got["hand"], names), card_bands(f)),
+        "hand": snap_hand(read_hand(got["hand"], names), card_bands(
+            f, regions["hand"][1], regions["hand"][1] + regions["hand"][3])),
         "select": any("SELECT" in norm(e["text"]).upper() for e in got["hand"]),  # a card left selected
         "skip": any("SKIP" in norm(e["text"]).upper() for e in got["skip"]),
         "rivals": [number(got[f"rival{i}"]) for i in range(len(rivals))],  # their scores now, 1st place first
@@ -547,27 +550,8 @@ async def read_hud(r: Run, names: list[str]) -> dict:
 
 # ───────────────────────────── popups ─────────────────────────────
 
-def find_round_x(frame: np.ndarray, y_from: int = 300, y_to: int = 930) -> tuple[int, int] | None:
-    """The round white × that closes a popup, on the centre line: a white disc with dark strokes."""
-    g = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-    r = 22
-    yy, xx = np.ogrid[-r:r, -r:r]
-    disc = xx * xx + yy * yy <= (r * 0.85) ** 2
-    best, at = 0.0, None
-    for cy in range(y_from, y_to - r, 3):
-        patch = g[cy - r:cy + r, W // 2 - r:W // 2 + r]
-        vals = patch[disc]
-        white, dark = (vals > 235).mean(), (vals < 120).mean()
-        if not (white > 0.6 and 0.06 < dark < 0.35):
-            continue
-        # an ×: dark along both diagonals near the middle, white on the axes
-        d = [patch[r + k, r + k] for k in range(-8, 9)] + [patch[r + k, r - k] for k in range(-8, 9)]
-        axes = [patch[r, r + k] for k in (-14, -12, 12, 14)] + [patch[r + k, r] for k in (-14, -12, 12, 14)]
-        if np.mean(np.array(d) < 140) < 0.6 or np.mean(np.array(axes) > 220) < 0.75:
-            continue
-        if white + dark > best:
-            best, at = white + dark, (W // 2, cy)
-    return at
+def find_round_x(frame: np.ndarray) -> tuple[int, int] | None:
+    return battle_targets.popup_close(frame)
 
 
 async def _wait_round_x(r: Run, *, shown: bool, limit: float, poll: float = 0.08) -> tuple[int, int] | None:
@@ -606,13 +590,13 @@ def _is_adb(r: Run) -> bool:
 def _frame_changed(
     a: np.ndarray | None,
     b: np.ndarray | None,
-    region: tuple[int, int, int, int] = (40, 120, 460, 560),
+    region: tuple[int, int, int, int] | None = None,
     threshold: float = 1.5,
 ) -> bool:
     """Whether two BGR frames differ meaningfully inside `region` (x, y, w, h)."""
     if not (isinstance(a, np.ndarray) and isinstance(b, np.ndarray) and a.ndim == 3 and a.shape == b.shape):
         return False
-    x, y, w, h = region
+    x, y, w, h = region or (0, 0, a.shape[1], a.shape[0])
     ca = a[y:y + h, x:x + w]
     cb = b[y:y + h, x:x + w]
     if ca.size == 0:
@@ -848,12 +832,16 @@ async def read_statuses(r: Run) -> dict[str, dict] | None:
 
 
 async def _read_statuses(r: Run) -> dict[str, dict] | None:
-    await r.poke(*STATUS_AT)
-    if not await _wait_round_x(r, shown=True, limit=0.75):
+    button = battle_targets.status(await r.frame())
+    if button is None:  # no visible status to inspect
+        return None
+    await r.poke(*button)
+    close = await _wait_round_x(r, shown=True, limit=0.75)
+    if close is None:
         return None
     # scroll to the list's foot: on stage 19 (T19–20, ~7 statuses) a fixed 2 scrolls never read 絶好調 or
     # 消費体力減少, which the score shows were on, and the mirror was synced to 0 of each
-    pages = await read_popup_texts(r, 5, (270, 300), to_end=True)
+    pages = await read_popup_texts(r, 5, (close[0], round(.62 * close[1])), to_end=True)
     await close_popup(r)
     found = parse_statuses(pages)
     for k in [k for k in found if k.startswith("?")]:
@@ -948,13 +936,17 @@ def event_text(text: str) -> str:
 
 
 async def read_schedule(r: Run, turns_left: int) -> dict:
-    await r.poke(*EVENT_AT)
-    # 0.9 s was too short on the loaded DMM / x11 box (2026-12-12): the popup was open a moment later
-    if not await _wait_round_x(r, shown=True, limit=3.0):
-        from gk.agent.actions import Failed
+    from gk.agent.actions import Failed
 
+    dial = battle_targets.dial(await r.frame())
+    if not dial:
+        raise Failed("could not locate the turn schedule dial")
+    await r.poke(*dial[:2])
+    # 0.9 s was too short on the loaded DMM / x11 box (2026-12-12): the popup was open a moment later
+    close = await _wait_round_x(r, shown=True, limit=3.0)
+    if close is None:
         raise Failed("the turn schedule did not open")
-    pages = await read_popup_texts(r, max(1, (turns_left + 2) // 2), (270, 500), notches=5)
+    pages = await read_popup_texts(r, max(1, (turns_left + 2) // 2), (close[0], round(.58 * close[1])), notches=5)
     await close_popup(r)
     try:  # the raw read, to debug numbering (which 「Nターン後」 a row got)
         (r.service.cfg.logs / "road-schedule.json").write_text(json.dumps(pages, ensure_ascii=False))
@@ -2358,8 +2350,8 @@ def battle_over(v: View) -> bool:
 
 
 async def empty_hand(r: Run) -> bool:
-    got = await ocr_regions(r, await r.frame(), {"note": (0, 730, 540, 40)})
-    return any("手札" in norm(e["text"]) and "0枚" in norm(e["text"]) for e in got["note"])
+    scene = await asyncio.to_thread(r.service.reader, await r.frame())
+    return any("手札" in norm(e.get("text") or "") and "0枚" in norm(e["text"]) for e in scene["elements"])
 
 
 TAP_GAP = 0.55  # from the tap that selects a card to the tap that plays it
@@ -2369,29 +2361,51 @@ SKIP_ANIMATION = 2.0  # the same after a full read that found nothing to answer
 
 
 def tooltip_box(frame: np.ndarray) -> tuple[int, int] | None:
-    """(top, bottom) of the white detail box a selected card opens above the hand, or None. The box spans x
-    68–470 and ends at y ≈ 607 over a pointer to the card on DMM PC, and shifts down (+10..+22 px) and slightly
-    inward horizontally under Android SafeArea; its height follows the card's text (165–192 px seen).
-    Found by its left margin (x 72–81 on DMM PC, or x 86–95 when inset on Android) and the row across it,
-    white from y 560–654 up; a pile sheet or a list row is under 90 px of that, or not there at all."""
-    hsv = cv2.cvtColor(frame[300:655], cv2.COLOR_BGR2HSV)
-    white = (hsv[:, :, 1] < 30) & (hsv[:, :, 2] > 225)
-    for mx0, mx1, ax0, ax1 in ((72, 82, 80, 460), (86, 96, 92, 448)):
-        margin, across = white[:, mx0:mx1].mean(axis=1), white[:, ax0:ax1].mean(axis=1)
-        y = 654 - 300
-        while y > 260 and not (margin[y] > 0.9 and across[y] > 0.8):
-            y -= 1
-        if y <= 260:
-            continue
-        bottom = y
-        while y > 0 and margin[y - 1] > 0.9:
-            y -= 1
-        if bottom - y >= 90:
-            return (y + 300, bottom + 300)
-    return None
+    """Vertical extent of the detected detail panel above a lifted card."""
+    panel = battle_targets.tooltip(frame)
+    return (panel[1], panel[1] + panel[3] - 1) if panel else None
 
 
-async def drag_card(r: Run, x: float, y0: float = CARD_Y, y1: float = PLAY_DRAG_Y,
+async def _card_motion(r: Run, x: float, *, drag_name: str | None = None) -> tuple[float, float]:
+    """Read the hand again before a drag, which has no intervening title confirmation."""
+    from gk.agent.actions import Failed
+
+    if drag_name is not None:
+        hud = await read_hud(r, CATALOGUE)
+        if not hud["skip"] or hud["select"] or not any(
+                name_key(n) == name_key(drag_name) and abs(cx - x) < 30 for n, cx in hud["hand"]):
+            raise Failed("drag target not confirmed in current hand")
+        frame = hud["frame"]
+    else:
+        frame = await r.frame()
+    row = battle_targets.card_row(frame)
+    if (not row or battle_targets.tooltip(frame) or not 0 <= x < frame.shape[1]
+            or not (battle_targets.dial(frame) or lesson_boxes(frame))):
+        raise Failed("unselected card row not located")
+    top, bottom = row
+    return (top + bottom) / 2, top - 1.5 * (bottom - top)
+
+
+async def _confirm_lift(r: Run, x: float) -> None:
+    from gk.agent.actions import Failed
+
+    target = battle_targets.selected_card(await r.frame(), x)
+    if not target:
+        raise Failed("cannot confirm the selected card marker and detail panel")
+    await r.poke(*target)
+
+
+async def _deselect_lift(r: Run) -> None:
+    from gk.agent.actions import Failed
+
+    hud = await read_hud(r, CATALOGUE)
+    if not hud["skip"] or not hud.get("deselect"):
+        raise Failed("cannot locate the battle stage for deselection")
+    if hud.get("select") or battle_targets.tooltip(hud["frame"]):
+        await r.poke(*hud["deselect"])
+
+
+async def drag_card(r: Run, x: float, y0: float, y1: float,
                     steps: int = 16, duration: float = 0.32,
                     press_hold: float = 0.04, release_hold: float = 0.05) -> None:
     """Play a hand card by dragging it straight up from `(x, y0)` into the stage play zone `(x, y1)`.
@@ -2400,11 +2414,7 @@ async def drag_card(r: Run, x: float, y0: float = CARD_Y, y1: float = PLAY_DRAG_
     frame before `OnBeginDrag` begins), smooth interpolated `move` steps, and a brief `release_hold` before
     `up` (so the final play-zone position is processed before `OnEndDrag`/`OnPointerUp`, without triggering
     a long-hold cancel). Works identically on Android ADB (scrcpy touch drag) and DMM PC (XTest mouse drag)."""
-    try:
-        await r.poke(x, y0, "down")
-    except TypeError:
-        await r.poke(x, y0)
-        return
+    await r.poke(x, y0, "down")
     if press_hold > 0:
         await nap(r, press_hold)
     n = max(2, int(steps))
@@ -2482,21 +2492,24 @@ async def select_card(r: Run, x: float, meant: str, names: list[str]) -> tuple[s
     (a crop of the frame, one OCR call) and return (lift_verdict, the title read). Returns no sooner than
     TAP_GAP after the tap, the old wait between the two taps, so the playing tap comes no earlier than it did;
     a read still running at LIFT_WAIT is left to finish unused ("unknown")."""
-    await r.poke(x, CARD_Y)
+    y, _ = await _card_motion(r, x)
+    await r.poke(x, y)
     t0 = time.monotonic()
     task, top = None, 0
     while time.monotonic() - t0 < LIFT_WAIT:
         f = await r.frame()
-        if (b := tooltip_box(f)) is not None:
-            top = b[0]
-            task = asyncio.create_task(ocr_regions(r, f, {"title": (80, top + 4, 345, 40)}))
+        if (panel := battle_targets.tooltip(f)) is not None:
+            left, top, width, _ = panel
+            title_box = (left + round(width * .03), top + round(width * .01),
+                         round(width * .86), round(width * .10))
+            task = asyncio.create_task(ocr_regions(r, f, {"title": title_box}))
             break
         await asyncio.sleep(0.05)
     title = None
     if task is not None:
         done, _ = await asyncio.wait({task}, timeout=max(0.0, LIFT_WAIT - (time.monotonic() - t0)))
         if task in done and task.exception() is None:  # the title line only, not 「Mental」 under it
-            title = "".join(e["text"] for e in task.result()["title"] if e["box"][1] + e["box"][3] / 2 < top + 31)
+            title = "".join(e["text"] for e in task.result()["title"] if e["box"][1] + e["box"][3] / 2 < top + .08 * width)
         elif task not in done:
             task.add_done_callback(lambda t: t.cancelled() or t.exception())
     if (rest := TAP_GAP - (time.monotonic() - t0)) > 0:
@@ -2504,27 +2517,16 @@ async def select_card(r: Run, x: float, meant: str, names: list[str]) -> tuple[s
     return lift_verdict(title, meant, names), title
 
 
-CANONICAL_HAND_SLOTS: dict[int, tuple[float, ...]] = {
-    4: (90.0, 210.0, 330.0, 450.0),
-    5: (74.0, 172.0, 270.0, 368.0, 466.0),
-}
-
-
 def probe_xs(hand: list[tuple[str, float]], bands: list[float], tried: float, lifted: str | None,
              names: list[str]) -> list[float]:
     """Where else the card meant may sit after the tap at `tried` lifted another: first where the hand read put
     the card that lifted (the read swapped the two), then the other read positions and label strips (card_bands)
-    by distance from `tried`, and finally canonical 4-card and 5-card slot centres (in case crowded cards were
-    occluded in the hand read); positions within 30 px of one already listed are dropped."""
+    by distance from `tried`; positions within 30 px of one already listed are dropped."""
     got = best_name(lifted or "", names)[0]
     swap = [x for n, x in hand if got and name_key(n) == name_key(got)]
     rest = sorted([x for _, x in hand] + list(bands), key=lambda x: abs(x - tried))
-    canonical = sorted(
-        CANONICAL_HAND_SLOTS[5] + CANONICAL_HAND_SLOTS[4],
-        key=lambda x: abs(x - tried),
-    )
     out: list[float] = []
-    for x in swap + rest + canonical:
+    for x in swap + rest:
         if abs(x - tried) > 30 and all(abs(x - y) > 30 for y in out):
             out.append(x)
     return out
@@ -2549,7 +2551,7 @@ async def _landed(r: Run, names: list[str], sig: tuple) -> bool:
         hud = await read_hud(r, names)
         if not hud["skip"]:
             return True  # an animation, a popup or the result: something happened
-        local = local and skip_shown(hud["frame"])
+        local = local and _skip_visible(r, hud["frame"])
         if hud.get("select"):
             hand_changed_streak = 0
             continue
@@ -2597,10 +2599,10 @@ def refusal_reason(texts: list[str]) -> str | None:
 async def read_refusal(r: Run) -> str | None:
     """A refusal message on the frame now (the middle of the screen, where the game's notices show)."""
     try:
-        got = await ocr_regions(r, await r.frame(), {"msg": (0, 150, 540, 520)})
+        scene = await asyncio.to_thread(r.service.reader, await r.frame())
     except Exception:
         return None
-    return refusal_reason([e["text"] for e in got["msg"]])
+    return refusal_reason([e["text"] for e in scene["elements"] if e.get("text")])
 
 
 def drop_refused(s: sim.State, stats: dict, refused: dict[str, str]) -> list[str]:
@@ -2631,12 +2633,23 @@ def skip_shown(frame: np.ndarray) -> bool:
     return False
 
 
+def _skip_visible(r: Run, frame: np.ndarray) -> bool:
+    if not getattr(r, "road_produce", False):
+        return skip_shown(frame)
+    region = battle_targets.hand_and_skip(frame).get("skip")
+    if region is None:
+        return False
+    x, y, w, h = region
+    patch = frame[y:y+h, x:x+w]
+    return bool((patch.min(axis=2) > 200).mean() > .45 and (patch.max(axis=2) < 120).mean() > .025)
+
+
 async def skip_changes(r: Run, limit: float, shown: bool) -> bool:
     """Wait until skip_shown(frame) is `shown`, at most `limit` s, polling the frame (a few ms) every 0.08 s.
     Whether it did."""
     end = time.monotonic() + limit
     while True:
-        if skip_shown(await r.frame()) == shown:
+        if _skip_visible(r, await r.frame()) == shown:
             return True
         rem = end - time.monotonic()
         if rem <= 0:
@@ -2647,12 +2660,23 @@ async def skip_changes(r: Run, limit: float, shown: bool) -> bool:
 async def _wait_hand_still(r: Run, hold: float = 0.10, limit: float = 0.35, poll: float = 0.06) -> None:
     """Wait briefly until the hand label strip (`y=818..860`) stops sliding before paying for `read_hud` OCR."""
     end = time.monotonic() + limit
-    prev = (await r.frame())[818:860].astype(np.int16)
+    def strip(frame):
+        region = battle_targets.hand_and_skip(frame).get("hand")
+        if not region:
+            return None
+        x, y, w, h = region
+        return frame[y:y+h, x:x+w].astype(np.int16)
+
+    prev = strip(await r.frame())
+    if prev is None:
+        return
     still_since = time.monotonic()
     while time.monotonic() < end:
         rem = end - time.monotonic()
         await nap(r, min(poll, rem))
-        cur = (await r.frame())[818:860].astype(np.int16)
+        cur = strip(await r.frame())
+        if cur is None or cur.shape != prev.shape:
+            return
         if float(np.abs(cur - prev).mean()) > 1.5:
             still_since = time.monotonic()
         elif time.monotonic() - still_since >= hold:
@@ -2742,18 +2766,20 @@ async def decide_choice(r: Run, m: "Mirror", a: int, stats: dict, budget: float,
 
 async def pick_choice(r: Run, v: View) -> None:
     """A card-choice popup (選択: 「手札を1枚まで選択し、山札の一番下に複製」): the choices are the small card
-    tiles in a row under the popup's message (x 105, 215, 325… at y ~342; the big dimmed cards below are the
-    battle's hand and ignore taps). Answers it as the mirror did when it played the card (`r.road_choices`,
+    tiles in a row under the popup's message, above the confirm button. Answers it as the mirror did when it played the card (`r.road_choices`,
     the choice points the play met, searched by `decide_choice`), so the game and the mirror agree: the
-    card's tile then 決定, or キャンセル for none. Without a pending choice (a resume) it takes the first tile."""
+    card's tile then 決定, or キャンセル for none. Unverified layouts stop before any selection."""
+    from gk.agent.actions import Failed
+
     pending = getattr(r, "road_choices", None) or []
     pre, action = getattr(r, "road_pre", (None, None))
     kind, key = (pending.pop(0)[0::2] if pending else ("", 0))
-    if kind and kind != "copy_hand_bottom":
-        # TODO(live): the 保留 pickers' layout is unseen; hold_hand is assumed to show the hand like the copy
-        # popup, hold_pick (山札か捨札) an unknown order, so the mirror may hold another card than the game
-        await r.step(f"choice {kind}: popup layout not confirmed live; tapping as for the copy popup", "warn")
-    k = choice_tile(pre, action, key) if kind and kind != "hold_pick" else 0
+    if kind != "copy_hand_bottom" or pre is None:
+        raise Failed("missing choice context or unverified choice layout")
+    options = [i for i in pre.hand if i != action]
+    if key is not None and key not in [sim.option_key(pre, i) for i in options]:
+        raise Failed("requested card missing from choice context")
+    k = choice_tile(pre, action, key)
     if k is None:
         # TODO(live): unconfirmed which button answers none. 決定 does nothing with no card picked, so キャンセル
         if b := v.find("キャンセル", ("button",)) or v.find("キャンセル"):
@@ -2768,8 +2794,8 @@ async def pick_choice(r: Run, v: View) -> None:
         alt = next((f for f in getattr(r, "road_choice_rows", []) if f and f[0] is not None), None)
         await r.step("キャンセル left the choice popup up: taking the best card instead", "warn")
         m = getattr(r, "road_mirror", None)
-        if alt is None or m is None or pre is None:
-            k = 0
+        if alt is None or m is None or alt[0] not in [sim.option_key(pre, i) for i in options]:
+            raise Failed("choice cancellation failed without a verified alternative")
         else:
             k = choice_tile(pre, action, alt[0])
             m.s = pre.copy()
@@ -2777,12 +2803,17 @@ async def pick_choice(r: Run, v: View) -> None:
             sim.apply(m.s, action, m.rng)
             m.s.forced = ()
             r.road_choices, r.road_taken = list(m.s.chosen[1:]), tuple(m.s.chosen)
+    button = battle_targets.choice_button(v, k, len(options))
+    if not button:
+        raise Failed("choice row does not match the expected hand")
     r.road_tapped = getattr(r, "road_tapped", []) + [k]
-    await r.poke(105 + 110 * k, 342)
+    await r.tap(button, f"choose card {k + 1}")
     await nap(r, 0.8)
     v = await r.scene()
-    if b := v.find("決定", ("button",)) or v.find("決定"):
-        await r.tap(b, f"confirm the choice (tile {k + 1})")
+    confirm = v.find("決定", ("button",))
+    if not confirm or confirm.state in ("disabled", "dim") or v.find("選択されていません"):
+        raise Failed("choice confirmation not ready after selection")
+    await r.tap(confirm, f"confirm the choice (tile {k + 1})")
     await nap(r, 1.0)
 
 
@@ -3504,6 +3535,7 @@ async def play_battle(
     from gk.exam.rulelang import stage_rules
     from gk.exam.stage import observed_turn_type, plausible, restage, stage_turns, turn_mults
 
+    r.road_produce = is_lesson or battle_spec is not None or guard is not None or drinks is not None
     r.road_lesson = (dict(battle_spec or {}, clear_score=clear_score, perfect_score=perfect_score)
                      if is_lesson else None)
     passed_items = items
@@ -4205,7 +4237,7 @@ async def play_battle(
                     if attempt or (screen is not None and (await screen).find("SELECT")):
                         # another card left selected (stage 24: 覚醒 with 好調 short) keeps taps on the others from
                         # going through, and the turn looped; the stage, away from the cards, deselects it
-                        await r.poke(270, 250)
+                        await _deselect_lift(r)
                         await nap(r, 0.4)
                     use_drag = (attempt == 0 and prefer_drag) or (attempt == 1 and not prefer_drag) or (attempt == 2)
                     if use_drag:
@@ -4213,13 +4245,14 @@ async def play_battle(
                         # 1.2s on Android (where tap-select tooltips do not open) and can leave the card in a
                         # tapped/selected state that prevents upward drag-to-play.
                         verified = False
-                        await drag_card(r, x)
+                        y0, y1 = await _card_motion(r, x, drag_name=m.s.cards[a].name)
+                        await drag_card(r, x, y0, y1)
                     else:
                         meant = m.s.cards[a].name
                         verdict, title = await select_card(r, x, meant, catalogue)
                         lifts.append([round(x), title, verdict])
                         if verdict == "wrong":
-                            await r.poke(270, 250)
+                            await _deselect_lift(r)
                             await nap(r, 0.4)
                             true_card = resolve_tooltip_card(title, names, catalogue)
                             slot_updated = bool(true_card and name_key(true_card) != name_key(meant))
@@ -4236,7 +4269,9 @@ async def play_battle(
                                 ok = None
                                 break
                             found = None
-                            bands = card_bands(hud["frame"]) if hud.get("frame") is not None else []
+                            current = await r.frame() if hasattr(r, "frame") else None
+                            bounds = battle_targets.hand_and_skip(current).get("hand") if current is not None else None
+                            bands = card_bands(current, bounds[1], bounds[1]+bounds[3]) if bounds else []
                             for x2 in probe_xs(hand, bands, x, title, catalogue):
                                 v2, t2 = await select_card(r, x2, meant, catalogue)
                                 lifts.append([round(x2), t2, v2])
@@ -4247,7 +4282,7 @@ async def play_battle(
                                     probe_card = resolve_tooltip_card(t2, names, catalogue)
                                     if probe_card is not None:
                                         record_verified_slot(verified_slots, x2, probe_card)
-                                await r.poke(270, 250)
+                                await _deselect_lift(r)
                                 await nap(r, 0.4)
                             if found is not None:
                                 await r.step(
@@ -4276,7 +4311,11 @@ async def play_battle(
                                 ok = None
                                 break
                         verified = verdict == "ok"
-                        await r.poke(x, CARD_Y)
+                        if not verified:
+                            from gk.agent.actions import Failed
+
+                            raise Failed(f"unverified card title for {meant}: {title!r}")
+                        await _confirm_lift(r, x)
                     if attempt:
                         await nap(r, 0.4)
                         if why := await read_refusal(r):
@@ -4414,8 +4453,6 @@ async def play_battle(
             if guard is not None:
                 guard.check_tap(v, b.text, "advance battle result")
             await r.tap(b, "next")
-        elif guard is None:
-            await r.poke(270, 870)
         else:
             break
         try:

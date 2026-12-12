@@ -9,6 +9,23 @@ from gk.exam import sim
 DECK = ["本番前夜", "鮮やかに咲く花+", "幸せのおまじない+", "手拍子", "手拍子+", "POW!+", "輝くキミへ"]
 
 
+
+# The state-machine tests stub the click transport. Image-target tests exercise the real resolvers.
+def mock_card_transport(monkeypatch):
+    async def confirm(r, x):
+        await r.poke(x, 748)
+
+    async def clear(r):
+        await r.poke(220, 280)
+
+    async def motion(r, x, **kwargs):
+        return 748, 362
+
+    monkeypatch.setattr(road, "_confirm_lift", confirm)
+    monkeypatch.setattr(road, "_deselect_lift", clear)
+    monkeypatch.setattr(road, "_card_motion", motion)
+
+
 def el(text, x, y, w=80, h=24):
     return {"text": text, "box": (x, y, w, h)}
 
@@ -401,7 +418,7 @@ def test_snap_hand_puts_cards_on_their_label_strips():
     assert road.snap_hand([("a", 60), ("b", 155)], []) == [("a", 60), ("b", 155)]
     assert road.snap_hand([("a", 60), ("b", 155), ("c", 300), ("d", 455)], [440.0]) == [
         ("a", 60), ("b", 155), ("c", 300), ("d", 440.0)]
-    assert road.snap_hand([("a", 188), ("眠気", 523)], [188.5]) == [("a", 188.5), ("眠気", 351.5)]  # dark strip
+    assert road.snap_hand([("a", 188), ("眠気", 523)], [188.5]) == [("a", 188.5), ("眠気", 523)]  # no invented slot
 
 
 def test_best_name_base_card_spelt_with_kanji_one():
@@ -826,6 +843,7 @@ def test_play_battle_runs_with_target_and_other_objectives(tmp_path, monkeypatch
     monkeypatch.setattr(road, "read_schedule", fake_read_schedule)
     monkeypatch.setattr(road, "read_statuses", fake_read_statuses)
     monkeypatch.setattr(road, "master_check", fake_master_check)
+    mock_card_transport(monkeypatch)
     monkeypatch.setattr(road, "select_card", fake_select_card)
     monkeypatch.setattr(road, "landed", fake_landed)
     monkeypatch.setattr(road, "skip_changes", fake_skip_changes)
@@ -1210,6 +1228,7 @@ def _run_scripted_battle(tmp_path, monkeypatch, *, huds, later, script, trace_na
     monkeypatch.setattr(road, "read_schedule", fake_read_schedule)
     monkeypatch.setattr(road, "read_statuses", fake_read_statuses)
     monkeypatch.setattr(road, "master_check", fake_master_check)
+    mock_card_transport(monkeypatch)
     monkeypatch.setattr(road, "select_card", fake_select_card)
     monkeypatch.setattr(road, "landed", fake_landed)
     monkeypatch.setattr(road, "skip_changes", fake_skip_changes)
@@ -1560,6 +1579,7 @@ def test_play_battle_lesson_mode_exits_cleanly_on_perfect(tmp_path, monkeypatch,
     monkeypatch.setattr(road, "read_schedule", fake_read_schedule)
     monkeypatch.setattr(road, "read_statuses", fake_read_statuses)
     monkeypatch.setattr(road, "master_check", fake_master_check)
+    mock_card_transport(monkeypatch)
     monkeypatch.setattr(road, "select_card", fake_select_card)
     monkeypatch.setattr(road, "landed", fake_landed)
     monkeypatch.setattr(road, "skip_changes", fake_skip_changes)
@@ -1674,9 +1694,9 @@ def test_lesson_over_rejects_garbled_clear_hud_and_turn_end_modal():
         assert road.battle_over(real_end), f"missed real end: {[e.text for e in real_end.elements]}"
 
 
-def test_card_bands_splits_merged_crowded_hand_and_probe_xs_includes_canonical_slots():
+def test_card_bands_splits_merged_hand_and_probe_uses_observed_positions_only():
     """Crowded 4–5 card hands merge into one wide label band (> 170 px) and must be split into card centres,
-    and `probe_xs` must include canonical 4-card / 5-card slot positions when probing a wrong lift."""
+    and wrong-lift probes must stay within the positions actually read."""
     import numpy as np
 
     frame = np.zeros((960, 540, 3), dtype=np.uint8)
@@ -1689,18 +1709,15 @@ def test_card_bands_splits_merged_crowded_hand_and_probe_xs_includes_canonical_s
     assert len(bands) == 5
     assert bands[0] < 100 and bands[-1] > 440
 
-    # Partial 3-card hand read when 5 cards are actually on screen: probe_xs must cover 4/5-card slots.
     hand = [("表情の基本", 107.0), ("目線の基本", 270.0), ("ラブリーウインク", 433.0)]
     xs = road.probe_xs(hand, [], tried=270.0, lifted="タイミングの基本", names=["表情の基本", "目線の基本", "ラブリーウインク", "タイミングの基本"])
-    # Must include read positions away from tried, plus canonical 4/5-card slots (e.g. near 172 and 368).
-    assert any(abs(x - 172.0) <= 15 for x in xs), f"missing 5-card slot near 172 in {xs}"
-    assert any(abs(x - 368.0) <= 15 for x in xs), f"missing 5-card slot near 368 in {xs}"
+    assert set(xs) == {107.0, 433.0}
     assert all(abs(x - 270.0) > 30 for x in xs)
 
 
 def test_play_battle_wrong_lifts_never_confirms_wrong_card_and_returns_deck_items(tmp_path, monkeypatch):
     """When `select_card` repeatedly returns `wrong` (reaching `wrong_lifts >= 2`), `play_battle` must NEVER
-    fall through to confirming the wrong card with `poke(x, CARD_Y)`; it must deselect and refuse the card
+    fall through to confirming the wrong card with `poke(x, the detected card height)`; it must deselect and refuse the card
     instead. Also verifies `r.battle_result` includes `deck`, `items`, and `turns`."""
     import asyncio
     import json
@@ -1762,8 +1779,8 @@ def test_play_battle_wrong_lifts_never_confirms_wrong_card_and_returns_deck_item
     async def fake_poke(x, y):
         nonlocal wrong_card_confirmed
         pokes.append((float(x), float(y)))
-        # If the most recent select_card returned "wrong", a confirming poke at CARD_Y is a bug!
-        if selects and selects[-1][2] == "wrong" and abs(y - road.CARD_Y) < 1e-6:
+        # If the most recent select_card returned "wrong", a confirming poke at the detected card height is a bug!
+        if selects and selects[-1][2] == "wrong" and abs(y - 748.0) < 1e-6:
             wrong_card_confirmed = True
 
     async def fake_select_card(r, x, meant, cat):
@@ -1795,6 +1812,7 @@ def test_play_battle_wrong_lifts_never_confirms_wrong_card_and_returns_deck_item
     monkeypatch.setattr(road, "read_schedule", fake_read_schedule)
     monkeypatch.setattr(road, "read_statuses", fake_read_statuses)
     monkeypatch.setattr(road, "master_check", fake_master_check)
+    mock_card_transport(monkeypatch)
     monkeypatch.setattr(road, "select_card", fake_select_card)
     monkeypatch.setattr(road, "landed", fake_landed)
     monkeypatch.setattr(road, "skip_changes", fake_skip_changes)
@@ -1916,6 +1934,7 @@ def test_play_battle_lesson_advances_turns_with_unreadable_hud(tmp_path, monkeyp
     monkeypatch.setattr(road, "read_customs", fake_read_customs)
     monkeypatch.setattr(road, "read_statuses", fake_read_statuses)
     monkeypatch.setattr(road, "master_check", fake_master_check)
+    mock_card_transport(monkeypatch)
     monkeypatch.setattr(road, "select_card", fake_select_card)
     monkeypatch.setattr(road, "landed", fake_landed)
     monkeypatch.setattr(road, "skip_changes", fake_skip_changes)
@@ -2041,6 +2060,7 @@ def test_play_battle_lesson_extra_play_and_swallowed_play_stay_on_same_turn(tmp_
     monkeypatch.setattr(road, "read_customs", fake_read_customs)
     monkeypatch.setattr(road, "read_statuses", fake_read_statuses)
     monkeypatch.setattr(road, "master_check", fake_master_check)
+    mock_card_transport(monkeypatch)
     monkeypatch.setattr(road, "select_card", fake_select_card)
     monkeypatch.setattr(road, "landed", fake_landed)
     monkeypatch.setattr(road, "skip_changes", fake_skip_changes)
@@ -2164,6 +2184,7 @@ def test_play_battle_lesson_real_search_advances_and_scores_instead_of_skip_loop
     monkeypatch.setattr(road, "read_customs", fake_read_customs)
     monkeypatch.setattr(road, "read_statuses", fake_read_statuses)
     monkeypatch.setattr(road, "master_check", fake_master_check)
+    mock_card_transport(monkeypatch)
     monkeypatch.setattr(road, "select_card", fake_select_card)
     monkeypatch.setattr(road, "landed", fake_landed)
     monkeypatch.setattr(road, "skip_changes", fake_skip_changes)
@@ -2802,7 +2823,7 @@ def test_snap_hand_preserves_android_narrow_three_card_bands():
 
 
 def test_drag_card_emits_upward_swipe_sequence(monkeypatch):
-    """`drag_card` sends a clean upward touch/mouse drag (`down` at CARD_Y -> rising `move` -> `up` at PLAY_DRAG_Y)."""
+    """`drag_card` sends a clean upward touch/mouse drag (`down` at the detected card height -> rising `move` -> `up` at the release height)."""
     import asyncio
     from types import SimpleNamespace
 
@@ -2816,14 +2837,14 @@ def test_drag_card_emits_upward_swipe_sequence(monkeypatch):
 
     monkeypatch.setattr(road, "nap", fake_nap)
     r = SimpleNamespace(poke=fake_poke)
-    asyncio.run(road.drag_card(r, 270.0, steps=4, duration=0.1))
+    asyncio.run(road.drag_card(r, 270.0, 748, 362, steps=4, duration=0.1))
 
-    assert events[0] == ("down", 270.0, float(road.CARD_Y))
-    assert events[-1] == ("up", 270.0, float(road.PLAY_DRAG_Y))
+    assert events[0] == ("down", 270.0, 748.0)
+    assert events[-1] == ("up", 270.0, 362.0)
     moves = [y for kind, x, y in events if kind == "move"]
     assert len(moves) == 4
     assert all(a > b for a, b in zip(moves, moves[1:]))
-    assert moves[-1] == float(road.PLAY_DRAG_Y)
+    assert moves[-1] == 362.0
 
 
 def test_play_battle_falls_back_to_drag_and_remembers_for_battle(tmp_path, monkeypatch):
@@ -2890,8 +2911,8 @@ def test_play_battle_falls_back_to_drag_and_remembers_for_battle(tmp_path, monke
         pokes.append((kind, round(float(x), 1), round(float(y), 1)))
 
     async def fake_landed(r, names, sig):
-        # Simulate Android: only an upward drag (`up` at PLAY_DRAG_Y) lands a card play; tap-confirm never does.
-        return bool(pokes) and pokes[-1][0] == "up" and pokes[-1][2] == float(road.PLAY_DRAG_Y)
+        # Simulate Android: only an upward drag (`up` at the release height) lands a card play; tap-confirm never does.
+        return bool(pokes) and pokes[-1][0] == "up" and pokes[-1][2] == 362.0
 
     # 2 setup + T1 (表現の基本) + T2 (first+second, アピールの基本) + end
     huds = iter([h1, h1, h1, h2, h2, None])
@@ -2903,6 +2924,7 @@ def test_play_battle_falls_back_to_drag_and_remembers_for_battle(tmp_path, monke
     monkeypatch.setattr(road, "read_customs", fake_read_customs)
     monkeypatch.setattr(road, "read_statuses", fake_read_statuses)
     monkeypatch.setattr(road, "master_check", fake_master_check)
+    mock_card_transport(monkeypatch)
     monkeypatch.setattr(road, "select_card", fake_select_card)
     monkeypatch.setattr(road, "read_refusal", fake_read_refusal)
     monkeypatch.setattr(road, "landed", fake_landed)
@@ -3081,12 +3103,12 @@ def test_drag_card_includes_press_and_release_holds_and_skips_select_card(tmp_pa
         events.append(("sleep", float(secs)))
 
     monkeypatch.setattr(road, "nap", fake_nap)
-    asyncio.run(road.drag_card(SimpleNamespace(poke=fake_poke), 270.0, steps=4, duration=0.16,
+    asyncio.run(road.drag_card(SimpleNamespace(poke=fake_poke), 270.0, 748, 362, steps=4, duration=0.16,
                                press_hold=0.04, release_hold=0.05))
-    assert events[0] == ("down", float(road.CARD_Y))
+    assert events[0] == ("down", 748.0)
     assert events[1] == ("sleep", 0.04)
     assert events[-2] == ("sleep", 0.05)
-    assert events[-1] == ("up", float(road.PLAY_DRAG_Y))
+    assert events[-1] == ("up", 362.0)
 
     # Also verify play_battle does NOT call select_card when use_drag is True (attempt 1 fallback & T2 prefer_drag).
     zukan_dir = tmp_path / "zukan"
@@ -3103,7 +3125,7 @@ def test_drag_card_includes_press_and_release_holds_and_skips_select_card(tmp_pa
     async def fake_select_card(r, x, meant, cat):
         nonlocal select_calls
         select_calls += 1
-        return ("unknown", None)
+        return ("ok", meant)
 
     pokes: list[tuple[str, float, float]] = []
 
@@ -3111,7 +3133,7 @@ def test_drag_card_includes_press_and_release_holds_and_skips_select_card(tmp_pa
         pokes.append((kind, round(float(x), 1), round(float(y), 1)))
 
     async def fake_landed(r, names, sig):
-        return bool(pokes) and pokes[-1][0] == "up" and pokes[-1][2] == float(road.PLAY_DRAG_Y)
+        return bool(pokes) and pokes[-1][0] == "up" and pokes[-1][2] == 362.0
 
     huds = iter([h1, h1, h1, h2, h2, None])
 
@@ -3137,6 +3159,7 @@ def test_drag_card_includes_press_and_release_holds_and_skips_select_card(tmp_pa
     monkeypatch.setattr(road, "read_customs", fake_noop)
     monkeypatch.setattr(road, "read_statuses", fake_noop)
     monkeypatch.setattr(road, "master_check", fake_master)
+    mock_card_transport(monkeypatch)
     monkeypatch.setattr(road, "select_card", fake_select_card)
     monkeypatch.setattr(road, "read_refusal", fake_none)
     monkeypatch.setattr(road, "landed", fake_landed)
@@ -3474,6 +3497,7 @@ def test_play_battle_wrong_lift_updates_verified_slot_and_researches(tmp_path, m
     monkeypatch.setattr(road, "read_schedule", fake_read_schedule)
     monkeypatch.setattr(road, "read_statuses", fake_read_statuses)
     monkeypatch.setattr(road, "master_check", fake_master_check)
+    mock_card_transport(monkeypatch)
     monkeypatch.setattr(road, "select_card", fake_select_card)
     monkeypatch.setattr(road, "landed", fake_landed)
     monkeypatch.setattr(road, "skip_changes", fake_skip_changes)

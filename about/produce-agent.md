@@ -111,3 +111,7 @@ If `check_tap` or `classify_danger` triggers, it raises `GuardBlocked` with the 
 The card offer log preserves the deck seen by the evaluator. A reroll request can open a second dialog. Confirmation requires the same positive remaining count on both screens. If the dialog lacks that proof the agent leaves the original offers in place. Special training records every evaluated customization, including negative scores. It keeps cards outside the visible grid in its evaluation and waits when an affordable grid has yet to load.
 
 Live controls need a current visual target. The agent waits when a transition has no visible skip button or when only the gift screen title is readable. On a stat reward it advances through the visible gain message. For an interrupted lesson, the saved stats plus at least two matching gains must agree with the totals before the controller resumes at that banner.
+
+### Checking the screen before playing
+
+The controller looks for the current battle controls and card edges. It checks a lifted card's title and selection marker before confirming it. A retry by drag requires a fresh reading of the card. If a popup cannot be matched to the expected choices, the controller stops. This can require intervention when a tooltip or button is obscured. Saved desktop screenshots cover the most common controls. Android and a complete live run still need verification with this change.
