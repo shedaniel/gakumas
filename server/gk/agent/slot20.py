@@ -243,11 +243,42 @@ class ChallengePanel:
     slots: tuple[tuple[float, float], ...]  # centres of slots 1..3
 
 
-def challenge_panel(scene: dict) -> ChallengePanel | None:
+def challenge_anchor(scene: dict) -> E | None:
+    """The 「通常・SPレッスン上限 合計 +N」 panel of setup steps 1–3."""
+    return first([e for e in find(scene, _is_cap_panel, ("button",)) if 0.3 < e.cy < 0.8])
+
+
+def challenge_slots_from_frame(frame: np.ndarray, anchor: E) -> tuple[tuple[float, float], ...] | None:
+    """The three empty Challenge slots as dark squares right of the panel, when OCR found no slot number (the
+    DMM / x11 backend reads none). The dark run spans the three slots and two gaps; centres at 1/6, 3/6, 5/6."""
+    h, w = frame.shape[:2]
+    y0, y1 = int(anchor.y0 * h), int(anchor.y1 * h)
+    x_from = int((anchor.x1 - 0.005) * w)
+    if y1 - y0 < 5 or x_from >= w:
+        return None
+    lum = np.median(frame[y0:y1, x_from:].astype(np.float32).mean(axis=2), axis=0)
+    dark = np.flatnonzero(lum < 80)
+    if dark.size == 0:
+        return None
+    start = int(dark[0])
+    end, gap_max = start, int(0.03 * w)
+    for x in dark[1:]:
+        if x - end > gap_max:
+            break
+        end = int(x)
+    span = (end - start + 1) / w
+    slot_h = (anchor.y1 - anchor.y0) * h / w * 0.75
+    if not (2.5 * slot_h < span < 4.5 * slot_h) or start > 0.08 * w:
+        return None
+    x0 = (x_from + start) / w
+    return tuple((x0 + span * f, anchor.cy) for f in (1 / 6, 3 / 6, 5 / 6))
+
+
+def challenge_panel(scene: dict, frame: np.ndarray | None = None) -> ChallengePanel | None:
     """The Challenge P-item panel of setup steps 1–3. Slot centres come from the numbered slot buttons that OCR
     found (「2」「3」; 「1」 is often missed) and the panel's right edge: with slot width w and gap g, slot k's left
-    edge is right + k·g + (k−1)·w."""
-    anchor = first([e for e in find(scene, _is_cap_panel, ("button",)) if 0.3 < e.cy < 0.8])
+    edge is right + k·g + (k−1)·w. Without slot numbers, from the frame (`challenge_slots_from_frame`)."""
+    anchor = challenge_anchor(scene)
     if anchor is None:
         return None
     m = TOTAL_RE.search(_n(anchor.text))
@@ -258,7 +289,8 @@ def challenge_panel(scene: dict) -> ChallengePanel | None:
         if t in ("1", "2", "3") and abs(e.cy - anchor.cy) < 0.04 and e.x0 > anchor.x1 - 0.01:
             found.setdefault(int(t), e)
     if not found:
-        return None
+        slots = challenge_slots_from_frame(frame, anchor) if frame is not None else None
+        return ChallengePanel(anchor, total, slots) if slots else None
     gaps, widths = [], []
     for k, e in found.items():
         widths.append(e.w)
@@ -530,18 +562,18 @@ class Writer:
 
     async def equip_challenge(self, step_scene: dict, recommended: list[str], stat_order: list[str]) -> list[str]:
         """Equip three Challenge P-items from a setup step that shows the panel. Returns their names."""
-        panel = challenge_panel(step_scene)
+        panel = challenge_panel(step_scene) or challenge_panel(step_scene, await self.r.frame())
         if panel is None:
             raise Stop("no Challenge P-item panel (通常・SPレッスン上限 / slots) on this setup step")
+        slots = panel.slots  # an equipped slot shows item art, so its centre is kept from the empty panel
         chosen: list[str] | None = None
         owned: list[str] = []
         equipped: list[str] = []
         s = step_scene
         for k in range(3):
-            panel = challenge_panel(s)
-            if panel is None:
+            if challenge_anchor(s) is None:
                 raise Stop("lost the Challenge P-item panel")
-            x, y = panel.slots[k]
+            x, y = slots[k]
             await self.tap(s, x, y, f"チャレンジPアイテム{k + 1}", f"open Challenge P-item slot {k + 1}")
             p = await self.read(lambda s: challenge_picker(s) is not None, "the Challenge P-item picker")
             if chosen is None:
@@ -563,8 +595,10 @@ class Writer:
                 raise Stop(f"could not select {target} in the Challenge P-item picker")
             await self.tap_el(p, cp["confirm"], f"equip {target} in Challenge slot {k + 1}")
             equipped.append(target)
-            s = await self.read(lambda s: challenge_panel(s) is not None, "the setup step")
-        await self.say(f"Challenge P-items equipped: {', '.join(equipped)} (合計 +{challenge_panel(s).total if challenge_panel(s) else '?'})")
+            s = await self.read(lambda s: challenge_anchor(s) is not None, "the setup step")
+        a = challenge_anchor(s)
+        m = TOTAL_RE.search(_n(a.text)) if a else None
+        await self.say(f"Challenge P-items equipped: {', '.join(equipped)} (合計 +{m.group(1) if m else '?'})")
         return equipped
 
     async def _visible_rows(self, p: dict) -> list[E]:

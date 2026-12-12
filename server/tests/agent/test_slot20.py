@@ -37,6 +37,16 @@ def test_challenge_panel_on_steps_1_to_3(name):
     assert all(0.50 < y < 0.55 for _, y in p.slots)
 
 
+def test_challenge_panel_from_frame_when_ocr_reads_no_slot_number():
+    # DMM / x11 backend, 2026-12-12: OCR reads no 「1」「2」「3」; the empty slots are the dark squares on the frame
+    s = scene("x11-step2-support-20")
+    assert z.challenge_panel(s) is None
+    p = z.challenge_panel(s, frame("x11-step2-support-20"))
+    assert p is not None and p.total == 0
+    xs = [x * 540 for x, _ in p.slots]
+    assert abs(xs[0] - 335) < 8 and abs(xs[1] - 407) < 8 and abs(xs[2] - 479) < 8
+
+
 def test_step4_shows_challenge_slots_read_only():
     s = scene("step4-confirm")
     assert z.challenge_panel(s) is None  # no slot buttons to open on 開始確認

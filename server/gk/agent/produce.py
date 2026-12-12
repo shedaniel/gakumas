@@ -6462,7 +6462,7 @@ async def _slot20_hook(
         step == "step2_support"
         and state.difficulty == "legend"
         and not state.setup_challenge_items_done
-        and slot20.challenge_panel(scene) is not None
+        and slot20.challenge_anchor(scene) is not None
     ):
         recs = _recommended_challenge_p_items(state)
         info = produce_master.idol_plan(state.idol) if state.idol else None
