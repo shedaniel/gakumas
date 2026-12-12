@@ -91,6 +91,14 @@ def test_parse_schedule_infers_a_lost_turn_number():
     assert road.parse_schedule([page])["later"] == {1: "vo", 2: "vi", 3: "da", 4: "vo"}
 
 
+def test_parse_items_excludes_challenge_summary_before_loose_matching():
+    for header in ("通常・SPレッスン上限", "通常・ＳＰレッスン上限 合計 ＋90", "通常SPレッスン上限"):
+        page = [el(header, 147, 100, 200), el("未知のお守り", 147, 160, 120),
+                el("通常・SPレッスン上限+30", 202, 190, 240), el("メイクアップミラー", 147, 260, 220)]
+        assert road.parse_items([page], ["メイクアップミラー"]) == {
+            "未知のお守り": "通常・SPレッスン上限+30", "メイクアップミラー": ""}
+
+
 def test_parse_items_with_a_name_not_in_the_catalogue():
     page = [el("すべてを超えた先へ", 147, 100, 200, 28), el("試験・ステージ開始時、", 147, 130, 200),
             el("スコア上昇量減少20%(4ターン)", 210, 160, 260),

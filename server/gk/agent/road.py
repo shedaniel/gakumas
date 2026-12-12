@@ -1220,7 +1220,11 @@ def split_map_items(items: dict[str, str]) -> dict[str, str]:
 
 
 def parse_items(pages: list[list[dict]], names: list[str]) -> dict[str, str]:
-    out = {o[1]: clean(o[2]) for o in join_pages([page_entries(p, names, loose=True, bottom=720) for p in pages])
+    # Challenge's cap summary looks like an unknown item name. Exclude the header before loose
+    # name matching so it cannot collect the next row's text or trigger a low-confidence rescan.
+    rows = [[e for e in page if not re.fullmatch(r"通常・?SPレッスン上限(?:合計(?:\+?\d+)?)?", norm(e["text"]))]
+            for page in pages]
+    out = {o[1]: clean(o[2]) for o in join_pages([page_entries(p, names, loose=True, bottom=720) for p in rows])
            if o[0] == "entry"}
     # An item's last line 「(試験・ステージ内N回)」 can be read as the first line of the next item; leaving it there
     # makes the item fire without its limit (夢へのライフログ+: every turn end instead of once)

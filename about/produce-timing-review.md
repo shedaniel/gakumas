@@ -71,3 +71,7 @@ Even removing all four gaps leaves 66:27 of controller work. Reaching **30 minut
 ### Existing settings
 
 This run used `think=1` and `deals=16`. The Produce console offers `think=0.5`, `1` or `2` seconds per battle decision and `deals=8`, `16` or `32` for offer comparisons. Cutting the battle budget in half would save about 17 seconds if the recorded foreground waits scaled linearly. It may weaken close decisions. The logs do not isolate offer ranking time, so there is no measured saving for changing `deals`. The battle loop already defaults to `fast=1` and skipped 17 status checks while retaining 33 reads. The [setup guide](../docs/setup.md) covers the optional remote OCR helper and how to [reproduce the timing report](../tools/agent/produce_time.py).
+
+## Change after this run
+
+The item reader now excludes the Challenge cap summary before matching names. All seven recorded item retries had this summary as their only uncertain row. Each retry still produced the same incorrect match to 美鈴からの贈り物. Those windows totaled **65.9 seconds**, a potential saving on this run. A new live run is needed to measure the actual change. Uncertain item names still get a second read, as do incomplete decks.
