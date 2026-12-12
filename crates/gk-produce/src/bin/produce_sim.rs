@@ -15,7 +15,7 @@ use gk_produce::loadout_search::{SearchOptions, SearchReport, noise_study, searc
 const NOISE_BASE: &str = "s_card-3-0093,s_card-3-0020,s_card-3-0041,s_card-3-0087,s_card-3-0100:9,2,0,4";
 use gk_produce::sim::{
     BatchSummary, ChallengeLoadout, ProduceRunResult, ProduceSimConfig, ProduceSimEnv,
-    SupportLoadout, run_batch,
+    RewardPolicy, SupportLoadout, run_batch,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -71,6 +71,8 @@ struct CliArgs {
     out: Option<PathBuf>,
     no_challenge_items: bool,
     midterm_item: Option<String>,
+    offer_rerolls: u32,
+    reward_policy: RewardPolicy,
     no_hp_opt: bool,
     compare_hp_opt: bool,
     no_stat_plan: bool,
@@ -99,6 +101,8 @@ OPTIONS:
     --rules-dir <PATH>       Path to rules/ containing cards.json/drinks.json/items.json
     --preset <NAME>          Support preset: default | agitato-live (default: default)
     --trace                  Print the 18-week trace for run 0
+    --card-rewards <POLICY>  Skip eligibility: observed (default), legacy or mandatory
+    --offer-rerolls <N>      Scenario budget for ordinary card reward redraws (default: 0)
     --midterm-item <NAME>    Replay a specific midterm reward (default: rotate by seed)
     --no-challenge-items     Disable +90 Challenge P-items (ablation mode)
     --no-hp-opt              Disable BattleUtility & dynamic v_hp (baseline ablation mode)
@@ -161,6 +165,8 @@ fn parse_args() -> Result<CliArgs, String> {
         out: None,
         no_challenge_items: false,
         midterm_item: None,
+        offer_rerolls: 0,
+        reward_policy: RewardPolicy::default(),
         no_hp_opt: false,
         compare_hp_opt: false,
         no_stat_plan: false,
@@ -190,7 +196,7 @@ fn parse_args() -> Result<CliArgs, String> {
             | "--data-dir" | "--rules-dir" | "--preset" | "--dump" | "--exam-rollouts" | "--lesson-rollouts"
             | "--inventory" | "--rental-support" | "--final-runs" | "--search-deals" | "--first-rung"
             | "--rungs" | "--swap-rounds" | "--out" | "--confirm-runs" | "--noise-base"
-            | "--noise-swaps" | "--plv" | "--midterm-item") => {
+            | "--noise-swaps" | "--plv" | "--midterm-item" | "--offer-rerolls" | "--card-rewards") => {
                 i += 1;
                 let val = args
                     .get(i)
@@ -198,6 +204,15 @@ fn parse_args() -> Result<CliArgs, String> {
                 match flag {
                     "--idol" => cfg.idol = val.clone(),
                     "--midterm-item" => cfg.midterm_item = Some(val.clone()),
+                    "--card-rewards" => cfg.reward_policy = match val.as_str() {
+                        "observed" => RewardPolicy::Observed,
+                        "legacy" => RewardPolicy::Legacy,
+                        "mandatory" => RewardPolicy::Mandatory,
+                        _ => return Err(format!("invalid --card-rewards `{val}`")),
+                    },
+                    "--offer-rerolls" => {
+                        cfg.offer_rerolls = val.parse().map_err(|_| format!("invalid --offer-rerolls `{val}`"))?
+                    }
                     "--runs" => {
                         cfg.runs = val
                             .parse()
@@ -385,6 +400,8 @@ fn main() {
     let base_cfg = ProduceSimConfig {
         idol: args.idol.clone(),
         midterm_item: args.midterm_item.clone(),
+        offer_rerolls: args.offer_rerolls,
+        reward_policy: args.reward_policy,
         support,
         challenge: if args.no_challenge_items {
             Some(ChallengeLoadout::disabled())

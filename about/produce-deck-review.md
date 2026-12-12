@@ -102,3 +102,12 @@ Changing all five inputs gave 21,499. Restoring just the deck gave 57,638. Again
 The final's first three hand cards already appear among the 17 recognized names. Later hands revealed eight additional names under the assumptions above. Some could have been created during play. The old recording lacks enough evidence to assign the missing slots to any particular pile.
 
 The reader now follows page changes beyond the old eight-scroll limit. It records the hand, draw, discard and excluded piles separately and checks each against its visible count. A simulated 14-page test recovered all 26 names, including six excluded cards, in one pass. This tests the scanning logic. Real-world accuracy and elapsed time on another large final remain to be measured.
+
+
+## Offer access and the redraw experiment
+
+The paired 12080001 runs with ガラスはつみ（橙） and はつぼしメダル（橙） ended identically. Both missed the 21 R+ requirement. They took 224 and 197 seconds on a heavily loaded host with an optimized battle engine and an unoptimized produce wrapper. This measures a single sensitivity check, with little evidence about overall speed or average reward quality.
+
+The W1 class Challenge and W3 活動支給 captures show a separate カード除去 with one use left. It becomes active after selecting a card. 再抽選 had five uses left. No free decline was visible before or after selection. The observed simulator mode now requires choosing a card in these cases. Whether removal costs P and what happens after using it remain unverified. The local evidence is in `data/produce/reviews/20261212-101537-offers`, image and scene pairs `1797070628985`, `1797070630326`, `1797071226529` and `1797071234398`.
+
+The [optional redraw experiment](../docs/setup.md) compares the best current choice with the expected best card from fresh pages and the value of keeping a redraw for later. The decision includes uncertainty in both estimates. The replacement is generated after deciding to spend. Five is a displayed allowance, and there is no recorded successful redraw here to establish the new page distribution. This experiment changes only the offline simulator.

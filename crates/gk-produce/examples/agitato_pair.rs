@@ -65,6 +65,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = ProduceSimConfig {
         support: Some(support),
         challenge: Some(challenge),
+        // Preserve the original comparison's action set.
+        reward_policy: gk_produce::sim::RewardPolicy::Legacy,
         deals: 32,
         exam_rollouts: Some(128),
         lesson_rollouts: Some(48),

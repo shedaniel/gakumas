@@ -1331,6 +1331,29 @@ impl ChallengeLoadout {
     }
 }
 
+/// The class Challenge bonus and the allowance show no free skip. Other
+/// sources without a confirmed capture retain their previous eligibility.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RewardPolicy {
+    #[default]
+    Observed,
+    /// Reproduce the old free skip on the allowance in a controlled replay.
+    Legacy,
+    /// Sensitivity bound for pages where availability is still unknown.
+    Mandatory,
+}
+
+impl RewardPolicy {
+    fn can_skip(self, confirmed_mandatory: bool) -> bool {
+        match self {
+            Self::Legacy => true,
+            Self::Observed => !confirmed_mandatory,
+            Self::Mandatory => false,
+        }
+    }
+}
+
 /// Complete configuration for simulating an 18-week **定期公演『初』 レジェンド** produce run.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProduceSimConfig {
@@ -1344,6 +1367,13 @@ pub struct ProduceSimConfig {
     /// recording, rotate compatible rewards across seeds for sensitivity.
     #[serde(default)]
     pub midterm_item: Option<String>,
+    /// Scenario budget of ordinary card-offer redraws. Opt in explicitly
+    /// until a committed live redraw and the resulting distribution are known.
+    #[serde(default)]
+    pub offer_rerolls: u32,
+    /// Availability of a free skip on ordinary rewards.
+    #[serde(default)]
+    pub reward_policy: RewardPolicy,
     /// Pre-W1 start choice (`BoostExtract` vs `ProducePoints80` vs `Auto`).
     pub start_choice: StartChoice,
     /// Base SP lesson occurrence probability before `support.sp_rate_bonus_pct` (`0.25` default).
@@ -1387,6 +1417,8 @@ impl Default for ProduceSimConfig {
             support: None,
             challenge: None,
             midterm_item: None,
+            offer_rerolls: 0,
+            reward_policy: RewardPolicy::default(),
             start_choice: StartChoice::default(),
             base_sp_rate: 0.25,
             deals: 8,
@@ -1438,6 +1470,21 @@ pub struct ExamTrace {
     pub end_stamina: i32,
 }
 
+/// One simulated ordinary skill-card redraw decision. Scores use the next
+/// exam's units. The replacement is sampled only after the spend decision.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OfferRerollTrace {
+    pub week: u32,
+    pub offers: Vec<String>,
+    pub budget_before: u32,
+    pub future_pages: usize,
+    pub current_best: f64,
+    pub expected_best: f64,
+    pub reserve_cost: f64,
+    pub uncertainty_margin: f64,
+    pub replacement: Option<Vec<String>>,
+}
+
 /// Result of one full (or early-failed at W10) 18-week **定期公演『初』 レジェンド** simulation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProduceRunResult {
@@ -1471,6 +1518,8 @@ pub struct ProduceRunResult {
     /// challenge picks), base name, by week.
     #[serde(default)]
     pub offers: Vec<CardOffer>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub offer_rerolls: Vec<OfferRerollTrace>,
     /// Support events as they fired, with the cards they deleted.
     #[serde(default)]
     pub support_events: Vec<SupportEventFired>,
@@ -1991,6 +2040,9 @@ struct SimState<'a> {
     custom_count: usize,
     triggers: ChallengeTriggers,
     exam_log: Vec<ExamTrace>,
+    rerolls_left: u32,
+    reward_policy: RewardPolicy,
+    reroll_log: Vec<OfferRerollTrace>,
 
     // ── real loadout state ──
     seed: u64,
@@ -2280,7 +2332,7 @@ impl<'a> SimState<'a> {
         let max_legend = env.master.scenario.settings.max_legend_card_count.max(1) as usize;
         let offers = self.card_pools.legend_offer(&self.deck, &env.cards, max_legend);
         self.log_offers(&offers);
-        self.pick_card_from_3(week, &offers, false);
+        self.pick_card_from_3(week, &offers, false, None);
     }
 
     /// Fire every loadout / held-item trigger listening to `ev`.
@@ -2574,27 +2626,119 @@ impl<'a> SimState<'a> {
         }
     }
 
-    fn pick_card_from_3(&mut self, week: u32, cands: &[String], allow_skip: bool) {
+    /// Count expected opportunities using the schedule, excluding shops,
+    /// exchanges and the legend reward. Optional activity/allowance weeks
+    /// count as one when there is no competing consult. Count capped class
+    /// bonuses, including the current one if the first class offer is open.
+    fn future_reward_pages(&self, week: u32, first_page: bool) -> usize {
+        let master = &self.env.master;
+        let mut pages = 0;
+        let mut classes = usize::from(
+            first_page
+                && master
+                    .week_schedule(week)
+                    .is_some_and(|s| s.steps.iter().any(|k| k == "school")),
+        );
+        for w in week + 1..=master.total_weeks() {
+            let Some(slot) = master.week_schedule(w) else {
+                continue;
+            };
+            let has = |k: &str| slot.steps.iter().any(|x| x == k);
+            if has("school") {
+                classes += 1;
+                pages += 1;
+            } else if has("legend_lesson") || (has("allowance") && !has("consult")) {
+                pages += 1;
+            }
+        }
+        if self.challenge.enabled && self.challenge.school_end_family.is_some() {
+            let left = ChallengeTriggers::MAX_SCHOOL_END.saturating_sub(self.triggers.school_end);
+            pages += classes.min(left as usize);
+        }
+        pages
+    }
+
+    fn pick_card_from_3(
+        &mut self,
+        week: u32,
+        cands: &[String],
+        allow_skip: bool,
+        source: Option<OfferSource<'_>>,
+    ) {
         if cands.is_empty() {
             return;
         }
         let spec = self.eval_stage_spec(week);
         let opts = self.rollout_opts();
-        if let Ok(ranked) = rank_cards(
-            &spec,
-            cands,
-            allow_skip,
-            &self.env.cards,
-            &self.env.drinks,
-            Some(&self.env.master),
-            opts,
-            self.model,
-        ) {
-            if let Some(best) = ranked.first() {
-                if let Some(ref chosen) = best.candidate {
-                    self.acquire_card(chosen);
+        let first_page = allow_skip;
+        let allow_skip = allow_skip && self.reward_policy.can_skip(false);
+        let env = self.env;
+        let model = self.model;
+        let rank = |page: &[String]| {
+            rank_cards(
+                &spec,
+                page,
+                allow_skip,
+                &env.cards,
+                &env.drinks,
+                Some(&env.master),
+                opts,
+                model,
+            )
+            .ok()?
+            .into_iter()
+            .next()
+        };
+        let Some(mut best) = rank(cands) else { return };
+        if let Some(pool) = source.filter(|_| self.rerolls_left > 0 && cands.len() == 3) {
+            let params = crate::reroll::RerollParams::default();
+            // The page sampler enforces PLv, family, uniqueness, rarity and
+            // upgrades. Do not condition on just the current page's rarities.
+            // Each page ranks on the same deals and its own mature projection.
+            let draw = |rng: &mut Rng| self.card_pools.sample_3(rng, pool, &self.deck, &env.cards);
+            let mut estimate_rng = Rng::seed_from_u64(mix_seed(opts.seed0, 0, 101));
+            let sample: Vec<_> = (0..params.pool_sample / params.draws)
+                .filter_map(|_| rank(&draw(&mut estimate_rng)).map(|r| r.delta_vs_base))
+                .collect();
+            let future_pages = self.future_reward_pages(week, first_page);
+            if let Some(quote) = crate::reroll_budget::quote(
+                best.delta_vs_base,
+                best.se,
+                &sample,
+                self.rerolls_left,
+                future_pages,
+                params.se_k,
+            ) {
+                let mut trace = OfferRerollTrace {
+                    week,
+                    offers: cands.to_vec(),
+                    budget_before: self.rerolls_left,
+                    future_pages,
+                    current_best: best.delta_vs_base,
+                    expected_best: quote.expected,
+                    reserve_cost: quote.reserve,
+                    uncertainty_margin: quote.margin,
+                    replacement: None,
+                };
+                if quote.spend {
+                    // Independent from the estimate and the ordinary world
+                    // stream. Never choose between the original and new page.
+                    let mut actual_rng = Rng::seed_from_u64(mix_seed(opts.seed0, 0, 102));
+                    let replacement = draw(&mut actual_rng);
+                    self.rerolls_left -= 1;
+                    self.log_offers(&replacement);
+                    let new_best = rank(&replacement);
+                    trace.replacement = Some(replacement);
+                    self.reroll_log.push(trace);
+                    let Some(new_best) = new_best else { return };
+                    best = new_best;
+                } else {
+                    self.reroll_log.push(trace);
                 }
             }
+        }
+        if let Some(chosen) = best.candidate {
+            self.acquire_card(&chosen);
         }
     }
 
@@ -2906,7 +3050,7 @@ impl<'a> SimState<'a> {
         self.add_stat(st_key, stat_gain);
         if is_get {
             let offers = self.offer_cards(OfferSource::Family(fam));
-            self.pick_card_from_3(week, &offers, true);
+            self.pick_card_from_3(week, &offers, true, Some(OfferSource::Family(fam)));
         } else {
             // 0-HP choice adds 眠気 and changes one card.
             if self.env.cards.contains_key("眠気") {
@@ -2931,7 +3075,7 @@ impl<'a> SimState<'a> {
         if let Some(ref sc_fam) = self.challenge.school_end_family.clone() {
             if self.triggers.on_school_end(&self.challenge) {
                 let offers = self.offer_cards(OfferSource::Family(sc_fam));
-                self.pick_card_from_3(week, &offers, false);
+                self.pick_card_from_3(week, &offers, false, Some(OfferSource::Family(sc_fam)));
                 extra_detail = format!(" + challenge school_end(#{})", self.triggers.school_end);
             }
         }
@@ -3104,7 +3248,7 @@ self.lesson_stat = Some(chosen_idx);
 
         // Lesson rewards name no family: the whole plan pool (master: no family in the reward).
         let card_cands = self.offer_cards(OfferSource::Plan);
-        self.pick_card_from_3(week, &card_cands, true);
+        self.pick_card_from_3(week, &card_cands, true, Some(OfferSource::Plan));
 
         (
             if is_sp { "SPレッスン" } else { "レッスン" }.to_string(),
@@ -3164,7 +3308,7 @@ self.lesson_stat = Some(chosen_idx);
         if choose_get {
             self.p_points -= 80;
             let cands = self.offer_cards(OfferSource::Family(&fam));
-            self.pick_card_from_3(week, &cands, true);
+            self.pick_card_from_3(week, &cands, true, Some(OfferSource::Family(&fam)));
             self.fire(MapEvent::ActivityEnd);
             ("おでかけ".to_string(), format!("+{rec_pct:.0}% HP, drink, -80P card"))
         } else {
@@ -3189,7 +3333,13 @@ self.lesson_stat = Some(chosen_idx);
         let drink_cands = self.drink_pools.sample_3(&mut self.world_rng, false, false);
         self.pick_drink_from_3(week, &drink_cands);
         let card_cands = self.offer_cards(OfferSource::Plan);
-        self.pick_card_from_3(week, &card_cands, true);
+        // 活動支給 shows a separate, limited カード除去, never a free decline.
+        self.pick_card_from_3(
+            week,
+            &card_cands,
+            self.reward_policy.can_skip(true),
+            Some(OfferSource::Plan),
+        );
         ("活動支給".to_string(), format!("+180P (P={}), drink+card", self.p_points))
     }
 
@@ -3905,6 +4055,9 @@ pub fn simulate_produce_run(
         custom_count: 0,
         triggers: ChallengeTriggers::default(),
         exam_log: Vec::new(),
+        rerolls_left: config.offer_rerolls,
+        reward_policy: config.reward_policy,
+        reroll_log: Vec::new(),
         seed,
         world_rng: Rng::seed_from_u64(mix_seed(seed, 0, 1)),
         proc_rng: Rng::seed_from_u64(mix_seed(seed, 0, 4)),
@@ -4110,6 +4263,7 @@ pub fn simulate_produce_run(
         exams: sim.exam_log,
         acquisitions: sim.acquisitions,
         offers: sim.offers,
+        offer_rerolls: sim.reroll_log,
         support_events: sim.support_events,
         trigger_fires,
     })
@@ -4362,6 +4516,14 @@ mod offer_tests {
                 assert!(pb_all.contains(&base_name(&o).to_string()), "{o} not 好調");
             }
         }
+    }
+
+    #[test]
+    fn reward_policy_separates_observed_and_unconfirmed_skips() {
+        assert!(!RewardPolicy::default().can_skip(true));
+        assert!(RewardPolicy::default().can_skip(false));
+        assert!(RewardPolicy::Legacy.can_skip(true));
+        assert!(!RewardPolicy::Mandatory.can_skip(false));
     }
 
     #[test]
