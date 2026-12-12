@@ -119,14 +119,18 @@ async function check(browser) {
       assert.match(await plot.getAttribute("aria-label"), /CI grades A\+ only, Next grade S 13,000 · 700.81 to go/);
       assert.match(await plot.getAttribute("aria-label"), /Outcome grades A → A\+ → S/);
     }
+    // Wait for Radix to finish opening before sending Escape on a busy host.
+    async function closeDetails() {
+      const details = page.locator('[data-slot="hover-card-content"]').filter({ hasText: "CI grades" });
+      await details.getByText("Outcomes p10–p90").waitFor();
+      await details.evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)));
+      await page.keyboard.press("Escape");
+      await details.waitFor({ state: "hidden" });
+    }
     await plot.press("Enter");
-    await page.getByText("CI grades").waitFor();
-    await page.keyboard.press("Escape");
-    await page.getByText("CI grades").waitFor({ state: "hidden" });
+    await closeDetails();
     await plot.tap();
-    await page.getByText("Outcomes p10–p90").waitFor();
-    await page.keyboard.press("Escape");
-    await page.getByText("Outcomes p10–p90").waitFor({ state: "hidden" });
+    await closeDetails();
     console.log("Verified", page.url(), text);
   }
   if (replay) {
