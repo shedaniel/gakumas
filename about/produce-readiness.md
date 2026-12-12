@@ -15,3 +15,7 @@ Through 19:23:36 UTC on 12 December 2026 (the start of the last included segment
 4. **Getting home.** Separate controls cover the ranking, retry safeguards, ending, grade, photo, memory, rewards and lobby. They do not establish that this campaign passed between all those stages unaided. A changed payment or destructive prompt must still stop the controller.
 
 A passing component test establishes one behavior. A sequence demonstrates a limited series of actions in an offline controller. A successful restart, an appropriate refusal and a series assembled from different runs cannot establish unattended completion. The report lists later linked segments separately until their history is reviewed.
+
+### Retry through the next verified play
+
+The offline controller replay now restores the 22 preceding actions of the second final. It uses the saved last hand, a held 楽観的+ preview, 天下無双's confirmation and two observations of the reduced hand. A second case removes the Focus line from the training preview and ranks that unreadable copy first. Both cases dismiss the preview once, confirm 天下無双 once and reproduce the recorded 25,124 → 53,725. The test substitutes recorded HUD values and rankings for live recognition and search. It verifies this sequence through the next play, leaving full unattended completion unproven.

@@ -3499,7 +3499,7 @@ def test_play_battle_wrong_lift_updates_verified_slot_and_researches(tmp_path, m
 
     hud_t1 = {
         "turns_left": 8, "mult": 897, "type": "da", "hp": 36, "genki": 0, "score": 0,
-        "hand": misread_hand, "rivals": [], "hand_count": 3, "hand_partial": False, "frame": None,
+        "hand": misread_hand, "rivals": [], "hand_count": 3, "hand_partial": False, "frame": None, "skip": True,
     }
     # 2 setup reads + 1 wrong lift + 1 corrected play (視線の基本) + end
     huds = iter([hud_t1, hud_t1, hud_t1, hud_t1, None])

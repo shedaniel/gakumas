@@ -74,12 +74,22 @@ def compiled(config):
 
 def align_hand(s, proof, *, strict=False):
     """Rebind a visible hand slot using its complete preview. Keep other piles and mods intact."""
-    for key, row in proof.items():
-        pos = int(key)
-        if not 0 <= pos < len(s.hand) or type(row.get("custom")) != bool:
+    # Applying one valid row before a conflicting row must not reorder the
+    # mirror. Build the proposed binding in private lists, then publish once.
+    if not isinstance(proof, dict):
+        raise ValueError("invalid customization evidence")
+    hand, deck, discard = list(s.hand), list(s.deck), list(s.discard)
+    for key in proof:
+        if (not isinstance(key, str) or not key.isdecimal() or len(key)>len(str(len(hand)))
+                or str(int(key)) != key or not isinstance(proof[key], dict)):
             raise ValueError("invalid customization hand index")
-        name = row["name"]
-        inst = s.hand[pos]
+    for key in sorted(proof, key=int):
+        row = proof[key]
+        pos = int(key)
+        if not 0 <= pos < len(hand) or type(row.get("custom")) != bool:
+            raise ValueError("invalid customization hand index")
+        name = row.get("name")
+        inst = hand[pos]
         if s.cards[inst].name != name or name not in s.lib:
             raise ValueError("customization hand title changed")
         def compatible(i):
@@ -88,12 +98,13 @@ def align_hand(s, proof, *, strict=False):
         if compatible(inst):
             continue
         # A same-title pair may have been drawn in the other order.
-        piles = [s.hand, s.deck] if strict else [s.hand, s.deck, s.discard]
+        piles = [hand, deck] if strict else [hand, deck, discard]
         for pile in piles:
             j = next((j for j, i in enumerate(pile) if compatible(i) and
-                      (pile is not s.hand or str(j) not in proof or j > pos)), None)
+                      (pile is not hand or str(j) not in proof or j > pos)), None)
             if j is not None:
-                s.hand[pos], pile[j] = pile[j], inst
+                hand[pos], pile[j] = pile[j], inst
                 break
         else:
             raise ValueError(f"no matching drawn copy for {name}")
+    s.hand[:], s.deck[:], s.discard[:] = hand, deck, discard

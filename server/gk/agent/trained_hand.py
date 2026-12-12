@@ -109,29 +109,15 @@ async def identify(r, s, hud, hand, names, records):
         verdict, title = await road.select_card(r, x, name, names)
         if verdict == "wrong" or title and resolve.card_key(title) != resolve.card_key(name):
             raise CardReadMismatch(name,x,f"training preview title changed: {name} vs {title}")
-        try:
-            edited = await read_preview(r, x, name, records[name])
-        except Failed as exc:
-            if not str(exc).startswith("unverified training effect"):
-                raise
-            latest = await r.frame()
-            if battle_targets.tooltip(latest):
-                if not battle_targets.selected_card(latest,x):
-                    raise
-                await road._deselect_lift(r)
-            fresh=await road.observe_late_hud(r,names)
-            if (not fresh or any(hud.get(k)!=fresh.get(k) for k in ("hp","score","turns_left","genki"))
-                    or [n for n,_ in hand]!=[n for n,_ in fresh["hand"]]):
-                raise CardReadMismatch(name,x,"hand changed after unavailable training preview")
-            hud.update(fresh)
-            hand[:] = fresh["hand"]
-            return None
+        # The controller handles typed mismatches in one place. It verifies
+        # the marker before at most one dismissal, then observes the settled HUD.
+        edited = await read_preview(r, x, name, records[name])
         proof[str(pos)] = {"name": name, "custom": edited}
         await road._deselect_lift(r)
         fresh = await road.wait_ready(r, names, timeout=30, prior=hud)
         if not road.same_battle_decision(hud, fresh):
             if not hasattr(r, "scene"):
-                raise CardReadMismatch(name,x,"hand changed during training preview")
+                raise CardReadMismatch(name,None,"hand changed during training preview")
             # A just-landed card can settle the score after the previews begin.
             # Reconfirm twice, without selecting again. Never bind a stale hand.
             fresh = await road.observe_late_hud(r, names, prior=hud)
@@ -150,14 +136,17 @@ async def identify(r, s, hud, hand, names, records):
                 or [n for n, _ in fresh["hand"]] != [n for n, _ in hand]
                 or any(abs(a-b) >= fresh["frame"].shape[1]*.04
                        for (_, a), (_, b) in zip(fresh["hand"], hand))):
-            raise CardReadMismatch(name,x,"hand changed during training preview")
+            raise CardReadMismatch(name,None,"hand changed during training preview")
         hud = fresh
         hand[:] = fresh["hand"]
     if proof:
         try:
             instances.align_hand(s, proof)
         except ValueError as exc:
-            raise CardReadMismatch(name,x,str(exc)) from exc
+            # A conflicting pair invalidates the matched title, not an
+            # unrelated card that happened to be scanned later.
+            failed = next(iter(proof.values()))["name"]
+            raise CardReadMismatch(failed, None, str(exc)) from exc
         await r.step(f"verified training previews {proof}")
     return proof
 
@@ -166,23 +155,27 @@ def carried_proof(row, hud, hand, records):
     """Carry identity through an extra play only if no effect can draw or change the other cards."""
     from gk.exam import rulelang
 
-    if (not row or row.get("turns_left") != hud.get("turns_left") or row.get("hand_partial") is not False
+    if (not isinstance(row,dict) or row.get("turns_left") != hud.get("turns_left") or row.get("hand_partial") is not False
             or hud.get("select") or hud.get("hand_partial") or not hud.get("skip")
-            or row.get("misplay") or row.get("choices") or not row.get("hand_instances")):
+            or row.get("misplay") or row.get("choices") or not isinstance(row.get("hand_instances"),dict)
+            or not isinstance(row.get("hand"),list) or not isinstance(row.get("hud"),dict)
+            or not isinstance(row.get("sim_after"),dict)):
         return {}
     slots = list(row.get("hand") or [])
     move = row.get("play_slot")
     if (type(move) is not int or not 0<=move<len(slots) or slots[move]!=row.get("play")
-            or row["hand_count"]!=len(slots) or slots[move] in records):
+            or row.get("hand_count")!=len(slots) or slots[move] in records):
         return {}
     rules=(rulelang.card_db().get(slots[move]) or {}).get("rules", [])
     if (not any(r.get("do")=="extra_play" for r in rules)
             or any(r.get("do") not in ("gain","extra_play") for r in rules)):
         return {}
     after=row.get("sim_after") or {}
+    previous_score = row["hud"].get("score")
     if (not after.get("plays_left") or after.get("stamina")!=hud.get("hp")
-            or after.get("genki")!=hud.get("genki") or hud.get("score") is None
-            or hud.get("score") < (row.get("hud") or {}).get("score", 0)):
+            or after.get("genki")!=hud.get("genki")
+            or any(type(n) not in (int, float) for n in (previous_score, hud.get("score")))
+            or hud["score"] < previous_score):
         return {}
     survivors = [(i,n) for i,n in enumerate(slots) if i!=move]
     if [n for _,n in survivors]!=[n for n,_ in hand]:
@@ -192,7 +185,7 @@ def carried_proof(row, hud, hand, records):
         if name not in records:
             continue
         item=row["hand_instances"].get(str(old),{})
-        if item.get("name")!=name or type(item.get("custom")) is not bool or slots.count(name)!=1:
+        if not isinstance(item,dict) or item.get("name")!=name or type(item.get("custom")) is not bool or slots.count(name)!=1:
             return {}
         result[str(new)]=dict(item)
     return result

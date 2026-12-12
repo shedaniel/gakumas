@@ -2959,6 +2959,13 @@ def resolve_tooltip_card(title: str | None, names: list[str], catalogue: list[st
     return deck_got or cat_got
 
 
+def _slot_observation(verified_slots, prior, hud):
+    """Bind temporary OCR corrections to one complete, unmodified observation."""
+    if verified_slots and not same_battle_decision(prior, hud):
+        verified_slots.clear()
+    return dict(hud, hand=list(hud["hand"]))
+
+
 def apply_verified_slots(
     hand: list[tuple[str, float]],
     verified_slots: list[tuple[float, str]],
@@ -2967,14 +2974,15 @@ def apply_verified_slots(
     """Override blurry hand-row OCR labels with crisp lifted-tooltip identities verified this turn."""
     if not hand or not verified_slots:
         return hand
-    out: list[tuple[str, float]] = []
-    for name, x in hand:
-        match = min(
-            ((abs(x - vx), vname) for vx, vname in verified_slots if abs(x - vx) <= tol),
-            key=lambda pair: pair[0],
-            default=None,
-        )
-        out.append((match[1] if match is not None else name, x))
+    out = list(hand)
+    used = set()
+    for vx, verified in verified_slots:
+        matches = [i for i, (_, x) in enumerate(hand) if abs(x-vx) <= tol]
+        if len(matches) != 1 or matches[0] in used:
+            return list(hand)
+        i = matches[0]
+        used.add(i)
+        out[i] = (verified, hand[i][1])
     return out
 
 
@@ -3124,9 +3132,14 @@ async def reconsider_exam_lift(r, names, before, x):
         return "replan"
     if same_battle_decision(before,after):
         return "exclude"
-    if (after.get("turns_left")==before.get("turns_left") and after.get("skip")
-            and not after.get("select") and not after.get("hand_partial") and after.get("hand")
-            and [n for n,_ in after["hand"]]!=[n for n,_ in before["hand"]]):
+    if (not after.get("skip") or after.get("select") or after.get("hand_partial")
+            or not after.get("hand") or not after.get("turns_left")
+            or after.get("score") is None or after.get("hp") is None):
+        return None
+    if (after["turns_left"] == before.get("turns_left")
+            and (before.get("score") is None or after["score"] >= before["score"])):
+        # observe_late_hud already verified two agreeing frames. A different
+        # card order, shifted hand, or delayed cost invalidates the old decision.
         return "replan"
     if (after.get("turns_left") and before.get("turns_left") and after["turns_left"]<before["turns_left"]
             or after.get("score") is not None and before.get("score") is not None
@@ -5016,7 +5029,8 @@ async def play_battle(
     tapped = None  # (the card tapped or "SKIP", the hand read before it): checked on the next read (tap_landed)
     prev_landed = None  # that check's answer, for the next trace row
     wrong_lifts = 0  # plays in a row whose select tap lifted another card and whose card was not found
-    verified_slots: list[tuple[float, str]] = []  # tooltip-verified (x, card_name) for the current turn
+    verified_slots: list[tuple[float, str]] = []
+    verified_origin = None  # raw HUD before correction, independent of the mutable hand
     prefer_drag = False  # learned per battle when tap-confirm fails and upward drag lands (Android mobile)
     sure = False  # the last play's card was read lifted before its playing tap: which_landed is not asked
     refused: dict[str, str] = {}
@@ -5083,6 +5097,7 @@ async def play_battle(
                     await r.step(f"a turn was added (now {total})")
         if hud["turns_left"] < turn_seen or added:
             verified_slots.clear()
+            m.last_verified_row = None
             st = None if fast else await read_statuses(r)
             fresh_status = st is not None
             if check and not sure:
@@ -5196,6 +5211,10 @@ async def play_battle(
                 feed.stage = stg
                 restage(m.s, stg)
                 save_stage(r, {"mults": stg["mults"], "turns": stg["turns"]})
+        mixed = getattr(m, "replayed_training", None) or trained_hand.mixed(config)
+        if mixed and any(n in mixed for n,_ in hud["hand"]) and not hud.get("select"):
+            hud = await trained_hand.current_slots(r,hud,names)
+        verified_origin = _slot_observation(verified_slots, verified_origin, hud)
         if lifted := getattr(r, "verified_preview", None):
             r.verified_preview = None
             title, centre = lifted
@@ -5204,25 +5223,22 @@ async def play_battle(
             if len(slots) == 1:
                 record_verified_slot(verified_slots, slots[0][1], title)
                 await r.step(f"exam preview verified {title} before re-ranking")
-        mixed = getattr(m, "replayed_training", None) or trained_hand.mixed(config)
-        if mixed and any(n in mixed for n,_ in hud["hand"]) and not hud.get("select"):
-            hud = await trained_hand.current_slots(r,hud,names)
         hand = apply_verified_slots(hud["hand"], verified_slots)
         inst = m.sync_hand([n for n, _ in hand])
         at = (m.s.turn, tuple(n for n, _ in hand), hud.get("hp"), hud.get("genki"), hud.get("score"))
         if at != refused_at:
             refused, refused_at = {}, at
         needed = {n:v for n,v in mixed.items() if n not in refused}
-        prior_row = getattr(m,"last_verified_row",None)
-        proof = trained_hand.carried_proof(prior_row,hud,hand,needed)
+        prior_row, m.last_verified_row = getattr(m, "last_verified_row", None), None
+        if (prior_row and (prior_row.get("turn") != m.s.turn or misplay or prev_landed is False)):
+            prior_row = None
+        proof = trained_hand.carried_proof(prior_row, hud, hand, needed)
         if proof:
             from gk.exam import instances
-            previous_hand, previous_deck, previous_discard = list(m.s.hand), list(m.s.deck), list(m.s.discard)
             try:
-                instances.align_hand(m.s,proof)
+                instances.align_hand(m.s, proof)
             except ValueError:
-                m.s.hand[:],m.s.deck[:],m.s.discard[:] = previous_hand,previous_deck,previous_discard
-                proof = {}
+                proof = {}  # atomic alignment left the original mirror intact
             else:
                 await r.step("confirmed unchanged training copies from the preceding extra play")
         if not proof and needed:
@@ -5601,7 +5617,7 @@ async def play_battle(
             else:
                 local_skips += after_play_guess(check[0], m.s, total, turn_seen, m.known) is not None
         await feed.emit(feed.played, m.s, a, check[0])  # the view follows the play at once
-        trace(r, {"t": time.time(), "turn": m.s.turn, "turns_left": hud["turns_left"], "type": hud["type"],
+        played_row = {"t": time.time(), "turn": m.s.turn, "turns_left": hud["turns_left"], "type": hud["type"],
                   "mult": hud["mult"], "hud": {k: hud[k] for k in ("hp", "genki", "score", "rivals")},
                   "statuses": st if fresh_status else None, "hand": [n for n, _ in hand],
                   "hand_count": hud.get("hand_count", len(hand)), "hand_partial": bool(hud.get("hand_partial")),
@@ -5613,7 +5629,10 @@ async def play_battle(
                   "prev_landed": prev_landed, **({"lifts": lifts} if lifts else {}),
                   "best_final": round(max(finals)) if finals else None, "target": target,
                   "sim_before": before, "sim_after": trace_state(m.s), **({"misplay": misplay} if misplay else {}),
-                  **({"choices": [[k, choice_label(got)] for k, _, got in r.road_taken]} if r.road_taken else {})})
+                  **({"choices": [[k, choice_label(got)] for k, _, got in r.road_taken]} if r.road_taken else {})}
+        trace(r, played_row)
+        if proof and verified and a != sim.REST and m.s.plays_left > 0 and not m.s.turn_over:
+            m.last_verified_row = played_row
         log.info("timing T%d %s: %s", m.s.turn, "SKIP" if a == sim.REST else m.s.cards[a].name, clock(r).line())
         tapped = ("SKIP" if a == sim.REST else check[0].cards[a].name, [n for n, _ in hand])
         if (not is_lesson) and any(v is not None for v in (hud.get("rivals") or ())):
