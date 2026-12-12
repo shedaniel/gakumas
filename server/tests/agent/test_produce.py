@@ -1658,13 +1658,13 @@ def test_run_battle_handoff_lesson_and_exam_masterdata_fallback(monkeypatch):
     assert captured[0]["perfect_score"] == float(expected_w4.perfect_score)
     assert captured[0]["battle_spec"]["turns"] == expected_w4.turns
     assert captured[0]["battle_spec"]["sp"] is False
-    # Lessons price surviving HP at the week's marginal value and keep drinks for the exams.
+    # Lessons do not price surviving HP (it made the search miss PERFECT) and keep drinks for the exams.
     util_w4 = captured[0]["battle_spec"]["battle_utility"]
     assert util_w4["kind"] == "lesson"
     assert util_w4["drink_weight"] == 200.0
     assert util_w4["hp_weight"] == produce_pick.battle_utility_for_week(
         4, is_lesson=True, stamina=30, max_stamina=40, rests_left=st.rests_left()
-    )["hp_weight"] > 0
+    )["hp_weight"] == 0.0
 
     # 2. Week 7 SP lesson with missing HUD targets -> both clear & perfect fall back to masterdata.
     st.week = 7
@@ -7557,7 +7557,8 @@ def test_week_schedule_two_tap_confirmation_resists_stat_ocr_flicker():
     assert rep1["recommendation"]["kind"] == "lesson"
     first_stat = rep1["recommendation"]["stat"]
     first_label = rep1["planned_tap"]["label"]
-    assert first_stat == "vi"
+    # Vi (the top criterion) or Da (lowest vs its midterm criterion); the StatPlanner decides.
+    assert first_stat in ("da", "vi")
 
     # Frame 2: stat OCR flickers so Da looks much lower than Vi, and `SELECT` badge is missed.
     frame2_flicker = _view(

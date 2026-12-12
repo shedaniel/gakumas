@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process;
 
 use gk_exam::DistillModel;
+use gk_produce::pick::WeekHeuristicParams;
 use gk_produce::rating::PRODUCE_GRADE_THRESHOLDS;
 use gk_produce::loadout::{InvSupport, Inventory, resolve_support};
 use gk_produce::loadout_search::{SearchOptions, SearchReport, search_loadout};
@@ -62,6 +63,8 @@ struct CliArgs {
     no_challenge_items: bool,
     no_hp_opt: bool,
     compare_hp_opt: bool,
+    no_stat_plan: bool,
+    compare_stat_plan: bool,
     dump: Option<PathBuf>,
     exam_rollouts: Option<usize>,
     lesson_rollouts: Option<usize>,
@@ -89,6 +92,8 @@ OPTIONS:
     --no-challenge-items     Disable +90 Challenge P-items (ablation mode)
     --no-hp-opt              Disable BattleUtility & dynamic v_hp (baseline ablation mode)
     --compare-hp-opt         Run CRN-paired A/B comparison (baseline vs BattleUtility + v_hp)
+    --no-stat-plan           Weekly stat choice by the old balance rule instead of the StatPlanner
+    --compare-stat-plan      Run CRN-paired A/B comparison (old balance rule vs StatPlanner)
     --exam-rollouts <N>      Search rollouts per decision in the midterm and final (default: 128)
     --lesson-rollouts <N>    Search rollouts per decision in lessons (default: deals x 2, 16-48)
     --dump <PATH>            Write every run (week trace + per-exam ExamTrace) as JSON lines to PATH
@@ -134,6 +139,8 @@ fn parse_args() -> Result<CliArgs, String> {
         no_challenge_items: false,
         no_hp_opt: false,
         compare_hp_opt: false,
+        no_stat_plan: false,
+        compare_stat_plan: false,
         dump: None,
         exam_rollouts: None,
         lesson_rollouts: None,
@@ -151,6 +158,8 @@ fn parse_args() -> Result<CliArgs, String> {
             "--no-challenge-items" => cfg.no_challenge_items = true,
             "--no-hp-opt" => cfg.no_hp_opt = true,
             "--compare-hp-opt" => cfg.compare_hp_opt = true,
+            "--no-stat-plan" => cfg.no_stat_plan = true,
+            "--compare-stat-plan" => cfg.compare_stat_plan = true,
             "--search-loadout" => cfg.search_loadout = true,
             flag @ ("--idol" | "--runs" | "--deals" | "--seed" | "--workers" | "--model"
             | "--data-dir" | "--rules-dir" | "--preset" | "--dump" | "--exam-rollouts" | "--lesson-rollouts"
@@ -353,6 +362,10 @@ fn main() {
         record_trace: args.trace || args.dump.is_some(),
         exam_rollouts: args.exam_rollouts.or(ProduceSimConfig::default().exam_rollouts),
         lesson_rollouts: args.lesson_rollouts,
+        week_params: WeekHeuristicParams {
+            use_stat_plan: !args.no_stat_plan,
+            ..WeekHeuristicParams::default()
+        },
         ..ProduceSimConfig::default()
     };
 
@@ -379,12 +392,19 @@ fn main() {
         return;
     }
 
-    if args.compare_hp_opt {
+    if args.compare_hp_opt || args.compare_stat_plan {
         let mut cfg_base = base_cfg.clone();
-        cfg_base.use_battle_utility = false;
-        cfg_base.record_trace = false;
+        cfg_base.record_trace = args.dump.is_some();
         let mut cfg_opt = base_cfg.clone();
-        cfg_opt.use_battle_utility = true;
+        let (title, base_label, opt_label, base_arm, opt_arm) = if args.compare_stat_plan {
+            cfg_base.week_params.use_stat_plan = false;
+            cfg_opt.week_params.use_stat_plan = true;
+            ("Old balance rule vs StatPlanner", "Old balance rule (--no-stat-plan)", "StatPlanner", "balance", "stat-plan")
+        } else {
+            cfg_base.use_battle_utility = false;
+            cfg_opt.use_battle_utility = true;
+            ("Baseline vs BattleUtility + v_hp", "Baseline (--no-hp-opt)", "BattleUtility + v_hp", "baseline", "hp-opt")
+        };
 
         let (res_base, sum_base) = match run_batch(
             &env,
@@ -396,7 +416,7 @@ fn main() {
         ) {
             Ok(x) => x,
             Err(e) => {
-                eprintln!("simulation error (baseline): {e}");
+                eprintln!("simulation error ({base_arm}): {e}");
                 process::exit(1);
             }
         };
@@ -410,12 +430,12 @@ fn main() {
         ) {
             Ok(x) => x,
             Err(e) => {
-                eprintln!("simulation error (hp-opt): {e}");
+                eprintln!("simulation error ({opt_arm}): {e}");
                 process::exit(1);
             }
         };
 
-        println!("=== 初 レジェンド CRN A/B Ablation (Baseline vs BattleUtility + v_hp) ===");
+        println!("=== 初 レジェンド CRN A/B Ablation ({title}) ===");
         println!("Idol:      {}", res_opt.first().map(|r| r.idol.as_str()).unwrap_or(&args.idol));
         println!("Preset:    {}", args.preset.label());
         println!("Policy:    {policy_label}");
@@ -428,9 +448,9 @@ fn main() {
             args.workers
         );
         println!();
-        print_summary_block("Baseline (--no-hp-opt)", &sum_base);
+        print_summary_block(base_label, &sum_base);
         println!();
-        print_summary_block("BattleUtility + v_hp", &sum_opt);
+        print_summary_block(opt_label, &sum_opt);
         println!();
 
         let diffs: Vec<f64> = res_opt
@@ -450,7 +470,7 @@ fn main() {
         let ties = diffs.iter().filter(|&&d| d == 0.0).count();
         let losses = diffs.len() - wins - ties;
         println!(
-            "CRN Paired Delta (BattleUtility+v_hp - Baseline): {mean_diff:+.1} ± {se:.1} 評価値 | W/T/L = {wins}/{ties}/{losses}"
+            "CRN Paired Delta ({opt_label} - {base_label}): {mean_diff:+.1} ± {se:.1} 評価値 | W/T/L = {wins}/{ties}/{losses}"
         );
         println!(
             "Midterm Pass Δ: {:+.1}% | Final Pass Δ: {:+.1}% | Mean Rests Δ: {:+.2}",
@@ -462,7 +482,7 @@ fn main() {
             print_trace(&res_opt);
         }
         if let Some(p) = &args.dump {
-            dump_runs(p, &[("baseline", &res_base), ("hp-opt", &res_opt)]);
+            dump_runs(p, &[(base_arm, &res_base), (opt_arm, &res_opt)]);
         }
         return;
     }
@@ -492,6 +512,10 @@ fn main() {
         } else {
             "Baseline (--no-hp-opt)"
         }
+    );
+    println!(
+        "Stat pick: {}",
+        if base_cfg.week_params.use_stat_plan { "StatPlanner" } else { "old balance rule (--no-stat-plan)" }
     );
     println!("Policy:    {policy_label}");
     println!("Challenge: {challenge_label}");

@@ -3550,6 +3550,22 @@ self.lesson_stat = Some(chosen_idx);
             }),
             next_is_oikomi: false,
             next_is_exam: week + 1 == mid || week + 1 == total,
+            growth_pct: Some(StatMap::new(
+                self.info.growth_rate_permil.vo as f64 / 10.0 + self.support.para_bonus_pct.vo,
+                self.info.growth_rate_permil.da as f64 / 10.0 + self.support.para_bonus_pct.da,
+                self.info.growth_rate_permil.vi as f64 / 10.0 + self.support.para_bonus_pct.vi,
+            )),
+            sp_rate: Some(match self.support.sp_rate_by_stat {
+                Some(b) => StatMap::new(
+                    (0.25 + b.vo / 100.0).clamp(0.0, 1.0),
+                    (0.25 + b.da / 100.0).clamp(0.0, 1.0),
+                    (0.25 + b.vi / 100.0).clamp(0.0, 1.0),
+                ),
+                None => StatMap::uniform((0.25 + self.support.sp_rate_bonus_pct / 100.0).clamp(0.0, 1.0)),
+            }),
+            lesson_limit_up: Some(self.challenge.lesson_limit_up as f64),
+            rival_mult_midterm: (!self.challenge.enabled).then_some(1.0),
+            rival_mult_final: (!self.challenge.enabled).then_some(1.0),
         }
     }
 

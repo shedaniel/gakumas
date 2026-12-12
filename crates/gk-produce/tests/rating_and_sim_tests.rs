@@ -334,3 +334,51 @@ fn sim_exam_fidelity_against_live_reads() {
         }
     }
 }
+
+/// The StatPlanner on the real 初 Legend master (葛城リーリヤ【Agitato】, `vida-03`: final criteria Vo 1062 /
+/// Da 1360 / Vi 1827, turns Vo 3 / Da 4 / Vi 5): at W16 it sends the lesson to the stat it carries past its
+/// criterion, and values a point at ≥ 2.1 評価値 everywhere.
+#[test]
+fn stat_planner_on_real_master_w16() {
+    use gk_produce::{
+        ProduceMaster, StatMap, WeekHeuristicParams, WeekOptionInput, WeekStatus, recommend_week_action,
+    };
+    let Some(master_dir) = find_master_dir() else {
+        eprintln!("skipping stat planner test (produce_hajime_legend.json not found)");
+        return;
+    };
+    let m = ProduceMaster::from_file(master_dir.join("produce_hajime_legend.json")).unwrap();
+    let idol = m.idol_plan("葛城リーリヤ【Agitato】").unwrap().id.clone();
+    let opts: Vec<WeekOptionInput> = ["vo", "da", "vi"]
+        .iter()
+        .map(|s| WeekOptionInput {
+            kind: Some("lesson".into()),
+            stat: Some(s.to_string()),
+            expected_gain: Some(720.0),
+            ..Default::default()
+        })
+        .collect();
+    let status = |stats: StatMap| WeekStatus {
+        week: 16,
+        total_weeks: Some(18),
+        midterm_week: Some(10),
+        difficulty: Some("legend".into()),
+        idol: Some(idol.clone()),
+        stamina: Some(30),
+        max_stamina: Some(36),
+        stats,
+        lesson_limit_up: Some(90.0),
+        ..Default::default()
+    };
+    // Vi 1500 + 395 clear + 108 → past 1827; Da is already past 1360.
+    let rec = recommend_week_action(&status(StatMap::new(1100.0, 1400.0, 1500.0)), &opts, Some(&m), WeekHeuristicParams::default())
+        .unwrap();
+    assert_eq!(rec.stat.as_deref(), Some("vi"), "{rec:?}");
+    // Vi 1200 cannot reach 1827 with this lesson, Da 1100 crosses 1360 with it.
+    let rec = recommend_week_action(&status(StatMap::new(1100.0, 1100.0, 1200.0)), &opts, Some(&m), WeekHeuristicParams::default())
+        .unwrap();
+    assert_eq!(rec.stat.as_deref(), Some("da"), "{rec:?}");
+    for r in &rec.ranked {
+        assert!(r.reason.contains("Δ評価値"), "{}", r.reason);
+    }
+}
