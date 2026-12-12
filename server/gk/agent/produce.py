@@ -4936,9 +4936,17 @@ def scout_scene(
 
             # A friend's card flagged プラン不一致 (live 2026-12-12: the top row, preselected) is never taken:
             # drop every candidate whose row (from its line down to the next row) carries the badge.
-            mismatch_ys = [e.centre[1] for e in v.elements if _has_plan_mismatch(e.text, allow_single_char=False)]
+            # Rows badged サポート重複 (the friend's card is already in the formation; taking it opens
+            # 「サポートカード入れ替え」, live 2026-12-12 on x11) are skipped the same way.
+            mismatch_ys = [e.centre[1] for e in v.elements
+                           if _has_plan_mismatch(e.text, allow_single_char=False) or "重複" in _clean(e.text)]
 
-            follow_ys = sorted(e.centre[1] for e in v.elements if "フォロ" in _clean(e.text))
+            # Rows are delimited by their 「PLv N」 lines (every friend row has one; a friend without
+            # フォロー/相互フォロー shows no badge, so those cannot delimit rows), else by the フォロー badges.
+            follow_ys = sorted(e.centre[1] - 0.05 for e in v.elements
+                               if re.match(r"^PL[vV]\s*\d", _clean(e.text)))
+            if not follow_ys:
+                follow_ys = sorted(e.centre[1] for e in v.elements if "フォロ" in _clean(e.text))
 
             def _row_of(y: float) -> int:
                 return sum(1 for fy in follow_ys if fy <= y + 0.01)
