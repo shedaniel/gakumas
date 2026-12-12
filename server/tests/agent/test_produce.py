@@ -860,8 +860,8 @@ def test_setup_wizard_steps_and_step4_never_touches_boost_items():
     )
     rep1 = produce.scout_scene(step1)
     assert rep1["screen"] == "setup_wizard"
-    assert rep1["planned_tap"]["label"] == "次へ"
-    assert rep1["planned_tap"]["point"] == list(produce.SETUP_NEXT_POINT)
+    assert rep1["planned_tap"] is None
+    assert rep1["recommendation"]["action"] == "wait_idol"
 
     # Step 4 confirm (`06_step4_confirm.jpg`): has `獲得量上昇アイテム` + `使う` icons + `100→80`.
     step4_ok = _view(
@@ -1567,19 +1567,19 @@ def test_real_week_schedule_consult_shop_and_lesson_hud_parsing():
 
 def test_idol_plan_and_bias_auto_detection():
     # Passing idol name auto-detects plan, specialty, family, stat_weights, and starter deck.
-    st_kotone = produce.ProduceState(run_id="t-kotone", idol="藤田ことね")
+    st_kotone = produce.ProduceState(run_id="t-kotone", idol="藤田ことね【世界一可愛い私】")
     assert st_kotone.plan == "ロジック"
     assert st_kotone.specialty == "好印象"
     assert st_kotone.family == "review"
     assert st_kotone.stat_weights["da"] > st_kotone.stat_weights["vi"] > st_kotone.stat_weights["vo"]
     assert "目線の基本" in st_kotone.deck
 
-    st_temari = produce.ProduceState(run_id="t-temari", idol="月村手毬")
+    st_temari = produce.ProduceState(run_id="t-temari", idol="月村手毬【Luna say maybe】")
     assert st_temari.plan == "センス"
     assert st_temari.stat_weights["vo"] > st_temari.stat_weights["da"] > st_temari.stat_weights["vi"]
 
     # Explicit plan override is respected even when idol is passed.
-    st_override = produce.ProduceState(run_id="t-ovr", idol="藤田ことね", plan="アノマリー")
+    st_override = produce.ProduceState(run_id="t-ovr", idol="藤田ことね【世界一可愛い私】", plan="アノマリー")
     assert st_override.plan == "アノマリー"
 
     # Setup wizard step 1 auto-detects idol from header OCR when `state.idol` is blank.
@@ -1589,10 +1589,9 @@ def test_idol_plan_and_bias_auto_detection():
         _el("text", "葛城リーリヤ", 0.539, 0.076, 0.43, 0.046),
     )
     rep = produce.scout_scene(step1, st_auto)
-    assert rep["parsed"]["detected_idol"] == "葛城リーリヤ"
-    assert rep["parsed"]["detected_plan"] == "ロジック"
-    assert st_auto.plan == "ロジック"
-    assert st_auto.stat_weights["vi"] > st_auto.stat_weights["da"] > st_auto.stat_weights["vo"]
+    assert rep["planned_tap"] is None
+    assert st_auto.idol == "" and not st_auto.known_plan
+    assert "detected_card" not in rep["parsed"]
 
 
 def test_event_choice_ranking_uses_produce_master_and_tooltips():
@@ -1621,7 +1620,7 @@ def test_event_choice_ranking_uses_produce_master_and_tooltips():
     # Low HP -> strongly prefers stamina recovery over HP-spending stat gain.
     low_hp_state = produce.ProduceState(
         run_id="t-ev-low",
-        idol="月村手毬",
+        idol="月村手毬【Luna say maybe】",
         week=3,
         stamina=8,
         max_stamina=40,
@@ -1633,7 +1632,7 @@ def test_event_choice_ranking_uses_produce_master_and_tooltips():
     # High HP + full drinks + Vo-biased idol (月村手毬) -> prefers free Vo gain over Da gain.
     high_hp_state = produce.ProduceState(
         run_id="t-ev-high",
-        idol="月村手毬",
+        idol="月村手毬【Luna say maybe】",
         week=2,
         stamina=38,
         max_stamina=40,
@@ -8467,12 +8466,12 @@ def test_lesson_resume_after_stopped_download_requires_matching_run(tmp_path, mo
         return "PERFECT"
 
     monkeypatch.setattr(produce.road, "play_battle", battle)
-    prior = produce.ProduceState(run_id="prior", week=12, idol="葛城リーリヤ", dry_run=False, status="stopped",
+    prior = produce.ProduceState(run_id="prior", week=12, idol="葛城リーリヤ【Agitato】", dry_run=False, status="stopped",
                                  stamina=45, max_stamina=45, setup_challenge_equipped=_CHALLENGE_ITEMS,
                                  history=[*_schedule_pair(12, "lesson"), {"screen": "unknown"}])
     produce.save_run(tmp_path, prior)
     r = FakeProduceRun([], data_dir=tmp_path)
-    for idol, age, expected in [("葛城リーリヤ", 58, True), ("葛城リーリヤ", 3600, False), ("月村手毬", 58, False)]:
+    for idol, age, expected in [("葛城リーリヤ【Agitato】", 58, True), ("葛城リーリヤ【Agitato】", 3600, False), ("月村手毬", 58, False)]:
         st = produce.ProduceState(run_id="new", idol=idol, dry_run=False, started_at=prior.updated_at + age,
                                   history=[{"screen": "event_choice"}, {"screen": "unknown"},
                                            {"screen": "lesson_or_exam"}])

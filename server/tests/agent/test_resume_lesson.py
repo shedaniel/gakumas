@@ -6,7 +6,7 @@ from test_produce import FakeProduceRun, _el, _view, _schedule_pair, _CHALLENGE_
 
 
 def _prior(tmp_path):
-    st = produce.ProduceState(run_id="prior", week=4, idol="葛城リーリヤ", dry_run=False, status="stopped",
+    st = produce.ProduceState(run_id="prior", week=4, idol="葛城リーリヤ【Agitato】", dry_run=False, status="stopped",
                               stamina=33, max_stamina=36, setup_challenge_equipped=_CHALLENGE_ITEMS,
                               drinks=["初星ホエイプロテイン"], p_points=250,
                               last_battle_spec={"kind": "lesson", "week": 4, "clear_score": 33, "lesson_limit_up": 90},

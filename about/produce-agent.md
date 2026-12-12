@@ -129,3 +129,5 @@ In 相談, the agent checks that a card belongs to the idol’s plan or is avail
 ### Parked W5 shop
 
 The December 12 Agitato run was paused with 23/36 HP and 330 P. Linked observations recover 533 Vo, 260 Da and 589 Vi. Two class completions and six card acquisitions are estimates from the recorded actions. The 16-card list may include temporary 眠気 from the lesson. The offline review tried one, two and three copies. With 256 paired deals per case, removing 楽観的+ ranked first in each. This is a forecast for the next exam. No purchase or deletion was made. The [reopening checklist](../docs/setup.md#recheck-the-parked-agitato-w5-shop-offline) explains how to compare a restored shop with the saved evidence.
+
+An explicit shop receipt can restore the parked shop’s recorded week, deck, drinks, stats and counters after two matching observations. It uses the exact idol card and checks both sides of the HP display, the P balance, offers and prices. A different card with the same title, a newer campaign or an unverified exchange stops the check. The archived W5 path passed an offline replay. A real reopening has not been tested.

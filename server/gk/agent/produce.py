@@ -311,6 +311,12 @@ def _norm_idol_text(text: str) -> str:
     return re.sub(r"[\s/／・\u3000\[\]［］【】]+", "", fix_ocr(text or ""))
 
 
+def exact_idol(query: str) -> produce_master.IdolPlanInfo | None:
+    """Only a complete card identity is safe to carry between sessions."""
+    info = produce_master.idol_plan(query) if query else None
+    return info if info and query in (info.id, info.full_name) else None
+
+
 def _is_bare_character_query(query: str, info: produce_master.IdolPlanInfo) -> bool:
     """Return True when `query` specifies only a character (not a specific card ID/card/full name)."""
     q = (query or "").strip()
@@ -357,6 +363,7 @@ def _resolve_step1_idol_from_signature_tiles(
     by_card, by_item = _idol_signature_index()
     if not by_card and not by_item:
         return None
+    matches = {}
     for e in v.elements:
         if e.kind != "tile":
             continue
@@ -378,8 +385,8 @@ def _resolve_step1_idol_from_signature_tiles(
             continue
         if known_char_norms and _norm_idol_text(info.character_name) not in known_char_norms:
             continue
-        return info
-    return None
+        matches[info.id] = info
+    return next(iter(matches.values())) if len(matches) == 1 else None
 
 
 def _parse_step1_idol_header(v: View) -> produce_master.IdolPlanInfo | None:
@@ -434,59 +441,43 @@ def _parse_step1_idol_header(v: View) -> produce_master.IdolPlanInfo | None:
             if len(stripped) >= 4 and stripped[-1] in ("I", "l", "1") and stripped[-2].islower():
                 card_candidates.append((stripped[:-1], e.centre[1], False))
 
-    # 1. Combined `f"{char}【{card}】"` resolution (exact card for that character).
-    # Unbracketed candidates must sit above (or on the same line as) the character name so the
-    # song-title pill (`♪ 初(はじめ)`) below the character name is never mistaken for a card name.
+    # A title such as Agitato is shared by multiple characters. Require the
+    # full pair, a full card ID/name, or a corroborating unique signature.
+    matches = {}
+    known_chars = {_norm_idol_text(ci.character_name) for _, ci, _ in char_candidates}
+    if len(known_chars) > 1:
+        return None
     for char_txt, char_info, char_y in char_candidates:
-        char_norm = _norm_idol_text(char_info.character_name)
         for card_txt, card_y, is_bracketed in card_candidates:
             if not is_bracketed and card_y > char_y + 0.005:
                 continue
             combined = produce_master.idol_plan(f"{char_txt}【{card_txt}】")
-            if combined is None or _norm_idol_text(combined.character_name) != char_norm:
-                continue
-            if not is_bracketed and _norm_idol_text(combined.card_name).lower() != _norm_idol_text(card_txt).lower():
-                continue
-            return combined
-
-    # 2. Single-box exact full_name or card_name match (checked for character consistency).
-    known_char_norms = {_norm_idol_text(ci.character_name) for _, ci, _ in char_candidates}
+            if (combined and combined.character_id == char_info.character_id
+                    and _norm_idol_text(combined.card_name).casefold() == _norm_idol_text(card_txt).casefold()):
+                matches[combined.id] = combined
     for raw in raw_texts:
         info = produce_master.idol_plan(raw)
-        if info is None:
-            continue
-        rn = _norm_idol_text(raw)
-        is_exact_card = rn in (_norm_idol_text(info.full_name), _norm_idol_text(info.card_name))
-        if is_exact_card:
-            if known_char_norms and _norm_idol_text(info.character_name) not in known_char_norms:
-                continue
-            return info
-
-    # 2.5. Signature skill card / P-item tiles (100% unique per idol card in masterdata).
-    tile_info = _resolve_step1_idol_from_signature_tiles(v, known_char_norms)
-    if tile_info is not None:
-        return tile_info
-
-    # 3. Fallback: bare character match (e.g. OCR missed `[CardName]` and no signature tiles present).
-    if char_candidates:
-        return char_candidates[0][1]
-    for raw in raw_texts:
-        info = produce_master.idol_plan(raw)
-        if info is not None:
-            return info
-    return None
+        if info and (raw == info.id or _norm_idol_text(raw) == _norm_idol_text(info.full_name)):
+            matches[info.id] = info
+    tile_info = _resolve_step1_idol_from_signature_tiles(v, set())
+    if tile_info:
+        matches[tile_info.id] = tile_info
+    if len(matches) != 1:
+        return None
+    match = next(iter(matches.values()))
+    return match if not known_chars or _norm_idol_text(match.character_name) in known_chars else None
 
 
 def _step1_idol_matches(st: ProduceState, header_info: produce_master.IdolPlanInfo | None) -> bool:
     """Return True when the `step1_idol` header matches the requested `st.idol` (and explicit plan)."""
+    if header_info is None or (st.plan_explicit and st.plan != header_info.plan):
+        return False
     if not st.idol:
         return True
-    if header_info is None:
-        return False
     req_info = produce_master.idol_plan(st.idol)
     if req_info is not None and not _is_bare_character_query(st.idol, req_info):
         # Caller requested a specific card (card ID / full name / card name): require exact card ID.
-        return header_info.id == req_info.id
+        return exact_idol(st.idol) is not None and header_info.id == req_info.id
     target_char = _norm_idol_text(req_info.character_name if req_info is not None else st.idol)
     if _norm_idol_text(header_info.character_name) != target_char:
         return False
@@ -2043,6 +2034,7 @@ class ProduceState:
     # One-use evidence for the very next frame. Never restored across sessions.
     pending_reroll: tuple[float, int | None] | None = None
     last_week_pick: dict[str, Any] | None = None
+    restored_shop: dict[str, Any] | None = None
     pending_delete: tuple[str, str, float] | None = None  # target, expected next control, scene timestamp
     last_change_pick_base: str | None = None
     last_change_pick_point: tuple[float, float] | None = None
@@ -2083,26 +2075,16 @@ class ProduceState:
         info = (
             idol_or_info
             if isinstance(idol_or_info, produce_master.IdolPlanInfo)
-            else produce_master.idol_plan(str(idol_or_info))
+            else exact_idol(str(idol_or_info))
         )
-        if info is None:
+        if info is None or self.plan_explicit and self.plan != info.plan:
             return False
-        # If caller passed a bare character name with an explicit plan that differs from the
-        # character's default first SSR, defer specialty/family/weights/signature_item until
-        # `step1_idol` resolves the actual selected card.
-        if (
-            isinstance(idol_or_info, str)
-            and self.plan_explicit
-            and not override_plan
-            and _is_bare_character_query(idol_or_info, info)
-            and self.plan
-            and info.plan
-            and info.plan != self.plan
-        ):
-            return False
+        if isinstance(idol_or_info, produce_master.IdolPlanInfo):
+            if not _step1_idol_matches(self, info):
+                return False
+            if self.idol != info.id:
+                self.idol = info.full_name
         old_plan = self.plan
-        if not self.idol:
-            self.idol = info.character_name or info.full_name
         if override_plan or not self.plan:
             self.plan = info.plan
             if info.plan:
@@ -2161,6 +2143,7 @@ class ProduceState:
 
     def clear_consult_visit(self) -> None:
         self.consult_bought_slots.clear()
+        self.restored_shop = None
         self.consult_selected_target = None
         self.consult_pending_confirm = None
         self.consult_unupgradeable_slots.clear()
@@ -4280,6 +4263,12 @@ def scout_scene(
         )
         if cs.p_points is not None:
             st.p_points = cs.p_points
+        if st.restored_shop and not cs.is_exchange_confirm and not cs.is_exit_confirm:
+            from gk.agent.shop_resume import price_restored_offers
+
+            if not price_restored_offers(st.restored_shop, v, cs):
+                result["recommendation"] = {"action": "wait_shop", "reason": "unverified shop stock"}
+                return result
         result["parsed"] = cs.to_dict()
 
         # 1. Confirmation modals (`相談終了確認` / `特別指導終了確認` -> `決定` / `終了する`, `交換確認` -> `交換`).
@@ -4293,6 +4282,11 @@ def scout_scene(
             return result
         if cs.is_exchange_confirm and cs.confirm_el is not None:
             pending = st.consult_pending_confirm or st.consult_selected_target or {}
+            if st.restored_shop and (not st.consult_pending_confirm or not pending.get("target")
+                                     or not pending.get("price") or pending["price"] > st.p_points
+                                     or (cs.selected_name and _clean(cs.selected_name) != _clean(pending["target"]))):
+                result["recommendation"] = {"action": "wait_shop", "reason": "unverified shop confirmation"}
+                return result
             item_kind = pending.get("item_kind") or pending.get("kind")
             result["recommendation"] = {
                 "best": {
@@ -4409,6 +4403,10 @@ def scout_scene(
         # 3. If an item is ALREADY selected (`交換する` is `primary`), tap `交換する` instead of
         #    re-tapping the same card (which would open `スキルカード詳細`!).
         if confirm_primary and cs.confirm_el is not None:
+            if st.restored_shop and (not st.consult_selected_target or not cs.selected_name
+                    or resolve.card_key(cs.selected_name) != resolve.card_key(st.consult_selected_target.get("target") or "")):
+                result["recommendation"] = {"action": "wait_shop", "reason": "unverified exchange preview"}
+                return result
             sel_norm = road.name_key(cs.selected_name or "").rstrip("+")
             wanted_selected = None
             if st.consult_selected_target is not None:
@@ -5436,9 +5434,11 @@ def scout_scene(
                 result["parsed"]["detected_card"] = header_info.full_name
                 result["parsed"]["detected_card_id"] = header_info.id
                 result["parsed"]["detected_plan"] = header_info.plan
+            if header_info is None or (not st.idol and not _step1_idol_matches(st, header_info)):
+                result["recommendation"] = {"action": "wait_idol", "reason": "need an unambiguous matching idol card"}
+                return result
             if not st.idol:
-                if header_info is not None:
-                    st.apply_idol(header_info, override_plan=True)
+                st.apply_idol(header_info, override_plan=True)
             else:
                 if _step1_idol_matches(st, header_info):
                     if header_info is not None:
@@ -6029,7 +6029,7 @@ def _confirmed_lesson(state: ProduceState) -> tuple[int, Mapping[str, Any]] | No
 
 def _resume_challenge(data_dir: Path, state: ProduceState, screen: str) -> str | None:
     """Carry counters across a direct live re-entry, never through setup or a completed run."""
-    if (state.dry_run or state.difficulty != "legend" or not state.idol
+    if (state.dry_run or state.difficulty != "legend" or not exact_idol(state.idol)
             or screen not in ("lesson_or_exam", "event_choice", "week_schedule")):
         return None
     try:
@@ -6056,7 +6056,7 @@ def _resume_challenge(data_dir: Path, state: ProduceState, screen: str) -> str |
 
 def _resume_stopped_lesson(data_dir: Path, state: ProduceState, run_id: str, *, reward: View | None = None) -> bool:
     """Restore map context from the explicitly named last interrupted lesson. Never reuse tap plans."""
-    if not state.idol or Path(run_id).name != run_id:
+    if not exact_idol(state.idol) or Path(run_id).name != run_id:
         return False
     recent = sorted(runs_dir(data_dir).glob("*.json"), key=lambda p: p.stat().st_mtime_ns, reverse=True)
     if not recent or recent[0].stem != run_id:
@@ -6133,7 +6133,7 @@ def _lesson_context(r: Run, state: ProduceState) -> Mapping[str, Any]:
                         state.weeks_to_exam = max(0, state.weeks_to_exam - 1)
         return action
     # A new live run may begin directly on the lesson after a stopped transition.
-    if (state.week != 1 or not state.idol or not state.history
+    if (state.week != 1 or not exact_idol(state.idol) or not state.history
             or state.history[-1].get("screen") != "lesson_or_exam"
             or any(e.get("screen") not in ("unknown", "event_choice") for e in state.history[:-1])):
         return {}
@@ -6991,8 +6991,24 @@ async def produce_play(r: Run) -> str:
         target_preset=target_preset,
     )
     data_dir = _data_dir_for(r)
-    resume_id = str(r.args.get("resume_lesson", "") or "").strip()
-    if resume_id:
+    lesson_id = str(r.args.get("resume_lesson", "") or "").strip()
+    shop_id = str(r.args.get("resume_shop", "") or "").strip()
+    resume_id = lesson_id or shop_id
+    shop_evidence = None
+    if shop_id:
+        from gk.agent import shop_resume
+
+        if lesson_id or not exact_idol(state.idol):
+            return "stopped safely: a shop receipt requires one exact idol card and no lesson request"
+        try:
+            first = await r.scene(lambda v: v.ts >= state.started_at, what="new shop observation")
+            _align_poll_ts(r, first)
+            first_view = await r.scene(lambda v: v.ts > first.ts, what="second independent shop observation")
+            shop_evidence = shop_resume.validate_resume(data_dir, state, shop_id, (first, first_view))
+            state.restored_shop = shop_resume.shop_key(first_view)
+        except (ValueError, OSError, KeyError, IndexError, TypeError, AttributeError) as exc:
+            return f"stopped safely: shop verification failed ({exc})"
+    elif lesson_id:
         first_view = await r.scene(what="verify interrupted lesson")
         first_info = inspect_produce_screen(first_view, guard=guard)
         reward = first_view if first_info.kind == "popup_reward" and "stat_gain" in first_info.cues else None
@@ -7000,6 +7016,18 @@ async def produce_play(r: Run) -> str:
             return "stopped safely: cannot resume a lesson without a live lesson HUD"
         if not _resume_stopped_lesson(data_dir, state, resume_id, reward=reward):
             return "stopped safely: expected the latest stopped lesson for this idol and plan"
+    elif not dry_run and runs_dir(data_dir).is_dir() and any(runs_dir(data_dir).glob("*.json")):
+        # Check an interrupted shop before writing a segment. A failed preflight must never
+        # supersede the real checkpoint or turn into a new Week 1.
+        first_view = await r.scene(what="verify entry screen")
+        opening = inspect_produce_screen(first_view, guard=guard).kind
+        if opening == "consult":
+            return "stopped safely: an interrupted shop requires an explicit receipt"
+        if (not exact_idol(state.idol) and opening in ("lesson_or_exam", "week_schedule", "event_choice")
+                and any(not f.name.startswith(".") for f in runs_dir(data_dir).glob("*.json"))):
+            return "stopped safely: direct continuation requires an exact idol card"
+    else:
+        first_view = None
     run_file = save_run(data_dir, state)
     await _emit_produce_live(r, state, active=True, step=0)
     await r.step(
@@ -7022,7 +7050,7 @@ async def produce_play(r: Run) -> str:
 
     try:
         for step_idx in range(1, max_steps + 1):
-            v = first_view if resume_id and step_idx == 1 else await r.scene(what="produce screen")
+            v = first_view if step_idx == 1 and first_view is not None else await r.scene(what="produce screen")
             sig = _scene_signature(v)
             if dry_run and prev_sig is not None and sig == prev_sig:
                 state.status = "dry_run_done"
@@ -7053,6 +7081,10 @@ async def produce_play(r: Run) -> str:
                     await r.step(f"Challenge counters from {source}: {state.challenge_triggers}")
             report = await _scout_live_scene(r, v, state, deals, guard)
             screen = report["screen"]
+            if screen == "setup_wizard" and (report.get("parsed") or {}).get("detected_card_id"):
+                resolved = exact_idol(state.idol)
+                if resolved and resolved.id == report["parsed"]["detected_card_id"]:
+                    r.args["idol"] = state.idol
             if resume_id and screen in ("lobby", "scenario_select", "setup_wizard"):
                 # A transient title during the fade out of PERFECT can look like scenario selection.
                 if screen == "scenario_select" and no_tap_streak < 2:
@@ -7081,8 +7113,10 @@ async def produce_play(r: Run) -> str:
 
             if screen == "consult" and (training := report["parsed"].get("training")):
                 event["training"] = training
-            if resume_id and step_idx == 1:
-                event["resume_lesson"] = resume_id
+            if lesson_id and step_idx == 1:
+                event["resume_lesson"] = lesson_id
+            if shop_id and step_idx == 1:
+                event["resume_shop"] = {"receipt": shop_id, "sources": shop_evidence["sources"]}
             if screen == "card_pick":
                 event["offer_deck"] = list(state.deck)
                 event["rerolls_left"] = report["parsed"].get("rerolls_left")
@@ -7795,6 +7829,7 @@ def procedures(make, param) -> list:
                 param("max_steps", "Maximum state-machine steps", "200"),
                 param("deals", "Coupled deals for card/drink ranking", "16", ("8", "16", "32")),
                 param("think", "Battle search seconds per play", "1", ("0.5", "1", "2")),
+                param("resume_shop", "Verify a saved shop receipt in produce/reviews (optional)", ""),
                 param("resume_lesson", "Continue the latest interrupted lesson by exact run ID (optional)", ""),
                 param("target_preset", "The one formation it edits", "20", ("20",)),
                 param("loadout", "Slot 20: auto ($GK_DATA/produce/loadout.json), a report path, or keep",
