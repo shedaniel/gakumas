@@ -99,7 +99,16 @@ class Mirror:
         mults = turn_mults(st)
         types = [t if t in TYPES else "" for t in st["turns"]]
         self.known = dict(st["mults"])
-        self.s = s = sim.new_state(deck, mults, int(config.get("stamina") or 30), self.rng, lib=lib, start=False)
+        lesson = bool(config.get("is_lesson"))
+        self.s = s = sim.new_state(
+            deck, mults, int(config.get("stamina") or 30), self.rng, lib=lib, start=False,
+            max_stamina=int(config.get("max_stamina") or 0) or None, is_lesson=lesson,
+            clear_score=config.get("clear_score") if lesson else None,
+            perfect_score=config.get("perfect_score") if lesson else None,
+            drinks=[sim.load_drinks().get(name) for name in config.get("drinks") or ()],
+        )
+        if config.get("battle_utility"):
+            sim.set_battle_utility(s, config["battle_utility"])
         s.deck, s.hand = list(range(len(deck))), []
         s.turn = first_turn
         events, items, _ = stage_rules(config)
@@ -242,6 +251,11 @@ class Mirror:
             s.plays_left = 1 + (st["スキルカード使用数追加"].get("n") or 0)
 
 
+def _hp_ceiling(rows: list[dict], config: dict) -> int:
+    return max(int(config.get("max_stamina") or config.get("stamina") or 30),
+               rows[0]["hud"].get("hp") or 0 if rows else 0)
+
+
 def clean(rows: list[dict], max_hp: int) -> None:
     """Drop HUD reads that cannot be right: a score off the longest non-decreasing run of scores (a score
     never drops, so a misread digit shows up as a dip or a spike), 体力 above the maximum."""
@@ -296,7 +310,8 @@ def played(row: dict, nxt: dict | None) -> str | None:
     mis = misplay(row, nxt)
     if mis:
         return mis["played"]
-    if p == "SKIP" or nxt is None or nxt["turn"] != row["turn"]:
+    # A confirmed drink normally leaves the same cards in the same turn.
+    if p == "SKIP" or (p or "").startswith("drink:") or nxt is None or nxt["turn"] != row["turn"]:
         return p
     if collections.Counter(nxt["hand"])[p] < collections.Counter(row["hand"])[p]:
         return p
@@ -638,7 +653,8 @@ def run(rows: list[dict], config: dict, skips: dict[tuple[int, str], str] | None
     else:
         m = Mirror(config, 0)
         s = m.s
-        s.stamina = s.max_stamina = int(config.get("stamina") or 30)
+        s.stamina = int(config.get("stamina") or 30)
+        s.max_stamina = max(s.stamina, int(config.get("max_stamina") or s.stamina))
         m.observe_turn(rows[0], 1)
         sim.begin(s, m.rng)
         s.deck += s.hand
@@ -647,6 +663,11 @@ def run(rows: list[dict], config: dict, skips: dict[tuple[int, str], str] | None
     for i, row in enumerate(rows):
         nxt = rows[i + 1] if i + 1 < len(rows) else None
         while row["turn"] > s.turn:
+            if s.done:
+                # A simulated perfect can precede a real trace row. Resume from
+                # that row’s HUD without repeating the already-ended turn.
+                s.turn = row["turn"]
+                break
             m.observe_turn(row, s.turn + 1)
             before = s.score
             m.end_turn()
@@ -675,7 +696,15 @@ def run(rows: list[dict], config: dict, skips: dict[tuple[int, str], str] | None
             if p and p not in [s.cards[x].name for x in hand]:
                 hand = m.sync_hand(row["hand"] + [p])
         act = None
-        if p:
+        if p and p.startswith("drink:"):
+            # Newer rows record slots immediately before the verified spend.
+            # A recovered inventory can differ from the original opening.
+            if isinstance(row.get("drink_slots"), list):
+                s.drinks = [sim.load_drinks().get(n) for n in row["drink_slots"]]
+            slot = row.get("drink_slot")
+            act = next((sim.drink_action(k) for k, d in enumerate(s.drinks)
+                        if (slot is None or slot == k) and d and d.name == p.removeprefix("drink:")), None)
+        elif p:
             act = sim.REST if p == "SKIP" else in_hand(s, hand, p)
         ev = dict(turn=row["turn"], at="play", row=i, card=p if act is not None else None, meant=row["play"],
                   ok=False, gain=0, engine=s.score, hud_next=nxt["hud"].get("score") if nxt else None)
@@ -687,15 +716,25 @@ def run(rows: list[dict], config: dict, skips: dict[tuple[int, str], str] | None
             out.append(ev)
             continue
         if think and len(sim.legal_actions(s)) > 1:
-            stats = search.evaluate(s.copy(), think, rng=random.Random(row["turn"] * 100 + i), workers=2)
-            name = lambda x: "SKIP" if x == sim.REST else s.cards[x].name  # noqa: E731
-            ranked = sorted(stats.items(), key=lambda kv: -kv[1][0])
+            objective = config.get("objective")
+            stats = search.evaluate(s.copy(), think, rng=random.Random(row["turn"] * 100 + i), workers=2,
+                                    objective=objective, target=config.get("target") if objective == "target" else None)
+
+            def name(x):
+                if sim.is_drink_action(x):
+                    return "drink:" + s.drinks[sim.drink_slot(x)].name
+                return "SKIP" if x == sim.REST else s.cards[x].name
+            ranked = sorted(stats.items(), key=lambda kv: -stats.value.get(kv[0], kv[1][0]))
             real = next((v[0] for x, v in stats.items() if x == act or name(x) == p), None)
             out.append(dict(at="search", best=name(ranked[0][0]), best_mean=ranked[0][1][0], real=real,
                             ranked=[(name(x), round(v[0])) for x, v in ranked[:4]]))
         before = s.score
-        ev["ok"] = act == sim.REST or sim.playable(s, act)
-        ev["card"] = "SKIP" if act == sim.REST else s.cards[act].name
+        if sim.is_drink_action(act):
+            ev["ok"] = act in sim.legal_actions(s)
+            ev["card"] = p
+        else:
+            ev["ok"] = act == sim.REST or sim.playable(s, act)
+            ev["card"] = "SKIP" if act == sim.REST else s.cards[act].name
         s.forced = ev["forced"] = answers(row, nxt)
         sim.apply(s, act, m.rng)
         s.forced = ()
@@ -747,7 +786,7 @@ def replay(rows: list[dict], config: dict, marks: list[dict] = ()) -> dict:
     engine score and the game's result when the trace has a final mark (`marks`, read_file)."""
     rows = copy.deepcopy(rows)
     raw_scores = [r["hud"].get("score") for r in rows]
-    clean(rows, max(int(config.get("stamina") or 30), max((r["hud"].get("hp") or 0 for r in rows[:1]), default=0)))
+    clean(rows, _hp_ceiling(rows, config))
     stage = stage_turns(config)
     items = stage_items(config)
     _, entries = catalogue()
@@ -767,7 +806,8 @@ def replay(rows: list[dict], config: dict, marks: list[dict] = ()) -> dict:
         v.update(id=None, seed=None, turn_over=False, log=[], can_undo=False, timeline=[], projection=None)
         views[i] = {"view": v, "before": _snap(s), "ranking": _ranking(s, s.hand, rows[i].get("ranked")),
                     "played": None if act is None else ("skip" if act == sim.REST else act),
-                    "icon": None if act in (None, sim.REST) else icon_url(entries.get(s.cards[act].name))}
+                    "icon": None if act in (None, sim.REST) or sim.is_drink_action(act)
+                    else icon_url(entries.get(s.cards[act].name))}
 
     events = run(rows, config, on_play=on_play)
     starts = {e["row"]: e for e in events if e["at"] == "start"}
@@ -876,7 +916,7 @@ def resume_state(rows: list[dict], config: dict) -> tuple[sim.State, random.Rand
     answers). For a battle resumed in this trace: the state the status list cannot show (delayed effects,
     「以降…」 triggers, once-per-battle uses, the piles) comes back from the plays. `config` is compiled."""
     rows = copy.deepcopy(rows)
-    clean(rows, max(int(config.get("stamina") or 30), max((r["hud"].get("hp") or 0 for r in rows[:1]), default=0)))
+    clean(rows, _hp_ceiling(rows, config))
     ev = run(rows, config, upto=len(rows), follow=True)[-1]
     return ev["state"], ev["rng"]
 
@@ -884,7 +924,7 @@ def resume_state(rows: list[dict], config: dict) -> tuple[sim.State, random.Rand
 def state_at(rows: list[dict], config: dict, step: int) -> tuple[sim.State, random.Random]:
     """The engine's state at row `step` before its play (hand synced), for an emulator session."""
     rows = copy.deepcopy(rows)
-    clean(rows, max(int(config.get("stamina") or 30), max((r["hud"].get("hp") or 0 for r in rows[:1]), default=0)))
+    clean(rows, _hp_ceiling(rows, config))
     ev = run(rows, config, upto=step)[-1]
     if ev.get("at") != "stop":
         raise IndexError(step)

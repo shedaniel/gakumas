@@ -1725,6 +1725,7 @@ def read_battle_drinks(
     *,
     zukan_root: Path | None = None,
     threshold: float = _DRINK_MATCH_MIN,
+    held_row: bool = False,
 ) -> list[tuple[int, str, tuple[int, int]]]:
     """Read held P-drinks on the live battle screen as `[(slot_idx, drink_name, (px, py)), ...]`.
 
@@ -1770,6 +1771,11 @@ def read_battle_drinks(
     if not templates:
         return []
     frame = cv2.resize(frame_or_scene, (W, H), interpolation=cv2.INTER_AREA)
+    # A shop or inventory can show other drinks anywhere. Only the visible toolbar
+    # can supply current inventory for campaign recovery or a resumed battle.
+    bag = pile_scan.inventory_button(frame) if held_row else None
+    if held_row and not bag:
+        return []
     contours, _ = cv2.findContours(cv2.Canny(frame, 35, 95), cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
     anchors: list[tuple[int, int]] = []
     half = _DRINK_MATCH_SIZE // 2
@@ -1777,6 +1783,8 @@ def read_battle_drinks(
         if not (0.8 * _DRINK_MATCH_SIZE <= min(w, h) <= max(w, h) <= 1.15 * _DRINK_MATCH_SIZE):
             continue
         cx, cy = x + w // 2, y + h // 2
+        if bag and (cx + half >= bag[0] or abs(cy - bag[1]) > half):
+            continue
         if not any(abs(cx - ax) <= _DRINK_SEARCH_DX and abs(cy - ay) <= _DRINK_SEARCH_DY for ax, ay in anchors):
             anchors.append((cx, cy))
     mask = _drink_circle_mask()
@@ -2238,6 +2246,8 @@ async def resume_from_trace(r: Run, m: Mirror, config: dict, now: int, hud: dict
             note = "the trace has a final mark (a finished battle): not replayed"
         else:
             cfg = traces.compiled(json.loads(snap.read_text())) if snap.is_file() else config
+            if config.get("max_stamina") and not cfg.get("max_stamina"):
+                cfg = dict(cfg, max_stamina=config["max_stamina"])
             n = resume_mirror(m, rows, cfg, now, hud.get("turns_left"))
             if rows and not n:
                 note = (f"the trace starts at turn {rows[0]['turn']} ({rows[0].get('turns_left')} left), "
@@ -2247,6 +2257,10 @@ async def resume_from_trace(r: Run, m: Mirror, config: dict, now: int, hud: dict
     except Exception as e:  # never stops the battle: the mirror stays as read
         m.s, n = read, 0
         note = f"replay failed: {type(e).__name__}: {e}"
+    # The trace rebuilds delayed effects but its opening inventory can already have
+    # been spent. Only the current frame supplies remaining drinks after a replay.
+    if n and "drinks" in config:
+        m.s.drinks = resolve_drinks(hud.get("held_drinks") or [])
     if n and hud.get("score") is not None:
         # the score as read, as a fresh mirror takes it on the first read (play_battle keeps a mirror score
         # more than 10% above the HUD's, and the replay can be off by more: a misplay, a turn not traced)
@@ -3861,9 +3875,10 @@ async def play_battle(
         live_drinks: list[tuple[int, str, tuple[int, int]]] = []
         if hud.get("frame") is not None:
             live_drinks = read_battle_drinks(
-                hud["frame"],
-                zukan_root=r.service.cfg.data / "zukan",
+                hud["frame"], zukan_root=r.service.cfg.data / "zukan", held_row=True,
             )
+            if live_drinks:
+                hud["held_drinks"] = [name for _, name, _ in live_drinks]
         if not live_drinks and getattr(r.service, "view", None) is not None:
             live_drinks = read_battle_drinks(r.service.view)
         if not live_drinks and not drinks and hasattr(r, "_scene"):
@@ -3964,6 +3979,10 @@ async def play_battle(
         )
         if cur_trace and same_stage and same_key:
             r.road_trace = resumed = cur_trace
+            if drinks is not None:
+                # The previous scene may predate the last use. A replay cannot
+                # treat a missing toolbar read as evidence of an unspent item.
+                drinks = list(hud.get("held_drinks") or [])
     setup = getattr(r, "road_setup_events", None)
     setup = setup[1] if setup and setup[0] == getattr(r, "road_stage", None) else {}
     events, notes = merge_setup_events(events, setup, now)
@@ -4039,6 +4058,9 @@ async def play_battle(
         await r.step("objective target: no target yet (no result of this stage seen), searching for the mean", "warn")
         objective = "mean"
     goal = target if objective == "target" else None
+    config["objective"] = objective
+    if battle_spec and battle_spec.get("max_stamina"):
+        config["max_stamina"] = max(int(hp or 0), int(battle_spec["max_stamina"]))
     if is_lesson:
         config["is_lesson"] = True
         if clear_score is not None:
@@ -4087,6 +4109,8 @@ async def play_battle(
     utility = battle_spec.get("battle_utility") if isinstance(battle_spec, dict) else None
     if isinstance(utility, dict):  # produce: week-aware terminal utility (docs/architecture.md, BattleUtility)
         sim.set_battle_utility(m.s, utility)
+        config["battle_utility"] = dict(utility)
+        save_stage(r, {"battle_utility": config["battle_utility"]})
         drink_value = utility.get("drink_values", utility.get("drink_weight", 0))
         await r.step(
             f"battle utility {utility.get('kind')}: hp {float(utility.get('hp_weight') or 0):.1f}/HP, "
@@ -4443,6 +4467,8 @@ async def play_battle(
                       "statuses": st if fresh_status else None, "hand": [n for n, _ in hand],
                       "hand_count": hud.get("hand_count", len(hand)), "hand_partial": bool(hud.get("hand_partial")),
                       "play": drink_label,
+                      "drink_slot": sim.drink_slot(a),
+                      "drink_slots": [d.name if d else None for d in pre_state.drinks],
                       "ranked": trace_ranked(pre_state, ranked, spread),
                       "prev_landed": prev_landed,
                       "best_final": round(max(finals)) if finals else None, "target": target,

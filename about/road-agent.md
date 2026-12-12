@@ -40,6 +40,7 @@ Three timing and reliability passes cut wasted wall-clock time without weakening
 - **Search-ahead (`ahead.py`):** Starts searching the next turn/play on the predicted state while the game finishes its play animation and HUD settle, keeping the result whenever the live read matches.
 - **Pipelined popups & concurrent reads:** Overlaps OCR with scrolling on status/schedule/deck popups, runs the `SELECT` check in parallel with search, and starts choice-point races the moment a card is tapped.
 - **Fast status sync & misplay protection:** Reads the multi-page status list only on event turns, every 4 turns, or when HUD numbers diverge from the mirror; verifies a selected card's detail-panel title before the second tap so neighbor misplays don't happen; and replays the battle's JSONL trace on resume so hidden `以降` triggers and delayed effects survive a game restart.
+- **Resuming lessons and exams.** Replay remembers the original lesson targets and how the solver valued the outcome. It reconstructs the effects of past actions once, then uses the visible drink inventory for the next decision. Two saved Week 7 and Week 9 screens exposed a gap where OCR missed every drink even though the bottles were visible. The controller now checks their artwork on the inventory row before planning.
 
 **Live Stage-24 gains & fidelity:**
 

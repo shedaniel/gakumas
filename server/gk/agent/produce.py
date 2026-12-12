@@ -1939,6 +1939,32 @@ def sync_bottom_bar_drinks(state: ProduceState, scene: Any) -> list[str]:
     return list(state.drinks)
 
 
+async def _recover_visible_drinks(r: Run, state: ProduceState, view: View, *, battle: bool = False) -> None:
+    """Fill a missing or partial map inventory using current toolbar art before planning."""
+    data = getattr(getattr(getattr(r, "service", None), "cfg", None), "data", None)
+    if data is None or not hasattr(r, "frame") or view.dialog:
+        return
+    if not battle:
+        texts = [norm(e.text) for e in view.elements]
+        if (not any("審査基準" in t or "審查基準" in t for t in texts)
+                or not any(re.fullmatch(r"\d{1,2}/\d{1,2}", t) for t in texts)):
+            return
+    if len(state.drinks) >= produce_pick.DEFAULT_MAX_DRINK_SLOTS and not battle:
+        return
+    try:
+        frame = await r.frame()
+    except (OSError, TimeoutError):
+        return
+    if not hasattr(frame, "shape"):
+        return
+    icons = road.read_battle_drinks(frame, zukan_root=data / "zukan", held_row=True)
+    names = [name for _, name, _ in icons]
+    # An incomplete map read must not throw away an already known drink.
+    # Battle replay independently reads what remains after any consumption.
+    if names and len(names) >= len(state.drinks):
+        state.drinks = names
+
+
 # ───────────────────────────── produce state & persistence ─────────────────────────────
 
 @dataclass
@@ -3631,6 +3657,7 @@ async def _schedule_sp_view(r: Run, v: View) -> View:
 
 
 async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, guard: ProduceGuard) -> dict[str, Any]:
+    await _recover_visible_drinks(r, state, v)
     await _verify_growth(r, v, state)
     report = scout_scene(await _schedule_sp_view(r, v), state, deals=deals, guard=guard)
     previous, state.pending_delete = state.pending_delete, None
@@ -6308,6 +6335,7 @@ async def _run_battle_handoff(
     """
     if view is not None:
         sync_bottom_bar_drinks(state, view)
+        await _recover_visible_drinks(r, state, view, battle=True)
     inferred_lesson, parsed_clear, parsed_perfect = _parse_battle_mode(view, state)
     eff_lesson = inferred_lesson if is_lesson is None else bool(is_lesson)
     eff_clear = parsed_clear if clear_score is None else clear_score

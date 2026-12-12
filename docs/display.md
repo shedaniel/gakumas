@@ -312,6 +312,8 @@ In W7 Dance, the third menu bar on a held 演出計画 frame had 76 bright pixel
 
 The orange floor and SELECT marker joined into a single shape on Dance turns 4 and 6. On turn 6 the merged 102 × 49 region failed the shape check. A second HSV range of (9,140,230) to (24,255,255) separated a 62 × 37 marker, six pixels from its OCR centre. A broader first pass remains useful for darker scenes. Applying the same shape checks to both masks rejects the short orange strip seen near a neighbouring card on turn 3.
 
+W7 and W9 map scenes returned zero drink tiles despite visible icons. Matching the row immediately left of the detected inventory controls gave 初星水 on W7 and 初星水 plus 初星ホエイプロテイン on W9. On the W7 inventory popup a full-frame drink match falsely returned 初星黒酢. The toolbar requirement rejects that candidate. A partial map read cannot erase other known slots.
+
 A W7 hand crop grouped two labels and a cost inside a narrower control. Its first computed segment ran backwards by 113 pixels. This reversed the hand order and put the right card beyond its visible edge. Returning the measured raw labels recovered centres at 190 and 352, close to the measured strip centres at 188.5 and 351.5. The same repair corrected another capture with a negative width of 52 pixels.
 
 W7 map OCR read the small SP badge above Vocal as 金. Looking for that text by itself would confuse unrelated labels. The badge’s white border, blue-purple upper half and pink lower half distinguish it from ordinary tile art. The same map placed 21.4% in a tall icon box and the other percentages in short text boxes. Their bounding boxes overlap within each row even though their centres differ.
