@@ -3474,6 +3474,50 @@ def _card_offer_decision(
     return ranked, d
 
 
+def _schedule_tile_centre(frame: Any, badge: El) -> list[float] | None:
+    """Resolve the rectangular picture inside the selected schedule tile above its badge."""
+    import cv2
+
+    height, width = frame.shape[:2]
+    bx, by = badge.centre
+    bw, bh = badge.box[2:]
+    if bw <= 0 or bh <= 0:
+        return None
+    # Look for the enclosed illustration in the tile's white frame. Its width and gap
+    # to the badge scale with that badge, even when the OCR misses the tile's title.
+    white = cv2.inRange(frame, (220, 220, 220), (255, 255, 255))
+    matches = []
+    for contour in cv2.findContours(white, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)[0]:
+        x, y, w, h = cv2.boundingRect(contour)
+        if not (1.0 <= w / h <= 1.3 and bw <= w / width <= 2.25 * bw):
+            continue
+        if not (x <= bx * width <= x + w and 0 <= by - (y + h) / height <= 3 * bh):
+            continue
+        if cv2.contourArea(contour) >= 0.9 * w * h:
+            matches.append([(x + w / 2) / width, (y + h / 2) / height])
+    return matches[0] if len(matches) == 1 else None
+
+
+def _schedule_badge(v: View) -> El | None:
+    badges = [e for e in v.elements if _clean(e.text) in ("SELECT", "SELEC", "選択中")
+              and e.centre[1] >= 0.72]
+    return badges[0] if len(badges) == 1 else None
+
+
+async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, guard: ProduceGuard) -> dict[str, Any]:
+    report = scout_scene(v, state, deals=deals, guard=guard)
+    if (report["recommendation"] or {}).get("kind") != "locate_selected":
+        return report
+    badge = _schedule_badge(v)
+    if badge is not None and hasattr(r, "frame"):
+        centre = _schedule_tile_centre(await r.frame(), badge)
+        if centre is not None:
+            report["recommendation"]["kind"] = "confirm_selected"
+            report["planned_tap"] = {"label": badge.text, "point": centre,
+                                     "reason": "confirm schedule action on detected tile above SELECT"}
+    return report
+
+
 def scout_scene(
     scene: Any,
     state: ProduceState | None = None,
@@ -3546,17 +3590,19 @@ def scout_scene(
             return result
         # If a schedule tile is already highlighted (`SELECT`/`SELEC`/`選択中` badge below it or
         # `state == "selected"`), confirm with 2nd tap without re-ranking against flickered stats.
-        selec_el = next(
-            (e for e in v.elements if _clean(e.text) in ("SELECT", "SELEC", "選択中") and e.centre[1] >= 0.72),
-            None,
-        )
+        selec_el = _schedule_badge(v)
         if selec_el is not None:
             if st.last_week_pick is not None and st.last_week_pick.get("week") == st.week:
                 st.note_rest(st.last_week_pick.get("kind"))
             st.last_week_pick = None
-            pt = [round(selec_el.centre[0], 4), round(max(0.60, selec_el.centre[1] - 0.08), 4)]
-            result["recommendation"] = {"kind": "confirm_selected", "reason": "confirm already-selected schedule tile"}
-            result["planned_tap"] = {"label": "SELECT", "point": pt, "reason": "confirm schedule action (2nd tap)"}
+            selected = [o for o in ws.options if o.el.box[0] <= selec_el.centre[0] <= o.el.box[0] + o.el.box[2]
+                        and o.el.centre[1] <= selec_el.centre[1]]
+            if len(selected) == 1:
+                result["recommendation"] = {"kind": "confirm_selected", "reason": "confirm already-selected schedule tile"}
+                result["planned_tap"] = {"label": selected[0].label, "point": list(selected[0].point),
+                                         "reason": "confirm schedule action (2nd tap)"}
+            else:
+                result["recommendation"] = {"kind": "locate_selected", "reason": "locate tile above SELECT"}
             return result
         selected_opt = next((o for o in ws.options if o.kind != "exam" and o.el.state == "selected"), None)
         if selected_opt is not None:
@@ -6463,7 +6509,7 @@ async def produce_scout(r: Run) -> str:
     state = ProduceState(run_id="scout", idol=idol, plan=plan, dry_run=True)
 
     v = await r.scene(what="current screen for produce-scout")
-    report = scout_scene(v, state, deals=deals, guard=guard)
+    report = await _scout_live_scene(r, v, state, deals, guard)
     screen = report["screen"]
     danger = report["screen_info"]["danger"]
 
@@ -6680,7 +6726,7 @@ async def produce_play(r: Run) -> str:
                     data_dir=data_dir,
                 )
 
-            report = scout_scene(v, state, deals=deals, guard=guard)
+            report = await _scout_live_scene(r, v, state, deals, guard)
             screen = report["screen"]
             steps_taken += 1
 

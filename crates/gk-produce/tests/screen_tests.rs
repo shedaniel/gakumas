@@ -2735,3 +2735,17 @@ fn card_offers_reads_rerolls_left_near_reroll_button_only() {
     let dim = parse_card_offers(&base(vec![], "dim"), &cat);
     assert_eq!(dim.rerolls_left, Some(0));
 }
+
+#[test]
+fn class_preview_without_title_or_select_keeps_week_context() {
+    // Live 20261212-101537 W2, with both 授業 and the glowing SELECT unreadable.
+    let items = [
+        el("button", "中間まで 8週", 0.044, 0.019, 0.224, 0.093),
+        el("button", "主に体カを消費しパラメータを獲得します。 選択肢により様々な効果が発生します。",
+           0.2, 0.626, 0.602, 0.056),
+        el("text", "36/36", 0.409, 0.038, 0.194, 0.032),
+    ];
+    let info = inspect_produce_screen(&items, &sample_catalog(), InspectOptions::default());
+    assert_eq!(info.kind, ScreenKind::WeekSchedule);
+    assert!(parse_week_status(&items, 18, 10).options.is_empty());
+}

@@ -287,3 +287,7 @@ On 2026-12-12, a stopped download after W12 SELECT led the new run to call the l
 ## P-drink location and confirmation
 
 The drink row moves between X11 and Android and compacts after a drink is used. Reusing a slot location can select a different drink. Testing the contour detector against four saved X11 lesson frames and one Android lesson frame found both held drinks in each. The Android midterm detail modal obscured the row. The modal itself shows the selected name and 使う or キャンセル, so read those labels before confirming.
+
+### Selected 授業 title flicker (2026-12-12)
+
+In Agitato W2 the highlight sometimes erased both 授業 and SELECT from OCR. The only central button left was the explanatory bubble containing を消費 and 選択肢. Its classification as an event choice triggered a blind-confirm guard block. Keeping the schedule context and waiting for SELECT allowed the live run to resume. At 19:24:27 the controller found the white frame enclosing the tile picture above SELECT even though the label was missing. Tapping that picture advanced the existing selection.

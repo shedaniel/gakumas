@@ -4337,7 +4337,15 @@ pub fn inspect_produce_screen(
         || find_week_num_re(&joined).is_some()
         || joined.contains("中間まで")
         || joined.contains("最終まで");
+    // An active 授業 tile can lose both its title and SELECT during the glow.
+    // Its explanatory bubble is styled as a button and includes 選択肢 and を消費.
+    // Keep the schedule context and wait for a readable control.
+    let class_preview = has_week_counter
+        && joined.contains("選択肢により様々な効果")
+        && joined.contains("パラメータを獲得")
+        && !items.iter().any(|e| e.kind == "dialog" || is_fast_forward_item(e));
     let has_schedule_prompt = joined.contains("行動を選択")
+        || class_preview
         || (has_week_counter
             && items.iter().any(|e| {
                 matches!(clean_text(&e.text).as_str(), "SELECT" | "SELEC") && e.centre()[1] >= 0.75
