@@ -63,6 +63,7 @@ Read any component on its own—each page explains what it does, how it works, a
 | [Agitato card screening](agitato-offer-check.md) | How often short rankings lose strong W15 and W16 offers, and which choices held up under turn search. |
 | [Adaptive card screening](agitato-adaptive.md) | Whether extra deals on close offers improve consistency or the chance of SS+ at a comparable cost. |
 | [Agitato criteria and turn order](agitato-criteria.md) | Idol-specific exam weights, the Dance shortfall and paired week 16 choices. |
+| [Support level priorities](agitato-support-levels.md) | Current star limits, EXP gaps and tradeoffs for the owned Agitato support cards. |
 | [Agitato search comparison](agitato-search.md) | What changes when the same deals use the fast policy or search. |
 | [手毬 video ledger](hajime-video-ledger.md) | All 18 weeks of 愛幸P’s 23,565 run, with timestamps, lesson rewards and growth sources. |
 | [Agitato memory review](agitato-memory-review.md) | Which of 177 memories can help before W10 and what each choice displaces in the final. |
