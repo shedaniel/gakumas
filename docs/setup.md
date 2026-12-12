@@ -212,6 +212,17 @@ GK_PY_SO="$PWD/target/produce-review/release/libgk_py.so" GK_DATA="$PWD/data" se
 target/produce-review/release/produce_sim --preset agitato-live --runs 1 --seed 42 --workers 1 --trace --midterm-item 'ガラスはつみ（橙）'
 ```
 
+**Matched midterm reward comparison.** From the repo root, load the same dated masterdata including supports, memories and customs. The Rust example uses the five verified support IDs, the recorded Challenge trio, model `q_v2.npz`, 32 deals, 48 lesson rollouts and 128 exam rollouts. Its first argument is the shared seed. The output is one JSON record per complete simulation. A failed midterm ends the comparison early. The summary also accepts a JSONL path instead of standard input.
+
+```sh
+CARGO_TARGET_DIR=target/produce-review cargo build --locked --release -j 1 -p gk-produce --example agitato_pair
+GK_DATA="$PWD/data" nice -n 15 target/produce-review/release/examples/agitato_pair 12080000 | server/.venv/bin/python tools/exam/agitato_pair.py
+```
+
+This replays a formation estimate. See [deck review](../about/produce-deck-review.md) for the unknown slots and assumptions. `produce_deck_review.py --policy` also checks that observed Challenge trigger counts reproduce 16 paired deals with explicit exam bonuses.
+
+**W10 controls.** Save the example's seed 12080000 JSONL as `/tmp/agitato-12080000.jsonl` and restore `$GK_DATA/road/traces/*Agitato*1797066028.{jsonl,config.json}` from the same local archive. These capture the midterm despite the filename. Run `GK_DATA="$PWD/data" server/.venv/bin/python tools/exam/agitato_midterm.py /tmp/agitato-12080000.jsonl` for 192 paired deals at seed 12090000. The script also accepts `--seed N --deals N`. For a passing midterm comparison repeat the example with seed 12080001.
+
 **Taps do nothing and the frame never changes** (two grabs pixel-identical, the game still using CPU): look at `journalctl --user -u gk-perception -u gk-gamehost`. If both log `keepalive ping timeout` and reconnect to the gateway bus every ~40 s, the gateway's websockets are stuck while its HTTP still answers. Seen once on 2026-12-08, right after a console stream closed with "no acks for 20 s". `systemctl --user restart gk-gateway` fixes it (it took ~90 s to stop; the game is unaffected). The cause is not found yet.
 
 The game's first run downloads assets on the title screen ("セットアップ中") and again after the first tap ("データダウンロード中"). Do not restart it during those downloads.

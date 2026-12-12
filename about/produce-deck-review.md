@@ -78,3 +78,21 @@ When the current deck is developed enough to simulate directly and the final is 
 With the earlier 20-card W12 snapshot under the same final conditions, taking バズワード beat both actual W13 alternatives on 512 fresh deals. 覚醒 lost 5,413 (−9,792 to −1,035) and 軽い足取り lost 6,894 (−10,627 to −3,161). Removing 国民的アイドル cost 7,051. This stress test freezes an earlier deck through the final and omits subsequent growth.
 
 The held-out swap to 静かな意志 hit 182,267 on 224 of 768 deals versus 205 with バズワード, and 390,000 on 13 versus 9. No variant reached the **1,155,000** needed for SSS+ at 4,711 pre-final stats, the actual midterm score and first place without cap loss. At 5,200 pre-final stats the same formula requires 541,000. These comparisons measure final-deck sensitivity. They do not isolate a whole-run policy improvement. The original W16 decision lacks a complete deck snapshot. Reconstructing the final cards and restoring observed bonuses can itself change which card wins.
+
+## Where the pre-midterm simulations diverge
+
+The [matched example and W10 controls](../docs/setup.md) use the five named supports at their observed levels and limit breaks, the three equipped Challenge items, 45 max HP, 110 P, 140 Vo and 323 Vi. The W1 Da reading exceeded the cap, so the simulation uses its five-support estimate. There is no rental or memory enchant. Card proxies from observed hands are 存在感+ at the start, then 至高のエンタメ+, シュプレヒコール+ and 国民的アイドル+ after midterm. The exact memory identities, upgrades and timing are unknown. The simulator uses its default starting drink, schedule policy and new random offers. The example uses 32 deals per pick, 48 lesson rollouts and 128 exam rollouts.
+
+Seed 12080000 reached the same broad weekly action types through W10 and then failed fourth at 7,386. Its first opponent scored 23,235, close to the recorded 23,768. The model entered with **37 current / 45 max** HP. The midterm calculation reproduced the observed multipliers exactly from 588 / 458 / 895 (11.75 / 11.99 / 20.40). Model stats of 333 / 297 / 1,101 gave 7.35 / 7.98 / 20.10. Seed 12080001 won its midterm at 55,537 and reached 359,447 in second for 18,469 (SS+) with ガラスはつみ（橙）. Only 18 of its 21 cards were R+, leaving two basics active. These are two individual trajectories, unsuitable for estimating a rank rate.
+
+The W10 control uses the ten-turn capture, its observed 7 Focus and 12% score boost, and 192 new paired deals with the fast policy starting at seed 12090000. The recorded input mean was **54,769** (10th / 50th / 90th percentiles 30,550 / 53,656 / 79,094). The actual 74,393 was exceeded or equalled on 27 deals. Each row changes just one input to the first simulation's value and keeps the recorded passive effects.
+
+| Changed input | Mean difference | Approximate paired 95% interval |
+|---|---:|---:|
+| Deck | −30,515 | −33,794 to −27,237 |
+| Stats | −8,072 | −9,829 to −6,315 |
+| Current HP | +323 | −878 to +1,524 |
+| Turn order | +572 | −801 to +1,945 |
+| Drinks | +11,799 | +8,582 to +15,017 |
+
+Changing all five inputs gave 21,499. Restoring just the deck gave 57,638. Against that 21,499 baseline, adding 魅惑のパフォーマンス+ gave +17,393 (14,465 to 20,321). Replacing 思考の基本 with it gave +22,366 (19,536 to 25,196). Two 静かな意志 copies replacing two basics lost 4,065. These exploratory changes test composition, with no assumption that the game offered a free replacement. The live W2 offer included 魅惑のパフォーマンス and the player upgraded it before the midterm. The failed seed never received that offer. The December 12 inventory's matching memory #46 grants the card only after the midterm. Measuring access to early offers is the next step.

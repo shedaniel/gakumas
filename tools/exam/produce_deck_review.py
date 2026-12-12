@@ -78,6 +78,20 @@ def policy_replay(deck: list[str], stage: dict, deals: int, seed: int) -> None:
     """
     mod, lib = _rust.load(), _rust.library()
     model = _rust.resolve_policy_model(DATA / "models/q_v2.npz")
+    # Check the desktop bridge against the explicit +8 Focus, +15% boost
+    # observed in the first turn instead of trusting reset resume counters.
+    expanded = dict(stage, deck=deck)
+    counted = deepcopy(expanded)
+    counted["rules"]["items"].pop()
+    counted["challenge_items"] = ["メイクアップミラー", "はつぼし手鏡（紫）", "初星名刺ケース（橙）"]
+    counted["challenge_triggers"] = {"school_end": 3, "every3": 5, "cards_acquired": 15}
+    parity = [
+        mod.produce_eval_deck(lib, json.dumps(spec), deals=16, seed0=5000, workers=1, model=model)["scores"]
+        for spec in (expanded, counted)
+    ]
+    if parity[0] != parity[1]:
+        raise ValueError("Challenge counters disagree with observed exam effects. Rebuild gk-py and verify the rules.")
+    print("Challenge counters reproduced all 16 explicit-passive deals.")
     w12 = json.loads(next((DATA / "produce/runs").glob("20261212-091931-*Agitato*.json")).read_text())
     last = json.loads(next((DATA / "produce/runs").glob("20261212-092213-*Agitato*.json")).read_text())
     for label, base, step, n in [
