@@ -21,10 +21,11 @@ Each list is a 3-column grid that scrolls. The scrape finds whole tiles on the r
 
 ## Results (2026-12-12)
 
-See the run summary in [docs/architecture.md § Inventory scrape](../docs/architecture.md#inventory-scrape). Rough cost: about 1.5 s a support card and 15–17 s a memory (a full memory collection of ~180 takes about 50 minutes).
+99 support cards (34 SSR, 48 SR, 13 R … see the files) and all 177 memories. A first pass missed 4 support cards and 5 memories (a tile finder that lost a column when its tiles had white art); a second support pass and a memory "fill" pass that only reads what is missing fixed that. About 1.5 s a support card and 15–17 s a memory.
 
 ## Known limits
 
-- The memory rank badge (SSS, SS+, …) is a small stylised graphic over card art; it is matched against reference crops, and is left empty where it does not match one clearly.
-- The padlock (locked or not) is matched the same way.
-- A support card's level is occasionally unreadable (stylised digits); it is then left empty rather than guessed.
+- Memory rank badges and padlocks are small graphics over card art. Matching them against reference crops is approximate (ranks agree with a hand check 87% of the time, padlocks are unreliable), so this run's ranks and padlocks were checked by hand from contact sheets.
+- Which customisation options a memory's card carries is not read yet (only how many: the number on its badge). Reading it needs a tap on each customised card.
+- A few abilities whose first line OCR missed may be absent; each ability keeps its match confidence.
+- Nine memories open no ステージ tab (a プロデュースゼミ badge): their stats, cards and items are empty.

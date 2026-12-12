@@ -44,7 +44,7 @@ def test_memory_header_and_produce_tab():
     end = inv.parse_memory_produce(scene("memory-produce-end"), final=True)
     assert [a["text"] for a in end["abilities"]] == [
         "初期ビジュアル上昇+20", "【ロジック専用】1次オーデション開始時、40％の確率でやる気+2",
-        "初期ボ-カル上昇+15", "ダンスパラメータボーナス+2.1％"]
+        "初期ボ-カル上昇+15", "ダンスパラメータボーナス+2.1％", "【ロジック専用】2次オーデション開始時、30％の確率でやる気+2"]
 
 
 def test_memory_stage_tab():
@@ -96,3 +96,11 @@ def test_chrome_mask_page_without_merge_pill():
     page = scene("memory-page-no-merge-pill")
     assert pg.classify_danger(page).dangerous
     assert not pg.classify_danger(inv.mask_chrome(page)).dangerous
+
+
+def test_levels_checked_against_lv_sort():
+    read = [60] * 10 + [55, 50, 40, 40, 10, 40, 40, 30, 30, 20, 1, 1, 13, 1, 1, None, 1] + [1] * 10
+    sups = [{"level": v, "ocr": {}} for v in read]
+    assert inv.check_levels_by_sort(sups) == 3
+    assert [s["level"] for s in sups][10:27] == [55, 50, 40, 40, 40, 40, 40, 30, 30, 20, 1, 1, 1, 1, 1, 1, 1]
+    assert sups[14]["ocr"] == {"level_from": "sort", "level_read": 10}

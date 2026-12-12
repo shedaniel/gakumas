@@ -176,28 +176,56 @@ def overlay_on_top(scene: dict, allowed: tuple[str, ...] = ()) -> bool:
 
 
 def group_ability_lines(lines: list[dict], top: float, bottom: float, final: bool = False) -> list[dict]:
-    """Ability rows of the memory page from OCR lines: lines starting right of the ability icon (x 115–175 px)
+    """Ability rows of the memory page from OCR lines: lines starting right of the ability icon (x 110–152 px)
     and below `top`; a line within 40 px under the previous one continues it (two-line abilities). A group
     touching the visible edge (`top` / `bottom`) may be cut off and is marked `cut`. Returns
     `[{text, y (first line top, px), cut}]`."""
     rows = []
     for e in lines:
         x, y, w, h = _px(e["box"])
-        if not (110 < x < 180) or y < top - 2 or y > bottom:
+        text = fix_ocr(e["text"]).strip()
+        if x < 80 and w > 300 and e.get("kind") == "button":
+            # the button finder boxed a whole ability box (icon included) with its text: one row; two lines
+            # may come back joined in either order (「時、30％の確率で… 【ロジック専用】2次…」)
+            if (m := re.match(r"(.+?)\s+(【.+)$", text)):
+                text = m.group(2) + m.group(1)
+            if y < top - 2 or y > bottom:
+                continue
+            rows.append((y, y + h, text, "box", x))
             continue
-        rows.append((y, y + h, fix_ocr(e["text"]).strip()))
+        if not (110 < x < 260) or y < top - 2 or y > bottom:
+            continue
+        rows.append((y, y + h, text, x >= 152, x))  # x ≥ 152: only a continuation (after an inline icon)
     rows.sort()
     groups: list[dict] = []
-    for y0, y1, t in rows:
-        if groups and y0 - groups[-1]["_y1"] < 14 and y0 - groups[-1]["_last"] < 40:
+    for y0, y1, t, kind, x0 in rows:
+        boxed = kind == "box"
+        indented = kind is True
+        joins = (groups and not boxed and not groups[-1]["_boxed"] and y0 - groups[-1]["_y1"] < 14
+                 and y0 - groups[-1]["_last"] < 40)
+        if joins:
             g = groups[-1]
-            g["text"] += t
-            g["_y1"], g["_last"] = y1, y0
-        else:
-            groups.append({"text": t, "y": y0, "_y1": y1, "_last": y0})
+            g["_parts"].append((y0, x0, t))
+            g["_y1"], g["_last"] = max(g["_y1"], y1), y0
+        elif not indented:  # the produce card's name and lines start at x ≥ 155 and never start a row
+            groups.append({"y": y0, "_y1": y1, "_last": y0, "_boxed": boxed, "_parts": [(y0, x0, t)]})
+    for g in groups:
+        # pieces of one visual line (an inline status icon splits 「…確率」「で」「元気+4」) in x order
+        lines: list[list[tuple]] = []
+        for part in sorted(g["_parts"]):
+            if lines and abs(part[0] - lines[-1][0][0]) < 12:
+                lines[-1].append(part)
+            else:
+                lines.append([part])
+        g["text"] = "".join(t for line in lines for _, _, t in sorted(line, key=lambda p: p[1]))
+        if (m := re.match(r"(.+?)\s*(【.+)$", g["text"])):
+            g["text"] = m.group(2) + m.group(1)  # two lines OCR returned second-first
     out = []
     for g in groups:
-        cut = g["y"] < top + 8 or (g["_y1"] > bottom - 30 and not final)
+        # a text ending mid-sentence (「…の確率で」) lost its second line under the edge
+        cut = (g["y"] < top + 3 or (g["_y1"] > bottom - 30 and not final)
+               or g["text"].rstrip().endswith(("で", "、", "時", "開"))
+               or len(g["text"]) < 8)  # a lone second line (「元気+4」): its first line is above the edge
         out.append({"text": g["text"], "y": round(g["y"]), "cut": cut})
     return out
 
@@ -233,7 +261,7 @@ def parse_memory_produce(scene: dict, final: bool = False) -> dict:
                            "abilities": []}
     els = scene.get("elements", [])
     head = _find(scene, "獲得可能")
-    abil = _find(scene, "アビリティ", (480, H))
+    abil = _find(scene, "アビリ", (480, H))  # OCR also reads アビリテイ
     if head:
         hy = _px(head["box"])[1]
         names = [e for e in _texts(scene, ("text", "button")) if hy + 15 < _px(e["box"])[1] < hy + 60
@@ -253,7 +281,7 @@ def parse_memory_produce(scene: dict, final: bool = False) -> dict:
         plans = [e for e in _texts(scene) if hy < _px(e["box"])[1] < hy + 110 and "のみ" in e["text"]]
         if plans:
             out["plan_text"] = fix_ocr(plans[0]["text"]).strip()
-    top = _px(abil["box"])[1] + _px(abil["box"])[3] if abil else 515
+    top = _px(abil["box"])[1] + _px(abil["box"])[3] if abil else (H if head else 515)  # heading not yet in view
     out["abilities"] = group_ability_lines(_texts(scene, ("text", "button")), top, 880, final)
     return out
 
@@ -433,42 +461,6 @@ def full_tiles(frame: np.ndarray, geom: ListGeom) -> list[tuple[int, int, int, i
         for s, e in merged:
             if s > 0 and e < n and 70 <= e - s <= 100:
                 out.append((cx0, y0 + s, cx1 - cx0, e - s))
-    return sorted(out, key=lambda t: (t[1], t[0]))
-
-
-def full_tiles_v1(frame: np.ndarray, geom: ListGeom) -> list[tuple[int, int, int, int]]:
-    """The first tile finder (2026-12-12 run): it found the columns from white gutters, which fails when a
-    column's tiles have white art (5 of 177 memories were missed). Kept to map that run's positions
-    (`inventory-memories-fill`). Tiles of the list wholly inside the clear band, as (x, y, w, h) px: per column, a run of non-white rows
-    70–100 px tall with white (the list's background) right above and below it. Columns are the runs of
-    non-white between white gutters along a row inside the band."""
-    y0, y1 = geom.band
-    white = _white(frame)
-    cols = []
-    prof = white[y0:y1, :].mean(axis=0) > 0.6  # gutters: white down most of the band
-    x = 20
-    while x < W - 20:
-        if not prof[x]:
-            s = x
-            while x < W - 20 and not prof[x]:
-                x += 1
-            if 120 < x - s < 190:
-                cols.append((s, x))
-        x += 1
-    out = []
-    for cx0, cx1 in cols:
-        strip = white[y0:y1, cx0 + 25:cx1 - 25].mean(axis=1) > 0.85
-        y = 0
-        n = len(strip)
-        while y < n:
-            if strip[y]:
-                y += 1
-                continue
-            s = y
-            while y < n and not strip[y]:
-                y += 1
-            if s > 0 and y < n and 70 <= y - s <= 100:
-                out.append((cx0, y0 + s, cx1 - cx0, y - s))
     return sorted(out, key=lambda t: (t[1], t[0]))
 
 
@@ -704,6 +696,20 @@ def resolve_memory(header: dict, produce: dict, stage: dict) -> dict:
     }
 
 
+def merge_ability_reads(top: list[dict], end: list[dict]) -> list[dict]:
+    """The page's ability rows from its two reads: the scrolled-to-the-end read is the list's tail, the top
+    read adds the rows above the tail's first row (matched by resolved id). A row cut at an edge or ending
+    mid-sentence is never used; without an overlap the two are simply joined (repeats drop by id later)."""
+    ids = lambda rows: [((_res("memory_ability", a["text"]) or {}).get("id"), a) for a in rows if not a["cut"]]
+    head, tail = ids(top), ids(end)
+    if tail:
+        first = tail[0][0]
+        k = next((i for i, (rid, _) in enumerate(head) if rid == first), None)
+        if k is not None:
+            return [a for _, a in head[:k]] + [a for _, a in tail]
+    return [a for _, a in head] + [a for _, a in tail]
+
+
 def memory_record(n: int, p1: dict, p2: dict, s1: dict, s2: dict, stage_frame: np.ndarray | None, stage_ok: bool,
                   badges: dict, rank_crop: np.ndarray | None, lock_crop: np.ndarray | None) -> dict:
     """One memories.json record from the page's four reads (プロデュース top / end, ステージ top / end), the stage
@@ -711,8 +717,7 @@ def memory_record(n: int, p1: dict, p2: dict, s1: dict, s2: dict, stage_frame: n
     count) and the rank / padlock crops. Shared by the live scrape and `tools/agent/inventory_refs.py reparse`."""
     header = parse_memory_header(p1)
     prod1, prod2 = parse_memory_produce(p1), parse_memory_produce(p2, final=True)
-    abil = [a for a in prod1["abilities"] if not a["cut"]] + [a for a in prod2["abilities"] if not a["cut"]]
-    produce = {**prod1, "abilities": abil}
+    produce = {**prod1, "abilities": merge_ability_reads(prod1["abilities"], prod2["abilities"])}
     st1, st2 = parse_memory_stage(s1), parse_memory_stage(s2)
     cards = {tuple(c["slot"]): c for c in st1["cards"] if c["box"][1] + c["box"][3] < 875}
     for c in st2["cards"] if stage_frame is not None else []:
@@ -906,75 +911,35 @@ class Scraper:
                 offset += int(np.median(res))
 
 
-    async def sweep_fill(self, geom: ListGeom, visit: Callable[[tuple[int, int, int, int], np.ndarray, int],
-                                                             Awaitable[None]]) -> list[dict]:
-        """Sweep the list like `sweep`, but visit only the tiles the first finder (`full_tiles_v1`, the
-        2026-12-12 run) never saw whole, each just before it would scroll out of the band (or at the end).
-        Returns every tile as `{x, y (content), old (its index in that run, or None), visited (fill index)}`,
-        so the caller can map the run's indices to true list positions."""
-        from gk.agent.actions import Failed
-        offset, still, n_old, n_fill = 0, 0, 0, 0
-        entries: list[dict] = []
-
-        def entry(t):
-            key = (t[0], t[1] + offset)
-            for e in entries:
-                if abs(e["x"] - key[0]) < 30 and abs(e["y"] - key[1]) < 30:
-                    return e
-            e = {"x": key[0], "y": key[1], "old": None, "visited": None}
-            entries.append(e)
-            return e
-
-        f = await self.r.frame()
-        while True:
-            for t in full_tiles_v1(f, geom):
-                e = entry(t)
-                if e["old"] is None:
-                    e["old"] = n_old
-                    n_old += 1
-            new = full_tiles(f, geom)
-            if not new:
-                raise Failed("no list tiles on screen")
-            for t in new:
-                e = entry(t)
-                # a tile the old finder has not seen and that the next scroll (~172 px) takes out of the band:
-                # visit it now, while it is whole
-                if e["old"] is None and e["visited"] is None and t[1] - 165 < geom.band[0]:
-                    await visit(t, f, n_fill)
-                    e["visited"] = n_fill
-                    n_fill += 1
-            before = await self.r.frame()
-            x0, y0 = geom.drag_at
-            await self.r.drag((x0 / (W - 1), (y0 + 90) / (H - 1)), (x0 / (W - 1), (y0 - 90) / (H - 1)),
-                              "scroll the list", steps=20, duration=0.6, hold=0.4)
-            band = (0, geom.band[0], W, geom.band[1] - geom.band[0])
-            await self.r.still(band, hold=0.25, timeout=2.5, moved_from=before[geom.band[0]:geom.band[1]])
-            await asyncio.sleep(0.2)
-            f = await self.r.frame()
-            dy = measure_shift(before, f, geom)
-            if dy is None:
-                raise Failed("lost track of the list while scrolling")
-            if dy == 0:
-                still += 1
-                if still >= 2:
-                    for t in full_tiles(f, geom):  # the end: anything still unvisited and unseen
-                        e = entry(t)
-                        if e["old"] is None and e["visited"] is None:
-                            await visit(t, f, n_fill)
-                            e["visited"] = n_fill
-                            n_fill += 1
-                            f = await self.r.frame()
-                    return entries
-                continue
-            still = 0
-            offset += dy
-            res = []
-            for t in full_tiles(f, geom):
-                near = [e["y"] for e in entries if abs(e["x"] - t[0]) < 30 and abs(e["y"] - (t[1] + offset)) < 30]
-                if near:
-                    res.append(min(near, key=lambda b: abs(b - (t[1] + offset))) - (t[1] + offset))
-            if res:
-                offset += int(np.median(res))
+def check_levels_by_sort(supports: list[dict]) -> int:
+    """The support list is read in its sort order; when that is Lv descending (nearly every neighbour pair
+    agrees), a level outside its neighbours' range is an OCR slip (「Lv40/40」 read as 10/40). When the
+    neighbours pin it (equal levels on both sides) it takes that level (`ocr.level_from: "sort"`), else it is
+    set to null. Returns how many levels changed."""
+    lv = [s.get("level") for s in supports]
+    pairs = [(a, b) for a, b in zip(lv, lv[1:]) if a is not None and b is not None]
+    if len(pairs) < 10 or sum(a >= b for a, b in pairs) < 0.9 * len(pairs):
+        return 0
+    changed = 0
+    for i, sup in enumerate(supports):
+        # bounds from the median of the 3 known levels on each side, so one slip does not move its neighbours'
+        before = [lv[j] for j in range(i - 1, -1, -1) if lv[j] is not None][:3]
+        after = [lv[j] for j in range(i + 1, len(lv)) if lv[j] is not None][:3]
+        hi = sorted(before)[len(before) // 2] if before else None
+        lo = sorted(after)[len(after) // 2] if after else None
+        own = lv[i]
+        ok = own is not None and (hi is None or own <= hi) and (lo is None or own >= lo)
+        if ok:
+            continue
+        if hi is not None and hi == lo:
+            sup["level"] = hi
+            sup["ocr"]["level_from"] = "sort"
+        else:
+            sup["level"] = None
+            sup["ocr"]["level_from"] = "unread (against the Lv sort)"
+        sup["ocr"]["level_read"] = own
+        changed += 1
+    return changed
 
 
 def _write(path: Path, data: dict) -> None:
@@ -1054,7 +1019,10 @@ async def scrape_supports(r: Run) -> str:
     try:
         count = await sc.sweep(SUPPORT_LIST, visit, limit)
     finally:
+        fixed = check_levels_by_sort(list(found.values()))
         data = {"scraped_at": _now(), "supports": list(found.values())}
+        if fixed:
+            log.info("%d support levels checked against the list's Lv sort", fixed)
         if dupes:
             data["repeats"] = dupes
         _write(root / ("supports.json" if not limit else "supports.partial.json"), data)
@@ -1198,17 +1166,58 @@ async def scrape_memories(r: Run) -> str:
 
     count = 0
     if r.args.get("fill") == "1":
+        # Read only the memories memories.json lacks: select every tile and match its art (the list header)
+        # against the kept page frames of the records in order; a tile no nearby unmatched record matches is
+        # read in full. Then every record takes its tile's true list position.
+        previous = sorted(json.loads((root / "memories.json").read_text())["memories"], key=lambda m: m["idx"])
+        raw_dir_m = root / "raw" / "memories"
+        descs = []
+        for m in previous:
+            src = next((q for q in (raw_dir_m / f"{m['idx']:03d}-page.jpg", raw_dir_m / f"{m['idx']:03d}-stage.jpg")
+                        if q.exists()), None)
+            descs.append(art_desc(cv2.imread(str(src))) if src else None)
+        used: dict[int, int] = {}  # record index → tile position
+        found_new: list[int] = []
+
+        async def fill_visit(tile, frame, k):
+            x, y, w, h = tile
+            if not is_selected(frame, tile):
+                before = await r.frame(MEMORY_LIST.header)
+                await sc.tap(last["scene"], x + w / 2, y + h / 2, "メモリー tile", f"select memory #{k + 1}")
+                await r.still(MEMORY_LIST.header, hold=0.25, timeout=2.0, moved_from=before)
+                last["scene"] = await sc.read(is_list, "the memory list")
+            d = art_desc(await r.frame())
+            expect = k - len(found_new)
+            cands = [j for j in range(max(0, expect - 5), min(len(previous), expect + 6))
+                     if j not in used and descs[j] is not None]
+            sims = {j: float((descs[j] * d).sum()) for j in cands}
+            best = max(sims, key=lambda j: (sims[j], -abs(j - expect)), default=None)
+            if best is not None and sims[best] >= 0.85:
+                used[best] = k
+                return
+            await r.step(f"#{k + 1} matches no record (best {max(sims.values(), default=0):.2f}): reading it")
+            found_new.append(k)
+            await visit(tile, await r.frame(), FILL_BASE + k)
+
         try:
-            entries = await sc.sweep_fill(MEMORY_LIST, lambda t, f, k: visit(t, f, FILL_BASE + k))
-            previous = json.loads((root / "memories.json").read_text())["memories"]
-            merged = remap_fill(entries, previous, out, root)
+            count = await sc.sweep(MEMORY_LIST, fill_visit)
+            moves = {previous[j]["idx"]: k for j, k in used.items()}
+            moves.update({FILL_BASE + k: k for k in found_new})
+            unmatched = [m for j, m in enumerate(previous) if j not in used]
+            merged = [{**m, "idx": moves[m["idx"]]} for m in previous if m["idx"] in moves]
+            merged += [{**m, "idx": moves[m["idx"]]} for m in out]
+            renumber(root, moves)
+            merged.sort(key=lambda m: m["idx"])
             data = {"scraped_at": _now(), "total_shown": total,
-                    "complete": total is not None and len(merged) == total,
+                    "complete": total is not None and len(merged) == total and not unmatched,
                     "sort": "ステージ総合力 (the list's sort when read)", "memories": merged}
+            if unmatched:
+                data["unmatched"] = unmatched
             _write(root / "memories.json", data)
         finally:
             await sc.go_home()
-        return f"filled {len(out)} memories the first finder missed; {len(merged)} in all (所持数 {total})"
+        return (f"{count} tiles: {len(found_new)} new memories read, {len(unmatched)} records unmatched; "
+                f"{len(merged)} in all (所持数 {total})")
     try:
         count = await sc.sweep(MEMORY_LIST, visit, limit)
     finally:
@@ -1228,47 +1237,31 @@ async def scrape_memories(r: Run) -> str:
 
 
 FILL_BASE = 900  # temporary list positions of the records a fill pass reads, until they are renumbered
+ART_BOX = (120, 60, 340, 190)  # x, y, w, h: the selected memory's art, the same on the list header and its page
 
 
-def remap_fill(entries: list[dict], previous: list[dict], filled: list[dict], root: Path) -> list[dict]:
-    """Renumber after a fill pass: every tile's true list position is its place in content order (rows by y,
-    then x); a record of the first run moves from its old index to the true position of the tile that run
-    saw as that index, a filled record from `FILL_BASE + k`. Raw reads and crops are renamed alike."""
-    ordered = sorted(entries, key=lambda e: e["y"])
-    rows: list[list[dict]] = []
-    for e in ordered:
-        if rows and abs(rows[-1][0]["y"] - e["y"]) < 30:
-            rows[-1].append(e)
-        else:
-            rows.append([e])
-    pos = {}
-    for e in (e for row in rows for e in sorted(row, key=lambda e: e["x"])):
-        pos[id(e)] = len(pos)
-    by_old = {e["old"]: pos[id(e)] for e in entries if e["old"] is not None}
-    by_fill = {FILL_BASE + e["visited"]: pos[id(e)] for e in entries if e["visited"] is not None}
-    moves = {}
-    for m in previous:
-        if m["idx"] not in by_old:
-            raise ValueError(f"record {m['idx']} has no tile in the fill sweep: the runs' frames differ")
-        moves[m["idx"]] = by_old[m["idx"]]
-    for m in filled:
-        moves[m["idx"]] = by_fill[m["idx"]]
+def art_desc(frame: np.ndarray) -> np.ndarray:
+    """A small normalised colour thumbnail of the memory art at the top of the list / page."""
+    x, y, w, h = ART_BOX
+    a = cv2.resize(frame[y:y + h, x:x + w], (34, 19), interpolation=cv2.INTER_AREA).astype(np.float32)
+    a -= a.mean()
+    return a / (np.linalg.norm(a) + 1e-6)
+
+
+def renumber(root: Path, moves: dict[int, int]) -> None:
+    """Rename every kept read and crop of the memories from old to new list positions."""
     raw, crops = root / "raw" / "memories", root / "crops"
     staged = []
-    for old_i, new_i in moves.items():
-        for folder, pattern in ((raw, "{:03d}.json"), (raw, "{:03d}-page.jpg"), (raw, "{:03d}-stage.jpg"),
-                                (crops, "memory-{:03d}-rank.png"), (crops, "memory-{:03d}-lock.png")):
-            src = folder / pattern.format(old_i)
+    for a, b in moves.items():
+        for folder, pat in ((raw, "{:03d}.json"), (raw, "{:03d}-page.jpg"), (raw, "{:03d}-stage.jpg"),
+                            (crops, "memory-{:03d}-rank.png"), (crops, "memory-{:03d}-lock.png")):
+            src = folder / pat.format(a)
             if src.exists():
-                tmp = folder / ("remap-" + pattern.format(new_i))
+                tmp = folder / ("renumber-" + pat.format(b))
                 src.rename(tmp)
-                staged.append((tmp, folder / pattern.format(new_i)))
+                staged.append((tmp, folder / pat.format(b)))
     for tmp, dst in staged:
         tmp.rename(dst)
-    merged = []
-    for m in previous + filled:
-        merged.append({**m, "idx": moves[m["idx"]]})
-    return sorted(merged, key=lambda m: m["idx"])
 
 
 async def _badge_count(r: Run, crop: np.ndarray) -> int | bool:
@@ -1307,6 +1300,6 @@ def procedures(make, param):
     return [make("inventory-supports", "Scrape owned support cards", scrape_supports, (limit,)),
             make("inventory-memories", "Scrape owned memories", scrape_memories,
                  (limit, param("start", "Resume at this list position (0 = from the top)", "0"),
-                  param("fill", "Only read the tiles the first finder missed and renumber (1)", "0", ("0", "1")))),
+                  param("fill", "Only read memories missing from memories.json, renumber all (1)", "0", ("0", "1")))),
             make("inventory", "Scrape support cards and memories", scrape_all, (limit,
                  param("start", "Memories: resume at this list position (0 = from the top)", "0")))]

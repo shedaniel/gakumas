@@ -13,6 +13,9 @@ The scrape keeps every memory's rank badge (list tile, top left) and padlock (me
   inventory_refs.py reparse                rebuild every memories.json record from the kept reads
                                            (raw/memories/<n>.json, <n>-stage.jpg, crops/), keeping the badge
                                            numbers and customisations read live; for parser fixes, no game needed
+  inventory_refs.py set rank|lock FILE      take this run's ranks / padlocks from a hand-checked list (FILE: one
+                                           label per list position, whitespace separated; rank labels as above,
+                                           lock: open / closed); recorded as ocr.<kind>_source "labelled"
   inventory_refs.py apply                  re-label memories.json's rank / locked from the crops and the refs
 
 Run with GK_DATA set and the repo's server on PYTHONPATH (server/.venv/bin/python does both from the repo).
@@ -136,6 +139,22 @@ def reparse() -> None:
     print(f"{len(out)} memories reparsed")
 
 
+def set_labels(kind: str, file: str) -> None:
+    path = Config().data / "inventory" / "memories.json"
+    data = json.loads(path.read_text())
+    labels = Path(file).read_text().split()
+    if len(labels) != len(data["memories"]):
+        sys.exit(f"{len(labels)} labels for {len(data['memories'])} memories")
+    for m, lab in zip(sorted(data["memories"], key=lambda m: m["idx"]), labels):
+        if kind == "rank":
+            m["rank"] = inv.rank_label(lab)
+        else:
+            m["locked"] = lab == "closed"
+        m["ocr"][f"{kind}_source"] = "labelled"
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=1))
+    print(f"{len(labels)} {kind} labels set")
+
+
 cmd = sys.argv[1]
 if cmd == "sheet":
     sheet(sys.argv[2])
@@ -145,6 +164,8 @@ elif cmd == "recrop":
     recrop()
 elif cmd == "reparse":
     reparse()
+elif cmd == "set":
+    set_labels(sys.argv[2], sys.argv[3])
 elif cmd == "apply":
     apply()
 else:
