@@ -4998,6 +4998,19 @@ impl ExamRng for KeyedRng {
         let cyc = self.cycle;
         pile.sort_by_key(|&inst| self.sort_key(cyc, inst));
     }
+
+    fn support_roll(&mut self, turn: usize, inst: usize, key: u64) -> u32 {
+        if !self.coupled {
+            return self.gen_range(1000) as u32;
+        }
+        let salt = splitmix64(self.salt ^ 0x7570_6772_6164_6573 ^ splitmix64(key));
+        let at = ((turn as u64) << 32) | (self.cycle & 0xffff_ffff);
+        let h = match self.ident.get(inst) {
+            Some((base, copy_num)) => hash_card_key(salt, at, base, *copy_num),
+            None => splitmix64(salt ^ splitmix64(at) ^ (inst as u64)),
+        };
+        (h % 1000) as u32
+    }
 }
 
 /// Stage context shared across candidate decks during `rollout_deck`.
@@ -5050,6 +5063,19 @@ pub fn build_keyed_state(
     seed: u64,
     coupled: bool,
 ) -> (State, KeyedRng) {
+    build_keyed_state_with(pool, deck_ids, stage, seed, coupled, |_| {})
+}
+
+/// [`build_keyed_state`] with `prep` run on the state before turn 1 is dealt, for settings the
+/// opening draw must see (e.g. `State::set_support_upgrades`, so the opening hand rolls too).
+pub fn build_keyed_state_with(
+    pool: Arc<CardPool>,
+    deck_ids: &[crate::pool::CardId],
+    stage: &StageSetup,
+    seed: u64,
+    coupled: bool,
+    prep: impl FnOnce(&mut State),
+) -> (State, KeyedRng) {
     let drawn = stage
         .type_counts
         .map(|tc| draw_seeded_turns(tc, stage.mult_by_type, seed));
@@ -5096,6 +5122,7 @@ pub fn build_keyed_state(
         stage.extra_draw,
         0,
     );
+    prep(&mut s);
     if coupled {
         begin(&mut s, &mut keyed_rng);
     } else {

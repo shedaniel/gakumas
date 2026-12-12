@@ -486,11 +486,16 @@ impl ScoreCurve {
 /// the hand rolls `rng(0..1000) < permil` for every support not yet spent this turn, in support
 /// order; a success upgrades the card for this battle and spends the support for the turn.
 /// `turn_type` limits it to turns of that type (`None` = any; the master's
-/// `produceCardUpgradeLessonParameterType`).
+/// `produceCardUpgradeLessonParameterType`). `key` identifies the support (e.g. a hash of its
+/// id): a coupled [`crate::KeyedRng`] draws each roll from its own stream keyed by
+/// `(seed, turn, reshuffle cycle, card identity, key)`, so adding or removing a support never
+/// shifts the shuffles, draws or other supports' rolls (`ExamRng::support_roll`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SupportUpgrade {
     pub permil: u32,
     pub turn_type: Option<TurnType>,
+    #[serde(default)]
+    pub key: u64,
 }
 
 /// Parameterized battle terminal utility accounting for score diminishing returns,

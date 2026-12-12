@@ -38,6 +38,13 @@ pub trait ExamRng {
         self.shuffle(pile);
     }
 
+    /// スキルカードサポート roll in `0..1000` for support `key` as card `inst` enters the hand on
+    /// `turn`. Plain RNGs draw it from the main stream; a coupled `KeyedRng` keys it so the
+    /// main stream (shuffles, random effects) does not depend on the supports.
+    fn support_roll(&mut self, _turn: usize, _inst: usize, _key: u64) -> u32 {
+        self.gen_range(1000) as u32
+    }
+
     /// Pick a uniform random element from a non-empty slice.
     fn choose<'a, T>(&mut self, slice: &'a [T]) -> Option<&'a T> {
         if slice.is_empty() {

@@ -21,7 +21,7 @@ pub use search::{
     ActionStats, BeamConfig, BeamMode, CALIBRATION_RACE, ChoiceRow, DeckEvalRow, KeyedRng,
     LESSON_DRINK_WEIGHT, LESSON_HP_WEIGHT, MAX_VARIANTS, Objective, PlanWeights, Projection,
     RACE_Z, RolloutPolicy, SearchConfig, SearchResult, SpreadResult, SpreadRow, StageSetup,
-    TurnProjection, VariantStats, beam_evaluate, build_keyed_state, calibrated, choose_action,
+    TurnProjection, VariantStats, beam_evaluate, build_keyed_state, build_keyed_state_with, calibrated, choose_action,
     compute_spread_row, evaluate, evaluate_choices, evaluate_spread, lesson_effective_end_hp,
     lesson_outcome, plan_of, playout, playout_with_policy, projection, quantile_sorted,
     rollout_decks, rollout_decks_with_utility, terminal_utility, value, value_timed, variants,

@@ -657,7 +657,7 @@ fn support_upgrade_roll<R: ExamRng>(s: &mut State, rng: &mut R, inst: usize) {
         if s.support_spent.1 & (1 << k) != 0 || u.turn_type.is_some_and(|t| Some(t) != tt) {
             continue;
         }
-        if (rng.gen_range(1000) as u32) < u.permil {
+        if rng.support_roll(s.turn, inst, u.key) < u.permil {
             upgrade_inst(s, inst);
             s.support_spent.1 |= 1 << k;
             return;
