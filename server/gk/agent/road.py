@@ -2558,6 +2558,11 @@ async def resume_from_trace(r: Run, m: Mirror, config: dict, now: int, hud: dict
             if config.get("max_stamina") and not cfg.get("max_stamina"):
                 cfg = dict(cfg, max_stamina=config["max_stamina"])
             n = resume_mirror(m, rows, cfg, now, hud.get("turns_left"))
+            if n and source == "snapshot" and cfg.get("custom_instances"):
+                # Replay restored the opening cards, even when a later OCR pass
+                # named one duplicate incorrectly. Require their previews too.
+                from gk.agent import trained_hand
+                m.replayed_training = trained_hand.mixed(cfg)
             if rows and not n:
                 note = (f"the trace starts at turn {rows[0]['turn']} ({rows[0].get('turns_left')} left), "
                         f"past turn {now} ({hud.get('turns_left')} left): not replayed")
@@ -4052,10 +4057,39 @@ def _drink_button(v: View, label: str) -> El | None:
 
 def _drink_modal_matches(v: View, name: str) -> bool:
     # Background inventory tiles do not establish the identity of the open detail.
-    labels = {name_key(e.text) for e in v.elements if e.kind in ("text", "button")}
-    recognized = labels.intersection(name_key(n) for n in sim.load_drinks())
-    return ("Pドリンク詳細" in labels and recognized == {name_key(name)}
+    labels = [name_key(e.text) for e in v.elements if e.kind in ("text", "button")]
+    drinks = sim.load_drinks()
+    keys = {name_key(n) for n in drinks}
+    recognized = [e for e in v.elements if e.kind in ("button", "text") and name_key(e.text) in keys]
+    # Android sometimes gives the icon its own secondary button bearing the
+    # same name as the title. Two distinct title readings remain ambiguous.
+    return (not v.dialog and labels.count("Pドリンク詳細") == 1
+            and {name_key(e.text) for e in recognized} == {name_key(name)}
+            and len({e.kind for e in recognized}) == len(recognized)
             and not any("選択" in t for t in labels))
+
+
+def _drink_incomplete(v, name):
+    """Only allow another observation of an incomplete, uncontradicted detail."""
+    if v.dialog or any("選択" in norm(e.text) for e in v.elements):
+        return False
+    labels = [name_key(e.text) for e in v.elements if e.kind in ("text", "button")]
+    if labels.count("Pドリンク詳細") != 1 or not _drink_modal_close_btn(v):
+        return False
+    recognized = set(labels).intersection(name_key(n) for n in sim.load_drinks())
+    if recognized - {name_key(name)} or labels.count(name_key(name)) > 1:
+        return False
+    controls = [e for e in v.all("button") if norm(e.text) == "使う"]
+    return not controls or len(controls) == 1 and controls[0].state == "primary"
+
+
+async def _notify_inventory(r, names, source):
+    publish = getattr(r, "road_inventory", None)
+    if publish:
+        try:
+            await publish(names, source)
+        except Exception:
+            log.exception("battle inventory display unavailable")
 
 
 def _drink_modal_close_btn(v: View | None) -> El | None:
@@ -4115,7 +4149,23 @@ async def use_drink(
     if cur_view is not None and confirm_view.ts <= cur_view.ts:
         raise Failed(f"{drink_name}: stale P-drink detail")
     use_btn = _drink_button(confirm_view, "使う")
+    if (getattr(r, "road_produce", False) and (not use_btn or not _drink_modal_matches(confirm_view, drink_name))
+            and _drink_incomplete(confirm_view, drink_name)):
+        # A partial title or delayed control is common while the sheet opens.
+        # Re-read the existing dialog once. Never press the inventory slot twice.
+        try:
+            newer = await r._scene(lambda v: v.ts > confirm_view.ts, "settled drink detail", 3.0)
+        except Failed:
+            return False
+        if newer.ts <= confirm_view.ts or not _is_drink_modal_view(newer):
+            log.info("P-drink %s withheld: no fresh matching detail", drink_name)
+            return False
+        confirm_view = newer
+        use_btn = _drink_button(newer, "使う")
     if use_btn is None or not _drink_modal_matches(confirm_view, drink_name):
+        log.info("P-drink %s detail rejected: enabled_use=%s matched_title=%s observed=%s",
+                 drink_name, bool(use_btn), _drink_modal_matches(confirm_view, drink_name),
+                 [(e.kind, e.text, e.state) for e in confirm_view.elements if e.kind in ("text","button","tile")])
         if (any(norm(e.text) == "Pドリンク詳細" for e in confirm_view.elements)
                 and (close_btn := _drink_modal_close_btn(confirm_view))):
             if guard is not None:
@@ -4163,10 +4213,16 @@ async def play_ranked_drink(r: Run, m: Mirror, a: int, stats: dict, hud: dict, n
         raise Failed(f"{name} slot {slot} target {forced!r}: no verified pile picker, "
                      "card identity or selection confirmation; drink untouched")
 
+    def withheld(reason):
+        r.road_drink_refusal = reason
+        log.info("P-drink %s withheld: %s", name, reason)
+        return False
+
+    r.road_drink_refusal = None
     # The scene started alongside search can predate the decision. Read both the
     # guard scene and the actual battle HUD again, including the current icon row.
     if hud.get("hand_partial"):
-        return False
+        return withheld("incomplete searched hand")
     expected_hand = [resolve.card_key(m.s.cards[i].name) for i in m.s.hand]
     for attempt in range(3):
         since = time.time()
@@ -4175,8 +4231,7 @@ async def play_ranked_drink(r: Run, m: Mirror, a: int, stats: dict, hud: dict, n
         except Failed as exc:
             if not str(exc).startswith("waited "):
                 raise
-            # No action yet. Replan without the unverified drink, preserving its slot.
-            return False
+            return withheld("no fresh toolbar scene before timeout")
         if view.ts < since or view.dialog or _is_drink_modal_view(view):
             raise Failed(f"{name}: stale or obstructed P-drink inventory")
         current = await read_hud(r, names)
@@ -4186,8 +4241,9 @@ async def play_ranked_drink(r: Run, m: Mirror, a: int, stats: dict, hud: dict, n
                     for k in ("turns_left", "hp", "genki", "score"))):
             if getattr(r, "road_produce", False):
                 # Still before input. Never use a slot from the preceding animation.
-                # Discard this search result and let the outer loop read the entire HUD.
-                return False
+                changed = [k for k in ("skip", "select", "turns_left", "hp", "genki", "score")
+                           if current.get(k) != hud.get(k)]
+                return withheld(f"battle changed after search ({changed or ['hand']})")
             raise Failed(f"{name}: battle changed or incomplete after search")
         seen = [resolve.card_key(n) for n, _ in current["hand"]]
         if (not current.get("hand_partial") and seen == expected_hand
@@ -4195,34 +4251,36 @@ async def play_ranked_drink(r: Run, m: Mirror, a: int, stats: dict, hud: dict, n
             break
         if len(seen) == len(expected_hand) and not current.get("hand_partial") and seen != expected_hand:
             if getattr(r, "road_produce", False):
-                return False
+                return withheld(f"hand changed {expected_hand} → {seen}")
             raise Failed(f"{name}: battle changed (hand mismatch)")
         if attempt < 2:
             await nap(r, .15)
     else:
         # No game input was sent. Re-read the hand and rank other actions.
-        return False
+        return withheld(f"incomplete or unstable HUD {seen} vs {expected_hand}")
     frame = current["frame"]
     icons = read_battle_drinks(frame, zukan_root=r.service.cfg.data / "zukan", held_row=True)
     if not icons and complete_drink_bar(frame, icons):
-        return False
+        await _notify_inventory(r, [], "toolbar")
+        return withheld("toolbar verified empty")
     tiles = read_battle_drinks(view)
     expected = [name_key(n) for n in m.remaining_drinks()]
     if any([name_key(n) for _, n, _ in row] != expected for row in (icons, tiles) if row):
-        return False
+        return withheld(f"inventory conflict, expected={expected} icons={icons} tiles={tiles}")
     live = icons or tiles
     target = drink_screen_coord(m.s.drinks, slot, live_drinks=live)
     if target is None:
-        return False
+        return withheld(f"could not bind mirror slot {slot} to {live}")
     screen_slot, (x, y) = target
     if frame is None or not (0 < x < W and 0 < y < H):
-        return False
+        return withheld("unlocated slot in current frame")
     x, y = round(x * frame.shape[1] / W), round(y * frame.shape[0] / H)
     if not (0 < x < frame.shape[1] and 0 < y < frame.shape[0]):
-        return False
+        return withheld("slot outside current frame")
     if not await use_drink(r, screen_slot, name, coord=(x, y), guard=guard, cur_view=view):
-        return False
+        return withheld("unverified drink detail or use control")
     m.s, m.rng = trial.s, trial.rng
+    await _notify_inventory(r, m.remaining_drinks(), "confirmed_use")
     return True
 
 
@@ -4343,6 +4401,10 @@ async def play_battle(
     item_names = sorted({e["name"] for e in zukan["kinds"]["item"]})
     hud = await wait_ready(r, catalogue)
     opening_hud = hud
+    if getattr(r, "road_inventory", None) and hud and hud.get("frame") is not None:
+        icons, full = battle_drink_read(hud, hud, r.service.cfg.data / "zukan")
+        if full:
+            await _notify_inventory(r, [name for _, name, _ in icons], "toolbar")
     plan = battle_plan(battle_spec)
     cached = cached_lesson_opening(r, hud, battle_spec) if is_lesson and battle_spec else None
     verified_drinks = None
@@ -4460,6 +4522,8 @@ async def play_battle(
             live_drinks, complete_bar = battle_drink_read(hud, opening_hud, r.service.cfg.data / "zukan")
         if live_drinks or complete_bar:
             hud["held_drinks"] = [name for _, name, _ in live_drinks]
+            if complete_bar:
+                await _notify_inventory(r, list(hud["held_drinks"]), "toolbar")
         if not complete_bar and not live_drinks and getattr(r.service, "view", None) is not None:
             live_drinks = read_battle_drinks(r.service.view)
         if not complete_bar and not live_drinks and not drinks and hasattr(r, "_scene"):
@@ -4947,7 +5011,7 @@ async def play_battle(
                 await r.step(f"exam preview verified {title} before re-ranking")
         hand = apply_verified_slots(hud["hand"], verified_slots)
         inst = m.sync_hand([n for n, _ in hand])
-        mixed = trained_hand.mixed(config)
+        mixed = getattr(m, "replayed_training", None) or trained_hand.mixed(config)
         proof = await trained_hand.identify(r, m.s, hud, hand, names, mixed) if mixed else {}
         if proof:
             inst = list(m.s.hand)
@@ -5057,7 +5121,7 @@ async def play_battle(
             before = trace_state(m.s)
             pre_state = m.s.copy()
             if not await play_ranked_drink(r, m, a, stats, hud, names, guard):
-                refused[drink_label] = "P-drink slot, name or confirmation not verified"
+                refused[drink_label] = getattr(r, "road_drink_refusal", None) or "unverified drink"
                 misses += 1
                 await r.step(f"{drink_label}: {refused[drink_label]}, replanning", "warn")
                 continue

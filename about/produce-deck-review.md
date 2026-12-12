@@ -256,3 +256,9 @@ With the 36,833-point first-place midterm, the Rust grade calculator gives the f
 | Third | 326,900 | 533,625 | Unreachable |
 
 The actual result also depends on the rival scores needed to attain each place. See the [reproduction steps](../docs/setup.md#check-the-agitato-final-entry).
+
+### The iced coffee in the final
+
+The controller first ranked アイスコーヒー highest on turn one. It canceled the unverified detail, then used 厳選初星マキアート for +1 Focus at each turn end. Coffee gives +3 Focus immediately without spending HP or a card play. It has no expiry, though later skills can consume Focus. On all 64 matched draws, taking it before 静かな意志+ or immediately after that scoreless opening card gave the same turn-two state, including 16 Focus.
+
+The drink finally landed on turn four, raising Focus from 18 to 21. Repricing the intervening cards at +3 Focus would have added 611 points under the recorded sequence. The six gains were 73, 74, 99, 99, 198 and 68. This holds draws, chosen cards, buffs and triggers fixed. It cannot determine how the solver would have changed its choices. The [replay and inventory tests](../docs/setup.md#check-final-coffee-timing) also verify that an obscured inventory is not a confirmed empty one.

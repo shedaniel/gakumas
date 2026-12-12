@@ -2800,6 +2800,19 @@ async def _emit_produce_live(
     return payload
 
 
+async def _publish_battle_inventory(r, state, names, source):
+    """Refresh display from verified battle evidence without mutating the campaign inventory."""
+    if source not in ("toolbar", "confirmed_use"):
+        return
+    payload = dict(getattr(state, "_weekly_payload", None) or build_live_payload(state, active=True))
+    payload.update(drinks=[resolve.rules_canonical("drink", n) or n for n in names], in_battle=True,
+                   drink_observation=source, stats=dict(state.stats), updated=time.time())
+    state._weekly_payload = payload
+    send = getattr(getattr(r, "service", None), "send", None)
+    if callable(send):
+        await send(envelope(PRODUCE_LIVE_TOPIC, payload))
+
+
 # ───────────────────────────── recommendation engine glue ─────────────────────────────
 
 def _pick_eval_dict(ev: produce_pick.PickEval) -> dict[str, Any]:
@@ -6802,7 +6815,11 @@ async def _run_battle_handoff(
                            if getattr(r, "verified_exam", None) else None)
     r.road_trace = None
     battle_started = time.time()
-    outcome = await road.play_battle(r, think, **call_kwargs)
+    r.road_inventory = lambda names, source: _publish_battle_inventory(r, state, names, source)
+    try:
+        outcome = await road.play_battle(r, think, **call_kwargs)
+    finally:
+        r.road_inventory = None
     battle_res = getattr(r, "battle_result", None)
     mirror = getattr(r, "road_mirror", None)
     if isinstance(battle_res, Mapping):

@@ -873,3 +873,7 @@ Run `server/.venv/bin/python tools/agent/verify_exam_entry.py 20261212-184654 20
 ### Replay delayed exam transitions
 
 Run `cd server && GK_DATA="$PWD/../data" uv run --with pytest -- python -m pytest -q tests/agent/test_exam_resume.py tests/agent/test_inventory_reentry.py tests/agent/test_road_drink_targets.py`. Use the linked W18 final campaign in `resume_exam` only if the exact previous segment is stopped in its matching exam or inventory. If the current run is active, monitor its result without submitting another job.
+
+### Check final coffee timing
+
+For the recorded final, run `GK_RUST_WORKERS=1 server/.venv/bin/python tools/exam/coffee_timing.py` from the root with trace `data/road/traces/*-produce-final-1797101489.jsonl` and its config. This compares two timing choices on 64 identical shuffled piles and reprices the actual card sequence. From `server/`, run `uv run --no-sync --with pytest --with httpx2 -- python -m pytest -q tests/agent/test_battle_inventory_live.py tests/agent/test_road_drink_targets.py tests/agent/test_drink_recovery.py tests/agent/test_road_resume.py tests/agent/test_road.py`. The real-frame regressions use the saved W18 drink, drink3, drink3new and drinkobs-10554 captures.

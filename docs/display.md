@@ -468,3 +468,5 @@ On the Agitato final, the inventory verification timed out on a stale 12-turn HU
 
 
 Two temporary final-exam enhancements had a visible upgraded tooltip despite truncated tile labels. Turn 5's ひと呼吸+ retained its base name on the tile. Turn 6's 思考の基本+ had no tile text and its selection label read SELEC. The colored enhancement badge overlapped the name strip. Exact master effect lines and selection geometry allowed the controller to re-evaluate these slots without upgrading the campaign deck.
+
+The Agitato W18 opening showed coffee to the right of the macchiato. After the macchiato was consumed, coffee moved to the leftmost slot. The saved turn-three status overlay obscures the toolbar anchor, so a blank detection there cannot establish empty inventory. In `20261212-drinkobs-10554.json`, the title is アイスコーヒー and the corresponding tile is アイスコーヒ一. Both normalize to the same title. The scene shows 集中+3 and an enabled 使う. The earlier canceled turn-one detail was not retained, so the missing field at that instant remains unknown.
