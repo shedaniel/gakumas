@@ -1202,8 +1202,48 @@ impl ChallengeLoadout {
         Self::from_items(items, info)
     }
 
+    /// Apply the start-of-produce parameter bonus once, returning only
+    /// the battle rules to install at the start of each lesson. Percentages
+    /// come from the installed item rules, independent of the idol's plan.
+    fn apply_textbooks(
+        &self,
+        rules: &BTreeMap<String, ItemRule>,
+        support: &mut SupportLoadout,
+    ) -> Result<Vec<Effect>, ProduceError> {
+        let mut effects = Vec::new();
+        if !self.enabled {
+            return Ok(effects);
+        }
+        for name in &self.items {
+            let Some(subject) = name.strip_suffix("の教科書") else { continue };
+            let Some(stat) = ["vo", "da", "vi"].into_iter().find(|k| stat_jp(k) == subject) else {
+                continue;
+            };
+            let percent = |prefix: &str| {
+                rules.get(name)
+                    .and_then(|item| item.source_text.iter().find_map(|line| {
+                        line.strip_prefix(prefix)?.strip_suffix('%')?.parse::<f64>().ok()
+                    }))
+                    .filter(|v| v.is_finite() && *v >= 0.0)
+                    .ok_or_else(|| ProduceError::InvalidConfig(format!(
+                        "missing {prefix} percentage for {name} in items.json"
+                    )))
+            };
+            let growth = percent(&format!("{subject}パラメータボーナス+"))?;
+            let value = percent("以降のレッスン開始時のみ、パラメータ上昇量増加")?;
+            support.para_bonus_pct.set(stat, support.para_bonus_pct.get(stat) + growth);
+            effects.push(Effect::Buff {
+                kind: "score_boost".into(),
+                value,
+                turns: None,
+                per: String::new(),
+            });
+        }
+        Ok(effects)
+    }
+
     /// Construct a `ChallengeLoadout` from an explicit list of Challenge P-item names.
-    pub fn from_items(items: Vec<String>, info: &IdolPlanInfo) -> Self {
+    pub fn from_items(items: Vec<String>, _info: &IdolPlanInfo) -> Self {
         if items.is_empty() {
             return Self::disabled();
         }
@@ -1223,11 +1263,6 @@ impl ChallengeLoadout {
             every_3_cards_param_up_pct: 0.0,
         };
         let mut rival_pct = 0.0;
-        let fam = if !info.family.trim().is_empty() {
-            specialty_to_family(info.family.trim()).to_string()
-        } else {
-            specialty_to_family(info.specialty.trim()).to_string()
-        };
         for name in &items {
             match name.as_str() {
                 "メイクアップミラー" => {
@@ -1312,12 +1347,11 @@ impl ChallengeLoadout {
                     out.every_3_cards_param_up_pct = 3.0;
                 }
                 "ビジュアルの教科書" | "ダンスの教科書" | "ボーカルの教科書" => {
-                    out.lesson_limit_up += 10;
+                    // ProduceItemChallengeGroup, produce_006 group_001,
+                    // pitem_00-1-048..050. The cap is absent from item text.
+                    out.lesson_limit_up += 20;
                     rival_pct += 0.15;
                     out.rival_pct_flat += 0.15;
-                    if out.school_end_family.is_none() {
-                        out.school_end_family = Some(fam.clone());
-                    }
                 }
                 _ => {
                     out.lesson_limit_up += 30;
@@ -2010,6 +2044,7 @@ struct SimState<'a> {
     info: &'a IdolPlanInfo,
     support: SupportLoadout,
     challenge: ChallengeLoadout,
+    textbook_lesson_effects: Vec<Effect>,
     card_pools: CardPools,
     drink_pools: DrinkPools,
     model: Option<&'a DistillModel>,
@@ -3153,6 +3188,9 @@ impl<'a> SimState<'a> {
         let eff_clear = ls.clear_score as i64;
         let events = compile_gimmicks(&ls.gimmicks);
         let mut items = self.battle_item_effects(false);
+        if !self.textbook_lesson_effects.is_empty() {
+            items.push(self.textbook_lesson_effects.clone());
+        }
         let enchants = self.enchant_effects(Some((chosen_idx, is_sp)), None);
         if !enchants.is_empty() {
             items.push(enchants);
@@ -3943,7 +3981,7 @@ pub fn simulate_produce_run(
         .idol_plan(&config.idol)
         .ok_or_else(|| ProduceError::InvalidConfig(format!("unknown idol `{}`", config.idol)))?;
 
-    let support = config
+    let mut support = config
         .support
         .clone()
         .unwrap_or_else(|| SupportLoadout::for_idol(info));
@@ -3952,6 +3990,7 @@ pub fn simulate_produce_run(
         .clone()
         .unwrap_or_else(|| ChallengeLoadout::recommended_for(info));
 
+    let textbook_lesson_effects = challenge.apply_textbooks(&env.items, &mut support)?;
     let reward = midterm_reward(&env.items, &info.plan, config.midterm_item.as_deref(), seed)?
         .filter(|_| !support.support_items.iter().any(|name| env.items.get(name).is_some_and(removes_basics)));
     let stat_weights = idol_stat_weights_from_info(info, &env.master)
@@ -4027,6 +4066,7 @@ pub fn simulate_produce_run(
         info,
         support: support.clone(),
         challenge,
+        textbook_lesson_effects,
         card_pools,
         drink_pools,
         model,
@@ -4516,6 +4556,46 @@ mod offer_tests {
                 assert!(pb_all.contains(&base_name(&o).to_string()), "{o} not 好調");
             }
         }
+    }
+
+    #[test]
+    fn textbook_only_boosts_its_stat_and_lesson_without_a_school_pick() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let items = gk_rules::load_item_db(root.join("server/gk/exam/rules")).unwrap();
+        for (name, stat) in [("ダンスの教科書", "da"), ("ボーカルの教科書", "vo"), ("ビジュアルの教科書", "vi")] {
+            let book = ChallengeLoadout::from_items(vec![name.into()], &Default::default());
+            assert_eq!(book.lesson_limit_up, 20);
+            assert_eq!(book.rival_mult_after(5, 3, 5), 1.15);
+            let mut triggers = ChallengeTriggers::default();
+            assert!(!triggers.on_school_end(&book));
+            assert!(triggers.exam_effects(&book).is_empty());
+            let mut support = SupportLoadout::default();
+            let previous = support.para_bonus_pct;
+            let effects = book.apply_textbooks(&items, &mut support).unwrap();
+            for key in ["vo", "da", "vi"] {
+                let expected = previous.get(key) + if key == stat { 8.5 } else { 0.0 };
+                assert_eq!(support.para_bonus_pct.get(key), expected);
+            }
+            assert!(matches!(effects.as_slice(), [Effect::Buff { kind, value: 10.0, turns: None, .. }] if kind == "score_boost"));
+        }
+    }
+
+    #[test]
+    fn textbook_replacing_mirror_preserves_other_slots_and_prices_the_tradeoff() {
+        let load = |slot: &str| ChallengeLoadout::from_items(
+            [slot, "はつぼし手鏡（紫）", "初星名刺ケース（橙）"].map(String::from).to_vec(),
+            &Default::default(),
+        );
+        let mirror = load("メイクアップミラー");
+        let book = load("ビジュアルの教科書");
+        assert_eq!((mirror.lesson_limit_up, book.lesson_limit_up), (90, 80));
+        assert_eq!(book.school_end_family, mirror.school_end_family);
+        assert_eq!(book.every_3_cards_exam_buff, mirror.every_3_cards_exam_buff);
+        assert_eq!(book.stat_on_17_stat, None);
+        assert!(book.rival_mult_after(1, 3, 4) > mirror.rival_mult_after(1, 3, 4));
+        assert!(book.rival_mult_after(2, 3, 4) < mirror.rival_mult_after(2, 3, 4));
+        assert_eq!(book.rival_mult_after(5, 3, 5), 2.0);
+        assert_eq!(mirror.rival_mult_after(5, 3, 5), 2.25);
     }
 
     #[test]
