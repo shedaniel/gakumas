@@ -1,0 +1,86 @@
+"""Lesson observations used for decisions, including the W4 SP resume of 12 December."""
+import asyncio
+import json
+from types import SimpleNamespace
+
+import cv2
+import numpy as np
+import pytest
+
+from gk.agent import road
+from gk.agent.actions import Failed
+from gk.agent.lesson_hud import lesson_boxes
+
+
+def test_lesson_counter_rejects_invalid_jumps():
+    assert road.lesson_position(5, 8) == 4
+    assert road.lesson_position(5, 8, 6) == 4
+    for left in (0, None, 1, 7, 9):
+        with pytest.raises(Failed):
+            road.lesson_position(left, 8, 6)
+
+
+def test_lesson_regions_follow_translated_dial_and_heart():
+    frame = np.zeros((960, 540, 3), np.uint8)
+    assert not lesson_boxes(frame)
+    cv2.circle(frame, (270, 95), 66, (255, 255, 255), -1)
+    cv2.ellipse(frame, (270, 95), (60, 60), 0, -80, 260, (40, 40, 40), 2)
+    assert not lesson_boxes(frame)
+    cv2.ellipse(frame, (416, 141), (11, 9), 0, 0, 360, (0, 255, 40), -1)
+    boxes = lesson_boxes(frame)
+    assert boxes
+    moved = lesson_boxes(np.roll(frame, (16, -7), axis=(0, 1)))
+    for k in ("turn", "hp", "meter", "before", "skip"):
+        assert moved[k][:2] == (boxes[k][0] - 7, boxes[k][1] + 16)
+
+
+@pytest.mark.parametrize("selected,before,large,goal,score", [
+    (True, "164", "134", "", 86),
+    (True, "", "134", "", None),
+    (True, "114", "134", "", None),
+    (False, "", "164", "PERFECTまで", 86),
+    (False, "", "57", "CLEARまで", 28),
+    (False, "", "257", "PERFECTまで", None),
+    (False, "", "164", "", None),
+])
+def test_lesson_preview_never_becomes_current_score(monkeypatch, selected, before, large, goal, score):
+    frame = np.zeros((960, 540, 3), np.uint8)
+    monkeypatch.setattr(road, "lesson_boxes", lambda f: {"meter": (219, 89, 101, 41)})
+
+    async def ocr(r, f, regions):
+        labels = dict(turn="5", hp="21", genki="0", before=before, meter=large,
+                      skip="SKIP", hand="SELECT" if selected else "眠気", goal=goal, cleared="CLEAR")
+        return {k: [{"text": v, "box": (0, 0, 40, 19)}] for k, v in labels.items()}
+
+    monkeypatch.setattr(road, "ocr_regions", ocr)
+    r = SimpleNamespace(frame=lambda: asyncio.sleep(0, result=frame),
+                        road_lesson={"turns": 8, "clear_score": 85, "perfect_score": 250})
+    hud = asyncio.run(road.read_hud(r, ["眠気"]))
+    assert (hud["turns_left"], hud["hp"], hud["genki"], hud["score"]) == (5, 21, 0, score)
+    assert hud["rivals"] == [] and hud["select"] == selected
+
+
+def test_wrong_lesson_trace_rejected_before_replay(tmp_path):
+    path = tmp_path / "old.jsonl"
+    spec = {"clear_score": 85, "perfect_score": 250}
+    conf = dict(spec, is_lesson=True, turns=["vi"] * 8)
+    road.traces.snapshot_path(path).write_text(json.dumps(conf))
+    path.write_text('{"hud":{},"turn":8,"turns_left":1}\n{"hud":{},"turn":11,"turns_left":1}\n')
+    assert not road.lesson_trace_fits(path, 4, 8, spec)
+    path.write_text('{"hud":{},"turn":3,"turns_left":6}\n')
+    assert road.lesson_trace_fits(path, 4, 8, spec)
+    assert not road.lesson_trace_fits(path, 4, 8, dict(spec, perfect_score=210))
+    path.write_text('{"hud":{},"turn":3,"turns_left":6}\n{"kind":"final"}\n')
+    assert not road.lesson_trace_fits(path, 4, 8, spec)
+
+
+def test_recheck_after_deselect_blocks_contradiction(monkeypatch):
+    hud = dict(lesson_dial=True, skip=True, hand=[("眠気", 100)], turns_left=5, hp=21, score=86)
+    reads = iter([dict(hud, select=True, deselect=(127, 229)), dict(hud, select=False, score=116)])
+    monkeypatch.setattr(road, "read_hud", lambda *_: asyncio.sleep(0, result=next(reads)))
+    monkeypatch.setattr(road, "nap", lambda *_: asyncio.sleep(0))
+    taps = []
+    run = SimpleNamespace(road_lesson=dict(turns=8), poke=lambda *pt: asyncio.sleep(0, result=taps.append(pt)))
+    with pytest.raises(Failed, match="disagrees"):
+        asyncio.run(road._wait_ready(run, [], 30))
+    assert taps == [(127, 229)]

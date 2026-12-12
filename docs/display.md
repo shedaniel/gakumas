@@ -295,3 +295,7 @@ In Agitato W2 the highlight sometimes erased both 授業 and SELECT from OCR. Th
 ### Lesson target after interruption (2026-12-12)
 
 Agitato W4 showed the SP icon on the goal dial even though the schedule label read Viレッスン without SP. OCR took stamina 33 for CLEAR. W4 SP requires 85 to clear and 160 for PERFECT before the equipped +90 bonus. In the interrupted lesson the two numbers 164 and 134 on the dial were the gaps before and after a projected +30 play. A resumed lesson must use the full 250 target when interpreting that display.
+
+### Legend SP lesson counter and preview, December 12
+
+On the held W4 SP frame, the general exam crops read a phantom 1 remaining and treated a HUD numeral as a ranking score. The first trace row was already turn 8, and subsequent hands manufactured turns through 11. The earlier fixed lesson fallback missed the number under 残りターン数. It ran only after an empty exam read. The current reader detects the white goal dial and green stamina heart on each frame. The held frame shows 5 left, turn 4, 21 HP, 0 shield. Clear has been reached. Selecting ステップの基本 changes the Perfect countdown from 164 to a projected 134, a 30-point preview. With a 250 cap, the actual score is 86. See the [offline check](setup.md#check-a-stopped-lesson-offline).

@@ -38,6 +38,7 @@ import numpy as np
 
 from gk.agent import doom
 from gk.agent.ahead import Ahead, search_key
+from gk.agent.lesson_hud import lesson_boxes
 from gk.agent.scene import El, View, fix_ocr, like, norm
 from gk.agent.timing import clock, nap
 from gk.exam import deals, resolve, search, sim, traces
@@ -62,7 +63,6 @@ DIGITS = {
     "turn": (18, 42, 50, 72, 3, 1),
     "hp": (431, 156, 48, 28, 3),  # fallback when hp_box() does not find the green heart
 }
-LESSON_TURN_REGION = (50, 90, 68, 42, 3, 1)  # 残りターン数 white digit box on lesson screens (DMM PC + Android)
 CARD_Y = 760  # where a hand card is tapped (center of card art on DMM PC y=661..850 & Android y=676..856; outside ColorOS y=718..747 gesture dead band)
 PLAY_DRAG_Y = 380  # where an upward drag releases a hand card into the stage play zone (Android + DMM PC)
 AHEAD_AFTER_PLAY = 3.0
@@ -419,8 +419,73 @@ def type_by_colour(frame: np.ndarray) -> str | None:
     return "vi" if 8 <= hue <= 30 else "da" if 90 <= hue <= 125 else "vo" if hue >= 140 or hue < 8 else None
 
 
+def lesson_position(remaining: int | None, total: int, previous: int | None = None) -> int:
+    """Count backwards from the master schedule. Do not manufacture extra turns from a stuck counter."""
+    from gk.agent.actions import Failed
+
+    if not remaining or not 1 <= remaining <= total or (
+            previous is not None and remaining not in (previous, previous - 1)):
+        raise Failed(f"lesson counter inconsistent: {remaining} left of {total}, previous {previous}")
+    return total - remaining + 1
+
+
+def lesson_trace_fits(path: Path, now: int, total: int, spec: dict) -> bool:
+    """Only replay a matching, unfinished lesson that has not run ahead of the verified dial."""
+    try:
+        snapshot = json.loads(traces.snapshot_path(path).read_text())
+        rows, marks = traces.read_file(path)
+        return bool(rows and not traces.final_mark(marks) and snapshot.get("is_lesson")
+                    and len(snapshot["turns"]) == total
+                    and all(snapshot.get(k) == spec.get(k) for k in ("clear_score", "perfect_score"))
+                    and all(1 <= row["turn"] <= now and row["turn"] + row["turns_left"] == total + 1
+                            for row in rows))
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
+
+
+async def _read_lesson_hud(r: Run, f: np.ndarray, names: list[str], spec: dict) -> dict:
+    """A lesson has a count of turns left and a goal countdown, never ranking columns."""
+    hud = dict(turns_left=None, mult=None, type=None, hp=None, genki=None, score=None,
+               hand=[], select=False, skip=False, rivals=[], frame=f, lesson_dial=True)
+    regions = lesson_boxes(f)
+    if not regions:
+        return hud
+    got = await ocr_regions(r, f, regions)
+
+    def text(key):
+        return "".join(norm(e["text"]) for e in got[key]).upper()
+
+    def scalar(key):
+        value = text(key)
+        return int(value) if re.fullmatch(r"\d{1,3}", value) else None
+
+    x, y, w, h = regions["meter"][:4]
+    hand = [e for e in got["hand"] if not norm(e["text"]).isdigit()]
+    selected = "SELEC" in text("hand")
+    label = text("goal")
+    target = spec.get("perfect_score") if "PERFECT" in label else spec.get("clear_score") if "CLEAR" in label else None
+    left = scalar("meter")
+    # With a card lifted the large number is a preview of how much will remain after playing it.
+    if selected:
+        target = spec.get("perfect_score") if "CLEAR" in text("cleared") else spec.get("clear_score")
+        before = scalar("before")
+        hud["preview_left"] = left
+        hud["before_left"] = before
+        left = before if before is not None and left is not None and before >= left else None
+    if target and left is not None and 0 <= left <= target:
+        current = int(target - left)
+        if target != spec.get("perfect_score") or current >= (spec.get("clear_score") or 0):
+            hud["score"] = current
+    hud.update(turns_left=scalar("turn"), hp=scalar("hp"), genki=number(got["genki"]),
+               hand=read_hand(hand, names), select=selected, skip="SKIP" in text("skip"),
+               deselect=(x + w // 2, y + h + w))
+    return hud
+
+
 async def read_hud(r: Run, names: list[str]) -> dict:
     f = await r.frame()
+    if (spec := getattr(r, "road_lesson", None)) is not None:
+        return await _read_lesson_hud(r, f, names, spec)
     regions = dict(HUD)
     band = _our_column_band(f)
     col = (band[0], band[1]) if band else None
@@ -433,8 +498,6 @@ async def read_hud(r: Run, names: list[str]) -> dict:
     digit_regions = dict(DIGITS)
     if tb := turn_dial_box(f):
         digit_regions["turn"] = (*tb, 3, 1)
-    if not col and not tb:
-        digit_regions["lesson_turn"] = LESSON_TURN_REGION
     if hb := hp_box(f):
         digit_regions["hp"] = (*hb, 3)
     if sb := shield_box(f):
@@ -444,13 +507,6 @@ async def read_hud(r: Run, names: list[str]) -> dict:
     digits.setdefault("genki", [])
     got.update(digits)
     turns_left = number(got["turn"])
-    if turns_left is None and "lesson_turn" in got:
-        lt_els = [e for e in got["lesson_turn"] if "%" not in norm(e["text"])]
-        for e in sorted(lt_els, key=lambda o: o["box"][3], reverse=True):
-            t = norm(e["text"])
-            if re.fullmatch(r"\d{1,2}", t) and 1 <= int(t) <= 30:
-                turns_left = int(t)
-                break
     genki = number(got["genki"])
     if genki is None:
         genki = number(got.get("genki_inv", []))
@@ -459,8 +515,10 @@ async def read_hud(r: Run, names: list[str]) -> dict:
     mult = re.search(r"(\d{2,5})\s*%", mtext)
     mtype = next((TYPES[n] for n in TYPES if n in mtext.replace("ピ", "ビ")), None) or next(
         (TYPES[n] for n in TYPES if SequenceMatcher(None, re.sub(r"[\d%]", "", mtext), n).ratio() > 0.6), None)
+    skip_label = next((e for e in got["skip"] if "SKIP" in norm(e["text"]).upper()), None)
     return {
         "turns_left": turns_left,
+        "deselect": (f.shape[1] // 2, round(skip_label["box"][1] * .45)) if skip_label else None,
         "mult": int(mult.group(1)) if mult else None,
         "type": mtype or type_by_colour(f),
         "hp": number(got["hp"]),
@@ -2732,8 +2790,30 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
     loose: list[dict] = []  # reads that agree with the previous one on every card both saw
     quick = 0  # reads in a row taken as soon as SKIP's pixels came back, without the full read between
     back = SKIP_BACK  # longer once a full read found no popup to answer: an animation is playing
+    preview = None
     while time.time() < end:
         hud = await read_hud(r, names)
+        if hud.get("lesson_dial") and hud["skip"]:
+            if (not hud["turns_left"] or hud["turns_left"] > (r.road_lesson.get("turns") or 8)
+                    or hud["hp"] is None or hud["hp"] > (r.road_lesson.get("max_stamina") or 99)
+                    or hud["score"] is None):
+                last, loose = None, []
+                await nap(r, 0.18)
+                continue
+            observation = (hud["turns_left"], hud["hp"], hud["score"])
+            if preview is not None and preview != observation:
+                from gk.agent.actions import Failed
+
+                raise Failed(f"lesson HUD disagrees after deselection: {preview} vs {observation}")
+            if hud["select"]:
+                if preview is not None:
+                    await nap(r, 0.18)
+                    continue
+                preview = observation
+                await r.poke(*hud["deselect"])
+                await nap(r, 0.45)
+                last, loose = None, []
+                continue
         if hud["skip"] and not hud["hand"] and await empty_hand(r):
             if allow_empty:
                 return counted(hud, [])  # another play allowed but no cards: the only move is SKIP
@@ -2743,7 +2823,11 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
         if hud["skip"] and hud["hand"] and hud.get("select"):
             # a card left selected: SELECT replaces its label and runs into the next one's, so the read puts
             # that neighbour on the selected card (stage 9: 振る舞いの基本 read at 覚醒's x, never landed)
-            await r.poke(270, 250)  # the stage, away from the cards: deselects
+            if not hud.get("deselect"):
+                from gk.agent.actions import Failed
+
+                raise Failed("missing stage anchor for deselection")
+            await r.poke(*hud["deselect"])
             await nap(r, 0.45)
             last, loose = None, []
             continue
@@ -2751,12 +2835,16 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
             # positions too: right after a draw the cards still slide into place, and a tap at a read taken
             # mid-slide lands on the neighbour (stage 24: 覚醒 tapped for スリリング+, the turn looped)
             sig = (hud["turns_left"], tuple((n, round(x / 12)) for n, x in hud["hand"]), hud["hp"])
+            if hud.get("lesson_dial"):
+                sig += (hud["score"],)
             if sig == last:  # the same twice in a row: settled
                 return counted(hud, [hud])
             # A crowded hand (5 overlapping cards) or a noisy dial/HP crop can read a different subset or
             # transient None each time, so the exact same sig never comes twice: settled too when the cards
             # both reads saw sit still and non-None scalars agree, three times running.
             turns_ok = last is not None and (last[0] == sig[0] or last[0] is None or sig[0] is None)
+            if hud.get("lesson_dial"):
+                turns_ok = turns_ok and last[-1] == sig[-1]
             hp_ok = last is not None and (last[2] == sig[2] or last[2] is None or sig[2] is None)
             if last and turns_ok and hp_ok and set(dict(last[1])) & set(dict(sig[1])) and all(
                     abs(dict(last[1])[n] - x) <= 3 for n, x in sig[1] if n in dict(last[1])):
@@ -2791,7 +2879,11 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
         elif v.find("Pドリンク詳細") and (b := _drink_modal_close_btn(v)):
             await r.tap(b, "dismiss stale P-drink modal")
         elif hud["skip"] and not hud["hand"] and v.find("SELECT"):  # a lone selected card: SELECT hides its label
-            await r.poke(270, 250)  # the stage, away from the cards: deselects
+            if not hud.get("deselect"):
+                from gk.agent.actions import Failed
+
+                raise Failed("missing stage anchor for deselection")
+            await r.poke(*hud["deselect"])
         else:
             tapped = False
         back = SKIP_BACK if tapped else SKIP_ANIMATION
@@ -3369,6 +3461,8 @@ async def play_battle(
     from gk.exam.rulelang import stage_rules
     from gk.exam.stage import plausible, restage, stage_turns, turn_mults
 
+    r.road_lesson = (dict(battle_spec or {}, clear_score=clear_score, perfect_score=perfect_score)
+                     if is_lesson else None)
     passed_items = items
     log.info("timing before the battle: %s", clock(r).line())
     lib = load_cards()
@@ -3377,6 +3471,7 @@ async def play_battle(
     zukan = json.loads((r.service.cfg.data / "zukan" / "zukan.json").read_text())
     item_names = sorted({e["name"] for e in zukan["kinds"]["item"]})
     hud = await wait_ready(r, catalogue)
+    opening_hud = hud
     plan = battle_plan(battle_spec)
     piles = await read_piles(r, catalogue, item_names, **({"plan": plan} if plan else {}))
     deck = [n for p in ("手札", "山札", "捨札", "除外") for n in piles[p]]
@@ -3416,6 +3511,8 @@ async def play_battle(
         await r.step("P items with produce-map effects only (left out of the battle): " + ", ".join(map_items))
     await r.step("P items: " + "; ".join(f"{k}: {v}" for k, v in items.items()))
     names = sorted(set(deck) | {"眠気"})  # cards a battle can add
+    if is_lesson:
+        r.road_lesson["perfect_score"] = perfect_score
     hud = await wait_ready(r, names)
     if drinks is not None:
         live_drinks: list[tuple[int, str, tuple[int, int]]] = []
@@ -3445,6 +3542,12 @@ async def play_battle(
     else:
         sched = await read_schedule(r, hud["turns_left"] or 18)
     now = sched["current"] or 1
+    if hud.get("lesson_dial"):
+        from gk.agent.actions import Failed
+
+        if any(opening_hud[k] != hud[k] for k in ("turns_left", "hp", "score")):
+            raise Failed("lesson HUD changed while reading the deck")
+        now = lesson_position(hud["turns_left"], int((battle_spec or {}).get("turns") or 8))
     if not hud["turns_left"]:  # the dial missed: the schedule's last 「Nターン後」 says how many are left
         hud["turns_left"] = max(sched["later"], default=0) + 1
         if is_lesson and hud["turns_left"] <= 1:
@@ -3487,6 +3590,12 @@ async def play_battle(
     stage_key = stage_history_key(r, battle_spec, is_lesson=is_lesson)
     r.road_stage_key = stage_key
     cur = current_battle(r)
+    if hud.get("lesson_dial"):
+        r.road_trace = None
+        if cur.get("trace") and not lesson_trace_fits(
+                r.service.cfg.data / "road" / "traces" / cur["trace"], now, total, r.road_lesson):
+            await r.step("lesson: discarded incompatible old trace, rebuilding from verified HUD", "warn")
+            cur = {}
     resumed = None  # the trace a resumed battle goes on in
     # A battle resumed during added turns (ターン追加) often reads sched["current"]=None (now=1) with turns_left<=2.
     was_resumed = getattr(r, "road_resumed", False)
@@ -3611,6 +3720,8 @@ async def play_battle(
             now = m.s.turn
             total = max(m.s.max_turns, m.s.turn + (hud["turns_left"] or 1) - 1)
     m.sync_status(st, hud["hp"], hud["genki"])
+    if hud.get("lesson_dial"):
+        m.s.score = hud["score"]
     if is_lesson and battle_spec:
         await _lesson_drink_reserve(r, battle_spec, config, m.s)
         if "drink_reserve" in config:
@@ -3688,6 +3799,8 @@ async def play_battle(
                          + (f", {local_skips} not started on local OCR" if local_skips else ""))
             break
         raw_turns_left = hud["turns_left"]
+        if hud.get("lesson_dial"):
+            lesson_position(raw_turns_left, total, turn_seen)
         if not hud["turns_left"] or hud["turns_left"] > turn_seen:  # a missed (or misread) dial: keep the last
             hud["turns_left"] = turn_seen
         added = 0
@@ -3698,7 +3811,19 @@ async def play_battle(
             skipped = bool(tapped and tapped[0] == "SKIP")
             not_swallowed = not (check and played_nothing(tapped, hud, check[0]))
             if not_swallowed and (hand_changed or skipped or score_up or rivals_up):
-                if turn_seen > 1:
+                if hud.get("lesson_dial"):
+                    # A redraw or extra play can change the hand without moving the lesson counter.
+                    # Require another settled read before advancing the mirror.
+                    from gk.agent.actions import Failed
+
+                    again = await wait_ready(r, names, timeout=10, allow_empty=played)
+                    if again is None:
+                        continue
+                    lesson_position(again["turns_left"], total, turn_seen)
+                    if again["turns_left"] == turn_seen and not (turn_seen == 1 and m.s.max_turns > total):
+                        raise Failed(f"lesson counter stayed at {turn_seen} after turn end")
+                    hud = again
+                elif turn_seen > 1:
                     if is_lesson and raw_turns_left is None:
                         hud = {**hud, "turns_left": turn_seen - 1}
                         await r.step(f"T{m.s.turn + 1}: lesson turn advanced (turns_left {turn_seen} → {turn_seen - 1})")
@@ -3774,6 +3899,10 @@ async def play_battle(
                     f"{k} {was[k]} → {now_st[k]}" for k in now_st if now_st[k] != was[k]) or "as the mirror")
             first = hud
             hud = await wait_ready(r, names) or hud
+            if hud.get("lesson_dial") and hud["turns_left"] != turn_seen:
+                from gk.agent.actions import Failed
+
+                raise Failed(f"lesson counter moved during status read: {turn_seen} to {hud['turns_left']}")
             tl = hud["turns_left"] if hud["turns_left"] and hud["turns_left"] <= turn_seen else turn_seen
             log.info("second read T%d%s: %s", total - tl + 1, "" if st is not None else " (no list)", "; ".join(
                 f"{k} {first.get(k)} → {hud.get(k)}" for k in ("score", "hp", "genki", "turns_left")

@@ -75,3 +75,7 @@ This run used `think=1` and `deals=16`. The Produce console offers `think=0.5`, 
 ## Change after this run
 
 The item reader now excludes the Challenge cap summary before matching names. All seven recorded item retries had this summary as their only uncertain row. Each retry still produced the same incorrect match to 美鈴からの贈り物. Those windows totaled **65.9 seconds**, a potential saving on this run. A new live run is needed to measure the actual change. Uncertain item names still get a second read, as do incomplete decks.
+
+## Lesson reads after the review
+
+The next SP lesson exposed a timing and scoring issue. The controller thought it was on turn 11 of 8 when the screen showed five turns remaining. Lessons now use their own goal dial and stamina heart to locate the numbers and combine the readings in one OCR request per frame. On the held W4 screen a selected card projected 30 more points. The actual score was 86. The controller checks again after deselection and rejects conflicting observations or an incompatible battle trace. This change still needs a timed full run.

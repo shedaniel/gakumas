@@ -2691,10 +2691,8 @@ def test_card_bands_detects_android_shifted_bright_and_dimmed_cards():
     assert abs(bands[0] - 115.5) <= 2 and abs(bands[1] - 269.5) <= 2 and abs(bands[2] - 423.5) <= 2
 
 
-def test_read_hud_lesson_turns_left_and_genki_inv_fallbacks(monkeypatch):
-    """When `DIGITS['turn']` misses on a lesson screen, `read_hud` falls back to `LESSON_TURN_REGION`
-    (ignoring clipped header fragments and `%` values), and when raw `genki` misses on a cyan shield,
-    it falls back to `genki_inv` (preserving 0)."""
+def test_read_hud_exam_genki_inv_fallback(monkeypatch):
+    """A missed exam dial stays unknown and a cyan shield can recover 0 from inverted digits."""
     import asyncio
     from types import SimpleNamespace
 
@@ -2714,13 +2712,10 @@ def test_read_hud_lesson_turns_left_and_genki_inv_fallbacks(monkeypatch):
                 "skip": [el("SKIP", 480, 614, 40, 14)],
                 **{k: [] for k in regions if k.startswith("rival")},
             }
-        # Digit batch: turn dial missed (lesson screen), lesson_turn has clipped fragment + bold "8",
-        # raw genki missed on JPG cyan shield, genki_inv read "0".
-        assert "lesson_turn" in regions and "genki_inv" in regions
+        assert "lesson_turn" not in regions and "genki_inv" in regions
         return {
             "turn": [el("残口", 40, 76, 30, 19)],
             "hp": [el("28", 425, 172, 30, 22)],
-            "lesson_turn": [el("X7", 48, 84, 34, 11), el("8", 78, 99, 20, 26)],
             "genki": [],
             "genki_inv": [el("0", 476, 147, 22, 22)],
         }
@@ -2732,7 +2727,7 @@ def test_read_hud_lesson_turns_left_and_genki_inv_fallbacks(monkeypatch):
 
     r = SimpleNamespace(frame=get_frame)
     hud = asyncio.run(road.read_hud(r, ["静かな意志"]))
-    assert hud["turns_left"] == 8
+    assert hud["turns_left"] is None
     assert hud["hp"] == 28
     assert hud["genki"] == 0
     assert hud["skip"] is True
