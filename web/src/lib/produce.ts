@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { WeeklyForecasts } from "./produceWeekly";
 import { useFetched, type Load } from "@/lib/memories";
 
 /**
@@ -89,6 +90,7 @@ export const ProduceEvent = z.looseObject({
 export type ProduceEvent = z.infer<typeof ProduceEvent>;
 
 export const ProduceSnapshot = z.looseObject({
+  weekly_forecasts: WeeklyForecasts,
   run_id: z.string().catch(""),
   scenario: z.string().catch("初"),
   difficulty: z.string().catch("legend"),
@@ -135,6 +137,7 @@ export type ProduceStatWeights = z.infer<typeof ProduceStatWeights>;
 
 /** Live produce telemetry from the `produce` bus topic and `GET /api/produce/live`. */
 export const ProduceLive = z.looseObject({
+  weekly_forecasts: WeeklyForecasts,
   active: z.boolean().catch(false),
   updated: nullNum,
   run_id: nullStr,

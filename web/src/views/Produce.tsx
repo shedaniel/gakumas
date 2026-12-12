@@ -1,3 +1,4 @@
+import { ProduceWeekly } from "@/components/ProduceWeekly";
 import { ProduceInventory } from "@/components/Inventory";
 import {
   Activity,
@@ -30,6 +31,7 @@ import {
   useProduceRunDetail,
   useProduceRuns,
   type ProduceEvent,
+  type ProduceLive,
   type ProduceGuardEntry,
   type ProduceRunDetail,
   type ProduceRunSummary,
@@ -347,6 +349,7 @@ export function ProducePage({ gw }: ViewProps) {
           <Empty icon={CloudOff}>Run unavailable</Empty>
         ) : detailLoad.state === "ok" ? (
           <RunDetailBody key={detailLoad.data.run_id} detail={detailLoad.data}
+            live={gw.produceLive?.run_id === detailLoad.data.run_id ? gw.produceLive : null}
             exam={gw.produceLive?.active && gw.produceLive.in_battle && gw.produceLive.run_id === detailLoad.data.run_id ? gw.examLive : null} />
         ) : (
           <Empty icon={Sparkles}>Select a run</Empty>
@@ -458,7 +461,7 @@ function DetailHeaderBar({ detail }: { detail: ProduceRunDetail }) {
   );
 }
 
-function RunDetailBody({ detail, exam }: { detail: ProduceRunDetail; exam: ExamLive | null }) {
+function RunDetailBody({ detail, exam, live }: { detail: ProduceRunDetail; exam: ExamLive | null; live: ProduceLive | null }) {
   const { summary, snapshot, events } = detail;
 
   const timeline: ProduceEvent[] = useMemo(() => {
@@ -560,6 +563,7 @@ function RunDetailBody({ detail, exam }: { detail: ProduceRunDetail; exam: ExamL
         </div>
 
         <ProduceStopNotice status={summary.status} events={timeline} />
+        <ProduceWeekly live={live} detail={detail} />
         <ProduceDecisions events={timeline} exam={exam} />
 
         <ProduceInventory run={snapshot} exam={exam} />

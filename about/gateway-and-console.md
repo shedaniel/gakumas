@@ -44,6 +44,14 @@ On **Live**, use the speaker over HTTPS to turn sound on for this tab. Audio sta
 
 Under **Advanced**, **Sound** shows the incoming rate and queued time including speaker latency. **Audio buffer** shows the target delay, how often the player had to refill and how many decoded chunks it skipped to catch up. These counters reset when the player is recreated. If audio still crackles with steady counters, check the [Linux game audio path](display-and-gamehost.md).
 
+## Following the weekly Produce forecast
+
+In **Live → Produce** or a saved **Produce** run, **予測評価値** appears as soon as one week has an estimate. The headline follows the latest prediction for the final evaluation. Each week uses the stats known at entry and assumptions about the remaining schedule. The model does not price individual cards or choices.
+
+The dashed line tracks the average. The shaded band covers the middle 80% of simulated outcomes. Horizontal lines mark grade cutoffs. A filled dot means **Live**, an open dot means **Replay** from recorded observations, and a blue diamond marks the recorded **Final** evaluation. Missing weeks break the line. A lone forecast shows its range as a vertical bar.
+
+Hover or tap a week to see its numbers below the plot. With the chart focused, use the arrow keys to move by week, Home and End for W1 and W18, or Escape to follow the latest forecast again.
+
 ## Reading a Produce decision
 
 Open **Live → Produce** or choose a run in **Produce**. The arrows move between decisions. The menu jumps to a week and step. Reading an older choice pauses automatic selection until you return to **Latest**. Routine taps stay in Recent steps or Timeline.

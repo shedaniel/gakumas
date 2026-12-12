@@ -1,3 +1,4 @@
+import { ProduceWeekly } from "@/components/ProduceWeekly";
 import { ProduceInventory } from "@/components/Inventory";
 import {
   Heart,
@@ -327,6 +328,7 @@ export function LiveProduce({
           )}
         </div>
         <ProduceStopNotice status={live.status} events={live.recent_steps} />
+        <ProduceWeekly key={"weekly-" + live.run_id} live={live} detail={run} />
         <ProduceDecisions
           key={live.run_id}
           events={run?.events.length ? run.events : run?.snapshot.history ?? []}
