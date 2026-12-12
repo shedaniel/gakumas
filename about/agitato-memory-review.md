@@ -74,3 +74,30 @@ The 25 known cards at **4,711 stats** averaged **130,183** on fresh deals. Each 
 The [audit](../tools/exam/agitato_memory_review.py) screened distinct eligible card changes on 64 deals and used 384 new paired seeds for the comparisons above. It used the distilled policy, fixed observed exam order, W10 at 588 / 458 / 895 with 7 Focus and 12% boost, and final with 13 Focus and 15% boost. W4 uses the 13 scanned cards, Vi SP, 30 HP, no drinks and a 250 cap. The final omits one unknown slot. Shared seeds pair deals, while changed decks still alter draws. Intervals are mean paired differences ±1.96 standard errors, without adjustment for multiple comparisons. They cover deal variation only. The baseline beat 387,596 zero times. These comparisons cannot establish SSS odds.
 
 **Discriminating experiment.** On fresh matched whole runs, keep #174 and #4, cross #54 versus #172 with #81 versus #46, then repeat under the proposed combined strategy and the existing policy. Hold the verified six supports, level and Challenge items fixed. Recalculate starting bonuses once per arm. Record early availability and actual choice of both 魅惑 cards, W4 Perfect, W10 rank and HP, wasted unique grants, 21 R+ activation, final score and total evaluation including failures. Pair on world and opponent draws and vary legal final orders. Compare the memory effects within each policy and their difference across policies. An early offer observed before decisions can define a subgroup. Grouping solely by eventual pickup would confound the choice with the policy. If the combined policy reliably finds a substitute, #46 may sacrifice #81 for little protection.
+
+## Five memory and early-offer combinations under search
+
+**Keep #81 on the evidence available.** Moving シュプレヒコール+ from #54 to #172 raised the midterm score without improving the SS+ count on the recorded route. Substituting #46 for #81 sacrificed a late scoring card. Even when #46 supplied a missing 魅惑のパフォーマンス+, we saw fewer SS+ finishes if W2 had already supplied 魅惑の視線. The two cards share an important effect. No memory default changed.
+
+After an eight-seed timing pilot, the [offline paired study](../tools/exam/agitato_memory_pair.py) evaluated 96 new seeds per combination. All held #174 and #4 fixed. The first three rows used the recorded W2 pick, upgraded before W10. The final two used the actual offered alternative at its base level.
+
+| Memory pair | W2 card | SS+ or higher | SSS or higher | Final failed | Mean evaluation | Mean W10 | Mean final |
+|---|---|---:|---:|---:|---:|---:|---:|
+| #54 and #81 | 魅惑のパフォーマンス | 36 | 6 | 10 | 17,226 | 74,058 | 250,073 |
+| #172 and #81 | 魅惑のパフォーマンス | 36 | 8 | 13 | 17,246 | 80,983 | 251,042 |
+| #172 and #46 | 魅惑のパフォーマンス | 26 | 1 | 14 | 16,754 | 79,708 | 227,346 |
+| #172 and #81 | 魅惑の視線 | 30 | 5 | 13 | 16,903 | 78,616 | 230,756 |
+| #172 and #46 | 魅惑の視線 | 15 | 4 | 13 | 16,690 | 78,572 | 222,176 |
+
+- **#172 for #54, holding #81.** The W10 mean rose by 6,925 (approximate paired 95% interval +1,823 to +12,027). All five combinations took first at W10 on every seed. The final evaluation difference was +20 (−249 to +290). SS+ changed by zero percentage points (−8 to +8). W4 Perfects went from 85 to 89.
+- **#46 for #81, holding #172.** When the early card was already held, the unique grant was redundant. Losing #81 lowered mean evaluation by 493 (−915 to −70), with SS+ down 10 percentage points (−22 to +1). With 魅惑の視線 at W2, the SS+ drop was 16 points (−27 to −4) and mean evaluation fell by 212 (−633 to +208). These intervals reflect deal variation only, with no correction for repeated comparisons.
+
+### What the control isolates
+
+The same seed fixes the initial draw priority of each named copy and the independent random streams for decisions and in-battle effects. Changed decks and actions can change later draws. Rust race search used q_v2, 16 rollouts per W4 decision and 128 per exam decision. W4 uses Vi SP, 30 HP, no drinks, 250 cap and one matched random draw per opening for #81's 35% two-turn cost reduction or #46's 50% two-turn 好調. W4 is a separate early test. It does not propagate its outcome into W10.
+
+W10 and W18 use 45 HP, the recorded drinks, the actual turn schedules, corrected phase-specific master events and the recorded opening status bonuses. W10 uses the same estimated ×1.83 rival factor for its planning pass line across all arms. This is a sensitivity assumption because the exact trigger history is missing. The outcome comparison uses the same recorded opponents. The grade includes the verified +37 after W18 and the placement bonuses. The held-out control retains one 一発勝負 in the 18-card W10 deck. The final reconstruction omits one unknown slot.
+
+The inventory check applies starting abilities even for memories whose cards arrive after W10. It uses the probable #81 OCR correction described above. The recorded route projects W10 stats of 588 / 458 / 895 and final stats of 1,361 / 928 / 2,422. With #172 those become 593 / 471 / 890 and 1,366 / 936 / 2,417. With both #172 and #46 the projections become 578 / 473 / 877 and 1,351 / 943 / 2,418. The final remains at 25 known cards except when the duplicate #46 grant leaves 24. A second copy of a unique card is never created.
+
+This tests three battle snapshots, not a new 18-week route. It holds W7–16 lesson outcomes, other acquisitions, Challenge counts and later spending fixed, with growth differences applied once. Conditional abilities in those skipped lessons, temporary support upgrades, changes in offers caused by reserving a card, saved P from a different upgrade and the effects of a failed W10 remain untested. The most useful follow-up is to price an early card against the *incremental* benefit of a later grant under the actual legal alternatives. Include the displaced memory, duplicate restrictions and when the effect becomes available. The measurements do not justify a fixed preference for any named card.
